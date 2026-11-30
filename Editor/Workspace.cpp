@@ -38,6 +38,7 @@ namespace Editor
                 ? v.ubo.inverseView
                 : Transform{.position = v.target + v.rotation * float3(0, 0, v.distance), .rotation = v.rotation}
                       .Matrix();
+            world[3] -= world[2] * std::max(.5f, v.distance);
             n.rest = Transform::FromMatrix(selected >= 0 ? inverse(scene->nodes[selected].world) * world : world);
             SceneLight l{index,
                          {.flags = to_integer(GSLightFlagsBits::UseShadow),
@@ -56,6 +57,14 @@ namespace Editor
         Inspect(PropertiesTab::Object);
         dirty = true;
     }
+    void Workspace::SelectNode(int node, bool toggle)
+    {
+        selected = toggle && selected == node ? -1 : node;
+        activeMaterial = -1;
+        Inspect(selected >= 0 ? PropertiesTab::Object : PropertiesTab::Render);
+        track = strip = -1;
+    }
+
     void Workspace::FrameSelected()
     {
         if (!scene)
@@ -129,6 +138,12 @@ namespace Editor
                     running = false;
                 ImGui::EndMenu();
             }
+            if (ImGui::BeginMenu("Render"))
+            {
+                if (ImGui::MenuItem("Render image..."))
+                    openRender = true;
+                ImGui::EndMenu();
+            }
             if (ImGui::BeginMenu("Edit"))
             {
                 if (ImGui::MenuItem("Find command", "F3"))
@@ -140,6 +155,8 @@ namespace Editor
                 ImGui::MenuItem("Compare cameras", nullptr, &split);
                 ImGui::MenuItem("Transform gizmos", nullptr, &gizmos);
                 ImGui::MenuItem("Skeleton overlay", nullptr, &bones);
+                ImGui::MenuItem("Light gizmos", nullptr, &showLights);
+                ImGui::MenuItem("Light BVH bounds", nullptr, &showLightBVH);
                 ImGui::MenuItem("Floor grid", nullptr, &showGrid);
                 if (ImGui::MenuItem("Frame selected", "F"))
                     FrameSelected();
@@ -148,6 +165,17 @@ namespace Editor
             ImGui::Separator();
             if (ImGui::BeginMenu("Window"))
             {
+                const char* panels[] = {"Render Graph", "Profiler", "Memory", "Console"};
+                for (int i = 0; i < IM_ARRAYSIZE(panels); ++i)
+                    if (ImGui::MenuItem(panels[i]))
+                    {
+                        animation = false;
+                        graphTab = i;
+                        if (i == 0)
+                            graphResources = false;
+                        ImGui::SetWindowFocus("Render graph###Analysis");
+                    }
+                ImGui::Separator();
                 if (ImGui::MenuItem("Reset workspace layout"))
                     resetLayout = true;
                 ImGui::EndMenu();
@@ -249,6 +277,7 @@ namespace Editor
         else
             DrawGraph();
         DrawPalette();
+        DrawImageRender();
         if (!error.empty() && !ImGui::IsPopupOpen("Scene import failed"))
             ImGui::OpenPopup("Scene import failed");
         if (ImGui::BeginPopupModal("Scene import failed", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
@@ -296,6 +325,8 @@ namespace Editor
         float fraction = v.resolutionPercent * .01f;
         RHIExtent2D size{uint32_t(std::max(1.f, avail.x * scale.x * fraction)),
                          uint32_t(std::max(1.f, avail.y * scale.y * fraction))};
+        v.rebuild |= v.drawLightBVH != showLightBVH;
+        v.drawLightBVH = showLightBVH;
         if (v.rebuild || !v.graph || size.x != v.extent.x || size.y != v.extent.y)
         {
             device->WaitIdle();
@@ -338,6 +369,7 @@ namespace Editor
                     }
                 }
         }
+        int hoveredLight = showLights ? DrawLightGizmos(v, p, avail, hovered) : -1;
         bool overGizmo = false;
         if (focused == i && avail.x > UI::Pixels(160) && avail.y > UI::Pixels(160))
         {
@@ -363,12 +395,16 @@ namespace Editor
                 }
             };
             tool(-1, PSI_SCREENSHOT, "Select");
-            tool(0, PSI_MOVE, "Move (G)");
-            tool(1, PSI_UNDO, "Rotate (R)");
-            tool(2, PSI_RESIZE_FULL, "Scale (Q)");
+            tool(0, PSI_MOVE, "Move (G) - hold Ctrl for 1-unit steps");
+            tool(1, PSI_UNDO, "Rotate (R) - hold Ctrl for 15-degree steps");
+            tool(2, PSI_RESIZE_FULL, "Scale (Q) - hold Ctrl for 0.1 steps");
             ImGui::SetCursorScreenPos(resume);
         }
-        if (gizmos && focused == i && selected >= 0 && !v.ubo.cameraProjection)
+        if (ImGui::IsMouseClicked(0))
+            v.pressedLight = overGizmo ? -1 : hoveredLight;
+        ImVec2 gizmoCenter;
+        if (gizmos && focused == i && selected >= 0 && !v.ubo.cameraProjection &&
+            project(float3(scene->nodes[selected].world[3]), gizmoCenter))
         {
             auto& node = scene->nodes[selected];
             mat4 world = node.world;
@@ -379,8 +415,9 @@ namespace Editor
             ImGuizmo::SetRect(p.x, p.y, avail.x, avail.y);
             ImGuizmo::SetID(i + 1);
             constexpr ImGuizmo::OPERATION ops[] = {ImGuizmo::TRANSLATE, ImGuizmo::ROTATE, ImGuizmo::SCALE};
+            constexpr float snap[][3] = {{1, 1, 1}, {15, 15, 15}, {.1f, .1f, .1f}};
             if (ImGuizmo::Manipulate(&v.ubo.view[0][0], &projection[0][0], ops[operation], ImGuizmo::LOCAL,
-                                     &world[0][0]))
+                                     &world[0][0], nullptr, io.KeyCtrl ? snap[operation] : nullptr))
             {
                 node.rest =
                     Transform::FromMatrix(node.parent < 0 ? world : inverse(scene->nodes[node.parent].world) * world);
@@ -461,14 +498,21 @@ namespace Editor
             // Progressive samples belong to one camera pose. RELAX reprojects moving views.
             v.ubo.accumulatedFrames = 0;
         }
-        if (v.leftDrag == LeftDrag::Orbit && ImGui::IsMouseReleased(0) && hovered && !overGizmo &&
-            !ImGui::IsMouseDragPastThreshold(0))
+        if (ImGui::IsMouseReleased(0) && hovered && !ImGui::IsMouseDragPastThreshold(0))
         {
-            v.pickX = std::clamp(int((io.MousePos.x - p.x) * size.x / avail.x), 0, int(size.x) - 1);
-            v.pickY = std::clamp(int((io.MousePos.y - p.y) * size.y / avail.y), 0, int(size.y) - 1);
+            if (hoveredLight >= 0 && hoveredLight == v.pressedLight)
+                SelectNode(hoveredLight);
+            else if (v.leftDrag == LeftDrag::Orbit && !overGizmo)
+            {
+                v.pickX = std::clamp(int((io.MousePos.x - p.x) * size.x / avail.x), 0, int(size.x) - 1);
+                v.pickY = std::clamp(int((io.MousePos.y - p.y) * size.y / avail.y), 0, int(size.y) - 1);
+            }
         }
         if (!leftDown)
+        {
             v.leftDrag = LeftDrag::None;
+            v.pressedLight = -1;
+        }
         if (!ImGui::IsMouseDown(1))
             v.panDrag = false;
         ImGui::TextDisabled("  %s     %u x %u",
@@ -600,12 +644,8 @@ namespace Editor
                                                            : PSI_ARCHIVE,
                                               n.name.c_str());
                 if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen())
-                {
-                    Inspect(PropertiesTab::Object);
-                    selected = i;
-                    track = strip = -1;
-                }
-                if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0))
+                    SelectNode(i, !ImGui::IsMouseDoubleClicked(0));
+                if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0) && !ImGui::IsItemToggledOpen())
                     FrameSelected();
                 if (!open && branch && !filter.IsActive())
                     collapsed = i;
@@ -654,9 +694,16 @@ namespace Editor
         const auto* vp = ImGui::GetMainViewport();
         ImGui::SetNextWindowPos({vp->Pos.x + vp->Size.x * .5f, vp->Pos.y + vp->Size.y * .22f}, ImGuiCond_Appearing,
                                 {.5f, 0});
-        ImGui::SetNextWindowSize({std::min(vp->Size.x, UI::Pixels(530)), 0}, ImGuiCond_Appearing);
+        ImGui::SetNextWindowSize(
+            {std::min(vp->WorkSize.x, UI::Pixels(530)), std::min(vp->WorkSize.y * .70f, UI::Pixels(350))});
         if (!ImGui::BeginPopup("Find command"))
             return;
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+        {
+            ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+            return;
+        }
         if (ImGui::IsWindowAppearing())
             ImGui::SetKeyboardFocusHere();
         ImGui::SetNextItemWidth(-1);
@@ -676,7 +723,8 @@ namespace Editor
                                     {PSI_SCREENSHOT, "Frame selected", "Viewport", true},
                                     {PSI_LIST_ALT, "Single viewport", "Rendering", true},
                                     {PSI_FOLDER_OPEN_ALT, "Open scene", "File", true},
-                                    {PSI_PLUS_SIGN, "Append scene", "File", true}};
+                                    {PSI_PLUS_SIGN, "Append scene", "File", true},
+                                    {PSI_CAMERA, "Render image", "Rendering", true}};
         int matches[IM_ARRAYSIZE(commands)], count = 0;
         for (int i = 0; i < IM_ARRAYSIZE(commands); i++)
             if (commands[i].enabled &&
@@ -732,6 +780,9 @@ namespace Editor
                 break;
             case 5:
                 RequestOpen(window);
+                break;
+            case 7:
+                openRender = true;
                 break;
             case 6:
                 RequestOpen(window, true);

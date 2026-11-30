@@ -65,15 +65,30 @@ namespace Editor
                                                 {.timelineWaits = {&point, 1}, .waitsStages = {&stage, 1}}};
         device->GetDeviceQueue(RHIDeviceQueueType::Graphics)->Submit(batches);
     }
+    bool CameraView::CanPreview(RHITextureDesc const& desc)
+    {
+        return desc.dimension == RHITextureDimension::E2D && desc.sampleCount == RHIMultisampleCount::E1 &&
+            (desc.usage & RHITextureUsageBits::SampledImage) && desc.format != RHIResourceFormat::Undefined &&
+            desc.format != RHIResourceFormat::D32SignedFloat && desc.format != RHIResourceFormat::D16Unorm &&
+            desc.format != RHIResourceFormat::R16Uint && desc.format != RHIResourceFormat::R32Uint;
+    }
     void CameraView::Destroy()
     {
         if (image)
             ImGui_ImplFoundation_RemoveImage(image);
+        for (auto const& [view, id] : previewImages)
+            ImGui_ImplFoundation_RemoveImage(id);
+        previewImages.clear();
+        previewView = kInvalidHandle;
         image = 0;
         imageView.Reset();
         graph.reset();
         pickSubmitted = false;
-        pickX = -1;
+        pickX = pressedLight = -1;
+        graphCanvas = {};
+        profile.clear();
+        historyCount = historyIndex = 0;
+        frameGPU = frameCPU = 0;
         passes.clear();
         edges.clear();
         textures.clear();
@@ -155,12 +170,14 @@ namespace Editor
             BuildRealtimePathTracerRenderGraph(r, &ubo, res, cfg, out);
             break;
         }
-        constexpr auto format = RHIResourceFormat::R8G8B8A8Unorm;
-        auto final = r->CreateResource(
-            "Viewport color",
-            RHITextureDesc{.usage = RHITextureUsageBits::RenderTarget | RHITextureUsageBits::SampledImage,
-                           .extent = {size.x, size.y, 1},
-                           .format = format});
+        const auto format = imageTarget == ImageTarget::HDR ? RHIResourceFormat::R32G32B32A32SignedFloat
+                                                            : RHIResourceFormat::R8G8B8A8Unorm;
+        auto final = r->CreateResource("Viewport color",
+                                       RHITextureDesc{.usage = RHITextureUsageBits::RenderTarget |
+                                                          RHITextureUsageBits::SampledImage |
+                                                          RHITextureUsageBits::TransferSource,
+                                                      .extent = {size.x, size.y, 1},
+                                                      .format = format});
         auto range = RHITextureSubresourceRange::Create();
         RenderUtils::createPSFullscreenPassRTV(
             r, "Viewport display", final, {.format = format, .range = range}, size,
@@ -171,10 +188,10 @@ namespace Editor
                 const bool debug = out.debugOutput != kInvalidHandle;
                 g->BindTextureSRV(p, debug ? out.debugOutput : out.diffuse, "diffuse",
                                   RHIPipelineStageBits::FragmentShader,
-                                  {.format = debug ? format : out.aovFormat, .range = range});
+                                  {.format = debug ? RHIResourceFormat::R8G8B8A8Unorm : out.aovFormat, .range = range});
                 g->BindTextureSRV(p, debug ? out.debugOutput : out.specular, "specular",
                                   RHIPipelineStageBits::FragmentShader,
-                                  {.format = debug ? format : out.aovFormat, .range = range});
+                                  {.format = debug ? RHIResourceFormat::R8G8B8A8Unorm : out.aovFormat, .range = range});
                 g->BindTextureSRV(p, out.instanceID, "ids", RHIPipelineStageBits::FragmentShader,
                                   {.format = RHIResourceFormat::R32Uint, .range = range});
                 g->BindBufferUniform(p, out.globalUBO, RHIPipelineStageBits::FragmentShader, "globalParams");
@@ -183,7 +200,7 @@ namespace Editor
                                    .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)});
                 g->BindTextureSampler(p, sampler, "lutSampler");
                 g->BindDescriptorSetRead(p, "gTextures3D", res.textures3D->GetDescriptorSetLayout());
-                g->BindPushConstant(p, RHIShaderStageBits::Fragment, 0, 44);
+                g->BindPushConstant(p, RHIShaderStageBits::Fragment, 0, 48);
             },
             [this, pool = res.textures3D, lutIndex](PassHandle p, Renderer* g, RHICommandList* cmd)
             {
@@ -191,10 +208,78 @@ namespace Editor
                 struct
                 {
                     float4 outline, grid;
-                    uint32_t selected, diagnostic, lut;
-                } pc{outlineColor, gridColor, uint32_t(selected), uint32_t(outputs[int(display)].flag), lutIndex};
+                    uint32_t selected, diagnostic, lut, linear;
+                } pc{outlineColor,       gridColor,
+                     uint32_t(selected), uint32_t(outputs[int(display)].flag),
+                     lutIndex,           imageTarget == ImageTarget::HDR};
                 g->CmdSetPushConstant(p, cmd, RHIShaderStageBits::Fragment, 0, pc);
             });
+        if (imageTarget != ImageTarget::Viewport)
+        {
+            readback = r->CreateResource(
+                "Image readback",
+                RHIBufferDesc{.resource = {.heap = RHIDeviceHeapType::Readback,
+                                           .hostAccess = RHIResourceHostAccess::ReadWrite,
+                                           .coherent = true},
+                              .usage = RHIBufferUsageBits::TransferDestination,
+                              .size = size_t(size.x) * size.y * (imageTarget == ImageTarget::HDR ? 16u : 4u)});
+            r->CreatePass(
+                "Read back image", RHIDeviceQueueType::Graphics, 0,
+                [=, this](PassHandle p, Renderer* g)
+                {
+                    g->MakePassUncullable(p);
+                    g->BindTextureCopySrc(p, final, range);
+                    g->BindBufferCopyDst(p, readback);
+                },
+                [=, this](PassHandle, Renderer* g, RHICommandList* cmd)
+                {
+                    if (copyStill)
+                        cmd->CopyImageToBuffer(
+                            g->DerefResource(final).Get<RHITexture*>(), RHITextureLayout::TransferSrc,
+                            g->DerefResource(readback).Get<RHIBuffer*>(),
+                            {{{.srcLayer = {.aspect = RHITextureAspectFlagBits::Color, .layerCount = 1},
+                               .extent = {size.x, size.y, 1}}}});
+                });
+            r->EndSetup();
+            Matrices(scene);
+            return;
+        }
+        if (drawLightBVH && res.lightBVHNodeBuffer != kInvalidHandle)
+        {
+            r->CreatePass(
+                "Light BVH bounds", RHIDeviceQueueType::Graphics, 0,
+                [=](PassHandle p, Renderer* g)
+                {
+                    g->BindTextureRTV(p, final, {.format = format, .range = range},
+                                      RHIPipelineState::PipelineStateDesc::Attachment::Blending::GetAlphaBlending());
+                    g->BindBufferStorageRead(p, res.lightBVHNodeBuffer, RHIPipelineStageBits::VertexShader,
+                                             "lightBVHNodes");
+                    g->BindBufferUniform(p, out.globalUBO,
+                                         RHIPipelineStageBits::VertexShader | RHIPipelineStageBits::FragmentShader,
+                                         "globalParams");
+                    auto shader = g->GetApplication()->ResolveRelativePathBase("Data/Shaders/EditorLightBVH.spv");
+                    g->BindShader(p, RHIShaderStageBits::Vertex, "vertMain", shader);
+                    g->BindShader(p, RHIShaderStageBits::Fragment, "fragMain", shader);
+                    g->BindTextureSRV(p, out.depth.Current(), "sceneDepth", RHIPipelineStageBits::FragmentShader,
+                                      {.format = RHIResourceFormat::D32SignedFloat,
+                                       .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)});
+                    g->PassSetTopology(p, RHIPipelineState::PipelineStateDesc::LineList);
+                    g->PassSetRasterizerFlags(p,
+                                              {.cullMode = RHIPipelineState::PipelineStateDesc::Rasterizer::CullNone},
+                                              {.depthTest = false, .depthWrite = false});
+                },
+                [=, this](PassHandle p, Renderer* g, RHICommandList* cmd)
+                {
+                    if (!ubo.lightBVHNodes.count)
+                        return;
+                    g->CmdSetPipeline(p, cmd);
+                    g->CmdBeginGraphics(p, cmd, size, {{{RHIAttachmentLoadOp::Load}}});
+                    cmd->SetViewport(0, 0, size.x, size.y, 0, 1, true)
+                        .SetScissor(0, 0, size.x, size.y)
+                        .Draw(ubo.lightBVHNodes.count * 64u);
+                    cmd->EndGraphics();
+                });
+        }
         readback = r->CreateResource("Picked instance",
                                      RHIBufferDesc{.resource = {.heap = RHIDeviceHeapType::Readback,
                                                                 .hostAccess = RHIResourceHostAccess::ReadWrite,
@@ -223,12 +308,33 @@ namespace Editor
                 g->CmdDispatch(p, cmd, {1, 1, 1});
             });
         r->CreatePass(
-            "Expose viewport to ImGui", RHIDeviceQueueType::Graphics, 0, [=](PassHandle p, Renderer* g)
-            { g->BindTextureShaderRead(p, final, RHIPipelineStageBits::FragmentShader, range); }, FRecordDefault{});
+            "Expose viewport to ImGui", RHIDeviceQueueType::Graphics, 0,
+            [=, this](PassHandle p, Renderer* g)
+            {
+                g->BindTextureShaderRead(p, final, RHIPipelineStageBits::FragmentShader, range);
+                if (previewName.empty())
+                    return;
+                for (auto const& resource : g->GetTrackedResources())
+                {
+                    if (resource.name != previewName)
+                        continue;
+                    auto desc = resource.desc.GetIf<RHITextureDesc>();
+                    if (auto imported = resource.desc.GetIf<RHITexture*>())
+                        desc = &(*imported)->mDesc;
+                    if (desc && CanPreview(*desc))
+                        previewView = g->BindTextureShaderView(p, resource.handle, RHIPipelineStageBits::FragmentShader,
+                                                               {.format = desc->format, .range = range}, false);
+                    break;
+                }
+            },
+            FRecordDefault{});
         r->EndSetup();
+        if (previewView == kInvalidHandle)
+            previewName.clear();
         imageView = r->DerefResource(final).Get<RHITexture*>()->CreateTextureView({.format = format, .range = range});
         image = ImGui_ImplFoundation_AddImage(imageView.Get());
         r->DbgGetGraph(passes, edges);
+        graphCanvas.Layout(passes, edges);
         r->DbgGetTexturePreviews(textures);
         // Several passes can view the same logical texture. Keep one row per resource.
         std::sort(textures.begin(), textures.end(),
@@ -317,6 +423,31 @@ namespace Editor
         times.resize(stamps.size() / 2);
         for (size_t i = 0; i < times.size(); i++)
             times[i] = stamps[2 * i + 1] >= stamps[2 * i] ? double(stamps[2 * i + 1] - stamps[2 * i]) * ns * 1e-6 : 0;
+        if (!profilePaused && imageTarget == ImageTarget::Viewport && !stamps.empty())
+        {
+            uint64_t first = UINT64_MAX, last = 0;
+            for (auto const& p : passes)
+                if (p.used && p.handle < times.size() && stamps[p.handle * 2 + 1] > stamps[p.handle * 2])
+                {
+                    first = std::min(first, stamps[p.handle * 2]);
+                    last = std::max(last, stamps[p.handle * 2 + 1]);
+                }
+            if (last > first)
+            {
+                profile.resize(times.size());
+                frameGPU = float(double(last - first) * ns * 1e-6);
+                frameCPU = ImGui::GetIO().DeltaTime * 1000.f;
+                for (size_t i = 0; i < profile.size(); ++i)
+                {
+                    auto& p = profile[i];
+                    p.start = times[i] > 0 ? float(double(stamps[2 * i] - first) * ns * 1e-6) : 0;
+                    p.end = p.start + float(times[i]);
+                    p.history[historyIndex] = float(times[i]);
+                }
+                historyIndex = (historyIndex + 1) % int(profile.front().history.size());
+                historyCount = std::min(historyCount + 1, int(profile.front().history.size()));
+            }
+        }
         if (pickX >= 0)
             pickNodes = scene.instanceNodes;
         graph->ExecuteFrame();

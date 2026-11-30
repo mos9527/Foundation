@@ -103,6 +103,7 @@ namespace Editor
         Vector<int> order{GLOBAL_ALLOC};
         Vector<Mesh> meshes{GLOBAL_ALLOC};
         Vector<Skin> skins{GLOBAL_ALLOC};
+        Vector<String> materialNames{GLOBAL_ALLOC};
         Vector<GSMaterial> materials{GLOBAL_ALLOC};
         Vector<Clip> clips{GLOBAL_ALLOC};
         Vector<Track> tracks{GLOBAL_ALLOC};

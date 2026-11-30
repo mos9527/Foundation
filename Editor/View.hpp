@@ -40,14 +40,11 @@ namespace Editor
         Orbit,
         Fly
     };
-    struct CameraView
+    struct CameraSettings
     {
         Pipeline pipeline{Pipeline::Raster};
         Display display{Display::Rendered};
         Array<Display, 3> engineOutputs{};
-        bool Supports(Display mode) const;
-        void SetPipeline(Pipeline next);
-        void SetDisplay(Display next);
         float3 target{0, 1.35f, 0};
         quat rotation{quat(float3(-.18f, .38f, 0))};
         float distance{5.8f}, fov{60}, nearClip{.1f}, moveSpeed{2}, orbitDistance{1};
@@ -70,17 +67,55 @@ namespace Editor
         bool paused{}, tracePaused{};
         int resolutionPercent{100}, pendingScale{100};
         float exposureOffset{};
+    };
+    enum class ImageTarget
+    {
+        Viewport,
+        PNG,
+        HDR
+    };
+    struct CameraView : CameraSettings
+    {
+        struct GraphCanvas
+        {
+            static constexpr float nodeWidth = 180.f, nodeHeight = 44.f;
+            Vector<ImVec2> positions{GLOBAL_ALLOC};
+            size_t activeCount{}, edgeCount{};
+            float width{}, height{};
+            void Layout(Span<const Renderer::DebugGraphNode> nodes, Span<const Renderer::DebugGraphEdge> edges);
+            bool fitPending{true};
+            float zoom{1};
+            ImVec2 pan{};
+        } graphCanvas;
+        struct PassTiming
+        {
+            float start{}, end{};
+            Array<float, 256> history{};
+        };
+        Vector<PassTiming> profile{GLOBAL_ALLOC};
+        int historyCount{}, historyIndex{};
+        bool profilePaused{}, drawLightBVH{}, copyStill{};
+        float frameGPU{}, frameCPU{};
+        ImageTarget imageTarget{ImageTarget::Viewport};
+        bool Supports(Display mode) const;
+        void SetPipeline(Pipeline next);
+        void SetDisplay(Display next);
+        void DrawProfiler();
         UniquePtr<Renderer> graph;
         RHITextureScopedHandle<RHITextureView> imageView;
         ImTextureID image{};
         ResourceHandle readback{kInvalidHandle};
-        int pickX{-1}, pickY{}, selected{-1};
+        int pickX{-1}, pickY{}, selected{-1}, pressedLight{-1};
         bool visible{}, pickSubmitted{}, rebuild{true}, reset{true};
         uint64_t lastRevision{};
         Vector<Renderer::DebugGraphNode> passes{GLOBAL_ALLOC};
         Vector<Renderer::DebugGraphEdge> edges{GLOBAL_ALLOC};
         Vector<Renderer::TexturePreviewStat> textures{GLOBAL_ALLOC};
-        String inspectedResource;
+        String inspectedResource, previewName;
+        ResourceHandle previewView{kInvalidHandle};
+        Map<RHITextureView*, ImTextureID> previewImages{GLOBAL_ALLOC};
+        static bool CanPreview(RHITextureDesc const& desc);
+        void DrawTexturePreview();
         Vector<int> pickNodes{GLOBAL_ALLOC};
         float4 outlineColor{}, gridColor{};
         Vector<Renderer::MemoryStat> memory{GLOBAL_ALLOC};

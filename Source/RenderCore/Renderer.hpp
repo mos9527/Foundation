@@ -1322,6 +1322,12 @@ namespace Foundation::RenderCore
          * @note This value is guaranteed to be monotonic.
          */
         [[nodiscard]] uint64_t GetSync() const { return mCurrentSync; }
+        /** @brief Resources registered so far during graph setup. */
+        [[nodiscard]] Span<const TrackedResource> GetTrackedResources() const
+        {
+            CHECK(mSetup);
+            return mSetup->trackedResources;
+        }
         /**
          * @brief Retrieves an internal tracked pass associated with the given handle, read-only.
          */

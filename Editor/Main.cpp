@@ -85,6 +85,10 @@ namespace Editor
     void Workspace::Replace(UniquePtr<Scene> next, bool append)
     {
         device->WaitIdle();
+        if (renderCamera >= 0)
+            renderMessage = "The scene changed. Start a new image render.";
+        still.reset();
+        renderPath.clear();
         for (auto& v : views)
         {
             v.Destroy();
@@ -127,7 +131,7 @@ namespace Editor
         selectedPass = -1;
         if (append)
             return;
-        pinnedView = -1;
+        pinnedView = activeMaterial = -1;
         propertiesTab = animation ? PropertiesTab::Animation : PropertiesTab::Render;
         selected = -1;
         selectedPass = -1;
@@ -171,7 +175,7 @@ namespace Editor
             resize = true;
             return;
         }
-        if (playing)
+        if (playing && !still)
         {
             float& time = solo ? clipTime : playhead;
             float begin = solo ? scene->clips[clip].start : 0, end = solo ? scene->clips[clip].end : scene->Duration();
@@ -227,13 +231,10 @@ namespace Editor
             views[i].selected = scene->FirstInstance(selected);
             int picked = views[i].Render(*scene);
             if (picked != -2)
-            {
-                Inspect(picked >= 0 ? PropertiesTab::Object : PropertiesTab::Render);
-                selected = picked;
-                track = strip = -1;
-            }
+                SelectNode(picked);
             sequence.Boundary(device.Get());
         }
+        AdvanceImageRender();
         composite->ExecuteFrame();
         composite->EndExecute();
         sequence.Boundary(device.Get());
@@ -250,6 +251,7 @@ namespace Editor
     void Workspace::Shutdown()
     {
         device->WaitIdle();
+        still.reset();
         for (auto& v : views)
             v.Destroy();
         prepare.reset();
@@ -308,12 +310,27 @@ int main(int argc, char** argv)
                 SDL_SetWindowRelativeMouseMode(editor.window, false);
             if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST)
                 for (auto& view : editor.views)
+                {
                     view.leftDrag = Editor::LeftDrag::None;
+                    view.pressedLight = -1;
+                }
             if (e.type == SDL_EVENT_USER && (e.user.code == 0x4645 || e.user.code == 0x4646))
             {
                 editor.appendFile = e.user.code == 0x4646;
                 editor.openPath = static_cast<char*>(e.user.data1);
                 SDL_free(e.user.data1);
+            }
+            if (e.type == SDL_EVENT_USER && e.user.code == Editor::imagePathEvent)
+            {
+                editor.saveDialog = false;
+                if (e.user.data1)
+                {
+                    if (editor.renderCamera >= 0 && editor.renderMessage.empty())
+                        editor.renderPath = static_cast<char*>(e.user.data1);
+                    SDL_free(e.user.data1);
+                }
+                if (e.user.data2)
+                    editor.renderMessage = "Could not open the save dialog.";
             }
             if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)
                 editor.running = false;

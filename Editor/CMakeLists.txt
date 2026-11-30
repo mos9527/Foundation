@@ -4,14 +4,18 @@ FetchContent_Declare(imguizmo
     GIT_TAG 5088891e308f14556c6c961aac1be79e1fc1850f
 )
 FetchContent_MakeAvailable(imguizmo)
-add_executable(Editor Main.cpp Scene.cpp Import.cpp View.cpp Workspace.cpp Timeline.cpp Inspector.cpp Analysis.cpp Style.cpp Shading.cpp "${imguizmo_SOURCE_DIR}/ImGuizmo.cpp")
+add_executable(Editor WIN32
+    Main.cpp Scene.cpp Import.cpp View.cpp Workspace.cpp Timeline.cpp Inspector.cpp Analysis.cpp
+    Style.cpp Shading.cpp Console.cpp Diagnostics.cpp LightGizmos.cpp RenderImage.cpp
+    "${imguizmo_SOURCE_DIR}/ImGuizmo.cpp"
+)
 target_include_directories(Editor PRIVATE "${imguizmo_SOURCE_DIR}")
-target_link_libraries(Editor PRIVATE ThirdParty_ImGui cgltf Foundation_Rasterizer Foundation_RealtimePathtracer
+target_link_libraries(Editor PRIVATE ThirdParty_ImGui ThirdParty_STB cgltf Foundation_Rasterizer Foundation_RealtimePathtracer
     Foundation_ProgressivePathtracer Foundation_RenderUtils)
 FetchContent_GetProperties(imgui SOURCE_DIR editor_imgui_source_dir)
 configure_file("${editor_imgui_source_dir}/misc/fonts/Roboto-Medium.ttf" "${DERIVED_DATA_DIR}/Fonts/Roboto-Medium.ttf" COPYONLY)
 include(slangc_compile)
-foreach(shader IN ITEMS EditorDisplay EditorPick)
+foreach(shader IN ITEMS EditorDisplay EditorPick EditorLightBVH)
     slangc_compile(Shader_${shader} SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/${shader}.slang" OUTPUT_DIR "${SHADER_BUILD_DIR}"
         INCLUDE_DIRS "${FOUNDATION_ROOT_DIR}/Source/Renderer/Shaders")
     add_dependencies(Editor Shader_${shader})

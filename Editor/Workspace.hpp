@@ -2,18 +2,22 @@
 #include <RHIVulkan/Application.hpp>
 #include <RenderCore/Presenter.hpp>
 #include <SDL3/SDL.h>
+#include "Console.hpp"
 #include "View.hpp"
 namespace Editor
 {
+    inline constexpr int imagePathEvent = 0x4647;
     enum class PropertiesTab
     {
         Render,
         Camera,
         Object,
+        Material,
         Animation
     };
     struct Workspace
     {
+        ConsoleLog console;
         SDL_Window* window{};
         UniquePtr<VulkanApplication> app;
         RHIApplicationScopedHandle<RHIDevice> device;
@@ -32,9 +36,16 @@ namespace Editor
         float playhead{}, clipTime{};
         bool split{true}, animation{}, solo{}, playing{}, loop{true}, dirty{true}, running{true}, resize{};
         bool gizmos{true}, bones{true}, palette{};
-        int operation{}, selectedPass{-1};
+        int operation{}, selectedPass{-1}, activeMaterial{-1};
         bool resetLayout{}, showGrid{true};
         int graphTab{};
+        bool graphResources{}, showLights{true}, showLightBVH{};
+        bool openRender{}, saveDialog{}, renderHDR{};
+        int renderCamera{-1}, renderSamples{64}, renderSeconds{};
+        RHIExtent2D renderExtent{};
+        String renderPath, renderMessage;
+        UniquePtr<CameraView> still;
+        double renderStart{};
         PropertiesTab propertiesTab{PropertiesTab::Render};
         int pinnedView{-1};
         bool inspectorAnimation{}, appendFile{};
@@ -60,6 +71,11 @@ namespace Editor
         void DrawGraph();
         void DrawTimeline();
         void DrawPalette();
+        void SelectNode(int node, bool toggle = true);
+        int DrawLightGizmos(CameraView const& view, ImVec2 origin, ImVec2 size, bool hovered);
+        void DrawMemory(CameraView& view);
+        void DrawImageRender();
+        void AdvanceImageRender();
         void FrameSelected();
         void Shutdown();
     };

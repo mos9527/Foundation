@@ -74,6 +74,7 @@ namespace Editor
         append(order, other.order);
         append(meshes, other.meshes);
         append(materials, other.materials);
+        append(materialNames, other.materialNames);
         append(textures, other.textures);
         append(skins, other.skins);
         append(clips, other.clips);
@@ -325,6 +326,7 @@ namespace Editor
     {
         name = "Manipulator";
         environment = {.070f, .079f, .093f};
+        materialNames = {"Stage", "Paint", "Metal", "Rubber"};
         materials = {Surface({.12f, .14f, .16f}), Surface({.85f, .27f, .055f}), Surface({.68f, .73f, .75f}, .4f),
                      Surface({.048f, .055f, .06f})};
         auto part = [&](String label, int parent, float3 pos)

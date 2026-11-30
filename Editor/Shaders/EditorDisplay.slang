@@ -8,7 +8,7 @@ Texture2D<float> depth;
 Texture2D<float4> diffuse;
 Texture2D<float4> specular;
 Texture2D<uint> ids;
-struct Display { float4 outline; float4 grid; uint selected; uint diagnostic; uint lut; };
+struct Display { float4 outline; float4 grid; uint selected; uint diagnostic; uint lut; uint linearOutput; };
 [[vk::push_constant]] Display pc;
 
 [shader("fragment")]
@@ -28,6 +28,7 @@ float4 fragMain(float2 uv : TEXCOORD0) : SV_Target
         float ratio = saturate(d.a / max(1.0, float(globalParams.accumulatedFrames + globalParams.ptSamplesPerPixel)));
         rgb = saturate(float3(2 * ratio - 1, 1 - abs(2 * ratio - 1), 1 - 2 * ratio));
     }
+    if (pc.linearOutput) return float4(rgb, 1);
     if (!mode || mode == uint(ViewFlagsBits.AOVDiffuse) || mode == uint(ViewFlagsBits.AOVSpecular) || mode == uint(ViewFlagsBits.SHARCRadiance))
     {
         PostprocessInfo pp; pp.Exposure = globalParams.camEV;

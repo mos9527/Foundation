@@ -218,6 +218,7 @@ namespace Editor
         name = filename.substr(slash == String::npos ? 0 : slash + 1);
         Images images{d, filename.substr(0, slash == String::npos ? 0 : slash + 1), textures};
         images.options = options;
+        materialNames.push_back("Default material");
         materials.push_back(GSMaterial{.baseColorFactor = float4(1),
                                        .roughnessFactor = 1,
                                        .ior = 1.5f,
@@ -280,6 +281,7 @@ namespace Editor
                 if (fm.has_hair_beta_n)
                     m.hairBetaN = fm.hair_beta_n;
             }
+            materialNames.push_back(Label(src.name, "Material", i));
             materials.push_back(m);
         }
         nodes.resize(d.nodes_count);

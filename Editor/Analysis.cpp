@@ -1,11 +1,208 @@
 #include <Fonts/PlexSansIcon.h>
+#include <imgui_internal.h>
 #include "Style.hpp"
 #include "Workspace.hpp"
 
 namespace Editor
 {
+    void CameraView::GraphCanvas::Layout(Span<const Renderer::DebugGraphNode> nodes,
+                                         Span<const Renderer::DebugGraphEdge> edges)
+    {
+        size_t maxDepth = 0;
+        for (auto const& n : nodes)
+            if (n.used)
+            {
+                ++activeCount;
+                maxDepth = std::max(maxDepth, n.depth);
+            }
+        if (!activeCount)
+            return;
+        Vector<size_t> counts(maxDepth + 1, 0, GLOBAL_ALLOC), rows(maxDepth + 1, 0, GLOBAL_ALLOC);
+        for (auto const& n : nodes)
+            if (n.used)
+                ++counts[n.depth];
+        auto maxRows = *Ranges::max_element(counts);
+        constexpr float spacingX = 260, spacingY = 72;
+        positions.resize(nodes.size());
+        for (auto const& n : nodes)
+            if (n.used)
+            {
+                float row = .5f * float(maxRows - counts[n.depth]) + float(rows[n.depth]++);
+                positions[n.handle] = {float(maxDepth - n.depth) * spacingX, row * spacingY};
+            }
+        width = maxDepth * spacingX + nodeWidth;
+        height = (maxRows - 1) * spacingY + nodeHeight;
+        edgeCount = std::count_if(edges.begin(), edges.end(),
+                                  [&](auto const& e) { return nodes[e.consumer].used && nodes[e.producer].used; });
+    }
+
     namespace
     {
+        void DrawGraphCanvas(CameraView& v, int& selectedPass)
+        {
+            if (!v.graph)
+                return;
+            auto& state = v.graphCanvas;
+            auto const& nodes = v.passes;
+            auto const& edges = v.edges;
+            constexpr float nodeWidth = CameraView::GraphCanvas::nodeWidth,
+                            nodeHeight = CameraView::GraphCanvas::nodeHeight;
+            auto const& positions = state.positions;
+
+            ImGui::SetNextItemWidth(160.0f);
+            ImGui::SliderFloat("Zoom", &state.zoom, .01f, 3.0f, "%.2fx");
+            ImGui::SameLine();
+            if (ImGui::Button(PSI_REFRESH " Fit"))
+                state.fitPending = true;
+            ImGui::SameLine();
+            if (ImGui::Button("Copy GraphViz"))
+                ImGui::SetClipboardText(v.graph->DbgDumpGraphviz().c_str());
+            ImGui::SameLine();
+            ImGui::TextDisabled("%zu passes, %zu dependencies | Wheel: zoom, drag: pan", state.activeCount,
+                                state.edgeCount);
+
+            if (!state.activeCount)
+            {
+                ImGui::TextUnformatted("No active passes.");
+                return;
+            }
+
+            ImVec2 graphCenter{state.width * .5f, state.height * .5f};
+
+            ImVec2 canvasSize = ImGui::GetContentRegionAvail();
+            canvasSize.x = std::max(canvasSize.x, 1.0f);
+            canvasSize.y = std::max(canvasSize.y, 1.0f);
+            ImGui::BeginChild("RenderGraphCanvas", canvasSize, true,
+                              ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+            ImVec2 canvasPos = ImGui::GetCursorScreenPos();
+            ImVec2 innerSize = ImGui::GetContentRegionAvail();
+            innerSize.x = std::max(innerSize.x, 1.0f);
+            innerSize.y = std::max(innerSize.y, 1.0f);
+            ImGui::InvisibleButton("RenderGraphDragSurface", innerSize,
+                                   ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonMiddle);
+
+            bool hovered = ImGui::IsItemHovered();
+            ImGuiIO& io = ImGui::GetIO();
+            ImVec2 canvasCenter{canvasPos.x + innerSize.x * 0.5f, canvasPos.y + innerSize.y * 0.5f};
+            if (state.fitPending)
+            {
+                float fitX = std::max(innerSize.x - 60.0f, 1.0f) / state.width;
+                float fitY = std::max(innerSize.y - 60.0f, 1.0f) / state.height;
+                state.zoom = std::clamp(std::min(fitX, fitY), .01f, 1.5f);
+                state.pan = {};
+                state.fitPending = false;
+            }
+            if (hovered && io.MouseWheel != 0.0f)
+            {
+                float oldZoom = state.zoom;
+                float newZoom = std::clamp(oldZoom * (io.MouseWheel > 0.0f ? 1.1f : 1.0f / 1.1f), .01f, 3.0f);
+                float zoomRatio = newZoom / oldZoom;
+                ImVec2 mouseFromCenter{io.MousePos.x - canvasCenter.x - state.pan.x,
+                                       io.MousePos.y - canvasCenter.y - state.pan.y};
+                state.pan.x += mouseFromCenter.x * (1.0f - zoomRatio);
+                state.pan.y += mouseFromCenter.y * (1.0f - zoomRatio);
+                state.zoom = newZoom;
+            }
+            if (ImGui::IsItemActive() &&
+                (ImGui::IsMouseDragging(ImGuiMouseButton_Left) || ImGui::IsMouseDragging(ImGuiMouseButton_Middle)))
+            {
+                state.pan.x += io.MouseDelta.x;
+                state.pan.y += io.MouseDelta.y;
+            }
+
+            auto transform = [&](ImVec2 point)
+            {
+                return ImVec2{
+                    canvasCenter.x + state.pan.x + (point.x - graphCenter.x) * state.zoom,
+                    canvasCenter.y + state.pan.y + (point.y - graphCenter.y) * state.zoom,
+                };
+            };
+
+            ImDrawList* drawList = ImGui::GetWindowDrawList();
+            ImVec2 canvasMax{canvasPos.x + innerSize.x, canvasPos.y + innerSize.y};
+            drawList->AddRectFilled(canvasPos, canvasMax, IM_COL32(18, 18, 18, 255));
+            drawList->PushClipRect(canvasPos, canvasMax, true);
+
+            float gridSpacing = 32.0f * state.zoom;
+            if (gridSpacing >= 8.0f)
+            {
+                float offsetX = std::fmod(canvasCenter.x + state.pan.x, gridSpacing);
+                float offsetY = std::fmod(canvasCenter.y + state.pan.y, gridSpacing);
+                for (float x = canvasPos.x + offsetX; x < canvasMax.x; x += gridSpacing)
+                    drawList->AddLine({x, canvasPos.y}, {x, canvasMax.y}, IM_COL32(255, 255, 255, 12));
+                for (float y = canvasPos.y + offsetY; y < canvasMax.y; y += gridSpacing)
+                    drawList->AddLine({canvasPos.x, y}, {canvasMax.x, y}, IM_COL32(255, 255, 255, 12));
+            }
+
+            for (auto const& edge : edges)
+            {
+                if (!nodes[edge.consumer].used || !nodes[edge.producer].used)
+                    continue;
+                ImVec2 consumer = positions[edge.consumer];
+                ImVec2 producer = positions[edge.producer];
+                ImVec2 start = transform({producer.x + nodeWidth, producer.y + nodeHeight * 0.5f});
+                ImVec2 end = transform({consumer.x, consumer.y + nodeHeight * 0.5f});
+                float middleX = (start.x + end.x) * 0.5f;
+                ImU32 edgeColor = IM_COL32(180, 190, 205, 150);
+                drawList->AddLine(start, {middleX, start.y}, edgeColor, 1.5f);
+                drawList->AddLine({middleX, start.y}, {middleX, end.y}, edgeColor, 1.5f);
+                drawList->AddLine({middleX, end.y}, end, edgeColor, 1.5f);
+                float arrowSize = std::clamp(6.0f * state.zoom, 3.0f, 7.0f);
+                drawList->AddTriangleFilled(end, {end.x - arrowSize, end.y - arrowSize * 0.65f},
+                                            {end.x - arrowSize, end.y + arrowSize * 0.65f}, edgeColor);
+            }
+
+            for (auto const& node : nodes)
+            {
+                if (!node.used)
+                    continue;
+                ImVec2 nodeMin = transform(positions[node.handle]);
+                ImVec2 nodeMax{nodeMin.x + nodeWidth * state.zoom, nodeMin.y + nodeHeight * state.zoom};
+                bool nodeHovered = hovered && io.MousePos.x >= nodeMin.x && io.MousePos.x <= nodeMax.x &&
+                    io.MousePos.y >= nodeMin.y && io.MousePos.y <= nodeMax.y;
+                ImU32 fill = node.epilogue                       ? IM_COL32(45, 150, 70, 255)
+                    : node.queue == RHIDeviceQueueType::Graphics ? IM_COL32(180, 105, 45, 255)
+                                                                 : IM_COL32(45, 135, 95, 255);
+                drawList->AddRectFilled(nodeMin, nodeMax, fill, 5.0f);
+                drawList->AddRect(nodeMin, nodeMax,
+                                  (nodeHovered || selectedPass == int(node.handle)) ? IM_COL32(255, 220, 100, 255)
+                                                                                    : IM_COL32(0, 0, 0, 180),
+                                  5.0f, 0, nodeHovered ? 2.0f : 1.0f);
+
+                if (state.zoom >= 0.55f)
+                {
+                    drawList->PushClipRect({nodeMin.x + 6.0f, nodeMin.y + 3.0f}, {nodeMax.x - 4.0f, nodeMax.y - 3.0f},
+                                           true);
+                    drawList->AddText({nodeMin.x + 7.0f, nodeMin.y + 4.0f}, IM_COL32(255, 255, 255, 255),
+                                      node.name.data(), node.name.data() + node.name.size());
+                    char details[96];
+                    std::snprintf(details, sizeof(details), "#%zu  depth %zu  group %d",
+                                  static_cast<size_t>(node.handle), node.depth, node.groupIndex);
+                    drawList->AddText({nodeMin.x + 7.0f, nodeMin.y + 23.0f}, IM_COL32(235, 235, 235, 190), details);
+                    drawList->PopClipRect();
+                }
+
+                if (nodeHovered && ImGui::IsMouseReleased(0) && !ImGui::IsMouseDragPastThreshold(0))
+                    selectedPass = int(node.handle);
+                if (nodeHovered)
+                {
+                    ImGui::BeginTooltip();
+                    ImGui::TextUnformatted(node.name.data(), node.name.data() + node.name.size());
+                    ImGui::Text("Pass #%zu | Depth %zu | Order %zu | Group %d", static_cast<size_t>(node.handle),
+                                node.depth, node.ord, node.groupIndex);
+                    ImGui::TextUnformatted(node.queue == RHIDeviceQueueType::Graphics ? "Graphics queue"
+                                                                                      : "Compute queue");
+                    for (auto const& edge : edges)
+                        if (edge.consumer == node.handle)
+                            ImGui::BulletText("%s  /  %s", nodes[edge.producer].name.data(), edge.resourceName.data());
+                    ImGui::EndTooltip();
+                }
+            }
+
+            drawList->PopClipRect();
+            ImGui::EndChild();
+        }
+
         void PassCard(CameraView const& v, PassHandle handle, float width, int& selectedPass)
         {
             auto const& pass = v.passes[handle];
@@ -50,6 +247,8 @@ namespace Editor
                 graphTab = 1;
             if (UI::ToolbarTab("Memory", graphTab == 2))
                 graphTab = 2;
+            if (UI::ToolbarTab("Console", graphTab == 3))
+                graphTab = 3;
             ImGui::Separator();
             ImGui::TextDisabled("%s  /  %s", focused ? "Camera B" : "Camera A",
                                 v.pipeline == Pipeline::Raster            ? "Rasterizer"
@@ -57,7 +256,17 @@ namespace Editor
                                                                           : "Realtime PT");
             ImGui::EndMenuBar();
         }
-        if (graphTab == 0 && !v.textures.empty())
+        if (graphTab == 0)
+        {
+            if (UI::ToolbarTab("Graph", !graphResources))
+                graphResources = false;
+            ImGui::SameLine();
+            if (UI::ToolbarTab("Resources", graphResources))
+                graphResources = true;
+            if (!graphResources)
+                DrawGraphCanvas(v, selectedPass);
+        }
+        if (graphTab == 0 && graphResources && !v.textures.empty())
         {
             auto& all = v.textures;
             auto selectedTexture =
@@ -139,26 +348,12 @@ namespace Editor
             }
             ImGui::EndChild();
         }
-        if (graphTab == 1 && ImGui::BeginTable("Pass timings", 2, ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg))
-        {
-            ImGui::TableSetupColumn("Pass");
-            ImGui::TableSetupColumn("GPU time");
-            ImGui::TableHeadersRow();
-            for (auto const& p : v.passes)
-                if (p.used)
-                {
-                    ImGui::TableNextRow();
-                    ImGui::TableSetColumnIndex(0);
-                    ImGui::TextUnformatted(p.name.data());
-                    ImGui::TableSetColumnIndex(1);
-                    if (p.handle < v.times.size())
-                        ImGui::Text("%.3f ms", v.times[p.handle]);
-                }
-            ImGui::EndTable();
-        }
+        if (graphTab == 1)
+            v.DrawProfiler();
         if (graphTab == 2)
-            for (auto const& m : v.memory)
-                ImGui::Text("%s    %.2f MiB", m.name.c_str(), double(m.bytes) / (1024 * 1024));
+            DrawMemory(v);
+        if (graphTab == 3)
+            console.Draw();
         ImGui::End();
     }
 } // namespace Editor

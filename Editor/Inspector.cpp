@@ -1,4 +1,5 @@
 #include <Fonts/PlexSansIcon.h>
+#include <glm/gtc/color_space.hpp>
 #include <imgui_internal.h>
 #include "Style.hpp"
 #include "Workspace.hpp"
@@ -141,6 +142,15 @@ namespace Editor
                 sections.found = true;
                 UI::Property("Render engine");
                 PipelineCombo(v, caps.raytracingInline);
+            }
+            if (sections.Matches("Render image", "export still png hdr"))
+            {
+                sections.found = true;
+                if (ImGui::Button("Render image..."))
+                {
+                    w.renderCamera = int(&v - w.views.data());
+                    w.openRender = true;
+                }
             }
             bool raster = v.pipeline == Pipeline::Raster, progressive = v.pipeline == Pipeline::Progressive;
             if (sections.Show("Viewport", "debug views display output resolution render scale extent matcap"))
@@ -481,13 +491,138 @@ namespace Editor
                 v.reset |= FloatProperty("Aperture ratio", v.lensRatio, .01f, 16);
                 ImGui::EndDisabled();
             }
-            if (sections.Show("Workspace overlays", "floor grid transform gizmos skeleton"))
+            if (sections.Show("Workspace overlays", "floor grid transform gizmos skeleton light BVH bounds"))
             {
                 ImGui::Checkbox("Transform gizmos", &w.gizmos);
                 ImGui::Checkbox("Floor grid", &w.showGrid);
+                ImGui::Checkbox("Light gizmos", &w.showLights);
+                ImGui::Checkbox("Light BVH bounds", &w.showLightBVH);
                 if (w.animation)
                     ImGui::Checkbox("Skeleton overlay", &w.bones);
             }
+        }
+
+        template <typename Color>
+        bool MaterialColor(const char* label, Color& linear)
+        {
+            UI::Property(label);
+            ImGui::PushID(label);
+            auto display = glm::convertLinearToSRGB(linear);
+            bool changed = Color::length() == 4 ? ImGui::ColorEdit4("##color", &display.x, ImGuiColorEditFlags_Float)
+                                                : ImGui::ColorEdit3("##color", &display.x, ImGuiColorEditFlags_Float);
+            if (changed)
+                linear = glm::convertSRGBToLinear(display);
+            ImGui::PopID();
+            return changed;
+        }
+
+        void MaterialProperties(Workspace& w, Sections& sections, bool sceneMaterials = false)
+        {
+            Vector<int> slots(GLOBAL_ALLOC);
+            for (auto const& mesh : w.scene->meshes)
+                if (mesh.node == w.selected && std::find(slots.begin(), slots.end(), mesh.material) == slots.end())
+                    slots.push_back(mesh.material);
+            if ((!sceneMaterials && slots.empty()) || w.scene->materials.empty() ||
+                !sections.Show("Material",
+                               "surface base color metallic roughness emissive normal shader transmission ior specular "
+                               "sheen clearcoat subsurface anisotropy hair textures"))
+                return;
+
+            int& material = w.activeMaterial;
+            if (material < 0 || (!sceneMaterials && std::find(slots.begin(), slots.end(), material) == slots.end()))
+                material = slots.empty() ? 0 : slots.front();
+            UI::Property("Material");
+            if (ImGui::BeginCombo("##slot", w.scene->materialNames[material].c_str()))
+            {
+                int count = int(sceneMaterials ? w.scene->materials.size() : slots.size());
+                for (int i = 0; i < count; ++i)
+                {
+                    int id = sceneMaterials ? i : slots[i];
+                    ImGui::PushID(id);
+                    if (ImGui::Selectable(w.scene->materialNames[id].c_str(), id == material))
+                        material = id;
+                    ImGui::PopID();
+                }
+                ImGui::EndCombo();
+            }
+            ImGui::PushID(material);
+            auto& m = w.scene->materials[material];
+            int shader = int(m.shaderBlockID);
+            UI::Property("Shader");
+            if (ImGui::Combo("##shader", &shader, "Principled\0Hair\0"))
+            {
+                m.shaderBlockID = uint32_t(shader);
+                w.dirty = true;
+            }
+            w.dirty |= MaterialColor("Base color", m.baseColorFactor);
+            UI::Property("Emission");
+            w.dirty |= ImGui::DragFloat3("##emission", &m.emissiveFactor.x, .01f, 0, FLT_MAX);
+            w.dirty |= FloatProperty("Normal scale", m.normalScale, -8, 8);
+            w.dirty |= FloatProperty("IOR", m.ior, 1, 3);
+            if (!shader)
+            {
+                w.dirty |= FloatProperty("Metallic", m.metallicFactor, 0, 1);
+                w.dirty |= FloatProperty("Roughness", m.roughnessFactor, 0, 1);
+                w.dirty |= FloatProperty("Transmission", m.transmissionFactor, 0, 1);
+                w.dirty |= FloatProperty("Specular", m.specularFactor, 0, 1);
+                w.dirty |= MaterialColor("Specular tint", m.specularColorFactor);
+                w.dirty |= FloatProperty("Anisotropy", m.anisotropyStrength, 0, 1);
+                w.dirty |= FloatProperty("Anisotropy rotation", m.anisotropyRotation, -pi<float>(), pi<float>());
+                w.dirty |= MaterialColor("Sheen", m.sheenColorFactor);
+                w.dirty |= FloatProperty("Sheen roughness", m.sheenRoughnessFactor, 0, 1);
+                w.dirty |= FloatProperty("Clearcoat", m.clearcoatFactor, 0, 1);
+                w.dirty |= FloatProperty("Coat roughness", m.clearcoatRoughnessFactor, 0, 1);
+                w.dirty |= FloatProperty("Subsurface", m.subsurfaceFactor, 0, 1);
+                w.dirty |= MaterialColor("Subsurface tint", m.subsurfaceColor);
+                UI::Property("Radius");
+                w.dirty |= ImGui::DragFloat3("##radius", &m.subsurfaceRadius.x, .001f, 0, FLT_MAX);
+                w.dirty |= FloatProperty("Subsurface scale", m.subsurfaceScale, 0, 1);
+            }
+            else
+            {
+                w.dirty |= FloatProperty("Beta M", m.hairBetaM, 0, 1);
+                w.dirty |= FloatProperty("Beta N", m.hairBetaN, 0, 1);
+                w.dirty |= FloatProperty("Alpha", m.hairAlpha, -90, 90);
+            }
+            if (!w.scene->textures.empty() && ImGui::TreeNode("Texture slots"))
+            {
+                auto texture = [&](const char* label, uint32_t& index)
+                {
+                    UI::Property(label);
+                    ImGui::PushID(label);
+                    String preview = index == UINT32_MAX ? String("None") : Format("Texture {}", index);
+                    if (ImGui::BeginCombo("##texture", preview.c_str()))
+                    {
+                        if (ImGui::Selectable("None", index == UINT32_MAX))
+                        {
+                            index = UINT32_MAX;
+                            w.dirty = true;
+                        }
+                        for (uint32_t i = 0; i < w.scene->textures.size(); ++i)
+                            if (ImGui::Selectable(Format("Texture {}", i).c_str(), index == i))
+                            {
+                                index = i;
+                                w.dirty = true;
+                            }
+                        ImGui::EndCombo();
+                    }
+                    ImGui::PopID();
+                };
+                texture("Base color", m.baseColorTexture);
+                texture("Emission", m.emissiveTexture);
+                texture("Normal", m.normalTexture);
+                texture("Metal / roughness", m.metallicRoughnessTexture);
+                texture("Transmission", m.transmissionTexture);
+                texture("Specular", m.specularTexture);
+                texture("Specular tint", m.specularColorTexture);
+                texture("Anisotropy", m.anisotropyTexture);
+                texture("Sheen", m.sheenColorTexture);
+                texture("Sheen roughness", m.sheenRoughnessTexture);
+                texture("Clearcoat", m.clearcoatTexture);
+                texture("Coat roughness", m.clearcoatRoughnessTexture);
+                ImGui::TreePop();
+            }
+            ImGui::PopID();
         }
 
         void ObjectProperties(Workspace& w, Sections& sections)
@@ -512,6 +647,7 @@ namespace Editor
                 UI::Property("Scale");
                 w.dirty |= ImGui::DragFloat3("##scale", &n.rest.scale.x, .01f, 0, 0, "%.2f");
             }
+            MaterialProperties(w, sections);
             for (auto& item : w.scene->lights)
             {
                 if (item.node != w.selected ||
@@ -683,8 +819,8 @@ namespace Editor
             }
             ImGui::EndMenuBar();
         }
-        const char* names[] = {"Render", "Camera", "Object", "Animation"};
-        const char* icons[] = {PSI_PICTURE, PSI_CAMERA, PSI_ARCHIVE, PSI_PLAY_CIRCLE};
+        const char* names[] = {"Render", "Camera", "Object", "Material", "Animation"};
+        const char* icons[] = {PSI_PICTURE, PSI_CAMERA, PSI_ARCHIVE, PSI_ADJUST, PSI_PLAY_CIRCLE};
         float side = UI::Pixels(32);
         if (ImGui::BeginChild("Context rail", {side, 0}, 0, ImGuiWindowFlags_NoScrollbar))
         {
@@ -714,7 +850,7 @@ namespace Editor
             const char* context = view == poseView ? "Editor view" : view ? "Camera B" : "Camera A";
             if (propertiesTab == PropertiesTab::Object)
                 context = selected < 0 ? scene->name.c_str() : scene->nodes[selected].name.c_str();
-            if (propertiesTab == PropertiesTab::Animation)
+            if (propertiesTab == PropertiesTab::Animation || propertiesTab == PropertiesTab::Material)
                 context = scene->name.c_str();
             ImGui::AlignTextToFramePadding();
             ImGui::Text("%s  /  %s", context, names[int(propertiesTab)]);
@@ -732,6 +868,9 @@ namespace Editor
                 break;
             case PropertiesTab::Object:
                 ObjectProperties(*this, sections);
+                break;
+            case PropertiesTab::Material:
+                MaterialProperties(*this, sections, true);
                 break;
             case PropertiesTab::Animation:
                 AnimationProperties(*this, sections);
