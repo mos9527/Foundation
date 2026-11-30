@@ -134,11 +134,11 @@ void BuildRealtimePathTracerRenderGraph(Renderer* renderer, RendererUBO* globals
     if constexpr (FOUNDATION_WITH_NRD)
     {
         DenoiserGuides = {
-            .normalRoughness = createGuide("NRD Normal Roughness", kPTDenoiserNormalFormat),
+            .surface = {.normalRoughness = createGuide("NRD Normal Roughness", kRelaxNormalFormat),
+                        .linearDepth = createGuide("PT Guide Linear Depth", kRelaxDepthFormat),
+                        .temporalSupported = !gpu.hasDynamicGeometry && !gpu.hasDynamicTextures},
             .diffuseFactor = createGuide("NRD Diffuse Material Factor", kPTDenoiserGuideFormat),
             .specularFactor = createGuide("NRD Specular Material Factor", kPTDenoiserGuideFormat),
-            .linearDepth = createGuide("PT Guide Linear Depth", kPTDenoiserDepthFormat),
-            .temporalSupported = !gpu.hasDynamicGeometry && !gpu.hasDynamicTextures,
         };
     }
     ResourceHandle EnvMapSampler = renderer->CreateSampler({
@@ -297,12 +297,12 @@ void BuildRealtimePathTracerRenderGraph(Renderer* renderer, RendererUBO* globals
             {
                 RHITextureViewDesc const guideView{.format = kPTDenoiserGuideFormat,
                                                    .range = RHITextureSubresourceRange::Create()};
-                r->BindTextureUAV(self, DenoiserGuides.normalRoughness, "denoiserNormalRoughness", pipelineStage,
-                                  {.format = kPTDenoiserNormalFormat, .range = guideView.range});
+                r->BindTextureUAV(self, DenoiserGuides.surface.normalRoughness, "denoiserNormalRoughness", pipelineStage,
+                                  {.format = kRelaxNormalFormat, .range = guideView.range});
                 r->BindTextureUAV(self, DenoiserGuides.specularFactor, "denoiserSpecularFactor", pipelineStage, guideView);
                 r->BindTextureUAV(self, DenoiserGuides.diffuseFactor, "denoiserDiffuseFactor", pipelineStage, guideView);
-                r->BindTextureUAV(self, DenoiserGuides.linearDepth, "denoiserLinearDepth", pipelineStage,
-                                  {.format = kPTDenoiserDepthFormat, .range = RHITextureSubresourceRange::Create()});
+                r->BindTextureUAV(self, DenoiserGuides.surface.linearDepth, "denoiserLinearDepth", pipelineStage,
+                                  {.format = kRelaxDepthFormat, .range = RHITextureSubresourceRange::Create()});
             }
             r->BindTextureSampler(self, EnvMapSampler, "gEnvMapSampler");
             r->BindDescriptorSetRead(self, "gTextures2D", gpu.textures2D->GetDescriptorSetLayout());

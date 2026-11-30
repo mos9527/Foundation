@@ -1,38 +1,79 @@
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -399,7 +399,14 @@
-     message(STATUS "NRD_EMBEDS_DXIL_SHADERS")
- endif()
- if(NRD_EMBEDS_SPIRV_SHADERS)
--    list(APPEND SHADERMAKE_COMMANDS COMMAND ${SHADERMAKE_PATH} -p SPIRV --compiler "${SHADERMAKE_DXC_VK_PATH}" ${SHADERMAKE_GENERAL_ARGS})
-+    # Match the packed constant buffers and runtime-selected image formats used by NRD.
-+    list(APPEND SHADERMAKE_COMMANDS COMMAND ${SHADERMAKE_PATH} -p SPIRV --compiler "${SHADERMAKE_SLANG_PATH}"
-+        --slang --slangHLSL --vulkanMemoryLayout dx
-+        -X "-Wno-30081 -default-image-format-unknown" ${SHADERMAKE_GENERAL_ARGS})
-+    # These generated headers are included by the NRD C++ library.
-+    file(GLOB SPIRV_HEADERS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}/Shaders" "Shaders/*.cs.hlsl")
-+    list(TRANSFORM SPIRV_HEADERS REPLACE "\\.hlsl$" ".spirv.h")
-+    list(TRANSFORM SPIRV_HEADERS PREPEND "${NRD_SHADERS_PATH}/")
-     message(STATUS "NRD_EMBEDS_SPIRV_SHADERS")
- endif()
- if(NRD_EMBEDS_DXBC_SHADERS)
-@@ -412,6 +419,8 @@
- add_custom_target(NRDShaders
-     ALL
-         ${SHADERMAKE_COMMANDS}
-+    BYPRODUCTS
-+        ${SPIRV_HEADERS}
-     DEPENDS
-         ShaderMake
-     WORKING_DIRECTORY
+@@ -118,7 +118,11 @@
+ # Download dependencies
+ set(DEPS)
+
+-if(NOT TARGET ShaderMake)
++if(NRD_EMBEDS_SPIRV_SHADERS OR NRD_EMBEDS_DXIL_SHADERS OR NRD_EMBEDS_DXBC_SHADERS)
++    set(shader_blob_library ShaderMakeBlob)
++endif()
++
++if(shader_blob_library AND NOT TARGET ShaderMake)
+     # ShaderMake
+     option(SHADERMAKE_TOOL "" ON)
+
+@@ -261,7 +265,7 @@
+ target_link_libraries(NRD
+     PRIVATE
+         MathLib
+-        ShaderMakeBlob
++        ${shader_blob_library}
+ )
+ target_include_directories(NRD
+     PUBLIC
+@@ -349,6 +353,11 @@
+         FOLDER "NRD"
+ )
+
++# External shader integrations consume PipelineDesc::shaderIdentifier.
++if(NOT shader_blob_library)
++    return()
++endif()
++
+ # Shaders
+ file(GLOB_RECURSE SHADERS
+     "Shaders/*.hlsl"
 --- a/Shaders/NRD.hlsli
 +++ b/Shaders/NRD.hlsli
 @@ -786,7 +786,7 @@
  //   - PROS: flexible and easy to use ( assuming simple helpers are provided )
  //   - CONS: negligible overhead from the new input
- 
+
 -#define _NRD_INF_INTERNAL 3.40282347e+38
 +#define _NRD_INF_INTERNAL asfloat(0x7f7fffffu)
- 
+
  float NRD_FrontEnd_SpecHitDistAveraging_Begin( )
  {
+--- a/Source/InstanceImpl.h
++++ b/Source/InstanceImpl.h
+@@ -14,7 +14,17 @@
+
+ #include "StdAllocator.h"
+
+-#include "ShaderMake/ShaderBlob.h"
++#if NRD_EMBEDS_SPIRV_SHADERS || NRD_EMBEDS_DXIL_SHADERS || NRD_EMBEDS_DXBC_SHADERS
++#    include "ShaderMake/ShaderBlob.h"
++#else
++#    include <cstdio>
++namespace ShaderMake {
++struct ShaderConstant {
++    const char* name;
++    const char* value;
++};
++}
++#endif
+ #include "Timer.h"
+ #include "ml.h"
+ #include "ml.hlsli"
+--- a/Source/InstanceImpl.cpp
++++ b/Source/InstanceImpl.cpp
+@@ -612,5 +612,8 @@
+ #elif NRD_EMBEDS_SPIRV_SHADERS
+         if (pipeline.computeShaderSPIRV.bytecode == pipelineDesc.computeShaderSPIRV.bytecode)
+             break;
++#else
++        if (strcmp(pipeline.shaderIdentifier, pipelineDesc.shaderIdentifier) == 0)
++            break;
+ #endif
+     }

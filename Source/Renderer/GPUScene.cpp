@@ -438,8 +438,7 @@ void GPUSceneImpl::FlushDirectGeometryUpload()
 
 GPUScene::GPUScene(RHIDevice* device, JobSystem* jobs, Allocator* allocator, GPUSceneDesc const& desc,
                    AllocatorStack* frameScratch) :
-    mCommittedInstances(allocator), mCommittedLights(allocator), mCommittedMaterials(allocator),
-    mTLASInstanceMap(allocator)
+    mCommittedInstances(allocator), mCommittedLights(allocator), mCommittedMaterials(allocator)
 {
     mImpl = ConstructUnique<GPUSceneImpl>(allocator, *this, device, jobs, allocator, desc, frameScratch);
 }
@@ -3167,7 +3166,6 @@ GPUScene::TLASBuildResult GPUSceneImpl::BuildTLAS(RHICommandList* cmd, bool upda
         return res;
     };
 
-    owner.mTLASInstanceMap.clear();
     uint32_t const instanceBytes = mTLASInstanceStride * std::max(totalInstances, 1u);
     auto [pInstances, instancesOffset] = mTLASInstances.Allocate(instanceBytes, 16u);
     auto instanceRange = mTLASInstances.Resolve(instancesOffset, instanceBytes);
@@ -3179,11 +3177,12 @@ GPUScene::TLASBuildResult GPUSceneImpl::BuildTLAS(RHICommandList* cmd, bool upda
             if (!GeometryReady(inst.resourceIndex))
                 continue;
             Geometry const* g = &mGeometry[inst.resourceIndex];
-            auto data = ConvertInstance(inst, static_cast<uint32_t>(owner.mTLASInstanceMap.size()));
+            // Ray queries index the scene buffer and compare with raster pick IDs.
+            // An earlier instance can still be waiting for its BLAS.
+            auto data = ConvertInstance(inst, i);
             data.blas = (!g->dynamic && g->type == kGSInstanceTypeCurve)
                 ? mCurveBLASes[g->blas].Get() : mBLASes[g->blas].Get();
             pInstances += mDevice->WriteAccelerationStructureInstanceData(data, pInstances);
-            owner.mTLASInstanceMap.push_back(i);
         }
         for (uint32_t i = 0; i < owner.mCommittedLights.size(); ++i)
         {
@@ -3345,7 +3344,6 @@ void GPUSceneImpl::Reset()
     owner.mCommittedInstances.clear();
     owner.mCommittedLights.clear();
     owner.mCommittedMaterials.clear();
-    owner.mTLASInstanceMap.clear();
     mMaterialBuffer.Reset();
     mInstanceBuffer.Reset();
     mLightBuffer.Reset();

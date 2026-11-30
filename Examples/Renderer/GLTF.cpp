@@ -122,6 +122,10 @@ int main(int argc, char** argv)
         Println("\t-w, --width <px>\t\tOutput width (default: 1920)");
         Println("\t    --height <px>\tOutput height (default: 1080)");
         Println("\t-s, --samples <n>\tPath-tracer samples to accumulate (default: 256)");
+        Println("\t    --ssr, --ssgi, --rts\tEnable screen reflections, diffuse GI, or RT shadows (default on)");
+        Println("\t    --no-ssr, --no-ssgi, --no-rts\tDisable reflections, diffuse GI, or RT shadows");
+        Println("\t    --no-raster-denoise\tShow raw sampled direct lighting and diffuse GI");
+        Println("\t    --no-raster-history\tRun raster RELAX with spatial filtering only");
         Println("\t-g, --gpu <id>\t\tSpecify GPU device index");
         Println("\t-l, --list-gpus\t\tList available GPU devices");
         return 0;
@@ -202,7 +206,21 @@ int main(int argc, char** argv)
         RendererUBO ubo{.adaptiveThreshold = 0.10f};
         ubo.ptSamplesPerPixel = 1;
 
-        RendererConfig cfg{};        
+        RendererConfig cfg{};
+        cfg.rasterDenoise = !cmdl[{"--no-raster-denoise"}];
+        cfg.rasterDenoiseTemporal = !cmdl[{"--no-raster-history"}];
+        if (cmdl[{"--ssr"}])
+            cfg.viewFlags |= ViewFlagsBits::EnableRasterRTScreenReflections;
+        if (cmdl[{"--ssgi"}])
+            cfg.viewFlags |= ViewFlagsBits::EnableRasterRTScreenIndirect;
+        if (cmdl[{"--rts"}])
+            cfg.viewFlags |= ViewFlagsBits::EnableRasterRTShadows;
+        if (cmdl[{"--no-ssr"}])
+            cfg.viewFlags &= ~ViewFlagsBits::EnableRasterRTScreenReflections;
+        if (cmdl[{"--no-ssgi"}])
+            cfg.viewFlags &= ~ViewFlagsBits::EnableRasterRTScreenIndirect;
+        if (cmdl[{"--no-rts"}])
+            cfg.viewFlags &= ~ViewFlagsBits::EnableRasterRTShadows;
         FExampleOrbitCamera camera{.center = {0.0f, 0.5f, 0.0f},
                                    .radius = 5.0f,
                                    .rot = normalize(angleAxis(radians(-18.0f), float3(1, 0, 0))),

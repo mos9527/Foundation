@@ -11,20 +11,17 @@ set(nrd_available OFF)
 if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.30)
     set(nrd_available ON)
 endif()
-option(FOUNDATION_WITH_NRD "Build NVIDIA NRD for the realtime path tracer" ${nrd_available})
+option(FOUNDATION_WITH_NRD "Build NVIDIA NRD for realtime path tracing and raster indirect lighting" ${nrd_available})
 if(FOUNDATION_WITH_NRD)
     if(NOT nrd_available)
         message(FATAL_ERROR "NVIDIA NRD requires CMake 3.30+")
     endif()
-    set(SHADERMAKE_FIND_COMPILERS OFF)
-    set(SHADERMAKE_SLANG_PATH "${SLANGC_EXECUTABLE}")
     set(NRD_STATIC_LIBRARY ON)
-    set(NRD_EMBEDS_SPIRV_SHADERS ON)
-    set(NRD_NORMAL_ENCODING 2) # R10G10B10A2_UNORM, as bound by RealtimePathtracer
+    set(NRD_EMBEDS_SPIRV_SHADERS OFF)
+    set(NRD_NORMAL_ENCODING 2) # R10G10B10A2_UNORM, for RELAX normal/roughness guides
     set(NRD_EMBEDS_DXIL_SHADERS OFF)
     set(NRD_EMBEDS_DXBC_SHADERS OFF)
     set(NRD_SUPPORTS_QUAD_INTRINSICS OFF)
-    set(NRD_SHADERS_PATH "${CMAKE_CURRENT_BINARY_DIR}/NRDShaders")
     # Changing the patch must also rerun FetchContent's patch step in an existing build.
     set(nrd_patch "${FOUNDATION_ROOT_DIR}/ThirdParty/nrd-slang.patch")
     file(SHA256 "${nrd_patch}" nrd_patch_hash)
@@ -35,7 +32,7 @@ if(FOUNDATION_WITH_NRD)
         GIT_TAG v4.18.0
         GIT_SHALLOW TRUE
         PATCH_COMMAND
-            "${GIT_EXECUTABLE}" restore --source=HEAD -- CMakeLists.txt Shaders/NRD.hlsli
+            "${GIT_EXECUTABLE}" restore --source=HEAD -- CMakeLists.txt Shaders/NRD.hlsli Source/InstanceImpl.h Source/InstanceImpl.cpp
             COMMAND "${GIT_EXECUTABLE}" apply --ignore-whitespace "${nrd_build_patch}"
     )
     FetchContent_MakeAvailable(nrd)
@@ -78,12 +75,15 @@ target_include_directories(Foundation_GPUScene PUBLIC
 add_library(Foundation_Rasterizer STATIC
     Rasterizer.cpp
     Rasterizer/GTAO.cpp
+    Rasterizer/RTScreenReflections.cpp
+    Rasterizer/RTScreenIndirect.cpp
     Rasterizer/TAA.cpp
 )
 target_link_libraries(Foundation_Rasterizer PUBLIC
     Foundation_GPUScene
     Foundation_RenderUtils
 )
+target_compile_definitions(Foundation_Rasterizer PUBLIC FOUNDATION_WITH_NRD=$<BOOL:${FOUNDATION_WITH_NRD}>)
 target_include_directories(Foundation_Rasterizer PUBLIC ..)
 
 add_library(Foundation_ProgressivePathtracer STATIC
@@ -104,8 +104,12 @@ target_link_libraries(Foundation_RealtimePathtracer PUBLIC
 )
 target_compile_definitions(Foundation_RealtimePathtracer PUBLIC FOUNDATION_WITH_NRD=$<BOOL:${FOUNDATION_WITH_NRD}>)
 if(FOUNDATION_WITH_NRD)
-    target_sources(Foundation_RealtimePathtracer PRIVATE PathtracerDenoiser.cpp)
-    target_link_libraries(Foundation_RealtimePathtracer PRIVATE NRD)
+    add_library(Foundation_RELAX STATIC PathtracerDenoiser.cpp)
+    target_link_libraries(Foundation_RELAX PUBLIC Foundation_GPUScene PRIVATE NRD)
+    add_dependencies(Foundation_RELAX Foundation_NRDShaders)
+    target_link_libraries(Foundation_RealtimePathtracer PRIVATE Foundation_RELAX)
+    target_link_libraries(Foundation_Rasterizer PRIVATE Foundation_RELAX)
+    target_sources(Foundation_Rasterizer PRIVATE Rasterizer/RTScreenDenoise.cpp)
 endif()
 target_include_directories(Foundation_RealtimePathtracer PUBLIC ..)
 

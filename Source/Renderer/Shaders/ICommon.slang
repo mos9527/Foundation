@@ -353,6 +353,7 @@ public struct UBO
     public float rasterRTShadowBias;
     public float rasterMinLightTileIncidentEnergy;
     public uint32_t ptDenoiseHistoryEpoch;
+    public float2 rasterJitterNDC;
 };
 
 public struct PostprocessUBO

@@ -156,7 +156,7 @@ int main(int argc, char** argv)
         RendererUBO ubo{};
         RendererConfig cfg{.cullFlags{CullFlagsBits::Frustum | CullFlagsBits::Backface}};
         if (!ctx.device->GetCapabilities().raytracingInline)
-            cfg.viewFlags &= ~ViewFlagsBits::EnableRasterRTShadows;
+            cfg.viewFlags &= ~kRasterRTFeatures;
 
         FExampleOrbitCamera camera{.center = {0.0f, 5.0f, 0.0f},
                                    .radius = 20.0f,

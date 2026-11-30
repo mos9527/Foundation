@@ -1,0 +1,37 @@
+import ILight;
+import IMath;
+import ICommon;
+import IFlags;
+import IGPUScene;
+
+public LightLiSample SampleAnalyticLight(GSLight gl, LightSampleContext ctx, float2 u)
+{
+    SampledSpectrum Lemit = SampledSpectrum(gl.color * gl.power);
+    switch (GSLightType(gl)) {
+    case kGSLightTypeDirectional: {
+        DistantLight light = DistantLight(Lemit, gl.direction, gl.params.x);
+        return light.Sample_Li(ctx, u);
+    }
+    case kGSLightTypePoint: {
+        PointLight light = PointLight(Lemit, gl.position, gl.params.x);
+        return light.Sample_Li(ctx, u);
+    }
+    case kGSLightTypeSpot: {
+        SpotLight light = SpotLight(Lemit, gl.position, gl.direction,
+            acos(gl.params.z), acos(gl.params.y), gl.params.x);
+        return light.Sample_Li(ctx, u);
+    }
+    case kGSLightTypeDisk: {
+        DiskLight light = DiskLight(Lemit, gl.position, gl.dpdu, gl.dpdv, gl.params.xy,
+                                    GSLightHasFlag(gl, uint32_t(GSLightFlagsBits.TwoSided)));
+        return light.Sample_Li(ctx, u);
+    }
+    case kGSLightTypeRect: {
+        RectLight light = RectLight(Lemit, gl.position,
+            gl.dpdu, gl.dpdv, GSLightHasFlag(gl, uint32_t(GSLightFlagsBits.TwoSided)));
+        return light.Sample_Li(ctx, u);
+    }
+    default:
+        return LightLiSample();
+    }
+}

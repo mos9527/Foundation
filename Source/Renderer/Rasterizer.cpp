@@ -1,4 +1,7 @@
 #include "Rasterizer.hpp"
+#include "Rasterizer/RTScreenIndirect.hpp"
+#include "Rasterizer/RTScreenDenoise.hpp"
+#include "Rasterizer/RTScreenReflections.hpp"
 #include <RenderUtils/CSClearBuffer.hpp>
 #include <RenderUtils/CSMipGeneration.hpp>
 #include <RenderUtils/PSFullscreen.hpp>
@@ -40,7 +43,7 @@ constexpr size_t kMaxInstanceCount = 65536;
 constexpr size_t kMaxDynamicDraws = 4096; // dynamic geometry instances drawn per frame (raster)
 constexpr size_t kMaxCurveDraws = 4096; // curve (DOTS) instances drawn per frame (raster)
 const ViewFlags kDisableRTBuildFlags = ViewFlagsBits::Overdraw | ViewFlagsBits::Meshlet | ViewFlagsBits::BaseColor |
-    ViewFlagsBits::Normal | ViewFlagsBits::Position | ViewFlagsBits::Matcap | ViewFlagsBits::LightTiles;
+    ViewFlagsBits::Normal | ViewFlagsBits::Position | ViewFlagsBits::Matcap | ViewFlagsBits::LightTiles | ViewFlagsBits::TextureLOD;
 const RHIResourceFormat kGBufferNormalFormat = RHIResourceFormat::A2B10G10R10Unorm;
 
 static void BuildRasterFeature(RasterFeatureContext& ctx, RasterInjectionPoint point,
@@ -160,8 +163,15 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                 cmd->FillBuffer(r->DerefResource(IndirectTaskCounter).Get<RHIBuffer*>(), 0u);
         });
     bool disableRT = cfg.viewFlags & kDisableRTBuildFlags;
-    bool useRTShadows = (cfg.viewFlags & ViewFlagsBits::EnableRasterRTShadows) && !disableRT && hasTLAS;
-    uint32_t lightingViewFlags = useRTShadows ? cfg.viewFlags : (cfg.viewFlags & ~ViewFlagsBits::EnableRasterRTShadows);
+    bool const hasInlineRT = hasTLAS && renderer->GetDevice()->GetCapabilities().raytracingInline;
+    bool useRTShadows = (cfg.viewFlags & ViewFlagsBits::EnableRasterRTShadows) && !disableRT && hasInlineRT;
+    bool useRTReflections = (cfg.viewFlags & ViewFlagsBits::EnableRasterRTScreenReflections) && !disableRT && hasInlineRT;
+    bool useRTIndirect = (cfg.viewFlags & ViewFlagsBits::EnableRasterRTScreenIndirect) && !disableRT && hasInlineRT;
+    uint32_t lightingViewFlags = cfg.viewFlags;
+    if (!useRTShadows)
+        lightingViewFlags &= ~to_integer(ViewFlagsBits::EnableRasterRTShadows);
+    if (!useRTReflections)
+        lightingViewFlags &= ~to_integer(ViewFlagsBits::EnableRasterRTScreenReflections);
     ViewFlags gbufferViewFlags = cfg.viewFlags;
     if (cfg.forceTextureLOD0)
         gbufferViewFlags |= ViewFlagsBits::ForceTextureLOD0;
@@ -841,6 +851,20 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                                    RHITextureUsageBits::TransferSource | RHITextureUsageBits::RenderTarget,
                                .extent = {w, h, 1},
                                .format = RHIResourceFormat::R16G16B16A16SignedFloat});
+            bool const useRelax = FOUNDATION_WITH_NRD && cfg.rasterDenoise && (useRTShadows || useRTIndirect || useRTReflections);
+            const bool separateDirect = useRelax && useRTShadows;
+            RasterDirectSamples direct;
+            if (separateDirect)
+            {
+                RHITextureDesc desc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage,
+                                    .extent = {w, h, 1}, .format = RHIResourceFormat::R16G16B16A16SignedFloat};
+                direct.diffuse = renderer->CreateResource("Sampled direct diffuse", desc);
+                direct.specular = renderer->CreateResource("Sampled direct specular", desc);
+            }
+            auto shadowMaterialSampler = useRTShadows || useRTReflections
+                ? renderer->CreateSampler(MakeTextureSamplerDesc(cfg)) : kInvalidHandle;
+            RasterReflectionResources reflectionResources = useRTReflections
+                ? CreateRasterReflectionResources(renderer, {w, h}, !useRelax) : RasterReflectionResources{};
             auto LUTSampler = renderer->CreateSampler({.addressMode = {
                                                            .u = RHIDeviceSampler::SamplerDesc::AddressMode::ClampToEdge,
                                                            .v = RHIDeviceSampler::SamplerDesc::AddressMode::ClampToEdge,
@@ -899,8 +923,8 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                         r->CmdDispatch(self, cmd, {cdata.w, cdata.h, 1});
                     });
             }
-            // Shadows require AS updates
-            if (useRTShadows)
+            // All three inline ray consumers share the current scene TLAS.
+            if (useRTShadows || useRTReflections || useRTIndirect)
                 BuildGPUSceneAccelerationStructureUpdatePass(renderer, gpu);
             renderer->CreatePass(
                 "Lighting", RHIDeviceQueueType::Graphics, 0u,
@@ -908,8 +932,25 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                 {
                     uint32_t lightingFlags = lightingViewFlags |
                         (hasAmbientOcclusion ? to_integer(ViewFlagsBits::EnableRasterAmbientOcclusion) : 0u);
+                    auto shader = useRTReflections ? "Data/Shaders/ECSLighting_Reflections.spv" :
+                        useRTShadows ? "Data/Shaders/ECSLighting.spv" : "Data/Shaders/ECSLighting_NoRT.spv";
+                    if (separateDirect)
+                        shader = useRTReflections ? "Data/Shaders/ECSLighting_DirectReflections.spv" :
+                                                    "Data/Shaders/ECSLighting_Direct.spv";
                     r->BindShader(self, RHIShaderStageBits::Compute, "main",
-                                  r->GetApplication()->ResolveRelativePathBase("Data/Shaders/ECSLighting.spv"), AsBytes(AsSpan(lightingFlags)));
+                                  r->GetApplication()->ResolveRelativePathBase(shader), AsBytes(AsSpan(lightingFlags)));
+                    if (separateDirect)
+                    {
+                        RHITextureViewDesc const view{.format = RHIResourceFormat::R16G16B16A16SignedFloat,
+                                                      .range = RHITextureSubresourceRange::Create()};
+                        r->BindTextureUAV(self, direct.diffuse, "sampledDiffuseOutput", RHIPipelineStageBits::ComputeShader, view);
+                        r->BindTextureUAV(self, direct.specular, "sampledSpecularOutput", RHIPipelineStageBits::ComputeShader, view);
+                    }
+                    if (useRTReflections)
+                        r->BindTextureUAV(self, reflectionResources.environmentSpecular, "environmentSpecularOutput",
+                                          RHIPipelineStageBits::ComputeShader,
+                                          {.format = RHIResourceFormat::R16G16B16A16SignedFloat,
+                                           .range = RHITextureSubresourceRange::Create()});
                     r->BindBufferUniform(self, GlobalUBO.Current(), RHIPipelineStageBits::ComputeShader, "globalParams");
                     r->BindTextureSRV(self, GBufferRT0, "RT0", RHIPipelineStageBits::ComputeShader,
                                       RHITextureViewDesc{.format = RHIResourceFormat::R8G8B8A8Unorm,
@@ -924,7 +965,16 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                                       RHITextureViewDesc{.format = RHIResourceFormat::D32SignedFloat,
                                                          .range = RHITextureSubresourceRange::Create(
                                                              RHITextureAspectFlagBits::Depth)});
-                    r->BindAccelerationStructureSRV(self, TLAS, RHIPipelineStageBits::ComputeShader, "AS");
+                    if (useRTShadows || useRTReflections)
+                    {
+                        constexpr auto stage = RHIPipelineStageBits::ComputeShader;
+                        r->BindAccelerationStructureSRV(self, TLAS, stage, "AS");
+                        r->BindBufferStorageRead(self, InstanceBuffer, stage, "instances");
+                        r->BindBufferStorageRead(self, MaterialBuffer, stage, "materials");
+                        r->BindBufferStorageRead(self, PrimitiveBuffer, stage, "staticPrimitives");
+                        r->BindBufferStorageRead(self, DynamicPrimitiveBuffer, stage, "dynamicPrimitives");
+                        r->BindTextureSampler(self, shadowMaterialSampler, "materialSampler");
+                    }
                     r->BindBufferStorageRead(self, LightBuffer, RHIPipelineStageBits::ComputeShader, "lights");
                     r->BindTextureSampler(self, LUTSampler, "gLutSampler");
                     r->BindTextureSRV(self, effectCtx.ambientOcclusion, "ambientOcclusion",
@@ -945,6 +995,16 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                     r->CmdBindDescriptorSet(self, cmd, "gTextures2D", gpu.textures2D->GetDescriptorSet());
                     r->CmdDispatch(self, cmd, {w, h, 1});
                 });
+            if (useRTIndirect && !useRelax)
+                BuildRasterRTScreenIndirect(effectCtx);
+#if FOUNDATION_WITH_NRD
+            if (useRelax)
+                BuildRasterRTScreenDenoise(effectCtx, reflectionResources.environmentSpecular, direct,
+                                           useRTIndirect, useRTReflections,
+                                           !gpu.hasDynamicGeometry && !gpu.hasDynamicTextures);
+#endif
+            if (useRTReflections && !useRelax)
+                BuildRasterRTScreenReflections(effectCtx, reflectionResources);
             BuildRasterFeature(effectCtx, RasterInjectionPoint::AfterLighting, features);
             out.diffuse = effectCtx.diffuse;
             out.specular = effectCtx.specular;

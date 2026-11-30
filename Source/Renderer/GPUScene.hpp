@@ -383,9 +383,7 @@ public:
     [[nodiscard]] uint32_t GetInstanceCount() const { return static_cast<uint32_t>(mCommittedInstances.size()); }
     [[nodiscard]] uint32_t InstanceFromTLAS(uint32_t tlasID) const
     {
-        if (tlasID >= mTLASInstanceMap.size())
-            return UINT32_MAX;
-        return mTLASInstanceMap[tlasID];
+        return tlasID < mCommittedInstances.size() ? tlasID : UINT32_MAX;
     }
     [[nodiscard]] GSLight GetLight(uint32_t index) const
     {
@@ -451,8 +449,6 @@ private:
     Vector<GSInstance> mCommittedInstances;
     Vector<GSLight> mCommittedLights;
     Vector<GSMaterial> mCommittedMaterials;
-    // TLAS instanceID -> committed instance index
-    Vector<uint32_t> mTLASInstanceMap;
     RHIDeviceScopedHandle<RHIAccelerationStructure> mTLAS;
     uint32_t mLastTLASInstancesCount{0};
     // Shared default resources

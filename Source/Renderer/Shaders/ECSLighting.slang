@@ -5,6 +5,10 @@ import IBxDF;
 import IBSDF;
 import IFlags;
 import IMath;
+import IScreenSpace;
+import ILight;
+import IAnalyticLight;
+import ISceneRay;
 [[SpecializationConstant]] int flags;
 
 uniform UBO globalParams;
@@ -16,7 +20,30 @@ Texture2D<float> depth;
 Texture2D<float> ambientOcclusion;
 RWTexture2D<float4> diffuseOutput;
 RWTexture2D<float4> specularOutput;
+#ifndef RASTER_RT_SHADOWS
+#define RASTER_RT_SHADOWS 1
+#endif
+#ifndef RASTER_SEPARATE_DIRECT
+#define RASTER_SEPARATE_DIRECT 0
+#endif
+#ifndef RASTER_REFLECTIONS
+#define RASTER_REFLECTIONS 0
+#endif
+#if RASTER_RT_SHADOWS
 RaytracingAccelerationStructure AS;
+ByteAddressBuffer instances;
+ByteAddressBuffer materials;
+ByteAddressBuffer staticPrimitives;
+ByteAddressBuffer dynamicPrimitives;
+SamplerState materialSampler;
+#endif
+#if RASTER_SEPARATE_DIRECT
+RWTexture2D<float4> sampledDiffuseOutput;
+RWTexture2D<float4> sampledSpecularOutput;
+#endif
+#if RASTER_REFLECTIONS
+RWTexture2D<float4> environmentSpecularOutput;
+#endif
 
 static const uint kMeshMask = 0x01;
 static const uint kCurveMask = 0x04;
@@ -52,22 +79,50 @@ bool PointSpotIntersectsAABB(GSLight light, TileBounds bounds)
     return distanceSquared <= radiusSquared;
 }
 
-bool shadow(float3 p, float3 l, float tMax = INF)
+#if RASTER_RT_SHADOWS
+bool HasSampleableExtent(GSLight light, uint type, float3 p)
 {
+    if (type == kGSLightTypeDisk || type == kGSLightTypeRect)
+        return true;
+    if (light.params.x <= 0)
+        return false;
+    if (type == kGSLightTypeDirectional)
+        return cos(0.5f * light.params.x) < 1.0f;
+    // Treat a sphere as punctual when its angular extent rounds away in the float ray intersection.
+    return light.params.x * light.params.x > 1e-6f * LengthSquared(light.position - p);
+}
+
+bool Shadowed(uint2 pixel, float3 p, float3 n, float3 wi, float distance)
+{
+    float3 facing = dot(n, wi) >= 0 ? n : -n;
     RayDesc ray;
-    ray.Origin = p;
-    ray.Direction = l;
+    ray.Origin = OffsetRay(p + facing * globalParams.rasterRTShadowBias, facing);
+    ray.Direction = wi;
     ray.TMin = EPS_TMin;
-    ray.TMax = tMax;
+    ray.TMax = distance;
+    if (distance < INF)
+    {
+        // Aim from the biased origin to the actual emitter sample.
+        float3 toEmitter = (p - ray.Origin) + distance * wi;
+        float lengthToEmitter = length(toEmitter);
+        if (lengthToEmitter <= 2 * EPS_TMin)
+            return false;
+        ray.Direction = toEmitter / lengthToEmitter;
+        ray.TMax = lengthToEmitter - EPS_TMin;
+    }
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
     q.TraceRayInline(AS, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, kMeshMask | kCurveMask, ray);
-    while (q.Proceed()){
-        // Not alpha tested. A hit is a shadow.
-        q.CommitNonOpaqueTriangleHit();
+    while (q.Proceed())
+    {
+        if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
+            SceneCandidateCovered(globalParams, instances, materials, staticPrimitives, dynamicPrimitives,
+                materialSampler, q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(),
+                ray.Origin + ray.Direction * q.CandidateTriangleRayT(), pixel))
+            q.CommitNonOpaqueTriangleHit();
     }
-    bool hit = q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
-    return hit;
+    return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
+#endif
 
 float EnvLightAzimuth()
 {
@@ -105,13 +160,9 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
 
     bool hasSurface = validPixel && ndcDepth > EPS;
     float3 p = 0.0f;
-    if (hasSurface) {
-        float4 ndcPosition = float4(tid.xy / float2(globalParams.fbWidth, globalParams.fbHeight), ndcDepth, 1.0f);
-        ndcPosition.y = 1 - ndcPosition.y;
-        ndcPosition.xy = ndcPosition.xy * 2.0f - 1.0f;
-        float4 wsPosition = mul(globalParams.inverseViewProj, ndcPosition);
-        p = wsPosition.xyz / wsPosition.w;
-    }
+    if (hasSurface)
+        p = ReconstructScreenPosition(tid, ndcDepth, float2(globalParams.fbWidth, globalParams.fbHeight),
+                                      globalParams.inverseViewProj);
 
     const uint bypassLightingFlags = uint32_t(ViewFlagsBits.BaseColor) | uint32_t(ViewFlagsBits.Meshlet) |
                                      uint32_t(ViewFlagsBits.TextureLOD) | uint32_t(ViewFlagsBits.Normal) |
@@ -164,6 +215,10 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
     if (!validPixel)
         return;
 
+#if RASTER_SEPARATE_DIRECT
+    sampledDiffuseOutput[tid] = 0;
+    sampledSpecularOutput[tid] = 0;
+#endif
     if (showLightTiles) {
         float load = saturate(log2(float(tileLightCount) + 1.0f) / log2(float(kTileLightCapacity) + 1.0f));
         float3 tileColor = lerp(float3(0.0f, 0.08f, 0.35f), float3(0.0f, 1.0f, 0.15f),
@@ -245,7 +300,11 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
 
         bool useFullLightList = tileLightOverflow != 0u;
         uint lightCount = useFullLightList ? globalParams.lights.count : min(tileLightCount, kTileLightCapacity);
-        // TODO: Area lights. That's probably going to be ReSTIR DI if we'd want soft shadows from those...
+#if RASTER_RT_SHADOWS
+        PCG rng = PCG(tid, globalParams.frameNumber, 2u);
+        uint sampledCount = 0;
+        uint selectedIndex = 0;
+#endif
         for (uint li = 0; li < lightCount; li++) {
             uint lightIndex = useFullLightList ? li : tileLightIndices[li];
             GSLight gl = GSLoad<GSLight>(lights, globalParams.lights.offset + lightIndex);
@@ -255,6 +314,21 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
             if (lightType == kGSLightTypeEnvironment) // Environment: handled as IBL below.
                 continue;
 
+#if RASTER_RT_SHADOWS
+            if ((flags & uint32_t(ViewFlagsBits.EnableRasterRTShadows)) != 0 &&
+                HasSampleableExtent(gl, lightType, p))
+            {
+                // Select one finite emitter uniformly from the tile, including overflow tiles.
+                // Match the per-pixel cutoff used by the tile bounds for point and spot lights.
+                if ((lightType == kGSLightTypePoint || lightType == kGSLightTypeSpot) &&
+                    MaxComponent(lightColor) < globalParams.rasterMinLightTileIncidentEnergy * LengthSquared(gl.position - p))
+                    continue;
+                ++sampledCount;
+                if (rng.sample() * float(sampledCount) < 1)
+                    selectedIndex = lightIndex;
+                continue;
+            }
+#endif
             float3 l;
             float atten = 1.0f;
             float lightDist = INF;
@@ -290,22 +364,42 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
             float3 fs;
             bsdf.f(wo, wi, TransportMode::Radiance, fd, fs);
             float vis = 1.0f;
+#if RASTER_RT_SHADOWS
             if ((flags & uint32_t(ViewFlagsBits.EnableRasterRTShadows)) != 0 &&
                 GSLightHasFlag(gl, uint32_t(GSLightFlagsBits.UseShadow))) {
-                if (lightType < kGSLightTypeDisk /* Anything not area lights */) {
-                    float3 shadowNormalFF = dot(l, normalWS) < 0.0f ? -normalWS : normalWS;
-                    float3 shadowOrigin = OffsetRay(
-                        p + shadowNormalFF * globalParams.rasterRTShadowBias, shadowNormalFF);
-                    vis = shadow(shadowOrigin, l, lightDist) ? 0.0f : 1.0f;
-                }
+                vis = Shadowed(tid, p, normalWS, l, lightDist) ? 0.0f : 1.0f;
             }
-            else
-                vis = 1.0f;
+#endif
             float3 lightContrib = AbsCosTheta(wi) * vis * lightColor * atten;
             Ld += fd * lightContrib;
             Ls += fs * lightContrib;
         }
 
+#if RASTER_RT_SHADOWS
+        if (sampledCount > 0)
+        {
+            GSLight emitter = GSLoad<GSLight>(lights, globalParams.lights.offset + selectedIndex);
+            LightLiSample sample = SampleAnalyticLight(emitter, LightSampleContext(p, normalWS), rng.sample2D());
+            float3 wi = toLocal.rotate(sample.wi);
+            if (sample.pdf > 0 && SameHemisphere(wo, wi))
+            {
+                float3 fd, fs;
+                bsdf.f(wo, wi, TransportMode::Radiance, fd, fs);
+                float3 weighted = sample.Li * (AbsCosTheta(wi) * float(sampledCount) / sample.pdf);
+                if (GSLightHasFlag(emitter, uint32_t(GSLightFlagsBits.UseShadow)) &&
+                    Shadowed(tid, p, normalWS, sample.wi, sample.dist))
+                    weighted = 0;
+#if RASTER_SEPARATE_DIRECT
+                float distance = min(sample.dist, 65504.0f);
+                sampledDiffuseOutput[tid] = float4(clamp(fd * weighted, 0, 65504), distance);
+                sampledSpecularOutput[tid] = float4(clamp(fs * weighted, 0, 65504), distance);
+#else
+                Ld += fd * weighted;
+                Ls += fs * weighted;
+#endif
+            }
+        }
+#endif
         float3 envTint = EnvLightTint();
         bool envHasEnvMap = globalParams.hasEnvMap != 0u &&
             GSLightHasFlag(GSLoad<GSLight>(lights, globalParams.lights.offset), uint32_t(GSLightFlagsBits.EnvironmentMap));
@@ -315,6 +409,7 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
                      : 1.0f;
         Ld += ao * diffuseAlbedo * (envHasEnvMap ? SHIrradiance(globalParams.envSHCoeffs, normalWS) * envTint : envTint);
 
+        float3 environmentSpecular = 0;
         if (!diffuseOnly) {
             float NoV = clamp(dot(normalWS, v), 0.0f, 1.0f);
             float3 F0 = lerp(float3(F0FromIor(1.5f)), baseColor, metallic);
@@ -326,11 +421,15 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
                 float azimuth = EnvLightAzimuth();
                 float3 prefiltered = gTextures2D[NonUniformResourceIndex(globalParams.envMapTextureIndex)]
                                          .SampleLevel(gLutSampler, EnvMapDirToUV(R, azimuth), mip).xyz;
-                Ls += prefiltered * envTint * F;
+                environmentSpecular = prefiltered * envTint * F;
             } else
-                Ls += envTint * F;
+                environmentSpecular = envTint * F;
+            Ls += environmentSpecular;
         }
 
+#if RASTER_REFLECTIONS
+        environmentSpecularOutput[tid] = float4(environmentSpecular, 1.0f);
+#endif
         Ld += emissive;
 
         diffuseOutput[tid] = float4(Ld, 1.0f);

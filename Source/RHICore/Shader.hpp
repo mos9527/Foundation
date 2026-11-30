@@ -7,7 +7,7 @@ namespace Foundation::RHI {
         const RHIDevice& mDevice;
     public:
         struct ShaderModuleDesc {
-            Span<char> source;
+            Span<const char> source;
         };
         const ShaderModuleDesc mDesc;
 

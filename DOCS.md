@@ -79,7 +79,7 @@ Foundation uses the host [Slang compiler](https://shader-slang.com) to build sha
 
 [Vulkan SDK](https://vulkan.lunarg.com/) is required for building the @ref VulkanApplication backend.
 
-CMake 3.30 or newer enables NRD by default and embeds its SPIR-V shaders in the renderer. Configure with `-DFOUNDATION_WITH_NRD=OFF` to build the realtime path tracer with raw diffuse and specular output.
+CMake 3.30 or newer enables NRD by default. CMake builds the RELAX and clear shader variants directly with `slangc` and packages them in `Data/Shaders` alongside Foundation's shaders. Configure with `-DFOUNDATION_WITH_NRD=OFF` to build the realtime path tracer with raw diffuse and specular output.
 
 ### Windows
 You can build, and debug the app with [Visual Studio's CMake intergration](https://learn.microsoft.com/en-us/cpp/build/cmake-projects-in-visual-studio?view=msvc-170#ide-integration). Or with any alternative CMake workflow of your choice.
@@ -265,8 +265,10 @@ Unfortunately not the favourite child. Maybe one day.
 - [x] Screen Space Ambient Occlusion
   - [x] [GTAO](https://www.activision.com/cdn/research/PracticalRealtimeStrategiesTRfinal.pdf)
     - Dollar store version. Doesn't even bother with denoising. Taken from Unity HDRP.
-- [ ] Screen Space Reflections
-- [ ] Screen Space Diffuse GI
+- [x] RT shadows, RT screen reflections, and screen diffuse GI default on where inline ray tracing is available. The Rasterizer options toggle each effect independently.
+  - The tiled lighting pass samples one finite emitter per shaded pixel from the tile's candidates. Disk and rectangle lights, point and spot lights with a radius, and directional lights with an angular diameter use the path tracer's light samplers. A shadow ray tests visibility to the sample when the light casts shadows. Ideal point, spot, and directional lights keep their deterministic evaluation.
+  - With raster denoising enabled, RELAX filters sampled direct diffuse and specular lighting together with screen GI and reflections. Emission, deterministic direct lighting, and the split-sum environment are composited separately. Static geometry supports temporal reprojection with a moving camera. Dynamic geometry and textures use spatial filtering.
+  - The glTF example accepts `--no-rts`, `--no-ssr`, and `--no-ssgi` to isolate the effects. Use `--no-raster-denoise` for raw direct and diffuse GI samples or `--no-raster-history` for spatial-only RELAX. With denoising off, reflections use a GGX-prefiltered screen radiance pyramid.
 - [ ] _Really_ Speed up meshlet continuous LOD selection.
   - We're O(N). Nanite does it O (log N) via BVH
 - [ ] Light Probe Volumes Baking

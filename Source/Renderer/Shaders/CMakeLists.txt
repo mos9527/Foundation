@@ -3,11 +3,15 @@ include(slangc_compile)
 file(GLOB SLANG_FILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/*.slang")
 
 add_custom_target(Foundation_Shaders)
+if(FOUNDATION_WITH_NRD)
+    include("${CMAKE_CURRENT_LIST_DIR}/NRD.cmake")
+    add_dependencies(Foundation_Shaders Foundation_NRDShaders)
+endif()
 foreach(SlangFile IN LISTS SLANG_FILES)
     get_filename_component(ShaderName ${SlangFile} NAME_WE)
     # Skipping files starting with 'I' because apparently those are includes now
     # .slangi sounds even worse. I'll keep it this way then.
-    if(ShaderName MATCHES "^I" OR (ShaderName STREQUAL "ECSPTRemodulate" AND NOT FOUNDATION_WITH_NRD))
+    if(ShaderName MATCHES "^I" OR ((ShaderName STREQUAL "ECSPTRemodulate" OR ShaderName MATCHES "^ECSRasterRelax") AND NOT FOUNDATION_WITH_NRD))
         continue()
     endif()
     set(ShaderCapabilities
@@ -27,6 +31,9 @@ foreach(SlangFile IN LISTS SLANG_FILES)
     set(PathtracerDefines)
     set(ShaderIncludes)
     set(ShaderDefines)
+    if (ShaderName MATCHES "^ECSRasterRelax")
+        list(APPEND ShaderIncludes "${nrd_SOURCE_DIR}/Shaders")
+    endif()
     if (ShaderName STREQUAL "EPathTracingRealtime")
         if(FOUNDATION_WITH_NRD)
             list(APPEND ShaderIncludes "${nrd_SOURCE_DIR}/Shaders")
@@ -42,6 +49,38 @@ foreach(SlangFile IN LISTS SLANG_FILES)
             INCLUDE_DIRS    ${ShaderIncludes}
             DEFINES         ${ShaderDefines}
     )
+    # Optional descriptors must be compiled out: shader reflection runs before Vulkan specialization.
+    if (ShaderName STREQUAL "ECSLighting")
+        slangc_compile(
+                "Shader_ECSLighting_Reflections"
+                SOURCE          "${SlangFile}"
+                OUTPUT_DIR      "${SHADER_BUILD_DIR}"
+                OUTPUT_NAME     "ECSLighting_Reflections"
+                CAPABILITIES    ${ShaderCapabilities}
+                DEFINES         "RASTER_REFLECTIONS=1"
+        )
+        slangc_compile(
+                "Shader_ECSLighting_NoRT"
+                SOURCE          "${SlangFile}"
+                OUTPUT_DIR      "${SHADER_BUILD_DIR}"
+                OUTPUT_NAME     "ECSLighting_NoRT"
+                CAPABILITIES    ${ShaderCapabilities}
+                DEFINES         "RASTER_RT_SHADOWS=0"
+        )
+        if(FOUNDATION_WITH_NRD)
+            foreach(variant IN ITEMS Direct DirectReflections)
+                set(reflections 0)
+                if(variant STREQUAL "DirectReflections")
+                    set(reflections 1)
+                endif()
+                slangc_compile("Shader_ECSLighting_${variant}"
+                    SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "ECSLighting_${variant}"
+                    CAPABILITIES ${ShaderCapabilities} DEFINES RASTER_SEPARATE_DIRECT=1 "RASTER_REFLECTIONS=${reflections}")
+                add_dependencies(Foundation_Shaders "Shader_ECSLighting_${variant}")
+            endforeach()
+        endif()
+        add_dependencies(Foundation_Shaders "Shader_ECSLighting_Reflections" "Shader_ECSLighting_NoRT")
+    endif()
     # Variants (Yes, in CMake.)
     # SER is a special case since it's always there in the IR - and some drivers (Lavapipe) doesn't understand it.
     # Avoid emitting them in the first place with a macro guard.

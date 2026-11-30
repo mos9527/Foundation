@@ -1,4 +1,5 @@
 #include "PathtracerDenoiser.hpp"
+#include <Core/MemoryMapped.hpp>
 #include <NRD.h>
 #include <algorithm>
 #include <array>
@@ -43,14 +44,21 @@ namespace
         return (flags & to_integer(materialViews)) || (sharc && (flags & to_integer(cacheViews)));
     }
 
-    bool HistoryChanged(RendererUBO const& a, RendererUBO const& b)
+    bool HistoryChanged(RendererUBO const& a, RendererUBO const& b, RelaxCamera camera)
     {
-        return a.ptDenoiseHistoryEpoch != b.ptDenoiseHistoryEpoch || a.cameraProjection != b.cameraProjection ||
-            a.aperture != b.aperture || a.cameraTanHalfFov != b.cameraTanHalfFov || a.zNear != b.zNear ||
-            a.dbgMaterialFlags != b.dbgMaterialFlags || a.ptMaxBounces != b.ptMaxBounces ||
-            a.ptFireflyClamp != b.ptFireflyClamp || a.ptPrimaryLightVisibility != b.ptPrimaryLightVisibility ||
-            a.energyCompensation != b.energyCompensation || a.hasEnvMap != b.hasEnvMap ||
-            a.envMapTextureIndex != b.envMapTextureIndex;
+        if (a.ptDenoiseHistoryEpoch != b.ptDenoiseHistoryEpoch || a.cameraTanHalfFov != b.cameraTanHalfFov ||
+            a.zNear != b.zNear || a.dbgMaterialFlags != b.dbgMaterialFlags || a.hasEnvMap != b.hasEnvMap ||
+            a.envMapTextureIndex != b.envMapTextureIndex)
+            return true;
+        if (camera == RelaxCamera::Raster)
+        {
+            auto changed = [](GSOffsetCount x, GSOffsetCount y) { return x.offset != y.offset || x.count != y.count; };
+            return changed(a.instances, b.instances) || changed(a.materials, b.materials) ||
+                changed(a.lights, b.lights);
+        }
+        return a.cameraProjection != b.cameraProjection || a.aperture != b.aperture ||
+            a.ptMaxBounces != b.ptMaxBounces || a.ptFireflyClamp != b.ptFireflyClamp ||
+            a.ptPrimaryLightVisibility != b.ptPrimaryLightVisibility || a.energyCompensation != b.energyCompensation;
     }
 
     ResourceHandle CreateTexture(Renderer* r, StringView name, RHIExtent2D extent, RHIResourceFormat format,
@@ -87,7 +95,8 @@ namespace
 
         RendererUBO const* globals;
         RendererConfig config;
-        PTDenoiserGuides guides;
+        RelaxCamera camera;
+        RelaxGuides guides;
         RendererOutputs inputs;
         ResourceHandle diffuseOutput, specularOutput;
         nrd::Instance* instance{};
@@ -169,14 +178,17 @@ namespace
             pipelines.resize(desc->pipelinesNum);
         }
 
-        RHIPipelineState* GetPipeline(RHIDevice* device, uint16_t index)
+        RHIPipelineState* GetPipeline(Renderer* r, uint16_t index)
         {
             if (!pipelines[index])
             {
-                auto const& shader = desc->pipelines[index].computeShaderSPIRV;
-                CHECK(shader.bytecode && shader.size);
-                auto module = device->CreateShaderModule(
-                    {.source = {const_cast<char*>(static_cast<char const*>(shader.bytecode)), size_t(shader.size)}});
+                String asset(desc->pipelines[index].shaderIdentifier);
+                std::replace(asset.begin(), asset.end(), '|', '.');
+                auto path = r->GetApplication()->ResolveRelativePathBase(Format("Data/Shaders/NRD_{}.spv", asset));
+                MemoryMappedFile shader(path, MemoryMappedAccess::ReadOnly);
+                CHECK_MSG(shader.IsMapped() && shader.Size() % sizeof(uint32_t) == 0, "Invalid NRD shader {}", path);
+                auto* device = r->GetDevice();
+                auto module = device->CreateShaderModule({.source = AsBytes(shader.Bytes())});
                 RHIPipelineState::PipelineStateDesc::ShaderStage stage{
                     .desc = {.stage = RHIShaderStageBits::Compute, .entryPoint = desc->shaderEntryPoint},
                     .shaderModule = module.Get()};
@@ -247,7 +259,7 @@ namespace
             }
             cmd->EndTransition();
 
-            auto* pso = GetPipeline(r->GetDevice(), dispatch.pipelineIndex);
+            auto* pso = GetPipeline(r, dispatch.pipelineIndex);
             RHIDeviceDescriptorSet* bindings[]{sets.resources.Get(), sets.constants.Get()};
             cmd->DebugBegin(dispatch.name);
             cmd->SetPipeline({pso, RHIDevicePipelineType::Compute});
@@ -257,9 +269,9 @@ namespace
         }
 
     public:
-        RelaxPass(RendererUBO const* globals, RendererConfig const& config, PTDenoiserGuides guides,
-                  RendererOutputs inputs, ResourceHandle diffuse, ResourceHandle specular) :
-            globals(globals), config(config), guides(guides), inputs(inputs), diffuseOutput(diffuse),
+        RelaxPass(RendererUBO const* globals, RendererConfig const& config, RelaxGuides guides,
+                  RendererOutputs inputs, ResourceHandle diffuse, ResourceHandle specular, RelaxCamera camera) :
+            globals(globals), config(config), camera(camera), guides(guides), inputs(inputs), diffuseOutput(diffuse),
             specularOutput(specular)
         {
         }
@@ -285,11 +297,11 @@ namespace
             };
             external[size_t(Resource::IN_DIFF_RADIANCE_HITDIST)] = bind(inputs.diffuse, inputs.aovFormat);
             external[size_t(Resource::IN_SPEC_RADIANCE_HITDIST)] = bind(inputs.specular, inputs.aovFormat);
-            external[size_t(Resource::IN_NORMAL_ROUGHNESS)] = bind(guides.normalRoughness, kPTDenoiserNormalFormat);
+            external[size_t(Resource::IN_NORMAL_ROUGHNESS)] = bind(guides.normalRoughness, kRelaxNormalFormat);
             // Static geometry has zero world-space motion. Reuse a finite texture with a zero
             // motionVectorScale. NRD derives camera motion from the two world-to-view matrices.
             external[size_t(Resource::IN_MV)] = external[size_t(Resource::IN_NORMAL_ROUGHNESS)];
-            external[size_t(Resource::IN_VIEWZ)] = bind(guides.linearDepth, kPTDenoiserDepthFormat);
+            external[size_t(Resource::IN_VIEWZ)] = bind(guides.linearDepth, kRelaxDepthFormat);
             external[size_t(Resource::OUT_DIFF_RADIANCE_HITDIST)] = bind(diffuseOutput, inputs.aovFormat, true);
             external[size_t(Resource::OUT_SPEC_RADIANCE_HITDIST)] = bind(specularOutput, inputs.aovFormat, true);
 
@@ -310,10 +322,15 @@ namespace
             nrd::RelaxSettings settings{};
             settings.minMaterialForDiffuse = 0.0f;
             settings.minMaterialForSpecular = 0.0f;
-            settings.diffuseMaxAccumulatedFrameNum =
+            if (camera == RelaxCamera::Pathtracer)
+            {
+                settings.diffuseMaxAccumulatedFrameNum =
                 std::clamp(config.ptDenoiseDiffuseHistory, 1u, nrd::RELAX_MAX_HISTORY_FRAME_NUM);
-            settings.specularMaxAccumulatedFrameNum =
-                std::clamp(config.ptDenoiseSpecularHistory, 1u, nrd::RELAX_MAX_HISTORY_FRAME_NUM);
+                settings.specularMaxAccumulatedFrameNum =
+                    std::clamp(config.ptDenoiseSpecularHistory, 1u, nrd::RELAX_MAX_HISTORY_FRAME_NUM);
+            }
+            else
+                settings.enableAntiFirefly = true;
             settings.diffuseMaxFastAccumulatedFrameNum =
                 std::min(settings.diffuseMaxFastAccumulatedFrameNum, settings.diffuseMaxAccumulatedFrameNum);
             settings.specularMaxFastAccumulatedFrameNum =
@@ -324,33 +341,49 @@ namespace
 
         void Record(PassHandle, Renderer* r, RHICommandList* cmd) override
         {
-            if (initialized && config.ptRenderPaused && *config.ptRenderPaused)
+            bool const raster = camera == RelaxCamera::Raster;
+            if (!raster && initialized && config.ptRenderPaused && *config.ptRenderPaused)
                 return;
-            bool reset = !initialized || !config.ptDenoiseTemporal || !guides.temporalSupported ||
-                globals->aperture > 0.0f || HistoryChanged(*globals, previous) ||
-                IsTraceDebugView(previous.dbgViewFlags, config.ptSharc);
+            bool reset = !initialized || !(raster ? config.rasterDenoiseTemporal : config.ptDenoiseTemporal) ||
+                !guides.temporalSupported || (!raster && globals->aperture > 0.0f) ||
+                HistoryChanged(*globals, previous, camera) ||
+                (!raster && IsTraceDebugView(previous.dbgViewFlags, config.ptSharc));
             initialized = true;
-            if (globals->cameraProjection != to_integer(CameraProjection::Perspective) ||
-                IsTraceDebugView(globals->dbgViewFlags, config.ptSharc))
+            if (!raster && (globals->cameraProjection != to_integer(CameraProjection::Perspective) ||
+                IsTraceDebugView(globals->dbgViewFlags, config.ptSharc)))
             {
                 previous = *globals;
                 return;
             }
 
             nrd::CommonSettings settings{};
-            auto setCamera = [](RendererUBO const& ubo, float* projection, float* view)
+            auto setCamera = [raster](RendererUBO const& ubo, float* projection, float* view, float* jitter)
             {
-                // Match GeneratePrimaryRayDirection, independent of raster jitter.
                 float4x4 proj{0.0f};
-                proj[0][0] = 1.0f / ubo.cameraTanHalfFov.x;
-                proj[1][1] = 1.0f / ubo.cameraTanHalfFov.y;
-                proj[2][3] = -1.0f;
-                proj[3][2] = ubo.zNear;
+                if (raster)
+                {
+                    float4x4 unjitter{1.0f};
+                    unjitter[3][0] = -ubo.rasterJitterNDC.x;
+                    unjitter[3][1] = -ubo.rasterJitterNDC.y;
+                    proj = unjitter * ubo.proj;
+                    // NRD expects the sample offset in top-left-origin pixel coordinates.
+                    jitter[0] = -ubo.rasterJitterNDC.x * ubo.fbWidth * 0.5f;
+                    jitter[1] = ubo.rasterJitterNDC.y * ubo.fbHeight * 0.5f;
+                }
+                else
+                {
+                    // Match the pinhole projection in GeneratePrimaryRayDirection.
+                    proj[0][0] = 1.0f / ubo.cameraTanHalfFov.x;
+                    proj[1][1] = 1.0f / ubo.cameraTanHalfFov.y;
+                    proj[2][3] = -1.0f;
+                    proj[3][2] = ubo.zNear;
+                }
                 std::memcpy(projection, &proj[0][0], sizeof(proj));
                 std::memcpy(view, &ubo.view[0][0], sizeof(ubo.view));
             };
-            setCamera(*globals, settings.viewToClipMatrix, settings.worldToViewMatrix);
-            setCamera(reset ? *globals : previous, settings.viewToClipMatrixPrev, settings.worldToViewMatrixPrev);
+            setCamera(*globals, settings.viewToClipMatrix, settings.worldToViewMatrix, settings.cameraJitter);
+            setCamera(reset ? *globals : previous, settings.viewToClipMatrixPrev, settings.worldToViewMatrixPrev,
+                      settings.cameraJitterPrev);
             previous = *globals;
             for (int i = 0; i < 2; ++i)
             {
@@ -362,7 +395,8 @@ namespace
             std::fill_n(settings.motionVectorScale, 3, 0.0f);
             // The combined glass signal has no single reflected virtual position.
             // Reproject its history using the motion of the glass surface.
-            settings.cameraAttachedReflectionMaterialID = kPTGlassMaterialID;
+            if (!raster)
+                settings.cameraAttachedReflectionMaterialID = kPTGlassMaterialID;
             settings.denoisingRange = kPTDenoisingRange;
             settings.frameIndex = sampleNumber++;
             settings.accumulationMode = reset ? nrd::AccumulationMode::RESTART : nrd::AccumulationMode::CONTINUE;
@@ -397,16 +431,24 @@ namespace
     };
 } // namespace
 
+void BuildRelaxPass(Renderer* renderer, RendererUBO const* globals, RendererConfig const& cfg,
+                    RelaxGuides const& guides, RendererOutputs& signals, RelaxCamera camera)
+{
+    auto const input = signals;
+    signals.diffuse = CreateTexture(renderer, "RELAX Diffuse", input.extent, input.aovFormat);
+    signals.specular = CreateTexture(renderer, "RELAX Specular", input.extent, input.aovFormat);
+    renderer->CreatePassImpl<RelaxPass>("NRD RELAX", RHIDeviceQueueType::Graphics, 0, globals, cfg, guides, input,
+                                        signals.diffuse, signals.specular, camera);
+}
+
 void BuildPTDenoisePasses(Renderer* renderer, RendererUBO const* globals, RendererConfig const& cfg,
                           PTDenoiserGuides const& guides, RendererOutputs& outputs)
 {
     if (!cfg.ptDenoise)
         return;
     auto const input = outputs;
-    auto filteredDiffuse = CreateTexture(renderer, "RELAX Diffuse", input.extent, input.aovFormat);
-    auto filteredSpecular = CreateTexture(renderer, "RELAX Specular", input.extent, input.aovFormat);
-    renderer->CreatePassImpl<RelaxPass>("NRD RELAX", RHIDeviceQueueType::Graphics, 0, globals, cfg, guides, input,
-                                        filteredDiffuse, filteredSpecular);
+    auto filtered = input;
+    BuildRelaxPass(renderer, globals, cfg, guides.surface, filtered, RelaxCamera::Pathtracer);
     constexpr auto aovUsage = RHITextureUsageBits::TransferSource | RHITextureUsageBits::RenderTarget;
     outputs.diffuse = CreateTexture(renderer, "Denoised Diffuse", input.extent, input.aovFormat, aovUsage);
     outputs.specular = CreateTexture(renderer, "Denoised Specular", input.extent, input.aovFormat, aovUsage);
@@ -419,8 +461,8 @@ void BuildPTDenoisePasses(Renderer* renderer, RendererUBO const* globals, Render
             RHITextureViewDesc view{.format = input.aovFormat, .range = RHITextureSubresourceRange::Create()};
             r->BindTextureSRV(self, input.diffuse, "inputDiffuse", kCompute, view);
             r->BindTextureSRV(self, input.specular, "inputSpecular", kCompute, view);
-            r->BindTextureSRV(self, filteredDiffuse, "filteredDiffuse", kCompute, view);
-            r->BindTextureSRV(self, filteredSpecular, "filteredSpecular", kCompute, view);
+            r->BindTextureSRV(self, filtered.diffuse, "filteredDiffuse", kCompute, view);
+            r->BindTextureSRV(self, filtered.specular, "filteredSpecular", kCompute, view);
             r->BindTextureSRV(self, guides.diffuseFactor, "diffuseFactor", kCompute, view);
             r->BindTextureSRV(self, guides.specularFactor, "specularFactor", kCompute, view);
             r->BindTextureUAV(self, outputs.diffuse, "outputDiffuse", kCompute, view);

@@ -89,6 +89,7 @@ struct RendererUBO
     float rasterMinLightTileIncidentEnergy{1e-1f};
     // Increment on scene edits/camera cuts, not ordinary camera movement. Applied on the next trace.
     uint32_t ptDenoiseHistoryEpoch{0u};
+    float2 rasterJitterNDC{};
 };
 
 struct PostprocessUBO
@@ -124,15 +125,19 @@ inline void UpdateRendererCameraUBO(RendererUBO& ubo, uint32_t frameNumber, floa
     ubo.frameNumber = frameNumber;
     ubo.view = view;
     ubo.proj = jitteredProj;
+    ubo.rasterJitterNDC = jitterNDC;
     ubo.inverseView = inverse(view);
     ubo.inverseViewProj = inverse(jitteredProj * view);
     ubo.cameraTanHalfFov = float2{1.0f / proj[0][0], 1.0f / proj[1][1]};
 }
 
 
+inline constexpr auto kRasterRTFeatures = ViewFlagsBits::EnableRasterRTShadows |
+    ViewFlagsBits::EnableRasterRTScreenReflections | ViewFlagsBits::EnableRasterRTScreenIndirect;
+
 struct RendererConfig
 {
-    ViewFlags viewFlags{ViewFlagsBits::EnableRasterRTShadows};
+    ViewFlags viewFlags{kRasterRTFeatures};
     MaterialFlags materialFlags{0u};
     CullFlags cullFlags{CullFlagsBits::Frustum | CullFlagsBits::Occlusion | CullFlagsBits::Backface};
     RHIExtent2D renderExtent{0u, 0u};
@@ -159,6 +164,24 @@ struct RendererConfig
     // Raster-only biased cutoff on scene-linear max RGB incident light, before the BRDF.
     // Independent of exposure; not a bound on outgoing radiance. Zero disables the cutoff.
     float rasterMinLightTileIncidentEnergy{1e-2f};
+    // A GGX-sampled reflection ray with RELAX, or a central ray with roughness-prefiltered radiance.
+    float rasterReflectionMaxDistance{1000.0f};
+    float rasterReflectionOriginBias{0.001f};
+    float rasterReflectionDepthTolerance{0.01f}; // Relative view-depth visibility tolerance
+    float rasterReflectionConeScale{1.0f}; // GGX reflected-lobe slope = 2 * roughness^2 * scale
+    float rasterReflectionMaxRoughness{0.8f};
+    float rasterReflectionScreenFade{0.05f}; // UV border confidence fade
+    float rasterReflectionStrength{1.0f}; // Blend with existing environment specular
+    // Screen-space diffuse transport with TLAS visibility.
+    bool rasterDenoise{true};
+    bool rasterDenoiseTemporal{true};
+    uint32_t rasterIndirectBounces{2u};
+    uint32_t rasterIndirectSamples{2u}; // Diffuse samples per primary pixel
+    float rasterIndirectStrength{1.0f};
+    float rasterIndirectMaxDistance{1000.0f};
+    float rasterIndirectOriginBias{0.001f};
+    float rasterIndirectDepthTolerance{0.01f};
+    float rasterIndirectScreenFade{0.05f};
     bool textureAnisoEnable{true};
     float textureAnisoLevel{16.0f};
     bool textureTrilinear{true};

@@ -222,7 +222,7 @@ int main(int argc, char** argv)
     RendererConfig cfg{.cullFlags{CullFlagsBits::Frustum | CullFlagsBits::Backface}};
     GerstnerState gerstner{.water = water, .caustics = caustics};
     if (!ctx.device->GetCapabilities().raytracingInline)
-        cfg.viewFlags &= ~ViewFlagsBits::EnableRasterRTShadows;
+        cfg.viewFlags &= ~kRasterRTFeatures;
 
     FExampleOrbitCamera camera{.center = {0.0f, 0.0f, 0.0f},
                                .radius = 2.0f,
