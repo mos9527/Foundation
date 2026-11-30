@@ -402,7 +402,7 @@ void GPUScene::Details::EnqueueUpload(MPMCQueue<T>& queue, T&& item)
     while (!queue.Push(std::move(item)))
     {
         // The queue is a scheduling hint, not a scene-size limit. An additive import
-        // can exceed its original reservation before the next Editor poll runs.
+        // can exceed its original reservation before the caller next polls for completion.
         (void)Poll(0u);
         std::this_thread::yield();
     }

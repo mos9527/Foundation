@@ -34,7 +34,7 @@ inline constexpr bool IsProgressivePT(ExampleRenderer renderer)
 
 bool Examples_RendererSwitchButton(ExampleInputState& input, ExampleRenderer& currentRenderer);
 
-// Toggle buttons for a bitmask group (mirrors Editor ImBitmaskOptionPicker).
+// Toggle buttons for a bitmask group.
 bool Examples_BitmaskOptionPicker(ExampleInputState& input, unsigned& value, const char* const* labels,
                                   const unsigned* masks, unsigned count, bool solo = false);
 template <typename T, typename Mask, size_t N>
@@ -66,7 +66,7 @@ bool Examples_BitmaskCycleButton(ExampleInputState& input, StringView label, T& 
     return changed;
 }
 
-// Debug / option flag controls for the active example renderer (mirrors Editor flag panels).
+// Debug / option flag controls for the active example renderer.
 bool Examples_RendererFlagsControls(ExampleInputState& input, ExampleRenderer renderer, RendererConfig& cfg);
 void Example_BuildExampleRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererResources& gpu,
                                            RendererConfig& cfg, RendererOutputs& out);

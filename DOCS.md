@@ -10,8 +10,6 @@ Foundation includes three bespoke renderers:
 
 Please note that the Path Tracer is not a faithful recreation of PBRT - however heavily referenced against, with outputs extensively verified against results from [Blender Cycles](https://projects.blender.org/blender/cycles/) et al. `PT` outputs can be considered reference in this context.
 
-Canonical glTF format scenes are supported, alongside ones with private extensions made for Foundation itself. https://github.com/mos9527/Foundation-Blender-IO is used for scene interchange  between Blender and Foundation.
-
 Sample scene and resources can be found at https://github.com/mos9527/Foundation-Resources
 
 ### Material Models
@@ -56,13 +54,9 @@ Layered PBR material interface based on the [OpenPBR model](https://academysoftw
 - [SHARC](https://github.com/NVIDIA-RTX/SHARC) integration
 - NVIDIA NRD RELAX denoising for diffuse and specular radiance. Perspective pinhole cameras can reuse history across camera motion in static scenes. Transmissive materials use their IOR and roughness for Fresnel reflection and refraction. RELAX filters both in the specular AOV using the motion of the glass surface. Visible emitters, background pixels, and non-perspective camera views use their traced radiance.
 
-### Scene
-- Extended glTF support & Blender data exchange via https://github.com/mos9527/Foundation-Blender-IO/tree/main
-- Custom binary scene format `FSCN` with excellent serialization/loading (memory-mapped) performance
-
 Examples
 ---
-Smaller examples, using the framework as a library (therefore excluding the renderers) are provided for reference and testing purposes.
+`ExampleRenderer_Dynamic` builds a scene with `GPUScene` and animates its geometry. The smaller examples cover the RHI, compute shaders, and Dear ImGui.
 
 These be found in <a href="examples.html">The Examples</a> directory.
 
@@ -150,9 +144,8 @@ Third party
 - https://github.com/g-truc/glm.git
 ### RHIVulkan
 - https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator.git
-### Editor, Examples & Tests
+### Renderer and examples
 - https://github.com/nothings/stb.git
-- https://github.com/thisistherk/fast_obj
 - https://github.com/zeux/meshoptimizer.git
 
 Debugging

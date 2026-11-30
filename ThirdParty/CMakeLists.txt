@@ -106,13 +106,6 @@ FetchContent_Declare(
     GIT_SHALLOW TRUE
 )
 
-FetchContent_Declare(
-    fast_obj
-    GIT_REPOSITORY https://github.com/thisistherk/fast_obj
-    GIT_TAG v1.3
-    GIT_SHALLOW TRUE
-)
-
 add_library(cgltf INTERFACE)
 target_include_directories(cgltf INTERFACE "${CMAKE_CURRENT_LIST_DIR}")
 
@@ -131,12 +124,6 @@ FetchContent_Declare(
     GIT_REPOSITORY https://github.com/ocornut/imgui
     GIT_TAG v1.92.7-docking
     GIT_SHALLOW TRUE
-)
-
-FetchContent_Declare(
-    imguizmo
-    GIT_REPOSITORY https://github.com/hrydgard/ImGuizmo
-    GIT_TAG 5088891e308f14556c6c961aac1be79e1fc1850f
 )
 
 FetchContent_Declare(

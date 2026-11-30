@@ -63,6 +63,13 @@ add_library(Foundation_GPUScene STATIC
     "${lz4_SOURCE_DIR}/lib/xxhash.c"
     "${bc7enc_SOURCE_DIR}/bc7enc.c"
 )
+add_custom_target(Foundation_RendererData
+    COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/Data" "${ASSET_BUILD_DIR}"
+    COMMENT "Copying renderer assets"
+    VERBATIM
+)
+add_dependencies(Foundation_GPUScene Foundation_RendererData)
 target_link_libraries(Foundation_GPUScene PUBLIC
     Foundation_Core
     Foundation_Math

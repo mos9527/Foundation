@@ -477,7 +477,7 @@ GPUScene::TLASBuildResult GPUScene::Details::BuildTLAS(RHICommandList* cmd, bool
         {
             res.mask = 0x01; // MESH_MASK
         }
-        // Match glTF/editor T * R * S: scale in object space, then rotate.
+        // Apply glTF T * R * S: scale in object space, then rotate.
         mat3 basis = transpose(mat3_cast(src.rotation) * mat3(scale(src.scale)));
         std::memcpy(res.transformBasisRowMajor[0], &basis[0], sizeof(float) * 3);
         std::memcpy(res.transformBasisRowMajor[1], &basis[1], sizeof(float) * 3);

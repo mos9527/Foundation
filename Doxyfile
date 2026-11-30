@@ -19,7 +19,6 @@ GENERATE_LATEX         = NO
 #---------------------------------------------------------------------------
 INPUT                  = ./Source \
                          ./Examples \
-                         ./Editor \
                          ./Scripts \
                          ./ThirdParty \
                          ./DOCS.md

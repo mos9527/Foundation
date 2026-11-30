@@ -37,7 +37,7 @@ using namespace RenderCore;
 
 // ExampleVulkanContext members, in structured-binding order: [renderer, app, device, surface, swapchain, presenter]
 constexpr int Examples_SDLWindowFlagsVulkan = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_VULKAN;
-// Common command-line options shared by all examples (mirrors Editor::SDLMain):
+// Common command-line options shared by all examples:
 //   -h, --help        Show usage and exit
 //   -g, --gpu <id>    Select GPU device index
 //   -l, --list-gpus   List available GPU devices and exit

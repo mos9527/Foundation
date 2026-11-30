@@ -17,8 +17,8 @@ import PyOpenColorIO as ocio  # type: ignore[reportMissingImports]
 from OCIOBakeLUTs import DEFAULT_INPUT_SPACE, DEFAULT_LUT_SIZE, create_config, main as bake_ocio_lut_main
 
 FOUNDATION_OCIO_CONFIG = Path(__file__).resolve().parent / "blender-5-1-colormanagement" / "config.ocio"
-DDS_OUTPUT_DIR = Path(__file__).resolve().parent.parent / "Editor" / "Render" / "Data" / "ViewLUTs"
-VIEW_LUTS_HEADER_PATH = Path(__file__).resolve().parent.parent / "Editor" / "Render" / "Tables" / "ViewLUTs.hpp"
+DDS_OUTPUT_DIR = Path(__file__).resolve().parent.parent / "Source" / "Renderer" / "Data" / "ViewLUTs"
+VIEW_LUTS_HEADER_PATH = Path(__file__).resolve().parent.parent / "Source" / "Renderer" / "Tables" / "ViewLUTs.hpp"
 
 LUT_OUTPUTS = [
     {
@@ -201,7 +201,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--output-dir",
         type=Path,
         default=DDS_OUTPUT_DIR,
-        help="Output DDS directory, default: Editor/Render/Data/ViewLUTs",
+        help="Output DDS directory, default: Source/Renderer/Data/ViewLUTs",
     )
     parser.add_argument("--list", action="store_true", help="List configured bake targets, then exit")
     return parser.parse_args(argv)

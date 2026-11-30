@@ -167,7 +167,6 @@ jobs:
       shell: bash
       run: |
         targets=(
-          EditorWithUtil
           # BEGIN GENERATED CI EXAMPLE TARGETS
           ExampleRenderer_JoltPhysics
           ExampleRenderer_Dynamic

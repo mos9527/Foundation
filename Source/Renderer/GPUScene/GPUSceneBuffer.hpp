@@ -15,7 +15,7 @@ using namespace Foundation::Core;
 using namespace Foundation::RHI;
 
 // Retire upload snapshots against actual GPU progress, not a guessed number of frames
-// or scene commits. Several editor commits can occur before a single frame is submitted.
+// or scene commits. Several scene commits can occur before a single frame is submitted.
 // Before retiring a snapshot, all command lists that reference it must have been submitted.
 class Retirement
 {

@@ -2,9 +2,12 @@ plugins {
     id("com.android.application")
 }
 
+val foundationAssets = layout.buildDirectory.dir("generated/foundationAssets")
+
 android {
     namespace = "foundation.examples"
     compileSdk = 34
+    sourceSets["main"].assets.setSrcDirs(listOf(foundationAssets))
 
     // CI pins the NDK to the version present on the runner image; unset locally.
     System.getenv("FOUNDATION_ANDROID_NDK_VERSION")?.takeIf { it.isNotBlank() }?.let { ndkVersion = it }
@@ -20,6 +23,7 @@ android {
             cmake {
                 arguments(
                     "-DANDROID_STL=c++_shared",
+                    "-DFOUNDATION_ANDROID_ASSETS_DIR=${foundationAssets.get().asFile.invariantSeparatorsPath}",
                     "-DFOUNDATION_WITH_EXAMPLES=ON",
                     "-DFOUNDATION_RHIVULKAN_VALIDATION_LAYER=OFF",
                     "-DFOUNDATION_WITH_JOLT_EXAMPLES=ON",

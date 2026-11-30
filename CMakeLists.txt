@@ -143,8 +143,8 @@ if (FOUNDATION_WITH_TSAN)
 endif()
 
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-if (ANDROID)
-    set(DERIVED_DATA_DIR "${FOUNDATION_ROOT_DIR}/Android/app/src/main/assets/Data")
+if (ANDROID AND DEFINED FOUNDATION_ANDROID_ASSETS_DIR)
+    set(DERIVED_DATA_DIR "${FOUNDATION_ANDROID_ASSETS_DIR}/Data")
 else()
     set(DERIVED_DATA_DIR "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/Data")
 endif()
@@ -180,7 +180,6 @@ endif()
 # for the APK), but docking/keyboard/mouse IO isn't wired up yet. We build the
 # library so Example_ImGui links; on-device IO is handled later.
 add_subdirectory(ThirdParty/ImGui)
-add_subdirectory(Editor)
 if (FOUNDATION_WITH_EXAMPLES)
     add_subdirectory(Examples)
 endif ()

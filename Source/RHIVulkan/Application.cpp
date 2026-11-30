@@ -41,11 +41,9 @@ static String JoinPath(StringView a, StringView b)
 static constexpr const char* kAndroidAssetDirs[] = {
     "Data",
     "Data/Shaders",
-    "Data/Shaders/Editor",
     "Data/Assets",
     "Data/Assets/Matcaps",
     "Data/Assets/ViewLUTs",
-    "Data/Icons",
 };
 
 static AAssetManager* GetAndroidAssetManager()
