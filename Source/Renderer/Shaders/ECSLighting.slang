@@ -407,7 +407,10 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
         float ao = (flags & uint32_t(ViewFlagsBits.EnableRasterAmbientOcclusion)) != 0
                      ? ambientOcclusion.Load(uint3(tid, 0))
                      : 1.0f;
-        Ld += ao * diffuseAlbedo * (envHasEnvMap ? SHIrradiance(globalParams.envSHCoeffs, normalWS) * envTint : envTint);
+        if (envHasEnvMap)
+            Ld += ao * diffuseAlbedo * SHIrradiance(globalParams.envSHCoeffs, normalWS, EnvLightAzimuth()) * envTint;
+        else
+            Ld += ao * diffuseAlbedo * envTint;
 
         float3 environmentSpecular = 0;
         if (!diffuseOnly) {

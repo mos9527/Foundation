@@ -6,11 +6,19 @@
 #include "View.hpp"
 namespace Editor
 {
-    inline constexpr int imagePathEvent = 0x4647;
+    enum FileEvent
+    {
+        openSceneEvent = 0x4645,
+        appendSceneEvent,
+        imagePathEvent,
+        environmentPathEvent
+    };
+    void RequestOpen(SDL_Window* window, FileEvent event = openSceneEvent);
     enum class PropertiesTab
     {
         Render,
         Camera,
+        Environment,
         Object,
         Material,
         Animation

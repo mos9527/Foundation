@@ -503,7 +503,7 @@ namespace Editor
         }
 
         template <typename Color>
-        bool MaterialColor(const char* label, Color& linear)
+        bool ColorProperty(const char* label, Color& linear)
         {
             UI::Property(label);
             ImGui::PushID(label);
@@ -514,6 +514,47 @@ namespace Editor
                 linear = glm::convertSRGBToLinear(display);
             ImGui::PopID();
             return changed;
+        }
+
+        void EnvironmentProperties(Workspace& w, Sections& sections)
+        {
+            if (!sections.Show("Environment light", "source solid color tint strength power HDRI map azimuth rotation"))
+                return;
+            auto& scene = *w.scene;
+            bool mapped = scene.environmentMap && scene.useEnvironmentMap;
+            UI::Property("Source");
+            if (ImGui::BeginCombo("##source", mapped ? "HDRI" : "Solid color"))
+            {
+                if (ImGui::Selectable("Solid color", !mapped) && mapped)
+                {
+                    scene.useEnvironmentMap = false;
+                    w.dirty = true;
+                }
+                if (ImGui::Selectable("HDRI", mapped) && !mapped)
+                {
+                    if (scene.environmentMap)
+                    {
+                        scene.useEnvironmentMap = true;
+                        w.dirty = true;
+                    }
+                    else
+                        RequestOpen(w.window, environmentPathEvent);
+                }
+                ImGui::EndCombo();
+            }
+            mapped = scene.environmentMap && scene.useEnvironmentMap;
+            w.dirty |= ColorProperty(mapped ? "Tint" : "Color", mapped ? scene.environmentTint : scene.environment);
+            UI::Property("Strength");
+            w.dirty |= ImGui::DragFloat("##strength", &scene.environmentPower, .05f, 0.f, FLT_MAX, "%.3f",
+                                        ImGuiSliderFlags_AlwaysClamp);
+            if (mapped)
+            {
+                w.dirty |= FloatProperty("Azimuth", scene.environmentAzimuth, -360.f, 360.f, "%.1f deg");
+                UI::Property("Map");
+                if (ImGui::Button("Replace HDRI..."))
+                    RequestOpen(w.window, environmentPathEvent);
+                ImGui::SetItemTooltip("%u x %u", scene.environmentMap->GetWidth(), scene.environmentMap->GetHeight());
+            }
         }
 
         void MaterialProperties(Workspace& w, Sections& sections, bool sceneMaterials = false)
@@ -554,7 +595,7 @@ namespace Editor
                 m.shaderBlockID = uint32_t(shader);
                 w.dirty = true;
             }
-            w.dirty |= MaterialColor("Base color", m.baseColorFactor);
+            w.dirty |= ColorProperty("Base color", m.baseColorFactor);
             UI::Property("Emission");
             w.dirty |= ImGui::DragFloat3("##emission", &m.emissiveFactor.x, .01f, 0, FLT_MAX);
             w.dirty |= FloatProperty("Normal scale", m.normalScale, -8, 8);
@@ -565,15 +606,15 @@ namespace Editor
                 w.dirty |= FloatProperty("Roughness", m.roughnessFactor, 0, 1);
                 w.dirty |= FloatProperty("Transmission", m.transmissionFactor, 0, 1);
                 w.dirty |= FloatProperty("Specular", m.specularFactor, 0, 1);
-                w.dirty |= MaterialColor("Specular tint", m.specularColorFactor);
+                w.dirty |= ColorProperty("Specular tint", m.specularColorFactor);
                 w.dirty |= FloatProperty("Anisotropy", m.anisotropyStrength, 0, 1);
                 w.dirty |= FloatProperty("Anisotropy rotation", m.anisotropyRotation, -pi<float>(), pi<float>());
-                w.dirty |= MaterialColor("Sheen", m.sheenColorFactor);
+                w.dirty |= ColorProperty("Sheen", m.sheenColorFactor);
                 w.dirty |= FloatProperty("Sheen roughness", m.sheenRoughnessFactor, 0, 1);
                 w.dirty |= FloatProperty("Clearcoat", m.clearcoatFactor, 0, 1);
                 w.dirty |= FloatProperty("Coat roughness", m.clearcoatRoughnessFactor, 0, 1);
                 w.dirty |= FloatProperty("Subsurface", m.subsurfaceFactor, 0, 1);
-                w.dirty |= MaterialColor("Subsurface tint", m.subsurfaceColor);
+                w.dirty |= ColorProperty("Subsurface tint", m.subsurfaceColor);
                 UI::Property("Radius");
                 w.dirty |= ImGui::DragFloat3("##radius", &m.subsurfaceRadius.x, .001f, 0, FLT_MAX);
                 w.dirty |= FloatProperty("Subsurface scale", m.subsurfaceScale, 0, 1);
@@ -819,8 +860,8 @@ namespace Editor
             }
             ImGui::EndMenuBar();
         }
-        const char* names[] = {"Render", "Camera", "Object", "Material", "Animation"};
-        const char* icons[] = {PSI_PICTURE, PSI_CAMERA, PSI_ARCHIVE, PSI_ADJUST, PSI_PLAY_CIRCLE};
+        const char* names[] = {"Render", "Camera", "Environment", "Object", "Material", "Animation"};
+        const char* icons[] = {PSI_PICTURE, PSI_CAMERA, PSI_GLOBE, PSI_ARCHIVE, PSI_ADJUST, PSI_PLAY_CIRCLE};
         float side = UI::Pixels(32);
         if (ImGui::BeginChild("Context rail", {side, 0}, 0, ImGuiWindowFlags_NoScrollbar))
         {
@@ -850,7 +891,8 @@ namespace Editor
             const char* context = view == poseView ? "Editor view" : view ? "Camera B" : "Camera A";
             if (propertiesTab == PropertiesTab::Object)
                 context = selected < 0 ? scene->name.c_str() : scene->nodes[selected].name.c_str();
-            if (propertiesTab == PropertiesTab::Animation || propertiesTab == PropertiesTab::Material)
+            if (propertiesTab == PropertiesTab::Animation || propertiesTab == PropertiesTab::Material ||
+                propertiesTab == PropertiesTab::Environment)
                 context = scene->name.c_str();
             ImGui::AlignTextToFramePadding();
             ImGui::Text("%s  /  %s", context, names[int(propertiesTab)]);
@@ -865,6 +907,9 @@ namespace Editor
                 break;
             case PropertiesTab::Camera:
                 CameraProperties(*this, views[view], sections);
+                break;
+            case PropertiesTab::Environment:
+                EnvironmentProperties(*this, sections);
                 break;
             case PropertiesTab::Object:
                 ObjectProperties(*this, sections);

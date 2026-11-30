@@ -7,26 +7,24 @@
 
 namespace Editor
 {
-    namespace
+    void RequestOpen(SDL_Window* window, FileEvent event)
     {
-        void RequestOpen(SDL_Window* window, bool append = false)
-        {
-            static SDL_DialogFileFilter const filter{"glTF scenes", "gltf;glb"};
-            SDL_ShowOpenFileDialog(
-                [](void* mode, char const* const* list, int)
-                {
-                    if (!list || !list[0])
-                        return;
-                    SDL_Event e{};
-                    e.type = SDL_EVENT_USER;
-                    e.user.code = mode ? 0x4646 : 0x4645;
-                    e.user.data1 = SDL_strdup(list[0]);
-                    if (!SDL_PushEvent(&e))
-                        SDL_free(e.user.data1);
-                },
-                append ? window : nullptr, window, &filter, 1, nullptr, false);
-        }
-    } // namespace
+        static const SDL_DialogFileFilter scenes{"glTF scenes", "gltf;glb"}, hdri{"Radiance HDR images", "hdr"};
+        SDL_ShowOpenFileDialog(
+            [](void* mode, char const* const* list, int)
+            {
+                if (!list || !list[0])
+                    return;
+                SDL_Event e{};
+                e.type = SDL_EVENT_USER;
+                e.user.code = static_cast<int>(reinterpret_cast<intptr_t>(mode));
+                e.user.data1 = SDL_strdup(list[0]);
+                if (!SDL_PushEvent(&e))
+                    SDL_free(e.user.data1);
+            },
+            reinterpret_cast<void*>(static_cast<intptr_t>(event)), window,
+            event == environmentPathEvent ? &hdri : &scenes, 1, nullptr, false);
+    }
     void Workspace::AddNode(uint32_t type)
     {
         int index = int(scene->nodes.size());
@@ -133,7 +131,7 @@ namespace Editor
                 if (ImGui::MenuItem("Open scene..."))
                     RequestOpen(window);
                 if (ImGui::MenuItem("Append scene..."))
-                    RequestOpen(window, true);
+                    RequestOpen(window, appendSceneEvent);
                 if (ImGui::MenuItem("Quit"))
                     running = false;
                 ImGui::EndMenu();
@@ -278,9 +276,9 @@ namespace Editor
             DrawGraph();
         DrawPalette();
         DrawImageRender();
-        if (!error.empty() && !ImGui::IsPopupOpen("Scene import failed"))
-            ImGui::OpenPopup("Scene import failed");
-        if (ImGui::BeginPopupModal("Scene import failed", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+        if (!error.empty() && !ImGui::IsPopupOpen("Import failed"))
+            ImGui::OpenPopup("Import failed");
+        if (ImGui::BeginPopupModal("Import failed", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
         {
             ImGui::TextWrapped("%s", error.c_str());
             if (ImGui::Button("Close"))
@@ -785,7 +783,7 @@ namespace Editor
                 openRender = true;
                 break;
             case 6:
-                RequestOpen(window, true);
+                RequestOpen(window, appendSceneEvent);
                 break;
             }
             ImGui::CloseCurrentPopup();

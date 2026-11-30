@@ -20,7 +20,8 @@ namespace Editor
         return t;
     }
     Scene::Scene(RHIDevice* device, JobSystem* jobs) :
-        gpu(ConstructUnique<GPUScene>(GLOBAL_ALLOC, device, jobs, GLOBAL_ALLOC, GPUSceneDesc{}))
+        gpu(ConstructUnique<GPUScene>(GLOBAL_ALLOC, device, jobs, GLOBAL_ALLOC, GPUSceneDesc{})),
+        supportsMeshShaders(device->GetCapabilities().meshShaders)
     {
     }
 
@@ -205,6 +206,21 @@ namespace Editor
         }
         for (auto& m : meshes)
         {
+            if (UsesMeshlets(m))
+            {
+                FImportedMesh mesh(GLOBAL_ALLOC);
+                mesh.vertices = m.vertices;
+                mesh.lods.emplace_back(GLOBAL_ALLOC).indices = m.indices;
+                mesh.Optimize();
+                mesh.ClusterizeDAG();
+                mesh.Quantize();
+                if (gpu->Upload(mesh, m.geometry) != GPUScene::Result::Ready)
+                {
+                    error = Format("Could not upload meshlets for {}.", nodes[m.node].name);
+                    return false;
+                }
+                continue;
+            }
             if (gpu->Allocate(uint32_t(m.vertices.size()), uint32_t(m.indices.size()), m.geometry, false,
                               m.skin >= 0 ? GPUScene::GeometryHistory::KeepPositionHistory
                                           : GPUScene::GeometryHistory::None) != GPUScene::Result::Ready)
@@ -223,7 +239,7 @@ namespace Editor
         gpu->BeginDynamicUpdate();
         for (auto& m : meshes)
         {
-            if (!initial && m.skin < 0)
+            if (UsesMeshlets(m) || (!initial && m.skin < 0))
                 continue;
             auto& palette = m.palette;
             palette.clear();
@@ -282,11 +298,12 @@ namespace Editor
                                           .resourceIndex = m.geometry.index};
             t.instanceMotionIDs[idx++] = i;
         }
-        t.lights[0] = GSLight{.flags = kGSLightTypeEnvironment |
-                                  (gpu->HasEnvironmentMap() ? to_integer(GSLightFlagsBits::EnvironmentMap) : 0u),
-                              .color = environment,
-                              .power = environmentPower,
-                              .params = {environmentAzimuth, 0, 0, 0}};
+        bool mapped = useEnvironmentMap && gpu->HasEnvironmentMap();
+        t.lights[0] =
+            GSLight{.flags = kGSLightTypeEnvironment | (mapped ? to_integer(GSLightFlagsBits::EnvironmentMap) : 0u),
+                    .color = mapped ? environmentTint : environment,
+                    .power = environmentPower,
+                    .params = {environmentAzimuth, 0, 0, 0}};
         size_t lightIndex = 1;
         for (size_t i = 0; i < lights.size(); i++)
         {

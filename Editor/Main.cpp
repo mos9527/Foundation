@@ -322,10 +322,22 @@ int main(int argc, char** argv)
                     view.leftDrag = Editor::LeftDrag::None;
                     view.pressedLight = -1;
                 }
-            if (e.type == SDL_EVENT_USER && (e.user.code == 0x4645 || e.user.code == 0x4646))
+            if (e.type == SDL_EVENT_USER &&
+                (e.user.code == Editor::openSceneEvent || e.user.code == Editor::appendSceneEvent))
             {
-                editor.appendFile = e.user.code == 0x4646;
+                editor.appendFile = e.user.code == Editor::appendSceneEvent;
                 editor.openPath = static_cast<char*>(e.user.data1);
+                SDL_free(e.user.data1);
+            }
+            if (e.type == SDL_EVENT_USER && e.user.code == Editor::environmentPathEvent)
+            {
+                editor.device->WaitIdle();
+                if (editor.scene->LoadEnvironmentMap(static_cast<const char*>(e.user.data1), editor.error))
+                {
+                    editor.dirty = true;
+                    for (auto& view : editor.views)
+                        view.reset = true;
+                }
                 SDL_free(e.user.data1);
             }
             if (e.type == SDL_EVENT_USER && e.user.code == Editor::imagePathEvent)

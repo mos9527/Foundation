@@ -97,6 +97,7 @@ namespace Editor
         void Append(SceneData&& incoming);
         Vector<SharedPtr<FTexture>> textures{GLOBAL_ALLOC};
         SharedPtr<FTexture> environmentMap;
+        bool useEnvironmentMap{true};
         bool emissiveNEE{true};
         String name;
         Vector<Node> nodes{GLOBAL_ALLOC};
@@ -111,6 +112,7 @@ namespace Editor
         Vector<SceneLight> lights{GLOBAL_ALLOC};
         Vector<int> instanceNodes{GLOBAL_ALLOC};
         float3 environment{0.32f, 0.38f, 0.45f};
+        float3 environmentTint{1};
         float environmentPower{1}, environmentAzimuth{};
         float exposure{};
         int sdrViewLUT{-1};
@@ -121,6 +123,7 @@ namespace Editor
         Scene(RHIDevice* device, JobSystem* jobs);
         void MakeDemo();
         bool Upload(String& error, float time = 0, int soloClip = -1);
+        bool LoadEnvironmentMap(char const* path, String& error);
         void Evaluate(float seconds, int soloClip = -1);
         void Commit(bool initial);
         float Duration() const;
@@ -129,5 +132,9 @@ namespace Editor
         Map<int, TextureHandle> matcaps{GLOBAL_ALLOC}, viewLUTs{GLOBAL_ALLOC};
         Vector<TextureHandle> textureHandles{GLOBAL_ALLOC};
         uint64_t revision{};
+
+    private:
+        bool supportsMeshShaders;
+        bool UsesMeshlets(Mesh const& mesh) const { return supportsMeshShaders && mesh.skin < 0; }
     };
 } // namespace Editor

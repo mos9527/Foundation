@@ -192,7 +192,36 @@ namespace Editor
                 return index;
             }
         };
+        SharedPtr<FTexture> DecodeEnvironmentMap(Span<const unsigned char> data)
+        {
+            if (data.empty() || data.size() > INT_MAX)
+                return {};
+            int w, h, channels;
+            UniquePtr<float, decltype(&stbi_image_free)> img(
+                stbi_loadf_from_memory(data.data(), int(data.size()), &w, &h, &channels, 4), &stbi_image_free);
+            if (!img)
+                return {};
+            auto tex = ConstructShared<FTexture>(GLOBAL_ALLOC, GLOBAL_ALLOC);
+            tex->Initialize(RHIResourceFormat::R32G32B32A32SignedFloat, RHITextureDimension::E2D, w, h);
+            tex->bytes.resize(size_t(w) * h * sizeof(float4));
+            std::memcpy(tex->bytes.data(), img.get(), tex->bytes.size());
+            return tex;
+        }
     } // namespace
+    bool Scene::LoadEnvironmentMap(char const* path, String& error)
+    {
+        size_t size{};
+        UniquePtr<void, decltype(&SDL_free)> bytes(SDL_LoadFile(path, &size), &SDL_free);
+        auto map = bytes ? DecodeEnvironmentMap({static_cast<const unsigned char*>(bytes.get()), size}) : nullptr;
+        if (!map || gpu->UploadEnvironmentMap(*map) != GPUScene::Result::Ready)
+        {
+            error = Format("Could not load environment map {}.", path);
+            return false;
+        }
+        environmentMap = std::move(map);
+        useEnvironmentMap = true;
+        return true;
+    }
     bool SceneData::Load(char const* path, String& error)
     {
         cgltf_options options{};
@@ -348,21 +377,7 @@ namespace Editor
             else if (e.type == cgltf_foundation_environment_type_hdri)
             {
                 auto data = images.Read(e.uri, e.buffer_view);
-                int w, h, n;
-                if (!data.empty() && data.size() <= INT_MAX)
-                {
-                    UniquePtr<float, decltype(&stbi_image_free)> img(
-                        stbi_loadf_from_memory(data.data(), int(data.size()), &w, &h, &n, 4), &stbi_image_free);
-                    if (img)
-                    {
-                        FTexture tex(GLOBAL_ALLOC);
-                        tex.Initialize(RHIResourceFormat::R32G32B32A32SignedFloat, RHITextureDimension::E2D, w, h);
-                        tex.bytes.resize(size_t(w) * h * 16);
-                        std::memcpy(tex.bytes.data(), img.get(), tex.bytes.size());
-                        environmentMap = ConstructShared<FTexture>(GLOBAL_ALLOC, std::move(tex));
-                        environment = float3(1);
-                    }
-                }
+                environmentMap = DecodeEnvironmentMap(data);
             }
         }
         for (size_t i = 0; i < d.skins_count; i++)

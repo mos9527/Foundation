@@ -57,7 +57,7 @@ public float3 ScreenEnvironmentIrradiance(float3 normal)
     bool hasMap = globalParams.hasEnvMap != 0u &&
                   GSLightHasFlag(env, uint32_t(GSLightFlagsBits.EnvironmentMap));
     // SH coefficients already include the Lambertian convolution / pi, like ECSLighting.
-    return hasMap ? SHIrradiance(globalParams.envSHCoeffs, normal) * tint : tint;
+    return hasMap ? SHIrradiance(globalParams.envSHCoeffs, normal, radians(env.params.x)) * tint : tint;
 }
 
 public float3 ScreenEnvironmentRadiance(SamplerState environmentSampler, float3 direction)
