@@ -90,6 +90,8 @@ struct RendererUBO
     // Increment on scene edits/camera cuts, not ordinary camera movement. Applied on the next trace.
     uint32_t ptDenoiseHistoryEpoch{0u};
     float2 rasterJitterNDC{};
+    GSOffsetCount previousPoses{};
+    uint32_t motionHistoryHeld{};
 };
 
 struct PostprocessUBO
@@ -206,6 +208,7 @@ struct RendererResources
     ResourceHandle dynamicPrimitiveBuffer{kInvalidHandle};
     ResourceHandle dynamicStagingBuffer{kInvalidHandle};
     ResourceHandle instanceBuffer{kInvalidHandle};
+    ResourceHandle previousPoseBuffer{kInvalidHandle};
     ResourceHandle materialBuffer{kInvalidHandle};
     ResourceHandle lightBuffer{kInvalidHandle};
     ResourceHandle emissiveClusterBuffer{kInvalidHandle};
@@ -220,11 +223,17 @@ struct RendererResources
     bool hasDynamicGeometry{false};
     bool hasDynamicTextures{false};
     bool hasCurveGeometry{false};
+    bool updatePassScheduled{false};
 };
 
 [[nodiscard]] RendererResources CreateGPUSceneRendererResources(Renderer* renderer, GPUScene* scene);
 
-void BuildGPUSceneHostUpdatePass(Renderer* renderer, RendererResources& resources);
+// Register before any GPU geometry producers. Share resources across views of the same scene frame.
+void BuildGPUSceneUpdatePass(Renderer* renderer, RendererResources& resources);
+inline void BuildGPUSceneHostUpdatePass(Renderer* renderer, RendererResources& resources)
+{
+    BuildGPUSceneUpdatePass(renderer, resources);
+}
 void BuildGPUSceneAccelerationStructureUpdatePass(Renderer* renderer, RendererResources& resources);
 ;
 void BuildGPUSceneLightBVHRefitPasses(Renderer* renderer, RendererResources& resources, ResourceHandle ubo);
@@ -358,4 +367,10 @@ struct RendererOutputs
     TemporalResourceHandle depth{};
     ResourceHandle instanceID{kInvalidHandle};
     ResourceHandle debugOutput{kInvalidHandle};
+    ResourceHandle globalUBO{kInvalidHandle}; // Camera and scene parameters used by this view.
 };
+
+// RG16F, top-left UV displacement (previous - current). Combines camera motion, keyed instance TRS,
+// and opt-in local deformation. Deforming curves use their rasterized DOTS surface.
+[[nodiscard]] ResourceHandle BuildGeometryMotionVectors(Renderer* renderer, RendererResources const& gpu,
+                                                        RendererOutputs const& view);

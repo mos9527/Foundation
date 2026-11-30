@@ -125,6 +125,14 @@ struct GPUSceneImpl
         bool dynamicIndicesDirty{false};
         uint32_t dynamicLastRebuildFrame{0};
         uint32_t dynamicVtxBytes{0};
+        enum Stream : uint8_t { Positions = 1, Indices = 2, Leaves = 4 };
+        uint8_t initializedStreams{0}, pendingStreams{0};
+        void MarkStreams(bool positions, bool indices, bool leaves = false)
+        {
+            pendingStreams |= (positions ? Positions : 0) | (indices ? Indices : 0) | (leaves ? Leaves : 0);
+        }
+        bool historyDiscontinuous{false};
+        uint32_t lastHistoryState{UINT32_MAX};
         RHIDeviceScopedHandle<RHIBuffer> dynamicBLASBuffer;
         RHIDeviceScopedHandle<RHIBuffer> dynamicBLASScratch;
         /* --- */
@@ -156,10 +164,24 @@ struct GPUSceneImpl
     };
     Vector<DynamicTextureGPUUpdate> mDynamicTextureGPUUpdates;
     Vector<uint32_t> mDynamicTextures;
+    Vector<GPUScene::HistoryDraw> mHistoryDraws;
     Vector<uint32_t> mDynamicGeometries; // index into mGeometry
     uint32_t mLastRefitCount{0};
     uint32_t mLastRebuildCount{0};
     uint32_t mMeshletGlobalCounter{0};
+    struct KeyedPose
+    {
+        uint64_t id;
+        GeometryHandle geometry;
+        GSInstancePose current, previous;
+    };
+    Vector<uint64_t> mMotionIDs;
+    Vector<KeyedPose> mRenderedPoses, mPendingPoses;
+    Vector<GSInstancePose> mPreviousPoseRows;
+    uint64_t mSceneSample{0};
+    bool mPosesPending{false}, mHoldMotionHistory{false};
+    void ResolveInstanceHistory(GPUSceneTables const& tables, UpdateResult& result);
+    UploadGPUPagedBuffer<GSInstancePose> mPreviousPoseBuffer;
     UploadGPUPagedBuffer<GSInstance> mInstanceBuffer;
     UploadGPUPagedBuffer<GSMaterial> mMaterialBuffer;
 
@@ -354,9 +376,9 @@ struct GPUSceneImpl
     /* Mesh */
     Result Upload(FBlobDeserializer* blobs, FSerializedMesh const& source, GeometryHandle& outHandle);
     Result Upload(FImportedMesh const& source, GeometryHandle& outHandle);
-    Result Allocate(uint32_t vertexCount, uint32_t indexCount, GeometryHandle& outHandle, bool isGpu);
+    Result Allocate(uint32_t vertexCount, uint32_t indexCount, GeometryHandle& outHandle, bool isGpu, GPUScene::GeometryHistory history);
     Result Allocate(uint32_t vertexCount, uint32_t indexCount, uint32_t leafCount,
-                    GeometryHandle& outHandle, bool isGpu);
+                    GeometryHandle& outHandle, bool isGpu, GPUScene::GeometryHistory history);
     Result Allocate(RHITextureDesc const& desc, const char* debugName, TextureHandle& outHandle, bool isGpu);
     /* Curve */
     Result Upload(FBlobDeserializer* blobs, FSerializedCurve const& source, GeometryHandle& outHandle);
@@ -374,7 +396,7 @@ struct GPUSceneImpl
     void Join();
     [[nodiscard]] Result Poll(size_t timeout);
 
-    GPUSceneTables BeginScene(uint32_t instanceCount, uint32_t materialCount, uint32_t lightCount);
+    GPUSceneTables BeginScene(uint32_t instanceCount, uint32_t materialCount, uint32_t lightCount, bool trackInstanceMotion);
     UpdateResult EndScene(GPUSceneTables& tables, GPUSceneUpdateFlags flag);
 
     void DbgGetMemoryStatistics(Vector<MemoryStat>& outStats, Vector<PagePoolStat>* outPages = nullptr) const;
@@ -448,6 +470,8 @@ GPUSceneImpl::GPUSceneImpl(GPUScene& owner, RHIDevice* device, JobSystem* jobs, 
     owner(owner), mDevice(device), mJobs(jobs), mAllocator(allocator), mStackAlloc(frameScratch),
     mUploadRetirement(device, allocator),
     mDynamicStaging(device, allocator, mUploadRetirement, desc.uploadPageSize, "Dynamic Staging"),
+    mMotionIDs(allocator), mRenderedPoses(allocator), mPendingPoses(allocator), mPreviousPoseRows(allocator),
+    mPreviousPoseBuffer(device, allocator, mUploadRetirement, desc.uploadPageSize, "Previous Instance Poses"),
     mInstanceBuffer(device, allocator, mUploadRetirement, desc.uploadPageSize, "Instances"),
     mMaterialBuffer(device, allocator, mUploadRetirement, desc.uploadPageSize, "Materials"),
     mLightBuffer(device, allocator, mUploadRetirement, desc.uploadPageSize, "Lights"),
@@ -464,7 +488,7 @@ GPUSceneImpl::GPUSceneImpl(GPUScene& owner, RHIDevice* device, JobSystem* jobs, 
     mBLASFreelist(allocator), mCurveBLASes(allocator), mCurveBLASBuffers(allocator), mCurveBLASFreelist(allocator),
     mGeometry(allocator), mGeometryFreelist(allocator), mDynamicUploadRegions(allocator),
     mDynamicTextureUploads(allocator), mDynamicTextureGPUUpdates(allocator), mDynamicTextures(allocator),
-    mDynamicGeometries(allocator),
+    mHistoryDraws(allocator), mDynamicGeometries(allocator),
     mUploadGeometryQueue(std::bit_ceil(static_cast<size_t>(desc.geometryReserve) + 1), allocator),
     mUploadTextureQueue(std::bit_ceil(static_cast<size_t>(desc.texturesBudget) + 1), allocator),
     mUploadBufferQueue(std::bit_ceil(static_cast<size_t>(kGPUSceneBufferQueueCapacity)), allocator),
@@ -769,14 +793,59 @@ GSOffsetCount GPUSceneImpl::UploadTable(UploadGPUPagedBuffer<T>& pages, Span<T> 
     return UploadTable(pages, data);
 }
 
-GPUScene::GPUSceneTables GPUSceneImpl::BeginScene(uint32_t instanceCount, uint32_t materialCount, uint32_t lightCount)
+GPUScene::GPUSceneTables GPUSceneImpl::BeginScene(uint32_t instanceCount, uint32_t materialCount, uint32_t lightCount, bool trackInstanceMotion)
 {
+    mMotionIDs.assign(trackInstanceMotion ? instanceCount : 0u, UINT64_MAX);
     owner.mCommittedInstances.resize(instanceCount);
     owner.mCommittedMaterials.resize(materialCount);
     owner.mCommittedLights.resize(lightCount);
     return {.instances = owner.mCommittedInstances,
             .materials = owner.mCommittedMaterials,
-            .lights = owner.mCommittedLights};
+            .lights = owner.mCommittedLights,
+            .instanceMotionIDs = mMotionIDs};
+}
+
+void GPUSceneImpl::ResolveInstanceHistory(GPUSceneTables const& tables, UpdateResult& result)
+{
+    mPendingPoses.clear();
+    mPreviousPoseRows.assign(tables.instanceMotionIDs.size(), GSInstancePose{});
+    for (uint32_t i = 0; i < tables.instanceMotionIDs.size(); ++i)
+    {
+        uint64_t const id = tables.instanceMotionIDs[i];
+        if (id == UINT64_MAX)
+            continue;
+        auto const& instance = tables.instances[i];
+        GeometryHandle const geometry{instance.resourceIndex, mGeometry[instance.resourceIndex].version};
+        GSInstancePose const current{instance.transform, instance.rotation, instance.scale};
+        GSInstancePose previous = current;
+        previous.state = GSInstanceMotionState::NewInstance;
+        auto last = std::lower_bound(mRenderedPoses.begin(), mRenderedPoses.end(), id,
+                                     [](KeyedPose const& pose, uint64_t key) { return pose.id < key; });
+        if (last != mRenderedPoses.end() && last->id == id && last->geometry.index == geometry.index &&
+            last->geometry.version == geometry.version)
+        {
+            if (mHoldMotionHistory)
+                previous = last->previous;
+            else
+            {
+                previous = last->current;
+                bool const same = std::memcmp(&previous, &current, offsetof(GSInstancePose, state)) == 0;
+                previous.state = same ? GSInstanceMotionState::Stationary : GSInstanceMotionState::Moving;
+            }
+        }
+        mPreviousPoseRows[i] = previous;
+        mPendingPoses.push_back({id, geometry, current, previous});
+    }
+    std::sort(mPendingPoses.begin(), mPendingPoses.end(),
+              [](KeyedPose const& a, KeyedPose const& b) { return a.id < b.id; });
+    for (size_t i = 1; i < mPendingPoses.size(); ++i)
+        CHECK_MSG(mPendingPoses[i - 1].id != mPendingPoses[i].id, "Duplicate GPUScene instance motion ID");
+    ++mSceneSample;
+    mPosesPending = true;
+    auto rows = Span<GSInstancePose>(mPreviousPoseRows);
+    result.previousPosesHash = FNV1a64(rows);
+    result.previousPoses = UploadTable(mPreviousPoseBuffer, rows, result.previousPosesHash,
+                                        owner.mLastUpdateResult.previousPoses, owner.mLastUpdateResult.previousPosesHash);
 }
 
 GPUScene::UpdateResult GPUSceneImpl::EndScene(GPUSceneTables& tables, GPUSceneUpdateFlags flag)
@@ -794,9 +863,11 @@ GPUScene::UpdateResult GPUSceneImpl::EndScene(GPUSceneTables& tables, GPUSceneUp
     // and improves NEE for the rest of the lights.
     environment.params.y =
         (environment.flags & to_integer(GSLightFlagsBits::EnvironmentMap)) != 0u ? owner.mEnvMapAverageRadiance : 0.0f;
-    // Resolve instance resources
-    for (auto& inst : tables.instances)
+    // Resolve instance resources and build the draw list for optional deformation motion.
+    mHistoryDraws.clear();
+    for (uint32_t i = 0; i < tables.instances.size(); ++i)
     {
+        GSInstance& inst = tables.instances[i];
         Geometry* g = ResolveGeometry({inst.resourceIndex, 0u});
         CHECK_MSG(g, "Instance isn't assigned with a valid resourceIndex");
         uint32_t const resourceOffset = g->offset;
@@ -805,7 +876,13 @@ GPUScene::UpdateResult GPUSceneImpl::EndScene(GPUSceneTables& tables, GPUSceneUp
         inst.resourceOffset = resourceOffset;
         inst.type = type;
         inst.emissiveClusterOffset = UINT32_MAX;
+        if (g->mesh.historyOffset != UINT32_MAX)
+            mHistoryDraws.push_back({i, g->mesh.indices.count});
+        else if (g->curve.historyOffset != UINT32_MAX)
+            mHistoryDraws.push_back({i, g->curve.indices.count});
     }
+    mHoldMotionHistory = bool(flag & GPUSceneUpdateFlagsBits::HoldMotionHistory);
+    ResolveInstanceHistory(tables, res);
     Vector<GSEmissiveCluster> emissiveClusters(mAllocator);
     // Emissive Triangles in NEE
     if (flag & GPUSceneUpdateFlagsBits::LBVH_IncludeEmissiveClusters)
@@ -908,6 +985,8 @@ GPUScene::UpdateResult GPUSceneImpl::EndScene(GPUSceneTables& tables, GPUSceneUp
 void GPUScene::UpdateUBO(RendererUBO& globals) const
 {
     globals.instances = mLastUpdateResult.instances;
+    globals.previousPoses = mLastUpdateResult.previousPoses;
+    globals.motionHistoryHeld = mImpl->mHoldMotionHistory;
     globals.materials = mLastUpdateResult.materials;
     globals.lights = mLastUpdateResult.lights;
     globals.emissiveClusters = mLastUpdateResult.emissiveClusters;
@@ -982,6 +1061,7 @@ void GPUSceneImpl::DbgGetMemoryStatistics(Vector<MemoryStat>& outStats, Vector<P
     AddPages(*mDynamicPrimitive);
     AddPages(mDynamicStaging);
     AddPages(mInstanceBuffer);
+    AddPages(mPreviousPoseBuffer);
     AddPages(mMaterialBuffer);
     AddPages(mLightBuffer);
     AddPages(mEmissiveClusterBuffer);
@@ -2185,7 +2265,7 @@ void GPUSceneImpl::AllocateDynamicBLAS(Geometry& g)
 }
 
 GPUScene::Result GPUSceneImpl::Allocate(uint32_t vertexCount, uint32_t indexCount, GeometryHandle& outHandle,
-                                        bool isGpu)
+                                        bool isGpu, GPUScene::GeometryHistory history)
 {
     if (vertexCount == 0 || indexCount == 0 || (indexCount % 3u) != 0u)
         return Result::InvalidInput;
@@ -2193,7 +2273,9 @@ GPUScene::Result GPUSceneImpl::Allocate(uint32_t vertexCount, uint32_t indexCoun
     uint64_t const vtxBytes64 = static_cast<uint64_t>(vertexCount) * sizeof(FQVertex);
     uint64_t const idxBytes64 = static_cast<uint64_t>(indexCount) * sizeof(uint32_t);
     uint64_t const footprint64 = sizeof(GSMesh) + vtxBytes64 + idxBytes64;
-    uint64_t const stride64 = AlignUp(footprint64, 16ull);
+    bool const tracked = history == GPUScene::GeometryHistory::KeepPositionHistory;
+    uint64_t const historyBytes = tracked ? sizeof(uint32_t) + uint64_t(vertexCount) * 8u : 0;
+    uint64_t const stride64 = AlignUp(footprint64 + historyBytes, 16ull);
     if (vtxBytes64 > UINT32_MAX || idxBytes64 > UINT32_MAX || stride64 > UINT32_MAX)
         return Result::InvalidInput;
 
@@ -2239,6 +2321,8 @@ GPUScene::Result GPUSceneImpl::Allocate(uint32_t vertexCount, uint32_t indexCoun
     }
     Geometry& g = *gp;
 
+    if (tracked)
+        g.mesh.historyOffset = g.offset + static_cast<uint32_t>(footprint64);
     g.mesh.vertices.offset = g.offset + sizeof(GSMesh);
     g.mesh.indices.offset = g.mesh.vertices.offset + g.dynamicVtxBytes;
     AllocateDynamicBLAS(g);
@@ -2247,7 +2331,7 @@ GPUScene::Result GPUSceneImpl::Allocate(uint32_t vertexCount, uint32_t indexCoun
 }
 
 GPUScene::Result GPUSceneImpl::Allocate(uint32_t vertexCount, uint32_t indexCount, uint32_t leafCount,
-                                        GeometryHandle& outHandle, bool isGpu)
+                                        GeometryHandle& outHandle, bool isGpu, GPUScene::GeometryHistory history)
 {
     uint64_t const expectedIndexCount = static_cast<uint64_t>(leafCount) * 12u;
     if (vertexCount == 0 || leafCount == 0 || expectedIndexCount > UINT32_MAX ||
@@ -2258,7 +2342,9 @@ GPUScene::Result GPUSceneImpl::Allocate(uint32_t vertexCount, uint32_t indexCoun
     uint64_t const idxBytes64 = static_cast<uint64_t>(indexCount) * sizeof(uint32_t);
     uint64_t const leafBytes64 = static_cast<uint64_t>(leafCount) * sizeof(FCurveLeaf);
     uint64_t const footprint64 = sizeof(GSCurveSet) + vtxBytes64 + idxBytes64 + leafBytes64;
-    uint64_t const stride64 = AlignUp(footprint64, 16ull);
+    bool const tracked = history == GPUScene::GeometryHistory::KeepPositionHistory;
+    uint64_t const historyBytes = tracked ? sizeof(uint32_t) + vtxBytes64 + leafBytes64 : 0;
+    uint64_t const stride64 = AlignUp(footprint64 + historyBytes, 16ull);
     if (vtxBytes64 > UINT32_MAX || idxBytes64 > UINT32_MAX || leafBytes64 > UINT32_MAX || stride64 > UINT32_MAX)
         return Result::InvalidInput;
 
@@ -2296,6 +2382,8 @@ GPUScene::Result GPUSceneImpl::Allocate(uint32_t vertexCount, uint32_t indexCoun
         mDynamicGeometries.push_back(slot);
     }
     Geometry& g = *gp;
+    if (tracked)
+        g.curve.historyOffset = g.offset + static_cast<uint32_t>(footprint64);
     g.curve.vertices.offset = g.offset + sizeof(GSCurveSet);
     g.curve.indices.offset = g.curve.vertices.offset + g.dynamicVtxBytes;
     g.curve.leaves.offset = g.curve.indices.offset + static_cast<uint32_t>(idxBytes64);
@@ -2380,6 +2468,7 @@ void GPUSceneImpl::BeginDynamicUpdate()
 
 void GPUSceneImpl::UpdateDynamicMeshGPU(GeometryHandle handle, bool updateVertices, bool updateIndices)
 {
+    std::lock_guard<Mutex> lock(mUploadStateMutex);
     CHECK_MSG(mDynamicIsUpdate,
               "UpdateDynamicMeshGPU must be called inside a BeginDynamicUpdate / EndDynamicUpdate "
               "window");
@@ -2388,12 +2477,14 @@ void GPUSceneImpl::UpdateDynamicMeshGPU(GeometryHandle handle, bool updateVertic
               "UpdateDynamicMeshGPU on a non-dynamic mesh or invalid geometry handle");
     CHECK_MSG(g->isGpu, "UpdateDynamicMeshGPU called on CPU-authored geometry");
     CHECK_MSG(updateVertices || updateIndices, "UpdateDynamicMeshGPU requires at least one updated range");
+    g->MarkStreams(updateVertices, updateIndices);
     g->dirty = true;
     g->dynamicIndicesDirty |= updateIndices;
 }
 
 void GPUSceneImpl::UpdateDynamicCurveGPU(GeometryHandle handle, bool updateVertices, bool updateIndices, bool updateLeaves)
 {
+    std::lock_guard<Mutex> lock(mUploadStateMutex);
     CHECK_MSG(mDynamicIsUpdate,
               "UpdateDynamicCurveGPU must be called inside a BeginDynamicUpdate / EndDynamicUpdate window");
     Geometry* g = ResolveGeometry(handle);
@@ -2402,6 +2493,7 @@ void GPUSceneImpl::UpdateDynamicCurveGPU(GeometryHandle handle, bool updateVerti
     CHECK_MSG(g->isGpu, "UpdateDynamicCurveGPU called on CPU-authored geometry");
     CHECK_MSG(updateVertices || updateIndices || updateLeaves,
               "UpdateDynamicCurveGPU requires at least one updated range");
+    g->MarkStreams(updateVertices, updateIndices, updateLeaves);
     g->dirty = true;
     g->dynamicIndicesDirty |= updateIndices;
 }
@@ -2437,6 +2529,7 @@ void GPUSceneImpl::UpdateDynamicMeshCPU(GeometryHandle handle, Span<const FQVert
         mDynamicUploadRegions.push_back({.srcOffset = srcOffset, .dstOffset = g->mesh.indices.offset, .size = size});
         g->dynamicIndicesDirty = true;
     }
+    g->MarkStreams(!vertices.empty(), !indices.empty());
     g->dirty = true;
 }
 
@@ -2480,6 +2573,7 @@ void GPUSceneImpl::UpdateDynamicCurveCPU(GeometryHandle handle, Span<const FCurv
         std::memcpy(mDynamicStaging.Mapped(srcOffset), leaves.data(), size);
         mDynamicUploadRegions.push_back({.srcOffset = srcOffset, .dstOffset = g->curve.leaves.offset, .size = size});
     }
+    g->MarkStreams(!vertices.empty(), !indices.empty(), !leaves.empty());
     g->dirty = true;
 }
 
@@ -3346,6 +3440,10 @@ void GPUSceneImpl::Reset()
     owner.mCommittedMaterials.clear();
     mMaterialBuffer.Reset();
     mInstanceBuffer.Reset();
+    mPreviousPoseBuffer.Reset();
+    mRenderedPoses.clear();
+    mPendingPoses.clear();
+    mPosesPending = mHoldMotionHistory = false;
     mLightBuffer.Reset();
     mEmissiveClusterBuffer.Reset();
     mLightBVHNodeBuffer.Reset();
@@ -3363,6 +3461,7 @@ void GPUSceneImpl::Reset()
     if (mDynamicPrimitive)
         mDynamicPrimitive->Clear();
     mDynamicGeometries.clear();
+    mHistoryDraws.clear();
     owner.mEnvMapPrefilteredMips = 0u;
     for (auto& c : owner.mEnvSHCoeffs)
         c = float3(0.0f);
@@ -3383,15 +3482,16 @@ GPUScene::Result GPUScene::Upload(FBlobDeserializer* blobs, FSerializedCurve con
     return mImpl->Upload(blobs, source, outHandle);
 }
 
-GPUScene::Result GPUScene::Allocate(uint32_t vertexCount, uint32_t indexCount, GeometryHandle& outHandle, bool isGpu)
+GPUScene::Result GPUScene::Allocate(uint32_t vertexCount, uint32_t indexCount, GeometryHandle& outHandle, bool isGpu,
+                                    GeometryHistory history)
 {
-    return mImpl->Allocate(vertexCount, indexCount, outHandle, isGpu);
+    return mImpl->Allocate(vertexCount, indexCount, outHandle, isGpu, history);
 }
 
 GPUScene::Result GPUScene::Allocate(uint32_t vertexCount, uint32_t indexCount, uint32_t leafCount,
-                                    GeometryHandle& outHandle, bool isGpu)
+                                    GeometryHandle& outHandle, bool isGpu, GeometryHistory history)
 {
-    return mImpl->Allocate(vertexCount, indexCount, leafCount, outHandle, isGpu);
+    return mImpl->Allocate(vertexCount, indexCount, leafCount, outHandle, isGpu, history);
 }
 
 GPUScene::Result GPUScene::Allocate(RHITextureDesc const& desc, TextureHandle& outHandle, bool isGpu, const char* debugName)
@@ -3421,9 +3521,9 @@ void GPUScene::Join() { mImpl->Join(); }
 GPUScene::Result GPUScene::Poll(size_t timeout) { return mImpl->Poll(timeout); }
 GPUScene::Result GPUScene::UploadEnvironmentMap(FTexture const& source) { return mImpl->UploadEnvironmentMap(source); }
 
-GPUScene::GPUSceneTables GPUScene::BeginScene(uint32_t instanceCount, uint32_t materialCount, uint32_t lightCount)
+GPUScene::GPUSceneTables GPUScene::BeginScene(uint32_t instanceCount, uint32_t materialCount, uint32_t lightCount, bool trackInstanceMotion)
 {
-    return mImpl->BeginScene(instanceCount, materialCount, lightCount);
+    return mImpl->BeginScene(instanceCount, materialCount, lightCount, trackInstanceMotion);
 }
 void GPUScene::ResolveGeometry(GeometryHandle handle, uint32_t& outPrimitiveOffset, uint32_t& outPrimitiveType,
                                GSInstanceFlags& outPrimitiveFlags) const
@@ -3456,6 +3556,66 @@ void GPUScene::Reset() { mImpl->Reset(); }
 bool GPUScene::HasDynamicGeometry() const { return mImpl->HasDynamicGeometry(); }
 bool GPUScene::HasDynamicTextures() const { return mImpl->HasDynamicTextures(); }
 bool GPUScene::HasCurveGeometry() const { return mImpl->HasCurveGeometry(); }
+Span<const GPUScene::HistoryDraw> GPUScene::GetGeometryHistoryDraws() const
+{
+    return {mImpl->mHistoryDraws.data(), mImpl->mHistoryDraws.size()};
+}
+
+void GPUScene::InvalidateGeometryHistory(GeometryHandle handle)
+{
+    std::lock_guard<Mutex> lock(mImpl->mUploadStateMutex);
+    auto* g = mImpl->ResolveGeometry(handle);
+    CHECK(g && g->dynamic && mImpl->mDynamicIsUpdate);
+    g->historyDiscontinuous = true;
+}
+
+void GPUScene::PrepareViewMotionHistory(RendererUBO& view, uint64_t& lastSample)
+{
+    std::lock_guard<Mutex> lock(mImpl->mUploadStateMutex);
+    if (lastSample == mImpl->mSceneSample && !mImpl->mHoldMotionHistory)
+        view.previousPoses = {};
+    lastSample = mImpl->mSceneSample;
+    if (mImpl->mPosesPending)
+    {
+        mImpl->mRenderedPoses.swap(mImpl->mPendingPoses);
+        mImpl->mPosesPending = false;
+    }
+}
+
+void GPUScene::PrepareGeometryHistory(Vector<HistoryCapture>& captures)
+{
+    std::lock_guard<Mutex> lock(mImpl->mUploadStateMutex);
+    CHECK(!mImpl->mDynamicIsUpdate);
+    captures.clear();
+    for (uint32_t slot : mImpl->mDynamicGeometries)
+    {
+        auto& g = mImpl->mGeometry[slot];
+        bool const curve = g.type == kGSInstanceTypeCurve;
+        uint32_t const destination = curve ? g.curve.historyOffset : g.mesh.historyOffset;
+        if (destination == UINT32_MAX)
+            continue;
+        if (mImpl->mHoldMotionHistory && !g.pendingStreams && !g.historyDiscontinuous && g.lastHistoryState != UINT32_MAX)
+            continue;
+        auto const vertices = curve ? g.curve.vertices : g.mesh.vertices;
+        using Geometry = GPUSceneImpl::Geometry;
+        uint8_t const required = Geometry::Positions | Geometry::Indices | (curve ? Geometry::Leaves : 0);
+        auto state = GSGeometryHistoryState::Invalid;
+        if (g.initializedStreams == required && !g.historyDiscontinuous)
+            state = (g.pendingStreams & (Geometry::Positions | Geometry::Leaves))
+                ? GSGeometryHistoryState::Captured : GSGeometryHistoryState::Unchanged;
+        if (state == GSGeometryHistoryState::Captured || to_integer(state) != g.lastHistoryState)
+        {
+            uint32_t const stride = curve ? sizeof(FCurveDOTSVertex) : sizeof(FQVertex);
+            captures.push_back({vertices.offset, vertices.count, stride, g.curve.leaves.offset,
+                                g.curve.leaves.count, destination, state});
+        }
+        g.lastHistoryState = to_integer(state);
+        g.initializedStreams |= g.pendingStreams;
+        g.pendingStreams = 0;
+        g.historyDiscontinuous = false;
+    }
+}
+
 void GPUScene::BeginDynamicUpdate() { mImpl->BeginDynamicUpdate(); }
 void GPUScene::UpdateDynamicMeshGPU(GeometryHandle handle, bool updateVertices, bool updateIndices)
 {
@@ -3509,6 +3669,7 @@ uint32_t GPUScene::GetDynamicRebuildCount() const { return mImpl->mLastRebuildCo
 RHIBuffer* GPUScene::GetPrimitiveBuffer() const { return mImpl->mPrimitive->GetPageTable(); }
 RHIBuffer* GPUScene::GetDynamicPrimitiveBuffer() const { return mImpl->mDynamicPrimitive->GetPageTable(); }
 RHIBuffer* GPUScene::GetDynamicStagingBuffer() const { return mImpl->mDynamicStaging.GetPageTable(); }
+RHIBuffer* GPUScene::GetPreviousPoseBuffer() const { return mImpl->mPreviousPoseBuffer.GetPageTable(); }
 RHIBuffer* GPUScene::GetInstanceBuffer() const { return mImpl->mInstanceBuffer.GetPageTable(); }
 RHIBuffer* GPUScene::GetMaterialBuffer() const { return mImpl->mMaterialBuffer.GetPageTable(); }
 RHIBuffer* GPUScene::GetLightBuffer() const { return mImpl->mLightBuffer.GetPageTable(); }

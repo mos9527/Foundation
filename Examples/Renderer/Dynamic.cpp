@@ -22,12 +22,14 @@ namespace
         TextureHandle caustics;
         float time{0.0f};
         float amplitude{1.0f};
+        bool writeIndices{true};
+        bool updateWater{true};
     };
 
     struct GerstnerPush
     {
-        uint32_t vertexOffset;
-        uint32_t indexOffset;
+        uint32_t meshOffset;
+        uint32_t writeIndices;
         uint32_t gridQuads;
         float extent;
         float time;
@@ -105,13 +107,15 @@ namespace
             },
             [=](PassHandle self, Renderer* r, RHICommandList* cmd)
             {
+                if (!state->updateWater)
+                    return;
                 uint32_t meshOffset = 0;
                 uint32_t meshType = 0;
                 GSInstanceFlags meshFlags;
                 resources.scene->ResolveGeometry(state->water, meshOffset, meshType, meshFlags);
                 CHECK(meshFlags & GSInstanceFlagsBits::Dynamic);
-                GerstnerPush push{.vertexOffset = static_cast<uint32_t>(meshOffset + sizeof(GSMesh)),
-                                  .indexOffset = static_cast<uint32_t>(meshOffset + sizeof(GSMesh) + kWaterVerts * sizeof(FQVertex)),
+                GerstnerPush push{.meshOffset = meshOffset,
+                                  .writeIndices = state->writeIndices ? 1u : 0u,
                                   .gridQuads = kWaterQuads,
                                   .extent = kWaterExtent,
                                   .time = state->time,
@@ -178,7 +182,7 @@ namespace
         cfg.renderExtent = Examples_RenderExtent(ctx.renderer->GetSwapchainExtent());
         ubo.ptMaxBounces = 2u;
         auto resources = CreateGPUSceneRendererResources(ctx.renderer.get(), &gpu);
-        BuildGPUSceneHostUpdatePass(ctx.renderer.get(), resources);
+        BuildGPUSceneUpdatePass(ctx.renderer.get(), resources);
         BuildCausticsPass(ctx.renderer.get(), resources, &gerstner);
         BuildGerstnerPass(ctx.renderer.get(), resources, &gerstner);
         Example_BuildExampleRenderer(renderer, ctx.renderer.get(), &ubo, resources, cfg, outputs);
@@ -235,6 +239,7 @@ int main(int argc, char** argv)
     float amplitude = 1.0f;
     float paused = 0.0f;
     float time = 0.0f;
+    float submittedTime = 0.0f, submittedAmplitude = amplitude;
     ExampleRenderer renderer = ExampleRenderer::Raster;
     uint64_t t0 = SDL_GetTicksNS();
 
@@ -249,6 +254,7 @@ int main(int argc, char** argv)
             break;
         if (paused < 0.5f)
             time += dt;
+        gerstner.updateWater = gerstner.writeIndices || submittedTime != time || submittedAmplitude != amplitude;
         gerstner.time = time;
         gerstner.amplitude = amplitude;
 
@@ -258,15 +264,11 @@ int main(int argc, char** argv)
             RebuildGraph(ctx, ubo, gpu, cfg, outputs, input, gerstner, renderer);
         }
 
-        // You need these markers to tell the GPUScene that you are about to update dynamic geometry and/or textures.
-        // This is required for subsequent GPUScene update passes to work correctly.
-        // * Multiple calls to BeginDynamicUpdate() are allowed, but must be matched with EndDynamicUpdate().
+        // Declare the streams the GPU producer will write. The water grid's indices stay
+        // fixed after initialization, so subsequent poses can refit the BLAS.
         gpu.BeginDynamicUpdate();
-        // NOTE: You don't need to do this every frame. This is to demonstrate dynamic geometry updates from host.
-        //       Note that providing indices to be updated/flagging it as true triggers rebuilds. Leaving them empty/false
-        //       singlals that refit can be used.
-        // For GPU Updates these are only marked dirty, and the actual data is generated in the compute shader pass.
-        gpu.UpdateDynamicMeshGPU(water, true, true);
+        if (gerstner.updateWater)
+            gpu.UpdateDynamicMeshGPU(water, true, gerstner.writeIndices);
         // The same goes for textures. You can update them from the host or from the GPU. Here we demonstrate GPU
         // updates.
         gpu.UpdateDynamicTextureGPU(caustics, GPUScene::DynamicTextureGPUAccess::RTV);
@@ -296,7 +298,14 @@ int main(int argc, char** argv)
         }
         Examples_Slider(input, "Amplitude", amplitude, 0.0f, 2.0f, 0.05f, "x");
         Examples_Slider(input, "Paused", paused, 0.0f, 1.0f, 1.0f, "");
+        auto const frame = ctx.renderer->GetFrame();
         Examples_NewFrame(window, ctx);
+        if (ctx.renderer->GetFrame() != frame)
+        {
+            gerstner.writeIndices = false;
+            submittedTime = time;
+            submittedAmplitude = amplitude;
+        }
     }
 
     Examples_DestroyVulkan(window, ctx);

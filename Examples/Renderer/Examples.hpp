@@ -79,6 +79,14 @@ void Example_BuildExampleRealtimePathtracerRenderGraph(Renderer* renderer, Rende
 void Example_BuildExampleRenderer(ExampleRenderer renderer, Renderer* r, RendererUBO* globals, RendererResources& gpu,
                                   RendererConfig& cfg, RendererOutputs& out);
 
+struct ExampleMotionBlur
+{
+    float shutterMs{40.0f};
+    float frameSeconds{1.0f / 60.0f}; // Interval represented by the two scene poses, retained while paused.
+};
+void Examples_BuildMotionBlur(Renderer* renderer, RendererResources const& gpu, RendererOutputs& out,
+                              ExampleMotionBlur const* state);
+
 ResourceHandle Examples_BuildTonemappingPass(Renderer* renderer, RendererUBO const* globals,
                                              RendererOutputs const& outputs, bool isPresent);
 

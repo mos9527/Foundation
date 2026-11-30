@@ -10,6 +10,7 @@ RendererResources CreateGPUSceneRendererResources(Renderer* renderer, GPUScene* 
         .dynamicPrimitiveBuffer =
             renderer->CreateResource("Dynamic Primitive Buffer", scene->GetDynamicPrimitiveBuffer()),
         .instanceBuffer = renderer->CreateResource("Instance Buffer", scene->GetInstanceBuffer()),
+        .previousPoseBuffer = renderer->CreateResource("Previous Instance Poses", scene->GetPreviousPoseBuffer()),
         .materialBuffer = renderer->CreateResource("Material Buffer", scene->GetMaterialBuffer()),
         .lightBuffer = renderer->CreateResource("Light Buffer", scene->GetLightBuffer()),
         .emissiveClusterBuffer =
@@ -35,13 +36,43 @@ RendererResources CreateGPUSceneRendererResources(Renderer* renderer, GPUScene* 
     return resources;
 }
 
-void BuildGPUSceneHostUpdatePass(Renderer* renderer, RendererResources& resources)
+void BuildGPUSceneUpdatePass(Renderer* renderer, RendererResources& resources)
 {
     CHECK(renderer);
     CHECK(resources.scene);
-    if (!resources.hasDynamicGeometry && !resources.hasDynamicTextures)
+    if (resources.updatePassScheduled || (!resources.hasDynamicGeometry && !resources.hasDynamicTextures))
         return;
+    resources.updatePassScheduled = true;
     GPUScene* scene = resources.scene;
+    if (resources.hasDynamicGeometry)
+    {
+        renderer->CreatePass(
+            "GPUScene Capture Geometry History", RHIDeviceQueueType::Graphics, 0u,
+            [=](PassHandle pass, Renderer* r)
+            {
+                r->MakePassUncullable(pass);
+                r->BindShader(pass, RHIShaderStageBits::Compute, "main",
+                              r->GetApplication()->ResolveRelativePathBase("Data/Shaders/ECSCaptureGeometryHistory.spv"));
+                r->BindBufferUnordered(pass, resources.dynamicPrimitiveBuffer, RHIPipelineStageBits::ComputeShader,
+                                       "dynamicPrimitives");
+                r->BindPushConstant(pass, RHIShaderStageBits::Compute, 0, sizeof(GPUScene::HistoryCapture));
+            },
+            [scene, captures = Vector<GPUScene::HistoryCapture>(GLOBAL_ALLOC)]
+            (PassHandle pass, Renderer* r, RHICommandList* cmd) mutable
+            {
+                scene->PrepareGeometryHistory(captures);
+                if (captures.empty())
+                    return;
+                r->CmdSetPipeline(pass, cmd);
+                for (auto const& capture : captures)
+                {
+                    r->CmdSetPushConstant(pass, cmd, RHIShaderStageBits::Compute, 0, capture);
+                    uint32_t const count = capture.state == GSGeometryHistoryState::Captured
+                        ? std::max(capture.vertexCount, capture.leafCount) : 1u;
+                    r->CmdDispatch(pass, cmd, {std::min(count, 65535u * 64u), 1, 1});
+                }
+            });
+    }
     renderer->CreatePass(
         "GPUScene Host Update", RHIDeviceQueueType::Graphics, 0u,
         [=](PassHandle self, Renderer* r)

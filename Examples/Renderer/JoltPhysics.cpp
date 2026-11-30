@@ -32,7 +32,7 @@ namespace
     }
 
     void RebuildGraph(ExampleVulkanContext& ctx, RendererUBO& ubo, GPUScene& gpu, RendererConfig& cfg,
-                      RendererOutputs& outputs, ExampleInputState& input, ExampleRenderer renderer)
+                      RendererOutputs& outputs, ExampleInputState& input, ExampleRenderer renderer, ExampleMotionBlur const& blur)
     {
         Examples_ResetRenderer(ctx, RendererDesc{});
         ctx.renderer->BeginSetup();
@@ -41,6 +41,7 @@ namespace
         auto resources = CreateGPUSceneRendererResources(ctx.renderer.get(), &gpu);
         BuildGPUSceneHostUpdatePass(ctx.renderer.get(), resources);
         Example_BuildExampleRenderer(renderer, ctx.renderer.get(), &ubo, resources, cfg, outputs);
+        Examples_BuildMotionBlur(ctx.renderer.get(), resources, outputs, &blur);
         Examples_BuildTonemappingPass(ctx.renderer.get(), &ubo, outputs, true);
         RenderUtils::createCSDebugTextPassBackBuffer(ctx.renderer.get(), "Debug Text", Examples_HudLines(input));
         ctx.renderer->EndSetup();
@@ -88,7 +89,7 @@ int main(int argc, char** argv)
         }
 
         GSMaterial groundMaterial{};
-        groundMaterial.baseColorFactor = float4(0.8f, 0.8f, 0.8f, 1.0f);
+        groundMaterial.baseColorFactor = float4(0.32f, 0.34f, 0.38f, 1.0f);
         groundMaterial.metallicFactor = 0.0f;
         groundMaterial.roughnessFactor = 0.9f;
         groundMaterial.ior = 1.5f;
@@ -153,13 +154,26 @@ int main(int argc, char** argv)
             }
         }
 
+        PhysicsBodyHandle projectile{};
+        auto launchBox = [&] {
+            if (projectile.IsValid())
+                CHECK(scene.Destroy(projectile) == PhysicsStatus::Ok);
+            CHECK(scene.Spawn(PhysicsBodyDesc{.shape = boxShape,
+                                              .pose = {.position = float3(-7.0f, 4.0f, 6.0f)},
+                                              .linearVelocity = float3(15.0f, 4.0f, -2.0f),
+                                              .angularVelocity = float3(3.0f, 5.0f, 2.0f)},
+                              PhysicsVisualDesc{.geometry = boxGeometry, .material = heldMaterialHandle},
+                              projectile) == PhysicsStatus::Ok);
+        };
+        launchBox();
+
         RendererUBO ubo{};
         RendererConfig cfg{.cullFlags{CullFlagsBits::Frustum | CullFlagsBits::Backface}};
         if (!ctx.device->GetCapabilities().raytracingInline)
             cfg.viewFlags &= ~kRasterRTFeatures;
 
-        FExampleOrbitCamera camera{.center = {0.0f, 5.0f, 0.0f},
-                                   .radius = 20.0f,
+        FExampleOrbitCamera camera{.center = {0.0f, 7.0f, 0.0f},
+                                   .radius = 25.0f,
                                    .rot = normalize(angleAxis(radians(-20.0f), float3(1, 0, 0))),
                                    .zNear = 0.01f,
                                    .fovY = radians(45.0f)};
@@ -167,6 +181,8 @@ int main(int argc, char** argv)
         ExampleInputState input{};
         ExampleFpsCounter fps;
         float paused = 0.0f;
+        ExampleMotionBlur blur{.shutterMs = 65.0f};
+        float simulatedSinceRender = 0.0f;
         ExampleRenderer renderer = ExampleRenderer::RealtimePT;
         uint64_t t0 = SDL_GetTicksNS();
         PhysicsBodyHandle heldBody{};
@@ -186,15 +202,16 @@ int main(int argc, char** argv)
             if (Examples_PollEvents(window, ctx, input))
                 break;
 
-            bool const pointerPressed = input.pointerDown && !wasPointerDown && !input.mouseCapturedByHud;
+            bool const running = paused < 0.5f;
+            bool const pointerPressed = running && input.pointerDown && !wasPointerDown && !input.mouseCapturedByHud;
             bool const pointerReleased = !input.pointerDown && wasPointerDown;
-            if (pointerReleased && heldBody.IsValid())
+            if ((pointerReleased || !running) && heldBody.IsValid())
             {
                 // Release with inertia based on velocity
                 float const idleSeconds = static_cast<float>(t1 - lastDragMoveTime) / 1e9f;
                 float const releaseScale = std::exp(-8.0f * idleSeconds);
                 CHECK(scene.SetLinearVelocity(heldBody, releaseVelocity * releaseScale) == PhysicsStatus::Ok);
-                CHECK(scene.SetObjectMaterial(heldBody, boxMaterialHandle) == PhysicsStatus::Ok);
+                CHECK(scene.SetObjectMaterial(heldBody, heldBody == projectile ? heldMaterialHandle : boxMaterialHandle) == PhysicsStatus::Ok);
                 heldBody = {};
             }
 
@@ -222,12 +239,14 @@ int main(int argc, char** argv)
             if (input.wantResizeOrRebuild)
             {
                 input.wantResizeOrRebuild = false;
-                RebuildGraph(ctx, ubo, scene.GetGPUScene(), cfg, outputs, input, renderer);
+                RebuildGraph(ctx, ubo, scene.GetGPUScene(), cfg, outputs, input, renderer, blur);
             }
 
-            if (paused < 0.5f || heldBody.IsValid())
+            if (running)
             {
-                CHECK(scene.Step(std::min(dt, 1.0f / 60.0f)) == PhysicsStatus::Ok);
+                float const step = std::min(dt, 1.0f / 60.0f);
+                CHECK(scene.Step(step) == PhysicsStatus::Ok);
+                simulatedSinceRender += step;
                 ubo.accumulatedFrames = 0u;
             }
             else
@@ -261,13 +280,24 @@ int main(int argc, char** argv)
                 ubo.accumulatedFrames = 0u;
 
             Examples_UpdateCameraUBO(ubo, ctx.renderer.get(), camera, cfg);
-            CHECK(scene.Commit(ubo) == PhysicsStatus::Ok);
+            if (simulatedSinceRender > 0.0f)
+                blur.frameSeconds = simulatedSinceRender;
+            CHECK(scene.Commit(ubo, !running && simulatedSinceRender == 0.0f) == PhysicsStatus::Ok);
 
             GPUScene& gpu = scene.GetGPUScene();
             Examples_Text(input,
                           Format("Jolt Physics | {:.0f} FPS | refit {} rebuild {}", fps.Update(),
                                       gpu.GetDynamicRefitCount(), gpu.GetDynamicRebuildCount()));
-            Examples_Text(input, "Drag boxes | right-drag pan | pinch/wheel zoom | WASD move");
+            Examples_Text(input, running ? "Drag to throw | Pause to inspect the exposure"
+                                         : "Exposure held | Adjust shutter or orbit the frozen scene");
+            Examples_Slider(input, "Motion blur shutter", blur.shutterMs, 0.0f, 100.0f, 1.0f, " ms");
+            if (Examples_Button(input, "Launch box"))
+            {
+                if (heldBody == projectile)
+                    heldBody = {};
+                launchBox();
+                paused = 0.0f;
+            }
             Examples_Slider(input, "Paused", paused, 0.0f, 1.0f, 1.0f, "");
             if (Examples_RendererSwitchButton(input, renderer))
                 input.wantResizeOrRebuild = true;
@@ -276,7 +306,10 @@ int main(int argc, char** argv)
                 input.wantResizeOrRebuild = true;
                 ubo.accumulatedFrames = 0u;
             }
+            auto const frame = ctx.renderer->GetFrame();
             Examples_NewFrame(window, ctx);
+            if (ctx.renderer->GetFrame() != frame)
+                simulatedSinceRender = 0.0f;
         }
     }
 

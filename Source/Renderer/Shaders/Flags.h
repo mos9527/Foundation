@@ -81,6 +81,19 @@ SHARED_BITMASK_ENUM_BEGIN(PTCompileOptions, uint32_t)
     DenoiserGuides = 1u << 6
 SHARED_BITMASK_ENUM_END()
 
+SHARED_ENUM_BEGIN(GSInstanceMotionState, uint32_t)
+    Untracked = 0u,
+    NewInstance = 1u,
+    Stationary = 2u,
+    Moving = 3u
+SHARED_ENUM_END()
+
+SHARED_ENUM_BEGIN(GSGeometryHistoryState, uint32_t)
+    Invalid = 0u,
+    Unchanged = 1u,
+    Captured = 2u
+SHARED_ENUM_END()
+
 SHARED_BITMASK_ENUM_BEGIN(GSInstanceFlags, uint32_t)
     Dynamic = 0x100u
 SHARED_BITMASK_ENUM_END()

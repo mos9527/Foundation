@@ -46,6 +46,7 @@ add_subdirectory(Shaders)
 add_library(Foundation_GPUScene STATIC
     
     GPUScene.cpp
+    GeometryMotion.cpp
     LightBVH.cpp
     Mesh.cpp
     Postprocess.cpp

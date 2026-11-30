@@ -1,5 +1,6 @@
 import IGPUScene;
-#include "ICommon.slang"
+import IGPUMesh;
+import ICommon;
 
 uniform UBO globalParams;
 ByteAddressBuffer instances;
@@ -13,9 +14,9 @@ V2F main(uint vertexID: SV_VertexID, uint drawID: SV_DrawIndex)
     // SV_InstanceID is unreliable here (HLSL excludes firstInstance); index by the draw instead.
     uint instanceID = drawInstanceIDs[drawID];
     GSInstance inst = GSLoad<GSInstance>(instances, instanceID);
-    GSMesh mesh = GSLoadPrimitive<GSMesh>(dynamicPrimitives, inst.resourceOffset);
-    uint index = GSLoadPrimitive<uint32_t>(dynamicPrimitives, mesh.indices.offset + vertexID * sizeof(uint32_t));
-    FQVertex fq = GSLoadPrimitive<FQVertex>(dynamicPrimitives, mesh.vertices.offset + index * sizeof(FQVertex));
+    let mesh = GSGPUMeshOpen(dynamicPrimitives, inst.resourceOffset);
+    uint index = GSGPUMeshRead(mesh.indices, vertexID);
+    FQVertex fq = GSGPUMeshRead(mesh.vertices, index);
 
     float3 position, normal, tangent;
     float bitangentSign;

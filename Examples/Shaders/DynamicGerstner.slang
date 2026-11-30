@@ -1,12 +1,12 @@
-import IGPUScene;
+import IGPUMesh;
 import ICommon;
 import IMath;
 ByteAddressBuffer dynamicPrimitives;
 
 struct PushConstant
 {
-    uint32_t vertexOffset;
-    uint32_t indexOffset;
+    uint32_t meshOffset;
+    uint32_t writeIndices;
     uint32_t gridQuads;
     float extent;
     float time;
@@ -58,9 +58,9 @@ void SampleGerstner(float2 xz0, out float3 position, out float3 normal, out floa
 [numthreads(64, 1, 1)]
 void main(uint32_t id : SV_DispatchThreadID)
 {
+    let mesh = GSGPUMeshOpen(dynamicPrimitives, pc.meshOffset);
     uint32_t side = pc.gridQuads + 1u;
-    uint32_t vertexCount = side * side;
-    if (id < vertexCount)
+    if (id < mesh.vertices.count)
     {
         uint32_t x = id % side;
         uint32_t z = id / side;
@@ -68,13 +68,12 @@ void main(uint32_t id : SV_DispatchThreadID)
         float2 xz0 = (uv - 0.5) * pc.extent;
         float3 position, normal, tangent;
         SampleGerstner(xz0, position, normal, tangent);
-        GSStorePrimitive<FQVertex>(dynamicPrimitives,
-            pc.vertexOffset + id * sizeof(FQVertex),
+        GSGPUMeshWrite(mesh.vertices, id,
             FQPack(position, normal, tangent, 1.0, uv));
     }
 
     uint32_t quadCount = pc.gridQuads * pc.gridQuads;
-    if (id < quadCount)
+    if (pc.writeIndices != 0u && id < quadCount)
     {
         uint32_t x = id % pc.gridQuads;
         uint32_t z = id / pc.gridQuads;
@@ -82,12 +81,12 @@ void main(uint32_t id : SV_DispatchThreadID)
         uint32_t i1 = i0 + 1u;
         uint32_t i2 = i0 + side;
         uint32_t i3 = i2 + 1u;
-        uint32_t indexOffset = pc.indexOffset + id * 6u * sizeof(uint32_t);
-        GSStorePrimitive<uint32_t>(dynamicPrimitives, indexOffset + 0u, i0);
-        GSStorePrimitive<uint32_t>(dynamicPrimitives, indexOffset + 4u, i2);
-        GSStorePrimitive<uint32_t>(dynamicPrimitives, indexOffset + 8u, i1);
-        GSStorePrimitive<uint32_t>(dynamicPrimitives, indexOffset + 12u, i1);
-        GSStorePrimitive<uint32_t>(dynamicPrimitives, indexOffset + 16u, i2);
-        GSStorePrimitive<uint32_t>(dynamicPrimitives, indexOffset + 20u, i3);
+        uint32_t first = id * 6u;
+        GSGPUMeshWrite(mesh.indices, first + 0u, i0);
+        GSGPUMeshWrite(mesh.indices, first + 1u, i2);
+        GSGPUMeshWrite(mesh.indices, first + 2u, i1);
+        GSGPUMeshWrite(mesh.indices, first + 3u, i1);
+        GSGPUMeshWrite(mesh.indices, first + 4u, i2);
+        GSGPUMeshWrite(mesh.indices, first + 5u, i3);
     }
 }

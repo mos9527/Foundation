@@ -77,6 +77,7 @@ struct GSMesh
     GSOffsetCount emissivePrimitiveMap;
     float3 boundsCenter;
     float3 boundsExtent;
+    uint32_t historyOffset{UINT32_MAX};
 };
 struct GSInstance
 {
@@ -90,6 +91,15 @@ struct GSInstance
     uint32_t type{kGSInstanceTypeMesh};
     uint32_t emissiveClusterOffset{UINT32_MAX};
 };
+// Scalar layout shared with the motion-vector shaders.
+struct GSInstancePose
+{
+    float3 transform{};
+    quat rotation{0, 0, 0, 1};
+    float3 scale{1};
+    GSInstanceMotionState state{};
+};
+static_assert(sizeof(GSInstancePose) == 44);
 // XXX: Uber. Super, even. Surely this works for all our needs...
 struct GSMaterial
 {
@@ -157,14 +167,15 @@ struct GSCurveSet
     GSOffsetCount vertices; // FCurveDOTSVertex
     GSOffsetCount indices;  // uint32_t, 12 indices per leaf
     GSOffsetCount leaves;   // FCurveLeaf
+    uint32_t historyOffset{UINT32_MAX};
 };
 #pragma pack(pop)
-static_assert(sizeof(GSMesh) == 92);
+static_assert(sizeof(GSMesh) == 96);
 static_assert(sizeof(GSInstance) == 60);
 static_assert(sizeof(GSMaterial) == 192);
 static_assert(sizeof(GSLight) == 84);
 static_assert(sizeof(GSEmissiveCluster) == 44);
-static_assert(sizeof(GSCurveSet) == 24);
+static_assert(sizeof(GSCurveSet) == 28);
 static_assert(sizeof(FCurveDOTSVertex) == 8);
 static_assert(sizeof(FCurveLeaf) == 40);
 
@@ -184,6 +195,7 @@ struct GPUSceneDesc
 
 BITMASK_ENUM_BEGIN(GPUSceneUpdateFlags, uint32_t)
 LBVH_IncludeEmissiveClusters = 1 << 0,
+HoldMotionHistory = 1 << 1, // Re-expose the last scene pose pair from the inspection camera.
 BITMASK_ENUM_END()
 
 constexpr GPUSceneUpdateFlagsBits kDefaultGPUSceneUpdateFlags =
@@ -192,6 +204,19 @@ constexpr GPUSceneUpdateFlagsBits kDefaultGPUSceneUpdateFlags =
 class GPUScene
 {
 public:
+    enum class GeometryHistory { None, KeepPositionHistory };
+
+    // GPU push constants for the pre-update snapshot of one tracked allocation.
+    struct HistoryCapture
+    {
+        uint32_t vertices, vertexCount, vertexStride;
+        uint32_t leaves, leafCount;
+        uint32_t destination;
+        GSGeometryHistoryState state;
+    };
+
+    static_assert(sizeof(HistoryCapture) == 28);
+
     enum class DynamicTextureGPUAccess
     {
         UAV,
@@ -220,11 +245,13 @@ public:
 
     /**
      * @brief Allocates a dynamic geometry handle.
+     * @param history KeepPositionHistory retains local positions (and curve leaves) before per-frame edits.
      * @param isGpu Whether the dynamic geometry is GPU-local. See @ref UpdateDynamicMeshCPU, @ref UpdateDynamicMeshGPU.
      */
-    Result Allocate(uint32_t vertexCount, uint32_t indexCount, GeometryHandle& outHandle, bool isGpu = false);
+    Result Allocate(uint32_t vertexCount, uint32_t indexCount, GeometryHandle& outHandle, bool isGpu = false,
+                    GeometryHistory history = GeometryHistory::None);
     Result Allocate(uint32_t vertexCount, uint32_t indexCount, uint32_t leafCount, GeometryHandle& outHandle,
-                    bool isGpu = false);
+                    bool isGpu = false, GeometryHistory history = GeometryHistory::None);
     Result Allocate(RHITextureDesc const& desc, TextureHandle& outHandle, bool isGpu = false, const char* debugName = nullptr);
     
     Result Upload(FBlobDeserializer* blobs, FSerializedCurve const& source, GeometryHandle& outHandle);
@@ -250,6 +277,7 @@ public:
     struct UpdateResult
     {
         GSOffsetCount instances;
+        GSOffsetCount previousPoses;
         GSOffsetCount materials;
         GSOffsetCount lights;
         GSOffsetCount emissiveClusters;
@@ -265,6 +293,7 @@ public:
         } lightBVH;
         /* Hashes */
         uint64_t instancesHash{0u};
+        uint64_t previousPosesHash{0u};
         uint64_t materialsHash{0u};
         uint64_t lightsHash{0u};
         uint64_t emissiveClustersHash{0u};
@@ -275,13 +304,17 @@ public:
         Span<GSInstance> instances;
         Span<GSMaterial> materials;
         Span<GSLight> lights;
+        // When requested, fill one unique, generation-aware ID per instance. UINT64_MAX
+        // opts out. Change the ID on a teleport or another break in correspondence.
+        Span<uint64_t> instanceMotionIDs;
     };
 
     // Commit scene/dynamic edits outside render-graph recording. Before replacing a
     // snapshot, submit all command lists that reference it; recycling waits for GPU
     // completion, not for a fixed number of frames. Previous UpdateResult ranges are
     // not valid for new recordings after a subsequent commit replaces them.
-    GPUSceneTables BeginScene(uint32_t instanceCount, uint32_t materialCount, uint32_t lightCount);
+    GPUSceneTables BeginScene(uint32_t instanceCount, uint32_t materialCount, uint32_t lightCount,
+                              bool trackInstanceMotion = false);
     void ResolveGeometry(GeometryHandle handle, uint32_t& outPrimitiveOffset, uint32_t& outPrimitiveType,
                          GSInstanceFlags& outPrimitiveFlags) const;
     UpdateResult EndScene(GPUSceneTables& tables, GPUSceneUpdateFlags flag = kDefaultGPUSceneUpdateFlags);
@@ -319,6 +352,17 @@ public:
     [[nodiscard]] bool HasDynamicGeometry() const;
     [[nodiscard]] bool HasDynamicTextures() const;
     [[nodiscard]] bool HasCurveGeometry() const;
+
+    // Opt-in geometry preserves vertex/leaf identity between rendered poses. Invalidate when
+    // replacing or reordering that identity (including teleports). Index writes alone do not imply this.
+    void InvalidateGeometryHistory(GeometryHandle handle);
+    // Called by the scene update pass before any writes to the live pose in a rendered frame.
+    void PrepareGeometryHistory(Vector<HistoryCapture>& captures);
+    // Called while recording each view's UBO. A skipped render never advances pose history.
+    // Keep lastSample per view so a second view can consume the same scene sample.
+    void PrepareViewMotionHistory(RendererUBO& view, uint64_t& lastSample);
+    struct HistoryDraw { uint32_t instanceIndex, indexCount; };
+    [[nodiscard]] Span<const HistoryDraw> GetGeometryHistoryDraws() const;
 
     void BeginDynamicUpdate();
     /**
@@ -407,6 +451,7 @@ public:
     [[nodiscard]] RHIBuffer* GetDynamicPrimitiveBuffer() const;
     [[nodiscard]] RHIBuffer* GetDynamicStagingBuffer() const;
     [[nodiscard]] RHIBuffer* GetInstanceBuffer() const;
+    [[nodiscard]] RHIBuffer* GetPreviousPoseBuffer() const;
     [[nodiscard]] RHIBuffer* GetMaterialBuffer() const;
     [[nodiscard]] RHIBuffer* GetLightBuffer() const;
     [[nodiscard]] RHIBuffer* GetEmissiveClusterBuffer() const;

@@ -155,10 +155,12 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
             if (hasMeshShaders)
                 r->BindBufferCopyDst(self, IndirectTaskCounter);
         },
-        [=](PassHandle, Renderer* r, RHICommandList* cmd)
+        [=, lastSample = UINT64_MAX](PassHandle, Renderer* r, RHICommandList* cmd) mutable
         {
             auto* ubo = r->DerefResource(GlobalUBO.Current()).Get<RHIBuffer*>();
-            cmd->UpdateBuffer(ubo, 0, AsBytes(AsSpan(*globals)));
+            RendererUBO view = *globals;
+            gpu.scene->PrepareViewMotionHistory(view, lastSample);
+            cmd->UpdateBuffer(ubo, 0, AsBytes(AsSpan(view)));
             if (hasMeshShaders)
                 cmd->FillBuffer(r->DerefResource(IndirectTaskCounter).Get<RHIBuffer*>(), 0u);
         });
@@ -1010,6 +1012,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
             out.specular = effectCtx.specular;
         }
         out.extent = {w, h};
+        out.globalUBO = GlobalUBO.Current();
         out.depth = Depth;
         out.debugOutput = DebugOutput;
         out.instanceID = InstanceIDBuffer;

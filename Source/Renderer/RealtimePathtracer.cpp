@@ -53,10 +53,12 @@ void BuildRealtimePathTracerRenderGraph(Renderer* renderer, RendererUBO* globals
     renderer->CreatePass(
         "UBO Update", RHIDeviceQueueType::Graphics, 0u,
         [=](PassHandle self, Renderer* r) { r->BindBufferCopyDst(self, GlobalUBO); },
-        [=](PassHandle, Renderer* r, RHICommandList* cmd)
+        [=, lastSample = UINT64_MAX](PassHandle, Renderer* r, RHICommandList* cmd) mutable
         {
             auto* ubo = r->DerefResource(GlobalUBO).Get<RHIBuffer*>();
-            cmd->UpdateBuffer(ubo, 0, AsBytes(AsSpan(*globals)));
+            RendererUBO view = *globals;
+            gpu.scene->PrepareViewMotionHistory(view, lastSample);
+            cmd->UpdateBuffer(ubo, 0, AsBytes(AsSpan(view)));
         });
     CHECK(gpu.tlas != kInvalidHandle && "Pathtracer requires a TLAS to be built/updated from.");
     BuildGPUSceneAccelerationStructureUpdatePass(renderer, gpu);
@@ -324,6 +326,7 @@ void BuildRealtimePathTracerRenderGraph(Renderer* renderer, RendererUBO* globals
         });
     RenderUtils::createPSDepthCopyPass(renderer, "Copy Depth UAV to DSV", DepthUAV, Depth.Current(), {w, h});
     out.extent = {w, h};
+    out.globalUBO = GlobalUBO;
     out.aovFormat = kPathTracerAOVFormat;
     out.diffuse = Diffuse;
     out.specular = Specular;

@@ -76,7 +76,7 @@ namespace Foundation::Examples
         [[nodiscard]] PhysicsStatus SetLinearVelocity(PhysicsBodyHandle body, float3 const& velocity);
 
         [[nodiscard]] PhysicsStatus Step(float deltaSeconds, int collisionSteps = 1);
-        [[nodiscard]] PhysicsStatus Commit(RendererUBO& ubo);
+        [[nodiscard]] PhysicsStatus Commit(RendererUBO& ubo, bool holdMotionHistory = false);
 
         [[nodiscard]] uint32_t GetObjectCount() const { return static_cast<uint32_t>(mObjects.size()); }
         [[nodiscard]] uint32_t GetBodyCount() const { return mWorld.GetBodyCount(); }

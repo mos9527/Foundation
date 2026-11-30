@@ -278,7 +278,7 @@ namespace Foundation::Examples
         return mWorld.Step(deltaSeconds, collisionSteps);
     }
 
-    PhysicsStatus JoltGPUScene::Commit(RendererUBO& ubo)
+    PhysicsStatus JoltGPUScene::Commit(RendererUBO& ubo, bool holdMotionHistory)
     {
         uint32_t materialCount = 0;
         for (MaterialSlot& slot : mMaterials)
@@ -300,7 +300,7 @@ namespace Foundation::Examples
         if (!environment)
             return PhysicsStatus::InvalidArgument;
 
-        auto tables = mGPU.BeginScene(static_cast<uint32_t>(mObjects.size()), materialCount, lightCount);
+        auto tables = mGPU.BeginScene(static_cast<uint32_t>(mObjects.size()), materialCount, lightCount, true);
         for (size_t i = 0; i < mObjects.size(); ++i)
         {
             Object const& object = mObjects[i];
@@ -314,6 +314,7 @@ namespace Foundation::Examples
                 return PhysicsStatus::InvalidHandle;
 
             PhysicsBodyPose const pose = ComposePose(bodyPose, object.visual.localPose);
+            tables.instanceMotionIDs[i] = (uint64_t(object.body.generation) << 32) | object.body.index;
             tables.instances[i] = GSInstance{
                 .transform = pose.position,
                 .rotation = pose.rotation,
@@ -338,7 +339,10 @@ namespace Foundation::Examples
                 tables.lights[lightIndex++] = slot.light;
         }
 
-        mGPU.EndScene(tables);
+        GPUSceneUpdateFlags flags = kDefaultGPUSceneUpdateFlags;
+        if (holdMotionHistory)
+            flags |= GPUSceneUpdateFlagsBits::HoldMotionHistory;
+        mGPU.EndScene(tables, flags);
         mGPU.UpdateUBO(ubo);
         return PhysicsStatus::Ok;
     }

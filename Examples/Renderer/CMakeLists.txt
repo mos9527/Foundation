@@ -33,7 +33,7 @@ if (FOUNDATION_WITH_JOLT_EXAMPLES)
 
     add_example(ExampleRenderer_JoltPhysics "JoltPhysics.cpp")
     target_link_libraries(ExampleRenderer_JoltPhysics PUBLIC Example_Jolt)
-    add_dependencies(ExampleRenderer_JoltPhysics Foundation_Shaders Editor_Data Shader_PostprocessBasic)
+    add_dependencies(ExampleRenderer_JoltPhysics Foundation_Shaders Editor_Data Shader_PostprocessBasic Shader_MotionBlur Shader_MotionBlurTiles)
 endif()
 
 if (WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8)

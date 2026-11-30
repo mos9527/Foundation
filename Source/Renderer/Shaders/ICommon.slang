@@ -88,6 +88,7 @@ public struct GSMesh
     public GSOffsetCount emissivePrimitiveMap;
     public float3 boundsCenter;
     public float3 boundsExtent;
+    public uint historyOffset;
 };
 public struct FEmissiveMeshlet
 {
@@ -132,6 +133,13 @@ public struct GSInstance
     public uint32_t type; // [7:0] 0=Mesh, 1=Curve; bit 8 = dynamic
     public uint32_t emissiveClusterOffset;
 };
+public struct GSInstancePose
+{
+    public float3 transform;
+    public quat rotation;
+    public float3 scale;
+    public uint state;
+};
 // Geometry kind (mesh/curve), ignoring feature flags.
 public uint32_t GSInstanceType(GSInstance i) { return i.type & kGSInstanceTypeMask; }
 // True when the instance's primitive data lives in the dynamic page pool (CPU- or GPU-authored).
@@ -141,6 +149,7 @@ public struct GSCurveSet
     public GSOffsetCount vertices;
     public GSOffsetCount indices;
     public GSOffsetCount leaves;
+    public uint historyOffset;
 };
 public struct FCurveDOTSVertex
 {
@@ -354,6 +363,8 @@ public struct UBO
     public float rasterMinLightTileIncidentEnergy;
     public uint32_t ptDenoiseHistoryEpoch;
     public float2 rasterJitterNDC;
+    public GSOffsetCount previousPoses;
+    public uint motionHistoryHeld;
 };
 
 public struct PostprocessUBO
