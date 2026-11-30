@@ -18,7 +18,7 @@ namespace
 } // namespace
 
 void BuildRasterRTScreenDenoise(RasterFeatureContext& ctx, ResourceHandle environmentSpecular, RasterDirectSamples direct,
-                                bool diffuseEnabled, bool specularEnabled, bool temporalSupported)
+                                bool diffuseEnabled, bool specularEnabled, ResourceHandle motionVectors)
 {
     auto* r = ctx.renderer;
     auto* textures = ctx.gpu->GetTexture2DPool();
@@ -34,10 +34,10 @@ void BuildRasterRTScreenDenoise(RasterFeatureContext& ctx, ResourceHandle enviro
     RelaxGuides guides{
         .normalRoughness = create("Raster RELAX normal and roughness", kRelaxNormalFormat),
         .linearDepth = create("Raster RELAX view depth", kRelaxDepthFormat),
-        .temporalSupported = temporalSupported,
     };
     RendererOutputs signals{};
     signals.extent = ctx.extent;
+    signals.motionVectors = motionVectors;
     signals.aovFormat = kFormat;
     signals.diffuse = create("Raster diffuse radiance and hit distance", kFormat);
     signals.specular = create("Raster glossy radiance and hit distance", kFormat);
@@ -99,7 +99,7 @@ void BuildRasterRTScreenDenoise(RasterFeatureContext& ctx, ResourceHandle enviro
             renderer->CmdDispatch(pass, cmd, {ctx.extent.x, ctx.extent.y, 1});
         });
 
-    BuildRelaxPass(r, ctx.globals, *ctx.cfg, guides, signals, RelaxCamera::Raster);
+    BuildRelaxPass(r, *ctx.gpu, ctx.globals, *ctx.cfg, guides, signals, RelaxCamera::Raster);
     constexpr auto aovUsage = RHITextureUsageBits::TransferSource | RHITextureUsageBits::RenderTarget;
     auto diffuse = create("Raster denoised diffuse lighting", kFormat, aovUsage);
     auto specular = create("Raster denoised specular lighting", kFormat, aovUsage);

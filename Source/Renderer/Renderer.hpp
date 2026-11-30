@@ -368,6 +368,7 @@ struct RendererOutputs
     ResourceHandle instanceID{kInvalidHandle};
     ResourceHandle debugOutput{kInvalidHandle};
     ResourceHandle globalUBO{kInvalidHandle}; // Camera and scene parameters used by this view.
+    ResourceHandle motionVectors{kInvalidHandle}; // Optional RG16F scene motion, shared with postprocessing.
 };
 
 // RG16F, top-left UV displacement (previous - current). Combines camera motion, keyed instance TRS,

@@ -3,6 +3,8 @@
 
 ResourceHandle BuildGeometryMotionVectors(Renderer* renderer, RendererResources const& gpu, RendererOutputs const& view)
 {
+    if (view.motionVectors != kInvalidHandle)
+        return view.motionVectors;
     auto const extent = view.extent;
     auto const color = RHITextureSubresourceRange::Create();
     RHITextureViewDesc const motionView{.format = RHIResourceFormat::R16G16SignedFloat, .range = color};

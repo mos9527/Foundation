@@ -8,4 +8,4 @@ struct RasterDirectSamples
 };
 
 void BuildRasterRTScreenDenoise(RasterFeatureContext& ctx, ResourceHandle environmentSpecular, RasterDirectSamples direct,
-                                bool diffuseEnabled, bool specularEnabled, bool temporalSupported);
+                                bool diffuseEnabled, bool specularEnabled, ResourceHandle motionVectors);

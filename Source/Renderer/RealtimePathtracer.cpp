@@ -137,8 +137,7 @@ void BuildRealtimePathTracerRenderGraph(Renderer* renderer, RendererUBO* globals
     {
         DenoiserGuides = {
             .surface = {.normalRoughness = createGuide("NRD Normal Roughness", kRelaxNormalFormat),
-                        .linearDepth = createGuide("PT Guide Linear Depth", kRelaxDepthFormat),
-                        .temporalSupported = !gpu.hasDynamicGeometry && !gpu.hasDynamicTextures},
+                        .linearDepth = createGuide("PT Guide Linear Depth", kRelaxDepthFormat)},
             .diffuseFactor = createGuide("NRD Diffuse Material Factor", kPTDenoiserGuideFormat),
             .specularFactor = createGuide("NRD Specular Material Factor", kPTDenoiserGuideFormat),
         };
@@ -333,5 +332,5 @@ void BuildRealtimePathTracerRenderGraph(Renderer* renderer, RendererUBO* globals
     out.depth = Depth;
     out.instanceID = InstanceIDBuffer;
     if constexpr (FOUNDATION_WITH_NRD)
-        BuildPTDenoisePasses(renderer, globals, cfg, DenoiserGuides, out);
+        BuildPTDenoisePasses(renderer, gpu, globals, cfg, DenoiserGuides, out);
 }

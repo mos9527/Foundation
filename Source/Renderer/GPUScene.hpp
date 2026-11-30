@@ -361,6 +361,9 @@ public:
     // Called while recording each view's UBO. A skipped render never advances pose history.
     // Keep lastSample per view so a second view can consume the same scene sample.
     void PrepareViewMotionHistory(RendererUBO& view, uint64_t& lastSample);
+    // Stable across reprojectable motion. Changes on instance identity, shading edits or
+    // dynamic writes without valid history. Temporal consumers compare it per rendered view.
+    [[nodiscard]] uint64_t GetReprojectionHistoryKey() const;
     struct HistoryDraw { uint32_t instanceIndex, indexCount; };
     [[nodiscard]] Span<const HistoryDraw> GetGeometryHistoryDraws() const;
 

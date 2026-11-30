@@ -127,6 +127,10 @@ struct GPUSceneImpl
         uint32_t dynamicVtxBytes{0};
         enum Stream : uint8_t { Positions = 1, Indices = 2, Leaves = 4 };
         uint8_t initializedStreams{0}, pendingStreams{0};
+        bool HasCompletePose() const
+        {
+            return initializedStreams == (Positions | Indices | (type == kGSInstanceTypeCurve ? Leaves : 0));
+        }
         void MarkStreams(bool positions, bool indices, bool leaves = false)
         {
             pendingStreams |= (positions ? Positions : 0) | (indices ? Indices : 0) | (leaves ? Leaves : 0);
@@ -173,12 +177,15 @@ struct GPUSceneImpl
     {
         uint64_t id;
         GeometryHandle geometry;
+        uint32_t materialIndex;
         GSInstancePose current, previous;
     };
     Vector<uint64_t> mMotionIDs;
     Vector<KeyedPose> mRenderedPoses, mPendingPoses;
     Vector<GSInstancePose> mPreviousPoseRows;
     uint64_t mSceneSample{0};
+    uint64_t mInstanceHistoryHash{kFNV1a64OffsetBasis};
+    uint64_t mDynamicHistoryRevision{0};
     bool mPosesPending{false}, mHoldMotionHistory{false};
     void ResolveInstanceHistory(GPUSceneTables const& tables, UpdateResult& result);
     UploadGPUPagedBuffer<GSInstancePose> mPreviousPoseBuffer;
@@ -834,12 +841,21 @@ void GPUSceneImpl::ResolveInstanceHistory(GPUSceneTables const& tables, UpdateRe
             }
         }
         mPreviousPoseRows[i] = previous;
-        mPendingPoses.push_back({id, geometry, current, previous});
+        mPendingPoses.push_back({id, geometry, instance.materialIndex, current, previous});
     }
     std::sort(mPendingPoses.begin(), mPendingPoses.end(),
               [](KeyedPose const& a, KeyedPose const& b) { return a.id < b.id; });
     for (size_t i = 1; i < mPendingPoses.size(); ++i)
         CHECK_MSG(mPendingPoses[i - 1].id != mPendingPoses[i].id, "Duplicate GPUScene instance motion ID");
+    // Key order is independent of transient scene-table row order. Ordinary keyed TRS changes
+    // have motion vectors, while a new identity, geometry binding or material changes the key.
+    for (auto const& pose : mPendingPoses)
+    {
+        mInstanceHistoryHash = FNV1a64Combine(mInstanceHistoryHash, pose.id);
+        mInstanceHistoryHash = FNV1a64Combine(mInstanceHistoryHash, pose.geometry.index);
+        mInstanceHistoryHash = FNV1a64Combine(mInstanceHistoryHash, pose.geometry.version);
+        mInstanceHistoryHash = FNV1a64Combine(mInstanceHistoryHash, pose.materialIndex);
+    }
     ++mSceneSample;
     mPosesPending = true;
     auto rows = Span<GSInstancePose>(mPreviousPoseRows);
@@ -864,6 +880,7 @@ GPUScene::UpdateResult GPUSceneImpl::EndScene(GPUSceneTables& tables, GPUSceneUp
     environment.params.y =
         (environment.flags & to_integer(GSLightFlagsBits::EnvironmentMap)) != 0u ? owner.mEnvMapAverageRadiance : 0.0f;
     // Resolve instance resources and build the draw list for optional deformation motion.
+    mInstanceHistoryHash = kFNV1a64OffsetBasis;
     mHistoryDraws.clear();
     for (uint32_t i = 0; i < tables.instances.size(); ++i)
     {
@@ -876,6 +893,14 @@ GPUScene::UpdateResult GPUSceneImpl::EndScene(GPUSceneTables& tables, GPUSceneUp
         inst.resourceOffset = resourceOffset;
         inst.type = type;
         inst.emissiveClusterOffset = UINT32_MAX;
+        if (tables.instanceMotionIDs.empty() || tables.instanceMotionIDs[i] == UINT64_MAX)
+        {
+            // Unkeyed poses cannot be reprojected after a change. When the whole table is unkeyed,
+            // reuse its upload hash below and only add the geometry generations here.
+            mInstanceHistoryHash = FNV1a64Combine(mInstanceHistoryHash, g->version);
+            if (!tables.instanceMotionIDs.empty())
+                mInstanceHistoryHash = FNV1a64CombineBytes(mInstanceHistoryHash, &inst, sizeof(inst));
+        }
         if (g->mesh.historyOffset != UINT32_MAX)
             mHistoryDraws.push_back({i, g->mesh.indices.count});
         else if (g->curve.historyOffset != UINT32_MAX)
@@ -929,6 +954,8 @@ GPUScene::UpdateResult GPUSceneImpl::EndScene(GPUSceneTables& tables, GPUSceneUp
                                        res.emissiveClustersHash, owner.mLastUpdateResult.emissiveClusters,
                                        owner.mLastUpdateResult.emissiveClustersHash);
     res.instancesHash = FNV1a64(tables.instances);
+    if (tables.instanceMotionIDs.empty())
+        mInstanceHistoryHash = FNV1a64Combine(mInstanceHistoryHash, res.instancesHash);
     res.materialsHash = FNV1a64(tables.materials);
     res.lightsHash = FNV1a64(tables.lights);
     res.instances = UploadTable(mInstanceBuffer, tables.instances, res.instancesHash,
@@ -2651,6 +2678,17 @@ uint32_t GPUSceneImpl::UpdateDynamicTextureGPU(TextureHandle handle, GPUScene::D
 void GPUSceneImpl::EndDynamicUpdate()
 {
     CHECK_MSG(mDynamicIsUpdate, "EndDynamicUpdate called without a matching BeginDynamicUpdate");
+    bool invalidate = !mDynamicTextureUploads.empty() || !mDynamicTextureGPUUpdates.empty();
+    for (uint32_t slot : mDynamicGeometries)
+    {
+        Geometry& g = mGeometry[slot];
+        bool const tracked = g.mesh.historyOffset != UINT32_MAX || g.curve.historyOffset != UINT32_MAX;
+        invalidate |= g.historyDiscontinuous || (g.pendingStreams && (!tracked || !g.HasCompletePose()));
+        if (!tracked)
+            g.pendingStreams = 0;
+    }
+    if (invalidate)
+        ++mDynamicHistoryRevision;
     mDynamicIsUpdate = false;
 }
 
@@ -3444,6 +3482,7 @@ void GPUSceneImpl::Reset()
     mRenderedPoses.clear();
     mPendingPoses.clear();
     mPosesPending = mHoldMotionHistory = false;
+    ++mDynamicHistoryRevision;
     mLightBuffer.Reset();
     mEmissiveClusterBuffer.Reset();
     mLightBVHNodeBuffer.Reset();
@@ -3569,6 +3608,12 @@ void GPUScene::InvalidateGeometryHistory(GeometryHandle handle)
     g->historyDiscontinuous = true;
 }
 
+uint64_t GPUScene::GetReprojectionHistoryKey() const
+{
+    return FNV1a64(mImpl->mInstanceHistoryHash, mLastUpdateResult.materialsHash,
+                   mLastUpdateResult.lightsHash, mImpl->mDynamicHistoryRevision);
+}
+
 void GPUScene::PrepareViewMotionHistory(RendererUBO& view, uint64_t& lastSample)
 {
     std::lock_guard<Mutex> lock(mImpl->mUploadStateMutex);
@@ -3598,9 +3643,8 @@ void GPUScene::PrepareGeometryHistory(Vector<HistoryCapture>& captures)
             continue;
         auto const vertices = curve ? g.curve.vertices : g.mesh.vertices;
         using Geometry = GPUSceneImpl::Geometry;
-        uint8_t const required = Geometry::Positions | Geometry::Indices | (curve ? Geometry::Leaves : 0);
         auto state = GSGeometryHistoryState::Invalid;
-        if (g.initializedStreams == required && !g.historyDiscontinuous)
+        if (g.HasCompletePose() && !g.historyDiscontinuous)
             state = (g.pendingStreams & (Geometry::Positions | Geometry::Leaves))
                 ? GSGeometryHistoryState::Captured : GSGeometryHistoryState::Unchanged;
         if (state == GSGeometryHistoryState::Captured || to_integer(state) != g.lastHistoryState)

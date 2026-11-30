@@ -50,15 +50,10 @@ namespace
             a.zNear != b.zNear || a.dbgMaterialFlags != b.dbgMaterialFlags || a.hasEnvMap != b.hasEnvMap ||
             a.envMapTextureIndex != b.envMapTextureIndex)
             return true;
-        if (camera == RelaxCamera::Raster)
-        {
-            auto changed = [](GSOffsetCount x, GSOffsetCount y) { return x.offset != y.offset || x.count != y.count; };
-            return changed(a.instances, b.instances) || changed(a.materials, b.materials) ||
-                changed(a.lights, b.lights);
-        }
-        return a.cameraProjection != b.cameraProjection || a.aperture != b.aperture ||
-            a.ptMaxBounces != b.ptMaxBounces || a.ptFireflyClamp != b.ptFireflyClamp ||
-            a.ptPrimaryLightVisibility != b.ptPrimaryLightVisibility || a.energyCompensation != b.energyCompensation;
+        return camera == RelaxCamera::Pathtracer &&
+            (a.cameraProjection != b.cameraProjection || a.aperture != b.aperture ||
+             a.ptMaxBounces != b.ptMaxBounces || a.ptFireflyClamp != b.ptFireflyClamp ||
+             a.ptPrimaryLightVisibility != b.ptPrimaryLightVisibility || a.energyCompensation != b.energyCompensation);
     }
 
     ResourceHandle CreateTexture(Renderer* r, StringView name, RHIExtent2D extent, RHIResourceFormat format,
@@ -93,6 +88,7 @@ namespace
             std::vector<DispatchSets> dispatches;
         };
 
+        GPUScene const& scene;
         RendererUBO const* globals;
         RendererConfig config;
         RelaxCamera camera;
@@ -111,6 +107,7 @@ namespace
         std::vector<Frame> frames;
         size_t constantStride{};
         RendererUBO previous{};
+        uint64_t previousSceneHistoryKey{};
         uint32_t sampleNumber{};
         bool initialized{};
 
@@ -269,9 +266,9 @@ namespace
         }
 
     public:
-        RelaxPass(RendererUBO const* globals, RendererConfig const& config, RelaxGuides guides,
+        RelaxPass(GPUScene const& scene, RendererUBO const* globals, RendererConfig const& config, RelaxGuides guides,
                   RendererOutputs inputs, ResourceHandle diffuse, ResourceHandle specular, RelaxCamera camera) :
-            globals(globals), config(config), camera(camera), guides(guides), inputs(inputs), diffuseOutput(diffuse),
+            scene(scene), globals(globals), config(config), camera(camera), guides(guides), inputs(inputs), diffuseOutput(diffuse),
             specularOutput(specular)
         {
         }
@@ -298,9 +295,7 @@ namespace
             external[size_t(Resource::IN_DIFF_RADIANCE_HITDIST)] = bind(inputs.diffuse, inputs.aovFormat);
             external[size_t(Resource::IN_SPEC_RADIANCE_HITDIST)] = bind(inputs.specular, inputs.aovFormat);
             external[size_t(Resource::IN_NORMAL_ROUGHNESS)] = bind(guides.normalRoughness, kRelaxNormalFormat);
-            // Static geometry has zero world-space motion. Reuse a finite texture with a zero
-            // motionVectorScale. NRD derives camera motion from the two world-to-view matrices.
-            external[size_t(Resource::IN_MV)] = external[size_t(Resource::IN_NORMAL_ROUGHNESS)];
+            external[size_t(Resource::IN_MV)] = bind(inputs.motionVectors, RHIResourceFormat::R16G16SignedFloat);
             external[size_t(Resource::IN_VIEWZ)] = bind(guides.linearDepth, kRelaxDepthFormat);
             external[size_t(Resource::OUT_DIFF_RADIANCE_HITDIST)] = bind(diffuseOutput, inputs.aovFormat, true);
             external[size_t(Resource::OUT_SPEC_RADIANCE_HITDIST)] = bind(specularOutput, inputs.aovFormat, true);
@@ -344,10 +339,13 @@ namespace
             bool const raster = camera == RelaxCamera::Raster;
             if (!raster && initialized && config.ptRenderPaused && *config.ptRenderPaused)
                 return;
+            uint64_t const sceneHistoryKey = scene.GetReprojectionHistoryKey();
             bool reset = !initialized || !(raster ? config.rasterDenoiseTemporal : config.ptDenoiseTemporal) ||
-                !guides.temporalSupported || (!raster && globals->aperture > 0.0f) ||
+                sceneHistoryKey != previousSceneHistoryKey || globals->frameNumber != previous.frameNumber + 1u ||
+                (!raster && globals->aperture > 0.0f) ||
                 HistoryChanged(*globals, previous, camera) ||
                 (!raster && IsTraceDebugView(previous.dbgViewFlags, config.ptSharc));
+            previousSceneHistoryKey = sceneHistoryKey;
             initialized = true;
             if (!raster && (globals->cameraProjection != to_integer(CameraProjection::Perspective) ||
                 IsTraceDebugView(globals->dbgViewFlags, config.ptSharc)))
@@ -391,8 +389,21 @@ namespace
                 settings.resourceSize[i] = settings.resourceSizePrev[i] = settings.rectSize[i] =
                     settings.rectSizePrev[i] = size;
             }
-            settings.isMotionVectorInWorldSpace = true;
-            std::fill_n(settings.motionVectorScale, 3, 0.0f);
+            if (globals->motionHistoryHeld)
+            {
+                // The texture holds the shutter exposure. The scene is stationary between renders,
+                // so let NRD reproject the live inspection camera using zero world-space displacement.
+                settings.isMotionVectorInWorldSpace = true;
+                std::fill_n(settings.motionVectorScale, 3, 0.0f);
+            }
+            else
+            {
+                // The RG16F guide includes the projection jitter. NRD expects unjittered previous-current
+                // UVs, and cameraJitter is the sample offset (opposite projection jitter) in pixels.
+                for (int i = 0; i < 2; ++i)
+                    settings.motionVectorBias[i] = (settings.cameraJitterPrev[i] - settings.cameraJitter[i]) /
+                                                   float(settings.rectSize[i]);
+            }
             // The combined glass signal has no single reflected virtual position.
             // Reproject its history using the motion of the glass surface.
             if (!raster)
@@ -431,24 +442,25 @@ namespace
     };
 } // namespace
 
-void BuildRelaxPass(Renderer* renderer, RendererUBO const* globals, RendererConfig const& cfg,
+void BuildRelaxPass(Renderer* renderer, GPUScene const& scene, RendererUBO const* globals, RendererConfig const& cfg,
                     RelaxGuides const& guides, RendererOutputs& signals, RelaxCamera camera)
 {
     auto const input = signals;
     signals.diffuse = CreateTexture(renderer, "RELAX Diffuse", input.extent, input.aovFormat);
     signals.specular = CreateTexture(renderer, "RELAX Specular", input.extent, input.aovFormat);
-    renderer->CreatePassImpl<RelaxPass>("NRD RELAX", RHIDeviceQueueType::Graphics, 0, globals, cfg, guides, input,
+    renderer->CreatePassImpl<RelaxPass>("NRD RELAX", RHIDeviceQueueType::Graphics, 0, scene, globals, cfg, guides, input,
                                         signals.diffuse, signals.specular, camera);
 }
 
-void BuildPTDenoisePasses(Renderer* renderer, RendererUBO const* globals, RendererConfig const& cfg,
-                          PTDenoiserGuides const& guides, RendererOutputs& outputs)
+void BuildPTDenoisePasses(Renderer* renderer, RendererResources const& gpu, RendererUBO const* globals,
+                          RendererConfig const& cfg, PTDenoiserGuides const& guides, RendererOutputs& outputs)
 {
     if (!cfg.ptDenoise)
         return;
+    outputs.motionVectors = BuildGeometryMotionVectors(renderer, gpu, outputs);
     auto const input = outputs;
     auto filtered = input;
-    BuildRelaxPass(renderer, globals, cfg, guides.surface, filtered, RelaxCamera::Pathtracer);
+    BuildRelaxPass(renderer, *gpu.scene, globals, cfg, guides.surface, filtered, RelaxCamera::Pathtracer);
     constexpr auto aovUsage = RHITextureUsageBits::TransferSource | RHITextureUsageBits::RenderTarget;
     outputs.diffuse = CreateTexture(renderer, "Denoised Diffuse", input.extent, input.aovFormat, aovUsage);
     outputs.specular = CreateTexture(renderer, "Denoised Specular", input.extent, input.aovFormat, aovUsage);

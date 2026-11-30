@@ -813,6 +813,10 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                     r->CmdDispatch(self, cmd, {wh.x, wh.y, 1});
                 });
         }
+        out.extent = {w, h};
+        out.globalUBO = GlobalUBO.Current();
+        out.depth = Depth;
+        out.instanceID = InstanceIDBuffer;
         ResourceHandle DebugOutput = kInvalidHandle;
         // Debug views
         if (cfg.viewFlags & ViewFlagsBits::Overdraw)
@@ -1001,9 +1005,11 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                 BuildRasterRTScreenIndirect(effectCtx);
 #if FOUNDATION_WITH_NRD
             if (useRelax)
+            {
+                out.motionVectors = BuildGeometryMotionVectors(renderer, gpu, out);
                 BuildRasterRTScreenDenoise(effectCtx, reflectionResources.environmentSpecular, direct,
-                                           useRTIndirect, useRTReflections,
-                                           !gpu.hasDynamicGeometry && !gpu.hasDynamicTextures);
+                                           useRTIndirect, useRTReflections, out.motionVectors);
+            }
 #endif
             if (useRTReflections && !useRelax)
                 BuildRasterRTScreenReflections(effectCtx, reflectionResources);
@@ -1011,10 +1017,6 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
             out.diffuse = effectCtx.diffuse;
             out.specular = effectCtx.specular;
         }
-        out.extent = {w, h};
-        out.globalUBO = GlobalUBO.Current();
-        out.depth = Depth;
         out.debugOutput = DebugOutput;
-        out.instanceID = InstanceIDBuffer;
     }
 }
