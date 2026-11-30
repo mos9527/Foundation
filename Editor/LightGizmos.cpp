@@ -1,10 +1,33 @@
-#include <Fonts/PlexSansIcon.h>
+#include <RenderCore/ImmediateContext.hpp>
 #include "Shaders/CameraProjection.h"
 #include "Style.hpp"
 #include "Workspace.hpp"
 
 namespace Editor
 {
+    void Workspace::LoadLightIcons()
+    {
+        auto load = [&](uint32_t type, char const* path)
+        {
+            FTexture source(GLOBAL_ALLOC);
+            LoadRGBA8(source, app->ResolveRelativePathBase(path), false);
+            RHITextureDesc desc{.usage = RHITextureUsageBits::SampledImage | RHITextureUsageBits::TransferDestination,
+                                .extent = {source.GetWidth(), source.GetHeight(), 1},
+                                .format = RHIResourceFormat::R8G8B8A8Unorm};
+            auto& icon = lightIcons[type];
+            icon.texture = ImmediateCreateTexture(device.Get(), desc, source.bytes.data(), source.bytes.size(),
+                                                  RHITextureLayout::ShaderReadOnly);
+            icon.view =
+                icon.texture->CreateTextureView({.format = desc.format, .range = RHITextureSubresourceRange::Create()});
+            icon.image = ImGui_ImplFoundation_AddImage(icon.view.Get());
+        };
+        load(kGSLightTypeDirectional, "Data/Icons/LightDirectional.png");
+        load(kGSLightTypePoint, "Data/Icons/LightPoint.png");
+        load(kGSLightTypeSpot, "Data/Icons/LightSpot.png");
+        load(kGSLightTypeDisk, "Data/Icons/LightAreaDisk.png");
+        load(kGSLightTypeRect, "Data/Icons/LightAreaRect.png");
+    }
+
     int Workspace::DrawLightGizmos(CameraView const& view, ImVec2 origin, ImVec2 size, bool hovered)
     {
         auto* draw = ImGui::GetWindowDrawList();
@@ -40,6 +63,8 @@ namespace Editor
                 continue;
             auto const& light = entry.light;
             auto type = light.flags & kGSLightTypeMask;
+            if (type >= lightIcons.size() || !lightIcons[type].image)
+                continue;
             auto center = float3(n.world[3]);
             ImVec2 screen;
             if (!project(center, screen))
@@ -92,18 +117,20 @@ namespace Editor
                 }
                 line(center, center + z * .7f);
             }
-            float r = UI::Pixels(9);
-            draw->AddCircleFilled(screen, r, ImGui::GetColorU32(ImGuiCol_WindowBg));
-            draw->AddCircle(screen, r, color);
-            const char* icon = type == kGSLightTypeDirectional ? PSI_SUN : PSI_BULLET;
-            ImVec2 text = ImGui::CalcTextSize(icon);
-            draw->AddText({screen.x - text.x / 2, screen.y - text.y / 2}, color, icon);
+            const float r = UI::Pixels(18);
+            float3 rgb = max(light.color, float3(0));
+            float peak = std::max({rgb.x, rgb.y, rgb.z});
+            rgb = peak > 0 ? rgb / peak : float3(1);
+            ImU32 tint = ImGui::GetColorU32(ImVec4(rgb.x, rgb.y, rgb.z, entry.node == selected ? 1.f : .85f));
+            draw->AddImage(lightIcons[type].image, {screen.x - r, screen.y - r}, {screen.x + r, screen.y + r}, {0, 0},
+                           {1, 1}, tint);
             if (entry.node == selected)
-                draw->AddText({screen.x + r + 3, screen.y - text.y / 2}, color, n.name.c_str());
+                draw->AddText({screen.x + r + UI::Pixels(3), screen.y - ImGui::GetTextLineHeight() * .5f}, color,
+                              n.name.c_str());
             auto mouse = ImGui::GetIO().MousePos;
             float dx = mouse.x - screen.x, dy = mouse.y - screen.y;
             float depth = distance(center, float3(view.ubo.camPosition));
-            if (hovered && dx * dx + dy * dy <= r * r && depth < closest)
+            if (hovered && std::abs(dx) <= r && std::abs(dy) <= r && depth < closest)
             {
                 hit = entry.node;
                 closest = depth;

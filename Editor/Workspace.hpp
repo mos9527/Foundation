@@ -30,6 +30,13 @@ namespace Editor
         UniquePtr<Scene> scene;
         static constexpr int poseView = 2;
         Array<CameraView, poseView + 1> views;
+        struct LightIcon
+        {
+            RHIDeviceScopedHandle<RHITexture> texture;
+            RHITextureScopedHandle<RHITextureView> view;
+            ImTextureID image{};
+        };
+        Array<LightIcon, kGSLightTypeRect + 1> lightIcons;
         int renderFocus{1};
         bool settleHistory{};
         int focused{}, selected{-1}, track{-1}, strip{-1}, clip{};
@@ -72,6 +79,7 @@ namespace Editor
         void DrawTimeline();
         void DrawPalette();
         void SelectNode(int node, bool toggle = true);
+        void LoadLightIcons();
         int DrawLightGizmos(CameraView const& view, ImVec2 origin, ImVec2 size, bool hovered);
         void DrawMemory(CameraView& view);
         void DrawImageRender();

@@ -14,6 +14,9 @@ target_link_libraries(Editor PRIVATE ThirdParty_ImGui ThirdParty_STB cgltf Found
     Foundation_ProgressivePathtracer Foundation_RenderUtils)
 FetchContent_GetProperties(imgui SOURCE_DIR editor_imgui_source_dir)
 configure_file("${editor_imgui_source_dir}/misc/fonts/Roboto-Medium.ttf" "${DERIVED_DATA_DIR}/Fonts/Roboto-Medium.ttf" COPYONLY)
+foreach(icon IN ITEMS LightDirectional LightPoint LightSpot LightAreaDisk LightAreaRect)
+    configure_file("Data/Icons/${icon}.png" "${DERIVED_DATA_DIR}/Icons/${icon}.png" COPYONLY)
+endforeach()
 include(slangc_compile)
 foreach(shader IN ITEMS EditorDisplay EditorPick EditorLightBVH)
     slangc_compile(Shader_${shader} SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/${shader}.slang" OUTPUT_DIR "${SHADER_BUILD_DIR}"

@@ -39,7 +39,7 @@ namespace Foundation::RenderCore
         {
             cmd->BeginTransition();
             cmd->SetImageTransition(res.Get(), {
-                                                   .srcAccess = RHIResourceAccessBits::TransferRead,
+                                                   .srcAccess = RHIResourceAccessBits::TransferWrite,
                                                    .dstAccess = RHIResourceAccessBits::ShaderRead,
                                                    .srcStage = RHIPipelineStageBits::Transfer,
                                                    .dstStage = RHIPipelineStageBits::FragmentShader,
