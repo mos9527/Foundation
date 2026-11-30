@@ -318,7 +318,10 @@ namespace Editor
         {
             auto& src = d.nodes[i];
             auto& n = nodes[i];
-            n.name = Label(src.name, "Node", i);
+            n.name = Label(src.name         ? src.name
+                               : src.camera ? src.camera->name
+                                            : nullptr,
+                           src.camera ? "Camera" : "Node", i);
             n.parent = src.parent ? int(src.parent - d.nodes) : -1;
             if (src.has_matrix)
                 n.rest = Transform::FromMatrix(glm::make_mat4(src.matrix));

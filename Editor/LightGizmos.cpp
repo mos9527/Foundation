@@ -28,13 +28,14 @@ namespace Editor
         load(kGSLightTypeRect, "Data/Icons/LightAreaRect.png");
     }
 
-    int Workspace::DrawLightGizmos(CameraView const& view, ImVec2 origin, ImVec2 size, bool hovered)
+    int Workspace::DrawSceneGizmos(CameraView const& view, ImVec2 origin, ImVec2 size, bool hovered)
     {
+        if (!showLights && !showCameras)
+            return -1;
         auto* draw = ImGui::GetWindowDrawList();
         const auto projection = view.ubo.cameraProjection;
-        auto project = [&](float3 world, ImVec2& point)
+        auto projectView = [&](float3 p, ImVec2& point)
         {
-            float4 p = view.ubo.view * float4(world, 1);
             float2 ndc;
             if (projection)
             {
@@ -45,21 +46,23 @@ namespace Editor
             }
             else
             {
-                auto q = view.ubo.proj * p;
-                if (q.w <= view.ubo.zNear)
+                auto q = view.ubo.proj * float4(p, 1);
+                if (q.w < view.ubo.zNear)
                     return false;
                 ndc = float2(q) / q.w;
             }
             point = {origin.x + (.5f + .5f * ndc.x) * size.x, origin.y + (.5f - .5f * ndc.y) * size.y};
             return true;
         };
+        auto project = [&](float3 world, ImVec2& point)
+        { return projectView(float3(view.ubo.view * float4(world, 1)), point); };
 
         float closest = FLT_MAX;
         int hit = -1;
         for (auto const& entry : scene->lights)
         {
             auto const& n = scene->nodes[entry.node];
-            if (!n.visible)
+            if (!showLights || !n.visible)
                 continue;
             auto const& light = entry.light;
             auto type = light.flags & kGSLightTypeMask;
@@ -135,6 +138,66 @@ namespace Editor
                 hit = entry.node;
                 closest = depth;
             }
+        }
+        for (int i = 0; showCameras && i < int(scene->cameras.size()); ++i)
+        {
+            const auto& camera = scene->cameras[i];
+            const auto& node = scene->nodes[camera.node];
+            if (!node.visible || view.sceneCamera == i)
+                continue;
+            auto pose = Transform::FromMatrix(node.world);
+            float depth = distance(pose.position, float3(view.ubo.camPosition));
+            if (depth <= view.ubo.zNear)
+                continue;
+            pose.scale = float3(1);
+            auto modelView = view.ubo.view * pose.Matrix();
+            bool selectedCamera = selected == camera.node;
+            auto color = ImGui::GetColorU32(selectedCamera ? ImGuiCol_CheckMark : ImGuiCol_Text);
+            auto edge = [&](float3 start, float3 end)
+            {
+                float3 a = modelView * float4(start, 1), b = modelView * float4(end, 1);
+                if (!projection)
+                {
+                    float z = -view.ubo.zNear;
+                    if (a.z > z && b.z > z)
+                        return;
+                    if (a.z > z || b.z > z)
+                    {
+                        float3 clipped = mix(a, b, (z - a.z) / (b.z - a.z));
+                        clipped.z = z;
+                        (a.z > z ? a : b) = clipped;
+                    }
+                }
+                ImVec2 p, q;
+                if (!projectView(a, p) || !projectView(b, q) ||
+                    (projection == uint32_t(CameraProjection::Panoramic) && std::abs(p.x - q.x) > size.x * .5f))
+                    return;
+                draw->AddLine(p, q, color, UI::Pixels(selectedCamera ? 2.f : 1.f));
+                if (hovered && depth < closest)
+                {
+                    auto mouse = ImGui::GetIO().MousePos;
+                    float2 delta{q.x - p.x, q.y - p.y}, offset{mouse.x - p.x, mouse.y - p.y};
+                    float t = std::clamp(dot(offset, delta) / std::max(dot(delta, delta), 1e-6f), 0.f, 1.f);
+                    if (length(offset - t * delta) <= UI::Pixels(5))
+                    {
+                        hit = camera.node;
+                        closest = depth;
+                    }
+                }
+            };
+            float tanHalf = std::tan(camera.fov * .5f);
+            float aspect = size.x / size.y;
+            float d = .65f / std::max(1.f, tanHalf * std::max(aspect, 1.f));
+            float h = d * tanHalf, w = h * aspect;
+            float3 corners[] = {{-w, -h, -d}, {w, -h, -d}, {w, h, -d}, {-w, h, -d}};
+            for (int j = 0; j < 4; ++j)
+            {
+                edge(float3(0), corners[j]);
+                edge(corners[j], corners[(j + 1) % 4]);
+            }
+            float3 top{0, h * 1.5f, -d};
+            edge({-w * .32f, h, -d}, top);
+            edge(top, {w * .32f, h, -d});
         }
         if (hit >= 0)
             ImGui::SetTooltip("%s", scene->nodes[hit].name.c_str());

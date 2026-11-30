@@ -81,6 +81,7 @@ namespace Editor
         float fov, nearClip, sensor, fstop, focus;
         unsigned blades{};
         float bladeRotation{}, apertureRatio{1};
+        int projection{};
     };
     inline constexpr char const* lightNames[] = {"Empty", "Directional", "Point", "Spot", "Disk", "Rect"};
     struct SceneLight

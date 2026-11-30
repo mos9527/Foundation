@@ -84,7 +84,7 @@ namespace Editor
         imageView.Reset();
         graph.reset();
         pickSubmitted = false;
-        pickX = pressedLight = -1;
+        pickX = pressedGizmoNode = -1;
         graphCanvas = {};
         profile.clear();
         historyCount = historyIndex = 0;
@@ -345,34 +345,41 @@ namespace Editor
         r->DbgGetMemoryStatistics(memory);
         Matrices(scene);
     }
-    void CameraView::Matrices(Scene const& scene)
+    SceneCamera CameraSettings::ResolveCamera(SceneData const& scene, Transform& pose) const
     {
-        auto rot = rotation;
-        float3 pos = target + rot * float3(0, 0, distance);
-        float nearPlane = nearClip, vfov = radians(fov);
-        ubo.camEV = scene.exposure + exposureOffset;
-        ubo.cameraProjection = pipeline != Pipeline::Raster && sceneCamera < 0 ? uint32_t(projection) : 0;
-        ubo.focalDistance = focusDistance;
-        ubo.apertureBlades = blades;
-        ubo.apertureRotation = bladeRotation;
-        ubo.apertureRatio = lensRatio;
-        ubo.aperture = dof ? .001f * sensor / (4 * fstop * std::tan(vfov * .5f)) : 0.f;
         if (sceneCamera >= 0 && sceneCamera < int(scene.cameras.size()))
         {
             auto const& c = scene.cameras[sceneCamera];
-            auto tr = Transform::FromMatrix(scene.nodes[c.node].world);
-            pos = tr.position;
-            rot = tr.rotation;
-            nearPlane = c.nearClip;
-            vfov = c.fov;
-            ubo.focalDistance = c.focus;
-            ubo.apertureBlades = c.blades;
-            ubo.apertureRotation = c.bladeRotation;
-            ubo.apertureRatio = c.apertureRatio;
-            ubo.aperture = 0.f;
-            if (c.fstop > 0)
-                ubo.aperture = .001f * c.sensor / (4 * c.fstop * std::tan(vfov * .5f));
+            pose = Transform::FromMatrix(scene.nodes[c.node].world);
+            pose.scale = float3(1);
+            return c;
         }
+        pose = {.position = target + rotation * float3(0, 0, distance), .rotation = rotation};
+        return {.node = -1,
+                .fov = radians(fov),
+                .nearClip = nearClip,
+                .sensor = sensor,
+                .fstop = dof ? fstop : 0.f,
+                .focus = focusDistance,
+                .blades = blades,
+                .bladeRotation = bladeRotation,
+                .apertureRatio = lensRatio,
+                .projection = pipeline == Pipeline::Raster ? 0 : projection};
+    }
+    void CameraView::Matrices(Scene const& scene)
+    {
+        Transform pose;
+        auto camera = ResolveCamera(scene, pose);
+        auto const& rot = pose.rotation;
+        auto const& pos = pose.position;
+        float nearPlane = camera.nearClip, vfov = camera.fov;
+        ubo.camEV = scene.exposure + exposureOffset;
+        ubo.cameraProjection = pipeline == Pipeline::Raster ? 0u : uint32_t(camera.projection);
+        ubo.focalDistance = camera.focus;
+        ubo.apertureBlades = camera.blades;
+        ubo.apertureRotation = camera.bladeRotation;
+        ubo.apertureRatio = camera.apertureRatio;
+        ubo.aperture = camera.fstop > 0 ? .001f * camera.sensor / (4 * camera.fstop * std::tan(vfov * .5f)) : 0.f;
         auto proj = infinitePerspectiveRHReverseZ(vfov, float(extent.x) / extent.y, nearPlane);
         float2 jitter{};
         if (pipeline == Pipeline::Raster && enableTAA && display == Display::Rendered)

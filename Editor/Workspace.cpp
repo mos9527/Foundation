@@ -25,26 +25,12 @@ namespace Editor
             reinterpret_cast<void*>(static_cast<intptr_t>(event)), window,
             event == environmentPathEvent ? &hdri : &scenes, 1, nullptr, false);
     }
-    void Workspace::AddNode(uint32_t type)
+    int Workspace::AddNode(String name, mat4 const* world)
     {
         int index = int(scene->nodes.size());
-        Node n{.name = type ? Format("{} light", lightNames[type]) : String("Empty"), .parent = selected};
-        if (type)
-        {
-            auto& v = views[focused];
-            mat4 world = v.graph
-                ? v.ubo.inverseView
-                : Transform{.position = v.target + v.rotation * float3(0, 0, v.distance), .rotation = v.rotation}
-                      .Matrix();
-            world[3] -= world[2] * std::max(.5f, v.distance);
-            n.rest = Transform::FromMatrix(selected >= 0 ? inverse(scene->nodes[selected].world) * world : world);
-            SceneLight l{index,
-                         {.flags = to_integer(GSLightFlagsBits::UseShadow),
-                          .color = {1, .92f, .78f},
-                          .power = type == kGSLightTypeDirectional ? 1.f : 10.f}};
-            l.SetType(type);
-            scene->lights.push_back(l);
-        }
+        Node n{.name = std::move(name), .parent = selected};
+        if (world)
+            n.rest = Transform::FromMatrix(selected >= 0 ? inverse(scene->nodes[selected].world) * *world : *world);
         auto insert = scene->order.end();
         if (selected >= 0)
             insert = std::find(scene->order.begin(), scene->order.end(), selected) + 1;
@@ -54,6 +40,30 @@ namespace Editor
         track = strip = -1;
         Inspect(PropertiesTab::Object);
         dirty = true;
+        return index;
+    }
+    void Workspace::AddCamera()
+    {
+        Transform pose;
+        auto camera = views[focused].ResolveCamera(*scene, pose);
+        auto world = pose.Matrix();
+        camera.node = AddNode(Format("Camera {}", scene->cameras.size() + 1), &world);
+        scene->cameras.push_back(camera);
+    }
+    void Workspace::AddLight(uint32_t type)
+    {
+        auto const& v = views[focused];
+        Transform pose;
+        v.ResolveCamera(*scene, pose);
+        mat4 world = pose.Matrix();
+        world[3] -= world[2] * std::max(.5f, v.distance);
+        int node = AddNode(Format("{} light", lightNames[type]), &world);
+        SceneLight light{node,
+                         {.flags = to_integer(GSLightFlagsBits::UseShadow),
+                          .color = {1, .92f, .78f},
+                          .power = type == kGSLightTypeDirectional ? 1.f : 10.f}};
+        light.SetType(type);
+        scene->lights.push_back(light);
     }
     void Workspace::SelectNode(int node, bool toggle)
     {
@@ -63,7 +73,7 @@ namespace Editor
         track = strip = -1;
     }
 
-    void Workspace::FrameSelected()
+    void Workspace::FrameSelected(bool allViews)
     {
         if (!scene)
             return;
@@ -92,7 +102,7 @@ namespace Editor
         if (!found)
             return;
         for (int i = 0; i < int(views.size()); i++)
-            if (i == focused || !views[i].graph)
+            if (i == focused || allViews)
             {
                 auto& v = views[i];
                 v.sceneCamera = -1;
@@ -154,6 +164,7 @@ namespace Editor
                 ImGui::MenuItem("Transform gizmos", nullptr, &gizmos);
                 ImGui::MenuItem("Skeleton overlay", nullptr, &bones);
                 ImGui::MenuItem("Light gizmos", nullptr, &showLights);
+                ImGui::MenuItem("Camera gizmos", nullptr, &showCameras);
                 ImGui::MenuItem("Light BVH bounds", nullptr, &showLightBVH);
                 ImGui::MenuItem("Floor grid", nullptr, &showGrid);
                 if (ImGui::MenuItem("Frame selected", "F"))
@@ -231,17 +242,27 @@ namespace Editor
             {
                 ImGui::TextUnformatted(animation ? PSI_LINK "  Pose preview" : PSI_LIST_ALT "  Viewports");
                 ImGui::Separator();
-                ImGui::TextDisabled("%s", animation ? "Armature" : split ? "Camera comparison" : "Single camera");
                 auto width = ImGui::GetWindowWidth();
                 if (width > UI::Pixels(400))
+                    ImGui::TextDisabled("%s", animation ? "Armature" : split ? "Camera comparison" : "Single camera");
+                if (!animation || width > UI::Pixels(400))
                 {
-                    ImGui::SameLine(width - UI::Pixels(116));
+                    ImGui::SameLine(std::max(ImGui::GetCursorPosX(), width - UI::Pixels(animation ? 116 : 210)));
                     if (animation)
                     {
                         ImGui::Checkbox("Armature", &bones);
                     }
                     else
                     {
+                        if (ImGui::Button(focused == 1 ? "Sync B to A" : "Sync A to B"))
+                        {
+                            auto& dest = views[1 - focused];
+                            static_cast<CameraFraming&>(dest) = views[focused];
+                            if (dest.sceneCamera < 0 && views[focused].pipeline == Pipeline::Raster)
+                                dest.projection = 0;
+                            dest.reset = true;
+                        }
+                        ImGui::SetItemTooltip("Copy the focused camera's view once");
                         if (UI::ToolbarTab("Single", !split))
                             split = false;
                         if (UI::ToolbarTab("Split", split))
@@ -300,6 +321,14 @@ namespace Editor
             Focus(i);
         ImGui::SameLine();
         float sphereStart = ImGui::GetCursorPosX();
+        if (i != poseView)
+        {
+            ImGui::SetNextItemWidth(
+                std::clamp(ImGui::GetContentRegionAvail().x * .45f, ImGui::GetFrameHeight(), UI::Pixels(140)));
+            if (SceneCameraCombo(v, *scene))
+                Focus(i);
+            ImGui::SameLine();
+        }
         if (ShadingRow(v, true, device->GetCapabilities().raytracingInline))
         {
             Focus(i);
@@ -367,7 +396,7 @@ namespace Editor
                     }
                 }
         }
-        int hoveredLight = showLights ? DrawLightGizmos(v, p, avail, hovered) : -1;
+        int hoveredGizmoNode = DrawSceneGizmos(v, p, avail, hovered);
         bool overGizmo = false;
         if (focused == i && avail.x > UI::Pixels(160) && avail.y > UI::Pixels(160))
         {
@@ -399,7 +428,7 @@ namespace Editor
             ImGui::SetCursorScreenPos(resume);
         }
         if (ImGui::IsMouseClicked(0))
-            v.pressedLight = overGizmo ? -1 : hoveredLight;
+            v.pressedGizmoNode = overGizmo ? -1 : hoveredGizmoNode;
         ImVec2 gizmoCenter;
         if (gizmos && focused == i && selected >= 0 && !v.ubo.cameraProjection &&
             project(float3(scene->nodes[selected].world[3]), gizmoCenter))
@@ -464,6 +493,18 @@ namespace Editor
                 v.rotation = pose.rotation;
                 v.target = pose.position - v.rotation * float3(0, 0, v.distance);
                 v.fov = degrees(src.fov);
+                v.nearClip = src.nearClip;
+                v.projection = src.projection;
+                v.dof = src.fstop > 0;
+                if (v.dof)
+                {
+                    v.fstop = src.fstop;
+                    v.sensor = src.sensor;
+                    v.focusDistance = src.focus;
+                    v.blades = src.blades;
+                    v.bladeRotation = src.bladeRotation;
+                    v.lensRatio = src.apertureRatio;
+                }
                 v.sceneCamera = -1;
             }
             if (look.x || look.y)
@@ -498,8 +539,8 @@ namespace Editor
         }
         if (ImGui::IsMouseReleased(0) && hovered && !ImGui::IsMouseDragPastThreshold(0))
         {
-            if (hoveredLight >= 0 && hoveredLight == v.pressedLight)
-                SelectNode(hoveredLight);
+            if (!overGizmo && hoveredGizmoNode >= 0 && hoveredGizmoNode == v.pressedGizmoNode)
+                SelectNode(hoveredGizmoNode);
             else if (v.leftDrag == LeftDrag::Orbit && !overGizmo)
             {
                 v.pickX = std::clamp(int((io.MousePos.x - p.x) * size.x / avail.x), 0, int(size.x) - 1);
@@ -509,7 +550,7 @@ namespace Editor
         if (!leftDown)
         {
             v.leftDrag = LeftDrag::None;
-            v.pressedLight = -1;
+            v.pressedGizmoNode = -1;
         }
         if (!ImGui::IsMouseDown(1))
             v.panDrag = false;
@@ -586,12 +627,14 @@ namespace Editor
             if (ImGui::BeginMenu("Add"))
             {
                 if (ImGui::MenuItem("Empty node"))
-                    AddNode(0);
+                    AddNode("Empty");
+                if (ImGui::MenuItem("Camera"))
+                    AddCamera();
                 if (ImGui::BeginMenu("Light"))
                 {
                     for (uint32_t type = kGSLightTypeDirectional; type <= kGSLightTypeRect; ++type)
                         if (ImGui::MenuItem(lightNames[type]))
-                            AddNode(type);
+                            AddLight(type);
                     ImGui::EndMenu();
                 }
                 ImGui::EndMenu();
@@ -652,8 +695,8 @@ namespace Editor
                 ImGui::PopID();
             }
             ImGui::PopID();
-            if (filter.PassFilter("Cameras") &&
-                ImGui::TreeNodeEx(PSI_FOLDER_OPEN_ALT "  Cameras", ImGuiTreeNodeFlags_DefaultOpen))
+            if (filter.PassFilter("Viewports") &&
+                ImGui::TreeNodeEx(PSI_FOLDER_OPEN_ALT "  Viewports", ImGuiTreeNodeFlags_DefaultOpen))
             {
                 for (int i = 0; i < 2; i++)
                 {

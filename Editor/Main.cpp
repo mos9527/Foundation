@@ -145,7 +145,7 @@ namespace Editor
             clipTime = scene->clips.front().start;
         dirty = false;
         error.clear();
-        FrameSelected();
+        FrameSelected(true);
     }
     void Workspace::Open(char const* path, bool append)
     {
@@ -320,7 +320,7 @@ int main(int argc, char** argv)
                 for (auto& view : editor.views)
                 {
                     view.leftDrag = Editor::LeftDrag::None;
-                    view.pressedLight = -1;
+                    view.pressedGizmoNode = -1;
                 }
             if (e.type == SDL_EVENT_USER &&
                 (e.user.code == Editor::openSceneEvent || e.user.code == Editor::appendSceneEvent))

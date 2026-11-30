@@ -40,21 +40,26 @@ namespace Editor
         Orbit,
         Fly
     };
-    struct CameraSettings
+    struct CameraFraming
     {
-        Pipeline pipeline{Pipeline::Raster};
-        Display display{Display::Rendered};
-        Array<Display, 3> engineOutputs{};
         float3 target{0, 1.35f, 0};
         quat rotation{quat(float3(-.18f, .38f, 0))};
-        float distance{5.8f}, fov{60}, nearClip{.1f}, moveSpeed{2}, orbitDistance{1};
-        LeftDrag leftDrag{LeftDrag::None};
-        bool panDrag{};
+        float distance{5.8f}, fov{60}, nearClip{.1f}, orbitDistance{1};
         bool dof{};
         float fstop{2.8f}, sensor{36};
         int sceneCamera{-1}, projection{};
         float focusDistance{10}, bladeRotation{}, lensRatio{1};
         uint32_t blades{};
+    };
+    struct CameraSettings : CameraFraming
+    {
+        Pipeline pipeline{Pipeline::Raster};
+        Display display{Display::Rendered};
+        Array<Display, 3> engineOutputs{};
+        float moveSpeed{2};
+        LeftDrag leftDrag{LeftDrag::None};
+        bool panDrag{};
+        SceneCamera ResolveCamera(SceneData const& scene, Transform& pose) const;
         RHIExtent2D extent{};
         RendererConfig config{};
         RendererUBO ubo{};
@@ -105,7 +110,7 @@ namespace Editor
         RHITextureScopedHandle<RHITextureView> imageView;
         ImTextureID image{};
         ResourceHandle readback{kInvalidHandle};
-        int pickX{-1}, pickY{}, selected{-1}, pressedLight{-1};
+        int pickX{-1}, pickY{}, selected{-1}, pressedGizmoNode{-1};
         bool visible{}, pickSubmitted{}, rebuild{true}, reset{true};
         uint64_t lastRevision{};
         Vector<Renderer::DebugGraphNode> passes{GLOBAL_ALLOC};
@@ -151,6 +156,7 @@ namespace Editor
     bool ShadingRow(CameraView& view, bool engines, bool rayQueries);
     bool PipelineCombo(CameraView& view, bool rayQueries);
     bool DisplayCombo(CameraView& view);
+    bool SceneCameraCombo(CameraView& view, SceneData const& scene);
 
     struct GraphSequence
     {

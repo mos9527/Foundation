@@ -6,6 +6,32 @@
 
 namespace Editor
 {
+    bool SceneCameraCombo(CameraView& view, SceneData const& scene)
+    {
+        const char* preview =
+            view.sceneCamera < 0 ? "Editor orbit" : scene.nodes[scene.cameras[view.sceneCamera].node].name.c_str();
+        if (!ImGui::BeginCombo("##binding", preview))
+            return false;
+        for (int i = -1; i < int(scene.cameras.size()); ++i)
+        {
+            const char* name = i < 0 ? "Editor orbit" : scene.nodes[scene.cameras[i].node].name.c_str();
+            ImGui::PushID(i);
+            bool selected = view.sceneCamera == i;
+            if (ImGui::Selectable(name, selected) && !selected)
+            {
+                view.sceneCamera = i;
+                view.reset = true;
+            }
+            if (selected)
+                ImGui::SetItemDefaultFocus();
+            if (i >= 0)
+                ImGui::SetItemTooltip("Scene node %d", scene.cameras[i].node);
+            ImGui::PopID();
+        }
+        ImGui::EndCombo();
+        return true;
+    }
+
     bool PipelineCombo(CameraView& v, bool rayQueries)
     {
         bool changed = false;
@@ -418,30 +444,15 @@ namespace Editor
             if (sections.Show("Projection", "view lens near clip orbit camera perspective field of view FOV"))
             {
                 UI::Property("View");
-                if (ImGui::BeginCombo("##binding",
-                                      v.sceneCamera < 0 ? "Editor orbit"
-                                                        : scene.nodes[scene.cameras[v.sceneCamera].node].name.c_str()))
-                {
-                    if (ImGui::Selectable("Editor orbit", v.sceneCamera < 0))
-                    {
-                        v.sceneCamera = -1;
-                        v.reset = true;
-                    }
-                    for (int j = 0; j < int(scene.cameras.size()); j++)
-                    {
-                        ImGui::PushID(j);
-                        if (ImGui::Selectable(scene.nodes[scene.cameras[j].node].name.c_str(), v.sceneCamera == j))
-                        {
-                            v.sceneCamera = j;
-                            v.reset = true;
-                        }
-                        ImGui::PopID();
-                    }
-                    ImGui::EndCombo();
-                }
+                SceneCameraCombo(v, scene);
                 UI::Property("Projection");
                 if (v.sceneCamera < 0 && v.pipeline != Pipeline::Raster)
                     v.reset |= ImGui::Combo("##projection", &v.projection, "Perspective\0Panoramic\0Panini\0Fisheye\0");
+                else if (v.sceneCamera >= 0 && v.pipeline != Pipeline::Raster)
+                {
+                    const char* projections[] = {"Perspective", "Panoramic", "Panini", "Fisheye"};
+                    ImGui::TextUnformatted(projections[scene.cameras[v.sceneCamera].projection]);
+                }
                 else
                     ImGui::TextUnformatted("Perspective");
                 UI::Property("Vertical FOV");
@@ -491,11 +502,12 @@ namespace Editor
                 v.reset |= FloatProperty("Aperture ratio", v.lensRatio, .01f, 16);
                 ImGui::EndDisabled();
             }
-            if (sections.Show("Workspace overlays", "floor grid transform gizmos skeleton light BVH bounds"))
+            if (sections.Show("Workspace overlays", "floor grid transform gizmos skeleton light camera BVH bounds"))
             {
                 ImGui::Checkbox("Transform gizmos", &w.gizmos);
                 ImGui::Checkbox("Floor grid", &w.showGrid);
                 ImGui::Checkbox("Light gizmos", &w.showLights);
+                ImGui::Checkbox("Camera gizmos", &w.showCameras);
                 ImGui::Checkbox("Light BVH bounds", &w.showLightBVH);
                 if (w.animation)
                     ImGui::Checkbox("Skeleton overlay", &w.bones);
@@ -689,6 +701,17 @@ namespace Editor
                 w.dirty |= ImGui::DragFloat3("##scale", &n.rest.scale.x, .01f, 0, 0, "%.2f");
             }
             MaterialProperties(w, sections);
+            for (auto& camera : w.scene->cameras)
+            {
+                if (camera.node != w.selected || !sections.Show("Camera", "lens vertical FOV near clip"))
+                    continue;
+                UI::Property("Vertical FOV");
+                w.dirty |=
+                    ImGui::SliderAngle("##fov", &camera.fov, 1.f, 179.f, "%.1f deg", ImGuiSliderFlags_AlwaysClamp);
+                UI::Property("Near clip");
+                w.dirty |= ImGui::DragFloat("##near", &camera.nearClip, .001f, .001f, FLT_MAX, "%.3f m",
+                                            ImGuiSliderFlags_AlwaysClamp);
+            }
             for (auto& item : w.scene->lights)
             {
                 if (item.node != w.selected ||

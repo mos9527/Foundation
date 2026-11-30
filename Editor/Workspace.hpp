@@ -54,7 +54,7 @@ namespace Editor
         int operation{}, selectedPass{-1}, activeMaterial{-1};
         bool resetLayout{}, showGrid{true};
         int graphTab{};
-        bool graphResources{}, showLights{true}, showLightBVH{};
+        bool graphResources{}, showLights{true}, showCameras{true}, showLightBVH{};
         bool openRender{}, saveDialog{}, renderHDR{};
         int renderCamera{-1}, renderSamples{64}, renderSeconds{};
         RHIExtent2D renderExtent{};
@@ -74,7 +74,9 @@ namespace Editor
         void Swapchain();
         void Replace(UniquePtr<Scene> next, bool append = false);
         void Open(char const* path, bool append = false);
-        void AddNode(uint32_t lightType);
+        int AddNode(String name, mat4 const* world = nullptr);
+        void AddCamera();
+        void AddLight(uint32_t type);
         void Frame(float dt);
         void Draw();
         void Focus(int index);
@@ -88,11 +90,11 @@ namespace Editor
         void DrawPalette();
         void SelectNode(int node, bool toggle = true);
         void LoadLightIcons();
-        int DrawLightGizmos(CameraView const& view, ImVec2 origin, ImVec2 size, bool hovered);
+        int DrawSceneGizmos(CameraView const& view, ImVec2 origin, ImVec2 size, bool hovered);
         void DrawMemory(CameraView& view);
         void DrawImageRender();
         void AdvanceImageRender();
-        void FrameSelected();
+        void FrameSelected(bool allViews = false);
         void Shutdown();
     };
 } // namespace Editor
