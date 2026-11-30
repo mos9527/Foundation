@@ -130,12 +130,17 @@ void BuildRealtimePathTracerRenderGraph(Renderer* renderer, RendererUBO* globals
                                  .extent = {guideExtent.x, guideExtent.y, 1u},
                                  .format = format});
     };
-    PTDenoiserGuides const DenoiserGuides{
-        .normalRoughness = createGuide("PT Guide Normal Roughness", kPTDenoiserGuideFormat),
-        .albedoMetallic = createGuide("PT Guide Albedo Metallic", kPTDenoiserGuideFormat),
-        .linearDepth = createGuide("PT Guide Linear Depth", kPTDenoiserDepthFormat),
-        .temporalSupported = !gpu.hasDynamicGeometry && !gpu.hasDynamicTextures,
-    };
+    PTDenoiserGuides DenoiserGuides{};
+    if constexpr (FOUNDATION_WITH_NRD)
+    {
+        DenoiserGuides = {
+            .normalRoughness = createGuide("NRD Normal Roughness", kPTDenoiserNormalFormat),
+            .diffuseFactor = createGuide("NRD Diffuse Material Factor", kPTDenoiserGuideFormat),
+            .specularFactor = createGuide("NRD Specular Material Factor", kPTDenoiserGuideFormat),
+            .linearDepth = createGuide("PT Guide Linear Depth", kPTDenoiserDepthFormat),
+            .temporalSupported = !gpu.hasDynamicGeometry && !gpu.hasDynamicTextures,
+        };
+    }
     ResourceHandle EnvMapSampler = renderer->CreateSampler({
         .filter = {RHIDeviceSampler::SamplerDesc::Filter::Linear, RHIDeviceSampler::SamplerDesc::Filter::Linear},
     });
@@ -147,7 +152,7 @@ void BuildRealtimePathTracerRenderGraph(Renderer* renderer, RendererUBO* globals
     const bool shaderExecutionReordering =
         cfg.ptShaderExecutionReordering && renderer->GetDevice()->GetCapabilities().shaderExecutionReordering;
     const uint32_t compileOptions = PackCompileOptions(cfg.ptSampler, cfg.forceTextureLOD0, cfg.lightSamplerMode) |
-        (cfg.ptDenoise ? to_integer(PTCompileOptionsBits::DenoiserGuides) : 0u);
+        (FOUNDATION_WITH_NRD && cfg.ptDenoise ? to_integer(PTCompileOptionsBits::DenoiserGuides) : 0u);
     renderer->CreatePass(
         "SHARC Initialize", RHIDeviceQueueType::Graphics, 0u,
         [=](PassHandle self, Renderer* r)
@@ -288,12 +293,17 @@ void BuildRealtimePathTracerRenderGraph(Renderer* renderer, RendererUBO* globals
             r->BindTextureUAV(self, InstanceIDBuffer, "instanceIDBuffer", pipelineStage,
                               RHITextureViewDesc{.format = RHIResourceFormat::R32Uint,
                                                  .range = RHITextureSubresourceRange::Create()});
-            RHITextureViewDesc const guideView{.format = kPTDenoiserGuideFormat,
-                                               .range = RHITextureSubresourceRange::Create()};
-            r->BindTextureUAV(self, DenoiserGuides.normalRoughness, "denoiserNormalRoughness", pipelineStage, guideView);
-            r->BindTextureUAV(self, DenoiserGuides.albedoMetallic, "denoiserAlbedoMetallic", pipelineStage, guideView);
-            r->BindTextureUAV(self, DenoiserGuides.linearDepth, "denoiserLinearDepth", pipelineStage,
-                              {.format = kPTDenoiserDepthFormat, .range = RHITextureSubresourceRange::Create()});
+            if constexpr (FOUNDATION_WITH_NRD)
+            {
+                RHITextureViewDesc const guideView{.format = kPTDenoiserGuideFormat,
+                                                   .range = RHITextureSubresourceRange::Create()};
+                r->BindTextureUAV(self, DenoiserGuides.normalRoughness, "denoiserNormalRoughness", pipelineStage,
+                                  {.format = kPTDenoiserNormalFormat, .range = guideView.range});
+                r->BindTextureUAV(self, DenoiserGuides.specularFactor, "denoiserSpecularFactor", pipelineStage, guideView);
+                r->BindTextureUAV(self, DenoiserGuides.diffuseFactor, "denoiserDiffuseFactor", pipelineStage, guideView);
+                r->BindTextureUAV(self, DenoiserGuides.linearDepth, "denoiserLinearDepth", pipelineStage,
+                                  {.format = kPTDenoiserDepthFormat, .range = RHITextureSubresourceRange::Create()});
+            }
             r->BindTextureSampler(self, EnvMapSampler, "gEnvMapSampler");
             r->BindDescriptorSetRead(self, "gTextures2D", gpu.textures2D->GetDescriptorSetLayout());
         },
@@ -319,5 +329,6 @@ void BuildRealtimePathTracerRenderGraph(Renderer* renderer, RendererUBO* globals
     out.specular = Specular;
     out.depth = Depth;
     out.instanceID = InstanceIDBuffer;
-    BuildPTDenoisePasses(renderer, globals, cfg, DenoiserGuides, out);
+    if constexpr (FOUNDATION_WITH_NRD)
+        BuildPTDenoisePasses(renderer, globals, cfg, DenoiserGuides, out);
 }

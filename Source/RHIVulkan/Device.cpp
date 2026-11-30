@@ -204,6 +204,9 @@ VulkanDevice::VulkanDevice(VulkanApplication const& app, vk::raii::PhysicalDevic
     // Base Features
     REQUEST_BASE_FEATURE(samplerAnisotropy)
     REQUEST_BASE_FEATURE(fragmentStoresAndAtomics)
+    REQUEST_BASE_FEATURE(shaderStorageImageReadWithoutFormat)
+    REQUEST_BASE_FEATURE(shaderStorageImageWriteWithoutFormat)
+    REQUEST_BASE_FEATURE(shaderStorageImageExtendedFormats)
     REQUEST_BASE_FEATURE(shaderInt16)
     // uint64_t bitmask in ILightBVH.slang (light BVH traversal PDF)
     REQUEST_BASE_FEATURE(shaderInt64)

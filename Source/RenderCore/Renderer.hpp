@@ -993,6 +993,9 @@ namespace Foundation::RenderCore
          */
         void BindTextureUAV(PassHandle pass, ResourceHandle texture, StringView bind_point, RHIPipelineStage stage,
                             RHITextureViewDesc const& desc) const;
+        // Declare a view for a pass which supplies its own descriptor sets.
+        ResourceHandle BindTextureShaderView(PassHandle pass, ResourceHandle texture, RHIPipelineStage stage,
+                                             RHITextureViewDesc const& desc, bool writable) const;
         /**
          * @brief Declares a shader read dependency for a texture without creating an internal binding.
          *

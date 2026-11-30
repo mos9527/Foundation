@@ -1,6 +1,8 @@
 #pragma once
 
 #ifdef __cplusplus
+inline constexpr float kPTDenoisingRange = 500000.0f;
+inline constexpr float kPTGlassMaterialID = 1.0f;
 #include <Core/Enums.hpp>
 #define SHARED_ENUM_BEGIN(T, INT_T) \
 enum class T : INT_T; \
@@ -10,6 +12,8 @@ enum class T : INT_T {
 #define SHARED_BITMASK_ENUM_BEGIN(T, INT_T) BITMASK_ENUM_BEGIN(T, INT_T)
 #define SHARED_BITMASK_ENUM_END() BITMASK_ENUM_END()
 #else
+public static const float kPTDenoisingRange = 500000.0f;
+public static const float kPTGlassMaterialID = 1.0f;
 #define SHARED_ENUM_BEGIN(T, INT_T) public enum class T : INT_T {
 #define SHARED_ENUM_END() };
 #define SHARED_BITMASK_ENUM_BEGIN(T, INT_T) public enum class T##Bits : INT_T {

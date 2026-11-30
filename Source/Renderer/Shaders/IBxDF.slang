@@ -570,18 +570,19 @@ public struct ConductorBxDF : IBxDF {
 };
 // https://www.pbr-book.org/4ed/Reflection_Models/Dielectric_BSDF
 public struct DielectricBxDF : IBxDF {
-    float eta; // IOR ratio of incident to transmitted
+    float eta; // Interior IOR relative to exterior
     TrowbridgeReitzDistribution mfDistrib; // Microfacet distribution
     public __init(float eta, float alpha_x, float alpha_y) {
         this.eta = eta;
         this.mfDistrib = TrowbridgeReitzDistribution(alpha_x, alpha_y);
     }
+    public bool IsDelta() { return eta == 1.0f || mfDistrib.EffectivelySmooth(); }
     public BxDFFlags Flags(){
         BxDFFlags flags = (eta == 1) ? BxDFFlags::Transmission : BxDFFlags::Transmission | BxDFFlags::Reflection;
-        return flags | (mfDistrib.EffectivelySmooth() ? BxDFFlags::Specular : BxDFFlags::Glossy);
+        return flags | (IsDelta() ? BxDFFlags::Specular : BxDFFlags::Glossy);
     }
    public float PDF(float3 wo, float3 wi, TransportMode, BxDFReflTransFlags flags) {
-        if (eta == 1 || mfDistrib.EffectivelySmooth())
+        if (IsDelta())
             return 0;
         // https://www.pbr-book.org/4ed/Reflection_Models/Rough_Dielectric_BSDF#sec:rough-dielectric
         // 1. Determine half-vector
@@ -603,6 +604,7 @@ public struct DielectricBxDF : IBxDF {
         float pr = R, pt = T;
         if (!(flags & BxDFReflTransFlags::Reflection)) pr = 0;
         if (!(flags & BxDFReflTransFlags::Transmission)) pt = 0;
+        if (pr + pt == 0.0f) return 0.0f;
         float pdf;
         if (reflected){
             // Reflection only, same as Torrance-Sparrow but with probability weighting
@@ -619,7 +621,12 @@ public struct DielectricBxDF : IBxDF {
         return pdf;
    }
    public BSDFSample Sample_f(float3 wo, float uc, float2 u, TransportMode transport, BxDFReflTransFlags flags) {       
-       if (eta == 1 || mfDistrib.EffectivelySmooth()){
+       if (wo.z == 0.0f) return BSDFSample();
+       if (eta == 1.0f) {
+           if (!(flags & BxDFReflTransFlags::Transmission)) return BSDFSample();
+           return BSDFSample(float3(1.0f / AbsCosTheta(wo)), -wo, 1.0f, BxDFFlags::SpecularTransmission);
+       }
+       if (mfDistrib.EffectivelySmooth()){
             // Sample from either reflection or transmission based on Fresnel
             float R = FrDielectric(CosTheta(wo), eta), T = 1 - R;
             float pr = R, pt = T;
@@ -643,9 +650,8 @@ public struct DielectricBxDF : IBxDF {
                 SampledSpectrum ft = float3(T) / AbsCosTheta(wi);
                 // Adjust for non-symmetric transport
                 // https://www.pbr-book.org/4ed/Reflection_Models/Dielectric_BSDF#Non-SymmetricScatteringandRefraction
-                // Entering denser medium reduces solid angle and 'compresses' radiance
                 if (transport == TransportMode::Radiance)
-                    ft *= Sqr(etap);
+                    ft /= Sqr(etap);
                 return BSDFSample(ft, wi, pt / (pr + pt), BxDFFlags::SpecularTransmission, etap);
             }
         } else {
@@ -684,12 +690,11 @@ public struct DielectricBxDF : IBxDF {
                 float denom = Sqr(dot(wo, wm) + dot(wi,wm) * etap);
                 float dwm_dwi = AbsDot(wi, wm) * Sqr(etap) / denom;
                 float pdf = mfDistrib.PDF(wo, wm) * dwm_dwi * pt / (pr + pt);
-                // 3. Compute final BTDF value
+                // denom includes eta^2 relative to the importance-form denominator.
                 SampledSpectrum f = T * mfDistrib.D(wm) * mfDistrib.G(wo, wi) *
                                     abs(dot(wi,wm) * dot(wo,wm) /
                                     (CosTheta(wi) * CosTheta(wo) * denom));
-                // 4. Adjust for non-symmetric transport
-                if (transport == TransportMode::Radiance)
+                if (transport == TransportMode::Importance)
                     f *= Sqr(etap);
                 return BSDFSample(f, wi, pdf, BxDFFlags::GlossyTransmission, etap);
             }
@@ -697,7 +702,7 @@ public struct DielectricBxDF : IBxDF {
    }
    public SampledSpectrum f(float3 wo, float3 wi, TransportMode transport) {
         // Same as the Conductor case again.
-        if (eta == 1 || mfDistrib.EffectivelySmooth()) return {};
+        if (IsDelta()) return {};
         // https://www.pbr-book.org/4ed/Reflection_Models/Rough_Dielectric_BSDF#x0-RoughDielectricBSDF
         // 1. Sample Half Vector
         float cosTheta_o = CosTheta(wo), cosTheta_i = CosTheta(wi);

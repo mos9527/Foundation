@@ -1160,35 +1160,43 @@ public struct HairBSDF : IBSDF
 };
 
 public struct BasicPBRBSDF : IBSDF {
-    float3 diffuseColor;     float3 F0;
+    float3 diffuseColor;
+    float3 F0;
+    float3 transmissionTint;
+    float glassWeight;
+    DielectricBxDF glass;
     TrowbridgeReitzDistribution mfDistrib;
-    float pBottom;     float pSpecular;
-    bool hasBottom;
-    bool hasSpecular;
-    bool isGlass;
-    bool isDiffuseOnly;
+    float pBottom, pSpecular, pGlass;
+    bool hasBottom, hasSpecular, isDiffuseOnly;
 
-    public __init(float3 baseColor, float metallic, float roughness, bool transmissive = false,
-                  bool diffuseOnly = false) {
+    public __init(float3 baseColor, float metallic, float roughness, float transmission = 0.0f,
+                  bool diffuseOnly = false, float ior = 1.5f) {
         baseColor = max(baseColor, float3(0.0f));
         metallic = diffuseOnly ? 0.0f : saturate(metallic);
-        this.isGlass = transmissive && !diffuseOnly;
+        transmission = diffuseOnly ? 0.0f : saturate(transmission);
+        ior = max(1.0f, ior);
         this.isDiffuseOnly = diffuseOnly;
+        this.transmissionTint = baseColor;
+        this.glassWeight = (1.0f - metallic) * transmission;
+        this.diffuseColor = baseColor * ((1.0f - metallic) * (1.0f - transmission));
 
-        this.diffuseColor = baseColor * (1.0f - metallic);
-        this.F0 = diffuseOnly ? float3(0.0f) : lerp(float3(transmissive ? 0.08f : 0.04f), baseColor, metallic);
+        // The glass lobe already includes its own dielectric reflection.
+        float opaqueWeight = 1.0f - glassWeight;
+        float opaqueMetallic = metallic / max(opaqueWeight, EPS);
+        this.F0 = diffuseOnly ? float3(0.0f) : lerp(float3(F0FromIor(ior)), baseColor, opaqueMetallic);
 
-        roughness = max(8e-3f, roughness);
-        float alpha = roughness * roughness;
+        float alpha = Sqr(max(8e-3f, roughness));
         this.mfDistrib = TrowbridgeReitzDistribution(alpha, alpha);
+        this.glass = DielectricBxDF(ior, alpha, alpha);
 
-        float bottomWeight = MaxComponent(this.diffuseColor);
-        float specularWeight = MaxComponent(this.F0);
+        float bottomWeight = MaxComponent(diffuseColor);
+        float specularWeight = opaqueWeight * MaxComponent(F0);
         this.hasBottom = bottomWeight > EPS;
         this.hasSpecular = specularWeight > EPS;
-        float weightSum = bottomWeight + specularWeight;
-        this.pBottom = weightSum > EPS ? bottomWeight / weightSum : 0.0f;
-        this.pSpecular = weightSum > EPS ? specularWeight / weightSum : 0.0f;
+        float weightSum = max(bottomWeight + specularWeight + glassWeight, EPS);
+        this.pBottom = bottomWeight / weightSum;
+        this.pSpecular = specularWeight / weightSum;
+        this.pGlass = glassWeight / weightSum;
     }
 
     float3 Fresnel(float3 wo, float3 wi) {
@@ -1263,50 +1271,28 @@ public struct BasicPBRBSDF : IBSDF {
             return BSDFSample();
         return BSDFSample(EvalSpecular(wo, wi), wi, pdf, BxDFFlags::GlossyReflection);
     }
-    // IOR~1, ray direction do not change
-    bool IsTransmissionDirection(float3 wo, float3 wi) {
-        return LengthSquared(wi + wo) <= 1e-6f;     }
-
-    float3 TransmissionTint(float3 wo) {
-                float3 F = SchlickFresnel(F0, float3(1.0f), AbsCosTheta(wo));
-        return diffuseColor * (float3(1.0f) - F);
-    }
-
-    float3 EvalTransmission(float3 wo, float3 wi) {
-        if (!isGlass || !hasBottom || SameHemisphere(wo, wi))
-            return float3(0.0f);
-        float cosWi = AbsCosTheta(wi);
-        if (cosWi < EPS || !IsTransmissionDirection(wo, wi))
-            return float3(0.0f);
-        return TransmissionTint(wo) / cosWi;     }
-
-    BSDFSample SampleTransmission(float3 wo) {
-        float3 wi = -wo;         float cosWi = AbsCosTheta(wi);
-        if (cosWi < EPS)
-            return BSDFSample();
-        return BSDFSample(TransmissionTint(wo) / cosWi, wi, 1.0f,
-                          BxDFFlags::SpecularTransmission);
-    }
 
     public bool IsDirac() {
-        if (isGlass) return !hasSpecular || mfDistrib.EffectivelySmooth();
-        return !hasBottom && hasSpecular && mfDistrib.EffectivelySmooth();
+        bool glassIsDelta = !HasTransmission() || glass.IsDelta();
+        return !hasBottom && (!hasSpecular || mfDistrib.EffectivelySmooth()) && glassIsDelta;
     }
 
     public bool HasTransmission() {
-        return isGlass && hasBottom;
+        return glassWeight > 0.0f;
     }
 
     public void f(float3 wo, float3 wi, TransportMode mode, out float3 fBottom, out float3 fSpecular) {
         fBottom = float3(0.0f);
         fSpecular = float3(0.0f);
-        if (SameHemisphere(wo, wi)) {
-            if (hasBottom && !isGlass)
+        bool reflected = SameHemisphere(wo, wi);
+        if (reflected) {
+            if (hasBottom)
                 fBottom = diffuseColor * (1.0f - Fresnel(wo, wi)) * InvPi;
             if (hasSpecular)
-                fSpecular = EvalSpecular(wo, wi);
-        } else {
-            fBottom = EvalTransmission(wo, wi);         }
+                fSpecular = (1.0f - glassWeight) * EvalSpecular(wo, wi);
+        }
+        if (HasTransmission())
+            fSpecular += glassWeight * (reflected ? float3(1.0f) : transmissionTint) * glass.f(wo, wi, mode);
     }
 
     public SampledSpectrum f(float3 wo, float3 wi, TransportMode mode) {
@@ -1316,66 +1302,50 @@ public struct BasicPBRBSDF : IBSDF {
     }
 
     public float PDF(float3 wo, float3 wi, TransportMode mode, BxDFReflTransFlags flags) {
-        if (SameHemisphere(wo, wi)) {
-            if (!(flags & BxDFReflTransFlags::Reflection))
-                return 0.0f;
-            float pdf = 0.0f;
-            if (hasBottom && !isGlass)
+        float pdf = HasTransmission() ? pGlass * glass.PDF(wo, wi, mode, flags) : 0.0f;
+        if (SameHemisphere(wo, wi) && (flags & BxDFReflTransFlags::Reflection)) {
+            if (hasBottom)
                 pdf += pBottom * CosineHemispherePDF(AbsCosTheta(wi));
             if (hasSpecular)
                 pdf += pSpecular * SpecularPDF(wo, wi);
-            return pdf;
         }
-                if (!(flags & BxDFReflTransFlags::Transmission) || !HasTransmission())
-            return 0.0f;
-        return IsTransmissionDirection(wo, wi) ? pBottom : 0.0f;
+        return pdf;
     }
 
     public BSDFSample Sample_f(float3 wo, float uc, float2 u, TransportMode mode,
                                BxDFReflTransFlags flags, out AOVCategory category) {
-        category = AOVCategory::Diffuse;
-        bool allowR = (flags & BxDFReflTransFlags::Reflection) != 0;
-        bool allowT = (flags & BxDFReflTransFlags::Transmission) != 0;
-
-        if (hasSpecular && (!hasBottom || uc < pSpecular)) {
-            if (!allowR)
+        category = AOVCategory::Specular;
+        BSDFSample s;
+        if (pGlass > 0.0f && (uc < pGlass || (!hasSpecular && !hasBottom))) {
+            s = glass.Sample_f(wo, uc / pGlass, u, mode, flags);
+            s.f *= glassWeight * (IsTransmission(s.flags) ? transmissionTint : float3(1.0f));
+            s.pdf *= pGlass;
+        } else if (hasSpecular && (uc < pGlass + pSpecular || !hasBottom)) {
+            if (!(flags & BxDFReflTransFlags::Reflection))
                 return BSDFSample();
-            category = AOVCategory::Specular;
-            BSDFSample s = SampleSpecular(wo, u);
-            if (!s.IsValid())
-                return BSDFSample();
-
-            if (mfDistrib.EffectivelySmooth()) {
-                                float pLobe = hasBottom ? pSpecular : 1.0f;
-                return BSDFSample(s.f, s.wi, pLobe, s.flags);
-            }
-                                    float pdf = PDF(wo, s.wi, mode, flags);
-            if (pdf < 1e-7f)
-                return BSDFSample();
-            return BSDFSample(f(wo, s.wi, mode), s.wi, pdf, s.flags);
-        }
-        else if (hasBottom) {
-            if (isGlass) {
-                if (!allowT)
-                    return BSDFSample();
-                category = AOVCategory::Specular;                 
-                BSDFSample s = SampleTransmission(wo);
-                if (!s.IsValid())
-                    return BSDFSample();
-                float pLobe = hasSpecular ? pBottom : 1.0f;
-                return BSDFSample(s.f, s.wi, pLobe, s.flags);
-            }
-            if (!allowR)
+            s = SampleSpecular(wo, u);
+            s.f *= 1.0f - glassWeight;
+            s.pdf *= pSpecular;
+        } else {
+            category = AOVCategory::Diffuse;
+            if (!hasBottom || !(flags & BxDFReflTransFlags::Reflection))
                 return BSDFSample();
             float3 wi = SampleCosineHemisphere(u);
             if (wo.z < 0.0f)
                 wi.z *= -1.0f;
-            float pdf = PDF(wo, wi, mode, flags);
-            if (pdf < 1e-7f)
-                return BSDFSample();
-            return BSDFSample(f(wo, wi, mode), wi, pdf, BxDFFlags::DiffuseReflection);
+            s = BSDFSample(float3(0.0f), wi, pBottom * CosineHemispherePDF(AbsCosTheta(wi)),
+                           BxDFFlags::DiffuseReflection);
         }
-        return BSDFSample();
+
+        // Only the glass lobe can generate transmission. Its sampled value,
+        // selection probability and relative IOR are already complete.
+        if (!s.IsValid() || IsTransmission(s.flags) || IsSpecular(s.flags))
+            return s;
+
+        // Overlapping continuous reflection lobes use their mixture for MIS.
+        s.pdf = PDF(wo, s.wi, mode, flags);
+        s.f = f(wo, s.wi, mode);
+        return s;
     }
 };
 

@@ -241,7 +241,7 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
         float3 wo = toLocal.rotate(v);
 
         bool diffuseOnly = (globalParams.dbgMaterialFlags & uint32_t(MaterialFlagsBits.DbgDiffuseOnly)) != 0u;
-        BasicPBRBSDF bsdf = BasicPBRBSDF(baseColor, metallic, roughness, false, diffuseOnly);
+        BasicPBRBSDF bsdf = BasicPBRBSDF(baseColor, metallic, roughness, 0.0f, diffuseOnly);
 
         bool useFullLightList = tileLightOverflow != 0u;
         uint lightCount = useFullLightList ? globalParams.lights.count : min(tileLightCount, kTileLightCapacity);

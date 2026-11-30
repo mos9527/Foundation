@@ -429,12 +429,7 @@ void Renderer::BindDescriptorSetRead(PassHandle pass, StringView bind_point, RHI
 void Renderer::BindTextureSRV(PassHandle pass, ResourceHandle texture, StringView bind_point, RHIPipelineStage stage,
                               RHITextureViewDesc const& desc) const
 {
-    CHECK(mState == State::Setup);
-    CHECK_MSG(desc.range.IsValid(), "Binding SRV on {} is of invalid range! Did you specify `desc.range`?",
-              mSetup->trackedResources[texture].name);
-    DeclareTextureAccess(pass, texture, stage, desc.range, RHIResourceAccessBits::ShaderRead,
-                         RHITextureLayout::ShaderReadOnly);
-    ResourceHandle view = CreateTextureView(pass, texture, desc);
+    ResourceHandle view = BindTextureShaderView(pass, texture, stage, desc, false);
     mSetup->trackedPasses[pass].textureBindings.emplace_back(view, RHIDescriptorType::SampledImage, bind_point);
     mSetup->bindingCounts[RHIDescriptorType::SampledImage]++;
 }
@@ -442,15 +437,22 @@ void Renderer::BindTextureSRV(PassHandle pass, ResourceHandle texture, StringVie
 void Renderer::BindTextureUAV(PassHandle pass, ResourceHandle texture, StringView bind_point, RHIPipelineStage stage,
                               RHITextureViewDesc const& desc) const
 {
-    CHECK(mState == State::Setup);
-    CHECK_MSG(desc.range.IsValid(), "Binding UAV on {} is of invalid range! Did you specify `desc.range`?",
-              mSetup->trackedResources[texture].name);
-    DeclareTextureAccess(pass, texture, stage, desc.range,
-                         RHIResourceAccessBits::ShaderRead | RHIResourceAccessBits::ShaderWrite,
-                         RHITextureLayout::General);
-    ResourceHandle view = CreateTextureView(pass, texture, desc);
+    ResourceHandle view = BindTextureShaderView(pass, texture, stage, desc, true);
     mSetup->trackedPasses[pass].textureBindings.emplace_back(view, RHIDescriptorType::StorageImage, bind_point);
     mSetup->bindingCounts[RHIDescriptorType::StorageImage]++;
+}
+
+ResourceHandle Renderer::BindTextureShaderView(PassHandle pass, ResourceHandle texture, RHIPipelineStage stage,
+                                               RHITextureViewDesc const& desc, bool writable) const
+{
+    CHECK(mState == State::Setup);
+    CHECK_MSG(desc.range.IsValid(), "Invalid shader view range for {}", mSetup->trackedResources[texture].name);
+    RHIResourceAccess access = RHIResourceAccessBits::ShaderRead;
+    if (writable)
+        access |= RHIResourceAccessBits::ShaderWrite;
+    DeclareTextureAccess(pass, texture, stage, desc.range, access,
+                         writable ? RHITextureLayout::General : RHITextureLayout::ShaderReadOnly);
+    return CreateTextureView(pass, texture, desc);
 }
 
 void Renderer::BindTextureShaderRead(PassHandle pass, ResourceHandle texture, RHIPipelineStage stage,

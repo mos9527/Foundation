@@ -1,8 +1,11 @@
 // "Realtime" Path Tracer
 // TODO:
 //  [] ReSTIR DI
-//  [] Motion-aware denoiser history for dynamic scenes and sharp specular
+//  [] Object motion vectors for animated scenes
 #include "IPathTracing.slang"
+#ifndef PT_WITH_NRD
+#define PT_WITH_NRD 0
+#endif
 #ifndef SHARC_QUERY
 #define SHARC_QUERY 0
 #endif
@@ -10,16 +13,20 @@
 #include "ISharcIntegration.slang"
 #endif
 
-#if !SHARC_UPDATE
-RWTexture2D<float4> denoiserNormalRoughness;
-RWTexture2D<float4> denoiserAlbedoMetallic;
+#if !SHARC_UPDATE && PT_WITH_NRD
+#include "NRD.hlsli"
+[[vk::image_format("rgb10_a2")]] RWTexture2D<float4> denoiserNormalRoughness;
+RWTexture2D<float4> denoiserDiffuseFactor;
+RWTexture2D<float4> denoiserSpecularFactor;
 RWTexture2D<float> denoiserLinearDepth;
 #endif
 
 struct DenoiserMaterialGuide
 {
     float4 albedoMetallic;
-    float roughness; // Negative for transmission: do not spatially filter its specular AOV.
+    float roughness;
+    float transmission;
+    float3 specularF0;
     bool emissive;
 };
 
@@ -103,7 +110,10 @@ IMaterial MakeMaterial(HitPayload payload, inout HitState hit, float3 view, out 
                              baseColor4, normalTBN, pbrMetalRough, emissive4, transmission);
     // Use the actual material roughness even in NoSHARC variants, before any cache-update clamp.
     guide.albedoMetallic = float4(baseColor4.xyz, saturate(pbrMetalRough.z));
-    guide.roughness = transmission > 0.0f ? -1.0f : saturate(pbrMetalRough.y);
+    guide.roughness = saturate(pbrMetalRough.y);
+    guide.transmission = (1.0f - guide.albedoMetallic.a) * saturate(transmission);
+    float ior = max(1.0f, material.ior);
+    guide.specularF0 = lerp(float3(F0FromIor(ior)), baseColor4.xyz, guide.albedoMetallic.a);
     guide.emissive = any(emissive4.xyz > 0.0f);
     SetHitShadingNormal(hit, hit.tangent * normalTBN.x + hit.bitangent * normalTBN.y + hit.normal * normalTBN.z);
     wo = WorldToShadingLocal(hit, view);
@@ -112,7 +122,7 @@ IMaterial MakeMaterial(HitPayload payload, inout HitState hit, float3 view, out 
 #if SHARC_QUERY || SHARC_UPDATE
     sharcRoughness = pbrMetalRough.y;
     float3 diffuseAlbedo = baseColor4.xyz * (1.0f - pbrMetalRough.z);
-    float3 specularF0 = lerp(float3(transmission > 0.0f ? 0.08f : 0.04f), baseColor4.xyz, pbrMetalRough.z);
+    float3 specularF0 = guide.specularF0;
     float3 specularFAvg = specularF0 + (1.0f - specularF0) * (1.0f / 21.0f);
     sharcMaterialDemodulation = diffuseOnly
         ? max(diffuseAlbedo, float3(0.05f))
@@ -125,7 +135,7 @@ IMaterial MakeMaterial(HitPayload payload, inout HitState hit, float3 view, out 
 #if SHARC_UPDATE
     pbrMetalRough.y = max(globalParams.sharcRoughnessThreshold, pbrMetalRough.y);
 #endif
-    return BasicPBRMaterial(baseColor4.xyz, pbrMetalRough.z, pbrMetalRough.y, emissive4.xyz, transmission, diffuseOnly);
+    return BasicPBRMaterial(baseColor4.xyz, pbrMetalRough.z, pbrMetalRough.y, emissive4.xyz, transmission, diffuseOnly, ior);
 }
 
 float3 VisualizeTextureLOD(HitPayload payload, float2 uvDX, float2 uvDY)
@@ -157,15 +167,20 @@ SharcHitData MakeSharcHitData(HitState hit, float3 materialDemodulation)
 
 void PathTrace<S : ISampler>(uint2 pix, inout S rng)
 {
-#if !SHARC_UPDATE
+#if !SHARC_UPDATE && PT_WITH_NRD
     const bool writeDenoiserGuides = (kCompileOptions & uint32_t(PTCompileOptionsBits.DenoiserGuides)) != 0u;
-    bool primaryGuideValid = true;
+    bool primaryGuideValid = globalParams.cameraProjection == uint32_t(CameraProjection::Perspective);
+    float3 diffuseFactor = 1.0f, specularFactor = 1.0f;
+    bool packRadiance = false;
+    float2 hitDistance = 0.0f;
+    bool measuredBounce = false;
     if (writeDenoiserGuides)
     {
         // Initialize every pixel, including misses and all debug/early-return paths.
         denoiserNormalRoughness[pix] = float4(0.0f);
-        denoiserAlbedoMetallic[pix] = float4(0.0f);
-        denoiserLinearDepth[pix] = 0.0f;
+        denoiserDiffuseFactor[pix] = float4(0.0f);
+        denoiserSpecularFactor[pix] = float4(0.0f);
+        denoiserLinearDepth[pix] = 1e20f;
     }
 #endif
     float3 beta = float3(1);
@@ -282,12 +297,24 @@ void PathTrace<S : ISampler>(uint2 pix, inout S rng)
         float3 view = -ray.Direction;
         HitRecord hit = MakeHitRecord(payload, ray);
 
+#if !SHARC_UPDATE && PT_WITH_NRD
+        // Measure the sampled lobe's first secondary segment, including cache hits and misses.
+        if (writeDenoiserGuides && bounce == 1u && !measuredBounce)
+        {
+            float distance = hit.kind == HitKind::None ? NRD_FP16_MAX : hit.raw.hitT;
+            if (firstBounceCategory == AOVCategory::Diffuse)
+                hitDistance.x = distance;
+            else
+                hitDistance.y = distance;
+            measuredBounce = true;
+        }
+#endif
         float3 hitPoint;
         if (!hasAnyDebugView &&
             AddAnalyticLightHitEmission(hit, ray.Direction, view, beta, bounce, firstBounceCategory,
                                         lastSamplePDF, lastLightCtx, radiance, hitPoint))
         {
-#if !SHARC_UPDATE
+#if !SHARC_UPDATE && PT_WITH_NRD
             // Analytic emitters can be followed by another primary hit; its guides do not
             // describe the visible emitter, so leave this pixel out of spatial filtering.
             if (bounce == 0u)
@@ -361,13 +388,29 @@ void PathTrace<S : ISampler>(uint2 pix, inout S rng)
         {
             primaryInstance = hit.raw.instance;
             primaryDepth = WorldToNDCDepth(hitState.position);
-#if !SHARC_UPDATE
-            if (writeDenoiserGuides && primaryGuideValid && !materialGuide.emissive)
+#if !SHARC_UPDATE && PT_WITH_NRD
+            float viewZ = -mul(globalParams.view, float4(hitState.position, 1.0f)).z;
+            packRadiance = writeDenoiserGuides && primaryGuideValid && !materialGuide.emissive &&
+                viewZ > 0.0f && viewZ < kPTDenoisingRange;
+#if SHARC_QUERY
+            uint sharcDebug = uint32_t(ViewFlagsBits.SHARCGrid) | uint32_t(ViewFlagsBits.SHARCRadiance);
+            packRadiance = packRadiance && (globalParams.dbgViewFlags & sharcDebug) == 0u;
+#endif
+            if (packRadiance)
             {
-                denoiserNormalRoughness[pix] = float4(hitState.normal, materialGuide.roughness);
-                denoiserAlbedoMetallic[pix] = materialGuide.albedoMetallic;
-                // Linear distance along the sampled camera ray also works for panoramic/lens rays.
-                denoiserLinearDepth[pix] = length(hitState.position - cameraRay.ray.Origin);
+                float4 base = materialGuide.albedoMetallic;
+                float3 albedo = base.rgb * (1.0f - base.a - materialGuide.transmission);
+                NRD_MaterialFactors(hitState.normal, view, albedo, materialGuide.specularF0,
+                                    materialGuide.roughness, diffuseFactor, specularFactor);
+                // RELAX filters reflection and refraction together in the specular AOV.
+                // Include the transmitted tint when removing the material response.
+                specularFactor += (1.0f - specularFactor) * base.rgb * materialGuide.transmission;
+                float materialID = materialGuide.transmission > 0.0f ? kPTGlassMaterialID : 0.0f;
+                denoiserNormalRoughness[pix] =
+                    NRD_FrontEnd_PackNormalAndRoughness(hitState.normal, materialGuide.roughness, materialID);
+                denoiserDiffuseFactor[pix] = float4(diffuseFactor, 1.0f);
+                denoiserSpecularFactor[pix] = float4(specularFactor, 1.0f);
+                denoiserLinearDepth[pix] = viewZ;
             }
 #endif
         }
@@ -449,8 +492,14 @@ void PathTrace<S : ISampler>(uint2 pix, inout S rng)
             AddSurfaceEmissive(material, wo, localBeta, bounce, firstBounceCategory, radiance);
         lastLightCtx = currentLightCtx;
         if (!bsdf.IsDirac())
-            AddLocalDirectLighting(hitState, bsdf, wo, localBeta,
-                                   bounce, firstBounceCategory, rng, currentLightCtx, radiance);
+        {
+            float lightDistance = AddLocalDirectLighting(hitState, bsdf, wo, localBeta, bounce,
+                                                        firstBounceCategory, rng, currentLightCtx, radiance);
+#if PT_WITH_NRD
+            if (bounce == 0u)
+                hitDistance = float2(lightDistance);
+#endif
+        }
 #endif
 
         if (bounce == globalParams.ptMaxBounces)
@@ -467,7 +516,8 @@ void PathTrace<S : ISampler>(uint2 pix, inout S rng)
         if (bounce == 0u)
             firstBounceCategory = sampleCategory;
 
-        lastSamplePDF = sample.pdf;
+        // A delta event has no competing light-sampling density.
+        lastSamplePDF = IsSpecular(sample.flags) ? 0.0f : sample.pdf;
 #if SHARC_UPDATE
         SharcSetThroughput(sharcState, nextBeta);
         beta = float3(1.0f);
@@ -491,8 +541,16 @@ void PathTrace<S : ISampler>(uint2 pix, inout S rng)
     }
 #if !SHARC_UPDATE
     WritePrimaryInstanceID(pix, primaryInstance);
-    diffuse[pix] = float4(radiance.diffuse, 1.0f);
-    specular[pix] = float4(radiance.specular, 1.0f);
+    float4 diff = float4(radiance.diffuse, 1.0f), spec = float4(radiance.specular, 1.0f);
+#if PT_WITH_NRD
+    if (packRadiance)
+    {
+        diff = RELAX_FrontEnd_PackRadianceAndHitDist(radiance.diffuse / diffuseFactor, hitDistance.x, true);
+        spec = RELAX_FrontEnd_PackRadianceAndHitDist(radiance.specular / specularFactor, hitDistance.y, true);
+    }
+#endif
+    diffuse[pix] = diff;
+    specular[pix] = spec;
     depth[pix] = primaryDepth;
 #endif
 }

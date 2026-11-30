@@ -7,7 +7,7 @@ foreach(SlangFile IN LISTS SLANG_FILES)
     get_filename_component(ShaderName ${SlangFile} NAME_WE)
     # Skipping files starting with 'I' because apparently those are includes now
     # .slangi sounds even worse. I'll keep it this way then.
-    if(ShaderName MATCHES "^I")
+    if(ShaderName MATCHES "^I" OR (ShaderName STREQUAL "ECSPTRemodulate" AND NOT FOUNDATION_WITH_NRD))
         continue()
     endif()
     set(ShaderCapabilities
@@ -24,15 +24,22 @@ foreach(SlangFile IN LISTS SLANG_FILES)
             # spvShaderInvocationReorderEXT (sigh)
             spvShaderInvocationReorderNV
     )
+    set(PathtracerDefines)
+    set(ShaderIncludes)
     set(ShaderDefines)
     if (ShaderName STREQUAL "EPathTracingRealtime")
-        list(APPEND ShaderDefines "SHARC_QUERY=1")
+        if(FOUNDATION_WITH_NRD)
+            list(APPEND ShaderIncludes "${nrd_SOURCE_DIR}/Shaders")
+            list(APPEND PathtracerDefines PT_WITH_NRD=1)
+        endif()
+        list(APPEND ShaderDefines ${PathtracerDefines} "SHARC_QUERY=1")
     endif()
     slangc_compile(
             "Shader_${ShaderName}"
             SOURCE          "${SlangFile}"
             OUTPUT_DIR      "${SHADER_BUILD_DIR}"
             CAPABILITIES    ${ShaderCapabilities}
+            INCLUDE_DIRS    ${ShaderIncludes}
             DEFINES         ${ShaderDefines}
     )
     # Variants (Yes, in CMake.)
@@ -45,6 +52,7 @@ foreach(SlangFile IN LISTS SLANG_FILES)
                 OUTPUT_DIR      "${SHADER_BUILD_DIR}"
                 OUTPUT_NAME     "${ShaderName}_SER"
                 CAPABILITIES    ${ShaderCapabilities}
+                INCLUDE_DIRS    ${ShaderIncludes}
                 DEFINES         ${ShaderDefines} "USE_SER=1"
         )
         add_dependencies(Foundation_Shaders "Shader_${ShaderName}_SER")
@@ -56,6 +64,8 @@ foreach(SlangFile IN LISTS SLANG_FILES)
                 OUTPUT_DIR      "${SHADER_BUILD_DIR}"
                 OUTPUT_NAME     "${ShaderName}_NoSHARC"
                 CAPABILITIES    ${ShaderCapabilities}
+                INCLUDE_DIRS    ${ShaderIncludes}
+                DEFINES         ${PathtracerDefines}
         )
         slangc_compile(
                 "Shader_${ShaderName}_NoSHARC_SER"
@@ -63,7 +73,8 @@ foreach(SlangFile IN LISTS SLANG_FILES)
                 OUTPUT_DIR      "${SHADER_BUILD_DIR}"
                 OUTPUT_NAME     "${ShaderName}_NoSHARC_SER"
                 CAPABILITIES    ${ShaderCapabilities}
-                DEFINES         "USE_SER=1"
+                INCLUDE_DIRS    ${ShaderIncludes}
+                DEFINES         ${PathtracerDefines} "USE_SER=1"
         )
         slangc_compile(
                 "Shader_${ShaderName}_SHARC_Update"

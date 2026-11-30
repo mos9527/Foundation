@@ -23,8 +23,7 @@ Please check out the [Documentation](https://mos9527.com/Foundation/) for more i
 ### Denoisers, Reconstruction and Spatio-Temporal Reuse
 #### Denoising 
 - Basic temporal accumulation super-sampling [Rasterizer]
-- Basic A-trous spatial filter w/ guidance [Realtime Pathtracer]
-- Temporal reuse in [Realtime Pathtracer]
+- Diffuse and specular denoising in Realtime Pathtracer with [NVIDIA NRD RELAX](https://github.com/NVIDIA-RTX/NRD)
 ##### Links
 - [VARIABLE RATE RAY TRACING IN CALL OF DUTY: MODERN WARFARE 4](https://advances.realtimerendering.com/s2026/index.html#:~:text=Rate%20Ray%20Tracing%20(-,VRRT,-)%20system%20designed%20to)
 #### Sampling

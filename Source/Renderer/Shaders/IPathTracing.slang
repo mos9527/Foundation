@@ -1071,7 +1071,7 @@ void AddRadianceByCategory(
         AddRadiance(radiance.specular, contrib, direct);
 }
 
-void AddLocalDirectLighting<S : ISampler>(
+float AddLocalDirectLighting<S : ISampler>(
     HitState hit,
     IBSDF bsdf,
     float3 wo,
@@ -1084,7 +1084,7 @@ void AddLocalDirectLighting<S : ISampler>(
 {
     LightLiSample Li;
     if (!SampleVisibleSceneLight(hit.position, hit.geometryNormal, ctx, rng, Li))
-        return;
+        return 0.0f;
 
     float3 wi = WorldToShadingLocal(hit, Li.wi);
     float bsdfPdf = BSDF_PDF(bsdf, wo, wi, TransportMode::Radiance, BxDFReflTransFlags::All);
@@ -1104,6 +1104,7 @@ void AddLocalDirectLighting<S : ISampler>(
         AddRadianceByCategory(radiance, beta * f * Li.Li * mis,
                               bounce, firstBounceCategory, AOVCategory::Diffuse, false);
     }
+    return Li.dist;
 }
 
 void AddDiffuseDirectLighting<S : ISampler>(

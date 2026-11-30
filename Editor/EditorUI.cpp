@@ -3449,8 +3449,8 @@ void FRunningImGui()
                 GEditor.shaderGlobals.accumulatedFrames = 0;
                 GEditor.state = FERunningEnter;
             }
-            if (GEditor.rendererMode == ERendererMode::RealtimePT &&
-                ImGui::CollapsingHeader("Denoiser (Lab)", ImGuiTreeNodeFlags_DefaultOpen))
+            if (FOUNDATION_WITH_NRD && GEditor.rendererMode == ERendererMode::RealtimePT &&
+                ImGui::CollapsingHeader("NVIDIA NRD (RELAX)", ImGuiTreeNodeFlags_DefaultOpen))
             {
                 ImGui::PushID("PTDenoise");
                 auto& config = GEditor.rendererConfig;
@@ -3465,33 +3465,16 @@ void FRunningImGui()
                     denoiserChanged = true;
                 }
                 int specularHistory = static_cast<int>(config.ptDenoiseSpecularHistory);
-                if (ImGui::SliderInt("Max Rough Specular History", &specularHistory, 1, 16))
+                if (ImGui::SliderInt("Specular History", &specularHistory, 1, 64))
                 {
                     config.ptDenoiseSpecularHistory = static_cast<uint32_t>(specularHistory);
                     denoiserChanged = true;
                 }
-                denoiserChanged |= ImGui::SliderFloat("Temporal Depth Threshold", &config.ptDenoiseTemporalDepthThreshold,
-                                                      0.001f, 0.1f, "%.3f", ImGuiSliderFlags_Logarithmic);
-                denoiserChanged |= ImGui::SliderFloat("Temporal Normal Threshold", &config.ptDenoiseTemporalNormalThreshold,
-                                                      0.5f, 0.999f, "%.3f");
-                denoiserChanged |= ImGui::SliderFloat("History Clamp Sigma", &config.ptDenoiseHistoryClampSigma,
-                                                      0.5f, 8.0f, "%.1f");
                 if (ImGui::Button("Reset History (Next Trace)"))
                     ++GEditor.shaderGlobals.ptDenoiseHistoryEpoch;
                 ImGui::EndDisabled();
-                ImGui::SeparatorText("Spatial Filter");
-                denoiserChanged |= ImGui::SliderFloat("Normal Power", &config.ptDenoiseNormalPower,
-                                                      1.0f, 128.0f, "%.1f", ImGuiSliderFlags_Logarithmic);
-                denoiserChanged |= ImGui::SliderFloat("Relative Depth Sigma", &config.ptDenoiseRelativeDepthSigma,
-                                                      0.001f, 0.1f, "%.3f", ImGuiSliderFlags_Logarithmic);
-                denoiserChanged |= ImGui::SliderFloat("Albedo Sigma", &config.ptDenoiseAlbedoSigma,
-                                                      0.01f, 1.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
-                denoiserChanged |= ImGui::SliderFloat("Luminance Sigma", &config.ptDenoiseLuminanceSigma,
-                                                      0.05f, 8.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
                 ImGui::EndDisabled();
-                ImGui::TextDisabled("Camera-only temporal resolve, then 3 a-trous passes.");
-                ImGui::TextDisabled("Temporal requires static scenes and perspective pinhole cameras.");
-                ImGui::TextDisabled("Background, emitters, and sharp/transmissive specular stay unfiltered.");
+                ImGui::TextDisabled("Temporal history requires a static scene and a pinhole camera.");
                 ImGui::PopID();
                 if (denoiserChanged)
                 {

@@ -54,6 +54,7 @@ Layered PBR material interface based on the [OpenPBR model](https://academysoftw
 - Very much WIP. For now.
 - Basic PBR material support
 - [SHARC](https://github.com/NVIDIA-RTX/SHARC) integration
+- NVIDIA NRD RELAX denoising for diffuse and specular radiance. Perspective pinhole cameras can reuse history across camera motion in static scenes. Transmissive materials use their IOR and roughness for Fresnel reflection and refraction. RELAX filters both in the specular AOV using the motion of the glass surface. Visible emitters, background pixels, and non-perspective camera views use their traced radiance.
 
 ### Scene
 - Extended glTF support & Blender data exchange via https://github.com/mos9527/Foundation-Blender-IO/tree/main
@@ -77,6 +78,8 @@ All third-party dependencies are included as [`FetchContent`](https://cmake.org/
 [Slang](https://shader-slang.com) is required for building shaders for all backends, and should be available in your `PATH`.
 
 [Vulkan SDK](https://vulkan.lunarg.com/) is required for building the @ref VulkanApplication backend.
+
+CMake 3.30+ and a host Vulkan SDK `dxc` enable `FOUNDATION_WITH_NRD` by default. Builds with this option disabled render raw realtime path-traced AOVs.
 
 ### Windows
 You can build, and debug the app with [Visual Studio's CMake intergration](https://learn.microsoft.com/en-us/cpp/build/cmake-projects-in-visual-studio?view=msvc-170#ide-integration). Or with any alternative CMake workflow of your choice.

@@ -154,15 +154,8 @@ struct RendererConfig
     // Primary-hit-guided denoiser for the realtime path tracer.
     bool ptDenoise{true};
     bool ptDenoiseTemporal{true};
-    uint32_t ptDenoiseDiffuseHistory{16u};
-    uint32_t ptDenoiseSpecularHistory{4u};
-    float ptDenoiseTemporalDepthThreshold{0.01f};
-    float ptDenoiseTemporalNormalThreshold{0.9f};
-    float ptDenoiseHistoryClampSigma{3.0f};
-    float ptDenoiseNormalPower{32.0f};
-    float ptDenoiseRelativeDepthSigma{0.02f};
-    float ptDenoiseAlbedoSigma{0.2f};
-    float ptDenoiseLuminanceSigma{1.0f};
+    uint32_t ptDenoiseDiffuseHistory{30u};
+    uint32_t ptDenoiseSpecularHistory{30u};
     // Raster-only biased cutoff on scene-linear max RGB incident light, before the BRDF.
     // Independent of exposure; not a bound on outgoing radiance. Zero disables the cutoff.
     float rasterMinLightTileIncidentEnergy{1e-2f};
