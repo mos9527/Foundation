@@ -4,13 +4,9 @@ add_library(Example_Renderer STATIC Examples.cpp)
 target_link_libraries(Example_Renderer PUBLIC Example_Common Foundation_GPUScene Foundation_Rasterizer Foundation_ProgressivePathtracer Foundation_RealtimePathtracer)
 target_include_directories(Example_Renderer PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
-add_example(ExampleRenderer_GLTF "GLTF.cpp")
-target_link_libraries(ExampleRenderer_GLTF PUBLIC Example_Common Editor_Assets Example_Renderer)
-add_dependencies(ExampleRenderer_GLTF Foundation_Shaders Editor_Data Examples_SampleFiles Shader_PostprocessBasic)
-
 add_example(ExampleRenderer_Dynamic "Dynamic.cpp")
 target_link_libraries(ExampleRenderer_Dynamic PUBLIC Example_Common Example_Renderer)
-add_dependencies(ExampleRenderer_Dynamic Foundation_Shaders Editor_Data Shader_PostprocessBasic Shader_DynamicFoliage
+add_dependencies(ExampleRenderer_Dynamic Foundation_Shaders Shader_PostprocessBasic Shader_DynamicFoliage
                 Shader_MotionBlur Shader_MotionBlurTiles)
 
 if (FOUNDATION_WITH_JOLT_EXAMPLES) 
@@ -33,12 +29,12 @@ if (FOUNDATION_WITH_JOLT_EXAMPLES)
 
     add_example(ExampleRenderer_JoltPhysics "JoltPhysics.cpp")
     target_link_libraries(ExampleRenderer_JoltPhysics PUBLIC Example_Jolt)
-    add_dependencies(ExampleRenderer_JoltPhysics Foundation_Shaders Editor_Data Shader_PostprocessBasic Shader_MotionBlur Shader_MotionBlurTiles)
+    add_dependencies(ExampleRenderer_JoltPhysics Foundation_Shaders Shader_PostprocessBasic Shader_MotionBlur Shader_MotionBlurTiles)
 endif()
 
 if (WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8)
     # Apparently it *is* quite easy to integrate. Let's have some fun       
     add_example(ExampleRenderer_SM64 "SM64/SM64.cpp")
     target_link_libraries(ExampleRenderer_SM64 PUBLIC Example_Common Example_Renderer)
-    add_dependencies(ExampleRenderer_SM64 Foundation_Shaders Editor_Data Shader_PostprocessBasic)
+    add_dependencies(ExampleRenderer_SM64 Foundation_Shaders Shader_PostprocessBasic)
 endif()
