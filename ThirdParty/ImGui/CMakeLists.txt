@@ -4,6 +4,12 @@ include(FetchContent)
 FetchContent_MakeAvailable(imgui)
 
 add_library(ThirdParty_ImGui STATIC)
+# ImGui and its consumers must compile the headers with the same configuration.
+target_compile_definitions(ThirdParty_ImGui PUBLIC
+    IMGUI_DISABLE_OBSOLETE_FUNCTIONS
+    IMGUI_DEFINE_MATH_OPERATORS
+    IMGUI_DISABLE_DEFAULT_ALLOCATORS
+)
 target_sources(ThirdParty_ImGui PRIVATE
     ${imgui_SOURCE_DIR}/imgui.cpp
     ${imgui_SOURCE_DIR}/imgui_draw.cpp
