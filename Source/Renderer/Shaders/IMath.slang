@@ -84,9 +84,8 @@ public struct quat
     public quat inverted() {
         return quat(float4(-q.xyz, q.w));
     }
-    // Overload
-    public quat operator*(quat r) { return mul(r); }
 };
+public quat operator*(quat l, quat r) { return l.mul(r); }
 // Quaternion that rotates input vector to (0, 0, 1)
 // Same as PBRT's Frame::ToZ, tangent frame is implicitly defined by this rotation
 public quat quatRotateToZ(float3 input) {

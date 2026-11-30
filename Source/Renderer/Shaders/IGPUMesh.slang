@@ -20,14 +20,14 @@ GSMeshStream<T> OpenStream<T>(ByteAddressBuffer pages, GSOffsetCount range)
 
 public T GSGPUMeshRead<T>(GSMeshStream<T> stream, uint index)
 {
-    return Ptr<T, Access.Read, AddressSpace.Device, ScalarDataLayout>(stream.address)[index];
+    return Ptr<T, Access.Read, AddressSpace.Device>(stream.address)[index];
 }
 
 // Index reads and writes with index < stream.count. Write only to live writable streams. Declare the page
 // table as an unordered binding in the producer pass so the graph orders payload writes.
 public void GSGPUMeshWrite<T>(GSMeshStream<T> stream, uint index, T value)
 {
-    Ptr<T, Access.ReadWrite, AddressSpace.Device, ScalarDataLayout>(stream.address)[index] = value;
+    Ptr<T, Access.ReadWrite, AddressSpace.Device>(stream.address)[index] = value;
 }
 
 public struct GSGPUMeshView

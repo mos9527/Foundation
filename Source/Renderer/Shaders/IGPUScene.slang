@@ -20,14 +20,16 @@ public uint64_t GSResolveElementAddress<T>(ByteAddressBuffer pages, uint index)
         uint64_t(index & ((1u << GS_TABLE_PAGE_SHIFT) - 1u)) * uint64_t(sizeof(T));
 }
 
+// Shader builds enable -fvk-use-scalar-layout. Leave the Ptr layout argument
+// implicit here so older Slang compilers can use the same packed CPU layout.
 public T GSLoad<T>(ByteAddressBuffer pages, uint index)
 {
-    return *Ptr<T, Access.Read, AddressSpace.Device, ScalarDataLayout>(GSResolveElementAddress<T>(pages, index));
+    return *Ptr<T, Access.Read, AddressSpace.Device>(GSResolveElementAddress<T>(pages, index));
 }
 
 public void GSStore<T>(ByteAddressBuffer pages, uint index, T value)
 {
-    *Ptr<T, Access.ReadWrite, AddressSpace.Device, ScalarDataLayout>(GSResolveElementAddress<T>(pages, index)) = value;
+    *Ptr<T, Access.ReadWrite, AddressSpace.Device>(GSResolveElementAddress<T>(pages, index)) = value;
 }
 
 // Absolute virtual byte offsets, as stored in GSMesh/GSCurveSet/GSInstance headers.
@@ -40,10 +42,10 @@ public uint64_t GSResolvePrimitiveAddress(ByteAddressBuffer pages, uint byteOffs
 // The entire accessed value must belong to one live allocation. An allocation may span
 // logical pages, but its backing storage is contiguous (also required by BLAS builds),
 // so packed values crossing a logical page boundary need no special-case reconstruction.
-// ScalarDataLayout preserves the packed CPU structures, including half/uint8 mesh data.
+// Scalar layout preserves the packed CPU structures, including half/uint8 mesh data.
 public T GSLoadPrimitive<T>(ByteAddressBuffer pages, uint byteOffset)
 {
-    return *Ptr<T, Access.Read, AddressSpace.Device, ScalarDataLayout>(GSResolvePrimitiveAddress(pages, byteOffset));
+    return *Ptr<T, Access.Read, AddressSpace.Device>(GSResolvePrimitiveAddress(pages, byteOffset));
 }
 
 // Select the load, not the buffer object: per-instance selection must not require
@@ -58,5 +60,5 @@ public T GSLoadPrimitive<T>(ByteAddressBuffer staticPages, ByteAddressBuffer dyn
 
 public void GSStorePrimitive<T>(ByteAddressBuffer pages, uint byteOffset, T value)
 {
-    *Ptr<T, Access.ReadWrite, AddressSpace.Device, ScalarDataLayout>(GSResolvePrimitiveAddress(pages, byteOffset)) = value;
+    *Ptr<T, Access.ReadWrite, AddressSpace.Device>(GSResolvePrimitiveAddress(pages, byteOffset)) = value;
 }

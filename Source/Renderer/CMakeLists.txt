@@ -36,6 +36,11 @@ if(FOUNDATION_WITH_NRD)
             COMMAND "${GIT_EXECUTABLE}" apply --ignore-whitespace "${nrd_build_patch}"
     )
     FetchContent_MakeAvailable(nrd)
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC"
+       AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID MATCHES "^(X86|x64)$")
+        # MathLib's SSE4.1 fallback still uses SSE3 intrinsics.
+        target_compile_options(NRD PRIVATE /clang:-msse3)
+    endif()
     set_target_properties(NRD PROPERTIES ARCHIVE_OUTPUT_DIRECTORY "${nrd_BINARY_DIR}")
     configure_file("${nrd_SOURCE_DIR}/LICENSE.txt" "${DERIVED_DATA_DIR}/Licenses/NRD.txt" COPYONLY)
 else()
