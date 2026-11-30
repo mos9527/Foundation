@@ -3,6 +3,7 @@
 #include <Core/JobSystem.hpp>
 #include <Core/Logging.hpp>
 #include <Core/ThreadPool.hpp>
+#include <RHICore/Application.hpp>
 #include <RHICore/Command.hpp>
 #include <RHICore/Descriptor.hpp>
 #include <RHICore/Device.hpp>

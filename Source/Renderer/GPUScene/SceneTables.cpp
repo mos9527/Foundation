@@ -1,0 +1,334 @@
+#include "Details.hpp"
+#include <Renderer/Renderer.hpp>
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstring>
+#include <numbers>
+
+template <typename T>
+GSOffsetCount GPUScene::Details::UploadTable(UploadGPUPagedBuffer<T>& pages, Span<T> data)
+{
+    CHECK_MSG(data.size() <= UINT32_MAX, "GPUScene table exceeds the virtual element address range");
+    uint32_t const count = static_cast<uint32_t>(data.size());
+    auto [ptr, offset] = pages.Allocate(count);
+    if (count != 0u)
+        std::memcpy(ptr, data.data(), data.size_bytes());
+    return {offset, count};
+}
+
+template <typename T>
+GSOffsetCount GPUScene::Details::UploadTable(UploadGPUPagedBuffer<T>& pages, Span<T> data, uint64_t hash,
+                                        GSOffsetCount previous, uint64_t previousHash)
+{
+    if (hash == previousHash && previous.count == data.size())
+        return previous;
+    return UploadTable(pages, data);
+}
+
+GPUScene::GPUSceneTables GPUScene::Details::BeginScene(uint32_t instanceCount, uint32_t materialCount, uint32_t lightCount, bool trackInstanceMotion)
+{
+    mMotionIDs.assign(trackInstanceMotion ? instanceCount : 0u, UINT64_MAX);
+    owner.mCommittedInstances.resize(instanceCount);
+    owner.mCommittedMaterials.resize(materialCount);
+    owner.mCommittedLights.resize(lightCount);
+    return {.instances = owner.mCommittedInstances,
+            .materials = owner.mCommittedMaterials,
+            .lights = owner.mCommittedLights,
+            .instanceMotionIDs = mMotionIDs};
+}
+
+void GPUScene::Details::ResolveInstanceHistory(GPUSceneTables const& tables, UpdateResult& result)
+{
+    mPendingPoses.clear();
+    mPreviousPoseRows.assign(tables.instanceMotionIDs.size(), GSInstancePose{});
+    for (uint32_t i = 0; i < tables.instanceMotionIDs.size(); ++i)
+    {
+        uint64_t const id = tables.instanceMotionIDs[i];
+        if (id == UINT64_MAX)
+            continue;
+        auto const& instance = tables.instances[i];
+        GeometryHandle const geometry{instance.resourceIndex, mGeometry[instance.resourceIndex].version};
+        GSInstancePose const current{instance.transform, instance.rotation, instance.scale};
+        GSInstancePose previous = current;
+        previous.state = GSInstanceMotionState::NewInstance;
+        auto last = std::lower_bound(mRenderedPoses.begin(), mRenderedPoses.end(), id,
+                                     [](KeyedPose const& pose, uint64_t key) { return pose.id < key; });
+        if (last != mRenderedPoses.end() && last->id == id && last->geometry.index == geometry.index &&
+            last->geometry.version == geometry.version)
+        {
+            if (mHoldMotionHistory)
+                previous = last->previous;
+            else
+            {
+                previous = last->current;
+                bool const same = std::memcmp(&previous, &current, offsetof(GSInstancePose, state)) == 0;
+                previous.state = same ? GSInstanceMotionState::Stationary : GSInstanceMotionState::Moving;
+            }
+        }
+        mPreviousPoseRows[i] = previous;
+        mPendingPoses.push_back({id, geometry, instance.materialIndex, current, previous});
+    }
+    std::sort(mPendingPoses.begin(), mPendingPoses.end(),
+              [](KeyedPose const& a, KeyedPose const& b) { return a.id < b.id; });
+    for (size_t i = 1; i < mPendingPoses.size(); ++i)
+        CHECK_MSG(mPendingPoses[i - 1].id != mPendingPoses[i].id, "Duplicate GPUScene instance motion ID");
+    // Key order is independent of transient scene-table row order. Ordinary keyed TRS changes
+    // have motion vectors, while a new identity, geometry binding or material changes the key.
+    for (auto const& pose : mPendingPoses)
+    {
+        mInstanceHistoryHash = FNV1a64Combine(mInstanceHistoryHash, pose.id);
+        mInstanceHistoryHash = FNV1a64Combine(mInstanceHistoryHash, pose.geometry.index);
+        mInstanceHistoryHash = FNV1a64Combine(mInstanceHistoryHash, pose.geometry.version);
+        mInstanceHistoryHash = FNV1a64Combine(mInstanceHistoryHash, pose.materialIndex);
+    }
+    ++mSceneSample;
+    mPosesPending = true;
+    auto rows = Span<GSInstancePose>(mPreviousPoseRows);
+    result.previousPosesHash = FNV1a64(rows);
+    result.previousPoses = UploadTable(mPreviousPoseBuffer, rows, result.previousPosesHash,
+                                        owner.mLastUpdateResult.previousPoses, owner.mLastUpdateResult.previousPosesHash);
+}
+
+GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSceneUpdateFlags flag)
+{
+    std::lock_guard<Mutex> residencyLock(mUploadStateMutex);
+    mUploadRetirement.BeginEpoch();
+    UpdateResult res{};
+    CHECK_MSG(!tables.lights.empty(), "Scene must contain an environment light");
+    std::sort(tables.lights.begin(), tables.lights.end(), [&](GSLight const& a, GSLight const& b)
+              { return (a.flags & kGSLightTypeMask) < (b.flags & kGSLightTypeMask); });
+    GSLight& environment = tables.lights.front();
+    CHECK_MSG(GSLightTypeCPU(environment) == kGSLightTypeEnvironment,
+              "First light must be an environment light, got {}", GSLightTypeCPU(environment));
+    // When not using a HDRI, we set env's radiance to 0...so it in effect never particpates in NEE evaluation
+    // and improves NEE for the rest of the lights.
+    environment.params.y =
+        (environment.flags & to_integer(GSLightFlagsBits::EnvironmentMap)) != 0u ? owner.mEnvMapAverageRadiance : 0.0f;
+    // Resolve instance resources and build the draw list for optional deformation motion.
+    mInstanceHistoryHash = kFNV1a64OffsetBasis;
+    mHistoryDraws.clear();
+    for (uint32_t i = 0; i < tables.instances.size(); ++i)
+    {
+        GSInstance& inst = tables.instances[i];
+        Geometry* g = ResolveGeometry({inst.resourceIndex, 0u});
+        CHECK_MSG(g, "Instance isn't assigned with a valid resourceIndex");
+        uint32_t const resourceOffset = g->offset;
+        GSInstanceFlags const flags = g->dynamic ? GSInstanceFlagsBits::Dynamic : GSInstanceFlagsBits{};
+        uint32_t const type = g->type | static_cast<uint32_t>(flags);
+        inst.resourceOffset = resourceOffset;
+        inst.type = type;
+        inst.emissiveClusterOffset = UINT32_MAX;
+        if (tables.instanceMotionIDs.empty() || tables.instanceMotionIDs[i] == UINT64_MAX)
+        {
+            // Unkeyed poses cannot be reprojected after a change. When the whole table is unkeyed,
+            // reuse its upload hash below and only add the geometry generations here.
+            mInstanceHistoryHash = FNV1a64Combine(mInstanceHistoryHash, g->version);
+            if (!tables.instanceMotionIDs.empty())
+                mInstanceHistoryHash = FNV1a64CombineBytes(mInstanceHistoryHash, &inst, sizeof(inst));
+        }
+        if (g->mesh.historyOffset != UINT32_MAX)
+            mHistoryDraws.push_back({i, g->mesh.indices.count});
+        else if (g->curve.historyOffset != UINT32_MAX)
+            mHistoryDraws.push_back({i, g->curve.indices.count});
+    }
+    mHoldMotionHistory = bool(flag & GPUSceneUpdateFlagsBits::HoldMotionHistory);
+    ResolveInstanceHistory(tables, res);
+    Vector<GSEmissiveCluster> emissiveClusters(mAllocator);
+    // Emissive Triangles in NEE
+    if (flag & GPUSceneUpdateFlagsBits::LBVH_IncludeEmissiveClusters)
+    {
+        for (uint32_t instanceIndex = 0; instanceIndex < tables.instances.size(); ++instanceIndex)
+        {
+            GSInstance& inst = tables.instances[instanceIndex];
+            if ((inst.type & kGSInstanceTypeMask) != kGSInstanceTypeMesh ||
+                (inst.type & to_integer(GSInstanceFlagsBits::Dynamic)) != 0u ||
+                inst.materialIndex >= tables.materials.size())
+                continue;
+            GSMaterial const& material = tables.materials[inst.materialIndex];
+            float emissionWeight = (std::abs(material.emissiveFactor.x) + std::abs(material.emissiveFactor.y) +
+                                    std::abs(material.emissiveFactor.z)) /
+                3.0f;
+            if (emissionWeight <= 0.0f)
+                continue;
+            Geometry* geometry = ResolveGeometry({inst.resourceIndex, 0u});
+            if (!geometry || geometry->emissiveMeshlets.empty())
+                continue;
+
+            inst.emissiveClusterOffset = static_cast<uint32_t>(emissiveClusters.size());
+            float3 scaleAbs = abs(inst.scale);
+            float areaScale =
+                std::max(scaleAbs.x * scaleAbs.y, std::max(scaleAbs.y * scaleAbs.z, scaleAbs.z * scaleAbs.x));
+            // Use row lengths so we can take non uniform scale into account
+            mat3 basisRows = transpose(mat3_cast(inst.rotation) * mat3(scale(inst.scale)));
+            float3 extentScale{length(basisRows[0]), length(basisRows[1]), length(basisRows[2])};
+            for (FEmissiveMeshlet const& emitter : geometry->emissiveMeshlets)
+            {
+                GSEmissiveCluster& cluster = emissiveClusters.emplace_back();
+                cluster.instanceIndex = instanceIndex;
+                cluster.meshletIndex = emitter.meshletIndex;
+                cluster.aliasOffset = geometry->mesh.emissiveAliases.offset + emitter.aliasOffset * sizeof(GSAlias);
+                cluster.triCount = emitter.triCount;
+                cluster.flux = emissionWeight * emitter.area * areaScale * (2.0f * std::numbers::pi_v<float>);
+                cluster.origin = inst.rotation * (emitter.center * inst.scale) + inst.transform;
+                cluster.extent = emitter.radius * extentScale;
+            }
+        }
+    }
+    res.emissiveClustersHash = FNV1a64(Span<GSEmissiveCluster const>(emissiveClusters));
+    res.emissiveClusters = UploadTable(mEmissiveClusterBuffer, Span<GSEmissiveCluster>(emissiveClusters),
+                                       res.emissiveClustersHash, owner.mLastUpdateResult.emissiveClusters,
+                                       owner.mLastUpdateResult.emissiveClustersHash);
+    res.instancesHash = FNV1a64(tables.instances);
+    if (tables.instanceMotionIDs.empty())
+        mInstanceHistoryHash = FNV1a64Combine(mInstanceHistoryHash, res.instancesHash);
+    res.materialsHash = FNV1a64(tables.materials);
+    res.lightsHash = FNV1a64(tables.lights);
+    res.instances = UploadTable(mInstanceBuffer, tables.instances, res.instancesHash,
+                                owner.mLastUpdateResult.instances, owner.mLastUpdateResult.instancesHash);
+    res.materials = UploadTable(mMaterialBuffer, tables.materials, res.materialsHash,
+                                owner.mLastUpdateResult.materials, owner.mLastUpdateResult.materialsHash);
+    res.lights = UploadTable(mLightBuffer, tables.lights, res.lightsHash, owner.mLastUpdateResult.lights,
+                             owner.mLastUpdateResult.lightsHash);
+    // Light BVH update
+    if (owner.mLastUpdateResult.lightsHash == res.lightsHash &&
+        owner.mLastUpdateResult.emissiveClustersHash == res.emissiveClustersHash)
+        res.lightBVH = owner.mLastUpdateResult.lightBVH, mLightBVHNeedsRefit = false;
+    else
+    {
+        mLightBVHNeedsRefit = emissiveClusters.empty();
+        LightBVHOptions options{};
+        LightBVHBuild bvh = BuildLightBVH(tables.lights, emissiveClusters, options, mAllocator);
+#ifndef NDEBUG
+        String validationError;
+        CHECK_MSG(ValidateLightBVH(bvh, tables.lights, emissiveClusters, &validationError),
+                  "Light BVH validation failed: {}", validationError);
+#endif
+        UpdateResult::LightBVH& lightBVH = res.lightBVH;
+        lightBVH.valid = bvh.valid;
+        mLightBVHRefitLevels = bvh.refitLevels;
+
+        // Empty tables still replace/retire the previous snapshot.
+        lightBVH.nodes = UploadTable(mLightBVHNodeBuffer, Span<GSLightBVHNode>(bvh.gpuNodes));
+        if (bvh.distantRootNode != UINT32_MAX)
+        {
+            lightBVH.distantNodes.offset = lightBVH.nodes.offset + bvh.distantRootNode;
+            lightBVH.distantNodes.count = bvh.distantNodeCount;
+        }
+        lightBVH.nodeIndices = UploadTable(mLightBVHNodeIndexBuffer, Span<uint32_t>(bvh.nodeIndices));
+        {
+            CHECK_MSG(bvh.lightBitmasks.size() <= UINT32_MAX, "GPUScene light masks exceed the virtual element address range");
+            auto [maskPtr, maskOff] = mLightBVHBitmaskBuffer.Allocate(static_cast<uint32_t>(bvh.lightBitmasks.size()));
+            for (size_t i = 0; i < bvh.lightBitmasks.size(); ++i)
+            {
+                uint64_t mask = bvh.lightBitmasks[i];
+                maskPtr[i] = uint2(static_cast<uint32_t>(mask), static_cast<uint32_t>(mask >> 32));
+            }
+            lightBVH.bitmasks.offset = maskOff;
+            lightBVH.bitmasks.count = static_cast<uint32_t>(bvh.lightBitmasks.size());
+        }
+        lightBVH.lightIndices = UploadTable(mLightBVHLightIndexBuffer, Span<uint32_t>(bvh.lightIndices));
+        lightBVH.globalLightIndices = UploadTable(mLightBVHGlobalIndexBuffer, Span<uint32_t>(bvh.globalLightIndices));
+    }
+
+    owner.mLastUpdateResult = res;
+    return res;
+}
+
+void GPUScene::UpdateUBO(RendererUBO& globals) const
+{
+    globals.instances = mLastUpdateResult.instances;
+    globals.previousPoses = mLastUpdateResult.previousPoses;
+    globals.motionHistoryHeld = mImpl->mHoldMotionHistory;
+    globals.materials = mLastUpdateResult.materials;
+    globals.lights = mLastUpdateResult.lights;
+    globals.emissiveClusters = mLastUpdateResult.emissiveClusters;
+    globals.lightBVHNodes = mLastUpdateResult.lightBVH.nodes;
+    globals.lightBVHLightIndices = mLastUpdateResult.lightBVH.lightIndices;
+    globals.firstLightBVHBitmask = mLastUpdateResult.lightBVH.bitmasks.offset;
+    globals.lightBVHGlobalIndices = mLastUpdateResult.lightBVH.globalLightIndices;
+    globals.lightBVHValid = mLastUpdateResult.lightBVH.valid;
+    globals.lightBVHDistantNodes = mLastUpdateResult.lightBVH.distantNodes;
+    globals.ggxLutEIndex = mLUTGGXEIndex.index;
+    globals.ggxLutEavgIndex = mLUTGGXEavgIndex.index;
+    globals.ggxLutEIORIndex = mLUTGGXEIORIndex.index;
+    globals.ggxLutEIORavgIndex = mLUTGGXEIORavgIndex.index;
+    globals.ggxLutEIORInvIndex = mLUTGGXEIORInvIndex.index;
+    globals.ggxLutEIORInvavgIndex = mLUTGGXEIORInvavgIndex.index;
+    globals.sheenLtcIndex = mLUTSheenLTCIndex.index;
+    globals.envMapTextureIndex = HasEnvironmentMap() ? mEnvMapIndex.index : mFoundationDefaultTexture2DIndex.index;
+    globals.envMapMarginalCDFIndex =
+        mEnvMapMarginalCDFIndex.IsValid() ? mEnvMapMarginalCDFIndex.index : mFoundationDefaultTexture2DFloatIndex.index;
+    globals.envMapConditionalCDFIndex = mEnvMapConditionalCDFIndex.IsValid()
+        ? mEnvMapConditionalCDFIndex.index
+        : mFoundationDefaultTexture2DFloatIndex.index;
+    globals.envMapPrefilteredMips = HasEnvironmentMap() ? mEnvMapPrefilteredMips : 0u;
+    globals.hasEnvMap = HasEnvironmentMap() ? 1u : 0u;
+    for (size_t i = 0; i < 9; ++i)
+        globals.envSHCoeffs[i] = mEnvSHCoeffs[i];
+}
+
+Span<const GPUScene::HistoryDraw> GPUScene::GetGeometryHistoryDraws() const
+{
+    return {mImpl->mHistoryDraws.data(), mImpl->mHistoryDraws.size()};
+}
+
+void GPUScene::InvalidateGeometryHistory(GeometryHandle handle)
+{
+    std::lock_guard<Mutex> lock(mImpl->mUploadStateMutex);
+    auto* g = mImpl->ResolveGeometry(handle);
+    CHECK(g && g->dynamic && mImpl->mDynamicIsUpdate);
+    g->historyDiscontinuous = true;
+}
+
+uint64_t GPUScene::GetReprojectionHistoryKey() const
+{
+    return FNV1a64(mImpl->mInstanceHistoryHash, mLastUpdateResult.materialsHash,
+                   mLastUpdateResult.lightsHash, mImpl->mDynamicHistoryRevision);
+}
+
+void GPUScene::PrepareViewMotionHistory(RendererUBO& view, uint64_t& lastSample)
+{
+    std::lock_guard<Mutex> lock(mImpl->mUploadStateMutex);
+    if (lastSample == mImpl->mSceneSample && !mImpl->mHoldMotionHistory)
+        view.previousPoses = {};
+    lastSample = mImpl->mSceneSample;
+    if (mImpl->mPosesPending)
+    {
+        mImpl->mRenderedPoses.swap(mImpl->mPendingPoses);
+        mImpl->mPosesPending = false;
+    }
+}
+
+void GPUScene::PrepareGeometryHistory(Vector<HistoryCapture>& captures)
+{
+    std::lock_guard<Mutex> lock(mImpl->mUploadStateMutex);
+    CHECK(!mImpl->mDynamicIsUpdate);
+    captures.clear();
+    for (uint32_t slot : mImpl->mDynamicGeometries)
+    {
+        auto& g = mImpl->mGeometry[slot];
+        bool const curve = g.type == kGSInstanceTypeCurve;
+        uint32_t const destination = curve ? g.curve.historyOffset : g.mesh.historyOffset;
+        if (destination == UINT32_MAX)
+            continue;
+        if (mImpl->mHoldMotionHistory && !g.pendingStreams && !g.historyDiscontinuous && g.lastHistoryState != UINT32_MAX)
+            continue;
+        auto const vertices = curve ? g.curve.vertices : g.mesh.vertices;
+        using Geometry = GPUScene::Details::Geometry;
+        auto state = GSGeometryHistoryState::Invalid;
+        if (g.HasCompletePose() && !g.historyDiscontinuous)
+            state = (g.pendingStreams & (Geometry::Positions | Geometry::Leaves))
+                ? GSGeometryHistoryState::Captured : GSGeometryHistoryState::Unchanged;
+        if (state == GSGeometryHistoryState::Captured || to_integer(state) != g.lastHistoryState)
+        {
+            uint32_t const stride = curve ? sizeof(FCurveDOTSVertex) : sizeof(FQVertex);
+            captures.push_back({vertices.offset, vertices.count, stride, g.curve.leaves.offset,
+                                g.curve.leaves.count, destination, state});
+        }
+        g.lastHistoryState = to_integer(state);
+        g.initializedStreams |= g.pendingStreams;
+        g.pendingStreams = 0;
+        g.historyDiscontinuous = false;
+    }
+}

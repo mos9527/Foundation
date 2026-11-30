@@ -1,6 +1,5 @@
 #pragma once
-#include <RHICore/Resource.hpp>
-#include <RHICore/Command.hpp>
+#include <RHICore/Device.hpp>
 #include <Core/Container.hpp>
 #include <Core/Thread.hpp>
 #include <atomic>

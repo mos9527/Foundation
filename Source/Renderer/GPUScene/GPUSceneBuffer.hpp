@@ -4,7 +4,7 @@
 #include <RHICore/Device.hpp>
 #include <algorithm>
 #include <cstring>
-#include "Shaders/GPUScenePaging.h"
+#include <Renderer/Shaders/GPUScenePaging.h>
 
 // Internal GPUScene storage. Scene commits and CPU dynamic edits are serialized with
 // render-graph recording; TLAS uploads are allocated by the AS recording pass. Geometry

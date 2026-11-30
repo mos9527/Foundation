@@ -15,7 +15,6 @@
 using namespace Math;
 using namespace RenderCore;
 struct RendererUBO;
-struct GPUSceneImpl;
 
 // Must match the procedural hit-group bindings in Render/Pathtracer.cpp.
 inline constexpr uint32_t kRectLightSBTOffset = 3u;
@@ -489,8 +488,8 @@ public:
     void Reset();
 
 private:
-    friend struct GPUSceneImpl;
-    UniquePtr<GPUSceneImpl> mImpl;
+    struct Details;
+    UniquePtr<Details> mImpl;
 
     UpdateResult mLastUpdateResult;
     // Per-frame commits

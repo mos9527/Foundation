@@ -44,8 +44,13 @@ endif()
 
 add_subdirectory(Shaders)
 add_library(Foundation_GPUScene STATIC
-    
-    GPUScene.cpp
+    GPUScene/GPUScene.cpp
+    GPUScene/SceneTables.cpp
+    GPUScene/Geometry.cpp
+    GPUScene/Textures.cpp
+    GPUScene/Uploads.cpp
+    GPUScene/Dynamic.cpp
+    GPUScene/AccelerationStructures.cpp
     GeometryMotion.cpp
     LightBVH.cpp
     Mesh.cpp

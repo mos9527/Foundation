@@ -1,0 +1,409 @@
+#pragma once
+#include <Core/Atomic.hpp>
+#include <Core/AtomicQueue.hpp>
+#include <Core/Hash.hpp>
+#include <Core/Thread.hpp>
+#include <Renderer/GPUScene.hpp>
+#include <Renderer/LightBVH.hpp>
+#include <thread>
+#include "GPUSceneBuffer.hpp"
+
+template <typename T>
+using UploadGPUPagedBuffer = GPUSceneBuffers::UploadBuffer<T>;
+using PrimitivePageBuffer = GPUSceneBuffers::PagedBuffer<char, GS_PRIMITIVE_PAGE_SHIFT>;
+using UploadBytePageBuffer = GPUSceneBuffers::UploadBuffer<char, GS_PRIMITIVE_PAGE_SHIFT>;
+
+struct GPUScene::Details
+{
+    using Result = GPUScene::Result;
+    using UpdateResult = GPUScene::UpdateResult;
+    using GPUSceneTables = GPUScene::GPUSceneTables;
+    using MemoryStat = GPUScene::MemoryStat;
+    using PagePoolStat = GPUScene::PagePoolStat;
+    using TLASBuildResult = GPUScene::TLASBuildResult;
+    inline static const RHIAccelerationStructureBuildFlags kTLASBuildFlags =
+        RHIAccelerationStructureBuildFlagsBits::PreferFastTrace |
+        RHIAccelerationStructureBuildFlagsBits::AllowUpdate;
+
+    template <typename T>
+    static uint32_t FreelistPop(Vector<T>& storage, Vector<uint32_t>& freelist)
+    {
+        if (!freelist.empty())
+        {
+            uint32_t slot = freelist.back();
+            freelist.pop_back();
+            return slot;
+        }
+        else
+        {
+            storage.emplace_back();
+            return static_cast<uint32_t>(storage.size() - 1);
+        }
+    }
+
+    static bool IsTexture3DView(RHITextureDimension dimension) { return dimension == RHITextureDimension::E3D; }
+
+    static uint32_t GetTextureUploadAlignment(FTextureHeader const& metadata);
+
+    GPUScene& owner;
+    RHIDevice* mDevice{nullptr};
+    JobSystem* mJobs{nullptr};
+    Allocator* mAllocator{GLOBAL_ALLOC};
+    AllocatorStack* mStackAlloc{nullptr};
+
+    enum class ResourceState : uint8_t
+    {
+        Queued,
+        Uploading,
+        Ready,
+        Failed
+    };
+    /* Geometry */
+    struct Geometry
+    {
+        uint32_t type{kGSInstanceTypeMesh};
+        uint32_t version{0};
+        uint32_t offset{0}; // into respective primitive buffer of type in bytes
+        uint32_t blas{UINT32_MAX}; // see @ref ResolveBLAS
+        ResourceState state{ResourceState::Queued};
+        /* --- */
+        GSMesh mesh{};
+        GSCurveSet curve{};
+        Vector<FEmissiveMeshlet> emissiveMeshlets{GLOBAL_ALLOC};
+        bool dynamic{false};
+        bool isGpu{false};
+        bool dynamicIsBuilt{false};
+        bool dynamicIndicesDirty{false};
+        uint32_t dynamicLastRebuildFrame{0};
+        uint32_t dynamicVtxBytes{0};
+        enum Stream : uint8_t { Positions = 1, Indices = 2, Leaves = 4 };
+        uint8_t initializedStreams{0}, pendingStreams{0};
+        bool HasCompletePose() const
+        {
+            return initializedStreams == (Positions | Indices | (type == kGSInstanceTypeCurve ? Leaves : 0));
+        }
+        void MarkStreams(bool positions, bool indices, bool leaves = false)
+        {
+            pendingStreams |= (positions ? Positions : 0) | (indices ? Indices : 0) | (leaves ? Leaves : 0);
+        }
+        bool historyDiscontinuous{false};
+        uint32_t lastHistoryState{UINT32_MAX};
+        RHIDeviceScopedHandle<RHIBuffer> dynamicBLASBuffer;
+        RHIDeviceScopedHandle<RHIBuffer> dynamicBLASScratch;
+        /* --- */
+        bool live{false};
+        bool dirty{false}; // BLAS rebuild/refit pending
+        bool uploadHeader{false};
+    };
+    Vector<Geometry> mGeometry;
+    Vector<uint32_t> mGeometryFreelist;
+    UniquePtr<PrimitivePageBuffer> mPrimitive;
+    bool mDirectGeometryUpload{false};
+    GPUSceneBuffers::Retirement mUploadRetirement;
+    // Dynamic geometry keeps stable virtual offsets; topology changes require a BLAS rebuild.
+    bool mDynamicIsUpdate{false};
+    UniquePtr<PrimitivePageBuffer> mDynamicPrimitive;
+    UploadBytePageBuffer mDynamicStaging;
+    Vector<RHICommandList::CopyBufferRegion> mDynamicUploadRegions;
+    struct DynamicTextureUpload
+    {
+        RHITexture* texture{nullptr};
+        bool initialized{false};
+        RHICommandList::CopyImageRegion region{};
+    };
+    Vector<DynamicTextureUpload> mDynamicTextureUploads;
+    struct DynamicTextureGPUUpdate
+    {
+        uint32_t encodedSlot;
+        GPUScene::DynamicTextureGPUAccess access;
+    };
+    Vector<DynamicTextureGPUUpdate> mDynamicTextureGPUUpdates;
+    Vector<uint32_t> mDynamicTextures;
+    Vector<GPUScene::HistoryDraw> mHistoryDraws;
+    Vector<uint32_t> mDynamicGeometries; // index into mGeometry
+    uint32_t mLastRefitCount{0};
+    uint32_t mLastRebuildCount{0};
+    uint32_t mMeshletGlobalCounter{0};
+    struct KeyedPose
+    {
+        uint64_t id;
+        GeometryHandle geometry;
+        uint32_t materialIndex;
+        GSInstancePose current, previous;
+    };
+    Vector<uint64_t> mMotionIDs;
+    Vector<KeyedPose> mRenderedPoses, mPendingPoses;
+    Vector<GSInstancePose> mPreviousPoseRows;
+    uint64_t mSceneSample{0};
+    uint64_t mInstanceHistoryHash{kFNV1a64OffsetBasis};
+    uint64_t mDynamicHistoryRevision{0};
+    bool mPosesPending{false}, mHoldMotionHistory{false};
+    void ResolveInstanceHistory(GPUSceneTables const& tables, UpdateResult& result);
+    UploadGPUPagedBuffer<GSInstancePose> mPreviousPoseBuffer;
+    UploadGPUPagedBuffer<GSInstance> mInstanceBuffer;
+    UploadGPUPagedBuffer<GSMaterial> mMaterialBuffer;
+
+    // Light BVH
+    bool mLightBVHNeedsRefit{false};
+    UploadGPUPagedBuffer<GSLight> mLightBuffer;
+    UploadGPUPagedBuffer<GSEmissiveCluster> mEmissiveClusterBuffer;
+    UploadGPUPagedBuffer<GSLightBVHNode> mLightBVHNodeBuffer;
+    Vector<LightBVHRefitLevel> mLightBVHRefitLevels;
+    UploadGPUPagedBuffer<uint32_t> mLightBVHLightIndexBuffer;
+    UploadGPUPagedBuffer<uint2> mLightBVHBitmaskBuffer;
+    UploadGPUPagedBuffer<uint32_t> mLightBVHGlobalIndexBuffer;
+    UploadGPUPagedBuffer<uint32_t> mLightBVHNodeIndexBuffer;
+
+    // BLAS
+    Vector<RHIDeviceScopedHandle<RHIAccelerationStructure>> mBLASes;
+    Vector<RHIDeviceScopedHandle<RHIBuffer>> mBLASBuffers;
+    Vector<uint32_t> mBLASFreelist;
+    Vector<RHIDeviceScopedHandle<RHIAccelerationStructure>> mCurveBLASes;
+    Vector<RHIDeviceScopedHandle<RHIBuffer>> mCurveBLASBuffers;
+    Vector<uint32_t> mCurveBLASFreelist;
+
+    // Light BSDF BLAS (procedural)
+    RHIDeviceScopedHandle<RHIBuffer> mLightGeometryBuffer;
+    RHIDeviceScopedHandle<RHIAccelerationStructure> mRectBLAS;
+    RHIDeviceScopedHandle<RHIAccelerationStructure> mDiskBLAS;
+    RHIDeviceScopedHandle<RHIAccelerationStructure> mSphereBLAS;
+    RHIDeviceScopedHandle<RHIBuffer> mLightBLASBuffer;
+
+    // TLAS
+    bool mTLASBuilt{false};
+    uint32_t mTLASInstanceStride{0};
+    RHIDeviceScopedHandle<RHIBuffer> mTLASBuffer, mScratchBufferTLAS;
+    UploadBytePageBuffer mTLASInstances;
+    void EnsureTLASCapacity(uint32_t totalInstances);
+    uint32_t CountLiveInstances() const;
+    uint32_t CountTLASInstances() const;
+
+    [[nodiscard]] Geometry* ResolveGeometry(GeometryHandle handle);
+    [[nodiscard]] Geometry const* ResolveGeometry(GeometryHandle handle) const;
+    void FreeGeometry(uint32_t slot);
+
+    /* Textures */
+    BindlessPool mTexture2DPool;
+    BindlessPool mTexture3DPool;
+    struct Texture
+    {
+        uint32_t version{0};
+        bool live{false};
+        bool pinned{false}; // do not recycle. used for LUTs, defaults, and env map.
+        bool resident{false}; // readable by device
+        bool dynamicTexture{false};
+        bool isGpu{false};
+        bool initialized{false};
+        RHITextureDesc textureDesc{};
+    };
+    Vector<Texture> mTexture2DSlots;
+    Vector<Texture> mTexture3DSlots;
+    [[nodiscard]] Vector<Texture>& TextureSlots(bool is3D) { return is3D ? mTexture3DSlots : mTexture2DSlots; }
+    [[nodiscard]] Vector<Texture> const& TextureSlots(bool is3D) const
+    {
+        return is3D ? mTexture3DSlots : mTexture2DSlots;
+    }
+    [[nodiscard]] BindlessPool& TexturePool(bool is3D) { return is3D ? mTexture3DPool : mTexture2DPool; }
+    [[nodiscard]] BindlessPool const& TexturePool(bool is3D) const
+    {
+        return is3D ? mTexture3DPool : mTexture2DPool;
+    }
+    void FreeTextureSlot(bool is3D, uint32_t slot);
+    [[nodiscard]] BindlessPool& SelectTexturePool(RHITextureDimension viewDimension);
+    [[nodiscard]] BindlessPool const& SelectTexturePool(RHITextureDimension viewDimension) const;
+
+    // Uploads
+    // Uploads are always queued, and we bump upload/mapped staging/UMA direct addresses for uploaders to memcpy into
+    struct PendingGeometryUpload
+    {
+        GeometryHandle handle{};
+        FBlobDeserializer blobs{Span<const unsigned char>{}};
+        const FSerializedMesh* mesh{nullptr};
+        const FSerializedCurve* curve{nullptr};
+        size_t footprint{0}; // staging bytes (primitive); 0/1 when direct-mapped.
+    };
+    struct PendingTextureUpload
+    {
+        uint32_t index{UINT32_MAX};
+        FBlobDeserializer blobs{Span<const unsigned char>{}};
+        const FSerializedTexture* source{nullptr};
+    };
+    struct PendingBufferUpload
+    {
+        RHIBuffer* dst{nullptr};
+        uint32_t dstOffset{0};
+        Vector<unsigned char> data{GLOBAL_ALLOC};
+    };
+
+    struct BlobCopyTask
+    {
+        FBlobRef blob{};
+        char* dst{nullptr};
+        size_t size{0};
+        FBlobDeserializer const* blobs{};
+    };
+
+    struct UploadBatchState
+    {
+        explicit UploadBatchState(Allocator* allocator) :
+            allocator(allocator), geometry(allocator), textures(allocator), buffers(allocator), writes(allocator),
+            scratchArenas(allocator), scratchAllocators(allocator), geometryHandles(allocator), geometryBLAS(allocator),
+            uploadedTextures(allocator), uncompactedBLAS(allocator), meshGeometryIndices(allocator)
+        {
+        }
+        ~UploadBatchState()
+        {
+            if (batch.IsValid())
+                batch.Abort();
+            if (scratchArena.memory)
+                allocator->DeallocateArena(scratchArena);
+        }
+
+        Allocator* allocator{};
+        Vector<PendingGeometryUpload> geometry;
+        Vector<PendingTextureUpload> textures;
+        Vector<PendingBufferUpload> buffers;
+        ImmediateUpload::UploadBatch batch;
+        Vector<BlobCopyTask> writes;
+        Arena scratchArena{};
+        Vector<Arena> scratchArenas;
+        Vector<UniquePtr<AllocatorStack>> scratchAllocators;
+        Vector<GeometryHandle> geometryHandles;
+        Vector<uint32_t> geometryBLAS;
+        Vector<Pair<uint32_t, bool>> uploadedTextures;
+        RHIDeviceScopedHandle<RHIDeviceSemaphore> completionTimeline;
+        RHIDeviceScopedHandle<RHIDeviceQueryPool> compactionQueries;
+        RHIDeviceScopedHandle<RHIBuffer> uncompactedBLASBuffer;
+        Vector<RHIDeviceScopedHandle<RHIAccelerationStructure>> uncompactedBLAS;
+        Vector<size_t> meshGeometryIndices;
+        UniquePtr<ImmediateContext> blasContext;
+        RHIDeviceScopedHandle<RHIBuffer> blasScratch;
+        JobHandle prepareJob;
+        JobHandle decodeJob;
+        JobHandle submitJob;
+        RHIDeviceSemaphore* nextSemaphoreTimeline{};
+        size_t nextSemaphoreTimelineValue{};
+        size_t itemCount{};
+        Atomic<bool> submitted{false};
+        bool needsCompaction{false};
+        bool gpuComplete{false};
+    };
+
+    // Async upload queues
+    MPMCQueue<PendingGeometryUpload> mUploadGeometryQueue;
+    MPMCQueue<PendingTextureUpload> mUploadTextureQueue;
+    MPMCQueue<PendingBufferUpload> mUploadBufferQueue;
+    Atomic<size_t> mUploadPending{0};
+    UniquePtr<ImmediateUpload> mImmediateUpload;
+    size_t mImmediateUploadCapacity{};
+    UniquePtr<UploadBatchState> mActiveUpload;
+    Mutex mUploadDriveMutex;
+    mutable Mutex mUploadStateMutex;
+    template <typename T>
+    void EnqueueUpload(MPMCQueue<T>& queue, T&& item);
+    bool UploadBatchBegin();
+    bool UploadBatchMoveNext(size_t timeout);
+    void PrepareUploads(UploadBatchState& state);
+    void DecodeUploads(UploadBatchState& state, size_t begin, size_t end, JobContext& context);
+    void SubmitUploads(UploadBatchState& state);
+    void UploadBatchEnd(UploadBatchState& state); // mark as ready
+    void SubmitBLAS(UploadBatchState& state, ImmediateSubmitDesc const& submitDesc);
+    void SubmitBLASCompaction(UploadBatchState& state);
+    Result ReserveMesh(FSerializedMesh const& src, GSMesh& outHeader, uint32_t& outOffset);
+    Result ReserveCurve(FSerializedCurve const& src, GSCurveSet& outHeader, uint32_t& outOffset);
+    size_t StageMesh(ImmediateUpload::UploadBatch* batch, FSerializedMesh const& src, GSMesh const& header,
+                     uint32_t offset, Vector<BlobCopyTask>& outWrites);
+    size_t StageCurve(ImmediateUpload::UploadBatch* batch, FSerializedCurve const& src, GSCurveSet const& header,
+                      uint32_t offset, Vector<BlobCopyTask>& outWrites);
+    size_t StageTextureSubresource(ImmediateUpload::UploadBatch* batch, FSerializedTexture const& source,
+                                   RHITexture* texture, uint32_t layer, uint32_t mip, Vector<BlobCopyTask>& outWrites);
+    void FlushDirectGeometryUpload();
+
+    // Paged snapshots; unchanged tables retain their live allocations.
+    template <typename T>
+    GSOffsetCount UploadTable(UploadGPUPagedBuffer<T>& pages, Span<T> data);
+    template <typename T>
+    GSOffsetCount UploadTable(UploadGPUPagedBuffer<T>& pages, Span<T> data, uint64_t hash, GSOffsetCount previous,
+                              uint64_t previousHash);
+
+
+    Details(GPUScene& owner, RHIDevice* device, JobSystem* jobs, Allocator* allocator, GPUSceneDesc const& desc,
+                 AllocatorStack* frameScratch);
+    ~Details();
+
+    /* Mesh */
+    Result Upload(FBlobDeserializer* blobs, FSerializedMesh const& source, GeometryHandle& outHandle);
+    Result Upload(FImportedMesh const& source, GeometryHandle& outHandle);
+    Result Allocate(uint32_t vertexCount, uint32_t indexCount, GeometryHandle& outHandle, bool isGpu, GPUScene::GeometryHistory history);
+    Result Allocate(uint32_t vertexCount, uint32_t indexCount, uint32_t leafCount,
+                    GeometryHandle& outHandle, bool isGpu, GPUScene::GeometryHistory history);
+    Result Allocate(RHITextureDesc const& desc, const char* debugName, TextureHandle& outHandle, bool isGpu);
+    /* Curve */
+    Result Upload(FBlobDeserializer* blobs, FSerializedCurve const& source, GeometryHandle& outHandle);
+    /* Texture */
+    Result Upload(FBlobDeserializer* blobs, FSerializedTexture const& source, TextureHandle& outTexture,
+                  const char* debugName = nullptr, bool pinned = false);
+    Result Upload(FTexture const& source, TextureHandle& outTexture, const char* debugName = nullptr,
+                  bool pinned = false);
+    Result UploadEnvironmentMap(FTexture const& source);
+    /* Buffer */
+    Result Upload(RHIBuffer* dst, Span<const unsigned char> data, uint32_t dstOffset = 0);
+
+    [[nodiscard]] Result Query(GeometryHandle handle) const;
+    [[nodiscard]] Result Query(TextureHandle texture) const;
+    void Join();
+    [[nodiscard]] Result Poll(size_t timeout);
+
+    GPUSceneTables BeginScene(uint32_t instanceCount, uint32_t materialCount, uint32_t lightCount, bool trackInstanceMotion);
+    UpdateResult EndScene(GPUSceneTables& tables, GPUSceneUpdateFlags flag);
+
+    void DbgGetMemoryStatistics(Vector<MemoryStat>& outStats, Vector<PagePoolStat>* outPages = nullptr) const;
+    [[nodiscard]] String DbgGetBufferStatistics() const;
+
+    [[nodiscard]] TLASBuildResult BuildTLAS(RHICommandList* cmd, bool update);
+    void Collect();
+    void Reset();
+    // Dynamic updates
+    [[nodiscard]] uint32_t AllocateDynamicStaging(uint32_t size, uint32_t alignment);
+    void AllocateDynamicBLAS(Geometry& g);
+    [[nodiscard]] bool HasDynamicGeometry() const { return !mDynamicGeometries.empty(); }
+    [[nodiscard]] bool HasDynamicTextures() const { return !mDynamicTextures.empty(); }
+    [[nodiscard]] bool HasCurveGeometry() const
+    {
+        for (Geometry const& g : mGeometry)
+        {
+            if (g.live && g.type == kGSInstanceTypeCurve && g.state == ResourceState::Ready)
+                return true;
+        }
+        return false;
+    }
+    void BeginDynamicUpdate();
+    void UpdateDynamicMeshGPU(GeometryHandle handle, bool updateVertices, bool updateIndices);
+    void UpdateDynamicCurveGPU(GeometryHandle handle, bool updateVertices, bool updateIndices, bool updateLeaves);
+    void UpdateDynamicMeshCPU(GeometryHandle handle, Span<const FQVertex> vertices, Span<const uint32_t> indices);
+    void UpdateDynamicCurveCPU(GeometryHandle handle, Span<const FCurveDOTSVertex> vertices,
+                               Span<const uint32_t> indices, Span<const FCurveLeaf> leaves);
+    void UpdateDynamicTextureCPU(TextureHandle handle, FTexture const& source);
+    [[nodiscard]] uint32_t UpdateDynamicTextureGPU(TextureHandle handle, GPUScene::DynamicTextureGPUAccess access);
+    void EndDynamicUpdate();
+    void UploadDynamicGeometryCPU(RHICommandList* cmd);
+    void UploadDynamicTexturesCPU(RHICommandList* cmd);
+    void BeginDynamicTextureGPU(RHICommandList* cmd, bool is3D, GPUScene::DynamicTextureGPUAccess access);
+    void EndDynamicTextureGPU(RHICommandList* cmd, bool is3D, GPUScene::DynamicTextureGPUAccess access);
+    [[nodiscard]] RHITexture* ResolveDynamicTextureGPU(TextureHandle handle, RHITextureUsage requiredUsage);
+    void CompleteDynamicTextureGPU(TextureHandle handle, GPUScene::DynamicTextureGPUAccess access);
+    void BuildBLAS(RHICommandList* cmd);
+};
+
+template <typename T>
+void GPUScene::Details::EnqueueUpload(MPMCQueue<T>& queue, T&& item)
+{
+    mUploadPending.fetch_add(1, std::memory_order_release);
+    while (!queue.Push(std::move(item)))
+    {
+        // The queue is a scheduling hint, not a scene-size limit. An additive import
+        // can exceed its original reservation before the next Editor poll runs.
+        (void)Poll(0u);
+        std::this_thread::yield();
+    }
+}
