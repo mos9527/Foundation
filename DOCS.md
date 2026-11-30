@@ -71,15 +71,15 @@ Other sister projects include:
 
 Building
 ---
-`cmake` is required for builds. A C++20 compliant compiler is also required.
+Foundation requires CMake 3.26 or newer and a C++20 compiler.
 
 All third-party dependencies are included as [`FetchContent`](https://cmake.org/cmake/help/latest/module/FetchContent.html) declarations. See @ref Thirdparty for a comprehensive list.
 
-[Slang](https://shader-slang.com) is required for building shaders for all backends, and should be available in your `PATH`.
+Foundation uses the host [Slang compiler](https://shader-slang.com) to build shaders, including NVIDIA NRD. CMake finds `slangc` on `PATH` or in the Vulkan SDK. To select a specific installation, pass `-DSLANGC_EXECUTABLE=/path/to/slangc` when configuring.
 
 [Vulkan SDK](https://vulkan.lunarg.com/) is required for building the @ref VulkanApplication backend.
 
-CMake 3.30+ and a host Vulkan SDK `dxc` enable `FOUNDATION_WITH_NRD` by default. Builds with this option disabled render raw realtime path-traced AOVs.
+CMake 3.30 or newer enables NRD by default and embeds its SPIR-V shaders in the renderer. Configure with `-DFOUNDATION_WITH_NRD=OFF` to build the realtime path tracer with raw diffuse and specular output.
 
 ### Windows
 You can build, and debug the app with [Visual Studio's CMake intergration](https://learn.microsoft.com/en-us/cpp/build/cmake-projects-in-visual-studio?view=msvc-170#ide-integration). Or with any alternative CMake workflow of your choice.

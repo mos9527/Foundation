@@ -1,6 +1,8 @@
 find_program(SLANGC_EXECUTABLE
     NAMES slangc
-    DOC "Slang compiler executable"
+    PATHS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin"
+    NO_CMAKE_FIND_ROOT_PATH
+    DOC "Host Slang compiler executable"
 )
 
 if(NOT SLANGC_EXECUTABLE)

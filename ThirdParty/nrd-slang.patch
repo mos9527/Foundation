@@ -1,0 +1,38 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -399,7 +399,14 @@
+     message(STATUS "NRD_EMBEDS_DXIL_SHADERS")
+ endif()
+ if(NRD_EMBEDS_SPIRV_SHADERS)
+-    list(APPEND SHADERMAKE_COMMANDS COMMAND ${SHADERMAKE_PATH} -p SPIRV --compiler "${SHADERMAKE_DXC_VK_PATH}" ${SHADERMAKE_GENERAL_ARGS})
++    # Match the packed constant buffers and runtime-selected image formats used by NRD.
++    list(APPEND SHADERMAKE_COMMANDS COMMAND ${SHADERMAKE_PATH} -p SPIRV --compiler "${SHADERMAKE_SLANG_PATH}"
++        --slang --slangHLSL --vulkanMemoryLayout dx
++        -X "-Wno-30081 -default-image-format-unknown" ${SHADERMAKE_GENERAL_ARGS})
++    # These generated headers are included by the NRD C++ library.
++    file(GLOB SPIRV_HEADERS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}/Shaders" "Shaders/*.cs.hlsl")
++    list(TRANSFORM SPIRV_HEADERS REPLACE "\\.hlsl$" ".spirv.h")
++    list(TRANSFORM SPIRV_HEADERS PREPEND "${NRD_SHADERS_PATH}/")
+     message(STATUS "NRD_EMBEDS_SPIRV_SHADERS")
+ endif()
+ if(NRD_EMBEDS_DXBC_SHADERS)
+@@ -412,6 +419,8 @@
+ add_custom_target(NRDShaders
+     ALL
+         ${SHADERMAKE_COMMANDS}
++    BYPRODUCTS
++        ${SPIRV_HEADERS}
+     DEPENDS
+         ShaderMake
+     WORKING_DIRECTORY
+--- a/Shaders/NRD.hlsli
++++ b/Shaders/NRD.hlsli
+@@ -786,7 +786,7 @@
+ //   - PROS: flexible and easy to use ( assuming simple helpers are provided )
+ //   - CONS: negligible overhead from the new input
+ 
+-#define _NRD_INF_INTERNAL 3.40282347e+38
++#define _NRD_INF_INTERNAL asfloat(0x7f7fffffu)
+ 
+ float NRD_FrontEnd_SpecHitDistAveraging_Begin( )
+ {

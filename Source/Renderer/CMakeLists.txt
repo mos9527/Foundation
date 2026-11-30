@@ -6,32 +6,37 @@ FetchContent_MakeAvailable(lz4)
 FetchContent_MakeAvailable(bc7enc)
 FetchContent_MakeAvailable(meshoptimizer)
 
-# ShaderMake runs DXC on the build host, including when cross-compiling.
-find_program(FOUNDATION_NRD_DXC NAMES dxc HINTS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin"
-             NO_CMAKE_FIND_ROOT_PATH)
+include(slangc_compile)
 set(nrd_available OFF)
-if(FOUNDATION_NRD_DXC AND CMAKE_VERSION VERSION_GREATER_EQUAL 3.30)
+if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.30)
     set(nrd_available ON)
 endif()
 option(FOUNDATION_WITH_NRD "Build NVIDIA NRD for the realtime path tracer" ${nrd_available})
 if(FOUNDATION_WITH_NRD)
     if(NOT nrd_available)
-        message(FATAL_ERROR "NVIDIA NRD requires CMake 3.30+ and a host dxc with SPIR-V support")
+        message(FATAL_ERROR "NVIDIA NRD requires CMake 3.30+")
     endif()
-    set(SHADERMAKE_DXC_VK_PATH "${FOUNDATION_NRD_DXC}")
+    set(SHADERMAKE_FIND_COMPILERS OFF)
+    set(SHADERMAKE_SLANG_PATH "${SLANGC_EXECUTABLE}")
     set(NRD_STATIC_LIBRARY ON)
     set(NRD_EMBEDS_SPIRV_SHADERS ON)
     set(NRD_NORMAL_ENCODING 2) # R10G10B10A2_UNORM, as bound by RealtimePathtracer
     set(NRD_EMBEDS_DXIL_SHADERS OFF)
     set(NRD_EMBEDS_DXBC_SHADERS OFF)
     set(NRD_SUPPORTS_QUAD_INTRINSICS OFF)
-    set(SHADERMAKE_FIND_DXC OFF)
-    set(SHADERMAKE_FIND_FXC OFF)
     set(NRD_SHADERS_PATH "${CMAKE_CURRENT_BINARY_DIR}/NRDShaders")
+    # Changing the patch must also rerun FetchContent's patch step in an existing build.
+    set(nrd_patch "${FOUNDATION_ROOT_DIR}/ThirdParty/nrd-slang.patch")
+    file(SHA256 "${nrd_patch}" nrd_patch_hash)
+    set(nrd_build_patch "${CMAKE_CURRENT_BINARY_DIR}/nrd-${nrd_patch_hash}.patch")
+    configure_file("${nrd_patch}" "${nrd_build_patch}" COPYONLY)
     FetchContent_Declare(nrd
         GIT_REPOSITORY https://github.com/NVIDIA-RTX/NRD.git
         GIT_TAG v4.18.0
         GIT_SHALLOW TRUE
+        PATCH_COMMAND
+            "${GIT_EXECUTABLE}" restore --source=HEAD -- CMakeLists.txt Shaders/NRD.hlsli
+            COMMAND "${GIT_EXECUTABLE}" apply --ignore-whitespace "${nrd_build_patch}"
     )
     FetchContent_MakeAvailable(nrd)
     set_target_properties(NRD PROPERTIES ARCHIVE_OUTPUT_DIRECTORY "${nrd_BINARY_DIR}")
