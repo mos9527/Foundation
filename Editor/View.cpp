@@ -1,0 +1,330 @@
+#include "View.hpp"
+#include <RenderUtils/PSFullscreen.hpp>
+#include <Renderer/ProgressivePathtracer.hpp>
+#include <Renderer/Rasterizer.hpp>
+#include <Renderer/RealtimePathtracer.hpp>
+
+namespace Editor
+{
+    bool CameraView::Supports(Display mode) const
+    {
+        switch (mode)
+        {
+        case Display::Diffuse:
+        case Display::Specular:
+            return pipeline != Pipeline::Raster;
+        case Display::SampleCount:
+            return pipeline == Pipeline::Progressive;
+        case Display::Meshlet:
+        case Display::Overdraw:
+        case Display::LightTiles:
+        case Display::Matcap:
+            return pipeline == Pipeline::Raster;
+        case Display::SHARCGrid:
+        case Display::SHARCOccupancy:
+        case Display::SHARCRadiance:
+            return pipeline == Pipeline::Realtime && config.ptSharc;
+        default:
+            return true;
+        }
+    }
+    void CameraView::SetPipeline(Pipeline next)
+    {
+        if (next == pipeline)
+            return;
+        engineOutputs[int(pipeline)] = display;
+        pipeline = next;
+        display = Supports(engineOutputs[int(next)]) ? engineOutputs[int(next)] : Display::Rendered;
+        rebuild = true;
+    }
+    static bool UsesLighting(Display mode)
+    {
+        return mode == Display::Rendered || mode == Display::Diffuse || mode == Display::Specular ||
+            mode == Display::SampleCount;
+    }
+    void CameraView::SetDisplay(Display next)
+    {
+        if (next == display || !Supports(next))
+            return;
+        const bool lightingChanged = UsesLighting(display) != UsesLighting(next);
+        rebuild |=
+            pipeline == Pipeline::Raster || (pipeline == Pipeline::Realtime && config.ptDenoise && lightingChanged);
+        // Diffuse, specular and sample count inspect the same trace. Preserve its accumulation.
+        reset |= lightingChanged || !UsesLighting(next);
+        display = next;
+        if (pipeline != Pipeline::Raster)
+            ubo.dbgViewFlags = outputs[int(next)].flag;
+    }
+    void GraphSequence::Boundary(RHIDevice* device)
+    {
+        // All editor graphs use one graphics queue. A signal/wait pair gives separate graph submissions
+        // a memory dependency, including the compositor's read before the next camera overwrites its image.
+        RHIDeviceQueue::TimelinePair point{timeline.Get(), ++value};
+        RHIPipelineStage stage = RHIPipelineStageBits::TopOfPipe;
+        RHIDeviceQueue::SubmitDesc batches[] = {{.timelineSignals = {&point, 1}},
+                                                {.timelineWaits = {&point, 1}, .waitsStages = {&stage, 1}}};
+        device->GetDeviceQueue(RHIDeviceQueueType::Graphics)->Submit(batches);
+    }
+    void CameraView::Destroy()
+    {
+        if (image)
+            ImGui_ImplFoundation_RemoveImage(image);
+        image = 0;
+        imageView.Reset();
+        graph.reset();
+        pickSubmitted = false;
+        pickX = -1;
+        passes.clear();
+        edges.clear();
+        textures.clear();
+        memory.clear();
+        times.clear();
+    }
+    void CameraView::Build(RHIApplicationScopedHandle<RHIDevice> const& device, JobSystem* jobs, Scene& scene,
+                           RHIExtent2D size)
+    {
+        Destroy();
+        extent = size;
+        reset = true;
+        rebuild = false;
+        graph = ConstructUnique<Renderer>(GLOBAL_ALLOC, RendererDesc{.asyncCompute = false, .threadCount = 0}, device,
+                                          RHIDeviceHandle<RHISwapchain>{}, jobs, GLOBAL_ALLOC);
+        auto* r = graph.get();
+        r->BeginSetup();
+        RendererConfig cfg = config;
+        cfg.renderExtent = extent;
+        if (pipeline != Pipeline::Raster)
+            cfg.viewFlags = 0u;
+        const bool lighting = UsesLighting(display);
+        if (!lighting)
+        {
+            cfg.viewFlags = 0u;
+            cfg.ptDenoise = cfg.rasterDenoise = false;
+        }
+        cfg.ptRenderPaused = &tracePaused;
+        cfg.viewFlags |= outputs[int(display)].flag;
+        ubo.energyCompensation = cfg.energyCompensation;
+        ubo.dbgMaterialFlags = cfg.materialFlags;
+        ubo.ptPrimaryLightVisibility = cfg.ptPrimaryLightVisibility;
+        ubo.cameraHistoryFrame = UINT32_MAX;
+        if (display == Display::Matcap)
+        {
+            auto& tex = scene.matcaps[matcapIndex];
+            if (!tex.IsValid())
+            {
+                FTexture source(GLOBAL_ALLOC);
+                LoadRGBA8(source, r->GetApplication()->ResolveRelativePathBase(kMatcaps[matcapIndex].path));
+                scene.gpu->Upload(source, tex, kMatcaps[matcapIndex].label, true);
+            }
+            ubo.matcapTextureIndex = tex.index;
+        }
+        ubo.dbgViewFlags = cfg.viewFlags;
+        auto& lut = scene.viewLUTs[viewLUT];
+        if (!lut.IsValid())
+        {
+            auto entry = Postprocess::EnumerateViewLUTEntries(Postprocess::ViewLUTDomain::SDR)[viewLUT];
+            FTexture source(GLOBAL_ALLOC);
+            LoadDDS(source, r->GetApplication()->ResolveRelativePathBase(entry.path));
+            CHECK(scene.gpu->Upload(source, lut, entry.label, true) == GPUScene::Result::Ready);
+        }
+        const uint32_t lutIndex = lut.index;
+        auto sampler =
+            r->CreateSampler({.addressMode = {.u = RHIDeviceSampler::SamplerDesc::AddressMode::ClampToEdge,
+                                              .v = RHIDeviceSampler::SamplerDesc::AddressMode::ClampToEdge,
+                                              .w = RHIDeviceSampler::SamplerDesc::AddressMode::ClampToEdge}});
+        auto res = CreateGPUSceneRendererResources(r, scene.gpu.get());
+        res.accelerationStructuresPrepared = true;
+        RendererOutputs out{};
+        switch (pipeline)
+        {
+        case Pipeline::Raster:
+            {
+                RasterFeature features[2];
+                size_t count = 0;
+                if (lighting && enableGTAO)
+                    features[count++] = GTAOFeature(&gtao);
+                if (lighting && enableTAA)
+                    features[count++] = TAAFeature(&taa);
+                BuildRasterRenderGraph(r, &ubo, res, cfg, out, {features, count});
+                break;
+            }
+        case Pipeline::Progressive:
+            BuildProgressivePathTracerRenderGraph(r, &ubo, res, cfg, out);
+            break;
+        case Pipeline::Realtime:
+            BuildRealtimePathTracerRenderGraph(r, &ubo, res, cfg, out);
+            break;
+        }
+        constexpr auto format = RHIResourceFormat::R8G8B8A8Unorm;
+        auto final = r->CreateResource(
+            "Viewport color",
+            RHITextureDesc{.usage = RHITextureUsageBits::RenderTarget | RHITextureUsageBits::SampledImage,
+                           .extent = {size.x, size.y, 1},
+                           .format = format});
+        auto range = RHITextureSubresourceRange::Create();
+        RenderUtils::createPSFullscreenPassRTV(
+            r, "Viewport display", final, {.format = format, .range = range}, size,
+            [=](PassHandle p, Renderer* g)
+            {
+                g->BindShader(p, RHIShaderStageBits::Fragment, "fragMain",
+                              g->GetApplication()->ResolveRelativePathBase("Data/Shaders/EditorDisplay.spv"));
+                const bool debug = out.debugOutput != kInvalidHandle;
+                g->BindTextureSRV(p, debug ? out.debugOutput : out.diffuse, "diffuse",
+                                  RHIPipelineStageBits::FragmentShader,
+                                  {.format = debug ? format : out.aovFormat, .range = range});
+                g->BindTextureSRV(p, debug ? out.debugOutput : out.specular, "specular",
+                                  RHIPipelineStageBits::FragmentShader,
+                                  {.format = debug ? format : out.aovFormat, .range = range});
+                g->BindTextureSRV(p, out.instanceID, "ids", RHIPipelineStageBits::FragmentShader,
+                                  {.format = RHIResourceFormat::R32Uint, .range = range});
+                g->BindBufferUniform(p, out.globalUBO, RHIPipelineStageBits::FragmentShader, "globalParams");
+                g->BindTextureSRV(p, out.depth.Current(), "depth", RHIPipelineStageBits::FragmentShader,
+                                  {.format = RHIResourceFormat::D32SignedFloat,
+                                   .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)});
+                g->BindTextureSampler(p, sampler, "lutSampler");
+                g->BindDescriptorSetRead(p, "gTextures3D", res.textures3D->GetDescriptorSetLayout());
+                g->BindPushConstant(p, RHIShaderStageBits::Fragment, 0, 44);
+            },
+            [this, pool = res.textures3D, lutIndex](PassHandle p, Renderer* g, RHICommandList* cmd)
+            {
+                g->CmdBindDescriptorSet(p, cmd, "gTextures3D", pool->GetDescriptorSet());
+                struct
+                {
+                    float4 outline, grid;
+                    uint32_t selected, diagnostic, lut;
+                } pc{outlineColor, gridColor, uint32_t(selected), uint32_t(outputs[int(display)].flag), lutIndex};
+                g->CmdSetPushConstant(p, cmd, RHIShaderStageBits::Fragment, 0, pc);
+            });
+        readback = r->CreateResource("Picked instance",
+                                     RHIBufferDesc{.resource = {.heap = RHIDeviceHeapType::Readback,
+                                                                .hostAccess = RHIResourceHostAccess::ReadWrite,
+                                                                .coherent = true},
+                                                   .usage = RHIBufferUsageBits::StorageBuffer,
+                                                   .size = 4});
+        r->CreatePass(
+            "Pick instance", RHIDeviceQueueType::Graphics, 0,
+            [=, this](PassHandle p, Renderer* g)
+            {
+                g->MakePassUncullable(p);
+                g->BindShader(p, RHIShaderStageBits::Compute, "main",
+                              g->GetApplication()->ResolveRelativePathBase("Data/Shaders/EditorPick.spv"));
+                g->BindTextureSRV(p, out.instanceID, "ids", RHIPipelineStageBits::ComputeShader,
+                                  {.format = RHIResourceFormat::R32Uint, .range = range});
+                g->BindBufferUnordered(p, readback, RHIPipelineStageBits::ComputeShader, "result");
+                g->BindPushConstant(p, RHIShaderStageBits::Compute, 0, 8);
+            },
+            [this](PassHandle p, Renderer* g, RHICommandList* cmd)
+            {
+                if (pickX < 0)
+                    return;
+                uint32_t xy[] = {uint32_t(pickX), uint32_t(pickY)};
+                g->CmdSetPipeline(p, cmd);
+                g->CmdSetPushConstant(p, cmd, RHIShaderStageBits::Compute, 0, xy);
+                g->CmdDispatch(p, cmd, {1, 1, 1});
+            });
+        r->CreatePass(
+            "Expose viewport to ImGui", RHIDeviceQueueType::Graphics, 0, [=](PassHandle p, Renderer* g)
+            { g->BindTextureShaderRead(p, final, RHIPipelineStageBits::FragmentShader, range); }, FRecordDefault{});
+        r->EndSetup();
+        imageView = r->DerefResource(final).Get<RHITexture*>()->CreateTextureView({.format = format, .range = range});
+        image = ImGui_ImplFoundation_AddImage(imageView.Get());
+        r->DbgGetGraph(passes, edges);
+        r->DbgGetTexturePreviews(textures);
+        // Several passes can view the same logical texture. Keep one row per resource.
+        std::sort(textures.begin(), textures.end(),
+                  [](auto const& a, auto const& b) { return a.resourceHandle < b.resourceHandle; });
+        textures.erase(std::unique(textures.begin(), textures.end(),
+                                   [](auto const& a, auto const& b) { return a.resourceHandle == b.resourceHandle; }),
+                       textures.end());
+        r->DbgGetMemoryStatistics(memory);
+        Matrices(scene);
+    }
+    void CameraView::Matrices(Scene const& scene)
+    {
+        auto rot = rotation;
+        float3 pos = target + rot * float3(0, 0, distance);
+        float nearPlane = nearClip, vfov = radians(fov);
+        ubo.camEV = scene.exposure + exposureOffset;
+        ubo.cameraProjection = pipeline != Pipeline::Raster && sceneCamera < 0 ? uint32_t(projection) : 0;
+        ubo.focalDistance = focusDistance;
+        ubo.apertureBlades = blades;
+        ubo.apertureRotation = bladeRotation;
+        ubo.apertureRatio = lensRatio;
+        ubo.aperture = dof ? .001f * sensor / (4 * fstop * std::tan(vfov * .5f)) : 0.f;
+        if (sceneCamera >= 0 && sceneCamera < int(scene.cameras.size()))
+        {
+            auto const& c = scene.cameras[sceneCamera];
+            auto tr = Transform::FromMatrix(scene.nodes[c.node].world);
+            pos = tr.position;
+            rot = tr.rotation;
+            nearPlane = c.nearClip;
+            vfov = c.fov;
+            ubo.focalDistance = c.focus;
+            ubo.apertureBlades = c.blades;
+            ubo.apertureRotation = c.bladeRotation;
+            ubo.apertureRatio = c.apertureRatio;
+            ubo.aperture = 0.f;
+            if (c.fstop > 0)
+                ubo.aperture = .001f * c.sensor / (4 * c.fstop * std::tan(vfov * .5f));
+        }
+        auto proj = infinitePerspectiveRHReverseZ(vfov, float(extent.x) / extent.y, nearPlane);
+        float2 jitter{};
+        if (pipeline == Pipeline::Raster && enableTAA && display == Display::Rendered)
+        {
+            auto halton = [](uint32_t n, uint32_t base)
+            {
+                float v = 0, weight = 1;
+                for (; n; n /= base)
+                {
+                    weight /= float(base);
+                    v += float(n % base) * weight;
+                }
+                return v;
+            };
+            uint32_t index = ubo.accumulatedFrames % taa.sampleCount + 1;
+            jitter = (float2(halton(index, 2), halton(index, 3)) - .5f) * (2.f * taa.jitterSpread) /
+                float2(extent.x, extent.y);
+        }
+        UpdateRendererCameraUBO(ubo, uint32_t(graph->GetFrame()), viewMatrixRHReverseZ(pos, rot), proj, jitter);
+        ubo.camPosition = float4(pos, 0);
+        ubo.camDirection = float4(rot * float3(0, 0, -1), 0);
+        ubo.projPlanes = planeSymmetric(proj);
+        ubo.zNear = nearPlane;
+    }
+    int CameraView::Render(Scene& scene)
+    {
+        scene.gpu->UpdateUBO(ubo);
+        if (reset || lastRevision != scene.revision)
+        {
+            ubo.accumulatedFrames = 0;
+            if (reset)
+                ++ubo.ptDenoiseHistoryEpoch;
+            reset = false;
+        }
+        Matrices(scene);
+        tracePaused = pipeline == Pipeline::Progressive && ubo.accumulatedFrames > 0 &&
+            (paused || (sampleLimit > 0 && ubo.accumulatedFrames >= uint32_t(sampleLimit)));
+        lastRevision = scene.revision;
+        graph->BeginExecute();
+        int picked = -2;
+        if (pickSubmitted)
+        {
+            auto id = *graph->DerefResource(readback).Get<RHIBuffer*>()->Map<uint32_t>();
+            picked = id < pickNodes.size() ? pickNodes[id] : -1;
+        }
+        float ns = 0;
+        auto stamps = graph->DbgProfilePassTiming(graph->GetSync(), ns);
+        times.resize(stamps.size() / 2);
+        for (size_t i = 0; i < times.size(); i++)
+            times[i] = stamps[2 * i + 1] >= stamps[2 * i] ? double(stamps[2 * i + 1] - stamps[2 * i]) * ns * 1e-6 : 0;
+        if (pickX >= 0)
+            pickNodes = scene.instanceNodes;
+        graph->ExecuteFrame();
+        graph->EndExecute();
+        pickSubmitted = pickX >= 0;
+        pickX = -1;
+        if (!tracePaused)
+            ubo.accumulatedFrames += pipeline == Pipeline::Progressive ? ubo.ptSamplesPerPixel : 1;
+        return picked;
+    }
+} // namespace Editor

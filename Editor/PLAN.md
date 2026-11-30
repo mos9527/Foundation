@@ -1,0 +1,73 @@
+# Foundation editor implementation plan
+
+Build a desktop renderer debugger around one shared scene and one render graph per camera. The first usable build should let us pause a moving object, compare two cameras, and inspect a pass on the focused camera. That exercises the engine integration before the work expands into glTF import and animation.
+
+The native header starts with the text **Foundation**, then File, Edit, View, and Window. Remove the F mark and reclaim its space. The archived screenshots preserve the reviewed layouts, including the earlier mark. Their timings, object counts, and robot imagery are examples.
+
+## Workspace behavior
+
+| Action | Result |
+| --- | --- |
+| Focus or split a viewport | The graph, resource browser, and profiler follow the focused camera. Each pane names its camera, renderer, and displayed output. A second pane looking through the same camera can display another resource from the same graph. Give each camera one render extent and fit its image into each pane. |
+| Pick or manipulate an object | The hierarchy and inspector select the same scene object. Picking uses the clicked pane’s coordinates. Orbit, frame selection, and transform gizmos operate in that pane. Object selection and camera focus are independent. |
+| Switch to Animation | Keep the current selection and scene time. Show the evaluated mesh, joint overlay, and NLA tracks. Selecting a strip reveals its source clip, scene range, clip range, time scale, cyclic flag, and influence. |
+| Preview a source clip | Use clip-local time and show joint channels. Remember the arrangement playhead so returning to NLA restores the scene pose. Plain glTF animations enter through this same view. |
+| Press F3 | Search the commands available for the focused pane. The menu, shortcuts, and palette dispatch the same actions. Escape returns focus to that pane. |
+
+![Rendering workspace with two cameras and the raster graph](Design/rendering.png)
+
+[Animation and NLA](Design/animation-nla.png) · [Source clip preview](Design/animation-source-clip.png) · [F3 palette](Design/command-palette.png)
+
+The Inspector uses a searchable Properties rail with Render, Camera, Object, and Animation contexts. Render properties belong to the inspected camera. Pinning a camera keeps its settings visible while another viewport has focus. Each viewport has a renderer sphere row (Progressive PT, Realtime PT, Rasterizer) and a debug-view sphere row. The debug row and Render Properties share one selection per renderer per camera. Narrow panes put the remaining views in the arrow menu.
+
+### Controls carried forward from the deleted editor
+
+| Control | Current behavior |
+| --- | --- |
+| Camera navigation | Left-drag orbits. Holding the left button and pressing WASD starts first-person flight in that viewport. Mouse-look continues until button release. WASD moves in camera space, with Shift for 4× speed. Right-drag pans and the wheel zooms. Space toggles orbit/fly in Rendering and playback in Animation. A left click picks. G, R, and Q select move, rotate, and scale. |
+| Append scene | File → Append scene merges glTF nodes, materials, textures, lights, cameras, skins, clips, and NLA tracks. The destination keeps its environment, edits, camera bindings, and playhead. File → Open scene replaces the scene. |
+| Create scene items | Hierarchy → Add creates an empty or a directional, point, spot, disk, or rectangular light under the selection. A new light starts at the focused camera. Object Properties edits its shape, power, color, and shadows. |
+| Rendering | Camera A starts in Progressive PT when available. Camera B starts in raster normals for comparison. Camera graphs inherit the renderer defaults. RELAX is available for realtime tracing and sampled raster lighting in NRD builds. Its temporal history controls are in Render Properties. |
+
+The legacy comparison uses the parent of removal commit `3e7b599d`. The viewport compositor currently presents SDR. The former HDR presentation and image-export workflow, external LUT files, and the async-compute switch are still separate integration work. The camera graphs share scene resources across submissions on the graphics queue.
+
+## Engine integration
+
+| Owner | State and responsibility |
+| --- | --- |
+| Editor host | One SDL3 window, Vulkan device, Presenter, and ImGui context. A presentation graph composites the camera textures and draws the docked UI. Use the current SDL3/ImGui binding and its image registration and removal paths. [Working example](../Examples/ImGui.cpp) · [Backend](../ThirdParty/ImGui/Bindings/ImGui.hpp) |
+| Scene | CPU nodes with stable IDs, asset data, rest and evaluated transforms, skins, clips, NLA tracks, scene clock, and one `GPUScene`. Maintain a mapping from submitted instance IDs to editor IDs for each pickable scene revision. [GPUScene](../Source/Renderer/GPUScene.hpp) |
+| Camera | A headless `RenderCore::Renderer`, camera matrices, explicit nonzero `renderExtent`, config, UBO, outputs, and temporal state. Use Foundation’s raster, realtime PT, and progressive PT builders. Camera focus is a UI event. Moving a camera resets the histories affected by that movement. Editing a shared pose invalidates affected histories in every camera. [RenderCore](../Source/RenderCore/Renderer.hpp) · [Renderer outputs](../Source/Renderer/Renderer.hpp) |
+| Viewport | Camera binding, selected output or subresource, panel bounds, input focus, and overlays. Keep graph handles local to the graph generation that created them. Re-resolve resource selection and ImGui texture registration on rebuild. [Offscreen tonemapping example](../Examples/Renderer/Examples.cpp) |
+
+### Frame ownership and GPU synchronization
+
+1. Sample the scene clock once. Evaluate transforms and skins, commit scene tables, and schedule shared geometry history capture before writing deformed vertices. Update acceleration structures after deformation when a visible renderer needs them. Preserve stable instance motion IDs and each view’s own last consumed sample. [Dynamic geometry example](../Examples/Renderer/Dynamic.cpp) · [Motion history](../Source/Renderer/GPUScene/SceneTables.cpp)
+2. Give shared writes one owner. Today the path tracer builders schedule acceleration-structure updates internally, and can schedule light-BVH refits. Raster can also schedule an acceleration-structure update. Extract the shared preparation or add an already-prepared path, preserving the existing standalone builders for examples. A second camera must be able to read the same pose without capturing history or skinning it a second time. [GPUScene passes](../Source/Renderer/Renderer.cpp) · [Progressive PT](../Source/Renderer/ProgressivePathtracer.cpp) · [Realtime PT](../Source/Renderer/RealtimePathtracer.cpp) · [Raster](../Source/Renderer/Rasterizer.cpp)
+3. Render each visible camera offscreen, then present once. Start the two-camera proof on the graphics queue with explicit resource transitions and memory dependencies across submissions. `EndExecute()` submits work and can return while the GPU is busy. Account for **both** directions. The compositor waits for completed writes, and the next write or image retirement waits for its last reader. Track the same ordering for shared scene buffers. Validate before enabling cross-graph async compute. [Renderer execution](../Source/RenderCore/Renderer.cpp)
+4. On resize, rebuild the affected camera at its new drawable-pixel extent. Skip zero-sized panes. Retire the old output and descriptor after their last submission completes. For progressive rendering, keep sample accumulation running while the scene playhead is paused. A focus change preserves its sample count.
+
+## Implementation sequence
+
+| Milestone | Work | Acceptance check |
+| --- | --- | --- |
+| **1. One live viewport** | Add a desktop `Editor` CMake target behind `FOUNDATION_WITH_EDITOR`. Use the text-only header, a docked hierarchy and inspector, an orbit camera, and one rasterized scene built in code. Display the offscreen output through ImGui. Lift reusable production code out of example helpers where needed. | Build with examples disabled. Orbit, resize, minimize, restore, and close with Vulkan validation enabled. The viewport shows live geometry and follows the panel’s pixel dimensions. |
+| **2. Two cameras and a shared scene** | Implement the frame ownership above. Add split/focus, per-camera renderer selection, raster normals, and progressive PT where supported. Offer two raster views on devices without ray tracing. | Pause a moving mesh. Both cameras show the same pose. Resize B and orbit A independently. Switching focus retains camera settings and PT samples. Closing or reopening a pane produces no stale texture reads. |
+| **3. Renderer inspection and picking** | Populate the graph and resource list from `DbgGetGraph`, `DbgGetTexturePreviews`, and `DbgGetMemoryStatistics`. Fetch pass timings for the completed sync slot. Decode the octahedral normal in `GBuffer 1` for the Normals display. Use `RendererOutputs::instanceID` for asynchronous pixel picking. Add the selection outline, transform gizmos, and F3 commands. | Follow Dynamic GBuffer → GBuffer 1 → Lighting in a lit raster graph. Focus the PT camera and inspect its own passes. Pick the same object in either pane at different DPI and render scales. Discard delayed picks from an old scene or graph. [Debug queries](../Source/RenderCore/Renderer.hpp) · [GBuffer packing](../Source/Renderer/Shaders/EPSGBuffer.slang) |
+| **4. glTF scene and skin preview** | Use the vendored `cgltf` to import node hierarchy, meshes, materials, cameras, lights, skins, inverse bind matrices, and source clips. Evaluate STEP, LINEAR, and CUBICSPLINE channels in seconds. Use a CPU reference pose and skinning path against current dynamic geometry, then compare GPU deformation against it. Preserve authored lens, environment, lighting, material, and color-management data when present. | Open a static GLB, a skinned clip-only GLB, and a Foundation export. Check bind pose, non-identity mesh transforms, normals, and a sampled joint in raster and PT. The skeleton overlay and picking follow the deformed mesh. A failed import leaves the previous scene usable. [Patched glTF parser](../ThirdParty/cgltf.h) |
+| **5. NLA and transport** | Consume `EXT_foundation_animation` from the parser. Add play/pause, step, scrub, frame/seconds display, loop range, track mute, strip selection, and single-clip preview. Keep preview edits in the editor session. | Verify sparse channel blending, nonzero source starts, adjacent strip endpoints, cyclic and clamped strips, partial influence, and backward scrubs. Returning from clip preview restores the arrangement. |
+
+### Animation reference cases
+
+The Blender extension stores time in seconds. Start at the rest pose and evaluate unmuted tracks in array order, from low to high priority. Apply each active strip to the channels it actually drives. Replace blends translation and scale linearly and rotations on the shortest arc. Use the documented inclusive strip endpoints and array order at a shared endpoint. Preserve authored sampler times when mapping from scene time to the source window. [Blender extension and evaluation rules](https://github.com/mos9527/Foundation-Blender-IO/blob/09a62ca68885601bf1c0cd0947a50b021164fefe/EXT_foundation_animation.md)
+
+- **Mockup sanity check.** At 24 fps, frame 42 is 1.75 s. For the selected Sweep strip starting at frame 24, a 0–1 s source window at 1× gives clip time 0.75 s, or source frame 18. Both workspaces should display the same pose there.
+- **Real regression asset.** Git object `35a959b0:Examples/Samples/demo.glb` contains a 120-joint skin, six animations, and three NLA tracks with six strips in total. Extract a local test copy from history. Use the Blender export as the NLA fixture and a Unity export for the environment, lights, and color-management extensions documented by the Unity fork. [Historical asset](https://github.com/mos9527/Foundation/blob/35a959b0/Examples/Samples/demo.glb) · [Unity fork extensions](https://github.com/mos9527/Foundation-glTFast/blob/a6eae774e9ab91ff80c165dd5d784526bad4a6b2/README.md)
+- **Historical code.** The final pre-removal editor at `d3946716` provides reference UI, gizmos, and scene import. Animation had already been removed in `bdc2ea1d`. Use `35a959b0` for NLA evaluation and `fc4faaea` for the graph-based skinning integration. [Previous editor](https://github.com/mos9527/Foundation/tree/d3946716/Editor) · [NLA evaluator](https://github.com/mos9527/Foundation/blob/35a959b0/Editor/Runtime/Animation.cpp) · [Skinning change](https://github.com/mos9527/Foundation/commit/fc4faaea)
+
+## Preserved visual references
+
+The three workspace captures and palette above are the locally available design exports. The progressive-camera focus state is represented by the interaction and acceptance checks above. Its Figma export was unavailable when the design was reviewed.
+
+- **User references.** [Unity timeline](Design/References/unity-timeline.png) · [Camera inspector](Design/References/unity-camera-inspector.png) · [Blender render properties](Design/References/blender-render-properties.png) · [Viewport shading](Design/References/blender-viewport-shading.png) · [Shading spheres](Design/References/blender-shading-controls.png) · [Picking and gizmos](Design/References/blender-gizmos-and-picking.png) · [Command palette](Design/References/blender-command-palette.png)
+- **Viewport artwork.** [Rendered robot](Design/Viewport/robot-rendered.png) · [Normals](Design/Viewport/robot-normals.png) · [Rig overlay](Design/Viewport/robot-rig.png)

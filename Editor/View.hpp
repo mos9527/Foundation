@@ -1,0 +1,126 @@
+#pragma once
+#include <Bindings/ImGui.hpp>
+#include <Math/ModelViewProjection.hpp>
+#include <Renderer/Postprocess.hpp>
+#include <Renderer/Rasterizer/GTAO.hpp>
+#include <Renderer/Rasterizer/TAA.hpp>
+#include <Renderer/Tables/Matcaps.hpp>
+#include "Scene.hpp"
+
+namespace Editor
+{
+    enum class Pipeline
+    {
+        Raster,
+        Progressive,
+        Realtime
+    };
+    enum class Display
+    {
+        Rendered,
+        Normals,
+        BaseColor,
+        Position,
+        TextureLOD,
+        Diffuse,
+        Specular,
+        SampleCount,
+        Meshlet,
+        Overdraw,
+        LightTiles,
+        Matcap,
+        SHARCGrid,
+        SHARCOccupancy,
+        SHARCRadiance,
+        Count
+    };
+    enum class LeftDrag
+    {
+        None,
+        Orbit,
+        Fly
+    };
+    struct CameraView
+    {
+        Pipeline pipeline{Pipeline::Raster};
+        Display display{Display::Rendered};
+        Array<Display, 3> engineOutputs{};
+        bool Supports(Display mode) const;
+        void SetPipeline(Pipeline next);
+        void SetDisplay(Display next);
+        float3 target{0, 1.35f, 0};
+        quat rotation{quat(float3(-.18f, .38f, 0))};
+        float distance{5.8f}, fov{60}, nearClip{.1f}, moveSpeed{2}, orbitDistance{1};
+        LeftDrag leftDrag{LeftDrag::None};
+        bool panDrag{};
+        bool dof{};
+        float fstop{2.8f}, sensor{36};
+        int sceneCamera{-1}, projection{};
+        float focusDistance{10}, bladeRotation{}, lensRatio{1};
+        uint32_t blades{};
+        RHIExtent2D extent{};
+        RendererConfig config{};
+        RendererUBO ubo{};
+        GTAOConfig gtao{};
+        TAAConfig taa{};
+        bool enableGTAO{true}, enableTAA{true};
+        int matcapIndex{kDefaultMatcap};
+        int viewLUT{Postprocess::GetDefaultViewLUTIndex(Postprocess::ViewLUTDomain::SDR)};
+        int sampleLimit{};
+        bool paused{}, tracePaused{};
+        int resolutionPercent{100}, pendingScale{100};
+        float exposureOffset{};
+        UniquePtr<Renderer> graph;
+        RHITextureScopedHandle<RHITextureView> imageView;
+        ImTextureID image{};
+        ResourceHandle readback{kInvalidHandle};
+        int pickX{-1}, pickY{}, selected{-1};
+        bool visible{}, pickSubmitted{}, rebuild{true}, reset{true};
+        uint64_t lastRevision{};
+        Vector<Renderer::DebugGraphNode> passes{GLOBAL_ALLOC};
+        Vector<Renderer::DebugGraphEdge> edges{GLOBAL_ALLOC};
+        Vector<Renderer::TexturePreviewStat> textures{GLOBAL_ALLOC};
+        String inspectedResource;
+        Vector<int> pickNodes{GLOBAL_ALLOC};
+        float4 outlineColor{}, gridColor{};
+        Vector<Renderer::MemoryStat> memory{GLOBAL_ALLOC};
+        Vector<double> times{GLOBAL_ALLOC};
+        void Destroy();
+        void Build(RHIApplicationScopedHandle<RHIDevice> const& device, JobSystem* jobs, Scene& scene,
+                   RHIExtent2D size);
+        void Matrices(Scene const& scene);
+        int Render(Scene& scene);
+    };
+    inline constexpr char const* pipelineNames[] = {"Rasterizer", "Progressive PT", "Realtime PT"};
+    struct OutputInfo
+    {
+        const char* name;
+        ViewFlags flag;
+    };
+    inline const OutputInfo outputs[] = {{"Rendered", 0u},
+                                         {"Normals", ViewFlagsBits::Normal},
+                                         {"Base color", ViewFlagsBits::BaseColor},
+                                         {"World position", ViewFlagsBits::Position},
+                                         {"Texture LOD", ViewFlagsBits::TextureLOD},
+                                         {"Diffuse", ViewFlagsBits::AOVDiffuse},
+                                         {"Specular", ViewFlagsBits::AOVSpecular},
+                                         {"Sample count", ViewFlagsBits::AOVSampleCount},
+                                         {"Meshlets", ViewFlagsBits::Meshlet},
+                                         {"Overdraw", ViewFlagsBits::Overdraw},
+                                         {"Light tiles", ViewFlagsBits::LightTiles},
+                                         {"Matcap", ViewFlagsBits::Matcap},
+                                         {"SHARC grid", ViewFlagsBits::SHARCGrid},
+                                         {"SHARC occupancy", ViewFlagsBits::SHARCOccupancy},
+                                         {"SHARC radiance", ViewFlagsBits::SHARCRadiance}};
+    static_assert(std::size(outputs) == size_t(Display::Count));
+    bool ShadingRow(CameraView& view, bool engines, bool rayQueries);
+    bool PipelineCombo(CameraView& view, bool rayQueries);
+    bool DisplayCombo(CameraView& view);
+
+    struct GraphSequence
+    {
+        RHIDeviceScopedHandle<RHIDeviceSemaphore> timeline;
+        size_t value{};
+        void Boundary(RHIDevice* device);
+    };
+} // namespace Editor

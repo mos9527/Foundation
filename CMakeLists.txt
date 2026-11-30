@@ -180,6 +180,12 @@ endif()
 # for the APK), but docking/keyboard/mouse IO isn't wired up yet. We build the
 # library so Example_ImGui links; on-device IO is handled later.
 add_subdirectory(ThirdParty/ImGui)
+if (NOT ANDROID)
+    option(FOUNDATION_WITH_EDITOR "Build the desktop renderer editor" ON)
+    if (FOUNDATION_WITH_EDITOR)
+        add_subdirectory(Editor)
+    endif ()
+endif ()
 if (FOUNDATION_WITH_EXAMPLES)
     add_subdirectory(Examples)
 endif ()

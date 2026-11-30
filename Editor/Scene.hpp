@@ -1,0 +1,132 @@
+#pragma once
+#include <Renderer/Mesh.hpp>
+#include <Renderer/Renderer.hpp>
+
+namespace Editor
+{
+    struct Transform
+    {
+        float3 position{0};
+        quat rotation{0, 0, 0, 1};
+        float3 scale{1};
+        mat4 Matrix() const;
+        static Transform FromMatrix(mat4 const& value);
+    };
+    struct Node
+    {
+        String name;
+        int parent{-1};
+        Transform rest{}, pose{};
+        mat4 world{1};
+        bool joint{};
+        bool visible{true};
+    };
+    struct Skin
+    {
+        Vector<int> joints{GLOBAL_ALLOC};
+        Vector<mat4> inverseBind{GLOBAL_ALLOC};
+    };
+    struct Mesh
+    {
+        int node{}, material{}, skin{-1};
+        GeometryHandle geometry{};
+        Vector<FVertex> vertices{GLOBAL_ALLOC};
+        Vector<uint32_t> indices{GLOBAL_ALLOC};
+        Vector<glm::uvec4> joints{GLOBAL_ALLOC};
+        Vector<float4> weights{GLOBAL_ALLOC};
+        Vector<mat4> palette{GLOBAL_ALLOC};
+        Vector<FQVertex> packed{GLOBAL_ALLOC};
+    };
+    enum class ChannelPath
+    {
+        Translation,
+        Rotation,
+        Scale
+    };
+    enum class Interpolation
+    {
+        Step,
+        Linear,
+        Cubic
+    };
+    struct Channel
+    {
+        int node{};
+        ChannelPath path{};
+        Interpolation interpolation{};
+        Vector<float> times{GLOBAL_ALLOC};
+        Vector<float4> values{GLOBAL_ALLOC};
+    };
+    struct Clip
+    {
+        String name;
+        Vector<Channel> channels{GLOBAL_ALLOC};
+        float start{}, end{};
+    };
+    struct Strip
+    {
+        int clip{};
+        float start{}, end{}, clipStart{}, clipEnd{}, rate{1}, influence{1};
+        bool cyclic{};
+    };
+    struct Track
+    {
+        String name;
+        bool mute{};
+        Vector<Strip> strips{GLOBAL_ALLOC};
+    };
+    struct SceneCamera
+    {
+        int node;
+        float fov, nearClip, sensor, fstop, focus;
+        unsigned blades{};
+        float bladeRotation{}, apertureRatio{1};
+    };
+    inline constexpr char const* lightNames[] = {"Empty", "Directional", "Point", "Spot", "Disk", "Rect"};
+    struct SceneLight
+    {
+        int node;
+        GSLight light;
+        bool normalizePower{true};
+        void SetType(uint32_t type);
+    };
+
+    struct SceneData
+    {
+        bool Load(char const* path, String& error);
+        void Append(SceneData&& incoming);
+        Vector<SharedPtr<FTexture>> textures{GLOBAL_ALLOC};
+        SharedPtr<FTexture> environmentMap;
+        bool emissiveNEE{true};
+        String name;
+        Vector<Node> nodes{GLOBAL_ALLOC};
+        Vector<int> order{GLOBAL_ALLOC};
+        Vector<Mesh> meshes{GLOBAL_ALLOC};
+        Vector<Skin> skins{GLOBAL_ALLOC};
+        Vector<GSMaterial> materials{GLOBAL_ALLOC};
+        Vector<Clip> clips{GLOBAL_ALLOC};
+        Vector<Track> tracks{GLOBAL_ALLOC};
+        Vector<SceneCamera> cameras{GLOBAL_ALLOC};
+        Vector<SceneLight> lights{GLOBAL_ALLOC};
+        Vector<int> instanceNodes{GLOBAL_ALLOC};
+        float3 environment{0.32f, 0.38f, 0.45f};
+        float environmentPower{1}, environmentAzimuth{};
+        float exposure{};
+        int sdrViewLUT{-1};
+    };
+    class Scene : public SceneData
+    {
+    public:
+        Scene(RHIDevice* device, JobSystem* jobs);
+        void MakeDemo();
+        bool Upload(String& error, float time = 0, int soloClip = -1);
+        void Evaluate(float seconds, int soloClip = -1);
+        void Commit(bool initial);
+        float Duration() const;
+        int FirstInstance(int node) const;
+        UniquePtr<GPUScene> gpu;
+        Map<int, TextureHandle> matcaps{GLOBAL_ALLOC}, viewLUTs{GLOBAL_ALLOC};
+        Vector<TextureHandle> textureHandles{GLOBAL_ALLOC};
+        uint64_t revision{};
+    };
+} // namespace Editor

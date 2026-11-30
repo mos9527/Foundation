@@ -97,6 +97,8 @@ void BuildGPUSceneAccelerationStructureUpdatePass(Renderer* renderer, RendererRe
 {
     CHECK(renderer);
     CHECK(resources.scene);
+    if (resources.accelerationStructuresPrepared)
+        return;
     renderer->CreatePass(
         "GPUScene Acceleration Structure Update", RHIDeviceQueueType::Compute, 0u,
         [=](PassHandle self, Renderer* r)

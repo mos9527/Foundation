@@ -1,0 +1,58 @@
+import ICommon;
+import IFlags;
+import IPostprocess;
+public Texture3D<float4> gTextures3D[];
+SamplerState lutSampler;
+uniform UBO globalParams;
+Texture2D<float> depth;
+Texture2D<float4> diffuse;
+Texture2D<float4> specular;
+Texture2D<uint> ids;
+struct Display { float4 outline; float4 grid; uint selected; uint diagnostic; uint lut; };
+[[vk::push_constant]] Display pc;
+
+[shader("fragment")]
+float4 fragMain(float2 uv : TEXCOORD0) : SV_Target
+{
+    uint w, h;
+    ids.GetDimensions(w, h);
+    int2 hi = int2(w, h) - 1;
+    int2 p = clamp(int2(uv * float2(w, h)), 0, hi);
+    uint mode = pc.diagnostic;
+    float4 d = diffuse[p];
+    float3 rgb = d.rgb;
+    if (mode == 0) rgb += specular[p].rgb;
+    else if (mode == uint(ViewFlagsBits.AOVSpecular)) rgb = specular[p].rgb;
+    else if (mode == uint(ViewFlagsBits.AOVSampleCount))
+    {
+        float ratio = saturate(d.a / max(1.0, float(globalParams.accumulatedFrames + globalParams.ptSamplesPerPixel)));
+        rgb = saturate(float3(2 * ratio - 1, 1 - abs(2 * ratio - 1), 1 - 2 * ratio));
+    }
+    if (!mode || mode == uint(ViewFlagsBits.AOVDiffuse) || mode == uint(ViewFlagsBits.AOVSpecular) || mode == uint(ViewFlagsBits.SHARCRadiance))
+    {
+        PostprocessInfo pp; pp.Exposure = globalParams.camEV;
+        rgb = Postprocess(rgb, pp, gTextures3D[NonUniformResourceIndex(pc.lut)], lutSampler);
+    }
+    if (pc.grid.a > 0.0)
+    {
+        float2 ndc = float2(uv.x * 2 - 1, 1 - uv.y * 2);
+        float4 nearPoint = mul(globalParams.inverseViewProj, float4(ndc, 1, 1));
+        float3 origin = globalParams.camPosition.xyz;
+        float3 ray = nearPoint.xyz / nearPoint.w - origin;
+        float t = -origin.y / (abs(ray.y) < 1e-7 ? 1e-7 : ray.y);
+        float3 world = origin + ray * t;
+        float2 cell = world.xz * 2.0;
+        float2 footprint = max(fwidth(cell), 1e-4);
+        float2 edge = abs(frac(cell + .5) - .5) / footprint;
+        float line = saturate(1.0 - min(edge.x, edge.y));
+        float fade = saturate(1.0 - max(footprint.x, footprint.y) * 2.0);
+        // Reverse-Z: the near-plane ray reaches the floor at scene depth 1/t.
+        if (t >= 1 && 1.0/t >= depth[p])
+            rgb = lerp(rgb, pc.grid.rgb, line * fade * pc.grid.a);
+    }
+    if (pc.selected != ~0u && ids[p] != pc.selected &&
+        (ids[max(p - int2(1,0), 0)] == pc.selected || ids[min(p + int2(1,0), hi)] == pc.selected ||
+         ids[max(p - int2(0,1), 0)] == pc.selected || ids[min(p + int2(0,1), hi)] == pc.selected))
+        rgb = lerp(rgb, pc.outline.rgb, pc.outline.a);
+    return float4(rgb, 1);
+}

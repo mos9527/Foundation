@@ -1,0 +1,185 @@
+#include "Style.hpp"
+#include "View.hpp"
+
+namespace Editor
+{
+    namespace
+    {
+        enum class Glyph
+        {
+            Gloss,
+            Stripes,
+            Grid,
+            Solid,
+            Half,
+            Target,
+            Rings,
+            Diffuse,
+            Specular,
+            Dots,
+            Facets,
+            Layers,
+            Tiles,
+            Cap,
+            Cells,
+            Occupancy,
+            Energy
+        };
+        constexpr Glyph outputGlyphs[] = {Glyph::Gloss,  Glyph::Half,      Glyph::Solid,    Glyph::Target,
+                                          Glyph::Rings,  Glyph::Diffuse,   Glyph::Specular, Glyph::Dots,
+                                          Glyph::Facets, Glyph::Layers,    Glyph::Tiles,    Glyph::Cap,
+                                          Glyph::Cells,  Glyph::Occupancy, Glyph::Energy};
+        static_assert(std::size(outputGlyphs) == std::size(outputs));
+        void Sphere(ImDrawList* dl, ImVec2 c, float r, Glyph glyph)
+        {
+            ImU32 ink = ImGui::GetColorU32(ImGuiCol_Text);
+            ImU32 shade = ImGui::GetColorU32(ImGuiCol_TextDisabled, .75f);
+            auto point = [&](float x, float y) { return ImVec2(c.x + r * x, c.y + r * y); };
+            auto line = [&](float x, float y, float u, float v)
+            { dl->AddLine(point(x, y), point(u, v), ink, r * .14f); };
+            dl->AddCircleFilled(c, r, shade, 24);
+            switch (glyph)
+            {
+            case Glyph::Solid:
+                dl->AddCircleFilled(c, r, ink, 24);
+                break;
+            case Glyph::Half:
+            case Glyph::Diffuse:
+                dl->PathArcTo(c, r, glyph == Glyph::Half ? .78f : 2.35f, glyph == Glyph::Half ? 3.92f : 5.49f, 16);
+                dl->PathFillConvex(ink);
+                break;
+            case Glyph::Gloss:
+            case Glyph::Specular:
+            case Glyph::Cap:
+                dl->AddEllipseFilled(point(-.25f, -.38f), {r * .44f, r * .22f}, ink, -.56f, 12);
+                if (glyph == Glyph::Gloss)
+                    dl->AddCircleFilled(point(.48f, .48f), r * .14f, ink);
+                if (glyph == Glyph::Cap)
+                    line(-.76f, .46f, .76f, .46f);
+                break;
+            case Glyph::Grid:
+            case Glyph::Cells:
+            case Glyph::Tiles:
+                dl->AddEllipse(c, {r * .45f, r}, ink, 0, 20, r * .14f);
+                line(-.94f, 0, .94f, 0);
+                if (glyph != Glyph::Grid)
+                    line(-.75f, -.53f, .75f, -.53f);
+                if (glyph == Glyph::Tiles)
+                    line(-.75f, .53f, .75f, .53f);
+                break;
+            case Glyph::Rings:
+            case Glyph::Target:
+                dl->AddCircle(c, r * .5f, ink, 18, r * .14f);
+                if (glyph == Glyph::Target)
+                {
+                    line(-.9f, 0, .9f, 0);
+                    line(0, -.9f, 0, .9f);
+                }
+                break;
+            case Glyph::Dots:
+            case Glyph::Occupancy:
+                for (int i = -1; i <= 1; ++i)
+                    for (int j = -1; j <= 1; ++j)
+                        dl->AddCircleFilled(point(.51f * i, .51f * j), r * (glyph == Glyph::Dots ? .1f : .19f), ink, 8);
+                break;
+            case Glyph::Facets:
+                line(-.82f, .44f, 0, -.87f);
+                line(0, -.87f, .82f, .44f);
+                line(.82f, .44f, -.82f, .44f);
+                break;
+            case Glyph::Stripes:
+            case Glyph::Layers:
+            case Glyph::Energy:
+                for (int i = -1; i <= 1; ++i)
+                {
+                    float a = .38f * i, b = std::sqrt(.83f - a * a);
+                    if (glyph == Glyph::Layers)
+                        line(-b, a, b, a);
+                    else
+                        line((a - b) * .707f, (a + b) * .707f, (a + b) * .707f, (a - b) * .707f);
+                }
+                if (glyph == Glyph::Energy)
+                    dl->AddCircleFilled(c, r * .34f, ink);
+                break;
+            }
+            dl->AddCircle(c, r, ink, 24, r * .13f);
+        }
+    } // namespace
+    bool ShadingRow(CameraView& v, bool engines, bool rayQueries)
+    {
+        constexpr Pipeline engineOrder[] = {Pipeline::Progressive, Pipeline::Realtime, Pipeline::Raster};
+        constexpr Glyph engineGlyphs[] = {Glyph::Gloss, Glyph::Stripes, Glyph::Grid};
+        float side = ImGui::GetFrameHeight();
+        float available = ImGui::GetContentRegionAvail().x;
+        int slots = std::max(1, int(available / (side + UI::Pixels(1))));
+        int visible = 0;
+        bool changed = false;
+        ImGui::PushID(engines ? "Engines" : "Debug views");
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {UI::Pixels(1), ImGui::GetStyle().ItemSpacing.y});
+        int total = engines ? 3 : 0;
+        if (!engines)
+            for (int i = 0; i < int(Display::Count); ++i)
+                total += v.Supports(Display(i));
+        bool overflow = total > slots;
+        bool menu = false;
+        for (int i = 0; i < (engines ? 3 : int(Display::Count)); ++i)
+        {
+            if (!engines && !v.Supports(Display(i)))
+                continue;
+            if (overflow && visible == slots - 1)
+            {
+                if (visible)
+                    ImGui::SameLine();
+                if (ImGui::ArrowButton("More", ImGuiDir_Down))
+                    ImGui::OpenPopup("Choices");
+                ImGui::SetItemTooltip("%s", engines ? "More renderers" : "More debug views");
+                menu = ImGui::BeginPopup("Choices");
+                if (!menu)
+                    break;
+            }
+            Pipeline engine = engines ? engineOrder[i] : v.pipeline;
+            const char* label = engines ? pipelineNames[int(engine)] : outputs[i].name;
+            bool active = engines ? v.pipeline == engine : v.display == Display(i);
+            bool enabled = !engines || engine == Pipeline::Raster || rayQueries;
+            ImGui::BeginDisabled(!enabled);
+            bool clicked;
+            if (menu)
+                clicked = ImGui::MenuItem(label, nullptr, active);
+            else
+            {
+                if (visible)
+                    ImGui::SameLine();
+                ImGui::PushStyleColor(ImGuiCol_Button,
+                                      ImGui::GetStyleColorVec4(active ? ImGuiCol_HeaderActive : ImGuiCol_FrameBg));
+                ImGui::PushID(label);
+                clicked = ImGui::Button("##sphere", {side, side});
+                ImGui::PopID();
+                ImGui::PopStyleColor();
+                ImVec2 min = ImGui::GetItemRectMin();
+                auto* draw = ImGui::GetWindowDrawList();
+                Sphere(draw, {min.x + side * .5f, min.y + side * .48f}, side * .30f,
+                       engines ? engineGlyphs[i] : outputGlyphs[i]);
+                if (active)
+                    draw->AddLine({min.x + 1, min.y + side - 1}, {min.x + side - 1, min.y + side - 1},
+                                  ImGui::GetColorU32(ImGuiCol_TabSelectedOverline), UI::Pixels(2));
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                    ImGui::SetTooltip("%s%s", label, enabled ? "" : " (requires ray queries)");
+            }
+            ImGui::EndDisabled();
+            if (clicked && !active)
+            {
+                if (engines)
+                    v.SetPipeline(engine);
+                else
+                    v.SetDisplay(Display(i));
+                changed = true;
+            }
+            ++visible;
+        }
+        if (menu)
+            ImGui::EndPopup();
+        ImGui::PopStyleVar();
+        ImGui::PopID();
+        return changed;
+    }
+} // namespace Editor

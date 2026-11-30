@@ -1,0 +1,750 @@
+#include <Fonts/PlexSansIcon.h>
+#include <imgui_internal.h>
+#include "Style.hpp"
+#include "Workspace.hpp"
+
+namespace Editor
+{
+    bool PipelineCombo(CameraView& v, bool rayQueries)
+    {
+        bool changed = false;
+        if (ImGui::BeginCombo("##engine", pipelineNames[int(v.pipeline)]))
+        {
+            for (int i = 0; i < IM_ARRAYSIZE(pipelineNames); ++i)
+            {
+                ImGui::BeginDisabled(i != 0 && !rayQueries);
+                if (ImGui::Selectable(pipelineNames[i], int(v.pipeline) == i) && int(v.pipeline) != i)
+                {
+                    v.SetPipeline(Pipeline(i));
+                    changed = v.rebuild = true;
+                }
+                if (i != 0 && !rayQueries)
+                    ImGui::SetItemTooltip("Requires hardware ray queries");
+                ImGui::EndDisabled();
+            }
+            ImGui::EndCombo();
+        }
+        return changed;
+    }
+
+    bool DisplayCombo(CameraView& v)
+    {
+        bool changed = false;
+        if (ImGui::BeginCombo("##output", outputs[int(v.display)].name))
+        {
+            for (int i = 0; i < int(Display::Count); ++i)
+                if (v.Supports(Display(i)) && ImGui::Selectable(outputs[i].name, int(v.display) == i) &&
+                    int(v.display) != i)
+                {
+                    v.SetDisplay(Display(i));
+                    changed = true;
+                }
+            ImGui::EndCombo();
+        }
+        return changed;
+    }
+
+    namespace
+    {
+        struct Sections
+        {
+            const char* query;
+            bool found{}, inSection{};
+
+            void EndSection()
+            {
+                if (inSection)
+                {
+                    ImGui::EndChild();
+                    inSection = false;
+                }
+            }
+
+            bool Matches(const char* name, const char* settings) const
+            {
+                return !*query || ImStristr(name, nullptr, query, nullptr) ||
+                    ImStristr(settings, nullptr, query, nullptr);
+            }
+
+            bool Show(const char* name, const char* settings, bool initiallyOpen = true)
+            {
+                EndSection();
+                if (!Matches(name, settings))
+                    return false;
+                found = true;
+                ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, UI::Pixels(4));
+                ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, UI::Pixels(1));
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(UI::Pixels(7), UI::Pixels(4)));
+                ImGui::PushStyleColor(ImGuiCol_ChildBg, ImGui::GetStyleColorVec4(ImGuiCol_MenuBarBg));
+                bool visible = ImGui::BeginChild(name, {0, 0},
+                                                 ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY |
+                                                     ImGuiChildFlags_AlwaysAutoResize,
+                                                 ImGuiWindowFlags_NoScrollbar);
+                ImGui::PopStyleColor();
+                ImGui::PopStyleVar(3);
+                inSection = true;
+                if (!visible)
+                    return false;
+                if (*query)
+                    ImGui::SetNextItemOpen(true);
+                ImGui::PushStyleColor(ImGuiCol_Header, ImGui::GetStyleColorVec4(ImGuiCol_TableHeaderBg));
+                bool open = ImGui::CollapsingHeader(name, initiallyOpen ? ImGuiTreeNodeFlags_DefaultOpen : 0);
+                ImGui::PopStyleColor();
+                return open;
+            }
+        };
+
+        bool UIntSlider(const char* id, uint32_t& value, uint32_t low, uint32_t high)
+        {
+            return ImGui::SliderScalar(id, ImGuiDataType_U32, &value, &low, &high, "%u", ImGuiSliderFlags_AlwaysClamp);
+        }
+
+        bool FloatProperty(const char* name, float& value, float lo, float hi, const char* format = "%.2f",
+                           ImGuiSliderFlags flags = 0)
+        {
+            ImGui::PushID(name);
+            UI::Property(name);
+            bool changed = ImGui::SliderFloat("##value", &value, lo, hi, format, flags | ImGuiSliderFlags_AlwaysClamp);
+            ImGui::PopID();
+            return changed;
+        }
+        bool UIntProperty(const char* name, uint32_t& value, uint32_t lo, uint32_t hi)
+        {
+            ImGui::PushID(name);
+            UI::Property(name);
+            bool changed = UIntSlider("##value", value, lo, hi);
+            ImGui::PopID();
+            return changed;
+        }
+
+        template <typename Flags, typename Bit>
+        bool Flag(const char* label, Flags& flags, Bit bit)
+        {
+            auto mask = to_integer(bit);
+            bool enabled = bool(flags & mask);
+            if (!ImGui::Checkbox(label, &enabled))
+                return false;
+            if (enabled)
+                flags |= mask;
+            else
+                flags &= ~mask;
+            return true;
+        }
+
+        void RenderProperties(Workspace& w, CameraView& v, Sections& sections)
+        {
+            auto& cfg = v.config;
+            auto& ubo = v.ubo;
+            const auto& caps = w.device->GetCapabilities();
+            if (sections.Matches("Render engine", pipelineNames[int(v.pipeline)]))
+            {
+                sections.found = true;
+                UI::Property("Render engine");
+                PipelineCombo(v, caps.raytracingInline);
+            }
+            bool raster = v.pipeline == Pipeline::Raster, progressive = v.pipeline == Pipeline::Progressive;
+            if (sections.Show("Viewport", "debug views display output resolution render scale extent matcap"))
+            {
+                UI::Property("Display");
+                DisplayCombo(v);
+                if (v.display == Display::Matcap)
+                {
+                    UI::Property("Matcap");
+                    if (ImGui::BeginCombo("##matcap", kMatcaps[v.matcapIndex].label))
+                    {
+                        for (int i = 0; i < kMatcapCount; ++i)
+                            if (ImGui::Selectable(kMatcaps[i].label, v.matcapIndex == i))
+                            {
+                                v.matcapIndex = i;
+                                v.rebuild = true;
+                            }
+                        ImGui::EndCombo();
+                    }
+                }
+                UI::Property("Render scale");
+                ImGui::SliderInt("##scale", &v.pendingScale, 25, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp);
+                if (ImGui::IsItemDeactivatedAfterEdit())
+                    v.resolutionPercent = v.pendingScale;
+                if (!ImGui::IsItemActive())
+                    v.pendingScale = v.resolutionPercent;
+                UI::Property("Extent");
+                ImGui::Text("%u x %u", v.extent.x, v.extent.y);
+            }
+            if (raster)
+            {
+                if (sections.Show("Culling", "frustum occlusion backfaces backface"))
+                {
+                    v.rebuild |= Flag("Frustum culling", cfg.cullFlags, CullFlagsBits::Frustum);
+                    v.rebuild |= Flag("Occlusion culling", cfg.cullFlags, CullFlagsBits::Occlusion);
+                    v.rebuild |= Flag("Backface culling", cfg.cullFlags, CullFlagsBits::Backface);
+                }
+                if (sections.Show("Ray tracing", "shadows reflections indirect lighting"))
+                {
+                    if (!caps.raytracingInline)
+                        ImGui::TextDisabled("Hardware ray queries unavailable");
+                    else if (v.display != Display::Rendered)
+                        ImGui::TextDisabled("Used by the Rendered output");
+                    ImGui::BeginDisabled(!caps.raytracingInline);
+                    v.rebuild |= Flag("Ray-traced shadows", cfg.viewFlags, ViewFlagsBits::EnableRasterRTShadows);
+                    v.rebuild |=
+                        Flag("Screen-space reflections", cfg.viewFlags, ViewFlagsBits::EnableRasterRTScreenReflections);
+                    v.rebuild |= Flag("Screen-space indirect lighting", cfg.viewFlags,
+                                      ViewFlagsBits::EnableRasterRTScreenIndirect);
+                    v.reset |= FloatProperty("Shadow bias", ubo.rasterRTShadowBias, 0.f, .1f, "%.4f");
+                    ImGui::EndDisabled();
+                }
+                if (sections.Show("Detail and lighting", "LOD threshold minimum point spot incident energy", false))
+                {
+                    v.reset |= FloatProperty("LOD threshold", ubo.lodThreshold, 1e-8f, 1.f, "%.6f",
+                                             ImGuiSliderFlags_Logarithmic);
+                    v.rebuild |= FloatProperty("Min. incident energy", cfg.rasterMinLightTileIncidentEnergy, 0.f, 10.f,
+                                               "%.4f", ImGuiSliderFlags_Logarithmic);
+                }
+                if (sections.Show("Screen reflections",
+                                  "strength roughness cone scale ray distance origin bias depth tolerance border",
+                                  false))
+                {
+                    ImGui::BeginDisabled(!caps.raytracingInline ||
+                                         !(cfg.viewFlags & ViewFlagsBits::EnableRasterRTScreenReflections));
+                    v.rebuild |= FloatProperty("Strength", cfg.rasterReflectionStrength, 0, 1);
+                    v.rebuild |= FloatProperty("Max. roughness", cfg.rasterReflectionMaxRoughness, .01f, 1);
+                    ImGui::BeginDisabled(FOUNDATION_WITH_NRD && cfg.rasterDenoise);
+                    v.rebuild |= FloatProperty("Cone scale", cfg.rasterReflectionConeScale, 0, 4);
+                    ImGui::EndDisabled();
+                    v.rebuild |= FloatProperty("Ray distance", cfg.rasterReflectionMaxDistance, .01f, 10000, "%.2f",
+                                               ImGuiSliderFlags_Logarithmic);
+                    v.rebuild |= FloatProperty("Origin bias", cfg.rasterReflectionOriginBias, 0, .05f, "%.4f");
+                    v.rebuild |= FloatProperty("Depth tolerance", cfg.rasterReflectionDepthTolerance, 0, .1f, "%.4f");
+                    v.rebuild |= FloatProperty("Border fade", cfg.rasterReflectionScreenFade, 0, .25f);
+                    ImGui::EndDisabled();
+                }
+                if (sections.Show("Screen diffuse GI",
+                                  "indirect strength bounces samples ray distance bias tolerance border", false))
+                {
+                    ImGui::BeginDisabled(!caps.raytracingInline ||
+                                         !(cfg.viewFlags & ViewFlagsBits::EnableRasterRTScreenIndirect));
+                    v.rebuild |= FloatProperty("Strength", cfg.rasterIndirectStrength, 0, 1);
+                    v.rebuild |= UIntProperty("Bounces", cfg.rasterIndirectBounces, 1, 4);
+                    v.rebuild |= UIntProperty("Samples per pixel", cfg.rasterIndirectSamples, 1, 8);
+                    v.rebuild |= FloatProperty("Ray distance", cfg.rasterIndirectMaxDistance, .01f, 10000, "%.2f",
+                                               ImGuiSliderFlags_Logarithmic);
+                    v.rebuild |= FloatProperty("Origin bias", cfg.rasterIndirectOriginBias, 0, .05f, "%.4f");
+                    v.rebuild |= FloatProperty("Depth tolerance", cfg.rasterIndirectDepthTolerance, 0, .1f, "%.4f");
+                    v.rebuild |= FloatProperty("Border fade", cfg.rasterIndirectScreenFade, 0, .25f);
+                    ImGui::EndDisabled();
+                }
+                if (sections.Show("Ambient occlusion", "GTAO radius intensity bias directions steps", false))
+                {
+                    v.rebuild |= ImGui::Checkbox("Enable GTAO", &v.enableGTAO);
+                    ImGui::BeginDisabled(!v.enableGTAO);
+                    v.reset |= FloatProperty("Radius (pixels)", v.gtao.radiusPixels, 4, 96);
+                    v.reset |= FloatProperty("Radius (world)", v.gtao.radiusWorld, .1f, 8);
+                    v.reset |= FloatProperty("Intensity", v.gtao.intensity, 0, 6);
+                    v.reset |= FloatProperty("Bias", v.gtao.bias, 0, .25f);
+                    v.reset |= UIntProperty("Directions", v.gtao.directionCount, 1, 8);
+                    v.reset |= UIntProperty("Steps", v.gtao.stepCount, 1, 16);
+                    ImGui::EndDisabled();
+                }
+                if (sections.Show("Temporal anti-aliasing", "TAA history jitter samples neighborhood clamp", false))
+                {
+                    v.rebuild |= ImGui::Checkbox("Enable TAA", &v.enableTAA);
+                    ImGui::BeginDisabled(!v.enableTAA);
+                    v.reset |= FloatProperty("History weight", v.taa.historyWeight, 0, .99f);
+                    v.reset |= FloatProperty("Jitter spread", v.taa.jitterSpread, 0, 2);
+                    v.reset |= UIntProperty("Samples", v.taa.sampleCount, 2, 32);
+                    v.reset |= ImGui::Checkbox("Neighborhood clamp", &v.taa.neighborhoodClamp);
+                    ImGui::EndDisabled();
+                }
+            }
+            else
+            {
+                if (sections.Show("Sampling",
+                                  progressive
+                                      ? "sequence sampler Sobol PCG samples per frame adaptive noise threshold minimum"
+                                      : "sequence sampler Sobol PCG"))
+                {
+                    UI::Property("Sequence");
+                    int sampler = int(cfg.ptSampler);
+                    if (ImGui::Combo("##sampler", &sampler, "PCG\0Sobol\0"))
+                    {
+                        cfg.ptSampler = PTSampler(sampler);
+                        v.rebuild = true;
+                    }
+                    UI::Property("Light sampler");
+                    int lightSampler = int(cfg.lightSamplerMode);
+                    if (ImGui::Combo("##lightSampler", &lightSampler, "Light BVH\0Uniform (reference)\0"))
+                    {
+                        cfg.lightSamplerMode = LightSampler(lightSampler);
+                        v.rebuild = true;
+                    }
+                    w.dirty |= ImGui::Checkbox("Emissive triangles in scene BVH", &w.scene->emissiveNEE);
+                    ImGui::SetItemTooltip("Shared by all cameras using this scene.");
+                    if (progressive)
+                    {
+                        UI::Property("Samples per frame");
+                        v.reset |= UIntSlider("##spp", ubo.ptSamplesPerPixel, 1, 64);
+                        bool adaptive = ubo.adaptiveThreshold > 0;
+                        if (ImGui::Checkbox("Adaptive sampling", &adaptive))
+                        {
+                            ubo.adaptiveThreshold = adaptive ? .01f : 0.f;
+                            // The progressive graph culls the filter passes when adaptation is off.
+                            v.rebuild = true;
+                        }
+                        if (adaptive)
+                        {
+                            UI::Property("Min. samples");
+                            v.reset |= UIntSlider("##minSamples", ubo.adaptiveMinSamples, 1, 256);
+                            UI::Property("Noise threshold");
+                            v.reset |= ImGui::SliderFloat("##threshold", &ubo.adaptiveThreshold, .0001f, 1.f, "%.3f",
+                                                          ImGuiSliderFlags_AlwaysClamp);
+                        }
+                        UI::Property("Sample limit");
+                        ImGui::SliderInt("##limit", &v.sampleLimit, 0, 4096, v.sampleLimit ? "%d" : "Off",
+                                         ImGuiSliderFlags_Logarithmic);
+                        ImGui::Checkbox("Pause tracing", &v.paused);
+                        UI::Property("Accumulated");
+                        ImGui::Text("%u spp", ubo.accumulatedFrames);
+                        if (ImGui::Button("Restart accumulation"))
+                            v.reset = true;
+                    }
+                }
+                if (sections.Show("Light paths", "maximum bounces firefly clamp primary lights visible"))
+                {
+                    const char* presets[] = {"Direct", "Fast", "Full", "Uber"};
+                    const uint32_t bounces[] = {0, 8, 32, 100};
+                    for (int i = 0; i < 4; ++i)
+                    {
+                        if (i)
+                            ImGui::SameLine();
+                        if (ImGui::SmallButton(presets[i]))
+                        {
+                            ubo.ptMaxBounces = bounces[i];
+                            ubo.ptFireflyClamp = i == 3 ? 100.f : 1.f;
+                            v.reset = true;
+                        }
+                    }
+                    UI::Property("Max. bounces");
+                    v.reset |= UIntSlider("##bounces", ubo.ptMaxBounces, 0, 100);
+                    UI::Property("Firefly clamp");
+                    v.reset |= ImGui::SliderFloat("##clamp", &ubo.ptFireflyClamp, 1, 100, "10^%.1f",
+                                                  ImGuiSliderFlags_AlwaysClamp);
+                    v.rebuild |= ImGui::Checkbox("Energy compensation", &cfg.energyCompensation);
+                    if (ImGui::Checkbox("Show analytic lights to camera", &cfg.ptPrimaryLightVisibility))
+                    {
+                        ubo.ptPrimaryLightVisibility = cfg.ptPrimaryLightVisibility;
+                        v.reset = true;
+                    }
+                }
+                if (!progressive && sections.Show("Radiance cache", "SHARC lighting cache", false))
+                {
+                    v.rebuild |= ImGui::Checkbox("Enable SHARC", &cfg.ptSharc);
+                    if (!v.Supports(v.display))
+                        v.SetDisplay(Display::Rendered);
+                }
+                if (sections.Show("Performance", "shader execution reordering SER", false))
+                {
+                    ImGui::BeginDisabled(!caps.shaderExecutionReordering);
+                    v.rebuild |= ImGui::Checkbox("Shader execution reordering", &cfg.ptShaderExecutionReordering);
+                    ImGui::EndDisabled();
+                }
+            }
+            if (!progressive &&
+                sections.Show("Denoising", "NVIDIA NRD RELAX denoiser temporal diffuse specular history"))
+            {
+#if FOUNDATION_WITH_NRD
+                bool& denoise = raster ? cfg.rasterDenoise : cfg.ptDenoise;
+                bool& temporal = raster ? cfg.rasterDenoiseTemporal : cfg.ptDenoiseTemporal;
+                v.rebuild |= ImGui::Checkbox("Enable RELAX", &denoise);
+                ImGui::BeginDisabled(!denoise);
+                v.rebuild |= ImGui::Checkbox("Temporal accumulation", &temporal);
+                if (!raster)
+                {
+                    ImGui::BeginDisabled(!temporal);
+                    v.rebuild |= UIntProperty("Diffuse history", cfg.ptDenoiseDiffuseHistory, 1, 64);
+                    v.rebuild |= UIntProperty("Specular history", cfg.ptDenoiseSpecularHistory, 1, 64);
+                    ImGui::EndDisabled();
+                }
+                ImGui::EndDisabled();
+#else
+                ImGui::TextWrapped("RELAX requires a build with FOUNDATION_WITH_NRD enabled.");
+#endif
+            }
+            if (sections.Show("Textures", "mip filtering trilinear force mip zero LOD", false))
+            {
+                v.rebuild |= ImGui::Checkbox("Anisotropic filtering", &cfg.textureAnisoEnable);
+                ImGui::BeginDisabled(!cfg.textureAnisoEnable);
+                v.rebuild |= FloatProperty("Anisotropy", cfg.textureAnisoLevel, 1, 16, "%.0f");
+                ImGui::EndDisabled();
+                v.rebuild |= ImGui::Checkbox("Trilinear filtering", &cfg.textureTrilinear);
+                v.rebuild |= ImGui::Checkbox("Force mip level 0", &cfg.forceTextureLOD0);
+            }
+            if (sections.Show("Material overrides", "white base color diffuse only", false))
+            {
+                v.rebuild |= Flag("White base color", cfg.materialFlags, MaterialFlagsBits::DbgWhiteBaseColor);
+                v.rebuild |= Flag("Diffuse only", cfg.materialFlags, MaterialFlagsBits::DbgDiffuseOnly);
+            }
+            if (sections.Show("Color management", "view transform look LUT exposure compensation EV", false))
+            {
+                auto looks = Postprocess::EnumerateViewLUTEntries(Postprocess::ViewLUTDomain::SDR);
+                UI::Property("View transform");
+                if (ImGui::BeginCombo("##look", looks[v.viewLUT].label))
+                {
+                    for (int i = 0; i < int(looks.size()); ++i)
+                        if (ImGui::Selectable(looks[i].label, v.viewLUT == i) && i != v.viewLUT)
+                        {
+                            v.viewLUT = i;
+                            v.rebuild = true;
+                        }
+                    ImGui::EndCombo();
+                }
+                UI::Property("Exposure offset");
+                ImGui::DragFloat("##ev", &v.exposureOffset, .05f, -12.f, 12.f, "%.2f EV", ImGuiSliderFlags_AlwaysClamp);
+            }
+        }
+
+        void CameraProperties(Workspace& w, CameraView& v, Sections& sections)
+        {
+            auto const& scene = *w.scene;
+            if (sections.Show("Projection", "view lens near clip orbit camera perspective field of view FOV"))
+            {
+                UI::Property("View");
+                if (ImGui::BeginCombo("##binding",
+                                      v.sceneCamera < 0 ? "Editor orbit"
+                                                        : scene.nodes[scene.cameras[v.sceneCamera].node].name.c_str()))
+                {
+                    if (ImGui::Selectable("Editor orbit", v.sceneCamera < 0))
+                    {
+                        v.sceneCamera = -1;
+                        v.reset = true;
+                    }
+                    for (int j = 0; j < int(scene.cameras.size()); j++)
+                    {
+                        ImGui::PushID(j);
+                        if (ImGui::Selectable(scene.nodes[scene.cameras[j].node].name.c_str(), v.sceneCamera == j))
+                        {
+                            v.sceneCamera = j;
+                            v.reset = true;
+                        }
+                        ImGui::PopID();
+                    }
+                    ImGui::EndCombo();
+                }
+                UI::Property("Projection");
+                if (v.sceneCamera < 0 && v.pipeline != Pipeline::Raster)
+                    v.reset |= ImGui::Combo("##projection", &v.projection, "Perspective\0Panoramic\0Panini\0Fisheye\0");
+                else
+                    ImGui::TextUnformatted("Perspective");
+                UI::Property("Vertical FOV");
+                if (v.sceneCamera < 0)
+                    v.reset |= ImGui::DragFloat("##fov", &v.fov, .2f, 1, 179, "%.1f deg", ImGuiSliderFlags_AlwaysClamp);
+                else
+                    ImGui::Text("%.1f deg", degrees(scene.cameras[v.sceneCamera].fov));
+                UI::Property("Near clip");
+                if (v.sceneCamera < 0)
+                    v.reset |= ImGui::DragFloat("##near", &v.nearClip, .001f, .001f, 10, "%.3f m",
+                                                ImGuiSliderFlags_AlwaysClamp);
+                else
+                    ImGui::Text("%.3f m", v.ubo.zNear);
+            }
+            if (v.sceneCamera >= 0 && scene.cameras[v.sceneCamera].fstop > 0 &&
+                sections.Show("Physical lens", "sensor height F-stop focus distance"))
+            {
+                auto const& c = scene.cameras[v.sceneCamera];
+                UI::Property("Sensor height");
+                ImGui::Text("%.1f mm", c.sensor);
+                UI::Property("F-stop");
+                ImGui::Text("%.1f", c.fstop);
+                UI::Property("Focus distance");
+                ImGui::Text("%.2f m", c.focus);
+            }
+            if (v.sceneCamera < 0 && sections.Show("Navigation", "orbit fly WASD move speed controls", false))
+            {
+                FloatProperty("Move speed", v.moveSpeed, .1f, 50, "%.1f", ImGuiSliderFlags_Logarithmic);
+                ImGui::TextWrapped("Left drag to orbit. Hold the left button and press WASD to fly. Move the mouse to "
+                                   "look around, then release the button to finish. Hold Shift for 4x speed.");
+                ImGui::TextWrapped("Right drag to pan. Scroll to zoom.");
+                if (!w.animation)
+                    ImGui::TextWrapped("Space switches between orbit and fly.");
+            }
+            if (v.sceneCamera < 0 && v.pipeline != Pipeline::Raster &&
+                sections.Show("Depth of field", "lens F-stop sensor focus distance blades aperture", false))
+            {
+                v.reset |= ImGui::Checkbox("Enable depth of field", &v.dof);
+                ImGui::BeginDisabled(!v.dof);
+                v.reset |= FloatProperty("F-stop", v.fstop, .1f, 128);
+                v.reset |= FloatProperty("Sensor height (mm)", v.sensor, 1, 100);
+                v.reset |=
+                    FloatProperty("Focus distance", v.focusDistance, .1f, 1000, "%.3f", ImGuiSliderFlags_Logarithmic);
+                v.reset |= UIntProperty("Aperture blades", v.blades, 0, 16);
+                UI::Property("Rotation");
+                v.reset |= ImGui::SliderAngle("##blades", &v.bladeRotation);
+                v.reset |= FloatProperty("Aperture ratio", v.lensRatio, .01f, 16);
+                ImGui::EndDisabled();
+            }
+            if (sections.Show("Workspace overlays", "floor grid transform gizmos skeleton"))
+            {
+                ImGui::Checkbox("Transform gizmos", &w.gizmos);
+                ImGui::Checkbox("Floor grid", &w.showGrid);
+                if (w.animation)
+                    ImGui::Checkbox("Skeleton overlay", &w.bones);
+            }
+        }
+
+        void ObjectProperties(Workspace& w, Sections& sections)
+        {
+            if (w.selected < 0)
+            {
+                ImGui::TextDisabled("Select an object in the scene.");
+                return;
+            }
+            auto& n = w.scene->nodes[w.selected];
+            if (sections.Show("Transform", "position rotation scale"))
+            {
+                UI::Property("Position");
+                w.dirty |= ImGui::DragFloat3("##position", &n.rest.position.x, .015f, 0, 0, "%.2f");
+                UI::Property("Rotation");
+                float3 angles = degrees(eulerAngles(n.rest.rotation));
+                if (ImGui::DragFloat3("##rotation", &angles.x, .25f, 0, 0, "%.1f"))
+                {
+                    n.rest.rotation = quat(radians(angles));
+                    w.dirty = true;
+                }
+                UI::Property("Scale");
+                w.dirty |= ImGui::DragFloat3("##scale", &n.rest.scale.x, .01f, 0, 0, "%.2f");
+            }
+            for (auto& item : w.scene->lights)
+            {
+                if (item.node != w.selected ||
+                    !sections.Show("Light",
+                                   "type color power shadows radius angular diameter cone area two sided normalize"))
+                    continue;
+                auto& l = item.light;
+                int type = int(l.flags & kGSLightTypeMask) - 1;
+                UI::Property("Type");
+                if (ImGui::Combo("##type", &type, lightNames + 1, 5))
+                {
+                    item.SetType(type + 1);
+                    w.dirty = true;
+                }
+                UI::Property("Color");
+                w.dirty |= ImGui::ColorEdit3("##color", &l.color.x, ImGuiColorEditFlags_Float);
+                UI::Property("Power");
+                w.dirty |=
+                    ImGui::DragFloat("##power", &l.power, .1f, 0.f, FLT_MAX, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+                auto kind = l.flags & kGSLightTypeMask;
+                if (kind == kGSLightTypeDirectional)
+                {
+                    UI::Property("Angular diameter");
+                    w.dirty |= ImGui::SliderAngle("##size", &l.params.x, 0, 180);
+                }
+                if (kind == kGSLightTypePoint || kind == kGSLightTypeSpot)
+                {
+                    UI::Property("Radius");
+                    w.dirty |= ImGui::DragFloat("##radius", &l.params.x, .01f, 0.f, 100.f);
+                }
+                if (kind == kGSLightTypeSpot)
+                {
+                    float inner = degrees(std::acos(std::clamp(l.params.y, -1.f, 1.f))),
+                          outer = degrees(std::acos(std::clamp(l.params.z, -1.f, 1.f)));
+                    UI::Property("Inner cone");
+                    if (ImGui::SliderFloat("##inner", &inner, 0, outer))
+                    {
+                        l.params.y = std::cos(radians(inner));
+                        w.dirty = true;
+                    }
+                    UI::Property("Outer cone");
+                    if (ImGui::SliderFloat("##outer", &outer, inner, 90))
+                    {
+                        l.params.z = std::cos(radians(outer));
+                        w.dirty = true;
+                    }
+                }
+                if (kind == kGSLightTypeDisk || kind == kGSLightTypeRect)
+                {
+                    UI::Property("Half extents");
+                    w.dirty |= ImGui::DragFloat2("##size", &l.params.x, .01f, .001f, 100.f);
+                    w.dirty |= Flag("Two-sided", l.flags, GSLightFlagsBits::TwoSided);
+                    w.dirty |= ImGui::Checkbox("Normalize power", &item.normalizePower);
+                }
+                w.dirty |= Flag("Cast shadows", l.flags, GSLightFlagsBits::UseShadow);
+            }
+            if (sections.Show("Visibility", "visible frame selected"))
+            {
+                w.dirty |= ImGui::Checkbox("Visible", &n.visible);
+                if (ImGui::Button("Frame selected"))
+                    w.FrameSelected();
+            }
+        }
+
+        void AnimationProperties(Workspace& w, Sections& sections)
+        {
+            if (w.solo && !w.scene->clips.empty())
+            {
+                auto const& c = w.scene->clips[w.clip];
+                if (sections.Show("Source clip", "animation glTF index duration channels"))
+                {
+                    UI::Property("Animation");
+                    ImGui::TextUnformatted(c.name.c_str());
+                    UI::Property("glTF index");
+                    ImGui::Text("animations[%d]", w.clip);
+                    UI::Property("Duration");
+                    ImGui::Text("%.2f s", c.end - c.start);
+                    UI::Property("Channels");
+                    ImGui::Text("%zu", c.channels.size());
+                }
+                if (sections.Show("Preview", "time skeleton overlay"))
+                {
+                    UI::Property("Time");
+                    w.dirty |= ImGui::SliderFloat("##time", &w.clipTime, c.start, c.end, "%.2f s");
+                    ImGui::Checkbox("Skeleton overlay", &w.bones);
+                }
+            }
+            else if (w.track >= 0 && w.strip >= 0)
+            {
+                auto& tr = w.scene->tracks[w.track];
+                auto& s = tr.strips[w.strip];
+                if (sections.Show("Source clip", "animation glTF index track"))
+                {
+                    UI::Property("Animation");
+                    ImGui::TextUnformatted(w.scene->clips[s.clip].name.c_str());
+                    UI::Property("glTF index");
+                    ImGui::Text("animations[%d]", s.clip);
+                    UI::Property("Track");
+                    ImGui::TextUnformatted(tr.name.c_str());
+                }
+                if (sections.Show("Strip timing", "strip start end clip start end time scale cyclic loop"))
+                {
+                    UI::Property("Strip start");
+                    w.dirty |= ImGui::DragFloat("##stripStart", &s.start, .01f, 0, 0, "%.2f s");
+                    UI::Property("Strip end");
+                    w.dirty |= ImGui::DragFloat("##stripEnd", &s.end, .01f, 0, 0, "%.2f s");
+                    s.end = std::max(s.start, s.end);
+                    UI::Property("Clip start");
+                    w.dirty |= ImGui::DragFloat("##clipStart", &s.clipStart, .01f, 0, 0, "%.2f s");
+                    UI::Property("Clip end");
+                    w.dirty |= ImGui::DragFloat("##clipEnd", &s.clipEnd, .01f, 0, 0, "%.2f s");
+                    s.clipEnd = std::max(s.clipEnd, s.clipStart + .0001f);
+                    UI::Property("Time scale");
+                    w.dirty |=
+                        ImGui::DragFloat("##rate", &s.rate, .01f, .001f, 100.f, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+                    w.dirty |= ImGui::Checkbox("Cyclic", &s.cyclic);
+                }
+                if (sections.Show("Blending", "mode replace influence"))
+                {
+                    UI::Property("Mode");
+                    ImGui::TextUnformatted("Replace");
+                    UI::Property("Influence");
+                    w.dirty |= ImGui::SliderFloat("##influence", &s.influence, 0, 1);
+                }
+                if (sections.Show("Skin preview", "skeleton overlay"))
+                    ImGui::Checkbox("Skeleton overlay", &w.bones);
+            }
+            else
+                ImGui::TextDisabled("Select an NLA strip or source clip.");
+        }
+    } // namespace
+
+    void Workspace::Inspect(PropertiesTab tab)
+    {
+        if (pinnedView < 0)
+            propertiesTab = tab;
+    }
+
+    void Workspace::DrawInspector()
+    {
+        if (inspectorAnimation != animation)
+        {
+            Inspect(animation ? PropertiesTab::Animation : PropertiesTab::Render);
+            inspectorAnimation = animation;
+        }
+        if (!UI::BeginPanel("Inspector"))
+        {
+            ImGui::End();
+            return;
+        }
+        const bool cameraContext = propertiesTab == PropertiesTab::Render || propertiesTab == PropertiesTab::Camera;
+        if (ImGui::BeginMenuBar())
+        {
+            ImGui::TextUnformatted(PSI_LIST_ALT "  Properties");
+            if (ImGui::GetContentRegionAvail().x > UI::Pixels(90))
+            {
+                ImGui::SetNextItemWidth(-UI::Pixels(cameraContext ? 33 : 8));
+                ImGui::InputTextWithHint("##search", "Search properties", propertySearch.data(), propertySearch.size());
+            }
+            if (cameraContext)
+            {
+                ImGui::PushStyleColor(
+                    ImGuiCol_Text,
+                    ImGui::GetStyleColorVec4(pinnedView < 0 ? ImGuiCol_TextDisabled : ImGuiCol_CheckMark));
+                if (ImGui::SmallButton(PSI_PUSHPIN))
+                    pinnedView = pinnedView < 0 ? focused : -1;
+                ImGui::PopStyleColor();
+                ImGui::SetItemTooltip("%s", pinnedView < 0 ? "Pin this camera" : "Unpin camera");
+            }
+            ImGui::EndMenuBar();
+        }
+        const char* names[] = {"Render", "Camera", "Object", "Animation"};
+        const char* icons[] = {PSI_PICTURE, PSI_CAMERA, PSI_ARCHIVE, PSI_PLAY_CIRCLE};
+        float side = UI::Pixels(32);
+        if (ImGui::BeginChild("Context rail", {side, 0}, 0, ImGuiWindowFlags_NoScrollbar))
+        {
+            for (int i = 0; i < IM_ARRAYSIZE(names); i++)
+            {
+                bool active = propertiesTab == PropertiesTab(i);
+                ImGui::PushStyleColor(ImGuiCol_Button,
+                                      ImGui::GetStyleColorVec4(active ? ImGuiCol_Header : ImGuiCol_ChildBg));
+                ImGui::PushStyleColor(ImGuiCol_Text,
+                                      ImGui::GetStyleColorVec4(active ? ImGuiCol_CheckMark : ImGuiCol_TextDisabled));
+                if (ImGui::Button(icons[i], {side, side}))
+                {
+                    propertiesTab = PropertiesTab(i);
+                    if (propertiesTab != PropertiesTab::Render && propertiesTab != PropertiesTab::Camera)
+                        pinnedView = -1;
+                }
+                ImGui::PopStyleColor(2);
+                ImGui::SetItemTooltip("%s properties", names[i]);
+            }
+        }
+        ImGui::EndChild();
+        ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImGui::GetStyleColorVec4(ImGuiCol_WindowBg));
+        if (ImGui::BeginChild("Property pages", {0, 0}))
+        {
+            int view = pinnedView >= 0 ? pinnedView : focused;
+            const char* context = view == poseView ? "Editor view" : view ? "Camera B" : "Camera A";
+            if (propertiesTab == PropertiesTab::Object)
+                context = selected < 0 ? scene->name.c_str() : scene->nodes[selected].name.c_str();
+            if (propertiesTab == PropertiesTab::Animation)
+                context = scene->name.c_str();
+            ImGui::AlignTextToFramePadding();
+            ImGui::Text("%s  /  %s", context, names[int(propertiesTab)]);
+            ImGui::Separator();
+            ImGui::PushID(int(propertiesTab));
+            ImGui::PushID(propertySearch[0] ? "filtered" : "all sections");
+            Sections sections{propertySearch.data()};
+            switch (propertiesTab)
+            {
+            case PropertiesTab::Render:
+                RenderProperties(*this, views[view], sections);
+                break;
+            case PropertiesTab::Camera:
+                CameraProperties(*this, views[view], sections);
+                break;
+            case PropertiesTab::Object:
+                ObjectProperties(*this, sections);
+                break;
+            case PropertiesTab::Animation:
+                AnimationProperties(*this, sections);
+                break;
+            }
+            sections.EndSection();
+            if (propertySearch[0] && !sections.found)
+                ImGui::TextDisabled("No matching sections.");
+            ImGui::PopID();
+            ImGui::PopID();
+        }
+        ImGui::EndChild();
+        ImGui::PopStyleColor();
+        ImGui::End();
+    }
+} // namespace Editor

@@ -1,0 +1,496 @@
+#include <Renderer/Postprocess.hpp>
+#include "Scene.hpp"
+#define CGLTF_IMPLEMENTATION
+#include <SDL3/SDL.h>
+#include <cgltf.h>
+#include <climits>
+#include <cstring>
+#include <glm/gtc/type_ptr.hpp>
+#include <stb_image.h>
+
+namespace Editor
+{
+    namespace
+    {
+        String Label(const char* name, StringView prefix, size_t i)
+        {
+            return name && *name ? String(name) : Format("{} {}", prefix, i);
+        }
+
+        Vector<float> Values(cgltf_accessor const* a)
+        {
+            Vector<float> out(GLOBAL_ALLOC);
+            if (a)
+            {
+                out.resize(cgltf_accessor_unpack_floats(a, nullptr, 0));
+                cgltf_accessor_unpack_floats(a, out.data(), out.size());
+            }
+            return out;
+        }
+        float3 Unit(float3 v, float3 fallback)
+        {
+            float l = dot(v, v);
+            return l > 1e-14f ? v / std::sqrt(l) : fallback;
+        }
+        float3 Tangent(float3 n)
+        {
+            return Unit(cross(std::abs(n.y) < .9f ? float3(0, 1, 0) : float3(1, 0, 0), n), float3(1, 0, 0));
+        }
+
+        bool ReadMesh(cgltf_primitive const& p, Mesh& m, size_t jointCount)
+        {
+            auto attr = [&](cgltf_attribute_type kind) { return cgltf_find_accessor(&p, kind, 0); };
+            auto pos = attr(cgltf_attribute_type_position);
+            if (!pos || pos->type != cgltf_type_vec3 || !pos->count || pos->count > UINT32_MAX)
+                return false;
+            auto positions = Values(pos), normals = Values(attr(cgltf_attribute_type_normal)),
+                 uv = Values(attr(cgltf_attribute_type_texcoord)),
+                 tangents = Values(attr(cgltf_attribute_type_tangent));
+            size_t n = pos->count;
+            if ((!normals.empty() && normals.size() != 3 * n) || (!tangents.empty() && tangents.size() != 4 * n) ||
+                (!uv.empty() && uv.size() != 2 * n))
+                return false;
+            m.vertices.resize(n);
+            for (size_t i = 0; i < n; i++)
+            {
+                auto& v = m.vertices[i];
+                v.position = glm::make_vec3(&positions[3 * i]);
+                v.normal = normals.empty() ? float3(0) : glm::make_vec3(&normals[3 * i]);
+                v.uv = uv.empty() ? float2(0) : glm::make_vec2(&uv[2 * i]);
+                v.bitangentSign = tangents.empty() ? 1 : tangents[4 * i + 3];
+            }
+            size_t count = p.indices ? p.indices->count : n;
+            auto index = [&](size_t i) { return uint32_t(p.indices ? cgltf_accessor_read_index(p.indices, i) : i); };
+            for (size_t i = 2; i < count; i += p.type == cgltf_primitive_type_triangles ? 3 : 1)
+            {
+                uint32_t a = index(p.type == cgltf_primitive_type_triangle_fan ? 0 : i - 2), b = index(i - 1),
+                         c = index(i);
+                if (p.type == cgltf_primitive_type_triangle_strip && (i % 2))
+                    std::swap(a, b);
+                if (a >= n || b >= n || c >= n)
+                    return false;
+                if (a == b || b == c || c == a)
+                    continue;
+                m.indices.insert(m.indices.end(), {a, b, c});
+                if (normals.empty())
+                {
+                    auto normal = cross(m.vertices[b].position - m.vertices[a].position,
+                                        m.vertices[c].position - m.vertices[a].position);
+                    for (auto j : {a, b, c})
+                        m.vertices[j].normal += normal;
+                }
+            }
+            for (size_t i = 0; i < n; i++)
+            {
+                auto& v = m.vertices[i];
+                v.normal = Unit(v.normal, {0, 1, 0});
+                v.tangent =
+                    tangents.empty() ? Tangent(v.normal) : Unit(glm::make_vec3(&tangents[4 * i]), Tangent(v.normal));
+            }
+            if (m.skin >= 0)
+            {
+                auto joints = Values(attr(cgltf_attribute_type_joints)),
+                     weights = Values(attr(cgltf_attribute_type_weights));
+                if (joints.size() != 4 * n || weights.size() != 4 * n || !jointCount)
+                    return false;
+                for (size_t i = 0; i < n; i++)
+                {
+                    auto w = glm::make_vec4(&weights[i * 4]);
+                    float sum = 0;
+                    glm::uvec4 j{};
+                    for (int k = 0; k < 4; k++)
+                    {
+                        j[k] = uint32_t(joints[i * 4 + k]);
+                        if (j[k] >= jointCount)
+                            return false;
+                        sum += w[k];
+                    }
+                    m.weights.push_back(sum > 0 ? w / sum : float4(1, 0, 0, 0));
+                    m.joints.push_back(j);
+                }
+            }
+            return !m.indices.empty();
+        }
+        struct Images
+        {
+            cgltf_data& data;
+            String dir;
+            Vector<SharedPtr<FTexture>>& textures;
+            Map<Pair<size_t, bool>, uint32_t> cache{GLOBAL_ALLOC};
+            Vector<unsigned char> Read(char const* uri, cgltf_buffer_view const* view)
+            {
+                Vector<unsigned char> bytes(GLOBAL_ALLOC);
+                if (view)
+                {
+                    auto p = cgltf_buffer_view_data(view);
+                    if (p)
+                        bytes.assign(p, p + view->size);
+                    return bytes;
+                }
+                if (!uri)
+                    return bytes;
+                if (std::strncmp(uri, "data:", 5) == 0)
+                {
+                    auto start = std::strstr(uri, ";base64,");
+                    if (!start)
+                        return bytes;
+                    start += 8;
+                    size_t chars = std::strlen(start);
+                    if (chars == 0 || chars % 4)
+                        return bytes;
+                    size_t size = chars / 4 * 3 - (start[chars - 1] == '=') - (start[chars - 2] == '=');
+                    void* p = nullptr;
+                    if (cgltf_load_buffer_base64(&options, size, start, &p) == cgltf_result_success)
+                    {
+                        auto b = static_cast<unsigned char*>(p);
+                        bytes.assign(b, b + size);
+                        options.memory.free_func(nullptr, p);
+                    }
+                }
+                else
+                {
+                    String filename(uri);
+                    filename.resize(cgltf_decode_uri(filename.data()));
+                    size_t len = 0;
+                    auto p = static_cast<unsigned char*>(SDL_LoadFile((dir + filename).c_str(), &len));
+                    if (p)
+                    {
+                        bytes.assign(p, p + len);
+                        SDL_free(p);
+                    }
+                }
+                return bytes;
+            }
+            cgltf_options options{};
+            uint32_t Texture(cgltf_texture_view const& view, bool gamma)
+            {
+                if (!view.texture || !view.texture->image)
+                    return UINT32_MAX;
+                auto im = view.texture->image;
+                auto key = Pair<size_t, bool>{size_t(im - data.images), gamma};
+                if (auto it = cache.find(key); it != cache.end())
+                    return it->second;
+                auto bytes = Read(im->uri, im->buffer_view);
+                int w, h, components;
+                uint32_t index = UINT32_MAX;
+                if (!bytes.empty() && bytes.size() <= INT_MAX)
+                {
+                    UniquePtr<stbi_uc, decltype(&stbi_image_free)> pixels(
+                        stbi_load_from_memory(bytes.data(), int(bytes.size()), &w, &h, &components, 4),
+                        &stbi_image_free);
+                    if (pixels)
+                    {
+                        FTexture tex(GLOBAL_ALLOC);
+                        tex.Initialize(gamma ? RHIResourceFormat::R8G8B8A8Srgb : RHIResourceFormat::R8G8B8A8Unorm,
+                                       RHITextureDimension::E2D, w, h);
+                        tex.bytes.assign(pixels.get(), pixels.get() + size_t(w) * h * 4);
+                        index = uint32_t(textures.size());
+                        textures.push_back(ConstructShared<FTexture>(GLOBAL_ALLOC, std::move(tex)));
+                    }
+                }
+                cache.emplace(key, index);
+                return index;
+            }
+        };
+    } // namespace
+    bool SceneData::Load(char const* path, String& error)
+    {
+        cgltf_options options{};
+        options.memory.alloc_func = [](void*, cgltf_size n) -> void*
+        { return GLOBAL_ALLOC->Allocate(n, alignof(std::max_align_t)); };
+        options.memory.free_func = [](void*, void* p)
+        {
+            if (p)
+                GLOBAL_ALLOC->Deallocate(p);
+        };
+        cgltf_data* raw = nullptr;
+        auto result = cgltf_parse_file(&options, path, &raw);
+        UniquePtr<cgltf_data, decltype(&cgltf_free)> file(raw, &cgltf_free);
+        if (result != cgltf_result_success || cgltf_load_buffers(&options, raw, path) != cgltf_result_success ||
+            cgltf_validate(raw) != cgltf_result_success)
+        {
+            error = Format("Could not read valid glTF scene data from {}.", path);
+            return false;
+        }
+        auto& d = *raw;
+        String filename(path);
+        auto slash = filename.find_last_of("/\\");
+        name = filename.substr(slash == String::npos ? 0 : slash + 1);
+        Images images{d, filename.substr(0, slash == String::npos ? 0 : slash + 1), textures};
+        images.options = options;
+        materials.push_back(GSMaterial{.baseColorFactor = float4(1),
+                                       .roughnessFactor = 1,
+                                       .ior = 1.5f,
+                                       .specularFactor = 1,
+                                       .specularColorFactor = float3(1)});
+        for (size_t i = 0; i < d.materials_count; i++)
+        {
+            auto const& src = d.materials[i];
+            auto m = materials.front();
+            auto& p = src.pbr_metallic_roughness;
+            m.baseColorFactor = glm::make_vec4(p.base_color_factor);
+            m.roughnessFactor = p.roughness_factor;
+            m.metallicFactor = p.metallic_factor;
+            m.baseColorTexture = images.Texture(p.base_color_texture, true);
+            m.metallicRoughnessTexture = images.Texture(p.metallic_roughness_texture, false);
+            m.normalTexture = images.Texture(src.normal_texture, false);
+            m.normalScale = src.normal_texture.scale;
+            m.emissiveFactor = glm::make_vec3(src.emissive_factor) *
+                (src.has_emissive_strength ? src.emissive_strength.emissive_strength : 1.f);
+            m.emissiveTexture = images.Texture(src.emissive_texture, true);
+            if (src.has_transmission)
+            {
+                m.transmissionFactor = src.transmission.transmission_factor;
+                m.transmissionTexture = images.Texture(src.transmission.transmission_texture, false);
+            }
+            if (src.has_ior)
+                m.ior = src.ior.ior;
+            if (src.has_specular)
+            {
+                m.specularTexture = images.Texture(src.specular.specular_texture, false);
+                m.specularColorTexture = images.Texture(src.specular.specular_color_texture, true);
+                m.specularFactor = src.specular.specular_factor;
+                m.specularColorFactor = glm::make_vec3(src.specular.specular_color_factor);
+            }
+            if (src.has_sheen)
+            {
+                m.sheenColorTexture = images.Texture(src.sheen.sheen_color_texture, true);
+                m.sheenRoughnessTexture = images.Texture(src.sheen.sheen_roughness_texture, false);
+                m.sheenColorFactor = glm::make_vec3(src.sheen.sheen_color_factor);
+                m.sheenRoughnessFactor = src.sheen.sheen_roughness_factor;
+            }
+            if (src.has_clearcoat)
+            {
+                m.clearcoatTexture = images.Texture(src.clearcoat.clearcoat_texture, false);
+                m.clearcoatRoughnessTexture = images.Texture(src.clearcoat.clearcoat_roughness_texture, false);
+                m.clearcoatFactor = src.clearcoat.clearcoat_factor;
+                m.clearcoatRoughnessFactor = src.clearcoat.clearcoat_roughness_factor;
+            }
+            if (src.has_foundation_materials)
+            {
+                auto& fm = src.foundation_materials;
+                if (fm.has_shader_block)
+                    m.shaderBlockID = (fm.shader_block == cgltf_foundation_material_shader_block_hair);
+                if (fm.has_ior)
+                    m.ior = fm.ior;
+                if (fm.has_hair_alpha)
+                    m.hairAlpha = fm.hair_alpha;
+                if (fm.has_hair_beta_m)
+                    m.hairBetaM = fm.hair_beta_m;
+                if (fm.has_hair_beta_n)
+                    m.hairBetaN = fm.hair_beta_n;
+            }
+            materials.push_back(m);
+        }
+        nodes.resize(d.nodes_count);
+        for (size_t i = 0; i < d.nodes_count; i++)
+        {
+            auto& src = d.nodes[i];
+            auto& n = nodes[i];
+            n.name = Label(src.name, "Node", i);
+            n.parent = src.parent ? int(src.parent - d.nodes) : -1;
+            if (src.has_matrix)
+                n.rest = Transform::FromMatrix(glm::make_mat4(src.matrix));
+            else
+            {
+                if (src.has_translation)
+                    n.rest.position = glm::make_vec3(src.translation);
+                if (src.has_rotation)
+                    n.rest.rotation = quat(src.rotation[0], src.rotation[1], src.rotation[2], src.rotation[3]);
+                if (src.has_scale)
+                    n.rest.scale = glm::make_vec3(src.scale);
+            }
+        }
+        auto* active = d.scene ? d.scene : (d.scenes_count ? d.scenes : nullptr);
+        Vector<uint8_t> visible(d.nodes_count, 0, GLOBAL_ALLOC);
+        auto visit = [&](auto&& self, cgltf_node* n, bool show) -> void
+        {
+            size_t i = n - d.nodes;
+            if (visible[i])
+                return;
+            visible[i] = show ? 2 : 1;
+            order.push_back(int(i));
+            for (size_t j = 0; j < n->children_count; j++)
+                self(self, n->children[j], show);
+        };
+        if (active)
+            for (size_t i = 0; i < active->nodes_count; i++)
+                visit(visit, active->nodes[i], true);
+        for (size_t i = 0; i < d.nodes_count; i++)
+            if (!d.nodes[i].parent)
+                visit(visit, &d.nodes[i], !active);
+        if (d.has_foundation_color_management)
+        {
+            auto const& color = d.foundation_color_management;
+            if (color.has_post_exposure)
+                exposure = color.post_exposure;
+            if (color.sdr)
+            {
+                StringView label(color.sdr);
+                if (label.starts_with("SDR / "))
+                    label.remove_prefix(6);
+                auto split = label.find(" / ");
+                auto look = split == StringView::npos ? StringView{} : label.substr(split + 3);
+                auto domain = Postprocess::ViewLUTDomain::SDR;
+                sdrViewLUT = int(Postprocess::MatchViewLUTIndex(domain, label.substr(0, split), look,
+                                                                Postprocess::GetDefaultViewLUTIndex(domain)));
+            }
+        }
+        if (active && active->has_foundation_environment)
+        {
+            auto& e = active->foundation_environment;
+            environmentPower = e.strength;
+            environmentAzimuth = e.azimuth_offset;
+            if (e.type == cgltf_foundation_environment_type_color)
+                environment = glm::make_vec3(e.color);
+            else if (e.type == cgltf_foundation_environment_type_hdri)
+            {
+                auto data = images.Read(e.uri, e.buffer_view);
+                int w, h, n;
+                if (!data.empty() && data.size() <= INT_MAX)
+                {
+                    UniquePtr<float, decltype(&stbi_image_free)> img(
+                        stbi_loadf_from_memory(data.data(), int(data.size()), &w, &h, &n, 4), &stbi_image_free);
+                    if (img)
+                    {
+                        FTexture tex(GLOBAL_ALLOC);
+                        tex.Initialize(RHIResourceFormat::R32G32B32A32SignedFloat, RHITextureDimension::E2D, w, h);
+                        tex.bytes.resize(size_t(w) * h * 16);
+                        std::memcpy(tex.bytes.data(), img.get(), tex.bytes.size());
+                        environmentMap = ConstructShared<FTexture>(GLOBAL_ALLOC, std::move(tex));
+                        environment = float3(1);
+                    }
+                }
+            }
+        }
+        for (size_t i = 0; i < d.skins_count; i++)
+        {
+            auto& s = d.skins[i];
+            auto& skin = skins.emplace_back();
+            auto matrices = Values(s.inverse_bind_matrices);
+            for (size_t j = 0; j < s.joints_count; j++)
+            {
+                int node = int(s.joints[j] - d.nodes);
+                skin.joints.push_back(node);
+                nodes[node].joint = true;
+                skin.inverseBind.push_back(matrices.size() >= 16 * (j + 1) ? glm::make_mat4(&matrices[j * 16])
+                                                                           : mat4(1));
+            }
+        }
+        for (int i : order)
+        {
+            if (visible[i] != 2)
+                continue;
+            auto& src = d.nodes[i];
+            if (src.camera && src.camera->type == cgltf_camera_type_perspective)
+            {
+                auto& c = *src.camera;
+                cameras.push_back({i, c.data.perspective.yfov, c.data.perspective.znear, c.lens.sensor_size,
+                                   c.has_lens ? c.lens.fstop : 0, c.lens.focus_distance, c.lens.aperture_blades,
+                                   c.lens.aperture_rotation, c.has_lens ? c.lens.aperture_ratio : 1.f});
+            }
+            if (src.light)
+            {
+                auto& l = *src.light;
+                uint32_t type = l.type == cgltf_light_type_directional ? kGSLightTypeDirectional
+                    : l.type == cgltf_light_type_spot                  ? kGSLightTypeSpot
+                                                                       : kGSLightTypePoint;
+                lights.push_back(
+                    {i,
+                     GSLight{
+                         .flags = type |
+                             (l.use_shadow || !l.has_foundation_lights ? to_integer(GSLightFlagsBits::UseShadow) : 0u),
+                         .color = glm::make_vec3(l.color),
+                         .power = l.intensity / 683.f,
+                         .params = {type == kGSLightTypeDirectional ? l.angular_diameter : l.radius,
+                                    std::cos(l.spot_inner_cone_angle), std::cos(l.spot_outer_cone_angle), 0}}});
+            }
+            if (src.light_area)
+            {
+                auto const& l = *src.light_area;
+                bool disk = l.type == cgltf_light_area_type_disk;
+                float halfHeight = l.size * .5f, halfWidth = halfHeight * (disk ? 1.f : l.rect_aspect);
+                lights.push_back({i,
+                                  GSLight{.flags = (disk ? kGSLightTypeDisk : kGSLightTypeRect) |
+                                              to_integer(GSLightFlagsBits::UseShadow),
+                                          .color = glm::make_vec3(l.color),
+                                          .power = l.intensity,
+                                          .params = {halfWidth, halfHeight, 0, 0}}});
+            }
+            if (!src.mesh)
+                continue;
+            for (size_t j = 0; j < src.mesh->primitives_count; j++)
+            {
+                auto& p = src.mesh->primitives[j];
+                if (p.type < cgltf_primitive_type_triangles || p.type > cgltf_primitive_type_triangle_fan)
+                    continue;
+                Mesh m{.node = i,
+                       .material = p.material ? int(p.material - d.materials) + 1 : 0,
+                       .skin = src.skin ? int(src.skin - d.skins) : -1};
+                if (!ReadMesh(p, m, src.skin ? src.skin->joints_count : 0))
+                {
+                    error = Format("Invalid triangle mesh or skin on {}.", nodes[i].name);
+                    return false;
+                }
+                meshes.push_back(std::move(m));
+            }
+        }
+        for (size_t i = 0; i < d.animations_count; i++)
+        {
+            auto& a = d.animations[i];
+            Clip c{.name = Label(a.name, "Clip", i), .start = FLT_MAX, .end = -FLT_MAX};
+            for (size_t j = 0; j < a.channels_count; j++)
+            {
+                auto& src = a.channels[j];
+                if (!src.target_node || src.target_path == cgltf_animation_path_type_weights)
+                    continue;
+                auto& s = *src.sampler;
+                Channel ch{.node = int(src.target_node - d.nodes)};
+                ch.path = src.target_path == cgltf_animation_path_type_rotation ? ChannelPath::Rotation
+                    : src.target_path == cgltf_animation_path_type_scale        ? ChannelPath::Scale
+                                                                                : ChannelPath::Translation;
+                ch.interpolation = s.interpolation == cgltf_interpolation_type_cubic_spline ? Interpolation::Cubic
+                    : s.interpolation == cgltf_interpolation_type_step                      ? Interpolation::Step
+                                                                                            : Interpolation::Linear;
+                ch.times = Values(s.input);
+                auto vv = Values(s.output);
+                size_t stride = ch.path == ChannelPath::Rotation ? 4 : 3;
+                auto count = ch.times.size() * (ch.interpolation == Interpolation::Cubic ? 3 : 1);
+                if (ch.times.empty() || vv.size() != count * stride)
+                {
+                    error = Format("Invalid channel data in {}.", c.name);
+                    return false;
+                }
+                for (size_t k = 0; k < count; k++)
+                    ch.values.emplace_back(vv[k * stride], vv[k * stride + 1], vv[k * stride + 2],
+                                           stride == 4 ? vv[k * stride + 3] : 0);
+                c.start = std::min(c.start, ch.times.front());
+                c.end = std::max(c.end, ch.times.back());
+                c.channels.push_back(std::move(ch));
+            }
+            if (c.channels.empty())
+                c.start = c.end = 0;
+            clips.push_back(std::move(c));
+        }
+        if (d.has_foundation_animation)
+            for (size_t i = 0; i < d.foundation_animation.tracks_count; i++)
+            {
+                auto& src = d.foundation_animation.tracks[i];
+                Track tr{.name = Label(src.name, "Track", i), .mute = bool(src.mute)};
+                for (size_t j = 0; j < src.strips_count; j++)
+                {
+                    auto& s = src.strips[j];
+                    if (!s.animation)
+                        continue;
+                    int clip = int(s.animation - d.animations);
+                    float end = s.clip_end == 0 ? clips[clip].end : s.clip_end;
+                    if (s.time_scale <= 0 || end <= s.clip_start || s.strip_end < s.strip_start)
+                        continue;
+                    tr.strips.push_back({clip, s.strip_start, s.strip_end, s.clip_start, end, s.time_scale,
+                                         std::clamp(s.influence, 0.f, 1.f), bool(s.cyclic)});
+                }
+                tracks.push_back(std::move(tr));
+            }
+        return true;
+    }
+} // namespace Editor
