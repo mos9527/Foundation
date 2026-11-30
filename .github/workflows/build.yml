@@ -78,6 +78,10 @@ jobs:
       if: matrix.platform == 'macos'
       run: brew install ninja
 
+    - name: Ensure Metal compiler is available for Jolt
+      if: matrix.platform == 'macos'
+      run: xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
+
     # ── Vulkan SDK (provides slangc; needed by desktop and Android shader builds) ──
     - name: Install Vulkan SDK (Windows)
       if: runner.os == 'Windows'
