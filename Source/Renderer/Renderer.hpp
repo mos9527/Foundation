@@ -94,6 +94,7 @@ struct RendererUBO
     GSOffsetCount previousPoses{};
     uint32_t motionHistoryHeld{};
     float2 previousRasterJitterNDC{};
+    uint32_t traceCaustics{0u}; // Opt in to brute-force reflective and refractive caustics.
 };
 
 struct PostprocessUBO

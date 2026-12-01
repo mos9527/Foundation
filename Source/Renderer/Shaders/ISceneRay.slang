@@ -4,6 +4,8 @@ import IMath;
 import IGPUScene;
 import IBindless;
 import IScreenSpace;
+import ITransmission;
+import IRasterGlass;
 
 public struct SceneRayHit
 {
@@ -33,9 +35,26 @@ float2 SceneTriangleUV(ByteAddressBuffer staticPages, ByteAddressBuffer dynamicP
     return uv;
 }
 
-uint SceneBayer2x2(uint2 pixel)
+float2 SceneCurveUV(ByteAddressBuffer staticPages, ByteAddressBuffer dynamicPages,
+                    GSInstance inst, uint primitive, float2 bary)
 {
-    return ((pixel.x ^ pixel.y) << 1u) | pixel.y;
+    bool dynamic = GSInstanceIsDynamic(inst);
+    let curve = GSLoadPrimitive<GSCurveSet>(staticPages, dynamicPages, dynamic, inst.resourceOffset);
+    let leaf = GSLoadPrimitive<FCurveLeaf>(staticPages, dynamicPages, dynamic,
+        curve.leaves.offset + (primitive / 4u) * sizeof(FCurveLeaf));
+    float2 uv = 0;
+    float3 weights = float3(1 - bary.x - bary.y, bary);
+    for (uint i = 0; i < 3; ++i)
+    {
+        uint vertex = GSLoadPrimitive<uint>(staticPages, dynamicPages, dynamic,
+            curve.indices.offset + (3 * primitive + i) * 4u);
+        let point = GSLoadPrimitive<FCurveDOTSVertex>(staticPages, dynamicPages, dynamic,
+            curve.vertices.offset + vertex * sizeof(FCurveDOTSVertex)).position;
+        float3 axis = leaf.p1 - leaf.p0;
+        float u = saturate(dot(point - leaf.p0, axis) / max(dot(axis, axis), 1e-12f));
+        uv += weights[i] * float2(lerp(leaf.u0, leaf.u1, u), (vertex & 2u) == 0u ? 1.0f : 0.0f);
+    }
+    return uv;
 }
 
 // Match the raster coverage threshold for projected candidates. Outside the viewport,
@@ -43,25 +62,31 @@ uint SceneBayer2x2(uint2 pixel)
 public bool SceneCandidateCovered(UBO globals, ByteAddressBuffer instances, ByteAddressBuffer materials,
                            ByteAddressBuffer staticPages, ByteAddressBuffer dynamicPages,
                            SamplerState materialSampler, uint instanceIndex, uint primitive,
-                           float2 bary, float3 position, uint2 sourcePixel)
+                           float2 bary, float3 position, uint2 sourcePixel, out float transmission, bool shadow)
 {
+    transmission = 0;
     if (instanceIndex >= globals.instances.count)
         return false;
     GSInstance instance = GSLoad<GSInstance>(instances, globals.instances.offset + instanceIndex);
-    // Curve BLAS triangles are geometry proxies, as in the existing raster RT shadow path.
-    if (GSInstanceType(instance) == 1u)
-        return true;
+    bool curve = GSInstanceType(instance) == 1u;
     GSMaterial material = GSLoad<GSMaterial>(materials, globals.materials.offset + instance.materialIndex);
-    float opacity = material.baseColorFactor.a;
-    if (material.baseColorTexture != ~0u)
+    bool readTransmission = (!shadow || globals.traceCaustics == 0) && GSInstanceTransmits(instance)
+        && (globals.dbgMaterialFlags & uint(MaterialFlagsBits.DbgDiffuseOnly)) == 0;
+    float opacity = curve ? 1.0f : material.baseColorFactor.a;
+    bool readAlpha = !curve && material.baseColorTexture != ~0u;
+    float2 uv = 0;
+    if (readAlpha || (readTransmission && (material.transmissionTexture != ~0u || material.metallicRoughnessTexture != ~0u)))
     {
-        float2 uv = SceneTriangleUV(staticPages, dynamicPages, instance, primitive, bary);
-        opacity *= gTextures2D[NonUniformResourceIndex(material.baseColorTexture)]
-            .SampleLevel(materialSampler, uv, 0.0f).a;
+        if (curve)
+            uv = SceneCurveUV(staticPages, dynamicPages, instance, primitive, bary);
+        else
+            uv = SceneTriangleUV(staticPages, dynamicPages, instance, primitive, bary);
     }
-    bool diffuseOnly = (globals.dbgMaterialFlags & uint32_t(MaterialFlagsBits.DbgDiffuseOnly)) != 0u;
-    float transmission = diffuseOnly ? 0.0f : material.transmissionFactor;
-    opacity = min(opacity, max(0.5f, 1.0f - transmission));
+    if (readAlpha)
+        opacity *= gTextures2D[NonUniformResourceIndex(material.baseColorTexture)].SampleLevel(materialSampler, uv, 0).a;
+    if (readTransmission)
+        transmission = ShadowTransmission(material, uv, materialSampler);
+    if (!shadow && transmission > 0) return false;
     if (opacity >= 1.0f)
         return true;
     float2 screenUV;
@@ -70,7 +95,7 @@ public bool SceneCandidateCovered(UBO globals, ByteAddressBuffer instances, Byte
     if (ProjectScreenPosition(position, globals.view, globals.proj, screenUV, clipW))
     {
         uint2 pixel = uint2(screenUV * float2(globals.fbWidth, globals.fbHeight));
-        threshold = (float(SceneBayer2x2(pixel & 1u) * 4u + SceneBayer2x2((pixel >> 1u) & 1u)) + 0.5f) / 16.0f;
+        threshold = RasterAlphaThreshold(pixel);
     }
     else
         threshold = uintToFloat(hash(uint3(sourcePixel, primitive ^ instanceIndex)));
@@ -92,13 +117,14 @@ public SceneRayHit TraceSceneClosest(RaytracingAccelerationStructure scene, RayD
     RayQuery<RAY_FLAG_NONE> query;
     // Geometry only: analytic-light AABBs (mask 0x02) must not become reflection surfaces.
     query.TraceRayInline(scene, RAY_FLAG_NONE, 0x01u | 0x04u, ray);
+    float ignoredTransmission;
     while (query.Proceed())
     {
         if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
             SceneCandidateCovered(globals, instances, materials, staticPages, dynamicPages,
                                   materialSampler, query.CandidateInstanceID(), query.CandidatePrimitiveIndex(),
                                   query.CandidateTriangleBarycentrics(),
-                                  ray.Origin + ray.Direction * query.CandidateTriangleRayT(), sourcePixel))
+                                  ray.Origin + ray.Direction * query.CandidateTriangleRayT(), sourcePixel, ignoredTransmission, false))
             query.CommitNonOpaqueTriangleHit();
     }
     if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT)

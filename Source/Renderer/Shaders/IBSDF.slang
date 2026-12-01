@@ -235,7 +235,7 @@ public struct DiffuseBSDF : IBxDF {
     }
 
     public BSDFSample Sample_f(float3 wo, float uc, float2 u, TransportMode mode, BxDFReflTransFlags flags) {
-        if (!(flags & BxDFReflTransFlags::Reflection)) return BSDFSample();
+        if (!AllowsReflection(flags)) return BSDFSample();
         float3 wi = SampleCosineHemisphere(u);
         if (wo.z < 0.0f)
             wi.z *= -1.0f;
@@ -244,7 +244,7 @@ public struct DiffuseBSDF : IBxDF {
     }
 
     public float PDF(float3 wo, float3 wi, TransportMode mode, BxDFReflTransFlags flags) {
-        if (!(flags & BxDFReflTransFlags::Reflection) || !SameHemisphere(wo, wi)) return 0.0f;
+        if (!AllowsReflection(flags) || !SameHemisphere(wo, wi)) return 0.0f;
         return CosineHemispherePDF(AbsCosTheta(wi));
     }
 };
@@ -320,8 +320,8 @@ public struct GlassBSDF : IBxDF {
     }
 
     float SpecularPDF(float3 wo, float3 wi, BxDFReflTransFlags flags) {
-        bool allowReflection = (flags & BxDFReflTransFlags::Reflection);
-        bool allowTransmission = (flags & BxDFReflTransFlags::Transmission);
+        bool allowReflection = AllowsReflection(flags);
+        bool allowTransmission = AllowsTransmission(flags);
         float R = FrDielectric(CosTheta(wo), eta);
         float T = max(1.0f - R, 0.0f);
         float pr = allowReflection ? R : 0.0f;
@@ -391,8 +391,8 @@ public struct GlassBSDF : IBxDF {
     }
 
     public BSDFSample Sample_f(float3 wo, float uc, float2 u, TransportMode mode, BxDFReflTransFlags flags) {
-        bool allowReflection = (flags & BxDFReflTransFlags::Reflection);
-        bool allowTransmission = (flags & BxDFReflTransFlags::Transmission);
+        bool allowReflection = AllowsReflection(flags);
+        bool allowTransmission = AllowsTransmission(flags);
         if (!allowReflection && !allowTransmission) return BSDFSample();
 
         if (UseSpecularPath(wo)) {
@@ -448,8 +448,8 @@ public struct GlassBSDF : IBxDF {
     }
 
     public float PDF(float3 wo, float3 wi, TransportMode mode, BxDFReflTransFlags flags) {
-        bool allowReflection = (flags & BxDFReflTransFlags::Reflection);
-        bool allowTransmission = (flags & BxDFReflTransFlags::Transmission);
+        bool allowReflection = AllowsReflection(flags);
+        bool allowTransmission = AllowsTransmission(flags);
         if (!allowReflection && !allowTransmission) return 0.0f;
         if (UseSpecularPath(wo)) return SpecularPDF(wo, wi, flags);
 
@@ -519,7 +519,7 @@ public struct GlossyBSDF : IBxDF {
     }
 
     public BSDFSample Sample_f(float3 wo, float uc, float2 u, TransportMode mode, BxDFReflTransFlags flags) {
-        if (!(flags & BxDFReflTransFlags::Reflection)) return BSDFSample();
+        if (!AllowsReflection(flags)) return BSDFSample();
         if (mfDistrib.EffectivelySmooth()) {
             float3 wi = float3(-wo.x, -wo.y, wo.z);
             float cosWi = AbsCosTheta(wi);
@@ -536,7 +536,7 @@ public struct GlossyBSDF : IBxDF {
     }
 
     public float PDF(float3 wo, float3 wi, TransportMode mode, BxDFReflTransFlags flags) {
-        if (!(flags & BxDFReflTransFlags::Reflection) || !SameHemisphere(wo, wi)) return 0.0f;
+        if (!AllowsReflection(flags) || !SameHemisphere(wo, wi)) return 0.0f;
         if (mfDistrib.EffectivelySmooth()) {
             float3 wr = float3(-wo.x, -wo.y, wo.z);
             return IsSpecularDirection(wi, wr) ? 1.0f : 0.0f;
@@ -589,7 +589,7 @@ public struct MetallicBSDF : IBxDF {
     }
 
     public BSDFSample Sample_f(float3 wo, float uc, float2 u, TransportMode mode, BxDFReflTransFlags flags) {
-        if (!(flags & BxDFReflTransFlags::Reflection)) return BSDFSample();
+        if (!AllowsReflection(flags)) return BSDFSample();
         if (mfDistrib.EffectivelySmooth()) {
             float3 wi = float3(-wo.x, -wo.y, wo.z);
             float cosWi = AbsCosTheta(wi);
@@ -606,7 +606,7 @@ public struct MetallicBSDF : IBxDF {
     }
 
     public float PDF(float3 wo, float3 wi, TransportMode mode, BxDFReflTransFlags flags) {
-        if (!(flags & BxDFReflTransFlags::Reflection) || !SameHemisphere(wo, wi)) return 0.0f;
+        if (!AllowsReflection(flags) || !SameHemisphere(wo, wi)) return 0.0f;
         if (mfDistrib.EffectivelySmooth()) {
             float3 wr = float3(-wo.x, -wo.y, wo.z);
             return IsSpecularDirection(wi, wr) ? 1.0f : 0.0f;
@@ -671,7 +671,7 @@ public struct SheenBSDF : IBxDF {
     }
 
     public BSDFSample Sample_f(float3 wo, float uc, float2 u, TransportMode mode, BxDFReflTransFlags flags) {
-        if (!(flags & BxDFReflTransFlags::Reflection) || !IsValid()) return BSDFSample();
+        if (!AllowsReflection(flags) || !IsValid()) return BSDFSample();
         float2 disk = SampleConcentricDisk(u);
         float diskZ = sqrt(max(1.0f - dot(disk, disk), 0.0f));
         float3 wiStd = normalize(float3(disk.x - diskZ * transformB,
@@ -687,7 +687,7 @@ public struct SheenBSDF : IBxDF {
     }
 
     public float PDF(float3 wo, float3 wi, TransportMode mode, BxDFReflTransFlags flags) {
-        if (!(flags & BxDFReflTransFlags::Reflection) || !SameHemisphere(wo, wi) || !IsValid()) return 0.0f;
+        if (!AllowsReflection(flags) || !SameHemisphere(wo, wi) || !IsValid()) return 0.0f;
         float3 wiStd = RotateAroundZ(wi, -SheenPhi(wo));
         wiStd.z = abs(wiStd.z);
         return SheenLTCDensity(wiStd, transformA, transformB);
@@ -1046,8 +1046,8 @@ public struct HairBSDF : IBSDF
 
     public float PDF(float3 wo, float3 wi, TransportMode mode, BxDFReflTransFlags flags)
     {
-        bool allowReflection = (flags & BxDFReflTransFlags::Reflection);
-        bool allowTransmission = (flags & BxDFReflTransFlags::Transmission);
+        bool allowReflection = AllowsReflection(flags);
+        bool allowTransmission = AllowsTransmission(flags);
         if (!allowReflection && !allowTransmission)
             return 0.0f;
 
@@ -1102,8 +1102,8 @@ public struct HairBSDF : IBSDF
                                out AOVCategory category)
     {
         category = AOVCategory::Specular;
-        bool allowReflection = (flags & BxDFReflTransFlags::Reflection);
-        bool allowTransmission = (flags & BxDFReflTransFlags::Transmission);
+        bool allowReflection = AllowsReflection(flags);
+        bool allowTransmission = AllowsTransmission(flags);
         if (!allowReflection && !allowTransmission)
             return BSDFSample();
 
@@ -1301,13 +1301,30 @@ public struct BasicPBRBSDF : IBSDF {
         return fBottom + fSpecular;
     }
 
+    // A split glass ray samples only the lobes on its side of the interface.
+    // The material weights stay in f. These weights describe only the sampling distribution.
+    float3 LobeProbabilities(float3 wo, BxDFReflTransFlags flags) {
+        if (!AllowsReflection(flags))
+            return float3(0, 0, AllowsTransmission(flags) && HasTransmission() ? 1.0f : 0.0f);
+        float3 p = float3(pBottom, pSpecular, pGlass);
+        if (!AllowsTransmission(flags) && HasTransmission()) {
+            float reflectance = glass.InterfaceReflectance(wo);
+            // A rough microfacet can reflect even when the macro normal transmits.
+            p.z *= glass.IsDelta() ? reflectance : max(reflectance, 0.01f);
+            float total = p.x + p.y + p.z;
+            if (total > 0.0f) p /= total;
+        }
+        return p;
+    }
+
     public float PDF(float3 wo, float3 wi, TransportMode mode, BxDFReflTransFlags flags) {
-        float pdf = HasTransmission() ? pGlass * glass.PDF(wo, wi, mode, flags) : 0.0f;
-        if (SameHemisphere(wo, wi) && (flags & BxDFReflTransFlags::Reflection)) {
+        float3 p = LobeProbabilities(wo, flags);
+        float pdf = HasTransmission() ? p.z * glass.PDF(wo, wi, mode, flags) : 0.0f;
+        if (SameHemisphere(wo, wi) && AllowsReflection(flags)) {
             if (hasBottom)
-                pdf += pBottom * CosineHemispherePDF(AbsCosTheta(wi));
+                pdf += p.x * CosineHemispherePDF(AbsCosTheta(wi));
             if (hasSpecular)
-                pdf += pSpecular * SpecularPDF(wo, wi);
+                pdf += p.y * SpecularPDF(wo, wi);
         }
         return pdf;
     }
@@ -1316,24 +1333,23 @@ public struct BasicPBRBSDF : IBSDF {
                                BxDFReflTransFlags flags, out AOVCategory category) {
         category = AOVCategory::Specular;
         BSDFSample s;
-        if (pGlass > 0.0f && (uc < pGlass || (!hasSpecular && !hasBottom))) {
-            s = glass.Sample_f(wo, uc / pGlass, u, mode, flags);
+        float3 p = LobeProbabilities(wo, flags);
+        if (p.z > 0.0f && (uc < p.z || (p.x == 0.0f && p.y == 0.0f))) {
+            s = glass.Sample_f(wo, uc / p.z, u, mode, flags);
             s.f *= glassWeight * (IsTransmission(s.flags) ? transmissionTint : float3(1.0f));
-            s.pdf *= pGlass;
-        } else if (hasSpecular && (uc < pGlass + pSpecular || !hasBottom)) {
-            if (!(flags & BxDFReflTransFlags::Reflection))
-                return BSDFSample();
+            s.pdf *= p.z;
+        } else if (p.y > 0.0f && (uc < p.z + p.y || p.x == 0.0f)) {
             s = SampleSpecular(wo, u);
             s.f *= 1.0f - glassWeight;
-            s.pdf *= pSpecular;
+            s.pdf *= p.y;
         } else {
             category = AOVCategory::Diffuse;
-            if (!hasBottom || !(flags & BxDFReflTransFlags::Reflection))
+            if (p.x == 0.0f)
                 return BSDFSample();
             float3 wi = SampleCosineHemisphere(u);
             if (wo.z < 0.0f)
                 wi.z *= -1.0f;
-            s = BSDFSample(float3(0.0f), wi, pBottom * CosineHemispherePDF(AbsCosTheta(wi)),
+            s = BSDFSample(float3(0.0f), wi, p.x * CosineHemispherePDF(AbsCosTheta(wi)),
                            BxDFFlags::DiffuseReflection);
         }
 

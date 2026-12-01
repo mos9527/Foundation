@@ -10,6 +10,80 @@ namespace
     constexpr size_t kSharcAccumulationEntrySize = sizeof(uint32_t) * 4u;
     constexpr size_t kSharcResolvedEntrySize = sizeof(uint32_t) * 4u;
     constexpr uint32_t kSharcMinimumEntries = 16u;
+
+    void BuildGlassHistory(Renderer* renderer, RendererResources const& gpu, RendererUBO const* globals,
+                           RendererConfig const& cfg, RendererOutputs& out, ResourceHandle mask,
+                           ResourceHandle motionOffset)
+    {
+        auto const extent = out.extent;
+        out.motionVectors = BuildGeometryMotionVectors(renderer, gpu, out);
+        RHITextureDesc desc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage |
+                                RHITextureUsageBits::TransferSource | RHITextureUsageBits::RenderTarget,
+                            .extent = {extent.x, extent.y, 1},
+                            .format = out.aovFormat};
+        auto diffuseHistory = renderer->CreateTemporalResource("Glass diffuse history", desc);
+        auto specularHistory = renderer->CreateTemporalResource("Glass specular history", desc);
+        desc.format = RHIResourceFormat::R32Uint;
+        desc.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage;
+        auto historyID = renderer->CreateTemporalResource("Glass history ID", desc);
+        struct Settings
+        {
+            uint32_t valid, paused;
+        };
+        renderer->CreatePass(
+            "Glass temporal resolve", RHIDeviceQueueType::Graphics, 0u,
+            [=](PassHandle pass, Renderer* r)
+            {
+                auto stage = RHIPipelineStageBits::ComputeShader;
+                r->BindShader(pass, RHIShaderStageBits::Compute, "main",
+                              r->GetApplication()->ResolveRelativePathBase("Data/Shaders/ECSGlassLightingHistory.spv"));
+                r->BindBufferUniform(pass, out.globalUBO, stage, "globalParams");
+                RHITextureViewDesc view{.format = out.aovFormat, .range = RHITextureSubresourceRange::Create()};
+                r->BindTextureSRV(pass, out.specular, "currentSpecular", stage, view);
+                r->BindTextureSRV(pass, specularHistory.Previous(), "previousSpecular", stage, view);
+                r->BindTextureUAV(pass, specularHistory.Current(), "outputSpecular", stage, view);
+                r->BindTextureSRV(pass, out.diffuse, "currentDiffuse", stage, view);
+                r->BindTextureSRV(pass, diffuseHistory.Previous(), "previousDiffuse", stage, view);
+                r->BindTextureUAV(pass, diffuseHistory.Current(), "outputDiffuse", stage, view);
+                view.format = RHIResourceFormat::R32Uint;
+                r->BindTextureSRV(pass, mask, "glassMask", stage, view);
+                r->BindTextureSRV(pass, out.instanceID, "visibleID", stage, view);
+                r->BindTextureSRV(pass, historyID.Previous(), "previousID", stage, view);
+                r->BindTextureUAV(pass, historyID.Current(), "outputID", stage, view);
+                view.format = RHIResourceFormat::R16G16SignedFloat;
+                r->BindTextureSRV(pass, out.motionVectors, "surfaceMotion", stage, view);
+                r->BindTextureSRV(pass, motionOffset, "glassMotionOffset", stage, view);
+                view = {.format = RHIResourceFormat::D32SignedFloat,
+                        .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)};
+                r->BindTextureSRV(pass, out.depth.Current(), "visibleDepth", stage, view);
+                r->BindTextureSRV(pass, out.depth.Previous(), "previousDepth", stage, view);
+                r->BindPushConstant(pass, RHIShaderStageBits::Compute, 0, sizeof(Settings));
+            },
+            [=, initialized = false, epoch = 0u, frame = 0u, caustics = 0u,
+             sceneKey = uint64_t{}](PassHandle pass, Renderer* r, RHICommandList* cmd) mutable
+            {
+                bool paused = cfg.ptRenderPaused && *cfg.ptRenderPaused;
+                auto key = gpu.scene->GetReprojectionHistoryKey();
+                bool valid = initialized && r->IsPreviousValid(specularHistory) && r->IsPreviousValid(diffuseHistory) &&
+                    r->IsPreviousValid(historyID) && r->IsPreviousValid(out.depth) &&
+                    (paused ||
+                     (epoch == globals->ptDenoiseHistoryEpoch && key == sceneKey &&
+                      caustics == globals->traceCaustics && frame + 1 == globals->frameNumber));
+                if (!paused || !initialized)
+                {
+                    epoch = globals->ptDenoiseHistoryEpoch;
+                    frame = globals->frameNumber;
+                    caustics = globals->traceCaustics;
+                    sceneKey = key;
+                    initialized = true;
+                }
+                r->CmdSetPipeline(pass, cmd);
+                r->CmdSetPushConstant(pass, cmd, RHIShaderStageBits::Compute, 0, Settings{valid, paused});
+                r->CmdDispatch(pass, cmd, {extent.x, extent.y, 1});
+            });
+        out.diffuse = diffuseHistory.Current();
+        out.specular = specularHistory.Current();
+    }
 } // namespace
 
 uint32_t PackCompileOptions(PTSampler sampler, bool forceTextureLOD0, LightSampler lightSamplerMode)
@@ -163,14 +237,14 @@ void BuildRealtimePathTracerRenderGraph(Renderer* renderer, RendererUBO* globals
             r->BindBufferCopyDst(self, SharcAccumulation);
             r->BindBufferCopyDst(self, SharcResolved);
         },
-        [=, initialized = false](PassHandle, Renderer* r, RHICommandList* cmd) mutable
+        [=, previousCaustics = UINT32_MAX](PassHandle, Renderer* r, RHICommandList* cmd) mutable
         {
-            if (initialized)
+            if (previousCaustics == globals->traceCaustics)
                 return;
             cmd->FillBuffer(r->DerefResource(SharcHashEntries).Get<RHIBuffer*>(), 0u);
             cmd->FillBuffer(r->DerefResource(SharcAccumulation).Get<RHIBuffer*>(), 0u);
             cmd->FillBuffer(r->DerefResource(SharcResolved).Get<RHIBuffer*>(), 0u);
-            initialized = true;
+            previousCaustics = globals->traceCaustics;
         });
     if (sharcEnabled)
     {
@@ -234,97 +308,132 @@ void BuildRealtimePathTracerRenderGraph(Renderer* renderer, RendererUBO* globals
                 }
             });
     }
+    ResourceHandle glassMotionOffset = kInvalidHandle;
+    if (FOUNDATION_WITH_NRD && cfg.ptDenoise)
+        glassMotionOffset = createGuide("Glass virtual motion offset", RHIResourceFormat::R16G16SignedFloat);
+    ResourceHandle glassMask = kInvalidHandle;
+    if constexpr (FOUNDATION_WITH_NRD)
+        glassMask = renderer->CreateResource(
+            "Primary glass mask",
+            RHITextureDesc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage,
+                           .extent = {guideExtent.x, guideExtent.y, 1},
+                           .format = RHIResourceFormat::R32Uint});
     // Trace writes depth (including misses) for every pixel. Preserve it when tracing is paused.
     String tracePassName =
         Format("{} {}", sharcEnabled ? "SHaRC Query" : "Trace", shaderExecutionReordering ? "SER" : "Compute");
-    renderer->CreatePass(
-        tracePassName.c_str(), RHIDeviceQueueType::Graphics, 0u,
-        [=](PassHandle self, Renderer* r)
-        {
-            const auto pipelineStage = shaderExecutionReordering ? RHIPipelineStageBits::RayTracingShader
-                                                                 : RHIPipelineStageBits::ComputeShader;
-            r->BindBufferUniform(self, GlobalUBO, pipelineStage, "globalParams");
-            r->BindAccelerationStructureSRV(self, TLAS, pipelineStage, "TLAS");
-            const char* shaderPath;
-            if (sharcEnabled)
-                shaderPath = shaderExecutionReordering ? "Data/Shaders/EPathTracingRealtime_SER.spv"
-                                                       : "Data/Shaders/EPathTracingRealtime.spv";
-            else
-                shaderPath = shaderExecutionReordering ? "Data/Shaders/EPathTracingRealtime_NoSHARC_SER.spv"
-                                                       : "Data/Shaders/EPathTracingRealtime_NoSHARC.spv";
-            const auto shader = r->GetApplication()->ResolveRelativePathBase(shaderPath);
-            if (shaderExecutionReordering)
+    auto addTrace = [=](bool glass, RendererOutputs target, ResourceHandle targetDepth, RendererOutputs opaque,
+                        ResourceHandle opaqueDepth)
+    {
+        bool ser = shaderExecutionReordering && !glass;
+        renderer->CreatePass(
+            glass ? "Trace glass after RELAX" : tracePassName.c_str(), RHIDeviceQueueType::Graphics, 0u,
+            [=](PassHandle self, Renderer* r)
             {
-                r->BindShader(self, RHIShaderStageBits::RayGeneration, "RayGeneration", shader,
-                              AsBytes(AsSpan(compileOptions)));
-            }
-            else
-            {
-                r->BindShader(self, RHIShaderStageBits::Compute, "ComputeMain", shader,
-                              AsBytes(AsSpan(compileOptions)));
-            }
-
-            r->BindBufferStorageRead(self, PrimitiveBuffer, pipelineStage, "gPrimBuffer");
-            r->BindBufferStorageRead(self, DynamicPrimitiveBuffer, pipelineStage, "gDynamicPrimBuffer");
-            r->BindBufferStorageRead(self, InstanceBuffer, pipelineStage, "gInstances");
-            r->BindBufferStorageRead(self, MaterialBuffer, pipelineStage, "gMaterials");
-            r->BindBufferStorageRead(self, LightBuffer, pipelineStage, "gLights");
-            r->BindBufferStorageRead(self, EmissiveClusterBuffer, pipelineStage, "gEmissiveClusters");
-            // Sampler
-            r->BindTextureSampler(self, TexSampler, "gTexSampler");
-            // Light BVH
-            r->BindBufferStorageRead(self, LightBVHNodeBuffer, pipelineStage, "lightBVHNodes");
-            r->BindBufferStorageRead(self, LightBVHLightIndexBuffer, pipelineStage, "lightBVHLightIndices");
-            r->BindBufferStorageRead(self, LightBVHBitmaskBuffer, pipelineStage, "lightBVHBitmasks");
-            if (sharcEnabled)
-            {
-                r->BindBufferStorageRead(self, SharcHashEntries, pipelineStage, "sharcHashEntries");
-                r->BindBufferStorageRead(self, SharcResolved, pipelineStage, "sharcResolved");
-            }
-            r->BindTextureSampler(self, LUTSampler, "gLutSampler");
-            // AOVs
-            r->BindTextureUAV(
-                self, Diffuse, "diffuse", pipelineStage,
-                RHITextureViewDesc{.format = kPathTracerAOVFormat, .range = RHITextureSubresourceRange::Create()});
-            r->BindTextureUAV(
-                self, Specular, "specular", pipelineStage,
-                RHITextureViewDesc{.format = kPathTracerAOVFormat, .range = RHITextureSubresourceRange::Create()});
-            r->BindTextureUAV(self, DepthUAV, "depth", pipelineStage,
-                              RHITextureViewDesc{.format = RHIResourceFormat::R32SignedFloat,
-                                                 .range = RHITextureSubresourceRange::Create()});
-            r->BindTextureUAV(self, InstanceIDBuffer, "instanceIDBuffer", pipelineStage,
-                              RHITextureViewDesc{.format = RHIResourceFormat::R32Uint,
-                                                 .range = RHITextureSubresourceRange::Create()});
-            if constexpr (FOUNDATION_WITH_NRD)
-            {
-                RHITextureViewDesc const guideView{.format = kPTDenoiserGuideFormat,
-                                                   .range = RHITextureSubresourceRange::Create()};
-                r->BindTextureUAV(self, DenoiserGuides.surface.normalRoughness, "denoiserNormalRoughness", pipelineStage,
-                                  {.format = kRelaxNormalFormat, .range = guideView.range});
-                r->BindTextureUAV(self, DenoiserGuides.specularFactor, "denoiserSpecularFactor", pipelineStage, guideView);
-                r->BindTextureUAV(self, DenoiserGuides.diffuseFactor, "denoiserDiffuseFactor", pipelineStage, guideView);
-                r->BindTextureUAV(self, DenoiserGuides.surface.linearDepth, "denoiserLinearDepth", pipelineStage,
-                                  {.format = kRelaxDepthFormat, .range = RHITextureSubresourceRange::Create()});
-            }
-            r->BindTextureSampler(self, EnvMapSampler, "gEnvMapSampler");
-            r->BindDescriptorSetRead(self, "gTextures2D", gpu.textures2D->GetDescriptorSetLayout());
-        },
-        [=, initialized = false](PassHandle self, Renderer* r, RHICommandList* cmd) mutable
-        {
-            // A newly built graph has no previous image, even if the caller is already paused.
-            bool const canTrace = !initialized || !cfg.ptRenderPaused || !*cfg.ptRenderPaused;
-            if (canTrace)
-            {
-                r->CmdSetPipeline(self, cmd);
-                r->CmdBindDescriptorSet(self, cmd, "gTextures2D", gpu.textures2D->GetDescriptorSet());
-                if (shaderExecutionReordering)
-                    cmd->TraceRays(w, h, 1);
+                const auto pipelineStage =
+                    ser ? RHIPipelineStageBits::RayTracingShader : RHIPipelineStageBits::ComputeShader;
+                r->BindBufferUniform(self, GlobalUBO, pipelineStage, "globalParams");
+                r->BindAccelerationStructureSRV(self, TLAS, pipelineStage, "TLAS");
+                const char* shaderPath;
+                if (glass)
+                    shaderPath = sharcEnabled ? "Data/Shaders/ETraceGlass_1.spv" : "Data/Shaders/ETraceGlass_0.spv";
+                else if (sharcEnabled)
+                    shaderPath =
+                        ser ? "Data/Shaders/EPathTracingRealtime_SER.spv" : "Data/Shaders/EPathTracingRealtime.spv";
                 else
-                    cmd->Dispatch((w - 1) / 8 + 1, (h - 1) / 8 + 1, 1);
-                initialized = true;
-            }
-        });
-    RenderUtils::createPSDepthCopyPass(renderer, "Copy Depth UAV to DSV", DepthUAV, Depth.Current(), {w, h});
+                    shaderPath = ser ? "Data/Shaders/EPathTracingRealtime_NoSHARC_SER.spv"
+                                     : "Data/Shaders/EPathTracingRealtime_NoSHARC.spv";
+                const auto shader = r->GetApplication()->ResolveRelativePathBase(shaderPath);
+                if (ser)
+                {
+                    r->BindShader(self, RHIShaderStageBits::RayGeneration, "RayGeneration", shader,
+                                  AsBytes(AsSpan(compileOptions)));
+                }
+                else
+                {
+                    r->BindShader(self, RHIShaderStageBits::Compute, "ComputeMain", shader,
+                                  AsBytes(AsSpan(compileOptions)));
+                }
+
+                r->BindBufferStorageRead(self, PrimitiveBuffer, pipelineStage, "gPrimBuffer");
+                r->BindBufferStorageRead(self, DynamicPrimitiveBuffer, pipelineStage, "gDynamicPrimBuffer");
+                r->BindBufferStorageRead(self, InstanceBuffer, pipelineStage, "gInstances");
+                r->BindBufferStorageRead(self, MaterialBuffer, pipelineStage, "gMaterials");
+                r->BindBufferStorageRead(self, LightBuffer, pipelineStage, "gLights");
+                r->BindBufferStorageRead(self, EmissiveClusterBuffer, pipelineStage, "gEmissiveClusters");
+                // Sampler
+                r->BindTextureSampler(self, TexSampler, "gTexSampler");
+                // Light BVH
+                r->BindBufferStorageRead(self, LightBVHNodeBuffer, pipelineStage, "lightBVHNodes");
+                r->BindBufferStorageRead(self, LightBVHLightIndexBuffer, pipelineStage, "lightBVHLightIndices");
+                r->BindBufferStorageRead(self, LightBVHBitmaskBuffer, pipelineStage, "lightBVHBitmasks");
+                if (sharcEnabled)
+                {
+                    r->BindBufferStorageRead(self, SharcHashEntries, pipelineStage, "sharcHashEntries");
+                    r->BindBufferStorageRead(self, SharcResolved, pipelineStage, "sharcResolved");
+                }
+                r->BindTextureSampler(self, LUTSampler, "gLutSampler");
+                // AOVs
+                r->BindTextureUAV(
+                    self, target.diffuse, "diffuse", pipelineStage,
+                    RHITextureViewDesc{.format = kPathTracerAOVFormat, .range = RHITextureSubresourceRange::Create()});
+                r->BindTextureUAV(
+                    self, target.specular, "specular", pipelineStage,
+                    RHITextureViewDesc{.format = kPathTracerAOVFormat, .range = RHITextureSubresourceRange::Create()});
+                r->BindTextureUAV(self, targetDepth, "depth", pipelineStage,
+                                  RHITextureViewDesc{.format = RHIResourceFormat::R32SignedFloat,
+                                                     .range = RHITextureSubresourceRange::Create()});
+                r->BindTextureUAV(self, target.instanceID, "instanceIDBuffer", pipelineStage,
+                                  RHITextureViewDesc{.format = RHIResourceFormat::R32Uint,
+                                                     .range = RHITextureSubresourceRange::Create()});
+                if (glass)
+                {
+                    RHITextureViewDesc view{.format = kPathTracerAOVFormat,
+                                            .range = RHITextureSubresourceRange::Create()};
+                    r->BindTextureSRV(self, opaque.diffuse, "opaqueDiffuse", pipelineStage, view);
+                    r->BindTextureSRV(self, opaque.specular, "opaqueSpecular", pipelineStage, view);
+                    view.format = RHIResourceFormat::R32Uint;
+                    r->BindTextureSRV(self, opaque.instanceID, "opaqueID", pipelineStage, view);
+                    r->BindTextureSRV(self, glassMask, "glassMask", pipelineStage, view);
+                    view.format = RHIResourceFormat::R16G16SignedFloat;
+                    r->BindTextureUAV(self, glassMotionOffset, "glassMotionOffset", pipelineStage, view);
+                    view.format = RHIResourceFormat::R32SignedFloat;
+                    r->BindTextureSRV(self, opaqueDepth, "opaqueDepth", pipelineStage, view);
+                }
+                else if (FOUNDATION_WITH_NRD)
+                {
+                    r->BindTextureUAV(
+                        self, glassMask, "glassMask", pipelineStage,
+                        {.format = RHIResourceFormat::R32Uint, .range = RHITextureSubresourceRange::Create()});
+                    RHITextureViewDesc const guideView{.format = kPTDenoiserGuideFormat,
+                                                       .range = RHITextureSubresourceRange::Create()};
+                    r->BindTextureUAV(self, DenoiserGuides.surface.normalRoughness, "denoiserNormalRoughness",
+                                      pipelineStage, {.format = kRelaxNormalFormat, .range = guideView.range});
+                    r->BindTextureUAV(self, DenoiserGuides.specularFactor, "denoiserSpecularFactor", pipelineStage,
+                                      guideView);
+                    r->BindTextureUAV(self, DenoiserGuides.diffuseFactor, "denoiserDiffuseFactor", pipelineStage,
+                                      guideView);
+                    r->BindTextureUAV(self, DenoiserGuides.surface.linearDepth, "denoiserLinearDepth", pipelineStage,
+                                      {.format = kRelaxDepthFormat, .range = RHITextureSubresourceRange::Create()});
+                }
+                r->BindTextureSampler(self, EnvMapSampler, "gEnvMapSampler");
+                r->BindDescriptorSetRead(self, "gTextures2D", gpu.textures2D->GetDescriptorSetLayout());
+            },
+            [=, initialized = false](PassHandle self, Renderer* r, RHICommandList* cmd) mutable
+            {
+                // A newly built graph has no previous image, even if the caller is already paused.
+                bool const canTrace = !initialized || !cfg.ptRenderPaused || !*cfg.ptRenderPaused;
+                if (canTrace)
+                {
+                    r->CmdSetPipeline(self, cmd);
+                    r->CmdBindDescriptorSet(self, cmd, "gTextures2D", gpu.textures2D->GetDescriptorSet());
+                    if (ser)
+                        cmd->TraceRays(w, h, 1);
+                    else
+                        cmd->Dispatch((w - 1) / 8 + 1, (h - 1) / 8 + 1, 1);
+                    initialized = true;
+                }
+            });
+    };
     out.extent = {w, h};
     out.globalUBO = GlobalUBO;
     out.aovFormat = kPathTracerAOVFormat;
@@ -332,6 +441,29 @@ void BuildRealtimePathTracerRenderGraph(Renderer* renderer, RendererUBO* globals
     out.specular = Specular;
     out.depth = Depth;
     out.instanceID = InstanceIDBuffer;
-    if constexpr (FOUNDATION_WITH_NRD)
+    addTrace(false, out, DepthUAV, {}, kInvalidHandle);
+    RenderUtils::createPSDepthCopyPass(renderer, "Copy opaque depth", DepthUAV, Depth.Current(), {w, h});
+    if (FOUNDATION_WITH_NRD && cfg.ptDenoise)
+    {
         BuildPTDenoisePasses(renderer, gpu, globals, cfg, DenoiserGuides, out);
+        const auto opaque = out;
+        RHITextureDesc desc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage |
+                                RHITextureUsageBits::TransferSource | RHITextureUsageBits::RenderTarget,
+                            .extent = {w, h, 1},
+                            .format = kPathTracerAOVFormat};
+        out.diffuse = renderer->CreateResource("Visible diffuse", desc);
+        out.specular = renderer->CreateResource("Visible specular", desc);
+        desc.format = RHIResourceFormat::R32Uint;
+        out.instanceID = renderer->CreateResource("Visible instance ID", desc);
+        desc.format = RHIResourceFormat::R32SignedFloat;
+        auto visibleDepth = renderer->CreateResource("Visible depth UAV", desc);
+        desc.format = RHIResourceFormat::D32SignedFloat;
+        desc.usage = RHITextureUsageBits::DepthStencil | RHITextureUsageBits::SampledImage;
+        out.depth = renderer->CreateTemporalResource("Visible depth", desc);
+        out.motionVectors = kInvalidHandle;
+        addTrace(true, out, visibleDepth, opaque, DepthUAV);
+        RenderUtils::createPSDepthCopyPass(renderer, "Copy visible depth", visibleDepth, out.depth.Current(), {w, h});
+        if (cfg.ptDenoiseTemporal)
+            BuildGlassHistory(renderer, gpu, globals, cfg, out, glassMask, glassMotionOffset);
+    }
 }

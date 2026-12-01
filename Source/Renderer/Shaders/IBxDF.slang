@@ -12,6 +12,10 @@ public enum BxDFReflTransFlags {
     Transmission = 1 << 1,
     All = 0b11
 }
+// Test the integer masks explicitly. Negating a Slang enum expression can complement its bits.
+public bool AllowsReflection(BxDFReflTransFlags flags) { return (int(flags) & int(BxDFReflTransFlags::Reflection)) != 0; }
+public bool AllowsTransmission(BxDFReflTransFlags flags) { return (int(flags) & int(BxDFReflTransFlags::Transmission)) != 0; }
+
 public enum BxDFFlags {
     Unset = 0,
     Reflection = 1 << 0,    // 0b00001
@@ -28,13 +32,13 @@ public enum BxDFFlags {
     SpecularTransmission = 0b10010,
     All = 0b11111
 }
-public bool IsReflection(BxDFFlags f) { return f & BxDFFlags::Reflection; }
-public bool IsTransmission(BxDFFlags f) { return f & BxDFFlags::Transmission; }
-public bool IsDiffuse(BxDFFlags f) { return f & BxDFFlags::Diffuse; }
-public bool IsGlossy(BxDFFlags f) { return f & BxDFFlags::Glossy; }
-public bool IsSpecular(BxDFFlags f) { return f & BxDFFlags::Specular; }
+public bool IsReflection(BxDFFlags f) { return (int(f) & int(BxDFFlags::Reflection)) != 0; }
+public bool IsTransmission(BxDFFlags f) { return (int(f) & int(BxDFFlags::Transmission)) != 0; }
+public bool IsDiffuse(BxDFFlags f) { return (int(f) & int(BxDFFlags::Diffuse)) != 0; }
+public bool IsGlossy(BxDFFlags f) { return (int(f) & int(BxDFFlags::Glossy)) != 0; }
+public bool IsSpecular(BxDFFlags f) { return (int(f) & int(BxDFFlags::Specular)) != 0; }
 public bool IsNonSpecular(BxDFFlags f) {
-    return f & (BxDFFlags::Diffuse | BxDFFlags::Glossy);
+    return IsDiffuse(f) || IsGlossy(f);
  }
 public enum TransportMode {
     Radiance, // Towards camera
@@ -442,7 +446,7 @@ public struct DiffuseBxDF : IBxDF {
     }
     // Draw a sample from cosine-weighted hemisphere
     public BSDFSample Sample_f(float3 wo, float uc, float2 u,TransportMode, BxDFReflTransFlags flags) {
-        if (!(flags & BxDFReflTransFlags::Reflection))
+        if (!AllowsReflection(flags))
             return BSDFSample();
         float3 wi = SampleCosineHemisphere(u);
         if (wo.z < 0.0) wi.z *= -1.0; // Ensure same hemisphere
@@ -451,7 +455,7 @@ public struct DiffuseBxDF : IBxDF {
     }
     // Evaluated PDF for a pair of directions
     public float PDF(float3 wo, float3 wi,TransportMode, BxDFReflTransFlags flags) {
-        if (!(flags & BxDFReflTransFlags::Reflection) || !SameHemisphere(wo, wi))
+        if (!AllowsReflection(flags) || !SameHemisphere(wo, wi))
             return 0.0;
         return CosineHemispherePDF(AbsCosTheta(wi));
     }
@@ -474,7 +478,7 @@ public struct ConductorBxDF : IBxDF {
     }
     // Torrance-Sparrow PDF
     public float PDF(float3 wo, float3 wi, TransportMode, BxDFReflTransFlags flags) {
-        if (!(flags & BxDFReflTransFlags::Reflection) || !SameHemisphere(wo, wi))
+        if (!AllowsReflection(flags) || !SameHemisphere(wo, wi))
             return 0.0;
         if (mfDistrib.EffectivelySmooth())
             return 0.0; // Dirac delta. But for singular evaluations, we return 0 to avoid infinities.
@@ -498,7 +502,7 @@ public struct ConductorBxDF : IBxDF {
     }
     // Torrance-Sparrow BRDF Sampling
     public BSDFSample Sample_f(float3 wo, float uc, float2 u,TransportMode, BxDFReflTransFlags flags) {
-        if (!(flags & BxDFReflTransFlags::Reflection))
+        if (!AllowsReflection(flags))
             return BSDFSample();
         if (mfDistrib.EffectivelySmooth()){
             // https://www.pbr-book.org/4ed/Reflection_Models/Conductor_BRDF
@@ -577,6 +581,7 @@ public struct DielectricBxDF : IBxDF {
         this.mfDistrib = TrowbridgeReitzDistribution(alpha_x, alpha_y);
     }
     public bool IsDelta() { return eta == 1.0f || mfDistrib.EffectivelySmooth(); }
+    public float InterfaceReflectance(float3 wo) { return FrDielectric(CosTheta(wo), eta); }
     public BxDFFlags Flags(){
         BxDFFlags flags = (eta == 1) ? BxDFFlags::Transmission : BxDFFlags::Transmission | BxDFFlags::Reflection;
         return flags | (IsDelta() ? BxDFFlags::Specular : BxDFFlags::Glossy);
@@ -602,8 +607,8 @@ public struct DielectricBxDF : IBxDF {
         float R = FrDielectric(dot(wo, wm), eta), T = 1 - R;
         // 4. Compute probabilities
         float pr = R, pt = T;
-        if (!(flags & BxDFReflTransFlags::Reflection)) pr = 0;
-        if (!(flags & BxDFReflTransFlags::Transmission)) pt = 0;
+        if (!AllowsReflection(flags)) pr = 0;
+        if (!AllowsTransmission(flags)) pt = 0;
         if (pr + pt == 0.0f) return 0.0f;
         float pdf;
         if (reflected){
@@ -623,15 +628,15 @@ public struct DielectricBxDF : IBxDF {
    public BSDFSample Sample_f(float3 wo, float uc, float2 u, TransportMode transport, BxDFReflTransFlags flags) {       
        if (wo.z == 0.0f) return BSDFSample();
        if (eta == 1.0f) {
-           if (!(flags & BxDFReflTransFlags::Transmission)) return BSDFSample();
+           if (!AllowsTransmission(flags)) return BSDFSample();
            return BSDFSample(float3(1.0f / AbsCosTheta(wo)), -wo, 1.0f, BxDFFlags::SpecularTransmission);
        }
        if (mfDistrib.EffectivelySmooth()){
             // Sample from either reflection or transmission based on Fresnel
             float R = FrDielectric(CosTheta(wo), eta), T = 1 - R;
             float pr = R, pt = T;
-            if (!(flags & BxDFReflTransFlags::Reflection)) pr = 0;
-            if (!(flags & BxDFReflTransFlags::Transmission)) pt = 0;
+            if (!AllowsReflection(flags)) pr = 0;
+            if (!AllowsTransmission(flags)) pt = 0;
             if (pr == 0 && pt == 0)
                 return BSDFSample();
             if (uc < pr / (pr + pt)){
@@ -660,8 +665,8 @@ public struct DielectricBxDF : IBxDF {
             float3 wm = mfDistrib.Sample_wm(wo, u);
             float R = FrDielectric(dot(wo, wm), eta), T = 1 - R;
             float pr = R, pt = T;
-            if (!(flags & BxDFReflTransFlags::Reflection)) pr = 0;
-            if (!(flags & BxDFReflTransFlags::Transmission)) pt = 0;
+            if (!AllowsReflection(flags)) pr = 0;
+            if (!AllowsTransmission(flags)) pt = 0;
             if (pr == 0 && pt == 0)
                 return BSDFSample();
             if (uc < pr / (pr + pt)){

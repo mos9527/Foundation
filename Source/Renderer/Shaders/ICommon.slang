@@ -144,6 +144,7 @@ public struct GSInstancePose
 public uint32_t GSInstanceType(GSInstance i) { return i.type & kGSInstanceTypeMask; }
 // True when the instance's primitive data lives in the dynamic page pool (CPU- or GPU-authored).
 public bool GSInstanceIsDynamic(GSInstance i) { return (i.type & uint32_t(GSInstanceFlagsBits.Dynamic)) != 0u; }
+public bool GSInstanceTransmits(GSInstance i) { return (i.type & uint(GSInstanceFlagsBits.Transmissive)) != 0; }
 public struct GSCurveSet
 {
     public GSOffsetCount vertices;
@@ -366,6 +367,7 @@ public struct UBO
     public GSOffsetCount previousPoses;
     public uint motionHistoryHeld;
     public float2 previousRasterJitterNDC;
+    public uint traceCaustics;
 };
 
 public float3 SurfaceToCamera(UBO camera, float3 position)

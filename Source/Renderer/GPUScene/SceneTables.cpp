@@ -118,6 +118,18 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
         uint32_t const type = g->type | static_cast<uint32_t>(flags);
         inst.resourceOffset = resourceOffset;
         inst.type = type;
+        if (inst.materialIndex < tables.materials.size())
+        {
+            auto const& material = tables.materials[inst.materialIndex];
+            bool const canTransmit = material.metallicFactor < 1.0f || material.metallicRoughnessTexture != UINT32_MAX;
+            if (material.transmissionFactor > 0.0f && canTransmit)
+            {
+                inst.type |= to_integer(GSInstanceFlagsBits::Transmissive);
+                // These materials can contain opaque texels that need full deferred lighting.
+                if (material.transmissionTexture != UINT32_MAX || material.metallicFactor >= 1.0f)
+                    inst.type |= to_integer(GSInstanceFlagsBits::MixedTransmission);
+            }
+        }
         inst.emissiveClusterOffset = UINT32_MAX;
         if (tables.instanceMotionIDs.empty() || tables.instanceMotionIDs[i] == UINT64_MAX)
         {

@@ -4,6 +4,7 @@ import ICommon;
 
 uniform UBO globalParams;
 ByteAddressBuffer instances;
+ByteAddressBuffer primitive;
 ByteAddressBuffer dynamicPrimitives; // stable page table
 // Absolute instance index per indirect draw.
 StructuredBuffer<uint> drawInstanceIDs;
@@ -14,7 +15,11 @@ V2F main(uint vertexID: SV_VertexID, uint drawID: SV_DrawIndex)
     // SV_InstanceID is unreliable here (HLSL excludes firstInstance); index by the draw instead.
     uint instanceID = drawInstanceIDs[drawID];
     GSInstance inst = GSLoad<GSInstance>(instances, instanceID);
-    let mesh = GSGPUMeshOpen(dynamicPrimitives, inst.resourceOffset);
+    GSGPUMeshView mesh;
+    if (GSInstanceIsDynamic(inst))
+        mesh = GSGPUMeshOpen(dynamicPrimitives, inst.resourceOffset);
+    else
+        mesh = GSGPUMeshOpen(primitive, inst.resourceOffset);
     uint index = GSGPUMeshRead(mesh.indices, vertexID);
     FQVertex fq = GSGPUMeshRead(mesh.vertices, index);
 

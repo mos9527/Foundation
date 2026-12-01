@@ -2,6 +2,7 @@ import IGPUScene;
 import IBindless;
 import ICommon;
 import IFlags;
+import IRasterGlass;
 import IMath;
 [[SpecializationConstant]] int flags;
 uniform UBO globalParams;
@@ -55,18 +56,6 @@ float4 SampleMaterialTexture(uint textureIndex, float2 uv)
     return gTextures2D[NonUniformResourceIndex(textureIndex)].Sample(textureSampler, uv);
 }
 
-uint Bayer2x2(uint2 pixel)
-{
-    return ((pixel.x ^ pixel.y) << 1u) | pixel.y;
-}
-
-float Bayer4x4(uint2 pixel)
-{
-    uint2 low = pixel & 1u;
-    uint2 high = (pixel >> 1u) & 1u;
-    return (float(Bayer2x2(low) * 4u + Bayer2x2(high)) + 0.5f) / 16.0f;
-}
-
 Fragment drawGBuffer(V2F input, float2 fragCoord){
     Fragment output;
     int materialFlags = globalParams.dbgMaterialFlags;
@@ -77,9 +66,7 @@ Fragment drawGBuffer(V2F input, float2 fragCoord){
     if ((materialFlags & uint32_t(MaterialFlagsBits.DbgWhiteBaseColor)) != 0u)
         baseColor = float4(1.0f, 1.0f, 1.0f, baseColor.a);
     bool diffuseOnly = (materialFlags & uint32_t(MaterialFlagsBits.DbgDiffuseOnly)) != 0u;
-    float transmission = diffuseOnly ? 0.0f : material.transmissionFactor;
-    // TODO basic refraction
-    if (min(baseColor.a, max(0.5f, 1.0f - transmission)) < Bayer4x4(uint2(fragCoord)))
+    if (baseColor.a < RasterAlphaThreshold(uint2(fragCoord)))
         discard;
     float4 normalTBN = float4(0,0,1,0);
     if (material.normalTexture != ~0u)
@@ -90,6 +77,14 @@ Fragment drawGBuffer(V2F input, float2 fragCoord){
     float4 pbrMetalRough = float4(1, material.roughnessFactor, material.metallicFactor, 1);
     if (material.metallicRoughnessTexture != ~0u)
         pbrMetalRough *= SampleMaterialTexture(material.metallicRoughnessTexture, input.uv);
+    if (material.transmissionFactor > 0.0f && RasterGlassEnabled(globalParams))
+    {
+        float transmission = material.transmissionFactor * (1.0f - saturate(pbrMetalRough.z));
+        if (transmission > 0.0f && material.transmissionTexture != ~0u)
+            transmission *= SampleMaterialTexture(material.transmissionTexture, input.uv).r;
+        if (transmission > 0.0f)
+            discard;
+    }
     if (diffuseOnly)
     {
         pbrMetalRough.y = 1.0f;
