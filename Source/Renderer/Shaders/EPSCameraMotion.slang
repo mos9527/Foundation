@@ -30,7 +30,7 @@ float2 main(float4 position : SV_Position) : SV_Target0
     }
     else if (globalParams.motionHistoryHeld != 0u)
         return 0.0;
-    float4 prev = GSPreviousClip(globalParams, world);
+    float4 prev = GSPreviousClipAtCurrentJitter(globalParams, world);
     if (globalParams.frameNumber == 0u || prev.w <= 0.0)
         return 0.0;
     return prev.xy / prev.w * float2(0.5,-0.5) + 0.5 - uv;

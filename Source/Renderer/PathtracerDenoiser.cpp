@@ -397,14 +397,6 @@ namespace
                 settings.isMotionVectorInWorldSpace = true;
                 std::fill_n(settings.motionVectorScale, 3, 0.0f);
             }
-            else
-            {
-                // The RG16F guide includes the projection jitter. NRD expects unjittered previous-current
-                // UVs, and cameraJitter is the sample offset (opposite projection jitter) in pixels.
-                for (int i = 0; i < 2; ++i)
-                    settings.motionVectorBias[i] = (settings.cameraJitterPrev[i] - settings.cameraJitter[i]) /
-                                                   float(settings.rectSize[i]);
-            }
             // The combined glass signal has no single reflected virtual position.
             // Reproject its history using the motion of the glass surface.
             if (!raster)

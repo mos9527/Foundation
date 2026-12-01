@@ -92,6 +92,7 @@ struct RendererUBO
     float2 rasterJitterNDC{};
     GSOffsetCount previousPoses{};
     uint32_t motionHistoryHeld{};
+    float2 previousRasterJitterNDC{};
 };
 
 struct PostprocessUBO
@@ -122,6 +123,7 @@ inline void UpdateRendererCameraUBO(RendererUBO& ubo, uint32_t frameNumber, floa
         ubo.sharcPreviousCameraPosition = ubo.camPosition;
         ubo.previousViewProj =
             ubo.cameraHistoryFrame == UINT32_MAX ? jitteredProj * view : ubo.proj * ubo.view;
+        ubo.previousRasterJitterNDC = ubo.cameraHistoryFrame == UINT32_MAX ? jitterNDC : ubo.rasterJitterNDC;
         ubo.cameraHistoryFrame = frameNumber;
     }
     ubo.frameNumber = frameNumber;
@@ -373,7 +375,7 @@ struct RendererOutputs
     ResourceHandle motionVectors{kInvalidHandle}; // Optional RG16F scene motion, shared with postprocessing.
 };
 
-// RG16F, top-left UV displacement (previous - current). Combines camera motion, keyed instance TRS,
+// RG16F, unjittered top-left UV displacement (previous - current). Combines camera motion, keyed instance TRS,
 // and opt-in local deformation. Deforming curves use their rasterized DOTS surface.
 [[nodiscard]] ResourceHandle BuildGeometryMotionVectors(Renderer* renderer, RendererResources const& gpu,
                                                         RendererOutputs const& view);

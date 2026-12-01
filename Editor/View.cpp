@@ -530,8 +530,12 @@ namespace Editor
                 return v;
             };
             uint32_t index = ubo.accumulatedFrames % taa.sampleCount + 1;
-            jitter = (float2(halton(index, 2), halton(index, 3)) - .5f) * (2.f * taa.jitterSpread) /
-                float2(extent.x, extent.y);
+            float2 sampleOffset = (float2(halton(index, 2), halton(index, 3)) - .5f) * taa.jitterSpread;
+            // RELAX accepts samples within half a pixel of the center on each axis.
+            if (FOUNDATION_WITH_NRD && config.rasterDenoise && (config.viewFlags & kRasterRTFeatures) &&
+                scene.gpu->GetTLAS() && graph->GetDevice()->GetCapabilities().raytracingInline)
+                sampleOffset = glm::clamp(sampleOffset, -.5f, .5f);
+            jitter = sampleOffset * 2.f / float2(extent.x, extent.y);
         }
         UpdateRendererCameraUBO(ubo, uint32_t(graph->GetFrame()), viewMatrixRHReverseZ(pos, rot), proj, jitter);
         ubo.camPosition = float4(pos, 0);

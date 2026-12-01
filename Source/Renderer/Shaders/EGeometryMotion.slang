@@ -49,7 +49,7 @@ Varying vertMain(uint vertexID : SV_VertexID)
         : inst.rotation.rotate(previous * inst.scale) + inst.transform;
     Varying output;
     output.current = mul(globalParams.proj, mul(globalParams.view, float4(current, 1)));
-    output.previous = valid ? GSPreviousClip(globalParams, float4(previous, 1)) : output.current;
+    output.previous = valid ? GSPreviousClipAtCurrentJitter(globalParams, float4(previous, 1)) : output.current;
     output.pos = output.current;
     output.instanceIndex = pc.instanceIndex;
     return output;

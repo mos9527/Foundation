@@ -16,6 +16,48 @@ struct Display {
 };
 [[vk::push_constant]] Display pc;
 
+float GridCoverage(float2 uv, int2 pixel, int2 hi)
+{
+    // Intersect the unjittered display ray with Y = 0. Its view-space Z direction is -1.
+    bool ortho = globalParams.cameraProjection == uint32_t(CameraProjection::Orthographic);
+    float2 ndc = float2(uv.x * 2 - 1, 1 - uv.y * 2);
+    float3 offset = mul(globalParams.inverseView, float4(ndc * globalParams.cameraTanHalfFov, 0, 0)).xyz;
+    float3 origin = globalParams.camPosition.xyz + (ortho ? offset : 0);
+    float3 ray = globalParams.camDirection.xyz + (ortho ? 0 : offset);
+    float viewZ = -origin.y / (abs(ray.y) < 1e-7 ? 1e-7 : ray.y);
+    float2 cell = (origin.xz + ray.xz * viewZ) * 2.0;
+    float2 footprint = max(fwidth(cell), 1e-4);
+    float2 edge = abs(frac(cell + .5) - .5) / footprint;
+    float line = saturate(1.0 - min(edge.x, edge.y));
+    float fade = saturate(1.0 - max(footprint.x, footprint.y) * 2.0);
+    float gridDepth = ortho ? globalParams.proj[2][3] - viewZ * globalParams.proj[2][2]
+                            : (origin.y != 0 ? -globalParams.zNear * ray.y / origin.y : 0);
+    float2 depthSlope = float2(ddx(gridDepth), ddy(gridDepth));
+    if (abs(ray.y) < 1e-7 || viewZ < globalParams.zNear || gridDepth < 0 || line * fade == 0)
+        return 0;
+
+    // Allow for floating-point depth and subpixel rasterization of coplanar triangles.
+    float bias = abs(gridDepth) * 1e-6 + dot(abs(depthSlope), float2(1.0 / 256.0));
+    if (all(globalParams.rasterJitterNDC == 0))
+        return gridDepth + bias >= depth[pixel] ? line * fade : 0;
+
+    // Compare the plane at each jittered depth sample before filtering visibility at silhouettes.
+    float2 pixelsPerNDC = float2(hi + 1) * float2(.5, -.5);
+    float2 rasterPixel = float2(pixel) + globalParams.rasterJitterNDC * pixelsPerNDC;
+    int2 base = int2(floor(rasterPixel));
+    float2 f = frac(rasterPixel);
+    float visibility = 0;
+    for (int y = 0; y < 2; ++y)
+    for (int x = 0; x < 2; ++x)
+    {
+        int2 tap = clamp(base + int2(x, y), 0, hi);
+        float tapDepth = gridDepth + dot(depthSlope, float2(tap) - rasterPixel);
+        float weight = (x == 0 ? 1 - f.x : f.x) * (y == 0 ? 1 - f.y : f.y);
+        visibility += weight * float(tapDepth + bias >= depth[tap]);
+    }
+    return line * fade * visibility;
+}
+
 [shader("fragment")]
 float4 fragMain(float2 uv : TEXCOORD0) : SV_Target
 {
@@ -49,22 +91,7 @@ float4 fragMain(float2 uv : TEXCOORD0) : SV_Target
         rgb = Postprocess(rgb, pp, gTextures3D[NonUniformResourceIndex(pc.lut)], lutSampler);
     }
     if (pc.grid.a > 0.0 && IsMatrixProjection(globalParams.cameraProjection))
-    {
-        float2 ndc = float2(uv.x * 2 - 1, 1 - uv.y * 2);
-        float4 nearPoint = mul(globalParams.inverseViewProj, float4(ndc, 1, 1));
-        float3 origin = nearPoint.xyz / nearPoint.w;
-        float3 ray = -SurfaceToCamera(globalParams, origin);
-        float t = -origin.y / (abs(ray.y) < 1e-7 ? 1e-7 : ray.y);
-        float3 world = origin + ray * t;
-        float2 cell = world.xz * 2.0;
-        float2 footprint = max(fwidth(cell), 1e-4);
-        float2 edge = abs(frac(cell + .5) - .5) / footprint;
-        float line = saturate(1.0 - min(edge.x, edge.y));
-        float fade = saturate(1.0 - max(footprint.x, footprint.y) * 2.0);
-        float4 clip = mul(globalParams.proj, mul(globalParams.view, float4(world, 1)));
-        if (abs(ray.y) >= 1e-7 && t >= 0 && clip.z / clip.w >= depth[p])
-            rgb = lerp(rgb, pc.grid.rgb, line * fade * pc.grid.a);
-    }
+        rgb = lerp(rgb, pc.grid.rgb, GridCoverage(uv, p, hi) * pc.grid.a);
     if (pc.selected != ~0u && ids[p] != pc.selected &&
         (ids[max(p - int2(1,0), 0)] == pc.selected || ids[min(p + int2(1,0), hi)] == pc.selected ||
          ids[max(p - int2(0,1), 0)] == pc.selected || ids[min(p + int2(0,1), hi)] == pc.selected))
