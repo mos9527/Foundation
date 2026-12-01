@@ -738,17 +738,24 @@ namespace Editor
             auto& n = w.scene->nodes[w.selected];
             if (sections.Show("Transform", "position rotation scale"))
             {
+                float3 parentOrigin = n.parent < 0 ? float3(0) : w.scene->nodes[n.parent].origin;
+                auto transform = n.RestAtOrigin(parentOrigin);
                 UI::Property("Position");
-                w.dirty |= ImGui::DragFloat3("##position", &n.rest.position.x, .015f, 0, 0, "%.2f");
+                bool edited = ImGui::DragFloat3("##position", &transform.position.x, .015f, 0, 0, "%.2f");
                 UI::Property("Rotation");
-                float3 angles = degrees(eulerAngles(n.rest.rotation));
+                float3 angles = degrees(eulerAngles(transform.rotation));
                 if (ImGui::DragFloat3("##rotation", &angles.x, .25f, 0, 0, "%.1f"))
                 {
-                    n.rest.rotation = quat(radians(angles));
-                    w.dirty = true;
+                    transform.rotation = quat(radians(angles));
+                    edited = true;
                 }
                 UI::Property("Scale");
-                w.dirty |= ImGui::DragFloat3("##scale", &n.rest.scale.x, .01f, 0, 0, "%.2f");
+                edited |= ImGui::DragFloat3("##scale", &transform.scale.x, .01f, 0, 0, "%.2f");
+                if (edited)
+                {
+                    n.SetRestAtOrigin(transform, parentOrigin);
+                    w.dirty = true;
+                }
             }
             MaterialProperties(w, sections);
             for (auto& camera : w.scene->cameras)

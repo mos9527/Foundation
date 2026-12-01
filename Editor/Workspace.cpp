@@ -31,6 +31,8 @@ namespace Editor
         Node n{.name = std::move(name), .parent = selected};
         if (world)
             n.rest = Transform::FromMatrix(selected >= 0 ? inverse(scene->nodes[selected].world) * *world : *world);
+        else if (selected >= 0)
+            n.rest.position = scene->nodes[selected].origin;
         auto insert = scene->order.end();
         if (selected >= 0)
             insert = std::find(scene->order.begin(), scene->order.end(), selected) + 1;
@@ -65,14 +67,88 @@ namespace Editor
         light.SetType(type);
         scene->lights.push_back(light);
     }
+    void Workspace::CancelPicks()
+    {
+        for (auto& [id, view] : views)
+        {
+            view.pickX = -1;
+            view.pickSubmitted = view.pickForMenu = false;
+        }
+    }
     void Workspace::SelectNode(int node, bool toggle)
     {
+        CancelPicks();
         selected = toggle && selected == node ? -1 : node;
         activeMaterial = -1;
         Inspect(selected >= 0 ? PropertiesTab::Object : PropertiesTab::Render);
         track = strip = -1;
     }
 
+    void Workspace::DeleteSelected()
+    {
+        auto cameraMap = scene->DeleteSubtree(selected);
+        for (auto& [id, view] : views)
+        {
+            if (view.sceneCamera >= 0)
+            {
+                view.sceneCamera = cameraMap[view.sceneCamera];
+                view.reset = true;
+            }
+            if (view.lastSceneCamera >= 0)
+                view.lastSceneCamera = cameraMap[view.lastSceneCamera];
+            view.pressedGizmoNode = -1;
+        }
+        SelectNode(-1, false);
+        dirty = true;
+    }
+    void Workspace::DrawObjectMenu()
+    {
+        ImGui::TextDisabled("%s", selected >= 0 ? scene->nodes[selected].name.c_str() : "No selection");
+        ImGui::Separator();
+        ImGui::BeginDisabled(selected < 0);
+        if (ImGui::MenuItem("Frame Selected", "F"))
+            FrameSelected();
+        if (ImGui::BeginMenu("Set Origin"))
+        {
+            auto& node = scene->nodes[selected];
+            bool geometry = std::any_of(scene->meshes.begin(), scene->meshes.end(),
+                                        [&](Mesh const& mesh) { return mesh.node == selected; });
+            if (ImGui::MenuItem("Geometry Center", nullptr, false, geometry))
+                node.origin = scene->GeometryCenter(selected);
+            if (ImGui::MenuItem("World Origin", nullptr, false, determinant(mat3(node.world)) != 0))
+                node.origin = float3(inverse(node.world)[3]);
+            ImGui::EndMenu();
+        }
+        auto camera = std::find_if(scene->cameras.begin(), scene->cameras.end(),
+                                   [&](SceneCamera const& c) { return c.node == selected; });
+        if (camera != scene->cameras.end() && ImGui::BeginMenu("Align View"))
+        {
+            auto& view = views.at(focused);
+            auto& node = scene->nodes[selected];
+            bool validPose = determinant(mat3(node.world)) != 0;
+            if (ImGui::MenuItem("Editor Orbit to Camera", nullptr, false, validPose))
+            {
+                view.BindCamera(int(camera - scene->cameras.begin()));
+                view.BeginNavigation(*scene);
+                view.RestoreOrbitDistance();
+            }
+            if (ImGui::MenuItem("Camera to Editor Orbit", nullptr, false, validPose))
+            {
+                auto local = view.OrbitPose().Matrix();
+                if (node.parent >= 0)
+                    local = inverse(scene->nodes[node.parent].world) * local;
+                // Preserve the signed scale when extracting the camera's local rotation under a mirrored transform.
+                node.AlignPose(Transform::FromMatrix(glm::scale(local, sign(node.pose.scale))));
+                dirty = true;
+            }
+            ImGui::EndMenu();
+        }
+        ImGui::Separator();
+        if (ImGui::MenuItem("Delete"))
+            DeleteSelected();
+        ImGui::SetItemTooltip("Delete the selected object and its children");
+        ImGui::EndDisabled();
+    }
     void Workspace::FrameSelected(bool allViews)
     {
         if (!scene)
@@ -95,9 +171,9 @@ namespace Editor
                 continue;
             if (selected < 0 && scene->name == "Manipulator" && scene->nodes[m.node].name == "Stage")
                 continue;
-            for (auto const& v : m.vertices)
+            for (size_t i = 0; i < m.vertices.size(); ++i)
             {
-                float3 p = scene->nodes[m.node].world * float4(v.position, 1);
+                float3 p = scene->nodes[m.node].world * float4(m.PosedPosition(i), 1);
                 lo = min(lo, p);
                 hi = max(hi, p);
                 found = true;
@@ -482,7 +558,9 @@ namespace Editor
         dl->PushClipRect(p, {p.x + avail.x, p.y + avail.y}, true);
         if (animation && bones && matrixProjection)
         {
-            for (auto const& n : scene->nodes)
+            for (int node : scene->order)
+            {
+                auto const& n = scene->nodes[node];
                 if (n.joint && n.parent >= 0)
                 {
                     ImVec2 a, b;
@@ -492,6 +570,7 @@ namespace Editor
                         dl->AddCircleFilled(a, UI::Pixels(3), ImGui::GetColorU32(ImGuiCol_CheckMark));
                     }
                 }
+            }
         }
         int hoveredGizmoNode = DrawSceneGizmos(v, p, avail, hovered);
         ImDrawListSplitter layers;
@@ -530,13 +609,14 @@ namespace Editor
         }
         if (ImGui::IsMouseClicked(0))
             v.pressedGizmoNode = overGizmo ? -1 : hoveredGizmoNode;
+        bool overControls = overGizmo;
         ImVec2 gizmoCenter;
         layers.SetCurrentChannel(dl, 0);
         if (gizmos && focused == i && selected >= 0 && matrixProjection &&
-            project(float3(scene->nodes[selected].world[3]), gizmoCenter))
+            project(float3(scene->nodes[selected].OriginWorld()[3]), gizmoCenter))
         {
             auto& node = scene->nodes[selected];
-            mat4 world = node.world;
+            mat4 world = node.OriginWorld();
             ImGuizmo::SetOrthographic(v.ubo.cameraProjection == to_integer(CameraProjection::Orthographic));
             ImGuizmo::SetDrawlist(dl);
             ImGuizmo::SetRect(p.x, p.y, avail.x, avail.y);
@@ -546,21 +626,18 @@ namespace Editor
             if (ImGuizmo::Manipulate(&v.ubo.view[0][0], &v.ubo.proj[0][0], ops[operation], ImGuizmo::LOCAL,
                                      &world[0][0], nullptr, io.KeyCtrl ? snap[operation] : nullptr))
             {
-                node.rest =
-                    Transform::FromMatrix(node.parent < 0 ? world : inverse(scene->nodes[node.parent].world) * world);
+                auto local = node.parent < 0 ? world : inverse(scene->nodes[node.parent].world) * world;
+                node.SetRestAtOrigin(Transform::FromMatrix(local), float3(0));
                 dirty = true;
             }
             overGizmo |= ImGuizmo::IsOver() || ImGuizmo::IsUsing();
         }
         layers.Merge(dl);
         dl->PopClipRect();
-        if (hovered && !overGizmo)
-        {
-            if (ImGui::IsMouseClicked(0))
-                v.leftDrag = LeftDrag::Orbit;
-            if (ImGui::IsMouseClicked(1))
-                v.panDrag = true;
-        }
+        if (hovered && !overGizmo && ImGui::IsMouseClicked(0))
+            v.leftDrag = LeftDrag::Orbit;
+        if (hovered && !overControls && ImGui::IsMouseClicked(ImGuiMouseButton_Right) && !ImGui::IsMouseDown(0))
+            v.panDrag = true;
         bool freeInput = !io.WantTextInput && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
         bool leftDown = ImGui::IsMouseDown(ImGuiMouseButton_Left);
         bool viewportHold = leftDown && v.leftDrag != LeftDrag::None && focused == i;
@@ -613,16 +690,41 @@ namespace Editor
             // Progressive samples belong to one camera pose. RELAX reprojects moving views.
             v.ubo.accumulatedFrames = 0;
         }
+        auto pickAtMouse = [&]
+        {
+            CancelPicks();
+            v.pickX = std::clamp(int((io.MousePos.x - p.x) * size.x / avail.x), 0, int(size.x) - 1);
+            v.pickY = std::clamp(int((io.MousePos.y - p.y) * size.y / avail.y), 0, int(size.y) - 1);
+        };
         if (ImGui::IsMouseReleased(0) && hovered && !ImGui::IsMouseDragPastThreshold(0))
         {
             if (!overGizmo && hoveredGizmoNode >= 0 && hoveredGizmoNode == v.pressedGizmoNode)
                 SelectNode(hoveredGizmoNode);
             else if (v.leftDrag == LeftDrag::Orbit && !overGizmo)
-            {
-                v.pickX = std::clamp(int((io.MousePos.x - p.x) * size.x / avail.x), 0, int(size.x) - 1);
-                v.pickY = std::clamp(int((io.MousePos.y - p.y) * size.y / avail.y), 0, int(size.y) - 1);
-            }
+                pickAtMouse();
         }
+        if (v.panDrag && hovered && !overControls && ImGui::IsMouseReleased(ImGuiMouseButton_Right) &&
+            !ImGui::IsMouseDragPastThreshold(ImGuiMouseButton_Right))
+        {
+            if (overGizmo || hoveredGizmoNode >= 0)
+                SelectNode(overGizmo ? selected : hoveredGizmoNode, false);
+            else
+            {
+                pickAtMouse();
+                v.pickForMenu = true;
+            }
+            ImGui::OpenPopup("Object actions");
+        }
+        if (ImGui::BeginPopup("Object actions"))
+        {
+            if (v.pickForMenu)
+                ImGui::TextDisabled("Picking object...");
+            else
+                DrawObjectMenu();
+            ImGui::EndPopup();
+        }
+        else if (v.pickForMenu)
+            CancelPicks();
         if (!leftDown)
         {
             v.leftDrag = LeftDrag::None;
@@ -726,6 +828,7 @@ namespace Editor
             auto& ancestors = hierarchyAncestors;
             ancestors.clear();
             int collapsed = -1;
+            bool openMenu = false;
             ImGui::PushID(scene.get());
             for (size_t row = 0; row < scene->order.size(); ++row)
             {
@@ -763,6 +866,12 @@ namespace Editor
                     SelectNode(i, !ImGui::IsMouseDoubleClicked(0));
                 if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0) && !ImGui::IsItemToggledOpen())
                     FrameSelected();
+                if (ImGui::IsItemHovered() && ImGui::IsMouseReleased(ImGuiMouseButton_Right) &&
+                    !ImGui::IsMouseDragPastThreshold(ImGuiMouseButton_Right))
+                {
+                    SelectNode(i, false);
+                    openMenu = true;
+                }
                 if (!open && branch && !filter.IsActive())
                     collapsed = i;
                 if (indent > 0)
@@ -770,6 +879,13 @@ namespace Editor
                 ImGui::PopID();
             }
             ImGui::PopID();
+            if (openMenu)
+                ImGui::OpenPopup("Object actions");
+            if (ImGui::BeginPopup("Object actions"))
+            {
+                DrawObjectMenu();
+                ImGui::EndPopup();
+            }
             if (filter.PassFilter("Viewports") &&
                 ImGui::TreeNodeEx(PSI_FOLDER_OPEN_ALT "  Viewports", ImGuiTreeNodeFlags_DefaultOpen))
             {
@@ -801,7 +917,7 @@ namespace Editor
         ImGui::EndChild();
         ImGui::PopStyleColor();
         ImGui::Separator();
-        ImGui::TextDisabled("Scene collection    %zu objects", scene->nodes.size());
+        ImGui::TextDisabled("Scene collection    %zu objects", scene->order.size());
         ImGui::End();
     }
     void Workspace::DrawPalette()

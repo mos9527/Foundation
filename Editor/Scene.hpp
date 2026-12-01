@@ -18,8 +18,16 @@ namespace Editor
         int parent{-1};
         Transform rest{}, pose{};
         mat4 world{1};
+        // Pivot in the original local coordinates shared by geometry, children, and animation.
+        float3 origin{0};
+        float3 animationTranslationOffset{0};
+        quat animationRotationOffset{0, 0, 0, 1};
         bool joint{};
         bool visible{true};
+        mat4 OriginWorld() const { return glm::translate(world, origin); }
+        Transform RestAtOrigin(float3 parentOrigin) const;
+        void SetRestAtOrigin(Transform transform, float3 parentOrigin);
+        void AlignPose(Transform const& local);
     };
     struct Skin
     {
@@ -36,6 +44,7 @@ namespace Editor
         Vector<float4> weights{GLOBAL_ALLOC};
         Vector<mat4> palette{GLOBAL_ALLOC};
         Vector<FQVertex> packed{GLOBAL_ALLOC};
+        float3 PosedPosition(size_t vertex) const;
     };
     enum class ChannelPath
     {
@@ -99,6 +108,8 @@ namespace Editor
     {
         bool Load(char const* path, String& error);
         void Append(SceneData&& incoming);
+        Vector<int> DeleteSubtree(int root);
+        float3 GeometryCenter(int node) const;
         Vector<SharedPtr<FTexture>> textures{GLOBAL_ALLOC};
         SharedPtr<FTexture> environmentMap;
         bool useEnvironmentMap{true};

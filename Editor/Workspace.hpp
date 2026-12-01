@@ -102,7 +102,10 @@ namespace Editor
         void DrawGraph();
         void DrawTimeline();
         void DrawPalette();
+        void CancelPicks();
         void SelectNode(int node, bool toggle = true);
+        void DrawObjectMenu();
+        void DeleteSelected();
         void LoadLightIcons();
         int DrawSceneGizmos(CameraView const& view, ImVec2 origin, ImVec2 size, bool hovered);
         void DrawMemory(CameraView& view);

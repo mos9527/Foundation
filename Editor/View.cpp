@@ -92,7 +92,7 @@ namespace Editor
         image = 0;
         imageView.Reset();
         graph.reset();
-        pickSubmitted = false;
+        pickSubmitted = pickForMenu = false;
         pickX = pressedGizmoNode = -1;
         graphCanvas = {};
         profile.clear();
@@ -382,7 +382,7 @@ namespace Editor
             pose.scale = float3(1);
             return c;
         }
-        pose = {.position = target + rotation * float3(0, 0, distance), .rotation = rotation};
+        pose = OrbitPose();
         return {.node = -1,
                 .fov = radians(fov),
                 .nearClip = nearClip,
@@ -414,7 +414,7 @@ namespace Editor
         nearClip = src.nearClip;
         projection = pipeline == Pipeline::Raster && !IsMatrixProjection(src.projection) ? 0 : src.projection;
         if (projection == int(CameraProjection::Orthographic))
-            orthoHalfHeight = src.OrthoHalfHeight(float(extent.x) / extent.y);
+            orthoHalfHeight = src.OrthoHalfHeight(extent.y ? float(extent.x) / extent.y : 1.f);
         target = pose.position - rotation * float3(0, 0, distance);
         dof = src.fstop > 0;
         if (dof)

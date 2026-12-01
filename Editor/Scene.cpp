@@ -1,4 +1,5 @@
 #include "Scene.hpp"
+#include <Math/Quantize.hpp>
 #include <algorithm>
 #include <cmath>
 #include <glm/gtx/matrix_decompose.hpp>
@@ -18,6 +19,27 @@ namespace Editor
         glm::decompose(value, t.scale, t.rotation, t.position, skew, perspective);
         t.rotation = normalize(t.rotation);
         return t;
+    }
+    Transform Node::RestAtOrigin(float3 parentOrigin) const
+    {
+        auto transform = rest;
+        transform.position += transform.rotation * (transform.scale * origin) - parentOrigin;
+        return transform;
+    }
+    void Node::SetRestAtOrigin(Transform transform, float3 parentOrigin)
+    {
+        transform.position += parentOrigin - transform.rotation * (transform.scale * origin);
+        rest = transform;
+    }
+    void Node::AlignPose(Transform const& local)
+    {
+        auto shift = local.position - pose.position;
+        auto turn = normalize(local.rotation * inverse(pose.rotation));
+        rest.position += shift;
+        rest.rotation = normalize(turn * rest.rotation);
+        // Apply the same edit to sampled poses so playback retains the camera's motion.
+        animationTranslationOffset += shift;
+        animationRotationOffset = normalize(turn * animationRotationOffset);
     }
     Scene::Scene(RHIDevice* device, JobSystem* jobs) :
         gpu(ConstructUnique<GPUScene>(GLOBAL_ALLOC, device, jobs, GLOBAL_ALLOC, GPUSceneDesc{})),
@@ -83,6 +105,47 @@ namespace Editor
         append(cameras, other.cameras);
         append(lights, other.lights);
     }
+    Vector<int> SceneData::DeleteSubtree(int root)
+    {
+        Vector<uint8_t> removed(nodes.size(), 0, GLOBAL_ALLOC);
+        for (int i : order)
+            removed[i] = i == root || (nodes[i].parent >= 0 && removed[nodes[i].parent]);
+
+        // Keep node IDs stable. Surviving skins can still use a removed joint's last world transform.
+        std::erase_if(order, [&](int i) { return removed[i]; });
+        auto removedNode = [&](auto const& item) { return removed[item.node]; };
+        std::erase_if(meshes, removedNode);
+        std::erase_if(lights, removedNode);
+        for (auto& clip : clips)
+            std::erase_if(clip.channels, removedNode);
+
+        Vector<int> cameraMap(GLOBAL_ALLOC);
+        int next = 0;
+        for (auto const& camera : cameras)
+            cameraMap.push_back(removedNode(camera) ? -1 : next++);
+        std::erase_if(cameras, removedNode);
+        return cameraMap;
+    }
+    float3 Mesh::PosedPosition(size_t vertex) const
+    {
+        if (skin < 0)
+            return vertices[vertex].position;
+        auto const& p = packed[vertex].position;
+        return {dequantizeFP16(p[0]), dequantizeFP16(p[1]), dequantizeFP16(p[2])};
+    }
+    float3 SceneData::GeometryCenter(int node) const
+    {
+        float3 lo(FLT_MAX), hi(-FLT_MAX);
+        for (auto const& mesh : meshes)
+            if (mesh.node == node)
+                for (size_t i = 0; i < mesh.vertices.size(); ++i)
+                {
+                    auto p = mesh.PosedPosition(i);
+                    lo = min(lo, p);
+                    hi = max(hi, p);
+                }
+        return (lo + hi) * .5f;
+    }
     void SceneLight::SetType(uint32_t type)
     {
         light.flags = (light.flags & ~kGSLightTypeMask) | type;
@@ -116,24 +179,26 @@ namespace Editor
     }
     void Scene::Evaluate(float seconds, int soloClip)
     {
-        for (auto& n : nodes)
-            n.pose = n.rest;
+        for (int i : order)
+            nodes[i].pose = nodes[i].rest;
         auto apply = [&](int i, float local, float weight)
         {
             for (auto const& c : clips[i].channels)
             {
-                auto& p = nodes[c.node].pose;
+                auto& node = nodes[c.node];
+                auto& p = node.pose;
                 float4 v = Sample(c, local);
                 switch (c.path)
                 {
                 case ChannelPath::Translation:
-                    p.position = mix(p.position, float3(v), weight);
+                    p.position = mix(p.position, float3(v) + node.animationTranslationOffset, weight);
                     break;
                 case ChannelPath::Scale:
                     p.scale = mix(p.scale, float3(v), weight);
                     break;
                 case ChannelPath::Rotation:
-                    p.rotation = normalize(slerp(p.rotation, normalize(quat(v.x, v.y, v.z, v.w)), weight));
+                    p.rotation = normalize(
+                        slerp(p.rotation, node.animationRotationOffset * normalize(quat(v.x, v.y, v.z, v.w)), weight));
                     break;
                 }
             }
@@ -296,7 +361,7 @@ namespace Editor
                                           .scale = tr.scale,
                                           .materialIndex = uint32_t(m.material),
                                           .resourceIndex = m.geometry.index};
-            t.instanceMotionIDs[idx++] = i;
+            t.instanceMotionIDs[idx++] = m.geometry.index;
         }
         bool mapped = useEnvironmentMap && gpu->HasEnvironmentMap();
         t.lights[0] =

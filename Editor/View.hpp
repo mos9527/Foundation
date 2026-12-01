@@ -50,6 +50,10 @@ namespace Editor
         int sceneCamera{-1}, lastSceneCamera{-1}, projection{};
         float focusDistance{10}, bladeRotation{}, lensRatio{1};
         uint32_t blades{};
+        Transform OrbitPose() const
+        {
+            return {.position = target + rotation * float3(0, 0, distance), .rotation = rotation};
+        }
     };
     struct CameraSettings : CameraFraming
     {
@@ -124,7 +128,7 @@ namespace Editor
         ImTextureID image{};
         ResourceHandle readback{kInvalidHandle};
         int pickX{-1}, pickY{}, selected{-1}, pressedGizmoNode{-1};
-        bool visible{}, pickSubmitted{}, rebuild{true}, reset{true};
+        bool visible{}, pickSubmitted{}, pickForMenu{}, rebuild{true}, reset{true};
         uint64_t lastRevision{};
         Vector<Renderer::DebugGraphNode> passes{GLOBAL_ALLOC};
         Vector<Renderer::DebugGraphEdge> edges{GLOBAL_ALLOC};

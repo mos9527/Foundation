@@ -242,7 +242,11 @@ namespace Editor
             v.selected = scene->FirstInstance(selected);
             int picked = v.Render(*scene);
             if (picked != -2)
-                SelectNode(picked);
+            {
+                if (!v.pickForMenu || picked >= 0)
+                    SelectNode(picked, !v.pickForMenu);
+                v.pickForMenu = false;
+            }
         }
         AdvanceImageRender();
         SubmitEditorGraph(*composite);
@@ -321,6 +325,7 @@ int main(int argc, char** argv)
                 for (auto& [id, view] : editor.views)
                 {
                     view.leftDrag = Editor::LeftDrag::None;
+                    view.panDrag = false;
                     view.pressedGizmoNode = -1;
                 }
             if (e.type == SDL_EVENT_USER && (e.user.code == Editor::openSceneEvent ||
