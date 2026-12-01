@@ -1,5 +1,14 @@
 cmake_minimum_required(VERSION 3.26)
 
+include(slangc_compile)
+foreach(shader IN ITEMS DynamicFoliage MotionBlur MotionBlurTiles)
+    slangc_compile(Shader_${shader}
+        SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/${shader}.slang"
+        OUTPUT_DIR "${SHADER_BUILD_DIR}"
+        INCLUDE_DIRS "${FOUNDATION_ROOT_DIR}/Source/Renderer/Shaders"
+    )
+endforeach()
+
 add_library(Example_Renderer STATIC Examples.cpp)
 target_link_libraries(Example_Renderer PUBLIC Example_Common Foundation_GPUScene Foundation_Rasterizer Foundation_ProgressivePathtracer Foundation_RealtimePathtracer)
 target_include_directories(Example_Renderer PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
