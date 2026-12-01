@@ -147,8 +147,20 @@ namespace Editor
         error.clear();
         FrameSelected(true);
     }
-    void Workspace::Open(char const* path, bool append)
+    void Workspace::Open(char const* path, FileEvent event)
     {
+        if (event == environmentPathEvent)
+        {
+            device->WaitIdle();
+            if (scene->LoadEnvironmentMap(path, error))
+            {
+                dirty = true;
+                for (auto& [id, view] : views)
+                    view.reset = true;
+            }
+            return;
+        }
+        bool append = event == appendSceneEvent;
         SceneData incoming;
         if (!incoming.Load(path, error))
             return;
@@ -237,12 +249,6 @@ namespace Editor
         auto present = presenter->Present(composite->GetRenderCompleteSemaphore().Get());
         if (present != RHISwapchainResult::Success || status == RHISwapchainResult::Suboptimal)
             resize = true;
-        if (!openPath.empty())
-        {
-            Open(openPath.c_str(), appendFile);
-            appendFile = false;
-            openPath.clear();
-        }
     }
     void Workspace::Shutdown()
     {
@@ -317,22 +323,11 @@ int main(int argc, char** argv)
                     view.leftDrag = Editor::LeftDrag::None;
                     view.pressedGizmoNode = -1;
                 }
-            if (e.type == SDL_EVENT_USER &&
-                (e.user.code == Editor::openSceneEvent || e.user.code == Editor::appendSceneEvent))
+            if (e.type == SDL_EVENT_USER && (e.user.code == Editor::openSceneEvent ||
+                                             e.user.code == Editor::appendSceneEvent ||
+                                             e.user.code == Editor::environmentPathEvent))
             {
-                editor.appendFile = e.user.code == Editor::appendSceneEvent;
-                editor.openPath = static_cast<char*>(e.user.data1);
-                SDL_free(e.user.data1);
-            }
-            if (e.type == SDL_EVENT_USER && e.user.code == Editor::environmentPathEvent)
-            {
-                editor.device->WaitIdle();
-                if (editor.scene->LoadEnvironmentMap(static_cast<const char*>(e.user.data1), editor.error))
-                {
-                    editor.dirty = true;
-                    for (auto& [id, view] : editor.views)
-                        view.reset = true;
-                }
+                editor.Open(static_cast<const char*>(e.user.data1), static_cast<Editor::FileEvent>(e.user.code));
                 SDL_free(e.user.data1);
             }
             if (e.type == SDL_EVENT_USER && e.user.code == Editor::imagePathEvent)
@@ -353,8 +348,9 @@ int main(int argc, char** argv)
                 editor.resize = true;
             if (e.type == SDL_EVENT_DROP_FILE && e.drop.data)
             {
-                editor.openPath = e.drop.data;
-                editor.appendFile = false;
+                auto* ext = std::strrchr(e.drop.data, '.');
+                editor.Open(e.drop.data, ext && SDL_strcasecmp(ext, ".hdr") == 0 ? Editor::environmentPathEvent
+                                                                                 : Editor::openSceneEvent);
             }
         }
         if (!editor.running)

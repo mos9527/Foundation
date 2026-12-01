@@ -295,6 +295,7 @@ namespace Editor
         DrawImageRender();
         if (!error.empty() && !ImGui::IsPopupOpen("Import failed"))
             ImGui::OpenPopup("Import failed");
+        ImGui::SetNextWindowSize({std::min(UI::Pixels(480), vp->WorkSize.x * .9f), 0});
         if (ImGui::BeginPopupModal("Import failed", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
         {
             ImGui::TextWrapped("%s", error.c_str());
