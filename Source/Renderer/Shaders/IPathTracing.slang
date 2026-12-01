@@ -663,10 +663,23 @@ RayDesc MakeCameraRay(float3 direction, float2 lensSample)
 CameraRay GenerateCameraRay<S : ISampler>(uint2 pixel, inout S rng, bool debugView = false)
 {
     float2 pixelSample = PTSampleCameraPixel(pixel, rng, debugView);
+    CameraRay cameraRay;
+    if (globalParams.cameraProjection == uint32_t(CameraProjection::Orthographic))
+    {
+        float2 halfExtent = globalParams.cameraTanHalfFov;
+        float3 origin = float3(CameraNDC(pixelSample) * halfExtent, 0.0f);
+        cameraRay.ray.Origin = mul(globalParams.inverseView, float4(origin, 1.0f)).xyz;
+        cameraRay.ray.Direction = globalParams.camDirection.xyz;
+        cameraRay.ray.TMin = globalParams.zNear;
+        cameraRay.ray.TMax = globalParams.proj[2][3] / globalParams.proj[2][2];
+        cameraRay.rayCone.width = (kCompileOptions & uint32_t(PTCompileOptionsBits.ForceTextureLOD0)) != 0
+            ? 0.0f : 2.0f * halfExtent.y / globalParams.fbHeight;
+        cameraRay.rayCone.spreadSlope = 0.0f;
+        return cameraRay;
+    }
     float2 lensSample = float2(0.0f);
     if (!debugView && !IsPanoramicCamera() && globalParams.aperture > EPS)
         lensSample = SampleAnamorphicLens(rng.sample2D()) * globalParams.aperture;
-    CameraRay cameraRay;
     cameraRay.ray = MakeCameraRay(GeneratePrimaryRayDirection(pixelSample), lensSample);
     cameraRay.rayCone.width = 0.0f;
     float3 p0 = GeneratePrimaryRayDirection(pixelSample);

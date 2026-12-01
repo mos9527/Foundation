@@ -82,6 +82,9 @@ namespace Editor
         unsigned blades{};
         float bladeRotation{}, apertureRatio{1};
         int projection{};
+        float2 orthoHalfSize{};
+        float farClip{};
+        float OrthoHalfHeight(float aspect) const { return std::max(orthoHalfSize.y, orthoHalfSize.x / aspect); }
     };
     inline constexpr char const* lightNames[] = {"Empty", "Directional", "Point", "Spot", "Disk", "Rect"};
     struct SceneLight

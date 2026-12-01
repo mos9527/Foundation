@@ -21,15 +21,6 @@ RWStructuredBuffer<uint> visibility;
 SamplerState hizSampler;
 Texture2D<float> hiz;
 
-bool frustumCull(float4 ijkl, float3 center, float radius, float zNear)
-{
-    float ix = abs(ijkl.x * center.x);
-    float ky = abs(ijkl.z * center.y);
-    float jz = ijkl.y * center.z;
-    float lz = ijkl.w * center.z;
-    return (center.z - radius <= zNear) && (jz >= ix - radius) && (lz >= ky - radius);
-}
-
 float3 pointToWorld(float3 point, GSInstance inst)
 {
     return inst.rotation.rotate(point * inst.scale) + inst.transform;
@@ -94,7 +85,7 @@ bool loadInstanceMesh(uint iid, out GSInstance inst, out GSMesh mesh)
     float3 viewCenter = mul(globalParams.view, float4(worldCenter, 1.0f)).xyz;
     float radius = length(mesh.boundsExtent) * max(max(abs(inst.scale.x), abs(inst.scale.y)), abs(inst.scale.z));
     if ((cullFlags & uint32_t(CullFlagsBits.Frustum)) != 0 &&
-        !frustumCull(globalParams.projPlanes, viewCenter, radius, globalParams.zNear))
+        !SphereInView(globalParams, viewCenter, radius))
         return false;
     return true;
 }

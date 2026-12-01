@@ -34,8 +34,20 @@ SHARED_ENUM_BEGIN(CameraProjection, uint32_t)
     Perspective = 0u,
     Panoramic = 1u,
     Panini = 2u,
-    Fisheye = 3u
+    Fisheye = 3u,
+    Orthographic = 4u
 SHARED_ENUM_END()
+
+#ifdef __cplusplus
+inline constexpr
+#else
+public
+#endif
+bool IsMatrixProjection(uint32_t projection)
+{
+    return projection == uint32_t(CameraProjection::Perspective) ||
+           projection == uint32_t(CameraProjection::Orthographic);
+}
 
 SHARED_BITMASK_ENUM_BEGIN(ViewFlags, uint32_t)
     Overdraw = 1u << 0,

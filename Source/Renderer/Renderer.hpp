@@ -27,7 +27,7 @@ struct RendererUBO
     float apertureRotation{0.0f};
     float apertureRatio{1.0f};
     uint32_t cameraProjection{0u};
-    float2 cameraTanHalfFov{1.0f};
+    float2 cameraTanHalfFov{1.0f}; // Orthographic cameras store half the view width and height here.
     // -- Framebuffers
     // Note: ALWAYS updated by Renderers themselves (PT/RASTER)
     float fbWidth;

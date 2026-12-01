@@ -140,7 +140,7 @@ VertexOutput vertMain(uint vertexID : SV_VertexID)
 
     VertexOutput output;
     output.svPosition = mul(globalParams.proj, viewPos);
-    if (globalParams.cameraProjection != 0u)
+    if (!IsMatrixProjection(globalParams.cameraProjection))
     {
         float aspect = globalParams.fbWidth / globalParams.fbHeight;
         float dist = length(viewPos.xyz);
@@ -165,9 +165,10 @@ float4 fragMain(VertexOutput input) : SV_TARGET
 {
     float visibility = 1.0f;
     float sceneNdc = sceneDepth.Load(int3(input.svPosition.xy, 0));
-    if (globalParams.cameraProjection == 0u && sceneNdc > 1e-6f)
+    if (IsMatrixProjection(globalParams.cameraProjection) && sceneNdc > 1e-6f)
     {
-        float sceneViewDepth = globalParams.zNear / sceneNdc;
+        float sceneViewDepth = globalParams.cameraProjection == uint32_t(CameraProjection::Orthographic)
+            ? (globalParams.proj[2][3] - sceneNdc) / globalParams.proj[2][2] : globalParams.zNear / sceneNdc;
         float delta = input.viewDepth - sceneViewDepth - 0.01f;
         if (delta > 0.0f)
             visibility = 1.0f - smoothstep(0.0f, 0.15f, delta);

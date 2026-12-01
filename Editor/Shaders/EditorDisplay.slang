@@ -34,12 +34,12 @@ float4 fragMain(float2 uv : TEXCOORD0) : SV_Target
         PostprocessInfo pp; pp.Exposure = globalParams.camEV;
         rgb = Postprocess(rgb, pp, gTextures3D[NonUniformResourceIndex(pc.lut)], lutSampler);
     }
-    if (pc.grid.a > 0.0)
+    if (pc.grid.a > 0.0 && IsMatrixProjection(globalParams.cameraProjection))
     {
         float2 ndc = float2(uv.x * 2 - 1, 1 - uv.y * 2);
         float4 nearPoint = mul(globalParams.inverseViewProj, float4(ndc, 1, 1));
-        float3 origin = globalParams.camPosition.xyz;
-        float3 ray = nearPoint.xyz / nearPoint.w - origin;
+        float3 origin = nearPoint.xyz / nearPoint.w;
+        float3 ray = -SurfaceToCamera(globalParams, origin);
         float t = -origin.y / (abs(ray.y) < 1e-7 ? 1e-7 : ray.y);
         float3 world = origin + ray * t;
         float2 cell = world.xz * 2.0;
@@ -47,8 +47,8 @@ float4 fragMain(float2 uv : TEXCOORD0) : SV_Target
         float2 edge = abs(frac(cell + .5) - .5) / footprint;
         float line = saturate(1.0 - min(edge.x, edge.y));
         float fade = saturate(1.0 - max(footprint.x, footprint.y) * 2.0);
-        // Reverse-Z: the near-plane ray reaches the floor at scene depth 1/t.
-        if (t >= 1 && 1.0/t >= depth[p])
+        float4 clip = mul(globalParams.proj, mul(globalParams.view, float4(world, 1)));
+        if (abs(ray.y) >= 1e-7 && t >= 0 && clip.z / clip.w >= depth[p])
             rgb = lerp(rgb, pc.grid.rgb, line * fade * pc.grid.a);
     }
     if (pc.selected != ~0u && ids[p] != pc.selected &&

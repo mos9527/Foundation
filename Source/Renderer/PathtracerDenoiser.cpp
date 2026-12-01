@@ -346,7 +346,7 @@ namespace
                 (!raster && IsTraceDebugView(previous.dbgViewFlags, config.ptSharc));
             previousSceneHistoryKey = sceneHistoryKey;
             initialized = true;
-            if (!raster && (globals->cameraProjection != to_integer(CameraProjection::Perspective) ||
+            if (!raster && (!IsMatrixProjection(globals->cameraProjection) ||
                 IsTraceDebugView(globals->dbgViewFlags, config.ptSharc)))
             {
                 previous = *globals;
@@ -367,6 +367,8 @@ namespace
                     jitter[0] = -ubo.rasterJitterNDC.x * ubo.fbWidth * 0.5f;
                     jitter[1] = ubo.rasterJitterNDC.y * ubo.fbHeight * 0.5f;
                 }
+                else if (ubo.cameraProjection == to_integer(CameraProjection::Orthographic))
+                    proj = ubo.proj;
                 else
                 {
                     // Match the pinhole projection in GeneratePrimaryRayDirection.

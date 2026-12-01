@@ -18,13 +18,14 @@ The native header starts with the text **Foundation**, then File, Edit, View, an
 
 [Animation and NLA](Design/animation-nla.png) · [Source clip preview](Design/animation-source-clip.png) · [F3 palette](Design/command-palette.png)
 
-The Inspector uses a searchable Properties rail with Render, Camera, Object, and Animation contexts. Render properties belong to the inspected camera. Pinning a camera keeps its settings visible while another viewport has focus. Each viewport has a renderer sphere row (Progressive PT, Realtime PT, Rasterizer) and a debug-view sphere row. The debug row and Render Properties share one selection per renderer per camera. Narrow panes put the remaining views in the arrow menu.
+The Inspector uses a searchable Properties rail with Render, Camera, Object, and Animation contexts. Render properties belong to the inspected camera. Pinning a camera keeps its settings visible while another viewport has focus. Each viewport places its renderer and debug-view spheres on the same header row. The debug spheres and Render Properties share one selection per renderer per camera. Narrow panes put the remaining choices in the arrow menus.
 
 ### Controls carried forward from the deleted editor
 
 | Control | Current behavior |
 | --- | --- |
 | Camera navigation | Left-drag orbits. Holding the left button and pressing WASD starts first-person flight in that viewport. Mouse-look continues until button release. WASD moves in camera space, with Shift for 4× speed. Right-drag pans and the wheel zooms. Space toggles orbit/fly in Rendering and playback in Animation. A left click picks. G, R, and Q select move, rotate, and scale. |
+| Viewport navigation gizmo | Drag the colored axes to orbit. Click an axis end for an orthographic view, then click the center end again for the opposite side. Drag the magnifier vertically to zoom and the arrows to pan. The camera button toggles the scene camera and editor view. The grid button toggles perspective and orthographic projection. |
 | Frame a camera | Double-click a scene camera in Hierarchy, or select it and press F, to orbit it from just behind its world position. Under Hierarchy → Viewports, click a camera to activate its pane or double-click to inspect it from the Animation workspace's Editor view. |
 | Append scene | File → Append scene merges glTF nodes, materials, textures, lights, cameras, skins, clips, and NLA tracks. The destination keeps its environment, edits, camera bindings, and playhead. File → Open scene replaces the scene. |
 | Create scene items | Hierarchy → Add creates an empty or a directional, point, spot, disk, or rectangular light under the selection. A new light starts at the focused camera. Object Properties edits its shape, power, color, and shadows. |

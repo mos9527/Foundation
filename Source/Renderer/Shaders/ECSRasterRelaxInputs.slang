@@ -69,7 +69,7 @@ void main(uint2 pixel : SV_DispatchThreadID)
     bool surface = z > EPS && viewZ > 0 && viewZ < kPTDenoisingRange;
     linearDepth[pixel] = surface ? viewZ : kPTDenoisingRange * 2;
     normalRoughness[pixel] = NRD_FrontEnd_PackNormalAndRoughness(n, material.a, 0);
-    float3 v = normalize(globalParams.camPosition.xyz - p);
+    float3 v = SurfaceToCamera(globalParams, p);
     float4 diff = 0, spec = 0;
     if (surface && dot(n, v) > 0)
     {

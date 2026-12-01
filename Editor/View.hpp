@@ -44,10 +44,10 @@ namespace Editor
     {
         float3 target{0, 1.35f, 0};
         quat rotation{quat(float3(-.18f, .38f, 0))};
-        float distance{5.8f}, fov{60}, nearClip{.1f}, orbitDistance{1};
+        float distance{5.8f}, fov{60}, nearClip{.1f}, orbitDistance{1}, orthoHalfHeight{1};
         bool dof{};
         float fstop{2.8f}, sensor{36};
-        int sceneCamera{-1}, projection{};
+        int sceneCamera{-1}, lastSceneCamera{-1}, projection{};
         float focusDistance{10}, bladeRotation{}, lensRatio{1};
         uint32_t blades{};
     };
@@ -83,6 +83,13 @@ namespace Editor
         LeftDrag leftDrag{LeftDrag::None};
         bool panDrag{}, tracePaused{};
         void FrameCamera(Transform const& pose);
+        void BindCamera(int camera);
+        void BeginNavigation(SceneData const& scene);
+        void RestoreOrbitDistance();
+        void SetProjection(int next);
+        void Orbit(ImVec2 delta, bool keepEye);
+        void Pan(ImVec2 delta, float viewportHeight);
+        void Zoom(float steps);
         struct GraphCanvas
         {
             static constexpr float nodeWidth = 180.f, nodeHeight = 44.f;
@@ -155,7 +162,7 @@ namespace Editor
                                          {"SHARC occupancy", ViewFlagsBits::SHARCOccupancy},
                                          {"SHARC radiance", ViewFlagsBits::SHARCRadiance}};
     static_assert(std::size(outputs) == size_t(Display::Count));
-    bool ShadingRow(CameraView& view, bool engines, bool rayQueries);
+    bool ShadingRow(CameraView& view, bool engines, bool rayQueries, float reserveWidth = 0);
     bool PipelineCombo(CameraView& view, bool rayQueries);
     bool DisplayCombo(CameraView& view);
     bool SceneCameraCombo(CameraView& view, SceneData const& scene);

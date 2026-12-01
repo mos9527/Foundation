@@ -97,6 +97,7 @@ namespace Editor
             if (!append)
             {
                 v.sceneCamera = -1;
+                v.lastSceneCamera = -1;
                 v.viewLUT = next->sdrViewLUT >= 0
                     ? next->sdrViewLUT
                     : Postprocess::GetDefaultViewLUTIndex(Postprocess::ViewLUTDomain::SDR);

@@ -105,13 +105,13 @@ namespace Editor
             dl->AddCircle(c, r, ink, 24, r * .13f);
         }
     } // namespace
-    bool ShadingRow(CameraView& v, bool engines, bool rayQueries)
+    bool ShadingRow(CameraView& v, bool engines, bool rayQueries, float reserveWidth)
     {
         constexpr Pipeline engineOrder[] = {Pipeline::Progressive, Pipeline::Realtime, Pipeline::Raster};
         constexpr Glyph engineGlyphs[] = {Glyph::Gloss, Glyph::Stripes, Glyph::Grid};
         float side = ImGui::GetFrameHeight();
-        float available = ImGui::GetContentRegionAvail().x;
-        int slots = std::max(1, int(available / (side + UI::Pixels(1))));
+        float available = ImGui::GetContentRegionAvail().x - reserveWidth;
+        int slots = std::max(1, int((available + UI::Pixels(1)) / (side + UI::Pixels(1))));
         int visible = 0;
         bool changed = false;
         ImGui::PushID(engines ? "Engines" : "Debug views");

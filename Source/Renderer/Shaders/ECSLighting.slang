@@ -242,7 +242,7 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
             float2 uvNdc = (tid.xy + 0.5f) / float2(globalParams.fbWidth, globalParams.fbHeight);
             float4 ndcFar = float4(uvNdc.x * 2.0f - 1.0f, 1.0f - uvNdc.y * 2.0f, 1.0f, 1.0f);
             float4 wsFar = mul(globalParams.inverseViewProj, ndcFar);
-            float3 dir = normalize(wsFar.xyz / wsFar.w - globalParams.camPosition.xyz);
+            float3 dir = -SurfaceToCamera(globalParams, wsFar.xyz / wsFar.w);
             float azimuth = EnvLightAzimuth();
             float3 Le = gTextures2D[NonUniformResourceIndex(globalParams.envMapTextureIndex)]
                            .SampleLevel(gLutSampler, EnvMapDirToUV(dir, azimuth), 0).xyz;
@@ -251,8 +251,6 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
         specularOutput[tid] = float4(envLight, 1.0f);
         return;
     }
-
-    float3 eye = globalParams.camPosition.xyz;
 
     float3 normalWS = unpackUnitOctahedralSnorm(color1.xy * 2.0f - 1.0f);
 
@@ -286,7 +284,7 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
         specularOutput[tid] = float4(0.0f, 0.0f, 0.0f, 1.0f);
         return;
     } else {
-        float3 v = normalize(eye - p);
+        float3 v = SurfaceToCamera(globalParams, p);
 
         float3 Ld = 0;
         float3 Ls = 0;

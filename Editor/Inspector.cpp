@@ -19,8 +19,7 @@ namespace Editor
             bool selected = view.sceneCamera == i;
             if (ImGui::Selectable(name, selected) && !selected)
             {
-                view.sceneCamera = i;
-                view.reset = true;
+                view.BindCamera(i);
             }
             if (selected)
                 ImGui::SetItemDefaultFocus();
@@ -442,22 +441,50 @@ namespace Editor
         void CameraProperties(Workspace& w, CameraView& v, Sections& sections)
         {
             auto const& scene = *w.scene;
-            if (sections.Show("Projection", "view lens near clip orbit camera perspective field of view FOV"))
+            bool showProjection = sections.Show(
+                "Projection", "view lens near clip orbit camera perspective orthographic field of view FOV");
+            if (showProjection)
             {
                 UI::Property("View");
                 SceneCameraCombo(v, scene);
+            }
+            Transform pose;
+            auto camera = v.ResolveCamera(scene, pose);
+            int projection =
+                v.pipeline == Pipeline::Raster && !IsMatrixProjection(camera.projection) ? 0 : camera.projection;
+            bool ortho = projection == int(CameraProjection::Orthographic);
+            if (showProjection)
+            {
                 UI::Property("Projection");
-                if (v.sceneCamera < 0 && v.pipeline != Pipeline::Raster)
-                    v.reset |= ImGui::Combo("##projection", &v.projection, "Perspective\0Panoramic\0Panini\0Fisheye\0");
-                else if (v.sceneCamera >= 0 && v.pipeline != Pipeline::Raster)
+                const char* projections[] = {"Perspective", "Panoramic", "Panini", "Fisheye", "Orthographic"};
+                if (v.sceneCamera >= 0)
+                    ImGui::TextUnformatted(projections[projection]);
+                else if (ImGui::BeginCombo("##projection", projections[projection]))
                 {
-                    const char* projections[] = {"Perspective", "Panoramic", "Panini", "Fisheye"};
-                    ImGui::TextUnformatted(projections[scene.cameras[v.sceneCamera].projection]);
+                    for (int i = 0; i < IM_ARRAYSIZE(projections); ++i)
+                        if ((v.pipeline != Pipeline::Raster || IsMatrixProjection(i)) &&
+                            ImGui::Selectable(projections[i], projection == i))
+                        {
+                            v.SetProjection(i);
+                            ortho = i == int(CameraProjection::Orthographic);
+                        }
+                    ImGui::EndCombo();
                 }
-                else
-                    ImGui::TextUnformatted("Perspective");
-                UI::Property("Vertical FOV");
-                if (v.sceneCamera < 0)
+                UI::Property(ortho ? "View height" : "Vertical FOV");
+                if (ortho)
+                {
+                    float height = 2.f * v.orthoHalfHeight;
+                    if (v.sceneCamera >= 0)
+                        ImGui::Text("%.3f m",
+                                    2.f * camera.OrthoHalfHeight(v.extent.y ? float(v.extent.x) / v.extent.y : 1.f));
+                    else if (ImGui::DragFloat("##height", &height, .02f, .001f, 1e7f, "%.3f m",
+                                              ImGuiSliderFlags_AlwaysClamp))
+                    {
+                        v.orthoHalfHeight = height * .5f;
+                        v.reset = true;
+                    }
+                }
+                else if (v.sceneCamera < 0)
                     v.reset |= ImGui::DragFloat("##fov", &v.fov, .2f, 1, 179, "%.1f deg", ImGuiSliderFlags_AlwaysClamp);
                 else
                     ImGui::Text("%.1f deg", degrees(scene.cameras[v.sceneCamera].fov));
@@ -466,7 +493,7 @@ namespace Editor
                     v.reset |= ImGui::DragFloat("##near", &v.nearClip, .001f, .001f, 10, "%.3f m",
                                                 ImGuiSliderFlags_AlwaysClamp);
                 else
-                    ImGui::Text("%.3f m", v.ubo.zNear);
+                    ImGui::Text("%.3f m", camera.nearClip);
             }
             if (v.sceneCamera >= 0 && scene.cameras[v.sceneCamera].fstop > 0 &&
                 sections.Show("Physical lens", "sensor height F-stop focus distance"))
@@ -488,7 +515,7 @@ namespace Editor
                 if (!w.animation)
                     ImGui::TextWrapped("Space switches between orbit and fly.");
             }
-            if (v.sceneCamera < 0 && v.pipeline != Pipeline::Raster &&
+            if (!ortho && v.sceneCamera < 0 && v.pipeline != Pipeline::Raster &&
                 sections.Show("Depth of field", "lens F-stop sensor focus distance blades aperture", false))
             {
                 v.reset |= ImGui::Checkbox("Enable depth of field", &v.dof);
@@ -704,14 +731,31 @@ namespace Editor
             MaterialProperties(w, sections);
             for (auto& camera : w.scene->cameras)
             {
-                if (camera.node != w.selected || !sections.Show("Camera", "lens vertical FOV near clip"))
+                if (camera.node != w.selected ||
+                    !sections.Show("Camera", "lens vertical FOV orthographic height near clip"))
                     continue;
-                UI::Property("Vertical FOV");
-                w.dirty |=
-                    ImGui::SliderAngle("##fov", &camera.fov, 1.f, 179.f, "%.1f deg", ImGuiSliderFlags_AlwaysClamp);
+                bool ortho = camera.projection == int(CameraProjection::Orthographic);
+                if (ortho)
+                {
+                    UI::Property("View height");
+                    float height = 2.f * camera.orthoHalfSize.y;
+                    if (ImGui::DragFloat("##height", &height, .02f, .001f, 1e7f, "%.3f m",
+                                         ImGuiSliderFlags_AlwaysClamp))
+                    {
+                        camera.orthoHalfSize *= height / (2.f * camera.orthoHalfSize.y);
+                        w.dirty = true;
+                    }
+                }
+                else
+                {
+                    UI::Property("Vertical FOV");
+                    w.dirty |=
+                        ImGui::SliderAngle("##fov", &camera.fov, 1.f, 179.f, "%.1f deg", ImGuiSliderFlags_AlwaysClamp);
+                }
                 UI::Property("Near clip");
-                w.dirty |= ImGui::DragFloat("##near", &camera.nearClip, .001f, .001f, FLT_MAX, "%.3f m",
-                                            ImGuiSliderFlags_AlwaysClamp);
+                w.dirty |=
+                    ImGui::DragFloat("##near", &camera.nearClip, .001f, .001f, ortho ? camera.farClip * .999f : FLT_MAX,
+                                     "%.3f m", ImGuiSliderFlags_AlwaysClamp);
             }
             for (auto& item : w.scene->lights)
             {

@@ -95,6 +95,7 @@ namespace Editor
         void DrawPanes(CameraPane& pane, ImVec2 origin, ImVec2 size);
         void DrawStatus();
         void DrawViewport(int index);
+        bool DrawNavigation(int index, ImVec2 origin, ImVec2 size);
         void DrawHierarchy();
         void DrawInspector();
         void Inspect(PropertiesTab tab);

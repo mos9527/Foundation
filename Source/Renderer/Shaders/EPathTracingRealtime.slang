@@ -169,7 +169,7 @@ void PathTrace<S : ISampler>(uint2 pix, inout S rng)
 {
 #if !SHARC_UPDATE && PT_WITH_NRD
     const bool writeDenoiserGuides = (kCompileOptions & uint32_t(PTCompileOptionsBits.DenoiserGuides)) != 0u;
-    bool primaryGuideValid = globalParams.cameraProjection == uint32_t(CameraProjection::Perspective);
+    bool primaryGuideValid = IsMatrixProjection(globalParams.cameraProjection);
     float3 diffuseFactor = 1.0f, specularFactor = 1.0f;
     bool packRadiance = false;
     float2 hitDistance = 0.0f;
@@ -296,6 +296,7 @@ void PathTrace<S : ISampler>(uint2 pix, inout S rng)
         // Outgoing direction
         float3 view = -ray.Direction;
         HitRecord hit = MakeHitRecord(payload, ray);
+        ray.TMin = EPS_TMin;
 
 #if !SHARC_UPDATE && PT_WITH_NRD
         // Measure the sampled lobe's first secondary segment, including cache hits and misses.
@@ -324,8 +325,10 @@ void PathTrace<S : ISampler>(uint2 pix, inout S rng)
             if (++analyticPasses > 64u)
                 break;
             ray.Origin = hitPoint + ray.Direction * EPS_TMin;
+            ray.TMax = max(EPS_TMin, ray.TMax - hit.raw.hitT - EPS_TMin);
             continue;
         }
+        ray.TMax = INF;
         analyticPasses = 0u;
 
         if (hit.kind == HitKind::None)

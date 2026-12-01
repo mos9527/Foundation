@@ -364,7 +364,91 @@ namespace Editor
                 .blades = blades,
                 .bladeRotation = bladeRotation,
                 .apertureRatio = lensRatio,
-                .projection = pipeline == Pipeline::Raster ? 0 : projection};
+                .projection = pipeline == Pipeline::Raster && !IsMatrixProjection(projection) ? 0 : projection,
+                .orthoHalfSize = {0, orthoHalfHeight},
+                .farClip = std::max(1000.f, distance * 64.f)};
+    }
+    void CameraView::BindCamera(int camera)
+    {
+        if (camera >= 0)
+            lastSceneCamera = camera;
+        sceneCamera = camera;
+        reset = true;
+    }
+    void CameraView::BeginNavigation(SceneData const& scene)
+    {
+        if (sceneCamera < 0)
+            return;
+        Transform pose;
+        auto src = ResolveCamera(scene, pose);
+        rotation = pose.rotation;
+        fov = degrees(src.fov);
+        nearClip = src.nearClip;
+        projection = pipeline == Pipeline::Raster && !IsMatrixProjection(src.projection) ? 0 : src.projection;
+        if (projection == int(CameraProjection::Orthographic))
+            orthoHalfHeight = src.OrthoHalfHeight(float(extent.x) / extent.y);
+        target = pose.position - rotation * float3(0, 0, distance);
+        dof = src.fstop > 0;
+        if (dof)
+        {
+            fstop = src.fstop;
+            sensor = src.sensor;
+            focusDistance = src.focus;
+            blades = src.blades;
+            bladeRotation = src.bladeRotation;
+            lensRatio = src.apertureRatio;
+        }
+        BindCamera(-1);
+    }
+    void CameraView::RestoreOrbitDistance()
+    {
+        if (distance == 0)
+        {
+            distance = orbitDistance;
+            target -= rotation * float3(0, 0, distance);
+        }
+    }
+    void CameraView::SetProjection(int next)
+    {
+        if (next == projection)
+            return;
+        float tanHalfFov = std::tan(radians(fov) * .5f);
+        if (next == int(CameraProjection::Orthographic))
+        {
+            RestoreOrbitDistance();
+            orthoHalfHeight = distance * tanHalfFov;
+        }
+        else if (projection == int(CameraProjection::Orthographic))
+            distance = orthoHalfHeight / tanHalfFov;
+        projection = next;
+        reset = true;
+    }
+    void CameraView::Orbit(ImVec2 delta, bool keepEye)
+    {
+        auto next = normalize(angleAxis(-delta.x * .01f, float3(0, 1, 0)) * rotation *
+                              angleAxis(-delta.y * .01f, float3(1, 0, 0)));
+        if (keepEye)
+        {
+            float3 offset(0, 0, distance);
+            target += rotation * offset - next * offset;
+        }
+        rotation = next;
+        ubo.accumulatedFrames = 0;
+    }
+    void CameraView::Pan(ImVec2 delta, float viewportHeight)
+    {
+        float halfHeight = projection == int(CameraProjection::Orthographic)
+            ? orthoHalfHeight
+            : (distance > 0 ? distance : orbitDistance) * std::tan(radians(fov) * .5f);
+        target += rotation * float3(-delta.x, delta.y, 0) * (2.f * halfHeight / viewportHeight);
+        ubo.accumulatedFrames = 0;
+    }
+    void CameraView::Zoom(float steps)
+    {
+        RestoreOrbitDistance();
+        float& scale = projection == int(CameraProjection::Orthographic) ? orthoHalfHeight : distance;
+        scale = std::clamp(scale * std::exp(-.12f * steps), .001f, 1e7f);
+        ubo.accumulatedFrames = 0;
     }
     void CameraView::FrameCamera(Transform const& pose)
     {
@@ -384,13 +468,26 @@ namespace Editor
         auto const& pos = pose.position;
         float nearPlane = camera.nearClip, vfov = camera.fov;
         ubo.camEV = scene.exposure + exposureOffset;
-        ubo.cameraProjection = pipeline == Pipeline::Raster ? 0u : uint32_t(camera.projection);
+        ubo.cameraProjection =
+            pipeline == Pipeline::Raster && !IsMatrixProjection(camera.projection) ? 0u : uint32_t(camera.projection);
         ubo.focalDistance = camera.focus;
         ubo.apertureBlades = camera.blades;
         ubo.apertureRotation = camera.bladeRotation;
         ubo.apertureRatio = camera.apertureRatio;
         ubo.aperture = camera.fstop > 0 ? .001f * camera.sensor / (4 * camera.fstop * std::tan(vfov * .5f)) : 0.f;
-        auto proj = infinitePerspectiveRHReverseZ(vfov, float(extent.x) / extent.y, nearPlane);
+        float aspect = float(extent.x) / extent.y;
+        mat4 proj;
+        if (ubo.cameraProjection == to_integer(CameraProjection::Orthographic))
+        {
+            float h = std::max(.00001f, camera.OrthoHalfHeight(aspect));
+            proj = glm::orthoRH_ZO(-h * aspect, h * aspect, -h, h, camera.farClip, nearPlane);
+            ubo.aperture = 0;
+        }
+        else
+        {
+            nearPlane = std::max(.0001f, nearPlane);
+            proj = infinitePerspectiveRHReverseZ(vfov, aspect, nearPlane);
+        }
         float2 jitter{};
         if (pipeline == Pipeline::Raster && enableTAA && display == Display::Rendered)
         {

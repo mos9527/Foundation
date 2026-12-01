@@ -367,6 +367,21 @@ public struct UBO
     public uint motionHistoryHeld;
 };
 
+public float3 SurfaceToCamera(UBO camera, float3 position)
+{
+    return camera.cameraProjection == uint32_t(CameraProjection::Orthographic)
+        ? -camera.camDirection.xyz : normalize(camera.camPosition.xyz - position);
+}
+
+public bool SphereInView(UBO camera, float3 center, float radius)
+{
+    if (camera.cameraProjection == uint32_t(CameraProjection::Orthographic))
+        return all(abs(center.xy) <= camera.cameraTanHalfFov + radius) && center.z - radius <= -camera.zNear;
+    float4 planes = camera.projPlanes;
+    return center.z - radius <= camera.zNear &&
+           all(planes.yw * center.z >= abs(planes.xz * center.xy) - radius);
+}
+
 public struct PostprocessUBO
 {
     public float camEV;

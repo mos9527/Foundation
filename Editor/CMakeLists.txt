@@ -6,7 +6,7 @@ FetchContent_Declare(imguizmo
 FetchContent_MakeAvailable(imguizmo)
 add_executable(Editor WIN32
     Main.cpp Scene.cpp Import.cpp View.cpp Workspace.cpp Timeline.cpp Inspector.cpp Analysis.cpp
-    Style.cpp Shading.cpp Console.cpp Diagnostics.cpp LightGizmos.cpp RenderImage.cpp
+    Style.cpp Shading.cpp Console.cpp Diagnostics.cpp LightGizmos.cpp Navigation.cpp RenderImage.cpp
     "${imguizmo_SOURCE_DIR}/ImGuizmo.cpp"
 )
 target_include_directories(Editor PRIVATE "${imguizmo_SOURCE_DIR}")

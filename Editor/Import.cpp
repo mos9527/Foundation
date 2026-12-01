@@ -409,6 +409,13 @@ namespace Editor
                                    c.has_lens ? c.lens.fstop : 0, c.lens.focus_distance, c.lens.aperture_blades,
                                    c.lens.aperture_rotation, c.has_lens ? c.lens.aperture_ratio : 1.f});
             }
+            else if (src.camera && src.camera->type == cgltf_camera_type_orthographic)
+            {
+                auto const& c = src.camera->data.orthographic;
+                cameras.push_back({.node = i, .fov = radians(60.f), .nearClip = c.znear, .sensor = 36.f,
+                                   .projection = int(CameraProjection::Orthographic), .orthoHalfSize = {c.xmag, c.ymag},
+                                   .farClip = c.zfar});
+            }
             if (src.light)
             {
                 auto& l = *src.light;

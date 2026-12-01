@@ -29,23 +29,21 @@ float3 pointToView(float3 point, GSInstance inst, float4x4 view) {
     return mul(view, float4(worldPos, 1.0)).xyz;
 }
 
-bool frustumCull(float4 ijkl /* [left ac:ij] [top bc:kl] */, float3 center /* view */, float radius /* scaled */, float zNear) {
-
-    float ix = abs(ijkl.x * center.x);
-    float ky = abs(ijkl.z * center.y);
-    float jz = ijkl.y * center.z;
-    float lz = ijkl.w * center.z;
-    return (center.z - radius <= zNear) && (jz >= ix - radius) && (lz >= ky - radius);
-}
-
 float projErrorSimple(float error, float3 center /* view */, float radius /* scaled */, float P11, float zNear) {
-    float d = max(length(center) - radius, zNear);
+    float d = globalParams.cameraProjection == uint32_t(CameraProjection::Orthographic) ? 1.0f : max(length(center) - radius, zNear);
     return error / d * abs(P11) * 0.5f;
 }
 // 2D Polyhedral Bounds of a Clipped, Perspective-Projected 3D Sphere. Michael Mara, Morgan McGuire. 2013
 // Returns (x1, y1, x2, y2) in UV space [0,1] from OpenGL NDC space
 bool projSphereAABB(float3 c /* view */, float r /* scaled */, float P00, float P11, float zNear, out float4 aabb)
 {
+    if (globalParams.cameraProjection == uint32_t(CameraProjection::Orthographic))
+    {
+        float2 centerUV = c.xy * float2(P00, -P11) * 0.5f + 0.5f;
+        float2 radiusUV = r * float2(P00, P11) * 0.5f;
+        aabb = float4(centerUV - radiusUV, centerUV + radiusUV);
+        return c.z + r < -zNear;
+    }
     // f = 1 / tan(fovY / 2), a = aspect ratio
     // P00 = f/a, P11 = f
 	if (c.z + r > -zNear) { // clipping near plane
@@ -128,7 +126,7 @@ void main(uint groupIndex: SV_GroupIndex, uint2 groupID: SV_GroupID) {
     bool draw = valid;
     // -- Frustum Cull --
     if (cullFrustum && draw) {
-        draw &= frustumCull(globalParams.projPlanes, viewCenter, radius, globalParams.zNear);
+        draw &= SphereInView(globalParams, viewCenter, radius);
     }
     // -- Two-phase --
     // vvv Wrong if instanced
@@ -149,7 +147,8 @@ void main(uint groupIndex: SV_GroupIndex, uint2 groupID: SV_GroupID) {
                                                globalParams.hizLevels);
             // View space depth *decreases* with distance
             float viewDepth = viewCenter.z + radius;
-            float d = globalParams.zNear / -viewDepth;
+            float4 clip = mul(globalParams.proj, float4(0, 0, viewDepth, 1));
+            float d = clip.z / clip.w;
             occluded = d < dMax;
         }
          if (early)

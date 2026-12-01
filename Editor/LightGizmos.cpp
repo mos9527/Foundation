@@ -37,7 +37,7 @@ namespace Editor
         auto projectView = [&](float3 p, ImVec2& point)
         {
             float2 ndc;
-            if (projection)
+            if (!IsMatrixProjection(projection))
             {
                 if (length(float3(p)) <= view.ubo.zNear)
                     return false;
@@ -47,7 +47,7 @@ namespace Editor
             else
             {
                 auto q = view.ubo.proj * float4(p, 1);
-                if (q.w < view.ubo.zNear)
+                if (-p.z < view.ubo.zNear || q.z < 0)
                     return false;
                 ndc = float2(q) / q.w;
             }
@@ -139,7 +139,7 @@ namespace Editor
                 closest = depth;
             }
         }
-        auto drawCamera = [&](Transform pose, float fov, float aspect, int node, bool selectedCamera)
+        auto drawCamera = [&](Transform pose, SceneCamera const& camera, float aspect, int node, bool selectedCamera)
         {
             float depth = distance(pose.position, float3(view.ubo.camPosition));
             if (depth <= view.ubo.zNear)
@@ -150,7 +150,7 @@ namespace Editor
             auto edge = [&](float3 start, float3 end)
             {
                 float3 a = modelView * float4(start, 1), b = modelView * float4(end, 1);
-                if (!projection)
+                if (IsMatrixProjection(projection))
                 {
                     float z = -view.ubo.zNear;
                     if (a.z > z && b.z > z)
@@ -179,13 +179,20 @@ namespace Editor
                     }
                 }
             };
-            float tanHalf = std::tan(fov * .5f);
+            float tanHalf = std::tan(camera.fov * .5f);
             float d = .65f / std::max(1.f, tanHalf * std::max(aspect, 1.f));
             float h = d * tanHalf, w = h * aspect;
             float3 corners[] = {{-w, -h, -d}, {w, -h, -d}, {w, h, -d}, {-w, h, -d}};
             for (int j = 0; j < 4; ++j)
             {
-                edge(float3(0), corners[j]);
+                if (camera.projection == int(CameraProjection::Orthographic))
+                {
+                    float3 nearCorner(float2(corners[j]), 0);
+                    edge(nearCorner, corners[j]);
+                    edge(nearCorner, float3(float2(corners[(j + 1) % 4]), 0));
+                }
+                else
+                    edge(float3(0), corners[j]);
                 edge(corners[j], corners[(j + 1) % 4]);
             }
             float3 top{0, h * 1.5f, -d};
@@ -197,7 +204,7 @@ namespace Editor
             auto const& camera = scene->cameras[i];
             auto const& node = scene->nodes[camera.node];
             if (node.visible && view.sceneCamera != i)
-                drawCamera(Transform::FromMatrix(node.world), camera.fov, size.x / size.y, camera.node,
+                drawCamera(Transform::FromMatrix(node.world), camera, size.x / size.y, camera.node,
                            selected == camera.node);
         }
         if (showCameras && animation)
@@ -207,7 +214,7 @@ namespace Editor
                     Transform pose;
                     auto camera = source.ResolveCamera(*scene, pose);
                     auto aspect = source.extent.y ? float(source.extent.x) / source.extent.y : size.x / size.y;
-                    drawCamera(pose, camera.fov, aspect, -1, id == renderFocus);
+                    drawCamera(pose, camera, aspect, -1, id == renderFocus);
                 }
         if (hit >= 0)
             ImGui::SetTooltip("%s", scene->nodes[hit].name.c_str());

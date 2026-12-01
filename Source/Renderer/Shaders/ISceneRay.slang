@@ -151,7 +151,7 @@ public bool ProjectVisibleSceneHit(SceneRayHit hit, float3 rayDirection, uint2 s
     float hitDepth = abs(mul(globals.view, float4(hit.position, 1.0f)).z);
     float visibleDepth = abs(mul(globals.view, float4(visible, 1.0f)).z);
     screen.pixelWorldSize = PixelWorldSize(clipW, globals, extent);
-    float3 cameraToHit = normalize(hit.position - globals.camPosition.xyz);
+    float3 cameraToHit = -SurfaceToCamera(globals, hit.position);
     float tolerance = max(relativeDepthTolerance * hitDepth, 1e-4f) +
                       screen.pixelWorldSize / max(abs(dot(screen.normal, cameraToHit)), 0.1f);
     float error = abs(hitDepth - visibleDepth);

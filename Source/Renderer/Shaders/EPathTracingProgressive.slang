@@ -442,6 +442,7 @@ void PathTrace<S : ISampler>(uint2 pix, uint subSample, inout S rng)
         // Outgoing direction
         float3 view = -ray.Direction;
         HitRecord hit = MakeHitRecord(payload, ray);
+        ray.TMin = EPS_TMin;
 
         float3 hitPoint;
         if (!hasAnyDebugView && AddAnalyticLightHitEmission(hit, ray.Direction, view, beta, bounce, firstBounceCategory,
@@ -451,8 +452,10 @@ void PathTrace<S : ISampler>(uint2 pix, uint subSample, inout S rng)
             if (++analyticPasses > 64u)
                 break;
             ray.Origin = hitPoint + ray.Direction * EPS_TMin;
+            ray.TMax = max(EPS_TMin, ray.TMax - hit.raw.hitT - EPS_TMin);
             continue;
         }
+        ray.TMax = INF;
         analyticPasses = 0u;
 
         if (!hasAnyDebugView && hit.kind == HitKind::None)

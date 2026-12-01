@@ -117,6 +117,7 @@ namespace Editor
                 v.sceneCamera = -1;
                 v.target = (lo + hi) * .5f;
                 v.distance = std::max(.25f, length(hi - lo) * 1.25f);
+                v.orthoHalfHeight = v.distance * std::tan(radians(v.fov) * .5f);
                 v.reset = true;
             }
     }
@@ -269,7 +270,8 @@ namespace Editor
                                 if (id != poseView && id != renderFocus && ImGui::MenuItem(dest.name.c_str()))
                                 {
                                     static_cast<CameraFraming&>(dest) = source;
-                                    if (dest.sceneCamera < 0 && source.pipeline == Pipeline::Raster)
+                                    if (dest.sceneCamera < 0 && source.pipeline == Pipeline::Raster &&
+                                        !IsMatrixProjection(dest.projection))
                                         dest.projection = 0;
                                     dest.reset = true;
                                 }
@@ -390,32 +392,51 @@ namespace Editor
     void Workspace::DrawViewport(int i)
     {
         auto& v = views.at(i);
-        ImGui::AlignTextToFramePadding();
-        if (UI::ToolbarTab(Format(PSI_CAMERA "  {}", v.name).c_str(), focused == i))
-            Focus(i);
-        ImGui::SameLine();
-        float sphereStart = ImGui::GetCursorPosX();
-        if (i != poseView)
+        float width = ImGui::GetContentRegionAvail().x, side = ImGui::GetFrameHeight();
+        float gap = ImGui::GetStyle().ItemSpacing.x;
+        auto title = Format(PSI_CAMERA "  {}", v.name);
+        bool rayQueries = device->GetCapabilities().raytracingInline;
+        if (width < ImGui::CalcTextSize(title.c_str()).x + 3 * (side + gap) + 2 * ImGui::GetStyle().FramePadding.x)
         {
+            ImGui::SetNextItemWidth(width);
+            ImGui::SetNextWindowSizeConstraints({UI::Pixels(210), 0}, {FLT_MAX, FLT_MAX});
+            if (ImGui::BeginCombo("##viewSettings", title.c_str()))
+            {
+                Focus(i);
+                UI::Property("Camera");
+                SceneCameraCombo(v, *scene);
+                UI::Property("Renderer");
+                if (PipelineCombo(v, rayQueries))
+                    selectedPass = -1;
+                UI::Property("Debug view");
+                if (DisplayCombo(v))
+                    selectedPass = -1;
+                ImGui::EndCombo();
+            }
+        }
+        else
+        {
+            if (UI::ToolbarTab(title.c_str(), focused == i))
+                Focus(i);
+            ImGui::SameLine();
             ImGui::SetNextItemWidth(
-                std::clamp(ImGui::GetContentRegionAvail().x * .45f, ImGui::GetFrameHeight(), UI::Pixels(140)));
+                std::clamp(ImGui::GetContentRegionAvail().x - 4 * (side + gap), side, UI::Pixels(140)));
             if (SceneCameraCombo(v, *scene))
                 Focus(i);
             ImGui::SameLine();
-        }
-        if (ShadingRow(v, true, device->GetCapabilities().raytracingInline))
-        {
-            Focus(i);
-            selectedPass = -1;
-        }
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextDisabled("Debug view");
-        ImGui::SameLine();
-        ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(), sphereStart));
-        if (ShadingRow(v, false, device->GetCapabilities().raytracingInline))
-        {
-            Focus(i);
-            selectedPass = -1;
+            bool changed = ShadingRow(v, true, rayQueries, side + gap);
+            ImGui::SameLine();
+            auto divider = ImGui::GetCursorScreenPos();
+            divider.x -= gap * .5f;
+            ImGui::GetWindowDrawList()->AddLine({divider.x, divider.y + UI::Pixels(2)},
+                                                {divider.x, divider.y + side - UI::Pixels(2)},
+                                                ImGui::GetColorU32(ImGuiCol_Separator));
+            changed |= ShadingRow(v, false, rayQueries);
+            if (changed)
+            {
+                Focus(i);
+                selectedPass = -1;
+            }
         }
         auto p = ImGui::GetCursorScreenPos();
         auto avail = ImGui::GetContentRegionAvail();
@@ -439,7 +460,8 @@ namespace Editor
         auto col = ImGui::GetStyleColorVec4(ImGuiCol_CheckMark);
         v.outlineColor = {col.x, col.y, col.z, col.w};
         auto grid = ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
-        v.gridColor = {grid.x, grid.y, grid.z, showGrid && !v.ubo.cameraProjection ? grid.w * .4f : 0.f};
+        bool matrixProjection = IsMatrixProjection(v.ubo.cameraProjection);
+        v.gridColor = {grid.x, grid.y, grid.z, showGrid ? grid.w * .4f : 0.f};
         ImGui::Image(v.image, avail);
         bool hovered = ImGui::IsItemHovered();
         auto& io = ImGui::GetIO();
@@ -451,13 +473,13 @@ namespace Editor
         auto project = [&](float3 pt, ImVec2& screen)
         {
             auto q = v.ubo.proj * v.ubo.view * float4(pt, 1);
-            if (q.w <= .001f)
+            if (q.w <= .001f || q.z > q.w || q.z < 0)
                 return false;
             screen = {p.x + (q.x / q.w * .5f + .5f) * avail.x, p.y + (.5f - q.y / q.w * .5f) * avail.y};
             return true;
         };
         dl->PushClipRect(p, {p.x + avail.x, p.y + avail.y}, true);
-        if (animation && bones && !v.ubo.cameraProjection)
+        if (animation && bones && matrixProjection)
         {
             for (auto const& n : scene->nodes)
                 if (n.joint && n.parent >= 0)
@@ -471,7 +493,11 @@ namespace Editor
                 }
         }
         int hoveredGizmoNode = DrawSceneGizmos(v, p, avail, hovered);
-        bool overGizmo = false;
+        ImDrawListSplitter layers;
+        layers.Split(dl, 2);
+        // Submit overlay widgets first for hit testing and draw them above the object handles.
+        layers.SetCurrentChannel(dl, 1);
+        bool overGizmo = DrawNavigation(i, p, avail);
         if (focused == i && avail.x > UI::Pixels(160) && avail.y > UI::Pixels(160))
         {
             auto resume = ImGui::GetCursorScreenPos();
@@ -504,20 +530,19 @@ namespace Editor
         if (ImGui::IsMouseClicked(0))
             v.pressedGizmoNode = overGizmo ? -1 : hoveredGizmoNode;
         ImVec2 gizmoCenter;
-        if (gizmos && focused == i && selected >= 0 && !v.ubo.cameraProjection &&
+        layers.SetCurrentChannel(dl, 0);
+        if (gizmos && focused == i && selected >= 0 && matrixProjection &&
             project(float3(scene->nodes[selected].world[3]), gizmoCenter))
         {
             auto& node = scene->nodes[selected];
             mat4 world = node.world;
-            auto projection = glm::perspectiveRH_NO(radians(v.fov), avail.x / avail.y, .02f, 100000.f);
-            projection[0][0] = v.ubo.proj[0][0];
-            projection[1][1] = v.ubo.proj[1][1];
+            ImGuizmo::SetOrthographic(v.ubo.cameraProjection == to_integer(CameraProjection::Orthographic));
             ImGuizmo::SetDrawlist(dl);
             ImGuizmo::SetRect(p.x, p.y, avail.x, avail.y);
             ImGuizmo::SetID(i + 1);
             constexpr ImGuizmo::OPERATION ops[] = {ImGuizmo::TRANSLATE, ImGuizmo::ROTATE, ImGuizmo::SCALE};
             constexpr float snap[][3] = {{1, 1, 1}, {15, 15, 15}, {.1f, .1f, .1f}};
-            if (ImGuizmo::Manipulate(&v.ubo.view[0][0], &projection[0][0], ops[operation], ImGuizmo::LOCAL,
+            if (ImGuizmo::Manipulate(&v.ubo.view[0][0], &v.ubo.proj[0][0], ops[operation], ImGuizmo::LOCAL,
                                      &world[0][0], nullptr, io.KeyCtrl ? snap[operation] : nullptr))
             {
                 node.rest =
@@ -526,6 +551,7 @@ namespace Editor
             }
             overGizmo |= ImGuizmo::IsOver() || ImGuizmo::IsUsing();
         }
+        layers.Merge(dl);
         dl->PopClipRect();
         if (hovered && !overGizmo)
         {
@@ -560,53 +586,28 @@ namespace Editor
         bool fly = keys && !animation && ImGui::IsKeyPressed(ImGuiKey_Space, false);
         if (look.x || look.y || pan || wheel || walk || strafe || fly)
         {
-            if (v.sceneCamera >= 0)
-            {
-                auto const& src = scene->cameras[v.sceneCamera];
-                auto pose = Transform::FromMatrix(scene->nodes[src.node].world);
-                v.rotation = pose.rotation;
-                v.target = pose.position - v.rotation * float3(0, 0, v.distance);
-                v.fov = degrees(src.fov);
-                v.nearClip = src.nearClip;
-                v.projection = src.projection;
-                v.dof = src.fstop > 0;
-                if (v.dof)
-                {
-                    v.fstop = src.fstop;
-                    v.sensor = src.sensor;
-                    v.focusDistance = src.focus;
-                    v.blades = src.blades;
-                    v.bladeRotation = src.bladeRotation;
-                    v.lensRatio = src.apertureRatio;
-                }
-                v.sceneCamera = -1;
-            }
+            v.BeginNavigation(*scene);
             if (look.x || look.y)
-            {
-                auto rotation = normalize(angleAxis(-look.x * .01f, float3(0, 1, 0)) * v.rotation *
-                                          angleAxis(-look.y * .01f, float3(1, 0, 0)));
-                if (v.leftDrag == LeftDrag::Fly)
-                {
-                    // Move the orbit pivot with the look direction so rotation keeps the eye in place.
-                    float3 offset(0, 0, v.distance);
-                    v.target += v.rotation * offset - rotation * offset;
-                }
-                v.rotation = rotation;
-            }
+                v.Orbit(look, v.leftDrag == LeftDrag::Fly);
             if (pan)
-                v.target += v.rotation * float3(-io.MouseDelta.x, io.MouseDelta.y, 0) * (v.distance * .001f);
+                v.Pan(io.MouseDelta, avail.y);
             if (wheel)
-                v.distance = std::max(.001f, v.distance * (1.f - .1f * io.MouseWheel));
+                v.Zoom(io.MouseWheel);
             if (walk || strafe)
                 v.target += v.rotation * normalize(float3(strafe, 0, -walk)) *
                     (v.moveSpeed * (io.KeyShift ? 4.f : 1.f) * std::min(io.DeltaTime, .1f));
             if (fly)
             {
-                float distance = v.distance > .001f ? 0.f : v.orbitDistance;
-                if (v.distance > .001f)
+                if (v.distance > 0)
+                {
+                    if (v.projection == int(CameraProjection::Orthographic))
+                        v.SetProjection(int(CameraProjection::Perspective));
                     v.orbitDistance = v.distance;
-                v.target += v.rotation * float3(0, 0, v.distance - distance);
-                v.distance = distance;
+                    v.target += v.rotation * float3(0, 0, v.distance);
+                    v.distance = 0;
+                }
+                else
+                    v.RestoreOrbitDistance();
             }
             // Progressive samples belong to one camera pose. RELAX reprojects moving views.
             v.ubo.accumulatedFrames = 0;

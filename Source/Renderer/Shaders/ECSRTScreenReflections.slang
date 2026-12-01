@@ -78,7 +78,7 @@ void main(uint2 pixel : SV_DispatchThreadID)
     float4 normalMetallic = RT1.Load(int3(pixel, 0));
     float3 normal = unpackUnitOctahedralSnorm(normalMetallic.xy * 2.0f - 1.0f);
     float3 position = ReconstructScreenPosition(pixel, deviceDepth, float2(extent), globalParams.inverseViewProj);
-    float3 viewDirection = normalize(globalParams.camPosition.xyz - position);
+    float3 viewDirection = SurfaceToCamera(globalParams, position);
     float NoV = dot(normal, viewDirection);
     if (NoV <= 0.0f)
         return;
