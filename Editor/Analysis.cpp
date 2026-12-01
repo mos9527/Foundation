@@ -238,7 +238,7 @@ namespace Editor
             ImGui::End();
             return;
         }
-        auto& v = views[focused];
+        auto& v = views.at(focused);
         if (ImGui::BeginMenuBar())
         {
             if (UI::ToolbarTab(PSI_SITEMAP "  Render graph", graphTab == 0))
@@ -250,7 +250,7 @@ namespace Editor
             if (UI::ToolbarTab("Console", graphTab == 3))
                 graphTab = 3;
             ImGui::Separator();
-            ImGui::TextDisabled("%s  /  %s", focused ? "Camera B" : "Camera A",
+            ImGui::TextDisabled("%s  /  %s", v.name.c_str(),
                                 v.pipeline == Pipeline::Raster            ? "Rasterizer"
                                     : v.pipeline == Pipeline::Progressive ? "Progressive PT"
                                                                           : "Realtime PT");

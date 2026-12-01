@@ -62,7 +62,7 @@ namespace Editor
                 renderCamera = focused;
             renderMessage.clear();
             renderPath.clear();
-            auto& source = views[renderCamera];
+            auto& source = views.at(renderCamera);
             float scale = 100.f / source.resolutionPercent;
             renderExtent = {uint32_t(std::max(1l, std::lround(source.extent.x * scale))),
                             uint32_t(std::max(1l, std::lround(source.extent.y * scale)))};
@@ -73,11 +73,8 @@ namespace Editor
             {UI::Pixels(300), 0}, {std::max(UI::Pixels(300), ImGui::GetMainViewport()->WorkSize.x * .75f), FLT_MAX});
         if (!ImGui::BeginPopupModal("Render image", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
             return;
-        auto& source = views[renderCamera];
-        ImGui::Text("%s  /  %s    %u x %u",
-                    renderCamera == poseView ? "Editor view"
-                        : renderCamera       ? "Camera B"
-                                             : "Camera A",
+        auto& source = views.at(renderCamera);
+        ImGui::Text("%s  /  %s    %u x %u", source.name.c_str(),
                     pipelineNames[int(source.pipeline)], renderExtent.x, renderExtent.y);
         if (!renderMessage.empty())
         {

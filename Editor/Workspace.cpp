@@ -45,14 +45,14 @@ namespace Editor
     void Workspace::AddCamera()
     {
         Transform pose;
-        auto camera = views[focused].ResolveCamera(*scene, pose);
+        auto camera = views.at(focused).ResolveCamera(*scene, pose);
         auto world = pose.Matrix();
         camera.node = AddNode(Format("Camera {}", scene->cameras.size() + 1), &world);
         scene->cameras.push_back(camera);
     }
     void Workspace::AddLight(uint32_t type)
     {
-        auto const& v = views[focused];
+        auto const& v = views.at(focused);
         Transform pose;
         v.ResolveCamera(*scene, pose);
         mat4 world = pose.Matrix();
@@ -77,6 +77,16 @@ namespace Editor
     {
         if (!scene)
             return;
+        if (selected >= 0)
+            for (auto const& camera : scene->cameras)
+                if (camera.node == selected)
+                {
+                    auto pose = Transform::FromMatrix(scene->nodes[selected].world);
+                    for (auto& [id, view] : views)
+                        if (id == focused || allViews)
+                            view.FrameCamera(pose);
+                    return;
+                }
         float3 lo(FLT_MAX), hi(-FLT_MAX);
         bool found = false;
         for (auto const& m : scene->meshes)
@@ -101,10 +111,9 @@ namespace Editor
         }
         if (!found)
             return;
-        for (int i = 0; i < int(views.size()); i++)
+        for (auto& [i, v] : views)
             if (i == focused || allViews)
             {
-                auto& v = views[i];
                 v.sceneCamera = -1;
                 v.target = (lo + hi) * .5f;
                 v.distance = std::max(.25f, length(hi - lo) * 1.25f);
@@ -160,7 +169,10 @@ namespace Editor
             }
             if (ImGui::BeginMenu("View"))
             {
-                ImGui::MenuItem("Compare cameras", nullptr, &split);
+                if (ImGui::MenuItem("Split camera view", nullptr, false, !animation))
+                    SplitView();
+                if (ImGui::MenuItem("Close camera view", nullptr, false, !animation && panes.children[0]))
+                    CloseView();
                 ImGui::MenuItem("Transform gizmos", nullptr, &gizmos);
                 ImGui::MenuItem("Skeleton overlay", nullptr, &bones);
                 ImGui::MenuItem("Light gizmos", nullptr, &showLights);
@@ -204,12 +216,8 @@ namespace Editor
             ImGui::EndMainMenuBar();
         }
         ImGui::PopStyleVar();
-        if (animation)
-            Focus(poseView);
-        else if (!split)
-            Focus(0);
-        else if (focused == poseView)
-            Focus(renderFocus);
+        DrawPalette();
+        Focus(animation ? poseView : renderFocus);
         DrawStatus();
         auto* vp = ImGui::GetMainViewport();
         auto dock = ImGui::GetID("Foundation Workspace");
@@ -242,52 +250,39 @@ namespace Editor
             {
                 ImGui::TextUnformatted(animation ? PSI_LINK "  Pose preview" : PSI_LIST_ALT "  Viewports");
                 ImGui::Separator();
-                auto width = ImGui::GetWindowWidth();
-                if (width > UI::Pixels(400))
-                    ImGui::TextDisabled("%s", animation ? "Armature" : split ? "Camera comparison" : "Single camera");
-                if (!animation || width > UI::Pixels(400))
+                if (animation)
+                    ImGui::Checkbox("Armature", &bones);
+                else
                 {
-                    ImGui::SameLine(std::max(ImGui::GetCursorPosX(), width - UI::Pixels(animation ? 116 : 210)));
-                    if (animation)
+                    if (ImGui::Button("Split"))
+                        SplitView();
+                    ImGui::SetItemTooltip("Split the focused camera view");
+                    if (panes.children[0])
                     {
-                        ImGui::Checkbox("Armature", &bones);
-                    }
-                    else
-                    {
-                        if (ImGui::Button(focused == 1 ? "Sync B to A" : "Sync A to B"))
+                        if (ImGui::Button("Close"))
+                            CloseView();
+                        ImGui::SetItemTooltip("Close the focused camera view");
+                        if (ImGui::BeginMenu("Sync to"))
                         {
-                            auto& dest = views[1 - focused];
-                            static_cast<CameraFraming&>(dest) = views[focused];
-                            if (dest.sceneCamera < 0 && views[focused].pipeline == Pipeline::Raster)
-                                dest.projection = 0;
-                            dest.reset = true;
+                            auto const& source = views.at(renderFocus);
+                            for (auto& [id, dest] : views)
+                                if (id != poseView && id != renderFocus && ImGui::MenuItem(dest.name.c_str()))
+                                {
+                                    static_cast<CameraFraming&>(dest) = source;
+                                    if (dest.sceneCamera < 0 && source.pipeline == Pipeline::Raster)
+                                        dest.projection = 0;
+                                    dest.reset = true;
+                                }
+                            ImGui::EndMenu();
                         }
-                        ImGui::SetItemTooltip("Copy the focused camera's view once");
-                        if (UI::ToolbarTab("Single", !split))
-                            split = false;
-                        if (UI::ToolbarTab("Split", split))
-                            split = true;
                     }
                 }
                 ImGui::EndMenuBar();
             }
-            bool two = split && !animation;
-            ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(0, 0));
-            if (ImGui::BeginTable("Camera panes", two ? 2 : 1,
-                                  ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV |
-                                      ImGuiTableFlags_SizingStretchSame))
-            {
-                ImGui::TableNextRow();
-                for (int i = 0; i < (two ? 2 : 1); i++)
-                {
-                    ImGui::TableSetColumnIndex(i);
-                    ImGui::PushID(i);
-                    DrawViewport(animation ? poseView : i);
-                    ImGui::PopID();
-                }
-                ImGui::EndTable();
-            }
-            ImGui::PopStyleVar();
+            if (animation)
+                DrawViewport(poseView);
+            else
+                DrawPanes(panes, ImGui::GetCursorScreenPos(), ImGui::GetContentRegionAvail());
         }
         ImGui::End();
         ImGui::PopStyleVar();
@@ -295,7 +290,6 @@ namespace Editor
             DrawTimeline();
         else
             DrawGraph();
-        DrawPalette();
         DrawImageRender();
         if (!error.empty() && !ImGui::IsPopupOpen("Import failed"))
             ImGui::OpenPopup("Import failed");
@@ -310,14 +304,94 @@ namespace Editor
             ImGui::EndPopup();
         }
     }
+    Workspace::CameraPane* Workspace::CameraPane::Find(int id, CameraPane*& parent)
+    {
+        if (!children[0])
+            return view == id ? this : nullptr;
+        for (auto& child : children)
+            if (auto* found = child->Find(id, parent))
+            {
+                if (found == child.get())
+                    parent = this;
+                return found;
+            }
+        return nullptr;
+    }
+    void Workspace::SplitView()
+    {
+        CameraPane* parent{};
+        auto* pane = panes.Find(renderFocus, parent);
+        auto const& source = views.at(renderFocus);
+        int id = nextView++;
+        auto& copy = views[id];
+        static_cast<CameraSettings&>(copy) = source;
+        copy.name = Format("Camera {}", id);
+        pane->sideBySide = source.extent.x >= source.extent.y;
+        pane->children[0] = ConstructUnique<CameraPane>(GLOBAL_ALLOC);
+        pane->children[0]->view = renderFocus;
+        pane->children[1] = ConstructUnique<CameraPane>(GLOBAL_ALLOC);
+        pane->children[1]->view = id;
+        Focus(id);
+    }
+    void Workspace::CloseView()
+    {
+        CameraPane* parent{};
+        auto* pane = panes.Find(renderFocus, parent);
+        if (!parent)
+            return;
+        int closed = renderFocus;
+        auto sibling = std::move(parent->children[pane == parent->children[0].get() ? 1 : 0]);
+        *parent = std::move(*sibling);
+        while (parent->children[0])
+            parent = parent->children[0].get();
+        Focus(parent->view);
+        if (pinnedView == closed)
+            pinnedView = -1;
+        if (renderCamera == closed)
+            renderCamera = focused;
+        device->WaitIdle();
+        views.at(closed).Destroy();
+        views.erase(closed);
+    }
+    void Workspace::DrawPanes(CameraPane& pane, ImVec2 origin, ImVec2 size)
+    {
+        if (size.x < 1 || size.y < 1)
+            return;
+        if (!pane.children[0])
+        {
+            ImGui::SetCursorScreenPos(origin);
+            ImGui::PushID(pane.view);
+            if (ImGui::BeginChild("Camera pane", size, 0,
+                                  ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse))
+                DrawViewport(pane.view);
+            ImGui::EndChild();
+            ImGui::PopID();
+            return;
+        }
+        auto axis = pane.sideBySide ? ImGuiAxis_X : ImGuiAxis_Y;
+        float gap = UI::Pixels(4);
+        float available = size[axis] - gap;
+        if (available < 2)
+            return;
+        float minimum = std::min(UI::Pixels(80), available * .5f);
+        float first = std::clamp(std::floor(available * pane.ratio), minimum, available - minimum);
+        float second = available - first;
+        ImRect bar(origin, {origin.x + size.x, origin.y + size.y});
+        bar.Min[axis] += first;
+        bar.Max[axis] = bar.Min[axis] + gap;
+        if (ImGui::SplitterBehavior(bar, ImGui::GetID(&pane), axis, &first, &second, minimum, minimum))
+            pane.ratio = first / available;
+        size[axis] = first;
+        DrawPanes(*pane.children[0], origin, size);
+        origin[axis] += first + gap;
+        size[axis] = second;
+        DrawPanes(*pane.children[1], origin, size);
+    }
     void Workspace::DrawViewport(int i)
     {
-        auto& v = views[i];
+        auto& v = views.at(i);
         ImGui::AlignTextToFramePadding();
-        if (UI::ToolbarTab(i == poseView ? PSI_CAMERA "  Editor view"
-                               : i       ? PSI_CAMERA "  Camera B"
-                                         : PSI_CAMERA "  Camera A",
-                           false))
+        if (UI::ToolbarTab(Format(PSI_CAMERA "  {}", v.name).c_str(), focused == i))
             Focus(i);
         ImGui::SameLine();
         float sphereStart = ImGui::GetCursorPosX();
@@ -569,9 +643,11 @@ namespace Editor
     {
         if (focused != i)
         {
-            if (views[focused].leftDrag != LeftDrag::None)
+            auto& previous = views.at(focused);
+            previous.panDrag = false;
+            if (previous.leftDrag != LeftDrag::None)
             {
-                views[focused].leftDrag = LeftDrag::None;
+                previous.leftDrag = LeftDrag::None;
                 SDL_SetWindowRelativeMouseMode(window, false);
             }
             focused = i;
@@ -595,11 +671,8 @@ namespace Editor
                 if (selected >= 0)
                     ImGui::TextDisabled("%s  /  %s", scene->name.c_str(), scene->nodes[selected].name.c_str());
                 else
-                    ImGui::TextDisabled("%s  /  %s",
-                                        focused == poseView ? "Editor view"
-                                            : focused       ? "Camera B"
-                                                            : "Camera A",
-                                        pipelineNames[int(views[focused].pipeline)]);
+                    ImGui::TextDisabled("%s  /  %s", views.at(focused).name.c_str(),
+                                        pipelineNames[int(views.at(focused).pipeline)]);
                 if (vp->Size.x > UI::Pixels(650))
                 {
                     ImGui::SameLine(vp->Size.x - UI::Pixels(234));
@@ -698,19 +771,27 @@ namespace Editor
             if (filter.PassFilter("Viewports") &&
                 ImGui::TreeNodeEx(PSI_FOLDER_OPEN_ALT "  Viewports", ImGuiTreeNodeFlags_DefaultOpen))
             {
-                for (int i = 0; i < 2; i++)
+                for (auto const& [i, view] : views)
                 {
-                    if (ImGui::Selectable(i ? PSI_CAMERA "  Camera B" : PSI_CAMERA "  Camera A",
-                                          selected < 0 && focused == i))
+                    if (i == poseView)
+                        continue;
+                    if (ImGui::Selectable(Format(PSI_CAMERA "  {}", view.name).c_str(), selected < 0 && focused == i,
+                                          ImGuiSelectableFlags_AllowDoubleClick))
                     {
-                        animation = false;
-                        if (i)
-                            split = true;
-                        Focus(i);
+                        animation = ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+                        if (animation)
+                        {
+                            Transform pose;
+                            view.ResolveCamera(*scene, pose);
+                            views.at(poseView).FrameCamera(pose);
+                        }
+                        Focus(animation ? poseView : i);
+                        inspectorAnimation = animation;
                         Inspect(PropertiesTab::Camera);
                         selected = -1;
                         track = strip = -1;
                     }
+                    ImGui::SetItemTooltip("Select this viewport. Double-click to frame its camera in the editor view.");
                 }
                 ImGui::TreePop();
             }
@@ -758,11 +839,11 @@ namespace Editor
             const char* group;
             bool enabled;
         };
-        const Command commands[] = {{PSI_SITEMAP, "Compare cameras", "Rendering", true},
+        const Command commands[] = {{PSI_SITEMAP, "Split camera view", "Rendering", !animation},
                                     {PSI_LINK, "Inspect NLA strips", "Animation", !scene->tracks.empty()},
                                     {PSI_LIST_ALT, "Preview source clips", "Animation", !scene->clips.empty()},
                                     {PSI_SCREENSHOT, "Frame selected", "Viewport", true},
-                                    {PSI_LIST_ALT, "Single viewport", "Rendering", true},
+                                    {PSI_LIST_ALT, "Close camera view", "Rendering", !animation && panes.children[0]},
                                     {PSI_FOLDER_OPEN_ALT, "Open scene", "File", true},
                                     {PSI_PLUS_SIGN, "Append scene", "File", true},
                                     {PSI_CAMERA, "Render image", "Rendering", true}};
@@ -796,8 +877,7 @@ namespace Editor
             switch (execute)
             {
             case 0:
-                animation = false;
-                split = true;
+                SplitView();
                 break;
             case 1:
                 animation = true;
@@ -815,9 +895,7 @@ namespace Editor
                 FrameSelected();
                 break;
             case 4:
-                animation = false;
-                split = false;
-                Focus(0);
+                CloseView();
                 break;
             case 5:
                 RequestOpen(window);

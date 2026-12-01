@@ -57,8 +57,6 @@ namespace Editor
         Display display{Display::Rendered};
         Array<Display, 3> engineOutputs{};
         float moveSpeed{2};
-        LeftDrag leftDrag{LeftDrag::None};
-        bool panDrag{};
         SceneCamera ResolveCamera(SceneData const& scene, Transform& pose) const;
         RHIExtent2D extent{};
         RendererConfig config{};
@@ -69,7 +67,7 @@ namespace Editor
         int matcapIndex{kDefaultMatcap};
         int viewLUT{Postprocess::GetDefaultViewLUTIndex(Postprocess::ViewLUTDomain::SDR)};
         int sampleLimit{};
-        bool paused{}, tracePaused{};
+        bool paused{};
         int resolutionPercent{100}, pendingScale{100};
         float exposureOffset{};
     };
@@ -81,6 +79,10 @@ namespace Editor
     };
     struct CameraView : CameraSettings
     {
+        String name;
+        LeftDrag leftDrag{LeftDrag::None};
+        bool panDrag{}, tracePaused{};
+        void FrameCamera(Transform const& pose);
         struct GraphCanvas
         {
             static constexpr float nodeWidth = 180.f, nodeHeight = 44.f;

@@ -366,6 +366,16 @@ namespace Editor
                 .apertureRatio = lensRatio,
                 .projection = pipeline == Pipeline::Raster ? 0 : projection};
     }
+    void CameraView::FrameCamera(Transform const& pose)
+    {
+        sceneCamera = -1;
+        projection = 0;
+        target = pose.position;
+        rotation = pose.rotation;
+        // The editor orbit puts the eye on local +Z. Leave room to see the camera frustum.
+        distance = std::max(1.5f, nearClip * 2.f);
+        reset = true;
+    }
     void CameraView::Matrices(Scene const& scene)
     {
         Transform pose;

@@ -8,7 +8,7 @@ The native header starts with the text **Foundation**, then File, Edit, View, an
 
 | Action | Result |
 | --- | --- |
-| Focus or split a viewport | The graph, resource browser, and profiler follow the focused camera. Each pane names its camera, renderer, and displayed output. A second pane looking through the same camera can display another resource from the same graph. Give each camera one render extent and fit its image into each pane. |
+| Focus or split a viewport | Rendering opens with one camera view. **Split** copies the focused pane's camera and render settings into a new pane. Each pane renders independently. Drag a divider to resize. **Sync to** copies framing to another pane, and **Close** removes the focused pane. The graph, resource browser, and profiler follow the focused view. |
 | Pick or manipulate an object | The hierarchy and inspector select the same scene object. Picking uses the clicked pane’s coordinates. Orbit, frame selection, and transform gizmos operate in that pane. Object selection and camera focus are independent. |
 | Switch to Animation | Keep the current selection and scene time. Show the evaluated mesh, joint overlay, and NLA tracks. Selecting a strip reveals its source clip, scene range, clip range, time scale, cyclic flag, and influence. |
 | Preview a source clip | Use clip-local time and show joint channels. Remember the arrangement playhead so returning to NLA restores the scene pose. Plain glTF animations enter through this same view. |
@@ -25,9 +25,10 @@ The Inspector uses a searchable Properties rail with Render, Camera, Object, and
 | Control | Current behavior |
 | --- | --- |
 | Camera navigation | Left-drag orbits. Holding the left button and pressing WASD starts first-person flight in that viewport. Mouse-look continues until button release. WASD moves in camera space, with Shift for 4× speed. Right-drag pans and the wheel zooms. Space toggles orbit/fly in Rendering and playback in Animation. A left click picks. G, R, and Q select move, rotate, and scale. |
+| Frame a camera | Double-click a scene camera in Hierarchy, or select it and press F, to orbit it from just behind its world position. Under Hierarchy → Viewports, click a camera to activate its pane or double-click to inspect it from the Animation workspace's Editor view. |
 | Append scene | File → Append scene merges glTF nodes, materials, textures, lights, cameras, skins, clips, and NLA tracks. The destination keeps its environment, edits, camera bindings, and playhead. File → Open scene replaces the scene. |
 | Create scene items | Hierarchy → Add creates an empty or a directional, point, spot, disk, or rectangular light under the selection. A new light starts at the focused camera. Object Properties edits its shape, power, color, and shadows. |
-| Rendering | Camera A starts in Progressive PT when available. Camera B starts in raster normals for comparison. Camera graphs inherit the renderer defaults. RELAX is available for realtime tracing and sampled raster lighting in NRD builds. Its temporal history controls are in Render Properties. |
+| Rendering | The first camera starts in Progressive PT when available and uses the rasterizer otherwise. Camera graphs inherit the renderer defaults. RELAX is available for realtime tracing and sampled raster lighting in NRD builds. Its temporal history controls are in Render Properties. |
 
 The legacy comparison uses the parent of removal commit `3e7b599d`. The viewport compositor currently presents SDR. The former HDR presentation and image-export workflow, external LUT files, and the async-compute switch are still separate integration work. The camera graphs share scene resources across submissions on the graphics queue.
 

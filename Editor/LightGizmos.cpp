@@ -139,19 +139,13 @@ namespace Editor
                 closest = depth;
             }
         }
-        for (int i = 0; showCameras && i < int(scene->cameras.size()); ++i)
+        auto drawCamera = [&](Transform pose, float fov, float aspect, int node, bool selectedCamera)
         {
-            const auto& camera = scene->cameras[i];
-            const auto& node = scene->nodes[camera.node];
-            if (!node.visible || view.sceneCamera == i)
-                continue;
-            auto pose = Transform::FromMatrix(node.world);
             float depth = distance(pose.position, float3(view.ubo.camPosition));
             if (depth <= view.ubo.zNear)
-                continue;
+                return;
             pose.scale = float3(1);
             auto modelView = view.ubo.view * pose.Matrix();
-            bool selectedCamera = selected == camera.node;
             auto color = ImGui::GetColorU32(selectedCamera ? ImGuiCol_CheckMark : ImGuiCol_Text);
             auto edge = [&](float3 start, float3 end)
             {
@@ -173,20 +167,19 @@ namespace Editor
                     (projection == uint32_t(CameraProjection::Panoramic) && std::abs(p.x - q.x) > size.x * .5f))
                     return;
                 draw->AddLine(p, q, color, UI::Pixels(selectedCamera ? 2.f : 1.f));
-                if (hovered && depth < closest)
+                if (node >= 0 && hovered && depth < closest)
                 {
                     auto mouse = ImGui::GetIO().MousePos;
                     float2 delta{q.x - p.x, q.y - p.y}, offset{mouse.x - p.x, mouse.y - p.y};
                     float t = std::clamp(dot(offset, delta) / std::max(dot(delta, delta), 1e-6f), 0.f, 1.f);
                     if (length(offset - t * delta) <= UI::Pixels(5))
                     {
-                        hit = camera.node;
+                        hit = node;
                         closest = depth;
                     }
                 }
             };
-            float tanHalf = std::tan(camera.fov * .5f);
-            float aspect = size.x / size.y;
+            float tanHalf = std::tan(fov * .5f);
             float d = .65f / std::max(1.f, tanHalf * std::max(aspect, 1.f));
             float h = d * tanHalf, w = h * aspect;
             float3 corners[] = {{-w, -h, -d}, {w, -h, -d}, {w, h, -d}, {-w, h, -d}};
@@ -198,7 +191,24 @@ namespace Editor
             float3 top{0, h * 1.5f, -d};
             edge({-w * .32f, h, -d}, top);
             edge(top, {w * .32f, h, -d});
+        };
+        for (int i = 0; showCameras && i < int(scene->cameras.size()); ++i)
+        {
+            auto const& camera = scene->cameras[i];
+            auto const& node = scene->nodes[camera.node];
+            if (node.visible && view.sceneCamera != i)
+                drawCamera(Transform::FromMatrix(node.world), camera.fov, size.x / size.y, camera.node,
+                           selected == camera.node);
         }
+        if (showCameras && animation)
+            for (auto const& [id, source] : views)
+                if (id != poseView && source.sceneCamera < 0)
+                {
+                    Transform pose;
+                    auto camera = source.ResolveCamera(*scene, pose);
+                    auto aspect = source.extent.y ? float(source.extent.x) / source.extent.y : size.x / size.y;
+                    drawCamera(pose, camera.fov, aspect, -1, id == renderFocus);
+                }
         if (hit >= 0)
             ImGui::SetTooltip("%s", scene->nodes[hit].name.c_str());
         return hit;

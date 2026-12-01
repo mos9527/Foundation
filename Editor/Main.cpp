@@ -74,10 +74,10 @@ namespace Editor
         composite->BeginSetup();
         ImGui_ImplFoundation_CreatePass(composite.get(), "Editor UI", true, FSetupDefault{});
         composite->EndSetup();
-        views[0].pipeline = device->GetCapabilities().raytracingInline ? Pipeline::Progressive : Pipeline::Raster;
-        focused = 1;
-        views[1].rotation = quat(float3(-.18f, -.32f, 0));
-        views[1].display = Display::Normals;
+        views[poseView].name = "Editor view";
+        auto& first = views[focused];
+        first.name = "Camera 1";
+        first.pipeline = device->GetCapabilities().raytracingInline ? Pipeline::Progressive : Pipeline::Raster;
         auto demo = ConstructUnique<Scene>(GLOBAL_ALLOC, device.Get(), jobs.get());
         demo->MakeDemo();
         CHECK_MSG(demo->Upload(error), "{}", error);
@@ -90,7 +90,7 @@ namespace Editor
             renderMessage = "The scene changed. Start a new image render.";
         still.reset();
         renderPath.clear();
-        for (auto& v : views)
+        for (auto& [id, v] : views)
         {
             v.Destroy();
             v.rebuild = true;
@@ -206,7 +206,7 @@ namespace Editor
             uiScale = scale;
         }
         ImGui::NewFrame();
-        for (auto& v : views)
+        for (auto& [id, v] : views)
             v.visible = false;
         Draw();
         bool changedPose = dirty;
@@ -222,12 +222,12 @@ namespace Editor
             SubmitEditorGraph(*prepare);
         }
         settleHistory = changedPose;
-        for (int i = 0; i < int(views.size()); i++)
+        for (auto& [id, v] : views)
         {
-            if (!views[i].visible)
+            if (!v.visible)
                 continue;
-            views[i].selected = scene->FirstInstance(selected);
-            int picked = views[i].Render(*scene);
+            v.selected = scene->FirstInstance(selected);
+            int picked = v.Render(*scene);
             if (picked != -2)
                 SelectNode(picked);
         }
@@ -247,7 +247,7 @@ namespace Editor
     {
         device->WaitIdle();
         still.reset();
-        for (auto& v : views)
+        for (auto& [id, v] : views)
             v.Destroy();
         prepare.reset();
         scene.reset();
@@ -311,7 +311,7 @@ int main(int argc, char** argv)
                 e.type == SDL_EVENT_WINDOW_FOCUS_LOST)
                 SDL_SetWindowRelativeMouseMode(editor.window, false);
             if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST)
-                for (auto& view : editor.views)
+                for (auto& [id, view] : editor.views)
                 {
                     view.leftDrag = Editor::LeftDrag::None;
                     view.pressedGizmoNode = -1;
@@ -329,7 +329,7 @@ int main(int argc, char** argv)
                 if (editor.scene->LoadEnvironmentMap(static_cast<const char*>(e.user.data1), editor.error))
                 {
                     editor.dirty = true;
-                    for (auto& view : editor.views)
+                    for (auto& [id, view] : editor.views)
                         view.reset = true;
                 }
                 SDL_free(e.user.data1);

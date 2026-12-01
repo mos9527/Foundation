@@ -158,8 +158,9 @@ namespace Editor
             return true;
         }
 
-        void RenderProperties(Workspace& w, CameraView& v, Sections& sections)
+        void RenderProperties(Workspace& w, int view, Sections& sections)
         {
+            auto& v = w.views.at(view);
             auto& cfg = v.config;
             auto& ubo = v.ubo;
             const auto& caps = w.device->GetCapabilities();
@@ -174,7 +175,7 @@ namespace Editor
                 sections.found = true;
                 if (ImGui::Button("Render image..."))
                 {
-                    w.renderCamera = int(&v - w.views.data());
+                    w.renderCamera = view;
                     w.openRender = true;
                 }
             }
@@ -911,7 +912,7 @@ namespace Editor
         if (ImGui::BeginChild("Property pages", {0, 0}))
         {
             int view = pinnedView >= 0 ? pinnedView : focused;
-            const char* context = view == poseView ? "Editor view" : view ? "Camera B" : "Camera A";
+            const char* context = views.at(view).name.c_str();
             if (propertiesTab == PropertiesTab::Object)
                 context = selected < 0 ? scene->name.c_str() : scene->nodes[selected].name.c_str();
             if (propertiesTab == PropertiesTab::Animation || propertiesTab == PropertiesTab::Material ||
@@ -926,10 +927,10 @@ namespace Editor
             switch (propertiesTab)
             {
             case PropertiesTab::Render:
-                RenderProperties(*this, views[view], sections);
+                RenderProperties(*this, view, sections);
                 break;
             case PropertiesTab::Camera:
-                CameraProperties(*this, views[view], sections);
+                CameraProperties(*this, views.at(view), sections);
                 break;
             case PropertiesTab::Environment:
                 EnvironmentProperties(*this, sections);

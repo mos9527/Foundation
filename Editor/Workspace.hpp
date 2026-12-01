@@ -36,8 +36,18 @@ namespace Editor
         UniquePtr<Presenter> presenter;
         UniquePtr<Renderer> composite, prepare;
         UniquePtr<Scene> scene;
-        static constexpr int poseView = 2;
-        Array<CameraView, poseView + 1> views;
+        static constexpr int poseView = 0;
+        // Render graph passes retain pointers into their CameraView.
+        Map<int, CameraView> views{GLOBAL_ALLOC};
+        struct CameraPane
+        {
+            int view{1};
+            UniquePtr<CameraPane> children[2];
+            bool sideBySide{};
+            float ratio{.5f};
+            CameraPane* Find(int id, CameraPane*& parent);
+        } panes;
+        int nextView{2};
         struct LightIcon
         {
             RHIDeviceScopedHandle<RHITexture> texture;
@@ -47,9 +57,9 @@ namespace Editor
         Array<LightIcon, kGSLightTypeRect + 1> lightIcons;
         int renderFocus{1};
         bool settleHistory{};
-        int focused{}, selected{-1}, track{-1}, strip{-1}, clip{};
+        int focused{1}, selected{-1}, track{-1}, strip{-1}, clip{};
         float playhead{}, clipTime{};
-        bool split{true}, animation{}, solo{}, playing{}, loop{true}, dirty{true}, running{true}, resize{};
+        bool animation{}, solo{}, playing{}, loop{true}, dirty{true}, running{true}, resize{};
         bool gizmos{true}, bones{true}, palette{};
         int operation{}, selectedPass{-1}, activeMaterial{-1};
         bool resetLayout{}, showGrid{true};
@@ -80,6 +90,9 @@ namespace Editor
         void Frame(float dt);
         void Draw();
         void Focus(int index);
+        void SplitView();
+        void CloseView();
+        void DrawPanes(CameraPane& pane, ImVec2 origin, ImVec2 size);
         void DrawStatus();
         void DrawViewport(int index);
         void DrawHierarchy();
