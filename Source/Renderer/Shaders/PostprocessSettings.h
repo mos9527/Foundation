@@ -2,8 +2,10 @@
 
 #ifdef __cplusplus
 #include <cstdint>
+#include <Math/Math.hpp>
 namespace Postprocess
 {
+using Foundation::Math::float3;
 #define PP_PUBLIC
 #else
 #define PP_PUBLIC public
@@ -17,6 +19,10 @@ PP_PUBLIC struct UberSettings
     PP_PUBLIC float contrast = 1.f; // Pivot at 18% gray.
     PP_PUBLIC float vignetteIntensity = 0.f;
     PP_PUBLIC float vignetteSmoothness = .65f;
+    // Output rows of the combined white balance and channel mixer.
+    PP_PUBLIC float3 red = float3(1, 0, 0);
+    PP_PUBLIC float3 green = float3(0, 1, 0);
+    PP_PUBLIC float3 blue = float3(0, 0, 1);
 };
 
 PP_PUBLIC struct CameraMeterReading
@@ -28,6 +34,6 @@ PP_PUBLIC struct CameraMeterReading
 
 #undef PP_PUBLIC
 #ifdef __cplusplus
-static_assert(sizeof(UberSettings) == 5 * sizeof(float));
+static_assert(sizeof(UberSettings) == 14 * sizeof(float));
 }
 #endif

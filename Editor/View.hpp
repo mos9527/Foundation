@@ -74,9 +74,14 @@ namespace Editor
             int camera{-2};
             std::optional<float> exposure, focus;
         } metered;
-        Postprocess::UberSettings uber{.vignetteIntensity = .35f};
         bool enableMotionBlur{}, enableBloom{}, bypassPost{};
-        bool enableVignette{}, enableSaturation{}, enableContrast{};
+        bool enableVignette{}, enableColorGrading{};
+        float vignetteIntensity{.35f}, vignetteSmoothness{.65f};
+        struct ColorGrading
+        {
+            float temperature{6500.f}, tint{}, saturation{1.f}, contrast{1.f};
+            mat3 channelMixer{1.f};
+        } grading;
         Postprocess::UberSettings DisplaySettings() const;
         int matcapIndex{kDefaultMatcap};
         int viewLUT{Postprocess::GetDefaultViewLUTIndex(Postprocess::ViewLUTDomain::SDR)};
@@ -84,6 +89,13 @@ namespace Editor
         bool paused{};
         int resolutionPercent{100}, pendingScale{100};
         float exposureOffset{};
+        float adaptationHalfLife{.35f}, focusBias{};
+        std::optional<float> AutofocusDistance() const
+        {
+            if (!metered.focus)
+                return {};
+            return std::max(.001f, *metered.focus + focusBias);
+        }
     };
     enum class ImageTarget
     {

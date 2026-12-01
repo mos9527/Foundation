@@ -4,7 +4,7 @@ Texture2D<uint> sceneID;
 Texture2D<float4> diffuse, specular;
 RWTexture2D<float4> blurredDiffuse, blurredSpecular;
 
-struct Blur { float shutterFrames; };
+struct Blur { float shutterFrames; uint maxSamples; };
 [[vk::push_constant]] Blur pc;
 
 float2 ExposureSpan(float2 motionPx)
@@ -46,7 +46,7 @@ void main(uint2 pixel : SV_DispatchThreadID)
     float2 own = ExposureSpan(motionVectors.Load(coord) * float2(extent));
     bool moving = dot(own, own) >= 1.0;
     float2 span = moving || pc.shutterFrames <= 0.0 ? own : IncomingSpan(int2(pixel), extent);
-    uint taps = uint(clamp(ceil(length(span)), 1.0, 16.0));
+    uint taps = uint(clamp(ceil(length(span)), 1.0, float(pc.maxSamples)));
     float3 deltaD = 0.0, deltaS = 0.0;
     for (uint i = 1; i < taps; ++i)
     {

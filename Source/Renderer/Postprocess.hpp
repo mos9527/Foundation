@@ -39,6 +39,7 @@ struct MotionBlurConfig
 {
     float shutterMs{40.f};
     float frameSeconds{1.f / 60.f}; // Interval between the two poses, retained while animation is paused.
+    uint32_t maxSamples{16};
 };
 
 struct BloomConfig
@@ -58,6 +59,10 @@ struct CameraMeterConfig
 [[nodiscard]] Feature MotionBlurFeature(MotionBlurConfig const* config);
 [[nodiscard]] Feature DepthOfFieldFeature();
 [[nodiscard]] Feature BloomFeature(BloomConfig const* config);
+
+inline constexpr float kMinTemperature = 2500.f, kMaxTemperature = 15000.f;
+// Correct the estimated illuminant to D65 in linear BT.709. Tint ranges from -100 (green) to +100 (magenta).
+[[nodiscard]] mat3 WhiteBalanceMatrix(float kelvin, float tint);
 
 enum class ViewLUTDomain
 {

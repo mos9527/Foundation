@@ -4,6 +4,12 @@ namespace Postprocess
 {
 namespace
 {
+struct BlurPush
+{
+    float shutterFrames;
+    uint32_t maxSamples;
+};
+
 void BuildMotionBlur(FeatureContext& ctx, void const* config)
 {
     auto* state = static_cast<MotionBlurConfig const*>(config);
@@ -52,13 +58,14 @@ void BuildMotionBlur(FeatureContext& ctx, void const* config)
             r->BindTextureSRV(pass, out.specular, "specular", stage, aovView);
             r->BindTextureUAV(pass, blurredDiffuse, "blurredDiffuse", stage, aovView);
             r->BindTextureUAV(pass, blurredSpecular, "blurredSpecular", stage, aovView);
-            r->BindPushConstant(pass, RHIShaderStageBits::Compute, 0, sizeof(float));
+            r->BindPushConstant(pass, RHIShaderStageBits::Compute, 0, sizeof(BlurPush));
         },
         [=](PassHandle pass, Renderer* r, RHICommandList* cmd)
         {
             float const shutter = r->GetFrame() ? state->shutterMs * 0.001f / std::max(state->frameSeconds, 1e-5f) : 0.0f;
             r->CmdSetPipeline(pass, cmd);
-            r->CmdSetPushConstant(pass, cmd, RHIShaderStageBits::Compute, 0, shutter);
+            r->CmdSetPushConstant(pass, cmd, RHIShaderStageBits::Compute, 0,
+                                  BlurPush{shutter, std::clamp(state->maxSamples, 1u, 32u)});
             r->CmdDispatch(pass, cmd, {extent.x, extent.y, 1});
         });
     out.diffuse = blurredDiffuse;

@@ -160,6 +160,37 @@ namespace Editor
             return changed;
         }
 
+        bool PresetStepper(const char* name, uint32_t& value, Span<const uint32_t> presets, const char* format)
+        {
+            UI::Property(name);
+            ImGui::PushID(name);
+            auto previous = std::lower_bound(presets.begin(), presets.end(), value);
+            auto next = std::upper_bound(presets.begin(), presets.end(), value);
+            bool changed = false;
+            ImGui::BeginDisabled(previous == presets.begin());
+            if (ImGui::ArrowButton("Previous", ImGuiDir_Left))
+            {
+                value = *std::prev(previous);
+                changed = true;
+            }
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            ImGui::BeginDisabled(next == presets.end());
+            if (ImGui::ArrowButton("Next", ImGuiDir_Right))
+            {
+                value = *next;
+                changed = true;
+            }
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            if (value)
+                ImGui::Text(format, value);
+            else
+                ImGui::TextUnformatted("Off");
+            ImGui::PopID();
+            return changed;
+        }
+
         template <typename Flags, typename Bit>
         bool Flag(const char* label, Flags& flags, Bit bit)
         {
@@ -186,7 +217,7 @@ namespace Editor
             if (automatic)
             {
                 UI::Property("Focus distance (m)");
-                ImGui::TextDisabled("%.3f (auto)", view.metered.focus.value_or(lens.focus));
+                ImGui::TextDisabled("%.3f (auto)", view.AutofocusDistance().value_or(lens.focus));
             }
             else
                 changed |= FloatProperty("Focus distance (m)", lens.focus, .1f, 1000, "%.3f", ImGuiSliderFlags_Logarithmic);
@@ -214,26 +245,51 @@ namespace Editor
             return changed;
         }
 
-        void AutomaticCameraProperties(CameraView& v, SceneData const& scene)
+        void ExposureCompensationProperty(CameraView& v)
         {
+            UI::Property("Compensation (EV)");
+            if (ImGui::InputFloat("##compensation", &v.exposureOffset, 1.f / 3.f, 1.f, "%+.2f"))
+                v.exposureOffset = std::clamp(v.exposureOffset, -12.f, 12.f);
+            ImGui::SetItemTooltip("Adjust exposure in thirds of a stop. +1 EV doubles the scene-linear brightness.");
+        }
+
+        void AutomaticCameraProperties(Workspace& w, CameraView& v)
+        {
+            auto const& scene = *w.scene;
             ImGui::Checkbox("Auto exposure", &v.meter.autoExposure);
             ImGui::SetItemTooltip("Meter scene luminance against 18%% gray and drive this view's exposure.");
-            if (v.AutoExposureActive() && v.metered.exposure)
-                ImGui::TextDisabled("Exposure %+.2f EV", *v.metered.exposure);
+            if (v.meter.autoExposure)
+            {
+                FloatProperty("Adaptation time", v.adaptationHalfLife, 0.f, 5.f, "%.2f s");
+                ImGui::SetItemTooltip("Time to close half the exposure difference. Zero adapts immediately.");
+                if (v.AutoExposureActive())
+                {
+                    ExposureCompensationProperty(v);
+                    ImGui::TextDisabled("Exposure %+.2f EV", v.metered.exposure.value_or(scene.exposure) + v.exposureOffset);
+                }
+            }
             const bool supportsFocus = v.SupportsAutoFocus(scene);
             ImGui::BeginDisabled(!supportsFocus);
             ImGui::Checkbox("Autofocus", &v.meter.autoFocus);
             ImGui::SetItemTooltip("Drag the ring in the viewport to focus on a surface.");
+            if (v.meter.autoFocus)
+            {
+                UI::Property("Focus bias");
+                ImGui::DragFloat("##focusBias", &v.focusBias, .01f, 0.f, 0.f, "%+.3f m");
+                ImGui::SetItemTooltip("Negative focuses closer to the camera. Positive focuses beyond the picked surface.");
+                if (ImGui::IsItemActive() && v.AutoFocusActive(scene))
+                    w.editingLens = v.sceneCamera >= 0 ? &scene.cameras[v.sceneCamera].lens : &v.lens;
+            }
             ImGui::EndDisabled();
             if (!supportsFocus)
                 ImGui::TextDisabled("Progressive autofocus requires a perspective camera.");
-            if (v.AutoFocusActive(scene) && v.metered.focus)
-                ImGui::TextDisabled("Focus %.3f m", *v.metered.focus);
+            if (auto focus = v.AutofocusDistance(); v.AutoFocusActive(scene) && focus)
+                ImGui::TextDisabled("Focus %.3f m", *focus);
             ImGui::Checkbox("Luminance histogram", &v.meter.histogram);
             ImGui::SetItemTooltip("Show scene luminance before exposure. Zero EV marks 18%% gray.");
         }
 
-        void ColorManagementProperties(CameraView& v, SceneData const& scene)
+        void ColorManagementProperties(CameraView& v)
         {
             auto looks = Postprocess::EnumerateViewLUTEntries(Postprocess::ViewLUTDomain::SDR);
             UI::Property("View transform");
@@ -247,11 +303,42 @@ namespace Editor
                     }
                 ImGui::EndCombo();
             }
-            UI::Property("Exposure offset");
-            if (v.AutoExposureActive())
-                ImGui::TextDisabled("%+.2f EV (auto)", v.ubo.camEV - scene.exposure);
-            else
-                ImGui::DragFloat("##ev", &v.exposureOffset, .05f, -12.f, 12.f, "%.2f EV", ImGuiSliderFlags_AlwaysClamp);
+            if (!v.AutoExposureActive())
+                ExposureCompensationProperty(v);
+        }
+
+        void ColorGradingProperties(CameraView& v)
+        {
+            auto& grading = v.grading;
+            ImGui::SeparatorText("White balance");
+            FloatProperty("Temperature", grading.temperature, Postprocess::kMinTemperature, Postprocess::kMaxTemperature, "%.0f K");
+            ImGui::SetItemTooltip("Lower values cool the image. Higher values warm it. Neutral is 6500 K.");
+            FloatProperty("Tint", grading.tint, -100.f, 100.f, "%+.1f");
+            ImGui::SetItemTooltip("Green at negative values, magenta at positive values.");
+            ImGui::Separator();
+            FloatProperty("Saturation", grading.saturation, 0, 2);
+            FloatProperty("Contrast", grading.contrast, .25f, 2);
+            ImGui::SeparatorText("Channel mixer");
+            constexpr const char* channels[] = {"Red", "Green", "Blue"};
+            if (ImGui::BeginTabBar("Output channel"))
+            {
+                for (int output = 0; output < 3; ++output)
+                {
+                    if (!ImGui::BeginTabItem(channels[output]))
+                        continue;
+                    for (int input = 0; input < 3; ++input)
+                    {
+                        float percent = grading.channelMixer[input][output] * 100.f;
+                        if (FloatProperty(channels[input], percent, -200.f, 200.f, "%.0f%%"))
+                            grading.channelMixer[input][output] = percent * .01f;
+                        ImGui::SetItemTooltip("%s input contribution to the %s output.", channels[input], channels[output]);
+                    }
+                    ImGui::EndTabItem();
+                }
+                ImGui::EndTabBar();
+            }
+            if (ImGui::Button("Reset mixer"))
+                grading.channelMixer = mat3(1.f);
         }
 
         void PostprocessProperties(Workspace& w, CameraView& v, Sections& sections)
@@ -262,33 +349,36 @@ namespace Editor
                 const char* settings;
                 bool CameraSettings::*enabled;
                 bool rebuildOnToggle;
-                void (*draw)(CameraView&, Postprocess::UberSettings&);
+                void (*draw)(CameraView&);
             };
             static constexpr Effect effects[] = {
-                {"Motion blur", "enable motion blur shutter (ms)", &CameraSettings::enableMotionBlur, true,
-                 [](CameraView& v, Postprocess::UberSettings&) {
-                     FloatProperty("Shutter (ms)", v.motionBlur.shutterMs, 0, 100);
+                {"Motion blur", "enable motion blur shutter speed max samples sample count", &CameraSettings::enableMotionBlur, true,
+                 [](CameraView& v) {
+                     constexpr uint32_t speeds[] = {0, 10, 13, 15, 20, 25, 30, 40, 48, 50, 60, 80, 100, 125, 160, 200,
+                                                    250, 320, 400, 500, 640, 800, 1000, 1250, 1600, 2000, 2500, 3200,
+                                                    4000, 5000, 6400, 8000};
+                     const float minMs = 1000.f / speeds[std::size(speeds) - 1];
+                     uint32_t speed = v.motionBlur.shutterMs > 0.f
+                         ? uint32_t(std::round(1000.f / std::max(v.motionBlur.shutterMs, minMs))) : 0u;
+                     if (PresetStepper("Shutter speed", speed, speeds, "1/%u s"))
+                         v.motionBlur.shutterMs = speed ? 1000.f / float(speed) : 0.f;
+                     constexpr uint32_t samples[] = {4, 8, 16, 32};
+                     PresetStepper("Max samples", v.motionBlur.maxSamples, samples, "%u");
                  }},
                 {"Bloom", "enable bloom threshold bloom intensity", &CameraSettings::enableBloom, true,
-                 [](CameraView& v, Postprocess::UberSettings&) {
+                 [](CameraView& v) {
                      FloatProperty("Threshold", v.bloom.threshold, 0, 16);
                      FloatProperty("Intensity", v.bloom.intensity, 0, 2);
                  }},
                 {"Vignette", "enable vignette intensity vignette smoothness", &CameraSettings::enableVignette, false,
-                 [](CameraView& v, Postprocess::UberSettings& grading) {
-                     FloatProperty("Intensity", grading.vignetteIntensity, 0, 1);
-                     ImGui::BeginDisabled(grading.vignetteIntensity <= 0);
-                     FloatProperty("Smoothness", v.uber.vignetteSmoothness, .01f, 1);
+                 [](CameraView& v) {
+                     FloatProperty("Intensity", v.vignetteIntensity, 0, 1);
+                     ImGui::BeginDisabled(v.vignetteIntensity <= 0);
+                     FloatProperty("Smoothness", v.vignetteSmoothness, .01f, 1);
                      ImGui::EndDisabled();
                  }},
-                {"Saturation", "enable saturation grading", &CameraSettings::enableSaturation, false,
-                 [](CameraView&, Postprocess::UberSettings& grading) {
-                     FloatProperty("Saturation", grading.saturation, 0, 2);
-                 }},
-                {"Contrast", "enable contrast grading", &CameraSettings::enableContrast, false,
-                 [](CameraView&, Postprocess::UberSettings& grading) {
-                     FloatProperty("Contrast", grading.contrast, .25f, 2);
-                 }},
+                {"Color grading", "white balance temperature kelvin tint saturation contrast RGB channel mixer red green blue",
+                 &CameraSettings::enableColorGrading, false, ColorGradingProperties},
             };
 
             const char* section = "Post-processing";
@@ -296,7 +386,8 @@ namespace Editor
             auto visible = [&](const Effect& effect) { return showAll || sections.Matches(effect.name, effect.settings); };
             bool showDof = showAll || sections.Matches("Depth of field", lensSearch);
             bool showMeter = showAll || sections.Matches("Automatic camera",
-                "post exposure auto exposure autofocus auto focus drag focus ring focus point histogram luminance metering");
+                "auto exposure eye adaptation time rate exposure compensation EV autofocus auto focus bias distance bias "
+                "drag focus ring focus point histogram luminance metering");
             bool showEffects = std::any_of(std::begin(effects), std::end(effects), visible);
             bool showColor = showAll || sections.Matches("Color management",
                 "view transform look LUT post exposure offset compensation EV");
@@ -307,7 +398,7 @@ namespace Editor
             ImGui::SetItemTooltip("Compare using manual exposure, the camera lens and the same view transform.");
             Sections effectSections{sections.query};
             if (effectSections.ShowMatched("Automatic camera", showMeter, false))
-                AutomaticCameraProperties(v, *w.scene);
+                AutomaticCameraProperties(w, v);
             if (showDof)
             {
                 auto& lens = v.sceneCamera >= 0 ? w.scene->cameras[v.sceneCamera].lens : v.lens;
@@ -328,7 +419,6 @@ namespace Editor
                 if (changed)
                     w.CameraEdited(v.sceneCamera, &v, true);
             }
-            Postprocess::UberSettings neutral{};
             for (const auto& effect : effects)
             {
                 bool& enabled = v.*effect.enabled;
@@ -336,14 +426,14 @@ namespace Editor
                 if (effectSections.ShowMatched(effect.name, visible(effect), false, &enabled))
                 {
                     ImGui::BeginDisabled(!enabled);
-                    effect.draw(v, enabled ? v.uber : neutral);
+                    effect.draw(v);
                     ImGui::EndDisabled();
                 }
                 if (effect.rebuildOnToggle && enabled != wasEnabled)
                     v.rebuild = true;
             }
             if (effectSections.ShowMatched("Color management", showColor, false))
-                ColorManagementProperties(v, *w.scene);
+                ColorManagementProperties(v);
             effectSections.EndSection();
             if (ImGui::Button("Reload compiled shaders"))
                 v.rebuild = true;

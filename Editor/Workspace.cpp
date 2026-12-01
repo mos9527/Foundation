@@ -680,7 +680,7 @@ namespace Editor
             ImGui::PushID(*camera);
             ImGui::SetNextItemWidth(UI::Pixels(124));
             const bool locked = *camera == v.sceneCamera && autoFocus;
-            float distance = locked ? v.metered.focus.value_or(optics.focus) : optics.focus;
+            float distance = locked ? v.AutofocusDistance().value_or(optics.focus) : optics.focus;
             ImGui::BeginDisabled(locked);
             if (ImGui::DragFloat("##guideFocus", &distance, std::max(.001f, distance * .005f),
                                  .1f, 1000.f, "Focus %.3f m", ImGuiSliderFlags_AlwaysClamp))

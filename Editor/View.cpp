@@ -15,7 +15,7 @@ namespace Editor
         float bloomIntensity;
         Postprocess::UberSettings settings;
     };
-    static_assert(offsetof(DisplayPush, settings) == 56 && sizeof(DisplayPush) == 76);
+    static_assert(offsetof(DisplayPush, settings) == 56 && sizeof(DisplayPush) == 112);
     bool CameraView::Supports(Display mode) const
     {
         switch (mode)
@@ -416,13 +416,22 @@ namespace Editor
     }
     Postprocess::UberSettings CameraSettings::DisplaySettings() const
     {
-        Postprocess::UberSettings settings = bypassPost ? Postprocess::UberSettings{} : uber;
-        if (!enableVignette)
-            settings.vignetteIntensity = 0.f;
-        if (!enableSaturation)
-            settings.saturation = 1.f;
-        if (!enableContrast)
-            settings.contrast = 1.f;
+        Postprocess::UberSettings settings{};
+        if (!bypassPost && enableVignette)
+        {
+            settings.vignetteIntensity = vignetteIntensity;
+            settings.vignetteSmoothness = vignetteSmoothness;
+        }
+        if (!bypassPost && enableColorGrading)
+        {
+            settings.saturation = grading.saturation;
+            settings.contrast = grading.contrast;
+            const mat3 balance = Postprocess::WhiteBalanceMatrix(grading.temperature, grading.tint);
+            const mat3 rows = transpose(grading.channelMixer * balance);
+            settings.red = rows[0];
+            settings.green = rows[1];
+            settings.blue = rows[2];
+        }
         settings.Exposure = ubo.camEV;
         return settings;
     }
@@ -471,7 +480,8 @@ namespace Editor
         if (frameMeter.autoExposure && meterReading.luminance > 0 && std::isfinite(meterReading.luminance))
         {
             const float targetEV = std::clamp(std::log2(.18f / meterReading.luminance), -12.f, 12.f);
-            float blend = 1.f - std::exp2(-ImGui::GetIO().DeltaTime / .35f);
+            float blend = adaptationHalfLife > 0.f
+                ? 1.f - std::exp2(-ImGui::GetIO().DeltaTime / adaptationHalfLife) : 1.f;
             metered.exposure = std::lerp(metered.exposure.value_or(targetEV), targetEV, blend);
         }
         if (frameMeter.autoFocus && previous.autoFocus &&
@@ -592,12 +602,12 @@ namespace Editor
         auto const& rot = pose.rotation;
         auto const& pos = pose.position;
         float nearPlane = camera.nearClip, vfov = camera.fov;
-        const float manualEV = scene.exposure + exposureOffset;
-        ubo.camEV = AutoExposureActive() ? metered.exposure.value_or(manualEV) : manualEV;
+        const float baseEV = AutoExposureActive() ? metered.exposure.value_or(scene.exposure) : scene.exposure;
+        ubo.camEV = baseEV + exposureOffset;
         ubo.cameraProjection = uint32_t(camera.projection);
         auto const& optics = camera.lens;
         const bool autoFocus = AutoFocusActive(scene);
-        const float focus = autoFocus ? metered.focus.value_or(optics.focus) : optics.focus;
+        const float focus = autoFocus ? AutofocusDistance().value_or(optics.focus) : optics.focus;
         const float aperture = (optics.dof || autoFocus) && optics.fstop > 0
             ? .001f * optics.sensor / (4 * optics.fstop * std::tan(vfov * .5f)) : 0.f;
         if (pipeline == Pipeline::Progressive && (aperture != ubo.aperture || (aperture > 0 && focus != ubo.focalDistance)))

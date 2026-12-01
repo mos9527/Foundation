@@ -34,6 +34,7 @@ public float3 UberPostprocess(float3 L, float2 uv, UberSettings settings,
         L *= 1 - settings.vignetteIntensity * edge;
     }
     L = ApplyExposureEV(L, settings.Exposure);
+    L = float3(dot(settings.red, L), dot(settings.green, L), dot(settings.blue, L));
     if (settings.contrast != 1)
         L = .18 * pow(max(L / .18, 0), settings.contrast);
     if (settings.saturation != 1)
