@@ -438,7 +438,7 @@ namespace Editor
 
     int CameraSettings::EffectiveProjection(int requested) const
     {
-        if (pipeline == Pipeline::Realtime || (pipeline == Pipeline::Raster && !IsMatrixProjection(requested)))
+        if (pipeline != Pipeline::Progressive && !IsMatrixProjection(requested))
             return int(CameraProjection::Perspective);
         return requested;
     }
@@ -510,6 +510,14 @@ namespace Editor
                 .projection = EffectiveProjection(projection),
                 .orthoHalfSize = {0, orthoHalfHeight},
                 .farClip = std::max(1000.f, distance * 64.f)};
+    }
+    void CameraView::SyncFraming(CameraFraming const& framing, bool cameraCut)
+    {
+        if (*this == framing)
+            return;
+        static_cast<CameraFraming&>(*this) = framing;
+        ubo.accumulatedFrames = 0;
+        reset |= cameraCut;
     }
     void CameraView::BindCamera(int camera)
     {

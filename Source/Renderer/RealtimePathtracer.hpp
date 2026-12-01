@@ -1,8 +1,8 @@
 #include "Renderer.hpp"
 
 /**
- * @brief Builds the RenderGraph for the Realtime PT using a perspective pinhole camera.
- * Supply perspective view/projection matrices. Lens parameters are consumed by post-processing.
+ * @brief Builds the Realtime PT RenderGraph for perspective and orthographic cameras.
+ * Supply view and projection matrices matching cameraProjection. Post-processing applies depth of field.
  * @note AS updates through (@ref BuildGPUSceneAccelerationStructureUpdatePass) is already conditionally built by this
  * pass
  */

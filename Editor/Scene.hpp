@@ -97,6 +97,7 @@ namespace Editor
         float sensor{36}, fstop{2.8f}, focus{10};
         uint32_t blades{};
         float bladeRotation{}, apertureRatio{1};
+        bool operator==(PhysicalLens const&) const = default;
     };
     struct SceneCamera
     {

@@ -46,6 +46,7 @@ namespace Editor
         float distance{5.8f}, fov{60}, nearClip{.1f}, orthoHalfHeight{1};
         PhysicalLens lens{};
         int sceneCamera{-1}, lastSceneCamera{-1}, projection{};
+        bool operator==(CameraFraming const&) const = default;
         Transform OrbitPose() const
         {
             return {.position = target + rotation * float3(0, 0, distance), .rotation = rotation};
@@ -110,6 +111,7 @@ namespace Editor
         bool tracePaused{};
         std::optional<float3> orbitPivot;
         void FrameCamera(Transform const& pose);
+        void SyncFraming(CameraFraming const& framing, bool cameraCut);
         void BindCamera(int camera);
         void BeginNavigation(SceneData const& scene);
         void SetOrbitSelection(SceneData const& scene, int node);

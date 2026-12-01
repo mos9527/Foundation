@@ -745,7 +745,7 @@ namespace Editor
             {
                 UI::Property("Projection");
                 const char* projections[] = {"Perspective", "Panoramic", "Panini", "Fisheye", "Orthographic"};
-                if (bound || v.pipeline == Pipeline::Realtime)
+                if (bound)
                     ImGui::TextUnformatted(projections[projection]);
                 else if (ImGui::BeginCombo("##projection", projections[projection]))
                 {

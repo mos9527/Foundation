@@ -341,13 +341,16 @@ namespace Editor
                         ImGui::SetItemTooltip("Close the focused camera view");
                         if (ImGui::BeginMenu("Sync to"))
                         {
+                            ImGui::MenuItem("Auto-sync all views", nullptr, &autoSyncCameras);
+                            ImGui::Separator();
                             auto const& source = views.at(renderFocus);
                             for (auto& [id, dest] : views)
-                                if (id != poseView && id != renderFocus && ImGui::MenuItem(dest.name.c_str()))
+                                if (id != poseView && id != renderFocus &&
+                                    ImGui::MenuItem(dest.name.c_str(), nullptr, false, !autoSyncCameras))
                                 {
-                                    static_cast<CameraFraming&>(dest) = source;
-                                    dest.projection = source.EffectiveProjection(dest.projection);
-                                    dest.reset = true;
+                                    CameraFraming framing = source;
+                                    framing.projection = source.EffectiveProjection(framing.projection);
+                                    dest.SyncFraming(framing, true);
                                 }
                             ImGui::EndMenu();
                         }
@@ -362,6 +365,7 @@ namespace Editor
         }
         ImGui::End();
         ImGui::PopStyleVar();
+        SyncSplitCameras();
         if (animation)
             DrawTimeline();
         else
@@ -409,6 +413,28 @@ namespace Editor
         pane->children[1] = ConstructUnique<CameraPane>(GLOBAL_ALLOC);
         pane->children[1]->view = id;
         Focus(id);
+    }
+    void Workspace::SyncSplitCameras()
+    {
+        if (!autoSyncCameras || !panes.children[0])
+        {
+            syncedFraming.reset();
+            return;
+        }
+
+        // A hovered pane can zoom and a pinned inspector can change a lens without taking focus.
+        // On first sync, or if multiple cameras changed this frame, prefer the focused render pane.
+        CameraView const* source = nullptr;
+        for (auto const& [id, view] : views)
+            if (id != poseView && (!syncedFraming || view != *syncedFraming) && (!source || id == renderFocus))
+                source = &view;
+        if (!source)
+            return;
+
+        for (auto& [id, view] : views)
+            if (id != poseView && &view != source)
+                view.SyncFraming(*source, !syncedFraming || source->reset);
+        syncedFraming = *source;
     }
     void Workspace::CloseView()
     {

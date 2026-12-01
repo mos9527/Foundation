@@ -51,6 +51,8 @@ namespace Editor
         int nextView{2};
         SceneIconAtlas sceneIcons;
         int renderFocus{1};
+        bool autoSyncCameras{};
+        std::optional<CameraFraming> syncedFraming;
         bool settleHistory{};
         int focused{1}, selected{-1}, track{-1}, strip{-1}, clip{};
         float playhead{}, clipTime{};
@@ -88,6 +90,7 @@ namespace Editor
         void Draw();
         void Focus(int index);
         void SplitView();
+        void SyncSplitCameras();
         void CloseView();
         void DrawPanes(CameraPane& pane, ImVec2 origin, ImVec2 size);
         void DrawStatus();

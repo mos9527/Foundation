@@ -46,7 +46,8 @@ namespace
 
     bool HistoryChanged(RendererUBO const& a, RendererUBO const& b, RelaxCamera camera)
     {
-        if (a.ptDenoiseHistoryEpoch != b.ptDenoiseHistoryEpoch || a.cameraTanHalfFov != b.cameraTanHalfFov ||
+        if (a.ptDenoiseHistoryEpoch != b.ptDenoiseHistoryEpoch || a.cameraProjection != b.cameraProjection ||
+            a.cameraTanHalfFov != b.cameraTanHalfFov ||
             a.zNear != b.zNear || a.dbgMaterialFlags != b.dbgMaterialFlags || a.hasEnvMap != b.hasEnvMap ||
             a.envMapTextureIndex != b.envMapTextureIndex)
             return true;
@@ -364,6 +365,8 @@ namespace
                     jitter[0] = -ubo.rasterJitterNDC.x * ubo.fbWidth * 0.5f;
                     jitter[1] = ubo.rasterJitterNDC.y * ubo.fbHeight * 0.5f;
                 }
+                else if (ubo.cameraProjection == to_integer(CameraProjection::Orthographic))
+                    proj = ubo.proj;
                 else
                 {
                     // Match the pinhole projection in GeneratePrimaryRayDirection.

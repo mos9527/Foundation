@@ -12,6 +12,6 @@ struct PTDenoiserGuides
 
 // Runs RELAX on demodulated diffuse/specular AOVs and restores their material factors.
 // History is independent of accumulatedFrames. Increment globals->ptDenoiseHistoryEpoch
-// on scene edits or camera cuts; perspective pinhole cameras can otherwise retain history.
+// on scene edits or camera cuts. Ordinary camera movement can reuse history.
 void BuildPTDenoisePasses(Renderer* renderer, RendererResources const& gpu, RendererUBO const* globals,
                           RendererConfig const& cfg, PTDenoiserGuides const& guides, RendererOutputs& outputs);

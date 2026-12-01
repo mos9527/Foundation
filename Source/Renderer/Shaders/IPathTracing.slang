@@ -662,7 +662,7 @@ CameraRay GenerateCameraRay<S : ISampler>(uint2 pixel, inout S rng, bool referen
 {
     float2 pixelSample = PTSampleCameraPixel(pixel, rng, debugView);
     CameraRay cameraRay;
-    if (referenceCamera && globalParams.cameraProjection == uint32_t(CameraProjection::Orthographic))
+    if (globalParams.cameraProjection == uint32_t(CameraProjection::Orthographic))
     {
         float2 halfExtent = globalParams.cameraTanHalfFov;
         float3 origin = float3(CameraNDC(pixelSample) * halfExtent, 0.0f);

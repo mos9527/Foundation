@@ -54,7 +54,7 @@ Layered PBR material interface based on the [OpenPBR model](https://academysoftw
 - Very much WIP. For now.
 - Basic PBR material support
 - [SHARC](https://github.com/NVIDIA-RTX/SHARC) integration
-- Perspective pinhole tracing with camera-driven depth of field after denoising.
+- Perspective and orthographic tracing with camera-driven depth of field after denoising.
 - NVIDIA NRD RELAX denoising for diffuse and specular radiance. Camera motion in static scenes can reuse history. Transmissive materials use their IOR and roughness for Fresnel reflection and refraction. RELAX filters both in the specular AOV using the motion of the glass surface. Visible emitters and background pixels use their traced radiance.
 
 Examples

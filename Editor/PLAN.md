@@ -8,7 +8,7 @@ The native header starts with the text **Foundation**, then File, Edit, View, an
 
 | Action | Result |
 | --- | --- |
-| Focus or split a viewport | Rendering opens with one camera view. **Split** copies the focused pane's camera and render settings into a new pane. Each pane renders independently. Drag a divider to resize. **Sync to** copies framing to another pane, and **Close** removes the focused pane. The graph, resource browser, and profiler follow the focused view. |
+| Focus or split a viewport | Rendering opens with one camera view. **Split** copies the focused pane's camera and render settings into a new pane. Drag a divider to resize. Use **Sync to** for a one-time copy of camera framing, or enable **Auto-sync all views** there to navigate all render panes together. Each pane keeps its own render settings. **Close** removes the focused pane. The graph, resource browser, and profiler follow the focused view. |
 | Pick or manipulate an object | The hierarchy and inspector select the same scene object. Picking uses the clicked pane’s coordinates. Orbit, frame selection, and transform gizmos operate in that pane. Object selection and camera focus are independent. |
 | Switch to Animation | Keep the current selection and scene time. Show the evaluated mesh, joint overlay, and NLA tracks. Selecting a strip reveals its source clip, scene range, clip range, time scale, cyclic flag, and influence. |
 | Preview a source clip | Use clip-local time and show joint channels. Remember the arrangement playhead so returning to NLA restores the scene pose. Plain glTF animations enter through this same view. |
