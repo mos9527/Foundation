@@ -484,7 +484,8 @@ namespace Editor
         for (auto const& p : passes)
             if (p.used && p.handle < profile.size() && profile[p.handle].end > profile[p.handle].start)
                 ordered.push_back(p.handle);
-        std::sort(ordered.begin(), ordered.end(), [&](auto a, auto b) { return profile[a].start < profile[b].start; });
+        std::sort(ordered.begin(), ordered.end(), [&](auto a, auto b)
+                  { return profile[a].start == profile[b].start ? a < b : profile[a].start < profile[b].start; });
         auto details = [&](PassHandle h)
         {
             auto const& p = profile[h];
@@ -495,12 +496,14 @@ namespace Editor
                 auto hist = p.history;
                 std::sort(hist.begin(), hist.begin() + historyCount);
                 float mean = 0, variance = 0;
-                Array<float, 32> bins{};
+                constexpr int binCount = 64;
+                Array<float, binCount> bins{};
                 float lo = hist[0], hi = hist[historyCount - 1];
                 for (int i = 0; i < historyCount; ++i)
                 {
                     mean += hist[i] / historyCount;
-                    ++bins[hi == lo ? 0 : std::min(31, int((hist[i] - lo) / (hi - lo) * 32))];
+                    int bin = hi == lo ? 0 : int((hist[i] - lo) / (hi - lo) * binCount);
+                    ++bins[std::min(bin, binCount - 1)];
                 }
                 for (int i = 0; i < historyCount; ++i)
                     variance += (hist[i] - mean) * (hist[i] - mean) / historyCount;
@@ -512,25 +515,35 @@ namespace Editor
             }
             ImGui::EndTooltip();
         };
-        auto origin = ImGui::GetCursorScreenPos();
         float width = std::max(1.f, ImGui::GetContentRegionAvail().x), row = ImGui::GetFrameHeight();
+        ImGui::TextDisabled("0 ms");
+        ImGui::SameLine();
+        bool expanded = ImGui::TreeNodeEx("Overlap lanes", ImGuiTreeNodeFlags_NoTreePushOnOpen);
+        ImGui::SameLine();
+        auto endLabel = Format("{:.2f} ms", frameGPU);
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() +
+                             std::max(0.f, ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(endLabel.c_str()).x));
+        ImGui::TextDisabled("%s", endLabel.c_str());
+
+        auto origin = ImGui::GetCursorScreenPos();
         auto* draw = ImGui::GetWindowDrawList();
         Vector<float> laneEnd(GLOBAL_ALLOC);
-        ImGui::TextDisabled("0 ms");
-        draw->AddText({origin.x + std::max(0.f, width - UI::Pixels(75)), origin.y},
-                      ImGui::GetColorU32(ImGuiCol_TextDisabled), Format("{:.2f} ms", frameGPU).c_str());
-        origin = ImGui::GetCursorScreenPos();
+        laneEnd.push_back(0.f);
+        PassHandle hoveredPass = kInvalidHandle;
         for (PassHandle h : ordered)
         {
             auto const& p = profile[h];
             size_t lane = 0;
-            while (lane < laneEnd.size() && laneEnd[lane] > p.start)
+            while (expanded && lane < laneEnd.size() && laneEnd[lane] > p.start)
                 ++lane;
             if (lane == laneEnd.size())
-                laneEnd.push_back(p.end);
-            else
-                laneEnd[lane] = p.end;
-            ImVec2 a{origin.x + width * p.start / frameGPU, origin.y + lane * row};
+                laneEnd.push_back(0.f);
+            // In the single-row overview, draw only the part of the pass still uncovered.
+            float start = std::max(p.start, laneEnd[lane]);
+            if (start >= p.end)
+                continue;
+            laneEnd[lane] = p.end;
+            ImVec2 a{origin.x + width * start / frameGPU, origin.y + lane * row};
             ImVec2 b{std::max(a.x + 1, origin.x + width * p.end / frameGPU), a.y + row - 1};
             draw->AddRectFilled(a, b,
                                 ImGui::GetColorU32(passes[h].queue == RHIDeviceQueueType::Graphics
@@ -542,10 +555,12 @@ namespace Editor
                 draw->AddText(a, ImGui::GetColorU32(ImGuiCol_Text), passes[h].name.data());
                 draw->PopClipRect();
             }
-            if (ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(a, b))
-                details(h);
+            if (ImGui::IsMouseHoveringRect(a, b))
+                hoveredPass = h;
         }
         ImGui::Dummy({width, laneEnd.size() * row});
+        if (hoveredPass != kInvalidHandle && ImGui::IsItemHovered())
+            details(hoveredPass);
         if (ImGui::BeginTable("Pass timings", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable))
         {
             ImGui::TableSetupColumn("Pass");
