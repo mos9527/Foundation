@@ -1,6 +1,7 @@
 #pragma once
 
 #ifdef __cplusplus
+#include <cstdint>
 namespace Postprocess
 {
 #define PP_PUBLIC
@@ -16,6 +17,13 @@ PP_PUBLIC struct UberSettings
     PP_PUBLIC float contrast = 1.f; // Pivot at 18% gray.
     PP_PUBLIC float vignetteIntensity = 0.f;
     PP_PUBLIC float vignetteSmoothness = .65f;
+};
+
+PP_PUBLIC struct CameraMeterReading
+{
+    PP_PUBLIC float luminance;
+    PP_PUBLIC float focus;
+    PP_PUBLIC uint32_t bins[64]; // Scene luminance in stops relative to 18% gray, from -12 to +12.
 };
 
 #undef PP_PUBLIC

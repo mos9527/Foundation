@@ -92,6 +92,9 @@ namespace Editor
         image = 0;
         imageView.Reset();
         graph.reset();
+        meterReadback = kInvalidHandle;
+        frameMeter = {};
+        meterReading = {};
         pickSubmitted = pickForMenu = false;
         pickX = pressedGizmoNode = -1;
         graphCanvas = {};
@@ -108,6 +111,8 @@ namespace Editor
                            Scene& scene, RHIExtent2D size)
     {
         Destroy();
+        if (metered.camera != sceneCamera)
+            metered = {.camera = sceneCamera};
         extent = size;
         reset = true;
         rebuild = false;
@@ -185,8 +190,11 @@ namespace Editor
         builtPostDepthOfField = UsesPostDepthOfField(scene);
         if (imageTarget != ImageTarget::HDR)
         {
-            Postprocess::Feature features[3];
+            Postprocess::Feature features[4];
             size_t count = 0;
+            // Keep the optional dispatch in the graph so inspecting a converged image preserves its samples.
+            if (imageTarget == ImageTarget::Viewport)
+                features[count++] = Postprocess::CameraMeterFeature(&frameMeter);
             if (enableMotionBlur)
                 features[count++] = Postprocess::MotionBlurFeature(&motionBlur);
             if (builtPostDepthOfField)
@@ -195,6 +203,7 @@ namespace Editor
                 features[count++] = Postprocess::BloomFeature(&bloom);
             Postprocess::BuildStack(stack, {features, count});
         }
+        meterReadback = stack.cameraMeter;
         const auto sceneColor = stack.color;
         const auto glow = stack.bloom;
         const uint32_t colorSource = sceneColor != kInvalidHandle ? 2u :
@@ -428,8 +437,50 @@ namespace Editor
     {
         auto const& activeLens = sceneCamera >= 0 && sceneCamera < int(scene.cameras.size())
             ? scene.cameras[sceneCamera].lens : lens;
-        return UsesLighting(display) && imageTarget != ImageTarget::HDR && activeLens.dof &&
+        return UsesLighting(display) && imageTarget != ImageTarget::HDR && (activeLens.dof || AutoFocusActive(scene)) &&
             Postprocess::DepthOfFieldFeature().SupportsRenderer(pipeline);
+    }
+    bool CameraView::SupportsAutoFocus(SceneData const& scene) const
+    {
+        const int requested = sceneCamera >= 0 && sceneCamera < int(scene.cameras.size())
+            ? scene.cameras[sceneCamera].projection : projection;
+        return pipeline != Pipeline::Progressive || requested == int(CameraProjection::Perspective);
+    }
+    bool CameraView::AutoFocusActive(SceneData const& scene) const
+    {
+        return meter.autoFocus && display == Display::Rendered && !bypassPost && SupportsAutoFocus(scene);
+    }
+    void CameraView::UpdateCameraMeter(SceneData const& scene)
+    {
+        if (imageTarget != ImageTarget::Viewport)
+            return;
+        const auto previous = frameMeter;
+        frameMeter = {.autoExposure = AutoExposureActive(), .autoFocus = AutoFocusActive(scene),
+                      .histogram = meter.histogram && display == Display::Rendered, .focusPoint = meter.focusPoint};
+        const bool sameCamera = metered.camera == sceneCamera;
+        if (!sameCamera)
+            metered = {.camera = sceneCamera};
+        if (!frameMeter.autoExposure)
+            metered.exposure.reset();
+        if (!frameMeter.autoFocus)
+            metered.focus.reset();
+        // Offscreen graphs use one frame in flight. BeginExecute has already waited on its fence.
+        if (!previous.Enabled() || !frameMeter.Enabled() || !sameCamera || meterReadback == kInvalidHandle)
+            return;
+        meterReading = *graph->DerefResource(meterReadback).Get<RHIBuffer*>()->Map<Postprocess::CameraMeterReading>();
+        if (frameMeter.autoExposure && meterReading.luminance > 0 && std::isfinite(meterReading.luminance))
+        {
+            const float targetEV = std::clamp(std::log2(.18f / meterReading.luminance), -12.f, 12.f);
+            float blend = 1.f - std::exp2(-ImGui::GetIO().DeltaTime / .35f);
+            metered.exposure = std::lerp(metered.exposure.value_or(targetEV), targetEV, blend);
+        }
+        if (frameMeter.autoFocus && previous.autoFocus &&
+            meterReading.focus > 0 && std::isfinite(meterReading.focus))
+        {
+            // Ignore sub-percent depth jitter so a stationary progressive view can converge.
+            if (!metered.focus || std::abs(*metered.focus - meterReading.focus) > .01f * meterReading.focus)
+                metered.focus = meterReading.focus;
+        }
     }
     SceneCamera CameraSettings::ResolveCamera(SceneData const& scene, Transform& pose) const
     {
@@ -541,15 +592,21 @@ namespace Editor
         auto const& rot = pose.rotation;
         auto const& pos = pose.position;
         float nearPlane = camera.nearClip, vfov = camera.fov;
-        ubo.camEV = scene.exposure + exposureOffset;
+        const float manualEV = scene.exposure + exposureOffset;
+        ubo.camEV = AutoExposureActive() ? metered.exposure.value_or(manualEV) : manualEV;
         ubo.cameraProjection = uint32_t(camera.projection);
         auto const& optics = camera.lens;
-        ubo.focalDistance = optics.focus;
+        const bool autoFocus = AutoFocusActive(scene);
+        const float focus = autoFocus ? metered.focus.value_or(optics.focus) : optics.focus;
+        const float aperture = (optics.dof || autoFocus) && optics.fstop > 0
+            ? .001f * optics.sensor / (4 * optics.fstop * std::tan(vfov * .5f)) : 0.f;
+        if (pipeline == Pipeline::Progressive && (aperture != ubo.aperture || (aperture > 0 && focus != ubo.focalDistance)))
+            ubo.accumulatedFrames = 0;
+        ubo.focalDistance = focus;
         ubo.apertureBlades = optics.blades;
         ubo.apertureRotation = optics.bladeRotation;
         ubo.apertureRatio = optics.apertureRatio;
-        ubo.aperture = optics.dof && optics.fstop > 0
-            ? .001f * optics.sensor / (4 * optics.fstop * std::tan(vfov * .5f)) : 0.f;
+        ubo.aperture = aperture;
         float aspect = float(extent.x) / extent.y;
         mat4 proj;
         if (ubo.cameraProjection == to_integer(CameraProjection::Orthographic))
@@ -609,7 +666,8 @@ namespace Editor
                 }
             }
         auto const& optics = camera >= 0 ? scene.cameras[camera].lens : lens;
-        if ((!editing || editing == &optics) && optics.dof && optics.focus > 0)
+        if ((!editing || editing == &optics) && ((camera == sceneCamera && AutoFocusActive(scene)) ||
+                                                 (optics.dof && optics.focus > 0)))
             return camera;
         return {};
     }
@@ -629,7 +687,7 @@ namespace Editor
             camera = scene.cameras[*source];
             pose = Transform::FromMatrix(scene.nodes[camera.node].world);
         }
-        float focus = camera.lens.focus;
+        float focus = *source == sceneCamera ? ubo.focalDistance : camera.lens.focus;
         float halfHeight = .9f * focus * std::tan(.5f * camera.fov);
         float halfWidth = halfHeight * float(extent.x) / extent.y;
         focusGuide.centerAndFocus = float4(pose.position + pose.rotation * float3(0, 0, -focus), focus);
@@ -648,12 +706,13 @@ namespace Editor
                 ++ubo.ptDenoiseHistoryEpoch;
             reset = false;
         }
+        graph->BeginExecute();
+        UpdateCameraMeter(scene);
         Matrices(scene);
         UpdateFocusGuide(scene, editingLens);
         tracePaused = pipeline == Pipeline::Progressive && ubo.accumulatedFrames > 0 &&
             (paused || (sampleLimit > 0 && ubo.accumulatedFrames >= uint32_t(sampleLimit)));
         lastRevision = scene.revision;
-        graph->BeginExecute();
         int picked = -2;
         if (pickSubmitted)
         {

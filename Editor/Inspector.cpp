@@ -92,13 +92,13 @@ namespace Editor
                     ImStristr(settings, nullptr, query, nullptr);
             }
 
-            bool Show(const char* name, const char* settings, bool initiallyOpen = true, bool reveal = false)
+            bool Show(const char* name, const char* settings, bool initiallyOpen = true)
             {
-                return ShowMatched(name, Matches(name, settings), initiallyOpen, nullptr, reveal);
+                return ShowMatched(name, Matches(name, settings), initiallyOpen);
             }
 
             bool ShowMatched(const char* name, bool matches, bool initiallyOpen, bool* enabled = nullptr,
-                             bool reveal = false)
+                             bool lockToggle = false)
             {
                 EndSection();
                 if (!matches)
@@ -119,11 +119,16 @@ namespace Editor
                     return false;
                 if (enabled)
                 {
+                    ImGui::BeginDisabled(lockToggle);
                     ImGui::Checkbox("##enabled", enabled);
-                    ImGui::SetItemTooltip("%s %s", *enabled ? "Disable" : "Enable", name);
+                    ImGui::EndDisabled();
+                    if (lockToggle)
+                        ImGui::SetItemTooltip("Autofocus controls depth of field in this view.");
+                    else
+                        ImGui::SetItemTooltip("%s %s", *enabled ? "Disable" : "Enable", name);
                     ImGui::SameLine();
                 }
-                if (*query || reveal)
+                if (*query)
                     ImGui::SetNextItemOpen(true);
                 ImGui::PushStyleColor(ImGuiCol_Header, ImGui::GetStyleColorVec4(ImGuiCol_TableHeaderBg));
                 bool open = ImGui::CollapsingHeader(name, initiallyOpen ? ImGuiTreeNodeFlags_DefaultOpen : 0);
@@ -169,14 +174,22 @@ namespace Editor
             return true;
         }
 
-        bool PhysicalLensProperties(Workspace& w, PhysicalLens& lens)
+        constexpr const char* lensSearch =
+            "depth of field DoF physical camera lens F-stop sensor focus distance plane guide aperture blades rotation ratio";
+
+        bool LensControls(Workspace& w, PhysicalLens& lens, CameraView const& view, bool automatic)
         {
-            bool changed = ImGui::Checkbox("Enable depth of field", &lens.dof);
-            ImGui::BeginDisabled(!lens.dof);
+            ImGui::BeginDisabled(!lens.dof && !automatic);
             ImGui::BeginGroup();
-            changed |= FloatProperty("F-stop", lens.fstop, .1f, 128);
+            bool changed = FloatProperty("F-stop", lens.fstop, .1f, 128);
             changed |= FloatProperty("Sensor height (mm)", lens.sensor, 1, 100);
-            changed |= FloatProperty("Focus distance (m)", lens.focus, .1f, 1000, "%.3f", ImGuiSliderFlags_Logarithmic);
+            if (automatic)
+            {
+                UI::Property("Focus distance (m)");
+                ImGui::TextDisabled("%.3f (auto)", view.metered.focus.value_or(lens.focus));
+            }
+            else
+                changed |= FloatProperty("Focus distance (m)", lens.focus, .1f, 1000, "%.3f", ImGuiSliderFlags_Logarithmic);
             changed |= UIntProperty("Aperture blades", lens.blades, 0, 16);
             UI::Property("Rotation");
             changed |= ImGui::SliderAngle("##blades", &lens.bladeRotation);
@@ -186,6 +199,59 @@ namespace Editor
                 w.editingLens = &lens;
             ImGui::EndDisabled();
             return changed;
+        }
+
+        bool PhysicalLensProperties(Workspace& w, PhysicalLens& lens, CameraView const& view, int camera)
+        {
+            bool automatic = camera == view.sceneCamera && view.AutoFocusActive(*w.scene);
+            bool enabled = automatic || lens.dof;
+            ImGui::BeginDisabled(automatic);
+            bool changed = ImGui::Checkbox("Enable depth of field", &enabled);
+            if (changed)
+                lens.dof = enabled;
+            ImGui::EndDisabled();
+            changed |= LensControls(w, lens, view, automatic);
+            return changed;
+        }
+
+        void AutomaticCameraProperties(CameraView& v, SceneData const& scene)
+        {
+            ImGui::Checkbox("Auto exposure", &v.meter.autoExposure);
+            ImGui::SetItemTooltip("Meter scene luminance against 18%% gray and drive this view's exposure.");
+            if (v.AutoExposureActive() && v.metered.exposure)
+                ImGui::TextDisabled("Exposure %+.2f EV", *v.metered.exposure);
+            const bool supportsFocus = v.SupportsAutoFocus(scene);
+            ImGui::BeginDisabled(!supportsFocus);
+            ImGui::Checkbox("Autofocus", &v.meter.autoFocus);
+            ImGui::SetItemTooltip("Drag the ring in the viewport to focus on a surface.");
+            ImGui::EndDisabled();
+            if (!supportsFocus)
+                ImGui::TextDisabled("Progressive autofocus requires a perspective camera.");
+            if (v.AutoFocusActive(scene) && v.metered.focus)
+                ImGui::TextDisabled("Focus %.3f m", *v.metered.focus);
+            ImGui::Checkbox("Luminance histogram", &v.meter.histogram);
+            ImGui::SetItemTooltip("Show scene luminance before exposure. Zero EV marks 18%% gray.");
+        }
+
+        void ColorManagementProperties(CameraView& v, SceneData const& scene)
+        {
+            auto looks = Postprocess::EnumerateViewLUTEntries(Postprocess::ViewLUTDomain::SDR);
+            UI::Property("View transform");
+            if (ImGui::BeginCombo("##look", looks[v.viewLUT].label))
+            {
+                for (int i = 0; i < int(looks.size()); ++i)
+                    if (ImGui::Selectable(looks[i].label, v.viewLUT == i) && i != v.viewLUT)
+                    {
+                        v.viewLUT = i;
+                        v.rebuild = true;
+                    }
+                ImGui::EndCombo();
+            }
+            UI::Property("Exposure offset");
+            if (v.AutoExposureActive())
+                ImGui::TextDisabled("%+.2f EV (auto)", v.ubo.camEV - scene.exposure);
+            else
+                ImGui::DragFloat("##ev", &v.exposureOffset, .05f, -12.f, 12.f, "%.2f EV", ImGuiSliderFlags_AlwaysClamp);
         }
 
         void PostprocessProperties(Workspace& w, CameraView& v, Sections& sections)
@@ -228,32 +294,38 @@ namespace Editor
             const char* section = "Post-processing";
             bool showAll = sections.Matches(section, "bypass effects reload compiled shaders reload shaders");
             auto visible = [&](const Effect& effect) { return showAll || sections.Matches(effect.name, effect.settings); };
-            bool showDof = Postprocess::DepthOfFieldFeature().SupportsRenderer(v.pipeline) &&
-                (showAll || sections.Matches("Depth of field", "DoF physical camera lens focus aperture"));
-            if (!sections.ShowMatched(section, showDof || std::any_of(std::begin(effects), std::end(effects), visible), false))
+            bool showDof = showAll || sections.Matches("Depth of field", lensSearch);
+            bool showMeter = showAll || sections.Matches("Automatic camera",
+                "post exposure auto exposure autofocus auto focus drag focus ring focus point histogram luminance metering");
+            bool showEffects = std::any_of(std::begin(effects), std::end(effects), visible);
+            bool showColor = showAll || sections.Matches("Color management",
+                "view transform look LUT post exposure offset compensation EV");
+            if (!sections.ShowMatched(section, showDof || showMeter || showEffects || showColor, false))
                 return;
 
             ImGui::Checkbox("Bypass effects", &v.bypassPost);
-            ImGui::SetItemTooltip("Compare against the same frame with its camera exposure and view transform.");
+            ImGui::SetItemTooltip("Compare using manual exposure, the camera lens and the same view transform.");
             Sections effectSections{sections.query};
+            if (effectSections.ShowMatched("Automatic camera", showMeter, false))
+                AutomaticCameraProperties(v, *w.scene);
             if (showDof)
             {
                 auto& lens = v.sceneCamera >= 0 ? w.scene->cameras[v.sceneCamera].lens : v.lens;
-                bool wasEnabled = lens.dof;
-                if (effectSections.ShowMatched("Depth of field", true, false, &lens.dof))
+                bool automatic = v.AutoFocusActive(*w.scene);
+                bool enabled = automatic || lens.dof;
+                bool open = effectSections.ShowMatched("Depth of field", true, false, &enabled, automatic);
+                bool changed = !automatic && enabled != lens.dof;
+                if (changed)
+                    lens.dof = enabled;
+                if (open)
                 {
                     const char* cameraName = v.sceneCamera < 0 ? "Editor orbit"
                         : w.scene->nodes[w.scene->cameras[v.sceneCamera].node].name.c_str();
                     UI::Property("Camera");
                     ImGui::TextUnformatted(cameraName);
-                    if (ImGui::SmallButton("Edit physical lens"))
-                    {
-                        w.propertiesTab = PropertiesTab::Camera;
-                        w.propertySearch[0] = '\0';
-                        w.revealPhysicalLens = true;
-                    }
+                    changed |= LensControls(w, lens, v, automatic);
                 }
-                if (wasEnabled != lens.dof)
+                if (changed)
                     w.CameraEdited(v.sceneCamera, &v, true);
             }
             Postprocess::UberSettings neutral{};
@@ -270,6 +342,8 @@ namespace Editor
                 if (effect.rebuildOnToggle && enabled != wasEnabled)
                     v.rebuild = true;
             }
+            if (effectSections.ShowMatched("Color management", showColor, false))
+                ColorManagementProperties(v, *w.scene);
             effectSections.EndSection();
             if (ImGui::Button("Reload compiled shaders"))
                 v.rebuild = true;
@@ -539,23 +613,6 @@ namespace Editor
                 v.rebuild |= Flag("Diffuse only", cfg.materialFlags, MaterialFlagsBits::DbgDiffuseOnly);
             }
             PostprocessProperties(w, v, sections);
-            if (sections.Show("Color management", "view transform look LUT exposure compensation EV", false))
-            {
-                auto looks = Postprocess::EnumerateViewLUTEntries(Postprocess::ViewLUTDomain::SDR);
-                UI::Property("View transform");
-                if (ImGui::BeginCombo("##look", looks[v.viewLUT].label))
-                {
-                    for (int i = 0; i < int(looks.size()); ++i)
-                        if (ImGui::Selectable(looks[i].label, v.viewLUT == i) && i != v.viewLUT)
-                        {
-                            v.viewLUT = i;
-                            v.rebuild = true;
-                        }
-                    ImGui::EndCombo();
-                }
-                UI::Property("Exposure offset");
-                ImGui::DragFloat("##ev", &v.exposureOffset, .05f, -12.f, 12.f, "%.2f EV", ImGuiSliderFlags_AlwaysClamp);
-            }
         }
 
         bool SceneProjectionProperties(SceneCamera& camera, bool ortho, float aspect = 0.f)
@@ -580,8 +637,6 @@ namespace Editor
                                         ImGuiSliderFlags_AlwaysClamp);
             return changed;
         }
-
-        constexpr const char* lensSearch = "depth of field DoF F-stop sensor focus distance plane guide aperture blades rotation ratio";
 
         void CameraProperties(Workspace& w, CameraView& v, Sections& sections)
         {
@@ -638,15 +693,9 @@ namespace Editor
                                                 ImGuiSliderFlags_AlwaysClamp);
                 }
             }
-            bool lensOpen = sections.Show("Physical lens", lensSearch, true, w.revealPhysicalLens);
-            if (lensOpen && PhysicalLensProperties(w, bound ? bound->lens : v.lens))
+            if (sections.Show("Physical lens", lensSearch) &&
+                PhysicalLensProperties(w, bound ? bound->lens : v.lens, v, v.sceneCamera))
                 w.CameraEdited(v.sceneCamera, &v, true);
-            if (w.revealPhysicalLens)
-            {
-                sections.EndSection();
-                ImGui::SetScrollHereY(0.f);
-                w.revealPhysicalLens = !lensOpen;
-            }
             if (v.sceneCamera < 0 && sections.Show("Navigation", "orbit fly WASD move speed controls", false))
             {
                 FloatProperty("Move speed", v.moveSpeed, .1f, 50, "%.1f", ImGuiSliderFlags_Logarithmic);
@@ -881,7 +930,7 @@ namespace Editor
                 if (sections.Show("Camera", "lens vertical FOV orthographic height near clip") &&
                     SceneProjectionProperties(camera, ortho))
                     w.CameraEdited(index, nullptr, false);
-                if (sections.Show("Physical lens", lensSearch) && PhysicalLensProperties(w, camera.lens))
+                if (sections.Show("Physical lens", lensSearch) && PhysicalLensProperties(w, camera.lens, w.views.at(w.focused), index))
                     w.CameraEdited(index, nullptr, true);
             }
             for (auto& item : w.scene->lights)

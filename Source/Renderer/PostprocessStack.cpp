@@ -36,6 +36,43 @@ ColorTarget CurrentColor(FeatureContext const& ctx)
     return {ctx.color, ctx.outputs.extent, {.format = ctx.outputs.aovFormat, .range = RHITextureSubresourceRange::Create()}};
 }
 
+void BuildCameraMeter(FeatureContext& ctx, void const* data)
+{
+    auto* config = static_cast<CameraMeterConfig const*>(data);
+    struct MeterPush { uint32_t light, focus; float2 point; };
+    auto const& out = ctx.outputs;
+    auto result = ctx.renderer->CreateResource("Camera meter readings",
+        RHIBufferDesc{.resource = {.heap = RHIDeviceHeapType::Readback, .hostAccess = RHIResourceHostAccess::ReadWrite,
+                                   .coherent = true},
+                      .usage = RHIBufferUsageBits::StorageBuffer, .size = sizeof(CameraMeterReading)});
+    ctx.cameraMeter = result;
+    ctx.renderer->CreatePass("Camera metering", RHIDeviceQueueType::Graphics, 0,
+        [=](PassHandle p, Renderer* r)
+        {
+            constexpr auto stage = RHIPipelineStageBits::ComputeShader;
+            r->MakePassUncullable(p);
+            r->BindShader(p, RHIShaderStageBits::Compute, "main",
+                          r->GetApplication()->ResolveRelativePathBase("Data/Shaders/ECSCameraMeter.spv"));
+            RHITextureViewDesc color{.format = out.aovFormat, .range = RHITextureSubresourceRange::Create()};
+            r->BindTextureSRV(p, out.diffuse, "diffuse", stage, color);
+            r->BindTextureSRV(p, out.specular, "specular", stage, color);
+            r->BindTextureSRV(p, out.depth.Current(), "sceneDepth", stage, {.format = RHIResourceFormat::D32SignedFloat,
+                .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)});
+            r->BindBufferUniform(p, out.globalUBO, stage, "globalParams");
+            r->BindBufferUnordered(p, result, stage, "readings");
+            r->BindPushConstant(p, RHIShaderStageBits::Compute, 0, sizeof(MeterPush));
+        },
+        [config](PassHandle p, Renderer* r, RHICommandList* cmd)
+        {
+            if (!config->Enabled())
+                return;
+            r->CmdSetPipeline(p, cmd);
+            MeterPush pc{config->autoExposure || config->histogram, config->autoFocus, config->focusPoint};
+            r->CmdSetPushConstant(p, cmd, RHIShaderStageBits::Compute, 0, pc);
+            cmd->Dispatch(1, 1, 1);
+        });
+}
+
 void BuildDepthOfField(FeatureContext& ctx, void const*)
 {
     const auto color = ctx.SceneColor();
@@ -146,6 +183,13 @@ Feature BloomFeature(BloomConfig const* config)
 {
     CHECK(config);
     return {.config = config, .injectionPoint = InjectionPoint::PrepareDisplay, .callback = BuildBloom};
+}
+
+Feature CameraMeterFeature(CameraMeterConfig const* config)
+{
+    CHECK(config);
+    // Meter the untouched renderer outputs before motion blur or other scene-color effects.
+    return {.order = -1, .config = config, .injectionPoint = InjectionPoint::AfterRenderer, .callback = BuildCameraMeter};
 }
 
 Feature DepthOfFieldFeature()

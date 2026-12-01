@@ -464,6 +464,76 @@ namespace Editor
         size[axis] = second;
         DrawPanes(*pane.children[1], origin, size);
     }
+    static void DrawLuminanceHistogram(ImDrawList* dl, ImVec2 origin, ImVec2 size,
+                                       Postprocess::CameraMeterReading const& reading)
+    {
+        const float pad = UI::Pixels(5);
+        const float width = std::min(UI::Pixels(168), size.x - 4 * pad);
+        const float height = UI::Pixels(40);
+        const float line = ImGui::GetTextLineHeight();
+        if (width < UI::Pixels(90) || size.y < height + 3 * line + 6 * pad)
+            return;
+        ImVec2 end{origin.x + size.x - 2 * pad, origin.y + size.y - line - 5 * pad};
+        ImVec2 start{end.x - width, end.y - height - 2 * line - pad};
+        dl->AddRectFilled({start.x - pad, start.y - pad}, {end.x + pad, end.y + pad},
+                          IM_COL32(18, 18, 20, 210), UI::Pixels(3));
+        const auto ink = IM_COL32(235, 235, 235, 255);
+        dl->AddText(start, ink, "Scene luminance (EV)");
+        const auto peak = *std::max_element(std::begin(reading.bins), std::end(reading.bins));
+        const float baseline = end.y - line;
+        const float step = width / std::size(reading.bins);
+        for (size_t bin = 0; peak && bin < std::size(reading.bins); ++bin)
+        {
+            float h = height * float(reading.bins[bin]) / float(peak);
+            if (h > 0)
+                dl->AddRectFilled({start.x + bin * step, baseline - std::max(1.f, h)},
+                                  {start.x + (bin + 1) * step, baseline}, ImGui::GetColorU32(ImGuiCol_PlotHistogram));
+        }
+        dl->AddLine({start.x, baseline}, {end.x, baseline}, ink);
+        dl->AddText({start.x, baseline}, ink, "-12");
+        dl->AddText({start.x + width * .5f - ImGui::CalcTextSize("0").x * .5f, baseline}, ink, "0");
+        dl->AddText({end.x - ImGui::CalcTextSize("+12").x, baseline}, ink, "+12");
+    }
+
+    static bool DragFocusPoint(ImRect const& viewport, ImVec2& point, float2& target)
+    {
+        const ImVec2 halfSize{UI::Pixels(10), UI::Pixels(10)};
+        const ImRect hitBox{point - halfSize, point + halfSize};
+        const ImGuiID id = ImGui::GetID("##focusPoint");
+        if (!ImGui::ItemAdd(hitBox, id, nullptr, ImGuiItemFlags_NoNav))
+            return false;
+
+        bool hovered, held;
+        ImGui::ButtonBehavior(hitBox, id, &hovered, &held, ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_NoNavFocus);
+        if (hovered || held)
+            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+        const bool released = ImGui::IsItemDeactivated() && ImGui::IsMouseReleased(ImGuiMouseButton_Left);
+        if ((held || released) && ImGui::IsMousePosValid())
+        {
+            // Preserve where the ring was grabbed, even when the drag leaves the viewport.
+            point = ImClamp(ImGui::GetMousePos() - ImGui::GetCurrentContext()->ActiveIdClickOffset + halfSize,
+                            viewport.Min, viewport.Max);
+            target = {(point.x - viewport.Min.x) / viewport.GetWidth(), (point.y - viewport.Min.y) / viewport.GetHeight()};
+        }
+        return held || released;
+    }
+
+    static void DrawFocusGuides(ImDrawList* dl, ImRect const& viewport, ImVec2 point)
+    {
+        const float gap = UI::Pixels(10);
+        auto guide = [&](ImVec2 from, ImVec2 to)
+        {
+            if (to.x < from.x || to.y < from.y)
+                return;
+            dl->AddLine(from, to, IM_COL32(0, 0, 0, 85), UI::Pixels(1.5f));
+            dl->AddLine(from, to, IM_COL32(255, 255, 255, 150), UI::Pixels(.65f));
+        };
+        guide({viewport.Min.x, point.y}, {point.x - gap, point.y});
+        guide({point.x + gap, point.y}, {viewport.Max.x, point.y});
+        guide({point.x, viewport.Min.y}, {point.x, point.y - gap});
+        guide({point.x, point.y + gap}, {point.x, viewport.Max.y});
+    }
+
     void Workspace::DrawViewport(int i)
     {
         auto& v = views.at(i);
@@ -540,6 +610,7 @@ namespace Editor
         v.gridColor = {grid.x, grid.y, grid.z, showGrid ? grid.w * .4f : 0.f};
         ImGui::Image(v.image, avail);
         bool hovered = ImGui::IsItemHovered();
+        bool hoverForGuides = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
         auto& io = ImGui::GetIO();
         auto* dl = ImGui::GetWindowDrawList();
         if (focused == i)
@@ -554,7 +625,26 @@ namespace Editor
             screen = {p.x + (q.x / q.w * .5f + .5f) * avail.x, p.y + (.5f - q.y / q.w * .5f) * avail.y};
             return true;
         };
-        dl->PushClipRect(p, {p.x + avail.x, p.y + avail.y}, true);
+        const ImRect viewport{p, p + avail};
+        ImGui::PushClipRect(viewport.Min, viewport.Max, true);
+        const bool autoFocus = v.AutoFocusActive(*scene);
+        ImVec2 focusPoint{p.x + v.meter.focusPoint.x * avail.x, p.y + v.meter.focusPoint.y * avail.y};
+        bool draggingFocus = autoFocus && v.drag == ViewportDrag::None && !io.WantTextInput &&
+            DragFocusPoint(viewport, focusPoint, v.meter.focusPoint);
+        if (draggingFocus && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+            CancelPicks();
+        if (autoFocus && hoverForGuides)
+        {
+            const double now = ImGui::GetTime();
+            if (v.focusHoverStart < 0)
+                v.focusHoverStart = now;
+            if (std::fmod(now - v.focusHoverStart, 1.0) < .5)
+                DrawFocusGuides(dl, viewport, focusPoint);
+        }
+        else
+            v.focusHoverStart = -1;
+        if (v.meter.histogram && v.display == Display::Rendered)
+            DrawLuminanceHistogram(dl, p, avail, v.meterReading);
         if (animation && bones && matrixProjection)
         {
             for (int node : scene->order)
@@ -576,7 +666,7 @@ namespace Editor
         layers.Split(dl, 2);
         // Submit overlay widgets first for hit testing and draw them above the object handles.
         layers.SetCurrentChannel(dl, 1);
-        bool overGizmo = DrawNavigation(i, p, avail);
+        bool overGizmo = DrawNavigation(i, p, avail) || draggingFocus;
         bool overFocusControl = false;
         auto camera = v.FocusGuideCamera(*scene, selected, editingLens);
         if (!camera && editingLens)
@@ -589,15 +679,23 @@ namespace Editor
             auto& optics = *camera >= 0 ? scene->cameras[*camera].lens : v.lens;
             ImGui::PushID(*camera);
             ImGui::SetNextItemWidth(UI::Pixels(124));
-            if (ImGui::DragFloat("##guideFocus", &optics.focus, std::max(.001f, optics.focus * .005f),
+            const bool locked = *camera == v.sceneCamera && autoFocus;
+            float distance = locked ? v.metered.focus.value_or(optics.focus) : optics.focus;
+            ImGui::BeginDisabled(locked);
+            if (ImGui::DragFloat("##guideFocus", &distance, std::max(.001f, distance * .005f),
                                  .1f, 1000.f, "Focus %.3f m", ImGuiSliderFlags_AlwaysClamp))
+            {
+                optics.focus = distance;
                 CameraEdited(*camera, &v, true);
+            }
+            ImGui::EndDisabled();
             if (ImGui::IsItemActivated())
                 Focus(i);
             if (ImGui::IsItemActive())
                 editingLens = &optics;
-            ImGui::SetItemTooltip("Drag to focus %s. Ctrl-click to enter a distance.",
-                *camera >= 0 ? scene->nodes[scene->cameras[*camera].node].name.c_str() : "the editor camera");
+            if (!locked)
+                ImGui::SetItemTooltip("Drag to focus %s. Ctrl-click to enter a distance.",
+                    *camera >= 0 ? scene->nodes[scene->cameras[*camera].node].name.c_str() : "the editor camera");
             overFocusControl = ImGui::IsItemHovered() || ImGui::IsItemActive() || ImGui::IsItemDeactivated();
             ImGui::PopID();
             ImGui::SetCursorScreenPos(resume);
@@ -648,7 +746,7 @@ namespace Editor
             ImGuizmo::SetID(i + 1);
             constexpr ImGuizmo::OPERATION ops[] = {ImGuizmo::TRANSLATE, ImGuizmo::ROTATE, ImGuizmo::SCALE};
             constexpr float snap[][3] = {{1, 1, 1}, {15, 15, 15}, {.1f, .1f, .1f}};
-            bool navigating = overFocusControl || (v.drag != ViewportDrag::None && ImGui::IsAnyMouseDown()) ||
+            bool navigating = draggingFocus || overFocusControl || (v.drag != ViewportDrag::None && ImGui::IsAnyMouseDown()) ||
                 (io.KeyAlt && !ImGuizmo::IsUsing());
             if (navigating)
                 ImGuizmo::Enable(false);
@@ -665,7 +763,12 @@ namespace Editor
                 overGizmo |= ImGuizmo::IsOver() || ImGuizmo::IsUsing();
         }
         layers.Merge(dl);
-        dl->PopClipRect();
+        if (autoFocus)
+        {
+            dl->AddCircle(focusPoint, UI::Pixels(5), IM_COL32(0, 0, 0, 200), 16, UI::Pixels(3));
+            dl->AddCircle(focusPoint, UI::Pixels(5), IM_COL32(255, 255, 255, 220), 16, UI::Pixels(1));
+        }
+        ImGui::PopClipRect();
         bool freeInput = !io.WantTextInput && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
         bool leftDown = ImGui::IsMouseDown(ImGuiMouseButton_Left);
         bool rightDown = ImGui::IsMouseDown(ImGuiMouseButton_Right);

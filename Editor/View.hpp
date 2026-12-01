@@ -67,6 +67,13 @@ namespace Editor
         bool enableGTAO{true}, enableTAA{true};
         Postprocess::MotionBlurConfig motionBlur{};
         Postprocess::BloomConfig bloom{};
+        Postprocess::CameraMeterConfig meter{};
+        // Copied with the view settings so a still uses the look displayed at capture time.
+        struct MeteredCamera
+        {
+            int camera{-2};
+            std::optional<float> exposure, focus;
+        } metered;
         Postprocess::UberSettings uber{.vignetteIntensity = .35f};
         bool enableMotionBlur{}, enableBloom{}, bypassPost{};
         bool enableVignette{}, enableSaturation{}, enableContrast{};
@@ -121,6 +128,10 @@ namespace Editor
         ImageTarget imageTarget{ImageTarget::Viewport};
         bool Supports(Display mode) const;
         bool UsesPostDepthOfField(SceneData const& scene) const;
+        bool AutoExposureActive() const { return meter.autoExposure && display == Display::Rendered && !bypassPost; }
+        bool SupportsAutoFocus(SceneData const& scene) const;
+        bool AutoFocusActive(SceneData const& scene) const;
+        void UpdateCameraMeter(SceneData const& scene);
         void SetPipeline(Pipeline next);
         void SetDisplay(Display next);
         void DrawProfiler();
@@ -128,6 +139,10 @@ namespace Editor
         RHITextureScopedHandle<RHITextureView> imageView;
         ImTextureID image{};
         ResourceHandle readback{kInvalidHandle};
+        ResourceHandle meterReadback{kInvalidHandle};
+        Postprocess::CameraMeterConfig frameMeter{};
+        Postprocess::CameraMeterReading meterReading{};
+        double focusHoverStart{-1};
         int pickX{-1}, pickY{}, selected{-1}, pressedGizmoNode{-1};
         bool visible{}, pickSubmitted{}, pickForMenu{}, rebuild{true}, reset{true};
         bool builtPostDepthOfField{};

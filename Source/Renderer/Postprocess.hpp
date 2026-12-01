@@ -21,6 +21,7 @@ struct FeatureContext
     RendererOutputs& outputs;
     ResourceHandle color{kInvalidHandle}; // Full-res replacement for diffuse + specular, in aovFormat.
     ResourceHandle bloom{kInvalidHandle}; // Filtered glow, added in the display shader.
+    ResourceHandle cameraMeter{kInvalidHandle}; // CameraMeterReading, available after the frame fence.
     // Materialize diffuse + specular only when a feature needs one linear HDR texture.
     [[nodiscard]] ResourceHandle SceneColor();
     // Reuse the denoiser's previous-minus-current UVs or publish them on first request.
@@ -46,6 +47,14 @@ struct BloomConfig
     float intensity{.15f};
 };
 
+struct CameraMeterConfig
+{
+    bool autoExposure{}, autoFocus{}, histogram{};
+    float2 focusPoint{.5f, .5f}; // Normalized viewport coordinates, origin at top left.
+    bool Enabled() const { return autoExposure || autoFocus || histogram; }
+};
+
+[[nodiscard]] Feature CameraMeterFeature(CameraMeterConfig const* config);
 [[nodiscard]] Feature MotionBlurFeature(MotionBlurConfig const* config);
 [[nodiscard]] Feature DepthOfFieldFeature();
 [[nodiscard]] Feature BloomFeature(BloomConfig const* config);

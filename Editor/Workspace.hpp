@@ -70,7 +70,6 @@ namespace Editor
         int pinnedView{-1};
         bool inspectorAnimation{};
         Array<char, 96> propertySearch{};
-        bool revealPhysicalLens{};
         PhysicalLens const* editingLens{}; // Active DoF control in the current UI frame.
         ImVec2 relativeMotion{};
         ImGuiStyle baseStyle;

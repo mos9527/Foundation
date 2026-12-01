@@ -93,6 +93,8 @@ namespace Editor
         for (auto& [id, v] : views)
         {
             v.Destroy();
+            v.metered = {};
+            v.focusHoverStart = -1;
             v.rebuild = true;
             if (!append)
             {
