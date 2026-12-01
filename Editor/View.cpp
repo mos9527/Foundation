@@ -182,12 +182,15 @@ namespace Editor
         }
         auto filtered = out;
         Postprocess::FeatureContext stack{r, res, filtered};
+        builtPostDepthOfField = UsesPostDepthOfField(scene);
         if (imageTarget != ImageTarget::HDR)
         {
-            Postprocess::Feature features[2];
+            Postprocess::Feature features[3];
             size_t count = 0;
             if (enableMotionBlur)
                 features[count++] = Postprocess::MotionBlurFeature(&motionBlur);
+            if (builtPostDepthOfField)
+                features[count++] = Postprocess::DepthOfFieldFeature();
             if (enableBloom)
                 features[count++] = Postprocess::BloomFeature(&bloom);
             Postprocess::BuildStack(stack, {features, count});
@@ -271,6 +274,36 @@ namespace Editor
             Matrices(scene);
             return;
         }
+        r->CreatePass(
+            "Focus plane guide", RHIDeviceQueueType::Graphics, 0,
+            [=](PassHandle p, Renderer* g)
+            {
+                auto shader = g->GetApplication()->ResolveRelativePathBase("Data/Shaders/EditorFocusGuide.spv");
+                g->BindShader(p, RHIShaderStageBits::Vertex, "vertMain", shader);
+                g->BindShader(p, RHIShaderStageBits::Fragment, "fragMain", shader);
+                g->BindTextureRTV(p, final, {.format = format, .range = range},
+                                  RHIPipelineState::PipelineStateDesc::Attachment::Blending::GetAlphaBlending());
+                RHITextureViewDesc depthView{.format = RHIResourceFormat::D32SignedFloat,
+                    .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)};
+                g->BindTextureDSV(p, out.depth.Current(), depthView, true);
+                g->BindTextureSRV(p, out.depth.Current(), "sceneDepth", RHIPipelineStageBits::FragmentShader, depthView);
+                g->BindBufferUniform(p, out.globalUBO,
+                                      RHIPipelineStageBits::VertexShader | RHIPipelineStageBits::FragmentShader, "globalParams");
+                g->BindPushConstant(p, RHIShaderStageBits::Vertex | RHIShaderStageBits::Fragment, 0, sizeof(FocusGuide));
+                using State = RHIPipelineState::PipelineStateDesc;
+                g->PassSetRasterizerFlags(p, {.cullMode = State::Rasterizer::CullNone},
+                    {.depthTest = true, .depthWrite = false, .depthCompareOp = State::DepthStencil::GreaterEqual});
+            },
+            [this, size](PassHandle p, Renderer* g, RHICommandList* cmd)
+            {
+                if (focusGuide.centerAndFocus.w <= 0)
+                    return;
+                g->CmdSetPipeline(p, cmd);
+                g->CmdSetPushConstant(p, cmd, RHIShaderStageBits::Vertex | RHIShaderStageBits::Fragment, 0, focusGuide);
+                g->CmdBeginGraphics(p, cmd, size, {{{RHIAttachmentLoadOp::Load}}}, {RHIAttachmentLoadOp::Load});
+                cmd->SetViewport(0, 0, size.x, size.y, 0, 1, true).SetScissor(0, 0, size.x, size.y).Draw(6);
+                cmd->EndGraphics();
+            });
         if (drawLightBVH && res.lightBVHNodeBuffer != kInvalidHandle)
         {
             r->CreatePass(
@@ -385,11 +418,25 @@ namespace Editor
         return settings;
     }
 
+    int CameraSettings::EffectiveProjection(int requested) const
+    {
+        if (pipeline == Pipeline::Realtime || (pipeline == Pipeline::Raster && !IsMatrixProjection(requested)))
+            return int(CameraProjection::Perspective);
+        return requested;
+    }
+    bool CameraView::UsesPostDepthOfField(SceneData const& scene) const
+    {
+        auto const& activeLens = sceneCamera >= 0 && sceneCamera < int(scene.cameras.size())
+            ? scene.cameras[sceneCamera].lens : lens;
+        return UsesLighting(display) && imageTarget != ImageTarget::HDR && activeLens.dof &&
+            Postprocess::DepthOfFieldFeature().SupportsRenderer(pipeline);
+    }
     SceneCamera CameraSettings::ResolveCamera(SceneData const& scene, Transform& pose) const
     {
         if (sceneCamera >= 0 && sceneCamera < int(scene.cameras.size()))
         {
-            auto const& c = scene.cameras[sceneCamera];
+            auto c = scene.cameras[sceneCamera];
+            c.projection = EffectiveProjection(c.projection);
             pose = Transform::FromMatrix(scene.nodes[c.node].world);
             pose.scale = float3(1);
             return c;
@@ -398,13 +445,8 @@ namespace Editor
         return {.node = -1,
                 .fov = radians(fov),
                 .nearClip = nearClip,
-                .sensor = sensor,
-                .fstop = dof ? fstop : 0.f,
-                .focus = focusDistance,
-                .blades = blades,
-                .bladeRotation = bladeRotation,
-                .apertureRatio = lensRatio,
-                .projection = pipeline == Pipeline::Raster && !IsMatrixProjection(projection) ? 0 : projection,
+                .lens = lens,
+                .projection = EffectiveProjection(projection),
                 .orthoHalfSize = {0, orthoHalfHeight},
                 .farClip = std::max(1000.f, distance * 64.f)};
     }
@@ -424,32 +466,23 @@ namespace Editor
         rotation = pose.rotation;
         fov = degrees(src.fov);
         nearClip = src.nearClip;
-        projection = pipeline == Pipeline::Raster && !IsMatrixProjection(src.projection) ? 0 : src.projection;
+        projection = src.projection;
         if (projection == int(CameraProjection::Orthographic))
             orthoHalfHeight = src.OrthoHalfHeight(extent.y ? float(extent.x) / extent.y : 1.f);
         target = pose.position - rotation * float3(0, 0, distance);
-        dof = src.fstop > 0;
-        if (dof)
-        {
-            fstop = src.fstop;
-            sensor = src.sensor;
-            focusDistance = src.focus;
-            blades = src.blades;
-            bladeRotation = src.bladeRotation;
-            lensRatio = src.apertureRatio;
-        }
+        lens = src.lens;
         BindCamera(-1);
     }
     void CameraView::SetProjection(int next)
     {
-        if (next == projection)
+        if (next != EffectiveProjection(next) || next == projection)
             return;
         float tanHalfFov = std::tan(radians(fov) * .5f);
         if (next == int(CameraProjection::Orthographic))
         {
             orthoHalfHeight = distance * tanHalfFov;
         }
-        else if (projection == int(CameraProjection::Orthographic))
+        else if (EffectiveProjection(projection) == int(CameraProjection::Orthographic))
             distance = orthoHalfHeight / tanHalfFov;
         projection = next;
         reset = true;
@@ -479,7 +512,7 @@ namespace Editor
     }
     void CameraView::Pan(ImVec2 delta, float viewportHeight)
     {
-        float halfHeight = projection == int(CameraProjection::Orthographic)
+        float halfHeight = EffectiveProjection(projection) == int(CameraProjection::Orthographic)
             ? orthoHalfHeight
             : distance * std::tan(radians(fov) * .5f);
         target += rotation * float3(-delta.x, delta.y, 0) * (2.f * halfHeight / viewportHeight);
@@ -487,7 +520,7 @@ namespace Editor
     }
     void CameraView::Zoom(float steps)
     {
-        float& scale = projection == int(CameraProjection::Orthographic) ? orthoHalfHeight : distance;
+        float& scale = EffectiveProjection(projection) == int(CameraProjection::Orthographic) ? orthoHalfHeight : distance;
         scale = std::clamp(scale * std::exp(-.12f * steps), .001f, 1e7f);
         ubo.accumulatedFrames = 0;
     }
@@ -509,20 +542,20 @@ namespace Editor
         auto const& pos = pose.position;
         float nearPlane = camera.nearClip, vfov = camera.fov;
         ubo.camEV = scene.exposure + exposureOffset;
-        ubo.cameraProjection =
-            pipeline == Pipeline::Raster && !IsMatrixProjection(camera.projection) ? 0u : uint32_t(camera.projection);
-        ubo.focalDistance = camera.focus;
-        ubo.apertureBlades = camera.blades;
-        ubo.apertureRotation = camera.bladeRotation;
-        ubo.apertureRatio = camera.apertureRatio;
-        ubo.aperture = camera.fstop > 0 ? .001f * camera.sensor / (4 * camera.fstop * std::tan(vfov * .5f)) : 0.f;
+        ubo.cameraProjection = uint32_t(camera.projection);
+        auto const& optics = camera.lens;
+        ubo.focalDistance = optics.focus;
+        ubo.apertureBlades = optics.blades;
+        ubo.apertureRotation = optics.bladeRotation;
+        ubo.apertureRatio = optics.apertureRatio;
+        ubo.aperture = optics.dof && optics.fstop > 0
+            ? .001f * optics.sensor / (4 * optics.fstop * std::tan(vfov * .5f)) : 0.f;
         float aspect = float(extent.x) / extent.y;
         mat4 proj;
         if (ubo.cameraProjection == to_integer(CameraProjection::Orthographic))
         {
             float h = std::max(.00001f, camera.OrthoHalfHeight(aspect));
             proj = glm::orthoRH_ZO(-h * aspect, h * aspect, -h, h, camera.farClip, nearPlane);
-            ubo.aperture = 0;
         }
         else
         {
@@ -556,7 +589,55 @@ namespace Editor
         ubo.projPlanes = planeSymmetric(proj);
         ubo.zNear = nearPlane;
     }
-    int CameraView::Render(Scene& scene)
+    std::optional<int> CameraView::FocusGuideCamera(SceneData const& scene, int selectedNode,
+                                                    PhysicalLens const* editing) const
+    {
+        const int perspective = int(CameraProjection::Perspective);
+        if (imageTarget != ImageTarget::Viewport || sceneCamera >= int(scene.cameras.size()) ||
+            (sceneCamera >= 0 ? scene.cameras[sceneCamera].projection : projection) != perspective)
+            return {};
+
+        int camera = sceneCamera;
+        if (camera < 0 && editing != &lens && (editing || selectedNode >= 0))
+            for (int i = 0; i < int(scene.cameras.size()); ++i)
+            {
+                auto const& c = scene.cameras[i];
+                if ((editing ? &c.lens == editing : c.node == selectedNode) && c.projection == perspective && c.lens.dof)
+                {
+                    camera = i;
+                    break;
+                }
+            }
+        auto const& optics = camera >= 0 ? scene.cameras[camera].lens : lens;
+        if ((!editing || editing == &optics) && optics.dof && optics.focus > 0)
+            return camera;
+        return {};
+    }
+
+    void CameraView::UpdateFocusGuide(SceneData const& scene, PhysicalLens const* editing)
+    {
+        focusGuide = {};
+        if (!editing)
+            return;
+        auto source = FocusGuideCamera(scene, -1, editing);
+        if (!source)
+            return;
+        Transform pose;
+        auto camera = ResolveCamera(scene, pose);
+        if (*source != sceneCamera)
+        {
+            camera = scene.cameras[*source];
+            pose = Transform::FromMatrix(scene.nodes[camera.node].world);
+        }
+        float focus = camera.lens.focus;
+        float halfHeight = .9f * focus * std::tan(.5f * camera.fov);
+        float halfWidth = halfHeight * float(extent.x) / extent.y;
+        focusGuide.centerAndFocus = float4(pose.position + pose.rotation * float3(0, 0, -focus), focus);
+        focusGuide.halfRight = float4(pose.rotation * float3(halfWidth, 0, 0), 0);
+        focusGuide.halfUp = float4(pose.rotation * float3(0, halfHeight, 0), 0);
+    }
+
+    int CameraView::Render(Scene& scene, PhysicalLens const* editingLens)
     {
         motionBlur.frameSeconds = ImGui::GetIO().DeltaTime;
         scene.gpu->UpdateUBO(ubo);
@@ -568,6 +649,7 @@ namespace Editor
             reset = false;
         }
         Matrices(scene);
+        UpdateFocusGuide(scene, editingLens);
         tracePaused = pipeline == Pipeline::Progressive && ubo.accumulatedFrames > 0 &&
             (paused || (sampleLimit > 0 && ubo.accumulatedFrames >= uint32_t(sampleLimit)));
         lastRevision = scene.revision;

@@ -70,6 +70,8 @@ namespace Editor
         int pinnedView{-1};
         bool inspectorAnimation{};
         Array<char, 96> propertySearch{};
+        bool revealPhysicalLens{};
+        PhysicalLens const* editingLens{}; // Active DoF control in the current UI frame.
         ImVec2 relativeMotion{};
         ImGuiStyle baseStyle;
         float uiScale{};
@@ -94,6 +96,7 @@ namespace Editor
         bool DrawNavigation(int index, ImVec2 origin, ImVec2 size);
         void DrawHierarchy();
         void DrawInspector();
+        void CameraEdited(int camera, CameraView* orbit, bool lensOnly);
         void DrawMaterialPresets();
         void Inspect(PropertiesTab tab);
         void DrawGraph();

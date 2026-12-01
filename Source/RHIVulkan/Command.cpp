@@ -466,6 +466,8 @@ RHICommandList& VulkanCommandList::BeginGraphics(GraphicsDesc const& desc)
             }
         };
         constexpr auto toStoreOp = [](RHIAttachmentStoreOp op) {
+            if (op == RHIAttachmentStoreOp::None)
+                return vk::AttachmentStoreOp::eNone;
             return op == RHIAttachmentStoreOp::DontCare ? vk::AttachmentStoreOp::eDontCare
                                                         : vk::AttachmentStoreOp::eStore;
         };

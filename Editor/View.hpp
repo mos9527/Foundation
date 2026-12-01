@@ -10,12 +10,7 @@
 
 namespace Editor
 {
-    enum class Pipeline
-    {
-        Raster,
-        Progressive,
-        Realtime
-    };
+    using Pipeline = RendererKind;
     enum class Display
     {
         Rendered,
@@ -49,11 +44,8 @@ namespace Editor
         float3 target{0, 1.35f, 0};
         quat rotation{quat(float3(-.18f, .38f, 0))};
         float distance{5.8f}, fov{60}, nearClip{.1f}, orthoHalfHeight{1};
-        bool dof{};
-        float fstop{2.8f}, sensor{36};
+        PhysicalLens lens{};
         int sceneCamera{-1}, lastSceneCamera{-1}, projection{};
-        float focusDistance{10}, bladeRotation{}, lensRatio{1};
-        uint32_t blades{};
         Transform OrbitPose() const
         {
             return {.position = target + rotation * float3(0, 0, distance), .rotation = rotation};
@@ -66,6 +58,7 @@ namespace Editor
         Array<Display, 3> engineOutputs{};
         float moveSpeed{2};
         SceneCamera ResolveCamera(SceneData const& scene, Transform& pose) const;
+        int EffectiveProjection(int requested) const;
         RHIExtent2D extent{};
         RendererConfig config{};
         RendererUBO ubo{};
@@ -127,6 +120,7 @@ namespace Editor
         float frameGPU{}, frameCPU{};
         ImageTarget imageTarget{ImageTarget::Viewport};
         bool Supports(Display mode) const;
+        bool UsesPostDepthOfField(SceneData const& scene) const;
         void SetPipeline(Pipeline next);
         void SetDisplay(Display next);
         void DrawProfiler();
@@ -136,6 +130,7 @@ namespace Editor
         ResourceHandle readback{kInvalidHandle};
         int pickX{-1}, pickY{}, selected{-1}, pressedGizmoNode{-1};
         bool visible{}, pickSubmitted{}, pickForMenu{}, rebuild{true}, reset{true};
+        bool builtPostDepthOfField{};
         uint64_t lastRevision{};
         Vector<Renderer::DebugGraphNode> passes{GLOBAL_ALLOC};
         Vector<Renderer::DebugGraphEdge> edges{GLOBAL_ALLOC};
@@ -147,13 +142,21 @@ namespace Editor
         void DrawTexturePreview();
         Vector<int> pickNodes{GLOBAL_ALLOC};
         float4 outlineColor{}, gridColor{};
+        struct FocusGuide
+        {
+            float4 centerAndFocus{}, halfRight{}, halfUp{};
+        } focusGuide;
+        // Returns an eligible scene camera or -1 for this view's orbit lens.
+        std::optional<int> FocusGuideCamera(SceneData const& scene, int selectedNode,
+                                            PhysicalLens const* editing = nullptr) const;
+        void UpdateFocusGuide(SceneData const& scene, PhysicalLens const* editing);
         Vector<Renderer::MemoryStat> memory{GLOBAL_ALLOC};
         Vector<double> times{GLOBAL_ALLOC};
         void Destroy();
         void Build(RHIApplicationScopedHandle<RHIDevice> const& device, PipelineCache& cache, JobSystem* jobs,
                    Scene& scene, RHIExtent2D size);
         void Matrices(Scene const& scene);
-        int Render(Scene& scene);
+        int Render(Scene& scene, PhysicalLens const* editingLens = nullptr);
     };
     inline constexpr char const* pipelineNames[] = {"Rasterizer", "Progressive PT", "Realtime PT"};
     struct OutputInfo

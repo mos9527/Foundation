@@ -51,8 +51,7 @@ namespace
             a.envMapTextureIndex != b.envMapTextureIndex)
             return true;
         return camera == RelaxCamera::Pathtracer &&
-            (a.cameraProjection != b.cameraProjection || a.aperture != b.aperture ||
-             a.ptMaxBounces != b.ptMaxBounces || a.ptFireflyClamp != b.ptFireflyClamp ||
+            (a.ptMaxBounces != b.ptMaxBounces || a.ptFireflyClamp != b.ptFireflyClamp ||
              a.ptPrimaryLightVisibility != b.ptPrimaryLightVisibility || a.energyCompensation != b.energyCompensation);
     }
 
@@ -341,13 +340,11 @@ namespace
             uint64_t const sceneHistoryKey = scene.GetReprojectionHistoryKey();
             bool reset = !initialized || !(raster ? config.rasterDenoiseTemporal : config.ptDenoiseTemporal) ||
                 sceneHistoryKey != previousSceneHistoryKey || globals->frameNumber != previous.frameNumber + 1u ||
-                (!raster && globals->aperture > 0.0f) ||
                 HistoryChanged(*globals, previous, camera) ||
                 (!raster && IsTraceDebugView(previous.dbgViewFlags, config.ptSharc));
             previousSceneHistoryKey = sceneHistoryKey;
             initialized = true;
-            if (!raster && (!IsMatrixProjection(globals->cameraProjection) ||
-                IsTraceDebugView(globals->dbgViewFlags, config.ptSharc)))
+            if (!raster && IsTraceDebugView(globals->dbgViewFlags, config.ptSharc))
             {
                 previous = *globals;
                 return;
@@ -367,8 +364,6 @@ namespace
                     jitter[0] = -ubo.rasterJitterNDC.x * ubo.fbWidth * 0.5f;
                     jitter[1] = ubo.rasterJitterNDC.y * ubo.fbHeight * 0.5f;
                 }
-                else if (ubo.cameraProjection == to_integer(CameraProjection::Orthographic))
-                    proj = ubo.proj;
                 else
                 {
                     // Match the pinhole projection in GeneratePrimaryRayDirection.

@@ -169,7 +169,7 @@ void PathTrace<S : ISampler>(uint2 pix, inout S rng)
 {
 #if !SHARC_UPDATE && PT_WITH_NRD
     const bool writeDenoiserGuides = (kCompileOptions & uint32_t(PTCompileOptionsBits.DenoiserGuides)) != 0u;
-    bool primaryGuideValid = IsMatrixProjection(globalParams.cameraProjection);
+    bool primaryGuideValid = true;
     float3 diffuseFactor = 1.0f, specularFactor = 1.0f;
     bool packRadiance = false;
     float2 hitDistance = 0.0f;
@@ -221,7 +221,7 @@ void PathTrace<S : ISampler>(uint2 pix, inout S rng)
 #endif
 #endif
     // Raygen
-    CameraRay cameraRay = GenerateCameraRay(pix, rng, hasAnyDebugView);
+    CameraRay cameraRay = GenerateCameraRay(pix, rng, false, hasAnyDebugView);
     RayDesc ray = cameraRay.ray;
     RayCone currentRayCone = cameraRay.rayCone;
     uint primaryInstance = INSTANCE_NO_HIT;

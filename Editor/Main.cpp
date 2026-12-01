@@ -240,7 +240,7 @@ namespace Editor
             if (!v.visible)
                 continue;
             v.selected = scene->FirstInstance(selected);
-            int picked = v.Render(*scene);
+            int picked = v.Render(*scene, editingLens);
             if (picked != -2)
             {
                 if (!v.pickForMenu || picked >= 0)

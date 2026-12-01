@@ -2,6 +2,7 @@
 #include <Math/Math.hpp>
 #include <RenderCore/Renderer.hpp>
 #include "GPUScene.hpp"
+#include "RenderFeature.hpp"
 #include "Shaders/Flags.h"
 using namespace Foundation;
 using namespace Foundation::Math;
@@ -373,6 +374,7 @@ struct RendererOutputs
     ResourceHandle debugOutput{kInvalidHandle};
     ResourceHandle globalUBO{kInvalidHandle}; // Camera and scene parameters used by this view.
     ResourceHandle motionVectors{kInvalidHandle}; // Optional RG16F scene motion, shared with postprocessing.
+    RendererKind kind{RendererKind::Raster};
 };
 
 // RG16F, unjittered top-left UV displacement (previous - current). Combines camera motion, keyed instance TRS,

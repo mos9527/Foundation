@@ -7,6 +7,14 @@
 
 namespace Editor
 {
+    void Workspace::CameraEdited(int camera, CameraView* orbit, bool lensOnly)
+    {
+        for (auto& [id, view] : views)
+            if ((camera >= 0 ? view.sceneCamera == camera : &view == orbit) &&
+                (!lensOnly || view.pipeline == Pipeline::Progressive))
+                view.reset = true;
+    }
+
     void RequestOpen(SDL_Window* window, FileEvent event)
     {
         static const SDL_DialogFileFilter scenes{"glTF scenes", "gltf;glb"}, hdri{"Radiance HDR images", "hdr"};
@@ -190,6 +198,7 @@ namespace Editor
     }
     void Workspace::Draw()
     {
+        editingLens = nullptr;
         ImGuizmo::BeginFrame();
         if (!ImGui::GetIO().WantTextInput && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId))
         {
@@ -337,9 +346,7 @@ namespace Editor
                                 if (id != poseView && id != renderFocus && ImGui::MenuItem(dest.name.c_str()))
                                 {
                                     static_cast<CameraFraming&>(dest) = source;
-                                    if (dest.sceneCamera < 0 && source.pipeline == Pipeline::Raster &&
-                                        !IsMatrixProjection(dest.projection))
-                                        dest.projection = 0;
+                                    dest.projection = source.EffectiveProjection(dest.projection);
                                     dest.reset = true;
                                 }
                             ImGui::EndMenu();
@@ -517,7 +524,8 @@ namespace Editor
                          uint32_t(std::max(1.f, avail.y * scale.y * fraction))};
         v.rebuild |= v.drawLightBVH != showLightBVH;
         v.drawLightBVH = showLightBVH;
-        if (v.rebuild || !v.graph || size.x != v.extent.x || size.y != v.extent.y)
+        if (v.rebuild || !v.graph || size.x != v.extent.x || size.y != v.extent.y ||
+            v.UsesPostDepthOfField(*scene) != v.builtPostDepthOfField)
         {
             device->WaitIdle();
             v.Build(device, *pipelineCache, jobs.get(), *scene, size);
@@ -569,6 +577,32 @@ namespace Editor
         // Submit overlay widgets first for hit testing and draw them above the object handles.
         layers.SetCurrentChannel(dl, 1);
         bool overGizmo = DrawNavigation(i, p, avail);
+        bool overFocusControl = false;
+        auto camera = v.FocusGuideCamera(*scene, selected, editingLens);
+        if (!camera && editingLens)
+            camera = v.FocusGuideCamera(*scene, selected);
+        if (camera && avail.x >= UI::Pixels(130) && avail.y >= UI::Pixels(80))
+        {
+            auto resume = ImGui::GetCursorScreenPos();
+            ImGui::SetCursorScreenPos({p.x + (avail.x - UI::Pixels(124)) * .5f,
+                                       p.y + avail.y - ImGui::GetFrameHeight() - UI::Pixels(6)});
+            auto& optics = *camera >= 0 ? scene->cameras[*camera].lens : v.lens;
+            ImGui::PushID(*camera);
+            ImGui::SetNextItemWidth(UI::Pixels(124));
+            if (ImGui::DragFloat("##guideFocus", &optics.focus, std::max(.001f, optics.focus * .005f),
+                                 .1f, 1000.f, "Focus %.3f m", ImGuiSliderFlags_AlwaysClamp))
+                CameraEdited(*camera, &v, true);
+            if (ImGui::IsItemActivated())
+                Focus(i);
+            if (ImGui::IsItemActive())
+                editingLens = &optics;
+            ImGui::SetItemTooltip("Drag to focus %s. Ctrl-click to enter a distance.",
+                *camera >= 0 ? scene->nodes[scene->cameras[*camera].node].name.c_str() : "the editor camera");
+            overFocusControl = ImGui::IsItemHovered() || ImGui::IsItemActive() || ImGui::IsItemDeactivated();
+            ImGui::PopID();
+            ImGui::SetCursorScreenPos(resume);
+            overGizmo |= overFocusControl;
+        }
         if (focused == i && avail.x > UI::Pixels(160) && avail.y > UI::Pixels(160))
         {
             auto resume = ImGui::GetCursorScreenPos();
@@ -614,7 +648,7 @@ namespace Editor
             ImGuizmo::SetID(i + 1);
             constexpr ImGuizmo::OPERATION ops[] = {ImGuizmo::TRANSLATE, ImGuizmo::ROTATE, ImGuizmo::SCALE};
             constexpr float snap[][3] = {{1, 1, 1}, {15, 15, 15}, {.1f, .1f, .1f}};
-            bool navigating = (v.drag != ViewportDrag::None && ImGui::IsAnyMouseDown()) ||
+            bool navigating = overFocusControl || (v.drag != ViewportDrag::None && ImGui::IsAnyMouseDown()) ||
                 (io.KeyAlt && !ImGuizmo::IsUsing());
             if (navigating)
                 ImGuizmo::Enable(false);

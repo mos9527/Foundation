@@ -36,6 +36,30 @@ ColorTarget CurrentColor(FeatureContext const& ctx)
     return {ctx.color, ctx.outputs.extent, {.format = ctx.outputs.aovFormat, .range = RHITextureSubresourceRange::Create()}};
 }
 
+void BuildDepthOfField(FeatureContext& ctx, void const*)
+{
+    const auto color = ctx.SceneColor();
+    const auto scene = CurrentColor(ctx);
+    const auto depth = ctx.outputs.depth.Current();
+    const RHITextureViewDesc depthView{.format = RHIResourceFormat::D32SignedFloat,
+        .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)};
+    const auto globals = ctx.outputs.globalUBO;
+    // One nearest depth per tile bounds the foreground bokeh that can reach an adjacent tile.
+    const RHIExtent2D tileExtent{(scene.extent.x + 15) / 16, (scene.extent.y + 15) / 16};
+    auto tiles = ColorPass(ctx.renderer, "Depth of field tile depths", tileExtent,
+        {.format = RHIResourceFormat::R32SignedFloat, .range = scene.view.range}, "Data/Shaders/EPSDepthOfFieldTiles.spv",
+        [=](PassHandle p, Renderer* r) { r->BindTextureSRV(p, depth, "sceneDepth", kFragment, depthView); },
+        FRecordDefault{});
+    ctx.color = ColorPass(ctx.renderer, "Depth of field", scene.extent, scene.view, "Data/Shaders/EPSDepthOfField.spv",
+        [=](PassHandle p, Renderer* r)
+        {
+            r->BindTextureSRV(p, color, "sceneColor", kFragment, scene.view);
+            r->BindTextureSRV(p, depth, "sceneDepth", kFragment, depthView);
+            r->BindTextureSRV(p, tiles.texture, "tileDepth", kFragment, tiles.view);
+            r->BindBufferUniform(p, globals, kFragment, "globalParams");
+        }, FRecordDefault{}).texture;
+}
+
 void BuildBloom(FeatureContext& ctx, void const* data)
 {
     auto* config = static_cast<BloomConfig const*>(data);
@@ -113,14 +137,20 @@ void BuildStack(FeatureContext& ctx, Span<const Feature> features)
 {
     if (features.empty() || ctx.outputs.debugOutput != kInvalidHandle)
         return;
-    BuildRenderFeatures(ctx, InjectionPoint::AfterRenderer, features);
-    BuildRenderFeatures(ctx, InjectionPoint::BeforeTonemapping, features);
-    BuildRenderFeatures(ctx, InjectionPoint::PrepareDisplay, features);
+    BuildRenderFeatures(ctx, InjectionPoint::AfterRenderer, features, ctx.outputs.kind);
+    BuildRenderFeatures(ctx, InjectionPoint::BeforeTonemapping, features, ctx.outputs.kind);
+    BuildRenderFeatures(ctx, InjectionPoint::PrepareDisplay, features, ctx.outputs.kind);
 }
 
 Feature BloomFeature(BloomConfig const* config)
 {
     CHECK(config);
     return {.config = config, .injectionPoint = InjectionPoint::PrepareDisplay, .callback = BuildBloom};
+}
+
+Feature DepthOfFieldFeature()
+{
+    return {.callback = BuildDepthOfField, .supportsRenderer = [](RendererKind kind)
+        { return kind == RendererKind::Raster || kind == RendererKind::Realtime; }};
 }
 } // namespace Postprocess

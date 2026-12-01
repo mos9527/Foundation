@@ -92,12 +92,13 @@ namespace Editor
                     ImStristr(settings, nullptr, query, nullptr);
             }
 
-            bool Show(const char* name, const char* settings, bool initiallyOpen = true)
+            bool Show(const char* name, const char* settings, bool initiallyOpen = true, bool reveal = false)
             {
-                return ShowMatched(name, Matches(name, settings), initiallyOpen);
+                return ShowMatched(name, Matches(name, settings), initiallyOpen, nullptr, reveal);
             }
 
-            bool ShowMatched(const char* name, bool matches, bool initiallyOpen, bool* enabled = nullptr)
+            bool ShowMatched(const char* name, bool matches, bool initiallyOpen, bool* enabled = nullptr,
+                             bool reveal = false)
             {
                 EndSection();
                 if (!matches)
@@ -122,7 +123,7 @@ namespace Editor
                     ImGui::SetItemTooltip("%s %s", *enabled ? "Disable" : "Enable", name);
                     ImGui::SameLine();
                 }
-                if (*query)
+                if (*query || reveal)
                     ImGui::SetNextItemOpen(true);
                 ImGui::PushStyleColor(ImGuiCol_Header, ImGui::GetStyleColorVec4(ImGuiCol_TableHeaderBg));
                 bool open = ImGui::CollapsingHeader(name, initiallyOpen ? ImGuiTreeNodeFlags_DefaultOpen : 0);
@@ -168,7 +169,26 @@ namespace Editor
             return true;
         }
 
-        void PostprocessProperties(CameraView& v, Sections& sections)
+        bool PhysicalLensProperties(Workspace& w, PhysicalLens& lens)
+        {
+            bool changed = ImGui::Checkbox("Enable depth of field", &lens.dof);
+            ImGui::BeginDisabled(!lens.dof);
+            ImGui::BeginGroup();
+            changed |= FloatProperty("F-stop", lens.fstop, .1f, 128);
+            changed |= FloatProperty("Sensor height (mm)", lens.sensor, 1, 100);
+            changed |= FloatProperty("Focus distance (m)", lens.focus, .1f, 1000, "%.3f", ImGuiSliderFlags_Logarithmic);
+            changed |= UIntProperty("Aperture blades", lens.blades, 0, 16);
+            UI::Property("Rotation");
+            changed |= ImGui::SliderAngle("##blades", &lens.bladeRotation);
+            changed |= FloatProperty("Aperture ratio", lens.apertureRatio, .01f, 16);
+            ImGui::EndGroup();
+            if (ImGui::IsItemActive())
+                w.editingLens = &lens;
+            ImGui::EndDisabled();
+            return changed;
+        }
+
+        void PostprocessProperties(Workspace& w, CameraView& v, Sections& sections)
         {
             struct Effect
             {
@@ -208,12 +228,34 @@ namespace Editor
             const char* section = "Post-processing";
             bool showAll = sections.Matches(section, "bypass effects reload compiled shaders reload shaders");
             auto visible = [&](const Effect& effect) { return showAll || sections.Matches(effect.name, effect.settings); };
-            if (!sections.ShowMatched(section, std::any_of(std::begin(effects), std::end(effects), visible), false))
+            bool showDof = Postprocess::DepthOfFieldFeature().SupportsRenderer(v.pipeline) &&
+                (showAll || sections.Matches("Depth of field", "DoF physical camera lens focus aperture"));
+            if (!sections.ShowMatched(section, showDof || std::any_of(std::begin(effects), std::end(effects), visible), false))
                 return;
 
             ImGui::Checkbox("Bypass effects", &v.bypassPost);
             ImGui::SetItemTooltip("Compare against the same frame with its camera exposure and view transform.");
             Sections effectSections{sections.query};
+            if (showDof)
+            {
+                auto& lens = v.sceneCamera >= 0 ? w.scene->cameras[v.sceneCamera].lens : v.lens;
+                bool wasEnabled = lens.dof;
+                if (effectSections.ShowMatched("Depth of field", true, false, &lens.dof))
+                {
+                    const char* cameraName = v.sceneCamera < 0 ? "Editor orbit"
+                        : w.scene->nodes[w.scene->cameras[v.sceneCamera].node].name.c_str();
+                    UI::Property("Camera");
+                    ImGui::TextUnformatted(cameraName);
+                    if (ImGui::SmallButton("Edit physical lens"))
+                    {
+                        w.propertiesTab = PropertiesTab::Camera;
+                        w.propertySearch[0] = '\0';
+                        w.revealPhysicalLens = true;
+                    }
+                }
+                if (wasEnabled != lens.dof)
+                    w.CameraEdited(v.sceneCamera, &v, true);
+            }
             Postprocess::UberSettings neutral{};
             for (const auto& effect : effects)
             {
@@ -496,7 +538,7 @@ namespace Editor
                 v.rebuild |= Flag("White base color", cfg.materialFlags, MaterialFlagsBits::DbgWhiteBaseColor);
                 v.rebuild |= Flag("Diffuse only", cfg.materialFlags, MaterialFlagsBits::DbgDiffuseOnly);
             }
-            PostprocessProperties(v, sections);
+            PostprocessProperties(w, v, sections);
             if (sections.Show("Color management", "view transform look LUT exposure compensation EV", false))
             {
                 auto looks = Postprocess::EnumerateViewLUTEntries(Postprocess::ViewLUTDomain::SDR);
@@ -516,9 +558,34 @@ namespace Editor
             }
         }
 
+        bool SceneProjectionProperties(SceneCamera& camera, bool ortho, float aspect = 0.f)
+        {
+            bool changed = false;
+            UI::Property(ortho ? "View height" : "Vertical FOV");
+            if (ortho)
+            {
+                float oldHeight = 2.f * (aspect > 0 ? camera.OrthoHalfHeight(aspect) : camera.orthoHalfSize.y);
+                float height = oldHeight;
+                if (ImGui::DragFloat("##height", &height, .02f, .001f, 1e7f, "%.3f m", ImGuiSliderFlags_AlwaysClamp))
+                {
+                    camera.orthoHalfSize *= height / oldHeight;
+                    changed = true;
+                }
+            }
+            else
+                changed |= ImGui::SliderAngle("##fov", &camera.fov, 1.f, 179.f, "%.1f deg", ImGuiSliderFlags_AlwaysClamp);
+            UI::Property("Near clip");
+            float maxNear = camera.projection == int(CameraProjection::Orthographic) ? camera.farClip * .999f : FLT_MAX;
+            changed |= ImGui::DragFloat("##near", &camera.nearClip, .001f, .001f, maxNear, "%.3f m",
+                                        ImGuiSliderFlags_AlwaysClamp);
+            return changed;
+        }
+
+        constexpr const char* lensSearch = "depth of field DoF F-stop sensor focus distance plane guide aperture blades rotation ratio";
+
         void CameraProperties(Workspace& w, CameraView& v, Sections& sections)
         {
-            auto const& scene = *w.scene;
+            auto& scene = *w.scene;
             bool showProjection = sections.Show(
                 "Projection", "view lens near clip orbit camera perspective orthographic field of view FOV");
             if (showProjection)
@@ -526,21 +593,19 @@ namespace Editor
                 UI::Property("View");
                 SceneCameraCombo(v, scene);
             }
-            Transform pose;
-            auto camera = v.ResolveCamera(scene, pose);
-            int projection =
-                v.pipeline == Pipeline::Raster && !IsMatrixProjection(camera.projection) ? 0 : camera.projection;
+            auto* bound = v.sceneCamera < 0 ? nullptr : &scene.cameras[v.sceneCamera];
+            int projection = v.EffectiveProjection(bound ? bound->projection : v.projection);
             bool ortho = projection == int(CameraProjection::Orthographic);
             if (showProjection)
             {
                 UI::Property("Projection");
                 const char* projections[] = {"Perspective", "Panoramic", "Panini", "Fisheye", "Orthographic"};
-                if (v.sceneCamera >= 0)
+                if (bound || v.pipeline == Pipeline::Realtime)
                     ImGui::TextUnformatted(projections[projection]);
                 else if (ImGui::BeginCombo("##projection", projections[projection]))
                 {
                     for (int i = 0; i < IM_ARRAYSIZE(projections); ++i)
-                        if ((v.pipeline != Pipeline::Raster || IsMatrixProjection(i)) &&
+                        if (v.EffectiveProjection(i) == i &&
                             ImGui::Selectable(projections[i], projection == i))
                         {
                             v.SetProjection(i);
@@ -548,41 +613,39 @@ namespace Editor
                         }
                     ImGui::EndCombo();
                 }
-                UI::Property(ortho ? "View height" : "Vertical FOV");
-                if (ortho)
+                if (bound)
                 {
-                    float height = 2.f * v.orthoHalfHeight;
-                    if (v.sceneCamera >= 0)
-                        ImGui::Text("%.3f m",
-                                    2.f * camera.OrthoHalfHeight(v.extent.y ? float(v.extent.x) / v.extent.y : 1.f));
-                    else if (ImGui::DragFloat("##height", &height, .02f, .001f, 1e7f, "%.3f m",
-                                              ImGuiSliderFlags_AlwaysClamp))
-                    {
-                        v.orthoHalfHeight = height * .5f;
-                        v.reset = true;
-                    }
+                    float aspect = v.extent.y ? float(v.extent.x) / v.extent.y : 1.f;
+                    if (SceneProjectionProperties(*bound, ortho, aspect))
+                        w.CameraEdited(v.sceneCamera, nullptr, false);
                 }
-                else if (v.sceneCamera < 0)
-                    v.reset |= ImGui::DragFloat("##fov", &v.fov, .2f, 1, 179, "%.1f deg", ImGuiSliderFlags_AlwaysClamp);
                 else
-                    ImGui::Text("%.1f deg", degrees(scene.cameras[v.sceneCamera].fov));
-                UI::Property("Near clip");
-                if (v.sceneCamera < 0)
+                {
+                    UI::Property(ortho ? "View height" : "Vertical FOV");
+                    if (ortho)
+                    {
+                        float height = 2.f * v.orthoHalfHeight;
+                        if (ImGui::DragFloat("##height", &height, .02f, .001f, 1e7f, "%.3f m", ImGuiSliderFlags_AlwaysClamp))
+                        {
+                            v.orthoHalfHeight = height * .5f;
+                            v.reset = true;
+                        }
+                    }
+                    else
+                        v.reset |= ImGui::DragFloat("##fov", &v.fov, .2f, 1, 179, "%.1f deg", ImGuiSliderFlags_AlwaysClamp);
+                    UI::Property("Near clip");
                     v.reset |= ImGui::DragFloat("##near", &v.nearClip, .001f, .001f, 10, "%.3f m",
                                                 ImGuiSliderFlags_AlwaysClamp);
-                else
-                    ImGui::Text("%.3f m", camera.nearClip);
+                }
             }
-            if (v.sceneCamera >= 0 && scene.cameras[v.sceneCamera].fstop > 0 &&
-                sections.Show("Physical lens", "sensor height F-stop focus distance"))
+            bool lensOpen = sections.Show("Physical lens", lensSearch, true, w.revealPhysicalLens);
+            if (lensOpen && PhysicalLensProperties(w, bound ? bound->lens : v.lens))
+                w.CameraEdited(v.sceneCamera, &v, true);
+            if (w.revealPhysicalLens)
             {
-                auto const& c = scene.cameras[v.sceneCamera];
-                UI::Property("Sensor height");
-                ImGui::Text("%.1f mm", c.sensor);
-                UI::Property("F-stop");
-                ImGui::Text("%.1f", c.fstop);
-                UI::Property("Focus distance");
-                ImGui::Text("%.2f m", c.focus);
+                sections.EndSection();
+                ImGui::SetScrollHereY(0.f);
+                w.revealPhysicalLens = !lensOpen;
             }
             if (v.sceneCamera < 0 && sections.Show("Navigation", "orbit fly WASD move speed controls", false))
             {
@@ -591,21 +654,6 @@ namespace Editor
                                    "to move. Hold Shift for 4x speed.");
                 ImGui::TextWrapped("Left-drag to orbit the selection. Hold Alt to orbit over a transform handle. "
                                    "Middle-drag to pan. Scroll to zoom.");
-            }
-            if (!ortho && v.sceneCamera < 0 && v.pipeline != Pipeline::Raster &&
-                sections.Show("Depth of field", "lens F-stop sensor focus distance blades aperture", false))
-            {
-                v.reset |= ImGui::Checkbox("Enable depth of field", &v.dof);
-                ImGui::BeginDisabled(!v.dof);
-                v.reset |= FloatProperty("F-stop", v.fstop, .1f, 128);
-                v.reset |= FloatProperty("Sensor height (mm)", v.sensor, 1, 100);
-                v.reset |=
-                    FloatProperty("Focus distance", v.focusDistance, .1f, 1000, "%.3f", ImGuiSliderFlags_Logarithmic);
-                v.reset |= UIntProperty("Aperture blades", v.blades, 0, 16);
-                UI::Property("Rotation");
-                v.reset |= ImGui::SliderAngle("##blades", &v.bladeRotation);
-                v.reset |= FloatProperty("Aperture ratio", v.lensRatio, .01f, 16);
-                ImGui::EndDisabled();
             }
             if (sections.Show("Workspace overlays", "floor grid transform gizmos skeleton light camera BVH bounds"))
             {
@@ -824,33 +872,17 @@ namespace Editor
                 }
             }
             MaterialProperties(w, sections);
-            for (auto& camera : w.scene->cameras)
+            for (int index = 0; index < int(w.scene->cameras.size()); ++index)
             {
-                if (camera.node != w.selected ||
-                    !sections.Show("Camera", "lens vertical FOV orthographic height near clip"))
+                auto& camera = w.scene->cameras[index];
+                if (camera.node != w.selected)
                     continue;
                 bool ortho = camera.projection == int(CameraProjection::Orthographic);
-                if (ortho)
-                {
-                    UI::Property("View height");
-                    float height = 2.f * camera.orthoHalfSize.y;
-                    if (ImGui::DragFloat("##height", &height, .02f, .001f, 1e7f, "%.3f m",
-                                         ImGuiSliderFlags_AlwaysClamp))
-                    {
-                        camera.orthoHalfSize *= height / (2.f * camera.orthoHalfSize.y);
-                        w.dirty = true;
-                    }
-                }
-                else
-                {
-                    UI::Property("Vertical FOV");
-                    w.dirty |=
-                        ImGui::SliderAngle("##fov", &camera.fov, 1.f, 179.f, "%.1f deg", ImGuiSliderFlags_AlwaysClamp);
-                }
-                UI::Property("Near clip");
-                w.dirty |=
-                    ImGui::DragFloat("##near", &camera.nearClip, .001f, .001f, ortho ? camera.farClip * .999f : FLT_MAX,
-                                     "%.3f m", ImGuiSliderFlags_AlwaysClamp);
+                if (sections.Show("Camera", "lens vertical FOV orthographic height near clip") &&
+                    SceneProjectionProperties(camera, ortho))
+                    w.CameraEdited(index, nullptr, false);
+                if (sections.Show("Physical lens", lensSearch) && PhysicalLensProperties(w, camera.lens))
+                    w.CameraEdited(index, nullptr, true);
             }
             for (auto& item : w.scene->lights)
             {

@@ -18,7 +18,7 @@ namespace Foundation::RHI {
     using RHIClearDepthStencil = Pair<float, uint32_t>;
 
     enum class RHIAttachmentLoadOp  { Load, Clear, DontCare };
-    enum class RHIAttachmentStoreOp { Store, DontCare };
+    enum class RHIAttachmentStoreOp { Store, DontCare, None };
 
     struct RHIColorAttachmentLoad
     {

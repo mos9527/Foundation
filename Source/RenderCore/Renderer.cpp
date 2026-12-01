@@ -433,10 +433,23 @@ void Renderer::BindDescriptorSetRead(PassHandle pass, StringView bind_point, RHI
         bind_point, layout, -1, binding_index, set_name.empty() ? bind_point : set_name);
 }
 
+// Use the attachment-compatible layout for graph-owned depth descriptors, including when
+// a shader samples only a subset of the mips or layers of a read-only depth attachment.
+static RHITextureLayout SampledLayout(RHITextureDesc const& image)
+{
+    return (image.usage & RHITextureUsageBits::DepthStencil) ? RHITextureLayout::DepthStencilReadOnly
+                                                            : RHITextureLayout::ShaderReadOnly;
+}
+
 void Renderer::BindTextureSRV(PassHandle pass, ResourceHandle texture, StringView bind_point, RHIPipelineStage stage,
                               RHITextureViewDesc const& desc) const
 {
-    ResourceHandle view = BindTextureShaderView(pass, texture, stage, desc, false);
+    CHECK(mState == State::Setup && desc.range.IsValid());
+    auto const& definition = mSetup->trackedResources[texture].desc;
+    auto const* image = definition.GetIf<RHITextureDesc>();
+    DeclareTextureAccess(pass, texture, stage, desc.range, RHIResourceAccessBits::ShaderRead,
+                         SampledLayout(image ? *image : definition.Get<RHITexture*>()->mDesc));
+    ResourceHandle view = CreateTextureView(pass, texture, desc);
     mSetup->trackedPasses[pass].textureBindings.emplace_back(view, RHIDescriptorType::SampledImage, bind_point);
     mSetup->bindingCounts[RHIDescriptorType::SampledImage]++;
 }
@@ -1209,7 +1222,7 @@ void Renderer::BuildPipelineState(PassHandle pass)
                                      .type = type,
                                      .images = {{{.imageView = view,
                                                   .layout = type == SampledImage
-                                                      ? RHITextureLayout::ShaderReadOnly
+                                                      ? SampledLayout(view->GetTexture()->mDesc)
                                                       : RHITextureLayout::General}}}});
                             }
                             break;
@@ -1319,6 +1332,8 @@ void Renderer::BuildPipelineState(PassHandle pass)
         {
             auto& [dsv_handle, desc] = mSetup->trackedViews[tracked.dsv];
             pso_desc.depthStencil.depthFormat = desc.format;
+            if (tracked.isDepthReadOnly)
+                pso_desc.depthStencil.depthWrite = false;
         }
         else
         {
@@ -2514,8 +2529,8 @@ void Renderer::CmdBeginGraphics(PassHandle pass, RHICommandList* cmd, RHIExtent2
         cmd->BeginGraphics({.colorAttachments = rtvs,
                             .depthAttachment = {.imageView = DerefTextureView(tpass.dsv),
                                                 .imageLayout = tpass.isDepthReadOnly ? RHITextureLayout::DepthStencilReadOnly : RHITextureLayout::DepthStencil,
-                                                .loadOp = dsv_load.loadOp,
-                                                .storeOp = tpass.isDepthReadOnly ? RHIAttachmentStoreOp::DontCare : RHIAttachmentStoreOp::Store,
+                                                .loadOp = tpass.isDepthReadOnly ? RHIAttachmentLoadOp::Load : dsv_load.loadOp,
+                                                .storeOp = tpass.isDepthReadOnly ? RHIAttachmentStoreOp::None : RHIAttachmentStoreOp::Store,
                                                 .clearDepthStencil = dsv_load.clearValue},
                             .width = extent.x,
                             .height = extent.y});

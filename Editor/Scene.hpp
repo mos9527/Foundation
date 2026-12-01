@@ -91,12 +91,18 @@ namespace Editor
         bool mute{};
         Vector<Strip> strips{GLOBAL_ALLOC};
     };
+    struct PhysicalLens
+    {
+        bool dof{};
+        float sensor{36}, fstop{2.8f}, focus{10};
+        uint32_t blades{};
+        float bladeRotation{}, apertureRatio{1};
+    };
     struct SceneCamera
     {
         int node;
-        float fov, nearClip, sensor, fstop, focus;
-        unsigned blades{};
-        float bladeRotation{}, apertureRatio{1};
+        float fov, nearClip;
+        PhysicalLens lens{};
         int projection{};
         float2 orthoHalfSize{};
         float farClip{};

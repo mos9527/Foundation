@@ -505,19 +505,31 @@ namespace Editor
             if (visible[i] != 2)
                 continue;
             auto& src = d.nodes[i];
-            if (src.camera && src.camera->type == cgltf_camera_type_perspective)
+            if (src.camera && (src.camera->type == cgltf_camera_type_perspective ||
+                               src.camera->type == cgltf_camera_type_orthographic))
             {
-                auto& c = *src.camera;
-                cameras.push_back({i, c.data.perspective.yfov, c.data.perspective.znear, c.lens.sensor_size,
-                                   c.has_lens ? c.lens.fstop : 0, c.lens.focus_distance, c.lens.aperture_blades,
-                                   c.lens.aperture_rotation, c.has_lens ? c.lens.aperture_ratio : 1.f});
-            }
-            else if (src.camera && src.camera->type == cgltf_camera_type_orthographic)
-            {
-                auto const& c = src.camera->data.orthographic;
-                cameras.push_back({.node = i, .fov = radians(60.f), .nearClip = c.znear, .sensor = 36.f,
-                                   .projection = int(CameraProjection::Orthographic), .orthoHalfSize = {c.xmag, c.ymag},
-                                   .farClip = c.zfar});
+                auto const& c = *src.camera;
+                SceneCamera camera{.node = i};
+                if (c.type == cgltf_camera_type_orthographic)
+                {
+                    auto const& ortho = c.data.orthographic;
+                    camera.fov = radians(60.f);
+                    camera.nearClip = ortho.znear;
+                    camera.farClip = ortho.zfar;
+                    camera.projection = int(CameraProjection::Orthographic);
+                    camera.orthoHalfSize = {ortho.xmag, ortho.ymag};
+                }
+                else
+                {
+                    camera.fov = c.data.perspective.yfov;
+                    camera.nearClip = c.data.perspective.znear;
+                }
+                if (c.has_lens)
+                    camera.lens = {.dof = c.lens.fstop > 0, .sensor = c.lens.sensor_size,
+                                   .fstop = c.lens.fstop > 0 ? c.lens.fstop : camera.lens.fstop,
+                                   .focus = c.lens.focus_distance, .blades = c.lens.aperture_blades,
+                                   .bladeRotation = c.lens.aperture_rotation, .apertureRatio = c.lens.aperture_ratio};
+                cameras.push_back(camera);
             }
             if (src.light)
             {

@@ -366,7 +366,7 @@ void PathTrace<S : ISampler>(uint2 pix, uint subSample, inout S rng)
     const int supportDebugViewFlags = int(uint32_t(ViewFlagsBits.BaseColor) | uint32_t(ViewFlagsBits.Normal) |
                                           uint32_t(ViewFlagsBits.Position) | uint32_t(ViewFlagsBits.TextureLOD));
     bool hasAnyDebugView = (globalParams.dbgViewFlags & supportDebugViewFlags) != 0u;
-    CameraRay cameraRay = GenerateCameraRay(pix, rng, hasAnyDebugView);
+    CameraRay cameraRay = GenerateCameraRay(pix, rng, true, hasAnyDebugView);
     RayDesc ray = cameraRay.ray;
     RayCone currentRayCone = cameraRay.rayCone;
     uint primaryInstance = INSTANCE_NO_HIT;

@@ -99,13 +99,13 @@ namespace Editor
 
     bool Workspace::DrawNavigation(int index, ImVec2 origin, ImVec2 size)
     {
-        constexpr int count = 4;
+        auto& v = views.at(index);
+        int count = v.pipeline == Pipeline::Realtime ? 3 : 4;
         float margin = UI::Pixels(7), side = UI::Pixels(74), button = UI::Pixels(23), gap = UI::Pixels(2);
         bool vertical = size.y >= side + (button + gap) * count + 3 * margin;
         if (size.x < 2 * margin + (vertical ? side : count * (button + gap)) || size.y < side + button + 3 * margin)
             return false;
 
-        auto& v = views.at(index);
         auto resume = ImGui::GetCursorScreenPos();
         ImVec2 corner{origin.x + size.x - side - margin, origin.y + margin};
         bool capture = Orientation(v, *scene, selected, corner, side);
@@ -169,6 +169,11 @@ namespace Editor
                                   : v.sceneCamera >= 0 ? "Return to editor camera"
                                                        : "Look through scene camera");
 
+        if (v.pipeline == Pipeline::Realtime)
+        {
+            ImGui::SetCursorScreenPos(resume);
+            return capture;
+        }
         bool ortho = v.ubo.cameraProjection == to_integer(CameraProjection::Orthographic);
         if (control("##Projection", ortho))
         {

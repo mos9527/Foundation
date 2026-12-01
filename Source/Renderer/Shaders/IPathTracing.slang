@@ -600,13 +600,13 @@ float3 GenerateFisheyeRayDirection(float2 pixelSample)
 }
 
 // TODO UBO should supply jitter instead
-float3 GeneratePrimaryRayDirection(float2 pixelSample)
+float3 GeneratePrimaryRayDirection(float2 pixelSample, bool referenceCamera)
 {
-    if (IsPanoramicCamera())
+    if (referenceCamera && IsPanoramicCamera())
         return GeneratePanoramicRayDirection(pixelSample);
-    if (globalParams.cameraProjection == uint32_t(CameraProjection::Panini))
+    if (referenceCamera && globalParams.cameraProjection == uint32_t(CameraProjection::Panini))
         return GeneratePaniniRayDirection(pixelSample);
-    if (globalParams.cameraProjection == uint32_t(CameraProjection::Fisheye))
+    if (referenceCamera && globalParams.cameraProjection == uint32_t(CameraProjection::Fisheye))
         return GenerateFisheyeRayDirection(pixelSample);
 
     return PTPinholeRayDirection(pixelSample, float2(globalParams.fbWidth, globalParams.fbHeight),
@@ -617,12 +617,6 @@ float WorldToNDCDepth(float3 worldPosition)
 {
     float4 clipPosition = mul(mul(globalParams.proj, globalParams.view), float4(worldPosition, 1.0f));
     return saturate(clipPosition.z / clipPosition.w);
-}
-
-float3 GeneratePrimaryRay<S : ISampler>(uint2 pixel, inout S rng)
-{
-    float2 jitter = lerp(float2(-0.5f), float2(0.5f), rng.sample2D());
-    return GeneratePrimaryRayDirection(float2(pixel) + jitter + 0.5f);
 }
 
 float2 SampleAnamorphicLens(float2 u)
@@ -647,9 +641,13 @@ RayDesc MakeCameraRay(float3 direction, float2 lensSample)
     // Simple Physical Lens
     // https://www.pbr-book.org/4ed/Cameras_and_Film/Projective_Camera_Models#fragment-Computepointonplaneoffocus-0
     // https://github.com/nvpro-samples/vk_gltf_renderer/blob/master/shaders/gltf_pathtrace.slang#L922
-    if (!IsPanoramicCamera() && globalParams.aperture > EPS)
+    if (any(lensSample != 0.0f))
     {
         float3 focalPoint = globalParams.focalDistance * ray.Direction;
+        // Perspective focus distance is measured along the optical axis. Intersect the ray
+        // with that plane so off-axis subjects at the same view depth stay in focus.
+        if (globalParams.cameraProjection == uint(CameraProjection::Perspective))
+            focalPoint /= max(dot(ray.Direction, globalParams.camDirection.xyz), EPS);
         float3 T = normalize(mul(globalParams.inverseView, float4(1, 0, 0, 0)).xyz);
         float3 B = normalize(mul(globalParams.inverseView, float4(0, 1, 0, 0)).xyz);
         float3 lensPoint = lensSample.x * T + lensSample.y * B;
@@ -660,11 +658,11 @@ RayDesc MakeCameraRay(float3 direction, float2 lensSample)
     return ray;
 }
 
-CameraRay GenerateCameraRay<S : ISampler>(uint2 pixel, inout S rng, bool debugView = false)
+CameraRay GenerateCameraRay<S : ISampler>(uint2 pixel, inout S rng, bool referenceCamera, bool debugView)
 {
     float2 pixelSample = PTSampleCameraPixel(pixel, rng, debugView);
     CameraRay cameraRay;
-    if (globalParams.cameraProjection == uint32_t(CameraProjection::Orthographic))
+    if (referenceCamera && globalParams.cameraProjection == uint32_t(CameraProjection::Orthographic))
     {
         float2 halfExtent = globalParams.cameraTanHalfFov;
         float3 origin = float3(CameraNDC(pixelSample) * halfExtent, 0.0f);
@@ -678,12 +676,12 @@ CameraRay GenerateCameraRay<S : ISampler>(uint2 pixel, inout S rng, bool debugVi
         return cameraRay;
     }
     float2 lensSample = float2(0.0f);
-    if (!debugView && !IsPanoramicCamera() && globalParams.aperture > EPS)
+    if (referenceCamera && !debugView && !IsPanoramicCamera() && globalParams.aperture > EPS)
         lensSample = SampleAnamorphicLens(rng.sample2D()) * globalParams.aperture;
-    cameraRay.ray = MakeCameraRay(GeneratePrimaryRayDirection(pixelSample), lensSample);
+    float3 p0 = GeneratePrimaryRayDirection(pixelSample, referenceCamera);
+    cameraRay.ray = MakeCameraRay(p0, lensSample);
     cameraRay.rayCone.width = 0.0f;
-    float3 p0 = GeneratePrimaryRayDirection(pixelSample);
-    float3 p1 = GeneratePrimaryRayDirection(pixelSample + float2(1.0f, 0.0f));
+    float3 p1 = GeneratePrimaryRayDirection(pixelSample + float2(1.0f, 0.0f), referenceCamera);
     cameraRay.rayCone.spreadSlope = 2.0f * length(p1 - p0) / max(length(p1 + p0), EPS);
 
     if ((kCompileOptions & uint32_t(PTCompileOptionsBits.ForceTextureLOD0)) != 0)

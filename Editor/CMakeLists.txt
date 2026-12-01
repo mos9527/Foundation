@@ -17,7 +17,7 @@ FetchContent_GetProperties(imgui SOURCE_DIR editor_imgui_source_dir)
 configure_file("${editor_imgui_source_dir}/misc/fonts/Roboto-Medium.ttf" "${DERIVED_DATA_DIR}/Fonts/Roboto-Medium.ttf" COPYONLY)
 configure_file("Data/Icons/SceneIcons.png" "${DERIVED_DATA_DIR}/Icons/SceneIcons.png" COPYONLY)
 include(slangc_compile)
-foreach(shader IN ITEMS EditorDisplay EditorPick EditorLightBVH)
+foreach(shader IN ITEMS EditorDisplay EditorPick EditorLightBVH EditorFocusGuide)
     slangc_compile(Shader_${shader} SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/${shader}.slang" OUTPUT_DIR "${SHADER_BUILD_DIR}"
         INCLUDE_DIRS "${FOUNDATION_ROOT_DIR}/Source/Renderer/Shaders")
     add_dependencies(Editor Shader_${shader})

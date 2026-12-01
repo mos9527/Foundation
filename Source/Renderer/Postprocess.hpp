@@ -47,6 +47,7 @@ struct BloomConfig
 };
 
 [[nodiscard]] Feature MotionBlurFeature(MotionBlurConfig const* config);
+[[nodiscard]] Feature DepthOfFieldFeature();
 [[nodiscard]] Feature BloomFeature(BloomConfig const* config);
 
 enum class ViewLUTDomain

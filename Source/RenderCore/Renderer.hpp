@@ -1022,7 +1022,7 @@ namespace Foundation::RenderCore
          * @brief Binds a texture as a Depth-Stencil View for a graphics pass.
          *
          * Only one DSV may be active per pass. Layout transitions include depth / stencil write or read.
-         * Returns the created/assigned view handle (auto-created if needed).
+         * A read-only DSV preserves depth and can also be sampled via BindTextureSRV in the same pass.
          *
          * This can be automatically bound to the pipeline with CmdBeginGraphics().
          */

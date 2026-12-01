@@ -37,7 +37,8 @@ Layered PBR material interface based on the [OpenPBR model](https://academysoftw
 - Path-traced Chiang Hair/fur shading
 - Curve rendering for hair/fur, etc
 - Importance sampled environment maps
-- Anamorphic physical lens
+- Anamorphic physical lens sampling in progressive PT
+- A perspective camera’s focal plane appears while you adjust its **Physical lens** depth-of-field settings or drag the focus distance in the viewport. The guide disappears when the edit ends.
 - Area, point, spot, and directional lights
 - Context-dependent Light BVH sampling for analytical lights
 - LightBVH for spatially aware light sampling
@@ -47,12 +48,14 @@ Layered PBR material interface based on the [OpenPBR model](https://academysoftw
 - GPU-driven mesh shader pipeline with hierarchical continuous LOD
 - Two-phase meshlet occlusion culling
 - Optional RT Shadows
+- Camera-driven post-processing depth of field
 
 ### Realtime Path Tracer
 - Very much WIP. For now.
 - Basic PBR material support
 - [SHARC](https://github.com/NVIDIA-RTX/SHARC) integration
-- NVIDIA NRD RELAX denoising for diffuse and specular radiance. Perspective pinhole cameras can reuse history across camera motion in static scenes. Transmissive materials use their IOR and roughness for Fresnel reflection and refraction. RELAX filters both in the specular AOV using the motion of the glass surface. Visible emitters, background pixels, and non-perspective camera views use their traced radiance.
+- Perspective pinhole tracing with camera-driven depth of field after denoising.
+- NVIDIA NRD RELAX denoising for diffuse and specular radiance. Camera motion in static scenes can reuse history. Transmissive materials use their IOR and roughness for Fresnel reflection and refraction. RELAX filters both in the specular AOV using the motion of the glass surface. Visible emitters and background pixels use their traced radiance.
 
 Examples
 ---
