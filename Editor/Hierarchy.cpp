@@ -18,7 +18,8 @@ namespace Editor
             JointNode = 1 << 9,
             MeshNode = 1 << 10,
             GroupNode = 1 << 11,
-            EmptyNode = 1 << 12
+            EmptyNode = 1 << 12,
+            CurveNode = 1 << 13
         };
 
         constexpr struct
@@ -29,6 +30,7 @@ namespace Editor
         } nodeTypes[] = {{"camera", CameraNode, SceneIcon::Camera},
                          {"joint", JointNode, SceneIcon::Joint},
                          {"mesh", MeshNode, SceneIcon::Mesh},
+                         {"curve", CurveNode, SceneIcon::Curve},
                          {"group", GroupNode, SceneIcon::OpenGroup},
                          {"empty", EmptyNode, SceneIcon::Empty}};
 
@@ -132,7 +134,7 @@ namespace Editor
         if (ImGui::InputTextWithHint("##Filter", "Filter scene (e.g. t:light)", filter.query, sizeof(filter.query)))
             filter.Build();
         ImGui::SetItemTooltip("Combine a name and type (t:light Key) or include several types (t:mesh t:camera).\n"
-                              "Object types include light, camera, joint, mesh, group and empty.\n"
+                              "Object types include light, camera, joint, mesh, curve, group and empty.\n"
                               "Use t:directional, t:point, t:spot, t:disk or t:rect for a light shape.");
         size_t matches = 0;
         ImGui::PushStyleColor(ImGuiCol_ChildBg, ImGui::GetStyleColorVec4(ImGuiCol_WindowBg));
@@ -140,7 +142,7 @@ namespace Editor
         {
             hierarchyTypes.assign(scene->nodes.size(), 0);
             for (auto const& mesh : scene->meshes)
-                hierarchyTypes[mesh.node] |= MeshNode;
+                hierarchyTypes[mesh.node] |= mesh.curve ? CurveNode : MeshNode;
             for (auto const& camera : scene->cameras)
                 hierarchyTypes[camera.node] |= CameraNode;
             for (auto const& light : scene->lights)

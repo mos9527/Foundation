@@ -15,13 +15,15 @@ namespace Editor
             int axis, sign;
         };
 
-        bool Orientation(CameraView& view, SceneData const& scene, ImVec2 corner, float side)
+        bool Orientation(CameraView& view, SceneData const& scene, int selected, ImVec2 corner, float side)
         {
             auto& io = ImGui::GetIO();
             auto* draw = ImGui::GetWindowDrawList();
             ImVec2 center{corner.x + side * .5f, corner.y + side * .5f};
             ImGui::SetCursorScreenPos(corner);
             bool clicked = ImGui::InvisibleButton("Orbit axes", {side, side});
+            if (ImGui::IsItemActivated())
+                view.SetOrbitSelection(scene, selected);
             bool hovered = ImGui::IsItemHovered(), active = ImGui::IsItemActive();
             draw->AddCircleFilled(center, side * .5f,
                                   ImGui::GetColorU32(ImGuiCol_FrameBg, hovered || active ? .9f : .65f));
@@ -70,7 +72,6 @@ namespace Editor
             if (active && ImGui::IsMouseDragging(0) && (io.MouseDelta.x || io.MouseDelta.y))
             {
                 view.BeginNavigation(scene);
-                view.RestoreOrbitDistance();
                 view.Orbit(io.MouseDelta, false);
             }
             else if (hit)
@@ -84,7 +85,6 @@ namespace Editor
                 if (clicked && !ImGui::IsMouseDragPastThreshold(0))
                 {
                     view.BeginNavigation(scene);
-                    view.RestoreOrbitDistance();
                     float3 up = hit->axis == 1 ? float3(0, 0, -back.y) : float3(0, 1, 0);
                     view.rotation = quatLookAtRH(-back, up);
                     view.SetProjection(int(CameraProjection::Orthographic));
@@ -108,7 +108,7 @@ namespace Editor
         auto& v = views.at(index);
         auto resume = ImGui::GetCursorScreenPos();
         ImVec2 corner{origin.x + size.x - side - margin, origin.y + margin};
-        bool capture = Orientation(v, *scene, corner, side);
+        bool capture = Orientation(v, *scene, selected, corner, side);
         if (ImGui::IsItemActivated())
             Focus(index);
         float right = origin.x + size.x - margin;

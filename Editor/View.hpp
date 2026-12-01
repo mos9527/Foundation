@@ -5,6 +5,7 @@
 #include <Renderer/Rasterizer/GTAO.hpp>
 #include <Renderer/Rasterizer/TAA.hpp>
 #include <Renderer/Tables/Matcaps.hpp>
+#include <optional>
 #include "Scene.hpp"
 
 namespace Editor
@@ -37,6 +38,7 @@ namespace Editor
     enum class LeftDrag
     {
         None,
+        PendingClick,
         Orbit,
         Fly
     };
@@ -44,7 +46,7 @@ namespace Editor
     {
         float3 target{0, 1.35f, 0};
         quat rotation{quat(float3(-.18f, .38f, 0))};
-        float distance{5.8f}, fov{60}, nearClip{.1f}, orbitDistance{1}, orthoHalfHeight{1};
+        float distance{5.8f}, fov{60}, nearClip{.1f}, orthoHalfHeight{1};
         bool dof{};
         float fstop{2.8f}, sensor{36};
         int sceneCamera{-1}, lastSceneCamera{-1}, projection{};
@@ -92,10 +94,11 @@ namespace Editor
         String name;
         LeftDrag leftDrag{LeftDrag::None};
         bool panDrag{}, tracePaused{};
+        std::optional<float3> orbitPivot;
         void FrameCamera(Transform const& pose);
         void BindCamera(int camera);
         void BeginNavigation(SceneData const& scene);
-        void RestoreOrbitDistance();
+        void SetOrbitSelection(SceneData const& scene, int node);
         void SetProjection(int next);
         void Orbit(ImVec2 delta, bool keepEye);
         void Pan(ImVec2 delta, float viewportHeight);

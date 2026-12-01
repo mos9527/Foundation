@@ -126,25 +126,77 @@ namespace Editor
         std::erase_if(cameras, removedNode);
         return cameraMap;
     }
-    float3 Mesh::PosedPosition(size_t vertex) const
+    bool Curve::Upload(GPUScene& gpu, GeometryHandle& geometry) const
     {
-        if (skin < 0)
-            return vertices[vertex].position;
-        auto const& p = packed[vertex].position;
-        return {dequantizeFP16(p[0]), dequantizeFP16(p[1]), dequantizeFP16(p[2])};
+        size_t const bytesPerLeaf = 8 * sizeof(FCurveDOTSVertex) + 12 * sizeof(uint32_t) + sizeof(FCurveLeaf);
+        if (leaves.empty() || leaves.size() > (UINT32_MAX - sizeof(GSCurveSet)) / bytesPerLeaf)
+            return false;
+        Vector<FCurveDOTSVertex> vertices(GLOBAL_ALLOC);
+        Vector<uint32_t> indices(GLOBAL_ALLOC);
+        vertices.reserve(8 * leaves.size());
+        indices.reserve(12 * leaves.size());
+        auto pack = [](float3 p)
+        { return FCurveDOTSVertex{{quantizeFP16(p.x), quantizeFP16(p.y), quantizeFP16(p.z), 0}}; };
+        // Two orthogonal quads per leaf. The shaders recover the leaf from vertexID / 8 or primitiveID / 4.
+        constexpr float radiusScale = 1.1107207345f; // (pi/4) / sin(pi/4) for volume-compensated DOTS
+        for (auto const& leaf : leaves)
+        {
+            float3 s, t;
+            CoordinateSystem(normalize(leaf.p1 - leaf.p0), s, t);
+            for (auto side : {s, t})
+            {
+                auto base = uint32_t(vertices.size());
+                vertices.push_back(pack(leaf.p0 + side * (leaf.r0 * radiusScale)));
+                vertices.push_back(pack(leaf.p1 + side * (leaf.r1 * radiusScale)));
+                vertices.push_back(pack(leaf.p1 - side * (leaf.r1 * radiusScale)));
+                vertices.push_back(pack(leaf.p0 - side * (leaf.r0 * radiusScale)));
+                indices.insert(indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+            }
+        }
+        Vector<unsigned char> payload(GLOBAL_ALLOC);
+        payload.reserve(leaves.size() * bytesPerLeaf);
+        MemoryBlobSerializer serializer(payload);
+        FSerializedCurve data{.bounds = bounds,
+                              .vertices = serializer.AppendArray(vertices),
+                              .indices = serializer.AppendArray(indices),
+                              .leaves = serializer.AppendArray(leaves)};
+        auto blobs = serializer.Deserializer();
+        if (gpu.Upload(&blobs, data, geometry) != GPUScene::Result::InProgress)
+            return false;
+        gpu.Join();
+        return gpu.Query(geometry) == GPUScene::Result::Ready;
+    }
+    FSerializedBounds Mesh::Bounds(mat4 const& transform) const
+    {
+        if (curve)
+        {
+            auto const& box = curve->bounds;
+            float3 center = transform * float4((box.min + box.max) * .5f, 1);
+            float3 half = (box.max - box.min) * .5f;
+            float3 extent = abs(float3(transform[0])) * half.x + abs(float3(transform[1])) * half.y +
+                abs(float3(transform[2])) * half.z;
+            return {center - extent, center + extent};
+        }
+        auto bounds = FSerializedBounds::Empty();
+        for (size_t i = 0; i < vertices.size(); ++i)
+        {
+            auto pos = vertices[i].position;
+            if (skin >= 0)
+            {
+                auto const& p = packed[i].position;
+                pos = {dequantizeFP16(p[0]), dequantizeFP16(p[1]), dequantizeFP16(p[2])};
+            }
+            bounds += float3(transform * float4(pos, 1));
+        }
+        return bounds;
     }
     float3 SceneData::GeometryCenter(int node) const
     {
-        float3 lo(FLT_MAX), hi(-FLT_MAX);
+        auto bounds = FSerializedBounds::Empty();
         for (auto const& mesh : meshes)
             if (mesh.node == node)
-                for (size_t i = 0; i < mesh.vertices.size(); ++i)
-                {
-                    auto p = mesh.PosedPosition(i);
-                    lo = min(lo, p);
-                    hi = max(hi, p);
-                }
-        return (lo + hi) * .5f;
+                bounds += mesh.Bounds(mat4(1));
+        return (bounds.min + bounds.max) * .5f;
     }
     void SceneLight::SetType(uint32_t type)
     {
@@ -243,7 +295,7 @@ namespace Editor
     {
         if (meshes.empty())
         {
-            error = "The scene contains no supported triangle geometry.";
+            error = "The scene contains no supported triangle or curve geometry.";
             return false;
         }
         if (lights.empty())
@@ -271,6 +323,15 @@ namespace Editor
         }
         for (auto& m : meshes)
         {
+            if (m.curve)
+            {
+                if (!m.curve->Upload(*gpu, m.geometry))
+                {
+                    error = Format("Could not upload curves for {}.", nodes[m.node].name);
+                    return false;
+                }
+                continue;
+            }
             if (UsesMeshlets(m))
             {
                 FImportedMesh mesh(GLOBAL_ALLOC);
@@ -304,7 +365,7 @@ namespace Editor
         gpu->BeginDynamicUpdate();
         for (auto& m : meshes)
         {
-            if (UsesMeshlets(m) || (!initial && m.skin < 0))
+            if (m.curve || UsesMeshlets(m) || (!initial && m.skin < 0))
                 continue;
             auto& palette = m.palette;
             palette.clear();

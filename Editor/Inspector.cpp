@@ -587,11 +587,10 @@ namespace Editor
             if (v.sceneCamera < 0 && sections.Show("Navigation", "orbit fly WASD move speed controls", false))
             {
                 FloatProperty("Move speed", v.moveSpeed, .1f, 50, "%.1f", ImGuiSliderFlags_Logarithmic);
-                ImGui::TextWrapped("Left drag to orbit. Hold the left button and press WASD to fly. Move the mouse to "
-                                   "look around, then release the button to finish. Hold Shift for 4x speed.");
-                ImGui::TextWrapped("Right drag to pan. Scroll to zoom.");
-                if (!w.animation)
-                    ImGui::TextWrapped("Space switches between orbit and fly.");
+                ImGui::TextWrapped("Hold the left mouse button to fly. Move the mouse to look around and use WASD "
+                                   "to move. Hold Shift for 4x speed.");
+                ImGui::TextWrapped("Alt + left drag or drag the axis gizmo to orbit the selection. "
+                                   "Right drag to pan. Scroll to zoom.");
             }
             if (!ortho && v.sceneCamera < 0 && v.pipeline != Pipeline::Raster &&
                 sections.Show("Depth of field", "lens F-stop sensor focus distance blades aperture", false))

@@ -8,7 +8,8 @@ namespace Editor
     {
         constexpr int spriteSize = 128, smallSize = 28, gutter = 2;
         constexpr int stride = spriteSize + 2 * gutter, smallStride = smallSize + 2 * gutter;
-        constexpr int columns = 4, rows = 3, width = columns * stride, height = rows * stride;
+        constexpr int columns = 4, rows = 3, width = columns * stride, smallRowY = rows * stride;
+        constexpr int height = smallRowY + smallStride;
     } // namespace
 
     void SceneIconAtlas::Load(RHIDevice* device, StringView path)
@@ -31,9 +32,9 @@ namespace Editor
         int x = col * stride + gutter, y = row * stride + gutter, size = spriteSize;
         if ((max.y - min.y) * ImGui::GetIO().DisplayFramebufferScale.y <= smallSize)
         {
-            // The last full-size cell contains the prefiltered small sprites in the same order.
-            x = (columns - 1) * stride + gutter + col * smallStride + gutter;
-            y = (rows - 1) * stride + gutter + row * smallStride + gutter;
+            // The strip beneath the full-size cells holds the prefiltered hierarchy icons.
+            x = int(icon) * smallStride + gutter;
+            y = smallRowY + gutter;
             size = smallSize;
         }
         ImGui::GetWindowDrawList()->AddImage(image, min, max, {float(x) / width, float(y) / height},

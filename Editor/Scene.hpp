@@ -34,6 +34,12 @@ namespace Editor
         Vector<int> joints{GLOBAL_ALLOC};
         Vector<mat4> inverseBind{GLOBAL_ALLOC};
     };
+    struct Curve
+    {
+        Vector<FCurveLeaf> leaves{GLOBAL_ALLOC};
+        FSerializedBounds bounds{FSerializedBounds::Empty()};
+        bool Upload(GPUScene& gpu, GeometryHandle& geometry) const;
+    };
     struct Mesh
     {
         int node{}, material{}, skin{-1};
@@ -44,7 +50,8 @@ namespace Editor
         Vector<float4> weights{GLOBAL_ALLOC};
         Vector<mat4> palette{GLOBAL_ALLOC};
         Vector<FQVertex> packed{GLOBAL_ALLOC};
-        float3 PosedPosition(size_t vertex) const;
+        SharedPtr<const Curve> curve;
+        FSerializedBounds Bounds(mat4 const& transform) const;
     };
     enum class ChannelPath
     {

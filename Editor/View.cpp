@@ -440,14 +440,6 @@ namespace Editor
         }
         BindCamera(-1);
     }
-    void CameraView::RestoreOrbitDistance()
-    {
-        if (distance == 0)
-        {
-            distance = orbitDistance;
-            target -= rotation * float3(0, 0, distance);
-        }
-    }
     void CameraView::SetProjection(int next)
     {
         if (next == projection)
@@ -455,13 +447,18 @@ namespace Editor
         float tanHalfFov = std::tan(radians(fov) * .5f);
         if (next == int(CameraProjection::Orthographic))
         {
-            RestoreOrbitDistance();
             orthoHalfHeight = distance * tanHalfFov;
         }
         else if (projection == int(CameraProjection::Orthographic))
             distance = orthoHalfHeight / tanHalfFov;
         projection = next;
         reset = true;
+    }
+    void CameraView::SetOrbitSelection(SceneData const& scene, int node)
+    {
+        orbitPivot.reset();
+        if (node >= 0)
+            orbitPivot = float3(scene.nodes[node].world * float4(scene.GeometryCenter(node), 1));
     }
     void CameraView::Orbit(ImVec2 delta, bool keepEye)
     {
@@ -472,6 +469,11 @@ namespace Editor
             float3 offset(0, 0, distance);
             target += rotation * offset - next * offset;
         }
+        else if (orbitPivot)
+        {
+            // Rotate the camera's framing about the selection, preserving its position on screen.
+            target = *orbitPivot + (next * conjugate(rotation)) * (target - *orbitPivot);
+        }
         rotation = next;
         ubo.accumulatedFrames = 0;
     }
@@ -479,13 +481,12 @@ namespace Editor
     {
         float halfHeight = projection == int(CameraProjection::Orthographic)
             ? orthoHalfHeight
-            : (distance > 0 ? distance : orbitDistance) * std::tan(radians(fov) * .5f);
+            : distance * std::tan(radians(fov) * .5f);
         target += rotation * float3(-delta.x, delta.y, 0) * (2.f * halfHeight / viewportHeight);
         ubo.accumulatedFrames = 0;
     }
     void CameraView::Zoom(float steps)
     {
-        RestoreOrbitDistance();
         float& scale = projection == int(CameraProjection::Orthographic) ? orthoHalfHeight : distance;
         scale = std::clamp(scale * std::exp(-.12f * steps), .001f, 1e7f);
         ubo.accumulatedFrames = 0;

@@ -37,6 +37,68 @@ namespace Editor
             return Unit(cross(std::abs(n.y) < .9f ? float3(0, 1, 0) : float3(1, 0, 0), n), float3(1, 0, 0));
         }
 
+        cgltf_accessor const* CurveRadius(cgltf_primitive const& p)
+        {
+            if (p.type != cgltf_primitive_type_lines && p.type != cgltf_primitive_type_line_strip &&
+                p.type != cgltf_primitive_type_line_loop)
+                return nullptr;
+            for (size_t i = 0; i < p.attributes_count; ++i)
+            {
+                auto const& attr = p.attributes[i];
+                if (attr.type == cgltf_attribute_type_custom && attr.name && std::strcmp(attr.name, "_RADIUS") == 0)
+                    return attr.data;
+            }
+            return nullptr;
+        }
+
+        bool ReadCurve(cgltf_primitive const& p, cgltf_accessor const& radius, Curve& curve)
+        {
+            auto pos = cgltf_find_accessor(&p, cgltf_attribute_type_position, 0);
+            auto uv = cgltf_find_accessor(&p, cgltf_attribute_type_texcoord, 0);
+            if (!pos || pos->type != cgltf_type_vec3 || pos->count > UINT32_MAX ||
+                radius.type != cgltf_type_scalar || radius.count != pos->count ||
+                (uv && (uv->type != cgltf_type_vec2 || uv->count != pos->count)))
+                return false;
+            size_t count = p.indices ? p.indices->count : pos->count;
+            bool pairs = p.type == cgltf_primitive_type_lines, loop = p.type == cgltf_primitive_type_line_loop;
+            if (count < 2 || (pairs && count % 2))
+                return false;
+            size_t segments = pairs ? count / 2 : count - 1 + size_t(loop);
+            if (segments > UINT32_MAX / 12)
+                return false;
+
+            Vector<uint32_t> indices(GLOBAL_ALLOC);
+            if (p.indices)
+            {
+                indices.resize(count);
+                if (cgltf_accessor_unpack_indices(p.indices, indices.data(), sizeof(uint32_t), count) != count)
+                    return false;
+            }
+            auto positions = Values(pos), radii = Values(&radius), uvs = Values(uv);
+            curve.leaves.reserve(segments);
+            for (size_t i = 0; i < segments; ++i)
+            {
+                size_t a = pairs ? 2 * i : i, b = a + 1 == count ? 0 : a + 1;
+                if (p.indices)
+                {
+                    a = indices[a];
+                    b = indices[b];
+                }
+                if (a >= pos->count || b >= pos->count)
+                    return false;
+                float3 p0 = glm::make_vec3(&positions[3 * a]), p1 = glm::make_vec3(&positions[3 * b]);
+                float r0 = std::max(0.f, radii[a]), r1 = std::max(0.f, radii[b]);
+                if (dot(p1 - p0, p1 - p0) <= 1e-12f || (r0 == 0 && r1 == 0))
+                    continue;
+                curve.leaves.push_back({p0, r0, p1, r1, uv ? uvs[2 * a] : 0.f, uv ? uvs[2 * b] : 0.f});
+                curve.bounds += p0 - r0;
+                curve.bounds += p0 + r0;
+                curve.bounds += p1 - r1;
+                curve.bounds += p1 + r1;
+            }
+            return true;
+        }
+
         bool ReadMesh(cgltf_primitive const& p, Mesh& m, size_t jointCount)
         {
             auto attr = [&](cgltf_attribute_type kind) { return cgltf_find_accessor(&p, kind, 0); };
@@ -449,15 +511,30 @@ namespace Editor
             for (size_t j = 0; j < src.mesh->primitives_count; j++)
             {
                 auto& p = src.mesh->primitives[j];
-                if (p.type < cgltf_primitive_type_triangles || p.type > cgltf_primitive_type_triangle_fan)
-                    continue;
                 Mesh m{.node = i,
-                       .material = p.material ? int(p.material - d.materials) + 1 : 0,
-                       .skin = src.skin ? int(src.skin - d.skins) : -1};
-                if (!ReadMesh(p, m, src.skin ? src.skin->joints_count : 0))
+                       .material = p.material ? int(p.material - d.materials) + 1 : 0};
+                if (auto radius = CurveRadius(p))
                 {
-                    error = Format("Invalid triangle mesh or skin on {}.", nodes[i].name);
-                    return false;
+                    auto curve = ConstructShared<Curve>(GLOBAL_ALLOC);
+                    if (!ReadCurve(p, *radius, *curve))
+                    {
+                        error = Format("Invalid curve geometry on {}.", nodes[i].name);
+                        return false;
+                    }
+                    if (curve->leaves.empty())
+                        continue;
+                    m.curve = std::move(curve);
+                }
+                else
+                {
+                    if (p.type < cgltf_primitive_type_triangles || p.type > cgltf_primitive_type_triangle_fan)
+                        continue;
+                    m.skin = src.skin ? int(src.skin - d.skins) : -1;
+                    if (!ReadMesh(p, m, src.skin ? src.skin->joints_count : 0))
+                    {
+                        error = Format("Invalid triangle mesh or skin on {}.", nodes[i].name);
+                        return false;
+                    }
                 }
                 meshes.push_back(std::move(m));
             }

@@ -16,7 +16,8 @@ namespace Editor
         Point,
         Spot,
         Disk,
-        Rect
+        Rect,
+        Curve
     };
 
     constexpr SceneIcon lightSceneIcons[] = {SceneIcon::Point, SceneIcon::Directional, SceneIcon::Point,
