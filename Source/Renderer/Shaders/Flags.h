@@ -107,7 +107,8 @@ SHARED_ENUM_END()
 SHARED_BITMASK_ENUM_BEGIN(GSInstanceFlags, uint32_t)
     Dynamic = 0x100u,
     Transmissive = 0x200u,
-    MixedTransmission = 0x400u
+    MixedTransmission = 0x400u,
+    Opaque = 0x800u
 SHARED_BITMASK_ENUM_END()
 
 SHARED_BITMASK_ENUM_BEGIN(GSLightFlags, uint32_t)

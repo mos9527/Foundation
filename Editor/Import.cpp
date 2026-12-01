@@ -173,11 +173,22 @@ namespace Editor
             }
             return !m.indices.empty();
         }
+        bool HasOpaqueAlpha(Span<const unsigned char> rgba, int sourceComponents)
+        {
+            // stb supplies alpha 255 for grayscale and RGB sources decoded as RGBA.
+            if (sourceComponents == 1 || sourceComponents == 3)
+                return true;
+            for (size_t alpha = 3; alpha < rgba.size(); alpha += 4)
+                if (rgba[alpha] != 255)
+                    return false;
+            return true;
+        }
+
         struct Images
         {
             cgltf_data& data;
             String dir;
-            Vector<SharedPtr<FTexture>>& textures;
+            Vector<SceneTexture>& textures;
             Map<Pair<size_t, bool>, uint32_t> cache{GLOBAL_ALLOC};
             Vector<unsigned char> Read(char const* uri, cgltf_buffer_view const* view)
             {
@@ -246,8 +257,9 @@ namespace Editor
                         tex.Initialize(gamma ? RHIResourceFormat::R8G8B8A8Srgb : RHIResourceFormat::R8G8B8A8Unorm,
                                        RHITextureDimension::E2D, w, h);
                         tex.bytes.assign(pixels.get(), pixels.get() + size_t(w) * h * 4);
+                        bool const opaqueAlpha = HasOpaqueAlpha(tex.bytes, components);
                         index = uint32_t(textures.size());
-                        textures.push_back(ConstructShared<FTexture>(GLOBAL_ALLOC, std::move(tex)));
+                        textures.push_back({ConstructShared<FTexture>(GLOBAL_ALLOC, std::move(tex)), opaqueAlpha});
                     }
                 }
                 cache.emplace(key, index);

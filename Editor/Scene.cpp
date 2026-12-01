@@ -311,7 +311,7 @@ namespace Editor
         }
         textureHandles.resize(textures.size());
         for (size_t i = 0; i < textures.size(); ++i)
-            if (gpu->Upload(*textures[i], textureHandles[i]) != GPUScene::Result::Ready)
+            if (gpu->Upload(*textures[i].image, textureHandles[i]) != GPUScene::Result::Ready)
             {
                 error = "Could not upload scene textures.";
                 return false;
@@ -422,6 +422,14 @@ namespace Editor
                                           .scale = tr.scale,
                                           .materialIndex = uint32_t(m.material),
                                           .resourceIndex = m.geometry.index};
+            if (uint32_t(m.material) < materials.size())
+            {
+                auto const& material = materials[m.material];
+                uint32_t const texture = material.baseColorTexture;
+                bool const opaqueAlpha = texture == UINT32_MAX || textures[texture].opaqueAlpha;
+                if (m.curve || (material.baseColorFactor.w >= 1.0f && opaqueAlpha))
+                    t.instances[idx].type |= to_integer(GSInstanceFlagsBits::Opaque);
+            }
             t.instanceMotionIDs[idx++] = m.geometry.index;
         }
         bool mapped = useEnvironmentMap && gpu->HasEnvironmentMap();

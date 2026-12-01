@@ -87,6 +87,7 @@ struct GSInstance
     uint32_t resourceOffset{UINT32_MAX}; // Mesh or curve set offset in Primitive buffer (bytes)
     uint32_t materialIndex{0u}; // In Material buffer (offset)
     uint32_t resourceIndex{UINT32_MAX}; // CPU side resource index, see @ref Geometry
+    // Set Opaque at scene submission for known full alpha coverage. EndScene clears it for glass.
     uint32_t type{kGSInstanceTypeMesh};
     uint32_t emissiveClusterOffset{UINT32_MAX};
 };

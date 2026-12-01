@@ -477,6 +477,8 @@ GPUScene::TLASBuildResult GPUScene::Details::BuildTLAS(RHICommandList* cmd, bool
         {
             res.mask = 0x01; // MESH_MASK
         }
+        if (src.type & to_integer(GSInstanceFlagsBits::Opaque))
+            res.flags |= RHIAccelerationGeometryInstanceFlagsBits::ForceOpaque;
         // Apply glTF T * R * S: scale in object space, then rotate.
         mat3 basis = transpose(mat3_cast(src.rotation) * mat3(scale(src.scale)));
         std::memcpy(res.transformBasisRowMajor[0], &basis[0], sizeof(float) * 3);

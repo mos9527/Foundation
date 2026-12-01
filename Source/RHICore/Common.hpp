@@ -397,5 +397,6 @@ namespace Foundation::RHI {
 
     BITMASK_ENUM_BEGIN(RHIAccelerationGeometryInstanceFlags, uint32_t)
         TriangleCullDisable = 1 << 0,
+        ForceOpaque = 1 << 1,
     BITMASK_ENUM_END()
 }

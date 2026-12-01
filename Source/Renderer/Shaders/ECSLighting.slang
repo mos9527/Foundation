@@ -111,7 +111,7 @@ float ShadowVisibility(uint2 pixel, float3 p, float3 n, float3 wi, float distanc
         ray.TMax = lengthToEmitter - EPS_TMin;
     }
     float visibility = 1.0f;
-    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_NON_OPAQUE> q;
+    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
     q.TraceRayInline(AS, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, kMeshMask | kCurveMask, ray);
     while (q.Proceed())
     {

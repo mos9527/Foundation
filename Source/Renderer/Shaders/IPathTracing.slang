@@ -798,7 +798,7 @@ float ShadowVisibility<S : ISampler>(float3 origin, float3 direction, float tMax
 
     float visibility = 1.0f;
     throughGlass = false;
-    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_NON_OPAQUE> q;
+    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
     q.TraceRayInline(TLAS, RAY_FLAG_NONE, kMeshMask | kCurveMask, ray);
     while (q.Proceed())
     {

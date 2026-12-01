@@ -118,13 +118,18 @@ namespace Editor
         void SetType(uint32_t type);
     };
 
+    struct SceneTexture
+    {
+        SharedPtr<const FTexture> image;
+        bool opaqueAlpha{};
+    };
     struct SceneData
     {
         bool Load(char const* path, String& error);
         void Append(SceneData&& incoming);
         Vector<int> DeleteSubtree(int root);
         float3 GeometryCenter(int node) const;
-        Vector<SharedPtr<FTexture>> textures{GLOBAL_ALLOC};
+        Vector<SceneTexture> textures{GLOBAL_ALLOC};
         SharedPtr<FTexture> environmentMap;
         bool useEnvironmentMap{true};
         bool emissiveNEE{true};
