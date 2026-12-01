@@ -318,6 +318,7 @@ namespace Editor
         for (size_t i = 0; i < d.materials_count; i++)
         {
             auto const& src = d.materials[i];
+            auto label = Label(src.name, "Material", i);
             auto m = materials.front();
             auto& p = src.pbr_metallic_roughness;
             m.baseColorFactor = glm::make_vec4(p.base_color_factor);
@@ -325,8 +326,20 @@ namespace Editor
             m.metallicFactor = p.metallic_factor;
             m.baseColorTexture = images.Texture(p.base_color_texture, true);
             m.metallicRoughnessTexture = images.Texture(p.metallic_roughness_texture, false);
+            if (src.has_pbr_specular_glossiness)
+            {
+                auto const& sg = src.pbr_specular_glossiness;
+                m.baseColorFactor = glm::make_vec4(sg.diffuse_factor);
+                m.roughnessFactor = 1.f - sg.glossiness_factor;
+                float specular = std::max({sg.specular_factor[0], sg.specular_factor[1], sg.specular_factor[2]});
+                constexpr float dielectricF0 = .04f;
+                m.metallicFactor = std::clamp((specular - dielectricF0) / (1.f - dielectricF0), 0.f, 1.f);
+                if (sg.diffuse_texture.texture)
+                    m.baseColorTexture = images.Texture(sg.diffuse_texture, true);
+            }
             m.normalTexture = images.Texture(src.normal_texture, false);
-            m.normalScale = src.normal_texture.scale;
+            if (src.normal_texture.texture)
+                m.normalScale = src.normal_texture.scale;
             m.emissiveFactor = glm::make_vec3(src.emissive_factor) *
                 (src.has_emissive_strength ? src.emissive_strength.emissive_strength : 1.f);
             m.emissiveTexture = images.Texture(src.emissive_texture, true);
@@ -349,20 +362,48 @@ namespace Editor
                 m.sheenColorTexture = images.Texture(src.sheen.sheen_color_texture, true);
                 m.sheenRoughnessTexture = images.Texture(src.sheen.sheen_roughness_texture, false);
                 m.sheenColorFactor = glm::make_vec3(src.sheen.sheen_color_factor);
-                m.sheenRoughnessFactor = src.sheen.sheen_roughness_factor;
+                m.sheenRoughnessFactor = std::clamp(src.sheen.sheen_roughness_factor, 0.f, 1.f);
+            }
+            if (src.has_anisotropy)
+            {
+                auto const& a = src.anisotropy;
+                m.anisotropyStrength = std::clamp(a.anisotropy_strength, 0.f, 1.f);
+                m.anisotropyRotation = a.anisotropy_rotation;
+                m.anisotropyTexture = images.Texture(a.anisotropy_texture, false);
             }
             if (src.has_clearcoat)
             {
                 m.clearcoatTexture = images.Texture(src.clearcoat.clearcoat_texture, false);
                 m.clearcoatRoughnessTexture = images.Texture(src.clearcoat.clearcoat_roughness_texture, false);
-                m.clearcoatFactor = src.clearcoat.clearcoat_factor;
-                m.clearcoatRoughnessFactor = src.clearcoat.clearcoat_roughness_factor;
+                m.clearcoatFactor = std::clamp(src.clearcoat.clearcoat_factor, 0.f, 1.f);
+                m.clearcoatRoughnessFactor = std::clamp(src.clearcoat.clearcoat_roughness_factor, 0.f, 1.f);
             }
-            if (src.has_foundation_materials)
+            if (src.has_subsurface)
             {
-                auto& fm = src.foundation_materials;
-                if (fm.has_shader_block)
-                    m.shaderBlockID = (fm.shader_block == cgltf_foundation_material_shader_block_hair);
+                auto const& s = src.subsurface;
+                if (s.subsurface_profile && std::strcmp(s.subsurface_profile, "burley") != 0)
+                {
+                    error = Format("{} uses unsupported subsurface profile '{}'.", label, s.subsurface_profile);
+                    return false;
+                }
+                m.subsurfaceFactor = std::clamp(s.subsurface_weight, 0.f, 1.f);
+                m.subsurfaceRadius = glm::make_vec3(s.subsurface_radius);
+                m.subsurfaceScale = s.subsurface_scale;
+            }
+            auto const& fm = src.foundation_materials;
+            if (fm.has_shader_block && fm.shader_block == cgltf_foundation_material_shader_block_invalid)
+            {
+                error = Format("{} uses an unsupported Foundation shader block.", label);
+                return false;
+            }
+            if (fm.shader_block == cgltf_foundation_material_shader_block_hair)
+            {
+                if (fm.hair_model != cgltf_foundation_material_hair_model_chiang)
+                {
+                    error = Format("{} uses an unsupported hair model. The Editor supports Chiang hair.", label);
+                    return false;
+                }
+                m.shaderBlockID = 1;
                 if (fm.has_ior)
                     m.ior = fm.ior;
                 if (fm.has_hair_alpha)
@@ -372,7 +413,7 @@ namespace Editor
                 if (fm.has_hair_beta_n)
                     m.hairBetaN = fm.hair_beta_n;
             }
-            materialNames.push_back(Label(src.name, "Material", i));
+            materialNames.push_back(std::move(label));
             materials.push_back(m);
         }
         nodes.resize(d.nodes_count);

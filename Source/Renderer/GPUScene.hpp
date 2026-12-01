@@ -130,13 +130,13 @@ struct GSMaterial
     float clearcoatFactor;
     float clearcoatRoughnessFactor;
     float subsurfaceFactor;
-    float subsurfaceScale;
-    float3 subsurfaceColor;
-    float3 subsurfaceRadius;
+    float subsurfaceScale = 0.05f;
+    float3 subsurfaceColor{1.0f};
+    float3 subsurfaceRadius{1.0f, 0.2f, 0.1f};
     uint32_t shaderBlockID;
-    float hairBetaM;
-    float hairBetaN;
-    float hairAlpha;
+    float hairBetaM = 0.25f;
+    float hairBetaN = 0.5f;
+    float hairAlpha = 2.0f; // Cuticle tilt in degrees.
 };
 struct GSLight
 {

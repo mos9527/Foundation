@@ -94,6 +94,7 @@ namespace Editor
         bool DrawNavigation(int index, ImVec2 origin, ImVec2 size);
         void DrawHierarchy();
         void DrawInspector();
+        void DrawMaterialPresets();
         void Inspect(PropertiesTab tab);
         void DrawGraph();
         void DrawTimeline();

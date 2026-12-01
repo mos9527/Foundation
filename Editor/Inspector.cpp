@@ -674,21 +674,9 @@ namespace Editor
             }
         }
 
-        void MaterialProperties(Workspace& w, Sections& sections, bool sceneMaterials = false)
+        void MaterialControls(Workspace& w, Span<const int> slots, bool sceneMaterials)
         {
-            Vector<int> slots(GLOBAL_ALLOC);
-            for (auto const& mesh : w.scene->meshes)
-                if (mesh.node == w.selected && std::find(slots.begin(), slots.end(), mesh.material) == slots.end())
-                    slots.push_back(mesh.material);
-            if ((!sceneMaterials && slots.empty()) || w.scene->materials.empty() ||
-                !sections.Show("Material",
-                               "surface base color metallic roughness emissive normal shader transmission ior specular "
-                               "sheen clearcoat subsurface anisotropy hair textures"))
-                return;
-
             int& material = w.activeMaterial;
-            if (material < 0 || (!sceneMaterials && std::find(slots.begin(), slots.end(), material) == slots.end()))
-                material = slots.empty() ? 0 : slots.front();
             UI::Property("Material");
             if (ImGui::BeginCombo("##slot", w.scene->materialNames[material].c_str()))
             {
@@ -725,7 +713,8 @@ namespace Editor
                 w.dirty |= FloatProperty("Specular", m.specularFactor, 0, 1);
                 w.dirty |= ColorProperty("Specular tint", m.specularColorFactor);
                 w.dirty |= FloatProperty("Anisotropy", m.anisotropyStrength, 0, 1);
-                w.dirty |= FloatProperty("Anisotropy rotation", m.anisotropyRotation, -pi<float>(), pi<float>());
+                UI::Property("Anisotropy rotation");
+                w.dirty |= ImGui::DragFloat("##rotation", &m.anisotropyRotation, .01f, 0, 0, "%.3f rad");
                 w.dirty |= ColorProperty("Sheen", m.sheenColorFactor);
                 w.dirty |= FloatProperty("Sheen roughness", m.sheenRoughnessFactor, 0, 1);
                 w.dirty |= FloatProperty("Clearcoat", m.clearcoatFactor, 0, 1);
@@ -738,9 +727,9 @@ namespace Editor
             }
             else
             {
-                w.dirty |= FloatProperty("Beta M", m.hairBetaM, 0, 1);
-                w.dirty |= FloatProperty("Beta N", m.hairBetaN, 0, 1);
-                w.dirty |= FloatProperty("Alpha", m.hairAlpha, -90, 90);
+                w.dirty |= FloatProperty("Longitudinal roughness", m.hairBetaM, 0, 1);
+                w.dirty |= FloatProperty("Azimuthal roughness", m.hairBetaN, 0, 1);
+                w.dirty |= FloatProperty("Cuticle tilt", m.hairAlpha, -90, 90, "%.3f deg");
             }
             if (!w.scene->textures.empty() && ImGui::TreeNode("Texture slots"))
             {
@@ -781,6 +770,28 @@ namespace Editor
                 ImGui::TreePop();
             }
             ImGui::PopID();
+        }
+
+        void MaterialProperties(Workspace& w, Sections& sections, bool sceneMaterials = false)
+        {
+            Vector<int> slots(GLOBAL_ALLOC);
+            for (auto const& mesh : w.scene->meshes)
+                if (mesh.node == w.selected && std::find(slots.begin(), slots.end(), mesh.material) == slots.end())
+                    slots.push_back(mesh.material);
+            if ((!sceneMaterials && slots.empty()) || w.scene->materials.empty())
+                return;
+            if (w.activeMaterial < 0 ||
+                (!sceneMaterials && std::find(slots.begin(), slots.end(), w.activeMaterial) == slots.end()))
+                w.activeMaterial = slots.empty() ? 0 : slots.front();
+            if (sections.Show("Material", "surface base color metallic roughness emissive normal shader transmission "
+                                          "ior specular sheen clearcoat subsurface anisotropy hair Chiang beta alpha "
+                                          "cuticle tilt textures"))
+                MaterialControls(w, {slots.data(), slots.size()}, sceneMaterials);
+            bool hair = w.scene->materials[w.activeMaterial].shaderBlockID == 1;
+            if (sections.Show("Material presets", hair ? "hair color swatches blond brown black auburn red gray white"
+                                                       : "principled matte plastic rubber glass gold copper brushed "
+                                                         "steel car paint ceramic satin wax skin"))
+                w.DrawMaterialPresets();
         }
 
         void ObjectProperties(Workspace& w, Sections& sections)
