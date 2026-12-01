@@ -35,12 +35,14 @@ namespace Editor
         SHARCRadiance,
         Count
     };
-    enum class LeftDrag
+    enum class ViewportDrag
     {
         None,
-        PendingClick,
+        PendingPick,
         Orbit,
-        Fly
+        PendingMenu,
+        Fly,
+        Pan
     };
     struct CameraFraming
     {
@@ -92,8 +94,8 @@ namespace Editor
     struct CameraView : CameraSettings
     {
         String name;
-        LeftDrag leftDrag{LeftDrag::None};
-        bool panDrag{}, tracePaused{};
+        ViewportDrag drag{ViewportDrag::None};
+        bool tracePaused{};
         std::optional<float3> orbitPivot;
         void FrameCamera(Transform const& pose);
         void BindCamera(int camera);

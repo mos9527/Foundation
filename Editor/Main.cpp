@@ -312,14 +312,13 @@ int main(int argc, char** argv)
                 editor.relativeMotion.x += e.motion.xrel;
                 editor.relativeMotion.y += e.motion.yrel;
             }
-            if ((e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_LEFT) ||
+            if ((e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_RIGHT) ||
                 e.type == SDL_EVENT_WINDOW_FOCUS_LOST)
                 SDL_SetWindowRelativeMouseMode(editor.window, false);
             if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST)
                 for (auto& [id, view] : editor.views)
                 {
-                    view.leftDrag = Editor::LeftDrag::None;
-                    view.panDrag = false;
+                    view.drag = Editor::ViewportDrag::None;
                     view.pressedGizmoNode = -1;
                 }
             if (e.type == SDL_EVENT_USER && (e.user.code == Editor::openSceneEvent ||

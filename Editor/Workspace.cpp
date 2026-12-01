@@ -614,8 +614,9 @@ namespace Editor
             ImGuizmo::SetID(i + 1);
             constexpr ImGuizmo::OPERATION ops[] = {ImGuizmo::TRANSLATE, ImGuizmo::ROTATE, ImGuizmo::SCALE};
             constexpr float snap[][3] = {{1, 1, 1}, {15, 15, 15}, {.1f, .1f, .1f}};
-            bool orbitInput = v.leftDrag == LeftDrag::Orbit || (io.KeyAlt && !ImGuizmo::IsUsing());
-            if (orbitInput)
+            bool navigating = (v.drag != ViewportDrag::None && ImGui::IsAnyMouseDown()) ||
+                (io.KeyAlt && !ImGuizmo::IsUsing());
+            if (navigating)
                 ImGuizmo::Enable(false);
             if (ImGuizmo::Manipulate(&v.ubo.view[0][0], &v.ubo.proj[0][0], ops[operation], ImGuizmo::LOCAL,
                                      &world[0][0], nullptr, io.KeyCtrl ? snap[operation] : nullptr))
@@ -624,43 +625,54 @@ namespace Editor
                 node.SetRestAtOrigin(Transform::FromMatrix(local), float3(0));
                 dirty = true;
             }
-            if (orbitInput)
+            if (navigating)
                 ImGuizmo::Enable(true);
             else
                 overGizmo |= ImGuizmo::IsOver() || ImGuizmo::IsUsing();
         }
         layers.Merge(dl);
         dl->PopClipRect();
-        if (hovered && !overGizmo && ImGui::IsMouseClicked(0))
-        {
-            v.leftDrag = io.KeyAlt ? LeftDrag::Orbit : LeftDrag::PendingClick;
-            if (v.leftDrag == LeftDrag::Orbit)
-                v.SetOrbitSelection(*scene, selected);
-        }
-        if (hovered && !overControls && ImGui::IsMouseClicked(ImGuiMouseButton_Right) && !ImGui::IsMouseDown(0))
-            v.panDrag = true;
         bool freeInput = !io.WantTextInput && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
         bool leftDown = ImGui::IsMouseDown(ImGuiMouseButton_Left);
-        bool viewportHold = leftDown && v.leftDrag != LeftDrag::None && focused == i && freeInput;
-        bool pan = v.panDrag && ImGui::IsMouseDragging(1);
+        bool rightDown = ImGui::IsMouseDown(ImGuiMouseButton_Right);
+        bool middleDown = ImGui::IsMouseDown(ImGuiMouseButton_Middle);
+        if (hovered && freeInput && v.drag == ViewportDrag::None)
+        {
+            if (!overGizmo && !rightDown && !middleDown && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+                v.drag = ViewportDrag::PendingPick;
+            else if (!overControls && !leftDown && !middleDown && ImGui::IsMouseClicked(ImGuiMouseButton_Right))
+                v.drag = ViewportDrag::PendingMenu;
+            else if (!overControls && !leftDown && !rightDown && ImGui::IsMouseClicked(ImGuiMouseButton_Middle))
+                v.drag = ViewportDrag::Pan;
+        }
+        bool leftGesture = v.drag == ViewportDrag::PendingPick || v.drag == ViewportDrag::Orbit;
+        bool rightGesture = v.drag == ViewportDrag::PendingMenu || v.drag == ViewportDrag::Fly;
+        bool canNavigate = focused == i && freeInput;
+        bool canFly = canNavigate && rightGesture && rightDown;
+        bool leftDragging = ImGui::IsMouseDragging(ImGuiMouseButton_Left);
+        bool rightDragging = ImGui::IsMouseDragging(ImGuiMouseButton_Right);
+        bool pan = canNavigate && v.drag == ViewportDrag::Pan && ImGui::IsMouseDragging(ImGuiMouseButton_Middle);
         bool wheel = hovered && !overGizmo && io.MouseWheel != 0;
-        bool orbit = v.leftDrag == LeftDrag::Orbit;
-        bool canFly = viewportHold && !orbit;
         float walk = canFly ? float(ImGui::IsKeyDown(ImGuiKey_W)) - float(ImGui::IsKeyDown(ImGuiKey_S)) : 0;
         float strafe = canFly ? float(ImGui::IsKeyDown(ImGuiKey_D)) - float(ImGui::IsKeyDown(ImGuiKey_A)) : 0;
+        if (canNavigate && v.drag == ViewportDrag::PendingPick &&
+            (leftDragging || (io.KeyAlt && ImGui::IsMouseClicked(ImGuiMouseButton_Left))))
+        {
+            v.drag = ViewportDrag::Orbit;
+            v.SetOrbitSelection(*scene, selected);
+        }
+        if (canFly && (rightDragging || walk || strafe))
+            v.drag = ViewportDrag::Fly;
         ImVec2 look{};
-        bool dragging = ImGui::IsMouseDragging(ImGuiMouseButton_Left);
-        if (canFly && (dragging || walk || strafe))
-            v.leftDrag = LeftDrag::Fly;
-        if (viewportHold && orbit && dragging)
+        if (canNavigate && v.drag == ViewportDrag::Orbit && leftDragging)
             look = io.MouseDelta;
-        else if (viewportHold && v.leftDrag == LeftDrag::Fly)
+        else if (canFly && v.drag == ViewportDrag::Fly)
         {
             if (SDL_GetWindowRelativeMouseMode(window))
                 look = relativeMotion;
             else
             {
-                if (dragging)
+                if (rightDragging)
                     look = io.MouseDelta;
                 SDL_SetWindowRelativeMouseMode(window, true);
             }
@@ -669,7 +681,7 @@ namespace Editor
         {
             v.BeginNavigation(*scene);
             if (look.x || look.y)
-                v.Orbit(look, !orbit);
+                v.Orbit(look, v.drag == ViewportDrag::Fly);
             if (pan)
                 v.Pan(io.MouseDelta, avail.y);
             if (wheel)
@@ -686,7 +698,7 @@ namespace Editor
             v.pickX = std::clamp(int((io.MousePos.x - p.x) * size.x / avail.x), 0, int(size.x) - 1);
             v.pickY = std::clamp(int((io.MousePos.y - p.y) * size.y / avail.y), 0, int(size.y) - 1);
         };
-        if (v.leftDrag == LeftDrag::PendingClick && ImGui::IsMouseReleased(0) && hovered && !overGizmo &&
+        if (v.drag == ViewportDrag::PendingPick && ImGui::IsMouseReleased(0) && hovered && !overGizmo &&
             !ImGui::IsMouseDragPastThreshold(0))
         {
             if (hoveredGizmoNode >= 0 && hoveredGizmoNode == v.pressedGizmoNode)
@@ -694,8 +706,8 @@ namespace Editor
             else
                 pickAtMouse();
         }
-        if (v.panDrag && hovered && !overControls && ImGui::IsMouseReleased(ImGuiMouseButton_Right) &&
-            !ImGui::IsMouseDragPastThreshold(ImGuiMouseButton_Right))
+        if (v.drag == ViewportDrag::PendingMenu && hovered && !overControls &&
+            ImGui::IsMouseReleased(ImGuiMouseButton_Right) && !ImGui::IsMouseDragPastThreshold(ImGuiMouseButton_Right))
         {
             if (overGizmo || hoveredGizmoNode >= 0)
                 SelectNode(overGizmo ? selected : hoveredGizmoNode, false);
@@ -716,13 +728,10 @@ namespace Editor
         }
         else if (v.pickForMenu)
             CancelPicks();
+        if ((leftGesture && !leftDown) || (rightGesture && !rightDown) || (v.drag == ViewportDrag::Pan && !middleDown))
+            v.drag = ViewportDrag::None;
         if (!leftDown)
-        {
-            v.leftDrag = LeftDrag::None;
             v.pressedGizmoNode = -1;
-        }
-        if (!ImGui::IsMouseDown(1))
-            v.panDrag = false;
         ImGui::TextDisabled("  %s     %u x %u",
                             v.pipeline == Pipeline::Raster && v.display == Display::Normals
                                 ? "GBuffer 1"
@@ -739,12 +748,9 @@ namespace Editor
         if (focused != i)
         {
             auto& previous = views.at(focused);
-            previous.panDrag = false;
-            if (previous.leftDrag != LeftDrag::None)
-            {
-                previous.leftDrag = LeftDrag::None;
+            if (previous.drag == ViewportDrag::Fly)
                 SDL_SetWindowRelativeMouseMode(window, false);
-            }
+            previous.drag = ViewportDrag::None;
             focused = i;
             if (i != poseView)
                 renderFocus = i;
