@@ -6,7 +6,6 @@
 #include <RenderUtils/CSMipGeneration.hpp>
 #include <RenderUtils/PSFullscreen.hpp>
 #include <algorithm>
-#include <limits>
 #include "GPUScene.hpp"
 using namespace Foundation;
 using namespace RenderUtils;
@@ -45,25 +44,6 @@ constexpr size_t kMaxCurveDraws = 4096; // curve (DOTS) instances drawn per fram
 const ViewFlags kDisableRTBuildFlags = ViewFlagsBits::Overdraw | ViewFlagsBits::Meshlet | ViewFlagsBits::BaseColor |
     ViewFlagsBits::Normal | ViewFlagsBits::Position | ViewFlagsBits::Matcap | ViewFlagsBits::LightTiles | ViewFlagsBits::TextureLOD;
 const RHIResourceFormat kGBufferNormalFormat = RHIResourceFormat::A2B10G10R10Unorm;
-
-static void BuildRasterFeature(RasterFeatureContext& ctx, RasterInjectionPoint point,
-                               Span<const RasterFeature> features)
-{
-    int lastOrder = std::numeric_limits<int>::min();
-    for (;;)
-    {
-        int nextOrder = std::numeric_limits<int>::max();
-        for (RasterFeature const& effect : features)
-            if (effect.callback && effect.injectionPoint == point && effect.order > lastOrder)
-                nextOrder = std::min(nextOrder, effect.order);
-        if (nextOrder == std::numeric_limits<int>::max())
-            break;
-        for (RasterFeature const& effect : features)
-            if (effect.callback && effect.injectionPoint == point && effect.order == nextOrder)
-                effect.callback(ctx, effect.config);
-        lastOrder = nextOrder;
-    }
-}
 
 void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererResources& gpu, RendererConfig const& cfg,
                             RendererOutputs& out, Span<const RasterFeature> features)
@@ -899,8 +879,8 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                 .diffuse = DiffuseBuffer,
                 .specular = SpecularBuffer,
             };
-            BuildRasterFeature(effectCtx, RasterInjectionPoint::AfterGBuffer, features);
-            BuildRasterFeature(effectCtx, RasterInjectionPoint::BeforeLighting, features);
+            BuildRenderFeatures(effectCtx, RasterInjectionPoint::AfterGBuffer, features);
+            BuildRenderFeatures(effectCtx, RasterInjectionPoint::BeforeLighting, features);
             bool hasAmbientOcclusion = effectCtx.ambientOcclusion != kInvalidHandle;
             if (!hasAmbientOcclusion)
             {
@@ -1013,7 +993,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
 #endif
             if (useRTReflections && !useRelax)
                 BuildRasterRTScreenReflections(effectCtx, reflectionResources);
-            BuildRasterFeature(effectCtx, RasterInjectionPoint::AfterLighting, features);
+            BuildRenderFeatures(effectCtx, RasterInjectionPoint::AfterLighting, features);
             out.diffuse = effectCtx.diffuse;
             out.specular = effectCtx.specular;
         }

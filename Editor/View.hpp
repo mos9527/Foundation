@@ -64,6 +64,10 @@ namespace Editor
         GTAOConfig gtao{};
         TAAConfig taa{};
         bool enableGTAO{true}, enableTAA{true};
+        Postprocess::MotionBlurConfig motionBlur{};
+        Postprocess::BloomConfig bloom{};
+        Postprocess::UberSettings uber{};
+        bool enableMotionBlur{}, enableBloom{}, bypassPost{};
         int matcapIndex{kDefaultMatcap};
         int viewLUT{Postprocess::GetDefaultViewLUTIndex(Postprocess::ViewLUTDomain::SDR)};
         int sampleLimit{};

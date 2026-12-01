@@ -1,0 +1,126 @@
+#include "Postprocess.hpp"
+#include <RenderUtils/PSFullscreen.hpp>
+
+namespace Postprocess
+{
+namespace
+{
+constexpr auto kFragment = RHIPipelineStageBits::FragmentShader;
+
+struct ColorTarget
+{
+    ResourceHandle texture;
+    RHIExtent2D extent;
+    RHITextureViewDesc view;
+};
+
+// Keep the renderer's working precision, including RGBA32F progressive output.
+template <typename Setup, typename Record>
+ColorTarget ColorPass(Renderer* renderer, StringView name, RHIExtent2D extent, RHITextureViewDesc view,
+                      const char* shader, Setup setup, Record record)
+{
+    auto target = renderer->CreateResource(name, RHITextureDesc{
+        .usage = RHITextureUsageBits::RenderTarget | RHITextureUsageBits::SampledImage,
+        .extent = {extent.x, extent.y, 1}, .format = view.format});
+    RenderUtils::createPSFullscreenPassRTV(renderer, name, target, view, extent,
+        [=](PassHandle p, Renderer* r)
+        {
+            r->BindShader(p, RHIShaderStageBits::Fragment, "fragMain", r->GetApplication()->ResolveRelativePathBase(shader));
+            setup(p, r);
+        }, record);
+    return {target, extent, view};
+}
+
+ColorTarget CurrentColor(FeatureContext const& ctx)
+{
+    return {ctx.color, ctx.outputs.extent, {.format = ctx.outputs.aovFormat, .range = RHITextureSubresourceRange::Create()}};
+}
+
+void BuildBloom(FeatureContext& ctx, void const* data)
+{
+    auto* config = static_cast<BloomConfig const*>(data);
+    auto scene = CurrentColor(ctx);
+    const bool split = scene.texture == kInvalidHandle;
+    if (split)
+        scene.texture = ctx.outputs.diffuse;
+    const auto specular = ctx.outputs.specular;
+    // Each level covers twice the radius. Stop at 1x1 for small lab targets.
+    Array<ColorTarget, 6> levels{};
+    levels[0] = scene;
+    size_t last = 0;
+    do
+    {
+        const auto src = levels[last];
+        RHIExtent2D half{(src.extent.x + 1) / 2, (src.extent.y + 1) / 2};
+        const bool first = last == 0;
+        ++last;
+        levels[last] = ColorPass(ctx.renderer, Format("Bloom downsample {}", last), half, src.view,
+            "Data/Shaders/EPSBloomDown.spv",
+            [=](PassHandle p, Renderer* r)
+            {
+                r->BindTextureSRV(p, src.texture, "source", kFragment, src.view);
+                r->BindTextureSRV(p, first && split ? specular : src.texture, "specular", kFragment, src.view);
+                r->BindPushConstant(p, RHIShaderStageBits::Fragment, 0, sizeof(float2));
+            },
+            [=](PassHandle p, Renderer* r, RHICommandList* cmd)
+            {
+                float2 params{first ? config->threshold : 0.f, first && split ? 1.f : 0.f};
+                r->CmdSetPushConstant(p, cmd, RHIShaderStageBits::Fragment, 0, params);
+            });
+    } while (last + 1 < levels.size() && (levels[last].extent.x > 1 || levels[last].extent.y > 1));
+
+    using Address = RHIDeviceSampler::SamplerDesc::AddressMode;
+    auto sampler = ctx.renderer->CreateSampler({.addressMode = {.u = Address::ClampToEdge, .v = Address::ClampToEdge}});
+    auto glow = levels[last];
+    while (last > 1)
+    {
+        auto base = levels[--last];
+        glow = ColorPass(ctx.renderer, Format("Bloom upsample {}", last),
+            base.extent, base.view, "Data/Shaders/EPSBloomUp.spv",
+            [=](PassHandle p, Renderer* r)
+            {
+                r->BindTextureSRV(p, base.texture, "baseColor", kFragment, base.view);
+                r->BindTextureSRV(p, glow.texture, "glow", kFragment, glow.view);
+                r->BindTextureSampler(p, sampler, "linearClamp");
+            }, FRecordDefault{});
+    }
+    ctx.bloom = glow.texture;
+}
+} // namespace
+
+ResourceHandle FeatureContext::MotionVectors() const
+{
+    outputs.motionVectors = BuildGeometryMotionVectors(renderer, resources, outputs);
+    return outputs.motionVectors;
+}
+
+ResourceHandle FeatureContext::SceneColor()
+{
+    if (color != kInvalidHandle)
+        return color;
+    const auto target = CurrentColor(*this);
+    auto diffuse = outputs.diffuse, specular = outputs.specular;
+    color = ColorPass(renderer, "Compose scene color", target.extent, target.view, "Data/Shaders/EPSSceneColor.spv",
+        [=](PassHandle p, Renderer* r)
+        {
+            r->BindTextureSRV(p, diffuse, "diffuse", kFragment, target.view);
+            r->BindTextureSRV(p, specular, "specular", kFragment, target.view);
+        }, FRecordDefault{}).texture;
+    return color;
+}
+
+void BuildStack(FeatureContext& ctx, Span<const Feature> features)
+{
+    if (features.empty() || ctx.outputs.debugOutput != kInvalidHandle)
+        return;
+    BuildRenderFeatures(ctx, InjectionPoint::AfterRenderer, features);
+    BuildRenderFeatures(ctx, InjectionPoint::BeforeTonemapping, features);
+    BuildRenderFeatures(ctx, InjectionPoint::PrepareDisplay, features);
+}
+
+Feature BloomFeature(BloomConfig const* config)
+{
+    CHECK(config);
+    return {.config = config, .injectionPoint = InjectionPoint::PrepareDisplay, .callback = BuildBloom};
+}
+} // namespace Postprocess

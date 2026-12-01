@@ -6,6 +6,16 @@
 
 namespace Editor
 {
+    // Mirrors Display in EditorDisplay.slang.
+    struct DisplayPush
+    {
+        float4 outline, grid;
+        uint32_t selected, diagnostic, lut, linearOutput;
+        uint32_t colorSource; // 0 = raw AOVs, 1 = filtered AOVs, 2 = composed scene color.
+        float bloomIntensity;
+        Postprocess::UberSettings settings;
+    };
+    static_assert(offsetof(DisplayPush, settings) == 56 && sizeof(DisplayPush) == 76);
     bool CameraView::Supports(Display mode) const
     {
         switch (mode)
@@ -170,6 +180,22 @@ namespace Editor
             BuildRealtimePathTracerRenderGraph(r, &ubo, res, cfg, out);
             break;
         }
+        auto filtered = out;
+        Postprocess::FeatureContext stack{r, res, filtered};
+        if (imageTarget != ImageTarget::HDR)
+        {
+            Postprocess::Feature features[2];
+            size_t count = 0;
+            if (enableMotionBlur)
+                features[count++] = Postprocess::MotionBlurFeature(&motionBlur);
+            if (enableBloom)
+                features[count++] = Postprocess::BloomFeature(&bloom);
+            Postprocess::BuildStack(stack, {features, count});
+        }
+        const auto sceneColor = stack.color;
+        const auto glow = stack.bloom;
+        const uint32_t colorSource = sceneColor != kInvalidHandle ? 2u :
+            (filtered.diffuse != out.diffuse || filtered.specular != out.specular ? 1u : 0u);
         const auto format = imageTarget == ImageTarget::HDR ? RHIResourceFormat::R32G32B32A32SignedFloat
                                                             : RHIResourceFormat::R8G8B8A8Unorm;
         auto final = r->CreateResource("Viewport color",
@@ -186,12 +212,16 @@ namespace Editor
                 g->BindShader(p, RHIShaderStageBits::Fragment, "fragMain",
                               g->GetApplication()->ResolveRelativePathBase("Data/Shaders/EditorDisplay.spv"));
                 const bool debug = out.debugOutput != kInvalidHandle;
-                g->BindTextureSRV(p, debug ? out.debugOutput : out.diffuse, "diffuse",
-                                  RHIPipelineStageBits::FragmentShader,
-                                  {.format = debug ? RHIResourceFormat::R8G8B8A8Unorm : out.aovFormat, .range = range});
-                g->BindTextureSRV(p, debug ? out.debugOutput : out.specular, "specular",
-                                  RHIPipelineStageBits::FragmentShader,
-                                  {.format = debug ? RHIResourceFormat::R8G8B8A8Unorm : out.aovFormat, .range = range});
+                auto bindColor = [&](ResourceHandle handle, const char* name)
+                {
+                    g->BindTextureSRV(p, debug ? out.debugOutput : handle, name, RHIPipelineStageBits::FragmentShader,
+                                      {.format = debug ? RHIResourceFormat::R8G8B8A8Unorm : out.aovFormat, .range = range});
+                };
+                bindColor(out.diffuse, "diffuse");
+                bindColor(out.specular, "specular");
+                bindColor(sceneColor != kInvalidHandle ? sceneColor : filtered.diffuse, "processedColor");
+                bindColor(filtered.specular, "processedSpecular");
+                bindColor(glow != kInvalidHandle ? glow : out.diffuse, "bloom");
                 g->BindTextureSRV(p, out.instanceID, "ids", RHIPipelineStageBits::FragmentShader,
                                   {.format = RHIResourceFormat::R32Uint, .range = range});
                 g->BindBufferUniform(p, out.globalUBO, RHIPipelineStageBits::FragmentShader, "globalParams");
@@ -200,18 +230,16 @@ namespace Editor
                                    .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)});
                 g->BindTextureSampler(p, sampler, "lutSampler");
                 g->BindDescriptorSetRead(p, "gTextures3D", res.textures3D->GetDescriptorSetLayout());
-                g->BindPushConstant(p, RHIShaderStageBits::Fragment, 0, 48);
+                g->BindPushConstant(p, RHIShaderStageBits::Fragment, 0, sizeof(DisplayPush));
             },
-            [this, pool = res.textures3D, lutIndex](PassHandle p, Renderer* g, RHICommandList* cmd)
+            [this, pool = res.textures3D, lutIndex, colorSource, glow](PassHandle p, Renderer* g, RHICommandList* cmd)
             {
                 g->CmdBindDescriptorSet(p, cmd, "gTextures3D", pool->GetDescriptorSet());
-                struct
-                {
-                    float4 outline, grid;
-                    uint32_t selected, diagnostic, lut, linear;
-                } pc{outlineColor,       gridColor,
-                     uint32_t(selected), uint32_t(outputs[int(display)].flag),
-                     lutIndex,           imageTarget == ImageTarget::HDR};
+                DisplayPush pc{outlineColor, gridColor, uint32_t(selected), uint32_t(outputs[int(display)].flag),
+                               lutIndex, imageTarget == ImageTarget::HDR, bypassPost ? 0u : colorSource,
+                               !bypassPost && glow != kInvalidHandle ? bloom.intensity : 0.f,
+                               bypassPost ? Postprocess::UberSettings{} : uber};
+                pc.settings.Exposure = ubo.camEV;
                 g->CmdSetPushConstant(p, cmd, RHIShaderStageBits::Fragment, 0, pc);
             });
         if (imageTarget != ImageTarget::Viewport)
@@ -513,6 +541,7 @@ namespace Editor
     }
     int CameraView::Render(Scene& scene)
     {
+        motionBlur.frameSeconds = ImGui::GetIO().DeltaTime;
         scene.gpu->UpdateUBO(ubo);
         if (reset || lastRevision != scene.revision)
         {

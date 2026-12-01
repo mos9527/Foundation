@@ -60,6 +60,8 @@ add_library(Foundation_GPUScene STATIC
     LightBVH.cpp
     Mesh.cpp
     Postprocess.cpp
+    PostprocessStack.cpp
+    MotionBlur.cpp
     Precompute.cpp
     Renderer.cpp
     Serialization.cpp

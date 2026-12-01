@@ -1,5 +1,6 @@
 #pragma once
 #include "Renderer.hpp"
+#include "RenderFeature.hpp"
 
 enum class RasterInjectionPoint : uint8_t
 {
@@ -34,15 +35,8 @@ struct RasterFeatureContext
     ResourceHandle ambientOcclusion{kInvalidHandle};
 };
 
-using RasterEffectCallback = void (*)(RasterFeatureContext& ctx, void const* config);
-
-struct RasterFeature
-{
-    int order{0};
-    void const* config{nullptr};
-    RasterInjectionPoint injectionPoint{RasterInjectionPoint::BeforeLighting};
-    RasterEffectCallback callback{nullptr};
-};
+using RasterFeature = RenderFeature<RasterFeatureContext, RasterInjectionPoint::BeforeLighting>;
+using RasterEffectCallback = RasterFeature::Callback;
 
 /**
  * @brief Builds the RenderGraph for the Raster renderer.

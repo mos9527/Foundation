@@ -7,8 +7,13 @@ uniform UBO globalParams;
 Texture2D<float> depth;
 Texture2D<float4> diffuse;
 Texture2D<float4> specular;
+Texture2D<float4> processedColor, processedSpecular, bloom;
 Texture2D<uint> ids;
-struct Display { float4 outline; float4 grid; uint selected; uint diagnostic; uint lut; uint linearOutput; };
+struct Display {
+    float4 outline; float4 grid;
+    uint selected; uint diagnostic; uint lut; uint linearOutput;
+    uint colorSource; float bloomIntensity; UberSettings settings;
+};
 [[vk::push_constant]] Display pc;
 
 [shader("fragment")]
@@ -19,17 +24,26 @@ float4 fragMain(float2 uv : TEXCOORD0) : SV_Target
     int2 hi = int2(w, h) - 1;
     int2 p = clamp(int2(uv * float2(w, h)), 0, hi);
     uint mode = pc.diagnostic;
-    float4 d = diffuse[p];
-    float3 rgb = d.rgb;
-    if (mode == 0) rgb += specular[p].rgb;
+    float3 rgb;
+    if (mode == 0)
+    {
+        if (pc.colorSource == 2) rgb = processedColor[p].rgb;
+        else if (pc.colorSource == 1) rgb = processedColor[p].rgb + processedSpecular[p].rgb;
+        else rgb = diffuse[p].rgb + specular[p].rgb;
+        if (pc.bloomIntensity > 0)
+            rgb += pc.bloomIntensity * bloom.SampleLevel(lutSampler, uv, 0).rgb;
+    }
     else if (mode == uint(ViewFlagsBits.AOVSpecular)) rgb = specular[p].rgb;
     else if (mode == uint(ViewFlagsBits.AOVSampleCount))
     {
-        float ratio = saturate(d.a / max(1.0, float(globalParams.accumulatedFrames + globalParams.ptSamplesPerPixel)));
+        float ratio = saturate(diffuse[p].a / max(1.0, float(globalParams.accumulatedFrames + globalParams.ptSamplesPerPixel)));
         rgb = saturate(float3(2 * ratio - 1, 1 - abs(2 * ratio - 1), 1 - 2 * ratio));
     }
-    if (pc.linearOutput) return float4(rgb, 1);
-    if (!mode || mode == uint(ViewFlagsBits.AOVDiffuse) || mode == uint(ViewFlagsBits.AOVSpecular) || mode == uint(ViewFlagsBits.SHARCRadiance))
+    else rgb = diffuse[p].rgb;
+    if (pc.linearOutput != 0) return float4(rgb, 1);
+    if (mode == 0)
+        rgb = UberPostprocess(rgb, uv, pc.settings, gTextures3D[NonUniformResourceIndex(pc.lut)], lutSampler);
+    else if (mode == uint(ViewFlagsBits.AOVDiffuse) || mode == uint(ViewFlagsBits.AOVSpecular) || mode == uint(ViewFlagsBits.SHARCRadiance))
     {
         PostprocessInfo pp; pp.Exposure = globalParams.camEV;
         rgb = Postprocess(rgb, pp, gTextures3D[NonUniformResourceIndex(pc.lut)], lutSampler);

@@ -419,6 +419,28 @@ namespace Editor
                 v.rebuild |= Flag("White base color", cfg.materialFlags, MaterialFlagsBits::DbgWhiteBaseColor);
                 v.rebuild |= Flag("Diffuse only", cfg.materialFlags, MaterialFlagsBits::DbgDiffuseOnly);
             }
+            if (sections.Show("Post-processing", "motion blur shutter bloom threshold vignette grading contrast saturation bypass reload shaders", false))
+            {
+                ImGui::Checkbox("Bypass effects", &v.bypassPost);
+                ImGui::SetItemTooltip("Compare against the same frame with its camera exposure and view transform.");
+                v.rebuild |= ImGui::Checkbox("Motion blur", &v.enableMotionBlur);
+                if (v.enableMotionBlur)
+                    FloatProperty("Shutter (ms)", v.motionBlur.shutterMs, 0, 100);
+                v.rebuild |= ImGui::Checkbox("Bloom", &v.enableBloom);
+                if (v.enableBloom)
+                {
+                    FloatProperty("Bloom threshold", v.bloom.threshold, 0, 16);
+                    FloatProperty("Bloom intensity", v.bloom.intensity, 0, 2);
+                }
+                FloatProperty("Vignette", v.uber.vignetteIntensity, 0, 1);
+                if (v.uber.vignetteIntensity > 0)
+                    FloatProperty("Vignette smoothness", v.uber.vignetteSmoothness, .01f, 1);
+                FloatProperty("Saturation", v.uber.saturation, 0, 2);
+                FloatProperty("Contrast", v.uber.contrast, .25f, 2);
+                if (ImGui::Button("Reload compiled shaders"))
+                    v.rebuild = true;
+                ImGui::SetItemTooltip("Rebuild this view from the compiled SPIR-V files and restart its accumulation.");
+            }
             if (sections.Show("Color management", "view transform look LUT exposure compensation EV", false))
             {
                 auto looks = Postprocess::EnumerateViewLUTEntries(Postprocess::ViewLUTDomain::SDR);

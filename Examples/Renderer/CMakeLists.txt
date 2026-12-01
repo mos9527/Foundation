@@ -1,13 +1,11 @@
 cmake_minimum_required(VERSION 3.26)
 
 include(slangc_compile)
-foreach(shader IN ITEMS DynamicFoliage MotionBlur MotionBlurTiles)
-    slangc_compile(Shader_${shader}
-        SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/${shader}.slang"
-        OUTPUT_DIR "${SHADER_BUILD_DIR}"
-        INCLUDE_DIRS "${FOUNDATION_ROOT_DIR}/Source/Renderer/Shaders"
-    )
-endforeach()
+slangc_compile(Shader_DynamicFoliage
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/DynamicFoliage.slang"
+    OUTPUT_DIR "${SHADER_BUILD_DIR}"
+    INCLUDE_DIRS "${FOUNDATION_ROOT_DIR}/Source/Renderer/Shaders"
+)
 
 add_library(Example_Renderer STATIC Examples.cpp)
 target_link_libraries(Example_Renderer PUBLIC Example_Common Foundation_GPUScene Foundation_Rasterizer Foundation_ProgressivePathtracer Foundation_RealtimePathtracer)
@@ -15,8 +13,7 @@ target_include_directories(Example_Renderer PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
 add_example(ExampleRenderer_Dynamic "Dynamic.cpp")
 target_link_libraries(ExampleRenderer_Dynamic PUBLIC Example_Common Example_Renderer)
-add_dependencies(ExampleRenderer_Dynamic Foundation_Shaders Shader_PostprocessBasic Shader_DynamicFoliage
-                Shader_MotionBlur Shader_MotionBlurTiles)
+add_dependencies(ExampleRenderer_Dynamic Foundation_Shaders Shader_PostprocessBasic Shader_DynamicFoliage)
 
 if (FOUNDATION_WITH_JOLT_EXAMPLES) 
     set(TARGET_UNIT_TESTS OFF CACHE BOOL "" FORCE)
@@ -38,7 +35,7 @@ if (FOUNDATION_WITH_JOLT_EXAMPLES)
 
     add_example(ExampleRenderer_JoltPhysics "JoltPhysics.cpp")
     target_link_libraries(ExampleRenderer_JoltPhysics PUBLIC Example_Jolt)
-    add_dependencies(ExampleRenderer_JoltPhysics Foundation_Shaders Shader_PostprocessBasic Shader_MotionBlur Shader_MotionBlurTiles)
+    add_dependencies(ExampleRenderer_JoltPhysics Foundation_Shaders Shader_PostprocessBasic)
 endif()
 
 if (WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8)

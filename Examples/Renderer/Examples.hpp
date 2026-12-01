@@ -1,5 +1,6 @@
 #pragma once
 #include "../Examples.hpp"
+#include <Renderer/Postprocess.hpp>
 
 enum class ExampleRenderer
 {
@@ -79,11 +80,7 @@ void Example_BuildExampleRealtimePathtracerRenderGraph(Renderer* renderer, Rende
 void Example_BuildExampleRenderer(ExampleRenderer renderer, Renderer* r, RendererUBO* globals, RendererResources& gpu,
                                   RendererConfig& cfg, RendererOutputs& out);
 
-struct ExampleMotionBlur
-{
-    float shutterMs{40.0f};
-    float frameSeconds{1.0f / 60.0f}; // Interval represented by the two scene poses, retained while paused.
-};
+using ExampleMotionBlur = Postprocess::MotionBlurConfig;
 void Examples_BuildMotionBlur(Renderer* renderer, RendererResources const& gpu, RendererOutputs& out,
                               ExampleMotionBlur const* state);
 

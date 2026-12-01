@@ -2,9 +2,53 @@
 
 #include "GPUScene.hpp"
 #include "Renderer.hpp"
+#include "RenderFeature.hpp"
+#include "Shaders/PostprocessSettings.h"
 
 namespace Postprocess
 {
+enum class InjectionPoint
+{
+    AfterRenderer,     // May replace diffuse/specular before composition.
+    BeforeTonemapping, // May replace scene-linear color for subsequent features.
+    PrepareDisplay,    // Builds auxiliary textures consumed by the final display shader.
+};
+
+struct FeatureContext
+{
+    Renderer* renderer;
+    RendererResources const& resources;
+    RendererOutputs& outputs;
+    ResourceHandle color{kInvalidHandle}; // Full-res replacement for diffuse + specular, in aovFormat.
+    ResourceHandle bloom{kInvalidHandle}; // Filtered glow, added in the display shader.
+    // Materialize diffuse + specular only when a feature needs one linear HDR texture.
+    [[nodiscard]] ResourceHandle SceneColor();
+    // Reuse the denoiser's previous-minus-current UVs or publish them on first request.
+    [[nodiscard]] ResourceHandle MotionVectors() const;
+};
+
+using Feature = RenderFeature<FeatureContext, InjectionPoint::BeforeTonemapping>;
+
+// Call after building any renderer. AfterRenderer features may replace the supplied AOV
+// handles. Pass a copy to keep the originals for diagnostics or a before/after comparison.
+// The display pass consumes color (or the AOV sum) and optional bloom.
+void BuildStack(FeatureContext& ctx, Span<const Feature> features);
+
+struct MotionBlurConfig
+{
+    float shutterMs{40.f};
+    float frameSeconds{1.f / 60.f}; // Interval between the two poses, retained while animation is paused.
+};
+
+struct BloomConfig
+{
+    float threshold{1.f}; // Scene-linear luminance
+    float intensity{.15f};
+};
+
+[[nodiscard]] Feature MotionBlurFeature(MotionBlurConfig const* config);
+[[nodiscard]] Feature BloomFeature(BloomConfig const* config);
+
 enum class ViewLUTDomain
 {
     SDR,
