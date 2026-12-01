@@ -1301,8 +1301,7 @@ public struct BasicPBRBSDF : IBSDF {
         return fBottom + fSpecular;
     }
 
-    // A split glass ray samples only the lobes on its side of the interface.
-    // The material weights stay in f. These weights describe only the sampling distribution.
+    // Condition the sampling distribution on the requested lobes. The material weights stay in f.
     float3 LobeProbabilities(float3 wo, BxDFReflTransFlags flags) {
         if (!AllowsReflection(flags))
             return float3(0, 0, AllowsTransmission(flags) && HasTransmission() ? 1.0f : 0.0f);

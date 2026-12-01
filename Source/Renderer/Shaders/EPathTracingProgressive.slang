@@ -288,7 +288,7 @@ void SampleMaterials(GSMaterial material, float2 uv, float2 uvDX, float2 uvDY,
 }
 
 IMaterial MakeMaterial(HitPayload payload, inout HitState hit, float3 view, out float3 wo,
-                       out float3 outBaseColor, out bool causticSurface, bool isCurve = false, bool foldSubsurfaceToDiffuse = false)
+                       out float3 outBaseColor, bool isCurve = false, bool foldSubsurfaceToDiffuse = false)
 {
     GSInstance inst = LoadSceneInstance(payload.instance);
     GSMaterial material = LoadMaterial(inst.materialIndex);
@@ -308,8 +308,6 @@ IMaterial MakeMaterial(HitPayload payload, inout HitState hit, float3 view, out 
                     sheenWeight, sheenRoughness, sheenTint,
                     clearcoatFactor, clearcoatRoughness);
 
-    causticSurface = IsCausticSurface(pbrMetalRough.y, pbrMetalRough.z, transmission)
-        && material.shaderBlockID != kMaterialShaderBlockHair;
     outBaseColor = baseColor4.xyz;
 
     SetHitShadingNormal(hit, hit.tangent * normalTBN.x + hit.bitangent * normalTBN.y + hit.normal * normalTBN.z);
@@ -373,7 +371,6 @@ void PathTrace<S : ISampler>(uint2 pix, uint subSample, inout S rng)
     RayCone currentRayCone = cameraRay.rayCone;
     uint primaryInstance = INSTANCE_NO_HIT;
     float primaryDepth = 0.0f;
-    bool sampledDiffuse = false;
     uint bounce = 0u;
     uint analyticPasses = 0u;
     while (bounce <= globalParams.ptMaxBounces)
@@ -487,8 +484,7 @@ void PathTrace<S : ISampler>(uint2 pix, uint subSample, inout S rng)
         float3 wo;
         bool foldSubsurfaceToDiffuse = bounce > 0;
         float3 baseColorOut;
-        bool causticSurface;
-        IMaterial material = MakeMaterial(hit.raw, hitState, view, wo, baseColorOut, causticSurface, hit.kind == HitKind::Curve, foldSubsurfaceToDiffuse);
+        IMaterial material = MakeMaterial(hit.raw, hitState, view, wo, baseColorOut, hit.kind == HitKind::Curve, foldSubsurfaceToDiffuse);
 
         if (hasAnyDebugView && bounce == 0)
         {
@@ -555,7 +551,6 @@ void PathTrace<S : ISampler>(uint2 pix, uint subSample, inout S rng)
             beta = localBeta * exitF * AbsCosTheta(exitWi) / exitPdf;
             if (bounce == 0u)
                 firstBounceCategory = AOVCategory::Diffuse;
-            sampledDiffuse = true;
             lastSamplePDF = exitPdf;
             if (!ContinueAfterRussianRoulette(beta, etaScale, bounce, rng))
                 break;
@@ -569,7 +564,6 @@ void PathTrace<S : ISampler>(uint2 pix, uint subSample, inout S rng)
             continue;
         }
 
-        bool suppress = globalParams.traceCaustics == 0 && sampledDiffuse && causticSurface;
         float3 localBeta = beta / pSampleSurface;
         IBSDF bsdf = material.GetSurface();
         LightSampleContext previousLightCtx = lastLightCtx;
@@ -582,17 +576,17 @@ void PathTrace<S : ISampler>(uint2 pix, uint subSample, inout S rng)
         lastLightCtx = currentLightCtx;
         if (!bsdf.IsDirac())
             AddLocalDirectLighting(hitState, bsdf, wo, localBeta,
-                                   bounce, firstBounceCategory, rng, currentLightCtx, radiance, suppress);
+                                   bounce, firstBounceCategory, rng, currentLightCtx, radiance);
 
         if (bounce == globalParams.ptMaxBounces)
             break;
 
         AOVCategory sampleCategory;
-        BSDFSample sample = SamplePathContinuation(bsdf, wo, rng.sample(), rng.sample2D(),
-                                         BxDFReflTransFlags::All, suppress, sampleCategory);
+        BSDFSample sample = BSDF_SampleF(bsdf, wo, rng.sample(), rng.sample2D(),
+                                         TransportMode::Radiance, BxDFReflTransFlags::All,
+                                         sampleCategory);
         if (!sample.IsValid())
             break;
-        sampledDiffuse = sampledDiffuse || IsDiffuse(sample.flags);
 
         beta = localBeta * sample.f * AbsCosTheta(sample.wi) / sample.pdf;
         if (bounce == 0u)

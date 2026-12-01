@@ -10,7 +10,6 @@ import IMaterial;
 import IMath;
 import IBxDF;
 import IPTCamera;
-import ITransmission;
 
 #ifndef SHARC_UPDATE
 #define SHARC_UPDATE 0
@@ -788,7 +787,7 @@ uint BuildSERCoherenceHint(HitPayload payload, uint bounce)
 }
 
 // -- Light Sampling
-float ShadowVisibility<S : ISampler>(float3 origin, float3 direction, float tMax, inout S rng, out bool throughGlass)
+bool TraceShadowRay<S : ISampler>(float3 origin, float3 direction, float tMax, inout S rng)
 {
     RayDesc ray;
     ray.Origin = origin;
@@ -796,43 +795,29 @@ float ShadowVisibility<S : ISampler>(float3 origin, float3 direction, float tMax
     ray.TMin = EPS_TMin;
     ray.TMax = tMax;
 
-    float visibility = 1.0f;
-    throughGlass = false;
-    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
-    q.TraceRayInline(TLAS, RAY_FLAG_NONE, kMeshMask | kCurveMask, ray);
+    RayQuery<RAY_FLAG_SKIP_CLOSEST_HIT_SHADER | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
+    q.TraceRayInline(TLAS, RAY_FLAG_SKIP_CLOSEST_HIT_SHADER | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, kMeshMask | kCurveMask, ray);
+
     while (q.Proceed())
     {
-        if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
-            continue;
-        uint id = q.CandidateInstanceID(), primitive = q.CandidatePrimitiveIndex();
-        float2 bary = q.CandidateTriangleBarycentrics();
-        GSInstance inst = LoadSceneInstance(id);
-        bool curve = GSInstanceType(inst) == kGSInstanceTypeCurve;
-        if (!curve && EvaluateOpacityAlphaTest(id, primitive, bary, rng))
-            continue;
-        if (globalParams.traceCaustics == 0 && GSInstanceTransmits(inst) &&
-            (globalParams.dbgMaterialFlags & uint(MaterialFlagsBits.DbgDiffuseOnly)) == 0)
+        if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE)
         {
-            GSMaterial m = LoadMaterial(inst.materialIndex);
-            float2 uv = 0;
-            if (m.transmissionTexture != ~0u || m.metallicRoughnessTexture != ~0u)
+            uint instance = q.CandidateInstanceID();
+            if (IsLightInstance(instance))
+                continue;
+            if (IsCurveInstance(instance))
             {
-                if (curve)
-                    uv = GetCurveHitState(inst.resourceOffset, primitive, bary, inst, origin, direction, q.CandidateTriangleRayT()).uv;
-                else
-                    uv = GetHitUV(inst.resourceOffset, primitive, bary, inst);
-            }
-            float tr = ShadowTransmission(m, uv, gTexSampler);
-            if (tr > 0)
-            {
-                throughGlass = true;
-                visibility *= tr;
+                q.CommitNonOpaqueTriangleHit();
                 continue;
             }
+
+            uint primitive = q.CandidatePrimitiveIndex();
+            float2 bary = q.CandidateTriangleBarycentrics();
+            if (!EvaluateOpacityAlphaTest(instance, primitive, bary, rng))
+                q.CommitNonOpaqueTriangleHit();
         }
-        q.CommitNonOpaqueTriangleHit();
     }
-    return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? 0.0f : visibility;
+    return q.CommittedStatus() != 0;
 }
 
 InfiniteLight MakeEnvironmentLight(GSLight gl)
@@ -969,9 +954,8 @@ bool SampleVisibleSceneLight<S : ISampler>(
     float3 geometryNormal,
     LightSampleContext ctx,
     inout S rng,
-    out LightLiSample Li, out bool throughGlass)
+    out LightLiSample Li)
 {
-    throughGlass = false;
     Li = SampleSceneLight(ctx, rng.sample(), rng.sample(), rng.sample2D());
     if (Li.pdf <= EPS)
         return false;
@@ -981,12 +965,8 @@ bool SampleVisibleSceneLight<S : ISampler>(
     float shadowDistance = Li.dist;
     if (shadowDistance < INF)
         shadowDistance = max(EPS_TMin, shadowDistance - max(EPS_TMin, shadowDistance * 1e-4f));
-    if (Li.useShadow)
-    {
-        float visibility = ShadowVisibility(shadowOrigin, Li.wi, shadowDistance, rng, throughGlass);
-        if (visibility == 0.0f) return false;
-        Li.Li *= visibility;
-    }
+    if (Li.useShadow && TraceShadowRay(shadowOrigin, Li.wi, shadowDistance, rng))
+        Li.pdf = 0.0f;
 
     return Li.pdf > EPS;
 }
@@ -1007,18 +987,10 @@ float BSDF_PDF(IBSDF bsdf, float3 wo, float3 wi, TransportMode mode, BxDFReflTra
     return bsdf.PDF(wo, wi, mode, flags);
 }
 
-BSDFSample SamplePathContinuation(IBSDF bsdf, float3 wo, float uc, float2 u,
-                                  BxDFReflTransFlags flags, bool diffuseOnly, out AOVCategory category)
+BSDFSample BSDF_SampleF(IBSDF bsdf, float3 wo, float uc, float2 u, TransportMode mode,
+                        BxDFReflTransFlags flags, out AOVCategory category)
 {
-    if (!diffuseOnly)
-        return bsdf.Sample_f(wo, uc, u, TransportMode::Radiance, flags, category);
-    category = AOVCategory::Diffuse;
-    float3 wi = SampleCosineHemisphere(u);
-    if (wo.z < 0) wi.z *= -1;
-    float3 fd, fs;
-    bsdf.f(wo, wi, TransportMode::Radiance, fd, fs);
-    if (!any(fd > 0)) return BSDFSample();
-    return BSDFSample(fd, wi, CosineHemispherePDF(AbsCosTheta(wi)), BxDFFlags::DiffuseReflection);
+    return bsdf.Sample_f(wo, uc, u, mode, flags, category);
 }
 
 struct PathRadiance
@@ -1091,21 +1063,15 @@ float AddLocalDirectLighting<S : ISampler>(
     AOVCategory firstBounceCategory,
     inout S rng,
     LightSampleContext ctx,
-    inout PathRadiance radiance, bool diffuseOnly = false, bool splitGlass = false)
+    inout PathRadiance radiance)
 {
     LightLiSample Li;
-    bool throughGlass;
-    if (!SampleVisibleSceneLight(hit.position, hit.geometryNormal, ctx, rng, Li, throughGlass))
+    if (!SampleVisibleSceneLight(hit.position, hit.geometryNormal, ctx, rng, Li))
         return 0.0f;
 
     float3 wi = WorldToShadingLocal(hit, Li.wi);
-    BxDFReflTransFlags flags = BxDFReflTransFlags::All;
-    if (splitGlass)
-        flags = SameHemisphere(wo, wi) ? BxDFReflTransFlags::Reflection : BxDFReflTransFlags::Transmission;
-    float bsdfPdf = diffuseOnly ? (SameHemisphere(wo, wi) ? CosineHemispherePDF(AbsCosTheta(wi)) : 0.0f)
-                                : BSDF_PDF(bsdf, wo, wi, TransportMode::Radiance, flags);
-    // Straight-through glass connections have no competing refracted BSDF sample.
-    float mis = Li.isDelta || throughGlass ? 1.0f : PowerHeuristic(1, Li.pdf, 1, bsdfPdf);
+    float bsdfPdf = BSDF_PDF(bsdf, wo, wi, TransportMode::Radiance, BxDFReflTransFlags::All);
+    float mis = Li.isDelta ? 1.0f : PowerHeuristic(1, Li.pdf, 1, bsdfPdf);
 
     if (bounce == 0)
     {
@@ -1113,13 +1079,11 @@ float AddLocalDirectLighting<S : ISampler>(
         BSDF_f(bsdf, wo, wi, TransportMode::Radiance, fD, fS);
         float3 scale = beta * AbsCosTheta(wi) * Li.Li * mis;
         AddRadiance(radiance.diffuse, fD * scale, true);
-        if (!diffuseOnly) AddRadiance(radiance.specular, fS * scale, true);
+        AddRadiance(radiance.specular, fS * scale, true);
     }
     else
     {
-        float3 fd, fs;
-        BSDF_f(bsdf, wo, wi, TransportMode::Radiance, fd, fs);
-        float3 f = (diffuseOnly ? fd : fd + fs) * AbsCosTheta(wi);
+        float3 f = BSDF_f(bsdf, wo, wi, TransportMode::Radiance) * AbsCosTheta(wi);
         AddRadianceByCategory(radiance, beta * f * Li.Li * mis,
                               bounce, firstBounceCategory, AOVCategory::Diffuse, false);
     }
@@ -1138,14 +1102,12 @@ void AddDiffuseDirectLighting<S : ISampler>(
     inout PathRadiance radiance)
 {
     LightLiSample Li;
-    bool throughGlass;
-    if (!SampleVisibleSceneLight(hit.position, hit.geometryNormal, ctx, rng, Li, throughGlass))
+    if (!SampleVisibleSceneLight(hit.position, hit.geometryNormal, ctx, rng, Li))
         return;
 
     float3 wi = WorldToShadingLocal(hit, Li.wi);
     float diffusePdf = CosineHemispherePDF(AbsCosTheta(wi));
-    // Straight-through glass connections have no competing refracted BSDF sample.
-    float mis = Li.isDelta || throughGlass ? 1.0f : PowerHeuristic(1, Li.pdf, 1, diffusePdf);
+    float mis = Li.isDelta ? 1.0f : PowerHeuristic(1, Li.pdf, 1, diffusePdf);
     float3 contrib = beta * f * AbsCosTheta(wi) * Li.Li * mis;
     AddRadianceByCategory(radiance, contrib, bounce, firstBounceCategory, currentCategory, true);
 }

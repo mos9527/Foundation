@@ -92,7 +92,7 @@ bool HasSampleableExtent(GSLight light, uint type, float3 p)
     return light.params.x * light.params.x > 1e-6f * LengthSquared(light.position - p);
 }
 
-float ShadowVisibility(uint2 pixel, float3 p, float3 n, float3 wi, float distance)
+bool Shadowed(uint2 pixel, float3 p, float3 n, float3 wi, float distance)
 {
     float3 facing = dot(n, wi) >= 0 ? n : -n;
     RayDesc ray;
@@ -106,26 +106,21 @@ float ShadowVisibility(uint2 pixel, float3 p, float3 n, float3 wi, float distanc
         float3 toEmitter = (p - ray.Origin) + distance * wi;
         float lengthToEmitter = length(toEmitter);
         if (lengthToEmitter <= 2 * EPS_TMin)
-            return 1.0f;
+            return false;
         ray.Direction = toEmitter / lengthToEmitter;
         ray.TMax = lengthToEmitter - EPS_TMin;
     }
-    float visibility = 1.0f;
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
     q.TraceRayInline(AS, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, kMeshMask | kCurveMask, ray);
     while (q.Proceed())
     {
-        float transmission;
         if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
             SceneCandidateCovered(globalParams, instances, materials, staticPrimitives, dynamicPrimitives,
                 materialSampler, q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(),
-                ray.Origin + ray.Direction * q.CandidateTriangleRayT(), pixel, transmission, true))
-        {
-            if (transmission > 0) visibility *= transmission;
-            else q.CommitNonOpaqueTriangleHit();
-        }
+                ray.Origin + ray.Direction * q.CandidateTriangleRayT(), pixel))
+            q.CommitNonOpaqueTriangleHit();
     }
-    return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? 0.0f : visibility;
+    return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
 #endif
 
@@ -370,7 +365,7 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
 #if RASTER_RT_SHADOWS
             if ((flags & uint32_t(ViewFlagsBits.EnableRasterRTShadows)) != 0 &&
                 GSLightHasFlag(gl, uint32_t(GSLightFlagsBits.UseShadow))) {
-                vis = ShadowVisibility(tid, p, normalWS, l, lightDist);
+                vis = Shadowed(tid, p, normalWS, l, lightDist) ? 0.0f : 1.0f;
             }
 #endif
             float3 lightContrib = AbsCosTheta(wi) * vis * lightColor * atten;
@@ -389,8 +384,9 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
                 float3 fd, fs;
                 bsdf.f(wo, wi, TransportMode::Radiance, fd, fs);
                 float3 weighted = sample.Li * (AbsCosTheta(wi) * float(sampledCount) / sample.pdf);
-                if (GSLightHasFlag(emitter, uint32_t(GSLightFlagsBits.UseShadow)))
-                    weighted *= ShadowVisibility(tid, p, normalWS, sample.wi, sample.dist);
+                if (GSLightHasFlag(emitter, uint32_t(GSLightFlagsBits.UseShadow)) &&
+                    Shadowed(tid, p, normalWS, sample.wi, sample.dist))
+                    weighted = 0;
 #if RASTER_SEPARATE_DIRECT
                 float distance = min(sample.dist, 65504.0f);
                 sampledDiffuseOutput[tid] = float4(clamp(fd * weighted, 0, 65504), distance);

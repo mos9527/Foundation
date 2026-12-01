@@ -509,14 +509,6 @@ namespace Editor
                         Flag("Screen-space reflections", cfg.viewFlags, ViewFlagsBits::EnableRasterRTScreenReflections);
                     v.rebuild |= Flag("Screen-space indirect lighting", cfg.viewFlags,
                                       ViewFlagsBits::EnableRasterRTScreenIndirect);
-                    bool solidGlassShadows = ubo.traceCaustics != 0u;
-                    if (ImGui::Checkbox("Solid glass shadows", &solidGlassShadows))
-                    {
-                        ubo.traceCaustics = solidGlassShadows;
-                        v.reset = true;
-                    }
-                    ImGui::SetItemTooltip("Block shadow rays at glass surfaces. With this off, partial transmission "
-                                          "attenuates the light.");
                     v.reset |= FloatProperty("Shadow bias", ubo.rasterRTShadowBias, 0.f, .1f, "%.4f");
                     ImGui::EndDisabled();
                 }
@@ -635,8 +627,7 @@ namespace Editor
                             v.reset = true;
                     }
                 }
-                if (sections.Show("Light paths",
-                                  "maximum bounces firefly clamp caustics glass shadows primary lights visible"))
+                if (sections.Show("Light paths", "maximum bounces firefly clamp primary lights visible"))
                 {
                     const char* presets[] = {"Direct", "Fast", "Full", "Uber"};
                     const uint32_t bounces[] = {0, 8, 32, 100};
@@ -656,15 +647,6 @@ namespace Editor
                     UI::Property("Firefly clamp");
                     v.reset |= ImGui::SliderFloat("##clamp", &ubo.ptFireflyClamp, 1, 100, "10^%.1f",
                                                   ImGuiSliderFlags_AlwaysClamp);
-                    bool caustics = ubo.traceCaustics != 0u;
-                    if (ImGui::Checkbox("Trace caustics", &caustics))
-                    {
-                        ubo.traceCaustics = caustics;
-                        v.reset = true;
-                    }
-                    ImGui::SetItemTooltip(
-                        "Trace concentrated light reflected by smooth metal or refracted by glass. "
-                        "When disabled, direct light passes straight through the transmissive part of glass.");
                     v.rebuild |= ImGui::Checkbox("Energy compensation", &cfg.energyCompensation);
                     if (ImGui::Checkbox("Show analytic lights to camera", &cfg.ptPrimaryLightVisibility))
                     {

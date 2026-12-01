@@ -124,12 +124,7 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
             auto const& material = tables.materials[inst.materialIndex];
             bool const canTransmit = material.metallicFactor < 1.0f || material.metallicRoughnessTexture != UINT32_MAX;
             if (material.transmissionFactor > 0.0f && canTransmit)
-            {
                 inst.type |= to_integer(GSInstanceFlagsBits::Transmissive);
-                // These materials can contain opaque texels that need full deferred lighting.
-                if (material.transmissionTexture != UINT32_MAX || material.metallicFactor >= 1.0f)
-                    inst.type |= to_integer(GSInstanceFlagsBits::MixedTransmission);
-            }
             else
                 inst.type |= opaque;
         }

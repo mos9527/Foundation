@@ -1,4 +1,18 @@
 // Raster coordinates: top-left UV origin, pixel centers, reverse-Z device depth.
+public float RasterAlphaThreshold(uint2 pixel)
+{
+    uint2 lo = pixel & 1u;
+    uint2 hi = (pixel >> 1u) & 1u;
+    uint b0 = ((lo.x ^ lo.y) << 1u) | lo.y;
+    uint b1 = ((hi.x ^ hi.y) << 1u) | hi.y;
+    return (float(b0 * 4u + b1) + 0.5f) / 16.0f;
+}
+
+public float RasterCoverageOpacity(float alpha, float transmission)
+{
+    return min(alpha, max(0.5f, 1.0f - transmission));
+}
+
 public float3 ReconstructScreenPosition(uint2 pixel, float deviceDepth, float2 extent,
                                        float4x4 inverseViewProj)
 {

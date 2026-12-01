@@ -2,7 +2,6 @@ import IGPUScene;
 import ICommon;
 import IFlags;
 import IHiZ;
-import IRasterGlass;
 import IMath;
 
 [[SpecializationConstant]] int cullFlags;
@@ -78,7 +77,7 @@ void emitTasks(uint iid, GSMesh mesh, bool clearVisibility)
 bool loadInstanceMesh(uint iid, out GSInstance inst, out GSMesh mesh)
 {
     inst = GSLoad<GSInstance>(instances, iid);
-    if (GSInstanceType(inst) != 0u || GSInstanceIsDynamic(inst) || !DrawInOpaquePass(inst, globalParams))
+    if (GSInstanceType(inst) != 0u || GSInstanceIsDynamic(inst))
         return false;
     mesh = GSLoadPrimitive<GSMesh>(primitive, inst.resourceOffset);
 

@@ -2,7 +2,7 @@ import IGPUScene;
 import IBindless;
 import ICommon;
 import IFlags;
-import IRasterGlass;
+import IScreenSpace;
 import IMath;
 [[SpecializationConstant]] int flags;
 uniform UBO globalParams;
@@ -66,24 +66,19 @@ Fragment drawGBuffer(V2F input, float2 fragCoord){
     if ((materialFlags & uint32_t(MaterialFlagsBits.DbgWhiteBaseColor)) != 0u)
         baseColor = float4(1.0f, 1.0f, 1.0f, baseColor.a);
     bool diffuseOnly = (materialFlags & uint32_t(MaterialFlagsBits.DbgDiffuseOnly)) != 0u;
-    if (baseColor.a < RasterAlphaThreshold(uint2(fragCoord)))
-        discard;
-    float4 normalTBN = float4(0,0,1,0);
-    if (material.normalTexture != ~0u)
-    {        
-        float2 xy = (SampleMaterialTexture(material.normalTexture, input.uv).xy * 2 - 1) * material.normalScale;
-        normalTBN.xyz = float3(xy, sqrt(saturate(1.0 - dot(xy, xy))));
-    }
     float4 pbrMetalRough = float4(1, material.roughnessFactor, material.metallicFactor, 1);
     if (material.metallicRoughnessTexture != ~0u)
         pbrMetalRough *= SampleMaterialTexture(material.metallicRoughnessTexture, input.uv);
-    if (material.transmissionFactor > 0.0f && RasterGlassEnabled(globalParams))
+    float transmission = diffuseOnly ? 0.0f : material.transmissionFactor * (1.0f - saturate(pbrMetalRough.z));
+    if (transmission > 0.0f && material.transmissionTexture != ~0u)
+        transmission *= SampleMaterialTexture(material.transmissionTexture, input.uv).r;
+    if (RasterCoverageOpacity(baseColor.a, transmission) < RasterAlphaThreshold(uint2(fragCoord)))
+        discard;
+    float4 normalTBN = float4(0,0,1,0);
+    if (material.normalTexture != ~0u)
     {
-        float transmission = material.transmissionFactor * (1.0f - saturate(pbrMetalRough.z));
-        if (transmission > 0.0f && material.transmissionTexture != ~0u)
-            transmission *= SampleMaterialTexture(material.transmissionTexture, input.uv).r;
-        if (transmission > 0.0f)
-            discard;
+        float2 xy = (SampleMaterialTexture(material.normalTexture, input.uv).xy * 2 - 1) * material.normalScale;
+        normalTBN.xyz = float3(xy, sqrt(saturate(1.0 - dot(xy, xy))));
     }
     if (diffuseOnly)
     {

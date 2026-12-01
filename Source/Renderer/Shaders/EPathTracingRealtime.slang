@@ -3,9 +3,6 @@
 //  [] ReSTIR DI
 //  [] Object motion vectors for animated scenes
 #include "IPathTracing.slang"
-#ifndef GLASS_RESOLVE
-#define GLASS_RESOLVE 0
-#endif
 #ifndef PT_WITH_NRD
 #define PT_WITH_NRD 0
 #endif
@@ -22,48 +19,6 @@
 RWTexture2D<float4> denoiserDiffuseFactor;
 RWTexture2D<float4> denoiserSpecularFactor;
 RWTexture2D<float> denoiserLinearDepth;
-#endif
-
-#if GLASS_RESOLVE
-import IScreenSpace;
-Texture2D<uint> glassMask, opaqueID;
-Texture2D<float4> opaqueDiffuse, opaqueSpecular;
-Texture2D<float> opaqueDepth;
-RWTexture2D<float2> glassMotionOffset;
-
-// Relative to glass-surface motion, a flat mirror's image reprojects at the virtual
-// distance along the primary ray. Straight transmission has the same construction.
-float2 VirtualMotionOffset(RayDesc camera, float front, float endpoint)
-{
-    if (front <= 0 || endpoint <= front) return 0;
-    float4 glass = mul(globalParams.previousViewProj, float4(camera.Origin + camera.Direction * front, 1));
-    float4 virtualHit = endpoint >= INF ? mul(globalParams.previousViewProj, float4(camera.Direction, 0))
-        : mul(globalParams.previousViewProj, float4(camera.Origin + camera.Direction * endpoint, 1));
-    if (glass.w <= 1e-5f || virtualHit.w <= 1e-5f) return 0;
-    return (virtualHit.xy / virtualHit.w - glass.xy / glass.w) * float2(0.5f, -0.5f);
-}
-
-bool TryOpaqueRadiance(float3 position, float3 normal, float3 view, uint id, out float3 radiance)
-{
-    radiance = 0;
-    float2 uv;
-    float w;
-    if (dot(normal, view) * dot(normal, SurfaceToCamera(globalParams, position)) <= 0 ||
-        !ProjectScreenPosition(position, globalParams.view, globalParams.proj, uv, w))
-        return false;
-    float2 extent = float2(globalParams.fbWidth, globalParams.fbHeight);
-    uint2 pixel = uint2(uv * extent);
-    if (opaqueID[pixel] != id || opaqueDepth[pixel] <= 0)
-        return false;
-    float3 visible = ReconstructScreenPosition(pixel, opaqueDepth[pixel], extent, globalParams.inverseViewProj);
-    float pixelWidth = 2.0f * w / (extent.y * abs(globalParams.proj[1][1]));
-    if (length(visible - position) > max(1e-4f, 2 * pixelWidth / max(0.1f, abs(dot(normal, view)))))
-        return false;
-    radiance = opaqueDiffuse[pixel].rgb + opaqueSpecular[pixel].rgb;
-    return true;
-}
-#elif !SHARC_UPDATE && PT_WITH_NRD
-RWTexture2D<uint> glassMask;
 #endif
 
 struct DenoiserMaterialGuide
@@ -88,29 +43,7 @@ void RayGenerationImpl(uint2 launchPixel)
         return;
 
     PCG rng = PCG(pix, globalParams.frameNumber);
-#if GLASS_RESOLVE
-    if (!glassMask[pix])
-    {
-        glassMotionOffset[pix] = 0;
-        diffuse[pix] = opaqueDiffuse[pix];
-        specular[pix] = opaqueSpecular[pix];
-        depth[pix] = opaqueDepth[pix];
-        instanceIDBuffer[pix] = opaqueID[pix];
-        return;
-    }
-    // Replay the same jittered primary ray and alpha coverage in both branches.
-    float3 motionSum = 0;
-    [loop]
-    for (uint branch = 1; branch <= 2; ++branch)
-    {
-        PCG pathRng = rng;
-        PathTrace(pix, pathRng, branch, motionSum);
-    }
-    glassMotionOffset[pix] = motionSum.xy / max(motionSum.z, 1e-6f);
-#else
-    float3 unusedMotion = 0;
-    PathTrace(pix, rng, 0u, unusedMotion);
-#endif
+    PathTrace(pix, rng);
 }
 
 #ifdef USE_SER
@@ -232,7 +165,7 @@ SharcHitData MakeSharcHitData(HitState hit, float3 materialDemodulation)
 }
 #endif
 
-void PathTrace<S : ISampler>(uint2 pix, inout S rng, uint glassBranch, inout float3 motionSum)
+void PathTrace<S : ISampler>(uint2 pix, inout S rng)
 {
 #if !SHARC_UPDATE && PT_WITH_NRD
     const bool writeDenoiserGuides = (kCompileOptions & uint32_t(PTCompileOptionsBits.DenoiserGuides)) != 0u;
@@ -243,7 +176,6 @@ void PathTrace<S : ISampler>(uint2 pix, inout S rng, uint glassBranch, inout flo
     bool measuredBounce = false;
     if (writeDenoiserGuides)
     {
-        glassMask[pix] = 0;
         // Initialize every pixel, including misses and all debug/early-return paths.
         denoiserNormalRoughness[pix] = float4(0.0f);
         denoiserDiffuseFactor[pix] = float4(0.0f);
@@ -290,15 +222,10 @@ void PathTrace<S : ISampler>(uint2 pix, inout S rng, uint glassBranch, inout flo
 #endif
     // Raygen
     CameraRay cameraRay = GenerateCameraRay(pix, rng, false, hasAnyDebugView);
-#if GLASS_RESOLVE
-    float frontDistance = 0, opticalDistance = 0;
-    bool followingGlass = true;
-#endif
     RayDesc ray = cameraRay.ray;
     RayCone currentRayCone = cameraRay.rayCone;
     uint primaryInstance = INSTANCE_NO_HIT;
     float primaryDepth = 0.0f;
-    bool sampledDiffuse = false;
     uint bounce = 0u;
     uint analyticPasses = 0u;
     while (bounce <= globalParams.ptMaxBounces)
@@ -401,13 +328,11 @@ void PathTrace<S : ISampler>(uint2 pix, inout S rng, uint glassBranch, inout flo
             ray.TMax = max(EPS_TMin, ray.TMax - hit.raw.hitT - EPS_TMin);
             continue;
         }
+        ray.TMax = INF;
         analyticPasses = 0u;
 
         if (hit.kind == HitKind::None)
         {
-#if GLASS_RESOLVE
-            if (followingGlass) opticalDistance = INF;
-#endif
 #if SHARC_UPDATE
             InfiniteLight env = MakeEnvironmentLight(LoadSceneLight(0u));
             SharcUpdateMiss(sharcParameters, sharcState, EvaluateInfiniteMissRadiance(-view, env));
@@ -421,7 +346,7 @@ void PathTrace<S : ISampler>(uint2 pix, inout S rng, uint glassBranch, inout flo
         if (!IsMaterialSurfaceHit(hit.kind))
             break;
 
-        float surfaceConeWidth = currentRayCone.width + currentRayCone.spreadSlope * hit.raw.hitT;
+        currentRayCone.width += currentRayCone.spreadSlope * hit.raw.hitT;
 
         HitState hitState;
         if (hit.kind == HitKind::Curve)
@@ -433,7 +358,7 @@ void PathTrace<S : ISampler>(uint2 pix, inout S rng, uint glassBranch, inout flo
         else
         {
             GSInstance inst = LoadSceneInstance(hit.raw.instance);
-            hitState = GetHitState(inst.resourceOffset, hit.raw.primitive, hit.raw.bary, inst, ray.Origin, ray.Direction, hit.raw.hitT, surfaceConeWidth);
+            hitState = GetHitState(inst.resourceOffset, hit.raw.primitive, hit.raw.bary, inst, ray.Origin, ray.Direction, hit.raw.hitT, currentRayCone.width);
         }
 
         float3 wo;
@@ -442,32 +367,6 @@ void PathTrace<S : ISampler>(uint2 pix, inout S rng, uint glassBranch, inout flo
         float sharcRoughness;
         IMaterial material = MakeMaterial(
             hit.raw, hitState, view, wo, materialGuide, sharcMaterialDemodulation, sharcRoughness);
-
-#if !SHARC_UPDATE && PT_WITH_NRD
-        uint cacheDebug = uint(ViewFlagsBits.SHARCGrid) | uint(ViewFlagsBits.SHARCRadiance);
-        if (writeDenoiserGuides && bounce == 0 && materialGuide.transmission > 0 && !hasAnyDebugView &&
-            (globalParams.dbgViewFlags & cacheDebug) == 0)
-        {
-            glassMask[pix] = 1;
-            // Keep the same origin and advance by one representable distance past this interface.
-            ray.TMin = asfloat(asuint(hit.raw.hitT) + 1u);
-            ray.TMax = max(ray.TMin, ray.TMax);
-            continue;
-        }
-#endif
-#if GLASS_RESOLVE
-        bool firstOpaqueEndpoint = followingGlass && bounce > 0 && materialGuide.transmission <= 0;
-        if (followingGlass)
-        {
-            if (bounce == 0)
-                frontDistance = length(hitState.position - cameraRay.ray.Origin);
-            opticalDistance += bounce == 0 ? frontDistance : hit.raw.hitT;
-            followingGlass = materialGuide.transmission > 0.0f;
-        }
-#endif
-        currentRayCone.width = surfaceConeWidth;
-        if (glassBranch == 2 && bounce == 0)
-            radiance = PathRadiance(); // The reflection branch already includes foreground analytic emitters.
 
 #if !SHARC_UPDATE
         if (hasAnyDebugView && bounce == 0)
@@ -506,8 +405,12 @@ void PathTrace<S : ISampler>(uint2 pix, inout S rng, uint glassBranch, inout flo
                 float3 albedo = base.rgb * (1.0f - base.a - materialGuide.transmission);
                 NRD_MaterialFactors(hitState.normal, view, albedo, materialGuide.specularF0,
                                     materialGuide.roughness, diffuseFactor, specularFactor);
+                // RELAX filters reflection and refraction together in the specular AOV.
+                // Include the transmitted tint when removing the material response.
+                specularFactor += (1.0f - specularFactor) * base.rgb * materialGuide.transmission;
+                float materialID = materialGuide.transmission > 0.0f ? kPTGlassMaterialID : 0.0f;
                 denoiserNormalRoughness[pix] =
-                    NRD_FrontEnd_PackNormalAndRoughness(hitState.normal, materialGuide.roughness, 0.0f);
+                    NRD_FrontEnd_PackNormalAndRoughness(hitState.normal, materialGuide.roughness, materialID);
                 denoiserDiffuseFactor[pix] = float4(diffuseFactor, 1.0f);
                 denoiserSpecularFactor[pix] = float4(specularFactor, 1.0f);
                 denoiserLinearDepth[pix] = viewZ;
@@ -543,24 +446,11 @@ void PathTrace<S : ISampler>(uint2 pix, inout S rng, uint glassBranch, inout flo
 #endif
 #endif
 
-        bool suppress = globalParams.traceCaustics == 0 && sampledDiffuse &&
-            IsCausticSurface(materialGuide.roughness, materialGuide.albedoMetallic.a, materialGuide.transmission);
         float3 localBeta = beta;
         IBSDF bsdf = material.GetSurface();
 
-#if GLASS_RESOLVE
-        bool opaqueEndpoint = firstOpaqueEndpoint && !sampledDiffuse &&
-            (!materialGuide.emissive || lastSamplePDF == 0);
-        float3 screenLight;
-        if (opaqueEndpoint && TryOpaqueRadiance(hitState.position, hitState.geometryNormal, view, hit.raw.instance, screenLight))
-        {
-            AddRadianceByCategory(radiance, beta * screenLight, bounce, firstBounceCategory, AOVCategory::Specular, false);
-            break;
-        }
-#endif
-
 #if SHARC_QUERY
-        if (globalParams.sharcEnabled != 0u && bounce > 0 && !suppress)
+        if (globalParams.sharcEnabled != 0u && bounce > 0)
         {
             SharcHitData sharcHit = MakeSharcHitData(hitState, sharcMaterialDemodulation);
             uint gridLevel = HashGridGetLevel(hitState.position, sharcParameters.hashGridParameters);
@@ -569,9 +459,6 @@ void PathTrace<S : ISampler>(uint2 pix, inout S rng, uint glassBranch, inout flo
             float alpha = roughness * roughness;
             float footprint = hit.raw.hitT * sqrt(0.5f * alpha * alpha / max(1.0f - alpha * alpha, EPS));
             bool validHit = hit.raw.hitT > voxelSize * sqrt(3.0f) && footprint > voxelSize;
-#if GLASS_RESOLVE
-            validHit = materialGuide.transmission <= 0 && (validHit || opaqueEndpoint);
-#endif
             float3 cachedRadiance;
             if (validHit && SharcGetCachedRadiance(sharcParameters, sharcHit, cachedRadiance, false))
             {
@@ -595,24 +482,22 @@ void PathTrace<S : ISampler>(uint2 pix, inout S rng, uint glassBranch, inout flo
         lastLightCtx = currentLightCtx;
         if (!bsdf.IsDirac())
             AddLocalDirectLighting(hitState, bsdf, wo, float3(1.0f),
-                                   0u, AOVCategory::Undefined, rng, currentLightCtx, localRadiance, suppress);
+                                   0u, AOVCategory::Undefined, rng, currentLightCtx, localRadiance);
         SharcHitData sharcHit = MakeSharcHitData(hitState, sharcMaterialDemodulation);
         if (!SharcUpdateHit(
                 sharcParameters, sharcState, sharcHit,
                 localRadiance.diffuse + localRadiance.specular, rng.sample()))
             break;
 #else
-        bool shadeHere = bounce != 0 || glassBranch != 2;
-        if (shadeHere && !AddEmissiveClusterHitEmission(hit.raw, hitState, ray.Direction, localBeta,
+        if (!AddEmissiveClusterHitEmission(hit.raw, hitState, ray.Direction, localBeta,
                                            bounce, firstBounceCategory, lastSamplePDF,
                                            previousLightCtx, radiance))
             AddSurfaceEmissive(material, wo, localBeta, bounce, firstBounceCategory, radiance);
         lastLightCtx = currentLightCtx;
-        if (shadeHere && !bsdf.IsDirac())
+        if (!bsdf.IsDirac())
         {
             float lightDistance = AddLocalDirectLighting(hitState, bsdf, wo, localBeta, bounce,
-                                                        firstBounceCategory, rng, currentLightCtx, radiance, suppress,
-                                                        bounce == 0 && glassBranch != 0);
+                                                        firstBounceCategory, rng, currentLightCtx, radiance);
 #if PT_WITH_NRD
             if (bounce == 0u)
                 hitDistance = float2(lightDistance);
@@ -624,14 +509,11 @@ void PathTrace<S : ISampler>(uint2 pix, inout S rng, uint glassBranch, inout flo
             break;
 
         AOVCategory sampleCategory;
-        BxDFReflTransFlags allowed = BxDFReflTransFlags::All;
-        if (bounce == 0 && glassBranch != 0)
-            allowed = glassBranch == 1 ? BxDFReflTransFlags::Reflection : BxDFReflTransFlags::Transmission;
-        BSDFSample sample = SamplePathContinuation(bsdf, wo, rng.sample(), rng.sample2D(),
-                                         allowed, suppress, sampleCategory);
+        BSDFSample sample = BSDF_SampleF(bsdf, wo, rng.sample(), rng.sample2D(),
+                                         TransportMode::Radiance, BxDFReflTransFlags::All,
+                                         sampleCategory);
         if (!sample.IsValid())
             break;
-        sampledDiffuse = sampledDiffuse || IsDiffuse(sample.flags);
 
         float3 nextBeta = localBeta * sample.f * AbsCosTheta(sample.wi) / sample.pdf;
         if (bounce == 0u)
@@ -658,7 +540,6 @@ void PathTrace<S : ISampler>(uint2 pix, inout S rng, uint glassBranch, inout flo
             ? -hitState.geometryNormal
             : hitState.geometryNormal;
         ray.Origin = OffsetRay(hitState.position, rayNormalFF);
-        ray.TMax = INF;
         ++bounce;
     }
 #if !SHARC_UPDATE
@@ -669,15 +550,6 @@ void PathTrace<S : ISampler>(uint2 pix, inout S rng, uint glassBranch, inout flo
     {
         diff = RELAX_FrontEnd_PackRadianceAndHitDist(radiance.diffuse / diffuseFactor, hitDistance.x, true);
         spec = RELAX_FrontEnd_PackRadianceAndHitDist(radiance.specular / specularFactor, hitDistance.y, true);
-    }
-#endif
-#if GLASS_RESOLVE
-    float energy = dot(radiance.specular, float3(0.2126f, 0.7152f, 0.0722f));
-    motionSum += float3(VirtualMotionOffset(cameraRay.ray, frontDistance, opticalDistance) * energy, energy);
-    if (glassBranch == 2)
-    {
-        diff.rgb += diffuse[pix].rgb;
-        spec.rgb += specular[pix].rgb;
     }
 #endif
     diffuse[pix] = diff;

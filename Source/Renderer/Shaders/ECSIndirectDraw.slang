@@ -1,8 +1,7 @@
 import IGPUScene;
 import ICommon;
-import IRasterGlass;
 
-struct DrawFilter { uint curve; uint glass; uint includeStaticMeshes; };
+struct DrawFilter { uint curve; uint includeStaticMeshes; };
 [[vk::push_constant]] ConstantBuffer<DrawFilter> filter;
 uniform UBO globalParams;
 ByteAddressBuffer instances, primitive, dynamicPrimitives;
@@ -21,11 +20,6 @@ void main(uint tid : SV_DispatchThreadID)
     bool dynamic = GSInstanceIsDynamic(inst);
     if (GSInstanceType(inst) != filter.curve || (filter.curve == 0 && !dynamic && !filter.includeStaticMeshes))
         return;
-    bool eligible = filter.glass != 0 ? GSInstanceTransmits(inst) && RasterGlassEnabled(globalParams)
-                                      : DrawInOpaquePass(inst, globalParams);
-    if (!eligible)
-        return;
-
     uint count;
     if (filter.curve)
         count = GSLoadPrimitive<GSCurveSet>(primitive, dynamicPrimitives, dynamic, inst.resourceOffset).indices.count;

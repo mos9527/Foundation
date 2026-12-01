@@ -537,15 +537,14 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                     cmd->EndGraphics();
                 });
         }
-        RHITextureViewDesc const colorView{.format = RHIResourceFormat::R16G16B16A16SignedFloat,
-                                           .range = RHITextureSubresourceRange::Create()};
-        RHITextureViewDesc const idView{.format = RHIResourceFormat::R32Uint, .range = colorView.range};
+        auto const colorRange = RHITextureSubresourceRange::Create();
+        RHITextureViewDesc const idView{.format = RHIResourceFormat::R32Uint, .range = colorRange};
         RHITextureViewDesc const depthView{.format = RHIResourceFormat::D32SignedFloat,
                                            .range =
                                                RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)};
-        auto addIndirectDraw = [=](bool curves, bool glass, RendererOutputs opaque = {}, RendererOutputs visible = {})
+        auto addIndirectDraw = [=](bool curves)
         {
-            auto const label = Format("{} {}", glass ? "After Opaque" : "GBuffer", curves ? "Curves" : "Meshes");
+            auto const label = Format("GBuffer {}", curves ? "Curves" : "Meshes");
             // One command per scene instance at most, including fallback draws on devices without mesh shaders.
             constexpr uint32_t capacity = kMaxInstanceCount;
             auto commands = renderer->CreateResource(
@@ -575,12 +574,12 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                     r->BindBufferUnordered(p, commands, stage, "outDrawCmds");
                     r->BindBufferUnordered(p, ids, stage, "outDrawInstanceIDs");
                     r->BindBufferUnordered(p, count, stage, "outDrawCount");
-                    r->BindPushConstant(p, RHIShaderStageBits::Compute, 0, 3 * sizeof(uint32_t));
+                    r->BindPushConstant(p, RHIShaderStageBits::Compute, 0, 2 * sizeof(uint32_t));
                 },
                 [=](PassHandle p, Renderer* r, RHICommandList* cmd)
                 {
                     CHECK_MSG(globals->instances.count <= capacity, "Indirect draw capacity exceeded");
-                    uint32_t filter[3]{curves, glass, glass || !hasMeshShaders};
+                    uint32_t filter[2]{curves, !hasMeshShaders};
                     r->CmdSetPipeline(p, cmd);
                     r->CmdSetPushConstant(p, cmd, RHIShaderStageBits::Compute, 0, filter);
                     if (globals->instances.count)
@@ -596,7 +595,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                         p, RHIShaderStageBits::Vertex, "main",
                         shader(curves ? "Data/Shaders/EVSCurveDraw.spv" : "Data/Shaders/EVSIndirectDraw.spv"));
                     r->BindShader(p, RHIShaderStageBits::Fragment, "main",
-                                  shader(glass ? "Data/Shaders/EPSGlass.spv" : "Data/Shaders/EPSGBuffer.spv"),
+                                  shader("Data/Shaders/EPSGBuffer.spv"),
                                   AsBytes(AsSpan(gbufferFlags)));
                     r->BindBufferUniform(p, GlobalUBO.Current(), stage, "globalParams");
                     r->BindBufferStorageRead(p, InstanceBuffer, stage, "instances");
@@ -608,30 +607,16 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                     r->BindBufferIndirectRead(p, count);
                     r->BindTextureSampler(p, TexSampler, "textureSampler");
                     r->BindDescriptorSetRead(p, "gTextures2D", gpu.textures2D->GetDescriptorSetLayout());
-                    if (glass)
-                    {
-                        r->BindBufferStorageRead(p, LightBuffer, stage, "lights");
-                        r->BindTextureSRV(p, opaque.diffuse, "opaqueDiffuse", stage, colorView);
-                        r->BindTextureSRV(p, opaque.specular, "opaqueSpecular", stage, colorView);
-                        r->BindTextureSRV(p, opaque.depth.Current(), "opaqueDepth", stage, depthView);
-                        r->BindTextureRTV(p, visible.diffuse, colorView);
-                        r->BindTextureRTV(p, visible.specular, colorView);
-                        r->BindTextureRTV(p, visible.instanceID, idView);
-                        r->BindTextureDSV(p, visible.depth.Current(), depthView);
-                    }
-                    else
-                    {
-                        r->BindTextureRTV(p, GBufferRT0,
-                                          {.format = RHIResourceFormat::R8G8B8A8Unorm, .range = colorView.range});
-                        r->BindTextureRTV(p, GBufferRT1.Current(),
-                                          {.format = kGBufferNormalFormat, .range = colorView.range});
-                        r->BindTextureRTV(p, GBufferRT2,
-                                          {.format = RHIResourceFormat::B10G11R11Ufloat, .range = colorView.range});
-                        r->BindTextureRTV(p, InstanceIDBuffer, idView);
-                        r->BindTextureUAV(p, OverdrawBuffer, "overdraw", RHIPipelineStageBits::FragmentShader, idView);
-                        r->BindTextureDSV(p, Depth.Current(), depthView);
-                    }
-                    if (curves || glass)
+                    r->BindTextureRTV(p, GBufferRT0,
+                                      {.format = RHIResourceFormat::R8G8B8A8Unorm, .range = colorRange});
+                    r->BindTextureRTV(p, GBufferRT1.Current(),
+                                      {.format = kGBufferNormalFormat, .range = colorRange});
+                    r->BindTextureRTV(p, GBufferRT2,
+                                      {.format = RHIResourceFormat::B10G11R11Ufloat, .range = colorRange});
+                    r->BindTextureRTV(p, InstanceIDBuffer, idView);
+                    r->BindTextureUAV(p, OverdrawBuffer, "overdraw", RHIPipelineStageBits::FragmentShader, idView);
+                    r->BindTextureDSV(p, Depth.Current(), depthView);
+                    if (curves)
                         r->PassSetRasterizerFlags(
                             p, {.cullMode = RHIPipelineState::PipelineStateDesc::Rasterizer::CullNone}, {});
                     else
@@ -643,7 +628,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                                                     {RHIAttachmentLoadOp::Load},
                                                     {RHIAttachmentLoadOp::Load},
                                                     {RHIAttachmentLoadOp::Load}};
-                    r->CmdBeginGraphics(p, cmd, {w, h}, {loads, glass ? 3u : 4u}, {RHIAttachmentLoadOp::Load});
+                    r->CmdBeginGraphics(p, cmd, {w, h}, loads, {RHIAttachmentLoadOp::Load});
                     r->CmdSetPipeline(p, cmd);
                     cmd->SetViewport(0, 0, w, h, 0, 1, true).SetScissor(0, 0, w, h);
                     r->CmdBindDescriptorSet(p, cmd, "gTextures2D", gpu.textures2D->GetDescriptorSet());
@@ -654,9 +639,9 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                 });
         };
         if (gpu.hasDynamicGeometry || !hasMeshShaders)
-            addIndirectDraw(false, false);
+            addIndirectDraw(false);
         if (gpu.hasCurveGeometry)
-            addIndirectDraw(true, false);
+            addIndirectDraw(true);
         if (cfg.cullFlags & CullFlagsBits::Occlusion)
             createCSMipGenerationSinglePass(renderer, "Final HiZ Mip Gen", RHIDeviceQueueType::Graphics,
                                             Depth.Current(), HIZ.Current(), RHIResourceFormat::D32SignedFloat,
@@ -885,67 +870,6 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
 #endif
             if (useRTReflections && !useRelax)
                 BuildRasterRTScreenReflections(effectCtx, reflectionResources);
-            BuildRenderFeatures(effectCtx, RasterInjectionPoint::AfterOpaque, features);
-            if (!disableRT)
-            {
-                auto opaque = out;
-                opaque.diffuse = effectCtx.diffuse;
-                opaque.specular = effectCtx.specular;
-                RHITextureDesc target{.usage = RHITextureUsageBits::RenderTarget | RHITextureUsageBits::SampledImage |
-                                          RHITextureUsageBits::TransferSource | RHITextureUsageBits::StorageImage,
-                                      .extent = {w, h, 1},
-                                      .format = colorView.format};
-                out.diffuse = renderer->CreateResource("Visible diffuse", target);
-                out.specular = renderer->CreateResource("Visible specular", target);
-                target.format = idView.format;
-                out.instanceID = renderer->CreateResource("Visible instance ID", target);
-                target.format = depthView.format;
-                target.usage = RHITextureUsageBits::DepthStencil | RHITextureUsageBits::SampledImage;
-                out.depth = renderer->CreateTemporalResource("Visible depth", target);
-                auto visible = out;
-                renderer->CreatePass(
-                    "Copy opaque layers", RHIDeviceQueueType::Graphics, 0u,
-                    [=](PassHandle p, Renderer* r)
-                    {
-                        auto stage = RHIPipelineStageBits::FragmentShader;
-                        r->BindShader(p, RHIShaderStageBits::Vertex, "vertMain",
-                                      r->GetApplication()->ResolveRelativePathBase("Data/Shaders/VSFullscreen.spv"));
-                        r->BindShader(p, RHIShaderStageBits::Fragment, "main",
-                                      r->GetApplication()->ResolveRelativePathBase("Data/Shaders/EPSCopyOpaque.spv"));
-                        r->BindTextureSRV(p, opaque.diffuse, "opaqueDiffuse", stage, colorView);
-                        r->BindTextureSRV(p, opaque.specular, "opaqueSpecular", stage, colorView);
-                        r->BindTextureSRV(p, opaque.depth.Current(), "opaqueDepth", stage, depthView);
-                        r->BindTextureSRV(p, opaque.instanceID, "opaqueID", stage, idView);
-                        r->BindTextureRTV(p, visible.diffuse, colorView);
-                        r->BindTextureRTV(p, visible.specular, colorView);
-                        r->BindTextureRTV(p, visible.instanceID, idView);
-                        r->BindTextureDSV(p, visible.depth.Current(), depthView);
-                        using PS = RHIPipelineState::PipelineStateDesc;
-                        r->PassSetRasterizerFlags(
-                            p, {.cullMode = PS::Rasterizer::CullNone},
-                            {.depthTest = true, .depthWrite = true, .depthCompareOp = PS::DepthStencil::Always});
-                    },
-                    [=](PassHandle p, Renderer* r, RHICommandList* cmd)
-                    {
-                        r->CmdSetPipeline(p, cmd);
-                        r->CmdBeginGraphics(p, cmd, {w, h},
-                                            {{{RHIAttachmentLoadOp::DontCare},
-                                              {RHIAttachmentLoadOp::DontCare},
-                                              {RHIAttachmentLoadOp::DontCare}}},
-                                            {RHIAttachmentLoadOp::DontCare});
-                        cmd->SetViewport(0, 0, w, h).SetScissor(0, 0, w, h);
-                        cmd->Draw(3);
-                        cmd->EndGraphics();
-                    });
-                addIndirectDraw(false, true, opaque, visible);
-                if (gpu.hasCurveGeometry)
-                    addIndirectDraw(true, true, opaque, visible);
-                effectCtx.diffuse = out.diffuse;
-                effectCtx.specular = out.specular;
-                effectCtx.depth = out.depth;
-                effectCtx.instanceID = out.instanceID;
-                out.motionVectors = kInvalidHandle; // Post effects build motion from the visible layer.
-            }
             BuildRenderFeatures(effectCtx, RasterInjectionPoint::AfterLighting, features);
             out.diffuse = effectCtx.diffuse;
             out.specular = effectCtx.specular;

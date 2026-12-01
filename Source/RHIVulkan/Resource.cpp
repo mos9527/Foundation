@@ -418,8 +418,6 @@ RHI::vkAccelerationBuildGeoInfoFromRHI(RHIAccelerationStructureBuildDesc const& 
             {
                 CHECK(src.triangleData.indexCount && src.triangleData.indexCount % 3 == 0);
                 geo.geometryType = vk::GeometryTypeKHR::eTriangles;
-                // A partially transmissive shadow ray multiplies visibility once per crossed triangle.
-                geo.flags = vk::GeometryFlagBitsKHR::eNoDuplicateAnyHitInvocation;
                 // vvv Unions don't initialize these themselves.
                 geo.geometry.triangles.sType = vk::StructureType::eAccelerationStructureGeometryTrianglesDataKHR;
                 geo.geometry.triangles = vkAccelerationTriangleDataFromRHI(src.triangleData);

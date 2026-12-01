@@ -47,8 +47,8 @@ namespace
     bool HistoryChanged(RendererUBO const& a, RendererUBO const& b, RelaxCamera camera)
     {
         if (a.ptDenoiseHistoryEpoch != b.ptDenoiseHistoryEpoch || a.cameraProjection != b.cameraProjection ||
-            a.cameraTanHalfFov != b.cameraTanHalfFov || a.traceCaustics != b.traceCaustics || a.zNear != b.zNear ||
-            a.dbgMaterialFlags != b.dbgMaterialFlags || a.hasEnvMap != b.hasEnvMap ||
+            a.cameraTanHalfFov != b.cameraTanHalfFov ||
+            a.zNear != b.zNear || a.dbgMaterialFlags != b.dbgMaterialFlags || a.hasEnvMap != b.hasEnvMap ||
             a.envMapTextureIndex != b.envMapTextureIndex)
             return true;
         return camera == RelaxCamera::Pathtracer &&
@@ -395,6 +395,10 @@ namespace
                 settings.isMotionVectorInWorldSpace = true;
                 std::fill_n(settings.motionVectorScale, 3, 0.0f);
             }
+            // The combined glass signal has no single reflected virtual position.
+            // Reproject its history using the motion of the glass surface.
+            if (!raster)
+                settings.cameraAttachedReflectionMaterialID = kPTGlassMaterialID;
             settings.denoisingRange = kPTDenoisingRange;
             settings.frameIndex = sampleNumber++;
             settings.accumulationMode = reset ? nrd::AccumulationMode::RESTART : nrd::AccumulationMode::CONTINUE;

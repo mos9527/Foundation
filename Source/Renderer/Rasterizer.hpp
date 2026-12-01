@@ -6,7 +6,6 @@ enum class RasterInjectionPoint : uint8_t
 {
     AfterGBuffer,
     BeforeLighting,
-    AfterOpaque, // Completed opaque lighting, before transmissive draws.
     AfterLighting,
 };
 

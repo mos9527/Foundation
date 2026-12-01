@@ -97,14 +97,6 @@ foreach(SlangFile IN LISTS SLANG_FILES)
         add_dependencies(Foundation_Shaders "Shader_${ShaderName}_SER")
     endif()
     if (ShaderName STREQUAL "EPathTracingRealtime")
-        if(FOUNDATION_WITH_NRD)
-            foreach(cache IN ITEMS 0 1)
-                slangc_compile("Shader_RTGlass_${cache}"
-                    SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "ETraceGlass_${cache}"
-                    CAPABILITIES ${ShaderCapabilities} DEFINES GLASS_RESOLVE=1 "SHARC_QUERY=${cache}")
-                add_dependencies(Foundation_Shaders "Shader_RTGlass_${cache}")
-            endforeach()
-        endif()
         slangc_compile(
                 "Shader_${ShaderName}_NoSHARC"
                 SOURCE          "${SlangFile}"

@@ -367,7 +367,6 @@ public struct UBO
     public GSOffsetCount previousPoses;
     public uint motionHistoryHeld;
     public float2 previousRasterJitterNDC;
-    public uint traceCaustics;
 };
 
 public float3 SurfaceToCamera(UBO camera, float3 position)

@@ -5,7 +5,6 @@ import IGPUScene;
 import IBindless;
 import IScreenSpace;
 import ITransmission;
-import IRasterGlass;
 
 public struct SceneRayHit
 {
@@ -62,15 +61,14 @@ float2 SceneCurveUV(ByteAddressBuffer staticPages, ByteAddressBuffer dynamicPage
 public bool SceneCandidateCovered(UBO globals, ByteAddressBuffer instances, ByteAddressBuffer materials,
                            ByteAddressBuffer staticPages, ByteAddressBuffer dynamicPages,
                            SamplerState materialSampler, uint instanceIndex, uint primitive,
-                           float2 bary, float3 position, uint2 sourcePixel, out float transmission, bool shadow)
+                           float2 bary, float3 position, uint2 sourcePixel)
 {
-    transmission = 0;
     if (instanceIndex >= globals.instances.count)
         return false;
     GSInstance instance = GSLoad<GSInstance>(instances, globals.instances.offset + instanceIndex);
     bool curve = GSInstanceType(instance) == 1u;
     GSMaterial material = GSLoad<GSMaterial>(materials, globals.materials.offset + instance.materialIndex);
-    bool readTransmission = (!shadow || globals.traceCaustics == 0) && GSInstanceTransmits(instance)
+    bool readTransmission = GSInstanceTransmits(instance)
         && (globals.dbgMaterialFlags & uint(MaterialFlagsBits.DbgDiffuseOnly)) == 0;
     float opacity = curve ? 1.0f : material.baseColorFactor.a;
     bool readAlpha = !curve && material.baseColorTexture != ~0u;
@@ -85,8 +83,7 @@ public bool SceneCandidateCovered(UBO globals, ByteAddressBuffer instances, Byte
     if (readAlpha)
         opacity *= gTextures2D[NonUniformResourceIndex(material.baseColorTexture)].SampleLevel(materialSampler, uv, 0).a;
     if (readTransmission)
-        transmission = ShadowTransmission(material, uv, materialSampler);
-    if (!shadow && transmission > 0) return false;
+        opacity = RasterCoverageOpacity(opacity, SampleMaterialTransmission(material, uv, materialSampler));
     if (opacity >= 1.0f)
         return true;
     float2 screenUV;
@@ -117,14 +114,13 @@ public SceneRayHit TraceSceneClosest(RaytracingAccelerationStructure scene, RayD
     RayQuery<RAY_FLAG_NONE> query;
     // Geometry only: analytic-light AABBs (mask 0x02) must not become reflection surfaces.
     query.TraceRayInline(scene, RAY_FLAG_NONE, 0x01u | 0x04u, ray);
-    float ignoredTransmission;
     while (query.Proceed())
     {
         if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
             SceneCandidateCovered(globals, instances, materials, staticPages, dynamicPages,
                                   materialSampler, query.CandidateInstanceID(), query.CandidatePrimitiveIndex(),
                                   query.CandidateTriangleBarycentrics(),
-                                  ray.Origin + ray.Direction * query.CandidateTriangleRayT(), sourcePixel, ignoredTransmission, false))
+                                  ray.Origin + ray.Direction * query.CandidateTriangleRayT(), sourcePixel))
             query.CommitNonOpaqueTriangleHit();
     }
     if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
