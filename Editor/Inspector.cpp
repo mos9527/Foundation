@@ -94,8 +94,13 @@ namespace Editor
 
             bool Show(const char* name, const char* settings, bool initiallyOpen = true)
             {
+                return ShowMatched(name, Matches(name, settings), initiallyOpen);
+            }
+
+            bool ShowMatched(const char* name, bool matches, bool initiallyOpen, bool* enabled = nullptr)
+            {
                 EndSection();
-                if (!Matches(name, settings))
+                if (!matches)
                     return false;
                 found = true;
                 ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, UI::Pixels(4));
@@ -111,6 +116,12 @@ namespace Editor
                 inSection = true;
                 if (!visible)
                     return false;
+                if (enabled)
+                {
+                    ImGui::Checkbox("##enabled", enabled);
+                    ImGui::SetItemTooltip("%s %s", *enabled ? "Disable" : "Enable", name);
+                    ImGui::SameLine();
+                }
                 if (*query)
                     ImGui::SetNextItemOpen(true);
                 ImGui::PushStyleColor(ImGuiCol_Header, ImGui::GetStyleColorVec4(ImGuiCol_TableHeaderBg));
@@ -155,6 +166,72 @@ namespace Editor
             else
                 flags &= ~mask;
             return true;
+        }
+
+        void PostprocessProperties(CameraView& v, Sections& sections)
+        {
+            struct Effect
+            {
+                const char* name;
+                const char* settings;
+                bool CameraSettings::*enabled;
+                bool rebuildOnToggle;
+                void (*draw)(CameraView&, Postprocess::UberSettings&);
+            };
+            static constexpr Effect effects[] = {
+                {"Motion blur", "enable motion blur shutter (ms)", &CameraSettings::enableMotionBlur, true,
+                 [](CameraView& v, Postprocess::UberSettings&) {
+                     FloatProperty("Shutter (ms)", v.motionBlur.shutterMs, 0, 100);
+                 }},
+                {"Bloom", "enable bloom threshold bloom intensity", &CameraSettings::enableBloom, true,
+                 [](CameraView& v, Postprocess::UberSettings&) {
+                     FloatProperty("Threshold", v.bloom.threshold, 0, 16);
+                     FloatProperty("Intensity", v.bloom.intensity, 0, 2);
+                 }},
+                {"Vignette", "enable vignette intensity vignette smoothness", &CameraSettings::enableVignette, false,
+                 [](CameraView& v, Postprocess::UberSettings& grading) {
+                     FloatProperty("Intensity", grading.vignetteIntensity, 0, 1);
+                     ImGui::BeginDisabled(grading.vignetteIntensity <= 0);
+                     FloatProperty("Smoothness", v.uber.vignetteSmoothness, .01f, 1);
+                     ImGui::EndDisabled();
+                 }},
+                {"Saturation", "enable saturation grading", &CameraSettings::enableSaturation, false,
+                 [](CameraView&, Postprocess::UberSettings& grading) {
+                     FloatProperty("Saturation", grading.saturation, 0, 2);
+                 }},
+                {"Contrast", "enable contrast grading", &CameraSettings::enableContrast, false,
+                 [](CameraView&, Postprocess::UberSettings& grading) {
+                     FloatProperty("Contrast", grading.contrast, .25f, 2);
+                 }},
+            };
+
+            const char* section = "Post-processing";
+            bool showAll = sections.Matches(section, "bypass effects reload compiled shaders reload shaders");
+            auto visible = [&](const Effect& effect) { return showAll || sections.Matches(effect.name, effect.settings); };
+            if (!sections.ShowMatched(section, std::any_of(std::begin(effects), std::end(effects), visible), false))
+                return;
+
+            ImGui::Checkbox("Bypass effects", &v.bypassPost);
+            ImGui::SetItemTooltip("Compare against the same frame with its camera exposure and view transform.");
+            Sections effectSections{sections.query};
+            Postprocess::UberSettings neutral{};
+            for (const auto& effect : effects)
+            {
+                bool& enabled = v.*effect.enabled;
+                const bool wasEnabled = enabled;
+                if (effectSections.ShowMatched(effect.name, visible(effect), false, &enabled))
+                {
+                    ImGui::BeginDisabled(!enabled);
+                    effect.draw(v, enabled ? v.uber : neutral);
+                    ImGui::EndDisabled();
+                }
+                if (effect.rebuildOnToggle && enabled != wasEnabled)
+                    v.rebuild = true;
+            }
+            effectSections.EndSection();
+            if (ImGui::Button("Reload compiled shaders"))
+                v.rebuild = true;
+            ImGui::SetItemTooltip("Rebuild this view from the compiled SPIR-V files and restart its accumulation.");
         }
 
         void RenderProperties(Workspace& w, int view, Sections& sections)
@@ -419,28 +496,7 @@ namespace Editor
                 v.rebuild |= Flag("White base color", cfg.materialFlags, MaterialFlagsBits::DbgWhiteBaseColor);
                 v.rebuild |= Flag("Diffuse only", cfg.materialFlags, MaterialFlagsBits::DbgDiffuseOnly);
             }
-            if (sections.Show("Post-processing", "motion blur shutter bloom threshold vignette grading contrast saturation bypass reload shaders", false))
-            {
-                ImGui::Checkbox("Bypass effects", &v.bypassPost);
-                ImGui::SetItemTooltip("Compare against the same frame with its camera exposure and view transform.");
-                v.rebuild |= ImGui::Checkbox("Motion blur", &v.enableMotionBlur);
-                if (v.enableMotionBlur)
-                    FloatProperty("Shutter (ms)", v.motionBlur.shutterMs, 0, 100);
-                v.rebuild |= ImGui::Checkbox("Bloom", &v.enableBloom);
-                if (v.enableBloom)
-                {
-                    FloatProperty("Bloom threshold", v.bloom.threshold, 0, 16);
-                    FloatProperty("Bloom intensity", v.bloom.intensity, 0, 2);
-                }
-                FloatProperty("Vignette", v.uber.vignetteIntensity, 0, 1);
-                if (v.uber.vignetteIntensity > 0)
-                    FloatProperty("Vignette smoothness", v.uber.vignetteSmoothness, .01f, 1);
-                FloatProperty("Saturation", v.uber.saturation, 0, 2);
-                FloatProperty("Contrast", v.uber.contrast, .25f, 2);
-                if (ImGui::Button("Reload compiled shaders"))
-                    v.rebuild = true;
-                ImGui::SetItemTooltip("Rebuild this view from the compiled SPIR-V files and restart its accumulation.");
-            }
+            PostprocessProperties(v, sections);
             if (sections.Show("Color management", "view transform look LUT exposure compensation EV", false))
             {
                 auto looks = Postprocess::EnumerateViewLUTEntries(Postprocess::ViewLUTDomain::SDR);

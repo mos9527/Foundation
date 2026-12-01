@@ -70,8 +70,10 @@ namespace Editor
         bool enableGTAO{true}, enableTAA{true};
         Postprocess::MotionBlurConfig motionBlur{};
         Postprocess::BloomConfig bloom{};
-        Postprocess::UberSettings uber{};
+        Postprocess::UberSettings uber{.vignetteIntensity = .35f};
         bool enableMotionBlur{}, enableBloom{}, bypassPost{};
+        bool enableVignette{}, enableSaturation{}, enableContrast{};
+        Postprocess::UberSettings DisplaySettings() const;
         int matcapIndex{kDefaultMatcap};
         int viewLUT{Postprocess::GetDefaultViewLUTIndex(Postprocess::ViewLUTDomain::SDR)};
         int sampleLimit{};

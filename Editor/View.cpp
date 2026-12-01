@@ -238,8 +238,7 @@ namespace Editor
                 DisplayPush pc{outlineColor, gridColor, uint32_t(selected), uint32_t(outputs[int(display)].flag),
                                lutIndex, imageTarget == ImageTarget::HDR, bypassPost ? 0u : colorSource,
                                !bypassPost && glow != kInvalidHandle ? bloom.intensity : 0.f,
-                               bypassPost ? Postprocess::UberSettings{} : uber};
-                pc.settings.Exposure = ubo.camEV;
+                               DisplaySettings()};
                 g->CmdSetPushConstant(p, cmd, RHIShaderStageBits::Fragment, 0, pc);
             });
         if (imageTarget != ImageTarget::Viewport)
@@ -373,6 +372,19 @@ namespace Editor
         r->DbgGetMemoryStatistics(memory);
         Matrices(scene);
     }
+    Postprocess::UberSettings CameraSettings::DisplaySettings() const
+    {
+        Postprocess::UberSettings settings = bypassPost ? Postprocess::UberSettings{} : uber;
+        if (!enableVignette)
+            settings.vignetteIntensity = 0.f;
+        if (!enableSaturation)
+            settings.saturation = 1.f;
+        if (!enableContrast)
+            settings.contrast = 1.f;
+        settings.Exposure = ubo.camEV;
+        return settings;
+    }
+
     SceneCamera CameraSettings::ResolveCamera(SceneData const& scene, Transform& pose) const
     {
         if (sceneCamera >= 0 && sceneCamera < int(scene.cameras.size()))
