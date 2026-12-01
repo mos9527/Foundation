@@ -47,7 +47,7 @@ struct ExampleVulkanContext
     UniquePtr<VulkanApplication> app;
     RHIApplicationScopedHandle<RHIDevice> device;
     UniquePtr<JobSystem> jobs;
-    RHIDeviceScopedHandle<RHIPipelineStateCache> psoCache;
+    UniquePtr<PipelineCache> pipelineCache;
     RHIDeviceScopedHandle<RHISurface> surface;
     RHIDeviceScopedHandle<RHISwapchain> swapchain;
     UniquePtr<Presenter> presenter;

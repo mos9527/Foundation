@@ -94,15 +94,16 @@ namespace Editor
         memory.clear();
         times.clear();
     }
-    void CameraView::Build(RHIApplicationScopedHandle<RHIDevice> const& device, JobSystem* jobs, Scene& scene,
-                           RHIExtent2D size)
+    void CameraView::Build(RHIApplicationScopedHandle<RHIDevice> const& device, PipelineCache& cache, JobSystem* jobs,
+                           Scene& scene, RHIExtent2D size)
     {
         Destroy();
         extent = size;
         reset = true;
         rebuild = false;
-        graph = ConstructUnique<Renderer>(GLOBAL_ALLOC, RendererDesc{.asyncCompute = true, .threadCount = 0}, device,
-                                          RHIDeviceHandle<RHISwapchain>{}, jobs, GLOBAL_ALLOC);
+        RendererDesc desc{.asyncCompute = true, .threadCount = 0, .sharedPipelineCache = &cache};
+        graph = ConstructUnique<Renderer>(GLOBAL_ALLOC, desc, device, RHIDeviceHandle<RHISwapchain>{}, jobs,
+                                          GLOBAL_ALLOC);
         auto* r = graph.get();
         r->BeginSetup();
         RendererConfig cfg = config;

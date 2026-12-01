@@ -8,6 +8,7 @@
 #include <RHICore/Descriptor.hpp>
 #include <RHICore/Device.hpp>
 #include <RHICore/PipelineState.hpp>
+#include "PipelineCache.hpp"
 #include "Shader.hpp"
 
 using namespace Foundation;
@@ -67,8 +68,7 @@ namespace Foundation::RenderCore
          */
         uint32_t threadCount{4u};
         /**
-         * @brief Optional PSO cache to potentially speed up pipeline state recompilation
-         *        in Setup time.
+         * @brief Optional caller-owned driver cache for pipeline compilation during setup.
          */
         RHIPipelineStateCache* pipelineCache{nullptr};
         /**
@@ -81,6 +81,9 @@ namespace Foundation::RenderCore
          *       And may not be supported by all platforms.
          */
         bool profilePasses{true};
+        /// Share live PSOs across renderers on the same device. The cache must outlive the renderer.
+        /// When omitted, the renderer owns a local cache and can use pipelineCache as its driver backing.
+        PipelineCache* sharedPipelineCache{nullptr};
     };
     /* -- Constants -- */
     // Maximum number of render passes per frame
@@ -375,13 +378,11 @@ namespace Foundation::RenderCore
         // All stages used in this pass
         RHIPipelineStageBits piplineStages{};
         // Pipeline states for the entire pass
-        RHIDeviceScopedHandle<RHIPipelineState> pso;
+        RHIDeviceHandle<RHIPipelineState> pso;
         // PSO Creation parameters
         RHIPipelineState::PipelineStateDesc::Rasterizer psoRasterizer{};
         RHIPipelineState::PipelineStateDesc::DepthStencil psoDepthStencil{};
         RHIPipelineState::PipelineStateDesc::Topology psoTopology{RHIPipelineState::PipelineStateDesc::TriangleList};
-        // Layouts created by ourselves
-        Vector<RHIDeviceScopedHandle<RHIDeviceDescriptorSetLayout>> descriptorLayouts;
         // Pointers. Can also contain external sets
         Vector<RHIDeviceDescriptorSetLayout*> pDescriptorLayouts;
         // Sets created by ourselves, with an alternate mapping for temporal resources
@@ -494,6 +495,7 @@ namespace Foundation::RenderCore
         Atomic<bool> mPipelineStateCompilationComplete{false};
 
         RendererDesc mDesc{};
+        UniquePtr<PipelineCache> mLocalPipelineCache;
 
         uint64_t mFrameSwapped{0}; // Frame rendered in the current Swapchain
 
@@ -527,7 +529,7 @@ namespace Foundation::RenderCore
             }
         };
         RHIDeviceScopedHandle<RHIDeviceDescriptorPool> mSwapDescriptorPool;
-        RHIDeviceScopedHandle<RHIDeviceDescriptorSetLayout> mSwapDescriptorSetLayout;
+        RHIDeviceHandle<RHIDeviceDescriptorSetLayout> mSwapDescriptorSetLayout;
 
         Vector<FrameSyncObjects> mSwaps;
         // Semaphore for async compute
@@ -1119,6 +1121,7 @@ namespace Foundation::RenderCore
          * @brief Get the @ref RHIDevice this @ref Renderer was constructed with.
          */
         [[nodiscard]] RHIDevice* GetDevice() const { return mDevice.Get(); }
+        [[nodiscard]] PipelineCache& GetPipelineCache() const { return *mDesc.sharedPipelineCache; }
         /**
          * @brief Get the @ref RHIApplication this @ref Renderer was constructed with.
          */

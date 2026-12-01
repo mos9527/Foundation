@@ -657,13 +657,11 @@ ExampleVulkanContext Examples_InitVulkan(SDL_Window* window, int argc, char** ar
 
     String psoCachePath = PipelineCachePathForApp(*ctx.app);
     auto psoCacheBytes = LoadPipelineCacheBytes(*ctx.app, psoCachePath, GLOBAL_ALLOC);
-    ctx.psoCache = ctx.device->CreatePipelineCache(
-        {.initialData = Span<const unsigned char>(psoCacheBytes.data(), psoCacheBytes.size())});
+    ctx.pipelineCache = ConstructUnique<PipelineCache>(GLOBAL_ALLOC, *ctx.device.Get(), GLOBAL_ALLOC, psoCacheBytes);
 
-    LOG(Examples, LogInfo, "Pipeline cache {}: {} ({} bytes)", ctx.psoCache->GetImportStatus(), psoCachePath,
-        psoCacheBytes.size());
+    LOG(Examples, LogInfo, "Pipeline cache {}: {} ({} bytes)", ctx.pipelineCache->GetBackingCache().GetImportStatus(),
+        psoCachePath, psoCacheBytes.size());
 
-    desc.pipelineCache = ctx.psoCache.Get();
     Examples_ResetRenderer(ctx, desc);
     return ctx;
 }
@@ -876,7 +874,8 @@ Span<const RenderUtils::CSDebugTextData> Examples_HudLines(ExampleInputState con
 
 void Examples_ResetRenderer(ExampleVulkanContext& ctx, RendererDesc desc)
 {
-    desc.pipelineCache = ctx.psoCache.Get();
+    desc.pipelineCache = nullptr;
+    desc.sharedPipelineCache = ctx.pipelineCache.get();
     ctx.renderer.reset();
     ctx.renderer =
         ConstructUnique<Renderer>(GLOBAL_ALLOC, desc, ctx.device, ctx.swapchain, ctx.jobs.get(), GLOBAL_ALLOC);
@@ -913,10 +912,9 @@ void Examples_DestroyVulkan(SDL_Window* window, ExampleVulkanContext& ctx)
     if (ctx.jobs)
         ctx.jobs->Join();
 
-    auto psoCache = ctx.psoCache.Get();
     auto cachePath = PipelineCachePathForApp(*ctx.app);
-    if (psoCache)
-        SavePipelineCache(*ctx.app, *psoCache, cachePath, GLOBAL_ALLOC);
+    if (ctx.pipelineCache)
+        SavePipelineCache(*ctx.app, ctx.pipelineCache->GetBackingCache(), cachePath, GLOBAL_ALLOC);
 
     ctx.renderer.reset();
     ctx.presenter.reset();

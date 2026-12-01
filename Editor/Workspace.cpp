@@ -357,7 +357,7 @@ namespace Editor
         if (v.rebuild || !v.graph || size.x != v.extent.x || size.y != v.extent.y)
         {
             device->WaitIdle();
-            v.Build(device, jobs.get(), *scene, size);
+            v.Build(device, *pipelineCache, jobs.get(), *scene, size);
             if (focused == i)
                 selectedPass = -1;
         }

@@ -126,8 +126,8 @@ namespace Editor
         Vector<Renderer::MemoryStat> memory{GLOBAL_ALLOC};
         Vector<double> times{GLOBAL_ALLOC};
         void Destroy();
-        void Build(RHIApplicationScopedHandle<RHIDevice> const& device, JobSystem* jobs, Scene& scene,
-                   RHIExtent2D size);
+        void Build(RHIApplicationScopedHandle<RHIDevice> const& device, PipelineCache& cache, JobSystem* jobs,
+                   Scene& scene, RHIExtent2D size);
         void Matrices(Scene const& scene);
         int Render(Scene& scene);
     };

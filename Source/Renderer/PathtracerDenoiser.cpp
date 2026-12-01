@@ -100,10 +100,10 @@ namespace
         nrd::SPIRVBindingOffsets offsets{};
         std::array<Texture, size_t(Resource::MAX_NUM)> external{};
         std::vector<Texture> permanent, transient;
-        RHIDeviceScopedHandle<RHIDeviceDescriptorSetLayout> resourceLayout, constantLayout;
+        RHIDeviceHandle<RHIDeviceDescriptorSetLayout> resourceLayout, constantLayout;
         RHIDeviceScopedHandle<RHIDeviceDescriptorPool> descriptorPool;
         std::array<RHIDeviceScopedHandle<RHIDeviceSampler>, size_t(nrd::Sampler::MAX_NUM)> samplers{};
-        std::vector<RHIDeviceScopedHandle<RHIPipelineState>> pipelines;
+        std::vector<RHIDeviceHandle<RHIPipelineState>> pipelines;
         std::vector<Frame> frames;
         size_t constantStride{};
         RendererUBO previous{};
@@ -138,7 +138,7 @@ namespace
                     for (uint32_t i = 0; i < count; ++i)
                         bindings[base + i] = {.stage = RHIShaderStageBits::Compute, .type = type};
                 }
-                return device->CreateDescriptorSetLayout({.bindings = bindings});
+                return r->GetPipelineCache().GetDescriptorSetLayout({.bindings = bindings});
             };
             CHECK(desc->resourcesSpaceIndex == 0 && desc->constantBufferAndSamplersSpaceIndex == 1);
             resourceLayout =
@@ -184,16 +184,15 @@ namespace
                 auto path = r->GetApplication()->ResolveRelativePathBase(Format("Data/Shaders/NRD_{}.spv", asset));
                 MemoryMappedFile shader(path, MemoryMappedAccess::ReadOnly);
                 CHECK_MSG(shader.IsMapped() && shader.Size() % sizeof(uint32_t) == 0, "Invalid NRD shader {}", path);
-                auto* device = r->GetDevice();
-                auto module = device->CreateShaderModule({.source = AsBytes(shader.Bytes())});
+                auto& cache = r->GetPipelineCache();
                 RHIPipelineState::PipelineStateDesc::ShaderStage stage{
                     .desc = {.stage = RHIShaderStageBits::Compute, .entryPoint = desc->shaderEntryPoint},
-                    .shaderModule = module.Get()};
+                    .shaderModule = cache.GetShaderModule(AsBytes(shader.Bytes()), path.c_str())};
                 RHIDeviceDescriptorSetLayout* layouts[]{resourceLayout.Get(), constantLayout.Get()};
-                pipelines[index] = device->CreatePipelineState({.type = RHIDevicePipelineType::Compute,
-                                                                .shaderStages = AsSpan(stage),
-                                                                .descriptorSetLayouts = layouts});
-                pipelines[index]->DebugSetObjectName(desc->pipelines[index].shaderIdentifier);
+                pipelines[index] = cache.GetPipelineState({.type = RHIDevicePipelineType::Compute,
+                                                           .shaderStages = AsSpan(stage),
+                                                           .descriptorSetLayouts = layouts},
+                                                          desc->pipelines[index].shaderIdentifier);
             }
             return pipelines[index].Get();
         }

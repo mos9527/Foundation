@@ -52,7 +52,7 @@ TrackedPass::TrackedPass(Allocator* alloc, const PassHandle handle, StringView n
     bufferUsages(alloc), asUsages(alloc), resources(alloc), texviews(alloc), shaders(alloc), textureBindings(alloc),
     bufferBindings(alloc), asBindings(alloc), externalBindings(alloc), samplers(alloc), pushConstants(alloc),
     specializationConstants(alloc), rtvs(alloc), vertexInputBindings(alloc), vertexInputAttributes(alloc),
-    pass(std::move(renderPass)), descriptorLayouts(alloc), pDescriptorLayouts(alloc), descriptorSets(alloc),
+    pass(std::move(renderPass)), pDescriptorLayouts(alloc), descriptorSets(alloc),
     alternateDescriptorSets(alloc), pDescriptorSets(alloc), pAlternateDescriptorSets(alloc),
     pExternalDescriptorSets(alloc)
 {
@@ -67,7 +67,6 @@ void TrackedPass::ResetPipeline()
     pAlternateDescriptorSets.clear();
     pExternalDescriptorSets.clear();
     // Layouts
-    descriptorLayouts.clear();
     pDescriptorLayouts.clear();
 }
 
@@ -80,6 +79,15 @@ Renderer::Renderer(RendererDesc const& desc, RHIApplicationHandle<RHIDevice> dev
     mExecutePerSwapCmds(allocator), mWaitIdle(device.Get())
 {
     CHECK(mJobs);
+    if (!mDesc.sharedPipelineCache)
+    {
+        mLocalPipelineCache = desc.pipelineCache
+            ? ConstructUnique<PipelineCache>(allocator, *device.Get(), allocator, *desc.pipelineCache)
+            : ConstructUnique<PipelineCache>(allocator, *device.Get(), allocator);
+        mDesc.sharedPipelineCache = mLocalPipelineCache.get();
+    }
+    CHECK(&GetPipelineCache().GetDevice() == device.Get());
+    CHECK(!desc.pipelineCache || desc.pipelineCache == &GetPipelineCache().GetBackingCache());
     mGraphicsQueue = mDevice->GetDeviceQueue(RHIDeviceQueueType::Graphics);
     mGraphicsQueue->DebugSetObjectName("Graphics Queue");
     mComputeQueue = mDevice->GetDeviceQueue(RHIDeviceQueueType::Compute);
@@ -119,7 +127,7 @@ Renderer::Renderer(RendererDesc const& desc, RHIApplicationHandle<RHIDevice> dev
     LOG(Renderer, LogDebug, "Raytracing:\t{}", kRaytracingSupportLevels[raytracingSupportLevel]);
     LOG(Renderer, LogDebug, "Mesh Shaders:\t{}", caps.meshShaders ? "Supported" : "No Support");
     LOG(Renderer, LogDebug, "Threads:\t{}", mDesc.threadCount);
-    LOG(Renderer, LogDebug, "PSO Cache:\t{:x}", reinterpret_cast<uintptr_t>(mDesc.pipelineCache));
+    LOG(Renderer, LogDebug, "PSO Cache:\t{:x}", reinterpret_cast<uintptr_t>(mDesc.sharedPipelineCache));
 }
 
 void Renderer::BeginSetup()
@@ -872,14 +880,12 @@ void Renderer::BuildPipelineState(PassHandle pass)
     Vector<RHIPipelineState::PipelineStateDesc::ShaderStage> pso_stages(mAllocator);
     if (tracked.shaders.empty())
         return; // Pass with no shaders
-    LOG(Renderer, LogInfo, "** Building PSO for {} [{}] **", tracked.name, pass);
+    LOG(Renderer, LogInfo, "** Preparing pipeline for {} [{}] **", tracked.name, pass);
     Map<String, Vector<char>> bytecodes(mAllocator);
-    Map<String, RHIDeviceScopedHandle<RHIShaderModule>> shaders(mAllocator);
-    Map<String, UniquePtr<Shader>> reflections(mAllocator);
+    auto& cache = GetPipelineCache();
+    Map<String, RHIShaderModule*> shaders(mAllocator);
+    Map<String, Shader> reflections(mAllocator);
     Vector<String> pso_stage_paths(mAllocator);
-    Map<String, Span<const char>> specializations(mAllocator);
-    Map<String, uint32_t> rtHitGroups(mAllocator);
-    Map<String, RHIPipelineState::PipelineStateDesc::RayTracingHitGroupType> rtHitGroupTypes(mAllocator);
     for (auto const& [shader_path, entry_point, stage, spec, rtHitGroup, rtHitGroupType] : tracked.shaders)
     {
         if (!reflections.contains(shader_path))
@@ -892,11 +898,8 @@ void Renderer::BuildPipelineState(PassHandle pass)
             size_t bytesRead = fread(data.data(), 1, data.size(), fp);
             fclose(fp);
             CHECK_MSG(bytesRead == data.size(), "Failed to read complete shader file {}", shader_path);
-            reflections.emplace(shader_path, ConstructUnique<Shader>(mAllocator, data, mAllocator));
+            reflections.emplace(shader_path, cache.GetShaderReflection(data));
         }
-        specializations[entry_point] = spec;
-        rtHitGroups[entry_point] = rtHitGroup;
-        rtHitGroupTypes[entry_point] = rtHitGroupType;
         // In BindShader we have already guaranteed these to be unique per stage
         if (stage & RHIShaderStageBits::Compute)
             tracked.isComputePass = true, tracked.piplineStages |= RHIPipelineStageBits::ComputeShader;
@@ -913,13 +916,14 @@ void Renderer::BuildPipelineState(PassHandle pass)
         if (stage & RHIShaderStageBits::Task)
             tracked.piplineStages |= RHIPipelineStageBits::TaskShader;
         bool found = false;
-        for (auto const& ep : reflections[shader_path]->mEntrypoints)
+        auto const& reflection = reflections.at(shader_path);
+        for (auto const& ep : reflection.mEntrypoints)
         {
             if (ep.stage == stage && ep.name == entry_point)
             {
                 // Check specialization constant status
                 // Our RHI only allows zero or one decl, hence spec is only a binary blob for one element
-                auto& specDecl = reflections[shader_path]->mSpecializationConstants;
+                auto const& specDecl = reflection.mSpecializationConstants;
                 CHECK_MSG((!spec.empty() && specDecl.size() == 1) || (spec.empty() && specDecl.empty()),
                           "Only zero or one Specialization Constants is allowed in shader bytecode. Shader wants {}, "
                           "declared {} in {}.\n"
@@ -933,9 +937,9 @@ void Renderer::BuildPipelineState(PassHandle pass)
                                           {
                                               .stage = stage,
                                               .entryPoint = ep.name.c_str(),
-                                              .specializationData = specializations[entry_point],
-                                              .raytracingHitGroupIndex = rtHitGroups[entry_point],
-                                              .raytracingHitGroupType = rtHitGroupTypes[entry_point],
+                                              .specializationData = spec,
+                                              .raytracingHitGroupIndex = rtHitGroup,
+                                              .raytracingHitGroupType = rtHitGroupType,
                                           }});
                 pso_stage_paths.emplace_back(shader_path);
                 if (stage & (RHIShaderStageBits::Compute | RHIShaderStageBits::Mesh | RHIShaderStageBits::Task))
@@ -962,16 +966,16 @@ void Renderer::BuildPipelineState(PassHandle pass)
     // Check if any shader in the pipeline uses PC
     for (auto const& [path, refl] : reflections)
     {
-        if (!refl->mPushConstants.empty())
+        if (!refl.mPushConstants.empty())
         {
-            CHECK_MSG(refl->mPushConstants.size() == 1,
+            CHECK_MSG(refl.mPushConstants.size() == 1,
                       "Shader uses more than Push Constant block. This is not accepted by most drivers.");
             CHECK_MSG(
                 !tracked.pushConstants.empty(),
                 "Shader {} uses Push Constant, but no Push Constant is bound in pass {}. Did you forget to bind it?",
                 path, tracked.name);
         }
-        for (auto& bind : refl->mBindings)
+        for (auto const& bind : refl.mBindings)
         {
             CHECK_MSG(!bind.name.empty(), "Unnamed bindings are not supported. Enable debug information for shader {}",
                       path);
@@ -1140,17 +1144,15 @@ void Renderer::BuildPipelineState(PassHandle pass)
         // thus all _shader_ bindings are guaranteed to be bound
         // We do not check if _all_ bound resources are used by shaders - unused, bound
         // resources are allowed.
-        tracked.descriptorLayouts.push_back(
-            mDevice->CreateDescriptorSetLayout({.bindings = {set_bindings.cbegin() + i, set_bindings.cbegin() + j}}));
-        tracked.descriptorLayouts.back()->DebugSetObjectName(
-            Format("Descriptor Set Layout {} of {} [{}]", set, tracked.name, pass).c_str());
-        tracked.pDescriptorLayouts.emplace_back(tracked.descriptorLayouts.back().Get());
+        auto layoutName = Format("Descriptor Set Layout {} of {} [{}]", set, tracked.name, pass);
+        auto layout = cache.GetDescriptorSetLayout(
+            {.bindings = {set_bindings.cbegin() + i, set_bindings.cbegin() + j}}, layoutName.c_str());
+        tracked.pDescriptorLayouts.emplace_back(layout.Get());
         {
             std::unique_lock lock(mDescPoolMutex);
-            tracked.descriptorSets.push_back(mDescPool->CreateDescriptorSet(tracked.descriptorLayouts.back()));
+            tracked.descriptorSets.push_back(mDescPool->CreateDescriptorSet(layout));
             if (hasTemporalBindings)
-                tracked.alternateDescriptorSets.push_back(
-                    mDescPool->CreateDescriptorSet(tracked.descriptorLayouts.back()));
+                tracked.alternateDescriptorSets.push_back(mDescPool->CreateDescriptorSet(layout));
         }
         auto* ds = tracked.descriptorSets.back().Get();
         ds->DebugSetObjectName(Format("Descriptor Set {} of {} [{}]", set, tracked.name, pass).c_str());
@@ -1272,25 +1274,21 @@ void Renderer::BuildPipelineState(PassHandle pass)
 #pragma endregion
 #pragma region PSO
     // Shader modules are immutable: relocate each pass-local bytecode copy before creating them.
-    for (auto const& [path, reflection] : reflections)
+    for (auto& [path, reflection] : reflections)
     {
         auto& data = bytecodes.at(path);
-        reflection->RemapBindings(data, refl_var_bind_points);
-        auto module = mDevice->CreateShaderModule({.source = data});
-        module->DebugSetObjectName(path.c_str());
-        shaders.emplace(path, std::move(module));
+        reflection.RemapBindings(data, refl_var_bind_points);
+        shaders.emplace(path, cache.GetShaderModule(data, path.c_str()));
         LOG(Renderer, LogDebug, "** Relocated shader {} for {} **\n{}", path, tracked.name,
-            reflection->DbgDumpShaderInfo());
+            reflection.DbgDumpShaderInfo());
     }
     CHECK(pso_stages.size() == pso_stage_paths.size());
     for (size_t i = 0; i < pso_stages.size(); i++)
-        pso_stages[i].shaderModule = shaders.at(pso_stage_paths[i]).Get();
+        pso_stages[i].shaderModule = shaders.at(pso_stage_paths[i]);
     /* -- Pipeline State Creation -- */
     if (!pso_stages.empty())
     {
-        tracked.pso.Reset();
         RHIPipelineState::PipelineStateDesc pso_desc{
-            .psoCache = mDesc.pipelineCache,
             .type = tracked.GetPipelineType(),
             .vertexInput = {.bindings = tracked.vertexInputBindings, .attributes = tracked.vertexInputAttributes},
             .topology = tracked.psoTopology,
@@ -1327,12 +1325,7 @@ void Renderer::BuildPipelineState(PassHandle pass)
             pso_desc.depthStencil.depthTest = false;
             pso_desc.depthStencil.depthWrite = false;
         }
-        auto const compileStart = std::chrono::steady_clock::now();
-        tracked.pso = mDevice->CreatePipelineState(pso_desc);
-        auto const compileEnd = std::chrono::steady_clock::now();
-        double const compileSec = std::chrono::duration<double>(compileEnd - compileStart).count();
-        LOG(Renderer, LogDebug, "** {} [{}] Compiled in {:.3f}s", tracked.name, pass, compileSec);
-        tracked.pso->DebugSetObjectName(Format("PSO of {} [{}]", tracked.name, pass).c_str());
+        tracked.pso = cache.GetPipelineState(pso_desc, Format("PSO of {} [{}]", tracked.name, pass).c_str());
     }
     else
     {
@@ -1360,7 +1353,7 @@ Core::JobBarrier Renderer::BuildPipelineStateAll()
                               [this]
                               {
                                   mPipelineStateCompilationComplete.store(true, std::memory_order_release);
-                                  LOG(Renderer, LogInfo, "Compiled Shaders.");
+                                  LOG(Renderer, LogInfo, "Pipeline setup complete.");
                               });
     Core::JobBarrier barrier = mJobs->CreateBarrier();
     barrier.Add(compilationJobs);
@@ -1597,6 +1590,8 @@ void Renderer::SetSwapchain(RHIDeviceHandle<RHISwapchain> swapchain)
         mState = State::PostSetup;
     }
     SetFrameSyncObjects();
+    mSwapDescriptorSetLayout =
+        GetPipelineCache().GetDescriptorSetLayout({.bindings = {{{.type = RHIDescriptorType::StorageImage}}}});
     for (size_t i = 0; i < mFrameSwaps; ++i)
     {
         auto* backbuffer = swapchain->GetImages()[i];
@@ -1606,8 +1601,6 @@ void Renderer::SetSwapchain(RHIDeviceHandle<RHISwapchain> swapchain)
         // Create one descriptor set per backbuffer
         // Ideally - we should use Push Descriptors for these - alas we're stuck with Vulkan 1.3 for now.
         // @ref CmdSetPipeline would set these up automatically if a pass wants backbuffer UAV/SRV.
-        mSwapDescriptorSetLayout =
-            mDevice->CreateDescriptorSetLayout({.bindings = {{{.type = RHIDescriptorType::StorageImage}}}});
         mSwapDescriptorPool = mDevice->CreateDescriptorPool(
             {.bindings = {{{.type = RHIDescriptorType::StorageImage, .maxCount = mFrameSwaps}}}});
         mSwaps[i].viewSet = mSwapDescriptorPool->CreateDescriptorSet(mSwapDescriptorSetLayout);

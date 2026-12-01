@@ -29,6 +29,7 @@ namespace Editor
         SDL_Window* window{};
         UniquePtr<VulkanApplication> app;
         RHIApplicationScopedHandle<RHIDevice> device;
+        UniquePtr<PipelineCache> pipelineCache;
         UniquePtr<JobSystem> jobs;
         RHIDeviceScopedHandle<RHISurface> surface;
         RHIDeviceScopedHandle<RHISwapchain> swapchain;

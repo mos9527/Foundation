@@ -156,7 +156,7 @@ namespace Editor
                 still->paused = false;
                 still->sampleLimit = 0;
                 still->ubo.ptSamplesPerPixel = 1;
-                still->Build(device, jobs.get(), *scene, renderExtent);
+                still->Build(device, *pipelineCache, jobs.get(), *scene, renderExtent);
                 renderStart = ImGui::GetTime();
             }
         }

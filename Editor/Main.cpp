@@ -52,6 +52,7 @@ namespace Editor
                 break;
             }
         device = app->CreateDevice({.id = id});
+        pipelineCache = ConstructUnique<PipelineCache>(GLOBAL_ALLOC, *device.Get(), GLOBAL_ALLOC);
         jobs = ConstructUnique<JobSystem>(
             GLOBAL_ALLOC,
             JobSystemDesc{.workerCount = std::clamp(std::thread::hardware_concurrency(), 1u, 8u),
@@ -62,8 +63,8 @@ namespace Editor
                           .name = "Editor"});
         Swapchain();
         presenter = ConstructUnique<Presenter>(GLOBAL_ALLOC, device.Get(), swapchain, GLOBAL_ALLOC);
-        composite = ConstructUnique<Renderer>(GLOBAL_ALLOC, RendererDesc{.asyncCompute = false, .threadCount = 0},
-                                              device, swapchain, jobs.get(), GLOBAL_ALLOC);
+        RendererDesc desc{.asyncCompute = false, .threadCount = 0, .sharedPipelineCache = pipelineCache.get()};
+        composite = ConstructUnique<Renderer>(GLOBAL_ALLOC, desc, device, swapchain, jobs.get(), GLOBAL_ALLOC);
         ImGui_ImplFoundation_SetupContextWithDefaultStyles();
         UI::Setup(app->ResolveRelativePathBase("Data/Fonts/Roboto-Medium.ttf").c_str());
         ImGui_ImplFoundation_Init(device.Get(), window);
@@ -103,8 +104,9 @@ namespace Editor
         }
         prepare.reset();
         scene = std::move(next);
-        prepare = ConstructUnique<Renderer>(GLOBAL_ALLOC, RendererDesc{.asyncCompute = false, .threadCount = 0}, device,
-                                            RHIDeviceHandle<RHISwapchain>{}, jobs.get(), GLOBAL_ALLOC);
+        RendererDesc desc{.asyncCompute = false, .threadCount = 0, .sharedPipelineCache = pipelineCache.get()};
+        prepare = ConstructUnique<Renderer>(GLOBAL_ALLOC, desc, device, RHIDeviceHandle<RHISwapchain>{}, jobs.get(),
+                                            GLOBAL_ALLOC);
         prepare->BeginSetup();
         auto resources = CreateGPUSceneRendererResources(prepare.get(), scene->gpu.get());
         BuildGPUSceneUpdatePass(prepare.get(), resources);
@@ -265,6 +267,7 @@ namespace Editor
         surface.Reset();
         jobs->Join();
         jobs.reset();
+        pipelineCache.reset();
         device.Reset();
         app.reset();
     }
