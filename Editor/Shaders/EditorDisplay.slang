@@ -1,6 +1,7 @@
 import ICommon;
 import IFlags;
 import IPostprocess;
+import ITonemapping;
 public Texture3D<float4> gTextures3D[];
 SamplerState lutSampler;
 uniform UBO globalParams;
@@ -12,7 +13,7 @@ Texture2D<uint> ids;
 struct Display {
     float4 outline; float4 grid;
     uint selected; uint diagnostic; uint lut; uint linearOutput;
-    uint colorSource; float bloomIntensity; UberSettings settings;
+    uint colorSource; float bloomIntensity; UberSettings settings; uint encodeDebugSrgb; float matcapBrightness;
 };
 [[vk::push_constant]] Display pc;
 
@@ -83,12 +84,21 @@ float4 fragMain(float2 uv : TEXCOORD0) : SV_Target
     }
     else rgb = diffuse[p].rgb;
     if (pc.linearOutput != 0) return float4(rgb, 1);
+    if (mode == uint(ViewFlagsBits.Matcap))
+        rgb *= pc.matcapBrightness;
     if (mode == 0)
         rgb = UberPostprocess(rgb, uv, pc.settings, gTextures3D[NonUniformResourceIndex(pc.lut)], lutSampler);
     else if (mode == uint(ViewFlagsBits.AOVDiffuse) || mode == uint(ViewFlagsBits.AOVSpecular) || mode == uint(ViewFlagsBits.SHARCRadiance))
     {
         PostprocessInfo pp; pp.Exposure = globalParams.camEV;
         rgb = Postprocess(rgb, pp, gTextures3D[NonUniformResourceIndex(pc.lut)], lutSampler);
+    }
+    else if (pc.encodeDebugSrgb != 0)
+    {
+        // The viewport's UNORM target and SDR ImGui pass both pass through the encoded values.
+        TonemapInfo info;
+        SrgbEOTF srgb;
+        rgb = srgb.Inverse(info, rgb);
     }
     if (pc.grid.a > 0.0 && IsMatrixProjection(globalParams.cameraProjection))
         rgb = lerp(rgb, pc.grid.rgb, GridCoverage(uv, p, hi) * pc.grid.a);

@@ -155,7 +155,6 @@ namespace Editor
     {
     public:
         Scene(RHIDevice* device, JobSystem* jobs);
-        void MakeDemo();
         bool Upload(String& error, float time = 0, int soloClip = -1);
         bool LoadEnvironmentMap(char const* path, String& error);
         void Evaluate(float seconds, int soloClip = -1);

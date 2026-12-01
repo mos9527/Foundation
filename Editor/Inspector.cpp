@@ -462,10 +462,13 @@ namespace Editor
                 }
             }
             bool raster = v.pipeline == Pipeline::Raster, progressive = v.pipeline == Pipeline::Progressive;
-            if (sections.Show("Viewport", "debug views display output resolution render scale extent matcap"))
+            if (sections.Show("Viewport", "debug views display output sRGB gamma encoding resolution render scale extent "
+                                          "matcap brightness"))
             {
                 UI::Property("Display");
                 DisplayCombo(v);
+                ImGui::Checkbox("sRGB for debug views", &v.encodeDebugSrgb);
+                ImGui::SetItemTooltip("Apply sRGB encoding to raw debug views. Turn off to display the raw values.");
                 if (v.display == Display::Matcap)
                 {
                     UI::Property("Matcap");
@@ -479,6 +482,7 @@ namespace Editor
                             }
                         ImGui::EndCombo();
                     }
+                    FloatProperty("Brightness", v.matcapBrightness, .25f, 8.f, "%.2fx", ImGuiSliderFlags_Logarithmic);
                 }
                 UI::Property("Render scale");
                 ImGui::SliderInt("##scale", &v.pendingScale, 25, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp);

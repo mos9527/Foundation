@@ -56,6 +56,7 @@ namespace Editor
     {
         Pipeline pipeline{Pipeline::Raster};
         Display display{Display::Rendered};
+        bool encodeDebugSrgb{true};
         Array<Display, 3> engineOutputs{};
         float moveSpeed{2};
         SceneCamera ResolveCamera(SceneData const& scene, Transform& pose) const;
@@ -85,6 +86,7 @@ namespace Editor
         } grading;
         Postprocess::UberSettings DisplaySettings() const;
         int matcapIndex{kDefaultMatcap};
+        float matcapBrightness{1.f};
         int viewLUT{Postprocess::GetDefaultViewLUTIndex(Postprocess::ViewLUTDomain::SDR)};
         int sampleLimit{};
         bool paused{};

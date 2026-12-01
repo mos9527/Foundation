@@ -49,7 +49,30 @@ void ImGui_ImplFoundation_Init(RHIDevice* device, SDL_Window* window)
 }
 void ImGui_ImplFoundation_ProcessEvent(SDL_Event* event) { ImGui_ImplSDL3_ProcessEvent(event); }
 void ImGui_ImplFoundation_NewFrame() { ImGui_ImplSDL3_NewFrame(); }
-void ImGui_ImplFoundation_Shutdown() { gImGuiTexturePool.reset(); }
+void ImGui_ImplFoundation_Shutdown()
+{
+    if (!gImGuiTexturePool)
+        return;
+
+    ImGuiIO& io = ImGui::GetIO();
+    IM_ASSERT(io.BackendRendererUserData == &gBackendData);
+    ImGuiPlatformIO& platformIO = ImGui::GetPlatformIO();
+    for (ImTextureData* tex : platformIO.Textures)
+    {
+        if (tex->BackendUserData == gImGuiTexturePool.get())
+        {
+            tex->SetTexID(ImTextureID_Invalid);
+            tex->BackendUserData = nullptr;
+            tex->SetStatus(ImTextureStatus_Destroyed);
+        }
+    }
+    gImGuiTexturePool.reset();
+    gBackendData = {};
+    io.BackendRendererName = nullptr;
+    io.BackendRendererUserData = nullptr;
+    io.BackendFlags &= ~(ImGuiBackendFlags_RendererHasVtxOffset | ImGuiBackendFlags_RendererHasTextures);
+    platformIO.ClearRendererHandlers();
+}
 // Tagged pointer.
 Pair<uint32_t, ImGui_ImplFoundation_ImageSampler> ImGui_ImplFoundation_DecodeImTextureID(ImTextureID id)
 {

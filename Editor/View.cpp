@@ -14,8 +14,11 @@ namespace Editor
         uint32_t colorSource; // 0 = raw AOVs, 1 = filtered AOVs, 2 = composed scene color.
         float bloomIntensity;
         Postprocess::UberSettings settings;
+        uint32_t encodeDebugSrgb;
+        float matcapBrightness;
     };
-    static_assert(offsetof(DisplayPush, settings) == 56 && sizeof(DisplayPush) == 112);
+    static_assert(offsetof(DisplayPush, settings) == 56 && offsetof(DisplayPush, encodeDebugSrgb) == 112 &&
+                  offsetof(DisplayPush, matcapBrightness) == 116 && sizeof(DisplayPush) == 120);
     bool CameraView::Supports(Display mode) const
     {
         switch (mode)
@@ -250,7 +253,7 @@ namespace Editor
                 DisplayPush pc{outlineColor, gridColor, uint32_t(selected), uint32_t(outputs[int(display)].flag),
                                lutIndex, imageTarget == ImageTarget::HDR, bypassPost ? 0u : colorSource,
                                !bypassPost && glow != kInvalidHandle ? bloom.intensity : 0.f,
-                               DisplaySettings()};
+                               DisplaySettings(), encodeDebugSrgb, matcapBrightness};
                 g->CmdSetPushConstant(p, cmd, RHIShaderStageBits::Fragment, 0, pc);
             });
         if (imageTarget != ImageTarget::Viewport)

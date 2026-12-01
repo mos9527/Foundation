@@ -78,10 +78,10 @@ namespace Editor
         auto& first = views[focused];
         first.name = "Camera 1";
         first.pipeline = device->GetCapabilities().raytracingInline ? Pipeline::Progressive : Pipeline::Raster;
-        auto demo = ConstructUnique<Scene>(GLOBAL_ALLOC, device.Get(), jobs.get());
-        demo->MakeDemo();
-        CHECK_MSG(demo->Upload(error), "{}", error);
-        Replace(std::move(demo));
+        auto empty = ConstructUnique<Scene>(GLOBAL_ALLOC, device.Get(), jobs.get());
+        empty->name = "Untitled";
+        empty->Commit(true);
+        Replace(std::move(empty));
     }
     void Workspace::Replace(UniquePtr<Scene> next, bool append)
     {

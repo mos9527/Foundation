@@ -175,8 +175,6 @@ namespace Editor
         {
             if (selected >= 0 && m.node != selected)
                 continue;
-            if (selected < 0 && scene->name == "Manipulator" && scene->nodes[m.node].name == "Stage")
-                continue;
             bounds += m.Bounds(scene->nodes[m.node].world);
         }
         if (!bounds.IsValid() && selected >= 0)
