@@ -1,33 +1,9 @@
-#include <RenderCore/ImmediateContext.hpp>
 #include "Shaders/CameraProjection.h"
 #include "Style.hpp"
 #include "Workspace.hpp"
 
 namespace Editor
 {
-    void Workspace::LoadLightIcons()
-    {
-        auto load = [&](uint32_t type, char const* path)
-        {
-            FTexture source(GLOBAL_ALLOC);
-            LoadRGBA8(source, app->ResolveRelativePathBase(path), false);
-            RHITextureDesc desc{.usage = RHITextureUsageBits::SampledImage | RHITextureUsageBits::TransferDestination,
-                                .extent = {source.GetWidth(), source.GetHeight(), 1},
-                                .format = RHIResourceFormat::R8G8B8A8Unorm};
-            auto& icon = lightIcons[type];
-            icon.texture = ImmediateCreateTexture(device.Get(), desc, source.bytes.data(), source.bytes.size(),
-                                                  RHITextureLayout::ShaderReadOnly);
-            icon.view =
-                icon.texture->CreateTextureView({.format = desc.format, .range = RHITextureSubresourceRange::Create()});
-            icon.image = ImGui_ImplFoundation_AddImage(icon.view.Get());
-        };
-        load(kGSLightTypeDirectional, "Data/Icons/LightDirectional.png");
-        load(kGSLightTypePoint, "Data/Icons/LightPoint.png");
-        load(kGSLightTypeSpot, "Data/Icons/LightSpot.png");
-        load(kGSLightTypeDisk, "Data/Icons/LightAreaDisk.png");
-        load(kGSLightTypeRect, "Data/Icons/LightAreaRect.png");
-    }
-
     int Workspace::DrawSceneGizmos(CameraView const& view, ImVec2 origin, ImVec2 size, bool hovered)
     {
         if (!showLights && !showCameras)
@@ -66,7 +42,7 @@ namespace Editor
                 continue;
             auto const& light = entry.light;
             auto type = light.flags & kGSLightTypeMask;
-            if (type >= lightIcons.size() || !lightIcons[type].image)
+            if (type < kGSLightTypeDirectional || type > kGSLightTypeRect)
                 continue;
             auto center = float3(n.world[3]);
             ImVec2 screen;
@@ -125,8 +101,7 @@ namespace Editor
             float peak = std::max({rgb.x, rgb.y, rgb.z});
             rgb = peak > 0 ? rgb / peak : float3(1);
             ImU32 tint = ImGui::GetColorU32(ImVec4(rgb.x, rgb.y, rgb.z, entry.node == selected ? 1.f : .85f));
-            draw->AddImage(lightIcons[type].image, {screen.x - r, screen.y - r}, {screen.x + r, screen.y + r}, {0, 0},
-                           {1, 1}, tint);
+            sceneIcons.Draw(lightSceneIcons[type], {screen.x - r, screen.y - r}, {screen.x + r, screen.y + r}, tint);
             if (entry.node == selected)
                 draw->AddText({screen.x + r + UI::Pixels(3), screen.y - ImGui::GetTextLineHeight() * .5f}, color,
                               n.name.c_str());

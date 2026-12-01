@@ -1,0 +1,260 @@
+#include <Fonts/PlexSansIcon.h>
+#include <bit>
+#include <cstring>
+#include <imgui_internal.h>
+#include "Style.hpp"
+#include "Workspace.hpp"
+
+namespace Editor
+{
+    namespace
+    {
+        // Each light shape uses the bit at its GSLight type index in the low byte.
+        static_assert(kGSLightTypeRect < 8);
+        enum NodeTypes : uint32_t
+        {
+            LightNode = 0xff,
+            CameraNode = 1 << 8,
+            JointNode = 1 << 9,
+            MeshNode = 1 << 10,
+            GroupNode = 1 << 11,
+            EmptyNode = 1 << 12
+        };
+
+        constexpr struct
+        {
+            char const* name;
+            uint32_t mask;
+            SceneIcon icon;
+        } nodeTypes[] = {{"camera", CameraNode, SceneIcon::Camera},
+                         {"joint", JointNode, SceneIcon::Joint},
+                         {"mesh", MeshNode, SceneIcon::Mesh},
+                         {"group", GroupNode, SceneIcon::OpenGroup},
+                         {"empty", EmptyNode, SceneIcon::Empty}};
+
+        uint32_t TypeMask(char const* name, size_t length)
+        {
+            auto matches = [&](char const* type)
+            { return strlen(type) == length && ImStrnicmp(type, name, length) == 0; };
+            if (matches("light"))
+                return LightNode;
+            for (auto const& type : nodeTypes)
+                if (matches(type.name))
+                    return type.mask;
+            for (uint32_t shape = kGSLightTypeDirectional; shape <= kGSLightTypeRect; ++shape)
+                if (matches(lightNames[shape]))
+                    return 1u << shape;
+            return 0;
+        }
+
+        struct HierarchyFilter
+        {
+            char query[sizeof(ImGuiTextFilter::InputBuf)]{};
+            ImGuiTextFilter names;
+            uint32_t types{};
+            bool hasType{};
+
+            void Build()
+            {
+                types = 0;
+                hasType = false;
+                char* dest = names.InputBuf;
+                for (char const* word = query; *word;)
+                {
+                    if (ImCharIsBlankA(*word) || *word == ',')
+                    {
+                        *dest++ = *word++;
+                        continue;
+                    }
+                    char const* end = word + strcspn(word, " \t,");
+                    if (ImStrnicmp(word, "t:", 2) == 0)
+                    {
+                        hasType = true;
+                        types |= TypeMask(word + 2, end - word - 2);
+                        while (ImCharIsBlankA(*end))
+                            ++end;
+                    }
+                    else
+                        dest = std::copy(word, end, dest);
+                    word = end;
+                }
+                *dest = 0;
+                names.Build();
+            }
+
+            bool IsActive() const { return hasType || names.IsActive(); }
+            bool Matches(uint32_t mask, char const* name) const
+            {
+                return (!hasType || (types & mask)) && names.PassFilter(name);
+            }
+        };
+
+        SceneIcon NodeIcon(uint32_t types, bool open)
+        {
+            if (types & LightNode)
+                return lightSceneIcons[std::countr_zero(types & LightNode)];
+            for (auto const& type : nodeTypes)
+                if (types & type.mask)
+                    return type.mask == GroupNode && !open ? SceneIcon::ClosedGroup : type.icon;
+            return SceneIcon::Empty;
+        }
+    } // namespace
+
+    void Workspace::DrawHierarchy()
+    {
+        if (!UI::BeginPanel("Hierarchy"))
+        {
+            ImGui::End();
+            return;
+        }
+        if (ImGui::BeginMenuBar())
+        {
+            ImGui::TextUnformatted(PSI_SITEMAP "  Hierarchy");
+            if (ImGui::BeginMenu("Add"))
+            {
+                if (ImGui::MenuItem("Empty node"))
+                    AddNode("Empty");
+                if (ImGui::MenuItem("Camera"))
+                    AddCamera();
+                if (ImGui::BeginMenu("Light"))
+                {
+                    for (uint32_t type = kGSLightTypeDirectional; type <= kGSLightTypeRect; ++type)
+                        if (ImGui::MenuItem(lightNames[type]))
+                            AddLight(type);
+                    ImGui::EndMenu();
+                }
+                ImGui::EndMenu();
+            }
+            ImGui::EndMenuBar();
+        }
+        static HierarchyFilter filter;
+        ImGui::SetNextItemWidth(-1);
+        if (ImGui::InputTextWithHint("##Filter", "Filter scene (e.g. t:light)", filter.query, sizeof(filter.query)))
+            filter.Build();
+        ImGui::SetItemTooltip("Combine a name and type (t:light Key) or include several types (t:mesh t:camera).\n"
+                              "Object types include light, camera, joint, mesh, group and empty.\n"
+                              "Use t:directional, t:point, t:spot, t:disk or t:rect for a light shape.");
+        size_t matches = 0;
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImGui::GetStyleColorVec4(ImGuiCol_WindowBg));
+        if (ImGui::BeginChild("Scene objects", {0, -ImGui::GetFrameHeightWithSpacing()}))
+        {
+            hierarchyTypes.assign(scene->nodes.size(), 0);
+            for (auto const& mesh : scene->meshes)
+                hierarchyTypes[mesh.node] |= MeshNode;
+            for (auto const& camera : scene->cameras)
+                hierarchyTypes[camera.node] |= CameraNode;
+            for (auto const& light : scene->lights)
+            {
+                auto shape = light.light.flags & kGSLightTypeMask;
+                hierarchyTypes[light.node] |= shape <= kGSLightTypeRect ? 1u << shape : 1u;
+            }
+            auto& ancestors = hierarchyAncestors;
+            ancestors.clear();
+            int collapsed = -1;
+            bool openMenu = false;
+            ImGui::PushID(scene.get());
+            for (size_t row = 0; row < scene->order.size(); ++row)
+            {
+                int i = scene->order[row];
+                auto const& n = scene->nodes[i];
+                while (!ancestors.empty() && ancestors.back() != n.parent)
+                {
+                    if (ancestors.back() == collapsed)
+                        collapsed = -1;
+                    ancestors.pop_back();
+                }
+                float indent = ImGui::GetStyle().IndentSpacing * (filter.IsActive() ? 0 : ancestors.size());
+                bool branch = row + 1 < scene->order.size() && scene->nodes[scene->order[row + 1]].parent == i;
+                if (branch)
+                    ancestors.push_back(i);
+                uint32_t types = hierarchyTypes[i];
+                if (n.joint)
+                    types |= JointNode;
+                if (!types)
+                    types = branch ? EmptyNode | GroupNode : EmptyNode;
+                if (collapsed >= 0 || !filter.Matches(types, n.name.c_str()))
+                    continue;
+                ++matches;
+                ImGui::PushID(i);
+                if (indent > 0)
+                    ImGui::Indent(indent);
+                ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_OpenOnArrow |
+                    ImGuiTreeNodeFlags_SpanAvailWidth;
+                if (ancestors.size() <= 3 || filter.IsActive())
+                    flags |= ImGuiTreeNodeFlags_DefaultOpen;
+                if (!branch || filter.IsActive())
+                    flags |= ImGuiTreeNodeFlags_Leaf;
+                if (selected == i)
+                    flags |= ImGuiTreeNodeFlags_Selected;
+                // Reserve one em for the icon inside the same selectable tree row.
+                bool open = ImGui::TreeNodeEx("node", flags, "\u2003  %s", n.name.c_str());
+                if (ImGui::IsItemVisible())
+                {
+                    auto pos = ImGui::GetItemRectMin();
+                    pos.x += ImGui::GetTreeNodeToLabelSpacing();
+                    float size = ImGui::GetFontSize();
+                    sceneIcons.Draw(NodeIcon(types, open), pos, {pos.x + size, pos.y + size},
+                                    ImGui::GetColorU32(ImVec4(1, 1, 1, 1)));
+                }
+                if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen())
+                    SelectNode(i, !ImGui::IsMouseDoubleClicked(0));
+                if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0) && !ImGui::IsItemToggledOpen())
+                    FrameSelected();
+                if (ImGui::IsItemHovered() && ImGui::IsMouseReleased(ImGuiMouseButton_Right) &&
+                    !ImGui::IsMouseDragPastThreshold(ImGuiMouseButton_Right))
+                {
+                    SelectNode(i, false);
+                    openMenu = true;
+                }
+                if (!open && branch && !filter.IsActive())
+                    collapsed = i;
+                if (indent > 0)
+                    ImGui::Unindent(indent);
+                ImGui::PopID();
+            }
+            ImGui::PopID();
+            if (openMenu)
+                ImGui::OpenPopup("Object actions");
+            if (ImGui::BeginPopup("Object actions"))
+            {
+                DrawObjectMenu();
+                ImGui::EndPopup();
+            }
+            if (filter.Matches(0, "Viewports") &&
+                ImGui::TreeNodeEx(PSI_FOLDER_OPEN_ALT "  Viewports", ImGuiTreeNodeFlags_DefaultOpen))
+            {
+                for (auto const& [i, view] : views)
+                {
+                    if (i == poseView)
+                        continue;
+                    if (ImGui::Selectable(Format(PSI_CAMERA "  {}", view.name).c_str(), selected < 0 && focused == i,
+                                          ImGuiSelectableFlags_AllowDoubleClick))
+                    {
+                        animation = ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+                        if (animation)
+                        {
+                            Transform pose;
+                            view.ResolveCamera(*scene, pose);
+                            views.at(poseView).FrameCamera(pose);
+                        }
+                        Focus(animation ? poseView : i);
+                        inspectorAnimation = animation;
+                        Inspect(PropertiesTab::Camera);
+                        selected = -1;
+                        track = strip = -1;
+                    }
+                    ImGui::SetItemTooltip("Select this viewport. Double-click to frame its camera in the editor view.");
+                }
+                ImGui::TreePop();
+            }
+        }
+        ImGui::EndChild();
+        ImGui::PopStyleColor();
+        ImGui::Separator();
+        if (filter.IsActive())
+            ImGui::TextDisabled("%zu of %zu objects", matches, scene->order.size());
+        else
+            ImGui::TextDisabled("Scene collection    %zu objects", scene->order.size());
+        ImGui::End();
+    }
+} // namespace Editor

@@ -3,6 +3,7 @@
 #include <RenderCore/Presenter.hpp>
 #include <SDL3/SDL.h>
 #include "Console.hpp"
+#include "SceneIcons.hpp"
 #include "View.hpp"
 namespace Editor
 {
@@ -48,13 +49,7 @@ namespace Editor
             CameraPane* Find(int id, CameraPane*& parent);
         } panes;
         int nextView{2};
-        struct LightIcon
-        {
-            RHIDeviceScopedHandle<RHITexture> texture;
-            RHITextureScopedHandle<RHITextureView> view;
-            ImTextureID image{};
-        };
-        Array<LightIcon, kGSLightTypeRect + 1> lightIcons;
+        SceneIconAtlas sceneIcons;
         int renderFocus{1};
         bool settleHistory{};
         int focused{1}, selected{-1}, track{-1}, strip{-1}, clip{};
@@ -80,6 +75,7 @@ namespace Editor
         float uiScale{};
         String error;
         Vector<int> hierarchyAncestors{GLOBAL_ALLOC};
+        Vector<uint32_t> hierarchyTypes{GLOBAL_ALLOC};
         void Initialize();
         void Swapchain();
         void Replace(UniquePtr<Scene> next, bool append = false);
@@ -106,7 +102,6 @@ namespace Editor
         void SelectNode(int node, bool toggle = true);
         void DrawObjectMenu();
         void DeleteSelected();
-        void LoadLightIcons();
         int DrawSceneGizmos(CameraView const& view, ImVec2 origin, ImVec2 size, bool hovered);
         void DrawMemory(CameraView& view);
         void DrawImageRender();

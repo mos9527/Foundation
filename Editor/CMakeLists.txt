@@ -5,8 +5,8 @@ FetchContent_Declare(imguizmo
 )
 FetchContent_MakeAvailable(imguizmo)
 add_executable(Editor WIN32
-    Main.cpp Scene.cpp Import.cpp View.cpp Workspace.cpp Timeline.cpp Inspector.cpp Analysis.cpp
-    Style.cpp Shading.cpp Console.cpp Diagnostics.cpp LightGizmos.cpp Navigation.cpp RenderImage.cpp
+    Main.cpp Scene.cpp Import.cpp View.cpp Workspace.cpp Hierarchy.cpp Timeline.cpp Inspector.cpp Analysis.cpp
+    Style.cpp Shading.cpp Console.cpp Diagnostics.cpp SceneIcons.cpp LightGizmos.cpp Navigation.cpp RenderImage.cpp
     "${imguizmo_SOURCE_DIR}/ImGuizmo.cpp"
 )
 target_include_directories(Editor PRIVATE "${imguizmo_SOURCE_DIR}")
@@ -14,9 +14,7 @@ target_link_libraries(Editor PRIVATE ThirdParty_ImGui ThirdParty_STB cgltf Found
     Foundation_ProgressivePathtracer Foundation_RenderUtils)
 FetchContent_GetProperties(imgui SOURCE_DIR editor_imgui_source_dir)
 configure_file("${editor_imgui_source_dir}/misc/fonts/Roboto-Medium.ttf" "${DERIVED_DATA_DIR}/Fonts/Roboto-Medium.ttf" COPYONLY)
-foreach(icon IN ITEMS LightDirectional LightPoint LightSpot LightAreaDisk LightAreaRect)
-    configure_file("Data/Icons/${icon}.png" "${DERIVED_DATA_DIR}/Icons/${icon}.png" COPYONLY)
-endforeach()
+configure_file("Data/Icons/SceneIcons.png" "${DERIVED_DATA_DIR}/Icons/SceneIcons.png" COPYONLY)
 include(slangc_compile)
 foreach(shader IN ITEMS EditorDisplay EditorPick EditorLightBVH)
     slangc_compile(Shader_${shader} SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/${shader}.slang" OUTPUT_DIR "${SHADER_BUILD_DIR}"

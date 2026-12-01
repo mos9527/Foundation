@@ -1,0 +1,51 @@
+#include "SceneIcons.hpp"
+#include <RenderCore/ImmediateContext.hpp>
+#include <Renderer/Texture.hpp>
+
+namespace Editor
+{
+    namespace
+    {
+        constexpr int spriteSize = 128, smallSize = 28, gutter = 2;
+        constexpr int stride = spriteSize + 2 * gutter, smallStride = smallSize + 2 * gutter;
+        constexpr int columns = 4, rows = 3, width = columns * stride, height = rows * stride;
+    } // namespace
+
+    void SceneIconAtlas::Load(RHIDevice* device, StringView path)
+    {
+        FTexture source(GLOBAL_ALLOC);
+        LoadRGBA8(source, path, false);
+        CHECK(source.GetWidth() == width && source.GetHeight() == height);
+        RHITextureDesc desc{.usage = RHITextureUsageBits::SampledImage | RHITextureUsageBits::TransferDestination,
+                            .extent = {source.GetWidth(), source.GetHeight(), 1},
+                            .format = RHIResourceFormat::R8G8B8A8Unorm};
+        texture = Foundation::RenderCore::ImmediateCreateTexture(device, desc, source.bytes.data(), source.bytes.size(),
+                                                                 RHITextureLayout::ShaderReadOnly);
+        view = texture->CreateTextureView({.format = desc.format, .range = RHITextureSubresourceRange::Create()});
+        image = ImGui_ImplFoundation_AddImage(view.Get());
+    }
+
+    void SceneIconAtlas::Draw(SceneIcon icon, ImVec2 min, ImVec2 max, ImU32 tint) const
+    {
+        int col = int(icon) % columns, row = int(icon) / columns;
+        int x = col * stride + gutter, y = row * stride + gutter, size = spriteSize;
+        if ((max.y - min.y) * ImGui::GetIO().DisplayFramebufferScale.y <= smallSize)
+        {
+            // The last full-size cell contains the prefiltered small sprites in the same order.
+            x = (columns - 1) * stride + gutter + col * smallStride + gutter;
+            y = (rows - 1) * stride + gutter + row * smallStride + gutter;
+            size = smallSize;
+        }
+        ImGui::GetWindowDrawList()->AddImage(image, min, max, {float(x) / width, float(y) / height},
+                                             {float(x + size) / width, float(y + size) / height}, tint);
+    }
+
+    void SceneIconAtlas::Reset()
+    {
+        if (image)
+            ImGui_ImplFoundation_RemoveImage(image);
+        image = {};
+        view.Reset();
+        texture.Reset();
+    }
+} // namespace Editor

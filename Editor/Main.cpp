@@ -68,7 +68,7 @@ namespace Editor
         ImGui_ImplFoundation_SetupContextWithDefaultStyles();
         UI::Setup(app->ResolveRelativePathBase("Data/Fonts/Roboto-Medium.ttf").c_str());
         ImGui_ImplFoundation_Init(device.Get(), window);
-        LoadLightIcons();
+        sceneIcons.Load(device.Get(), app->ResolveRelativePathBase("Data/Icons/SceneIcons.png"));
         // ImGui scales the font on DPI changes. Scale widget geometry in the same coordinate space.
         baseStyle = ImGui::GetStyle();
         composite->BeginSetup();
@@ -264,13 +264,7 @@ namespace Editor
         scene.reset();
         composite.reset();
         presenter.reset();
-        for (auto& icon : lightIcons)
-        {
-            if (icon.image)
-                ImGui_ImplFoundation_RemoveImage(icon.image);
-            icon.view.Reset();
-            icon.texture.Reset();
-        }
+        sceneIcons.Reset();
         ImGui_ImplFoundation_Shutdown();
         ImGui_ImplSDL3_Shutdown();
         ImGui::DestroyContext();
