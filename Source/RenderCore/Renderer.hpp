@@ -1431,11 +1431,13 @@ namespace Foundation::RenderCore
         void ExecuteFrame();
         /**
          * @brief Ends the execution phase and performs GPU submission.
+         * @param waitQueues Device queues on which subsequent submissions must see this frame's work.
+         *        The renderer's timeline semaphores must remain alive until these GPU waits complete.
          * @note This MUST be called after ExecuteFrame(), and before BeginExecute() of the next frame.
          * @note This function will block until all command list recording is finished, but will NOT wait for GPU.
          * @note Does not Present; the caller must Present using @ref GetRenderCompleteSemaphore.
          */
-        void EndExecute();
+        void EndExecute(Span<RHIDeviceQueue* const> waitQueues = {});
 #pragma endregion
 #pragma region Debugging
         struct DebugGraphNode

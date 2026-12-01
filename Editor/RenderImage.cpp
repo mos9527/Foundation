@@ -175,7 +175,6 @@ namespace Editor
         still->copyStill |= (target > 0 && previous + 1 >= uint32_t(target)) ||
             (progressive && renderSeconds > 0 && ImGui::GetTime() - renderStart >= renderSeconds);
         still->Render(*scene);
-        sequence.Boundary(device.Get());
         if (still->copyStill)
         {
             device->WaitIdle();

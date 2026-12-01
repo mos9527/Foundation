@@ -34,7 +34,6 @@ namespace Editor
         RHIDeviceScopedHandle<RHISwapchain> swapchain;
         UniquePtr<Presenter> presenter;
         UniquePtr<Renderer> composite, prepare;
-        GraphSequence sequence;
         UniquePtr<Scene> scene;
         static constexpr int poseView = 2;
         Array<CameraView, poseView + 1> views;

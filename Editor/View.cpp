@@ -55,15 +55,14 @@ namespace Editor
         if (pipeline != Pipeline::Raster)
             ubo.dbgViewFlags = outputs[int(next)].flag;
     }
-    void GraphSequence::Boundary(RHIDevice* device)
+    void SubmitEditorGraph(Renderer& graph)
     {
-        // All editor graphs use one graphics queue. A signal/wait pair gives separate graph submissions
-        // a memory dependency, including the compositor's read before the next camera overwrites its image.
-        RHIDeviceQueue::TimelinePair point{timeline.Get(), ++value};
-        RHIPipelineStage stage = RHIPipelineStageBits::TopOfPipe;
-        RHIDeviceQueue::SubmitDesc batches[] = {{.timelineSignals = {&point, 1}},
-                                                {.timelineWaits = {&point, 1}, .waitsStages = {&stage, 1}}};
-        device->GetDeviceQueue(RHIDeviceQueueType::Graphics)->Submit(batches);
+        // The next graph may access the shared scene or viewport images on either queue.
+        auto* device = graph.GetDevice();
+        RHIDeviceQueue* queues[] = {device->GetDeviceQueue(RHIDeviceQueueType::Graphics),
+                                    device->GetDeviceQueue(RHIDeviceQueueType::Compute)};
+        graph.ExecuteFrame();
+        graph.EndExecute({queues, queues[0] == queues[1] ? 1u : 2u});
     }
     bool CameraView::CanPreview(RHITextureDesc const& desc)
     {
@@ -102,7 +101,7 @@ namespace Editor
         extent = size;
         reset = true;
         rebuild = false;
-        graph = ConstructUnique<Renderer>(GLOBAL_ALLOC, RendererDesc{.asyncCompute = false, .threadCount = 0}, device,
+        graph = ConstructUnique<Renderer>(GLOBAL_ALLOC, RendererDesc{.asyncCompute = true, .threadCount = 0}, device,
                                           RHIDeviceHandle<RHISwapchain>{}, jobs, GLOBAL_ALLOC);
         auto* r = graph.get();
         r->BeginSetup();
@@ -457,8 +456,7 @@ namespace Editor
         }
         if (pickX >= 0)
             pickNodes = scene.instanceNodes;
-        graph->ExecuteFrame();
-        graph->EndExecute();
+        SubmitEditorGraph(*graph);
         pickSubmitted = pickX >= 0;
         pickX = -1;
         if (!tracePaused)

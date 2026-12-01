@@ -158,10 +158,5 @@ namespace Editor
     bool DisplayCombo(CameraView& view);
     bool SceneCameraCombo(CameraView& view, SceneData const& scene);
 
-    struct GraphSequence
-    {
-        RHIDeviceScopedHandle<RHIDeviceSemaphore> timeline;
-        size_t value{};
-        void Boundary(RHIDevice* device);
-    };
+    void SubmitEditorGraph(Renderer& graph);
 } // namespace Editor

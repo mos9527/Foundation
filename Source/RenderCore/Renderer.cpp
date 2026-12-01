@@ -83,7 +83,6 @@ Renderer::Renderer(RendererDesc const& desc, RHIApplicationHandle<RHIDevice> dev
     mGraphicsQueue = mDevice->GetDeviceQueue(RHIDeviceQueueType::Graphics);
     mGraphicsQueue->DebugSetObjectName("Graphics Queue");
     mComputeQueue = mDevice->GetDeviceQueue(RHIDeviceQueueType::Compute);
-    mComputeQueue->DebugSetObjectName("Compute Queue");
     if (mDesc.asyncCompute)
     {
         if (mGraphicsQueue == mComputeQueue)
@@ -772,6 +771,11 @@ void Renderer::CullPasses(PassHandle epilogue) const
         }
         mSetup->activeResources[temporal.slots[0]] = lifetime;
         mSetup->activeResources[temporal.slots[1]] = lifetime;
+        // Each physical slot serves both logical handles on alternating frames.
+        auto& a = mSetup->trackedResources[temporal.slots[0]];
+        auto& b = mSetup->trackedResources[temporal.slots[1]];
+        a.hasGraphicsUsage = b.hasGraphicsUsage = a.hasGraphicsUsage || b.hasGraphicsUsage;
+        a.hasComputeUsage = b.hasComputeUsage = a.hasComputeUsage || b.hasComputeUsage;
     }
     // Reorder passes within the same depth level to their relative insertion order (i.e. handle values)
     for (PassHandle i = 0, j = 0; i < exec.size(); i = j)
@@ -2382,7 +2386,7 @@ void Renderer::ExecuteFrame()
     }
 }
 
-void Renderer::EndExecute()
+void Renderer::EndExecute(Span<RHIDeviceQueue* const> waitQueues)
 {
     ZoneScoped;
     CHECK_MSG(mState == State::Execute, "Renderer bad state ({}). EndExecute() may only be called once per frame.",
@@ -2416,6 +2420,19 @@ void Renderer::EndExecute()
                 f = mSwaps[mCurrentSync].computeFence.Get();
             q->Submit({{submits}}, f);
             ctr++;
+        }
+        if (!waitQueues.empty() && !mExecuteSubmits->empty())
+        {
+            // Each used queue already signaled its own timeline in its final submission.
+            RHIDeviceQueue::TimelinePair points[2];
+            size_t count = 0;
+            for (int last : {lastGraphics, lastCompute})
+                if (last >= 0)
+                    points[count++] = (*mExecuteSubmits)[last].second.timelineSignals.front();
+            const RHIPipelineStage stages[] = {RHIPipelineStageBits::TopOfPipe, RHIPipelineStageBits::TopOfPipe};
+            const RHIDeviceQueue::SubmitDesc wait{.timelineWaits = {points, count}, .waitsStages = {stages, count}};
+            for (auto* queue : waitQueues)
+                queue->Submit({&wait, 1});
         }
     }
     mCurrentSync = (mCurrentSync + 1) % mFrameSwaps;

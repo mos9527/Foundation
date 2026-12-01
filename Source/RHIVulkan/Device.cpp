@@ -296,8 +296,10 @@ VulkanDevice::VulkanDevice(VulkanApplication const& app, vk::raii::PhysicalDevic
     // Allocate the queues
     mQueues = ConstructUnique<VulkanDeviceQueues>(GetAllocator(), GetAllocator());
     mQueues->graphics = mQueues->storage.CreateObject<VulkanDeviceQueue>(*this, graphics.first, graphics.second);
-    mQueues->compute = mQueues->storage.CreateObject<VulkanDeviceQueue>(*this, compute.first, compute.second);
-    mQueues->transfer = mQueues->storage.CreateObject<VulkanDeviceQueue>(*this, transfer.first, transfer.second);
+    mQueues->compute = compute == graphics ? mQueues->graphics
+        : mQueues->storage.CreateObject<VulkanDeviceQueue>(*this, compute.first, compute.second);
+    mQueues->transfer = transfer == graphics ? mQueues->graphics
+        : mQueues->storage.CreateObject<VulkanDeviceQueue>(*this, transfer.first, transfer.second);
     // Initialize VMA
     const VmaAllocatorCreateInfo allocator_info{
         .flags = VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT,

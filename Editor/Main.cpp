@@ -73,7 +73,6 @@ namespace Editor
         composite->BeginSetup();
         ImGui_ImplFoundation_CreatePass(composite.get(), "Editor UI", true, FSetupDefault{});
         composite->EndSetup();
-        sequence.timeline = device->CreateSemaphore(true);
         views[0].pipeline = device->GetCapabilities().raytracingInline ? Pipeline::Progressive : Pipeline::Raster;
         focused = 1;
         views[1].rotation = quat(float3(-.18f, -.32f, 0));
@@ -124,9 +123,7 @@ namespace Editor
         prepare->EndSetup();
         // Publish initial geometry before any input can schedule the next CPU deformation.
         prepare->BeginExecute();
-        prepare->ExecuteFrame();
-        prepare->EndExecute();
-        sequence.Boundary(device.Get());
+        SubmitEditorGraph(*prepare);
         settleHistory = true;
         error.clear();
         selectedPass = -1;
@@ -220,9 +217,7 @@ namespace Editor
         if (changedPose || settleHistory)
         {
             prepare->BeginExecute();
-            prepare->ExecuteFrame();
-            prepare->EndExecute();
-            sequence.Boundary(device.Get());
+            SubmitEditorGraph(*prepare);
         }
         settleHistory = changedPose;
         for (int i = 0; i < int(views.size()); i++)
@@ -233,12 +228,9 @@ namespace Editor
             int picked = views[i].Render(*scene);
             if (picked != -2)
                 SelectNode(picked);
-            sequence.Boundary(device.Get());
         }
         AdvanceImageRender();
-        composite->ExecuteFrame();
-        composite->EndExecute();
-        sequence.Boundary(device.Get());
+        SubmitEditorGraph(*composite);
         auto present = presenter->Present(composite->GetRenderCompleteSemaphore().Get());
         if (present != RHISwapchainResult::Success || status == RHISwapchainResult::Suboptimal)
             resize = true;
@@ -259,7 +251,6 @@ namespace Editor
         scene.reset();
         composite.reset();
         presenter.reset();
-        sequence.timeline.Reset();
         for (auto& icon : lightIcons)
         {
             if (icon.image)
