@@ -14,7 +14,7 @@ struct RasterFeatureContext
     Renderer* renderer{nullptr};
     RendererUBO* globals{nullptr};
     GPUScene* gpu{nullptr};
-    RendererConfig const* cfg{nullptr};
+    RendererConfig const* cfg{nullptr}; // Valid during graph construction. Capture pass settings by value for recording.
     RHIExtent2D extent{0u, 0u};
     TemporalResourceHandle globalUBO{};
     ResourceHandle primitiveBuffer{kInvalidHandle};

@@ -141,6 +141,17 @@ void BuildRasterRTScreenReflections(RasterFeatureContext& ctx, RasterReflectionR
     auto prefilteredRadiance = BuildReflectionGGXPrefilter(renderer, resources, ctx.extent, sampler);
     auto materialSampler = renderer->CreateSampler(MakeTextureSamplerDesc(*ctx.cfg));
     auto* textures = ctx.gpu->GetTexture2DPool();
+    auto const& cfg = *ctx.cfg;
+    ReflectionPushConstants const push{
+        .maxDistance = std::max(cfg.rasterReflectionMaxDistance, 1e-3f),
+        .originBias = std::max(cfg.rasterReflectionOriginBias, 0.0f),
+        .relativeDepthTolerance = std::clamp(cfg.rasterReflectionDepthTolerance, 0.0f, 0.1f),
+        .coneScale = std::clamp(cfg.rasterReflectionConeScale, 0.0f, 4.0f),
+        .maxRoughness = std::clamp(cfg.rasterReflectionMaxRoughness, 0.01f, 1.0f),
+        .screenFade = std::clamp(cfg.rasterReflectionScreenFade, 0.0f, 0.5f),
+        .strength = std::clamp(cfg.rasterReflectionStrength, 0.0f, 1.0f),
+        .mipLevels = resources.mipLevels,
+    };
     // Capture source handles BEFORE replacing ctx.specular; the source snapshot never contains this effect.
     renderer->CreatePass(
         "Raster RT Screen Reflections", RHIDeviceQueueType::Graphics, 0u,
@@ -179,17 +190,6 @@ void BuildRasterRTScreenReflections(RasterFeatureContext& ctx, RasterReflectionR
         },
         [=](PassHandle self, Renderer* r, RHICommandList* cmd)
         {
-            auto const& cfg = *ctx.cfg;
-            ReflectionPushConstants push{
-                .maxDistance = std::max(cfg.rasterReflectionMaxDistance, 1e-3f),
-                .originBias = std::max(cfg.rasterReflectionOriginBias, 0.0f),
-                .relativeDepthTolerance = std::clamp(cfg.rasterReflectionDepthTolerance, 0.0f, 0.1f),
-                .coneScale = std::clamp(cfg.rasterReflectionConeScale, 0.0f, 4.0f),
-                .maxRoughness = std::clamp(cfg.rasterReflectionMaxRoughness, 0.01f, 1.0f),
-                .screenFade = std::clamp(cfg.rasterReflectionScreenFade, 0.0f, 0.5f),
-                .strength = std::clamp(cfg.rasterReflectionStrength, 0.0f, 1.0f),
-                .mipLevels = resources.mipLevels,
-            };
             r->CmdSetPipeline(self, cmd);
             r->CmdBindDescriptorSet(self, cmd, "gTextures2D", textures->GetDescriptorSet());
             r->CmdSetPushConstant(self, cmd, RHIShaderStageBits::Compute, 0, push);

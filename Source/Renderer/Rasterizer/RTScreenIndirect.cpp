@@ -59,6 +59,7 @@ void BuildRasterRTScreenIndirect(RasterFeatureContext& ctx)
     auto* r = ctx.renderer;
     auto* textures = ctx.gpu->GetTexture2DPool();
     auto materialSampler = r->CreateSampler(MakeTextureSamplerDesc(*ctx.cfg));
+    auto const settings = MakeRasterDiffuseSettings(*ctx.cfg);
     auto output = r->CreateResource(
         "Raster Indirect Diffuse",
         RHITextureDesc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage |
@@ -80,7 +81,7 @@ void BuildRasterRTScreenIndirect(RasterFeatureContext& ctx)
         [=](PassHandle pass, Renderer* renderer, RHICommandList* cmd)
         {
             renderer->CmdSetPipeline(pass, cmd);
-            renderer->CmdSetPushConstant(pass, cmd, RHIShaderStageBits::Compute, 0, MakeRasterDiffuseSettings(*ctx.cfg));
+            renderer->CmdSetPushConstant(pass, cmd, RHIShaderStageBits::Compute, 0, settings);
             renderer->CmdBindDescriptorSet(pass, cmd, "gTextures2D", textures->GetDescriptorSet());
             renderer->CmdDispatch(pass, cmd, {ctx.extent.x, ctx.extent.y, 1});
         });

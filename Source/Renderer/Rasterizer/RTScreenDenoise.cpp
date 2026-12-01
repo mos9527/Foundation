@@ -55,20 +55,20 @@ void BuildRasterRTScreenDenoise(RasterFeatureContext& ctx, ResourceHandle enviro
                                  "sampledDirectSpecular", kCompute, color);
         renderer->BindPushConstant(pass, RHIShaderStageBits::Compute, 0, sizeof(RasterRelaxSettings));
     };
-    auto setConstants = [=](PassHandle pass, Renderer* renderer, RHICommandList* cmd)
+    auto const& cfg = *ctx.cfg;
+    RasterRelaxSettings const settings{
+        .diffuseEnabled = diffuseEnabled,
+        .specularEnabled = specularEnabled,
+        .directEnabled = direct.diffuse != kInvalidHandle,
+        .specularStrength = std::clamp(cfg.rasterReflectionStrength, 0.0f, 1.0f),
+        .maxRoughness = std::clamp(cfg.rasterReflectionMaxRoughness, 0.01f, 1.0f),
+        .maxDistance = std::max(cfg.rasterReflectionMaxDistance, 1e-3f),
+        .originBias = std::max(cfg.rasterReflectionOriginBias, 0.0f),
+        .depthTolerance = std::clamp(cfg.rasterReflectionDepthTolerance, 0.0f, 0.1f),
+        .screenFade = std::clamp(cfg.rasterReflectionScreenFade, 0.0f, 0.5f),
+        .diffuse = MakeRasterDiffuseSettings(cfg)};
+    auto setConstants = [settings](PassHandle pass, Renderer* renderer, RHICommandList* cmd)
     {
-        auto const& cfg = *ctx.cfg;
-        RasterRelaxSettings settings{
-            .diffuseEnabled = diffuseEnabled,
-            .specularEnabled = specularEnabled,
-            .directEnabled = direct.diffuse != kInvalidHandle,
-            .specularStrength = std::clamp(cfg.rasterReflectionStrength, 0.0f, 1.0f),
-            .maxRoughness = std::clamp(cfg.rasterReflectionMaxRoughness, 0.01f, 1.0f),
-            .maxDistance = std::max(cfg.rasterReflectionMaxDistance, 1e-3f),
-            .originBias = std::max(cfg.rasterReflectionOriginBias, 0.0f),
-            .depthTolerance = std::clamp(cfg.rasterReflectionDepthTolerance, 0.0f, 0.1f),
-            .screenFade = std::clamp(cfg.rasterReflectionScreenFade, 0.0f, 0.5f),
-            .diffuse = MakeRasterDiffuseSettings(cfg)};
         renderer->CmdSetPipeline(pass, cmd);
         renderer->CmdSetPushConstant(pass, cmd, RHIShaderStageBits::Compute, 0, settings);
     };
