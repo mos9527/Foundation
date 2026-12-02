@@ -468,6 +468,10 @@ void PathTrace<S : ISampler>(uint2 pix, uint subSample, inout S rng)
                     primaryDepth = WorldToNDCDepth(hit.position);
                 }
                 GSVolume volume = LoadFog(medium);
+                // The accepted collision samples T * sigma_t. Score j / sigma_t with the incoming throughput.
+                if (any(volume.emissionColor > 0))
+                    AddRadianceByCategory(radiance, beta * volume.emissionColor, bounce, firstBounceCategory,
+                                          AOVCategory::Diffuse, bounce == 0);
                 beta *= volume.albedo;
                 if (!any(beta > 0)) break;
                 float3 p = ray.Origin + t * ray.Direction;

@@ -5,6 +5,7 @@
 // --capture=image.png renders offscreen. --mode=progressive|realtime|raster,
 // --samples is the capture target. Preview: --view-steps, --shadow-steps. Raster: --no-ray-shadows.
 // Progressive: --spp (per frame), --bounces, --fog-shadow-samples.
+// --emission scales a warm glow. --no-lights turns off the sun and environment. --albedo scales scattering (0..1).
 #include <Renderer/GPUScene.hpp>
 #include <argh.h>
 #include <cstring>
@@ -220,10 +221,10 @@ namespace
         return handle;
     }
 
-    void SubmitScene(GPUScene& gpu, GeometryHandle floor, GeometryHandle box, bool blocker,
+    void SubmitScene(GPUScene& gpu, GeometryHandle floor, GeometryHandle box, bool blocker, bool sceneLights,
                      Span<const GSVolume> volumes)
     {
-        auto tables = gpu.BeginScene(blocker ? 2u : 1u, 2u, 2u, false, uint32_t(volumes.size()));
+        auto tables = gpu.BeginScene(blocker ? 2u : 1u, 2u, sceneLights ? 2u : 1u, false, uint32_t(volumes.size()));
         std::copy(volumes.begin(), volumes.end(), tables.volumes.begin());
         tables.instances[0] = GSInstance{.resourceIndex = floor.index};
         if (blocker)
@@ -233,12 +234,14 @@ namespace
                                              .resourceIndex = box.index};
         tables.materials[0] = GSMaterial{.baseColorFactor = {0.37f, 0.39f, 0.43f, 1}, .roughnessFactor = 0.9f};
         tables.materials[1] = GSMaterial{.baseColorFactor = {0.18f, 0.22f, 0.29f, 1}, .roughnessFactor = 0.7f};
-        tables.lights[0] = GSLight{.flags = kGSLightTypeEnvironment, .color = {0.42f, 0.58f, 0.85f}, .power = 0.25f};
-        tables.lights[1] = GSLight{.flags = kGSLightTypeDirectional | to_integer(GSLightFlagsBits::UseShadow),
-                                   .color = {1.0f, 0.84f, 0.65f},
-                                   .power = 4.0f,
-                                   .direction = normalize(float3(1.0f, -0.65f, 0.3f)),
-                                   .params = {0.045f, 0, 0, 0}};
+        tables.lights[0] = GSLight{
+            .flags = kGSLightTypeEnvironment, .color = {0.42f, 0.58f, 0.85f}, .power = sceneLights ? 0.25f : 0.0f};
+        if (sceneLights)
+            tables.lights[1] = GSLight{.flags = kGSLightTypeDirectional | to_integer(GSLightFlagsBits::UseShadow),
+                                       .color = {1.0f, 0.84f, 0.65f},
+                                       .power = 4.0f,
+                                       .direction = normalize(float3(1.0f, -0.65f, 0.3f)),
+                                       .params = {0.045f, 0, 0, 0}};
         gpu.EndScene(tables);
     }
 
@@ -346,6 +349,13 @@ int main(int argc, char** argv)
     CHECK(std::isfinite(clipFPS) && clipFPS > 0);
     bool playing = !offscreen && !args.params().contains("frame");
     bool blocker = !importedGrid && !args["no-blocker"];
+    bool sceneLights = !args["no-lights"];
+    float emission = 0, albedoScale = 1;
+    CHECK(args("emission", 0.0f) >> emission);
+    CHECK(std::isfinite(emission) && emission >= 0);
+    const float maxEmission = std::max(8.0f, emission);
+    CHECK(args("albedo", 1.0f) >> albedoScale);
+    CHECK(albedoScale >= 0 && albedoScale <= 1);
     GSVolume volumes[] = {
         {{-1.7f, 0.05f, -1.25f}, 2.0f, {0.9f, 4.4f, 1.1f}, 1, {0.96f, 0.97f, 0.99f}, 0.35f},
         {{1.0f, 0.05f, -0.85f}, 2.0f, {2.5f, 2.4f, 0.55f}, 1, {0.80f, 0.90f, 0.98f}, 0.35f},
@@ -446,6 +456,10 @@ int main(int argc, char** argv)
         if (hasRT && Examples_RendererSwitchButton(input, mode))
             input.wantResizeOrRebuild = true;
         reset |= Examples_Slider(input, "Extinction", volumes[0].densityScale, 0, importedGrid ? 16 : 5, 0.05f);
+        reset |= Examples_Slider(input, "Emission", emission, 0, maxEmission, 0.05f);
+        bool lightsChanged = Examples_Button(input, sceneLights ? "Turn scene lights off" : "Turn scene lights on");
+        if (lightsChanged)
+            sceneLights = !sceneLights;
         reset |= Examples_Slider(input, "Phase g", volumes[0].anisotropy, -0.9f, 0.9f, 0.05f, "");
         if (IsProgressivePT(mode))
         {
@@ -482,6 +496,8 @@ int main(int argc, char** argv)
         for (size_t i = 0; i < placements.size(); ++i)
         {
             auto& volume = volumes[i];
+            volume.emissionColor = emission * float3(1.0f, 0.24f, 0.045f);
+            volume.albedo = placements[i].albedo * albedoScale;
             bool mutableTexture = source == Source::Dynamic || (source == Source::Mixed && i == 1);
             volume.densityTexture = mutableTexture ? dynamic[0] : a.texture.index;
             volume.nextDensityTexture = mutableTexture ? dynamic[1] : b.texture.index;
@@ -502,9 +518,9 @@ int main(int argc, char** argv)
             }
         }
         if (std::memcmp(volumes, submitted.data(), sizeof(volumes)) != 0 || blocker != previousBlocker ||
-            gpu.GetVolumeCount() != volumeCount)
+            lightsChanged || gpu.GetVolumeCount() != volumeCount)
         {
-            SubmitScene(gpu, floor, box, blocker, {volumes, volumeCount});
+            SubmitScene(gpu, floor, box, blocker, sceneLights, {volumes, volumeCount});
             submitted = std::to_array(volumes);
             previousBlocker = blocker;
             reset = true;

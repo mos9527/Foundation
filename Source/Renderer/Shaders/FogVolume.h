@@ -17,7 +17,8 @@ struct GSVolume
     uint32_t densityTexture = ~0u;
     uint32_t nextDensityTexture = ~0u;
     float frameBlend = 0;
+    float3 emissionColor = float3(0); // Isotropic radiance per unit optical depth, j(x) = sigma_t(x) * emissionColor.
 };
 #ifdef __cplusplus
-static_assert(sizeof(GSVolume) == 60);
+static_assert(sizeof(GSVolume) == 72);
 #endif

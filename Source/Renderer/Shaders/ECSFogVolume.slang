@@ -135,6 +135,7 @@ void main(uint2 pixel : SV_DispatchThreadID)
             float extinction = v.densityScale * FogDensity(v, p);
             if (extinction <= 0) continue;
             sigmaT += extinction;
+            source += extinction * v.emissionColor;
             source += extinction * v.albedo * IncidentLighting(p, dir, v.anisotropy, ambient, k, pixel);
         }
         if (sigmaT == 0) continue;

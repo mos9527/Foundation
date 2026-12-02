@@ -208,6 +208,7 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
             CHECK(std::isfinite(volume.boundsMin[axis]) && std::isfinite(volume.boundsMax[axis]) &&
                   volume.boundsMax[axis] > volume.boundsMin[axis]);
             CHECK(volume.albedo[axis] >= 0 && volume.albedo[axis] <= 1);
+            CHECK(std::isfinite(volume.emissionColor[axis]) && volume.emissionColor[axis] >= 0);
         }
         CHECK(volume.maxDensity >= 0 && volume.densityScale >= 0 &&
               std::isfinite(volume.maxDensity * volume.densityScale));
