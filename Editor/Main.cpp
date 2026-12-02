@@ -96,14 +96,6 @@ namespace Editor
             v.metered = {};
             v.focusHoverStart = -1;
             v.rebuild = true;
-            if (!append)
-            {
-                v.sceneCamera = -1;
-                v.lastSceneCamera = -1;
-                v.viewLUT = next->sdrViewLUT >= 0
-                    ? next->sdrViewLUT
-                    : Postprocess::GetDefaultViewLUTIndex(Postprocess::ViewLUTDomain::SDR);
-            }
         }
         prepare.reset();
         scene = std::move(next);
@@ -148,6 +140,14 @@ namespace Editor
         dirty = false;
         error.clear();
         FrameSelected(true);
+        for (auto& [id, v] : views)
+        {
+            v.lastSceneCamera = -1;
+            v.BindCamera(id != poseView && !scene->cameras.empty() ? 0 : -1);
+            v.viewLUT = scene->sdrViewLUT >= 0
+                ? scene->sdrViewLUT
+                : Postprocess::GetDefaultViewLUTIndex(Postprocess::ViewLUTDomain::SDR);
+        }
     }
     void Workspace::Open(char const* path, FileEvent event)
     {
