@@ -173,6 +173,19 @@ namespace Editor
         void DrawTexturePreview();
         Vector<int> pickNodes{GLOBAL_ALLOC};
         float4 outlineColor{}, gridColor{};
+        // One instanced quad per wire segment or icon. Only icons have an atlas rectangle.
+        struct LightGizmo
+        {
+            float3 a, b;
+            ImU32 color;
+            float4 uv;
+        };
+        Vector<LightGizmo> lightGizmos{GLOBAL_ALLOC};
+        Vector<RHIDeviceScopedHandle<RHIBuffer>> lightGizmoUploads{GLOBAL_ALLOC};
+        float2 gizmoIconRadius{};
+        float gizmoLineWidth{};
+        void AddLightGizmoPass(ResourceHandle target, RendererOutputs const& out, ResourceHandle sampler,
+                               Scene const& scene);
         struct FocusGuide
         {
             float4 centerAndFocus{}, halfRight{}, halfUp{};

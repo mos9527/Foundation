@@ -26,19 +26,24 @@ namespace Editor
         image = ImGui_ImplFoundation_AddImage(view.Get());
     }
 
-    void SceneIconAtlas::Draw(SceneIcon icon, ImVec2 min, ImVec2 max, ImU32 tint) const
+    ImVec4 SceneIconAtlas::UV(SceneIcon icon, float pixelHeight)
     {
         int col = int(icon) % columns, row = int(icon) / columns;
         int x = col * stride + gutter, y = row * stride + gutter, size = spriteSize;
-        if ((max.y - min.y) * ImGui::GetIO().DisplayFramebufferScale.y <= smallSize)
+        if (pixelHeight <= smallSize)
         {
             // The strip beneath the full-size cells holds the prefiltered hierarchy icons.
             x = int(icon) * smallStride + gutter;
             y = smallRowY + gutter;
             size = smallSize;
         }
-        ImGui::GetWindowDrawList()->AddImage(image, min, max, {float(x) / width, float(y) / height},
-                                             {float(x + size) / width, float(y + size) / height}, tint);
+        return {float(x) / width, float(y) / height, float(x + size) / width, float(y + size) / height};
+    }
+
+    void SceneIconAtlas::Draw(SceneIcon icon, ImVec2 min, ImVec2 max, ImU32 tint) const
+    {
+        auto uv = UV(icon, (max.y - min.y) * ImGui::GetIO().DisplayFramebufferScale.y);
+        ImGui::GetWindowDrawList()->AddImage(image, min, max, {uv.x, uv.y}, {uv.z, uv.w}, tint);
     }
 
     void SceneIconAtlas::Reset()

@@ -4,8 +4,86 @@
 
 namespace Editor
 {
-    int Workspace::DrawSceneGizmos(CameraView const& view, ImVec2 origin, ImVec2 size, bool hovered)
+    void CameraView::AddLightGizmoPass(ResourceHandle target, RendererOutputs const& out, ResourceHandle sampler,
+                                       Scene const& scene)
     {
+        struct Push
+        {
+            float2 iconRadius;
+            float lineWidth;
+            uint32_t atlas;
+        };
+        auto* pool = scene.gpu->GetTexture2DPool();
+        lightGizmoUploads.resize(graph->GetFrameSwaps());
+        graph->CreatePass(
+            "Light gizmos", RHIDeviceQueueType::Graphics, 0,
+            [=](PassHandle p, Renderer* g)
+            {
+                auto shader = g->GetApplication()->ResolveRelativePathBase("Data/Shaders/EditorLightGizmo.spv");
+                g->BindShader(p, RHIShaderStageBits::Vertex, "vertMain", shader);
+                g->BindShader(p, RHIShaderStageBits::Fragment, "fragMain", shader);
+                g->BindTextureRTV(
+                    p, target,
+                    {.format = RHIResourceFormat::R8G8B8A8Unorm, .range = RHITextureSubresourceRange::Create()},
+                    RHIPipelineState::PipelineStateDesc::Attachment::Blending::GetAlphaBlending());
+                g->BindTextureSRV(p, out.depth.Current(), "sceneDepth", RHIPipelineStageBits::FragmentShader,
+                                  {.format = RHIResourceFormat::D32SignedFloat,
+                                   .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)});
+                g->BindTextureSampler(p, sampler, "atlasSampler");
+                g->BindDescriptorSetRead(p, "textures", pool->GetDescriptorSetLayout());
+                g->BindBufferUniform(p, out.globalUBO,
+                                     RHIPipelineStageBits::VertexShader | RHIPipelineStageBits::FragmentShader,
+                                     "globalParams");
+                g->BindPushConstant(p, RHIShaderStageBits::Vertex | RHIShaderStageBits::Fragment, 0, sizeof(Push));
+                g->BindVertexInput(p,
+                                   {.bindings = {{{sizeof(LightGizmo), true}}},
+                                    .attributes = {{
+                                        {.location = 0,
+                                         .offset = offsetof(LightGizmo, a),
+                                         .format = RHIResourceFormat::R32G32B32SignedFloat},
+                                        {.location = 1,
+                                         .offset = offsetof(LightGizmo, b),
+                                         .format = RHIResourceFormat::R32G32B32SignedFloat},
+                                        {.location = 2,
+                                         .offset = offsetof(LightGizmo, color),
+                                         .format = RHIResourceFormat::R8G8B8A8Unorm},
+                                        {.location = 3,
+                                         .offset = offsetof(LightGizmo, uv),
+                                         .format = RHIResourceFormat::R32G32B32A32SignedFloat},
+                                    }}});
+                g->PassSetRasterizerFlags(p, {.cullMode = RHIPipelineState::PipelineStateDesc::Rasterizer::CullNone},
+                                          {.depthTest = false, .depthWrite = false});
+            },
+            [this, pool, atlas = scene.sceneIconTexture](PassHandle p, Renderer* g, RHICommandList* cmd)
+            {
+                if (lightGizmos.empty())
+                    return;
+                // BeginExecute has waited for this slot, so other in-flight draws keep their buffer.
+                auto& upload = lightGizmoUploads[g->GetSync()];
+                size_t bytes = lightGizmos.size() * sizeof(LightGizmo);
+                if (!upload || upload->mDesc.size < bytes)
+                    upload = g->GetDevice()->CreateBuffer({.resource = {.heap = RHIDeviceHeapType::Upload,
+                                                                        .hostAccess = RHIResourceHostAccess::WriteOnly,
+                                                                        .coherent = true},
+                                                           .usage = RHIBufferUsageBits::VertexBuffer,
+                                                           .size = std::bit_ceil(bytes)});
+                std::memcpy(upload->Map(), lightGizmos.data(), bytes);
+                g->CmdSetPipeline(p, cmd);
+                g->CmdBindDescriptorSet(p, cmd, "textures", pool->GetDescriptorSet());
+                g->CmdSetPushConstant(p, cmd, RHIShaderStageBits::Vertex | RHIShaderStageBits::Fragment, 0,
+                                      Push{gizmoIconRadius, gizmoLineWidth, atlas});
+                g->CmdBeginGraphics(p, cmd, extent, {{{RHIAttachmentLoadOp::Load}}});
+                cmd->SetViewport(0, 0, extent.x, extent.y, 0, 1, true)
+                    .SetScissor(0, 0, extent.x, extent.y)
+                    .BindVertexBuffer(0, {{upload.Get()}}, {{0}})
+                    .Draw(6, uint32_t(lightGizmos.size()));
+                cmd->EndGraphics();
+            });
+    }
+
+    int Workspace::DrawSceneGizmos(CameraView& view, ImVec2 origin, ImVec2 size, bool hovered)
+    {
+        view.lightGizmos.clear();
         if (!showLights && !showCameras)
             return -1;
         auto* draw = ImGui::GetWindowDrawList();
@@ -30,9 +108,19 @@ namespace Editor
             point = {origin.x + (.5f + .5f * ndc.x) * size.x, origin.y + (.5f - .5f * ndc.y) * size.y};
             return true;
         };
-        auto project = [&](float3 world, ImVec2& point)
-        { return projectView(float3(view.ubo.view * float4(world, 1)), point); };
+        auto projectLight = [&](float3 world, ImVec2& point)
+        {
+            if (!projectView(float3(view.ubo.view * float4(world, 1)), point))
+                return false;
+            point.x -= .5f * size.x * view.ubo.rasterJitterNDC.x;
+            point.y += .5f * size.y * view.ubo.rasterJitterNDC.y;
+            return true;
+        };
 
+        const float r = UI::Pixels(18);
+        const float2 renderScale{float(view.extent.x) / size.x, float(view.extent.y) / size.y};
+        view.gizmoIconRadius = r * renderScale;
+        view.gizmoLineWidth = renderScale.y;
         float closest = FLT_MAX;
         int hit = -1;
         for (auto const& entry : scene->lights)
@@ -46,15 +134,12 @@ namespace Editor
                 continue;
             auto center = float3(n.world[3]);
             ImVec2 screen;
-            if (!project(center, screen))
+            if (!projectLight(center, screen))
                 continue;
             auto color = ImGui::GetColorU32(entry.node == selected ? ImGuiCol_CheckMark : ImGuiCol_Text);
             auto line = [&](float3 a, float3 b)
             {
-                ImVec2 p, q;
-                if (project(a, p) && project(b, q) &&
-                    (projection != uint32_t(CameraProjection::Panoramic) || std::abs(p.x - q.x) < size.x * .5f))
-                    draw->AddLine(p, q, color);
+                view.lightGizmos.push_back({a, b, color, {}});
             };
             auto ring = [&](float3 pos, float3 u, float3 v)
             {
@@ -96,12 +181,12 @@ namespace Editor
                 }
                 line(center, center + z * .7f);
             }
-            const float r = UI::Pixels(18);
             float3 rgb = max(light.color, float3(0));
             float peak = std::max({rgb.x, rgb.y, rgb.z});
             rgb = peak > 0 ? rgb / peak : float3(1);
             ImU32 tint = ImGui::GetColorU32(ImVec4(rgb.x, rgb.y, rgb.z, entry.node == selected ? 1.f : .85f));
-            sceneIcons.Draw(lightSceneIcons[type], {screen.x - r, screen.y - r}, {screen.x + r, screen.y + r}, tint);
+            auto uv = SceneIconAtlas::UV(lightSceneIcons[type], 2 * view.gizmoIconRadius.y);
+            view.lightGizmos.push_back({center, center, tint, {uv.x, uv.y, uv.z, uv.w}});
             if (entry.node == selected)
                 draw->AddText({screen.x + r + UI::Pixels(3), screen.y - ImGui::GetTextLineHeight() * .5f}, color,
                               n.name.c_str());

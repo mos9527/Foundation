@@ -30,6 +30,7 @@ namespace Editor
         ImTextureID image{};
 
         void Load(RHIDevice* device, StringView path);
+        static ImVec4 UV(SceneIcon icon, float pixelHeight);
         void Draw(SceneIcon icon, ImVec2 min, ImVec2 max, ImU32 tint) const;
         void Reset();
     };

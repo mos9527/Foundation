@@ -164,6 +164,7 @@ namespace Editor
         UniquePtr<GPUScene> gpu;
         Map<int, TextureHandle> matcaps{GLOBAL_ALLOC}, viewLUTs{GLOBAL_ALLOC};
         Vector<TextureHandle> textureHandles{GLOBAL_ALLOC};
+        uint32_t sceneIconTexture{};
         uint64_t revision{};
 
     private:

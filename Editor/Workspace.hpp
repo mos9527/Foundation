@@ -108,7 +108,7 @@ namespace Editor
         void SelectNode(int node, bool toggle = true);
         void DrawObjectMenu();
         void DeleteSelected();
-        int DrawSceneGizmos(CameraView const& view, ImVec2 origin, ImVec2 size, bool hovered);
+        int DrawSceneGizmos(CameraView& view, ImVec2 origin, ImVec2 size, bool hovered);
         void DrawMemory(CameraView& view);
         void DrawImageRender();
         void AdvanceImageRender();

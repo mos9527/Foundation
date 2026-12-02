@@ -615,6 +615,9 @@ float3 GeneratePrimaryRayDirection(float2 pixelSample, bool referenceCamera)
 
 float WorldToNDCDepth(float3 worldPosition)
 {
+    // Nonlinear lenses include directions outside the forward projection's depth range.
+    if (!IsMatrixProjection(globalParams.cameraProjection))
+        return globalParams.zNear / max(globalParams.zNear, length(worldPosition - globalParams.camPosition.xyz));
     float4 clipPosition = mul(mul(globalParams.proj, globalParams.view), float4(worldPosition, 1.0f));
     return saturate(clipPosition.z / clipPosition.w);
 }

@@ -95,6 +95,8 @@ namespace Editor
         image = 0;
         imageView.Reset();
         graph.reset();
+        lightGizmoUploads.clear();
+        lightGizmos.clear();
         meterReadback = kInvalidHandle;
         frameMeter = {};
         meterReading = {};
@@ -352,6 +354,7 @@ namespace Editor
                     cmd->EndGraphics();
                 });
         }
+        AddLightGizmoPass(final, out, sampler, scene);
         readback = r->CreateResource("Picked instance",
                                      RHIBufferDesc{.resource = {.heap = RHIDeviceHeapType::Readback,
                                                                 .hostAccess = RHIResourceHostAccess::ReadWrite,

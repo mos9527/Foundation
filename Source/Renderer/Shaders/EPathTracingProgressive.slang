@@ -501,6 +501,7 @@ void PathTrace<S : ISampler>(uint2 pix, uint subSample, inout S rng)
                 diffuse[pix] = float4(VisualizeTextureLOD(hit.raw, hitState.uvDX, hitState.uvDY), 1.0f);            
             // ...
             WritePrimaryInstanceID(pix, hit.raw.instance);
+            depth[pix] = WorldToNDCDepth(hitState.position);
             return;
         }
 

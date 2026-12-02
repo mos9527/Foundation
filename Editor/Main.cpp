@@ -99,6 +99,7 @@ namespace Editor
         }
         prepare.reset();
         scene = std::move(next);
+        scene->sceneIconTexture = scene->gpu->GetTexture2DPool()->Allocate(sceneIcons.view.Get());
         RendererDesc desc{.asyncCompute = false, .threadCount = 0, .sharedPipelineCache = pipelineCache.get()};
         prepare = ConstructUnique<Renderer>(GLOBAL_ALLOC, desc, device, RHIDeviceHandle<RHISwapchain>{}, jobs.get(),
                                             GLOBAL_ALLOC);
