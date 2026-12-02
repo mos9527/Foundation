@@ -1,4 +1,5 @@
 #include "SceneIcons.hpp"
+#include <Fonts/PlexSansIcon.h>
 #include <RenderCore/ImmediateContext.hpp>
 #include <Renderer/Texture.hpp>
 
@@ -42,6 +43,11 @@ namespace Editor
 
     void SceneIconAtlas::Draw(SceneIcon icon, ImVec2 min, ImVec2 max, ImU32 tint) const
     {
+        if (icon == SceneIcon::Cloud)
+        {
+            ImGui::GetWindowDrawList()->AddText(min, tint, PSI_CLOUD);
+            return;
+        }
         auto uv = UV(icon, (max.y - min.y) * ImGui::GetIO().DisplayFramebufferScale.y);
         ImGui::GetWindowDrawList()->AddImage(image, min, max, {uv.x, uv.y}, {uv.z, uv.w}, tint);
     }

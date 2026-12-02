@@ -146,7 +146,7 @@ struct GPUScene::Details
     // Light BVH
     bool mLightBVHNeedsRefit{false};
     UploadGPUPagedBuffer<GSLight> mLightBuffer;
-    UploadGPUPagedBuffer<GSVolume> mVolumeBuffer;
+    UploadGPUPagedBuffer<GSFogVolume> mVolumeBuffer;
     UploadGPUPagedBuffer<GSEmissiveCluster> mEmissiveClusterBuffer;
     UploadGPUPagedBuffer<GSLightBVHNode> mLightBVHNodeBuffer;
     Vector<LightBVHRefitLevel> mLightBVHRefitLevels;

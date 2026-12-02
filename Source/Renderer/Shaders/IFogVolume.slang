@@ -5,9 +5,9 @@ import IGPUScene;
 ByteAddressBuffer fogInstances;
 SamplerState fogSampler;
 
-GSVolume LoadFog(uint index)
+GSFogVolume LoadFog(uint index)
 {
-    return GSLoad<GSVolume>(fogInstances, globalParams.volumes.offset + index);
+    return GSLoad<GSFogVolume>(fogInstances, globalParams.volumes.offset + index);
 }
 
 // Finish traversal before sampling density or tracing a shadow ray. A mask deduplicates
@@ -58,29 +58,16 @@ struct FogCandidates
     }
 };
 
-bool FogInterval(GSVolume v, float3 origin, float3 dir, inout float t0, inout float t1)
+bool FogInterval(GSFogVolume v, float3 origin, float3 dir, inout float t0, inout float t1)
 {
-    if (v.densityScale <= 0 || v.maxDensity <= 0)
-        return false;
-    for (uint axis = 0; axis < 3; ++axis)
-    {
-        if (dir[axis] == 0)
-        {
-            if (origin[axis] < v.boundsMin[axis] || origin[axis] >= v.boundsMax[axis])
-                return false;
-            continue;
-        }
-        float a = (v.boundsMin[axis] - origin[axis]) / dir[axis];
-        float b = (v.boundsMax[axis] - origin[axis]) / dir[axis];
-        t0 = max(t0, min(a, b));
-        t1 = min(t1, max(a, b));
-    }
-    return t1 > t0;
+    if (v.densityScale <= 0 || v.maxDensity <= 0) return false;
+    return IntersectFogBounds(v, origin, dir, t0, t1);
 }
 
-float FogDensity(GSVolume v, float3 position)
+float FogDensity(GSFogVolume v, float3 position)
 {
-    float3 uvw = (position - v.boundsMin) / (v.boundsMax - v.boundsMin);
+    float3 uvw = FogCoordinates(v, float4(position, 1));
+    if (any(uvw < 0) || any(uvw >= 1)) return 0;
     float density = gTextures3D[NonUniformResourceIndex(v.densityTexture)].SampleLevel(fogSampler, uvw, 0).r;
     if (v.nextDensityTexture == ~0u || v.frameBlend == 0) return density;
     float next = gTextures3D[NonUniformResourceIndex(v.nextDensityTexture)].SampleLevel(fogSampler, uvw, 0).r;
@@ -88,7 +75,7 @@ float FogDensity(GSVolume v, float3 position)
 }
 
 // A separate PCG stream keeps variable-length null tracking out of the Sobol dimension budget.
-float TrackFog(GSVolume v, float3 origin, float3 dir, float t0, float t1,
+float TrackFog(GSFogVolume v, float3 origin, float3 dir, float t0, float t1,
                bool transmittanceOnly, inout PCG rng, out float eventT)
 {
     float majorant = v.maxDensity * v.densityScale;
@@ -122,7 +109,7 @@ uint SampleFogEvent(float3 origin, float3 dir, float tMin, inout float tEnd, ino
     uint i;
     while (candidates.next(i))
     {
-        GSVolume v = LoadFog(i);
+        GSFogVolume v = LoadFog(i);
         float begin = tMin, end = tEnd;
         if (!FogInterval(v, origin, dir, begin, end)) continue;
         float t;
@@ -140,7 +127,7 @@ float FogTransmittance(float3 origin, float3 dir, float tMax, inout PCG rng)
     uint i;
     while (tr > 0 && candidates.next(i))
     {
-        GSVolume v = LoadFog(i);
+        GSFogVolume v = LoadFog(i);
         float begin = 0, end = tMax;
         if (!FogInterval(v, origin, dir, begin, end)) continue;
         float unusedT;

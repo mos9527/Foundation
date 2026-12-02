@@ -160,7 +160,7 @@ namespace Editor
         Postprocess::CameraMeterReading meterReading{};
         double focusHoverStart{-1};
         int pickX{-1}, pickY{}, selected{-1}, pressedGizmoNode{-1};
-        bool visible{}, pickSubmitted{}, pickForMenu{}, rebuild{true}, reset{true};
+        bool visible{}, pickSubmitted{}, pickForMenu{}, pickVolumeBounds{}, rebuild{true}, reset{true};
         bool builtPostDepthOfField{};
         uint64_t lastRevision{};
         Vector<Renderer::DebugGraphNode> passes{GLOBAL_ALLOC};

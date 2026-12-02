@@ -168,6 +168,9 @@ namespace Editor
                                               .v = RHIDeviceSampler::SamplerDesc::AddressMode::ClampToEdge,
                                               .w = RHIDeviceSampler::SamplerDesc::AddressMode::ClampToEdge}});
         auto res = CreateGPUSceneRendererResources(r, scene.gpu.get());
+        // A hidden or collapsed volume may become visible while this graph is live.
+        if (!scene.volumes.empty() && res.volumeBuffer == kInvalidHandle)
+            res.volumeBuffer = r->CreateResource("Volume Buffer", scene.gpu->GetVolumeBuffer());
         res.accelerationStructuresPrepared = true;
         RendererOutputs out{};
         switch (pipeline)
@@ -355,31 +358,39 @@ namespace Editor
                 });
         }
         AddLightGizmoPass(final, out, sampler, scene);
-        readback = r->CreateResource("Picked instance",
+        auto pickVolumes = res.volumeBuffer;
+        if (pickVolumes == kInvalidHandle)
+            pickVolumes = r->CreateResource("Volume Buffer", scene.gpu->GetVolumeBuffer());
+        readback = r->CreateResource("Picked object",
                                      RHIBufferDesc{.resource = {.heap = RHIDeviceHeapType::Readback,
                                                                 .hostAccess = RHIResourceHostAccess::ReadWrite,
                                                                 .coherent = true},
                                                    .usage = RHIBufferUsageBits::StorageBuffer,
                                                    .size = 4});
         r->CreatePass(
-            "Pick instance", RHIDeviceQueueType::Graphics, 0,
+            "Pick object", RHIDeviceQueueType::Graphics, 0,
             [=, this](PassHandle p, Renderer* g)
             {
                 g->MakePassUncullable(p);
                 g->BindShader(p, RHIShaderStageBits::Compute, "main",
-                              g->GetApplication()->ResolveRelativePathBase("Data/Shaders/EditorPick.spv"));
+                              g->GetApplication()->ResolveRelativePathBase("Data/Shaders/EditorPickObject.spv"));
                 g->BindTextureSRV(p, out.instanceID, "ids", RHIPipelineStageBits::ComputeShader,
                                   {.format = RHIResourceFormat::R32Uint, .range = range});
+                g->BindTextureSRV(p, out.depth.Current(), "sceneDepth", RHIPipelineStageBits::ComputeShader,
+                                  {.format = RHIResourceFormat::D32SignedFloat,
+                                   .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)});
+                g->BindBufferUniform(p, out.globalUBO, RHIPipelineStageBits::ComputeShader, "globalParams");
+                g->BindBufferStorageRead(p, pickVolumes, RHIPipelineStageBits::ComputeShader, "volumes");
                 g->BindBufferUnordered(p, readback, RHIPipelineStageBits::ComputeShader, "result");
-                g->BindPushConstant(p, RHIShaderStageBits::Compute, 0, 8);
+                g->BindPushConstant(p, RHIShaderStageBits::Compute, 0, 3 * sizeof(uint32_t));
             },
             [this](PassHandle p, Renderer* g, RHICommandList* cmd)
             {
                 if (pickX < 0)
                     return;
-                uint32_t xy[] = {uint32_t(pickX), uint32_t(pickY)};
+                uint32_t pick[] = {uint32_t(pickX), uint32_t(pickY), uint32_t(pickVolumeBounds)};
                 g->CmdSetPipeline(p, cmd);
-                g->CmdSetPushConstant(p, cmd, RHIShaderStageBits::Compute, 0, xy);
+                g->CmdSetPushConstant(p, cmd, RHIShaderStageBits::Compute, 0, pick);
                 g->CmdDispatch(p, cmd, {1, 1, 1});
             });
         r->CreatePass(
@@ -774,7 +785,11 @@ namespace Editor
             }
         }
         if (pickX >= 0)
+        {
             pickNodes = scene.instanceNodes;
+            if (pickVolumeBounds)
+                pickNodes.insert(pickNodes.end(), scene.volumeNodes.begin(), scene.volumeNodes.end());
+        }
         SubmitEditorGraph(*graph);
         pickSubmitted = pickX >= 0;
         pickX = -1;

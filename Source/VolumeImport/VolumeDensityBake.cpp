@@ -1,6 +1,7 @@
 #include "VolumeDensityBake.hpp"
 #include <algorithm>
 #include <cstdio>
+#include <fstream>
 #include <limits>
 #include <nanovdb/io/IO.h>
 #include <nanovdb/math/SampleFromVoxels.h>
@@ -9,10 +10,22 @@
 namespace fs = std::filesystem;
 namespace
 {
+    std::ifstream OpenGrid(fs::path const& path)
+    {
+        std::ifstream stream(path, std::ios::binary);
+        if (!stream)
+            throw std::runtime_error("Could not open the NanoVDB file");
+        // GridHandle probes a raw header before trying container I/O. Abort a short
+        // read before it can use a partially initialized header or keep seeking.
+        stream.exceptions(std::ios::badbit | std::ios::failbit);
+        return stream;
+    }
+
     auto ReadDensity(fs::path const& path, char const* name)
     {
-        auto handle =
-            name ? nanovdb::io::readGrid(path.string(), std::string(name)) : nanovdb::io::readGrid(path.string());
+        auto stream = OpenGrid(path);
+        auto handle = name ? nanovdb::io::readGrid(stream, std::string(name), nanovdb::HostBuffer{})
+                           : nanovdb::io::readGrid(stream, 0, nanovdb::HostBuffer{});
         auto const* grid = handle.grid<float>();
         if (!grid || grid->isLevelSet() || grid->tree().root().background() != 0)
             throw std::runtime_error("Expected a float density grid with zero background in " + path.string());
@@ -113,6 +126,54 @@ namespace
         }
     }
 } // namespace
+
+bool ListVolumeDensityGrids(fs::path const& input, std::vector<std::string>& grids, std::string& error)
+{
+    try
+    {
+        auto stream = OpenGrid(input);
+        grids.clear();
+        nanovdb::io::FileHeader header;
+        stream.read(reinterpret_cast<char*>(&header), sizeof(header));
+        stream.seekg(0);
+        auto record = [&](auto const& info)
+        {
+            if (info.gridType == nanovdb::GridType::Float && info.gridClass != nanovdb::GridClass::LevelSet)
+                grids.push_back(info.gridName);
+        };
+        if (header.isValid() && header.version.isCompatible())
+        {
+            // Stop at the actual end of the file so an unexpected EOF inside a
+            // segment is an import error, even in the middle of a grid payload.
+            auto end = static_cast<std::streamoff>(fs::file_size(input));
+            nanovdb::io::Segment segment;
+            while (stream.tellg() < end)
+            {
+                segment.read(stream);
+                for (auto const& info : segment.meta)
+                {
+                    if (info.fileSize > uint64_t(end - static_cast<std::streamoff>(stream.tellg())))
+                        throw std::runtime_error("Truncated NanoVDB grid payload");
+                    record(info);
+                    stream.seekg(static_cast<std::streamoff>(info.fileSize), std::ios::cur);
+                }
+            }
+        }
+        else
+        {
+            for (auto const& info : nanovdb::io::readGridMetaData(stream))
+                record(info);
+        }
+        if (grids.empty())
+            throw std::runtime_error("No float density grids in this NanoVDB file");
+        return true;
+    }
+    catch (std::exception const& e)
+    {
+        error = e.what();
+        return false;
+    }
+}
 
 bool BakeVolumeDensity(fs::path const& input, char const* grid, uint32_t maxResolution, DensityBakeSink const& sink,
                        std::string& error)

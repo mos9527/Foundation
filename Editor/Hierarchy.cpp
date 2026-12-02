@@ -19,7 +19,8 @@ namespace Editor
             MeshNode = 1 << 10,
             GroupNode = 1 << 11,
             EmptyNode = 1 << 12,
-            CurveNode = 1 << 13
+            CurveNode = 1 << 13,
+            VolumeNode = 1 << 14
         };
 
         constexpr struct
@@ -27,11 +28,9 @@ namespace Editor
             char const* name;
             uint32_t mask;
             SceneIcon icon;
-        } nodeTypes[] = {{"camera", CameraNode, SceneIcon::Camera},
-                         {"joint", JointNode, SceneIcon::Joint},
-                         {"mesh", MeshNode, SceneIcon::Mesh},
-                         {"curve", CurveNode, SceneIcon::Curve},
-                         {"group", GroupNode, SceneIcon::OpenGroup},
+        } nodeTypes[] = {{"camera", CameraNode, SceneIcon::Camera}, {"joint", JointNode, SceneIcon::Joint},
+                         {"mesh", MeshNode, SceneIcon::Mesh},       {"curve", CurveNode, SceneIcon::Curve},
+                         {"volume", VolumeNode, SceneIcon::Cloud},  {"group", GroupNode, SceneIcon::OpenGroup},
                          {"empty", EmptyNode, SceneIcon::Empty}};
 
         uint32_t TypeMask(char const* name, size_t length)
@@ -116,6 +115,8 @@ namespace Editor
             {
                 if (ImGui::MenuItem("Empty node"))
                     AddNode("Empty");
+                if (ImGui::MenuItem("Volume from NanoVDB..."))
+                    RequestOpen(window, importVolumeEvent);
                 if (ImGui::MenuItem("Camera"))
                     AddCamera();
                 if (ImGui::BeginMenu("Light"))
@@ -134,7 +135,7 @@ namespace Editor
         if (ImGui::InputTextWithHint("##Filter", "Filter scene (e.g. t:light)", filter.query, sizeof(filter.query)))
             filter.Build();
         ImGui::SetItemTooltip("Combine a name and type (t:light Key) or include several types (t:mesh t:camera).\n"
-                              "Object types include light, camera, joint, mesh, curve, group and empty.\n"
+                              "Object types include light, camera, joint, mesh, curve, volume, group and empty.\n"
                               "Use t:directional, t:point, t:spot, t:disk or t:rect for a light shape.");
         size_t matches = 0;
         ImGui::PushStyleColor(ImGuiCol_ChildBg, ImGui::GetStyleColorVec4(ImGuiCol_WindowBg));
@@ -143,6 +144,8 @@ namespace Editor
             hierarchyTypes.assign(scene->nodes.size(), 0);
             for (auto const& mesh : scene->meshes)
                 hierarchyTypes[mesh.node] |= mesh.curve ? CurveNode : MeshNode;
+            for (auto const& volume : scene->volumes)
+                hierarchyTypes[volume.node] |= VolumeNode;
             for (auto const& camera : scene->cameras)
                 hierarchyTypes[camera.node] |= CameraNode;
             for (auto const& light : scene->lights)

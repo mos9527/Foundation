@@ -84,7 +84,7 @@ namespace Editor
     int Workspace::DrawSceneGizmos(CameraView& view, ImVec2 origin, ImVec2 size, bool hovered)
     {
         view.lightGizmos.clear();
-        if (!showLights && !showCameras)
+        if (!showLights && !showCameras && !showVolumes)
             return -1;
         auto* draw = ImGui::GetWindowDrawList();
         const auto projection = view.ubo.cameraProjection;
@@ -199,6 +199,55 @@ namespace Editor
                 closest = depth;
             }
         }
+        auto drawEdge = [&](float3 a, float3 b, float depth, int node, bool highlight)
+        {
+            if (IsMatrixProjection(projection))
+            {
+                float z = -view.ubo.zNear;
+                if (a.z > z && b.z > z)
+                    return;
+                if (a.z > z || b.z > z)
+                {
+                    float3 clipped = mix(a, b, (z - a.z) / (b.z - a.z));
+                    clipped.z = z;
+                    (a.z > z ? a : b) = clipped;
+                }
+            }
+            ImVec2 p, q;
+            if (!projectView(a, p) || !projectView(b, q) ||
+                (projection == uint32_t(CameraProjection::Panoramic) && std::abs(p.x - q.x) > size.x * .5f))
+                return;
+            auto color = ImGui::GetColorU32(highlight ? ImGuiCol_CheckMark : ImGuiCol_Text);
+            draw->AddLine(p, q, color, UI::Pixels(highlight ? 2.f : 1.f));
+            if (node >= 0 && hovered && depth < closest)
+            {
+                auto mouse = ImGui::GetIO().MousePos;
+                float2 delta{q.x - p.x, q.y - p.y}, offset{mouse.x - p.x, mouse.y - p.y};
+                float t = std::clamp(dot(offset, delta) / std::max(dot(delta, delta), 1e-6f), 0.f, 1.f);
+                if (length(offset - t * delta) <= UI::Pixels(5))
+                {
+                    hit = node;
+                    closest = depth;
+                }
+            }
+        };
+        if (showVolumes)
+            for (auto const& volume : scene->volumes)
+            {
+                auto const& node = scene->nodes[volume.node];
+                if (!node.visible)
+                    continue;
+                auto modelView = view.ubo.view * node.world;
+                auto lo = volume.medium.boundsMin, hi = volume.medium.boundsMax;
+                float depth = length(float3(modelView * float4((lo + hi) * .5f, 1)));
+                float3 corners[8];
+                for (int i = 0; i < 8; ++i)
+                    corners[i] = modelView * float4(i & 1 ? hi.x : lo.x, i & 2 ? hi.y : lo.y, i & 4 ? hi.z : lo.z, 1);
+                for (int i = 0; i < 8; ++i)
+                    for (int bit : {1, 2, 4})
+                        if (!(i & bit))
+                            drawEdge(corners[i], corners[i | bit], depth, volume.node, selected == volume.node);
+            }
         auto drawCamera = [&](Transform pose, SceneCamera const& camera, float aspect, int node, bool selectedCamera)
         {
             float depth = distance(pose.position, float3(view.ubo.camPosition));
@@ -206,39 +255,8 @@ namespace Editor
                 return;
             pose.scale = float3(1);
             auto modelView = view.ubo.view * pose.Matrix();
-            auto color = ImGui::GetColorU32(selectedCamera ? ImGuiCol_CheckMark : ImGuiCol_Text);
             auto edge = [&](float3 start, float3 end)
-            {
-                float3 a = modelView * float4(start, 1), b = modelView * float4(end, 1);
-                if (IsMatrixProjection(projection))
-                {
-                    float z = -view.ubo.zNear;
-                    if (a.z > z && b.z > z)
-                        return;
-                    if (a.z > z || b.z > z)
-                    {
-                        float3 clipped = mix(a, b, (z - a.z) / (b.z - a.z));
-                        clipped.z = z;
-                        (a.z > z ? a : b) = clipped;
-                    }
-                }
-                ImVec2 p, q;
-                if (!projectView(a, p) || !projectView(b, q) ||
-                    (projection == uint32_t(CameraProjection::Panoramic) && std::abs(p.x - q.x) > size.x * .5f))
-                    return;
-                draw->AddLine(p, q, color, UI::Pixels(selectedCamera ? 2.f : 1.f));
-                if (node >= 0 && hovered && depth < closest)
-                {
-                    auto mouse = ImGui::GetIO().MousePos;
-                    float2 delta{q.x - p.x, q.y - p.y}, offset{mouse.x - p.x, mouse.y - p.y};
-                    float t = std::clamp(dot(offset, delta) / std::max(dot(delta, delta), 1e-6f), 0.f, 1.f);
-                    if (length(offset - t * delta) <= UI::Pixels(5))
-                    {
-                        hit = node;
-                        closest = depth;
-                    }
-                }
-            };
+            { drawEdge(modelView * float4(start, 1), modelView * float4(end, 1), depth, node, selectedCamera); };
             float tanHalf = std::tan(camera.fov * .5f);
             float d = .65f / std::max(1.f, tanHalf * std::max(aspect, 1.f));
             float h = d * tanHalf, w = h * aspect;

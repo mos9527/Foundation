@@ -123,9 +123,24 @@ namespace Editor
         SharedPtr<const FTexture> image;
         bool opaqueAlpha{};
     };
+    struct SceneVolume
+    {
+        int node{};
+        String source;
+        Vector<String> grids{GLOBAL_ALLOC};
+        int grid{}, maxResolution{256};
+        String bakedGrid;
+        SharedPtr<const FTexture> density;
+        GSVolume medium;
+        TextureHandle texture{};
+        bool Bake(String& error);
+        FSerializedBounds Bounds(mat4 const& world) const;
+    };
+
     struct SceneData
     {
         bool Load(char const* path, String& error);
+        bool LoadVolume(char const* path, String& error);
         void Append(SceneData&& incoming);
         Vector<int> DeleteSubtree(int root);
         float3 GeometryCenter(int node) const;
@@ -137,6 +152,7 @@ namespace Editor
         Vector<Node> nodes{GLOBAL_ALLOC};
         Vector<int> order{GLOBAL_ALLOC};
         Vector<Mesh> meshes{GLOBAL_ALLOC};
+        Vector<SceneVolume> volumes{GLOBAL_ALLOC};
         Vector<Skin> skins{GLOBAL_ALLOC};
         Vector<String> materialNames{GLOBAL_ALLOC};
         Vector<GSMaterial> materials{GLOBAL_ALLOC};
@@ -164,6 +180,7 @@ namespace Editor
         UniquePtr<GPUScene> gpu;
         Map<int, TextureHandle> matcaps{GLOBAL_ALLOC}, viewLUTs{GLOBAL_ALLOC};
         Vector<TextureHandle> textureHandles{GLOBAL_ALLOC};
+        Vector<int> volumeNodes{GLOBAL_ALLOC}; // Same row order as the committed GPU volume table.
         uint32_t sceneIconTexture{};
         uint64_t revision{};
 

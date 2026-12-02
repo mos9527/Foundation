@@ -12,12 +12,12 @@ add_executable(Editor WIN32
 )
 target_include_directories(Editor PRIVATE "${imguizmo_SOURCE_DIR}")
 target_link_libraries(Editor PRIVATE ThirdParty_ImGui ThirdParty_STB cgltf Foundation_Rasterizer Foundation_RealtimePathtracer
-    Foundation_ProgressivePathtracer Foundation_RenderUtils)
+    Foundation_ProgressivePathtracer Foundation_RenderUtils Foundation_VolumeDensityBake)
 FetchContent_GetProperties(imgui SOURCE_DIR editor_imgui_source_dir)
 configure_file("${editor_imgui_source_dir}/misc/fonts/Roboto-Medium.ttf" "${DERIVED_DATA_DIR}/Fonts/Roboto-Medium.ttf" COPYONLY)
 configure_file("Data/Icons/SceneIcons.png" "${DERIVED_DATA_DIR}/Icons/SceneIcons.png" COPYONLY)
 include(slangc_compile)
-foreach(shader IN ITEMS EditorDisplay EditorPick EditorLightGizmo EditorLightBVH EditorFocusGuide)
+foreach(shader IN ITEMS EditorDisplay EditorPickObject EditorLightGizmo EditorLightBVH EditorFocusGuide)
     slangc_compile(Shader_${shader} SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/${shader}.slang" OUTPUT_DIR "${SHADER_BUILD_DIR}"
         INCLUDE_DIRS "${FOUNDATION_ROOT_DIR}/Source/Renderer/Shaders")
     add_dependencies(Editor Shader_${shader})

@@ -467,7 +467,7 @@ void PathTrace<S : ISampler>(uint2 pix, uint subSample, inout S rng)
                     primaryInstance = payload.instance;
                     primaryDepth = WorldToNDCDepth(hit.position);
                 }
-                GSVolume volume = LoadFog(medium);
+                GSFogVolume volume = LoadFog(medium);
                 // The accepted collision samples T * sigma_t. Score j / sigma_t with the incoming throughput.
                 if (any(volume.emissionColor > 0))
                     AddRadianceByCategory(radiance, beta * volume.emissionColor, bounce, firstBounceCategory,

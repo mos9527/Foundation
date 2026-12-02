@@ -163,9 +163,19 @@ namespace Editor
             }
             return;
         }
-        bool append = event == appendSceneEvent;
+        auto const* ext = std::strrchr(path, '.');
+        if (ext && SDL_strcasecmp(ext, ".vdb") == 0)
+        {
+            error = "This is an OpenVDB file. Convert its density grid to NanoVDB (.nvdb) to import it.";
+            return;
+        }
+        bool volume = event == importVolumeEvent ||
+            (ext && (SDL_strcasecmp(ext, ".nvdb") == 0 || SDL_strcasecmp(ext, ".nanovdb") == 0));
+        bool append = volume || event == appendSceneEvent;
+        bool frameVolume = volume && scene->order.empty();
+        int firstNode = int(scene->nodes.size());
         SceneData incoming;
-        if (!incoming.Load(path, error))
+        if (!(volume ? incoming.LoadVolume(path, error) : incoming.Load(path, error)))
             return;
         auto next = ConstructUnique<Scene>(GLOBAL_ALLOC, device.Get(), jobs.get());
         if (append)
@@ -179,7 +189,31 @@ namespace Editor
         bool source = append ? solo : next->tracks.empty() && !next->clips.empty();
         float time = append ? (source ? clipTime : playhead) : (source ? next->clips.front().start : 0.f);
         if (next->Upload(error, time, source && !next->clips.empty() ? (append ? clip : 0) : -1))
+        {
             Replace(std::move(next), append);
+            if (volume)
+            {
+                SelectNode(firstNode, false);
+                if (frameVolume)
+                    FrameSelected(true);
+            }
+        }
+    }
+    void Workspace::RebakeVolume(SceneVolume& volume)
+    {
+        auto next = volume;
+        if (!next.Bake(error))
+            return;
+        device->WaitIdle();
+        if (scene->gpu->Upload(*next.density, next.texture, scene->nodes[next.node].name.c_str()) !=
+            GPUScene::Result::Ready)
+        {
+            error = "Could not upload the rebaked density texture.";
+            return;
+        }
+        volume = std::move(next);
+        error.clear();
+        dirty = true;
     }
     void Workspace::Frame(float dt)
     {
@@ -324,9 +358,9 @@ int main(int argc, char** argv)
                     view.drag = Editor::ViewportDrag::None;
                     view.pressedGizmoNode = -1;
                 }
-            if (e.type == SDL_EVENT_USER && (e.user.code == Editor::openSceneEvent ||
-                                             e.user.code == Editor::appendSceneEvent ||
-                                             e.user.code == Editor::environmentPathEvent))
+            if (e.type == SDL_EVENT_USER &&
+                (e.user.code == Editor::openSceneEvent || e.user.code == Editor::appendSceneEvent ||
+                 e.user.code == Editor::importVolumeEvent || e.user.code == Editor::environmentPathEvent))
             {
                 editor.Open(static_cast<const char*>(e.user.data1), static_cast<Editor::FileEvent>(e.user.code));
                 SDL_free(e.user.data1);

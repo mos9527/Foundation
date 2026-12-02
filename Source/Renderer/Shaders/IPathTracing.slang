@@ -542,76 +542,11 @@ float2 CameraNDC(float2 pixelSample)
     return PTCameraNDC(pixelSample, float2(globalParams.fbWidth, globalParams.fbHeight));
 }
 
-float3 ViewToWorldDirection(float3 viewDirection)
-{
-    return normalize(mul(globalParams.inverseView, float4(viewDirection, 0.0f)).xyz);
-}
-
-float3 GeneratePanoramicRayDirection(float2 pixelSample)
-{
-    float2 uv = pixelSample / float2(globalParams.fbWidth, globalParams.fbHeight);
-    float phi = (frac(uv.x) - 0.5f) * 2.0f * Pi;
-    float theta = saturate(uv.y) * Pi;
-
-    float sinTheta = sin(theta);
-    float3 forward = normalize(globalParams.camDirection.xyz);
-    float3 right = normalize(mul(globalParams.inverseView, float4(1.0f, 0.0f, 0.0f, 0.0f)).xyz);
-    float3 up = normalize(mul(globalParams.inverseView, float4(0.0f, 1.0f, 0.0f, 0.0f)).xyz);
-    return normalize(
-        sinTheta * (cos(phi) * forward + sin(phi) * right) +
-        cos(theta) * up
-    );
-}
-
-float3 GeneratePaniniRayDirection(float2 pixelSample)
-{
-    static const float d = 1.0f;
-    float2 halfFov = atan(globalParams.cameraTanHalfFov);
-    float aspect = globalParams.fbWidth / globalParams.fbHeight;
-    float screenHalfWidth = (d + 1.0f) * tan(halfFov.x * 0.5f);
-    float2 screen = CameraNDC(pixelSample) *
-    float2(screenHalfWidth, screenHalfWidth / aspect);
-
-    float x = screen.x / (d + 1.0f);
-    float x2 = x * x;
-    float cosPhi = (-d * x2 + sqrt(max(0.0f, 1.0f + x2 * (1.0f - d * d)))) / (x2 + 1.0f);
-    float sinPhi = x * (d + cosPhi);
-    float tanTheta = screen.y * (d + cosPhi) / (d + 1.0f);
-    float cosTheta = rsqrt(1.0f + tanTheta * tanTheta);
-
-    return ViewToWorldDirection(float3(
-        sinPhi * cosTheta,
-        tanTheta * cosTheta,
-        -cosPhi * cosTheta
-    ));
-}
-
-float3 GenerateFisheyeRayDirection(float2 pixelSample)
-{
-    float aspect = globalParams.fbWidth / globalParams.fbHeight;
-    float2 radial = CameraNDC(pixelSample) * float2(aspect, 1.0f);
-    float radius = length(radial);
-    float theta = min(radius * atan(globalParams.cameraTanHalfFov.y), Pi - EPS);
-    float2 direction = radius > EPS ? radial / radius : float2(0.0f);
-
-    return ViewToWorldDirection(float3(
-        direction * sin(theta),
-        -cos(theta)
-    ));
-}
-
-// TODO UBO should supply jitter instead
 float3 GeneratePrimaryRayDirection(float2 pixelSample, bool referenceCamera)
 {
-    if (referenceCamera && IsPanoramicCamera())
-        return GeneratePanoramicRayDirection(pixelSample);
-    if (referenceCamera && globalParams.cameraProjection == uint32_t(CameraProjection::Panini))
-        return GeneratePaniniRayDirection(pixelSample);
-    if (referenceCamera && globalParams.cameraProjection == uint32_t(CameraProjection::Fisheye))
-        return GenerateFisheyeRayDirection(pixelSample);
-
-    return PTPinholeRayDirection(pixelSample, float2(globalParams.fbWidth, globalParams.fbHeight),
-                                 globalParams.cameraTanHalfFov, globalParams.inverseView);
+    uint projection = referenceCamera ? globalParams.cameraProjection : uint(CameraProjection::Perspective);
+    return PTPrimaryRayDirection(pixelSample, float2(globalParams.fbWidth, globalParams.fbHeight),
+                                 globalParams.cameraTanHalfFov, globalParams.inverseView, projection);
 }
 
 float WorldToNDCDepth(float3 worldPosition)

@@ -41,7 +41,7 @@ float LightTransmittance(float3 p, LightLiSample light, bool geometryShadows, ui
     uint i;
     while (candidates.next(i))
     {
-        GSVolume v = LoadFog(i);
+        GSFogVolume v = LoadFog(i);
         float begin = 0, end = light.dist;
         if (!FogInterval(v, p, light.wi, begin, end)) continue;
         float ds = (end - begin) / steps;
@@ -130,8 +130,7 @@ void main(uint2 pixel : SV_DispatchThreadID)
         uint i;
         while (contributors.next(i))
         {
-            GSVolume v = LoadFog(i);
-            if (any(p < v.boundsMin) || any(p >= v.boundsMax)) continue;
+            GSFogVolume v = LoadFog(i);
             float extinction = v.densityScale * FogDensity(v, p);
             if (extinction <= 0) continue;
             sigmaT += extinction;

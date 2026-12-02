@@ -7,13 +7,13 @@
 // Progressive: --spp (per frame), --bounces, --fog-shadow-samples.
 // --emission scales a warm glow. --no-lights turns off the sun and environment. --albedo scales scattering (0..1).
 #include <Renderer/GPUScene.hpp>
+#include <VolumeImport/VolumeDensityBake.hpp>
 #include <argh.h>
 #include <cstring>
 #include <filesystem>
 #include <glm/gtc/noise.hpp>
 #include <stb_image_write.h>
 #include "Examples.hpp"
-#include "VolumeDensityBake.hpp"
 
 namespace
 {

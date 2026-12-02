@@ -462,6 +462,16 @@ namespace Editor
                 }
             }
             bool raster = v.pipeline == Pipeline::Raster, progressive = v.pipeline == Pipeline::Progressive;
+            if (!w.scene->volumes.empty() && sections.Show("Volumes", "marching quality view shadow samples steps"))
+            {
+                if (progressive)
+                    v.reset |= UIntProperty("Shadow samples", ubo.ptFogShadowSamples, 1, 16);
+                else
+                {
+                    v.reset |= UIntProperty("View steps", ubo.fogViewSteps, 1, 256);
+                    v.reset |= UIntProperty("Shadow steps", ubo.fogShadowSteps, 1, 64);
+                }
+            }
             if (sections.Show("Viewport", "debug views display output sRGB gamma encoding resolution render scale extent "
                                           "matcap brightness"))
             {
@@ -810,12 +820,13 @@ namespace Editor
                 ImGui::TextWrapped("Left-drag to orbit the selection. Hold Alt to orbit over a transform handle. "
                                    "Middle-drag to pan. Scroll to zoom.");
             }
-            if (sections.Show("Workspace overlays", "floor grid transform gizmos skeleton light camera BVH bounds"))
+            if (sections.Show("Workspace overlays", "floor grid transform gizmos skeleton light camera volume BVH bounds"))
             {
                 ImGui::Checkbox("Transform gizmos", &w.gizmos);
                 ImGui::Checkbox("Floor grid", &w.showGrid);
                 ImGui::Checkbox("Light gizmos", &w.showLights);
                 ImGui::Checkbox("Camera gizmos", &w.showCameras);
+                ImGui::Checkbox("Volume bounds", &w.showVolumes);
                 ImGui::Checkbox("Light BVH bounds", &w.showLightBVH);
                 if (w.animation)
                     ImGui::Checkbox("Skeleton overlay", &w.bones);
@@ -997,6 +1008,54 @@ namespace Editor
                 w.DrawMaterialPresets();
         }
 
+        void VolumeProperties(Workspace& w, SceneVolume& volume, Sections& sections)
+        {
+            if (sections.Show("Volume", "medium density scattering albedo anisotropy phase emission radiance"))
+            {
+                auto& m = volume.medium;
+                UI::Property("Density scale");
+                w.dirty |=
+                    ImGui::DragFloat("##density", &m.densityScale, .01f, 0, 1e6f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+                UI::Property("Scattering albedo");
+                w.dirty |= ImGui::ColorEdit3("##albedo", &m.albedo.x, ImGuiColorEditFlags_Float);
+                UI::Property("Anisotropy");
+                w.dirty |=
+                    ImGui::SliderFloat("##phase", &m.anisotropy, -.99f, .99f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+                UI::Property("Emission");
+                if (ImGui::ColorEdit3("##emission", &m.emissionColor.x,
+                                      ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_Float))
+                {
+                    m.emissionColor = max(m.emissionColor, float3(0));
+                    w.dirty = true;
+                }
+                ImGui::SetItemTooltip("Linear RGB radiance per unit optical depth");
+            }
+            if (!sections.Show("Density bake", "NanoVDB source grid resolution dimensions peak density rebake"))
+                return;
+            UI::Property("Source");
+            ImGui::TextWrapped("%s", volume.source.c_str());
+            UI::Property("Baked grid");
+            ImGui::Text("%s (%u x %u x %u)", volume.bakedGrid.empty() ? "(unnamed)" : volume.bakedGrid.c_str(),
+                        volume.density->GetWidth(), volume.density->GetHeight(), volume.density->GetDepth());
+            UI::Property("Peak density");
+            ImGui::Text("%.5g", volume.medium.maxDensity);
+            UI::Property("Source grid");
+            auto gridName = [&](int i) { return volume.grids[i].empty() ? "(unnamed)" : volume.grids[i].c_str(); };
+            if (ImGui::BeginCombo("##grid", gridName(volume.grid)))
+            {
+                for (int i = 0; i < int(volume.grids.size()); ++i)
+                    if (ImGui::Selectable(gridName(i), volume.grid == i))
+                        volume.grid = i;
+                ImGui::EndCombo();
+            }
+            UI::Property("Max dimension");
+            ImGui::InputInt("##resolution", &volume.maxResolution);
+            volume.maxResolution = std::clamp(volume.maxResolution, 0, 2048);
+            ImGui::SetItemTooltip("Longest edge in voxels. Zero uses native spacing.");
+            if (ImGui::Button("Rebake from source"))
+                w.RebakeVolume(volume);
+        }
+
         void ObjectProperties(Workspace& w, Sections& sections)
         {
             if (w.selected < 0)
@@ -1026,6 +1085,9 @@ namespace Editor
                     w.dirty = true;
                 }
             }
+            for (auto& volume : w.scene->volumes)
+                if (volume.node == w.selected)
+                    VolumeProperties(w, volume, sections);
             MaterialProperties(w, sections);
             for (int index = 0; index < int(w.scene->cameras.size()); ++index)
             {

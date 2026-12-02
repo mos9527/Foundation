@@ -12,7 +12,8 @@ namespace Editor
         openSceneEvent = 0x4645,
         appendSceneEvent,
         imagePathEvent,
-        environmentPathEvent
+        environmentPathEvent,
+        importVolumeEvent
     };
     void RequestOpen(SDL_Window* window, FileEvent event = openSceneEvent);
     enum class PropertiesTab
@@ -61,7 +62,7 @@ namespace Editor
         int operation{}, selectedPass{-1}, activeMaterial{-1};
         bool resetLayout{}, showGrid{true};
         int graphTab{};
-        bool graphResources{}, showLights{true}, showCameras{true}, showLightBVH{};
+        bool graphResources{}, showLights{true}, showCameras{true}, showVolumes{true}, showLightBVH{};
         bool openRender{}, saveDialog{}, renderHDR{};
         int renderCamera{-1}, renderSamples{64}, renderSeconds{};
         RHIExtent2D renderExtent{};
@@ -83,6 +84,7 @@ namespace Editor
         void Swapchain();
         void Replace(UniquePtr<Scene> next, bool append = false);
         void Open(char const* path, FileEvent event = openSceneEvent);
+        void RebakeVolume(SceneVolume& volume);
         int AddNode(String name, mat4 const* world = nullptr);
         void AddCamera();
         void AddLight(uint32_t type);

@@ -18,6 +18,7 @@ namespace Editor
     void RequestOpen(SDL_Window* window, FileEvent event)
     {
         static const SDL_DialogFileFilter scenes{"glTF scenes", "gltf;glb"}, hdri{"Radiance HDR images", "hdr"};
+        static const SDL_DialogFileFilter volumes{"NanoVDB density grids", "nvdb;nanovdb"};
         SDL_ShowOpenFileDialog(
             [](void* mode, char const* const* list, int)
             {
@@ -31,7 +32,10 @@ namespace Editor
                     SDL_free(e.user.data1);
             },
             reinterpret_cast<void*>(static_cast<intptr_t>(event)), window,
-            event == environmentPathEvent ? &hdri : &scenes, 1, nullptr, false);
+            event == environmentPathEvent    ? &hdri
+                : event == importVolumeEvent ? &volumes
+                                             : &scenes,
+            1, nullptr, false);
     }
     int Workspace::AddNode(String name, mat4 const* world)
     {
@@ -121,6 +125,8 @@ namespace Editor
             auto& node = scene->nodes[selected];
             bool geometry = std::any_of(scene->meshes.begin(), scene->meshes.end(),
                                         [&](Mesh const& mesh) { return mesh.node == selected; });
+            geometry |= std::any_of(scene->volumes.begin(), scene->volumes.end(),
+                                    [&](SceneVolume const& volume) { return volume.node == selected; });
             if (ImGui::MenuItem("Geometry Center", nullptr, false, geometry))
                 node.origin = scene->GeometryCenter(selected);
             if (ImGui::MenuItem("World Origin", nullptr, false, determinant(mat3(node.world)) != 0))
@@ -177,6 +183,9 @@ namespace Editor
                 continue;
             bounds += m.Bounds(scene->nodes[m.node].world);
         }
+        for (auto const& volume : scene->volumes)
+            if (selected < 0 || selected == volume.node)
+                bounds += volume.Bounds(scene->nodes[volume.node].world);
         if (!bounds.IsValid() && selected >= 0)
         {
             bounds.min = float3(scene->nodes[selected].world[3]) - float3(.2f);
@@ -226,6 +235,8 @@ namespace Editor
                     RequestOpen(window);
                 if (ImGui::MenuItem("Append scene..."))
                     RequestOpen(window, appendSceneEvent);
+                if (ImGui::MenuItem("Import volume..."))
+                    RequestOpen(window, importVolumeEvent);
                 if (ImGui::MenuItem("Quit"))
                     running = false;
                 ImGui::EndMenu();
@@ -252,6 +263,8 @@ namespace Editor
                 ImGui::MenuItem("Skeleton overlay", nullptr, &bones);
                 ImGui::MenuItem("Light gizmos", nullptr, &showLights);
                 ImGui::MenuItem("Camera gizmos", nullptr, &showCameras);
+                ImGui::MenuItem("Volume bounds", nullptr, &showVolumes);
+                ImGui::SetItemTooltip("Draw volume bounds and select volumes by clicking inside them");
                 ImGui::MenuItem("Light BVH bounds", nullptr, &showLightBVH);
                 ImGui::MenuItem("Floor grid", nullptr, &showGrid);
                 if (ImGui::MenuItem("Frame selected", "F"))
@@ -856,6 +869,7 @@ namespace Editor
         auto pickAtMouse = [&]
         {
             CancelPicks();
+            v.pickVolumeBounds = showVolumes;
             v.pickX = std::clamp(int((io.MousePos.x - p.x) * size.x / avail.x), 0, int(size.x) - 1);
             v.pickY = std::clamp(int((io.MousePos.y - p.y) * size.y / avail.y), 0, int(size.y) - 1);
         };

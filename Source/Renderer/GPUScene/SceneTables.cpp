@@ -198,6 +198,7 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
     {
         boundsHash = FNV1a64CombineBytes(boundsHash, &volume.boundsMin, sizeof(volume.boundsMin));
         boundsHash = FNV1a64CombineBytes(boundsHash, &volume.boundsMax, sizeof(volume.boundsMax));
+        boundsHash = FNV1a64CombineBytes(boundsHash, &volume.localToWorld, sizeof(volume.localToWorld));
         auto liveTexture = [&](uint32_t index)
         { return index < mTexture3DSlots.size() && mTexture3DSlots[index].live; };
         CHECK_MSG(liveTexture(volume.densityTexture) &&
@@ -215,8 +216,22 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
         CHECK(std::abs(volume.anisotropy) < 1 && volume.frameBlend >= 0 && volume.frameBlend <= 1);
     }
     res.volumesHash = FNV1a64(tables.volumes);
-    res.volumes = UploadTable(mVolumeBuffer, tables.volumes, res.volumesHash, owner.mLastUpdateResult.volumes,
-                              owner.mLastUpdateResult.volumesHash);
+    res.volumes = owner.mLastUpdateResult.volumes;
+    if (res.volumesHash != owner.mLastUpdateResult.volumesHash || res.volumes.count != tables.volumes.size())
+    {
+        auto count = static_cast<uint32_t>(tables.volumes.size());
+        auto [rows, offset] = mVolumeBuffer.Allocate(count);
+        res.volumes = {offset, count};
+        for (auto const& v : tables.volumes)
+        {
+            auto world = v.TextureToWorld();
+            CHECK(glm::determinant(glm::mat3(world)) != 0);
+            auto uvw = glm::transpose(glm::inverse(world));
+            *rows++ = {uvw[0],         uvw[1],       uvw[2],           v.densityScale,       v.maxDensity,
+                       v.albedo,       v.anisotropy, v.densityTexture, v.nextDensityTexture, v.frameBlend,
+                       v.emissionColor};
+        }
+    }
     res.instancesHash = FNV1a64(tables.instances);
     if (tables.instanceMotionIDs.empty())
         mInstanceHistoryHash = FNV1a64Combine(mInstanceHistoryHash, res.instancesHash);

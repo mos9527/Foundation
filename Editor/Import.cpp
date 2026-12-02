@@ -1,4 +1,5 @@
 #include <Renderer/Postprocess.hpp>
+#include <VolumeImport/VolumeDensityBake.hpp>
 #include "Scene.hpp"
 #define CGLTF_IMPLEMENTATION
 #include <SDL3/SDL.h>
@@ -296,6 +297,57 @@ namespace Editor
         useEnvironmentMap = true;
         return true;
     }
+    bool SceneVolume::Bake(String& error)
+    {
+        std::string message;
+        auto const& name = grids[grid];
+        if (!BakeVolumeDensity(
+                std::filesystem::u8path(source.c_str()), name.c_str(), uint32_t(maxResolution),
+                [&](auto const&, FTexture&& texture, float maximum, float3 lo, float3 hi)
+                {
+                    density = ConstructShared<FTexture>(GLOBAL_ALLOC, std::move(texture));
+                    medium.boundsMin = lo;
+                    medium.boundsMax = hi;
+                    medium.maxDensity = maximum;
+                    bakedGrid = name;
+                },
+                message))
+        {
+            error = Format("Could not bake {}. {}", source, message.c_str());
+            return false;
+        }
+        return true;
+    }
+
+    bool SceneData::LoadVolume(char const* path, String& error)
+    {
+        SceneVolume volume;
+        volume.source = path;
+        std::vector<std::string> grids;
+        std::string message;
+        if (!ListVolumeDensityGrids(std::filesystem::u8path(path), grids, message))
+        {
+            error = Format("Could not import {}. {}", path, message.c_str());
+            return false;
+        }
+        for (auto const& name : grids)
+        {
+            if (name == "density")
+                volume.grid = int(volume.grids.size());
+            volume.grids.emplace_back(name.c_str());
+        }
+        if (!volume.Bake(error))
+            return false;
+        auto filename = volume.source.substr(volume.source.find_last_of("/\\") + 1);
+        Node node{.name = filename.substr(0, filename.find_last_of('.'))};
+        node.origin = (volume.medium.boundsMin + volume.medium.boundsMax) * .5f;
+        volume.node = int(nodes.size());
+        order.push_back(volume.node);
+        nodes.push_back(std::move(node));
+        volumes.push_back(std::move(volume));
+        return true;
+    }
+
     bool SceneData::Load(char const* path, String& error)
     {
         cgltf_options options{};

@@ -83,6 +83,8 @@ namespace Editor
             RemapTextures(m, [&](uint32_t id) { return id + textureBase; });
         for (auto& c : other.cameras)
             c.node += nodeBase;
+        for (auto& v : other.volumes)
+            v.node += nodeBase;
         for (auto& l : other.lights)
             l.node += nodeBase;
         for (auto& c : other.clips)
@@ -96,6 +98,7 @@ namespace Editor
         append(nodes, other.nodes);
         append(order, other.order);
         append(meshes, other.meshes);
+        append(volumes, other.volumes);
         append(materials, other.materials);
         append(materialNames, other.materialNames);
         append(textures, other.textures);
@@ -115,6 +118,7 @@ namespace Editor
         std::erase_if(order, [&](int i) { return removed[i]; });
         auto removedNode = [&](auto const& item) { return removed[item.node]; };
         std::erase_if(meshes, removedNode);
+        std::erase_if(volumes, removedNode);
         std::erase_if(lights, removedNode);
         for (auto& clip : clips)
             std::erase_if(clip.channels, removedNode);
@@ -166,17 +170,22 @@ namespace Editor
         gpu.Join();
         return gpu.Query(geometry) == GPUScene::Result::Ready;
     }
+    static FSerializedBounds TransformBounds(FSerializedBounds const& box, mat4 const& transform)
+    {
+        float3 center = transform * float4((box.min + box.max) * .5f, 1);
+        float3 half = (box.max - box.min) * .5f;
+        float3 extent = abs(float3(transform[0])) * half.x + abs(float3(transform[1])) * half.y +
+            abs(float3(transform[2])) * half.z;
+        return {center - extent, center + extent};
+    }
+    FSerializedBounds SceneVolume::Bounds(mat4 const& world) const
+    {
+        return TransformBounds({medium.boundsMin, medium.boundsMax}, world);
+    }
     FSerializedBounds Mesh::Bounds(mat4 const& transform) const
     {
         if (curve)
-        {
-            auto const& box = curve->bounds;
-            float3 center = transform * float4((box.min + box.max) * .5f, 1);
-            float3 half = (box.max - box.min) * .5f;
-            float3 extent = abs(float3(transform[0])) * half.x + abs(float3(transform[1])) * half.y +
-                abs(float3(transform[2])) * half.z;
-            return {center - extent, center + extent};
-        }
+            return TransformBounds(curve->bounds, transform);
         auto bounds = FSerializedBounds::Empty();
         for (size_t i = 0; i < vertices.size(); ++i)
         {
@@ -196,6 +205,9 @@ namespace Editor
         for (auto const& mesh : meshes)
             if (mesh.node == node)
                 bounds += mesh.Bounds(mat4(1));
+        for (auto const& volume : volumes)
+            if (volume.node == node)
+                bounds += volume.Bounds(mat4(1));
         return (bounds.min + bounds.max) * .5f;
     }
     void SceneLight::SetType(uint32_t type)
@@ -293,9 +305,9 @@ namespace Editor
     }
     bool Scene::Upload(String& error, float time, int soloClip)
     {
-        if (meshes.empty())
+        if (meshes.empty() && volumes.empty())
         {
-            error = "The scene contains no supported triangle or curve geometry.";
+            error = "The scene contains no supported geometry or volumes.";
             return false;
         }
         if (lights.empty())
@@ -316,6 +328,19 @@ namespace Editor
                 error = "Could not upload scene textures.";
                 return false;
             }
+        if (!volumes.empty())
+            gpu->GetTexture3DPool()->Reserve(
+                uint32_t(gpu->GetTexture3DPool()->GetStats().activeBindings + volumes.size()));
+        for (auto& volume : volumes)
+        {
+            volume.texture = {};
+            if (gpu->Upload(*volume.density, volume.texture, nodes[volume.node].name.c_str()) !=
+                GPUScene::Result::Ready)
+            {
+                error = Format("Could not upload the baked density for {}.", nodes[volume.node].name);
+                return false;
+            }
+        }
         if (environmentMap && gpu->UploadEnvironmentMap(*environmentMap) != GPUScene::Result::Ready)
         {
             error = "Could not upload the environment map.";
@@ -406,7 +431,24 @@ namespace Editor
         uint32_t lightCount = 1;
         for (auto const& l : lights)
             lightCount += nodes[l.node].visible;
-        auto t = gpu->BeginScene(uint32_t(instanceNodes.size()), uint32_t(materials.size()), lightCount, true);
+        auto visibleVolume = [&](SceneVolume const& v)
+        {
+            auto const& node = nodes[v.node];
+            return node.visible && determinant(mat3(node.world)) != 0;
+        };
+        auto count = uint32_t(std::count_if(volumes.begin(), volumes.end(), visibleVolume));
+        auto t = gpu->BeginScene(uint32_t(instanceNodes.size()), uint32_t(materials.size()), lightCount, true, count);
+        volumeNodes.clear();
+        for (auto const& volume : volumes)
+        {
+            if (!visibleVolume(volume))
+                continue;
+            auto& row = t.volumes[volumeNodes.size()];
+            volumeNodes.push_back(volume.node);
+            row = volume.medium;
+            row.localToWorld = nodes[volume.node].world;
+            row.densityTexture = volume.texture.index;
+        }
         std::copy(materials.begin(), materials.end(), t.materials.begin());
         for (auto& m : t.materials)
             RemapTextures(m, [&](uint32_t id) { return textureHandles[id].index; });

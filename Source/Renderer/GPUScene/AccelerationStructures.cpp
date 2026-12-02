@@ -563,11 +563,13 @@ GPUScene::TLASBuildResult GPUScene::Details::BuildTLAS(RHICommandList* cmd, bool
             auto const& v = owner.mCommittedVolumes[i];
             RHIAccelerationStructureGeometryInstance data{
                 .blas = mSphereBLAS.Get(), .instanceID = i, .mask = to_integer(GSRayMask::Volume)};
-            for (int axis = 0; axis < 3; ++axis)
+            auto world = v.TextureToWorld();
+            auto center = world * float4(.5f, .5f, .5f, 1);
+            for (int row = 0; row < 3; ++row)
             {
-                float halfExtent = 0.5f * (v.boundsMax[axis] - v.boundsMin[axis]);
-                data.transformBasisRowMajor[axis][axis] = halfExtent;
-                data.transformTranslation[axis] = v.boundsMin[axis] + halfExtent;
+                for (int col = 0; col < 3; ++col)
+                    data.transformBasisRowMajor[row][col] = .5f * world[col][row];
+                data.transformTranslation[row] = center[row];
             }
             pInstances += mDevice->WriteAccelerationStructureInstanceData(data, pInstances);
         }

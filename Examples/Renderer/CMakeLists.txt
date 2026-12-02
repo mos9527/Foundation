@@ -19,37 +19,10 @@ add_example(ExampleRenderer_Volume "Volume.cpp")
 target_link_libraries(ExampleRenderer_Volume PRIVATE Example_Renderer)
 add_dependencies(ExampleRenderer_Volume Foundation_Shaders Shader_PostprocessBasic)
 
-# NanoVDB decoding is confined to the CPU importer shared by the demo and the offline baker.
-FetchContent_Declare(nanovdb
-    URL https://codeload.github.com/AcademySoftwareFoundation/openvdb/tar.gz/refs/tags/v12.1.1
-    URL_HASH SHA256=ccd0ea1669a53c7c13087a08ac5a1351041c4cdd308f6d6f591074a106fcb565
-    SOURCE_SUBDIR header_only)
-FetchContent_MakeAvailable(nanovdb)
-find_package(ZLIB QUIET)
-if(ZLIB_FOUND)
-    set(volume_zlib ZLIB::ZLIB)
-else()
-    FetchContent_Declare(volume_zlib
-        URL https://codeload.github.com/madler/zlib/tar.gz/refs/tags/v1.3.1
-        URL_HASH SHA256=17e88863f3600672ab49182f217281b6fc4d3c762bde361935e436a95214d05c
-        EXCLUDE_FROM_ALL)
-    set(ZLIB_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-    FetchContent_MakeAvailable(volume_zlib)
-    set(volume_zlib zlibstatic)
-endif()
-add_library(Example_VolumeDensityBake STATIC VolumeDensityBake.cpp)
-target_include_directories(Example_VolumeDensityBake SYSTEM PRIVATE "${nanovdb_SOURCE_DIR}/nanovdb")
-target_compile_definitions(Example_VolumeDensityBake PRIVATE NANOVDB_USE_ZIP)
-target_link_libraries(Example_VolumeDensityBake PUBLIC Foundation_GPUScene PRIVATE ${volume_zlib})
-if(MSVC)
-    target_compile_options(Example_VolumeDensityBake PRIVATE /EHsc /Zc:__cplusplus)
-else()
-    target_compile_options(Example_VolumeDensityBake PRIVATE -fexceptions)
-endif()
-target_link_libraries(ExampleRenderer_Volume PRIVATE Example_VolumeDensityBake)
+target_link_libraries(ExampleRenderer_Volume PRIVATE Foundation_VolumeDensityBake)
 if(NOT CMAKE_CROSSCOMPILING)
     add_executable(VolumeBake VolumeBake.cpp)
-    target_link_libraries(VolumeBake PRIVATE Example_VolumeDensityBake)
+    target_link_libraries(VolumeBake PRIVATE Foundation_VolumeDensityBake)
 endif()
 
 if (FOUNDATION_WITH_JOLT_EXAMPLES) 
