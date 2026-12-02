@@ -56,6 +56,7 @@ Layered PBR material interface based on the [OpenPBR model](https://academysoftw
 - [SHARC](https://github.com/NVIDIA-RTX/SHARC) integration
 - Perspective and orthographic tracing with camera-driven depth of field after denoising.
 - NVIDIA NRD RELAX denoising for diffuse and specular radiance. Camera motion in static scenes can reuse history. Transmissive materials use their IOR and roughness for Fresnel reflection and refraction. RELAX filters both in the specular AOV using the motion of the glass surface. Visible emitters and background pixels use their traced radiance.
+- Realtime PT defaults to **Checkerboard, half height** when RELAX is enabled. It samples diffuse and specular lighting on opposite alternating cells, skips every other lighting row, and filters at half height. In **Render Properties → Denoising → Lighting samples**, choose **Full resolution** for the finest lighting detail, **Checkerboard** to filter at full resolution with alternating samples, or **Quarter resolution** to sample and filter on a half-width, half-height grid. Primary visibility, picking, and material remodulation use the viewport's render resolution in every mode.
 
 Examples
 ---

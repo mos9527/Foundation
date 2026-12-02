@@ -672,7 +672,9 @@ namespace Editor
                 }
             }
             if (!progressive &&
-                sections.Show("Denoising", "NVIDIA NRD RELAX denoiser temporal diffuse specular history"))
+                sections.Show("Denoising",
+                              "NVIDIA NRD RELAX denoiser temporal diffuse specular history checkerboard lighting "
+                              "sampling resolution"))
             {
 #if FOUNDATION_WITH_NRD
                 bool& denoise = raster ? cfg.rasterDenoise : cfg.ptDenoise;
@@ -682,6 +684,16 @@ namespace Editor
                 v.rebuild |= ImGui::Checkbox("Temporal accumulation", &temporal);
                 if (!raster)
                 {
+                    UI::Property("Lighting samples");
+                    int sampling = int(cfg.ptLightingSampling);
+                    if (ImGui::Combo("##lightingSamples", &sampling, kPTLightingSamplingNames,
+                                     IM_ARRAYSIZE(kPTLightingSamplingNames)))
+                    {
+                        cfg.ptLightingSampling = PTLightingSampling(sampling);
+                        v.rebuild = true;
+                    }
+                    ImGui::SetItemTooltip("Checkerboard alternates diffuse and specular samples each frame. "
+                                          "Half height and quarter resolution also reduce the RELAX workload.");
                     ImGui::BeginDisabled(!temporal);
                     v.rebuild |= UIntProperty("Diffuse history", cfg.ptDenoiseDiffuseHistory, 1, 64);
                     v.rebuild |= UIntProperty("Specular history", cfg.ptDenoiseSpecularHistory, 1, 64);

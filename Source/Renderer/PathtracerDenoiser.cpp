@@ -318,8 +318,10 @@ namespace
             settings.minMaterialForSpecular = 0.0f;
             if (camera == RelaxCamera::Pathtracer)
             {
+                if (PTUsesCheckerboard(config.ptLightingSampling) && inputs.extent.x > 1u)
+                    settings.checkerboardMode = nrd::CheckerboardMode::BLACK;
                 settings.diffuseMaxAccumulatedFrameNum =
-                std::clamp(config.ptDenoiseDiffuseHistory, 1u, nrd::RELAX_MAX_HISTORY_FRAME_NUM);
+                    std::clamp(config.ptDenoiseDiffuseHistory, 1u, nrd::RELAX_MAX_HISTORY_FRAME_NUM);
                 settings.specularMaxAccumulatedFrameNum =
                     std::clamp(config.ptDenoiseSpecularHistory, 1u, nrd::RELAX_MAX_HISTORY_FRAME_NUM);
             }
@@ -329,7 +331,8 @@ namespace
                 std::min(settings.diffuseMaxFastAccumulatedFrameNum, settings.diffuseMaxAccumulatedFrameNum);
             settings.specularMaxFastAccumulatedFrameNum =
                 std::min(settings.specularMaxFastAccumulatedFrameNum, settings.specularMaxAccumulatedFrameNum);
-            settings.hitDistanceReconstructionMode = nrd::HitDistanceReconstructionMode::AREA_3X3;
+            if (settings.checkerboardMode == nrd::CheckerboardMode::OFF)
+                settings.hitDistanceReconstructionMode = nrd::HitDistanceReconstructionMode::AREA_3X3;
             CHECK(nrd::SetDenoiserSettings(*instance, kRelax, &settings) == nrd::Result::SUCCESS);
         }
 
@@ -352,7 +355,22 @@ namespace
             }
 
             nrd::CommonSettings settings{};
-            auto setCamera = [raster](RendererUBO const& ubo, float* projection, float* view, float* jitter)
+            float4x4 lightingGrid{1.0f};
+            bool const reduced = !raster && PTLightingStepY(config.ptLightingSampling) > 1u;
+            if (reduced)
+            {
+                // A RELAX texel q represents render pixel q * step. Align both pixel centers
+                // and account for the partial final row or column at odd render extents.
+                const float2 step{PTLightingStepX(config.ptLightingSampling), PTLightingStepY(config.ptLightingSampling)};
+                const float2 gridSize = step * float2(inputs.extent.x, inputs.extent.y);
+                const float2 scale = float2(globals->fbWidth, globals->fbHeight) / gridSize;
+                const float2 offset = scale - 1.0f + (step - 1.0f) / gridSize;
+                lightingGrid[0][0] = settings.motionVectorScale[0] = scale.x;
+                lightingGrid[1][1] = settings.motionVectorScale[1] = scale.y;
+                lightingGrid[3][0] = offset.x;
+                lightingGrid[3][1] = -offset.y;
+            }
+            auto setCamera = [&](RendererUBO const& ubo, float* projection, float* view, float* jitter)
             {
                 float4x4 proj{0.0f};
                 if (raster)
@@ -375,6 +393,8 @@ namespace
                     proj[2][3] = -1.0f;
                     proj[3][2] = ubo.zNear;
                 }
+                if (reduced)
+                    proj = lightingGrid * proj;
                 std::memcpy(projection, &proj[0][0], sizeof(proj));
                 std::memcpy(view, &ubo.view[0][0], sizeof(ubo.view));
             };
@@ -400,7 +420,8 @@ namespace
             if (!raster)
                 settings.cameraAttachedReflectionMaterialID = kPTGlassMaterialID;
             settings.denoisingRange = kPTDenoisingRange;
-            settings.frameIndex = sampleNumber++;
+            settings.frameIndex =
+                !raster && PTUsesCheckerboard(config.ptLightingSampling) ? globals->frameNumber : sampleNumber++;
             settings.accumulationMode = reset ? nrd::AccumulationMode::RESTART : nrd::AccumulationMode::CONTINUE;
             CHECK(nrd::SetCommonSettings(*instance, settings) == nrd::Result::SUCCESS);
             nrd::DispatchDesc const* dispatches{};
@@ -431,6 +452,60 @@ namespace
             frame.constants->Flush(0, count * constantStride);
         }
     };
+
+    void PreparePTLightingInputs(Renderer* r, RendererUBO const* globals, PTLightingSampling sampling,
+                                 RendererOutputs& signals, RelaxGuides& guides)
+    {
+        const auto input = signals;
+        const auto fullGuides = guides;
+        const uint32_t sx = PTLightingStepX(sampling), sy = PTLightingStepY(sampling);
+        const RHIExtent2D extent{(input.extent.x + sx - 1u) / sx, (input.extent.y + sy - 1u) / sy};
+        const bool reduce = sy > 1u;
+        signals.extent = extent;
+        signals.diffuse = CreateTexture(r, "NRD Noisy Diffuse", extent, input.aovFormat);
+        signals.specular = CreateTexture(r, "NRD Noisy Specular", extent, input.aovFormat);
+        constexpr auto motionFormat = RHIResourceFormat::R16G16SignedFloat;
+        if (reduce)
+        {
+            guides.normalRoughness = CreateTexture(r, "NRD Reduced Normal Roughness", extent, kRelaxNormalFormat);
+            guides.linearDepth = CreateTexture(r, "NRD Reduced Depth", extent, kRelaxDepthFormat);
+            signals.motionVectors = CreateTexture(r, "NRD Reduced Motion", extent, motionFormat);
+        }
+        r->CreatePass(
+            "Prepare PT Lighting Samples", RHIDeviceQueueType::Graphics, 0,
+            [=](PassHandle pass, Renderer* renderer)
+            {
+                auto shader =
+                    reduce ? "Data/Shaders/ECSPTLightingInputs_Reduced.spv" : "Data/Shaders/ECSPTLightingInputs.spv";
+                renderer->BindShader(pass, RHIShaderStageBits::Compute, "main",
+                                     renderer->GetApplication()->ResolveRelativePathBase(shader),
+                                     AsBytes(AsSpan(sampling)));
+                renderer->BindPushConstant(pass, RHIShaderStageBits::Compute, 0, sizeof(globals->frameNumber));
+                auto bind = [&](ResourceHandle src, const char* inName, ResourceHandle dst, const char* outName,
+                                RHIResourceFormat format)
+                {
+                    RHITextureViewDesc view{.format = format, .range = RHITextureSubresourceRange::Create()};
+                    renderer->BindTextureSRV(pass, src, inName, kCompute, view);
+                    renderer->BindTextureUAV(pass, dst, outName, kCompute, view);
+                };
+                bind(input.diffuse, "inputDiffuse", signals.diffuse, "noisyDiffuse", input.aovFormat);
+                bind(input.specular, "inputSpecular", signals.specular, "noisySpecular", input.aovFormat);
+                if (reduce)
+                {
+                    bind(fullGuides.normalRoughness, "normalRoughness", guides.normalRoughness,
+                         "reducedNormalRoughness", kRelaxNormalFormat);
+                    bind(fullGuides.linearDepth, "linearDepth", guides.linearDepth, "reducedDepth", kRelaxDepthFormat);
+                    bind(input.motionVectors, "motion", signals.motionVectors, "reducedMotion", motionFormat);
+                }
+            },
+            [=](PassHandle pass, Renderer* renderer, RHICommandList* cmd)
+            {
+                renderer->CmdSetPipeline(pass, cmd);
+                renderer->CmdSetPushConstant(pass, cmd, RHIShaderStageBits::Compute, 0, globals->frameNumber);
+                uint32_t width = !reduce && PTUsesCheckerboard(sampling) ? (extent.x + 1u) / 2u : extent.x;
+                renderer->CmdDispatch(pass, cmd, {width, extent.y, 1u});
+            });
+    }
 } // namespace
 
 void BuildRelaxPass(Renderer* renderer, GPUScene const& scene, RendererUBO const* globals, RendererConfig const& cfg,
@@ -451,7 +526,11 @@ void BuildPTDenoisePasses(Renderer* renderer, RendererResources const& gpu, Rend
     outputs.motionVectors = BuildGeometryMotionVectors(renderer, gpu, outputs);
     auto const input = outputs;
     auto filtered = input;
-    BuildRelaxPass(renderer, *gpu.scene, globals, cfg, guides.surface, filtered, RelaxCamera::Pathtracer);
+    auto filterGuides = guides.surface;
+    if (cfg.ptLightingSampling != PTLightingSampling::Full)
+        PreparePTLightingInputs(renderer, globals, cfg.ptLightingSampling, filtered, filterGuides);
+    BuildRelaxPass(renderer, *gpu.scene, globals, cfg, filterGuides, filtered, RelaxCamera::Pathtracer);
+    bool const reduce = PTLightingStepY(cfg.ptLightingSampling) > 1u;
     constexpr auto aovUsage = RHITextureUsageBits::TransferSource | RHITextureUsageBits::RenderTarget;
     outputs.diffuse = CreateTexture(renderer, "Denoised Diffuse", input.extent, input.aovFormat, aovUsage);
     outputs.specular = CreateTexture(renderer, "Denoised Specular", input.extent, input.aovFormat, aovUsage);
@@ -459,8 +538,10 @@ void BuildPTDenoisePasses(Renderer* renderer, RendererResources const& gpu, Rend
         "NRD Restore Material", RHIDeviceQueueType::Graphics, 0,
         [=](PassHandle self, Renderer* r)
         {
+            auto shader = reduce ? "Data/Shaders/ECSPTRemodulate_Reduced.spv" : "Data/Shaders/ECSPTRemodulate.spv";
             r->BindShader(self, RHIShaderStageBits::Compute, "main",
-                          r->GetApplication()->ResolveRelativePathBase("Data/Shaders/ECSPTRemodulate.spv"));
+                          r->GetApplication()->ResolveRelativePathBase(shader),
+                          reduce ? AsBytes(AsSpan(cfg.ptLightingSampling)) : Span<const char>{});
             RHITextureViewDesc view{.format = input.aovFormat, .range = RHITextureSubresourceRange::Create()};
             r->BindTextureSRV(self, input.diffuse, "inputDiffuse", kCompute, view);
             r->BindTextureSRV(self, input.specular, "inputSpecular", kCompute, view);
@@ -468,6 +549,13 @@ void BuildPTDenoisePasses(Renderer* renderer, RendererResources const& gpu, Rend
             r->BindTextureSRV(self, filtered.specular, "filteredSpecular", kCompute, view);
             r->BindTextureSRV(self, guides.diffuseFactor, "diffuseFactor", kCompute, view);
             r->BindTextureSRV(self, guides.specularFactor, "specularFactor", kCompute, view);
+            if (reduce)
+            {
+                r->BindTextureSRV(self, guides.surface.normalRoughness, "normalRoughness", kCompute,
+                                  {.format = kRelaxNormalFormat, .range = view.range});
+                r->BindTextureSRV(self, guides.surface.linearDepth, "linearDepth", kCompute,
+                                  {.format = kRelaxDepthFormat, .range = view.range});
+            }
             r->BindTextureUAV(self, outputs.diffuse, "outputDiffuse", kCompute, view);
             r->BindTextureUAV(self, outputs.specular, "outputSpecular", kCompute, view);
         },

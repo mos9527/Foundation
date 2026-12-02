@@ -153,8 +153,12 @@ void BuildRealtimePathTracerRenderGraph(Renderer* renderer, RendererUBO* globals
                                                }});
     const bool shaderExecutionReordering =
         cfg.ptShaderExecutionReordering && renderer->GetDevice()->GetCapabilities().shaderExecutionReordering;
-    const uint32_t compileOptions = PackCompileOptions(cfg.ptSampler, cfg.forceTextureLOD0, cfg.lightSamplerMode) |
-        (FOUNDATION_WITH_NRD && cfg.ptDenoise ? to_integer(PTCompileOptionsBits::DenoiserGuides) : 0u);
+    uint32_t compileOptions = PackCompileOptions(cfg.ptSampler, cfg.forceTextureLOD0, cfg.lightSamplerMode);
+    if (FOUNDATION_WITH_NRD && cfg.ptDenoise)
+    {
+        compileOptions |= to_integer(PTCompileOptionsBits::DenoiserGuides);
+        compileOptions |= to_integer(cfg.ptLightingSampling) << kPTLightingSamplingShift;
+    }
     renderer->CreatePass(
         "SHARC Initialize", RHIDeviceQueueType::Graphics, 0u,
         [=](PassHandle self, Renderer* r)

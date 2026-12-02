@@ -22,6 +22,7 @@ if(FOUNDATION_WITH_NRD)
     set(NRD_EMBEDS_DXIL_SHADERS OFF)
     set(NRD_EMBEDS_DXBC_SHADERS OFF)
     set(NRD_SUPPORTS_QUAD_INTRINSICS OFF)
+    set(NRD_SUPPORTS_CHECKERBOARD ON)
     # Changing the patch must also rerun FetchContent's patch step in an existing build.
     set(nrd_patch "${FOUNDATION_ROOT_DIR}/ThirdParty/nrd-slang.patch")
     file(SHA256 "${nrd_patch}" nrd_patch_hash)

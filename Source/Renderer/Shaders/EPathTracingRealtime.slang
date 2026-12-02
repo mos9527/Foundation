@@ -15,6 +15,7 @@
 
 #if !SHARC_UPDATE && PT_WITH_NRD
 #include "NRD.hlsli"
+import IPTLightingGrid;
 [[vk::image_format("rgb10_a2")]] RWTexture2D<float4> denoiserNormalRoughness;
 RWTexture2D<float4> denoiserDiffuseFactor;
 RWTexture2D<float4> denoiserSpecularFactor;
@@ -31,6 +32,16 @@ struct DenoiserMaterialGuide
 };
 
 // Raygen
+#if !SHARC_UPDATE && PT_WITH_NRD
+// Keep lanes doing the same lighting work together. Each half of the launch dimension
+// visits one parity, including the unpaired last pixel of an odd extent.
+uint InterleaveLightingPixels(uint index, uint extent, uint firstParity)
+{
+    uint firstCount = (extent + 1u - firstParity) >> 1u;
+    return index < firstCount ? 2u * index + firstParity : 2u * (index - firstCount) + (firstParity ^ 1u);
+}
+#endif
+
 void RayGenerationImpl(uint2 launchPixel)
 {
     uint2 pix = launchPixel;
@@ -42,6 +53,16 @@ void RayGenerationImpl(uint2 launchPixel)
     if (pix.x >= uint(globalParams.fbWidth) || pix.y >= uint(globalParams.fbHeight))
         return;
 
+#if !SHARC_UPDATE && PT_WITH_NRD
+    PTLightingSampling mode = PTLightingSampling(kCompileOptions >> kPTLightingSamplingShift);
+    if (PTLightingStepY(mode) == 2u)
+        pix.y = InterleaveLightingPixels(pix.y, uint(globalParams.fbHeight), 0u);
+    if (PTUsesCheckerboard(mode) || PTLightingStepX(mode) == 2u)
+    {
+        uint parity = PTUsesCheckerboard(mode) ? PTDiffuseColumn(pix.y / PTLightingStepY(mode), globalParams.frameNumber) : 0u;
+        pix.x = InterleaveLightingPixels(pix.x, uint(globalParams.fbWidth), parity);
+    }
+#endif
     PCG rng = PCG(pix, globalParams.frameNumber);
     PathTrace(pix, rng);
 }
@@ -169,6 +190,11 @@ void PathTrace<S : ISampler>(uint2 pix, inout S rng)
 {
 #if !SHARC_UPDATE && PT_WITH_NRD
     const bool writeDenoiserGuides = (kCompileOptions & uint32_t(PTCompileOptionsBits.DenoiserGuides)) != 0u;
+    const PTLightingSampling sampling = PTLightingSampling(kCompileOptions >> kPTLightingSamplingShift);
+    uint2 lightingStep = PTLightingStep(sampling);
+    uint2 lightingPixel = pix / lightingStep;
+    bool checkerboard = PTUsesCheckerboard(sampling) && globalParams.fbWidth > 1.0f;
+    bool diffuseCell = (lightingPixel.x & 1u) == PTDiffuseColumn(lightingPixel.y, globalParams.frameNumber);
     bool primaryGuideValid = true;
     float3 diffuseFactor = 1.0f, specularFactor = 1.0f;
     bool packRadiance = false;
@@ -414,6 +440,9 @@ void PathTrace<S : ISampler>(uint2 pix, inout S rng)
                 denoiserDiffuseFactor[pix] = float4(diffuseFactor, 1.0f);
                 denoiserSpecularFactor[pix] = float4(specularFactor, 1.0f);
                 denoiserLinearDepth[pix] = viewZ;
+                // Visibility, motion and material guides still cover every pixel.
+                if (any(pix != lightingPixel * lightingStep))
+                    break;
             }
 #endif
         }
@@ -514,6 +543,12 @@ void PathTrace<S : ISampler>(uint2 pix, inout S rng)
                                          sampleCategory);
         if (!sample.IsValid())
             break;
+#if !SHARC_UPDATE && PT_WITH_NRD
+        // The combined RELAX denoiser consumes just one lobe at this cell. Keep the
+        // original mixture PDF and skip paths whose contribution would be discarded.
+        if (bounce == 0u && packRadiance && checkerboard && (sampleCategory == AOVCategory::Diffuse) != diffuseCell)
+            break;
+#endif
 
         float3 nextBeta = localBeta * sample.f * AbsCosTheta(sample.wi) / sample.pdf;
         if (bounce == 0u)

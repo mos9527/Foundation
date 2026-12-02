@@ -136,6 +136,15 @@ bool Examples_RendererFlagsControls(ExampleInputState& input, ExampleRenderer re
         bool debugViewChanged = false;
         if (IsRealtimePT(renderer))
         {
+#if FOUNDATION_WITH_NRD
+            auto sampling = to_integer(cfg.ptLightingSampling);
+            if (cfg.ptDenoise &&
+                Examples_Button(input, Format("Lighting samples: {}", kPTLightingSamplingNames[sampling])))
+            {
+                cfg.ptLightingSampling = PTLightingSampling((sampling + 1u) % std::size(kPTLightingSamplingNames));
+                changed = true;
+            }
+#endif
             const char* items[] = {"BaseColor", "Normal", "Position", "Texture LOD", "SHARC Grid",
                                    "SHARC Occupancy", "SHARC Radiance"};
             const ViewFlagsBits values[] = {

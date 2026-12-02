@@ -140,6 +140,9 @@ inline void UpdateRendererCameraUBO(RendererUBO& ubo, uint32_t frameNumber, floa
 inline constexpr auto kRasterRTFeatures = ViewFlagsBits::EnableRasterRTShadows |
     ViewFlagsBits::EnableRasterRTScreenReflections | ViewFlagsBits::EnableRasterRTScreenIndirect;
 
+inline constexpr const char* kPTLightingSamplingNames[]{"Full resolution", "Checkerboard", "Checkerboard, half height",
+                                                        "Quarter resolution"};
+
 struct RendererConfig
 {
     ViewFlags viewFlags{kRasterRTFeatures};
@@ -163,6 +166,7 @@ struct RendererConfig
     uint32_t ptSharcUpdateDownscale{5u};
     // Primary-hit-guided denoiser for the realtime path tracer.
     bool ptDenoise{true};
+    PTLightingSampling ptLightingSampling{PTLightingSampling::CheckerboardHalfHeight};
     bool ptDenoiseTemporal{true};
     uint32_t ptDenoiseDiffuseHistory{30u};
     uint32_t ptDenoiseSpecularHistory{30u};

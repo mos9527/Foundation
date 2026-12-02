@@ -11,7 +11,7 @@ foreach(SlangFile IN LISTS SLANG_FILES)
     get_filename_component(ShaderName ${SlangFile} NAME_WE)
     # Skipping files starting with 'I' because apparently those are includes now
     # .slangi sounds even worse. I'll keep it this way then.
-    if(ShaderName MATCHES "^I" OR ((ShaderName STREQUAL "ECSPTRemodulate" OR ShaderName MATCHES "^ECSRasterRelax") AND NOT FOUNDATION_WITH_NRD))
+    if(ShaderName MATCHES "^I" OR ((ShaderName MATCHES "^ECSPT(Remodulate|LightingInputs)$" OR ShaderName MATCHES "^ECSRasterRelax") AND NOT FOUNDATION_WITH_NRD))
         continue()
     endif()
     set(ShaderCapabilities
@@ -33,6 +33,12 @@ foreach(SlangFile IN LISTS SLANG_FILES)
     set(ShaderDefines)
     if (ShaderName MATCHES "^ECSRasterRelax")
         list(APPEND ShaderIncludes "${nrd_SOURCE_DIR}/Shaders")
+    endif()
+    if (ShaderName STREQUAL "ECSPTLightingInputs" OR ShaderName STREQUAL "ECSPTRemodulate")
+        slangc_compile("Shader_${ShaderName}_Reduced"
+            SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_Reduced"
+            CAPABILITIES ${ShaderCapabilities} INCLUDE_DIRS "${nrd_SOURCE_DIR}/Shaders" DEFINES PT_REDUCE_GUIDES=1)
+        add_dependencies(Foundation_Shaders "Shader_${ShaderName}_Reduced")
     endif()
     if (ShaderName STREQUAL "EPathTracingRealtime")
         if(FOUNDATION_WITH_NRD)

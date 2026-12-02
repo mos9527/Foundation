@@ -30,6 +30,32 @@ SHARED_ENUM_BEGIN(LightSampler, uint32_t)
     Uniform = 1u
 SHARED_ENUM_END()
 
+SHARED_ENUM_BEGIN(PTLightingSampling, uint32_t)
+    Full,
+    Checkerboard,
+    CheckerboardHalfHeight,
+    Quarter
+SHARED_ENUM_END()
+
+#ifdef __cplusplus
+#define PT_SHARED_FN inline constexpr
+#else
+#define PT_SHARED_FN public
+#endif
+PT_SHARED_FN bool PTUsesCheckerboard(PTLightingSampling mode)
+{
+    return mode == PTLightingSampling::Checkerboard || mode == PTLightingSampling::CheckerboardHalfHeight;
+}
+PT_SHARED_FN uint32_t PTLightingStepX(PTLightingSampling mode)
+{
+    return mode == PTLightingSampling::Quarter ? 2u : 1u;
+}
+PT_SHARED_FN uint32_t PTLightingStepY(PTLightingSampling mode)
+{
+    return mode == PTLightingSampling::Quarter || mode == PTLightingSampling::CheckerboardHalfHeight ? 2u : 1u;
+}
+#undef PT_SHARED_FN
+
 SHARED_ENUM_BEGIN(CameraProjection, uint32_t)
     Perspective = 0u,
     Panoramic = 1u,
@@ -92,6 +118,13 @@ SHARED_BITMASK_ENUM_BEGIN(PTCompileOptions, uint32_t)
     EnergyCompensation = 1u << 5,
     DenoiserGuides = 1u << 6
 SHARED_BITMASK_ENUM_END()
+
+// The upper bits of the trace specialization constant carry PTLightingSampling.
+#ifdef __cplusplus
+inline constexpr uint32_t kPTLightingSamplingShift = 7;
+#else
+public static const uint32_t kPTLightingSamplingShift = 7;
+#endif
 
 SHARED_ENUM_BEGIN(GSInstanceMotionState, uint32_t)
     Untracked = 0u,
