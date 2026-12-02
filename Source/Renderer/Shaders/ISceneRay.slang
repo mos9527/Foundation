@@ -113,7 +113,7 @@ public SceneRayHit TraceSceneClosest(RaytracingAccelerationStructure scene, RayD
     hit.position = float3(0.0f);
     RayQuery<RAY_FLAG_NONE> query;
     // Geometry only: analytic-light AABBs (mask 0x02) must not become reflection surfaces.
-    query.TraceRayInline(scene, RAY_FLAG_NONE, 0x01u | 0x04u, ray);
+    query.TraceRayInline(scene, RAY_FLAG_NONE, uint(GSRayMask::Geometry), ray);
     while (query.Proceed())
     {
         if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&

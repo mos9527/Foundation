@@ -21,6 +21,7 @@ void BuildProgressivePathTracerRenderGraph(Renderer* renderer, RendererUBO* glob
                                            RendererConfig const& cfg, RendererOutputs& out)
 {
     CHECK(renderer);
+    const bool hasVolumes = gpu.volumeBuffer != kInvalidHandle;
     CHECK(globals);
     CHECK(gpu.scene);
     CHECK_MSG(renderer->GetDevice()->GetCapabilities().raytracingInline, "Pathtracer requires Ray Query support");
@@ -124,9 +125,14 @@ void BuildProgressivePathTracerRenderGraph(Renderer* renderer, RendererUBO* glob
             r->BindAccelerationStructureSRV(self, TLAS, pipelineStage, "TLAS");
             const uint kCompileOptions =
                 PackCompileOptions(cfg.ptSampler, cfg.forceTextureLOD0, cfg.lightSamplerMode, cfg.energyCompensation);
-            const auto shader = r->GetApplication()->ResolveRelativePathBase(
-                !shaderExecutionReordering ? "Data/Shaders/EPathTracingProgressive.spv"
-                                           : "Data/Shaders/EPathTracingProgressive_SER.spv");
+            const auto shader = r->GetApplication()->ResolveRelativePathBase(Format(
+                "Data/Shaders/EPathTracingProgressive{}{}.spv", hasVolumes ? "_Volume" : "",
+                shaderExecutionReordering ? "_SER" : ""));
+            if (hasVolumes)
+            {
+                r->BindBufferStorageRead(self, gpu.volumeBuffer, pipelineStage, "fogInstances");
+                r->BindTextureSampler(self, LUTSampler, "fogSampler");
+            }
             if (shaderExecutionReordering)
             {
                 r->BindShader(self, RHIShaderStageBits::RayGeneration, "RayGeneration", shader,

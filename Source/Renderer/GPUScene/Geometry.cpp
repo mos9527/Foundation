@@ -500,6 +500,7 @@ GPUScene::Details::Geometry const* GPUScene::Details::ResolveGeometry(GeometryHa
 
 void GPUScene::Details::FreeGeometry(uint32_t slot)
 {
+    mTLASDirty = true;
     CHECK(slot < mGeometry.size());
     Geometry& g = mGeometry[slot];
     if (!g.live)

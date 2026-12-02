@@ -58,6 +58,7 @@ add_library(Foundation_GPUScene STATIC
     GPUScene/Dynamic.cpp
     GPUScene/AccelerationStructures.cpp
     GeometryMotion.cpp
+    FogVolume.cpp
     LightBVH.cpp
     Mesh.cpp
     Postprocess.cpp

@@ -1,4 +1,5 @@
 #include "Rasterizer.hpp"
+#include "FogVolume.hpp"
 #include "Rasterizer/RTScreenIndirect.hpp"
 #include "Rasterizer/RTScreenDenoise.hpp"
 #include "Rasterizer/RTScreenReflections.hpp"
@@ -870,6 +871,14 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
 #endif
             if (useRTReflections && !useRelax)
                 BuildRasterRTScreenReflections(effectCtx, reflectionResources);
+            if (!disableRT && gpu.volumeBuffer != kInvalidHandle)
+            {
+                out.diffuse = effectCtx.diffuse;
+                out.specular = effectCtx.specular;
+                BuildFogVolumePass(renderer, gpu, cfg, useRTShadows, out);
+                effectCtx.diffuse = out.diffuse;
+                effectCtx.specular = out.specular;
+            }
             BuildRenderFeatures(effectCtx, RasterInjectionPoint::AfterLighting, features);
             out.diffuse = effectCtx.diffuse;
             out.specular = effectCtx.specular;

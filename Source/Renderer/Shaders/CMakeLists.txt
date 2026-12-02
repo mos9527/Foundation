@@ -31,6 +31,13 @@ foreach(SlangFile IN LISTS SLANG_FILES)
     set(PathtracerDefines)
     set(ShaderIncludes)
     set(ShaderDefines)
+    if (ShaderName STREQUAL "ECSFogVolume")
+        list(APPEND ShaderDefines FOG_RT_SHADOWS=1)
+        slangc_compile("Shader_${ShaderName}_NoRT"
+            SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_NoRT"
+            DEFINES FOG_RT_SHADOWS=0)
+        add_dependencies(Foundation_Shaders "Shader_${ShaderName}_NoRT")
+    endif()
     if (ShaderName MATCHES "^ECSRasterRelax")
         list(APPEND ShaderIncludes "${nrd_SOURCE_DIR}/Shaders")
     endif()
@@ -88,6 +95,18 @@ foreach(SlangFile IN LISTS SLANG_FILES)
         add_dependencies(Foundation_Shaders "Shader_ECSLighting_Reflections" "Shader_ECSLighting_NoRT")
     endif()
     # Variants (Yes, in CMake.)
+    if (ShaderName STREQUAL "EPathTracingProgressive")
+        foreach(variant IN ITEMS Volume Volume_SER)
+            set(volumeDefines PT_VOLUMES=1)
+            if (variant STREQUAL "Volume_SER")
+                list(APPEND volumeDefines USE_SER=1)
+            endif()
+            slangc_compile("Shader_${ShaderName}_${variant}"
+                SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_${variant}"
+                DEBUG_INFO -g1 CAPABILITIES ${ShaderCapabilities} DEFINES ${volumeDefines})
+            add_dependencies(Foundation_Shaders "Shader_${ShaderName}_${variant}")
+        endforeach()
+    endif()
     # SER is a special case since it's always there in the IR - and some drivers (Lavapipe) doesn't understand it.
     # Avoid emitting them in the first place with a macro guard.
     if (ShaderName STREQUAL "EPathTracingProgressive" OR ShaderName STREQUAL "EPathTracingRealtime")

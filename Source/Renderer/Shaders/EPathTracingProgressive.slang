@@ -104,7 +104,7 @@ bool SeparableBSSRDF_SampleSp<S : ISampler>(
 
     WeightedReservoir<BSSRDFSurfaceCandidate> reservoir = WeightedReservoir<BSSRDFSurfaceCandidate>();
     RayQuery<RAY_FLAG_FORCE_NON_OPAQUE> q;
-    q.TraceRayInline(TLAS, RAY_FLAG_FORCE_NON_OPAQUE, 0x01, queryRay);
+    q.TraceRayInline(TLAS, RAY_FLAG_FORCE_NON_OPAQUE, uint(GSRayMask::Mesh), queryRay);
 
     GSInstance surfaceInst = LoadSceneInstance(sourceInstance);
 
@@ -353,6 +353,18 @@ float3 VisualizeTextureLOD(HitPayload payload, float2 uvDX, float2 uvDY)
     return VisualizeApproximateMipLevel(mipLevel);
 }
 
+#if PT_VOLUMES
+void AddFogDirectLighting<S : ISampler>(LightSampleContext ctx, float3 forward, float g, float3 beta,
+                                        uint bounce, AOVCategory category, inout S rng, inout PathRadiance radiance)
+{
+    LightLiSample light;
+    if (!SampleVisibleSceneLight(ctx.p(), float3(0), ctx, rng, light)) return;
+    float phase = FogPhase(dot(forward, light.wi), g);
+    float mis = light.isDelta || bounce == globalParams.ptMaxBounces ? 1 : PowerHeuristic(1, light.pdf, 1, phase);
+    AddRadianceByCategory(radiance, beta * phase * light.Li * mis, bounce, category, AOVCategory::Diffuse, true);
+}
+#endif
+
 void PathTrace<S : ISampler>(uint2 pix, uint subSample, inout S rng)
 {
     float3 beta = float3(1);
@@ -378,7 +390,7 @@ void PathTrace<S : ISampler>(uint2 pix, uint subSample, inout S rng)
         HitPayload payload;
 
         RayQuery<RAY_FLAG_NONE> q;
-        q.TraceRayInline(TLAS, RAY_FLAG_NONE, 0xFF, ray);
+        q.TraceRayInline(TLAS, RAY_FLAG_NONE, uint(GSRayMask::SurfacesAndLights), ray);
         float2 bestProceduralBary = float2(0.0f);
         while (q.Proceed())
         {
@@ -442,6 +454,42 @@ void PathTrace<S : ISampler>(uint2 pix, uint subSample, inout S rng)
         // Outgoing direction
         float3 view = -ray.Direction;
         HitRecord hit = MakeHitRecord(payload, ray);
+#if PT_VOLUMES
+        if (!hasAnyDebugView)
+        {
+            float t = payload.IsHit() ? payload.hitT : ray.TMax;
+            PCG tracking = PCG(pix, asuint(rng.sample()), bounce);
+            uint medium = SampleFogEvent(ray.Origin, ray.Direction, ray.TMin, t, tracking);
+            if (medium != ~0u)
+            {
+                if (bounce == 0 && IsMaterialSurfaceHit(hit.kind))
+                {
+                    primaryInstance = payload.instance;
+                    primaryDepth = WorldToNDCDepth(hit.position);
+                }
+                GSVolume volume = LoadFog(medium);
+                beta *= volume.albedo;
+                if (!any(beta > 0)) break;
+                float3 p = ray.Origin + t * ray.Direction;
+                float g = abs(volume.anisotropy) <= 0.001f ? 0 : volume.anisotropy;
+                if (bounce == 0) firstBounceCategory = AOVCategory::Diffuse;
+                lastLightCtx = LightSampleContext(p, float3(0), false);
+                AddFogDirectLighting(lastLightCtx, ray.Direction, g, beta, bounce, firstBounceCategory, rng, radiance);
+                if (bounce == globalParams.ptMaxBounces || !ContinueAfterRussianRoulette(beta, etaScale, bounce, rng))
+                    break;
+                float3 wi = SampleFogPhase(ray.Direction, g, rng.sample2D());
+                lastSamplePDF = FogPhase(dot(ray.Direction, wi), g); // phase / sampling PDF = 1
+                currentRayCone.width += currentRayCone.spreadSlope * t;
+                ray.Origin = p;
+                ray.Direction = wi;
+                ray.TMin = 0;
+                ray.TMax = INF;
+                analyticPasses = 0;
+                ++bounce;
+                continue;
+            }
+        }
+#endif
         ray.TMin = EPS_TMin;
 
         float3 hitPoint;
@@ -518,7 +566,6 @@ void PathTrace<S : ISampler>(uint2 pix, uint subSample, inout S rng)
         float pSampleSurface = material.ProbSampleSurface();
         pSampleSurface = max(pSampleSurface, EPS);
         bool sampleSubsurface = rng.sample() < pSampleSubsurface;
-        // TODO Volumetrics
         if (sampleSubsurface)
         {
             BSSRDFSurfaceSample sample;

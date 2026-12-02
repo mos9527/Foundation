@@ -28,6 +28,8 @@ RendererResources CreateGPUSceneRendererResources(Renderer* renderer, GPUScene* 
         .hasDynamicTextures = scene->HasDynamicTextures(),
         .hasCurveGeometry = scene->HasCurveGeometry(),
     };
+    if (scene->GetVolumeCount())
+        resources.volumeBuffer = renderer->CreateResource("Volume Buffer", scene->GetVolumeBuffer());
     if ((resources.hasDynamicGeometry || resources.hasDynamicTextures) && scene->GetDynamicStagingBuffer())
         resources.dynamicStagingBuffer =
             renderer->CreateResource("Dynamic Primitive Staging", scene->GetDynamicStagingBuffer());
@@ -78,7 +80,13 @@ void BuildGPUSceneUpdatePass(Renderer* renderer, RendererResources& resources)
         [=](PassHandle self, Renderer* r)
         {
             if (resources.hasDynamicTextures)
+            {
                 r->MakePassUncullable(self);
+                // UploadDynamicTexturesCPU records the layout transitions. Readers of either
+                // bindless pool must run after those uploads, including on the first frame.
+                r->BindDescriptorSetWrite(self, resources.textures2D->GetDescriptorSetLayout());
+                r->BindDescriptorSetWrite(self, resources.textures3D->GetDescriptorSetLayout());
+            }
             if (resources.dynamicStagingBuffer != kInvalidHandle)
                 r->BindBufferCopySrc(self, resources.dynamicStagingBuffer);
             if (resources.hasDynamicGeometry)

@@ -20,6 +20,15 @@ public static const float kPTGlassMaterialID = 1.0f;
 #define SHARED_BITMASK_ENUM_END() };
 #endif
 
+SHARED_ENUM_BEGIN(GSRayMask, uint32_t)
+    Mesh = 0x01,
+    Light = 0x02,
+    Curve = 0x04,
+    Volume = 0x08,
+    Geometry = 0x05,
+    SurfacesAndLights = 0x07
+SHARED_ENUM_END()
+
 SHARED_ENUM_BEGIN(PTSampler, uint32_t)
     PCG = 0u,
     Sobol = 1u

@@ -259,7 +259,7 @@ void PathTrace<S : ISampler>(uint2 pix, inout S rng)
         HitPayload payload;
 
         RayQuery<RAY_FLAG_NONE> q;
-        q.TraceRayInline(TLAS, RAY_FLAG_NONE, 0xFF, ray);
+        q.TraceRayInline(TLAS, RAY_FLAG_NONE, uint(GSRayMask::SurfacesAndLights), ray);
         float2 bestProceduralBary = float2(0.0f);
         while (q.Proceed())
         {

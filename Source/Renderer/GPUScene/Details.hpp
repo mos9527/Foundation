@@ -146,6 +146,7 @@ struct GPUScene::Details
     // Light BVH
     bool mLightBVHNeedsRefit{false};
     UploadGPUPagedBuffer<GSLight> mLightBuffer;
+    UploadGPUPagedBuffer<GSVolume> mVolumeBuffer;
     UploadGPUPagedBuffer<GSEmissiveCluster> mEmissiveClusterBuffer;
     UploadGPUPagedBuffer<GSLightBVHNode> mLightBVHNodeBuffer;
     Vector<LightBVHRefitLevel> mLightBVHRefitLevels;
@@ -171,6 +172,8 @@ struct GPUScene::Details
 
     // TLAS
     bool mTLASBuilt{false};
+    bool mTLASDirty{true};
+    uint64_t mVolumeBoundsHash{0};
     uint32_t mTLASInstanceStride{0};
     RHIDeviceScopedHandle<RHIBuffer> mTLASBuffer, mScratchBufferTLAS;
     UploadBytePageBuffer mTLASInstances;
@@ -354,7 +357,8 @@ struct GPUScene::Details
     void Join();
     [[nodiscard]] Result Poll(size_t timeout);
 
-    GPUSceneTables BeginScene(uint32_t instanceCount, uint32_t materialCount, uint32_t lightCount, bool trackInstanceMotion);
+    GPUSceneTables BeginScene(uint32_t instanceCount, uint32_t materialCount, uint32_t lightCount,
+                              bool trackInstanceMotion, uint32_t volumeCount);
     UpdateResult EndScene(GPUSceneTables& tables, GPUSceneUpdateFlags flag);
 
     void DbgGetMemoryStatistics(Vector<MemoryStat>& outStats, Vector<PagePoolStat>* outPages = nullptr) const;

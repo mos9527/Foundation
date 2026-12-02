@@ -10,6 +10,7 @@
 #include "Mesh.hpp"
 #include "Precompute.hpp"
 #include "Shaders/Flags.h"
+#include "Shaders/FogVolume.h"
 #include "Texture.hpp"
 
 using namespace Math;
@@ -277,6 +278,7 @@ public:
     struct UpdateResult
     {
         GSOffsetCount instances;
+        GSOffsetCount volumes;
         GSOffsetCount previousPoses;
         GSOffsetCount materials;
         GSOffsetCount lights;
@@ -295,6 +297,7 @@ public:
         uint64_t instancesHash{0u};
         uint64_t previousPosesHash{0u};
         uint64_t materialsHash{0u};
+        uint64_t volumesHash{0u};
         uint64_t lightsHash{0u};
         uint64_t emissiveClustersHash{0u};
     };
@@ -304,6 +307,7 @@ public:
         Span<GSInstance> instances;
         Span<GSMaterial> materials;
         Span<GSLight> lights;
+        Span<GSVolume> volumes;
         // When requested, fill one unique, generation-aware ID per instance. UINT64_MAX
         // opts out. Change the ID on a teleport or another break in correspondence.
         Span<uint64_t> instanceMotionIDs;
@@ -314,7 +318,7 @@ public:
     // completion, not for a fixed number of frames. Previous UpdateResult ranges are
     // not valid for new recordings after a subsequent commit replaces them.
     GPUSceneTables BeginScene(uint32_t instanceCount, uint32_t materialCount, uint32_t lightCount,
-                              bool trackInstanceMotion = false);
+                              bool trackInstanceMotion = false, uint32_t volumeCount = 0);
     void ResolveGeometry(GeometryHandle handle, uint32_t& outPrimitiveOffset, uint32_t& outPrimitiveType,
                          GSInstanceFlags& outPrimitiveFlags) const;
     UpdateResult EndScene(GPUSceneTables& tables, GPUSceneUpdateFlags flag = kDefaultGPUSceneUpdateFlags);
@@ -456,6 +460,13 @@ public:
     [[nodiscard]] RHIBuffer* GetInstanceBuffer() const;
     [[nodiscard]] RHIBuffer* GetPreviousPoseBuffer() const;
     [[nodiscard]] RHIBuffer* GetMaterialBuffer() const;
+    [[nodiscard]] GSVolume GetVolume(uint32_t index) const
+    {
+        CHECK(index < mCommittedVolumes.size());
+        return mCommittedVolumes[index];
+    }
+    [[nodiscard]] uint32_t GetVolumeCount() const { return static_cast<uint32_t>(mCommittedVolumes.size()); }
+    [[nodiscard]] RHIBuffer* GetVolumeBuffer() const;
     [[nodiscard]] RHIBuffer* GetLightBuffer() const;
     [[nodiscard]] RHIBuffer* GetEmissiveClusterBuffer() const;
     [[nodiscard]] RHIBuffer* GetLightBVHNodeBuffer() const;
@@ -496,6 +507,7 @@ private:
     // Per-frame commits
     Vector<GSInstance> mCommittedInstances;
     Vector<GSLight> mCommittedLights;
+    Vector<GSVolume> mCommittedVolumes;
     Vector<GSMaterial> mCommittedMaterials;
     RHIDeviceScopedHandle<RHIAccelerationStructure> mTLAS;
     uint32_t mLastTLASInstancesCount{0};

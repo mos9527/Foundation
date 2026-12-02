@@ -3,6 +3,7 @@
 #include "GPUScene.hpp"
 #include "PathtracerDenoiser.hpp"
 #include "RealtimePathtracer.hpp"
+#include "FogVolume.hpp"
 
 namespace
 {
@@ -338,4 +339,8 @@ void BuildRealtimePathTracerRenderGraph(Renderer* renderer, RendererUBO* globals
     out.instanceID = InstanceIDBuffer;
     if constexpr (FOUNDATION_WITH_NRD)
         BuildPTDenoisePasses(renderer, gpu, globals, cfg, DenoiserGuides, out);
+    const ViewFlags debug = ViewFlagsBits::BaseColor | ViewFlagsBits::Normal | ViewFlagsBits::Position |
+        ViewFlagsBits::TextureLOD | ViewFlagsBits::SHARCGrid | ViewFlagsBits::SHARCRadiance | ViewFlagsBits::SHARCOccupancy;
+    if (!(cfg.viewFlags & debug) && gpu.volumeBuffer != kInvalidHandle)
+        BuildFogVolumePass(renderer, gpu, cfg, true, out);
 }

@@ -391,7 +391,9 @@ uint32_t GPUScene::Details::CountTLASInstances() const
     CHECK_MSG(numInstances <= UINT32_MAX - numLightInstances,
               "TLAS instance count overflow: {} scene instances and {} light instances", numInstances,
               numLightInstances);
-    return numInstances + numLightInstances;
+    uint32_t const surfaces = numInstances + numLightInstances;
+    CHECK(owner.GetVolumeCount() <= (1u << 24) && owner.GetVolumeCount() <= UINT32_MAX - surfaces);
+    return surfaces + owner.GetVolumeCount();
 }
 
 
@@ -430,6 +432,9 @@ GPUScene::TLASBuildResult GPUScene::Details::BuildTLAS(RHICommandList* cmd, bool
 {
     std::lock_guard<Mutex> residencyLock(mUploadStateMutex);
     mUploadRetirement.BeginEpoch();
+    // Fixed-domain texture animation updates the volume table or texels only.
+    if (update && mTLASBuilt && !mTLASDirty && mDynamicGeometries.empty())
+        return TLASBuildResult::Built;
     auto GeometryReady = [&](uint32_t resourceIndex) -> bool
     {
         if (resourceIndex >= mGeometry.size())
@@ -455,7 +460,7 @@ GPUScene::TLASBuildResult GPUScene::Details::BuildTLAS(RHICommandList* cmd, bool
     for (GSInstance const& inst : owner.mCommittedInstances)
         if (GeometryReady(inst.resourceIndex))
             ++readyInstances;
-    uint32_t totalInstances = readyInstances + lightInstances;
+    uint32_t totalInstances = readyInstances + lightInstances + owner.GetVolumeCount();
     if (!mTLASBuilt || totalInstances != owner.mLastTLASInstancesCount)
     {
         update = false;
@@ -469,13 +474,13 @@ GPUScene::TLASBuildResult GPUScene::Details::BuildTLAS(RHICommandList* cmd, bool
         };
         if ((src.type & kGSInstanceTypeMask) == kGSInstanceTypeCurve)
         {
-            res.mask = 0x04; // CURVE_MASK
+            res.mask = to_integer(GSRayMask::Curve);
             res.shaderBindingTableRecordOffset = kCurveSBTOffset;
             res.flags = RHIAccelerationGeometryInstanceFlagsBits::TriangleCullDisable;
         }
         else
         {
-            res.mask = 0x01; // MESH_MASK
+            res.mask = to_integer(GSRayMask::Mesh);
         }
         if (src.type & to_integer(GSInstanceFlagsBits::Opaque))
             res.flags |= RHIAccelerationGeometryInstanceFlagsBits::ForceOpaque;
@@ -494,7 +499,7 @@ GPUScene::TLASBuildResult GPUScene::Details::BuildTLAS(RHICommandList* cmd, bool
     {
         RHIAccelerationStructureGeometryInstance res{
             .instanceID = lightIndex | (1u << 23),
-            .mask = 0x02, // LIGHT_MASK
+            .mask = to_integer(GSRayMask::Light),
         };
         uint32_t type = src->flags & kGSLightTypeMask;
         if (type == kGSLightTypePoint || type == kGSLightTypeSpot)
@@ -551,6 +556,21 @@ GPUScene::TLASBuildResult GPUScene::Details::BuildTLAS(RHICommandList* cmd, bool
                 ? mCurveBLASes[g->blas].Get() : mBLASes[g->blas].Get();
             pInstances += mDevice->WriteAccelerationStructureInstanceData(data, pInstances);
         }
+        // The analytic sphere BLAS is a single procedural [-1,1]^3 AABB.
+        // A disjoint ray mask makes the custom index local to the volume table.
+        for (uint32_t i = 0; i < owner.GetVolumeCount(); ++i)
+        {
+            auto const& v = owner.mCommittedVolumes[i];
+            RHIAccelerationStructureGeometryInstance data{
+                .blas = mSphereBLAS.Get(), .instanceID = i, .mask = to_integer(GSRayMask::Volume)};
+            for (int axis = 0; axis < 3; ++axis)
+            {
+                float halfExtent = 0.5f * (v.boundsMax[axis] - v.boundsMin[axis]);
+                data.transformBasisRowMajor[axis][axis] = halfExtent;
+                data.transformTranslation[axis] = v.boundsMin[axis] + halfExtent;
+            }
+            pInstances += mDevice->WriteAccelerationStructureInstanceData(data, pInstances);
+        }
         for (uint32_t i = 0; i < owner.mCommittedLights.size(); ++i)
         {
             GSLight const& light = owner.mCommittedLights[i];
@@ -580,5 +600,6 @@ GPUScene::TLASBuildResult GPUScene::Details::BuildTLAS(RHICommandList* cmd, bool
         desc.srcAS = owner.mTLAS.Get();
     cmd->BuildAccelerationStructure({{{desc}}});
     mTLASBuilt = true;
+    mTLASDirty = false;
     return TLASBuildResult::Built;
 }

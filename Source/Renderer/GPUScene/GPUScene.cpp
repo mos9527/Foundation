@@ -15,7 +15,8 @@ static constexpr uint32_t kGPUSceneTextureBindingSlack = 8u;
 
 GPUScene::GPUScene(RHIDevice* device, JobSystem* jobs, Allocator* allocator, GPUSceneDesc const& desc,
                    AllocatorStack* frameScratch) :
-    mCommittedInstances(allocator), mCommittedLights(allocator), mCommittedMaterials(allocator)
+    mCommittedInstances(allocator), mCommittedLights(allocator), mCommittedVolumes(allocator),
+    mCommittedMaterials(allocator)
 {
     mImpl = ConstructUnique<Details>(allocator, *this, device, jobs, allocator, desc, frameScratch);
 }
@@ -30,6 +31,7 @@ GPUScene::Details::Details(GPUScene& owner, RHIDevice* device, JobSystem* jobs, 
     mInstanceBuffer(device, allocator, mUploadRetirement, desc.uploadPageSize, "Instances"),
     mMaterialBuffer(device, allocator, mUploadRetirement, desc.uploadPageSize, "Materials"),
     mLightBuffer(device, allocator, mUploadRetirement, desc.uploadPageSize, "Lights"),
+    mVolumeBuffer(device, allocator, mUploadRetirement, desc.uploadPageSize, "Volumes"),
     mEmissiveClusterBuffer(device, allocator, mUploadRetirement, desc.uploadPageSize, "Emissive Clusters"),
     mLightBVHNodeBuffer(device, allocator, mUploadRetirement, desc.uploadPageSize, "Light BVH Nodes"),
     mLightBVHLightIndexBuffer(device, allocator, mUploadRetirement, desc.uploadPageSize, "Light BVH Light Indices"),
@@ -377,6 +379,7 @@ void GPUScene::Details::DbgGetMemoryStatistics(Vector<MemoryStat>& outStats, Vec
     AddPages(mPreviousPoseBuffer);
     AddPages(mMaterialBuffer);
     AddPages(mLightBuffer);
+    AddPages(mVolumeBuffer);
     AddPages(mEmissiveClusterBuffer);
     AddPages(mLightBVHNodeBuffer);
     AddPages(mLightBVHLightIndexBuffer);
@@ -502,6 +505,22 @@ void GPUScene::Details::Collect()
                 ++freedTex;
             }
         }
+        Vector<uint8_t> referenced3D(mTexture3DSlots.size(), 0u, mAllocator);
+        for (auto const& volume : owner.mCommittedVolumes)
+        {
+            referenced3D[volume.densityTexture] = 1;
+            if (volume.nextDensityTexture != UINT32_MAX)
+                referenced3D[volume.nextDensityTexture] = 1;
+        }
+        for (uint32_t slot = 0; slot < mTexture3DSlots.size(); ++slot)
+        {
+            auto const& texture = mTexture3DSlots[slot];
+            if (texture.live && !texture.pinned && !referenced3D[slot])
+            {
+                FreeTextureSlot(true, slot);
+                ++freedTex;
+            }
+        }
         if (freedTex)
             LOG(GPUScene, LogDebug, "Collect freed {} unreferenced textures", freedTex);
     }
@@ -543,6 +562,7 @@ void GPUScene::Details::Reset()
     mGeometryFreelist.clear();
     owner.mCommittedInstances.clear();
     owner.mCommittedLights.clear();
+    owner.mCommittedVolumes.clear();
     owner.mCommittedMaterials.clear();
     mMaterialBuffer.Reset();
     mInstanceBuffer.Reset();
@@ -552,6 +572,7 @@ void GPUScene::Details::Reset()
     mPosesPending = mHoldMotionHistory = false;
     ++mDynamicHistoryRevision;
     mLightBuffer.Reset();
+    mVolumeBuffer.Reset();
     mEmissiveClusterBuffer.Reset();
     mLightBVHNodeBuffer.Reset();
     mLightBVHLightIndexBuffer.Reset();
@@ -628,9 +649,10 @@ void GPUScene::Join() { mImpl->Join(); }
 GPUScene::Result GPUScene::Poll(size_t timeout) { return mImpl->Poll(timeout); }
 GPUScene::Result GPUScene::UploadEnvironmentMap(FTexture const& source) { return mImpl->UploadEnvironmentMap(source); }
 
-GPUScene::GPUSceneTables GPUScene::BeginScene(uint32_t instanceCount, uint32_t materialCount, uint32_t lightCount, bool trackInstanceMotion)
+GPUScene::GPUSceneTables GPUScene::BeginScene(uint32_t instanceCount, uint32_t materialCount, uint32_t lightCount,
+                                              bool trackInstanceMotion, uint32_t volumeCount)
 {
-    return mImpl->BeginScene(instanceCount, materialCount, lightCount, trackInstanceMotion);
+    return mImpl->BeginScene(instanceCount, materialCount, lightCount, trackInstanceMotion, volumeCount);
 }
 void GPUScene::ResolveGeometry(GeometryHandle handle, uint32_t& outPrimitiveOffset, uint32_t& outPrimitiveType,
                                GSInstanceFlags& outPrimitiveFlags) const
@@ -720,6 +742,7 @@ RHIBuffer* GPUScene::GetDynamicStagingBuffer() const { return mImpl->mDynamicSta
 RHIBuffer* GPUScene::GetPreviousPoseBuffer() const { return mImpl->mPreviousPoseBuffer.GetPageTable(); }
 RHIBuffer* GPUScene::GetInstanceBuffer() const { return mImpl->mInstanceBuffer.GetPageTable(); }
 RHIBuffer* GPUScene::GetMaterialBuffer() const { return mImpl->mMaterialBuffer.GetPageTable(); }
+RHIBuffer* GPUScene::GetVolumeBuffer() const { return mImpl->mVolumeBuffer.GetPageTable(); }
 RHIBuffer* GPUScene::GetLightBuffer() const { return mImpl->mLightBuffer.GetPageTable(); }
 RHIBuffer* GPUScene::GetEmissiveClusterBuffer() const { return mImpl->mEmissiveClusterBuffer.GetPageTable(); }
 RHIBuffer* GPUScene::GetLightBVHNodeBuffer() const { return mImpl->mLightBVHNodeBuffer.GetPageTable(); }

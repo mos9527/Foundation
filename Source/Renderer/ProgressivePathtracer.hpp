@@ -1,3 +1,4 @@
+#pragma once
 #include "Renderer.hpp"
 
 /**
@@ -6,4 +7,4 @@
  * pass
  */
 extern void BuildProgressivePathTracerRenderGraph(Renderer* renderer, RendererUBO* globals, RendererResources& gpu,
-                                       RendererConfig const& cfg, RendererOutputs& out);
+                                                  RendererConfig const& cfg, RendererOutputs& out);

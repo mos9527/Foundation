@@ -26,15 +26,19 @@ GSOffsetCount GPUScene::Details::UploadTable(UploadGPUPagedBuffer<T>& pages, Spa
     return UploadTable(pages, data);
 }
 
-GPUScene::GPUSceneTables GPUScene::Details::BeginScene(uint32_t instanceCount, uint32_t materialCount, uint32_t lightCount, bool trackInstanceMotion)
+GPUScene::GPUSceneTables GPUScene::Details::BeginScene(uint32_t instanceCount, uint32_t materialCount,
+                                                       uint32_t lightCount, bool trackInstanceMotion,
+                                                       uint32_t volumeCount)
 {
     mMotionIDs.assign(trackInstanceMotion ? instanceCount : 0u, UINT64_MAX);
     owner.mCommittedInstances.resize(instanceCount);
     owner.mCommittedMaterials.resize(materialCount);
     owner.mCommittedLights.resize(lightCount);
+    owner.mCommittedVolumes.resize(volumeCount);
     return {.instances = owner.mCommittedInstances,
             .materials = owner.mCommittedMaterials,
             .lights = owner.mCommittedLights,
+            .volumes = owner.mCommittedVolumes,
             .instanceMotionIDs = mMotionIDs};
 }
 
@@ -189,6 +193,29 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
     res.emissiveClusters = UploadTable(mEmissiveClusterBuffer, Span<GSEmissiveCluster>(emissiveClusters),
                                        res.emissiveClustersHash, owner.mLastUpdateResult.emissiveClusters,
                                        owner.mLastUpdateResult.emissiveClustersHash);
+    uint64_t boundsHash = FNV1a64(kFNV1a64OffsetBasis, tables.volumes.size());
+    for (auto const& volume : tables.volumes)
+    {
+        boundsHash = FNV1a64CombineBytes(boundsHash, &volume.boundsMin, sizeof(volume.boundsMin));
+        boundsHash = FNV1a64CombineBytes(boundsHash, &volume.boundsMax, sizeof(volume.boundsMax));
+        auto liveTexture = [&](uint32_t index)
+        { return index < mTexture3DSlots.size() && mTexture3DSlots[index].live; };
+        CHECK_MSG(liveTexture(volume.densityTexture) &&
+                      (volume.nextDensityTexture == UINT32_MAX || liveTexture(volume.nextDensityTexture)),
+                  "Volume requires live GPUScene 3D density textures");
+        for (int axis = 0; axis < 3; ++axis)
+        {
+            CHECK(std::isfinite(volume.boundsMin[axis]) && std::isfinite(volume.boundsMax[axis]) &&
+                  volume.boundsMax[axis] > volume.boundsMin[axis]);
+            CHECK(volume.albedo[axis] >= 0 && volume.albedo[axis] <= 1);
+        }
+        CHECK(volume.maxDensity >= 0 && volume.densityScale >= 0 &&
+              std::isfinite(volume.maxDensity * volume.densityScale));
+        CHECK(std::abs(volume.anisotropy) < 1 && volume.frameBlend >= 0 && volume.frameBlend <= 1);
+    }
+    res.volumesHash = FNV1a64(tables.volumes);
+    res.volumes = UploadTable(mVolumeBuffer, tables.volumes, res.volumesHash, owner.mLastUpdateResult.volumes,
+                              owner.mLastUpdateResult.volumesHash);
     res.instancesHash = FNV1a64(tables.instances);
     if (tables.instanceMotionIDs.empty())
         mInstanceHistoryHash = FNV1a64Combine(mInstanceHistoryHash, res.instancesHash);
@@ -241,12 +268,16 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
         lightBVH.globalLightIndices = UploadTable(mLightBVHGlobalIndexBuffer, Span<uint32_t>(bvh.globalLightIndices));
     }
 
+    mTLASDirty |= res.instancesHash != owner.mLastUpdateResult.instancesHash ||
+        res.lightsHash != owner.mLastUpdateResult.lightsHash || boundsHash != mVolumeBoundsHash;
+    mVolumeBoundsHash = boundsHash;
     owner.mLastUpdateResult = res;
     return res;
 }
 
 void GPUScene::UpdateUBO(RendererUBO& globals) const
 {
+    globals.volumes = mLastUpdateResult.volumes;
     globals.instances = mLastUpdateResult.instances;
     globals.previousPoses = mLastUpdateResult.previousPoses;
     globals.motionHistoryHeld = mImpl->mHoldMotionHistory;
@@ -293,8 +324,8 @@ void GPUScene::InvalidateGeometryHistory(GeometryHandle handle)
 
 uint64_t GPUScene::GetReprojectionHistoryKey() const
 {
-    return FNV1a64(mImpl->mInstanceHistoryHash, mLastUpdateResult.materialsHash,
-                   mLastUpdateResult.lightsHash, mImpl->mDynamicHistoryRevision);
+    return FNV1a64(mImpl->mInstanceHistoryHash, mLastUpdateResult.materialsHash, mLastUpdateResult.lightsHash,
+                   mLastUpdateResult.volumesHash, mImpl->mDynamicHistoryRevision);
 }
 
 void GPUScene::PrepareViewMotionHistory(RendererUBO& view, uint64_t& lastSample)

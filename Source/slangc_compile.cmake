@@ -12,7 +12,7 @@ endif()
 # Dependencies are accounted for using a depfile
 function(slangc_compile TARGET)
     set(options)
-    set(oneValueArgs SOURCE OUTPUT_DIR OUTPUT_NAME)
+    set(oneValueArgs SOURCE OUTPUT_DIR OUTPUT_NAME DEBUG_INFO)
     set(multiValueArgs DEFINES INCLUDE_DIRS CAPABILITIES COMPILE_OPTIONS)
     cmake_parse_arguments(ARG "${options}" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
 
@@ -26,11 +26,14 @@ function(slangc_compile TARGET)
     # https://www.khronos.org/assets/uploads/developers/presentations/Vulkan_BOF_Using_Slang_with_Vulkan_SIGG24.pdf
     # https://shader-slang.org/slang/user-guide/spirv-target-specific.html
     # https://shader-slang.org/docs/coming-from-hlsl/
+    if(NOT ARG_DEBUG_INFO)
+        set(ARG_DEBUG_INFO -g)
+    endif()
     if(NOT ARG_COMPILE_OPTIONS)
         set(ARG_COMPILE_OPTIONS
             -profile spirv_1_6
             -fvk-use-scalar-layout # Dense packing
-            -g # Debug info
+            ${ARG_DEBUG_INFO}
             -Wno-39001 # Ignore "explicit binding overlap"
             -Wno-41000 # Ignore "unreachable code detected"
             -Wno-41012 # Ignore "profile implicitly upgraded"

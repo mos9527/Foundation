@@ -129,6 +129,10 @@ RHIResourceFormat FTextureHeader::GetFormat() const
                 return B8G8R8A8Srgb;
             case DXGI_FORMAT_R32_FLOAT:
                 return R32SignedFloat;
+            case DXGI_FORMAT_R8_UNORM:
+                return R8Unorm;
+            case DXGI_FORMAT_R16_FLOAT:
+                return R16SignedFloat;
             case DXGI_FORMAT_R32G32_FLOAT:
                 return R32G32SignedFloat;
             case DXGI_FORMAT_R32G32B32A32_FLOAT:
@@ -191,6 +195,10 @@ uint32_t FTextureHeader::GetBpp() const
     using enum RHIResourceFormat;
     switch (GetFormat())
     {
+    case R8Unorm:
+        return 8;
+    case R16SignedFloat:
+        return 16;
     case R8G8B8A8Unorm:
     case R8G8B8A8Srgb:
     case B8G8R8A8Unrom:

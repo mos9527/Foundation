@@ -45,8 +45,6 @@ RWTexture2D<float4> sampledSpecularOutput;
 RWTexture2D<float4> environmentSpecularOutput;
 #endif
 
-static const uint kMeshMask = 0x01;
-static const uint kCurveMask = 0x04;
 static const uint kTileWidth = 16;
 static const uint kTileThreadCount = kTileWidth * kTileWidth;
 static const uint kTileLightCapacity = 256;
@@ -111,7 +109,7 @@ bool Shadowed(uint2 pixel, float3 p, float3 n, float3 wi, float distance)
         ray.TMax = lengthToEmitter - EPS_TMin;
     }
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
-    q.TraceRayInline(AS, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, kMeshMask | kCurveMask, ray);
+    q.TraceRayInline(AS, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, uint(GSRayMask::Geometry), ray);
     while (q.Proceed())
     {
         if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&

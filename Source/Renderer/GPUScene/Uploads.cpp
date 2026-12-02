@@ -364,6 +364,7 @@ void GPUScene::Details::UploadBatchEnd(UploadBatchState& state)
     {
         if (Geometry* geometry = ResolveGeometry(state.geometryHandles[i]))
         {
+            mTLASDirty = true;
             geometry->blas = state.geometryBLAS[i];
             geometry->state = ResourceState::Ready;
         }

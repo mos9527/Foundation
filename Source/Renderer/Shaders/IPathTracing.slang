@@ -14,6 +14,9 @@ import IPTCamera;
 #ifndef SHARC_UPDATE
 #define SHARC_UPDATE 0
 #endif
+#ifndef PT_VOLUMES
+#define PT_VOLUMES 0
+#endif
 
 // SER coherence hint layout:
 //   [7:6] hit class (miss, analytic light, triangle, curve)
@@ -26,8 +29,6 @@ static const uint kRayTypeBSSRDFQuery = 2u;
 static const uint32_t kLightInstanceBit = 1u << 23;
 static const uint32_t kGSInstanceTypeMesh = 0u;
 static const uint32_t kGSInstanceTypeCurve = 1u;
-static const uint kMeshMask = 0x01;
-static const uint kCurveMask = 0x04;
 
 [[SpecializationConstant]] uint kCompileOptions;
 
@@ -799,7 +800,7 @@ bool TraceShadowRay<S : ISampler>(float3 origin, float3 direction, float tMax, i
     ray.TMax = tMax;
 
     RayQuery<RAY_FLAG_SKIP_CLOSEST_HIT_SHADER | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
-    q.TraceRayInline(TLAS, RAY_FLAG_SKIP_CLOSEST_HIT_SHADER | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, kMeshMask | kCurveMask, ray);
+    q.TraceRayInline(TLAS, RAY_FLAG_SKIP_CLOSEST_HIT_SHADER | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, uint(GSRayMask::Geometry), ray);
 
     while (q.Proceed())
     {
@@ -952,6 +953,11 @@ LightLiSample SampleSceneLight(LightSampleContext ctx, float uc, float aliasU, f
     return LightLiSample();
 }
 
+#if PT_VOLUMES
+#define FOG_USE_TLAS 1
+#include "IFogVolume.slang"
+#endif
+
 bool SampleVisibleSceneLight<S : ISampler>(
     float3 position,
     float3 geometryNormal,
@@ -964,12 +970,22 @@ bool SampleVisibleSceneLight<S : ISampler>(
         return false;
 
     float3 shadowNormalFF = dot(Li.wi, geometryNormal) < 0.0f ? -geometryNormal : geometryNormal;
-    float3 shadowOrigin = OffsetRay(position, shadowNormalFF);
+    float3 shadowOrigin = position;
+    if (any(geometryNormal != 0.0f))
+        shadowOrigin = OffsetRay(position, shadowNormalFF);
     float shadowDistance = Li.dist;
     if (shadowDistance < INF)
         shadowDistance = max(EPS_TMin, shadowDistance - max(EPS_TMin, shadowDistance * 1e-4f));
     if (Li.useShadow && TraceShadowRay(shadowOrigin, Li.wi, shadowDistance, rng))
-        Li.pdf = 0.0f;
+        return false;
+#if PT_VOLUMES
+    PCG tracking = PCG(float4(shadowOrigin, rng.sample()));
+    uint samples = max(1u, globalParams.ptFogShadowSamples);
+    float total = 0;
+    for (uint i = 0; i < samples; ++i)
+        total += FogTransmittance(shadowOrigin, Li.wi, Li.dist, tracking);
+    Li.Li *= total / float(samples);
+#endif
 
     return Li.pdf > EPS;
 }
@@ -1259,6 +1275,10 @@ bool AddAnalyticLightHitEmission(
                 lastLightCtx, hit.lightIndex,
                 (kCompileOptions & uint32_t(PTCompileOptionsBits.LightSamplerUniform)) != 0u);
             mis = BalanceHeuristic(1, lastSamplePDF, 1, pLightSelection * pdfLi);
+#if PT_VOLUMES
+            if (all(lastLightCtx.ns == 0.0f))
+                mis = PowerHeuristic(1, lastSamplePDF, 1, pLightSelection * pdfLi);
+#endif
         }
         float3 contrib = beta * Le * mis;
         bool direct = bounce == 0;

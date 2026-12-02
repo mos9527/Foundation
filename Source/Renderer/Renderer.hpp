@@ -94,6 +94,10 @@ struct RendererUBO
     GSOffsetCount previousPoses{};
     uint32_t motionHistoryHeld{};
     float2 previousRasterJitterNDC{};
+    uint32_t fogViewSteps{48u}; // Midpoint integration from the camera to the first surface.
+    uint32_t fogShadowSteps{6u}; // Midpoint integration along each preview light segment.
+    GSOffsetCount volumes;
+    uint32_t ptFogShadowSamples{1u}; // Independent ratio-tracking estimates per visible light sample.
 };
 
 struct PostprocessUBO
@@ -233,6 +237,8 @@ struct RendererResources
     bool updatePassScheduled{false};
     // A separate, synchronized scene graph may prepare the TLAS for several cameras.
     bool accelerationStructuresPrepared{false};
+    // Rebuild the graph when crossing between empty and populated volume tables to select the PT variant.
+    ResourceHandle volumeBuffer{kInvalidHandle};
 };
 
 [[nodiscard]] RendererResources CreateGPUSceneRendererResources(Renderer* renderer, GPUScene* scene);
