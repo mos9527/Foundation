@@ -8,21 +8,25 @@ slangc_compile(Shader_DynamicFoliage
 )
 
 add_library(Example_Renderer STATIC Examples.cpp)
-target_link_libraries(Example_Renderer PUBLIC Example_Common Foundation_GPUScene Foundation_Rasterizer Foundation_ProgressivePathtracer Foundation_RealtimePathtracer)
+target_link_libraries(Example_Renderer PUBLIC Example_Common Foundation_AssetImporter Foundation_GPUScene Foundation_Rasterizer Foundation_ProgressivePathtracer Foundation_RealtimePathtracer)
 target_include_directories(Example_Renderer PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+
+add_example(ExampleRenderer_Gltf "Gltf.cpp")
+target_link_libraries(ExampleRenderer_Gltf PRIVATE Example_Renderer)
+add_dependencies(ExampleRenderer_Gltf Foundation_Shaders Shader_PostprocessBasic)
 
 add_example(ExampleRenderer_Dynamic "Dynamic.cpp")
 target_link_libraries(ExampleRenderer_Dynamic PUBLIC Example_Common Example_Renderer)
 add_dependencies(ExampleRenderer_Dynamic Foundation_Shaders Shader_PostprocessBasic Shader_DynamicFoliage)
 
-add_example(ExampleRenderer_Volume "Volume.cpp")
-target_link_libraries(ExampleRenderer_Volume PRIVATE Example_Renderer)
-add_dependencies(ExampleRenderer_Volume Foundation_Shaders Shader_PostprocessBasic)
-
-target_link_libraries(ExampleRenderer_Volume PRIVATE Foundation_VolumeDensityBake)
-if(NOT CMAKE_CROSSCOMPILING)
-    add_executable(VolumeBake VolumeBake.cpp)
-    target_link_libraries(VolumeBake PRIVATE Foundation_VolumeDensityBake)
+if(TARGET Foundation_VolumeDensityBake)
+    add_example(ExampleRenderer_Volume "Volume.cpp")
+    target_link_libraries(ExampleRenderer_Volume PRIVATE Example_Renderer Foundation_VolumeDensityBake)
+    add_dependencies(ExampleRenderer_Volume Foundation_Shaders Shader_PostprocessBasic)
+    if(NOT CMAKE_CROSSCOMPILING)
+        add_executable(VolumeBake VolumeBake.cpp)
+        target_link_libraries(VolumeBake PRIVATE Foundation_VolumeDensityBake)
+    endif()
 endif()
 
 if (FOUNDATION_WITH_JOLT_EXAMPLES) 

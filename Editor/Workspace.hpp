@@ -5,6 +5,7 @@
 #include "Console.hpp"
 #include "SceneIcons.hpp"
 #include "View.hpp"
+#include "AssetLoad.hpp"
 namespace Editor
 {
     enum FileEvent
@@ -32,12 +33,29 @@ namespace Editor
         UniquePtr<VulkanApplication> app;
         RHIApplicationScopedHandle<RHIDevice> device;
         UniquePtr<PipelineCache> pipelineCache;
-        UniquePtr<JobSystem> jobs;
+        UniquePtr<JobSystem> jobs, importJobs;
         RHIDeviceScopedHandle<RHISurface> surface;
         RHIDeviceScopedHandle<RHISwapchain> swapchain;
         UniquePtr<Presenter> presenter;
         UniquePtr<Renderer> composite, prepare;
         UniquePtr<Scene> scene;
+        std::deque<std::unique_ptr<AssetLoad>> loads;
+        std::unique_ptr<GPUSceneBuffers::Retirement> viewRetirement;
+        struct GraphFeatures
+        {
+            bool dynamicMeshes{}, dynamicTextures{}, curves{}, volumes{};
+            RHIAccelerationStructure* tlas{};
+            uint32_t textures2D{}, textures3D{};
+            bool operator==(GraphFeatures const&) const = default;
+        } graphFeatures;
+        uint64_t documentGeneration{};
+        size_t viewCheckpoint{};
+        Array<TextureHandle, 3> environmentHandles{};
+        void AdvanceLoads();
+        void DrawLoading();
+        void PublishLoad(AssetLoad& load);
+        void StartLoad(std::unique_ptr<AssetLoad> load);
+        void ConfigureViews(bool append);
         static constexpr int poseView = 0;
         // Render graph passes retain pointers into their CameraView.
         Map<int, CameraView> views{GLOBAL_ALLOC};

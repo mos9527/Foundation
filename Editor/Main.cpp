@@ -61,6 +61,9 @@ namespace Editor
                           .readyQueueSize = 4096,
                           .allocator = GLOBAL_ALLOC,
                           .name = "Editor"});
+        // Renderer waits can execute jobs on the calling thread. Keep file import off that pool.
+        importJobs = ConstructUnique<JobSystem>(GLOBAL_ALLOC, JobSystemDesc{.workerCount = 1, .maxJobs = 1024,
+            .maxBarriers = 16, .readyQueueSize = 1024, .allocator = GLOBAL_ALLOC, .name = "Asset import"});
         Swapchain();
         presenter = ConstructUnique<Presenter>(GLOBAL_ALLOC, device.Get(), swapchain, GLOBAL_ALLOC);
         RendererDesc desc{.asyncCompute = false, .threadCount = 0, .sharedPipelineCache = pipelineCache.get()};
@@ -80,45 +83,66 @@ namespace Editor
         first.pipeline = device->GetCapabilities().raytracingInline ? Pipeline::Progressive : Pipeline::Raster;
         auto empty = ConstructUnique<Scene>(GLOBAL_ALLOC, device.Get(), jobs.get());
         empty->name = "Untitled";
-        empty->Commit(true);
+        viewRetirement = std::make_unique<GPUSceneBuffers::Retirement>(device.Get(), GLOBAL_ALLOC);
+        empty->Commit();
         Replace(std::move(empty));
     }
     void Workspace::Replace(UniquePtr<Scene> next, bool append)
     {
-        device->WaitIdle();
-        if (renderCamera >= 0)
-            renderMessage = "The scene changed. Start a new image render.";
-        still.reset();
-        renderPath.clear();
-        for (auto& [id, v] : views)
-        {
-            v.Destroy();
-            v.metered = {};
-            v.focusHoverStart = -1;
-            v.rebuild = true;
-        }
-        prepare.reset();
         scene = std::move(next);
         scene->sceneIconTexture = scene->gpu->GetTexture2DPool()->Allocate(sceneIcons.view.Get());
-        RendererDesc desc{.asyncCompute = false, .threadCount = 0, .sharedPipelineCache = pipelineCache.get()};
-        prepare = ConstructUnique<Renderer>(GLOBAL_ALLOC, desc, device, RHIDeviceHandle<RHISwapchain>{}, jobs.get(),
-                                            GLOBAL_ALLOC);
-        prepare->BeginSetup();
-        auto resources = CreateGPUSceneRendererResources(prepare.get(), scene->gpu.get());
-        BuildGPUSceneUpdatePass(prepare.get(), resources);
-        if (resources.tlas != kInvalidHandle)
-            BuildGPUSceneAccelerationStructureUpdatePass(prepare.get(), resources);
-        else
-            prepare->CreatePass(
-                "Publish scene", RHIDeviceQueueType::Graphics, 0,
-                [=](PassHandle p, Renderer* g)
-                {
-                    if (resources.hasDynamicGeometry)
-                        g->BindBufferShaderRead(p, resources.dynamicPrimitiveBuffer,
-                                                RHIPipelineStageBits::VertexShader);
-                },
-                FRecordDefault{});
-        prepare->EndSetup();
+        ConfigureViews(append);
+    }
+    void Workspace::ConfigureViews(bool append)
+    {
+        if (renderCamera >= 0)
+            renderMessage = "The scene changed. Start a new image render.";
+        if (still && still->graph && viewCheckpoint)
+            still->graph->ReleaseAfterGPUCompletion();
+        still.reset();
+        renderPath.clear();
+        auto& gpu = *scene->gpu;
+        GraphFeatures features{gpu.HasDynamicGeometry(), gpu.HasDynamicTextures(), gpu.HasCurveGeometry(),
+                               !scene->volumes.empty(), gpu.GetTLAS(), gpu.GetTexture2DPool()->GetStats().capacity,
+                               gpu.GetTexture3DPool()->GetStats().capacity};
+        bool rebuild = !prepare || features != graphFeatures;
+        graphFeatures = features;
+        CancelPicks();
+        for (auto& [id, v] : views)
+        {
+            v.reset = true;
+            v.metered = {};
+            v.focusHoverStart = -1;
+            if (rebuild)
+            {
+                if (v.graph && viewCheckpoint) v.graph->ReleaseAfterGPUCompletion();
+                v.Destroy();
+                v.rebuild = true;
+            }
+        }
+        if (rebuild)
+        {
+            if (prepare && viewCheckpoint) prepare->ReleaseAfterGPUCompletion();
+            RendererDesc desc{.asyncCompute = false, .threadCount = 0, .sharedPipelineCache = pipelineCache.get()};
+            prepare = ConstructUnique<Renderer>(GLOBAL_ALLOC, desc, device, RHIDeviceHandle<RHISwapchain>{}, jobs.get(),
+                                                GLOBAL_ALLOC);
+            prepare->BeginSetup();
+            auto resources = CreateGPUSceneRendererResources(prepare.get(), scene->gpu.get());
+            BuildGPUSceneUpdatePass(prepare.get(), resources);
+            if (resources.tlas != kInvalidHandle)
+                BuildGPUSceneAccelerationStructureUpdatePass(prepare.get(), resources);
+            else
+                prepare->CreatePass(
+                    "Publish scene", RHIDeviceQueueType::Graphics, 0,
+                    [=](PassHandle p, Renderer* g)
+                    {
+                        if (resources.hasDynamicGeometry)
+                            g->BindBufferShaderRead(p, resources.dynamicPrimitiveBuffer,
+                                                    RHIPipelineStageBits::VertexShader);
+                    },
+                    FRecordDefault{});
+            prepare->EndSetup();
+        }
         // Publish initial geometry before any input can schedule the next CPU deformation.
         prepare->BeginExecute();
         SubmitEditorGraph(*prepare);
@@ -145,75 +169,12 @@ namespace Editor
         {
             v.lastSceneCamera = -1;
             v.BindCamera(id != poseView && !scene->cameras.empty() ? 0 : -1);
+            int previousLUT = v.viewLUT;
             v.viewLUT = scene->sdrViewLUT >= 0
                 ? scene->sdrViewLUT
                 : Postprocess::GetDefaultViewLUTIndex(Postprocess::ViewLUTDomain::SDR);
+            v.rebuild |= v.viewLUT != previousLUT;
         }
-    }
-    void Workspace::Open(char const* path, FileEvent event)
-    {
-        if (event == environmentPathEvent)
-        {
-            device->WaitIdle();
-            if (scene->LoadEnvironmentMap(path, error))
-            {
-                dirty = true;
-                for (auto& [id, view] : views)
-                    view.reset = true;
-            }
-            return;
-        }
-        auto const* ext = std::strrchr(path, '.');
-        if (ext && SDL_strcasecmp(ext, ".vdb") == 0)
-        {
-            error = "This is an OpenVDB file. Convert its density grid to NanoVDB (.nvdb) to import it.";
-            return;
-        }
-        bool volume = event == importVolumeEvent ||
-            (ext && (SDL_strcasecmp(ext, ".nvdb") == 0 || SDL_strcasecmp(ext, ".nanovdb") == 0));
-        bool append = volume || event == appendSceneEvent;
-        bool frameVolume = volume && scene->order.empty();
-        int firstNode = int(scene->nodes.size());
-        SceneData incoming;
-        if (!(volume ? incoming.LoadVolume(path, error) : incoming.Load(path, error)))
-            return;
-        auto next = ConstructUnique<Scene>(GLOBAL_ALLOC, device.Get(), jobs.get());
-        if (append)
-        {
-            // Keep the live CPU and GPU snapshot usable until all incoming resources are ready.
-            static_cast<SceneData&>(*next) = *scene;
-            next->Append(std::move(incoming));
-        }
-        else
-            static_cast<SceneData&>(*next) = std::move(incoming);
-        bool source = append ? solo : next->tracks.empty() && !next->clips.empty();
-        float time = append ? (source ? clipTime : playhead) : (source ? next->clips.front().start : 0.f);
-        if (next->Upload(error, time, source && !next->clips.empty() ? (append ? clip : 0) : -1))
-        {
-            Replace(std::move(next), append);
-            if (volume)
-            {
-                SelectNode(firstNode, false);
-                if (frameVolume)
-                    FrameSelected(true);
-            }
-        }
-    }
-    void Workspace::RebakeVolume(SceneVolume& volume)
-    {
-        auto next = volume;
-        if (!next.Bake(error))
-            return;
-        device->WaitIdle();
-        if (scene->gpu->Upload(*next.density, next.texture, scene->nodes[next.node].name.c_str()) !=
-            GPUScene::Result::Ready)
-        {
-            error = "Could not upload the rebaked density texture.";
-            return;
-        }
-        volume = std::move(next);
-        error.clear();
-        dirty = true;
     }
     void Workspace::Frame(float dt)
     {
@@ -225,7 +186,7 @@ namespace Editor
             resize = true;
             return;
         }
-        if (playing && !still)
+        if (playing && !still && !viewCheckpoint)
         {
             float& time = solo ? clipTime : playhead;
             float begin = solo ? scene->clips[clip].start : 0, end = solo ? scene->clips[clip].end : scene->Duration();
@@ -258,15 +219,21 @@ namespace Editor
         ImGui::NewFrame();
         for (auto& [id, v] : views)
             v.visible = false;
-        Draw();
+        if (viewCheckpoint)
+            DrawLoading();
+        else
+        {
+            Draw();
+            DrawLoading();
+        }
         bool changedPose = dirty;
-        if (dirty)
+        if (dirty && !viewCheckpoint)
         {
             scene->Evaluate(solo ? clipTime : playhead, solo ? clip : -1);
-            scene->Commit(false);
+            scene->Commit();
             dirty = false;
         }
-        if (changedPose || settleHistory)
+        if (!viewCheckpoint && (changedPose || settleHistory))
         {
             prepare->BeginExecute();
             SubmitEditorGraph(*prepare);
@@ -285,7 +252,8 @@ namespace Editor
                 v.pickForMenu = false;
             }
         }
-        AdvanceImageRender();
+        if (!viewCheckpoint)
+            AdvanceImageRender();
         SubmitEditorGraph(*composite);
         auto present = presenter->Present(composite->GetRenderCompleteSemaphore().Get());
         if (present != RHISwapchainResult::Success || status == RHISwapchainResult::Suboptimal)
@@ -293,12 +261,20 @@ namespace Editor
     }
     void Workspace::Shutdown()
     {
+        for (auto& load : loads)
+            load->cancelled = true;
+        importJobs->Join();
+        importJobs.reset();
+        scene->gpu->Join();
+        loads.clear();
+
         device->WaitIdle();
         still.reset();
         for (auto& [id, v] : views)
             v.Destroy();
         prepare.reset();
         scene.reset();
+        viewRetirement.reset();
         composite.reset();
         presenter.reset();
         sceneIcons.Reset();
@@ -390,6 +366,7 @@ int main(int argc, char** argv)
         }
         if (!editor.running)
             break;
+        editor.AdvanceLoads();
         if (SDL_GetWindowFlags(editor.window) & SDL_WINDOW_MINIMIZED)
         {
             SDL_Delay(25);
@@ -399,7 +376,7 @@ int main(int argc, char** argv)
         uint64_t now = SDL_GetTicksNS();
         editor.Frame(std::min(.1f, float(now - last) * 1e-9f));
         last = now;
-        if (frames > 0)
+        if (frames > 0 && editor.loads.empty())
             --frames;
     }
     editor.Shutdown();

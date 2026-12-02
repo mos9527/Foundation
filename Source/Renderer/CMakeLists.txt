@@ -1,11 +1,5 @@
 cmake_minimum_required(VERSION 3.26)
 
-# Used by GPUScene serialize/deserialization, the texture pipeline, and the mesh pipeline
-FetchContent_MakeAvailable(stb)
-FetchContent_MakeAvailable(lz4)
-FetchContent_MakeAvailable(bc7enc)
-FetchContent_MakeAvailable(meshoptimizer)
-
 include(slangc_compile)
 set(nrd_available OFF)
 if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.30)
@@ -60,17 +54,10 @@ add_library(Foundation_GPUScene STATIC
     GeometryMotion.cpp
     FogVolume.cpp
     LightBVH.cpp
-    Mesh.cpp
     Postprocess.cpp
     PostprocessStack.cpp
     MotionBlur.cpp
-    Precompute.cpp
     Renderer.cpp
-    Serialization.cpp
-    Texture.cpp
-    "${lz4_SOURCE_DIR}/lib/lz4.c"
-    "${lz4_SOURCE_DIR}/lib/xxhash.c"
-    "${bc7enc_SOURCE_DIR}/bc7enc.c"
 )
 add_custom_target(Foundation_RendererData
     COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different
@@ -84,15 +71,10 @@ target_link_libraries(Foundation_GPUScene PUBLIC
     Foundation_Math
     Foundation_RenderCore
     Foundation_RHICore
-    ThirdParty_STB
-    meshoptimizer
+    Foundation_ResourceData
 )
 target_include_directories(Foundation_GPUScene PUBLIC
     ..
-    "${stb_SOURCE_DIR}"
-    "${lz4_SOURCE_DIR}/lib"
-    "${bc7enc_SOURCE_DIR}"
-    "${meshoptimizer_SOURCE_DIR}/demo"
 )
 add_library(Foundation_Rasterizer STATIC
     Rasterizer.cpp

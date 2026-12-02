@@ -1,0 +1,167 @@
+// Minimal rest-pose glTF viewer. Usage: ExampleRenderer_Gltf model.glb [--frames=N]
+#include <Asset/Importer/Curve.hpp>
+#include <Asset/Importer/Gltf.hpp>
+#include <Asset/Importer/Mesh.hpp>
+#include <argh.h>
+#include "Examples.hpp"
+
+namespace
+{
+    struct Geometry
+    {
+        GeometryHandle handle{};
+        FSerializedMesh mesh{GLOBAL_ALLOC};
+        FSerializedCurve curve{};
+        Vector<unsigned char> bytes{GLOBAL_ALLOC};
+    };
+
+    bool Show(Asset::FImportedScene& scene, SDL_Window* window, ExampleVulkanContext& ctx, int frames)
+    {
+        Vector<Geometry> geometry(scene.meshes.size(), GLOBAL_ALLOC);
+        Vector<FSerializedTexture> textures(GLOBAL_ALLOC);
+        Vector<TextureHandle> handles(scene.textures.size(), GLOBAL_ALLOC);
+        textures.reserve(scene.textures.size());
+        GPUScene gpu(ctx.device.Get(), ctx.jobs.get(), GLOBAL_ALLOC, {});
+        gpu.GetTexture2DPool()->Reserve(uint32_t(gpu.GetTexture2DPool()->GetStats().activeBindings + handles.size()));
+        for (size_t i = 0; i < handles.size(); ++i)
+        {
+            auto const& image = *scene.textures[i].image;
+            textures.push_back(SerializedFromTexture(image));
+            FBlobDeserializer blobs(image.bytes);
+            if (gpu.Upload(&blobs, textures.back(), handles[i]) != GPUScene::Result::InProgress)
+                return false;
+        }
+        for (size_t i = 0; i < geometry.size(); ++i)
+        {
+            auto& src = scene.meshes[i];
+            auto& dst = geometry[i];
+            GPUScene::Result result;
+            if (src.curve)
+            {
+                if (!Asset::PackCurve(*src.curve, dst.curve, dst.bytes))
+                    return false;
+                FBlobDeserializer blobs(dst.bytes);
+                result = gpu.Upload(&blobs, dst.curve, dst.handle);
+            }
+            else
+            {
+                auto packed = Asset::PackMesh(src);
+                dst.mesh = std::move(packed.first);
+                dst.bytes = std::move(packed.second);
+                FBlobDeserializer blobs(dst.bytes);
+                result = gpu.Upload(&blobs, dst.mesh, dst.handle);
+            }
+            if (result != GPUScene::Result::InProgress)
+                return false;
+        }
+        ExampleInputState input;
+        while (gpu.Poll(0) == GPUScene::Result::InProgress)
+        {
+            if (Examples_PollEvents(window, ctx, input))
+                return true;
+            SDL_Delay(1);
+        }
+        for (auto h : handles)
+            if (gpu.Query(h) != GPUScene::Result::Ready)
+                return false;
+        for (auto const& g : geometry)
+            if (gpu.Query(g.handle) != GPUScene::Result::Ready)
+                return false;
+        auto tables = gpu.BeginScene(uint32_t(scene.instances.size()), uint32_t(scene.materials.size()), 2);
+        for (size_t i = 0; i < scene.materials.size(); ++i)
+        {
+            tables.materials[i] = scene.materials[i];
+            Asset::RemapTextures(tables.materials[i], [&](uint32_t index) { return handles[index].index; });
+        }
+        for (int i : scene.order)
+        {
+            auto& n = scene.nodes[i];
+            n.world = (n.parent >= 0 ? scene.nodes[n.parent].world : mat4(1)) * n.rest.Matrix();
+        }
+        auto bounds = FSerializedBounds::Empty();
+        for (size_t i = 0; i < scene.instances.size(); ++i)
+        {
+            auto const& instance = scene.instances[i];
+            auto world = scene.nodes[instance.node].world;
+            auto t = Asset::Transform::FromMatrix(world);
+            auto const& mesh = scene.meshes[instance.mesh];
+            tables.instances[i] = {.transform = t.position,
+                                   .rotation = t.rotation,
+                                   .scale = t.scale,
+                                   .materialIndex = uint32_t(instance.material),
+                                   .resourceIndex = geometry[instance.mesh].handle.index,
+                                   .type = mesh.curve ? kGSInstanceTypeCurve : kGSInstanceTypeMesh};
+            auto box = mesh.curve ? mesh.curve->bounds : geometry[instance.mesh].mesh.bounds;
+            for (int mask = 0; mask < 8; ++mask)
+                bounds += float3(world *
+                                 float4(mask & 1 ? box.max.x : box.min.x, mask & 2 ? box.max.y : box.min.y,
+                                        mask & 4 ? box.max.z : box.min.z, 1));
+        }
+        tables.lights[0] = {.flags = kGSLightTypeEnvironment, .color = float3(.5f), .power = 1};
+        tables.lights[1] = {.flags = kGSLightTypeDirectional,
+                            .color = float3(1),
+                            .power = 3,
+                            .direction = normalize(float3(1, -2, -1))};
+        gpu.EndScene(tables);
+        FExampleOrbitCamera camera{.center = (bounds.min + bounds.max) * .5f,
+                                   .radius = std::max(.1f, length(bounds.max - bounds.min) * 1.4f)};
+        RendererUBO ubo{};
+        RendererConfig cfg{};
+        uint64_t previous = SDL_GetTicksNS();
+        while (frames != 0)
+        {
+            Examples_BeginFrameInput(input);
+            if (Examples_PollEvents(window, ctx, input))
+                break;
+            uint64_t now = SDL_GetTicksNS();
+            camera.Update(input, float(now - previous) * 1e-9f);
+            previous = now;
+            if (input.wantResizeOrRebuild)
+            {
+                Examples_ResetRenderer(ctx);
+                auto* r = ctx.renderer.get();
+                r->BeginSetup();
+                cfg.renderExtent = Examples_RenderExtent(r->GetSwapchainExtent());
+                auto resources = CreateGPUSceneRendererResources(r, &gpu);
+                BuildGPUSceneUpdatePass(r, resources);
+                RendererOutputs out;
+                Example_BuildExampleRenderer(ExampleRenderer::Raster, r, &ubo, resources, cfg, out);
+                Examples_BuildTonemappingPass(r, &ubo, out, true);
+                r->EndSetup();
+                input.wantResizeOrRebuild = false;
+            }
+            gpu.UpdateUBO(ubo);
+            Examples_UpdateCameraUBO(ubo, ctx.renderer.get(), camera, cfg);
+            Examples_NewFrame(window, ctx);
+            if (frames > 0)
+                --frames;
+        }
+        return true;
+    }
+} // namespace
+
+int main(int argc, char** argv)
+{
+    if (argc < 2)
+    {
+        std::fprintf(stderr, "Usage: ExampleRenderer_Gltf model.gltf [--frames=N]\n");
+        return 1;
+    }
+    Asset::FImportedScene scene;
+    String error;
+    if (!Asset::ImportGltf(argv[1], scene, error) || scene.instances.empty())
+    {
+        std::fprintf(stderr, "Could not load geometry from %s. %s\n", argv[1], error.c_str());
+        return 1;
+    }
+    argh::parser args(argc, argv);
+    int frames = -1;
+    args("frames", -1) >> frames;
+    SDL_Window* window =
+        SDL_CreateWindow(FOUNDATION_APPLICATION_TITLE("glTF viewer"), 960, 640, Examples_SDLWindowFlagsVulkan);
+    CHECK(window);
+    auto ctx = Examples_InitVulkan(window, argc, argv);
+    bool ok = Show(scene, window, ctx, frames);
+    Examples_DestroyVulkan(window, ctx);
+    return ok ? 0 : 1;
+}

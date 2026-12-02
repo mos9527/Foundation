@@ -1,0 +1,56 @@
+#pragma once
+#include <Asset/Importer/VolumeDensityBake.hpp>
+#include <Renderer/GPUScene/GPUSceneBuffer.hpp>
+#include <atomic>
+#include <deque>
+#include <memory>
+#include "Scene.hpp"
+
+namespace Editor
+{
+    struct AssetLoad
+    {
+        enum class Kind
+        {
+            Open,
+            Append,
+            Volume,
+            Rebake,
+            Environment
+        };
+        Kind kind;
+        String path;
+        Asset::VolumeImportOptions options;
+        uint64_t document{};
+        int targetNode{-1};
+        JobHandle job;
+        std::atomic<bool> cancelled{};
+        std::atomic<char const*> stage{"Reading asset"};
+        String error;
+        SceneData data;
+
+        struct Texture
+        {
+            FTexture const* image;
+            FSerializedTexture descriptor;
+            TextureHandle handle{};
+        };
+        struct Geometry
+        {
+            Vector<unsigned char> bytes{GLOBAL_ALLOC};
+            FSerializedMesh mesh{GLOBAL_ALLOC};
+            FSerializedCurve curve{};
+        };
+        Vector<Texture> textures{GLOBAL_ALLOC};
+        Vector<Geometry> geometry{GLOBAL_ALLOC};
+        FEnvironmentLighting lighting;
+        size_t environmentStart{}, submitted{}, ready{};
+        bool reserved{};
+        explicit AssetLoad(Kind kind, char const* path) : kind(kind), path(path) {}
+        size_t Total() const { return textures.size() + geometry.size(); }
+        void Prepare(bool meshShaders);
+        bool NeedsMoreDescriptors(GPUScene& gpu) const;
+        bool Submit(GPUScene& gpu);
+        void Discard(GPUScene& gpu);
+    };
+} // namespace Editor

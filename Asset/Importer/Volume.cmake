@@ -19,7 +19,7 @@ endif()
 add_library(Foundation_VolumeDensityBake STATIC VolumeDensityBake.cpp)
 target_include_directories(Foundation_VolumeDensityBake SYSTEM PRIVATE "${nanovdb_SOURCE_DIR}/nanovdb")
 target_compile_definitions(Foundation_VolumeDensityBake PRIVATE NANOVDB_USE_ZIP)
-target_link_libraries(Foundation_VolumeDensityBake PUBLIC Foundation_GPUScene PRIVATE ${volume_zlib})
+target_link_libraries(Foundation_VolumeDensityBake PUBLIC Foundation_Asset PRIVATE ${volume_zlib})
 if(MSVC)
     # NanoVDB and its input streams report read failures with C++ exceptions.
     # Undo the engine-wide MSVC STL override for this importer and its PCH.

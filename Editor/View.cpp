@@ -1,3 +1,4 @@
+#include <Asset/Importer/Texture.hpp>
 #include "View.hpp"
 #include <RenderUtils/PSFullscreen.hpp>
 #include <Renderer/ProgressivePathtracer.hpp>

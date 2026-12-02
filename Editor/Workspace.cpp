@@ -98,7 +98,10 @@ namespace Editor
 
     void Workspace::DeleteSelected()
     {
-        auto cameraMap = scene->DeleteSubtree(selected);
+        Vector<GeometryHandle> removedGeometry(GLOBAL_ALLOC);
+        Vector<TextureHandle> removedDensity(GLOBAL_ALLOC);
+        auto cameraMap = scene->DeleteSubtree(selected, removedGeometry, removedDensity);
+        scene->gpu->Retire(std::move(removedGeometry), std::move(removedDensity));
         for (auto& [id, view] : views)
         {
             if (view.sceneCamera >= 0)
@@ -369,10 +372,13 @@ namespace Editor
                 }
                 ImGui::EndMenuBar();
             }
-            if (animation)
-                DrawViewport(poseView);
-            else
-                DrawPanes(panes, ImGui::GetCursorScreenPos(), ImGui::GetContentRegionAvail());
+            if (loads.empty() || !scene->order.empty())
+            {
+                if (animation)
+                    DrawViewport(poseView);
+                else
+                    DrawPanes(panes, ImGui::GetCursorScreenPos(), ImGui::GetContentRegionAvail());
+            }
         }
         ImGui::End();
         ImGui::PopStyleVar();
@@ -634,7 +640,8 @@ namespace Editor
         if (v.rebuild || !v.graph || size.x != v.extent.x || size.y != v.extent.y ||
             v.UsesPostDepthOfField(*scene) != v.builtPostDepthOfField)
         {
-            device->WaitIdle();
+            if (v.graph)
+                device->WaitIdle();
             v.Build(device, *pipelineCache, jobs.get(), *scene, size);
             if (focused == i)
                 selectedPass = -1;
@@ -942,7 +949,7 @@ namespace Editor
             if (ImGui::BeginMenuBar())
             {
                 ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_PlotLines), PSI_BULLET);
-                ImGui::TextUnformatted("Scene ready");
+                ImGui::TextUnformatted(loads.empty() ? "Scene ready" : "Loading asset");
                 ImGui::Separator();
                 if (selected >= 0)
                     ImGui::TextDisabled("%s  /  %s", scene->name.c_str(), scene->nodes[selected].name.c_str());

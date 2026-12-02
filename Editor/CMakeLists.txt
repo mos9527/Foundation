@@ -5,14 +5,18 @@ FetchContent_Declare(imguizmo
 )
 FetchContent_MakeAvailable(imguizmo)
 add_executable(Editor WIN32
-    Main.cpp Scene.cpp Import.cpp View.cpp Workspace.cpp Hierarchy.cpp Timeline.cpp Inspector.cpp Analysis.cpp
+    Main.cpp AssetLoad.cpp Scene.cpp Import.cpp View.cpp Workspace.cpp Hierarchy.cpp Timeline.cpp Inspector.cpp Analysis.cpp
     Style.cpp Shading.cpp Console.cpp Diagnostics.cpp SceneIcons.cpp LightGizmos.cpp Navigation.cpp RenderImage.cpp
     MaterialPresets.cpp
     "${imguizmo_SOURCE_DIR}/ImGuizmo.cpp"
 )
 target_include_directories(Editor PRIVATE "${imguizmo_SOURCE_DIR}")
-target_link_libraries(Editor PRIVATE ThirdParty_ImGui ThirdParty_STB cgltf Foundation_Rasterizer Foundation_RealtimePathtracer
-    Foundation_ProgressivePathtracer Foundation_RenderUtils Foundation_VolumeDensityBake)
+target_link_libraries(Editor PRIVATE ThirdParty_ImGui ThirdParty_STB Foundation_AssetImporter Foundation_Rasterizer Foundation_RealtimePathtracer
+    Foundation_ProgressivePathtracer Foundation_RenderUtils)
+if(TARGET Foundation_VolumeDensityBake)
+    target_link_libraries(Editor PRIVATE Foundation_VolumeDensityBake)
+    target_compile_definitions(Editor PRIVATE FOUNDATION_EDITOR_VOLUME_IMPORT=1)
+endif()
 FetchContent_GetProperties(imgui SOURCE_DIR editor_imgui_source_dir)
 configure_file("${editor_imgui_source_dir}/misc/fonts/Roboto-Medium.ttf" "${DERIVED_DATA_DIR}/Fonts/Roboto-Medium.ttf" COPYONLY)
 configure_file("Data/Icons/SceneIcons.png" "${DERIVED_DATA_DIR}/Icons/SceneIcons.png" COPYONLY)

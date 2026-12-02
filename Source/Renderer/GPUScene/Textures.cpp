@@ -25,30 +25,6 @@ uint32_t GPUScene::Details::GetTextureUploadAlignment(FTextureHeader const& meta
     return alignment;
 }
 
-static FSerializedTexture SerializedFromTexture(FTexture const& source, Allocator* alloc)
-{
-    FSerializedTexture adaptor(alloc);
-    adaptor.magic = source.magic;
-    adaptor.header = source.header;
-    adaptor.header10 = source.header10;
-    uint32_t const layers = adaptor.GetNumLayers();
-    uint32_t const mips = adaptor.GetNumMips();
-    adaptor.subresources.resize(static_cast<size_t>(layers) * mips);
-    const unsigned char* base = source.bytes.data();
-    for (uint32_t layer = 0; layer < layers; ++layer)
-        for (uint32_t mip = 0; mip < mips; ++mip)
-        {
-            Span<unsigned char> sub = source.GetSubresource(mip, layer);
-            FBlobRef ref{};
-            ref.offset = static_cast<uint64_t>(sub.data() - base);
-            ref.storedSize = sub.size_bytes();
-            ref.decodedSize = sub.size_bytes();
-            ref.codec = FBlobCodec::None;
-            adaptor.subresources[adaptor.GetSubresourceIndex(layer, mip)] = ref;
-        }
-    return adaptor;
-}
-
 size_t GPUScene::Details::StageTextureSubresource(ImmediateUpload::UploadBatch* batch, FSerializedTexture const& source,
                                              RHITexture* texture, uint32_t layer, uint32_t mip,
                                              Vector<BlobCopyTask>& outWrites)
@@ -225,75 +201,27 @@ void GPUScene::Details::FreeTextureSlot(bool is3D, uint32_t slot)
 
 GPUScene::Result GPUScene::Details::UploadEnvironmentMap(FTexture const& source)
 {
-    uint32_t width = source.GetWidth();
-    uint32_t height = source.GetHeight();
-    Span<const unsigned char> data = source.GetSubresource(0, 0);
-    const float4* pixels = reinterpret_cast<const float4*>(data.data());
-
-    Vector<float> f(width * height, mAllocator);
-    size_t const grain = std::max<size_t>(1u, height / std::max<size_t>(mJobs->GetMaxConcurrency() * 4u, 1u));
-    mJobs->Wait(mJobs->ParallelFor("EnvLuminance", height, grain,
-                                   [&](size_t begin, size_t end, JobContext&)
-                                   {
-                                       for (size_t y = begin; y < end; ++y)
-                                       {
-                                           float v = (static_cast<float>(y) + 0.5f) / height;
-                                           float sinTheta = std::sin(pi<float>() * v);
-                                           for (uint32_t x = 0; x < width; ++x)
-                                           {
-                                               float4 pixel = pixels[y * width + x];
-                                               float luminance = max(pixel.x, max(pixel.y, pixel.z));
-                                               f[y * width + x] = luminance * sinTheta;
-                                           }
-                                       }
-                                   }));
-
-    PiecewiseConstant2D cdf(f, width, height, mAllocator);
-    owner.mEnvMapAverageRadiance = cdf.Int() * pi<float>() / 2.0f;
-
-    auto UploadR32Texture = [this](Span<const float> values, uint32_t texWidth, uint32_t texHeight,
-                                   TextureHandle& outTexture, const char* debugName) -> Result
-    {
-        FTexture texture(mAllocator);
-        texture.Initialize(RHIResourceFormat::R32SignedFloat, RHITextureDimension::E2D, texWidth, texHeight);
-        texture.bytes.resize(values.size_bytes());
-        std::memcpy(texture.bytes.data(), values.data(), values.size_bytes());
-        return Upload(texture, outTexture, debugName, true);
-    };
-
-    uint32_t marginalWidth = static_cast<uint32_t>(cdf.mMarginal->mCDF.size());
-    if (Result r = UploadR32Texture(cdf.mMarginal->mCDF, marginalWidth, 1u, owner.mEnvMapMarginalCDFIndex,
-                                    "Environment Map Marginal CDF");
-        r != Result::Ready)
-        return r;
-
-    uint32_t conditionalWidth = static_cast<uint32_t>(cdf.mConditional[0]->mCDF.size());
-    Vector<float> conditionalCDF(static_cast<size_t>(height) * conditionalWidth, mAllocator);
-
-    for (uint32_t y = 0; y < height; ++y)
-    {
-        std::memcpy(conditionalCDF.data() + static_cast<size_t>(y) * conditionalWidth, cdf.mConditional[y]->mCDF.data(),
-                    cdf.mConditional[y]->mCDF.size() * sizeof(float));
-    }
-
-    if (Result r = UploadR32Texture(conditionalCDF, conditionalWidth, height, owner.mEnvMapConditionalCDFIndex,
-                                    "Environment Map Conditional CDF");
-        r != Result::Ready)
-        return r;
-
-    float3 shCoeffs[9];
-    PrefilterEnvmapSH9(source, shCoeffs, mJobs, mAllocator);
-    for (int i = 0; i < 9; ++i)
-        owner.mEnvSHCoeffs[static_cast<size_t>(i)] = shCoeffs[i];
-
-    FTexture prefiltered = PrefilterEnvmapSpecular(source, mJobs, mAllocator);
-    owner.mEnvMapPrefilteredMips = prefiltered.GetNumMips();
-    if (Result r = Upload(prefiltered, owner.mEnvMapIndex, "Environment Map", true); r != Result::Ready)
-        return r;
-
-    LOG(GPUScene, LogDebug, "Environment map uploaded: {}x{} ({} prefilter mips)", source.GetWidth(),
-        source.GetHeight(), owner.mEnvMapPrefilteredMips);
+    FEnvironmentLighting lighting(mAllocator);
+    PrepareEnvironmentMap(source, lighting, mJobs, mAllocator);
+    for (auto [image, handle] : {std::pair{&lighting.marginal, &owner.mEnvMapMarginalCDFIndex},
+                                 std::pair{&lighting.conditional, &owner.mEnvMapConditionalCDFIndex},
+                                 std::pair{&lighting.specular, &owner.mEnvMapIndex}})
+        if (auto result = Upload(*image, *handle, "Environment map", true); result != Result::Ready)
+            return result;
+    owner.SetEnvironmentLighting(owner.mEnvMapMarginalCDFIndex, owner.mEnvMapConditionalCDFIndex,
+                                 owner.mEnvMapIndex, lighting);
     return Result::Ready;
+}
+
+void GPUScene::SetEnvironmentLighting(TextureHandle marginal, TextureHandle conditional, TextureHandle specular,
+                                      FEnvironmentLighting const& lighting)
+{
+    mEnvMapMarginalCDFIndex = marginal;
+    mEnvMapConditionalCDFIndex = conditional;
+    mEnvMapIndex = specular;
+    mEnvMapPrefilteredMips = specular.IsValid() ? lighting.specular.GetNumMips() : 0u;
+    mEnvMapAverageRadiance = lighting.averageRadiance;
+    mEnvSHCoeffs = lighting.sh;
 }
 
 static RHITexture* ResolvePoolTexture(BindlessPool& pool, uint32_t index)

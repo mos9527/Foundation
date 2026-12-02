@@ -7,58 +7,12 @@
 
 namespace Editor
 {
-    mat4 Transform::Matrix() const
-    {
-        return glm::translate(mat4(1), position) * glm::mat4_cast(rotation) * glm::scale(mat4(1), scale);
-    }
-    Transform Transform::FromMatrix(mat4 const& value)
-    {
-        Transform t;
-        float3 skew;
-        float4 perspective;
-        glm::decompose(value, t.scale, t.rotation, t.position, skew, perspective);
-        t.rotation = normalize(t.rotation);
-        return t;
-    }
-    Transform Node::RestAtOrigin(float3 parentOrigin) const
-    {
-        auto transform = rest;
-        transform.position += transform.rotation * (transform.scale * origin) - parentOrigin;
-        return transform;
-    }
-    void Node::SetRestAtOrigin(Transform transform, float3 parentOrigin)
-    {
-        transform.position += parentOrigin - transform.rotation * (transform.scale * origin);
-        rest = transform;
-    }
-    void Node::AlignPose(Transform const& local)
-    {
-        auto shift = local.position - pose.position;
-        auto turn = normalize(local.rotation * inverse(pose.rotation));
-        rest.position += shift;
-        rest.rotation = normalize(turn * rest.rotation);
-        // Apply the same edit to sampled poses so playback retains the camera's motion.
-        animationTranslationOffset += shift;
-        animationRotationOffset = normalize(turn * animationRotationOffset);
-    }
     Scene::Scene(RHIDevice* device, JobSystem* jobs) :
         gpu(ConstructUnique<GPUScene>(GLOBAL_ALLOC, device, jobs, GLOBAL_ALLOC, GPUSceneDesc{})),
         supportsMeshShaders(device->GetCapabilities().meshShaders)
     {
     }
 
-    template <typename Fn>
-    static void RemapTextures(GSMaterial& m, Fn remap)
-    {
-        for (auto field :
-             {&GSMaterial::baseColorTexture, &GSMaterial::emissiveTexture, &GSMaterial::metallicRoughnessTexture,
-              &GSMaterial::normalTexture, &GSMaterial::transmissionTexture, &GSMaterial::specularTexture,
-              &GSMaterial::specularColorTexture, &GSMaterial::anisotropyTexture, &GSMaterial::sheenColorTexture,
-              &GSMaterial::sheenRoughnessTexture, &GSMaterial::clearcoatTexture,
-              &GSMaterial::clearcoatRoughnessTexture})
-            if (m.*field != UINT32_MAX)
-                m.*field = remap(m.*field);
-    }
     void SceneData::Append(SceneData&& other)
     {
         const int nodeBase = int(nodes.size()), skinBase = int(skins.size()), clipBase = int(clips.size());
@@ -108,7 +62,7 @@ namespace Editor
         append(cameras, other.cameras);
         append(lights, other.lights);
     }
-    Vector<int> SceneData::DeleteSubtree(int root)
+    Vector<int> SceneData::DeleteSubtree(int root, Vector<GeometryHandle>& geometry, Vector<TextureHandle>& density)
     {
         Vector<uint8_t> removed(nodes.size(), 0, GLOBAL_ALLOC);
         for (int i : order)
@@ -117,6 +71,10 @@ namespace Editor
         // Keep node IDs stable. Surviving skins can still use a removed joint's last world transform.
         std::erase_if(order, [&](int i) { return removed[i]; });
         auto removedNode = [&](auto const& item) { return removed[item.node]; };
+        for (auto const& m : meshes)
+            if (removed[m.node]) geometry.push_back(m.geometry);
+        for (auto const& v : volumes)
+            if (removed[v.node]) density.push_back(v.texture);
         std::erase_if(meshes, removedNode);
         std::erase_if(volumes, removedNode);
         std::erase_if(lights, removedNode);
@@ -129,46 +87,6 @@ namespace Editor
             cameraMap.push_back(removedNode(camera) ? -1 : next++);
         std::erase_if(cameras, removedNode);
         return cameraMap;
-    }
-    bool Curve::Upload(GPUScene& gpu, GeometryHandle& geometry) const
-    {
-        size_t const bytesPerLeaf = 8 * sizeof(FCurveDOTSVertex) + 12 * sizeof(uint32_t) + sizeof(FCurveLeaf);
-        if (leaves.empty() || leaves.size() > (UINT32_MAX - sizeof(GSCurveSet)) / bytesPerLeaf)
-            return false;
-        Vector<FCurveDOTSVertex> vertices(GLOBAL_ALLOC);
-        Vector<uint32_t> indices(GLOBAL_ALLOC);
-        vertices.reserve(8 * leaves.size());
-        indices.reserve(12 * leaves.size());
-        auto pack = [](float3 p)
-        { return FCurveDOTSVertex{{quantizeFP16(p.x), quantizeFP16(p.y), quantizeFP16(p.z), 0}}; };
-        // Two orthogonal quads per leaf. The shaders recover the leaf from vertexID / 8 or primitiveID / 4.
-        constexpr float radiusScale = 1.1107207345f; // (pi/4) / sin(pi/4) for volume-compensated DOTS
-        for (auto const& leaf : leaves)
-        {
-            float3 s, t;
-            CoordinateSystem(normalize(leaf.p1 - leaf.p0), s, t);
-            for (auto side : {s, t})
-            {
-                auto base = uint32_t(vertices.size());
-                vertices.push_back(pack(leaf.p0 + side * (leaf.r0 * radiusScale)));
-                vertices.push_back(pack(leaf.p1 + side * (leaf.r1 * radiusScale)));
-                vertices.push_back(pack(leaf.p1 - side * (leaf.r1 * radiusScale)));
-                vertices.push_back(pack(leaf.p0 - side * (leaf.r0 * radiusScale)));
-                indices.insert(indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
-            }
-        }
-        Vector<unsigned char> payload(GLOBAL_ALLOC);
-        payload.reserve(leaves.size() * bytesPerLeaf);
-        MemoryBlobSerializer serializer(payload);
-        FSerializedCurve data{.bounds = bounds,
-                              .vertices = serializer.AppendArray(vertices),
-                              .indices = serializer.AppendArray(indices),
-                              .leaves = serializer.AppendArray(leaves)};
-        auto blobs = serializer.Deserializer();
-        if (gpu.Upload(&blobs, data, geometry) != GPUScene::Result::InProgress)
-            return false;
-        gpu.Join();
-        return gpu.Query(geometry) == GPUScene::Result::Ready;
     }
     static FSerializedBounds TransformBounds(FSerializedBounds const& box, mat4 const& transform)
     {
@@ -210,14 +128,6 @@ namespace Editor
                 bounds += volume.Bounds(mat4(1));
         return (bounds.min + bounds.max) * .5f;
     }
-    void SceneLight::SetType(uint32_t type)
-    {
-        light.flags = (light.flags & ~kGSLightTypeMask) | type;
-        if (type == kGSLightTypeDisk || type == kGSLightTypeRect)
-            light.params = {1, 1, 0, 0};
-        else
-            light.params = {type == kGSLightTypeDirectional ? radians(2.f) : .05f, 1, std::cos(radians(45.f)), 0};
-    }
     static float4 Sample(Channel const& c, float time)
     {
         auto b = std::upper_bound(c.times.begin(), c.times.end(), time);
@@ -241,7 +151,7 @@ namespace Editor
         }
         return mix(left, right, u);
     }
-    void Scene::Evaluate(float seconds, int soloClip)
+    void SceneData::Evaluate(float seconds, int soloClip)
     {
         for (int i : order)
             nodes[i].pose = nodes[i].rest;
@@ -303,125 +213,51 @@ namespace Editor
         auto it = std::find(instanceNodes.begin(), instanceNodes.end(), node);
         return it == instanceNodes.end() ? -1 : int(it - instanceNodes.begin());
     }
-    bool Scene::Upload(String& error, float time, int soloClip)
+    bool Mesh::PackSkin(Skin const& binding, Vector<Node> const& nodes)
     {
-        if (meshes.empty() && volumes.empty())
+        bool changed = palette.size() != binding.joints.size();
+        palette.resize(binding.joints.size());
+        mat4 invMesh = inverse(nodes[node].world);
+        for (size_t i = 0; i < palette.size(); ++i)
         {
-            error = "The scene contains no supported geometry or volumes.";
+            mat4 matrix = invMesh * nodes[binding.joints[i]].world * binding.inverseBind[i];
+            changed = changed || matrix != palette[i];
+            palette[i] = matrix;
+        }
+        if (!changed)
             return false;
-        }
-        if (lights.empty())
+        packed.resize(vertices.size());
+        for (size_t i = 0; i < vertices.size(); ++i)
         {
-            int node = int(nodes.size());
-            nodes.push_back({.name = "Key light",
-                             .rest = {.rotation = glm::rotation(float3(0, 0, -1), normalize(float3(-.6f, -1, -.4f)))}});
-            order.push_back(node);
-            lights.push_back({node,
-                              {.flags = kGSLightTypeDirectional | to_integer(GSLightFlagsBits::UseShadow),
-                               .color = {1, .91f, .78f},
-                               .power = 3}});
+            auto v = vertices[i];
+            auto j = joints[i];
+            auto w = weights[i];
+            mat4 d = palette[j.x] * w.x + palette[j.y] * w.y + palette[j.z] * w.z + palette[j.w] * w.w;
+            v.position = float3(d * float4(v.position, 1));
+            mat3 linear(d);
+            if (std::abs(determinant(linear)) > 1e-8f)
+            {
+                v.normal = normalize(transpose(inverse(linear)) * v.normal);
+                v.tangent = normalize(linear * v.tangent);
+            }
+            packed[i] = FQVertex::Pack(v);
         }
-        textureHandles.resize(textures.size());
-        for (size_t i = 0; i < textures.size(); ++i)
-            if (gpu->Upload(*textures[i].image, textureHandles[i]) != GPUScene::Result::Ready)
-            {
-                error = "Could not upload scene textures.";
-                return false;
-            }
-        if (!volumes.empty())
-            gpu->GetTexture3DPool()->Reserve(
-                uint32_t(gpu->GetTexture3DPool()->GetStats().activeBindings + volumes.size()));
-        for (auto& volume : volumes)
-        {
-            volume.texture = {};
-            if (gpu->Upload(*volume.density, volume.texture, nodes[volume.node].name.c_str()) !=
-                GPUScene::Result::Ready)
-            {
-                error = Format("Could not upload the baked density for {}.", nodes[volume.node].name);
-                return false;
-            }
-        }
-        if (environmentMap && gpu->UploadEnvironmentMap(*environmentMap) != GPUScene::Result::Ready)
-        {
-            error = "Could not upload the environment map.";
-            return false;
-        }
-        for (auto& m : meshes)
-        {
-            if (m.curve)
-            {
-                if (!m.curve->Upload(*gpu, m.geometry))
-                {
-                    error = Format("Could not upload curves for {}.", nodes[m.node].name);
-                    return false;
-                }
-                continue;
-            }
-            if (UsesMeshlets(m))
-            {
-                FImportedMesh mesh(GLOBAL_ALLOC);
-                mesh.vertices = m.vertices;
-                mesh.lods.emplace_back(GLOBAL_ALLOC).indices = m.indices;
-                mesh.Optimize();
-                mesh.ClusterizeDAG();
-                mesh.Quantize();
-                if (gpu->Upload(mesh, m.geometry) != GPUScene::Result::Ready)
-                {
-                    error = Format("Could not upload meshlets for {}.", nodes[m.node].name);
-                    return false;
-                }
-                continue;
-            }
-            if (gpu->Allocate(uint32_t(m.vertices.size()), uint32_t(m.indices.size()), m.geometry, false,
-                              m.skin >= 0 ? GPUScene::GeometryHistory::KeepPositionHistory
-                                          : GPUScene::GeometryHistory::None) != GPUScene::Result::Ready)
-            {
-                error = "Insufficient GPU memory for mesh geometry.";
-                return false;
-            }
-            m.packed.resize(m.vertices.size());
-        }
-        Evaluate(time, soloClip);
-        Commit(true);
         return true;
     }
-    void Scene::Commit(bool initial)
+
+    void Scene::Commit()
     {
         gpu->BeginDynamicUpdate();
         for (auto& m : meshes)
         {
-            if (m.curve || UsesMeshlets(m) || (!initial && m.skin < 0))
+            if (m.curve || UsesMeshlets(m) || (!m.initialUpload && m.skin < 0))
                 continue;
-            auto& palette = m.palette;
-            palette.clear();
-            if (m.skin >= 0)
-            {
-                auto const& s = skins[m.skin];
-                mat4 invMesh = inverse(nodes[m.node].world);
-                for (size_t i = 0; i < s.joints.size(); i++)
-                    palette.push_back(invMesh * nodes[s.joints[i]].world * s.inverseBind[i]);
-            }
-            for (size_t i = 0; i < m.vertices.size(); i++)
-            {
-                auto v = m.vertices[i];
-                if (!palette.empty())
-                {
-                    auto j = m.joints[i];
-                    auto w = m.weights[i];
-                    mat4 d = palette[j.x] * w.x + palette[j.y] * w.y + palette[j.z] * w.z + palette[j.w] * w.w;
-                    v.position = float3(d * float4(v.position, 1));
-                    mat3 linear(d);
-                    if (std::abs(determinant(linear)) > 1e-8f)
-                    {
-                        v.normal = normalize(transpose(inverse(linear)) * v.normal);
-                        v.tangent = normalize(linear * v.tangent);
-                    }
-                }
-                m.packed[i] = FQVertex::Pack(v);
-            }
+            if (m.skin >= 0 && !m.PackSkin(skins[m.skin], nodes) && !m.initialUpload)
+                continue;
             gpu->UpdateDynamicMeshCPU(m.geometry, {m.packed.data(), m.packed.size()},
-                                      initial ? Span<const uint32_t>{m.indices.data(), m.indices.size()}
+                                      m.initialUpload ? Span<const uint32_t>{m.indices.data(), m.indices.size()}
                                               : Span<const uint32_t>{});
+            m.initialUpload = false;
         }
         gpu->EndDynamicUpdate();
         instanceNodes.clear();

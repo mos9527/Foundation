@@ -1,3 +1,4 @@
+#include <Asset/Importer/Texture.hpp>
 #include "SceneIcons.hpp"
 #include <Fonts/PlexSansIcon.h>
 #include <RenderCore/ImmediateContext.hpp>

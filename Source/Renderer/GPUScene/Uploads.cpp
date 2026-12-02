@@ -172,15 +172,45 @@ bool GPUScene::Details::UploadBatchMoveNext(size_t timeout)
     return false;
 }
 
+void GPUScene::Retire(Vector<GeometryHandle> geometry, Vector<TextureHandle> textures)
+{
+    if (geometry.empty() && textures.empty())
+        return;
+    auto& impl = *mImpl;
+    std::lock_guard<Mutex> lock(impl.mUploadStateMutex);
+    impl.mUploadRetirement.BeginEpoch();
+    impl.mRetiredResources.push_back({impl.mUploadRetirement.Checkpoint(), std::move(geometry), std::move(textures)});
+}
+
 GPUScene::Result GPUScene::Details::Poll(size_t timeout)
 {
+    std::lock_guard<Mutex> drive(mUploadDriveMutex);
     if (mUploadPending.load(std::memory_order_acquire) == 0)
     {
         if (mActiveUpload)
             mActiveUpload.reset();
+        std::lock_guard<Mutex> lock(mUploadStateMutex);
+        if (!mRetiredResources.empty())
+        {
+            std::erase_if(mRetiredResources, [&](RetiredResources const& batch)
+            {
+                if (!mUploadRetirement.IsComplete(batch.checkpoint))
+                    return false;
+                for (auto h : batch.geometry)
+                    if (h.IsValid() && h.index < mGeometry.size() && mGeometry[h.index].live &&
+                        mGeometry[h.index].version == h.version)
+                        FreeGeometry(h.index);
+                for (auto h : batch.textures)
+                {
+                    auto& slots = TextureSlots(h.is3D);
+                    if (h.IsValid() && h.index < slots.size() && slots[h.index].live && slots[h.index].version == h.version)
+                        FreeTextureSlot(h.is3D, h.index);
+                }
+                return true;
+            });
+        }
         return Result::Ready;
     }
-    std::lock_guard<Mutex> lock(mUploadDriveMutex);
     if (mActiveUpload && UploadBatchMoveNext(timeout))
         mActiveUpload.reset();
     if (!mActiveUpload)

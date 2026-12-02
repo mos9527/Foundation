@@ -32,7 +32,7 @@ namespace
         return handle;
     }
 
-    void Bake(fs::path const& input, char const* name, uint32_t maxResolution, DensityBakeSink const& sink)
+    void Bake(fs::path const& input, char const* name, uint32_t maxResolution, DensityBakeSink const& sink, std::atomic_bool const* cancel)
     {
         std::vector<fs::path> files;
         bool sequence = fs::is_directory(input);
@@ -54,6 +54,7 @@ namespace
         nanovdb::GridHandle<> single;
         for (auto const& path : files)
         {
+            if (cancel && cancel->load()) throw std::runtime_error("Bake cancelled");
             auto handle = ReadDensity(path, name);
             auto const& grid = *handle.grid<float>();
             if (grid.isEmpty())
@@ -111,6 +112,8 @@ namespace
             float maximum = 0;
             size_t offset = 0;
             for (uint32_t z = 0; z < extent[2]; ++z)
+            {
+                if (cancel && cancel->load()) throw std::runtime_error("Bake cancelled");
                 for (uint32_t y = 0; y < extent[1]; ++y)
                     for (uint32_t x = 0; x < extent[0]; ++x)
                     {
@@ -122,6 +125,7 @@ namespace
                         std::memcpy(texture.bytes.data() + offset, &density, sizeof(density));
                         offset += sizeof(density);
                     }
+            }
             sink(path, std::move(texture), maximum, float3(lo[0], lo[1], lo[2]), float3(hi[0], hi[1], hi[2]));
         }
     }
@@ -176,11 +180,11 @@ bool ListVolumeDensityGrids(fs::path const& input, std::vector<std::string>& gri
 }
 
 bool BakeVolumeDensity(fs::path const& input, char const* grid, uint32_t maxResolution, DensityBakeSink const& sink,
-                       std::string& error)
+                       std::string& error, std::atomic_bool const* cancel)
 {
     try
     {
-        Bake(input, grid, maxResolution, sink);
+        Bake(input, grid, maxResolution, sink, cancel);
         return true;
     }
     catch (std::exception const& e)
@@ -188,4 +192,50 @@ bool BakeVolumeDensity(fs::path const& input, char const* grid, uint32_t maxReso
         error = e.what();
         return false;
     }
+}
+
+bool Asset::ImportNanoVDB(char const* path, VolumeImportOptions const& options, FImportedScene& out,
+                          String& error, VolumeGridSelection* selection, std::atomic_bool const* cancel)
+{
+    const auto file = std::filesystem::u8path(path);
+    std::vector<std::string> names;
+    std::string message;
+    if (!ListVolumeDensityGrids(file, names, message))
+    {
+        error = Format("Could not import {}. {}", path, message.c_str());
+        return false;
+    }
+    String grid = options.grid;
+    if (grid.empty())
+        grid = std::find(names.begin(), names.end(), "density") != names.end() ? "density" : names.front().c_str();
+    FImportedScene incoming;
+    if (!BakeVolumeDensity(file, grid.c_str(), options.maxResolution,
+        [&](auto const& source, FTexture&& texture, float maximum, float3 lo, float3 hi)
+        {
+            auto node = int(incoming.nodes.size());
+            auto& volume = incoming.volumes.emplace_back();
+            volume.node = node;
+            volume.densityTexture = uint32_t(incoming.textures.size());
+            volume.boundsMin = lo;
+            volume.boundsMax = hi;
+            volume.maxDensity = maximum;
+            incoming.textures.push_back({ConstructShared<FTexture>(GLOBAL_ALLOC, std::move(texture))});
+            incoming.order.push_back(node);
+            auto stem = source.stem().u8string();
+            incoming.nodes.push_back({.name = String(reinterpret_cast<char const*>(stem.data()), stem.size()),
+                                      .origin = (lo + hi) * .5f});
+        }, message, cancel))
+    {
+        error = Format("Could not bake {}. {}", path, message.c_str());
+        return false;
+    }
+    if (selection)
+    {
+        selection->grids.clear();
+        for (auto const& name : names)
+            selection->grids.emplace_back(name.c_str());
+        selection->selected = std::move(grid);
+    }
+    out = std::move(incoming);
+    return true;
 }

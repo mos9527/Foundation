@@ -54,7 +54,7 @@ namespace Foundation::RenderCore
                             .type = RHIDescriptorType::StorageImage}}}});
         mStorageDescSet = mStorageDescPool->CreateDescriptorSet(mStorageDescLayout, capacity);
     }
-    bool BindlessPool::Reserve(uint32_t minimumCapacity)
+    bool BindlessPool::Grow(uint32_t minimumCapacity, bool lastUseComplete)
     {
         std::unique_lock lock(mDescMutex);
         if (minimumCapacity <= mDesc.maxBindings)
@@ -62,7 +62,8 @@ namespace Foundation::RenderCore
         uint64_t const doubled = static_cast<uint64_t>(mDesc.maxBindings) * 2u;
         uint32_t const capacity = std::max(minimumCapacity,
                                            doubled <= UINT32_MAX ? static_cast<uint32_t>(doubled) : minimumCapacity);
-        mIdleGuard.WaitIdle();
+        if (!lastUseComplete)
+            mIdleGuard.WaitIdle();
         mBindings.reserve(capacity);
         CreateDescriptors(capacity);
         for (auto const& slot : mBindings)

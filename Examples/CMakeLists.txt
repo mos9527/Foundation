@@ -56,4 +56,6 @@ add_example(Example_CIEChromacity "CIEChromacity.cpp")
 target_link_libraries(Example_CIEChromacity PUBLIC Example_Common)
 add_dependencies(Example_CIEChromacity Shader_CIEChromacity)
 
-add_subdirectory(Renderer)
+if(TARGET Foundation_AssetImporter)
+    add_subdirectory(Renderer)
+endif()

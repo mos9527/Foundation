@@ -100,6 +100,13 @@ struct GPUScene::Details
     UniquePtr<PrimitivePageBuffer> mPrimitive;
     bool mDirectGeometryUpload{false};
     GPUSceneBuffers::Retirement mUploadRetirement;
+    struct RetiredResources
+    {
+        size_t checkpoint;
+        Vector<GeometryHandle> geometry;
+        Vector<TextureHandle> textures;
+    };
+    Vector<RetiredResources> mRetiredResources{mAllocator};
     // Dynamic geometry keeps stable virtual offsets; topology changes require a BLAS rebuild.
     bool mDynamicIsUpdate{false};
     UniquePtr<PrimitivePageBuffer> mDynamicPrimitive;

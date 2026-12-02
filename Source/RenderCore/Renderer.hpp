@@ -1120,6 +1120,8 @@ namespace Foundation::RenderCore
         /**
          * @brief Get the @ref RHIDevice this @ref Renderer was constructed with.
          */
+        // All command lists using this graph and its outputs have completed. Destroy it before recording again.
+        void ReleaseAfterGPUCompletion() { mWaitIdle.mDevice = nullptr; }
         [[nodiscard]] RHIDevice* GetDevice() const { return mDevice.Get(); }
         [[nodiscard]] PipelineCache& GetPipelineCache() const { return *mDesc.sharedPipelineCache; }
         /**

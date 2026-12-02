@@ -51,6 +51,7 @@ namespace Foundation::RenderCore
         RHIDeviceIdleGuard mIdleGuard;
 
         // Helpers require mDescMutex (except during construction).
+        bool Grow(uint32_t minimumCapacity, bool lastUseComplete);
         void CreateDescriptors(uint32_t capacity);
         Binding* FindBinding(uint32_t id);
         uint32_t AllocateBinding(Binding&& binding);
@@ -77,7 +78,9 @@ namespace Foundation::RenderCore
         // Explicitly grow between frames, after releasing dependent renderer/pipeline layouts.
         // Waits for GPU completion and preserves resources and binding IDs. Returns true if grown.
         // New recordings must use the new descriptor-set layouts; Allocate never grows implicitly.
-        bool Reserve(uint32_t minimumCapacity);
+        bool Reserve(uint32_t minimumCapacity) { return Grow(minimumCapacity, false); }
+        // All GPU use of these descriptor sets has completed. Rebuild affected layouts before submitting work.
+        bool ReserveAfterGPUCompletion(uint32_t minimumCapacity) { return Grow(minimumCapacity, true); }
 
         /**
          * @breif Create a binding for the given texture view, with ownership remaining with the caller.

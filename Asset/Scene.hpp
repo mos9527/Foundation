@@ -1,0 +1,174 @@
+#pragma once
+#include <Resource/Curve.hpp>
+#include <Resource/Material.hpp>
+#include <Resource/Mesh.hpp>
+
+namespace Asset
+{
+    struct Transform
+    {
+        float3 position{0};
+        quat rotation{0, 0, 0, 1};
+        float3 scale{1};
+        mat4 Matrix() const;
+        static Transform FromMatrix(mat4 const& value);
+    };
+    struct Node
+    {
+        String name;
+        int parent{-1};
+        Transform rest{}, pose{};
+        mat4 world{1};
+        // Pivot in the original local coordinates shared by geometry, children, and animation.
+        float3 origin{0};
+        float3 animationTranslationOffset{0};
+        quat animationRotationOffset{0, 0, 0, 1};
+        bool joint{};
+        bool visible{true};
+        mat4 OriginWorld() const { return glm::translate(world, origin); }
+        Transform RestAtOrigin(float3 parentOrigin) const;
+        void SetRestAtOrigin(Transform transform, float3 parentOrigin);
+        void AlignPose(Transform const& local);
+    };
+    struct Skin
+    {
+        Vector<int> joints{GLOBAL_ALLOC};
+        Vector<mat4> inverseBind{GLOBAL_ALLOC};
+    };
+    struct Curve
+    {
+        Vector<FCurveLeaf> leaves{GLOBAL_ALLOC};
+        FSerializedBounds bounds{FSerializedBounds::Empty()};
+    };
+    struct Mesh
+    {
+        Vector<FVertex> vertices{GLOBAL_ALLOC};
+        Vector<uint32_t> indices{GLOBAL_ALLOC};
+        Vector<glm::uvec4> joints{GLOBAL_ALLOC};
+        Vector<float4> weights{GLOBAL_ALLOC};
+        SharedPtr<const Curve> curve;
+    };
+    enum class ChannelPath
+    {
+        Translation,
+        Rotation,
+        Scale
+    };
+    enum class Interpolation
+    {
+        Step,
+        Linear,
+        Cubic
+    };
+    struct Channel
+    {
+        int node{};
+        ChannelPath path{};
+        Interpolation interpolation{};
+        Vector<float> times{GLOBAL_ALLOC};
+        Vector<float4> values{GLOBAL_ALLOC};
+    };
+    struct Clip
+    {
+        String name;
+        Vector<Channel> channels{GLOBAL_ALLOC};
+        float start{}, end{};
+    };
+    struct Strip
+    {
+        int clip{};
+        float start{}, end{}, clipStart{}, clipEnd{}, rate{1}, influence{1};
+        bool cyclic{};
+    };
+    struct Track
+    {
+        String name;
+        bool mute{};
+        Vector<Strip> strips{GLOBAL_ALLOC};
+    };
+    struct PhysicalLens
+    {
+        bool dof{};
+        float sensor{36}, fstop{2.8f}, focus{10};
+        uint32_t blades{};
+        float bladeRotation{}, apertureRatio{1};
+        bool operator==(PhysicalLens const&) const = default;
+    };
+    struct SceneCamera
+    {
+        int node;
+        float fov, nearClip;
+        PhysicalLens lens{};
+        int projection{};
+        float2 orthoHalfSize{};
+        float farClip{};
+        float OrthoHalfHeight(float aspect) const { return std::max(orthoHalfSize.y, orthoHalfSize.x / aspect); }
+    };
+    struct SceneLight
+    {
+        int node;
+        GSLight light;
+        bool normalizePower{true};
+        void SetType(uint32_t type);
+    };
+
+    struct SceneTexture
+    {
+        SharedPtr<const FTexture> image;
+        bool opaqueAlpha{};
+    };
+    struct Volume
+    {
+        int node{};
+        uint32_t densityTexture{};
+        float3 boundsMin{}, boundsMax{};
+        float maxDensity{1}, densityScale{1};
+        float3 albedo{1}, emissionColor{};
+        float anisotropy{};
+    };
+
+    struct SceneContents
+    {
+        Vector<SceneTexture> textures{GLOBAL_ALLOC};
+        SharedPtr<FTexture> environmentMap;
+        String name;
+        Vector<Node> nodes{GLOBAL_ALLOC};
+        Vector<int> order{GLOBAL_ALLOC};
+        Vector<Skin> skins{GLOBAL_ALLOC};
+        Vector<String> materialNames{GLOBAL_ALLOC};
+        Vector<GSMaterial> materials{GLOBAL_ALLOC};
+        Vector<Clip> clips{GLOBAL_ALLOC};
+        Vector<Track> tracks{GLOBAL_ALLOC};
+        Vector<SceneCamera> cameras{GLOBAL_ALLOC};
+        Vector<SceneLight> lights{GLOBAL_ALLOC};
+        float3 environment{0.32f, 0.38f, 0.45f};
+        float3 environmentTint{1};
+        float environmentPower{1}, environmentAzimuth{};
+        float exposure{};
+        String sdrView;
+    };
+
+    template <typename Fn>
+    void RemapTextures(GSMaterial& m, Fn remap)
+    {
+        for (auto field :
+             {&GSMaterial::baseColorTexture, &GSMaterial::emissiveTexture, &GSMaterial::metallicRoughnessTexture,
+              &GSMaterial::normalTexture, &GSMaterial::transmissionTexture, &GSMaterial::specularTexture,
+              &GSMaterial::specularColorTexture, &GSMaterial::anisotropyTexture, &GSMaterial::sheenColorTexture,
+              &GSMaterial::sheenRoughnessTexture, &GSMaterial::clearcoatTexture,
+              &GSMaterial::clearcoatRoughnessTexture})
+            if (m.*field != UINT32_MAX)
+                m.*field = remap(m.*field);
+    }
+    struct MeshInstance
+    {
+        int node{}, material{}, skin{-1};
+        uint32_t mesh{};
+    };
+    struct FImportedScene : SceneContents
+    {
+        Vector<Mesh> meshes{GLOBAL_ALLOC};
+        Vector<MeshInstance> instances{GLOBAL_ALLOC};
+        Vector<Volume> volumes{GLOBAL_ALLOC};
+    };
+} // namespace Asset

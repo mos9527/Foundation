@@ -132,6 +132,8 @@ GPUScene::Result GPUScene::Details::ReserveCurve(FSerializedCurve const& src, GS
               src.leaves.count);
 
     const size_t size = GPUScene::CalculateCurvePrimitiveSize(src);
+    if (size > UINT32_MAX)
+        return Result::InvalidInput;
     constexpr size_t kAlign = 4;
     uint64_t base = mPrimitive->Allocate(size, kAlign);
     if (base == UINT32_MAX)
@@ -185,49 +187,6 @@ size_t GPUScene::Details::StageCurve(ImmediateUpload::UploadBatch* batch, FSeria
     AppendBlobWrite(src.indices, ptr + (header.indices.offset - offset));
     AppendBlobWrite(src.leaves, ptr + (header.leaves.offset - offset));
     return size;
-}
-
-static FSerializedBounds BuildMeshBounds(FImportedMesh const& mesh)
-{
-    if (mesh.vertices.empty())
-        return {};
-
-    FSerializedBounds bounds = FSerializedBounds::Empty();
-    for (FVertex const& vertex : mesh.vertices)
-        bounds += vertex.position;
-    return bounds;
-}
-
-static Pair<FSerializedMesh, Vector<unsigned char>> SerializedFromMesh(FImportedMesh const& mesh, Allocator* alloc)
-{
-    CHECK_MSG(mesh.IsQuantized(), "Mesh input is not quantized");
-
-    FSerializedMesh desc(alloc);
-    desc.bounds = BuildMeshBounds(mesh);
-    desc.vertexCount = static_cast<uint32_t>(mesh.verticesQuantized.size());
-
-    Vector<unsigned char> payload(alloc);
-    MemoryBlobSerializer serializer(payload);
-
-    desc.vertices = serializer.AppendArray(mesh.verticesQuantized);
-
-    desc.lods.reserve(mesh.lods.size());
-    for (auto const& lod : mesh.lods)
-    {
-        FSerializedMeshLOD& lodDesc = desc.lods.emplace_back();
-        lodDesc.indexCount = static_cast<uint32_t>(lod.indices.size());
-        lodDesc.indices = serializer.AppendArray(lod.indices);
-    }
-
-    desc.dagGroups = serializer.AppendArray(mesh.dag.groups);
-    desc.dagMeshlets = serializer.AppendArray(mesh.dag.meshlets);
-    desc.dagMeshletTri = serializer.AppendArray(mesh.dag.meshletTri);
-    desc.dagMeshletVtx = serializer.AppendArray(mesh.dag.meshletVtx);
-    desc.emissiveMeshlets = serializer.AppendArray(mesh.dag.emissiveMeshlets);
-    desc.emissiveAliases = serializer.AppendArray(mesh.dag.emissiveAliases);
-    desc.emissivePrimitiveMap = serializer.AppendArray(mesh.dag.emissivePrimitiveMap);
-
-    return {desc, std::move(payload)};
 }
 
 GPUScene::Result GPUScene::Details::Upload(FBlobDeserializer* blobs, FSerializedMesh const& source,

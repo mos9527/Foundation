@@ -217,9 +217,22 @@ float ReflectionMipFromRoughness(float roughness, uint32_t numMips)
     float levelFrom1x1 = kReflectionRoughestMip - kReflectionRoughnessMipScale * std::log2(std::max(roughness, 0.001f));
     return static_cast<float>(numMips - 1) - levelFrom1x1;
 }
+// An importer already running on a worker processes its rows locally.
+template<class Fn>
+static void EnvironmentRows(JobSystem* jobs, char const* label, size_t count, Fn&& fn)
+{
+    if (!jobs)
+    {
+        fn(0, count);
+        return;
+    }
+    size_t grain = std::max<size_t>(1, count / std::max<size_t>(1, jobs->GetMaxConcurrency() * 4));
+    jobs->Wait(jobs->ParallelFor(label, count, grain,
+        [&](size_t begin, size_t end, JobContext&) { fn(begin, end); }));
+}
+
 void PrefilterEnvmapSH9(const FTexture& source, Span<float3> sh9, JobSystem* jobs, Allocator* alloc)
 {
-    CHECK(jobs != nullptr);
     CHECK(alloc != nullptr);
     CHECK(sh9.size() == 9);
     CHECK_MSG(source.GetFormat() == RHIResourceFormat::R32G32B32A32SignedFloat,
@@ -229,10 +242,7 @@ void PrefilterEnvmapSH9(const FTexture& source, Span<float3> sh9, JobSystem* job
     const float4* pixels = reinterpret_cast<const float4*>(source.GetSubresource(0, 0).data());
     using SHRow = Array<float3, 9>;
     Vector<SHRow> rows(height, SHRow{}, alloc);
-    size_t const grain = std::max<size_t>(1u, height / std::max<size_t>(jobs->GetMaxConcurrency() * 4u, 1u));
-    jobs->Wait(jobs->ParallelFor(
-        "EnvSH", height, grain,
-        [&](size_t begin, size_t end, JobContext&)
+    EnvironmentRows(jobs, "EnvSH", height, [&](size_t begin, size_t end)
         {
             for (size_t y = begin; y < end; ++y)
             {
@@ -252,7 +262,7 @@ void PrefilterEnvmapSH9(const FTexture& source, Span<float3> sh9, JobSystem* job
                         rows[y][b] += rad * yb[b] * dw;
                 }
             }
-        }));
+        });
     for (float3& coeff : sh9)
         coeff = float3(0.0f);
     for (SHRow const& row : rows)
@@ -263,7 +273,6 @@ void PrefilterEnvmapSH9(const FTexture& source, Span<float3> sh9, JobSystem* job
 }
 FTexture PrefilterEnvmapSpecular(const FTexture& source, JobSystem* jobs, Allocator* alloc)
 {
-    CHECK(jobs != nullptr);
     CHECK_MSG(source.GetFormat() == RHIResourceFormat::R32G32B32A32SignedFloat,
               "Envmap prefilter expects RGBA32F. Got {}", source.GetFormat());
     const uint32_t width = source.GetWidth();
@@ -300,66 +309,111 @@ FTexture PrefilterEnvmapSpecular(const FTexture& source, JobSystem* jobs, Alloca
         const float texelSolidAngle = (4.0f * kPi) / static_cast<float>(6u * mipWidth * mipHeight) * 2.0f;
         float4* dst = reinterpret_cast<float4*>(result.GetSubresource(mip, 0).data());
 
-        size_t const grain =
-            std::max<size_t>(1u, mipHeight / std::max<size_t>(jobs->GetMaxConcurrency() * 4u, 1u));
-        jobs->Wait(jobs->ParallelFor(
-            "EnvSpecular", mipHeight, grain,
-            [&](size_t begin, size_t end, JobContext&)
-            {
-                for (size_t y = begin; y < end; ++y)
-                    for (uint32_t x = 0; x < mipWidth; ++x)
-                    {
-                        float u = (x + 0.5f) / mipWidth;
-                        float v = (static_cast<float>(y) + 0.5f) / mipHeight;
-                        float3 n = EquirectUVToDirection({u, v});
-                        float3 up = std::abs(n.y) < 0.999f ? float3(0, 1, 0) : float3(1, 0, 0);
-                        float3 t = normalize(cross(up, n));
-                        float3 b = cross(n, t);
-                        mat3 toWorld(t, b, n);
+        EnvironmentRows(jobs, "EnvSpecular", mipHeight,
+                        [&](size_t begin, size_t end)
+                        {
+                            for (size_t y = begin; y < end; ++y)
+                                for (uint32_t x = 0; x < mipWidth; ++x)
+                                {
+                                    float u = (x + 0.5f) / mipWidth;
+                                    float v = (static_cast<float>(y) + 0.5f) / mipHeight;
+                                    float3 n = EquirectUVToDirection({u, v});
+                                    float3 up = std::abs(n.y) < 0.999f ? float3(0, 1, 0) : float3(1, 0, 0);
+                                    float3 t = normalize(cross(up, n));
+                                    float3 b = cross(n, t);
+                                    mat3 toWorld(t, b, n);
 
-                        float4 filtered(0.0f);
-                        float weight = 0.0f;
-                        auto AccumulateSample = [&](float3 l, float pdf)
-                        {
-                            float NoL = l.z;
-                            if (NoL <= 0.0f || pdf <= 0.0f)
-                                return;
-                            float sampleSolidAngle = 1.0f / (numSamples * pdf);
-                            float srcMip = 0.5f * std::log2(sampleSolidAngle / texelSolidAngle);
-                            float3 w = normalize(toWorld * l);
-                            float2 uv = EquirectDirectionToUV(w);
-                            float4 s = SampleF32Trilinear(
-                                mipPtrs.data(), mipW.data(), mipH.data(), numMips, uv.x, uv.y, srcMip);
-                            filtered += s * NoL;
-                            weight += NoL;
-                        };
+                                    float4 filtered(0.0f);
+                                    float weight = 0.0f;
+                                    auto AccumulateSample = [&](float3 l, float pdf)
+                                    {
+                                        float NoL = l.z;
+                                        if (NoL <= 0.0f || pdf <= 0.0f)
+                                            return;
+                                        float sampleSolidAngle = 1.0f / (numSamples * pdf);
+                                        float srcMip = 0.5f * std::log2(sampleSolidAngle / texelSolidAngle);
+                                        float3 w = normalize(toWorld * l);
+                                        float2 uv = EquirectDirectionToUV(w);
+                                        float4 s = SampleF32Trilinear(mipPtrs.data(), mipW.data(), mipH.data(), numMips,
+                                                                      uv.x, uv.y, srcMip);
+                                        filtered += s * NoL;
+                                        weight += NoL;
+                                    };
 
-                        if (roughness > 0.99f)
-                        {
-                            for (uint32_t i = 0; i < numSamples; ++i)
-                            {
-                                float2 e = Hammersley2D(i, numSamples);
-                                float3 l = CosineSampleHemisphere(e);
-                                AccumulateSample(l, l.z * kInvPi);
-                            }
-                        }
-                        else
-                        {
-                            for (uint32_t i = 0; i < numSamples; ++i)
-                            {
-                                float2 e = Hammersley2D(i, numSamples);
-                                e.y *= 0.995f;
-                                float3 h = ImportanceSampleGGX(e, a2);
-                                float3 l = 2.0f * h.z * h - float3(0, 0, 1);
-                                float NoH = h.z;
-                                float denom = std::pow(1.0f - NoH * NoH * (1.0f - a2), 2.0f);
-                                float pdf = std::max(1e-8f, a2 * NoH / (denom * 4.0f));
-                                AccumulateSample(l, pdf);
-                            }
-                        }
-                        dst[y * mipWidth + x] = weight > 0.0f ? filtered / weight : float4(0.0f);
-                    }
-            }));
+                                    if (roughness > 0.99f)
+                                    {
+                                        for (uint32_t i = 0; i < numSamples; ++i)
+                                        {
+                                            float2 e = Hammersley2D(i, numSamples);
+                                            float3 l = CosineSampleHemisphere(e);
+                                            AccumulateSample(l, l.z * kInvPi);
+                                        }
+                                    }
+                                    else
+                                    {
+                                        for (uint32_t i = 0; i < numSamples; ++i)
+                                        {
+                                            float2 e = Hammersley2D(i, numSamples);
+                                            e.y *= 0.995f;
+                                            float3 h = ImportanceSampleGGX(e, a2);
+                                            float3 l = 2.0f * h.z * h - float3(0, 0, 1);
+                                            float NoH = h.z;
+                                            float denom = std::pow(1.0f - NoH * NoH * (1.0f - a2), 2.0f);
+                                            float pdf = std::max(1e-8f, a2 * NoH / (denom * 4.0f));
+                                            AccumulateSample(l, pdf);
+                                        }
+                                    }
+                                    dst[y * mipWidth + x] = weight > 0.0f ? filtered / weight : float4(0.0f);
+                                }
+                        });
     }
     return result;
+}
+
+void PrepareEnvironmentMap(FTexture const& source, FEnvironmentLighting& out, JobSystem* jobs, Allocator* alloc)
+{
+    uint32_t width = source.GetWidth();
+    uint32_t height = source.GetHeight();
+    Span<const unsigned char> data = source.GetSubresource(0, 0);
+    const float4* pixels = reinterpret_cast<const float4*>(data.data());
+
+    Vector<float> f(width * height, alloc);
+    EnvironmentRows(jobs, "EnvLuminance", height,
+                    [&](size_t begin, size_t end)
+                    {
+                        for (size_t y = begin; y < end; ++y)
+                        {
+                            float v = (static_cast<float>(y) + 0.5f) / height;
+                            float sinTheta = std::sin(pi<float>() * v);
+                            for (uint32_t x = 0; x < width; ++x)
+                            {
+                                float4 pixel = pixels[y * width + x];
+                                float luminance = max(pixel.x, max(pixel.y, pixel.z));
+                                f[y * width + x] = luminance * sinTheta;
+                            }
+                        }
+                    });
+
+    PiecewiseConstant2D cdf(f, width, height, alloc);
+    out.averageRadiance = cdf.Int() * pi<float>() / 2.0f;
+
+    auto store = [](FTexture& image, Span<const float> values, uint32_t w, uint32_t h)
+    {
+        image.Initialize(RHIResourceFormat::R32SignedFloat, RHITextureDimension::E2D, w, h);
+        image.bytes.resize(values.size_bytes());
+        std::memcpy(image.bytes.data(), values.data(), values.size_bytes());
+    };
+    store(out.marginal, cdf.mMarginal->mCDF, uint32_t(cdf.mMarginal->mCDF.size()), 1);
+    uint32_t conditionalWidth = static_cast<uint32_t>(cdf.mConditional[0]->mCDF.size());
+    Vector<float> conditionalCDF(static_cast<size_t>(height) * conditionalWidth, alloc);
+
+    for (uint32_t y = 0; y < height; ++y)
+    {
+        std::memcpy(conditionalCDF.data() + static_cast<size_t>(y) * conditionalWidth, cdf.mConditional[y]->mCDF.data(),
+                    cdf.mConditional[y]->mCDF.size() * sizeof(float));
+    }
+
+    store(out.conditional, conditionalCDF, conditionalWidth, height);
+    PrefilterEnvmapSH9(source, out.sh, jobs, alloc);
+    out.specular = PrefilterEnvmapSpecular(source, jobs, alloc);
 }

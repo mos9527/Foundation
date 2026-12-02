@@ -480,6 +480,9 @@ void GPUScene::Details::Collect()
             if (index != UINT32_MAX && index < referencedTex.size())
                 referencedTex[index] = 1u;
         };
+        MarkTexture(owner.mEnvMapIndex.index);
+        MarkTexture(owner.mEnvMapMarginalCDFIndex.index);
+        MarkTexture(owner.mEnvMapConditionalCDFIndex.index);
         for (GSMaterial const& m : owner.mCommittedMaterials)
         {
             MarkTexture(m.baseColorTexture);
@@ -533,6 +536,7 @@ void GPUScene::Details::Reset()
         mImmediateUpload->WaitIdle();
     mDevice->WaitIdle();
     mActiveUpload.reset();
+    mRetiredResources.clear();
     PendingGeometryUpload g;
     while (mUploadGeometryQueue.Pop(g))
     {
