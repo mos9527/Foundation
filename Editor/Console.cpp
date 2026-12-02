@@ -13,20 +13,20 @@ namespace Editor
                 if (log.pending.size() >= capacity)
                     log.pending.pop_front();
                 log.pending.push_back(
-                    {level, fmt::format("{:.3f}  [{}]  {}  {}", time, format_as<false>(level), tag, message)});
+                    {log.nextSequence++, level, fmt::format("{:.3f}  [{}]  {}  {}", time, format_as<false>(level), tag, message)});
             },
             this);
     }
     ConsoleLog::~ConsoleLog() { Foundation_SetLogSink(nullptr, nullptr); }
 
-    void ConsoleLog::Draw()
+    uint64_t ConsoleLog::NextSequence()
     {
-        static ImGuiTextFilter filter;
-        filter.Draw("Filter", UI::Pixels(160));
-        ImGui::SameLine();
-        bool clear = ImGui::Button("Clear");
-        ImGui::SameLine();
-        bool copy = ImGui::Button("Copy");
+        std::lock_guard lock(mutex);
+        return nextSequence;
+    }
+
+    void ConsoleLog::Flush()
+    {
         std::deque<Line> incoming;
         {
             std::lock_guard lock(mutex);
@@ -38,16 +38,18 @@ namespace Editor
                 lines.pop_front();
             lines.push_back(std::move(line));
         }
-        if (clear)
-            lines.clear();
-        if (ImGui::BeginChild("Messages", {}, 0, ImGuiWindowFlags_HorizontalScrollbar))
+    }
+
+    void ConsoleLog::DrawMessages(uint64_t first, float height, const ImGuiTextFilter* filter, bool copy)
+    {
+        if (ImGui::BeginChild("Messages", {0, height}, 0, ImGuiWindowFlags_HorizontalScrollbar))
         {
             bool atEnd = ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 1;
             if (copy)
                 ImGui::LogToClipboard();
             for (auto const& line : lines)
             {
-                if (!filter.PassFilter(line.text.c_str()))
+                if (line.sequence < first || (filter && !filter->PassFilter(line.text.c_str())))
                     continue;
                 auto color = line.level >= LogWarn ? ImGuiCol_PlotHistogram
                     : line.level == LogDebug       ? ImGuiCol_TextDisabled
@@ -62,5 +64,24 @@ namespace Editor
                 ImGui::SetScrollHereY(1);
         }
         ImGui::EndChild();
+    }
+
+    void ConsoleLog::DrawSince(uint64_t first, float height)
+    {
+        Flush();
+        DrawMessages(first, height, nullptr, false);
+    }
+
+    void ConsoleLog::Draw()
+    {
+        static ImGuiTextFilter filter;
+        filter.Draw("Filter", UI::Pixels(160));
+        ImGui::SameLine();
+        Flush();
+        if (ImGui::Button("Clear"))
+            lines.clear();
+        ImGui::SameLine();
+        bool copy = ImGui::Button("Copy");
+        DrawMessages(0, 0, &filter, copy);
     }
 } // namespace Editor

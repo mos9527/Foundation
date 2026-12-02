@@ -2,6 +2,7 @@
 #include <Asset/Importer/Gltf.hpp>
 #include <Asset/Importer/Mesh.hpp>
 #include <glm/gtx/quaternion.hpp>
+#include "Style.hpp"
 #include "Workspace.hpp"
 
 namespace Editor
@@ -13,6 +14,7 @@ namespace Editor
     {
         if (cancelled)
             return;
+        LOG(Editor, LogInfo, "Reading asset {}", path);
         Asset::FImportedScene imported;
         if (kind == Kind::Environment)
         {
@@ -28,6 +30,8 @@ namespace Editor
         {
 #if defined(FOUNDATION_EDITOR_VOLUME_IMPORT)
             stage = "Baking density";
+            LOG(Editor, LogInfo, "Baking density from {} (grid '{}', max resolution {})", path,
+                options.grid.empty() ? "auto" : options.grid.c_str(), options.maxResolution);
             Asset::VolumeGridSelection selection;
             if (!Asset::ImportNanoVDB(path.c_str(), options, imported, error, &selection, &cancelled))
                 return;
@@ -61,19 +65,26 @@ namespace Editor
             error = "The scene contains no supported geometry or volumes.";
             return;
         }
-        auto texture = [&](FTexture const& image) { textures.push_back({&image, SerializedFromTexture(image)}); };
+        auto texture = [&](String name, FTexture const& image)
+        {
+            LOG(Editor, LogInfo, "Preparing texture {} '{}' ({} x {} x {}, {} mips, {} bytes)", textures.size(),
+                name, image.GetWidth(), image.GetHeight(), image.GetDepth(), image.GetNumMips(), image.bytes.size());
+            textures.push_back({std::move(name), &image, SerializedFromTexture(image)});
+        };
         for (auto const& src : data.textures)
-            texture(*src.image);
+            texture(src.name, *src.image);
         for (auto const& volume : data.volumes)
-            texture(*volume.density);
+            texture(Format("{} / {}", data.nodes[volume.node].name, volume.bakedGrid), *volume.density);
         environmentStart = textures.size();
         if (data.environmentMap && kind != Kind::Append)
         {
             stage = "Filtering environment";
+            LOG(Editor, LogInfo, "Filtering environment map ({} x {})", data.environmentMap->GetWidth(),
+                data.environmentMap->GetHeight());
             PrepareEnvironmentMap(*data.environmentMap, lighting, nullptr, GLOBAL_ALLOC);
-            texture(lighting.marginal);
-            texture(lighting.conditional);
-            texture(lighting.specular);
+            texture("Environment marginal CDF", lighting.marginal);
+            texture("Environment conditional CDF", lighting.conditional);
+            texture("Environment specular", lighting.specular);
         }
         stage = "Preparing geometry";
         bool firstClip = data.tracks.empty() && !data.clips.empty();
@@ -82,6 +93,17 @@ namespace Editor
         {
             if (cancelled)
                 return;
+            auto const& name = data.nodes[src.node].name;
+            if (src.curve)
+            {
+                LOG(Editor, LogInfo, "Preparing curve geometry {} '{}' ({} leaves)", geometry.size(), name,
+                    src.curve->leaves.size());
+            }
+            else
+            {
+                LOG(Editor, LogInfo, "Preparing {}mesh {} '{}' ({} vertices, {} indices)", src.skin >= 0 ? "skinned " : "",
+                    geometry.size(), name, src.vertices.size(), src.indices.size());
+            }
             auto& dst = geometry.emplace_back();
             if (src.curve)
             {
@@ -112,6 +134,15 @@ namespace Editor
         stage = "Uploading resources";
     }
 
+    String AssetLoad::ResourceName(size_t index) const
+    {
+        if (index < textures.size())
+            return Format("texture {} '{}'", index, textures[index].name);
+        auto i = index - textures.size();
+        auto const& mesh = data.meshes[i];
+        return Format("{} {} '{}'", mesh.curve ? "curve" : "mesh", i, data.nodes[mesh.node].name);
+    }
+
     bool AssetLoad::NeedsMoreDescriptors(GPUScene& gpu) const
     {
         auto two = gpu.GetTexture2DPool()->GetStats();
@@ -139,11 +170,12 @@ namespace Editor
         while (submitted < Total() && submitted - begin < 16 && bytes < (32u << 20))
         {
             Result result;
+            auto name = ResourceName(submitted);
             if (submitted < textures.size())
             {
                 auto& t = textures[submitted];
                 FBlobDeserializer reader(t.image->bytes);
-                result = gpu.Upload(&reader, t.descriptor, t.handle, path.c_str());
+                result = gpu.Upload(&reader, t.descriptor, t.handle, t.name.c_str());
                 bytes += t.image->bytes.size();
             }
             else
@@ -165,10 +197,10 @@ namespace Editor
             }
             if (result != Result::InProgress && result != Result::Ready)
             {
-                error = Format("Could not upload resource {} from {} (GPUScene result {}).", submitted + 1, path,
-                               int(result));
+                error = Format("Could not upload {} from {} (GPUScene result {}).", name, path, int(result));
                 return false;
             }
+            LOG(Editor, LogInfo, "Submitted {} to GPUScene ({}/{})", name, submitted + 1, Total());
             ++submitted;
         }
         return true;
@@ -189,7 +221,8 @@ namespace Editor
 
     void Workspace::StartLoad(std::unique_ptr<AssetLoad> load)
     {
-        auto* incoming = load.get();
+        load->firstLogLine = console.NextSequence();
+        LOG(Editor, LogInfo, "Queued asset {}", load->path);
         for (auto& old : loads)
         {
             if (load->kind == Kind::Open ||
@@ -198,11 +231,28 @@ namespace Editor
                   (load->kind == Kind::Rebake && old->targetNode == load->targetNode))))
                 old->cancelled = true;
         }
-        bool meshShaders = device->GetCapabilities().meshShaders;
         error.clear();
-        incoming->job =
-            importJobs->CreateJob("Editor asset import", [incoming, meshShaders] { incoming->Prepare(meshShaders); });
         loads.push_back(std::move(load));
+        ScheduleImports();
+    }
+
+    void Workspace::ScheduleImports(bool frontSceneUnloaded)
+    {
+        bool meshShaders = device->GetCapabilities().meshShaders;
+        for (auto& queued : loads)
+        {
+            if (queued->cancelled || queued->job.IsValid())
+                continue;
+            if (queued->kind == Kind::Open && !(frontSceneUnloaded && queued == loads.front()))
+            {
+                queued->stage = "Unloading current scene";
+                break;
+            }
+            auto* incoming = queued.get();
+            incoming->stage = "Reading asset";
+            incoming->job = importJobs->CreateJob("Editor asset import",
+                [incoming, meshShaders] { incoming->Prepare(meshShaders); });
+        }
     }
 
     void Workspace::Open(char const* path, FileEvent event)
@@ -213,6 +263,7 @@ namespace Editor
         if (ext && SDL_strcasecmp(ext, ".vdb") == 0)
         {
             error = "Convert the OpenVDB density grid to NanoVDB (.nvdb) to import it.";
+            LOG(Editor, LogWarn, "Could not import {}. {}", path, error);
             return;
         }
         auto kind = Kind::Open;
@@ -237,13 +288,31 @@ namespace Editor
 
     void Workspace::AdvanceLoads()
     {
-        auto& gpu = *scene->gpu;
-        bool idle = gpu.Poll(0) == Result::Ready;
-        if (loads.empty())
+        if (scene && scene->gpu->Poll(0) != Result::Ready)
+            return;
+        if (loads.empty() || (viewCheckpoint && !viewRetirement->IsComplete(viewCheckpoint)))
             return;
         auto& load = *loads.front();
-        if (!load.job.IsDone() || !idle)
+        if (!load.job.IsValid() && !load.cancelled)
+        {
+            if (load.kind == Kind::Open)
+            {
+                if (!viewCheckpoint)
+                {
+                    viewRetirement->BeginEpoch();
+                    viewCheckpoint = viewRetirement->Checkpoint();
+                    return;
+                }
+                UnloadScene();
+                viewCheckpoint = 0;
+            }
+            ScheduleImports(true);
+        }
+        if (!load.job.IsDone())
             return;
+        if (!scene)
+            CreateEmptyScene();
+        auto& gpu = *scene->gpu;
         // The previous bounded batch has retired. Query the actual resource results before publishing.
         while (load.ready < load.submitted)
         {
@@ -252,17 +321,24 @@ namespace Editor
                                                    : gpu.Query(load.data.meshes[i - load.textures.size()].geometry);
             if (status != Result::Ready)
             {
-                load.error = Format("Resource {} from {} failed (GPUScene result {}).", i + 1, load.path, int(status));
+                load.error = Format("Loading {} from {} failed (GPUScene result {}).", load.ResourceName(i), load.path,
+                                    int(status));
                 break;
             }
             ++load.ready;
+            LOG(Editor, LogInfo, "GPUScene ready for {} ({}/{})", load.ResourceName(i), load.ready, load.Total());
         }
-        if (viewCheckpoint && !viewRetirement->IsComplete(viewCheckpoint))
-            return;
         if (load.cancelled || !load.error.empty())
         {
             if (!load.cancelled)
+            {
                 error = load.error;
+                LOG(Editor, LogError, "Failed to load {}. {}", load.path, error);
+            }
+            else
+            {
+                LOG(Editor, LogInfo, "Cancelled loading {}", load.path);
+            }
             load.Discard(gpu);
             viewCheckpoint = 0;
             loads.pop_front();
@@ -303,7 +379,6 @@ namespace Editor
     {
         auto& gpu = *scene->gpu;
         Vector<TextureHandle> oldTextures(GLOBAL_ALLOC);
-        Vector<GeometryHandle> oldGeometry(GLOBAL_ALLOC);
         auto& data = load.data;
         if (load.kind == Kind::Rebake)
         {
@@ -326,15 +401,13 @@ namespace Editor
         }
         else
         {
-            if (load.kind == Kind::Open || load.environmentStart < load.textures.size())
+            if (load.environmentStart < load.textures.size())
             {
                 for (auto h : environmentHandles)
                     if (h.IsValid())
                         oldTextures.push_back(h);
-                environmentHandles = {};
-                if (load.environmentStart < load.textures.size())
-                    for (size_t i = 0; i < 3; ++i)
-                        environmentHandles[i] = load.textures[load.environmentStart + i].handle;
+                for (size_t i = 0; i < environmentHandles.size(); ++i)
+                    environmentHandles[i] = load.textures[load.environmentStart + i].handle;
                 gpu.SetEnvironmentLighting(environmentHandles[0], environmentHandles[1], environmentHandles[2],
                                            load.lighting);
             }
@@ -349,17 +422,6 @@ namespace Editor
                 bool append = load.kind != Kind::Open;
                 int firstNode = append ? int(scene->nodes.size()) : 0;
                 bool frameVolume = scene->order.empty();
-                if (!append)
-                {
-                    ++documentGeneration;
-                    for (auto const& m : scene->meshes)
-                        oldGeometry.push_back(m.geometry);
-                    for (auto const& v : scene->volumes)
-                        oldTextures.push_back(v.texture);
-                    for (auto h : scene->textureHandles)
-                        oldTextures.push_back(h);
-                    scene->textureHandles.clear();
-                }
                 for (size_t i = 0; i < data.textures.size(); ++i)
                     scene->textureHandles.push_back(load.textures[i].handle);
                 for (size_t i = 0; i < data.volumes.size(); ++i)
@@ -394,7 +456,8 @@ namespace Editor
                 }
             }
         }
-        gpu.Retire(std::move(oldGeometry), std::move(oldTextures));
+        if (!oldTextures.empty())
+            gpu.Retire(Vector<GeometryHandle>(GLOBAL_ALLOC), std::move(oldTextures));
         LOG(Editor, LogInfo, "Loaded {}", load.path);
     }
 
@@ -404,11 +467,12 @@ namespace Editor
             return;
         auto& load = *loads.front();
         auto* vp = ImGui::GetMainViewport();
-        bool centered = scene->order.empty() || viewCheckpoint;
+        bool centered = load.kind == Kind::Open || !scene || scene->order.empty() || viewCheckpoint;
         ImVec2 pos = centered
             ? vp->GetCenter()
             : ImVec2(vp->WorkPos.x + vp->WorkSize.x * .5f, vp->WorkPos.y + ImGui::GetFrameHeight() * 3);
         ImGui::SetNextWindowPos(pos, ImGuiCond_Always, {.5f, centered ? .5f : 0.f});
+        ImGui::SetNextWindowSize({std::min(UI::Pixels(730), vp->WorkSize.x * .95f), 0}, ImGuiCond_Always);
         if (ImGui::Begin("Loading asset", nullptr,
                          ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoDocking |
                              ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove))
@@ -422,7 +486,9 @@ namespace Editor
                 ImGui::ProgressBar(float(load.ready) / float(load.Total()), {-1, 0}, count.c_str());
             }
             else
-                ImGui::ProgressBar(-float(ImGui::GetTime()), {220, 0}, "");
+                ImGui::ProgressBar(-float(ImGui::GetTime()), {-1, 0}, "");
+            ImGui::SeparatorText("Console");
+            console.DrawSince(load.firstLogLine, std::min(ImGui::GetTextLineHeightWithSpacing() * 9, vp->WorkSize.y * .32f));
             if (!load.cancelled && ImGui::Button("Cancel"))
                 load.cancelled = true;
         }

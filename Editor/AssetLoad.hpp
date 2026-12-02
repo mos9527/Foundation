@@ -22,6 +22,7 @@ namespace Editor
         String path;
         Asset::VolumeImportOptions options;
         uint64_t document{};
+        uint64_t firstLogLine{};
         int targetNode{-1};
         JobHandle job;
         std::atomic<bool> cancelled{};
@@ -31,6 +32,7 @@ namespace Editor
 
         struct Texture
         {
+            String name;
             FTexture const* image;
             FSerializedTexture descriptor;
             TextureHandle handle{};
@@ -48,6 +50,7 @@ namespace Editor
         bool reserved{};
         explicit AssetLoad(Kind kind, char const* path) : kind(kind), path(path) {}
         size_t Total() const { return textures.size() + geometry.size(); }
+        String ResourceName(size_t index) const;
         void Prepare(bool meshShaders);
         bool NeedsMoreDescriptors(GPUScene& gpu) const;
         bool Submit(GPUScene& gpu);

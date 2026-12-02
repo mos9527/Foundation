@@ -116,6 +116,7 @@ namespace Asset
     {
         SharedPtr<const FTexture> image;
         bool opaqueAlpha{};
+        String name;
     };
     struct Volume
     {

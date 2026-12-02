@@ -48,13 +48,13 @@ auto result = gpu.Upload(&blobs, textureDescriptor, handle);
 
 ## Editor loading
 
-`Workspace::Open` copies the path and schedules the import. `Workspace::RebakeVolume` also captures the target node, grid and resolution. A dedicated import worker performs file I/O, decoding, density baking, environment prefiltering and geometry preparation. Renderer job waits can execute work on the UI thread, so the import worker has its own job system.
+`Workspace::Open` copies the path and queues the request. For a scene replacement, Editor drains outstanding uploads and waits across frames for the last graphics, compute and transfer submissions. It destroys the outgoing viewport graphs and GPUScene before the import worker opens the new file. This releases geometry pages, acceleration structures and textures before incoming resources need GPU memory. A failure or cancellation after unload leaves an empty Untitled document.
 
-`Workspace::AdvanceLoads` runs before frame recording and while minimized. It submits bounded batches to the existing GPUScene and polls without waiting for the next GPU timeline value. The loading UI shows the file, current stage, ready resource count and Cancel. The current document stays visible while resources upload.
+A dedicated import worker performs file I/O, decoding, density baking, environment prefiltering and geometry preparation. `Workspace::AdvanceLoads` submits bounded GPU batches and polls each frame, including while minimized. The loading window shows the file, stage, ready resource count, Cancel and a scrollable view of the Editor console starting when the request was queued. Texture and geometry messages identify the resource during preparation, submission and completion.
 
-Open publishes a replacement document. Append remaps the new records into the current document and preserves resident resources. Rebake publishes a fresh texture and its bounds and density maximum together. Errors and cancelled requests retain their inputs until submitted work drains. Superseded or deleted rebake targets cannot receive stale output. Old handles retire against graphics, compute and transfer queue checkpoints.
+Append remaps new records into the live document while its existing resources remain available. Rebake publishes a fresh texture and its bounds and density maximum together. Errors and cancelled requests retain their inputs until submitted work drains. Superseded or deleted rebake targets cannot receive stale output. Old handles retire against graphics, compute and transfer queue checkpoints.
 
-The Editor reuses viewport graphs across documents when their resource requirements match. When a graph must change, the handoff waits across frames for the last use of the previous graph. First-use pipeline setup and viewport resize can still take frame time.
+Editor reuses viewport graphs on additive changes when their resource requirements match. First-use pipeline setup and viewport resize can still take frame time.
 
 ## Cooked content later
 

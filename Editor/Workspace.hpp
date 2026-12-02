@@ -55,6 +55,9 @@ namespace Editor
         void DrawLoading();
         void PublishLoad(AssetLoad& load);
         void StartLoad(std::unique_ptr<AssetLoad> load);
+        void ScheduleImports(bool frontSceneUnloaded = false);
+        void UnloadScene();
+        void CreateEmptyScene();
         void ConfigureViews(bool append);
         static constexpr int poseView = 0;
         // Render graph passes retain pointers into their CameraView.
@@ -100,7 +103,6 @@ namespace Editor
         Vector<uint32_t> hierarchyTypes{GLOBAL_ALLOC};
         void Initialize();
         void Swapchain();
-        void Replace(UniquePtr<Scene> next, bool append = false);
         void Open(char const* path, FileEvent event = openSceneEvent);
         void RebakeVolume(SceneVolume& volume);
         int AddNode(String name, mat4 const* world = nullptr);

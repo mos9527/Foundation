@@ -300,6 +300,9 @@ namespace Asset
                 auto key = Pair<size_t, bool>{size_t(im - data.images), gamma};
                 if (auto it = cache.find(key); it != cache.end())
                     return it->second;
+                const char* source = im->uri && std::strncmp(im->uri, "data:", 5) != 0 ? im->uri : nullptr;
+                auto label = Label(im->name && *im->name ? im->name : source, "Image", key.first);
+                LOG(Asset, LogInfo, "Decoding {} texture '{}' (image {})", gamma ? "sRGB" : "linear", label, key.first);
                 auto bytes = Read(im->uri, im->buffer_view);
                 int w, h, components;
                 uint32_t index = UINT32_MAX;
@@ -316,9 +319,15 @@ namespace Asset
                         tex.bytes.assign(pixels.get(), pixels.get() + size_t(w) * h * 4);
                         bool const opaqueAlpha = HasOpaqueAlpha(tex.bytes, components);
                         index = uint32_t(textures.size());
-                        textures.push_back({ConstructShared<FTexture>(GLOBAL_ALLOC, std::move(tex)), opaqueAlpha});
+                        LOG(Asset, LogInfo, "Decoded texture {} '{}' ({} x {}, {} source bytes)", index, label, w, h,
+                            bytes.size());
+                        textures.push_back({ConstructShared<FTexture>(GLOBAL_ALLOC, std::move(tex)), opaqueAlpha,
+                                            std::move(label)});
                     }
                 }
+                if (index == UINT32_MAX)
+                    LOG(Asset, LogWarn, "Could not decode texture '{}' (image {}, {} source bytes)", label, key.first,
+                        bytes.size());
                 cache.emplace(key, index);
                 return index;
             }
@@ -366,6 +375,8 @@ namespace Asset
             return false;
         }
         auto& d = *raw;
+        LOG(Asset, LogInfo, "Reading {} ({} meshes, {} images, {} nodes)", path, d.meshes_count, d.images_count,
+            d.nodes_count);
         String filename(path);
         auto slash = filename.find_last_of("/\\");
         name = filename.substr(slash == String::npos ? 0 : slash + 1);
@@ -637,6 +648,8 @@ namespace Asset
                 Mesh m;
                 if (radius)
                 {
+                    LOG(Asset, LogInfo, "Reading curve '{}' (mesh {}, primitive {})", nodes[i].name,
+                        src.mesh - d.meshes, j);
                     auto curve = ConstructShared<Curve>(GLOBAL_ALLOC);
                     if (!ReadCurve(p, *radius, *curve))
                     {
@@ -651,6 +664,8 @@ namespace Asset
                 {
                     if (p.type < cgltf_primitive_type_triangles || p.type > cgltf_primitive_type_triangle_fan)
                         continue;
+                    LOG(Asset, LogInfo, "Reading triangle geometry '{}' (mesh {}, primitive {})", nodes[i].name,
+                        src.mesh - d.meshes, j);
                     if (!ReadMesh(p, m, jointCount))
                     {
                         error = Format("Invalid triangle mesh or skin on {}.", nodes[i].name);

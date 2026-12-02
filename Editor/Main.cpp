@@ -81,17 +81,42 @@ namespace Editor
         auto& first = views[focused];
         first.name = "Camera 1";
         first.pipeline = device->GetCapabilities().raytracingInline ? Pipeline::Progressive : Pipeline::Raster;
-        auto empty = ConstructUnique<Scene>(GLOBAL_ALLOC, device.Get(), jobs.get());
-        empty->name = "Untitled";
         viewRetirement = std::make_unique<GPUSceneBuffers::Retirement>(device.Get(), GLOBAL_ALLOC);
-        empty->Commit();
-        Replace(std::move(empty));
+        CreateEmptyScene();
     }
-    void Workspace::Replace(UniquePtr<Scene> next, bool append)
+    void Workspace::CreateEmptyScene()
     {
-        scene = std::move(next);
+        scene = ConstructUnique<Scene>(GLOBAL_ALLOC, device.Get(), jobs.get());
+        scene->name = "Untitled";
+        scene->Commit();
         scene->sceneIconTexture = scene->gpu->GetTexture2DPool()->Allocate(sceneIcons.view.Get());
-        ConfigureViews(append);
+        ConfigureViews(false);
+    }
+    void Workspace::UnloadScene()
+    {
+        // AdvanceLoads has drained uploads and observed the last viewport and still-render submissions.
+        LOG(Editor, LogInfo, "Unloading '{}' ({} meshes, {} textures, {} volumes)", scene->name, scene->meshes.size(),
+            scene->textureHandles.size(), scene->volumes.size());
+        if (still)
+        {
+            if (still->graph)
+                still->graph->ReleaseAfterGPUCompletion();
+            still->Destroy();
+            still.reset();
+        }
+        for (auto& [id, view] : views)
+        {
+            if (view.graph)
+                view.graph->ReleaseAfterGPUCompletion();
+            view.Destroy();
+        }
+        prepare->ReleaseAfterGPUCompletion();
+        prepare.reset();
+        environmentHandles = {};
+        editingLens = nullptr;
+        scene.reset();
+        ++documentGeneration;
+        LOG(Editor, LogInfo, "Released outgoing scene and viewport GPU resources");
     }
     void Workspace::ConfigureViews(bool append)
     {
@@ -186,7 +211,8 @@ namespace Editor
             resize = true;
             return;
         }
-        if (playing && !still && !viewCheckpoint)
+        bool loadingOnly = viewCheckpoint || !scene || (!loads.empty() && loads.front()->kind == AssetLoad::Kind::Open);
+        if (playing && !still && !loadingOnly)
         {
             float& time = solo ? clipTime : playhead;
             float begin = solo ? scene->clips[clip].start : 0, end = solo ? scene->clips[clip].end : scene->Duration();
@@ -219,26 +245,23 @@ namespace Editor
         ImGui::NewFrame();
         for (auto& [id, v] : views)
             v.visible = false;
-        if (viewCheckpoint)
-            DrawLoading();
-        else
-        {
+        if (!loadingOnly)
             Draw();
-            DrawLoading();
-        }
+        DrawLoading();
         bool changedPose = dirty;
-        if (dirty && !viewCheckpoint)
+        if (dirty && !loadingOnly)
         {
             scene->Evaluate(solo ? clipTime : playhead, solo ? clip : -1);
             scene->Commit();
             dirty = false;
         }
-        if (!viewCheckpoint && (changedPose || settleHistory))
+        if (!loadingOnly && (changedPose || settleHistory))
         {
             prepare->BeginExecute();
             SubmitEditorGraph(*prepare);
         }
-        settleHistory = changedPose;
+        if (!loadingOnly)
+            settleHistory = changedPose;
         for (auto& [id, v] : views)
         {
             if (!v.visible)
@@ -252,7 +275,7 @@ namespace Editor
                 v.pickForMenu = false;
             }
         }
-        if (!viewCheckpoint)
+        if (!loadingOnly)
             AdvanceImageRender();
         SubmitEditorGraph(*composite);
         auto present = presenter->Present(composite->GetRenderCompleteSemaphore().Get());
@@ -265,7 +288,8 @@ namespace Editor
             load->cancelled = true;
         importJobs->Join();
         importJobs.reset();
-        scene->gpu->Join();
+        if (scene)
+            scene->gpu->Join();
         loads.clear();
 
         device->WaitIdle();
