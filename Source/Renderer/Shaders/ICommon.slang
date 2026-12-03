@@ -284,93 +284,7 @@ public float ComputeLightProposalWeight(GSLight light) {
     }
     return 0.0f;
 }
-public struct UBO
-{
-    public uint32_t frameNumber;
-    public GSOffsetCount instances;
-    public GSOffsetCount materials;
-    public float lodThreshold;
-    public float zNear;
-    public float4x4 view;
-    public float4x4 proj;
-    public float4x4 inverseView;
-    public float4x4 inverseViewProj;
-    public float4x4 previousViewProj;
-    public uint32_t cameraHistoryFrame;
-    public float4 projPlanes; // ij:left, kl:top
-    public float aperture;
-    public float focalDistance;
-    public uint32_t apertureBlades;
-    public float apertureRotation;
-    public float apertureRatio;
-    public uint32_t cameraProjection;
-    public float2 cameraTanHalfFov;
-    public float fbWidth;
-    public float fbHeight;
-    public uint32_t hizLevels;
-    public uint32_t hizWidth;
-    public uint32_t hizHeight;
-    // -- Lighting
-    public float camEV;
-    public float4 camPosition;
-    public float4 camDirection;
-    public uint32_t ggxLutEIndex;
-    public uint32_t ggxLutEavgIndex;
-    public uint32_t ggxLutEIORIndex;
-    public uint32_t ggxLutEIORavgIndex;
-    public uint32_t ggxLutEIORInvIndex;
-    public uint32_t ggxLutEIORInvavgIndex;
-    public uint32_t sheenLtcIndex;
-    public uint32_t envMapTextureIndex;
-    public uint32_t envMapMarginalCDFIndex;
-    public uint32_t envMapConditionalCDFIndex;
-    public uint32_t envMapPrefilteredMips;
-    public uint32_t hasEnvMap;
-    public float3 envSHCoeffs[9];
-    // Scene lights
-    public GSOffsetCount lights;
-    public GSOffsetCount emissiveClusters;
-    public GSOffsetCount lightBVHNodes;
-    public GSOffsetCount lightBVHLightIndices;
-    public uint32_t firstLightBVHBitmask;
-    public GSOffsetCount lightBVHGlobalIndices;
-    public uint32_t lightBVHValid;
-    public GSOffsetCount lightBVHDistantNodes;
-    public uint32_t energyCompensation;
-    // -- Temporal accumulation
-    public uint32_t accumulatedFrames;
-    // -- Path Tracing
-    public uint32_t ptMaxBounces;
-    public float ptFireflyClamp;
-    public uint32_t ptSamplesPerPixel;
-    public uint32_t ptPrimaryLightVisibility;
-    public float4 sharcPreviousCameraPosition;
-    public uint32_t sharcEntries;
-    public float sharcSceneScale;
-    public float sharcRadianceScale;
-    public uint32_t sharcAccumulationFrames;
-    public uint32_t sharcStaleFrames;
-    public float sharcRoughnessThreshold;
-    public uint32_t sharcEnabled;
-    public uint32_t sharcUpdateDownscale;
-    // -- Debug
-    public uint32_t dbgShowOutline;
-    public uint32_t dbgViewFlags;
-    public uint32_t dbgMaterialFlags;    
-    public uint32_t adaptiveMinSamples;
-    public float adaptiveThreshold;
-    public float rasterRTShadowBias;
-    public float rasterMinLightTileIncidentEnergy;
-    public uint32_t ptDenoiseHistoryEpoch;
-    public float2 rasterJitterNDC;
-    public GSOffsetCount previousPoses;
-    public uint motionHistoryHeld;
-    public float2 previousRasterJitterNDC;
-    public uint fogViewSteps;
-    public uint fogShadowSteps;
-    public GSOffsetCount volumes;
-    public uint ptFogShadowSamples;
-};
+#include "RendererUBO.h"
 
 public float3 SurfaceToCamera(UBO camera, float3 position)
 {
@@ -413,7 +327,16 @@ public struct V2F
     public uint32_t meshlet : ID;
     public uint32_t materialIndex : MATID;
     public uint32_t instanceID : INSTID;
+    public float2 coverageOffset : COVERAGE;
 };
+
+// Shared vertex numbers give raster and ray queries the same phase on a surface,
+// even when a meshlet reorders its triangles. Disjoint sheets have different phases.
+public float2 CoverageVertexOffset(uint vertex)
+{
+    uint bits = hash(vertex);
+    return float2(bits & 31u, (bits >> 16u) & 31u);
+}
 
 public float ApproximateMipLevelFromUVGradient(float2 uvDX, float2 uvDY, uint width, uint height)
 {

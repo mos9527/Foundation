@@ -42,6 +42,7 @@ V2F main(uint vertexID: SV_VertexID, uint drawID: SV_DrawIndex)
     v2f.uv = uv;
     v2f.meshlet = 0u; // dynamic geo has no meshlets
     v2f.materialIndex = inst.materialIndex;
+    v2f.coverageOffset = CoverageVertexOffset(index);
     v2f.instanceID = instanceID;
     return v2f;
 }

@@ -2,6 +2,7 @@
 #include <Renderer/Tables/GGX.hpp>
 #include <Renderer/Tables/GGX_IOR.hpp>
 #include <Renderer/Tables/LTCSheen.hpp>
+#include <Renderer/Tables/BlueNoise.hpp>
 #include <Renderer/Tables/Sobol.hpp>
 #include <algorithm>
 #include <bit>
@@ -259,12 +260,12 @@ GPUScene::Details::Details(GPUScene& owner, RHIDevice* device, JobSystem* jobs, 
     }
     // Upload precomputed LUTs
     {
-        auto MakeLUT = [this](const float* data, RHIResourceFormat format, uint32_t width, uint32_t height = 1,
+        auto MakeLUT = [this](const void* data, RHIResourceFormat format, uint32_t width, uint32_t height = 1,
                               uint32_t depth = 1, RHITextureDimension dimension = RHITextureDimension::E2D)
         {
             FTexture tex(GLOBAL_ALLOC);
             tex.Initialize(format, dimension, width, height, depth);
-            const auto* bytes = reinterpret_cast<const unsigned char*>(data);
+            const auto* bytes = static_cast<const unsigned char*>(data);
             tex.bytes.assign(bytes, bytes + tex.GetSize());
             return tex;
         };
@@ -276,6 +277,9 @@ GPUScene::Details::Details(GPUScene& owner, RHIDevice* device, JobSystem* jobs, 
             MakeLUT(kGGXlutEInvIOR, RHIResourceFormat::R32SignedFloat, 16, 16, 16, RHITextureDimension::E3D);
         auto lutEIORInvavg = MakeLUT(kGGXlutEInvIORavg, RHIResourceFormat::R32SignedFloat, 32, 32);
         auto sheenLtc = MakeLUT(kSheenLTCLut, RHIResourceFormat::R32G32B32A32SignedFloat, 32, 32);
+        static_assert(std::has_single_bit(kBlueNoiseSize) && std::has_single_bit(kBlueNoiseFrames));
+        auto blueNoise = MakeLUT(kBlueNoise, RHIResourceFormat::R8Unorm, kBlueNoiseSize,
+                                  kBlueNoiseSize * kBlueNoiseFrames);
         FTexture foundationDefaultTexture2D(mAllocator);
         foundationDefaultTexture2D.Initialize(RHIResourceFormat::R32G32B32A32SignedFloat, RHITextureDimension::E2D, 1,
                                               1);
@@ -299,6 +303,7 @@ GPUScene::Details::Details(GPUScene& owner, RHIDevice* device, JobSystem* jobs, 
         Upload(foundationDefaultTexture2D, owner.mFoundationDefaultTexture2DIndex, "_FoundationDefaultTexture2D", true);
         Upload(foundationDefaultTexture2DFloat, owner.mFoundationDefaultTexture2DFloatIndex,
                "_FoundationDefaultTexture2DFloat", true);
+        Upload(blueNoise, owner.mBlueNoiseIndex, "Blue Noise", true);
         const float foundationDefaultBufferFloat = 1.0f;
         Upload(owner.mFoundationDefaultBufferFloat.Get(),
                Span<const unsigned char>(reinterpret_cast<const unsigned char*>(&foundationDefaultBufferFloat),

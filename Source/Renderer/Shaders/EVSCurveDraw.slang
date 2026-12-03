@@ -71,6 +71,7 @@ V2F main(uint vertexID: SV_VertexID, uint drawID: SV_DrawIndex)
     v2f.uv = float2(lerp(leaf.u0, leaf.u1, localU), 0.5f * (h + 1.0f));
     v2f.meshlet = 0u;
     v2f.materialIndex = inst.materialIndex;
+    v2f.coverageOffset = CoverageVertexOffset(vertexID);
     v2f.instanceID = instanceID;
     return v2f;
 }

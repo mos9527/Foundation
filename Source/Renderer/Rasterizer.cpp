@@ -3,6 +3,7 @@
 #include "Rasterizer/RTScreenIndirect.hpp"
 #include "Rasterizer/RTScreenDenoise.hpp"
 #include "Rasterizer/RTScreenReflections.hpp"
+#include "Rasterizer/TAA.hpp"
 #include <RenderUtils/CSClearBuffer.hpp>
 #include <RenderUtils/CSMipGeneration.hpp>
 #include <RenderUtils/PSFullscreen.hpp>
@@ -51,6 +52,10 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
     CHECK(globals);
     CHECK(gpu.scene);
     bool const hasMeshShaders = renderer->GetDevice()->GetCapabilities().meshShaders;
+    bool const temporalCoverage = std::any_of(features.begin(), features.end(), [](RasterFeature const& feature)
+    {
+        return feature.callback == TAAFeatureCallback && feature.SupportsRenderer(RendererKind::Raster);
+    });
     out = {};
     RHIExtent2D renderExtent = cfg.renderExtent;
     if (renderExtent.x == 0u || renderExtent.y == 0u)
@@ -139,6 +144,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
             auto* ubo = r->DerefResource(GlobalUBO.Current()).Get<RHIBuffer*>();
             RendererUBO view = *globals;
             view.dbgViewFlags = cfg.viewFlags;
+            view.rasterCoverageFrame = temporalCoverage ? view.frameNumber : 0u;
             gpu.scene->PrepareViewMotionHistory(view, lastSample);
             cmd->UpdateBuffer(ubo, 0, AsBytes(AsSpan(view)));
             if (hasMeshShaders)

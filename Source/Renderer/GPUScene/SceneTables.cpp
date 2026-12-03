@@ -313,6 +313,7 @@ void GPUScene::UpdateUBO(RendererUBO& globals) const
     globals.ggxLutEIORInvIndex = mLUTGGXEIORInvIndex.index;
     globals.ggxLutEIORInvavgIndex = mLUTGGXEIORInvavgIndex.index;
     globals.sheenLtcIndex = mLUTSheenLTCIndex.index;
+    globals.blueNoiseIndex = mBlueNoiseIndex.index;
     globals.envMapTextureIndex = HasEnvironmentMap() ? mEnvMapIndex.index : mFoundationDefaultTexture2DIndex.index;
     globals.envMapMarginalCDFIndex =
         mEnvMapMarginalCDFIndex.IsValid() ? mEnvMapMarginalCDFIndex.index : mFoundationDefaultTexture2DFloatIndex.index;

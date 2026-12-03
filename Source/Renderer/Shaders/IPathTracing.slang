@@ -1,5 +1,6 @@
 import IGPUScene;
 import IBindless;
+import ITables;
 import IFlags;
 import ICommon;
 import ILight;
@@ -1344,22 +1345,23 @@ bool EvaluateLightIntersection(uint lightType, float3 ro, float3 rd, float rayTM
     return true;
 }
 
-bool EvaluateOpacityAlphaTest<S : ISampler>(uint instance, uint primitive, float2 bary, inout S rng)
+bool EvaluateOpacityAlphaTest<S : ISampler>(uint instance, uint primitive, float2 bary, inout S rng,
+                                            bool cameraRay = false, uint2 pixel = uint2(0u), uint sampleIndex = 0u)
 {
     if (IsLightInstance(instance)) return false;
     GSInstance inst = LoadSceneInstance(instance);
     GSMaterial material = LoadMaterial(inst.materialIndex);
 
     float opacity = material.baseColorFactor.a;
-    bool sampleBaseColor = material.baseColorTexture != ~0u;
-    if (!sampleBaseColor)
-        return opacity < 1.0f && rng.sample() < 1.0f - opacity;
-
-    float2 uv = float2(0.0f);
-    uv = GetHitUV(inst.resourceOffset, primitive, bary, inst);
-    opacity *= gTextures2D[NonUniformResourceIndex(material.baseColorTexture)].SampleLevel(gTexSampler, uv, 0).a;
-
-    if (opacity == 1.0f) return false;    // opaque, don't ignore
-    return rng.sample() < 1.0f - opacity; // true if we should ignore the hit
+    if (material.baseColorTexture != ~0u)
+    {
+        float2 uv = GetHitUV(inst.resourceOffset, primitive, bary, inst);
+        opacity *= gTextures2D[NonUniformResourceIndex(material.baseColorTexture)].SampleLevel(gTexSampler, uv, 0).a;
+    }
+    if (opacity >= 1.0f) return false;
+    if (opacity <= 0.0f) return true;
+    if (cameraRay)
+        return !BlueNoiseCovered(opacity, globalParams.blueNoiseIndex, pixel, sampleIndex, hash(uint2(instance, primitive)));
+    return rng.sample() < 1.0f - opacity;
 }
 

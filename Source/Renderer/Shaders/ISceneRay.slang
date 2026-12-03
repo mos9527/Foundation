@@ -17,36 +17,43 @@ public struct SceneRayHit
 };
 
 float2 SceneTriangleUV(ByteAddressBuffer staticPages, ByteAddressBuffer dynamicPages,
-                       GSInstance instance, uint primitive, float2 bary)
+                       GSInstance instance, uint primitive, float2 bary, bool readUV, out float2 coverageOffset)
 {
     bool dynamic = GSInstanceIsDynamic(instance);
     GSMesh mesh = GSLoadPrimitive<GSMesh>(staticPages, dynamicPages, dynamic, instance.resourceOffset);
     float2 uv = float2(0.0f);
+    coverageOffset = 0.0f;
     float3 weights = float3(1.0f - bary.x - bary.y, bary);
     for (uint corner = 0u; corner < 3u; ++corner)
     {
         uint index = GSLoadPrimitive<uint>(staticPages, dynamicPages, dynamic,
             mesh.indices.offset + (primitive * 3u + corner) * 4u);
-        FQVertex vertex = GSLoadPrimitive<FQVertex>(staticPages, dynamicPages, dynamic,
-            mesh.vertices.offset + index * uint(sizeof(FQVertex)));
-        uv += float2(vertex.uv) * weights[corner];
+        coverageOffset += CoverageVertexOffset(index) * weights[corner];
+        if (readUV)
+        {
+            FQVertex vertex = GSLoadPrimitive<FQVertex>(staticPages, dynamicPages, dynamic,
+                mesh.vertices.offset + index * uint(sizeof(FQVertex)));
+            uv += float2(vertex.uv) * weights[corner];
+        }
     }
     return uv;
 }
 
 float2 SceneCurveUV(ByteAddressBuffer staticPages, ByteAddressBuffer dynamicPages,
-                    GSInstance inst, uint primitive, float2 bary)
+                    GSInstance inst, uint primitive, float2 bary, out float2 coverageOffset)
 {
     bool dynamic = GSInstanceIsDynamic(inst);
     let curve = GSLoadPrimitive<GSCurveSet>(staticPages, dynamicPages, dynamic, inst.resourceOffset);
     let leaf = GSLoadPrimitive<FCurveLeaf>(staticPages, dynamicPages, dynamic,
         curve.leaves.offset + (primitive / 4u) * sizeof(FCurveLeaf));
     float2 uv = 0;
+    coverageOffset = 0.0f;
     float3 weights = float3(1 - bary.x - bary.y, bary);
     for (uint i = 0; i < 3; ++i)
     {
         uint vertex = GSLoadPrimitive<uint>(staticPages, dynamicPages, dynamic,
             curve.indices.offset + (3 * primitive + i) * 4u);
+        coverageOffset += CoverageVertexOffset(vertex) * weights[i];
         let point = GSLoadPrimitive<FCurveDOTSVertex>(staticPages, dynamicPages, dynamic,
             curve.vertices.offset + vertex * sizeof(FCurveDOTSVertex)).position;
         float3 axis = leaf.p1 - leaf.p0;
@@ -56,8 +63,7 @@ float2 SceneCurveUV(ByteAddressBuffer staticPages, ByteAddressBuffer dynamicPage
     return uv;
 }
 
-// Match the raster coverage threshold for projected candidates. Outside the viewport,
-// use a stable stochastic threshold; neither case evaluates secondary-hit lighting.
+// Projected hits use the G-buffer mask. Offscreen hits use the originating pixel.
 public bool SceneCandidateCovered(UBO globals, ByteAddressBuffer instances, ByteAddressBuffer materials,
                            ByteAddressBuffer staticPages, ByteAddressBuffer dynamicPages,
                            SamplerState materialSampler, uint instanceIndex, uint primitive,
@@ -70,16 +76,17 @@ public bool SceneCandidateCovered(UBO globals, ByteAddressBuffer instances, Byte
     GSMaterial material = GSLoad<GSMaterial>(materials, globals.materials.offset + instance.materialIndex);
     bool readTransmission = GSInstanceTransmits(instance)
         && (globals.dbgMaterialFlags & uint(MaterialFlagsBits.DbgDiffuseOnly)) == 0;
-    float opacity = curve ? 1.0f : material.baseColorFactor.a;
-    bool readAlpha = !curve && material.baseColorTexture != ~0u;
-    float2 uv = 0;
-    if (readAlpha || (readTransmission && (material.transmissionTexture != ~0u || material.metallicRoughnessTexture != ~0u)))
-    {
-        if (curve)
-            uv = SceneCurveUV(staticPages, dynamicPages, instance, primitive, bary);
-        else
-            uv = SceneTriangleUV(staticPages, dynamicPages, instance, primitive, bary);
-    }
+    float opacity = material.baseColorFactor.a;
+    bool readAlpha = material.baseColorTexture != ~0u;
+    if (opacity <= 0.0f) return false;
+    if (opacity >= 1.0f && !readAlpha && !readTransmission) return true;
+    bool readUV = readAlpha || (readTransmission && (material.transmissionTexture != ~0u || material.metallicRoughnessTexture != ~0u));
+    float2 coverageOffset;
+    float2 uv;
+    if (curve)
+        uv = SceneCurveUV(staticPages, dynamicPages, instance, primitive, bary, coverageOffset);
+    else
+        uv = SceneTriangleUV(staticPages, dynamicPages, instance, primitive, bary, readUV, coverageOffset);
     if (readAlpha)
         opacity *= gTextures2D[NonUniformResourceIndex(material.baseColorTexture)].SampleLevel(materialSampler, uv, 0).a;
     if (readTransmission)
@@ -88,15 +95,12 @@ public bool SceneCandidateCovered(UBO globals, ByteAddressBuffer instances, Byte
         return true;
     float2 screenUV;
     float clipW;
-    float threshold;
+    uint2 pixel = sourcePixel;
     if (ProjectScreenPosition(position, globals.view, globals.proj, screenUV, clipW))
     {
-        uint2 pixel = uint2(screenUV * float2(globals.fbWidth, globals.fbHeight));
-        threshold = RasterAlphaThreshold(pixel);
+        pixel = uint2(screenUV * float2(globals.fbWidth, globals.fbHeight));
     }
-    else
-        threshold = uintToFloat(hash(uint3(sourcePixel, primitive ^ instanceIndex)));
-    return opacity >= threshold;
+    return RasterSurfaceCovered(globals, opacity, pixel, instanceIndex, coverageOffset);
 }
 
 public SceneRayHit TraceSceneClosest(RaytracingAccelerationStructure scene, RayDesc ray, UBO globals,

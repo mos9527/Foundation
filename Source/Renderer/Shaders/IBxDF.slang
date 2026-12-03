@@ -780,10 +780,7 @@ public float IorFromF0(float f0)
     float sqrt_f0 = clamp(sqrt(f0), 0.0f, 0.99f);
     return (1.0f + sqrt_f0) / (1.0f - sqrt_f0);
 }
-// For GGX_IOR table, see also Scripts/GGXPrecompute.slang
-public float ZFromIor(float ior) {
-    return sqrt(abs((ior - 1.0f) / (ior + 1.0f)));
-}
+
 // Schlick Fresnel approximation for float
 public float SchlickFresnel(float ior, float cosTheta)
 {

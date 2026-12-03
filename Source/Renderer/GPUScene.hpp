@@ -470,6 +470,7 @@ public:
     TextureHandle mLUTGGXEavgIndex;
     TextureHandle mLUTGGXEIORavgIndex;
     TextureHandle mLUTGGXEIORInvavgIndex;
+    TextureHandle mBlueNoiseIndex;
     // Precomputed LUTs (texture3D pool)
     TextureHandle mLUTGGXEIORIndex;
     TextureHandle mLUTGGXEIORInvIndex;

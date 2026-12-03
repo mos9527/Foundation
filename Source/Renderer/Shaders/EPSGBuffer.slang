@@ -72,7 +72,9 @@ Fragment drawGBuffer(V2F input, float2 fragCoord){
     float transmission = diffuseOnly ? 0.0f : material.transmissionFactor * (1.0f - saturate(pbrMetalRough.z));
     if (transmission > 0.0f && material.transmissionTexture != ~0u)
         transmission *= SampleMaterialTexture(material.transmissionTexture, input.uv).r;
-    if (RasterCoverageOpacity(baseColor.a, transmission) < RasterAlphaThreshold(uint2(fragCoord)))
+    uint instance = input.instanceID - globalParams.instances.offset;
+    if (!RasterSurfaceCovered(globalParams, RasterCoverageOpacity(baseColor.a, transmission),
+                              uint2(fragCoord), instance, input.coverageOffset))
         discard;
     float4 normalTBN = float4(0,0,1,0);
     if (material.normalTexture != ~0u)

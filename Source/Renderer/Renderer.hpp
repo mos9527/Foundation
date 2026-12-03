@@ -7,98 +7,10 @@
 using namespace Foundation;
 using namespace Foundation::Math;
 using namespace Foundation::RenderCore;
-#pragma pack(push, 4)
-struct RendererUBO
-{
-    uint32_t frameNumber;
-    GSOffsetCount instances;
-    GSOffsetCount materials;
-    float lodThreshold{1e-3f};
-    float zNear;
-    float4x4 view;
-    float4x4 proj;
-    float4x4 inverseView;
-    float4x4 inverseViewProj;
-    float4x4 previousViewProj;
-    uint32_t cameraHistoryFrame{UINT32_MAX};
-    float4 projPlanes; // ij:left, kl:top
-    float aperture{0.0f}; // Aperture radius in world units
-    float focalDistance{1e1};
-    uint32_t apertureBlades{0u};
-    float apertureRotation{0.0f};
-    float apertureRatio{1.0f};
-    uint32_t cameraProjection{0u};
-    float2 cameraTanHalfFov{1.0f}; // Orthographic cameras store half the view width and height here.
-    // -- Framebuffers
-    // Note: ALWAYS updated by Renderers themselves (PT/RASTER)
-    float fbWidth;
-    float fbHeight;
-    uint32_t hizLevels;
-    uint32_t hizWidth;
-    uint32_t hizHeight;
-    // -- Lighting
-    float camEV{0.0f};
-    float4 camPosition;
-    float4 camDirection;
-    uint32_t ggxLutEIndex{UINT32_MAX};
-    uint32_t ggxLutEavgIndex{UINT32_MAX};
-    uint32_t ggxLutEIORIndex{UINT32_MAX};
-    uint32_t ggxLutEIORavgIndex{UINT32_MAX};
-    uint32_t ggxLutEIORInvIndex{UINT32_MAX};
-    uint32_t ggxLutEIORInvavgIndex{UINT32_MAX};
-    uint32_t sheenLtcIndex{UINT32_MAX};
-    uint32_t envMapTextureIndex{UINT32_MAX};
-    uint32_t envMapMarginalCDFIndex{UINT32_MAX};
-    uint32_t envMapConditionalCDFIndex{UINT32_MAX};
-    uint32_t envMapPrefilteredMips{0u};
-    uint32_t hasEnvMap{0u};
-    float3 envSHCoeffs[9]{};
-    // Scene lights
-    GSOffsetCount lights{};
-    GSOffsetCount emissiveClusters{};
-    GSOffsetCount lightBVHNodes{};
-    GSOffsetCount lightBVHLightIndices{};
-    uint32_t firstLightBVHBitmask{0u};
-    GSOffsetCount lightBVHGlobalIndices{};
-    uint32_t lightBVHValid{0u};
-    GSOffsetCount lightBVHDistantNodes{};
-    uint32_t energyCompensation{1u};
-    // -- Temporal accumulation
-    uint32_t accumulatedFrames{0u};
-    // -- Path Tracing
-    uint32_t ptMaxBounces{8u};
-    float ptFireflyClamp{1.0f}; // 10^x
-    uint32_t ptSamplesPerPixel{1u}; // Always >= 1.
-    uint32_t ptPrimaryLightVisibility{0u}; // Analytic lights + sun disks on bounce 0
-    float4 sharcPreviousCameraPosition{};
-    uint32_t sharcEntries{0u};
-    float sharcSceneScale{50.0f};
-    float sharcRadianceScale{1000.0f};
-    uint32_t sharcAccumulationFrames{20u};
-    uint32_t sharcStaleFrames{60u};
-    float sharcRoughnessThreshold{0.4f};
-    uint32_t sharcEnabled{1u};
-    uint32_t sharcUpdateDownscale{5u};
-    // -- Debug
-    uint32_t dbgShowOutline{0u};
-    uint32_t dbgViewFlags{0u};
-    uint32_t dbgMaterialFlags{0u};
-    uint32_t adaptiveMinSamples{32u};
-    float adaptiveThreshold{0.01f}; // 0 = disabled
-    float rasterRTShadowBias{0.01f};
-    float rasterMinLightTileIncidentEnergy{1e-1f};
-    // Increment on scene edits/camera cuts, not ordinary camera movement. Applied on the next trace.
-    uint32_t ptDenoiseHistoryEpoch{0u};
-    float2 rasterJitterNDC{};
-    GSOffsetCount previousPoses{};
-    uint32_t motionHistoryHeld{};
-    float2 previousRasterJitterNDC{};
-    uint32_t fogViewSteps{48u}; // Midpoint integration from the camera to the first surface.
-    uint32_t fogShadowSteps{6u}; // Midpoint integration along each preview light segment.
-    GSOffsetCount volumes;
-    uint32_t ptFogShadowSamples{1u}; // Independent ratio-tracking estimates per visible light sample.
-};
 
+#include "Shaders/RendererUBO.h"
+
+#pragma pack(push, 4)
 struct PostprocessUBO
 {
     float camEV{0.0f};

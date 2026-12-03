@@ -1,10 +1,10 @@
 import ICommon;
 import IFlags;
 import IMath;
-import IBSDF;
 import IBxDF;
 import IScreenSpace;
 import ISceneRay;
+import ITables;
 
 uniform UBO globalParams;
 RaytracingAccelerationStructure scene;

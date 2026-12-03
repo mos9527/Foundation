@@ -273,7 +273,7 @@ void PathTrace<S : ISampler>(uint2 pix, inout S rng)
                 }
                 uint primitive = q.CandidatePrimitiveIndex();
                 float2 bary = q.CandidateTriangleBarycentrics();
-                if (!EvaluateOpacityAlphaTest(instance, primitive, bary, rng))
+                if (!EvaluateOpacityAlphaTest(instance, primitive, bary, rng, bounce == 0u, pix, globalParams.frameNumber))
                 {
                     q.CommitNonOpaqueTriangleHit();
                 }

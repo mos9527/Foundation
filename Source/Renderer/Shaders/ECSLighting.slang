@@ -9,6 +9,7 @@ import IScreenSpace;
 import ILight;
 import IAnalyticLight;
 import ISceneRay;
+import ITables;
 [[SpecializationConstant]] int flags;
 
 uniform UBO globalParams;

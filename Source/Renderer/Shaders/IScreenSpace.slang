@@ -1,11 +1,10 @@
-// Raster coordinates: top-left UV origin, pixel centers, reverse-Z device depth.
-public float RasterAlphaThreshold(uint2 pixel)
+import ICommon;
+import ITables;
+
+public bool RasterSurfaceCovered(UBO globals, float opacity, uint2 pixel, uint instance, float2 surfaceOffset)
 {
-    uint2 lo = pixel & 1u;
-    uint2 hi = (pixel >> 1u) & 1u;
-    uint b0 = ((lo.x ^ lo.y) << 1u) | lo.y;
-    uint b1 = ((hi.x ^ hi.y) << 1u) | hi.y;
-    return (float(b0 * 4u + b1) + 0.5f) / 16.0f;
+    return BlueNoiseCovered(opacity, globals.blueNoiseIndex, pixel + uint2(round(surfaceOffset)),
+                            globals.rasterCoverageFrame, instance);
 }
 
 public float RasterCoverageOpacity(float alpha, float transmission)
