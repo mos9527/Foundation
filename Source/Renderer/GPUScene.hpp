@@ -7,6 +7,7 @@
 #include <RenderCore/ImmediateContext.hpp>
 #include <cstddef>
 #include <Resource/Material.hpp>
+#include <Resource/Serialization.hpp>
 #include "Curve.hpp"
 #include "Mesh.hpp"
 #include "Precompute.hpp"
