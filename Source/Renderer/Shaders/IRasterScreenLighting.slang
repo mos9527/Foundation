@@ -4,9 +4,9 @@ import IMath;
 import IBxDF;
 import IRTScreenIndirect;
 import IScreenSpace;
-#include "NRD.hlsli"
+import ITables;
 
-struct RasterRelaxSettings
+struct RasterScreenSettings
 {
     uint diffuseEnabled;
     uint specularEnabled;
@@ -19,16 +19,18 @@ struct RasterRelaxSettings
     float screenFade;
     RasterDiffuseSettings diffuse;
 };
-[[vk::push_constant]] RasterRelaxSettings pc;
+[[vk::push_constant]] RasterScreenSettings pc;
 Texture2D<float4> baseSpecular;
 Texture2D<float4> sampledDirectDiffuse;
 Texture2D<float4> sampledDirectSpecular;
 
 float3 SpecularMaterialFactor(float3 n, float3 v, float3 F0, float roughness)
 {
-    float3 diffuseFactor, specularFactor;
-    NRD_MaterialFactors(n, v, float3(1), F0, roughness, diffuseFactor, specularFactor);
-    return specularFactor;
+    // Demodulate with the same split-sum GGX response used for raster environment lighting.
+    float2 lut = SampleGGXLutE(globalParams.ggxLutEIndex, saturate(dot(n, v)), roughness);
+    float3 response = F0 * lut.x + (1 - F0) * lut.y;
+    // Bound the divisor for dark metals and smooth surfaces before storing FP16 radiance.
+    return lerp(0.02f, 1.0f, response * lerp(0.1f, 1.0f, roughness));
 }
 
 float ReflectionBlend(float roughness)

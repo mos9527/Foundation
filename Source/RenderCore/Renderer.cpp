@@ -798,7 +798,9 @@ void Renderer::CullPasses(PassHandle epilogue) const
         a.hasGraphicsUsage = b.hasGraphicsUsage = a.hasGraphicsUsage || b.hasGraphicsUsage;
         a.hasComputeUsage = b.hasComputeUsage = a.hasComputeUsage || b.hasComputeUsage;
     }
-    // Reorder passes within the same depth level to their relative insertion order (i.e. handle values)
+    const bool presentOnGraphics = mSwapchain.IsValid() &&
+                                   mSetup->trackedPasses[epilogue].queue == RHIDeviceQueueType::Graphics;
+    // Reorder independent passes within each depth level.
     for (PassHandle i = 0, j = 0; i < exec.size(); i = j)
     {
         while (j < exec.size() && mSetup->trackedPasses[exec[j]].depth == mSetup->trackedPasses[exec[i]].depth)
@@ -806,9 +808,12 @@ void Renderer::CullPasses(PassHandle epilogue) const
         Ranges::sort(exec.begin() + i, exec.begin() + j,
                      [&](PassHandle a, PassHandle b)
                      {
-                         // Graphics passes go first
                          auto const& pa = mSetup->trackedPasses[a];
                          auto const& pb = mSetup->trackedPasses[b];
+                         // Present is recorded on the final graphics group. Independent terminal
+                         // work (e.g. a temporal pyramid for next frame) can also have depth zero.
+                         if (presentOnGraphics && (a == epilogue || b == epilogue))
+                             return a != epilogue;
                          if (pa.queue != pb.queue)
                              return pa.queue == RHIDeviceQueueType::Graphics;
                          return pa.handle < pb.handle;

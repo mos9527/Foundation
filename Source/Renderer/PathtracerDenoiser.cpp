@@ -353,13 +353,12 @@ namespace
 
             nrd::CommonSettings settings{};
             float4x4 lightingGrid{1.0f};
-            float2 step{1.0f};
-            bool const reduced = !raster && PTLightingStepY(config.ptLightingSampling) > 1u;
+            const float2 step{guides.pixelStep.x, guides.pixelStep.y};
+            bool const reduced = guides.pixelStep.x > 1u || guides.pixelStep.y > 1u;
             if (reduced)
             {
                 // A RELAX texel q represents render pixel q * step. Align both pixel centers
                 // and account for the partial final row or column at odd render extents.
-                step = float2{PTLightingStepX(config.ptLightingSampling), PTLightingStepY(config.ptLightingSampling)};
                 const float2 gridSize = step * float2(inputs.extent.x, inputs.extent.y);
                 const float2 scale = float2(globals->fbWidth, globals->fbHeight) / gridSize;
                 const float2 offset = scale - 1.0f + (step - 1.0f) / gridSize;
@@ -468,6 +467,7 @@ namespace
         constexpr auto motionFormat = RHIResourceFormat::R16G16SignedFloat;
         if (reduce)
         {
+            guides.pixelStep = {sx, sy};
             guides.normalRoughness = CreateTexture(r, "NRD Reduced Normal Roughness", extent, kRelaxNormalFormat);
             guides.linearDepth = CreateTexture(r, "NRD Reduced Depth", extent, kRelaxDepthFormat);
             signals.motionVectors = CreateTexture(r, "NRD Reduced Motion", extent, motionFormat);

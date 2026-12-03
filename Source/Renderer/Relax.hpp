@@ -8,6 +8,7 @@ struct RelaxGuides
 {
     ResourceHandle normalRoughness{kInvalidHandle}; // NRD normal, roughness and material ID encoding
     ResourceHandle linearDepth{kInvalidHandle};    // Positive axial depth; excluded pixels exceed the denoising range
+    RHIExtent2D pixelStep{1, 1};                   // Render-pixel spacing of these guides and their motion vectors
 };
 
 enum class RelaxCamera { Pathtracer, Raster };

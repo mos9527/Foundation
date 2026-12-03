@@ -3,7 +3,7 @@ import IMath;
 
 uniform UBO globalParams;
 Texture2D<float4> RT1;
-Texture2D<float> depth;
+Texture2D<float> linearDepth;
 RWTexture2D<float> aoOutput;
 
 struct GTAOPushConstants
@@ -19,12 +19,11 @@ struct GTAOPushConstants
 
 [[vk::push_constant]] GTAOPushConstants pc;
 
-float3 ReconstructWorldPosition(uint2 pixel, float ndcDepth)
+float3 ViewPosition(uint2 pixel, float viewDepth, float2 extent)
 {
-    float2 uv = (float2(pixel) + 0.5f) / float2(globalParams.fbWidth, globalParams.fbHeight);
-    float4 ndc = float4(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f, ndcDepth, 1.0f);
-    float4 ws = mul(globalParams.inverseViewProj, ndc);
-    return ws.xyz / ws.w;
+    float2 ndc = (float2(pixel) + 0.5f) / extent * float2(2, -2) + float2(-1, 1);
+    float4 axis = mul(globalParams.proj, float4(0, 0, -viewDepth, 1));
+    return float3((ndc * axis.w - axis.xy) * globalParams.cameraTanHalfFov, -viewDepth);
 }
 
 [shader("compute")]
@@ -32,7 +31,7 @@ float3 ReconstructWorldPosition(uint2 pixel, float ndcDepth)
 void main(uint2 tid : SV_DispatchThreadID)
 {
     uint width, height;
-    depth.GetDimensions(width, height);
+    RT1.GetDimensions(width, height);
     uint2 fullExtent = uint2(width, height);
     uint2 halfExtent = (fullExtent + 1u) / 2u;
     if (tid.x >= halfExtent.x || tid.y >= halfExtent.y)
@@ -44,15 +43,16 @@ void main(uint2 tid : SV_DispatchThreadID)
     }
 
     uint2 pixel = min(tid * 2u, fullExtent - 1u);
-    float centerDepth = depth.Load(uint3(pixel, 0));
-    if (centerDepth <= EPS)
+    float centerDepth = linearDepth.Load(uint3(pixel, 0));
+    if (!isfinite(centerDepth))
     {
         aoOutput[tid] = 1.0f;
         return;
     }
 
-    float3 p = ReconstructWorldPosition(pixel, centerDepth);
+    float3 p = ViewPosition(pixel, centerDepth, float2(fullExtent));
     float3 normalWS = unpackUnitOctahedralSnorm(RT1.Load(uint3(pixel, 0)).xy * 2.0f - 1.0f);
+    float3 normalVS = mul((float3x3)globalParams.view, normalWS);
     float noise = uintToFloat(hash(uint3(pixel, globalParams.frameNumber)));
 
     uint directionCount = clamp(pc.directionCount, 1u, 8u);
@@ -72,18 +72,18 @@ void main(uint2 tid : SV_DispatchThreadID)
                 int2 samplePixel = int2(pixel) + int2(round(dir * sign * stepT * pc.radiusPixels));
                 samplePixel = clamp(samplePixel, int2(0), int2(fullExtent) - 1);
 
-                float sampleDepth = depth.Load(uint3(uint2(samplePixel), 0));
-                if (sampleDepth <= EPS)
+                float sampleDepth = linearDepth.Load(uint3(uint2(samplePixel), 0));
+                if (!isfinite(sampleDepth))
                     continue;
 
-                float3 sampleP = ReconstructWorldPosition(uint2(samplePixel), sampleDepth);
+                float3 sampleP = ViewPosition(uint2(samplePixel), sampleDepth, float2(fullExtent));
                 float3 delta = sampleP - p;
                 float dist2 = dot(delta, delta);
                 if (dist2 <= 1e-5f)
                     continue;
 
                 float range = saturate(1.0f - dist2 / (pc.radiusWorld * pc.radiusWorld));
-                float facing = saturate(dot(normalWS, delta * rsqrt(dist2)) - pc.bias);
+                float facing = saturate(dot(normalVS, delta * rsqrt(dist2)) - pc.bias);
                 occlusion += facing * range;
             }
         }

@@ -81,8 +81,7 @@ target_include_directories(Foundation_GPUScene PUBLIC
 add_library(Foundation_Rasterizer STATIC
     Rasterizer.cpp
     Rasterizer/GTAO.cpp
-    Rasterizer/RTScreenReflections.cpp
-    Rasterizer/RTScreenIndirect.cpp
+    Rasterizer/RTScreenLighting.cpp
     Rasterizer/TAA.cpp
 )
 target_link_libraries(Foundation_Rasterizer PUBLIC
@@ -115,7 +114,6 @@ if(FOUNDATION_WITH_NRD)
     add_dependencies(Foundation_RELAX Foundation_NRDShaders)
     target_link_libraries(Foundation_RealtimePathtracer PRIVATE Foundation_RELAX)
     target_link_libraries(Foundation_Rasterizer PRIVATE Foundation_RELAX)
-    target_sources(Foundation_Rasterizer PRIVATE Rasterizer/RTScreenDenoise.cpp)
 endif()
 target_include_directories(Foundation_RealtimePathtracer PUBLIC ..)
 

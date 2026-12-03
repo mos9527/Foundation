@@ -89,19 +89,18 @@ struct RendererConfig
     // Raster-only biased cutoff on scene-linear max RGB incident light, before the BRDF.
     // Independent of exposure; not a bound on outgoing radiance. Zero disables the cutoff.
     float rasterMinLightTileIncidentEnergy{1e-2f};
-    // A GGX-sampled reflection ray with RELAX, or a central ray with roughness-prefiltered radiance.
+    // One GGX visible-normal reflection sample per traced pixel.
     float rasterReflectionMaxDistance{1000.0f};
     float rasterReflectionOriginBias{0.001f};
     float rasterReflectionDepthTolerance{0.01f}; // Relative view-depth visibility tolerance
-    float rasterReflectionConeScale{1.0f}; // GGX reflected-lobe slope = 2 * roughness^2 * scale
     float rasterReflectionMaxRoughness{0.8f};
     float rasterReflectionScreenFade{0.05f}; // UV border confidence fade
     float rasterReflectionStrength{1.0f}; // Blend with existing environment specular
     // Screen-space diffuse transport with TLAS visibility.
     bool rasterDenoise{true};
     bool rasterDenoiseTemporal{true};
-    uint32_t rasterIndirectBounces{2u};
-    uint32_t rasterIndirectSamples{2u}; // Diffuse samples per primary pixel
+    bool rasterHalfResolutionTraces{true};
+    uint32_t rasterIndirectSamples{2u}; // Independent single-bounce samples per traced pixel
     float rasterIndirectStrength{1.0f};
     float rasterIndirectMaxDistance{1000.0f};
     float rasterIndirectOriginBias{0.001f};

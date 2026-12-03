@@ -30,6 +30,9 @@ struct RasterFeatureContext
     ResourceHandle instanceID{kInvalidHandle};
     TemporalResourceHandle hiz{};
     ResourceHandle hizSampler{kInvalidHandle};
+    // Positive view-space distance. Mip 0 uses framebuffer pixel coordinates; each higher
+    // mip holds the nearest surface in an aligned 2^m tile. Sky and padding are +infinity.
+    TemporalResourceHandle screenHiZ{};
     ResourceHandle diffuse{kInvalidHandle};
     ResourceHandle specular{kInvalidHandle};
     ResourceHandle ambientOcclusion{kInvalidHandle};

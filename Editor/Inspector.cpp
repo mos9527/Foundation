@@ -527,7 +527,7 @@ namespace Editor
                     v.rebuild |= Flag("Occlusion culling", cfg.cullFlags, CullFlagsBits::Occlusion);
                     v.rebuild |= Flag("Backface culling", cfg.cullFlags, CullFlagsBits::Backface);
                 }
-                if (sections.Show("Ray tracing", "shadows reflections indirect lighting"))
+                if (sections.Show("Ray tracing", "shadows reflections indirect lighting half resolution screen traces"))
                 {
                     if (!caps.raytracingInline)
                         ImGui::TextDisabled("Hardware ray queries unavailable");
@@ -539,6 +539,11 @@ namespace Editor
                         Flag("Screen-space reflections", cfg.viewFlags, ViewFlagsBits::EnableRasterRTScreenReflections);
                     v.rebuild |= Flag("Screen-space indirect lighting", cfg.viewFlags,
                                       ViewFlagsBits::EnableRasterRTScreenIndirect);
+                    ImGui::BeginDisabled(!(cfg.viewFlags & (ViewFlagsBits::EnableRasterRTScreenIndirect |
+                                                           ViewFlagsBits::EnableRasterRTScreenReflections)));
+                    v.rebuild |= ImGui::Checkbox("Half-resolution screen traces", &cfg.rasterHalfResolutionTraces);
+                    ImGui::SetItemTooltip("Trace one location per 2x2 render pixels with or without RELAX.");
+                    ImGui::EndDisabled();
                     v.reset |= FloatProperty("Shadow bias", ubo.rasterRTShadowBias, 0.f, .1f, "%.4f");
                     ImGui::EndDisabled();
                 }
@@ -550,16 +555,13 @@ namespace Editor
                                                "%.4f", ImGuiSliderFlags_Logarithmic);
                 }
                 if (sections.Show("Screen reflections",
-                                  "strength roughness cone scale ray distance origin bias depth tolerance border",
+                                  "strength roughness ray distance origin bias depth tolerance border",
                                   false))
                 {
                     ImGui::BeginDisabled(!caps.raytracingInline ||
                                          !(cfg.viewFlags & ViewFlagsBits::EnableRasterRTScreenReflections));
                     v.rebuild |= FloatProperty("Strength", cfg.rasterReflectionStrength, 0, 1);
                     v.rebuild |= FloatProperty("Max. roughness", cfg.rasterReflectionMaxRoughness, .01f, 1);
-                    ImGui::BeginDisabled(FOUNDATION_WITH_NRD && cfg.rasterDenoise);
-                    v.rebuild |= FloatProperty("Cone scale", cfg.rasterReflectionConeScale, 0, 4);
-                    ImGui::EndDisabled();
                     v.rebuild |= FloatProperty("Ray distance", cfg.rasterReflectionMaxDistance, .01f, 10000, "%.2f",
                                                ImGuiSliderFlags_Logarithmic);
                     v.rebuild |= FloatProperty("Origin bias", cfg.rasterReflectionOriginBias, 0, .05f, "%.4f");
@@ -568,12 +570,11 @@ namespace Editor
                     ImGui::EndDisabled();
                 }
                 if (sections.Show("Screen diffuse GI",
-                                  "indirect strength bounces samples ray distance bias tolerance border", false))
+                                  "indirect strength samples ray distance bias tolerance border", false))
                 {
                     ImGui::BeginDisabled(!caps.raytracingInline ||
                                          !(cfg.viewFlags & ViewFlagsBits::EnableRasterRTScreenIndirect));
                     v.rebuild |= FloatProperty("Strength", cfg.rasterIndirectStrength, 0, 1);
-                    v.rebuild |= UIntProperty("Bounces", cfg.rasterIndirectBounces, 1, 4);
                     v.rebuild |= UIntProperty("Samples per pixel", cfg.rasterIndirectSamples, 1, 8);
                     v.rebuild |= FloatProperty("Ray distance", cfg.rasterIndirectMaxDistance, .01f, 10000, "%.2f",
                                                ImGuiSliderFlags_Logarithmic);

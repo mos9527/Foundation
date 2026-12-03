@@ -265,7 +265,7 @@ Unfortunately not the favourite child. Maybe one day.
 - [x] RT shadows, RT screen reflections, and screen diffuse GI default on where inline ray tracing is available. The Rasterizer options toggle each effect independently.
   - The tiled lighting pass samples one finite emitter per shaded pixel from the tile's candidates. Disk and rectangle lights, point and spot lights with a radius, and directional lights with an angular diameter use the path tracer's light samplers. A shadow ray tests visibility to the sample when the light casts shadows. Ideal point, spot, and directional lights keep their deterministic evaluation.
   - With raster denoising enabled, RELAX filters sampled direct diffuse and specular lighting together with screen GI and reflections. Emission, deterministic direct lighting, and the split-sum environment are composited separately. Static geometry supports temporal reprojection with a moving camera. Dynamic geometry and textures use spatial filtering.
-  - With denoising off, reflections use a GGX-prefiltered screen radiance pyramid.
+  - Screen reflections trace one GGX-sampled ray per location. Disabling RELAX composites the raw samples. Half-resolution traces use the same surface-aware upsampling in both modes.
 - [ ] _Really_ Speed up meshlet continuous LOD selection.
   - We're O(N). Nanite does it O (log N) via BVH
 - [ ] Light Probe Volumes Baking

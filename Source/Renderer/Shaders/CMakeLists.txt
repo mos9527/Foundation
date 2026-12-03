@@ -14,7 +14,7 @@ foreach(SlangFile IN LISTS SLANG_FILES)
     get_filename_component(ShaderName ${SlangFile} NAME_WE)
     # Skipping files starting with 'I' because apparently those are includes now
     # .slangi sounds even worse. I'll keep it this way then.
-    if(ShaderName MATCHES "^I" OR ((ShaderName MATCHES "^ECSPT(Remodulate|LightingInputs)$" OR ShaderName MATCHES "^ECSRasterRelax") AND NOT FOUNDATION_WITH_NRD))
+    if(ShaderName MATCHES "^I" OR (ShaderName MATCHES "^ECSPT(Remodulate|LightingInputs)$" AND NOT FOUNDATION_WITH_NRD))
         continue()
     endif()
     set(ShaderCapabilities
@@ -41,8 +41,23 @@ foreach(SlangFile IN LISTS SLANG_FILES)
             DEFINES FOG_RT_SHADOWS=0)
         add_dependencies(Foundation_Shaders "Shader_${ShaderName}_NoRT")
     endif()
-    if (ShaderName MATCHES "^ECSRasterRelax")
-        list(APPEND ShaderIncludes "${nrd_SOURCE_DIR}/Shaders")
+    if (ShaderName MATCHES "^ECSRasterScreen(Trace|Compose)$")
+        slangc_compile("Shader_${ShaderName}_Half"
+            SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_Half"
+            CAPABILITIES ${ShaderCapabilities} INCLUDE_DIRS ${ShaderIncludes} DEFINES RASTER_HALF_RES=1)
+        add_dependencies(Foundation_Shaders "Shader_${ShaderName}_Half")
+    endif()
+    if (FOUNDATION_WITH_NRD AND ShaderName STREQUAL "ECSRasterScreenTrace")
+        foreach(variant IN ITEMS Guides Guides_Half)
+            set(guideDefines RASTER_RELAX_GUIDES=1)
+            if (variant STREQUAL "Guides_Half")
+                list(APPEND guideDefines RASTER_HALF_RES=1)
+            endif()
+            slangc_compile("Shader_${ShaderName}_${variant}"
+                SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_${variant}"
+                CAPABILITIES ${ShaderCapabilities} INCLUDE_DIRS "${nrd_SOURCE_DIR}/Shaders" DEFINES ${guideDefines})
+            add_dependencies(Foundation_Shaders "Shader_${ShaderName}_${variant}")
+        endforeach()
     endif()
     if (ShaderName STREQUAL "ECSPTLightingInputs" OR ShaderName STREQUAL "ECSPTRemodulate")
         slangc_compile("Shader_${ShaderName}_Reduced"
@@ -83,18 +98,16 @@ foreach(SlangFile IN LISTS SLANG_FILES)
                 CAPABILITIES    ${ShaderCapabilities}
                 DEFINES         "RASTER_RT_SHADOWS=0"
         )
-        if(FOUNDATION_WITH_NRD)
-            foreach(variant IN ITEMS Direct DirectReflections)
-                set(reflections 0)
-                if(variant STREQUAL "DirectReflections")
-                    set(reflections 1)
-                endif()
-                slangc_compile("Shader_ECSLighting_${variant}"
-                    SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "ECSLighting_${variant}"
-                    CAPABILITIES ${ShaderCapabilities} DEFINES RASTER_SEPARATE_DIRECT=1 "RASTER_REFLECTIONS=${reflections}")
-                add_dependencies(Foundation_Shaders "Shader_ECSLighting_${variant}")
-            endforeach()
-        endif()
+        foreach(variant IN ITEMS Direct DirectReflections)
+            set(reflections 0)
+            if(variant STREQUAL "DirectReflections")
+                set(reflections 1)
+            endif()
+            slangc_compile("Shader_ECSLighting_${variant}"
+                SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "ECSLighting_${variant}"
+                CAPABILITIES ${ShaderCapabilities} DEFINES RASTER_SEPARATE_DIRECT=1 "RASTER_REFLECTIONS=${reflections}")
+            add_dependencies(Foundation_Shaders "Shader_ECSLighting_${variant}")
+        endforeach()
         add_dependencies(Foundation_Shaders "Shader_ECSLighting_Reflections" "Shader_ECSLighting_NoRT")
     endif()
     # Variants (Yes, in CMake.)

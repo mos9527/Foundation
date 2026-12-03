@@ -155,7 +155,7 @@ public float PixelWorldSize(float clipW, UBO globals, uint2 extent)
 }
 
 public bool ProjectVisibleSceneHit(SceneRayHit hit, float3 rayDirection, uint2 sourcePixel, UBO globals,
-                                  Texture2D<uint> instanceID, Texture2D<float> depth, Texture2D<float4> normalMetallic,
+                                  Texture2D<uint> instanceID, Texture2D<float> screenHiZ, Texture2D<float4> normalMetallic,
                                   float relativeDepthTolerance, float screenFade, out ScreenHit screen)
 {
     screen = {};
@@ -166,16 +166,14 @@ public bool ProjectVisibleSceneHit(SceneRayHit hit, float3 rayDirection, uint2 s
     screen.pixel = min(uint2(screen.uv * float2(extent)), extent - 1u);
     if (all(screen.pixel == sourcePixel) || instanceID.Load(int3(screen.pixel, 0)) != hit.instance)
         return false;
-    float z = depth.Load(int3(screen.pixel, 0));
-    if (z <= EPS)
+    float visibleDepth = screenHiZ.Load(int3(screen.pixel, 0));
+    if (!isfinite(visibleDepth))
         return false;
     screen.normal = unpackUnitOctahedralSnorm(normalMetallic.Load(int3(screen.pixel, 0)).xy * 2.0f - 1.0f);
     if (dot(screen.normal, -rayDirection) <= EPS)
         return false;
 
-    float3 visible = ReconstructScreenPosition(screen.pixel, z, float2(extent), globals.inverseViewProj);
     float hitDepth = abs(mul(globals.view, float4(hit.position, 1.0f)).z);
-    float visibleDepth = abs(mul(globals.view, float4(visible, 1.0f)).z);
     screen.pixelWorldSize = PixelWorldSize(clipW, globals, extent);
     float3 cameraToHit = -SurfaceToCamera(globals, hit.position);
     float tolerance = max(relativeDepthTolerance * hitDepth, 1e-4f) +

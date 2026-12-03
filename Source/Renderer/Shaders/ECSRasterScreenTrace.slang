@@ -1,11 +1,24 @@
-#include "IRasterRelax.slang"
+#include "IRasterScreenLighting.slang"
 import ISceneRay;
 
 SamplerState environmentSampler;
 RWTexture2D<float4> rawDiffuse;
 RWTexture2D<float4> rawSpecular;
+#ifdef RASTER_RELAX_GUIDES
+#include "NRD.hlsli"
 [[vk::image_format("rgb10_a2")]] RWTexture2D<float4> normalRoughness;
 RWTexture2D<float> linearDepth;
+#ifdef RASTER_HALF_RES
+Texture2D<float2> fullMotion;
+[[vk::image_format("rg16f")]] RWTexture2D<float2> reducedMotion;
+#endif
+#endif
+
+float4 PackSignal(float4 signal)
+{
+    float3 rgb = all(isfinite(signal.rgb)) ? signal.rgb : float3(0);
+    return clamp(float4(rgb, isfinite(signal.a) ? signal.a : 0), 0, kScreenRadianceMax);
+}
 
 float4 TraceGlossy(uint2 pixel, float3 p, float3 n, float3 v, float3 F0, float roughness)
 {
@@ -17,7 +30,7 @@ float4 TraceGlossy(uint2 pixel, float3 p, float3 n, float3 v, float3 F0, float r
     float3 wm = ggx.EffectivelySmooth() ? float3(0, 0, 1) : ggx.Sample_wm(wo, rng.sample2D());
     float3 wi = reflect(-wo, wm);
     if (wi.z <= 0)
-        return float4(0, 0, 0, NRD_FP16_MAX);
+        return float4(0, 0, 0, kScreenRadianceMax);
 
     float3 direction = toLocal.conjugate().rotate(wi);
     float3 incoming = ScreenEnvironmentRadiance(environmentSampler, direction);
@@ -28,19 +41,6 @@ float4 TraceGlossy(uint2 pixel, float3 p, float3 n, float3 v, float3 F0, float r
     {
         int3 tap = int3(screen.pixel, 0);
         float3 diffuse = SurfaceDiffuse(tap, sampledDirectDiffuse, pc.directEnabled != 0);
-        if (pc.diffuseEnabled != 0 && pc.diffuse.strength > 0)
-        {
-            float3 albedo = ScreenDiffuseAlbedo(RT0.Load(tap), RT1.Load(tap));
-            if (any(albedo > EPS))
-            {
-                // One independent continuation includes GI in reflections without reading another thread's output.
-                float3 ambient = RasterDiffuseAmbient(screen.pixel, screen.normal);
-                float2 sample = rng.sample2D();
-                float3 incident = TraceDiffusePath(pc.diffuse, screen.pixel, hit.position, screen.normal, ambient, sample, rng,
-                                                   sampledDirectDiffuse, pc.directEnabled != 0).rgb;
-                diffuse = ComposeDiffuse(pc.diffuse.strength, diffuse, albedo, incident, ambient);
-            }
-        }
         float3 specular = baseSpecular.Load(tap).rgb;
         if (pc.directEnabled != 0)
             specular += sampledDirectSpecular.Load(tap).rgb;
@@ -49,26 +49,35 @@ float4 TraceGlossy(uint2 pixel, float3 p, float3 n, float3 v, float3 F0, float r
 
     // For GGX visible-normal sampling, f * cos / pdf simplifies to F * G2 / G1(wo).
     float3 throughput = SchlickFresnel(F0, float3(1), saturate(dot(wo, wm))) * ggx.G(wo, wi) / ggx.G1(wo);
-    float3 signal = incoming * throughput / SpecularMaterialFactor(n, v, F0, roughness);
-    return float4(signal, hit.valid ? hit.distance : NRD_FP16_MAX);
+    return float4(incoming * throughput, hit.valid ? hit.distance : kScreenRadianceMax);
 }
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
-void main(uint2 pixel : SV_DispatchThreadID)
+void main(uint2 tracePixel : SV_DispatchThreadID)
 {
     uint2 extent = uint2(globalParams.fbWidth, globalParams.fbHeight);
+#ifdef RASTER_HALF_RES
+    uint2 pixel = tracePixel * 2u;
+#else
+    uint2 pixel = tracePixel;
+#endif
     if (any(pixel >= extent))
         return;
+#if defined(RASTER_RELAX_GUIDES) && defined(RASTER_HALF_RES)
+    reducedMotion[tracePixel] = fullMotion[pixel];
+#endif
     float z = depth.Load(int3(pixel, 0));
     float4 material = RT0.Load(int3(pixel, 0));
     float4 packed = RT1.Load(int3(pixel, 0));
     float3 n = unpackUnitOctahedralSnorm(packed.xy * 2 - 1);
     float3 p = z > EPS ? ReconstructScreenPosition(pixel, z, float2(extent), globalParams.inverseViewProj) : 0;
-    float viewZ = -mul(globalParams.view, float4(p, 1)).z;
+    float viewZ = screenHiZ.Load(int3(pixel, 0));
     bool surface = z > EPS && viewZ > 0 && viewZ < kPTDenoisingRange;
-    linearDepth[pixel] = surface ? viewZ : kPTDenoisingRange * 2;
-    normalRoughness[pixel] = NRD_FrontEnd_PackNormalAndRoughness(n, material.a, 0);
+#ifdef RASTER_RELAX_GUIDES
+    linearDepth[tracePixel] = surface ? viewZ : kPTDenoisingRange * 2;
+    normalRoughness[tracePixel] = NRD_FrontEnd_PackNormalAndRoughness(n, material.a, 0);
+#endif
     float3 v = SurfaceToCamera(globalParams, p);
     float4 diff = 0, spec = 0;
     if (surface && dot(n, v) > 0)
@@ -76,7 +85,6 @@ void main(uint2 pixel : SV_DispatchThreadID)
         int3 tap = int3(pixel, 0);
         float3 albedo = ScreenDiffuseAlbedo(material, packed);
         float3 F0 = lerp(float3(F0FromIor(1.5f)), material.rgb, packed.z);
-        float3 specFactor = SpecularMaterialFactor(n, v, F0, material.a);
         bool traceDiffuse = pc.diffuseEnabled != 0 && pc.diffuse.strength > 0 && any(albedo > EPS);
         bool traceGlossy = pc.specularEnabled != 0 && ReflectionBlend(material.a) > 0 &&
                            (globalParams.dbgMaterialFlags & uint(MaterialFlagsBits.DbgDiffuseOnly)) == 0;
@@ -102,9 +110,11 @@ void main(uint2 pixel : SV_DispatchThreadID)
             if (!traceGlossy)
                 spec.a = directS.a;
             diff.rgb += directD.rgb / max(albedo, 1e-7f);
-            spec.rgb += directS.rgb / specFactor;
+            spec.rgb += directS.rgb;
         }
+        if (traceGlossy || pc.directEnabled != 0)
+            spec.rgb /= SpecularMaterialFactor(n, v, F0, material.a);
     }
-    rawDiffuse[pixel] = RELAX_FrontEnd_PackRadianceAndHitDist(diff.rgb, diff.a, true);
-    rawSpecular[pixel] = RELAX_FrontEnd_PackRadianceAndHitDist(spec.rgb, spec.a, true);
+    rawDiffuse[tracePixel] = PackSignal(diff);
+    rawSpecular[tracePixel] = PackSignal(spec);
 }
