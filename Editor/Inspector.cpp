@@ -1007,9 +1007,9 @@ namespace Editor
         void MaterialProperties(Workspace& w, Sections& sections, bool sceneMaterials = false)
         {
             Vector<int> slots(GLOBAL_ALLOC);
-            for (auto const& mesh : w.scene->meshes)
-                if (mesh.node == w.selected && std::find(slots.begin(), slots.end(), mesh.material) == slots.end())
-                    slots.push_back(mesh.material);
+            for (auto const& instance : w.scene->instances)
+                if (instance.node == w.selected && std::find(slots.begin(), slots.end(), instance.material) == slots.end())
+                    slots.push_back(instance.material);
             if ((!sceneMaterials && slots.empty()) || w.scene->materials.empty())
                 return;
             if (w.activeMaterial < 0 ||

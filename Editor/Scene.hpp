@@ -6,15 +6,22 @@ namespace Editor
 {
     using namespace Asset;
     inline constexpr char const* lightNames[] = {"Empty", "Directional", "Point", "Spot", "Disk", "Rect"};
-    struct Mesh : Asset::Mesh
+    struct Mesh
     {
-        int node{}, material{}, skin{-1};
+        SharedPtr<const Asset::Mesh> source;
+        int node{}, skin{-1}; // First referencing node for diagnostics, or the node driving skinning.
         GeometryHandle geometry{};
         bool initialUpload{true};
         bool PackSkin(Skin const& binding, Vector<Node> const& nodes);
         Vector<mat4> palette{GLOBAL_ALLOC};
         Vector<FQVertex> packed{GLOBAL_ALLOC};
         FSerializedBounds Bounds(mat4 const& transform) const;
+    };
+    struct SceneMeshInstance
+    {
+        int node{}, material{};
+        uint32_t mesh{};
+        uint64_t motionID{};
     };
     struct SceneVolume
     {
@@ -37,6 +44,8 @@ namespace Editor
         Vector<int> DeleteSubtree(int root, Vector<GeometryHandle>& geometry, Vector<TextureHandle>& density);
         float3 GeometryCenter(int node) const;
         Vector<Mesh> meshes{GLOBAL_ALLOC};
+        Vector<SceneMeshInstance> instances{GLOBAL_ALLOC};
+        uint64_t nextMotionID{};
         Vector<SceneVolume> volumes{GLOBAL_ALLOC};
         Vector<int> instanceNodes{GLOBAL_ALLOC};
         int sdrViewLUT{-1};

@@ -17,6 +17,7 @@ namespace Editor
     {
         const int nodeBase = int(nodes.size()), skinBase = int(skins.size()), clipBase = int(clips.size());
         const int materialBase = int(materials.size());
+        const uint32_t meshBase = uint32_t(meshes.size());
         const uint32_t textureBase = uint32_t(textures.size());
         for (auto& n : other.nodes)
             if (n.parent >= 0)
@@ -29,9 +30,15 @@ namespace Editor
         for (auto& m : other.meshes)
         {
             m.node += nodeBase;
-            m.material += materialBase;
             if (m.skin >= 0)
                 m.skin += skinBase;
+        }
+        for (auto& instance : other.instances)
+        {
+            instance.node += nodeBase;
+            instance.material += materialBase;
+            instance.mesh += meshBase;
+            instance.motionID = nextMotionID++;
         }
         for (auto& m : other.materials)
             RemapTextures(m, [&](uint32_t id) { return id + textureBase; });
@@ -52,6 +59,7 @@ namespace Editor
         append(nodes, other.nodes);
         append(order, other.order);
         append(meshes, other.meshes);
+        append(instances, other.instances);
         append(volumes, other.volumes);
         append(materials, other.materials);
         append(materialNames, other.materialNames);
@@ -71,11 +79,30 @@ namespace Editor
         // Keep node IDs stable. Surviving skins can still use a removed joint's last world transform.
         std::erase_if(order, [&](int i) { return removed[i]; });
         auto removedNode = [&](auto const& item) { return removed[item.node]; };
-        for (auto const& m : meshes)
-            if (removed[m.node]) geometry.push_back(m.geometry);
+        if (std::erase_if(instances, removedNode))
+        {
+            // A mesh can outlive the first node that referenced it.
+            Vector<uint32_t> remap(meshes.size(), UINT32_MAX, GLOBAL_ALLOC);
+            Vector<Mesh> retained(GLOBAL_ALLOC);
+            retained.reserve(std::min(meshes.size(), instances.size()));
+            for (auto& instance : instances)
+            {
+                auto& index = remap[instance.mesh];
+                if (index == UINT32_MAX)
+                {
+                    index = uint32_t(retained.size());
+                    auto& mesh = retained.emplace_back(std::move(meshes[instance.mesh]));
+                    mesh.node = instance.node;
+                }
+                instance.mesh = index;
+            }
+            for (size_t i = 0; i < meshes.size(); ++i)
+                if (remap[i] == UINT32_MAX)
+                    geometry.push_back(meshes[i].geometry);
+            meshes = std::move(retained);
+        }
         for (auto const& v : volumes)
             if (removed[v.node]) density.push_back(v.texture);
-        std::erase_if(meshes, removedNode);
         std::erase_if(volumes, removedNode);
         std::erase_if(lights, removedNode);
         for (auto& clip : clips)
@@ -102,12 +129,12 @@ namespace Editor
     }
     FSerializedBounds Mesh::Bounds(mat4 const& transform) const
     {
-        if (curve)
-            return TransformBounds(curve->bounds, transform);
+        if (source->curve)
+            return TransformBounds(source->curve->bounds, transform);
         auto bounds = FSerializedBounds::Empty();
-        for (size_t i = 0; i < vertices.size(); ++i)
+        for (size_t i = 0; i < source->vertices.size(); ++i)
         {
-            auto pos = vertices[i].position;
+            auto pos = source->vertices[i].position;
             if (skin >= 0)
             {
                 auto const& p = packed[i].position;
@@ -120,9 +147,9 @@ namespace Editor
     float3 SceneData::GeometryCenter(int node) const
     {
         auto bounds = FSerializedBounds::Empty();
-        for (auto const& mesh : meshes)
-            if (mesh.node == node)
-                bounds += mesh.Bounds(mat4(1));
+        for (auto const& instance : instances)
+            if (instance.node == node)
+                bounds += meshes[instance.mesh].Bounds(mat4(1));
         for (auto const& volume : volumes)
             if (volume.node == node)
                 bounds += volume.Bounds(mat4(1));
@@ -226,12 +253,12 @@ namespace Editor
         }
         if (!changed)
             return false;
-        packed.resize(vertices.size());
-        for (size_t i = 0; i < vertices.size(); ++i)
+        packed.resize(source->vertices.size());
+        for (size_t i = 0; i < source->vertices.size(); ++i)
         {
-            auto v = vertices[i];
-            auto j = joints[i];
-            auto w = weights[i];
+            auto v = source->vertices[i];
+            auto j = source->joints[i];
+            auto w = source->weights[i];
             mat4 d = palette[j.x] * w.x + palette[j.y] * w.y + palette[j.z] * w.z + palette[j.w] * w.w;
             v.position = float3(d * float4(v.position, 1));
             mat3 linear(d);
@@ -250,20 +277,19 @@ namespace Editor
         gpu->BeginDynamicUpdate();
         for (auto& m : meshes)
         {
-            if (m.curve || UsesMeshlets(m) || (!m.initialUpload && m.skin < 0))
+            if (m.source->curve || UsesMeshlets(m) || (!m.initialUpload && m.skin < 0))
                 continue;
             if (m.skin >= 0 && !m.PackSkin(skins[m.skin], nodes) && !m.initialUpload)
                 continue;
-            gpu->UpdateDynamicMeshCPU(m.geometry, {m.packed.data(), m.packed.size()},
-                                      m.initialUpload ? Span<const uint32_t>{m.indices.data(), m.indices.size()}
-                                              : Span<const uint32_t>{});
+            gpu->UpdateDynamicMeshCPU(m.geometry, m.packed,
+                                      m.initialUpload ? Span<const uint32_t>(m.source->indices) : Span<const uint32_t>{});
             m.initialUpload = false;
         }
         gpu->EndDynamicUpdate();
         instanceNodes.clear();
-        for (auto const& m : meshes)
-            if (nodes[m.node].visible)
-                instanceNodes.push_back(m.node);
+        for (auto const& instance : instances)
+            if (nodes[instance.node].visible)
+                instanceNodes.push_back(instance.node);
         uint32_t lightCount = 1;
         for (auto const& l : lights)
             lightCount += nodes[l.node].visible;
@@ -289,26 +315,26 @@ namespace Editor
         for (auto& m : t.materials)
             RemapTextures(m, [&](uint32_t id) { return textureHandles[id].index; });
         int idx = 0;
-        for (size_t i = 0; i < meshes.size(); i++)
+        for (auto const& instance : instances)
         {
-            auto const& m = meshes[i];
-            if (!nodes[m.node].visible)
+            if (!nodes[instance.node].visible)
                 continue;
-            auto tr = Transform::FromMatrix(nodes[m.node].world);
+            auto const& mesh = meshes[instance.mesh];
+            auto tr = Transform::FromMatrix(nodes[instance.node].world);
             t.instances[idx] = GSInstance{.transform = tr.position,
                                           .rotation = tr.rotation,
                                           .scale = tr.scale,
-                                          .materialIndex = uint32_t(m.material),
-                                          .resourceIndex = m.geometry.index};
-            if (uint32_t(m.material) < materials.size())
+                                          .materialIndex = uint32_t(instance.material),
+                                          .resourceIndex = mesh.geometry.index};
+            if (uint32_t(instance.material) < materials.size())
             {
-                auto const& material = materials[m.material];
+                auto const& material = materials[instance.material];
                 uint32_t const texture = material.baseColorTexture;
                 bool const opaqueAlpha = texture == UINT32_MAX || textures[texture].opaqueAlpha;
-                if (m.curve || (material.baseColorFactor.w >= 1.0f && opaqueAlpha))
+                if (mesh.source->curve || (material.baseColorFactor.w >= 1.0f && opaqueAlpha))
                     t.instances[idx].type |= to_integer(GSInstanceFlagsBits::Opaque);
             }
-            t.instanceMotionIDs[idx++] = m.geometry.index;
+            t.instanceMotionIDs[idx++] = instance.motionID;
         }
         bool mapped = useEnvironmentMap && gpu->HasEnvironmentMap();
         t.lights[0] =

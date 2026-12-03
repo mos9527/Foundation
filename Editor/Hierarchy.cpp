@@ -142,8 +142,8 @@ namespace Editor
         if (ImGui::BeginChild("Scene objects", {0, -ImGui::GetFrameHeightWithSpacing()}))
         {
             hierarchyTypes.assign(scene->nodes.size(), 0);
-            for (auto const& mesh : scene->meshes)
-                hierarchyTypes[mesh.node] |= mesh.curve ? CurveNode : MeshNode;
+            for (auto const& instance : scene->instances)
+                hierarchyTypes[instance.node] |= scene->meshes[instance.mesh].source->curve ? CurveNode : MeshNode;
             for (auto const& volume : scene->volumes)
                 hierarchyTypes[volume.node] |= VolumeNode;
             for (auto const& camera : scene->cameras)

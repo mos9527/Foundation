@@ -16,20 +16,23 @@ namespace Editor
             auto domain = ViewLUTDomain::SDR;
             sdrViewLUT = int(MatchViewLUTIndex(domain, label.substr(0, split), look, GetDefaultViewLUTIndex(domain)));
         }
-        Vector<uint32_t> uses(imported.meshes.size(), 0, GLOBAL_ALLOC);
-        for (auto const& instance : imported.instances)
-            ++uses[instance.mesh];
+        Vector<SharedPtr<const Asset::Mesh>> sources(GLOBAL_ALLOC);
+        sources.reserve(imported.meshes.size());
+        for (auto& src : imported.meshes)
+            sources.push_back(ConstructShared<Asset::Mesh>(GLOBAL_ALLOC, std::move(src)));
+        Vector<uint32_t> rigidMeshes(sources.size(), UINT32_MAX, GLOBAL_ALLOC);
+        instances.reserve(imported.instances.size());
         for (auto const& instance : imported.instances)
         {
-            auto& mesh = meshes.emplace_back();
-            auto& src = imported.meshes[instance.mesh];
-            if (--uses[instance.mesh])
-                static_cast<Asset::Mesh&>(mesh) = src;
-            else
-                static_cast<Asset::Mesh&>(mesh) = std::move(src);
-            mesh.node = instance.node;
-            mesh.skin = instance.skin;
-            mesh.material = instance.material;
+            uint32_t mesh = rigidMeshes[instance.mesh];
+            if (instance.skin >= 0 || mesh == UINT32_MAX)
+            {
+                mesh = uint32_t(meshes.size());
+                meshes.push_back({.source = sources[instance.mesh], .node = instance.node, .skin = instance.skin});
+                if (instance.skin < 0)
+                    rigidMeshes[instance.mesh] = mesh;
+            }
+            instances.push_back({instance.node, instance.material, mesh, nextMotionID++});
         }
         for (auto const& src : imported.volumes)
         {

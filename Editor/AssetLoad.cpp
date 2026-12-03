@@ -88,6 +88,9 @@ namespace Editor
             texture("Environment specular", lighting.specular);
         }
         stage = "Preparing geometry";
+        if (!data.meshes.empty())
+            LOG(Editor, LogInfo, "Preparing {} geometry resources for {} mesh instances", data.meshes.size(),
+                data.instances.size());
         bool firstClip = data.tracks.empty() && !data.clips.empty();
         data.Evaluate(firstClip ? data.clips.front().start : 0.f, firstClip ? 0 : -1);
         geometry.resize(data.meshes.size());
@@ -97,28 +100,29 @@ namespace Editor
             auto& src = data.meshes[i];
             auto& dst = geometry[i];
             auto const& name = data.nodes[src.node].name;
-            if (src.curve)
+            auto const& source = *src.source;
+            if (source.curve)
             {
                 LOG(Editor, LogInfo, "Preparing curve geometry {} '{}' ({} leaves)", i, name,
-                    src.curve->leaves.size());
-                failed[i] = !Asset::PackCurve(*src.curve, dst.curve, dst.bytes);
+                    source.curve->leaves.size());
+                failed[i] = !Asset::PackCurve(*source.curve, dst.curve, dst.bytes);
                 return;
             }
             LOG(Editor, LogInfo, "Preparing {}mesh {} '{}' ({} vertices, {} indices)", src.skin >= 0 ? "skinned " : "",
-                i, name, src.vertices.size(), src.indices.size());
+                i, name, source.vertices.size(), source.indices.size());
             if (src.skin >= 0)
                 src.PackSkin(data.skins[src.skin], data.nodes);
             else if (meshShaders)
             {
-                auto packed = Asset::PackMesh(src);
+                auto packed = Asset::PackMesh(source);
                 dst.mesh = std::move(packed.first);
                 dst.bytes = std::move(packed.second);
             }
             else
             {
-                src.packed.resize(src.vertices.size());
-                for (size_t v = 0; v < src.vertices.size(); ++v)
-                    src.packed[v] = FQVertex::Pack(src.vertices[v]);
+                src.packed.resize(source.vertices.size());
+                for (size_t v = 0; v < source.vertices.size(); ++v)
+                    src.packed[v] = FQVertex::Pack(source.vertices[v]);
             }
         });
         if (cancelled)
@@ -140,7 +144,7 @@ namespace Editor
             return Format("texture {} '{}'", index, textures[index].name);
         auto i = index - textures.size();
         auto const& mesh = data.meshes[i];
-        return Format("{} {} '{}'", mesh.curve ? "curve" : "mesh", i, data.nodes[mesh.node].name);
+        return Format("{} {} '{}'", mesh.source->curve ? "curve" : "mesh", i, data.nodes[mesh.node].name);
     }
 
     bool AssetLoad::NeedsMoreDescriptors(GPUScene& gpu) const
@@ -184,13 +188,13 @@ namespace Editor
                 auto& g = geometry[i];
                 auto& mesh = data.meshes[i];
                 FBlobDeserializer reader(g.bytes);
-                if (mesh.curve)
+                if (mesh.source->curve)
                     result = gpu.Upload(&reader, g.curve, mesh.geometry);
                 else if (!g.bytes.empty())
                     result = gpu.Upload(&reader, g.mesh, mesh.geometry);
                 else
-                    result = gpu.Allocate(uint32_t(mesh.vertices.size()), uint32_t(mesh.indices.size()), mesh.geometry,
-                                          false,
+                    result = gpu.Allocate(uint32_t(mesh.source->vertices.size()), uint32_t(mesh.source->indices.size()),
+                                          mesh.geometry, false,
                                           mesh.skin < 0 ? GPUScene::GeometryHistory::None
                                                         : GPUScene::GeometryHistory::KeepPositionHistory);
                 bytes += g.bytes.size() + mesh.packed.size() * sizeof(FQVertex);

@@ -126,8 +126,8 @@ namespace Editor
         if (ImGui::BeginMenu("Set Origin"))
         {
             auto& node = scene->nodes[selected];
-            bool geometry = std::any_of(scene->meshes.begin(), scene->meshes.end(),
-                                        [&](Mesh const& mesh) { return mesh.node == selected; });
+            bool geometry = std::any_of(scene->instances.begin(), scene->instances.end(),
+                                        [&](auto const& instance) { return instance.node == selected; });
             geometry |= std::any_of(scene->volumes.begin(), scene->volumes.end(),
                                     [&](SceneVolume const& volume) { return volume.node == selected; });
             if (ImGui::MenuItem("Geometry Center", nullptr, false, geometry))
@@ -180,11 +180,11 @@ namespace Editor
                     return;
                 }
         auto bounds = FSerializedBounds::Empty();
-        for (auto const& m : scene->meshes)
+        for (auto const& instance : scene->instances)
         {
-            if (selected >= 0 && m.node != selected)
+            if (selected >= 0 && instance.node != selected)
                 continue;
-            bounds += m.Bounds(scene->nodes[m.node].world);
+            bounds += scene->meshes[instance.mesh].Bounds(scene->nodes[instance.node].world);
         }
         for (auto const& volume : scene->volumes)
             if (selected < 0 || selected == volume.node)
