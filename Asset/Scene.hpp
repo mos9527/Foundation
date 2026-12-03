@@ -23,6 +23,7 @@ namespace Asset
         float3 origin{0};
         float3 animationTranslationOffset{0};
         quat animationRotationOffset{0, 0, 0, 1};
+        float3 animationScaleFactor{1};
         bool joint{};
         bool visible{true};
         mat4 OriginWorld() const { return glm::translate(world, origin); }

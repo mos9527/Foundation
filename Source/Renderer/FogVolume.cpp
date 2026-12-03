@@ -10,15 +10,42 @@ void BuildFogVolumePass(Renderer* renderer, RendererResources const& scene, Rend
                         .format = input.aovFormat};
     outputs.diffuse = renderer->CreateResource("Fogged diffuse", desc);
     outputs.specular = renderer->CreateResource("Fogged specular", desc);
+    const bool halfRes = config.fogHalfResolution;
+    auto traceExtent = input.extent;
+    ResourceHandle fogSignal = kInvalidHandle;
+    if (halfRes)
+    {
+        traceExtent = {(input.extent.x + 1u) / 2u, (input.extent.y + 1u) / 2u};
+        fogSignal = renderer->CreateResource("Volume scattering and transmittance",
+            RHITextureDesc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage,
+                           .extent = {traceExtent.x, traceExtent.y, 1}, .format = input.aovFormat});
+    }
+    constexpr auto stage = RHIPipelineStageBits::ComputeShader;
+    RHITextureViewDesc color{.format = input.aovFormat, .range = RHITextureSubresourceRange::Create()};
+    auto bindView = [=](PassHandle p, Renderer* r)
+    {
+        r->BindBufferUniform(p, input.globalUBO, stage, "globalParams");
+        r->BindTextureSRV(p, input.depth.Current(), "sceneDepth", stage,
+                          {.format = RHIResourceFormat::D32SignedFloat,
+                           .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)});
+    };
+    auto bindComposite = [=](PassHandle p, Renderer* r)
+    {
+        r->BindTextureSRV(p, input.diffuse, "inputDiffuse", stage, color);
+        r->BindTextureSRV(p, input.specular, "inputSpecular", stage, color);
+        r->BindTextureUAV(p, outputs.diffuse, "diffuse", stage, color);
+        r->BindTextureUAV(p, outputs.specular, "specular", stage, color);
+    };
     auto sampler = traceShadows ? renderer->CreateSampler(MakeTextureSamplerDesc(config)) : kInvalidHandle;
     constexpr auto clamp = RHIDeviceSampler::SamplerDesc::AddressMode::ClampToEdge;
     auto fogSampler = renderer->CreateSampler({.addressMode = {.u = clamp, .v = clamp, .w = clamp}});
     renderer->CreatePass(
-        "Volume single scattering", RHIDeviceQueueType::Graphics, 0,
+        halfRes ? "Volume single scattering (half res)" : "Volume single scattering", RHIDeviceQueueType::Graphics, 0,
         [=](PassHandle p, Renderer* r)
         {
-            constexpr auto stage = RHIPipelineStageBits::ComputeShader;
             auto shader = traceShadows ? "Data/Shaders/ECSFogVolume.spv" : "Data/Shaders/ECSFogVolume_NoRT.spv";
+            if (halfRes)
+                shader = traceShadows ? "Data/Shaders/ECSFogVolume_Half.spv" : "Data/Shaders/ECSFogVolume_NoRT_Half.spv";
             r->BindShader(p, RHIShaderStageBits::Compute, "main", r->GetApplication()->ResolveRelativePathBase(shader));
             if (traceShadows)
             {
@@ -30,19 +57,15 @@ void BuildFogVolumePass(Renderer* renderer, RendererResources const& scene, Rend
                 r->BindTextureSampler(p, sampler, "materialSampler");
                 r->BindDescriptorSetRead(p, "gTextures2D", scene.textures2D->GetDescriptorSetLayout());
             }
-            r->BindBufferUniform(p, input.globalUBO, stage, "globalParams");
+            bindView(p, r);
             r->BindBufferStorageRead(p, scene.lightBuffer, stage, "lights");
             r->BindBufferStorageRead(p, scene.volumeBuffer, stage, "fogInstances");
             r->BindTextureSampler(p, fogSampler, "fogSampler");
             r->BindDescriptorSetRead(p, "gTextures3D", scene.textures3D->GetDescriptorSetLayout());
-            r->BindTextureSRV(p, input.depth.Current(), "sceneDepth", stage,
-                              {.format = RHIResourceFormat::D32SignedFloat,
-                               .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)});
-            RHITextureViewDesc view{.format = input.aovFormat, .range = RHITextureSubresourceRange::Create()};
-            r->BindTextureSRV(p, input.diffuse, "inputDiffuse", stage, view);
-            r->BindTextureSRV(p, input.specular, "inputSpecular", stage, view);
-            r->BindTextureUAV(p, outputs.diffuse, "diffuse", stage, view);
-            r->BindTextureUAV(p, outputs.specular, "specular", stage, view);
+            if (halfRes)
+                r->BindTextureUAV(p, fogSignal, "fogSignal", stage, color);
+            else
+                bindComposite(p, r);
         },
         [=](PassHandle p, Renderer* r, RHICommandList* cmd)
         {
@@ -50,6 +73,22 @@ void BuildFogVolumePass(Renderer* renderer, RendererResources const& scene, Rend
             r->CmdBindDescriptorSet(p, cmd, "gTextures3D", scene.textures3D->GetDescriptorSet());
             if (traceShadows)
                 r->CmdBindDescriptorSet(p, cmd, "gTextures2D", scene.textures2D->GetDescriptorSet());
-            r->CmdDispatch(p, cmd, {input.extent.x, input.extent.y, 1});
+            r->CmdDispatch(p, cmd, {traceExtent.x, traceExtent.y, 1});
         });
+    if (halfRes)
+        renderer->CreatePass(
+            "Volume upsample and composite", RHIDeviceQueueType::Graphics, 0,
+            [=](PassHandle p, Renderer* r)
+            {
+                r->BindShader(p, RHIShaderStageBits::Compute, "main",
+                              r->GetApplication()->ResolveRelativePathBase("Data/Shaders/ECSFogVolumeCompose.spv"));
+                bindView(p, r);
+                r->BindTextureSRV(p, fogSignal, "fogSignal", stage, color);
+                bindComposite(p, r);
+            },
+            [=](PassHandle p, Renderer* r, RHICommandList* cmd)
+            {
+                r->CmdSetPipeline(p, cmd);
+                r->CmdDispatch(p, cmd, {input.extent.x, input.extent.y, 1});
+            });
 }

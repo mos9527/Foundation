@@ -12,15 +12,14 @@ namespace Editor
     struct DisplayPush
     {
         float4 outline, grid;
-        uint32_t selected, diagnostic, displayTexture, linearOutput;
+        uint32_t selected, diagnostic, displayTexture, encodeDebugSrgb;
         uint32_t colorSource; // 0 = raw AOVs, 1 = filtered AOVs, 2 = composed scene color.
         float bloomIntensity;
         Postprocess::UberSettings settings;
-        uint32_t encodeDebugSrgb;
         float matcapBrightness;
     };
-    static_assert(offsetof(DisplayPush, settings) == 56 && offsetof(DisplayPush, encodeDebugSrgb) == 112 &&
-                  offsetof(DisplayPush, matcapBrightness) == 116 && sizeof(DisplayPush) == 120);
+    static_assert(offsetof(DisplayPush, settings) == 56 && offsetof(DisplayPush, matcapBrightness) == 112 &&
+                  sizeof(DisplayPush) == 116);
     bool CameraView::Supports(Display mode) const
     {
         switch (mode)
@@ -97,6 +96,11 @@ namespace Editor
         image = 0;
         imageView.Reset();
         graph.reset();
+        if (stillImage)
+        {
+            stillImage->pixels.png.Reset();
+            stillImage->pixels.hdr.Reset();
+        }
         lightGizmoUploads.clear();
         lightGizmos.clear();
         meterReadback = kInvalidHandle;
@@ -117,7 +121,7 @@ namespace Editor
     bool CameraView::UsesFSR(Scene const& scene) const
     {
         if (!FOUNDATION_WITH_FSR || !enableFSR || pipeline == Pipeline::Progressive || display != Display::Rendered ||
-            imageTarget != ImageTarget::Viewport || bypassPost)
+            stillImage || bypassPost)
             return false;
         Transform pose;
         return ResolveCamera(scene, pose).projection == int(CameraProjection::Perspective);
@@ -214,12 +218,12 @@ namespace Editor
         auto filtered = out;
         Postprocess::FeatureContext stack{r, res, filtered};
         builtPostDepthOfField = UsesPostDepthOfField(scene);
-        if (!matcap && imageTarget != ImageTarget::HDR)
+        if (!matcap)
         {
             Postprocess::Feature features[5];
             size_t count = 0;
             // Keep the optional dispatch in the graph so inspecting a converged image preserves its samples.
-            if (imageTarget == ImageTarget::Viewport)
+            if (!stillImage)
                 features[count++] = Postprocess::CameraMeterFeature(&frameMeter);
             if (enableMotionBlur)
                 features[count++] = Postprocess::MotionBlurFeature(&motionBlur);
@@ -239,8 +243,7 @@ namespace Editor
         const auto glow = stack.bloom;
         const uint32_t colorSource = sceneColor != kInvalidHandle ? 2u :
             (filtered.diffuse != out.diffuse || filtered.specular != out.specular ? 1u : 0u);
-        const auto format = imageTarget == ImageTarget::HDR ? RHIResourceFormat::R32G32B32A32SignedFloat
-                                                            : RHIResourceFormat::R8G8B8A8Unorm;
+        const auto format = RHIResourceFormat::R8G8B8A8Unorm;
         size = displayExtent;
         auto final = r->CreateResource("Viewport color",
                                        RHITextureDesc{.usage = RHITextureUsageBits::RenderTarget |
@@ -293,39 +296,57 @@ namespace Editor
             {
                 g->CmdBindDescriptorSet(p, cmd, displaySet, displayPool->GetDescriptorSet());
                 DisplayPush pc{outlineColor, gridColor, uint32_t(selected), uint32_t(outputs[int(display)].flag),
-                               displayTexture, imageTarget == ImageTarget::HDR, bypassPost ? 0u : colorSource,
+                               displayTexture, encodeDebugSrgb, bypassPost ? 0u : colorSource,
                                !bypassPost && glow != kInvalidHandle ? bloom.intensity : 0.f,
-                               DisplaySettings(), encodeDebugSrgb, matcapBrightness};
+                               DisplaySettings(), matcapBrightness};
                 g->CmdSetPushConstant(p, cmd, RHIShaderStageBits::Fragment, 0, pc);
             });
-        if (imageTarget != ImageTarget::Viewport)
+        auto publishImage = [&]
         {
-            readback = r->CreateResource(
-                "Image readback",
-                RHIBufferDesc{.resource = {.heap = RHIDeviceHeapType::Readback,
-                                           .hostAccess = RHIResourceHostAccess::ReadWrite,
-                                           .coherent = true},
-                              .usage = RHIBufferUsageBits::TransferDestination,
-                              .size = size_t(size.x) * size.y * (imageTarget == ImageTarget::HDR ? 16u : 4u)});
-            r->CreatePass(
-                "Read back image", RHIDeviceQueueType::Graphics, 0,
-                [=, this](PassHandle p, Renderer* g)
-                {
-                    g->MakePassUncullable(p);
-                    g->BindTextureCopySrc(p, final, range);
-                    g->BindBufferCopyDst(p, readback);
-                },
-                [=, this](PassHandle, Renderer* g, RHICommandList* cmd)
-                {
-                    if (copyStill)
-                        cmd->CopyImageToBuffer(
-                            g->DerefResource(final).Get<RHITexture*>(), RHITextureLayout::TransferSrc,
-                            g->DerefResource(readback).Get<RHIBuffer*>(),
-                            {{{.srcLayer = {.aspect = RHITextureAspectFlagBits::Color, .layerCount = 1},
-                               .extent = {size.x, size.y, 1}}}});
-                });
             r->EndSetup();
+            imageView = r->DerefResource(final).Get<RHITexture*>()->CreateTextureView({.format = format, .range = range});
+            image = ImGui_ImplFoundation_AddImage(imageView.Get());
             Matrices(scene);
+        };
+        if (stillImage)
+        {
+            const size_t pixels = size_t(size.x) * size.y;
+            RHIBufferDesc buffer{.resource = {.heap = RHIDeviceHeapType::Readback,
+                                              .hostAccess = RHIResourceHostAccess::ReadWrite, .coherent = true},
+                                 .usage = RHIBufferUsageBits::StorageBuffer, .size = pixels * sizeof(uint32_t)};
+            auto& output = stillImage->pixels;
+            output.extent = size;
+            output.png = device->CreateBuffer(buffer);
+            buffer.size = pixels * sizeof(float4);
+            output.hdr = device->CreateBuffer(buffer);
+            auto png = r->CreateResource("PNG readback", output.png.Get());
+            auto hdr = r->CreateResource("HDR readback", output.hdr.Get());
+            r->CreatePass(
+                "Capture still image", RHIDeviceQueueType::Graphics, 0,
+                [=](PassHandle p, Renderer* g)
+                {
+                    constexpr auto stage = RHIPipelineStageBits::ComputeShader;
+                    g->MakePassUncullable(p);
+                    g->BindShader(p, RHIShaderStageBits::Compute, "main",
+                                  g->GetApplication()->ResolveRelativePathBase("Data/Shaders/EditorCaptureStill.spv"));
+                    // The composite graph also samples the display texture after each still submission.
+                    g->BindTextureSRV(p, final, "preview", stage | RHIPipelineStageBits::FragmentShader,
+                                      {.format = format, .range = range});
+                    RHITextureViewDesc aov{.format = out.aovFormat, .range = range};
+                    g->BindTextureSRV(p, out.diffuse, "diffuse", stage, aov);
+                    g->BindTextureSRV(p, out.specular, "specular", stage, aov);
+                    g->BindBufferUnordered(p, png, stage, "png");
+                    g->BindBufferUnordered(p, hdr, stage, "hdr");
+                },
+                [=, this](PassHandle p, Renderer* g, RHICommandList* cmd)
+                {
+                    if (stillImage->capture)
+                    {
+                        g->CmdSetPipeline(p, cmd);
+                        g->CmdDispatch(p, cmd, {size.x, size.y, 1});
+                    }
+                });
+            publishImage();
             return;
         }
         auto overlay = out;
@@ -460,11 +481,9 @@ namespace Editor
                 }
             },
             FRecordDefault{});
-        r->EndSetup();
+        publishImage();
         if (previewView == kInvalidHandle)
             previewName.clear();
-        imageView = r->DerefResource(final).Get<RHITexture*>()->CreateTextureView({.format = format, .range = range});
-        image = ImGui_ImplFoundation_AddImage(imageView.Get());
         r->DbgGetGraph(passes, edges);
         graphCanvas.Layout(passes, edges);
         r->DbgGetTexturePreviews(textures);
@@ -475,7 +494,6 @@ namespace Editor
                                    [](auto const& a, auto const& b) { return a.resourceHandle == b.resourceHandle; }),
                        textures.end());
         r->DbgGetMemoryStatistics(memory);
-        Matrices(scene);
     }
     Postprocess::UberSettings CameraSettings::DisplaySettings() const
     {
@@ -507,14 +525,14 @@ namespace Editor
     }
     bool CameraView::UsesPostDepthOfField(SceneData const& scene) const
     {
-        auto const& activeLens = sceneCamera >= 0 && sceneCamera < int(scene.cameras.size())
+        auto const& activeLens = stillImage ? stillImage->camera.lens : sceneCamera >= 0 && sceneCamera < int(scene.cameras.size())
             ? scene.cameras[sceneCamera].lens : lens;
-        return UsesLighting(display) && imageTarget != ImageTarget::HDR && (activeLens.dof || AutoFocusActive(scene)) &&
+        return UsesLighting(display) && (activeLens.dof || AutoFocusActive(scene)) &&
             Postprocess::DepthOfFieldFeature().SupportsRenderer(pipeline);
     }
     bool CameraView::SupportsAutoFocus(SceneData const& scene) const
     {
-        const int requested = sceneCamera >= 0 && sceneCamera < int(scene.cameras.size())
+        const int requested = stillImage ? stillImage->camera.projection : sceneCamera >= 0 && sceneCamera < int(scene.cameras.size())
             ? scene.cameras[sceneCamera].projection : projection;
         return pipeline != Pipeline::Progressive || requested == int(CameraProjection::Perspective);
     }
@@ -524,7 +542,7 @@ namespace Editor
     }
     void CameraView::UpdateCameraMeter(SceneData const& scene)
     {
-        if (imageTarget != ImageTarget::Viewport)
+        if (stillImage)
             return;
         const auto previous = frameMeter;
         frameMeter = {.autoExposure = AutoExposureActive(), .autoFocus = AutoFocusActive(scene),
@@ -669,7 +687,9 @@ namespace Editor
     void CameraView::Matrices(Scene const& scene)
     {
         Transform pose;
-        auto camera = ResolveCamera(scene, pose);
+        auto camera = stillImage ? stillImage->camera : ResolveCamera(scene, pose);
+        if (stillImage)
+            pose = stillImage->pose;
         auto const& rot = pose.rotation;
         auto const& pos = pose.position;
         float nearPlane = camera.nearClip, vfov = camera.fov;
@@ -739,7 +759,7 @@ namespace Editor
                                                     PhysicalLens const* editing) const
     {
         const int perspective = int(CameraProjection::Perspective);
-        if (imageTarget != ImageTarget::Viewport || sceneCamera >= int(scene.cameras.size()) ||
+        if (stillImage || sceneCamera >= int(scene.cameras.size()) ||
             (sceneCamera >= 0 ? scene.cameras[sceneCamera].projection : projection) != perspective)
             return {};
 
@@ -813,7 +833,7 @@ namespace Editor
         times.resize(stamps.size() / 2);
         for (size_t i = 0; i < times.size(); i++)
             times[i] = stamps[2 * i + 1] >= stamps[2 * i] ? double(stamps[2 * i + 1] - stamps[2 * i]) * ns * 1e-6 : 0;
-        if (!profilePaused && imageTarget == ImageTarget::Viewport && !stamps.empty())
+        if (!profilePaused && !stillImage && !stamps.empty())
         {
             uint64_t first = UINT64_MAX, last = 0;
             for (auto const& p : passes)

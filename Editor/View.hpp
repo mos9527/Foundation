@@ -39,6 +39,14 @@ namespace Editor
         Fly,
         Pan
     };
+    struct ViewportResolution
+    {
+        const char* label;
+        RHIExtent2D extent;
+    };
+    inline constexpr ViewportResolution viewportResolutions[] = {
+        {"Preview", {}}, {"HD (1280 x 720)", {1280, 720}}, {"FHD (1920 x 1080)", {1920, 1080}},
+        {"QHD (2560 x 1440)", {2560, 1440}}, {"UHD (3840 x 2160)", {3840, 2160}}};
     struct CameraFraming
     {
         float3 target{0, 1.35f, 0};
@@ -88,9 +96,9 @@ namespace Editor
         int matcapIndex{kDefaultMatcap};
         float matcapBrightness{1.f};
         int viewLUT{GetDefaultViewLUTIndex(ViewLUTDomain::SDR)};
-        int sampleLimit{};
+        int sampleLimit{}, renderSamples{64}, renderSeconds{};
         bool paused{};
-        int resolutionPercent{100}, pendingScale{100};
+        int resolutionPreset{}, resolutionPercent{100}, pendingScale{100};
         float exposureOffset{};
         float adaptationHalfLife{.35f}, focusBias{};
         Optional<float> AutofocusDistance() const
@@ -100,15 +108,20 @@ namespace Editor
             return std::max(.001f, *metered.focus + focusBias);
         }
     };
-    enum class ImageTarget
+    struct RenderedPixels
     {
-        Viewport,
-        PNG,
-        HDR
+        RHIExtent2D extent{};
+        RHIDeviceScopedHandle<RHIBuffer> png, hdr;
     };
+
     struct CameraView : CameraSettings
     {
         String name;
+        RHIExtent2D viewportExtent{1, 1};
+        RHIExtent2D BaseExtent() const
+        {
+            return resolutionPreset == 0 ? viewportExtent : viewportResolutions[resolutionPreset].extent;
+        }
         ViewportDrag drag{ViewportDrag::None};
         bool tracePaused{};
         Optional<float3> orbitPivot;
@@ -139,9 +152,16 @@ namespace Editor
         };
         Vector<PassTiming> profile{GLOBAL_ALLOC};
         int historyCount{}, historyIndex{};
-        bool profilePaused{}, drawLightBVH{}, copyStill{};
+        bool profilePaused{}, drawLightBVH{};
         float frameGPU{}, frameCPU{};
-        ImageTarget imageTarget{ImageTarget::Viewport};
+        struct StillImage
+        {
+            SceneCamera camera;
+            Transform pose;
+            RenderedPixels pixels;
+            bool capture{};
+        };
+        Optional<StillImage> stillImage;
         bool Supports(Display mode) const;
         bool UsesPostDepthOfField(SceneData const& scene) const;
         bool AutoExposureActive() const { return meter.autoExposure && display == Display::Rendered && !bypassPost; }
@@ -230,6 +250,7 @@ namespace Editor
     bool ShadingRow(CameraView& view, bool engines, bool rayQueries, float reserveWidth = 0);
     bool PipelineCombo(CameraView& view, bool rayQueries);
     bool DisplayCombo(CameraView& view);
+    void ResolutionCombo(CameraView& view);
     bool SceneCameraCombo(CameraView& view, SceneData const& scene);
 
     void SubmitEditorGraph(Renderer& graph);

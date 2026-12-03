@@ -8,7 +8,7 @@ include("${FOUNDATION_ROOT_DIR}/ThirdParty/stb.cmake")
 add_executable(Editor WIN32
     Main.cpp AssetLoad.cpp Scene.cpp Import.cpp View.cpp Workspace.cpp Hierarchy.cpp Timeline.cpp Inspector.cpp Analysis.cpp
     Style.cpp Shading.cpp Console.cpp Diagnostics.cpp SceneIcons.cpp LightGizmos.cpp Navigation.cpp RenderImage.cpp
-    MaterialPresets.cpp ViewLUTs.cpp
+    MaterialPresets.cpp ViewLUTs.cpp Primitives.cpp
     "${imguizmo_SOURCE_DIR}/ImGuizmo.cpp"
 )
 target_include_directories(Editor PRIVATE "${imguizmo_SOURCE_DIR}")
@@ -27,7 +27,7 @@ add_custom_target(EditorData
     VERBATIM)
 add_dependencies(Editor EditorData)
 include(slangc_compile)
-foreach(shader IN ITEMS EditorDisplay EditorPickObject EditorLightGizmo EditorLightBVH EditorFocusGuide)
+foreach(shader IN ITEMS EditorDisplay EditorPickObject EditorLightGizmo EditorLightBVH EditorFocusGuide EditorCaptureStill)
     slangc_compile(Shader_${shader} SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/${shader}.slang" OUTPUT_DIR "${SHADER_BUILD_DIR}"
         INCLUDE_DIRS "${FOUNDATION_ROOT_DIR}/Source/Renderer/Shaders")
     add_dependencies(Editor Shader_${shader})

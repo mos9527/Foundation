@@ -165,7 +165,7 @@ namespace Editor
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("%s",
-                              scene->cameras.empty()   ? "Create a camera in Hierarchy > Add > Camera"
+                              scene->cameras.empty()   ? "Right-click in the Hierarchy and choose Add > Camera"
                                   : v.sceneCamera >= 0 ? "Return to editor camera"
                                                        : "Look through scene camera");
 

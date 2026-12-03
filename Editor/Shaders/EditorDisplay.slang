@@ -18,8 +18,8 @@ Texture2D<float4> processedColor, processedSpecular, bloom;
 Texture2D<uint> ids;
 struct Display {
     float4 outline; float4 grid;
-    uint selected; uint diagnostic; uint displayTexture; uint linearOutput;
-    uint colorSource; float bloomIntensity; UberSettings settings; uint encodeDebugSrgb; float matcapBrightness;
+    uint selected; uint diagnostic; uint displayTexture; uint encodeDebugSrgb;
+    uint colorSource; float bloomIntensity; UberSettings settings; float matcapBrightness;
 };
 [[vk::push_constant]] Display pc;
 
@@ -91,7 +91,6 @@ float4 fragMain(float2 uv : TEXCOORD0) : SV_Target
         rgb = matcaps[NonUniformResourceIndex(pc.displayTexture)].SampleLevel(displaySampler, matcapUV, 0).rgb
             * baseColorRoughness[p].rgb;
     }
-    if (pc.linearOutput != 0) return float4(rgb, 1);
     rgb = EncodeDebug(rgb * pc.matcapBrightness);
 #else
     uint mode = pc.diagnostic;
@@ -111,7 +110,6 @@ float4 fragMain(float2 uv : TEXCOORD0) : SV_Target
         rgb = saturate(float3(2 * ratio - 1, 1 - abs(2 * ratio - 1), 1 - 2 * ratio));
     }
     else rgb = diffuse[p].rgb;
-    if (pc.linearOutput != 0) return float4(rgb, 1);
     if (mode == 0)
         rgb = UberPostprocess(rgb, uv, pc.settings, gTextures3D[NonUniformResourceIndex(pc.displayTexture)], displaySampler);
     else if (mode == uint(ViewFlagsBits.AOVDiffuse) || mode == uint(ViewFlagsBits.AOVSpecular) || mode == uint(ViewFlagsBits.SHARCRadiance))

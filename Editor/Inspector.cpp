@@ -70,6 +70,13 @@ namespace Editor
         return changed;
     }
 
+    void ResolutionCombo(CameraView& view)
+    {
+        ImGui::Combo("##resolution", &view.resolutionPreset,
+                     [](void*, int i) { return viewportResolutions[i].label; }, nullptr, IM_ARRAYSIZE(viewportResolutions));
+        ImGui::SetItemTooltip("Base resolution for %s. Preview follows the viewport in pixels.", view.name.c_str());
+    }
+
     namespace
     {
         struct Sections
@@ -455,21 +462,24 @@ namespace Editor
             if (sections.Matches("Render image", "export still png hdr"))
             {
                 sections.found = true;
-                if (ImGui::Button("Render image..."))
-                {
-                    w.renderCamera = view;
-                    w.openRender = true;
-                }
+                ImGui::BeginDisabled(!w.CanRenderImage());
+                if (ImGui::Button("Render image"))
+                    w.StartImageRender(view);
+                ImGui::EndDisabled();
             }
             bool raster = v.pipeline == Pipeline::Raster, progressive = v.pipeline == Pipeline::Progressive;
-            if (!w.scene->volumes.empty() && sections.Show("Volumes", "marching quality view shadow samples steps"))
+            if (!w.scene->volumes.empty() && sections.Show("Volumes", progressive ? "fog shadow samples" :
+                    "fog marching quality view steps shadow steps half resolution half-resolution marching"))
             {
                 if (progressive)
                     v.reset |= UIntProperty("Shadow samples", ubo.ptFogShadowSamples, 1, 16);
                 else
                 {
+                    v.rebuild |= ImGui::Checkbox("Half-resolution marching", &cfg.fogHalfResolution);
+                    ImGui::SetItemTooltip("March one fog ray per 2x2 render pixels. Surface lighting stays at full resolution.");
                     v.reset |= UIntProperty("View steps", ubo.fogViewSteps, 1, 256);
                     v.reset |= UIntProperty("Shadow steps", ubo.fogShadowSteps, 1, 64);
+                    ImGui::SetItemTooltip("Density samples per volume along each light ray. One is enough for uniform density.");
                 }
             }
             if (sections.Show("Viewport", "debug views display output sRGB gamma encoding resolution render scale extent "
@@ -507,6 +517,8 @@ namespace Editor
                     ImGui::SetItemTooltip("FSR uses temporal upscaling below 100%% and native AA at 100%% in perspective views.");
                 }
 #endif
+                UI::Property("Base resolution");
+                ResolutionCombo(v);
                 UI::Property("Render scale");
                 ImGui::SliderInt("##scale", &v.pendingScale, 25, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp);
                 if (ImGui::IsItemDeactivatedAfterEdit())
@@ -612,7 +624,7 @@ namespace Editor
             {
                 if (sections.Show("Sampling",
                                   progressive
-                                      ? "sequence sampler Sobol PCG samples per frame adaptive noise threshold minimum"
+                                      ? "sequence sampler Sobol PCG samples per frame render samples time limit adaptive noise threshold minimum"
                                       : "sequence sampler Sobol PCG"))
                 {
                     UI::Property("Sequence");
@@ -633,6 +645,14 @@ namespace Editor
                     ImGui::SetItemTooltip("Shared by all cameras using this scene.");
                     if (progressive)
                     {
+                        UI::Property("Render Samples");
+                        if (ImGui::InputInt("##renderSamples", &v.renderSamples))
+                            v.renderSamples = std::max(0, v.renderSamples);
+                        ImGui::SetItemTooltip("Samples per pixel for a still render. Zero removes the sample limit.");
+                        UI::Property("Render time limit (s)");
+                        if (ImGui::InputInt("##renderSeconds", &v.renderSeconds))
+                            v.renderSeconds = std::max(0, v.renderSeconds);
+                        ImGui::SetItemTooltip("Finish the still render after this many seconds. Zero removes the time limit.");
                         UI::Property("Samples per frame");
                         v.reset |= UIntSlider("##spp", ubo.ptSamplesPerPixel, 1, 64);
                         bool adaptive = ubo.adaptiveThreshold > 0;
@@ -650,7 +670,7 @@ namespace Editor
                             v.reset |= ImGui::SliderFloat("##threshold", &ubo.adaptiveThreshold, .0001f, 1.f, "%.3f",
                                                           ImGuiSliderFlags_AlwaysClamp);
                         }
-                        UI::Property("Sample limit");
+                        UI::Property("Viewport sample limit");
                         ImGui::SliderInt("##limit", &v.sampleLimit, 0, 4096, v.sampleLimit ? "%d" : "Off",
                                          ImGuiSliderFlags_Logarithmic);
                         ImGui::Checkbox("Pause tracing", &v.paused);
@@ -1049,15 +1069,20 @@ namespace Editor
                 }
                 ImGui::SetItemTooltip("Linear RGB radiance per unit optical depth");
             }
-            if (!sections.Show("Density bake", "NanoVDB source grid resolution dimensions peak density rebake"))
+            bool generated = volume.source.empty();
+            if (!sections.Show(generated ? "Density grid" : "Density bake",
+                               generated ? "uniform generated dimensions peak density"
+                                         : "NanoVDB source grid resolution dimensions peak density rebake"))
                 return;
             UI::Property("Source");
-            ImGui::TextWrapped("%s", volume.source.c_str());
-            UI::Property("Baked grid");
+            ImGui::TextWrapped("%s", generated ? "Generated" : volume.source.c_str());
+            UI::Property(generated ? "Grid" : "Baked grid");
             ImGui::Text("%s (%u x %u x %u)", volume.bakedGrid.empty() ? "(unnamed)" : volume.bakedGrid.c_str(),
                         volume.density->GetWidth(), volume.density->GetHeight(), volume.density->GetDepth());
             UI::Property("Peak density");
             ImGui::Text("%.5g", volume.medium.maxDensity);
+            if (volume.grids.empty())
+                return;
             UI::Property("Source grid");
             auto gridName = [&](int i) { return volume.grids[i].empty() ? "(unnamed)" : volume.grids[i].c_str(); };
             if (ImGui::BeginCombo("##grid", gridName(volume.grid)))
@@ -1176,11 +1201,15 @@ namespace Editor
                 }
                 w.dirty |= Flag("Cast shadows", l.flags, GSLightFlagsBits::UseShadow);
             }
-            if (sections.Show("Visibility", "visible frame selected"))
+            if (sections.Show("Visibility", "visible frame selected align selected to view"))
             {
                 w.dirty |= ImGui::Checkbox("Visible", &n.visible);
                 if (ImGui::Button("Frame selected"))
                     w.FrameSelected();
+                ImGui::BeginDisabled(!w.CanAlignSelectedToView());
+                if (ImGui::Button("Align Selected to View"))
+                    w.AlignSelectedToView();
+                ImGui::EndDisabled();
             }
         }
 

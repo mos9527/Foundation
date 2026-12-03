@@ -13,15 +13,30 @@ namespace Editor
     {
     }
 
-    void SceneData::Append(SceneData&& other)
+    bool SceneData::Append(SceneData&& other, int parent)
     {
+        auto insert = order.end();
+        if (parent >= 0)
+        {
+            insert = std::find(order.begin(), order.end(), parent);
+            if (insert == order.end())
+                return false;
+            ++insert;
+        }
         const int nodeBase = int(nodes.size()), skinBase = int(skins.size()), clipBase = int(clips.size());
         const int materialBase = int(materials.size());
         const uint32_t meshBase = uint32_t(meshes.size());
         const uint32_t textureBase = uint32_t(textures.size());
         for (auto& n : other.nodes)
+        {
             if (n.parent >= 0)
                 n.parent += nodeBase;
+            else if (parent >= 0)
+            {
+                n.parent = parent;
+                n.rest.position += nodes[parent].origin;
+            }
+        }
         for (auto& i : other.order)
             i += nodeBase;
         for (auto& s : other.skins)
@@ -57,7 +72,7 @@ namespace Editor
         auto append = [](auto& dst, auto& src)
         { dst.insert(dst.end(), std::make_move_iterator(src.begin()), std::make_move_iterator(src.end())); };
         append(nodes, other.nodes);
-        append(order, other.order);
+        order.insert(insert, other.order.begin(), other.order.end());
         append(meshes, other.meshes);
         append(instances, other.instances);
         append(volumes, other.volumes);
@@ -69,6 +84,83 @@ namespace Editor
         append(tracks, other.tracks);
         append(cameras, other.cameras);
         append(lights, other.lights);
+        return true;
+    }
+    const char* SceneData::ReparentError(int node, int parent, Transform* basis) const
+    {
+        // Deleted nodes retain their IDs for skinning, but are no longer in the hierarchy.
+        if (std::find(order.begin(), order.end(), node) == order.end() || parent < -1 ||
+            (parent >= 0 && std::find(order.begin(), order.end(), parent) == order.end()))
+            return "Object is no longer in the hierarchy";
+        auto const& n = nodes[node];
+        if (n.parent == parent)
+            return parent < 0 ? "Already at the scene root" : "Already a child of this object";
+        for (int i = parent; i >= 0; i = nodes[i].parent)
+            if (i == node)
+                return "Cannot parent an object to itself or its descendants";
+
+        auto space = n.parent >= 0 ? nodes[n.parent].world : mat4(1);
+        if (parent >= 0)
+        {
+            auto const& world = nodes[parent].world;
+            if (determinant(mat3(world)) == 0)
+                return "Cannot parent to a singular transform";
+            space = inverse(world) * space;
+        }
+        // Factor the change of parent space without dividing by the object's own (possibly zero) scale.
+        auto axes = mat3(space) * mat3_cast(n.pose.rotation);
+        float3 scale{length(axes[0]), length(axes[1]), length(axes[2])};
+        for (int i = 0; i < 3; ++i)
+        {
+            if (!(scale[i] > 0) || !std::isfinite(scale[i]))
+                return "Cannot preserve a singular parent transform";
+            axes[i] /= scale[i];
+        }
+        if (std::abs(dot(axes[0], axes[1])) > 1e-4f || std::abs(dot(axes[1], axes[2])) > 1e-4f ||
+            std::abs(dot(axes[2], axes[0])) > 1e-4f)
+            return "Cannot preserve the world transform: the new local transform would require shear";
+        if (basis)
+        {
+            if (determinant(axes) < 0)
+            {
+                axes[0] = -axes[0];
+                scale.x = -scale.x;
+            }
+            *basis = {.position = float3(space * float4(n.pose.position, 1)),
+                      .rotation = normalize(quat_cast(axes)), .scale = scale};
+        }
+        return nullptr;
+    }
+    bool SceneData::Reparent(int node, int parent)
+    {
+        Transform basis;
+        if (ReparentError(node, parent, &basis))
+            return false;
+
+        // Move the contiguous preorder subtree, leaving node IDs and references untouched.
+        auto first = std::find(order.begin(), order.end(), node), last = first + 1;
+        int ancestor = node;
+        for (; last != order.end(); ++last)
+        {
+            int nextParent = nodes[*last].parent;
+            while (ancestor != node && ancestor != nextParent)
+                ancestor = nodes[ancestor].parent;
+            if (ancestor != nextParent)
+                break;
+            ancestor = *last;
+        }
+        auto dest = parent < 0 ? order.end() : std::find(order.begin(), order.end(), parent) + 1;
+        if (dest < first)
+            std::rotate(dest, first, last);
+        else if (dest > last)
+            std::rotate(first, last, dest);
+
+        auto& n = nodes[node];
+        n.AlignPose(basis);
+        n.rest.scale *= basis.scale;
+        n.animationScaleFactor *= basis.scale;
+        n.parent = parent;
+        return true;
     }
     Vector<int> SceneData::DeleteSubtree(int root, Vector<GeometryHandle>& geometry, Vector<TextureHandle>& density)
     {
@@ -195,7 +287,7 @@ namespace Editor
                     p.position = mix(p.position, float3(v) + node.animationTranslationOffset, weight);
                     break;
                 case ChannelPath::Scale:
-                    p.scale = mix(p.scale, float3(v), weight);
+                    p.scale = mix(p.scale, float3(v) * node.animationScaleFactor, weight);
                     break;
                 case ChannelPath::Rotation:
                     p.rotation = normalize(

@@ -99,10 +99,106 @@ namespace Editor
                     return type.mask == GroupNode && !open ? SceneIcon::ClosedGroup : type.icon;
             return SceneIcon::Empty;
         }
+
+        void DrawRowIcon(SceneIconAtlas const& icons, SceneIcon icon, ImVec2 pos)
+        {
+            float size = ImGui::GetFontSize();
+            icons.Draw(icon, pos, pos + ImVec2(size, size), ImGui::GetColorU32(ImVec4(1, 1, 1, 1)));
+        }
+
+        constexpr char nodePayloadType[] = "EDITOR_HIERARCHY_NODE";
+        struct DraggedNode
+        {
+            uint64_t document;
+            int node;
+        };
+
+        void DrawAddItems(Workspace& workspace)
+        {
+            auto item = [&](char const* label, SceneIcon icon)
+            {
+                auto pos = ImGui::GetCursorScreenPos();
+                // Reserve the native menu icon column for the atlas sprite.
+                ImGui::GetCurrentWindow()->DC.MenuColumns.DeclColumns(ImGui::GetFontSize(), 0, 0, 0);
+                bool pressed = ImGui::MenuItem(label);
+                if (ImGui::IsItemVisible())
+                    DrawRowIcon(workspace.sceneIcons, icon, pos);
+                return pressed;
+            };
+            if (item("Empty node", SceneIcon::Empty))
+                workspace.AddNode("Empty");
+            if (ImGui::BeginMenuEx("Mesh", PSI_617))
+            {
+                if (item("Cube", SceneIcon::Mesh))
+                    workspace.RequestPrimitive(PrimitiveType::Cube);
+                if (ImGui::MenuItemEx("Plane", PSI_STOP))
+                    workspace.RequestPrimitive(PrimitiveType::Plane);
+                if (ImGui::MenuItemEx("UV Sphere...", PSI_GLOBE))
+                    workspace.RequestPrimitive(PrimitiveType::UVSphere);
+                ImGui::EndMenu();
+            }
+            if (ImGui::BeginMenuEx("Volume", PSI_CLOUD))
+            {
+                if (item("Uniform", SceneIcon::Cloud))
+                    workspace.RequestPrimitive(PrimitiveType::UniformVolume);
+                if (ImGui::MenuItemEx("From NanoVDB...", PSI_FOLDER_OPEN_ALT))
+                    RequestOpen(workspace.window, importVolumeEvent);
+                ImGui::EndMenu();
+            }
+            if (item("Camera", SceneIcon::Camera))
+                workspace.AddCamera();
+            if (ImGui::BeginMenuEx("Light", PSI_SUN))
+            {
+                for (uint32_t type = kGSLightTypeDirectional; type <= kGSLightTypeRect; ++type)
+                    if (item(lightNames[type], lightSceneIcons[type]))
+                        workspace.AddLight(type);
+                ImGui::EndMenu();
+            }
+        }
+
+        void DrawSphereDialog(Workspace& workspace)
+        {
+            auto& draft = workspace.sphereDraft;
+            if (!draft)
+                return;
+            constexpr char title[] = "Add UV Sphere";
+            if (!ImGui::IsPopupOpen(title))
+                ImGui::OpenPopup(title);
+            if (ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+            {
+                auto& s = draft->sphere;
+                ImGui::SliderInt("Rings", &s.rings, s.minRings, s.maxRings, "%d", ImGuiSliderFlags_AlwaysClamp);
+                ImGui::SliderInt("Segments", &s.segments, s.minSegments, s.maxSegments, "%d",
+                                 ImGuiSliderFlags_AlwaysClamp);
+                ImGui::Checkbox("Smoothed normals", &s.smoothNormals);
+                ImGui::TextDisabled("%d triangles", 2 * s.segments * (s.rings - 1));
+                ImGui::Separator();
+                bool create = ImGui::Button("Create");
+                ImGui::SameLine();
+                bool cancel = ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+                if (cancel || draft->document != workspace.documentGeneration)
+                    draft.reset();
+                else if (create)
+                    workspace.StartLoad(std::move(draft));
+                if (!draft)
+                    ImGui::CloseCurrentPopup();
+                ImGui::EndPopup();
+            }
+        }
     } // namespace
+
+    void Workspace::DrawAddMenu()
+    {
+        if (ImGui::BeginMenuEx("Add", PSI_PLUS_SIGN))
+        {
+            DrawAddItems(*this);
+            ImGui::EndMenu();
+        }
+    }
 
     void Workspace::DrawHierarchy()
     {
+        DrawSphereDialog(*this);
         if (!UI::BeginPanel("Hierarchy"))
         {
             ImGui::End();
@@ -111,23 +207,6 @@ namespace Editor
         if (ImGui::BeginMenuBar())
         {
             ImGui::TextUnformatted(PSI_SITEMAP "  Hierarchy");
-            if (ImGui::BeginMenu("Add"))
-            {
-                if (ImGui::MenuItem("Empty node"))
-                    AddNode("Empty");
-                if (ImGui::MenuItem("Volume from NanoVDB..."))
-                    RequestOpen(window, importVolumeEvent);
-                if (ImGui::MenuItem("Camera"))
-                    AddCamera();
-                if (ImGui::BeginMenu("Light"))
-                {
-                    for (uint32_t type = kGSLightTypeDirectional; type <= kGSLightTypeRect; ++type)
-                        if (ImGui::MenuItem(lightNames[type]))
-                            AddLight(type);
-                    ImGui::EndMenu();
-                }
-                ImGui::EndMenu();
-            }
             ImGui::EndMenuBar();
         }
         static HierarchyFilter filter;
@@ -138,6 +217,33 @@ namespace Editor
                               "Object types include light, camera, joint, mesh, curve, volume, group and empty.\n"
                               "Use t:directional, t:point, t:spot, t:disk or t:rect for a light shape.");
         size_t matches = 0;
+        int hoveredNode = -1;
+        bool overBackground = false;
+        int moved = -1, newParent = -1;
+        auto dropTarget = [&](int parent)
+        {
+            if (!ImGui::BeginDragDropTarget())
+                return;
+            auto* payload = ImGui::GetDragDropPayload();
+            if (payload->IsDataType(nodePayloadType) && payload->DataSize == sizeof(DraggedNode))
+            {
+                DraggedNode drag;
+                std::memcpy(&drag, payload->Data, sizeof(drag));
+                if (drag.document == documentGeneration)
+                {
+                    if (auto reason = scene->ReparentError(drag.node, parent))
+                        ImGui::SetTooltip("%s", reason);
+                    else if (ImGui::AcceptDragDropPayload(nodePayloadType))
+                    {
+                        moved = drag.node;
+                        newParent = parent;
+                        if (parent >= 0)
+                            ImGui::TreeNodeSetOpen(ImGui::GetItemID(), true);
+                    }
+                }
+            }
+            ImGui::EndDragDropTarget();
+        };
         ImGui::PushStyleColor(ImGuiCol_ChildBg, ImGui::GetStyleColorVec4(ImGuiCol_WindowBg));
         if (ImGui::BeginChild("Scene objects", {0, -ImGui::GetFrameHeightWithSpacing()}))
         {
@@ -156,7 +262,6 @@ namespace Editor
             auto& ancestors = hierarchyAncestors;
             ancestors.clear();
             int collapsed = -1;
-            bool openMenu = false;
             ImGui::PushID(scene.get());
             for (size_t row = 0; row < scene->order.size(); ++row)
             {
@@ -197,20 +302,26 @@ namespace Editor
                 {
                     auto pos = ImGui::GetItemRectMin();
                     pos.x += ImGui::GetTreeNodeToLabelSpacing();
-                    float size = ImGui::GetFontSize();
-                    sceneIcons.Draw(NodeIcon(types, open), pos, {pos.x + size, pos.y + size},
-                                    ImGui::GetColorU32(ImVec4(1, 1, 1, 1)));
+                    DrawRowIcon(sceneIcons, NodeIcon(types, open), pos);
                 }
                 if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen())
                     SelectNode(i, !ImGui::IsMouseDoubleClicked(0));
-                if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0) && !ImGui::IsItemToggledOpen())
-                    FrameSelected();
-                if (ImGui::IsItemHovered() && ImGui::IsMouseReleased(ImGuiMouseButton_Right) &&
-                    !ImGui::IsMouseDragPastThreshold(ImGuiMouseButton_Right))
+                if (ImGui::IsItemHovered())
                 {
-                    SelectNode(i, false);
-                    openMenu = true;
+                    hoveredNode = i;
+                    if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && !ImGui::IsItemToggledOpen())
+                        FrameSelected();
                 }
+                if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_PayloadAutoExpire))
+                {
+                    DraggedNode drag{documentGeneration, i};
+                    ImGui::SetDragDropPayload(nodePayloadType, &drag, sizeof(drag), ImGuiCond_Once);
+                    ImGui::TextUnformatted(n.name.c_str());
+                    if (selected != i)
+                        SelectNode(i, false);
+                    ImGui::EndDragDropSource();
+                }
+                dropTarget(i);
                 if (!open && branch && !filter.IsActive())
                     collapsed = i;
                 if (indent > 0)
@@ -218,13 +329,6 @@ namespace Editor
                 ImGui::PopID();
             }
             ImGui::PopID();
-            if (openMenu)
-                ImGui::OpenPopup("Object actions");
-            if (ImGui::BeginPopup("Object actions"))
-            {
-                DrawObjectMenu();
-                ImGui::EndPopup();
-            }
             if (filter.Matches(0, "Viewports") &&
                 ImGui::TreeNodeEx(PSI_FOLDER_OPEN_ALT "  Viewports", ImGuiTreeNodeFlags_DefaultOpen))
             {
@@ -252,14 +356,49 @@ namespace Editor
                 }
                 ImGui::TreePop();
             }
+            overBackground = ImGui::IsWindowHovered() && !ImGui::IsAnyItemHovered();
+            auto avail = ImGui::GetContentRegionAvail();
+            if (avail.x > 0 && avail.y > 0 && ImGui::GetDragDropPayload())
+            {
+                ImGui::Dummy(avail);
+                dropTarget(-1);
+            }
         }
         ImGui::EndChild();
         ImGui::PopStyleColor();
         ImGui::Separator();
-        if (filter.IsActive())
+        auto* payload = ImGui::GetDragDropPayload();
+        if (payload && payload->IsDataType(nodePayloadType))
+        {
+            ImGui::Selectable("Drop here to move to scene root");
+            dropTarget(-1);
+        }
+        else if (filter.IsActive())
             ImGui::TextDisabled("%zu of %zu objects", matches, scene->order.size());
         else
             ImGui::TextDisabled("Scene collection    %zu objects", scene->order.size());
+        if (moved >= 0 && scene->Reparent(moved, newParent))
+        {
+            SelectNode(moved, false);
+            dirty = true;
+        }
+        if (ImGui::IsMouseReleased(ImGuiMouseButton_Right) && !ImGui::IsMouseDragPastThreshold(ImGuiMouseButton_Right) &&
+            (hoveredNode >= 0 || overBackground || ImGui::IsItemHovered()))
+        {
+            SelectNode(hoveredNode, false);
+            ImGui::OpenPopup("Hierarchy actions");
+        }
+        ImGui::SetItemTooltip("Right-click to add at the scene root. Drag an object here to remove its parent.");
+        if (ImGui::BeginPopup("Hierarchy actions"))
+        {
+            DrawAddMenu();
+            if (selected >= 0)
+            {
+                ImGui::Separator();
+                DrawObjectMenu();
+            }
+            ImGui::EndPopup();
+        }
         ImGui::End();
     }
 } // namespace Editor

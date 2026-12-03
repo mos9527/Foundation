@@ -101,13 +101,7 @@ namespace Editor
         // AdvanceLoads has drained uploads and observed the last viewport and still-render submissions.
         LOG(Editor, LogInfo, "Unloading '{}' ({} meshes, {} textures, {} volumes)", scene->name, scene->meshes.size(),
             scene->textureHandles.size(), scene->volumes.size());
-        if (still)
-        {
-            if (still->graph)
-                still->graph->ReleaseAfterGPUCompletion();
-            still->Destroy();
-            still.reset();
-        }
+        EndImageRender(true);
         for (auto& [id, view] : views)
         {
             if (view.graph)
@@ -124,12 +118,7 @@ namespace Editor
     }
     void Workspace::ConfigureViews(bool append)
     {
-        if (renderCamera >= 0)
-            renderMessage = "The scene changed. Start a new image render.";
-        if (still && still->graph && viewCheckpoint)
-            still->graph->ReleaseAfterGPUCompletion();
-        still.reset();
-        renderPath.clear();
+        EndImageRender(viewCheckpoint != 0);
         auto& gpu = *scene->gpu;
         GraphFeatures features{gpu.HasDynamicGeometry(), gpu.HasDynamicTextures(), gpu.HasCurveGeometry(),
                                !scene->volumes.empty(), gpu.GetTLAS(), gpu.GetTexture2DPool()->GetStats().capacity,
@@ -279,12 +268,13 @@ namespace Editor
                 v.pickForMenu = false;
             }
         }
-        if (!loadingOnly)
-            AdvanceImageRender();
         SubmitEditorGraph(*composite);
         auto present = presenter->Present(composite->GetRenderCompleteSemaphore().Get());
         if (present != RHISwapchainResult::Success || status == RHISwapchainResult::Suboptimal)
             resize = true;
+        // The pane presents the last completed sample batch and its matching count before advancing.
+        if (!loadingOnly)
+            AdvanceImageRender();
     }
     void Workspace::Shutdown()
     {
@@ -298,7 +288,8 @@ namespace Editor
         loads.clear();
 
         device->WaitIdle();
-        still.reset();
+        EndImageRender(true);
+        pendingSave.reset();
         for (auto& [id, v] : views)
             v.Destroy();
         prepare.reset();
@@ -372,15 +363,8 @@ int main(int argc, char** argv)
             }
             if (e.type == SDL_EVENT_USER && e.user.code == Editor::imagePathEvent)
             {
-                editor.saveDialog = false;
-                if (e.user.data1)
-                {
-                    if (editor.renderCamera >= 0 && editor.renderMessage.empty())
-                        editor.renderPath = static_cast<char*>(e.user.data1);
-                    SDL_free(e.user.data1);
-                }
-                if (e.user.data2)
-                    editor.renderMessage = "Could not open the save dialog.";
+                editor.SaveImageRender(static_cast<const char*>(e.user.data1), int(reinterpret_cast<intptr_t>(e.user.data2)));
+                SDL_free(e.user.data1);
             }
             if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)
                 editor.running = false;

@@ -40,7 +40,9 @@ namespace Editor
     {
         void Evaluate(float seconds, int soloClip = -1);
         void Adopt(Asset::FImportedScene&& imported);
-        void Append(SceneData&& incoming);
+        bool Append(SceneData&& incoming, int parent = -1);
+        const char* ReparentError(int node, int parent, Transform* basis = nullptr) const;
+        bool Reparent(int node, int parent);
         Vector<int> DeleteSubtree(int root, Vector<GeometryHandle>& geometry, Vector<TextureHandle>& density);
         float3 GeometryCenter(int node) const;
         Vector<Mesh> meshes{GLOBAL_ALLOC};

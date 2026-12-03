@@ -10,10 +10,11 @@ import IAnalyticLight;
 uniform UBO globalParams;
 ByteAddressBuffer lights;
 Texture2D<float> sceneDepth;
-Texture2D<float4> inputDiffuse;
-Texture2D<float4> inputSpecular;
-RWTexture2D<float4> diffuse;
-RWTexture2D<float4> specular;
+#ifdef FOG_HALF_RES
+RWTexture2D<float4> fogSignal;
+#else
+#include "IFogComposite.slang"
+#endif
 #if FOG_RT_SHADOWS
 import ISceneRay;
 RaytracingAccelerationStructure TLAS;
@@ -68,12 +69,8 @@ float3 IncidentLighting(float3 p, float3 dir, float g, float3 ambient, uint step
     return lighting;
 }
 
-[shader("compute")]
-[numthreads(8, 8, 1)]
-void main(uint2 pixel : SV_DispatchThreadID)
+float4 MarchFog(uint2 pixel, float2 size)
 {
-    float2 size = float2(globalParams.fbWidth, globalParams.fbHeight);
-    if (any(pixel >= uint2(size))) return;
     float3 origin = globalParams.camPosition.xyz;
     float3 nearPoint = ReconstructScreenPosition(pixel, 1, size, globalParams.inverseViewProj);
     bool ortho = globalParams.cameraProjection == uint(CameraProjection::Orthographic);
@@ -82,7 +79,7 @@ void main(uint2 pixel : SV_DispatchThreadID)
     float z = sceneDepth[pixel];
     float surfaceT = z > 0 ? length(ReconstructScreenPosition(pixel, z, size, globalParams.inverseViewProj) - origin) : INF;
     float begin = surfaceT, end = 0;
-    if (surfaceT <= 0) { diffuse[pixel] = inputDiffuse[pixel]; specular[pixel] = inputSpecular[pixel]; return; }
+    if (surfaceT <= 0) return float4(0, 0, 0, 1);
     uint firstIndex = 0, candidateMask = 0;
     uint nextIndex = globalParams.volumes.count;
     FogCandidates candidates = FogCandidates(origin, dir, 0, surfaceT);
@@ -97,13 +94,7 @@ void main(uint2 pixel : SV_DispatchThreadID)
         if (index - firstIndex < 32) candidateMask |= 1u << (index - firstIndex);
         else nextIndex = min(nextIndex, index);
     }
-    float4 d = inputDiffuse[pixel], s = inputSpecular[pixel];
-    if (end <= begin)
-    {
-        diffuse[pixel] = d;
-        specular[pixel] = s;
-        return;
-    }
+    if (end <= begin) return float4(0, 0, 0, 1);
     float3 ambient = 0;
     if (globalParams.lights.count > 0)
     {
@@ -142,6 +133,20 @@ void main(uint2 pixel : SV_DispatchThreadID)
         Lv += tr * (1 - stepTr) / sigmaT * source;
         tr *= stepTr;
     }
-    diffuse[pixel] = float4(Lv + tr*d.rgb, d.a);
-    specular[pixel] = float4(tr*s.rgb, s.a);
+    return float4(Lv, tr);
+}
+
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void main(uint2 tracePixel : SV_DispatchThreadID)
+{
+    uint2 extent = uint2(globalParams.fbWidth, globalParams.fbHeight);
+#ifdef FOG_HALF_RES
+    uint2 pixel = tracePixel * 2u;
+    if (any(pixel >= extent)) return;
+    fogSignal[tracePixel] = MarchFog(pixel, float2(extent));
+#else
+    if (any(tracePixel >= extent)) return;
+    CompositeFog(tracePixel, MarchFog(tracePixel, float2(extent)));
+#endif
 }

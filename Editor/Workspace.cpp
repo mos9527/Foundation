@@ -7,6 +7,112 @@
 
 namespace Editor
 {
+    namespace
+    {
+        struct OverlayToggle
+        {
+            const char* label;
+            const char* icon;
+            bool Workspace::*enabled;
+        };
+        constexpr OverlayToggle overlays[] = {
+            {"Transform gizmos", PSI_MOVE, &Workspace::gizmos},       {"Skeleton overlay", PSI_LINK, &Workspace::bones},
+            {"Light gizmos", PSI_SUN, &Workspace::showLights},        {"Camera gizmos", PSI_CAMERA, &Workspace::showCameras},
+            {"Volume bounds", PSI_CLOUD, &Workspace::showVolumes},    {"Light BVH bounds", PSI_SITEMAP, &Workspace::showLightBVH},
+            {"Floor grid", PSI_617, &Workspace::showGrid}};
+
+        void OverlayMenu(Workspace& workspace)
+        {
+            for (auto const& overlay : overlays)
+            {
+                ImGui::MenuItem(overlay.label, nullptr, &(workspace.*overlay.enabled));
+                if (overlay.enabled == &Workspace::showVolumes)
+                    ImGui::SetItemTooltip("Draw volume bounds and select volumes by clicking inside them");
+            }
+        }
+
+        void AlignNodeToPose(SceneData& scene, int id, Transform const& pose)
+        {
+            auto& node = scene.nodes[id];
+            auto local = pose.Matrix();
+            if (node.parent >= 0)
+                local = inverse(scene.nodes[node.parent].world) * local;
+            // Keep the existing signed scale when extracting rotation under a mirrored transform.
+            node.AlignPose(Transform::FromMatrix(glm::scale(local, sign(node.pose.scale))));
+        }
+
+        void ViewportToolbar(Workspace& workspace)
+        {
+            auto& view = workspace.views.at(workspace.focused);
+            const float side = ImGui::GetFrameHeight();
+            const float gap = UI::Pixels(2);
+            const float right = ImGui::GetWindowWidth() - ImGui::GetStyle().ItemSpacing.x;
+            const float available = right - ImGui::GetCursorPosX();
+            const float pickerWidth = UI::Pixels(152);
+            const float renderWidth = ImGui::CalcTextSize("Render").x + 2 * ImGui::GetStyle().FramePadding.x;
+            const float toggleWidth = side + UI::Pixels(4);
+            const float buttonsWidth = std::size(overlays) * (toggleWidth + gap) - gap;
+            const bool showRender = available >= renderWidth + gap + side;
+            const bool showPicker = available >= renderWidth + pickerWidth + side + 2 * gap;
+            const bool showButtons = available >= renderWidth + pickerWidth + buttonsWidth + 2 * gap;
+            if (available < side)
+                return;
+
+            const float width = (showRender ? renderWidth + gap : 0.f) + (showPicker ? pickerWidth + gap : 0.f) +
+                                (showButtons ? buttonsWidth : side);
+            ImGui::SetCursorPosX(right - width);
+            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {gap, ImGui::GetStyle().ItemSpacing.y});
+            if (showRender)
+            {
+                ImGui::BeginDisabled(!workspace.CanRenderImage());
+                if (ImGui::Button("Render", {renderWidth, side}))
+                    workspace.StartImageRender(workspace.focused);
+                ImGui::EndDisabled();
+                ImGui::SetItemTooltip("Render %s", view.name.c_str());
+            }
+            if (showPicker)
+            {
+                ImGui::SetNextItemWidth(pickerWidth);
+                ResolutionCombo(view);
+            }
+            if (showButtons)
+            {
+                ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 1.15f);
+                for (auto const& overlay : overlays)
+                {
+                    bool& enabled = workspace.*overlay.enabled;
+                    ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(enabled ? ImGuiCol_HeaderActive : ImGuiCol_FrameBg));
+                    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(enabled ? ImGuiCol_Text : ImGuiCol_TextDisabled));
+                    if (ImGui::Button(overlay.icon, {toggleWidth, side}))
+                        enabled = !enabled;
+                    ImGui::PopStyleColor(2);
+                    ImGui::SetItemTooltip("%s (%s)", overlay.label, enabled ? "on" : "off");
+                }
+                ImGui::PopFont();
+            }
+            else
+            {
+                if (ImGui::Button(PSI_EYE_OPEN, {side, side}))
+                    ImGui::OpenPopup("Viewport controls");
+                ImGui::SetItemTooltip("Viewport controls");
+                if (ImGui::BeginPopup("Viewport controls"))
+                {
+                    if (!showRender && ImGui::MenuItem("Render", nullptr, false, workspace.CanRenderImage()))
+                        workspace.StartImageRender(workspace.focused);
+                    if (!showPicker)
+                    {
+                        ImGui::SetNextItemWidth(pickerWidth);
+                        ResolutionCombo(view);
+                        ImGui::Separator();
+                    }
+                    OverlayMenu(workspace);
+                    ImGui::EndPopup();
+                }
+            }
+            ImGui::PopStyleVar();
+        }
+    } // namespace
+
     void Workspace::CameraEdited(int camera, CameraView* orbit, bool lensOnly)
     {
         for (auto& [id, view] : views)
@@ -98,6 +204,8 @@ namespace Editor
 
     void Workspace::DeleteSelected()
     {
+        if (selected < 0)
+            return;
         Vector<GeometryHandle> removedGeometry(GLOBAL_ALLOC);
         Vector<TextureHandle> removedDensity(GLOBAL_ALLOC);
         auto cameraMap = scene->DeleteSubtree(selected, removedGeometry, removedDensity);
@@ -123,6 +231,8 @@ namespace Editor
         ImGui::BeginDisabled(selected < 0);
         if (ImGui::MenuItem("Frame Selected", "F"))
             FrameSelected();
+        if (ImGui::MenuItem("Align Selected to View", nullptr, false, CanAlignSelectedToView()))
+            AlignSelectedToView();
         if (ImGui::BeginMenu("Set Origin"))
         {
             auto& node = scene->nodes[selected];
@@ -150,20 +260,32 @@ namespace Editor
             }
             if (ImGui::MenuItem("Camera to Editor Orbit", nullptr, false, validPose))
             {
-                auto local = view.OrbitPose().Matrix();
-                if (node.parent >= 0)
-                    local = inverse(scene->nodes[node.parent].world) * local;
-                // Preserve the signed scale when extracting the camera's local rotation under a mirrored transform.
-                node.AlignPose(Transform::FromMatrix(glm::scale(local, sign(node.pose.scale))));
+                AlignNodeToPose(*scene, selected, view.OrbitPose());
                 dirty = true;
             }
             ImGui::EndMenu();
         }
         ImGui::Separator();
-        if (ImGui::MenuItem("Delete"))
+        if (ImGui::MenuItem("Delete", "Del"))
             DeleteSelected();
         ImGui::SetItemTooltip("Delete the selected object and its children");
         ImGui::EndDisabled();
+    }
+    bool Workspace::CanAlignSelectedToView() const
+    {
+        if (selected < 0 || determinant(mat3(scene->nodes[selected].world)) == 0)
+            return false;
+        int camera = views.at(focused).sceneCamera;
+        return camera < 0 || determinant(mat3(scene->nodes[scene->cameras[camera].node].world)) != 0;
+    }
+    void Workspace::AlignSelectedToView()
+    {
+        if (!CanAlignSelectedToView())
+            return;
+        Transform pose;
+        views.at(focused).ResolveCamera(*scene, pose);
+        AlignNodeToPose(*scene, selected, pose);
+        dirty = true;
     }
     void Workspace::FrameSelected(bool allViews)
     {
@@ -216,6 +338,8 @@ namespace Editor
                 palette = true;
             if (ImGui::IsKeyPressed(ImGuiKey_F))
                 FrameSelected();
+            if (!ImGui::IsAnyItemActive() && ImGui::IsKeyPressed(ImGuiKey_Delete, false))
+                DeleteSelected();
             if (ImGui::IsKeyPressed(ImGuiKey_G))
                 operation = 0;
             if (ImGui::IsKeyPressed(ImGuiKey_R))
@@ -246,32 +370,31 @@ namespace Editor
             }
             if (ImGui::BeginMenu("Render"))
             {
-                if (ImGui::MenuItem("Render image..."))
-                    openRender = true;
+                if (ImGui::MenuItem("Render image", nullptr, false, CanRenderImage()))
+                    StartImageRender(focused);
                 ImGui::EndMenu();
             }
             if (ImGui::BeginMenu("Edit"))
             {
                 if (ImGui::MenuItem("Find command", "F3"))
                     palette = true;
+                if (ImGui::MenuItem("Delete Selected", "Del", false, selected >= 0))
+                    DeleteSelected();
+                ImGui::SetItemTooltip("Delete the selected object and its children");
                 ImGui::EndMenu();
             }
+            DrawAddMenu();
             if (ImGui::BeginMenu("View"))
             {
                 if (ImGui::MenuItem("Split camera view", nullptr, false, !animation))
                     SplitView();
                 if (ImGui::MenuItem("Close camera view", nullptr, false, !animation && panes.children[0]))
                     CloseView();
-                ImGui::MenuItem("Transform gizmos", nullptr, &gizmos);
-                ImGui::MenuItem("Skeleton overlay", nullptr, &bones);
-                ImGui::MenuItem("Light gizmos", nullptr, &showLights);
-                ImGui::MenuItem("Camera gizmos", nullptr, &showCameras);
-                ImGui::MenuItem("Volume bounds", nullptr, &showVolumes);
-                ImGui::SetItemTooltip("Draw volume bounds and select volumes by clicking inside them");
-                ImGui::MenuItem("Light BVH bounds", nullptr, &showLightBVH);
-                ImGui::MenuItem("Floor grid", nullptr, &showGrid);
+                OverlayMenu(*this);
                 if (ImGui::MenuItem("Frame selected", "F"))
                     FrameSelected();
+                if (ImGui::MenuItem("Align Selected to View", nullptr, false, CanAlignSelectedToView()))
+                    AlignSelectedToView();
                 ImGui::EndMenu();
             }
             ImGui::Separator();
@@ -370,6 +493,7 @@ namespace Editor
                         }
                     }
                 }
+                ViewportToolbar(*this);
                 ImGui::EndMenuBar();
             }
             if (loads.empty() || !scene->order.empty())
@@ -387,7 +511,6 @@ namespace Editor
             DrawTimeline();
         else
             DrawGraph();
-        DrawImageRender();
         if (!error.empty() && !ImGui::IsPopupOpen("Import failed"))
             ImGui::OpenPopup("Import failed");
         ImGui::SetNextWindowSize({std::min(UI::Pixels(480), vp->WorkSize.x * .9f), 0});
@@ -424,7 +547,7 @@ namespace Editor
         auto& copy = views[id];
         static_cast<CameraSettings&>(copy) = source;
         copy.name = Format("Camera {}", id);
-        pane->sideBySide = source.extent.x >= source.extent.y;
+        pane->sideBySide = source.viewportExtent.x >= source.viewportExtent.y;
         pane->children[0] = ConstructUnique<CameraPane>(GLOBAL_ALLOC);
         pane->children[0]->view = renderFocus;
         pane->children[1] = ConstructUnique<CameraPane>(GLOBAL_ALLOC);
@@ -584,7 +707,13 @@ namespace Editor
         float gap = ImGui::GetStyle().ItemSpacing.x;
         auto title = Format(PSI_CAMERA "  {}", v.name);
         bool rayQueries = device->GetCapabilities().raytracingInline;
-        if (width < ImGui::CalcTextSize(title.c_str()).x + 3 * (side + gap) + 2 * ImGui::GetStyle().FramePadding.x)
+        const bool renderPreview = still && renderCamera == i;
+        if (renderPreview)
+        {
+            if (!DrawRenderProgress(i))
+                return;
+        }
+        else if (width < ImGui::CalcTextSize(title.c_str()).x + 3 * (side + gap) + 2 * ImGui::GetStyle().FramePadding.x)
         {
             ImGui::SetNextItemWidth(width);
             ImGui::SetNextWindowSizeConstraints({UI::Pixels(210), 0}, {FLT_MAX, FLT_MAX});
@@ -631,18 +760,38 @@ namespace Editor
         avail.y -= ImGui::GetTextLineHeightWithSpacing() + 3;
         if (avail.x < 2 || avail.y < 2)
             return;
-        auto scale = ImGui::GetIO().DisplayFramebufferScale;
-        float fraction = v.resolutionPercent * .01f;
-        RHIExtent2D size{uint32_t(std::max(1.f, avail.x * scale.x * fraction)),
-                         uint32_t(std::max(1.f, avail.y * scale.y * fraction))};
+        const ImVec2 footer{p.x, p.y + avail.y + ImGui::GetStyle().ItemSpacing.y};
+        const auto scale = ImGui::GetIO().DisplayFramebufferScale;
+        v.viewportExtent = {uint32_t(std::max(1.f, avail.x * scale.x)), uint32_t(std::max(1.f, avail.y * scale.y))};
+        const auto base = renderPreview ? still->extent : v.BaseExtent();
+        if (renderPreview || v.resolutionPreset != 0)
+        {
+            const float fit = std::min(avail.x * scale.x / base.x, avail.y * scale.y / base.y);
+            const ImVec2 fitted{base.x * fit / scale.x, base.y * fit / scale.y};
+            p += (avail - fitted) * .5f;
+            avail = fitted;
+            ImGui::SetCursorScreenPos(p);
+        }
+        if (renderPreview)
+        {
+            if (still->ubo.accumulatedFrames)
+                ImGui::Image(still->image, avail);
+            else
+                ImGui::Dummy(avail);
+            if (ImGui::IsItemClicked())
+                Focus(i);
+            ImGui::SetCursorScreenPos(footer);
+            ImGui::TextDisabled("  %s    %u x %u    Rendering", pipelineNames[int(still->pipeline)], base.x, base.y);
+            return;
+        }
+        RHIExtent2D size = glm::max(base * uint32_t(v.resolutionPercent) / 100u, RHIExtent2D(1));
         bool const useFSR = v.UsesFSR(*scene);
         RHIExtent2D presentation = size;
         if (useFSR)
         {
             // Raster allocates at least 16x16. Use its true input extent even for a narrow dock.
             size = {std::max(size.x, 16u), std::max(size.y, 16u)};
-            presentation = {std::max(size.x, uint32_t(avail.x * scale.x)),
-                            std::max(size.y, uint32_t(avail.y * scale.y))};
+            presentation = glm::max(size, base);
         }
         v.rebuild |= presentation.x != v.displayExtent.x || presentation.y != v.displayExtent.y ||
                      v.builtFSR != useFSR;
@@ -925,6 +1074,7 @@ namespace Editor
             v.drag = ViewportDrag::None;
         if (!leftDown)
             v.pressedGizmoNode = -1;
+        ImGui::SetCursorScreenPos(footer);
         ImGui::TextDisabled("  %s     %u x %u",
                             v.pipeline == Pipeline::Raster && v.display == Display::Normals
                                 ? "GBuffer 1"
@@ -1025,7 +1175,9 @@ namespace Editor
                                     {PSI_LIST_ALT, "Close camera view", "Rendering", !animation && panes.children[0]},
                                     {PSI_FOLDER_OPEN_ALT, "Open scene", "File", true},
                                     {PSI_PLUS_SIGN, "Append scene", "File", true},
-                                    {PSI_CAMERA, "Render image", "Rendering", true}};
+                                    {PSI_PICTURE, "Render image", "Rendering", CanRenderImage()},
+                                    {PSI_MOVE, "Align Selected to View", "Viewport", CanAlignSelectedToView()},
+                                    {PSI_TRASH, "Delete Selected", "Object", selected >= 0}};
         int matches[IM_ARRAYSIZE(commands)], count = 0;
         for (int i = 0; i < IM_ARRAYSIZE(commands); i++)
             if (commands[i].enabled &&
@@ -1079,11 +1231,17 @@ namespace Editor
             case 5:
                 RequestOpen(window);
                 break;
-            case 7:
-                openRender = true;
-                break;
             case 6:
                 RequestOpen(window, appendSceneEvent);
+                break;
+            case 7:
+                StartImageRender(focused);
+                break;
+            case 8:
+                AlignSelectedToView();
+                break;
+            case 9:
+                DeleteSelected();
                 break;
             }
             ImGui::CloseCurrentPopup();

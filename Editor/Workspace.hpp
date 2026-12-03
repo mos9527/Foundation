@@ -40,6 +40,7 @@ namespace Editor
         UniquePtr<Renderer> composite, prepare;
         UniquePtr<Scene> scene;
         Deque<UniquePtr<AssetLoad>> loads{GLOBAL_ALLOC};
+        UniquePtr<AssetLoad> sphereDraft;
         UniquePtr<GPUSceneBuffers::Retirement> viewRetirement;
         struct GraphFeatures
         {
@@ -84,12 +85,10 @@ namespace Editor
         bool resetLayout{}, showGrid{true};
         int graphTab{};
         bool graphResources{}, showLights{true}, showCameras{true}, showVolumes{true}, showLightBVH{};
-        bool openRender{}, saveDialog{}, renderHDR{};
-        int renderCamera{-1}, renderSamples{64}, renderSeconds{};
-        RHIExtent2D renderExtent{};
-        String renderPath, renderMessage;
+        int renderCamera{-1};
         UniquePtr<CameraView> still;
-        double renderStart{};
+        Optional<RenderedPixels> pendingSave;
+        double renderStart{}, renderElapsed{};
         PropertiesTab propertiesTab{PropertiesTab::Render};
         int pinnedView{-1};
         bool inspectorAnimation{};
@@ -108,6 +107,7 @@ namespace Editor
         int AddNode(String name, mat4 const* world = nullptr);
         void AddCamera();
         void AddLight(uint32_t type);
+        void RequestPrimitive(PrimitiveType type);
         void Frame(float dt);
         void Draw();
         void Focus(int index);
@@ -119,6 +119,7 @@ namespace Editor
         void DrawViewport(int index);
         bool DrawNavigation(int index, ImVec2 origin, ImVec2 size);
         void DrawHierarchy();
+        void DrawAddMenu();
         void DrawInspector();
         void CameraEdited(int camera, CameraView* orbit, bool lensOnly);
         void DrawMaterialPresets();
@@ -132,9 +133,16 @@ namespace Editor
         void DeleteSelected();
         int DrawSceneGizmos(CameraView& view, ImVec2 origin, ImVec2 size, bool hovered);
         void DrawMemory(CameraView& view);
-        void DrawImageRender();
+        bool CanRenderImage() const { return !still && !pendingSave; }
+        void StartImageRender(int view);
+        void EndImageRender(bool gpuComplete = false);
+        bool DrawRenderProgress(int view);
+        void ChooseRenderPath(const char* name, const char* title = "Save rendered image");
+        void SaveImageRender(const char* path, int filter);
         void AdvanceImageRender();
         void FrameSelected(bool allViews = false);
+        bool CanAlignSelectedToView() const;
+        void AlignSelectedToView();
         void Shutdown();
     };
 } // namespace Editor

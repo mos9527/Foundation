@@ -17,7 +17,12 @@ namespace Editor
             return;
         LOG(Editor, LogInfo, "Reading asset {}", path);
         Asset::FImportedScene imported;
-        if (kind == Kind::Environment)
+        if (kind == Kind::Primitive)
+        {
+            stage = "Generating primitive";
+            GeneratePrimitive();
+        }
+        else if (kind == Kind::Environment)
         {
             size_t size{};
             UniquePtr<void, decltype(&SDL_free)> bytes(SDL_LoadFile(path.c_str(), &size), &SDL_free);
@@ -366,7 +371,8 @@ namespace Editor
             }
             return;
         }
-        bool rebuildViews = load.kind == Kind::Open || load.kind == Kind::Append || load.kind == Kind::Volume;
+        bool rebuildViews = load.kind == Kind::Open || load.kind == Kind::Append || load.kind == Kind::Volume ||
+            load.kind == Kind::Primitive;
         if (rebuildViews && !viewCheckpoint)
         {
             viewRetirement->BeginEpoch();
@@ -423,18 +429,27 @@ namespace Editor
             }
             else
             {
-                bool append = load.kind != Kind::Open;
+                bool append = load.kind != Kind::Open, primitive = load.kind == Kind::Primitive;
                 int firstNode = append ? int(scene->nodes.size()) : 0;
-                bool frameVolume = scene->order.empty();
-                for (size_t i = 0; i < data.textures.size(); ++i)
-                    scene->textureHandles.push_back(load.textures[i].handle);
+                bool frameVolume = load.kind == Kind::Volume && scene->order.empty();
+                size_t textureCount = data.textures.size();
                 for (size_t i = 0; i < data.volumes.size(); ++i)
-                    data.volumes[i].texture = load.textures[data.textures.size() + i].handle;
+                    data.volumes[i].texture = load.textures[textureCount + i].handle;
                 if (append)
-                    scene->Append(std::move(data));
+                {
+                    // The document or the clicked parent may have disappeared during generation/upload.
+                    if ((primitive && load.document != documentGeneration) ||
+                        !scene->Append(std::move(data), primitive ? load.targetNode : -1))
+                    {
+                        load.Discard(gpu);
+                        return;
+                    }
+                }
                 else
                     static_cast<SceneData&>(*scene) = std::move(data);
-                if (scene->lights.empty())
+                for (size_t i = 0; i < textureCount; ++i)
+                    scene->textureHandles.push_back(load.textures[i].handle);
+                if (!primitive && scene->lights.empty())
                 {
                     int node = int(scene->nodes.size());
                     scene->nodes.push_back(
@@ -452,7 +467,7 @@ namespace Editor
                 scene->Evaluate(time, source && !scene->clips.empty() ? (append ? clip : 0) : -1);
                 scene->Commit();
                 ConfigureViews(append);
-                if (load.kind == Kind::Volume)
+                if (primitive || load.kind == Kind::Volume)
                 {
                     SelectNode(firstNode, false);
                     if (frameVolume)

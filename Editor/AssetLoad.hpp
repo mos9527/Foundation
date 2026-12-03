@@ -6,6 +6,20 @@
 
 namespace Editor
 {
+    enum class PrimitiveType
+    {
+        Cube,
+        Plane,
+        UVSphere,
+        UniformVolume
+    };
+    struct UVSphereSettings
+    {
+        static constexpr int minRings = 2, maxRings = 128, minSegments = 3, maxSegments = 256;
+        int rings{16}, segments{32};
+        bool smoothNormals{true};
+    };
+
     struct AssetLoad
     {
         enum class Kind
@@ -14,11 +28,14 @@ namespace Editor
             Append,
             Volume,
             Rebake,
-            Environment
+            Environment,
+            Primitive
         };
         Kind kind;
         String path;
         Asset::VolumeImportOptions options;
+        PrimitiveType primitive{};
+        UVSphereSettings sphere;
         uint64_t document{};
         uint64_t firstLogLine{};
         int targetNode{-1};
@@ -49,6 +66,7 @@ namespace Editor
         explicit AssetLoad(Kind kind, char const* path) : kind(kind), path(path) {}
         size_t Total() const { return textures.size() + geometry.size(); }
         String ResourceName(size_t index) const;
+        void GeneratePrimitive();
         void Prepare(bool meshShaders, JobSystem* workers);
         bool NeedsMoreDescriptors(GPUScene& gpu) const;
         bool Submit(GPUScene& gpu);
