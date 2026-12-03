@@ -1,4 +1,4 @@
-#include "VolumeDensityBake.hpp"
+#include "Volume.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <fstream>

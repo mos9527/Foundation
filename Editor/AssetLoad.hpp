@@ -1,5 +1,5 @@
 #pragma once
-#include <Asset/Importer/VolumeDensityBake.hpp>
+#include <Asset/Importer/Volume.hpp>
 #include <Renderer/GPUScene/GPUSceneBuffer.hpp>
 #include <atomic>
 #include <deque>

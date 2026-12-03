@@ -28,7 +28,7 @@ if (!Asset::ImportGltf(path, scene, error))
 The NanoVDB importer returns the same scene type. Editor also requests the available grid names and the selected grid for rebaking.
 
 ```cpp
-#include <Asset/Importer/VolumeDensityBake.hpp>
+#include <Asset/Importer/Volume.hpp>
 
 Asset::VolumeGridSelection grids;
 if (!Asset::ImportNanoVDB(path, {.grid = "density", .maxResolution = 256}, scene, error, &grids))

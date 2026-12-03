@@ -8,7 +8,7 @@
 // --emission scales a warm glow. --no-lights turns off the sun and environment. --albedo scales scattering (0..1).
 #include <Renderer/GPUScene.hpp>
 #include <Resource/Texture.hpp>
-#include <Asset/Importer/VolumeDensityBake.hpp>
+#include <Asset/Importer/Volume.hpp>
 #include <argh.h>
 #include <cstring>
 #include <filesystem>

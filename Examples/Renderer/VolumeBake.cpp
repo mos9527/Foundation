@@ -1,4 +1,4 @@
-#include <Asset/Importer/VolumeDensityBake.hpp>
+#include <Asset/Importer/Volume.hpp>
 #include <cstdio>
 #include <fstream>
 namespace fs = std::filesystem;
