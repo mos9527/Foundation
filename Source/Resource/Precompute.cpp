@@ -217,11 +217,10 @@ float ReflectionMipFromRoughness(float roughness, uint32_t numMips)
     float levelFrom1x1 = kReflectionRoughestMip - kReflectionRoughnessMipScale * std::log2(std::max(roughness, 0.001f));
     return static_cast<float>(numMips - 1) - levelFrom1x1;
 }
-// An importer already running on a worker processes its rows locally.
 template<class Fn>
 static void EnvironmentRows(JobSystem* jobs, char const* label, size_t count, Fn&& fn)
 {
-    if (!jobs)
+    if (!jobs || !jobs->GetWorkerCount() || count < 2)
     {
         fn(0, count);
         return;

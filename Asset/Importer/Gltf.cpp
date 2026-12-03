@@ -1,4 +1,5 @@
 #include "Gltf.hpp"
+#include "Parallel.hpp"
 #include <Resource/SceneFlags.h>
 #define CGLTF_IMPLEMENTATION
 #include <cgltf.h>
@@ -244,9 +245,9 @@ namespace Asset
         {
             cgltf_data& data;
             String dir;
-            Vector<SceneTexture>& textures;
             Map<Pair<size_t, bool>, uint32_t> cache{GLOBAL_ALLOC};
-            Vector<unsigned char> Read(char const* uri, cgltf_buffer_view const* view)
+            Vector<Pair<size_t, bool>> requests{GLOBAL_ALLOC};
+            Vector<unsigned char> Read(char const* uri, cgltf_buffer_view const* view) const
             {
                 Vector<unsigned char> bytes(GLOBAL_ALLOC);
                 if (view)
@@ -296,16 +297,21 @@ namespace Asset
             {
                 if (!view.texture || !view.texture->image)
                     return UINT32_MAX;
-                auto im = view.texture->image;
-                auto key = Pair<size_t, bool>{size_t(im - data.images), gamma};
-                if (auto it = cache.find(key); it != cache.end())
-                    return it->second;
+                auto key = Pair<size_t, bool>{size_t(view.texture->image - data.images), gamma};
+                auto [it, inserted] = cache.emplace(key, uint32_t(requests.size()));
+                if (inserted)
+                    requests.push_back(key);
+                return it->second;
+            }
+            SceneTexture Decode(size_t request) const
+            {
+                auto [image, gamma] = requests[request];
+                auto const* im = &data.images[image];
                 const char* source = im->uri && std::strncmp(im->uri, "data:", 5) != 0 ? im->uri : nullptr;
-                auto label = Label(im->name && *im->name ? im->name : source, "Image", key.first);
-                LOG(Asset, LogInfo, "Decoding {} texture '{}' (image {})", gamma ? "sRGB" : "linear", label, key.first);
+                auto label = Label(im->name && *im->name ? im->name : source, "Image", image);
+                LOG(Asset, LogInfo, "Decoding {} texture '{}' (image {})", gamma ? "sRGB" : "linear", label, image);
                 auto bytes = Read(im->uri, im->buffer_view);
                 int w, h, components;
-                uint32_t index = UINT32_MAX;
                 if (!bytes.empty() && bytes.size() <= INT_MAX)
                 {
                     UniquePtr<stbi_uc, decltype(&stbi_image_free)> pixels(
@@ -318,18 +324,14 @@ namespace Asset
                                        RHITextureDimension::E2D, w, h);
                         tex.bytes.assign(pixels.get(), pixels.get() + size_t(w) * h * 4);
                         bool const opaqueAlpha = HasOpaqueAlpha(tex.bytes, components);
-                        index = uint32_t(textures.size());
-                        LOG(Asset, LogInfo, "Decoded texture {} '{}' ({} x {}, {} source bytes)", index, label, w, h,
+                        LOG(Asset, LogInfo, "Decoded texture '{}' ({} x {}, {} source bytes)", label, w, h,
                             bytes.size());
-                        textures.push_back({ConstructShared<FTexture>(GLOBAL_ALLOC, std::move(tex)), opaqueAlpha,
-                                            std::move(label)});
+                        return {ConstructShared<FTexture>(GLOBAL_ALLOC, std::move(tex)), opaqueAlpha, std::move(label)};
                     }
                 }
-                if (index == UINT32_MAX)
-                    LOG(Asset, LogWarn, "Could not decode texture '{}' (image {}, {} source bytes)", label, key.first,
-                        bytes.size());
-                cache.emplace(key, index);
-                return index;
+                LOG(Asset, LogWarn, "Could not decode texture '{}' (image {}, {} source bytes)", label, image,
+                    bytes.size());
+                return {};
             }
         };
     } // namespace
@@ -352,6 +354,7 @@ namespace Asset
     struct GltfReader : FImportedScene
     {
         std::atomic_bool const* cancel{};
+        JobSystem* workers{};
         bool Read(char const* path, String& error);
     };
 
@@ -380,7 +383,7 @@ namespace Asset
         String filename(path);
         auto slash = filename.find_last_of("/\\");
         name = filename.substr(slash == String::npos ? 0 : slash + 1);
-        Images images{d, filename.substr(0, slash == String::npos ? 0 : slash + 1), textures};
+        Images images{d, filename.substr(0, slash == String::npos ? 0 : slash + 1)};
         images.options = options;
         materialNames.push_back("Default material");
         materials.push_back(GSMaterial{.baseColorFactor = float4(1),
@@ -490,6 +493,21 @@ namespace Asset
             materialNames.push_back(std::move(label));
             materials.push_back(m);
         }
+        Vector<SceneTexture> decoded(images.requests.size(), GLOBAL_ALLOC);
+        ForEachImportItem(workers, "Decode glTF texture", decoded.size(), cancel,
+                          [&](size_t i) { decoded[i] = images.Decode(i); });
+        if (cancel && cancel->load()) { error = "Import cancelled"; return false; }
+        // Resolve material references in first-use order, skipping unreadable images.
+        Vector<uint32_t> indices(decoded.size(), UINT32_MAX, GLOBAL_ALLOC);
+        textures.reserve(decoded.size());
+        for (size_t i = 0; i < decoded.size(); ++i)
+            if (decoded[i].image)
+            {
+                indices[i] = uint32_t(textures.size());
+                textures.push_back(std::move(decoded[i]));
+            }
+        for (auto& material : materials)
+            RemapTextures(material, [&](uint32_t i) { return indices[i]; });
         nodes.resize(d.nodes_count);
         for (size_t i = 0; i < d.nodes_count; i++)
         {
@@ -736,10 +754,12 @@ namespace Asset
             }
         return true;
     }
-    bool ImportGltf(char const* path, FImportedScene& out, String& error, std::atomic_bool const* cancel)
+    bool ImportGltf(char const* path, FImportedScene& out, String& error, std::atomic_bool const* cancel,
+                    JobSystem* workers)
     {
         GltfReader incoming;
         incoming.cancel = cancel;
+        incoming.workers = workers;
         if (!incoming.Read(path, error))
             return false;
         out = std::move(incoming);

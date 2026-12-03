@@ -33,7 +33,7 @@ namespace Editor
         UniquePtr<VulkanApplication> app;
         RHIApplicationScopedHandle<RHIDevice> device;
         UniquePtr<PipelineCache> pipelineCache;
-        UniquePtr<JobSystem> jobs, importJobs;
+        UniquePtr<JobSystem> jobs, importJobs, importWorkers;
         RHIDeviceScopedHandle<RHISurface> surface;
         RHIDeviceScopedHandle<RHISwapchain> swapchain;
         UniquePtr<Presenter> presenter;

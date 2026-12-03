@@ -1,6 +1,7 @@
 #include <Asset/Importer/Curve.hpp>
 #include <Asset/Importer/Gltf.hpp>
 #include <Asset/Importer/Mesh.hpp>
+#include <Asset/Importer/Parallel.hpp>
 #include <glm/gtx/quaternion.hpp>
 #include "Style.hpp"
 #include "Workspace.hpp"
@@ -10,7 +11,7 @@ namespace Editor
     using Result = GPUScene::Result;
     using Kind = AssetLoad::Kind;
 
-    void AssetLoad::Prepare(bool meshShaders)
+    void AssetLoad::Prepare(bool meshShaders, JobSystem* workers)
     {
         if (cancelled)
             return;
@@ -54,7 +55,7 @@ namespace Editor
         }
         else
         {
-            if (!Asset::ImportGltf(path.c_str(), imported, error, &cancelled))
+            if (!Asset::ImportGltf(path.c_str(), imported, error, &cancelled, workers))
                 return;
             data.Adopt(std::move(imported));
         }
@@ -81,7 +82,7 @@ namespace Editor
             stage = "Filtering environment";
             LOG(Editor, LogInfo, "Filtering environment map ({} x {})", data.environmentMap->GetWidth(),
                 data.environmentMap->GetHeight());
-            PrepareEnvironmentMap(*data.environmentMap, lighting, nullptr, GLOBAL_ALLOC);
+            PrepareEnvironmentMap(*data.environmentMap, lighting, workers, GLOBAL_ALLOC);
             texture("Environment marginal CDF", lighting.marginal);
             texture("Environment conditional CDF", lighting.conditional);
             texture("Environment specular", lighting.specular);
@@ -89,31 +90,25 @@ namespace Editor
         stage = "Preparing geometry";
         bool firstClip = data.tracks.empty() && !data.clips.empty();
         data.Evaluate(firstClip ? data.clips.front().start : 0.f, firstClip ? 0 : -1);
-        for (auto& src : data.meshes)
+        geometry.resize(data.meshes.size());
+        Vector<uint8_t> failed(geometry.size(), 0, GLOBAL_ALLOC);
+        Asset::ForEachImportItem(workers, "Prepare scene geometry", geometry.size(), &cancelled, [&](size_t i)
         {
-            if (cancelled)
-                return;
+            auto& src = data.meshes[i];
+            auto& dst = geometry[i];
             auto const& name = data.nodes[src.node].name;
             if (src.curve)
             {
-                LOG(Editor, LogInfo, "Preparing curve geometry {} '{}' ({} leaves)", geometry.size(), name,
+                LOG(Editor, LogInfo, "Preparing curve geometry {} '{}' ({} leaves)", i, name,
                     src.curve->leaves.size());
+                failed[i] = !Asset::PackCurve(*src.curve, dst.curve, dst.bytes);
+                return;
             }
-            else
-            {
-                LOG(Editor, LogInfo, "Preparing {}mesh {} '{}' ({} vertices, {} indices)", src.skin >= 0 ? "skinned " : "",
-                    geometry.size(), name, src.vertices.size(), src.indices.size());
-            }
-            auto& dst = geometry.emplace_back();
-            if (src.curve)
-            {
-                if (!Asset::PackCurve(*src.curve, dst.curve, dst.bytes))
-                {
-                    error = Format("Could not prepare curves for {}.", data.nodes[src.node].name);
-                    return;
-                }
-            }
-            else if (meshShaders && src.skin < 0)
+            LOG(Editor, LogInfo, "Preparing {}mesh {} '{}' ({} vertices, {} indices)", src.skin >= 0 ? "skinned " : "",
+                i, name, src.vertices.size(), src.indices.size());
+            if (src.skin >= 0)
+                src.PackSkin(data.skins[src.skin], data.nodes);
+            else if (meshShaders)
             {
                 auto packed = Asset::PackMesh(src);
                 dst.mesh = std::move(packed.first);
@@ -121,14 +116,19 @@ namespace Editor
             }
             else
             {
-                if (src.skin >= 0)
-                {
-                    src.PackSkin(data.skins[src.skin], data.nodes);
-                    continue;
-                }
                 src.packed.resize(src.vertices.size());
-                for (size_t i = 0; i < src.vertices.size(); ++i)
-                    src.packed[i] = FQVertex::Pack(src.vertices[i]);
+                for (size_t v = 0; v < src.vertices.size(); ++v)
+                    src.packed[v] = FQVertex::Pack(src.vertices[v]);
+            }
+        });
+        if (cancelled)
+            return;
+        for (size_t i = 0; i < failed.size(); ++i)
+        {
+            if (failed[i])
+            {
+                error = Format("Could not prepare curves for {}.", data.nodes[data.meshes[i].node].name);
+                return;
             }
         }
         stage = "Uploading resources";
@@ -251,7 +251,7 @@ namespace Editor
             auto* incoming = queued.get();
             incoming->stage = "Reading asset";
             incoming->job = importJobs->CreateJob("Editor asset import",
-                [incoming, meshShaders] { incoming->Prepare(meshShaders); });
+                [incoming, meshShaders, workers = importWorkers.get()] { incoming->Prepare(meshShaders, workers); });
         }
     }
 

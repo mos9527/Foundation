@@ -64,6 +64,10 @@ namespace Editor
         // Renderer waits can execute jobs on the calling thread. Keep file import off that pool.
         importJobs = ConstructUnique<JobSystem>(GLOBAL_ALLOC, JobSystemDesc{.workerCount = 1, .maxJobs = 1024,
             .maxBarriers = 16, .readyQueueSize = 1024, .allocator = GLOBAL_ALLOC, .name = "Asset import"});
+        // The import coordinator helps process each batch. Leave CPU headroom for the live viewports.
+        auto importConcurrency = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 8u);
+        importWorkers = ConstructUnique<JobSystem>(GLOBAL_ALLOC, JobSystemDesc{.workerCount = importConcurrency - 1,
+            .allocator = GLOBAL_ALLOC, .name = "Asset preparation"});
         Swapchain();
         presenter = ConstructUnique<Presenter>(GLOBAL_ALLOC, device.Get(), swapchain, GLOBAL_ALLOC);
         RendererDesc desc{.asyncCompute = false, .threadCount = 0, .sharedPipelineCache = pipelineCache.get()};
@@ -288,6 +292,7 @@ namespace Editor
             load->cancelled = true;
         importJobs->Join();
         importJobs.reset();
+        importWorkers.reset();
         if (scene)
             scene->gpu->Join();
         loads.clear();

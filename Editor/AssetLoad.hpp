@@ -51,7 +51,7 @@ namespace Editor
         explicit AssetLoad(Kind kind, char const* path) : kind(kind), path(path) {}
         size_t Total() const { return textures.size() + geometry.size(); }
         String ResourceName(size_t index) const;
-        void Prepare(bool meshShaders);
+        void Prepare(bool meshShaders, JobSystem* workers);
         bool NeedsMoreDescriptors(GPUScene& gpu) const;
         bool Submit(GPUScene& gpu);
         void Discard(GPUScene& gpu);
