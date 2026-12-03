@@ -1,4 +1,4 @@
-#include <Renderer/Postprocess.hpp>
+#include "ViewLUTs.hpp"
 #include "Scene.hpp"
 
 namespace Editor
@@ -13,9 +13,8 @@ namespace Editor
                 label.remove_prefix(6);
             auto split = label.find(" / ");
             auto look = split == StringView::npos ? StringView{} : label.substr(split + 3);
-            auto domain = Postprocess::ViewLUTDomain::SDR;
-            sdrViewLUT = int(Postprocess::MatchViewLUTIndex(domain, label.substr(0, split), look,
-                                                            Postprocess::GetDefaultViewLUTIndex(domain)));
+            auto domain = ViewLUTDomain::SDR;
+            sdrViewLUT = int(MatchViewLUTIndex(domain, label.substr(0, split), look, GetDefaultViewLUTIndex(domain)));
         }
         Vector<uint32_t> uses(imported.meshes.size(), 0, GLOBAL_ALLOC);
         for (auto const& instance : imported.instances)

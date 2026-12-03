@@ -327,7 +327,6 @@ public struct UBO
     public uint32_t envMapPrefilteredMips;
     public uint32_t hasEnvMap;
     public float3 envSHCoeffs[9];
-    public uint32_t matcapTextureIndex;
     // Scene lights
     public GSOffsetCount lights;
     public GSOffsetCount emissiveClusters;

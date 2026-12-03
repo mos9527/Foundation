@@ -4,7 +4,8 @@
 #include <Renderer/Postprocess.hpp>
 #include <Renderer/Rasterizer/GTAO.hpp>
 #include <Renderer/Rasterizer/TAA.hpp>
-#include <Renderer/Tables/Matcaps.hpp>
+#include "Tables/Matcaps.hpp"
+#include "ViewLUTs.hpp"
 #include <optional>
 #include "Scene.hpp"
 
@@ -87,7 +88,7 @@ namespace Editor
         Postprocess::UberSettings DisplaySettings() const;
         int matcapIndex{kDefaultMatcap};
         float matcapBrightness{1.f};
-        int viewLUT{Postprocess::GetDefaultViewLUTIndex(Postprocess::ViewLUTDomain::SDR)};
+        int viewLUT{GetDefaultViewLUTIndex(ViewLUTDomain::SDR)};
         int sampleLimit{};
         bool paused{};
         int resolutionPercent{100}, pendingScale{100};
@@ -219,7 +220,7 @@ namespace Editor
                                          {"Meshlets", ViewFlagsBits::Meshlet},
                                          {"Overdraw", ViewFlagsBits::Overdraw},
                                          {"Light tiles", ViewFlagsBits::LightTiles},
-                                         {"Matcap", ViewFlagsBits::Matcap},
+                                         {"Matcap", 0u},
                                          {"SHARC grid", ViewFlagsBits::SHARCGrid},
                                          {"SHARC occupancy", ViewFlagsBits::SHARCOccupancy},
                                          {"SHARC radiance", ViewFlagsBits::SHARCRadiance}};

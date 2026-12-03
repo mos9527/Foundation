@@ -53,7 +53,6 @@ struct RendererUBO
     uint32_t envMapPrefilteredMips{0u};
     uint32_t hasEnvMap{0u};
     float3 envSHCoeffs[9]{};
-    uint32_t matcapTextureIndex{UINT32_MAX};
     // Scene lights
     GSOffsetCount lights{};
     GSOffsetCount emissiveClusters{};
@@ -381,6 +380,9 @@ struct RendererOutputs
     ResourceHandle specular{kInvalidHandle};
     TemporalResourceHandle depth{};
     ResourceHandle instanceID{kInvalidHandle};
+    // Raster G-buffer for postprocessing. Normals use octahedral world-space XY in [0, 1].
+    ResourceHandle baseColorRoughness{kInvalidHandle};
+    ResourceHandle normalMetallic{kInvalidHandle};
     ResourceHandle debugOutput{kInvalidHandle};
     ResourceHandle globalUBO{kInvalidHandle}; // Camera and scene parameters used by this view.
     ResourceHandle motionVectors{kInvalidHandle}; // Optional RG16F scene motion, shared with postprocessing.

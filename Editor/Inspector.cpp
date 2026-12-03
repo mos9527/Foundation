@@ -291,7 +291,7 @@ namespace Editor
 
         void ColorManagementProperties(CameraView& v)
         {
-            auto looks = Postprocess::EnumerateViewLUTEntries(Postprocess::ViewLUTDomain::SDR);
+            auto looks = EnumerateViewLUTEntries(ViewLUTDomain::SDR);
             UI::Property("View transform");
             if (ImGui::BeginCombo("##look", looks[v.viewLUT].label))
             {

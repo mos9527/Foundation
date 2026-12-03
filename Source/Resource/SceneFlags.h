@@ -90,7 +90,6 @@ SHARED_BITMASK_ENUM_BEGIN(ViewFlags, uint32_t)
     BaseColor = 1u << 2,
     Normal = 1u << 3,
     Position = 1u << 5,
-    Matcap = 1u << 6,
     TextureLOD = 1u << 7,
     AOVDiffuse = 1u << 8,
     AOVSpecular = 1u << 9,

@@ -41,7 +41,7 @@ constexpr size_t kMaxMeshletCount = 1e6;
 constexpr size_t kMaxMeshletTaskWorkCount = kMaxMeshletCount / kMeshWorkGroupSize;
 constexpr size_t kMaxInstanceCount = 65536;
 const ViewFlags kDisableRTBuildFlags = ViewFlagsBits::Overdraw | ViewFlagsBits::Meshlet | ViewFlagsBits::BaseColor |
-    ViewFlagsBits::Normal | ViewFlagsBits::Position | ViewFlagsBits::Matcap | ViewFlagsBits::LightTiles | ViewFlagsBits::TextureLOD;
+    ViewFlagsBits::Normal | ViewFlagsBits::Position | ViewFlagsBits::LightTiles | ViewFlagsBits::TextureLOD;
 const RHIResourceFormat kGBufferNormalFormat = RHIResourceFormat::A2B10G10R10Unorm;
 
 void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererResources& gpu, RendererConfig const& cfg,
@@ -674,6 +674,8 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
         out.extent = {w, h};
         out.globalUBO = GlobalUBO.Current();
         out.depth = Depth;
+        out.baseColorRoughness = GBufferRT0;
+        out.normalMetallic = GBufferRT1.Current();
         out.instanceID = InstanceIDBuffer;
         ResourceHandle DebugOutput = kInvalidHandle;
         // Debug views

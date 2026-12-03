@@ -8,7 +8,7 @@ include("${FOUNDATION_ROOT_DIR}/ThirdParty/stb.cmake")
 add_executable(Editor WIN32
     Main.cpp AssetLoad.cpp Scene.cpp Import.cpp View.cpp Workspace.cpp Hierarchy.cpp Timeline.cpp Inspector.cpp Analysis.cpp
     Style.cpp Shading.cpp Console.cpp Diagnostics.cpp SceneIcons.cpp LightGizmos.cpp Navigation.cpp RenderImage.cpp
-    MaterialPresets.cpp
+    MaterialPresets.cpp ViewLUTs.cpp
     "${imguizmo_SOURCE_DIR}/ImGuizmo.cpp"
 )
 target_include_directories(Editor PRIVATE "${imguizmo_SOURCE_DIR}")
@@ -20,11 +20,19 @@ if(TARGET Foundation_VolumeDensityBake)
 endif()
 FetchContent_GetProperties(imgui SOURCE_DIR editor_imgui_source_dir)
 configure_file("${editor_imgui_source_dir}/misc/fonts/Roboto-Medium.ttf" "${DERIVED_DATA_DIR}/Fonts/Roboto-Medium.ttf" COPYONLY)
-configure_file("Data/Icons/SceneIcons.png" "${DERIVED_DATA_DIR}/Icons/SceneIcons.png" COPYONLY)
+add_custom_target(EditorData
+    COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/Data" "${DERIVED_DATA_DIR}/Editor"
+    COMMENT "Copying Editor assets"
+    VERBATIM)
+add_dependencies(Editor EditorData)
 include(slangc_compile)
 foreach(shader IN ITEMS EditorDisplay EditorPickObject EditorLightGizmo EditorLightBVH EditorFocusGuide)
     slangc_compile(Shader_${shader} SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/${shader}.slang" OUTPUT_DIR "${SHADER_BUILD_DIR}"
         INCLUDE_DIRS "${FOUNDATION_ROOT_DIR}/Source/Renderer/Shaders")
     add_dependencies(Editor Shader_${shader})
 endforeach()
-add_dependencies(Editor Foundation_Shaders)
+slangc_compile(Shader_EditorMatcap SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/EditorDisplay.slang"
+    OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "EditorMatcap"
+    INCLUDE_DIRS "${FOUNDATION_ROOT_DIR}/Source/Renderer/Shaders" DEFINES EDITOR_MATCAP=1)
+add_dependencies(Editor Shader_EditorMatcap Foundation_Shaders)

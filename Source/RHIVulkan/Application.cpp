@@ -42,8 +42,6 @@ static constexpr const char* kAndroidAssetDirs[] = {
     "Data",
     "Data/Shaders",
     "Data/Assets",
-    "Data/Assets/Matcaps",
-    "Data/Assets/ViewLUTs",
 };
 
 static AAssetManager* GetAndroidAssetManager()

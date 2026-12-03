@@ -11,7 +11,7 @@ namespace Editor
     struct DisplayPush
     {
         float4 outline, grid;
-        uint32_t selected, diagnostic, lut, linearOutput;
+        uint32_t selected, diagnostic, displayTexture, linearOutput;
         uint32_t colorSource; // 0 = raw AOVs, 1 = filtered AOVs, 2 = composed scene color.
         float bloomIntensity;
         Postprocess::UberSettings settings;
@@ -143,27 +143,32 @@ namespace Editor
         ubo.dbgMaterialFlags = cfg.materialFlags;
         ubo.ptPrimaryLightVisibility = cfg.ptPrimaryLightVisibility;
         ubo.cameraHistoryFrame = UINT32_MAX;
-        if (display == Display::Matcap)
+        const bool matcap = display == Display::Matcap;
+        uint32_t displayTexture;
+        if (matcap)
         {
             auto& tex = scene.matcaps[matcapIndex];
             if (!tex.IsValid())
             {
                 FTexture source(GLOBAL_ALLOC);
                 LoadRGBA8(source, r->GetApplication()->ResolveRelativePathBase(kMatcaps[matcapIndex].path));
-                scene.gpu->Upload(source, tex, kMatcaps[matcapIndex].label, true);
+                CHECK(scene.gpu->Upload(source, tex, kMatcaps[matcapIndex].label, true) == GPUScene::Result::Ready);
             }
-            ubo.matcapTextureIndex = tex.index;
+            displayTexture = tex.index;
+        }
+        else
+        {
+            auto& lut = scene.viewLUTs[viewLUT];
+            if (!lut.IsValid())
+            {
+                auto entry = EnumerateViewLUTEntries(ViewLUTDomain::SDR)[viewLUT];
+                FTexture source(GLOBAL_ALLOC);
+                LoadDDS(source, r->GetApplication()->ResolveRelativePathBase(entry.path));
+                CHECK(scene.gpu->Upload(source, lut, entry.label, true) == GPUScene::Result::Ready);
+            }
+            displayTexture = lut.index;
         }
         ubo.dbgViewFlags = cfg.viewFlags;
-        auto& lut = scene.viewLUTs[viewLUT];
-        if (!lut.IsValid())
-        {
-            auto entry = Postprocess::EnumerateViewLUTEntries(Postprocess::ViewLUTDomain::SDR)[viewLUT];
-            FTexture source(GLOBAL_ALLOC);
-            LoadDDS(source, r->GetApplication()->ResolveRelativePathBase(entry.path));
-            CHECK(scene.gpu->Upload(source, lut, entry.label, true) == GPUScene::Result::Ready);
-        }
-        const uint32_t lutIndex = lut.index;
         auto sampler =
             r->CreateSampler({.addressMode = {.u = RHIDeviceSampler::SamplerDesc::AddressMode::ClampToEdge,
                                               .v = RHIDeviceSampler::SamplerDesc::AddressMode::ClampToEdge,
@@ -197,7 +202,7 @@ namespace Editor
         auto filtered = out;
         Postprocess::FeatureContext stack{r, res, filtered};
         builtPostDepthOfField = UsesPostDepthOfField(scene);
-        if (imageTarget != ImageTarget::HDR)
+        if (!matcap && imageTarget != ImageTarget::HDR)
         {
             Postprocess::Feature features[4];
             size_t count = 0;
@@ -226,38 +231,51 @@ namespace Editor
                                                       .extent = {size.x, size.y, 1},
                                                       .format = format});
         auto range = RHITextureSubresourceRange::Create();
+        auto* displayPool = matcap ? res.textures2D : res.textures3D;
+        const char* displaySet = matcap ? "matcaps" : "gTextures3D";
         RenderUtils::createPSFullscreenPassRTV(
             r, "Viewport display", final, {.format = format, .range = range}, size,
             [=](PassHandle p, Renderer* g)
             {
+                const char* shader = matcap ? "Data/Shaders/EditorMatcap.spv" : "Data/Shaders/EditorDisplay.spv";
                 g->BindShader(p, RHIShaderStageBits::Fragment, "fragMain",
-                              g->GetApplication()->ResolveRelativePathBase("Data/Shaders/EditorDisplay.spv"));
-                const bool debug = out.debugOutput != kInvalidHandle;
-                auto bindColor = [&](ResourceHandle handle, const char* name)
+                              g->GetApplication()->ResolveRelativePathBase(shader));
+                if (matcap)
                 {
-                    g->BindTextureSRV(p, debug ? out.debugOutput : handle, name, RHIPipelineStageBits::FragmentShader,
-                                      {.format = debug ? RHIResourceFormat::R8G8B8A8Unorm : out.aovFormat, .range = range});
-                };
-                bindColor(out.diffuse, "diffuse");
-                bindColor(out.specular, "specular");
-                bindColor(sceneColor != kInvalidHandle ? sceneColor : filtered.diffuse, "processedColor");
-                bindColor(filtered.specular, "processedSpecular");
-                bindColor(glow != kInvalidHandle ? glow : out.diffuse, "bloom");
+                    g->BindTextureSRV(p, out.normalMetallic, "normalMetallic", RHIPipelineStageBits::FragmentShader,
+                                      {.format = RHIResourceFormat::A2B10G10R10Unorm, .range = range});
+                    g->BindTextureSRV(p, out.baseColorRoughness, "baseColorRoughness", RHIPipelineStageBits::FragmentShader,
+                                      {.format = RHIResourceFormat::R8G8B8A8Unorm, .range = range});
+                }
+                else
+                {
+                    const bool debug = out.debugOutput != kInvalidHandle;
+                    auto bindColor = [&](ResourceHandle handle, const char* name)
+                    {
+                        g->BindTextureSRV(p, debug ? out.debugOutput : handle, name, RHIPipelineStageBits::FragmentShader,
+                                          {.format = debug ? RHIResourceFormat::R8G8B8A8Unorm : out.aovFormat, .range = range});
+                    };
+                    bindColor(out.diffuse, "diffuse");
+                    bindColor(out.specular, "specular");
+                    bindColor(sceneColor != kInvalidHandle ? sceneColor : filtered.diffuse, "processedColor");
+                    bindColor(filtered.specular, "processedSpecular");
+                    bindColor(glow != kInvalidHandle ? glow : out.diffuse, "bloom");
+                }
                 g->BindTextureSRV(p, out.instanceID, "ids", RHIPipelineStageBits::FragmentShader,
                                   {.format = RHIResourceFormat::R32Uint, .range = range});
                 g->BindBufferUniform(p, out.globalUBO, RHIPipelineStageBits::FragmentShader, "globalParams");
                 g->BindTextureSRV(p, out.depth.Current(), "depth", RHIPipelineStageBits::FragmentShader,
                                   {.format = RHIResourceFormat::D32SignedFloat,
                                    .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)});
-                g->BindTextureSampler(p, sampler, "lutSampler");
-                g->BindDescriptorSetRead(p, "gTextures3D", res.textures3D->GetDescriptorSetLayout());
+                g->BindTextureSampler(p, sampler, "displaySampler");
+                g->BindDescriptorSetRead(p, displaySet, displayPool->GetDescriptorSetLayout());
                 g->BindPushConstant(p, RHIShaderStageBits::Fragment, 0, sizeof(DisplayPush));
             },
-            [this, pool = res.textures3D, lutIndex, colorSource, glow](PassHandle p, Renderer* g, RHICommandList* cmd)
+            [this, displayPool, displaySet, displayTexture, colorSource, glow](PassHandle p, Renderer* g, RHICommandList* cmd)
             {
-                g->CmdBindDescriptorSet(p, cmd, "gTextures3D", pool->GetDescriptorSet());
+                g->CmdBindDescriptorSet(p, cmd, displaySet, displayPool->GetDescriptorSet());
                 DisplayPush pc{outlineColor, gridColor, uint32_t(selected), uint32_t(outputs[int(display)].flag),
-                               lutIndex, imageTarget == ImageTarget::HDR, bypassPost ? 0u : colorSource,
+                               displayTexture, imageTarget == ImageTarget::HDR, bypassPost ? 0u : colorSource,
                                !bypassPost && glow != kInvalidHandle ? bloom.intensity : 0.f,
                                DisplaySettings(), encodeDebugSrgb, matcapBrightness};
                 g->CmdSetPushConstant(p, cmd, RHIShaderStageBits::Fragment, 0, pc);

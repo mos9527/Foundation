@@ -2,17 +2,23 @@ import ICommon;
 import IFlags;
 import IPostprocess;
 import ITonemapping;
-public Texture3D<float4> gTextures3D[];
-SamplerState lutSampler;
+import IMath;
+SamplerState displaySampler;
 uniform UBO globalParams;
 Texture2D<float> depth;
+#ifdef EDITOR_MATCAP
+Texture2D<float4> normalMetallic, baseColorRoughness;
+Texture2D<float4> matcaps[];
+#else
+public Texture3D<float4> gTextures3D[];
 Texture2D<float4> diffuse;
 Texture2D<float4> specular;
 Texture2D<float4> processedColor, processedSpecular, bloom;
+#endif
 Texture2D<uint> ids;
 struct Display {
     float4 outline; float4 grid;
-    uint selected; uint diagnostic; uint lut; uint linearOutput;
+    uint selected; uint diagnostic; uint displayTexture; uint linearOutput;
     uint colorSource; float bloomIntensity; UberSettings settings; uint encodeDebugSrgb; float matcapBrightness;
 };
 [[vk::push_constant]] Display pc;
@@ -59,6 +65,15 @@ float GridCoverage(float2 uv, int2 pixel, int2 hi)
     return line * fade * visibility;
 }
 
+float3 EncodeDebug(float3 rgb)
+{
+    if (pc.encodeDebugSrgb == 0) return rgb;
+    // The UNORM viewport and SDR ImGui pass both pass through the encoded values.
+    TonemapInfo info;
+    SrgbEOTF srgb;
+    return srgb.Inverse(info, rgb);
+}
+
 [shader("fragment")]
 float4 fragMain(float2 uv : TEXCOORD0) : SV_Target
 {
@@ -66,6 +81,19 @@ float4 fragMain(float2 uv : TEXCOORD0) : SV_Target
     ids.GetDimensions(w, h);
     int2 hi = int2(w, h) - 1;
     int2 p = clamp(int2(uv * float2(w, h)), 0, hi);
+#ifdef EDITOR_MATCAP
+    float3 rgb = 0;
+    if (depth[p] > EPS)
+    {
+        float3 normalWS = unpackUnitOctahedralSnorm(normalMetallic[p].xy * 2 - 1);
+        float3 normalVS = normalize(mul((float3x3)globalParams.view, normalWS));
+        float2 matcapUV = float2(normalVS.x, -normalVS.y) * 0.496 + 0.5;
+        rgb = matcaps[NonUniformResourceIndex(pc.displayTexture)].SampleLevel(displaySampler, matcapUV, 0).rgb
+            * baseColorRoughness[p].rgb;
+    }
+    if (pc.linearOutput != 0) return float4(rgb, 1);
+    rgb = EncodeDebug(rgb * pc.matcapBrightness);
+#else
     uint mode = pc.diagnostic;
     float3 rgb;
     if (mode == 0)
@@ -74,7 +102,7 @@ float4 fragMain(float2 uv : TEXCOORD0) : SV_Target
         else if (pc.colorSource == 1) rgb = processedColor[p].rgb + processedSpecular[p].rgb;
         else rgb = diffuse[p].rgb + specular[p].rgb;
         if (pc.bloomIntensity > 0)
-            rgb += pc.bloomIntensity * bloom.SampleLevel(lutSampler, uv, 0).rgb;
+            rgb += pc.bloomIntensity * bloom.SampleLevel(displaySampler, uv, 0).rgb;
     }
     else if (mode == uint(ViewFlagsBits.AOVSpecular)) rgb = specular[p].rgb;
     else if (mode == uint(ViewFlagsBits.AOVSampleCount))
@@ -84,22 +112,15 @@ float4 fragMain(float2 uv : TEXCOORD0) : SV_Target
     }
     else rgb = diffuse[p].rgb;
     if (pc.linearOutput != 0) return float4(rgb, 1);
-    if (mode == uint(ViewFlagsBits.Matcap))
-        rgb *= pc.matcapBrightness;
     if (mode == 0)
-        rgb = UberPostprocess(rgb, uv, pc.settings, gTextures3D[NonUniformResourceIndex(pc.lut)], lutSampler);
+        rgb = UberPostprocess(rgb, uv, pc.settings, gTextures3D[NonUniformResourceIndex(pc.displayTexture)], displaySampler);
     else if (mode == uint(ViewFlagsBits.AOVDiffuse) || mode == uint(ViewFlagsBits.AOVSpecular) || mode == uint(ViewFlagsBits.SHARCRadiance))
     {
         PostprocessInfo pp; pp.Exposure = globalParams.camEV;
-        rgb = Postprocess(rgb, pp, gTextures3D[NonUniformResourceIndex(pc.lut)], lutSampler);
+        rgb = Postprocess(rgb, pp, gTextures3D[NonUniformResourceIndex(pc.displayTexture)], displaySampler);
     }
-    else if (pc.encodeDebugSrgb != 0)
-    {
-        // The viewport's UNORM target and SDR ImGui pass both pass through the encoded values.
-        TonemapInfo info;
-        SrgbEOTF srgb;
-        rgb = srgb.Inverse(info, rgb);
-    }
+    else rgb = EncodeDebug(rgb);
+#endif
     if (pc.grid.a > 0.0 && IsMatrixProjection(globalParams.cameraProjection))
         rgb = lerp(rgb, pc.grid.rgb, GridCoverage(uv, p, hi) * pc.grid.a);
     if (pc.selected != ~0u && ids[p] != pc.selected &&

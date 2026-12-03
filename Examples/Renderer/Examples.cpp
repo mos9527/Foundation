@@ -103,8 +103,8 @@ bool Examples_RendererFlagsControls(ExampleInputState& input, ExampleRenderer re
     if (IsRaster(renderer))
     {
         {
-            const char* names[] = {"Overdraw", "Meshlet", "Matcap"};
-            const ViewFlagsBits values[] = {ViewFlagsBits::Overdraw, ViewFlagsBits::Meshlet, ViewFlagsBits::Matcap};
+            const char* names[] = {"Overdraw", "Meshlet"};
+            const ViewFlagsBits values[] = {ViewFlagsBits::Overdraw, ViewFlagsBits::Meshlet};
             changed |= Examples_BitmaskCycleButton(input, "Raster Debug", cfg.viewFlags, names, values);
         }
         {

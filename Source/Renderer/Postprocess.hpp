@@ -64,24 +64,6 @@ inline constexpr float kMinTemperature = 2500.f, kMaxTemperature = 15000.f;
 // Correct the estimated illuminant to D65 in linear BT.709. Tint ranges from -100 (green) to +100 (magenta).
 [[nodiscard]] mat3 WhiteBalanceMatrix(float kelvin, float tint);
 
-enum class ViewLUTDomain
-{
-    SDR,
-    HDR,
-};
-
-struct ViewLUTEntry
-{
-    const char* label;
-    const char* path;
-};
-
-[[nodiscard]] Span<ViewLUTEntry const> EnumerateViewLUTEntries(ViewLUTDomain domain);
-[[nodiscard]] int GetDefaultViewLUTIndex(ViewLUTDomain domain);
-[[nodiscard]] int GetExternalViewLUTIndex(ViewLUTDomain domain);
-[[nodiscard]] uint32_t MatchViewLUTIndex(ViewLUTDomain domain, StringView view, StringView look, uint32_t defaultIndex);
-[[nodiscard]] String ResolveSelectedViewLUTPath(ViewLUTDomain domain, int& index, String const& externalPath);
-
 [[nodiscard]] RHIResourceFormat GetPostprocessOutputFormat(bool hdr);
 [[nodiscard]] uint32_t ResolvePostprocessViewLutIndex(TextureHandle sdrViewLut, TextureHandle hdrViewLut,
                                                       bool useHdrViewLut);
