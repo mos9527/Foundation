@@ -517,3 +517,19 @@ diff --git a/sdk/src/components/fsr3upscaler/ffx_fsr3upscaler.cpp b/sdk/src/comp
  #endif
          jobDescriptor.cbs[currentRootConstantIndex] = contextPrivate->constantBuffers[pipeline->constantBufferBindings[currentRootConstantIndex].resourceIdentifier];
      }
+
+diff --git a/sdk/include/FidelityFX/host/ffx_util.h b/sdk/include/FidelityFX/host/ffx_util.h
+--- a/sdk/include/FidelityFX/host/ffx_util.h
++++ b/sdk/include/FidelityFX/host/ffx_util.h
+@@ -21,7 +21,11 @@
+ // THE SOFTWARE.
+ 
+ #pragma once
++
++#if __cplusplus >= 202002L
++#include <bit>
++#endif
+ 
+ #include <FidelityFX/host/ffx_types.h>
+ 
+ /// @defgroup Utils Utilities
