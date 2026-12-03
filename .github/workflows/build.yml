@@ -156,6 +156,8 @@ jobs:
           -G Ninja \
           -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} \
           -DFOUNDATION_WITH_EXAMPLES=ON \
+          -DFOUNDATION_WITH_EDITOR=ON \
+          -DFOUNDATION_WITH_ASSET=ON \
           -DFOUNDATION_WITH_PROFILING=OFF \
           -DFOUNDATION_RHIVULKAN_VALIDATION_LAYER=OFF \
           -DFOUNDATION_WITH_JOLT_EXAMPLES=ON \
@@ -180,6 +182,7 @@ jobs:
           Example_MandelbrotCompute
           Example_CIEChromacity
           # END GENERATED CI EXAMPLE TARGETS
+          Editor
         )
         args=()
         for target in "${targets[@]}"; do
