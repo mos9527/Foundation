@@ -52,7 +52,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
     CHECK(globals);
     CHECK(gpu.scene);
     bool const hasMeshShaders = renderer->GetDevice()->GetCapabilities().meshShaders;
-    bool const temporalCoverage = std::any_of(features.begin(), features.end(), [](RasterFeature const& feature)
+    bool const temporalCoverage = cfg.temporalReconstruction || std::any_of(features.begin(), features.end(), [](RasterFeature const& feature)
     {
         return feature.callback == TAAFeatureCallback && feature.SupportsRenderer(RendererKind::Raster);
     });

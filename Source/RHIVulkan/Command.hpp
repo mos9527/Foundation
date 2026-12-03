@@ -108,6 +108,8 @@ namespace Foundation::RHI
         RHICommandList& PushConstant(RHIPipelineState* pipeline, RHIShaderStage stage, uint32_t offset,
                                      Span<const char> data) override;
         RHICommandList& UpdateBuffer(RHIBuffer* buffer, size_t offset, Span<const char> data) override;
+        RHICommandList& ClearColorImage(RHITexture* image, RHITextureLayout layout, RHIClearColor color,
+                                        RHITextureSubresourceRange range) override;
         RHICommandList& FillBuffer(RHIBuffer* buffer, uint32_t value, size_t offset = 0,
                                    size_t size = kFullSize) override;
         RHICommandList& CopyBuffer(RHIBuffer* src_buffer, RHIBuffer* dst_buffer,

@@ -37,7 +37,7 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "Specify a .dds output for a single input grid\n");
         return 1;
     }
-    std::string error;
+    String error;
     bool baked = BakeVolumeDensity(
         input, argc == 4 ? argv[3] : nullptr, 0,
         [&](fs::path const& path, FTexture&& texture, float, float3, float3)

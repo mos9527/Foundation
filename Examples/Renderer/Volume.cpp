@@ -189,9 +189,9 @@ namespace
         }
     }
 
-    std::array<uint32_t, 2> UpdateFrames(GPUScene& gpu, BakedClip& clip, size_t index)
+    Array<uint32_t, 2> UpdateFrames(GPUScene& gpu, BakedClip& clip, size_t index)
     {
-        std::array<uint32_t, 2> indices;
+        Array<uint32_t, 2> indices;
         bool updating = false;
         for (size_t k = 0; k < indices.size(); ++k)
         {
@@ -308,7 +308,7 @@ int main(int argc, char** argv)
             return 1;
         }
         auto grid = args.params().find("grid");
-        std::string error;
+        String error;
         if (!BakeVolumeDensity(
                 nvdb->second, grid == args.params().end() ? nullptr : grid->second.c_str(), uint32_t(resolution),
                 [&](auto const&, FTexture&& tex, float maximum, float3 lo, float3 hi)
@@ -491,7 +491,7 @@ int main(int argc, char** argv)
         auto index = size_t(clipFrame);
         auto const& a = clip.frames[index];
         auto const& b = clip.frames[(index + 1) % clip.frames.size()];
-        std::array<uint32_t, 2> dynamic{};
+        Array<uint32_t, 2> dynamic{};
         if (source != Source::Static)
             dynamic = UpdateFrames(gpu, clip, index);
         for (size_t i = 0; i < placements.size(); ++i)

@@ -13,7 +13,7 @@ namespace Editor
                 if (log.pending.size() >= capacity)
                     log.pending.pop_front();
                 log.pending.push_back(
-                    {log.nextSequence++, level, fmt::format("{:.3f}  [{}]  {}  {}", time, format_as<false>(level), tag, message)});
+                    {log.nextSequence++, level, Foundation::Core::Format("{:.3f}  [{}]  {}  {}", time, format_as<false>(level), tag, message)});
             },
             this);
     }
@@ -27,7 +27,7 @@ namespace Editor
 
     void ConsoleLog::Flush()
     {
-        std::deque<Line> incoming;
+        Foundation::Core::Deque<Line> incoming{GLOBAL_ALLOC};
         {
             std::lock_guard lock(mutex);
             incoming.swap(pending);

@@ -11,6 +11,7 @@ enum class InjectionPoint
 {
     AfterRenderer,     // May replace diffuse/specular before composition.
     BeforeTonemapping, // May replace scene-linear color for subsequent features.
+    Reconstruction,    // Reconstruct scene-linear color to the presentation extent.
     PrepareDisplay,    // Builds auxiliary textures consumed by the final display shader.
 };
 
@@ -22,6 +23,7 @@ struct FeatureContext
     ResourceHandle color{kInvalidHandle}; // Full-res replacement for diffuse + specular, in aovFormat.
     ResourceHandle bloom{kInvalidHandle}; // Filtered glow, added in the display shader.
     ResourceHandle cameraMeter{kInvalidHandle}; // CameraMeterReading, available after the frame fence.
+    RHIExtent2D colorExtent{}; // Zero uses the renderer extent until a reconstruction feature replaces color.
     // Materialize diffuse + specular only when a feature needs one linear HDR texture.
     [[nodiscard]] ResourceHandle SceneColor();
     // Reuse the denoiser's previous-minus-current UVs or publish them on first request.

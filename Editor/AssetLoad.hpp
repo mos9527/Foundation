@@ -2,8 +2,6 @@
 #include <Asset/Importer/Volume.hpp>
 #include <Renderer/GPUScene/GPUSceneBuffer.hpp>
 #include <atomic>
-#include <deque>
-#include <memory>
 #include "Scene.hpp"
 
 namespace Editor

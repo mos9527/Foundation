@@ -42,6 +42,10 @@ else()
     message(STATUS "Realtime path tracing uses raw AOVs (FOUNDATION_WITH_NRD=OFF)")
 endif()
 
+option(FOUNDATION_WITH_FSR "Build FidelityFX temporal upscaling" ON)
+if(FOUNDATION_WITH_FSR)
+    include(FSR.cmake)
+endif()
 add_subdirectory(Shaders)
 add_library(Foundation_GPUScene STATIC
     GPUScene/GPUScene.cpp
@@ -66,6 +70,11 @@ target_link_libraries(Foundation_GPUScene PUBLIC
     Foundation_RHICore
     Foundation_ResourceData
 )
+target_compile_definitions(Foundation_GPUScene PUBLIC FOUNDATION_WITH_FSR=$<BOOL:${FOUNDATION_WITH_FSR}>)
+if(FOUNDATION_WITH_FSR)
+    target_sources(Foundation_GPUScene PRIVATE FSR.cpp)
+    target_link_libraries(Foundation_GPUScene PRIVATE Foundation_FSRHost)
+endif()
 target_include_directories(Foundation_GPUScene PUBLIC
     ..
 )

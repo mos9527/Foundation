@@ -1,6 +1,7 @@
 #include <Asset/Importer/Texture.hpp>
 #include "View.hpp"
 #include <RenderUtils/PSFullscreen.hpp>
+#include <Renderer/FSR.hpp>
 #include <Renderer/ProgressivePathtracer.hpp>
 #include <Renderer/Rasterizer.hpp>
 #include <Renderer/RealtimePathtracer.hpp>
@@ -113,10 +114,20 @@ namespace Editor
         memory.clear();
         times.clear();
     }
+    bool CameraView::UsesFSR(Scene const& scene) const
+    {
+        if (!FOUNDATION_WITH_FSR || !enableFSR || pipeline == Pipeline::Progressive || display != Display::Rendered ||
+            imageTarget != ImageTarget::Viewport || bypassPost)
+            return false;
+        Transform pose;
+        return ResolveCamera(scene, pose).projection == int(CameraProjection::Perspective);
+    }
     void CameraView::Build(RHIApplicationScopedHandle<RHIDevice> const& device, PipelineCache& cache, JobSystem* jobs,
-                           Scene& scene, RHIExtent2D size)
+                           Scene& scene, RHIExtent2D size, RHIExtent2D presentation)
     {
         Destroy();
+        builtFSR = UsesFSR(scene);
+        displayExtent = builtFSR && presentation.x ? presentation : size;
         if (metered.camera != sceneCamera)
             metered = {.camera = sceneCamera};
         extent = size;
@@ -129,6 +140,7 @@ namespace Editor
         r->BeginSetup();
         RendererConfig cfg = config;
         cfg.renderExtent = extent;
+        cfg.temporalReconstruction = builtFSR;
         if (pipeline != Pipeline::Raster)
             cfg.viewFlags = 0u;
         const bool lighting = UsesLighting(display);
@@ -187,7 +199,7 @@ namespace Editor
                 size_t count = 0;
                 if (lighting && enableGTAO)
                     features[count++] = GTAOFeature(&gtao);
-                if (lighting && enableTAA)
+                if (lighting && enableTAA && !builtFSR)
                     features[count++] = TAAFeature(&taa);
                 BuildRasterRenderGraph(r, &ubo, res, cfg, out, {features, count});
                 break;
@@ -204,7 +216,7 @@ namespace Editor
         builtPostDepthOfField = UsesPostDepthOfField(scene);
         if (!matcap && imageTarget != ImageTarget::HDR)
         {
-            Postprocess::Feature features[4];
+            Postprocess::Feature features[5];
             size_t count = 0;
             // Keep the optional dispatch in the graph so inspecting a converged image preserves its samples.
             if (imageTarget == ImageTarget::Viewport)
@@ -215,6 +227,11 @@ namespace Editor
                 features[count++] = Postprocess::DepthOfFieldFeature();
             if (enableBloom)
                 features[count++] = Postprocess::BloomFeature(&bloom);
+#if FOUNDATION_WITH_FSR
+            Postprocess::FSRConfig fsr{&ubo, displayExtent, &motionBlur.frameSeconds};
+            if (builtFSR)
+                features[count++] = Postprocess::FSRFeature(&fsr);
+#endif
             Postprocess::BuildStack(stack, {features, count});
         }
         meterReadback = stack.cameraMeter;
@@ -224,6 +241,7 @@ namespace Editor
             (filtered.diffuse != out.diffuse || filtered.specular != out.specular ? 1u : 0u);
         const auto format = imageTarget == ImageTarget::HDR ? RHIResourceFormat::R32G32B32A32SignedFloat
                                                             : RHIResourceFormat::R8G8B8A8Unorm;
+        size = displayExtent;
         auto final = r->CreateResource("Viewport color",
                                        RHITextureDesc{.usage = RHITextureUsageBits::RenderTarget |
                                                           RHITextureUsageBits::SampledImage |
@@ -310,6 +328,15 @@ namespace Editor
             Matrices(scene);
             return;
         }
+        auto overlay = out;
+        if (size.x != extent.x || size.y != extent.y)
+        {
+            overlay.depth = r->CreateTemporalResource("Viewport overlay depth", RHITextureDesc{
+                .usage = RHITextureUsageBits::DepthStencil | RHITextureUsageBits::SampledImage,
+                .extent = {size.x, size.y, 1}, .format = RHIResourceFormat::D32SignedFloat});
+            RenderUtils::createPSDepthCopyPass(r, "Viewport overlay depth", out.depth.Current(), overlay.depth.Current(),
+                                               size, RHIResourceFormat::D32SignedFloat);
+        }
         r->CreatePass(
             "Focus plane guide", RHIDeviceQueueType::Graphics, 0,
             [=](PassHandle p, Renderer* g)
@@ -321,8 +348,8 @@ namespace Editor
                                   RHIPipelineState::PipelineStateDesc::Attachment::Blending::GetAlphaBlending());
                 RHITextureViewDesc depthView{.format = RHIResourceFormat::D32SignedFloat,
                     .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)};
-                g->BindTextureDSV(p, out.depth.Current(), depthView, true);
-                g->BindTextureSRV(p, out.depth.Current(), "sceneDepth", RHIPipelineStageBits::FragmentShader, depthView);
+                g->BindTextureDSV(p, overlay.depth.Current(), depthView, true);
+                g->BindTextureSRV(p, overlay.depth.Current(), "sceneDepth", RHIPipelineStageBits::FragmentShader, depthView);
                 g->BindBufferUniform(p, out.globalUBO,
                                       RHIPipelineStageBits::VertexShader | RHIPipelineStageBits::FragmentShader, "globalParams");
                 g->BindPushConstant(p, RHIShaderStageBits::Vertex | RHIShaderStageBits::Fragment, 0, sizeof(FocusGuide));
@@ -356,7 +383,7 @@ namespace Editor
                     auto shader = g->GetApplication()->ResolveRelativePathBase("Data/Shaders/EditorLightBVH.spv");
                     g->BindShader(p, RHIShaderStageBits::Vertex, "vertMain", shader);
                     g->BindShader(p, RHIShaderStageBits::Fragment, "fragMain", shader);
-                    g->BindTextureSRV(p, out.depth.Current(), "sceneDepth", RHIPipelineStageBits::FragmentShader,
+                    g->BindTextureSRV(p, overlay.depth.Current(), "sceneDepth", RHIPipelineStageBits::FragmentShader,
                                       {.format = RHIResourceFormat::D32SignedFloat,
                                        .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)});
                     g->PassSetTopology(p, RHIPipelineState::PipelineStateDesc::LineList);
@@ -376,7 +403,7 @@ namespace Editor
                     cmd->EndGraphics();
                 });
         }
-        AddLightGizmoPass(final, out, sampler, scene);
+        AddLightGizmoPass(final, overlay, sampler, scene);
         auto pickVolumes = res.volumeBuffer;
         if (pickVolumes == kInvalidHandle)
             pickVolumes = r->CreateResource("Volume Buffer", scene.gpu->GetVolumeBuffer());
@@ -674,6 +701,14 @@ namespace Editor
             proj = infinitePerspectiveRHReverseZ(vfov, aspect, nearPlane);
         }
         float2 jitter{};
+#if FOUNDATION_WITH_FSR
+        if (builtFSR)
+        {
+            auto sample = Postprocess::FSRJitter(graph->GetFrame(), extent.x, displayExtent.x);
+            jitter = sample * float2(2.f / extent.x, -2.f / extent.y);
+        }
+        else
+#endif
         if (pipeline == Pipeline::Raster && enableTAA && display == Display::Rendered)
         {
             auto halton = [](uint32_t n, uint32_t base)
@@ -700,7 +735,7 @@ namespace Editor
         ubo.projPlanes = planeSymmetric(proj);
         ubo.zNear = nearPlane;
     }
-    std::optional<int> CameraView::FocusGuideCamera(SceneData const& scene, int selectedNode,
+    Optional<int> CameraView::FocusGuideCamera(SceneData const& scene, int selectedNode,
                                                     PhysicalLens const* editing) const
     {
         const int perspective = int(CameraProjection::Perspective);

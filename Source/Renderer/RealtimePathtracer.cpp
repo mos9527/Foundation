@@ -119,6 +119,11 @@ void BuildRealtimePathTracerRenderGraph(Renderer* renderer, RendererUBO* globals
         RHITextureDesc{.usage = RHITextureUsageBits::DepthStencil | RHITextureUsageBits::SampledImage,
                        .extent = {w, h, 1},
                        .format = RHIResourceFormat::D32SignedFloat});
+    const RHIExtent2D maskExtent = cfg.temporalReconstruction ? RHIExtent2D{w, h} : RHIExtent2D{1u, 1u};
+    auto reactiveMask = renderer->CreateResource(
+        "PT reactive mask", RHITextureDesc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage,
+                                          .extent = {maskExtent.x, maskExtent.y, 1},
+                                          .format = RHIResourceFormat::R8Unorm});
     // Instance ID map: R32_UINT, written every frame on primary hit (no accumulation)
     auto InstanceIDBuffer = renderer->CreateResource(
         "Instance ID Buffer",
@@ -156,6 +161,8 @@ void BuildRealtimePathTracerRenderGraph(Renderer* renderer, RendererUBO* globals
     const bool shaderExecutionReordering =
         cfg.ptShaderExecutionReordering && renderer->GetDevice()->GetCapabilities().shaderExecutionReordering;
     uint32_t compileOptions = PackCompileOptions(cfg.ptSampler, cfg.forceTextureLOD0, cfg.lightSamplerMode);
+    if (cfg.temporalReconstruction)
+        compileOptions |= to_integer(PTCompileOptionsBits::TemporalReconstruction);
     if (FOUNDATION_WITH_NRD && cfg.ptDenoise)
     {
         compileOptions |= to_integer(PTCompileOptionsBits::DenoiserGuides);
@@ -298,6 +305,8 @@ void BuildRealtimePathTracerRenderGraph(Renderer* renderer, RendererUBO* globals
             r->BindTextureUAV(self, DepthUAV, "depth", pipelineStage,
                               RHITextureViewDesc{.format = RHIResourceFormat::R32SignedFloat,
                                                  .range = RHITextureSubresourceRange::Create()});
+            r->BindTextureUAV(self, reactiveMask, "reactiveMask", pipelineStage,
+                              {.format = RHIResourceFormat::R8Unorm, .range = RHITextureSubresourceRange::Create()});
             r->BindTextureUAV(self, InstanceIDBuffer, "instanceIDBuffer", pipelineStage,
                               RHITextureViewDesc{.format = RHIResourceFormat::R32Uint,
                                                  .range = RHITextureSubresourceRange::Create()});
@@ -338,6 +347,8 @@ void BuildRealtimePathTracerRenderGraph(Renderer* renderer, RendererUBO* globals
     out.specular = Specular;
     out.depth = Depth;
     out.instanceID = InstanceIDBuffer;
+    if (cfg.temporalReconstruction)
+        out.reactiveMask = reactiveMask;
     if constexpr (FOUNDATION_WITH_NRD)
         BuildPTDenoisePasses(renderer, gpu, globals, cfg, DenoiserGuides, out);
     const ViewFlags debug = ViewFlagsBits::BaseColor | ViewFlagsBits::Normal | ViewFlagsBits::Position |

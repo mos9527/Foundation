@@ -600,7 +600,15 @@ RayDesc MakeCameraRay(float3 direction, float2 lensSample)
 
 CameraRay GenerateCameraRay<S : ISampler>(uint2 pixel, inout S rng, bool referenceCamera, bool debugView)
 {
-    float2 pixelSample = PTSampleCameraPixel(pixel, rng, debugView);
+    float2 pixelSample;
+    if (!debugView && (kCompileOptions & uint32_t(PTCompileOptionsBits.TemporalReconstruction)) != 0u)
+    {
+        // Invert the clip-space translation to trace through the jittered projection's pixel center.
+        float2 sampleOffset = globalParams.rasterJitterNDC * float2(-0.5f * globalParams.fbWidth, 0.5f * globalParams.fbHeight);
+        pixelSample = float2(pixel) + 0.5f + sampleOffset;
+    }
+    else
+        pixelSample = PTSampleCameraPixel(pixel, rng, debugView);
     CameraRay cameraRay;
     if (globalParams.cameraProjection == uint32_t(CameraProjection::Orthographic))
     {

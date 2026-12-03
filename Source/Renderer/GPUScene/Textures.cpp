@@ -203,9 +203,10 @@ GPUScene::Result GPUScene::Details::UploadEnvironmentMap(FTexture const& source)
 {
     FEnvironmentLighting lighting(mAllocator);
     PrepareEnvironmentMap(source, lighting, mJobs, mAllocator);
-    for (auto [image, handle] : {std::pair{&lighting.marginal, &owner.mEnvMapMarginalCDFIndex},
-                                 std::pair{&lighting.conditional, &owner.mEnvMapConditionalCDFIndex},
-                                 std::pair{&lighting.specular, &owner.mEnvMapIndex}})
+    const Pair<FTexture*, TextureHandle*> textures[] = {{&lighting.marginal, &owner.mEnvMapMarginalCDFIndex},
+                                                        {&lighting.conditional, &owner.mEnvMapConditionalCDFIndex},
+                                                        {&lighting.specular, &owner.mEnvMapIndex}};
+    for (auto [image, handle] : textures)
         if (auto result = Upload(*image, *handle, "Environment map", true); result != Result::Ready)
             return result;
     owner.SetEnvironmentLighting(owner.mEnvMapMarginalCDFIndex, owner.mEnvMapConditionalCDFIndex,

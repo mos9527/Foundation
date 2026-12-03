@@ -219,7 +219,7 @@ namespace Editor
         gpu.Retire(std::move(geometryHandles), std::move(textureHandles));
     }
 
-    void Workspace::StartLoad(std::unique_ptr<AssetLoad> load)
+    void Workspace::StartLoad(UniquePtr<AssetLoad> load)
     {
         load->firstLogLine = console.NextSequence();
         LOG(Editor, LogInfo, "Queued asset {}", load->path);
@@ -274,12 +274,12 @@ namespace Editor
             kind = Kind::Volume;
         else if (event == appendSceneEvent)
             kind = Kind::Append;
-        StartLoad(std::make_unique<AssetLoad>(kind, path));
+        StartLoad(ConstructUnique<AssetLoad>(GLOBAL_ALLOC, kind, path));
     }
 
     void Workspace::RebakeVolume(SceneVolume& volume)
     {
-        auto load = std::make_unique<AssetLoad>(Kind::Rebake, volume.source.c_str());
+        auto load = ConstructUnique<AssetLoad>(GLOBAL_ALLOC, Kind::Rebake, volume.source.c_str());
         load->document = documentGeneration;
         load->targetNode = volume.node;
         load->options = {.grid = volume.grids[volume.grid], .maxResolution = uint32_t(volume.maxResolution)};

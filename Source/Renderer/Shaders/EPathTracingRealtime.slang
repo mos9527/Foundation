@@ -13,6 +13,10 @@
 #include "ISharcIntegration.slang"
 #endif
 
+#if !SHARC_UPDATE
+[[vk::image_format("r8")]] RWTexture2D<float> reactiveMask;
+#endif
+
 #if !SHARC_UPDATE && PT_WITH_NRD
 #include "NRD.hlsli"
 import IPTLightingGrid;
@@ -27,6 +31,7 @@ struct DenoiserMaterialGuide
     float4 albedoMetallic;
     float roughness;
     float transmission;
+    float opacity;
     float3 specularF0;
     bool emissive;
 };
@@ -133,6 +138,7 @@ IMaterial MakeMaterial(HitPayload payload, inout HitState hit, float3 view, out 
     guide.albedoMetallic = float4(baseColor4.xyz, saturate(pbrMetalRough.z));
     guide.roughness = saturate(pbrMetalRough.y);
     guide.transmission = (1.0f - guide.albedoMetallic.a) * saturate(transmission);
+    guide.opacity = saturate(baseColor4.a);
     float ior = max(1.0f, material.ior);
     guide.specularF0 = lerp(float3(F0FromIor(ior)), baseColor4.xyz, guide.albedoMetallic.a);
     guide.emissive = any(emissive4.xyz > 0.0f);
@@ -188,6 +194,11 @@ SharcHitData MakeSharcHitData(HitState hit, float3 materialDemodulation)
 
 void PathTrace<S : ISampler>(uint2 pix, inout S rng)
 {
+#if !SHARC_UPDATE
+    const bool reconstruct = (kCompileOptions & uint32_t(PTCompileOptionsBits.TemporalReconstruction)) != 0u;
+    if (reconstruct)
+        reactiveMask[pix] = 0.0f;
+#endif
 #if !SHARC_UPDATE && PT_WITH_NRD
     const bool writeDenoiserGuides = (kCompileOptions & uint32_t(PTCompileOptionsBits.DenoiserGuides)) != 0u;
     const PTLightingSampling sampling = PTLightingSampling(kCompileOptions >> kPTLightingSamplingShift);
@@ -417,6 +428,17 @@ void PathTrace<S : ISampler>(uint2 pix, inout S rng)
         {
             primaryInstance = hit.raw.instance;
             primaryDepth = WorldToNDCDepth(hitState.position);
+#if !SHARC_UPDATE
+            if (reconstruct)
+            {
+                // A cutout can reveal the background on the next frame. A refractor's primary
+                // motion describes its surface, although its radiance also comes from behind it.
+                float coverage = materialGuide.opacity;
+                float reactive = max(2.0f * coverage * (1.0f - coverage), 0.5f * materialGuide.transmission);
+                if (reactive > 0.0f)
+                    reactiveMask[pix] = reactive;
+            }
+#endif
 #if !SHARC_UPDATE && PT_WITH_NRD
             float viewZ = -mul(globalParams.view, float4(hitState.position, 1.0f)).z;
             packRadiance = writeDenoiserGuides && primaryGuideValid && !materialGuide.emissive &&

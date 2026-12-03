@@ -24,8 +24,6 @@
 #include <Renderer/Texture.hpp>
 #include "../Examples.hpp"
 
-template <typename T>
-using SMVector = std::vector<T, StlDefaultAllocator<T>>;
 namespace
 {
     using namespace Foundation::Math;
@@ -79,7 +77,7 @@ namespace
             (static_cast<uint32_t>(ToColor8(c.z)));
     }
 
-    static void BuildPalette(SMVector<float3>& colors, SM64MarioGeometryBuffers const& sgeo)
+    static void BuildPalette(Vector<float3>& colors, SM64MarioGeometryBuffers const& sgeo)
     {
         const uint32_t used = static_cast<uint32_t>(sgeo.numTrianglesUsed) * 3u;
         for (uint32_t i = 0; i < used; ++i)
@@ -200,7 +198,7 @@ namespace
     // With it vertices with only vertex colors will also work without using them, thereby remapping it to a
     // pre-processed palette instead (2/2)
     static void PreprocessMarioTexture(uint8_t* texData, uint32_t width, uint32_t height,
-                                       const SMVector<float3>& palette, const uint8_t* vcolorTex)
+                                       const Vector<float3>& palette, const uint8_t* vcolorTex)
     {
         for (uint32_t i = 0; i < width * height; ++i)
         {
@@ -231,9 +229,9 @@ namespace
     }
 
     // Preprocess vertices
-    static void PackVertices(SMVector<FQVertex>& verts, const SM64MarioGeometryBuffers& geo,
-                             const SMVector<float>& posBuf, const SMVector<float>& norBuf, const SMVector<float>& uvBuf,
-                             const SMVector<float>& colBuf, const SMVector<float3>& paletteColors)
+    static void PackVertices(Vector<FQVertex>& verts, const SM64MarioGeometryBuffers& geo,
+                             const Vector<float>& posBuf, const Vector<float>& norBuf, const Vector<float>& uvBuf,
+                             const Vector<float>& colBuf, const Vector<float3>& paletteColors)
     {
         auto comp = [](const float3& a, const float3& b) { return PackColor32(a) < PackColor32(b); };
         const uint32_t used = static_cast<uint32_t>(geo.numTrianglesUsed) * 3u;
@@ -500,7 +498,8 @@ int main(int argc, char** argv)
 
     // Gemoetry states
     // These are always morphed on the CPU
-    SMVector<float> posBuf(9u * kMaxTris), norBuf(9u * kMaxTris), uvBuf(6u * kMaxTris), colBuf(9u * kMaxTris);
+    Vector<float> posBuf(9u * kMaxTris, GLOBAL_ALLOC), norBuf(9u * kMaxTris, GLOBAL_ALLOC),
+        uvBuf(6u * kMaxTris, GLOBAL_ALLOC), colBuf(9u * kMaxTris, GLOBAL_ALLOC);
     SM64MarioState state{};
     SM64MarioGeometryBuffers geo{};
     geo.position = posBuf.data();
@@ -529,7 +528,7 @@ int main(int argc, char** argv)
     }
 
     // Warm up to get initial geos
-    SMVector<uint8_t> vcolorTex(SM64_TEXTURE_WIDTH * SM64_TEXTURE_HEIGHT * 4, 255);
+    Vector<uint8_t> vcolorTex(SM64_TEXTURE_WIDTH * SM64_TEXTURE_HEIGHT * 4, 255, GLOBAL_ALLOC);
     for (int i = 0; i < 30; ++i)
     {
         // XXX: Hopefully this picks up all UV animations we'd use. See @ref PreprocessMarioVertexColor
@@ -539,10 +538,10 @@ int main(int argc, char** argv)
 
     // Preprocess vertices
     // See @ref PreprocessMarioTexture.
-    SMVector<float3> paletteColors;
+    Vector<float3> paletteColors{GLOBAL_ALLOC};
     BuildPalette(paletteColors, geo);
-    SMVector<FQVertex> verts(kMaxVerts);
-    SMVector<uint32_t> indices(kMaxIdx);
+    Vector<FQVertex> verts(kMaxVerts, GLOBAL_ALLOC);
+    Vector<uint32_t> indices(kMaxIdx, GLOBAL_ALLOC);
     for (uint32_t i = 0; i < kMaxIdx; ++i)
         indices[i] = i;
     PackVertices(verts, geo, posBuf, norBuf, uvBuf, colBuf, paletteColors);
@@ -575,7 +574,7 @@ int main(int argc, char** argv)
     // Interpoalted ticks, see @ref kMarioTickStep usage below...
     float tick = 0.0f;
     float3 lastPos = {0.0f, 0.0f, 0.0f}, currPos = {0.0f, 0.0f, 0.0f};
-    SMVector<float> lastGeoPos(9u * kMaxTris), currGeoPos(9u * kMaxTris);
+    Vector<float> lastGeoPos(9u * kMaxTris, GLOBAL_ALLOC), currGeoPos(9u * kMaxTris, GLOBAL_ALLOC);
 
     uint32_t ticks = 0;
     while (true)

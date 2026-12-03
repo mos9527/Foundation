@@ -6,7 +6,6 @@
 #include <Renderer/Rasterizer/TAA.hpp>
 #include "Tables/Matcaps.hpp"
 #include "ViewLUTs.hpp"
-#include <optional>
 #include "Scene.hpp"
 
 namespace Editor
@@ -67,7 +66,7 @@ namespace Editor
         RendererUBO ubo{};
         GTAOConfig gtao{};
         TAAConfig taa{};
-        bool enableGTAO{true}, enableTAA{true};
+        bool enableGTAO{true}, enableTAA{true}, enableFSR{FOUNDATION_WITH_FSR != 0};
         Postprocess::MotionBlurConfig motionBlur{};
         Postprocess::BloomConfig bloom{};
         Postprocess::CameraMeterConfig meter{};
@@ -75,7 +74,7 @@ namespace Editor
         struct MeteredCamera
         {
             int camera{-2};
-            std::optional<float> exposure, focus;
+            Optional<float> exposure, focus;
         } metered;
         bool enableMotionBlur{}, enableBloom{}, bypassPost{};
         bool enableVignette{}, enableColorGrading{};
@@ -94,7 +93,7 @@ namespace Editor
         int resolutionPercent{100}, pendingScale{100};
         float exposureOffset{};
         float adaptationHalfLife{.35f}, focusBias{};
-        std::optional<float> AutofocusDistance() const
+        Optional<float> AutofocusDistance() const
         {
             if (!metered.focus)
                 return {};
@@ -112,7 +111,7 @@ namespace Editor
         String name;
         ViewportDrag drag{ViewportDrag::None};
         bool tracePaused{};
-        std::optional<float3> orbitPivot;
+        Optional<float3> orbitPivot;
         void FrameCamera(Transform const& pose);
         void SyncFraming(CameraFraming const& framing, bool cameraCut);
         void BindCamera(int camera);
@@ -192,14 +191,17 @@ namespace Editor
             float4 centerAndFocus{}, halfRight{}, halfUp{};
         } focusGuide;
         // Returns an eligible scene camera or -1 for this view's orbit lens.
-        std::optional<int> FocusGuideCamera(SceneData const& scene, int selectedNode,
+        Optional<int> FocusGuideCamera(SceneData const& scene, int selectedNode,
                                             PhysicalLens const* editing = nullptr) const;
         void UpdateFocusGuide(SceneData const& scene, PhysicalLens const* editing);
         Vector<Renderer::MemoryStat> memory{GLOBAL_ALLOC};
         Vector<double> times{GLOBAL_ALLOC};
+        RHIExtent2D displayExtent{};
+        bool builtFSR{};
+        bool UsesFSR(Scene const& scene) const;
         void Destroy();
         void Build(RHIApplicationScopedHandle<RHIDevice> const& device, PipelineCache& cache, JobSystem* jobs,
-                   Scene& scene, RHIExtent2D size);
+                   Scene& scene, RHIExtent2D size, RHIExtent2D presentation = {});
         void Matrices(Scene const& scene);
         int Render(Scene& scene, PhysicalLens const* editingLens = nullptr);
     };

@@ -18,7 +18,7 @@ namespace Foundation::RHI {
         const VulkanDevice& mDevice;
         RHIDeviceHandle<RHISurface> mSurface;
         vk::raii::SwapchainKHR mSwapchain{ nullptr };
-        std::array<uint32_t, 2> mQueueFamilyIndices{};
+        Array<uint32_t, 2> mQueueFamilyIndices{};
         UniquePtr<RHIObjectPool<VulkanTexture>> mImages;
         Vector<RHITexture*> mImagesPtrs;
 

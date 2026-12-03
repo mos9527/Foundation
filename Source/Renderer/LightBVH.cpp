@@ -4,7 +4,6 @@
 #include <cmath>
 #include <limits>
 #include <numbers>
-#include <vector>
 
 namespace
 {
@@ -869,8 +868,8 @@ bool ValidateLightBVH(LightBVHBuild const& bvh, Span<GSLight const> lights,
             return Fail("packed node cone is not conservative");
     }
 
-    std::vector<uint8_t> covered(lights.size() + clusters.size(), 0u);
-    std::stack<Pair<uint32_t, uint32_t>> stack;
+    Vector<uint8_t> covered(lights.size() + clusters.size(), 0u, bvh.allocator);
+    Stack<Pair<uint32_t, uint32_t>> stack{Deque<Pair<uint32_t, uint32_t>>(bvh.allocator)};
     if (bvh.valid)
         stack.push({0u, 0u});
     while (!stack.empty())

@@ -635,6 +635,17 @@ namespace Editor
         float fraction = v.resolutionPercent * .01f;
         RHIExtent2D size{uint32_t(std::max(1.f, avail.x * scale.x * fraction)),
                          uint32_t(std::max(1.f, avail.y * scale.y * fraction))};
+        bool const useFSR = v.UsesFSR(*scene);
+        RHIExtent2D presentation = size;
+        if (useFSR)
+        {
+            // Raster allocates at least 16x16. Use its true input extent even for a narrow dock.
+            size = {std::max(size.x, 16u), std::max(size.y, 16u)};
+            presentation = {std::max(size.x, uint32_t(avail.x * scale.x)),
+                            std::max(size.y, uint32_t(avail.y * scale.y))};
+        }
+        v.rebuild |= presentation.x != v.displayExtent.x || presentation.y != v.displayExtent.y ||
+                     v.builtFSR != useFSR;
         v.rebuild |= v.drawLightBVH != showLightBVH;
         v.drawLightBVH = showLightBVH;
         if (v.rebuild || !v.graph || size.x != v.extent.x || size.y != v.extent.y ||
@@ -642,7 +653,7 @@ namespace Editor
         {
             if (v.graph)
                 device->WaitIdle();
-            v.Build(device, *pipelineCache, jobs.get(), *scene, size);
+            v.Build(device, *pipelineCache, jobs.get(), *scene, size, presentation);
             if (focused == i)
                 selectedPass = -1;
         }

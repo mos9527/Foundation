@@ -473,7 +473,7 @@ namespace Editor
                 }
             }
             if (sections.Show("Viewport", "debug views display output sRGB gamma encoding resolution render scale extent "
-                                          "matcap brightness"))
+                                          "matcap brightness reconstruction upscaling FSR"))
             {
                 UI::Property("Display");
                 DisplayCombo(v);
@@ -494,6 +494,19 @@ namespace Editor
                     }
                     FloatProperty("Brightness", v.matcapBrightness, .25f, 8.f, "%.2fx", ImGuiSliderFlags_Logarithmic);
                 }
+#if FOUNDATION_WITH_FSR
+                if (!progressive && v.display == Display::Rendered)
+                {
+                    UI::Property("Reconstruction");
+                    int mode = v.enableFSR ? 1 : 0;
+                    if (ImGui::Combo("##reconstruction", &mode, "Bilinear\0FSR 3.1\0"))
+                    {
+                        v.enableFSR = mode == 1;
+                        v.rebuild = true;
+                    }
+                    ImGui::SetItemTooltip("FSR uses temporal upscaling below 100%% and native AA at 100%% in perspective views.");
+                }
+#endif
                 UI::Property("Render scale");
                 ImGui::SliderInt("##scale", &v.pendingScale, 25, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp);
                 if (ImGui::IsItemDeactivatedAfterEdit())
@@ -501,7 +514,10 @@ namespace Editor
                 if (!ImGui::IsItemActive())
                     v.pendingScale = v.resolutionPercent;
                 UI::Property("Extent");
-                ImGui::Text("%u x %u", v.extent.x, v.extent.y);
+                if (v.builtFSR && (v.extent.x != v.displayExtent.x || v.extent.y != v.displayExtent.y))
+                    ImGui::Text("%u x %u to %u x %u", v.extent.x, v.extent.y, v.displayExtent.x, v.displayExtent.y);
+                else
+                    ImGui::Text("%u x %u", v.extent.x, v.extent.y);
             }
             if (raster)
             {
@@ -580,8 +596,10 @@ namespace Editor
                 }
                 if (sections.Show("Temporal anti-aliasing", "TAA history jitter samples neighborhood clamp", false))
                 {
+                    ImGui::BeginDisabled(v.builtFSR);
                     v.rebuild |= ImGui::Checkbox("Enable TAA", &v.enableTAA);
-                    ImGui::BeginDisabled(!v.enableTAA);
+                    ImGui::EndDisabled();
+                    ImGui::BeginDisabled(!v.enableTAA || v.builtFSR);
                     v.reset |= FloatProperty("History weight", v.taa.historyWeight, 0, .99f);
                     v.reset |= FloatProperty("Jitter spread", v.taa.jitterSpread, 0, 2);
                     v.reset |= UIntProperty("Samples", v.taa.sampleCount, 2, 32);

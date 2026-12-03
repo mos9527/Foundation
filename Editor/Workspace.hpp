@@ -39,8 +39,8 @@ namespace Editor
         UniquePtr<Presenter> presenter;
         UniquePtr<Renderer> composite, prepare;
         UniquePtr<Scene> scene;
-        std::deque<std::unique_ptr<AssetLoad>> loads;
-        std::unique_ptr<GPUSceneBuffers::Retirement> viewRetirement;
+        Deque<UniquePtr<AssetLoad>> loads{GLOBAL_ALLOC};
+        UniquePtr<GPUSceneBuffers::Retirement> viewRetirement;
         struct GraphFeatures
         {
             bool dynamicMeshes{}, dynamicTextures{}, curves{}, volumes{};
@@ -54,7 +54,7 @@ namespace Editor
         void AdvanceLoads();
         void DrawLoading();
         void PublishLoad(AssetLoad& load);
-        void StartLoad(std::unique_ptr<AssetLoad> load);
+        void StartLoad(UniquePtr<AssetLoad> load);
         void ScheduleImports(bool frontSceneUnloaded = false);
         void UnloadScene();
         void CreateEmptyScene();
@@ -74,7 +74,7 @@ namespace Editor
         SceneIconAtlas sceneIcons;
         int renderFocus{1};
         bool autoSyncCameras{};
-        std::optional<CameraFraming> syncedFraming;
+        Optional<CameraFraming> syncedFraming;
         bool settleHistory{};
         int focused{1}, selected{-1}, track{-1}, strip{-1}, clip{};
         float playhead{}, clipTime{};

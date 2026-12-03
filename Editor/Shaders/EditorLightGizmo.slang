@@ -6,7 +6,7 @@ uniform UBO globalParams;
 Texture2D<float> sceneDepth;
 Texture2D<float4> textures[];
 SamplerState atlasSampler;
-struct Push { float2 iconRadius; float lineWidth; uint atlas; };
+struct Push { float2 iconRadius; float lineWidth; uint atlas; float2 targetExtent; };
 [[vk::push_constant]] Push pc;
 
 struct Vertex
@@ -40,7 +40,7 @@ Vertex vertMain(uint id : SV_VertexID, float3 start : POSITION0, float3 end : PO
     static const float2 corners[6] = {float2(0,0), float2(1,0), float2(0,1),
                                       float2(0,1), float2(1,0), float2(1,1)};
     float2 corner = corners[id];
-    float2 extent = float2(globalParams.fbWidth, globalParams.fbHeight);
+    float2 extent = pc.targetExtent;
     float3 a = mul(globalParams.view, float4(start, 1)).xyz;
     float3 b = mul(globalParams.view, float4(end, 1)).xyz;
     Vertex v = {};
@@ -97,7 +97,7 @@ float4 fragMain(Vertex v) : SV_Target
 
     // The whole sprite uses its anchor. Wires use their interpolated depth at each fragment.
     float2 pixel = v.icon ? v.iconPixel : v.position.xy;
-    int2 extent = int2(globalParams.fbWidth, globalParams.fbHeight);
+    int2 extent = int2(pc.targetExtent);
     pixel += globalParams.rasterJitterNDC * float2(0.5, -0.5) * extent;
     if (all(pixel >= 0) && all(pixel < extent))
     {

@@ -12,6 +12,7 @@ namespace Editor
             float2 iconRadius;
             float lineWidth;
             uint32_t atlas;
+            float2 targetExtent;
         };
         auto* pool = scene.gpu->GetTexture2DPool();
         lightGizmoUploads.resize(graph->GetFrameSwaps());
@@ -71,10 +72,10 @@ namespace Editor
                 g->CmdSetPipeline(p, cmd);
                 g->CmdBindDescriptorSet(p, cmd, "textures", pool->GetDescriptorSet());
                 g->CmdSetPushConstant(p, cmd, RHIShaderStageBits::Vertex | RHIShaderStageBits::Fragment, 0,
-                                      Push{gizmoIconRadius, gizmoLineWidth, atlas});
-                g->CmdBeginGraphics(p, cmd, extent, {{{RHIAttachmentLoadOp::Load}}});
-                cmd->SetViewport(0, 0, extent.x, extent.y, 0, 1, true)
-                    .SetScissor(0, 0, extent.x, extent.y)
+                                      Push{gizmoIconRadius, gizmoLineWidth, atlas, float2(displayExtent.x, displayExtent.y)});
+                g->CmdBeginGraphics(p, cmd, displayExtent, {{{RHIAttachmentLoadOp::Load}}});
+                cmd->SetViewport(0, 0, displayExtent.x, displayExtent.y, 0, 1, true)
+                    .SetScissor(0, 0, displayExtent.x, displayExtent.y)
                     .BindVertexBuffer(0, {{upload.Get()}}, {{0}})
                     .Draw(6, uint32_t(lightGizmos.size()));
                 cmd->EndGraphics();
@@ -118,7 +119,7 @@ namespace Editor
         };
 
         const float r = UI::Pixels(18);
-        const float2 renderScale{float(view.extent.x) / size.x, float(view.extent.y) / size.y};
+        const float2 renderScale{float(view.displayExtent.x) / size.x, float(view.displayExtent.y) / size.y};
         view.gizmoIconRadius = r * renderScale;
         view.gizmoLineWidth = renderScale.y;
         float closest = FLT_MAX;

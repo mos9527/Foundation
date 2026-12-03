@@ -85,7 +85,7 @@ namespace Editor
         auto& first = views[focused];
         first.name = "Camera 1";
         first.pipeline = device->GetCapabilities().raytracingInline ? Pipeline::Progressive : Pipeline::Raster;
-        viewRetirement = std::make_unique<GPUSceneBuffers::Retirement>(device.Get(), GLOBAL_ALLOC);
+        viewRetirement = ConstructUnique<GPUSceneBuffers::Retirement>(GLOBAL_ALLOC, device.Get(), GLOBAL_ALLOC);
         CreateEmptyScene();
     }
     void Workspace::CreateEmptyScene()

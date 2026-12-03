@@ -73,7 +73,8 @@ Fragment drawGBuffer(V2F input, float2 fragCoord){
     if (transmission > 0.0f && material.transmissionTexture != ~0u)
         transmission *= SampleMaterialTexture(material.transmissionTexture, input.uv).r;
     uint instance = input.instanceID - globalParams.instances.offset;
-    if (!RasterSurfaceCovered(globalParams, RasterCoverageOpacity(baseColor.a, transmission),
+    float coverage = RasterCoverageOpacity(baseColor.a, transmission);
+    if (!RasterSurfaceCovered(globalParams, coverage,
                               uint2(fragCoord), instance, input.coverageOffset))
         discard;
     float4 normalTBN = float4(0,0,1,0);
@@ -94,7 +95,8 @@ Fragment drawGBuffer(V2F input, float2 fragCoord){
     float3 normal = normalize(input.tangent * normalTBN.x + input.bitangent * normalTBN.y + input.normal * normalTBN.z);
     float2 normalOct = packUnitOctahedralSnorm(normal) * 0.5f + 0.5f;
     output.RT0 = float4(baseColor.xyz, pbrMetalRough.y); // BaseColor, Roughness
-    output.RT1 = float4(normalOct, pbrMetalRough.z, 0.0f);
+    // Use the spare two alpha bits for a moderate reactive mask at fractional coverage.
+    output.RT1 = float4(normalOct, pbrMetalRough.z, 2.0f * coverage * (1.0f - coverage));
     output.RT2 = float3(emissive.xyz); // Emissive
     output.RT3 = input.instanceID - globalParams.instances.offset;
     return output;

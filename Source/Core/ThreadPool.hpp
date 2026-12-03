@@ -3,7 +3,6 @@
 #include "Logging.hpp"
 #include "Thread.hpp"
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <iterator>
 #include <type_traits>
@@ -43,7 +42,7 @@ namespace Foundation::Core
      * @brief Backing job queue type for @ref ThreadPool
      */
     using JobQueue = MPMCQueue<UniquePtr<Job>>;
-    using JobQueues = std::array<JobQueue, kJobPriorityCount>;
+    using JobQueues = Array<JobQueue, kJobPriorityCount>;
     /**
      * @brief Atomic, lock-free Thread Pool implementation with fixed bounds
      */

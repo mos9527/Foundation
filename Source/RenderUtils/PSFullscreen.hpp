@@ -137,7 +137,7 @@ namespace Foundation::RenderUtils {
                 r->BindTextureSRV(self, srcDepth, "srcDepth", RHIPipelineStageBits::FragmentShader,
                                   RHITextureViewDesc{.format = srcFormat,
                                                      .range = RHITextureSubresourceRange::Create(
-                                                         RHITextureAspectFlagBits::Color)});
+                                                         srcFormat == RHIResourceFormat::D32SignedFloat ? RHITextureAspectFlagBits::Depth : RHITextureAspectFlagBits::Color)});
                 r->BindTextureDSV(self, dstDepth,
                                   RHITextureViewDesc{.format = RHIResourceFormat::D32SignedFloat,
                                                      .range = RHITextureSubresourceRange::Create(

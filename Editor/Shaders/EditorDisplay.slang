@@ -98,7 +98,7 @@ float4 fragMain(float2 uv : TEXCOORD0) : SV_Target
     float3 rgb;
     if (mode == 0)
     {
-        if (pc.colorSource == 2) rgb = processedColor[p].rgb;
+        if (pc.colorSource == 2) rgb = processedColor.SampleLevel(displaySampler, uv, 0).rgb;
         else if (pc.colorSource == 1) rgb = processedColor[p].rgb + processedSpecular[p].rgb;
         else rgb = diffuse[p].rgb + specular[p].rgb;
         if (pc.bloomIntensity > 0)

@@ -364,6 +364,20 @@ RHICommandList& VulkanCommandList::CopyImage(RHITexture* src_image, RHITextureLa
     return *this;
 }
 
+RHICommandList& VulkanCommandList::ClearColorImage(RHITexture* image, RHITextureLayout layout, RHIClearColor color,
+                                                   RHITextureSubresourceRange range)
+{
+    vk::ClearColorValue value{Array<float, 4>{color.x, color.y, color.z, color.w}};
+    if (image->mDesc.format == RHIResourceFormat::R32Uint || image->mDesc.format == RHIResourceFormat::R16Uint)
+        value = vk::ClearColorValue{.uint32 = Array<uint32_t, 4>{static_cast<uint32_t>(color.x), 0u, 0u, 0u}};
+    vk::ImageSubresourceRange subresources{.aspectMask = vk::ImageAspectFlagBits::eColor,
+        .baseMipLevel = range.layer.mipLevel, .levelCount = range.mipCount,
+        .baseArrayLayer = range.layer.baseArrayLayer, .layerCount = range.layer.layerCount};
+    mCommandBuffer.clearColorImage(*static_cast<VulkanTexture*>(image)->GetVkImage(),
+                                   vkImageLayoutFromRHITextureLayout(layout), value, subresources);
+    return *this;
+}
+
 RHICommandList& VulkanCommandList::CopyBufferToImage(RHIBuffer* src_buffer, RHITexture* dst_image,
                                                      RHITextureLayout dst_layout, Span<const CopyImageRegion> regions)
 {
@@ -455,7 +469,7 @@ RHICommandList& VulkanCommandList::BeginGraphics(GraphicsDesc const& desc)
                 clear_value.depthStencil = vk::ClearDepthStencilValue{attachment.clearDepthStencil.first,
                                                                        attachment.clearDepthStencil.second};
             else
-                clear_value.color = vk::ClearColorValue{std::array{attachment.clearColor.x, attachment.clearColor.y,
+                clear_value.color = vk::ClearColorValue{Array<float, 4>{attachment.clearColor.x, attachment.clearColor.y,
                                                                     attachment.clearColor.z, attachment.clearColor.w}};
         }
         constexpr auto toLoadOp = [](RHIAttachmentLoadOp op) {

@@ -1,0 +1,519 @@
+diff --git a/sdk/include/FidelityFX/gpu/fsr3upscaler/ffx_fsr3upscaler_callbacks_hlsl.h b/sdk/include/FidelityFX/gpu/fsr3upscaler/ffx_fsr3upscaler_callbacks_hlsl.h
+--- a/sdk/include/FidelityFX/gpu/fsr3upscaler/ffx_fsr3upscaler_callbacks_hlsl.h
++++ b/sdk/include/FidelityFX/gpu/fsr3upscaler/ffx_fsr3upscaler_callbacks_hlsl.h
+@@ -377,11 +377,13 @@
+ #endif
+ 
+ #if defined(FSR3UPSCALER_BIND_SRV_REACTIVE_MASK)
+-Texture2D<FfxFloat32> r_reactive_mask : FFX_FSR3UPSCALER_DECLARE_SRV(FSR3UPSCALER_BIND_SRV_REACTIVE_MASK);
++// Raster packs reactivity into G-buffer alpha. Dedicated single-channel masks use red.
++[[vk::constant_id(0)]] const uint reactiveMaskChannel = 0;
++Texture2D<FfxFloat32x4> r_reactive_mask : FFX_FSR3UPSCALER_DECLARE_SRV(FSR3UPSCALER_BIND_SRV_REACTIVE_MASK);
+ 
+ FfxFloat32 LoadReactiveMask(FfxUInt32x2 iPxPos)
+ {
+-    return r_reactive_mask[iPxPos] * fReactivenessScale;
++    return r_reactive_mask[iPxPos][reactiveMaskChannel] * fReactivenessScale;
+ }
+ 
+ FfxInt32x2 GetReactiveMaskResourceDimensions()
+@@ -395,7 +397,7 @@
+ 
+ FfxFloat32 SampleReactiveMask(FfxFloat32x2 fUV)
+ {
+-    return r_reactive_mask.SampleLevel(s_LinearClamp, fUV, 0).x * fReactivenessScale;
++    return r_reactive_mask.SampleLevel(s_LinearClamp, fUV, 0)[reactiveMaskChannel] * fReactivenessScale;
+ }
+ #endif
+ 
+@@ -468,7 +470,7 @@
+ #endif
+ 
+ #if defined(FSR3UPSCALER_BIND_UAV_LUMA_HISTORY)
+-RWTexture2D<FfxFloat32x4> rw_luma_history : FFX_FSR3UPSCALER_DECLARE_UAV(FSR3UPSCALER_BIND_UAV_LUMA_HISTORY);
++[[vk::image_format("rgba16f")]] RWTexture2D<FfxFloat32x4> rw_luma_history : FFX_FSR3UPSCALER_DECLARE_UAV(FSR3UPSCALER_BIND_UAV_LUMA_HISTORY);
+ 
+ void StoreLumaHistory(FfxUInt32x2 iPxPos, FfxFloat32x4 fLumaHistory)
+ {
+@@ -505,7 +507,7 @@
+ #endif
+ 
+ #if defined(FSR3UPSCALER_BIND_UAV_INTERNAL_UPSCALED)
+-RWTexture2D<FfxFloat32x4> rw_internal_upscaled_color : FFX_FSR3UPSCALER_DECLARE_UAV(FSR3UPSCALER_BIND_UAV_INTERNAL_UPSCALED);
++[[vk::image_format("rgba16f")]] RWTexture2D<FfxFloat32x4> rw_internal_upscaled_color : FFX_FSR3UPSCALER_DECLARE_UAV(FSR3UPSCALER_BIND_UAV_INTERNAL_UPSCALED);
+ 
+ void StoreReprojectedHistory(FfxUInt32x2 iPxHistory, FfxFloat32x4 fHistory)
+ {
+@@ -519,7 +521,7 @@
+ #endif
+ 
+ #if defined(FSR3UPSCALER_BIND_UAV_UPSCALED_OUTPUT)
+-RWTexture2D<FfxFloat32x4> rw_upscaled_output : FFX_FSR3UPSCALER_DECLARE_UAV(FSR3UPSCALER_BIND_UAV_UPSCALED_OUTPUT);
++[[vk::image_format("rgba16f")]] RWTexture2D<FfxFloat32x4> rw_upscaled_output : FFX_FSR3UPSCALER_DECLARE_UAV(FSR3UPSCALER_BIND_UAV_UPSCALED_OUTPUT);
+ 
+ void StoreUpscaledOutput(FfxUInt32x2 iPxPos, FfxFloat32x3 fColor)
+ {
+@@ -537,7 +539,7 @@
+ #endif
+ 
+ #if defined(FSR3UPSCALER_BIND_UAV_ACCUMULATION)
+-RWTexture2D<FfxFloat32> rw_accumulation : FFX_FSR3UPSCALER_DECLARE_UAV(FSR3UPSCALER_BIND_UAV_ACCUMULATION);
++[[vk::image_format("r8")]] RWTexture2D<FfxFloat32> rw_accumulation : FFX_FSR3UPSCALER_DECLARE_UAV(FSR3UPSCALER_BIND_UAV_ACCUMULATION);
+ 
+ void StoreAccumulation(FfxUInt32x2 iPxPos, FfxFloat32 fAccumulation)
+ {
+@@ -560,7 +562,7 @@
+ #endif
+ 
+ #if defined(FSR3UPSCALER_BIND_UAV_SHADING_CHANGE)
+-RWTexture2D<FfxFloat32> rw_shading_change : FFX_FSR3UPSCALER_DECLARE_UAV(FSR3UPSCALER_BIND_UAV_SHADING_CHANGE);
++[[vk::image_format("r8")]] RWTexture2D<FfxFloat32> rw_shading_change : FFX_FSR3UPSCALER_DECLARE_UAV(FSR3UPSCALER_BIND_UAV_SHADING_CHANGE);
+ 
+ void StoreShadingChange(FfxUInt32x2 iPxPos, FfxFloat32 fShadingChange)
+ {
+@@ -592,7 +594,7 @@
+ #endif
+ 
+ #if defined(FSR3UPSCALER_BIND_UAV_FARTHEST_DEPTH)
+-RWTexture2D<FfxFloat32> rw_farthest_depth : FFX_FSR3UPSCALER_DECLARE_UAV(FSR3UPSCALER_BIND_UAV_FARTHEST_DEPTH);
++[[vk::image_format("r16f")]] RWTexture2D<FfxFloat32> rw_farthest_depth : FFX_FSR3UPSCALER_DECLARE_UAV(FSR3UPSCALER_BIND_UAV_FARTHEST_DEPTH);
+ 
+ void StoreFarthestDepth(FfxUInt32x2 iPxPos, FfxFloat32 fDepth)
+ {
+@@ -624,7 +626,7 @@
+ #endif
+ 
+ #if defined(FSR3UPSCALER_BIND_UAV_FARTHEST_DEPTH_MIP1)
+-RWTexture2D<FfxFloat32> rw_farthest_depth_mip1 : FFX_FSR3UPSCALER_DECLARE_UAV(FSR3UPSCALER_BIND_UAV_FARTHEST_DEPTH_MIP1);
++[[vk::image_format("r16f")]] RWTexture2D<FfxFloat32> rw_farthest_depth_mip1 : FFX_FSR3UPSCALER_DECLARE_UAV(FSR3UPSCALER_BIND_UAV_FARTHEST_DEPTH_MIP1);
+ 
+ void StoreFarthestDepthMip1(FfxUInt32x2 iPxPos, FfxFloat32 fDepth)
+ {
+@@ -647,7 +649,7 @@
+ #endif
+ 
+ #if defined(FSR3UPSCALER_BIND_UAV_CURRENT_LUMA)
+-RWTexture2D<FfxFloat32> rw_current_luma : FFX_FSR3UPSCALER_DECLARE_UAV(FSR3UPSCALER_BIND_UAV_CURRENT_LUMA);
++[[vk::image_format("r16f")]] RWTexture2D<FfxFloat32> rw_current_luma : FFX_FSR3UPSCALER_DECLARE_UAV(FSR3UPSCALER_BIND_UAV_CURRENT_LUMA);
+ 
+ void StoreCurrentLuma(FfxUInt32x2 iPxPos, FfxFloat32 fLuma)
+ {
+@@ -665,7 +667,7 @@
+ #endif
+ 
+ #if defined(FSR3UPSCALER_BIND_UAV_LUMA_INSTABILITY)
+-RWTexture2D<FfxFloat32> rw_luma_instability : FFX_FSR3UPSCALER_DECLARE_UAV(FSR3UPSCALER_BIND_UAV_LUMA_INSTABILITY);
++[[vk::image_format("r16f")]] RWTexture2D<FfxFloat32> rw_luma_instability : FFX_FSR3UPSCALER_DECLARE_UAV(FSR3UPSCALER_BIND_UAV_LUMA_INSTABILITY);
+ 
+ void StoreLumaInstability(FfxUInt32x2 iPxPos, FfxFloat32 fLumaInstability)
+ {
+@@ -697,7 +699,7 @@
+ #endif
+ 
+ #if defined(FSR3UPSCALER_BIND_UAV_NEW_LOCKS)
+-RWTexture2D<unorm FfxFloat32> rw_new_locks : FFX_FSR3UPSCALER_DECLARE_UAV(FSR3UPSCALER_BIND_UAV_NEW_LOCKS);
++[[vk::image_format("r8")]] RWTexture2D<unorm FfxFloat32> rw_new_locks : FFX_FSR3UPSCALER_DECLARE_UAV(FSR3UPSCALER_BIND_UAV_NEW_LOCKS);
+ 
+ FfxFloat32 LoadRwNewLocks(FfxUInt32x2 iPxPos)
+ {
+@@ -720,7 +722,7 @@
+ #endif
+ 
+ #if defined(FSR3UPSCALER_BIND_UAV_RECONSTRUCTED_PREV_NEAREST_DEPTH)
+-RWTexture2D<FfxUInt32> rw_reconstructed_previous_nearest_depth : FFX_FSR3UPSCALER_DECLARE_UAV(FSR3UPSCALER_BIND_UAV_RECONSTRUCTED_PREV_NEAREST_DEPTH);
++[[vk::image_format("r32ui")]] RWTexture2D<FfxUInt32> rw_reconstructed_previous_nearest_depth : FFX_FSR3UPSCALER_DECLARE_UAV(FSR3UPSCALER_BIND_UAV_RECONSTRUCTED_PREV_NEAREST_DEPTH);
+ 
+ void StoreReconstructedDepth(FfxUInt32x2 iPxSample, FfxFloat32 fDepth)
+ {
+@@ -740,7 +742,7 @@
+ #endif
+ 
+ #if defined(FSR3UPSCALER_BIND_UAV_DILATED_DEPTH)
+-RWTexture2D<FfxFloat32> rw_dilated_depth : FFX_FSR3UPSCALER_DECLARE_UAV(FSR3UPSCALER_BIND_UAV_DILATED_DEPTH);
++[[vk::image_format("r32f")]] RWTexture2D<FfxFloat32> rw_dilated_depth : FFX_FSR3UPSCALER_DECLARE_UAV(FSR3UPSCALER_BIND_UAV_DILATED_DEPTH);
+ 
+ void StoreDilatedDepth(FFX_PARAMETER_IN FfxUInt32x2 iPxPos, FFX_PARAMETER_IN FfxFloat32 fDepth)
+ {
+@@ -749,7 +751,7 @@
+ #endif
+ 
+ #if defined(FSR3UPSCALER_BIND_UAV_DILATED_MOTION_VECTORS)
+-RWTexture2D<FfxFloat32x2> rw_dilated_motion_vectors : FFX_FSR3UPSCALER_DECLARE_UAV(FSR3UPSCALER_BIND_UAV_DILATED_MOTION_VECTORS);
++[[vk::image_format("rg16f")]] RWTexture2D<FfxFloat32x2> rw_dilated_motion_vectors : FFX_FSR3UPSCALER_DECLARE_UAV(FSR3UPSCALER_BIND_UAV_DILATED_MOTION_VECTORS);
+ 
+ void StoreDilatedMotionVector(FFX_PARAMETER_IN FfxUInt32x2 iPxPos, FFX_PARAMETER_IN FfxFloat32x2 fMotionVector)
+ {
+@@ -831,7 +833,7 @@
+ #endif
+ 
+ #if defined(FSR3UPSCALER_BIND_UAV_DILATED_REACTIVE_MASKS)
+-RWTexture2D<unorm FfxFloat32x4> rw_dilated_reactive_masks : FFX_FSR3UPSCALER_DECLARE_UAV(FSR3UPSCALER_BIND_UAV_DILATED_REACTIVE_MASKS);
++[[vk::image_format("rgba8")]] RWTexture2D<unorm FfxFloat32x4> rw_dilated_reactive_masks : FFX_FSR3UPSCALER_DECLARE_UAV(FSR3UPSCALER_BIND_UAV_DILATED_REACTIVE_MASKS);
+ 
+ void StoreDilatedReactiveMasks(FFX_PARAMETER_IN FfxUInt32x2 iPxPos, FFX_PARAMETER_IN FfxFloat32x4 fDilatedReactiveMasks)
+ {
+@@ -899,7 +901,7 @@
+ #endif
+ 
+ #if defined(FSR3UPSCALER_BIND_UAV_FRAME_INFO)
+-RWTexture2D<FfxFloat32x4> rw_frame_info : FFX_FSR3UPSCALER_DECLARE_UAV(FSR3UPSCALER_BIND_UAV_FRAME_INFO);
++[[vk::image_format("rgba32f")]] RWTexture2D<FfxFloat32x4> rw_frame_info : FFX_FSR3UPSCALER_DECLARE_UAV(FSR3UPSCALER_BIND_UAV_FRAME_INFO);
+ 
+ FfxFloat32x4 LoadFrameInfo()
+ {
+@@ -928,12 +930,12 @@
+     defined(FSR3UPSCALER_BIND_UAV_SPD_MIPS_LEVEL_4)    && \
+     defined(FSR3UPSCALER_BIND_UAV_SPD_MIPS_LEVEL_5)
+ 
+-RWTexture2D<FfxFloat32x2>                   rw_spd_mip0   : FFX_DECLARE_UAV(FSR3UPSCALER_BIND_UAV_SPD_MIPS_LEVEL_0);
+-RWTexture2D<FfxFloat32x2>                   rw_spd_mip1   : FFX_DECLARE_UAV(FSR3UPSCALER_BIND_UAV_SPD_MIPS_LEVEL_1);
+-RWTexture2D<FfxFloat32x2>                   rw_spd_mip2   : FFX_DECLARE_UAV(FSR3UPSCALER_BIND_UAV_SPD_MIPS_LEVEL_2);
+-RWTexture2D<FfxFloat32x2>                   rw_spd_mip3   : FFX_DECLARE_UAV(FSR3UPSCALER_BIND_UAV_SPD_MIPS_LEVEL_3);
+-RWTexture2D<FfxFloat32x2>                   rw_spd_mip4   : FFX_DECLARE_UAV(FSR3UPSCALER_BIND_UAV_SPD_MIPS_LEVEL_4);
+-globallycoherent RWTexture2D<FfxFloat32x2>  rw_spd_mip5   : FFX_DECLARE_UAV(FSR3UPSCALER_BIND_UAV_SPD_MIPS_LEVEL_5);
++[[vk::image_format("rg16f")]] RWTexture2D<FfxFloat32x2>                   rw_spd_mip0   : FFX_DECLARE_UAV(FSR3UPSCALER_BIND_UAV_SPD_MIPS_LEVEL_0);
++[[vk::image_format("rg16f")]] RWTexture2D<FfxFloat32x2>                   rw_spd_mip1   : FFX_DECLARE_UAV(FSR3UPSCALER_BIND_UAV_SPD_MIPS_LEVEL_1);
++[[vk::image_format("rg16f")]] RWTexture2D<FfxFloat32x2>                   rw_spd_mip2   : FFX_DECLARE_UAV(FSR3UPSCALER_BIND_UAV_SPD_MIPS_LEVEL_2);
++[[vk::image_format("rg16f")]] RWTexture2D<FfxFloat32x2>                   rw_spd_mip3   : FFX_DECLARE_UAV(FSR3UPSCALER_BIND_UAV_SPD_MIPS_LEVEL_3);
++[[vk::image_format("rg16f")]] RWTexture2D<FfxFloat32x2>                   rw_spd_mip4   : FFX_DECLARE_UAV(FSR3UPSCALER_BIND_UAV_SPD_MIPS_LEVEL_4);
++[[vk::image_format("rg16f")]] globallycoherent RWTexture2D<FfxFloat32x2>  rw_spd_mip5   : FFX_DECLARE_UAV(FSR3UPSCALER_BIND_UAV_SPD_MIPS_LEVEL_5);
+ 
+ FfxFloat32x2 RWLoadPyramid(FFX_PARAMETER_IN FfxInt32x2 iPxPos, FFX_PARAMETER_IN FfxUInt32 index)
+ {
+@@ -974,7 +976,7 @@
+ #endif
+ 
+ #if defined FSR3UPSCALER_BIND_UAV_SPD_GLOBAL_ATOMIC
+-globallycoherent RWTexture2D<FfxUInt32>   rw_spd_global_atomic : FFX_FSR3UPSCALER_DECLARE_UAV(FSR3UPSCALER_BIND_UAV_SPD_GLOBAL_ATOMIC);
++[[vk::image_format("r32ui")]] globallycoherent RWTexture2D<FfxUInt32>   rw_spd_global_atomic : FFX_FSR3UPSCALER_DECLARE_UAV(FSR3UPSCALER_BIND_UAV_SPD_GLOBAL_ATOMIC);
+ 
+ void SPD_IncreaseAtomicCounter(inout FfxUInt32 spdCounter)
+ {
+diff --git a/sdk/include/FidelityFX/host/ffx_fsr3upscaler.h b/sdk/include/FidelityFX/host/ffx_fsr3upscaler.h
+--- a/sdk/include/FidelityFX/host/ffx_fsr3upscaler.h
++++ b/sdk/include/FidelityFX/host/ffx_fsr3upscaler.h
+@@ -55,7 +55,8 @@
+ /// The size of the context specified in 32bit values.
+ ///
+ /// @ingroup ffxFsr3Upscaler
+-#define FFX_FSR3UPSCALER_CONTEXT_SIZE (FFX_SDK_DEFAULT_CONTEXT_SIZE)
++// The private context contains inline wide-character binding names.
++#define FFX_FSR3UPSCALER_CONTEXT_SIZE (FFX_SDK_DEFAULT_CONTEXT_SIZE * sizeof(wchar_t) / 2)
+ 
+ #if defined(__cplusplus)
+ extern "C" {
+diff --git a/sdk/src/shared/ffx_assert.cpp b/sdk/src/shared/ffx_assert.cpp
+--- a/sdk/src/shared/ffx_assert.cpp
++++ b/sdk/src/shared/ffx_assert.cpp
+@@ -21,6 +21,7 @@
+ // THE SOFTWARE.
+ 
+ #include <FidelityFX/host/ffx_assert.h>
++#include <FidelityFX/host/ffx_util.h>
+ #include <stdlib.h>  // for malloc()
+ 
+ #ifdef _WIN32
+diff --git a/sdk/src/shared/ffx_message.cpp b/sdk/src/shared/ffx_message.cpp
+--- a/sdk/src/shared/ffx_message.cpp
++++ b/sdk/src/shared/ffx_message.cpp
+@@ -21,6 +21,7 @@
+ // THE SOFTWARE.
+ 
+ #include <FidelityFX/host/ffx_message.h>
++#include <FidelityFX/host/ffx_util.h>
+ 
+ #ifdef _WIN32
+ #ifndef WIN32_LEAN_AND_MEAN
+diff --git a/sdk/src/components/fsr3upscaler/ffx_fsr3upscaler.cpp b/sdk/src/components/fsr3upscaler/ffx_fsr3upscaler.cpp
+--- a/sdk/src/components/fsr3upscaler/ffx_fsr3upscaler.cpp
++++ b/sdk/src/components/fsr3upscaler/ffx_fsr3upscaler.cpp
+@@ -23,6 +23,8 @@
+ #include <algorithm>    // for max used inside SPD CPU code.
+ #include <cmath>        // for fabs, abs, sinf, sqrt, etc.
+ #include <string.h>     // for memset
++#include <cwchar>
++#include <iterator>
+ #include <cfloat>       // for FLT_EPSILON
+ #include <FidelityFX/host/ffx_fsr3upscaler.h>
+ 
+@@ -40,6 +42,17 @@
+ #include <FidelityFX/gpu/fsr3upscaler/ffx_fsr3upscaler_resources.h>
+ #include <FidelityFX/gpu/fsr3upscaler/ffx_fsr3upscaler_common.h>
+ #include <ffx_object_management.h>
++
++template<size_t N>
++static void copyBindingName(wchar_t (&destination)[N], const wchar_t* source)
++{
++    const size_t length = std::wcslen(source);
++    FFX_ASSERT(length < N);
++    if (length < N)
++        std::wmemcpy(destination, source, length + 1);
++    else
++        destination[0] = L'\0';
++}
+ 
+ // max queued frames for descriptor management
+ static const uint32_t FSR3UPSCALER_MAX_QUEUED_FRAMES = 16;
+@@ -319,12 +332,12 @@
+     for (uint32_t srvIndex = 0; srvIndex < inoutPipeline->srvTextureCount; ++srvIndex)
+     {
+         int32_t mapIndex = 0;
+-        for (mapIndex = 0; mapIndex < _countof(srvTextureBindingTable); ++mapIndex)
++        for (mapIndex = 0; mapIndex < std::size(srvTextureBindingTable); ++mapIndex)
+         {
+             if (0 == wcscmp(srvTextureBindingTable[mapIndex].name, inoutPipeline->srvTextureBindings[srvIndex].name))
+                 break;
+         }
+-        if (mapIndex == _countof(srvTextureBindingTable))
++        if (mapIndex == std::size(srvTextureBindingTable))
+             return FFX_ERROR_INVALID_ARGUMENT;
+ 
+         inoutPipeline->srvTextureBindings[srvIndex].resourceIdentifier = srvTextureBindingTable[mapIndex].index;
+@@ -333,12 +346,12 @@
+     for (uint32_t uavIndex = 0; uavIndex < inoutPipeline->uavTextureCount; ++uavIndex)
+     {
+         int32_t mapIndex = 0;
+-        for (mapIndex = 0; mapIndex < _countof(uavTextureBindingTable); ++mapIndex)
++        for (mapIndex = 0; mapIndex < std::size(uavTextureBindingTable); ++mapIndex)
+         {
+             if (0 == wcscmp(uavTextureBindingTable[mapIndex].name, inoutPipeline->uavTextureBindings[uavIndex].name))
+                 break;
+         }
+-        if (mapIndex == _countof(uavTextureBindingTable))
++        if (mapIndex == std::size(uavTextureBindingTable))
+             return FFX_ERROR_INVALID_ARGUMENT;
+ 
+         inoutPipeline->uavTextureBindings[uavIndex].resourceIdentifier = uavTextureBindingTable[mapIndex].index;
+@@ -347,12 +360,12 @@
+     for (uint32_t cbIndex = 0; cbIndex < inoutPipeline->constCount; ++cbIndex)
+     {
+         int32_t mapIndex = 0;
+-        for (mapIndex = 0; mapIndex < _countof(constantBufferBindingTable); ++mapIndex)
++        for (mapIndex = 0; mapIndex < std::size(constantBufferBindingTable); ++mapIndex)
+         {
+             if (0 == wcscmp(constantBufferBindingTable[mapIndex].name, inoutPipeline->constantBufferBindings[cbIndex].name))
+                 break;
+         }
+-        if (mapIndex == _countof(constantBufferBindingTable))
++        if (mapIndex == std::size(constantBufferBindingTable))
+             return FFX_ERROR_INVALID_ARGUMENT;
+ 
+         inoutPipeline->constantBufferBindings[cbIndex].resourceIdentifier = constantBufferBindingTable[mapIndex].index;
+@@ -427,57 +440,57 @@
+     uint32_t contextFlags = context->contextDescription.flags;
+ 
+     // Set up pipeline descriptor (basically RootSignature and binding)
+-    wcscpy_s(pipelineDescription.name, L"FSR3-LUMA-PYRAMID");
++    copyBindingName(pipelineDescription.name, L"FSR3-LUMA-PYRAMID");
+     FFX_VALIDATE(context->contextDescription.backendInterface.fpCreatePipeline(&context->contextDescription.backendInterface, FFX_EFFECT_FSR3UPSCALER, FFX_FSR3UPSCALER_PASS_LUMA_PYRAMID,
+         getPipelinePermutationFlags(contextFlags, FFX_FSR3UPSCALER_PASS_LUMA_PYRAMID, supportedFP16, canForceWave64, useLut),
+         &pipelineDescription, context->effectContextId, &context->pipelineLumaPyramid));
+-    wcscpy_s(pipelineDescription.name, L"FSR3-RCAS");
++    copyBindingName(pipelineDescription.name, L"FSR3-RCAS");
+     FFX_VALIDATE(context->contextDescription.backendInterface.fpCreatePipeline(&context->contextDescription.backendInterface, FFX_EFFECT_FSR3UPSCALER, FFX_FSR3UPSCALER_PASS_RCAS,
+         getPipelinePermutationFlags(contextFlags, FFX_FSR3UPSCALER_PASS_RCAS, supportedFP16, canForceWave64, useLut),
+         &pipelineDescription, context->effectContextId, &context->pipelineRCAS));
+-    wcscpy_s(pipelineDescription.name, L"FSR3-GEN_REACTIVE");
++    copyBindingName(pipelineDescription.name, L"FSR3-GEN_REACTIVE");
+     FFX_VALIDATE(context->contextDescription.backendInterface.fpCreatePipeline(&context->contextDescription.backendInterface, FFX_EFFECT_FSR3UPSCALER, FFX_FSR3UPSCALER_PASS_GENERATE_REACTIVE,
+         getPipelinePermutationFlags(contextFlags, FFX_FSR3UPSCALER_PASS_GENERATE_REACTIVE, supportedFP16, canForceWave64, useLut),
+         &pipelineDescription, context->effectContextId, &context->pipelineGenerateReactive));
+ 
+     pipelineDescription.rootConstantBufferCount = 1;
+ 
+-    wcscpy_s(pipelineDescription.name, L"FSR3-PREPARE-INPUTS");
++    copyBindingName(pipelineDescription.name, L"FSR3-PREPARE-INPUTS");
+     FFX_VALIDATE(context->contextDescription.backendInterface.fpCreatePipeline(&context->contextDescription.backendInterface, FFX_EFFECT_FSR3UPSCALER, FFX_FSR3UPSCALER_PASS_PREPARE_INPUTS,
+         getPipelinePermutationFlags(contextFlags, FFX_FSR3UPSCALER_PASS_PREPARE_INPUTS, supportedFP16, canForceWave64, useLut),
+         &pipelineDescription, context->effectContextId, &context->pipelinePrepareInputs));
+ 
+-    wcscpy_s(pipelineDescription.name, L"FSR3-PREPARE-REACTIVITY");
++    copyBindingName(pipelineDescription.name, L"FSR3-PREPARE-REACTIVITY");
+     FFX_VALIDATE(context->contextDescription.backendInterface.fpCreatePipeline(&context->contextDescription.backendInterface, FFX_EFFECT_FSR3UPSCALER, FFX_FSR3UPSCALER_PASS_PREPARE_REACTIVITY,
+         getPipelinePermutationFlags(contextFlags, FFX_FSR3UPSCALER_PASS_PREPARE_REACTIVITY, supportedFP16, canForceWave64, useLut),
+         &pipelineDescription, context->effectContextId, &context->pipelinePrepareReactivity));
+     
+-    wcscpy_s(pipelineDescription.name, L"FSR3-SHADING-CHANGE");
++    copyBindingName(pipelineDescription.name, L"FSR3-SHADING-CHANGE");
+     FFX_VALIDATE(context->contextDescription.backendInterface.fpCreatePipeline(&context->contextDescription.backendInterface, FFX_EFFECT_FSR3UPSCALER, FFX_FSR3UPSCALER_PASS_SHADING_CHANGE,
+         getPipelinePermutationFlags(contextFlags, FFX_FSR3UPSCALER_PASS_SHADING_CHANGE, supportedFP16, canForceWave64, useLut),
+         &pipelineDescription, context->effectContextId, &context->pipelineShadingChange));
+     
+-    wcscpy_s(pipelineDescription.name, L"FSR3-ACCUMULATE");
++    copyBindingName(pipelineDescription.name, L"FSR3-ACCUMULATE");
+     FFX_VALIDATE(context->contextDescription.backendInterface.fpCreatePipeline(&context->contextDescription.backendInterface, FFX_EFFECT_FSR3UPSCALER, FFX_FSR3UPSCALER_PASS_ACCUMULATE,
+         getPipelinePermutationFlags(contextFlags, FFX_FSR3UPSCALER_PASS_ACCUMULATE, supportedFP16, canForceWave64, useLut),
+         &pipelineDescription, context->effectContextId, &context->pipelineAccumulate));
+     
+-    wcscpy_s(pipelineDescription.name, L"FSR3-ACCUM_SHARP");
++    copyBindingName(pipelineDescription.name, L"FSR3-ACCUM_SHARP");
+     FFX_VALIDATE(context->contextDescription.backendInterface.fpCreatePipeline(&context->contextDescription.backendInterface, FFX_EFFECT_FSR3UPSCALER, FFX_FSR3UPSCALER_PASS_ACCUMULATE_SHARPEN,
+         getPipelinePermutationFlags(contextFlags, FFX_FSR3UPSCALER_PASS_ACCUMULATE_SHARPEN, supportedFP16, canForceWave64, useLut),
+         &pipelineDescription, context->effectContextId, &context->pipelineAccumulateSharpen));
+ 
+-    wcscpy_s(pipelineDescription.name, L"FSR3-SHADING-CHANGE-PYRAMID");
++    copyBindingName(pipelineDescription.name, L"FSR3-SHADING-CHANGE-PYRAMID");
+     FFX_VALIDATE(context->contextDescription.backendInterface.fpCreatePipeline(&context->contextDescription.backendInterface, FFX_EFFECT_FSR3UPSCALER, FFX_FSR3UPSCALER_PASS_SHADING_CHANGE_PYRAMID,
+         getPipelinePermutationFlags(contextFlags, FFX_FSR3UPSCALER_PASS_SHADING_CHANGE_PYRAMID, supportedFP16, canForceWave64, useLut),
+         &pipelineDescription, context->effectContextId, &context->pipelineShadingChangePyramid));
+ 
+-    wcscpy_s(pipelineDescription.name, L"FSR3-LUMA-INSTABILITY");
++    copyBindingName(pipelineDescription.name, L"FSR3-LUMA-INSTABILITY");
+     FFX_VALIDATE(context->contextDescription.backendInterface.fpCreatePipeline(&context->contextDescription.backendInterface, FFX_EFFECT_FSR3UPSCALER, FFX_FSR3UPSCALER_PASS_LUMA_INSTABILITY,
+         getPipelinePermutationFlags(contextFlags, FFX_FSR3UPSCALER_PASS_LUMA_INSTABILITY, supportedFP16, canForceWave64, useLut),
+         &pipelineDescription, context->effectContextId, &context->pipelineLumaInstability));
+ 
+-    wcscpy_s(pipelineDescription.name, L"FSR3-DEBUG-VIEW");
++    copyBindingName(pipelineDescription.name, L"FSR3-DEBUG-VIEW");
+     FFX_VALIDATE(context->contextDescription.backendInterface.fpCreatePipeline(&context->contextDescription.backendInterface, FFX_EFFECT_FSR3UPSCALER, FFX_FSR3UPSCALER_PASS_DEBUG_VIEW,
+         getPipelinePermutationFlags(contextFlags, FFX_FSR3UPSCALER_PASS_DEBUG_VIEW, supportedFP16, canForceWave64, useLut),
+         &pipelineDescription, context->effectContextId, &context->pipelineDebugView));
+@@ -766,7 +779,7 @@
+         const FfxResourceInternal currentResource = context->srvResources[currentResourceId];
+         jobDescriptor.srvTextures[currentShaderResourceViewIndex].resource = currentResource;
+ #ifdef FFX_DEBUG
+-        wcscpy_s(jobDescriptor.srvTextures[currentShaderResourceViewIndex].name, pipeline->srvTextureBindings[currentShaderResourceViewIndex].name);
++        copyBindingName(jobDescriptor.srvTextures[currentShaderResourceViewIndex].name, pipeline->srvTextureBindings[currentShaderResourceViewIndex].name);
+ #endif
+     }
+ 
+@@ -774,7 +787,7 @@
+ 
+         const uint32_t currentResourceId = pipeline->uavTextureBindings[currentUnorderedAccessViewIndex].resourceIdentifier;
+ #ifdef FFX_DEBUG
+-        wcscpy_s(jobDescriptor.uavTextures[currentUnorderedAccessViewIndex].name, pipeline->uavTextureBindings[currentUnorderedAccessViewIndex].name);
++        copyBindingName(jobDescriptor.uavTextures[currentUnorderedAccessViewIndex].name, pipeline->uavTextureBindings[currentUnorderedAccessViewIndex].name);
+ #endif
+ 
+         if (currentResourceId >= FFX_FSR3UPSCALER_RESOURCE_IDENTIFIER_SPD_MIPS_LEVEL_0 && currentResourceId <= FFX_FSR3UPSCALER_RESOURCE_IDENTIFIER_SPD_MIPS_LEVEL_5)
+@@ -798,13 +811,13 @@
+ 
+     for (uint32_t currentRootConstantIndex = 0; currentRootConstantIndex < pipeline->constCount; ++currentRootConstantIndex) {
+ #ifdef FFX_DEBUG
+-        wcscpy_s( jobDescriptor.cbNames[currentRootConstantIndex], pipeline->constantBufferBindings[currentRootConstantIndex].name);
++        copyBindingName( jobDescriptor.cbNames[currentRootConstantIndex], pipeline->constantBufferBindings[currentRootConstantIndex].name);
+ #endif
+         jobDescriptor.cbs[currentRootConstantIndex] = context->constantBuffers[pipeline->constantBufferBindings[currentRootConstantIndex].resourceIdentifier];
+     }
+ 
+     FfxGpuJobDescription dispatchJob = { FFX_GPU_JOB_COMPUTE };
+-    wcscpy_s(dispatchJob.jobLabel, pipeline->name);
++    copyBindingName(dispatchJob.jobLabel, pipeline->name);
+     dispatchJob.computeJobDescriptor = jobDescriptor;
+ 
+     context->contextDescription.backendInterface.fpScheduleGpuJob(&context->contextDescription.backendInterface, &dispatchJob);
+@@ -848,17 +861,17 @@
+         const float clearValuesToZeroFloat[]{ 0.f, 0.f, 0.f, 0.f };
+         memcpy(clearJob.clearJobDescriptor.color, clearValuesToZeroFloat, 4 * sizeof(float));
+ 
+-        wcscpy_s(clearJob.jobLabel, L"Clear Accumulation 1");
++        copyBindingName(clearJob.jobLabel, L"Clear Accumulation 1");
+         clearJob.clearJobDescriptor.target = context->srvResources[FFX_FSR3UPSCALER_RESOURCE_IDENTIFIER_ACCUMULATION_1];
+         context->contextDescription.backendInterface.fpScheduleGpuJob(&context->contextDescription.backendInterface, &clearJob);
+-        wcscpy_s(clearJob.jobLabel, L"Clear Accumulation 2");
++        copyBindingName(clearJob.jobLabel, L"Clear Accumulation 2");
+         clearJob.clearJobDescriptor.target = context->srvResources[FFX_FSR3UPSCALER_RESOURCE_IDENTIFIER_ACCUMULATION_2];
+         context->contextDescription.backendInterface.fpScheduleGpuJob(&context->contextDescription.backendInterface, &clearJob);
+ 
+-        wcscpy_s(clearJob.jobLabel, L"Clear Temporal Luma 1");
++        copyBindingName(clearJob.jobLabel, L"Clear Temporal Luma 1");
+         clearJob.clearJobDescriptor.target = context->srvResources[FFX_FSR3UPSCALER_RESOURCE_IDENTIFIER_LUMA_1];
+         context->contextDescription.backendInterface.fpScheduleGpuJob(&context->contextDescription.backendInterface, &clearJob);
+-        wcscpy_s(clearJob.jobLabel, L"Clear Temporal Luma 2");
++        copyBindingName(clearJob.jobLabel, L"Clear Temporal Luma 2");
+         clearJob.clearJobDescriptor.target = context->srvResources[FFX_FSR3UPSCALER_RESOURCE_IDENTIFIER_LUMA_2];
+         context->contextDescription.backendInterface.fpScheduleGpuJob(&context->contextDescription.backendInterface, &clearJob);
+     }
+@@ -1043,14 +1056,14 @@
+     if (resetAccumulation) {
+ 
+         FfxGpuJobDescription clearJob = { FFX_GPU_JOB_CLEAR_FLOAT };
+-        wcscpy_s(clearJob.jobLabel, L"Clear Resource");
++        copyBindingName(clearJob.jobLabel, L"Clear Resource");
+ 
+         const float clearValuesToZeroFloat[]{ 0.f, 0.f, 0.f, 0.f };
+         memcpy(clearJob.clearJobDescriptor.color, clearValuesToZeroFloat, 4 * sizeof(float));
+         clearJob.clearJobDescriptor.target = context->srvResources[accumulationSrvResourceIndex];
+         context->contextDescription.backendInterface.fpScheduleGpuJob(&context->contextDescription.backendInterface, &clearJob);
+ 
+-        wcscpy_s(clearJob.jobLabel, L"Clear Scene Luminance");
++        copyBindingName(clearJob.jobLabel, L"Clear Scene Luminance");
+         clearJob.clearJobDescriptor.target = context->srvResources[FFX_FSR3UPSCALER_RESOURCE_IDENTIFIER_SPD_MIPS];
+         context->contextDescription.backendInterface.fpScheduleGpuJob(&context->contextDescription.backendInterface, &clearJob);
+ 
+@@ -1058,7 +1071,7 @@
+         {
+             const float clearValuesExposure[]{ -1.f, 1.f, 0.f, 0.f };
+             memcpy(clearJob.clearJobDescriptor.color, clearValuesExposure, 4 * sizeof(float));
+-            wcscpy_s(clearJob.jobLabel, L"Clear Frame Info");
++            copyBindingName(clearJob.jobLabel, L"Clear Frame Info");
+             clearJob.clearJobDescriptor.target = context->srvResources[FFX_FSR3UPSCALER_RESOURCE_IDENTIFIER_FRAME_INFO];
+             context->contextDescription.backendInterface.fpScheduleGpuJob(&context->contextDescription.backendInterface, &clearJob);
+         }
+@@ -1071,7 +1084,7 @@
+         const bool  bInverted = (context->contextDescription.flags & FFX_FSR3UPSCALER_ENABLE_DEPTH_INVERTED) == FFX_FSR3UPSCALER_ENABLE_DEPTH_INVERTED;
+         const float clearDepthValue[]{bInverted ? 0.f : 1.f, bInverted ? 0.f : 1.f, bInverted ? 0.f : 1.f, bInverted ? 0.f : 1.f};
+         memcpy(clearJob.clearJobDescriptor.color, clearDepthValue, 4 * sizeof(float));
+-        wcscpy_s(clearJob.jobLabel, L"Clear Reconstructed Previous Nearest Depth");
++        copyBindingName(clearJob.jobLabel, L"Clear Reconstructed Previous Nearest Depth");
+         clearJob.clearJobDescriptor.target = context->srvResources[FFX_FSR3UPSCALER_RESOURCE_IDENTIFIER_RECONSTRUCTED_PREVIOUS_NEAREST_DEPTH];
+         context->contextDescription.backendInterface.fpScheduleGpuJob(&context->contextDescription.backendInterface, &clearJob);
+     }
+@@ -1079,7 +1092,7 @@
+     // Suggested by Enduring to resolve issues with running FSR3 on console via the RHI backend in the plugin as this resource won't be cleared to 0 by default.
+ 	{
+ 		FfxGpuJobDescription clearJob = { FFX_GPU_JOB_CLEAR_FLOAT };
+-		wcscpy_s(clearJob.jobLabel, L"Clear Spd Atomic Count");
++		copyBindingName(clearJob.jobLabel, L"Clear Spd Atomic Count");
+ 		const float clearValuesToZeroFloat[]{ 0.f, 0.f, 0.f, 0.f };
+ 		memcpy(clearJob.clearJobDescriptor.color, clearValuesToZeroFloat, 4 * sizeof(float));
+ 		clearJob.clearJobDescriptor.target = context->uavResources[FFX_FSR3UPSCALER_RESOURCE_IDENTIFIER_SPD_ATOMIC_COUNT];
+@@ -1122,7 +1135,7 @@
+             context->uavResources[FFX_FSR3UPSCALER_RESOURCE_IDENTIFIER_FARTHEST_DEPTH_MIP1],
+             context->uavResources[FFX_FSR3UPSCALER_RESOURCE_IDENTIFIER_DILATED_REACTIVE_MASKS],
+         };
+-        for(int i = 0; i<_countof(aliasableResources); ++i)
++        for(int i = 0; i<std::size(aliasableResources); ++i)
+         {
+             FfxGpuJobDescription discardJob = { FFX_GPU_JOB_DISCARD };
+             discardJob.discardJobDescriptor.target = aliasableResources[i];
+@@ -1131,7 +1144,7 @@
+         // SPD counter needs to be cleared
+         {
+             FfxGpuJobDescription clearJob = { FFX_GPU_JOB_CLEAR_FLOAT };
+-            wcscpy_s(clearJob.jobLabel, L"Clear Spd Atomic Count");
++            copyBindingName(clearJob.jobLabel, L"Clear Spd Atomic Count");
+             const float clearValuesToZeroFloat[]{ 0.f, 0.f, 0.f, 0.f };
+             memcpy(clearJob.clearJobDescriptor.color, clearValuesToZeroFloat, 4 * sizeof(float));
+             clearJob.clearJobDescriptor.target = context->uavResources[FFX_FSR3UPSCALER_RESOURCE_IDENTIFIER_SPD_MIPS];
+@@ -1383,9 +1396,9 @@
+     jobDescriptor.uavTextures[0].resource = contextPrivate->uavResources[FFX_FSR3UPSCALER_RESOURCE_IDENTIFIER_AUTOREACTIVE];
+ 
+ #ifdef FFX_DEBUG
+-    wcscpy_s(jobDescriptor.srvTextures[0].name, pipeline->srvTextureBindings[0].name);
+-    wcscpy_s(jobDescriptor.srvTextures[1].name, pipeline->srvTextureBindings[1].name);
+-    wcscpy_s(jobDescriptor.uavTextures[0].name, pipeline->uavTextureBindings[0].name);
++    copyBindingName(jobDescriptor.srvTextures[0].name, pipeline->srvTextureBindings[0].name);
++    copyBindingName(jobDescriptor.srvTextures[1].name, pipeline->srvTextureBindings[1].name);
++    copyBindingName(jobDescriptor.uavTextures[0].name, pipeline->uavTextureBindings[0].name);
+ #endif
+ 
+     jobDescriptor.dimensions[0] = dispatchSrcX;
+@@ -1399,7 +1412,7 @@
+         const FfxResourceInternal currentResource = contextPrivate->srvResources[currentResourceId];
+         jobDescriptor.srvTextures[currentShaderResourceViewIndex].resource = currentResource;
+ #ifdef FFX_DEBUG
+-        wcscpy_s(jobDescriptor.srvTextures[currentShaderResourceViewIndex].name, pipeline->srvTextureBindings[currentShaderResourceViewIndex].name);
++        copyBindingName(jobDescriptor.srvTextures[currentShaderResourceViewIndex].name, pipeline->srvTextureBindings[currentShaderResourceViewIndex].name);
+ #endif
+     }
+ 
+@@ -1414,7 +1427,7 @@
+     for (uint32_t currentRootConstantIndex = 0; currentRootConstantIndex < pipeline->constCount; ++currentRootConstantIndex)
+     {
+ #ifdef FFX_DEBUG
+-        wcscpy_s(jobDescriptor.cbNames[currentRootConstantIndex], pipeline->constantBufferBindings[currentRootConstantIndex].name);
++        copyBindingName(jobDescriptor.cbNames[currentRootConstantIndex], pipeline->constantBufferBindings[currentRootConstantIndex].name);
+ #endif
+         jobDescriptor.cbs[currentRootConstantIndex] = contextPrivate->constantBuffers[pipeline->constantBufferBindings[currentRootConstantIndex].resourceIdentifier];
+     }

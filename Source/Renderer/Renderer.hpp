@@ -63,6 +63,7 @@ struct RendererConfig
     ViewFlags viewFlags{kRasterRTFeatures};
     MaterialFlags materialFlags{0u};
     CullFlags cullFlags{CullFlagsBits::Frustum | CullFlagsBits::Occlusion | CullFlagsBits::Backface};
+    bool temporalReconstruction{}; // Use projection jitter and animated coverage for temporal reconstruction.
     RHIExtent2D renderExtent{0u, 0u};
     PTSampler ptSampler{PTSampler::Sobol};
     LightSampler lightSamplerMode{LightSampler::BVH};
@@ -298,6 +299,7 @@ struct RendererOutputs
     ResourceHandle debugOutput{kInvalidHandle};
     ResourceHandle globalUBO{kInvalidHandle}; // Camera and scene parameters used by this view.
     ResourceHandle motionVectors{kInvalidHandle}; // Optional RG16F scene motion, shared with postprocessing.
+    ResourceHandle reactiveMask{kInvalidHandle}; // Optional R8 UNORM reactivity at the visibility resolution.
     RendererKind kind{RendererKind::Raster};
 };
 

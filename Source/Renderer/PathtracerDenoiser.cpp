@@ -2,10 +2,7 @@
 #include <Core/MemoryMapped.hpp>
 #include <NRD.h>
 #include <algorithm>
-#include <array>
 #include <cstring>
-#include <tuple>
-#include <vector>
 
 namespace
 {
@@ -80,12 +77,12 @@ namespace
         {
             DescriptorSet resources;
             DescriptorSet constants;
-            std::vector<RHITextureView*> boundViews;
+            Vector<RHITextureView*> boundViews{GLOBAL_ALLOC};
         };
         struct Frame
         {
             RHIDeviceScopedHandle<RHIBuffer> constants;
-            std::vector<DispatchSets> dispatches;
+            Vector<DispatchSets> dispatches{GLOBAL_ALLOC};
         };
 
         GPUScene const& scene;
@@ -98,13 +95,13 @@ namespace
         nrd::Instance* instance{};
         nrd::InstanceDesc const* desc{};
         nrd::SPIRVBindingOffsets offsets{};
-        std::array<Texture, size_t(Resource::MAX_NUM)> external{};
-        std::vector<Texture> permanent, transient;
+        Array<Texture, size_t(Resource::MAX_NUM)> external{};
+        Vector<Texture> permanent, transient;
         RHIDeviceHandle<RHIDeviceDescriptorSetLayout> resourceLayout, constantLayout;
         RHIDeviceScopedHandle<RHIDeviceDescriptorPool> descriptorPool;
-        std::array<RHIDeviceScopedHandle<RHIDeviceSampler>, size_t(nrd::Sampler::MAX_NUM)> samplers{};
-        std::vector<RHIDeviceHandle<RHIPipelineState>> pipelines;
-        std::vector<Frame> frames;
+        Array<RHIDeviceScopedHandle<RHIDeviceSampler>, size_t(nrd::Sampler::MAX_NUM)> samplers{};
+        Vector<RHIDeviceHandle<RHIPipelineState>> pipelines;
+        Vector<Frame> frames;
         size_t constantStride{};
         RendererUBO previous{};
         uint64_t previousSceneHistoryKey{};
@@ -129,9 +126,9 @@ namespace
             auto const& limits = desc->descriptorPoolDesc;
             using Binding = RHIDeviceDescriptorSetLayoutDesc::Binding;
             // Unused Vulkan binding numbers have descriptorCount = 0.
-            auto layout = [&](std::initializer_list<std::tuple<uint32_t, uint32_t, RHIDescriptorType>> ranges)
+            auto layout = [&](std::initializer_list<Tuple<uint32_t, uint32_t, RHIDescriptorType>> ranges)
             {
-                std::vector<Binding> bindings;
+                Vector<Binding> bindings(r->GetAllocator());
                 for (auto [base, count, type] : ranges)
                 {
                     bindings.resize(std::max(bindings.size(), size_t(base + count)), Binding{.count = 0});
@@ -265,10 +262,10 @@ namespace
         }
 
     public:
-        RelaxPass(GPUScene const& scene, RendererUBO const* globals, RendererConfig const& config, RelaxGuides guides,
+        RelaxPass(Allocator* allocator, GPUScene const& scene, RendererUBO const* globals, RendererConfig const& config, RelaxGuides guides,
                   RendererOutputs inputs, ResourceHandle diffuse, ResourceHandle specular, RelaxCamera camera) :
             scene(scene), globals(globals), config(config), camera(camera), guides(guides), inputs(inputs), diffuseOutput(diffuse),
-            specularOutput(specular)
+            specularOutput(specular), permanent(allocator), transient(allocator), pipelines(allocator), frames(allocator)
         {
         }
         ~RelaxPass() override
@@ -356,12 +353,13 @@ namespace
 
             nrd::CommonSettings settings{};
             float4x4 lightingGrid{1.0f};
+            float2 step{1.0f};
             bool const reduced = !raster && PTLightingStepY(config.ptLightingSampling) > 1u;
             if (reduced)
             {
                 // A RELAX texel q represents render pixel q * step. Align both pixel centers
                 // and account for the partial final row or column at odd render extents.
-                const float2 step{PTLightingStepX(config.ptLightingSampling), PTLightingStepY(config.ptLightingSampling)};
+                step = float2{PTLightingStepX(config.ptLightingSampling), PTLightingStepY(config.ptLightingSampling)};
                 const float2 gridSize = step * float2(inputs.extent.x, inputs.extent.y);
                 const float2 scale = float2(globals->fbWidth, globals->fbHeight) / gridSize;
                 const float2 offset = scale - 1.0f + (step - 1.0f) / gridSize;
@@ -379,9 +377,6 @@ namespace
                     unjitter[3][0] = -ubo.rasterJitterNDC.x;
                     unjitter[3][1] = -ubo.rasterJitterNDC.y;
                     proj = unjitter * ubo.proj;
-                    // NRD expects the sample offset in top-left-origin pixel coordinates.
-                    jitter[0] = -ubo.rasterJitterNDC.x * ubo.fbWidth * 0.5f;
-                    jitter[1] = ubo.rasterJitterNDC.y * ubo.fbHeight * 0.5f;
                 }
                 else if (ubo.cameraProjection == to_integer(CameraProjection::Orthographic))
                     proj = ubo.proj;
@@ -395,6 +390,12 @@ namespace
                 }
                 if (reduced)
                     proj = lightingGrid * proj;
+                if (raster || config.temporalReconstruction)
+                {
+                    // NRD wants the primary sample offset in top-left-origin denoiser pixels.
+                    jitter[0] = -ubo.rasterJitterNDC.x * ubo.fbWidth * 0.5f / step.x;
+                    jitter[1] = ubo.rasterJitterNDC.y * ubo.fbHeight * 0.5f / step.y;
+                }
                 std::memcpy(projection, &proj[0][0], sizeof(proj));
                 std::memcpy(view, &ubo.view[0][0], sizeof(ubo.view));
             };
@@ -514,7 +515,7 @@ void BuildRelaxPass(Renderer* renderer, GPUScene const& scene, RendererUBO const
     auto const input = signals;
     signals.diffuse = CreateTexture(renderer, "RELAX Diffuse", input.extent, input.aovFormat);
     signals.specular = CreateTexture(renderer, "RELAX Specular", input.extent, input.aovFormat);
-    renderer->CreatePassImpl<RelaxPass>("NRD RELAX", RHIDeviceQueueType::Graphics, 0, scene, globals, cfg, guides, input,
+    renderer->CreatePassImpl<RelaxPass>("NRD RELAX", RHIDeviceQueueType::Graphics, 0, renderer->GetAllocator(), scene, globals, cfg, guides, input,
                                         signals.diffuse, signals.specular, camera);
 }
 

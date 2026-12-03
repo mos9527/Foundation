@@ -1,7 +1,6 @@
 #pragma once
 #include <RHICore/Swapchain.hpp>
 #include <chrono>
-#include <vector>
 
 using namespace Foundation;
 using namespace RHI;

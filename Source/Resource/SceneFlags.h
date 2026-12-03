@@ -124,14 +124,15 @@ SHARED_BITMASK_ENUM_BEGIN(PTCompileOptions, uint32_t)
     ForceTextureLOD0 = 1u << 3,
     LightSamplerUniform = 1u << 4,
     EnergyCompensation = 1u << 5,
-    DenoiserGuides = 1u << 6
+    DenoiserGuides = 1u << 6,
+    TemporalReconstruction = 1u << 7
 SHARED_BITMASK_ENUM_END()
 
 // The upper bits of the trace specialization constant carry PTLightingSampling.
 #ifdef __cplusplus
-inline constexpr uint32_t kPTLightingSamplingShift = 7;
+inline constexpr uint32_t kPTLightingSamplingShift = 8;
 #else
-public static const uint32_t kPTLightingSamplingShift = 7;
+public static const uint32_t kPTLightingSamplingShift = 8;
 #endif
 
 SHARED_ENUM_BEGIN(GSInstanceMotionState, uint32_t)

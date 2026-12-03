@@ -9,7 +9,6 @@
 #include <cstdio>
 #include <exception>
 #include <filesystem>
-#include <optional>
 #include <SDL3/SDL_iostream.h>
 #include <stb_image_write.h>
 

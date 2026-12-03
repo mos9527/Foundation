@@ -116,6 +116,8 @@ namespace Foundation::RHI
             /// will be used.
             size_t size = kFullSize;
         };
+        virtual RHICommandList& ClearColorImage(RHITexture* image, RHITextureLayout layout, RHIClearColor color,
+                                                RHITextureSubresourceRange range) = 0;
         virtual RHICommandList& FillBuffer(RHIBuffer* buffer, uint32_t value, size_t offset = 0,
                                            size_t size = kFullSize) = 0;
         virtual RHICommandList& CopyBuffer(RHIBuffer* src_buffer, RHIBuffer* dst_buffer,

@@ -1,7 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <functional>
-#include <string_view>
+#include "Container.hpp"
 #include "Hash.hpp"
 
 namespace Foundation::Core {
@@ -47,7 +47,7 @@ namespace Foundation::Core {
 
         [[nodiscard]] static FUUID Generate();
         [[nodiscard]] static FUUID FromBytes(const void* data, size_t size);
-        [[nodiscard]] static FUUID FromString(std::string_view s) { return FromBytes(s.data(), s.size()); }
+        [[nodiscard]] static FUUID FromString(StringView s) { return FromBytes(s.data(), s.size()); }
 
         // RFC 9562 canonical 8-4-4-4-12 lowercase hex; writes "nil" when @ref IsNil().
         [[nodiscard]] char const* Format(char* buf, size_t bufSize) const noexcept;

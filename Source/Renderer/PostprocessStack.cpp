@@ -33,7 +33,8 @@ ColorTarget ColorPass(Renderer* renderer, StringView name, RHIExtent2D extent, R
 
 ColorTarget CurrentColor(FeatureContext const& ctx)
 {
-    return {ctx.color, ctx.outputs.extent, {.format = ctx.outputs.aovFormat, .range = RHITextureSubresourceRange::Create()}};
+    return {ctx.color, ctx.colorExtent.x ? ctx.colorExtent : ctx.outputs.extent,
+            {.format = ctx.outputs.aovFormat, .range = RHITextureSubresourceRange::Create()}};
 }
 
 void BuildCameraMeter(FeatureContext& ctx, void const* data)
@@ -176,6 +177,7 @@ void BuildStack(FeatureContext& ctx, Span<const Feature> features)
         return;
     BuildRenderFeatures(ctx, InjectionPoint::AfterRenderer, features, ctx.outputs.kind);
     BuildRenderFeatures(ctx, InjectionPoint::BeforeTonemapping, features, ctx.outputs.kind);
+    BuildRenderFeatures(ctx, InjectionPoint::Reconstruction, features, ctx.outputs.kind);
     BuildRenderFeatures(ctx, InjectionPoint::PrepareDisplay, features, ctx.outputs.kind);
 }
 

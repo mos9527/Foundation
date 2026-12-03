@@ -5,7 +5,7 @@
 #include <limits>
 #include <nanovdb/io/IO.h>
 #include <nanovdb/math/SampleFromVoxels.h>
-#include <vector>
+#include <string>
 
 namespace fs = std::filesystem;
 namespace
@@ -34,7 +34,7 @@ namespace
 
     void Bake(fs::path const& input, char const* name, uint32_t maxResolution, DensityBakeSink const& sink, std::atomic_bool const* cancel)
     {
-        std::vector<fs::path> files;
+        Vector<fs::path> files{GLOBAL_ALLOC};
         bool sequence = fs::is_directory(input);
         if (sequence)
         {
@@ -131,7 +131,7 @@ namespace
     }
 } // namespace
 
-bool ListVolumeDensityGrids(fs::path const& input, std::vector<std::string>& grids, std::string& error)
+bool ListVolumeDensityGrids(fs::path const& input, Vector<String>& grids, String& error)
 {
     try
     {
@@ -143,7 +143,7 @@ bool ListVolumeDensityGrids(fs::path const& input, std::vector<std::string>& gri
         auto record = [&](auto const& info)
         {
             if (info.gridType == nanovdb::GridType::Float && info.gridClass != nanovdb::GridClass::LevelSet)
-                grids.push_back(info.gridName);
+                grids.emplace_back(info.gridName);
         };
         if (header.isValid() && header.version.isCompatible())
         {
@@ -180,7 +180,7 @@ bool ListVolumeDensityGrids(fs::path const& input, std::vector<std::string>& gri
 }
 
 bool BakeVolumeDensity(fs::path const& input, char const* grid, uint32_t maxResolution, DensityBakeSink const& sink,
-                       std::string& error, std::atomic_bool const* cancel)
+                       String& error, std::atomic_bool const* cancel)
 {
     try
     {
@@ -198,8 +198,8 @@ bool Asset::ImportNanoVDB(char const* path, VolumeImportOptions const& options, 
                           String& error, VolumeGridSelection* selection, std::atomic_bool const* cancel)
 {
     const auto file = std::filesystem::u8path(path);
-    std::vector<std::string> names;
-    std::string message;
+    Vector<String> names{GLOBAL_ALLOC};
+    String message;
     if (!ListVolumeDensityGrids(file, names, message))
     {
         error = Format("Could not import {}. {}", path, message.c_str());
@@ -231,9 +231,7 @@ bool Asset::ImportNanoVDB(char const* path, VolumeImportOptions const& options, 
     }
     if (selection)
     {
-        selection->grids.clear();
-        for (auto const& name : names)
-            selection->grids.emplace_back(name.c_str());
+        selection->grids = std::move(names);
         selection->selected = std::move(grid);
     }
     out = std::move(incoming);
