@@ -1,4 +1,5 @@
-FetchContent_MakeAvailable(meshoptimizer bc7enc)
+FetchContent_MakeAvailable(meshoptimizer bc7enc stb)
+include("${FOUNDATION_ROOT_DIR}/ThirdParty/stb.cmake")
 add_library(Foundation_AssetImporter STATIC Gltf.cpp Curve.cpp Mesh.cpp Texture.cpp "${bc7enc_SOURCE_DIR}/bc7enc.c")
 target_link_libraries(Foundation_AssetImporter PUBLIC Foundation_Asset PRIVATE cgltf meshoptimizer ThirdParty_STB)
 target_include_directories(Foundation_AssetImporter PRIVATE "${meshoptimizer_SOURCE_DIR}/demo" "${bc7enc_SOURCE_DIR}")

@@ -96,6 +96,8 @@ struct FTexture : FTextureHeader
     FTexture EncodeBC7(Allocator* alloc = GLOBAL_ALLOC) const;
 };
 
+void LoadDDS(FTexture& texture, StringView path);
+
 float4 SampleF32Bilinear(Span<const float4> mip, uint32_t mipW, uint32_t mipH, float u, float v);
 float4 SampleF32Trilinear(const float4* const* mips, const uint32_t* mipW, const uint32_t* mipH, uint32_t mipCount,
                           float u, float v, float mip);

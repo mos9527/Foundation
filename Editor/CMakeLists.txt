@@ -3,7 +3,8 @@ FetchContent_Declare(imguizmo
     GIT_REPOSITORY https://github.com/hrydgard/ImGuizmo
     GIT_TAG 5088891e308f14556c6c961aac1be79e1fc1850f
 )
-FetchContent_MakeAvailable(imguizmo)
+FetchContent_MakeAvailable(imguizmo stb)
+include("${FOUNDATION_ROOT_DIR}/ThirdParty/stb.cmake")
 add_executable(Editor WIN32
     Main.cpp AssetLoad.cpp Scene.cpp Import.cpp View.cpp Workspace.cpp Hierarchy.cpp Timeline.cpp Inspector.cpp Analysis.cpp
     Style.cpp Shading.cpp Console.cpp Diagnostics.cpp SceneIcons.cpp LightGizmos.cpp Navigation.cpp RenderImage.cpp

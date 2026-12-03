@@ -1,14 +1,9 @@
 #include "Texture.hpp"
 #include <bc7enc.h>
 #include <mutex>
-#include <stb_image_write.h>
-void LoadDDS(FTexture& texture, StringView path)
-{
-    MemoryMappedFile file(path, MemoryMappedAccess::ReadOnly);
-    MemoryReader reader(file.Bytes());
-    FDeserialize(reader, texture);
-}
 #include <stb_image.h>
+#include <stb_image_write.h>
+
 void LoadRGBA8(FTexture& texture, StringView path, bool gamma)
 {
     int width, height, channels;

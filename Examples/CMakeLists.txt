@@ -1,7 +1,8 @@
 cmake_minimum_required(VERSION 3.26)
 
 include(FetchContent)
-FetchContent_MakeAvailable(argh)
+FetchContent_MakeAvailable(argh stb)
+include("${FOUNDATION_ROOT_DIR}/ThirdParty/stb.cmake")
 
 add_subdirectory(Shaders)
 add_subdirectory(Samples)

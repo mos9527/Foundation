@@ -6,6 +6,14 @@ FTexture::FTexture(Allocator* alloc) : bytes(alloc)
 {
     magic = DDS_MAGIC;
 }
+
+void LoadDDS(FTexture& texture, StringView path)
+{
+    MemoryMappedFile file(path, MemoryMappedAccess::ReadOnly);
+    MemoryReader reader(file.Bytes());
+    FDeserialize(reader, texture);
+}
+
 void FTexture::Initialize(RHIResourceFormat format, RHITextureDimension dimension, uint32_t width, uint32_t height,
                           uint32_t depth, uint32_t mipCount, uint32_t layerCount)
 {

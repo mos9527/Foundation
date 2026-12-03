@@ -1,4 +1,3 @@
-#include <Asset/Importer/Texture.hpp>
 // GPUScene fog from static baked frames or two CPU-updated 3D textures.
 // --source=static|dynamic|mixed, --frame=0.5, --fps=4. --density-dds accepts a 3D DDS or
 // a directory of lexically ordered frames. Captures hold the requested frame while accumulating.
@@ -8,6 +7,7 @@
 // Progressive: --spp (per frame), --bounces, --fog-shadow-samples.
 // --emission scales a warm glow. --no-lights turns off the sun and environment. --albedo scales scattering (0..1).
 #include <Renderer/GPUScene.hpp>
+#include <Resource/Texture.hpp>
 #include <Asset/Importer/VolumeDensityBake.hpp>
 #include <argh.h>
 #include <cstring>

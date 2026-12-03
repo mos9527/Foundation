@@ -2,7 +2,6 @@
 #include "SceneIcons.hpp"
 #include <Fonts/PlexSansIcon.h>
 #include <RenderCore/ImmediateContext.hpp>
-#include <Renderer/Texture.hpp>
 
 namespace Editor
 {
