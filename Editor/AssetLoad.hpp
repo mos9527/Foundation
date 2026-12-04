@@ -29,7 +29,8 @@ namespace Editor
             Volume,
             Rebake,
             Environment,
-            Primitive
+            Primitive,
+            Restore
         };
         Kind kind;
         String path;
@@ -37,6 +38,13 @@ namespace Editor
         PrimitiveType primitive{};
         UVSphereSettings sphere;
         uint64_t document{};
+        uint64_t targetID{};
+        int historyDirection{};
+        SharedPtr<const FTexture> previousDensity;
+        bool authoredFile{};
+        bool keepEnvironment{};
+        // During a history restore these resources still belong to the published scene.
+        Vector<TextureHandle> retainedTextures{GLOBAL_ALLOC};
         uint64_t firstLogLine{};
         int targetNode{-1};
         JobHandle job;
@@ -57,6 +65,7 @@ namespace Editor
             Vector<unsigned char> bytes{GLOBAL_ALLOC};
             FSerializedMesh mesh{GLOBAL_ALLOC};
             FSerializedCurve curve{};
+            bool retained{};
         };
         Vector<Texture> textures{GLOBAL_ALLOC};
         Vector<Geometry> geometry{GLOBAL_ALLOC};

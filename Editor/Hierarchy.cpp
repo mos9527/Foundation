@@ -380,7 +380,7 @@ namespace Editor
         if (moved >= 0 && scene->Reparent(moved, newParent))
         {
             SelectNode(moved, false);
-            dirty = true;
+            Edited("Reparent Subtree", Fields(Section::Order) | Fields(Section::Nodes));
         }
         if (ImGui::IsMouseReleased(ImGuiMouseButton_Right) && !ImGui::IsMouseDragPastThreshold(ImGuiMouseButton_Right) &&
             (hoveredNode >= 0 || overBackground || ImGui::IsItemHovered()))

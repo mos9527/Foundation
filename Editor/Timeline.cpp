@@ -156,7 +156,7 @@ namespace Editor
                     auto& tr = scene->tracks[i];
                     ImGui::PushID(i);
                     ImGui::SetCursorScreenPos({origin.x, top + 2});
-                    dirty |= ImGui::Checkbox("##Mute", &tr.mute);
+                    EditValue(ImGui::Checkbox("##Mute", &tr.mute), "Mute Track", Section::Tracks);
                     if (ImGui::IsItemHovered())
                         ImGui::SetTooltip("Mute track");
                     draw->PushClipRect({origin.x + 25, top}, {left - 3, top + height}, true);

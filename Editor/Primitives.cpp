@@ -104,6 +104,7 @@ namespace Editor
         auto load = ConstructUnique<AssetLoad>(GLOBAL_ALLOC, AssetLoad::Kind::Primitive, names[int(type)]);
         load->document = documentGeneration;
         load->targetNode = selected;
+        if (selected >= 0) load->targetID = scene->nodes[selected].documentID;
         load->primitive = type;
         if (type == PrimitiveType::UVSphere)
             sphereDraft = std::move(load);

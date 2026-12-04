@@ -92,6 +92,7 @@ namespace Editor
     {
         scene = ConstructUnique<Scene>(GLOBAL_ALLOC, device.Get(), jobs.get());
         scene->name = "Untitled";
+        ResetDocument();
         scene->Commit();
         scene->sceneIconTexture = scene->gpu->GetTexture2DPool()->Allocate(sceneIcons.view.Get());
         ConfigureViews(false);
@@ -112,6 +113,9 @@ namespace Editor
         prepare.reset();
         environmentHandles = {};
         editingLens = nullptr;
+        history = {};
+        editFields = 0;
+        documentPath.clear();
         scene.reset();
         ++documentGeneration;
         LOG(Editor, LogInfo, "Released outgoing scene and viewport GPU resources");
@@ -204,7 +208,9 @@ namespace Editor
             resize = true;
             return;
         }
-        bool loadingOnly = viewCheckpoint || !scene || (!loads.empty() && loads.front()->kind == AssetLoad::Kind::Open);
+        bool loadingOnly = viewCheckpoint || !scene ||
+            std::any_of(loads.begin(), loads.end(), [](auto const& load)
+                        { return load->kind == AssetLoad::Kind::Open || load->kind == AssetLoad::Kind::Restore; });
         if (playing && !still && !loadingOnly)
         {
             float& time = solo ? clipTime : playhead;
@@ -239,7 +245,10 @@ namespace Editor
         for (auto& [id, v] : views)
             v.visible = false;
         if (!loadingOnly)
+        {
             Draw();
+            FinishGesture();
+        }
         DrawLoading();
         bool changedPose = dirty;
         if (dirty && !loadingOnly)
@@ -364,6 +373,13 @@ int main(int argc, char** argv)
             if (e.type == SDL_EVENT_USER && e.user.code == Editor::imagePathEvent)
             {
                 editor.SaveImageRender(static_cast<const char*>(e.user.data1), int(reinterpret_cast<intptr_t>(e.user.data2)));
+                SDL_free(e.user.data1);
+            }
+            if (e.type == SDL_EVENT_USER && e.user.code == Editor::saveDocumentEvent)
+            {
+                if (uintptr_t(e.user.data2) == editor.documentGeneration &&
+                    editor.CanExecute(Editor::Workspace::DocumentCommand::Save))
+                    editor.SaveDocument(static_cast<const char*>(e.user.data1));
                 SDL_free(e.user.data1);
             }
             if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)

@@ -1,0 +1,156 @@
+#pragma once
+#include <bit>
+#include <cstring>
+#include "Document.hpp"
+
+namespace Editor::DocumentIO
+{
+    // The desktop format uses little-endian fixed-width scalars and explicitly ordered fields.
+    static_assert(std::endian::native == std::endian::little && sizeof(int) == 4);
+    class Writer
+    {
+    public:
+        std::vector<uint8_t>& bytes;
+        void raw(void const* src, size_t size)
+        {
+            if (size)
+            {
+                auto* p = static_cast<uint8_t const*>(src);
+                bytes.insert(bytes.end(), p, p + size);
+            }
+        }
+        template <class T>
+        void field(T const& value)
+        {
+            static_assert(std::is_trivially_copyable_v<T>);
+            raw(&value, sizeof(value));
+        }
+        void field(bool value) { field(uint8_t(value)); }
+        template <class T>
+        void array(T const& v)
+        {
+            static_assert(std::is_trivially_copyable_v<typename T::value_type>);
+            field(uint64_t(v.size()));
+            raw(v.data(), v.size() * sizeof(typename T::value_type));
+        }
+        void field(String const& s) { array(s); }
+        template <class T, class Fn>
+        void list(T& v, Fn item)
+        {
+            field(uint64_t(v.size()));
+            for (auto& element : v)
+                item(element);
+        }
+        template <class... T>
+        void operator()(T const&... values)
+        {
+            (field(values), ...);
+        }
+        template <class... T>
+        void named(StringView, T const&... values)
+        {
+            (*this)(values...);
+        }
+        template <class Fn>
+        void group(StringView, Fn fn)
+        {
+            fn();
+        }
+    };
+    class Reader
+    {
+    public:
+        Span<const uint8_t> bytes;
+        bool ok{true};
+        using FieldBytes = std::pair<StringView, Span<const uint8_t>>;
+        std::vector<FieldBytes>* description{};
+        bool Done() const { return ok && bytes.empty(); }
+        void raw(void* dst, size_t size)
+        {
+            if (!ok || size > bytes.size())
+            {
+                ok = false;
+                return;
+            }
+            if (size)
+                std::memcpy(dst, bytes.data(), size);
+            bytes = bytes.subspan(size);
+        }
+        template <class T>
+        void field(T& value)
+        {
+            static_assert(std::is_trivially_copyable_v<T>);
+            raw(&value, sizeof(value));
+        }
+        void field(bool& value)
+        {
+            uint8_t b{};
+            field(b);
+            ok &= b <= 1;
+            value = b == 1;
+        }
+        template <class T>
+        void array(T& v)
+        {
+            using E = typename T::value_type;
+            static_assert(std::is_trivially_copyable_v<E>);
+            uint64_t count{};
+            field(count);
+            if (count > bytes.size() / sizeof(E))
+            {
+                ok = false;
+                return;
+            }
+            v.resize(size_t(count));
+            raw(v.data(), v.size() * sizeof(E));
+        }
+        void field(String& s) { array(s); }
+        template <class T, class Fn>
+        void list(T& v, Fn item)
+        {
+            uint64_t count{};
+            field(count);
+            if (count > bytes.size() || count > INT32_MAX)
+            {
+                ok = false;
+                return;
+            }
+            for (uint64_t i = 0; ok && i < count; ++i)
+                item(v.emplace_back());
+        }
+        template <class... T>
+        void operator()(T&... values)
+        {
+            (field(values), ...);
+        }
+        template <class Fn>
+        void group(StringView name, Fn fn)
+        {
+            auto start = bytes;
+            fn();
+            if (description && ok)
+                description->emplace_back(name, start.first(start.size() - bytes.size()));
+        }
+        template <class... T>
+        void named(StringView names, T&... values)
+        {
+            if (!description)
+            {
+                (*this)(values...);
+                return;
+            }
+            auto one = [&](auto& value)
+            {
+                auto comma = names.find(',');
+                auto name = names.substr(0, comma);
+                if (comma != StringView::npos)
+                    names.remove_prefix(comma + 1);
+                name.remove_prefix(name.find_first_not_of(' '));
+                if (auto dot = name.find('.'); dot != StringView::npos)
+                    name.remove_prefix(dot + 1);
+                group(name, [&] { field(value); });
+            };
+            (one(values), ...);
+        }
+    };
+} // namespace Editor::DocumentIO

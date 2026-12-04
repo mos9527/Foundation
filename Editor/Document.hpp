@@ -1,0 +1,86 @@
+#pragma once
+#include "Scene.hpp"
+
+namespace Editor
+{
+    // Order is part of the versioned document format. GPU slots and evaluated poses are transient.
+    enum class Section
+    {
+        Settings,
+        Order,
+        Nodes,
+        Skins,
+        Materials,
+        Textures,
+        Meshes,
+        Instances,
+        Volumes,
+        Cameras,
+        Lights,
+        Clips,
+        Tracks,
+        Count
+    };
+    using SectionMask = uint32_t;
+    constexpr SectionMask Fields(Section s) { return 1u << unsigned(s); }
+    constexpr SectionMask allFields = (1u << unsigned(Section::Count)) - 1;
+    struct DocumentRow
+    {
+        uint64_t id{};
+        std::vector<uint8_t> values;
+        SharedPtr<const Asset::Mesh> mesh;
+        SharedPtr<const FTexture> image;
+        bool operator==(DocumentRow const&) const = default;
+    };
+    using RowPtr = SharedPtr<const DocumentRow>;
+    using DocumentImage = std::array<std::vector<RowPtr>, size_t(Section::Count)>;
+    void CaptureDocument(SceneData& scene, uint64_t& nextID, DocumentImage& image, SectionMask fields);
+    bool DecodeDocument(DocumentImage const& image, SceneData& scene);
+    void ClearDocumentIDs(SceneData& scene);
+    bool SaveDocumentFile(char const* path, DocumentImage const& image, String& error);
+    bool LoadDocumentFile(char const* path, SceneData& scene, String& error);
+    bool IsDocumentPath(char const* path);
+
+    struct RecordChange
+    {
+        Section section;
+        size_t index;
+        RowPtr before, after;
+        // Empty for insertion/removal of an entire record.
+        std::vector<StringView> fields;
+    };
+    enum class ChangeOrigin
+    {
+        Edit,
+        Undo,
+        Redo
+    };
+    struct DocumentEdit
+    {
+        String label;
+        std::vector<RecordChange> changes;
+        uint64_t revision{};
+    };
+    bool ApplyPropertyEdit(SceneData& scene, DocumentEdit const& edit, bool forward);
+    class DocumentHistory
+    {
+    public:
+        void Reset(SceneData& scene);
+        bool Commit(SceneData& scene, String label, SectionMask fields);
+        DocumentEdit const* Step(bool redo) const;
+        DocumentImage Destination(bool redo) const;
+        void Accept(bool redo);
+        void MarkSaved() { saved = Revision(); }
+        bool Modified() const { return saved != Revision(); }
+        DocumentImage const& Current() const { return current; }
+        // Synchronous observers may inspect stable IDs, authored record fields and edit origin.
+        std::function<void(DocumentEdit const&, ChangeOrigin)> changed;
+
+    private:
+        uint64_t Revision() const { return cursor ? entries[cursor - 1].revision : 0; }
+        DocumentImage current;
+        std::vector<DocumentEdit> entries;
+        size_t cursor{};
+        uint64_t nextID{1}, nextRevision{1}, saved{};
+    };
+} // namespace Editor

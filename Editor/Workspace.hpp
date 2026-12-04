@@ -2,10 +2,11 @@
 #include <RHIVulkan/Application.hpp>
 #include <RenderCore/Presenter.hpp>
 #include <SDL3/SDL.h>
+#include "AssetLoad.hpp"
 #include "Console.hpp"
+#include "Document.hpp"
 #include "SceneIcons.hpp"
 #include "View.hpp"
-#include "AssetLoad.hpp"
 namespace Editor
 {
     enum FileEvent
@@ -14,7 +15,8 @@ namespace Editor
         appendSceneEvent,
         imagePathEvent,
         environmentPathEvent,
-        importVolumeEvent
+        importVolumeEvent,
+        saveDocumentEvent
     };
     void RequestOpen(SDL_Window* window, FileEvent event = openSceneEvent);
     enum class PropertiesTab
@@ -50,6 +52,50 @@ namespace Editor
             bool operator==(GraphFeatures const&) const = default;
         } graphFeatures;
         uint64_t documentGeneration{};
+        DocumentHistory history;
+        String documentPath, editLabel;
+        SectionMask editFields{};
+        bool suppressDrag{};
+        Optional<Transform> gizmoStart;
+        ImVec2 gizmoPress{};
+        uint64_t gizmoNode{};
+        void CheckLoadTargets(SceneData const& destination);
+        void Edited(char const* label, SectionMask fields);
+        void EditValue(bool changed, char const* label, Section section);
+        void FinishEdit();
+        void CancelEdit();
+        void FinishGesture();
+        enum class DocumentCommand
+        {
+            Undo,
+            Redo,
+            Save,
+            SaveAs
+        };
+        struct DocumentAction
+        {
+            DocumentCommand command;
+            char const *name, *menu, *shortcut, *macShortcut;
+            ImGuiKeyChord chord, alternate{};
+        };
+        static constexpr std::array<DocumentAction, 4> documentActions{{
+            {DocumentCommand::Undo, "Undo", "Edit", "Ctrl+Z", "Cmd+Z", ImGuiMod_Ctrl | ImGuiKey_Z},
+            {DocumentCommand::Redo, "Redo", "Edit", "Ctrl+Shift+Z / Ctrl+Y", "Cmd+Shift+Z",
+             ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z, ImGuiMod_Ctrl | ImGuiKey_Y},
+            {DocumentCommand::Save, "Save", "File", "Ctrl+S", "Cmd+S", ImGuiMod_Ctrl | ImGuiKey_S},
+            {DocumentCommand::SaveAs, "Save As...", "File", "Ctrl+Shift+S", "Cmd+Shift+S",
+             ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_S},
+        }};
+        String CommandLabel(DocumentCommand cmd) const;
+        void DrawDocumentMenu(StringView menu);
+        void UpdateDocumentTitle();
+        bool CanExecute(DocumentCommand cmd) const;
+        void Execute(DocumentCommand cmd);
+        void DocumentShortcuts();
+        void SaveDocument(char const* path);
+        void InstallDocument(SceneData&& data);
+        void RestoreDocument(DocumentImage const& image, int direction);
+        void ResetDocument(char const* path = "");
         size_t viewCheckpoint{};
         Array<TextureHandle, 3> environmentHandles{};
         void AdvanceLoads();

@@ -641,7 +641,8 @@ namespace Editor
                         cfg.lightSamplerMode = LightSampler(lightSampler);
                         v.rebuild = true;
                     }
-                    w.dirty |= ImGui::Checkbox("Emissive triangles in scene BVH", &w.scene->emissiveNEE);
+                    w.EditValue(ImGui::Checkbox("Emissive triangles in scene BVH", &w.scene->emissiveNEE),
+                                "Edit Emissive Sampling", Section::Settings);
                     ImGui::SetItemTooltip("Shared by all cameras using this scene.");
                     if (progressive)
                     {
@@ -898,14 +899,14 @@ namespace Editor
                 if (ImGui::Selectable("Solid color", !mapped) && mapped)
                 {
                     scene.useEnvironmentMap = false;
-                    w.dirty = true;
+                    w.Edited("Edit Environment", Fields(Section::Settings));
                 }
                 if (ImGui::Selectable("HDRI", mapped) && !mapped)
                 {
                     if (scene.environmentMap)
                     {
                         scene.useEnvironmentMap = true;
-                        w.dirty = true;
+                        w.Edited("Edit Environment", Fields(Section::Settings));
                     }
                     else
                         RequestOpen(w.window, environmentPathEvent);
@@ -913,13 +914,16 @@ namespace Editor
                 ImGui::EndCombo();
             }
             mapped = scene.environmentMap && scene.useEnvironmentMap;
-            w.dirty |= ColorProperty(mapped ? "Tint" : "Color", mapped ? scene.environmentTint : scene.environment);
+            w.EditValue(ColorProperty(mapped ? "Tint" : "Color", mapped ? scene.environmentTint : scene.environment),
+                        "Edit Environment", Section::Settings);
             UI::Property("Strength");
-            w.dirty |= ImGui::DragFloat("##strength", &scene.environmentPower, .05f, 0.f, FLT_MAX, "%.3f",
-                                        ImGuiSliderFlags_AlwaysClamp);
+            w.EditValue(ImGui::DragFloat("##strength", &scene.environmentPower, .05f, 0.f, FLT_MAX, "%.3f",
+                                         ImGuiSliderFlags_AlwaysClamp),
+                        "Edit Environment", Section::Settings);
             if (mapped)
             {
-                w.dirty |= FloatProperty("Azimuth", scene.environmentAzimuth, -360.f, 360.f, "%.1f deg");
+                w.EditValue(FloatProperty("Azimuth", scene.environmentAzimuth, -360.f, 360.f, "%.1f deg"),
+                            "Edit Environment", Section::Settings);
                 UI::Property("Map");
                 if (ImGui::Button("Replace HDRI..."))
                     RequestOpen(w.window, environmentPathEvent);
@@ -951,38 +955,49 @@ namespace Editor
             if (ImGui::Combo("##shader", &shader, "Principled\0Hair\0"))
             {
                 m.shaderBlockID = uint32_t(shader);
-                w.dirty = true;
+                w.Edited("Edit Material", Fields(Section::Materials));
             }
-            w.dirty |= ColorProperty("Base color", m.baseColorFactor);
+            w.EditValue(ColorProperty("Base color", m.baseColorFactor), "Edit Material", Section::Materials);
             UI::Property("Emission");
-            w.dirty |= ImGui::DragFloat3("##emission", &m.emissiveFactor.x, .01f, 0, FLT_MAX);
-            w.dirty |= FloatProperty("Normal scale", m.normalScale, -8, 8);
-            w.dirty |= FloatProperty("IOR", m.ior, 1, 3);
+            w.EditValue(ImGui::DragFloat3("##emission", &m.emissiveFactor.x, .01f, 0, FLT_MAX), "Edit Material",
+                        Section::Materials);
+            w.EditValue(FloatProperty("Normal scale", m.normalScale, -8, 8), "Edit Material", Section::Materials);
+            w.EditValue(FloatProperty("IOR", m.ior, 1, 3), "Edit Material", Section::Materials);
             if (!shader)
             {
-                w.dirty |= FloatProperty("Metallic", m.metallicFactor, 0, 1);
-                w.dirty |= FloatProperty("Roughness", m.roughnessFactor, 0, 1);
-                w.dirty |= FloatProperty("Transmission", m.transmissionFactor, 0, 1);
-                w.dirty |= FloatProperty("Specular", m.specularFactor, 0, 1);
-                w.dirty |= ColorProperty("Specular tint", m.specularColorFactor);
-                w.dirty |= FloatProperty("Anisotropy", m.anisotropyStrength, 0, 1);
+                w.EditValue(FloatProperty("Metallic", m.metallicFactor, 0, 1), "Edit Material", Section::Materials);
+                w.EditValue(FloatProperty("Roughness", m.roughnessFactor, 0, 1), "Edit Material", Section::Materials);
+                w.EditValue(FloatProperty("Transmission", m.transmissionFactor, 0, 1), "Edit Material",
+                            Section::Materials);
+                w.EditValue(FloatProperty("Specular", m.specularFactor, 0, 1), "Edit Material", Section::Materials);
+                w.EditValue(ColorProperty("Specular tint", m.specularColorFactor), "Edit Material", Section::Materials);
+                w.EditValue(FloatProperty("Anisotropy", m.anisotropyStrength, 0, 1), "Edit Material",
+                            Section::Materials);
                 UI::Property("Anisotropy rotation");
-                w.dirty |= ImGui::DragFloat("##rotation", &m.anisotropyRotation, .01f, 0, 0, "%.3f rad");
-                w.dirty |= ColorProperty("Sheen", m.sheenColorFactor);
-                w.dirty |= FloatProperty("Sheen roughness", m.sheenRoughnessFactor, 0, 1);
-                w.dirty |= FloatProperty("Clearcoat", m.clearcoatFactor, 0, 1);
-                w.dirty |= FloatProperty("Coat roughness", m.clearcoatRoughnessFactor, 0, 1);
-                w.dirty |= FloatProperty("Subsurface", m.subsurfaceFactor, 0, 1);
-                w.dirty |= ColorProperty("Subsurface tint", m.subsurfaceColor);
+                w.EditValue(ImGui::DragFloat("##rotation", &m.anisotropyRotation, .01f, 0, 0, "%.3f rad"),
+                            "Edit Material", Section::Materials);
+                w.EditValue(ColorProperty("Sheen", m.sheenColorFactor), "Edit Material", Section::Materials);
+                w.EditValue(FloatProperty("Sheen roughness", m.sheenRoughnessFactor, 0, 1), "Edit Material",
+                            Section::Materials);
+                w.EditValue(FloatProperty("Clearcoat", m.clearcoatFactor, 0, 1), "Edit Material", Section::Materials);
+                w.EditValue(FloatProperty("Coat roughness", m.clearcoatRoughnessFactor, 0, 1), "Edit Material",
+                            Section::Materials);
+                w.EditValue(FloatProperty("Subsurface", m.subsurfaceFactor, 0, 1), "Edit Material", Section::Materials);
+                w.EditValue(ColorProperty("Subsurface tint", m.subsurfaceColor), "Edit Material", Section::Materials);
                 UI::Property("Radius");
-                w.dirty |= ImGui::DragFloat3("##radius", &m.subsurfaceRadius.x, .001f, 0, FLT_MAX);
-                w.dirty |= FloatProperty("Subsurface scale", m.subsurfaceScale, 0, 1);
+                w.EditValue(ImGui::DragFloat3("##radius", &m.subsurfaceRadius.x, .001f, 0, FLT_MAX), "Edit Material",
+                            Section::Materials);
+                w.EditValue(FloatProperty("Subsurface scale", m.subsurfaceScale, 0, 1), "Edit Material",
+                            Section::Materials);
             }
             else
             {
-                w.dirty |= FloatProperty("Longitudinal roughness", m.hairBetaM, 0, 1);
-                w.dirty |= FloatProperty("Azimuthal roughness", m.hairBetaN, 0, 1);
-                w.dirty |= FloatProperty("Cuticle tilt", m.hairAlpha, -90, 90, "%.3f deg");
+                w.EditValue(FloatProperty("Longitudinal roughness", m.hairBetaM, 0, 1), "Edit Material",
+                            Section::Materials);
+                w.EditValue(FloatProperty("Azimuthal roughness", m.hairBetaN, 0, 1), "Edit Material",
+                            Section::Materials);
+                w.EditValue(FloatProperty("Cuticle tilt", m.hairAlpha, -90, 90, "%.3f deg"), "Edit Material",
+                            Section::Materials);
             }
             if (!w.scene->textures.empty() && ImGui::TreeNode("Texture slots"))
             {
@@ -996,13 +1011,13 @@ namespace Editor
                         if (ImGui::Selectable("None", index == UINT32_MAX))
                         {
                             index = UINT32_MAX;
-                            w.dirty = true;
+                            w.Edited("Edit Material", Fields(Section::Materials));
                         }
                         for (uint32_t i = 0; i < w.scene->textures.size(); ++i)
                             if (ImGui::Selectable(Format("Texture {}", i).c_str(), index == i))
                             {
                                 index = i;
-                                w.dirty = true;
+                                w.Edited("Edit Material", Fields(Section::Materials));
                             }
                         ImGui::EndCombo();
                     }
@@ -1053,19 +1068,22 @@ namespace Editor
             {
                 auto& m = volume.medium;
                 UI::Property("Density scale");
-                w.dirty |=
-                    ImGui::DragFloat("##density", &m.densityScale, .01f, 0, 1e6f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+                w.EditValue(
+                    ImGui::DragFloat("##density", &m.densityScale, .01f, 0, 1e6f, "%.3f", ImGuiSliderFlags_AlwaysClamp),
+                    "Edit Volume", Section::Volumes);
                 UI::Property("Scattering albedo");
-                w.dirty |= ImGui::ColorEdit3("##albedo", &m.albedo.x, ImGuiColorEditFlags_Float);
+                w.EditValue(ImGui::ColorEdit3("##albedo", &m.albedo.x, ImGuiColorEditFlags_Float), "Edit Volume",
+                            Section::Volumes);
                 UI::Property("Anisotropy");
-                w.dirty |=
-                    ImGui::SliderFloat("##phase", &m.anisotropy, -.99f, .99f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+                w.EditValue(
+                    ImGui::SliderFloat("##phase", &m.anisotropy, -.99f, .99f, "%.2f", ImGuiSliderFlags_AlwaysClamp),
+                    "Edit Volume", Section::Volumes);
                 UI::Property("Emission");
                 if (ImGui::ColorEdit3("##emission", &m.emissionColor.x,
                                       ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_Float))
                 {
                     m.emissionColor = max(m.emissionColor, float3(0));
-                    w.dirty = true;
+                    w.Edited("Edit Volume", Fields(Section::Volumes));
                 }
                 ImGui::SetItemTooltip("Linear RGB radiance per unit optical depth");
             }
@@ -1089,11 +1107,14 @@ namespace Editor
             {
                 for (int i = 0; i < int(volume.grids.size()); ++i)
                     if (ImGui::Selectable(gridName(i), volume.grid == i))
+                    {
                         volume.grid = i;
+                        w.Edited("Edit Volume Bake", Fields(Section::Volumes));
+                    }
                 ImGui::EndCombo();
             }
             UI::Property("Max dimension");
-            ImGui::InputInt("##resolution", &volume.maxResolution);
+            w.EditValue(ImGui::InputInt("##resolution", &volume.maxResolution), "Edit Volume Bake", Section::Volumes);
             volume.maxResolution = std::clamp(volume.maxResolution, 0, 2048);
             ImGui::SetItemTooltip("Longest edge in voxels. Zero uses native spacing.");
             if (ImGui::Button("Rebake from source"))
@@ -1126,7 +1147,7 @@ namespace Editor
                 if (edited)
                 {
                     n.SetRestAtOrigin(transform, parentOrigin);
-                    w.dirty = true;
+                    w.Edited("Transform Object", Fields(Section::Nodes));
                 }
             }
             for (auto& volume : w.scene->volumes)
@@ -1157,23 +1178,26 @@ namespace Editor
                 if (ImGui::Combo("##type", &type, lightNames + 1, 5))
                 {
                     item.SetType(type + 1);
-                    w.dirty = true;
+                    w.Edited("Edit Light", Fields(Section::Lights));
                 }
                 UI::Property("Color");
-                w.dirty |= ImGui::ColorEdit3("##color", &l.color.x, ImGuiColorEditFlags_Float);
+                w.EditValue(ImGui::ColorEdit3("##color", &l.color.x, ImGuiColorEditFlags_Float), "Edit Light",
+                            Section::Lights);
                 UI::Property("Power");
-                w.dirty |=
-                    ImGui::DragFloat("##power", &l.power, .1f, 0.f, FLT_MAX, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+                w.EditValue(
+                    ImGui::DragFloat("##power", &l.power, .1f, 0.f, FLT_MAX, "%.3f", ImGuiSliderFlags_AlwaysClamp),
+                    "Edit Light", Section::Lights);
                 auto kind = l.flags & kGSLightTypeMask;
                 if (kind == kGSLightTypeDirectional)
                 {
                     UI::Property("Angular diameter");
-                    w.dirty |= ImGui::SliderAngle("##size", &l.params.x, 0, 180);
+                    w.EditValue(ImGui::SliderAngle("##size", &l.params.x, 0, 180), "Edit Light", Section::Lights);
                 }
                 if (kind == kGSLightTypePoint || kind == kGSLightTypeSpot)
                 {
                     UI::Property("Radius");
-                    w.dirty |= ImGui::DragFloat("##radius", &l.params.x, .01f, 0.f, 100.f);
+                    w.EditValue(ImGui::DragFloat("##radius", &l.params.x, .01f, 0.f, 100.f), "Edit Light",
+                                Section::Lights);
                 }
                 if (kind == kGSLightTypeSpot)
                 {
@@ -1183,27 +1207,29 @@ namespace Editor
                     if (ImGui::SliderFloat("##inner", &inner, 0, outer))
                     {
                         l.params.y = std::cos(radians(inner));
-                        w.dirty = true;
+                        w.Edited("Edit Light", Fields(Section::Lights));
                     }
                     UI::Property("Outer cone");
                     if (ImGui::SliderFloat("##outer", &outer, inner, 90))
                     {
                         l.params.z = std::cos(radians(outer));
-                        w.dirty = true;
+                        w.Edited("Edit Light", Fields(Section::Lights));
                     }
                 }
                 if (kind == kGSLightTypeDisk || kind == kGSLightTypeRect)
                 {
                     UI::Property("Half extents");
-                    w.dirty |= ImGui::DragFloat2("##size", &l.params.x, .01f, .001f, 100.f);
-                    w.dirty |= Flag("Two-sided", l.flags, GSLightFlagsBits::TwoSided);
-                    w.dirty |= ImGui::Checkbox("Normalize power", &item.normalizePower);
+                    w.EditValue(ImGui::DragFloat2("##size", &l.params.x, .01f, .001f, 100.f), "Edit Light",
+                                Section::Lights);
+                    w.EditValue(Flag("Two-sided", l.flags, GSLightFlagsBits::TwoSided), "Edit Light", Section::Lights);
+                    w.EditValue(ImGui::Checkbox("Normalize power", &item.normalizePower), "Edit Light",
+                                Section::Lights);
                 }
-                w.dirty |= Flag("Cast shadows", l.flags, GSLightFlagsBits::UseShadow);
+                w.EditValue(Flag("Cast shadows", l.flags, GSLightFlagsBits::UseShadow), "Edit Light", Section::Lights);
             }
             if (sections.Show("Visibility", "visible frame selected align selected to view"))
             {
-                w.dirty |= ImGui::Checkbox("Visible", &n.visible);
+                w.EditValue(ImGui::Checkbox("Visible", &n.visible), "Set Visibility", Section::Nodes);
                 if (ImGui::Button("Frame selected"))
                     w.FrameSelected();
                 ImGui::BeginDisabled(!w.CanAlignSelectedToView());
@@ -1252,26 +1278,32 @@ namespace Editor
                 if (sections.Show("Strip timing", "strip start end clip start end time scale cyclic loop"))
                 {
                     UI::Property("Strip start");
-                    w.dirty |= ImGui::DragFloat("##stripStart", &s.start, .01f, 0, 0, "%.2f s");
+                    w.EditValue(ImGui::DragFloat("##stripStart", &s.start, .01f, 0, 0, "%.2f s"), "Edit Timeline Strip",
+                                Section::Tracks);
                     UI::Property("Strip end");
-                    w.dirty |= ImGui::DragFloat("##stripEnd", &s.end, .01f, 0, 0, "%.2f s");
+                    w.EditValue(ImGui::DragFloat("##stripEnd", &s.end, .01f, 0, 0, "%.2f s"), "Edit Timeline Strip",
+                                Section::Tracks);
                     s.end = std::max(s.start, s.end);
                     UI::Property("Clip start");
-                    w.dirty |= ImGui::DragFloat("##clipStart", &s.clipStart, .01f, 0, 0, "%.2f s");
+                    w.EditValue(ImGui::DragFloat("##clipStart", &s.clipStart, .01f, 0, 0, "%.2f s"),
+                                "Edit Timeline Strip", Section::Tracks);
                     UI::Property("Clip end");
-                    w.dirty |= ImGui::DragFloat("##clipEnd", &s.clipEnd, .01f, 0, 0, "%.2f s");
+                    w.EditValue(ImGui::DragFloat("##clipEnd", &s.clipEnd, .01f, 0, 0, "%.2f s"), "Edit Timeline Strip",
+                                Section::Tracks);
                     s.clipEnd = std::max(s.clipEnd, s.clipStart + .0001f);
                     UI::Property("Time scale");
-                    w.dirty |=
-                        ImGui::DragFloat("##rate", &s.rate, .01f, .001f, 100.f, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
-                    w.dirty |= ImGui::Checkbox("Cyclic", &s.cyclic);
+                    w.EditValue(
+                        ImGui::DragFloat("##rate", &s.rate, .01f, .001f, 100.f, "%.2fx", ImGuiSliderFlags_AlwaysClamp),
+                        "Edit Timeline Strip", Section::Tracks);
+                    w.EditValue(ImGui::Checkbox("Cyclic", &s.cyclic), "Edit Timeline Strip", Section::Tracks);
                 }
                 if (sections.Show("Blending", "mode replace influence"))
                 {
                     UI::Property("Mode");
                     ImGui::TextUnformatted("Replace");
                     UI::Property("Influence");
-                    w.dirty |= ImGui::SliderFloat("##influence", &s.influence, 0, 1);
+                    w.EditValue(ImGui::SliderFloat("##influence", &s.influence, 0, 1), "Edit Timeline Strip",
+                                Section::Tracks);
                 }
                 if (sections.Show("Skin preview", "skeleton overlay"))
                     ImGui::Checkbox("Skeleton overlay", &w.bones);

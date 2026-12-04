@@ -115,6 +115,8 @@ namespace Editor
 
     void Workspace::CameraEdited(int camera, CameraView* orbit, bool lensOnly)
     {
+        if (camera >= 0)
+            Edited("Edit Camera", Fields(Section::Cameras));
         for (auto& [id, view] : views)
             if ((camera >= 0 ? view.sceneCamera == camera : &view == orbit) &&
                 (!lensOnly || view.pipeline == Pipeline::Progressive))
@@ -123,7 +125,8 @@ namespace Editor
 
     void RequestOpen(SDL_Window* window, FileEvent event)
     {
-        static const SDL_DialogFileFilter scenes{"glTF scenes", "gltf;glb"}, hdri{"Radiance HDR images", "hdr"};
+        static const SDL_DialogFileFilter scenes{"Foundation and glTF scenes", "fndoc;gltf;glb"},
+            interchange{"glTF scenes", "gltf;glb"}, hdri{"Radiance HDR images", "hdr"};
         static const SDL_DialogFileFilter volumes{"NanoVDB density grids", "nvdb;nanovdb"};
         SDL_ShowOpenFileDialog(
             [](void* mode, char const* const* list, int)
@@ -140,6 +143,7 @@ namespace Editor
             reinterpret_cast<void*>(static_cast<intptr_t>(event)), window,
             event == environmentPathEvent    ? &hdri
                 : event == importVolumeEvent ? &volumes
+                : event == appendSceneEvent  ? &interchange
                                              : &scenes,
             1, nullptr, false);
     }
@@ -159,7 +163,7 @@ namespace Editor
         selected = index;
         track = strip = -1;
         Inspect(PropertiesTab::Object);
-        dirty = true;
+        Edited("Add Object", allFields);
         return index;
     }
     void Workspace::AddCamera()
@@ -169,6 +173,7 @@ namespace Editor
         auto world = pose.Matrix();
         camera.node = AddNode(Format("Camera {}", scene->cameras.size() + 1), &world);
         scene->cameras.push_back(camera);
+        editLabel = "Add Camera";
     }
     void Workspace::AddLight(uint32_t type)
     {
@@ -184,6 +189,7 @@ namespace Editor
                           .power = type == kGSLightTypeDirectional ? 1.f : 10.f}};
         light.SetType(type);
         scene->lights.push_back(light);
+        editLabel = "Add Light";
     }
     void Workspace::CancelPicks()
     {
@@ -222,7 +228,7 @@ namespace Editor
             view.pressedGizmoNode = -1;
         }
         SelectNode(-1, false);
-        dirty = true;
+        Edited("Delete Subtree", allFields);
     }
     void Workspace::DrawObjectMenu()
     {
@@ -241,9 +247,15 @@ namespace Editor
             geometry |= std::any_of(scene->volumes.begin(), scene->volumes.end(),
                                     [&](SceneVolume const& volume) { return volume.node == selected; });
             if (ImGui::MenuItem("Geometry Center", nullptr, false, geometry))
+            {
                 node.origin = scene->GeometryCenter(selected);
+                Edited("Set Origin", Fields(Section::Nodes));
+            }
             if (ImGui::MenuItem("World Origin", nullptr, false, determinant(mat3(node.world)) != 0))
+            {
                 node.origin = float3(inverse(node.world)[3]);
+                Edited("Set Origin", Fields(Section::Nodes));
+            }
             ImGui::EndMenu();
         }
         auto camera = std::find_if(scene->cameras.begin(), scene->cameras.end(),
@@ -261,7 +273,7 @@ namespace Editor
             if (ImGui::MenuItem("Camera to Editor Orbit", nullptr, false, validPose))
             {
                 AlignNodeToPose(*scene, selected, view.OrbitPose());
-                dirty = true;
+                Edited("Align Camera", Fields(Section::Nodes));
             }
             ImGui::EndMenu();
         }
@@ -285,7 +297,7 @@ namespace Editor
         Transform pose;
         views.at(focused).ResolveCamera(*scene, pose);
         AlignNodeToPose(*scene, selected, pose);
-        dirty = true;
+        Edited("Align Object", Fields(Section::Nodes));
     }
     void Workspace::FrameSelected(bool allViews)
     {
@@ -332,6 +344,7 @@ namespace Editor
     {
         editingLens = nullptr;
         ImGuizmo::BeginFrame();
+        DocumentShortcuts();
         if (!ImGui::GetIO().WantTextInput && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId))
         {
             if (ImGui::IsKeyPressed(ImGuiKey_F3))
@@ -358,6 +371,8 @@ namespace Editor
             ImGui::Separator();
             if (ImGui::BeginMenu("File"))
             {
+                DrawDocumentMenu("File");
+                ImGui::Separator();
                 if (ImGui::MenuItem("Open scene..."))
                     RequestOpen(window);
                 if (ImGui::MenuItem("Append scene..."))
@@ -376,6 +391,8 @@ namespace Editor
             }
             if (ImGui::BeginMenu("Edit"))
             {
+                DrawDocumentMenu("Edit");
+                ImGui::Separator();
                 if (ImGui::MenuItem("Find command", "F3"))
                     palette = true;
                 if (ImGui::MenuItem("Delete Selected", "Del", false, selected >= 0))
@@ -422,7 +439,8 @@ namespace Editor
             if (ImGui::GetWindowWidth() > UI::Pixels(860))
             {
                 ImGui::SameLine(std::max(ImGui::GetCursorPosX(), ImGui::GetWindowWidth() * .52f));
-                ImGui::TextDisabled(PSI_FILE_ALT "  %s", scene->name.c_str());
+                ImGui::TextDisabled(PSI_FILE_ALT "  %s%s", scene->name.c_str(),
+                                    history.Modified() || editFields ? " *" : "");
             }
             ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 10, ImGui::GetWindowWidth() - UI::Pixels(172)));
             if (ImGui::MenuItem("Find command   F3"))
@@ -511,10 +529,10 @@ namespace Editor
             DrawTimeline();
         else
             DrawGraph();
-        if (!error.empty() && !ImGui::IsPopupOpen("Import failed"))
-            ImGui::OpenPopup("Import failed");
+        if (!error.empty() && !ImGui::IsPopupOpen("Editor error"))
+            ImGui::OpenPopup("Editor error");
         ImGui::SetNextWindowSize({std::min(UI::Pixels(480), vp->WorkSize.x * .9f), 0});
-        if (ImGui::BeginPopupModal("Import failed", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+        if (ImGui::BeginPopupModal("Editor error", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
         {
             ImGui::TextWrapped("%s", error.c_str());
             if (ImGui::Button("Close"))
@@ -950,16 +968,26 @@ namespace Editor
             ImGuizmo::SetID(i + 1);
             constexpr ImGuizmo::OPERATION ops[] = {ImGuizmo::TRANSLATE, ImGuizmo::ROTATE, ImGuizmo::SCALE};
             constexpr float snap[][3] = {{1, 1, 1}, {15, 15, 15}, {.1f, .1f, .1f}};
-            bool navigating = draggingFocus || overFocusControl || (v.drag != ViewportDrag::None && ImGui::IsAnyMouseDown()) ||
-                (io.KeyAlt && !ImGuizmo::IsUsing());
+            bool navigating = suppressDrag || draggingFocus || overFocusControl ||
+                (v.drag != ViewportDrag::None && ImGui::IsAnyMouseDown()) || (io.KeyAlt && !ImGuizmo::IsUsing());
             if (navigating)
                 ImGuizmo::Enable(false);
             if (ImGuizmo::Manipulate(&v.ubo.view[0][0], &v.ubo.proj[0][0], ops[operation], ImGuizmo::LOCAL,
                                      &world[0][0], nullptr, io.KeyCtrl ? snap[operation] : nullptr))
             {
                 auto local = node.parent < 0 ? world : inverse(scene->nodes[node.parent].world) * world;
+                if (!gizmoStart)
+                {
+                    gizmoStart = node.rest;
+                    gizmoPress = io.MouseClickedPos[ImGuiMouseButton_Left];
+                    gizmoNode = node.documentID;
+                }
                 node.SetRestAtOrigin(Transform::FromMatrix(local), float3(0));
-                dirty = true;
+                bool light = std::any_of(scene->lights.begin(), scene->lights.end(),
+                                         [&](auto const& l) { return l.node == selected; });
+                static constexpr const char* labels[][2] = {
+                    {"Move Object", "Move Light"}, {"Rotate Object", "Rotate Light"}, {"Scale Object", "Scale Light"}};
+                Edited(labels[operation][light], Fields(Section::Nodes));
             }
             if (navigating)
                 ImGuizmo::Enable(true);
@@ -1168,16 +1196,27 @@ namespace Editor
             const char* group;
             bool enabled;
         };
-        const Command commands[] = {{PSI_SITEMAP, "Split camera view", "Rendering", !animation},
-                                    {PSI_LINK, "Inspect NLA strips", "Animation", !scene->tracks.empty()},
-                                    {PSI_LIST_ALT, "Preview source clips", "Animation", !scene->clips.empty()},
-                                    {PSI_SCREENSHOT, "Frame selected", "Viewport", true},
-                                    {PSI_LIST_ALT, "Close camera view", "Rendering", !animation && panes.children[0]},
-                                    {PSI_FOLDER_OPEN_ALT, "Open scene", "File", true},
-                                    {PSI_PLUS_SIGN, "Append scene", "File", true},
-                                    {PSI_PICTURE, "Render image", "Rendering", CanRenderImage()},
-                                    {PSI_MOVE, "Align Selected to View", "Viewport", CanAlignSelectedToView()},
-                                    {PSI_TRASH, "Delete Selected", "Object", selected >= 0}};
+        const Command workspaceCommands[] = {
+            {PSI_SITEMAP, "Split camera view", "Rendering", !animation},
+            {PSI_LINK, "Inspect NLA strips", "Animation", !scene->tracks.empty()},
+            {PSI_LIST_ALT, "Preview source clips", "Animation", !scene->clips.empty()},
+            {PSI_SCREENSHOT, "Frame selected", "Viewport", true},
+            {PSI_LIST_ALT, "Close camera view", "Rendering", !animation && panes.children[0]},
+            {PSI_FOLDER_OPEN_ALT, "Open scene", "File", true},
+            {PSI_PLUS_SIGN, "Append scene", "File", true},
+            {PSI_PICTURE, "Render image", "Rendering", CanRenderImage()},
+            {PSI_MOVE, "Align Selected to View", "Viewport", CanAlignSelectedToView()},
+            {PSI_TRASH, "Delete Selected", "Object", selected >= 0}};
+        std::array<String, documentActions.size()> labels;
+        Command commands[std::size(workspaceCommands) + documentActions.size()];
+        std::copy_n(workspaceCommands, std::size(workspaceCommands), commands);
+        for (size_t i = 0; i < documentActions.size(); ++i)
+        {
+            auto const& action = documentActions[i];
+            labels[i] = CommandLabel(action.command);
+            commands[std::size(workspaceCommands) + i] = {PSI_FILE_ALT, labels[i].c_str(), action.menu,
+                                                          CanExecute(action.command)};
+        }
         int matches[IM_ARRAYSIZE(commands)], count = 0;
         for (int i = 0; i < IM_ARRAYSIZE(commands); i++)
             if (commands[i].enabled &&
@@ -1242,6 +1281,9 @@ namespace Editor
                 break;
             case 9:
                 DeleteSelected();
+                break;
+            default:
+                Execute(documentActions[size_t(execute) - std::size(workspaceCommands)].command);
                 break;
             }
             ImGui::CloseCurrentPopup();

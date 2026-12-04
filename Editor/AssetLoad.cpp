@@ -58,7 +58,15 @@ namespace Editor
             return;
 #endif
         }
-        else
+        else if ((kind == Kind::Open || kind == Kind::Append) && IsDocumentPath(path.c_str()))
+        {
+            authoredFile = true;
+            if (!LoadDocumentFile(path.c_str(), data, error))
+                return;
+            if (kind == Kind::Append)
+                ClearDocumentIDs(data);
+        }
+        else if (kind != Kind::Restore)
         {
             if (!Asset::ImportGltf(path.c_str(), imported, error, &cancelled, workers))
                 return;
@@ -66,7 +74,8 @@ namespace Editor
         }
         if (cancelled || !error.empty())
             return;
-        if (kind != Kind::Environment && data.meshes.empty() && data.volumes.empty())
+        if (kind != Kind::Environment && kind != Kind::Restore && !authoredFile && data.meshes.empty() &&
+            data.volumes.empty())
         {
             error = "The scene contains no supported geometry or volumes.";
             return;
@@ -82,7 +91,7 @@ namespace Editor
         for (auto const& volume : data.volumes)
             texture(Format("{} / {}", data.nodes[volume.node].name, volume.bakedGrid), *volume.density);
         environmentStart = textures.size();
-        if (data.environmentMap && kind != Kind::Append)
+        if (data.environmentMap && kind != Kind::Append && !keepEnvironment)
         {
             stage = "Filtering environment";
             LOG(Editor, LogInfo, "Filtering environment map ({} x {})", data.environmentMap->GetWidth(),
@@ -104,6 +113,8 @@ namespace Editor
         {
             auto& src = data.meshes[i];
             auto& dst = geometry[i];
+            if (dst.retained)
+                return;
             auto const& name = data.nodes[src.node].name;
             auto const& source = *src.source;
             if (source.curve)
@@ -156,8 +167,11 @@ namespace Editor
     {
         auto two = gpu.GetTexture2DPool()->GetStats();
         auto three = gpu.GetTexture3DPool()->GetStats();
-        return two.activeBindings + textures.size() - data.volumes.size() > two.capacity ||
-            three.activeBindings + data.volumes.size() > three.capacity;
+        size_t volumes = data.volumes.size(), images = textures.size() - volumes;
+        for (auto h : retainedTextures)
+            if (h.IsValid())
+                --(h.is3D ? volumes : images);
+        return two.activeBindings + images > two.capacity || three.activeBindings + volumes > three.capacity;
     }
 
     bool AssetLoad::Submit(GPUScene& gpu)
@@ -169,9 +183,12 @@ namespace Editor
                 if (count)
                     pool->ReserveAfterGPUCompletion(uint32_t(pool->GetStats().activeBindings + count));
             };
-            size_t volumes = data.volumes.size();
+            size_t volumes = data.volumes.size(), images = textures.size() - volumes;
+            for (auto h : retainedTextures)
+                if (h.IsValid())
+                    --(h.is3D ? volumes : images);
             grow(gpu.GetTexture3DPool(), volumes);
-            grow(gpu.GetTexture2DPool(), textures.size() - volumes);
+            grow(gpu.GetTexture2DPool(), images);
             reserved = true;
         }
         size_t bytes = 0;
@@ -184,8 +201,16 @@ namespace Editor
             {
                 auto& t = textures[submitted];
                 FBlobDeserializer reader(t.image->bytes);
-                result = gpu.Upload(&reader, t.descriptor, t.handle, t.name.c_str());
-                bytes += t.image->bytes.size();
+                if (submitted < retainedTextures.size() && retainedTextures[submitted].IsValid())
+                {
+                    t.handle = retainedTextures[submitted];
+                    result = Result::Ready;
+                }
+                else
+                {
+                    result = gpu.Upload(&reader, t.descriptor, t.handle, t.name.c_str());
+                    bytes += t.image->bytes.size();
+                }
             }
             else
             {
@@ -193,7 +218,9 @@ namespace Editor
                 auto& g = geometry[i];
                 auto& mesh = data.meshes[i];
                 FBlobDeserializer reader(g.bytes);
-                if (mesh.source->curve)
+                if (g.retained)
+                    result = Result::Ready;
+                else if (mesh.source->curve)
                     result = gpu.Upload(&reader, g.curve, mesh.geometry);
                 else if (!g.bytes.empty())
                     result = gpu.Upload(&reader, g.mesh, mesh.geometry);
@@ -219,29 +246,40 @@ namespace Editor
     {
         Vector<GeometryHandle> geometryHandles(GLOBAL_ALLOC);
         Vector<TextureHandle> textureHandles(GLOBAL_ALLOC);
-        for (auto& mesh : data.meshes)
-            if (mesh.geometry.IsValid())
-                geometryHandles.push_back(mesh.geometry);
-        for (auto& texture : textures)
-            if (texture.handle.IsValid())
-                textureHandles.push_back(texture.handle);
+        for (size_t i = 0; i < data.meshes.size(); ++i)
+            if (data.meshes[i].geometry.IsValid() && (i >= geometry.size() || !geometry[i].retained))
+                geometryHandles.push_back(data.meshes[i].geometry);
+        for (size_t i = 0; i < textures.size(); ++i)
+            if (textures[i].handle.IsValid() && (i >= retainedTextures.size() || !retainedTextures[i].IsValid()))
+                textureHandles.push_back(textures[i].handle);
         gpu.Retire(std::move(geometryHandles), std::move(textureHandles));
     }
 
     void Workspace::StartLoad(UniquePtr<AssetLoad> load)
     {
+        if (load->kind == Kind::Open && scene)
+            FinishEdit();
         load->firstLogLine = console.NextSequence();
         LOG(Editor, LogInfo, "Queued asset {}", load->path);
+        load->document = documentGeneration;
         for (auto& old : loads)
         {
+            if (old->kind == Kind::Open && !old->cancelled)
+                load->document = old->document;
             if (load->kind == Kind::Open ||
                 (old->kind == load->kind &&
                  (load->kind == Kind::Environment ||
                   (load->kind == Kind::Rebake && old->targetNode == load->targetNode))))
                 old->cancelled = true;
         }
+        if (load->kind == Kind::Open)
+            load->document = documentGeneration + 1;
         error.clear();
-        loads.push_back(std::move(load));
+        // Resolve the history cursor before publishing independent queued edits.
+        if (load->kind == Kind::Restore)
+            loads.push_front(std::move(load));
+        else
+            loads.push_back(std::move(load));
         ScheduleImports();
     }
 
@@ -291,12 +329,42 @@ namespace Editor
         auto load = ConstructUnique<AssetLoad>(GLOBAL_ALLOC, Kind::Rebake, volume.source.c_str());
         load->document = documentGeneration;
         load->targetNode = volume.node;
+        load->targetID = volume.documentID;
+        load->previousDensity = volume.density;
         load->options = {.grid = volume.grids[volume.grid], .maxResolution = uint32_t(volume.maxResolution)};
         StartLoad(std::move(load));
     }
 
+    void Workspace::CheckLoadTargets(SceneData const& destination)
+    {
+        auto valid = [&](AssetLoad const& load)
+        {
+            if (load.kind == Kind::Primitive && load.targetNode >= 0)
+                return size_t(load.targetNode) < destination.nodes.size() &&
+                    destination.nodes[load.targetNode].documentID == load.targetID &&
+                    std::find(destination.order.begin(), destination.order.end(), load.targetNode) !=
+                    destination.order.end();
+            if (load.kind == Kind::Rebake)
+                return std::any_of(destination.volumes.begin(), destination.volumes.end(),
+                                   [&](auto const& v)
+                                   {
+                                       return v.documentID == load.targetID && v.density == load.previousDensity &&
+                                           v.maxResolution == int(load.options.maxResolution) &&
+                                           (v.grids.empty() || v.grids[v.grid] == load.options.grid);
+                                   });
+            return true;
+        };
+        for (auto& load : loads)
+            if (!valid(*load))
+                load->cancelled = true;
+        if (sphereDraft && !valid(*sphereDraft))
+            sphereDraft.reset();
+    }
+
     void Workspace::AdvanceLoads()
     {
+        if (editFields && !loads.empty())
+            return;
         if (scene && scene->gpu->Poll(0) != Result::Ready)
             return;
         if (loads.empty() || (viewCheckpoint && !viewRetirement->IsComplete(viewCheckpoint)))
@@ -337,6 +405,8 @@ namespace Editor
             ++load.ready;
             LOG(Editor, LogInfo, "GPUScene ready for {} ({}/{})", load.ResourceName(i), load.ready, load.Total());
         }
+        if (load.document != documentGeneration && load.kind != Kind::Open)
+            load.cancelled = true;
         if (load.cancelled || !load.error.empty())
         {
             if (!load.cancelled)
@@ -372,7 +442,7 @@ namespace Editor
             return;
         }
         bool rebuildViews = load.kind == Kind::Open || load.kind == Kind::Append || load.kind == Kind::Volume ||
-            load.kind == Kind::Primitive;
+            load.kind == Kind::Primitive || load.kind == Kind::Restore;
         if (rebuildViews && !viewCheckpoint)
         {
             viewRetirement->BeginEpoch();
@@ -389,11 +459,18 @@ namespace Editor
     {
         auto& gpu = *scene->gpu;
         Vector<TextureHandle> oldTextures(GLOBAL_ALLOC);
+        Vector<GeometryHandle> oldGeometry(GLOBAL_ALLOC);
         auto& data = load.data;
         if (load.kind == Kind::Rebake)
         {
-            auto target = std::find_if(scene->volumes.begin(), scene->volumes.end(), [&](auto const& v)
-                                       { return v.node == load.targetNode && v.source == load.path; });
+            auto target = std::find_if(scene->volumes.begin(), scene->volumes.end(),
+                                       [&](auto const& v)
+                                       {
+                                           return v.documentID == load.targetID && v.node == load.targetNode &&
+                                               v.density == load.previousDensity && v.source == load.path &&
+                                               v.maxResolution == int(load.options.maxResolution) &&
+                                               (v.grids.empty() || v.grids[v.grid] == load.options.grid);
+                                       });
             if (load.document != documentGeneration || target == scene->volumes.end())
             {
                 load.Discard(gpu);
@@ -411,13 +488,15 @@ namespace Editor
         }
         else
         {
-            if (load.environmentStart < load.textures.size())
+            if ((load.kind == Kind::Restore && !load.keepEnvironment) || load.environmentStart < load.textures.size())
             {
                 for (auto h : environmentHandles)
                     if (h.IsValid())
                         oldTextures.push_back(h);
-                for (size_t i = 0; i < environmentHandles.size(); ++i)
-                    environmentHandles[i] = load.textures[load.environmentStart + i].handle;
+                environmentHandles = {};
+                if (load.environmentStart < load.textures.size())
+                    for (size_t i = 0; i < environmentHandles.size(); ++i)
+                        environmentHandles[i] = load.textures[load.environmentStart + i].handle;
                 gpu.SetEnvironmentLighting(environmentHandles[0], environmentHandles[1], environmentHandles[2],
                                            load.lighting);
             }
@@ -429,13 +508,35 @@ namespace Editor
             }
             else
             {
-                bool append = load.kind != Kind::Open, primitive = load.kind == Kind::Primitive;
+                bool restore = load.kind == Kind::Restore;
+                bool append = load.kind != Kind::Open && !restore, primitive = load.kind == Kind::Primitive;
                 int firstNode = append ? int(scene->nodes.size()) : 0;
                 bool frameVolume = load.kind == Kind::Volume && scene->order.empty();
                 size_t textureCount = data.textures.size();
                 for (size_t i = 0; i < data.volumes.size(); ++i)
                     data.volumes[i].texture = load.textures[textureCount + i].handle;
-                if (append)
+                if (restore)
+                {
+                    std::unordered_set<uint32_t> geometry, two, three;
+                    for (auto& mesh : data.meshes)
+                        geometry.insert(mesh.geometry.index);
+                    for (size_t i = 0; i < textureCount; ++i)
+                        two.insert(load.textures[i].handle.index);
+                    for (auto& v : data.volumes)
+                        three.insert(v.texture.index);
+                    for (auto& mesh : scene->meshes)
+                        if (!geometry.contains(mesh.geometry.index))
+                            oldGeometry.push_back(mesh.geometry);
+                    for (auto handle : scene->textureHandles)
+                        if (!two.contains(handle.index))
+                            oldTextures.push_back(handle);
+                    for (auto& v : scene->volumes)
+                        if (!three.contains(v.texture.index))
+                            oldTextures.push_back(v.texture);
+                    scene->textureHandles.clear();
+                    InstallDocument(std::move(data));
+                }
+                else if (append)
                 {
                     // The document or the clicked parent may have disappeared during generation/upload.
                     if ((primitive && load.document != documentGeneration) ||
@@ -449,7 +550,7 @@ namespace Editor
                     static_cast<SceneData&>(*scene) = std::move(data);
                 for (size_t i = 0; i < textureCount; ++i)
                     scene->textureHandles.push_back(load.textures[i].handle);
-                if (!primitive && scene->lights.empty())
+                if (!restore && !load.authoredFile && !primitive && scene->lights.empty())
                 {
                     int node = int(scene->nodes.size());
                     scene->nodes.push_back(
@@ -462,11 +563,12 @@ namespace Editor
                           .color = {1, .91f, .78f},
                           .power = 3}});
                 }
-                bool source = append ? solo : scene->tracks.empty() && !scene->clips.empty();
-                float time = append ? (source ? clipTime : playhead) : (source ? scene->clips.front().start : 0.f);
-                scene->Evaluate(time, source && !scene->clips.empty() ? (append ? clip : 0) : -1);
+                bool source = append || restore ? solo : scene->tracks.empty() && !scene->clips.empty();
+                float time =
+                    append || restore ? (source ? clipTime : playhead) : (source ? scene->clips.front().start : 0.f);
+                scene->Evaluate(time, source && !scene->clips.empty() ? (append || restore ? clip : 0) : -1);
                 scene->Commit();
-                ConfigureViews(append);
+                ConfigureViews(append || restore);
                 if (primitive || load.kind == Kind::Volume)
                 {
                     SelectNode(firstNode, false);
@@ -475,8 +577,27 @@ namespace Editor
                 }
             }
         }
-        if (!oldTextures.empty())
-            gpu.Retire(Vector<GeometryHandle>(GLOBAL_ALLOC), std::move(oldTextures));
+        if (!oldGeometry.empty() || !oldTextures.empty())
+            gpu.Retire(std::move(oldGeometry), std::move(oldTextures));
+        if (load.kind == Kind::Open)
+            ResetDocument(load.authoredFile ? load.path.c_str() : "");
+        else if (load.kind == Kind::Restore)
+        {
+            if (load.historyDirection)
+                history.Accept(load.historyDirection > 0);
+        }
+        else
+        {
+            auto label = load.kind == Kind::Environment ? "Replace Environment"
+                : load.kind == Kind::Rebake             ? "Rebake Volume"
+                : load.kind == Kind::Volume             ? "Import Volume"
+                : load.kind == Kind::Primitive          ? "Add Primitive"
+                                                        : "Append Scene";
+            auto fields = load.kind == Kind::Environment ? Fields(Section::Settings)
+                : load.kind == Kind::Rebake              ? Fields(Section::Volumes)
+                                                        : allFields;
+            history.Commit(*scene, label, fields);
+        }
         LOG(Editor, LogInfo, "Loaded {}", load.path);
     }
 

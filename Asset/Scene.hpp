@@ -26,6 +26,7 @@ namespace Asset
         float3 animationScaleFactor{1};
         bool joint{};
         bool visible{true};
+        uint64_t documentID{};
         mat4 OriginWorld() const { return glm::translate(world, origin); }
         Transform RestAtOrigin(float3 parentOrigin) const;
         void SetRestAtOrigin(Transform transform, float3 parentOrigin);
@@ -35,6 +36,7 @@ namespace Asset
     {
         Vector<int> joints{GLOBAL_ALLOC};
         Vector<mat4> inverseBind{GLOBAL_ALLOC};
+        uint64_t documentID{};
     };
     struct Curve
     {
@@ -68,24 +70,28 @@ namespace Asset
         Interpolation interpolation{};
         Vector<float> times{GLOBAL_ALLOC};
         Vector<float4> values{GLOBAL_ALLOC};
+        uint64_t documentID{};
     };
     struct Clip
     {
         String name;
         Vector<Channel> channels{GLOBAL_ALLOC};
         float start{}, end{};
+        uint64_t documentID{};
     };
     struct Strip
     {
         int clip{};
         float start{}, end{}, clipStart{}, clipEnd{}, rate{1}, influence{1};
         bool cyclic{};
+        uint64_t documentID{};
     };
     struct Track
     {
         String name;
         bool mute{};
         Vector<Strip> strips{GLOBAL_ALLOC};
+        uint64_t documentID{};
     };
     struct PhysicalLens
     {
@@ -103,6 +109,7 @@ namespace Asset
         int projection{};
         float2 orthoHalfSize{};
         float farClip{};
+        uint64_t documentID{};
         float OrthoHalfHeight(float aspect) const { return std::max(orthoHalfSize.y, orthoHalfSize.x / aspect); }
     };
     struct SceneLight
@@ -110,6 +117,7 @@ namespace Asset
         int node;
         GSLight light;
         bool normalizePower{true};
+        uint64_t documentID{};
         void SetType(uint32_t type);
     };
 
@@ -118,6 +126,7 @@ namespace Asset
         SharedPtr<const FTexture> image;
         bool opaqueAlpha{};
         String name;
+        uint64_t documentID{};
     };
     struct Volume
     {

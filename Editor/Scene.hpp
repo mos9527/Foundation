@@ -12,6 +12,7 @@ namespace Editor
         int node{}, skin{-1}; // First referencing node for diagnostics, or the node driving skinning.
         GeometryHandle geometry{};
         bool initialUpload{true};
+        uint64_t documentID{};
         bool PackSkin(Skin const& binding, Vector<Node> const& nodes);
         Vector<mat4> palette{GLOBAL_ALLOC};
         Vector<FQVertex> packed{GLOBAL_ALLOC};
@@ -22,6 +23,7 @@ namespace Editor
         int node{}, material{};
         uint32_t mesh{};
         uint64_t motionID{};
+        uint64_t documentID{};
     };
     struct SceneVolume
     {
@@ -33,6 +35,7 @@ namespace Editor
         SharedPtr<const FTexture> density;
         GSVolume medium;
         TextureHandle texture{};
+        uint64_t documentID{};
         FSerializedBounds Bounds(mat4 const& world) const;
     };
 
@@ -48,6 +51,7 @@ namespace Editor
         Vector<Mesh> meshes{GLOBAL_ALLOC};
         Vector<SceneMeshInstance> instances{GLOBAL_ALLOC};
         uint64_t nextMotionID{};
+        Vector<uint64_t> materialIDs{GLOBAL_ALLOC};
         Vector<SceneVolume> volumes{GLOBAL_ALLOC};
         Vector<int> instanceNodes{GLOBAL_ALLOC};
         int sdrViewLUT{-1};

@@ -1,0 +1,310 @@
+#include "Workspace.hpp"
+
+#include <ImGuizmo.h>
+#include <imgui_internal.h>
+
+namespace Editor
+{
+    void Workspace::ResetDocument(char const* path)
+    {
+        editLabel.clear();
+        editFields = 0;
+        documentPath = path;
+        gizmoStart.reset();
+        history.Reset(*scene);
+        UpdateDocumentTitle();
+        history.changed = [this](DocumentEdit const&, ChangeOrigin)
+        {
+            CheckLoadTargets(*scene);
+            UpdateDocumentTitle();
+            dirty = true;
+            for (auto& [id, view] : views)
+                view.reset = true;
+        };
+    }
+
+    void Workspace::UpdateDocumentTitle()
+    {
+        auto name = documentPath.empty() ? StringView(scene->name) : StringView(documentPath);
+        auto slash = name.find_last_of("/\\");
+        if (slash != StringView::npos)
+            name.remove_prefix(slash + 1);
+        SDL_SetWindowTitle(window, Format("{}{} - Foundation Editor", name, history.Modified() ? " *" : "").c_str());
+    }
+
+    void Workspace::Edited(char const* label, SectionMask fields)
+    {
+        if (!editFields)
+            editLabel = label;
+        editFields |= fields;
+        dirty = true;
+    }
+
+    void Workspace::EditValue(bool changed, char const* label, Section section)
+    {
+        if (changed)
+            Edited(label, Fields(section));
+    }
+
+    void Workspace::FinishEdit()
+    {
+        if (gizmoStart && selected >= 0 && scene->nodes[selected].documentID == gizmoNode)
+        {
+            auto& pose = scene->nodes[selected].rest;
+            auto near = [](float3 a, float3 b) { return glm::all(glm::epsilonEqual(a, b, 1e-6f)); };
+            auto pointer = ImGui::GetIO().MousePos;
+            bool atOrigin = std::abs(pointer.x - gizmoPress.x) < .5f && std::abs(pointer.y - gizmoPress.y) < .5f;
+            if (atOrigin || (near(pose.position, gizmoStart->position) && near(pose.scale, gizmoStart->scale) &&
+                             (glm::length(pose.rotation - gizmoStart->rotation) < 1e-6f ||
+                              glm::length(pose.rotation + gizmoStart->rotation) < 1e-6f)))
+            {
+                pose = *gizmoStart;
+                dirty = true;
+            }
+        }
+        gizmoStart.reset();
+        if (editFields)
+            history.Commit(*scene, std::move(editLabel), editFields);
+        editFields = 0;
+    }
+
+    void Workspace::CancelEdit()
+    {
+        if (!editFields)
+            return;
+        editFields = 0;
+        gizmoStart.reset();
+        RestoreDocument(history.Current(), 0);
+    }
+
+    void Workspace::FinishGesture()
+    {
+        if (!ImGui::IsMouseDown(ImGuiMouseButton_Left))
+            suppressDrag = false;
+        if (!editFields)
+            return;
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+        {
+            suppressDrag = ImGui::IsMouseDown(ImGuiMouseButton_Left);
+            ImGuizmo::Enable(false);
+            ImGuizmo::Enable(true);
+            ImGui::ClearActiveID();
+            CancelEdit();
+        }
+        else if (!ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing())
+            FinishEdit();
+    }
+
+    String Workspace::CommandLabel(DocumentCommand cmd) const
+    {
+        bool redo = cmd == DocumentCommand::Redo;
+        String label = documentActions[size_t(cmd)].name;
+        if (redo || cmd == DocumentCommand::Undo)
+            if (auto* step = history.Step(redo))
+                label += " " + step->label;
+        return label;
+    }
+
+    bool Workspace::CanExecute(DocumentCommand cmd) const
+    {
+        if (!scene || viewCheckpoint ||
+            std::any_of(loads.begin(), loads.end(), [](auto const& load)
+                        { return load->kind == AssetLoad::Kind::Restore || load->kind == AssetLoad::Kind::Open; }))
+            return false;
+        if (cmd == DocumentCommand::Undo || cmd == DocumentCommand::Redo)
+            return !editFields && history.Step(cmd == DocumentCommand::Redo);
+        return true;
+    }
+
+    void Workspace::SaveDocument(char const* path)
+    {
+        FinishEdit();
+        if (SaveDocumentFile(path, history.Current(), error))
+        {
+            error.clear();
+            documentPath = path;
+            history.MarkSaved();
+            UpdateDocumentTitle();
+            LOG(Editor, LogInfo, "Saved document {}", documentPath);
+        }
+        else
+            LOG(Editor, LogError, "Could not save document {}: {}", path, error);
+    }
+
+    void Workspace::Execute(DocumentCommand cmd)
+    {
+        if (!CanExecute(cmd))
+            return;
+        if (cmd == DocumentCommand::Undo || cmd == DocumentCommand::Redo)
+        {
+            bool redo = cmd == DocumentCommand::Redo;
+            if (ApplyPropertyEdit(*scene, *history.Step(redo), redo))
+                history.Accept(redo);
+            else
+                RestoreDocument(history.Destination(redo), redo ? 1 : -1);
+            return;
+        }
+        if (cmd == DocumentCommand::Save && !documentPath.empty())
+        {
+            String path = documentPath;
+            SaveDocument(path.c_str());
+            return;
+        }
+        static constexpr SDL_DialogFileFilter documents{"Foundation document", "fndoc"};
+        SDL_ShowSaveFileDialog(
+            [](void* document, char const* const* list, int)
+            {
+                if (!list || !*list)
+                    return;
+                SDL_Event event{};
+                event.type = SDL_EVENT_USER;
+                event.user.code = saveDocumentEvent;
+                String path = *list;
+                if (!IsDocumentPath(path.c_str()))
+                    path += ".fndoc";
+                event.user.data1 = SDL_strdup(path.c_str());
+                event.user.data2 = document;
+                if (!SDL_PushEvent(&event))
+                    SDL_free(event.user.data1);
+            },
+            reinterpret_cast<void*>(uintptr_t(documentGeneration)), window, &documents, 1,
+            documentPath.empty() ? "Untitled.fndoc" : documentPath.c_str());
+    }
+
+    void Workspace::DocumentShortcuts()
+    {
+        // Dear ImGui maps its logical Ctrl modifier to Command with macOS behaviors enabled.
+        auto& io = ImGui::GetIO();
+        if (io.WantTextInput || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId))
+            return;
+        auto pressed = [](ImGuiKeyChord chord) { return ImGui::IsKeyChordPressed(chord); };
+        for (auto const& action : documentActions)
+            if (pressed(action.chord) || (action.alternate && !io.ConfigMacOSXBehaviors && pressed(action.alternate)))
+                Execute(action.command);
+    }
+
+    void Workspace::DrawDocumentMenu(StringView menu)
+    {
+        for (auto const& action : documentActions)
+        {
+            if (action.menu != menu)
+                continue;
+            auto shortcut = ImGui::GetIO().ConfigMacOSXBehaviors ? action.macShortcut : action.shortcut;
+            if (ImGui::MenuItem(CommandLabel(action.command).c_str(), shortcut, false, CanExecute(action.command)))
+                Execute(action.command);
+        }
+    }
+
+    void Workspace::InstallDocument(SceneData&& data)
+    {
+        std::unordered_map<uint32_t, Mesh*> resident;
+        for (auto& old : scene->meshes)
+            resident.emplace(old.geometry.index, &old);
+        for (auto& mesh : data.meshes)
+        {
+            auto it = resident.find(mesh.geometry.index);
+            if (it == resident.end() || it->second->geometry.version != mesh.geometry.version)
+                continue;
+            auto& old = *it->second;
+            mesh.initialUpload = old.initialUpload;
+            mesh.packed = std::move(old.packed);
+            mesh.palette = std::move(old.palette);
+        }
+        // Resolve workspace selections against the incoming IDs before replacing the authoring arrays.
+        auto remap = [](auto const& old, auto const& fresh, int index)
+        {
+            if (index < 0 || size_t(index) >= old.size())
+                return -1;
+            auto id = old[index].documentID;
+            auto it = std::find_if(fresh.begin(), fresh.end(), [&](auto const& item) { return item.documentID == id; });
+            return it == fresh.end() ? -1 : int(it - fresh.begin());
+        };
+        for (auto& [id, v] : views)
+        {
+            v.sceneCamera = remap(scene->cameras, data.cameras, v.sceneCamera);
+            v.lastSceneCamera = remap(scene->cameras, data.cameras, v.lastSceneCamera);
+            v.pressedGizmoNode = -1;
+            v.reset = true;
+        }
+        selected = remap(scene->nodes, data.nodes, selected);
+        if (std::find(data.order.begin(), data.order.end(), selected) == data.order.end())
+            selected = -1;
+        int nextTrack = remap(scene->tracks, data.tracks, track);
+        strip = nextTrack < 0 ? -1 : remap(scene->tracks[track].strips, data.tracks[nextTrack].strips, strip);
+        track = nextTrack;
+        clip = std::max(0, remap(scene->clips, data.clips, clip));
+        if (data.clips.empty())
+            solo = playing = false;
+        if (activeMaterial >= int(data.materials.size()))
+            activeMaterial = -1;
+        editingLens = nullptr;
+        CancelPicks();
+        data.nextMotionID = std::max(data.nextMotionID, scene->nextMotionID);
+        static_cast<SceneData&>(*scene) = std::move(data);
+        dirty = true;
+    }
+
+    void Workspace::RestoreDocument(DocumentImage const& image, int direction)
+    {
+        SceneData data;
+        if (!DecodeDocument(image, data))
+            return;
+        // Resource changes use the existing staged uploader. Ordinary property edits keep residency.
+        bool same = data.meshes.size() == scene->meshes.size() && data.textures.size() == scene->textures.size() &&
+            data.volumes.size() == scene->volumes.size() && data.environmentMap == scene->environmentMap;
+        for (size_t i = 0; same && i < data.meshes.size(); ++i)
+            same = data.meshes[i].documentID == scene->meshes[i].documentID &&
+                data.meshes[i].source == scene->meshes[i].source && data.meshes[i].skin == scene->meshes[i].skin;
+        for (size_t i = 0; same && i < data.textures.size(); ++i)
+            same = data.textures[i].image == scene->textures[i].image;
+        for (size_t i = 0; same && i < data.volumes.size(); ++i)
+            same = data.volumes[i].density == scene->volumes[i].density;
+        if (!same)
+        {
+            auto load = ConstructUnique<AssetLoad>(GLOBAL_ALLOC, AssetLoad::Kind::Restore, "Document history");
+            load->keepEnvironment = data.environmentMap == scene->environmentMap;
+            load->geometry.resize(data.meshes.size());
+            std::unordered_map<uint64_t, Mesh const*> meshes;
+            for (auto const& m : scene->meshes)
+                meshes.emplace(m.documentID, &m);
+            for (size_t i = 0; i < data.meshes.size(); ++i)
+            {
+                auto& m = data.meshes[i];
+                auto it = meshes.find(m.documentID);
+                if (it != meshes.end() && it->second->source == m.source && it->second->skin == m.skin)
+                {
+                    m.geometry = it->second->geometry;
+                    load->geometry[i].retained = true;
+                }
+            }
+            std::unordered_map<uint64_t, std::pair<FTexture const*, TextureHandle>> images;
+            for (size_t i = 0; i < scene->textures.size(); ++i)
+                images.emplace(scene->textures[i].documentID,
+                               std::pair{scene->textures[i].image.get(), scene->textureHandles[i]});
+            for (auto const& v : scene->volumes)
+                images.emplace(v.documentID, std::pair{v.density.get(), v.texture});
+            auto retain = [&](uint64_t id, FTexture const* image)
+            {
+                auto it = images.find(id);
+                load->retainedTextures.push_back(it != images.end() && it->second.first == image ? it->second.second
+                                                                                                 : TextureHandle{});
+            };
+            for (auto const& t : data.textures)
+                retain(t.documentID, t.image.get());
+            for (auto const& v : data.volumes)
+                retain(v.documentID, v.density.get());
+            load->data = std::move(data);
+            load->historyDirection = direction;
+            StartLoad(std::move(load));
+            return;
+        }
+        for (size_t i = 0; i < data.meshes.size(); ++i)
+            data.meshes[i].geometry = scene->meshes[i].geometry;
+        for (size_t i = 0; i < data.volumes.size(); ++i)
+            data.volumes[i].texture = scene->volumes[i].texture;
+        InstallDocument(std::move(data));
+        CheckLoadTargets(*scene);
+        if (direction)
+            history.Accept(direction > 0);
+    }
+} // namespace Editor

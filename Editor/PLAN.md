@@ -1,5 +1,7 @@
 # Foundation editor implementation plan
 
+The [Editor runtime plan](RUNTIME_PLAN.md) covers native Undo/Redo, followed by Lua integration, Timeline, and the standalone Player.
+
 Build a desktop renderer debugger around one shared scene and one render graph per camera. The first usable build should let us pause a moving object, compare two cameras, and inspect a pass on the focused camera. That exercises the engine integration before the work expands into glTF import and animation.
 
 The native header starts with the text **Foundation**, followed by the File, Render, Edit, Add, View, and Window menus. Remove the F mark and reclaim its space. The archived screenshots preserve the reviewed layouts, including the earlier mark. Their timings, object counts, and robot imagery are examples.

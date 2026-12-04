@@ -6,7 +6,7 @@ FetchContent_Declare(imguizmo
 FetchContent_MakeAvailable(imguizmo stb)
 include("${FOUNDATION_ROOT_DIR}/ThirdParty/stb.cmake")
 add_executable(Editor WIN32
-    Main.cpp AssetLoad.cpp Scene.cpp Import.cpp View.cpp Workspace.cpp Hierarchy.cpp Timeline.cpp Inspector.cpp Analysis.cpp
+    Main.cpp Document.cpp DocumentFile.cpp DocumentEditor.cpp AssetLoad.cpp Scene.cpp Import.cpp View.cpp Workspace.cpp Hierarchy.cpp Timeline.cpp Inspector.cpp Analysis.cpp
     Style.cpp Shading.cpp Console.cpp Diagnostics.cpp SceneIcons.cpp LightGizmos.cpp Navigation.cpp RenderImage.cpp
     MaterialPresets.cpp ViewLUTs.cpp Primitives.cpp
     "${imguizmo_SOURCE_DIR}/ImGuizmo.cpp"
@@ -36,3 +36,9 @@ slangc_compile(Shader_EditorMatcap SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/E
     OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "EditorMatcap"
     INCLUDE_DIRS "${FOUNDATION_ROOT_DIR}/Source/Renderer/Shaders" DEFINES EDITOR_MATCAP=1)
 add_dependencies(Editor Shader_EditorMatcap Foundation_Shaders)
+
+if(FOUNDATION_WITH_TESTS)
+    add_executable(EditorDocumentTests Tests/Document.cpp Document.cpp DocumentFile.cpp Scene.cpp)
+    target_link_libraries(EditorDocumentTests PRIVATE Foundation_Asset Foundation_GPUScene SDL3::SDL3)
+    add_test(NAME EditorDocumentHistory COMMAND EditorDocumentTests "${CMAKE_CURRENT_BINARY_DIR}")
+endif()

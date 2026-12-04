@@ -96,7 +96,7 @@ namespace Editor
                 if (SwatchButton(color.name, color.srgb))
                 {
                     m.baseColorFactor = float4(glm::convertSRGBToLinear(color.srgb), m.baseColorFactor.w);
-                    dirty = true;
+                    Edited("Apply Hair Color", Fields(Section::Materials));
                 }
         }
         else
@@ -105,7 +105,7 @@ namespace Editor
                 if (SwatchButton(preset.name, preset.srgb))
                 {
                     preset.Apply(m);
-                    dirty = true;
+                    Edited("Apply Material Preset", Fields(Section::Materials));
                 }
         }
         ImGui::EndTable();
