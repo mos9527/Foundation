@@ -1,6 +1,6 @@
 #pragma once
-#include <algorithm>
 #include <Scripting/Package.hpp>
+#include <algorithm>
 #include "Document.hpp"
 #include "ScriptScene.hpp"
 
@@ -58,11 +58,14 @@ namespace Editor
     public:
         static bool Load(std::unique_ptr<ScriptPackage>& active, const char* path, std::string& error);
         const std::string& Entry() const { return vm.Entry(); }
+        const std::string& ScopeName() const { return vm.Name(); }
         std::span<const ScriptAction> Commands() const { return commands; }
         std::span<ScriptPanel> Panels() { return panels; }
         std::span<const ScriptInspector> Inspectors() const { return inspectors; }
         bool Run(size_t command, ScriptContext& context, DocumentHistory& history, std::string& error,
                  int* createdRoot = nullptr);
+        bool Evaluate(std::string_view source, ScriptContext& context, DocumentHistory& history, std::string& error,
+                      int* createdRoot = nullptr);
         bool Describe(size_t panel, ScriptContext context, std::vector<PanelItem>& items, std::string& error);
         bool DescribeInspector(size_t inspector, ScriptContext context, std::vector<PanelItem>& items,
                                std::string& error);
@@ -85,6 +88,10 @@ namespace Editor
                         std::string& error);
         float ReadPower(const SceneLight& light) const;
         bool Invoke(const ScriptAction& action, ScriptContext& ctx, std::string& error);
+        // Both consume the Lua function at the top of the VM stack.
+        bool Call(lua_CFunction dispatch, const char* name, ScriptContext& ctx, std::string& error);
+        bool RunChunk(lua_CFunction dispatch, const char* name, ScriptContext& ctx, DocumentHistory& history,
+                      std::string& error, int* createdRoot);
         std::vector<ScriptAction> commands;
         std::vector<ScriptPanel> panels;
         std::vector<ScriptGizmo> gizmos;
@@ -94,7 +101,6 @@ namespace Editor
         std::vector<GizmoLine>* overlay{};
         std::vector<float3> points;
         ScriptContext* context{};
-        int callback{};
         uint64_t serial{}, invocation{}, transaction{};
         bool registering{true};
         Foundation::Scripting::Package vm;

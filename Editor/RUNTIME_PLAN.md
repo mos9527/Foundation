@@ -32,6 +32,8 @@ The Edit menu and F3 palette show the next action by name, such as **Undo Move L
 - Save a scene containing an animated parent, a light, and a mesh. Delete the parent, then Undo. Check IDs, hierarchy order, animation bindings, rendered contents, and the clean indicator. Reopen the saved file and check the same authored state. A failed save preserves the previous checkpoint.
 - Undo a successful append or rebake. Also try cancellation and completion after the target is removed. Check history, restored content, and eventual GPU resource retirement.
 
+Planned Editor polish includes hierarchy visibility controls and modifier-key multiselect, with grouped visibility edits using document history. [Hierarchy polish](PLAN.md#planned-hierarchy-polish)
+
 ## Phase 2 — Lua integration, Timeline, and the Player
 
 **First patch.** Open a Lua package from the Editor, register a command that changes a selected light through a document transaction, then undo it with the native Edit menu. A Lua error midway through the edit must leave the document untouched and report the package, source location, and error in the Editor console. The history entry stores data and remains usable after the package is reloaded.
@@ -62,6 +64,14 @@ Read the preview time in seconds with `transport:time()`. In a command, `seek(se
 | `editor.gizmo(id, function(ctx, g) … end)` | Calls a read-only provider once per frame with visible scene views and Lua gizmos enabled. `g:polyline({p1, p2, …}, {r, g, b, a})` draws connected world-space segments in each view using its camera and depth fade. Coordinates are XYZ arrays and RGBA is in [0, 1]. A failed provider drops its output and logs a traceback once. Reload the package to enable it again. |
 
 Lua describes panel and inspector contents. The Editor owns docking, widget lifetime, keyboard focus, command access through F3, and undoable edits. Additional component properties can use the same binding as light power. A clipped canvas with pointer input would support graphical tools. Package entry files are trusted local code and callbacks run synchronously on the Editor thread.
+
+### Testing Lua in the Console
+
+Open **Window → Console**, enter an expression such as `6 * 7`, and press Enter or click **Run Lua**. Shift+Enter inserts a newline, and you can paste a complete Lua block. The Console displays returned values, `print(...)` output, and diagnostics. A failed submission stays in the input field for correction.
+
+The scope dropdown to the left of the input starts on **Anonymous**. Its globals last for the Editor session and survive package reloads. Choose the loaded package (for example **TriLight**) to evaluate with that package's globals and local modules. Reloading the selected package resets its VM. Opening a different package returns the picker to Anonymous. Console output identifies the scope.
+
+Both scopes receive a fresh local `ctx` for each submission, with the current document, selection, and preview services. For example, select a light and evaluate `ctx.selection:component("Light"):get("power")`. Use `ctx.document:edit(...)` for undoable writes. An uncaught error discards the submission's staged document and transport changes.
 
 ### Public boundaries
 

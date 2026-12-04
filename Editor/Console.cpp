@@ -72,7 +72,7 @@ namespace Editor
         DrawMessages(first, height, nullptr, false);
     }
 
-    void ConsoleLog::Draw()
+    void ConsoleLog::Draw(float footerHeight)
     {
         static ImGuiTextFilter filter;
         filter.Draw("Filter", UI::Pixels(160));
@@ -82,6 +82,6 @@ namespace Editor
             lines.clear();
         ImGui::SameLine();
         bool copy = ImGui::Button("Copy");
-        DrawMessages(0, 0, &filter, copy);
+        DrawMessages(0, -footerHeight, &filter, copy);
     }
 } // namespace Editor

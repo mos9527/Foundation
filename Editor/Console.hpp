@@ -28,6 +28,6 @@ namespace Editor
         ~ConsoleLog();
         uint64_t NextSequence();
         void DrawSince(uint64_t first, float height);
-        void Draw();
+        void Draw(float footerHeight);
     };
 } // namespace Editor

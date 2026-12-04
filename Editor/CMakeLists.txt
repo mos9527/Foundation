@@ -19,6 +19,7 @@ if(TARGET Foundation_VolumeDensityBake)
     target_compile_definitions(Editor PRIVATE FOUNDATION_EDITOR_VOLUME_IMPORT=1)
 endif()
 FetchContent_GetProperties(imgui SOURCE_DIR editor_imgui_source_dir)
+target_sources(Editor PRIVATE "${editor_imgui_source_dir}/misc/cpp/imgui_stdlib.cpp")
 configure_file("${editor_imgui_source_dir}/misc/fonts/Roboto-Medium.ttf" "${DERIVED_DATA_DIR}/Fonts/Roboto-Medium.ttf" COPYONLY)
 add_custom_target(EditorData
     COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different

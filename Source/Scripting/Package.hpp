@@ -14,11 +14,13 @@ namespace Foundation::Scripting
         Package(const Package&) = delete;
         Package& operator=(const Package&) = delete;
         ~Package();
+        // A null entry starts an anonymous VM with no package directory or entry script.
         bool Open(const char* entry, lua_CFunction install, void* host, std::string& error);
         // Calls the function below its arguments, consumes it and leaves the stack balanced.
         bool Call(int arguments, std::string& error);
         lua_State* State() const { return state; }
         const std::string& Entry() const { return entryName; }
+        const std::string& Name() const { return name; }
 
     private:
         static int Initialize(lua_State* L);
@@ -28,5 +30,6 @@ namespace Foundation::Scripting
         lua_State* state{};
         std::filesystem::path root;
         std::string entryName, chunkName, source, readError;
+        std::string name{"Anonymous"};
     };
 } // namespace Foundation::Scripting

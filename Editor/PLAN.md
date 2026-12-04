@@ -22,6 +22,11 @@ The native header starts with the text **Foundation**, followed by the File, Ren
 
 The Inspector uses a searchable Properties rail with Render, Camera, Object, and Animation contexts. Render properties belong to the inspected camera. Pinning a camera keeps its settings visible while another viewport has focus. Each viewport places its renderer and debug-view spheres on the same header row. The debug spheres and Render Properties share one selection per renderer per camera. Narrow panes put the remaining choices in the arrow menus.
 
+### Planned hierarchy polish
+
+- Add an eye control at the left of each applicable hierarchy row, including the cameras under **Viewports**. Clicking the eye should toggle visibility independently of selecting, expanding, or framing the row. Keep hidden rows reachable so the same control can show them again. Scene-object visibility should use the Inspector's authored visibility field and Undo. Viewport visibility belongs to the workspace.
+- Add multiselect with a primary item and a range anchor. A plain click selects one item. Ctrl-click (Cmd-click on macOS) toggles an item, Shift-click selects a contiguous range in the visible, filtered tree, and Ctrl/Cmd+Shift-click adds a range. Keep the primary scene object available to the Inspector and Lua selection API. A visibility change on selected scene objects should produce one Undo entry for the group.
+
 ### Controls carried forward from the deleted editor
 
 | Control | Current behavior |

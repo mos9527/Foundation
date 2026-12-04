@@ -1,9 +1,70 @@
 #include "../ScriptPackage.hpp"
+#include <Core/LogSink.hpp>
 #include <SDL3/SDL.h>
 #include <fstream>
 
 using namespace Editor;
 namespace fs = std::filesystem;
+
+static void TestConsole(std::unique_ptr<ScriptPackage>& scripts, const char* entry)
+{
+    SceneData scene;
+    scene.nodes.emplace_back();
+    scene.order.push_back(0);
+    scene.lights.push_back({0, {.flags = kGSLightTypePoint, .power = 4}});
+    DocumentHistory history;
+    history.Reset(scene);
+    ScriptContext ctx{scene, 1, 0, TimelineTransport{0, 5, 0, false}};
+    std::vector<std::string> output;
+    Foundation_SetLogSink([](void* sink, LogLevel, const char*, double, const char* message)
+                          { static_cast<std::vector<std::string>*>(sink)->emplace_back(message); }, &output);
+    std::string error;
+    int root = -1;
+    auto eval = [&](std::string_view code)
+    {
+        output.clear();
+        error.clear();
+        return scripts->Evaluate(code, ctx, history, error, &root);
+    };
+    CHECK(eval("6 * 7, nil, true") && output.size() == 1 && output[0].ends_with("42\tnil\ttrue"));
+    CHECK(eval("local t = {}; for i=1,256 do t[i]=i end; return table.unpack(t)") && output.size() == 1 &&
+          output[0].ends_with("255\t256"));
+    CHECK(eval("value = require('settings').offset\nfunction triple(n) return n * 3 end") && output.empty());
+    std::unique_ptr<ScriptPackage> scratch;
+    CHECK_MSG(ScriptPackage::Load(scratch, nullptr, error), "{}", error);
+    auto scratchEval = [&](std::string_view code)
+    {
+        output.clear();
+        return scratch->Evaluate(code, ctx, history, error, &root);
+    };
+    CHECK(scratchEval("value, package.loaded.settings") && output.size() == 1 &&
+          output[0] == "[Lua Anonymous] nil\tnil");
+    CHECK(!scratchEval("require('settings')") && error.find("not found") != error.npos);
+    CHECK(scratchEval(
+        "value = 17; assert(require('foundation.editor')); return ctx.selection:component('Light'):get('power')"));
+    CHECK(output.size() == 1 && output[0] == "[Lua Anonymous] 4.0");
+    CHECK(eval("print('from console', value); return triple(value)") && output.size() == 2);
+    CHECK(output[0].ends_with("from console\t3") && output[1].ends_with(" 9"));
+    CHECK(!history.Modified());
+    CHECK(eval("held = ctx.selection; light = ctx.selection:component('Light')"));
+    CHECK(!eval("held:component('Light')") && error.find("expired") != error.npos);
+    CHECK(!eval("local =") && error.find("Console:1:") != error.npos && root == -1);
+    CHECK(!eval("ctx.document:edit('Discard', function(tx) tx:set(light, 'power', 8) end)\n"
+                "ctx.services:find('timeline.transport', 1):seek(3)\nerror('failed test')"));
+    CHECK(error.find("Console:3:") != error.npos && error.find("stack traceback") != error.npos);
+    CHECK(!history.Modified() && ctx.transport->time == 0 && scene.lights[0].light.power == 4);
+    CHECK(eval("ctx.document:edit('Console light', function(tx) tx:set(light, 'power', triple(value)) end)"));
+    CHECK(scene.lights[0].light.power == 9 && history.Step(false)->label == "Console light");
+    CHECK(ApplyPropertyEdit(scene, *history.Step(false), false));
+    history.Accept(false);
+    CHECK(eval("ctx.selection:component('Light'):get('power')") && output.size() == 1 && output[0].ends_with(" 4.0"));
+    CHECK(eval("ctx.document:edit('Create', function(tx) tx:create_node{name = 'Console node'} end)"));
+    CHECK(root == 1 && scene.nodes[root].name == "Console node");
+    CHECK_MSG(ScriptPackage::Load(scripts, entry, error), "{}", error);
+    CHECK(eval("value") && output.size() == 1 && output[0].ends_with(" nil"));
+    CHECK(scratchEval("value") && output.size() == 1 && output[0] == "[Lua Anonymous] 17");
+    Foundation_SetLogSink(nullptr, nullptr);
+}
 
 static void TestTriLight(const char* entry, const fs::path& folder, std::unique_ptr<ScriptPackage>& scripts)
 {
@@ -197,6 +258,7 @@ int main(int argc, char** argv)
     history.Accept(true);
     CHECK(scene.lights[0].light.power == 10);
 
+    TestConsole(scripts, path);
     TestTriLight(argv[3], folder, scripts);
     CHECK(fs::remove(entry, ec));
     CHECK(fs::remove(folder / "settings.lua", ec));

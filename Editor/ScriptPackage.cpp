@@ -338,7 +338,7 @@ namespace Editor
             luaL_pushresult(&buffer);
             size_t length;
             const char* message = lua_tolstring(L, -1, &length);
-            LOG(Editor, LogInfo, "[Lua {}] {}", Host(L).Entry(), std::string_view(message, length));
+            LOG(Editor, LogInfo, "[Lua {}] {}", Host(L).ScopeName(), std::string_view(message, length));
             return 0;
         }
         static int Install(lua_State* L)
@@ -380,10 +380,8 @@ namespace Editor
             lua_setfield(L, -2, "foundation.editor");
             return 0;
         }
-        static int Dispatch(lua_State* L)
+        static void PushContext(lua_State* L, ScriptPackage& host)
         {
-            auto& host = Host(L);
-            lua_rawgeti(L, LUA_REGISTRYINDEX, host.callback);
             lua_createtable(L, 0, 4);
             Push(L, servicesType, host.invocation);
             lua_setfield(L, -2, "services");
@@ -397,11 +395,27 @@ namespace Editor
             lua_setfield(L, -2, "selection");
             Push(L, documentType, host.invocation);
             lua_setfield(L, -2, "document");
+        }
+        static int Dispatch(lua_State* L)
+        {
+            auto& host = Host(L);
+            PushContext(L, host);
             if (host.drawing)
                 Push(L, uiType, host.invocation);
             if (host.overlay)
                 Push(L, gizmoType, host.invocation);
             lua_call(L, host.drawing || host.overlay ? 2 : 1, 0);
+            return 0;
+        }
+        static int Console(lua_State* L)
+        {
+            lua_pushcfunction(L, Print);
+            lua_insert(L, 1);
+            PushContext(L, Host(L));
+            lua_call(L, 1, LUA_MULTRET);
+            int results = lua_gettop(L) - 1;
+            if (results)
+                lua_call(L, results, 0);
             return 0;
         }
     };
@@ -438,24 +452,62 @@ namespace Editor
     }
     bool ScriptPackage::Invoke(const ScriptAction& action, ScriptContext& ctx, std::string& error)
     {
+        lua_rawgeti(vm.State(), LUA_REGISTRYINDEX, action.callback);
+        return Call(Bindings::Dispatch, action.id.c_str(), ctx, error);
+    }
+    bool ScriptPackage::Call(lua_CFunction dispatch, const char* name, ScriptContext& ctx, std::string& error)
+    {
         context = &ctx;
         invocation = ++serial;
-        callback = action.callback;
-        lua_pushcfunction(vm.State(), Bindings::Dispatch);
-        bool ok = vm.Call(0, error);
+        lua_pushcfunction(vm.State(), dispatch);
+        lua_insert(vm.State(), -2);
+        bool ok = vm.Call(1, error);
         context = nullptr;
         transaction = 0;
         if (!ok)
-            error = Entry() + " [" + action.id + "]\n" + error;
+            error = (Entry().empty() ? ScopeName() : Entry()) + " [" + name + "]\n" + error;
         return ok;
     }
     bool ScriptPackage::Run(size_t command, ScriptContext& ctx, DocumentHistory& history, std::string& error,
                             int* createdRoot)
     {
+        const auto& action = commands.at(command);
+        lua_rawgeti(vm.State(), LUA_REGISTRYINDEX, action.callback);
+        return RunChunk(Bindings::Dispatch, action.id.c_str(), ctx, history, error, createdRoot);
+    }
+    bool ScriptPackage::Evaluate(std::string_view source, ScriptContext& ctx, DocumentHistory& history,
+                                 std::string& error, int* createdRoot)
+    {
+        // Supply ctx as a chunk local, leaving the package's globals available across submissions.
+        constexpr std::string_view prefix = "local ctx = ...; ", expression = "return ";
+        std::string chunk(prefix);
+        chunk.append(expression).append(source);
+        auto* L = vm.State();
+        auto compile = [&] { return luaL_loadbufferx(L, chunk.data(), chunk.size(), "=Console", "t"); };
+        int status = compile();
+        if (status == LUA_ERRSYNTAX)
+        {
+            lua_pop(L, 1);
+            chunk.erase(prefix.size(), expression.size());
+            status = compile();
+        }
+        if (status != LUA_OK)
+        {
+            if (createdRoot)
+                *createdRoot = -1;
+            error = lua_tostring(L, -1);
+            lua_pop(L, 1);
+            return false;
+        }
+        return RunChunk(Bindings::Console, "Console", ctx, history, error, createdRoot);
+    }
+    bool ScriptPackage::RunChunk(lua_CFunction dispatch, const char* name, ScriptContext& ctx, DocumentHistory& history,
+                                 std::string& error, int* createdRoot)
+    {
         if (createdRoot)
             *createdRoot = -1;
         auto staged = ctx;
-        if (!Invoke(commands.at(command), staged, error))
+        if (!Call(dispatch, name, staged, error))
         {
             edits.clear();
             return false;

@@ -353,7 +353,7 @@ namespace Editor
         if (graphTab == 2)
             DrawMemory(v);
         if (graphTab == 3)
-            console.Draw();
+            DrawConsole();
         ImGui::End();
     }
 } // namespace Editor

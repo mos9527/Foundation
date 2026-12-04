@@ -56,10 +56,16 @@ namespace Editor
         uint64_t documentGeneration{};
         DocumentHistory history;
         std::unique_ptr<ScriptPackage> scripts;
+        std::unique_ptr<ScriptPackage> anonymousConsole;
+        std::string consoleInput, consolePackage;
+        bool focusConsoleInput{};
         std::vector<GizmoLine> scriptLines;
         void LoadScript(const char* entry);
         bool CanRunScript() const;
         void RunScript(size_t command);
+        void DrawConsole();
+        void DrawConsoleScope(float height);
+        void ApplyScriptResult(const ScriptContext& ctx, int root);
         void DrawScriptPanels();
         int DrawScriptItems(std::span<const PanelItem> items);
         TimelineTransport PreviewTransport() const;

@@ -115,8 +115,13 @@ namespace Foundation::Scripting
         }
         lua_getglobal(L, "package");
         lua_getfield(L, -1, "searchers");
-        lua_pushvalue(L, 1);
-        lua_pushcclosure(L, Search, 1);
+        if (static_cast<Package*>(lua_touserdata(L, 1))->root.empty())
+            lua_pushnil(L);
+        else
+        {
+            lua_pushvalue(L, 1);
+            lua_pushcclosure(L, Search, 1);
+        }
         lua_rawseti(L, -2, 2);
         for (int i : {3, 4})
         {
@@ -134,20 +139,26 @@ namespace Foundation::Scripting
 
     bool Package::Open(const char* entry, lua_CFunction install, void* host, std::string& error)
     {
-        std::error_code ec;
-        auto path = fs::canonical(fs::u8path(entry), ec);
-        if (ec || !fs::is_regular_file(path, ec))
-        {
-            error = std::string("Could not open Lua package entry ") + entry;
-            return false;
-        }
         if (state)
         {
             error = "Package is already open";
             return false;
         }
-        root = path.parent_path();
-        entryName = UTF8(path);
+        fs::path path;
+        if (entry)
+        {
+            std::error_code ec;
+            path = fs::canonical(fs::u8path(entry), ec);
+            if (ec || !fs::is_regular_file(path, ec))
+            {
+                error = std::string("Could not open Lua package entry ") + entry;
+                return false;
+            }
+            root = path.parent_path();
+            entryName = UTF8(path);
+            name =
+                UTF8(path.filename() == "editor.lua" && !root.filename().empty() ? root.filename() : path.filename());
+        }
         state = luaL_newstate();
         if (!state)
         {
@@ -165,6 +176,8 @@ namespace Foundation::Scripting
             if (!Call(1, error))
                 return false;
         }
+        if (!entry)
+            return true;
         if (!Read(path))
         {
             error = readError;
