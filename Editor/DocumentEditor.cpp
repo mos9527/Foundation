@@ -35,6 +35,11 @@ namespace Editor
 
     void Workspace::Edited(char const* label, SectionMask fields)
     {
+        if (game)
+        {
+            game->session.needsPublish = true;
+            return;
+        }
         if (!editFields)
             editLabel = label;
         editFields |= fields;
@@ -119,6 +124,8 @@ namespace Editor
     {
         if (!DocumentReady())
             return false;
+        if (cmd == DocumentCommand::Cook)
+            return !cookJob.IsValid();
         if (cmd == DocumentCommand::Undo || cmd == DocumentCommand::Redo)
             return !editFields && history.Step(cmd == DocumentCommand::Redo);
         return true;
@@ -127,16 +134,83 @@ namespace Editor
     void Workspace::SaveDocument(char const* path)
     {
         FinishEdit();
-        if (SaveDocumentFile(path, history.Current(), error))
+        std::error_code ec;
+        auto destination = std::filesystem::absolute(std::filesystem::u8path(path), ec).parent_path();
+        if (ec) { error = Format("Invalid document path: {}", ec.message()); return; }
+        bool portable = false;
+        if (library)
+        {
+            auto current = std::filesystem::absolute(std::filesystem::u8path(documentPath.c_str()), ec).parent_path();
+            portable = !ec && !std::filesystem::equivalent(current, destination, ec);
+            if (ec) { error = Format("Cannot resolve the project directory: {}", ec.message()); return; }
+        }
+        auto snapshot = history.Current();
+        if (portable)
+        {
+            SceneData detached;
+            if (!DecodeDocument(snapshot, detached)) { error = "Could not create portable document."; return; }
+            for (auto& mesh : detached.meshes) mesh.assetID.clear();
+            for (auto& texture : detached.textures) texture.assetID.clear();
+            detached.environmentAsset.clear();
+            uint64_t next = 1;
+            CaptureDocument(detached, next, snapshot, Fields(Section::Meshes) | Fields(Section::Textures) | Fields(Section::Settings));
+        }
+        if (SaveDocumentFile(path, snapshot, error, portable ? String{} : scene->assetFolder))
         {
             error.clear();
             documentPath = path;
+            if (portable)
+            {
+                library.reset();
+                selectedAsset.clear();
+                scene->assetFolder.clear();
+                scene->environmentAsset.clear();
+                for (auto& m : scene->meshes) m.assetID.clear();
+                for (auto& t : scene->textures) t.assetID.clear();
+                history.Commit(*scene, "Detach project sources", Fields(Section::Settings) | Fields(Section::Meshes) | Fields(Section::Textures));
+            }
             history.MarkSaved();
             UpdateDocumentTitle();
             LOG(Editor, LogInfo, "Saved document {}", documentPath);
         }
         else
             LOG(Editor, LogError, "Could not save document {}: {}", path, error);
+    }
+
+    void Workspace::CookScene(char const* path)
+    {
+        FinishEdit();
+        cookError.clear();
+        LOG(Editor, LogInfo, "Cooking desktop scene {}", path);
+        cookJob = importJobs->CreateJob("Cook desktop scene",
+                                        [this, path = String(path), snapshot = history.Current(), project = library]
+                                        {
+                                            if (CookDesktopScene(path.c_str(), snapshot, cookError, project.get()))
+                                            {
+                                                LOG(Editor, LogInfo, "Cooked desktop scene {}", path);
+                                            }
+                                            else
+                                            {
+                                                LOG(Editor, LogError, "Could not cook {}: {}", path, cookError);
+                                            }
+                                        });
+    }
+
+    template <bool cook>
+    static void SDLCALL SceneDestination(void* document, char const* const* list, int)
+    {
+        if (!list || !*list)
+            return;
+        SDL_Event event{};
+        event.type = SDL_EVENT_USER;
+        event.user.code = cook ? cookSceneEvent : saveDocumentEvent;
+        String path = *list;
+        if (!(cook ? IsCookedScenePath(path.c_str()) : IsDocumentPath(path.c_str())))
+            path += cook ? ".fscn" : ".fndoc";
+        event.user.data1 = SDL_strdup(path.c_str());
+        event.user.data2 = document;
+        if (!SDL_PushEvent(&event))
+            SDL_free(event.user.data1);
     }
 
     void Workspace::Execute(DocumentCommand cmd)
@@ -159,24 +233,14 @@ namespace Editor
             return;
         }
         static constexpr SDL_DialogFileFilter documents{"Foundation document", "fndoc"};
-        SDL_ShowSaveFileDialog(
-            [](void* document, char const* const* list, int)
-            {
-                if (!list || !*list)
-                    return;
-                SDL_Event event{};
-                event.type = SDL_EVENT_USER;
-                event.user.code = saveDocumentEvent;
-                String path = *list;
-                if (!IsDocumentPath(path.c_str()))
-                    path += ".fndoc";
-                event.user.data1 = SDL_strdup(path.c_str());
-                event.user.data2 = document;
-                if (!SDL_PushEvent(&event))
-                    SDL_free(event.user.data1);
-            },
-            reinterpret_cast<void*>(uintptr_t(documentGeneration)), window, &documents, 1,
-            documentPath.empty() ? "Untitled.fndoc" : documentPath.c_str());
+        static constexpr SDL_DialogFileFilter scenes{"Cooked desktop scene", "fscn"};
+        bool cook = cmd == DocumentCommand::Cook;
+        String path = documentPath.empty() ? "Untitled.fndoc" : documentPath;
+        if (cook)
+            path = path.substr(0, path.find_last_of('.')) + ".fscn";
+        SDL_ShowSaveFileDialog(cook ? SceneDestination<true> : SceneDestination<false>,
+                               reinterpret_cast<void*>(uintptr_t(documentGeneration)), window,
+                               cook ? &scenes : &documents, 1, path.c_str());
     }
 
     void Workspace::DocumentShortcuts()
@@ -187,7 +251,8 @@ namespace Editor
             return;
         auto pressed = [](ImGuiKeyChord chord) { return ImGui::IsKeyChordPressed(chord); };
         for (auto const& action : documentActions)
-            if (pressed(action.chord) || (action.alternate && !io.ConfigMacOSXBehaviors && pressed(action.alternate)))
+            if ((action.chord && pressed(action.chord)) ||
+                (action.alternate && !io.ConfigMacOSXBehaviors && pressed(action.alternate)))
                 Execute(action.command);
     }
 
@@ -256,11 +321,12 @@ namespace Editor
         editingLens = nullptr;
         CancelPicks();
         data.nextMotionID = std::max(data.nextMotionID, scene->nextMotionID);
+        data.assetFolder = scene->assetFolder;
         static_cast<SceneData&>(*scene) = std::move(data);
         dirty = true;
     }
 
-    void Workspace::RestoreDocument(DocumentImage const& image, int direction)
+    void Workspace::RestoreDocument(DocumentImage const& image, int direction, String label)
     {
         SceneData data;
         if (!DecodeDocument(image, data))
@@ -311,6 +377,7 @@ namespace Editor
                 retain(v.documentID, v.density.get());
             load->data = std::move(data);
             load->historyDirection = direction;
+            load->restoreLabel = std::move(label);
             StartLoad(std::move(load));
             return;
         }
@@ -322,5 +389,7 @@ namespace Editor
         CheckLoadTargets(*scene);
         if (direction)
             history.Accept(direction > 0);
+        else if (!label.empty())
+            history.Commit(*scene, std::move(label), Fields(Section::Meshes) | Fields(Section::Textures));
     }
 } // namespace Editor

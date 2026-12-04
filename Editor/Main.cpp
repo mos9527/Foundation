@@ -66,6 +66,8 @@ namespace Editor
             .maxBarriers = 16, .readyQueueSize = 1024, .allocator = GLOBAL_ALLOC, .name = "Asset import"});
         // The import coordinator helps process each batch. Leave CPU headroom for the live viewports.
         auto importConcurrency = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 8u);
+        libraryJobs = ConstructUnique<JobSystem>(GLOBAL_ALLOC, JobSystemDesc{.workerCount = 1,
+            .allocator = GLOBAL_ALLOC, .name = "Asset library"});
         importWorkers = ConstructUnique<JobSystem>(GLOBAL_ALLOC, JobSystemDesc{.workerCount = importConcurrency - 1,
             .allocator = GLOBAL_ALLOC, .name = "Asset preparation"});
         Swapchain();
@@ -117,6 +119,8 @@ namespace Editor
         history = {};
         editFields = 0;
         documentPath.clear();
+        library.reset();
+        selectedAsset.clear();
         scene.reset();
         ++documentGeneration;
         LOG(Editor, LogInfo, "Released outgoing scene and viewport GPU resources");
@@ -201,6 +205,12 @@ namespace Editor
     }
     void Workspace::Frame(float dt)
     {
+        if (cookJob.IsValid() && cookJob.IsDone())
+        {
+            if (!cookError.empty())
+                error = std::move(cookError);
+            cookJob = {};
+        }
         if (resize)
             Swapchain();
         auto status = composite->BeginExecute(presenter.get());
@@ -281,13 +291,14 @@ namespace Editor
             if (!scripts->BuildGizmos(ScriptState(), scriptLines, diagnostic))
                 LOG(Editor, LogError, "{}", diagnostic);
         }
-        if (game && game->view.visible)
+        // The live inspector can request a different graph after the viewport has drawn its UI.
+        if (game && game->view.visible && !game->view.rebuild)
             game->view.Render(*scene);
         if (!GameTab() && !loadingOnly)
             selection.BuildInstanceMask(scene->instanceNodes, selectionMask);
         for (auto& [id, v] : views)
         {
-            if (!v.visible)
+            if (!v.visible || v.rebuild)
                 continue;
             for (const auto& line : scriptLines)
                 v.lightGizmos.push_back({line.a, line.b, line.color, {}});
@@ -311,6 +322,8 @@ namespace Editor
         importJobs->Join();
         importJobs.reset();
         importWorkers.reset();
+        libraryJobs->Join();
+        libraryJobs.reset();
         if (scene)
             scene->gpu->Join();
         loads.clear();
@@ -389,9 +402,15 @@ int main(int argc, char** argv)
             if (e.type == SDL_EVENT_USER &&
                 (e.user.code == Editor::openSceneEvent || e.user.code == Editor::appendSceneEvent ||
                  e.user.code == Editor::importVolumeEvent || e.user.code == Editor::environmentPathEvent ||
-                 e.user.code == Editor::openScriptEvent))
+                 e.user.code == Editor::openScriptEvent || e.user.code == Editor::projectImportEvent))
             {
-                editor.Open(static_cast<const char*>(e.user.data1), static_cast<Editor::FileEvent>(e.user.code));
+                if (e.user.code == Editor::projectImportEvent)
+                {
+                    if (uintptr_t(e.user.data2) == editor.documentGeneration)
+                        editor.RequestAsset(static_cast<char const*>(e.user.data1), true);
+                }
+                else
+                    editor.Open(static_cast<const char*>(e.user.data1), static_cast<Editor::FileEvent>(e.user.code));
                 SDL_free(e.user.data1);
             }
             if (e.type == SDL_EVENT_USER && e.user.code == Editor::imagePathEvent)
@@ -399,11 +418,20 @@ int main(int argc, char** argv)
                 editor.SaveImageRender(static_cast<const char*>(e.user.data1), int(reinterpret_cast<intptr_t>(e.user.data2)));
                 SDL_free(e.user.data1);
             }
-            if (e.type == SDL_EVENT_USER && e.user.code == Editor::saveDocumentEvent)
+            if (e.type == SDL_EVENT_USER &&
+                (e.user.code == Editor::saveDocumentEvent || e.user.code == Editor::cookSceneEvent))
             {
+                bool cook = e.user.code == Editor::cookSceneEvent;
+                using Command = Editor::Workspace::DocumentCommand;
                 if (uintptr_t(e.user.data2) == editor.documentGeneration &&
-                    editor.CanExecute(Editor::Workspace::DocumentCommand::Save))
-                    editor.SaveDocument(static_cast<const char*>(e.user.data1));
+                    editor.CanExecute(cook ? Command::Cook : Command::Save))
+                {
+                    auto* path = static_cast<const char*>(e.user.data1);
+                    if (cook)
+                        editor.CookScene(path);
+                    else
+                        editor.SaveDocument(path);
+                }
                 SDL_free(e.user.data1);
             }
             if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)

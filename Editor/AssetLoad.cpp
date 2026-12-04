@@ -31,18 +31,41 @@ namespace Editor
             return;
         LOG(Editor, LogInfo, "Reading asset {}", path);
         Asset::FImportedScene imported;
-        if (kind == Kind::Primitive)
+        bool catalog = kind == Kind::ProjectImport;
+        if (catalog && copySource)
+        {
+            projectAsset.emplace();
+            if (!library->Import(path.c_str(), *projectAsset, error)) return;
+        }
+        if (projectAsset && projectAsset->type == AssetType::Model)
+        {
+            if (!library->Model(*projectAsset, data, workers, cancelled, error, catalog)) return;
+            foundationScene = true; // The template has local document IDs to remap on append.
+        }
+        else if (catalog && projectAsset->type == AssetType::Texture)
+        {
+            if (data.textures.empty())
+                data.textures.push_back({.name = projectAsset->path, .assetID = projectAsset->id});
+        }
+        else if (kind == Kind::Primitive)
         {
             stage = "Generating primitive";
             GeneratePrimitive();
         }
-        else if (kind == Kind::Environment)
+        else if (kind == Kind::Environment || (catalog && projectAsset->type == AssetType::Environment))
         {
-            size_t size{};
-            UniquePtr<void, decltype(&SDL_free)> bytes(SDL_LoadFile(path.c_str(), &size), &SDL_free);
-            if (bytes)
-                data.environmentMap =
-                    Asset::DecodeEnvironmentMap({static_cast<unsigned char const*>(bytes.get()), size});
+            if (projectAsset)
+            {
+                data.environmentMap = library->EnvironmentSource(*projectAsset, true);
+                data.environmentAsset = projectAsset->id;
+            }
+            else
+            {
+                size_t size{};
+                UniquePtr<void, decltype(&SDL_free)> bytes(SDL_LoadFile(path.c_str(), &size), &SDL_free);
+                if (bytes)
+                    data.environmentMap = Asset::DecodeEnvironmentMap({static_cast<unsigned char const*>(bytes.get()), size});
+            }
             if (!data.environmentMap)
                 error = Format("Could not decode environment map {}.", path);
         }
@@ -72,11 +95,27 @@ namespace Editor
             return;
 #endif
         }
-        else if ((kind == Kind::Open || kind == Kind::Append) && IsDocumentPath(path.c_str()))
+        else if ((kind == Kind::Open || kind == Kind::Append) &&
+                 (IsCookedScenePath(path.c_str()) || IsDocumentPath(path.c_str())))
         {
-            authoredFile = true;
-            if (!LoadDocumentFile(path.c_str(), data, error))
-                return;
+            foundationScene = true;
+            if (IsCookedScenePath(path.c_str()))
+            {
+                if (!LoadCookedScene(path.c_str(), data, error)) return;
+            }
+            else
+            {
+                std::shared_ptr<ProjectLibrary> opened;
+                if (!LoadProjectDocument(path.c_str(), data, error, opened, workers, cancelled)) return;
+                if (kind == Kind::Open) library = std::move(opened);
+                else
+                {
+                    for (auto& m : data.meshes)
+                        if (!library || !library->Find(m.assetID)) m.assetID.clear();
+                    for (auto& t : data.textures)
+                        if (!library || !library->Find(t.assetID)) t.assetID.clear();
+                }
+            }
         }
         else if (kind != Kind::Restore)
         {
@@ -86,7 +125,7 @@ namespace Editor
         }
         if (cancelled || !error.empty())
             return;
-        if (kind != Kind::Environment && kind != Kind::Restore && !authoredFile && data.meshes.empty() &&
+        if (!catalog && kind != Kind::Environment && kind != Kind::Restore && !foundationScene && data.meshes.empty() &&
             data.volumes.empty())
         {
             error = "The scene contains no supported geometry or volumes.";
@@ -98,8 +137,20 @@ namespace Editor
                 name, image.GetWidth(), image.GetHeight(), image.GetDepth(), image.GetNumMips(), image.bytes.size());
             textures.push_back({std::move(name), &image, SerializedFromTexture(image)});
         };
-        for (auto const& src : data.textures)
-            texture(src.name, *src.image);
+        for (auto& src : data.textures)
+        {
+            if (!library)
+            {
+                texture(src.name, *src.image);
+                continue;
+            }
+            bool gamma = !src.image || src.image->GetFormat() == RHIResourceFormat::R8G8B8A8Srgb;
+            if (kind != Kind::Restore && !library->RefreshTexture(src, gamma, error, catalog)) return;
+            auto asset = library->Find(src.assetID);
+            auto image = library->Texture(src.image, asset && asset->mipmaps, libraryJobs, src.assetID);
+            uploadImages.push_back(image);
+            texture(src.name, *image);
+        }
         for (auto const& volume : data.volumes)
             texture(Format("{} / {}", data.nodes[volume.node].name, volume.bakedGrid), *volume.density);
         environmentStart = textures.size();
@@ -108,7 +159,10 @@ namespace Editor
             stage = "Filtering environment";
             LOG(Editor, LogInfo, "Filtering environment map ({} x {})", data.environmentMap->GetWidth(),
                 data.environmentMap->GetHeight());
-            PrepareEnvironmentMap(*data.environmentMap, lighting, workers, GLOBAL_ALLOC);
+            if (library)
+                library->Environment(*data.environmentMap, lighting, workers);
+            else
+                PrepareEnvironmentMap(*data.environmentMap, lighting, workers, GLOBAL_ALLOC);
             texture("Environment marginal CDF", lighting.marginal);
             texture("Environment conditional CDF", lighting.conditional);
             texture("Environment specular", lighting.specular);
@@ -129,11 +183,36 @@ namespace Editor
                 return;
             auto const& name = data.nodes[src.node].name;
             auto const& source = *src.source;
+            if (library && !src.cooked && src.skin < 0 && (meshShaders || source.curve || catalog))
+            {
+                auto bytes = library->Geometry(source, {.rigid = true});
+                DocumentIO::Reader reader{bytes};
+                Asset::Mesh decoded;
+                failed[i] = !ReadCookedGeometry(reader, decoded, src.cooked) || !reader.Done();
+                if (failed[i]) return;
+            }
+            if (src.cooked)
+            {
+                if (source.curve || meshShaders)
+                    dst.upload = std::move(src.cooked);
+                else if (source.joints.empty())
+                {
+                    FBlobDeserializer reader(src.cooked->bytes);
+                    failed[i] = !reader.ReadArray(src.cooked->mesh.vertices, src.packed, GLOBAL_ALLOC);
+                    src.cooked.reset();
+                }
+                else
+                    src.cooked.reset(); // A shared skin keeps its original vertex order for indexed draws.
+                if (dst.upload || failed[i] || !src.packed.empty())
+                    return;
+            }
             if (source.curve)
             {
                 LOG(Editor, LogInfo, "Preparing curve geometry {} '{}' ({} leaves)", i, name,
                     source.curve->leaves.size());
-                failed[i] = !Asset::PackCurve(*source.curve, dst.curve, dst.bytes);
+                auto upload = std::make_shared<CookedGeometry>();
+                failed[i] = !Asset::PackCurve(*source.curve, upload->curve, upload->bytes);
+                dst.upload = std::move(upload);
                 return;
             }
             LOG(Editor, LogInfo, "Preparing {}mesh {} '{}' ({} vertices, {} indices)", src.skin >= 0 ? "skinned " : "",
@@ -143,8 +222,10 @@ namespace Editor
             else if (meshShaders)
             {
                 auto packed = Asset::PackMesh(source);
-                dst.mesh = std::move(packed.first);
-                dst.bytes = std::move(packed.second);
+                auto upload = std::make_shared<CookedGeometry>();
+                upload->mesh = std::move(packed.first);
+                upload->bytes = std::move(packed.second);
+                dst.upload = std::move(upload);
             }
             else
             {
@@ -159,11 +240,17 @@ namespace Editor
         {
             if (failed[i])
             {
-                error = Format("Could not prepare curves for {}.", data.nodes[data.meshes[i].node].name);
+                error = Format("Could not prepare geometry for {}.", data.nodes[data.meshes[i].node].name);
                 return;
             }
         }
         stage = "Uploading resources";
+        if (catalog)
+        {
+            geometry.clear();
+            if (projectAsset->type != AssetType::Texture || !data.textures.front().documentID)
+                textures.clear(); // Catalog-only assets do not acquire GPU residency.
+        }
     }
 
     String AssetLoad::ResourceName(size_t index) const
@@ -229,19 +316,21 @@ namespace Editor
                 size_t i = submitted - textures.size();
                 auto& g = geometry[i];
                 auto& mesh = data.meshes[i];
-                FBlobDeserializer reader(g.bytes);
                 if (g.retained)
                     result = Result::Ready;
-                else if (mesh.source->curve)
-                    result = gpu.Upload(&reader, g.curve, mesh.geometry);
-                else if (!g.bytes.empty())
-                    result = gpu.Upload(&reader, g.mesh, mesh.geometry);
+                else if (g.upload)
+                {
+                    FBlobDeserializer reader(g.upload->bytes);
+                    result = mesh.source->curve ? gpu.Upload(&reader, g.upload->curve, mesh.geometry)
+                                                : gpu.Upload(&reader, g.upload->mesh, mesh.geometry);
+                    bytes += g.upload->bytes.size();
+                }
                 else
                     result = gpu.Allocate(uint32_t(mesh.source->vertices.size()), uint32_t(mesh.source->indices.size()),
                                           mesh.geometry, false,
                                           mesh.skin < 0 ? GPUScene::GeometryHistory::None
                                                         : GPUScene::GeometryHistory::KeepPositionHistory);
-                bytes += g.bytes.size() + mesh.packed.size() * sizeof(FQVertex);
+                bytes += mesh.packed.size() * sizeof(FQVertex);
             }
             if (result != Result::InProgress && result != Result::Ready)
             {
@@ -269,6 +358,9 @@ namespace Editor
 
     void Workspace::StartLoad(UniquePtr<AssetLoad> load)
     {
+        load->libraryJobs = libraryJobs.get();
+        if (load->kind != Kind::Open)
+            load->library = library;
         if (load->kind == Kind::Open && scene)
             FinishEdit();
         load->firstLogLine = console.NextSequence();
@@ -339,7 +431,10 @@ namespace Editor
             kind = Kind::Volume;
         else if (event == appendSceneEvent)
             kind = Kind::Append;
-        StartLoad(ConstructUnique<AssetLoad>(GLOBAL_ALLOC, kind, path));
+        auto load = ConstructUnique<AssetLoad>(GLOBAL_ALLOC, kind, path);
+        if (library && (kind == Kind::Append || kind == Kind::Environment))
+            load->projectAsset = library->At(std::filesystem::u8path(path));
+        StartLoad(std::move(load));
     }
 
     void Workspace::RebakeVolume(SceneVolume& volume)
@@ -427,6 +522,8 @@ namespace Editor
             load.cancelled = true;
         if (load.cancelled || !load.error.empty())
         {
+            if (load.projectAsset && load.library)
+                load.library->SetStatus(load.projectAsset->id, load.cancelled ? "Cancelled" : "Import failed");
             if (!load.cancelled)
             {
                 error = load.error;
@@ -468,9 +565,10 @@ namespace Editor
             load.stage = "Preparing viewports";
             return;
         }
-        PublishLoad(load);
-        viewCheckpoint = 0;
+        auto completed = std::move(loads.front());
         loads.pop_front();
+        viewCheckpoint = 0;
+        PublishLoad(*completed);
     }
 
     void Workspace::PublishLoad(AssetLoad& load)
@@ -479,6 +577,75 @@ namespace Editor
         Vector<TextureHandle> oldTextures(GLOBAL_ALLOC);
         Vector<GeometryHandle> oldGeometry(GLOBAL_ALLOC);
         auto& data = load.data;
+        if (load.kind == Kind::ProjectImport)
+        {
+            auto const& asset = *load.projectAsset;
+            if (asset.type == AssetType::Texture)
+            {
+                for (size_t i = 0; i < load.textures.size(); ++i)
+                {
+                    auto& row = data.textures[i];
+                    auto it = std::ranges::find(scene->textures, row.documentID, &SceneTexture::documentID);
+                    if (it == scene->textures.end() || it->assetID != asset.id)
+                        oldTextures.push_back(load.textures[i].handle);
+                    else
+                    {
+                        oldTextures.push_back(std::exchange(scene->textureHandles[it - scene->textures.begin()], load.textures[i].handle));
+                        it->image = std::move(row.image);
+                        it->sourceRevision = std::move(row.sourceRevision);
+                        it->opaqueAlpha = row.opaqueAlpha;
+                    }
+                }
+                if (!load.textures.empty())
+                {
+                    scene->Commit();
+                    history.Commit(*scene, "Reimport Texture", Fields(Section::Textures));
+                    dirty = true;
+                    gpu.Retire(std::move(oldGeometry), std::move(oldTextures));
+                }
+            }
+            else if (asset.type == AssetType::Model)
+            {
+                // Apply resource changes to the current document, including edits made during import.
+                SceneData current;
+                if (!DecodeDocument(history.Current(), current)) return;
+                bool changed = ProjectLibrary::UpdateModel(current, data, asset.id);
+                for (auto& t : current.textures)
+                {
+                    if (t.assetID.empty()) continue;
+                    auto found = std::ranges::find_if(data.textures, [&](auto const& fresh)
+                    {
+                        return fresh.assetID == t.assetID && fresh.part == t.part &&
+                               fresh.image->GetFormat() == t.image->GetFormat();
+                    });
+                    if (found == data.textures.end() && t.assetID == asset.id && !t.part.empty())
+                    {
+                        t.assetID.clear();
+                        t.part.clear();
+                        changed = true;
+                    }
+                    if (found != data.textures.end() && found->sourceRevision != t.sourceRevision)
+                    {
+                        t.sourceRevision = found->sourceRevision;
+                        t.image = found->image;
+                        t.opaqueAlpha = found->opaqueAlpha;
+                        changed = true;
+                    }
+                }
+                if (changed)
+                {
+                    DocumentImage image;
+                    uint64_t next = 1;
+                    CaptureDocument(current, next, image, allFields);
+                    RestoreDocument(image, 0, "Reimport Model");
+                }
+                library->SetStatus(asset.id, "Imported");
+            }
+            else
+                library->SetStatus(asset.id, "Imported");
+            selectedAsset = asset.id;
+            return;
+        }
         if (load.kind == Kind::Rebake)
         {
             auto target = std::find_if(scene->volumes.begin(), scene->volumes.end(),
@@ -521,6 +688,7 @@ namespace Editor
             if (load.kind == Kind::Environment)
             {
                 scene->environmentMap = std::move(data.environmentMap);
+                scene->environmentAsset = std::move(data.environmentAsset);
                 scene->useEnvironmentMap = true;
                 dirty = true;
             }
@@ -556,7 +724,7 @@ namespace Editor
                 }
                 else if (append)
                 {
-                    if (load.authoredFile)
+                    if (load.foundationScene)
                         history.RemapForAppend(data);
                     // The document or the clicked parent may have disappeared during generation/upload.
                     if ((primitive && load.document != documentGeneration) ||
@@ -570,7 +738,7 @@ namespace Editor
                     static_cast<SceneData&>(*scene) = std::move(data);
                 for (size_t i = 0; i < textureCount; ++i)
                     scene->textureHandles.push_back(load.textures[i].handle);
-                if (!restore && !load.authoredFile && !primitive && scene->lights.empty())
+                if (!restore && !load.foundationScene && !primitive && scene->lights.empty())
                 {
                     int node = int(scene->nodes.size());
                     scene->nodes.push_back(
@@ -600,11 +768,17 @@ namespace Editor
         if (!oldGeometry.empty() || !oldTextures.empty())
             gpu.Retire(std::move(oldGeometry), std::move(oldTextures));
         if (load.kind == Kind::Open)
-            ResetDocument(load.authoredFile ? load.path.c_str() : "");
+        {
+            library = load.library;
+            selectedAsset.clear();
+            ResetDocument(load.foundationScene && IsDocumentPath(load.path.c_str()) ? load.path.c_str() : "");
+        }
         else if (load.kind == Kind::Restore)
         {
             if (load.historyDirection)
                 history.Accept(load.historyDirection > 0);
+            else if (!load.restoreLabel.empty())
+                history.Commit(*scene, std::move(load.restoreLabel), Fields(Section::Meshes) | Fields(Section::Textures));
         }
         else
         {

@@ -32,6 +32,9 @@ namespace Editor
         bool Start(DocumentImage const& snapshot, const char* entry, std::string& error,
                    std::filesystem::path const& packageRoot = {});
         bool Advance(double elapsed, bool step, std::string& error);
+        bool HasBody(int node) const { return size_t(node) < bodies.size() && bodies[node].has_value(); }
+        bool SetLocalPose(int node, Transform const& pose, std::string& error);
+        bool SetBodyPose(int node, Foundation::Physics::PhysicsBodyPose const& pose, std::string& error);
 
     private:
         std::vector<Action> actions;
@@ -77,7 +80,7 @@ namespace Editor
         static int ResetBody(lua_State* L);
         Body& CheckBody(lua_State* L, bool dynamicOnly = false);
         bool AddBodies(std::string_view tag, bool sphere, bool dynamic, std::string& error);
-        bool StepPhysics(std::string& error);
+        bool PublishTransforms(std::string& error);
         void Evaluate();
     };
 } // namespace Editor

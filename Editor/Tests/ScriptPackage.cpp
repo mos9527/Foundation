@@ -209,6 +209,13 @@ static void TestMarble(const fs::path& packages, const fs::path& folder)
     CHECK(LoadDocumentFile(file.string().c_str(), saved, diagnostic));
     reopened.Reset(saved);
     CHECK(fs::remove(file));
+    auto cookedFile = folder / "course.fscn";
+    CHECK_MSG(CookDesktopScene(cookedFile.string().c_str(), reopened.Current(), diagnostic), "{}", diagnostic);
+    SceneData cooked;
+    CHECK_MSG(LoadCookedScene(cookedFile.string().c_str(), cooked, diagnostic), "{}", diagnostic);
+    DocumentHistory cookedHistory;
+    cookedHistory.Reset(cooked);
+    CHECK(fs::remove(cookedFile));
 
     std::string error;
     for (int run = 0; run < 2; ++run)
@@ -217,7 +224,9 @@ static void TestMarble(const fs::path& packages, const fs::path& folder)
         PlaySession game(world);
         // The tagged package can coexist with the active entry or be the active entry itself.
         auto active = (packages / (run == 0 ? "TriLight" : "Marble") / "runtime.lua").u8string();
-        CHECK_MSG(game.Start(reopened.Current(), reinterpret_cast<const char*>(active.c_str()), error, packages), "{}", error);
+        auto& input = run == 0 ? reopened : cookedHistory;
+        CHECK_MSG(game.Start(input.Current(), reinterpret_cast<const char*>(active.c_str()), error, packages), "{}",
+                  error);
         CHECK(game.Actions().size() == 5 && game.status == "Roll to the green pad");
         auto position = [&] { return float3(game.world.nodes[player].world[3]); };
         auto tick = [&](int count)
@@ -234,7 +243,16 @@ static void TestMarble(const fs::path& packages, const fs::path& folder)
             game.SetInput(size_t(it - a.begin()), true, true);
         };
         CHECK(position() == spawn);
+        int camera = world.cameras.front().node;
+        auto opening = world.nodes[camera].pose;
+        CHECK(opening.position == authored.nodes[camera].rest.position);
+        auto moved = opening;
+        moved.position.x += 3.f;
+        CHECK(game.SetLocalPose(camera, moved, error));
+        auto cameraWorld = [&] { return world.nodes[world.nodes[camera].parent].world * moved.Matrix(); };
+        CHECK(world.nodes[camera].world == cameraWorld());
         tick(60);
+        CHECK(world.nodes[camera].world == cameraWorld());
         CHECK(position().y > .40f && position().y < .47f);
         hold("D");
         tick(100);
@@ -242,6 +260,12 @@ static void TestMarble(const fs::path& packages, const fs::path& folder)
         hold("W");
         game.paused = true;
         float3 paused = position();
+        uint64_t beforeEdit = game.ticks;
+        moved.position.z -= 2.f;
+        game.needsPublish = false;
+        CHECK(game.SetLocalPose(camera, moved, error) && game.needsPublish);
+        CHECK(world.nodes[camera].world == cameraWorld() && game.ticks == beforeEdit && position() == paused);
+        CHECK(authored.nodes[camera].rest.position == opening.position && !input.Modified());
         tick(8);
         CHECK(position() == paused);
         CHECK(game.Advance(0, true, error) && position().z < paused.z);
@@ -267,6 +291,12 @@ static void TestMarble(const fs::path& packages, const fs::path& folder)
         game.ClearInput();
         tick(60);
         CHECK(std::abs(position().z - spawn.z) < .01f);
+        game.paused = true;
+        auto teleported = position() + float3(0, 2, 0);
+        CHECK(game.SetBodyPose(player, {teleported, quat(float3(0))}, error));
+        CHECK(length(position() - teleported) < 1e-5f);
+        CHECK(world.nodes[child].world == world.nodes[player].world * world.nodes[child].pose.Matrix());
+        CHECK(game.Advance(0, true, error) && position().y < teleported.y);
         CHECK(authored.nodes[player].rest.position == spawn && !history.Modified());
     }
     // An edited sphere cannot silently acquire a collider with a different shape.

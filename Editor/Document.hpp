@@ -37,9 +37,16 @@ namespace Editor
     using DocumentImage = std::array<std::vector<RowPtr>, size_t(Section::Count)>;
     void CaptureDocument(SceneData& scene, uint64_t& nextID, DocumentImage& image, SectionMask fields);
     bool DecodeDocument(DocumentImage const& image, SceneData& scene);
-    bool SaveDocumentFile(char const* path, DocumentImage const& image, String& error);
+    bool SaveDocumentFile(char const* path, DocumentImage const& image, String& error, String const& assetFolder = {});
     bool LoadDocumentFile(char const* path, SceneData& scene, String& error);
+    bool LoadModelTemplate(char const* path, SceneData& scene, String& error);
     bool IsDocumentPath(char const* path);
+    class ProjectLibrary;
+    bool LoadProjectDocument(char const* path, SceneData& scene, String& error, std::shared_ptr<ProjectLibrary>& library,
+                             JobSystem* workers, std::atomic_bool const& cancel);
+    bool CookDesktopScene(char const* path, DocumentImage const& image, String& error, ProjectLibrary* library = nullptr);
+    bool LoadCookedScene(char const* path, SceneData& scene, String& error);
+    bool IsCookedScenePath(char const* path);
 
     struct RecordChange
     {

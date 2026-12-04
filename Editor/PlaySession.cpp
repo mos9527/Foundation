@@ -170,6 +170,33 @@ namespace Editor
         return 0;
     }
 
+    bool PlaySession::SetLocalPose(int index, Transform const& pose, std::string& error)
+    {
+        if (size_t(index) >= world.nodes.size() || HasBody(index))
+        {
+            error = "Expected a Play scene node with an editable local pose.";
+            return false;
+        }
+        auto& node = world.nodes[index];
+        node.AlignPose(pose);
+        // Apply a scale edit to both the base pose and any sampled scale channel.
+        for (int axis = 0; axis < 3; ++axis)
+        {
+            float previous = node.pose.scale[axis];
+            if (previous == pose.scale[axis]) continue;
+            if (previous != 0.f)
+            {
+                float factor = pose.scale[axis] / previous;
+                node.rest.scale[axis] *= factor;
+                node.animationScaleFactor[axis] *= factor;
+            }
+            else
+                node.rest.scale[axis] = pose.scale[axis];
+        }
+        node.pose = pose;
+        return PublishTransforms(error);
+    }
+
     void PlaySession::Evaluate()
     {
         float time = std::min(clipStart + float(ticks * tickSeconds), clipEnd);
@@ -271,8 +298,15 @@ namespace Editor
                 action.pressed = false;
             if (!world.clips.empty())
                 Evaluate();
-            if (physics && !StepPhysics(error))
-                return false;
+            if (physics)
+            {
+                if (physics->Step(float(tickSeconds)) != Foundation::Physics::PhysicsStatus::Ok)
+                {
+                    error = "Jolt could not complete the physics step";
+                    return false;
+                }
+                if (!PublishTransforms(error)) return false;
+            }
         }
         return true;
     }

@@ -105,17 +105,9 @@ FTexture FTexture::EncodeBC7(Allocator* alloc) const
                 for (uint32_t by = 0; by < blockDim; ++by)
                     for (uint32_t bx = 0; bx < blockDim; ++bx)
                     {
-                        uint32_t sx = x * blockDim + bx;
-                        uint32_t sy = y * blockDim + by;
-                        if (sx < mipWidth && sy < mipHeight)
-                        {
-                            uint32_t srcIndex = (sy * mipWidth + sx) * 4;
-                            uint32_t dstIndex = (by * blockDim + bx) * 4;
-                            block[dstIndex + 0] = srcData[srcIndex + 0];
-                            block[dstIndex + 1] = srcData[srcIndex + 1];
-                            block[dstIndex + 2] = srcData[srcIndex + 2];
-                            block[dstIndex + 3] = srcData[srcIndex + 3];
-                        }
+                        uint32_t sx = std::min(x * blockDim + bx, mipWidth - 1);
+                        uint32_t sy = std::min(y * blockDim + by, mipHeight - 1);
+                        std::memcpy(block + (by * blockDim + bx) * 4, srcData.data() + (sy * mipWidth + sx) * 4, 4);
                     }
             };
             Span<unsigned char> dstData = res.GetSubresource(mip, layer);

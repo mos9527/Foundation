@@ -1,4 +1,6 @@
 #include "Workspace.hpp"
+#include <imgui_internal.h>
+#include <ImGuizmo.h>
 #include <filesystem>
 
 namespace Editor
@@ -63,9 +65,26 @@ namespace Editor
         view.SetDisplay(Display::Rendered);
         view.paused = false;
         view.sampleLimit = 0;
+        for (auto const& [id, editorView] : views)
+            next->savedViews.emplace(id, editorView);
+        next->savedOverlays = *this;
+        next->savedAutoSync = autoSyncCameras;
         game = std::move(next);
         ShowGameTab(true);
         return true;
+    }
+
+    // The inspector and gizmo both edit at the node pivot. Rigid bodies use Jolt world space.
+    void Workspace::SetPlayTransform(int index, Transform const& pivotPose, float3 parentOrigin)
+    {
+        auto& session = game->session;
+        auto pose = scene->nodes[index].FromOrigin(pivotPose, parentOrigin);
+        std::string diagnostic;
+        if (session.HasBody(index))
+            session.SetBodyPose(index, {pose.position, pose.rotation}, diagnostic);
+        else
+            session.SetLocalPose(index, pose, diagnostic);
+        if (!diagnostic.empty()) error = diagnostic.c_str();
     }
 
     void Workspace::ShowGameTab(bool show)
@@ -75,6 +94,8 @@ namespace Editor
         game->foreground = show;
         game->focusOnOpen = show;
         game->session.ClearInput();
+        ImGuizmo::Enable(false);
+        ImGuizmo::Enable(true);
         CancelPicks();
         SDL_SetWindowRelativeMouseMode(window, false);
         selectedPass = -1;
@@ -90,13 +111,28 @@ namespace Editor
     {
         if (!game)
             return;
+        if (renderCamera == gameView)
+            EndImageRender();
+        if (pinnedView == gameView)
+            pinnedView = -1;
         ShowGameTab(false);
+        ImGui::ClearActiveID();
+        ImGuizmo::Enable(false);
+        ImGuizmo::Enable(true);
+        editingLens = nullptr;
         device->WaitIdle();
         game->view.Destroy();
+        for (auto& [id, view] : views)
+        {
+            static_cast<CameraSettings&>(view) = game->savedViews.at(id);
+            view.rebuild = view.reset = true;
+            view.orbitPivot.reset();
+        }
+        static_cast<ViewportOverlays&>(*this) = game->savedOverlays;
+        autoSyncCameras = game->savedAutoSync;
+        syncedFraming.reset();
         game.reset();
         CancelPicks();
-        for (auto& [id, view] : views)
-            view.reset = true;
         // Play used the same GPU skin buffers. Upload the restored preview pose even when paused.
         for (auto& mesh : scene->meshes)
             if (mesh.skin >= 0)
@@ -107,17 +143,16 @@ namespace Editor
     bool Workspace::DrawPlayControls()
     {
         auto& session = game->session;
-        if (ImGui::MenuItem(session.paused ? "Resume" : "Pause"))
+        if (ImGui::MenuItem(session.paused ? "Resume" : "Pause", nullptr, false, !still))
             session.paused = !session.paused;
-        game->stepRequested |= ImGui::MenuItem("Step", nullptr, false, session.paused);
+        game->stepRequested |= ImGui::MenuItem("Step", nullptr, false, session.paused && !still);
         return ImGui::MenuItem("Stop", "Shift+F5");
     }
 
     void Workspace::DrawGame(double elapsed, bool visible)
     {
         auto& session = game->session;
-        auto& view = game->view;
-        view.visible = false;
+        game->view.visible = false;
         bool stop = false;
         if (visible && ImGui::BeginMenuBar())
         {
@@ -151,7 +186,7 @@ namespace Editor
             return;
         }
 
-        if (visible && !ImGui::GetIO().AppFocusLost && ImGui::IsWindowFocused() && !ImGui::GetIO().WantTextInput &&
+        if (visible && !still && !ImGui::GetIO().AppFocusLost && ImGui::IsWindowFocused() && !ImGui::GetIO().WantTextInput &&
             !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId))
             for (size_t i = 0; i < game->keys.size(); ++i)
                 session.SetInput(i, ImGui::IsKeyDown(game->keys[i]), ImGui::IsKeyPressed(game->keys[i], false));
@@ -159,26 +194,19 @@ namespace Editor
             session.ClearInput();
 
         std::string diagnostic;
-        bool ok = session.Advance(elapsed, std::exchange(game->stepRequested, false), diagnostic);
-        auto avail = ImGui::GetContentRegionAvail();
-        if (ok && visible && avail.x >= 2 && avail.y >= 2)
-        {
-            auto scale = ImGui::GetIO().DisplayFramebufferScale;
-            RHIExtent2D size{uint32_t(std::max(16.f, avail.x * scale.x)), uint32_t(std::max(16.f, avail.y * scale.y))};
-            if (view.rebuild || !view.graph || view.extent != size)
-            {
-                if (view.graph)
-                    device->WaitIdle();
-                view.Build(device, *pipelineCache, jobs.get(), *scene, size);
-            }
-            ImGui::Image(view.image, avail);
-            view.visible = true;
-        }
-        if (!ok)
+        // Accumulate every sample of a still against the same simulation tick.
+        bool step = std::exchange(game->stepRequested, false);
+        if (!still && !session.Advance(elapsed, step, diagnostic))
         {
             error = diagnostic.c_str();
             LOG(Editor, LogError, "Play stopped: {}", diagnostic);
             StopPlay();
+        }
+        else if (visible)
+        {
+            ImGui::PushID("Game viewport");
+            DrawViewport(gameView);
+            ImGui::PopID();
         }
     }
 } // namespace Editor

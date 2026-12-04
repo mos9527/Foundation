@@ -16,6 +16,7 @@ cmake-build-*/
 .claude/
 .codebuddy/
 # Runtime stuff
+Library/
 render.png
 imgui.ini
 # Gradle (grr)

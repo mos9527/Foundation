@@ -3,6 +3,7 @@
 #include <Renderer/GPUScene/GPUSceneBuffer.hpp>
 #include <atomic>
 #include "Scene.hpp"
+#include "ProjectLibrary.hpp"
 
 namespace Editor
 {
@@ -31,7 +32,8 @@ namespace Editor
             Rebake,
             Environment,
             Primitive,
-            Restore
+            Restore,
+            ProjectImport
         };
         Kind kind;
         String path;
@@ -41,8 +43,9 @@ namespace Editor
         uint64_t document{};
         uint64_t targetID{};
         int historyDirection{};
+        String restoreLabel;
         SharedPtr<const FTexture> previousDensity;
-        bool authoredFile{};
+        bool foundationScene{};
         bool keepEnvironment{};
         // During a history restore these resources still belong to the published scene.
         Vector<TextureHandle> retainedTextures{GLOBAL_ALLOC};
@@ -53,6 +56,11 @@ namespace Editor
         std::atomic<char const*> stage{"Reading asset"};
         String error;
         SceneData data;
+        std::shared_ptr<ProjectLibrary> library;
+        JobSystem* libraryJobs{};
+        std::optional<ProjectAsset> projectAsset;
+        bool copySource{};
+        std::vector<SharedPtr<const FTexture>> uploadImages;
 
         struct Texture
         {
@@ -63,9 +71,7 @@ namespace Editor
         };
         struct Geometry
         {
-            Vector<unsigned char> bytes{GLOBAL_ALLOC};
-            FSerializedMesh mesh{GLOBAL_ALLOC};
-            FSerializedCurve curve{};
+            SharedPtr<const CookedGeometry> upload;
             bool retained{};
         };
         Vector<Texture> textures{GLOBAL_ALLOC};

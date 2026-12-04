@@ -17,16 +17,19 @@ namespace Asset
         t.rotation = normalize(t.rotation);
         return t;
     }
-    Transform Node::RestAtOrigin(float3 parentOrigin) const
+    Transform Node::AtOrigin(Transform transform, float3 parentOrigin) const
     {
-        auto transform = rest;
         transform.position += transform.rotation * (transform.scale * origin) - parentOrigin;
+        return transform;
+    }
+    Transform Node::FromOrigin(Transform transform, float3 parentOrigin) const
+    {
+        transform.position += parentOrigin - transform.rotation * (transform.scale * origin);
         return transform;
     }
     void Node::SetRestAtOrigin(Transform transform, float3 parentOrigin)
     {
-        transform.position += parentOrigin - transform.rotation * (transform.scale * origin);
-        rest = transform;
+        rest = FromOrigin(transform, parentOrigin);
     }
     void Node::AlignPose(Transform const& local)
     {

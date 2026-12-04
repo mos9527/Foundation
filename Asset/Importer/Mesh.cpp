@@ -100,6 +100,7 @@ struct DAGCluster
 void FImportedMesh::ClusterizeDAG()
 {
     clodConfig config = clodDefaultConfig(kMeshletMaxTriangles);
+    config.max_vertices = kMeshletMaxVertices;
     const float attribute_weights[9] = {/* normal */ 0.5f, 0.5f, 0.5f, /* tangent */ 0.5f, 0.5f, 0.5f,
                                         /* bitangent sign */ 0.5f, /* uv */ 1.0f, 1.0f};
     clodMesh mesh{.indices = lods[0].indices.data(),
@@ -257,7 +258,7 @@ void FImportedMesh::ClusterizeDAG()
 }
 void FImportedMesh::Optimize() { OptimizeVertexIndex(vertices, lods[0].indices); }
 
-Pair<FSerializedMesh, Vector<unsigned char>> Asset::PackMesh(Mesh const& source, Allocator* alloc)
+FImportedMesh Asset::CookRigidMesh(Mesh const& source, Allocator* alloc)
 {
     FImportedMesh mesh(alloc);
     mesh.vertices = source.vertices;
@@ -265,5 +266,10 @@ Pair<FSerializedMesh, Vector<unsigned char>> Asset::PackMesh(Mesh const& source,
     mesh.Optimize();
     mesh.ClusterizeDAG();
     mesh.Quantize();
-    return SerializedFromMesh(mesh, alloc);
+    return mesh;
+}
+
+Pair<FSerializedMesh, Vector<unsigned char>> Asset::PackMesh(Mesh const& source, Allocator* alloc)
+{
+    return SerializedFromMesh(CookRigidMesh(source, alloc), alloc);
 }

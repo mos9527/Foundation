@@ -238,7 +238,7 @@ namespace Editor
             ImGui::End();
             return;
         }
-        auto& v = GameTab() ? game->view : views.at(focused);
+        auto& v = View(ActiveView());
         if (ImGui::BeginMenuBar())
         {
             if (UI::ToolbarTab(PSI_SITEMAP "  Render graph", graphTab == 0))

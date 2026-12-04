@@ -460,7 +460,7 @@ namespace Editor
 
         void RenderProperties(Workspace& w, int view, Sections& sections)
         {
-            auto& v = w.views.at(view);
+            auto& v = w.View(view);
             auto& cfg = v.config;
             auto& ubo = v.ubo;
             const auto& caps = w.device->GetCapabilities();
@@ -468,14 +468,13 @@ namespace Editor
             {
                 sections.found = true;
                 UI::Property("Render engine");
-                ImGui::BeginDisabled(w.GameTab());
-                PipelineCombo(v, caps.raytracingInline);
-                ImGui::EndDisabled();
+                if (PipelineCombo(v, caps.raytracingInline))
+                    w.selectedPass = -1;
             }
             if (sections.Matches("Render image", "export still png hdr"))
             {
                 sections.found = true;
-                ImGui::BeginDisabled(!w.CanRenderImage());
+                ImGui::BeginDisabled(!w.CanRenderImage(view));
                 if (ImGui::Button("Render image"))
                     w.StartImageRender(view);
                 ImGui::EndDisabled();
@@ -914,6 +913,7 @@ namespace Editor
                     scene.useEnvironmentMap = false;
                     w.Edited("Edit Environment", Fields(Section::Settings));
                 }
+                ImGui::BeginDisabled(w.game && !scene.environmentMap);
                 if (ImGui::Selectable("HDRI", mapped) && !mapped)
                 {
                     if (scene.environmentMap)
@@ -924,6 +924,7 @@ namespace Editor
                     else
                         RequestOpen(w.window, environmentPathEvent);
                 }
+                ImGui::EndDisabled();
                 ImGui::EndCombo();
             }
             mapped = scene.environmentMap && scene.useEnvironmentMap;
@@ -938,8 +939,10 @@ namespace Editor
                 w.EditValue(FloatProperty("Azimuth", scene.environmentAzimuth, -360.f, 360.f, "%.1f deg"),
                             "Edit Environment", Section::Settings);
                 UI::Property("Map");
+                ImGui::BeginDisabled(bool(w.game));
                 if (ImGui::Button("Replace HDRI..."))
                     RequestOpen(w.window, environmentPathEvent);
+                ImGui::EndDisabled();
                 ImGui::SetItemTooltip("%u x %u", scene.environmentMap->GetWidth(), scene.environmentMap->GetHeight());
             }
         }
@@ -1113,7 +1116,7 @@ namespace Editor
                         volume.density->GetWidth(), volume.density->GetHeight(), volume.density->GetDepth());
             UI::Property("Peak density");
             ImGui::Text("%.5g", volume.medium.maxDensity);
-            if (volume.grids.empty())
+            if (volume.grids.empty() || w.game)
                 return;
             UI::Property("Source grid");
             auto gridName = [&](int i) { return volume.grids[i].empty() ? "(unnamed)" : volume.grids[i].c_str(); };
@@ -1166,7 +1169,9 @@ namespace Editor
                                     inspector.id, node.documentID);
                 if (sections.ShowMatched(title.c_str(), matches, true))
                 {
+                    ImGui::BeginDisabled(bool(w.game));
                     int command = w.DrawScriptItems(items);
+                    ImGui::EndDisabled();
                     if (command >= 0)
                         clicked = command;
                 }
@@ -1185,7 +1190,8 @@ namespace Editor
                 return;
             }
             auto& n = w.scene->nodes[selected];
-            if (w.game && sections.Show("World transform", "position rotation scale"))
+            bool body = w.game && w.game->session.HasBody(selected);
+            if (w.game && !body && sections.Show("World transform", "position rotation scale", false))
             {
                 sections.EnableControls();
                 auto world = n.OriginWorld();
@@ -1212,10 +1218,11 @@ namespace Editor
                     vectorRow("Scale", lengths);
                 }
             }
-            if (!w.game && sections.Show("Transform", "position rotation scale"))
+            if (sections.Show(body ? "World transform" : "Transform", "position rotation scale"))
             {
-                float3 parentOrigin = n.parent < 0 ? float3(0) : w.scene->nodes[n.parent].origin;
-                auto transform = n.RestAtOrigin(parentOrigin);
+                float3 parentOrigin = body || n.parent < 0 ? float3(0) : w.scene->nodes[n.parent].origin;
+                auto transform = body ? Transform::FromMatrix(n.OriginWorld())
+                                      : n.AtOrigin(w.game ? n.pose : n.rest, parentOrigin);
                 UI::Property("Position");
                 bool edited = ImGui::DragFloat3("##position", &transform.position.x, .015f, 0, 0, "%.2f");
                 UI::Property("Rotation");
@@ -1226,11 +1233,19 @@ namespace Editor
                     edited = true;
                 }
                 UI::Property("Scale");
+                ImGui::BeginDisabled(body);
                 edited |= ImGui::DragFloat3("##scale", &transform.scale.x, .01f, 0, 0, "%.2f");
+                ImGui::EndDisabled();
+                if (body) ImGui::SetItemTooltip("The collider shape is fixed for this Play session.");
                 if (edited)
                 {
-                    n.SetRestAtOrigin(transform, parentOrigin);
-                    w.Edited("Transform Object", Fields(Section::Nodes));
+                    if (w.game)
+                        w.SetPlayTransform(selected, transform, parentOrigin);
+                    else
+                    {
+                        n.SetRestAtOrigin(transform, parentOrigin);
+                        w.Edited("Transform Object", Fields(Section::Nodes));
+                    }
                 }
             }
             for (auto& volume : w.scene->volumes)
@@ -1246,7 +1261,7 @@ namespace Editor
                 if (sections.Show("Camera", "lens vertical FOV orthographic height near clip") &&
                     SceneProjectionProperties(camera, ortho))
                     w.CameraEdited(index, nullptr, false);
-                if (sections.Show("Physical lens", lensSearch) && PhysicalLensProperties(w, camera.lens, w.views.at(w.focused), index))
+                if (sections.Show("Physical lens", lensSearch) && PhysicalLensProperties(w, camera.lens, w.View(w.ActiveView()), index))
                     w.CameraEdited(index, nullptr, true);
             }
             for (auto& item : w.scene->lights)
@@ -1323,7 +1338,7 @@ namespace Editor
                 sections.EnableControls();
                 if (ImGui::Button("Frame selected"))
                     w.FrameSelected();
-                ImGui::BeginDisabled(w.game || !w.CanAlignSelectedToView());
+                ImGui::BeginDisabled(!w.CanAlignSelectedToView());
                 if (ImGui::Button("Align Selected to View"))
                     w.AlignSelectedToView();
                 ImGui::EndDisabled();
@@ -1410,7 +1425,7 @@ namespace Editor
 
     void Workspace::Inspect(PropertiesTab tab)
     {
-        if (pinnedView < 0)
+        if (pinnedView == -1)
             propertiesTab = tab;
     }
 
@@ -1440,16 +1455,16 @@ namespace Editor
             {
                 ImGui::PushStyleColor(
                     ImGuiCol_Text,
-                    ImGui::GetStyleColorVec4(pinnedView < 0 ? ImGuiCol_TextDisabled : ImGuiCol_CheckMark));
+                    ImGui::GetStyleColorVec4(pinnedView == -1 ? ImGuiCol_TextDisabled : ImGuiCol_CheckMark));
                 if (ImGui::SmallButton(PSI_PUSHPIN))
-                    pinnedView = pinnedView < 0 ? focused : -1;
+                    pinnedView = pinnedView == -1 ? ActiveView() : -1;
                 ImGui::PopStyleColor();
-                ImGui::SetItemTooltip("%s", pinnedView < 0 ? "Pin this camera" : "Unpin camera");
+                ImGui::SetItemTooltip("%s", pinnedView == -1 ? "Pin this camera" : "Unpin camera");
             }
             ImGui::EndMenuBar();
         }
-        const char* names[] = {"Render", "Camera", "Environment", "Object", "Material", "Animation"};
-        const char* icons[] = {PSI_PICTURE, PSI_CAMERA, PSI_GLOBE, PSI_ARCHIVE, PSI_ADJUST, PSI_PLAY_CIRCLE};
+        const char* names[] = {"Render", "Camera", "Environment", "Object", "Material", "Animation", "Asset"};
+        const char* icons[] = {PSI_PICTURE, PSI_CAMERA, PSI_GLOBE, PSI_ARCHIVE, PSI_ADJUST, PSI_PLAY_CIRCLE, PSI_FOLDER_OPEN_ALT};
         float side = UI::Pixels(32);
         if (ImGui::BeginChild("Context rail", {side, 0}, 0, ImGuiWindowFlags_NoScrollbar))
         {
@@ -1475,9 +1490,10 @@ namespace Editor
         ImGui::PushStyleColor(ImGuiCol_ChildBg, ImGui::GetStyleColorVec4(ImGuiCol_WindowBg));
         if (ImGui::BeginChild("Property pages", {0, 0}))
         {
-            int view = pinnedView >= 0 ? pinnedView : focused;
+            int view = pinnedView == -1 ? ActiveView() : pinnedView;
             const int selected = selection.PrimaryNode();
-            const char* context = views.at(view).name.c_str();
+            const char* context = View(view).name.c_str();
+            if (propertiesTab == PropertiesTab::Asset) context = "Project";
             if (propertiesTab == PropertiesTab::Object)
                 context = selected < 0 ? scene->name.c_str() : scene->nodes[selected].name.c_str();
             if (propertiesTab == PropertiesTab::Animation || propertiesTab == PropertiesTab::Material ||
@@ -1485,17 +1501,29 @@ namespace Editor
                 context = scene->name.c_str();
             ImGui::AlignTextToFramePadding();
             ImGui::Text("%s  /  %s", context, names[int(propertiesTab)]);
+            if (game && propertiesTab != PropertiesTab::Asset)
+            {
+                ImGui::SameLine();
+                ImGui::TextDisabled("(Play)");
+                ImGui::SetItemTooltip("Stop restores the scene and camera settings from before Play.");
+            }
             ImGui::Separator();
             ImGui::PushID(int(propertiesTab));
             ImGui::PushID(propertySearch[0] ? "filtered" : "all sections");
-            Sections sections{propertySearch.data(), bool(game)};
+            ImGui::PushID(game ? "Play session" : "Document");
+            ImGui::BeginDisabled(game && still);
+            Sections sections{propertySearch.data(), game && propertiesTab == PropertiesTab::Animation};
             switch (propertiesTab)
             {
+            case PropertiesTab::Asset:
+                DrawAssetProperties();
+                sections.found = true;
+                break;
             case PropertiesTab::Render:
                 RenderProperties(*this, view, sections);
                 break;
             case PropertiesTab::Camera:
-                CameraProperties(*this, views.at(view), sections);
+                CameraProperties(*this, View(view), sections);
                 break;
             case PropertiesTab::Environment:
                 EnvironmentProperties(*this, sections);
@@ -1513,8 +1541,10 @@ namespace Editor
                 break;
             }
             sections.EndSection();
+            ImGui::EndDisabled();
             if (propertySearch[0] && !sections.found)
                 ImGui::TextDisabled("No matching sections.");
+            ImGui::PopID();
             ImGui::PopID();
             ImGui::PopID();
         }

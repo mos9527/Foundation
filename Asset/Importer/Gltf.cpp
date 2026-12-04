@@ -247,6 +247,7 @@ namespace Asset
             String dir;
             Map<Pair<size_t, bool>, uint32_t> cache{GLOBAL_ALLOC};
             Vector<Pair<size_t, bool>> requests{GLOBAL_ALLOC};
+            ExternalImageLoader const* externalImages{};
             Vector<unsigned char> Read(char const* uri, cgltf_buffer_view const* view) const
             {
                 Vector<unsigned char> bytes(GLOBAL_ALLOC);
@@ -309,25 +310,25 @@ namespace Asset
                 auto const* im = &data.images[image];
                 const char* source = im->uri && std::strncmp(im->uri, "data:", 5) != 0 ? im->uri : nullptr;
                 auto label = Label(im->name && *im->name ? im->name : source, "Image", image);
+                SceneTexture texture{.name = label};
+                if (source && externalImages)
+                {
+                    texture.sourceURI = source;
+                    texture.sourceURI.resize(cgltf_decode_uri(texture.sourceURI.data()));
+                    if (externalImages->color(texture, gamma)) return texture;
+                }
                 LOG(Asset, LogInfo, "Decoding {} texture '{}' (image {})", gamma ? "sRGB" : "linear", label, image);
                 auto bytes = Read(im->uri, im->buffer_view);
-                int w, h, components;
-                if (!bytes.empty() && bytes.size() <= INT_MAX)
+                bool opaque{};
+                if (auto tex = DecodeColorTexture(bytes, gamma, opaque))
                 {
-                    UniquePtr<stbi_uc, decltype(&stbi_image_free)> pixels(
-                        stbi_load_from_memory(bytes.data(), int(bytes.size()), &w, &h, &components, 4),
-                        &stbi_image_free);
-                    if (pixels)
-                    {
-                        FTexture tex(GLOBAL_ALLOC);
-                        tex.Initialize(gamma ? RHIResourceFormat::R8G8B8A8Srgb : RHIResourceFormat::R8G8B8A8Unorm,
-                                       RHITextureDimension::E2D, w, h);
-                        tex.bytes.assign(pixels.get(), pixels.get() + size_t(w) * h * 4);
-                        bool const opaqueAlpha = HasOpaqueAlpha(tex.bytes, components);
-                        LOG(Asset, LogInfo, "Decoded texture '{}' ({} x {}, {} source bytes)", label, w, h,
-                            bytes.size());
-                        return {ConstructShared<FTexture>(GLOBAL_ALLOC, std::move(tex)), opaqueAlpha, std::move(label)};
-                    }
+                    if (externalImages)
+                        texture.part = Format("image/{}/{}", image, gamma ? "srgb" : "linear");
+                    texture.image = std::move(tex);
+                    texture.opaqueAlpha = opaque;
+                    LOG(Asset, LogInfo, "Decoded texture '{}' ({} x {}, {} source bytes)", label,
+                        texture.image->GetWidth(), texture.image->GetHeight(), bytes.size());
+                    return texture;
                 }
                 LOG(Asset, LogWarn, "Could not decode texture '{}' (image {}, {} source bytes)", label, image,
                     bytes.size());
@@ -335,6 +336,49 @@ namespace Asset
             }
         };
     } // namespace
+
+    SharedPtr<FTexture> DecodeColorTexture(Span<const unsigned char> bytes, bool gamma, bool& opaque)
+    {
+        if (bytes.empty() || bytes.size() > INT_MAX)
+            return {};
+        int w, h, components;
+        UniquePtr<stbi_uc, decltype(&stbi_image_free)> pixels(
+            stbi_load_from_memory(bytes.data(), int(bytes.size()), &w, &h, &components, 4), &stbi_image_free);
+        if (!pixels)
+            return {};
+        auto tex = ConstructShared<FTexture>(GLOBAL_ALLOC, GLOBAL_ALLOC);
+        tex->Initialize(gamma ? RHIResourceFormat::R8G8B8A8Srgb : RHIResourceFormat::R8G8B8A8Unorm,
+                        RHITextureDimension::E2D, w, h);
+        tex->bytes.assign(pixels.get(), pixels.get() + size_t(w) * h * 4);
+        opaque = HasOpaqueAlpha(tex->bytes, components);
+        return tex;
+    }
+
+    bool GltfDependencies(char const* path, std::vector<String>& paths, String& error)
+    {
+        cgltf_options options{};
+        cgltf_data* raw{};
+        if (cgltf_parse_file(&options, path, &raw) != cgltf_result_success)
+        {
+            error = Format("Could not read glTF dependencies from {}.", path);
+            return false;
+        }
+        UniquePtr<cgltf_data, decltype(&cgltf_free)> file(raw, cgltf_free);
+        auto add = [&](char const* uri)
+        {
+            if (!uri || std::strncmp(uri, "data:", 5) == 0)
+                return;
+            String decoded(uri);
+            decoded.resize(cgltf_decode_uri(decoded.data()));
+            if (std::find(paths.begin(), paths.end(), decoded) == paths.end())
+                paths.push_back(std::move(decoded));
+        };
+        for (size_t i = 0; i < raw->buffers_count; ++i) add(raw->buffers[i].uri);
+        for (size_t i = 0; i < raw->images_count; ++i) add(raw->images[i].uri);
+        for (size_t i = 0; i < raw->scenes_count; ++i)
+            if (raw->scenes[i].has_foundation_environment) add(raw->scenes[i].foundation_environment.uri);
+        return true;
+    }
 
     SharedPtr<FTexture> DecodeEnvironmentMap(Span<const unsigned char> data)
     {
@@ -355,6 +399,7 @@ namespace Asset
     {
         std::atomic_bool const* cancel{};
         JobSystem* workers{};
+        ExternalImageLoader const* externalImages{};
         bool Read(char const* path, String& error);
     };
 
@@ -385,6 +430,7 @@ namespace Asset
         name = filename.substr(slash == String::npos ? 0 : slash + 1);
         Images images{d, filename.substr(0, slash == String::npos ? 0 : slash + 1)};
         images.options = options;
+        images.externalImages = externalImages;
         materialNames.push_back("Default material");
         materials.push_back(GSMaterial{.baseColorFactor = float4(1),
                                        .roughnessFactor = 1,
@@ -567,8 +613,15 @@ namespace Asset
                 environment = glm::make_vec3(e.color);
             else if (e.type == cgltf_foundation_environment_type_hdri)
             {
-                auto data = images.Read(e.uri, e.buffer_view);
-                environmentMap = DecodeEnvironmentMap(data);
+                bool resolved = false;
+                if (externalImages && e.uri && std::strncmp(e.uri, "data:", 5) != 0)
+                {
+                    String uri(e.uri);
+                    uri.resize(cgltf_decode_uri(uri.data()));
+                    resolved = externalImages->environment(uri, environmentMap);
+                }
+                if (!resolved)
+                    environmentMap = DecodeEnvironmentMap(images.Read(e.uri, e.buffer_view));
             }
         }
         for (size_t i = 0; i < d.skins_count; i++)
@@ -691,6 +744,8 @@ namespace Asset
                     }
                 }
                 instance.mesh = uint32_t(meshes.size());
+                if (externalImages)
+                    m.importPart = Format("{}/{}/{}", src.mesh - d.meshes, j, jointCount);
                 primitives.emplace(key, instance.mesh);
                 meshes.push_back(std::move(m));
                 instances.push_back(instance);
@@ -755,11 +810,12 @@ namespace Asset
         return true;
     }
     bool ImportGltf(char const* path, FImportedScene& out, String& error, std::atomic_bool const* cancel,
-                    JobSystem* workers)
+                    JobSystem* workers, ExternalImageLoader const* externalImages)
     {
         GltfReader incoming;
         incoming.cancel = cancel;
         incoming.workers = workers;
+        incoming.externalImages = externalImages;
         if (!incoming.Read(path, error))
             return false;
         out = std::move(incoming);

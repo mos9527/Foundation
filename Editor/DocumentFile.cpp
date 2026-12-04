@@ -1,6 +1,7 @@
 #include <SDL3/SDL.h>
 #include <unordered_set>
-#include "DocumentCodec.hpp"
+#include "CookedGeometry.hpp"
+#include "ProjectLibrary.hpp"
 
 namespace Editor
 {
@@ -9,6 +10,8 @@ namespace Editor
         using namespace DocumentIO;
         constexpr char magic[] = "Foundation document";
         constexpr uint32_t version = 4;
+        constexpr uint32_t projectVersion = 5;
+        constexpr uint32_t sceneMagic = fourCC("FSCN"), desktopProfile = fourCC("PCVK"), sceneVersion = 30;
 
         template <class A, class M>
         void MeshFields(A& a, M& m)
@@ -159,8 +162,63 @@ namespace Editor
         auto ext = std::strrchr(path, '.');
         return ext && !SDL_strcasecmp(ext, ".fndoc");
     }
-    bool SaveDocumentFile(char const* path, DocumentImage const& image, String& error)
+    bool IsCookedScenePath(char const* path)
     {
+        auto ext = std::strrchr(path, '.');
+        return ext && !SDL_strcasecmp(ext, ".fscn");
+    }
+
+    static bool WriteSceneFile(char const* path, DocumentImage const& image, bool cooked, String& error,
+                               String const& assetFolder, ProjectLibrary* library)
+    {
+        std::unordered_map<Asset::Mesh const*, MeshUsage> usage;
+        std::unordered_map<FTexture const*, SharedPtr<const FTexture>> products;
+        std::unordered_map<Asset::Mesh const*, std::pair<String, String>> linkedMeshes;
+        std::unordered_map<FTexture const*, std::pair<String, String>> linkedImages;
+        DocumentImage runtime;
+        if (!assetFolder.empty())
+        {
+            SceneData scene;
+            if (!DecodeDocument(image, scene)) { error = "Invalid project scene records."; return false; }
+            for (auto const& m : scene.meshes)
+                if (!m.assetID.empty()) linkedMeshes.emplace(m.source.get(), std::pair{m.assetID, m.part});
+            for (auto const& t : scene.textures)
+                if (!t.assetID.empty()) linkedImages.emplace(t.image.get(), std::pair{t.assetID, t.part});
+            if (scene.environmentMap && !scene.environmentAsset.empty())
+                linkedImages.emplace(scene.environmentMap.get(), std::pair{scene.environmentAsset, String{}});
+        }
+        else if (cooked)
+        {
+            SceneData scene;
+            if (!DecodeDocument(image, scene) || !ReferencesValid(scene))
+            {
+                error = "Cannot cook invalid scene records.";
+                return false;
+            }
+            for (auto& mesh : scene.meshes)
+            {
+                auto& streams = usage[mesh.source.get()];
+                if (mesh.skin < 0)
+                    streams.rigid = true;
+                else
+                    streams.skinned = true;
+            }
+            for (auto& t : scene.textures)
+            {
+                if (library)
+                {
+                    auto asset = library->Find(t.assetID);
+                    products[t.image.get()] = library->Texture(t.image, asset && asset->mipmaps, nullptr);
+                }
+                t.assetID.clear();
+                t.sourceRevision.clear();
+            }
+            uint64_t next = 1;
+            for (auto& m : scene.meshes)
+                m.assetID.clear();
+            scene.environmentAsset.clear();
+            CaptureDocument(scene, next, runtime, Fields(Section::Textures) | Fields(Section::Meshes) | Fields(Section::Settings));
+        }
         // Publish in one rename so a write or close failure preserves the previous file.
         String temp = Format("{}.{}-{}.tmp", path, SDL_GetTicksNS(), SDL_rand_bits());
         auto* file = SDL_IOFromFile(temp.c_str(), "wb");
@@ -170,10 +228,14 @@ namespace Editor
             return false;
         }
         bool ok = true;
+        error.clear();
         auto write = [&](void const* ptr, size_t size)
         {
-            if (ok && size)
-                ok = SDL_WriteIO(file, ptr, size) == size;
+            if (ok && size && SDL_WriteIO(file, ptr, size) != size)
+            {
+                ok = false;
+                error = SDL_GetError();
+            }
         };
         auto number = [&](auto value) { write(&value, sizeof(value)); };
         auto bytes = [&](auto const& v)
@@ -181,12 +243,24 @@ namespace Editor
             number(uint64_t(v.size()));
             write(v.data(), v.size());
         };
-        write(magic, sizeof(magic));
-        number(version);
+        if (cooked)
+        {
+            number(sceneMagic);
+            number(sceneVersion);
+            number(desktopProfile);
+        }
+        else
+            write(magic, sizeof(magic));
+        number(assetFolder.empty() ? version : projectVersion);
+        if (!assetFolder.empty())
+            bytes(assetFolder);
         ResourceTable<Asset::Mesh> meshes;
         ResourceTable<FTexture> textures;
-        for (auto const& group : image)
+        for (size_t section = 0; section < image.size(); ++section)
         {
+            bool runtimeResources = cooked && (section == size_t(Section::Textures) || section == size_t(Section::Meshes) ||
+                                               section == size_t(Section::Settings));
+            auto const& group = runtimeResources ? runtime[section] : image[section];
             number(uint64_t(group.size()));
             for (auto const& row : group)
             {
@@ -201,6 +275,34 @@ namespace Editor
         {
             std::vector<uint8_t> payload;
             Writer a{payload};
+            if (!assetFolder.empty())
+            {
+                auto it = linkedMeshes.find(mesh);
+                number(uint8_t(it != linkedMeshes.end()));
+                if (it != linkedMeshes.end())
+                {
+                    bytes(it->second.first);
+                    bytes(it->second.second);
+                    continue;
+                }
+            }
+            if (cooked)
+            {
+                auto it = usage.find(mesh);
+                if (library && it != usage.end())
+                {
+                    payload = library->Geometry(*mesh, it->second);
+                    if (payload.empty()) { error = "Could not cook project geometry."; ok = false; break; }
+                }
+                else if (it == usage.end() || !WriteCookedGeometry(a, *mesh, it->second))
+                {
+                    error = "Could not cook scene geometry.";
+                    ok = false;
+                    break;
+                }
+                write(payload.data(), payload.size());
+                continue;
+            }
             MeshFields(a, *mesh);
             a(bool(mesh->curve));
             if (mesh->curve)
@@ -213,13 +315,45 @@ namespace Editor
         number(uint64_t(textures.values.size()));
         for (auto* t : textures.values)
         {
+            if (!ok)
+                break;
+            if (!assetFolder.empty())
+            {
+                auto it = linkedImages.find(t);
+                // 0 = inline, 1 = source image, 2 = image subresource of a model.
+                number(uint8_t(it == linkedImages.end() ? 0 : it->second.second.empty() ? 1 : 2));
+                if (it != linkedImages.end())
+                {
+                    bytes(it->second.first);
+                    number(uint8_t(t->GetFormat() == RHIResourceFormat::R8G8B8A8Srgb));
+                    if (!it->second.second.empty()) bytes(it->second.second);
+                    continue;
+                }
+            }
+            FTexture compressed(GLOBAL_ALLOC);
+            if (cooked)
+            {
+                if (auto it = products.find(t); it != products.end())
+                    t = it->second.get();
+                if (!TextureValid(*t))
+                {
+                    error = "Could not cook invalid texture data.";
+                    ok = false;
+                    break;
+                }
+                if (t->GetViewDimension() == RHITextureDimension::E2D && t->GetDepth() == 1 &&
+                    (t->GetFormat() == RHIResourceFormat::R8G8B8A8Srgb ||
+                     t->GetFormat() == RHIResourceFormat::R8G8B8A8Unorm))
+                {
+                    compressed = t->EncodeBC7();
+                    t = &compressed;
+                }
+            }
             number(t->magic);
             number(t->header);
             number(t->header10);
             bytes(t->bytes);
         }
-        if (!ok)
-            error = SDL_GetError();
         if (!SDL_CloseIO(file) && ok)
         {
             ok = false;
@@ -235,7 +369,19 @@ namespace Editor
         return ok;
     }
 
-    bool LoadDocumentFile(char const* path, SceneData& scene, String& error)
+    bool SaveDocumentFile(char const* path, DocumentImage const& image, String& error, String const& assetFolder)
+    {
+        return WriteSceneFile(path, image, false, error, assetFolder, nullptr);
+    }
+
+    bool CookDesktopScene(char const* path, DocumentImage const& image, String& error, ProjectLibrary* library)
+    {
+        return WriteSceneFile(path, image, true, error, {}, library);
+    }
+
+    static bool ReadSceneFile(char const* path, SceneData& scene, bool cooked, String& error,
+                              std::shared_ptr<ProjectLibrary>& library, JobSystem* workers, std::atomic_bool const& cancel,
+                              bool allowProject = true)
     {
         size_t size{};
         UniquePtr<void, decltype(&SDL_free)> file(SDL_LoadFile(path, &size), &SDL_free);
@@ -244,26 +390,57 @@ namespace Editor
             error = SDL_GetError();
             return false;
         }
-        error = "Invalid or truncated Foundation document.";
+        error = cooked ? "Invalid or truncated cooked Foundation scene." : "Invalid or truncated Foundation document.";
         Reader r{{static_cast<const uint8_t*>(file.get()), size}};
-        char signature[sizeof(magic)]{};
+        if (cooked)
+        {
+            uint32_t signature{}, format{}, profile{};
+            r(signature, format);
+            if (!r.ok || signature != sceneMagic)
+                return false;
+            if (format != sceneVersion)
+            {
+                error = Format("Unsupported FSCN version {} (expected {}).", format, sceneVersion);
+                return false;
+            }
+            r(profile);
+            if (profile != desktopProfile)
+            {
+                error = "Unsupported FSCN target profile.";
+                return false;
+            }
+        }
+        else
+        {
+            char signature[sizeof(magic)]{};
+            r.raw(signature, sizeof(signature));
+            if (!r.ok || std::memcmp(signature, magic, sizeof(magic)))
+                return false;
+        }
         uint32_t fileVersion{};
-        r.raw(signature, sizeof(signature));
         r(fileVersion);
-        if (!r.ok || std::memcmp(signature, magic, sizeof(magic)))
-            return false;
-        if (fileVersion < 1 || fileVersion > version)
+        if (fileVersion < 1 || fileVersion > projectVersion || (cooked && fileVersion != version))
         {
             error = Format("Unsupported Foundation document version {}.", fileVersion);
             return false;
         }
         DocumentImage image;
+        String assetFolder;
+        if (fileVersion == projectVersion)
+        {
+            if (!allowProject) return false;
+            r(assetFolder);
+            if (!r.ok || assetFolder.empty()) return false;
+            library = ProjectLibrary::Open(path, assetFolder, false, error);
+            if (!library) return false;
+        }
         struct ResourceRef
         {
             std::shared_ptr<DocumentRow> row;
             uint32_t mesh, texture;
         };
         std::vector<ResourceRef> refs;
+        std::vector<uint32_t> meshResources;
         std::unordered_set<uint64_t> ids;
         auto uniqueID = [&](uint64_t id) { return id && id < UINT64_MAX - 1 && ids.insert(id).second; };
         size_t sections = fileVersion < 3 ? size_t(Section::Components) : image.size();
@@ -286,14 +463,60 @@ namespace Editor
                 if (fileVersion < 4 && k == size_t(Section::Lights))
                     Writer{ref.row->values}.field(1.f);
                 image[k].push_back(ref.row);
+                if (cooked && k == size_t(Section::Meshes))
+                    meshResources.push_back(ref.mesh);
                 refs.emplace_back(std::move(ref));
             }
         }
-        std::vector<SharedPtr<Asset::Mesh>> meshes;
+        std::map<String, SceneData> models;
+        auto resolveModel = [&](String const& id) -> SceneData*
+        {
+            if (!r.ok) return nullptr;
+            auto [model, added] = models.try_emplace(id);
+            if (added)
+            {
+                auto asset = library->Find(id);
+                if (!asset || asset->type != AssetType::Model)
+                {
+                    error = Format("Missing project model {}.", id);
+                    r.ok = false;
+                    return nullptr;
+                }
+                if (!library->Model(*asset, model->second, workers, cancel, error))
+                {
+                    r.ok = false;
+                    return nullptr;
+                }
+            }
+            return &model->second;
+        };
+        std::vector<SharedPtr<const Asset::Mesh>> meshes;
+        std::vector<SharedPtr<const CookedGeometry>> geometry;
         r.list(meshes,
-               [&](auto& mesh)
+               [&](auto& resource)
                {
-                   mesh = std::make_shared<Asset::Mesh>();
+                   bool linked{};
+                   if (fileVersion == projectVersion) r(linked);
+                   if (linked)
+                   {
+                       String id, part;
+                       r(id, part);
+                       auto* model = resolveModel(id);
+                       if (!model) return;
+                       auto& parts = model->meshes;
+                       auto found = std::ranges::find(parts, part, &Mesh::part);
+                       if (found == parts.end())
+                       { error = Format("Missing project mesh {} in {}.", part, id); r.ok = false; return; }
+                       resource = found->source;
+                       return;
+                   }
+                   auto mesh = std::make_shared<Asset::Mesh>();
+                   resource = mesh;
+                   if (cooked)
+                   {
+                       r.ok = ReadCookedGeometry(r, *mesh, geometry.emplace_back());
+                       return;
+                   }
                    MeshFields(r, *mesh);
                    bool curve{};
                    r(curve);
@@ -311,11 +534,45 @@ namespace Editor
                        if (!In(index, mesh->vertices))
                            r.ok = false;
                });
-        std::vector<SharedPtr<FTexture>> textures;
+        std::vector<SharedPtr<const FTexture>> textures;
+        std::map<FTexture const*, SceneTexture> linkedTextures;
         r.list(textures,
-               [&](auto& t)
+               [&](auto& resource)
                {
-                   t = std::make_shared<FTexture>(GLOBAL_ALLOC);
+                   uint8_t linked{};
+                   if (fileVersion == projectVersion) r(linked);
+                   if (linked)
+                   {
+                       SceneTexture src;
+                       bool gamma{};
+                       r(src.assetID, gamma);
+                       if (linked == 2)
+                       {
+                           r(src.part);
+                           auto* model = resolveModel(src.assetID);
+                           if (!model) return;
+                           auto found = std::ranges::find(model->textures, src.part, &SceneTexture::part);
+                           if (found == model->textures.end())
+                           { error = Format("Missing project image {} in {}.", src.part, src.assetID); r.ok = false; return; }
+                           resource = found->image;
+                           linkedTextures.emplace(resource.get(), *found);
+                           return;
+                       }
+                       if (linked != 1) { r.ok = false; return; }
+                       auto asset = library->Find(src.assetID);
+                       if (r.ok && asset && asset->type == AssetType::Environment)
+                       {
+                           resource = library->EnvironmentSource(*asset, false);
+                           if (!resource) { error = Format("Could not decode {}.", asset->path); r.ok = false; }
+                           return;
+                       }
+                       if (!r.ok || src.assetID.empty() || !library->RefreshTexture(src, gamma, error)) { r.ok = false; return; }
+                       resource = src.image;
+                       linkedTextures.emplace(resource.get(), std::move(src));
+                       return;
+                   }
+                   auto t = std::make_shared<FTexture>(GLOBAL_ALLOC);
+                   resource = t;
                    r(t->magic, t->header, t->header10);
                    r.array(t->bytes);
                    r.ok &= TextureValid(*t);
@@ -340,6 +597,25 @@ namespace Editor
         SceneData decoded;
         if (!DecodeDocument(image, decoded) || !ReferencesValid(decoded))
             return false;
+        for (auto const& [id, model] : models) ProjectLibrary::UpdateModel(decoded, model, id);
+        for (auto& t : decoded.textures)
+            if (auto it = linkedTextures.find(t.image.get()); it != linkedTextures.end())
+            {
+                t.assetID = it->second.assetID;
+                t.sourceRevision = it->second.sourceRevision;
+                t.opaqueAlpha = it->second.opaqueAlpha;
+            }
+        if (cooked)
+            for (size_t i = 0; i < decoded.meshes.size(); ++i)
+            {
+                auto& m = decoded.meshes[i];
+                if (m.skin < 0)
+                {
+                    m.cooked = geometry[meshResources[i]];
+                    if (!m.cooked)
+                        return false;
+                }
+            }
         for (auto const& c : decoded.clips)
             for (auto const& ch : c.channels)
                 if (!uniqueID(ch.documentID))
@@ -348,8 +624,33 @@ namespace Editor
             for (auto const& s : t.strips)
                 if (!uniqueID(s.documentID))
                     return false;
+        decoded.assetFolder = std::move(assetFolder);
         scene = std::move(decoded);
         error.clear();
         return true;
+    }
+
+    bool LoadDocumentFile(char const* path, SceneData& scene, String& error)
+    {
+        std::shared_ptr<ProjectLibrary> project;
+        return LoadProjectDocument(path, scene, error, project, nullptr, std::atomic_bool{});
+    }
+    bool LoadModelTemplate(char const* path, SceneData& scene, String& error)
+    {
+        std::shared_ptr<ProjectLibrary> unused;
+        return ReadSceneFile(path, scene, false, error, unused, nullptr, std::atomic_bool{}, false);
+    }
+    bool LoadProjectDocument(char const* path, SceneData& scene, String& error, std::shared_ptr<ProjectLibrary>& library,
+                             JobSystem* workers, std::atomic_bool const& cancel)
+    {
+        bool ok = ReadSceneFile(path, scene, false, error, library, workers, cancel);
+        if (!ok && error.empty()) error = "Invalid or truncated Foundation document.";
+        return ok;
+    }
+
+    bool LoadCookedScene(char const* path, SceneData& scene, String& error)
+    {
+        std::shared_ptr<ProjectLibrary> unused;
+        return ReadSceneFile(path, scene, true, error, unused, nullptr, std::atomic_bool{});
     }
 } // namespace Editor

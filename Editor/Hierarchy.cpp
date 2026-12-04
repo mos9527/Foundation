@@ -259,7 +259,7 @@ namespace Editor
             hierarchyRows.push_back(row);
             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
             ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(shown ? ImGuiCol_Text : ImGuiCol_TextDisabled));
-            ImGui::BeginDisabled(game && row.kind == HierarchyRow::Node);
+            ImGui::BeginDisabled(game && still && row.kind == HierarchyRow::Node);
             if (ImGui::SmallButton(shown ? PSI_EYE_OPEN "###visibility" : PSI_EYE_CLOSE "###visibility"))
                 SetRowVisibility(row, !shown);
             ImGui::EndDisabled();

@@ -3,8 +3,17 @@
 #include <atomic>
 namespace Asset
 {
+    // Decoded relative paths for external buffers, images and environment maps.
+    bool GltfDependencies(char const* path, std::vector<String>& paths, String& error);
+    SharedPtr<FTexture> DecodeColorTexture(Span<const unsigned char> bytes, bool gamma, bool& opaque);
+    // Return true when the project supplied the image or handled its diagnostic.
+    struct ExternalImageLoader
+    {
+        std::function<bool(SceneTexture&, bool gamma)> color;
+        std::function<bool(String const& uri, SharedPtr<FTexture>&)> environment;
+    };
     // The caller participates in decoding and must be outside the optional worker pool.
     bool ImportGltf(char const* path, FImportedScene& out, String& error, std::atomic_bool const* cancel = nullptr,
-                    Foundation::Core::JobSystem* workers = nullptr);
+                    Foundation::Core::JobSystem* workers = nullptr, ExternalImageLoader const* externalImages = nullptr);
     SharedPtr<FTexture> DecodeEnvironmentMap(Span<const unsigned char> bytes);
 } // namespace Asset

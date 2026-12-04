@@ -126,7 +126,9 @@ end)
 
 ### Editor Play and standalone Player
 
-Choose the **Play** workspace tab or press **F5** to run the current scene in the central viewport. The Game view uses the first authored camera, falling back to the focused viewport’s framing in a camera-free scene. Hierarchy, Properties and the Console’s Editor Lua scopes inspect the live scene. Stop the session to make document edits.
+Choose the **Play** workspace tab or press **F5** to run the current scene in the central viewport. The Game view uses the first authored camera, falling back to the focused viewport’s framing in a camera-free scene. Select an object in Hierarchy to edit its live transform, camera, light, material or visibility in Properties. On the Marble Course, select **Course camera** and change **Object → Transform → Position** to reframe the running game. In Rendering and Animation you can also move the camera with the viewport gizmo. Paused edits appear at the current tick. Rigid bodies support world position and rotation with their existing collider shape and velocity. Stop discards these edits and restores the pre-Play camera and renderer settings. Asset imports and hierarchy changes are authoring operations.
+
+The Game viewport has its own camera, renderer, debug view and resolution controls. **Render** holds the current simulation tick while it captures a still, then restores playback to its previous running or paused state.
 
 Switch to **Rendering** or **Animation** to navigate with their own cameras, pick moving objects and inspect their world transforms. The animation timeline follows the runtime sample. Pause, Step and Resume work from all three tabs. Game actions receive keys only while the Game viewport has focus. **Shift+F5** restores the authored scene and preview playhead from any workspace. [Game view](EditorPlay.cpp) · [Preview transport](Timeline.cpp)
 
@@ -155,13 +157,42 @@ An active Editor package can supply a sibling `runtime.lua`. A node tagged `runt
 | `body:position()`, `body:velocity()` | Read three world-space numbers. On a dynamic body, `body:set_velocity(x, y, z)` sets linear velocity and `body:reset()` restores its starting pose and clears linear and angular velocity. |
 | `set_status(text)` | Show the gameplay objective or completion message in the Game toolbar. |
 
-Use the same world startup, tick and shutdown path in the standalone Player. For desktop export, use a new version of **Foundation Scene (`.fscn`)**. The historical v29 format provides the `FSCN` header, ID-linked scene tables and cooked resource blobs. The new version needs to represent current animation data and typed Lua component bindings. Keep `.fndoc` as the editable input for this milestone. The in-memory Play path can ship before the FSCN writer. [Historical FSCN tables](https://github.com/mos9527/Foundation/blob/d39467165e387575f9eae3f04138a108f322acdb/Editor/Scene/Scene.hpp#L163-L208) · [Current resource serialization](../Source/Resource/Serialization.hpp)
+### Cooking a desktop scene
+
+Choose **File → Cook Desktop Scene…** to export the current document, including unsaved edits, in the background. For a saved document, run `SceneCooker input.fndoc output.fscn`. Open the result with **File → Open scene…** or pass it to the Editor executable. Opening a cook starts a fresh document. Save As writes an editable `.fndoc`. [Cooker CLI](SceneCooker.cpp) · [Export and load](DocumentFile.cpp)
+
+The desktop Vulkan profile writes an `FSCN` v30 header, a `PCVK` target identifier, versioned scene records and deduplicated mesh and texture payloads. Persistent IDs, animation, runtime tags and typed component bindings survive export. Rigid geometry carries packed vertices, indexed triangles, meshlets and emissive sampling tables. Curves carry their packed render geometry and leaves. Skinned meshes retain the full-precision inputs used to deform them at runtime. [Geometry streams](CookedGeometry.cpp)
+
+The cooker converts ordinary 2D RGBA8 textures to BC7, preserving linear or sRGB interpretation and the existing mip chain. Other texture formats, HDR environments and volume densities keep their representation. The Editor can open the exported scene independently of its source files. Play currently resolves runtime Lua packages from the Editor installation.
+
+### Working with project assets
+
+Save a scene as `Forest.fndoc`. Open **Window → Assets**, choose a project-relative source folder (the default is `Assets`), and select **Create asset library**. The document's directory is the project root. The Assets panel docks beside the analysis tools and lists source files even before they have an instance in the scene.
+
+```text
+Forest/
+  Forest.fndoc
+  Assets/
+    forest/
+      forest.gltf
+      forest.gltf.meta
+      bark.png
+      bark.png.meta
+  Library/
+    PCVK-v1/
+```
+
+**Import…** copies a model and its external dependencies into the source folder, or registers a texture or HDR environment. Select a model and choose **Add to scene** in Properties. For an HDR image choose **Use environment**. Files copied into the source folder manually appear after **Refresh**. Select an asset to reimport it or change its texture mip setting. Model reimport updates matching primitives on existing instances and preserves authored scene structure. Add the model again to instantiate its current hierarchy.
+
+Share the document and the entire source folder, including `.meta` files and glTF buffers. Move each source together with its sidecar to preserve its ID. The document references linked meshes and textures by ID and embeds procedural or unlinked resources. Saving into another directory writes a self-contained editable document.
+
+The Editor and desktop cooker reuse content-keyed mesh data, decoded images, BC7 textures and filtered environment lighting under one root `Library/`. The PC Vulkan profile and its cache version have their own subdirectory. Removing `Library/` causes the next open or import to regenerate the products it needs. Streaming and standalone Player packaging remain future work. [Asset catalog and cache](ProjectLibrary.cpp) · [Assets panel](AssetsPanel.cpp)
 
 ### Implementation order
 
 1. **Embed Lua and bind the Phase 1 services.** The Editor host, native history integration, persisted component fields, typed scene and asset bindings, and missing-target diagnostics are implemented. Scene-requested runtimes can run alongside the active Editor package during Play.
 2. **Separate authored, preview, and Play state.** Instantiate a mutable Play world from the document and share immutable assets. Stop releases Play-owned state and reveals the authored scene. Scripts can drive kinematic targets, physics supplies dynamic-body poses, and animation contributes to the channels it owns. Reset and evaluate sampled output layers from their baseline on each seek. The current evaluator combines strip scheduling, channel sampling, and world-transform propagation. Extract those responsibilities while preserving initial pose preparation during asynchronous import. [Evaluator and skinning](Scene.cpp) · [Import preparation](AssetLoad.cpp)
-3. **Package a desktop demo.** Run the same light-cue script and bindings in Editor Play and a standalone Player. Give the Player a startup FSCN scene, scripts, shaders, and reachable cooked resources. Keep the authored scene portable and map its asset IDs to target-specific payloads. Key cached artifacts by source and dependency content, import settings, cooker version, and target profile. Build the first desktop profile from the existing mesh packing and texture upload interfaces, using suitable BC7 color textures and indexed geometry where required. [Mesh cooking](../Asset/Importer/Mesh.cpp) · [GPUScene upload interfaces](../Source/Renderer/GPUScene.hpp)
+3. **Package a desktop demo.** The desktop FSCN cooker, Editor reader and incremental project asset library are implemented. Use the same world startup, tick and shutdown path in the standalone Player. Ship its startup FSCN, runtime packages and shaders together. [Mesh cooking](../Asset/Importer/Mesh.cpp) · [GPUScene upload interfaces](../Source/Renderer/GPUScene.hpp)
 4. **Port Timeline as an ordinary package.** Preserve NLA and source-clip preview, trim, rate, influence, mute, loop, and solo. Lua maps sequence time into active clips and weights. Native code samples the clips. Seeking computes state at an absolute time. Advancing also delivers markers crossed during playback, including across a loop boundary. Use the public track API to add a light fade with editable endpoints. [Current Timeline](Timeline.cpp) · [Imported clip and track data](../Asset/Scene.hpp)
 
 ### Phase 2 acceptance

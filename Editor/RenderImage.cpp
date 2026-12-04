@@ -50,11 +50,16 @@ namespace Editor
 
     void Workspace::StartImageRender(int view)
     {
-        if (!CanRenderImage())
+        if (!CanRenderImage(view))
             return;
-        auto& source = views.at(view);
-        animation = view == poseView;
-        Focus(view);
+        auto& source = View(view);
+        if (view != gameView)
+        {
+            animation = view == poseView;
+            Focus(view);
+        }
+        else
+            ShowGameTab(true);
         renderCamera = view;
         still = ConstructUnique<CameraView>(GLOBAL_ALLOC);
         static_cast<CameraSettings&>(*still) = source;
@@ -148,7 +153,7 @@ namespace Editor
         auto title = Format(PSI_CAMERA "  {}", still->name);
         if (width > ImGui::CalcTextSize(title.c_str()).x + UI::Pixels(180) + 2 * (side + gap))
         {
-            if (UI::ToolbarTab(title.c_str(), view == focused))
+            if (UI::ToolbarTab(title.c_str(), view == ActiveView()))
                 Focus(view);
             ImGui::SameLine();
         }

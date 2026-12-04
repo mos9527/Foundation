@@ -29,7 +29,9 @@ namespace Asset
         uint64_t documentID{};
         String tag; // Optional authored role, independent of the editable display name.
         mat4 OriginWorld() const { return glm::translate(world, origin); }
-        Transform RestAtOrigin(float3 parentOrigin) const;
+        Transform AtOrigin(Transform local, float3 parentOrigin) const;
+        Transform FromOrigin(Transform pivot, float3 parentOrigin) const;
+        Transform RestAtOrigin(float3 parentOrigin) const { return AtOrigin(rest, parentOrigin); }
         void SetRestAtOrigin(Transform transform, float3 parentOrigin);
         void AlignPose(Transform const& local);
     };
@@ -51,6 +53,7 @@ namespace Asset
         Vector<glm::uvec4> joints{GLOBAL_ALLOC};
         Vector<float4> weights{GLOBAL_ALLOC};
         SharedPtr<const Curve> curve;
+        String importPart;
     };
     enum class ChannelPath
     {
@@ -130,6 +133,8 @@ namespace Asset
         bool opaqueAlpha{};
         String name;
         uint64_t documentID{};
+        String sourceURI; // External glTF image path, relative to the model. Empty for embedded images.
+        String assetID, sourceRevision, part;
     };
     struct Volume
     {

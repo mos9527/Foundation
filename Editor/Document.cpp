@@ -5,6 +5,17 @@ namespace Editor
     namespace
     {
         using namespace DocumentIO;
+        template <class A, class... T>
+        void OptionalSource(A& a, String& id, T&... rest)
+        {
+            if constexpr (std::is_same_v<A, Reader>)
+            {
+                if (!a.bytes.empty())
+                    a.group("asset source", [&] { a(id, rest...); });
+            }
+            else if (!id.empty())
+                a.group("asset source", [&] { a(id, rest...); });
+        }
         template <class A>
         void Transfer(A& a, Section section, SceneData& s, size_t i, bool frozen = false)
         {
@@ -14,6 +25,7 @@ namespace Editor
             case Section::Settings:
                 DOC_VALUES(s.name, s.environment, s.environmentTint, s.environmentPower, s.environmentAzimuth,
                            s.exposure, s.sdrView, s.sdrViewLUT, s.useEnvironmentMap, s.emissiveNEE);
+                OptionalSource(a, s.environmentAsset);
                 break;
             case Section::Order:
                 a.group("order", [&] { a.array(s.order); });
@@ -82,12 +94,16 @@ namespace Editor
                 {
                     auto& texture = s.textures[i];
                     DOC_VALUES(texture.name, texture.opaqueAlpha);
+                    OptionalSource(a, texture.assetID, texture.sourceRevision);
+                    if (!texture.assetID.empty())
+                        OptionalSource(a, texture.part);
                     break;
                 }
             case Section::Meshes:
                 {
                     auto& mesh = s.meshes[i];
                     DOC_VALUES(mesh.node, mesh.skin);
+                    OptionalSource(a, mesh.assetID, mesh.part, mesh.geometryRevision);
                     break;
                 }
             case Section::Instances:

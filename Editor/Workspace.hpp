@@ -20,7 +20,9 @@ namespace Editor
         environmentPathEvent,
         importVolumeEvent,
         saveDocumentEvent,
-        openScriptEvent
+        cookSceneEvent,
+        openScriptEvent,
+        projectImportEvent
     };
     void RequestOpen(SDL_Window* window, FileEvent event = openSceneEvent, const char* directory = nullptr);
     enum class PropertiesTab
@@ -30,9 +32,16 @@ namespace Editor
         Environment,
         Object,
         Material,
-        Animation
+        Animation,
+        Asset
     };
-    struct Workspace
+    struct ViewportOverlays
+    {
+        bool gizmos{true}, bones{true}, showGrid{true};
+        bool showLights{true}, showCameras{true}, showVolumes{true}, showLightBVH{}, showScriptGizmos{true};
+        int operation{};
+    };
+    struct Workspace : ViewportOverlays
     {
         ConsoleLog console;
         SDL_Window* window{};
@@ -40,6 +49,16 @@ namespace Editor
         RHIApplicationScopedHandle<RHIDevice> device;
         UniquePtr<PipelineCache> pipelineCache;
         UniquePtr<JobSystem> jobs, importJobs, importWorkers;
+        UniquePtr<JobSystem> libraryJobs;
+        std::shared_ptr<ProjectLibrary> library;
+        String selectedAsset;
+        std::array<char, 128> assetSearch{}, assetFolderInput{"Assets"};
+        ProjectLibrary::Listing shownAssets;
+        std::vector<size_t> filteredAssets;
+        void DrawAssets();
+        void DrawAssetProperties();
+        bool CreateProject(String const& folder);
+        void RequestAsset(char const* path, bool copy);
         RHIDeviceScopedHandle<RHISurface> surface;
         RHIDeviceScopedHandle<RHISwapchain> swapchain;
         UniquePtr<Presenter> presenter;
@@ -73,6 +92,9 @@ namespace Editor
             PlaySession session;
             explicit Game(SceneData& scene) : binding(scene), session(scene) {}
             CameraView view;
+            std::map<int, CameraSettings> savedViews;
+            ViewportOverlays savedOverlays;
+            bool savedAutoSync{};
             std::vector<ImGuiKey> keys;
             bool foreground{}, focusOnOpen{}, stepRequested{};
         };
@@ -84,6 +106,7 @@ namespace Editor
         bool DrawPlayControls();
         void DrawGame(double elapsed, bool visible);
         void StopPlay();
+        void SetPlayTransform(int node, Transform const& pivotPose, float3 parentOrigin);
         std::string consoleInput, consolePackage;
         bool focusConsoleInput{};
         std::vector<GizmoLine> scriptLines;
@@ -117,7 +140,8 @@ namespace Editor
             Undo,
             Redo,
             Save,
-            SaveAs
+            SaveAs,
+            Cook
         };
         struct DocumentAction
         {
@@ -125,13 +149,14 @@ namespace Editor
             char const *name, *menu, *shortcut, *macShortcut;
             ImGuiKeyChord chord, alternate{};
         };
-        static constexpr std::array<DocumentAction, 4> documentActions{{
+        static constexpr std::array<DocumentAction, 5> documentActions{{
             {DocumentCommand::Undo, "Undo", "Edit", "Ctrl+Z", "Cmd+Z", ImGuiMod_Ctrl | ImGuiKey_Z},
             {DocumentCommand::Redo, "Redo", "Edit", "Ctrl+Shift+Z / Ctrl+Y", "Cmd+Shift+Z",
              ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z, ImGuiMod_Ctrl | ImGuiKey_Y},
             {DocumentCommand::Save, "Save", "File", "Ctrl+S", "Cmd+S", ImGuiMod_Ctrl | ImGuiKey_S},
             {DocumentCommand::SaveAs, "Save As...", "File", "Ctrl+Shift+S", "Cmd+Shift+S",
              ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_S},
+            {DocumentCommand::Cook, "Cook Desktop Scene...", "File", nullptr, nullptr, 0},
         }};
         String CommandLabel(DocumentCommand cmd) const;
         bool DocumentReady() const;
@@ -141,8 +166,11 @@ namespace Editor
         void Execute(DocumentCommand cmd);
         void DocumentShortcuts();
         void SaveDocument(char const* path);
+        void CookScene(char const* path);
+        JobHandle cookJob;
+        String cookError;
         void InstallDocument(SceneData&& data);
-        void RestoreDocument(DocumentImage const& image, int direction);
+        void RestoreDocument(DocumentImage const& image, int direction, String label = {});
         void ResetDocument(char const* path = "");
         size_t viewCheckpoint{};
         Array<TextureHandle, 3> environmentHandles{};
@@ -155,6 +183,9 @@ namespace Editor
         void CreateEmptyScene();
         void ConfigureViews(bool append);
         static constexpr int poseView = 0;
+        static constexpr int gameView = -2;
+        int ActiveView() const { return GameTab() ? gameView : focused; }
+        CameraView& View(int id) { return id == gameView ? game->view : views.at(id); }
         // Render graph passes retain pointers into their CameraView.
         Map<int, CameraView> views{GLOBAL_ALLOC};
         struct CameraPane
@@ -176,11 +207,11 @@ namespace Editor
         int focused{1}, track{-1}, strip{-1}, clip{};
         float playhead{}, clipTime{};
         bool animation{}, solo{}, playing{}, loop{true}, dirty{true}, running{true}, resize{};
-        bool gizmos{true}, bones{true}, palette{};
-        int operation{}, selectedPass{-1}, activeMaterial{-1};
-        bool resetLayout{}, showGrid{true};
+        bool palette{};
+        int selectedPass{-1}, activeMaterial{-1};
+        bool resetLayout{};
         int graphTab{};
-        bool graphResources{}, showLights{true}, showCameras{true}, showVolumes{true}, showLightBVH{}, showScriptGizmos{true};
+        bool graphResources{};
         int renderCamera{-1};
         UniquePtr<CameraView> still;
         Optional<RenderedPixels> pendingSave;
@@ -235,7 +266,7 @@ namespace Editor
         void DeleteSelected();
         int DrawSceneGizmos(CameraView& view, ImVec2 origin, ImVec2 size, bool hovered);
         void DrawMemory(CameraView& view);
-        bool CanRenderImage() const { return !game && !still && !pendingSave; }
+        bool CanRenderImage(int view) const { return (view == gameView ? bool(game) : !game) && !still && !pendingSave; }
         void StartImageRender(int view);
         void EndImageRender(bool gpuComplete = false);
         bool DrawRenderProgress(int view);

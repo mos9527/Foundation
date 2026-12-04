@@ -192,19 +192,32 @@ namespace Editor
         return 0;
     }
 
-    bool PlaySession::StepPhysics(std::string& error)
+    bool PlaySession::SetBodyPose(int node, PhysicsBodyPose const& pose, std::string& error)
     {
-        if (physics->Step(float(tickSeconds)) != PhysicsStatus::Ok)
+        if (!HasBody(node) || !std::isfinite(dot(pose.position, pose.position)) ||
+            !std::isfinite(dot(pose.rotation, pose.rotation)) || dot(pose.rotation, pose.rotation) < 1e-12f)
         {
-            error = "Jolt could not complete the physics step";
+            error = "Expected a live collider and a finite Play pose.";
             return false;
         }
+        auto activation = bodies[node]->dynamic ? PhysicsActivation::Activate : PhysicsActivation::DontActivate;
+        if (physics->SetBodyPose(bodies[node]->handle, {pose.position, normalize(pose.rotation)}, activation) != PhysicsStatus::Ok)
+        {
+            error = "Could not move the Play collider.";
+            return false;
+        }
+        return PublishTransforms(error);
+    }
+
+    bool PlaySession::PublishTransforms(std::string& error)
+    {
         for (int i : world.order)
         {
             auto& node = world.nodes[i];
             mat4 transform;
-            if (auto const& b = bodies[i])
+            if (HasBody(i))
             {
+                auto const& b = bodies[i];
                 PhysicsBodyPose pose;
                 if (physics->GetBodyPose(b->handle, pose) != PhysicsStatus::Ok)
                 {

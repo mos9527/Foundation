@@ -124,6 +124,70 @@ namespace
         selection.ForVisibilityTargets(d, [&](int i) { scene.nodes[i].visible = true; });
         CHECK(selection.PrimaryNode() == b.index && !scene.nodes[0].visible && scene.nodes[1].visible);
     }
+    void CheckDesktopCook(char const* folder)
+    {
+        auto scene = Fixture();
+        auto color = std::make_shared<FTexture>(GLOBAL_ALLOC);
+        color->Initialize(RHIResourceFormat::R8G8B8A8Srgb, RHITextureDimension::E2D, 7, 5);
+        color->bytes.resize(color->GetSize(), 189);
+        color->GenerateMips();
+        scene.textures.push_back({.image = color, .name = "Color"});
+        scene.textures.push_back({.image = color, .name = "Color alias"});
+        auto skinned = std::make_shared<Asset::Mesh>(*scene.meshes[0].source);
+        skinned->joints.resize(3, glm::uvec4(0));
+        skinned->weights.resize(3, float4(1, 0, 0, 0));
+        auto& skin = scene.skins.emplace_back();
+        skin.joints.push_back(1);
+        skin.inverseBind.push_back(mat4(1));
+        scene.meshes.push_back({.source = skinned, .node = 1, .skin = 0});
+        auto curve = std::make_shared<Asset::Curve>();
+        curve->leaves.push_back({{0, 0, 0}, .1f, {0, 1, 0}, .1f});
+        curve->bounds = {float3(-.1f), float3(1.1f)};
+        auto hair = std::make_shared<Asset::Mesh>();
+        hair->curve = curve;
+        scene.meshes.push_back({.source = hair, .node = 1});
+        scene.nodes[1].tag = "test.rig";
+        DocumentHistory history;
+        history.Reset(scene);
+        String path = Format("{}/cook-{}.fscn", folder, SDL_GetTicksNS()), error;
+        scene.components.push_back(
+            {.owner = scene.nodes[1].documentID,
+             .type = "test.cue",
+             .fields = {{.name = "lamp", .type = ScriptFieldType::Light, .target = scene.lights[0].documentID}}});
+        CHECK(history.Commit(scene, "Bind cue", Fields(Section::Components)));
+        auto checkpoint = history.Step(false);
+        CHECK_MSG(CookDesktopScene(path.c_str(), history.Current(), error), "{}", error);
+        SceneData loaded;
+        CHECK_MSG(LoadCookedScene(path.c_str(), loaded, error), "{}", error);
+        CHECK(history.Modified() && history.Step(false) == checkpoint &&
+              color->GetFormat() == RHIResourceFormat::R8G8B8A8Srgb);
+        CHECK(loaded.nodes[1].documentID == scene.nodes[1].documentID && loaded.nodes[1].tag == "test.rig");
+        CHECK(loaded.tracks[0].strips[0].documentID == scene.tracks[0].strips[0].documentID);
+        CHECK(loaded.components[0].owner == loaded.nodes[1].documentID &&
+              loaded.components[0].fields[0].target == loaded.lights[0].documentID);
+        CHECK(loaded.textures[0].image->bytes == scene.textures[0].image->bytes);
+        auto image = loaded.textures[2].image;
+        CHECK(image == loaded.textures[3].image && image->GetFormat() == RHIResourceFormat::Bc7Srgb);
+        CHECK(image->GetNumMips() == color->GetNumMips() && image->bytes.size() == 96);
+        auto& g = *loaded.meshes[0].cooked;
+        CHECK(g.mesh.vertexCount == 3 && g.mesh.lods.at(0).indexCount == 3 && g.mesh.dagMeshlets.count == 1);
+        CHECK(loaded.meshes[1].source->weights == skinned->weights && !loaded.meshes[1].cooked);
+        CHECK(loaded.meshes[2].cooked->curve.vertices.count == 8 && loaded.meshes[2].cooked->curve.indices.count == 12);
+        CHECK(loaded.meshes[2].source->curve->leaves[0].p1 == curve->leaves[0].p1);
+        size_t size{}, secondSize{};
+        UniquePtr<void, decltype(&SDL_free)> first(SDL_LoadFile(path.c_str(), &size), &SDL_free);
+        CHECK(first && size > 16 && !std::memcmp(first.get(), "FSCN", 4));
+        CHECK(CookDesktopScene(path.c_str(), history.Current(), error));
+        UniquePtr<void, decltype(&SDL_free)> second(SDL_LoadFile(path.c_str(), &secondSize), &SDL_free);
+        CHECK(second && secondSize == size && !std::memcmp(first.get(), second.get(), size));
+        auto original = loaded.meshes[0].source;
+        CHECK(SDL_SaveFile(path.c_str(), first.get(), size - 1));
+        CHECK(!LoadCookedScene(path.c_str(), loaded, error) && loaded.meshes[0].source == original);
+        static_cast<uint8_t*>(first.get())[8] ^= 1;
+        CHECK(SDL_SaveFile(path.c_str(), first.get(), size));
+        CHECK(!LoadCookedScene(path.c_str(), loaded, error) && error.find("profile") != String::npos);
+        CHECK(SDL_RemovePath(path.c_str()));
+    }
 } // namespace
 
 int main(int argc, char** argv)
@@ -131,6 +195,7 @@ int main(int argc, char** argv)
     if (argc != 2)
         return 2;
     CheckHierarchySelection();
+    CheckDesktopCook(argv[1]);
     auto s = Fixture();
     DocumentHistory h;
     h.Reset(s);

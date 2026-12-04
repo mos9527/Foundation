@@ -33,6 +33,12 @@ namespace Editor
         std::vector<ScriptField> fields;
     };
     inline constexpr char const* lightNames[] = {"Empty", "Directional", "Point", "Spot", "Disk", "Rect"};
+    struct CookedGeometry
+    {
+        Vector<unsigned char> bytes{GLOBAL_ALLOC};
+        FSerializedMesh mesh;
+        FSerializedCurve curve{};
+    };
     struct Mesh
     {
         SharedPtr<const Asset::Mesh> source;
@@ -43,6 +49,8 @@ namespace Editor
         bool PackSkin(Skin const& binding, Vector<Node> const& nodes);
         Vector<mat4> palette{GLOBAL_ALLOC};
         Vector<FQVertex> packed{GLOBAL_ALLOC};
+        SharedPtr<const CookedGeometry> cooked; // Held until the asynchronous upload completes.
+        String assetID, part, geometryRevision;
         FSerializedBounds Bounds(mat4 const& transform) const;
     };
     struct SceneMeshInstance
@@ -68,6 +76,8 @@ namespace Editor
 
     struct SceneData : Asset::SceneContents
     {
+        String assetFolder; // Relative to the project document. Empty for portable loose documents.
+        String environmentAsset;
         void Evaluate(float seconds, int soloClip = -1);
         float Duration() const;
         void Adopt(Asset::FImportedScene&& imported);
