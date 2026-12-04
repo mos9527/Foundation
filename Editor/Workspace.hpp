@@ -6,6 +6,7 @@
 #include "Console.hpp"
 #include "Document.hpp"
 #include "HierarchySelection.hpp"
+#include "PlaySession.hpp"
 #include "SceneIcons.hpp"
 #include "ScriptPackage.hpp"
 #include "View.hpp"
@@ -58,6 +59,31 @@ namespace Editor
         DocumentHistory history;
         std::unique_ptr<ScriptPackage> scripts;
         std::unique_ptr<ScriptPackage> anonymousConsole;
+        struct Game
+        {
+            // Keep the resident Scene and its GPU handles stable for every viewport.
+            // Restore its authoring data after the Lua VMs close, including on failed startup.
+            struct SceneBinding
+            {
+                SceneData& active;
+                SceneData authored;
+                explicit SceneBinding(SceneData& scene) : active(scene), authored(std::exchange(scene, SceneData{})) {}
+                ~SceneBinding() { active = std::move(authored); }
+            } binding;
+            PlaySession session;
+            explicit Game(SceneData& scene) : binding(scene), session(scene) {}
+            CameraView view;
+            std::vector<ImGuiKey> keys;
+            bool foreground{}, focusOnOpen{}, stepRequested{};
+        };
+        std::unique_ptr<Game> game;
+        bool CanStartPlay() const;
+        bool StartPlay();
+        bool GameTab() const { return game && game->foreground; }
+        void ShowGameTab(bool show);
+        bool DrawPlayControls();
+        void DrawGame(double elapsed, bool visible);
+        void StopPlay();
         std::string consoleInput, consolePackage;
         bool focusConsoleInput{};
         std::vector<GizmoLine> scriptLines;
@@ -180,7 +206,7 @@ namespace Editor
         void AddLight(uint32_t type);
         void RequestPrimitive(PrimitiveType type);
         void Frame(float dt);
-        void Draw();
+        void Draw(double elapsed);
         void Focus(int index);
         void SplitView();
         void SyncSplitCameras();
@@ -209,7 +235,7 @@ namespace Editor
         void DeleteSelected();
         int DrawSceneGizmos(CameraView& view, ImVec2 origin, ImVec2 size, bool hovered);
         void DrawMemory(CameraView& view);
-        bool CanRenderImage() const { return !still && !pendingSave; }
+        bool CanRenderImage() const { return !game && !still && !pendingSave; }
         void StartImageRender(int view);
         void EndImageRender(bool gpuComplete = false);
         bool DrawRenderProgress(int view);

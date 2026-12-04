@@ -11,6 +11,20 @@ namespace Editor
     using Result = GPUScene::Result;
     using Kind = AssetLoad::Kind;
 
+    void Workspace::RequestPrimitive(PrimitiveType type)
+    {
+        static constexpr char const* names[] = {"Cube", "Plane", "UV Sphere", "Uniform Volume", "Marble Course"};
+        auto load = ConstructUnique<AssetLoad>(GLOBAL_ALLOC, Kind::Primitive, names[int(type)]);
+        load->document = documentGeneration;
+        load->targetNode = type == PrimitiveType::MarbleCourse ? -1 : selection.PrimaryNode();
+        if (load->targetNode >= 0) load->targetID = scene->nodes[load->targetNode].documentID;
+        load->primitive = type;
+        if (type == PrimitiveType::UVSphere)
+            sphereDraft = std::move(load);
+        else
+            StartLoad(std::move(load));
+    }
+
     void AssetLoad::Prepare(bool meshShaders, JobSystem* workers)
     {
         if (cancelled)
@@ -304,6 +318,7 @@ namespace Editor
     {
         if (!path || !*path)
             return;
+        StopPlay();
         auto ext = std::strrchr(path, '.');
         if (event == openScriptEvent || (event == openSceneEvent && ext && !SDL_strcasecmp(ext, ".lua")))
         {
@@ -596,7 +611,7 @@ namespace Editor
             auto label = load.kind == Kind::Environment ? "Replace Environment"
                 : load.kind == Kind::Rebake             ? "Rebake Volume"
                 : load.kind == Kind::Volume             ? "Import Volume"
-                : load.kind == Kind::Primitive          ? "Add Primitive"
+                : load.kind == Kind::Primitive          ? (load.primitive == PrimitiveType::MarbleCourse ? "Add Marble Course" : "Add Primitive")
                                                         : "Append Scene";
             auto fields = load.kind == Kind::Environment ? Fields(Section::Settings)
                 : load.kind == Kind::Rebake              ? Fields(Section::Volumes)

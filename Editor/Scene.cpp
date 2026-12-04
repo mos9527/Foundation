@@ -330,7 +330,7 @@ namespace Editor
             n.world = (n.parent < 0 ? mat4(1) : nodes[n.parent].world) * n.pose.Matrix();
         }
     }
-    float Scene::Duration() const
+    float SceneData::Duration() const
     {
         float end = 0;
         for (auto const& tr : tracks)

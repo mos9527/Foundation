@@ -1,6 +1,6 @@
 # Foundation Editor runtime plan
 
-Build toward an editable Example that someone can open, change, play, and run in a standalone desktop Player. Implement native Undo/Redo first. Then give Lua packages the same document and runtime services used by the Editor. Timeline is the first package and the first test of that boundary.
+Build toward an editable Example that someone can open, change, play, and run in a standalone desktop Player. Native Undo/Redo and the Tri-Light authoring package provide the editing side. The first runtime milestone is a scripted light cue shared by Editor Play and the Player. Timeline follows as a consumer of those services.
 
 ## Phase 1 — Native document editing and Undo/Redo
 
@@ -124,18 +124,53 @@ doc:edit("Move timeline strip", function(tx)
 end)
 ```
 
+### Editor Play and standalone Player
+
+Choose the **Play** workspace tab or press **F5** to run the current scene in the central viewport. The Game view uses the first authored camera, falling back to the focused viewport’s framing in a camera-free scene. Hierarchy, Properties and the Console’s Editor Lua scopes inspect the live scene. Stop the session to make document edits.
+
+Switch to **Rendering** or **Animation** to navigate with their own cameras, pick moving objects and inspect their world transforms. The animation timeline follows the runtime sample. Pause, Step and Resume work from all three tabs. Game actions receive keys only while the Game viewport has focus. **Shift+F5** restores the authored scene and preview playhead from any workspace. [Game view](EditorPlay.cpp) · [Preview transport](Timeline.cpp)
+
+| Control | Behavior |
+| --- | --- |
+| Play | Finish the active edit and instantiate a session from the current in-memory document, including unsaved changes. Start the runtime clock at zero. Give the Game view the startup camera and route game input to it while it has focus. |
+| Pause / Resume | Suspend or resume simulation time. Keep the current frame visible and the Editor responsive. |
+| Step | While paused, advance one 1/60-second simulation tick and display the resulting frame. |
+| Stop or Shift+F5 | Release the session and return to the editing view with its selection, camera, and preview playhead. Preserve the document’s Undo/Redo cursor and saved checkpoint. |
+
+Play instantiates mutable node and component records from the current document snapshot and shares the mesh and image payloads. Each run owns its evaluated transforms, skinning pose, input state and Lua VM. A script error reports a diagnostic and returns to the authored scene. [Play session](PlaySession.cpp) · [Snapshot decoding](Document.cpp) · [Dynamic scene publication](Scene.cpp)
+
+Try **Add → Tri-Light Rig**, edit the bound key light’s power, then press **F5**. In the Game view, **Space** fades the key light over one second. Press it again to bring the light back up. Pause and Step through the fade, or Stop and inspect the unsaved power value. Re-entering Play starts a fresh cue. [Tri-Light runtime script](Data/Packages/TriLight/runtime.lua)
+
+For the playable example, start in an empty scene, choose **Add → Marble Course**, and press **F5**. Steer with **WASD**, go around the center bumper and roll onto the green pad. **R** resets the marble. The board, bumpers, marble, goal, light and camera are ordinary editable scene objects. The course can be saved as a Foundation document and reopened. [Course script](Data/Packages/Marble/runtime.lua)
+
+An active Editor package can supply a sibling `runtime.lua`. A node tagged `runtime:Marble` also requests the installed `Packages/Marble/runtime.lua`. Names accept ASCII letters, digits, underscores and hyphens. Play loads each requested entry once in its own VM with package-local `require`. All entries share one session clock, input action map and physics world. Import the runtime API with `require("foundation")`.
+
+| Lua call | Behavior |
+| --- | --- |
+| `bound_lights(component_type, field)` | Resolve a named Light binding on each matching component. Return each live target once. Read and write its runtime power with `light:get("power")` and `light:set("power", value)`. |
+| `bind_action(name, key, label)` | At startup, bind a keyboard key such as `"Space"` and show the action in the Game toolbar. The label is optional. |
+| `on_tick(function(dt) … end)` | Register one callback per package. Each fixed tick runs the callbacks, samples animation, steps Jolt and publishes the resulting transforms to the renderer. |
+| `down(name)`, `pressed(name)` | Read a held key across ticks or a key-down edge on the next tick. The Game view receives keyboard input while focused. Losing focus clears held and pending input. |
+| `create_bodies(tag, shape, motion)` | At startup, create a collider for each tagged node in scene order and return the body handles. Choose `"box"` or `"sphere"` and `"static"` or `"dynamic"`. Colliders are centered unit primitives sized by the node's world scale. They require nonzero extents and an orthogonal, right-handed basis. Spheres also require uniform scale. |
+| `body:position()`, `body:velocity()` | Read three world-space numbers. On a dynamic body, `body:set_velocity(x, y, z)` sets linear velocity and `body:reset()` restores its starting pose and clears linear and angular velocity. |
+| `set_status(text)` | Show the gameplay objective or completion message in the Game toolbar. |
+
+Use the same world startup, tick and shutdown path in the standalone Player. For desktop export, use a new version of **Foundation Scene (`.fscn`)**. The historical v29 format provides the `FSCN` header, ID-linked scene tables and cooked resource blobs. The new version needs to represent current animation data and typed Lua component bindings. Keep `.fndoc` as the editable input for this milestone. The in-memory Play path can ship before the FSCN writer. [Historical FSCN tables](https://github.com/mos9527/Foundation/blob/d39467165e387575f9eae3f04138a108f322acdb/Editor/Scene/Scene.hpp#L163-L208) · [Current resource serialization](../Source/Resource/Serialization.hpp)
+
 ### Implementation order
 
-1. **Embed Lua and bind the Phase 1 services.** The Editor host, native history integration, persisted component fields, typed scene and asset bindings, and missing-target diagnostics are implemented. Running concurrent packages and loading runtime modules in a separate Play or Player host remain open.
+1. **Embed Lua and bind the Phase 1 services.** The Editor host, native history integration, persisted component fields, typed scene and asset bindings, and missing-target diagnostics are implemented. Scene-requested runtimes can run alongside the active Editor package during Play.
 2. **Separate authored, preview, and Play state.** Instantiate a mutable Play world from the document and share immutable assets. Stop releases Play-owned state and reveals the authored scene. Scripts can drive kinematic targets, physics supplies dynamic-body poses, and animation contributes to the channels it owns. Reset and evaluate sampled output layers from their baseline on each seek. The current evaluator combines strip scheduling, channel sampling, and world-transform propagation. Extract those responsibilities while preserving initial pose preparation during asynchronous import. [Evaluator and skinning](Scene.cpp) · [Import preparation](AssetLoad.cpp)
-3. **Port Timeline as an ordinary package.** Preserve NLA and source-clip preview, trim, rate, influence, mute, loop, and solo. Lua maps sequence time into active clips and weights. Native code samples the clips. Seeking computes state at an absolute time. Advancing also delivers markers crossed during playback, including across a loop boundary. Use the public track API to add a light fade with editable endpoints. [Current Timeline](Timeline.cpp) · [Imported clip and track data](../Asset/Scene.hpp)
-4. **Package a desktop demo.** Run the same scripts and bindings in Editor Play and a standalone Player. Give the Player a startup scene, scripts, shaders, and reachable cooked resources. Keep the authored scene portable and map its asset IDs to target-specific payloads. Key cached artifacts by source and dependency content, import settings, cooker version, and target profile. Build the first desktop profile from the existing mesh packing and texture upload interfaces, using suitable BC7 color textures and indexed geometry where required. [Mesh cooking](../Asset/Importer/Mesh.cpp) · [GPUScene upload interfaces](../Source/Renderer/GPUScene.hpp)
+3. **Package a desktop demo.** Run the same light-cue script and bindings in Editor Play and a standalone Player. Give the Player a startup FSCN scene, scripts, shaders, and reachable cooked resources. Keep the authored scene portable and map its asset IDs to target-specific payloads. Key cached artifacts by source and dependency content, import settings, cooker version, and target profile. Build the first desktop profile from the existing mesh packing and texture upload interfaces, using suitable BC7 color textures and indexed geometry where required. [Mesh cooking](../Asset/Importer/Mesh.cpp) · [GPUScene upload interfaces](../Source/Renderer/GPUScene.hpp)
+4. **Port Timeline as an ordinary package.** Preserve NLA and source-clip preview, trim, rate, influence, mute, loop, and solo. Lua maps sequence time into active clips and weights. Native code samples the clips. Seeking computes state at an absolute time. Advancing also delivers markers crossed during playback, including across a loop boundary. Use the public track API to add a light fade with editable endpoints. [Current Timeline](Timeline.cpp) · [Imported clip and track data](../Asset/Scene.hpp)
 
 ### Phase 2 acceptance
 
+- Reopen an edited Marble Course, steer into the bumper, then go around it and reach the finish. Confirm focus loss clears movement, R restores the spawn pose, Pause and Step advance physics with the session clock, and Stop preserves the authored scene and history.
+- Steer the marble away from spawn, pause and pick it in Rendering. Frame the selection and compare its world position in Properties and the Lua Console. Switch to Animation, step once, then stop. Check the same tick is visible across views and the marble returns to spawn.
 - Author a light fade entirely in Lua, bind the sequence to two different lights, and scrub forward and backward. A seek and continuous playback to the same time produce the same sampled values. A gameplay marker fires once on a forward crossing and stays silent while scrubbing.
 - Move a strip in the Lua panel. Undo from the native menu, Redo from the palette, then save and reopen. Verify timing, stable bindings, and the rendered pose, including for a trimmed, looping animation with a nonzero source start.
 - Reopen a warm project from cached artifacts. Change one source texture and reimport. Check that the material override and Lua binding survive and the unchanged mesh stays cached.
-- Press Play twice from the same authored scene. Check that Stop restores the authored values and that each run starts with fresh script and physics state. Export the project and run it on another desktop without the Editor or source GLB and PNG files.
+- Change a Tri-Light lamp’s power and leave the document unsaved. Enter Play, trigger a scripted light fade, pause, and step one tick. Stop and check the authored power, selection, preview time, dirty indicator, and next Undo label. Play again and check that the cue starts from its initial value. Once FSCN export lands, run the same cue from a copied Player build on another desktop without the Editor or source GLB and PNG files.
 
-Use the Jolt grab-and-throw Example as the next test of reuse. Its body queries, impulses, and input actions should be enough for the interaction to live in a project script. The same transaction and reference services can later support Timeline auto-key, duplicate-with-reference-remapping, and “what uses this asset?” without changing how an edit is recorded. [Jolt physics interface](../Examples/Renderer/Jolt/JoltPhysicsWorld.hpp)
+The marble course and renderer grab-and-throw Example now share the native Jolt world. A future grab-and-throw script can build on ray queries, impulses and pointer input. [Shared Jolt physics interface](../Source/Physics/JoltPhysicsWorld.hpp)

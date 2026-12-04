@@ -1,0 +1,279 @@
+#include "PlaySession.hpp"
+#include "LuaLog.hpp"
+#include <cmath>
+#include <unordered_set>
+
+namespace Editor
+{
+    namespace
+    {
+        constexpr char lightType[] = "Foundation.Play.Light";
+        size_t LightIndex(lua_State* L)
+        {
+            return *static_cast<size_t*>(luaL_checkudata(L, 1, lightType));
+        }
+    }
+
+    PlaySession& PlaySession::Host(lua_State* L)
+    {
+        return *static_cast<PlaySession*>(lua_touserdata(L, lua_upvalueindex(1)));
+    }
+
+    int PlaySession::Install(lua_State* L)
+    {
+        lua_pushcfunction(L, [](lua_State* state) { return PrintLua(state, "Play"); });
+        lua_setglobal(L, "print");
+        auto bind = [&](const char* name, lua_CFunction fn)
+        {
+            lua_pushvalue(L, 1);
+            lua_pushcclosure(L, fn, 1);
+            lua_setfield(L, -2, name);
+        };
+        luaL_newmetatable(L, lightType);
+        lua_newtable(L);
+        bind("get", GetPower);
+        bind("set", SetPower);
+        lua_setfield(L, -2, "__index");
+        lua_pushstring(L, lightType);
+        lua_setfield(L, -2, "__metatable");
+        lua_pop(L, 1);
+        luaL_getsubtable(L, LUA_REGISTRYINDEX, LUA_LOADED_TABLE);
+        lua_newtable(L);
+        bind("bind_action", BindAction);
+        bind("pressed", Pressed);
+        bind("down", Down);
+        bind("set_status", SetStatus);
+        bind("on_tick", OnTick);
+        bind("bound_lights", BoundLights);
+        InstallPhysics(L);
+        lua_setfield(L, -2, "foundation");
+        return 0;
+    }
+
+    int PlaySession::BindAction(lua_State* L)
+    {
+        auto& host = Host(L);
+        const char* name = luaL_checkstring(L, 1);
+        const char* key = luaL_checkstring(L, 2);
+        const char* label = luaL_optstring(L, 3, name);
+        if (!host.loadingRuntime || !*name || !*key)
+            return luaL_error(L, "Register a named key action at startup");
+        for (auto const& action : host.actions)
+            if (action.name == name)
+                return luaL_error(L, "Duplicate action '%s'", name);
+        host.actions.push_back({name, key, label});
+        return 0;
+    }
+
+    void PlaySession::SetInput(size_t index, bool down, bool pressed)
+    {
+        auto& action = actions.at(index);
+        action.down = down;
+        action.pressed |= pressed;
+    }
+
+    void PlaySession::ClearInput()
+    {
+        for (auto& action : actions)
+            action.down = action.pressed = false;
+    }
+
+    int PlaySession::ReadAction(lua_State* L, bool held)
+    {
+        const char* name = luaL_checkstring(L, 1);
+        for (auto& action : Host(L).actions)
+            if (action.name == name)
+            {
+                lua_pushboolean(L, held ? action.down : action.pressed);
+                return 1;
+            }
+        return luaL_error(L, "Unknown action '%s'", name);
+    }
+
+    int PlaySession::Pressed(lua_State* L)
+    {
+        return ReadAction(L, false);
+    }
+
+    int PlaySession::Down(lua_State* L)
+    {
+        return ReadAction(L, true);
+    }
+
+    int PlaySession::SetStatus(lua_State* L)
+    {
+        Host(L).status = luaL_checkstring(L, 1);
+        return 0;
+    }
+
+    int PlaySession::OnTick(lua_State* L)
+    {
+        auto& host = Host(L);
+        if (!host.loadingRuntime || host.loadingRuntime->tick != LUA_NOREF)
+            return luaL_error(L, "Register one tick function at startup");
+        luaL_checktype(L, 1, LUA_TFUNCTION);
+        lua_pushvalue(L, 1);
+        host.loadingRuntime->tick = luaL_ref(L, LUA_REGISTRYINDEX);
+        return 0;
+    }
+
+    int PlaySession::BoundLights(lua_State* L)
+    {
+        const char* type = luaL_checkstring(L, 1);
+        const char* field = luaL_checkstring(L, 2);
+        auto const& world = Host(L).world;
+        lua_newtable(L);
+        int count = 0;
+        std::unordered_set<uint64_t> seen;
+        for (auto const& component : world.components)
+        {
+            if (component.type != type)
+                continue;
+            for (auto const& f : component.fields)
+            {
+                if (f.name != field || f.type != ScriptFieldType::Light || !f.target || !seen.insert(f.target).second)
+                    continue;
+                auto it = std::find_if(world.lights.begin(), world.lights.end(),
+                                       [&](auto const& light) { return light.documentID == f.target; });
+                if (it == world.lights.end())
+                    continue;
+                // The initial runtime API keeps the topology of this world fixed for the VM's lifetime.
+                *static_cast<size_t*>(lua_newuserdatauv(L, sizeof(size_t), 0)) = size_t(it - world.lights.begin());
+                luaL_setmetatable(L, lightType);
+                lua_rawseti(L, -2, ++count);
+            }
+        }
+        return 1;
+    }
+
+    int PlaySession::GetPower(lua_State* L)
+    {
+        size_t i = LightIndex(L);
+        if (std::string_view(luaL_checkstring(L, 2)) != "power")
+            return luaL_error(L, "Expected a Light power property");
+        lua_pushnumber(L, Host(L).world.lights[i].light.power);
+        return 1;
+    }
+
+    int PlaySession::SetPower(lua_State* L)
+    {
+        auto& host = Host(L);
+        size_t i = LightIndex(L);
+        if (std::string_view(luaL_checkstring(L, 2)) != "power")
+            return luaL_error(L, "Expected a Light power property");
+        double power = luaL_checknumber(L, 3);
+        if (!std::isfinite(power) || power < 0 || power > std::numeric_limits<float>::max())
+            return luaL_error(L, "Light power must be finite and nonnegative");
+        auto& value = host.world.lights[i].light.power;
+        host.needsPublish |= value != float(power);
+        value = float(power);
+        return 0;
+    }
+
+    void PlaySession::Evaluate()
+    {
+        float time = std::min(clipStart + float(ticks * tickSeconds), clipEnd);
+        if (ticks && lastSample == time)
+            return;
+        lastSample = time;
+        world.Evaluate(time, soloClip);
+        needsPublish = true;
+    }
+
+    bool PlaySession::Start(DocumentImage const& snapshot, const char* entry, std::string& error,
+                            std::filesystem::path const& packageRoot)
+    {
+        if (started || !runtimes.empty())
+        {
+            error = "This Play session already has a Lua VM";
+            return false;
+        }
+        if (!DecodeDocument(snapshot, world))
+        {
+            error = "Could not instantiate the Play scene";
+            return false;
+        }
+        if (world.tracks.empty() && !world.clips.empty())
+        {
+            soloClip = 0;
+            clipStart = world.clips.front().start;
+            clipEnd = world.clips.front().end;
+        }
+        else
+            clipEnd = world.Duration();
+        Evaluate();
+        std::vector<std::filesystem::path> entries;
+        if (entry)
+            entries.push_back(std::filesystem::u8path(entry).lexically_normal());
+        for (int i : world.order)
+        {
+            std::string_view tag(world.nodes[i].tag.c_str());
+            if (!tag.starts_with("runtime:"))
+                continue;
+            auto name = tag.substr(8);
+            if (packageRoot.empty() || name.empty() ||
+                name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") != name.npos)
+            {
+                error = "Invalid installed runtime package '" + std::string(name) + "'";
+                return false;
+            }
+            auto path = (packageRoot / name / "runtime.lua").lexically_normal();
+            auto sameEntry = [&](auto const& other)
+            {
+                std::error_code ec;
+                return path == other || std::filesystem::equivalent(path, other, ec);
+            };
+            if (std::none_of(entries.begin(), entries.end(), sameEntry))
+                entries.push_back(std::move(path));
+        }
+        for (auto const& path : entries)
+        {
+            auto utf8 = path.u8string();
+            auto& rt = runtimes.emplace_back(std::make_unique<Runtime>());
+            loadingRuntime = rt.get();
+            bool loaded = rt->vm.Open(reinterpret_cast<const char*>(utf8.c_str()), Install, this, error);
+            loadingRuntime = nullptr;
+            if (!loaded)
+                return false;
+        }
+        if (physics)
+            physics->OptimizeBroadPhase();
+        started = true;
+        return true;
+    }
+
+    bool PlaySession::Advance(double elapsed, bool step, std::string& error)
+    {
+        if (!started)
+        {
+            error = "Start the Play session before advancing it";
+            return false;
+        }
+        if (!paused)
+            remainder += std::clamp(elapsed, 0.0, 0.1);
+        while (paused ? step : remainder >= tickSeconds)
+        {
+            if (!paused)
+                remainder -= tickSeconds;
+            step = false;
+            ++ticks;
+            for (auto& rt : runtimes)
+            {
+                if (rt->tick == LUA_NOREF)
+                    continue;
+                auto* L = rt->vm.State();
+                lua_rawgeti(L, LUA_REGISTRYINDEX, rt->tick);
+                lua_pushnumber(L, tickSeconds);
+                if (!rt->vm.Call(1, error))
+                    return false;
+            }
+            for (auto& action : actions)
+                action.pressed = false;
+            if (!world.clips.empty())
+                Evaluate();
+            if (physics && !StepPhysics(error))
+                return false;
+        }
+        return true;
+    }
+} // namespace Editor

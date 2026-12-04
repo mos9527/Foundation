@@ -285,6 +285,12 @@ namespace Editor
     }
     void Workspace::DrawSceneContextMenu(bool picking)
     {
+        if (game)
+        {
+            if (ImGui::MenuItem("Frame Selected", "F", false, !picking && selection.PrimaryNode() >= 0))
+                FrameSelected();
+            return;
+        }
         ImGui::BeginDisabled(picking);
         DrawAddMenu();
         ImGui::EndDisabled();
@@ -405,18 +411,22 @@ namespace Editor
                 v.reset = true;
             }
     }
-    void Workspace::Draw()
+    void Workspace::Draw(double elapsed)
     {
         editingLens = nullptr;
         ImGuizmo::BeginFrame();
+        if (game && ImGui::IsKeyChordPressed(ImGuiMod_Shift | ImGuiKey_F5))
+            StopPlay();
+        bool startPlay = !ImGui::GetIO().WantTextInput && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) &&
+            ImGui::IsKeyChordPressed(ImGuiKey_F5);
         DocumentShortcuts();
-        if (!ImGui::GetIO().WantTextInput && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId))
+        if (!GameTab() && !ImGui::GetIO().WantTextInput && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId))
         {
-            if (ImGui::IsKeyPressed(ImGuiKey_F3))
+            if (!game && ImGui::IsKeyPressed(ImGuiKey_F3))
                 palette = true;
             if (ImGui::IsKeyPressed(ImGuiKey_F))
                 FrameSelected();
-            if (!ImGui::IsAnyItemActive() && ImGui::IsKeyPressed(ImGuiKey_Delete, false))
+            if (!game && !ImGui::IsAnyItemActive() && ImGui::IsKeyPressed(ImGuiKey_Delete, false))
                 DeleteSelected();
             if (ImGui::IsKeyPressed(ImGuiKey_G))
                 operation = 0;
@@ -424,7 +434,7 @@ namespace Editor
                 operation = 1;
             if (ImGui::IsKeyPressed(ImGuiKey_Q))
                 operation = 2;
-            if (animation && ImGui::IsKeyPressed(ImGuiKey_Space) && !scene->clips.empty())
+            if (!game && animation && ImGui::IsKeyPressed(ImGuiKey_Space) && !scene->clips.empty())
                 playing = !playing;
         }
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(UI::Pixels(8), UI::Pixels(12)));
@@ -460,7 +470,7 @@ namespace Editor
                     StartImageRender(focused);
                 ImGui::EndMenu();
             }
-            if (ImGui::BeginMenu("Edit"))
+            if (ImGui::BeginMenu("Edit", !game))
             {
                 DrawDocumentMenu("Edit");
                 ImGui::Separator();
@@ -471,8 +481,10 @@ namespace Editor
                 ImGui::SetItemTooltip("Delete the selected object and its children");
                 ImGui::EndMenu();
             }
+            ImGui::BeginDisabled(bool(game));
             DrawAddMenu();
-            if (ImGui::BeginMenu("View"))
+            ImGui::EndDisabled();
+            if (ImGui::BeginMenu("View", !GameTab()))
             {
                 if (ImGui::MenuItem("Split camera view", nullptr, false, !animation))
                     SplitView();
@@ -481,7 +493,7 @@ namespace Editor
                 OverlayMenu(*this);
                 if (ImGui::MenuItem("Frame selected", "F"))
                     FrameSelected();
-                if (ImGui::MenuItem("Align Selected to View", nullptr, false, CanAlignSelectedToView()))
+                if (ImGui::MenuItem("Align Selected to View", nullptr, false, !game && CanAlignSelectedToView()))
                     AlignSelectedToView();
                 ImGui::EndMenu();
             }
@@ -492,7 +504,8 @@ namespace Editor
                 for (int i = 0; i < IM_ARRAYSIZE(panels); ++i)
                     if (ImGui::MenuItem(panels[i]))
                     {
-                        animation = false;
+                        if (!GameTab())
+                            animation = false;
                         graphTab = i;
                         if (i == 0)
                             graphResources = false;
@@ -513,10 +526,21 @@ namespace Editor
                     resetLayout = true;
                 ImGui::EndMenu();
             }
-            if (UI::ToolbarTab(PSI_SITEMAP "  Rendering", !animation))
+            if (UI::ToolbarTab(PSI_SITEMAP "  Rendering", !GameTab() && !animation))
+            {
+                ShowGameTab(false);
                 animation = false;
-            if (UI::ToolbarTab(PSI_PLAY_CIRCLE "  Animation", animation))
+            }
+            if (UI::ToolbarTab(PSI_PLAY_CIRCLE "  Animation", !GameTab() && animation))
+            {
+                ShowGameTab(false);
                 animation = true;
+            }
+            ImGui::BeginDisabled(!game && !CanStartPlay());
+            startPlay |= UI::ToolbarTab(PSI_PLAY "  Play", GameTab());
+            ImGui::EndDisabled();
+            if (game && !GameTab() && DrawPlayControls())
+                StopPlay();
             if (ImGui::GetWindowWidth() > UI::Pixels(860))
             {
                 ImGui::SameLine(std::max(ImGui::GetCursorPosX(), ImGui::GetWindowWidth() * .52f));
@@ -524,13 +548,23 @@ namespace Editor
                                     history.Modified() || editFields ? " *" : "");
             }
             ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 10, ImGui::GetWindowWidth() - UI::Pixels(172)));
-            if (ImGui::MenuItem("Find command   F3"))
+            if (ImGui::MenuItem("Find command   F3", nullptr, false, !game))
                 palette = true;
             ImGui::EndMainMenuBar();
         }
         ImGui::PopStyleVar();
-        DrawPalette();
-        DrawAddPopup();
+        if (startPlay)
+        {
+            if (game)
+                ShowGameTab(true);
+            else
+                StartPlay();
+        }
+        if (!game)
+        {
+            DrawPalette();
+            DrawAddPopup();
+        }
         Focus(animation ? poseView : renderFocus);
         DrawStatus();
         auto* vp = ImGui::GetMainViewport();
@@ -555,11 +589,24 @@ namespace Editor
             ImGui::DockBuilderFinish(dock);
         }
         ImGui::DockSpaceOverViewport(dock, vp);
-        DrawScriptPanels();
-        DrawHierarchy();
-        DrawInspector();
+        // During Play, inspect the completed physics tick drawn by the viewports this frame.
+        bool inspectAfterTick = bool(game);
+        auto drawProperties = [&]
+        {
+            DrawScriptPanels();
+            DrawHierarchy();
+            DrawInspector();
+        };
+        if (!inspectAfterTick)
+            drawProperties();
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
-        if (UI::BeginPanel("Viewports", ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse))
+        if (game && std::exchange(game->focusOnOpen, false))
+            ImGui::SetNextWindowFocus();
+        bool visible = UI::BeginPanel("Viewports", ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+        bool drawGameTab = GameTab();
+        if (game)
+            DrawGame(elapsed, visible && drawGameTab);
+        if (visible && !drawGameTab)
         {
             if (ImGui::BeginMenuBar())
             {
@@ -610,7 +657,9 @@ namespace Editor
         ImGui::End();
         ImGui::PopStyleVar();
         SyncSplitCameras();
-        if (animation)
+        if (inspectAfterTick)
+            drawProperties();
+        if (animation && !GameTab())
             DrawTimeline();
         else
             DrawGraph();
@@ -995,7 +1044,7 @@ namespace Editor
         auto camera = v.FocusGuideCamera(*scene, selected, editingLens);
         if (!camera && editingLens)
             camera = v.FocusGuideCamera(*scene, selected);
-        if (camera && avail.x >= UI::Pixels(130) && avail.y >= UI::Pixels(80))
+        if (!game && camera && avail.x >= UI::Pixels(130) && avail.y >= UI::Pixels(80))
         {
             auto resume = ImGui::GetCursorScreenPos();
             ImGui::SetCursorScreenPos({p.x + (avail.x - UI::Pixels(124)) * .5f,
@@ -1059,7 +1108,7 @@ namespace Editor
         bool overControls = overGizmo;
         ImVec2 gizmoCenter;
         layers.SetCurrentChannel(dl, 0);
-        if (gizmos && focused == i && selected >= 0 && matrixProjection &&
+        if (!game && gizmos && focused == i && selected >= 0 && matrixProjection &&
             project(float3(scene->nodes[selected].OriginWorld()[3]), gizmoCenter))
         {
             auto& node = scene->nodes[selected];
@@ -1240,7 +1289,8 @@ namespace Editor
             if (ImGui::BeginMenuBar())
             {
                 ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_PlotLines), PSI_BULLET);
-                ImGui::TextUnformatted(loads.empty() ? "Scene ready" : "Loading asset");
+                ImGui::TextUnformatted(game ? (game->session.paused ? "Play paused" : "Playing")
+                                             : (loads.empty() ? "Scene ready" : "Loading asset"));
                 ImGui::Separator();
                 if (selected >= 0)
                     ImGui::TextDisabled("%s  /  %s", scene->name.c_str(), scene->nodes[selected].name.c_str());
@@ -1250,7 +1300,10 @@ namespace Editor
                 if (vp->Size.x > UI::Pixels(650))
                 {
                     ImGui::SameLine(vp->Size.x - UI::Pixels(234));
-                    ImGui::TextDisabled("Frame %d", int(std::lround((solo ? clipTime : playhead) * 24)));
+                    if (game)
+                        ImGui::TextDisabled("Tick %llu", static_cast<unsigned long long>(game->session.ticks));
+                    else
+                        ImGui::TextDisabled("Frame %d", int(std::lround((solo ? clipTime : playhead) * 24)));
                     ImGui::Separator();
                     ImGui::TextDisabled("Vulkan");
                     ImGui::Separator();

@@ -82,12 +82,20 @@ namespace Editor
         struct Sections
         {
             const char* query;
-            bool found{}, inSection{};
+            bool readOnly{}, found{}, inSection{}, disabledControls{};
+
+            void EnableControls()
+            {
+                if (disabledControls)
+                    ImGui::EndDisabled();
+                disabledControls = false;
+            }
 
             void EndSection()
             {
                 if (inSection)
                 {
+                    EnableControls();
                     ImGui::EndChild();
                     inSection = false;
                 }
@@ -126,7 +134,7 @@ namespace Editor
                     return false;
                 if (enabled)
                 {
-                    ImGui::BeginDisabled(lockToggle);
+                    ImGui::BeginDisabled(lockToggle || readOnly);
                     ImGui::Checkbox("##enabled", enabled);
                     ImGui::EndDisabled();
                     if (lockToggle)
@@ -140,6 +148,9 @@ namespace Editor
                 ImGui::PushStyleColor(ImGuiCol_Header, ImGui::GetStyleColorVec4(ImGuiCol_TableHeaderBg));
                 bool open = ImGui::CollapsingHeader(name, initiallyOpen ? ImGuiTreeNodeFlags_DefaultOpen : 0);
                 ImGui::PopStyleColor();
+                disabledControls = open && readOnly;
+                if (disabledControls)
+                    ImGui::BeginDisabled();
                 return open;
             }
         };
@@ -457,7 +468,9 @@ namespace Editor
             {
                 sections.found = true;
                 UI::Property("Render engine");
+                ImGui::BeginDisabled(w.GameTab());
                 PipelineCombo(v, caps.raytracingInline);
+                ImGui::EndDisabled();
             }
             if (sections.Matches("Render image", "export still png hdr"))
             {
@@ -1172,7 +1185,34 @@ namespace Editor
                 return;
             }
             auto& n = w.scene->nodes[selected];
-            if (sections.Show("Transform", "position rotation scale"))
+            if (w.game && sections.Show("World transform", "position rotation scale"))
+            {
+                sections.EnableControls();
+                auto world = n.OriginWorld();
+                auto vectorRow = [](const char* label, float3 value)
+                {
+                    UI::Property(label);
+                    ImGui::Text("%.2f   %.2f   %.2f", value.x, value.y, value.z);
+                };
+                vectorRow("Position", float3(world[3]));
+                float3 lengths{length(float3(world[0])), length(float3(world[1])), length(float3(world[2]))};
+                mat4 basis(1);
+                for (int axis = 0; axis < 3; ++axis)
+                    basis[axis] = lengths[axis] > 0.f ? world[axis] / lengths[axis] : float4(0);
+                if (std::abs(determinant(mat3(basis))) > std::numeric_limits<float>::epsilon())
+                {
+                    auto transform = Transform::FromMatrix(basis);
+                    vectorRow("Rotation", degrees(eulerAngles(transform.rotation)));
+                    vectorRow("Scale", transform.scale * lengths);
+                }
+                else
+                {
+                    UI::Property("Rotation");
+                    ImGui::TextDisabled("Undefined");
+                    vectorRow("Scale", lengths);
+                }
+            }
+            if (!w.game && sections.Show("Transform", "position rotation scale"))
             {
                 float3 parentOrigin = n.parent < 0 ? float3(0) : w.scene->nodes[n.parent].origin;
                 auto transform = n.RestAtOrigin(parentOrigin);
@@ -1280,9 +1320,10 @@ namespace Editor
                 if (ImGui::Checkbox("Visible", &visible))
                     w.SetRowVisibility(row, mixed || visible);
                 ImGui::PopItemFlag();
+                sections.EnableControls();
                 if (ImGui::Button("Frame selected"))
                     w.FrameSelected();
-                ImGui::BeginDisabled(!w.CanAlignSelectedToView());
+                ImGui::BeginDisabled(w.game || !w.CanAlignSelectedToView());
                 if (ImGui::Button("Align Selected to View"))
                     w.AlignSelectedToView();
                 ImGui::EndDisabled();
@@ -1291,15 +1332,16 @@ namespace Editor
 
         void AnimationProperties(Workspace& w, Sections& sections)
         {
-            if (w.solo && !w.scene->clips.empty())
+            const int sourceClip = w.game ? w.game->session.SampledClip() : (w.solo ? w.clip : -1);
+            if (sourceClip >= 0 && !w.scene->clips.empty())
             {
-                auto const& c = w.scene->clips[w.clip];
+                auto const& c = w.scene->clips[sourceClip];
                 if (sections.Show("Source clip", "animation glTF index duration channels"))
                 {
                     UI::Property("Animation");
                     ImGui::TextUnformatted(c.name.c_str());
                     UI::Property("glTF index");
-                    ImGui::Text("animations[%d]", w.clip);
+                    ImGui::Text("animations[%d]", sourceClip);
                     UI::Property("Duration");
                     ImGui::Text("%.2f s", c.end - c.start);
                     UI::Property("Channels");
@@ -1308,7 +1350,10 @@ namespace Editor
                 if (sections.Show("Preview", "time skeleton overlay"))
                 {
                     UI::Property("Time");
-                    w.dirty |= ImGui::SliderFloat("##time", &w.clipTime, c.start, c.end, "%.2f s");
+                    if (w.game)
+                        ImGui::Text("%.3f s", w.game->session.SampleTime());
+                    else
+                        w.dirty |= ImGui::SliderFloat("##time", &w.clipTime, c.start, c.end, "%.2f s");
                     ImGui::Checkbox("Skeleton overlay", &w.bones);
                 }
             }
@@ -1373,7 +1418,8 @@ namespace Editor
     {
         if (inspectorAnimation != animation)
         {
-            Inspect(animation ? PropertiesTab::Animation : PropertiesTab::Render);
+            if (!game)
+                Inspect(animation ? PropertiesTab::Animation : PropertiesTab::Render);
             inspectorAnimation = animation;
         }
         if (!UI::BeginPanel("Inspector"))
@@ -1442,7 +1488,7 @@ namespace Editor
             ImGui::Separator();
             ImGui::PushID(int(propertiesTab));
             ImGui::PushID(propertySearch[0] ? "filtered" : "all sections");
-            Sections sections{propertySearch.data()};
+            Sections sections{propertySearch.data(), bool(game)};
             switch (propertiesTab)
             {
             case PropertiesTab::Render:

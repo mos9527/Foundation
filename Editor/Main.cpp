@@ -212,7 +212,7 @@ namespace Editor
         bool loadingOnly = viewCheckpoint || !scene ||
             std::any_of(loads.begin(), loads.end(), [](auto const& load)
                         { return load->kind == AssetLoad::Kind::Open || load->kind == AssetLoad::Kind::Restore; });
-        if (playing && !still && !loadingOnly)
+        if (playing && !game && !still && !loadingOnly)
         {
             float& time = solo ? clipTime : playhead;
             auto transport = PreviewTransport();
@@ -248,16 +248,22 @@ namespace Editor
             v.visible = false;
         if (!loadingOnly)
         {
-            Draw();
-            FinishGesture();
+            Draw(dt);
+            if (!game)
+                FinishGesture();
         }
         DrawLoading();
-        bool changedPose = dirty;
-        if (dirty && !loadingOnly)
+        bool changedPose = !loadingOnly && (game ? game->session.needsPublish : dirty);
+        if (changedPose)
         {
-            scene->Evaluate(solo ? clipTime : playhead, solo ? clip : -1);
+            if (game)
+                game->session.needsPublish = false;
+            else
+            {
+                scene->Evaluate(solo ? clipTime : playhead, solo ? clip : -1);
+                dirty = false;
+            }
             scene->Commit();
-            dirty = false;
         }
         if (!loadingOnly && (changedPose || settleHistory))
         {
@@ -275,7 +281,9 @@ namespace Editor
             if (!scripts->BuildGizmos(ScriptState(), scriptLines, diagnostic))
                 LOG(Editor, LogError, "{}", diagnostic);
         }
-        if (!loadingOnly)
+        if (game && game->view.visible)
+            game->view.Render(*scene);
+        if (!GameTab() && !loadingOnly)
             selection.BuildInstanceMask(scene->instanceNodes, selectionMask);
         for (auto& [id, v] : views)
         {
@@ -297,6 +305,7 @@ namespace Editor
     }
     void Workspace::Shutdown()
     {
+        StopPlay();
         for (auto& load : loads)
             load->cancelled = true;
         importJobs->Join();
@@ -368,11 +377,15 @@ int main(int argc, char** argv)
                 e.type == SDL_EVENT_WINDOW_FOCUS_LOST)
                 SDL_SetWindowRelativeMouseMode(editor.window, false);
             if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST)
+            {
+                if (editor.game)
+                    editor.game->session.ClearInput();
                 for (auto& [id, view] : editor.views)
                 {
                     view.drag = Editor::ViewportDrag::None;
                     view.pressedGizmoNode = -1;
                 }
+            }
             if (e.type == SDL_EVENT_USER &&
                 (e.user.code == Editor::openSceneEvent || e.user.code == Editor::appendSceneEvent ||
                  e.user.code == Editor::importVolumeEvent || e.user.code == Editor::environmentPathEvent ||

@@ -1,4 +1,5 @@
 #include "ScriptPackage.hpp"
+#include "LuaLog.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -373,6 +374,8 @@ namespace Editor
             auto& host = Active(L, documentType);
             if (host.drawing || host.overlay)
                 return luaL_error(L, "run document edits from a command");
+            if (host.context->readOnly)
+                return luaL_error(L, "Stop Play to edit the authored document");
             if (host.transaction)
                 return luaL_error(L, "a document edit is already active");
             const char* label = Name(L, 2);
@@ -775,21 +778,7 @@ namespace Editor
         }
         static int Print(lua_State* L)
         {
-            int arguments = lua_gettop(L);
-            luaL_Buffer buffer;
-            luaL_buffinit(L, &buffer);
-            for (int i = 1; i <= arguments; ++i)
-            {
-                if (i > 1)
-                    luaL_addchar(&buffer, '\t');
-                luaL_tolstring(L, i, nullptr);
-                luaL_addvalue(&buffer);
-            }
-            luaL_pushresult(&buffer);
-            size_t length;
-            const char* message = lua_tolstring(L, -1, &length);
-            LOG(Editor, LogInfo, "[Lua {}] {}", Host(L).ScopeName(), std::string_view(message, length));
-            return 0;
+            return PrintLua(L, Host(L).ScopeName());
         }
         static int Install(lua_State* L)
         {

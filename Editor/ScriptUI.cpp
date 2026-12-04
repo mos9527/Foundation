@@ -148,7 +148,8 @@ namespace Editor
     ScriptContext Workspace::ScriptState() const
     {
         ScriptContext ctx{*scene, documentGeneration, selection.PrimaryNode()};
-        if (!still && !scene->clips.empty())
+        ctx.readOnly = bool(game);
+        if (!game && !still && !scene->clips.empty())
         {
             auto state = PreviewTransport();
             if (state.end > state.begin)
@@ -220,7 +221,7 @@ namespace Editor
         ImGui::SameLine();
         float buttonWidth = ImGui::CalcTextSize("Run Lua").x + style.FramePadding.x * 2;
         float width = std::max(1.f, ImGui::GetContentRegionAvail().x - buttonWidth - style.ItemSpacing.x);
-        bool available = !editFields && DocumentReady();
+        bool available = !editFields && (game || DocumentReady());
         ImGui::BeginDisabled(!available);
         if (focusConsoleInput)
         {
@@ -369,7 +370,9 @@ namespace Editor
                     LOG(Editor, LogError, "{}", diagnostic);
                     error = diagnostic.c_str();
                 }
+                ImGui::BeginDisabled(bool(game));
                 clicked = DrawScriptItems(items);
+                ImGui::EndDisabled();
             }
             ImGui::End();
             if (clicked >= 0)

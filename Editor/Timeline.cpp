@@ -28,20 +28,23 @@ namespace Editor
             ImGui::End();
             return;
         }
+        const int sourceClip = game ? game->session.SampledClip() : (solo ? clip : -1);
         if (ImGui::BeginMenuBar())
         {
+            ImGui::BeginDisabled(bool(game));
             ImGui::BeginDisabled(scene->tracks.empty());
-            if (UI::ToolbarTab(PSI_LIST_ALT "  NLA timeline", !solo))
+            if (UI::ToolbarTab(PSI_LIST_ALT "  NLA timeline", sourceClip < 0))
             {
                 solo = false;
                 dirty = true;
             }
             ImGui::EndDisabled();
-            if (UI::ToolbarTab(PSI_PLAY_CIRCLE "  Source clips", solo) && !scene->clips.empty())
+            if (UI::ToolbarTab(PSI_PLAY_CIRCLE "  Source clips", sourceClip >= 0) && !scene->clips.empty())
             {
                 solo = true;
                 dirty = true;
             }
+            ImGui::EndDisabled();
             ImGui::Separator();
             ImGui::TextDisabled("%s", scene->name.c_str());
             ImGui::EndMenuBar();
@@ -53,8 +56,7 @@ namespace Editor
             return;
         }
 
-        float& t = solo ? clipTime : playhead;
-        if (solo)
+        if (sourceClip >= 0)
         {
             float width = std::min(ImGui::GetContentRegionAvail().x * .25f, UI::Pixels(220));
             ImGui::PushStyleColor(ImGuiCol_ChildBg, ImGui::GetStyleColorVec4(ImGuiCol_WindowBg));
@@ -65,13 +67,15 @@ namespace Editor
                 for (int i = 0; i < int(scene->clips.size()); i++)
                 {
                     ImGui::PushID(i);
-                    if (ImGui::Selectable(scene->clips[i].name.c_str(), clip == i))
+                    ImGui::BeginDisabled(bool(game));
+                    if (ImGui::Selectable(scene->clips[i].name.c_str(), sourceClip == i))
                     {
                         Inspect(PropertiesTab::Animation);
                         clip = i;
                         clipTime = scene->clips[i].start;
                         dirty = true;
                     }
+                    ImGui::EndDisabled();
                     ImGui::PopID();
                 }
             }
@@ -85,32 +89,40 @@ namespace Editor
             ImGui::End();
             return;
         }
-        auto transport = PreviewTransport();
-        float start = transport.begin, end = transport.end;
+        float start = sourceClip >= 0 ? scene->clips[sourceClip].start : 0.f;
+        float end = sourceClip >= 0 ? scene->clips[sourceClip].end : scene->Duration();
+        float t = game ? game->session.SampleTime() : (sourceClip >= 0 ? clipTime : playhead);
         constexpr float fps = 24;
         auto seek = [&](float v)
         {
+            auto transport = PreviewTransport();
             transport.Seek(v);
             ApplyTransport(transport);
+            t = transport.time;
         };
-        if (ImGui::SmallButton(PSI_FAST_BACKWARD "##First"))
-            seek(start);
-        ImGui::SameLine();
-        if (ImGui::SmallButton(PSI_STEP_BACKWARD "##Previous"))
-            seek(t - 1 / fps);
-        ImGui::SameLine();
-        if (ImGui::SmallButton(playing ? PSI_PAUSE "##Play" : PSI_PLAY "##Play"))
-            playing = !playing;
-        ImGui::SameLine();
-        if (ImGui::SmallButton(PSI_STEP_FORWARD "##Next"))
-            seek(t + 1 / fps);
-        ImGui::SameLine();
-        ImGui::Checkbox("Loop", &loop);
-        ImGui::SameLine();
         int frame = int(std::lround(t * fps));
-        ImGui::SetNextItemWidth(UI::Pixels(65));
-        if (ImGui::DragInt("Frame", &frame, 1))
-            seek(frame / fps);
+        if (game)
+            ImGui::Text("Frame %d", frame);
+        else
+        {
+            if (ImGui::SmallButton(PSI_FAST_BACKWARD "##First"))
+                seek(start);
+            ImGui::SameLine();
+            if (ImGui::SmallButton(PSI_STEP_BACKWARD "##Previous"))
+                seek(t - 1 / fps);
+            ImGui::SameLine();
+            if (ImGui::SmallButton(playing ? PSI_PAUSE "##Play" : PSI_PLAY "##Play"))
+                playing = !playing;
+            ImGui::SameLine();
+            if (ImGui::SmallButton(PSI_STEP_FORWARD "##Next"))
+                seek(t + 1 / fps);
+            ImGui::SameLine();
+            ImGui::Checkbox("Loop", &loop);
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(UI::Pixels(65));
+            if (ImGui::DragInt("Frame", &frame, 1))
+                seek(frame / fps);
+        }
         ImGui::SameLine();
         ImGui::TextDisabled("%.3f s  /  24 fps", t);
         ImGui::Separator();
@@ -124,11 +136,11 @@ namespace Editor
                   height = std::max(ImGui::GetFrameHeightWithSpacing(), UI::Pixels(36));
             auto x = [&](float s) { return left + std::clamp((s - start) / duration, 0.f, 1.f) * width; };
             const float bodyBottom =
-                origin.y + height * (1 + (solo ? scene->clips[clip].channels.size() : scene->tracks.size()));
-            draw->AddText(origin, ImGui::GetColorU32(ImGuiCol_Text), solo ? "Joint channels" : "Tracks");
+                origin.y + height * (1 + (sourceClip >= 0 ? scene->clips[sourceClip].channels.size() : scene->tracks.size()));
+            draw->AddText(origin, ImGui::GetColorU32(ImGuiCol_Text), sourceClip >= 0 ? "Joint channels" : "Tracks");
             ImGui::SetCursorScreenPos({left, origin.y});
             ImGui::InvisibleButton("Scrub timeline", {width, height});
-            if (ImGui::IsItemActive())
+            if (!game && ImGui::IsItemActive())
                 seek(start + (ImGui::GetIO().MousePos.x - left) / width * duration);
             float step = 1;
             while (width * step / (duration * fps) < UI::Pixels(54))
@@ -142,9 +154,9 @@ namespace Editor
                               ImGui::GetColorU32(ImGuiCol_TableBorderLight));
             }
             float top = origin.y + height;
-            if (solo)
+            if (sourceClip >= 0)
             {
-                for (auto const& c : scene->clips[clip].channels)
+                for (auto const& c : scene->clips[sourceClip].channels)
                 {
                     draw->PushClipRect({origin.x, top}, {left - 3, top + height}, true);
                     draw->AddText({origin.x, top + 3}, ImGui::GetColorU32(ImGuiCol_Text),
@@ -171,7 +183,9 @@ namespace Editor
                     auto& tr = scene->tracks[i];
                     ImGui::PushID(i);
                     ImGui::SetCursorScreenPos({origin.x, top + 2});
+                    ImGui::BeginDisabled(bool(game));
                     EditValue(ImGui::Checkbox("##Mute", &tr.mute), "Mute Track", Section::Tracks);
+                    ImGui::EndDisabled();
                     if (ImGui::IsItemHovered())
                         ImGui::SetTooltip("Mute track");
                     draw->PushClipRect({origin.x + 25, top}, {left - 3, top + height}, true);
@@ -212,7 +226,7 @@ namespace Editor
                             Inspect(PropertiesTab::Animation);
                             track = i;
                             strip = j;
-                            if (clip != s.clip)
+                            if (!game && clip != s.clip)
                             {
                                 clip = s.clip;
                                 clipTime = scene->clips[clip].start;

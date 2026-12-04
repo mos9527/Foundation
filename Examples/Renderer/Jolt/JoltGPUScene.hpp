@@ -1,10 +1,11 @@
 #pragma once
-#include "JoltPhysicsWorld.hpp"
+#include <Physics/JoltPhysicsWorld.hpp>
 #include <Renderer/GPUScene.hpp>
 #include <Core/Container.hpp>
 
 namespace Foundation::Examples
 {
+    using namespace Foundation::Physics;
     struct GPUSceneMaterialHandle
     {
         uint32_t index{~0u};

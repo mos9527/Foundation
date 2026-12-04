@@ -72,6 +72,7 @@ namespace Editor
         uint64_t generation;
         int selected;
         Optional<TimelineTransport> transport;
+        bool readOnly{};
     };
 
     class ScriptPackage

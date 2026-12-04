@@ -4,6 +4,7 @@
 #include <Jolt/Jolt.h>
 #include <Jolt/RegisterTypes.h>
 #include <Jolt/Core/Factory.h>
+#include <Jolt/Core/JobSystemSingleThreaded.h>
 #include <Jolt/Core/TempAllocator.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
@@ -19,7 +20,7 @@
 
 JPH_SUPPRESS_WARNINGS
 
-namespace Foundation::Examples
+namespace Foundation::Physics
 {
     namespace
     {
@@ -164,7 +165,7 @@ namespace Foundation::Examples
 
         Core::Allocator* allocator{GLOBAL_ALLOC};
         JPH::TempAllocatorImpl tempAllocator;
-        FoundationJoltJobSystem jobSystem;
+        std::unique_ptr<JPH::JobSystem> jobSystem;
         BPLayerInterfaceImpl broadPhaseLayerInterface;
         ObjectVsBroadPhaseLayerFilterImpl objectVsBroadPhaseLayerFilter;
         ObjectLayerPairFilterImpl objectLayerPairFilter;
@@ -176,12 +177,15 @@ namespace Foundation::Examples
 
         Impl(Core::JobSystem* jobs, PhysicsWorldDesc const& desc) :
             tempAllocator(desc.tempAllocatorBytes),
-            jobSystem(jobs, desc.maxJobs, desc.maxBarriers),
             shapes(allocator),
             bodies(allocator),
             freeShapes(allocator),
             freeBodies(allocator)
         {
+            if (jobs)
+                jobSystem = std::make_unique<FoundationJoltJobSystem>(jobs, desc.maxJobs, desc.maxBarriers);
+            else
+                jobSystem = std::make_unique<JPH::JobSystemSingleThreaded>(desc.maxJobs);
             physicsSystem.Init(desc.maxBodies, desc.numBodyMutexes, desc.maxBodyPairs, desc.maxContactConstraints,
                                broadPhaseLayerInterface, objectVsBroadPhaseLayerFilter, objectLayerPairFilter);
             physicsSystem.SetGravity(ToJolt(desc.gravity));
@@ -237,15 +241,28 @@ namespace Foundation::Examples
 
     JoltPhysicsWorld::JoltPhysicsWorld(Core::JobSystem* jobs, PhysicsWorldDesc const& desc) : mDesc(desc)
     {
-        CHECK(jobs != nullptr);
         CHECK(desc.maxBodies > 0);
         CHECK(desc.maxJobs > 0);
         CHECK(desc.maxBarriers > 0);
         CHECK(desc.tempAllocatorBytes > 0);
 
-        JPH::RegisterDefaultAllocator();
-        JPH::Factory::sInstance = new JPH::Factory();
-        JPH::RegisterTypes();
+        // The type registry is process-wide. Sessions may overlap or be restarted independently.
+        struct Types
+        {
+            Types()
+            {
+                JPH::RegisterDefaultAllocator();
+                JPH::Factory::sInstance = new JPH::Factory();
+                JPH::RegisterTypes();
+            }
+            ~Types()
+            {
+                JPH::UnregisterTypes();
+                delete JPH::Factory::sInstance;
+                JPH::Factory::sInstance = nullptr;
+            }
+        };
+        static Types types;
         mImpl = new Impl(jobs, desc);
     }
 
@@ -254,8 +271,6 @@ namespace Foundation::Examples
         if (!mImpl)
             return;
 
-        JPH::BodyInterface& bodyInterface = mImpl->physicsSystem.GetBodyInterface();
-        (void)bodyInterface;
         for (Impl::BodySlot& slot : mImpl->bodies)
         {
             if (slot.live)
@@ -265,11 +280,6 @@ namespace Foundation::Examples
         mImpl->shapes.clear();
 
         delete mImpl;
-        mImpl = nullptr;
-
-        JPH::UnregisterTypes();
-        delete JPH::Factory::sInstance;
-        JPH::Factory::sInstance = nullptr;
     }
 
     PhysicsStatus JoltPhysicsWorld::CreateShape(PhysicsShapeDesc const& desc, PhysicsShapeHandle& outHandle)
@@ -444,6 +454,15 @@ namespace Foundation::Examples
         return PhysicsStatus::Ok;
     }
 
+    PhysicsStatus JoltPhysicsWorld::ResetBody(PhysicsBodyHandle handle, PhysicsBodyPose const& pose)
+    {
+        auto status = SetBodyPose(handle, pose);
+        if (status == PhysicsStatus::Ok)
+            mImpl->physicsSystem.GetBodyInterface().SetLinearAndAngularVelocity(
+                mImpl->ResolveBody(handle)->bodyId, JPH::Vec3::sZero(), JPH::Vec3::sZero());
+        return status;
+    }
+
     PhysicsStatus JoltPhysicsWorld::GetLinearVelocity(PhysicsBodyHandle handle, float3& outVelocity) const
     {
         Impl::BodySlot const* slot = mImpl->ResolveBody(handle);
@@ -510,9 +529,9 @@ namespace Foundation::Examples
     {
         if (!(deltaSeconds >= 0.0f) || collisionSteps < 1)
             return PhysicsStatus::InvalidArgument;
-        mImpl->physicsSystem.Update(deltaSeconds, collisionSteps, &mImpl->tempAllocator, &mImpl->jobSystem);
-        return PhysicsStatus::Ok;
+        auto result = mImpl->physicsSystem.Update(deltaSeconds, collisionSteps, &mImpl->tempAllocator, mImpl->jobSystem.get());
+        return result == JPH::EPhysicsUpdateError::None ? PhysicsStatus::Ok : PhysicsStatus::CapacityExceeded;
     }
 
     void JoltPhysicsWorld::OptimizeBroadPhase() { mImpl->physicsSystem.OptimizeBroadPhase(); }
-} // namespace Foundation::Examples
+} // namespace Foundation::Physics

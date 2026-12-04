@@ -3,7 +3,7 @@
 #include <Math/Math.hpp>
 #include <cstdint>
 
-namespace Foundation::Examples
+namespace Foundation::Physics
 {
     using Math::float3;
     using Math::quat;
@@ -113,7 +113,8 @@ namespace Foundation::Examples
     class JoltPhysicsWorld
     {
     public:
-        explicit JoltPhysicsWorld(Core::JobSystem* jobs, PhysicsWorldDesc const& desc = {});
+        // A null job pool runs the simulation synchronously on the calling thread.
+        explicit JoltPhysicsWorld(Core::JobSystem* jobs = nullptr, PhysicsWorldDesc const& desc = {});
         ~JoltPhysicsWorld();
 
         JoltPhysicsWorld(JoltPhysicsWorld const&) = delete;
@@ -132,6 +133,7 @@ namespace Foundation::Examples
                                                 PhysicsActivation activation = PhysicsActivation::Activate);
         [[nodiscard]] PhysicsStatus GetBodyPose(PhysicsBodyHandle handle, PhysicsBodyPose& outPose) const;
         [[nodiscard]] PhysicsStatus SetLinearVelocity(PhysicsBodyHandle handle, float3 const& velocity);
+        [[nodiscard]] PhysicsStatus ResetBody(PhysicsBodyHandle handle, PhysicsBodyPose const& pose);
         [[nodiscard]] PhysicsStatus GetLinearVelocity(PhysicsBodyHandle handle, float3& outVelocity) const;
         [[nodiscard]] PhysicsStatus AddForce(PhysicsBodyHandle handle, float3 const& force);
         [[nodiscard]] PhysicsStatus AddImpulse(PhysicsBodyHandle handle, float3 const& impulse);
@@ -149,4 +151,4 @@ namespace Foundation::Examples
         PhysicsWorldDesc mDesc{};
         uint32_t mBodyCount{0};
     };
-} // namespace Foundation::Examples
+} // namespace Foundation::Physics

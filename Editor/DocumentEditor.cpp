@@ -110,7 +110,7 @@ namespace Editor
 
     bool Workspace::DocumentReady() const
     {
-        return scene && !viewCheckpoint &&
+        return scene && !game && !viewCheckpoint &&
             std::none_of(loads.begin(), loads.end(), [](auto const& load)
                          { return load->kind == AssetLoad::Kind::Restore || load->kind == AssetLoad::Kind::Open; });
     }

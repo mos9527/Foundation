@@ -1,4 +1,6 @@
 #include "../ScriptPackage.hpp"
+#include "../PlaySession.hpp"
+#include "../AssetLoad.hpp"
 #include <Core/LogSink.hpp>
 #include <SDL3/SDL.h>
 #include <fstream>
@@ -53,6 +55,11 @@ static void TestConsole(std::unique_ptr<ScriptPackage>& scripts, const char* ent
                 "ctx.services:find('timeline.transport', 1):seek(3)\nerror('failed test')"));
     CHECK(error.find("Console:3:") != error.npos && error.find("stack traceback") != error.npos);
     CHECK(!history.Modified() && ctx.transport->time == 0 && scene.lights[0].light.power == 4);
+    ctx.readOnly = true;
+    CHECK(eval("ctx.selection:component('Light'):get('power')") && output.back().ends_with(" 4.0"));
+    CHECK(!eval("ctx.document:edit('Play edit', function(tx) tx:set(light, 'power', 99) end)") &&
+          error.find("Stop Play") != error.npos && !history.Modified());
+    ctx.readOnly = false;
     CHECK(eval("ctx.document:edit('Console light', function(tx) tx:set(light, 'power', triple(value)) end)"));
     CHECK(scene.lights[0].light.power == 9 && history.Step(false)->label == "Console light");
     CHECK(ApplyPropertyEdit(scene, *history.Step(false), false));
@@ -129,6 +136,148 @@ static void TestComponentFields(ScriptPackage& scripts, const fs::path& folder)
     CHECK(fs::remove(path));
 }
 
+static void TestPlay(DocumentImage const& rig, const char* editorEntry, fs::path const& folder)
+{
+    SceneData authored;
+    CHECK(DecodeDocument(rig, authored));
+    auto mesh = std::make_shared<Asset::Mesh>();
+    authored.meshes.emplace_back().source = mesh;
+    DocumentHistory history;
+    history.Reset(authored);
+    // Rebind the rig's key to its fill light and leave an unsaved power edit and a redo entry.
+    auto& fields = authored.components.front().fields;
+    auto key = std::find_if(fields.begin(), fields.end(), [](auto const& f) { return f.name == "key"; });
+    CHECK(key != fields.end());
+    key->target = authored.lights[1].documentID;
+    authored.lights[1].light.power = 120.f;
+    CHECK(history.Commit(authored, "Change cue light", allFields));
+    authored.lights[1].light.power = 90.f;
+    CHECK(history.Commit(authored, "Adjust cue light", Fields(Section::Lights)));
+    CHECK(ApplyPropertyEdit(authored, *history.Step(false), false));
+    history.Accept(false);
+    auto undo = history.Step(false), redo = history.Step(true);
+    const auto entry = (fs::u8path(editorEntry).parent_path() / "runtime.lua").u8string();
+    std::string error;
+    for (int run = 0; run < 2; ++run)
+    {
+        SceneData world;
+        PlaySession play(world);
+        CHECK_MSG(play.Start(history.Current(), reinterpret_cast<const char*>(entry.c_str()), error), "{}", error);
+        CHECK(play.world.meshes.front().source == mesh && play.world.lights[1].light.power == 120.f);
+        CHECK(play.Actions().size() == 1 && play.Actions()[0].key == "Space" && play.ticks == 0);
+        play.SetInput(0, true, true);
+        play.paused = true;
+        CHECK(play.Advance(.1, false, error) && play.ticks == 0);
+        CHECK(play.Advance(.1, true, error) && play.ticks == 1 && play.world.lights[1].light.power == 118.f);
+        play.paused = false;
+        CHECK(play.Advance(2 * PlaySession::tickSeconds, false, error) && play.ticks == 3);
+        CHECK(play.world.lights[1].light.power == 114.f && play.world.lights[0].light.power == authored.lights[0].light.power);
+        CHECK(authored.lights[1].light.power == 120.f && history.Modified() && history.Step(false) == undo && history.Step(true) == redo);
+    }
+    const auto bad = folder / "play-error.lua";
+    std::ofstream(bad) << "local f = require('foundation')\n"
+                         "local lamp = f.bound_lights('trilight.rig','key')[1]\n"
+                         "f.on_tick(function() lamp:set('power', 0); error('broken cue') end)";
+    auto path = bad.u8string();
+    SceneData failingWorld;
+    PlaySession failing(failingWorld);
+    CHECK(failing.Start(history.Current(), reinterpret_cast<const char*>(path.c_str()), error));
+    CHECK(!failing.Advance(PlaySession::tickSeconds, false, error) && error.find("broken cue") != error.npos);
+    CHECK(authored.lights[1].light.power == 120.f && fs::remove(bad));
+}
+
+static void TestMarble(const fs::path& packages, const fs::path& folder)
+{
+    AssetLoad course(AssetLoad::Kind::Primitive, "Marble Course");
+    course.primitive = PrimitiveType::MarbleCourse;
+    course.GeneratePrimitive();
+    auto& authored = course.data;
+    authored.Evaluate(0);
+    CHECK(authored.cameras.size() == 1 && authored.meshes.size() == 2 && authored.instances.size() == 8);
+    int player = authored.meshes[1].node;
+    const float3 spawn(authored.nodes[player].world[3]);
+    int child = int(authored.nodes.size());
+    authored.nodes.push_back({.name = "Attached marker", .parent = player, .rest = {.position = {0, .2f, 0}}});
+    authored.order.push_back(child);
+    DocumentHistory history;
+    history.Reset(authored);
+    auto file = folder / "course.fndoc";
+    String diagnostic;
+    CHECK(SaveDocumentFile(file.string().c_str(), history.Current(), diagnostic));
+    SceneData saved;
+    DocumentHistory reopened;
+    CHECK(LoadDocumentFile(file.string().c_str(), saved, diagnostic));
+    reopened.Reset(saved);
+    CHECK(fs::remove(file));
+
+    std::string error;
+    for (int run = 0; run < 2; ++run)
+    {
+        SceneData world;
+        PlaySession game(world);
+        // The tagged package can coexist with the active entry or be the active entry itself.
+        auto active = (packages / (run == 0 ? "TriLight" : "Marble") / "runtime.lua").u8string();
+        CHECK_MSG(game.Start(reopened.Current(), reinterpret_cast<const char*>(active.c_str()), error, packages), "{}", error);
+        CHECK(game.Actions().size() == 5 && game.status == "Roll to the green pad");
+        auto position = [&] { return float3(game.world.nodes[player].world[3]); };
+        auto tick = [&](int count)
+        {
+            for (int i = 0; i < count; ++i)
+                CHECK_MSG(game.Advance(game.tickSeconds, false, error), "{}", error);
+        };
+        auto hold = [&](const char* key)
+        {
+            game.ClearInput();
+            auto a = game.Actions();
+            auto it = std::find_if(a.begin(), a.end(), [&](auto& action) { return action.key == key; });
+            CHECK(it != a.end());
+            game.SetInput(size_t(it - a.begin()), true, true);
+        };
+        CHECK(position() == spawn);
+        tick(60);
+        CHECK(position().y > .40f && position().y < .47f);
+        hold("D");
+        tick(100);
+        CHECK(position().x > -.9f && position().x < -.61f); // blocked by the center bumper
+        hold("W");
+        game.paused = true;
+        float3 paused = position();
+        tick(8);
+        CHECK(position() == paused);
+        CHECK(game.Advance(0, true, error) && position().z < paused.z);
+        game.paused = false;
+        for (int i = 0; i < 180 && position().z > -3.15f; ++i)
+            tick(1);
+        CHECK(position().z <= -3.15f);
+        hold("D");
+        for (int i = 0; i < 180 && position().x < 3.65f; ++i)
+            tick(1);
+        CHECK(position().x >= 3.65f);
+        hold("S");
+        for (int i = 0; i < 180 && !game.status.starts_with("Finished!"); ++i)
+            tick(1);
+        CHECK_MSG(game.status.starts_with("Finished!"), "Marble at ({}, {}, {})", position().x, position().y, position().z);
+        CHECK(game.world.nodes[child].world == game.world.nodes[player].world * game.world.nodes[child].pose.Matrix());
+        hold("R");
+        tick(1);
+        CHECK(game.status == "Roll to the green pad" && length(position() - spawn) < .01f);
+        tick(60); // Held restart is an edge and gravity continues to act.
+        CHECK(position().y < .47f);
+        hold("W");
+        game.ClearInput();
+        tick(60);
+        CHECK(std::abs(position().z - spawn.z) < .01f);
+        CHECK(authored.nodes[player].rest.position == spawn && !history.Modified());
+    }
+    // An edited sphere cannot silently acquire a collider with a different shape.
+    saved.nodes[player].rest.scale.y *= 2;
+    CHECK(reopened.Commit(saved, "Stretch marble", allFields));
+    SceneData invalidWorld;
+    PlaySession invalid(invalidWorld);
+    CHECK(!invalid.Start(reopened.Current(), nullptr, error, packages) && error.find("Marble") != error.npos);
+    CHECK(saved.nodes[player].rest.scale.y == 1.8f);
+}
+
 static void TestTriLight(const char* entry, const fs::path& folder, std::unique_ptr<ScriptPackage>& scripts)
 {
     SceneData scene;
@@ -147,6 +296,7 @@ static void TestTriLight(const char* entry, const fs::path& folder, std::unique_
     CHECK(scripts->Describe(0, ctx, items, error) && items.size() == 1 && items[0].command == 0);
     int root;
     CHECK_MSG(scripts->Run(0, ctx, history, error, &root), "{}", error);
+    TestPlay(history.Current(), entry, folder);
     CHECK(root == 2 && scene.nodes[root].parent == -1 && scene.lights.size() == 3 && scene.order.size() == 6);
     CHECK(history.Step(false)->label == "Create Tri-Light Rig");
     auto id = scene.nodes[root].documentID;
@@ -472,6 +622,7 @@ int main(int argc, char** argv)
     TestConsole(scripts, path);
     TestComponentFields(*scripts, folder);
     TestTriLight(argv[3], folder, scripts);
+    TestMarble(fs::u8path(argv[3]).parent_path().parent_path(), folder);
     CHECK(fs::remove(entry, ec));
     CHECK(fs::remove(folder / "settings.lua", ec));
     CHECK(fs::remove(folder, ec));

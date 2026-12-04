@@ -4,7 +4,7 @@
 #include <Jolt/Core/JobSystemWithBarrier.h>
 #include <cassert>
 
-namespace Foundation::Examples
+namespace Foundation::Physics
 {
     class FoundationJoltJobSystem final : public JPH::JobSystemWithBarrier
     {
@@ -112,4 +112,4 @@ namespace Foundation::Examples
             mFreelist.push_back(index);
         }
     };
-} // namespace Foundation::Examples
+} // namespace Foundation::Physics

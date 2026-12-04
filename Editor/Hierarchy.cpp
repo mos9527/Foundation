@@ -147,6 +147,8 @@ namespace Editor
             }
             if (item("Camera", SceneIcon::Camera))
                 workspace.AddCamera();
+            if (item("Marble Course", SceneIcon::Mesh))
+                workspace.RequestPrimitive(PrimitiveType::MarbleCourse);
             if (ImGui::BeginMenuEx("Light", PSI_SUN))
             {
                 for (uint32_t type = kGSLightTypeDirectional; type <= kGSLightTypeRect; ++type)
@@ -257,8 +259,10 @@ namespace Editor
             hierarchyRows.push_back(row);
             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
             ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(shown ? ImGuiCol_Text : ImGuiCol_TextDisabled));
+            ImGui::BeginDisabled(game && row.kind == HierarchyRow::Node);
             if (ImGui::SmallButton(shown ? PSI_EYE_OPEN "###visibility" : PSI_EYE_CLOSE "###visibility"))
                 SetRowVisibility(row, !shown);
+            ImGui::EndDisabled();
             ImGui::PopStyleColor(2);
             bool group = selection.rows.size() > 1 && selection.rows.contains(row);
             auto target = row.kind == HierarchyRow::Node ? (group ? "selected scene objects" : "scene object")
@@ -271,7 +275,7 @@ namespace Editor
         int moved = -1, newParent = -1;
         auto dropTarget = [&](int parent)
         {
-            if (!ImGui::BeginDragDropTarget())
+            if (game || !ImGui::BeginDragDropTarget())
                 return;
             auto* payload = ImGui::GetDragDropPayload();
             if (payload->IsDataType(nodePayloadType) && payload->DataSize == sizeof(DraggedNode))
@@ -361,7 +365,7 @@ namespace Editor
                 }
                 if (ImGui::IsItemHovered())
                     hoveredNode = i;
-                if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_PayloadAutoExpire))
+                if (!game && ImGui::BeginDragDropSource(ImGuiDragDropFlags_PayloadAutoExpire))
                 {
                     DraggedNode drag{documentGeneration, i};
                     ImGui::SetDragDropPayload(nodePayloadType, &drag, sizeof(drag), ImGuiCond_Once);

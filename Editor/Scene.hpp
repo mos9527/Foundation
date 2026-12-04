@@ -69,6 +69,7 @@ namespace Editor
     struct SceneData : Asset::SceneContents
     {
         void Evaluate(float seconds, int soloClip = -1);
+        float Duration() const;
         void Adopt(Asset::FImportedScene&& imported);
         bool Append(SceneData&& incoming, int parent = -1);
         const char* ReparentError(int node, int parent, Transform* basis = nullptr) const;
@@ -90,7 +91,6 @@ namespace Editor
     public:
         Scene(RHIDevice* device, JobSystem* jobs);
         void Commit();
-        float Duration() const;
         UniquePtr<GPUScene> gpu;
         Map<int, TextureHandle> matcaps{GLOBAL_ALLOC}, viewLUTs{GLOBAL_ALLOC};
         Vector<TextureHandle> textureHandles{GLOBAL_ALLOC};

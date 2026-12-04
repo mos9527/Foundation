@@ -150,7 +150,7 @@ FetchContent_Declare(
         COMMAND ${GIT_EXECUTABLE} apply --ignore-whitespace ${CMAKE_CURRENT_LIST_DIR}/argh.patch
 )
 
-# For certain examples only, this is not always pulled.
+# Shared by Editor Play and the optional renderer physics example.
 FetchContent_Declare(
     JoltPhysics
     GIT_REPOSITORY https://github.com/jrouwe/JoltPhysics.git

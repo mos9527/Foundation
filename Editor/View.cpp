@@ -298,7 +298,7 @@ namespace Editor
             r->EndSetup();
             imageView = r->DerefResource(final).Get<RHITexture*>()->CreateTextureView({.format = format, .range = range});
             image = ImGui_ImplFoundation_AddImage(imageView.Get());
-            Matrices(scene);
+            Matrices(scene, scene.gpu->GetTLAS() != nullptr);
         };
         if (stillImage)
         {
@@ -676,7 +676,7 @@ namespace Editor
         distance = std::max(1.5f, nearClip * 2.f);
         reset = true;
     }
-    void CameraView::Matrices(Scene const& scene)
+    void CameraView::Matrices(SceneData const& scene, bool hasTLAS)
     {
         Transform pose;
         auto camera = stillImage ? stillImage->camera : ResolveCamera(scene, pose);
@@ -737,7 +737,7 @@ namespace Editor
             float2 sampleOffset = (float2(halton(index, 2), halton(index, 3)) - .5f) * taa.jitterSpread;
             // RELAX accepts samples within half a pixel of the center on each axis.
             if (FOUNDATION_WITH_NRD && config.rasterDenoise && (config.viewFlags & kRasterRTFeatures) &&
-                scene.gpu->GetTLAS() && graph->GetDevice()->GetCapabilities().raytracingInline)
+                hasTLAS && graph->GetDevice()->GetCapabilities().raytracingInline)
                 sampleOffset = glm::clamp(sampleOffset, -.5f, .5f);
             jitter = sampleOffset * 2.f / float2(extent.x, extent.y);
         }
@@ -824,7 +824,7 @@ namespace Editor
             selectionAddress = upload->GetBufferAddress();
         }
         UpdateCameraMeter(scene);
-        Matrices(scene);
+        Matrices(scene, scene.gpu->GetTLAS() != nullptr);
         UpdateFocusGuide(scene, editingLens);
         tracePaused = pipeline == Pipeline::Progressive && ubo.accumulatedFrames > 0 &&
             (paused || (sampleLimit > 0 && ubo.accumulatedFrames >= uint32_t(sampleLimit)));
