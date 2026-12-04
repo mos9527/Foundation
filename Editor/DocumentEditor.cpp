@@ -105,11 +105,16 @@ namespace Editor
         return label;
     }
 
+    bool Workspace::DocumentReady() const
+    {
+        return scene && !viewCheckpoint &&
+            std::none_of(loads.begin(), loads.end(), [](auto const& load)
+                         { return load->kind == AssetLoad::Kind::Restore || load->kind == AssetLoad::Kind::Open; });
+    }
+
     bool Workspace::CanExecute(DocumentCommand cmd) const
     {
-        if (!scene || viewCheckpoint ||
-            std::any_of(loads.begin(), loads.end(), [](auto const& load)
-                        { return load->kind == AssetLoad::Kind::Restore || load->kind == AssetLoad::Kind::Open; }))
+        if (!DocumentReady())
             return false;
         if (cmd == DocumentCommand::Undo || cmd == DocumentCommand::Redo)
             return !editFields && history.Step(cmd == DocumentCommand::Redo);

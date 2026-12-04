@@ -307,6 +307,11 @@ namespace Editor
         if (!path || !*path)
             return;
         auto ext = std::strrchr(path, '.');
+        if (event == openScriptEvent || (event == openSceneEvent && ext && !SDL_strcasecmp(ext, ".lua")))
+        {
+            LoadScript(path);
+            return;
+        }
         if (ext && SDL_strcasecmp(ext, ".vdb") == 0)
         {
             error = "Convert the OpenVDB density grid to NanoVDB (.nvdb) to import it.";

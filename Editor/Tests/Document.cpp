@@ -127,6 +127,20 @@ int main(int argc, char** argv)
     CHECK(disk.textures[0].image->bytes == s.textures[0].image->bytes);
     h.Reset(disk);
     CHECK(!h.Modified() && !h.Step(false) && !h.Step(true));
+    // V1 node records ended immediately before the empty role tag length.
+    auto legacy = h.Current();
+    for (auto& row : legacy[size_t(Section::Nodes)])
+    {
+        auto old = std::make_shared<DocumentRow>(*row);
+        old->values.resize(old->values.size() - sizeof(uint64_t));
+        row = old;
+    }
+    CHECK(SaveDocumentFile(path.c_str(), legacy, error));
+    auto* file = SDL_IOFromFile(path.c_str(), "r+b");
+    CHECK(file && SDL_SeekIO(file, sizeof("Foundation document"), SDL_IO_SEEK_SET) >= 0);
+    CHECK(SDL_WriteU32LE(file, 1) && SDL_CloseIO(file));
+    CHECK_MSG(LoadDocumentFile(path.c_str(), disk, error), "{}", error);
+    CHECK(disk.nodes[1].documentID == id && disk.nodes[1].tag.empty() && disk.lights[0].light.power == 20);
     CHECK(SDL_SaveFile(path.c_str(), "bad", 3));
     CHECK(!LoadDocumentFile(path.c_str(), disk, error) && disk.nodes.size() == 2);
     SDL_RemovePath(path.c_str());

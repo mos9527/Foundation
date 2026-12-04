@@ -25,8 +25,8 @@ namespace Editor
                                n.animationTranslationOffset, n.animationRotationOffset, n.animationScaleFactor, n.joint,
                                n.visible, frozen);
                     // A surviving skin can reference the last world matrix of a deleted joint.
-                    if (frozen)
-                        DOC_VALUES(n.world);
+                    a.group("world", [&] { if (frozen) a(n.world); });
+                    DOC_VALUES(n.tag);
                     break;
                 }
             case Section::Skins:

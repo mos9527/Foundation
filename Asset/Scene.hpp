@@ -27,6 +27,7 @@ namespace Asset
         bool joint{};
         bool visible{true};
         uint64_t documentID{};
+        String tag; // Optional authored role, independent of the editable display name.
         mat4 OriginWorld() const { return glm::translate(world, origin); }
         Transform RestAtOrigin(float3 parentOrigin) const;
         void SetRestAtOrigin(Transform transform, float3 parentOrigin);

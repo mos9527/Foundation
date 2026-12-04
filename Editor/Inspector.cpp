@@ -1121,6 +1121,47 @@ namespace Editor
                 w.RebakeVolume(volume);
         }
 
+        void ScriptProperties(Workspace& w, Sections& sections)
+        {
+            if (!w.scripts || w.scripts->Inspectors().empty())
+                return;
+            auto ctx = w.ScriptState();
+            const auto& node = ctx.scene.nodes[ctx.selected];
+            auto inspectors = w.scripts->Inspectors();
+            std::vector<PanelItem> items;
+            int clicked = -1;
+            for (size_t i = 0; i < inspectors.size(); ++i)
+            {
+                const auto& inspector = inspectors[i];
+                if (inspector.faulted || node.tag != inspector.tag.c_str())
+                    continue;
+                std::string diagnostic;
+                if (!w.scripts->DescribeInspector(i, ctx, items, diagnostic))
+                {
+                    LOG(Editor, LogError, "{}", diagnostic);
+                    continue;
+                }
+                bool matches = sections.Matches(inspector.title.c_str(), "") ||
+                    std::ranges::any_of(items, [&](const PanelItem& item)
+                    {
+                        const char* label = item.command >= 0 ? w.scripts->Commands()[item.command].title.c_str()
+                                                              : item.text.c_str();
+                        return sections.Matches(label, "");
+                    });
+                auto title = Format("{}###LuaInspector/{}/{}/{}", inspector.title, w.scripts->Entry(),
+                                    inspector.id, node.documentID);
+                if (sections.ShowMatched(title.c_str(), matches, true))
+                {
+                    int command = w.DrawScriptItems(items);
+                    if (command >= 0)
+                        clicked = command;
+                }
+            }
+            sections.EndSection();
+            if (clicked >= 0)
+                w.RunScript(size_t(clicked));
+        }
+
         void ObjectProperties(Workspace& w, Sections& sections)
         {
             if (w.selected < 0)
@@ -1183,10 +1224,7 @@ namespace Editor
                 UI::Property("Color");
                 w.EditValue(ImGui::ColorEdit3("##color", &l.color.x, ImGuiColorEditFlags_Float), "Edit Light",
                             Section::Lights);
-                UI::Property("Power");
-                w.EditValue(
-                    ImGui::DragFloat("##power", &l.power, .1f, 0.f, FLT_MAX, "%.3f", ImGuiSliderFlags_AlwaysClamp),
-                    "Edit Light", Section::Lights);
+                w.EditValue(UI::LightPower("Power", l.power), "Edit Light", Section::Lights);
                 auto kind = l.flags & kGSLightTypeMask;
                 if (kind == kGSLightTypeDirectional)
                 {
@@ -1405,6 +1443,8 @@ namespace Editor
                 break;
             case PropertiesTab::Object:
                 ObjectProperties(*this, sections);
+                if (selected >= 0)
+                    ScriptProperties(*this, sections);
                 break;
             case PropertiesTab::Material:
                 MaterialProperties(*this, sections, true);

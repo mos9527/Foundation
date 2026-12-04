@@ -6,6 +6,7 @@
 #include "Console.hpp"
 #include "Document.hpp"
 #include "SceneIcons.hpp"
+#include "ScriptPackage.hpp"
 #include "View.hpp"
 namespace Editor
 {
@@ -16,9 +17,10 @@ namespace Editor
         imagePathEvent,
         environmentPathEvent,
         importVolumeEvent,
-        saveDocumentEvent
+        saveDocumentEvent,
+        openScriptEvent
     };
-    void RequestOpen(SDL_Window* window, FileEvent event = openSceneEvent);
+    void RequestOpen(SDL_Window* window, FileEvent event = openSceneEvent, const char* directory = nullptr);
     enum class PropertiesTab
     {
         Render,
@@ -53,6 +55,16 @@ namespace Editor
         } graphFeatures;
         uint64_t documentGeneration{};
         DocumentHistory history;
+        std::unique_ptr<ScriptPackage> scripts;
+        std::vector<GizmoLine> scriptLines;
+        void LoadScript(const char* entry);
+        bool CanRunScript() const;
+        void RunScript(size_t command);
+        void DrawScriptPanels();
+        int DrawScriptItems(std::span<const PanelItem> items);
+        TimelineTransport PreviewTransport() const;
+        void ApplyTransport(const TimelineTransport& transport);
+        ScriptContext ScriptState() const;
         String documentPath, editLabel;
         SectionMask editFields{};
         bool suppressDrag{};
@@ -87,6 +99,7 @@ namespace Editor
              ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_S},
         }};
         String CommandLabel(DocumentCommand cmd) const;
+        bool DocumentReady() const;
         void DrawDocumentMenu(StringView menu);
         void UpdateDocumentTitle();
         bool CanExecute(DocumentCommand cmd) const;
@@ -130,7 +143,7 @@ namespace Editor
         int operation{}, selectedPass{-1}, activeMaterial{-1};
         bool resetLayout{}, showGrid{true};
         int graphTab{};
-        bool graphResources{}, showLights{true}, showCameras{true}, showVolumes{true}, showLightBVH{};
+        bool graphResources{}, showLights{true}, showCameras{true}, showVolumes{true}, showLightBVH{}, showScriptGizmos{true};
         int renderCamera{-1};
         UniquePtr<CameraView> still;
         Optional<RenderedPixels> pendingSave;

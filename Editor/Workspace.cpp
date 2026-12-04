@@ -19,7 +19,7 @@ namespace Editor
             {"Transform gizmos", PSI_MOVE, &Workspace::gizmos},       {"Skeleton overlay", PSI_LINK, &Workspace::bones},
             {"Light gizmos", PSI_SUN, &Workspace::showLights},        {"Camera gizmos", PSI_CAMERA, &Workspace::showCameras},
             {"Volume bounds", PSI_CLOUD, &Workspace::showVolumes},    {"Light BVH bounds", PSI_SITEMAP, &Workspace::showLightBVH},
-            {"Floor grid", PSI_617, &Workspace::showGrid}};
+            {"Lua gizmos", PSI_MOVE, &Workspace::showScriptGizmos},   {"Floor grid", PSI_617, &Workspace::showGrid}};
 
         void OverlayMenu(Workspace& workspace)
         {
@@ -123,11 +123,12 @@ namespace Editor
                 view.reset = true;
     }
 
-    void RequestOpen(SDL_Window* window, FileEvent event)
+    void RequestOpen(SDL_Window* window, FileEvent event, const char* directory)
     {
         static const SDL_DialogFileFilter scenes{"Foundation and glTF scenes", "fndoc;gltf;glb"},
             interchange{"glTF scenes", "gltf;glb"}, hdri{"Radiance HDR images", "hdr"};
         static const SDL_DialogFileFilter volumes{"NanoVDB density grids", "nvdb;nanovdb"};
+        static const SDL_DialogFileFilter scripts{"Lua package entry", "lua"};
         SDL_ShowOpenFileDialog(
             [](void* mode, char const* const* list, int)
             {
@@ -141,11 +142,12 @@ namespace Editor
                     SDL_free(e.user.data1);
             },
             reinterpret_cast<void*>(static_cast<intptr_t>(event)), window,
-            event == environmentPathEvent    ? &hdri
+            event == openScriptEvent        ? &scripts
+                : event == environmentPathEvent ? &hdri
                 : event == importVolumeEvent ? &volumes
                 : event == appendSceneEvent  ? &interchange
                                              : &scenes,
-            1, nullptr, false);
+            1, directory, false);
     }
     int Workspace::AddNode(String name, mat4 const* world)
     {
@@ -379,6 +381,12 @@ namespace Editor
                     RequestOpen(window, appendSceneEvent);
                 if (ImGui::MenuItem("Import volume..."))
                     RequestOpen(window, importVolumeEvent);
+                ImGui::Separator();
+                if (ImGui::MenuItem("Open Lua package..."))
+                    RequestOpen(window, openScriptEvent, app->ResolveRelativePathBase("Data/Editor/Packages").c_str());
+                if (ImGui::MenuItem("Reload Lua package", nullptr, false, bool(scripts)))
+                    LoadScript(scripts->Entry().c_str());
+                ImGui::Separator();
                 if (ImGui::MenuItem("Quit"))
                     running = false;
                 ImGui::EndMenu();
@@ -427,6 +435,16 @@ namespace Editor
                             graphResources = false;
                         ImGui::SetWindowFocus("Render graph###Analysis");
                     }
+                if (scripts && !scripts->Panels().empty())
+                {
+                    ImGui::Separator();
+                    for (auto& panel : scripts->Panels())
+                    {
+                        ImGui::PushID(panel.id.c_str());
+                        ImGui::MenuItem(panel.title.c_str(), nullptr, &panel.open);
+                        ImGui::PopID();
+                    }
+                }
                 ImGui::Separator();
                 if (ImGui::MenuItem("Reset workspace layout"))
                     resetLayout = true;
@@ -473,6 +491,7 @@ namespace Editor
             ImGui::DockBuilderFinish(dock);
         }
         ImGui::DockSpaceOverViewport(dock, vp);
+        DrawScriptPanels();
         DrawHierarchy();
         DrawInspector();
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
@@ -1208,21 +1227,24 @@ namespace Editor
             {PSI_MOVE, "Align Selected to View", "Viewport", CanAlignSelectedToView()},
             {PSI_TRASH, "Delete Selected", "Object", selected >= 0}};
         std::array<String, documentActions.size()> labels;
-        Command commands[std::size(workspaceCommands) + documentActions.size()];
-        std::copy_n(workspaceCommands, std::size(workspaceCommands), commands);
+        std::vector<Command> commands(std::begin(workspaceCommands), std::end(workspaceCommands));
         for (size_t i = 0; i < documentActions.size(); ++i)
         {
             auto const& action = documentActions[i];
             labels[i] = CommandLabel(action.command);
-            commands[std::size(workspaceCommands) + i] = {PSI_FILE_ALT, labels[i].c_str(), action.menu,
-                                                          CanExecute(action.command)};
+            commands.push_back({PSI_FILE_ALT, labels[i].c_str(), action.menu, CanExecute(action.command)});
         }
-        int matches[IM_ARRAYSIZE(commands)], count = 0;
-        for (int i = 0; i < IM_ARRAYSIZE(commands); i++)
+        const int scriptStart = int(commands.size());
+        if (scripts)
+            for (const auto& action : scripts->Commands())
+                commands.push_back({PSI_FILE_ALT, action.title.c_str(), "Lua", CanRunScript()});
+        std::vector<int> matches;
+        for (int i = 0; i < int(commands.size()); i++)
             if (commands[i].enabled &&
                 (!search[0] || ImStristr(commands[i].title, nullptr, search, nullptr) ||
                  ImStristr(commands[i].group, nullptr, search, nullptr)))
-                matches[count++] = i;
+                matches.push_back(i);
+        int count = int(matches.size());
         if (ImGui::IsKeyPressed(ImGuiKey_UpArrow))
             --cursor;
         if (ImGui::IsKeyPressed(ImGuiKey_DownArrow))
@@ -1234,8 +1256,10 @@ namespace Editor
             int i = matches[j];
             auto const& c = commands[i];
             auto origin = ImGui::GetCursorScreenPos();
+            ImGui::PushID(i);
             if (ImGui::Selectable(Format("{}   {}", c.icon, c.title).c_str(), j == cursor, 0, {0, UI::Pixels(29)}))
                 execute = i;
+            ImGui::PopID();
             ImGui::GetWindowDrawList()->AddText(
                 {origin.x + ImGui::GetContentRegionAvail().x - UI::Pixels(85), origin.y + UI::Pixels(2)},
                 ImGui::GetColorU32(ImGuiCol_TextDisabled), c.group);
@@ -1283,7 +1307,10 @@ namespace Editor
                 DeleteSelected();
                 break;
             default:
-                Execute(documentActions[size_t(execute) - std::size(workspaceCommands)].command);
+                if (execute >= scriptStart)
+                    RunScript(size_t(execute - scriptStart));
+                else
+                    Execute(documentActions[size_t(execute) - std::size(workspaceCommands)].command);
                 break;
             }
             ImGui::CloseCurrentPopup();

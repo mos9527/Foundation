@@ -87,6 +87,7 @@ namespace Editor
         first.pipeline = device->GetCapabilities().raytracingInline ? Pipeline::Progressive : Pipeline::Raster;
         viewRetirement = ConstructUnique<GPUSceneBuffers::Retirement>(GLOBAL_ALLOC, device.Get(), GLOBAL_ALLOC);
         CreateEmptyScene();
+        LoadScript(app->ResolveRelativePathBase("Data/Editor/Packages/TriLight/editor.lua").c_str());
     }
     void Workspace::CreateEmptyScene()
     {
@@ -214,7 +215,8 @@ namespace Editor
         if (playing && !still && !loadingOnly)
         {
             float& time = solo ? clipTime : playhead;
-            float begin = solo ? scene->clips[clip].start : 0, end = solo ? scene->clips[clip].end : scene->Duration();
+            auto transport = PreviewTransport();
+            float begin = transport.begin, end = transport.end;
             time += dt;
             if (time > end)
             {
@@ -264,11 +266,22 @@ namespace Editor
         }
         if (!loadingOnly)
             settleHistory = changedPose;
+        // Generate world-space guides once from the pose each visible camera is about to render.
+        scriptLines.clear();
+        if (scripts && showScriptGizmos && !loadingOnly &&
+            std::any_of(views.begin(), views.end(), [](const auto& entry) { return entry.second.visible; }))
+        {
+            std::string diagnostic;
+            if (!scripts->BuildGizmos(ScriptState(), scriptLines, diagnostic))
+                LOG(Editor, LogError, "{}", diagnostic);
+        }
         for (auto& [id, v] : views)
         {
             if (!v.visible)
                 continue;
             v.selected = scene->FirstInstance(selected);
+            for (const auto& line : scriptLines)
+                v.lightGizmos.push_back({line.a, line.b, line.color, {}});
             int picked = v.Render(*scene, editingLens);
             if (picked != -2)
             {
@@ -365,7 +378,8 @@ int main(int argc, char** argv)
                 }
             if (e.type == SDL_EVENT_USER &&
                 (e.user.code == Editor::openSceneEvent || e.user.code == Editor::appendSceneEvent ||
-                 e.user.code == Editor::importVolumeEvent || e.user.code == Editor::environmentPathEvent))
+                 e.user.code == Editor::importVolumeEvent || e.user.code == Editor::environmentPathEvent ||
+                 e.user.code == Editor::openScriptEvent))
             {
                 editor.Open(static_cast<const char*>(e.user.data1), static_cast<Editor::FileEvent>(e.user.code));
                 SDL_free(e.user.data1);

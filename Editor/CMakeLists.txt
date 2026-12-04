@@ -6,13 +6,13 @@ FetchContent_Declare(imguizmo
 FetchContent_MakeAvailable(imguizmo stb)
 include("${FOUNDATION_ROOT_DIR}/ThirdParty/stb.cmake")
 add_executable(Editor WIN32
-    Main.cpp Document.cpp DocumentFile.cpp DocumentEditor.cpp AssetLoad.cpp Scene.cpp Import.cpp View.cpp Workspace.cpp Hierarchy.cpp Timeline.cpp Inspector.cpp Analysis.cpp
+    Main.cpp Document.cpp DocumentFile.cpp DocumentEditor.cpp ScriptPackage.cpp ScriptScene.cpp ScriptUI.cpp AssetLoad.cpp Scene.cpp Import.cpp View.cpp Workspace.cpp Hierarchy.cpp Timeline.cpp Inspector.cpp Analysis.cpp
     Style.cpp Shading.cpp Console.cpp Diagnostics.cpp SceneIcons.cpp LightGizmos.cpp Navigation.cpp RenderImage.cpp
     MaterialPresets.cpp ViewLUTs.cpp Primitives.cpp
     "${imguizmo_SOURCE_DIR}/ImGuizmo.cpp"
 )
 target_include_directories(Editor PRIVATE "${imguizmo_SOURCE_DIR}")
-target_link_libraries(Editor PRIVATE ThirdParty_ImGui ThirdParty_STB Foundation_AssetImporter Foundation_Rasterizer Foundation_RealtimePathtracer
+target_link_libraries(Editor PRIVATE ThirdParty_ImGui ThirdParty_STB Foundation_Scripting Foundation_AssetImporter Foundation_Rasterizer Foundation_RealtimePathtracer
     Foundation_ProgressivePathtracer Foundation_RenderUtils)
 if(TARGET Foundation_VolumeDensityBake)
     target_link_libraries(Editor PRIVATE Foundation_VolumeDensityBake)
@@ -41,4 +41,10 @@ if(FOUNDATION_WITH_TESTS)
     add_executable(EditorDocumentTests Tests/Document.cpp Document.cpp DocumentFile.cpp Scene.cpp)
     target_link_libraries(EditorDocumentTests PRIVATE Foundation_Asset Foundation_GPUScene SDL3::SDL3)
     add_test(NAME EditorDocumentHistory COMMAND EditorDocumentTests "${CMAKE_CURRENT_BINARY_DIR}")
+    add_executable(EditorScriptTests Tests/ScriptPackage.cpp ScriptPackage.cpp ScriptScene.cpp Document.cpp DocumentFile.cpp Scene.cpp)
+    add_dependencies(EditorScriptTests EditorData)
+    target_link_libraries(EditorScriptTests PRIVATE Foundation_Scripting Foundation_Asset Foundation_GPUScene SDL3::SDL3)
+    add_test(NAME EditorLuaPackages COMMAND EditorScriptTests "${CMAKE_CURRENT_BINARY_DIR}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Tests/Scripts/transactions.lua"
+        "${DERIVED_DATA_DIR}/Editor/Packages/TriLight/editor.lua")
 endif()

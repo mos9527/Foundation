@@ -87,6 +87,12 @@ namespace Editor::UI
 
     float Pixels(float logicalPixels) { return logicalPixels * ImGui::GetFontSize() / 13.f; }
 
+    bool LightPower(const char* label, float& value)
+    {
+        Property(label);
+        return ImGui::DragFloat("##power", &value, .1f, 0.f, FLT_MAX, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+    }
+
     bool BeginPanel(const char* title, ImGuiWindowFlags flags)
     {
         ImGuiWindowClass wc;

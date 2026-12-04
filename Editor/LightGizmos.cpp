@@ -79,6 +79,8 @@ namespace Editor
     int Workspace::DrawSceneGizmos(CameraView& view, ImVec2 origin, ImVec2 size, bool hovered)
     {
         view.lightGizmos.clear();
+        const float2 renderScale{float(view.displayExtent.x) / size.x, float(view.displayExtent.y) / size.y};
+        view.gizmoLineWidth = renderScale.y;
         if (!showLights && !showCameras && !showVolumes)
             return -1;
         auto* draw = ImGui::GetWindowDrawList();
@@ -113,9 +115,7 @@ namespace Editor
         };
 
         const float r = UI::Pixels(18);
-        const float2 renderScale{float(view.displayExtent.x) / size.x, float(view.displayExtent.y) / size.y};
         view.gizmoIconRadius = r * renderScale;
-        view.gizmoLineWidth = renderScale.y;
         float closest = FLT_MAX;
         int hit = -1;
         for (auto const& entry : scene->lights)

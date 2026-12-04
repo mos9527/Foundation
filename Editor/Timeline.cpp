@@ -6,6 +6,21 @@
 
 namespace Editor
 {
+    TimelineTransport Workspace::PreviewTransport() const
+    {
+        if (solo && clip >= 0 && size_t(clip) < scene->clips.size())
+            return {scene->clips[clip].start, scene->clips[clip].end, clipTime, playing};
+        return {0, scene->Duration(), playhead, playing};
+    }
+
+    void Workspace::ApplyTransport(const TimelineTransport& state)
+    {
+        float& current = solo ? clipTime : playhead;
+        dirty |= current != state.time;
+        current = state.time;
+        playing = state.playing;
+    }
+
     void Workspace::DrawTimeline()
     {
         if (!UI::BeginPanel("Animation###Analysis"))
@@ -70,13 +85,13 @@ namespace Editor
             ImGui::End();
             return;
         }
-        float start = solo ? scene->clips[clip].start : 0, end = solo ? scene->clips[clip].end : scene->Duration();
+        auto transport = PreviewTransport();
+        float start = transport.begin, end = transport.end;
         constexpr float fps = 24;
         auto seek = [&](float v)
         {
-            t = std::clamp(v, start, end);
-            dirty = true;
-            playing = false;
+            transport.Seek(v);
+            ApplyTransport(transport);
         };
         if (ImGui::SmallButton(PSI_FAST_BACKWARD "##First"))
             seek(start);

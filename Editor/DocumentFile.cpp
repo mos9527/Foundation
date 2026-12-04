@@ -8,7 +8,7 @@ namespace Editor
     {
         using namespace DocumentIO;
         constexpr char magic[] = "Foundation document";
-        constexpr uint32_t version = 1;
+        constexpr uint32_t version = 2;
 
         template <class A, class M>
         void MeshFields(A& a, M& m)
@@ -234,7 +234,7 @@ namespace Editor
         r(fileVersion);
         if (!r.ok || std::memcmp(signature, magic, sizeof(magic)))
             return false;
-        if (fileVersion != version)
+        if (fileVersion < 1 || fileVersion > version)
         {
             error = Format("Unsupported Foundation document version {}.", fileVersion);
             return false;
@@ -261,6 +261,9 @@ namespace Editor
                 r.array(ref.row->values);
                 if (!r.ok || (k >= size_t(Section::Nodes) && !uniqueID(ref.row->id)))
                     return false;
+                // V2 appends a length-prefixed role tag to each node record.
+                if (fileVersion == 1 && k == size_t(Section::Nodes))
+                    ref.row->values.resize(ref.row->values.size() + sizeof(uint64_t), 0);
                 image[k].push_back(ref.row);
                 refs.emplace_back(std::move(ref));
             }

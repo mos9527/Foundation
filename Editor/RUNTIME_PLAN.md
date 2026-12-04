@@ -6,7 +6,7 @@ Build toward an editable Example that someone can open, change, play, and run in
 
 **First patch.** Move a light with the existing transform gizmo. Show the movement in every viewport during the drag. On release, add one **Move Light** entry to the document's history. Undo and Redo must reproduce the two authored transforms. Escape must cancel the drag. This exercises a real editing path before migrating the rest of the Editor.
 
-The native Editor now tracks authored edits separately from the frame loop's pose updates. Playing or scrubbing an animation leaves the saved checkpoint intact. A version 1 `.fndoc` stores authored records, persistent IDs, and one copy of each shared mesh or texture payload. Save As creates an editable document from an imported scene. Reopening it starts a fresh history. [Document history](Document.cpp) · [Save and Open](DocumentFile.cpp)
+The native Editor now tracks authored edits separately from the frame loop's pose updates. Playing or scrubbing an animation leaves the saved checkpoint intact. A `.fndoc` stores authored records, persistent IDs, and one copy of each shared mesh or texture payload. Version 2 adds an optional node tag. Version 1 files open with empty tags. Save As creates an editable document from an imported scene. Reopening it starts a fresh history. [Document history](Document.cpp) · [Save and Open](DocumentFile.cpp)
 
 | Command | Windows and Linux | macOS |
 | --- | --- | --- |
@@ -35,6 +35,33 @@ The Edit menu and F3 palette show the next action by name, such as **Undo Move L
 ## Phase 2 — Lua integration, Timeline, and the Player
 
 **First patch.** Open a Lua package from the Editor, register a command that changes a selected light through a document transaction, then undo it with the native Edit menu. A Lua error midway through the edit must leave the document untouched and report the package, source location, and error in the Editor console. The history entry stores data and remains usable after the package is reloaded.
+
+### Using Lua packages
+
+The Editor loads the bundled Tri-Light package at startup. To switch packages, choose an entry `.lua` file through **File → Open Lua package**, drag it into the Editor, or pass its path on the command line. The Editor hosts one active package. **File → Reload Lua package** evaluates its source and modules in a fresh Lua 5.5.1 VM. Registrations switch together after a successful load. Reload preserves open panels by ID and preserves document history. A module such as `require("lighting.units")` resolves to `lighting/units.lua` under the entry directory. Lua `print` output and errors appear in **Window → Console**.
+
+Run **Create Tri-Light Rig** from F3 or **Window → Tri-Light**. The command places a rig at the selected object's world pivot, or the world origin with an empty selection. It selects the rig so the transform gizmo moves all three rectangular lights together. Select a child to adjust one light with the gizmo or Inspector. Each lamp initially faces the rig center. The colored guides continue to connect each lamp to the rig's pivot as you edit. Rotation remains under the artist's control. Toggle **Lua gizmos** in the viewport overlay menu to hide the guides. Saved lights render with any package active. [Tri-Light source](Data/Packages/TriLight/editor.lua)
+
+Select the rig root to open **Object → Three-Point Lighting**. Drag **Key power**, **Fill power**, or **Rim power** to edit that child light. A drag previews live and adds one Undo entry on release. Escape cancels it. With a playable animation, **Preview lighting cue** seeks the current NLA timeline or source clip to 1.5 seconds and starts playback. Seeking clamps to its time range.
+
+| Package API | What the host provides |
+| --- | --- |
+| `editor.command(id, title, function(ctx) … end)` | An action registered at load time and searchable in F3. `ctx.selection:component("Light")` returns a checked light reference or `nil`. |
+| `ctx.document:edit(label, function(tx) … end)` | Staged reads and writes through `tx:get(light, "power")` and `tx:set(light, "power", value)`. Each changed edit creates one native history entry when the command succeeds. An uncaught command error discards all its staged edits. |
+| `editor.panel(id, title, function(ctx, ui) … end)` | A native dockable window listed under Window. Each draw describes its contents with `ui:text(text)` and `ui:command(id)`. `light:get("power")` reads the current value. The Editor renders the controls and dispatches a clicked command after the draw callback returns. |
+| `editor.inspector(id, {tag = tag, title = title}, function(ctx, ui) … end)` | A searchable Object section for the selected node with this saved tag. The callback can describe text, command buttons, and bound properties. `ctx.object:child_with_tag(tag)` returns the first direct child with that tag in document order, or `nil`. Use `node:component("Light")` to get its light. |
+| `ui:property(label, light, "power")` | A native power control in an inspector section or dockable panel. It edits the referenced light through the same widget and history gesture as the built-in Light section. The light owns the saved value. |
+| `ctx.services:find("timeline.transport", 1)` | Returns the active document's native preview transport for the duration of this callback. Unknown services, unsupported versions, an empty playback range, and still-image rendering return `nil`. |
+
+Read the preview time in seconds with `transport:time()`. In a command, `seek(seconds)` clamps the time and pauses, `play()` starts playback, and `pause()` leaves the current time in place. Calls within a command see its pending transport changes. A successful command publishes them to the workspace, and a failed command discards them. These operations leave document history and the saved checkpoint intact.
+
+| Scene and viewport API | What the host provides |
+| --- | --- |
+| `tx:create_node{ name, tag, position, aim_at, light, children }` | Creates a native subtree in the active edit. Only `name` is required. Position and optional aim target are in the parent's coordinates. Local −Z points at the target on creation. A light descriptor takes a type (`directional`, `point`, `spot`, `disk`, or `rect`), an optional linear RGB color and optional nonnegative power. The last created root becomes selected when the command succeeds. |
+| `ctx.selection:position()`, `ctx.document:nodes(tag)` | Read the selected world pivot or `nil`, or find live nodes by their saved tag. Each match contains its tag, visibility, evaluated world position and pivot, and the same fields for its parent when present. |
+| `editor.gizmo(id, function(ctx, g) … end)` | Calls a read-only provider once per frame with visible scene views and Lua gizmos enabled. `g:polyline({p1, p2, …}, {r, g, b, a})` draws connected world-space segments in each view using its camera and depth fade. Coordinates are XYZ arrays and RGBA is in [0, 1]. A failed provider drops its output and logs a traceback once. Reload the package to enable it again. |
+
+Lua describes panel and inspector contents. The Editor owns docking, widget lifetime, keyboard focus, command access through F3, and undoable edits. Additional component properties can use the same binding as light power. A clipped canvas with pointer input would support graphical tools. Package entry files are trusted local code and callbacks run synchronously on the Editor thread.
 
 ### Public boundaries
 
