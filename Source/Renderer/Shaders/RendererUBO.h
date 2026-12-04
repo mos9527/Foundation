@@ -1,6 +1,6 @@
 #pragma once
 
-// Shared renderer globals. Slang compiles uniform buffers with scalar layout.
+// Shared renderer uniform layouts. Slang compiles uniform buffers with scalar layout.
 #ifdef __cplusplus
 #pragma pack(push, 4)
 #define RENDERER_UBO_MEMBER
@@ -118,8 +118,29 @@ public struct UBO
     RENDERER_UBO_MEMBER uint32_t dbgViewFlags RENDERER_UBO_DEFAULT(0u);
     RENDERER_UBO_MEMBER uint32_t dbgMaterialFlags RENDERER_UBO_DEFAULT(0u);
 };
+
+// Here fbWidth/fbHeight are display dimensions; renderWidth/renderHeight address the internal targets.
+#ifdef __cplusplus
+struct PostprocessUBO
+#else
+public struct PostprocessUBO
+#endif
+{
+    RENDERER_UBO_MEMBER float camEV RENDERER_UBO_DEFAULT(0.0f);
+    RENDERER_UBO_MEMBER uint32_t viewLutIndex RENDERER_UBO_DEFAULT(UINT32_MAX);
+    RENDERER_UBO_MEMBER uint32_t dbgShowOutline RENDERER_UBO_DEFAULT(0u);
+    RENDERER_UBO_MEMBER uint32_t accumulatedFrames RENDERER_UBO_DEFAULT(0u);
+    RENDERER_UBO_MEMBER float fbWidth RENDERER_UBO_DEFAULT(1.0f);
+    RENDERER_UBO_MEMBER float fbHeight RENDERER_UBO_DEFAULT(1.0f);
+    RENDERER_UBO_MEMBER uint32_t outlineInstanceId RENDERER_UBO_DEFAULT(~0u);
+    RENDERER_UBO_MEMBER float renderWidth RENDERER_UBO_DEFAULT(1.0f);
+    RENDERER_UBO_MEMBER float renderHeight RENDERER_UBO_DEFAULT(1.0f);
+    RENDERER_UBO_MEMBER uint32_t dbgViewFlags RENDERER_UBO_DEFAULT(0u);
+};
+
 #undef RENDERER_UBO_MEMBER
 #undef RENDERER_UBO_DEFAULT
 #ifdef __cplusplus
 #pragma pack(pop)
+static_assert(sizeof(PostprocessUBO) == 40);
 #endif

@@ -7,13 +7,7 @@ namespace Editor
     void CameraView::AddLightGizmoPass(ResourceHandle target, RendererOutputs const& out, ResourceHandle sampler,
                                        Scene const& scene)
     {
-        struct Push
-        {
-            float2 iconRadius;
-            float lineWidth;
-            uint32_t atlas;
-            float2 targetExtent;
-        };
+
         auto* pool = scene.gpu->GetTexture2DPool();
         lightGizmoUploads.resize(graph->GetFrameSwaps());
         graph->CreatePass(
@@ -35,7 +29,7 @@ namespace Editor
                 g->BindBufferUniform(p, out.globalUBO,
                                      RHIPipelineStageBits::VertexShader | RHIPipelineStageBits::FragmentShader,
                                      "globalParams");
-                g->BindPushConstant(p, RHIShaderStageBits::Vertex | RHIShaderStageBits::Fragment, 0, sizeof(Push));
+                g->BindPushConstant(p, RHIShaderStageBits::Vertex | RHIShaderStageBits::Fragment, 0, sizeof(LightGizmoPush));
                 g->BindVertexInput(p,
                                    {.bindings = {{{sizeof(LightGizmo), true}}},
                                     .attributes = {{
@@ -72,7 +66,7 @@ namespace Editor
                 g->CmdSetPipeline(p, cmd);
                 g->CmdBindDescriptorSet(p, cmd, "textures", pool->GetDescriptorSet());
                 g->CmdSetPushConstant(p, cmd, RHIShaderStageBits::Vertex | RHIShaderStageBits::Fragment, 0,
-                                      Push{gizmoIconRadius, gizmoLineWidth, atlas, float2(displayExtent.x, displayExtent.y)});
+                                      LightGizmoPush{gizmoIconRadius, gizmoLineWidth, atlas, float2(displayExtent.x, displayExtent.y)});
                 g->CmdBeginGraphics(p, cmd, displayExtent, {{{RHIAttachmentLoadOp::Load}}});
                 cmd->SetViewport(0, 0, displayExtent.x, displayExtent.y, 0, 1, true)
                     .SetScissor(0, 0, displayExtent.x, displayExtent.y)

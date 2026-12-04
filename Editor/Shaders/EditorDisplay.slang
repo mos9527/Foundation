@@ -1,6 +1,6 @@
 import ICommon;
 import IFlags;
-import IPostprocess;
+#include "ViewParams.h"
 import ITonemapping;
 import IMath;
 SamplerState displaySampler;
@@ -16,12 +16,7 @@ Texture2D<float4> specular;
 Texture2D<float4> processedColor, processedSpecular, bloom;
 #endif
 Texture2D<uint> ids;
-struct Display {
-    float4 outline; float4 grid;
-    uint selected; uint diagnostic; uint displayTexture; uint encodeDebugSrgb;
-    uint colorSource; float bloomIntensity; UberSettings settings; float matcapBrightness;
-};
-[[vk::push_constant]] Display pc;
+[[vk::push_constant]] DisplayPush pc;
 
 float GridCoverage(float2 uv, int2 pixel, int2 hi)
 {

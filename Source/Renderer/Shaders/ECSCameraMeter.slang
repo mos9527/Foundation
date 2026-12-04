@@ -6,7 +6,7 @@ uniform UBO globalParams;
 Texture2D<float4> diffuse, specular;
 Texture2D<float> sceneDepth;
 RWStructuredBuffer<CameraMeterReading> readings;
-struct MeterPush { uint light, focus; float2 point; };
+
 [[vk::push_constant]] MeterPush pc;
 
 // Use the median valid depth around the target to reject sky and isolated silhouettes.

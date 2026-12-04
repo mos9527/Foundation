@@ -1,13 +1,9 @@
 import IGPUScene;
-#include "ICommon.slang"
+import ICommon;
+import IFlags;
 import ILightBVHNode;
 
-struct PushConstant
-{
-    uint gFirstNodeOffset;
-    uint gNodeCount;
-};
-[[vk::push_constant]] PushConstant pc;
+[[vk::push_constant]] LightBVHRefitPush pc;
 
 uniform UBO globalParams;
 ByteAddressBuffer lights;
@@ -123,9 +119,9 @@ float3 ConeUnion(float3 aDirection, float aCosConeAngle, float3 bDirection, floa
 [numthreads(256, 1, 1)]
 void updateLeafNodes(uint3 DTid : SV_DispatchThreadID)
 {
-    if (DTid.x >= pc.gNodeCount)
+    if (DTid.x >= pc.nodeCount)
         return;
-    uint localIndex = GSLoad<uint>(gNodeIndices, pc.gFirstNodeOffset + DTid.x);
+    uint localIndex = GSLoad<uint>(gNodeIndices, pc.firstNodeOffset + DTid.x);
     uint nodeIndex = globalParams.lightBVHNodes.offset + localIndex;
     GSLightBVHNode node = GSLoad<GSLightBVHNode>(lightBVHNodes, nodeIndex);
     uint count = LightBVHNodeLightCount(node);
@@ -181,9 +177,9 @@ void updateLeafNodes(uint3 DTid : SV_DispatchThreadID)
 [numthreads(256, 1, 1)]
 void updateInternalNodes(uint3 DTid : SV_DispatchThreadID)
 {
-    if (DTid.x >= pc.gNodeCount)
+    if (DTid.x >= pc.nodeCount)
         return;
-    uint localIndex = GSLoad<uint>(gNodeIndices, pc.gFirstNodeOffset + DTid.x);
+    uint localIndex = GSLoad<uint>(gNodeIndices, pc.firstNodeOffset + DTid.x);
     uint nodeIndex = globalParams.lightBVHNodes.offset + localIndex;
     GSLightBVHNode node = GSLoad<GSLightBVHNode>(lightBVHNodes, nodeIndex);
     uint leftIndex = nodeIndex + 1u;

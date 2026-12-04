@@ -6,15 +6,6 @@ import IMath;
 import IBxDF;
 import ISceneRay;
 
-public struct RasterDiffuseSettings
-{
-    public uint samples;
-    public float maxDistance;
-    public float originBias;
-    public float depthTolerance;
-    public float screenFade;
-    public float strength;
-};
 
 public static const float kScreenRadianceMax = 65504.0f;
 

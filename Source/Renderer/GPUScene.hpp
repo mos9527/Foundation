@@ -13,6 +13,7 @@
 #include "Precompute.hpp"
 #include "Shaders/Flags.h"
 #include "Shaders/FogVolume.h"
+#include "Shaders/GPUSceneData.h"
 #include "Texture.hpp"
 
 using namespace Math;
@@ -24,18 +25,7 @@ inline constexpr uint32_t kRectLightSBTOffset = 3u;
 inline constexpr uint32_t kDiskLightSBTOffset = 4u;
 inline constexpr uint32_t kCurveSBTOffset = 5u;
 inline constexpr uint32_t kSphereLightSBTOffset = 6u;
-inline constexpr uint32_t kGSInstanceTypeMesh = 0u;
-inline constexpr uint32_t kGSInstanceTypeCurve = 1u;
-inline constexpr uint32_t kGSInstanceTypeMask = 0xFFu;
-inline constexpr uint32_t kLightSelectionClusterBit = 1u << 31u;
-inline constexpr uint32_t kLightSelectionIndexMask = ~kLightSelectionClusterBit;
 
-struct GSOffsetCount
-{
-    uint32_t offset{0u};
-    uint32_t count{0u};
-};
-static_assert(sizeof(GSOffsetCount) == 8);
 
 struct GeometryHandle
 {
@@ -56,71 +46,7 @@ BITMASK_ENUM_BEGIN(GSData, uint8_t)
 Mesh = 1 << 0 
 BITMASK_ENUM_END()
 
-#pragma pack(push, 1)
-struct GSMesh
-{
-    GSOffsetCount vertices; // absolute byte offset + count in Primitive buffer (@ref FVertex / FQVertex)
-    GSOffsetCount indices;  // LOD0 UINT32 indices
-    GSOffsetCount groups;   // DAG LOD Group @ref FLODGroup
-    GSOffsetCount meshlets; // DAG Meshlets @ref FMeshlet
-    uint32_t meshletVtxOffset;
-    uint32_t meshletTriOffset;
-    uint32_t meshletGlobalIndex;
-    GSOffsetCount emissiveMeshlets;
-    GSOffsetCount emissiveAliases;
-    GSOffsetCount emissivePrimitiveMap;
-    float3 boundsCenter;
-    float3 boundsExtent;
-    uint32_t historyOffset{UINT32_MAX};
-};
-struct GSInstance
-{
-    // T * R * S in GLTF order...
-    float3 transform{0, 0, 0};
-    quat rotation{0, 0, 0, 1};
-    float3 scale{1, 1, 1};
-    uint32_t resourceOffset{UINT32_MAX}; // Mesh or curve set offset in Primitive buffer (bytes)
-    uint32_t materialIndex{0u}; // In Material buffer (offset)
-    uint32_t resourceIndex{UINT32_MAX}; // CPU side resource index, see @ref Geometry
-    // Set Opaque at scene submission for known full alpha coverage. EndScene clears it for glass.
-    uint32_t type{kGSInstanceTypeMesh};
-    uint32_t emissiveClusterOffset{UINT32_MAX};
-};
-// Scalar layout shared with the motion-vector shaders.
-struct GSInstancePose
-{
-    float3 transform{};
-    quat rotation{0, 0, 0, 1};
-    float3 scale{1};
-    GSInstanceMotionState state{};
-};
-static_assert(sizeof(GSInstancePose) == 44);
-struct GSEmissiveCluster
-{
-    uint32_t instanceIndex;
-    uint32_t meshletIndex;
-    uint32_t aliasOffset;
-    uint32_t triCount;
-    float flux;
-    float3 origin;
-    float3 extent;
-};
-struct GSCurveSet
-{
-    GSOffsetCount vertices; // FCurveDOTSVertex
-    GSOffsetCount indices;  // uint32_t, 12 indices per leaf
-    GSOffsetCount leaves;   // FCurveLeaf
-    uint32_t historyOffset{UINT32_MAX};
-};
-#pragma pack(pop)
-static_assert(sizeof(GSMesh) == 96);
-static_assert(sizeof(GSInstance) == 60);
-static_assert(sizeof(GSMaterial) == 192);
-static_assert(sizeof(GSLight) == 84);
-static_assert(sizeof(GSEmissiveCluster) == 44);
-static_assert(sizeof(GSCurveSet) == 28);
 static_assert(sizeof(FCurveDOTSVertex) == 8);
-static_assert(sizeof(FCurveLeaf) == 40);
 
 struct GPUSceneDesc
 {
@@ -149,16 +75,7 @@ class GPUScene
 public:
     enum class GeometryHistory { None, KeepPositionHistory };
 
-    // GPU push constants for the pre-update snapshot of one tracked allocation.
-    struct HistoryCapture
-    {
-        uint32_t vertices, vertexCount, vertexStride;
-        uint32_t leaves, leafCount;
-        uint32_t destination;
-        GSGeometryHistoryState state;
-    };
-
-    static_assert(sizeof(HistoryCapture) == 28);
+    using HistoryCapture = GSHistoryCapture;
 
     enum class DynamicTextureGPUAccess
     {

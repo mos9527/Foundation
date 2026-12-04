@@ -1,5 +1,6 @@
 #pragma once
 #include <Math/Math.hpp>
+#include "GeometryData.h"
 #include "Metadata.hpp"
 #include "Serialization.hpp"
 using namespace Foundation;
@@ -11,16 +12,7 @@ struct FCurveDOTSVertex
 {
     uint16_t position[4]; // quantized FP16 [xyz] padding [w]
 };
-// Tapered capsule leaf reconstructed at shading time (primitiveIndex / 4).
-struct FCurveLeaf
-{
-    float3 p0;
-    float r0;
-    float3 p1;
-    float r1;
-    float u0;
-    float u1;
-};
+
 #pragma pack(pop)
 struct FSerializedCurve
 {

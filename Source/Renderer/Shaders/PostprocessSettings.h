@@ -5,6 +5,7 @@
 #include <Math/Math.hpp>
 namespace Postprocess
 {
+using Foundation::Math::float2;
 using Foundation::Math::float3;
 #define PP_PUBLIC
 #else
@@ -25,6 +26,18 @@ PP_PUBLIC struct UberSettings
     PP_PUBLIC float3 blue = float3(0, 0, 1);
 };
 
+PP_PUBLIC struct BlurPush
+{
+    PP_PUBLIC float shutterFrames;
+    PP_PUBLIC uint32_t maxSamples;
+};
+
+PP_PUBLIC struct MeterPush
+{
+    PP_PUBLIC uint32_t light, focus;
+    PP_PUBLIC float2 point;
+};
+
 PP_PUBLIC struct CameraMeterReading
 {
     PP_PUBLIC float luminance;
@@ -35,5 +48,7 @@ PP_PUBLIC struct CameraMeterReading
 #undef PP_PUBLIC
 #ifdef __cplusplus
 static_assert(sizeof(UberSettings) == 14 * sizeof(float));
+static_assert(sizeof(BlurPush) == 8);
+static_assert(sizeof(MeterPush) == 16);
 }
 #endif

@@ -1,18 +1,9 @@
 #include "GTAO.hpp"
+#include "../Shaders/RasterParams.h"
 
 constexpr RHIResourceFormat kGBufferNormalFormat = RHIResourceFormat::A2B10G10R10Unorm;
 constexpr RHIResourceFormat kAOFormat = RHIResourceFormat::R16Unorm;
 
-struct GTAOPushConstants
-{
-    float radiusPixels;
-    float radiusWorld;
-    float intensity;
-    float bias;
-    uint32_t directionCount;
-    uint32_t stepCount;
-    uint32_t historyValid;
-};
 
 void GTAOFeatureCallback(RasterFeatureContext& ctx, void const* configPtr)
 {

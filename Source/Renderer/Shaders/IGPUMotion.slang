@@ -11,7 +11,7 @@ public GSInstancePose GSPreviousInstancePose(ByteAddressBuffer poses, GSOffsetCo
     pose.transform = 0.0;
     pose.rotation = quat(float4(0, 0, 0, 1));
     pose.scale = 1.0;
-    pose.state = uint(GSInstanceMotionState.Untracked);
+    pose.state = GSInstanceMotionState.Untracked;
     return pose;
 }
 

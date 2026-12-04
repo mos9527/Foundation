@@ -40,7 +40,7 @@ ColorTarget CurrentColor(FeatureContext const& ctx)
 void BuildCameraMeter(FeatureContext& ctx, void const* data)
 {
     auto* config = static_cast<CameraMeterConfig const*>(data);
-    struct MeterPush { uint32_t light, focus; float2 point; };
+
     auto const& out = ctx.outputs;
     auto result = ctx.renderer->CreateResource("Camera meter readings",
         RHIBufferDesc{.resource = {.heap = RHIDeviceHeapType::Readback, .hostAccess = RHIResourceHostAccess::ReadWrite,

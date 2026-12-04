@@ -1,17 +1,11 @@
 #include "TAA.hpp"
+#include "../Shaders/RasterParams.h"
 #include <algorithm>
 
 namespace
 {
 constexpr RHIResourceFormat kTAAFormat = RHIResourceFormat::R16G16B16A16SignedFloat;
 
-struct TAAPushConstants
-{
-    float historyWeight;
-    uint32_t historyValid;
-    uint32_t neighborhoodClamp;
-    uint32_t padding;
-};
 } // namespace
 
 void TAAFeatureCallback(RasterFeatureContext& ctx, void const* configPtr)

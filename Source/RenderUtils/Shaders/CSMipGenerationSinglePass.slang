@@ -1,11 +1,7 @@
 // 0: Average, 1: Min, 2: Max
 [[SpecializationConstant]] int reductionMode;
-struct PushConstants {
-    uint2 extents;
-    uint mips;
-    uint numWorkGroups;
-};
-[[vk::push_constant]] PushConstants pc;
+#include "ComputeParams.h"
+[[vk::push_constant]] CSMipGenerationPush pc;
 SamplerState srcSampler;
 
 Texture2DArray<float4> imgSrc;

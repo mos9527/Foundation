@@ -10,22 +10,6 @@ using namespace Foundation::RenderCore;
 
 #include "Shaders/RendererUBO.h"
 
-#pragma pack(push, 4)
-struct PostprocessUBO
-{
-    float camEV{0.0f};
-    uint32_t viewLutIndex{UINT32_MAX};
-    uint32_t dbgShowOutline{0u};
-    uint32_t accumulatedFrames{0u};
-    float fbWidth{1.0f};
-    float fbHeight{1.0f};
-    uint32_t outlineInstanceId{~0u};
-    float renderWidth{1.0f}; // Internal render target width
-    float renderHeight{1.0f}; // Internal render target height
-    uint32_t dbgViewFlags{0u};
-};
-
-#pragma pack(pop)
 
 inline void UpdateRendererCameraUBO(RendererUBO& ubo, uint32_t frameNumber, float4x4 const& view,
                                     float4x4 const& proj, float2 jitterNDC = {})

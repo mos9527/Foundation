@@ -1,6 +1,7 @@
 #pragma once
 #include <Core/Container.hpp>
 #include <Math/Math.hpp>
+#include "GeometryData.h"
 #include "Metadata.hpp"
 #include "Precompute.hpp"
 #include "Serialization.hpp"
@@ -12,16 +13,6 @@ constexpr uint32_t kMeshletMaxVertices = 64; // max vertices per meshlet
 constexpr uint32_t kMeshletMaxTriangles = 96; // max triangles per meshlet (indices=3*triangles)
 
 #pragma pack(push,4)
-struct FVertex
-{
-    float3 position;
-    float3 normal;
-    float3 tangent;
-    float bitangentSign;
-    float2 uv;
-};
-static_assert(sizeof(FVertex) == 48);
-
 struct FQVertex
 {
     uint16_t position[4]; // quantized FP16 [xyz] padding [w]
@@ -37,58 +28,6 @@ struct FQVertex
 static_assert(sizeof(FQVertex) == 16);
 #pragma pack(pop)
 
-
-
-struct FLODGroup // @ref clodGroup
-{
-    // DAG level the group was generated at
-    int depth;
-
-    // sphere bounds, in mesh coordinate space
-    float3 center;
-    float radius;
-
-    // combined simplification error, in mesh coordinate space
-    // FLT_MAX for terminal groups
-    float error;
-};
-static_assert(sizeof(FLODGroup) == 24);
-
-struct FMeshlet // @ref meshopt_Meshlet
-{
-    /* meshlet group */
-    /* ID of the @ref FLODGroup this meshlet belongs to in a hierarchy */
-    uint32_t group;
-    /* ID of the @ref FLODGroup (with more triangles) that produced this meshlet during simplification (parent). ~0u if
-     * original geometry */
-    uint32_t refined;
-
-    /* meshlet */
-    /* offsets within meshletVtx and meshletTri arrays with meshlet data */
-    uint32_t vtxOffset; // in vertices
-    uint32_t triOffset; // in indices (3*triangles)
-    /* number of vertices and triangles used in the meshlet; data is stored in consecutive range defined by offset and
-     * count */
-    uint32_t vtxCount;
-    uint32_t triCount;
-
-    /* bounds */
-    float4 centerRadius; // (x,y,z,r)
-    float4 coneAxisAngle; // (x,y,z,cos(half solid angle))
-    float3 coneApex; // (x,y,z)
-};
-static_assert(sizeof(FMeshlet) == 68);
-
-struct FEmissiveMeshlet
-{
-    uint32_t meshletIndex;
-    uint32_t aliasOffset;
-    uint32_t triCount;
-    float area;
-    float3 center;
-    float radius;
-};
-static_assert(sizeof(FEmissiveMeshlet) == 32);
 
 struct FSerializedMeshLOD
 {

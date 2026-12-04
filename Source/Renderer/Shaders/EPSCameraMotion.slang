@@ -17,9 +17,9 @@ float2 main(float4 position : SV_Position) : SV_Target0
     float4 world = mul(globalParams.inverseViewProj, float4(uv * float2(2,-2) + float2(-1,1), z, 1));
     uint id = z > 0.0 ? sceneID.Load(int3(int2(position.xy), 0)) : ~0u;
     let pose = GSPreviousInstancePose(previousPoses, globalParams.previousPoses, id);
-    if (pose.state == uint(GSInstanceMotionState.NewInstance))
+    if (pose.state == GSInstanceMotionState.NewInstance)
         return 0.0;
-    if (pose.state == uint(GSInstanceMotionState.Moving) && abs(world.w) > 1e-10)
+    if (pose.state == GSInstanceMotionState.Moving && abs(world.w) > 1e-10)
     {
         let inst = GSLoad<GSInstance>(instances, globalParams.instances.offset + id);
         if (all(abs(inst.scale) > 1e-8))

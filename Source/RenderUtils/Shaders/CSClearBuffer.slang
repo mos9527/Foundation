@@ -1,9 +1,6 @@
-struct PushConstant {
-    float4 color;
-    int w, h;
-}
+#include "ComputeParams.h"
 RWTexture2D texture;
-[[vk::push_constant]] PushConstant pc;
+[[vk::push_constant]] CSClearBufferData pc;
 
 [shader("compute")]
 [numthreads(8, 8, 1)]

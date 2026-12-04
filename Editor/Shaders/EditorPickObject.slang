@@ -5,14 +5,14 @@ import IMath;
 import IPTCamera;
 import IScreenSpace;
 #include "FogVolume.h"
+#include "ViewParams.h"
 
 uniform UBO globalParams;
 Texture2D<uint> ids;
 Texture2D<float> sceneDepth;
 ByteAddressBuffer volumes;
 RWStructuredBuffer<uint> result;
-struct Pick { uint2 pixel; uint volumeBounds; };
-[[vk::push_constant]] Pick pc;
+[[vk::push_constant]] PickPush pc;
 
 [shader("compute")]
 [numthreads(1,1,1)]

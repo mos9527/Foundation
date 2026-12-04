@@ -1,26 +1,13 @@
 #include "RTScreenLighting.hpp"
 #include <algorithm>
 #include "../Relax.hpp"
+#include "../Shaders/RasterParams.h"
 
 namespace
 {
     constexpr auto kCompute = RHIPipelineStageBits::ComputeShader;
     constexpr auto kFormat = RHIResourceFormat::R16G16B16A16SignedFloat;
-    struct RasterDiffuseSettings
-    {
-        uint32_t samples;
-        float maxDistance, originBias, depthTolerance, screenFade, strength;
-    };
-    static_assert(sizeof(RasterDiffuseSettings) == 24);
 
-    struct RasterScreenSettings
-    {
-        uint32_t diffuseEnabled, specularEnabled, directEnabled;
-        float specularStrength;
-        float maxRoughness, maxDistance, originBias, depthTolerance, screenFade;
-        RasterDiffuseSettings diffuse;
-    };
-    static_assert(sizeof(RasterScreenSettings) == 60);
 
     RasterDiffuseSettings MakeRasterDiffuseSettings(RendererConfig const& cfg)
     {

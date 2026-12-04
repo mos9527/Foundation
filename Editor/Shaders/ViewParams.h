@@ -1,0 +1,53 @@
+#pragma once
+#include "../../Source/Core/ShaderInterop.h"
+#ifdef __cplusplus
+#include <Renderer/Shaders/PostprocessSettings.h>
+#include <cstddef>
+namespace Editor
+{
+using Postprocess::UberSettings;
+using Foundation::Math::float2;
+using Foundation::Math::float4;
+using Foundation::Math::uint2;
+#else
+import IPostprocess;
+#endif
+
+struct DisplayPush
+{
+    float4 outline, grid;
+    uint32_t selected, diagnostic, displayTexture, encodeDebugSrgb;
+    uint32_t colorSource; // 0 = raw AOVs, 1 = filtered AOVs, 2 = composed scene color.
+    float bloomIntensity;
+    UberSettings settings;
+    float matcapBrightness;
+};
+
+struct LightGizmoPush
+{
+    float2 iconRadius;
+    float lineWidth;
+    uint32_t atlas;
+    float2 targetExtent;
+};
+
+struct FocusGuidePush
+{
+    float4 centerAndFocus FND_GPU_DEFAULT();
+    float4 halfRight FND_GPU_DEFAULT();
+    float4 halfUp FND_GPU_DEFAULT();
+};
+
+struct PickPush
+{
+    uint2 pixel;
+    uint32_t volumeBounds;
+};
+#ifdef __cplusplus
+static_assert(offsetof(DisplayPush, settings) == 56 && offsetof(DisplayPush, matcapBrightness) == 112 &&
+              sizeof(DisplayPush) == 116);
+static_assert(sizeof(LightGizmoPush) == 24);
+static_assert(sizeof(FocusGuidePush) == 48);
+static_assert(sizeof(PickPush) == 12);
+} // namespace Editor
+#endif

@@ -7,13 +7,6 @@ Texture2D<float4> historySpecular;
 RWTexture2D<float4> outputDiffuse;
 RWTexture2D<float4> outputSpecular;
 
-struct TAAPushConstants
-{
-    float historyWeight;
-    uint historyValid;
-    uint neighborhoodClamp;
-    uint padding;
-};
 
 [[vk::push_constant]] TAAPushConstants pc;
 

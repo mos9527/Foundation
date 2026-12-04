@@ -4,11 +4,6 @@ namespace Postprocess
 {
 namespace
 {
-struct BlurPush
-{
-    float shutterFrames;
-    uint32_t maxSamples;
-};
 
 void BuildMotionBlur(FeatureContext& ctx, void const* config)
 {

@@ -4,14 +4,12 @@ public static const uint kMeshWorkGroupSize = 64;
 public static const uint kMeshIndirectPerDrawMeshlets = 65536;
 public static const uint kMaterialShaderBlockPrincipled = 0;
 public static const uint kMaterialShaderBlockHair = 1;
-// Definitions From C++ sources
-public struct FVertex {
-    public float3 position;
-    public float3 normal;
-    public float3 tangent;
-    public float bitangentSign;
-    public float2 uv;
-};
+#include "../../Resource/GeometryData.h"
+#include "../../Resource/MaterialData.h"
+#include "GPUSceneData.h"
+#include "RasterParams.h"
+
+// CPU storage is uint16_t; shaders read the same FP16 bits as vectors.
 public struct FQVertex {
     public half4 position;
     public uint32_t tbn32;
@@ -33,224 +31,21 @@ public void FQDecode(in FQVertex v, out float3 normal, out float3 tangent, out f
     unpackTBN(v.tbn32, normal, tangent, bitangentSign);
     uv = float2(v.uv);
 }
-public struct FLODGroup // @ref clodGroup
-{
-    // DAG level the group was generated at
-    public int depth;
-
-    // sphere bounds, in mesh coordinate space
-    public float3 center;
-    public float radius;
-
-    // combined simplification error, in mesh coordinate space
-    // FLT_MAX for terminal groups
-    public float error;
-};
-public struct FMeshlet // @ref meshopt_Meshlet
-{
-    /* meshlet group */
-    /* ID of the @ref FLODGroup this meshlet belongs to in a hierarchy */
-    public uint32_t group;
-    /* ID of the @ref FLODGroup (with more triangles) that produced this meshlet during simplification (parent). ~0u if original geometry */
-    public uint32_t refined;
-
-    /* meshlet */
-    /* offsets within meshletVtx and meshletTri arrays with meshlet data */
-    public uint32_t vtxOffset; // in vertices
-    public uint32_t triOffset; // in indices (3*triangles)
-    /* number of vertices and triangles used in the meshlet; data is stored in consecutive range defined by offset and
-     * count */
-    public uint32_t vtxCount;
-    public uint32_t triCount;
-
-    /* bounds */
-    public float4 centerRadius; // (x,y,z,r)
-    public float4 coneAxisAngle; // (x,y,z,cos(half solid angle))
-    public float3 coneApex; // (x,y,z)
-};
-// NOTE: GS -> GPU Scene
-public struct GSOffsetCount
-{
-    public uint32_t offset;
-    public uint32_t count;
-};
-public struct GSMesh
-{
-    public GSOffsetCount vertices;
-    public GSOffsetCount indices;
-    public GSOffsetCount groups;
-    public GSOffsetCount meshlets;
-    public uint32_t meshletVtxOffset;
-    public uint32_t meshletTriOffset;
-    public uint32_t meshletGlobalIndex;
-    public GSOffsetCount emissiveMeshlets;
-    public GSOffsetCount emissiveAliases;
-    public GSOffsetCount emissivePrimitiveMap;
-    public float3 boundsCenter;
-    public float3 boundsExtent;
-    public uint historyOffset;
-};
-public struct FEmissiveMeshlet
-{
-    public uint32_t meshletIndex;
-    public uint32_t aliasOffset;
-    public uint32_t triCount;
-    public float area;
-    public float3 center;
-    public float radius;
-};
-public struct GSAlias
-{
-    public float prob;
-    public float select;
-    public uint32_t alias;
-};
 public struct MIndex {
     public uint8_t v0;
     public uint8_t v1;
     public uint8_t v2;
 }
 
-public static const uint32_t kGSInstanceTypeMask = 0xFFu;
-public static const uint32_t kGSLightTypeMask = 0xFFu;
-public static const uint32_t kGSLightTypeEnvironment = 0u;
-public static const uint32_t kGSLightTypeDirectional = 1u;
-public static const uint32_t kGSLightTypePoint = 2u;
-public static const uint32_t kGSLightTypeSpot = 3u;
-public static const uint32_t kGSLightTypeDisk = 4u;
-public static const uint32_t kGSLightTypeRect = 5u;
-public static const uint32_t kLightSelectionClusterBit = 1u << 31u;
-public static const uint32_t kLightSelectionIndexMask = ~kLightSelectionClusterBit;
-public struct GSInstance
-{
-    // T * R * S in GLTF order...
-    public float3 transform;
-    public quat rotation;
-    public float3 scale;
-    public uint32_t resourceOffset; // Virtual mesh/curve header byte offset in the static or dynamic primitive pages
-    public uint32_t materialIndex; // In Material buffer (offset)
-    public uint32_t resourceIndex; // Debug use
-    public uint32_t type; // [7:0] 0=Mesh, 1=Curve; bit 8 = dynamic
-    public uint32_t emissiveClusterOffset;
-};
-public struct GSInstancePose
-{
-    public float3 transform;
-    public quat rotation;
-    public float3 scale;
-    public uint state;
-};
 // Geometry kind (mesh/curve), ignoring feature flags.
 public uint32_t GSInstanceType(GSInstance i) { return i.type & kGSInstanceTypeMask; }
 // True when the instance's primitive data lives in the dynamic page pool (CPU- or GPU-authored).
 public bool GSInstanceIsDynamic(GSInstance i) { return (i.type & uint32_t(GSInstanceFlagsBits.Dynamic)) != 0u; }
 public bool GSInstanceTransmits(GSInstance i) { return (i.type & uint(GSInstanceFlagsBits.Transmissive)) != 0; }
-public struct GSCurveSet
-{
-    public GSOffsetCount vertices;
-    public GSOffsetCount indices;
-    public GSOffsetCount leaves;
-    public uint historyOffset;
-};
 public struct FCurveDOTSVertex
 {
     public half3 position;
     public half pad;
-};
-public struct FCurveLeaf
-{
-    public float3 p0;
-    public float r0;
-    public float3 p1;
-    public float r1;
-    public float u0;
-    public float u1;
-};
-public struct GSMaterial
-{
-    public uint32_t baseColorTexture;
-    public uint32_t emissiveTexture;
-    public uint32_t metallicRoughnessTexture;
-    public uint32_t normalTexture;
-    public float normalScale;
-    public uint32_t transmissionTexture;
-    public uint32_t specularTexture;
-    public uint32_t specularColorTexture;
-    public uint32_t anisotropyTexture;
-    public uint32_t sheenColorTexture;
-    public uint32_t sheenRoughnessTexture;
-    public uint32_t clearcoatTexture;
-    public uint32_t clearcoatRoughnessTexture;
-    public float4 baseColorFactor;
-    public float3 emissiveFactor;
-    public float metallicFactor;
-    public float roughnessFactor;
-    public float transmissionFactor;
-    public float ior;
-    public float specularFactor;
-    public float3 specularColorFactor;
-    public float anisotropyStrength;
-    public float anisotropyRotation;
-    public float3 sheenColorFactor;
-    public float sheenRoughnessFactor;
-    public float clearcoatFactor;
-    public float clearcoatRoughnessFactor;
-    public float subsurfaceFactor;
-    public float subsurfaceScale;
-    public float3 subsurfaceColor;
-    public float3 subsurfaceRadius;
-    public uint32_t shaderBlockID;
-    public float hairBetaM;
-    public float hairBetaN;
-    public float hairAlpha;
-};
-public struct MeshletTaskDispatch // VkDrawMeshTasksIndirectCommandEXT
-{
-    public uint32_t groupCountX;
-    public uint32_t groupCountY;
-    public uint32_t groupCountZ;
-};
-// Mirrors VkDrawIndirectCommand. The vertex shader pulls indices and vertices from scene pages.
-public struct DrawIndirectCommand
-{
-    public uint32_t vertexCount;
-    public uint32_t instanceCount;
-    public uint32_t firstVertex;
-    public uint32_t firstInstance;
-};
-public struct MeshletTaskWork
-{
-    public uint32_t instanceID; // Absolute
-    // We're not using task shaders - but with a dedicated compute shader
-    // to further cull meshlets and generate indirect meshlet dispatches.
-    // In principle they work the same, however with no GS memory woes and
-    // actually works on AMD proprietary drivers.
-    // Sigh.
-    public uint32_t firstMeshlet;
-    public uint32_t numMeshlets;
-};
-public struct GSLight
-{
-    public uint32_t flags;      // type in low byte; see GSLightFlagsBits
-    public float3 color;        // Normalized RGB color
-    public float power;         // Radiant power (type-dependent unit)
-    public float3 position;
-    public float3 direction;
-    // Directional: x=angularDiameter. Point: x=radius. Spot: x=radius, y=innerCos, z=outerCos. w is unused.
-    // Disk: xy=radius. Environment: x=azimuthOffset.
-    public float4 params;
-    public float3 dpdu;         // tangent u-axis (Rect: half-extent u)
-    public float3 dpdv;         // tangent v-axis (Rect: half-extent v)
-};
-public struct GSEmissiveCluster
-{
-    public uint32_t instanceIndex;
-    public uint32_t meshletIndex;
-    public uint32_t aliasOffset;
-    public uint32_t triCount;
-    public float flux;
-    public float3 origin;
-    public float3 extent;
 };
 public uint32_t GSLightType(GSLight light) {
     return light.flags & kGSLightTypeMask;
@@ -301,20 +96,6 @@ public bool SphereInView(UBO camera, float3 center, float radius)
            all(planes.yw * center.z >= abs(planes.xz * center.xy) - radius);
 }
 
-public struct PostprocessUBO
-{
-    public float camEV;
-    public uint32_t viewLutIndex;
-    public uint32_t dbgShowOutline;
-    public uint32_t accumulatedFrames;
-    public float fbWidth;
-    public float fbHeight;
-    public uint32_t outlineInstanceId;
-    public float renderWidth;
-    public float renderHeight;
-    public uint32_t dbgViewFlags;
-};
-// ^^^
 
 public struct V2F
 {

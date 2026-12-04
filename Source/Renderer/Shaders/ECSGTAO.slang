@@ -6,16 +6,6 @@ Texture2D<float4> RT1;
 Texture2D<float> linearDepth;
 RWTexture2D<float> aoOutput;
 
-struct GTAOPushConstants
-{
-    float radiusPixels;
-    float radiusWorld;
-    float intensity;
-    float bias;
-    uint directionCount;
-    uint stepCount;
-    uint historyValid;
-};
 
 [[vk::push_constant]] GTAOPushConstants pc;
 

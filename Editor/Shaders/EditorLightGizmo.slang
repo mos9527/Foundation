@@ -1,13 +1,13 @@
 import ICommon;
 import IFlags;
 #include "CameraProjection.h"
+#include "ViewParams.h"
 
 uniform UBO globalParams;
 Texture2D<float> sceneDepth;
 Texture2D<float4> textures[];
 SamplerState atlasSampler;
-struct Push { float2 iconRadius; float lineWidth; uint atlas; float2 targetExtent; };
-[[vk::push_constant]] Push pc;
+[[vk::push_constant]] LightGizmoPush pc;
 
 struct Vertex
 {

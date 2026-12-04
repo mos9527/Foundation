@@ -1,11 +1,12 @@
+#include "PostprocessSettings.h"
+
 Texture2D<float2> motionVectors, tileMotion;
 Texture2D<float> sceneDepth;
 Texture2D<uint> sceneID;
 Texture2D<float4> diffuse, specular;
 RWTexture2D<float4> blurredDiffuse, blurredSpecular;
 
-struct Blur { float shutterFrames; uint maxSamples; };
-[[vk::push_constant]] Blur pc;
+[[vk::push_constant]] BlurPush pc;
 
 float2 ExposureSpan(float2 motionPx)
 {

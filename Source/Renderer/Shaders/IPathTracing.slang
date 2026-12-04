@@ -28,8 +28,7 @@ static const uint kRayTypeSurface = 0u;
 static const uint kRayTypeShadow = 1u;
 static const uint kRayTypeBSSRDFQuery = 2u;
 static const uint32_t kLightInstanceBit = 1u << 23;
-static const uint32_t kGSInstanceTypeMesh = 0u;
-static const uint32_t kGSInstanceTypeCurve = 1u;
+
 
 [[SpecializationConstant]] uint kCompileOptions;
 

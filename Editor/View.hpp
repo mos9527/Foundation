@@ -4,6 +4,7 @@
 #include <Renderer/Postprocess.hpp>
 #include <Renderer/Rasterizer/GTAO.hpp>
 #include <Renderer/Rasterizer/TAA.hpp>
+#include "Shaders/ViewParams.h"
 #include "Tables/Matcaps.hpp"
 #include "ViewLUTs.hpp"
 #include "Scene.hpp"
@@ -206,10 +207,8 @@ namespace Editor
         float gizmoLineWidth{};
         void AddLightGizmoPass(ResourceHandle target, RendererOutputs const& out, ResourceHandle sampler,
                                Scene const& scene);
-        struct FocusGuide
-        {
-            float4 centerAndFocus{}, halfRight{}, halfUp{};
-        } focusGuide;
+        using FocusGuide = FocusGuidePush;
+        FocusGuide focusGuide{};
         // Returns an eligible scene camera or -1 for this view's orbit lens.
         Optional<int> FocusGuideCamera(SceneData const& scene, int selectedNode,
                                             PhysicalLens const* editing = nullptr) const;

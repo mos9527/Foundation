@@ -2,17 +2,12 @@
 #include <Core/Container.hpp>
 #include <Core/JobSystem.hpp>
 #include <Math/Math.hpp>
+#include "GeometryData.h"
 #include "Texture.hpp"
 using namespace Foundation;
 using namespace Core;
 using namespace Math;
-// https://www.pbr-book.org/4ed/Sampling_Algorithms/The_Alias_Method#AliasTable
-struct GSAlias
-{
-    float prob, select;
-    uint alias;
-};
-static_assert(sizeof(GSAlias) == 12);
+
 
 struct AliasTable
 {

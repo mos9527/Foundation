@@ -2,6 +2,7 @@
 #include <RenderCore/Renderer.hpp>
 #include <RHICore/Device.hpp>
 #include <Math/Math.hpp>
+#include "Shaders/ComputeParams.h"
 namespace Foundation::RenderUtils
 {
     using namespace RenderCore;
@@ -77,12 +78,7 @@ namespace Foundation::RenderUtils
         if (generatedMips == 0)
             return;
         CHECK_MSG(generatedMips <= 12, "SPD supports up to 12 generated mips.");
-        struct PushConstants
-        {
-            uint2 extents;
-            uint32_t mips;
-            uint32_t numWorkGroups;
-        };
+
         // From ffx_spd.h
         auto SpdSetup = [](uint2& dispatchThreadGroupCountXY, // CPU side: dispatch thread group count xy
                            uint32_t& numWorkGroups, // GPU side: pass in as constant
@@ -122,7 +118,7 @@ namespace Foundation::RenderUtils
                 }
                 r->BindShader(self, RHIShaderStageBits::Compute, "csMain", r->GetApplication()->ResolveRelativePathBase("Data/Shaders/CSMipGenerationSinglePass.spv"),
                               AsBytes(AsSpan(reductionMode)));
-                r->BindPushConstant(self, RHIShaderStageBits::Compute, 0, sizeof(PushConstants));
+                r->BindPushConstant(self, RHIShaderStageBits::Compute, 0, sizeof(CSMipGenerationPush));
                 r->BindTextureSampler(self, srcSampler, "srcSampler");
                 r->BindBufferUnordered(self, SpdCounter, RHIPipelineStageBits::ComputeShader, "spdGlobalAtomic");
                 r->BindTextureSRV(self, src, "imgSrc", RHIPipelineStageBits::ComputeShader,
@@ -157,7 +153,7 @@ namespace Foundation::RenderUtils
             [=](PassHandle self, Renderer* r, RHICommandList* cmd)
             {
                 auto* dstTex = r->DerefResource(dst).Get<RHITexture*>();
-                PushConstants pc{.extents = {dstTex->mDesc.extent.x, dstTex->mDesc.extent.y}, .mips = generatedMips};
+                CSMipGenerationPush pc{.extents = {dstTex->mDesc.extent.x, dstTex->mDesc.extent.y}, .mips = generatedMips};
                 if (src != dst) // Work starts from a virtual source grid twice the destination extent.
                     pc.extents *= 2;
                 CHECK_MSG(pc.extents.x > 0 && pc.extents.y > 0 && pc.extents.x <= 4096 && pc.extents.y <= 4096,

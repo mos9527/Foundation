@@ -6,19 +6,7 @@ import IRTScreenIndirect;
 import IScreenSpace;
 import ITables;
 
-struct RasterScreenSettings
-{
-    uint diffuseEnabled;
-    uint specularEnabled;
-    uint directEnabled;
-    float specularStrength;
-    float maxRoughness;
-    float maxDistance;
-    float originBias;
-    float depthTolerance;
-    float screenFade;
-    RasterDiffuseSettings diffuse;
-};
+
 [[vk::push_constant]] RasterScreenSettings pc;
 Texture2D<float4> baseSpecular;
 Texture2D<float4> sampledDirectDiffuse;

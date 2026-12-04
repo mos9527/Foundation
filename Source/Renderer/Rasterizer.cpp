@@ -1,4 +1,5 @@
 #include "Rasterizer.hpp"
+#include "Shaders/RasterParams.h"
 #include "FogVolume.hpp"
 #include "Rasterizer/GTAO.hpp"
 #include "Rasterizer/RTScreenLighting.hpp"
@@ -10,32 +11,7 @@
 #include "GPUScene.hpp"
 using namespace Foundation;
 using namespace RenderUtils;
-#pragma pack(push, 1)
-struct MeshletTaskDispatch // VkDrawMeshTasksIndirectCommandEXT
-{
-    uint32_t groupCountX;
-    uint32_t groupCountY;
-    uint32_t groupCountZ;
-};
-struct MeshletTaskWork
-{
-    uint32_t instanceID; // Absolute
-    // Task shader can *only* dispatch zero or one meshlet per work thread.
-    // Hence, batching is required here. Whereas in Mesh Shader multiple verts/tris
-    // can be processed per thread.
-    uint32_t firstMeshlet;
-    uint32_t numMeshlets;
-};
-// Mirrors VkDrawIndirectCommand. Curve/dynamic vertex shaders pull indices from scene pages.
-struct DrawIndirectCommand
-{
-    uint32_t vertexCount;
-    uint32_t instanceCount;
-    uint32_t firstVertex;
-    uint32_t firstInstance;
-};
-static_assert(sizeof(DrawIndirectCommand) == 16);
-#pragma pack(pop)
+
 constexpr size_t kMeshWorkGroupSize = 64;
 constexpr size_t kMaxMeshletCount = 1e6;
 constexpr size_t kMaxMeshletTaskWorkCount = kMaxMeshletCount / kMeshWorkGroupSize;

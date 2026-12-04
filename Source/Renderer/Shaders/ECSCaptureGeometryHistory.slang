@@ -3,21 +3,15 @@ import IFlags;
 import IGPUScene;
 
 ByteAddressBuffer dynamicPrimitives;
-struct Capture
-{
-    uint vertices, vertexCount, vertexStride;
-    uint leaves, leafCount;
-    uint destination, state;
-};
-[[vk::push_constant]] Capture pc;
+[[vk::push_constant]] GSHistoryCapture pc;
 
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void main(uint id : SV_DispatchThreadID)
 {
     if (id == 0u)
-        GSStorePrimitive<uint>(dynamicPrimitives, pc.destination, pc.state);
-    if (pc.state != uint(GSGeometryHistoryState.Captured))
+        GSStorePrimitive<uint>(dynamicPrimitives, pc.destination, uint(pc.state));
+    if (pc.state != GSGeometryHistoryState.Captured)
         return;
     uint positions = pc.destination + 4u;
     const uint stride = 65535u * 64u;

@@ -1,9 +1,9 @@
 import ICommon;
+#include "ViewParams.h"
 
 uniform UBO globalParams;
 Texture2D<float> sceneDepth;
-struct Guide { float4 centerAndFocus, halfRight, halfUp; };
-[[vk::push_constant]] Guide guide;
+[[vk::push_constant]] FocusGuidePush guide;
 
 struct Vertex
 {

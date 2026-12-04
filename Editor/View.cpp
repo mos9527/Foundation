@@ -8,18 +8,7 @@
 
 namespace Editor
 {
-    // Mirrors Display in EditorDisplay.slang.
-    struct DisplayPush
-    {
-        float4 outline, grid;
-        uint32_t selected, diagnostic, displayTexture, encodeDebugSrgb;
-        uint32_t colorSource; // 0 = raw AOVs, 1 = filtered AOVs, 2 = composed scene color.
-        float bloomIntensity;
-        Postprocess::UberSettings settings;
-        float matcapBrightness;
-    };
-    static_assert(offsetof(DisplayPush, settings) == 56 && offsetof(DisplayPush, matcapBrightness) == 112 &&
-                  sizeof(DisplayPush) == 116);
+
     bool CameraView::Supports(Display mode) const
     {
         switch (mode)
@@ -449,13 +438,13 @@ namespace Editor
                 g->BindBufferUniform(p, out.globalUBO, RHIPipelineStageBits::ComputeShader, "globalParams");
                 g->BindBufferStorageRead(p, pickVolumes, RHIPipelineStageBits::ComputeShader, "volumes");
                 g->BindBufferUnordered(p, readback, RHIPipelineStageBits::ComputeShader, "result");
-                g->BindPushConstant(p, RHIShaderStageBits::Compute, 0, 3 * sizeof(uint32_t));
+                g->BindPushConstant(p, RHIShaderStageBits::Compute, 0, sizeof(PickPush));
             },
             [this](PassHandle p, Renderer* g, RHICommandList* cmd)
             {
                 if (pickX < 0)
                     return;
-                uint32_t pick[] = {uint32_t(pickX), uint32_t(pickY), uint32_t(pickVolumeBounds)};
+                PickPush pick{{uint32_t(pickX), uint32_t(pickY)}, uint32_t(pickVolumeBounds)};
                 g->CmdSetPipeline(p, cmd);
                 g->CmdSetPushConstant(p, cmd, RHIShaderStageBits::Compute, 0, pick);
                 g->CmdDispatch(p, cmd, {1, 1, 1});

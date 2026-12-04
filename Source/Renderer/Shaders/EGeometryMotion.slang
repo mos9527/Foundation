@@ -44,8 +44,8 @@ Varying vertMain(uint vertexID : SV_VertexID)
     bool valid = GSPreviousPosition(dynamicPrimitives, historyOffset, index, current, previous);
     current = inst.rotation.rotate(current * inst.scale) + inst.transform;
     let pose = GSPreviousInstancePose(previousPoses, globalParams.previousPoses, pc.instanceIndex);
-    valid = valid && pose.state != uint(GSInstanceMotionState.NewInstance);
-    previous = pose.state == uint(GSInstanceMotionState.Moving) ? GSTransformPreviousPoint(pose, previous)
+    valid = valid && pose.state != GSInstanceMotionState.NewInstance;
+    previous = pose.state == GSInstanceMotionState.Moving ? GSTransformPreviousPoint(pose, previous)
         : inst.rotation.rotate(previous * inst.scale) + inst.transform;
     Varying output;
     output.current = mul(globalParams.proj, mul(globalParams.view, float4(current, 1)));

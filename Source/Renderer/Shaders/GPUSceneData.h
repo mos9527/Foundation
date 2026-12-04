@@ -1,0 +1,111 @@
+#pragma once
+#include "../../Core/ShaderInterop.h"
+#ifdef __cplusplus
+#include "Flags.h"
+#include <Math/Math.hpp>
+#include <cstdint>
+using Foundation::Math::float3;
+using Foundation::Math::quat;
+#endif
+
+FND_GPU_CONST uint32_t kGSInstanceTypeMesh = 0u;
+FND_GPU_CONST uint32_t kGSInstanceTypeCurve = 1u;
+FND_GPU_CONST uint32_t kGSInstanceTypeMask = 0xFFu;
+FND_GPU_CONST uint32_t kLightSelectionClusterBit = 1u << 31u;
+FND_GPU_CONST uint32_t kLightSelectionIndexMask = ~kLightSelectionClusterBit;
+
+FND_GPU_PUBLIC struct GSOffsetCount
+{
+    FND_GPU_PUBLIC uint32_t offset FND_GPU_DEFAULT(0u);
+    FND_GPU_PUBLIC uint32_t count FND_GPU_DEFAULT(0u);
+};
+
+#ifdef __cplusplus
+#pragma pack(push, 1)
+#endif
+FND_GPU_PUBLIC struct GSMesh
+{
+    FND_GPU_PUBLIC GSOffsetCount vertices; // Absolute byte offset + count in primitive pages (FVertex / FQVertex).
+    FND_GPU_PUBLIC GSOffsetCount indices; // LOD0 uint32_t indices.
+    FND_GPU_PUBLIC GSOffsetCount groups; // FLODGroup
+    FND_GPU_PUBLIC GSOffsetCount meshlets; // FMeshlet
+    FND_GPU_PUBLIC uint32_t meshletVtxOffset;
+    FND_GPU_PUBLIC uint32_t meshletTriOffset;
+    FND_GPU_PUBLIC uint32_t meshletGlobalIndex;
+    FND_GPU_PUBLIC GSOffsetCount emissiveMeshlets;
+    FND_GPU_PUBLIC GSOffsetCount emissiveAliases;
+    FND_GPU_PUBLIC GSOffsetCount emissivePrimitiveMap;
+    FND_GPU_PUBLIC float3 boundsCenter;
+    FND_GPU_PUBLIC float3 boundsExtent;
+    FND_GPU_PUBLIC uint32_t historyOffset FND_GPU_DEFAULT(UINT32_MAX);
+};
+
+FND_GPU_PUBLIC struct GSInstance
+{
+    // T * R * S in glTF order.
+    FND_GPU_PUBLIC float3 transform FND_GPU_DEFAULT(0);
+    FND_GPU_PUBLIC quat rotation FND_GPU_DEFAULT(quat(0, 0, 0, 1));
+    FND_GPU_PUBLIC float3 scale FND_GPU_DEFAULT(1);
+    FND_GPU_PUBLIC uint32_t resourceOffset FND_GPU_DEFAULT(UINT32_MAX); // Virtual mesh/curve header byte offset.
+    FND_GPU_PUBLIC uint32_t materialIndex FND_GPU_DEFAULT(0u);
+    FND_GPU_PUBLIC uint32_t resourceIndex FND_GPU_DEFAULT(UINT32_MAX); // CPU-side geometry index for diagnostics.
+    // Geometry kind in the low byte. EndScene clears Opaque for transmissive materials.
+    FND_GPU_PUBLIC uint32_t type FND_GPU_DEFAULT(kGSInstanceTypeMesh);
+    FND_GPU_PUBLIC uint32_t emissiveClusterOffset FND_GPU_DEFAULT(UINT32_MAX);
+};
+
+FND_GPU_PUBLIC struct GSInstancePose
+{
+    FND_GPU_PUBLIC float3 transform FND_GPU_DEFAULT();
+    FND_GPU_PUBLIC quat rotation FND_GPU_DEFAULT(quat(0, 0, 0, 1));
+    FND_GPU_PUBLIC float3 scale FND_GPU_DEFAULT(1);
+    FND_GPU_PUBLIC GSInstanceMotionState state FND_GPU_DEFAULT();
+};
+
+FND_GPU_PUBLIC struct GSEmissiveCluster
+{
+    FND_GPU_PUBLIC uint32_t instanceIndex;
+    FND_GPU_PUBLIC uint32_t meshletIndex;
+    FND_GPU_PUBLIC uint32_t aliasOffset;
+    FND_GPU_PUBLIC uint32_t triCount;
+    FND_GPU_PUBLIC float flux;
+    FND_GPU_PUBLIC float3 origin;
+    FND_GPU_PUBLIC float3 extent;
+};
+
+FND_GPU_PUBLIC struct GSCurveSet
+{
+    FND_GPU_PUBLIC GSOffsetCount vertices; // FCurveDOTSVertex
+    FND_GPU_PUBLIC GSOffsetCount indices; // uint32_t, 12 indices per leaf
+    FND_GPU_PUBLIC GSOffsetCount leaves; // FCurveLeaf
+    FND_GPU_PUBLIC uint32_t historyOffset FND_GPU_DEFAULT(UINT32_MAX);
+};
+#ifdef __cplusplus
+#pragma pack(pop)
+#endif
+
+// Push constants for the pre-update snapshot of one tracked allocation.
+FND_GPU_PUBLIC struct GSHistoryCapture
+{
+    FND_GPU_PUBLIC uint32_t vertices, vertexCount, vertexStride;
+    FND_GPU_PUBLIC uint32_t leaves, leafCount;
+    FND_GPU_PUBLIC uint32_t destination;
+    FND_GPU_PUBLIC GSGeometryHistoryState state;
+};
+
+FND_GPU_PUBLIC struct LightBVHRefitPush
+{
+    FND_GPU_PUBLIC uint32_t firstNodeOffset;
+    FND_GPU_PUBLIC uint32_t nodeCount;
+};
+
+#ifdef __cplusplus
+static_assert(sizeof(LightBVHRefitPush) == 8);
+static_assert(sizeof(GSOffsetCount) == 8);
+static_assert(sizeof(GSMesh) == 96);
+static_assert(sizeof(GSInstance) == 60);
+static_assert(sizeof(GSInstancePose) == 44);
+static_assert(sizeof(GSEmissiveCluster) == 44);
+static_assert(sizeof(GSCurveSet) == 28);
+static_assert(sizeof(GSHistoryCapture) == 28);
+#endif

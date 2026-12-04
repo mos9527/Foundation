@@ -126,11 +126,7 @@ void BuildGPUSceneAccelerationStructureUpdatePass(Renderer* renderer, RendererRe
 
 void BuildGPUSceneLightBVHRefitPasses(Renderer* renderer, RendererResources& resources, ResourceHandle ubo)
 {
-    struct LightBVHRefitPush
-    {
-        uint32_t firstNodeOffset;
-        uint32_t nodeCount;
-    };
+
     auto* scene = resources.scene;    
     renderer->CreatePass(
         "GPUScene Light BVH Refit Leaves", RHIDeviceQueueType::Compute, 0u,

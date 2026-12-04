@@ -1,17 +1,12 @@
 #pragma once
 #include <Math/Math.hpp>
 #include <RenderCore/Renderer.hpp>
+#include "Shaders/ComputeParams.h"
 namespace Foundation::RenderUtils
 {
     using namespace RenderCore;
     using namespace Math;
-#pragma pack(push,1)
-    struct CSClearBufferData
-    {
-        float4 color;
-        uint32_t w, h;
-    };
-#pragma pack(pop)
+
     inline PassHandle createCSClearBackBuffer(Renderer* r, StringView name, float4 clearColor = {})
     {
         return r->CreatePass(
