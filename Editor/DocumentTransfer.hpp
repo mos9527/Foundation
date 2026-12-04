@@ -1,0 +1,195 @@
+#pragma once
+#include "DocumentCodec.hpp"
+
+namespace Editor::DocumentIO
+{
+    template <class A, class... T>
+    void OptionalSource(A& a, String& id, T&... rest)
+    {
+        if constexpr (requires { a.source(id, rest...); })
+            a.source(id, rest...);
+        else if constexpr (std::is_same_v<A, Reader>)
+        {
+            if (!a.bytes.empty())
+                a.group("asset source", [&] { a(id, rest...); });
+        }
+        else if (!id.empty())
+            a.group("asset source", [&] { a(id, rest...); });
+    }
+    template <class A>
+    void Transfer(A& a, Section section, SceneData& s, size_t i, bool frozen = false)
+    {
+#define DOC_VALUES(...) a.named(#__VA_ARGS__, __VA_ARGS__)
+        switch (section)
+        {
+        case Section::Settings:
+            DOC_VALUES(s.name, s.environment, s.environmentTint, s.environmentPower, s.environmentAzimuth, s.exposure,
+                       s.sdrView, s.sdrViewLUT, s.useEnvironmentMap, s.emissiveNEE);
+            OptionalSource(a, s.environmentAsset);
+            break;
+        case Section::Order:
+            a.group("order", [&] { a.array(s.order); });
+            break;
+        case Section::Nodes:
+            {
+                auto& n = s.nodes[i];
+                DOC_VALUES(n.name, n.parent, n.rest.position, n.rest.rotation, n.rest.scale, n.origin,
+                           n.animationTranslationOffset, n.animationRotationOffset, n.animationScaleFactor, n.joint,
+                           n.visible, frozen);
+                // A surviving skin can reference the last world matrix of a deleted joint.
+                a.group("world",
+                        [&]
+                        {
+                            if (frozen)
+                                a(n.world);
+                        });
+                DOC_VALUES(n.tag);
+                break;
+            }
+        case Section::Components:
+            {
+                auto& c = s.components[i];
+                DOC_VALUES(c.owner, c.type);
+                a.group("fields",
+                        [&]
+                        {
+                            a.list(c.fields,
+                                   [&](ScriptField& f)
+                                   {
+                                       DOC_VALUES(f.name, f.type);
+                                       switch (f.type)
+                                       {
+                                       case ScriptFieldType::Boolean:
+                                           a.named("value", f.boolean);
+                                           break;
+                                       case ScriptFieldType::Number:
+                                           a.named("value", f.number);
+                                           break;
+                                       case ScriptFieldType::String:
+                                           a.named("value", f.text);
+                                           break;
+                                       default:
+                                           a.named("value", f.target);
+                                           break;
+                                       }
+                                   });
+                        });
+                if (c.type == "LuaBehaviour")
+                {
+                    // Earlier packages could use this type name without an attached Lua source.
+                    if constexpr (std::is_same_v<A, Reader>)
+                    {
+                        if (a.bytes.empty())
+                            break;
+                    }
+                    DOC_VALUES(c.scriptAsset, c.scriptName, c.scriptSource);
+                }
+                break;
+            }
+        case Section::Skins:
+            a.group("joints", [&] { a.array(s.skins[i].joints); });
+            a.group("inverseBind", [&] { a.array(s.skins[i].inverseBind); });
+            break;
+        case Section::Materials:
+            {
+                auto& m = s.materials[i];
+                a.group("name", [&] { a(s.materialNames[i]); });
+                DOC_VALUES(m.baseColorTexture, m.emissiveTexture, m.metallicRoughnessTexture, m.normalTexture,
+                           m.normalScale, m.transmissionTexture, m.specularTexture, m.specularColorTexture,
+                           m.anisotropyTexture, m.sheenColorTexture, m.sheenRoughnessTexture, m.clearcoatTexture,
+                           m.clearcoatRoughnessTexture, m.baseColorFactor, m.emissiveFactor, m.metallicFactor,
+                           m.roughnessFactor, m.transmissionFactor, m.ior, m.specularFactor, m.specularColorFactor,
+                           m.anisotropyStrength, m.anisotropyRotation, m.sheenColorFactor, m.sheenRoughnessFactor,
+                           m.clearcoatFactor, m.clearcoatRoughnessFactor, m.subsurfaceFactor, m.subsurfaceScale,
+                           m.subsurfaceColor, m.subsurfaceRadius, m.shaderBlockID, m.hairBetaM, m.hairBetaN,
+                           m.hairAlpha);
+                break;
+            }
+        case Section::Textures:
+            {
+                auto& texture = s.textures[i];
+                DOC_VALUES(texture.name, texture.opaqueAlpha);
+                OptionalSource(a, texture.assetID, texture.sourceRevision);
+                if (!texture.assetID.empty())
+                    OptionalSource(a, texture.part);
+                break;
+            }
+        case Section::Meshes:
+            {
+                auto& mesh = s.meshes[i];
+                DOC_VALUES(mesh.node, mesh.skin);
+                OptionalSource(a, mesh.assetID, mesh.part, mesh.geometryRevision);
+                break;
+            }
+        case Section::Instances:
+            {
+                auto& v = s.instances[i];
+                DOC_VALUES(v.node, v.mesh, v.material, v.motionID);
+                break;
+            }
+        case Section::Volumes:
+            {
+                auto& v = s.volumes[i];
+                DOC_VALUES(v.node, v.source, v.grid, v.maxResolution, v.bakedGrid);
+                a.group("grids", [&] { a.list(v.grids, [&](auto& grid) { a(grid); }); });
+                auto& m = v.medium;
+                DOC_VALUES(m.boundsMin, m.boundsMax, m.maxDensity, m.densityScale, m.albedo, m.anisotropy,
+                           m.emissionColor);
+                break;
+            }
+        case Section::Cameras:
+            {
+                auto& c = s.cameras[i];
+                auto& l = c.lens;
+                DOC_VALUES(c.node, c.fov, c.nearClip, c.projection, c.orthoHalfSize, c.farClip, l.dof, l.sensor,
+                           l.fstop, l.focus, l.blades, l.bladeRotation, l.apertureRatio);
+                break;
+            }
+        case Section::Lights:
+            {
+                auto& item = s.lights[i];
+                auto& l = item.light;
+                DOC_VALUES(item.node, l.flags, l.color, l.power, l.position, l.direction, l.params, l.dpdu, l.dpdv,
+                           item.normalizePower, item.intensityScale);
+                break;
+            }
+        case Section::Clips:
+            {
+                auto& c = s.clips[i];
+                DOC_VALUES(c.name, c.start, c.end);
+                a.group("channels",
+                        [&]
+                        {
+                            a.list(c.channels,
+                                   [&](Channel& ch)
+                                   {
+                                       DOC_VALUES(ch.documentID, ch.node, ch.path, ch.interpolation);
+                                       a.group("times", [&] { a.array(ch.times); });
+                                       a.group("values", [&] { a.array(ch.values); });
+                                   });
+                        });
+                break;
+            }
+        case Section::Tracks:
+            {
+                auto& t = s.tracks[i];
+                DOC_VALUES(t.name, t.mute);
+                a.group("strips",
+                        [&]
+                        {
+                            a.list(t.strips,
+                                   [&](Strip& v)
+                                   {
+                                       DOC_VALUES(v.documentID, v.clip, v.start, v.end, v.clipStart, v.clipEnd, v.rate,
+                                                  v.influence, v.cyclic);
+                                   });
+                        });
+                break;
+            }
+        default:
+            break;
+        }
+    }
+
+#undef DOC_VALUES
+} // namespace Editor::DocumentIO

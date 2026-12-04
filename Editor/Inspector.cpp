@@ -1343,6 +1343,8 @@ namespace Editor
                     w.AlignSelectedToView();
                 ImGui::EndDisabled();
             }
+            if (sections.Show("Components", "physics collider rigid body lua behaviour script"))
+                w.DrawAttachments(n.documentID);
         }
 
         void AnimationProperties(Workspace& w, Sections& sections)

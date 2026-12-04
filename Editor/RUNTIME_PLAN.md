@@ -6,7 +6,7 @@ Build toward an editable Example that someone can open, change, play, and run in
 
 **First patch.** Move a light with the existing transform gizmo. Show the movement in every viewport during the drag. On release, add one **Move Light** entry to the document's history. Undo and Redo must reproduce the two authored transforms. Escape must cancel the drag. This exercises a real editing path before migrating the rest of the Editor.
 
-The native Editor now tracks authored edits separately from the frame loop's pose updates. Playing or scrubbing an animation leaves the saved checkpoint intact. A `.fndoc` stores authored records, persistent IDs, and one copy of each shared mesh or texture payload. Version 2 adds an optional node tag. Version 1 files open with empty tags. Save As creates an editable document from an imported scene. Reopening it starts a fresh history. [Document history](Document.cpp) · [Save and Open](DocumentFile.cpp)
+The native Editor now tracks authored edits separately from the frame loop's pose updates. Playing or scrubbing an animation leaves the saved checkpoint intact. A `.fndoc` stores authored records, persistent IDs, and one copy of each shared mesh or texture payload. Legacy binary version 2 added an optional node tag. Binary version 1 files open with empty tags. Save As creates an editable document from an imported scene. Reopening it starts a fresh history. [Document history](Document.cpp) · [Save and Open](DocumentFile.cpp)
 
 | Command | Windows and Linux | macOS |
 | --- | --- | --- |
@@ -98,7 +98,7 @@ Read an instance with `ctx.object:component("demo.cue")` or `ctx.selection:compo
 
 Pass a checked handle to `tx:set` to bind a target, or `nil` to clear it. Get a scene asset with `ctx.document:asset("Clip", 1)`. Indices start at one. The binding stores its persistent ID, and `asset:index()` gives its current index. A tagged node snapshot from `ctx.document:nodes(tag)` also carries a callback-scoped `object` handle. A bound light's `light:node()` returns its evaluated node snapshot once the light has been published.
 
-Reading a missing or unbound target returns `nil, diagnostic`. The diagnostic identifies the component type, field, owning node ID, and expected target type. Version 3 `.fndoc` files store component instances and typed references independently of Lua. Opening versions 1 and 2 yields no script components. Appending a document remaps its internal references to the new copies. [Document codec](Document.cpp) · [Package tests](Tests/ScriptPackage.cpp)
+Reading a missing or unbound target returns `nil, diagnostic`. The diagnostic identifies the component type, field, owning node ID, and expected target type. Binary version 3 `.fndoc` files store component instances and typed references independently of Lua. Opening versions 1 and 2 yields no script components. Appending a document remaps its internal references to the new copies. [Document codec](Document.cpp) · [Package tests](Tests/ScriptPackage.cpp)
 
 ### Testing Lua in the Console
 
@@ -143,7 +143,7 @@ Play instantiates mutable node and component records from the current document s
 
 Try **Add → Tri-Light Rig**, edit the bound key light’s power, then press **F5**. In the Game view, **Space** fades the key light over one second. Press it again to bring the light back up. Pause and Step through the fade, or Stop and inspect the unsaved power value. Re-entering Play starts a fresh cue. [Tri-Light runtime script](Data/Packages/TriLight/runtime.lua)
 
-For the playable example, start in an empty scene, choose **Add → Marble Course**, and press **F5**. Steer with **WASD**, go around the center bumper and roll onto the green pad. **R** resets the marble. The board, bumpers, marble, goal, light and camera are ordinary editable scene objects. The course can be saved as a Foundation document and reopened. [Course script](Data/Packages/Marble/runtime.lua)
+For the playable example, start in an empty scene, choose **Add → Marble Course**, and press **F5**. Steer with **WASD**, go around the center bumper and roll onto the green pad. **R** resets the marble. The board, bumpers, marble, goal, light and camera are ordinary editable scene objects. The course can be saved as a Foundation document and reopened. [Marble controller](Data/Packages/Marble/MarbleController.lua) · [Finish zone](Data/Packages/Marble/FinishZone.lua)
 
 An active Editor package can supply a sibling `runtime.lua`. A node tagged `runtime:Marble` also requests the installed `Packages/Marble/runtime.lua`. Names accept ASCII letters, digits, underscores and hyphens. Play loads each requested entry once in its own VM with package-local `require`. All entries share one session clock, input action map and physics world. Import the runtime API with `require("foundation")`.
 
@@ -157,13 +157,51 @@ An active Editor package can supply a sibling `runtime.lua`. A node tagged `runt
 | `body:position()`, `body:velocity()` | Read three world-space numbers. On a dynamic body, `body:set_velocity(x, y, z)` sets linear velocity and `body:reset()` restores its starting pose and clears linear and angular velocity. |
 | `set_status(text)` | Show the gameplay objective or completion message in the Game toolbar. |
 
+### Project Lua behaviours and physics components
+
+Select a node and open **Properties → Object → Components → Add Component**. A node can hold one BoxCollider or SphereCollider, one optional RigidBody, and any number of Lua Behaviour attachments. A collider alone is static. Size is local to the node and its evaluated world scale sizes the collider. A dynamic RigidBody needs a collider on the same node. Enable **is_trigger** to report overlaps while other bodies pass through.
+
+Import a `.lua` file in Assets or copy it into the source folder and click **Refresh**. Choose the script under **Add Component → Lua Behaviour**. **Open Script** opens the source for editing. **Refresh Fields** picks up changed declarations and preserves matching field names and types. Stop and Play to run saved code. Each attachment owns its field values, component ID and Lua instance table. Project behaviours share one Play VM. A chunk returns a prototype table and can import the native `foundation` module. Number, string and boolean defaults and `{type="Node"}` references define Inspector fields.
+
+```lua
+local game = require("foundation")
+return {
+    fields = { marble = {type = "Node"}, speed = 5 },
+    start = function(self)
+        self.body = assert(game.body(self.marble))
+    end,
+    fixed_update = function(self, dt)
+        -- self.node is the owning node's persistent ID.
+    end
+}
+```
+
+Bodies are created before any behaviour starts. Fixed updates run in scene and attachment order before Jolt steps. After pose publication the host delivers `on_trigger_enter(self, other)`, `on_trigger_exit(self, other)`, `on_collision_enter(self, hit)` and `on_collision_exit(self, other)` to behaviours on the participating nodes. A static sensor reports contacts with awake bodies. Use an active kinematic sensor to detect sleeping bodies too. Other is a node ID. A hit carries `other`, `point` and `normal` (toward the other body). Repeated identical input registrations share one action. A failing callback stops Play and identifies the attachment in the Console.
+
+Editor package transactions use `tx:add_component(node, "BoxCollider")`, `tx:add_component(node, "RigidBody")`, or `tx:add_component(node, "LuaBehaviour", asset_id)`. They return the attachment handle for field edits. Adding a Marble Course installs editable MarbleController.lua and FinishZone.lua in the project's `Assets/Scripts/` folder (or the configured source folder's `Scripts/` directory) and wires its local object references. A loose document embeds its behaviours, and creating an asset library materializes their source files. Existing scenes using the Marble runtime tag still load their package.
+
+### Editable scene documents
+
+Save writes UTF-8 JSON in the existing `.fndoc` extension. Binary Foundation documents still open, and the next Save writes JSON. This minimal project uses an Assets directory beside the document.
+
+```json
+{
+  "format": "Foundation Scene",
+  "version": 1,
+  "assetFolder": "Assets",
+  "nodes": [{ "id": 1, "name": "Subject", "position": [0, 1, 0] }]
+}
+```
+
+Scene records, transforms, fields and stable bindings are text. Omitted properties take their scene defaults. Array indices address hierarchy and renderer rows, and component owners and Node field values use persistent IDs. Linked resources use asset IDs. Embedded mesh and image payloads use hexadecimal data so loose scenes stay self-contained.
+
 ### Cooking a desktop scene
 
 Choose **File → Cook Desktop Scene…** to export the current document, including unsaved edits, in the background. For a saved document, run `SceneCooker input.fndoc output.fscn`. Open the result with **File → Open scene…** or pass it to the Editor executable. Opening a cook starts a fresh document. Save As writes an editable `.fndoc`. [Cooker CLI](SceneCooker.cpp) · [Export and load](DocumentFile.cpp)
 
-The desktop Vulkan profile writes an `FSCN` v30 header, a `PCVK` target identifier, versioned scene records and deduplicated mesh and texture payloads. Persistent IDs, animation, runtime tags and typed component bindings survive export. Rigid geometry carries packed vertices, indexed triangles, meshlets and emissive sampling tables. Curves carry their packed render geometry and leaves. Skinned meshes retain the full-precision inputs used to deform them at runtime. [Geometry streams](CookedGeometry.cpp)
+The desktop Vulkan profile writes an `FSCN` v31 header and accepts v30 scenes. The file contains a `PCVK` target identifier, versioned scene records and deduplicated mesh and texture payloads. Persistent IDs, animation, runtime tags and typed component bindings survive export. Rigid geometry carries packed vertices, indexed triangles, meshlets and emissive sampling tables. Curves carry their packed render geometry and leaves. Skinned meshes retain the full-precision inputs used to deform them at runtime. [Geometry streams](CookedGeometry.cpp)
 
-The cooker converts ordinary 2D RGBA8 textures to BC7, preserving linear or sRGB interpretation and the existing mip chain. Other texture formats, HDR environments and volume densities keep their representation. The Editor can open the exported scene independently of its source files. Play currently resolves runtime Lua packages from the Editor installation.
+The cooker converts ordinary 2D RGBA8 textures to BC7, preserving linear or sRGB interpretation and the existing mip chain. Other texture formats, HDR environments and volume densities keep their representation. The Editor can open the exported scene independently of its source files. The cook embeds attached project behaviour sources. Legacy package entry points resolve from the Editor installation.
 
 ### Working with project assets
 
@@ -185,6 +223,8 @@ Forest/
 **Import…** copies a model and its external dependencies into the source folder, or registers a texture or HDR environment. Select a model and choose **Add to scene** in Properties. For an HDR image choose **Use environment**. Files copied into the source folder manually appear after **Refresh**. Select an asset to reimport it or change its texture mip setting. Model reimport updates matching primitives on existing instances and preserves authored scene structure. Add the model again to instantiate its current hierarchy.
 
 Share the document and the entire source folder, including `.meta` files and glTF buffers. Move each source together with its sidecar to preserve its ID. The document references linked meshes and textures by ID and embeds procedural or unlinked resources. Saving into another directory writes a self-contained editable document.
+
+Run `Editor --batchmode path/to/project.fndoc` to scan all project assets and populate Library headlessly. Batch mode checks Lua syntax and returns zero on success, one for project or import errors, and two for invalid arguments.
 
 The Editor and desktop cooker reuse content-keyed mesh data, decoded images, BC7 textures and filtered environment lighting under one root `Library/`. The PC Vulkan profile and its cache version have their own subdirectory. Removing `Library/` causes the next open or import to regenerate the products it needs. Streaming and standalone Player packaging remain future work. [Asset catalog and cache](ProjectLibrary.cpp) · [Assets panel](AssetsPanel.cpp)
 

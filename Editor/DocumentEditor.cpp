@@ -145,15 +145,26 @@ namespace Editor
             if (ec) { error = Format("Cannot resolve the project directory: {}", ec.message()); return; }
         }
         auto snapshot = history.Current();
+        std::vector<ScriptComponent> portableComponents;
         if (portable)
         {
             SceneData detached;
             if (!DecodeDocument(snapshot, detached)) { error = "Could not create portable document."; return; }
             for (auto& mesh : detached.meshes) mesh.assetID.clear();
             for (auto& texture : detached.textures) texture.assetID.clear();
+            for (auto& c : detached.components)
+                if (c.type == "LuaBehaviour" && !c.scriptAsset.empty())
+                {
+                    if (!library->ReadScript(c.scriptAsset, c.scriptName, c.scriptSource, error))
+                        return;
+                    c.scriptAsset.clear();
+                }
+            portableComponents = detached.components;
             detached.environmentAsset.clear();
             uint64_t next = 1;
-            CaptureDocument(detached, next, snapshot, Fields(Section::Meshes) | Fields(Section::Textures) | Fields(Section::Settings));
+            CaptureDocument(detached, next, snapshot,
+                            Fields(Section::Meshes) | Fields(Section::Textures) | Fields(Section::Settings) |
+                                Fields(Section::Components));
         }
         if (SaveDocumentFile(path, snapshot, error, portable ? String{} : scene->assetFolder))
         {
@@ -161,13 +172,17 @@ namespace Editor
             documentPath = path;
             if (portable)
             {
+                history.EmbedHistoricalScripts(*library);
                 library.reset();
                 selectedAsset.clear();
+                scene->components = std::move(portableComponents);
                 scene->assetFolder.clear();
                 scene->environmentAsset.clear();
                 for (auto& m : scene->meshes) m.assetID.clear();
                 for (auto& t : scene->textures) t.assetID.clear();
-                history.Commit(*scene, "Detach project sources", Fields(Section::Settings) | Fields(Section::Meshes) | Fields(Section::Textures));
+                history.Commit(*scene, "Detach project sources",
+                               Fields(Section::Settings) | Fields(Section::Meshes) | Fields(Section::Textures) |
+                                   Fields(Section::Components));
             }
             history.MarkSaved();
             UpdateDocumentTitle();

@@ -30,7 +30,9 @@ namespace Editor
                 diagnostic = "Could not locate runtime.lua: " + ec.message();
         }
         auto packages = std::filesystem::u8path(app->ResolveRelativePathBase("Data/Editor/Packages").c_str());
-        if (!diagnostic.empty() || !next->session.Start(history.Current(), entry.empty() ? nullptr : entry.c_str(), diagnostic, packages))
+        if (!diagnostic.empty() ||
+            !next->session.Start(history.Current(), entry.empty() ? nullptr : entry.c_str(), diagnostic, packages,
+                                 library.get()))
         {
             error = diagnostic.c_str();
             LOG(Editor, LogError, "Play startup: {}", diagnostic);

@@ -2,6 +2,7 @@
 #include <Core/JobSystem.hpp>
 #include <Math/Math.hpp>
 #include <cstdint>
+#include <vector>
 
 namespace Foundation::Physics
 {
@@ -92,6 +93,14 @@ namespace Foundation::Physics
         PhysicsActivation activation{PhysicsActivation::Activate};
         float3 linearVelocity{0.0f, 0.0f, 0.0f};
         float3 angularVelocity{0.0f, 0.0f, 0.0f};
+        bool sensor{};
+    };
+
+    struct PhysicsContact
+    {
+        PhysicsBodyHandle first, second;
+        float3 point{}, normal{}; // Normal points from first toward second.
+        bool sensor{}, entered{};
     };
 
     struct PhysicsRayDesc
@@ -139,6 +148,8 @@ namespace Foundation::Physics
         [[nodiscard]] PhysicsStatus AddImpulse(PhysicsBodyHandle handle, float3 const& impulse);
         [[nodiscard]] PhysicsStatus RayCast(PhysicsRayDesc const& ray, PhysicsRayHit& outHit) const;
 
+        void EnableContactEvents();
+        std::vector<PhysicsContact> TakeContacts();
         [[nodiscard]] PhysicsStatus Step(float deltaSeconds, int collisionSteps = 1);
         void OptimizeBroadPhase();
 

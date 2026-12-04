@@ -123,6 +123,10 @@ int main(int argc, char** argv)
     SceneData reopened;
     CHECK_MSG(LoadDocumentFile(packedDoc.c_str(), reopened, error), "{}", error);
     CHECK(reopened.textures[0].part == packed.textures[0].part && reopened.textures[0].image->bytes[0] == 42);
+    CHECK_MSG(library->CookAssets(error), "{}", error);
+    for (auto extension : {".mesh", ".bc7", ".lighting"})
+        CHECK(std::ranges::any_of(fs::directory_iterator(output / "PCVK-v1"),
+                                  [&](auto& file) { return file.path().extension() == extension; }));
     fs::rename(root / "Art", root / "Hidden sources");
     SceneData player;
     CHECK(LoadCookedScene(cooked.c_str(), player, error) && player.meshes[0].assetID.empty() &&

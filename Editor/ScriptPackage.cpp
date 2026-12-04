@@ -1,9 +1,10 @@
 #include "ScriptPackage.hpp"
-#include "LuaLog.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include "Behaviour.hpp"
+#include "LuaLog.hpp"
 
 namespace Editor
 {
@@ -519,7 +520,8 @@ namespace Editor
             if (!host.registering)
                 return luaL_error(L, "declare components on package load");
             const char* type = Name(L, 1);
-            if (!std::strcmp(type, "Light") ||
+            if (!std::strcmp(type, "Light") || IsCollider(type) || std::string_view(type) == "RigidBody" ||
+                std::string_view(type) == "LuaBehaviour" ||
                 std::ranges::find(host.schemas, type, &ScriptComponent::type) != host.schemas.end())
                 return luaL_error(L, "duplicate component type '%s'", type);
             luaL_checktype(L, 2, LUA_TTABLE);
@@ -549,11 +551,35 @@ namespace Editor
             auto owner = ObjectID(L, 2);
             const char* type = Name(L, 3);
             auto schema = std::ranges::find(host.schemas, type, &ScriptComponent::type);
-            if (schema == host.schemas.end())
-                return luaL_error(L, "undeclared component '%s'", type);
-            if (FindComponent(host, owner, type))
+            bool behaviour = std::string_view(type) == "LuaBehaviour";
+            if (IsCollider(type) &&
+                (FindComponent(host, owner, "BoxCollider") || FindComponent(host, owner, "SphereCollider")))
+                return luaL_error(L, "object already has a collider");
+            if (!behaviour && FindComponent(host, owner, type))
                 return luaL_error(L, "object already has component '%s'", type);
-            auto& c = host.edits.back().added.emplace_back(*schema);
+            if (behaviour && (!host.context->library || !lua_isstring(L, 4)))
+                return luaL_error(L, "LuaBehaviour requires a project script asset ID");
+            if (schema == host.schemas.end() && !behaviour && !IsCollider(type) &&
+                std::string_view(type) != "RigidBody")
+                return luaL_error(L, "undeclared component '%s'", type);
+            bool ok = true;
+            {
+                ScriptComponent added;
+                if (behaviour)
+                {
+                    String error;
+                    ok = MakeBehaviour(*host.context->library, lua_tostring(L, 4), added, error);
+                    if (!ok)
+                        lua_pushstring(L, error.c_str());
+                }
+                else
+                    added = schema == host.schemas.end() ? PhysicsComponent(type) : *schema;
+                if (ok)
+                    host.edits.back().added.push_back(std::move(added));
+            }
+            if (!ok)
+                return lua_error(L);
+            auto& c = host.edits.back().added.back();
             c.owner = owner;
             c.documentID = host.history->AllocateID();
             Push(L, componentType, DocumentRef{host.context->generation, c.documentID});
@@ -697,12 +723,17 @@ namespace Editor
             case ScriptFieldType::Number:
                 luaL_checktype(L, 4, LUA_TNUMBER);
                 number = lua_tonumber(L, 4);
+                if (IsCollider(c.type) && !(number > 0 && number <= std::numeric_limits<float>::max() / 2))
+                    return luaL_error(L, "collider size must be finite and positive");
                 if (!std::isfinite(number))
                     return luaL_error(L, "%s.%s requires a finite number", c.type.c_str(), f.name.c_str());
                 break;
             case ScriptFieldType::String:
                 luaL_checktype(L, 4, LUA_TSTRING);
                 text = lua_tolstring(L, 4, &size);
+                if (c.type == "RigidBody" && std::string_view(text, size) != "static" &&
+                    std::string_view(text, size) != "dynamic" && std::string_view(text, size) != "kinematic")
+                    return luaL_error(L, "unknown rigid body motion");
                 if (std::memchr(text, 0, size))
                     return luaL_error(L, "%s.%s contains a NUL character", c.type.c_str(), f.name.c_str());
                 break;

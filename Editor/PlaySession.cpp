@@ -44,6 +44,7 @@ namespace Editor
         bind("down", Down);
         bind("set_status", SetStatus);
         bind("on_tick", OnTick);
+        bind("body", NodeBody);
         bind("bound_lights", BoundLights);
         InstallPhysics(L);
         lua_setfield(L, -2, "foundation");
@@ -56,11 +57,15 @@ namespace Editor
         const char* name = luaL_checkstring(L, 1);
         const char* key = luaL_checkstring(L, 2);
         const char* label = luaL_optstring(L, 3, name);
-        if (!host.loadingRuntime || !*name || !*key)
+        if ((!host.loadingRuntime && !host.startingBehaviours) || !*name || !*key)
             return luaL_error(L, "Register a named key action at startup");
         for (auto const& action : host.actions)
             if (action.name == name)
-                return luaL_error(L, "Duplicate action '%s'", name);
+            {
+                if (host.startingBehaviours && action.key == key && action.label == label)
+                    return 0;
+                return luaL_error(L, "Conflicting action '%s'", name);
+            }
         host.actions.push_back({name, key, label});
         return 0;
     }
@@ -208,7 +213,7 @@ namespace Editor
     }
 
     bool PlaySession::Start(DocumentImage const& snapshot, const char* entry, std::string& error,
-                            std::filesystem::path const& packageRoot)
+                            std::filesystem::path const& packageRoot, ProjectLibrary* library)
     {
         if (started || !runtimes.empty())
         {
@@ -263,6 +268,8 @@ namespace Editor
             if (!loaded)
                 return false;
         }
+        if (!StartBehaviours(library, error))
+            return false;
         if (physics)
             physics->OptimizeBroadPhase();
         started = true;
@@ -294,8 +301,9 @@ namespace Editor
                 if (!rt->vm.Call(1, error))
                     return false;
             }
-            for (auto& action : actions)
-                action.pressed = false;
+            for (auto& instance : instances)
+                if (!Callback(instance, "fixed_update", error, tickSeconds))
+                    return false;
             if (!world.clips.empty())
                 Evaluate();
             if (physics)
@@ -305,8 +313,11 @@ namespace Editor
                     error = "Jolt could not complete the physics step";
                     return false;
                 }
-                if (!PublishTransforms(error)) return false;
+                if (!PublishTransforms(error) || !DeliverContacts(error))
+                    return false;
             }
+            for (auto& action : actions)
+                action.pressed = false;
         }
         return true;
     }

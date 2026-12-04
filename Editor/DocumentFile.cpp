@@ -11,7 +11,7 @@ namespace Editor
         constexpr char magic[] = "Foundation document";
         constexpr uint32_t version = 4;
         constexpr uint32_t projectVersion = 5;
-        constexpr uint32_t sceneMagic = fourCC("FSCN"), desktopProfile = fourCC("PCVK"), sceneVersion = 30;
+        constexpr uint32_t sceneMagic = fourCC("FSCN"), desktopProfile = fourCC("PCVK"), sceneVersion = 31;
 
         template <class A, class M>
         void MeshFields(A& a, M& m)
@@ -142,7 +142,7 @@ namespace Editor
             for (const auto& c : s.components)
             {
                 if (c.type.empty() || c.type == "Light" || c.type.find('\0') != String::npos ||
-                    !owners[c.owner].insert(c.type).second)
+                    (!owners[c.owner].insert(c.type).second && c.type != "LuaBehaviour"))
                     return false;
                 std::unordered_set<StringView> names;
                 for (const auto& f : c.fields)
@@ -208,16 +208,36 @@ namespace Editor
                 if (library)
                 {
                     auto asset = library->Find(t.assetID);
-                    products[t.image.get()] = library->Texture(t.image, asset && asset->mipmaps, nullptr);
+                    auto product = library->Texture(t.image, asset && asset->mipmaps, nullptr);
+                    if (!product)
+                    {
+                        error = Format("Failed to cache texture {}.", t.name);
+                        return false;
+                    }
+                    products[t.image.get()] = std::move(product);
                 }
                 t.assetID.clear();
                 t.sourceRevision.clear();
             }
+            for (auto& c : scene.components)
+                if (c.type == "LuaBehaviour" && !c.scriptAsset.empty())
+                {
+                    if (!library)
+                    {
+                        error = Format("Missing library for script {}.", c.scriptName);
+                        return false;
+                    }
+                    if (!library->ReadScript(c.scriptAsset, c.scriptName, c.scriptSource, error))
+                        return false;
+                    c.scriptAsset.clear();
+                }
             uint64_t next = 1;
             for (auto& m : scene.meshes)
                 m.assetID.clear();
             scene.environmentAsset.clear();
-            CaptureDocument(scene, next, runtime, Fields(Section::Textures) | Fields(Section::Meshes) | Fields(Section::Settings));
+            CaptureDocument(scene, next, runtime,
+                            Fields(Section::Textures) | Fields(Section::Meshes) | Fields(Section::Settings) |
+                                Fields(Section::Components));
         }
         // Publish in one rename so a write or close failure preserves the previous file.
         String temp = Format("{}.{}-{}.tmp", path, SDL_GetTicksNS(), SDL_rand_bits());
@@ -258,8 +278,9 @@ namespace Editor
         ResourceTable<FTexture> textures;
         for (size_t section = 0; section < image.size(); ++section)
         {
-            bool runtimeResources = cooked && (section == size_t(Section::Textures) || section == size_t(Section::Meshes) ||
-                                               section == size_t(Section::Settings));
+            bool runtimeResources = cooked &&
+                (section == size_t(Section::Textures) || section == size_t(Section::Meshes) ||
+                 section == size_t(Section::Settings) || section == size_t(Section::Components));
             auto const& group = runtimeResources ? runtime[section] : image[section];
             number(uint64_t(group.size()));
             for (auto const& row : group)
@@ -369,9 +390,16 @@ namespace Editor
         return ok;
     }
 
+    bool SaveJSONDocument(char const*, DocumentImage const&, String&, String const&);
+    bool DecodeJSONDocument(Span<const uint8_t>, std::vector<uint8_t>&, String&);
+    bool SaveModelTemplate(char const* path, DocumentImage const& image, String& error)
+    {
+        return WriteSceneFile(path, image, false, error, {}, nullptr);
+    }
+
     bool SaveDocumentFile(char const* path, DocumentImage const& image, String& error, String const& assetFolder)
     {
-        return WriteSceneFile(path, image, false, error, assetFolder, nullptr);
+        return SaveJSONDocument(path, image, error, assetFolder);
     }
 
     bool CookDesktopScene(char const* path, DocumentImage const& image, String& error, ProjectLibrary* library)
@@ -392,15 +420,24 @@ namespace Editor
         }
         error = cooked ? "Invalid or truncated cooked Foundation scene." : "Invalid or truncated Foundation document.";
         Reader r{{static_cast<const uint8_t*>(file.get()), size}};
+        std::vector<uint8_t> decodedJSON;
+        auto first = std::ranges::find_if(r.bytes, [](uint8_t c) { return !std::isspace(c); });
+        bool bom = size >= 3 && r.bytes[0] == 0xef && r.bytes[1] == 0xbb && r.bytes[2] == 0xbf;
+        if (!cooked && (bom || (first != r.bytes.end() && *first == '{')))
+        {
+            if (!DecodeJSONDocument(r.bytes, decodedJSON, error))
+                return false;
+            r.bytes = decodedJSON;
+        }
         if (cooked)
         {
             uint32_t signature{}, format{}, profile{};
             r(signature, format);
             if (!r.ok || signature != sceneMagic)
                 return false;
-            if (format != sceneVersion)
+            if (format < 30 || format > sceneVersion)
             {
-                error = Format("Unsupported FSCN version {} (expected {}).", format, sceneVersion);
+                error = Format("Unsupported FSCN version {} (expected 30 through {}).", format, sceneVersion);
                 return false;
             }
             r(profile);

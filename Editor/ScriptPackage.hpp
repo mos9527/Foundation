@@ -73,6 +73,7 @@ namespace Editor
         int selected;
         Optional<TimelineTransport> transport;
         bool readOnly{};
+        ProjectLibrary* library{};
     };
 
     class ScriptPackage
@@ -82,6 +83,7 @@ namespace Editor
         const std::string& Entry() const { return vm.Entry(); }
         const std::string& ScopeName() const { return vm.Name(); }
         std::span<const ScriptCommand> Commands() const { return commands; }
+        std::span<const ScriptComponent> Schemas() const { return schemas; }
         std::span<ScriptPanel> Panels() { return panels; }
         std::span<const ScriptInspector> Inspectors() const { return inspectors; }
         bool Run(size_t command, ScriptContext& context, DocumentHistory& history, std::string& error,

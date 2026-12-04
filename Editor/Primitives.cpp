@@ -1,7 +1,10 @@
-#include "AssetLoad.hpp"
+#include <SDL3/SDL.h>
 #include <algorithm>
 #include <cmath>
+#include <fstream>
 #include <glm/gtc/constants.hpp>
+#include "AssetLoad.hpp"
+#include "Behaviour.hpp"
 
 namespace Editor
 {
@@ -98,7 +101,6 @@ namespace Editor
         }
         void MakeMarbleCourse(SceneData& data)
         {
-            data.nodes.front().tag = "runtime:Marble";
             auto node = [&](char const* name, char const* tag, float3 position, float3 scale = float3(1))
             {
                 int i = int(data.nodes.size());
@@ -154,6 +156,68 @@ namespace Editor
         if (primitive == PrimitiveType::MarbleCourse)
         {
             MakeMarbleCourse(data);
+            // Allocate local identities so references survive append into a populated scene.
+            for (int i : data.order)
+                data.nodes[i].documentID = uint64_t(i) + 1;
+            int marble = data.meshes[1].node, goal = -1;
+            auto attach = [&](int owner, ScriptComponent c)
+            {
+                c.owner = data.nodes[owner].documentID;
+                data.components.push_back(std::move(c));
+            };
+            for (int i : data.order)
+            {
+                auto& node = data.nodes[i];
+                if (node.tag == "marble.solid")
+                    attach(i, PhysicsComponent("BoxCollider"));
+                else if (node.tag == "marble.player")
+                {
+                    attach(i, PhysicsComponent("SphereCollider"));
+                    attach(i, PhysicsComponent("RigidBody"));
+                }
+                else if (node.tag == "marble.goal")
+                {
+                    goal = i;
+                    auto collider = PhysicsComponent("BoxCollider");
+                    collider.fields[0].boolean = true;
+                    std::ranges::find(collider.fields, "height", &ScriptField::name)->number = 4;
+                    attach(i, std::move(collider));
+                }
+                node.tag.clear();
+            }
+            auto addScript = [&](int owner, char const* name)
+            {
+                auto file = std::filesystem::u8path(SDL_GetBasePath()) / "Data/Editor/Packages/Marble" / name;
+                std::ifstream in(file, std::ios::binary);
+                if (!in)
+                {
+                    error = Format("Cannot read Marble template {}.", name);
+                    return false;
+                }
+                String source{std::istreambuf_iterator<char>(in), {}};
+                ScriptComponent c;
+                if (library)
+                {
+                    ProjectAsset asset;
+                    if (!library->InstallScript(name, source, asset, error) ||
+                        !MakeBehaviour(*library, asset.id, c, error))
+                        return false;
+                }
+                else
+                {
+                    if (!DescribeBehaviour(name, source, c, error))
+                        return false;
+                    c.scriptSource = std::move(source);
+                }
+                auto binding = std::ranges::find(c.fields, "marble", &ScriptField::name);
+                if (binding != c.fields.end() && binding->type == ScriptFieldType::Node)
+                    binding->target = data.nodes[marble].documentID;
+                attach(owner, std::move(c));
+                return true;
+            };
+            if (!addScript(0, "MarbleController.lua") || !addScript(goal, "FinishZone.lua"))
+                return;
+            foundationScene = true;
             return;
         }
         if (primitive == PrimitiveType::UniformVolume)

@@ -119,6 +119,8 @@ namespace Editor
         void DrawConsoleScope(float height);
         void ApplyScriptResult(const ScriptContext& ctx, int root);
         void DrawScriptPanels();
+        void DrawAttachments(uint64_t owner);
+        void OpenScriptSource(ProjectAsset const& asset);
         int DrawScriptItems(std::span<const PanelItem> items);
         TimelineTransport PreviewTransport() const;
         void ApplyTransport(const TimelineTransport& transport);

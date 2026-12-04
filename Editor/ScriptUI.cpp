@@ -1,5 +1,6 @@
 #include <imgui.h>
 #include <misc/cpp/imgui_stdlib.h>
+#include "Behaviour.hpp"
 #include "Style.hpp"
 #include "Workspace.hpp"
 
@@ -143,11 +144,132 @@ namespace Editor
         }
     }
 
+    void Workspace::DrawAttachments(uint64_t owner)
+    {
+        ImGui::BeginDisabled(!DocumentReady());
+        uint64_t remove{};
+        bool collider = false, rigid = false;
+        for (auto& c : scene->components)
+        {
+            if (c.owner != owner)
+                continue;
+            collider |= IsCollider(c.type);
+            rigid |= c.type == "RigidBody";
+            ImGui::PushID(Format("component-{}", c.documentID).c_str());
+            auto asset = library && !c.scriptAsset.empty() ? library->Find(c.scriptAsset) : std::nullopt;
+            auto const& label = c.type == "LuaBehaviour" ? (asset ? asset->path : c.scriptName) : c.type;
+            if (ImGui::TreeNodeEx(label.c_str(), ImGuiTreeNodeFlags_DefaultOpen))
+            {
+                for (auto& f : c.fields)
+                {
+                    ImGui::PushID(f.name.c_str());
+                    UI::Property(f.name.c_str());
+                    bool edited = false;
+                    if (c.type == "RigidBody" && f.name == "motion")
+                    {
+                        if (ImGui::BeginCombo("##motion", f.text.c_str()))
+                        {
+                            for (auto mode : {"static", "kinematic", "dynamic"})
+                                if (ImGui::Selectable(mode, f.text == mode))
+                                {
+                                    f.text = mode;
+                                    edited = true;
+                                }
+                            ImGui::EndCombo();
+                        }
+                    }
+                    else if (IsCollider(c.type) && f.type == ScriptFieldType::Number)
+                    {
+                        double min = .0001, max = std::numeric_limits<float>::max() / 2;
+                        edited = ImGui::DragScalar("##dimension", ImGuiDataType_Double, &f.number, .01f, &min, &max,
+                                                   "%.3f", ImGuiSliderFlags_AlwaysClamp);
+                    }
+                    else
+                        edited = DrawField(*scene, f);
+                    if (edited)
+                        Edited("Edit Component", Fields(Section::Components));
+                    ImGui::PopID();
+                }
+                if (asset && ImGui::Button("Open Script"))
+                    OpenScriptSource(*asset);
+                if (asset)
+                {
+                    ImGui::SameLine();
+                    if (ImGui::Button("Refresh Fields"))
+                    {
+                        ScriptComponent fresh;
+                        if (MakeBehaviour(*library, asset->id, fresh, error))
+                        {
+                            for (auto& f : fresh.fields)
+                            {
+                                auto old = std::ranges::find(c.fields, f.name, &ScriptField::name);
+                                if (old != c.fields.end() && old->type == f.type)
+                                    f = *old;
+                            }
+                            c.fields = std::move(fresh.fields);
+                            Edited("Refresh Behaviour Fields", Fields(Section::Components));
+                        }
+                    }
+                    ImGui::SameLine();
+                }
+                if (ImGui::Button("Remove Component"))
+                    remove = c.documentID;
+                ImGui::TreePop();
+            }
+            ImGui::PopID();
+        }
+        if (remove)
+        {
+            FinishEdit();
+            std::erase_if(scene->components, [&](auto& c) { return c.documentID == remove; });
+            history.Commit(*scene, "Remove Component", Fields(Section::Components));
+        }
+        if (ImGui::Button("Add Component"))
+            ImGui::OpenPopup("Attach component");
+        if (ImGui::BeginPopup("Attach component"))
+        {
+            auto attach = [&](ScriptComponent c)
+            {
+                FinishEdit();
+                c.owner = owner;
+                c.documentID = history.AllocateID();
+                scene->components.push_back(std::move(c));
+                history.Commit(*scene, "Add Component", Fields(Section::Components));
+            };
+            for (auto type : physicsComponents)
+                if (ImGui::MenuItem(type, nullptr, false, IsCollider(type) ? !collider : !rigid))
+                    attach(PhysicsComponent(type));
+            if (scripts)
+                for (auto& schema : scripts->Schemas())
+                {
+                    bool present = std::ranges::any_of(scene->components, [&](auto& c)
+                                                       { return c.owner == owner && c.type == schema.type; });
+                    if (ImGui::MenuItem(schema.type.c_str(), nullptr, false, !present))
+                        attach(schema);
+                }
+            if (library && ImGui::BeginMenu("Lua Behaviour"))
+            {
+                auto assets = library->Entries();
+                for (auto const& item : *assets)
+                    if (item.type == AssetType::Script && ImGui::MenuItem(item.path.c_str()))
+                    {
+                        ScriptComponent c;
+                        if (MakeBehaviour(*library, item.id, c, error))
+                            attach(std::move(c));
+                    }
+                ImGui::EndMenu();
+            }
+            ImGui::EndPopup();
+        }
+        ImGui::EndDisabled();
+    }
+
     bool Workspace::CanRunScript() const { return scripts && !editFields && DocumentReady(); }
 
     ScriptContext Workspace::ScriptState() const
     {
         ScriptContext ctx{*scene, documentGeneration, selection.PrimaryNode()};
+        ctx.library = library.get();
         ctx.readOnly = bool(game);
         if (!game && !still && !scene->clips.empty())
         {

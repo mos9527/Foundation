@@ -13,7 +13,8 @@ namespace Editor
     {
         Model,
         Texture,
-        Environment
+        Environment,
+        Script
     };
     struct ProjectAsset
     {
@@ -23,11 +24,18 @@ namespace Editor
         std::map<String, String> dependencies; // Original external URI to stable project asset ID.
     };
 
+    std::shared_ptr<ProjectLibrary> OpenBatchProject(char const* path, String& error);
+
     class ProjectLibrary : public std::enable_shared_from_this<ProjectLibrary>
     {
     public:
         static std::shared_ptr<ProjectLibrary> Open(char const* document, String const& folder, bool create,
                                                     String& error);
+        bool InstallScript(String const& name, String const& source, ProjectAsset& asset, String& error,
+                           bool preserveSource = false);
+        bool ImportEmbeddedScripts(std::vector<ScriptComponent>& components, String& error);
+        bool ReadScript(String const& id, String& name, String& source, String& error) const;
+        bool CookAssets(String& error);
         bool Scan(String& error);
         bool Import(char const* source, ProjectAsset& asset, String& error);
         bool SetMipmaps(ProjectAsset asset, bool value, String& error);
@@ -43,7 +51,7 @@ namespace Editor
         SharedPtr<const FTexture> Texture(SharedPtr<const FTexture> source, bool mipmaps, JobSystem* background,
                                           String const& id = {});
         std::vector<uint8_t> Geometry(Asset::Mesh const& mesh, MeshUsage usage);
-        void Environment(FTexture const& image, FEnvironmentLighting& out, JobSystem* workers);
+        bool Environment(FTexture const& image, FEnvironmentLighting& out, JobSystem* workers);
         SharedPtr<FTexture> EnvironmentSource(ProjectAsset const& asset, bool force);
         bool Model(ProjectAsset const& asset, SceneData& data, JobSystem* workers, std::atomic_bool const& cancel,
                    String& error, bool force = false);

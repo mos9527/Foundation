@@ -27,18 +27,21 @@ namespace Foundation::Scripting
             lua_close(state);
     }
 
-    bool Package::Call(int arguments, std::string& error)
+    bool Package::Call(int arguments, std::string& error, int results)
     {
         int base = lua_gettop(state) - arguments;
         lua_pushcfunction(state, Traceback);
         lua_insert(state, base);
-        bool ok = lua_pcall(state, arguments, 0, base) == LUA_OK;
+        bool ok = lua_pcall(state, arguments, results, base) == LUA_OK;
         if (!ok)
         {
             const char* message = lua_tostring(state, -1);
             error = message ? message : "Lua call failed";
         }
-        lua_settop(state, base - 1);
+        if (ok)
+            lua_remove(state, base);
+        else
+            lua_settop(state, base - 1);
         return ok;
     }
 

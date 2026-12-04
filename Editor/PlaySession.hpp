@@ -30,7 +30,7 @@ namespace Editor
         void SetInput(size_t action, bool down, bool pressed);
         void ClearInput();
         bool Start(DocumentImage const& snapshot, const char* entry, std::string& error,
-                   std::filesystem::path const& packageRoot = {});
+                   std::filesystem::path const& packageRoot = {}, ProjectLibrary* library = nullptr);
         bool Advance(double elapsed, bool step, std::string& error);
         bool HasBody(int node) const { return size_t(node) < bodies.size() && bodies[node].has_value(); }
         bool SetLocalPose(int node, Transform const& pose, std::string& error);
@@ -60,7 +60,6 @@ namespace Editor
             Foundation::Scripting::Package vm;
         };
         Runtime* loadingRuntime{};
-        std::vector<std::unique_ptr<Runtime>> runtimes;
         static int Install(lua_State* L);
         static PlaySession& Host(lua_State* L);
         static int BindAction(lua_State* L);
@@ -79,6 +78,26 @@ namespace Editor
         static int SetVelocity(lua_State* L);
         static int ResetBody(lua_State* L);
         Body& CheckBody(lua_State* L, bool dynamicOnly = false);
+        bool AddBody(int index, bool sphere, Foundation::Physics::PhysicsMotionType motion, bool sensor, float3 size,
+                     std::string& error);
+        static int NodeBody(lua_State* L);
+        struct Instance
+        {
+            size_t component;
+            int node, ref, prototype;
+        };
+        std::vector<Instance> instances;
+        std::unordered_map<uint64_t, int> nodeIndices;
+        std::vector<int> bodyNodes;
+        std::vector<std::vector<size_t>> contactReceivers;
+        bool startingBehaviours{};
+        std::vector<std::unique_ptr<Runtime>> runtimes;
+        Foundation::Scripting::Package gameplay;
+        bool StartBehaviours(ProjectLibrary* library, std::string& error);
+        bool Callback(Instance const& instance, char const* method, std::string& error, double dt = 0,
+                      Foundation::Physics::PhysicsContact const* contact = nullptr, int other = -1,
+                      bool reverse = false);
+        bool DeliverContacts(std::string& error);
         bool AddBodies(std::string_view tag, bool sphere, bool dynamic, std::string& error);
         bool PublishTransforms(std::string& error);
         void Evaluate();

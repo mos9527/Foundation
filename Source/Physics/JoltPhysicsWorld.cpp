@@ -1,19 +1,22 @@
 #include "JoltPhysicsWorld.hpp"
 #include "JoltCommon.hpp"
 
-#include <Jolt/Jolt.h>
-#include <Jolt/RegisterTypes.h>
 #include <Jolt/Core/Factory.h>
 #include <Jolt/Core/JobSystemSingleThreaded.h>
 #include <Jolt/Core/TempAllocator.h>
-#include <Jolt/Physics/PhysicsSystem.h>
-#include <Jolt/Physics/Collision/Shape/BoxShape.h>
-#include <Jolt/Physics/Collision/Shape/SphereShape.h>
-#include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
+#include <Jolt/Jolt.h>
+#include <Jolt/Physics/Body/BodyCreationSettings.h>
+#include <Jolt/Physics/Collision/CastResult.h>
+#include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/Collision/NarrowPhaseQuery.h>
 #include <Jolt/Physics/Collision/RayCast.h>
-#include <Jolt/Physics/Collision/CastResult.h>
-#include <Jolt/Physics/Body/BodyCreationSettings.h>
+#include <Jolt/Physics/Collision/Shape/BoxShape.h>
+#include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
+#include <Jolt/Physics/Collision/Shape/SphereShape.h>
+#include <Jolt/Physics/PhysicsSystem.h>
+#include <Jolt/RegisterTypes.h>
+#include <map>
+#include <mutex>
 
 #include <Core/Container.hpp>
 #include <Core/Logging.hpp>
@@ -169,6 +172,47 @@ namespace Foundation::Physics
         BPLayerInterfaceImpl broadPhaseLayerInterface;
         ObjectVsBroadPhaseLayerFilterImpl objectVsBroadPhaseLayerFilter;
         ObjectLayerPairFilterImpl objectLayerPairFilter;
+        struct Contacts final : JPH::ContactListener
+        {
+            struct Pair
+            {
+                PhysicsContact event;
+                uint32_t count{};
+            };
+            std::map<std::pair<uint32_t, uint32_t>, Pair> active;
+            std::mutex mutex;
+            std::vector<PhysicsContact> pending;
+
+            void OnContactAdded(JPH::Body const& a, JPH::Body const& b, JPH::ContactManifold const& m,
+                                JPH::ContactSettings&) override
+            {
+                auto handle = [](uint64_t data) { return PhysicsBodyHandle{uint32_t(data), uint32_t(data >> 32)}; };
+                std::lock_guard lock(mutex);
+                auto& pair = active[{a.GetID().GetIndexAndSequenceNumber(), b.GetID().GetIndexAndSequenceNumber()}];
+                if (pair.count++ == 0)
+                {
+                    pair.event = {handle(a.GetUserData()),
+                                  handle(b.GetUserData()),
+                                  FromJoltR(m.GetWorldSpaceContactPointOn1(0)),
+                                  FromJolt(m.mWorldSpaceNormal),
+                                  a.IsSensor() || b.IsSensor(),
+                                  true};
+                    pending.push_back(pair.event);
+                }
+            }
+            void OnContactRemoved(JPH::SubShapeIDPair const& p) override
+            {
+                std::lock_guard lock(mutex);
+                auto it = active.find(
+                    {p.GetBody1ID().GetIndexAndSequenceNumber(), p.GetBody2ID().GetIndexAndSequenceNumber()});
+                if (it != active.end() && --it->second.count == 0)
+                {
+                    it->second.event.entered = false;
+                    pending.push_back(it->second.event);
+                    active.erase(it);
+                }
+            }
+        } contacts;
         JPH::PhysicsSystem physicsSystem;
         Core::Vector<ShapeSlot> shapes;
         Core::Vector<BodySlot> bodies;
@@ -372,6 +416,7 @@ namespace Foundation::Physics
         JPH::BodyCreationSettings settings(shape->shape, ToJoltR(desc.pose.position), ToJolt(desc.pose.rotation),
                                            ToJolt(desc.motion), static_cast<JPH::ObjectLayer>(desc.layer));
         JPH::BodyInterface& bodyInterface = mImpl->physicsSystem.GetBodyInterface();
+        settings.mIsSensor = desc.sensor;
         JPH::BodyID bodyId = bodyInterface.CreateAndAddBody(settings, ToJolt(desc.activation));
         if (bodyId.IsInvalid())
             return PhysicsStatus::JoltFailure;
@@ -523,6 +568,19 @@ namespace Foundation::Physics
             .distance = hit.mFraction * ray.maxDistance,
         };
         return PhysicsStatus::Ok;
+    }
+
+    void JoltPhysicsWorld::EnableContactEvents() { mImpl->physicsSystem.SetContactListener(&mImpl->contacts); }
+
+    std::vector<PhysicsContact> JoltPhysicsWorld::TakeContacts()
+    {
+        auto& contacts = mImpl->contacts;
+        std::lock_guard lock(contacts.mutex);
+        std::vector<PhysicsContact> result;
+        result.swap(contacts.pending);
+        std::stable_sort(result.begin(), result.end(), [](auto& a, auto& b)
+                         { return std::tie(a.first.index, a.second.index) < std::tie(b.first.index, b.second.index); });
+        return result;
     }
 
     PhysicsStatus JoltPhysicsWorld::Step(float deltaSeconds, int collisionSteps)

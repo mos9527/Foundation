@@ -17,7 +17,7 @@ namespace Foundation::Scripting
         // A null entry starts an anonymous VM with no package directory or entry script.
         bool Open(const char* entry, lua_CFunction install, void* host, std::string& error);
         // Calls the function below its arguments, consumes it and leaves the stack balanced.
-        bool Call(int arguments, std::string& error);
+        bool Call(int arguments, std::string& error, int results = 0);
         lua_State* State() const { return state; }
         const std::string& Entry() const { return entryName; }
         const std::string& Name() const { return name; }

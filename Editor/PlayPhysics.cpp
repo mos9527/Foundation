@@ -55,55 +55,90 @@ namespace Editor
         lua_pop(L, 1);
     }
 
-    bool PlaySession::AddBodies(std::string_view tag, bool sphere, bool dynamic, std::string& error)
+    bool PlaySession::AddBody(int i, bool sphere, PhysicsMotionType motion, bool sensor, float3 size,
+                              std::string& error)
     {
         if (bodies.empty())
             bodies.resize(world.nodes.size());
+        auto const& node = world.nodes[i];
+        Transform t;
+        if (bodies[i] || !ColliderTransform(node.world, sphere, t))
+        {
+            error = std::string(node.name.c_str()) +
+                (bodies[i]    ? " already has a body"
+                     : sphere ? " needs a uniformly scaled sphere without shear or reflection"
+                              : " needs a finite box with nonzero extents and no shear or reflection");
+            return false;
+        }
+        if (!physics)
+            physics = std::make_unique<JoltPhysicsWorld>();
+        Body b{.spawn = {t.position, t.rotation}, .scale = t.scale, .dynamic = motion == PhysicsMotionType::Dynamic};
+        auto extents = .5f * t.scale * size;
+        if (!std::isfinite(extents.x) || !std::isfinite(extents.y) || !std::isfinite(extents.z))
+        {
+            error = "Invalid collider dimensions on " + std::string(node.name.c_str());
+            return false;
+        }
+        PhysicsShapeDesc shape{.type = sphere ? PhysicsShapeType::Sphere : PhysicsShapeType::Box,
+                               .halfExtent = extents,
+                               .radius = extents.x};
+        PhysicsBodyDesc desc{.pose = b.spawn,
+                             .motion = motion,
+                             .layer =
+                                 motion == PhysicsMotionType::Static ? kPhysicsLayerNonMoving : kPhysicsLayerMoving,
+                             .activation = motion == PhysicsMotionType::Static ? PhysicsActivation::DontActivate
+                                                                               : PhysicsActivation::Activate,
+                             .sensor = sensor};
+        if (physics->CreateShape(shape, b.shape) == PhysicsStatus::Ok)
+        {
+            desc.shape = b.shape;
+            if (physics->CreateBody(desc, b.handle) == PhysicsStatus::Ok)
+            {
+                bodies[i] = b;
+                if (bodyNodes.size() <= b.handle.index)
+                    bodyNodes.resize(size_t(b.handle.index) + 1, -1);
+                bodyNodes[b.handle.index] = i;
+                return true;
+            }
+            (void)physics->DestroyShape(b.shape);
+        }
+        error = "Could not create collider for " + std::string(node.name.c_str());
+        return false;
+    }
+
+    bool PlaySession::AddBodies(std::string_view tag, bool sphere, bool dynamic, std::string& error)
+    {
         std::vector<int> added;
         for (int i : world.order)
         {
-            auto const& node = world.nodes[i];
-            if (node.tag.c_str() != tag)
+            if (world.nodes[i].tag.c_str() != tag)
                 continue;
-            Transform t;
-            if (bodies[i] || !ColliderTransform(node.world, sphere, t))
+            if (!AddBody(i, sphere, dynamic ? PhysicsMotionType::Dynamic : PhysicsMotionType::Static, false, float3(1),
+                         error))
             {
-                error = std::string(node.name.c_str()) + (bodies[i] ? " already has a body"
-                    : sphere ? " needs a finite, uniformly scaled sphere without shear or reflection"
-                             : " needs a finite box with nonzero extents and no shear or reflection");
-                break;
-            }
-            if (!physics)
-                physics = std::make_unique<JoltPhysicsWorld>();
-            Body b{.spawn = {t.position, t.rotation}, .scale = t.scale, .dynamic = dynamic};
-            PhysicsShapeDesc shape{.type = sphere ? PhysicsShapeType::Sphere : PhysicsShapeType::Box,
-                                   .halfExtent = .5f * t.scale, .radius = .5f * t.scale.x};
-            PhysicsBodyDesc desc{.pose = b.spawn, .motion = dynamic ? PhysicsMotionType::Dynamic : PhysicsMotionType::Static,
-                                 .layer = dynamic ? kPhysicsLayerMoving : kPhysicsLayerNonMoving,
-                                 .activation = dynamic ? PhysicsActivation::Activate : PhysicsActivation::DontActivate};
-            if (physics->CreateShape(shape, b.shape) == PhysicsStatus::Ok)
-            {
-                desc.shape = b.shape;
-                if (physics->CreateBody(desc, b.handle) == PhysicsStatus::Ok)
+                for (int j : added)
                 {
-                    added.push_back(i);
-                    bodies[i] = b;
-                    continue;
+                    (void)physics->DestroyBody(bodies[j]->handle);
+                    (void)physics->DestroyShape(bodies[j]->shape);
+                    bodyNodes[bodies[j]->handle.index] = -1;
+                    bodies[j].reset();
                 }
-                (void)physics->DestroyShape(b.shape);
+                return false;
             }
-            error = "Could not create Jolt collider for " + std::string(node.name.c_str());
-            break;
+            added.push_back(i);
         }
-        if (error.empty())
-            return true;
-        for (int i : added)
-        {
-            (void)physics->DestroyBody(bodies[i]->handle);
-            (void)physics->DestroyShape(bodies[i]->shape);
-            bodies[i].reset();
-        }
-        return false;
+        return true;
+    }
+
+    int PlaySession::NodeBody(lua_State* L)
+    {
+        auto& host = Host(L);
+        auto node = host.nodeIndices.find(uint64_t(luaL_checkinteger(L, 1)));
+        if (node == host.nodeIndices.end() || !host.HasBody(node->second))
+            return 0;
+        *static_cast<int*>(lua_newuserdatauv(L, sizeof(int), 0)) = node->second;
+        luaL_setmetatable(L, bodyType);
+        return 1;
     }
 
     int PlaySession::CreateBodies(lua_State* L)

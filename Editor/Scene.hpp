@@ -31,6 +31,7 @@ namespace Editor
         uint64_t documentID{}, owner{};
         String type;
         std::vector<ScriptField> fields;
+        String scriptAsset, scriptName, scriptSource;
     };
     inline constexpr char const* lightNames[] = {"Empty", "Directional", "Point", "Spot", "Disk", "Rect"};
     struct CookedGeometry

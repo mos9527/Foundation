@@ -37,6 +37,8 @@ namespace Editor
             projectAsset.emplace();
             if (!library->Import(path.c_str(), *projectAsset, error)) return;
         }
+        if (catalog && projectAsset->type == AssetType::Script)
+            return;
         if (projectAsset && projectAsset->type == AssetType::Model)
         {
             if (!library->Model(*projectAsset, data, workers, cancelled, error, catalog)) return;
@@ -110,6 +112,14 @@ namespace Editor
                 if (kind == Kind::Open) library = std::move(opened);
                 else
                 {
+                    for (auto& c : data.components)
+                        if (c.type == "LuaBehaviour" && !c.scriptAsset.empty() &&
+                            (!library || !library->Find(c.scriptAsset)))
+                        {
+                            if (!opened || !opened->ReadScript(c.scriptAsset, c.scriptName, c.scriptSource, error))
+                                return;
+                            c.scriptAsset.clear();
+                        }
                     for (auto& m : data.meshes)
                         if (!library || !library->Find(m.assetID)) m.assetID.clear();
                     for (auto& t : data.textures)
@@ -124,6 +134,8 @@ namespace Editor
             data.Adopt(std::move(imported));
         }
         if (cancelled || !error.empty())
+            return;
+        if (kind == Kind::Append && library && !library->ImportEmbeddedScripts(data.components, error))
             return;
         if (!catalog && kind != Kind::Environment && kind != Kind::Restore && !foundationScene && data.meshes.empty() &&
             data.volumes.empty())
@@ -148,6 +160,11 @@ namespace Editor
             if (kind != Kind::Restore && !library->RefreshTexture(src, gamma, error, catalog)) return;
             auto asset = library->Find(src.assetID);
             auto image = library->Texture(src.image, asset && asset->mipmaps, libraryJobs, src.assetID);
+            if (!image)
+            {
+                error = Format("Failed to cache texture {}.", src.name);
+                return;
+            }
             uploadImages.push_back(image);
             texture(src.name, *image);
         }

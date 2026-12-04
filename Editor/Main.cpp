@@ -353,6 +353,23 @@ namespace Editor
 } // namespace Editor
 int main(int argc, char** argv)
 {
+    if (argc >= 2 && (std::strcmp(argv[1], "--batchmode") == 0 || std::strcmp(argv[1], "-batchmode") == 0))
+    {
+        if (argc != 3 || !Editor::IsDocumentPath(argv[2]))
+        {
+            std::fprintf(stderr, "Usage: Editor --batchmode project.fndoc\n");
+            return 2;
+        }
+        String error;
+        auto project = Editor::OpenBatchProject(argv[2], error);
+        if (!project || !project->CookAssets(error))
+        {
+            std::fprintf(stderr, "%s: %s\n", argv[2], error.empty() ? "Project has no asset folder." : error.c_str());
+            return 1;
+        }
+        std::printf("Cooked %zu project assets for %s\n", project->Entries()->size(), argv[2]);
+        return 0;
+    }
     if (!SDL_Init(SDL_INIT_VIDEO))
         return 1;
     Editor::Workspace editor;

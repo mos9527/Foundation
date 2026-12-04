@@ -1,6 +1,11 @@
 #include <imgui_internal.h>
 #include "Style.hpp"
 #include "Workspace.hpp"
+#if defined(_WIN32)
+#include <windows.h>
+
+#include <shellapi.h>
+#endif
 
 namespace Editor
 {
@@ -12,8 +17,18 @@ namespace Editor
         if (!project)
             return false;
         FinishEdit();
-        if (!SaveDocumentFile(documentPath.c_str(), history.Current(), error, folder))
+        auto attachments = scene->components;
+        if (!project->ImportEmbeddedScripts(attachments, error))
             return false;
+        auto snapshot = history.Current();
+        SceneData staged;
+        staged.components = attachments;
+        uint64_t next = 1;
+        CaptureDocument(staged, next, snapshot, Fields(Section::Components));
+        if (!SaveDocumentFile(documentPath.c_str(), snapshot, error, folder))
+            return false;
+        scene->components = std::move(attachments);
+        history.Commit(*scene, "Link project scripts", Fields(Section::Components));
         scene->assetFolder = folder;
         library = std::move(project);
         history.MarkSaved();
@@ -68,7 +83,7 @@ namespace Editor
             ImGui::BeginDisabled(!ready || !library);
             if (ImGui::Button("Import..."))
             {
-                static constexpr SDL_DialogFileFilter filter{"Project assets", "gltf;glb;png;jpg;jpeg;tga;bmp;hdr"};
+                static constexpr SDL_DialogFileFilter filter{"Project assets", "gltf;glb;png;jpg;jpeg;tga;bmp;hdr;lua"};
                 SDL_ShowOpenFileDialog(
                     [](void* generation, char const* const* files, int)
                     {
@@ -141,6 +156,7 @@ namespace Editor
                     ImGui::TableNextColumn();
                     ImGui::TextUnformatted(asset.type == AssetType::Model         ? "Model"
                                                : asset.type == AssetType::Texture ? "Texture"
+                                               : asset.type == AssetType::Script  ? "Lua script"
                                                                                   : "Environment");
                     ImGui::TableNextColumn();
                     ImGui::TextUnformatted(library->Status(asset.id).c_str());
@@ -148,6 +164,27 @@ namespace Editor
             ImGui::EndTable();
         }
         ImGui::End();
+    }
+
+    void Workspace::OpenScriptSource(ProjectAsset const& asset)
+    {
+        auto path = library->Source(asset);
+#if defined(_WIN32)
+        auto native = std::filesystem::u8path(path.c_str());
+        // Use the registered edit association. The open verb for .lua may run an interpreter.
+        if (reinterpret_cast<INT_PTR>(
+                ShellExecuteW(nullptr, L"edit", native.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) > 32)
+            return;
+        char const* args[]{"notepad.exe", path.c_str(), nullptr};
+#elif defined(__APPLE__)
+        char const* args[]{"open", "-t", path.c_str(), nullptr};
+#else
+        char const* args[]{"xdg-open", path.c_str(), nullptr};
+#endif
+        if (auto* process = SDL_CreateProcess(args, false))
+            SDL_DestroyProcess(process);
+        else
+            error = SDL_GetError();
     }
 
     void Workspace::DrawAssetProperties()
@@ -175,7 +212,13 @@ namespace Editor
         }
         if (ImGui::Button("Reimport"))
             RequestAsset(source.c_str(), false);
-        if (asset->type != AssetType::Texture)
+        if (asset->type == AssetType::Script)
+        {
+            ImGui::SameLine();
+            if (ImGui::Button("Open Script"))
+                OpenScriptSource(*asset);
+        }
+        else if (asset->type != AssetType::Texture)
         {
             ImGui::SameLine();
             if (ImGui::Button(asset->type == AssetType::Model ? "Add to scene" : "Use environment"))

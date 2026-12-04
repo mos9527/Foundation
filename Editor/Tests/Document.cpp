@@ -297,7 +297,7 @@ int main(int argc, char** argv)
                 old->values.resize(old->values.size() - sizeof(uint64_t));
                 row = old;
             }
-        CHECK(SaveDocumentFile(path.c_str(), legacy, error));
+        CHECK(SaveModelTemplate(path.c_str(), legacy, error));
         size_t size{};
         UniquePtr<void, decltype(&SDL_free)> file(SDL_LoadFile(path.c_str(), &size), &SDL_free);
         auto* bytes = static_cast<uint8_t*>(file.get());
@@ -322,6 +322,17 @@ int main(int argc, char** argv)
     }
     CHECK(SDL_SaveFile(path.c_str(), "bad", 3));
     CHECK(!LoadDocumentFile(path.c_str(), disk, error) && disk.nodes.size() == 2);
+    char const handAuthored[] =
+        R"({"format":"Foundation Scene","version":1,"nodes":[{"id":7,"name":"Hand edited","position":[1,2,3]}]})";
+    CHECK(SDL_SaveFile(path.c_str(), handAuthored, sizeof(handAuthored) - 1));
+    CHECK_MSG(LoadDocumentFile(path.c_str(), disk, error), "{}", error);
+    CHECK(disk.nodes.size() == 1 && disk.nodes[0].documentID == 7 && disk.nodes[0].rest.position == float3(1, 2, 3));
+    for (const char* malformed :
+         {"{", "{}", R"({"format":"Foundation Scene","version":1,"nodes":[{"id":7,"scale":[1]}]})"})
+    {
+        CHECK(SDL_SaveFile(path.c_str(), malformed, std::strlen(malformed)));
+        CHECK(!LoadDocumentFile(path.c_str(), disk, error) && !error.empty() && disk.nodes.size() == 1);
+    }
     SDL_RemovePath(path.c_str());
     std::puts("Document history, notifications, identity, branching and save/open passed.");
 }

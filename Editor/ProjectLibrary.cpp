@@ -3,6 +3,7 @@
 #include <SDL3/SDL.h>
 #include <fstream>
 #include <iomanip>
+#include <lua.hpp>
 #include <sstream>
 
 namespace Editor
@@ -76,6 +77,8 @@ namespace Editor
             std::ranges::transform(ext, ext.begin(), [](unsigned char c) { return char(std::tolower(c)); });
             if (ext == ".gltf" || ext == ".glb")
                 return AssetType::Model;
+            if (ext == ".lua")
+                return AssetType::Script;
             if (ext == ".hdr")
                 return AssetType::Environment;
             if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".tga" || ext == ".bmp")
@@ -403,6 +406,146 @@ namespace Editor
         return true;
     }
 
+    bool ProjectLibrary::InstallScript(String const& name, String const& source, ProjectAsset& asset, String& error,
+                                       bool preserveSource)
+    {
+        auto leaf = fs::u8path(name.c_str());
+        if (leaf != leaf.filename() || Type(leaf) != AssetType::Script)
+            return Fail(error, "Invalid script name.");
+        auto file = sources / "Scripts" / leaf;
+        if (!Inside(sources, file))
+            return Fail(error, "Script path is outside Assets.");
+        std::error_code ec;
+        fs::create_directories(file.parent_path(), ec);
+        if (ec)
+            return Fail(error, Format("Could not create Scripts: {}", ec.message()));
+        Span<const uint8_t> bytes{reinterpret_cast<uint8_t const*>(source.data()), source.size()};
+        for (int attempt = 0; attempt < 2; ++attempt)
+        {
+            if (!Inside(sources, file))
+                return Fail(error, "Invalid script destination.");
+            auto indexed = At(file);
+            if (indexed && fs::is_regular_file(file, ec))
+                asset = *indexed;
+            else if (!Publish(file, bytes, true) || !Import(Text(file).c_str(), asset, error))
+                return Fail(error, Format("Could not install {}.", Text(file)));
+            if (!preserveSource)
+                return true;
+            String path, existing;
+            if (!ReadScript(asset.id, path, existing, error))
+                return false;
+            if (existing == source)
+                return true;
+            file = file.parent_path() / fs::u8path(Format("{}-{}.lua", Text(leaf.stem()), Hash(bytes)).c_str());
+        }
+        return Fail(error, Format("Existing script conflicts with embedded {}.", name));
+    }
+
+    bool ProjectLibrary::ImportEmbeddedScripts(std::vector<ScriptComponent>& components, String& error)
+    {
+        for (auto& c : components)
+        {
+            if (c.type != "LuaBehaviour" || !c.scriptAsset.empty() || c.scriptName.empty())
+                continue;
+            auto name = Text(fs::u8path(c.scriptName.c_str()).filename());
+            ProjectAsset asset;
+            if (!InstallScript(name, c.scriptSource, asset, error, true))
+                return false;
+            c.scriptAsset = asset.id;
+            c.scriptName = asset.path;
+            c.scriptSource.clear();
+        }
+        return true;
+    }
+
+    bool ProjectLibrary::ReadScript(String const& id, String& name, String& source, String& error) const
+    {
+        auto asset = Find(id);
+        if (!asset || asset->type != AssetType::Script)
+            return Fail(error, Format("Missing Lua script asset {}.", id));
+        auto path = fs::u8path(Source(*asset).c_str());
+        if (!Inside(sources, path))
+            return Fail(error, "Script path is outside Assets.");
+        std::ifstream file(path, std::ios::binary);
+        if (!file)
+            return Fail(error, Format("Cannot read {}.", asset->path));
+        source.assign(std::istreambuf_iterator<char>(file), {});
+        name = asset->path;
+        return !file.bad() || Fail(error, Format("Could not read {}.", name));
+    }
+
+    bool ProjectLibrary::CookAssets(String& error)
+    {
+        std::atomic_bool cancel{};
+        auto cookTexture = [&](SceneTexture const& t)
+        {
+            auto asset = Find(t.assetID);
+            return bool(Texture(t.image, asset && asset->mipmaps, nullptr, t.assetID));
+        };
+        std::unique_ptr<lua_State, decltype(&lua_close)> lua(luaL_newstate(), lua_close);
+        if (!lua)
+            return Fail(error, "Could not allocate Lua compiler.");
+        auto assets = Entries();
+        for (auto const& asset : *assets)
+        {
+            bool ok = true;
+            if (asset.type == AssetType::Model)
+            {
+                SceneData model;
+                if (!Model(asset, model, nullptr, cancel, error))
+                    return false;
+                std::map<Asset::Mesh const*, MeshUsage> usages;
+                for (auto const& mesh : model.meshes)
+                {
+                    auto& usage = usages[mesh.source.get()];
+                    if (mesh.skin < 0)
+                        usage.rigid = true;
+                    else
+                        usage.skinned = true;
+                }
+                for (auto const& [mesh, usage] : usages)
+                    ok &= !Geometry(*mesh, usage).empty();
+                for (auto const& t : model.textures)
+                    ok &= cookTexture(t);
+                if (model.environmentMap)
+                {
+                    FEnvironmentLighting lighting;
+                    ok &= Environment(*model.environmentMap, lighting, nullptr);
+                }
+            }
+            else if (asset.type == AssetType::Texture)
+            {
+                SceneTexture t{.assetID = asset.id};
+                if (!RefreshTexture(t, true, error))
+                    return false;
+                ok = cookTexture(t);
+            }
+            else if (asset.type == AssetType::Environment)
+            {
+                auto image = EnvironmentSource(asset, false);
+                ok = bool(image);
+                if (image)
+                {
+                    FEnvironmentLighting lighting;
+                    ok &= Environment(*image, lighting, nullptr);
+                }
+            }
+            else
+            {
+                String name, source;
+                if (!ReadScript(asset.id, name, source, error))
+                    return false;
+                if (luaL_loadbufferx(lua.get(), source.data(), source.size(), name.c_str(), "t") != LUA_OK)
+                    return Fail(error, lua_tostring(lua.get(), -1));
+                lua_pop(lua.get(), 1);
+            }
+            if (!ok)
+                return Fail(error, Format("Could not cook {}.", asset.path));
+            SetStatus(asset.id, asset.type == AssetType::Script ? "Imported" : "Cooked");
+        }
+        return true;
+    }
+
     FUUID ProjectLibrary::FileDigest(fs::path const& file, bool force)
     {
         std::error_code ec;
@@ -558,7 +701,7 @@ namespace Editor
         DocumentImage image;
         uint64_t next = 1;
         CaptureDocument(data, next, image, allFields);
-        return SaveDocumentFile(snapshot.c_str(), image, error);
+        return SaveModelTemplate(snapshot.c_str(), image, error);
     }
 
     bool ProjectLibrary::UpdateModel(SceneData& scene, SceneData const& model, String const& id)
@@ -686,7 +829,8 @@ namespace Editor
         if (!background)
         {
             bool saved{};
-            return bake(saved);
+            auto result = bake(saved);
+            return saved ? result : nullptr;
         }
         {
             std::lock_guard lock(mutex);
@@ -727,7 +871,8 @@ namespace Editor
             Writer writer{bytes};
             if (!WriteCookedGeometry(writer, mesh, usage))
                 return {};
-            Store(path, bytes);
+            if (!Store(path, bytes))
+                return {};
         }
         return bytes;
     }
@@ -756,10 +901,11 @@ namespace Editor
         bytes.clear();
         Writer w{bytes};
         Image(w, *t);
-        Store(path, bytes);
+        if (!Store(path, bytes))
+            return {};
         return t;
     }
-    void ProjectLibrary::Environment(FTexture const& image, FEnvironmentLighting& out, JobSystem* workers)
+    bool ProjectLibrary::Environment(FTexture const& image, FEnvironmentLighting& out, JobSystem* workers)
     {
         auto path = products / (std::string(ImageKey(image).c_str()) + ".lighting");
         auto transfer = [&](auto& codec)
@@ -775,12 +921,12 @@ namespace Editor
             Reader r{bytes};
             transfer(r);
             if (r.Done() && out.marginal.IsValid() && out.conditional.IsValid() && out.specular.IsValid())
-                return;
+                return true;
         }
         PrepareEnvironmentMap(image, out, workers, GLOBAL_ALLOC);
         bytes.clear();
         Writer w{bytes};
         transfer(w);
-        Store(path, bytes);
+        return Store(path, bytes);
     }
 } // namespace Editor

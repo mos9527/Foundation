@@ -1,9 +1,10 @@
 #include "../ScriptPackage.hpp"
-#include "../PlaySession.hpp"
-#include "../AssetLoad.hpp"
 #include <Core/LogSink.hpp>
 #include <SDL3/SDL.h>
 #include <fstream>
+#include "../AssetLoad.hpp"
+#include "../Behaviour.hpp"
+#include "../PlaySession.hpp"
 
 using namespace Editor;
 namespace fs = std::filesystem;
@@ -200,6 +201,23 @@ static void TestMarble(const fs::path& packages, const fs::path& folder)
     authored.nodes.push_back({.name = "Attached marker", .parent = player, .rest = {.position = {0, .2f, 0}}});
     authored.order.push_back(child);
     DocumentHistory history;
+    authored.components.push_back({.owner = authored.nodes[player].documentID,
+                                   .type = "LuaBehaviour",
+                                   .scriptName = "ContactProbe.lua",
+                                   .scriptSource = R"(
+            return {
+                start=function(self) self.ticks=0 end,
+                on_collision_enter=function(self,hit)
+                    assert(hit.other~=self.node and #hit.point==3 and #hit.normal==3)
+                    self.touched=true
+                end,
+                on_collision_exit=function(self,other) assert(type(other)=="number") end,
+                fixed_update=function(self)
+                    self.ticks=self.ticks+1
+                    if self.ticks==45 then assert(self.touched,"Marble never contacted the board") end
+                end
+            }
+        )"});
     history.Reset(authored);
     auto file = folder / "course.fndoc";
     String diagnostic;
@@ -306,6 +324,135 @@ static void TestMarble(const fs::path& packages, const fs::path& folder)
     PlaySession invalid(invalidWorld);
     CHECK(!invalid.Start(reopened.Current(), nullptr, error, packages) && error.find("Marble") != error.npos);
     CHECK(saved.nodes[player].rest.scale.y == 1.8f);
+}
+
+static void TestProjectBehaviours(fs::path const& folder, ScriptPackage& scripts)
+{
+    auto root = folder / "behaviour-project";
+    fs::create_directory(root);
+    auto path = ProjectLibrary::Text(root / "Scene.fndoc");
+    String diagnostic;
+    auto library = ProjectLibrary::Open(path.c_str(), "Assets", true, diagnostic);
+    CHECK(library);
+    AssetLoad first(AssetLoad::Kind::Primitive, "Course A"), second(AssetLoad::Kind::Primitive, "Course B");
+    for (auto* course : {&first, &second})
+    {
+        course->primitive = PrimitiveType::MarbleCourse;
+        course->library = library;
+        course->GeneratePrimitive();
+        CHECK_MSG(course->error.empty(), "{}", course->error);
+    }
+    CHECK(library->Entries()->size() == 2);
+    DocumentHistory history;
+    SceneData& scene = first.data;
+    history.Reset(scene);
+    size_t offset = scene.nodes.size();
+    int ball = scene.meshes[1].node;
+    auto pad = std::ranges::find_if(scene.nodes, [](auto& n) { return n.name == "Finish pad"; }) - scene.nodes.begin();
+    auto controller = std::ranges::find_if(second.data.components, [](auto& c) { return c.type == "LuaBehaviour"; });
+    std::ranges::find(controller->fields, "speed", &ScriptField::name)->number = 1;
+    second.data.nodes[0].rest.position.x = 20;
+    history.RemapForAppend(second.data);
+    CHECK(scene.Append(std::move(second.data), -1));
+    CHECK(history.Commit(scene, "Second course", allFields));
+    ProjectAsset probe;
+    String source = R"(local game=require("foundation")
+local next_id=0
+return {
+    start=function(self) next_id=next_id+1 self.serial=next_id self.count=0 end,
+    fixed_update=function(self) self.count=self.count+1 end,
+    on_trigger_enter=function(self,other)
+        assert(self.count>0)
+        game.set_status("pad "..self.node.." instance "..self.serial.." ball "..other)
+    end,
+    on_trigger_exit=function(self,other) game.set_status("left "..self.node) end
+})";
+    CHECK(library->InstallScript("Probe.lua", source, probe, diagnostic));
+    std::string error;
+    for (int selected : {int(pad), int(pad), int(offset + pad)})
+    {
+        ScriptContext context{scene, 1, selected};
+        context.library = library.get();
+        auto command = Format("ctx.document:edit('Attach probe',function(tx) "
+                              "assert(not pcall(function() tx:add_component(ctx.object,'SphereCollider') end)); "
+                              "tx:add_component(ctx.object,'LuaBehaviour','{}') end)",
+                              probe.id);
+        CHECK_MSG(scripts.Evaluate(command.c_str(), context, history, error), "{}", error);
+    }
+    ScriptContext editor{scene, 1, int(pad)};
+    CHECK_MSG(scripts.Evaluate(R"(
+        ctx.document:edit("Build collider",function(tx)
+            local n=tx:create_node{name="Remote box", position={100,0,0}}
+            local c=tx:add_component(n,"BoxCollider")
+            assert(not pcall(function() tx:set(c,"width",-1) end))
+            tx:set(c,"is_trigger",true)
+            tx:set(tx:add_component(n,"RigidBody"),"motion","kinematic")
+        end)
+    )",
+                               editor, history, error),
+              "{}", error);
+    CHECK(SaveDocumentFile(path.c_str(), history.Current(), diagnostic, "Assets"));
+    SceneData disk;
+    CHECK_MSG(LoadDocumentFile(path.c_str(), disk, diagnostic), "{}", diagnostic);
+    DocumentHistory saved;
+    saved.Reset(disk);
+    auto cookedPath = ProjectLibrary::Text(root / "Build.fscn");
+    CHECK_MSG(CookDesktopScene(cookedPath.c_str(), saved.Current(), diagnostic, library.get()), "{}", diagnostic);
+    for (bool cooked : {false, true})
+    {
+        SceneData packed, world;
+        DocumentHistory snapshot;
+        if (cooked)
+        {
+            fs::rename(root / "Assets", root / "Hidden");
+            CHECK(LoadCookedScene(cookedPath.c_str(), packed, diagnostic));
+            snapshot.Reset(packed);
+        }
+        PlaySession game(world);
+        std::string error;
+        CHECK_MSG(game.Start(cooked ? snapshot.Current() : saved.Current(), nullptr, error, {},
+                             cooked ? nullptr : library.get()),
+                  "{}", error);
+        CHECK(game.Actions().size() == 5);
+        auto actions = game.Actions();
+        auto right = std::ranges::find(actions, "D", &PlaySession::Action::key);
+        game.SetInput(size_t(right - actions.begin()), true, true);
+        for (int i = 0; i < 24; ++i)
+            CHECK_MSG(game.Advance(game.tickSeconds, false, error), "{}", error);
+        CHECK(world.nodes[ball].world[3].x + 20 > world.nodes[offset + ball].world[3].x + .4f);
+        game.ClearInput();
+        game.paused = true;
+        auto teleport = [&](int which, float3 point)
+        {
+            CHECK(game.SetBodyPose(which, {point, quat(float3(0))}, error));
+            CHECK_MSG(game.Advance(0, true, error), "{}", error);
+        };
+        teleport(ball, float3(world.nodes[pad].world[3]) + float3(0, .5f, 0));
+        CHECK(game.status ==
+              Format("pad {} instance 2 ball {}", world.nodes[pad].documentID, world.nodes[ball].documentID).c_str());
+        teleport(ball, {-4, .6f, 3});
+        CHECK(game.status == Format("left {}", world.nodes[pad].documentID).c_str());
+        teleport(int(offset) + ball, float3(world.nodes[offset + pad].world[3]) + float3(0, .5f, 0));
+        CHECK(game.status ==
+              Format("pad {} instance 3 ball {}", world.nodes[offset + pad].documentID,
+                     world.nodes[offset + ball].documentID)
+                  .c_str());
+    }
+    fs::rename(root / "Hidden", root / "Assets");
+    history.EmbedHistoricalScripts(*library);
+    SceneData undoWorld;
+    PlaySession undoPlay(undoWorld);
+    CHECK_MSG(undoPlay.Start(history.Destination(false), nullptr, error), "{}", error);
+    auto file = fs::u8path(library->Source(probe).c_str());
+    fs::rename(file, file.parent_path() / "Renamed.lua");
+    fs::rename(file.string() + ".meta", file.parent_path() / "Renamed.lua.meta");
+    CHECK(library->Scan(diagnostic));
+    std::ofstream(file.parent_path() / "Renamed.lua") << "return {start=function(self) error('edited source') end}";
+    SceneData world;
+    PlaySession edited(world);
+    CHECK(!edited.Start(saved.Current(), nullptr, error, {}, library.get()));
+    CHECK(error.find("Finish pad") != error.npos && error.find("edited source") != error.npos);
+    fs::remove_all(root);
 }
 
 static void TestTriLight(const char* entry, const fs::path& folder, std::unique_ptr<ScriptPackage>& scripts)
@@ -652,6 +799,7 @@ int main(int argc, char** argv)
     TestConsole(scripts, path);
     TestComponentFields(*scripts, folder);
     TestTriLight(argv[3], folder, scripts);
+    TestProjectBehaviours(folder, *scripts);
     TestMarble(fs::u8path(argv[3]).parent_path().parent_path(), folder);
     CHECK(fs::remove(entry, ec));
     CHECK(fs::remove(folder / "settings.lua", ec));
