@@ -16,11 +16,12 @@ import IPostprocess;
 struct DisplayPush
 {
     float4 outline, grid;
-    uint32_t selected, diagnostic, displayTexture, encodeDebugSrgb;
+    uint32_t selectionWordCount, diagnostic, displayTexture, encodeDebugSrgb;
     uint32_t colorSource; // 0 = raw AOVs, 1 = filtered AOVs, 2 = composed scene color.
     float bloomIntensity;
     UberSettings settings;
     float matcapBrightness;
+    uint64_t selectionAddress;
 };
 
 struct LightGizmoPush
@@ -45,7 +46,7 @@ struct PickPush
 };
 #ifdef __cplusplus
 static_assert(offsetof(DisplayPush, settings) == 56 && offsetof(DisplayPush, matcapBrightness) == 112 &&
-              sizeof(DisplayPush) == 116);
+              offsetof(DisplayPush, selectionAddress) == 120 && sizeof(DisplayPush) == 128);
 static_assert(sizeof(LightGizmoPush) == 24);
 static_assert(sizeof(FocusGuidePush) == 48);
 static_assert(sizeof(PickPush) == 12);

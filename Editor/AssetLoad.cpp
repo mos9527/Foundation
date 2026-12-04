@@ -576,7 +576,7 @@ namespace Editor
                 ConfigureViews(append || restore);
                 if (primitive || load.kind == Kind::Volume)
                 {
-                    SelectNode(firstNode, false);
+                    SelectNode(firstNode);
                     if (frameVolume)
                         FrameSelected(true);
                 }

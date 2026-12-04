@@ -49,6 +49,7 @@ namespace Editor
 
     void Workspace::FinishEdit()
     {
+        const int selected = selection.PrimaryNode();
         if (gizmoStart && selected >= 0 && scene->nodes[selected].documentID == gizmoNode)
         {
             auto& pose = scene->nodes[selected].rest;
@@ -233,9 +234,17 @@ namespace Editor
             v.pressedGizmoNode = -1;
             v.reset = true;
         }
-        selected = remap(scene->nodes, data.nodes, selected);
-        if (std::find(data.order.begin(), data.order.end(), selected) == data.order.end())
-            selected = -1;
+        if (!selection.rows.empty())
+        {
+            std::unordered_map<uint64_t, int> live;
+            for (int i : data.order)
+                live.emplace(data.nodes[i].documentID, i);
+            selection.RemapNodes([&](int old)
+            {
+                auto it = live.find(scene->nodes[old].documentID);
+                return it == live.end() ? -1 : it->second;
+            });
+        }
         int nextTrack = remap(scene->tracks, data.tracks, track);
         strip = nextTrack < 0 ? -1 : remap(scene->tracks[track].strips, data.tracks[nextTrack].strips, strip);
         track = nextTrack;

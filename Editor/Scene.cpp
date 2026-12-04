@@ -338,11 +338,6 @@ namespace Editor
                 end = std::max(end, s.end);
         return end;
     }
-    int Scene::FirstInstance(int node) const
-    {
-        auto it = std::find(instanceNodes.begin(), instanceNodes.end(), node);
-        return it == instanceNodes.end() ? -1 : int(it - instanceNodes.begin());
-    }
     bool Mesh::PackSkin(Skin const& binding, Vector<Node> const& nodes)
     {
         bool changed = palette.size() != binding.joints.size();

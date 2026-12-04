@@ -1,4 +1,5 @@
 #include "../Document.hpp"
+#include "../HierarchySelection.hpp"
 #include <SDL3/SDL.h>
 #include <cstdio>
 
@@ -37,12 +38,99 @@ namespace
         s.instances.push_back({.node = 0, .motionID = 1});
         return s;
     }
+
+    void CheckHierarchySelection()
+    {
+        using Row = HierarchyRow;
+        const Row a{Row::Node, 4}, b{Row::Node, 0}, c{Row::Node, 2}, d{Row::Node, 1}, view{Row::Viewport, 1};
+        const Row displayed[]{a, b, c, d, view};
+        HierarchySelection selection;
+        auto expect = [&](Row primary, Row anchor, std::initializer_list<Row> items)
+        {
+            CHECK(selection.rows == std::set<Row>(items));
+            CHECK(selection.primary == primary && selection.anchor == anchor);
+        };
+        selection.Click(c, displayed, false, false);
+        selection.Click(a, displayed, false, true);
+        expect(a, c, {a, b, c});
+        selection.Click(view, displayed, false, true);
+        expect(view, c, {c, d, view});
+        selection.Click(a, displayed, true, true);
+        expect(a, c, {a, b, c, d, view});
+        selection.Click(b, displayed, true, false);
+        expect(a, c, {a, c, d, view});
+        selection.Click(view, displayed, false, false);
+        selection.Click(view, displayed, true, false);
+        expect({}, {}, {});
+
+        selection.PickNode(b.index, PickMode::Single);
+        selection.PickNode(c.index, PickMode::Toggle);
+        expect(c, c, {b, c});
+        selection.PickNode(-1, PickMode::Toggle);
+        expect(c, c, {b, c});
+        // All visible instances of both nodes are outlined, including IDs spanning two words.
+        std::vector<int> instances(34, a.index);
+        instances[0] = instances[32] = b.index;
+        instances[31] = c.index;
+        std::vector<uint32_t> mask;
+        selection.BuildInstanceMask(instances, mask);
+        CHECK(mask.size() == 2 && mask[0] == 0x80000001u && mask[1] == 1);
+        selection.PickNode(b.index, PickMode::Toggle);
+        expect(c, c, {c});
+        selection.PickNode(b.index, PickMode::Toggle);
+        selection.PickNode(b.index, PickMode::Single);
+        expect(b, b, {b});
+        selection.PickNode(b.index, PickMode::ContextMenu);
+        expect(b, b, {b});
+        selection.PickNode(b.index, PickMode::Single);
+        expect({}, {}, {});
+        selection.BuildInstanceMask(instances, mask);
+        CHECK(mask.empty());
+
+        // A new filter can hide the anchor or rows between the endpoints.
+        const Row filtered[]{a, d};
+        selection.Replace(c);
+        selection.Click(a, filtered, false, true);
+        expect(a, a, {a});
+        selection.Click(d, filtered, false, true);
+        expect(d, a, {a, d});
+        selection.Click(view, displayed, true, false);
+        selection.Click(a, filtered, true, true);
+        expect(a, a, {a, d, view});
+        selection.RemapNodes([&](int old) { return old == a.index ? -1 : b.index; });
+        expect(b, b, {b, view});
+        selection.Remove(view);
+        expect(b, b, {b});
+
+        auto scene = Fixture();
+        DocumentHistory history;
+        history.Reset(scene);
+        selection.Click(d, displayed, true, false);
+        selection.Click(view, displayed, true, false);
+        CHECK(selection.PrimaryNode() == -1);
+        std::vector<int> cameras;
+        selection.ForVisibilityTargets(view, [&](int i) { cameras.push_back(i); });
+        CHECK(cameras.size() == 1 && cameras.front() == view.index && !history.Modified());
+        selection.ForVisibilityTargets(d, [&](int i) { scene.nodes[i].visible = false; });
+        CHECK(history.Commit(scene, "Set Visibility", Fields(Section::Nodes)));
+        CHECK(history.Step(false)->changes.size() == 2 && !scene.nodes[0].visible && !scene.nodes[1].visible);
+        CHECK(ApplyPropertyEdit(scene, *history.Step(false), false));
+        history.Accept(false);
+        CHECK(scene.nodes[0].visible && scene.nodes[1].visible && !history.Step(false));
+        CHECK(ApplyPropertyEdit(scene, *history.Step(true), true));
+        history.Accept(true);
+        CHECK(!scene.nodes[0].visible && !scene.nodes[1].visible);
+        selection.Replace(b);
+        selection.ForVisibilityTargets(d, [&](int i) { scene.nodes[i].visible = true; });
+        CHECK(selection.PrimaryNode() == b.index && !scene.nodes[0].visible && scene.nodes[1].visible);
+    }
 } // namespace
 
 int main(int argc, char** argv)
 {
     if (argc != 2)
         return 2;
+    CheckHierarchySelection();
     auto s = Fixture();
     DocumentHistory h;
     h.Reset(s);

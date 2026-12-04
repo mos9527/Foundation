@@ -151,6 +151,7 @@ namespace Editor
     }
     int Workspace::AddNode(String name, mat4 const* world)
     {
+        const int selected = selection.PrimaryNode();
         int index = int(scene->nodes.size());
         Node n{.name = std::move(name), .parent = selected};
         if (world)
@@ -162,9 +163,7 @@ namespace Editor
             insert = std::find(scene->order.begin(), scene->order.end(), selected) + 1;
         scene->order.insert(insert, index);
         scene->nodes.push_back(std::move(n));
-        selected = index;
-        track = strip = -1;
-        Inspect(PropertiesTab::Object);
+        SelectNode(index);
         Edited("Add Object", allFields);
         return index;
     }
@@ -196,22 +195,74 @@ namespace Editor
     void Workspace::CancelPicks()
     {
         for (auto& [id, view] : views)
-        {
-            view.pickX = -1;
-            view.pickSubmitted = view.pickForMenu = false;
-        }
+            view.CancelPick();
     }
-    void Workspace::SelectNode(int node, bool toggle)
+    void Workspace::SelectNode(int node)
+    {
+        selection.Replace({HierarchyRow::Node, node});
+        InspectSelection();
+    }
+
+    void Workspace::ApplyViewportPick(int node, PickMode mode)
+    {
+        auto primary = selection.primary;
+        selection.PickNode(node, mode);
+        if (mode != PickMode::Toggle || selection.primary != primary)
+            InspectSelection();
+        else
+            CancelPicks();
+    }
+
+    void Workspace::InspectSelection(bool frame)
     {
         CancelPicks();
-        selected = toggle && selected == node ? -1 : node;
         activeMaterial = -1;
-        Inspect(selected >= 0 ? PropertiesTab::Object : PropertiesTab::Render);
         track = strip = -1;
+        if (selection.primary.kind == HierarchyRow::Viewport)
+        {
+            int id = selection.primary.index;
+            animation = inspectorAnimation = frame;
+            if (frame)
+            {
+                Transform pose;
+                views.at(id).ResolveCamera(*scene, pose);
+                views.at(poseView).FrameCamera(pose);
+            }
+            Focus(frame ? poseView : id);
+            Inspect(PropertiesTab::Camera);
+        }
+        else
+        {
+            Inspect(selection.PrimaryNode() >= 0 ? PropertiesTab::Object : PropertiesTab::Render);
+            if (frame && selection.PrimaryNode() >= 0)
+                FrameSelected();
+        }
+    }
+
+    void Workspace::SetRowVisibility(HierarchyRow row, bool shown)
+    {
+        if (row.kind == HierarchyRow::Node)
+        {
+            selection.ForVisibilityTargets(row, [&](int node) { scene->nodes[node].visible = shown; });
+            Edited("Set Visibility", Fields(Section::Nodes));
+        }
+        else
+        {
+            selection.ForVisibilityTargets(row, [&](int id)
+            {
+                auto& view = views.at(id);
+                view.shown = shown;
+                view.reset = true;
+                view.CancelPick();
+                view.pressedGizmoNode = -1;
+                view.drag = ViewportDrag::None;
+            });
+        }
     }
 
     void Workspace::DeleteSelected()
     {
+        const int selected = selection.PrimaryNode();
         if (selected < 0)
             return;
         Vector<GeometryHandle> removedGeometry(GLOBAL_ALLOC);
@@ -229,7 +280,7 @@ namespace Editor
                 view.lastSceneCamera = cameraMap[view.lastSceneCamera];
             view.pressedGizmoNode = -1;
         }
-        SelectNode(-1, false);
+        SelectNode(-1);
         Edited("Delete Subtree", allFields);
     }
     void Workspace::DrawSceneContextMenu(bool picking)
@@ -242,6 +293,7 @@ namespace Editor
             ImGui::TextDisabled("Picking object...");
             return;
         }
+        const int selected = selection.PrimaryNode();
         if (selected < 0)
             return;
         ImGui::Separator();
@@ -296,6 +348,7 @@ namespace Editor
     }
     bool Workspace::CanAlignSelectedToView() const
     {
+        const int selected = selection.PrimaryNode();
         if (selected < 0 || determinant(mat3(scene->nodes[selected].world)) == 0)
             return false;
         int camera = views.at(focused).sceneCamera;
@@ -307,11 +360,12 @@ namespace Editor
             return;
         Transform pose;
         views.at(focused).ResolveCamera(*scene, pose);
-        AlignNodeToPose(*scene, selected, pose);
+        AlignNodeToPose(*scene, selection.PrimaryNode(), pose);
         Edited("Align Object", Fields(Section::Nodes));
     }
     void Workspace::FrameSelected(bool allViews)
     {
+        const int selected = selection.PrimaryNode();
         if (!scene)
             return;
         if (selected >= 0)
@@ -412,7 +466,7 @@ namespace Editor
                 ImGui::Separator();
                 if (ImGui::MenuItem("Find command", "F3"))
                     palette = true;
-                if (ImGui::MenuItem("Delete Selected", "Del", false, selected >= 0))
+                if (ImGui::MenuItem("Delete Selected", "Del", false, selection.PrimaryNode() >= 0))
                     DeleteSelected();
                 ImGui::SetItemTooltip("Delete the selected object and its children");
                 ImGui::EndMenu();
@@ -547,8 +601,10 @@ namespace Editor
             {
                 if (animation)
                     DrawViewport(poseView);
-                else
+                else if (PaneShown(panes))
                     DrawPanes(panes, ImGui::GetCursorScreenPos(), ImGui::GetContentRegionAvail());
+                else
+                    ImGui::TextDisabled("All viewports are hidden. Use the eyes in Hierarchy to show them.");
             }
         }
         ImGui::End();
@@ -642,6 +698,16 @@ namespace Editor
         device->WaitIdle();
         views.at(closed).Destroy();
         views.erase(closed);
+        auto oldPrimary = selection.primary;
+        selection.Remove({HierarchyRow::Viewport, closed});
+        if (oldPrimary != selection.primary)
+            InspectSelection();
+    }
+    bool Workspace::PaneShown(CameraPane const& pane) const
+    {
+        if (!pane.children[0])
+            return views.at(pane.view).shown;
+        return PaneShown(*pane.children[0]) || PaneShown(*pane.children[1]);
     }
     void Workspace::DrawPanes(CameraPane& pane, ImVec2 origin, ImVec2 size)
     {
@@ -658,6 +724,12 @@ namespace Editor
             ImGui::PopID();
             return;
         }
+        for (int side = 0; side < 2; ++side)
+            if (!PaneShown(*pane.children[side]))
+            {
+                DrawPanes(*pane.children[1 - side], origin, size);
+                return;
+            }
         auto axis = pane.sideBySide ? ImGuiAxis_X : ImGuiAxis_Y;
         float gap = UI::Pixels(4);
         float available = size[axis] - gap;
@@ -919,6 +991,7 @@ namespace Editor
         layers.SetCurrentChannel(dl, 1);
         bool overGizmo = DrawNavigation(i, p, avail) || draggingFocus;
         bool overFocusControl = false;
+        const int selected = selection.PrimaryNode();
         auto camera = v.FocusGuideCamera(*scene, selected, editingLens);
         if (!camera && editingLens)
             camera = v.FocusGuideCamera(*scene, selected);
@@ -1037,13 +1110,14 @@ namespace Editor
         if (hovered && freeInput && v.drag == ViewportDrag::None)
         {
             if (!overGizmo && !rightDown && !middleDown && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
-                v.drag = ViewportDrag::PendingPick;
+                v.drag = io.KeyCtrl ? ViewportDrag::PendingTogglePick : ViewportDrag::PendingPick;
             else if (!overControls && !leftDown && !middleDown && ImGui::IsMouseClicked(ImGuiMouseButton_Right))
                 v.drag = ViewportDrag::PendingMenu;
             else if (!overControls && !leftDown && !rightDown && ImGui::IsMouseClicked(ImGuiMouseButton_Middle))
                 v.drag = ViewportDrag::Pan;
         }
-        bool leftGesture = v.drag == ViewportDrag::PendingPick || v.drag == ViewportDrag::Orbit;
+        bool pendingPick = v.drag == ViewportDrag::PendingPick || v.drag == ViewportDrag::PendingTogglePick;
+        bool leftGesture = pendingPick || v.drag == ViewportDrag::Orbit;
         bool rightGesture = v.drag == ViewportDrag::PendingMenu || v.drag == ViewportDrag::Fly;
         bool canNavigate = focused == i && freeInput;
         bool canFly = canNavigate && rightGesture && rightDown;
@@ -1053,7 +1127,7 @@ namespace Editor
         bool wheel = hovered && !overGizmo && io.MouseWheel != 0;
         float walk = canFly ? float(ImGui::IsKeyDown(ImGuiKey_W)) - float(ImGui::IsKeyDown(ImGuiKey_S)) : 0;
         float strafe = canFly ? float(ImGui::IsKeyDown(ImGuiKey_D)) - float(ImGui::IsKeyDown(ImGuiKey_A)) : 0;
-        if (canNavigate && v.drag == ViewportDrag::PendingPick &&
+        if (canNavigate && pendingPick &&
             (leftDragging || (io.KeyAlt && ImGui::IsMouseClicked(ImGuiMouseButton_Left))))
         {
             v.drag = ViewportDrag::Orbit;
@@ -1090,41 +1164,40 @@ namespace Editor
             // Progressive samples belong to one camera pose. RELAX reprojects moving views.
             v.ubo.accumulatedFrames = 0;
         }
-        auto pickAtMouse = [&]
+        auto pickAtMouse = [&](PickMode mode)
         {
             CancelPicks();
+            v.pickMode = mode;
             v.pickVolumeBounds = showVolumes;
             v.pickX = std::clamp(int((io.MousePos.x - p.x) * size.x / avail.x), 0, int(size.x) - 1);
             v.pickY = std::clamp(int((io.MousePos.y - p.y) * size.y / avail.y), 0, int(size.y) - 1);
         };
-        if (v.drag == ViewportDrag::PendingPick && ImGui::IsMouseReleased(0) && hovered && !overGizmo &&
+        if (pendingPick && ImGui::IsMouseReleased(0) && hovered && !overGizmo &&
             !ImGui::IsMouseDragPastThreshold(0))
         {
+            auto mode = v.drag == ViewportDrag::PendingTogglePick ? PickMode::Toggle : PickMode::Single;
             if (hoveredGizmoNode >= 0 && hoveredGizmoNode == v.pressedGizmoNode)
-                SelectNode(hoveredGizmoNode);
+                ApplyViewportPick(hoveredGizmoNode, mode);
             else
-                pickAtMouse();
+                pickAtMouse(mode);
         }
         if (v.drag == ViewportDrag::PendingMenu && hovered && !overControls &&
             ImGui::IsMouseReleased(ImGuiMouseButton_Right) && !ImGui::IsMouseDragPastThreshold(ImGuiMouseButton_Right))
         {
             if (overGizmo || hoveredGizmoNode >= 0)
-                SelectNode(overGizmo ? selected : hoveredGizmoNode, false);
+                SelectNode(overGizmo ? selected : hoveredGizmoNode);
             else if (scene->instances.empty() && (!showVolumes || scene->volumes.empty()))
-                SelectNode(-1, false);
+                SelectNode(-1);
             else
-            {
-                pickAtMouse();
-                v.pickForMenu = true;
-            }
+                pickAtMouse(PickMode::ContextMenu);
             ImGui::OpenPopup("Object actions");
         }
         if (ImGui::BeginPopup("Object actions"))
         {
-            DrawSceneContextMenu(v.pickForMenu);
+            DrawSceneContextMenu(v.pickMode == PickMode::ContextMenu);
             ImGui::EndPopup();
         }
-        else if (v.pickForMenu)
+        else if (v.pickMode == PickMode::ContextMenu)
             CancelPicks();
         if ((leftGesture && !leftDown) || (rightGesture && !rightDown) || (v.drag == ViewportDrag::Pan && !middleDown))
             v.drag = ViewportDrag::None;
@@ -1158,6 +1231,7 @@ namespace Editor
     }
     void Workspace::DrawStatus()
     {
+        const int selected = selection.PrimaryNode();
         auto* vp = ImGui::GetMainViewport();
         if (ImGui::BeginViewportSideBar("##Editor status", vp, ImGuiDir_Down, UI::Pixels(25),
                                         ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings |
@@ -1234,7 +1308,7 @@ namespace Editor
             {PSI_PLUS_SIGN, "Append scene", "File", true},
             {PSI_PICTURE, "Render image", "Rendering", CanRenderImage()},
             {PSI_MOVE, "Align Selected to View", "Viewport", CanAlignSelectedToView()},
-            {PSI_TRASH, "Delete Selected", "Object", selected >= 0}};
+            {PSI_TRASH, "Delete Selected", "Object", selection.PrimaryNode() >= 0}};
         std::array<String, documentActions.size()> labels;
         std::vector<Command> commands(std::begin(workspaceCommands), std::end(workspaceCommands));
         for (size_t i = 0; i < documentActions.size(); ++i)

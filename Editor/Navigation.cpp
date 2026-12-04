@@ -108,6 +108,7 @@ namespace Editor
 
         auto resume = ImGui::GetCursorScreenPos();
         ImVec2 corner{origin.x + size.x - side - margin, origin.y + margin};
+        const int selected = selection.PrimaryNode();
         bool capture = Orientation(v, *scene, selected, corner, side);
         if (ImGui::IsItemActivated())
             Focus(index);

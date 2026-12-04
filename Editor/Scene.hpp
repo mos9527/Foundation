@@ -91,7 +91,6 @@ namespace Editor
         Scene(RHIDevice* device, JobSystem* jobs);
         void Commit();
         float Duration() const;
-        int FirstInstance(int node) const;
         UniquePtr<GPUScene> gpu;
         Map<int, TextureHandle> matcaps{GLOBAL_ALLOC}, viewLUTs{GLOBAL_ALLOC};
         Vector<TextureHandle> textureHandles{GLOBAL_ALLOC};

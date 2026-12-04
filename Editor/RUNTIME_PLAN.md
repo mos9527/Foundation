@@ -32,7 +32,7 @@ The Edit menu and F3 palette show the next action by name, such as **Undo Move L
 - Save a scene containing an animated parent, a light, and a mesh. Delete the parent, then Undo. Check IDs, hierarchy order, animation bindings, rendered contents, and the clean indicator. Reopen the saved file and check the same authored state. A failed save preserves the previous checkpoint.
 - Undo a successful append or rebake. Also try cancellation and completion after the target is removed. Check history, restored content, and eventual GPU resource retirement.
 
-Planned Editor polish includes hierarchy visibility controls and modifier-key multiselect, with grouped visibility edits using document history. [Hierarchy polish](PLAN.md#planned-hierarchy-polish)
+The hierarchy supports modifier-key multiselect. Its eye and the Inspector’s visibility checkbox edit selected scene objects in one Undo step. Viewport eyes control the workspace panes. [Hierarchy selection and visibility](PLAN.md#hierarchy-selection-and-visibility)
 
 ## Phase 2 — Lua integration, Timeline, and the Player
 

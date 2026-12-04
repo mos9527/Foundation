@@ -249,6 +249,23 @@ namespace Editor
                               "Object types include light, camera, joint, mesh, curve, volume, group and empty.\n"
                               "Use t:directional, t:point, t:spot, t:disk or t:rect for a light shape.");
         size_t matches = 0;
+        hierarchyRows.clear();
+        HierarchyRow clicked;
+        bool frame = false;
+        auto eye = [&](HierarchyRow row, bool shown)
+        {
+            hierarchyRows.push_back(row);
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(shown ? ImGuiCol_Text : ImGuiCol_TextDisabled));
+            if (ImGui::SmallButton(shown ? PSI_EYE_OPEN "###visibility" : PSI_EYE_CLOSE "###visibility"))
+                SetRowVisibility(row, !shown);
+            ImGui::PopStyleColor(2);
+            bool group = selection.rows.size() > 1 && selection.rows.contains(row);
+            auto target = row.kind == HierarchyRow::Node ? (group ? "selected scene objects" : "scene object")
+                                                         : (group ? "selected viewports" : "viewport");
+            ImGui::SetItemTooltip("%s %s", shown ? "Hide" : "Show", target);
+            ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
+        };
         int hoveredNode = -1;
         bool overBackground = false;
         int moved = -1, newParent = -1;
@@ -318,15 +335,16 @@ namespace Editor
                     continue;
                 ++matches;
                 ImGui::PushID(i);
-                if (indent > 0)
-                    ImGui::Indent(indent);
+                HierarchyRow item{HierarchyRow::Node, i};
+                eye(item, n.visible);
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + indent);
                 ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_OpenOnArrow |
                     ImGuiTreeNodeFlags_SpanAvailWidth;
                 if (ancestors.size() <= 3 || filter.IsActive())
                     flags |= ImGuiTreeNodeFlags_DefaultOpen;
                 if (!branch || filter.IsActive())
                     flags |= ImGuiTreeNodeFlags_Leaf;
-                if (selected == i)
+                if (selection.rows.contains(item))
                     flags |= ImGuiTreeNodeFlags_Selected;
                 // Reserve one em for the icon inside the same selectable tree row.
                 bool open = ImGui::TreeNodeEx("node", flags, "\u2003  %s", n.name.c_str());
@@ -337,56 +355,64 @@ namespace Editor
                     DrawRowIcon(sceneIcons, NodeIcon(types, open), pos);
                 }
                 if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen())
-                    SelectNode(i, !ImGui::IsMouseDoubleClicked(0));
-                if (ImGui::IsItemHovered())
                 {
-                    hoveredNode = i;
-                    if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && !ImGui::IsItemToggledOpen())
-                        FrameSelected();
+                    clicked = item;
+                    frame = ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
                 }
+                if (ImGui::IsItemHovered())
+                    hoveredNode = i;
                 if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_PayloadAutoExpire))
                 {
                     DraggedNode drag{documentGeneration, i};
                     ImGui::SetDragDropPayload(nodePayloadType, &drag, sizeof(drag), ImGuiCond_Once);
                     ImGui::TextUnformatted(n.name.c_str());
-                    if (selected != i)
-                        SelectNode(i, false);
+                    if (selection.PrimaryNode() != i)
+                        SelectNode(i);
                     ImGui::EndDragDropSource();
                 }
                 dropTarget(i);
                 if (!open && branch && !filter.IsActive())
                     collapsed = i;
-                if (indent > 0)
-                    ImGui::Unindent(indent);
                 ImGui::PopID();
             }
             ImGui::PopID();
-            if (filter.Matches(0, "Viewports") &&
-                ImGui::TreeNodeEx(PSI_FOLDER_OPEN_ALT "  Viewports", ImGuiTreeNodeFlags_DefaultOpen))
+            bool showAllViews = filter.Matches(CameraNode, "Viewports");
+            auto matchesView = [&](auto const& entry)
             {
-                for (auto const& [i, view] : views)
+                return entry.first != poseView && (showAllViews || filter.Matches(CameraNode, entry.second.name.c_str()));
+            };
+            if (std::any_of(views.begin(), views.end(), matchesView) &&
+                ImGui::TreeNodeEx(PSI_FOLDER_OPEN_ALT "  Viewports",
+                                  ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_NoTreePushOnOpen))
+            {
+                ImGui::PushID("Viewports");
+                for (auto const& entry : views)
                 {
-                    if (i == poseView)
+                    if (!matchesView(entry))
                         continue;
-                    if (ImGui::Selectable(Format(PSI_CAMERA "  {}", view.name).c_str(), selected < 0 && focused == i,
+                    auto const& [i, view] = entry;
+                    HierarchyRow item{HierarchyRow::Viewport, i};
+                    ImGui::PushID(i);
+                    eye(item, view.shown);
+                    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetStyle().IndentSpacing);
+                    if (ImGui::Selectable(Format(PSI_CAMERA "  {}", view.name).c_str(), selection.rows.contains(item),
                                           ImGuiSelectableFlags_AllowDoubleClick))
                     {
-                        animation = ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
-                        if (animation)
-                        {
-                            Transform pose;
-                            view.ResolveCamera(*scene, pose);
-                            views.at(poseView).FrameCamera(pose);
-                        }
-                        Focus(animation ? poseView : i);
-                        inspectorAnimation = animation;
-                        Inspect(PropertiesTab::Camera);
-                        selected = -1;
-                        track = strip = -1;
+                        clicked = item;
+                        frame = ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
                     }
                     ImGui::SetItemTooltip("Select this viewport. Double-click to frame its camera in the editor view.");
+                    ImGui::PopID();
                 }
-                ImGui::TreePop();
+                ImGui::PopID();
+            }
+            if (clicked.index >= 0)
+            {
+                auto const& io = ImGui::GetIO();
+                auto oldPrimary = selection.primary;
+                selection.Click(clicked, hierarchyRows, io.KeyCtrl, io.KeyShift);
+                if (clicked == selection.primary || selection.primary != oldPrimary)
+                    InspectSelection(frame && selection.primary == clicked);
             }
             overBackground = ImGui::IsWindowHovered() && !ImGui::IsAnyItemHovered();
             auto avail = ImGui::GetContentRegionAvail();
@@ -405,19 +431,28 @@ namespace Editor
             ImGui::Selectable("Drop here to move to scene root");
             dropTarget(-1);
         }
+        else if (selection.rows.size() > 1)
+            ImGui::TextDisabled("%zu selected", selection.rows.size());
         else if (filter.IsActive())
             ImGui::TextDisabled("%zu of %zu objects", matches, scene->order.size());
         else
             ImGui::TextDisabled("Scene collection    %zu objects", scene->order.size());
         if (moved >= 0 && scene->Reparent(moved, newParent))
         {
-            SelectNode(moved, false);
+            SelectNode(moved);
             Edited("Reparent Subtree", Fields(Section::Order) | Fields(Section::Nodes));
         }
         if (ImGui::IsMouseReleased(ImGuiMouseButton_Right) && !ImGui::IsMouseDragPastThreshold(ImGuiMouseButton_Right) &&
             (hoveredNode >= 0 || overBackground || ImGui::IsItemHovered()))
         {
-            SelectNode(hoveredNode, false);
+            HierarchyRow target{HierarchyRow::Node, hoveredNode};
+            if (selection.rows.contains(target))
+            {
+                selection.primary = target;
+                InspectSelection();
+            }
+            else
+                SelectNode(hoveredNode);
             ImGui::OpenPopup("Hierarchy actions");
         }
         ImGui::SetItemTooltip("Right-click to add at the scene root. Drag an object here to remove its parent.");

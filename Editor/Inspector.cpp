@@ -1043,8 +1043,9 @@ namespace Editor
         void MaterialProperties(Workspace& w, Sections& sections, bool sceneMaterials = false)
         {
             Vector<int> slots(GLOBAL_ALLOC);
+            const int selected = w.selection.PrimaryNode();
             for (auto const& instance : w.scene->instances)
-                if (instance.node == w.selected && std::find(slots.begin(), slots.end(), instance.material) == slots.end())
+                if (instance.node == selected && std::find(slots.begin(), slots.end(), instance.material) == slots.end())
                     slots.push_back(instance.material);
             if ((!sceneMaterials && slots.empty()) || w.scene->materials.empty())
                 return;
@@ -1164,12 +1165,13 @@ namespace Editor
 
         void ObjectProperties(Workspace& w, Sections& sections)
         {
-            if (w.selected < 0)
+            const int selected = w.selection.PrimaryNode();
+            if (selected < 0)
             {
                 ImGui::TextDisabled("Select an object in the scene.");
                 return;
             }
-            auto& n = w.scene->nodes[w.selected];
+            auto& n = w.scene->nodes[selected];
             if (sections.Show("Transform", "position rotation scale"))
             {
                 float3 parentOrigin = n.parent < 0 ? float3(0) : w.scene->nodes[n.parent].origin;
@@ -1192,13 +1194,13 @@ namespace Editor
                 }
             }
             for (auto& volume : w.scene->volumes)
-                if (volume.node == w.selected)
+                if (volume.node == selected)
                     VolumeProperties(w, volume, sections);
             MaterialProperties(w, sections);
             for (int index = 0; index < int(w.scene->cameras.size()); ++index)
             {
                 auto& camera = w.scene->cameras[index];
-                if (camera.node != w.selected)
+                if (camera.node != selected)
                     continue;
                 bool ortho = camera.projection == int(CameraProjection::Orthographic);
                 if (sections.Show("Camera", "lens vertical FOV orthographic height near clip") &&
@@ -1209,7 +1211,7 @@ namespace Editor
             }
             for (auto& item : w.scene->lights)
             {
-                if (item.node != w.selected ||
+                if (item.node != selected ||
                     !sections.Show("Light",
                                    "type color power intensity scale shadows radius angular diameter cone area two sided normalize"))
                     continue;
@@ -1270,7 +1272,14 @@ namespace Editor
             }
             if (sections.Show("Visibility", "visible frame selected align selected to view"))
             {
-                w.EditValue(ImGui::Checkbox("Visible", &n.visible), "Set Visibility", Section::Nodes);
+                bool visible = n.visible;
+                bool mixed = false;
+                HierarchyRow row{HierarchyRow::Node, selected};
+                w.selection.ForVisibilityTargets(row, [&](int i) { mixed |= w.scene->nodes[i].visible != visible; });
+                ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, mixed);
+                if (ImGui::Checkbox("Visible", &visible))
+                    w.SetRowVisibility(row, mixed || visible);
+                ImGui::PopItemFlag();
                 if (ImGui::Button("Frame selected"))
                     w.FrameSelected();
                 ImGui::BeginDisabled(!w.CanAlignSelectedToView());
@@ -1421,6 +1430,7 @@ namespace Editor
         if (ImGui::BeginChild("Property pages", {0, 0}))
         {
             int view = pinnedView >= 0 ? pinnedView : focused;
+            const int selected = selection.PrimaryNode();
             const char* context = views.at(view).name.c_str();
             if (propertiesTab == PropertiesTab::Object)
                 context = selected < 0 ? scene->name.c_str() : scene->nodes[selected].name.c_str();
@@ -1446,7 +1456,7 @@ namespace Editor
                 break;
             case PropertiesTab::Object:
                 ObjectProperties(*this, sections);
-                if (selected >= 0)
+                if (selection.PrimaryNode() >= 0)
                     ScriptProperties(*this, sections);
                 break;
             case PropertiesTab::Material:

@@ -69,6 +69,14 @@ float3 EncodeDebug(float3 rgb)
     return srgb.Inverse(info, rgb);
 }
 
+bool IsSelected(uint instance)
+{
+    uint word = instance >> 5;
+    if (word >= pc.selectionWordCount)
+        return false;
+    return (Ptr<uint, Access.Read, AddressSpace.Device>(pc.selectionAddress)[word] & (1u << (instance & 31))) != 0;
+}
+
 [shader("fragment")]
 float4 fragMain(float2 uv : TEXCOORD0) : SV_Target
 {
@@ -116,9 +124,9 @@ float4 fragMain(float2 uv : TEXCOORD0) : SV_Target
 #endif
     if (pc.grid.a > 0.0 && IsMatrixProjection(globalParams.cameraProjection))
         rgb = lerp(rgb, pc.grid.rgb, GridCoverage(uv, p, hi) * pc.grid.a);
-    if (pc.selected != ~0u && ids[p] != pc.selected &&
-        (ids[max(p - int2(1,0), 0)] == pc.selected || ids[min(p + int2(1,0), hi)] == pc.selected ||
-         ids[max(p - int2(0,1), 0)] == pc.selected || ids[min(p + int2(0,1), hi)] == pc.selected))
+    if (pc.selectionWordCount != 0 && !IsSelected(ids[p]) &&
+        (IsSelected(ids[max(p - int2(1,0), 0)]) || IsSelected(ids[min(p + int2(1,0), hi)]) ||
+         IsSelected(ids[max(p - int2(0,1), 0)]) || IsSelected(ids[min(p + int2(0,1), hi)])))
         rgb = lerp(rgb, pc.outline.rgb, pc.outline.a);
     return float4(rgb, 1);
 }

@@ -5,6 +5,7 @@
 #include "AssetLoad.hpp"
 #include "Console.hpp"
 #include "Document.hpp"
+#include "HierarchySelection.hpp"
 #include "SceneIcons.hpp"
 #include "ScriptPackage.hpp"
 #include "View.hpp"
@@ -144,7 +145,9 @@ namespace Editor
         bool autoSyncCameras{};
         Optional<CameraFraming> syncedFraming;
         bool settleHistory{};
-        int focused{1}, selected{-1}, track{-1}, strip{-1}, clip{};
+        HierarchySelection selection;
+        std::vector<uint32_t> selectionMask;
+        int focused{1}, track{-1}, strip{-1}, clip{};
         float playhead{}, clipTime{};
         bool animation{}, solo{}, playing{}, loop{true}, dirty{true}, running{true}, resize{};
         bool gizmos{true}, bones{true}, palette{};
@@ -166,6 +169,7 @@ namespace Editor
         float uiScale{};
         String error;
         Vector<int> hierarchyAncestors{GLOBAL_ALLOC};
+        std::vector<HierarchyRow> hierarchyRows;
         Vector<uint32_t> hierarchyTypes{GLOBAL_ALLOC};
         void Initialize();
         void Swapchain();
@@ -181,6 +185,7 @@ namespace Editor
         void SplitView();
         void SyncSplitCameras();
         void CloseView();
+        bool PaneShown(CameraPane const& pane) const;
         void DrawPanes(CameraPane& pane, ImVec2 origin, ImVec2 size);
         void DrawStatus();
         void DrawViewport(int index);
@@ -196,7 +201,10 @@ namespace Editor
         void DrawTimeline();
         void DrawPalette();
         void CancelPicks();
-        void SelectNode(int node, bool toggle = true);
+        void SelectNode(int node);
+        void ApplyViewportPick(int node, PickMode mode);
+        void InspectSelection(bool frame = false);
+        void SetRowVisibility(HierarchyRow row, bool shown);
         void DrawSceneContextMenu(bool picking = false);
         void DeleteSelected();
         int DrawSceneGizmos(CameraView& view, ImVec2 origin, ImVec2 size, bool hovered);

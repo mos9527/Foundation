@@ -176,7 +176,7 @@ namespace Editor
             return;
         pinnedView = activeMaterial = -1;
         propertiesTab = animation ? PropertiesTab::Animation : PropertiesTab::Render;
-        selected = -1;
+        selection.Replace();
         selectedPass = -1;
         track = strip = -1;
         clip = 0;
@@ -275,19 +275,17 @@ namespace Editor
             if (!scripts->BuildGizmos(ScriptState(), scriptLines, diagnostic))
                 LOG(Editor, LogError, "{}", diagnostic);
         }
+        if (!loadingOnly)
+            selection.BuildInstanceMask(scene->instanceNodes, selectionMask);
         for (auto& [id, v] : views)
         {
             if (!v.visible)
                 continue;
-            v.selected = scene->FirstInstance(selected);
             for (const auto& line : scriptLines)
                 v.lightGizmos.push_back({line.a, line.b, line.color, {}});
-            int picked = v.Render(*scene, editingLens);
+            int picked = v.Render(*scene, editingLens, selectionMask);
             if (picked != -2)
-            {
-                SelectNode(picked, !v.pickForMenu);
-                v.pickForMenu = false;
-            }
+                ApplyViewportPick(picked, v.pickMode);
         }
         SubmitEditorGraph(*composite);
         auto present = presenter->Present(composite->GetRenderCompleteSemaphore().Get());

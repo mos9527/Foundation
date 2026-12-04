@@ -8,6 +8,7 @@
 #include "Tables/Matcaps.hpp"
 #include "ViewLUTs.hpp"
 #include "Scene.hpp"
+#include "HierarchySelection.hpp"
 
 namespace Editor
 {
@@ -35,6 +36,7 @@ namespace Editor
     {
         None,
         PendingPick,
+        PendingTogglePick,
         Orbit,
         PendingMenu,
         Fly,
@@ -180,8 +182,19 @@ namespace Editor
         Postprocess::CameraMeterConfig frameMeter{};
         Postprocess::CameraMeterReading meterReading{};
         double focusHoverStart{-1};
-        int pickX{-1}, pickY{}, selected{-1}, pressedGizmoNode{-1};
-        bool visible{}, pickSubmitted{}, pickForMenu{}, pickVolumeBounds{}, rebuild{true}, reset{true};
+        int pickX{-1}, pickY{}, pressedGizmoNode{-1};
+        PickMode pickMode{PickMode::Single};
+        void CancelPick()
+        {
+            pickX = -1;
+            pickSubmitted = false;
+            pickMode = PickMode::Single;
+        }
+        Vector<RHIDeviceScopedHandle<RHIBuffer>> selectionUploads{GLOBAL_ALLOC};
+        uint64_t selectionAddress{};
+        uint32_t selectionWordCount{};
+        bool shown{true}; // Workspace eye in the hierarchy. 'visible' records submission this frame.
+        bool visible{}, pickSubmitted{}, pickVolumeBounds{}, rebuild{true}, reset{true};
         bool builtPostDepthOfField{};
         uint64_t lastRevision{};
         Vector<Renderer::DebugGraphNode> passes{GLOBAL_ALLOC};
@@ -222,7 +235,7 @@ namespace Editor
         void Build(RHIApplicationScopedHandle<RHIDevice> const& device, PipelineCache& cache, JobSystem* jobs,
                    Scene& scene, RHIExtent2D size, RHIExtent2D presentation = {});
         void Matrices(Scene const& scene);
-        int Render(Scene& scene, PhysicalLens const* editingLens = nullptr);
+        int Render(Scene& scene, PhysicalLens const* editingLens = nullptr, std::span<const uint32_t> selectionMask = {});
     };
     inline constexpr char const* pipelineNames[] = {"Rasterizer", "Progressive PT", "Realtime PT"};
     struct OutputInfo

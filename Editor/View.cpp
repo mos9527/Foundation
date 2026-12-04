@@ -91,12 +91,14 @@ namespace Editor
             stillImage->pixels.hdr.Reset();
         }
         lightGizmoUploads.clear();
+        selectionUploads.clear();
+        selectionAddress = selectionWordCount = 0;
         lightGizmos.clear();
         meterReadback = kInvalidHandle;
         frameMeter = {};
         meterReading = {};
-        pickSubmitted = pickForMenu = false;
-        pickX = pressedGizmoNode = -1;
+        CancelPick();
+        pressedGizmoNode = -1;
         graphCanvas = {};
         profile.clear();
         historyCount = historyIndex = 0;
@@ -130,6 +132,7 @@ namespace Editor
         graph = ConstructUnique<Renderer>(GLOBAL_ALLOC, desc, device, RHIDeviceHandle<RHISwapchain>{}, jobs,
                                           GLOBAL_ALLOC);
         auto* r = graph.get();
+        selectionUploads.resize(r->GetFrameSwaps());
         r->BeginSetup();
         RendererConfig cfg = config;
         cfg.renderExtent = extent;
@@ -284,10 +287,10 @@ namespace Editor
             [this, displayPool, displaySet, displayTexture, colorSource, glow](PassHandle p, Renderer* g, RHICommandList* cmd)
             {
                 g->CmdBindDescriptorSet(p, cmd, displaySet, displayPool->GetDescriptorSet());
-                DisplayPush pc{outlineColor, gridColor, uint32_t(selected), uint32_t(outputs[int(display)].flag),
+                DisplayPush pc{outlineColor, gridColor, selectionWordCount, uint32_t(outputs[int(display)].flag),
                                displayTexture, encodeDebugSrgb, bypassPost ? 0u : colorSource,
                                !bypassPost && glow != kInvalidHandle ? bloom.intensity : 0.f,
-                               DisplaySettings(), matcapBrightness};
+                               DisplaySettings(), matcapBrightness, selectionAddress};
                 g->CmdSetPushConstant(p, cmd, RHIShaderStageBits::Fragment, 0, pc);
             });
         auto publishImage = [&]
@@ -793,7 +796,7 @@ namespace Editor
         focusGuide.halfUp = float4(pose.rotation * float3(0, halfHeight, 0), 0);
     }
 
-    int CameraView::Render(Scene& scene, PhysicalLens const* editingLens)
+    int CameraView::Render(Scene& scene, PhysicalLens const* editingLens, std::span<const uint32_t> selectionMask)
     {
         motionBlur.frameSeconds = ImGui::GetIO().DeltaTime;
         scene.gpu->UpdateUBO(ubo);
@@ -805,6 +808,21 @@ namespace Editor
             reset = false;
         }
         graph->BeginExecute();
+        selectionWordCount = uint32_t(selectionMask.size());
+        if (!selectionMask.empty())
+        {
+            // BeginExecute has retired this frame slot. Other submissions retain their own mask.
+            auto& upload = selectionUploads[graph->GetSync()];
+            size_t bytes = selectionMask.size_bytes();
+            if (!upload || upload->mDesc.size < bytes)
+                upload = graph->GetDevice()->CreateBuffer({.resource = {.heap = RHIDeviceHeapType::Upload,
+                                                                        .hostAccess = RHIResourceHostAccess::WriteOnly,
+                                                                        .coherent = true},
+                                                           .usage = RHIBufferUsageBits::DeviceAddress,
+                                                           .size = std::bit_ceil(bytes)});
+            std::memcpy(upload->Map(), selectionMask.data(), bytes);
+            selectionAddress = upload->GetBufferAddress();
+        }
         UpdateCameraMeter(scene);
         Matrices(scene);
         UpdateFocusGuide(scene, editingLens);

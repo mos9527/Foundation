@@ -147,7 +147,7 @@ namespace Editor
 
     ScriptContext Workspace::ScriptState() const
     {
-        ScriptContext ctx{*scene, documentGeneration, selected};
+        ScriptContext ctx{*scene, documentGeneration, selection.PrimaryNode()};
         if (!still && !scene->clips.empty())
         {
             auto state = PreviewTransport();
@@ -178,7 +178,7 @@ namespace Editor
         if (ctx.transport)
             ApplyTransport(*ctx.transport);
         if (root >= 0)
-            SelectNode(root, false);
+            SelectNode(root);
     }
 
     void Workspace::DrawConsoleScope(float height)

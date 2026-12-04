@@ -78,6 +78,7 @@ namespace Editor
 
     int Workspace::DrawSceneGizmos(CameraView& view, ImVec2 origin, ImVec2 size, bool hovered)
     {
+        const int selected = selection.PrimaryNode();
         view.lightGizmos.clear();
         const float2 renderScale{float(view.displayExtent.x) / size.x, float(view.displayExtent.y) / size.y};
         view.gizmoLineWidth = renderScale.y;
@@ -131,7 +132,8 @@ namespace Editor
             ImVec2 screen;
             if (!projectLight(center, screen))
                 continue;
-            auto color = ImGui::GetColorU32(entry.node == selected ? ImGuiCol_CheckMark : ImGuiCol_Text);
+            bool highlighted = selection.ContainsNode(entry.node);
+            auto color = ImGui::GetColorU32(highlighted ? ImGuiCol_CheckMark : ImGuiCol_Text);
             auto line = [&](float3 a, float3 b)
             {
                 view.lightGizmos.push_back({a, b, color, {}});
@@ -179,7 +181,7 @@ namespace Editor
             float3 rgb = max(light.color, float3(0));
             float peak = std::max({rgb.x, rgb.y, rgb.z});
             rgb = peak > 0 ? rgb / peak : float3(1);
-            ImU32 tint = ImGui::GetColorU32(ImVec4(rgb.x, rgb.y, rgb.z, entry.node == selected ? 1.f : .85f));
+            ImU32 tint = ImGui::GetColorU32(ImVec4(rgb.x, rgb.y, rgb.z, highlighted ? 1.f : .85f));
             auto uv = SceneIconAtlas::UV(lightSceneIcons[type], 2 * view.gizmoIconRadius.y);
             view.lightGizmos.push_back({center, center, tint, {uv.x, uv.y, uv.z, uv.w}});
             if (entry.node == selected)
@@ -241,7 +243,7 @@ namespace Editor
                 for (int i = 0; i < 8; ++i)
                     for (int bit : {1, 2, 4})
                         if (!(i & bit))
-                            drawEdge(corners[i], corners[i | bit], depth, volume.node, selected == volume.node);
+                            drawEdge(corners[i], corners[i | bit], depth, volume.node, selection.ContainsNode(volume.node));
             }
         auto drawCamera = [&](Transform pose, SceneCamera const& camera, float aspect, int node, bool selectedCamera)
         {
@@ -278,7 +280,7 @@ namespace Editor
             auto const& node = scene->nodes[camera.node];
             if (node.visible && view.sceneCamera != i)
                 drawCamera(Transform::FromMatrix(node.world), camera, size.x / size.y, camera.node,
-                           selected == camera.node);
+                           selection.ContainsNode(camera.node));
         }
         if (showCameras && animation)
             for (auto const& [id, source] : views)
