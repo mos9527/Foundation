@@ -119,6 +119,8 @@ namespace Asset
         GSLight light;
         bool normalizePower{true};
         uint64_t documentID{};
+        float intensityScale{1.f};
+        float EffectivePower() const;
         void SetType(uint32_t type);
     };
 

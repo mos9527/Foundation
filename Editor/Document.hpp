@@ -19,6 +19,7 @@ namespace Editor
         Lights,
         Clips,
         Tracks,
+        Components,
         Count
     };
     using SectionMask = uint32_t;
@@ -36,7 +37,6 @@ namespace Editor
     using DocumentImage = std::array<std::vector<RowPtr>, size_t(Section::Count)>;
     void CaptureDocument(SceneData& scene, uint64_t& nextID, DocumentImage& image, SectionMask fields);
     bool DecodeDocument(DocumentImage const& image, SceneData& scene);
-    void ClearDocumentIDs(SceneData& scene);
     bool SaveDocumentFile(char const* path, DocumentImage const& image, String& error);
     bool LoadDocumentFile(char const* path, SceneData& scene, String& error);
     bool IsDocumentPath(char const* path);
@@ -66,6 +66,8 @@ namespace Editor
     {
     public:
         void Reset(SceneData& scene);
+        uint64_t AllocateID() { return nextID++; }
+        void RemapForAppend(SceneData& incoming);
         bool Commit(SceneData& scene, String label, SectionMask fields);
         DocumentEdit const* Step(bool redo) const;
         DocumentImage Destination(bool redo) const;

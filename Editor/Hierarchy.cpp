@@ -154,6 +154,24 @@ namespace Editor
                         workspace.AddLight(type);
                 ImGui::EndMenu();
             }
+            if (workspace.scripts)
+            {
+                auto commands = workspace.scripts->Commands();
+                bool first = true;
+                for (size_t i = 0; i < commands.size(); ++i)
+                {
+                    const auto& command = commands[i];
+                    if (command.addMenuLabel.empty())
+                        continue;
+                    if (first)
+                        ImGui::Separator();
+                    first = false;
+                    ImGui::PushID(command.id.c_str());
+                    if (ImGui::MenuItem(command.addMenuLabel.c_str(), nullptr, false, workspace.CanRunScript()))
+                        workspace.RunScript(i);
+                    ImGui::PopID();
+                }
+            }
         }
 
         void DrawSphereDialog(Workspace& workspace)
@@ -193,6 +211,20 @@ namespace Editor
         {
             DrawAddItems(*this);
             ImGui::EndMenu();
+        }
+        else
+            ImGui::SetItemTooltip("Add scene item (Shift+A)");
+    }
+
+    void Workspace::DrawAddPopup()
+    {
+        if (ImGui::IsKeyChordPressed(ImGuiMod_Shift | ImGuiKey_A) && !ImGui::GetIO().WantTextInput &&
+            !ImGui::IsAnyItemActive() && !ImGui::IsAnyMouseDown() && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup))
+            ImGui::OpenPopup("Add scene item");
+        if (ImGui::BeginPopup("Add scene item"))
+        {
+            DrawAddItems(*this);
+            ImGui::EndPopup();
         }
     }
 
@@ -391,12 +423,7 @@ namespace Editor
         ImGui::SetItemTooltip("Right-click to add at the scene root. Drag an object here to remove its parent.");
         if (ImGui::BeginPopup("Hierarchy actions"))
         {
-            DrawAddMenu();
-            if (selected >= 0)
-            {
-                ImGui::Separator();
-                DrawObjectMenu();
-            }
+            DrawSceneContextMenu();
             ImGui::EndPopup();
         }
         ImGui::End();

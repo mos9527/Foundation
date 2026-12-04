@@ -285,8 +285,7 @@ namespace Editor
             int picked = v.Render(*scene, editingLens);
             if (picked != -2)
             {
-                if (!v.pickForMenu || picked >= 0)
-                    SelectNode(picked, !v.pickForMenu);
+                SelectNode(picked, !v.pickForMenu);
                 v.pickForMenu = false;
             }
         }

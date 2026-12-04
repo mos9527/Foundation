@@ -5,6 +5,33 @@
 namespace Editor
 {
     using namespace Asset;
+    enum class ScriptFieldType : uint8_t
+    {
+        Boolean,
+        Number,
+        String,
+        Node,
+        Light,
+        Mesh,
+        Clip
+    };
+    constexpr const char* scriptFieldTypes[] = {"boolean", "number", "string", "Node", "Light", "Mesh", "Clip"};
+    struct ScriptField
+    {
+        String name;
+        ScriptFieldType type{};
+        bool boolean{};
+        double number{};
+        String text;
+        uint64_t target{};
+        mutable int targetIndex{-1}; // Lookup hint. Only the typed target ID is serialized.
+    };
+    struct ScriptComponent
+    {
+        uint64_t documentID{}, owner{};
+        String type;
+        std::vector<ScriptField> fields;
+    };
     inline constexpr char const* lightNames[] = {"Empty", "Directional", "Point", "Spot", "Disk", "Rect"};
     struct Mesh
     {
@@ -54,6 +81,7 @@ namespace Editor
         Vector<uint64_t> materialIDs{GLOBAL_ALLOC};
         Vector<SceneVolume> volumes{GLOBAL_ALLOC};
         Vector<int> instanceNodes{GLOBAL_ALLOC};
+        std::vector<ScriptComponent> components;
         int sdrViewLUT{-1};
         bool useEnvironmentMap{true}, emissiveNEE{true};
     };

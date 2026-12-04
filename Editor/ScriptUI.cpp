@@ -5,6 +5,128 @@
 
 namespace Editor
 {
+    namespace
+    {
+        template <class Visit>
+        void BindingTargets(const SceneData& scene, ScriptFieldType type, Visit visit)
+        {
+            switch (type)
+            {
+            case ScriptFieldType::Node:
+                for (int i : scene.order)
+                    visit(scene.nodes[i].documentID, scene.nodes[i].name);
+                break;
+            case ScriptFieldType::Light:
+                for (auto& l : scene.lights)
+                    visit(l.documentID, scene.nodes[l.node].name);
+                break;
+            case ScriptFieldType::Mesh:
+                for (auto& m : scene.meshes)
+                    visit(m.documentID, scene.nodes[m.node].name);
+                break;
+            case ScriptFieldType::Clip:
+                for (auto& clip : scene.clips)
+                    visit(clip.documentID, clip.name);
+                break;
+            default:
+                break;
+            }
+        }
+        bool DrawField(const SceneData& scene, ScriptField& field)
+        {
+            switch (field.type)
+            {
+            case ScriptFieldType::Boolean:
+                return ImGui::Checkbox("##value", &field.boolean);
+            case ScriptFieldType::Number:
+                {
+                    double n = field.number;
+                    if (!ImGui::DragScalar("##value", ImGuiDataType_Double, &n, .05f) || !std::isfinite(n))
+                        return false;
+                    field.number = n;
+                    return true;
+                }
+            case ScriptFieldType::String:
+                {
+                    std::string text(field.text.data(), field.text.size());
+                    if (!ImGui::InputText("##value", &text))
+                        return false;
+                    field.text.assign(text.data(), text.size());
+                    return true;
+                }
+            default:
+                {
+                    auto selected = field.target;
+                    String preview =
+                        selected ? Format("Missing {} #{}", scriptFieldTypes[size_t(field.type)], selected) : "Unbound";
+                    auto label = [](uint64_t id, const String& name) { return Format("{} (#{})", name, id); };
+                    if (selected)
+                        BindingTargets(scene, field.type,
+                                       [&](uint64_t id, const String& name)
+                                       {
+                                           if (id == selected)
+                                               preview = label(id, name);
+                                       });
+                    if (ImGui::BeginCombo("##binding", preview.c_str()))
+                    {
+                        if (ImGui::Selectable("Unbound", !selected))
+                            field.target = 0;
+                        BindingTargets(scene, field.type,
+                                       [&](uint64_t id, const String& name)
+                                       {
+                                           if (ImGui::Selectable(label(id, name).c_str(), id == selected))
+                                               field.target = id;
+                                       });
+                        ImGui::EndCombo();
+                    }
+                    return selected != field.target;
+                }
+            }
+        }
+        bool DrawLightGroup(const PanelItem& item, SceneData& scene, uint64_t generation)
+        {
+            const auto& group = *item.lightGroup;
+            auto current = group.Read(scene, generation);
+            if (!current.available)
+                return false;
+            UI::Property(item.text.c_str());
+            if (group.property == ScriptLightGroup::Type)
+            {
+                bool changed = false;
+                if (ImGui::BeginCombo("##type", current.mixed ? "Mixed" : lightNames[int(current.first)]))
+                {
+                    for (uint32_t type = kGSLightTypeDirectional; type <= kGSLightTypeRect; ++type)
+                        if (ImGui::Selectable(lightNames[type], !current.mixed && current.first == type))
+                            changed = group.Set(scene, generation, float(type));
+                    ImGui::EndCombo();
+                }
+                return changed;
+            }
+            if (group.property == ScriptLightGroup::IntensityScale)
+            {
+                if (ImGui::DragFloat("##scale", &current.first, .01f, 0.f, FLT_MAX,
+                                     current.mixed ? "%.2fx (mixed)" : "%.2fx", ImGuiSliderFlags_AlwaysClamp))
+                    return group.Set(scene, generation, current.first);
+                return false;
+            }
+            float width = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemInnerSpacing.x) * .5f;
+            bool changed = false;
+            for (int axis = 0; axis < 2; ++axis)
+            {
+                if (axis)
+                {
+                    ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
+                    current = group.Read(scene, generation, axis);
+                }
+                ImGui::SetNextItemWidth(width);
+                if (ImGui::DragFloat(axis ? "##y" : "##x", &current.first, .01f, .001f, FLT_MAX,
+                                     current.mixed ? "%.3f (mixed)" : "%.3f", ImGuiSliderFlags_AlwaysClamp))
+                    changed |= group.Set(scene, generation, current.first, axis);
+                ImGui::SetItemTooltip("%s", axis ? "Half height (disk Y radius)" : "Half width (disk X radius)");
+            }
+            return changed;
+        }
+    } // namespace
     void Workspace::LoadScript(const char* entry)
     {
         std::string diagnostic;
@@ -158,6 +280,55 @@ namespace Editor
                         Edited(Format("Set {}", item.text).c_str(), Fields(Section::Lights));
                     ImGui::PopID();
                 }
+            }
+            else if (item.component)
+            {
+                auto c = std::ranges::find(scene->components, item.component, &ScriptComponent::documentID);
+                if (c == scene->components.end())
+                    continue;
+                auto field = std::ranges::find(c->fields, item.field, &ScriptField::name);
+                if (field == c->fields.end())
+                    continue;
+                ImGui::PushID(Format("{}/{}/{}", item.component, item.field, i).c_str());
+                UI::Property(item.text.c_str());
+                if (DrawField(*scene, *field))
+                    Edited(Format("Set {}", item.text).c_str(), Fields(Section::Components));
+                ImGui::PopID();
+            }
+            else if (item.lightGroup)
+            {
+                ImGui::PushID(item.text.c_str());
+                ImGui::BeginDisabled(suppressDrag);
+                if (DrawLightGroup(item, *scene, documentGeneration))
+                    Edited(Format("Set {}", item.text).c_str(), Fields(Section::Lights));
+                ImGui::EndDisabled();
+                ImGui::PopID();
+            }
+            else if (item.distance)
+            {
+                const auto& slider = *item.distance;
+                ImGui::PushID(Format("{}/{}", slider.pivotID, item.text).c_str());
+                UI::Property(item.text.c_str());
+                float distance = slider.distance;
+                ImGui::BeginDisabled(slider.disabled || suppressDrag);
+                bool changed = ImGui::SliderFloat("##distance", &distance, slider.minimum, slider.maximum, "%.2f",
+                    ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoRoundToFormat);
+                auto id = ImGui::GetItemID();
+                if (ImGui::IsItemActivated())
+                {
+                    distanceDrag = slider;
+                    distanceDragID = id;
+                }
+                const auto& gesture = distanceDrag && distanceDragID == id ? *distanceDrag : slider;
+                if (changed && gesture.Apply(*scene, distance))
+                    Edited(Format("Set {}", item.text).c_str(), Fields(Section::Nodes));
+                if (distanceDragID == id && !ImGui::IsItemActive())
+                    distanceDrag.reset();
+                ImGui::EndDisabled();
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                    ImGui::SetTooltip("%s", slider.disabled ? slider.disabled :
+                        "World distance from the pivot to the farthest target. All targets move proportionally.");
+                ImGui::PopID();
             }
             else if (item.command >= 0)
             {

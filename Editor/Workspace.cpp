@@ -232,11 +232,21 @@ namespace Editor
         SelectNode(-1, false);
         Edited("Delete Subtree", allFields);
     }
-    void Workspace::DrawObjectMenu()
+    void Workspace::DrawSceneContextMenu(bool picking)
     {
-        ImGui::TextDisabled("%s", selected >= 0 ? scene->nodes[selected].name.c_str() : "No selection");
+        ImGui::BeginDisabled(picking);
+        DrawAddMenu();
+        ImGui::EndDisabled();
+        if (picking)
+        {
+            ImGui::TextDisabled("Picking object...");
+            return;
+        }
+        if (selected < 0)
+            return;
         ImGui::Separator();
-        ImGui::BeginDisabled(selected < 0);
+        ImGui::TextDisabled("%s", scene->nodes[selected].name.c_str());
+        ImGui::Separator();
         if (ImGui::MenuItem("Frame Selected", "F"))
             FrameSelected();
         if (ImGui::MenuItem("Align Selected to View", nullptr, false, CanAlignSelectedToView()))
@@ -283,7 +293,6 @@ namespace Editor
         if (ImGui::MenuItem("Delete", "Del"))
             DeleteSelected();
         ImGui::SetItemTooltip("Delete the selected object and its children");
-        ImGui::EndDisabled();
     }
     bool Workspace::CanAlignSelectedToView() const
     {
@@ -467,6 +476,7 @@ namespace Editor
         }
         ImGui::PopStyleVar();
         DrawPalette();
+        DrawAddPopup();
         Focus(animation ? poseView : renderFocus);
         DrawStatus();
         auto* vp = ImGui::GetMainViewport();
@@ -1100,6 +1110,8 @@ namespace Editor
         {
             if (overGizmo || hoveredGizmoNode >= 0)
                 SelectNode(overGizmo ? selected : hoveredGizmoNode, false);
+            else if (scene->instances.empty() && (!showVolumes || scene->volumes.empty()))
+                SelectNode(-1, false);
             else
             {
                 pickAtMouse();
@@ -1109,10 +1121,7 @@ namespace Editor
         }
         if (ImGui::BeginPopup("Object actions"))
         {
-            if (v.pickForMenu)
-                ImGui::TextDisabled("Picking object...");
-            else
-                DrawObjectMenu();
+            DrawSceneContextMenu(v.pickForMenu);
             ImGui::EndPopup();
         }
         else if (v.pickForMenu)

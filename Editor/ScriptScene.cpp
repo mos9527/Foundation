@@ -125,19 +125,20 @@ namespace Editor::ScriptScene
             }
             lua_pop(L, 1);
         }
-        void PushNode(lua_State* L, const Node& node)
-        {
-            lua_createtable(L, 0, 4);
-            lua_pushlstring(L, node.tag.data(), node.tag.size());
-            lua_setfield(L, -2, "tag");
-            lua_pushboolean(L, node.visible);
-            lua_setfield(L, -2, "visible");
-            PushPosition(L, float3(node.world[3]));
-            lua_setfield(L, -2, "position");
-            PushPosition(L, float3(node.OriginWorld()[3]));
-            lua_setfield(L, -2, "pivot");
-        }
     } // namespace
+
+    void PushNode(lua_State* L, const Node& node)
+    {
+        lua_createtable(L, 0, 4);
+        lua_pushlstring(L, node.tag.data(), node.tag.size());
+        lua_setfield(L, -2, "tag");
+        lua_pushboolean(L, node.visible);
+        lua_setfield(L, -2, "visible");
+        PushPosition(L, float3(node.world[3]));
+        lua_setfield(L, -2, "position");
+        PushPosition(L, float3(node.OriginWorld()[3]));
+        lua_setfield(L, -2, "pivot");
+    }
 
     void ReadTree(lua_State* L, int spec, std::vector<ScriptNode>& nodes) { ReadNode(L, spec, nodes, -1, 0); }
 
@@ -148,24 +149,6 @@ namespace Editor::ScriptScene
         {
             lua_pushnumber(L, position[i]);
             lua_rawseti(L, -2, i + 1);
-        }
-    }
-    void PushTaggedNodes(lua_State* L, const SceneData& scene, const char* tag)
-    {
-        lua_newtable(L);
-        int count = 0;
-        for (int i : scene.order)
-        {
-            const auto& node = scene.nodes[i];
-            if (node.tag != tag)
-                continue;
-            PushNode(L, node);
-            if (node.parent >= 0)
-            {
-                PushNode(L, scene.nodes[node.parent]);
-                lua_setfield(L, -2, "parent");
-            }
-            lua_rawseti(L, -2, ++count);
         }
     }
     void ReadPolyline(lua_State* L, std::vector<float3>& points, std::vector<GizmoLine>& lines)
@@ -189,3 +172,81 @@ namespace Editor::ScriptScene
             lines.push_back({points[i - 1], points[i], rgba});
     }
 } // namespace Editor::ScriptScene
+
+namespace Editor
+{
+    void ScriptDistanceSlider::Measure(const SceneData& scene, int pivot, std::span<const int> nodes)
+    {
+        pivotID = scene.nodes[pivot].documentID;
+        targets.clear();
+        disabled = nullptr;
+        distance = 0;
+        const glm::dvec3 center(scene.nodes[pivot].OriginWorld()[3]);
+        double radius = 0;
+        for (int i : nodes)
+        {
+            for (int p = pivot; p >= 0; p = scene.nodes[p].parent)
+                if (p == i)
+                {
+                    disabled = "A target is the pivot or one of its parents.";
+                    return;
+                }
+            radius = std::max(radius, glm::distance(glm::dvec3(scene.nodes[i].world[3]), center));
+        }
+        distance = float(radius);
+        if (!(distance > 0) || !std::isfinite(distance))
+        {
+            disabled = "Place at least one target away from the pivot to adjust distance.";
+            return;
+        }
+        for (int i : nodes)
+        {
+            const auto& n = scene.nodes[i];
+            // A targeted ancestor already supplies its own world translation to this node.
+            auto anchor = center;
+            for (int p = n.parent; p >= 0; p = scene.nodes[p].parent)
+                if (std::ranges::find(nodes, p) != nodes.end())
+                {
+                    anchor = glm::dvec3(scene.nodes[p].world[3]);
+                    break;
+                }
+            auto step = (glm::dvec3(n.world[3]) - anchor) / radius;
+            if (n.parent >= 0)
+                step = glm::inverse(glm::dmat3(scene.nodes[n.parent].world)) * step;
+            if (!std::isfinite(step.x) || !std::isfinite(step.y) || !std::isfinite(step.z))
+            {
+                disabled = "A target's parent transform cannot be inverted.";
+                return;
+            }
+            targets.push_back({i, n.documentID, n.rest.position, n.animationTranslationOffset, step});
+        }
+    }
+
+    bool ScriptDistanceSlider::Apply(SceneData& scene, float value) const
+    {
+        if (disabled || !std::isfinite(value) || value <= 0)
+            return false;
+        auto delta = double(value) - distance;
+        // Validate every destination before publishing any part of a grouped preview.
+        auto fits = [](glm::dvec3 p)
+        { return glm::all(glm::lessThanEqual(glm::abs(p), glm::dvec3(std::numeric_limits<float>::max()))); };
+        for (const auto& t : targets)
+        {
+            auto shift = t.localStep * delta;
+            if (size_t(t.node) >= scene.nodes.size() || scene.nodes[t.node].documentID != t.id ||
+                !fits(glm::dvec3(t.rest) + shift) || !fits(glm::dvec3(t.animationOffset) + shift))
+                return false;
+        }
+        bool changed = false;
+        for (const auto& t : targets)
+        {
+            auto shift = t.localStep * delta;
+            auto& n = scene.nodes[t.node];
+            float3 position(glm::dvec3(t.rest) + shift), offset(glm::dvec3(t.animationOffset) + shift);
+            changed |= n.rest.position != position || n.animationTranslationOffset != offset;
+            n.rest.position = position;
+            n.animationTranslationOffset = offset;
+        }
+        return changed;
+    }
+} // namespace Editor

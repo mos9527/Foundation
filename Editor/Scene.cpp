@@ -2,6 +2,7 @@
 #include <Math/Quantize.hpp>
 #include <algorithm>
 #include <cmath>
+#include <unordered_set>
 #include <glm/gtx/matrix_decompose.hpp>
 #include <glm/gtx/quaternion.hpp>
 
@@ -78,6 +79,8 @@ namespace Editor
         append(volumes, other.volumes);
         append(materials, other.materials);
         append(materialNames, other.materialNames);
+        append(materialIDs, other.materialIDs);
+        append(components, other.components);
         append(textures, other.textures);
         append(skins, other.skins);
         append(clips, other.clips);
@@ -171,6 +174,14 @@ namespace Editor
         // Keep node IDs stable. Surviving skins can still use a removed joint's last world transform.
         std::erase_if(order, [&](int i) { return removed[i]; });
         auto removedNode = [&](auto const& item) { return removed[item.node]; };
+        if (!components.empty())
+        {
+            std::unordered_set<uint64_t> removedOwners;
+            for (size_t i = 0; i < removed.size(); ++i)
+                if (removed[i])
+                    removedOwners.insert(nodes[i].documentID);
+            std::erase_if(components, [&](auto const& c) { return removedOwners.contains(c.owner); });
+        }
         if (std::erase_if(instances, removedNode))
         {
             // A mesh can outlive the first node that referenced it.
@@ -440,6 +451,7 @@ namespace Editor
             if (!nodes[lights[i].node].visible)
                 continue;
             auto l = lights[i].light;
+            l.power = lights[i].EffectivePower();
             auto const& w = nodes[lights[i].node].world;
             l.position = float3(w[3]);
             l.direction = normalize(-float3(w[2]));

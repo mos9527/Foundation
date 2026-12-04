@@ -8,7 +8,7 @@ namespace Editor
     {
         using namespace DocumentIO;
         constexpr char magic[] = "Foundation document";
-        constexpr uint32_t version = 2;
+        constexpr uint32_t version = 4;
 
         template <class A, class M>
         void MeshFields(A& a, M& m)
@@ -115,7 +115,8 @@ namespace Editor
                 if (!active(c.node) || c.projection < 0 || c.projection > 4)
                     return false;
             for (auto const& l : s.lights)
-                if (!active(l.node) || (l.light.flags & kGSLightTypeMask) > kGSLightTypeRect)
+                if (!active(l.node) || (l.light.flags & kGSLightTypeMask) > kGSLightTypeRect ||
+                    !std::isfinite(l.intensityScale) || l.intensityScale < 0)
                     return false;
             for (auto const& v : s.volumes)
                 if (!active(v.node) || (!v.grids.empty() && !In(v.grid, v.grids)) ||
@@ -132,7 +133,24 @@ namespace Editor
                 for (auto const& strip : t.strips)
                     if (!In(strip.clip, s.clips))
                         return false;
-            return true;
+            if (s.components.empty())
+                return true;
+            std::unordered_map<uint64_t, std::unordered_set<StringView>> owners;
+            for (const auto& c : s.components)
+            {
+                if (c.type.empty() || c.type == "Light" || c.type.find('\0') != String::npos ||
+                    !owners[c.owner].insert(c.type).second)
+                    return false;
+                std::unordered_set<StringView> names;
+                for (const auto& f : c.fields)
+                    if (f.name.empty() || f.name.find('\0') != String::npos || f.text.find('\0') != String::npos ||
+                        !names.insert(f.name).second || f.type > ScriptFieldType::Clip || !std::isfinite(f.number) ||
+                        f.target >= UINT64_MAX - 1)
+                        return false;
+            }
+            for (int node : s.order)
+                owners.erase(s.nodes[node].documentID);
+            return owners.empty();
         }
     } // namespace
 
@@ -248,7 +266,8 @@ namespace Editor
         std::vector<ResourceRef> refs;
         std::unordered_set<uint64_t> ids;
         auto uniqueID = [&](uint64_t id) { return id && id < UINT64_MAX - 1 && ids.insert(id).second; };
-        for (size_t k = 0; k < image.size(); ++k)
+        size_t sections = fileVersion < 3 ? size_t(Section::Components) : image.size();
+        for (size_t k = 0; k < sections; ++k)
         {
             uint64_t count{};
             r(count);
@@ -264,6 +283,8 @@ namespace Editor
                 // V2 appends a length-prefixed role tag to each node record.
                 if (fileVersion == 1 && k == size_t(Section::Nodes))
                     ref.row->values.resize(ref.row->values.size() + sizeof(uint64_t), 0);
+                if (fileVersion < 4 && k == size_t(Section::Lights))
+                    Writer{ref.row->values}.field(1.f);
                 image[k].push_back(ref.row);
                 refs.emplace_back(std::move(ref));
             }

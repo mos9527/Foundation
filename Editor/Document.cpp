@@ -29,6 +29,36 @@ namespace Editor
                     DOC_VALUES(n.tag);
                     break;
                 }
+            case Section::Components:
+                {
+                    auto& c = s.components[i];
+                    DOC_VALUES(c.owner, c.type);
+                    a.group("fields",
+                            [&]
+                            {
+                                a.list(c.fields,
+                                       [&](ScriptField& f)
+                                       {
+                                           a(f.name, f.type);
+                                           switch (f.type)
+                                           {
+                                           case ScriptFieldType::Boolean:
+                                               a(f.boolean);
+                                               break;
+                                           case ScriptFieldType::Number:
+                                               a(f.number);
+                                               break;
+                                           case ScriptFieldType::String:
+                                               a(f.text);
+                                               break;
+                                           default:
+                                               a(f.target);
+                                               break;
+                                           }
+                                       });
+                            });
+                    break;
+                }
             case Section::Skins:
                 a.group("joints", [&] { a.array(s.skins[i].joints); });
                 a.group("inverseBind", [&] { a.array(s.skins[i].inverseBind); });
@@ -89,7 +119,7 @@ namespace Editor
                     auto& item = s.lights[i];
                     auto& l = item.light;
                     DOC_VALUES(item.node, l.flags, l.color, l.power, l.position, l.direction, l.params, l.dpdu, l.dpdv,
-                               item.normalizePower);
+                               item.normalizePower, item.intensityScale);
                     break;
                 }
             case Section::Clips:
@@ -145,6 +175,7 @@ namespace Editor
             visit(Section::Lights, s.lights);
             visit(Section::Clips, s.clips);
             visit(Section::Tracks, s.tracks);
+            visit(Section::Components, s.components);
         }
         template <class T>
         uint64_t& Identity(T& item)
@@ -207,20 +238,36 @@ namespace Editor
         }
     } // namespace
 
-    void ClearDocumentIDs(SceneData& scene)
+    void DocumentHistory::RemapForAppend(SceneData& scene)
     {
+        std::unordered_map<uint64_t, uint64_t> ids;
+        auto remap = [&](uint64_t& id)
+        {
+            if (!id)
+                return;
+            auto [it, inserted] = ids.try_emplace(id);
+            if (inserted)
+                it->second = AllocateID();
+            id = it->second;
+        };
         Collections(scene,
-                    [](Section, auto& items)
+                    [&](Section, auto& items)
                     {
                         for (auto& item : items)
-                            Identity(item) = 0;
+                            remap(Identity(item));
                     });
         for (auto& clip : scene.clips)
             for (auto& ch : clip.channels)
-                ch.documentID = 0;
+                remap(ch.documentID);
         for (auto& track : scene.tracks)
             for (auto& strip : track.strips)
-                strip.documentID = 0;
+                remap(strip.documentID);
+        for (auto& c : scene.components)
+        {
+            remap(c.owner);
+            for (auto& f : c.fields)
+                remap(f.target);
+        }
     }
 
     void CaptureDocument(SceneData& scene, uint64_t& nextID, DocumentImage& image, SectionMask fields)
@@ -365,6 +412,7 @@ namespace Editor
             case Section::Materials:
             case Section::Volumes:
             case Section::Tracks:
+            case Section::Components:
                 break;
             default:
                 return false;
@@ -377,6 +425,8 @@ namespace Editor
                 scene.tracks[c.index].strips.clear();
             if (c.section == Section::Volumes)
                 scene.volumes[c.index].grids.clear();
+            if (c.section == Section::Components)
+                scene.components[c.index].fields.clear();
             Transfer(reader, c.section, scene, c.index);
             CHECK(reader.Done());
         }
@@ -389,6 +439,10 @@ namespace Editor
         current = {};
         cursor = saved = 0;
         nextID = nextRevision = 1;
+        // A deleted target may only survive as a binding. Never recycle that ID on reopen.
+        for (auto const& c : scene.components)
+            for (auto const& f : c.fields)
+                nextID = std::max(nextID, f.target + 1);
         CaptureDocument(scene, nextID, current, allFields);
     }
     bool DocumentHistory::Commit(SceneData& scene, String label, SectionMask fields)

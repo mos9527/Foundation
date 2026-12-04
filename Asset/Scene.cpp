@@ -38,11 +38,19 @@ namespace Asset
         animationTranslationOffset += shift;
         animationRotationOffset = normalize(turn * animationRotationOffset);
     }
+    float SceneLight::EffectivePower() const
+    {
+        return float(std::min(double(light.power) * intensityScale, double(std::numeric_limits<float>::max())));
+    }
     void SceneLight::SetType(uint32_t type)
     {
+        auto previous = light.flags & kGSLightTypeMask;
         light.flags = (light.flags & ~kGSLightTypeMask) | type;
         if (type == kGSLightTypeDisk || type == kGSLightTypeRect)
-            light.params = {1, 1, 0, 0};
+        {
+            if (previous != kGSLightTypeDisk && previous != kGSLightTypeRect)
+                light.params = {1, 1, 0, 0};
+        }
         else
             light.params = {type == kGSLightTypeDirectional ? radians(2.f) : .05f, 1, std::cos(radians(45.f)), 0};
     }

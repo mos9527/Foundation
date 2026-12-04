@@ -15,6 +15,10 @@ namespace Editor
     {
         bool open{};
     };
+    struct ScriptCommand : ScriptAction
+    {
+        std::string addMenuLabel;
+    };
     struct ScriptGizmo : ScriptAction
     {
         bool faulted{};
@@ -27,13 +31,30 @@ namespace Editor
     struct ScriptLightRef
     {
         uint64_t generation{}, id{};
+        mutable int index{-1};
         SceneLight* Resolve(SceneData& scene, uint64_t documentGeneration) const;
+    };
+    struct ScriptLightGroup
+    {
+        enum Property { IntensityScale, Type, Size } property;
+        std::vector<ScriptLightRef> targets;
+        struct Value
+        {
+            float first{};
+            bool available{}, mixed{};
+        };
+        Value Read(SceneData& scene, uint64_t generation, int axis = 0) const;
+        bool Set(SceneData& scene, uint64_t generation, float value, int axis = 0) const;
     };
     struct PanelItem
     {
         std::string text;
         int command{-1};
         ScriptLightRef power{};
+        uint64_t component{};
+        String field;
+        Optional<ScriptDistanceSlider> distance;
+        Optional<ScriptLightGroup> lightGroup;
     };
     struct TimelineTransport
     {
@@ -59,7 +80,7 @@ namespace Editor
         static bool Load(std::unique_ptr<ScriptPackage>& active, const char* path, std::string& error);
         const std::string& Entry() const { return vm.Entry(); }
         const std::string& ScopeName() const { return vm.Name(); }
-        std::span<const ScriptAction> Commands() const { return commands; }
+        std::span<const ScriptCommand> Commands() const { return commands; }
         std::span<ScriptPanel> Panels() { return panels; }
         std::span<const ScriptInspector> Inspectors() const { return inspectors; }
         bool Run(size_t command, ScriptContext& context, DocumentHistory& history, std::string& error,
@@ -82,21 +103,30 @@ namespace Editor
             std::string label;
             std::vector<Write> writes;
             std::vector<ScriptNode> nodes;
+            std::vector<ScriptComponent> added;
+            struct FieldWrite
+            {
+                uint64_t component;
+                ScriptField field;
+            };
+            std::vector<FieldWrite> fields;
         };
         struct Bindings;
         bool DescribeUI(const ScriptAction& action, ScriptContext& context, std::vector<PanelItem>& items,
                         std::string& error);
-        float ReadPower(const SceneLight& light) const;
+        float ReadPower(uint64_t id, float power) const;
         bool Invoke(const ScriptAction& action, ScriptContext& ctx, std::string& error);
         // Both consume the Lua function at the top of the VM stack.
         bool Call(lua_CFunction dispatch, const char* name, ScriptContext& ctx, std::string& error);
         bool RunChunk(lua_CFunction dispatch, const char* name, ScriptContext& ctx, DocumentHistory& history,
                       std::string& error, int* createdRoot);
-        std::vector<ScriptAction> commands;
+        std::vector<ScriptCommand> commands;
         std::vector<ScriptPanel> panels;
         std::vector<ScriptGizmo> gizmos;
         std::vector<ScriptInspector> inspectors;
         std::vector<Edit> edits;
+        std::vector<ScriptComponent> schemas;
+        DocumentHistory* history{};
         std::vector<PanelItem>* drawing{};
         std::vector<GizmoLine>* overlay{};
         std::vector<float3> points;

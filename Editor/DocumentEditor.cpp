@@ -10,6 +10,7 @@ namespace Editor
         editLabel.clear();
         editFields = 0;
         documentPath = path;
+        distanceDrag.reset();
         gizmoStart.reset();
         history.Reset(*scene);
         UpdateDocumentTitle();
@@ -74,6 +75,7 @@ namespace Editor
             return;
         editFields = 0;
         gizmoStart.reset();
+        distanceDrag.reset();
         RestoreDocument(history.Current(), 0);
     }
 

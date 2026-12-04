@@ -1,5 +1,9 @@
 local editor = require("foundation.editor")
 local offset = require("settings").offset
+require("foundation").component("test.fields", {
+    enabled = "boolean", title = "string", amount = "number", owner = "Node", light = "Light",
+    mesh = "Mesh", clip = "Clip",
+})
 print("Loaded test settings", offset)
 local old_light, old_tx
 

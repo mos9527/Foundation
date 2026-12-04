@@ -42,17 +42,23 @@ Planned Editor polish includes hierarchy visibility controls and modifier-key mu
 
 The Editor loads the bundled Tri-Light package at startup. To switch packages, choose an entry `.lua` file through **File → Open Lua package**, drag it into the Editor, or pass its path on the command line. The Editor hosts one active package. **File → Reload Lua package** evaluates its source and modules in a fresh Lua 5.5.1 VM. Registrations switch together after a successful load. Reload preserves open panels by ID and preserves document history. A module such as `require("lighting.units")` resolves to `lighting/units.lua` under the entry directory. Lua `print` output and errors appear in **Window → Console**.
 
-Run **Create Tri-Light Rig** from F3 or **Window → Tri-Light**. The command places a rig at the selected object's world pivot, or the world origin with an empty selection. It selects the rig so the transform gizmo moves all three rectangular lights together. Select a child to adjust one light with the gizmo or Inspector. Each lamp initially faces the rig center. The colored guides continue to connect each lamp to the rig's pivot as you edit. Rotation remains under the artist's control. Toggle **Lua gizmos** in the viewport overlay menu to hide the guides. Saved lights render with any package active. [Tri-Light source](Data/Packages/TriLight/editor.lua)
+Choose **Add → Tri-Light Rig** from the menu bar or a Hierarchy or viewport context menu. The same command is available from F3 and **Window → Tri-Light**. The command places a rig at the selected object's world pivot, or the world origin with an empty selection. It selects the rig so the transform gizmo moves all three rectangular lights together. Select a child to adjust one light with the gizmo or Inspector. Each lamp initially faces the rig center. The colored guides continue to connect each lamp to the rig's pivot as you edit. Rotation remains under the artist's control. Toggle **Lua gizmos** in the viewport overlay menu to hide the guides. Saved lights render with any package active. [Tri-Light source](Data/Packages/TriLight/editor.lua)
 
-Select the rig root to open **Object → Three-Point Lighting**. Drag **Key power**, **Fill power**, or **Rim power** to edit that child light. A drag previews live and adds one Undo entry on release. Escape cancels it. With a playable animation, **Preview lighting cue** seeks the current NLA timeline or source clip to 1.5 seconds and starts playback. Seeking clamps to its time range.
+Select the rig root to open **Object → Three-Point Lighting**. Each new rig stores its own **Cue time (s)** and key, fill, and rim light bindings. The three light pickers can point to any light in the document. The power controls and colored guides follow those bindings through renames and reparenting. A deleted light appears as missing in its picker. Undo the deletion or choose a replacement. With a playable animation, **Preview lighting cue** seeks to the rig's cue time (initially 1.5 seconds) and starts playback. Older tag-only rigs retain their child controls and original preview cue.
+
+**Distance** moves the bound lights together. It measures the world-space distance from the rig pivot to the farthest lamp, so each lamp keeps its direction and its share of the spacing. Dragging previews the light positions and guides. Release commits one Undo entry and Escape cancels the drag. The slider reads the scene positions directly, including on older tag-only rigs.
+
+**Intensity scale** multiplies each bound lamp’s authored power. At 0× the lamps go dark and at 1× they return to their individual power settings. **Type** changes all bound lamps together. **Size (half extents)** edits local X and Y radii for disks and half-width and half-height for rectangles. Only area lamps participate in size edits. Switching between disk and rectangle preserves their dimensions. Each group edit uses one Undo entry. Version 4 documents save the intensity multiplier. Earlier documents open at 1×.
 
 | Package API | What the host provides |
 | --- | --- |
-| `editor.command(id, title, function(ctx) … end)` | An action registered at load time and searchable in F3. `ctx.selection:component("Light")` returns a checked light reference or `nil`. |
+| `editor.command(id, title, function(ctx) … end)` | An action registered at load time and searchable in F3. Pass an optional fourth argument such as `{add_menu = "Tri-Light Rig"}` to list the same command in Add. `ctx.selection:component("Light")` returns a checked light reference or `nil`. |
 | `ctx.document:edit(label, function(tx) … end)` | Staged reads and writes through `tx:get(light, "power")` and `tx:set(light, "power", value)`. Each changed edit creates one native history entry when the command succeeds. An uncaught command error discards all its staged edits. |
 | `editor.panel(id, title, function(ctx, ui) … end)` | A native dockable window listed under Window. Each draw describes its contents with `ui:text(text)` and `ui:command(id)`. `light:get("power")` reads the current value. The Editor renders the controls and dispatches a clicked command after the draw callback returns. |
 | `editor.inspector(id, {tag = tag, title = title}, function(ctx, ui) … end)` | A searchable Object section for the selected node with this saved tag. The callback can describe text, command buttons, and bound properties. `ctx.object:child_with_tag(tag)` returns the first direct child with that tag in document order, or `nil`. Use `node:component("Light")` to get its light. |
 | `ui:property(label, light, "power")` | A native power control in an inspector section or dockable panel. It edits the referenced light through the same widget and history gesture as the built-in Light section. The light owns the saved value. |
+| `ui:property(label, lights, field)` | Pass an array of checked light references and one of `"intensity_scale"`, `"type"`, or `"size"` for a native group control. Mixed values are indicated, and duplicate references affect a light once. |
+| `ui:distance_slider(label, pivot, targets, min, max)` | A logarithmic slider for a group of scene objects or lights. The package supplies the pivot object, an array of targets and positive bounds in scene units. Repeated targets move once. |
 | `ctx.services:find("timeline.transport", 1)` | Returns the active document's native preview transport for the duration of this callback. Unknown services, unsupported versions, an empty playback range, and still-image rendering return `nil`. |
 
 Read the preview time in seconds with `transport:time()`. In a command, `seek(seconds)` clamps the time and pauses, `play()` starts playback, and `pause()` leaves the current time in place. Calls within a command see its pending transport changes. A successful command publishes them to the workspace, and a failed command discards them. These operations leave document history and the saved checkpoint intact.
@@ -63,7 +69,36 @@ Read the preview time in seconds with `transport:time()`. In a command, `seek(se
 | `ctx.selection:position()`, `ctx.document:nodes(tag)` | Read the selected world pivot or `nil`, or find live nodes by their saved tag. Each match contains its tag, visibility, evaluated world position and pivot, and the same fields for its parent when present. |
 | `editor.gizmo(id, function(ctx, g) … end)` | Calls a read-only provider once per frame with visible scene views and Lua gizmos enabled. `g:polyline({p1, p2, …}, {r, g, b, a})` draws connected world-space segments in each view using its camera and depth fade. Coordinates are XYZ arrays and RGBA is in [0, 1]. A failed provider drops its output and logs a traceback once. Reload the package to enable it again. |
 
-Lua describes panel and inspector contents. The Editor owns docking, widget lifetime, keyboard focus, command access through F3, and undoable edits. Additional component properties can use the same binding as light power. A clipped canvas with pointer input would support graphical tools. Package entry files are trusted local code and callbacks run synchronously on the Editor thread.
+Lua describes panel and inspector contents. The Editor owns docking, widget lifetime, keyboard focus, command access through F3, and undoable edits. A clipped canvas with pointer input would support graphical tools. Package entry files are trusted local code and callbacks run synchronously on the Editor thread.
+
+### Authored Lua components
+
+Declare a component at package load. Use a package-qualified type name. Each node can own one instance of each type. A declaration supplies the field names and types for new instances. Existing instances retain the fields and types they were saved with, including when their package is absent.
+
+```lua
+local foundation = require("foundation")
+foundation.component("demo.cue", {seconds = "number", lamp = "Light"})
+
+-- Inside a command with a light selected
+ctx.document:edit("Create lighting cue", function(tx)
+    local root = tx:create_node{name = "Lighting cue"}
+    local cue = tx:add_component(root, "demo.cue")
+    tx:set(cue, "seconds", 1.5)
+    tx:set(cue, "lamp", ctx.selection:component("Light"))
+end)
+```
+
+Read an instance with `ctx.object:component("demo.cue")` or `ctx.selection:component("demo.cue")`. Use `cue:get("seconds")` to read it and `ui:property("Cue time (s)", cue, "seconds")` to draw an undoable control. A transaction can read its staged values through `tx:get`. Creating a subtree and binding its new lights in that same transaction produces one Undo entry. [Tri-Light example](Data/Packages/TriLight/editor.lua)
+
+| Field type | Initial value | Inspector control |
+| --- | --- | --- |
+| `boolean`, `number`, `string` | False, zero, or empty text. Numbers must be finite and text must be NUL-free. | Checkbox, numeric drag, or text input |
+| `Node`, `Light` | Unbound | Picker for live objects or lights |
+| `Mesh`, `Clip` | Unbound | Picker for meshes or animation clips in this document |
+
+Pass a checked handle to `tx:set` to bind a target, or `nil` to clear it. Get a scene asset with `ctx.document:asset("Clip", 1)`. Indices start at one. The binding stores its persistent ID, and `asset:index()` gives its current index. A tagged node snapshot from `ctx.document:nodes(tag)` also carries a callback-scoped `object` handle. A bound light's `light:node()` returns its evaluated node snapshot once the light has been published.
+
+Reading a missing or unbound target returns `nil, diagnostic`. The diagnostic identifies the component type, field, owning node ID, and expected target type. Version 3 `.fndoc` files store component instances and typed references independently of Lua. Opening versions 1 and 2 yields no script components. Appending a document remaps its internal references to the new copies. [Document codec](Document.cpp) · [Package tests](Tests/ScriptPackage.cpp)
 
 ### Testing Lua in the Console
 
@@ -91,7 +126,7 @@ end)
 
 ### Implementation order
 
-1. **Embed Lua and bind the Phase 1 services.** Load runtime and Editor package modules through their respective hosts. Persist declared component fields and per-instance binding references. Keep transient Lua objects scoped to their world. Resolve typed references once when binding and diagnose missing targets with the sequence, slot, and expected type.
+1. **Embed Lua and bind the Phase 1 services.** The Editor host, native history integration, persisted component fields, typed scene and asset bindings, and missing-target diagnostics are implemented. Running concurrent packages and loading runtime modules in a separate Play or Player host remain open.
 2. **Separate authored, preview, and Play state.** Instantiate a mutable Play world from the document and share immutable assets. Stop releases Play-owned state and reveals the authored scene. Scripts can drive kinematic targets, physics supplies dynamic-body poses, and animation contributes to the channels it owns. Reset and evaluate sampled output layers from their baseline on each seek. The current evaluator combines strip scheduling, channel sampling, and world-transform propagation. Extract those responsibilities while preserving initial pose preparation during asynchronous import. [Evaluator and skinning](Scene.cpp) · [Import preparation](AssetLoad.cpp)
 3. **Port Timeline as an ordinary package.** Preserve NLA and source-clip preview, trim, rate, influence, mute, loop, and solo. Lua maps sequence time into active clips and weights. Native code samples the clips. Seeking computes state at an absolute time. Advancing also delivers markers crossed during playback, including across a loop boundary. Use the public track API to add a light fade with editable endpoints. [Current Timeline](Timeline.cpp) · [Imported clip and track data](../Asset/Scene.hpp)
 4. **Package a desktop demo.** Run the same scripts and bindings in Editor Play and a standalone Player. Give the Player a startup scene, scripts, shaders, and reachable cooked resources. Keep the authored scene portable and map its asset IDs to target-specific payloads. Key cached artifacts by source and dependency content, import settings, cooker version, and target profile. Build the first desktop profile from the existing mesh packing and texture upload interfaces, using suitable BC7 color textures and indexed geometry where required. [Mesh cooking](../Asset/Importer/Mesh.cpp) · [GPUScene upload interfaces](../Source/Renderer/GPUScene.hpp)

@@ -11,11 +11,22 @@ namespace Editor
         constexpr char selectionType[] = "foundation.selection", documentType[] = "foundation.document",
                        lightType[] = "foundation.Light", txType[] = "foundation.transaction",
                        uiType[] = "foundation.ui", gizmoType[] = "foundation.gizmo", objectType[] = "foundation.object",
-                       servicesType[] = "foundation.services", transportType[] = "foundation.timeline.transport";
+                       servicesType[] = "foundation.services", transportType[] = "foundation.timeline.transport",
+                       componentType[] = "foundation.component", assetType[] = "foundation.asset";
         struct ObjectRef
         {
             uint64_t invocation;
-            int node;
+            uint64_t id;
+        };
+        struct DocumentRef
+        {
+            uint64_t generation, id;
+        };
+        struct AssetRef
+        {
+            DocumentRef ref;
+            ScriptFieldType type;
+            int index;
         };
         enum Registration
         {
@@ -51,6 +62,20 @@ namespace Editor
             luaL_argcheck(L, length && std::strlen(name) == length, argument, "expected a nonempty name");
             return name;
         }
+        template <class Collection>
+        auto ByID(Collection& items, uint64_t id)
+        {
+            auto it = std::ranges::find(items, id, &Collection::value_type::documentID);
+            return it == items.end() ? nullptr : &*it;
+        }
+        template <class Collection>
+        int ResolveIndex(const Collection& items, uint64_t id, int hint)
+        {
+            if (hint >= 0 && size_t(hint) < items.size() && items[hint].documentID == id)
+                return hint;
+            auto* item = ByID(items, id);
+            return item ? int(item - items.data()) : -1;
+        }
     } // namespace
 
     struct ScriptPackage::Bindings
@@ -75,52 +100,120 @@ namespace Editor
         {
             return *static_cast<ScriptLightRef*>(luaL_checkudata(L, index, lightType));
         }
-        static SceneLight& Property(lua_State* L, int index)
+        static GSLight* ResolveLight(ScriptPackage& host, const ScriptLightRef& ref)
         {
-            auto* ctx = Host(L).context;
+            if (!host.context || host.context->generation != ref.generation)
+                return nullptr;
+            if (auto* light = ref.Resolve(host.context->scene, ref.generation))
+                return &light->light;
+            for (auto& edit : host.edits)
+                for (auto& item : edit.nodes)
+                    if (item.light && item.lightID == ref.id)
+                        return &*item.light;
+            return nullptr;
+        }
+        static GSLight& Property(lua_State* L, int index)
+        {
             auto ref = Light(L, index);
-            auto* light = ctx ? ref.Resolve(ctx->scene, ctx->generation) : nullptr;
+            auto* light = ResolveLight(Host(L), ref);
             if (!light)
                 luaL_error(L, "light is no longer in this document");
             if (std::strcmp(Name(L, index + 1), "power"))
                 luaL_error(L, "unknown Light property");
             return *light;
         }
-        static int ComponentOf(lua_State* L, ScriptPackage& host, int node)
+        static uint64_t NodeID(const ScriptContext& ctx, int node)
         {
-            if (std::strcmp(Name(L, 2), "Light"))
-                return luaL_error(L, "unknown component type");
-            for (auto& light : host.context->scene.lights)
-                if (light.node == node && light.documentID)
-                {
-                    Push(L, lightType, ScriptLightRef{host.context->generation, light.documentID});
-                    return 1;
-                }
+            return node >= 0 && size_t(node) < ctx.scene.nodes.size() ? ctx.scene.nodes[node].documentID : 0;
+        }
+        static bool LiveNode(ScriptPackage& host, uint64_t id)
+        {
+            auto& scene = host.context->scene;
+            for (int i : scene.order)
+                if (scene.nodes[i].documentID == id)
+                    return true;
+            for (auto& edit : host.edits)
+                for (auto& item : edit.nodes)
+                    if (item.node.documentID == id)
+                        return true;
+            return false;
+        }
+        static uint64_t ObjectID(lua_State* L, int index)
+        {
+            auto& host = Host(L);
+            auto* obj = static_cast<ObjectRef*>(luaL_checkudata(L, index, objectType));
+            if (!host.context || obj->invocation != host.invocation || !LiveNode(host, obj->id))
+                luaL_error(L, "expired object");
+            return obj->id;
+        }
+        static ScriptComponent* FindComponent(ScriptPackage& host, uint64_t owner, const char* type)
+        {
+            auto matches = [&](auto& c) { return c.owner == owner && c.type == type; };
+            for (auto& edit : host.edits)
+                for (auto& c : edit.added)
+                    if (matches(c))
+                        return &c;
+            auto& components = host.context->scene.components;
+            auto i = std::ranges::find_if(components, matches);
+            return i == components.end() ? nullptr : &*i;
+        }
+        static int ComponentOf(lua_State* L, ScriptPackage& host, uint64_t owner)
+        {
+            const char* type = Name(L, 2);
+            if (!std::strcmp(type, "Light"))
+            {
+                for (auto& light : host.context->scene.lights)
+                    if (NodeID(*host.context, light.node) == owner && light.documentID)
+                    {
+                        Push(L, lightType, ScriptLightRef{host.context->generation, light.documentID});
+                        return 1;
+                    }
+                for (auto& edit : host.edits)
+                    for (auto& item : edit.nodes)
+                        if (item.node.documentID == owner && item.light)
+                        {
+                            Push(L, lightType, ScriptLightRef{host.context->generation, item.lightID});
+                            return 1;
+                        }
+            }
+            else if (auto* c = FindComponent(host, owner, type))
+            {
+                Push(L, componentType, DocumentRef{host.context->generation, c->documentID});
+                return 1;
+            }
             lua_pushnil(L);
             return 1;
         }
         static int Component(lua_State* L)
         {
             auto& host = Active(L, selectionType);
-            return ComponentOf(L, host, host.context->selected);
+            return ComponentOf(L, host, NodeID(*host.context, host.context->selected));
         }
         static int ObjectComponent(lua_State* L)
         {
             auto& host = Active(L, objectType);
-            return ComponentOf(L, host, static_cast<ObjectRef*>(lua_touserdata(L, 1))->node);
+            return ComponentOf(L, host, ObjectID(L, 1));
         }
         static int ChildWithTag(lua_State* L)
         {
             auto& host = Active(L, objectType);
             auto& scene = host.context->scene;
-            int parent = static_cast<ObjectRef*>(lua_touserdata(L, 1))->node;
+            uint64_t parent = ObjectID(L, 1);
             const char* tag = Name(L, 2);
             for (int i : scene.order)
-                if (scene.nodes[i].parent == parent && scene.nodes[i].tag == tag)
+                if (NodeID(*host.context, scene.nodes[i].parent) == parent && scene.nodes[i].tag == tag)
                 {
-                    Push(L, objectType, ObjectRef{host.invocation, i});
+                    Push(L, objectType, ObjectRef{host.invocation, scene.nodes[i].documentID});
                     return 1;
                 }
+            for (auto& edit : host.edits)
+                for (auto& item : edit.nodes)
+                    if (item.node.parent >= 0 && edit.nodes[item.node.parent].node.documentID == parent &&
+                        item.node.tag == tag)
+                    {
+                        Push(L, objectType, ObjectRef{host.invocation, item.node.documentID});
+                        return 1;
+                    }
             lua_pushnil(L);
             return 1;
         }
@@ -168,7 +261,7 @@ namespace Editor
         static int ReadLight(lua_State* L)
         {
             auto& light = Property(L, 1);
-            lua_pushnumber(L, Host(L).ReadPower(light));
+            lua_pushnumber(L, Host(L).ReadPower(Light(L, 1).id, light.power));
             return 1;
         }
         static int Position(lua_State* L)
@@ -183,7 +276,35 @@ namespace Editor
         static int Nodes(lua_State* L)
         {
             auto& host = Active(L, documentType);
-            ScriptScene::PushTaggedNodes(L, host.context->scene, Name(L, 2));
+            auto& scene = host.context->scene;
+            const char* tag = Name(L, 2);
+            lua_newtable(L);
+            int count = 0;
+            for (int i : scene.order)
+            {
+                const auto& node = scene.nodes[i];
+                if (node.tag != tag)
+                    continue;
+                ScriptScene::PushNode(L, node);
+                Push(L, objectType, ObjectRef{host.invocation, node.documentID});
+                lua_setfield(L, -2, "object");
+                if (node.parent >= 0)
+                {
+                    ScriptScene::PushNode(L, scene.nodes[node.parent]);
+                    lua_setfield(L, -2, "parent");
+                }
+                lua_rawseti(L, -2, ++count);
+            }
+            return 1;
+        }
+        static int LightNode(lua_State* L)
+        {
+            auto* ctx = Host(L).context;
+            auto* light = ctx ? Light(L, 1).Resolve(ctx->scene, ctx->generation) : nullptr;
+            if (light)
+                ScriptScene::PushNode(L, ctx->scene.nodes[light->node]);
+            else
+                lua_pushnil(L);
             return 1;
         }
         static int ReadTree(lua_State* L)
@@ -193,7 +314,8 @@ namespace Editor
         }
         static int CreateNode(lua_State* L)
         {
-            auto& nodes = Active(L, txType).edits.back().nodes;
+            auto& host = Active(L, txType);
+            auto& nodes = host.edits.back().nodes;
             size_t start = nodes.size();
             lua_pushcfunction(L, ReadTree);
             lua_pushvalue(L, 2);
@@ -202,7 +324,14 @@ namespace Editor
                 nodes.resize(start);
                 return lua_error(L);
             }
-            return 0;
+            for (size_t i = start; i < nodes.size(); ++i)
+            {
+                nodes[i].node.documentID = host.history->AllocateID();
+                if (nodes[i].light)
+                    nodes[i].lightID = host.history->AllocateID();
+            }
+            Push(L, objectType, ObjectRef{host.invocation, nodes[start].node.documentID});
+            return 1;
         }
         static int Polyline(lua_State* L)
         {
@@ -213,25 +342,30 @@ namespace Editor
         static int Get(lua_State* L)
         {
             auto& host = Active(L, txType);
+            if (luaL_testudata(L, 2, componentType))
+                return ReadField(L, 2);
             auto& light = Property(L, 2);
-            lua_pushnumber(L, host.ReadPower(light));
+            lua_pushnumber(L, host.ReadPower(Light(L, 2).id, light.power));
             return 1;
         }
         static int Set(lua_State* L)
         {
             auto& host = Active(L, txType);
-            auto& light = Property(L, 2);
+            if (luaL_testudata(L, 2, componentType))
+                return WriteField(L, host);
+            Property(L, 2);
+            auto ref = Light(L, 2);
             double power = luaL_checknumber(L, 4);
             if (!(power >= 0 && power <= std::numeric_limits<float>::max()))
                 return luaL_error(L, "Light.power must be finite and nonnegative");
             auto& writes = host.edits.back().writes;
             for (auto& write : writes)
-                if (write.light.id == light.documentID)
+                if (write.light.id == ref.id)
                 {
                     write.power = float(power);
                     return 0;
                 }
-            writes.push_back({Light(L, 2), float(power)});
+            writes.push_back({ref, float(power)});
             return 0;
         }
         static int EditDocument(lua_State* L)
@@ -282,8 +416,316 @@ namespace Editor
         {
             auto& host = Active(L, uiType);
             const char* label = Name(L, 2);
+            if (lua_istable(L, 3))
+            {
+                static const char* const names[] = {"intensity_scale", "type", "size", nullptr};
+                auto property = ScriptLightGroup::Property(luaL_checkoption(L, 4, nullptr, names));
+                size_t count = lua_rawlen(L, 3);
+                // Validate before adding a row. A callback can catch a bad argument with pcall.
+                for (size_t i = 1; i <= count; ++i)
+                {
+                    lua_rawgeti(L, 3, i);
+                    auto ref = Light(L, -1);
+                    if (!ref.Resolve(host.context->scene, host.context->generation))
+                        return luaL_error(L, "light group target is no longer in this document");
+                    lua_pop(L, 1);
+                }
+                ScriptLightGroup group{property};
+                for (size_t i = 1; i <= count; ++i)
+                {
+                    lua_rawgeti(L, 3, i);
+                    auto ref = Light(L, -1);
+                    if (std::ranges::find(group.targets, ref.id, &ScriptLightRef::id) == group.targets.end())
+                        group.targets.push_back(ref);
+                    lua_pop(L, 1);
+                }
+                if (group.Read(host.context->scene, host.context->generation).available)
+                    host.drawing->push_back({.text = label, .lightGroup = std::move(group)});
+                return 0;
+            }
+            if (luaL_testudata(L, 3, componentType))
+            {
+                auto& c = Instance(L, 3);
+                auto& f = Field(L, c, 4);
+                host.drawing->push_back({.text = label, .component = c.documentID, .field = f.name});
+                return 0;
+            }
             Property(L, 3);
             host.drawing->push_back({label, -1, Light(L, 3)});
+            return 0;
+        }
+        static int DistanceControl(lua_State* L)
+        {
+            auto& host = Active(L, uiType);
+            const char* label = Name(L, 2);
+            auto& ctx = *host.context;
+            int pivot = ResolveIndex(ctx.scene.nodes, ObjectID(L, 3), -1);
+            luaL_checktype(L, 4, LUA_TTABLE);
+            float low = float(luaL_checknumber(L, 5)), high = float(luaL_checknumber(L, 6));
+            if (!(low > 0 && high > low && std::isfinite(high)))
+                return luaL_error(L, "distance slider requires finite positive increasing bounds");
+            // Validate on the Lua stack first. A caught argument error must leave the panel intact.
+            size_t count = lua_rawlen(L, 4);
+            if (count > INT_MAX - 2)
+                return luaL_error(L, "too many slider targets");
+            luaL_checkstack(L, int(count) + 2, "distance slider targets");
+            int base = lua_gettop(L);
+            for (size_t i = 1; i <= count; ++i)
+            {
+                lua_rawgeti(L, 4, i);
+                int node;
+                if (auto* ref = static_cast<ScriptLightRef*>(luaL_testudata(L, -1, lightType)))
+                {
+                    auto* light = ref->Resolve(ctx.scene, ctx.generation);
+                    if (!light)
+                        return luaL_error(L, "distance target is no longer in this document");
+                    node = light->node;
+                }
+                else
+                    node = ResolveIndex(ctx.scene.nodes, ObjectID(L, -1), -1);
+                lua_pop(L, 1);
+                lua_pushinteger(L, node);
+            }
+            std::vector<int> nodes;
+            for (int i = base + 1; i <= lua_gettop(L); ++i)
+            {
+                int node = int(lua_tointeger(L, i));
+                if (std::ranges::find(nodes, node) == nodes.end())
+                    nodes.push_back(node);
+            }
+            auto& item = host.drawing->emplace_back();
+            item.text = label;
+            auto& slider = item.distance.emplace();
+            slider.minimum = low;
+            slider.maximum = high;
+            slider.Measure(ctx.scene, pivot, nodes);
+            return 0;
+        }
+        static ScriptFieldType FieldType(lua_State* L, int index)
+        {
+            luaL_checktype(L, index, LUA_TSTRING);
+            const char* name = Name(L, index);
+            auto it = std::ranges::find(scriptFieldTypes, StringView(name));
+            if (it == std::end(scriptFieldTypes))
+                luaL_error(L, "unknown field type '%s'", name);
+            return ScriptFieldType(it - std::begin(scriptFieldTypes));
+        }
+        static int DeclareComponent(lua_State* L)
+        {
+            auto& host = Host(L);
+            if (!host.registering)
+                return luaL_error(L, "declare components on package load");
+            const char* type = Name(L, 1);
+            if (!std::strcmp(type, "Light") ||
+                std::ranges::find(host.schemas, type, &ScriptComponent::type) != host.schemas.end())
+                return luaL_error(L, "duplicate component type '%s'", type);
+            luaL_checktype(L, 2, LUA_TTABLE);
+            // Validate before publishing a schema. A package may catch a declaration error.
+            lua_pushnil(L);
+            while (lua_next(L, 2))
+            {
+                luaL_checktype(L, -2, LUA_TSTRING);
+                Name(L, -2);
+                FieldType(L, -1);
+                lua_pop(L, 1);
+            }
+            auto& schema = host.schemas.emplace_back();
+            schema.type = type;
+            lua_pushnil(L);
+            while (lua_next(L, 2))
+            {
+                schema.fields.push_back({.name = lua_tostring(L, -2), .type = FieldType(L, -1)});
+                lua_pop(L, 1);
+            }
+            std::ranges::sort(schema.fields, {}, &ScriptField::name);
+            return 0;
+        }
+        static int AddComponent(lua_State* L)
+        {
+            auto& host = Active(L, txType);
+            auto owner = ObjectID(L, 2);
+            const char* type = Name(L, 3);
+            auto schema = std::ranges::find(host.schemas, type, &ScriptComponent::type);
+            if (schema == host.schemas.end())
+                return luaL_error(L, "undeclared component '%s'", type);
+            if (FindComponent(host, owner, type))
+                return luaL_error(L, "object already has component '%s'", type);
+            auto& c = host.edits.back().added.emplace_back(*schema);
+            c.owner = owner;
+            c.documentID = host.history->AllocateID();
+            Push(L, componentType, DocumentRef{host.context->generation, c.documentID});
+            return 1;
+        }
+        static ScriptComponent& Instance(lua_State* L, int index)
+        {
+            auto& host = Host(L);
+            auto ref = *static_cast<DocumentRef*>(luaL_checkudata(L, index, componentType));
+            if (host.context && host.context->generation == ref.generation)
+            {
+                if (auto* c = ByID(host.context->scene.components, ref.id))
+                    return *c;
+                for (auto& edit : host.edits)
+                    if (auto* c = ByID(edit.added, ref.id))
+                        return *c;
+            }
+            luaL_error(L, "component is no longer in this document");
+            std::abort();
+        }
+        static const ScriptField& Field(lua_State* L, const ScriptComponent& c, int index)
+        {
+            const char* name = Name(L, index);
+            auto& edits = Host(L).edits;
+            for (auto edit = edits.rbegin(); edit != edits.rend(); ++edit)
+                for (auto w = edit->fields.rbegin(); w != edit->fields.rend(); ++w)
+                    if (w->component == c.documentID && w->field.name == name)
+                        return w->field;
+            auto it = std::ranges::find(c.fields, name, &ScriptField::name);
+            if (it == c.fields.end())
+                luaL_error(L, "unknown field '%s.%s'", c.type.c_str(), name);
+            return *it;
+        }
+        static uint64_t AssetID(const SceneData& scene, ScriptFieldType type, lua_Integer index)
+        {
+            if (index >= 1)
+            {
+                if (type == ScriptFieldType::Mesh && uint64_t(index) <= scene.meshes.size())
+                    return scene.meshes[size_t(index - 1)].documentID;
+                if (type == ScriptFieldType::Clip && uint64_t(index) <= scene.clips.size())
+                    return scene.clips[size_t(index - 1)].documentID;
+            }
+            return 0;
+        }
+        static int AssetIndex(const SceneData& scene, ScriptFieldType type, uint64_t id, int& hint)
+        {
+            hint = type == ScriptFieldType::Mesh ? ResolveIndex(scene.meshes, id, hint)
+                                                 : ResolveIndex(scene.clips, id, hint);
+            return hint + 1;
+        }
+        static int Asset(lua_State* L)
+        {
+            auto& ctx = *Active(L, documentType).context;
+            auto type = FieldType(L, 2);
+            if (type != ScriptFieldType::Mesh && type != ScriptFieldType::Clip)
+                return luaL_error(L, "expected Mesh or Clip");
+            auto index = luaL_checkinteger(L, 3);
+            auto id = AssetID(ctx.scene, type, index);
+            if (id)
+                Push(L, assetType, AssetRef{{ctx.generation, id}, type, int(index - 1)});
+            else
+                lua_pushnil(L);
+            return 1;
+        }
+        static int Index(lua_State* L)
+        {
+            auto* ctx = Host(L).context;
+            auto* asset = static_cast<AssetRef*>(luaL_checkudata(L, 1, assetType));
+            int index = ctx && ctx->generation == asset->ref.generation
+                ? AssetIndex(ctx->scene, asset->type, asset->ref.id, asset->index)
+                : 0;
+            if (!index)
+                return luaL_error(L, "asset is no longer in this document");
+            lua_pushinteger(L, index);
+            return 1;
+        }
+        static int ReadField(lua_State* L, int index)
+        {
+            auto& host = Host(L);
+            auto& c = Instance(L, index);
+            auto& f = Field(L, c, index + 1);
+            auto generation = host.context->generation;
+            switch (f.type)
+            {
+            case ScriptFieldType::Boolean:
+                lua_pushboolean(L, f.boolean);
+                return 1;
+            case ScriptFieldType::Number:
+                lua_pushnumber(L, f.number);
+                return 1;
+            case ScriptFieldType::String:
+                lua_pushlstring(L, f.text.data(), f.text.size());
+                return 1;
+            case ScriptFieldType::Node:
+                if (f.target && LiveNode(host, f.target))
+                {
+                    Push(L, objectType, ObjectRef{host.invocation, f.target});
+                    return 1;
+                }
+                break;
+            case ScriptFieldType::Light:
+                {
+                    ScriptLightRef ref{generation, f.target, f.targetIndex};
+                    if (f.target && ResolveLight(host, ref))
+                    {
+                        f.targetIndex = ref.index;
+                        Push(L, lightType, ref);
+                        return 1;
+                    }
+                    break;
+                }
+            default:
+                if (f.target && AssetIndex(host.context->scene, f.type, f.target, f.targetIndex))
+                {
+                    Push(L, assetType, AssetRef{{generation, f.target}, f.type, f.targetIndex});
+                    return 1;
+                }
+            }
+            lua_pushnil(L);
+            lua_pushfstring(L, "%s.%s on node %I: %s %s", c.type.c_str(), f.name.c_str(), lua_Integer(c.owner),
+                            f.target ? "missing" : "unbound", scriptFieldTypes[size_t(f.type)]);
+            return 2;
+        }
+        static int GetField(lua_State* L) { return ReadField(L, 1); }
+        static int WriteField(lua_State* L, ScriptPackage& host)
+        {
+            auto& c = Instance(L, 2);
+            const auto& f = Field(L, c, 3);
+            uint64_t target{};
+            size_t size{};
+            const char* text = nullptr;
+            bool boolean{};
+            double number{};
+            luaL_checkany(L, 4);
+            switch (f.type)
+            {
+            case ScriptFieldType::Boolean:
+                luaL_checktype(L, 4, LUA_TBOOLEAN);
+                boolean = lua_toboolean(L, 4);
+                break;
+            case ScriptFieldType::Number:
+                luaL_checktype(L, 4, LUA_TNUMBER);
+                number = lua_tonumber(L, 4);
+                if (!std::isfinite(number))
+                    return luaL_error(L, "%s.%s requires a finite number", c.type.c_str(), f.name.c_str());
+                break;
+            case ScriptFieldType::String:
+                luaL_checktype(L, 4, LUA_TSTRING);
+                text = lua_tolstring(L, 4, &size);
+                if (std::memchr(text, 0, size))
+                    return luaL_error(L, "%s.%s contains a NUL character", c.type.c_str(), f.name.c_str());
+                break;
+            default:
+                if (lua_isnil(L, 4))
+                    break;
+                if (f.type == ScriptFieldType::Node && luaL_testudata(L, 4, objectType))
+                    target = ObjectID(L, 4);
+                if (f.type == ScriptFieldType::Light && luaL_testudata(L, 4, lightType))
+                {
+                    auto light = Light(L, 4);
+                    if (ResolveLight(host, light))
+                        target = light.id;
+                }
+                if (auto* a = static_cast<AssetRef*>(luaL_testudata(L, 4, assetType)))
+                    if (a->type == f.type && a->ref.generation == host.context->generation &&
+                        AssetIndex(host.context->scene, a->type, a->ref.id, a->index))
+                        target = a->ref.id;
+                if (!target)
+                    return luaL_error(L, "%s.%s expects a live %s in this document", c.type.c_str(), f.name.c_str(),
+                                      scriptFieldTypes[size_t(f.type)]);
+            }
+            ScriptField value{.name = f.name, .type = f.type, .boolean = boolean, .number = number, .target = target};
+            if (text)
+                value.text.assign(text, size);
+            host.edits.back().fields.push_back({c.documentID, std::move(value)});
             return 0;
         }
         static int Register(lua_State* L)
@@ -296,6 +738,14 @@ namespace Editor
             const char* id = Name(L, 1);
             const char* title = "";
             const char* tag = nullptr;
+            const char* menu = "";
+            if (kind == Command && !lua_isnoneornil(L, 4))
+            {
+                luaL_checktype(L, 4, LUA_TTABLE);
+                lua_getfield(L, 4, "add_menu");
+                if (!lua_isnil(L, -1))
+                    menu = Name(L, -1);
+            }
             if (kind == Inspector)
             {
                 luaL_checktype(L, 2, LUA_TTABLE);
@@ -320,7 +770,7 @@ namespace Editor
             else if (kind == Panel)
                 host.panels.push_back({{id, title, ref}, false});
             else
-                host.commands.push_back({id, title, ref});
+                host.commands.push_back({{id, title, ref}, menu});
             return 0;
         }
         static int Print(lua_State* L)
@@ -347,21 +797,23 @@ namespace Editor
             lua_rawsetp(L, LUA_REGISTRYINDEX, &packageKey);
             lua_pushcfunction(L, Print);
             lua_setglobal(L, "print");
-            static const luaL_Reg selection[] = {{"component", Component}, {"position", Position}, {}},
-                                  document[] = {{"edit", EditDocument}, {"nodes", Nodes}, {}},
-                                  light[] = {{"get", ReadLight}, {}},
-                                  tx[] = {{"get", Get}, {"set", Set}, {"create_node", CreateNode}, {}},
-                                  object[] = {{"child_with_tag", ChildWithTag}, {"component", ObjectComponent}, {}},
-                                  services[] = {{"find", FindService}, {}},
-                                  transport[] = {{"time", Time}, {"seek", Seek}, {"play", Play}, {"pause", Pause}, {}},
-                                  ui[] = {{"text", Text},
-                                          {"command", CommandButton},
-                                          {"property", PropertyControl},
-                                          {}},
-                                  gizmo[] = {{"polyline", Polyline}, {}};
+            static const luaL_Reg
+                selection[] = {{"component", Component}, {"position", Position}, {}},
+                document[] = {{"edit", EditDocument}, {"nodes", Nodes}, {"asset", Asset}, {}},
+                light[] = {{"get", ReadLight}, {"node", LightNode}, {}}, component[] = {{"get", GetField}, {}},
+                asset[] = {{"index", Index}, {}},
+                tx[] = {{"get", Get}, {"set", Set}, {"create_node", CreateNode}, {"add_component", AddComponent}, {}},
+                object[] = {{"child_with_tag", ChildWithTag}, {"component", ObjectComponent}, {}},
+                services[] = {{"find", FindService}, {}},
+                transport[] = {{"time", Time}, {"seek", Seek}, {"play", Play}, {"pause", Pause}, {}},
+                ui[] = {{"text", Text}, {"command", CommandButton}, {"property", PropertyControl},
+                        {"distance_slider", DistanceControl}, {}},
+                gizmo[] = {{"polyline", Polyline}, {}};
             Type(L, selectionType, selection);
             Type(L, documentType, document);
             Type(L, lightType, light);
+            Type(L, componentType, component);
+            Type(L, assetType, asset);
             Type(L, txType, tx);
             Type(L, uiType, ui);
             Type(L, gizmoType, gizmo);
@@ -369,6 +821,10 @@ namespace Editor
             Type(L, servicesType, services);
             Type(L, transportType, transport);
             luaL_getsubtable(L, LUA_REGISTRYINDEX, LUA_LOADED_TABLE);
+            lua_newtable(L);
+            lua_pushcfunction(L, DeclareComponent);
+            lua_setfield(L, -2, "component");
+            lua_setfield(L, -2, "foundation");
             lua_newtable(L);
             constexpr const char* registrations[] = {"command", "panel", "gizmo", "inspector"};
             for (size_t i = 0; i < std::size(registrations); ++i)
@@ -388,7 +844,7 @@ namespace Editor
             int selected = host.context->selected;
             if (selected >= 0 && size_t(selected) < host.context->scene.nodes.size())
             {
-                Push(L, objectType, ObjectRef{host.invocation, selected});
+                Push(L, objectType, ObjectRef{host.invocation, NodeID(*host.context, selected)});
                 lua_setfield(L, -2, "object");
             }
             Push(L, selectionType, host.invocation);
@@ -422,19 +878,74 @@ namespace Editor
 
     SceneLight* ScriptLightRef::Resolve(SceneData& scene, uint64_t documentGeneration) const
     {
-        if (id && generation == documentGeneration)
-            for (auto& light : scene.lights)
-                if (light.documentID == id)
-                    return &light;
-        return nullptr;
+        if (!id || generation != documentGeneration)
+            return nullptr;
+        index = ResolveIndex(scene.lights, id, index);
+        return index < 0 ? nullptr : &scene.lights[index];
     }
-    float ScriptPackage::ReadPower(const SceneLight& light) const
+    namespace
+    {
+        bool AreaLight(const SceneLight& light)
+        {
+            auto type = light.light.flags & kGSLightTypeMask;
+            return type == kGSLightTypeDisk || type == kGSLightTypeRect;
+        }
+    }
+    ScriptLightGroup::Value ScriptLightGroup::Read(SceneData& scene, uint64_t generation, int axis) const
+    {
+        Value result;
+        for (auto& ref : targets)
+        {
+            auto* light = ref.Resolve(scene, generation);
+            if (!light || (property == Size && !AreaLight(*light)))
+                continue;
+            float value = property == IntensityScale ? light->intensityScale :
+                          property == Type ? float(light->light.flags & kGSLightTypeMask) : light->light.params[axis];
+            if (result.available)
+                result.mixed |= value != result.first;
+            else
+                result = {value, true, false};
+        }
+        return result;
+    }
+    bool ScriptLightGroup::Set(SceneData& scene, uint64_t generation, float value, int axis) const
+    {
+        if (!std::isfinite(value) || value < 0 ||
+            (property == Size && (value <= 0 || axis < 0 || axis > 1)) ||
+            (property == Type && (value < kGSLightTypeDirectional || value > kGSLightTypeRect || value != std::floor(value))))
+            return false;
+        bool changed = false;
+        for (auto& ref : targets)
+        {
+            auto* light = ref.Resolve(scene, generation);
+            if (!light)
+                continue;
+            if (property == Type)
+            {
+                if ((light->light.flags & kGSLightTypeMask) == uint32_t(value))
+                    continue;
+                light->SetType(uint32_t(value));
+            }
+            else
+            {
+                if (property == Size && !AreaLight(*light))
+                    continue;
+                auto& dest = property == Size ? light->light.params[axis] : light->intensityScale;
+                if (dest == value)
+                    continue;
+                dest = value;
+            }
+            changed = true;
+        }
+        return changed;
+    }
+    float ScriptPackage::ReadPower(uint64_t id, float power) const
     {
         for (auto edit = edits.rbegin(); edit != edits.rend(); ++edit)
             for (auto& write : edit->writes)
-                if (write.light.id == light.documentID)
+                if (write.light.id == id)
                     return write.power;
-        return light.light.power;
+        return power;
     }
     bool ScriptPackage::Load(std::unique_ptr<ScriptPackage>& active, const char* path, std::string& error)
     {
@@ -507,7 +1018,10 @@ namespace Editor
         if (createdRoot)
             *createdRoot = -1;
         auto staged = ctx;
-        if (!Call(dispatch, name, staged, error))
+        this->history = &history;
+        bool ok = Call(dispatch, name, staged, error);
+        this->history = nullptr;
+        if (!ok)
         {
             edits.clear();
             return false;
@@ -530,6 +1044,7 @@ namespace Editor
                 if (item.light)
                 {
                     ctx.scene.lights.push_back({index, *item.light});
+                    ctx.scene.lights.back().documentID = item.lightID;
                     fields |= Fields(Section::Lights);
                 }
             }
@@ -540,6 +1055,16 @@ namespace Editor
                         light.light.power = write.power;
                         break;
                     }
+            for (auto& component : edit.added)
+                ctx.scene.components.push_back(std::move(component));
+            for (auto& write : edit.fields)
+            {
+                auto* c = ByID(ctx.scene.components, write.component);
+                auto f = std::ranges::find(c->fields, write.field.name, &ScriptField::name);
+                *f = std::move(write.field);
+            }
+            if (!edit.added.empty() || !edit.fields.empty())
+                fields |= Fields(Section::Components);
             if (fields)
                 history.Commit(ctx.scene, edit.label.c_str(), fields);
         }

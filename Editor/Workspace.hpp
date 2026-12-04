@@ -60,6 +60,8 @@ namespace Editor
         std::string consoleInput, consolePackage;
         bool focusConsoleInput{};
         std::vector<GizmoLine> scriptLines;
+        Optional<ScriptDistanceSlider> distanceDrag;
+        uint32_t distanceDragID{};
         void LoadScript(const char* entry);
         bool CanRunScript() const;
         void RunScript(size_t command);
@@ -185,6 +187,7 @@ namespace Editor
         bool DrawNavigation(int index, ImVec2 origin, ImVec2 size);
         void DrawHierarchy();
         void DrawAddMenu();
+        void DrawAddPopup();
         void DrawInspector();
         void CameraEdited(int camera, CameraView* orbit, bool lensOnly);
         void DrawMaterialPresets();
@@ -194,7 +197,7 @@ namespace Editor
         void DrawPalette();
         void CancelPicks();
         void SelectNode(int node, bool toggle = true);
-        void DrawObjectMenu();
+        void DrawSceneContextMenu(bool picking = false);
         void DeleteSelected();
         int DrawSceneGizmos(CameraView& view, ImVec2 origin, ImVec2 size, bool hovered);
         void DrawMemory(CameraView& view);

@@ -1211,7 +1211,7 @@ namespace Editor
             {
                 if (item.node != w.selected ||
                     !sections.Show("Light",
-                                   "type color power shadows radius angular diameter cone area two sided normalize"))
+                                   "type color power intensity scale shadows radius angular diameter cone area two sided normalize"))
                     continue;
                 auto& l = item.light;
                 int type = int(l.flags & kGSLightTypeMask) - 1;
@@ -1225,6 +1225,9 @@ namespace Editor
                 w.EditValue(ImGui::ColorEdit3("##color", &l.color.x, ImGuiColorEditFlags_Float), "Edit Light",
                             Section::Lights);
                 w.EditValue(UI::LightPower("Power", l.power), "Edit Light", Section::Lights);
+                UI::Property("Intensity scale");
+                w.EditValue(ImGui::DragFloat("##intensityScale", &item.intensityScale, .01f, 0.f, FLT_MAX,
+                                             "%.2fx", ImGuiSliderFlags_AlwaysClamp), "Set Intensity Scale", Section::Lights);
                 auto kind = l.flags & kGSLightTypeMask;
                 if (kind == kGSLightTypeDirectional)
                 {

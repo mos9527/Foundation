@@ -66,6 +66,69 @@ static void TestConsole(std::unique_ptr<ScriptPackage>& scripts, const char* ent
     Foundation_SetLogSink(nullptr, nullptr);
 }
 
+static void TestComponentFields(ScriptPackage& scripts, const fs::path& folder)
+{
+    SceneData scene;
+    scene.nodes.emplace_back();
+    scene.order.push_back(0);
+    scene.lights.push_back({0, {.flags = kGSLightTypePoint}});
+    scene.clips.emplace_back().name = "Walk";
+    auto mesh = std::make_shared<Asset::Mesh>();
+    mesh->vertices.resize(3);
+    mesh->indices = {0, 1, 2};
+    scene.meshes.push_back({.source = mesh, .node = 0});
+    DocumentHistory history;
+    history.Reset(scene);
+    ScriptContext ctx{scene, 1, 0};
+    std::string error;
+    auto eval = [&](const char* source) { return scripts.Evaluate(source, ctx, history, error); };
+    CHECK_MSG(eval(R"(
+        ctx.document:edit("Attach", function(tx)
+            saved = tx:add_component(ctx.object, "test.fields")
+            assert(saved:get("amount") == 0 and saved:get("enabled") == false and saved:get("title") == "")
+            assert(saved:get("mesh") == nil)
+            tx:set(saved, "owner", ctx.object)
+            tx:set(saved, "light", ctx.selection:component("Light"))
+            tx:set(saved, "mesh", ctx.document:asset("Mesh", 1))
+            tx:set(saved, "clip", ctx.document:asset("Clip", 1))
+            tx:set(saved, "enabled", true)
+            tx:set(saved, "title", "portrait")
+            tx:set(saved, "amount", 0.125)
+            assert(tx:get(saved, "mesh"):index() == 1)
+            assert(not pcall(function() tx:set(saved, "amount", "1") end))
+            assert(not pcall(function() tx:set(saved, "amount", 0/0) end))
+            assert(not pcall(function() tx:set(saved, "clip", saved:get("mesh")) end))
+            assert(not pcall(function() tx:add_component(ctx.object, "test.fields") end))
+        end)
+    )"),
+              "{}", error);
+    String diagnostic;
+    auto path = (folder / "fields.fndoc").string();
+    CHECK(SaveDocumentFile(path.c_str(), history.Current(), diagnostic));
+    CHECK(LoadDocumentFile(path.c_str(), scene, diagnostic));
+    history.Reset(scene);
+    ++ctx.generation;
+    CHECK(!eval("saved:get('amount')") && error.find("no longer") != error.npos);
+    std::unique_ptr<ScriptPackage> anonymous;
+    CHECK(ScriptPackage::Load(anonymous, nullptr, error));
+    CHECK_MSG(anonymous->Evaluate(R"(
+        local c = ctx.object:component("test.fields")
+        assert(c:get("enabled") and c:get("title") == "portrait" and c:get("amount") == 0.125)
+        assert(c:get("owner"):component("test.fields"):get("title") == "portrait")
+        assert(c:get("mesh"):index() == 1 and c:get("clip"):index() == 1)
+        assert(c:get("light"):get("power") == ctx.selection:component("Light"):get("power"))
+        ctx.document:edit("Clear", function(tx) tx:set(c, "clip", nil) end)
+        local target, message = c:get("clip")
+        assert(target == nil and message:find("unbound Clip"))
+    )",
+                                  ctx, history, error),
+              "{}", error);
+    CHECK(ApplyPropertyEdit(scene, *history.Step(false), false));
+    history.Accept(false);
+    CHECK(!history.Modified() && eval("assert(ctx.object:component('test.fields'):get('clip'):index() == 1)"));
+    CHECK(fs::remove(path));
+}
+
 static void TestTriLight(const char* entry, const fs::path& folder, std::unique_ptr<ScriptPackage>& scripts)
 {
     SceneData scene;
@@ -79,6 +142,7 @@ static void TestTriLight(const char* entry, const fs::path& folder, std::unique_
     std::string error;
     CHECK_MSG(ScriptPackage::Load(scripts, entry, error), "{}", error);
     CHECK(scripts->Panels().size() == 1 && !scripts->Panels()[0].open);
+    CHECK(scripts->Commands()[0].addMenuLabel == "Tri-Light Rig" && scripts->Commands()[1].addMenuLabel.empty());
     std::vector<PanelItem> items;
     CHECK(scripts->Describe(0, ctx, items, error) && items.size() == 1 && items[0].command == 0);
     int root;
@@ -96,12 +160,12 @@ static void TestTriLight(const char* entry, const fs::path& folder, std::unique_
         CHECK_MSG(scripts->DescribeInspector(0, ctx, items, error), "{}", error);
         CHECK(items.size() == rows);
     };
-    inspect(root, 3);
+    inspect(root, 11);
     CHECK(items[0].text == "Key power" && items[1].text == "Fill power" && items[2].text == "Rim power");
     for (size_t i = 0; i < 3; ++i)
         CHECK(items[i].power.Resolve(scene, ctx.generation) == &scene.lights[i]);
     ctx.transport = TimelineTransport{0, 3, 0, false};
-    inspect(root, 4);
+    inspect(root, 12);
     int cue = items.back().command;
     CHECK(cue >= 0 && scripts->Commands()[cue].id == "trilight.preview_cue");
     auto* creation = history.Step(false);
@@ -152,6 +216,29 @@ static void TestTriLight(const char* entry, const fs::path& folder, std::unique_
     CHECK(history.Commit(scene, "Reposition", Fields(Section::Nodes)));
     guides(3);
     CHECK(lines[0].a == float3(key.world[3]) && lines[0].b == pivot + float3(3, 0, 0));
+    inspect(root, 11);
+    CHECK(items[3].text == "Distance" && items[3].distance);
+    auto spacing = *items[3].distance;
+    auto originalLines = lines;
+    auto initialDistance = glm::length(lines[0].a - lines[0].b);
+    CHECK(!spacing.disabled && spacing.targets.size() == 3 && std::abs(spacing.distance - initialDistance) < 1e-5f);
+    CHECK(spacing.Apply(scene, initialDistance * .75f) && spacing.Apply(scene, spacing.distance));
+    CHECK(!history.Commit(scene, "Set Distance", Fields(Section::Nodes)));
+    CHECK(spacing.Apply(scene, initialDistance * 1.5f) && spacing.Apply(scene, initialDistance * 2));
+    scene.Evaluate(0);
+    guides(3);
+    for (size_t i = 0; i < lines.size(); ++i)
+    {
+        CHECK(glm::length((lines[i].a - lines[i].b) - 2.f * (originalLines[i].a - originalLines[i].b)) < 1e-5f);
+        CHECK(lines[i].b == originalLines[i].b);
+    }
+    CHECK(history.Commit(scene, "Set Distance", Fields(Section::Nodes)) && history.Step(false)->changes.size() == 3);
+    restore(false);
+    guides(3);
+    CHECK(lines[0].a == originalLines[0].a);
+    restore(true);
+    inspect(root, 11);
+    CHECK(std::abs(items[3].distance->distance - 2 * initialDistance) < 1e-5f);
     auto path = (folder / "rig.fndoc").string();
     String diagnostic;
     CHECK_MSG(SaveDocumentFile(path.c_str(), history.Current(), diagnostic), "{}", diagnostic);
@@ -164,6 +251,8 @@ static void TestTriLight(const char* entry, const fs::path& folder, std::unique_
     scene.Evaluate(0);
     CHECK_MSG(ScriptPackage::Load(scripts, entry, error), "{}", error);
     guides(3);
+    inspect(root, 11);
+    CHECK(std::abs(items[3].distance->distance - 2 * initialDistance) < 1e-5f);
     CHECK(scene.nodes[root].documentID == id && scene.lights[0].documentID == lightID);
     ctx.selected = -1;
     int second;
@@ -171,11 +260,89 @@ static void TestTriLight(const char* entry, const fs::path& folder, std::unique_
     scene.Evaluate(0);
     guides(6);
     CHECK(second != root && scene.nodes[second].rest.position == float3(0));
-    inspect(root, 3);
+    inspect(root, 11);
     CHECK(items[0].power.id == lightID);
-    inspect(second, 3);
+    inspect(second, 11);
     CHECK(items[0].power.id == scene.lights[3].documentID);
-    CHECK(lines[0].b == scene.nodes[root].rest.position && lines[1].b == float3(0));
+    auto intensity = *items[4].lightGroup;
+    auto type = *items[5].lightGroup;
+    auto size = *items[6].lightGroup;
+    CHECK(intensity.property == ScriptLightGroup::IntensityScale && type.property == ScriptLightGroup::Type &&
+          size.property == ScriptLightGroup::Size);
+    CHECK(intensity.Set(scene, ctx.generation, 0));
+    CHECK(scene.lights[3].EffectivePower() == 0 && scene.lights[3].light.power == 250);
+    CHECK(intensity.Set(scene, ctx.generation, 2));
+    CHECK(scene.lights[3].EffectivePower() == 500 && scene.lights[4].EffectivePower() == 170 &&
+          scene.lights[5].EffectivePower() == 340 && scene.lights[0].EffectivePower() == 250);
+    CHECK(history.Commit(scene, "Set Intensity Scale", Fields(Section::Lights)) && history.Step(false)->changes.size() == 3);
+    CHECK(ApplyPropertyEdit(scene, *history.Step(false), false));
+    history.Accept(false);
+    CHECK(scene.lights[3].intensityScale == 1 && scene.lights[5].EffectivePower() == 170);
+    CHECK(ApplyPropertyEdit(scene, *history.Step(true), true));
+    history.Accept(true);
+    scene.lights[3].SetType(kGSLightTypeSpot);
+    CHECK(history.Commit(scene, "Change key shape", Fields(Section::Lights)));
+    CHECK(type.Read(scene, ctx.generation).mixed && size.Read(scene, ctx.generation).available);
+    auto cone = scene.lights[3].light.params;
+    CHECK(size.Set(scene, ctx.generation, 3.f, 0) && size.Set(scene, ctx.generation, .5f, 1));
+    CHECK(scene.lights[3].light.params == cone && scene.lights[4].light.params.x == 3 &&
+          scene.lights[5].light.params.y == .5f);
+    CHECK(history.Commit(scene, "Set Size", Fields(Section::Lights)) && history.Step(false)->changes.size() == 2);
+    CHECK(type.Set(scene, ctx.generation, kGSLightTypeDirectional));
+    inspect(second, 10);
+    CHECK(std::ranges::none_of(items, [](const PanelItem& item)
+          { return item.lightGroup && item.lightGroup->property == ScriptLightGroup::Size; }));
+    CHECK(history.Commit(scene, "Set Type", Fields(Section::Lights)));
+    CHECK(ApplyPropertyEdit(scene, *history.Step(false), false));
+    history.Accept(false);
+    CHECK(type.Set(scene, ctx.generation, kGSLightTypeDisk) && !type.Read(scene, ctx.generation).mixed);
+    CHECK(scene.lights[3].light.params.x == 1 && scene.lights[4].light.params.x == 3 &&
+          scene.lights[5].light.params.y == .5f && size.Read(scene, ctx.generation, 1).mixed);
+    CHECK(history.Commit(scene, "Set Type", Fields(Section::Lights)));
+    CHECK(lines[0].b == scene.nodes[root].rest.position && lines[3].b == float3(0));
+    auto eval = [&](const char* code) { return scripts->Evaluate(code, ctx, history, error); };
+    CHECK_MSG(eval(R"(
+        local rig = ctx.selection:component("trilight.rig")
+        ctx.document:edit("Edit second rig", function(tx)
+            tx:set(rig, "cue_time", 2.75)
+            tx:set(rig:get("key"), "power", 19)
+        end)
+    )"),
+              "{}", error);
+    CHECK(history.Step(false)->changes.size() == 2);
+    CHECK(ApplyPropertyEdit(scene, *history.Step(false), false));
+    history.Accept(false);
+    CHECK(eval("assert(ctx.selection:component('trilight.rig'):get('cue_time') == 1.5)"));
+    CHECK(ApplyPropertyEdit(scene, *history.Step(true), true));
+    history.Accept(true);
+    CHECK_MSG(SaveDocumentFile(path.c_str(), history.Current(), diagnostic), "{}", diagnostic);
+    CHECK_MSG(LoadDocumentFile(path.c_str(), scene, diagnostic), "{}", diagnostic);
+    history.Reset(scene);
+    ++ctx.generation;
+    scene.Evaluate(0);
+    inspect(second, 11);
+    CHECK(items[0].power.Resolve(scene, ctx.generation)->light.power == 19);
+    CHECK(scene.lights[3].EffectivePower() == 38 && scene.lights[4].light.params.x == 3 &&
+          (scene.lights[5].light.flags & kGSLightTypeMask) == kGSLightTypeDisk);
+    CHECK(items[7].component == scene.components[1].documentID && items[7].field == "cue_time");
+    ctx.transport = TimelineTransport{0, 3, 0, false};
+    CHECK(scripts->Run(cue, ctx, history, error) && ctx.transport->time == 2.75f);
+    ctx.selected = root;
+    CHECK(scripts->Run(cue, ctx, history, error) && ctx.transport->time == 1.5f);
+    ctx.transport.reset();
+    inspect(root, 11);
+    CHECK(items[0].power.id == lightID && items[0].power.Resolve(scene, ctx.generation)->light.power == 250);
+
+    SceneData appended;
+    CHECK_MSG(LoadDocumentFile(path.c_str(), appended, diagnostic), "{}", diagnostic);
+    history.RemapForAppend(appended);
+    int base = int(scene.nodes.size());
+    CHECK(scene.Append(std::move(appended)));
+    CHECK(history.Commit(scene, "Append saved rigs", allFields));
+    inspect(base + second, 11);
+    CHECK(items[0].power.id == scene.lights[9].documentID && items[0].power.id != scene.lights[3].documentID);
+    restore(false);
+    ctx.selected = root;
     scene.nodes[root].visible = false;
     guides(3);
     scene.nodes[root].visible = true;
@@ -183,13 +350,57 @@ static void TestTriLight(const char* entry, const fs::path& folder, std::unique_
     guides(5);
     CHECK(scene.Reparent(scene.lights[0].node, 1));
     scene.Evaluate(0);
-    guides(4);
-    inspect(root, 2);
-    CHECK(items[0].text == "Fill power");
+    guides(5);
+    inspect(root, 11);
+    CHECK(items[0].power.id == lightID);
+    // The key is now under an external scaled parent. Move it in world space along with the two rig children.
+    auto rebound = *items[3].distance;
+    auto previousKey = float3(scene.nodes[scene.lights[0].node].world[3]);
+    auto center = float3(scene.nodes[root].OriginWorld()[3]);
+    auto otherKey = scene.nodes[scene.lights[3].node].rest.position;
+    CHECK(rebound.Apply(scene, rebound.distance / 2));
+    scene.Evaluate(0);
+    CHECK(glm::length(float3(scene.nodes[scene.lights[0].node].world[3]) - (center + (previousKey - center) / 2.f)) < 1e-5f);
+    CHECK(scene.nodes[scene.lights[3].node].rest.position == otherKey);
+    CHECK(rebound.Apply(scene, rebound.distance));
+    scene.Evaluate(0);
     Vector<GeometryHandle> geometry(GLOBAL_ALLOC);
     Vector<TextureHandle> textures(GLOBAL_ALLOC);
     scene.DeleteSubtree(second, geometry, textures);
+    guides(2);
+    CHECK(scene.components.size() == 1);
+    scene.DeleteSubtree(scene.lights[0].node, geometry, textures);
+    CHECK(history.Commit(scene, "Delete targets", allFields));
     guides(1);
+    inspect(root, 10);
+    CHECK(items[7].field == "key" && items[7].text == "Key light");
+    CHECK(eval("local v,e = ctx.object:component('trilight.rig'):get('key'); "
+               "assert(v == nil and e:find('trilight.rig.key',1,true) and e:find('missing Light',1,true))"));
+    restore(false);
+    inspect(root, 11);
+    CHECK(items[0].power.id == lightID);
+    restore(true);
+    inspect(root, 10);
+    CHECK(SaveDocumentFile(path.c_str(), history.Current(), diagnostic));
+    CHECK(LoadDocumentFile(path.c_str(), scene, diagnostic));
+    history.Reset(scene);
+    scene.Evaluate(0);
+    ++ctx.generation;
+    CHECK(
+        !eval("ctx.document:edit('Invalid', function(tx) "
+              "local r=ctx.object:component('trilight.rig'); tx:set(r,'cue_time',9); tx:set(r,'key',ctx.object) end)"));
+    CHECK(error.find("trilight.rig.key expects a live Light") != error.npos && !history.Modified());
+    CHECK(eval("ctx.document:edit('Rebind',function(tx) local r=ctx.object:component('trilight.rig'); "
+               "tx:set(r,'key',r:get('rim')) end)"));
+    inspect(root, 11);
+    CHECK(items[0].power.id == items[2].power.id);
+    CHECK(items[3].distance->targets.size() == 2);
+    CHECK(items[4].lightGroup->targets.size() == 2);
+    // Tag-only rigs from versions 1/2 keep their original inspector and preview cue.
+    scene.components.clear();
+    inspect(root, 6);
+    CHECK(items[0].text == "Fill power");
+    CHECK(items[2].distance && items[2].distance->targets.size() == 2);
     CHECK(fs::remove(path));
 }
 
@@ -259,6 +470,7 @@ int main(int argc, char** argv)
     CHECK(scene.lights[0].light.power == 10);
 
     TestConsole(scripts, path);
+    TestComponentFields(*scripts, folder);
     TestTriLight(argv[3], folder, scripts);
     CHECK(fs::remove(entry, ec));
     CHECK(fs::remove(folder / "settings.lua", ec));

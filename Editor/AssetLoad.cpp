@@ -63,8 +63,6 @@ namespace Editor
             authoredFile = true;
             if (!LoadDocumentFile(path.c_str(), data, error))
                 return;
-            if (kind == Kind::Append)
-                ClearDocumentIDs(data);
         }
         else if (kind != Kind::Restore)
         {
@@ -543,6 +541,8 @@ namespace Editor
                 }
                 else if (append)
                 {
+                    if (load.authoredFile)
+                        history.RemapForAppend(data);
                     // The document or the clicked parent may have disappeared during generation/upload.
                     if ((primitive && load.document != documentGeneration) ||
                         !scene->Append(std::move(data), primitive ? load.targetNode : -1))

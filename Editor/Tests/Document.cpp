@@ -129,18 +129,44 @@ int main(int argc, char** argv)
     CHECK(!h.Modified() && !h.Step(false) && !h.Step(true));
     // V1 node records ended immediately before the empty role tag length.
     auto legacy = h.Current();
-    for (auto& row : legacy[size_t(Section::Nodes)])
+    for (auto& row : legacy[size_t(Section::Lights)])
     {
         auto old = std::make_shared<DocumentRow>(*row);
-        old->values.resize(old->values.size() - sizeof(uint64_t));
+        old->values.resize(old->values.size() - sizeof(float));
         row = old;
     }
-    CHECK(SaveDocumentFile(path.c_str(), legacy, error));
-    auto* file = SDL_IOFromFile(path.c_str(), "r+b");
-    CHECK(file && SDL_SeekIO(file, sizeof("Foundation document"), SDL_IO_SEEK_SET) >= 0);
-    CHECK(SDL_WriteU32LE(file, 1) && SDL_CloseIO(file));
-    CHECK_MSG(LoadDocumentFile(path.c_str(), disk, error), "{}", error);
-    CHECK(disk.nodes[1].documentID == id && disk.nodes[1].tag.empty() && disk.lights[0].light.power == 20);
+    for (uint32_t version : {3u, 2u, 1u})
+    {
+        if (version == 1)
+            for (auto& row : legacy[size_t(Section::Nodes)])
+            {
+                auto old = std::make_shared<DocumentRow>(*row);
+                old->values.resize(old->values.size() - sizeof(uint64_t));
+                row = old;
+            }
+        CHECK(SaveDocumentFile(path.c_str(), legacy, error));
+        size_t size{};
+        UniquePtr<void, decltype(&SDL_free)> file(SDL_LoadFile(path.c_str(), &size), &SDL_free);
+        auto* bytes = static_cast<uint8_t*>(file.get());
+        std::memcpy(bytes + sizeof("Foundation document"), &version, sizeof(version));
+        size_t offset = sizeof("Foundation document") + sizeof(version);
+        for (size_t k = 0; k < size_t(Section::Components); ++k)
+        {
+            offset += sizeof(uint64_t);
+            for (auto& row : legacy[k])
+                offset += 24 + row->values.size();
+        }
+        // Versions 1 and 2 went straight from tracks to the resource tables.
+        if (version < 3)
+        {
+            std::memmove(bytes + offset, bytes + offset + 8, size - offset - 8);
+            size -= 8;
+        }
+        CHECK(SDL_SaveFile(path.c_str(), bytes, size));
+        CHECK_MSG(LoadDocumentFile(path.c_str(), disk, error), "{}", error);
+        CHECK(disk.components.empty() && disk.nodes[1].documentID == id && disk.nodes[1].tag.empty() &&
+              disk.lights[0].light.power == 20 && disk.lights[0].intensityScale == 1);
+    }
     CHECK(SDL_SaveFile(path.c_str(), "bad", 3));
     CHECK(!LoadDocumentFile(path.c_str(), disk, error) && disk.nodes.size() == 2);
     SDL_RemovePath(path.c_str());
