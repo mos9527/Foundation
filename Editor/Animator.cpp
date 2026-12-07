@@ -329,6 +329,28 @@ namespace Editor
         return PushPoint(L, float3(host.world.nodes[node->second].world[3]));
     }
 
+    int PlaySession::SetNodePose(lua_State* L)
+    {
+        auto& host = Host(L);
+        auto node = host.nodeIndices.find(uint64_t(luaL_checkinteger(L, 1)));
+        if (node == host.nodeIndices.end() || host.HasBody(node->second))
+            return luaL_error(L, "Expected a live node without a physics body");
+        auto pose = host.world.nodes[node->second].pose;
+        pose.position = XYZ(L, 2);
+        if (lua_gettop(L) > 4)
+        {
+            auto xyz = XYZ(L, 5);
+            pose.rotation = {xyz.x, xyz.y, xyz.z, float(luaL_checknumber(L, 8))};
+            float norm = dot(pose.rotation, pose.rotation);
+            luaL_argcheck(L, std::isfinite(norm) && norm > 1e-12f, 5, "expected a finite, nonzero quaternion");
+            pose.rotation = normalize(pose.rotation);
+        }
+        std::string error;
+        if (!host.SetLocalPose(node->second, pose, error))
+            return luaL_error(L, "%s", error.c_str());
+        return 0;
+    }
+
     int PlaySession::RayCast(lua_State* L)
     {
         using namespace Foundation::Physics;

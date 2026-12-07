@@ -1145,7 +1145,19 @@ namespace Editor
         v.visible = true;
         ImGui::Image(v.image, avail);
         if (gameViewport)
+        {
+            // Queue deltas until the next simulation tick, even on high refresh displays.
+            auto& io = ImGui::GetIO();
+            if (!game->session.paused && ImGui::IsItemHovered() && ImGui::IsWindowFocused() &&
+                !io.AppFocusLost && !io.WantTextInput && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId))
+            {
+                bool drag = ImGui::IsMouseDragging(ImGuiMouseButton_Right, 0.f) &&
+                    ImRect(p, p + avail).Contains(io.MouseClickedPos[ImGuiMouseButton_Right]);
+                auto delta = drag ? io.MouseDelta : ImVec2{};
+                game->session.AddPointerDelta(delta.x, delta.y, io.MouseWheel);
+            }
             return;
+        }
         ViewportDropTarget(i, p, avail);
 
         auto col = ImGui::GetStyleColorVec4(ImGuiCol_CheckMark);

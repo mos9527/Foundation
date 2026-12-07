@@ -29,6 +29,7 @@ namespace Editor
         std::string status;
         std::span<const Action> Actions() const { return actions; }
         void SetInput(size_t action, bool down, bool pressed);
+        void AddPointerDelta(float dx, float dy, float wheel) { pointerDelta += float3(dx, dy, wheel); }
         void ClearInput();
         bool Start(DocumentImage const& snapshot, const std::vector<std::filesystem::path>& runtimeEntries,
                    std::string& error, std::filesystem::path const& packageRoot = {},
@@ -40,6 +41,7 @@ namespace Editor
 
     private:
         std::vector<Action> actions;
+        float3 pointerDelta{0};
         struct Body
         {
             Foundation::Physics::PhysicsBodyHandle handle;
@@ -127,6 +129,7 @@ namespace Editor
         static int ControlAnimator(lua_State* L);
         static int ControlIK(lua_State* L);
         static int NodePosition(lua_State* L);
+        static int SetNodePose(lua_State* L);
         static int RayCast(lua_State* L);
         std::vector<uint8_t> simulated;
         static void PushClip(lua_State* L, uint64_t id);

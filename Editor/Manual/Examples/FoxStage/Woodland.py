@@ -1,7 +1,7 @@
 """Rebuild the trail meshes with blender --background --factory-startup --python Woodland.py."""
 import math
 import random
-from collections import defaultdict
+import sys
 from pathlib import Path
 
 import bpy
@@ -14,36 +14,9 @@ bpy.ops.wm.read_factory_settings(use_empty=True)
 rng = random.Random(83)
 rand = rng.uniform
 choose = rng.choice
-batches = defaultdict(lambda: ([], []))
 
-# Use Foundation's Y-up coordinates throughout. Each batch becomes one rigid primitive.
-def tube(name, start, end, bottom, top, sides=7, phase=0):
-    verts, faces = batches[name]
-    a, b = Vector(start), Vector(end)
-    axis = (b - a).normalized()
-    side = axis.orthogonal().normalized()
-    up = axis.cross(side)
-    first = len(verts)
-    for center, radius in ((a, bottom), (b, top)):
-        for i in range(sides):
-            t = phase + i * math.tau / sides
-            v = center + radius * (side * math.cos(t) + up * math.sin(t))
-            verts.append((v.x, -v.z, v.y))
-    for i in range(sides):
-        p, q = first + i, first + (i + 1) % sides
-        faces.append((p, q, q + sides, p + sides))
-    faces.append(tuple(reversed(range(first, first + sides))))
-    faces.append(tuple(range(first + sides, first + 2 * sides)))
-
-
-def column(name, x, y, z, h, base, tip, sides=7):
-    tube(name, (x, y, z), (x, y + h, z), base, tip, sides, (x + z) % 1)
-
-
-def gem(name, x, y, z, radius, h, sides=6):
-    column(name, x, y - h, z, h, .001, radius, sides)
-    column(name, x, y, z, h, radius, .001, sides)
-
+sys.path.insert(0, str(Path(__file__).parent))
+from ForestMeshes import batches, column, export, gem, tube
 
 # The narrow ridge leaves room for the camera on the negative X side.
 def ridge(name, width, level, bottom, jitter):
@@ -150,11 +123,4 @@ for sign in (-1, 1):
     tube("Wings", (0, 0, 0), (sign * .04, .065, sign * .077), .009, .029, 5)
     tube("Wings", (0, 0, 0), (sign * .034, -.028, sign * .057), .007, .018, 5)
 
-for name, (verts, faces) in batches.items():
-    mesh = bpy.data.meshes.new(name)
-    mesh.from_pydata(verts, [], faces)
-    mesh.update()
-    obj = bpy.data.objects.new(name, mesh)
-    bpy.context.scene.collection.objects.link(obj)
-bpy.ops.export_scene.gltf(filepath=str(Path(__file__).parent / "Assets" / "Woodland.glb"),
-                          export_format="GLB", export_yup=True, export_animations=False)
+export(Path(__file__).parent / "Assets" / "Woodland.glb")

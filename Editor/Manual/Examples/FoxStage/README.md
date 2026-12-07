@@ -1,8 +1,30 @@
-# Fox Stage — Lantern Trail
+# Fox Stage
+
+Open either scene in Foundation Editor, press **F5** and click in **Game**. Press **Shift+F5** to return to Edit. The two scenes share the fox rig, its animations and the woodland props.
+
+## Firefly Hollow
+
+Open **Hollow.fndoc**. Follow the turquoise firefly to the nearest unlit lantern. Jump into the blue crystals in any order to turn them gold. At the tallest pedestal, land on top and jump again. The clock starts when you move and stops on the third crystal. You can keep exploring after the finish.
+
+| Control | Action |
+| --- | --- |
+| **W A S D** | Move relative to the camera |
+| **Left Shift** | Hold while moving to sprint |
+| **Space** | Jump |
+| **Right-drag** or **arrow keys** | Orbit or tilt the camera |
+| **Mouse wheel** or **Q / E** | Zoom in or out |
+| **C** | Recenter behind the fox |
+| **R** | Restart and keep the session best time |
+
+[Hollow.lua](Assets/Hollow.lua) drives the fox pivot, the actor's facing direction and the orbit camera independently. It smooths camera translation and follows part of each jump so you can see the landing. The controller uses the island radius and three circular platform tops for collision. The perimeter leaves room for a full orbit. Trees and flowers are scenery.
+
+The lantern nodes mark the tops of the platforms. Their child meshes and ignition sequences follow them. The paths are baked into the terrain mesh. To change the layout, update the spokes in [Hollow.py](Hollow.py) and move the corresponding nodes.
+
+## Lantern Trail
 
 Follow the firefly and light three lanterns as quickly as you can. The firefly gets faster after each success.
 
-Open **FoxStage.fndoc** in Foundation Editor. Press **F5** and click in **Game**. The timer starts with your first step. The fox stops automatically at each lantern.
+Open **FoxStage.fndoc**. The timer starts with your first step. The fox stops automatically at each lantern.
 
 | Key | Action |
 | --- | --- |
@@ -11,9 +33,9 @@ Open **FoxStage.fndoc** in Foundation Editor. Press **F5** and click in **Game**
 | **E** | Hold on the trail to watch the firefly. At a lantern, release and tap when the firefly is inside the gold ring. The Game bar shows **E now!** |
 | **Space** | Restart from the trailhead. Your best time survives until you stop Play. |
 
-After a miss, wait for the next crossing and try again. Once the lantern glows, keep moving. Use **Shift+F5** to return to the original scene.
+After a miss, wait for the next crossing and try again. Once the lantern glows, keep moving.
 
-## How it works
+### How the trail works
 
 [FoxController.lua](Assets/FoxController.lua) runs on **root**. The Animator crossfades between Survey, Walk and Run over 0.2 seconds. The **Watch firefly** aim constraint rotates the head along its local +X axis. Lua fades its weight after the base animation plays.
 
@@ -28,14 +50,17 @@ Select **Brook mist** in Hierarchy to adjust the fog behind the trail. Under **V
 Copy the whole project with its `.meta` sidecars. Foundation rebuilds the local Library. With Editor and SceneCooker on your path, you can launch, import or cook from this folder.
 
 ```text
+Editor --project Hollow.fndoc
+Editor --batchmode Hollow.fndoc
+SceneCooker Hollow.fndoc Hollow.fscn
 Editor --project FoxStage.fndoc
 Editor --batchmode FoxStage.fndoc
 SceneCooker FoxStage.fndoc FoxStage.fscn
 ```
 
-The **EditorFoxStage** CTest drives both the editable project and a cooked copy through misses, successful taps, completion and restart.
+The **EditorFoxStage** CTest plays both editable scenes and their cooked copies. It checks camera control, movement, jumping, timed interaction, completion and restart.
 
-To rebuild the geometry, run `blender --background --factory-startup --python Woodland.py` from this folder, then repeat the batch import. The generator was tested with Blender 5.3. The scene document supplies the materials, placements, lights, camera and animation bindings.
+To rebuild the geometry, run `blender --background --factory-startup --python Hollow.py` or `blender --background --factory-startup --python Woodland.py` from this folder, then repeat the batch import. Both generators use [ForestMeshes.py](ForestMeshes.py) and were tested with Blender 5.3. The scene documents supply the materials, placements, lights, cameras and animation bindings.
 
 ## Credits
 

@@ -56,10 +56,19 @@ namespace Editor
         bind("bind_action", BindAction);
         bind("pressed", Pressed);
         bind("down", Down);
+        bind("pointer_delta", [](lua_State* state)
+        {
+            auto delta = Host(state).pointerDelta;
+            lua_pushnumber(state, delta.x);
+            lua_pushnumber(state, delta.y);
+            lua_pushnumber(state, delta.z);
+            return 3;
+        });
         bind("set_status", SetStatus);
         bind("on_tick", OnTick);
         bind("body", NodeBody);
         bind("position", NodePosition);
+        bind("set_local_pose", SetNodePose);
         bind("raycast", RayCast);
         bind("timeline", NodeTimeline);
         bind("bound_lights", BoundLights);
@@ -169,6 +178,7 @@ namespace Editor
 
     void PlaySession::ClearInput()
     {
+        pointerDelta = float3(0);
         for (auto& action : actions)
             action.down = action.pressed = false;
     }
@@ -416,6 +426,8 @@ namespace Editor
             error = "Start the Play session before advancing it";
             return false;
         }
+        if (paused && !step)
+            pointerDelta = float3(0);
         if (!paused)
             remainder += std::clamp(elapsed, 0.0, 0.1);
         while (paused ? step : remainder >= tickSeconds)
@@ -456,6 +468,7 @@ namespace Editor
                 if (!Callback(instance, "late_update", error, tickSeconds))
                     return false;
             world.SolveIK(simulated);
+            pointerDelta = float3(0);
             for (auto& action : actions)
                 action.pressed = false;
         }

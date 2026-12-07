@@ -31,8 +31,10 @@ The field names `node`, `start`, `fixed_update`, `late_update` and names beginni
 | --- | --- |
 | `game.bind_action(name, key [, label])` | Register in `start`. Identical registrations share an action. A conflicting key or label for the same name raises an error. |
 | `game.down(name)`, `game.pressed(name)` | Held state and press edge. The edge clears after the tick. An unknown action raises an error. |
+| `game.pointer_delta()` | Returns right-drag X and Y in Game view pixels and vertical wheel steps. Positive values mean right, down and wheel up. Deltas accumulate until the next fixed tick. Every behaviour sees the same values during that tick. |
 | `game.set_status(text)`, `print(...)` | Write Game status or send a message to the Console |
 | `game.position(node)` | World `x, y, z` for a live node. An invalid node raises an error. |
+| `game.set_local_pose(node, x, y, z [, qx, qy, qz, qw])` | Move a node relative to its parent in Play. The optional quaternion is normalized. Omit it to preserve rotation. Scale is preserved. Like the Play inspector, this offsets animation and updates world transforms immediately. Use a node without a physics body. |
 | `game.body(node)` | Body handle if present. Check the result before calling methods. |
 | `body:position()`, `body:velocity()` | Three numbers for world position or linear velocity |
 | `body:set_velocity(x, y, z)` | Replace a dynamic body's linear velocity. Preserve the current Y component when steering horizontally under gravity. |
