@@ -40,6 +40,10 @@ namespace Editor
         int priority{};
         std::vector<TimelineSlot> slots;
     };
+    struct BoneBinding
+    {
+        uint64_t source{}, target{};
+    };
     struct ScriptComponent
     {
         uint64_t documentID{}, owner{};
@@ -47,6 +51,8 @@ namespace Editor
         std::vector<ScriptField> fields;
         String scriptAsset, scriptName, scriptSource;
         TimelineSettings timeline;
+        std::vector<BoneBinding> bones; // Armature overrides, including intermediate transforms.
+        String armatureIssue; // Derived on document changes.
     };
     inline constexpr char const* lightNames[] = {"Empty", "Directional", "Point", "Spot", "Disk", "Rect"};
     struct CookedGeometry
@@ -63,6 +69,9 @@ namespace Editor
         bool initialUpload{true};
         uint64_t documentID{};
         bool PackSkin(Skin const& binding, Vector<Node> const& nodes);
+        // Compiled per mesh so two meshes sharing a source skin can follow different rigs.
+        bool detached{};
+        std::vector<int> boundJoints;
         Vector<mat4> palette{GLOBAL_ALLOC};
         Vector<FQVertex> packed{GLOBAL_ALLOC};
         SharedPtr<const CookedGeometry> cooked; // Held until the asynchronous upload completes.
@@ -112,6 +121,10 @@ namespace Editor
         int BoundClip(ScriptComponent const& player, int source) const;
         void MakeUnique(ScriptComponent& player, uint64_t sequence);
         void MigrateTimeline();
+        void MigrateArmatures(bool placement = false);
+        ScriptComponent DefaultArmature(uint64_t owner) const;
+        bool BindArmature(ScriptComponent& component, uint64_t root, String& error) const;
+        void ResolveArmatures();
         bool BakeTimelineSlots(String& error);
         void Adopt(Asset::FImportedScene&& imported);
         void ShareClipKeys();

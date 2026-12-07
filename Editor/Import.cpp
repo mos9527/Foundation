@@ -130,8 +130,12 @@ namespace Editor
                 node = Node{.name = part->name};
         }
         for (auto& skin : out.skins)
+        {
+            if (skin.root >= 0)
+                skin.root = nodes[skin.root];
             for (auto& joint : skin.joints)
                 joint = nodes[joint];
+        }
 
         const uint64_t anchor = out.nodes.empty() ? 0 : out.nodes.front().documentID;
         for (auto& node : out.nodes)
@@ -197,6 +201,7 @@ namespace Editor
             }
             out.MigrateTimeline();
         }
+        out.MigrateArmatures(true);
         model = std::move(out);
         return true;
     }

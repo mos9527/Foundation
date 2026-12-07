@@ -41,6 +41,103 @@ namespace
         return s;
     }
 
+    void CheckArmatures(const char* folder)
+    {
+        auto scene = Fixture();
+        scene.clips.clear();
+        scene.tracks.clear();
+        scene.nodes[0].name = "Hips";
+        scene.nodes[0].joint = scene.nodes[1].joint = true;
+        scene.nodes.push_back({.name = "Body"});
+        scene.nodes.push_back({.name = "Coat"});
+        scene.nodes.push_back({.name = "Hips", .joint = true});
+        scene.nodes.push_back({.name = "Key", .parent = 4, .rest = {.position = {3, 0, 0}}, .joint = true});
+        scene.order = {0, 1, 2, 3, 4, 5};
+        auto geometry = std::make_shared<Asset::Mesh>(*scene.meshes.front().source);
+        geometry->joints.resize(3, glm::uvec4(0));
+        geometry->weights.resize(3, float4(1, 0, 0, 0));
+        scene.meshes.clear();
+        scene.instances.clear();
+        auto& skin = scene.skins.emplace_back();
+        skin.joints = {1, 0}; // Palette order is deliberately different from hierarchy order.
+        skin.inverseBind = {mat4(1), mat4(1)};
+        for (uint32_t i = 0; i < 2; ++i)
+        {
+            scene.meshes.push_back({.source = geometry, .node = int(i + 2), .skin = 0});
+            scene.instances.push_back({.node = int(i + 2), .mesh = i, .motionID = i + 1});
+        }
+        DocumentHistory history;
+        history.Reset(scene);
+        scene.MigrateArmatures();
+        CHECK(scene.components.size() == 2 && skin.root == 0);
+        history.Reset(scene);
+        auto& coat = scene.components[1];
+        String error;
+        auto second = scene.nodes[4].documentID;
+        CHECK(!scene.BindArmature(coat, scene.nodes[5].documentID, error));
+        CHECK(coat.fields.front().target == scene.nodes[0].documentID);
+        scene.nodes[5].name = "Different";
+        CHECK(!scene.BindArmature(coat, second, error));
+        scene.nodes[5].name = "Key";
+        scene.nodes.push_back({.name = "Key", .parent = 4, .joint = true});
+        scene.order.push_back(6);
+        CHECK(!scene.BindArmature(coat, second, error));
+        scene.order.pop_back();
+        scene.nodes.pop_back();
+        CHECK_MSG(scene.BindArmature(coat, second, error), "{}", error);
+        CHECK(history.Commit(scene, "Bind coat", Fields(Section::Components)));
+        auto check = [](SceneData& data)
+        {
+            data.Evaluate(0);
+            for (auto& mesh : data.meshes)
+            {
+                CHECK(!mesh.detached);
+                mesh.PackSkin(data.skins[mesh.skin], data.nodes);
+            }
+            CHECK(data.meshes[0].palette[0][3].x == 0 && data.meshes[1].palette[0][3].x == 3);
+            CHECK(data.meshes[1].boundJoints == std::vector<int>({5, 4}));
+        };
+        check(scene);
+        CHECK(ApplyPropertyEdit(scene, *history.Step(false), false));
+        history.Accept(false);
+        CHECK(scene.meshes[1].boundJoints.empty() && !scene.meshes[1].detached);
+        CHECK(ApplyPropertyEdit(scene, *history.Step(true), true));
+        history.Accept(true);
+        check(scene);
+        scene.nodes[5].name = "Renamed after binding";
+        CHECK(history.Commit(scene, "Rename", Fields(Section::Nodes)));
+        for (bool cooked : {false, true})
+        {
+            auto file = Format("{}/armature-{}.{}", folder, SDL_GetTicksNS(), cooked ? "fscn" : "fndoc");
+            CHECK_MSG(cooked ? CookDesktopScene(file.c_str(), history.Current(), error)
+                             : SaveDocumentFile(file.c_str(), history.Current(), error),
+                      "{}", error);
+            SceneData loaded;
+            CHECK_MSG(cooked ? LoadCookedScene(file.c_str(), loaded, error)
+                             : LoadDocumentFile(file.c_str(), loaded, error),
+                      "{}", error);
+            CHECK(SDL_RemovePath(file.c_str()));
+            check(loaded);
+            history.RemapForAppend(loaded);
+            CHECK(loaded.components[1].fields.front().target == loaded.nodes[4].documentID);
+            CHECK(loaded.components[1].bones.front().target == loaded.nodes[5].documentID);
+            SceneData base = Fixture();
+            CHECK(base.Append(std::move(loaded)));
+            CHECK(base.meshes.back().boundJoints == std::vector<int>({7, 6}));
+        }
+        Vector<GeometryHandle> geometryHandles{GLOBAL_ALLOC};
+        Vector<TextureHandle> textures{GLOBAL_ALLOC};
+        scene.DeleteSubtree(4, geometryHandles, textures);
+        CHECK(scene.meshes[1].detached && !coat.armatureIssue.empty());
+        CHECK(scene.meshes[1].PackSkin(skin, scene.nodes) && scene.meshes[1].palette.empty());
+        CHECK(scene.BindArmature(coat, scene.nodes[0].documentID, error));
+        scene.ResolveArmatures();
+        CHECK(!scene.meshes[1].detached);
+        scene.components.pop_back();
+        scene.MigrateArmatures();
+        CHECK(scene.components.size() == 1 && scene.meshes[1].detached);
+    }
+
     void CheckViewportPlacement()
     {
         const float3 point(3, 2, 4);
@@ -324,6 +421,7 @@ int main(int argc, char** argv)
     CheckBatchActions();
     CheckViewportPlacement();
     CheckDesktopCook(argv[1]);
+    CheckArmatures(argv[1]);
     auto s = Fixture();
     DocumentHistory h;
     h.Reset(s);

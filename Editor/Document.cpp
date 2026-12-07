@@ -1,3 +1,4 @@
+#include <unordered_set>
 #include "DocumentTransfer.hpp"
 #include "ProjectLibrary.hpp"
 
@@ -146,6 +147,11 @@ namespace Editor
         for (auto& c : scene.components)
         {
             reserve(c.timeline.sequence);
+            for (auto& b : c.bones)
+            {
+                reserve(b.source);
+                reserve(b.target);
+            }
             for (auto& slot : c.timeline.slots)
             {
                 reserve(slot.source);
@@ -202,6 +208,64 @@ namespace Editor
                 t.sequence = next;
     }
 
+    void SceneData::MigrateArmatures(bool placement)
+    {
+        if (skins.empty())
+            return;
+        uint64_t next = NextSceneID(*this);
+        std::vector<bool> upgrade(skins.size());
+        for (size_t i = 0; i < skins.size(); ++i)
+        {
+            auto& skin = skins[i];
+            if (!placement && skin.root >= 0)
+                continue; // An explicitly removed component must stay removed on reopen.
+            if (skin.joints.empty())
+                continue;
+            auto common = [&](int root)
+            {
+                for (int joint : skin.joints)
+                {
+                    int n = joint;
+                    size_t remaining = nodes.size();
+                    while (size_t(n) < nodes.size() && n != root && remaining--)
+                        n = nodes[n].parent;
+                    if (n != root)
+                        return false;
+                }
+                return true;
+            };
+            if (skin.root < 0 || !common(skin.root))
+            {
+                skin.root = skin.joints.front();
+                size_t remaining = nodes.size();
+                while (size_t(skin.root) < nodes.size() && !common(skin.root) && remaining)
+                {
+                    --remaining;
+                    skin.root = nodes[skin.root].parent;
+                }
+                if (!remaining || size_t(skin.root) >= nodes.size())
+                    skin.root = -1;
+            }
+            upgrade[i] = skin.root >= 0;
+        }
+        std::unordered_set<uint64_t> owners;
+        for (auto& c : components)
+            if (c.type == "Armature")
+                owners.insert(c.owner);
+        for (auto& mesh : meshes)
+        {
+            if (mesh.skin < 0 || !upgrade[mesh.skin])
+                continue;
+            auto owner = nodes[mesh.node].documentID;
+            if (owners.insert(owner).second)
+            {
+                auto& c = components.emplace_back(DefaultArmature(owner));
+                c.documentID = next++;
+            }
+        }
+        ResolveArmatures();
+    }
+
     void DocumentHistory::RemapForAppend(SceneData& scene)
     {
         std::unordered_map<uint64_t, uint64_t> ids;
@@ -242,6 +306,11 @@ namespace Editor
         for (auto& c : scene.components)
         {
             remap(c.owner);
+            for (auto& b : c.bones)
+            {
+                remap(b.source);
+                remap(b.target);
+            }
             remap(c.timeline.sequence);
             for (auto& slot : c.timeline.slots)
             {
@@ -378,7 +447,11 @@ namespace Editor
                             read(section, i);
                         }
                     });
-        if (valid) scene.ShareClipKeys();
+        if (valid)
+        {
+            scene.ShareClipKeys();
+            scene.ResolveArmatures();
+        }
         for (auto const& item : scene.instances)
             scene.nextMotionID = std::max(scene.nextMotionID, item.motionID + 1);
         return valid;
@@ -419,11 +492,13 @@ namespace Editor
             if (c.section == Section::Components)
             {
                 scene.components[c.index].fields.clear();
+                scene.components[c.index].bones.clear();
                 scene.components[c.index].timeline = {};
             }
             Transfer(reader, c.section, scene, c.index);
             CHECK(reader.Done());
         }
+        scene.ResolveArmatures();
         return true;
     }
 
@@ -434,6 +509,7 @@ namespace Editor
         cursor = saved = 0;
         nextID = nextRevision = 1;
         CaptureDocument(scene, nextID, current, allFields);
+        scene.ResolveArmatures();
     }
     bool DocumentHistory::Commit(SceneData& scene, String label, SectionMask fields)
     {
@@ -442,6 +518,9 @@ namespace Editor
             if (fields & Fields(Section(k)))
                 after[k] = current[k];
         CaptureDocument(scene, nextID, after, fields);
+        if (fields &
+            (Fields(Section::Components) | Fields(Section::Meshes) | Fields(Section::Skins) | Fields(Section::Order)))
+            scene.ResolveArmatures();
         DocumentEdit edit{.label = std::move(label)};
         for (size_t k = 0; k < current.size(); ++k)
         {

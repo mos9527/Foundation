@@ -42,6 +42,7 @@ namespace Asset
     {
         Vector<int> joints{GLOBAL_ALLOC};
         Vector<mat4> inverseBind{GLOBAL_ALLOC};
+        int root{-1}; // Source hierarchy anchor. Joint and inverse-bind order never change on rebinding.
         uint64_t documentID{};
     };
     struct Curve

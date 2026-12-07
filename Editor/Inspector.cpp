@@ -1336,7 +1336,8 @@ namespace Editor
                     w.AlignSelectedToView();
                 ImGui::EndDisabled();
             }
-            if (sections.Show("Components", "physics collider rigid body lua behaviour script"))
+            if (sections.Show("Components",
+                              "armature root bone timeline physics collider rigid body lua behaviour script"))
                 w.DrawAttachments(n.documentID);
         }
     } // namespace

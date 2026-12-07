@@ -129,6 +129,7 @@ namespace Editor
             {
                 uint64_t component;
                 ScriptField field;
+                std::vector<BoneBinding> bones;
             };
             std::vector<FieldWrite> fields;
         };

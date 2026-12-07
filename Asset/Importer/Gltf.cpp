@@ -641,6 +641,8 @@ namespace Asset
         {
             auto& s = d.skins[i];
             auto& skin = skins.emplace_back();
+            if (s.skeleton)
+                skin.root = int(s.skeleton - d.nodes);
             auto matrices = Values(s.inverse_bind_matrices);
             for (size_t j = 0; j < s.joints_count; j++)
             {

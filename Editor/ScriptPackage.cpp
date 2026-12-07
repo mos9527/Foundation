@@ -556,8 +556,8 @@ namespace Editor
             if (!host.registering)
                 return luaL_error(L, "declare components on package load");
             const char* type = Name(L, 1);
-            if (!std::strcmp(type, "Light") || IsCollider(type) || std::string_view(type) == "RigidBody" ||
-                std::string_view(type) == "LuaBehaviour" ||
+            if (!std::strcmp(type, "Light") || std::string_view(type) == "Armature" || IsCollider(type) ||
+                std::string_view(type) == "RigidBody" || std::string_view(type) == "LuaBehaviour" ||
                 std::ranges::find(host.schemas, type, &ScriptComponent::type) != host.schemas.end())
                 return luaL_error(L, "duplicate component type '%s'", type);
             luaL_checktype(L, 2, LUA_TTABLE);
@@ -596,7 +596,8 @@ namespace Editor
             if (behaviour && (!host.context->library || !lua_isstring(L, 4)))
                 return luaL_error(L, "LuaBehaviour requires a project script asset ID");
             if (schema == host.schemas.end() && !behaviour && !IsCollider(type) &&
-                std::string_view(type) != "RigidBody" && std::string_view(type) != "Timeline")
+                std::string_view(type) != "RigidBody" && std::string_view(type) != "Timeline" &&
+                std::string_view(type) != "Armature")
                 return luaL_error(L, "undeclared component '%s'", type);
             bool ok = true;
             {
@@ -610,7 +611,14 @@ namespace Editor
                 }
                 else
                 {
-                    if (std::string_view(type) == "Timeline")
+                    if (std::string_view(type) == "Armature")
+                    {
+                        added = host.context->scene.DefaultArmature(owner);
+                        ok = !added.type.empty();
+                        if (!ok)
+                            lua_pushliteral(L, "Armature requires a skinned mesh with a common root");
+                    }
+                    else if (std::string_view(type) == "Timeline")
                         added.type = type;
                     else
                         added = schema == host.schemas.end() ? PhysicsComponent(type) : *schema;
@@ -801,6 +809,22 @@ namespace Editor
                 if (!target)
                     return luaL_error(L, "%s.%s expects a live %s in this document", c.type.c_str(), f.name.c_str(),
                                       scriptFieldTypes[size_t(f.type)]);
+            }
+            if (c.type == "Armature")
+            {
+                // Stage the checked mapping with the field so a failed callback cannot rebind a mesh.
+                {
+                    auto binding = c;
+                    String error;
+                    if (host.context->scene.BindArmature(binding, target, error))
+                    {
+                        host.edits.back().fields.push_back(
+                            {c.documentID, std::move(binding.fields.front()), std::move(binding.bones)});
+                        return 0;
+                    }
+                    lua_pushstring(L, error.c_str());
+                }
+                return lua_error(L);
             }
             ScriptField value{.name = f.name, .type = f.type, .boolean = boolean, .number = number, .target = target};
             if (text)
@@ -1226,6 +1250,8 @@ namespace Editor
                 auto* c = ByID(ctx.scene.components, write.component);
                 auto f = std::ranges::find(c->fields, write.field.name, &ScriptField::name);
                 *f = std::move(write.field);
+                if (c->type == "Armature")
+                    c->bones = std::move(write.bones);
             }
             if (!edit.added.empty() || !edit.fields.empty())
                 fields |= Fields(Section::Components);

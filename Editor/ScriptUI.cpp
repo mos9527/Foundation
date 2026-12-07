@@ -85,6 +85,14 @@ namespace Editor
                 }
             }
         }
+        bool DrawComponentField(const SceneData& scene, ScriptComponent& component, ScriptField& field, String& error)
+        {
+            if (component.type != "Armature")
+                return DrawField(scene, field);
+            auto choice = field;
+            return DrawField(scene, choice) && scene.BindArmature(component, choice.target, error);
+        }
+
         bool DrawLightGroup(const PanelItem& item, SceneData& scene, uint64_t generation)
         {
             const auto& group = *item.lightGroup;
@@ -163,13 +171,14 @@ namespace Editor
     {
         ImGui::BeginDisabled(!DocumentReady());
         uint64_t remove{};
-        bool collider = false, rigid = false;
+        bool collider = false, rigid = false, armature = false;
         for (auto& c : scene->components)
         {
             if (c.owner != owner)
                 continue;
             collider |= IsCollider(c.type);
             rigid |= c.type == "RigidBody";
+            armature |= c.type == "Armature";
             ImGui::PushID(Format("component-{}", c.documentID).c_str());
             auto asset = library && !c.scriptAsset.empty() ? library->Find(c.scriptAsset) : std::nullopt;
             auto const& label = c.type == "LuaBehaviour" ? (asset ? asset->path : c.scriptName) : c.type;
@@ -178,7 +187,7 @@ namespace Editor
                 for (auto& f : c.fields)
                 {
                     ImGui::PushID(f.name.c_str());
-                    UI::Property(f.name.c_str());
+                    UI::Property(c.type == "Armature" ? "Root bone" : f.name.c_str());
                     bool edited = false;
                     if (c.type == "RigidBody" && f.name == "motion")
                     {
@@ -200,10 +209,23 @@ namespace Editor
                                                    "%.3f", ImGuiSliderFlags_AlwaysClamp);
                     }
                     else
-                        edited = DrawField(*scene, f);
+                        edited = DrawComponentField(*scene, c, f, error);
                     if (edited)
                         Edited("Edit Component", Fields(Section::Components));
                     ImGui::PopID();
+                }
+                if (c.type == "Armature")
+                {
+                    if (!c.armatureIssue.empty())
+                        ImGui::TextWrapped("%s", c.armatureIssue.c_str());
+                    else if (!c.fields.front().target)
+                        ImGui::TextDisabled("Unbound. Showing the mesh in its bind pose.");
+                    if (ImGui::Button("Restore imported root"))
+                    {
+                        auto original = scene->DefaultArmature(owner);
+                        if (!original.fields.empty() && scene->BindArmature(c, original.fields.front().target, error))
+                            Edited("Restore Armature", Fields(Section::Components));
+                    }
                 }
                 if (c.type == "Timeline" && ImGui::Button("Edit Timeline"))
                 {
@@ -263,6 +285,9 @@ namespace Editor
                 scene->components.push_back(std::move(c));
                 history.Commit(*scene, "Add Component", Fields(Section::Components));
             };
+            auto binding = scene->DefaultArmature(owner);
+            if (!binding.type.empty() && ImGui::MenuItem("Armature", nullptr, false, !armature))
+                attach(std::move(binding));
             for (auto type : physicsComponents)
                 if (ImGui::MenuItem(type, nullptr, false, IsCollider(type) ? !collider : !rigid))
                     attach(PhysicsComponent(type));
@@ -445,7 +470,7 @@ namespace Editor
                     continue;
                 ImGui::PushID(Format("{}/{}/{}", item.component, item.field, i).c_str());
                 UI::Property(item.text.c_str());
-                if (DrawField(*scene, *field))
+                if (DrawComponentField(*scene, *c, *field, error))
                     Edited(Format("Set {}", item.text).c_str(), Fields(Section::Components));
                 ImGui::PopID();
             }

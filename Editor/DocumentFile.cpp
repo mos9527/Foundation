@@ -69,7 +69,7 @@ namespace Editor
             auto active = [&](int i) { return In(i, live) && live[i]; };
             for (auto const& skin : s.skins)
             {
-                if (skin.joints.size() != skin.inverseBind.size())
+                if ((skin.root != -1 && !In(skin.root, s.nodes)) || skin.joints.size() != skin.inverseBind.size())
                     return false;
                 for (int j : skin.joints)
                     if (!In(j, s.nodes))
@@ -168,6 +168,16 @@ namespace Editor
                 if (c.type.empty() || c.type == "Light" || c.type.find('\0') != String::npos ||
                     (!owners[c.owner].insert(c.type).second && c.type != "LuaBehaviour"))
                     return false;
+                if (c.type == "Armature")
+                {
+                    if (c.fields.size() != 1 || c.fields[0].name != "root" || c.fields[0].type != ScriptFieldType::Node)
+                        return false;
+                    std::unordered_set<uint64_t> sources, targets;
+                    for (auto& b : c.bones)
+                        if (!b.source || !b.target || b.source >= UINT64_MAX - 1 || b.target >= UINT64_MAX - 1 ||
+                            !sources.insert(b.source).second || !targets.insert(b.target).second)
+                            return false;
+                }
                 if (c.type == "Timeline")
                 {
                     auto const& p = c.timeline;
@@ -231,6 +241,12 @@ namespace Editor
                 error = "Cannot cook invalid scene records.";
                 return false;
             }
+            for (auto& c : scene.components)
+                if (c.type == "Armature" && !c.armatureIssue.empty())
+                {
+                    error = Format("Cannot cook Armature #{}: {}", c.documentID, c.armatureIssue);
+                    return false;
+                }
             if (!scene.BakeTimelineSlots(error))
                 return false;
             for (auto const& track : scene.tracks)
@@ -768,7 +784,11 @@ namespace Editor
                         return false;
                 }
             }
-        if (access != ProjectAccess::None) decoded.MigrateTimeline();
+        if (access != ProjectAccess::None)
+        {
+            decoded.MigrateTimeline();
+            decoded.MigrateArmatures();
+        }
         decoded.assetFolder = std::move(assetFolder);
         scene = std::move(decoded);
         error.clear();

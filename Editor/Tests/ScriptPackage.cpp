@@ -9,6 +9,50 @@
 using namespace Editor;
 namespace fs = std::filesystem;
 
+static void TestArmature(ScriptPackage& scripts)
+{
+    SceneData scene;
+    scene.nodes.push_back({.name = "Mesh"});
+    scene.nodes.push_back({.name = "Hip", .joint = true});
+    scene.nodes.push_back({.name = "Hip", .joint = true, .tag = "other"});
+    scene.order = {0, 1, 2};
+    auto& skin = scene.skins.emplace_back();
+    skin.root = 1;
+    skin.joints.push_back(1);
+    skin.inverseBind.push_back(mat4(1));
+    scene.meshes.push_back({.source = std::make_shared<Asset::Mesh>(), .node = 0, .skin = 0});
+    DocumentHistory history;
+    history.Reset(scene);
+    ScriptContext ctx{scene, 1, 0};
+    std::string error;
+    auto eval = [&](const char* code) { return scripts.Evaluate(code, ctx, history, error); };
+    CHECK(scene.meshes.front().detached);
+    CHECK_MSG(eval(R"(
+        ctx.document:edit("Bind armature", function(tx)
+            local armature = tx:add_component(ctx.object, "Armature")
+            assert(armature:get("root"))
+            assert(not pcall(function() tx:set(armature, "root", ctx.object) end))
+            tx:set(armature, "root", ctx.document:nodes("other")[1].object)
+        end)
+    )"),
+              "{}", error);
+    CHECK(scene.meshes.front().boundJoints == std::vector<int>{2});
+    CHECK(!eval(R"(
+        ctx.document:edit("Discard", function(tx)
+            tx:set(ctx.selection:component("Armature"), "root", nil)
+            error("cancel")
+        end)
+    )"));
+    CHECK(!scene.meshes.front().detached && scene.meshes.front().boundJoints.front() == 2);
+    CHECK_MSG(eval(R"(
+        ctx.document:edit("Unbind", function(tx)
+            tx:set(ctx.selection:component("Armature"), "root", nil)
+        end)
+    )"),
+              "{}", error);
+    CHECK(scene.meshes.front().detached);
+}
+
 static void TestConsole(std::unique_ptr<ScriptPackage>& scripts, const char* entry)
 {
     SceneData scene;
@@ -817,6 +861,7 @@ int main(int argc, char** argv)
     history.Accept(true);
     CHECK(scene.lights[0].light.power == 10);
 
+    TestArmature(*scripts);
     TestConsole(scripts, path);
     TestComponentFields(*scripts, folder);
     TestTriLight(argv[3], folder, scripts);

@@ -430,7 +430,25 @@ Installed sibling packages can supply a `track.lua` entry. Timeline loads these 
 - [x] Add and remove NLA tracks and insert document clips through the Inspector. Preserve IDs and strip data through history and save/reopen.
 - [x] Retire the native Timeline and Animation Inspector controls and the preview and Play scheduler fallbacks. Keep testing playback with Timeline hidden and Tri-Light controlling transport after reload.
 
+#### 2b. Bind skinned meshes through Armature
+
+Each skinned mesh node has an **Armature** component. All its primitives use the same **Root bone**. Body and clothing can point at the same hierarchy while retaining their respective vertex weights, joint order and inverse bind matrices. Rigid geometry needs no Armature. The source root comes from the glTF skeleton when valid, otherwise from the lowest common ancestor of the skin's joints. Legacy skins without any common ancestor retain their original joint list.
+
+In **Object → Armature**, choose a compatible root or **Restore imported root**. The binding checks root identity for named joints, the relative paths of weighted bones and their intermediate transforms. Extra destination bones are allowed. The component saves node IDs so a later rename leaves the binding intact. Removing or unbinding Armature shows undeformed geometry. A missing assigned hierarchy produces a diagnostic and blocks cooking until repaired. Rebinding assumes compatible bind poses and does no retargeting.
+
+```lua
+local rig = ctx.document:nodes("hero_hips")[1].object
+ctx.document:edit("Bind clothing", function(tx)
+    local armature = ctx.selection:component("Armature") or tx:add_component(ctx.object, "Armature")
+    tx:set(armature, "root", rig)
+end)
+```
+
+[Root matching and pose bindings](Armature.cpp) · [Document tests](Tests/Document.cpp) · [Lua tests](Tests/ScriptPackage.cpp)
+
 #### 3. Expand gameplay animation scripting
+
+Timeline already writes sampled channels to scene nodes independently of Armature. The planned Animator owns each rig's gameplay pose and advances its state even during a Timeline cue. Evaluate Animator first, then apply ordered Timeline overrides only to the channels each strip keys, using its influence. Releasing a channel reveals the current gameplay pose. After any late constraints, propagate the final hierarchy and deform each bound mesh once. A Timeline marker can request an explicit state change through a behaviour when desired. Ordinary Timeline sampling has no dependency on Animator.
 
 - [ ] Add an Animator component per rig and allow Lua Behaviour fields to declare `{type = "Clip"}`. Reuse the Assets picker and Timeline binding rules to resolve clips against the assigned skeleton. Expose play, pause, seek, loop, speed, crossfade and normalized phase. Let Lua choose states and transition conditions.
 - [ ] Add normalized pose mixing for locomotion alongside Timeline’s ordered overrides. Define which channels a sequence takes over and how it releases them to gameplay. Verify two characters can play the same source clips at independent times and that a Timeline cue can take over one character and return control cleanly.

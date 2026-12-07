@@ -959,6 +959,13 @@ namespace
                                                           .cyclic = true});
         }
         auto reference = scene;
+        DocumentHistory history;
+        history.Reset(scene);
+        scene.MigrateArmatures(true);
+        CHECK(std::ranges::any_of(scene.components, [](auto& c) { return c.type == "Armature"; }));
+        for (auto& mesh : scene.meshes)
+            if (mesh.skin >= 0)
+                CHECK(!mesh.detached && scene.skins[mesh.skin].root >= 0);
         std::string error;
         size_t comparisons = 0;
         for (int clip = -1; clip < int(scene.clips.size()); ++clip)

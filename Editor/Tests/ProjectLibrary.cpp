@@ -80,6 +80,9 @@ static void CheckSkin(ProjectLibrary& library, fs::path const& folder)
     CHECK(model.nodes.size() == 3 && model.meshes.size() == 1 && model.skins.size() == 1);
     CHECK(model.nodes[model.skins.front().joints.front()].name == "Joint");
     CHECK(model.meshes[0].skin == 0 && model.nodes[model.meshes[0].node].name == "Body");
+    CHECK(model.components.size() == 1 && model.components[0].type == "Armature");
+    CHECK(model.components[0].owner == model.nodes[model.meshes[0].node].documentID);
+    CHECK(model.components[0].fields.front().target == model.nodes[model.skins[0].joints.front()].documentID);
     model.Evaluate(0, -1);
     CHECK(model.meshes[0].PackSkin(model.skins[0], model.nodes));
     CHECK(model.PlaceAt({2, 3, 4}) == model.order.front());
@@ -243,6 +246,15 @@ static void CheckClipBindings(ProjectLibrary& library, fs::path const& root, cha
     history.RemapForAppend(other);
     CHECK(scene.Append(std::move(other)));
     auto a = scene.nodes[0].documentID, b = scene.nodes[4].documentID;
+    CHECK(scene.components.size() == 2 && scene.components[0].type == "Armature" &&
+          scene.components[1].type == "Armature");
+    CHECK(scene.components[1].fields.front().target == scene.nodes[5].documentID);
+    CHECK(scene.skins[scene.meshes[0].skin].root == 1);
+    CHECK_MSG(scene.BindArmature(scene.components[0], scene.nodes[5].documentID, error), "{}", error);
+    scene.ResolveArmatures();
+    CHECK(scene.meshes.front().boundJoints == std::vector<int>{5});
+    CHECK(scene.BindArmature(scene.components[0], scene.nodes[1].documentID, error));
+    scene.ResolveArmatures();
     auto takes = model(asset);
     CHECK(takes.meshes.empty());
     auto bind = [&](uint64_t target) { return ProjectLibrary::BindClip(scene, takes, walk->id, target, 0, error); };
@@ -266,6 +278,7 @@ static void CheckClipBindings(ProjectLibrary& library, fs::path const& root, cha
         drops.Reset(scene);
         SceneData target;
         CHECK(DecodeDocument(drops.Current(), target));
+        const size_t firstPlayer = target.components.size();
         auto& player = target.components.emplace_back();
         player.type = "Timeline";
         player.owner = a;
@@ -274,17 +287,19 @@ static void CheckClipBindings(ProjectLibrary& library, fs::path const& root, cha
         auto& lane = target.tracks.emplace_back();
         lane.sequence = player.timeline.sequence;
         target.components.push_back({.owner = a, .type = "Timeline"});
-        target.components[0].owner = b;
-        target.components[1].timeline.sequence = lane.sequence;
+        target.components[firstPlayer].owner = b;
+        target.components[firstPlayer + 1].timeline.sequence = lane.sequence;
         drops.Reset(target);
-        ClipDrop drop{target.components[0].documentID, lane.documentID, b, .75f};
+        ClipDrop drop{target.components[firstPlayer].documentID, lane.documentID, b, .75f};
         CHECK_MSG(ProjectLibrary::DropClip(target, takes, walk->id, drop, drops, error), "{}", error);
         CHECK(target.clips.size() == 1 && lane.strips[0].start == .75f && lane.strips[0].end == 2.75f);
-        CHECK(target.BoundClip(target.components[0], lane.strips[0].clip) == 0 && target.clips[0].targetRoot == b);
-        CHECK(target.BoundClip(target.components[1], lane.strips[0].clip) == -1);
+        CHECK(target.BoundClip(target.components[firstPlayer], lane.strips[0].clip) == 0 &&
+              target.clips[0].targetRoot == b);
+        CHECK(target.BoundClip(target.components[firstPlayer + 1], lane.strips[0].clip) == -1);
         SceneData undo;
         CHECK(DecodeDocument(drops.Destination(false), undo));
-        CHECK(undo.tracks[0].strips.empty() && undo.clips.empty() && undo.components[0].timeline.slots.empty());
+        CHECK(undo.tracks[0].strips.empty() && undo.clips.empty() &&
+              undo.components[firstPlayer].timeline.slots.empty());
         CHECK(ProjectLibrary::DropClip(target, takes, walk->id, drop, drops, error));
         CHECK(target.clips.size() == 1 && lane.strips.size() == 2);
         drop.track = 0;
@@ -310,7 +325,9 @@ static void CheckClipBindings(ProjectLibrary& library, fs::path const& root, cha
         CHECK(data.nodes[3].pose.position.x == expected && data.nodes[7].pose.position.x == expected * .5f);
         CHECK(data.clips[0].targetRoot == a && data.clips[1].targetRoot == b);
         CHECK(data.clips[0].documentID == first && data.clips[1].documentID == second);
-        CHECK(data.components[0].fields[0].target == second && data.tracks[1].strips[0].documentID == strip);
+        auto cue = std::ranges::find(data.components, "test.anim", &ScriptComponent::type);
+        CHECK(cue != data.components.end() && cue->fields[0].target == second &&
+              data.tracks[1].strips[0].documentID == strip);
         CHECK(data.tracks[1].strips[0].start == 3.25f && data.tracks[1].strips[0].clipEnd == 2);
         CHECK(data.clips[0].channels[0].keys == data.clips[1].channels[0].keys);
     };

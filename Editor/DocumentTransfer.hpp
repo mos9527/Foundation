@@ -88,6 +88,9 @@ namespace Editor::DocumentIO
                                        }
                                    });
                         });
+                if (c.type == "Armature")
+                    Extension(a, "bones", !c.bones.empty(),
+                              [&] { a.list(c.bones, [&](BoneBinding& b) { DOC_VALUES(b.source, b.target); }); });
                 if (c.type == "Timeline")
                 {
                     auto& p = c.timeline;
@@ -119,6 +122,7 @@ namespace Editor::DocumentIO
         case Section::Skins:
             a.group("joints", [&] { a.array(s.skins[i].joints); });
             a.group("inverseBind", [&] { a.array(s.skins[i].inverseBind); });
+            Extension(a, "root", s.skins[i].root >= 0, [&] { a(s.skins[i].root); });
             break;
         case Section::Materials:
             {

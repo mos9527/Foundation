@@ -41,8 +41,12 @@ namespace Editor
         for (auto& i : other.order)
             i += nodeBase;
         for (auto& s : other.skins)
+        {
+            if (s.root >= 0)
+                s.root += nodeBase;
             for (auto& j : s.joints)
                 j += nodeBase;
+        }
         for (auto& m : other.meshes)
         {
             m.node += nodeBase;
@@ -88,6 +92,7 @@ namespace Editor
         append(tracks, other.tracks);
         append(cameras, other.cameras);
         append(lights, other.lights);
+        ResolveArmatures();
         return true;
     }
     const char* SceneData::ReparentError(int node, int parent, Transform* basis) const
@@ -164,6 +169,7 @@ namespace Editor
         n.rest.scale *= basis.scale;
         n.animationScaleFactor *= basis.scale;
         n.parent = parent;
+        ResolveArmatures();
         return true;
     }
     Vector<int> SceneData::DeleteSubtrees(std::span<const int> roots, Vector<GeometryHandle>& geometry,
@@ -230,6 +236,7 @@ namespace Editor
         for (auto const& camera : cameras)
             cameraMap.push_back(removedNode(camera) ? -1 : next++);
         std::erase_if(cameras, removedNode);
+        ResolveArmatures();
         return cameraMap;
     }
     static FSerializedBounds TransformBounds(FSerializedBounds const& box, mat4 const& transform)
@@ -520,12 +527,23 @@ namespace Editor
     }
     bool Mesh::PackSkin(Skin const& binding, Vector<Node> const& nodes)
     {
+        if (detached)
+        {
+            if (palette.empty() && packed.size() == source->vertices.size())
+                return false;
+            palette.clear();
+            packed.resize(source->vertices.size());
+            for (size_t i = 0; i < packed.size(); ++i)
+                packed[i] = FQVertex::Pack(source->vertices[i]);
+            return true;
+        }
         bool changed = palette.size() != binding.joints.size();
         palette.resize(binding.joints.size());
         mat4 invMesh = inverse(nodes[node].world);
         for (size_t i = 0; i < palette.size(); ++i)
         {
-            mat4 matrix = invMesh * nodes[binding.joints[i]].world * binding.inverseBind[i];
+            int joint = boundJoints.empty() ? binding.joints[i] : boundJoints[i];
+            mat4 matrix = invMesh * nodes[joint].world * binding.inverseBind[i];
             changed = changed || matrix != palette[i];
             palette[i] = matrix;
         }
