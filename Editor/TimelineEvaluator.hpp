@@ -1,5 +1,6 @@
 #pragma once
 #include <Scripting/Package.hpp>
+#include <filesystem>
 #include <map>
 #include "Scene.hpp"
 
@@ -19,6 +20,17 @@ namespace Editor
             int clip;
         };
         std::vector<StripRef> strips;
+        struct CustomRef
+        {
+            size_t track, light;
+        };
+        std::vector<CustomRef> custom;
+        std::vector<TrackData::Marker> markers;
+        std::vector<size_t> events;
+        size_t cursor{}, consumed{};
+        bool gameplay{};
+        void Seek(double seconds);
+        bool Cross(double end);
     };
 
     // Each preview or game world owns its own clocks. A Lua VM serves all players in that world.
@@ -39,6 +51,7 @@ namespace Editor
     class TimelineEvaluator
     {
     public:
+        void Discover(const std::filesystem::path& root);
         static int Install(lua_State* L);
         bool Registered() const { return callback != LUA_NOREF; }
         bool Evaluate(Foundation::Scripting::Package& vm, SceneData& scene, float time, int soloClip,
@@ -48,9 +61,14 @@ namespace Editor
         static TimelineEvaluator& Active(lua_State* L);
         static int NextStrip(lua_State* L);
         static int Submit(lua_State* L);
+        static int NextTrack(lua_State* L);
+        static int Power(lua_State* L);
+        static int Cross(lua_State* L);
+        std::map<std::string, std::string> extensions;
+        std::vector<std::pair<size_t, float>> powers;
         int callback{LUA_NOREF};
         const SceneData* source{};
-        PlayerClock const* schedule{};
+        PlayerClock* schedule{};
         size_t track{}, strip{};
         std::vector<ClipSample> samples;
     };

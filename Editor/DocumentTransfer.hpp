@@ -227,7 +227,25 @@ namespace Editor::DocumentIO
                                                   v.influence, v.cyclic);
                                    });
                         });
-                Extension(a, "sequence", t.sequence != 0, [&] { a(t.sequence); });
+                auto& data = t.data;
+                Extension(a, "sequence", t.sequence != 0 || !data.type.empty(), [&] { a(t.sequence); });
+                Extension(
+                    a, "content", !data.type.empty(),
+                    [&]
+                    {
+                        DOC_VALUES(data.type, data.start, data.end);
+                        a.group("parameters",
+                                [&]
+                                {
+                                    a.list(data.parameters,
+                                           [&](TrackData::Parameter& p) { DOC_VALUES(p.name, p.value); });
+                                });
+                        a.group(
+                            "bindings", [&]
+                            { a.list(data.bindings, [&](TrackData::Binding& b) { DOC_VALUES(b.player, b.target); }); });
+                        a.group("markers", [&]
+                                { a.list(data.markers, [&](TrackData::Marker& m) { DOC_VALUES(m.name, m.time); }); });
+                    });
                 break;
             }
         default:

@@ -261,6 +261,36 @@ static void CheckClipBindings(ProjectLibrary& library, fs::path const& root, cha
     CHECK(!bind(a) && error.find("Incompatible joint") != String::npos && scene.clips.empty());
     scene.nodes[1].joint = true;
     takes.nodes[1].joint = false;
+    {
+        DocumentHistory drops;
+        drops.Reset(scene);
+        SceneData target;
+        CHECK(DecodeDocument(drops.Current(), target));
+        auto& player = target.components.emplace_back();
+        player.type = "Timeline";
+        player.owner = a;
+        player.timeline.sequence = drops.AllocateID();
+        player.timeline.bindOwner = true;
+        auto& lane = target.tracks.emplace_back();
+        lane.sequence = player.timeline.sequence;
+        target.components.push_back({.owner = a, .type = "Timeline"});
+        target.components[0].owner = b;
+        target.components[1].timeline.sequence = lane.sequence;
+        drops.Reset(target);
+        ClipDrop drop{target.components[0].documentID, lane.documentID, b, .75f};
+        CHECK_MSG(ProjectLibrary::DropClip(target, takes, walk->id, drop, drops, error), "{}", error);
+        CHECK(target.clips.size() == 1 && lane.strips[0].start == .75f && lane.strips[0].end == 2.75f);
+        CHECK(target.BoundClip(target.components[0], lane.strips[0].clip) == 0 && target.clips[0].targetRoot == b);
+        CHECK(target.BoundClip(target.components[1], lane.strips[0].clip) == -1);
+        SceneData undo;
+        CHECK(DecodeDocument(drops.Destination(false), undo));
+        CHECK(undo.tracks[0].strips.empty() && undo.clips.empty() && undo.components[0].timeline.slots.empty());
+        CHECK(ProjectLibrary::DropClip(target, takes, walk->id, drop, drops, error));
+        CHECK(target.clips.size() == 1 && lane.strips.size() == 2);
+        drop.track = 0;
+        CHECK(!ProjectLibrary::DropClip(target, takes, walk->id, drop, drops, error));
+        CHECK(lane.strips.size() == 2);
+    }
     CHECK_MSG(bind(a) && bind(b), "{}", error);
     CHECK(!bind(a) && scene.clips.size() == 2);
     CHECK(scene.clips[0].channels[0].keys == scene.clips[1].channels[0].keys);

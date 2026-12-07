@@ -3,7 +3,9 @@
 #include <cstdlib>
 #include <fstream>
 #include <imgui_internal.h>
+#include "../AssetDrag.hpp"
 #include "../PlaySession.hpp"
+#include "../ProjectLibrary.hpp"
 #include "../ScriptPackage.hpp"
 
 using namespace Editor;
@@ -249,6 +251,128 @@ namespace
         CHECK(!redo.BakeTimelineSlots(why));
     }
 
+    void CheckEventsAndTracks(ScriptPackage& timeline, fs::path const& packages)
+    {
+        auto scene = SharedSequence();
+        scene.clips.clear();
+        scene.tracks.clear();
+        scene.components[1].timeline.offset = .25f;
+        scene.components[0].timeline.loop = true;
+        for (int i = 0; i < 2; ++i)
+        {
+            auto& light = scene.lights.emplace_back();
+            light.node = i;
+            light.documentID = 8 + i;
+            light.light.power = 17;
+        }
+        auto& fade = scene.tracks.emplace_back();
+        fade.sequence = 7;
+        fade.name = "Fade";
+        fade.data.type = "foundation.light_fade";
+        fade.data.end = 1;
+        fade.data.parameters = {{"from", 10}, {"to", 90}};
+        fade.data.bindings = {{5, 8}, {6, 9}};
+        auto& events = scene.tracks.emplace_back();
+        events.sequence = 7;
+        events.name = "Events";
+        events.data.type = "markers";
+        events.data.markers = {{"end", 1}, {"start", 0}, {"a", .25f}, {"b", .25f}};
+        DocumentHistory history;
+        history.Reset(scene);
+        std::string error;
+        TimelinePlayers players;
+        players.Sync(scene, true);
+        auto& a = players.clocks.at(5);
+        auto& b = players.clocks.at(6);
+        auto evaluate = [&](double dt)
+        { CHECK_MSG(timeline.EvaluateTimeline(scene, 0, -1, error, &players, dt), "{}", error); };
+        a.playing = b.playing = true;
+        evaluate(.5);
+        CHECK(scene.lights[0].EffectivePower() == 50 && scene.lights[1].EffectivePower() == 70);
+        CHECK(scene.lights[0].light.power == 17 && a.events.empty() && b.events.empty());
+        a.Seek(.875);
+        evaluate(0);
+        CHECK(scene.lights[0].EffectivePower() == 80);
+        a.Seek(.5);
+        evaluate(0);
+        CHECK(scene.lights[0].EffectivePower() == 50 && a.events.empty());
+        CHECK(!history.Commit(scene, "Preview", allFields));
+        players.Sync(scene, false);
+        a.Seek(0);
+        b.Seek(.25);
+        evaluate(2.25);
+        CHECK(a.time == .25 && b.time == 1 && !b.playing);
+        CHECK(a.events == std::vector<size_t>({1, 2, 3, 0, 1, 2, 3, 0, 1, 2}));
+        CHECK(b.events == std::vector<size_t>({3}));
+        evaluate(.01);
+        CHECK(a.events.empty() && b.events.empty());
+        a.Seek(.75);
+        evaluate(0);
+        CHECK(a.events.empty());
+        scene.tracks[0].data.bindings[0].target = 999;
+        players.Sync(scene, true);
+        evaluate(0);
+        CHECK(scene.lights[0].EffectivePower() == 17 && scene.lights[1].EffectivePower() == 90);
+        scene.tracks[0].data.bindings[0].target = 8;
+        auto& unknown = scene.tracks.emplace_back();
+        unknown.name = "Uninstalled";
+        unknown.sequence = 7;
+        unknown.data = scene.tracks[0].data;
+        unknown.data.type = "other.package";
+        unknown.data.parameters[0].value = 1234;
+        scene.components.push_back(
+            {.owner = 1, .type = "LuaBehaviour", .scriptName = "Markers.lua", .scriptSource = R"(
+                local f = require("foundation")
+                return {
+                    start = function(self)
+                        self.p = f.timeline(self.node)
+                        self.tick = 0
+                        self.p:seek(.24)
+                        assert(not self.p:next_marker())
+                        self.p:play()
+                    end,
+                    fixed_update = function(self)
+                        self.tick = self.tick + 1
+                        if self.tick == 2 then
+                            local name, time = self.p:next_marker()
+                            assert(name == "a" and time == .25 and self.p:next_marker() == "b")
+                            self.p:seek(.1)
+                            self.p:seek(.8)
+                        end
+                        assert(not self.p:next_marker())
+                    end
+                }
+            )"});
+        history.Reset(scene);
+        String why;
+        for (bool cook : {false, true})
+        {
+            auto file = Format("tracks-{}.{}", SDL_GetTicksNS(), cook ? "fscn" : "fndoc");
+            CHECK_MSG(cook ? CookDesktopScene(file.c_str(), history.Current(), why)
+                           : SaveDocumentFile(file.c_str(), history.Current(), why),
+                      "{}", why);
+            SceneData restored;
+            CHECK_MSG(cook ? LoadCookedScene(file.c_str(), restored, why)
+                           : LoadDocumentFile(file.c_str(), restored, why),
+                      "{}", why);
+            CHECK(fs::remove(file.c_str()));
+            CHECK(restored.tracks[2].data.type == "other.package" &&
+                  restored.tracks[2].data.parameters[0].value == 1234);
+            CHECK(restored.tracks[0].data.Target(6) == 9 && restored.tracks[1].data.markers[3].name == "b");
+            DocumentHistory disk;
+            disk.Reset(restored);
+            SceneData world;
+            PlaySession play(world);
+            CHECK_MSG(play.Start(disk.Current(), {}, error, packages), "{}", error);
+            play.paused = true;
+            for (int i = 0; i < 3; ++i)
+                CHECK_MSG(play.Advance(0, true, error), "{}", error);
+            CHECK(world.lights[0].EffectivePower() == 74);
+            history.RemapForAppend(restored);
+            CHECK(restored.tracks[0].data.Target(restored.components[1].documentID) == restored.lights[1].documentID);
+        }
+    }
+
     void CheckPanels(ScriptPackage& timeline)
     {
         ImGui::SetAllocatorFunctions([](size_t size, void*) { return std::malloc(size); },
@@ -277,11 +401,19 @@ namespace
         auto properties = index(PanelMount::AnimationProperties);
         auto& canvas = panels[tracks].ui;
         TimelineView view;
-        ImVec2 add, remove, lastClip;
+        ImVec2 add, remove, lastClip, markers, fade;
+        DraggedAsset payload{};
         std::string error;
         auto frame = [&]
         {
             ImGui::NewFrame();
+            if (payload.document)
+            {
+                CHECK(ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceExtern |
+                                                 ImGuiDragDropFlags_SourceNoPreviewTooltip));
+                ImGui::SetDragDropPayload(assetPayload, &payload, sizeof(payload));
+                ImGui::EndDragDropSource();
+            }
             ImGui::SetNextWindowPos({0, 0});
             ImGui::SetNextWindowSize({800, 380});
             CHECK(ImGui::Begin("Timeline", nullptr, ImGuiWindowFlags_MenuBar));
@@ -292,6 +424,8 @@ namespace
             add = {window->DC.MenuBarOffset.x + advance("NLA timeline") + advance("Source clips") + 12,
                    window->MenuBarRect().GetCenter().y};
             remove = {add.x + advance("+ Add Track"), add.y};
+            markers = {remove.x + advance("Remove Track"), add.y};
+            fade = {markers.x + advance("+ Markers"), add.y};
             view.change = TimelineView::Change::None;
             view.inspect = view.resetClip = false;
             ctx.animation = view;
@@ -678,6 +812,67 @@ namespace
         view = TimelineView{.player = 6};
         ctx.transport = TimelineTransport{0, 2, 0, false};
         frame();
+        // The inspected player resolves the shared strip onto B even though A owns its original slot.
+        auto folder = fs::current_path() / Format("timeline-drop-{}", SDL_GetTicksNS()).c_str();
+        CHECK(fs::create_directory(folder));
+        diagnostic.clear();
+        auto doc = ProjectLibrary::Text(folder / "Test.fndoc");
+        auto library = ProjectLibrary::Open(doc.c_str(), "Assets", true, diagnostic);
+        CHECK_MSG(library, "{}", diagnostic);
+        auto source = folder / "Assets" / "Move.gltf";
+        std::ofstream(source) << R"({
+            "asset":{"version":"2.0"},
+            "buffers":[{"byteLength":36,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}],
+            "bufferViews":[{"buffer":0,"byteLength":36}],
+            "accessors":[{"bufferView":0,"byteOffset":8,"componentType":5126,"count":2,"type":"SCALAR","min":[0],"max":[1]},
+                         {"bufferView":0,"componentType":5126,"count":2,"type":"VEC3"}],
+            "animations":[{"name":"Move","samplers":[{"input":0,"output":1}],
+                           "channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}]}],
+            "nodes":[{"name":"A"}],"scenes":[{"nodes":[0]}],"scene":0})";
+        CHECK_MSG(library->Scan(diagnostic), "{}", diagnostic);
+        auto model = library->At(source);
+        CHECK(model && model->catalog);
+        auto* clip = model->catalog->At(PartType::Clip, 0);
+        CHECK(clip);
+        SDL_strlcpy(payload.source, model->id.c_str(), sizeof(payload.source));
+        SDL_strlcpy(payload.part, clip->id.c_str(), sizeof(payload.part));
+        ctx.library = library.get();
+        pointer(canvas.width * .62f, 48);
+        payload.document = ctx.generation;
+        frame();
+        CHECK(view.change == TimelineView::Change::None);
+        payload.document = 0;
+        frame();
+        CHECK(view.change == TimelineView::Change::Drop && view.root == 2 && view.part == clip->id &&
+              view.asset == model->id && std::abs(view.value.start - 1.f) < .02f);
+        scene.tracks.front().strips.clear();
+        ++ctx.generation;
+        frame();
+        float beforePrompt = canvas.y;
+        pointer(canvas.width * .62f, 48);
+        payload.document = ctx.generation;
+        frame();
+        payload.document = 0;
+        frame();
+        CHECK(view.change == TimelineView::Change::None);
+        frame();
+        CHECK(canvas.y > beforePrompt);
+        ++ctx.generation;
+        frame();
+        CHECK(canvas.y == beforePrompt);
+        ctx.library = nullptr;
+        library.reset();
+        fs::remove_all(folder);
+        click(markers);
+        commit(TimelineView::Change::AddTrack);
+        CHECK(scene.tracks.back().data.type == "markers");
+        click(lastClip);
+        commit(TimelineView::Change::AddMarker);
+        CHECK(scene.tracks.back().data.markers.size() == 1);
+        click(fade);
+        commit(TimelineView::Change::AddTrack);
+        CHECK(scene.tracks.back().data.type == "foundation.light_fade" &&
+              scene.tracks.back().data.parameters.size() == 2);
         view.live = true;
         ctx.readOnly = true;
         ctx.transport.reset();
@@ -872,6 +1067,7 @@ void TestTimeline(const fs::path& packages, const char* model)
     CHECK(fs::remove(project));
     auto& evaluator = *host.Find(PackageID::Timeline);
     CheckPlayers(evaluator, packages);
+    CheckEventsAndTracks(evaluator, packages);
     CheckPanels(evaluator);
     CheckPlayback(evaluator, packages);
     if (model)

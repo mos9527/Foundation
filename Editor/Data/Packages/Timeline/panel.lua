@@ -1,6 +1,7 @@
 local gui = require("foundation.editor.ui")
 local fps, row = 24, 32
 local view = {}
+local tracks = require("sequence")
 
 local function clamp(x, lo, hi)
     return math.max(lo, math.min(x, hi))
@@ -28,6 +29,7 @@ local function trackControls(ui, a, s, readOnly)
         if view.confirm and selected then
             local count = #selected.strips
             local label = count == 1 and "Remove track + 1 strip" or "Remove track + " .. count .. " strips"
+            if selected.type then label = "Confirm removal" end
             if ui:button(label) then
                 a:edit(selected, "remove_track")
                 view.confirm = nil
@@ -36,7 +38,7 @@ local function trackControls(ui, a, s, readOnly)
         else
             ui:disabled(not selected, function()
                 if ui:button("Remove Track") then
-                    if #selected.strips == 0 then
+                    if #selected.strips == 0 and not selected.type then
                         a:edit(selected, "remove_track")
                     else
                         view.confirm, view.confirmStrip = selected.id, s.strip
@@ -44,6 +46,35 @@ local function trackControls(ui, a, s, readOnly)
                 end
             end)
         end
+    end)
+end
+
+local function dropPrompt(ui, a, s)
+    local drop = view.drop
+    if not drop then return end
+    local track
+    for _, row in ipairs(s.tracks) do
+        if row.id == drop.track then track = row end
+    end
+    if not track then view.drop = nil return end
+    ui:row(function()
+        local roots = a:roots()
+        local names, selected = {}, 1
+        for i, root in ipairs(roots) do
+            names[i] = root.name .. " / #" .. root.id
+            if root.id == drop.target then selected = i end
+        end
+        if #names == 0 then
+            ui:text("Add a target hierarchy first.")
+        else
+            local choice = ui:combo("Target", names, selected, 200)
+            drop.target = roots[choice].id
+            if ui:button("Bind and add strip") then
+                a:edit(track, "drop_clip", drop.source, drop.part, roots[choice], drop.time)
+                view.drop = nil
+            end
+        end
+        if ui:button("Cancel") then view.drop = nil end
     end)
 end
 
@@ -59,6 +90,18 @@ local function toolbar(ui, a, s, t, readOnly)
             ui:text(s.paused and "Game paused" or "Game running")
         elseif not s.solo then
             trackControls(ui, a, s, readOnly)
+            ui:disabled(readOnly, function()
+                if ui:button("+ Markers") then
+                    a:edit(nil, "add_track", "Gameplay markers", "markers")
+                    view.scroll = 0
+                end
+                for _, def in ipairs(tracks.list) do
+                    if ui:button("+ " .. def.label) then
+                        a:edit(nil, "add_track", def.label, def.type, s.time, s.time + def.duration, def.defaults)
+                        view.scroll = 0
+                    end
+                end
+            end)
         end
     end)
     if #s.players > 0 then
@@ -84,6 +127,7 @@ local function toolbar(ui, a, s, t, readOnly)
             end
         end)
     end
+    if not readOnly then dropPrompt(ui, a, s) end
     if not s.solo and #s.tracks == 0 then return end
     local width = ui:available()
     ui:row(function()
@@ -143,6 +187,7 @@ local function dragRow(a, s, g, target, p)
         view.drag = nil
         return
     end
+    if g.slot and to.type then return end
     if not g.slot then
         if from == to then return end
         a:edit(from, "reorder", to)
@@ -282,7 +327,37 @@ local function draw(c, a, s, t, clips, writable)
             lane = count - skip - rowAtPointer + 1
         end
     end
-    gesture(a, s, t, p, left, scale, duration, lane, writable)
+    local hovered = lane and s.tracks[lane]
+    local drop = writable and s.player and hovered and not hovered.type and p.x >= left and
+                 c:asset_drop("Animation Clip")
+    if drop then
+        local at = view.first + (p.x - left) / scale
+        c:rect(left, rowAtPointer * row, width, row, "CheckMark", 2, 1.5)
+        c:line(p.x, row, p.x, h, "CheckMark", 2)
+        if drop.delivered then
+            -- Resolve through this player's clip overrides. Mixed or unresolved lanes need a choice.
+            local root
+            for _, strip in ipairs(hovered.strips) do
+                local clip = clips[strip.clip]
+                if strip.unbound or clip.issue or not clip.target or (root and root ~= clip.target) then
+                    root = nil
+                    break
+                end
+                root = clip.target
+            end
+            if root then
+                a:edit(hovered, "drop_clip", drop.source, drop.part, {id=root, document=s.document}, at)
+            else
+                drop.track, drop.time = hovered.id, at
+                for _, player in ipairs(s.players) do
+                    if player.id == s.player then drop.target = player.owner end
+                end
+                view.drop = drop
+            end
+        end
+    else
+        gesture(a, s, t, p, left, scale, duration, lane, writable)
+    end
     view.first = clamp(view.first, start, start + duration - span)
     if t and not view.drag then
         if c:key_pressed("Space") then toggle(t) end
@@ -339,7 +414,29 @@ local function draw(c, a, s, t, clips, writable)
                 end
             end
             local nameX = writable and 40 or 26
-            label(c, nameX, y, left - nameX, track.name)
+            local name = track.name
+            if track.type == "markers" then
+                for _, m in ipairs(track.markers) do
+                    local px = x(m.time)
+                    if px >= left and px <= w then
+                        c:line(px, y+4, px, y+row-4, "CheckMark", 2)
+                        c:triangle_filled(px, y+4, px+8, y+4, px, y+12, "CheckMark")
+                        label(c, px+4, y, w-px-4, m.name)
+                    end
+                end
+            elseif track.type then
+                local def = tracks[track.type]
+                local lo, hi = math.max(left, x(track.start)), math.min(w, x(track.finish))
+                local bound = false
+                for _, light in ipairs(s.lights) do if light.id == track.target then bound = true end end
+                if not def or not bound then name = "! " .. name end
+                if hi > lo then
+                    c:rect_filled(lo, y+2, hi-lo, row-4, track.mute and "FrameBg" or "TableHeaderBg", 3)
+                    label(c, lo, y, hi-lo, not def and "Missing package" or not bound and "Missing light" or
+                          def.describe(track.parameters))
+                end
+            end
+            label(c, nameX, y, left - nameX, name)
             for _, strip in ipairs(track.strips) do
                 drawStrip(c, strip, (strip.unbound and "Unbound / " or strip.outside_source and "! " or "") .. clips[strip.clip].label, y, s.strip == strip.id, track.mute,
                           left, left + width, x, scale)

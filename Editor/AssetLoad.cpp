@@ -714,6 +714,18 @@ namespace Editor
                 FinishEdit();
                 if (load.bindClip)
                 {
+                    if (load.drop.track)
+                    {
+                        if (ProjectLibrary::DropClip(*scene, data, load.modelPart, load.drop, history, error) &&
+                            timelinePlayer == load.drop.player)
+                        {
+                            auto it = std::ranges::find(scene->tracks, load.drop.track, &Track::documentID);
+                            track = int(it - scene->tracks.begin());
+                            strip = int(it->strips.size()) - 1;
+                            Inspect(PropertiesTab::Animation);
+                        }
+                        return;
+                    }
                     if (!ProjectLibrary::BindClip(*scene, data, load.modelPart, load.targetID, load.relinkClip, error))
                         return;
                     history.Commit(*scene, load.relinkClip ? "Relink Animation Clip" : "Bind Animation Clip",

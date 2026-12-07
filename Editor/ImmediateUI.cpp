@@ -233,6 +233,21 @@ namespace Editor
             return 2;
         }
 
+        int InputText(lua_State* L)
+        {
+            auto& ui = Active(L, panelType);
+            auto* label = Label(L, 2);
+            size_t length;
+            auto* value = luaL_checklstring(L, 3, &length);
+            char buffer[256]{};
+            std::memcpy(buffer, value, std::min(length, sizeof(buffer) - 1));
+            Place(ui);
+            bool changed = ImGui::InputText(label, buffer, sizeof(buffer));
+            lua_pushstring(L, changed ? buffer : value);
+            lua_pushboolean(L, changed);
+            return 2;
+        }
+
         int Checkbox(lua_State* L)
         {
             auto& ui = Active(L, panelType);
@@ -621,6 +636,7 @@ namespace Editor
                                             {"text", Text},
                                             {"button", Button},
                                             {"checkbox", Checkbox},
+                                            {"input_text", InputText},
                                             {"selectable", Selectable},
                                             {"combo", Combo},
                                             {"drag_number", Numeric<false>},

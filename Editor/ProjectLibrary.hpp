@@ -17,6 +17,11 @@ namespace Editor
         Environment,
         Script
     };
+    struct ClipDrop
+    {
+        uint64_t player{}, track{}, root{};
+        float start{};
+    };
     struct ProjectAsset
     {
         String id, path; // Stable sidecar ID and UTF-8 path relative to the source folder.
@@ -68,6 +73,8 @@ namespace Editor
         static bool AssignMaterial(SceneData& scene, uint64_t slotID, SceneData& material, DocumentHistory& history);
         static bool BindClip(SceneData& scene, SceneData const& model, String const& part, uint64_t root,
                              uint64_t replace, String& error);
+        static bool DropClip(SceneData& scene, SceneData const& model, String const& part, ClipDrop drop,
+                             DocumentHistory& history, String& error);
         static bool RefreshClips(SceneData& scene, SceneData const& model, String const& id);
         static bool UpdateModel(SceneData& scene, SceneData const& model, String const& id);
         static String Text(std::filesystem::path const& path);

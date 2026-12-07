@@ -32,7 +32,7 @@ namespace Editor
         };
         luaL_newmetatable(L, playerType);
         lua_newtable(L);
-        for (auto method : {"play", "pause", "stop", "seek", "time", "playing", "duration"})
+        for (auto method : {"play", "pause", "stop", "seek", "time", "playing", "duration", "next_marker"})
         {
             lua_pushvalue(L, 1);
             lua_pushstring(L, method);
@@ -90,6 +90,15 @@ namespace Editor
         if (!clock || !player)
             return luaL_error(L, "Expired Timeline player");
         std::string_view method(lua_tostring(L, lua_upvalueindex(2)));
+        if (method == "next_marker")
+        {
+            if (clock->consumed == clock->events.size())
+                return 0;
+            auto& marker = clock->markers[clock->events[clock->consumed++]];
+            lua_pushstring(L, marker.name.c_str());
+            lua_pushnumber(L, marker.time);
+            return 2;
+        }
         if (method == "time")
         {
             lua_pushnumber(L, clock->time);
@@ -108,7 +117,7 @@ namespace Editor
         if (method == "play")
         {
             if (clock->time >= clock->duration)
-                clock->time = 0;
+                clock->Seek(0);
             clock->playing = clock->contributing = true;
         }
         else if (method == "pause")
@@ -116,13 +125,13 @@ namespace Editor
         else if (method == "stop")
         {
             clock->playing = clock->contributing = false;
-            clock->time = std::min(player->timeline.offset, clock->duration);
+            clock->Seek(std::min(player->timeline.offset, clock->duration));
         }
         else
         {
             double time = luaL_checknumber(L, 2);
             luaL_argcheck(L, std::isfinite(time), 2, "expected finite time");
-            clock->time = std::clamp(time, 0., double(clock->duration));
+            clock->Seek(std::clamp(time, 0., double(clock->duration)));
             clock->playing = false;
             clock->contributing = true;
         }
@@ -234,7 +243,8 @@ namespace Editor
         size_t i = LightIndex(L);
         if (std::string_view(luaL_checkstring(L, 2)) != "power")
             return luaL_error(L, "Expected a Light power property");
-        lua_pushnumber(L, Host(L).world.lights[i].light.power);
+        auto& light = Host(L).world.lights[i];
+        lua_pushnumber(L, light.sampledPower >= 0 ? light.sampledPower : light.light.power);
         return 1;
     }
 
@@ -285,7 +295,7 @@ namespace Editor
         float time = std::min(clipStart + float(ticks * tickSeconds), clipEnd);
         if (players.clocks.empty() && ticks && lastSample == time)
             return true;
-        if (world.clips.empty())
+        if (world.clips.empty() && world.tracks.empty())
         {
             world.SamplePose({});
             world.PropagateTransforms();
@@ -320,13 +330,14 @@ namespace Editor
         }
         else
             clipEnd = world.Duration();
-        if (!world.clips.empty())
+        if (!world.clips.empty() || !world.tracks.empty())
         {
             if (packageRoot.empty())
             {
                 error = "Animated Play sessions require the Timeline package";
                 return false;
             }
+            timeline.Discover(packageRoot);
             auto path = (packageRoot / "Timeline" / "sequence.lua").u8string();
             if (!timelineVM.Open(reinterpret_cast<const char*>(path.c_str()), TimelineEvaluator::Install, &timeline,
                                  error))
@@ -414,7 +425,7 @@ namespace Editor
             for (auto& instance : instances)
                 if (!Callback(instance, "fixed_update", error, tickSeconds))
                     return false;
-            if (!world.clips.empty() && !Evaluate(error, tickSeconds))
+            if ((!world.clips.empty() || !world.tracks.empty()) && !Evaluate(error, tickSeconds))
                 return false;
             if (physics)
             {

@@ -43,7 +43,8 @@ namespace Asset
     }
     float SceneLight::EffectivePower() const
     {
-        return float(std::min(double(light.power) * intensityScale, double(std::numeric_limits<float>::max())));
+        return float(std::min(double(sampledPower >= 0 ? sampledPower : light.power) * intensityScale,
+                              double(std::numeric_limits<float>::max())));
     }
     void SceneLight::SetType(uint32_t type)
     {

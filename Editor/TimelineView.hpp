@@ -33,6 +33,11 @@ namespace Editor
             AddTrack,
             RemoveTrack,
             AddStrip,
+            Content,
+            AddMarker,
+            RemoveMarker,
+            Binding,
+            Drop,
             Mute,
             Strip,
             Move,
@@ -41,18 +46,22 @@ namespace Editor
         } change{};
         int editTrack{-1}, editStrip{-1};
         int targetTrack{-1}, targetStrip{-1};
-        String trackName;
+        String trackName, asset, part;
+        uint64_t root{};
+        TrackData data;
         Asset::Strip value{};
         bool mute{};
 
         static int Snapshot(lua_State*, ScriptContext&);
+        static int Roots(lua_State*, ScriptContext&);
         static int Channels(lua_State*, ScriptContext&);
         static int Select(lua_State*, ScriptContext&);
         static int Write(lua_State*, ScriptContext&);
         static int Skeleton(lua_State*, ScriptContext&);
         bool Structural() const
         {
-            return change == Change::Sequence || change == Change::Unique || change == Change::Slot ||
+            return change == Change::AddMarker || change == Change::RemoveMarker || change == Change::Binding ||
+                change == Change::Sequence || change == Change::Unique || change == Change::Slot ||
                 change == Change::AddTrack || change == Change::RemoveTrack || change == Change::AddStrip;
         }
         const char* Apply(SceneData& scene, uint64_t uniqueID = 0) const;

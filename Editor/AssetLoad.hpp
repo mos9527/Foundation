@@ -61,6 +61,7 @@ namespace Editor
         std::optional<ProjectAsset> projectAsset;
         String modelPart;
         bool bindClip{};
+        ClipDrop drop;
         uint64_t relinkClip{};
         Optional<float3> placement;
         int placementRoot{-1};

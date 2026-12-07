@@ -354,7 +354,7 @@ Canvas coordinates are logical pixels from the top left. Rectangle arguments are
 | `c:clip(x, y, w, h, fn)`, `hit_test(x, y, w, h)` | Intersect the current clip for a callback or test pointer containment inside it. |
 | `c:pointer()`, `key_pressed(name [, repeatKey])` | Read `x`, `y`, `dx`, `dy`, `dt` (frame time in seconds), `wheel`, `wheel_x`, modifiers, `hovered`, `focused`, `button`, `pressed`, `down`, `dragging`, `released` and `cancelled`. Press captures the pointer through release outside the canvas. Escape cancels capture. Keys such as `"LeftArrow"` require canvas focus. |
 | `c:image(texture, x, y, w, h [, u0, v0, u1, v1])` | Draw a checked host texture. Request `ui:texture("scene_icons")` before the canvas callback. The atlas is the first available texture and the handle lasts one panel draw. |
-| `c:asset_drop([kind])` | Returns a matching drag with `kind`, source UUID, optional part UUID and `delivered` flag. Only act on delivery. The host checks the document and current catalog. A filter such as `"Animation Clip"` accepts only that type. Bind clips from Assets in Step 1c. Direct drops onto Timeline tracks remain in Step 2. |
+| `c:asset_drop([kind])` | Returns a matching drag with `kind`, source UUID, optional part UUID and `delivered` flag. Only act on delivery. The host checks the document and current catalog. A filter such as `"Animation Clip"` accepts only that type. The Timeline panel uses this to place clips from Assets. |
 
 [Host bindings](ImmediateUI.cpp) · [Input and rollback tests](Tests/ImmediateUI.cpp) · [Lua test panel](Tests/Scripts/immediate.lua)
 
@@ -401,14 +401,32 @@ return {
 - [x] Keep the existing transport service for editor tools scoped to the inspected player. Runtime handles stay bound to their component across selection changes. Keep scheduling and transport policy in the Lua package and batch native sampling in the host.
 - [x] Verify staggered starts, independent rates, pause, seek and stop on two players sharing one sequence. Check shared edits and **Make unique**, conflicting writes, hidden-panel playback, append, Undo/Redo, legacy scenes and source-free cooked playback.
 
+##### Clip drops, gameplay markers and scripted tracks
+
+Drag an **Animation Clip** from Assets to a clip lane. The pointer sets the strip start. The lane uses the inspected player's resolved target when all strips agree. For an empty, unbound or mixed lane, choose a hierarchy and click **Bind and add strip**. Resolving the take, binding it and placing the strip share one undo entry.
+
+Use **+ Markers** and **+ Marker at playhead** to add gameplay events. Edit the name and time in the Inspector. Each Game player collects markers in chronological order over the interval from its previous time (excluded) to the new time (included). At a wrap the end marker precedes time zero. Ties retain track and authoring order. Preview, seek and initial positioning are silent. Drain the previous tick's events from one behaviour during `fixed_update`. Each call consumes one event and the next evaluation replaces the list.
+
+```lua
+function behaviour.fixed_update(self)
+    for name, seconds in self.player.next_marker, self.player do
+        self:handle_marker(name, seconds)
+    end
+end
+```
+
+Use **+ Light fade**, choose **Target light** and edit the time range and power endpoints. Each player binds its own light. The [LightFade package](Data/Packages/LightFade/track.lua) samples absolute time in the inclusive range. Outside it the light returns to its underlying power. Mute, stop and source audition also release the override. Saving always uses authored power.
+
+Installed sibling packages can supply a `track.lua` entry. Timeline loads these in path order in both VMs and passes each entry a registration function. A definition supplies a unique type, label, duration, numeric defaults, a lane description, an inspector and a sample callback. The host resolves the bound light and applies staged power writes in player order. Missing targets and unavailable track types are labelled in the panel and skipped during sampling. Their stored parameters and bindings survive saving and cooking. Reload Timeline after installing or removing a track package.
+
 ##### Panel and track integration
 
 - [x] Read document clips, visible channels, key times, tracks and strips through checked references and draw them on the [scriptable canvas](#1d-scriptable-editor-ui).
-- [ ] Drag a clip from Assets onto a sequence track to create an undoable strip. Resolve the track's slot through the inspected Timeline component and prompt for a target when unbound.
+- [x] Drag a clip from Assets onto a sequence track to create an undoable strip. Resolve the track's slot through the inspected Timeline component and prompt for a target when unbound.
 - [x] Mount the [Lua panel](Data/Packages/Timeline/panel.lua) and [Animation properties](Data/Packages/Timeline/properties.lua) in both tabs. Support source clip selection, channel keys, NLA strips, mute, solo, ruler, scrubbing, frame stepping and loop controls. In Play, show the live sample and follow Pause and Step.
 - [x] Route timing, trim, rate, cyclic playback and influence edits through native history. Reorder tracks and move strips between them with live preview, one commit on release, and full restoration on cancel. Scrubbing and selection leave the saved checkpoint intact.
-- [ ] Add authored sequence markers and a cursor per player. Deliver gameplay markers once per forward crossing, including wraps. Keep scrubbing and seeking silent.
-- [ ] Prove track extensibility with a second package that registers a light-power fade with editable endpoints. Persist bindings and parameters, diagnose missing targets, and preserve unknown track data when its package is unavailable.
+- [x] Add authored sequence markers and a cursor per player. Deliver gameplay markers once per forward crossing, including wraps. Keep scrubbing and seeking silent.
+- [x] Prove track extensibility with a second package that registers a light-power fade with editable endpoints. Persist bindings and parameters, diagnose missing targets, and preserve unknown track data when its package is unavailable.
 - [x] Add and remove NLA tracks and insert document clips through the Inspector. Preserve IDs and strip data through history and save/reopen.
 - [x] Retire the native Timeline and Animation Inspector controls and the preview and Play scheduler fallbacks. Keep testing playback with Timeline hidden and Tri-Light controlling transport after reload.
 

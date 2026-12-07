@@ -165,6 +165,25 @@ namespace Editor
         if (view.resetClip)
             clipTime = scene->clips[clip].start;
 
+        if (view.change == TimelineView::Change::Drop)
+        {
+            auto asset = library->Find(view.asset);
+            auto* part = asset && asset->catalog ? asset->catalog->Find(view.part) : nullptr;
+            if (!part || part->type != PartType::Clip)
+            {
+                error = "This take is no longer available. Refresh Assets and try again.";
+                return;
+            }
+            auto path = library->Source(*asset);
+            auto load = ConstructUnique<AssetLoad>(GLOBAL_ALLOC, AssetLoad::Kind::ProjectImport, path.c_str());
+            load->projectAsset = asset;
+            load->modelPart = view.part;
+            load->bindClip = true;
+            load->targetID = view.root;
+            load->drop = {view.player, scene->tracks[view.editTrack].documentID, view.root, view.value.start};
+            StartLoad(std::move(load));
+            return;
+        }
         if (view.change == TimelineView::Change::Cancel)
         {
             if (animationEdit == mount)

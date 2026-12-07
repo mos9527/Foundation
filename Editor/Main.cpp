@@ -181,7 +181,7 @@ namespace Editor
         selectedPass = -1;
         if (append)
             return;
-        focusTimeline = !scene->clips.empty() && timelineOpen;
+        focusTimeline = (!scene->clips.empty() || !scene->tracks.empty()) && timelineOpen;
         pinnedView = activeMaterial = -1;
         propertiesTab = PropertiesTab::Render;
         selection.Replace();

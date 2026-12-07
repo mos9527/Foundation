@@ -911,6 +911,7 @@ namespace Editor
             lua_setglobal(L, "print");
             static const luaL_Reg
                 animation[] = {{"snapshot", Animation<TimelineView::Snapshot>},
+                               {"roots", Animation<TimelineView::Roots>},
                                {"channels", Animation<TimelineView::Channels>},
                                {"select", Animation<TimelineView::Select>},
                                {"edit", Animation<TimelineView::Write>},
@@ -1091,7 +1092,10 @@ namespace Editor
     {
         auto next = std::make_unique<ScriptPackage>();
         if (timeline)
+        {
             next->timeline = std::make_unique<TimelineEvaluator>();
+            next->timeline->Discover(std::filesystem::u8path(path).parent_path().parent_path());
+        }
         if (!next->vm.Open(path, Bindings::Install, next.get(), error))
             return false;
         if (timeline && !next->timeline->Registered())
@@ -1347,7 +1351,7 @@ namespace Editor
 
     bool ScriptHost::Evaluate(SceneData& scene, float time, int soloClip, TimelinePlayers* players, double dt)
     {
-        if (!scene.clips.empty())
+        if (!scene.clips.empty() || !scene.tracks.empty())
         {
             auto* package = Find(PackageID::Timeline);
             std::string error;
@@ -1359,6 +1363,6 @@ namespace Editor
         // Keep authored transforms editable even when the Lua scheduler is unavailable.
         scene.SamplePose({});
         scene.PropagateTransforms();
-        return scene.clips.empty();
+        return scene.clips.empty() && scene.tracks.empty();
     }
 } // namespace Editor

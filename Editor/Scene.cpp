@@ -366,6 +366,8 @@ namespace Editor
 
     void SceneData::SamplePose(std::span<const ClipSample> samples)
     {
+        for (auto& light : lights)
+            light.sampledPower = -1.f;
         for (int i : order)
             nodes[i].pose = nodes[i].rest;
         // Later samples override only the channels they contain.
@@ -493,6 +495,7 @@ namespace Editor
                 auto copy = tracks[i];
                 copy.documentID = 0;
                 copy.sequence = sequence;
+                std::erase_if(copy.data.bindings, [&](auto& b) { return b.player != player.documentID; });
                 for (auto& strip : copy.strips)
                     strip.documentID = 0;
                 tracks.push_back(std::move(copy));
@@ -512,8 +515,7 @@ namespace Editor
         float end = 0;
         for (auto const& tr : tracks)
             if (!sequence || tr.sequence == sequence)
-                for (auto const& s : tr.strips)
-                    end = std::max(end, s.end);
+                end = std::max(end, tr.Duration());
         return end;
     }
     bool Mesh::PackSkin(Skin const& binding, Vector<Node> const& nodes)

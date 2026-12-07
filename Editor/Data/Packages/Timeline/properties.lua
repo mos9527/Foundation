@@ -1,5 +1,7 @@
 local gui = require("foundation.editor.ui")
 
+local tracks = require("sequence")
+
 local function find(rows, id)
     for i, row in ipairs(rows) do
         if row.id == id then return row, i end
@@ -98,7 +100,30 @@ gui.panel("timeline.properties", "Animation", function(ctx, ui)
                 if changed then animation:edit(track, "mute", mute) end
             end)
         end
-        if not s.live and section("Add strip at playhead", "source animation clip") then
+        if track.type == "markers" then
+            if section("Gameplay markers", "event time name") then
+                ui:disabled(ctx.read_only, function()
+                    if ui:button("+ Marker at playhead") then animation:edit(track, "add_marker", s.time) end
+                    for i, marker in ipairs(track.markers) do
+                        local suffix = "##marker" .. i
+                        local name, renamed = ui:input_text("Name" .. suffix, marker.name)
+                        local time, moved = ui:drag_number("Time (s)" .. suffix, marker.time, 0.01, 0, 1e6)
+                        if (renamed or moved) and name ~= "" then animation:edit(track, "marker", i, name, time) end
+                        if ui:button("Remove marker" .. suffix) then animation:edit(track, "remove_marker", i) end
+                        ui:separator()
+                    end
+                end)
+            end
+        elseif track.type then
+            local def = tracks[track.type]
+            if not def then
+                ui:text("Missing track package: " .. track.type)
+            elseif section(def.label, "target start end power") then
+                ui:disabled(ctx.read_only, function()
+                    def.properties(ui, animation, track, s)
+                end)
+            end
+        elseif not s.live and section("Add strip at playhead", "source animation clip") then
             if #s.clips == 0 then ui:text("No clips in this document.") end
             for i, source in ipairs(s.clips) do
                 ui:disabled(ctx.read_only or source.issue ~= nil or source.finish <= source.start, function()

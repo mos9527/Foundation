@@ -300,7 +300,8 @@ namespace Editor
         ctx.iconAtlas = sceneIcons.image;
         ctx.readOnly = bool(game);
         auto* timeline = scripts.Find(PackageID::Timeline);
-        if (!game && !still && timeline && !timeline->TimelineFaulted() && !scene->clips.empty())
+        if (!game && !still && timeline && !timeline->TimelineFaulted() &&
+            (!scene->clips.empty() || !scene->tracks.empty()))
         {
             auto state = PreviewTransport();
             if (state.end > state.begin)

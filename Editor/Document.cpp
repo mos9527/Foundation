@@ -160,6 +160,11 @@ namespace Editor
         for (auto& t : scene.tracks)
         {
             reserve(t.sequence);
+            for (auto& b : t.data.bindings)
+            {
+                reserve(b.player);
+                reserve(b.target);
+            }
             for (auto& s : t.strips)
                 reserve(s.documentID);
         }
@@ -226,6 +231,11 @@ namespace Editor
         for (auto& track : scene.tracks)
         {
             remap(track.sequence);
+            for (auto& b : track.data.bindings)
+            {
+                remap(b.player);
+                remap(b.target);
+            }
             for (auto& strip : track.strips)
                 remap(strip.documentID);
         }
@@ -402,6 +412,7 @@ namespace Editor
             {
                 scene.tracks[c.index].sequence = 0;
                 scene.tracks[c.index].strips.clear();
+                scene.tracks[c.index].data = {};
             }
             if (c.section == Section::Volumes)
                 scene.volumes[c.index].grids.clear();

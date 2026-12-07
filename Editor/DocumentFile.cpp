@@ -138,6 +138,22 @@ namespace Editor
                         return false;
             for (auto const& t : s.tracks)
             {
+                auto& data = t.data;
+                if (!std::isfinite(data.start) || !std::isfinite(data.end) || data.start < 0 || data.end < data.start ||
+                    (!data.type.empty() && !t.strips.empty()) || data.type.find('\0') != String::npos)
+                    return false;
+                for (auto& m : data.markers)
+                    if (m.name.empty() || !std::isfinite(m.time) || m.time < 0)
+                        return false;
+                std::unordered_set<uint64_t> players;
+                for (auto& b : data.bindings)
+                    if (!b.player || !players.insert(b.player).second || b.player >= UINT64_MAX - 1 ||
+                        b.target >= UINT64_MAX - 1)
+                        return false;
+                std::unordered_set<StringView> names;
+                for (auto& p : data.parameters)
+                    if (p.name.empty() || !names.insert(p.name).second || !std::isfinite(p.value))
+                        return false;
                 if (t.sequence >= UINT64_MAX - 1)
                     return false;
                 for (auto const& strip : t.strips)
@@ -715,7 +731,11 @@ namespace Editor
             for (auto id : ids)
                 next = std::max(next, id + 1);
             for (auto& track : decoded.tracks)
+            {
                 next = std::max(next, track.sequence + 1);
+                for (auto& binding : track.data.bindings)
+                    next = std::max({next, binding.player + 1, binding.target + 1});
+            }
             for (auto& c : decoded.components)
                 next = std::max(next, c.timeline.sequence + 1);
             for (auto const& component : decoded.components)

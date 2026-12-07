@@ -165,6 +165,17 @@ namespace Editor
             lua_rawseti(L, -2, ++index);
         }
         lua_setfield(L, -2, "clips");
+        lua_newtable(L);
+        count = 0;
+        for (auto& light : scene.lights)
+        {
+            if (size_t(light.node) >= scene.nodes.size())
+                continue;
+            Row(L, ctx, light.documentID, 1);
+            Text(L, "name", scene.nodes[light.node].name.c_str());
+            lua_rawseti(L, -2, ++count);
+        }
+        lua_setfield(L, -2, "lights");
         lua_createtable(L, int(scene.tracks.size()), 0);
         index = 0;
         for (auto& track : scene.tracks)
@@ -174,6 +185,29 @@ namespace Editor
             Row(L, ctx, track.documentID, 3);
             Text(L, "name", track.name.c_str());
             Flag(L, "mute", track.mute);
+            auto& data = track.data;
+            if (!data.type.empty())
+            {
+                Text(L, "type", data.type.c_str());
+                Number(L, "start", data.start);
+                Number(L, "finish", data.end);
+                if (auto target = data.Target(v.player))
+                    Integer(L, "target", target);
+                lua_newtable(L);
+                for (auto& p : data.parameters)
+                    Number(L, p.name.c_str(), p.value);
+                lua_setfield(L, -2, "parameters");
+                lua_newtable(L);
+                int j = 0;
+                for (auto& marker : data.markers)
+                {
+                    lua_newtable(L);
+                    Number(L, "time", marker.time);
+                    Text(L, "name", marker.name.c_str());
+                    lua_rawseti(L, -2, ++j);
+                }
+                lua_setfield(L, -2, "markers");
+            }
             lua_createtable(L, int(track.strips.size()), 0);
             int child = 0;
             for (auto& s : track.strips)
@@ -199,6 +233,24 @@ namespace Editor
             lua_rawseti(L, -2, ++index);
         }
         lua_setfield(L, -2, "tracks");
+        return 1;
+    }
+
+    int TimelineView::Roots(lua_State* L, ScriptContext& ctx)
+    {
+        const auto& scene = ctx.scene;
+        lua_newtable(L);
+        int count = 0;
+        if (ctx.library)
+            for (int i : scene.order)
+            {
+                auto& node = scene.nodes[i];
+                if (node.instanceRoot ? node.instanceRoot != node.documentID : node.parent >= 0 && i != ctx.selected)
+                    continue;
+                Row(L, ctx, node.documentID, 1);
+                Text(L, "name", node.name.c_str());
+                lua_rawseti(L, -2, ++count);
+            }
         return 1;
     }
 
@@ -380,11 +432,109 @@ namespace Editor
             auto* name = luaL_checklstring(L, 4, &length);
             luaL_argcheck(L, length && std::strlen(name) == length, 4, "expected a track name");
             v.trackName.assign(name, length);
+            if (!lua_isnoneornil(L, 5))
+            {
+                v.data.type = luaL_checkstring(L, 5);
+                luaL_argcheck(L, !v.data.type.empty(), 5, "missing track type");
+                if (v.data.type != "markers")
+                {
+                    v.data.start = std::max(0.f, Finite(L, 6));
+                    v.data.end = Finite(L, 7);
+                    luaL_argcheck(L, v.data.end > v.data.start, 7, "expected a positive duration");
+                    luaL_checktype(L, 8, LUA_TTABLE);
+                    lua_pushnil(L);
+                    while (lua_next(L, 8))
+                    {
+                        luaL_checktype(L, -2, LUA_TSTRING);
+                        auto* key = lua_tostring(L, -2);
+                        luaL_argcheck(L, *key, 8, "missing parameter name");
+                        float x = Finite(L, -1);
+                        v.data.parameters.push_back({key, x});
+                        lua_pop(L, 1);
+                    }
+                    std::ranges::sort(v.data.parameters, {}, &TrackData::Parameter::name);
+                }
+            }
             v.change = Change::AddTrack;
             v.track = int(ctx.scene.tracks.size());
             v.strip = -1;
             v.solo = false;
             v.inspect = true;
+            return 0;
+        }
+        if (field == "drop_clip")
+        {
+            v.editTrack = ResolveTrack(L, ctx, 2);
+            luaL_argcheck(L, v.player && ctx.library && ctx.scene.tracks[v.editTrack].data.type.empty(), 2,
+                          "invalid clip track");
+            v.asset = luaL_checkstring(L, 4);
+            v.part = luaL_checkstring(L, 5);
+            v.root = ID(L, ctx, 6);
+            Resolve(L, ctx.scene.nodes, v.root);
+            v.value.start = std::max(0.f, Finite(L, 7));
+            v.change = Change::Drop;
+            return 0;
+        }
+        if (field == "add_marker" || field == "remove_marker" || field == "marker" || field == "bind_light" ||
+            field == "parameter" || field == "range")
+        {
+            v.editTrack = ResolveTrack(L, ctx, 2);
+            auto& data = v.data;
+            data = ctx.scene.tracks[v.editTrack].data;
+            luaL_argcheck(L, !data.type.empty(), 2, "expected a typed track");
+            v.change = Change::Content;
+            if (field == "bind_light")
+            {
+                luaL_argcheck(L, v.player && data.type != "markers", 2, "expected a player and target track");
+                std::erase_if(data.bindings, [&](auto& b) { return b.player == v.player; });
+                if (!lua_isnoneornil(L, 4))
+                {
+                    auto id = ID(L, ctx, 4);
+                    Resolve(L, ctx.scene.lights, id);
+                    data.bindings.push_back({v.player, id});
+                }
+                v.change = Change::Binding;
+            }
+            else if (field == "parameter")
+            {
+                auto* name = luaL_checkstring(L, 4);
+                auto it = std::ranges::find(data.parameters, name, &TrackData::Parameter::name);
+                luaL_argcheck(L, it != data.parameters.end(), 4, "unknown parameter");
+                it->value = Finite(L, 5);
+            }
+            else if (field == "range")
+            {
+                data.start = Finite(L, 4);
+                data.end = Finite(L, 5);
+                luaL_argcheck(L, data.start >= 0 && data.end > data.start, 4, "invalid track range");
+            }
+            else
+            {
+                luaL_argcheck(L, data.type == "markers", 2, "expected a marker track");
+                if (field == "add_marker")
+                {
+                    float time = std::max(0.f, Finite(L, 4));
+                    data.markers.push_back({"Event", time});
+                    v.change = Change::AddMarker;
+                }
+                else
+                {
+                    auto i = luaL_checkinteger(L, 4);
+                    luaL_argcheck(L, i > 0 && size_t(i) <= data.markers.size(), 4, "missing marker");
+                    if (field == "remove_marker")
+                    {
+                        data.markers.erase(data.markers.begin() + i - 1);
+                        v.change = Change::RemoveMarker;
+                    }
+                    else
+                    {
+                        auto* name = luaL_checkstring(L, 5);
+                        luaL_argcheck(L, *name, 5, "empty marker name");
+                        float time = std::max(0.f, Finite(L, 6));
+                        data.markers[i - 1] = {name, time};
+                    }
+                }
+            }
             return 0;
         }
         if (field == "reorder")
@@ -414,6 +564,7 @@ namespace Editor
         if (field == "add_strip")
         {
             int track = ResolveTrack(L, ctx, 2);
+            luaL_argcheck(L, ctx.scene.tracks[track].data.type.empty(), 2, "expected a clip track");
             int clip = Resolve(L, ctx.scene.clips, ID(L, ctx, 4));
             auto const& source = ctx.scene.clips[clip];
             luaL_argcheck(L, source.issue.empty(), 4, "unresolved clip binding");
@@ -446,6 +597,7 @@ namespace Editor
             s.end = Finite(L, 5);
             luaL_argcheck(L, s.end >= s.start, 5, "strip ends before its start");
             int dest = lua_isnoneornil(L, 6) ? v.editTrack : ResolveTrack(L, ctx, 6);
+            luaL_argcheck(L, ctx.scene.tracks[dest].data.type.empty(), 6, "expected a clip track");
             int slot = v.editStrip;
             if (dest != v.editTrack)
             {
@@ -515,9 +667,19 @@ namespace Editor
         {
             auto& row = scene.tracks.emplace_back();
             row.name = trackName;
+            row.data = data;
             if (auto* p = scene.Player(player))
                 row.sequence = p->timeline.sequence;
             return "Add Timeline Track";
+        }
+        if (change == Change::Content || change == Change::AddMarker || change == Change::RemoveMarker ||
+            change == Change::Binding)
+        {
+            scene.tracks[editTrack].data = data;
+            return change == Change::Binding     ? "Bind Timeline Target"
+                : change == Change::AddMarker    ? "Add Marker"
+                : change == Change::RemoveMarker ? "Remove Marker"
+                                                 : "Edit Timeline Track";
         }
         if (change == Change::RemoveTrack)
         {
