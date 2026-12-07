@@ -185,16 +185,16 @@ namespace Editor
         {
             DocumentCommand command;
             char const *name, *menu, *shortcut, *macShortcut;
-            ImGuiKeyChord chord, alternate{};
+            ImGuiKeyChord chord, alternate;
         };
         static constexpr std::array<DocumentAction, 5> documentActions{{
-            {DocumentCommand::Undo, "Undo", "Edit", "Ctrl+Z", "Cmd+Z", ImGuiMod_Ctrl | ImGuiKey_Z},
+            {DocumentCommand::Undo, "Undo", "Edit", "Ctrl+Z", "Cmd+Z", ImGuiMod_Ctrl | ImGuiKey_Z, 0},
             {DocumentCommand::Redo, "Redo", "Edit", "Ctrl+Shift+Z / Ctrl+Y", "Cmd+Shift+Z",
              ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z, ImGuiMod_Ctrl | ImGuiKey_Y},
-            {DocumentCommand::Save, "Save", "File", "Ctrl+S", "Cmd+S", ImGuiMod_Ctrl | ImGuiKey_S},
+            {DocumentCommand::Save, "Save", "File", "Ctrl+S", "Cmd+S", ImGuiMod_Ctrl | ImGuiKey_S, 0},
             {DocumentCommand::SaveAs, "Save As...", "File", "Ctrl+Shift+S", "Cmd+Shift+S",
-             ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_S},
-            {DocumentCommand::Cook, "Cook Desktop Scene...", "File", nullptr, nullptr, 0},
+             ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_S, 0},
+            {DocumentCommand::Cook, "Cook Desktop Scene...", "File", nullptr, nullptr, 0, 0},
         }};
         String CommandLabel(DocumentCommand cmd) const;
         bool DocumentReady() const;
