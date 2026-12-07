@@ -729,7 +729,7 @@ namespace Editor
                     if (!ProjectLibrary::BindClip(*scene, data, load.modelPart, load.targetID, load.relinkClip, error))
                         return;
                     history.Commit(*scene, load.relinkClip ? "Relink Animation Clip" : "Bind Animation Clip",
-                                   Fields(Section::Clips));
+                                   Fields(Section::Clips) | Fields(Section::Components) | Fields(Section::Skins));
                     dirty = true;
                     return;
                 }

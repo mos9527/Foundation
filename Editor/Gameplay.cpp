@@ -128,6 +128,9 @@ namespace Editor
                 case ScriptFieldType::String:
                     lua_pushlstring(L, f.text.data(), f.text.size());
                     break;
+                case ScriptFieldType::Clip:
+                    PushClip(L, f.target);
+                    break;
                 case ScriptFieldType::Number:
                     lua_pushnumber(L, f.number);
                     break;

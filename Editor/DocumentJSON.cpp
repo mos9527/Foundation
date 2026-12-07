@@ -311,8 +311,8 @@ namespace Editor
                 if (folder.empty() || !clip.targetRoot)
                 {
                     if (!clip.issue.empty()) throw std::runtime_error(clip.issue.c_str());
+                    // Keep the take UUID for portable Animator bindings.
                     clip.assetID.clear();
-                    clip.part.clear();
                 }
                 else
                     for (auto& ch : clip.channels) ch.keys = empty;

@@ -44,6 +44,8 @@ namespace Editor
         {
             if (s.root >= 0)
                 s.root += nodeBase;
+            if (s.animatorRoot >= 0)
+                s.animatorRoot += nodeBase;
             for (auto& j : s.joints)
                 j += nodeBase;
         }
@@ -371,38 +373,75 @@ namespace Editor
         }
     }
 
-    void SceneData::SamplePose(std::span<const ClipSample> samples)
+    void SceneData::SamplePose(std::span<const ClipSample> samples, std::span<const ClipSample> gameplay)
     {
         for (auto& light : lights)
             light.sampledPower = -1.f;
         for (int i : order)
             nodes[i].pose = nodes[i].rest;
-        // Later samples override only the channels they contain.
-        for (auto const& sample : samples)
+        for (auto& pose : animatorPose)
         {
-            if (!clips[sample.clip].issue.empty())
-                continue;
+            pose.local = nodes[pose.node].rest;
+            pose.weights = float3(0);
+        }
+        auto apply = [&](const ClipSample& sample, bool blend)
+        {
+            if (!clips[sample.clip].issue.empty() || sample.influence <= 0)
+                return;
             for (auto const& c : clips[sample.clip].channels)
             {
                 auto& node = nodes[c.node];
-                auto& p = node.pose;
+                // A strip may address several rigs plus ordinary scene nodes in the same take.
+                int slot = poseSlots.empty() ? -1 : poseSlots[c.node];
+                if (slot == missingAnimator || (blend && slot < 0))
+                    continue;
+                auto& p = slot < 0 ? node.pose : animatorPose[slot].local;
+                float influence = sample.influence;
+                if (blend)
+                {
+                    auto& total = animatorPose[slot].weights[int(c.path)];
+                    total += influence;
+                    influence /= total;
+                }
                 float4 v = Sample(c, sample.time);
                 switch (c.path)
                 {
                 case ChannelPath::Translation:
-                    p.position = mix(p.position, float3(v) + node.animationTranslationOffset, sample.influence);
+                    p.position = mix(p.position, float3(v) + node.animationTranslationOffset, influence);
                     break;
                 case ChannelPath::Scale:
-                    p.scale = mix(p.scale, float3(v) * node.animationScaleFactor, sample.influence);
+                    p.scale = mix(p.scale, float3(v) * node.animationScaleFactor, influence);
                     break;
                 case ChannelPath::Rotation:
-                    p.rotation =
-                        normalize(slerp(p.rotation, node.animationRotationOffset * normalize(quat(v.x, v.y, v.z, v.w)),
-                                        sample.influence));
+                    p.rotation = normalize(slerp(
+                        p.rotation, node.animationRotationOffset * normalize(quat(v.x, v.y, v.z, v.w)), influence));
                     break;
                 }
             }
+        };
+        if (!gameplay.empty())
+        {
+            for (auto& sample : gameplay)
+                apply(sample, true);
+            // A clip missing a channel contributes its share of the rest pose to that channel.
+            for (auto& pose : animatorPose)
+            {
+                auto& rest = nodes[pose.node].rest;
+                auto w = pose.weights;
+                if (w.x > 0 && w.x < 1)
+                    pose.local.position = mix(rest.position, pose.local.position, w.x);
+                if (w.y > 0 && w.y < 1)
+                    pose.local.rotation = normalize(slerp(rest.rotation, pose.local.rotation, w.y));
+                if (w.z > 0 && w.z < 1)
+                    pose.local.scale = mix(rest.scale, pose.local.scale, w.z);
+            }
         }
+        // Ordered Timeline overrides apply only to keyed channels.
+        for (auto& sample : samples)
+            apply(sample, false);
+        // Publish once for hierarchy propagation and all Armatures sharing these bones.
+        for (auto& pose : animatorPose)
+            nodes[pose.node].pose = pose.local;
     }
 
     void SceneData::PropagateTransforms()
@@ -444,6 +483,53 @@ namespace Editor
         if (owner == nodes.end())
             return -1;
         auto root = owner->instanceRoot ? owner->instanceRoot : player.owner;
+        return ClipForRoot(root, source);
+    }
+
+    int SceneData::AnimatorClip(uint64_t owner, int source) const
+    {
+        if (size_t(source) >= clips.size())
+            return -1;
+        auto& clip = clips[source];
+        auto playable = [&](int index)
+        {
+            auto& c = clips[index];
+            return c.issue.empty() && !c.channels.empty() && std::isfinite(c.start) && std::isfinite(c.end) &&
+                c.end > c.start;
+        };
+        if (clip.targetRoot)
+        {
+            int bound = ClipForRoot(owner, source);
+            if (bound < 0)
+            {
+                auto node = std::ranges::find(nodes, owner, &Node::documentID);
+                if (node != nodes.end() && node->instanceRoot && node->instanceRoot != owner)
+                    bound = ClipForRoot(node->instanceRoot, source);
+            }
+            if (bound >= 0)
+                source = bound;
+        }
+        // A placement may also contain cameras or another rig. Only accept this Animator's channels.
+        if (!playable(source))
+            return -1;
+        for (auto& channel : clips[source].channels)
+        {
+            int root = AnimatorFor(channel.node);
+            if (root >= 0 && nodes[root].documentID == owner)
+                continue;
+            // A script can attach an Animator and set its clip in the same transaction.
+            int n = channel.node;
+            while (n >= 0 && nodes[n].documentID != owner && n != root)
+                n = nodes[n].parent;
+            if (n < 0 || nodes[n].documentID != owner)
+                return -1;
+        }
+        return source;
+    }
+
+    int SceneData::ClipForRoot(uint64_t root, int source) const
+    {
+        auto& clip = clips[source];
         if (clip.targetRoot == root)
             return source;
         if (clip.part.empty())
@@ -514,7 +600,8 @@ namespace Editor
     {
         // Preserve the first-take preview of legacy embedded animation. A binding alone is inert.
         return tracks.empty() && !clips.empty() && !clips.front().targetRoot &&
-            std::ranges::none_of(components, [](auto const& c) { return c.type == "Timeline"; });
+            std::ranges::none_of(components,
+                                 [](auto const& c) { return c.type == "Timeline" || c.type == "Animator"; });
     }
 
     float SceneData::Duration(uint64_t sequence) const

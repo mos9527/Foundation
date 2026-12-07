@@ -23,7 +23,7 @@ target_link_libraries(Foundation_SceneDocument PRIVATE Foundation_Lua cgltf nloh
 add_executable(SceneCooker SceneCooker.cpp)
 target_link_libraries(SceneCooker PRIVATE Foundation_SceneDocument)
 add_executable(Editor WIN32
-    Main.cpp Behaviour.cpp Gameplay.cpp DocumentEditor.cpp PlaySession.cpp EditorPlay.cpp ScriptPackage.cpp ImmediateUI.cpp TimelineView.cpp TimelineEvaluator.cpp ScriptScene.cpp ScriptUI.cpp AssetLoad.cpp AssetsPanel.cpp View.cpp Workspace.cpp Hierarchy.cpp Timeline.cpp Inspector.cpp Analysis.cpp
+    Main.cpp Animator.cpp Behaviour.cpp Gameplay.cpp DocumentEditor.cpp PlaySession.cpp EditorPlay.cpp ScriptPackage.cpp ImmediateUI.cpp TimelineView.cpp TimelineEvaluator.cpp ScriptScene.cpp ScriptUI.cpp AssetLoad.cpp AssetsPanel.cpp View.cpp Workspace.cpp Hierarchy.cpp Timeline.cpp Inspector.cpp Analysis.cpp
     Style.cpp Shading.cpp Console.cpp Diagnostics.cpp SceneIcons.cpp LightGizmos.cpp Navigation.cpp RenderImage.cpp
     MaterialPresets.cpp Primitives.cpp
     "${imguizmo_SOURCE_DIR}/ImGuizmo.cpp"
@@ -66,7 +66,7 @@ if(FOUNDATION_WITH_TESTS)
     add_executable(EditorDocumentTests Tests/Document.cpp)
     target_link_libraries(EditorDocumentTests PRIVATE Foundation_SceneDocument)
     add_test(NAME EditorDocumentHistory COMMAND EditorDocumentTests "${CMAKE_CURRENT_BINARY_DIR}")
-    add_executable(EditorScriptTests Tests/ScriptPackage.cpp Behaviour.cpp Gameplay.cpp PlaySession.cpp ScriptPackage.cpp ImmediateUI.cpp TimelineView.cpp TimelineEvaluator.cpp ScriptScene.cpp)
+    add_executable(EditorScriptTests Tests/ScriptPackage.cpp Animator.cpp Behaviour.cpp Gameplay.cpp PlaySession.cpp ScriptPackage.cpp ImmediateUI.cpp TimelineView.cpp TimelineEvaluator.cpp ScriptScene.cpp)
     add_dependencies(EditorScriptTests EditorData)
     target_sources(EditorScriptTests PRIVATE PlayPhysics.cpp Primitives.cpp Tests/Timeline.cpp Tests/ImmediateUI.cpp)
     target_link_libraries(EditorScriptTests PRIVATE ThirdParty_ImGui Foundation_Scripting Foundation_Physics Foundation_SceneDocument)

@@ -133,6 +133,7 @@ namespace Editor
         {
             if (skin.root >= 0)
                 skin.root = nodes[skin.root];
+            skin.animatorRoot = -1; // Derive the driver from this placement and its included clips.
             for (auto& joint : skin.joints)
                 joint = nodes[joint];
         }

@@ -293,11 +293,15 @@ static void CheckClipBindings(ProjectLibrary& library, fs::path const& root, cha
         ClipDrop drop{target.components[firstPlayer].documentID, lane.documentID, b, .75f};
         CHECK_MSG(ProjectLibrary::DropClip(target, takes, walk->id, drop, drops, error), "{}", error);
         CHECK(target.clips.size() == 1 && lane.strips[0].start == .75f && lane.strips[0].end == 2.75f);
+        CHECK(target.AnimatorFor(1) == -1 && target.AnimatorFor(5) == 4);
+        CHECK(target.components[1].armatureAnimator == 4);
+        CHECK(std::ranges::count(target.components, "Animator", &ScriptComponent::type) == 1);
         CHECK(target.BoundClip(target.components[firstPlayer], lane.strips[0].clip) == 0 &&
               target.clips[0].targetRoot == b);
         CHECK(target.BoundClip(target.components[firstPlayer + 1], lane.strips[0].clip) == -1);
         SceneData undo;
         CHECK(DecodeDocument(drops.Destination(false), undo));
+        CHECK(undo.AnimatorFor(5) == -1 && undo.skins[1].animatorRoot == -1);
         CHECK(undo.tracks[0].strips.empty() && undo.clips.empty() &&
               undo.components[firstPlayer].timeline.slots.empty());
         CHECK(ProjectLibrary::DropClip(target, takes, walk->id, drop, drops, error));
@@ -320,6 +324,9 @@ static void CheckClipBindings(ProjectLibrary& library, fs::path const& root, cha
                                 .fields = {{.name = "take", .type = ScriptFieldType::Clip, .target = second}}});
     auto verify = [&](SceneData& data, float expected)
     {
+        CHECK(data.AnimatorFor(1) == 0 && data.AnimatorFor(5) == 4);
+        CHECK(data.skins[0].animatorRoot == 0 && data.skins[1].animatorRoot == 4);
+        CHECK(std::ranges::count(data.components, "Animator", &ScriptComponent::type) == 2);
         data.Evaluate(3.5f);
         CHECK(data.nodes[1].pose.position.x == expected && data.nodes[5].pose.position.x == expected * .5f);
         CHECK(data.nodes[3].pose.position.x == expected && data.nodes[7].pose.position.x == expected * .5f);
@@ -385,6 +392,14 @@ static void CheckClipBindings(ProjectLibrary& library, fs::path const& root, cha
     CHECK_MSG(LoadDocumentFile(loose.c_str(), portable, error), "{}", error);
     verify(player, 2);
     verify(portable, 2);
+    std::erase_if(portable.components, [&](auto& c) { return c.type == "Animator" && c.owner == a; });
+    history.Reset(portable);
+    CHECK_MSG(SaveDocumentFile(loose.c_str(), history.Current(), error), "{}", error);
+    SceneData removed;
+    CHECK_MSG(LoadDocumentFile(loose.c_str(), removed, error), "{}", error);
+    CHECK(removed.AnimatorFor(1) == SceneData::missingAnimator && removed.AnimatorFor(5) == 4);
+    removed.Evaluate(3.5f);
+    CHECK(removed.nodes[1].pose.position.x == 0 && removed.nodes[5].pose.position.x == 1);
     fs::rename(root / "Animation sources", folder);
     fs::rename(root / "Animation products", root / "Library");
 }

@@ -1,5 +1,6 @@
 #include <imgui_internal.h>
 #include <misc/cpp/imgui_stdlib.h>
+#include <set>
 #include "Behaviour.hpp"
 #include "Style.hpp"
 #include "Workspace.hpp"
@@ -87,6 +88,25 @@ namespace Editor
         }
         bool DrawComponentField(const SceneData& scene, ScriptComponent& component, ScriptField& field, String& error)
         {
+            if (component.type == "Animator" && field.type == ScriptFieldType::Clip)
+            {
+                auto choice = field;
+                if (!DrawField(scene, choice))
+                    return false;
+                if (choice.target)
+                {
+                    auto source = std::ranges::find(scene.clips, choice.target, &Clip::documentID);
+                    int index = scene.AnimatorClip(component.owner, int(source - scene.clips.begin()));
+                    if (index < 0)
+                    {
+                        error = "Bind this take to the Animator's hierarchy in Assets first.";
+                        return false;
+                    }
+                    choice.target = scene.clips[index].documentID;
+                }
+                field.target = choice.target;
+                return true;
+            }
             if (component.type != "Armature")
                 return DrawField(scene, field);
             auto choice = field;
@@ -171,7 +191,7 @@ namespace Editor
     {
         ImGui::BeginDisabled(!DocumentReady());
         uint64_t remove{};
-        bool collider = false, rigid = false, armature = false;
+        bool collider = false, rigid = false, armature = false, animator = false;
         for (auto& c : scene->components)
         {
             if (c.owner != owner)
@@ -179,6 +199,7 @@ namespace Editor
             collider |= IsCollider(c.type);
             rigid |= c.type == "RigidBody";
             armature |= c.type == "Armature";
+            animator |= c.type == "Animator";
             ImGui::PushID(Format("component-{}", c.documentID).c_str());
             auto asset = library && !c.scriptAsset.empty() ? library->Find(c.scriptAsset) : std::nullopt;
             auto const& label = c.type == "LuaBehaviour" ? (asset ? asset->path : c.scriptName) : c.type;
@@ -202,6 +223,12 @@ namespace Editor
                             ImGui::EndCombo();
                         }
                     }
+                    else if (c.type == "Animator" && f.name == "speed")
+                    {
+                        double min = 0, max = 100;
+                        edited = ImGui::DragScalar("##speed", ImGuiDataType_Double, &f.number, .01f, &min, &max, "%.3f",
+                                                   ImGuiSliderFlags_AlwaysClamp);
+                    }
                     else if (IsCollider(c.type) && f.type == ScriptFieldType::Number)
                     {
                         double min = .0001, max = std::numeric_limits<float>::max() / 2;
@@ -214,8 +241,46 @@ namespace Editor
                         Edited("Edit Component", Fields(Section::Components));
                     ImGui::PopID();
                 }
+                auto showAnimator = [&](int root)
+                {
+                    if (root >= 0)
+                    {
+                        auto& node = scene->nodes[root];
+                        ImGui::TextWrapped("Animator: %s (#%llu)", node.name.c_str(),
+                                           (unsigned long long)node.documentID);
+                    }
+                    else if (root == SceneData::missingAnimator)
+                        ImGui::TextWrapped("Missing Animator. Add one on the rig root to enable playback.");
+                };
+                if (c.type == "Timeline")
+                {
+                    std::set<int> outputs, seen;
+                    for (auto& lane : scene->tracks)
+                        if (lane.sequence == c.timeline.sequence)
+                            for (auto& strip : lane.strips)
+                            {
+                                int clip = scene->BoundClip(c, strip.clip);
+                                if (clip >= 0 && seen.insert(clip).second)
+                                    for (auto& ch : scene->clips[clip].channels)
+                                        outputs.insert(scene->AnimatorFor(ch.node));
+                            }
+                    for (int root : outputs)
+                        showAnimator(root);
+                }
+                if (c.type == "Animator")
+                {
+                    auto count = std::ranges::count_if(scene->components,
+                                                       [&](auto& mesh)
+                                                       {
+                                                           return mesh.type == "Armature" &&
+                                                               mesh.armatureAnimator >= 0 &&
+                                                               scene->nodes[mesh.armatureAnimator].documentID == owner;
+                                                       });
+                    ImGui::TextDisabled("Bound Armatures: %d", int(count));
+                }
                 if (c.type == "Armature")
                 {
+                    showAnimator(c.armatureAnimator);
                     if (!c.armatureIssue.empty())
                         ImGui::TextWrapped("%s", c.armatureIssue.c_str());
                     else if (!c.fields.front().target)
@@ -285,6 +350,8 @@ namespace Editor
                 scene->components.push_back(std::move(c));
                 history.Commit(*scene, "Add Component", Fields(Section::Components));
             };
+            if (ImGui::MenuItem("Animator", nullptr, false, !animator))
+                attach(AnimatorComponent());
             auto binding = scene->DefaultArmature(owner);
             if (!binding.type.empty() && ImGui::MenuItem("Armature", nullptr, false, !armature))
                 attach(std::move(binding));

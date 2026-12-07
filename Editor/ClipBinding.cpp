@@ -180,6 +180,7 @@ namespace Editor
         else
             scene.clips.push_back(std::move(binding));
         scene.ShareClipKeys();
+        scene.MigrateAnimators();
         return true;
     }
 
@@ -213,6 +214,7 @@ namespace Editor
             if (!BindClip(scene, model, part, drop.root, 0, error))
                 return false;
             scene.clips.back().documentID = history.AllocateID();
+            player = scene.Player(drop.player); // The new binding can append a rig component.
         }
 
         // Prefer the original slot when dropping through another player's override.
@@ -273,7 +275,8 @@ namespace Editor
         track->strips.push_back(
             {.clip = slot, .start = drop.start, .end = end, .clipStart = clip.start, .clipEnd = clip.end});
         history.Commit(scene, "Drop Animation Clip",
-                       Fields(Section::Tracks) | Fields(Section::Clips) | Fields(Section::Components));
+                       Fields(Section::Tracks) | Fields(Section::Clips) | Fields(Section::Components) |
+                           Fields(Section::Skins));
         return true;
     }
 

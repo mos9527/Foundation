@@ -55,7 +55,8 @@ namespace Editor
         static int Install(lua_State* L);
         bool Registered() const { return callback != LUA_NOREF; }
         bool Evaluate(Foundation::Scripting::Package& vm, SceneData& scene, float time, int soloClip,
-                      std::string& error, TimelinePlayers* players = nullptr, double dt = 0);
+                      std::string& error, TimelinePlayers* players = nullptr, double dt = 0,
+                      std::span<const ClipSample> gameplay = {});
 
     private:
         static TimelineEvaluator& Active(lua_State* L);

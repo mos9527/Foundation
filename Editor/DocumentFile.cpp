@@ -69,7 +69,9 @@ namespace Editor
             auto active = [&](int i) { return In(i, live) && live[i]; };
             for (auto const& skin : s.skins)
             {
-                if ((skin.root != -1 && !In(skin.root, s.nodes)) || skin.joints.size() != skin.inverseBind.size())
+                if ((skin.root != -1 && !In(skin.root, s.nodes)) ||
+                    (skin.animatorRoot != -1 && !In(skin.animatorRoot, s.nodes)) ||
+                    skin.joints.size() != skin.inverseBind.size())
                     return false;
                 for (int j : skin.joints)
                     if (!In(j, s.nodes))
@@ -259,20 +261,23 @@ namespace Editor
                         }
             for (auto const& component : scene.components)
                 for (auto const& field : component.fields)
-                    if (field.type == ScriptFieldType::Clip)
-                        for (auto const& clip : scene.clips)
-                            if (clip.documentID == field.target && !clip.issue.empty())
-                            {
-                                error = Format("Cannot cook field '{}': {}", field.name, clip.issue);
-                                return false;
-                            }
+                    if (field.type == ScriptFieldType::Clip && field.target)
+                    {
+                        auto it = std::ranges::find(scene.clips, field.target, &Clip::documentID);
+                        if (it == scene.clips.end() || !it->issue.empty() ||
+                            (component.type == "Animator" &&
+                             scene.AnimatorClip(component.owner, int(it - scene.clips.begin())) < 0))
+                        {
+                            error = Format("Cannot cook {}.{} on node #{}: unresolved clip #{}.", component.type,
+                                           field.name, component.owner, field.target);
+                            return false;
+                        }
+                    }
             for (auto& node : scene.nodes)
                 node.assetID.clear();
+            // Keep the take UUID to resolve Animator references across cooked instances.
             for (auto& clip : scene.clips)
-            {
                 clip.assetID.clear();
-                clip.part.clear();
-            }
             for (auto& mesh : scene.meshes)
             {
                 auto& streams = usage[mesh.source.get()];

@@ -1,5 +1,6 @@
 #include <map>
 #include <unordered_map>
+#include <unordered_set>
 #include "Scene.hpp"
 
 namespace Editor
@@ -108,9 +109,55 @@ namespace Editor
         return true;
     }
 
+    int SceneData::AnimatorFor(int node) const
+    {
+        int slot = size_t(node) < poseSlots.size() ? poseSlots[node] : -1;
+        return slot < 0 ? slot : animatorPose[slot].root;
+    }
+
+    void SceneData::ResolveAnimators()
+    {
+        animatorPose.clear();
+        poseSlots.clear();
+        std::unordered_set<uint64_t> roots;
+        for (auto& c : components)
+            if (c.type == "Animator")
+                roots.insert(c.owner);
+        if (roots.empty() && std::ranges::none_of(skins, [](auto& s) { return s.animatorRoot >= 0; }))
+            return;
+        poseSlots.assign(nodes.size(), -1);
+        // Hierarchy order makes the nearest Animator the exclusive writer of each local pose.
+        for (int i : order)
+        {
+            if (size_t(i) >= nodes.size())
+                continue;
+            int root = roots.contains(nodes[i].documentID) ? i : AnimatorFor(nodes[i].parent);
+            if (root >= 0)
+            {
+                poseSlots[i] = int(animatorPose.size());
+                animatorPose.push_back({root, i, {}, {}});
+            }
+        }
+        // Removing the driver must not silently turn a Timeline rig into direct transform tracks.
+        for (auto& skin : skins)
+            if (skin.animatorRoot >= 0)
+            {
+                auto requireDriver = [&](int i)
+                {
+                    if (size_t(i) < poseSlots.size() && poseSlots[i] == -1)
+                        poseSlots[i] = missingAnimator;
+                };
+                requireDriver(skin.animatorRoot);
+                requireDriver(skin.root);
+                for (int i : skin.joints)
+                    requireDriver(i);
+            }
+    }
+
     // Resolve document IDs on structural changes. The hot skinning loop only indexes arrays.
     void SceneData::ResolveArmatures()
     {
+        ResolveAnimators();
         if (skins.empty())
             return;
         std::unordered_map<uint64_t, int> live;
@@ -122,6 +169,7 @@ namespace Editor
             if (c.type == "Armature")
             {
                 c.armatureIssue.clear();
+                c.armatureAnimator = -1;
                 owners.emplace(c.owner, &c);
             }
         for (auto& mesh : meshes)
@@ -189,6 +237,8 @@ namespace Editor
                 }
             }
             mesh.detached = !c.armatureIssue.empty();
+            if (!mesh.detached)
+                c.armatureAnimator = AnimatorFor(target->second);
         }
     }
 } // namespace Editor

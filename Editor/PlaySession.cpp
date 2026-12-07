@@ -61,6 +61,7 @@ namespace Editor
         bind("body", NodeBody);
         bind("timeline", NodeTimeline);
         bind("bound_lights", BoundLights);
+        InstallAnimator(L);
         InstallPhysics(L);
         lua_setfield(L, -2, "foundation");
         return 0;
@@ -293,14 +294,15 @@ namespace Editor
     bool PlaySession::Evaluate(std::string& error, double dt)
     {
         float time = std::min(clipStart + float(ticks * tickSeconds), clipEnd);
-        if (players.clocks.empty() && ticks && lastSample == time)
+        if (animators.empty() && players.clocks.empty() && ticks && lastSample == time)
             return true;
-        if (world.clips.empty() && world.tracks.empty())
+        SampleAnimators(dt);
+        if (!timeline.Registered())
         {
-            world.SamplePose({});
+            world.SamplePose({}, gameplaySamples);
             world.PropagateTransforms();
         }
-        else if (!timeline.Evaluate(timelineVM, world, time, soloClip, error, &players, dt))
+        else if (!timeline.Evaluate(timelineVM, world, time, soloClip, error, &players, dt, gameplaySamples))
             return false;
         lastSample = time;
         needsPublish = true;
@@ -322,6 +324,8 @@ namespace Editor
         }
         world.MigrateTimeline();
         players.Sync(world, false);
+        if (!StartAnimators(error))
+            return false;
         if (world.AuditionOnOpen())
         {
             soloClip = 0;
@@ -330,7 +334,7 @@ namespace Editor
         }
         else
             clipEnd = world.Duration();
-        if (!world.clips.empty() || !world.tracks.empty())
+        if (soloClip >= 0 || !world.tracks.empty() || (!players.clocks.empty() && !world.clips.empty()))
         {
             if (packageRoot.empty())
             {
@@ -390,7 +394,8 @@ namespace Editor
         }
         if (!StartBehaviours(library, error))
             return false;
-        if (!players.clocks.empty() && !Evaluate(error)) return false;
+        if ((!players.clocks.empty() || !animators.empty()) && !Evaluate(error))
+            return false;
         if (physics)
             physics->OptimizeBroadPhase();
         started = true;
@@ -437,6 +442,10 @@ namespace Editor
                 if (!PublishTransforms(error) || !DeliverContacts(error))
                     return false;
             }
+            // Constraint targets can now observe the sampled animation and the latest physics step.
+            for (auto& instance : instances)
+                if (!Callback(instance, "late_update", error, tickSeconds))
+                    return false;
             for (auto& action : actions)
                 action.pressed = false;
         }

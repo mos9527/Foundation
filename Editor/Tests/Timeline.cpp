@@ -4,6 +4,7 @@
 #include <fstream>
 #include <imgui_internal.h>
 #include "../AssetDrag.hpp"
+#include "../Behaviour.hpp"
 #include "../PlaySession.hpp"
 #include "../ProjectLibrary.hpp"
 #include "../ScriptPackage.hpp"
@@ -115,6 +116,192 @@ namespace
         track.sequence = 7;
         track.strips.push_back({.clip = 0, .end = 2, .clipEnd = 2});
         return scene;
+    }
+
+    void CheckRigRouting()
+    {
+        auto scene = SharedSequence();
+        scene.nodes.push_back({.name = "Hips", .parent = 0, .joint = true});
+        scene.nodes.push_back({.name = "Hips", .parent = 1, .joint = true});
+        scene.nodes.push_back({.name = "Camera"});
+        scene.order = {0, 2, 1, 3, 4};
+        for (int i = 0; i < 2; ++i)
+        {
+            auto& skin = scene.skins.emplace_back();
+            skin.joints.push_back(i + 2);
+            skin.inverseBind.push_back(mat4(1));
+            scene.clips[i].channels[0].node = i + 2;
+            scene.meshes.push_back({.source = std::make_shared<Asset::Mesh>(), .node = i, .skin = i});
+        }
+        auto& mixed = scene.clips.emplace_back();
+        mixed.start = 0;
+        mixed.end = 2;
+        mixed.channels.push_back(scene.clips[0].channels[0]);
+        mixed.channels.push_back(scene.clips[1].channels[0]);
+        mixed.channels.push_back(mixed.channels[0]);
+        mixed.channels.back().node = 4;
+        DocumentHistory history;
+        history.Reset(scene);
+        scene.MigrateArmatures(true);
+        scene.MigrateArmatures();
+        CHECK(std::ranges::count(scene.components, "Animator", &ScriptComponent::type) == 2);
+        CHECK(scene.AnimatorFor(2) == 0 && scene.AnimatorFor(3) == 1 && scene.AnimatorFor(4) == -1);
+        CHECK(scene.AnimatorClip(1, 2) < 0);
+        auto& body = scene.components[2];
+        CHECK(body.armatureAnimator == 0);
+        String error;
+        CHECK(scene.BindArmature(body, scene.nodes[3].documentID, error));
+        scene.ResolveArmatures();
+        CHECK(body.armatureAnimator == 1);
+        // A single Timeline strip crosses two independent rig mixers and a scene camera.
+        ClipSample cue[]{{2, 2, .25f}}, gameplay[]{{0, 1, 1}};
+        scene.SamplePose(cue, gameplay);
+        CHECK(scene.nodes[2].pose.position.x == 7.5f && scene.nodes[3].pose.position.x == 3);
+        CHECK(scene.nodes[4].pose.position.x == 3);
+        std::erase_if(scene.components, [](auto& c) { return c.type == "Animator" && c.owner == 1; });
+        history.Reset(scene);
+        SceneData opened;
+        CHECK(DecodeDocument(history.Current(), opened));
+        opened.MigrateArmatures();
+        CHECK(opened.AnimatorFor(2) == SceneData::missingAnimator && opened.AnimatorFor(3) == 1);
+        opened.SamplePose(cue);
+        CHECK(opened.nodes[2].pose.position.x == 0 && opened.nodes[3].pose.position.x == 3);
+        CHECK(opened.nodes[4].pose.position.x == 3);
+    }
+
+    void CheckAnimators(const fs::path& packages)
+    {
+        auto scene = SharedSequence();
+        scene.components.resize(1);
+        scene.components.front().timeline.autoplay = false;
+        scene.nodes[0].joint = scene.nodes[1].joint = true;
+        scene.nodes.push_back(
+            {.name = "Hand", .parent = 0, .rest = {.position = {1, 0, 0}}, .joint = true, .documentID = 9});
+        scene.order = {0, 2, 1};
+        auto& cue = scene.clips.emplace_back();
+        cue.documentID = 8;
+        cue.name = "Pose";
+        cue.assetID = "doors";
+        cue.part = "pose";
+        cue.targetRoot = 1;
+        cue.start = 1;
+        cue.end = 3;
+        auto keys = std::make_shared<ChannelKeys>();
+        keys->times = {1, 3};
+        keys->values = {float4(30, 0, 0, 0), float4(30, 0, 0, 0)};
+        cue.channels.push_back({.node = 0, .interpolation = Interpolation::Linear, .keys = keys});
+        scene.tracks.front().strips[0] = {.clip = 2, .end = 1, .clipStart = 1, .clipEnd = 3};
+        for (int i = 0; i < 2; ++i)
+        {
+            auto& c = scene.components.emplace_back(AnimatorComponent());
+            c.owner = i + 1;
+            c.fields[0].target = 3; // Both actors use A's take. B must resolve its own binding.
+            c.fields.back().number = 1 + i;
+        }
+        String source = R"(
+            local f = require("foundation")
+            return {
+                fields = {walk = {type="Clip"}, pose = {type="Clip"}, other = {type="Node"}, hand = {type="Node"}},
+                start = function(self)
+                    self.a, self.b = assert(f.animator(self.node)), assert(f.animator(self.other))
+                    self.cue = assert(f.timeline(self.node))
+                    self.joint = assert(self.a:bone(self.hand))
+                    assert(not self.b:bone(self.hand) and not self.a:bone(self.other))
+                    assert(not f.animator(123456) and self.a:playing() and self.a:loop())
+                    assert(self.b:speed() == 2 and self.a:duration() == 2)
+                    assert(not pcall(function() self.b:play(self.pose) end))
+                    assert(not pcall(function() self.a:play(3) end))
+                    assert(not pcall(function() self.a:speed(-1) end))
+                    assert(not pcall(function() self.a:seek(0/0) end))
+                    self.tick, self.late = 0, 0
+                end,
+                fixed_update = function(self, dt)
+                    assert(self.tick == self.late)
+                    self.tick = self.tick + 1
+                    if self.tick == 1 then self.cue:play() end
+                    if self.tick == 2 then self.cue:stop() end
+                    if self.tick == 3 then self.a:pause() end
+                    if self.tick == 4 then self.a:seek(.5) end
+                    if self.tick == 5 then self.a:crossfade(self.pose, 2 * dt) end
+                    if self.tick == 7 then
+                        self.a:blend({{self.walk, 2}, {self.pose, 6}})
+                        self.a:phase(.5)
+                        assert(not pcall(function() self.a:blend({{self.pose, 0}}) end))
+                        assert(self.a:time() == 1 and self.a:phase() == .5)
+                    end
+                    if self.tick == 8 then self.a:play() end
+                    if self.tick == 9 then self.a:stop() end
+                    if self.tick == 10 then
+                        self.a:loop(false)
+                        self.a:speed(2)
+                        self.a:play(self.walk, .999)
+                    end
+                    if self.tick == 11 then
+                        self.a:speed(0)
+                        self.a:play(self.walk, .5)
+                        self.a:crossfade(self.pose, 2 * dt)
+                    end
+                    if self.tick == 12 then self.a:crossfade(self.walk, 2 * dt) end
+                end,
+                late_update = function(self, dt)
+                    self.late = self.tick
+                    local x, y, z = self.joint:position()
+                    if self.tick == 1 then assert(math.abs(self.a:time() - dt) < 1e-8 and x == 31) end
+                    if self.tick == 2 then assert(math.abs(x - 1.2) < 1e-5 and y == 0 and z == 0) end
+                    if self.tick == 10 then assert(not self.a:playing() and self.a:phase() == 1) end
+                end
+            }
+        )";
+        String why;
+        auto& script = scene.components.emplace_back();
+        CHECK_MSG(DescribeBehaviour("Drive.lua", source, script, why), "{}", why);
+        script.owner = 1;
+        script.scriptSource = source;
+        for (auto& f : script.fields)
+            f.target = f.name == "hand" ? 9 : f.name == "other" ? 2 : f.name == "pose" ? 8 : 3;
+        DocumentHistory history;
+        history.Reset(scene);
+        std::string error;
+        auto run = [&](DocumentImage const& image)
+        {
+            SceneData world;
+            PlaySession play(world);
+            CHECK_MSG(play.Start(image, {}, error, packages), "{}", error);
+            play.paused = true;
+            for (float x : {30.f, .2f, .2f, 3.f, 16.55f, 30.f, 24.f, 24.025f, 0.f, 12.f, 18.f, 9.f})
+            {
+                CHECK_MSG(play.Advance(0, true, error), "{}", error);
+                CHECK_MSG(std::abs(world.nodes[0].pose.position.x - x) < .0001f, "tick {} expected {}, got {}",
+                          play.ticks, x, world.nodes[0].pose.position.x);
+                CHECK(std::abs(world.nodes[1].pose.position.x - .2f * play.ticks) < .0001f);
+            }
+        };
+        run(history.Current());
+        for (bool cooked : {false, true})
+        {
+            auto file = Format("animator-{}.{}", SDL_GetTicksNS(), cooked ? "fscn" : "fndoc");
+            CHECK_MSG(cooked ? CookDesktopScene(file.c_str(), history.Current(), why)
+                             : SaveDocumentFile(file.c_str(), history.Current(), why),
+                      "{}", why);
+            SceneData loaded;
+            CHECK_MSG(cooked ? LoadCookedScene(file.c_str(), loaded, why) : LoadDocumentFile(file.c_str(), loaded, why),
+                      "{}", why);
+            CHECK(fs::remove(file.c_str()));
+            DocumentHistory disk;
+            disk.Reset(loaded);
+            run(disk.Current());
+        }
+        scene.components.pop_back();
+        scene.components.erase(scene.components.begin());
+        scene.tracks.clear();
+        history.Reset(scene);
+        SceneData world;
+        PlaySession play(world);
+        CHECK_MSG(play.Start(history.Current(), {}, error), "{}", error);
+        CHECK(play.Advance(PlaySession::tickSeconds, false, error));
+        CHECK(std::abs(world.nodes[0].pose.position.x - .1f) < .0001f);
+        CHECK(std::abs(world.nodes[1].pose.position.x - .2f) < .0001f);
+        CHECK(!history.Commit(scene, "Gameplay", allFields));
     }
 
     void CheckPlayers(ScriptPackage& timeline, const fs::path& packages)
@@ -944,6 +1131,45 @@ namespace
         SceneData scene;
         scene.Adopt(std::move(imported));
         CHECK(!scene.clips.empty() && !scene.skins.empty());
+        // Keep the original authored sequence for the import check, including camera-only takes.
+        DocumentHistory history;
+        auto importedScene = scene;
+        history.Reset(importedScene);
+        importedScene.MigrateTimeline();
+        importedScene.MigrateArmatures(true);
+        std::string error;
+        for (auto& c : importedScene.components)
+        {
+            if (c.type == "Animator")
+            {
+                CHECK(!c.fields[0].target);
+                auto owner = std::ranges::find(importedScene.nodes, c.owner, &Node::documentID);
+                auto count = std::ranges::count_if(importedScene.components,
+                                                   [&](auto& mesh)
+                                                   {
+                                                       return mesh.type == "Armature" &&
+                                                           mesh.armatureAnimator == owner - importedScene.nodes.begin();
+                                                   });
+                LOG(Editor, LogInfo, "{} Animator on {} drives {} Armatures", model, owner->name, count);
+            }
+            if (c.type == "Armature")
+                CHECK(c.armatureAnimator >= 0);
+        }
+        if (!scene.tracks.empty())
+        {
+            TimelinePlayers players;
+            players.Sync(importedScene, true);
+            for (int frame = 0; frame <= 24; ++frame)
+            {
+                float seconds = scene.Duration() * (frame / 24.f);
+                for (auto& [id, clock] : players.clocks)
+                    clock.Seek(seconds);
+                scene.Evaluate(seconds);
+                CHECK_MSG(timeline.EvaluateTimeline(importedScene, seconds, -1, error, &players), "{}", error);
+                Compare(scene, importedScene);
+            }
+            LOG(Editor, LogInfo, "{} passed 25 imported Timeline pose comparisons", model);
+        }
         // Exercise the same rig both in solo mode and under overlapping, looping strips.
         scene.tracks.clear();
         for (int clip = 0; clip < int(scene.clips.size()); ++clip)
@@ -959,25 +1185,63 @@ namespace
                                                           .cyclic = true});
         }
         auto reference = scene;
-        DocumentHistory history;
         history.Reset(scene);
         scene.MigrateArmatures(true);
         CHECK(std::ranges::any_of(scene.components, [](auto& c) { return c.type == "Armature"; }));
         for (auto& mesh : scene.meshes)
             if (mesh.skin >= 0)
                 CHECK(!mesh.detached && scene.skins[mesh.skin].root >= 0);
-        std::string error;
-        size_t comparisons = 0;
+        size_t comparisons = 0, animatorComparisons = 0;
         for (int clip = -1; clip < int(scene.clips.size()); ++clip)
         {
             float begin = clip < 0 ? 0.f : scene.clips[clip].start;
             float end = clip < 0 ? scene.Duration() : scene.clips[clip].end;
+            SceneData world;
+            PlaySession play(world);
+            auto driver =
+                std::ranges::find_if(scene.components, [&](auto& c)
+                                     { return c.type == "Animator" && scene.AnimatorClip(c.owner, clip) >= 0; });
+            bool animate = driver != scene.components.end();
+            if (clip >= 0 && !animate)
+                for (auto& ch : scene.clips[clip].channels)
+                    CHECK_MSG(!scene.nodes[ch.node].joint, "Unrouted rig take {}", scene.clips[clip].name);
+            if (animate)
+            {
+                auto actor = scene;
+                actor.tracks.clear();
+                auto root = driver->owner;
+                actor.components[driver - scene.components.begin()].fields[0].target = actor.clips[clip].documentID;
+                actor.components.push_back(
+                    {.owner = root, .type = "LuaBehaviour", .scriptName = "Scrub.lua", .scriptSource = R"(
+                        local f = require("foundation")
+                        return {
+                            start = function(self)
+                                self.player = assert(f.animator(self.node))
+                                self.frame = 0
+                            end,
+                            fixed_update = function(self)
+                                self.frame = self.frame + 1
+                                self.player:phase(self.frame / 24)
+                            end
+                        }
+                    )"});
+                DocumentHistory source;
+                source.Reset(actor);
+                CHECK_MSG(play.Start(source.Current(), {}, error), "{}", error);
+                play.paused = true;
+            }
             for (int frame = 0; frame <= 24; ++frame)
             {
                 float time = std::lerp(begin, end, frame / 24.f);
                 reference.Evaluate(time, clip);
                 CHECK_MSG(timeline.EvaluateTimeline(scene, time, clip, error), "{}", error);
                 Compare(reference, scene);
+                if (animate)
+                {
+                    if (frame)
+                        CHECK_MSG(play.Advance(0, true, error), "{}", error);
+                    Compare(reference, world);
+                }
                 for (size_t i = 0; i < scene.meshes.size(); ++i)
                 {
                     auto& a = reference.meshes[i];
@@ -989,10 +1253,20 @@ namespace
                     CHECK(!a.packed.empty() && a.packed.size() == b.packed.size());
                     CHECK(!std::memcmp(a.packed.data(), b.packed.data(), a.packed.size() * sizeof(FQVertex)));
                     ++comparisons;
+                    if (animate)
+                    {
+                        auto& animated = world.meshes[i];
+                        animated.PackSkin(world.skins[animated.skin], world.nodes);
+                        CHECK(animated.packed.size() == a.packed.size());
+                        CHECK(
+                            !std::memcmp(a.packed.data(), animated.packed.data(), a.packed.size() * sizeof(FQVertex)));
+                        ++animatorComparisons;
+                    }
                 }
             }
         }
-        CHECK(comparisons > 0);
+        CHECK(comparisons > 0 && animatorComparisons > 0);
+        LOG(Editor, LogInfo, "{} passed {} Animator skin comparisons", model, animatorComparisons);
         LOG(Editor, LogInfo, "{} passed {} skinned mesh comparisons across {} clips", model, comparisons,
             scene.clips.size());
     }
@@ -1073,6 +1347,8 @@ void TestTimeline(const fs::path& packages, const char* model)
     CHECK(scene.nodes[0].pose.position.x == 6.625f);
     CHECK(fs::remove(project));
     auto& evaluator = *host.Find(PackageID::Timeline);
+    CheckRigRouting();
+    CheckAnimators(packages);
     CheckPlayers(evaluator, packages);
     CheckEventsAndTracks(evaluator, packages);
     CheckPanels(evaluator);

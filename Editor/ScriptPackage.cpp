@@ -556,8 +556,9 @@ namespace Editor
             if (!host.registering)
                 return luaL_error(L, "declare components on package load");
             const char* type = Name(L, 1);
-            if (!std::strcmp(type, "Light") || std::string_view(type) == "Armature" || IsCollider(type) ||
-                std::string_view(type) == "RigidBody" || std::string_view(type) == "LuaBehaviour" ||
+            if (!std::strcmp(type, "Light") || std::string_view(type) == "Armature" ||
+                std::string_view(type) == "Animator" || IsCollider(type) || std::string_view(type) == "RigidBody" ||
+                std::string_view(type) == "LuaBehaviour" ||
                 std::ranges::find(host.schemas, type, &ScriptComponent::type) != host.schemas.end())
                 return luaL_error(L, "duplicate component type '%s'", type);
             luaL_checktype(L, 2, LUA_TTABLE);
@@ -597,7 +598,7 @@ namespace Editor
                 return luaL_error(L, "LuaBehaviour requires a project script asset ID");
             if (schema == host.schemas.end() && !behaviour && !IsCollider(type) &&
                 std::string_view(type) != "RigidBody" && std::string_view(type) != "Timeline" &&
-                std::string_view(type) != "Armature")
+                std::string_view(type) != "Armature" && std::string_view(type) != "Animator")
                 return luaL_error(L, "undeclared component '%s'", type);
             bool ok = true;
             {
@@ -618,6 +619,8 @@ namespace Editor
                         if (!ok)
                             lua_pushliteral(L, "Armature requires a skinned mesh with a common root");
                     }
+                    else if (std::string_view(type) == "Animator")
+                        added = AnimatorComponent();
                     else if (std::string_view(type) == "Timeline")
                         added.type = type;
                     else
@@ -777,6 +780,8 @@ namespace Editor
             case ScriptFieldType::Number:
                 luaL_checktype(L, 4, LUA_TNUMBER);
                 number = lua_tonumber(L, 4);
+                if (c.type == "Animator" && (number < 0 || number > 100))
+                    return luaL_error(L, "Animator speed must be between 0 and 100");
                 if (IsCollider(c.type) && !(number > 0 && number <= std::numeric_limits<float>::max() / 2))
                     return luaL_error(L, "collider size must be finite and positive");
                 if (!std::isfinite(number))
@@ -809,6 +814,15 @@ namespace Editor
                 if (!target)
                     return luaL_error(L, "%s.%s expects a live %s in this document", c.type.c_str(), f.name.c_str(),
                                       scriptFieldTypes[size_t(f.type)]);
+            }
+            if (c.type == "Animator" && f.type == ScriptFieldType::Clip && target)
+            {
+                auto& scene = host.context->scene;
+                auto source = std::ranges::find(scene.clips, target, &Clip::documentID);
+                int index = scene.AnimatorClip(c.owner, int(source - scene.clips.begin()));
+                if (index < 0)
+                    return luaL_error(L, "No playable clip binding for this Animator hierarchy");
+                target = scene.clips[index].documentID;
             }
             if (c.type == "Armature")
             {

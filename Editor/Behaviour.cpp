@@ -99,7 +99,7 @@ namespace Editor
                 }
                 ScriptField f{.name = key};
                 if (f.name.empty() || f.name == "node" || f.name == "start" || f.name == "fixed_update" ||
-                    f.name.starts_with("on_"))
+                    f.name == "late_update" || f.name.starts_with("on_"))
                 {
                     error = Format("Reserved behaviour field '{}'.", f.name);
                     return false;
@@ -135,12 +135,15 @@ namespace Editor
                 case LUA_TTABLE:
                     lua_pushliteral(L, "type");
                     lua_rawget(L, -2);
-                    if (lua_type(L, -1) != LUA_TSTRING || std::string_view(lua_tostring(L, -1)) != "Node")
+                    if (lua_type(L, -1) == LUA_TSTRING && std::string_view(lua_tostring(L, -1)) == "Clip")
+                        f.type = ScriptFieldType::Clip;
+                    else if (lua_type(L, -1) == LUA_TSTRING && std::string_view(lua_tostring(L, -1)) == "Node")
+                        f.type = ScriptFieldType::Node;
+                    else
                     {
-                        error = "Expected a Node reference declaration.";
+                        error = "Expected a Node or Clip reference declaration.";
                         return false;
                     }
-                    f.type = ScriptFieldType::Node;
                     lua_pop(L, 1);
                     break;
                 default:

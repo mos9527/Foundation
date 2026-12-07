@@ -83,6 +83,39 @@ namespace Editor
         bool AddBody(int index, bool sphere, Foundation::Physics::PhysicsMotionType motion, bool sensor, float3 size,
                      std::string& error);
         static int NodeBody(lua_State* L);
+        struct Motion
+        {
+            struct Part
+            {
+                int clip;
+                double weight;
+            };
+            std::vector<Part> parts;
+            double phase{}, duration{};
+            void Advance(double seconds, bool loop);
+            void Sample(SceneData const& scene, double weight, std::vector<ClipSample>& samples) const;
+        };
+        struct Animator
+        {
+            Motion current, outgoing, pending;
+            std::vector<ClipSample> interrupted;
+            double speed{1}, fade{}, elapsed{};
+            bool playing{}, loop{true}, contributing{};
+            int initial{-1};
+            std::unordered_map<uint64_t, int> bindings;
+            void Play(int clip, const SceneData& scene, double transition, double phase);
+        };
+        std::map<uint64_t, Animator> animators;
+        std::unordered_map<uint64_t, int> clipIndices;
+        int ResolveMotion(Animator& state, uint64_t owner, uint64_t clip);
+        std::vector<ClipSample> gameplaySamples;
+        bool StartAnimators(std::string& error);
+        void SampleAnimators(double dt);
+        static void InstallAnimator(lua_State* L);
+        static int NodeAnimator(lua_State* L);
+        static int BonePosition(lua_State* L);
+        static int ControlAnimator(lua_State* L);
+        static void PushClip(lua_State* L, uint64_t id);
         static int NodeTimeline(lua_State* L);
         static int ControlTimeline(lua_State* L);
         struct Instance

@@ -164,7 +164,7 @@ Each loaded Editor package can supply a sibling `runtime.lua`. A node tagged `ru
 
 Select a node and open **Properties → Object → Components → Add Component**. A node can hold one BoxCollider or SphereCollider, one optional RigidBody, and any number of Lua Behaviour attachments. A collider alone is static. Size is local to the node and its evaluated world scale sizes the collider. A dynamic RigidBody needs a collider on the same node. Enable **is_trigger** to report overlaps while other bodies pass through.
 
-Import a `.lua` file in Assets or copy it into the source folder and click **Refresh**. Choose the script under **Add Component → Lua Behaviour**. **Open Script** opens the source for editing. **Refresh Fields** picks up changed declarations and preserves matching field names and types. Stop and Play to run saved code. Each attachment owns its field values, component ID and Lua instance table. Project behaviours share one Play VM. A chunk returns a prototype table and can import the native `foundation` module. Number, string and boolean defaults and `{type="Node"}` references define Inspector fields.
+Import a `.lua` file in Assets or copy it into the source folder and click **Refresh**. Choose the script under **Add Component → Lua Behaviour**. **Open Script** opens the source for editing. **Refresh Fields** picks up changed declarations and preserves matching field names and types. Stop and Play to run saved code. Each attachment owns its field values, component ID and Lua instance table. Project behaviours share one Play VM. A chunk returns a prototype table and can import the native `foundation` module. Number, string and boolean defaults and `{type="Node"}` and `{type="Clip"}` references define Inspector fields.
 
 ```lua
 local game = require("foundation")
@@ -448,11 +448,64 @@ end)
 
 #### 3. Expand gameplay animation scripting
 
-Timeline already writes sampled channels to scene nodes independently of Armature. The planned Animator owns each rig's gameplay pose and advances its state even during a Timeline cue. Evaluate Animator first, then apply ordered Timeline overrides only to the channels each strip keys, using its influence. Releasing a channel reveals the current gameplay pose. After any late constraints, propagate the final hierarchy and deform each bound mesh once. A Timeline marker can request an explicit state change through a behaviour when desired. Ordinary Timeline sampling has no dependency on Animator.
+##### Animator playback
 
-- [ ] Add an Animator component per rig and allow Lua Behaviour fields to declare `{type = "Clip"}`. Reuse the Assets picker and Timeline binding rules to resolve clips against the assigned skeleton. Expose play, pause, seek, loop, speed, crossfade and normalized phase. Let Lua choose states and transition conditions.
-- [ ] Add normalized pose mixing for locomotion alongside Timeline’s ordered overrides. Define which channels a sequence takes over and how it releases them to gameplay. Verify two characters can play the same source clips at independent times and that a Timeline cue can take over one character and return control cleanly.
-- [ ] Add checked bone references, vector and quaternion operations, filtered Jolt raycasts and a late update hook. Resolve movement and physics before final world-space IK targets. Native two-bone and aim solvers apply constraints before skinning. Publish one final pose for all views. [Gameplay callbacks](Gameplay.cpp) · [Jolt queries](../Source/Physics/JoltPhysicsWorld.hpp)
+**Timeline → Animator → Armature** is the playback path for animated rigs. Importing a rig with keyed bones or binding its first external take adds an **Animator** on the rig container. Meshes that share a skeleton share its Animator. The initial clip is empty so an imported Timeline can play its authored strips immediately. Choose a clip for independent playback or leave state selection to Lua.
+
+Timeline resolves each strip's clip binding, then routes its channels to the nearest Animator in the target hierarchy. The Timeline and target can live on different nodes. A single take can drive several rigs and ordinary scene transforms such as a camera. Each Animator publishes one local pose. Each mesh's Armature reads the resulting world transforms from its bound root and joints. Rebinding an Armature follows the destination skeleton's Animator.
+
+Object properties show Timeline's Animator targets, the number of Armatures using each Animator and the driver on each Armature. Removing an imported Animator releases its rig channels and persists across reopen. Add Animator back on the rig root to resume. In **Assets**, use **Bind to instance** for external takes. A Lua Behaviour on the same node can choose states and request transitions. Each Animator has its own clock. An Animator can run without a Timeline component or package.
+
+```lua
+local game = require("foundation")
+return {
+    fields = {idle = {type="Clip"}, walk = {type="Clip"}, hand = {type="Node"}},
+    start = function(self)
+        self.actor = assert(game.animator(self.node))
+        self.grip = assert(self.actor:bone(self.hand))
+        self.actor:play(self.idle)
+        self.moving = false
+        game.bind_action("walk", "W")
+    end,
+    fixed_update = function(self, dt)
+        local moving = game.down("walk")
+        if moving ~= self.moving then
+            self.actor:crossfade(moving and self.walk or self.idle, 0.2)
+            self.moving = moving
+        end
+    end,
+    late_update = function(self, dt)
+        local x, y, z = self.grip:position()
+        -- The world position includes Timeline overrides and movement from this physics step.
+    end
+}
+```
+
+| Lua method | Effect |
+| --- | --- |
+| `play(clip [, phase])`, `play()` | Start a take at a normalized offset, or resume the current motion. |
+| `pause()`, `stop()`, `playing()` | Hold the current pose, release it and reset the clock, or query playback. |
+| `speed([value])`, `loop([enabled])` | Read or set playback rate (0–100) and looping. |
+| `time()`, `duration()`, `phase()` | Read clip-relative seconds, duration and normalized progress. |
+| `seek(seconds)`, `phase(value)` | Clamp to the motion range, cancel the transition and hold the resulting pose. |
+| `crossfade(clip, seconds [, phase])` | Advance both motions and fade over the requested duration. An interrupted transition starts from its blended pose. |
+| `blend({{idle, 1-t}, {walk, t}})` | Normalize positive weights and synchronize takes at the current phase. The weighted duration controls the cycle. |
+| `bone(node)` | Return a joint handle for this hierarchy or `nil, diagnostic`. Its `position()` returns world x, y and z. |
+
+Gameplay clips use typed handles. A take shared by two actors resolves to each actor's bound copy, including in portable and cooked scenes. A missing binding fails before changing the active motion. Unkeyed channels contribute their rest values during a blend. Timeline applies its strips in order over the gameplay pose. Each strip takes over only its keyed channels at its influence. When a cue releases a channel the Animator's current pose is already available. Markers can request explicit state changes through a behaviour.
+
+[Playback and Lua controls](Animator.cpp) · [Pose mixer](Scene.cpp) · [Runtime tests](Tests/Timeline.cpp)
+
+##### IK design
+
+Expose constraints through the Animator on the rig root. Keep native solvers separate from the playback clocks. Lua behaviours choose targets, poles and weights in `late_update`, after Animator sampling, Timeline overrides and Jolt movement. A constraint pass can then solve against that combined pose and update affected descendants before skinning. Body and clothing read the same solved joints through their Armatures. The passive Animator on a Timeline-driven rig can also host constraints.
+
+Start with a two-bone reach and an aim constraint. Use a pole to select the bend plane, clamp unreachable targets, preserve bone lengths and blend rotations by weight. A cinematic can fade the weight to zero to keep an authored hand pose. Constraints must never feed corrections back into rest transforms or the next tick's input pose.
+
+- [x] Add per-rig Animator playback, typed Clip fields and script-controlled transitions.
+- [x] Mix synchronized gameplay clips and verify independent actors, Timeline takeover and release in Play and cooked scenes.
+- [x] Add checked joint references, world position queries and a post-physics `late_update` callback.
+- [ ] Add vector and quaternion operations, filtered Jolt raycasts, two-bone and aim solvers and per-constraint weights. Publish the final solved pose once for all views. [Gameplay callbacks](Gameplay.cpp) · [Jolt queries](../Source/Physics/JoltPhysicsWorld.hpp)
 
 #### 4. Prove it in Character Playground
 

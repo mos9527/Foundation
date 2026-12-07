@@ -277,7 +277,8 @@ namespace Editor
     }
 
     bool TimelineEvaluator::Evaluate(Foundation::Scripting::Package& vm, SceneData& scene, float time, int soloClip,
-                                     std::string& error, TimelinePlayers* players, double dt)
+                                     std::string& error, TimelinePlayers* players, double dt,
+                                     std::span<const ClipSample> gameplay)
     {
         samples.clear();
         powers.clear();
@@ -347,7 +348,7 @@ namespace Editor
         }
         else if (!collect(nullptr, nullptr))
             return false;
-        scene.SamplePose(samples);
+        scene.SamplePose(samples, gameplay);
         for (auto [index, value] : powers)
             scene.lights[index].sampledPower = value;
         scene.PropagateTransforms();

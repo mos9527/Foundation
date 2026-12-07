@@ -263,7 +263,73 @@ namespace Editor
                 c.documentID = next++;
             }
         }
+        MigrateAnimators();
+        for (auto& c : components)
+            if (c.type == "Animator" && !c.documentID)
+                c.documentID = next++;
         ResolveArmatures();
+    }
+
+    ScriptComponent AnimatorComponent()
+    {
+        return {.type = "Animator",
+                .fields = {{.name = "clip", .type = ScriptFieldType::Clip},
+                           {.name = "autoplay", .type = ScriptFieldType::Boolean, .boolean = true},
+                           {.name = "loop", .type = ScriptFieldType::Boolean, .boolean = true},
+                           {.name = "speed", .type = ScriptFieldType::Number, .number = 1}}};
+    }
+
+    void SceneData::MigrateAnimators()
+    {
+        if (skins.empty() || clips.empty())
+            return;
+        std::vector<bool> keyed(nodes.size()), live(nodes.size());
+        for (auto& clip : clips)
+            for (auto& channel : clip.channels)
+                keyed[channel.node] = true;
+        for (int i : order)
+            live[i] = true;
+        std::unordered_set<uint64_t> owners;
+        for (auto& c : components)
+            if (c.type == "Animator")
+                owners.insert(c.owner);
+
+        // Prefer the character container above the skeleton. Sibling rigs under a common
+        // scene node keep separate clocks. Several skins may share the same skeleton.
+        std::unordered_map<int, int> branches;
+        for (auto& skin : skins)
+            if (skin.root >= 0)
+            {
+                int parent = nodes[skin.root].parent;
+                auto [it, added] = branches.emplace(parent, skin.root);
+                if (!added && it->second != skin.root)
+                    it->second = -1;
+            }
+        for (auto& skin : skins)
+        {
+            int root = skin.root;
+            if (skin.animatorRoot >= 0 || root < 0 || !live[root])
+                continue;
+            int parent = nodes[root].parent;
+            if (nodes[root].joint && parent >= 0 && !nodes[parent].joint && branches[parent] == root &&
+                nodes[parent].instanceRoot == nodes[root].instanceRoot)
+                root = parent;
+            if (!keyed[root] && !keyed[skin.root] &&
+                std::ranges::none_of(skin.joints, [&](int joint) { return keyed[joint]; }))
+                continue;
+            for (int n = skin.root; n >= 0; n = nodes[n].parent)
+                if (owners.contains(nodes[n].documentID))
+                {
+                    root = n;
+                    break;
+                }
+            skin.animatorRoot = root;
+            if (owners.insert(nodes[root].documentID).second)
+            {
+                auto& c = components.emplace_back(AnimatorComponent());
+                c.owner = nodes[root].documentID;
+            }
+        }
     }
 
     void DocumentHistory::RemapForAppend(SceneData& scene)

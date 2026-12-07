@@ -53,7 +53,9 @@ namespace Editor
         TimelineSettings timeline;
         std::vector<BoneBinding> bones; // Armature overrides, including intermediate transforms.
         String armatureIssue; // Derived on document changes.
+        int armatureAnimator{-1}; // Resolved from the bound root, including remapped skeletons.
     };
+    ScriptComponent AnimatorComponent();
     inline constexpr char const* lightNames[] = {"Empty", "Directional", "Point", "Spot", "Disk", "Rect"};
     struct CookedGeometry
     {
@@ -111,7 +113,22 @@ namespace Editor
         String assetFolder; // Relative to the project document. Empty for portable loose documents.
         String environmentAsset;
         void Schedule(float seconds, int soloClip, std::vector<ClipSample>& samples) const;
-        void SamplePose(std::span<const ClipSample> samples);
+        void SamplePose(std::span<const ClipSample> samples, std::span<const ClipSample> gameplay = {});
+        // Each Animator owns a disjoint set of local transforms, including any non-joint intermediates.
+        struct AnimatorPose
+        {
+            int root, node;
+            Transform local;
+            float3 weights;
+        };
+        std::vector<AnimatorPose> animatorPose;
+        static constexpr int missingAnimator = -2;
+        std::vector<int> poseSlots; // Node to pose entry, -1 for scene transforms or missingAnimator.
+        int AnimatorFor(int node) const;
+        void ResolveAnimators();
+        void MigrateAnimators();
+        int ClipForRoot(uint64_t root, int source) const;
+        int AnimatorClip(uint64_t owner, int source) const;
         void PropagateTransforms();
         // Native reference path, also used for initial poses on import workers.
         void Evaluate(float seconds, int soloClip = -1);

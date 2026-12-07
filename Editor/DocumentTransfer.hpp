@@ -123,6 +123,7 @@ namespace Editor::DocumentIO
             a.group("joints", [&] { a.array(s.skins[i].joints); });
             a.group("inverseBind", [&] { a.array(s.skins[i].inverseBind); });
             Extension(a, "root", s.skins[i].root >= 0, [&] { a(s.skins[i].root); });
+            Extension(a, "animatorRoot", s.skins[i].animatorRoot >= 0, [&] { a(s.skins[i].animatorRoot); });
             break;
         case Section::Materials:
             {
