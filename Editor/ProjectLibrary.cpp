@@ -474,6 +474,19 @@ namespace Editor
         return !file.bad() || Fail(error, Format("Could not read {}.", name));
     }
 
+    bool ProjectLibrary::ValidateScript(String const& id, String& error) const
+    {
+        String name, source;
+        if (!ReadScript(id, name, source, error))
+            return false;
+        std::unique_ptr<lua_State, decltype(&lua_close)> lua(luaL_newstate(), lua_close);
+        if (!lua)
+            return Fail(error, "Could not allocate Lua compiler.");
+        if (luaL_loadbufferx(lua.get(), source.data(), source.size(), Format("@{}", name).c_str(), "t") != LUA_OK)
+            return Fail(error, lua_tostring(lua.get(), -1));
+        return true;
+    }
+
     bool ProjectLibrary::CookAssets(String& error)
     {
         std::atomic_bool cancel{};
@@ -482,9 +495,6 @@ namespace Editor
             auto asset = Find(t.assetID);
             return bool(Texture(t.image, asset && asset->mipmaps, nullptr, t.assetID));
         };
-        std::unique_ptr<lua_State, decltype(&lua_close)> lua(luaL_newstate(), lua_close);
-        if (!lua)
-            return Fail(error, "Could not allocate Lua compiler.");
         auto assets = Entries();
         for (auto const& asset : *assets)
         {
@@ -530,15 +540,8 @@ namespace Editor
                     ok &= Environment(*image, lighting, nullptr);
                 }
             }
-            else
-            {
-                String name, source;
-                if (!ReadScript(asset.id, name, source, error))
-                    return false;
-                if (luaL_loadbufferx(lua.get(), source.data(), source.size(), name.c_str(), "t") != LUA_OK)
-                    return Fail(error, lua_tostring(lua.get(), -1));
-                lua_pop(lua.get(), 1);
-            }
+            else if (!ValidateScript(asset.id, error))
+                return false;
             if (!ok)
                 return Fail(error, Format("Could not cook {}.", asset.path));
             SetStatus(asset.id, asset.type == AssetType::Script ? "Imported" : "Cooked");

@@ -35,6 +35,7 @@ namespace Editor
                            bool preserveSource = false);
         bool ImportEmbeddedScripts(std::vector<ScriptComponent>& components, String& error);
         bool ReadScript(String const& id, String& name, String& source, String& error) const;
+        bool ValidateScript(String const& id, String& error) const;
         bool CookAssets(String& error);
         bool Scan(String& error);
         bool Import(char const* source, ProjectAsset& asset, String& error);

@@ -5,10 +5,63 @@
 #include <windows.h>
 
 #include <shellapi.h>
+#include <shlobj.h>
 #endif
 
 namespace Editor
 {
+    namespace
+    {
+#if defined(_WIN32)
+        constexpr char revealLabel[] = "Show in Explorer";
+#elif defined(__APPLE__)
+        constexpr char revealLabel[] = "Reveal in Finder";
+        constexpr char openCommand[] = "open";
+#else
+        constexpr char revealLabel[] = "Open Containing Folder";
+        constexpr char openCommand[] = "xdg-open";
+#endif
+
+#if !defined(_WIN32)
+        void LaunchExternal(char const** args, String& error)
+        {
+            // A GUI launch may leave the Editor without console handles for the child to inherit.
+            auto props = SDL_CreateProperties();
+            SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, args);
+            SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN, true);
+            auto* process = SDL_CreateProcessWithProperties(props);
+            SDL_DestroyProperties(props);
+            if (process)
+                SDL_DestroyProcess(process);
+            else
+                error = SDL_GetError();
+        }
+#endif
+
+        void RevealSource(String const& path, String& error)
+        {
+#if defined(_WIN32)
+            auto native = std::filesystem::u8path(path.c_str());
+            PIDLIST_ABSOLUTE item = nullptr;
+            HRESULT result = SHParseDisplayName(native.make_preferred().c_str(), nullptr, &item, 0, nullptr);
+            if (SUCCEEDED(result))
+            {
+                result = SHOpenFolderAndSelectItems(item, 0, nullptr, 0);
+                CoTaskMemFree(item);
+            }
+            if (FAILED(result))
+                error = Format("Could not show {} in Explorer (0x{:08X}).", path, uint32_t(result));
+#elif defined(__APPLE__)
+            char const* args[]{openCommand, "-R", path.c_str(), nullptr};
+            LaunchExternal(args, error);
+#else
+            auto folder = std::filesystem::u8path(path.c_str()).parent_path();
+            char const* args[]{openCommand, folder.c_str(), nullptr};
+            LaunchExternal(args, error);
+#endif
+        }
+    } // namespace
+
     bool Workspace::CreateProject(String const& folder)
     {
         if (!DocumentReady() || documentPath.empty() || library)
@@ -146,13 +199,30 @@ namespace Editor
                     auto const& asset = (*assets)[filteredAssets[i]];
                     ImGui::TableNextRow();
                     ImGui::TableNextColumn();
-                    if (ImGui::Selectable(asset.path.c_str(), selectedAsset == asset.id,
-                                          ImGuiSelectableFlags_SpanAllColumns))
+                    bool selected = ImGui::Selectable(asset.path.c_str(), selectedAsset == asset.id,
+                                                      ImGuiSelectableFlags_SpanAllColumns);
+                    const bool script = asset.type == AssetType::Script;
+                    bool openScript =
+                        script && ImGui::IsItemClicked() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+                    if (ImGui::BeginPopupContextItem())
+                    {
+                        selected |= ImGui::IsWindowAppearing();
+                        if (script && ImGui::MenuItem("Open Script"))
+                            openScript = true;
+                        if (ImGui::MenuItem(revealLabel))
+                            RevealSource(library->Source(asset), error);
+                        if (ImGui::MenuItem("Reimport", nullptr, false, ready))
+                            RequestAsset(library->Source(asset).c_str(), false);
+                        ImGui::EndPopup();
+                    }
+                    if (selected)
                     {
                         selectedAsset = asset.id;
                         pinnedView = -1;
                         Inspect(PropertiesTab::Asset);
                     }
+                    if (openScript)
+                        OpenScriptSource(asset);
                     ImGui::TableNextColumn();
                     ImGui::TextUnformatted(asset.type == AssetType::Model         ? "Model"
                                                : asset.type == AssetType::Texture ? "Texture"
@@ -171,20 +241,25 @@ namespace Editor
         auto path = library->Source(asset);
 #if defined(_WIN32)
         auto native = std::filesystem::u8path(path.c_str());
-        // Use the registered edit association. The open verb for .lua may run an interpreter.
-        if (reinterpret_cast<INT_PTR>(
-                ShellExecuteW(nullptr, L"edit", native.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) > 32)
+        SHELLEXECUTEINFOW launch{};
+        launch.cbSize = sizeof(launch);
+        launch.fMask = SEE_MASK_FLAG_NO_UI;
+        launch.lpFile = native.make_preferred().c_str();
+        launch.nShow = SW_SHOWNORMAL;
+        if (ShellExecuteExW(&launch))
             return;
-        char const* args[]{"notepad.exe", path.c_str(), nullptr};
-#elif defined(__APPLE__)
-        char const* args[]{"open", "-t", path.c_str(), nullptr};
+        auto result = HRESULT_FROM_WIN32(GetLastError());
+        if (result == HRESULT_FROM_WIN32(ERROR_NO_ASSOCIATION))
+        {
+            OPENASINFO options{native.c_str(), nullptr, OAIF_ALLOW_REGISTRATION | OAIF_EXEC};
+            result = SHOpenWithDialog(nullptr, &options);
+        }
+        if (FAILED(result) && result != HRESULT_FROM_WIN32(ERROR_CANCELLED))
+            error = Format("Could not open {} (0x{:08X}).", path, uint32_t(result));
 #else
-        char const* args[]{"xdg-open", path.c_str(), nullptr};
+        char const* args[]{openCommand, path.c_str(), nullptr};
+        LaunchExternal(args, error);
 #endif
-        if (auto* process = SDL_CreateProcess(args, false))
-            SDL_DestroyProcess(process);
-        else
-            error = SDL_GetError();
     }
 
     void Workspace::DrawAssetProperties()

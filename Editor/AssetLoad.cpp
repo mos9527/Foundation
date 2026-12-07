@@ -38,7 +38,10 @@ namespace Editor
             if (!library->Import(path.c_str(), *projectAsset, error)) return;
         }
         if (catalog && projectAsset->type == AssetType::Script)
+        {
+            library->ValidateScript(projectAsset->id, error);
             return;
+        }
         if (projectAsset && projectAsset->type == AssetType::Model)
         {
             if (!library->Model(*projectAsset, data, workers, cancelled, error, catalog)) return;
