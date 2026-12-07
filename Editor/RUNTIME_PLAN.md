@@ -98,6 +98,8 @@ Read an instance with `ctx.object:component("demo.cue")` or `ctx.selection:compo
 | `Node`, `Light` | Unbound | Picker for live objects or lights |
 | `Mesh`, `Clip` | Unbound | Picker for meshes or animation clips in this document |
 
+Use `object:id()` to get a node's document ID. Resolve a picker result with `ctx.document:object(id)` to get a handle for the current callback. Zero or a missing ID returns `nil`. Keep IDs scoped to their document.
+
 Pass a checked handle to `tx:set` to bind a target, or `nil` to clear it. Get a scene asset with `ctx.document:asset("Clip", 1)`. Indices start at one. The binding stores its persistent ID, and `asset:index()` gives its current index. A tagged node snapshot from `ctx.document:nodes(tag)` also carries a callback-scoped `object` handle. A bound light's `light:node()` returns its evaluated node snapshot once the light has been published.
 
 Reading a missing or unbound target returns `nil, diagnostic`. The diagnostic identifies the component type, field, owning node ID, and expected target type. Binary version 3 `.fndoc` files store component instances and typed references independently of Lua. Opening versions 1 and 2 yields no script components. Appending a document remaps its internal references to the new copies. [Document codec](Document.cpp) · [Package tests](Tests/ScriptPackage.cpp)
@@ -340,6 +342,7 @@ Register at load time. The optional `open` flag controls initial visibility. Set
 | `ui:menu_bar(fn)`, `header(label [, forceOpen])` | Draw a menu bar or a collapsible section. The header returns whether its contents are visible. |
 | `ui:button(label [, width, selected])`, `selectable(label, selected [, width])` | Return true on activation. |
 | `ui:combo(label, choices, index [, width])` | Pass an array of nonempty labels and a one-based index. Returns the selected index and a change flag. |
+| `ui:object_picker(label, current_id [, options])` | Returns a node's document ID and a change flag. Pass `nil` or `0` for an unset field. By default all live scene nodes are eligible. `options.candidates` limits both search and viewport picking to an array of IDs or `{id = …}` rows. `options.none = "Automatic"` adds a clear choice returning `0`. `options.width` sets the field width. |
 | `ui:checkbox(label, value)` | Returns the new value and a change flag. |
 | `ui:drag_number(label, value [, speed, min, max, width, integerFormat])`, `slider_number(label, value, min, max [, width, integerFormat])` | Return value, changed, activated and deactivated. Supply both drag bounds or omit both. |
 | `ui:canvas(id [, {width, height}], fn)` | Fill remaining space along unspecified axes. Draw inside `fn(c)`. Panel and canvas handles expire when their respective callbacks return. |
@@ -490,22 +493,83 @@ return {
 | `seek(seconds)`, `phase(value)` | Clamp to the motion range, cancel the transition and hold the resulting pose. |
 | `crossfade(clip, seconds [, phase])` | Advance both motions and fade over the requested duration. An interrupted transition starts from its blended pose. |
 | `blend({{idle, 1-t}, {walk, t}})` | Normalize positive weights and synchronize takes at the current phase. The weighted duration controls the cycle. |
+| `parameter(name [, value])` | Read or set a branch value in [0, 1] while preserving normalized phase. |
+| `tree()` | Resume the authored tree at the current phase after playing or blending other clips. |
+| `layer(name [, weight])` | Read or set one layer's weight in [0, 1]. |
+| `mask(name, bone, weight [, children])` | Set a rule on a joint handle. Children inherit by default. Pass nil for weight to remove a rule, or nil for bone to clear the mask. |
 | `bone(node)` | Return a joint handle for this hierarchy or `nil, diagnostic`. Its `position()` returns world x, y and z. |
 
 Gameplay clips use typed handles. A take shared by two actors resolves to each actor's bound copy, including in portable and cooked scenes. A missing binding fails before changing the active motion. Unkeyed channels contribute their rest values during a blend. Timeline applies its strips in order over the gameplay pose. Each strip takes over only its keyed channels at its influence. When a cue releases a channel the Animator's current pose is already available. Markers can request explicit state changes through a behaviour.
 
 [Playback and Lua controls](Animator.cpp) · [Pose mixer](Scene.cpp) · [Runtime tests](Tests/Timeline.cpp)
 
-##### IK design
+##### Blend trees, layers and masks
 
-Expose constraints through the Animator on the rig root. Keep native solvers separate from the playback clocks. Lua behaviours choose targets, poles and weights in `late_update`, after Animator sampling, Timeline overrides and Jolt movement. A constraint pass can then solve against that combined pose and update affected descendants before skinning. Body and clothing read the same solved joints through their Armatures. The passive Animator on a Timeline-driven rig can also host constraints.
+Select a rig and open **Animator → Edit Blend Tree, Layers & IK** in Object properties. The [Animator panel](Data/Packages/Animator/editor.lua) is also available from Window. **Apply** saves the draft in one undo step. **Revert** discards it. Apply before switching actors.
 
-Start with a two-bone reach and an aim constraint. Use a pole to select the bend plane, clamp unreachable targets, preserve bone lengths and blend rotations by weight. A cinematic can fade the weight to zero to keep an authored hand pose. Constraints must never feed corrections back into rest transforms or the next tick's input pose.
+- **Blend Tree** replaces the initial clip when present. Click a leaf to choose a take or split it into two motions. Click a branch to name its parameter and change the balance. Zero selects A, one selects B. A leaf's weight is the product of branch weights along its path. The diagram shows these authored weights. Drag the background to pan. **Use initial clip** clears the tree.
+- **Layers** apply from top to bottom after the base mix, before Timeline. They sample the same normalized phase as the base. If there is no base, the first layer sets the cycle duration. Override interpolates keyed channels. Additive adds local position and scale deltas and composes the weighted local rotation delta. Choose rest pose for a pose offset or first frame to subtract a clip's starting pose.
+- An empty mask affects all keyed channels. Once a bone is listed, uncovered channels have zero weight. A more specific rule can exclude a child from an inherited branch. The layer and bone weights multiply. Each actor has independent runtime settings. Changes during Play leave the authored scene intact.
+
+For example, name a branch Speed, create an additive layer named Reach, and expose a Node field named shoulder in a Lua Behaviour.
+
+```lua
+local actor = assert(game.animator(self.node))
+actor:parameter("Speed", 0.65)
+actor:layer("Reach", 0.8)
+actor:mask("Reach", assert(actor:bone(self.shoulder)), 1, true)
+```
+
+Editor scripts can read a copy using `ctx.object:mixer()` and submit it with `tx:set_mixer(ctx.object, settings)` inside a document edit. The tree is a preorder list of parameter/value branches and clip ID leaves. Every branch has two children. Each layer holds a name, clip ID, weight, additive and first_frame flags, and a mask of bone ID, weight and children entries. The editor accepts up to 32 leaves and 32 layers per Animator.
+
+##### Inverse kinematics
+
+Select the rig and open **Animator → Edit Blend Tree, Layers & IK → IK**. Add a **two-bone IK** constraint, choose a hand or foot as the tip and assign a target node. The two parent joints form the rest of the chain. Open a node field and type part of its name. Enter chooses the first match. Alternatively, click the eyedropper and click the object in a viewport. Temporary rings mark eligible joints and empty transforms. The rig stays selected. A miss lets you retry. Escape or right-click cancels. A pole node sets the bend direction. Automatic mode uses the incoming bend plane and falls back to a perpendicular direction for a straight chain. **Add aim** rotates a joint so its chosen local axis points toward the target. Use **Apply** to save the constraints together. Edit preview evaluates them after Timeline. In Game they run after the base mix, layers, Timeline, physics and all `late_update` callbacks.
+
+The [native solver](IK.cpp) captures every node target before the first constraint runs. It processes constraints in list order, updating descendant transforms and preserving physics-owned transforms. The resulting pose feeds all Armatures and views. Weight zero releases the chain. Partial weights interpolate local rotations from the current tick's incoming pose. An unreachable two-bone target clamps to the nearest reachable distance. The solver requires three consecutive joints, nonzero link lengths and uniform scale magnitude on the upper joint. A scaled or rotated character placement is supported. Solves skip invalid geometry and chains containing physics-owned joints.
+
+Enable **Lua gizmos** in the viewport and select the rig, a joint, the target or the pole. Gray shows the input pose, cyan shows the solved chain, yellow connects the bend to its pole, and the target cross turns red outside the reach envelope. The [Animator package](Data/Packages/Animator/editor.lua) draws read-only guides through `g:ik()` and `g:polyline()`. No viewport drag handles are needed.
+
+A Lua Behaviour can control an authored constraint by name. For example, create a two-bone constraint called Foot and assign the tip node to the Behaviour's foot field.
+
+```lua
+local game = require("foundation")
+return {
+    fields = {foot = {type="Node"}},
+    start = function(self)
+        self.leg = assert(game.animator(self.node):ik("Foot"))
+    end,
+    late_update = function(self, dt)
+        local x, y, z = game.position(self.foot)
+        local hx, hy, hz = game.raycast(x, y + 0.3, z, 0, -1, 0, 0.8, "static")
+        if hx then
+            self.leg:target(hx, hy + 0.05, hz)
+            self.leg:weight(1)
+        else
+            self.leg:weight(0)
+        end
+    end
+}
+```
+
+| Runtime API | Effect |
+| --- | --- |
+| `actor:ik(name)` | Find an authored constraint by name. Returns nil if missing. |
+| `actor:two_bone(upper, middle, tip)` | Create or reuse a Play-only reach constraint from three checked bone handles. |
+| `actor:aim(bone [, x, y, z])` | Create or reuse a Play-only aim constraint. The default local axis is +Z. |
+| `constraint:target(node)`, `:target(x, y, z)` | Follow a live Node or use a fixed world point. Passing nil disables the target. |
+| `constraint:pole(node)`, `:pole(x, y, z)` | Set a two-bone bend guide. Passing nil restores automatic bending. |
+| `constraint:weight([value])`, `:reachable()` | Read or set a weight in [0, 1]. Reachability describes the most recent solve, or nil if skipped. |
+| `game.position(node)` | Read world X, Y and Z. |
+| `game.raycast(x, y, z, dx, dy, dz, distance [, group])` | Return hit XYZ, normal XYZ, Node ID and hit distance, or nil on a miss. Groups are static, moving and all (default). |
 
 - [x] Add per-rig Animator playback, typed Clip fields and script-controlled transitions.
+- [x] Author nested blend trees, additive and override layers, and per-joint masks in Lua. Check the mixer in Play, portable documents and cooked scenes.
 - [x] Mix synchronized gameplay clips and verify independent actors, Timeline takeover and release in Play and cooked scenes.
 - [x] Add checked joint references, world position queries and a post-physics `late_update` callback.
-- [ ] Add vector and quaternion operations, filtered Jolt raycasts, two-bone and aim solvers and per-constraint weights. Publish the final solved pose once for all views. [Gameplay callbacks](Gameplay.cpp) · [Jolt queries](../Source/Physics/JoltPhysicsWorld.hpp)
+- [x] Add filtered Jolt raycasts, two-bone and aim solvers and per-constraint weights. Publish the final solved pose once for all views. [Gameplay callbacks](Gameplay.cpp) · [Jolt queries](../Source/Physics/JoltPhysicsWorld.hpp)
+
+- [ ] Expose general-purpose vector and quaternion operations to gameplay scripts. IK currently accepts coordinate triples.
 
 #### 4. Prove it in Character Playground
 

@@ -184,6 +184,7 @@ namespace Editor
         double focusHoverStart{-1};
         int pickX{-1}, pickY{}, pressedGizmoNode{-1};
         PickMode pickMode{PickMode::Single};
+        uint64_t pickerTicket{}, pressedPickerTicket{};
         struct AssetDrop
         {
             uint64_t document{};
@@ -201,6 +202,7 @@ namespace Editor
             pickX = -1;
             pickSubmitted = false;
             pickMode = PickMode::Single;
+            pickerTicket = 0;
         }
         Vector<RHIDeviceScopedHandle<RHIBuffer>> selectionUploads{GLOBAL_ALLOC};
         uint64_t selectionAddress{};

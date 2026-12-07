@@ -147,6 +147,20 @@ namespace Editor
         for (auto& c : scene.components)
         {
             reserve(c.timeline.sequence);
+            for (auto& k : c.mixer.constraints)
+            {
+                reserve(k.joint);
+                reserve(k.target);
+                reserve(k.pole);
+            }
+            for (auto& n : c.mixer.tree)
+                reserve(n.clip);
+            for (auto& l : c.mixer.layers)
+            {
+                reserve(l.clip);
+                for (auto& b : l.mask)
+                    reserve(b.bone);
+            }
             for (auto& b : c.bones)
             {
                 reserve(b.source);
@@ -378,6 +392,20 @@ namespace Editor
                 remap(b.target);
             }
             remap(c.timeline.sequence);
+            for (auto& k : c.mixer.constraints)
+            {
+                remap(k.joint);
+                remap(k.target);
+                remap(k.pole);
+            }
+            for (auto& n : c.mixer.tree)
+                remap(n.clip);
+            for (auto& l : c.mixer.layers)
+            {
+                remap(l.clip);
+                for (auto& b : l.mask)
+                    remap(b.bone);
+            }
             for (auto& slot : c.timeline.slots)
             {
                 remap(slot.source);
@@ -560,6 +588,7 @@ namespace Editor
                 scene.components[c.index].fields.clear();
                 scene.components[c.index].bones.clear();
                 scene.components[c.index].timeline = {};
+                scene.components[c.index].mixer = {};
             }
             Transfer(reader, c.section, scene, c.index);
             CHECK(reader.Done());

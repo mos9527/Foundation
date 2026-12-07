@@ -44,6 +44,51 @@ namespace Editor
     {
         uint64_t source{}, target{};
     };
+    // Preorder binary tree. Each parameter node blends its next two subtrees in [0, 1].
+    struct BlendNode
+    {
+        String parameter;
+        float value{.5f};
+        uint64_t clip{};
+    };
+    struct BoneWeight
+    {
+        uint64_t bone{};
+        float weight{1};
+        bool children{true};
+    };
+    struct AnimationLayer
+    {
+        String name;
+        uint64_t clip{};
+        float weight{1};
+        bool additive{}, firstFrame{};
+        std::vector<BoneWeight> mask;
+    };
+    struct IKSettings
+    {
+        String name;
+        uint64_t joint{}, target{}, pole{};
+        int axis{}; // 0 reaches with the two parent bones, 1..6 aim along +X,-X,+Y,-Y,+Z,-Z.
+        float weight{1};
+    };
+    struct IKConstraint
+    {
+        String name;
+        uint64_t owner{};
+        int root{-1}, middle{-1}, tip{-1}, target{-1}, pole{-1};
+        float3 axis{}, point{}, bend{};
+        float weight{1};
+        bool enabled{}, usePole{}, sampled{}, reachable{};
+        float3 start{}, beforeMid{}, beforeEnd{}, afterMid{}, afterEnd{};
+        std::vector<int> affected;
+    };
+    struct AnimatorSettings
+    {
+        std::vector<BlendNode> tree;
+        std::vector<AnimationLayer> layers;
+        std::vector<IKSettings> constraints;
+    };
     struct ScriptComponent
     {
         uint64_t documentID{}, owner{};
@@ -51,6 +96,7 @@ namespace Editor
         std::vector<ScriptField> fields;
         String scriptAsset, scriptName, scriptSource;
         TimelineSettings timeline;
+        AnimatorSettings mixer;
         std::vector<BoneBinding> bones; // Armature overrides, including intermediate transforms.
         String armatureIssue; // Derived on document changes.
         int armatureAnimator{-1}; // Resolved from the bound root, including remapped skeletons.
@@ -106,6 +152,14 @@ namespace Editor
     {
         int clip;
         float time, influence;
+        enum class Mode
+        {
+            Base,
+            Override,
+            Additive,
+            FromFirst
+        } mode{Mode::Base};
+        std::span<const float> mask{}; // Compiled per clip channel. Empty means full coverage.
     };
 
     struct SceneData : Asset::SceneContents
@@ -126,9 +180,16 @@ namespace Editor
         std::vector<int> poseSlots; // Node to pose entry, -1 for scene transforms or missingAnimator.
         int AnimatorFor(int node) const;
         void ResolveAnimators();
+        std::vector<IKConstraint> constraints; // Play or preview instance, never serialized.
+        const char* BindIK(uint64_t owner, const IKSettings& source, IKConstraint* out) const;
+        void ResolveIK();
+        void SolveIK(std::span<const uint8_t> simulated = {});
         void MigrateAnimators();
         int ClipForRoot(uint64_t root, int source) const;
         int AnimatorClip(uint64_t owner, int source) const;
+        // Pass owner zero while opening a document so missing asset references can be repaired.
+        const char* MixerError(uint64_t owner, const AnimatorSettings& mixer) const;
+        void CompileMask(int clip, std::span<const BoneWeight> mask, std::vector<float>& weights) const;
         void PropagateTransforms();
         // Native reference path, also used for initial poses on import workers.
         void Evaluate(float seconds, int soloClip = -1);

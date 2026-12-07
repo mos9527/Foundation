@@ -1,6 +1,22 @@
 local gui = require("foundation.editor.ui")
 local old_ui, old_canvas, old_image
 gui.panel("test", "Immediate UI", function(ctx, ui)
+    if phase:sub(1, 4) == "pick" then
+        assert(not ctx.document:object(0) and not ctx.document:object(999))
+        assert(ctx.document:object(101):id() == 101)
+        local options = {width=200, none="Automatic", candidates={101, {id=102}}}
+        if phase == "pick_all" then options.candidates = nil end
+        if phase == "pick_removed" then options.candidates = {102} end
+        local id, changed = ui:object_picker("Target", 0, options)
+        if phase == "pick_result" then
+            assert(changed and id == 101)
+        elseif phase == "pick_search" then
+            assert(changed and id == 102)
+        else
+            assert(not changed and id == 0)
+        end
+        return
+    end
     if old_ui then
         assert(not pcall(function() old_ui:text("expired") end))
         assert(not pcall(function() old_canvas:size() end))

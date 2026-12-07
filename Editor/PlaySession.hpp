@@ -97,6 +97,16 @@ namespace Editor
         };
         struct Animator
         {
+            struct Layer
+            {
+                AnimationLayer settings;
+                int clip;
+                std::vector<float> weights;
+            };
+            std::vector<BlendNode> tree;
+            std::vector<Layer> layers;
+            bool usingTree{};
+            void MixTree(const SceneData& scene);
             Motion current, outgoing, pending;
             std::vector<ClipSample> interrupted;
             double speed{1}, fade{}, elapsed{};
@@ -115,6 +125,10 @@ namespace Editor
         static int NodeAnimator(lua_State* L);
         static int BonePosition(lua_State* L);
         static int ControlAnimator(lua_State* L);
+        static int ControlIK(lua_State* L);
+        static int NodePosition(lua_State* L);
+        static int RayCast(lua_State* L);
+        std::vector<uint8_t> simulated;
         static void PushClip(lua_State* L, uint64_t id);
         static int NodeTimeline(lua_State* L);
         static int ControlTimeline(lua_State* L);

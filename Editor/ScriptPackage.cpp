@@ -193,6 +193,21 @@ namespace Editor
             auto& host = Active(L, selectionType);
             return ComponentOf(L, host, NodeID(*host.context, host.context->selected));
         }
+        static int ObjectByID(lua_State* L)
+        {
+            auto& host = Active(L, documentType);
+            auto id = uint64_t(luaL_checkinteger(L, 2));
+            if (id && LiveNode(host, id))
+                Push(L, objectType, ObjectRef{host.invocation, id});
+            else
+                lua_pushnil(L);
+            return 1;
+        }
+        static int ObjectIdentity(lua_State* L)
+        {
+            lua_pushinteger(L, lua_Integer(ObjectID(L, 1)));
+            return 1;
+        }
         static int ObjectComponent(lua_State* L)
         {
             auto& host = Active(L, objectType);
@@ -369,6 +384,45 @@ namespace Editor
             Push(L, objectType, ObjectRef{host.invocation, nodes[start].node.documentID});
             return 1;
         }
+        static int IKGuides(lua_State* L)
+        {
+            auto& host = Active(L, gizmoType);
+            auto& ctx = *host.context;
+            auto& scene = ctx.scene;
+            lua_newtable(L);
+            int count = 0;
+            for (auto& k : scene.constraints)
+            {
+                if (!k.sampled || ctx.selected < 0 ||
+                    (scene.AnimatorFor(ctx.selected) != scene.AnimatorFor(k.root) && ctx.selected != k.target &&
+                     ctx.selected != k.pole))
+                    continue;
+                lua_newtable(L);
+                auto point = [&](const char* name, float3 p)
+                {
+                    ScriptScene::PushPosition(L, p);
+                    lua_setfield(L, -2, name);
+                };
+                point("root", k.start);
+                point("target", k.point);
+                point("before", k.beforeEnd);
+                point("tip", k.afterEnd);
+                if (k.middle >= 0)
+                {
+                    point("elbow", k.afterMid);
+                    point("before_elbow", k.beforeMid);
+                    if (k.usePole)
+                        point("pole", k.bend);
+                }
+                lua_pushboolean(L, k.reachable);
+                lua_setfield(L, -2, "reachable");
+                lua_pushnumber(L, k.weight);
+                lua_setfield(L, -2, "weight");
+                lua_rawseti(L, -2, ++count);
+            }
+            return 1;
+        }
+
         static int Polyline(lua_State* L)
         {
             auto& host = Active(L, gizmoType);
@@ -404,6 +458,262 @@ namespace Editor
             writes.push_back({ref, float(power)});
             return 0;
         }
+        static int Mixer(lua_State* L)
+        {
+            auto& host = Host(L);
+            auto owner = ObjectID(L, 1);
+            auto* component = FindComponent(host, owner, "Animator");
+            if (!component)
+                return 0;
+            auto& scene = host.context->scene;
+            auto* settings = &component->mixer;
+            for (auto& edit : host.edits)
+                for (auto& write : edit.mixers)
+                    if (write.component == component->documentID)
+                        settings = &write.settings;
+            auto integer = [&](const char* key, uint64_t value)
+            {
+                lua_pushinteger(L, lua_Integer(value));
+                lua_setfield(L, -2, key);
+            };
+            auto number = [&](const char* key, float value)
+            {
+                lua_pushnumber(L, value);
+                lua_setfield(L, -2, key);
+            };
+            auto flag = [&](const char* key, bool value)
+            {
+                lua_pushboolean(L, value);
+                lua_setfield(L, -2, key);
+            };
+            auto text = [&](const char* key, const String& value)
+            {
+                lua_pushstring(L, value.c_str());
+                lua_setfield(L, -2, key);
+            };
+            lua_newtable(L);
+            integer("id", component->documentID);
+            integer("generation", host.context->generation);
+            lua_newtable(L);
+            int count = 0;
+            for (int i : scene.order)
+            {
+                auto& n = scene.nodes[i];
+                if (n.documentID == owner)
+                {
+                    lua_pushstring(L, n.name.c_str());
+                    lua_setfield(L, -3, "name");
+                }
+                int root = scene.AnimatorFor(i);
+                if (!n.joint || root < 0 || scene.nodes[root].documentID != owner)
+                    continue;
+                lua_newtable(L);
+                integer("id", n.documentID);
+                text("name", n.name);
+                if (n.parent >= 0 && scene.nodes[n.parent].joint)
+                {
+                    int upper = scene.nodes[n.parent].parent;
+                    if (upper >= 0 && scene.AnimatorFor(upper) == root && scene.nodes[upper].joint)
+                    {
+                        text("upper", scene.nodes[upper].name);
+                        text("middle", scene.nodes[n.parent].name);
+                    }
+                }
+                lua_rawseti(L, -2, ++count);
+            }
+            lua_setfield(L, -2, "bones");
+            lua_newtable(L);
+            count = 0;
+            for (size_t i = 0; i < scene.clips.size(); ++i)
+                if (scene.AnimatorClip(owner, int(i)) == int(i))
+                {
+                    lua_newtable(L);
+                    integer("id", scene.clips[i].documentID);
+                    text("name", scene.clips[i].name);
+                    lua_rawseti(L, -2, ++count);
+                }
+            lua_setfield(L, -2, "clips");
+            lua_newtable(L);
+            count = 0;
+            for (auto& n : settings->tree)
+            {
+                lua_newtable(L);
+                if (n.parameter.empty())
+                    integer("clip", n.clip);
+                else
+                {
+                    text("parameter", n.parameter);
+                    number("value", n.value);
+                }
+                lua_rawseti(L, -2, ++count);
+            }
+            lua_setfield(L, -2, "tree");
+            lua_newtable(L);
+            count = 0;
+            for (auto& l : settings->layers)
+            {
+                lua_newtable(L);
+                text("name", l.name);
+                integer("clip", l.clip);
+                number("weight", l.weight);
+                flag("additive", l.additive);
+                flag("first_frame", l.firstFrame);
+                lua_newtable(L);
+                int j = 0;
+                for (auto& b : l.mask)
+                {
+                    lua_newtable(L);
+                    integer("bone", b.bone);
+                    number("weight", b.weight);
+                    flag("children", b.children);
+                    lua_rawseti(L, -2, ++j);
+                }
+                lua_setfield(L, -2, "mask");
+                lua_rawseti(L, -2, ++count);
+            }
+            lua_setfield(L, -2, "layers");
+            lua_newtable(L);
+            count = 0;
+            for (auto& k : settings->constraints)
+            {
+                lua_newtable(L);
+                text("name", k.name);
+                integer("joint", k.joint);
+                integer("target", k.target);
+                integer("pole", k.pole);
+                integer("axis", k.axis);
+                number("weight", k.weight);
+                lua_rawseti(L, -2, ++count);
+            }
+            lua_setfield(L, -2, "ik");
+            if (lua_toboolean(L, 2))
+            {
+                lua_newtable(L);
+                count = 0;
+                for (int i : scene.order)
+                {
+                    auto& node = scene.nodes[i];
+                    lua_newtable(L);
+                    integer("id", node.documentID);
+                    text("name", node.name);
+                    lua_rawseti(L, -2, ++count);
+                }
+                lua_setfield(L, -2, "nodes");
+            }
+            return 1;
+        }
+
+        static int SetMixer(lua_State* L)
+        {
+            auto& host = Active(L, txType);
+            auto owner = ObjectID(L, 2);
+            auto* c = FindComponent(host, owner, "Animator");
+            if (!c)
+                return luaL_error(L, "Add an Animator first");
+            luaL_checktype(L, 3, LUA_TTABLE);
+            auto& mixer = host.mixerScratch;
+            mixer = {};
+            auto get = [&](const char* key)
+            {
+                lua_pushstring(L, key);
+                return lua_rawget(L, -2);
+            };
+            auto id = [&](const char* key)
+            {
+                get(key);
+                auto v = luaL_checkinteger(L, -1);
+                lua_pop(L, 1);
+                return uint64_t(v);
+            };
+            auto value = [&](const char* key)
+            {
+                get(key);
+                float v = float(luaL_checknumber(L, -1));
+                lua_pop(L, 1);
+                return v;
+            };
+            auto flag = [&](const char* key)
+            {
+                get(key);
+                luaL_checktype(L, -1, LUA_TBOOLEAN);
+                bool v = lua_toboolean(L, -1);
+                lua_pop(L, 1);
+                return v;
+            };
+            auto list = [&](const char* key, size_t limit, auto append)
+            {
+                get(key);
+                luaL_checktype(L, -1, LUA_TTABLE);
+                size_t count = lua_rawlen(L, -1);
+                if (count > limit)
+                    luaL_error(L, "Too many entries in %s", key);
+                for (size_t i = 1; i <= count; ++i)
+                {
+                    lua_rawgeti(L, -1, i);
+                    luaL_checktype(L, -1, LUA_TTABLE);
+                    append();
+                    lua_pop(L, 1);
+                }
+                lua_pop(L, 1);
+            };
+            lua_settop(L, 3);
+            list("tree", 63,
+                 [&]
+                 {
+                     auto& n = mixer.tree.emplace_back();
+                     if (get("parameter") == LUA_TNIL)
+                     {
+                         lua_pop(L, 1);
+                         n.clip = id("clip");
+                     }
+                     else
+                     {
+                         n.parameter = Name(L, -1);
+                         lua_pop(L, 1);
+                         n.value = value("value");
+                     }
+                 });
+            list("layers", 32,
+                 [&]
+                 {
+                     auto& l = mixer.layers.emplace_back();
+                     get("name");
+                     l.name = Name(L, -1);
+                     lua_pop(L, 1);
+                     l.clip = id("clip");
+                     l.weight = value("weight");
+                     l.additive = flag("additive");
+                     l.firstFrame = flag("first_frame");
+                     list("mask", host.context->scene.nodes.size(),
+                          [&] { l.mask.push_back({id("bone"), value("weight"), flag("children")}); });
+                 });
+            bool hasIK = get("ik") != LUA_TNIL;
+            lua_pop(L, 1);
+            if (hasIK)
+                list("ik", 64,
+                     [&]
+                     {
+                         auto& k = mixer.constraints.emplace_back();
+                         get("name");
+                         k.name = Name(L, -1);
+                         lua_pop(L, 1);
+                         k.joint = id("joint");
+                         k.target = id("target");
+                         k.pole = id("pole");
+                         auto axis = id("axis");
+                         if (axis > 6)
+                             luaL_error(L, "Invalid aim axis");
+                         k.axis = int(axis);
+                         k.weight = value("weight");
+                     });
+            else
+                mixer.constraints = c->mixer.constraints;
+            if (auto issue = host.context->scene.MixerError(owner, mixer))
+                return luaL_error(L, "%s", issue);
+            host.edits.back().mixers.push_back({c->documentID, std::move(mixer)});
+            return 0;
+        }
+
         static int EditDocument(lua_State* L)
         {
             auto& host = Active(L, documentType);
@@ -947,29 +1257,42 @@ namespace Editor
             }
             lua_pushcfunction(L, Print);
             lua_setglobal(L, "print");
-            static const luaL_Reg
-                animation[] = {{"snapshot", Animation<TimelineView::Snapshot>},
-                               {"roots", Animation<TimelineView::Roots>},
-                               {"channels", Animation<TimelineView::Channels>},
-                               {"select", Animation<TimelineView::Select>},
-                               {"edit", Animation<TimelineView::Write>},
-                               {"skeleton", Animation<TimelineView::Skeleton>},
-                               {}},
-                selection[] = {{"component", Component}, {"position", Position}, {}},
-                document[] = {{"edit", EditDocument}, {"nodes", Nodes}, {"asset", Asset}, {}},
-                light[] = {{"get", ReadLight}, {"node", LightNode}, {}}, component[] = {{"get", GetField}, {}},
-                asset[] = {{"index", Index}, {}},
-                tx[] = {{"get", Get}, {"set", Set}, {"create_node", CreateNode}, {"add_component", AddComponent}, {}},
-                object[] = {{"child_with_tag", ChildWithTag}, {"component", ObjectComponent}, {}},
-                services[] = {{"find", FindService}, {}},
-                transport[] = {{"time", Time},   {"seek", Seek},       {"play", Play},       {"pause", Pause}, {"stop", Stop},
-                               {"range", Range}, {"playing", Playing}, {"looping", Looping}, {}},
-                ui[] = {{"text", Text},
-                        {"command", CommandButton},
-                        {"property", PropertyControl},
-                        {"distance_slider", DistanceControl},
-                        {}},
-                gizmo[] = {{"polyline", Polyline}, {}};
+            static const luaL_Reg animation[] = {{"snapshot", Animation<TimelineView::Snapshot>},
+                                                 {"roots", Animation<TimelineView::Roots>},
+                                                 {"channels", Animation<TimelineView::Channels>},
+                                                 {"select", Animation<TimelineView::Select>},
+                                                 {"edit", Animation<TimelineView::Write>},
+                                                 {"skeleton", Animation<TimelineView::Skeleton>},
+                                                 {}},
+                                  selection[] = {{"component", Component}, {"position", Position}, {}},
+                                  document[] = {{"object", ObjectByID},
+                                                {"edit", EditDocument},
+                                                {"nodes", Nodes},
+                                                {"asset", Asset},
+                                                {}},
+                                  light[] = {{"get", ReadLight}, {"node", LightNode}, {}},
+                                  component[] = {{"get", GetField}, {}}, asset[] = {{"index", Index}, {}},
+                                  tx[] = {{"set_mixer", SetMixer},
+                                          {"get", Get},
+                                          {"set", Set},
+                                          {"create_node", CreateNode},
+                                          {"add_component", AddComponent},
+                                          {}},
+                                  object[] = {{"id", ObjectIdentity},
+                                              {"mixer", Mixer},
+                                              {"child_with_tag", ChildWithTag},
+                                              {"component", ObjectComponent},
+                                              {}},
+                                  services[] = {{"find", FindService}, {}},
+                                  transport[] = {{"time", Time},       {"seek", Seek},       {"play", Play},
+                                                 {"pause", Pause},     {"stop", Stop},       {"range", Range},
+                                                 {"playing", Playing}, {"looping", Looping}, {}},
+                                  ui[] = {{"text", Text},
+                                          {"command", CommandButton},
+                                          {"property", PropertyControl},
+                                          {"distance_slider", DistanceControl},
+                                          {}},
+                                  gizmo[] = {{"polyline", Polyline}, {"ik", IKGuides}, {}};
             Type(L, animationType, animation);
             Type(L, selectionType, selection);
             Type(L, documentType, document);
@@ -1267,7 +1590,9 @@ namespace Editor
                 if (c->type == "Armature")
                     c->bones = std::move(write.bones);
             }
-            if (!edit.added.empty() || !edit.fields.empty())
+            for (auto& write : edit.mixers)
+                ByID(ctx.scene.components, write.component)->mixer = std::move(write.settings);
+            if (!edit.added.empty() || !edit.fields.empty() || !edit.mixers.empty())
                 fields |= Fields(Section::Components);
             if (fields)
                 history.Commit(ctx.scene, edit.label.c_str(), fields);
@@ -1396,13 +1721,17 @@ namespace Editor
             auto* package = Find(PackageID::Timeline);
             std::string error;
             if (package && package->EvaluateTimeline(scene, time, soloClip, error, players, dt))
+            {
+                scene.SolveIK();
                 return true;
+            }
             if (!error.empty())
                 LOG(Editor, LogError, "Timeline preview stopped: {}", error);
         }
         // Keep authored transforms editable even when the Lua scheduler is unavailable.
         scene.SamplePose({});
         scene.PropagateTransforms();
+        scene.SolveIK();
         return scene.clips.empty() && scene.tracks.empty();
     }
 } // namespace Editor

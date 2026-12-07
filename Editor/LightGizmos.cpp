@@ -82,7 +82,7 @@ namespace Editor
         view.lightGizmos.clear();
         const float2 renderScale{float(view.displayExtent.x) / size.x, float(view.displayExtent.y) / size.y};
         view.gizmoLineWidth = renderScale.y;
-        if (!showLights && !showCameras && !showVolumes)
+        if (!showLights && !showCameras && !showVolumes && !objectPicker.Active())
             return -1;
         auto* draw = ImGui::GetWindowDrawList();
         const auto projection = view.ubo.cameraProjection;
@@ -291,7 +291,56 @@ namespace Editor
                     auto aspect = source.extent.y ? float(source.extent.x) / source.extent.y : size.x / size.y;
                     drawCamera(pose, camera, aspect, -1, id == focused);
                 }
-        if (hit >= 0)
+        if (objectPicker.Active())
+        {
+            // The ID buffer cannot hit empty transforms or joints inside a skinned mesh.
+            std::vector<bool> represented(scene->nodes.size());
+            auto mark = [&](const auto& entries)
+            {
+                for (const auto& entry : entries)
+                    represented[entry.node] = true;
+            };
+            mark(scene->instances);
+            mark(scene->lights);
+            mark(scene->cameras);
+            mark(scene->volumes);
+            if (hit >= 0 && !objectPicker.Allows(scene->nodes[hit].documentID))
+                hit = -1;
+            float best = hit >= 0 ? 0.f : UI::Pixels(8);
+            ImVec2 highlight{};
+            bool marker = false;
+            for (int i : scene->order)
+            {
+                auto& node = scene->nodes[i];
+                if (!node.visible || (!node.joint && represented[i]) || !objectPicker.Allows(node.documentID))
+                    continue;
+                ImVec2 point;
+                if (!projectLight(float3(node.world[3]), point))
+                    continue;
+                draw->AddCircle(point, UI::Pixels(4), IM_COL32(0, 0, 0, 190), 12, UI::Pixels(3));
+                draw->AddCircle(point, UI::Pixels(4), ImGui::GetColorU32(ImGuiCol_Text), 12, UI::Pixels(1.5f));
+                auto mouse = ImGui::GetIO().MousePos;
+                float d = std::hypot(mouse.x - point.x, mouse.y - point.y);
+                if (hovered && d < best)
+                {
+                    best = d;
+                    hit = i;
+                    highlight = point;
+                    marker = true;
+                }
+            }
+            if (marker)
+                draw->AddCircleFilled(highlight, UI::Pixels(5), ImGui::GetColorU32(ImGuiCol_CheckMark));
+            if (hovered)
+            {
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                const char* hint = objectPicker.rejected ? "No eligible object here. Try again." : "Pick an object";
+                if (hit >= 0)
+                    hint = scene->nodes[hit].name.c_str();
+                ImGui::SetTooltip("%s\nEsc or right-click to cancel", hint);
+            }
+        }
+        else if (hit >= 0)
             ImGui::SetTooltip("%s", scene->nodes[hit].name.c_str());
         return hit;
     }

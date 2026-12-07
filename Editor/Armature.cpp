@@ -158,6 +158,7 @@ namespace Editor
     void SceneData::ResolveArmatures()
     {
         ResolveAnimators();
+        ResolveIK();
         if (skins.empty())
             return;
         std::unordered_map<uint64_t, int> live;

@@ -91,6 +91,40 @@ namespace Editor::DocumentIO
                 if (c.type == "Armature")
                     Extension(a, "bones", !c.bones.empty(),
                               [&] { a.list(c.bones, [&](BoneBinding& b) { DOC_VALUES(b.source, b.target); }); });
+                if (c.type == "Animator")
+                    Extension(
+                        a, "mixer", !c.mixer.tree.empty() || !c.mixer.layers.empty() || !c.mixer.constraints.empty(),
+                        [&]
+                        {
+                            a.group("tree",
+                                    [&]
+                                    {
+                                        a.list(c.mixer.tree,
+                                               [&](BlendNode& n) { DOC_VALUES(n.parameter, n.value, n.clip); });
+                                    });
+                            a.group("layers",
+                                    [&]
+                                    {
+                                        a.list(c.mixer.layers,
+                                               [&](AnimationLayer& layer)
+                                               {
+                                                   DOC_VALUES(layer.name, layer.clip, layer.weight, layer.additive,
+                                                              layer.firstFrame);
+                                                   a.group("mask",
+                                                           [&]
+                                                           {
+                                                               a.list(layer.mask, [&](BoneWeight& b)
+                                                                      { DOC_VALUES(b.bone, b.weight, b.children); });
+                                                           });
+                                               });
+                                    });
+                            Extension(a, "ik", !c.mixer.constraints.empty(),
+                                      [&]
+                                      {
+                                          a.list(c.mixer.constraints, [&](IKSettings& k)
+                                                 { DOC_VALUES(k.name, k.joint, k.target, k.pole, k.axis, k.weight); });
+                                      });
+                        });
                 if (c.type == "Timeline")
                 {
                     auto& p = c.timeline;

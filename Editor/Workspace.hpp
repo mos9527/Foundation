@@ -97,6 +97,7 @@ namespace Editor
         uint64_t documentGeneration{};
         DocumentHistory history;
         ScriptHost scripts;
+        ObjectPicker objectPicker;
         std::unique_ptr<ScriptPackage> anonymousConsole;
         struct Game
         {
@@ -151,7 +152,7 @@ namespace Editor
         void FocusTimeline(uint64_t player);
         TimelineTransport PreviewTransport() const;
         void ApplyTransport(const TimelineTransport& transport);
-        ScriptContext ScriptState() const;
+        ScriptContext ScriptState();
         String documentPath, editLabel;
         SectionMask editFields{};
         bool suppressDrag{};

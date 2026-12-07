@@ -189,6 +189,82 @@ namespace Editor
             return 1;
         }
 
+        bool Eyedropper(bool active, float size)
+        {
+            if (active)
+                ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_HeaderActive));
+            bool clicked = ImGui::Button("##eyedropper", {size, size});
+            if (active)
+                ImGui::PopStyleColor();
+            ImVec2 a = ImGui::GetItemRectMin();
+            auto p = [&](float x, float y) { return ImVec2(a.x + size * x, a.y + size * y); };
+            auto* draw = ImGui::GetWindowDrawList();
+            auto ink = ImGui::GetColorU32(active ? ImGuiCol_CheckMark : ImGuiCol_Text);
+            float stroke = size * .068f;
+            draw->AddCircleFilled(p(.74f, .26f), size * .108f, ink);
+            draw->AddLine(p(.74f, .26f), p(.55f, .45f), ink, size * .18f);
+            draw->AddLine(p(.41f, .3f), p(.70f, .59f), ink, stroke);
+            draw->AddLine(p(.50f, .40f), p(.22f, .68f), ink, stroke);
+            draw->AddLine(p(.60f, .50f), p(.32f, .78f), ink, stroke);
+            draw->AddLine(p(.22f, .66f), p(.18f, .82f), ink, stroke);
+            draw->AddLine(p(.17f, .82f), p(.34f, .78f), ink, stroke);
+            ImGui::SetItemTooltip("%s", active ? "Cancel picking (Esc)" : "Pick an object in a viewport");
+            return clicked;
+        }
+
+        int ObjectField(lua_State* L)
+        {
+            auto& ui = Active(L, panelType);
+            const auto& ctx = *ui.context;
+            auto* picker = ctx.objectPicker;
+            if (!picker)
+                return luaL_error(L, "object picker unavailable");
+            auto* label = Label(L, 2);
+            uint64_t current = uint64_t(luaL_optinteger(L, 3, 0));
+            const char* none = nullptr;
+            float width = 0;
+            bool restricted = false;
+            ui.choices.clear();
+            // Parse before opening any ImGui scopes. Only document IDs survive a callback.
+            if (!lua_isnoneornil(L, 4))
+            {
+                luaL_checktype(L, 4, LUA_TTABLE);
+                lua_getfield(L, 4, "width");
+                width = Size(L, -1, 0);
+                lua_getfield(L, 4, "none");
+                if (!lua_isnil(L, -1))
+                    none = Label(L, -1);
+                lua_getfield(L, 4, "candidates");
+                restricted = !lua_isnil(L, -1);
+                if (restricted)
+                {
+                    luaL_checktype(L, -1, LUA_TTABLE);
+                    size_t count = lua_rawlen(L, -1);
+                    for (size_t i = 1; i <= count; ++i)
+                    {
+                        lua_rawgeti(L, -1, i);
+                        if (lua_istable(L, -1))
+                        {
+                            lua_pushliteral(L, "id");
+                            lua_rawget(L, -2);
+                            lua_remove(L, -2);
+                        }
+                        auto id = luaL_checkinteger(L, -1);
+                        luaL_argcheck(L, id != 0, 4, "expected nonzero node IDs");
+                        ui.choices.insert(uint64_t(id));
+                        lua_pop(L, 1);
+                    }
+                }
+            }
+            Place(ui);
+            auto value = picker->Draw(ctx, label, current, none, width, restricted ? &ui.choices : nullptr);
+            if (picker->Active() && picker->field == ImGui::GetID(label))
+                ui.pickerTicket = picker->ticket;
+            lua_pushinteger(L, lua_Integer(value));
+            lua_pushboolean(L, value != current);
+            return 2;
+        }
+
         int Combo(lua_State* L)
         {
             auto& ui = Active(L, panelType);
@@ -628,6 +704,154 @@ namespace Editor
         }
     } // namespace
 
+    uint64_t ObjectPicker::Draw(const ScriptContext& ctx, const char* label, uint64_t current, const char* none,
+                                float width, const std::unordered_set<uint64_t>* choices)
+    {
+        auto& scene = ctx.scene;
+        uint64_t value = current;
+        auto allowed = [&](uint64_t id) { return id && (!choices || choices->contains(id)); };
+        auto live = [&](uint64_t id)
+        {
+            if (id)
+                for (int i : scene.order)
+                    if (scene.nodes[i].documentID == id)
+                        return i;
+            return -1;
+        };
+        auto selectedID = size_t(ctx.selected) < scene.nodes.size() ? scene.nodes[ctx.selected].documentID : 0;
+        auto widget = ImGui::GetID(label);
+        auto renew = [&]
+        {
+            frame = ImGui::GetFrameCount();
+            restricted = choices != nullptr;
+            if (choices)
+                candidates = *choices;
+        };
+        bool disabled = ctx.readOnly || (GImGui->CurrentItemFlags & ImGuiItemFlags_Disabled);
+        if (ticket && field == widget)
+        {
+            if (disabled || document != ctx.generation || owner != selectedID || original != current)
+                Cancel();
+            else if (result)
+            {
+                if (allowed(result) && live(result) >= 0)
+                    value = result;
+                Cancel();
+            }
+            else
+                renew();
+        }
+        bool active = Active() && field == widget;
+        auto display = [&](int i)
+        {
+            auto& n = scene.nodes[i];
+            return Format("{}  #{}", n.name.empty() ? "Unnamed" : n.name.c_str(), n.documentID);
+        };
+        int index = live(value);
+        String preview = index >= 0 ? display(index)
+            : value                 ? Format("Missing #{}", value)
+                                    : String(none ? none : "Select object");
+        ImGui::PushID(label);
+        ImGui::BeginGroup();
+        ImGui::BeginDisabled(ctx.readOnly);
+        auto button = ImGui::GetFrameHeight();
+        float total = width ? width * UI::Pixels(1) : ImGui::CalcItemWidth();
+        ImGui::SetNextItemWidth(std::max(2 * button, total - (button + ImGui::GetStyle().ItemInnerSpacing.x)));
+        ImGui::SetNextWindowSizeConstraints({std::max(UI::Pixels(235), total), 0}, {FLT_MAX, FLT_MAX});
+        if (ImGui::BeginCombo("##object", active ? "Pick in viewport..." : preview.c_str()))
+        {
+            if (ImGui::IsWindowAppearing())
+            {
+                search[0] = 0;
+                ImGui::SetKeyboardFocusHere();
+                Cancel();
+            }
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            bool enter = ImGui::InputTextWithHint("##search", "Search by name", search, sizeof(search),
+                                                  ImGuiInputTextFlags_EnterReturnsTrue);
+            bool resetScroll = ImGui::IsItemEdited() || ImGui::IsWindowAppearing();
+            std::vector<int> rows;
+            for (int i : scene.order)
+            {
+                auto& node = scene.nodes[i];
+                if (allowed(node.documentID) &&
+                    (!search[0] ||
+                     ImStristr(node.name.empty() ? "Unnamed" : node.name.c_str(), nullptr, search, nullptr)))
+                    rows.push_back(i);
+            }
+            bool close = false;
+            if (enter && !rows.empty())
+            {
+                value = scene.nodes[rows.front()].documentID;
+                close = true;
+            }
+            ImGui::Separator();
+            if (none && !search[0] && ImGui::Selectable(none, !value))
+                value = 0;
+            auto height = std::clamp(int(rows.size()), 1, 10) * ImGui::GetTextLineHeightWithSpacing();
+            if (ImGui::BeginChild("##matches", {0, height}))
+            {
+                if (resetScroll)
+                    ImGui::SetScrollY(0.f);
+                if (rows.empty())
+                    ImGui::TextDisabled("No matching objects");
+                ImGuiListClipper clipper;
+                clipper.Begin(int(rows.size()));
+                while (clipper.Step())
+                    for (int j = clipper.DisplayStart; j < clipper.DisplayEnd; ++j)
+                    {
+                        int i = rows[j];
+                        auto& n = scene.nodes[i];
+                        ImGui::PushID(i);
+                        auto start = ImGui::GetCursorScreenPos();
+                        if (ImGui::Selectable("##result", n.documentID == value, ImGuiSelectableFlags_NoAutoClosePopups,
+                                              {0, ImGui::GetTextLineHeight()}))
+                        {
+                            value = n.documentID;
+                            close = true;
+                        }
+                        auto line = display(i);
+                        ImGui::GetWindowDrawList()->AddText(start, ImGui::GetColorU32(ImGuiCol_Text), line.c_str());
+                        if (ImGui::IsItemHovered())
+                        {
+                            if (n.parent >= 0)
+                                ImGui::SetTooltip("%s / %s", scene.nodes[n.parent].name.c_str(), line.c_str());
+                            else if (ImGui::CalcTextSize(line.c_str()).x > ImGui::GetItemRectSize().x)
+                                ImGui::SetTooltip("%s", line.c_str());
+                        }
+                        ImGui::PopID();
+                    }
+            }
+            ImGui::EndChild();
+            if (close)
+                ImGui::CloseCurrentPopup();
+            ImGui::EndCombo();
+        }
+        ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
+        if (Eyedropper(active, button))
+        {
+            Cancel();
+            if (!active)
+            {
+                ticket = ++serial;
+                document = ctx.generation;
+                owner = selectedID;
+                original = current;
+                field = widget;
+                renew();
+            }
+        }
+        if (auto end = ImGui::FindRenderedTextEnd(label); end != label)
+        {
+            ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
+            ImGui::TextUnformatted(label, end);
+        }
+        ImGui::EndDisabled();
+        ImGui::EndGroup();
+        ImGui::PopID();
+        return value;
+    }
+
     void ImmediateUI::Install(lua_State* L)
     {
         static const luaL_Reg controls[] = {{"available", Available},
@@ -639,6 +863,7 @@ namespace Editor
                                             {"input_text", InputText},
                                             {"selectable", Selectable},
                                             {"combo", Combo},
+                                            {"object_picker", ObjectField},
                                             {"drag_number", Numeric<false>},
                                             {"slider_number", Numeric<true>},
                                             {"row", Row},
@@ -689,6 +914,7 @@ namespace Editor
             Cancel();
         generation = ctx.generation;
         context = &ctx;
+        pickerTicket = 0;
         focusedID = 0;
         scale = UI::Pixels(1);
         epoch = ++serial;
@@ -697,6 +923,9 @@ namespace Editor
 
     void ImmediateUI::Finish(bool success)
     {
+        if (!success && context && context->objectPicker && pickerTicket &&
+            context->objectPicker->ticket == pickerTicket)
+            context->objectPicker->Cancel();
         context = nullptr;
         if (!success)
             Cancel();

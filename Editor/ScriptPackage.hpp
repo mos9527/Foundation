@@ -86,6 +86,7 @@ namespace Editor
         ProjectLibrary* library{};
         uint64_t iconAtlas{};
         Optional<TimelineView> animation;
+        ObjectPicker* objectPicker{};
     };
 
     class ScriptPackage
@@ -132,6 +133,12 @@ namespace Editor
                 std::vector<BoneBinding> bones;
             };
             std::vector<FieldWrite> fields;
+            struct MixerWrite
+            {
+                uint64_t component;
+                AnimatorSettings settings;
+            };
+            std::vector<MixerWrite> mixers;
         };
         friend class ScriptHost;
         void RestorePanels(const ScriptPackage* previous);
@@ -149,6 +156,7 @@ namespace Editor
         std::vector<ScriptGizmo> gizmos;
         std::vector<ScriptInspector> inspectors;
         std::vector<Edit> edits;
+        AnimatorSettings mixerScratch; // Never commit a partially decoded Lua table.
         std::vector<ScriptComponent> schemas;
         DocumentHistory* history{};
         std::vector<PanelItem>* drawing{};
@@ -167,6 +175,7 @@ namespace Editor
     {
         Timeline,
         TriLight,
+        Animator,
         Project
     };
 

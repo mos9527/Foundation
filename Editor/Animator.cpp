@@ -7,7 +7,24 @@ namespace Editor
     {
         constexpr char animatorType[] = "Foundation.Play.Animator", clipType[] = "Foundation.Play.Clip";
 
-        constexpr char boneType[] = "Foundation.Play.Bone";
+        constexpr char boneType[] = "Foundation.Play.Bone", ikType[] = "Foundation.Play.IK";
+
+        float3 XYZ(lua_State* L, int first)
+        {
+            float3 v;
+            for (int i = 0; i < 3; ++i)
+                v[i] = float(luaL_checknumber(L, first + i));
+            luaL_argcheck(L, std::isfinite(dot(v, v)), first, "expected finite world coordinates");
+            return v;
+        }
+
+        int PushPoint(lua_State* L, float3 v)
+        {
+            lua_pushnumber(L, v.x);
+            lua_pushnumber(L, v.y);
+            lua_pushnumber(L, v.z);
+            return 3;
+        }
 
         double Number(lua_State* L, int argument, double max)
         {
@@ -38,6 +55,7 @@ namespace Editor
 
     void PlaySession::Animator::Play(int clip, const SceneData& scene, double transition, double phase)
     {
+        usingTree = false;
         if (contributing && transition > 0)
         {
             if (fade > 0)
@@ -67,6 +85,31 @@ namespace Editor
         current.duration = double(scene.clips[clip].end) - scene.clips[clip].start;
         current.phase = phase;
         playing = contributing = true;
+    }
+
+    void PlaySession::Animator::MixTree(const SceneData& scene)
+    {
+        current.parts.clear();
+        current.duration = 0;
+        size_t i = 0;
+        auto visit = [&](auto&& recurse, double weight) -> void
+        {
+            auto& node = tree[i++];
+            if (!node.parameter.empty())
+            {
+                recurse(recurse, weight * (1. - node.value));
+                recurse(recurse, weight * node.value);
+            }
+            else if (weight > 0)
+            {
+                int index = bindings.at(node.clip);
+                auto& c = scene.clips[index];
+                current.parts.push_back({index, weight});
+                current.duration += weight * (double(c.end) - c.start);
+            }
+        };
+        visit(visit, 1.);
+        usingTree = true;
     }
 
     // Resolve each requested take once per rig. Unrelated clips never enter the animator's cache.
@@ -114,8 +157,32 @@ namespace Editor
                 error = "Animator speed must be between 0 and 100";
                 return false;
             }
-            if (autoplay && state.initial >= 0)
+            if (auto issue = world.MixerError(component.owner, component.mixer))
+            {
+                error = Format("Animator on node #{}: {}", component.owner, issue).c_str();
+                return false;
+            }
+            state.tree = component.mixer.tree;
+            for (auto& n : state.tree)
+                if (n.parameter.empty())
+                    ResolveMotion(state, component.owner, n.clip);
+            for (auto& layer : component.mixer.layers)
+            {
+                auto& l = state.layers.emplace_back();
+                l.settings = layer;
+                l.clip = ResolveMotion(state, component.owner, layer.clip);
+                world.CompileMask(l.clip, layer.mask, l.weights);
+            }
+            if (!state.tree.empty())
+                state.MixTree(world);
+            else if (state.initial >= 0)
                 state.Play(state.initial, world, 0, 0);
+            else if (!state.layers.empty())
+            {
+                auto& clip = world.clips[state.layers.front().clip];
+                state.current.duration = double(clip.end) - clip.start;
+            }
+            state.playing = state.contributing = autoplay && state.current.duration > 0;
         }
         return true;
     }
@@ -154,6 +221,19 @@ namespace Editor
                     }
             }
             a.current.Sample(world, weight, gameplaySamples);
+            // Layers share the normalized cycle of the base motion, even as its duration changes.
+            for (auto& l : a.layers)
+            {
+                if (l.settings.weight <= 0)
+                    continue;
+                using Mode = ClipSample::Mode;
+                auto mode = !l.settings.additive ? Mode::Override
+                    : l.settings.firstFrame      ? Mode::FromFirst
+                                                 : Mode::Additive;
+                auto& clip = world.clips[l.clip];
+                gameplaySamples.push_back({l.clip, std::lerp(clip.start, clip.end, float(a.current.phase)),
+                                           l.settings.weight, mode, l.weights});
+            }
         }
     }
 
@@ -172,10 +252,24 @@ namespace Editor
         lua_pushstring(L, boneType);
         lua_setfield(L, -2, "__metatable");
         lua_pop(L, 1);
+        luaL_newmetatable(L, ikType);
+        lua_newtable(L);
+        for (auto name : {"target", "pole", "weight", "reachable"})
+        {
+            lua_pushvalue(L, 1);
+            lua_pushstring(L, name);
+            lua_pushcclosure(L, ControlIK, 2);
+            lua_setfield(L, -2, name);
+        }
+        lua_setfield(L, -2, "__index");
+        lua_pushstring(L, ikType);
+        lua_setfield(L, -2, "__metatable");
+        lua_pop(L, 1);
         luaL_newmetatable(L, animatorType);
         lua_newtable(L);
-        for (auto name : {"play", "pause", "stop", "playing", "loop", "speed", "duration", "time", "phase", "seek",
-                          "crossfade", "blend", "bone"})
+        for (auto name :
+             {"play",      "pause", "stop", "playing", "loop",      "speed", "duration", "time",     "phase", "seek",
+              "crossfade", "blend", "bone", "tree",    "parameter", "layer", "mask",     "two_bone", "aim",   "ik"})
         {
             lua_pushvalue(L, 1);
             lua_pushstring(L, name);
@@ -226,6 +320,103 @@ namespace Editor
         return 3;
     }
 
+    int PlaySession::NodePosition(lua_State* L)
+    {
+        auto& host = Host(L);
+        auto node = host.nodeIndices.find(uint64_t(luaL_checkinteger(L, 1)));
+        if (node == host.nodeIndices.end())
+            return luaL_error(L, "Expected a live Node");
+        return PushPoint(L, float3(host.world.nodes[node->second].world[3]));
+    }
+
+    int PlaySession::RayCast(lua_State* L)
+    {
+        using namespace Foundation::Physics;
+        auto& host = Host(L);
+        PhysicsRayDesc ray{.origin = XYZ(L, 1), .direction = XYZ(L, 4), .maxDistance = float(Number(L, 7, 1e9))};
+        luaL_argcheck(L, length(ray.direction) > 1e-6f, 4, "expected nonzero direction");
+        luaL_argcheck(L, ray.maxDistance > 0, 7, "expected positive distance");
+        std::string_view group(luaL_optstring(L, 8, "all"));
+        if (group == "static")
+            ray.layerMask = 1u << kPhysicsLayerNonMoving;
+        else if (group == "moving")
+            ray.layerMask = 1u << kPhysicsLayerMoving;
+        else if (group != "all")
+            return luaL_error(L, "Expected static, moving or all");
+        PhysicsRayHit hit;
+        auto result = host.physics ? host.physics->RayCast(ray, hit) : PhysicsStatus::NoHit;
+        if (result == PhysicsStatus::NoHit)
+        {
+            lua_pushnil(L);
+            return 1;
+        }
+        if (result != PhysicsStatus::Ok || hit.body.index >= host.bodyNodes.size() ||
+            host.bodyNodes[hit.body.index] < 0)
+            return luaL_error(L, "Invalid physics query result");
+        PushPoint(L, hit.position);
+        PushPoint(L, hit.normal);
+        lua_pushinteger(L, host.world.nodes[host.bodyNodes[hit.body.index]].documentID);
+        lua_pushnumber(L, hit.distance);
+        return 8;
+    }
+
+    int PlaySession::ControlIK(lua_State* L)
+    {
+        auto& host = Host(L);
+        auto i = *static_cast<size_t*>(luaL_checkudata(L, 1, ikType));
+        if (i >= host.world.constraints.size())
+            return luaL_error(L, "Expired IK constraint");
+        auto& k = host.world.constraints[i];
+        std::string_view method(lua_tostring(L, lua_upvalueindex(2)));
+        if (method == "weight")
+        {
+            if (!lua_isnone(L, 2))
+                k.weight = float(Number(L, 2, 1));
+            lua_pushnumber(L, k.weight);
+            return 1;
+        }
+        if (method == "reachable")
+        {
+            if (k.sampled)
+                lua_pushboolean(L, k.reachable);
+            else
+                lua_pushnil(L);
+            return 1;
+        }
+        bool pole = method == "pole";
+        if (pole && k.middle < 0)
+            return luaL_error(L, "An aim constraint has no pole");
+        auto& source = pole ? k.pole : k.target;
+        auto& point = pole ? k.bend : k.point;
+        auto& enabled = pole ? k.usePole : k.enabled;
+        if (lua_gettop(L) == 1)
+        {
+            if (!enabled)
+                return 0;
+            return PushPoint(L, source >= 0 ? float3(host.world.nodes[source].world[3]) : point);
+        }
+        if (lua_gettop(L) == 2 && lua_isnil(L, 2))
+        {
+            source = -1;
+            enabled = false;
+            return 0;
+        }
+        if (lua_gettop(L) == 2)
+        {
+            auto node = host.nodeIndices.find(uint64_t(luaL_checkinteger(L, 2)));
+            if (node == host.nodeIndices.end())
+                return luaL_error(L, "Expected a live Node or three coordinates");
+            source = node->second;
+        }
+        else
+        {
+            point = XYZ(L, 2);
+            source = -1;
+        }
+        enabled = true;
+        return 0;
+    }
+
     int PlaySession::ControlAnimator(lua_State* L)
     {
         auto& host = Host(L);
@@ -245,6 +436,132 @@ namespace Editor
             return binding;
         };
         std::string_view method(lua_tostring(L, lua_upvalueindex(2)));
+        if (method == "ik" || method == "two_bone" || method == "aim")
+        {
+            auto& constraints = host.world.constraints;
+            auto push = [&](size_t index)
+            {
+                *static_cast<size_t*>(lua_newuserdatauv(L, sizeof(size_t), 0)) = index;
+                luaL_setmetatable(L, ikType);
+                return 1;
+            };
+            if (method == "ik")
+            {
+                auto name = luaL_checkstring(L, 2);
+                for (size_t i = 0; i < constraints.size(); ++i)
+                    if (*name && constraints[i].owner == owner && constraints[i].name == name)
+                        return push(i);
+                lua_pushnil(L);
+                return 1;
+            }
+            auto joint = [&](int index)
+            {
+                int i = *static_cast<int*>(luaL_checkudata(L, index, boneType));
+                int root = host.world.AnimatorFor(i);
+                luaL_argcheck(L, root >= 0 && host.world.nodes[root].documentID == owner, index,
+                              "expected a bone on this Animator");
+                return i;
+            };
+            bool aim = method == "aim";
+            int root = joint(2), tip = root;
+            float3 axis(0, 0, 1);
+            if (!aim)
+            {
+                int mid = joint(3);
+                tip = joint(4);
+                if (host.world.nodes[tip].parent != mid || host.world.nodes[mid].parent != root)
+                    return luaL_error(L, "Expected consecutive upper, middle and tip bones");
+            }
+            else if (!lua_isnone(L, 3))
+            {
+                axis = XYZ(L, 3);
+                luaL_argcheck(L, length(axis) > 1e-6f, 3, "expected a nonzero local aim axis");
+                axis = normalize(axis);
+            }
+            for (size_t i = 0; i < constraints.size(); ++i)
+            {
+                auto& k = constraints[i];
+                if (k.owner == owner && k.name.empty() && k.tip == tip && (k.middle < 0) == aim)
+                {
+                    k.axis = axis;
+                    return push(i);
+                }
+            }
+            auto& k = constraints.emplace_back();
+            if (auto issue =
+                    host.world.BindIK(owner, {.joint = host.world.nodes[tip].documentID, .axis = aim ? 5 : 0}, &k))
+            {
+                constraints.pop_back();
+                return luaL_error(L, "%s", issue);
+            }
+            k.axis = axis;
+            return push(constraints.size() - 1);
+        }
+        if (method == "tree")
+        {
+            if (a.tree.empty())
+                return luaL_error(L, "Animator has no blend tree");
+            a.MixTree(host.world);
+            a.fade = 0;
+            a.playing = a.contributing = true;
+            return 0;
+        }
+        if (method == "parameter")
+        {
+            auto name = luaL_checkstring(L, 2);
+            auto n = std::ranges::find(a.tree, name, &BlendNode::parameter);
+            if (!*name || n == a.tree.end())
+                return luaL_error(L, "Unknown blend parameter");
+            if (!lua_isnone(L, 3))
+            {
+                n->value = float(Number(L, 3, 1));
+                if (a.usingTree)
+                    a.MixTree(host.world);
+            }
+            lua_pushnumber(L, n->value);
+            return 1;
+        }
+        if (method == "layer" || method == "mask")
+        {
+            auto name = luaL_checkstring(L, 2);
+            auto l = std::ranges::find_if(a.layers, [&](auto& item) { return item.settings.name == name; });
+            if (l == a.layers.end())
+                return luaL_error(L, "Unknown Animator layer");
+            if (method == "layer")
+            {
+                if (!lua_isnone(L, 3))
+                    l->settings.weight = float(Number(L, 3, 1));
+                lua_pushnumber(L, l->settings.weight);
+                return 1;
+            }
+            auto& mask = l->settings.mask;
+            if (lua_isnil(L, 3))
+                mask.clear();
+            else
+            {
+                auto index = *static_cast<int*>(luaL_checkudata(L, 3, boneType));
+                int root = host.world.AnimatorFor(index);
+                if (root < 0 || host.world.nodes[root].documentID != owner)
+                    return luaL_error(L, "Mask bone belongs to another Animator");
+                auto id = host.world.nodes[index].documentID;
+                auto entry = std::ranges::find(mask, id, &BoneWeight::bone);
+                if (lua_isnil(L, 4))
+                {
+                    if (entry != mask.end())
+                        mask.erase(entry);
+                }
+                else
+                {
+                    auto w = float(Number(L, 4, 1));
+                    if (!lua_isnone(L, 5))
+                        luaL_checktype(L, 5, LUA_TBOOLEAN);
+                    auto& b = entry == mask.end() ? mask.emplace_back() : *entry;
+                    b = {id, w, bool(lua_isnone(L, 5) || lua_toboolean(L, 5))};
+                }
+            }
+            host.world.CompileMask(l->clip, mask, l->weights);
+            return 0;
+        }
         if (method == "bone")
         {
             auto id = uint64_t(luaL_checkinteger(L, 2));
@@ -297,7 +614,7 @@ namespace Editor
         }
         else if (method == "seek" || method == "phase")
         {
-            if (motion.parts.empty())
+            if (motion.duration <= 0)
                 return luaL_error(L, "Play a clip before seeking");
             double value = luaL_checknumber(L, 2);
             luaL_argcheck(L, std::isfinite(value), 2, "expected a finite value");
@@ -335,12 +652,13 @@ namespace Editor
             }
             a.pending.phase = motion.phase;
             std::swap(a.pending, motion);
+            a.usingTree = false;
             a.fade = 0;
             a.playing = a.contributing = true;
         }
         else if (method == "play" && lua_isnone(L, 2))
         {
-            if (motion.parts.empty())
+            if (motion.duration <= 0)
             {
                 if (a.initial < 0)
                     return luaL_error(L, "Animator has no initial clip");

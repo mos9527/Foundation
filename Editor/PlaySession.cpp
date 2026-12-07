@@ -59,6 +59,8 @@ namespace Editor
         bind("set_status", SetStatus);
         bind("on_tick", OnTick);
         bind("body", NodeBody);
+        bind("position", NodePosition);
+        bind("raycast", RayCast);
         bind("timeline", NodeTimeline);
         bind("bound_lights", BoundLights);
         InstallAnimator(L);
@@ -397,7 +399,12 @@ namespace Editor
         if ((!players.clocks.empty() || !animators.empty()) && !Evaluate(error))
             return false;
         if (physics)
+        {
             physics->OptimizeBroadPhase();
+            if (!PublishTransforms(error))
+                return false;
+        }
+        world.SolveIK(simulated);
         started = true;
         return true;
     }
@@ -430,7 +437,9 @@ namespace Editor
             for (auto& instance : instances)
                 if (!Callback(instance, "fixed_update", error, tickSeconds))
                     return false;
-            if ((!world.clips.empty() || !world.tracks.empty()) && !Evaluate(error, tickSeconds))
+            // Even a clipless rig must start from an unsolved pose on every tick.
+            if ((!world.clips.empty() || !world.tracks.empty() || !world.constraints.empty()) &&
+                !Evaluate(error, tickSeconds))
                 return false;
             if (physics)
             {
@@ -446,6 +455,7 @@ namespace Editor
             for (auto& instance : instances)
                 if (!Callback(instance, "late_update", error, tickSeconds))
                     return false;
+            world.SolveIK(simulated);
             for (auto& action : actions)
                 action.pressed = false;
         }

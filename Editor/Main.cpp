@@ -89,6 +89,8 @@ namespace Editor
         viewRetirement = ConstructUnique<GPUSceneBuffers::Retirement>(GLOBAL_ALLOC, device.Get(), GLOBAL_ALLOC);
         CreateEmptyScene();
         LoadScript(app->ResolveRelativePathBase("Data/Editor/Packages/Timeline/editor.lua").c_str(), PackageID::Timeline);
+        LoadScript(app->ResolveRelativePathBase("Data/Editor/Packages/Animator/editor.lua").c_str(),
+                   PackageID::Animator);
         LoadScript(app->ResolveRelativePathBase("Data/Editor/Packages/TriLight/editor.lua").c_str(), PackageID::TriLight);
     }
     void Workspace::CreateEmptyScene()
@@ -332,7 +334,10 @@ namespace Editor
             int picked = v.Render(*scene, editingLens, selectionMask);
             if (picked != -2 && v.assetDrop)
                 FinishViewportDrop(v);
-            else if (picked != -2)
+            else if (picked != -2 && v.pickerTicket)
+                objectPicker.Submit(std::exchange(v.pickerTicket, 0), documentGeneration,
+                                    size_t(picked) < scene->nodes.size() ? scene->nodes[picked].documentID : 0);
+            else if (picked != -2 && !objectPicker.ticket)
                 ApplyViewportPick(picked, v.pickMode);
         }
         SubmitEditorGraph(*composite);

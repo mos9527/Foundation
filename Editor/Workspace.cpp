@@ -275,6 +275,7 @@ namespace Editor
 
     void Workspace::InspectSelection(bool frame)
     {
+        objectPicker.Cancel();
         CancelPicks();
         activeMaterial = -1;
         track = strip = -1;
@@ -521,6 +522,13 @@ namespace Editor
     {
         editingLens = nullptr;
         ImGuizmo::BeginFrame();
+        if (objectPicker.ticket &&
+            (ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsMouseClicked(ImGuiMouseButton_Right) ||
+             ImGui::GetIO().AppFocusLost || objectPicker.document != documentGeneration || !DocumentReady() || still))
+        {
+            objectPicker.cancelFrame = ImGui::GetFrameCount();
+            objectPicker.Cancel();
+        }
         if (game && ImGui::IsKeyChordPressed(ImGuiMod_Shift | ImGuiKey_F5))
             StopPlay();
         bool startPlay = !ImGui::GetIO().WantTextInput && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) &&
@@ -735,6 +743,9 @@ namespace Editor
         };
         if (!inspectAfterTick)
             drawProperties();
+        // A closed panel, switched tab or removed row stops renewing its viewport request.
+        if (objectPicker.ticket && objectPicker.frame != ImGui::GetFrameCount())
+            objectPicker.Cancel();
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
         if (game && std::exchange(game->focusOnOpen, false))
             ImGui::SetNextWindowFocus();
@@ -1160,7 +1171,8 @@ namespace Editor
         };
         const ImRect viewport{p, p + avail};
         ImGui::PushClipRect(viewport.Min, viewport.Max, true);
-        const bool autoFocus = v.AutoFocusActive(*scene);
+        const bool picking = objectPicker.Active();
+        const bool autoFocus = !picking && v.AutoFocusActive(*scene);
         ImVec2 focusPoint{p.x + v.meter.focusPoint.x * avail.x, p.y + v.meter.focusPoint.y * avail.y};
         bool draggingFocus = autoFocus && v.drag == ViewportDrag::None && !io.WantTextInput &&
             DragFocusPoint(viewport, focusPoint, v.meter.focusPoint);
@@ -1265,14 +1277,17 @@ namespace Editor
             ImGui::SetCursorScreenPos(resume);
         }
         if (ImGui::IsMouseClicked(0))
+        {
+            v.pressedPickerTicket = picking ? objectPicker.ticket : 0;
             v.pressedGizmoNode = overGizmo ? -1 : hoveredGizmoNode;
+        }
         bool overControls = overGizmo;
         ImVec2 gizmoCenter;
         layers.SetCurrentChannel(dl, 0);
         bool playBody = game && selected >= 0 && game->session.HasBody(selected);
         int parent = selected < 0 ? -1 : scene->nodes[selected].parent;
         bool localFrame = playBody || parent < 0 || determinant(mat3(scene->nodes[parent].world)) != 0.f;
-        if (!(game && still) && gizmos && focused == i && selected >= 0 && matrixProjection && localFrame &&
+        if (!picking && !(game && still) && gizmos && focused == i && selected >= 0 && matrixProjection && localFrame &&
             !(playBody && operation == 2) && (!selection.MultipleNodes() || CanTransformGroup(operation == 2)) &&
             project(float3(scene->nodes[selected].OriginWorld()[3]), gizmoCenter))
         {
@@ -1331,7 +1346,8 @@ namespace Editor
         {
             if (!overGizmo && !rightDown && !middleDown && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
                 v.drag = io.KeyCtrl ? ViewportDrag::PendingTogglePick : ViewportDrag::PendingPick;
-            else if (!overControls && !leftDown && !middleDown && ImGui::IsMouseClicked(ImGuiMouseButton_Right))
+            else if (objectPicker.cancelFrame != ImGui::GetFrameCount() && !overControls && !leftDown && !middleDown &&
+                     ImGui::IsMouseClicked(ImGuiMouseButton_Right))
                 v.drag = ViewportDrag::PendingMenu;
             else if (!overControls && !leftDown && !rightDown && ImGui::IsMouseClicked(ImGuiMouseButton_Middle))
                 v.drag = ViewportDrag::Pan;
@@ -1387,17 +1403,24 @@ namespace Editor
         auto pickAtMouse = [&](PickMode mode)
         {
             CancelPicks();
+            v.pickerTicket = picking ? objectPicker.ticket : 0;
             v.pickMode = mode;
             v.pickVolumeBounds = showVolumes;
             v.pickX = std::clamp(int((io.MousePos.x - p.x) * size.x / avail.x), 0, int(size.x) - 1);
             v.pickY = std::clamp(int((io.MousePos.y - p.y) * size.y / avail.y), 0, int(size.y) - 1);
         };
-        if (pendingPick && ImGui::IsMouseReleased(0) && hovered && !overGizmo &&
-            !ImGui::IsMouseDragPastThreshold(0))
+        if (pendingPick && v.pressedPickerTicket == (picking ? objectPicker.ticket : 0) && ImGui::IsMouseReleased(0) &&
+            hovered && !overGizmo && !ImGui::IsMouseDragPastThreshold(0))
         {
             auto mode = v.drag == ViewportDrag::PendingTogglePick ? PickMode::Toggle : PickMode::Single;
             if (hoveredGizmoNode >= 0 && hoveredGizmoNode == v.pressedGizmoNode)
-                ApplyViewportPick(hoveredGizmoNode, mode);
+            {
+                if (picking)
+                    objectPicker.Submit(objectPicker.ticket, documentGeneration,
+                                        scene->nodes[hoveredGizmoNode].documentID);
+                else
+                    ApplyViewportPick(hoveredGizmoNode, mode);
+            }
             else
                 pickAtMouse(mode);
         }

@@ -560,7 +560,421 @@ namespace
         }
     }
 
-    void CheckPanels(ScriptPackage& timeline)
+    void CheckIK(ScriptPackage& editor)
+    {
+        SceneData scene;
+        auto node = [&](const char* name, int parent, float3 p, bool joint = false)
+        {
+            int i = int(scene.nodes.size());
+            scene.order.push_back(i);
+            scene.nodes.push_back({.name = name,
+                                   .parent = parent,
+                                   .rest = {.position = p},
+                                   .joint = joint,
+                                   .documentID = uint64_t(i + 1)});
+        };
+        node("Rig", -1, float3(0));
+        node("Upper", 0, float3(0), true);
+        node("Elbow", 1, {1, 0, 0}, true);
+        node("Hand", 2, {1, 0, 0}, true);
+        node("Socket", 3, {.25f, 0, 0});
+        node("Head", 0, {0, 2, 0}, true);
+        node("Goal", -1, {1, 1, 0});
+        node("Pole", -1, {0, 0, 1});
+        node("Look", -1, {-1, 2, 0});
+        node("Floor", -1, {0, -.5f, 0});
+        scene.components.push_back(AnimatorComponent());
+        scene.components.back().owner = 1;
+        scene.components.push_back(PhysicsComponent("BoxCollider"));
+        scene.components.back().owner = 10;
+        DocumentHistory history;
+        history.Reset(scene);
+        ScriptContext ctx{scene, 19, 0};
+        ObjectPicker picker;
+        ctx.objectPicker = &picker;
+        std::string error;
+        CHECK_MSG(editor.Evaluate(R"(
+            local s = ctx.object:mixer(true)
+            assert(#s.bones==4 and s.bones[3].upper=="Upper")
+            s.ik = {
+                {name="Hand",joint=s.bones[3].id,target=s.nodes[7].id,pole=s.nodes[8].id,weight=1,axis=0},
+                {name="Head",joint=s.bones[4].id,target=s.nodes[9].id,pole=0,weight=1,axis=1}
+            }
+            ctx.document:edit("IK",function(tx) tx:set_mixer(ctx.object,s) end)
+        )",
+                                  ctx, history, error),
+                  "{}", error);
+        CHECK(scene.constraints.size() == 2);
+        auto frame = [&]
+        {
+            ImGui::NewFrame();
+            ImGui::SetNextWindowPos({0, 0});
+            ImGui::SetNextWindowSize({760, 640});
+            CHECK(ImGui::Begin("IK test"));
+            CHECK_MSG(editor.DrawImmediate(0, ctx, history, error), "{}", error);
+            ImGui::End();
+            ImGui::Render();
+        };
+        frame();
+        auto& io = ImGui::GetIO();
+        auto& canvas = editor.Panels()[0].ui;
+        io.AddMousePosEvent(12 + 205 * canvas.scale + 2 * ImGui::GetStyle().ItemSpacing.x, 35);
+        io.AddMouseButtonEvent(0, true);
+        frame();
+        io.AddMouseButtonEvent(0, false);
+        frame();
+        frame();
+
+        // Use the shipped panel's actual ID scopes. Delivery edits its draft while the rig remains selected.
+        auto* window = ImGui::FindWindowByName("IK test");
+        auto activatePicker = [&](const char* field)
+        {
+            auto id = ImHashStr(field, 0, window->GetID("ik1"));
+            ImGui::ActivateItemByID(ImHashStr("##eyedropper", 0, id));
+            frame();
+            CHECK(picker.Active());
+        };
+        activatePicker("Tip joint");
+        CHECK(picker.Allows(4) && !picker.Allows(3) && !picker.Allows(7));
+        activatePicker("Target");
+        CHECK(picker.Allows(9));
+        picker.Submit(picker.ticket, ctx.generation, 9);
+        frame();
+        CHECK(!picker.ticket && ctx.selected == 0 && scene.components[0].mixer.constraints[0].target == 7);
+        ImGui::ActivateItemByID(window->GetID("Apply"));
+        frame();
+        CHECK(scene.components[0].mixer.constraints[0].target == 9);
+        activatePicker("Target");
+        picker.Submit(picker.ticket, ctx.generation, 7);
+        frame();
+        ImGui::ActivateItemByID(window->GetID("Apply"));
+        frame();
+        CHECK(scene.components[0].mixer.constraints[0].target == 7);
+        CHECK(!editor.Evaluate(R"(
+            local s = ctx.object:mixer()
+            s.ik[1].joint = s.bones[2].id
+            ctx.document:edit("Bad chain",function(tx) tx:set_mixer(ctx.object,s) end)
+        )",
+                               ctx, history, error));
+        ScriptHost preview;
+        auto pos = [](const SceneData& data, int i) { return float3(data.nodes[i].world[3]); };
+        auto near = [](float3 a, float3 b) { return length(a - b) < .0001f; };
+        CHECK(preview.Evaluate(scene, 0, -1));
+        CHECK(near(pos(scene, 3), {1, 1, 0}) && pos(scene, 2).z > .7f);
+        CHECK(near(float3(scene.nodes[5].world[0]), {-1, 0, 0}));
+        CHECK(near(pos(scene, 4), pos(scene, 3) + (pos(scene, 3) - pos(scene, 2)) * .25f));
+        std::vector<GizmoLine> lines;
+        CHECK_MSG(editor.BuildGizmos(ctx, lines, error), "{}", error);
+        CHECK(lines.size() >= 13 && near(lines[3].b, pos(scene, 3)));
+        ctx.selected = 9;
+        CHECK(editor.BuildGizmos(ctx, lines, error) && lines.empty());
+        ctx.selected = 0;
+        auto other = scene;
+        history.RemapForAppend(other);
+        CHECK(other.components[0].mixer.constraints[0].target == other.nodes[6].documentID);
+        CHECK(other.components[0].mixer.constraints[0].pole == other.nodes[7].documentID);
+        CHECK(other.components[0].mixer.constraints[0].joint == other.nodes[3].documentID);
+        // A rotated character under a nonuniform placement still reaches the world target.
+        other.nodes[0].rest = {{5, 1, 2}, glm::angleAxis(glm::radians(90.f), float3(0, 0, 1)), {2, 3, 4}};
+        other.nodes[6].rest.position = {2, 3, 2};
+        other.ResolveArmatures();
+        CHECK(preview.Evaluate(other, 0, -1) && near(pos(other, 3), pos(other, 6)));
+        other.nodes[0].rest = {};
+        other.nodes[3].rest.position = {.25f, 0, 0};
+        other.nodes[6].rest.position = {0, 0, 0};
+        CHECK(preview.Evaluate(other, 0, -1));
+        CHECK(!other.constraints[0].reachable && std::abs(length(pos(other, 3)) - .75f) < .0001f);
+        other.nodes[3].rest.position = {1, 0, 0};
+        CHECK(preview.Evaluate(other, 0, -1) && near(pos(other, 3), {0, 0, 0}));
+        other.nodes[3].rest.position = {0, 0, 0};
+        CHECK(preview.Evaluate(other, 0, -1) && !other.constraints[0].sampled && near(pos(other, 3), {1, 0, 0}));
+        String source = R"(
+            local f=require("foundation")
+            return {
+                fields={upper={type="Node"},mid={type="Node"},tip={type="Node"},head={type="Node"},goal={type="Node"}},
+                start=function(self)
+                    local a=assert(f.animator(self.node))
+                    self.reach=assert(a:ik("Hand"))
+                    assert(not a:ik("unknown"))
+                    self.look=assert(a:ik("Head"))
+                    local top,mid,tip=a:bone(self.upper),a:bone(self.mid),a:bone(self.tip)
+                    assert(not pcall(function() a:two_bone(top,tip,mid) end))
+                    self.manual=a:two_bone(top,mid,tip)
+                    self.aim=a:aim(a:bone(self.head),1,0,0)
+                    assert(not pcall(function() self.aim:pole(self.goal) end))
+                    assert(not pcall(function() self.reach:weight(1.2) end))
+                    assert(not pcall(function() self.reach:target(0/0,0,0) end))
+                    self.t=0
+                end,
+                late_update=function(self)
+                    self.t=self.t+1
+                    local x,y,z=f.position(self.tip)
+                    assert(math.abs(x-2)<.0001 and y==0 and z==0)
+                    local hx,hy,hz,nx,ny,nz,body,d=f.raycast(0,2,0,0,-1,0,3,"static")
+                    assert(body==10 and math.abs(d-2)<.001 and ny>.99 and math.abs(hy)<.001)
+                    assert(not f.raycast(0,2,0,0,-1,0,3,"moving"))
+                    if self.t==1 then
+                        assert(self.reach:reachable())
+                        self.reach:target(4,0,0)
+                    elseif self.t==2 then
+                        assert(not self.reach:reachable())
+                        self.reach:target(self.goal)
+                        self.reach:pole(0,0,-1)
+                        self.reach:weight(.5)
+                    elseif self.t==9 then
+                        self.reach:weight(0)
+                        self.manual:target(f.position(self.goal))
+                        self.manual:pole(0,0,-1)
+                        self.look:weight(0)
+                        self.aim:target(0,2,1)
+                    elseif self.t==10 then
+                        self.manual:target(nil)
+                        self.aim:target(nil)
+                    end
+                end
+            }
+        )";
+        String diagnostic;
+        auto& script = scene.components.emplace_back();
+        CHECK_MSG(DescribeBehaviour("Reach.lua", source, script, diagnostic), "{}", diagnostic);
+        script.owner = 1;
+        script.scriptSource = source;
+        for (auto& field : script.fields)
+            field.target = field.name == "upper" ? 2
+                : field.name == "mid"            ? 3
+                : field.name == "tip"            ? 4
+                : field.name == "head"           ? 6
+                                                 : 7;
+        history.Reset(scene);
+        auto run = [&](const DocumentImage& image)
+        {
+            SceneData world;
+            PlaySession play(world);
+            CHECK_MSG(play.Start(image, {}, error), "{}", error);
+            CHECK(near(pos(world, 3), {1, 1, 0}));
+            play.paused = true;
+            float3 held{};
+            for (int tick = 1; tick <= 10; ++tick)
+            {
+                CHECK_MSG(play.Advance(0, true, error), "{}", error);
+                auto elbow = pos(world, 2), tip = pos(world, 3);
+                CHECK(std::abs(length(elbow) - 1) < .0001f && std::abs(length(tip - elbow) - 1) < .0001f);
+                if (tick == 1)
+                    CHECK(near(tip, {2, 0, 0}) && !world.constraints[0].reachable);
+                if (tick == 2)
+                {
+                    held = tip;
+                    CHECK(elbow.z < 0 && !near(held, {2, 0, 0}) && !near(held, {1, 1, 0}));
+                }
+                if (tick >= 3 && tick <= 8)
+                    CHECK(near(tip, held));
+                if (tick == 9)
+                    CHECK(near(tip, {1, 1, 0}) && elbow.z < -.7f && near(float3(world.nodes[5].world[0]), {0, 0, 1}));
+                if (tick == 10)
+                    CHECK(near(tip, {2, 0, 0}) && near(float3(world.nodes[5].world[0]), {1, 0, 0}));
+            }
+        };
+        run(history.Current());
+        for (bool cooked : {false, true})
+        {
+            auto path = Format("ik-{}.{}", SDL_GetTicksNS(), cooked ? "fscn" : "fndoc");
+            CHECK_MSG(cooked ? CookDesktopScene(path.c_str(), history.Current(), diagnostic)
+                             : SaveDocumentFile(path.c_str(), history.Current(), diagnostic),
+                      "{}", diagnostic);
+            SceneData loaded;
+            CHECK_MSG(cooked ? LoadCookedScene(path.c_str(), loaded, diagnostic)
+                             : LoadDocumentFile(path.c_str(), loaded, diagnostic),
+                      "{}", diagnostic);
+            CHECK(fs::remove(path.c_str()));
+            DocumentHistory disk;
+            disk.Reset(loaded);
+            run(disk.Current());
+        }
+    }
+
+    void CheckMixer(ScriptPackage& editor)
+    {
+        auto scene = Fixture();
+        scene.tracks.clear();
+        scene.nodes[0].documentID = 1;
+        scene.nodes[1].joint = true;
+        scene.nodes.push_back({.name = "Finger", .parent = 1, .joint = true});
+        scene.order.push_back(2);
+        auto& layer = scene.clips.emplace_back();
+        layer.start = 2;
+        layer.end = 4;
+        for (int node : {1, 2})
+        {
+            layer.channels.push_back(scene.clips[0].channels[0]);
+            layer.channels.back().node = node;
+        }
+        auto& animator = scene.components.emplace_back(AnimatorComponent());
+        animator.owner = 1;
+        DocumentHistory history;
+        history.Reset(scene);
+        ScriptContext ctx{scene, 1, 0};
+        ObjectPicker picker;
+        ctx.objectPicker = &picker;
+        std::string error;
+        auto eval = [&](const char* src) { return editor.Evaluate(src, ctx, history, error); };
+        CHECK_MSG(eval(R"(
+            local m = ctx.object:mixer()
+            assert(#m.clips == 3 and #m.bones == 2 and #m.tree == 0)
+            local a,b = m.clips[1].id, m.clips[2].id
+            m.tree = {{parameter="Speed",value=.5},{clip=a},{parameter="Turn",value=.5},{clip=b},{clip=a}}
+            m.layers = {{name="Reach",clip=m.clips[3].id,weight=.5,additive=true,first_frame=true,
+                         mask={{bone=m.bones[1].id,weight=.5,children=true},{bone=m.bones[2].id,weight=0,children=false}}}}
+            ctx.document:edit("Set mixer", function(tx) tx:set_mixer(ctx.object,m) end)
+        )"),
+                  "{}", error);
+        CHECK(history.Modified() && animator.mixer.tree.size() == 5);
+        CHECK(!eval(R"(
+            local m = ctx.object:mixer()
+            table.remove(m.tree)
+            ctx.document:edit("Incomplete", function(tx) tx:set_mixer(ctx.object,m) end)
+        )"));
+        CHECK(!eval(R"(
+            local m = ctx.object:mixer()
+            m.layers[1].mask[2].bone = m.bones[1].id
+            ctx.document:edit("Repeated joint", function(tx) tx:set_mixer(ctx.object,m) end)
+        )"));
+        CHECK(!eval(R"(
+            ctx.document:edit("Rollback", function(tx) tx:set_mixer(ctx.object,{tree={},layers={}}) end)
+            error("cancel")
+        )"));
+        CHECK(animator.mixer.tree.size() == 5 && animator.mixer.layers.size() == 1);
+        SceneData undo;
+        CHECK(DecodeDocument(history.Destination(false), undo) && undo.components[0].mixer.tree.empty());
+        auto copy = scene;
+        history.RemapForAppend(copy);
+        CHECK(copy.components[0].mixer.layers[0].mask[1].bone == copy.nodes[2].documentID);
+        CHECK(copy.components[0].mixer.tree[1].clip == copy.clips[0].documentID);
+        CHECK(copy.components[0].mixer.layers[0].clip == copy.clips[2].documentID);
+
+        // Draw the shipped Lua graph and exercise selection and the layers tab in a real ImGui frame.
+        auto& io = ImGui::GetIO();
+        auto frame = [&]
+        {
+            ImGui::NewFrame();
+            ImGui::SetNextWindowPos({0, 0});
+            ImGui::SetNextWindowSize({760, 640});
+            CHECK(ImGui::Begin("Mixer test"));
+            CHECK_MSG(editor.DrawImmediate(0, ctx, history, error), "{}", error);
+            ImGui::End();
+            ImGui::Render();
+        };
+        frame();
+        auto& canvas = editor.Panels()[0].ui;
+        CHECK(canvas.width > 0 && canvas.height > 0);
+        auto click = [&](float x, float y)
+        {
+            io.AddMousePosEvent(x, y);
+            io.AddMouseButtonEvent(0, true);
+            frame();
+            io.AddMouseButtonEvent(0, false);
+            frame();
+        };
+        click(canvas.x + canvas.width * .5f * canvas.scale, canvas.y + canvas.height * .75f * canvas.scale);
+        click(140, 35);
+        ctx.readOnly = true;
+        frame();
+        ctx.readOnly = false;
+
+        auto& script = scene.components.emplace_back();
+        String why;
+        String source = R"(
+            local f = require("foundation")
+            return {
+                fields = {joint={type="Node"},finger={type="Node"},clip={type="Clip"}},
+                start = function(self)
+                    self.a = assert(f.animator(self.node))
+                    self.parent = self.a:bone(self.joint)
+                    self.child = self.a:bone(self.finger)
+                    assert(self.a:parameter("Speed")==.5 and self.a:layer("Reach")==.5)
+                    assert(not pcall(function() self.a:parameter("Speed",2) end))
+                    assert(not pcall(function() self.a:layer("Unknown",0) end))
+                    self.a:phase(.5)
+                    self.tick = 0
+                end,
+                fixed_update = function(self)
+                    self.tick = self.tick + 1
+                    if self.tick == 1 then
+                        self.a:parameter("Speed",1)
+                        self.a:mask("Reach", self.parent, 1, true)
+                        self.a:mask("Reach", self.child, nil)
+                    elseif self.tick == 2 then
+                        self.a:mask("Reach", self.parent, 1, false)
+                        self.a:layer("Reach",.25)
+                        self.a:play(self.clip,.5)
+                        self.a:phase(.5)
+                    elseif self.tick == 3 then
+                        self.a:tree()
+                        self.a:phase(.5)
+                        self.a:layer("Reach",0)
+                    end
+                end
+            }
+        )";
+        CHECK_MSG(DescribeBehaviour("Mix.lua", source, script, why), "{}", why);
+        script.owner = 1;
+        script.scriptSource = source;
+        for (auto& field : script.fields)
+            field.target = field.name == "clip" ? scene.clips[0].documentID
+                                                : scene.nodes[field.name == "joint" ? 1 : 2].documentID;
+        history.Reset(scene);
+        auto run = [&](const DocumentImage& image)
+        {
+            SceneData world;
+            PlaySession play(world);
+            CHECK_MSG(play.Start(image, {}, error), "{}", error);
+            play.paused = true;
+            auto check = [&](float x, float joint, float child)
+            {
+                CHECK_MSG(std::abs(world.nodes[0].pose.position.x - x) < .0001f, "expected {}, got {}", x,
+                          world.nodes[0].pose.position.x);
+                CHECK(std::abs(world.nodes[1].pose.position.x - joint) < .0001f);
+                CHECK(std::abs(world.nodes[2].pose.position.x - child) < .0001f);
+            };
+            check(11.75f, 1, 0);
+            CHECK_MSG(play.Advance(0, true, error), "{}", error);
+            check(14.5f, 2, 2);
+            CHECK_MSG(play.Advance(0, true, error), "{}", error);
+            check(9, 1, 0);
+            CHECK_MSG(play.Advance(0, true, error), "{}", error);
+            check(14.5f, 0, 0);
+        };
+        run(history.Current());
+        for (bool cooked : {false, true})
+        {
+            auto path = Format("mixer-{}.{}", SDL_GetTicksNS(), cooked ? "fscn" : "fndoc");
+            CHECK_MSG(cooked ? CookDesktopScene(path.c_str(), history.Current(), why)
+                             : SaveDocumentFile(path.c_str(), history.Current(), why),
+                      "{}", why);
+            SceneData loaded;
+            CHECK_MSG(cooked ? LoadCookedScene(path.c_str(), loaded, why) : LoadDocumentFile(path.c_str(), loaded, why),
+                      "{}", why);
+            CHECK(fs::remove(path.c_str()));
+            DocumentHistory disk;
+            disk.Reset(loaded);
+            run(disk.Current());
+        }
+        // Override and additive layers are ordered. Timeline still has final say.
+        using Mode = ClipSample::Mode;
+        ClipSample samples[]{{0, 3, 1}, {2, 3, .5f, Mode::Override}, {2, 3, .5f, Mode::Additive}};
+        scene.SamplePose({}, samples);
+        CHECK(scene.nodes[1].pose.position.x == 8 && scene.nodes[2].pose.position.x == 8);
+        ClipSample cue[]{{2, 2, 1}};
+        scene.SamplePose(cue, samples);
+        CHECK(scene.nodes[1].pose.position.x == 4 && scene.nodes[2].pose.position.x == 4);
+        ClipSample add[]{{0, 3, .5f, Mode::FromFirst}};
+        scene.SamplePose({}, add);
+        // The cubic scale has a nonzero outgoing tangent. Its midpoint is 2.25 before the pivot factor.
+        CHECK(std::abs(scene.nodes[1].pose.scale.x - 2.25f) < .0001f);
+        auto expected = glm::angleAxis(glm::radians(45.f), float3(0, 0, 1));
+        CHECK(std::abs(glm::dot(scene.nodes[1].pose.rotation, expected)) > .99999f);
+    }
+
+    void CheckPanels(ScriptPackage& timeline, ScriptPackage& mixer)
     {
         ImGui::SetAllocatorFunctions([](size_t size, void*) { return std::malloc(size); },
                                      [](void* p, void*) { std::free(p); });
@@ -1064,6 +1478,8 @@ namespace
         ctx.readOnly = true;
         ctx.transport.reset();
         frame();
+        CheckMixer(mixer);
+        CheckIK(mixer);
         ImGui::DestroyContext();
     }
 
@@ -1169,6 +1585,39 @@ namespace
                 Compare(scene, importedScene);
             }
             LOG(Editor, LogInfo, "{} passed 25 imported Timeline pose comparisons", model);
+        }
+        // Probe imported hand chains against a moving goal on top of the original NLA pose.
+        for (int tip : importedScene.order)
+        {
+            auto& hand = importedScene.nodes[tip];
+            int root = importedScene.AnimatorFor(tip);
+            if (root < 0 || !hand.joint || !hand.name.starts_with("hand.") || scene.tracks.empty())
+                continue;
+            IKConstraint arm;
+            if (importedScene.BindIK(importedScene.nodes[root].documentID, {.joint = hand.documentID}, &arm))
+                continue;
+            auto probe = importedScene;
+            auto& k = probe.constraints.emplace_back(std::move(arm));
+            k.enabled = k.usePole = true;
+            TimelinePlayers players;
+            players.Sync(probe, true);
+            for (int frame = 0; frame <= 24; ++frame)
+            {
+                float t = frame / 24.f;
+                for (auto& [id, clock] : players.clocks)
+                    clock.Seek(t * scene.Duration());
+                CHECK_MSG(timeline.EvaluateTimeline(probe, t * scene.Duration(), -1, error, &players), "{}", error);
+                auto pos = [&](int i) { return float3(probe.nodes[i].world[3]); };
+                float upper = length(pos(k.middle) - pos(k.root)), lower = length(pos(tip) - pos(k.middle));
+                k.point = pos(k.root) + normalize(float3(1, t - .5f, .5f)) * std::sqrt(upper * upper + lower * lower);
+                k.bend = pos(k.root) + float3(0, -1, 0);
+                probe.SolveIK();
+                CHECK_MSG(k.sampled && k.reachable && length(pos(tip) - k.point) < .0001f, "{} frame {} error {}",
+                          hand.name, frame, length(pos(tip) - k.point));
+                CHECK(std::abs(length(pos(k.middle) - pos(k.root)) - upper) < .0001f);
+                CHECK(std::abs(length(pos(tip) - pos(k.middle)) - lower) < .0001f);
+            }
+            LOG(Editor, LogInfo, "{} passed 25 moving IK targets on {}", model, hand.name);
         }
         // Exercise the same rig both in solo mode and under overlapping, looping strips.
         scene.tracks.clear();
@@ -1351,7 +1800,8 @@ void TestTimeline(const fs::path& packages, const char* model)
     CheckAnimators(packages);
     CheckPlayers(evaluator, packages);
     CheckEventsAndTracks(evaluator, packages);
-    CheckPanels(evaluator);
+    CHECK_MSG(load(PackageID::Animator, packages / "Animator" / "editor.lua"), "{}", error);
+    CheckPanels(evaluator, *host.Find(PackageID::Animator));
     CheckPlayback(evaluator, packages);
     if (model)
         CheckSkin(evaluator, model);

@@ -170,6 +170,8 @@ namespace Editor
                 if (c.type.empty() || c.type == "Light" || c.type.find('\0') != String::npos ||
                     (!owners[c.owner].insert(c.type).second && c.type != "LuaBehaviour"))
                     return false;
+                if (c.type == "Animator" && s.MixerError(0, c.mixer))
+                    return false;
                 if (c.type == "Armature")
                 {
                     if (c.fields.size() != 1 || c.fields[0].name != "root" || c.fields[0].type != ScriptFieldType::Node)
@@ -249,6 +251,13 @@ namespace Editor
                     error = Format("Cannot cook Armature #{}: {}", c.documentID, c.armatureIssue);
                     return false;
                 }
+            for (auto& c : scene.components)
+                if (c.type == "Animator")
+                    if (auto issue = scene.MixerError(c.owner, c.mixer))
+                    {
+                        error = Format("Cannot cook Animator #{}: {}", c.documentID, issue);
+                        return false;
+                    }
             if (!scene.BakeTimelineSlots(error))
                 return false;
             for (auto const& track : scene.tracks)

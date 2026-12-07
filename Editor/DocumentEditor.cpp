@@ -49,6 +49,7 @@ namespace Editor
 
     void Workspace::ResetDocument(char const* path)
     {
+        objectPicker.Cancel();
         editLabel.clear();
         editFields = 0;
         scriptGesture = false;
@@ -61,6 +62,11 @@ namespace Editor
         UpdateDocumentTitle();
         history.changed = [this](DocumentEdit const& edit, ChangeOrigin)
         {
+            // A pending GPU hit refers to node indices from the submitted scene.
+            if (objectPicker.ticket &&
+                std::ranges::any_of(edit.changes, [](auto& c)
+                                    { return c.section == Section::Nodes || c.section == Section::Components; }))
+                objectPicker.Cancel();
             timelineChanged = true;
             if (std::ranges::any_of(edit.changes, [](auto& c) { return c.section == Section::Tracks; }))
             {

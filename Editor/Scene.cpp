@@ -388,7 +388,8 @@ namespace Editor
         {
             if (!clips[sample.clip].issue.empty() || sample.influence <= 0)
                 return;
-            for (auto const& c : clips[sample.clip].channels)
+            auto& clip = clips[sample.clip];
+            for (auto const& c : clip.channels)
             {
                 auto& node = nodes[c.node];
                 // A strip may address several rigs plus ordinary scene nodes in the same take.
@@ -397,6 +398,10 @@ namespace Editor
                     continue;
                 auto& p = slot < 0 ? node.pose : animatorPose[slot].local;
                 float influence = sample.influence;
+                if (!sample.mask.empty())
+                    influence *= sample.mask[&c - clip.channels.data()];
+                if (influence <= 0)
+                    continue;
                 if (blend)
                 {
                     auto& total = animatorPose[slot].weights[int(c.path)];
@@ -404,6 +409,35 @@ namespace Editor
                     influence /= total;
                 }
                 float4 v = Sample(c, sample.time);
+                using Mode = ClipSample::Mode;
+                if (sample.mode == Mode::Additive || sample.mode == Mode::FromFirst)
+                {
+                    // Local deltas keep the underlying motion and pivot offsets intact.
+                    bool first = sample.mode == Mode::FromFirst;
+                    float4 key = first ? Sample(c, clip.start) : float4(0);
+                    switch (c.path)
+                    {
+                    case ChannelPath::Translation:
+                        p.position += (first ? float3(v - key)
+                                             : float3(v) + node.animationTranslationOffset - node.rest.position) *
+                            influence;
+                        break;
+                    case ChannelPath::Scale:
+                        p.scale += (first ? float3(v - key) * node.animationScaleFactor
+                                          : float3(v) * node.animationScaleFactor - node.rest.scale) *
+                            influence;
+                        break;
+                    case ChannelPath::Rotation:
+                        {
+                            auto q = normalize(quat(v.x, v.y, v.z, v.w));
+                            auto delta = first ? inverse(normalize(quat(key.x, key.y, key.z, key.w))) * q
+                                               : inverse(node.rest.rotation) * node.animationRotationOffset * q;
+                            p.rotation = normalize(p.rotation * slerp(quat(0, 0, 0, 1), normalize(delta), influence));
+                            break;
+                        }
+                    }
+                    continue;
+                }
                 switch (c.path)
                 {
                 case ChannelPath::Translation:
@@ -422,7 +456,8 @@ namespace Editor
         if (!gameplay.empty())
         {
             for (auto& sample : gameplay)
-                apply(sample, true);
+                if (sample.mode == ClipSample::Mode::Base)
+                    apply(sample, true);
             // A clip missing a channel contributes its share of the rest pose to that channel.
             for (auto& pose : animatorPose)
             {
@@ -436,6 +471,10 @@ namespace Editor
                     pose.local.scale = mix(rest.scale, pose.local.scale, w.z);
             }
         }
+        // A mask only attenuates keyed channels in its own layer.
+        for (auto& sample : gameplay)
+            if (sample.mode != ClipSample::Mode::Base)
+                apply(sample, false);
         // Ordered Timeline overrides apply only to keyed channels.
         for (auto& sample : samples)
             apply(sample, false);
@@ -484,6 +523,102 @@ namespace Editor
             return -1;
         auto root = owner->instanceRoot ? owner->instanceRoot : player.owner;
         return ClipForRoot(root, source);
+    }
+
+    const char* SceneData::MixerError(uint64_t owner, const AnimatorSettings& mixer) const
+    {
+        auto playable = [&](uint64_t id)
+        {
+            if (!id || id >= UINT64_MAX - 1)
+                return false;
+            if (!owner)
+                return true;
+            auto clip = std::ranges::find(clips, id, &Clip::documentID);
+            return clip != clips.end() && AnimatorClip(owner, int(clip - clips.begin())) >= 0;
+        };
+        auto unit = [](float w) { return w >= 0 && w <= 1; };
+        auto named = [](const String& s) { return !s.empty() && s.size() <= 128 && s.find('\0') == String::npos; };
+        if (mixer.tree.size() > 63 || mixer.layers.size() > 32)
+            return "An Animator supports up to 32 leaves and 32 layers.";
+        int pending = mixer.tree.empty() ? 0 : 1;
+        std::unordered_set<StringView> names;
+        for (auto& node : mixer.tree)
+        {
+            if (!pending || !unit(node.value))
+                return "Invalid blend tree or parameter value.";
+            if (node.parameter.empty())
+            {
+                --pending;
+                if (!playable(node.clip))
+                    return "Choose a playable clip on this rig for every leaf.";
+            }
+            else
+            {
+                ++pending;
+                if (node.clip || !named(node.parameter) || !names.insert(node.parameter).second)
+                    return "Blend parameters need unique names and two children.";
+            }
+        }
+        if (pending)
+            return "A blend branch needs two children.";
+        names.clear();
+        for (auto& layer : mixer.layers)
+        {
+            if (!named(layer.name) || !names.insert(layer.name).second)
+                return "Give every layer a unique name.";
+            if (!unit(layer.weight) || !playable(layer.clip))
+                return "Choose a playable layer clip and a weight between zero and one.";
+            std::unordered_set<uint64_t> bones;
+            for (auto& entry : layer.mask)
+            {
+                if (!entry.bone || entry.bone >= UINT64_MAX - 1 || !unit(entry.weight) ||
+                    !bones.insert(entry.bone).second)
+                    return "Each mask entry needs a distinct joint and a weight between zero and one.";
+                if (owner)
+                {
+                    auto joint = std::ranges::find(nodes, entry.bone, &Node::documentID);
+                    int root = AnimatorFor(int(joint - nodes.begin()));
+                    if (root < 0 || nodes[root].documentID != owner || !joint->joint)
+                        return "Choose an existing joint on this Animator's rig.";
+                }
+            }
+        }
+        names.clear();
+        if (mixer.constraints.size() > 64)
+            return "An Animator supports up to 64 IK constraints.";
+        for (auto& k : mixer.constraints)
+        {
+            if (!named(k.name) || !names.insert(k.name).second || !unit(k.weight) || k.axis < 0 || k.axis > 6 ||
+                !k.joint || !k.target || k.joint >= UINT64_MAX - 1 || k.target >= UINT64_MAX - 1 ||
+                k.pole >= UINT64_MAX - 1)
+                return "Choose a distinct IK name, a joint, a target and a weight between zero and one.";
+            if (owner)
+                if (auto issue = BindIK(owner, k, nullptr))
+                    return issue;
+        }
+        return nullptr;
+    }
+
+    void SceneData::CompileMask(int clip, std::span<const BoneWeight> mask, std::vector<float>& weights) const
+    {
+        weights.clear();
+        if (mask.empty())
+            return;
+        // A more specific bone overrides its ancestor. No matching rule means no contribution.
+        for (auto& ch : clips[clip].channels)
+        {
+            float w = 0;
+            for (int n = ch.node; n >= 0; n = nodes[n].parent)
+            {
+                auto entry = std::ranges::find(mask, nodes[n].documentID, &BoneWeight::bone);
+                if (entry != mask.end() && (entry->children || n == ch.node))
+                {
+                    w = entry->weight;
+                    break;
+                }
+            }
+            weights.push_back(w);
+        }
     }
 
     int SceneData::AnimatorClip(uint64_t owner, int source) const

@@ -95,6 +95,8 @@ namespace Editor
             if (physics->CreateBody(desc, b.handle) == PhysicsStatus::Ok)
             {
                 bodies[i] = b;
+                simulated.resize(world.nodes.size());
+                simulated[i] = 1;
                 if (bodyNodes.size() <= b.handle.index)
                     bodyNodes.resize(size_t(b.handle.index) + 1, -1);
                 bodyNodes[b.handle.index] = i;
@@ -122,6 +124,7 @@ namespace Editor
                     (void)physics->DestroyShape(bodies[j]->shape);
                     bodyNodes[bodies[j]->handle.index] = -1;
                     bodies[j].reset();
+                    simulated[j] = 0;
                 }
                 return false;
             }

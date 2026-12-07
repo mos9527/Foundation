@@ -136,6 +136,71 @@ void TestImmediateUI(const char* test, const char* example)
     library.reset();
     fs::remove_all(folder);
 
+    // Exercise the actual Lua field, including name filtering and deferred viewport delivery.
+    scene.nodes.push_back({.name = "Foot", .documentID = 101});
+    scene.nodes.push_back({.name = "LeftHand", .documentID = 103});
+    scene.nodes.push_back({.name = "RightHand", .documentID = 102});
+    scene.order.insert(scene.order.end(), {1, 2, 3});
+    ObjectPicker picker;
+    ctx.objectPicker = &picker;
+    auto click = [&](float x, const char* phase = "pick")
+    {
+        io.AddMousePosEvent(x, 17);
+        frame(phase);
+        io.AddMouseButtonEvent(0, true);
+        frame(phase);
+        io.AddMouseButtonEvent(0, false);
+        frame(phase);
+    };
+    click(198);
+    CHECK(picker.Active() && picker.Allows(101) && picker.Allows(102) && !picker.Allows(103));
+    auto first = picker.ticket;
+    picker.Submit(first, ctx.generation, 103);
+    CHECK(picker.Active() && picker.rejected);
+    picker.Submit(first, ctx.generation, 101);
+    frame("pick_result");
+    CHECK(!picker.ticket && ctx.selected == 0 && !history.Modified());
+    click(198, "pick_all");
+    CHECK(picker.Active() && picker.Allows(103));
+    picker.Submit(first, ctx.generation, 101);
+    picker.Submit(picker.ticket, ctx.generation + 1, 101);
+    CHECK(picker.Active() && !picker.rejected);
+    picker.Submit(picker.ticket, ctx.generation, 101);
+    frame("pick_removed");
+    CHECK(!picker.ticket);
+    click(198);
+    CHECK(picker.Active());
+    click(198);
+    CHECK(!picker.ticket);
+    click(40);
+    frame("pick");
+    io.AddInputCharactersUTF8("hAnD");
+    frame("pick");
+    io.AddKeyEvent(ImGuiKey_Enter, true);
+    frame("pick_search");
+    io.AddKeyEvent(ImGuiKey_Enter, false);
+    frame("pick");
+    // The first mouse row resolves an ID independently of keyboard activation.
+    click(40);
+    frame("pick");
+    auto& popups = GImGui->OpenPopupStack;
+    CHECK(popups.Size == 1 && popups[0].Window && popups[0].Window->DC.ChildWindows.Size == 1);
+    auto* rows = popups[0].Window->DC.ChildWindows[0];
+    io.AddMousePosEvent(rows->Pos.x + 15, rows->Pos.y + 6);
+    io.AddMouseButtonEvent(0, true);
+    frame("pick");
+    io.AddMouseButtonEvent(0, false);
+    frame("pick_result");
+    CHECK(popups.empty());
+    click(198);
+    CHECK(picker.Active());
+    picker.Submit(picker.ticket, ctx.generation, 101);
+    ctx.selected = 2;
+    frame("pick");
+    CHECK(!picker.ticket);
+    ctx.selected = 0;
+    ctx.objectPicker = nullptr;
+
     load(example);
     frame("example");
     io.AddMousePosEvent(320, 150);

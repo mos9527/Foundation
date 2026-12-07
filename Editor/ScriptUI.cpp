@@ -14,10 +14,6 @@ namespace Editor
         {
             switch (type)
             {
-            case ScriptFieldType::Node:
-                for (int i : scene.order)
-                    visit(scene.nodes[i].documentID, scene.nodes[i].name);
-                break;
             case ScriptFieldType::Light:
                 for (auto& l : scene.lights)
                     visit(l.documentID, scene.nodes[l.node].name);
@@ -86,8 +82,21 @@ namespace Editor
                 }
             }
         }
-        bool DrawComponentField(const SceneData& scene, ScriptComponent& component, ScriptField& field, String& error)
+        bool DrawComponentField(Workspace& workspace, ScriptComponent& component, ScriptField& field)
         {
+            auto& scene = *workspace.scene;
+            auto& error = workspace.error;
+            if (field.type == ScriptFieldType::Node)
+            {
+                auto target =
+                    workspace.objectPicker.Draw(workspace.ScriptState(), "##binding", field.target, "Unbound");
+                if (target == field.target)
+                    return false;
+                if (component.type == "Armature")
+                    return scene.BindArmature(component, target, error);
+                field.target = target;
+                return true;
+            }
             if (component.type == "Animator" && field.type == ScriptFieldType::Clip)
             {
                 auto choice = field;
@@ -107,10 +116,7 @@ namespace Editor
                 field.target = choice.target;
                 return true;
             }
-            if (component.type != "Armature")
-                return DrawField(scene, field);
-            auto choice = field;
-            return DrawField(scene, choice) && scene.BindArmature(component, choice.target, error);
+            return DrawField(scene, field);
         }
 
         bool DrawLightGroup(const PanelItem& item, SceneData& scene, uint64_t generation)
@@ -175,6 +181,7 @@ namespace Editor
         auto oldEntry = previous ? previous->Entry() : std::string{};
         if (scripts.Load(id, entry.c_str(), diagnostic))
         {
+            objectPicker.Cancel();
             if (consolePackage && scripts.Find(*consolePackage)->Entry() != oldEntry)
                 consolePackage.reset();
             dirty = true;
@@ -236,7 +243,7 @@ namespace Editor
                                                    "%.3f", ImGuiSliderFlags_AlwaysClamp);
                     }
                     else
-                        edited = DrawComponentField(*scene, c, f, error);
+                        edited = DrawComponentField(*this, c, f);
                     if (edited)
                         Edited("Edit Component", Fields(Section::Components));
                     ImGui::PopID();
@@ -277,6 +284,16 @@ namespace Editor
                                                                scene->nodes[mesh.armatureAnimator].documentID == owner;
                                                        });
                     ImGui::TextDisabled("Bound Armatures: %d", int(count));
+                    if (!c.mixer.tree.empty())
+                        ImGui::TextDisabled("Blend tree replaces the initial clip");
+                    if (auto* pkg = scripts.Find(PackageID::Animator))
+                        for (auto& panel : pkg->Panels())
+                            if (panel.id == "animator.mixer" && ImGui::Button("Edit Blend Tree, Layers & IK"))
+                            {
+                                panel.open = true;
+                                ImGui::SetWindowFocus(
+                                    Format("{}###LuaPanel/{}/{}", panel.title, pkg->Entry(), panel.id).c_str());
+                            }
                 }
                 if (c.type == "Armature")
                 {
@@ -385,11 +402,12 @@ namespace Editor
 
     bool Workspace::CanRunScript() const { return !editFields && DocumentReady(); }
 
-    ScriptContext Workspace::ScriptState() const
+    ScriptContext Workspace::ScriptState()
     {
         ScriptContext ctx{*scene, documentGeneration, selection.PrimaryNode()};
         ctx.library = library.get();
         ctx.iconAtlas = sceneIcons.image;
+        ctx.objectPicker = &objectPicker;
         ctx.readOnly = bool(game);
         auto* timeline = scripts.Find(PackageID::Timeline);
         if (!game && !still && timeline && !timeline->TimelineFaulted() &&
@@ -537,7 +555,7 @@ namespace Editor
                     continue;
                 ImGui::PushID(Format("{}/{}/{}", item.component, item.field, i).c_str());
                 UI::Property(item.text.c_str());
-                if (DrawComponentField(*scene, *c, *field, error))
+                if (DrawComponentField(*this, *c, *field))
                     Edited(Format("Set {}", item.text).c_str(), Fields(Section::Components));
                 ImGui::PopID();
             }
@@ -612,8 +630,9 @@ namespace Editor
                     continue;
                 }
                 auto title = Format("{}###LuaPanel/{}/{}", panel.title, package->Entry(), panel.id);
-                ImGui::SetNextWindowSize(panel.immediate ? ImVec2(UI::Pixels(520), UI::Pixels(240))
-                                                         : ImVec2(UI::Pixels(280), UI::Pixels(150)),
+                ImGui::SetNextWindowSize(panel.id == "animator.mixer" ? ImVec2(UI::Pixels(740), UI::Pixels(620))
+                                             : panel.immediate        ? ImVec2(UI::Pixels(520), UI::Pixels(240))
+                                                                      : ImVec2(UI::Pixels(280), UI::Pixels(150)),
                                          ImGuiCond_FirstUseEver);
                 int clicked = -1;
                 if (ImGui::Begin(title.c_str(), &panel.open, panel.menuBar ? ImGuiWindowFlags_MenuBar : 0))
