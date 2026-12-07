@@ -785,9 +785,15 @@ static void TestTriLight(const char* entry, const fs::path& folder, std::unique_
 
 void TestImmediateUI(const char* test, const char* example);
 void TestTimeline(fs::path const& packages, const char* model);
+void TestFoxStage(fs::path const& source, fs::path const& packages, fs::path const& work);
 
 int main(int argc, char** argv)
 {
+    if (argc == 5 && std::string_view(argv[1]) == "--fox-stage")
+    {
+        TestFoxStage(fs::u8path(argv[2]), fs::u8path(argv[3]), fs::u8path(argv[4]));
+        return 0;
+    }
     if (argc == 4 && std::string_view(argv[1]) == "--ui")
     {
         TestImmediateUI(argv[2], argv[3]);
