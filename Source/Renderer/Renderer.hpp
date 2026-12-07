@@ -84,7 +84,7 @@ struct RendererConfig
     // Screen-space diffuse transport with TLAS visibility.
     bool rasterDenoise{true};
     bool rasterDenoiseTemporal{true};
-    bool rasterHalfResolutionTraces{true};
+    uint32_t rasterLightingScalePercent{50}; // Per axis for RT direct, SSR, SSGI and RELAX.
     uint32_t rasterIndirectSamples{2u}; // Independent single-bounce samples per traced pixel
     float rasterIndirectStrength{1.0f};
     float rasterIndirectMaxDistance{1000.0f};
@@ -275,11 +275,13 @@ struct RendererOutputs
     // Unified pre-postprocess outputs.
     ResourceHandle diffuse{kInvalidHandle};
     ResourceHandle specular{kInvalidHandle};
-    TemporalResourceHandle depth{};
+    ResourceHandle depth{kInvalidHandle};
     ResourceHandle instanceID{kInvalidHandle};
     // Raster G-buffer for postprocessing. Normals use octahedral world-space XY in [0, 1].
     ResourceHandle baseColorRoughness{kInvalidHandle};
     ResourceHandle normalMetallic{kInvalidHandle};
+    // Raw raster trace grid. Diffuse alpha stores distance, specular alpha stores shadow visibility.
+    ResourceHandle directDiffuse{kInvalidHandle}, directSpecular{kInvalidHandle};
     ResourceHandle debugOutput{kInvalidHandle};
     ResourceHandle globalUBO{kInvalidHandle}; // Camera and scene parameters used by this view.
     ResourceHandle motionVectors{kInvalidHandle}; // Optional RG16F scene motion, shared with postprocessing.

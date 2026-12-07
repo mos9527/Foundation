@@ -21,7 +21,7 @@ namespace Editor
                     p, target,
                     {.format = RHIResourceFormat::R8G8B8A8Unorm, .range = RHITextureSubresourceRange::Create()},
                     RHIPipelineState::PipelineStateDesc::Attachment::Blending::GetAlphaBlending());
-                g->BindTextureSRV(p, out.depth.Current(), "sceneDepth", RHIPipelineStageBits::FragmentShader,
+                g->BindTextureSRV(p, out.depth, "sceneDepth", RHIPipelineStageBits::FragmentShader,
                                   {.format = RHIResourceFormat::D32SignedFloat,
                                    .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)});
                 g->BindTextureSampler(p, sampler, "atlasSampler");

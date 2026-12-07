@@ -27,7 +27,7 @@ FND_GPU_PUBLIC struct MeshletTaskWork
 FND_GPU_PUBLIC struct GTAOPushConstants
 {
     FND_GPU_PUBLIC float radiusPixels, radiusWorld, intensity, bias;
-    FND_GPU_PUBLIC uint32_t directionCount, stepCount, historyValid;
+    FND_GPU_PUBLIC uint32_t directionCount, stepCount;
 };
 FND_GPU_PUBLIC struct TAAPushConstants
 {
@@ -50,7 +50,7 @@ FND_GPU_PUBLIC struct RasterScreenSettings
 static_assert(sizeof(MeshletTaskDispatch) == 12);
 static_assert(sizeof(DrawIndirectCommand) == 16);
 static_assert(sizeof(MeshletTaskWork) == 12);
-static_assert(sizeof(GTAOPushConstants) == 28);
+static_assert(sizeof(GTAOPushConstants) == 24);
 static_assert(sizeof(TAAPushConstants) == 16);
 static_assert(sizeof(RasterDiffuseSettings) == 24);
 static_assert(sizeof(RasterScreenSettings) == 60);

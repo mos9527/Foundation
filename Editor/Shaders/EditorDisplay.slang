@@ -98,7 +98,26 @@ float4 fragMain(float2 uv : TEXCOORD0) : SV_Target
 #else
     uint mode = pc.diagnostic;
     float3 rgb;
-    if (mode == 0)
+    if (pc.colorSource == EDITOR_NO_TRACE)
+        rgb = 0;
+    else if (pc.colorSource == EDITOR_MOTION)
+    {
+        // Unjittered previous-minus-current displacement, in render pixels. Hue gives
+        // direction (+X red, +Y down); black is stationary and brightness shows speed.
+        float2 motion = diffuse[p].xy * float2(w, h);
+        float speed = length(motion);
+        float2 dir = motion / max(speed, 1e-5);
+        float3 wheel = .5 + .5 * float3(dir.x, dot(dir, float2(-.5, .8660254)), dot(dir, float2(-.5, -.8660254)));
+        rgb = wheel * saturate(log2(1 + speed) / 4);
+    }
+    else if (pc.colorSource == EDITOR_DIRECT || pc.colorSource == EDITOR_VISIBILITY)
+    {
+        uint2 size;
+        diffuse.GetDimensions(size.x, size.y);
+        uint2 tap = min(uint2(uv * size), size - 1u);
+        rgb = pc.colorSource == EDITOR_DIRECT ? diffuse[tap].rgb + specular[tap].rgb : specular[tap].aaa;
+    }
+    else if (mode == 0)
     {
         if (pc.colorSource == 2) rgb = processedColor.SampleLevel(displaySampler, uv, 0).rgb;
         else if (pc.colorSource == 1) rgb = processedColor[p].rgb + processedSpecular[p].rgb;
@@ -113,9 +132,11 @@ float4 fragMain(float2 uv : TEXCOORD0) : SV_Target
         rgb = saturate(float3(2 * ratio - 1, 1 - abs(2 * ratio - 1), 1 - 2 * ratio));
     }
     else rgb = diffuse[p].rgb;
-    if (mode == 0)
+    if (pc.colorSource == EDITOR_MOTION || pc.colorSource == EDITOR_VISIBILITY)
+        rgb = saturate(rgb);
+    else if (mode == 0)
         rgb = UberPostprocess(rgb, uv, pc.settings, gTextures3D[NonUniformResourceIndex(pc.displayTexture)], displaySampler);
-    else if (mode == uint(ViewFlagsBits.AOVDiffuse) || mode == uint(ViewFlagsBits.AOVSpecular) || mode == uint(ViewFlagsBits.SHARCRadiance))
+    else if (pc.colorSource == EDITOR_DIRECT || mode == uint(ViewFlagsBits.AOVDiffuse) || mode == uint(ViewFlagsBits.AOVSpecular) || mode == uint(ViewFlagsBits.SHARCRadiance))
     {
         PostprocessInfo pp; pp.Exposure = globalParams.camEV;
         rgb = Postprocess(rgb, pp, gTextures3D[NonUniformResourceIndex(pc.displayTexture)], displaySampler);

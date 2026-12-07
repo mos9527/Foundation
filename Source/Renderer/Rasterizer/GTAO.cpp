@@ -10,7 +10,8 @@ void GTAOFeatureCallback(RasterFeatureContext& ctx, void const* configPtr)
     CHECK(configPtr);
     auto* config = static_cast<GTAOConfig const*>(configPtr);
     auto* renderer = ctx.renderer;
-    CHECK(ctx.globalUBO.IsValid() && ctx.gbuffer1.IsValid() && ctx.depth.IsValid() && ctx.screenHiZ.IsValid());
+    CHECK(ctx.globalUBO != kInvalidHandle && ctx.gbuffer1 != kInvalidHandle &&
+          ctx.depth != kInvalidHandle && ctx.screenHiZ != kInvalidHandle);
     uint32_t w = ctx.extent.x;
     uint32_t h = ctx.extent.y;
     uint32_t halfW = std::max((w + 1u) / 2u, 1u);
@@ -32,12 +33,12 @@ void GTAOFeatureCallback(RasterFeatureContext& ctx, void const* configPtr)
         {
             r->BindShader(self, RHIShaderStageBits::Compute, "main",
                           r->GetApplication()->ResolveRelativePathBase("Data/Shaders/ECSGTAO.spv"));
-            r->BindBufferUniform(self, ctx.globalUBO.Previous(), RHIPipelineStageBits::ComputeShader, "globalParams");
+            r->BindBufferUniform(self, ctx.globalUBO, RHIPipelineStageBits::ComputeShader, "globalParams");
             r->BindTextureSRV(
-                self, ctx.gbuffer1.Previous(), "RT1", RHIPipelineStageBits::ComputeShader,
+                self, ctx.gbuffer1, "RT1", RHIPipelineStageBits::ComputeShader,
                 RHITextureViewDesc{.format = kGBufferNormalFormat, .range = RHITextureSubresourceRange::Create()});
             r->BindTextureSRV(
-                self, ctx.screenHiZ.Previous(), "linearDepth", RHIPipelineStageBits::ComputeShader,
+                self, ctx.screenHiZ, "linearDepth", RHIPipelineStageBits::ComputeShader,
                 RHITextureViewDesc{.format = RHIResourceFormat::R32SignedFloat,
                                    .range = RHITextureSubresourceRange::Create()});
             r->BindTextureUAV(self, HalfAO, "aoOutput", RHIPipelineStageBits::ComputeShader,
@@ -53,8 +54,6 @@ void GTAOFeatureCallback(RasterFeatureContext& ctx, void const* configPtr)
                 .bias = config->bias,
                 .directionCount = config->directionCount,
                 .stepCount = config->stepCount,
-                .historyValid = r->IsPreviousValid(ctx.globalUBO) && r->IsPreviousValid(ctx.depth) &&
-                    r->IsPreviousValid(ctx.gbuffer1) && r->IsPreviousValid(ctx.screenHiZ),
             };
             r->CmdSetPipeline(self, cmd);
             r->CmdSetPushConstant(self, cmd, RHIShaderStageBits::Compute, 0, push);
@@ -70,19 +69,15 @@ void GTAOFeatureCallback(RasterFeatureContext& ctx, void const* configPtr)
             r->BindTextureUAV(self, HalfAO, "halfAO", RHIPipelineStageBits::ComputeShader,
                               RHITextureViewDesc{.format = kAOFormat, .range = RHITextureSubresourceRange::Create()});
             r->BindTextureSRV(
-                self, ctx.depth.Previous(), "depth", RHIPipelineStageBits::ComputeShader,
+                self, ctx.depth, "depth", RHIPipelineStageBits::ComputeShader,
                 RHITextureViewDesc{.format = RHIResourceFormat::D32SignedFloat,
                                    .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)});
             r->BindTextureUAV(self, AO, "aoOutput", RHIPipelineStageBits::ComputeShader,
                               RHITextureViewDesc{.format = kAOFormat, .range = RHITextureSubresourceRange::Create()});
-            r->BindPushConstant(self, RHIShaderStageBits::Compute, 0, sizeof(uint32_t));
         },
         [=](PassHandle self, Renderer* r, RHICommandList* cmd)
         {
-            uint32_t historyValid = r->IsPreviousValid(ctx.globalUBO) && r->IsPreviousValid(ctx.depth) &&
-                r->IsPreviousValid(ctx.gbuffer1) && r->IsPreviousValid(ctx.screenHiZ);
             r->CmdSetPipeline(self, cmd);
-            r->CmdSetPushConstant(self, cmd, RHIShaderStageBits::Compute, 0, historyValid);
             r->CmdDispatch(self, cmd, {w, h, 1});
         });
 

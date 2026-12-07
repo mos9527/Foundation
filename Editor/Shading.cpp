@@ -23,12 +23,16 @@ namespace Editor
             Cap,
             Cells,
             Occupancy,
-            Energy
+            Energy,
+            Sun,
+            Shadow,
+            Vector
         };
         constexpr Glyph outputGlyphs[] = {Glyph::Gloss,  Glyph::Half,      Glyph::Solid,    Glyph::Target,
                                           Glyph::Rings,  Glyph::Diffuse,   Glyph::Specular, Glyph::Dots,
                                           Glyph::Facets, Glyph::Layers,    Glyph::Tiles,    Glyph::Cap,
-                                          Glyph::Cells,  Glyph::Occupancy, Glyph::Energy};
+                                          Glyph::Cells,  Glyph::Occupancy, Glyph::Energy,
+                                          Glyph::Sun,    Glyph::Shadow,    Glyph::Vector};
         static_assert(std::size(outputGlyphs) == std::size(outputs));
         void Sphere(ImDrawList* dl, ImVec2 c, float r, Glyph glyph)
         {
@@ -40,6 +44,23 @@ namespace Editor
             dl->AddCircleFilled(c, r, shade, 24);
             switch (glyph)
             {
+            case Glyph::Vector:
+                line(-.62f, .62f, .54f, -.54f);
+                line(.54f, -.54f, -.16f, -.54f);
+                line(.54f, -.54f, .54f, .16f);
+                break;
+            case Glyph::Sun:
+                dl->AddCircleFilled(c, r * .36f, ink, 12);
+                for (int i = 0; i < 8; ++i)
+                {
+                    float x = std::cos(i * .785398f), y = std::sin(i * .785398f);
+                    line(x * .53f, y * .53f, x * .86f, y * .86f);
+                }
+                break;
+            case Glyph::Shadow:
+                dl->AddCircleFilled(point(-.23f, -.27f), r * .36f, ink, 12);
+                dl->AddEllipseFilled(point(.18f, .47f), {r * .55f, r * .16f}, ink);
+                break;
             case Glyph::Solid:
                 dl->AddCircleFilled(c, r, ink, 24);
                 break;

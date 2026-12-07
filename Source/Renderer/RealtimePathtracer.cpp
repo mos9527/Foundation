@@ -114,7 +114,7 @@ void BuildRealtimePathTracerRenderGraph(Renderer* renderer, RendererUBO* globals
         RHITextureDesc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage,
                        .extent = {w, h, 1},
                        .format = RHIResourceFormat::R32SignedFloat});
-    auto Depth = renderer->CreateTemporalResource(
+    auto Depth = renderer->CreateResource(
         "Depth",
         RHITextureDesc{.usage = RHITextureUsageBits::DepthStencil | RHITextureUsageBits::SampledImage,
                        .extent = {w, h, 1},
@@ -339,7 +339,7 @@ void BuildRealtimePathTracerRenderGraph(Renderer* renderer, RendererUBO* globals
                 initialized = true;
             }
         });
-    RenderUtils::createPSDepthCopyPass(renderer, "Copy Depth UAV to DSV", DepthUAV, Depth.Current(), {w, h});
+    RenderUtils::createPSDepthCopyPass(renderer, "Copy Depth UAV to DSV", DepthUAV, Depth, {w, h});
     out.extent = {w, h};
     out.globalUBO = GlobalUBO;
     out.aovFormat = kPathTracerAOVFormat;

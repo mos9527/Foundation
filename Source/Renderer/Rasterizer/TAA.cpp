@@ -12,7 +12,7 @@ void TAAFeatureCallback(RasterFeatureContext& ctx, void const* configPtr)
 {
     CHECK(configPtr);
     CHECK(ctx.renderer && ctx.globals);
-    CHECK(ctx.globalUBO.IsValid());
+    CHECK(ctx.globalUBO != kInvalidHandle);
     CHECK(ctx.diffuse != kInvalidHandle && ctx.specular != kInvalidHandle);
 
     auto const* config = static_cast<TAAConfig const*>(configPtr);

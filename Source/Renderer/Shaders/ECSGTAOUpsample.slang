@@ -5,13 +5,6 @@ RWTexture2D<float> halfAO;
 Texture2D<float> depth;
 RWTexture2D<float> aoOutput;
 
-struct GTAOUpsamplePushConstants
-{
-    uint historyValid;
-};
-
-[[vk::push_constant]] GTAOUpsamplePushConstants pc;
-
 float WeightForDepth(float centerDepth, float sampleDepth)
 {
     if (sampleDepth <= EPS)
@@ -28,11 +21,6 @@ void main(uint2 tid : SV_DispatchThreadID)
     uint2 fullExtent = uint2(width, height);
     if (tid.x >= fullExtent.x || tid.y >= fullExtent.y)
         return;
-    if (pc.historyValid == 0)
-    {
-        aoOutput[tid] = 1.0f;
-        return;
-    }
 
     uint2 halfExtent = (fullExtent + 1u) / 2u;
     uint2 basePixel = tid / 2u;

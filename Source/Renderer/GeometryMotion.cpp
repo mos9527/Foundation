@@ -18,7 +18,7 @@ ResourceHandle BuildGeometryMotionVectors(Renderer* renderer, RendererResources 
         {
             r->BindShader(pass, RHIShaderStageBits::Fragment, "main",
                           r->GetApplication()->ResolveRelativePathBase("Data/Shaders/EPSCameraMotion.spv"));
-            r->BindTextureSRV(pass, view.depth.Current(), "sceneDepth", RHIPipelineStageBits::FragmentShader, depthView);
+            r->BindTextureSRV(pass, view.depth, "sceneDepth", RHIPipelineStageBits::FragmentShader, depthView);
             r->BindBufferUniform(pass, view.globalUBO, RHIPipelineStageBits::FragmentShader, "globalParams");
             r->BindTextureSRV(pass, view.instanceID, "sceneID", RHIPipelineStageBits::FragmentShader,
                               {.format = RHIResourceFormat::R32Uint, .range = color});
@@ -43,7 +43,7 @@ ResourceHandle BuildGeometryMotionVectors(Renderer* renderer, RendererResources 
             r->BindBufferStorageRead(pass, gpu.instanceBuffer, RHIPipelineStageBits::VertexShader, "instances");
             r->BindBufferStorageRead(pass, gpu.previousPoseBuffer, RHIPipelineStageBits::VertexShader, "previousPoses");
             r->BindBufferStorageRead(pass, gpu.dynamicPrimitiveBuffer, RHIPipelineStageBits::VertexShader, "dynamicPrimitives");
-            r->BindTextureSRV(pass, view.depth.Current(), "sceneDepth", RHIPipelineStageBits::FragmentShader, depthView);
+            r->BindTextureSRV(pass, view.depth, "sceneDepth", RHIPipelineStageBits::FragmentShader, depthView);
             r->BindTextureSRV(pass, view.instanceID, "sceneID", RHIPipelineStageBits::FragmentShader,
                               {.format = RHIResourceFormat::R32Uint, .range = color});
             r->BindPushConstant(pass, RHIShaderStageBits::Vertex, 0, sizeof(uint32_t));

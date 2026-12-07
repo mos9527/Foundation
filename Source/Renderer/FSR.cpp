@@ -527,7 +527,7 @@ namespace Postprocess
         const auto mask = packedReactive ? ctx.outputs.normalMetallic : ctx.outputs.reactiveMask;
         ctx.renderer->CreatePassImpl<UpscalePass>("FSR 3.1 Upscale", RHIDeviceQueueType::Graphics, 0,
                                                   ctx.renderer->GetAllocator(), globals, ctx.resources.scene, seconds,
-                                                  ctx.outputs.extent, target, color, ctx.outputs.depth.Current(),
+                                                  ctx.outputs.extent, target, color, ctx.outputs.depth,
                                                   motion, result, mask, packedReactive);
         ctx.color = result;
         ctx.colorExtent = target;

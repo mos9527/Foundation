@@ -8,7 +8,7 @@ RWTexture2D<float4> rawSpecular;
 #include "NRD.hlsli"
 [[vk::image_format("rgb10_a2")]] RWTexture2D<float4> normalRoughness;
 RWTexture2D<float> linearDepth;
-#ifdef RASTER_HALF_RES
+#ifdef RASTER_SCALED
 Texture2D<float2> fullMotion;
 [[vk::image_format("rg16f")]] RWTexture2D<float2> reducedMotion;
 #endif
@@ -42,8 +42,9 @@ float4 TraceGlossy(uint2 pixel, float3 p, float3 n, float3 v, float3 F0, float r
         int3 tap = int3(screen.pixel, 0);
         float3 diffuse = SurfaceDiffuse(tap, sampledDirectDiffuse, pc.directEnabled != 0);
         float3 specular = baseSpecular.Load(tap).rgb;
-        if (pc.directEnabled != 0)
-            specular += sampledDirectSpecular.Load(tap).rgb;
+        uint2 directTap;
+        if (pc.directEnabled != 0 && DirectTap(screen.pixel, sampledDirectSpecular, directTap))
+            specular += sampledDirectSpecular[directTap].rgb;
         incoming = lerp(incoming, diffuse + specular, screen.confidence);
     }
 
@@ -57,14 +58,17 @@ float4 TraceGlossy(uint2 pixel, float3 p, float3 n, float3 v, float3 F0, float r
 void main(uint2 tracePixel : SV_DispatchThreadID)
 {
     uint2 extent = uint2(globalParams.fbWidth, globalParams.fbHeight);
-#ifdef RASTER_HALF_RES
-    uint2 pixel = tracePixel * 2u;
+#ifdef RASTER_SCALED
+    uint2 size;
+    rawDiffuse.GetDimensions(size.x, size.y);
+    if (any(tracePixel >= size)) return;
+    uint2 pixel = RasterSamplePixel(tracePixel, extent, size);
 #else
     uint2 pixel = tracePixel;
 #endif
     if (any(pixel >= extent))
         return;
-#if defined(RASTER_RELAX_GUIDES) && defined(RASTER_HALF_RES)
+#if defined(RASTER_RELAX_GUIDES) && defined(RASTER_SCALED)
     reducedMotion[tracePixel] = fullMotion[pixel];
 #endif
     float z = depth.Load(int3(pixel, 0));
@@ -82,7 +86,6 @@ void main(uint2 tracePixel : SV_DispatchThreadID)
     float4 diff = 0, spec = 0;
     if (surface && dot(n, v) > 0)
     {
-        int3 tap = int3(pixel, 0);
         float3 albedo = ScreenDiffuseAlbedo(material, packed);
         float3 F0 = lerp(float3(F0FromIor(1.5f)), material.rgb, packed.z);
         bool traceDiffuse = pc.diffuseEnabled != 0 && pc.diffuse.strength > 0 && any(albedo > EPS);
@@ -101,14 +104,14 @@ void main(uint2 tracePixel : SV_DispatchThreadID)
         }
         if (pc.directEnabled != 0)
         {
-            float4 directD = sampledDirectDiffuse.Load(tap);
-            float4 directS = sampledDirectSpecular.Load(tap);
+            float4 directD = sampledDirectDiffuse[tracePixel];
+            float4 directS = sampledDirectSpecular[tracePixel];
             // Blend diffuse distances by energy. Glossy reprojection follows the reflected surface.
             float indirectY = dot(diff.rgb * albedo, float3(0.2126f, 0.7152f, 0.0722f));
             float directY = dot(directD.rgb, float3(0.2126f, 0.7152f, 0.0722f));
             diff.a = traceDiffuse ? lerp(diff.a, directD.a, min(0.5f, directY / max(indirectY + directY, EPS))) : directD.a;
             if (!traceGlossy)
-                spec.a = directS.a;
+                spec.a = directD.a;
             diff.rgb += directD.rgb / max(albedo, 1e-7f);
             spec.rgb += directS.rgb;
         }

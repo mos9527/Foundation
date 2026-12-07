@@ -20,21 +20,24 @@ const ViewFlags kDisableRTBuildFlags = ViewFlagsBits::Overdraw | ViewFlagsBits::
     ViewFlagsBits::Normal | ViewFlagsBits::Position | ViewFlagsBits::LightTiles | ViewFlagsBits::TextureLOD;
 const RHIResourceFormat kGBufferNormalFormat = RHIResourceFormat::A2B10G10R10Unorm;
 
-static TemporalResourceHandle BuildScreenHiZ(Renderer* renderer, RHIExtent2D extent,
-                                            ResourceHandle depth, ResourceHandle globals)
+static ResourceHandle BuildScreenHiZ(Renderer* renderer, RHIExtent2D extent,
+                                            ResourceHandle depth, ResourceHandle globals, PassHandle directTrace)
 {
     // One SPD workgroup covers 64x64 source pixels and produces six reduced levels.
     // Align the allocation so the final partial tile survives every native texture mip.
     constexpr uint32_t tileSize = 64;
     constexpr uint32_t mipLevels = 7;
     RHIExtent2D groups{(extent.x + tileSize - 1) / tileSize, (extent.y + tileSize - 1) / tileSize};
-    auto pyramid = renderer->CreateTemporalResource("Screen-space linear Hi-Z",
+    auto pyramid = renderer->CreateResource("Screen-space linear Hi-Z",
         RHITextureDesc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage,
                        .extent = {groups.x * tileSize, groups.y * tileSize, 1},
                        .format = RHIResourceFormat::R32SignedFloat, .mipLevels = mipLevels});
     renderer->CreatePass("Screen-space linear Hi-Z SPD", RHIDeviceQueueType::Compute, 0u,
         [=](PassHandle pass, Renderer* r)
         {
+            // Both run on the compute queue. Issue traversal first while graphics shades the G-buffer.
+            if (directTrace != kInvalidHandle && r->IsAsyncComputeEnabled())
+                r->BindPass(pass, directTrace);
             constexpr auto stage = RHIPipelineStageBits::ComputeShader;
             r->BindShader(pass, RHIShaderStageBits::Compute, "main",
                           r->GetApplication()->ResolveRelativePathBase("Data/Shaders/ECSScreenHiZ.spv"));
@@ -43,7 +46,7 @@ static TemporalResourceHandle BuildScreenHiZ(Renderer* renderer, RHIExtent2D ext
                 {.format = RHIResourceFormat::D32SignedFloat,
                  .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)});
             for (uint32_t mip = 0; mip < mipLevels; ++mip)
-                r->BindTextureUAV(pass, pyramid.Current(), "depthMips", stage,
+                r->BindTextureUAV(pass, pyramid, "depthMips", stage,
                     {.format = RHIResourceFormat::R32SignedFloat,
                      .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Color, mip, 1)});
             r->BindPushConstant(pass, RHIShaderStageBits::Compute, 0, sizeof(extent));
@@ -76,7 +79,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
     globals->fbHeight = static_cast<float>(renderExtent.y);
     globals->rasterMinLightTileIncidentEnergy = std::max(cfg.rasterMinLightTileIncidentEnergy, 0.0f);
     /* UBO for everyone */
-    auto GlobalUBO = renderer->CreateTemporalResource(
+    auto GlobalUBO = renderer->CreateResource(
         "Global UBO",
         RHIBufferDesc{.usage = RHIBufferUsageBits::TransferDestination | RHIBufferUsageBits::UniformBuffer,
                       .size = sizeof(RendererUBO)});
@@ -147,13 +150,13 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
         "UBO Update & Init", RHIDeviceQueueType::Graphics, 0u,
         [=](PassHandle self, Renderer* r)
         {
-            r->BindBufferCopyDst(self, GlobalUBO.Current());
+            r->BindBufferCopyDst(self, GlobalUBO);
             if (hasMeshShaders)
                 r->BindBufferCopyDst(self, IndirectTaskCounter);
         },
         [=, lastSample = UINT64_MAX](PassHandle, Renderer* r, RHICommandList* cmd) mutable
         {
-            auto* ubo = r->DerefResource(GlobalUBO.Current()).Get<RHIBuffer*>();
+            auto* ubo = r->DerefResource(GlobalUBO).Get<RHIBuffer*>();
             RendererUBO view = *globals;
             view.dbgViewFlags = cfg.viewFlags;
             view.rasterCoverageFrame = temporalCoverage ? view.frameNumber : 0u;
@@ -179,7 +182,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
     /* Meshlet Drawing */
     uint32_t w = std::max(renderExtent.x, 16u);
     uint32_t h = std::max(renderExtent.y, 16u);
-    auto Depth = renderer->CreateTemporalResource(
+    auto Depth = renderer->CreateResource(
         "Depth",
         RHITextureDesc{.usage = RHITextureUsageBits::DepthStencil | RHITextureUsageBits::SampledImage,
                        .extent = {w, h, 1},
@@ -236,7 +239,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                 r->BindShader(self, RHIShaderStageBits::Compute, "main",
                               r->GetApplication()->ResolveRelativePathBase("Data/Shaders/ECSCullInstances.spv"),
                               AsBytes(AsSpan(flags)));
-                r->BindBufferUniform(self, GlobalUBO.Current(), RHIPipelineStageBits::ComputeShader, "globalParams");
+                r->BindBufferUniform(self, GlobalUBO, RHIPipelineStageBits::ComputeShader, "globalParams");
                 r->BindBufferStorageRead(self, InstanceBuffer, RHIPipelineStageBits::ComputeShader, "instances");
                 r->BindBufferStorageRead(self, PrimitiveBuffer, RHIPipelineStageBits::ComputeShader, "primitive");
                 r->BindBufferUnordered(self, IndirectTasks, RHIPipelineStageBits::ComputeShader, "outTasks");
@@ -275,7 +278,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                                                                   RHITextureUsageBits::SampledImage,
                                                               .extent = {w, h, 1},
                                                               .format = RHIResourceFormat::R8G8B8A8Unorm});
-    auto GBufferRT1 = renderer->CreateTemporalResource(
+    auto GBufferRT1 = renderer->CreateResource(
         "GBuffer 1",
         RHITextureDesc{.usage = RHITextureUsageBits::RenderTarget | RHITextureUsageBits::StorageImage |
                            RHITextureUsageBits::SampledImage,
@@ -365,7 +368,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                         flags |= to_integer(CullFlagsBits::StageLate);
                     r->BindShader(self, RHIShaderStageBits::Compute, "main",
                                   r->GetApplication()->ResolveRelativePathBase("Data/Shaders/ECSCullMeshlets.spv"), AsBytes(AsSpan(flags)));
-                    r->BindBufferUniform(self, GlobalUBO.Current(), RHIPipelineStageBits::ComputeShader, "globalParams");
+                    r->BindBufferUniform(self, GlobalUBO, RHIPipelineStageBits::ComputeShader, "globalParams");
                     r->BindBufferIndirectRead(self, IndirectTaskDispatch);
                     r->BindBufferStorageRead(self, InstanceBuffer, RHIPipelineStageBits::ComputeShader, "instances");
                     r->BindBufferStorageRead(self, PrimitiveBuffer, RHIPipelineStageBits::ComputeShader, "primitive");
@@ -406,7 +409,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                     r->BindShader(self, RHIShaderStageBits::Mesh, "main", r->GetApplication()->ResolveRelativePathBase("Data/Shaders/EMSBasic.spv"));
                     r->BindShader(self, RHIShaderStageBits::Fragment, "main",
                                   r->GetApplication()->ResolveRelativePathBase("Data/Shaders/EPSGBuffer.spv"), AsBytes(AsSpan(gbufferFlags)));
-                    r->BindBufferUniform(self, GlobalUBO.Current(), RHIPipelineStageBits::AllGraphics, "globalParams");
+                    r->BindBufferUniform(self, GlobalUBO, RHIPipelineStageBits::AllGraphics, "globalParams");
                     r->BindBufferStorageRead(self, PrimitiveBuffer, RHIPipelineStageBits::AllGraphics, "primitive");
                     r->BindBufferStorageRead(self, InstanceBuffer, RHIPipelineStageBits::AllGraphics, "instances");
                     r->BindBufferStorageRead(self, MaterialBuffer, RHIPipelineStageBits::AllGraphics, "materials");
@@ -417,7 +420,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                     r->BindTextureRTV(self, GBufferRT0,
                                       {.format = RHIResourceFormat::R8G8B8A8Unorm,
                                        .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Color)});
-                    r->BindTextureRTV(self, GBufferRT1.Current(),
+                    r->BindTextureRTV(self, GBufferRT1,
                                       {.format = kGBufferNormalFormat,
                                        .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Color)});
                     r->BindTextureRTV(self, GBufferRT2,
@@ -429,7 +432,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                     r->BindTextureUAV(self, OverdrawBuffer, "overdraw", RHIPipelineStageBits::FragmentShader,
                                       {.format = RHIResourceFormat::R32Uint,
                                        .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Color)});
-                    r->BindTextureDSV(self, Depth.Current(),
+                    r->BindTextureDSV(self, Depth,
                                       {.format = RHIResourceFormat::D32SignedFloat,
                                        .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)});
                     r->BindBufferIndirectRead(self, IndirectMeshletDispatch);
@@ -467,13 +470,13 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                 //       Figure out where I messed up.
                 if (true)
                     createCSMipGenerationSinglePass(renderer, "Early HiZ Mip Gen", RHIDeviceQueueType::Graphics,
-                                                    Depth.Current(), HIZ.Current(), RHIResourceFormat::D32SignedFloat,
+                                                    Depth, HIZ.Current(), RHIResourceFormat::D32SignedFloat,
                                                     RHIResourceFormat::R32SignedFloat, RHITextureAspectFlagBits::Depth,
                                                     RHITextureAspectFlagBits::Color, HIZSampler, HIZMips, 1,
                                                     HIZSamplerDesc.reduction);
                 else
                     createCSMipGenerationPasses(renderer, "Early HiZ Mip Gen", RHIDeviceQueueType::Graphics,
-                                                Depth.Current(), HIZ.Current(),
+                                                Depth, HIZ.Current(),
                                                 RHIResourceFormat::D32SignedFloat, RHIResourceFormat::R32SignedFloat,
                                                 RHITextureAspectFlagBits::Depth, RHITextureAspectFlagBits::Color,
                                                 HIZSampler, HIZMips);
@@ -490,7 +493,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                                   r->GetApplication()->ResolveRelativePathBase(
                                       "Data/Shaders/ECSCullInstances.spv"),
                                   AsBytes(AsSpan(flags)));
-                    r->BindBufferUniform(self, GlobalUBO.Current(), RHIPipelineStageBits::ComputeShader, "globalParams");
+                    r->BindBufferUniform(self, GlobalUBO, RHIPipelineStageBits::ComputeShader, "globalParams");
                     r->BindBufferStorageRead(self, InstanceBuffer, RHIPipelineStageBits::ComputeShader, "instances");
                     r->BindBufferStorageRead(self, PrimitiveBuffer, RHIPipelineStageBits::ComputeShader, "primitive");
                     r->BindBufferUnordered(self, IndirectTasks, RHIPipelineStageBits::ComputeShader, "outTasks");
@@ -531,7 +534,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                     r->BindTextureRTV(self, GBufferRT0,
                                       {.format = RHIResourceFormat::R8G8B8A8Unorm,
                                        .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Color)});
-                    r->BindTextureRTV(self, GBufferRT1.Current(),
+                    r->BindTextureRTV(self, GBufferRT1,
                                       {.format = kGBufferNormalFormat,
                                        .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Color)});
                     r->BindTextureRTV(self, GBufferRT2,
@@ -540,7 +543,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                     r->BindTextureRTV(self, InstanceIDBuffer,
                                       {.format = RHIResourceFormat::R32Uint,
                                        .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Color)});
-                    r->BindTextureDSV(self, Depth.Current(),
+                    r->BindTextureDSV(self, Depth,
                                       {.format = RHIResourceFormat::D32SignedFloat,
                                        .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)});
                 },
@@ -586,7 +589,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                     auto stage = RHIPipelineStageBits::ComputeShader;
                     r->BindShader(p, RHIShaderStageBits::Compute, "main",
                                   r->GetApplication()->ResolveRelativePathBase("Data/Shaders/ECSIndirectDraw.spv"));
-                    r->BindBufferUniform(p, GlobalUBO.Current(), stage, "globalParams");
+                    r->BindBufferUniform(p, GlobalUBO, stage, "globalParams");
                     r->BindBufferStorageRead(p, InstanceBuffer, stage, "instances");
                     r->BindBufferStorageRead(p, PrimitiveBuffer, stage, "primitive");
                     r->BindBufferStorageRead(p, DynamicPrimitiveBuffer, stage, "dynamicPrimitives");
@@ -616,7 +619,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                     r->BindShader(p, RHIShaderStageBits::Fragment, "main",
                                   shader("Data/Shaders/EPSGBuffer.spv"),
                                   AsBytes(AsSpan(gbufferFlags)));
-                    r->BindBufferUniform(p, GlobalUBO.Current(), stage, "globalParams");
+                    r->BindBufferUniform(p, GlobalUBO, stage, "globalParams");
                     r->BindBufferStorageRead(p, InstanceBuffer, stage, "instances");
                     r->BindBufferStorageRead(p, PrimitiveBuffer, stage, "primitive");
                     r->BindBufferStorageRead(p, DynamicPrimitiveBuffer, stage, "dynamicPrimitives");
@@ -628,13 +631,13 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                     r->BindDescriptorSetRead(p, "gTextures2D", gpu.textures2D->GetDescriptorSetLayout());
                     r->BindTextureRTV(p, GBufferRT0,
                                       {.format = RHIResourceFormat::R8G8B8A8Unorm, .range = colorRange});
-                    r->BindTextureRTV(p, GBufferRT1.Current(),
+                    r->BindTextureRTV(p, GBufferRT1,
                                       {.format = kGBufferNormalFormat, .range = colorRange});
                     r->BindTextureRTV(p, GBufferRT2,
                                       {.format = RHIResourceFormat::B10G11R11Ufloat, .range = colorRange});
                     r->BindTextureRTV(p, InstanceIDBuffer, idView);
                     r->BindTextureUAV(p, OverdrawBuffer, "overdraw", RHIPipelineStageBits::FragmentShader, idView);
-                    r->BindTextureDSV(p, Depth.Current(), depthView);
+                    r->BindTextureDSV(p, Depth, depthView);
                     if (curves)
                         r->PassSetRasterizerFlags(
                             p, {.cullMode = RHIPipelineState::PipelineStateDesc::Rasterizer::CullNone}, {});
@@ -663,7 +666,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
             addIndirectDraw(true);
         if (cfg.cullFlags & CullFlagsBits::Occlusion)
             createCSMipGenerationSinglePass(renderer, "Final HiZ Mip Gen", RHIDeviceQueueType::Graphics,
-                                            Depth.Current(), HIZ.Current(), RHIResourceFormat::D32SignedFloat,
+                                            Depth, HIZ.Current(), RHIResourceFormat::D32SignedFloat,
                                             RHIResourceFormat::R32SignedFloat,
                                             RHITextureAspectFlagBits::Depth, RHITextureAspectFlagBits::Color,
                                             HIZSampler, HIZMips, 1, HIZSamplerDesc.reduction);
@@ -690,10 +693,10 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                 });
         }
         out.extent = {w, h};
-        out.globalUBO = GlobalUBO.Current();
+        out.globalUBO = GlobalUBO;
         out.depth = Depth;
         out.baseColorRoughness = GBufferRT0;
-        out.normalMetallic = GBufferRT1.Current();
+        out.normalMetallic = GBufferRT1;
         out.instanceID = InstanceIDBuffer;
         ResourceHandle DebugOutput = kInvalidHandle;
         // Debug views
@@ -736,18 +739,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                                .extent = {w, h, 1},
                                .format = RHIResourceFormat::R16G16B16A16SignedFloat});
             bool const useRelax = FOUNDATION_WITH_NRD && cfg.rasterDenoise && (useRTShadows || useRTIndirect || useRTReflections);
-            const bool screenLighting = useRTIndirect || useRTReflections || useRelax;
-            const bool separateDirect = screenLighting && useRTShadows;
-            RasterDirectSamples direct;
-            if (separateDirect)
-            {
-                RHITextureDesc desc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage,
-                                    .extent = {w, h, 1}, .format = RHIResourceFormat::R16G16B16A16SignedFloat};
-                direct.diffuse = renderer->CreateResource("Sampled direct diffuse", desc);
-                direct.specular = renderer->CreateResource("Sampled direct specular", desc);
-            }
-            auto shadowMaterialSampler = useRTShadows || useRTReflections
-                ? renderer->CreateSampler(MakeTextureSamplerDesc(cfg)) : kInvalidHandle;
+            const bool screenLighting = useRTIndirect || useRTReflections || useRTShadows;
             ResourceHandle environmentSpecular = kInvalidHandle;
             if (useRTReflections)
                 environmentSpecular = renderer->CreateResource(
@@ -782,12 +774,22 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                 .diffuse = DiffuseBuffer,
                 .specular = SpecularBuffer,
             };
+            // The graphics branch has no TLAS, shadow or AO dependency when RT direct is active.
+            if (screenLighting)
+                BuildGPUSceneAccelerationStructureUpdatePass(renderer, gpu);
+            RasterDirectSamples direct;
+            if (useRTShadows)
+            {
+                direct = BuildRasterDirect(effectCtx, LUTSampler);
+                out.directDiffuse = direct.diffuse;
+                out.directSpecular = direct.specular;
+            }
             bool const useGTAO = std::any_of(features.begin(), features.end(), [](RasterFeature const& feature)
             {
                 return feature.callback == GTAOFeatureCallback && feature.SupportsRenderer(RendererKind::Raster);
             });
             if (useGTAO || screenLighting)
-                effectCtx.screenHiZ = BuildScreenHiZ(renderer, {w, h}, Depth.Current(), GlobalUBO.Current());
+                effectCtx.screenHiZ = BuildScreenHiZ(renderer, {w, h}, Depth, GlobalUBO, direct.trace);
             BuildRenderFeatures(effectCtx, RasterInjectionPoint::AfterGBuffer, features);
             BuildRenderFeatures(effectCtx, RasterInjectionPoint::BeforeLighting, features);
             bool hasAmbientOcclusion = effectCtx.ambientOcclusion != kInvalidHandle;
@@ -818,9 +820,6 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                         r->CmdDispatch(self, cmd, {cdata.w, cdata.h, 1});
                     });
             }
-            // All three inline ray consumers share the current scene TLAS.
-            if (useRTShadows || useRTReflections || useRTIndirect)
-                BuildGPUSceneAccelerationStructureUpdatePass(renderer, gpu);
             renderer->CreatePass(
                 "Lighting", RHIDeviceQueueType::Graphics, 0u,
                 [=](PassHandle self, Renderer* r)
@@ -828,54 +827,38 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                     uint32_t lightingFlags = lightingViewFlags |
                         (hasAmbientOcclusion ? to_integer(ViewFlagsBits::EnableRasterAmbientOcclusion) : 0u);
                     auto shader = useRTReflections ? "Data/Shaders/ECSLighting_Reflections.spv" :
-                        useRTShadows ? "Data/Shaders/ECSLighting.spv" : "Data/Shaders/ECSLighting_NoRT.spv";
-                    if (separateDirect)
-                        shader = useRTReflections ? "Data/Shaders/ECSLighting_DirectReflections.spv" :
-                                                    "Data/Shaders/ECSLighting_Direct.spv";
+                                                     "Data/Shaders/ECSLighting.spv";
+                    if (useRTShadows)
+                        shader = useRTReflections ? "Data/Shaders/ECSLighting_BaseReflections.spv" :
+                                                    "Data/Shaders/ECSLighting_Base.spv";
                     r->BindShader(self, RHIShaderStageBits::Compute, "main",
                                   r->GetApplication()->ResolveRelativePathBase(shader), AsBytes(AsSpan(lightingFlags)));
-                    if (separateDirect)
-                    {
-                        RHITextureViewDesc const view{.format = RHIResourceFormat::R16G16B16A16SignedFloat,
-                                                      .range = RHITextureSubresourceRange::Create()};
-                        r->BindTextureUAV(self, direct.diffuse, "sampledDiffuseOutput", RHIPipelineStageBits::ComputeShader, view);
-                        r->BindTextureUAV(self, direct.specular, "sampledSpecularOutput", RHIPipelineStageBits::ComputeShader, view);
-                    }
                     if (useRTReflections)
                         r->BindTextureUAV(self, environmentSpecular, "environmentSpecularOutput",
                                           RHIPipelineStageBits::ComputeShader,
                                           {.format = RHIResourceFormat::R16G16B16A16SignedFloat,
                                            .range = RHITextureSubresourceRange::Create()});
-                    r->BindBufferUniform(self, GlobalUBO.Current(), RHIPipelineStageBits::ComputeShader, "globalParams");
+                    r->BindBufferUniform(self, GlobalUBO, RHIPipelineStageBits::ComputeShader, "globalParams");
                     r->BindTextureSRV(self, GBufferRT0, "RT0", RHIPipelineStageBits::ComputeShader,
                                       RHITextureViewDesc{.format = RHIResourceFormat::R8G8B8A8Unorm,
                                                          .range = RHITextureSubresourceRange::Create()});
-                    r->BindTextureSRV(self, GBufferRT1.Current(), "RT1", RHIPipelineStageBits::ComputeShader,
+                    r->BindTextureSRV(self, GBufferRT1, "RT1", RHIPipelineStageBits::ComputeShader,
                                       RHITextureViewDesc{.format = kGBufferNormalFormat,
                                                          .range = RHITextureSubresourceRange::Create()});
                     r->BindTextureSRV(self, GBufferRT2, "RT2", RHIPipelineStageBits::ComputeShader,
                                       RHITextureViewDesc{.format = RHIResourceFormat::B10G11R11Ufloat,
                                                          .range = RHITextureSubresourceRange::Create()});
-                    r->BindTextureSRV(self, Depth.Current(), "depth", RHIPipelineStageBits::ComputeShader,
+                    r->BindTextureSRV(self, Depth, "depth", RHIPipelineStageBits::ComputeShader,
                                       RHITextureViewDesc{.format = RHIResourceFormat::D32SignedFloat,
                                                          .range = RHITextureSubresourceRange::Create(
                                                              RHITextureAspectFlagBits::Depth)});
-                    if (useRTShadows || useRTReflections)
-                    {
-                        constexpr auto stage = RHIPipelineStageBits::ComputeShader;
-                        r->BindAccelerationStructureSRV(self, TLAS, stage, "AS");
-                        r->BindBufferStorageRead(self, InstanceBuffer, stage, "instances");
-                        r->BindBufferStorageRead(self, MaterialBuffer, stage, "materials");
-                        r->BindBufferStorageRead(self, PrimitiveBuffer, stage, "staticPrimitives");
-                        r->BindBufferStorageRead(self, DynamicPrimitiveBuffer, stage, "dynamicPrimitives");
-                        r->BindTextureSampler(self, shadowMaterialSampler, "materialSampler");
-                    }
                     r->BindBufferStorageRead(self, LightBuffer, RHIPipelineStageBits::ComputeShader, "lights");
                     r->BindTextureSampler(self, LUTSampler, "gLutSampler");
-                    r->BindTextureSRV(self, effectCtx.ambientOcclusion, "ambientOcclusion",
-                                      RHIPipelineStageBits::ComputeShader,
-                                      RHITextureViewDesc{.format = RHIResourceFormat::R16Unorm,
-                                                         .range = RHITextureSubresourceRange::Create()});
+                    if (!useRTShadows)
+                        r->BindTextureSRV(self, effectCtx.ambientOcclusion, "ambientOcclusion",
+                                          RHIPipelineStageBits::ComputeShader,
+                                          RHITextureViewDesc{.format = RHIResourceFormat::R16Unorm,
+                                                             .range = RHITextureSubresourceRange::Create()});
                     r->BindDescriptorSetRead(self, "gTextures2D", gpu.textures2D->GetDescriptorSetLayout());
                     r->BindTextureUAV(self, DiffuseBuffer, "diffuseOutput", RHIPipelineStageBits::ComputeShader,
                                       RHITextureViewDesc{.format = RHIResourceFormat::R16G16B16A16SignedFloat,

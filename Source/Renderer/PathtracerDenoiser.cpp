@@ -353,7 +353,9 @@ namespace
 
             nrd::CommonSettings settings{};
             float4x4 lightingGrid{1.0f};
-            const float2 step{guides.pixelStep.x, guides.pixelStep.y};
+            // Raster samples cover the entire viewport at arbitrary scales. Motion is already in UVs.
+            const float2 step = raster ? float2(globals->fbWidth, globals->fbHeight) /
+                float2(inputs.extent.x, inputs.extent.y) : float2(guides.pixelStep.x, guides.pixelStep.y);
             bool const reduced = guides.pixelStep.x > 1u || guides.pixelStep.y > 1u;
             if (reduced)
             {
@@ -366,6 +368,14 @@ namespace
                 lightingGrid[1][1] = settings.motionVectorScale[1] = scale.y;
                 lightingGrid[3][0] = offset.x;
                 lightingGrid[3][1] = -offset.y;
+            }
+            // Center ties on even integer grids are rounded down by half a render pixel.
+            if (raster)
+            {
+                if (uint32_t(globals->fbWidth) % (2u * inputs.extent.x) == 0)
+                    lightingGrid[3][0] = 1.0f / globals->fbWidth;
+                if (uint32_t(globals->fbHeight) % (2u * inputs.extent.y) == 0)
+                    lightingGrid[3][1] = -1.0f / globals->fbHeight;
             }
             auto setCamera = [&](RendererUBO const& ubo, float* projection, float* view, float* jitter)
             {
@@ -387,7 +397,7 @@ namespace
                     proj[2][3] = -1.0f;
                     proj[3][2] = ubo.zNear;
                 }
-                if (reduced)
+                if (reduced || raster)
                     proj = lightingGrid * proj;
                 if (raster || config.temporalReconstruction)
                 {

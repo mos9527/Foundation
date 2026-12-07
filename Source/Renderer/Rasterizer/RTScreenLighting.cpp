@@ -8,6 +8,11 @@ namespace
     constexpr auto kCompute = RHIPipelineStageBits::ComputeShader;
     constexpr auto kFormat = RHIResourceFormat::R16G16B16A16SignedFloat;
 
+    RHIExtent2D LightingExtent(RasterFeatureContext const& ctx)
+    {
+        auto percent = std::clamp(ctx.cfg->rasterLightingScalePercent, 1u, 100u);
+        return {(ctx.extent.x * percent + 99u) / 100u, (ctx.extent.y * percent + 99u) / 100u};
+    }
 
     RasterDiffuseSettings MakeRasterDiffuseSettings(RendererConfig const& cfg)
     {
@@ -19,42 +24,72 @@ namespace
                 .strength = std::clamp(cfg.rasterIndirectStrength, 0.0f, 1.0f)};
     }
 
-    void BindRasterDiffuseSurface(RasterFeatureContext const& ctx, PassHandle pass, Renderer* renderer)
+    void BindSurface(RasterFeatureContext const& ctx, PassHandle pass, Renderer* renderer)
     {
-        RHITextureViewDesc const color{.format = kFormat, .range = RHITextureSubresourceRange::Create()};
-        renderer->BindBufferUniform(pass, ctx.globalUBO.Current(), kCompute, "globalParams");
+        renderer->BindBufferUniform(pass, ctx.globalUBO, kCompute, "globalParams");
         renderer->BindBufferStorageRead(pass, ctx.lightBuffer, kCompute, "lights");
         renderer->BindTextureSRV(
             pass, ctx.gbuffer0, "RT0", kCompute,
             {.format = RHIResourceFormat::R8G8B8A8Unorm, .range = RHITextureSubresourceRange::Create()});
         renderer->BindTextureSRV(
-            pass, ctx.gbuffer1.Current(), "RT1", kCompute,
+            pass, ctx.gbuffer1, "RT1", kCompute,
             {.format = RHIResourceFormat::A2B10G10R10Unorm, .range = RHITextureSubresourceRange::Create()});
-        renderer->BindTextureSRV(pass, ctx.depth.Current(), "depth", kCompute,
+        renderer->BindTextureSRV(pass, ctx.depth, "depth", kCompute,
                                  {.format = RHIResourceFormat::D32SignedFloat,
                                   .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)});
-        renderer->BindTextureSRV(
-            pass, ctx.ambientOcclusion, "ambientOcclusion", kCompute,
-            {.format = RHIResourceFormat::R16Unorm, .range = RHITextureSubresourceRange::Create()});
-        renderer->BindTextureSRV(pass, ctx.diffuse, "baseDiffuse", kCompute, color);
     }
 
-    void BindRasterScreenTraceScene(RasterFeatureContext const& ctx, PassHandle pass, Renderer* renderer,
-                                    ResourceHandle materialSampler)
+    void BindRayScene(RasterFeatureContext const& ctx, PassHandle pass, Renderer* renderer,
+                      ResourceHandle materialSampler)
     {
         renderer->BindAccelerationStructureSRV(pass, ctx.tlas, kCompute, "scene");
-        renderer->BindTextureSRV(
-            pass, ctx.screenHiZ.Current(), "screenHiZ", kCompute,
-            {.format = RHIResourceFormat::R32SignedFloat, .range = RHITextureSubresourceRange::Create()});
         renderer->BindBufferStorageRead(pass, ctx.instanceBuffer, kCompute, "instances");
         renderer->BindBufferStorageRead(pass, ctx.materialBuffer, kCompute, "materials");
         renderer->BindBufferStorageRead(pass, ctx.primitiveBuffer, kCompute, "staticPrimitives");
         renderer->BindBufferStorageRead(pass, ctx.dynamicPrimitiveBuffer, kCompute, "dynamicPrimitives");
-        renderer->BindTextureSRV(pass, ctx.instanceID, "instanceID", kCompute,
-                                 {.format = RHIResourceFormat::R32Uint, .range = RHITextureSubresourceRange::Create()});
         renderer->BindTextureSampler(pass, materialSampler, "materialSampler");
     }
+
+    void BindScreenGeometry(RasterFeatureContext const& ctx, PassHandle pass, Renderer* renderer)
+    {
+        renderer->BindTextureSRV(pass, ctx.screenHiZ, "screenHiZ", kCompute,
+                                 {.format = kRelaxDepthFormat, .range = RHITextureSubresourceRange::Create()});
+        renderer->BindTextureSRV(pass, ctx.instanceID, "instanceID", kCompute,
+                                 {.format = RHIResourceFormat::R32Uint, .range = RHITextureSubresourceRange::Create()});
+    }
 } // namespace
+
+RasterDirectSamples BuildRasterDirect(RasterFeatureContext const& ctx, ResourceHandle lutSampler)
+{
+    auto* r = ctx.renderer;
+    auto* textures = ctx.gpu->GetTexture2DPool();
+    auto materialSampler = r->CreateSampler(MakeTextureSamplerDesc(*ctx.cfg));
+    auto extent = LightingExtent(ctx);
+    RHITextureDesc desc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage,
+                        .extent = {extent.x, extent.y, 1}, .format = kFormat};
+    RasterDirectSamples direct{r->CreateResource("RT direct diffuse and distance", desc),
+                               r->CreateResource("RT direct specular and visibility", desc)};
+    direct.trace = r->CreatePass("Raster RT direct lighting", RHIDeviceQueueType::Compute, 0,
+        [=](PassHandle pass, Renderer* renderer)
+        {
+            renderer->BindShader(pass, RHIShaderStageBits::Compute, "main",
+                renderer->GetApplication()->ResolveRelativePathBase("Data/Shaders/ECSRasterDirect.spv"));
+            BindSurface(ctx, pass, renderer);
+            BindRayScene(ctx, pass, renderer, materialSampler);
+            renderer->BindTextureSampler(pass, lutSampler, "gLutSampler");
+            renderer->BindDescriptorSetRead(pass, "gTextures2D", textures->GetDescriptorSetLayout());
+            RHITextureViewDesc color{.format = kFormat, .range = RHITextureSubresourceRange::Create()};
+            renderer->BindTextureUAV(pass, direct.diffuse, "diffuseOutput", kCompute, color);
+            renderer->BindTextureUAV(pass, direct.specular, "specularOutput", kCompute, color);
+        },
+        [=](PassHandle pass, Renderer* renderer, RHICommandList* cmd)
+        {
+            renderer->CmdSetPipeline(pass, cmd);
+            renderer->CmdBindDescriptorSet(pass, cmd, "gTextures2D", textures->GetDescriptorSet());
+            renderer->CmdDispatch(pass, cmd, {extent.x, extent.y, 1});
+        });
+    return direct;
+}
 
 void BuildRasterRTScreenLighting(RasterFeatureContext& ctx, ResourceHandle environmentSpecular,
                                  RasterDirectSamples direct, bool diffuseEnabled, bool specularEnabled,
@@ -62,9 +97,8 @@ void BuildRasterRTScreenLighting(RasterFeatureContext& ctx, ResourceHandle envir
 {
     auto* r = ctx.renderer;
     auto* textures = ctx.gpu->GetTexture2DPool();
-    const bool halfRes = ctx.cfg->rasterHalfResolutionTraces && (diffuseEnabled || specularEnabled);
-    const uint32_t step = halfRes ? 2u : 1u;
-    const RHIExtent2D traceExtent{(ctx.extent.x + step - 1) / step, (ctx.extent.y + step - 1) / step};
+    auto traceExtent = LightingExtent(ctx);
+    const bool scaled = traceExtent != ctx.extent;
     auto create = [&](StringView name, RHIResourceFormat format, RHIExtent2D extent, RHITextureUsage extra = {})
     {
         return r->CreateResource(
@@ -83,8 +117,7 @@ void BuildRasterRTScreenLighting(RasterFeatureContext& ctx, ResourceHandle envir
     {
         guides.normalRoughness = create("Raster RELAX normal and roughness", kRelaxNormalFormat, traceExtent);
         guides.linearDepth = create("Raster RELAX view depth", kRelaxDepthFormat, traceExtent);
-        guides.pixelStep = {step, step};
-        signals.motionVectors = halfRes ? create("Raster RELAX motion", motionFormat, traceExtent) : motionVectors;
+        signals.motionVectors = scaled ? create("Raster RELAX motion", motionFormat, traceExtent) : motionVectors;
     }
     signals.aovFormat = kFormat;
     signals.diffuse = create("Raster diffuse radiance and hit distance", kFormat, traceExtent);
@@ -95,7 +128,11 @@ void BuildRasterRTScreenLighting(RasterFeatureContext& ctx, ResourceHandle envir
         r->CreateSampler({.addressMode = {Address::Repeat, Address::ClampToEdge, Address::ClampToEdge}});
     auto bindSurface = [=](PassHandle pass, Renderer* renderer)
     {
-        BindRasterDiffuseSurface(ctx, pass, renderer);
+        BindSurface(ctx, pass, renderer);
+        renderer->BindTextureSRV(
+            pass, ctx.ambientOcclusion, "ambientOcclusion", kCompute,
+            {.format = RHIResourceFormat::R16Unorm, .range = RHITextureSubresourceRange::Create()});
+        renderer->BindTextureSRV(pass, ctx.diffuse, "baseDiffuse", kCompute, color);
         renderer->BindTextureSampler(pass, lutSampler, "gLutSampler");
         renderer->BindDescriptorSetRead(pass, "gTextures2D", textures->GetDescriptorSetLayout());
         renderer->BindTextureSRV(pass, ctx.specular, "baseSpecular", kCompute, color);
@@ -123,20 +160,21 @@ void BuildRasterRTScreenLighting(RasterFeatureContext& ctx, ResourceHandle envir
     };
 
     r->CreatePass(
-        diffuseEnabled || specularEnabled ? "RT Screen Diffuse and Glossy Trace" : "Direct Lighting RELAX Inputs",
+        diffuseEnabled || specularEnabled ? "RT Screen Diffuse and Glossy Trace" : "Pack raster direct lighting",
         RHIDeviceQueueType::Graphics, 0,
         [=](PassHandle pass, Renderer* renderer)
         {
             auto shader =
-                halfRes ? "Data/Shaders/ECSRasterScreenTrace_Half.spv" : "Data/Shaders/ECSRasterScreenTrace.spv";
+                scaled ? "Data/Shaders/ECSRasterScreenTrace_Scaled.spv" : "Data/Shaders/ECSRasterScreenTrace.spv";
             if (denoise)
-                shader = halfRes ? "Data/Shaders/ECSRasterScreenTrace_Guides_Half.spv"
+                shader = scaled ? "Data/Shaders/ECSRasterScreenTrace_Guides_Scaled.spv"
                                  : "Data/Shaders/ECSRasterScreenTrace_Guides.spv";
             renderer->BindShader(pass, RHIShaderStageBits::Compute, "main",
                                  renderer->GetApplication()->ResolveRelativePathBase(shader));
             bindSurface(pass, renderer);
-            BindRasterScreenTraceScene(ctx, pass, renderer, materialSampler);
-            if (denoise && halfRes)
+            BindRayScene(ctx, pass, renderer, materialSampler);
+            BindScreenGeometry(ctx, pass, renderer);
+            if (denoise && scaled)
             {
                 RHITextureViewDesc const motionView{.format = motionFormat,
                                                     .range = RHITextureSubresourceRange::Create()};
@@ -174,17 +212,11 @@ void BuildRasterRTScreenLighting(RasterFeatureContext& ctx, ResourceHandle envir
         {
             renderer->BindShader(pass, RHIShaderStageBits::Compute, "main",
                                  renderer->GetApplication()->ResolveRelativePathBase(
-                                     halfRes ? "Data/Shaders/ECSRasterScreenCompose_Half.spv"
+                                     scaled ? "Data/Shaders/ECSRasterScreenCompose_Scaled.spv"
                                              : "Data/Shaders/ECSRasterScreenCompose.spv"));
             bindSurface(pass, renderer);
-            if (halfRes)
-            {
-                renderer->BindTextureSRV(pass, ctx.screenHiZ.Current(), "screenHiZ", kCompute,
-                                         {.format = kRelaxDepthFormat, .range = RHITextureSubresourceRange::Create()});
-                renderer->BindTextureSRV(
-                    pass, ctx.instanceID, "instanceID", kCompute,
-                    {.format = RHIResourceFormat::R32Uint, .range = RHITextureSubresourceRange::Create()});
-            }
+            if (scaled)
+                BindScreenGeometry(ctx, pass, renderer);
             renderer->BindTextureSRV(pass, signals.diffuse, "diffuseSignal", kCompute, color);
             renderer->BindTextureSRV(pass, signals.specular, "specularSignal", kCompute, color);
             renderer->BindTextureSRV(pass, specularEnabled ? environmentSpecular : ctx.specular, "environmentSpecular",

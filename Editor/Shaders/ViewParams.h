@@ -13,6 +13,11 @@ using Foundation::Math::uint2;
 import IPostprocess;
 #endif
 
+#define EDITOR_MOTION 3u
+#define EDITOR_DIRECT 4u
+#define EDITOR_VISIBILITY 5u
+#define EDITOR_NO_TRACE 6u
+
 struct DisplayPush
 {
     float4 outline, grid;

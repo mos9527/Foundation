@@ -53,6 +53,21 @@ namespace Editor
         return changed;
     }
 
+    static void RenderScale(CameraView& v, const char* label, int& pending, uint32_t& percent)
+    {
+        ImGui::PushID(label);
+        UI::Property(label);
+        ImGui::SliderInt("##scale", &pending, 1, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp);
+        if (ImGui::IsItemDeactivatedAfterEdit() && pending != int(percent))
+        {
+            percent = uint32_t(pending);
+            v.rebuild = true;
+        }
+        if (!ImGui::IsItemActive())
+            pending = int(percent);
+        ImGui::PopID();
+    }
+
     bool DisplayCombo(CameraView& v)
     {
         bool changed = false;
@@ -476,15 +491,7 @@ namespace Editor
                     v.reset |= UIntProperty("Shadow samples", ubo.ptFogShadowSamples, 1, 16);
                 else
                 {
-                    UI::Property("Fog render scale");
-                    ImGui::SliderInt("##fogScale", &v.pendingFogScale, 1, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp);
-                    if (ImGui::IsItemDeactivatedAfterEdit() && v.pendingFogScale != int(cfg.fogRenderScalePercent))
-                    {
-                        cfg.fogRenderScalePercent = uint32_t(v.pendingFogScale);
-                        v.rebuild = true;
-                    }
-                    if (!ImGui::IsItemActive())
-                        v.pendingFogScale = int(cfg.fogRenderScalePercent);
+                    RenderScale(v, "Fog render scale", v.pendingFogScale, cfg.fogRenderScalePercent);
                     ImGui::SetItemTooltip("At 25%%, march one fog ray per 4x4 render pixels. Surface lighting is unchanged.");
                     v.reset |= UIntProperty("View steps", ubo.fogViewSteps, 1, 256);
                     v.reset |= UIntProperty("Shadow steps", ubo.fogShadowSteps, 1, 64);
@@ -548,10 +555,12 @@ namespace Editor
                     v.rebuild |= Flag("Occlusion culling", cfg.cullFlags, CullFlagsBits::Occlusion);
                     v.rebuild |= Flag("Backface culling", cfg.cullFlags, CullFlagsBits::Backface);
                 }
-                if (sections.Show("Ray tracing", "shadows reflections indirect lighting half resolution screen traces"))
+                if (sections.Show("Ray tracing", "shadows reflections indirect lighting quality render scale resolution GI screen traces"))
                 {
                     if (!caps.raytracingInline)
                         ImGui::TextDisabled("Hardware ray queries unavailable");
+                    else if (v.display == Display::RTDirect || v.display == Display::RTVisibility)
+                        ImGui::TextDisabled("Raw trace before filtering and composition");
                     else if (v.display != Display::Rendered)
                         ImGui::TextDisabled("Used by the Rendered output");
                     ImGui::BeginDisabled(!caps.raytracingInline);
@@ -560,10 +569,11 @@ namespace Editor
                         Flag("Screen-space reflections", cfg.viewFlags, ViewFlagsBits::EnableRasterRTScreenReflections);
                     v.rebuild |= Flag("Screen-space indirect lighting", cfg.viewFlags,
                                       ViewFlagsBits::EnableRasterRTScreenIndirect);
-                    ImGui::BeginDisabled(!(cfg.viewFlags & (ViewFlagsBits::EnableRasterRTScreenIndirect |
-                                                           ViewFlagsBits::EnableRasterRTScreenReflections)));
-                    v.rebuild |= ImGui::Checkbox("Half-resolution screen traces", &cfg.rasterHalfResolutionTraces);
-                    ImGui::SetItemTooltip("Trace one location per 2x2 render pixels with or without RELAX.");
+                    ImGui::BeginDisabled(!(cfg.viewFlags & kRasterRTFeatures) &&
+                                         v.display != Display::RTDirect && v.display != Display::RTVisibility);
+                    RenderScale(v, "Lighting Quality", v.pendingLightingScale, cfg.rasterLightingScalePercent);
+                    ImGui::SetItemTooltip("RT direct lighting, reflections, indirect light and RELAX share this scale. "
+                                          "50%% shades one sample per 2x2 render pixels.");
                     ImGui::EndDisabled();
                     v.reset |= FloatProperty("Shadow bias", ubo.rasterRTShadowBias, 0.f, .1f, "%.4f");
                     ImGui::EndDisabled();

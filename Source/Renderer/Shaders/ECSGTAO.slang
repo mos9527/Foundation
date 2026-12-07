@@ -26,11 +26,6 @@ void main(uint2 tid : SV_DispatchThreadID)
     uint2 halfExtent = (fullExtent + 1u) / 2u;
     if (tid.x >= halfExtent.x || tid.y >= halfExtent.y)
         return;
-    if (pc.historyValid == 0)
-    {
-        aoOutput[tid] = 1.0f;
-        return;
-    }
 
     uint2 pixel = min(tid * 2u, fullExtent - 1u);
     float centerDepth = linearDepth.Load(uint3(pixel, 0));

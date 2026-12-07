@@ -5,6 +5,7 @@ import IFlags;
 import IMath;
 import IBxDF;
 import ISceneRay;
+#include "IRasterGrid.slang"
 
 
 public static const float kScreenRadianceMax = 65504.0f;
@@ -18,13 +19,6 @@ public Texture2D<float> ambientOcclusion;
 public ByteAddressBuffer lights;
 public Texture2D<float4> baseDiffuse;
 
-public float3 SurfaceDiffuse(int3 tap, Texture2D<float4> directDiffuse, bool separateDirect)
-{
-    float3 diffuse = baseDiffuse.Load(tap).rgb;
-    if (separateDirect)
-        diffuse += directDiffuse.Load(tap).rgb;
-    return diffuse;
-}
 public RaytracingAccelerationStructure scene;
 public ByteAddressBuffer instances;
 public ByteAddressBuffer materials;
@@ -68,6 +62,34 @@ public float3 ScreenEnvironmentRadiance(SamplerState environmentSampler, float3 
 public float3 RasterDiffuseAmbient(uint2 pixel, float3 normal)
 {
     return ambientOcclusion.Load(int3(pixel, 0)) * ScreenEnvironmentIrradiance(normal);
+}
+
+// A hit is projected in visibility pixels. Read direct light on its own grid only
+// if the chosen tap still represents the hit surface.
+public bool DirectTap(uint2 pixel, Texture2D<float4> direct, out uint2 tap)
+{
+    uint2 size;
+    direct.GetDimensions(size.x, size.y);
+    uint2 extent = uint2(globalParams.fbWidth, globalParams.fbHeight);
+    tap = ((2u * pixel + 1u) * size) / (2u * extent);
+    uint2 source = RasterSamplePixel(tap, extent, size);
+    return instanceID[source] == instanceID[pixel] &&
+           abs(screenHiZ[source] - screenHiZ[pixel]) <= .1f * screenHiZ[pixel];
+}
+
+public float3 SurfaceDiffuse(int3 tap, Texture2D<float4> directDiffuse, bool separateDirect)
+{
+    float3 diffuse = baseDiffuse.Load(tap).rgb;
+    if (separateDirect)
+    {
+        float4 packed = RT1.Load(tap);
+        float3 n = unpackUnitOctahedralSnorm(packed.xy * 2 - 1);
+        diffuse += ScreenDiffuseAlbedo(RT0.Load(tap), packed) * RasterDiffuseAmbient(tap.xy, n);
+        uint2 sample;
+        if (DirectTap(tap.xy, directDiffuse, sample))
+            diffuse += directDiffuse[sample].rgb;
+    }
+    return diffuse;
 }
 
 public bool TraceVisibleSurface(uint2 sourcePixel, float3 p, float3 n, float3 direction, float bias, float maxDistance,

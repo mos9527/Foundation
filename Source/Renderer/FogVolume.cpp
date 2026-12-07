@@ -27,7 +27,7 @@ void BuildFogVolumePass(Renderer* renderer, RendererResources const& scene, Rend
     auto bindView = [=](PassHandle p, Renderer* r)
     {
         r->BindBufferUniform(p, input.globalUBO, stage, "globalParams");
-        r->BindTextureSRV(p, input.depth.Current(), "sceneDepth", stage,
+        r->BindTextureSRV(p, input.depth, "sceneDepth", stage,
                           {.format = RHIResourceFormat::D32SignedFloat,
                            .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)});
     };

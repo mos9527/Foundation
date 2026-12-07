@@ -48,16 +48,16 @@ foreach(SlangFile IN LISTS SLANG_FILES)
         add_dependencies(Foundation_Shaders "Shader_${ShaderName}_NoRT" "Shader_${ShaderName}_Scaled" "Shader_${ShaderName}_NoRT_Scaled")
     endif()
     if (ShaderName MATCHES "^ECSRasterScreen(Trace|Compose)$")
-        slangc_compile("Shader_${ShaderName}_Half"
-            SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_Half"
-            CAPABILITIES ${ShaderCapabilities} INCLUDE_DIRS ${ShaderIncludes} DEFINES RASTER_HALF_RES=1)
-        add_dependencies(Foundation_Shaders "Shader_${ShaderName}_Half")
+        slangc_compile("Shader_${ShaderName}_Scaled"
+            SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_Scaled"
+            CAPABILITIES ${ShaderCapabilities} INCLUDE_DIRS ${ShaderIncludes} DEFINES RASTER_SCALED=1)
+        add_dependencies(Foundation_Shaders "Shader_${ShaderName}_Scaled")
     endif()
     if (FOUNDATION_WITH_NRD AND ShaderName STREQUAL "ECSRasterScreenTrace")
-        foreach(variant IN ITEMS Guides Guides_Half)
+        foreach(variant IN ITEMS Guides Guides_Scaled)
             set(guideDefines RASTER_RELAX_GUIDES=1)
-            if (variant STREQUAL "Guides_Half")
-                list(APPEND guideDefines RASTER_HALF_RES=1)
+            if (variant STREQUAL "Guides_Scaled")
+                list(APPEND guideDefines RASTER_SCALED=1)
             endif()
             slangc_compile("Shader_${ShaderName}_${variant}"
                 SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_${variant}"
@@ -88,33 +88,19 @@ foreach(SlangFile IN LISTS SLANG_FILES)
     )
     # Optional descriptors must be compiled out: shader reflection runs before Vulkan specialization.
     if (ShaderName STREQUAL "ECSLighting")
-        slangc_compile(
-                "Shader_ECSLighting_Reflections"
-                SOURCE          "${SlangFile}"
-                OUTPUT_DIR      "${SHADER_BUILD_DIR}"
-                OUTPUT_NAME     "ECSLighting_Reflections"
-                CAPABILITIES    ${ShaderCapabilities}
-                DEFINES         "RASTER_REFLECTIONS=1"
-        )
-        slangc_compile(
-                "Shader_ECSLighting_NoRT"
-                SOURCE          "${SlangFile}"
-                OUTPUT_DIR      "${SHADER_BUILD_DIR}"
-                OUTPUT_NAME     "ECSLighting_NoRT"
-                CAPABILITIES    ${ShaderCapabilities}
-                DEFINES         "RASTER_RT_SHADOWS=0"
-        )
-        foreach(variant IN ITEMS Direct DirectReflections)
-            set(reflections 0)
-            if(variant STREQUAL "DirectReflections")
-                set(reflections 1)
+        foreach(variant IN ITEMS Reflections Base BaseReflections)
+            set(lightingDefines)
+            if (variant MATCHES "Reflections")
+                list(APPEND lightingDefines RASTER_REFLECTIONS=1)
+            endif()
+            if (variant MATCHES "^Base")
+                list(APPEND lightingDefines RASTER_BASE_ONLY=1)
             endif()
             slangc_compile("Shader_ECSLighting_${variant}"
                 SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "ECSLighting_${variant}"
-                CAPABILITIES ${ShaderCapabilities} DEFINES RASTER_SEPARATE_DIRECT=1 "RASTER_REFLECTIONS=${reflections}")
+                CAPABILITIES ${ShaderCapabilities} DEFINES ${lightingDefines})
             add_dependencies(Foundation_Shaders "Shader_ECSLighting_${variant}")
         endforeach()
-        add_dependencies(Foundation_Shaders "Shader_ECSLighting_Reflections" "Shader_ECSLighting_NoRT")
     endif()
     # Variants (Yes, in CMake.)
     if (ShaderName STREQUAL "EPathTracingProgressive")

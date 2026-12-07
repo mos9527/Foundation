@@ -16,6 +16,11 @@ namespace Editor
         case Display::Diffuse:
         case Display::Specular:
             return pipeline != Pipeline::Raster;
+        case Display::MotionVectors:
+            return pipeline != Pipeline::Progressive;
+        case Display::RTDirect:
+        case Display::RTVisibility:
+            return pipeline == Pipeline::Raster && (!graph || graph->GetDevice()->GetCapabilities().raytracingInline);
         case Display::SampleCount:
             return pipeline == Pipeline::Progressive;
         case Display::Meshlet:
@@ -50,8 +55,8 @@ namespace Editor
         if (next == display || !Supports(next))
             return;
         const bool lightingChanged = UsesLighting(display) != UsesLighting(next);
-        rebuild |=
-            pipeline == Pipeline::Raster || (pipeline == Pipeline::Realtime && config.ptDenoise && lightingChanged);
+        rebuild |= pipeline == Pipeline::Raster || next == Display::MotionVectors ||
+            display == Display::MotionVectors || (pipeline == Pipeline::Realtime && config.ptDenoise && lightingChanged);
         // Diffuse, specular and sample count inspect the same trace. Preserve its accumulation.
         reset |= lightingChanged || !UsesLighting(next);
         display = next;
@@ -207,10 +212,14 @@ namespace Editor
             BuildRealtimePathTracerRenderGraph(r, &ubo, res, cfg, out);
             break;
         }
+        const bool motionView = display == Display::MotionVectors;
+        const bool directView = display == Display::RTDirect || display == Display::RTVisibility;
+        if (motionView)
+            out.motionVectors = BuildGeometryMotionVectors(r, res, out);
         auto filtered = out;
         Postprocess::FeatureContext stack{r, res, filtered};
         builtPostDepthOfField = UsesPostDepthOfField(scene);
-        if (!matcap)
+        if (!matcap && !motionView && !directView)
         {
             Postprocess::Feature features[5];
             size_t count = 0;
@@ -233,7 +242,10 @@ namespace Editor
         meterReadback = stack.cameraMeter;
         const auto sceneColor = stack.color;
         const auto glow = stack.bloom;
-        const uint32_t colorSource = sceneColor != kInvalidHandle ? 2u :
+        const uint32_t colorSource = motionView ? EDITOR_MOTION :
+            directView && out.directDiffuse == kInvalidHandle ? EDITOR_NO_TRACE :
+            directView ? (display == Display::RTDirect ? EDITOR_DIRECT : EDITOR_VISIBILITY) :
+            sceneColor != kInvalidHandle ? 2u :
             (filtered.diffuse != out.diffuse || filtered.specular != out.specular ? 1u : 0u);
         const auto format = RHIResourceFormat::R8G8B8A8Unorm;
         size = displayExtent;
@@ -265,8 +277,16 @@ namespace Editor
                     const bool debug = out.debugOutput != kInvalidHandle;
                     auto bindColor = [&](ResourceHandle handle, const char* name)
                     {
+                        auto format = debug ? RHIResourceFormat::R8G8B8A8Unorm : out.aovFormat;
+                        if (motionView)
+                        {
+                            format = RHIResourceFormat::R16G16SignedFloat;
+                            handle = out.motionVectors;
+                        }
+                        else if (directView && out.directDiffuse != kInvalidHandle)
+                            handle = handle == out.specular ? out.directSpecular : out.directDiffuse;
                         g->BindTextureSRV(p, debug ? out.debugOutput : handle, name, RHIPipelineStageBits::FragmentShader,
-                                          {.format = debug ? RHIResourceFormat::R8G8B8A8Unorm : out.aovFormat, .range = range});
+                                          {.format = format, .range = range});
                     };
                     bindColor(out.diffuse, "diffuse");
                     bindColor(out.specular, "specular");
@@ -277,7 +297,7 @@ namespace Editor
                 g->BindTextureSRV(p, out.instanceID, "ids", RHIPipelineStageBits::FragmentShader,
                                   {.format = RHIResourceFormat::R32Uint, .range = range});
                 g->BindBufferUniform(p, out.globalUBO, RHIPipelineStageBits::FragmentShader, "globalParams");
-                g->BindTextureSRV(p, out.depth.Current(), "depth", RHIPipelineStageBits::FragmentShader,
+                g->BindTextureSRV(p, out.depth, "depth", RHIPipelineStageBits::FragmentShader,
                                   {.format = RHIResourceFormat::D32SignedFloat,
                                    .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)});
                 g->BindTextureSampler(p, sampler, "displaySampler");
@@ -288,7 +308,7 @@ namespace Editor
             {
                 g->CmdBindDescriptorSet(p, cmd, displaySet, displayPool->GetDescriptorSet());
                 DisplayPush pc{outlineColor, gridColor, selectionWordCount, uint32_t(outputs[int(display)].flag),
-                               displayTexture, encodeDebugSrgb, bypassPost ? 0u : colorSource,
+                               displayTexture, encodeDebugSrgb, bypassPost && colorSource < EDITOR_MOTION ? 0u : colorSource,
                                !bypassPost && glow != kInvalidHandle ? bloom.intensity : 0.f,
                                DisplaySettings(), matcapBrightness, selectionAddress};
                 g->CmdSetPushConstant(p, cmd, RHIShaderStageBits::Fragment, 0, pc);
@@ -344,10 +364,10 @@ namespace Editor
         auto overlay = out;
         if (size.x != extent.x || size.y != extent.y)
         {
-            overlay.depth = r->CreateTemporalResource("Viewport overlay depth", RHITextureDesc{
+            overlay.depth = r->CreateResource("Viewport overlay depth", RHITextureDesc{
                 .usage = RHITextureUsageBits::DepthStencil | RHITextureUsageBits::SampledImage,
                 .extent = {size.x, size.y, 1}, .format = RHIResourceFormat::D32SignedFloat});
-            RenderUtils::createPSDepthCopyPass(r, "Viewport overlay depth", out.depth.Current(), overlay.depth.Current(),
+            RenderUtils::createPSDepthCopyPass(r, "Viewport overlay depth", out.depth, overlay.depth,
                                                size, RHIResourceFormat::D32SignedFloat);
         }
         r->CreatePass(
@@ -361,8 +381,8 @@ namespace Editor
                                   RHIPipelineState::PipelineStateDesc::Attachment::Blending::GetAlphaBlending());
                 RHITextureViewDesc depthView{.format = RHIResourceFormat::D32SignedFloat,
                     .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)};
-                g->BindTextureDSV(p, overlay.depth.Current(), depthView, true);
-                g->BindTextureSRV(p, overlay.depth.Current(), "sceneDepth", RHIPipelineStageBits::FragmentShader, depthView);
+                g->BindTextureDSV(p, overlay.depth, depthView, true);
+                g->BindTextureSRV(p, overlay.depth, "sceneDepth", RHIPipelineStageBits::FragmentShader, depthView);
                 g->BindBufferUniform(p, out.globalUBO,
                                       RHIPipelineStageBits::VertexShader | RHIPipelineStageBits::FragmentShader, "globalParams");
                 g->BindPushConstant(p, RHIShaderStageBits::Vertex | RHIShaderStageBits::Fragment, 0, sizeof(FocusGuide));
@@ -396,7 +416,7 @@ namespace Editor
                     auto shader = g->GetApplication()->ResolveRelativePathBase("Data/Shaders/EditorLightBVH.spv");
                     g->BindShader(p, RHIShaderStageBits::Vertex, "vertMain", shader);
                     g->BindShader(p, RHIShaderStageBits::Fragment, "fragMain", shader);
-                    g->BindTextureSRV(p, overlay.depth.Current(), "sceneDepth", RHIPipelineStageBits::FragmentShader,
+                    g->BindTextureSRV(p, overlay.depth, "sceneDepth", RHIPipelineStageBits::FragmentShader,
                                       {.format = RHIResourceFormat::D32SignedFloat,
                                        .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)});
                     g->PassSetTopology(p, RHIPipelineState::PipelineStateDesc::LineList);
@@ -435,7 +455,7 @@ namespace Editor
                               g->GetApplication()->ResolveRelativePathBase("Data/Shaders/EditorPickObject.spv"));
                 g->BindTextureSRV(p, out.instanceID, "ids", RHIPipelineStageBits::ComputeShader,
                                   {.format = RHIResourceFormat::R32Uint, .range = range});
-                g->BindTextureSRV(p, out.depth.Current(), "sceneDepth", RHIPipelineStageBits::ComputeShader,
+                g->BindTextureSRV(p, out.depth, "sceneDepth", RHIPipelineStageBits::ComputeShader,
                                   {.format = RHIResourceFormat::D32SignedFloat,
                                    .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)});
                 g->BindBufferUniform(p, out.globalUBO, RHIPipelineStageBits::ComputeShader, "globalParams");

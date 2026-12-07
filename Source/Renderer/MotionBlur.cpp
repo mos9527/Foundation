@@ -47,7 +47,7 @@ void BuildMotionBlur(FeatureContext& ctx, void const* config)
                           r->GetApplication()->ResolveRelativePathBase("Data/Shaders/MotionBlur.spv"));
             r->BindTextureSRV(pass, motion, "motionVectors", stage, motionView);
             r->BindTextureSRV(pass, tiles, "tileMotion", stage, motionView);
-            r->BindTextureSRV(pass, out.depth.Current(), "sceneDepth", stage, depthView);
+            r->BindTextureSRV(pass, out.depth, "sceneDepth", stage, depthView);
             r->BindTextureSRV(pass, out.instanceID, "sceneID", stage, {.format = RHIResourceFormat::R32Uint, .range = color});
             r->BindTextureSRV(pass, out.diffuse, "diffuse", stage, aovView);
             r->BindTextureSRV(pass, out.specular, "specular", stage, aovView);

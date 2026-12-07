@@ -57,7 +57,7 @@ void BuildCameraMeter(FeatureContext& ctx, void const* data)
             RHITextureViewDesc color{.format = out.aovFormat, .range = RHITextureSubresourceRange::Create()};
             r->BindTextureSRV(p, out.diffuse, "diffuse", stage, color);
             r->BindTextureSRV(p, out.specular, "specular", stage, color);
-            r->BindTextureSRV(p, out.depth.Current(), "sceneDepth", stage, {.format = RHIResourceFormat::D32SignedFloat,
+            r->BindTextureSRV(p, out.depth, "sceneDepth", stage, {.format = RHIResourceFormat::D32SignedFloat,
                 .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)});
             r->BindBufferUniform(p, out.globalUBO, stage, "globalParams");
             r->BindBufferUnordered(p, result, stage, "readings");
@@ -78,7 +78,7 @@ void BuildDepthOfField(FeatureContext& ctx, void const*)
 {
     const auto color = ctx.SceneColor();
     const auto scene = CurrentColor(ctx);
-    const auto depth = ctx.outputs.depth.Current();
+    const auto depth = ctx.outputs.depth;
     const RHITextureViewDesc depthView{.format = RHIResourceFormat::D32SignedFloat,
         .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)};
     const auto globals = ctx.outputs.globalUBO;

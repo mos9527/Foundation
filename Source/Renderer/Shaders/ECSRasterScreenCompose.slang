@@ -6,14 +6,19 @@ Texture2D<float4> environmentSpecular;
 RWTexture2D<float4> outputDiffuse;
 RWTexture2D<float4> outputSpecular;
 
-#ifdef RASTER_HALF_RES
+#ifdef RASTER_SCALED
 // Match the full-resolution surface before restoring its material response. If none of
 // the four traced locations represents this surface, preserve its original lighting.
 bool UpsampleSignals(uint2 pixel, float z, float3 n, float roughness, out float3 diffuse, out float3 specular)
 {
     uint2 size;
     diffuseSignal.GetDimensions(size.x, size.y);
-    float2 f = float2(pixel & 1u) * 0.5f;
+    uint2 extent = uint2(globalParams.fbWidth, globalParams.fbHeight);
+    // Invert the center mapping. Fractional scales alternate between adjacent pixel spacings.
+    uint2 count = (2u * (pixel + 1u) * size + extent) / (2u * extent);
+    uint2 lo = max(count, 1u) - 1u, hi = min(count, size - 1u);
+    uint2 p0 = RasterSamplePixel(lo, extent, size), p1 = RasterSamplePixel(hi, extent, size);
+    float2 f = saturate((float2(pixel) - float2(p0)) / float2(max(p1 - p0, 1u)));
     uint instance = instanceID[pixel];
     bool glossy = ReflectionBlend(roughness) > 0;
     float total = 0;
@@ -22,8 +27,8 @@ bool UpsampleSignals(uint2 pixel, float z, float3 n, float roughness, out float3
     [unroll] for (uint x = 0; x < 2; ++x)
     {
         float w = (x ? f.x : 1 - f.x) * (y ? f.y : 1 - f.y);
-        uint2 tap = min(pixel / 2u + uint2(x, y), size - 1u);
-        uint2 source = tap * 2u;
+        uint2 tap = uint2(x ? hi.x : lo.x, y ? hi.y : lo.y);
+        uint2 source = uint2(x ? p1.x : p0.x, y ? p1.y : p0.y);
         if (w == 0 || instanceID[source] != instance)
             continue;
         float tapZ = screenHiZ[source];
@@ -64,8 +69,11 @@ void main(uint2 pixel : SV_DispatchThreadID)
         float3 v = SurfaceToCamera(globalParams, p);
         float viewZ = -mul(globalParams.view, float4(p, 1)).z;
         bool usable = viewZ > 0 && viewZ < kPTDenoisingRange && dot(n, v) > 0;
+        float3 albedo = ScreenDiffuseAlbedo(material, packed);
+        if (pc.directEnabled != 0)
+            diffuse += albedo * RasterDiffuseAmbient(pixel, n);
         float3 diff = 0, spec = 0;
-#ifdef RASTER_HALF_RES
+#ifdef RASTER_SCALED
         if (usable)
             usable = UpsampleSignals(pixel, viewZ, n, material.a, diff, spec);
 #else
@@ -74,7 +82,6 @@ void main(uint2 pixel : SV_DispatchThreadID)
 #endif
         if (usable)
         {
-            float3 albedo = ScreenDiffuseAlbedo(material, packed);
             float3 F0 = lerp(float3(F0FromIor(1.5f)), material.rgb, packed.z);
             if (pc.directEnabled != 0 || pc.diffuseEnabled != 0)
                 diffuse += diff * albedo;
@@ -91,9 +98,14 @@ void main(uint2 pixel : SV_DispatchThreadID)
         }
         else if (pc.directEnabled != 0)
         {
-            // Restore the original direct sample wherever the traced surface is unavailable.
-            diffuse += sampledDirectDiffuse.Load(tap).rgb;
-            specular += sampledDirectSpecular.Load(tap).rgb;
+            uint2 directTap = pixel;
+#ifdef RASTER_SCALED
+            if (DirectTap(pixel, sampledDirectDiffuse, directTap))
+#endif
+            {
+                diffuse += sampledDirectDiffuse[directTap].rgb;
+                specular += sampledDirectSpecular[directTap].rgb;
+            }
         }
     }
     outputDiffuse[pixel] = float4(clamp(diffuse, 0, kScreenRadianceMax), 1);

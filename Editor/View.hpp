@@ -30,6 +30,9 @@ namespace Editor
         SHARCGrid,
         SHARCOccupancy,
         SHARCRadiance,
+        RTDirect,
+        RTVisibility,
+        MotionVectors,
         Count
     };
     enum class ViewportDrag
@@ -102,6 +105,7 @@ namespace Editor
         int sampleLimit{}, renderSamples{64}, renderSeconds{};
         bool paused{};
         int resolutionPreset{}, resolutionPercent{100}, pendingScale{100};
+        int pendingLightingScale = int(config.rasterLightingScalePercent);
         int pendingFogScale = int(config.fogRenderScalePercent);
         float exposureOffset{};
         float adaptationHalfLife{.35f}, focusBias{};
@@ -273,7 +277,10 @@ namespace Editor
                                          {"Matcap", 0u},
                                          {"SHARC grid", ViewFlagsBits::SHARCGrid},
                                          {"SHARC occupancy", ViewFlagsBits::SHARCOccupancy},
-                                         {"SHARC radiance", ViewFlagsBits::SHARCRadiance}};
+                                         {"SHARC radiance", ViewFlagsBits::SHARCRadiance},
+                                         {"RT direct lighting", ViewFlagsBits::EnableRasterRTShadows},
+                                         {"RT shadow visibility", ViewFlagsBits::EnableRasterRTShadows},
+                                         {"Motion vectors", ViewFlagsBits::BaseColor}};
     static_assert(std::size(outputs) == size_t(Display::Count));
     bool ShadingRow(CameraView& view, bool engines, bool rayQueries, float reserveWidth = 0);
     bool PipelineCombo(CameraView& view, bool rayQueries);
