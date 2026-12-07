@@ -16,6 +16,7 @@ struct Vertex
     float2 uv : TEXCOORD0;
     nointerpolation float2 iconPixel : TEXCOORD1;
     nointerpolation uint icon : TEXCOORD2;
+    nointerpolation float wireMode : TEXCOORD4;
     noperspective float edge : TEXCOORD3;
 };
 
@@ -62,6 +63,7 @@ Vertex vertMain(uint id : SV_VertexID, float3 start : POSITION0, float3 end : PO
 
     v.color = color;
     v.icon = atlasUV.z > 0;
+    v.wireMode = atlasUV.z;
     if (v.icon)
     {
         v.position = p;
@@ -95,6 +97,7 @@ float4 fragMain(Vertex v) : SV_Target
     else
         color.a *= min(pc.lineWidth, saturate(.5 * pc.lineWidth + .5 - abs(v.edge)));
 
+    if (v.wireMode == -2) return color; // Always-visible Game wire.
     // The whole sprite uses its anchor. Wires use their interpolated depth at each fragment.
     float2 pixel = v.icon ? v.iconPixel : v.position.xy;
     int2 extent = int2(pc.targetExtent);
@@ -105,6 +108,7 @@ float4 fragMain(Vertex v) : SV_Target
         if (depth > 0 && v.position.z > 0)
         {
             float behind = ViewDepth(v.position.z) - ViewDepth(depth);
+            if (v.wireMode == -1 && behind > 0.01) discard;
             color.a *= lerp(1.0, 0.28, smoothstep(0.01, 0.16, behind));
         }
     }

@@ -53,6 +53,15 @@ namespace Editor
         static_cast<CameraSettings&>(view) = views.at(focused);
         view.name = "Game";
         view.BindCamera(world.cameras.empty() ? -1 : 0);
+        auto& options = next->session.viewOptions;
+        if (options.realtimePT)
+            view.SetPipeline(device->GetCapabilities().raytracingInline ? Pipeline::Realtime : Pipeline::Raster);
+        if (options.autoExposure)
+        {
+            view.meter.autoExposure = *options.autoExposure;
+            if (*options.autoExposure)
+                view.bypassPost = false;
+        }
         view.SetDisplay(Display::Rendered);
         view.paused = false;
         view.sampleLimit = 0;
@@ -150,6 +159,7 @@ namespace Editor
             ImGui::TextUnformatted("Game");
             ImGui::Separator();
             stop = DrawPlayControls();
+            ImGui::MenuItem("Game gizmos", nullptr, &game->showGizmos);
             ImGui::Separator();
             ImGui::Text("%.3f s", session.ticks * PlaySession::tickSeconds);
             auto actions = session.Actions();
@@ -177,8 +187,15 @@ namespace Editor
             return;
         }
 
-        if (visible && !still && !ImGui::GetIO().AppFocusLost && ImGui::IsWindowFocused() && !ImGui::GetIO().WantTextInput &&
-            !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId))
+        bool focusedGame = visible && !still && !ImGui::GetIO().AppFocusLost && ImGui::IsWindowFocused() &&
+                           !ImGui::GetIO().WantTextInput && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
+        if (GameTab() && session.viewOptions.captureMouse &&
+            (!focusedGame || session.paused || ImGui::IsKeyPressed(ImGuiKey_Escape, false)))
+        {
+            SDL_SetWindowRelativeMouseMode(window, false);
+            session.ClearInput();
+        }
+        if (focusedGame)
             for (size_t i = 0; i < game->keys.size(); ++i)
                 game->keys[i].Sample(session, i);
         else

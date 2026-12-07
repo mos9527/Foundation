@@ -697,6 +697,17 @@ namespace Editor
         distance = std::max(1.5f, nearClip * 2.f);
         reset = true;
     }
+    mat4 CameraView::ProjectionMatrix(SceneCamera const& camera) const
+    {
+        float aspect = float(extent.x) / extent.y;
+        if (camera.projection == int(CameraProjection::Orthographic))
+        {
+            float h = std::max(.00001f, camera.OrthoHalfHeight(aspect));
+            return glm::orthoRH_ZO(-h * aspect, h * aspect, -h, h, camera.farClip, camera.nearClip);
+        }
+        return infinitePerspectiveRHReverseZ(camera.fov, aspect, std::max(.0001f, camera.nearClip));
+    }
+
     void CameraView::Matrices(SceneData const& scene, bool hasTLAS)
     {
         Transform pose;
@@ -721,18 +732,9 @@ namespace Editor
         ubo.apertureRotation = optics.bladeRotation;
         ubo.apertureRatio = optics.apertureRatio;
         ubo.aperture = aperture;
-        float aspect = float(extent.x) / extent.y;
-        mat4 proj;
-        if (ubo.cameraProjection == to_integer(CameraProjection::Orthographic))
-        {
-            float h = std::max(.00001f, camera.OrthoHalfHeight(aspect));
-            proj = glm::orthoRH_ZO(-h * aspect, h * aspect, -h, h, camera.farClip, nearPlane);
-        }
-        else
-        {
+        mat4 proj = ProjectionMatrix(camera);
+        if (camera.projection != int(CameraProjection::Orthographic))
             nearPlane = std::max(.0001f, nearPlane);
-            proj = infinitePerspectiveRHReverseZ(vfov, aspect, nearPlane);
-        }
         float2 jitter{};
 #if FOUNDATION_WITH_FSR
         if (builtFSR)

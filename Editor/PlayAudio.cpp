@@ -247,6 +247,7 @@ namespace Editor
             lua_pushboolean(L, audio.Playing(id));
             return 1;
         }
+        Host(L).RequireUpdate(L);
         if (method == "play" || method == "play_one_shot")
             audio.Play(id, method == "play_one_shot");
         else if (method == "stop")

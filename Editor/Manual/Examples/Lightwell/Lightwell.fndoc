@@ -1,0 +1,1972 @@
+{
+  "format": "Foundation Scene",
+  "version": 1,
+  "assetFolder": "Assets",
+  "settings": {
+    "name": "Lightwell",
+    "environment": [
+      0.38,
+      0.53,
+      0.76
+    ],
+    "exposure": 0.5
+  },
+  "order": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    40,
+    41,
+    42,
+    43,
+    44,
+    45
+  ],
+  "nodes": [
+    {
+      "id": 1,
+      "name": "Lightwell",
+      "parent": -1,
+      "position": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "id": 2,
+      "name": "Gallery",
+      "parent": 0,
+      "position": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "id": 3,
+      "name": "Static colliders",
+      "parent": 0,
+      "position": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "id": 4,
+      "name": "Sliding roof",
+      "parent": 0,
+      "position": [
+        8.8,
+        4.96,
+        8.25
+      ]
+    },
+    {
+      "id": 5,
+      "name": "Walker",
+      "parent": 0,
+      "position": [
+        9.5,
+        0.43,
+        10.2
+      ]
+    },
+    {
+      "id": 8,
+      "name": "Eye",
+      "parent": 0,
+      "position": [
+        9.5,
+        1.65,
+        10.2
+      ]
+    },
+    {
+      "id": 9,
+      "name": "Hand light",
+      "parent": 5,
+      "position": [
+        0.15,
+        -0.14,
+        -0.15
+      ]
+    },
+    {
+      "id": 10,
+      "name": "Afternoon",
+      "parent": 0,
+      "position": [
+        0,
+        10,
+        0
+      ],
+      "rotation": [
+        0.2733292877674103,
+        -0.6845636367797852,
+        -0.6275925040245056,
+        0.2505820691585541
+      ]
+    },
+    {
+      "id": 21,
+      "name": "Terrazzo block",
+      "parent": 2,
+      "position": [
+        0,
+        -0.2,
+        -1
+      ]
+    },
+    {
+      "id": 23,
+      "name": "Concrete block",
+      "parent": 2,
+      "position": [
+        0.0,
+        1.55,
+        -14.2
+      ]
+    },
+    {
+      "id": 25,
+      "name": "Brick block",
+      "parent": 2,
+      "position": [
+        -14.2,
+        2.25,
+        -1.0
+      ]
+    },
+    {
+      "id": 27,
+      "name": "Ultramarine block",
+      "parent": 2,
+      "position": [
+        14.2,
+        2.25,
+        -4.75
+      ]
+    },
+    {
+      "id": 29,
+      "name": "Brick block",
+      "parent": 2,
+      "position": [
+        14.2,
+        2.25,
+        8.25
+      ]
+    },
+    {
+      "id": 31,
+      "name": "Concrete block",
+      "parent": 2,
+      "position": [
+        0.0,
+        2.25,
+        12.2
+      ]
+    },
+    {
+      "id": 33,
+      "name": "Plaster block",
+      "parent": 2,
+      "position": [
+        -5.0,
+        2.25,
+        -2.925
+      ]
+    },
+    {
+      "id": 35,
+      "name": "Plaster block",
+      "parent": 2,
+      "position": [
+        -5.0,
+        2.25,
+        2.925
+      ]
+    },
+    {
+      "id": 37,
+      "name": "Plaster block",
+      "parent": 2,
+      "position": [
+        5.0,
+        2.25,
+        -2.925
+      ]
+    },
+    {
+      "id": 39,
+      "name": "Plaster block",
+      "parent": 2,
+      "position": [
+        5.0,
+        2.25,
+        2.925
+      ]
+    },
+    {
+      "id": 41,
+      "name": "Plaster block",
+      "parent": 2,
+      "position": [
+        -12.5,
+        2.25,
+        -4.5
+      ]
+    },
+    {
+      "id": 43,
+      "name": "Plaster block",
+      "parent": 2,
+      "position": [
+        -5.3,
+        2.25,
+        -4.5
+      ]
+    },
+    {
+      "id": 45,
+      "name": "Plaster block",
+      "parent": 2,
+      "position": [
+        5.3,
+        2.25,
+        -4.5
+      ]
+    },
+    {
+      "id": 47,
+      "name": "Plaster block",
+      "parent": 2,
+      "position": [
+        12.5,
+        2.25,
+        -4.5
+      ]
+    },
+    {
+      "id": 49,
+      "name": "Plaster block",
+      "parent": 2,
+      "position": [
+        -12.5,
+        2.25,
+        4.5
+      ]
+    },
+    {
+      "id": 51,
+      "name": "Plaster block",
+      "parent": 2,
+      "position": [
+        -4.65,
+        2.25,
+        4.5
+      ]
+    },
+    {
+      "id": 53,
+      "name": "Plaster block",
+      "parent": 2,
+      "position": [
+        3.65,
+        2.25,
+        4.5
+      ]
+    },
+    {
+      "id": 55,
+      "name": "Plaster block",
+      "parent": 2,
+      "position": [
+        11.3,
+        2.25,
+        4.5
+      ]
+    },
+    {
+      "id": 57,
+      "name": "Concrete block",
+      "parent": 2,
+      "position": [
+        -7.3999999999999995,
+        2.25,
+        7.3
+      ]
+    },
+    {
+      "id": 59,
+      "name": "Plaster block",
+      "parent": 2,
+      "position": [
+        0.0,
+        2.25,
+        7.0
+      ]
+    },
+    {
+      "id": 61,
+      "name": "Brick block",
+      "parent": 2,
+      "position": [
+        -4.8,
+        2.25,
+        10.925
+      ]
+    },
+    {
+      "id": 63,
+      "name": "Concrete block",
+      "parent": 2,
+      "position": [
+        -12,
+        2.25,
+        -9.4
+      ]
+    },
+    {
+      "id": 65,
+      "name": "Concrete block",
+      "parent": 2,
+      "position": [
+        -6,
+        2.25,
+        -9.4
+      ]
+    },
+    {
+      "id": 67,
+      "name": "Concrete block",
+      "parent": 2,
+      "position": [
+        0,
+        2.25,
+        -9.4
+      ]
+    },
+    {
+      "id": 69,
+      "name": "Concrete block",
+      "parent": 2,
+      "position": [
+        6,
+        2.25,
+        -9.4
+      ]
+    },
+    {
+      "id": 71,
+      "name": "Concrete block",
+      "parent": 2,
+      "position": [
+        12,
+        2.25,
+        -9.4
+      ]
+    },
+    {
+      "id": 73,
+      "name": "Concrete block",
+      "parent": 2,
+      "position": [
+        -3.8,
+        2.25,
+        -3.4
+      ]
+    },
+    {
+      "id": 75,
+      "name": "Concrete block",
+      "parent": 2,
+      "position": [
+        -3.8,
+        2.25,
+        3.4
+      ]
+    },
+    {
+      "id": 77,
+      "name": "Concrete block",
+      "parent": 2,
+      "position": [
+        3.8,
+        2.25,
+        -3.4
+      ]
+    },
+    {
+      "id": 79,
+      "name": "Concrete block",
+      "parent": 2,
+      "position": [
+        3.8,
+        2.25,
+        3.4
+      ]
+    },
+    {
+      "id": 81,
+      "name": "Plaster block",
+      "parent": 2,
+      "position": [
+        -9.5,
+        0.32,
+        1.9
+      ]
+    },
+    {
+      "id": 83,
+      "name": "Plaster block",
+      "parent": 2,
+      "position": [
+        9.5,
+        0.32,
+        1.9
+      ]
+    },
+    {
+      "id": 85,
+      "name": "Concrete block",
+      "parent": 2,
+      "position": [
+        -11.5,
+        0.23,
+        -12.6
+      ]
+    },
+    {
+      "id": 87,
+      "name": "Concrete block",
+      "parent": 2,
+      "position": [
+        0,
+        0.23,
+        -12.6
+      ]
+    },
+    {
+      "id": 89,
+      "name": "Concrete block",
+      "parent": 2,
+      "position": [
+        11.5,
+        0.23,
+        -12.6
+      ]
+    },
+    {
+      "id": 91,
+      "name": "Block 1",
+      "parent": 0,
+      "position": [
+        11.55,
+        0.49,
+        7.2
+      ]
+    },
+    {
+      "id": 94,
+      "name": "Block 2",
+      "parent": 0,
+      "position": [
+        10.3,
+        0.49,
+        6.3
+      ]
+    },
+    {
+      "id": 97,
+      "name": "Block 3",
+      "parent": 0,
+      "position": [
+        1.55,
+        0.49,
+        -0.65
+      ]
+    }
+  ],
+  "materials": [
+    {
+      "id": 11,
+      "name": "Plaster",
+      "baseColorFactor": [
+        0.78,
+        0.75,
+        0.69,
+        1
+      ],
+      "roughnessFactor": 0.8,
+      "metallicFactor": 0,
+      "ior": 1.5,
+      "specularFactor": 1,
+      "specularColorFactor": [
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "id": 12,
+      "name": "Concrete",
+      "baseColorFactor": [
+        0.47,
+        0.46,
+        0.42,
+        1
+      ],
+      "roughnessFactor": 0.72,
+      "metallicFactor": 0,
+      "ior": 1.5,
+      "specularFactor": 1,
+      "specularColorFactor": [
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "id": 13,
+      "name": "Joint",
+      "baseColorFactor": [
+        0.23,
+        0.225,
+        0.205,
+        1
+      ],
+      "roughnessFactor": 0.7,
+      "metallicFactor": 0,
+      "ior": 1.5,
+      "specularFactor": 1,
+      "specularColorFactor": [
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "id": 14,
+      "name": "Terrazzo",
+      "baseColorFactor": [
+        0.44,
+        0.42,
+        0.37,
+        1
+      ],
+      "roughnessFactor": 0.33,
+      "metallicFactor": 0,
+      "ior": 1.5,
+      "specularFactor": 1,
+      "specularColorFactor": [
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "id": 15,
+      "name": "Brick",
+      "baseColorFactor": [
+        0.76,
+        0.075,
+        0.029,
+        1
+      ],
+      "roughnessFactor": 0.72,
+      "metallicFactor": 0,
+      "ior": 1.5,
+      "specularFactor": 1,
+      "specularColorFactor": [
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "id": 16,
+      "name": "Ultramarine",
+      "baseColorFactor": [
+        0.028,
+        0.12,
+        0.72,
+        1
+      ],
+      "roughnessFactor": 0.68,
+      "metallicFactor": 0,
+      "ior": 1.5,
+      "specularFactor": 1,
+      "specularColorFactor": [
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "id": 17,
+      "name": "Steel",
+      "baseColorFactor": [
+        0.055,
+        0.064,
+        0.073,
+        1
+      ],
+      "roughnessFactor": 0.31,
+      "metallicFactor": 0.78,
+      "ior": 1.5,
+      "specularFactor": 1,
+      "specularColorFactor": [
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "id": 18,
+      "name": "Aluminium",
+      "baseColorFactor": [
+        0.51,
+        0.53,
+        0.55,
+        1
+      ],
+      "roughnessFactor": 0.27,
+      "metallicFactor": 0.78,
+      "ior": 1.5,
+      "specularFactor": 1,
+      "specularColorFactor": [
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "id": 19,
+      "name": "Ochre",
+      "baseColorFactor": [
+        0.96,
+        0.47,
+        0.055,
+        1
+      ],
+      "roughnessFactor": 0.46,
+      "metallicFactor": 0,
+      "ior": 1.5,
+      "specularFactor": 1,
+      "specularColorFactor": [
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "id": 20,
+      "name": "Porcelain",
+      "baseColorFactor": [
+        0.83,
+        0.83,
+        0.81,
+        1
+      ],
+      "roughnessFactor": 0.42,
+      "metallicFactor": 0,
+      "ior": 1.5,
+      "specularFactor": 1,
+      "specularColorFactor": [
+        1,
+        1,
+        1
+      ]
+    }
+  ],
+  "instances": [
+    {
+      "id": 101,
+      "node": 43,
+      "mesh": 0,
+      "material": 9,
+      "motionID": 1
+    },
+    {
+      "id": 102,
+      "node": 44,
+      "mesh": 0,
+      "material": 9,
+      "motionID": 2
+    },
+    {
+      "id": 103,
+      "node": 45,
+      "mesh": 0,
+      "material": 9,
+      "motionID": 3
+    },
+    {
+      "id": 105,
+      "node": 1,
+      "mesh": 1,
+      "material": 7,
+      "motionID": 4
+    },
+    {
+      "id": 107,
+      "node": 1,
+      "mesh": 2,
+      "material": 4,
+      "motionID": 5
+    },
+    {
+      "id": 109,
+      "node": 1,
+      "mesh": 3,
+      "material": 1,
+      "motionID": 6
+    },
+    {
+      "id": 111,
+      "node": 1,
+      "mesh": 4,
+      "material": 2,
+      "motionID": 7
+    },
+    {
+      "id": 113,
+      "node": 1,
+      "mesh": 5,
+      "material": 8,
+      "motionID": 8
+    },
+    {
+      "id": 115,
+      "node": 1,
+      "mesh": 6,
+      "material": 0,
+      "motionID": 9
+    },
+    {
+      "id": 117,
+      "node": 1,
+      "mesh": 7,
+      "material": 6,
+      "motionID": 10
+    },
+    {
+      "id": 119,
+      "node": 1,
+      "mesh": 8,
+      "material": 3,
+      "motionID": 11
+    },
+    {
+      "id": 121,
+      "node": 1,
+      "mesh": 9,
+      "material": 5,
+      "motionID": 12
+    },
+    {
+      "id": 123,
+      "node": 3,
+      "mesh": 10,
+      "material": 7,
+      "motionID": 13
+    },
+    {
+      "id": 125,
+      "node": 3,
+      "mesh": 11,
+      "material": 8,
+      "motionID": 14
+    },
+    {
+      "id": 127,
+      "node": 3,
+      "mesh": 12,
+      "material": 6,
+      "motionID": 15
+    }
+  ],
+  "meshResources": [
+    {
+      "asset": "45d98134-7037-426a-9947-a07a69d0a9b1",
+      "part": "4311f37c-55a8-4aea-ac4f-92a0c2c72fdb/e7549a0b-6621-4d4f-bd05-465e542d6644/0"
+    },
+    {
+      "asset": "45d98134-7037-426a-9947-a07a69d0a9b1",
+      "part": "b143d23e-3f0b-4991-a189-8a34080e605c/e24edbfe-69e9-4ff7-b52e-44fc72b65bc8/0"
+    },
+    {
+      "asset": "45d98134-7037-426a-9947-a07a69d0a9b1",
+      "part": "1a53a3bc-1c0e-436e-b766-52a8670efc33/6363f5dd-3bea-4152-a4ad-577fecf9c5fc/0"
+    },
+    {
+      "asset": "45d98134-7037-426a-9947-a07a69d0a9b1",
+      "part": "23644ef5-71e8-4e8e-a652-a81878c90be4/9ae365cc-44c1-452e-943b-c820128c9e6f/0"
+    },
+    {
+      "asset": "45d98134-7037-426a-9947-a07a69d0a9b1",
+      "part": "8f02a431-3b2d-4caa-a983-1d062129eeb4/9ff5d4f1-9ab2-4f4f-9e25-da76f99de922/0"
+    },
+    {
+      "asset": "45d98134-7037-426a-9947-a07a69d0a9b1",
+      "part": "55293438-2124-4eee-a648-4728e905e705/a704890c-4043-479e-adf4-2f90136b961f/0"
+    },
+    {
+      "asset": "45d98134-7037-426a-9947-a07a69d0a9b1",
+      "part": "316057ea-a449-49b2-9575-20a6084fcff1/d6ba8ded-fe78-4611-9abe-b09eeb510caf/0"
+    },
+    {
+      "asset": "45d98134-7037-426a-9947-a07a69d0a9b1",
+      "part": "69526603-1aa9-4c8e-95de-0bddc42f386d/97092e9a-2522-4677-b89c-41f8a7a64208/0"
+    },
+    {
+      "asset": "45d98134-7037-426a-9947-a07a69d0a9b1",
+      "part": "c2045a43-aa07-472e-a7e1-271a601e0e53/7942b1aa-c0db-4dd9-a30b-a9c3c6cd41c8/0"
+    },
+    {
+      "asset": "45d98134-7037-426a-9947-a07a69d0a9b1",
+      "part": "433d2cf6-345f-4088-ad4a-097f1b3d8cc6/81e93c9d-ebba-4f1d-bf52-dee29546c0a3/0"
+    },
+    {
+      "asset": "45d98134-7037-426a-9947-a07a69d0a9b1",
+      "part": "d5a216c1-5388-4973-a81e-fc2240fc7478/a0db2f32-6104-492d-8997-54abef02fe76/0"
+    },
+    {
+      "asset": "45d98134-7037-426a-9947-a07a69d0a9b1",
+      "part": "8c4655d8-4ec2-41c4-9326-559b028503d0/6afd4979-b23b-4fec-993c-7dfe301de693/0"
+    },
+    {
+      "asset": "45d98134-7037-426a-9947-a07a69d0a9b1",
+      "part": "276a11e0-4837-4d95-86c1-120fafba3cc0/86f720bb-0cd6-42d4-bc5e-6f974937b4a3/0"
+    }
+  ],
+  "meshes": [
+    {
+      "id": 100,
+      "node": 43,
+      "skin": -1,
+      "resource": 0,
+      "asset": "45d98134-7037-426a-9947-a07a69d0a9b1",
+      "part": "4311f37c-55a8-4aea-ac4f-92a0c2c72fdb/e7549a0b-6621-4d4f-bd05-465e542d6644/0"
+    },
+    {
+      "id": 104,
+      "node": 1,
+      "skin": -1,
+      "resource": 1,
+      "asset": "45d98134-7037-426a-9947-a07a69d0a9b1",
+      "part": "b143d23e-3f0b-4991-a189-8a34080e605c/e24edbfe-69e9-4ff7-b52e-44fc72b65bc8/0"
+    },
+    {
+      "id": 106,
+      "node": 1,
+      "skin": -1,
+      "resource": 2,
+      "asset": "45d98134-7037-426a-9947-a07a69d0a9b1",
+      "part": "1a53a3bc-1c0e-436e-b766-52a8670efc33/6363f5dd-3bea-4152-a4ad-577fecf9c5fc/0"
+    },
+    {
+      "id": 108,
+      "node": 1,
+      "skin": -1,
+      "resource": 3,
+      "asset": "45d98134-7037-426a-9947-a07a69d0a9b1",
+      "part": "23644ef5-71e8-4e8e-a652-a81878c90be4/9ae365cc-44c1-452e-943b-c820128c9e6f/0"
+    },
+    {
+      "id": 110,
+      "node": 1,
+      "skin": -1,
+      "resource": 4,
+      "asset": "45d98134-7037-426a-9947-a07a69d0a9b1",
+      "part": "8f02a431-3b2d-4caa-a983-1d062129eeb4/9ff5d4f1-9ab2-4f4f-9e25-da76f99de922/0"
+    },
+    {
+      "id": 112,
+      "node": 1,
+      "skin": -1,
+      "resource": 5,
+      "asset": "45d98134-7037-426a-9947-a07a69d0a9b1",
+      "part": "55293438-2124-4eee-a648-4728e905e705/a704890c-4043-479e-adf4-2f90136b961f/0"
+    },
+    {
+      "id": 114,
+      "node": 1,
+      "skin": -1,
+      "resource": 6,
+      "asset": "45d98134-7037-426a-9947-a07a69d0a9b1",
+      "part": "316057ea-a449-49b2-9575-20a6084fcff1/d6ba8ded-fe78-4611-9abe-b09eeb510caf/0"
+    },
+    {
+      "id": 116,
+      "node": 1,
+      "skin": -1,
+      "resource": 7,
+      "asset": "45d98134-7037-426a-9947-a07a69d0a9b1",
+      "part": "69526603-1aa9-4c8e-95de-0bddc42f386d/97092e9a-2522-4677-b89c-41f8a7a64208/0"
+    },
+    {
+      "id": 118,
+      "node": 1,
+      "skin": -1,
+      "resource": 8,
+      "asset": "45d98134-7037-426a-9947-a07a69d0a9b1",
+      "part": "c2045a43-aa07-472e-a7e1-271a601e0e53/7942b1aa-c0db-4dd9-a30b-a9c3c6cd41c8/0"
+    },
+    {
+      "id": 120,
+      "node": 1,
+      "skin": -1,
+      "resource": 9,
+      "asset": "45d98134-7037-426a-9947-a07a69d0a9b1",
+      "part": "433d2cf6-345f-4088-ad4a-097f1b3d8cc6/81e93c9d-ebba-4f1d-bf52-dee29546c0a3/0"
+    },
+    {
+      "id": 122,
+      "node": 3,
+      "skin": -1,
+      "resource": 10,
+      "asset": "45d98134-7037-426a-9947-a07a69d0a9b1",
+      "part": "d5a216c1-5388-4973-a81e-fc2240fc7478/a0db2f32-6104-492d-8997-54abef02fe76/0"
+    },
+    {
+      "id": 124,
+      "node": 3,
+      "skin": -1,
+      "resource": 11,
+      "asset": "45d98134-7037-426a-9947-a07a69d0a9b1",
+      "part": "8c4655d8-4ec2-41c4-9326-559b028503d0/6afd4979-b23b-4fec-993c-7dfe301de693/0"
+    },
+    {
+      "id": 126,
+      "node": 3,
+      "skin": -1,
+      "resource": 12,
+      "asset": "45d98134-7037-426a-9947-a07a69d0a9b1",
+      "part": "276a11e0-4837-4d95-86c1-120fafba3cc0/86f720bb-0cd6-42d4-bc5e-6f974937b4a3/0"
+    }
+  ],
+  "components": [
+    {
+      "id": 6,
+      "owner": 5,
+      "type": "SphereCollider",
+      "fields": [
+        {
+          "name": "radius",
+          "type": "number",
+          "value": 0.42
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "owner": 5,
+      "type": "RigidBody",
+      "fields": [
+        {
+          "name": "motion",
+          "type": "string",
+          "value": "dynamic"
+        }
+      ]
+    },
+    {
+      "id": 22,
+      "owner": 21,
+      "type": "BoxCollider",
+      "fields": [
+        {
+          "name": "width",
+          "type": "number",
+          "value": 28.8
+        },
+        {
+          "name": "height",
+          "type": "number",
+          "value": 0.4
+        },
+        {
+          "name": "depth",
+          "type": "number",
+          "value": 26.8
+        }
+      ]
+    },
+    {
+      "id": 24,
+      "owner": 23,
+      "type": "BoxCollider",
+      "fields": [
+        {
+          "name": "width",
+          "type": "number",
+          "value": 28.8
+        },
+        {
+          "name": "height",
+          "type": "number",
+          "value": 3.1
+        },
+        {
+          "name": "depth",
+          "type": "number",
+          "value": 0.40000000000000036
+        }
+      ]
+    },
+    {
+      "id": 26,
+      "owner": 25,
+      "type": "BoxCollider",
+      "fields": [
+        {
+          "name": "width",
+          "type": "number",
+          "value": 0.40000000000000036
+        },
+        {
+          "name": "height",
+          "type": "number",
+          "value": 4.5
+        },
+        {
+          "name": "depth",
+          "type": "number",
+          "value": 26
+        }
+      ]
+    },
+    {
+      "id": 28,
+      "owner": 27,
+      "type": "BoxCollider",
+      "fields": [
+        {
+          "name": "width",
+          "type": "number",
+          "value": 0.40000000000000036
+        },
+        {
+          "name": "height",
+          "type": "number",
+          "value": 4.5
+        },
+        {
+          "name": "depth",
+          "type": "number",
+          "value": 18.5
+        }
+      ]
+    },
+    {
+      "id": 30,
+      "owner": 29,
+      "type": "BoxCollider",
+      "fields": [
+        {
+          "name": "width",
+          "type": "number",
+          "value": 0.40000000000000036
+        },
+        {
+          "name": "height",
+          "type": "number",
+          "value": 4.5
+        },
+        {
+          "name": "depth",
+          "type": "number",
+          "value": 7.5
+        }
+      ]
+    },
+    {
+      "id": 32,
+      "owner": 31,
+      "type": "BoxCollider",
+      "fields": [
+        {
+          "name": "width",
+          "type": "number",
+          "value": 28.8
+        },
+        {
+          "name": "height",
+          "type": "number",
+          "value": 4.5
+        },
+        {
+          "name": "depth",
+          "type": "number",
+          "value": 0.40000000000000036
+        }
+      ]
+    },
+    {
+      "id": 34,
+      "owner": 33,
+      "type": "BoxCollider",
+      "fields": [
+        {
+          "name": "width",
+          "type": "number",
+          "value": 0.40000000000000036
+        },
+        {
+          "name": "height",
+          "type": "number",
+          "value": 4.5
+        },
+        {
+          "name": "depth",
+          "type": "number",
+          "value": 3.15
+        }
+      ]
+    },
+    {
+      "id": 36,
+      "owner": 35,
+      "type": "BoxCollider",
+      "fields": [
+        {
+          "name": "width",
+          "type": "number",
+          "value": 0.40000000000000036
+        },
+        {
+          "name": "height",
+          "type": "number",
+          "value": 4.5
+        },
+        {
+          "name": "depth",
+          "type": "number",
+          "value": 3.15
+        }
+      ]
+    },
+    {
+      "id": 38,
+      "owner": 37,
+      "type": "BoxCollider",
+      "fields": [
+        {
+          "name": "width",
+          "type": "number",
+          "value": 0.40000000000000036
+        },
+        {
+          "name": "height",
+          "type": "number",
+          "value": 4.5
+        },
+        {
+          "name": "depth",
+          "type": "number",
+          "value": 3.15
+        }
+      ]
+    },
+    {
+      "id": 40,
+      "owner": 39,
+      "type": "BoxCollider",
+      "fields": [
+        {
+          "name": "width",
+          "type": "number",
+          "value": 0.40000000000000036
+        },
+        {
+          "name": "height",
+          "type": "number",
+          "value": 4.5
+        },
+        {
+          "name": "depth",
+          "type": "number",
+          "value": 3.15
+        }
+      ]
+    },
+    {
+      "id": 42,
+      "owner": 41,
+      "type": "BoxCollider",
+      "fields": [
+        {
+          "name": "width",
+          "type": "number",
+          "value": 3
+        },
+        {
+          "name": "height",
+          "type": "number",
+          "value": 4.5
+        },
+        {
+          "name": "depth",
+          "type": "number",
+          "value": 0.40000000000000036
+        }
+      ]
+    },
+    {
+      "id": 44,
+      "owner": 43,
+      "type": "BoxCollider",
+      "fields": [
+        {
+          "name": "width",
+          "type": "number",
+          "value": 5.4
+        },
+        {
+          "name": "height",
+          "type": "number",
+          "value": 4.5
+        },
+        {
+          "name": "depth",
+          "type": "number",
+          "value": 0.40000000000000036
+        }
+      ]
+    },
+    {
+      "id": 46,
+      "owner": 45,
+      "type": "BoxCollider",
+      "fields": [
+        {
+          "name": "width",
+          "type": "number",
+          "value": 5.4
+        },
+        {
+          "name": "height",
+          "type": "number",
+          "value": 4.5
+        },
+        {
+          "name": "depth",
+          "type": "number",
+          "value": 0.40000000000000036
+        }
+      ]
+    },
+    {
+      "id": 48,
+      "owner": 47,
+      "type": "BoxCollider",
+      "fields": [
+        {
+          "name": "width",
+          "type": "number",
+          "value": 3
+        },
+        {
+          "name": "height",
+          "type": "number",
+          "value": 4.5
+        },
+        {
+          "name": "depth",
+          "type": "number",
+          "value": 0.40000000000000036
+        }
+      ]
+    },
+    {
+      "id": 50,
+      "owner": 49,
+      "type": "BoxCollider",
+      "fields": [
+        {
+          "name": "width",
+          "type": "number",
+          "value": 3
+        },
+        {
+          "name": "height",
+          "type": "number",
+          "value": 4.5
+        },
+        {
+          "name": "depth",
+          "type": "number",
+          "value": 0.40000000000000036
+        }
+      ]
+    },
+    {
+      "id": 52,
+      "owner": 51,
+      "type": "BoxCollider",
+      "fields": [
+        {
+          "name": "width",
+          "type": "number",
+          "value": 6.7
+        },
+        {
+          "name": "height",
+          "type": "number",
+          "value": 4.5
+        },
+        {
+          "name": "depth",
+          "type": "number",
+          "value": 0.40000000000000036
+        }
+      ]
+    },
+    {
+      "id": 54,
+      "owner": 53,
+      "type": "BoxCollider",
+      "fields": [
+        {
+          "name": "width",
+          "type": "number",
+          "value": 4.7
+        },
+        {
+          "name": "height",
+          "type": "number",
+          "value": 4.5
+        },
+        {
+          "name": "depth",
+          "type": "number",
+          "value": 0.40000000000000036
+        }
+      ]
+    },
+    {
+      "id": 56,
+      "owner": 55,
+      "type": "BoxCollider",
+      "fields": [
+        {
+          "name": "width",
+          "type": "number",
+          "value": 5.4
+        },
+        {
+          "name": "height",
+          "type": "number",
+          "value": 4.5
+        },
+        {
+          "name": "depth",
+          "type": "number",
+          "value": 0.40000000000000036
+        }
+      ]
+    },
+    {
+      "id": 58,
+      "owner": 57,
+      "type": "BoxCollider",
+      "fields": [
+        {
+          "name": "width",
+          "type": "number",
+          "value": 8.6
+        },
+        {
+          "name": "height",
+          "type": "number",
+          "value": 4.5
+        },
+        {
+          "name": "depth",
+          "type": "number",
+          "value": 0.40000000000000036
+        }
+      ]
+    },
+    {
+      "id": 60,
+      "owner": 59,
+      "type": "BoxCollider",
+      "fields": [
+        {
+          "name": "width",
+          "type": "number",
+          "value": 0.4
+        },
+        {
+          "name": "height",
+          "type": "number",
+          "value": 4.5
+        },
+        {
+          "name": "depth",
+          "type": "number",
+          "value": 4.6000000000000005
+        }
+      ]
+    },
+    {
+      "id": 62,
+      "owner": 61,
+      "type": "BoxCollider",
+      "fields": [
+        {
+          "name": "width",
+          "type": "number",
+          "value": 0.40000000000000036
+        },
+        {
+          "name": "height",
+          "type": "number",
+          "value": 4.5
+        },
+        {
+          "name": "depth",
+          "type": "number",
+          "value": 2.1500000000000004
+        }
+      ]
+    },
+    {
+      "id": 64,
+      "owner": 63,
+      "type": "BoxCollider",
+      "fields": [
+        {
+          "name": "width",
+          "type": "number",
+          "value": 0.64
+        },
+        {
+          "name": "height",
+          "type": "number",
+          "value": 4.5
+        },
+        {
+          "name": "depth",
+          "type": "number",
+          "value": 0.64
+        }
+      ]
+    },
+    {
+      "id": 66,
+      "owner": 65,
+      "type": "BoxCollider",
+      "fields": [
+        {
+          "name": "width",
+          "type": "number",
+          "value": 0.64
+        },
+        {
+          "name": "height",
+          "type": "number",
+          "value": 4.5
+        },
+        {
+          "name": "depth",
+          "type": "number",
+          "value": 0.64
+        }
+      ]
+    },
+    {
+      "id": 68,
+      "owner": 67,
+      "type": "BoxCollider",
+      "fields": [
+        {
+          "name": "width",
+          "type": "number",
+          "value": 0.64
+        },
+        {
+          "name": "height",
+          "type": "number",
+          "value": 4.5
+        },
+        {
+          "name": "depth",
+          "type": "number",
+          "value": 0.64
+        }
+      ]
+    },
+    {
+      "id": 70,
+      "owner": 69,
+      "type": "BoxCollider",
+      "fields": [
+        {
+          "name": "width",
+          "type": "number",
+          "value": 0.64
+        },
+        {
+          "name": "height",
+          "type": "number",
+          "value": 4.5
+        },
+        {
+          "name": "depth",
+          "type": "number",
+          "value": 0.64
+        }
+      ]
+    },
+    {
+      "id": 72,
+      "owner": 71,
+      "type": "BoxCollider",
+      "fields": [
+        {
+          "name": "width",
+          "type": "number",
+          "value": 0.64
+        },
+        {
+          "name": "height",
+          "type": "number",
+          "value": 4.5
+        },
+        {
+          "name": "depth",
+          "type": "number",
+          "value": 0.64
+        }
+      ]
+    },
+    {
+      "id": 74,
+      "owner": 73,
+      "type": "BoxCollider",
+      "fields": [
+        {
+          "name": "width",
+          "type": "number",
+          "value": 0.48
+        },
+        {
+          "name": "height",
+          "type": "number",
+          "value": 4.5
+        },
+        {
+          "name": "depth",
+          "type": "number",
+          "value": 0.48
+        }
+      ]
+    },
+    {
+      "id": 76,
+      "owner": 75,
+      "type": "BoxCollider",
+      "fields": [
+        {
+          "name": "width",
+          "type": "number",
+          "value": 0.48
+        },
+        {
+          "name": "height",
+          "type": "number",
+          "value": 4.5
+        },
+        {
+          "name": "depth",
+          "type": "number",
+          "value": 0.48
+        }
+      ]
+    },
+    {
+      "id": 78,
+      "owner": 77,
+      "type": "BoxCollider",
+      "fields": [
+        {
+          "name": "width",
+          "type": "number",
+          "value": 0.48
+        },
+        {
+          "name": "height",
+          "type": "number",
+          "value": 4.5
+        },
+        {
+          "name": "depth",
+          "type": "number",
+          "value": 0.48
+        }
+      ]
+    },
+    {
+      "id": 80,
+      "owner": 79,
+      "type": "BoxCollider",
+      "fields": [
+        {
+          "name": "width",
+          "type": "number",
+          "value": 0.48
+        },
+        {
+          "name": "height",
+          "type": "number",
+          "value": 4.5
+        },
+        {
+          "name": "depth",
+          "type": "number",
+          "value": 0.48
+        }
+      ]
+    },
+    {
+      "id": 82,
+      "owner": 81,
+      "type": "BoxCollider",
+      "fields": [
+        {
+          "name": "width",
+          "type": "number",
+          "value": 2.9
+        },
+        {
+          "name": "height",
+          "type": "number",
+          "value": 0.64
+        },
+        {
+          "name": "depth",
+          "type": "number",
+          "value": 1.1
+        }
+      ]
+    },
+    {
+      "id": 84,
+      "owner": 83,
+      "type": "BoxCollider",
+      "fields": [
+        {
+          "name": "width",
+          "type": "number",
+          "value": 2.9
+        },
+        {
+          "name": "height",
+          "type": "number",
+          "value": 0.64
+        },
+        {
+          "name": "depth",
+          "type": "number",
+          "value": 1.1
+        }
+      ]
+    },
+    {
+      "id": 86,
+      "owner": 85,
+      "type": "BoxCollider",
+      "fields": [
+        {
+          "name": "width",
+          "type": "number",
+          "value": 3.6
+        },
+        {
+          "name": "height",
+          "type": "number",
+          "value": 0.46
+        },
+        {
+          "name": "depth",
+          "type": "number",
+          "value": 1.05
+        }
+      ]
+    },
+    {
+      "id": 88,
+      "owner": 87,
+      "type": "BoxCollider",
+      "fields": [
+        {
+          "name": "width",
+          "type": "number",
+          "value": 3.6
+        },
+        {
+          "name": "height",
+          "type": "number",
+          "value": 0.46
+        },
+        {
+          "name": "depth",
+          "type": "number",
+          "value": 1.05
+        }
+      ]
+    },
+    {
+      "id": 90,
+      "owner": 89,
+      "type": "BoxCollider",
+      "fields": [
+        {
+          "name": "width",
+          "type": "number",
+          "value": 3.6
+        },
+        {
+          "name": "height",
+          "type": "number",
+          "value": 0.46
+        },
+        {
+          "name": "depth",
+          "type": "number",
+          "value": 1.05
+        }
+      ]
+    },
+    {
+      "id": 92,
+      "owner": 91,
+      "type": "BoxCollider",
+      "fields": [
+        {
+          "name": "width",
+          "type": "number",
+          "value": 0.94
+        },
+        {
+          "name": "height",
+          "type": "number",
+          "value": 0.94
+        },
+        {
+          "name": "depth",
+          "type": "number",
+          "value": 0.94
+        }
+      ]
+    },
+    {
+      "id": 93,
+      "owner": 91,
+      "type": "RigidBody",
+      "fields": [
+        {
+          "name": "motion",
+          "type": "string",
+          "value": "dynamic"
+        }
+      ]
+    },
+    {
+      "id": 95,
+      "owner": 94,
+      "type": "BoxCollider",
+      "fields": [
+        {
+          "name": "width",
+          "type": "number",
+          "value": 0.94
+        },
+        {
+          "name": "height",
+          "type": "number",
+          "value": 0.94
+        },
+        {
+          "name": "depth",
+          "type": "number",
+          "value": 0.94
+        }
+      ]
+    },
+    {
+      "id": 96,
+      "owner": 94,
+      "type": "RigidBody",
+      "fields": [
+        {
+          "name": "motion",
+          "type": "string",
+          "value": "dynamic"
+        }
+      ]
+    },
+    {
+      "id": 98,
+      "owner": 97,
+      "type": "BoxCollider",
+      "fields": [
+        {
+          "name": "width",
+          "type": "number",
+          "value": 0.94
+        },
+        {
+          "name": "height",
+          "type": "number",
+          "value": 0.94
+        },
+        {
+          "name": "depth",
+          "type": "number",
+          "value": 0.94
+        }
+      ]
+    },
+    {
+      "id": 99,
+      "owner": 97,
+      "type": "RigidBody",
+      "fields": [
+        {
+          "name": "motion",
+          "type": "string",
+          "value": "dynamic"
+        }
+      ]
+    },
+    {
+      "id": 128,
+      "owner": 8,
+      "type": "LuaBehaviour",
+      "fields": [
+        {
+          "name": "player",
+          "type": "Node",
+          "value": 5
+        },
+        {
+          "name": "shutter",
+          "type": "Node",
+          "value": 4
+        },
+        {
+          "name": "torch",
+          "type": "Node",
+          "value": 9
+        },
+        {
+          "name": "block1",
+          "type": "Node",
+          "value": 91
+        },
+        {
+          "name": "block2",
+          "type": "Node",
+          "value": 94
+        },
+        {
+          "name": "block3",
+          "type": "Node",
+          "value": 97
+        }
+      ],
+      "scriptAsset": "ba5eb35d-58d9-4201-b573-531da4d40715",
+      "scriptName": "Walker.lua"
+    }
+  ],
+  "cameras": [
+    {
+      "id": 129,
+      "node": 5,
+      "fov": 1.2217304763960306,
+      "nearClip": 0.04,
+      "farClip": 150,
+      "projection": 0
+    }
+  ],
+  "lights": [
+    {
+      "id": 130,
+      "node": 7,
+      "flags": 513,
+      "color": [
+        1,
+        0.89,
+        0.72
+      ],
+      "power": 12,
+      "params": [
+        0.015,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "id": 131,
+      "node": 6,
+      "flags": 515,
+      "color": [
+        1,
+        0.94,
+        0.84
+      ],
+      "power": 0,
+      "params": [
+        0.025,
+        0.96,
+        0.87,
+        0
+      ]
+    }
+  ]
+}

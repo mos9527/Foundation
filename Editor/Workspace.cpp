@@ -1148,13 +1148,53 @@ namespace Editor
         {
             // Queue deltas until the next simulation tick, even on high refresh displays.
             auto& io = ImGui::GetIO();
-            if (!game->session.paused && ImGui::IsItemHovered() && ImGui::IsWindowFocused() &&
-                !io.AppFocusLost && !io.WantTextInput && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId))
+            if (!game->session.paused && !still && ImGui::IsWindowFocused() && !io.AppFocusLost &&
+                !io.WantTextInput && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId))
             {
-                bool drag = ImGui::IsMouseDragging(ImGuiMouseButton_Right, 0.f) &&
-                    ImRect(p, p + avail).Contains(io.MouseClickedPos[ImGuiMouseButton_Right]);
-                auto delta = drag ? io.MouseDelta : ImVec2{};
-                game->session.AddPointerDelta(delta.x, delta.y, io.MouseWheel);
+                if (game->session.viewOptions.captureMouse)
+                {
+                    if (SDL_GetWindowRelativeMouseMode(window))
+                        game->session.AddPointerDelta(relativeMotion.x, relativeMotion.y, io.MouseWheel);
+                    else if (ImGui::IsItemClicked(ImGuiMouseButton_Left))
+                        SDL_SetWindowRelativeMouseMode(window, true);
+                }
+                else if (ImGui::IsItemHovered())
+                {
+                    bool drag = ImGui::IsMouseDragging(ImGuiMouseButton_Right, 0.f) &&
+                        ImRect(p, p + avail).Contains(io.MouseClickedPos[ImGuiMouseButton_Right]);
+                    auto delta = drag ? io.MouseDelta : ImVec2{};
+                    game->session.AddPointerDelta(delta.x, delta.y, io.MouseWheel);
+                }
+            }
+            v.lightGizmos.clear();
+            if (game->showGizmos && !still)
+            {
+                // Project against this tick's pose before Render builds its jittered UBO.
+                auto& frame = game->gizmos;
+                Transform pose;
+                auto camera = v.ResolveCamera(*scene, pose);
+                frame.view = viewMatrixRHReverseZ(pose.position, pose.rotation);
+                frame.projection = v.ProjectionMatrix(camera);
+                frame.lens = uint32_t(camera.projection);
+                frame.nearClip = camera.nearClip;
+                frame.aspect = float(v.extent.x) / v.extent.y;
+                std::string diagnostic;
+                ImGui::PushClipRect(p, p + avail, true);
+                bool ok = game->session.DrawGizmos(frame, p.x, p.y, avail.x, avail.y, diagnostic);
+                ImGui::PopClipRect();
+                if (!ok)
+                {
+                    game->showGizmos = false;
+                    error = diagnostic.c_str();
+                    LOG(Editor, LogError, "Game gizmos disabled: {}", diagnostic);
+                }
+                v.gizmoLineWidth = UI::Pixels(1) * v.displayExtent.y / avail.y;
+                for (auto const& line : frame.lines)
+                {
+                    // Negative atlas width tags game wires. The shader keeps editor wires' depth fade.
+                    float4 uv{0, 0, line.depthTest ? -1.f : -2.f, 0};
+                    v.lightGizmos.push_back({line.a, line.b, line.color, uv});
+                }
             }
             return;
         }

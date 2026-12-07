@@ -3,10 +3,89 @@
 #include <fstream>
 #include <imgui_internal.h>
 #include "../AssetDrag.hpp"
+#include "../PlaySession.hpp"
+#include "../Style.hpp"
+#include <Math/ModelViewProjection.hpp>
 #include "../ProjectLibrary.hpp"
 #include "../ScriptPackage.hpp"
 
 using namespace Editor;
+
+static void TestGameGizmos()
+{
+    SceneData source, world;
+    source.nodes.emplace_back().documentID = 1;
+    source.order.push_back(0);
+    source.components.push_back({.owner = 1, .type = "LuaBehaviour", .scriptName = "HUD.lua",
+                                 .scriptSource = R"(
+        local game = require("foundation")
+        local saved
+        return {
+            fixed_update = function(self)
+                assert(not pcall(function() saved:size() end))
+                self.fail = true
+            end,
+            on_draw_gizmos = function(self, g)
+                assert(not g.pointer and not g.hit_test)
+                if saved then assert(not pcall(function() saved:size() end)) end
+                saved = g
+                local w, h = g:size()
+                assert(math.abs(w-320)<.01 and math.abs(h-180)<.01)
+                local x,y = g:world_to_screen(0,0,-3)
+                assert(math.abs(x-w/2)<.01 and math.abs(y-h/2)<.01)
+                assert(g:world_to_screen(0,0,3)==nil and g:world_to_screen(30,0,-1)==nil)
+                assert(not pcall(game.set_status, "mutated"))
+                assert(not pcall(game.set_local_pose,self.node,0,0,1))
+                assert(not pcall(function() g:circle(0,0,-1) end))
+                local ink = {1, .5, 0, 1}
+                g:line(x-3,y,x+3,y,ink)
+                g:circle(x,y,6,ink)
+                g:circle_filled(x,y,2,ink)
+                g:rect(1,2,3,4,ink)
+                g:rect_filled(1,2,3,4,ink)
+                assert(g:measure("test")>0)
+                g:text(10,10,"test",ink)
+                g:text_centered(x,y,"center",ink)
+                g:line3d(0,0,-1,1,1,-1,ink,false)
+                g:polyline3d({{1,0,0},{0,1,0},{0,0,1}},ink)
+                g:box3d(0,0,-1,2,2,2,ink)
+                g:sphere3d(0,0,-2,1,ink)
+                if self.fail then error("bad overlay") end
+            end
+        }
+    )"});
+    DocumentHistory history;
+    history.Reset(source);
+    PlaySession session(world);
+    std::string error;
+    CHECK_MSG(session.Start(history.Current(), {}, error), "{}", error);
+    GameGizmoFrame frame;
+    frame.projection = infinitePerspectiveRHReverseZ(1.f, 16.f / 9, .1f);
+    session.paused = true;
+    for (int i = 0; i < 3; ++i)
+    {
+        ImGui::NewFrame();
+        ImGui::Begin("HUD");
+        auto* list = ImGui::GetWindowDrawList();
+        int before = list->VtxBuffer.Size;
+        bool ok = session.DrawGizmos(frame, 5, 10, UI::Pixels(320), UI::Pixels(180), error);
+        CHECK_MSG(ok == (i < 2), "{}", error);
+        CHECK(list->VtxBuffer.Size > before && session.status.empty());
+        if (ok)
+        {
+            CHECK(session.ticks == 0 && frame.lines.size() == 111);
+            CHECK(!frame.lines[0].depthTest && frame.lines[1].depthTest);
+            CHECK(frame.lines[1].a == float3(1, 0, 0) && frame.lines[1].b == float3(0, 1, 0));
+        }
+        else
+            CHECK(frame.lines.empty() && error.find("on_draw_gizmos") != error.npos &&
+                  error.find("bad overlay") != error.npos);
+        ImGui::End();
+        ImGui::Render();
+        if (i == 1)
+            CHECK_MSG(session.Advance(0, true, error), "{}", error);
+    }
+}
 
 void TestImmediateUI(const char* test, const char* example)
 {
@@ -218,5 +297,6 @@ void TestImmediateUI(const char* test, const char* example)
     ctx.transport.reset();
     frame("unavailable");
     scripts.reset();
+    TestGameGizmos();
     ImGui::DestroyContext();
 }

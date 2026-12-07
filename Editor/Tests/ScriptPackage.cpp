@@ -791,6 +791,7 @@ void TestImmediateUI(const char* test, const char* example);
 void TestTimeline(fs::path const& packages, const char* model);
 void TestFoxStage(fs::path const& source, fs::path const& packages, fs::path const& work);
 
+void TestLightwell(fs::path const& source, fs::path const& work);
 void TestPlayDevices(fs::path const& work, fs::path const& source);
 
 int main(int argc, char** argv)
@@ -808,6 +809,11 @@ int main(int argc, char** argv)
         auto entry = ProjectLibrary::Text(packages / "TriLight/editor.lua");
         CHECK_MSG(ScriptPackage::Load(scripts, entry.c_str(), error), "{}", error);
         TestProjectBehaviours(folder, *scripts);
+        return 0;
+    }
+    if (argc == 4 && std::string_view(argv[1]) == "--lightwell")
+    {
+        TestLightwell(fs::u8path(argv[2]), fs::u8path(argv[3]));
         return 0;
     }
     if (argc == 4 && std::string_view(argv[1]) == "--devices")

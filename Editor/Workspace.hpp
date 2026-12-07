@@ -114,6 +114,8 @@ namespace Editor
             uint64_t publishedTick{};
             explicit Game(SceneData& scene) : binding(scene), session(scene) {}
             CameraView view;
+            GameGizmoFrame gizmos;
+            bool showGizmos{true};
             std::map<int, CameraSettings> savedViews;
             ViewportOverlays savedOverlays;
             bool savedAutoSync{};

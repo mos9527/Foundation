@@ -24,6 +24,7 @@ Why is the controller on the board? Its `marble` field points to a different nod
 | Write or modify a scene directly as a `.fndoc` file | [JSON scene format](SceneFormat.md) |
 | Import assets, generate a project with Python and check it without a viewport | [Batch import and scene cooking](BatchMode.md) |
 | Write a script that responds when the marble starts moving | [Your first Lua behaviour](Behaviours.md) |
+| Walk through a dynamic GI scene, operate a skylight and draw a HUD | [Lightwell](Examples/Lightwell/README.md) |
 | Play a fox, follow a firefly and light three lanterns with timed input | [Fox Stage — Lantern Trail](Examples/FoxStage/README.md) |
 | Drive a third-person camera and jump between lanterns | [Firefly Hollow](Examples/FoxStage/README.md#firefly-hollow) |
 | Bind a take, blend clips, place an IK target or cue a sequence | [Animation and IK](Animation.md) |

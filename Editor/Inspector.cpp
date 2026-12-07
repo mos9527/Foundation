@@ -905,6 +905,69 @@ namespace Editor
             return changed;
         }
 
+        bool HDRColorProperty(const char* label, float3& linear)
+        {
+            const float3 original = linear;
+            UI::Property(label);
+            ImGui::PushID(label);
+            const float spacing = ImGui::GetStyle().ItemInnerSpacing.x;
+            const float width = ImGui::CalcItemWidth();
+            const ImVec2 caption = ImGui::CalcTextSize("HDR");
+            const float fullWidth = caption.x + 2 * ImGui::GetStyle().FramePadding.x;
+            const bool compact = width < fullWidth + 3 * (ImGui::CalcTextSize("0.000").x + 2 * spacing);
+            const float swatch = compact ? ImGui::GetFrameHeight() : fullWidth;
+            ImGui::SetNextItemWidth(std::max(1.f, width - swatch - spacing));
+            ImGui::DragFloat3("##linear", &linear.x, .01f, 0.f, FLT_MAX, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::SetItemTooltip("Linear RGB  %.6g, %.6g, %.6g", linear.x, linear.y, linear.z);
+
+            // Scale all channels together so the swatch keeps its hue above display white.
+            const float peak = std::max({1.f, linear.x, linear.y, linear.z});
+            const float3 preview = glm::convertLinearToSRGB(linear / peak);
+            ImGui::SameLine(0, spacing);
+            if (ImGui::ColorButton("##swatch", {preview.x, preview.y, preview.z, 1.f},
+                                   ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoDragDrop, {swatch, 0}))
+                ImGui::OpenPopup("##picker");
+            if (!compact && ImGui::IsItemVisible())
+            {
+                const bool light = glm::dot(linear / peak, float3(.2126f, .7152f, .0722f)) > .18f;
+                const ImVec2 pos = ImGui::GetItemRectMin() + (ImGui::GetItemRectSize() - caption) * .5f;
+                const ImU32 ink = ImGui::GetColorU32(light ? IM_COL32_BLACK : IM_COL32_WHITE);
+                ImGui::GetWindowDrawList()->AddText(pos, ink, "HDR");
+            }
+            ImGui::SetItemTooltip("Pick an HDR color and adjust exposure");
+
+            if (ImGui::BeginPopup("##picker"))
+            {
+                // Keep exposure fixed while editing the picker's value axis, even when the peak changes.
+                auto* storage = ImGui::GetStateStorage();
+                const ImGuiID scaleId = ImGui::GetID("##scale");
+                if (ImGui::IsWindowAppearing())
+                    storage->SetFloat(scaleId, peak);
+                const float scale = storage->GetFloat(scaleId, 1.f);
+                const float3 tint = linear / scale;
+                float3 display = glm::convertLinearToSRGB(tint);
+                ImGui::PushItemWidth(UI::Pixels(224));
+                ImGui::TextDisabled("Tint (sRGB)");
+                constexpr auto flags = ImGuiColorEditFlags_NoSidePreview | ImGuiColorEditFlags_NoSmallPreview |
+                                       ImGuiColorEditFlags_InputRGB | ImGuiColorEditFlags_DisplayHex;
+                if (ImGui::ColorPicker3("##tint", &display.x, flags))
+                    linear = glm::convertSRGBToLinear(glm::clamp(display, 0.f, 1.f)) * scale;
+                float ev = std::log2(scale);
+                if (ImGui::DragFloat("##exposure", &ev, .02f, -126.f, 127.f, "Exposure  %+.2f EV",
+                                     ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoRoundToFormat))
+                {
+                    const float newScale = std::exp2(ev);
+                    storage->SetFloat(scaleId, newScale);
+                    linear = tint * newScale;
+                }
+                ImGui::SetItemTooltip("+1 EV doubles emission. Ctrl-click to enter a value.");
+                ImGui::PopItemWidth();
+                ImGui::EndPopup();
+            }
+            ImGui::PopID();
+            return linear != original;
+        }
+
         void EnvironmentProperties(Workspace& w, Sections& sections)
         {
             if (!sections.Show("Environment light", "source solid color tint strength power HDRI map azimuth rotation"))
@@ -980,9 +1043,7 @@ namespace Editor
                 w.Edited("Edit Material", Fields(Section::Materials));
             }
             w.EditValue(ColorProperty("Base color", m.baseColorFactor), "Edit Material", Section::Materials);
-            UI::Property("Emission");
-            w.EditValue(ImGui::DragFloat3("##emission", &m.emissiveFactor.x, .01f, 0, FLT_MAX), "Edit Material",
-                        Section::Materials);
+            w.EditValue(HDRColorProperty("Emission", m.emissiveFactor), "Edit Material", Section::Materials);
             w.EditValue(FloatProperty("Normal scale", m.normalScale, -8, 8), "Edit Material", Section::Materials);
             w.EditValue(FloatProperty("IOR", m.ior, 1, 3), "Edit Material", Section::Materials);
             if (!shader)
@@ -1074,9 +1135,9 @@ namespace Editor
             if (w.activeMaterial < 0 ||
                 (!sceneMaterials && std::find(slots.begin(), slots.end(), w.activeMaterial) == slots.end()))
                 w.activeMaterial = slots.empty() ? 0 : slots.front();
-            if (sections.Show("Material", "surface base color metallic roughness emissive normal shader transmission "
-                                          "ior specular sheen clearcoat subsurface anisotropy hair Chiang beta alpha "
-                                          "cuticle tilt textures"))
+            if (sections.Show("Material", "surface base color metallic roughness emissive emission HDR exposure normal "
+                                          "shader transmission ior specular sheen clearcoat subsurface anisotropy hair "
+                                          "Chiang beta alpha cuticle tilt textures"))
                 MaterialControls(w, {slots.data(), slots.size()}, sceneMaterials);
             bool hair = w.scene->materials[w.activeMaterial].shaderBlockID == 1;
             if (sections.Show("Material presets", hair ? "hair color swatches blond brown black auburn red gray white"

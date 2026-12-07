@@ -1,5 +1,6 @@
 #pragma once
 #include "Document.hpp"
+#include "ImmediateUI.hpp"
 #include "PlayAudio.hpp"
 #include "TimelineEvaluator.hpp"
 #include <Physics/JoltPhysicsWorld.hpp>
@@ -7,6 +8,20 @@
 
 namespace Editor
 {
+    struct GameGizmoFrame
+    {
+        struct Line
+        {
+            float3 a, b;
+            uint32_t color;
+            bool depthTest;
+        };
+        std::vector<Line> lines;
+        mat4 view{1}, projection{1};
+        uint32_t lens{};
+        float nearClip{}, aspect{1};
+    };
+
     // The host supplies an empty world, elapsed time and input edges.
     class PlaySession
     {
@@ -31,6 +46,11 @@ namespace Editor
         bool paused{}, needsPublish{true};
         uint64_t ticks{};
         std::string status;
+        struct ViewOptions
+        {
+            bool captureMouse{}, realtimePT{};
+            std::optional<bool> autoExposure;
+        } viewOptions;
         std::span<const Action> Actions() const { return actions; }
         void SetInput(size_t action, bool down, bool pressed);
         void AddPointerDelta(float dx, float dy, float wheel) { pointerDelta += float3(dx, dy, wheel); }
@@ -40,6 +60,7 @@ namespace Editor
                    std::string& error, std::filesystem::path const& packageRoot = {},
                    ProjectLibrary* library = nullptr);
         bool Advance(double elapsed, bool step, std::string& error);
+        bool DrawGizmos(GameGizmoFrame& frame, float x, float y, float width, float height, std::string& error);
         bool HasBody(int node) const { return size_t(node) < bodies.size() && bodies[node].has_value(); }
         bool SetLocalPose(int node, Transform const& pose, std::string& error);
         bool SetBodyPose(int node, Foundation::Physics::PhysicsBodyPose const& pose, std::string& error);
@@ -152,6 +173,8 @@ namespace Editor
             size_t component;
             int node, ref, prototype;
         };
+        ImmediateUI gizmos;
+        void RequireUpdate(lua_State* L) const;
         std::vector<Instance> instances;
         std::unordered_map<uint64_t, int> nodeIndices;
         std::vector<int> bodyNodes;

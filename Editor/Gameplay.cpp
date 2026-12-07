@@ -163,6 +163,35 @@ namespace Editor
         return true;
     }
 
+    void PlaySession::RequireUpdate(lua_State* L) const
+    {
+        if (gizmos.gameFrame)
+            luaL_error(L, "Game gizmos are draw-only");
+    }
+
+    bool PlaySession::DrawGizmos(GameGizmoFrame& frame, float x, float y, float width, float height, std::string& error)
+    {
+        frame.lines.clear();
+        gizmos.x = x;
+        gizmos.y = y;
+        gizmos.width = width;
+        gizmos.height = height;
+        gizmos.gameFrame = &frame;
+        for (auto const& instance : instances)
+        {
+            bool ok = Callback(instance, "on_draw_gizmos", error);
+            gizmos.canvas = 0;
+            if (!ok)
+            {
+                gizmos.gameFrame = nullptr;
+                frame.lines.clear();
+                return false;
+            }
+        }
+        gizmos.gameFrame = nullptr;
+        return true;
+    }
+
     bool PlaySession::Callback(Instance const& instance, char const* method, std::string& error, double dt,
                                PhysicsContact const* contact, int other, bool reverse)
     {
@@ -178,6 +207,11 @@ namespace Editor
         }
         lua_rawgeti(L, LUA_REGISTRYINDEX, instance.ref);
         int args = 1;
+        if (gizmos.gameFrame)
+        {
+            gizmos.PushGameGizmos(L);
+            ++args;
+        }
         if (dt > 0)
         {
             lua_pushnumber(L, dt);

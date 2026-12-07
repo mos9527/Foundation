@@ -146,6 +146,7 @@ namespace Editor
 
     int PlaySession::CreateBodies(lua_State* L)
     {
+        Host(L).RequireUpdate(L);
         auto& host = Host(L);
         const char* tag = luaL_checkstring(L, 1);
         static constexpr const char* shapes[] = {"box", "sphere", nullptr};
@@ -206,6 +207,7 @@ namespace Editor
 
     int PlaySession::SetVelocity(lua_State* L)
     {
+        Host(L).RequireUpdate(L);
         auto& host = Host(L);
         auto& b = host.CheckBody(L, true);
         float3 v;
@@ -223,6 +225,7 @@ namespace Editor
 
     int PlaySession::ResetBody(lua_State* L)
     {
+        Host(L).RequireUpdate(L);
         auto& host = Host(L);
         auto& b = host.CheckBody(L, true);
         if (host.physics->ResetBody(b.handle, b.spawn) != PhysicsStatus::Ok)

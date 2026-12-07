@@ -253,6 +253,7 @@ namespace Editor
         void Destroy();
         void Build(RHIApplicationScopedHandle<RHIDevice> const& device, PipelineCache& cache, JobSystem* jobs,
                    Scene& scene, RHIExtent2D size, RHIExtent2D presentation = {});
+        mat4 ProjectionMatrix(SceneCamera const& camera) const;
         void Matrices(SceneData const& scene, bool hasTLAS);
         int Render(Scene& scene, PhysicalLens const* editingLens = nullptr,
                    std::span<const uint32_t> selectionMask = {}, bool repeatPlayPose = false);

@@ -482,7 +482,8 @@ int main(int argc, char** argv)
                 editor.relativeMotion.x += e.motion.xrel;
                 editor.relativeMotion.y += e.motion.yrel;
             }
-            if ((e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_RIGHT) ||
+            if ((e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_RIGHT &&
+                 !(editor.GameTab() && editor.game->session.viewOptions.captureMouse)) ||
                 e.type == SDL_EVENT_WINDOW_FOCUS_LOST)
                 SDL_SetWindowRelativeMouseMode(editor.window, false);
             if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST)

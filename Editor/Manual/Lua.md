@@ -24,6 +24,7 @@ The field names `node`, `start`, `fixed_update`, `late_update` and names beginni
 | `on_collision_enter(hit)` | `hit.other` is a node ID. `hit.point` and `hit.normal` are three-element arrays. |
 | `on_collision_exit(other)` | The other body's node ID |
 | `late_update(dt)` | After animation and physics, before IK |
+| `on_draw_gizmos(g)` | Once per visible Game frame when Game gizmos are enabled, including while paused. See [Game gizmos](#game-gizmos). |
 
 ## Input, bodies and world queries
 
@@ -33,7 +34,9 @@ The field names `node`, `start`, `fixed_update`, `late_update` and names beginni
 | `game.bind_axis(name, options [, label])` | Combine optional `negative` and `positive` keys with an optional `axis`. For example, `{negative="A", positive="D", axis="GamepadLeftX"}`. |
 | `game.axis(name)` | Returns a value from −1 to 1. A nonzero keyboard direction takes priority over the stick. A button action returns 0 or 1. |
 | `game.down(name)`, `game.pressed(name)` | Held state and press edge. The edge clears after the tick. An unknown action raises an error. |
-| `game.pointer_delta()` | Returns right-drag X and Y in Game view pixels and vertical wheel steps. Positive values mean right, down and wheel up. Deltas accumulate until the next fixed tick. Every behaviour sees the same values during that tick. |
+| `game.configure_view(options)` | In `start`, request Game-only defaults. `capture_mouse=true` enables click-to-look and Escape to release. `realtime_pt=true` selects Realtime PT with a Raster fallback. `auto_exposure` enables or disables metering. Omitted options keep their prior values. |
+| `game.light(node)` | First light on that node, or `nil`. Use `light:get("power")` and `light:set("power", value)`. |
+| `game.pointer_delta()` | Returns right-drag X and Y in Game view pixels and vertical wheel steps. With mouse capture enabled the first two values are relative motion while captured. Positive values mean right, down and wheel up. Deltas accumulate until the next fixed tick. Every behaviour sees the same values during that tick. |
 | `game.set_status(text)`, `print(...)` | Write Game status or send a message to the Console |
 | `game.position(node)` | World `x, y, z` for a live node. An invalid node raises an error. |
 | `game.set_local_pose(node, x, y, z [, qx, qy, qz, qw])` | Move a node relative to its parent in Play. The optional quaternion is normalized. Omit it to preserve rotation. Scale is preserved. Like the Play inspector, this offsets animation and updates world transforms immediately. Use a node without a physics body. |
@@ -44,6 +47,39 @@ The field names `node`, `start`, `fixed_update`, `late_update` and names beginni
 | `game.raycast(x, y, z, dx, dy, dz, distance [, group])` | Use a nonzero direction and positive distance. Group is `"all"`, `"static"` or `"moving"`. Returns `hitX, hitY, hitZ, nx, ny, nz, node, distance` or `nil` on a miss. |
 
 The focused Game view reads the first connected SDL gamepad. Losing focus clears pending input. Stick axes are `GamepadLeftX`, `GamepadLeftY`, `GamepadRightX` and `GamepadRightY`. Positive values point right or down. `GamepadL2` and `GamepadR2` range from 0 to 1. Buttons use ImGui names such as `GamepadFaceDown`, `GamepadDpadUp`, `GamepadBack` and `GamepadStart`.
+
+## Game gizmos
+
+Implement `on_draw_gizmos` on a project behaviour to draw a HUD or world guides over Game. The **Game gizmos** switch in the Game bar is independent of the Edit viewport overlays. The drawings stay out of saved stills. A callback error disables Game gizmos for this session until you switch them back on. The simulation keeps running.
+
+```lua
+function player:on_draw_gizmos(g)
+    local w, h = g:size()
+    local white = {1, 1, 1, .95}
+    g:circle_filled(w/2, h/2, 2, white)
+    if self.target then
+        local x, y = g:world_to_screen(game.position(self.target))
+        if x then g:text_centered(x, y, "[E] Use", white) end
+    end
+end
+```
+
+The handle expires as soon as the callback returns. Redraw every frame, including when no simulation tick ran. Keep state changes and input handling in gameplay callbacks. The drawing handle has no input or picking methods. The host rejects changes to scene transforms, bodies, lights, animation, audio and status during drawing. Assignments to your own Lua variables still work.
+
+Screen coordinates use logical pixels from the top left of the displayed image, excluding letterboxing. Drawing is clipped to that image. Colors are normalized RGB or RGBA arrays. Thickness defaults to 1 and corner rounding to 0.
+
+| Method | Effect |
+| --- | --- |
+| `g:size()`, `g:measure(text)` | Return width and height of the image or text. |
+| `g:text(x,y,text,color)`, `g:text_centered(x,y,text,color)` | Align the top of the text to y and its left edge or horizontal center to x. |
+| `g:line(x1,y1,x2,y2,color[,thickness])` | Draw a screen segment. |
+| `g:rect(x,y,w,h,color[,rounding,thickness])`, `g:rect_filled(x,y,w,h,color[,rounding])` | Draw a rectangle. |
+| `g:circle(x,y,r,color[,thickness])`, `g:circle_filled(x,y,r,color)` | Draw a circle. |
+| `g:world_to_screen(x,y,z)` | Return screen x and y or no values outside the view. Projection ignores occluders. |
+| `g:line3d(ax,ay,az,bx,by,bz,color[,depth])`, `g:polyline3d(points,color[,depth])` | Connect two positions or an array of `{x,y,z}` points. |
+| `g:box3d(x,y,z,w,h,d,color[,depth])`, `g:sphere3d(x,y,z,r,color[,depth])` | Draw a centered axis-aligned wire box with full dimensions or three great circles. |
+
+World wires test against scene depth by default. Pass `false` for an always-visible guide. Screen drawings sit above world wires. See [Lightwell](Examples/Lightwell/Assets/Walker.lua) for a working example.
 
 ## Audio players
 

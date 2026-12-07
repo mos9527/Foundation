@@ -331,6 +331,7 @@ namespace Editor
 
     int PlaySession::SetNodePose(lua_State* L)
     {
+        Host(L).RequireUpdate(L);
         auto& host = Host(L);
         auto node = host.nodeIndices.find(uint64_t(luaL_checkinteger(L, 1)));
         if (node == host.nodeIndices.end() || host.HasBody(node->second))
@@ -390,6 +391,8 @@ namespace Editor
             return luaL_error(L, "Expired IK constraint");
         auto& k = host.world.constraints[i];
         std::string_view method(lua_tostring(L, lua_upvalueindex(2)));
+        if (lua_gettop(L) > 1)
+            host.RequireUpdate(L);
         if (method == "weight")
         {
             if (!lua_isnone(L, 2))
@@ -458,6 +461,10 @@ namespace Editor
             return binding;
         };
         std::string_view method(lua_tostring(L, lua_upvalueindex(2)));
+        if (method != "ik" && method != "bone" && method != "playing" && method != "duration" && method != "time" &&
+            !((method == "loop" || method == "speed" || method == "phase") && lua_isnone(L, 2)) &&
+            !((method == "layer" || method == "parameter") && lua_isnone(L, 3)))
+            host.RequireUpdate(L);
         if (method == "ik" || method == "two_bone" || method == "aim")
         {
             auto& constraints = host.world.constraints;

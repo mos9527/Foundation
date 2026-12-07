@@ -1,4 +1,6 @@
 #include "ImmediateUI.hpp"
+#include "PlaySession.hpp"
+#include "Shaders/CameraProjection.h"
 #include <cmath>
 #include <cstring>
 #include <imgui_internal.h>
@@ -30,7 +32,7 @@ namespace Editor
         {
             auto& h = *static_cast<Handle*>(luaL_checkudata(L, 1, type));
             auto& ui = *h.owner;
-            if (!ui.context || h.token != (type == canvasType ? ui.canvas : ui.epoch))
+            if ((!ui.context && !ui.gameFrame) || h.token != (type == canvasType ? ui.canvas : ui.epoch))
                 luaL_error(L, "expired UI handle");
             if (type == panelType && ui.canvas)
                 luaL_error(L, "layout controls are unavailable inside a canvas");
@@ -428,7 +430,7 @@ namespace Editor
         int CanvasSize(lua_State* L)
         {
             auto& ui = Active(L, canvasType);
-            return Pair(L, ui.width, ui.height);
+            return ui.gameFrame ? Pair(L, ui.width / ui.scale, ui.height / ui.scale) : Pair(L, ui.width, ui.height);
         }
 
         int Measure(lua_State* L)
@@ -438,11 +440,14 @@ namespace Editor
             return Pair(L, size.x / ui.scale, size.y / ui.scale);
         }
 
+        template <bool centered>
         int DrawText(lua_State* L)
         {
             auto& ui = Active(L, canvasType);
             auto p = Point(L, ui, 2);
             auto* s = luaL_checkstring(L, 4);
+            if (centered)
+                p.x -= ImGui::CalcTextSize(s).x * .5f;
             ImGui::GetWindowDrawList()->AddText(p, Color(L, 5), s);
             return 0;
         }
@@ -482,6 +487,118 @@ namespace Editor
         {
             auto& ui = Active(L, canvasType);
             ImGui::GetWindowDrawList()->AddCircleFilled(Point(L, ui, 2), Size(L, 4, 1) * ui.scale, Color(L, 5));
+            return 0;
+        }
+
+        int OutlineCircle(lua_State* L)
+        {
+            auto& ui = Active(L, canvasType);
+            ImGui::GetWindowDrawList()->AddCircle(Point(L, ui, 2), Size(L, 4, 1) * ui.scale, Color(L, 5), 0,
+                                                  Size(L, 6, 1) * ui.scale);
+            return 0;
+        }
+
+        float3 WorldPoint(lua_State* L, int index)
+        {
+            return {Coord(L, index), Coord(L, index + 1), Coord(L, index + 2)};
+        }
+
+        int WorldToScreen(lua_State* L)
+        {
+            auto& ui = Active(L, canvasType);
+            auto& frame = *ui.gameFrame;
+            float3 p(frame.view * float4(WorldPoint(L, 2), 1));
+            float2 ndc;
+            if (IsMatrixProjection(frame.lens))
+            {
+                auto q = frame.projection * float4(p, 1);
+                if (q.w <= 0 || q.z < 0 || q.z > q.w)
+                    return 0;
+                ndc = float2(q) / q.w;
+            }
+            else
+            {
+                if (length(p) <= frame.nearClip)
+                    return 0;
+                float2 tanHalf{1 / frame.projection[0][0], 1 / frame.projection[1][1]};
+                ndc = ProjectLensDirection(normalize(p), frame.lens, tanHalf, frame.aspect);
+            }
+            if (!(std::abs(ndc.x) <= 1 && std::abs(ndc.y) <= 1))
+                return 0;
+            return Pair(L, (.5f + .5f * ndc.x) * ui.width / ui.scale, (.5f - .5f * ndc.y) * ui.height / ui.scale);
+        }
+
+        enum class Shape { Line, Polyline, Box, Sphere };
+        template <Shape shape>
+        int Wire(lua_State* L)
+        {
+            auto& lines = Active(L, canvasType).gameFrame->lines;
+            constexpr int ink = shape == Shape::Polyline ? 3 : shape == Shape::Sphere ? 6 : 8;
+            auto color = Color(L, ink);
+            if (!lua_isnoneornil(L, ink + 1))
+                luaL_checktype(L, ink + 1, LUA_TBOOLEAN);
+            bool depth = lua_isnoneornil(L, ink + 1) || lua_toboolean(L, ink + 1);
+            auto line = [&](float3 a, float3 b) { lines.push_back({a, b, color, depth}); };
+            if constexpr (shape == Shape::Polyline)
+            {
+                luaL_checktype(L, 2, LUA_TTABLE);
+                auto count = lua_rawlen(L, 2);
+                luaL_argcheck(L, count >= 2 && count <= 65536, 2, "expected 2 to 65536 points");
+                auto point = [&](size_t i)
+                {
+                    lua_rawgeti(L, 2, i);
+                    luaL_checktype(L, -1, LUA_TTABLE);
+                    for (int j = 1; j <= 3; ++j)
+                        lua_rawgeti(L, -j, j);
+                    auto p = WorldPoint(L, -3);
+                    lua_pop(L, 4);
+                    return p;
+                };
+                // Validate before emitting so even a caught Lua error cannot leave a partial wire.
+                for (size_t i = 1; i <= count; ++i)
+                    point(i);
+                auto a = point(1);
+                for (size_t i = 2; i <= count; ++i)
+                {
+                    auto b = point(i);
+                    line(a, b);
+                    a = b;
+                }
+            }
+            else if constexpr (shape == Shape::Line)
+                line(WorldPoint(L, 2), WorldPoint(L, 5));
+            else if constexpr (shape == Shape::Box)
+            {
+                auto center = WorldPoint(L, 2), size = WorldPoint(L, 5);
+                luaL_argcheck(L, glm::all(glm::greaterThanEqual(size, float3(0))), 5, "expected nonnegative size");
+                float3 corners[8];
+                for (int i = 0; i < 8; ++i)
+                {
+                    corners[i] = center + size * float3(i & 1 ? .5f : -.5f, i & 2 ? .5f : -.5f, i & 4 ? .5f : -.5f);
+                    for (int bit : {1, 2, 4})
+                        if (i & bit)
+                            line(corners[i ^ bit], corners[i]);
+                }
+            }
+            else
+            {
+                auto center = WorldPoint(L, 2);
+                float r = Size(L, 5, 1);
+                for (int axis = 0; axis < 3; ++axis)
+                {
+                    auto a = center;
+                    a[axis] += r;
+                    for (int i = 1; i <= 32; ++i)
+                    {
+                        float angle = glm::two_pi<float>() * i / 32.f;
+                        auto b = center;
+                        b[axis] += r * std::cos(angle);
+                        b[(axis + 1) % 3] += r * std::sin(angle);
+                        line(a, b);
+                        a = b;
+                    }
+                }
+            }
             return 0;
         }
 
@@ -852,6 +969,30 @@ namespace Editor
         return value;
     }
 
+    void ImmediateUI::InstallGameGizmos(lua_State* L)
+    {
+        // Play has its own Lua state. Expose only drawing methods, never panel input or editor handles.
+        static const luaL_Reg methods[] = {
+            {"size", CanvasSize}, {"measure", Measure}, {"text", DrawText<false>}, {"text_centered", DrawText<true>},
+            {"line", Line}, {"rect", Rect<false>}, {"rect_filled", Rect<true>}, {"circle", OutlineCircle},
+            {"circle_filled", Circle}, {"world_to_screen", WorldToScreen}, {"line3d", Wire<Shape::Line>},
+            {"polyline3d", Wire<Shape::Polyline>}, {"box3d", Wire<Shape::Box>}, {"sphere3d", Wire<Shape::Sphere>}, {}};
+        luaL_newmetatable(L, canvasType);
+        lua_pushboolean(L, false);
+        lua_setfield(L, -2, "__metatable");
+        lua_newtable(L);
+        luaL_setfuncs(L, methods, 0);
+        lua_setfield(L, -2, "__index");
+        lua_pop(L, 1);
+    }
+
+    void ImmediateUI::PushGameGizmos(lua_State* L)
+    {
+        scale = UI::Pixels(1);
+        canvas = ++serial;
+        HandleFor(L, canvasType, *this, canvas);
+    }
+
     void ImmediateUI::Install(lua_State* L)
     {
         static const luaL_Reg controls[] = {{"available", Available},
@@ -876,7 +1017,7 @@ namespace Editor
                                             {}};
         static const luaL_Reg drawing[] = {{"size", CanvasSize},
                                            {"measure", Measure},
-                                           {"text", DrawText},
+                                           {"text", DrawText<false>},
                                            {"line", Line},
                                            {"rect", Rect<false>},
                                            {"rect_filled", Rect<true>},

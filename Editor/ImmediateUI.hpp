@@ -6,6 +6,7 @@
 namespace Editor
 {
     struct ScriptContext;
+    struct GameGizmoFrame;
 
     // A viewport readback can arrive after the control has closed or another field has armed.
     // Only stable scene IDs cross frames. Never retain a Lua handle or a panel pointer.
@@ -43,6 +44,9 @@ namespace Editor
     struct ImmediateUI
     {
         static void Install(lua_State* L);
+        static void InstallGameGizmos(lua_State* L);
+        void PushGameGizmos(lua_State* L);
+        GameGizmoFrame* gameFrame{};
         void Push(lua_State* L, const ScriptContext& context);
         void Finish(bool success);
         void Cancel();

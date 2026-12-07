@@ -66,10 +66,49 @@ namespace Editor
             lua_pushnumber(state, delta.z);
             return 3;
         });
+        bind("configure_view", [](lua_State* state)
+        {
+            auto& host = Host(state);
+            if (!host.startingBehaviours)
+                return luaL_error(state, "Configure the Game view in start");
+            luaL_checktype(state, 1, LUA_TTABLE);
+            auto option = [&](const char* name, auto& value)
+            {
+                lua_getfield(state, 1, name);
+                if (!lua_isnil(state, -1))
+                {
+                    luaL_checktype(state, -1, LUA_TBOOLEAN);
+                    value = bool(lua_toboolean(state, -1));
+                }
+                lua_pop(state, 1);
+            };
+            auto options = host.viewOptions;
+            option("capture_mouse", options.captureMouse);
+            option("auto_exposure", options.autoExposure);
+            option("realtime_pt", options.realtimePT);
+            host.viewOptions = options;
+            return 0;
+        });
+        bind("light", [](lua_State* state)
+        {
+            auto& host = Host(state);
+            auto node = host.nodeIndices.find(uint64_t(luaL_checkinteger(state, 1)));
+            if (node != host.nodeIndices.end())
+                for (size_t i = 0; i < host.world.lights.size(); ++i)
+                    if (host.world.lights[i].node == node->second)
+                    {
+                        *static_cast<size_t*>(lua_newuserdatauv(state, sizeof(size_t), 0)) = i;
+                        luaL_setmetatable(state, lightType);
+                        return 1;
+                    }
+            lua_pushnil(state);
+            return 1;
+        });
         bind("set_status", SetStatus);
         bind("on_tick", OnTick);
         bind("audio", NodeAudio);
         InstallAudio(L);
+        ImmediateUI::InstallGameGizmos(L);
         bind("body", NodeBody);
         bind("position", NodePosition);
         bind("set_local_pose", SetNodePose);
@@ -106,6 +145,8 @@ namespace Editor
         if (!clock || !player)
             return luaL_error(L, "Expired Timeline player");
         std::string_view method(lua_tostring(L, lua_upvalueindex(2)));
+        if (method != "time" && method != "playing" && method != "duration")
+            host.RequireUpdate(L);
         if (method == "next_marker")
         {
             if (clock->consumed == clock->events.size())
@@ -309,6 +350,7 @@ namespace Editor
 
     int PlaySession::SetStatus(lua_State* L)
     {
+        Host(L).RequireUpdate(L);
         Host(L).status = luaL_checkstring(L, 1);
         return 0;
     }
@@ -365,6 +407,7 @@ namespace Editor
 
     int PlaySession::SetPower(lua_State* L)
     {
+        Host(L).RequireUpdate(L);
         auto& host = Host(L);
         size_t i = LightIndex(L);
         if (std::string_view(luaL_checkstring(L, 2)) != "power")
