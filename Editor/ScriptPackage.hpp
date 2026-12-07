@@ -5,6 +5,8 @@
 #include "TimelineEvaluator.hpp"
 #include "Document.hpp"
 #include "ScriptScene.hpp"
+#include "ImmediateUI.hpp"
+#include "TimelineView.hpp"
 
 namespace Editor
 {
@@ -15,7 +17,10 @@ namespace Editor
     };
     struct ScriptPanel : ScriptAction
     {
-        bool open{};
+        bool open{}, immediate{};
+        PanelMount mount{};
+        ImmediateUI ui;
+        bool faulted{}, menuBar{};
     };
     struct ScriptCommand : ScriptAction
     {
@@ -61,9 +66,12 @@ namespace Editor
     struct TimelineTransport
     {
         float begin{}, end{}, time{};
-        bool playing{};
+        bool playing{}, looping{};
+        bool contributing{true};
+        float rewind{};
         void Seek(double seconds)
         {
+            contributing = true;
             time = float(std::clamp(seconds, double(begin), double(end)));
             playing = false;
         }
@@ -76,6 +84,8 @@ namespace Editor
         Optional<TimelineTransport> transport;
         bool readOnly{};
         ProjectLibrary* library{};
+        uint64_t iconAtlas{};
+        Optional<TimelineView> animation;
     };
 
     class ScriptPackage
@@ -83,7 +93,9 @@ namespace Editor
     public:
         static bool Load(std::unique_ptr<ScriptPackage>& active, const char* path, std::string& error,
                          bool timeline = false);
-        bool EvaluateTimeline(SceneData& scene, float time, int soloClip, std::string& error);
+        bool TimelineFaulted() const { return timelineFaulted; }
+        bool EvaluateTimeline(SceneData& scene, float time, int soloClip, std::string& error,
+                              TimelinePlayers* players = nullptr, double dt = 0);
         const std::string& Entry() const { return vm.Entry(); }
         const std::string& ScopeName() const { return vm.Name(); }
         std::span<const ScriptCommand> Commands() const { return commands; }
@@ -94,6 +106,8 @@ namespace Editor
                  int* createdRoot = nullptr);
         bool Evaluate(std::string_view source, ScriptContext& context, DocumentHistory& history, std::string& error,
                       int* createdRoot = nullptr);
+        bool DrawImmediate(size_t panel, ScriptContext& context, DocumentHistory& history, std::string& error,
+                           int* createdRoot = nullptr);
         bool Describe(size_t panel, ScriptContext context, std::vector<PanelItem>& items, std::string& error);
         bool DescribeInspector(size_t inspector, ScriptContext context, std::vector<PanelItem>& items,
                                std::string& error);
@@ -137,6 +151,7 @@ namespace Editor
         std::vector<ScriptComponent> schemas;
         DocumentHistory* history{};
         std::vector<PanelItem>* drawing{};
+        ImmediateUI* immediate{};
         std::vector<GizmoLine>* overlay{};
         std::vector<float3> points;
         ScriptContext* context{};
@@ -160,7 +175,7 @@ namespace Editor
         bool Load(PackageID id, const char* entry, std::string& error);
         ScriptPackage* Find(PackageID id) const;
         const auto& Packages() const { return packages; }
-        void Evaluate(SceneData& scene, float time, int soloClip);
+        bool Evaluate(SceneData& scene, float time, int soloClip, TimelinePlayers* players = nullptr, double dt = 0);
 
     private:
         std::map<PackageID, std::unique_ptr<ScriptPackage>> packages;

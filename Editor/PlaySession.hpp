@@ -21,6 +21,7 @@ namespace Editor
             bool pressed{}, down{};
         };
         SceneData& world;
+        TimelinePlayers players;
         int SampledClip() const { return soloClip; }
         float SampleTime() const { return lastSample; }
         bool paused{}, needsPublish{true};
@@ -82,6 +83,8 @@ namespace Editor
         bool AddBody(int index, bool sphere, Foundation::Physics::PhysicsMotionType motion, bool sensor, float3 size,
                      std::string& error);
         static int NodeBody(lua_State* L);
+        static int NodeTimeline(lua_State* L);
+        static int ControlTimeline(lua_State* L);
         struct Instance
         {
             size_t component;
@@ -103,6 +106,6 @@ namespace Editor
         bool PublishTransforms(std::string& error);
         TimelineEvaluator timeline;
         Foundation::Scripting::Package timelineVM;
-        bool Evaluate(std::string& error);
+        bool Evaluate(std::string& error, double dt = 0);
     };
 } // namespace Editor

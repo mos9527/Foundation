@@ -83,7 +83,6 @@ namespace Editor
         composite->BeginSetup();
         ImGui_ImplFoundation_CreatePass(composite.get(), "Editor UI", true, FSetupDefault{});
         composite->EndSetup();
-        views[poseView].name = "Editor view";
         auto& first = views[focused];
         first.name = "Camera 1";
         first.pipeline = device->GetCapabilities().raytracingInline ? Pipeline::Progressive : Pipeline::Raster;
@@ -120,6 +119,7 @@ namespace Editor
         history = {};
         editFields = 0;
         scriptGesture = false;
+        animationEdit = PanelMount::Window;
         distanceDrag.reset();
         documentPath.clear();
         library.reset();
@@ -181,15 +181,20 @@ namespace Editor
         selectedPass = -1;
         if (append)
             return;
+        focusTimeline = !scene->clips.empty() && timelineOpen;
         pinnedView = activeMaterial = -1;
-        propertiesTab = animation ? PropertiesTab::Animation : PropertiesTab::Render;
+        propertiesTab = PropertiesTab::Render;
         selection.Replace();
         selectedPass = -1;
         track = strip = -1;
         clip = 0;
         playing = false;
+        timelineChanged = true;
+        previewPlayers.clocks.clear();
+        timelinePinned = false;
+        timelinePlayer = 0;
         playhead = clipTime = 0;
-        solo = scene->tracks.empty() && !scene->clips.empty();
+        solo = scene->AuditionOnOpen();
         if (!scene->clips.empty())
             clipTime = scene->clips.front().start;
         dirty = false;
@@ -198,7 +203,7 @@ namespace Editor
         for (auto& [id, v] : views)
         {
             v.lastSceneCamera = -1;
-            v.BindCamera(id != poseView && !scene->cameras.empty() ? 0 : -1);
+            v.BindCamera(!scene->cameras.empty() ? 0 : -1);
             int previousLUT = v.viewLUT;
             v.viewLUT = scene->sdrViewLUT >= 0
                 ? scene->sdrViewLUT
@@ -225,7 +230,12 @@ namespace Editor
         bool loadingOnly = viewCheckpoint || !scene || !library ||
             std::any_of(loads.begin(), loads.end(), [](auto const& load)
                         { return load->kind == AssetLoad::Kind::Open || load->kind == AssetLoad::Kind::Restore; });
-        if (playing && !game && !still && !loadingOnly)
+        if (!loadingOnly)
+            SyncTimeline();
+        if (!loadingOnly && !game && !still && !solo)
+            for (auto& [id, clock] : previewPlayers.clocks)
+                dirty |= clock.playing;
+        if (solo && playing && !game && !still && !loadingOnly)
         {
             float& time = solo ? clipTime : playhead;
             auto transport = PreviewTransport();
@@ -275,7 +285,17 @@ namespace Editor
                 game->session.needsPublish = false;
             else
             {
-                scripts.Evaluate(*scene, solo ? clipTime : playhead, solo ? clip : -1);
+                if (timelineChanged)
+                    SyncTimeline();
+                if (!scripts.Evaluate(*scene, solo ? clipTime : playhead, solo ? clip : -1, &previewPlayers,
+                                      still ? 0 : dt))
+                {
+                    playing = false;
+                    for (auto& [id, clock] : previewPlayers.clocks)
+                        clock.playing = false;
+                }
+                if (!solo)
+                    FocusTimeline(timelinePlayer);
                 dirty = false;
             }
             scene->Commit();

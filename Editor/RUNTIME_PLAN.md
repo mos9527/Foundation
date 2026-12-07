@@ -61,9 +61,9 @@ Select the rig root to open **Object → Three-Point Lighting**. Each new rig st
 | `ui:property(label, light, "power")` | A native power control in an inspector section or dockable panel. It edits the referenced light through the same widget and history gesture as the built-in Light section. The light owns the saved value. |
 | `ui:property(label, lights, field)` | Pass an array of checked light references and one of `"intensity_scale"`, `"type"`, or `"size"` for a native group control. Mixed values are indicated, and duplicate references affect a light once. |
 | `ui:distance_slider(label, pivot, targets, min, max)` | A logarithmic slider for a group of scene objects or lights. The package supplies the pivot object, an array of targets and positive bounds in scene units. Repeated targets move once. |
-| `ctx.services:find("timeline.transport", 1)` | Returns the active document's native preview transport for the duration of this callback. Unknown services, unsupported versions, an empty playback range, and still-image rendering return `nil`. |
+| `ctx.services:find("timeline.transport", 1)` | Returns the inspected Timeline player's preview transport, or the source audition transport in source mode, for the duration of this callback. Unknown services, unsupported versions, an empty playback range, and still-image rendering return `nil`. |
 
-Read the preview time in seconds with `transport:time()`. In a command, `seek(seconds)` clamps the time and pauses, `play()` starts playback, and `pause()` leaves the current time in place. Calls within a command see its pending transport changes. A successful command publishes them to the workspace, and a failed command discards them. These operations leave document history and the saved checkpoint intact.
+Read the preview time in seconds with `transport:time()`, the start and end with `range()`, and the current playback and loop flags with `playing()` and `looping()`. A command or [immediate panel](#1d-scriptable-editor-ui) can call `seek(seconds)` to clamp the time and pause, `play()` to start, `pause()` to hold the current pose, `stop()` to rewind and release the player's channels and `looping(boolean)` to set looping. Calls within the callback see its pending changes. Only a successful callback publishes them. These operations leave document history and the saved checkpoint intact.
 
 | Scene and viewport API | What the host provides |
 | --- | --- |
@@ -71,7 +71,7 @@ Read the preview time in seconds with `transport:time()`. In a command, `seek(se
 | `ctx.selection:position()`, `ctx.document:nodes(tag)` | Read the selected world pivot or `nil`, or find live nodes by their saved tag. Each match contains its tag, visibility, evaluated world position and pivot, and the same fields for its parent when present. |
 | `editor.gizmo(id, function(ctx, g) … end)` | Calls a read-only provider once per frame with visible scene views and Lua gizmos enabled. `g:polyline({p1, p2, …}, {r, g, b, a})` draws connected world-space segments in each view using its camera and depth fade. Coordinates are XYZ arrays and RGBA is in [0, 1]. A failed provider drops its output and logs a traceback once. Reload the package to enable it again. |
 
-Lua describes panel and inspector contents. The Editor owns docking, widget lifetime, keyboard focus, command access through F3, and undoable edits. A clipped canvas with pointer input would support graphical tools. Package entry files are trusted local code and callbacks run synchronously on the Editor thread.
+Lua describes panel and inspector contents. The Editor owns docking, widget lifetime, keyboard focus, command access through F3, and undoable edits. For graphical tools, [immediate panels](#1d-scriptable-editor-ui) provide interactive widgets and a clipped canvas. Package entry files are trusted local code and callbacks run synchronously on the Editor thread.
 
 ### Authored Lua components
 
@@ -129,11 +129,11 @@ end)
 
 ### Editor Play and standalone Player
 
-Choose the **Play** workspace tab or press **F5** to run the current scene in the central viewport. The Game view uses the first authored camera, falling back to the focused viewport’s framing in a camera-free scene. Select an object in Hierarchy to edit its live transform, camera, light, material or visibility in Properties. On the Marble Course, select **Course camera** and change **Object → Transform → Position** to reframe the running game. In Rendering and Animation you can also move the camera with the viewport gizmo. Paused edits appear at the current tick. Rigid bodies support world position and rotation with their existing collider shape and velocity. Stop discards these edits and restores the pre-Play camera and renderer settings. Asset imports and hierarchy changes are authoring operations.
+Choose the **Game** workspace tab or press **F5** to run the current scene in the central viewport. The Game view uses the first authored camera, falling back to the focused viewport’s framing in a camera-free scene. Select an object in Hierarchy to edit its live transform, camera, light, material or visibility in Properties. On the Marble Course, select **Course camera** and change **Object → Transform → Position** to reframe the running game. In Edit you can also move the camera with the viewport gizmo. Paused edits appear at the current tick. Rigid bodies support world position and rotation with their existing collider shape and velocity. Stop discards these edits and restores the pre-Play camera and renderer settings. Asset imports and hierarchy changes are authoring operations.
 
 The Game viewport has its own camera, renderer, debug view and resolution controls. **Render** holds the current simulation tick while it captures a still, then restores playback to its previous running or paused state.
 
-Switch to **Rendering** or **Animation** to navigate with their own cameras, pick moving objects and inspect their world transforms. The animation timeline follows the runtime sample. Pause, Step and Resume work from all three tabs. Game actions receive keys only while the Game viewport has focus. **Shift+F5** restores the authored scene and preview playhead from any workspace. [Game view](EditorPlay.cpp) · [Preview transport](Timeline.cpp)
+Switch to **Edit** to navigate with the editor cameras, pick moving objects and inspect their world transforms. **Window → Timeline** shows the runtime sample in either tab. Pause, Step and Resume work in both. Game actions receive keys only while the Game viewport has focus. **Shift+F5** restores the authored scene and preview playhead from any workspace. [Game view](EditorPlay.cpp) · [Preview transport](Timeline.cpp)
 
 | Control | Behavior |
 | --- | --- |
@@ -243,16 +243,16 @@ The Editor and desktop cooker reuse content-keyed mesh data, decoded images, BC7
 
 ### Animation roadmap
 
-Ship the Lua Timeline before expanding gameplay animation scripting. With the scheduler in place, build the [shared glTF catalog](#1b-catalog-gltf-scenes-and-sub-assets) and [clip bindings](#1c-bind-animation-clips-to-instances) first. The Lua panel can then proceed alongside the remaining asset tools. Its first job is to reproduce the existing Animation workspace on a real skinned scene. The first new editing feature is an undoable strip drag. Character playback will reuse the native sampler and pose mixer while owning its own clock.
+The dockable Lua Timeline edits document tracks. Step 1c supplies per-instance clip bindings. Each Timeline component has its own transport and bindings. Direct clip drops can use the inspected player. Gameplay animation can reuse the same sampler and pose mixer.
 
 #### 1. Give Timeline a package host and a pose sampler
 
 - [x] Load bundled Timeline and Tri-Light together. Key registrations, services, Console scopes and reloads by package ID. Opening a project package keeps both available. A failed reload keeps the last working registrations and cancels any unfinished gesture. [Package host](ScriptPackage.cpp) · [Panel dispatch](ScriptUI.cpp)
-- [x] Preserve `ctx.services:find("timeline.transport", 1)` for Tri-Light and existing callers. Keep one preview clock per document and one fixed clock per Play session. The host advances time even when the panel is hidden. Lua maps time to samples. [Preview clock](Main.cpp) · [Play clock](PlaySession.cpp)
+- [x] Preserve `ctx.services:find("timeline.transport", 1)` for Tri-Light and existing callers. Advance independent player clocks from one preview delta or one fixed Play tick. The host advances time even when the panel is hidden. Lua maps time to samples. [Preview clock](Main.cpp) · [Play clock](PlaySession.cpp)
 - [x] Split strip scheduling, local pose sampling and world transform propagation in [Scene.cpp](Scene.cpp). Accept an ordered batch of clip references, local times and influences. Preserve rest transforms, authored offsets, interpolation and ordered overrides. Keep initial pose preparation available to [background imports](AssetLoad.cpp) without accessing an Editor VM.
 - [x] Compare old and new poses at strip boundaries, overlaps and wraps, including muted tracks, sparse channels and a nonzero clip start. Use the native Timeline as the reference through parity.
 
-Preview and Play run [the same Lua strip scheduler](Data/Packages/Timeline/sequence.lua) in separate VMs. It submits an ordered batch to the [native evaluator](TimelineEvaluator.cpp). The Animation workspace still uses the native panel. Background imports prepare the initial pose with the native scheduler. If a preview callback fails, the Editor logs the error once and uses native playback until Timeline reloads. A Play error stops the session.
+Preview and Play run [the same Lua strip scheduler](Data/Packages/Timeline/sequence.lua) in separate VMs. It submits an ordered batch to the [native evaluator](TimelineEvaluator.cpp). The bundled [Timeline](Data/Packages/Timeline/panel.lua) and [Animation Inspector](Data/Packages/Timeline/properties.lua) use the Editor UI module. Timeline requires both Lua panels and the sequence evaluator. An incomplete reload preserves the previous package. A panel error cancels its gesture and offers **Reload Timeline**. A scheduler error stops preview at the authored pose and logs the diagnostic once. A Play error stops the session. The native reference scheduler remains for background import pose preparation and parity tests.
 
 Run the `EditorTimeline` CTest for [pose, transport and reload checks](Tests/Timeline.cpp). To compare local poses, world transforms and packed skin vertices on a rig, run `EditorScriptTests --timeline Data/Editor/Packages path/to/rig.glb` from the build's executable directory.
 
@@ -287,7 +287,11 @@ The [catalog](ModelCatalog.cpp) indexes the source before the [importer](../Asse
 
 #### 1c. Bind animation clips to instances
 
-Use the catalog to pick **Walk** from **Character.glb** and bind it to either of two characters without adding the model again. Each imported channel currently targets an index in its source scene.
+Use the catalog to pick **Walk** from **Character.glb** and bind it to either of two characters without adding the model again. In **Assets**, expand a model or filter by **Animation Clip**. Select a take to inspect its source range and target hierarchy. Choose **Bind to instance** to target an existing placement. Scene placement already binds its authored takes. Choose the resulting clip under **Add strip at playhead** in the Timeline track inspector.
+
+[Clip resolution](ClipBinding.cpp) checks import identity and each segment of the original hierarchy path. Renaming a placed character keeps its bindings intact. Cross-file binding needs matching, unambiguous paths. It does not retarget differently named skeletons. A missing take leaves strips and component references in place. Select a replacement take in Assets and choose **Relink** for the affected instance. The Timeline marks unresolved clips and trims outside the current source range with **!**. A referenced unresolved binding blocks cooking until repaired.
+
+[Project tests](Tests/ProjectLibrary.cpp) cover two placements, authored NLA, ordinary nodes and joints, key changes, take reordering and removal, explicit relinking, cold-cache SceneCooker output and playback with the source folder and Library unavailable.
 
 | Record | Owns | Example |
 | --- | --- | --- |
@@ -296,19 +300,117 @@ Use the catalog to pick **Walk** from **Character.glb** and bind it to either of
 | Document binding | Clip reference (asset ID and local ID), target instance root and resolved node mapping | Walk on Character B |
 | Timeline strip | Placement, source trim, rate, cyclic playback and influence | Use the middle second of Walk twice |
 
-- [ ] **Import and browse.** Enumerate supported animations as expandable, searchable children in Assets before any model is added to the scene. Show duration, source range, channel count and target hierarchy. Distinguish unnamed and duplicate takes. Allow animation-only glTF/GLB sources with a compatible hierarchy. Preserve ordinary node animation as well as joint animation. [Assets panel](AssetsPanel.cpp) · [Clip and strip records](../Asset/Scene.hpp)
-- [ ] **Bind once per instance.** Resolve source targets against the chosen instance using import provenance and validated hierarchy paths. Report missing, ambiguous or incompatible targets before sampling. Allow two instances to share key data and keep independent bindings and playback. Continue importing authored NLA strips against the correct instance. Lua receives checked references. Dense indices stay local to evaluation.
-- [ ] **Refresh clip bindings.** Preserve strip edits and component references when keys change. Flag trims outside a revised source range. Keep legacy embedded clips readable and loose documents self-contained. Cook referenced key data and resolved bindings for playback without Library or source files.
-- [ ] **Acceptance.** Import two takes, bind one to two instances, then reorder the takes and change a key. Reimport and verify both poses update while strip timing and target selection survive. Remove one take and verify there is no silent substitution. Relink, save, clear Library, batch cook and reopen. Compare sampled poses with the cooked scene. Also bind an animation-only file to a compatible rig and reject an incompatible one with a useful diagnostic.
+- [x] **Import and browse.** Enumerate supported animations as expandable, searchable children in Assets before any model is added to the scene. Show duration, source range, channel count and target hierarchy. Distinguish unnamed and duplicate takes. Allow animation-only glTF/GLB sources with a compatible hierarchy. Preserve ordinary node animation as well as joint animation. [Assets panel](AssetsPanel.cpp) · [Clip and strip records](../Asset/Scene.hpp)
+- [x] **Bind once per instance.** Resolve source targets against the chosen instance using import provenance and validated hierarchy paths. Report missing, ambiguous or incompatible targets before sampling. Allow two instances to share key data and keep independent bindings and playback. Continue importing authored NLA strips against the correct instance. Lua receives checked references. Dense indices stay local to evaluation.
+- [x] **Refresh clip bindings.** Preserve strip edits and component references when keys change. Flag trims outside a revised source range. Keep legacy embedded clips readable and loose documents self-contained. Cook referenced key data and resolved bindings for playback without Library or source files.
+- [x] **Acceptance.** Import two takes, bind one to two instances, then reorder the takes and change a key. Reimport and verify both poses update while strip timing and target selection survive. Remove one take and verify there is no silent substitution. Relink, save, clear Library, batch cook and reopen. Compare sampled poses with the cooked scene. Also bind an animation-only file to a compatible rig and reject an incompatible one with a useful diagnostic.
+
+#### 1d. Scriptable Editor UI
+
+Open [Canvas/editor.lua](Data/Packages/Canvas/editor.lua) through **File → Open Lua package** in a project with a playable animation. **Window → Preview ruler** draws a ruler in Lua. Drag to scrub, press Escape to restore the original time and playback state, use the wheel to zoom at the pointer, and pan with a middle or right drag. With the canvas focused, Space toggles playback and the arrow keys step at 24 fps. **Fit** resets the visible range.
+
+```lua
+local gui = require("foundation.editor.ui")
+
+gui.panel("example.preview", "Preview", function(ctx, ui)
+    local t = ctx.services:find("timeline.transport", 1)
+    if not t then return ui:text("No preview available") end
+    ui:row(function()
+        if ui:button("Play") then t:play() end
+        if ui:button("Pause") then t:pause() end
+    end)
+    ui:canvas("scrub", {height = 42}, function(c)
+        local w, h = c:size()
+        local a, b = t:range()
+        local p = c:pointer()
+        if p.down and p.button == "left" then t:seek(a + (b - a) * p.x / w) end
+        local x = w * (t:time() - a) / (b - a)
+        c:rect_filled(0, 0, w, h, "FrameBg")
+        c:line(x, 0, x, h, "CheckMark", 2)
+    end)
+end, {open = true})
+```
+
+Register at load time. The optional `open` flag controls initial visibility. Set `menu_bar = true` to reserve a menu bar in a standalone panel. A reload preserves visibility by panel ID. Each immediate callback runs once per visible frame and gets widget results immediately. Use `ctx.document:edit` for discrete actions when `ctx.read_only` is false. Each successful edit creates its own history entry. Keep drag previews in Lua and commit once on release. An uncaught error closes the panel, restores the host's UI stacks and discards staged document and transport changes. Existing `foundation.editor.panel` callbacks still describe deferred controls.
+
+| Immediate panel methods | Behavior |
+| --- | --- |
+| `ui:available()`, `text(s)`, `separator()`, `same_line()`, `row(fn)` | Read remaining width and height or lay out controls. A row places its controls horizontally. |
+| `ui:with_id(id, fn)`, `disabled(flag, fn)` | Scope repeated widget labels or temporarily disable input. |
+| `ui:menu_bar(fn)`, `header(label [, forceOpen])` | Draw a menu bar or a collapsible section. The header returns whether its contents are visible. |
+| `ui:button(label [, width, selected])`, `selectable(label, selected [, width])` | Return true on activation. |
+| `ui:combo(label, choices, index [, width])` | Pass an array of nonempty labels and a one-based index. Returns the selected index and a change flag. |
+| `ui:checkbox(label, value)` | Returns the new value and a change flag. |
+| `ui:drag_number(label, value [, speed, min, max, width, integerFormat])`, `slider_number(label, value, min, max [, width, integerFormat])` | Return value, changed, activated and deactivated. Supply both drag bounds or omit both. |
+| `ui:canvas(id [, {width, height}], fn)` | Fill remaining space along unspecified axes. Draw inside `fn(c)`. Panel and canvas handles expire when their respective callbacks return. |
+
+Canvas coordinates are logical pixels from the top left. Rectangle arguments are X, Y, width and height. Colors accept theme names such as `"TextDisabled"` and `"Header"` or normalized RGB and RGBA arrays. The host scales drawing, text measurement and input together.
+
+| Canvas methods | Behavior |
+| --- | --- |
+| `c:size()`, `measure(text)`, `text(x, y, text, color)` | Query dimensions, measure a label or draw it. |
+| `c:line(x1, y1, x2, y2, color [, thickness])`, `bezier(x1, y1, x2, y2, x3, y3, x4, y4, color [, thickness])` | Draw a line or cubic curve. |
+| `c:rect(x, y, w, h, color [, rounding, thickness])`, `rect_filled(x, y, w, h, color [, rounding])`, `circle_filled(x, y, radius, color)`, `triangle_filled(x1, y1, x2, y2, x3, y3, color)` | Draw shapes. |
+| `c:clip(x, y, w, h, fn)`, `hit_test(x, y, w, h)` | Intersect the current clip for a callback or test pointer containment inside it. |
+| `c:pointer()`, `key_pressed(name [, repeatKey])` | Read `x`, `y`, `dx`, `dy`, `dt` (frame time in seconds), `wheel`, `wheel_x`, modifiers, `hovered`, `focused`, `button`, `pressed`, `down`, `dragging`, `released` and `cancelled`. Press captures the pointer through release outside the canvas. Escape cancels capture. Keys such as `"LeftArrow"` require canvas focus. |
+| `c:image(texture, x, y, w, h [, u0, v0, u1, v1])` | Draw a checked host texture. Request `ui:texture("scene_icons")` before the canvas callback. The atlas is the first available texture and the handle lasts one panel draw. |
+| `c:asset_drop([kind])` | Returns a matching drag with `kind`, source UUID, optional part UUID and `delivered` flag. Only act on delivery. The host checks the document and current catalog. A filter such as `"Animation Clip"` accepts only that type. Bind clips from Assets in Step 1c. Direct drops onto Timeline tracks remain in Step 2. |
+
+[Host bindings](ImmediateUI.cpp) · [Input and rollback tests](Tests/ImmediateUI.cpp) · [Lua test panel](Tests/Scripts/immediate.lua)
 
 #### 2. Ship the bundled Lua Timeline
 
-- [ ] Give the package checked access to clip assets, document bindings, channels, key times, tracks and strips. Drag a clip from Assets onto a bound track to create an undoable strip. Prompt for a target if the track has none. Expose a clipped canvas with text, shapes, pointer capture and scrolling through the Editor host.
-- [ ] Mount the package in the existing Animation workspace. Reproduce the source clip list, channel keys, NLA strips, mute, selection, solo, ruler, scrubbing, frame stepping and loop controls. Keep the Inspector synchronized with selection. In Play, show the live sample and follow Pause and Step across workspaces. [Native panel](Timeline.cpp) · [Animation properties](Inspector.cpp)
-- [ ] Route timing, trim, rate, cyclic playback and influence edits through native history. Moving a strip previews both endpoints, commits once on release and restores both on cancel. Scrubbing and selection leave the saved checkpoint intact.
-- [ ] Share one Lua sequence evaluator between preview and Play. Let gameplay behaviours play, pause and seek a bound sequence through a session-scoped handle. Rebuild sampled outputs from a baseline on seek. Deliver markers on forward crossings, including wraps, once per crossing. Keep drawing and Inspector code in the Editor entry point.
+The **Edit** and **Game** tabs share one dock layout. **Window → Timeline** opens the panel next to Assets by default. Selecting a source clip or strip opens Animation in the Inspector unless the Inspector is pinned. Use the wheel to scroll rows, Ctrl+wheel to zoom, middle or right drag to pan and **Fit** to reset the range. Drag the ruler to scrub or use the arrow keys to step at 24 fps. Drag a track name or grip vertically to change its blend priority. Higher rows blend last. Drag a strip vertically to move it across tracks, horizontally to retime it, or diagonally to do both. Shift snaps to frames. The wheel and the top and bottom edges scroll the track list during a drag. Each gesture previews live and commits once on release. Escape cancels it. A strip arriving on a different track blends after its existing strips. Moving back during the same drag restores its original slot.
+
+Open **NLA timeline** even in a clip-only or empty scene. **+ Add Track** selects a new empty track at the top. Click a track name or empty lane to inspect it, then choose a document clip under **Add strip at playhead**. **Remove Track** deletes the selected track and its strips. Populated tracks ask for confirmation. Each action creates one undo entry and keeps the source clips intact. Edits are disabled during Play.
+
+The bundled package registers `mount = "timeline"` and `mount = "animation_properties"`. Both receive a callback-scoped `ctx.animation`. Its `snapshot()` returns the current mode, sample, selection, clips, tracks and strips. `channels(clip, first, count, beginTime, endTime)` reads a one-based slice of channels and only the keys in that interval. `select` and `skeleton` change workspace state. `edit` stages one change per callback. Use `edit(nil, "add_track", name)`, `edit(track, "remove_track")` or `edit(track, "add_strip", clip, time)` for structural edits. Use `edit(track, "reorder", destinationTrack)` to move a track to the destination row and `edit(strip, "move", start, finish [, destinationTrack, position])` to retime or transfer a strip. The optional one-based insertion position defaults to the end of the destination track. Resolve the current parent from each new snapshot during a transfer. Track mutes, strip fields and cancellations use the same method. The host checks the document generation and record IDs, applies successful previews and owns the history entry. [Bindings](TimelineView.cpp) · [Host](Timeline.cpp) · [Panel tests](Tests/Timeline.cpp)
+
+##### Timeline players on nodes
+
+Two doors can use one opening sequence. Trigger door A, then trigger door B half a second later. Pausing A holds its pose while B continues. A director node can also control several targets together by assigning each clip slot explicitly.
+
+Select a node and choose **Add Component → Timeline**, then **Edit Timeline**. In the docked Timeline, **Player settings** opens the component inspector. Choose another player's sequence to share its tracks. Matching takes bound to the new owner resolve automatically. Use **Clip bindings** for other targets. Unbound slots are labelled in the Timeline and block cooking. **Make unique** gives the player a private copy of the tracks and strips while retaining its bindings. Removing the last player leaves a populated sequence in the selector as **Unassigned**.
+
+The panel follows node selection. Choosing a player from the dropdown pins it until you clear **Pin**. **Loop** beside the preview controls is temporary. **Loop by default**, **Autoplay in Game**, **Start offset**, **Playback speed** and **Priority** are saved. Higher priorities apply last. Equal priorities use ascending component ID. Sources without authored NLA remain available for manual audition. Legacy documents attach their tracks to the first available root on open, creating a node if needed.
+
+Lua behaviours obtain session-local handles using the same node IDs as `foundation.body`. A missing player returns `nil, diagnostic`. The handle also provides `time()`, `duration()`, `playing()`, `pause()`, `seek(seconds)` and `stop()`. Seeking clamps the time and holds that pose. Stopping returns to the initial offset and releases the channels.
+
+```lua
+local foundation = require("foundation")
+return {
+    start = function(self)
+        self.player = assert(foundation.timeline(self.node))
+        self.player:play()
+    end
+}
+```
+
+[Lua scheduler](Data/Packages/Timeline/sequence.lua) · [Player evaluation](TimelineEvaluator.cpp) · [Gameplay handles](PlaySession.cpp) · [Shared sequence tests](Tests/Timeline.cpp)
+
+| Owner | State |
+| --- | --- |
+| Sequence | A document-local ID groups reusable tracks and strips. Each distinct source clip defines a slot labelled with its take and original target. |
+| Timeline component | A node's sequence reference, slot bindings, autoplay, initial offset, speed, loop and priority. Default the primary target to the owner. Resolve clips against each player's targets using Step 1c. |
+| Player instance | Local time, play state and resolved strip indices keyed by component ID in the preview world or Play session. These transient values stay out of document history. |
+| Lua Timeline panel | Follow the selected component or pin one. Show which sequence is shared, offer **Make unique** for local edits and keep source-clip audition separate from player transport. |
+
+- [x] Migrate existing document tracks to one sequence on a normal scene node. Preserve strip IDs, ordering, bindings and startup behavior. New placements with authored NLA get their own player. Adding a bare clip binding should never start another clock.
+- [x] Advance active players from one host tick per world, even with the panel hidden. Give Lua behaviours checked player handles for play, pause, stop and seek. Global Pause and Step govern the Play session. Scrubbing changes only the inspected player’s local time.
+- [x] Collect samples from every player before applying animation. [SamplePose](Scene.cpp) resets local poses, so calling it separately for each player would erase earlier contributions. Apply the animation baseline once, blend by explicit player priority with a stable component-ID tie break, preserve track ordering within each sequence and propagate the combined pose. Paused players keep contributing. Stopped players release their channels.
+- [x] Keep the existing transport service for editor tools scoped to the inspected player. Runtime handles stay bound to their component across selection changes. Keep scheduling and transport policy in the Lua package and batch native sampling in the host.
+- [x] Verify staggered starts, independent rates, pause, seek and stop on two players sharing one sequence. Check shared edits and **Make unique**, conflicting writes, hidden-panel playback, append, Undo/Redo, legacy scenes and source-free cooked playback.
+
+##### Panel and track integration
+
+- [x] Read document clips, visible channels, key times, tracks and strips through checked references and draw them on the [scriptable canvas](#1d-scriptable-editor-ui).
+- [ ] Drag a clip from Assets onto a sequence track to create an undoable strip. Resolve the track's slot through the inspected Timeline component and prompt for a target when unbound.
+- [x] Mount the [Lua panel](Data/Packages/Timeline/panel.lua) and [Animation properties](Data/Packages/Timeline/properties.lua) in both tabs. Support source clip selection, channel keys, NLA strips, mute, solo, ruler, scrubbing, frame stepping and loop controls. In Play, show the live sample and follow Pause and Step.
+- [x] Route timing, trim, rate, cyclic playback and influence edits through native history. Reorder tracks and move strips between them with live preview, one commit on release, and full restoration on cancel. Scrubbing and selection leave the saved checkpoint intact.
+- [ ] Add authored sequence markers and a cursor per player. Deliver gameplay markers once per forward crossing, including wraps. Keep scrubbing and seeking silent.
 - [ ] Prove track extensibility with a second package that registers a light-power fade with editable endpoints. Persist bindings and parameters, diagnose missing targets, and preserve unknown track data when its package is unavailable.
-- [ ] Switch the default panel and retire duplicate native UI and scheduling paths once the Timeline acceptance checks below pass. Verify playback with the Animation tab hidden and Tri-Light controlling transport after reload.
+- [x] Add and remove NLA tracks and insert document clips through the Inspector. Preserve IDs and strip data through history and save/reopen.
+- [x] Retire the native Timeline and Animation Inspector controls and the preview and Play scheduler fallbacks. Keep testing playback with Timeline hidden and Tri-Light controlling transport after reload.
 
 #### 3. Expand gameplay animation scripting
 
@@ -319,7 +421,7 @@ Use the catalog to pick **Walk** from **Character.glb** and bind it to either of
 #### 4. Prove it in Character Playground
 
 - [ ] Start with one GLB containing a rig and in-place idle, walk and run clips. Drive a Jolt character controller and follow camera from Lua. Blend by measured speed, then add foot placement on slopes and a movable look target. Show active clips, weights and foot probes through package inspectors and gizmos.
-- [ ] Pause, step and inspect the same character in Game and Rendering. Stop and verify the authored pose, history and preview time. Profile CPU skinning, dynamic geometry uploads and acceleration structure updates before deciding on GPU skinning.
+- [ ] Pause, step and inspect the same character in Game and Edit. Stop and verify the authored pose, history and preview time. Profile CPU skinning, dynamic geometry uploads and acceleration structure updates before deciding on GPU skinning.
 - [ ] Extend the sample with masked and additive layers and root motion as needed. Exercise a separately imported clip on a compatible skeleton before tackling general retargeting.
 
 #### 5. Package a desktop demo
@@ -329,7 +431,7 @@ Use the catalog to pick **Walk** from **Character.glb** and bind it to either of
 ### Phase 2 acceptance
 
 - Reopen an edited Marble Course, steer into the bumper, then go around it and reach the finish. Confirm focus loss clears movement, R restores the spawn pose, Pause and Step advance physics with the session clock, and Stop preserves the authored scene and history.
-- Steer the marble away from spawn, pause and pick it in Rendering. Frame the selection and compare its world position in Properties and the Lua Console. Switch to Animation, step once, then stop. Check the same tick is visible across views and the marble returns to spawn.
+- Steer the marble away from spawn, pause and pick it in Edit. Frame the selection and compare its world position in Properties and the Lua Console. Open Timeline, step once, then stop. Check the same tick is visible across views and the marble returns to spawn.
 - Author a light fade entirely in Lua, bind the sequence to two different lights, and scrub forward and backward. A seek and continuous playback to the same time produce the same sampled values. A gameplay marker fires once on a forward crossing and stays silent while scrubbing.
 - Move a strip in the Lua panel. Undo from the native menu, Redo from the palette, then save and reopen. Verify timing, stable bindings, and the rendered pose, including for a trimmed, looping animation with a nonzero source start.
 - Reopen a warm project from cached artifacts. Change one source texture and reimport. Check that the material override and Lua binding survive and the unchanged mesh stays cached.

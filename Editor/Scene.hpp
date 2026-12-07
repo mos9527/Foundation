@@ -27,12 +27,26 @@ namespace Editor
         uint64_t target{};
         mutable int targetIndex{-1}; // Lookup hint. Only the typed target ID is serialized.
     };
+    struct TimelineSlot
+    {
+        // The original clip's document ID identifies a reusable slot across track edits.
+        uint64_t source{}, target{};
+    };
+    struct TimelineSettings
+    {
+        uint64_t sequence{};
+        bool autoplay{true}, loop{}, bindOwner{};
+        float offset{}, speed{1};
+        int priority{};
+        std::vector<TimelineSlot> slots;
+    };
     struct ScriptComponent
     {
         uint64_t documentID{}, owner{};
         String type;
         std::vector<ScriptField> fields;
         String scriptAsset, scriptName, scriptSource;
+        TimelineSettings timeline;
     };
     inline constexpr char const* lightNames[] = {"Empty", "Directional", "Point", "Spot", "Disk", "Rect"};
     struct CookedGeometry
@@ -92,8 +106,15 @@ namespace Editor
         void PropagateTransforms();
         // Native reference path, also used for initial poses on import workers.
         void Evaluate(float seconds, int soloClip = -1);
-        float Duration() const;
+        bool AuditionOnOpen() const;
+        float Duration(uint64_t sequence = 0) const;
+        ScriptComponent const* Player(uint64_t id) const;
+        int BoundClip(ScriptComponent const& player, int source) const;
+        void MakeUnique(ScriptComponent& player, uint64_t sequence);
+        void MigrateTimeline();
+        bool BakeTimelineSlots(String& error);
         void Adopt(Asset::FImportedScene&& imported);
+        void ShareClipKeys();
         int PlaceAt(float3 point);
         bool Append(SceneData&& incoming, int parent = -1);
         const char* ReparentError(int node, int parent, Transform* basis = nullptr) const;

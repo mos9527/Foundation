@@ -574,6 +574,8 @@ namespace Asset
                                : src.camera ? src.camera->name
                                             : nullptr,
                            src.camera ? "Camera" : "Node", i);
+            if (project && src.name)
+                n.sourceName = src.name;
             n.parent = src.parent ? int(src.parent - d.nodes) : -1;
             if (src.has_matrix)
                 n.rest = Transform::FromMatrix(glm::make_mat4(src.matrix));
@@ -799,20 +801,22 @@ namespace Asset
                 ch.interpolation = s.interpolation == cgltf_interpolation_type_cubic_spline ? Interpolation::Cubic
                     : s.interpolation == cgltf_interpolation_type_step                      ? Interpolation::Step
                                                                                             : Interpolation::Linear;
-                ch.times = Values(s.input);
+                auto keys = std::make_shared<ChannelKeys>();
+                keys->times = Values(s.input);
                 auto vv = Values(s.output);
                 size_t stride = ch.path == ChannelPath::Rotation ? 4 : 3;
-                auto count = ch.times.size() * (ch.interpolation == Interpolation::Cubic ? 3 : 1);
-                if (ch.times.empty() || vv.size() != count * stride)
+                auto count = keys->times.size() * (ch.interpolation == Interpolation::Cubic ? 3 : 1);
+                if (keys->times.empty() || vv.size() != count * stride)
                 {
                     error = Format("Invalid channel data in {}.", c.name);
                     return false;
                 }
                 for (size_t k = 0; k < count; k++)
-                    ch.values.emplace_back(vv[k * stride], vv[k * stride + 1], vv[k * stride + 2],
+                    keys->values.emplace_back(vv[k * stride], vv[k * stride + 1], vv[k * stride + 2],
                                            stride == 4 ? vv[k * stride + 3] : 0);
-                c.start = std::min(c.start, ch.times.front());
-                c.end = std::max(c.end, ch.times.back());
+                c.start = std::min(c.start, keys->times.front());
+                c.end = std::max(c.end, keys->times.back());
+                ch.keys = std::move(keys);
                 c.channels.push_back(std::move(ch));
             }
             if (c.channels.empty())

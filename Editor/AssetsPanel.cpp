@@ -1,5 +1,6 @@
 #include <imgui_internal.h>
 #include "Style.hpp"
+#include "AssetDrag.hpp"
 #include "Workspace.hpp"
 #if defined(_WIN32)
 #include <windows.h>
@@ -12,13 +13,6 @@ namespace Editor
 {
     namespace
     {
-        constexpr char assetPayload[] = "Foundation.Asset";
-        struct DraggedAsset
-        {
-            uint64_t document;
-            char source[37], part[37]; // Sidecar UUIDs. Catalog rows can move during a drag.
-        };
-
         bool Placeable(ProjectAsset const& asset, ModelPart const* part)
         {
             return asset.type == AssetType::Model && asset.catalog &&
@@ -263,7 +257,7 @@ namespace Editor
                     if (asset.catalog && (filtering || expandedAssets.contains(asset.id)))
                         for (auto const& part : asset.catalog->parts)
                             if (part.type <= PartType::Clip && (!assetFilter || assetFilter == int(part.type) + 1) &&
-                                (pathMatches || matches(part.name)))
+                                (pathMatches || matches(part.name) || (part.type == PartType::Clip && matches(part.detail))))
                                 filteredAssets.push_back({i, &part});
                     if (parent + 1 == filteredAssets.size() &&
                         (!pathMatches ||
@@ -319,7 +313,8 @@ namespace Editor
                     bool openScript = script && selected && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
                     bool place = Placeable(asset, part);
                     bool material = part && part->type == PartType::Material;
-                    if (ready && !still && (place || material || asset.type == AssetType::Environment) &&
+                    bool clip = part && part->type == PartType::Clip;
+                    if (ready && !still && (place || material || clip || asset.type == AssetType::Environment) &&
                         ImGui::BeginDragDropSource())
                     {
                         DraggedAsset drag{documentGeneration};
@@ -329,7 +324,8 @@ namespace Editor
                         ImGui::SetDragDropPayload(assetPayload, &drag, sizeof(drag), ImGuiCond_Once);
                         ImGui::TextUnformatted(part ? part->name.c_str() : asset.path.c_str());
                         ImGui::TextDisabled("%s",
-                                            place          ? "Drop in a viewport to place"
+                                            clip           ? "Drop on a compatible canvas"
+                                                : place    ? "Drop in a viewport to place"
                                                 : material ? "Drop on a mesh to apply a material copy"
                                                            : "Drop in a viewport to set the environment");
                         ImGui::EndDragDropSource();
@@ -367,7 +363,7 @@ namespace Editor
                     else if (part->type == PartType::Scene && part->index == asset.catalog->defaultScene)
                         ImGui::TextDisabled("Default");
                     else
-                        ImGui::TextDisabled("%s", part->detail.c_str());
+                        ImGui::TextDisabled("%s", part->detail.substr(0, part->detail.find('\n')).c_str());
                 }
             ImGui::EndTable();
         }
@@ -418,7 +414,13 @@ namespace Editor
         if (part)
         {
             ImGui::TextWrapped("%s / %s", partNames[size_t(part->type)], part->name.c_str());
-            ImGui::TextWrapped("%s", part->detail.c_str());
+            auto split = part->detail.find('\n');
+            ImGui::TextWrapped("%s", part->detail.substr(0, split).c_str());
+            if (split != String::npos && ImGui::TreeNode("Target hierarchy"))
+            {
+                ImGui::TextWrapped("%s", part->detail.c_str() + split + 1);
+                ImGui::TreePop();
+            }
             if (part->type == PartType::Mesh || part->type == PartType::Material)
             {
                 bool mesh = part->type == PartType::Mesh;
@@ -461,6 +463,56 @@ namespace Editor
         }
         if (ImGui::Button("Reimport"))
             RequestAsset(source.c_str(), false);
+        if (part && part->type == PartType::Clip && scene)
+        {
+            auto bind = [&](uint64_t root, uint64_t replace = 0)
+            {
+                auto load = ConstructUnique<AssetLoad>(GLOBAL_ALLOC, AssetLoad::Kind::ProjectImport, source.c_str());
+                load->projectAsset = asset;
+                load->modelPart = part->id;
+                load->bindClip = true;
+                load->targetID = root;
+                load->relinkClip = replace;
+                StartLoad(std::move(load));
+            };
+            auto selected = selection.PrimaryNode();
+            if (scene->order.empty())
+                ImGui::TextDisabled("Add a target hierarchy first.");
+            else if (ImGui::BeginCombo("Bind to instance", "Choose target..."))
+            {
+                for (int i : scene->order)
+                {
+                    auto const& node = scene->nodes[i];
+                    auto id = node.documentID;
+                    if (node.instanceRoot ? node.instanceRoot != id : node.parent >= 0 && i != selected)
+                        continue;
+                    bool bound = std::ranges::any_of(
+                        scene->clips, [&](auto const& c)
+                        { return c.targetRoot == id && c.assetID == asset->id && c.part == part->id; });
+                    auto label = Format("{} (#{}{})", node.name, id, bound ? ", bound" : "");
+                    if (ImGui::Selectable(label.c_str(), i == selected, bound ? ImGuiSelectableFlags_Disabled : 0))
+                        bind(id);
+                }
+                ImGui::EndCombo();
+            }
+            for (auto const& broken : scene->clips)
+            {
+                if (broken.issue.empty())
+                    continue;
+                auto id = broken.targetRoot;
+                if (!std::ranges::any_of(scene->order, [&](int i) { return scene->nodes[i].documentID == id; }))
+                {
+                    if (selected < 0)
+                        continue;
+                    auto const& node = scene->nodes[selected];
+                    id = node.instanceRoot ? node.instanceRoot : node.documentID;
+                }
+                auto label = Format("Relink {} on #{}###relink{}", broken.name, id, broken.documentID);
+                if (ImGui::Button(label.c_str()))
+                    bind(id, broken.documentID);
+                ImGui::SetItemTooltip("%s", broken.issue.c_str());
+            }
+        }
         if (part && part->type == PartType::Material && scene)
         {
             const int node = selection.PrimaryNode();

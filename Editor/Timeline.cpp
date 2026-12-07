@@ -1,16 +1,67 @@
-#include <Fonts/PlexSansIcon.h>
-#include <cmath>
 #include <imgui_internal.h>
 #include "Style.hpp"
 #include "Workspace.hpp"
 
 namespace Editor
 {
+    void Workspace::FocusTimeline(uint64_t id)
+    {
+        if (id != timelinePlayer)
+        {
+            track = strip = -1;
+            timelinePlayer = id;
+            if (!game && id)
+                solo = false;
+            dirty = true;
+        }
+        if (!game && !solo)
+        {
+            auto* state = previewPlayers.Find(id);
+            playing = state && state->playing;
+            playhead = state ? float(state->time) : 0.f;
+            loop = state && state->loop;
+        }
+    }
+
+    void Workspace::SyncTimeline()
+    {
+        if (!game && timelineChanged)
+        {
+            previewPlayers.Sync(*scene, true);
+            timelineChanged = false;
+        }
+        uint64_t id = timelinePlayer;
+        if (!scene->Player(id))
+        {
+            timelinePinned = false;
+            id = 0;
+        }
+        int selected = selection.PrimaryNode();
+        uint64_t owner = size_t(selected) < scene->nodes.size() ? scene->nodes[selected].documentID : 0;
+        for (auto& c : scene->components)
+            if (c.type == "Timeline")
+            {
+                if (!id)
+                    id = c.documentID;
+                if (!timelinePinned && !editFields && c.owner == owner)
+                    id = c.documentID;
+            }
+        FocusTimeline(id);
+    }
+
     TimelineTransport Workspace::PreviewTransport() const
     {
         if (solo && clip >= 0 && size_t(clip) < scene->clips.size())
-            return {scene->clips[clip].start, scene->clips[clip].end, clipTime, playing};
-        return {0, scene->Duration(), playhead, playing};
+            return {scene->clips[clip].start, scene->clips[clip].end, clipTime, playing, loop};
+        auto* p = scene->Player(timelinePlayer);
+        auto it = previewPlayers.clocks.find(timelinePlayer);
+        return {0,
+                p ? scene->Duration(p->timeline.sequence) : 0.f,
+                playhead,
+                playing,
+                loop,
+                it != previewPlayers.clocks.end() && it->second.contributing,
+                p ? p->timeline.offset : 0.f};
     }
 
     void Workspace::ApplyTransport(const TimelineTransport& state)
@@ -19,232 +70,167 @@ namespace Editor
         dirty |= current != state.time;
         current = state.time;
         playing = state.playing;
+        loop = state.looping;
+        if (!solo)
+            if (auto* clock = previewPlayers.Find(timelinePlayer))
+            {
+                if (float(clock->time) != current)
+                    clock->time = current;
+                if (playing && !clock->playing && clock->time >= clock->duration)
+                    clock->time = 0;
+                clock->playing = playing;
+                clock->loop = loop;
+                bool contributing = state.contributing || playing;
+                dirty |= clock->contributing != contributing;
+                clock->contributing = contributing;
+            }
+    }
+
+    void Workspace::DrawAnimationMount(PanelMount mount)
+    {
+        auto* package = scripts.Find(PackageID::Timeline);
+        auto panels = package ? package->Panels() : std::span<ScriptPanel>{};
+        auto it = std::ranges::find(panels, mount, &ScriptPanel::mount);
+        if (it == panels.end() || it->faulted || package->TimelineFaulted())
+        {
+            ImGui::TextDisabled("Timeline unavailable. See Console.");
+            if (ImGui::Button("Reload Timeline"))
+                LoadScript(app->ResolveRelativePathBase("Data/Editor/Packages/Timeline/editor.lua").c_str(),
+                           PackageID::Timeline);
+            return;
+        }
+
+        auto ctx = ScriptState();
+        ctx.readOnly = !DocumentReady() || still || suppressDrag || (editFields && animationEdit != mount);
+        int source = game ? game->session.SampledClip() : (solo ? clip : -1);
+        auto* live = game ? game->session.players.Find(timelinePlayer) : nullptr;
+        ctx.animation = TimelineView{.clip = source >= 0 ? source : clip,
+                                     .track = track,
+                                     .strip = strip,
+                                     .solo = source >= 0,
+                                     .live = bool(game),
+                                     .paused = game && game->session.paused,
+                                     .bones = bones,
+                                     .time = live ? float(live->time)
+                                         : game   ? game->session.SampleTime()
+                                                  : (solo ? clipTime : playhead),
+                                     .filter = mount == PanelMount::AnimationProperties ? propertySearch.data() : "",
+                                     .player = timelinePlayer,
+                                     .pinned = timelinePinned,
+                                     .status = !live || !live->contributing ? "Stopped"
+                                         : live->playing                    ? "Playing"
+                                                                            : "Paused"};
+        std::string diagnostic;
+        ImGui::PushID(it->id.c_str());
+        bool ok = package->DrawImmediate(size_t(it - panels.begin()), ctx, history, diagnostic);
+        ImGui::PopID();
+        if (!ok)
+        {
+            it->faulted = true;
+            if (animationEdit == mount)
+                CancelEdit();
+            LOG(Editor, LogError, "Timeline panel failed: {}", diagnostic);
+            ImGui::TextDisabled("Timeline error. See Console.");
+            return;
+        }
+
+        auto& view = *ctx.animation;
+        if (view.inspect)
+        {
+            Inspect(PropertiesTab::Animation);
+            track = view.track;
+            strip = view.strip;
+        }
+        bones = view.bones;
+        timelinePinned = view.pinned;
+        if (view.switchPlayer)
+        {
+            FocusTimeline(view.player);
+            return;
+        }
+        if (game)
+            return;
+        if (ctx.transport)
+            ApplyTransport(*ctx.transport);
+        dirty |= solo != view.solo || clip != view.clip || view.resetClip;
+        if (solo != view.solo)
+        {
+            solo = view.solo;
+            if (solo)
+                playing = false;
+            else
+                FocusTimeline(timelinePlayer);
+        }
+        clip = view.clip;
+        if (view.resetClip)
+            clipTime = scene->clips[clip].start;
+
+        if (view.change == TimelineView::Change::Cancel)
+        {
+            if (animationEdit == mount)
+                CancelEdit();
+        }
+        else if (view.Structural())
+        {
+            // Publish IDs before another panel reads the new rows this frame.
+            FinishEdit();
+            auto fields = Fields(Section::Tracks);
+            using Change = TimelineView::Change;
+            if (view.change == Change::AddTrack && !view.player)
+            {
+                // Creating the first track in an empty document also creates its player.
+                int node = selection.PrimaryNode();
+                if (node < 0)
+                {
+                    node = int(scene->nodes.size());
+                    scene->nodes.push_back({.name = "Timeline", .documentID = history.AllocateID()});
+                    scene->order.push_back(node);
+                    fields |= Fields(Section::Nodes) | Fields(Section::Order);
+                }
+                auto& c = scene->components.emplace_back();
+                c.type = "Timeline";
+                c.owner = scene->nodes[node].documentID;
+                c.documentID = history.AllocateID();
+                c.timeline.sequence = history.AllocateID();
+                timelinePlayer = view.player = c.documentID;
+                fields |= Fields(Section::Components);
+            }
+            if (view.change == Change::Unique || view.change == Change::Sequence || view.change == Change::Slot)
+            {
+                fields |= Fields(Section::Components);
+                track = strip = -1;
+            }
+            auto* label = view.Apply(*scene, view.change == Change::Unique ? history.AllocateID() : 0);
+            if (label)
+                history.Commit(*scene, label, fields);
+            SyncTimeline();
+        }
+        else if (auto* label = view.Apply(*scene))
+        {
+            Edited(label, Fields(view.change == TimelineView::Change::Player ? Section::Components : Section::Tracks));
+            scriptGesture = true;
+            animationEdit = mount;
+        }
+        if (animationEdit == mount)
+            animationEditFrame = ImGui::GetFrameCount();
     }
 
     void Workspace::DrawTimeline()
     {
-        if (!UI::BeginPanel("Animation###Analysis"))
+        // Existing layouts predate this dock tab. Keep a user's subsequent undock or move.
+        if (auto* assets = ImGui::FindWindowSettingsByID(ImHashStr("Assets")); assets && assets->DockId)
+            ImGui::SetNextWindowDockID(assets->DockId, ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize({UI::Pixels(720), UI::Pixels(280)}, ImGuiCond_FirstUseEver);
+        if (!ImGui::Begin("Timeline", &timelineOpen, ImGuiWindowFlags_MenuBar))
         {
+            if (auto* package = scripts.Find(PackageID::Timeline))
+                for (auto& panel : package->Panels())
+                    if (panel.mount == PanelMount::Timeline)
+                        panel.ui.Cancel();
             ImGui::End();
             return;
         }
-        const int sourceClip = game ? game->session.SampledClip() : (solo ? clip : -1);
-        if (ImGui::BeginMenuBar())
-        {
-            ImGui::BeginDisabled(bool(game));
-            ImGui::BeginDisabled(scene->tracks.empty());
-            if (UI::ToolbarTab(PSI_LIST_ALT "  NLA timeline", sourceClip < 0))
-            {
-                solo = false;
-                dirty = true;
-            }
-            ImGui::EndDisabled();
-            if (UI::ToolbarTab(PSI_PLAY_CIRCLE "  Source clips", sourceClip >= 0) && !scene->clips.empty())
-            {
-                solo = true;
-                dirty = true;
-            }
-            ImGui::EndDisabled();
-            ImGui::Separator();
-            ImGui::TextDisabled("%s", scene->name.c_str());
-            ImGui::EndMenuBar();
-        }
-        if (scene->clips.empty())
-        {
-            ImGui::TextDisabled("This scene contains no animation clips.");
-            ImGui::End();
-            return;
-        }
-
-        if (sourceClip >= 0)
-        {
-            float width = std::min(ImGui::GetContentRegionAvail().x * .25f, UI::Pixels(220));
-            ImGui::PushStyleColor(ImGuiCol_ChildBg, ImGui::GetStyleColorVec4(ImGuiCol_WindowBg));
-            if (ImGui::BeginChild("Clip library", {width, 0}))
-            {
-                ImGui::TextUnformatted("Source clips");
-                ImGui::Separator();
-                for (int i = 0; i < int(scene->clips.size()); i++)
-                {
-                    ImGui::PushID(i);
-                    ImGui::BeginDisabled(bool(game));
-                    if (ImGui::Selectable(scene->clips[i].name.c_str(), sourceClip == i))
-                    {
-                        Inspect(PropertiesTab::Animation);
-                        clip = i;
-                        clipTime = scene->clips[i].start;
-                        dirty = true;
-                    }
-                    ImGui::EndDisabled();
-                    ImGui::PopID();
-                }
-            }
-            ImGui::EndChild();
-            ImGui::PopStyleColor();
-            ImGui::SameLine();
-        }
-        if (!ImGui::BeginChild("Transport and tracks", {0, 0}, ImGuiChildFlags_AlwaysUseWindowPadding))
-        {
-            ImGui::EndChild();
-            ImGui::End();
-            return;
-        }
-        float start = sourceClip >= 0 ? scene->clips[sourceClip].start : 0.f;
-        float end = sourceClip >= 0 ? scene->clips[sourceClip].end : scene->Duration();
-        float t = game ? game->session.SampleTime() : (sourceClip >= 0 ? clipTime : playhead);
-        constexpr float fps = 24;
-        auto seek = [&](float v)
-        {
-            auto transport = PreviewTransport();
-            transport.Seek(v);
-            ApplyTransport(transport);
-            t = transport.time;
-        };
-        int frame = int(std::lround(t * fps));
-        if (game)
-            ImGui::Text("Frame %d", frame);
-        else
-        {
-            if (ImGui::SmallButton(PSI_FAST_BACKWARD "##First"))
-                seek(start);
-            ImGui::SameLine();
-            if (ImGui::SmallButton(PSI_STEP_BACKWARD "##Previous"))
-                seek(t - 1 / fps);
-            ImGui::SameLine();
-            if (ImGui::SmallButton(playing ? PSI_PAUSE "##Play" : PSI_PLAY "##Play"))
-                playing = !playing;
-            ImGui::SameLine();
-            if (ImGui::SmallButton(PSI_STEP_FORWARD "##Next"))
-                seek(t + 1 / fps);
-            ImGui::SameLine();
-            ImGui::Checkbox("Loop", &loop);
-            ImGui::SameLine();
-            ImGui::SetNextItemWidth(UI::Pixels(65));
-            if (ImGui::DragInt("Frame", &frame, 1))
-                seek(frame / fps);
-        }
-        ImGui::SameLine();
-        ImGui::TextDisabled("%.3f s  /  24 fps", t);
-        ImGui::Separator();
-        if (ImGui::BeginChild("Timeline tracks", {0, 0}))
-        {
-            auto* draw = ImGui::GetWindowDrawList();
-            auto origin = ImGui::GetCursorScreenPos();
-            float names = std::min(UI::Pixels(220), ImGui::GetContentRegionAvail().x * .22f);
-            float left = origin.x + names, width = std::max(1.f, ImGui::GetContentRegionAvail().x - names - 8);
-            float duration = std::max(end - start, 1 / fps),
-                  height = std::max(ImGui::GetFrameHeightWithSpacing(), UI::Pixels(36));
-            auto x = [&](float s) { return left + std::clamp((s - start) / duration, 0.f, 1.f) * width; };
-            const float bodyBottom =
-                origin.y + height * (1 + (sourceClip >= 0 ? scene->clips[sourceClip].channels.size() : scene->tracks.size()));
-            draw->AddText(origin, ImGui::GetColorU32(ImGuiCol_Text), sourceClip >= 0 ? "Joint channels" : "Tracks");
-            ImGui::SetCursorScreenPos({left, origin.y});
-            ImGui::InvisibleButton("Scrub timeline", {width, height});
-            if (!game && ImGui::IsItemActive())
-                seek(start + (ImGui::GetIO().MousePos.x - left) / width * duration);
-            float step = 1;
-            while (width * step / (duration * fps) < UI::Pixels(54))
-                step *= 2;
-            for (double f = std::ceil(start * fps / step) * step; f <= std::ceil(end * fps); f += step)
-            {
-                float px = x(f / fps);
-                draw->AddText({px + 3, origin.y}, ImGui::GetColorU32(ImGuiCol_TextDisabled),
-                              Format("{:.0f}", f).c_str());
-                draw->AddLine({px, origin.y + height - 4}, {px, bodyBottom},
-                              ImGui::GetColorU32(ImGuiCol_TableBorderLight));
-            }
-            float top = origin.y + height;
-            if (sourceClip >= 0)
-            {
-                for (auto const& c : scene->clips[sourceClip].channels)
-                {
-                    draw->PushClipRect({origin.x, top}, {left - 3, top + height}, true);
-                    draw->AddText({origin.x, top + 3}, ImGui::GetColorU32(ImGuiCol_Text),
-                                  Format("{} / {}", scene->nodes[c.node].name,
-                                         c.path == ChannelPath::Rotation    ? "Rotation"
-                                             : c.path == ChannelPath::Scale ? "Scale"
-                                                                            : "Position")
-                                      .c_str());
-                    draw->PopClipRect();
-                    for (float time : c.times)
-                    {
-                        float px = x(time), y = top + height * .5f;
-                        draw->AddQuadFilled({px, y - 3}, {px + 3, y}, {px, y + 3}, {px - 3, y},
-                                            ImGui::GetColorU32(ImGuiCol_PlotLines));
-                    }
-                    draw->AddLine({origin.x, top + height - 1}, {left + width, top + height - 1},
-                                  ImGui::GetColorU32(ImGuiCol_TableBorderLight));
-                    top += height;
-                }
-            }
-            else
-                for (int i = int(scene->tracks.size()) - 1; i >= 0; i--)
-                {
-                    auto& tr = scene->tracks[i];
-                    ImGui::PushID(i);
-                    ImGui::SetCursorScreenPos({origin.x, top + 2});
-                    ImGui::BeginDisabled(bool(game));
-                    EditValue(ImGui::Checkbox("##Mute", &tr.mute), "Mute Track", Section::Tracks);
-                    ImGui::EndDisabled();
-                    if (ImGui::IsItemHovered())
-                        ImGui::SetTooltip("Mute track");
-                    draw->PushClipRect({origin.x + 25, top}, {left - 3, top + height}, true);
-                    draw->AddText({origin.x + 27, top + 3}, ImGui::GetColorU32(ImGuiCol_Text), tr.name.c_str());
-                    draw->PopClipRect();
-                    for (int j = 0; j < int(tr.strips.size()); j++)
-                    {
-                        auto const& s = tr.strips[j];
-                        float a = x(s.start), b = x(s.end);
-                        if (b - a < 1)
-                            continue;
-                        ImVec2 p{a, top + 1}, q{b - 1, top + height - 2};
-                        draw->AddRectFilled(p, q,
-                                            ImGui::GetColorU32(tr.mute                        ? ImGuiCol_FrameBg
-                                                                   : track == i && strip == j ? ImGuiCol_Header
-                                                                                              : ImGuiCol_TableHeaderBg),
-                                            2);
-                        if (track == i && strip == j)
-                            draw->AddRect(p, q, ImGui::GetColorU32(ImGuiCol_CheckMark), 2, 0, 2);
-                        draw->PushClipRect(p, q, true);
-                        draw->AddText({a + 6, top + 3}, ImGui::GetColorU32(ImGuiCol_Text),
-                                      scene->clips[s.clip].name.c_str());
-                        draw->PopClipRect();
-                        if (s.cyclic)
-                        {
-                            float d = (s.clipEnd - s.clipStart) / s.rate;
-                            float spacing = d * width / duration;
-                            if (spacing > 5)
-                                for (float px = a + spacing; px < b - 2; px += spacing)
-                                    draw->AddLine({px, top + 4}, {px, q.y - 2},
-                                                  ImGui::GetColorU32(ImGuiCol_TextDisabled, .65f));
-                        }
-                        ImGui::SetCursorScreenPos(p);
-                        ImGui::PushID(j);
-                        ImGui::InvisibleButton("Strip", {std::max(1.f, b - a - 1), height - 3});
-                        if (ImGui::IsItemClicked())
-                        {
-                            Inspect(PropertiesTab::Animation);
-                            track = i;
-                            strip = j;
-                            if (!game && clip != s.clip)
-                            {
-                                clip = s.clip;
-                                clipTime = scene->clips[clip].start;
-                            }
-                        }
-                        ImGui::PopID();
-                    }
-                    ImGui::PopID();
-                    draw->AddLine({origin.x, top + height - 1}, {left + width, top + height - 1},
-                                  ImGui::GetColorU32(ImGuiCol_TableBorderLight));
-                    top += height;
-                }
-            draw->AddLine({x(t), origin.y}, {x(t), top}, ImGui::GetColorU32(ImGuiCol_CheckMark), 2);
-            ImGui::SetCursorScreenPos({origin.x, top + 1});
-            ImGui::Dummy({1, 1});
-        }
-        ImGui::EndChild();
-        ImGui::EndChild();
+        DrawAnimationMount(PanelMount::Timeline);
         ImGui::End();
     }
 } // namespace Editor

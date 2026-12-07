@@ -385,7 +385,7 @@ namespace Editor
             bool showAllViews = filter.Matches(CameraNode, "Viewports");
             auto matchesView = [&](auto const& entry)
             {
-                return entry.first != poseView && (showAllViews || filter.Matches(CameraNode, entry.second.name.c_str()));
+                return showAllViews || filter.Matches(CameraNode, entry.second.name.c_str());
             };
             if (std::any_of(views.begin(), views.end(), matchesView) &&
                 ImGui::TreeNodeEx(PSI_FOLDER_OPEN_ALT "  Viewports",
@@ -407,7 +407,7 @@ namespace Editor
                         clicked = item;
                         frame = ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
                     }
-                    ImGui::SetItemTooltip("Select this viewport. Double-click to frame its camera in the editor view.");
+                    ImGui::SetItemTooltip("Select this viewport. Double-click to show its pane in Edit.");
                     ImGui::PopID();
                 }
                 ImGui::PopID();

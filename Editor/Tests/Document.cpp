@@ -18,8 +18,10 @@ namespace
         s.clips.emplace_back().channels.emplace_back();
         auto& ch = s.clips[0].channels[0];
         ch.node = 0;
-        ch.times = {0, 1};
-        ch.values = {float4(0), float4(1)};
+        auto chKeys = std::make_shared<ChannelKeys>();
+        chKeys->times = {0, 1};
+        chKeys->values = {float4(0), float4(1)};
+        ch.keys = chKeys;
         s.tracks.emplace_back().strips.push_back({.clip = 0, .end = 1, .clipEnd = 1});
         auto cpu = std::make_shared<Asset::Mesh>();
         cpu->vertices.resize(3);
@@ -407,6 +409,11 @@ int main(int argc, char** argv)
     h.Reset(disk);
     CHECK(!h.Modified() && !h.Step(false) && !h.Step(true));
     // V1 node records ended immediately before the empty role tag length.
+    CHECK(disk.components.size() == 1 && disk.components[0].type == "Timeline" &&
+          disk.tracks[0].sequence == disk.components[0].timeline.sequence);
+    disk.components.clear();
+    disk.tracks[0].sequence = 0;
+    h.Reset(disk);
     auto legacy = h.Current();
     for (auto& row : legacy[size_t(Section::Lights)])
     {
@@ -443,8 +450,8 @@ int main(int argc, char** argv)
         }
         CHECK(SDL_SaveFile(path.c_str(), bytes, size));
         CHECK_MSG(LoadDocumentFile(path.c_str(), disk, error), "{}", error);
-        CHECK(disk.components.empty() && disk.nodes[1].documentID == id && disk.nodes[1].tag.empty() &&
-              disk.lights[0].light.power == 20 && disk.lights[0].intensityScale == 1);
+        CHECK(disk.components.size() == 1 && disk.components[0].type == "Timeline" && disk.nodes[1].documentID == id &&
+              disk.nodes[1].tag.empty() && disk.lights[0].light.power == 20 && disk.lights[0].intensityScale == 1);
     }
     CHECK(SDL_SaveFile(path.c_str(), "bad", 3));
     CHECK(!LoadDocumentFile(path.c_str(), disk, error) && disk.nodes.size() == 2);

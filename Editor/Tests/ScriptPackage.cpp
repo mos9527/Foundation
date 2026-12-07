@@ -93,6 +93,8 @@ static void TestComponentFields(ScriptPackage& scripts, const fs::path& folder)
     CHECK_MSG(eval(R"(
         ctx.document:edit("Attach", function(tx)
             saved = tx:add_component(ctx.object, "test.fields")
+            tx:add_component(ctx.object, "Timeline")
+            assert(not pcall(function() tx:add_component(ctx.object, "Timeline") end))
             assert(saved:get("amount") == 0 and saved:get("enabled") == false and saved:get("title") == "")
             assert(saved:get("mesh") == nil)
             tx:set(saved, "owner", ctx.object)
@@ -114,6 +116,7 @@ static void TestComponentFields(ScriptPackage& scripts, const fs::path& folder)
     auto path = (folder / "fields.fndoc").string();
     CHECK(SaveDocumentFile(path.c_str(), history.Current(), diagnostic));
     CHECK(LoadDocumentFile(path.c_str(), scene, diagnostic));
+    CHECK(scene.components.back().type == "Timeline" && scene.components.back().timeline.sequence != 0);
     history.Reset(scene);
     ++ctx.generation;
     CHECK(!eval("saved:get('amount')") && error.find("no longer") != error.npos);
@@ -133,7 +136,13 @@ static void TestComponentFields(ScriptPackage& scripts, const fs::path& folder)
               "{}", error);
     CHECK(ApplyPropertyEdit(scene, *history.Step(false), false));
     history.Accept(false);
-    CHECK(!history.Modified() && eval("assert(ctx.object:component('test.fields'):get('clip'):index() == 1)"));
+    CHECK(!history.Modified() && eval("held = ctx.object:component('test.fields'):get('clip'); assert(held:index() == 1)"));
+    scene.clips[0].issue = "Missing take";
+    CHECK(eval("local c, msg = ctx.object:component('test.fields'):get('clip'); "
+               "assert(not c and msg:find('missing Clip') and not ctx.document:asset('Clip', 1)); "
+               "assert(not pcall(function() held:index() end))"));
+    scene.clips[0].issue.clear();
+    CHECK(eval("assert(held:index() == 1)"));
     CHECK(fs::remove(path));
 }
 
@@ -730,10 +739,16 @@ static void TestTriLight(const char* entry, const fs::path& folder, std::unique_
     CHECK(fs::remove(path));
 }
 
+void TestImmediateUI(const char* test, const char* example);
 void TestTimeline(fs::path const& packages, const char* model);
 
 int main(int argc, char** argv)
 {
+    if (argc == 4 && std::string_view(argv[1]) == "--ui")
+    {
+        TestImmediateUI(argv[2], argv[3]);
+        return 0;
+    }
     if ((argc == 3 || argc == 4) && std::string_view(argv[1]) == "--timeline")
     {
         TestTimeline(fs::u8path(argv[2]), argc == 4 ? argv[3] : nullptr);

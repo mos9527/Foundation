@@ -100,7 +100,10 @@ namespace Editor
                             {"detail", p.detail.c_str()},
                             {"members", p.members},
                             {"uri", p.uri.c_str()}});
-        Json doc{{"revision", revision.c_str()}, {"defaultScene", defaultScene}, {"parts", std::move(rows)}};
+        Json doc{{"nodeKeys", nodeKeys},
+                 {"revision", revision.c_str()},
+                 {"defaultScene", defaultScene},
+                 {"parts", std::move(rows)}};
         return doc.dump(-1, ' ', false, Json::error_handler_t::replace).c_str();
     }
 
@@ -112,6 +115,8 @@ namespace Editor
             auto result = std::make_shared<ModelCatalog>();
             result->revision = doc.at("revision").get<std::string>().c_str();
             result->defaultScene = doc.at("defaultScene").get<size_t>();
+            result->hasNodeKeys = doc.contains("nodeKeys");
+            if (result->hasNodeKeys) doc.at("nodeKeys").get_to(result->nodeKeys);
             std::set<String> ids;
             for (auto const& row : doc.at("parts"))
             {
@@ -153,6 +158,15 @@ namespace Editor
         auto result = std::make_shared<ModelCatalog>();
         result->revision = revision;
         result->defaultScene = d.scene ? size_t(d.scene - d.scenes) : 0;
+        result->hasNodeKeys = true;
+        for (size_t i = 0; i < d.nodes_count; ++i)
+        {
+            auto key = SourceKey(d, d.nodes[i].extras, nullptr);
+            // A bare glTF index is only meaningful within this exact source revision.
+            if (key == "name:")
+                key = Format("{}/{}", revision, i);
+            result->nodeKeys.emplace_back(key.c_str());
+        }
         auto& parts = result->parts;
         auto add = [&](PartType type, size_t index, char const* name, cgltf_extras const& extras,
                        String detail) -> ModelPart&
@@ -301,10 +315,12 @@ namespace Editor
             auto& p = add(PartType::Clip, i, a.name, a.extras, {});
             float start = FLT_MAX, end = -FLT_MAX;
             bool timed = true;
+            std::set<size_t> targets;
             for (size_t j = 0; j < a.channels_count; ++j)
                 if (a.channels[j].target_node && a.channels[j].target_path != cgltf_animation_path_type_weights)
                 {
                     p.members.push_back(a.channels[j].target_node - d.nodes);
+                    targets.insert(p.members.back());
                     auto* sampler = a.channels[j].sampler;
                     auto* input = sampler ? sampler->input : nullptr;
                     if (input && input->has_min && input->has_max)
@@ -315,11 +331,32 @@ namespace Editor
                     else
                         timed = false;
                 }
+            if (targets.empty())
+            {
+                parts.pop_back();
+                continue;
+            }
             p.detail = Format("{} transform channels", p.members.size());
             if (timed && end >= start)
                 p.detail += Format(" · {:.3f} s ({:.3f} to {:.3f})", end - start, start, end);
+            for (size_t index : targets)
+            {
+                String path;
+                size_t depth = 0;
+                for (auto* node = &d.nodes[index]; node && depth++ < d.nodes_count; node = node->parent)
+                {
+                    auto label = node->name && *node->name ? String(node->name) : Format("Node {}", node - d.nodes + 1);
+                    path = path.empty() ? label : Format("{} / {}", label, path);
+                }
+                p.detail += Format("\n{}", path);
+            }
         }
         AssignIDs(*result, previous);
+        // Upgrading a sidecar without changing its source also preserves duplicate takes.
+        if (previous && previous->revision == revision)
+            for (auto& part : parts)
+                if (auto* original = previous->At(part.type, part.index); original && original->key == part.key)
+                    part.id = original->id;
         return result;
     }
 } // namespace Editor

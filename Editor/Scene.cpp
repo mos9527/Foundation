@@ -84,6 +84,7 @@ namespace Editor
         append(textures, other.textures);
         append(skins, other.skins);
         append(clips, other.clips);
+        ShareClipKeys();
         append(tracks, other.tracks);
         append(cameras, other.cameras);
         append(lights, other.lights);
@@ -209,11 +210,20 @@ namespace Editor
             meshes = std::move(retained);
         }
         for (auto const& v : volumes)
-            if (removed[v.node]) density.push_back(v.texture);
+            if (removed[v.node])
+                density.push_back(v.texture);
         std::erase_if(volumes, removedNode);
         std::erase_if(lights, removedNode);
         for (auto& clip : clips)
-            std::erase_if(clip.channels, removedNode);
+        {
+            auto lost = std::erase_if(clip.channels, removedNode);
+            if (clip.targetRoot &&
+                (lost || std::ranges::any_of(roots, [&](int i) { return nodes[i].documentID == clip.targetRoot; })))
+            {
+                clip.channels.clear();
+                clip.issue = "The animated hierarchy was deleted. Relink in Assets.";
+            }
+        }
 
         Vector<int> cameraMap(GLOBAL_ALLOC);
         int next = 0;
@@ -307,19 +317,20 @@ namespace Editor
     }
     static float4 Sample(Channel const& c, float time)
     {
-        auto b = std::upper_bound(c.times.begin(), c.times.end(), time);
-        size_t a = b == c.times.begin() ? 0 : size_t(b - c.times.begin() - 1);
+        auto const& keys = *c.keys;
+        auto b = std::upper_bound(keys.times.begin(), keys.times.end(), time);
+        size_t a = b == keys.times.begin() ? 0 : size_t(b - keys.times.begin() - 1);
         bool cubic = c.interpolation == Interpolation::Cubic;
-        float4 left = c.values[cubic ? 3 * a + 1 : a];
-        if (time <= c.times.front() || a + 1 == c.times.size() || c.interpolation == Interpolation::Step)
+        float4 left = keys.values[cubic ? 3 * a + 1 : a];
+        if (time <= keys.times.front() || a + 1 == keys.times.size() || c.interpolation == Interpolation::Step)
             return left;
-        float dt = c.times[a + 1] - c.times[a], u = (time - c.times[a]) / dt;
-        float4 right = c.values[cubic ? 3 * (a + 1) + 1 : a + 1];
+        float dt = keys.times[a + 1] - keys.times[a], u = (time - keys.times[a]) / dt;
+        float4 right = keys.values[cubic ? 3 * (a + 1) + 1 : a + 1];
         if (cubic)
         {
             float u2 = u * u, u3 = u2 * u;
-            return left * (2 * u3 - 3 * u2 + 1) + c.values[3 * a + 2] * (dt * (u3 - 2 * u2 + u)) +
-                right * (-2 * u3 + 3 * u2) + c.values[3 * (a + 1)] * (dt * (u3 - u2));
+            return left * (2 * u3 - 3 * u2 + 1) + keys.values[3 * a + 2] * (dt * (u3 - 2 * u2 + u)) +
+                right * (-2 * u3 + 3 * u2) + keys.values[3 * (a + 1)] * (dt * (u3 - u2));
         }
         if (c.path == ChannelPath::Rotation)
         {
@@ -360,6 +371,8 @@ namespace Editor
         // Later samples override only the channels they contain.
         for (auto const& sample : samples)
         {
+            if (!clips[sample.clip].issue.empty())
+                continue;
             for (auto const& c : clips[sample.clip].channels)
             {
                 auto& node = nodes[c.node];
@@ -400,12 +413,107 @@ namespace Editor
         PropagateTransforms();
     }
 
-    float SceneData::Duration() const
+    ScriptComponent const* SceneData::Player(uint64_t id) const
+    {
+        auto it = std::ranges::find(components, id, &ScriptComponent::documentID);
+        return it != components.end() && it->type == "Timeline" ? &*it : nullptr;
+    }
+
+    int SceneData::BoundClip(ScriptComponent const& player, int source) const
+    {
+        auto const& clip = clips[source];
+        auto const& p = player.timeline;
+        for (auto& slot : p.slots)
+            if (slot.source == clip.documentID)
+            {
+                auto it = std::ranges::find(clips, slot.target, &Clip::documentID);
+                return it == clips.end() || !slot.target ? -1 : int(it - clips.begin());
+            }
+        if (!p.bindOwner)
+            return source;
+        auto owner = std::ranges::find(nodes, player.owner, &Node::documentID);
+        if (owner == nodes.end())
+            return -1;
+        auto root = owner->instanceRoot ? owner->instanceRoot : player.owner;
+        if (clip.targetRoot == root)
+            return source;
+        if (clip.part.empty())
+            return -1;
+        for (size_t i = 0; i < clips.size(); ++i)
+            if (clips[i].assetID == clip.assetID && clips[i].part == clip.part && clips[i].targetRoot == root)
+                return int(i);
+        return -1;
+    }
+
+    bool SceneData::BakeTimelineSlots(String& error)
+    {
+        for (auto& player : components)
+        {
+            if (player.type != "Timeline")
+                continue;
+            auto& p = player.timeline;
+            std::vector<TimelineSlot> slots;
+            for (auto const& track : tracks)
+            {
+                if (track.sequence != p.sequence)
+                    continue;
+                for (auto& strip : track.strips)
+                {
+                    if (size_t(strip.clip) >= clips.size())
+                    {
+                        error = "Invalid Timeline strip";
+                        return false;
+                    }
+                    auto id = clips[strip.clip].documentID;
+                    if (std::ranges::find(slots, id, &TimelineSlot::source) != slots.end())
+                        continue;
+                    int index = BoundClip(player, strip.clip);
+                    if (index < 0 || !clips[index].issue.empty())
+                    {
+                        error = Format("Timeline #{} has an unresolved slot for '{}'.", player.documentID,
+                                       clips[strip.clip].name);
+                        return false;
+                    }
+                    slots.push_back({id, clips[index].documentID});
+                }
+            }
+            p.slots = std::move(slots);
+            p.bindOwner = false;
+        }
+        return true;
+    }
+
+    void SceneData::MakeUnique(ScriptComponent& player, uint64_t sequence)
+    {
+        auto& p = player.timeline;
+        const size_t count = tracks.size();
+        for (size_t i = 0; i < count; ++i)
+            if (tracks[i].sequence == p.sequence)
+            {
+                auto copy = tracks[i];
+                copy.documentID = 0;
+                copy.sequence = sequence;
+                for (auto& strip : copy.strips)
+                    strip.documentID = 0;
+                tracks.push_back(std::move(copy));
+            }
+        p.sequence = sequence;
+    }
+
+    bool SceneData::AuditionOnOpen() const
+    {
+        // Preserve the first-take preview of legacy embedded animation. A binding alone is inert.
+        return tracks.empty() && !clips.empty() && !clips.front().targetRoot &&
+            std::ranges::none_of(components, [](auto const& c) { return c.type == "Timeline"; });
+    }
+
+    float SceneData::Duration(uint64_t sequence) const
     {
         float end = 0;
         for (auto const& tr : tracks)
-            for (auto const& s : tr.strips)
-                end = std::max(end, s.end);
+            if (!sequence || tr.sequence == sequence)
+                for (auto const& s : tr.strips)
+                    end = std::max(end, s.end);
         return end;
     }
     bool Mesh::PackSkin(Skin const& binding, Vector<Node> const& nodes)

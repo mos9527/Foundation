@@ -85,7 +85,6 @@ namespace Editor::UI
         gizmo[ImGuizmo::TEXT_SHADOW] = c[ImGuiCol_ChildBg];
     }
 
-    float Pixels(float logicalPixels) { return logicalPixels * ImGui::GetFontSize() / 13.f; }
 
     bool LightPower(const char* label, float& value)
     {

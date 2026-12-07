@@ -1,6 +1,7 @@
 #include "../ProjectLibrary.hpp"
 #include <Asset/Importer/Texture.hpp>
 #include <SDL3/SDL_main.h>
+#include <SDL3/SDL_process.h>
 #include <fstream>
 
 namespace fs = std::filesystem;
@@ -186,9 +187,164 @@ static void CheckCatalog(ProjectLibrary& library, fs::path const& folder)
     write(true);
 }
 
+static void CheckClipBindings(ProjectLibrary& library, fs::path const& root, char const* cooker)
+{
+    auto folder = root / "Art";
+    auto path = folder / "Takes.gltf";
+    auto write = [&](int revision)
+    {
+        float keys[]{0, revision == 1 ? 1.f : 2.f, 0, 0, 0, revision ? 8.f : 4.f, 0, 0};
+        std::ofstream(folder / "keys.bin", std::ios::binary).write(reinterpret_cast<char const*>(keys), sizeof(keys));
+        auto take = [](std::string name)
+        {
+            return R"({"name":")" + name + R"(","samplers":[{"input":0,"output":1}],"channels":[
+{"sampler":0,"target":{"node":1,"path":"translation"}},{"sampler":0,"target":{"node":2,"path":"translation"}}]})";
+        };
+        auto walk = take("Walk"), jump = take("Jump");
+        std::ofstream(path) << R"({"asset":{"version":"2.0"},"buffers":[{"uri":"keys.bin","byteLength":32}],
+"bufferViews":[{"buffer":0,"byteLength":8},{"buffer":0,"byteOffset":8,"byteLength":24}],
+"accessors":[{"bufferView":0,"componentType":5126,"count":2,"type":"SCALAR","min":[0],"max":[)"
+                            << keys[1] << R"(]},
+{"bufferView":1,"componentType":5126,"count":2,"type":"VEC3"}],
+"nodes":[{"name":"Root","children":[1,2]},{"name":"Joint"},{"name":"Prop"}],
+"extensions":{"EXT_foundation_animation":{"tracks":[{"name":"Authored","strips":[{"animation":0,"stripEnd":1}]}]}},
+"animations":[)"
+                            << (revision == 0       ? walk + "," + jump
+                                    : revision == 2 ? jump
+                                                    : jump + "," + walk)
+                            << "]}";
+    };
+    write(0);
+    String error, selection;
+    std::atomic_bool cancel{};
+    CHECK_MSG(library.Scan(error), "{}", error);
+    auto asset = *library.At(path);
+    auto walk = asset.catalog->At(PartType::Clip, 0);
+    CHECK(walk && walk->detail.find("Root / Joint") != String::npos && walk->detail.find("2.000 s") != String::npos);
+    auto model = [&](ProjectAsset const& source, bool place = false)
+    {
+        SceneData data;
+        CHECK_MSG(library.Model(source, data, nullptr, cancel, error, true, place ? &selection : nullptr), "{}", error);
+        return data;
+    };
+    auto authored = model(asset, true);
+    DocumentHistory history;
+    history.Reset(authored);
+    auto copy = model(asset, true);
+    history.RemapForAppend(copy);
+    CHECK(authored.Append(std::move(copy)));
+    CHECK(authored.tracks.size() == 2 && authored.tracks[1].strips[0].clip == 2);
+    CHECK(authored.clips[2].targetRoot == authored.nodes[3].documentID);
+    CHECK(authored.clips[2].channels[0].keys == authored.clips[0].channels[0].keys);
+    auto rig = *library.At(folder / "Rig.gltf");
+    auto scene = model(rig, true);
+    history.Reset(scene);
+    auto other = model(rig, true);
+    history.RemapForAppend(other);
+    CHECK(scene.Append(std::move(other)));
+    auto a = scene.nodes[0].documentID, b = scene.nodes[4].documentID;
+    auto takes = model(asset);
+    CHECK(takes.meshes.empty());
+    auto bind = [&](uint64_t target) { return ProjectLibrary::BindClip(scene, takes, walk->id, target, 0, error); };
+    scene.nodes[0].name = "Character A";
+    scene.nodes[4].name = "Character B";
+    auto& prop = scene.nodes[3];
+    CHECK(prop.sourceName == "Prop");
+    prop.sourceName = "Other";
+    CHECK(!bind(a) && error.find("Missing") != String::npos && scene.clips.empty());
+    prop.sourceName = "Prop";
+    scene.nodes[2].sourceName = "Joint";
+    CHECK(!bind(a) && error.find("Ambiguous") != String::npos && scene.clips.empty());
+    scene.nodes[2].sourceName = "Body";
+    takes.nodes[1].joint = true;
+    scene.nodes[1].joint = false;
+    CHECK(!bind(a) && error.find("Incompatible joint") != String::npos && scene.clips.empty());
+    scene.nodes[1].joint = true;
+    takes.nodes[1].joint = false;
+    CHECK_MSG(bind(a) && bind(b), "{}", error);
+    CHECK(!bind(a) && scene.clips.size() == 2);
+    CHECK(scene.clips[0].channels[0].keys == scene.clips[1].channels[0].keys);
+    for (int i = 0; i < 2; ++i)
+        scene.tracks.emplace_back().strips.push_back({.clip = i, .start = 3.f + i * .25f, .end = 5, .clipEnd = 2});
+    CHECK(history.Commit(scene, "Bind takes", allFields));
+    auto first = scene.clips[0].documentID, second = scene.clips[1].documentID;
+    auto channel = scene.clips[1].channels[0].documentID;
+    auto strip = scene.tracks[1].strips[0].documentID;
+    scene.components.push_back({.owner = b,
+                                .type = "test.anim",
+                                .fields = {{.name = "take", .type = ScriptFieldType::Clip, .target = second}}});
+    auto verify = [&](SceneData& data, float expected)
+    {
+        data.Evaluate(3.5f);
+        CHECK(data.nodes[1].pose.position.x == expected && data.nodes[5].pose.position.x == expected * .5f);
+        CHECK(data.nodes[3].pose.position.x == expected && data.nodes[7].pose.position.x == expected * .5f);
+        CHECK(data.clips[0].targetRoot == a && data.clips[1].targetRoot == b);
+        CHECK(data.clips[0].documentID == first && data.clips[1].documentID == second);
+        CHECK(data.components[0].fields[0].target == second && data.tracks[1].strips[0].documentID == strip);
+        CHECK(data.tracks[1].strips[0].start == 3.25f && data.tracks[1].strips[0].clipEnd == 2);
+        CHECK(data.clips[0].channels[0].keys == data.clips[1].channels[0].keys);
+    };
+    verify(scene, 1);
+    write(1);
+    auto revised = model(asset);
+    CHECK(ProjectLibrary::UpdateModel(authored, revised, asset.id));
+    authored.Evaluate(.5f);
+    CHECK(authored.nodes[1].pose.position.x == 4 && authored.nodes[4].pose.position.x == 4);
+    CHECK(authored.clips[2].part == walk->id && authored.tracks[1].strips[0].clip == 2);
+    CHECK(ProjectLibrary::UpdateModel(scene, revised, asset.id));
+    CHECK(scene.clips[1].channels[0].documentID == channel && scene.clips[1].end == 1);
+    CHECK(scene.clips[1].targetRoot == b && scene.clips[0].targetRoot == a);
+    verify(scene, 4);
+    write(2);
+    CHECK(ProjectLibrary::UpdateModel(scene, model(asset), asset.id));
+    CHECK(!scene.clips[0].issue.empty() && scene.clips[1].channels.empty());
+    scene.Evaluate(3.5f);
+    CHECK(scene.nodes[1].pose.position.x == 0 && scene.nodes[5].pose.position.x == 0);
+    history.Reset(scene);
+    auto file = ProjectLibrary::Text(root / "Animation.fndoc");
+    auto loose = ProjectLibrary::Text(root / "Portable.fndoc");
+    auto cooked = ProjectLibrary::Text(root / "Animation.fscn");
+    CHECK(!CookDesktopScene(cooked.c_str(), history.Current(), error, &library));
+    CHECK_MSG(SaveDocumentFile(file.c_str(), history.Current(), error, "Art"), "{}", error);
+    write(3);
+    auto restored = model(asset);
+    auto part = restored.clips[1].part;
+    CHECK(part != walk->id);
+    SceneData broken;
+    CHECK_MSG(LoadDocumentFile(file.c_str(), broken, error), "{}", error);
+    CHECK(!broken.clips[1].issue.empty() && broken.clips[1].documentID == second);
+    for (auto [target, id] : {std::pair{a, first}, std::pair{b, second}})
+        CHECK_MSG(ProjectLibrary::BindClip(broken, restored, part, target, id, error), "{}", error);
+    CHECK(history.Commit(broken, "Relink takes", allFields));
+    verify(broken, 2);
+    SceneData undone;
+    CHECK(DecodeDocument(history.Destination(false), undone) && !undone.clips[0].issue.empty());
+    CHECK_MSG(SaveDocumentFile(file.c_str(), history.Current(), error, "Art"), "{}", error);
+    CHECK_MSG(SaveDocumentFile(loose.c_str(), history.Current(), error), "{}", error);
+    fs::rename(root / "Library", root / "Before animation cook");
+    char const* args[]{cooker, file.c_str(), cooked.c_str(), nullptr};
+    auto* process = SDL_CreateProcess(args, false);
+    int code = -1;
+    CHECK(process && SDL_WaitProcess(process, true, &code) && code == 0);
+    SDL_DestroyProcess(process);
+    SceneData batch;
+    std::shared_ptr<ProjectLibrary> reopened;
+    CHECK_MSG(LoadProjectDocument(file.c_str(), batch, error, reopened, nullptr, cancel), "{}", error);
+    verify(batch, 2);
+    fs::rename(folder, root / "Animation sources");
+    fs::rename(root / "Library", root / "Animation products");
+    SceneData player, portable;
+    CHECK_MSG(LoadCookedScene(cooked.c_str(), player, error), "{}", error);
+    CHECK_MSG(LoadDocumentFile(loose.c_str(), portable, error), "{}", error);
+    verify(player, 2);
+    verify(portable, 2);
+    fs::rename(root / "Animation sources", folder);
+    fs::rename(root / "Animation products", root / "Library");
+}
+
 int main(int argc, char** argv)
 {
-    if (argc != 2)
+    if (argc != 3)
         return 1;
     char uuid[40];
     auto root = fs::absolute(argv[1]) / FUUID::Generate().Format(uuid, sizeof(uuid));
@@ -224,6 +380,7 @@ int main(int argc, char** argv)
                               { return part.type == PartType::Texture && part.uri == "color.png"; }));
     CheckCatalog(*library, root / "Art");
     CheckSkin(*library, root / "Art");
+    CheckClipBindings(*library, root, argv[2]);
     std::atomic_bool cancel{};
     SceneData scene;
     CHECK_MSG(library->Model(entry, scene, nullptr, cancel, error), "{}", error);

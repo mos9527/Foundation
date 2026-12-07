@@ -27,7 +27,8 @@ namespace Editor
                 break;
             case ScriptFieldType::Clip:
                 for (auto& clip : scene.clips)
-                    visit(clip.documentID, clip.name);
+                    visit(clip.documentID, clip.targetRoot ? Format("{} / #{}{}", clip.name, clip.targetRoot,
+                        clip.issue.empty() ? "" : " (missing)") : clip.name);
                 break;
             default:
                 break;
@@ -138,6 +139,10 @@ namespace Editor
             CancelEdit();
         }
         std::string diagnostic;
+        for (auto& [key, package] : scripts.Packages())
+            for (auto& panel : package->Panels())
+                if (panel.immediate)
+                    panel.ui.Cancel();
         auto* previous = consolePackage ? scripts.Find(*consolePackage) : nullptr;
         auto oldEntry = previous ? previous->Entry() : std::string{};
         if (scripts.Load(id, entry.c_str(), diagnostic))
@@ -200,6 +205,16 @@ namespace Editor
                         Edited("Edit Component", Fields(Section::Components));
                     ImGui::PopID();
                 }
+                if (c.type == "Timeline" && ImGui::Button("Edit Timeline"))
+                {
+                    timelineOpen = focusTimeline = true;
+                    timelinePinned = false;
+                    solo = false;
+                    dirty = true;
+                    FocusTimeline(c.documentID);
+                    track = strip = -1;
+                    Inspect(PropertiesTab::Animation);
+                }
                 if (asset && ImGui::Button("Open Script"))
                     OpenScriptSource(*asset);
                 if (asset)
@@ -243,6 +258,8 @@ namespace Editor
                 FinishEdit();
                 c.owner = owner;
                 c.documentID = history.AllocateID();
+                if (c.type == "Timeline")
+                    c.timeline.sequence = history.AllocateID();
                 scene->components.push_back(std::move(c));
                 history.Commit(*scene, "Add Component", Fields(Section::Components));
             };
@@ -280,8 +297,10 @@ namespace Editor
     {
         ScriptContext ctx{*scene, documentGeneration, selection.PrimaryNode()};
         ctx.library = library.get();
+        ctx.iconAtlas = sceneIcons.image;
         ctx.readOnly = bool(game);
-        if (!game && !still && scripts.Find(PackageID::Timeline) && !scene->clips.empty())
+        auto* timeline = scripts.Find(PackageID::Timeline);
+        if (!game && !still && timeline && !timeline->TimelineFaulted() && !scene->clips.empty())
         {
             auto state = PreviewTransport();
             if (state.end > state.begin)
@@ -491,24 +510,48 @@ namespace Editor
             for (size_t i = 0; i < panels.size(); ++i)
             {
                 auto& panel = panels[i];
-                if (!panel.open)
+                if (panel.mount != PanelMount::Window)
                     continue;
+                if (!panel.open)
+                {
+                    if (panel.immediate)
+                        panel.ui.Cancel();
+                    continue;
+                }
                 auto title = Format("{}###LuaPanel/{}/{}", panel.title, package->Entry(), panel.id);
-                ImGui::SetNextWindowSize({UI::Pixels(280), UI::Pixels(150)}, ImGuiCond_FirstUseEver);
+                ImGui::SetNextWindowSize(panel.immediate ? ImVec2(UI::Pixels(520), UI::Pixels(240))
+                                                         : ImVec2(UI::Pixels(280), UI::Pixels(150)),
+                                         ImGuiCond_FirstUseEver);
                 int clicked = -1;
-                if (ImGui::Begin(title.c_str(), &panel.open))
+                if (ImGui::Begin(title.c_str(), &panel.open, panel.menuBar ? ImGuiWindowFlags_MenuBar : 0))
                 {
                     std::string diagnostic;
-                    if (!package->Describe(i, ScriptState(), items, diagnostic))
+                    bool ok;
+                    if (panel.immediate)
+                    {
+                        auto ctx = ScriptState();
+                        ctx.readOnly = !CanRunScript() || still;
+                        int root;
+                        ok = package->DrawImmediate(i, ctx, history, diagnostic, &root);
+                        if (ok)
+                            ApplyScriptResult(ctx, root);
+                    }
+                    else
+                    {
+                        ok = package->Describe(i, ScriptState(), items, diagnostic);
+                        ImGui::BeginDisabled(bool(game));
+                        clicked = DrawScriptItems(*package, items);
+                        ImGui::EndDisabled();
+                    }
+                    if (!ok)
                     {
                         panel.open = false;
                         LOG(Editor, LogError, "{}", diagnostic);
                         error = diagnostic.c_str();
                     }
-                    ImGui::BeginDisabled(bool(game));
-                    clicked = DrawScriptItems(*package, items);
-                    ImGui::EndDisabled();
                 }
+                else if (panel.immediate)
+                    panel.ui.Cancel();
                 ImGui::End();
                 if (clicked >= 0)
                     RunScript(*package, size_t(clicked));

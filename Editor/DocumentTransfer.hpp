@@ -16,6 +16,18 @@ namespace Editor::DocumentIO
         else if (!id.empty())
             a.group("asset source", [&] { a(id, rest...); });
     }
+    // Each row has its own byte length. Old rows end before this optional suffix.
+    template <class A, class F>
+    void Extension(A& a, StringView name, bool present, F fn)
+    {
+        if constexpr (std::is_same_v<A, Reader>)
+            present = !a.bytes.empty();
+        else if constexpr (A::loading)
+            present = true;
+        if (present)
+            a.group(name, fn);
+    }
+
     template <class A>
     void Transfer(A& a, Section section, SceneData& s, size_t i, bool frozen = false)
     {
@@ -44,6 +56,8 @@ namespace Editor::DocumentIO
                                 a(n.world);
                         });
                 DOC_VALUES(n.tag);
+                Extension(a, "originAsset", !n.assetID.empty(),
+                          [&] { DOC_VALUES(n.assetID, n.sourceName, n.sourceKey, n.instanceRoot); });
                 break;
             }
         case Section::Components:
@@ -74,6 +88,22 @@ namespace Editor::DocumentIO
                                        }
                                    });
                         });
+                if (c.type == "Timeline")
+                {
+                    auto& p = c.timeline;
+                    Extension(a, "player", true,
+                              [&]
+                              {
+                                  DOC_VALUES(p.sequence, p.autoplay, p.loop, p.bindOwner, p.offset, p.speed,
+                                             p.priority);
+                                  a.group("slots",
+                                          [&]
+                                          {
+                                              a.list(p.slots,
+                                                     [&](TimelineSlot& slot) { DOC_VALUES(slot.source, slot.target); });
+                                          });
+                              });
+                }
                 if (c.type == "LuaBehaviour")
                 {
                     // Earlier packages could use this type name without an attached Lua source.
@@ -164,10 +194,23 @@ namespace Editor::DocumentIO
                                    [&](Channel& ch)
                                    {
                                        DOC_VALUES(ch.documentID, ch.node, ch.path, ch.interpolation);
-                                       a.group("times", [&] { a.array(ch.times); });
-                                       a.group("values", [&] { a.array(ch.values); });
+                                       auto transferKeys = [&](auto& keys)
+                                       {
+                                           a.group("times", [&] { a.array(keys.times); });
+                                           a.group("values", [&] { a.array(keys.values); });
+                                       };
+                                       if constexpr (A::loading)
+                                       {
+                                           auto keys = std::make_shared<ChannelKeys>();
+                                           transferKeys(*keys);
+                                           ch.keys = std::move(keys);
+                                       }
+                                       else
+                                           transferKeys(*ch.keys);
                                    });
                         });
+                Extension(a, "binding", !c.assetID.empty() || c.targetRoot,
+                          [&] { DOC_VALUES(c.assetID, c.part, c.targetRoot, c.issue, c.filtered); });
                 break;
             }
         case Section::Tracks:
@@ -184,6 +227,7 @@ namespace Editor::DocumentIO
                                                   v.influence, v.cyclic);
                                    });
                         });
+                Extension(a, "sequence", t.sequence != 0, [&] { a(t.sequence); });
                 break;
             }
         default:

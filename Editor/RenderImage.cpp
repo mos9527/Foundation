@@ -55,7 +55,7 @@ namespace Editor
         auto& source = View(view);
         if (view != gameView)
         {
-            animation = view == poseView;
+            ShowGameTab(false);
             Focus(view);
         }
         else

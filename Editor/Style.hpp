@@ -4,7 +4,7 @@
 namespace Editor::UI
 {
     void Setup(const char* fontPath);
-    float Pixels(float logicalPixels);
+    inline float Pixels(float logicalPixels) { return logicalPixels * ImGui::GetFontSize() / 13.f; }
     bool BeginPanel(const char* title, ImGuiWindowFlags flags = 0);
     bool ToolbarTab(const char* label, bool active);
     void Property(const char* label);

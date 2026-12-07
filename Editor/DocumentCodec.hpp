@@ -10,6 +10,7 @@ namespace Editor::DocumentIO
     class Writer
     {
     public:
+        static constexpr bool loading = false;
         std::vector<uint8_t>& bytes;
         void raw(void const* src, size_t size)
         {
@@ -60,6 +61,7 @@ namespace Editor::DocumentIO
     class Reader
     {
     public:
+        static constexpr bool loading = true;
         Span<const uint8_t> bytes;
         bool ok{true};
         using FieldBytes = std::pair<StringView, Span<const uint8_t>>;

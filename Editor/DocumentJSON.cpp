@@ -20,6 +20,7 @@ namespace Editor
         template <bool reading>
         struct Archive
         {
+            static constexpr bool loading = reading;
             Json* current;
             int sourceIndex{};
             template <class T>
@@ -301,6 +302,21 @@ namespace Editor
             SceneData scene;
             if (!DecodeDocument(image, scene))
                 throw std::runtime_error("invalid scene snapshot");
+            if (folder.empty() && !scene.BakeTimelineSlots(error)) return false;
+            // Linked project clips store the binding and channel IDs. Portable documents embed their keys.
+            auto empty = std::make_shared<ChannelKeys>();
+            for (auto& clip : scene.clips)
+            {
+                if (clip.assetID.empty()) continue;
+                if (folder.empty() || !clip.targetRoot)
+                {
+                    if (!clip.issue.empty()) throw std::runtime_error(clip.issue.c_str());
+                    clip.assetID.clear();
+                    clip.part.clear();
+                }
+                else
+                    for (auto& ch : clip.channels) ch.keys = empty;
+            }
             Json doc = {{"format", "Foundation Scene"}, {"version", 1}};
             if (!folder.empty())
                 doc["assetFolder"] = folder.c_str();
@@ -329,6 +345,21 @@ namespace Editor
                         row["id"] = record.id;
                     Archive<false> a{&row};
                     Transfer(a, section, scene, i, section == Section::Nodes && !active[i]);
+                    // Persist animation references by document ID even when the arrays are reordered.
+                    if (section == Section::Clips && !scene.clips[i].assetID.empty())
+                        for (auto& ch : row.at("channels"))
+                        {
+                            ch["nodeID"] = scene.nodes.at(ch.at("node").get<size_t>()).documentID;
+                            ch.erase("node");
+                            ch.erase("times");
+                            ch.erase("values");
+                        }
+                    if (section == Section::Tracks)
+                        for (auto& strip : row.at("strips"))
+                        {
+                            strip["clipID"] = scene.clips.at(strip.at("clip").get<size_t>()).documentID;
+                            strip.erase("clip");
+                        }
                     resource(row, record.mesh, meshIDs, "meshResources",
                              [&]() -> Json
                              {
@@ -418,6 +449,15 @@ namespace Editor
             w(uint32_t(folder.empty() ? 4 : 5));
             if (!folder.empty())
                 w(folder);
+            auto indices = [&](const char* name)
+            {
+                std::unordered_map<uint64_t, size_t> result;
+                if (doc.contains(name))
+                    for (auto const& row : doc.at(name))
+                        result.emplace(row.at("id").get<uint64_t>(), result.size());
+                return result;
+            };
+            auto nodes = indices("nodes"), clips = indices("clips");
             // Only the container differs. Feed the same typed records and resource tables to the
             // existing project resolver and legacy reader so references are validated in one place.
             for (size_t k = 0; k < std::size(sections); ++k)
@@ -443,6 +483,14 @@ namespace Editor
                 {
                     if (!row.is_object())
                         throw std::runtime_error("invalid scene row");
+                    if (section == Section::Clips && row.contains("channels"))
+                        for (auto& ch : row.at("channels"))
+                            if (ch.contains("nodeID"))
+                                ch["node"] = nodes.at(ch.at("nodeID").get<uint64_t>());
+                    if (section == Section::Tracks && row.contains("strips"))
+                        for (auto& strip : row.at("strips"))
+                            if (strip.contains("clipID"))
+                                strip["clip"] = clips.at(strip.at("clipID").get<uint64_t>());
                     auto scratch = Scratch(section);
                     Archive<true> reader{&row};
                     Transfer(reader, section, scratch, 0);

@@ -132,6 +132,71 @@ namespace Editor
                 }
     }
 
+    static uint64_t NextSceneID(SceneData& scene)
+    {
+        uint64_t next = 1;
+        auto reserve = [&](uint64_t id) { next = std::max(next, id + 1); };
+        Collections(scene,
+                    [&](Section, auto& items)
+                    {
+                        for (auto& item : items)
+                            reserve(Identity(item));
+                    });
+        // A deleted target may only survive as a binding. Never recycle that ID on reopen.
+        for (auto& c : scene.components)
+        {
+            reserve(c.timeline.sequence);
+            for (auto& slot : c.timeline.slots)
+            {
+                reserve(slot.source);
+                reserve(slot.target);
+            }
+            for (auto& f : c.fields)
+                reserve(f.target);
+        }
+        for (auto& c : scene.clips)
+            for (auto& ch : c.channels)
+                reserve(ch.documentID);
+        for (auto& t : scene.tracks)
+        {
+            reserve(t.sequence);
+            for (auto& s : t.strips)
+                reserve(s.documentID);
+        }
+        return next;
+    }
+
+    // Run only at import/open boundaries. Undo snapshots already contain the authored players.
+    void SceneData::MigrateTimeline()
+    {
+        if (std::ranges::none_of(tracks, [](auto const& t) { return !t.sequence; }))
+            return;
+        uint64_t next = NextSceneID(*this);
+        uint64_t owner = 0;
+        for (int i : order)
+            if (nodes[i].parent < 0 &&
+                std::ranges::none_of(
+                    components, [&](auto& c) { return c.owner == nodes[i].documentID && c.type == "Timeline"; }))
+            {
+                owner = nodes[i].documentID;
+                break;
+            }
+        if (!owner)
+        {
+            owner = next++;
+            order.push_back(int(nodes.size()));
+            nodes.push_back({.name = "Timeline", .documentID = owner});
+        }
+        auto& player = components.emplace_back();
+        player.type = "Timeline";
+        player.owner = owner;
+        player.documentID = next++;
+        player.timeline.sequence = next;
+        for (auto& t : tracks)
+            if (!t.sequence)
+                t.sequence = next;
+    }
+
     void DocumentHistory::RemapForAppend(SceneData& scene)
     {
         std::unordered_map<uint64_t, uint64_t> ids;
@@ -150,15 +215,29 @@ namespace Editor
                         for (auto& item : items)
                             remap(Identity(item));
                     });
+        for (auto& node : scene.nodes)
+            remap(node.instanceRoot);
         for (auto& clip : scene.clips)
+        {
+            remap(clip.targetRoot);
             for (auto& ch : clip.channels)
                 remap(ch.documentID);
+        }
         for (auto& track : scene.tracks)
+        {
+            remap(track.sequence);
             for (auto& strip : track.strips)
                 remap(strip.documentID);
+        }
         for (auto& c : scene.components)
         {
             remap(c.owner);
+            remap(c.timeline.sequence);
+            for (auto& slot : c.timeline.slots)
+            {
+                remap(slot.source);
+                remap(slot.target);
+            }
             for (auto& f : c.fields)
                 remap(f.target);
         }
@@ -166,6 +245,9 @@ namespace Editor
 
     void CaptureDocument(SceneData& scene, uint64_t& nextID, DocumentImage& image, SectionMask fields)
     {
+        // Imported or migrated components can already hold IDs above the history cursor.
+        if (fields & (Fields(Section::Tracks) | Fields(Section::Components) | Fields(Section::Clips)))
+            nextID = std::max(nextID, NextSceneID(scene));
         auto identify = [&](uint64_t& id)
         {
             if (!id)
@@ -286,6 +368,7 @@ namespace Editor
                             read(section, i);
                         }
                     });
+        if (valid) scene.ShareClipKeys();
         for (auto const& item : scene.instances)
             scene.nextMotionID = std::max(scene.nextMotionID, item.motionID + 1);
         return valid;
@@ -316,11 +399,17 @@ namespace Editor
         {
             Reader reader{(forward ? c.after : c.before)->values};
             if (c.section == Section::Tracks)
+            {
+                scene.tracks[c.index].sequence = 0;
                 scene.tracks[c.index].strips.clear();
+            }
             if (c.section == Section::Volumes)
                 scene.volumes[c.index].grids.clear();
             if (c.section == Section::Components)
+            {
                 scene.components[c.index].fields.clear();
+                scene.components[c.index].timeline = {};
+            }
             Transfer(reader, c.section, scene, c.index);
             CHECK(reader.Done());
         }
@@ -333,10 +422,6 @@ namespace Editor
         current = {};
         cursor = saved = 0;
         nextID = nextRevision = 1;
-        // A deleted target may only survive as a binding. Never recycle that ID on reopen.
-        for (auto const& c : scene.components)
-            for (auto const& f : c.fields)
-                nextID = std::max(nextID, f.target + 1);
         CaptureDocument(scene, nextID, current, allFields);
     }
     bool DocumentHistory::Commit(SceneData& scene, String label, SectionMask fields)

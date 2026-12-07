@@ -32,6 +32,8 @@ namespace Editor
     {
         String revision;
         size_t defaultScene{};
+        std::vector<std::string> nodeKeys;
+        bool hasNodeKeys{};
         std::vector<ModelPart> parts;
         ModelPart const* Find(String const& id) const;
         ModelPart const* At(PartType type, size_t index) const;

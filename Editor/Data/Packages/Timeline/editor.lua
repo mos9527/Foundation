@@ -1,2 +1,4 @@
--- The native panel remains the editing surface during playback parity testing.
+require("foundation").component("Timeline", {})
 require("sequence")
+require("panel")
+require("properties")

@@ -5,18 +5,74 @@
 
 namespace Editor
 {
+    namespace
+    {
+        // Track order and strip ownership can both change on Undo, Redo or gesture cancellation.
+        struct TimelineSelection
+        {
+            uint64_t trackID{}, stripID{};
+
+            TimelineSelection(const SceneData& scene, int track, int strip)
+            {
+                if (size_t(track) < scene.tracks.size())
+                {
+                    auto& row = scene.tracks[track];
+                    trackID = row.documentID;
+                    if (size_t(strip) < row.strips.size())
+                        stripID = row.strips[strip].documentID;
+                }
+            }
+
+            void Restore(const SceneData& scene, int& track, int& strip) const
+            {
+                track = strip = -1;
+                if (!trackID)
+                    return;
+                for (int i = 0; i < int(scene.tracks.size()); ++i)
+                {
+                    auto& row = scene.tracks[i];
+                    if (row.documentID == trackID)
+                        track = i;
+                    if (!stripID)
+                        continue;
+                    auto found = std::ranges::find(row.strips, stripID, &Asset::Strip::documentID);
+                    if (found != row.strips.end())
+                    {
+                        track = i;
+                        strip = int(found - row.strips.begin());
+                        return;
+                    }
+                }
+            }
+        };
+    } // namespace
+
     void Workspace::ResetDocument(char const* path)
     {
         editLabel.clear();
         editFields = 0;
         scriptGesture = false;
+        animationEdit = PanelMount::Window;
         documentPath = path;
         distanceDrag.reset();
         gizmoStart.clear();
+        timelineChanged = true;
         history.Reset(*scene);
         UpdateDocumentTitle();
-        history.changed = [this](DocumentEdit const&, ChangeOrigin)
+        history.changed = [this](DocumentEdit const& edit, ChangeOrigin)
         {
+            timelineChanged = true;
+            if (std::ranges::any_of(edit.changes, [](auto& c) { return c.section == Section::Tracks; }))
+            {
+                if (size_t(track) >= scene->tracks.size())
+                    track = strip = -1;
+                else if (size_t(strip) >= scene->tracks[track].strips.size())
+                    strip = -1;
+                float duration = scene->Duration();
+                playhead = std::min(playhead, duration);
+                if (!solo && duration <= 0)
+                    playing = false;
+            }
             CheckLoadTargets(*scene);
             UpdateDocumentTitle();
             dirty = true;
@@ -43,6 +99,8 @@ namespace Editor
         }
         if (!editFields)
             editLabel = label;
+        if (fields & (Fields(Section::Tracks) | Fields(Section::Components) | Fields(Section::Clips)))
+            timelineChanged = true;
         editFields |= fields;
         dirty = true;
     }
@@ -92,6 +150,7 @@ namespace Editor
             history.Commit(*scene, std::move(editLabel), editFields);
         editFields = 0;
         scriptGesture = false;
+        animationEdit = PanelMount::Window;
     }
 
     void Workspace::CancelEdit()
@@ -100,6 +159,7 @@ namespace Editor
             return;
         editFields = 0;
         scriptGesture = false;
+        animationEdit = PanelMount::Window;
         gizmoStart.clear();
         distanceDrag.reset();
         RestoreDocument(history.Current(), 0);
@@ -111,7 +171,8 @@ namespace Editor
             suppressDrag = false;
         if (!editFields)
             return;
-        if (ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+        if ((animationEdit != PanelMount::Window && animationEditFrame != ImGui::GetFrameCount()) ||
+            ImGui::IsKeyPressed(ImGuiKey_Escape, false))
         {
             suppressDrag = ImGui::IsMouseDown(ImGuiMouseButton_Left);
             ImGuizmo::Enable(false);
@@ -260,8 +321,12 @@ namespace Editor
         if (cmd == DocumentCommand::Undo || cmd == DocumentCommand::Redo)
         {
             bool redo = cmd == DocumentCommand::Redo;
+            TimelineSelection selected(*scene, track, strip);
             if (ApplyPropertyEdit(*scene, *history.Step(redo), redo))
+            {
+                selected.Restore(*scene, track, strip);
                 history.Accept(redo);
+            }
             else
                 RestoreDocument(history.Destination(redo), redo ? 1 : -1);
             return;
@@ -350,9 +415,7 @@ namespace Editor
                 return it == live.end() ? -1 : it->second;
             });
         }
-        int nextTrack = remap(scene->tracks, data.tracks, track);
-        strip = nextTrack < 0 ? -1 : remap(scene->tracks[track].strips, data.tracks[nextTrack].strips, strip);
-        track = nextTrack;
+        TimelineSelection(*scene, track, strip).Restore(data, track, strip);
         clip = std::max(0, remap(scene->clips, data.clips, clip));
         if (data.clips.empty())
             solo = playing = false;
@@ -362,6 +425,7 @@ namespace Editor
         CancelPicks();
         data.nextMotionID = std::max(data.nextMotionID, scene->nextMotionID);
         data.assetFolder = scene->assetFolder;
+        timelineChanged = true;
         static_cast<SceneData&>(*scene) = std::move(data);
         dirty = true;
     }

@@ -133,6 +133,11 @@ namespace Editor
             for (auto& joint : skin.joints)
                 joint = nodes[joint];
 
+        const uint64_t anchor = out.nodes.empty() ? 0 : out.nodes.front().documentID;
+        for (auto& node : out.nodes)
+            if (!node.assetID.empty())
+                node.instanceRoot = anchor;
+
         std::vector<int> meshes(model.meshes.size(), -1);
         for (auto instance : model.instances)
         {
@@ -171,7 +176,9 @@ namespace Editor
             for (size_t i = 0; i < model.clips.size(); ++i)
             {
                 auto& clip = model.clips[i];
-                std::erase_if(clip.channels, [&](auto const& channel) { return nodes[channel.node] < 0; });
+                clip.targetRoot = anchor;
+                clip.filtered =
+                    std::erase_if(clip.channels, [&](auto const& channel) { return nodes[channel.node] < 0; }) != 0;
                 if (clip.channels.empty())
                     continue;
                 for (auto& channel : clip.channels)
@@ -188,6 +195,7 @@ namespace Editor
                     strip.clip = clips[strip.clip];
                 out.tracks.push_back(std::move(track));
             }
+            out.MigrateTimeline();
         }
         model = std::move(out);
         return true;

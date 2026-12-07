@@ -7,6 +7,7 @@ namespace Editor
 {
     namespace
     {
+        constexpr char playerType[] = "Foundation.Play.Timeline";
         constexpr char lightType[] = "Foundation.Play.Light";
         size_t LightIndex(lua_State* L)
         {
@@ -29,6 +30,19 @@ namespace Editor
             lua_pushcclosure(L, fn, 1);
             lua_setfield(L, -2, name);
         };
+        luaL_newmetatable(L, playerType);
+        lua_newtable(L);
+        for (auto method : {"play", "pause", "stop", "seek", "time", "playing", "duration"})
+        {
+            lua_pushvalue(L, 1);
+            lua_pushstring(L, method);
+            lua_pushcclosure(L, ControlTimeline, 2);
+            lua_setfield(L, -2, method);
+        }
+        lua_setfield(L, -2, "__index");
+        lua_pushstring(L, playerType);
+        lua_setfield(L, -2, "__metatable");
+        lua_pop(L, 1);
         luaL_newmetatable(L, lightType);
         lua_newtable(L);
         bind("get", GetPower);
@@ -45,9 +59,73 @@ namespace Editor
         bind("set_status", SetStatus);
         bind("on_tick", OnTick);
         bind("body", NodeBody);
+        bind("timeline", NodeTimeline);
         bind("bound_lights", BoundLights);
         InstallPhysics(L);
         lua_setfield(L, -2, "foundation");
+        return 0;
+    }
+
+    int PlaySession::NodeTimeline(lua_State* L)
+    {
+        auto owner = uint64_t(luaL_checkinteger(L, 1));
+        for (auto const& c : Host(L).world.components)
+            if (c.type == "Timeline" && c.owner == owner)
+            {
+                *static_cast<uint64_t*>(lua_newuserdatauv(L, sizeof(uint64_t), 0)) = c.documentID;
+                luaL_setmetatable(L, playerType);
+                return 1;
+            }
+        lua_pushnil(L);
+        lua_pushliteral(L, "Node has no Timeline component");
+        return 2;
+    }
+
+    int PlaySession::ControlTimeline(lua_State* L)
+    {
+        auto& host = Host(L);
+        auto id = *static_cast<uint64_t*>(luaL_checkudata(L, 1, playerType));
+        auto* clock = host.players.Find(id);
+        auto* player = host.world.Player(id);
+        if (!clock || !player)
+            return luaL_error(L, "Expired Timeline player");
+        std::string_view method(lua_tostring(L, lua_upvalueindex(2)));
+        if (method == "time")
+        {
+            lua_pushnumber(L, clock->time);
+            return 1;
+        }
+        if (method == "playing")
+        {
+            lua_pushboolean(L, clock->playing);
+            return 1;
+        }
+        if (method == "duration")
+        {
+            lua_pushnumber(L, clock->duration);
+            return 1;
+        }
+        if (method == "play")
+        {
+            if (clock->time >= clock->duration)
+                clock->time = 0;
+            clock->playing = clock->contributing = true;
+        }
+        else if (method == "pause")
+            clock->playing = false;
+        else if (method == "stop")
+        {
+            clock->playing = clock->contributing = false;
+            clock->time = std::min(player->timeline.offset, clock->duration);
+        }
+        else
+        {
+            double time = luaL_checknumber(L, 2);
+            luaL_argcheck(L, std::isfinite(time), 2, "expected finite time");
+            clock->time = std::clamp(time, 0., double(clock->duration));
+            clock->playing = false;
+            clock->contributing = true;
+        }
         return 0;
     }
 
@@ -202,18 +280,18 @@ namespace Editor
         return PublishTransforms(error);
     }
 
-    bool PlaySession::Evaluate(std::string& error)
+    bool PlaySession::Evaluate(std::string& error, double dt)
     {
         float time = std::min(clipStart + float(ticks * tickSeconds), clipEnd);
-        if (ticks && lastSample == time)
+        if (players.clocks.empty() && ticks && lastSample == time)
             return true;
-        if (timeline.Registered())
+        if (world.clips.empty())
         {
-            if (!timeline.Evaluate(timelineVM, world, time, soloClip, error))
-                return false;
+            world.SamplePose({});
+            world.PropagateTransforms();
         }
-        else
-            world.Evaluate(time, soloClip);
+        else if (!timeline.Evaluate(timelineVM, world, time, soloClip, error, &players, dt))
+            return false;
         lastSample = time;
         needsPublish = true;
         return true;
@@ -232,7 +310,9 @@ namespace Editor
             error = "Could not instantiate the Play scene";
             return false;
         }
-        if (world.tracks.empty() && !world.clips.empty())
+        world.MigrateTimeline();
+        players.Sync(world, false);
+        if (world.AuditionOnOpen())
         {
             soloClip = 0;
             clipStart = world.clips.front().start;
@@ -240,8 +320,13 @@ namespace Editor
         }
         else
             clipEnd = world.Duration();
-        if (!world.clips.empty() && !packageRoot.empty())
+        if (!world.clips.empty())
         {
+            if (packageRoot.empty())
+            {
+                error = "Animated Play sessions require the Timeline package";
+                return false;
+            }
             auto path = (packageRoot / "Timeline" / "sequence.lua").u8string();
             if (!timelineVM.Open(reinterpret_cast<const char*>(path.c_str()), TimelineEvaluator::Install, &timeline,
                                  error))
@@ -294,6 +379,7 @@ namespace Editor
         }
         if (!StartBehaviours(library, error))
             return false;
+        if (!players.clocks.empty() && !Evaluate(error)) return false;
         if (physics)
             physics->OptimizeBroadPhase();
         started = true;
@@ -328,7 +414,7 @@ namespace Editor
             for (auto& instance : instances)
                 if (!Callback(instance, "fixed_update", error, tickSeconds))
                     return false;
-            if (!world.clips.empty() && !Evaluate(error))
+            if (!world.clips.empty() && !Evaluate(error, tickSeconds))
                 return false;
             if (physics)
             {

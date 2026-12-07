@@ -10,6 +10,7 @@ namespace Editor
 {
     namespace
     {
+        constexpr char animationType[] = "foundation.editor.animation";
         constexpr char selectionType[] = "foundation.selection", documentType[] = "foundation.document",
                        lightType[] = "foundation.Light", txType[] = "foundation.transaction",
                        uiType[] = "foundation.ui", gizmoType[] = "foundation.gizmo", objectType[] = "foundation.object",
@@ -34,6 +35,7 @@ namespace Editor
         {
             Command,
             Panel,
+            ImmediatePanel,
             Gizmo,
             Inspector
         };
@@ -239,7 +241,15 @@ namespace Editor
         }
         static int Play(lua_State* L)
         {
-            Transport(L, true).playing = true;
+            auto& t = Transport(L, true);
+            t.contributing = t.playing = true;
+            return 0;
+        }
+        static int Stop(lua_State* L)
+        {
+            auto& t = Transport(L, true);
+            t.time = std::clamp(t.rewind, t.begin, t.end);
+            t.playing = t.contributing = false;
             return 0;
         }
         static int Pause(lua_State* L)
@@ -259,6 +269,30 @@ namespace Editor
             luaL_argcheck(L, std::isfinite(seconds), 2, "expected finite seconds");
             transport.Seek(seconds);
             return 0;
+        }
+        static int Range(lua_State* L)
+        {
+            auto& state = Transport(L, false);
+            lua_pushnumber(L, state.begin);
+            lua_pushnumber(L, state.end);
+            return 2;
+        }
+        static int Playing(lua_State* L)
+        {
+            lua_pushboolean(L, Transport(L, false).playing);
+            return 1;
+        }
+        static int Looping(lua_State* L)
+        {
+            bool set = !lua_isnoneornil(L, 2);
+            auto& state = Transport(L, set);
+            if (set)
+            {
+                luaL_checktype(L, 2, LUA_TBOOLEAN);
+                state.looping = lua_toboolean(L, 2);
+            }
+            lua_pushboolean(L, state.looping);
+            return 1;
         }
         static int ReadLight(lua_State* L)
         {
@@ -373,10 +407,12 @@ namespace Editor
         static int EditDocument(lua_State* L)
         {
             auto& host = Active(L, documentType);
-            if (host.drawing || host.overlay)
+            if (host.drawing || host.overlay || host.context->animation)
                 return luaL_error(L, "run document edits from a command");
             if (host.context->readOnly)
-                return luaL_error(L, "Stop Play to edit the authored document");
+                return luaL_error(L,
+                                  host.immediate ? "document is read-only during this panel callback"
+                                                 : "Stop Play to edit the authored document");
             if (host.transaction)
                 return luaL_error(L, "a document edit is already active");
             const char* label = Name(L, 2);
@@ -560,7 +596,7 @@ namespace Editor
             if (behaviour && (!host.context->library || !lua_isstring(L, 4)))
                 return luaL_error(L, "LuaBehaviour requires a project script asset ID");
             if (schema == host.schemas.end() && !behaviour && !IsCollider(type) &&
-                std::string_view(type) != "RigidBody")
+                std::string_view(type) != "RigidBody" && std::string_view(type) != "Timeline")
                 return luaL_error(L, "undeclared component '%s'", type);
             bool ok = true;
             {
@@ -573,7 +609,12 @@ namespace Editor
                         lua_pushstring(L, error.c_str());
                 }
                 else
-                    added = schema == host.schemas.end() ? PhysicsComponent(type) : *schema;
+                {
+                    if (std::string_view(type) == "Timeline")
+                        added.type = type;
+                    else
+                        added = schema == host.schemas.end() ? PhysicsComponent(type) : *schema;
+                }
                 if (ok)
                     host.edits.back().added.push_back(std::move(added));
             }
@@ -582,6 +623,8 @@ namespace Editor
             auto& c = host.edits.back().added.back();
             c.owner = owner;
             c.documentID = host.history->AllocateID();
+            if (c.type == "Timeline")
+                c.timeline.sequence = host.history->AllocateID();
             Push(L, componentType, DocumentRef{host.context->generation, c.documentID});
             return 1;
         }
@@ -619,7 +662,8 @@ namespace Editor
             {
                 if (type == ScriptFieldType::Mesh && uint64_t(index) <= scene.meshes.size())
                     return scene.meshes[size_t(index - 1)].documentID;
-                if (type == ScriptFieldType::Clip && uint64_t(index) <= scene.clips.size())
+                if (type == ScriptFieldType::Clip && uint64_t(index) <= scene.clips.size() &&
+                    scene.clips[size_t(index - 1)].issue.empty())
                     return scene.clips[size_t(index - 1)].documentID;
             }
             return 0;
@@ -628,6 +672,8 @@ namespace Editor
         {
             hint = type == ScriptFieldType::Mesh ? ResolveIndex(scene.meshes, id, hint)
                                                  : ResolveIndex(scene.clips, id, hint);
+            if (type == ScriptFieldType::Clip && hint >= 0 && !scene.clips[hint].issue.empty())
+                return 0;
             return hint + 1;
         }
         static int Asset(lua_State* L)
@@ -762,6 +808,15 @@ namespace Editor
             host.edits.back().fields.push_back({c.documentID, std::move(value)});
             return 0;
         }
+        template <auto method>
+        static int Animation(lua_State* L)
+        {
+            auto& host = Active(L, animationType);
+            if (!host.immediate || !host.context->animation || host.transaction)
+                return luaL_error(L, "animation access requires a mounted panel outside a document transaction");
+            return method(L, *host.context);
+        }
+
         static int Register(lua_State* L)
         {
             auto& host = Host(L);
@@ -779,6 +834,33 @@ namespace Editor
                 lua_getfield(L, 4, "add_menu");
                 if (!lua_isnil(L, -1))
                     menu = Name(L, -1);
+            }
+            bool open = false, menuBar = false;
+            PanelMount mount{};
+            if (kind == ImmediatePanel && !lua_isnoneornil(L, 4))
+            {
+                luaL_checktype(L, 4, LUA_TTABLE);
+                lua_getfield(L, 4, "open");
+                open = lua_toboolean(L, -1);
+                lua_getfield(L, 4, "menu_bar");
+                menuBar = lua_toboolean(L, -1);
+                lua_getfield(L, 4, "mount");
+                if (!lua_isnil(L, -1))
+                {
+                    const char* slot = Name(L, -1);
+                    if (!host.timeline)
+                        return luaL_error(L, "only the bundled Timeline owns animation mounts");
+                    if (!std::strcmp(slot, "timeline"))
+                        mount = PanelMount::Timeline;
+                    else if (!std::strcmp(slot, "animation_properties"))
+                        mount = PanelMount::AnimationProperties;
+                    else
+                        return luaL_error(L, "unknown animation mount '%s'", slot);
+                    for (auto& panel : host.panels)
+                        if (panel.mount == mount)
+                            return luaL_error(L, "duplicate animation mount '%s'", slot);
+                    open = true;
+                }
             }
             if (kind == Inspector)
             {
@@ -801,8 +883,12 @@ namespace Editor
                 host.inspectors.push_back({{id, title, ref}, tag});
             else if (kind == Gizmo)
                 host.gizmos.push_back({{id, title, ref}, false});
-            else if (kind == Panel)
-                host.panels.push_back({{id, title, ref}, false});
+            else if (kind == Panel || kind == ImmediatePanel)
+            {
+                auto& panel =
+                    host.panels.emplace_back(ScriptPanel{{id, title, ref}, open, kind == ImmediatePanel, mount});
+                panel.menuBar = menuBar;
+            }
             else
                 host.commands.push_back({{id, title, ref}, menu});
             return 0;
@@ -824,6 +910,12 @@ namespace Editor
             lua_pushcfunction(L, Print);
             lua_setglobal(L, "print");
             static const luaL_Reg
+                animation[] = {{"snapshot", Animation<TimelineView::Snapshot>},
+                               {"channels", Animation<TimelineView::Channels>},
+                               {"select", Animation<TimelineView::Select>},
+                               {"edit", Animation<TimelineView::Write>},
+                               {"skeleton", Animation<TimelineView::Skeleton>},
+                               {}},
                 selection[] = {{"component", Component}, {"position", Position}, {}},
                 document[] = {{"edit", EditDocument}, {"nodes", Nodes}, {"asset", Asset}, {}},
                 light[] = {{"get", ReadLight}, {"node", LightNode}, {}}, component[] = {{"get", GetField}, {}},
@@ -831,10 +923,15 @@ namespace Editor
                 tx[] = {{"get", Get}, {"set", Set}, {"create_node", CreateNode}, {"add_component", AddComponent}, {}},
                 object[] = {{"child_with_tag", ChildWithTag}, {"component", ObjectComponent}, {}},
                 services[] = {{"find", FindService}, {}},
-                transport[] = {{"time", Time}, {"seek", Seek}, {"play", Play}, {"pause", Pause}, {}},
-                ui[] = {{"text", Text}, {"command", CommandButton}, {"property", PropertyControl},
-                        {"distance_slider", DistanceControl}, {}},
+                transport[] = {{"time", Time},   {"seek", Seek},       {"play", Play},       {"pause", Pause}, {"stop", Stop},
+                               {"range", Range}, {"playing", Playing}, {"looping", Looping}, {}},
+                ui[] = {{"text", Text},
+                        {"command", CommandButton},
+                        {"property", PropertyControl},
+                        {"distance_slider", DistanceControl},
+                        {}},
                 gizmo[] = {{"polyline", Polyline}, {}};
+            Type(L, animationType, animation);
             Type(L, selectionType, selection);
             Type(L, documentType, document);
             Type(L, lightType, light);
@@ -852,19 +949,33 @@ namespace Editor
             lua_setfield(L, -2, "component");
             lua_setfield(L, -2, "foundation");
             lua_newtable(L);
-            constexpr const char* registrations[] = {"command", "panel", "gizmo", "inspector"};
-            for (size_t i = 0; i < std::size(registrations); ++i)
+            auto registration = [&](const char* name, Registration kind)
             {
-                lua_pushinteger(L, i);
+                lua_pushinteger(L, kind);
                 lua_pushcclosure(L, Register, 1);
-                lua_setfield(L, -2, registrations[i]);
-            }
+                lua_setfield(L, -2, name);
+            };
+            registration("command", Command);
+            registration("panel", Panel);
+            registration("gizmo", Gizmo);
+            registration("inspector", Inspector);
             lua_setfield(L, -2, "foundation.editor");
+            ImmediateUI::Install(L);
+            lua_newtable(L);
+            registration("panel", ImmediatePanel);
+            lua_setfield(L, -2, "foundation.editor.ui");
             return 0;
         }
         static void PushContext(lua_State* L, ScriptPackage& host)
         {
             lua_createtable(L, 0, 4);
+            if (host.context->animation)
+            {
+                Push(L, animationType, host.invocation);
+                lua_setfield(L, -2, "animation");
+            }
+            lua_pushboolean(L, host.context->readOnly);
+            lua_setfield(L, -2, "read_only");
             Push(L, servicesType, host.invocation);
             lua_setfield(L, -2, "services");
             int selected = host.context->selected;
@@ -882,11 +993,13 @@ namespace Editor
         {
             auto& host = Host(L);
             PushContext(L, host);
+            if (host.immediate)
+                host.immediate->Push(L, *host.context);
             if (host.drawing)
                 Push(L, uiType, host.invocation);
             if (host.overlay)
                 Push(L, gizmoType, host.invocation);
-            lua_call(L, host.drawing || host.overlay ? 2 : 1, 0);
+            lua_call(L, host.drawing || host.overlay || host.immediate ? 2 : 1, 0);
             return 0;
         }
         static int Console(lua_State* L)
@@ -986,6 +1099,13 @@ namespace Editor
             error = "Timeline package did not register a sequence evaluator";
             return false;
         }
+        if (timeline)
+            for (auto mount : {PanelMount::Timeline, PanelMount::AnimationProperties})
+                if (std::ranges::find(next->panels, mount, &ScriptPanel::mount) == next->panels.end())
+                {
+                    error = "Timeline package must register both Timeline and Animation properties panels";
+                    return false;
+                }
         next->registering = false;
         next->RestorePanels(active.get());
         active = std::move(next);
@@ -1110,8 +1230,22 @@ namespace Editor
         }
         edits.clear();
         ctx.transport = staged.transport;
+        ctx.animation = staged.animation;
         return true;
     }
+    bool ScriptPackage::DrawImmediate(size_t index, ScriptContext& ctx, DocumentHistory& history, std::string& error,
+                                      int* createdRoot)
+    {
+        auto& panel = panels.at(index);
+        CHECK(panel.immediate);
+        immediate = &panel.ui;
+        lua_rawgeti(vm.State(), LUA_REGISTRYINDEX, panel.callback);
+        bool ok = RunChunk(Bindings::Dispatch, panel.id.c_str(), ctx, history, error, createdRoot);
+        immediate->Finish(ok);
+        immediate = nullptr;
+        return ok;
+    }
+
     bool ScriptPackage::Describe(size_t panel, ScriptContext ctx, std::vector<PanelItem>& items, std::string& error)
     {
         return DescribeUI(panels.at(panel), ctx, items, error);
@@ -1163,11 +1297,12 @@ namespace Editor
         return error.empty();
     }
 
-    bool ScriptPackage::EvaluateTimeline(SceneData& scene, float time, int soloClip, std::string& error)
+    bool ScriptPackage::EvaluateTimeline(SceneData& scene, float time, int soloClip, std::string& error,
+                                         TimelinePlayers* players, double dt)
     {
         if (!timeline || timelineFaulted)
             return false;
-        timelineFaulted = !timeline->Evaluate(vm, scene, time, soloClip, error);
+        timelineFaulted = !timeline->Evaluate(vm, scene, time, soloClip, error, players, dt);
         return !timelineFaulted;
     }
 
@@ -1210,16 +1345,20 @@ namespace Editor
         return true;
     }
 
-    void ScriptHost::Evaluate(SceneData& scene, float time, int soloClip)
+    bool ScriptHost::Evaluate(SceneData& scene, float time, int soloClip, TimelinePlayers* players, double dt)
     {
-        if (auto* package = Find(PackageID::Timeline); package && !scene.clips.empty())
+        if (!scene.clips.empty())
         {
+            auto* package = Find(PackageID::Timeline);
             std::string error;
-            if (package->EvaluateTimeline(scene, time, soloClip, error))
-                return;
+            if (package && package->EvaluateTimeline(scene, time, soloClip, error, players, dt))
+                return true;
             if (!error.empty())
-                LOG(Editor, LogError, "Timeline evaluation failed, using native playback until reload: {}", error);
+                LOG(Editor, LogError, "Timeline preview stopped: {}", error);
         }
-        scene.Evaluate(time, soloClip);
+        // Keep authored transforms editable even when the Lua scheduler is unavailable.
+        scene.SamplePose({});
+        scene.PropagateTransforms();
+        return scene.clips.empty();
     }
 } // namespace Editor

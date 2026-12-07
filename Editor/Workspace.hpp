@@ -40,7 +40,7 @@ namespace Editor
     };
     struct ViewportOverlays
     {
-        bool gizmos{true}, bones{true}, showGrid{true};
+        bool gizmos{true}, bones{}, showGrid{true};
         bool showLights{true}, showCameras{true}, showVolumes{true}, showLightBVH{}, showScriptGizmos{true};
         int operation{};
     };
@@ -144,6 +144,11 @@ namespace Editor
         void DrawAttachments(uint64_t owner);
         void OpenScriptSource(ProjectAsset const& asset);
         int DrawScriptItems(const ScriptPackage& package, std::span<const PanelItem> items);
+        TimelinePlayers previewPlayers;
+        uint64_t timelinePlayer{};
+        bool timelinePinned{}, timelineChanged{true};
+        void SyncTimeline();
+        void FocusTimeline(uint64_t player);
         TimelineTransport PreviewTransport() const;
         void ApplyTransport(const TimelineTransport& transport);
         ScriptContext ScriptState() const;
@@ -214,7 +219,6 @@ namespace Editor
         void UnloadScene();
         void CreateEmptyScene();
         void ConfigureViews(bool append);
-        static constexpr int poseView = 0;
         static constexpr int gameView = -2;
         int ActiveView() const { return GameTab() ? gameView : focused; }
         CameraView& View(int id) { return id == gameView ? game->view : views.at(id); }
@@ -230,7 +234,6 @@ namespace Editor
         } panes;
         int nextView{2};
         SceneIconAtlas sceneIcons;
-        int renderFocus{1};
         bool autoSyncCameras{};
         Optional<CameraFraming> syncedFraming;
         bool settleHistory{};
@@ -238,7 +241,7 @@ namespace Editor
         std::vector<uint32_t> selectionMask;
         int focused{1}, track{-1}, strip{-1}, clip{};
         float playhead{}, clipTime{};
-        bool animation{}, solo{}, playing{}, loop{true}, dirty{true}, running{true}, resize{};
+        bool solo{}, playing{}, loop{true}, dirty{true}, running{true}, resize{};
         bool palette{};
         int selectedPass{-1}, activeMaterial{-1};
         bool resetLayout{};
@@ -250,7 +253,7 @@ namespace Editor
         double renderStart{}, renderElapsed{};
         PropertiesTab propertiesTab{PropertiesTab::Render};
         int pinnedView{-1};
-        bool inspectorAnimation{};
+        bool timelineOpen{true}, focusTimeline{};
         Array<char, 96> propertySearch{};
         PhysicalLens const* editingLens{}; // Active DoF control in the current UI frame.
         ImVec2 relativeMotion{};
@@ -288,6 +291,9 @@ namespace Editor
         void Inspect(PropertiesTab tab);
         void DrawGraph();
         void DrawTimeline();
+        void DrawAnimationMount(PanelMount mount);
+        PanelMount animationEdit{};
+        int animationEditFrame{-1};
         void DrawPalette();
         void CancelPicks();
         void SelectNode(int node);

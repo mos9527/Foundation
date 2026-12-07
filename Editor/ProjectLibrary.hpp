@@ -66,6 +66,9 @@ namespace Editor
         bool Model(ProjectAsset const& asset, SceneData& data, JobSystem* workers, std::atomic_bool const& cancel,
                    String& error, bool force = false, String const* selection = nullptr);
         static bool AssignMaterial(SceneData& scene, uint64_t slotID, SceneData& material, DocumentHistory& history);
+        static bool BindClip(SceneData& scene, SceneData const& model, String const& part, uint64_t root,
+                             uint64_t replace, String& error);
+        static bool RefreshClips(SceneData& scene, SceneData const& model, String const& id);
         static bool UpdateModel(SceneData& scene, SceneData const& model, String const& id);
         static String Text(std::filesystem::path const& path);
 

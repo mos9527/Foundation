@@ -82,20 +82,12 @@ namespace Editor
         struct Sections
         {
             const char* query;
-            bool readOnly{}, found{}, inSection{}, disabledControls{};
-
-            void EnableControls()
-            {
-                if (disabledControls)
-                    ImGui::EndDisabled();
-                disabledControls = false;
-            }
+            bool found{}, inSection{};
 
             void EndSection()
             {
                 if (inSection)
                 {
-                    EnableControls();
                     ImGui::EndChild();
                     inSection = false;
                 }
@@ -134,7 +126,7 @@ namespace Editor
                     return false;
                 if (enabled)
                 {
-                    ImGui::BeginDisabled(lockToggle || readOnly);
+                    ImGui::BeginDisabled(lockToggle);
                     ImGui::Checkbox("##enabled", enabled);
                     ImGui::EndDisabled();
                     if (lockToggle)
@@ -148,9 +140,6 @@ namespace Editor
                 ImGui::PushStyleColor(ImGuiCol_Header, ImGui::GetStyleColorVec4(ImGuiCol_TableHeaderBg));
                 bool open = ImGui::CollapsingHeader(name, initiallyOpen ? ImGuiTreeNodeFlags_DefaultOpen : 0);
                 ImGui::PopStyleColor();
-                disabledControls = open && readOnly;
-                if (disabledControls)
-                    ImGui::BeginDisabled();
                 return open;
             }
         };
@@ -880,8 +869,7 @@ namespace Editor
                 ImGui::Checkbox("Camera gizmos", &w.showCameras);
                 ImGui::Checkbox("Volume bounds", &w.showVolumes);
                 ImGui::Checkbox("Light BVH bounds", &w.showLightBVH);
-                if (w.animation)
-                    ImGui::Checkbox("Skeleton overlay", &w.bones);
+                ImGui::Checkbox("Skeleton overlay", &w.bones);
             }
         }
 
@@ -1200,7 +1188,6 @@ namespace Editor
             bool body = w.game && w.game->session.HasBody(selected);
             if (w.game && !body && sections.Show("World transform", "position rotation scale", false))
             {
-                sections.EnableControls();
                 auto world = n.OriginWorld();
                 auto vectorRow = [](const char* label, float3 value)
                 {
@@ -1342,7 +1329,6 @@ namespace Editor
                 if (ImGui::Checkbox("Visible", &visible))
                     w.SetRowVisibility(row, mixed || visible);
                 ImGui::PopItemFlag();
-                sections.EnableControls();
                 if (ImGui::Button("Frame selected"))
                     w.FrameSelected();
                 ImGui::BeginDisabled(!w.CanAlignSelectedToView());
@@ -1352,83 +1338,6 @@ namespace Editor
             }
             if (sections.Show("Components", "physics collider rigid body lua behaviour script"))
                 w.DrawAttachments(n.documentID);
-        }
-
-        void AnimationProperties(Workspace& w, Sections& sections)
-        {
-            const int sourceClip = w.game ? w.game->session.SampledClip() : (w.solo ? w.clip : -1);
-            if (sourceClip >= 0 && !w.scene->clips.empty())
-            {
-                auto const& c = w.scene->clips[sourceClip];
-                if (sections.Show("Source clip", "animation glTF index duration channels"))
-                {
-                    UI::Property("Animation");
-                    ImGui::TextUnformatted(c.name.c_str());
-                    UI::Property("glTF index");
-                    ImGui::Text("animations[%d]", sourceClip);
-                    UI::Property("Duration");
-                    ImGui::Text("%.2f s", c.end - c.start);
-                    UI::Property("Channels");
-                    ImGui::Text("%zu", c.channels.size());
-                }
-                if (sections.Show("Preview", "time skeleton overlay"))
-                {
-                    UI::Property("Time");
-                    if (w.game)
-                        ImGui::Text("%.3f s", w.game->session.SampleTime());
-                    else
-                        w.dirty |= ImGui::SliderFloat("##time", &w.clipTime, c.start, c.end, "%.2f s");
-                    ImGui::Checkbox("Skeleton overlay", &w.bones);
-                }
-            }
-            else if (w.track >= 0 && w.strip >= 0)
-            {
-                auto& tr = w.scene->tracks[w.track];
-                auto& s = tr.strips[w.strip];
-                if (sections.Show("Source clip", "animation glTF index track"))
-                {
-                    UI::Property("Animation");
-                    ImGui::TextUnformatted(w.scene->clips[s.clip].name.c_str());
-                    UI::Property("glTF index");
-                    ImGui::Text("animations[%d]", s.clip);
-                    UI::Property("Track");
-                    ImGui::TextUnformatted(tr.name.c_str());
-                }
-                if (sections.Show("Strip timing", "strip start end clip start end time scale cyclic loop"))
-                {
-                    UI::Property("Strip start");
-                    w.EditValue(ImGui::DragFloat("##stripStart", &s.start, .01f, 0, 0, "%.2f s"), "Edit Timeline Strip",
-                                Section::Tracks);
-                    UI::Property("Strip end");
-                    w.EditValue(ImGui::DragFloat("##stripEnd", &s.end, .01f, 0, 0, "%.2f s"), "Edit Timeline Strip",
-                                Section::Tracks);
-                    s.end = std::max(s.start, s.end);
-                    UI::Property("Clip start");
-                    w.EditValue(ImGui::DragFloat("##clipStart", &s.clipStart, .01f, 0, 0, "%.2f s"),
-                                "Edit Timeline Strip", Section::Tracks);
-                    UI::Property("Clip end");
-                    w.EditValue(ImGui::DragFloat("##clipEnd", &s.clipEnd, .01f, 0, 0, "%.2f s"), "Edit Timeline Strip",
-                                Section::Tracks);
-                    s.clipEnd = std::max(s.clipEnd, s.clipStart + .0001f);
-                    UI::Property("Time scale");
-                    w.EditValue(
-                        ImGui::DragFloat("##rate", &s.rate, .01f, .001f, 100.f, "%.2fx", ImGuiSliderFlags_AlwaysClamp),
-                        "Edit Timeline Strip", Section::Tracks);
-                    w.EditValue(ImGui::Checkbox("Cyclic", &s.cyclic), "Edit Timeline Strip", Section::Tracks);
-                }
-                if (sections.Show("Blending", "mode replace influence"))
-                {
-                    UI::Property("Mode");
-                    ImGui::TextUnformatted("Replace");
-                    UI::Property("Influence");
-                    w.EditValue(ImGui::SliderFloat("##influence", &s.influence, 0, 1), "Edit Timeline Strip",
-                                Section::Tracks);
-                }
-                if (sections.Show("Skin preview", "skeleton overlay"))
-                    ImGui::Checkbox("Skeleton overlay", &w.bones);
-            }
-            else
-                ImGui::TextDisabled("Select an NLA strip or source clip.");
         }
     } // namespace
 
@@ -1440,12 +1349,6 @@ namespace Editor
 
     void Workspace::DrawInspector()
     {
-        if (inspectorAnimation != animation)
-        {
-            if (!game)
-                Inspect(animation ? PropertiesTab::Animation : PropertiesTab::Render);
-            inspectorAnimation = animation;
-        }
         if (!UI::BeginPanel("Inspector"))
         {
             ImGui::End();
@@ -1521,7 +1424,7 @@ namespace Editor
             ImGui::PushID(propertySearch[0] ? "filtered" : "all sections");
             ImGui::PushID(game ? "Play session" : "Document");
             ImGui::BeginDisabled(game && still);
-            Sections sections{propertySearch.data(), game && propertiesTab == PropertiesTab::Animation};
+            Sections sections{propertySearch.data()};
             switch (propertiesTab)
             {
             case PropertiesTab::Asset:
@@ -1546,7 +1449,8 @@ namespace Editor
                 MaterialProperties(*this, sections, true);
                 break;
             case PropertiesTab::Animation:
-                AnimationProperties(*this, sections);
+                DrawAnimationMount(PanelMount::AnimationProperties);
+                sections.found = true;
                 break;
             }
             sections.EndSection();

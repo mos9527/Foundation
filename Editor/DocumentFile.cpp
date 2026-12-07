@@ -54,7 +54,7 @@ namespace Editor
             return i >= 0 && uint64_t(i) < collection.size();
         }
 
-        bool ReferencesValid(SceneData const& s)
+        bool ReferencesValid(SceneData const& s, bool resolving = false)
         {
             std::vector<bool> live(s.nodes.size());
             for (int i : s.order)
@@ -127,15 +127,23 @@ namespace Editor
                     return false;
             for (auto const& c : s.clips)
                 for (auto const& ch : c.channels)
-                    if (!active(ch.node) || ch.times.empty() || !std::is_sorted(ch.times.begin(), ch.times.end()) ||
-                        unsigned(ch.path) > unsigned(ChannelPath::Scale) ||
-                        unsigned(ch.interpolation) > unsigned(Interpolation::Cubic) ||
-                        ch.values.size() != ch.times.size() * (ch.interpolation == Interpolation::Cubic ? 3 : 1))
+                    if (resolving && !c.assetID.empty() && c.targetRoot)
+                        continue;
+                    else if (!active(ch.node) || !ch.keys || ch.keys->times.empty() ||
+                             !std::is_sorted(ch.keys->times.begin(), ch.keys->times.end()) ||
+                             unsigned(ch.path) > unsigned(ChannelPath::Scale) ||
+                             unsigned(ch.interpolation) > unsigned(Interpolation::Cubic) ||
+                             ch.keys->values.size() !=
+                                 ch.keys->times.size() * (ch.interpolation == Interpolation::Cubic ? 3 : 1))
                         return false;
             for (auto const& t : s.tracks)
+            {
+                if (t.sequence >= UINT64_MAX - 1)
+                    return false;
                 for (auto const& strip : t.strips)
                     if (!In(strip.clip, s.clips))
                         return false;
+            }
             if (s.components.empty())
                 return true;
             std::unordered_map<uint64_t, std::unordered_set<StringView>> owners;
@@ -144,6 +152,18 @@ namespace Editor
                 if (c.type.empty() || c.type == "Light" || c.type.find('\0') != String::npos ||
                     (!owners[c.owner].insert(c.type).second && c.type != "LuaBehaviour"))
                     return false;
+                if (c.type == "Timeline")
+                {
+                    auto const& p = c.timeline;
+                    if (!p.sequence || p.sequence >= UINT64_MAX - 1 || !std::isfinite(p.speed) || p.speed <= 0 ||
+                        !std::isfinite(p.offset) || p.offset < 0)
+                        return false;
+                    std::unordered_set<uint64_t> sources;
+                    for (auto const& slot : p.slots)
+                        if (!slot.source || slot.source >= UINT64_MAX - 1 || slot.target >= UINT64_MAX - 1 ||
+                            !sources.insert(slot.source).second)
+                            return false;
+                }
                 std::unordered_set<StringView> names;
                 for (const auto& f : c.fields)
                     if (f.name.empty() || f.name.find('\0') != String::npos || f.text.find('\0') != String::npos ||
@@ -195,6 +215,32 @@ namespace Editor
                 error = "Cannot cook invalid scene records.";
                 return false;
             }
+            if (!scene.BakeTimelineSlots(error))
+                return false;
+            for (auto const& track : scene.tracks)
+                if (!track.sequence)
+                    for (auto const& strip : track.strips)
+                        if (auto const& clip = scene.clips[strip.clip]; !clip.issue.empty())
+                        {
+                            error = Format("Cannot cook track '{}': {}", track.name, clip.issue);
+                            return false;
+                        }
+            for (auto const& component : scene.components)
+                for (auto const& field : component.fields)
+                    if (field.type == ScriptFieldType::Clip)
+                        for (auto const& clip : scene.clips)
+                            if (clip.documentID == field.target && !clip.issue.empty())
+                            {
+                                error = Format("Cannot cook field '{}': {}", field.name, clip.issue);
+                                return false;
+                            }
+            for (auto& node : scene.nodes)
+                node.assetID.clear();
+            for (auto& clip : scene.clips)
+            {
+                clip.assetID.clear();
+                clip.part.clear();
+            }
             for (auto& mesh : scene.meshes)
             {
                 auto& streams = usage[mesh.source.get()];
@@ -237,7 +283,7 @@ namespace Editor
             scene.environmentAsset.clear();
             CaptureDocument(scene, next, runtime,
                             Fields(Section::Textures) | Fields(Section::Meshes) | Fields(Section::Settings) |
-                                Fields(Section::Components));
+                                Fields(Section::Components) | Fields(Section::Nodes) | Fields(Section::Clips));
         }
         // Publish in one rename so a write or close failure preserves the previous file.
         String temp = Format("{}.{}-{}.tmp", path, SDL_GetTicksNS(), SDL_rand_bits());
@@ -280,7 +326,8 @@ namespace Editor
         {
             bool runtimeResources = cooked &&
                 (section == size_t(Section::Textures) || section == size_t(Section::Meshes) ||
-                 section == size_t(Section::Settings) || section == size_t(Section::Components));
+                 section == size_t(Section::Settings) || section == size_t(Section::Components) ||
+                 section == size_t(Section::Nodes) || section == size_t(Section::Clips));
             auto const& group = runtimeResources ? runtime[section] : image[section];
             number(uint64_t(group.size()));
             for (auto const& row : group)
@@ -634,9 +681,55 @@ namespace Editor
             }
         }
         SceneData decoded;
-        if (!DecodeDocument(image, decoded) || !ReferencesValid(decoded))
+        if (!DecodeDocument(image, decoded) || !ReferencesValid(decoded, bool(library)))
             return false;
-        for (auto const& [id, model] : models) ProjectLibrary::UpdateModel(decoded, model, id);
+        for (auto const& c : decoded.clips)
+            for (auto const& ch : c.channels)
+                if (!uniqueID(ch.documentID))
+                    return false;
+        for (auto const& t : decoded.tracks)
+            for (auto const& s : t.strips)
+                if (!uniqueID(s.documentID))
+                    return false;
+        if (library)
+        {
+            // Animation-only sources need resolution even when no mesh refers to them.
+            for (auto& clip : decoded.clips)
+            {
+                if (clip.assetID.empty() || !clip.targetRoot || models.contains(clip.assetID))
+                    continue;
+                auto asset = library->Find(clip.assetID);
+                if (!asset || asset->type != AssetType::Model)
+                {
+                    clip.channels.clear();
+                    clip.issue = Format("Missing source for '{}'. Relink it in Assets.", clip.name);
+                }
+                else if (!resolveModel(clip.assetID))
+                    return false;
+            }
+            for (auto const& [id, model] : models)
+                ProjectLibrary::UpdateModel(decoded, model, id);
+            if (!ReferencesValid(decoded))
+                return false;
+            uint64_t next = 1;
+            for (auto id : ids)
+                next = std::max(next, id + 1);
+            for (auto& track : decoded.tracks)
+                next = std::max(next, track.sequence + 1);
+            for (auto& c : decoded.components)
+                next = std::max(next, c.timeline.sequence + 1);
+            for (auto const& component : decoded.components)
+                for (auto const& field : component.fields)
+                    next = std::max(next, field.target + 1);
+            for (auto& clip : decoded.clips)
+                for (auto& ch : clip.channels)
+                    if (!ch.documentID)
+                    {
+                        if (next >= UINT64_MAX - 1)
+                            return false;
+                        ch.documentID = next++;
+                    }
+        }
         for (auto& t : decoded.textures)
             if (auto it = linkedTextures.find(t.image.get()); it != linkedTextures.end())
             {
@@ -655,14 +748,7 @@ namespace Editor
                         return false;
                 }
             }
-        for (auto const& c : decoded.clips)
-            for (auto const& ch : c.channels)
-                if (!uniqueID(ch.documentID))
-                    return false;
-        for (auto const& t : decoded.tracks)
-            for (auto const& s : t.strips)
-                if (!uniqueID(s.documentID))
-                    return false;
+        if (access != ProjectAccess::None) decoded.MigrateTimeline();
         decoded.assetFolder = std::move(assetFolder);
         scene = std::move(decoded);
         error.clear();

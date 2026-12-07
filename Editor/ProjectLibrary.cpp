@@ -307,12 +307,13 @@ namespace Editor
                 asset.dependencies.emplace(uri.c_str(), target.c_str());
             }
             in.close();
-            if (*type == AssetType::Model && !asset.catalog)
+            if (*type == AssetType::Model && (!asset.catalog || !asset.catalog->hasNodeKeys))
             {
                 String why;
                 auto digest = FileDigest(path, false);
                 if (!digest.IsNil())
-                    asset.catalog = ModelCatalog::Read(Text(path).c_str(), ID(digest), nullptr, why);
+                    if (auto upgraded = ModelCatalog::Read(Text(path).c_str(), ID(digest), asset.catalog.get(), why))
+                        asset.catalog = std::move(upgraded);
                 if (asset.catalog && !Meta(meta, asset.id, asset.mipmaps, false, asset.dependencies, asset.catalog.get()))
                     return Fail(error, Format("Cannot save model catalog in {}", Text(meta)));
                 if (!asset.catalog)
@@ -686,11 +687,11 @@ namespace Editor
         if (digest.IsNil())
             return Fail(error, Format("Could not read {}.", asset.path));
         auto catalog = asset.catalog;
-        if (!catalog || catalog->revision != ID(digest))
+        if (!catalog || !catalog->hasNodeKeys || catalog->revision != ID(digest))
             catalog = ModelCatalog::Read(Source(asset).c_str(), ID(digest), catalog.get(), error);
         if (!catalog)
             return false;
-        writer(asset.id, digest, uint32_t(4)); // All scenes and persistent primitive/image keys.
+        writer(asset.id, digest, uint32_t(5)); // Includes source hierarchy provenance and clip IDs.
         for (auto const& part : catalog->parts)
             writer(part.id);
         auto index = products / (std::string(Hash(key).c_str()) + ".deps");
@@ -815,6 +816,22 @@ namespace Editor
         }
         data.Adopt(std::move(imported));
         data.environmentAsset = std::move(environmentID);
+        if (catalog->nodeKeys.size() > data.nodes.size())
+            return Fail(error, "Invalid animation hierarchy in model catalog.");
+        for (size_t i = 0; i < catalog->nodeKeys.size(); ++i)
+        {
+            auto& node = data.nodes[i];
+            node.assetID = asset.id;
+            node.sourceKey = catalog->nodeKeys[i].c_str();
+        }
+        for (size_t i = 0; i < data.clips.size(); ++i)
+            if (auto* part = catalog->At(PartType::Clip, i))
+            {
+                auto& clip = data.clips[i];
+                clip.name = part->name;
+                clip.assetID = asset.id;
+                clip.part = part->id;
+            }
         for (auto& texture : data.textures)
             if (!texture.part.empty())
             {
@@ -838,7 +855,7 @@ namespace Editor
         std::map<String, Mesh const*> parts;
         for (auto const& m : model.meshes)
             parts.emplace(m.part, &m);
-        bool changed = false;
+        bool changed = RefreshClips(scene, model, id);
         for (auto& m : scene.meshes)
         {
             if (m.assetID != id)

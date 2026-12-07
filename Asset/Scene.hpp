@@ -28,6 +28,9 @@ namespace Asset
         bool visible{true};
         uint64_t documentID{};
         String tag; // Optional authored role, independent of the editable display name.
+        // All nodes of a placement share the document ID of its anchor, including sibling roots.
+        String assetID, sourceName, sourceKey;
+        uint64_t instanceRoot{};
         mat4 OriginWorld() const { return glm::translate(world, origin); }
         Transform AtOrigin(Transform local, float3 parentOrigin) const;
         Transform FromOrigin(Transform pivot, float3 parentOrigin) const;
@@ -67,13 +70,17 @@ namespace Asset
         Linear,
         Cubic
     };
+    struct ChannelKeys
+    {
+        Vector<float> times{GLOBAL_ALLOC};
+        Vector<float4> values{GLOBAL_ALLOC};
+    };
     struct Channel
     {
         int node{};
         ChannelPath path{};
         Interpolation interpolation{};
-        Vector<float> times{GLOBAL_ALLOC};
-        Vector<float4> values{GLOBAL_ALLOC};
+        SharedPtr<const ChannelKeys> keys;
         uint64_t documentID{};
     };
     struct Clip
@@ -82,6 +89,10 @@ namespace Asset
         Vector<Channel> channels{GLOBAL_ALLOC};
         float start{}, end{};
         uint64_t documentID{};
+        String assetID, part;
+        uint64_t targetRoot{};
+        String issue; // Unresolved bindings retain their ID and strips, but cannot contribute a pose.
+        bool filtered{};
     };
     struct Strip
     {
@@ -95,7 +106,7 @@ namespace Asset
         String name;
         bool mute{};
         Vector<Strip> strips{GLOBAL_ALLOC};
-        uint64_t documentID{};
+        uint64_t documentID{}, sequence{};
     };
     struct PhysicalLens
     {

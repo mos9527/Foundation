@@ -44,9 +44,10 @@ namespace Editor
         }
         if (projectAsset && projectAsset->type == AssetType::Model)
         {
-            const bool material = catalog && !modelPart.empty();
+            const bool material = catalog && !modelPart.empty() && !bindClip;
             auto* selection = kind == Kind::Append || material ? &modelPart : nullptr;
-            if (!library->Model(*projectAsset, data, workers, cancelled, error, catalog && !material, selection)) return;
+            if (!library->Model(*projectAsset, data, workers, cancelled, error, catalog && modelPart.empty(), selection)) return;
+            if (bindClip) return;
             if (material)
             {
                 for (auto& t : data.textures)
@@ -132,10 +133,24 @@ namespace Editor
                             return;
                         c.scriptAsset.clear();
                     }
+                for (auto& clip : data.clips)
+                    if (!clip.assetID.empty() && !library->Find(clip.assetID))
+                    {
+                        if (!clip.issue.empty())
+                        {
+                            error = clip.issue;
+                            return;
+                        }
+                        clip.assetID.clear();
+                        clip.part.clear();
+                        clip.targetRoot = 0;
+                    }
                 for (auto& m : data.meshes)
-                    if (!library->Find(m.assetID)) m.assetID.clear();
+                    if (!library->Find(m.assetID))
+                        m.assetID.clear();
                 for (auto& t : data.textures)
-                    if (!library->Find(t.assetID)) t.assetID.clear();
+                    if (!library->Find(t.assetID))
+                        t.assetID.clear();
             }
         }
         else if (kind != Kind::Restore)
@@ -198,7 +213,7 @@ namespace Editor
         if (!data.meshes.empty())
             LOG(Editor, LogInfo, "Preparing {} geometry resources for {} mesh instances", data.meshes.size(),
                 data.instances.size());
-        bool firstClip = !placement && data.tracks.empty() && !data.clips.empty();
+        bool firstClip = !placement && data.AuditionOnOpen();
         data.Evaluate(firstClip ? data.clips.front().start : 0.f, firstClip ? 0 : -1);
         geometry.resize(data.meshes.size());
         Vector<uint8_t> failed(geometry.size(), 0, GLOBAL_ALLOC);
@@ -697,8 +712,18 @@ namespace Editor
             {
                 // Apply resource changes to the current document, including edits made during import.
                 FinishEdit();
+                if (load.bindClip)
+                {
+                    if (!ProjectLibrary::BindClip(*scene, data, load.modelPart, load.targetID, load.relinkClip, error))
+                        return;
+                    history.Commit(*scene, load.relinkClip ? "Relink Animation Clip" : "Bind Animation Clip",
+                                   Fields(Section::Clips));
+                    dirty = true;
+                    return;
+                }
                 SceneData current;
-                if (!DecodeDocument(history.Current(), current)) return;
+                if (!DecodeDocument(history.Current(), current))
+                    return;
                 if (!load.modelPart.empty())
                 {
                     if (!ProjectLibrary::AssignMaterial(current, load.targetID, data, history))
@@ -713,14 +738,20 @@ namespace Editor
                     return;
                 }
                 bool changed = ProjectLibrary::UpdateModel(current, data, asset.id);
+                for (auto& binding : current.clips)
+                    for (auto& channel : binding.channels)
+                        if (!channel.documentID)
+                            channel.documentID = history.AllocateID();
                 for (auto& t : current.textures)
                 {
-                    if (t.assetID.empty()) continue;
-                    auto found = std::ranges::find_if(data.textures, [&](auto const& fresh)
-                    {
-                        return fresh.assetID == t.assetID && fresh.part == t.part &&
-                               fresh.image->GetFormat() == t.image->GetFormat();
-                    });
+                    if (t.assetID.empty())
+                        continue;
+                    auto found = std::ranges::find_if(data.textures,
+                                                      [&](auto const& fresh)
+                                                      {
+                                                          return fresh.assetID == t.assetID && fresh.part == t.part &&
+                                                              fresh.image->GetFormat() == t.image->GetFormat();
+                                                      });
                     if (found == data.textures.end() && t.assetID == asset.id && !t.part.empty())
                     {
                         LOG(Editor, LogWarn, "Image {} is missing or ambiguous after reimport. Keeping an embedded copy.", t.part);
@@ -865,10 +896,12 @@ namespace Editor
                           .color = {1, .91f, .78f},
                           .power = 3}});
                 }
-                bool source = append || restore ? solo : scene->tracks.empty() && !scene->clips.empty();
+                bool source = append || restore ? solo : scene->AuditionOnOpen();
                 float time =
                     append || restore ? (source ? clipTime : playhead) : (source ? scene->clips.front().start : 0.f);
-                scripts.Evaluate(*scene, time, source && !scene->clips.empty() ? (append || restore ? clip : 0) : -1);
+                if (!append && !restore) previewPlayers.clocks.clear();
+                previewPlayers.Sync(*scene, true);
+                scripts.Evaluate(*scene, time, source && !scene->clips.empty() ? (append || restore ? clip : 0) : -1, &previewPlayers);
                 scene->Commit();
                 ConfigureViews(append || restore);
                 if (load.placement)

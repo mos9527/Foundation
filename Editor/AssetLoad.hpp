@@ -60,6 +60,8 @@ namespace Editor
         JobSystem* libraryJobs{};
         std::optional<ProjectAsset> projectAsset;
         String modelPart;
+        bool bindClip{};
+        uint64_t relinkClip{};
         Optional<float3> placement;
         int placementRoot{-1};
         bool copySource{};

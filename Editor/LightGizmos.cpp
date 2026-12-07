@@ -282,14 +282,14 @@ namespace Editor
                 drawCamera(Transform::FromMatrix(node.world), camera, size.x / size.y, camera.node,
                            selection.ContainsNode(camera.node));
         }
-        if (showCameras && animation)
+        if (showCameras && views.size() > 1)
             for (auto const& [id, source] : views)
-                if (id != poseView && source.sceneCamera < 0)
+                if (&source != &view && source.sceneCamera < 0)
                 {
                     Transform pose;
                     auto camera = source.ResolveCamera(*scene, pose);
                     auto aspect = source.extent.y ? float(source.extent.x) / source.extent.y : size.x / size.y;
-                    drawCamera(pose, camera, aspect, -1, id == renderFocus);
+                    drawCamera(pose, camera, aspect, -1, id == focused);
                 }
         if (hit >= 0)
             ImGui::SetTooltip("%s", scene->nodes[hit].name.c_str());

@@ -1,6 +1,8 @@
 #include <Asset/Importer/Gltf.hpp>
 #include <SDL3/SDL.h>
+#include <cstdlib>
 #include <fstream>
+#include <imgui_internal.h>
 #include "../PlaySession.hpp"
 #include "../ScriptPackage.hpp"
 
@@ -24,27 +26,35 @@ namespace
         base.start = 2;
         base.end = 4;
         auto& move = base.channels.emplace_back();
-        move.times = {2, 4};
-        move.values = {float4(4, 0, 0, 0), float4(12, 0, 0, 0)};
+        auto moveKeys = std::make_shared<ChannelKeys>();
+        moveKeys->times = {2, 4};
+        moveKeys->values = {float4(4, 0, 0, 0), float4(12, 0, 0, 0)};
+        move.keys = moveKeys;
         move.interpolation = Interpolation::Linear;
         auto& rotate = base.channels.emplace_back();
         rotate.node = 1;
         rotate.path = ChannelPath::Rotation;
         rotate.interpolation = Interpolation::Linear;
-        rotate.times = {2, 4};
-        rotate.values = {float4(0, 0, 0, 1), float4(0, 0, 1, 0)};
+        auto rotateKeys = std::make_shared<ChannelKeys>();
+        rotateKeys->times = {2, 4};
+        rotateKeys->values = {float4(0, 0, 0, 1), float4(0, 0, 1, 0)};
+        rotate.keys = rotateKeys;
         auto& scale = base.channels.emplace_back();
         scale.node = 1;
         scale.path = ChannelPath::Scale;
         scale.interpolation = Interpolation::Cubic;
-        scale.times = {2, 4};
-        scale.values = {float4(0), float4(1), float4(1), float4(0), float4(3), float4(0)};
+        auto scaleKeys = std::make_shared<ChannelKeys>();
+        scaleKeys->times = {2, 4};
+        scaleKeys->values = {float4(0), float4(1), float4(1), float4(0), float4(3), float4(0)};
+        scale.keys = scaleKeys;
         auto& overlay = scene.clips.emplace_back();
         overlay.start = 1;
         overlay.end = 2;
         auto& step = overlay.channels.emplace_back();
-        step.times = {1, 1.5f, 2};
-        step.values = {float4(9, 0, 0, 0), float4(19, 0, 0, 0), float4(29, 0, 0, 0)};
+        auto stepKeys = std::make_shared<ChannelKeys>();
+        stepKeys->times = {1, 1.5f, 2};
+        stepKeys->values = {float4(9, 0, 0, 0), float4(19, 0, 0, 0), float4(29, 0, 0, 0)};
+        step.keys = stepKeys;
         step.interpolation = Interpolation::Step;
         auto& track = scene.tracks.emplace_back();
         track.strips.push_back({.start = 1, .end = 4, .clipStart = 2, .clipEnd = 4, .rate = 2, .influence = .5f});
@@ -69,6 +79,610 @@ namespace
                   a.pose.scale == b.pose.scale);
             CHECK(a.world == b.world);
         }
+    }
+
+    SceneData SharedSequence()
+    {
+        SceneData scene;
+        auto keys = std::make_shared<ChannelKeys>();
+        keys->times = {0, 2};
+        keys->values = {float4(0), float4(12, 0, 0, 0)};
+        for (int i = 0; i < 2; ++i)
+        {
+            uint64_t owner = i + 1;
+            scene.order.push_back(i);
+            scene.nodes.push_back({.name = i ? "B" : "A", .documentID = owner});
+            auto& clip = scene.clips.emplace_back();
+            clip.name = "Open";
+            clip.start = 0;
+            clip.end = 2;
+            clip.assetID = "doors";
+            clip.part = "open";
+            clip.targetRoot = owner;
+            clip.documentID = 3 + i;
+            clip.channels.push_back({.node = i, .interpolation = Interpolation::Linear, .keys = keys});
+            auto& c = scene.components.emplace_back();
+            c.owner = owner;
+            c.documentID = i + 5;
+            c.type = "Timeline";
+            c.timeline.sequence = 7;
+            c.timeline.bindOwner = true;
+        }
+        auto& track = scene.tracks.emplace_back();
+        track.name = "Open";
+        track.sequence = 7;
+        track.strips.push_back({.clip = 0, .end = 2, .clipEnd = 2});
+        return scene;
+    }
+
+    void CheckPlayers(ScriptPackage& timeline, const fs::path& packages)
+    {
+        auto scene = SharedSequence();
+        auto unplayed = SharedSequence();
+        unplayed.components.clear();
+        unplayed.tracks.clear();
+        CHECK(!unplayed.AuditionOnOpen());
+        scene.components[1].timeline.autoplay = false;
+        scene.components[1].timeline.speed = 2;
+        scene.components.push_back({.owner = 1,
+                                    .type = "LuaBehaviour",
+                                    .fields = {{.name = "other", .type = ScriptFieldType::Node, .target = 2}},
+                                    .scriptName = "Players.lua",
+                                    .scriptSource = R"(
+                local f = require("foundation")
+                return {
+                    start = function(self)
+                        self.a, self.b = assert(f.timeline(self.node)), assert(f.timeline(self.other))
+                        assert(self.a:playing() and not self.b:playing() and self.a:duration() == 2)
+                        assert(not f.timeline(9999))
+                        assert(not pcall(function() self.a:seek(0/0) end))
+                        self.tick = 0
+                    end,
+                    fixed_update = function(self)
+                        self.tick = self.tick + 1
+                        if self.tick == 2 then self.b:play() end
+                        if self.tick == 3 then self.a:pause() end
+                        if self.tick == 4 then self.a:seek(1.5) end
+                        if self.tick == 5 then self.a:stop() end
+                        if self.tick == 6 then
+                            assert(self.a:time() == 0 and not self.a:playing())
+                            self.a:play()
+                            self.b:pause()
+                        end
+                    end
+                }
+            )"});
+        DocumentHistory history;
+        history.Reset(scene);
+        std::string error;
+        auto run = [&](DocumentImage const& image)
+        {
+            SceneData world;
+            PlaySession play(world);
+            CHECK_MSG(play.Start(image, {}, error, packages), "{}", error);
+            play.paused = true;
+            auto step = [&](float a, float b)
+            {
+                CHECK_MSG(play.Advance(0, true, error), "{}", error);
+                CHECK(std::abs(world.nodes[0].pose.position.x - a) < .00001f);
+                CHECK(std::abs(world.nodes[1].pose.position.x - b) < .00001f);
+            };
+            CHECK(play.Advance(.1, false, error) && play.ticks == 0);
+            step(.1f, 0);
+            step(.2f, .2f);
+            step(.2f, .4f);
+            step(9, .6f);
+            step(0, .8f);
+            step(.1f, .8f);
+        };
+        run(history.Current());
+        String why;
+        for (bool cook : {false, true})
+        {
+            auto file = Format("players-{}.{}", SDL_GetTicksNS(), cook ? "fscn" : "fndoc");
+            CHECK_MSG(cook ? CookDesktopScene(file.c_str(), history.Current(), why)
+                           : SaveDocumentFile(file.c_str(), history.Current(), why),
+                      "{}", why);
+            SceneData restored;
+            CHECK_MSG(cook ? LoadCookedScene(file.c_str(), restored, why)
+                           : LoadDocumentFile(file.c_str(), restored, why),
+                      "{}", why);
+            CHECK(fs::remove(file.c_str()));
+            CHECK(restored.components[1].timeline.sequence == 7 && restored.BoundClip(restored.components[1], 0) == 1);
+            DocumentHistory disk;
+            disk.Reset(restored);
+            run(disk.Current());
+            history.RemapForAppend(restored);
+            CHECK(restored.components[1].timeline.sequence != 7);
+            CHECK(restored.components[1].timeline.sequence == restored.tracks.front().sequence);
+            CHECK(restored.components[0].owner == restored.nodes[0].documentID);
+            CHECK(restored.BoundClip(restored.components[1], 0) == 1);
+        }
+        // Preview uses the same scheduler, with separate state and a deterministic blend order.
+        TimelinePlayers preview;
+        preview.Sync(scene, true);
+        auto& a = preview.clocks.at(5);
+        auto& b = preview.clocks.at(6);
+        a.playing = b.playing = true;
+        b.loop = true;
+        auto evaluate = [&](double dt)
+        {
+            preview.Sync(scene, true);
+            CHECK_MSG(timeline.EvaluateTimeline(scene, 0, -1, error, &preview, dt), "{}", error);
+        };
+        evaluate(1.25);
+        CHECK(a.time == 1.25 && b.time == .5 && scene.nodes[0].pose.position.x == 7.5f &&
+              scene.nodes[1].pose.position.x == 3);
+        CHECK(!history.Commit(scene, "Preview", allFields));
+        scene.components[1].timeline.offset = .75f;
+        evaluate(0);
+        CHECK(b.time == .75);
+        scene.components[1].timeline.offset = .5f;
+        scene.components[1].timeline.slots = {{3, 3}};
+        evaluate(0);
+        CHECK(scene.nodes[0].pose.position.x == 3 && scene.nodes[1].pose.position.x == 0);
+        scene.components[0].timeline.priority = 1;
+        evaluate(0);
+        CHECK(scene.nodes[0].pose.position.x == 7.5f);
+        b.contributing = false;
+        a.contributing = false;
+        evaluate(0);
+        CHECK(scene.nodes[0].pose.position.x == 0);
+        scene.components[1].timeline.slots.clear();
+        scene.tracks.front().strips[0].rate = .5f;
+        a.contributing = b.contributing = true;
+        evaluate(0);
+        CHECK(scene.nodes[0].pose.position.x == 3.75f && scene.nodes[1].pose.position.x == 1.5f);
+        auto id = history.AllocateID();
+        TimelineView view{.player = 6, .change = TimelineView::Change::Unique};
+        CHECK(view.Apply(scene, id) && history.Commit(scene, "Make unique", allFields));
+        CHECK(scene.tracks.size() == 2 && scene.tracks[1].sequence == id &&
+              scene.components[1].timeline.sequence == id);
+        CHECK(scene.tracks[1].strips[0].documentID != scene.tracks[0].strips[0].documentID);
+        scene.tracks[1].strips[0].rate = 1;
+        CHECK(scene.tracks[0].strips[0].rate == .5f);
+        SceneData undo, redo;
+        CHECK(DecodeDocument(history.Destination(false), undo) && undo.tracks.size() == 1);
+        history.Accept(false);
+        CHECK(DecodeDocument(history.Destination(true), redo) && redo.components[1].timeline.sequence == id);
+        redo.components[1].timeline.slots = {{3, 0}};
+        CHECK(!redo.BakeTimelineSlots(why));
+    }
+
+    void CheckPanels(ScriptPackage& timeline)
+    {
+        ImGui::SetAllocatorFunctions([](size_t size, void*) { return std::malloc(size); },
+                                     [](void* p, void*) { std::free(p); });
+        ImGui::CreateContext();
+        auto& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.DisplaySize = {1200, 680};
+        io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+        io.ConfigInputTrickleEventQueue = false;
+        auto scene = Fixture();
+        scene.tracks.resize(1);
+        scene.tracks.front().strips.resize(1);
+        scene.tracks.front().strips.front().cyclic = true;
+        DocumentHistory history;
+        history.Reset(scene);
+        ScriptContext ctx{scene, 1, -1, TimelineTransport{0, 4, 0, false}};
+        auto panels = timeline.Panels();
+        auto index = [&](PanelMount mount)
+        {
+            auto it = std::ranges::find(panels, mount, &ScriptPanel::mount);
+            CHECK(it != panels.end());
+            return size_t(it - panels.begin());
+        };
+        auto tracks = index(PanelMount::Timeline);
+        auto properties = index(PanelMount::AnimationProperties);
+        auto& canvas = panels[tracks].ui;
+        TimelineView view;
+        ImVec2 add, remove, lastClip;
+        std::string error;
+        auto frame = [&]
+        {
+            ImGui::NewFrame();
+            ImGui::SetNextWindowPos({0, 0});
+            ImGui::SetNextWindowSize({800, 380});
+            CHECK(ImGui::Begin("Timeline", nullptr, ImGuiWindowFlags_MenuBar));
+            auto* window = ImGui::GetCurrentWindow();
+            const auto& style = ImGui::GetStyle();
+            auto advance = [&](const char* label)
+            { return ImGui::CalcTextSize(label).x + 2 * style.FramePadding.x + style.ItemSpacing.x; };
+            add = {window->DC.MenuBarOffset.x + advance("NLA timeline") + advance("Source clips") + 12,
+                   window->MenuBarRect().GetCenter().y};
+            remove = {add.x + advance("+ Add Track"), add.y};
+            view.change = TimelineView::Change::None;
+            view.inspect = view.resetClip = false;
+            ctx.animation = view;
+            CHECK_MSG(timeline.DrawImmediate(tracks, ctx, history, error), "{}", error);
+            view = *ctx.animation;
+            ImGui::End();
+            ImGui::SetNextWindowPos({805, 0});
+            ImGui::SetNextWindowSize({385, 650});
+            CHECK(ImGui::Begin("Inspector"));
+            ctx.animation->change = TimelineView::Change::None;
+            CHECK_MSG(timeline.DrawImmediate(properties, ctx, history, error), "{}", error);
+            if (ctx.animation->change != TimelineView::Change::None)
+                view = *ctx.animation;
+            lastClip = GImGui->LastItemData.Rect.GetCenter();
+            ImGui::End();
+            ImGui::Render();
+        };
+        auto pointer = [&](float x, float y)
+        { io.AddMousePosEvent(canvas.x + x * canvas.scale, canvas.y + y * canvas.scale); };
+        auto button = [&](bool down)
+        {
+            io.AddMouseButtonEvent(0, down);
+            frame();
+        };
+        frame();
+        CHECK(canvas.width > 500);
+        float x = canvas.width * .6f;
+        pointer(x, 48);
+        button(true);
+        CHECK(view.inspect && view.track == 0 && view.strip == 0 && !view.Apply(scene));
+        pointer(x + 40, 48);
+        frame();
+        CHECK(view.change == TimelineView::Change::Move && view.Apply(scene));
+        auto strip = [&]() -> auto& { return scene.tracks[0].strips[0]; };
+        CHECK(strip().start > 1 && strip().end > 4 && !history.Modified());
+        io.AddKeyEvent(ImGuiKey_Escape, true);
+        frame();
+        CHECK(view.change == TimelineView::Change::Cancel && !ImGui::GetActiveID());
+        SceneData restored;
+        CHECK(DecodeDocument(history.Current(), restored));
+        scene = std::move(restored);
+        io.AddKeyEvent(ImGuiKey_Escape, false);
+        button(false);
+        CHECK(strip().start == 1 && strip().end == 4 && !history.Modified());
+
+        pointer(x, 48);
+        button(true);
+        for (float dx : {20.f, 60.f})
+        {
+            pointer(x + dx, 48);
+            frame();
+            CHECK(view.Apply(scene) && !history.Modified());
+        }
+        button(false);
+        auto label = view.Apply(scene);
+        CHECK(label && !ImGui::GetActiveID() && history.Commit(scene, label, Fields(Section::Tracks)));
+        float start = strip().start;
+        CHECK(start > 1 && std::abs(strip().end - start - 3) < 1e-5f);
+        CHECK(history.Step(false)->label == "Move Timeline Strip");
+        CHECK(ApplyPropertyEdit(scene, *history.Step(false), false));
+        history.Accept(false);
+        CHECK(!history.Modified() && !history.Step(false) && strip().start == 1 && strip().end == 4);
+        CHECK(ApplyPropertyEdit(scene, *history.Step(true), true));
+        history.Accept(true);
+        CHECK(strip().start == start);
+        auto path = Format("moved-{}.fndoc", SDL_GetTicksNS());
+        String diagnostic;
+        CHECK_MSG(SaveDocumentFile(path.c_str(), history.Current(), diagnostic), "{}", diagnostic);
+        SceneData reopened;
+        CHECK_MSG(LoadDocumentFile(path.c_str(), reopened, diagnostic), "{}", diagnostic);
+        CHECK(fs::remove(path.c_str()));
+        CHECK(reopened.tracks[0].strips[0].start == start && reopened.tracks[0].strips[0].end == strip().end);
+        CHECK(reopened.tracks[0].strips[0].documentID == strip().documentID);
+        CHECK(timeline.EvaluateTimeline(scene, start + 1.25f, -1, error));
+        CHECK(timeline.EvaluateTimeline(reopened, start + 1.25f, -1, error));
+        Compare(scene, reopened);
+        auto cooked = Format("moved-{}.fscn", SDL_GetTicksNS());
+        CHECK_MSG(CookDesktopScene(cooked.c_str(), history.Current(), diagnostic), "{}", diagnostic);
+        SceneData runtime;
+        CHECK_MSG(LoadCookedScene(cooked.c_str(), runtime, diagnostic), "{}", diagnostic);
+        CHECK(fs::remove(cooked.c_str()));
+        CHECK(timeline.EvaluateTimeline(runtime, start + 1.25f, -1, error));
+        Compare(scene, runtime);
+        history.MarkSaved();
+        pointer(12, 48);
+        button(true);
+        CHECK(view.change == TimelineView::Change::Mute && view.mute);
+        button(false);
+        view.solo = true;
+        view.time = 2;
+        ctx.transport = TimelineTransport{2, 4, 2, true};
+        pointer(x, 12);
+        button(true);
+        CHECK(!ctx.transport->playing && ctx.transport->time > 2 && ctx.transport->time < 4);
+        pointer(canvas.width + 40, 12);
+        button(false);
+        CHECK(ctx.transport->time == 4);
+        pointer(24, 80);
+        button(true);
+        CHECK(view.inspect && view.resetClip && view.clip == 1);
+        button(false);
+        ctx.readOnly = view.live = view.paused = true;
+        ctx.transport.reset();
+        view.time = 1.5f;
+        frame();
+        view.solo = false;
+        pointer(12, 48);
+        button(true);
+        CHECK(!view.Apply(scene));
+        button(false);
+        pointer(x, 48);
+        button(true);
+        CHECK(view.inspect);
+        pointer(x + 40, 48);
+        frame();
+        CHECK(!view.Apply(scene));
+        button(false);
+        CHECK(!view.Apply(scene) && !history.Modified());
+
+        scene.clips[0].targetRoot = scene.nodes[0].documentID;
+        scene.clips[0].assetID = "model";
+        scene.clips[0].part = "take";
+        scene.clips[0].end = 3.5f;
+        // Check the mount boundary independently of the UI's disabled buttons.
+        auto test = Format("timeline-panel-{}.lua", SDL_GetTicksNS());
+        std::ofstream(test.c_str()) << R"(
+            require("foundation.timeline").register(function() end)
+            local old, retained
+            require("foundation.editor.ui").panel("probe", "Probe", function(ctx, ui)
+                local a = ctx.animation
+                local s = a:snapshot()
+                local strip = s.tracks[1].strips[1]
+                assert(s.clips[1].target and s.clips[1].asset == "model" and s.clips[1].part == "take")
+                assert(strip.outside_source)
+                local channels = a:channels(s.clips[1], 2, 1, 3, 4)
+                assert(#channels == 1 and channels[1].path == "Rotation")
+                assert(#channels[1].times == 1 and channels[1].times[1] == 4)
+                if not old then
+                    old, retained = a, strip
+                    assert(not pcall(function() a:edit(strip, "rate", 2) end))
+                    return
+                end
+                assert(not pcall(function() old:snapshot() end))
+                assert(not pcall(function() a:edit(retained, "rate", 2) end))
+                assert(not pcall(function() a:edit(strip, "rate", 0/0) end))
+                a:edit(strip, "influence", 0.75)
+                if s.filter == "fail" then error("discard preview") end
+            end, {mount = "timeline"})
+            require("foundation.editor.ui").panel("props", "Properties", function() end, {mount = "animation_properties"})
+        )";
+        ScriptHost probe;
+        CHECK_MSG(probe.Load(PackageID::Timeline, test.c_str(), error), "{}", error);
+        CHECK(fs::remove(test.c_str()));
+        auto invoke = [&]
+        {
+            ImGui::NewFrame();
+            ImGui::Begin("Probe");
+            bool ok = probe.Find(PackageID::Timeline)->DrawImmediate(0, ctx, history, error);
+            ImGui::End();
+            ImGui::Render();
+            return ok;
+        };
+        CHECK_MSG(invoke(), "{}", error);
+        ++ctx.generation;
+        ctx.readOnly = false;
+        ctx.animation = TimelineView{.filter = "fail"};
+        CHECK(!invoke() && error.find("discard preview") != error.npos);
+        CHECK(!ctx.animation->Apply(scene) && strip().influence == .5f);
+        ctx.animation = TimelineView{};
+        CHECK_MSG(invoke(), "{}", error);
+        CHECK(ctx.animation->Apply(scene) && strip().influence == .75f && !history.Modified());
+
+        // Exercise the bundled controls, including the first track in an empty document.
+        scene = {};
+        history.Reset(scene);
+        ++ctx.generation;
+        view = {};
+        frame();
+        auto click = [&](ImVec2 point)
+        {
+            io.AddMousePosEvent(point.x, point.y);
+            button(true);
+            button(false);
+        };
+        auto restore = [&](const DocumentImage& image)
+        {
+            SceneData decoded;
+            CHECK(DecodeDocument(image, decoded));
+            scene = std::move(decoded);
+        };
+        auto commit = [&](TimelineView::Change expected)
+        {
+            CHECK(view.change == expected && view.Structural());
+            auto label = view.Apply(scene);
+            CHECK(label && history.Commit(scene, label, Fields(Section::Tracks)));
+            frame();
+        };
+        click(add);
+        commit(TimelineView::Change::AddTrack);
+        CHECK(scene.tracks.size() == 1 && scene.tracks[0].name == "Track 1" && scene.tracks[0].documentID);
+        CHECK(view.track == 0 && view.strip == -1);
+        click(remove);
+        commit(TimelineView::Change::RemoveTrack);
+        CHECK(scene.tracks.empty() && view.track == -1);
+
+        scene = Fixture();
+        scene.tracks.clear();
+        history.Reset(scene);
+        ++ctx.generation;
+        view = {};
+        frame();
+        click(add);
+        commit(TimelineView::Change::AddTrack);
+        auto firstID = scene.tracks[0].documentID;
+        click(add);
+        commit(TimelineView::Change::AddTrack);
+        CHECK(scene.tracks.size() == 2 && scene.tracks[1].name == "Track 2" && view.track == 1);
+        pointer(60, 80);
+        button(true);
+        button(false);
+        CHECK(view.track == 0 && view.strip == -1);
+        view.time = .25f;
+        click(lastClip);
+        commit(TimelineView::Change::AddStrip);
+        CHECK(view.track == 0 && view.strip == 0 && strip().clip == 1);
+        CHECK(strip().start == .25f && strip().end == 1.25f && strip().clipStart == 1 && strip().clipEnd == 2);
+        auto stripID = strip().documentID;
+        auto editedPath = Format("tracks-{}.fndoc", SDL_GetTicksNS());
+        CHECK_MSG(SaveDocumentFile(editedPath.c_str(), history.Current(), diagnostic), "{}", diagnostic);
+        SceneData edited;
+        CHECK_MSG(LoadDocumentFile(editedPath.c_str(), edited, diagnostic), "{}", diagnostic);
+        CHECK(fs::remove(editedPath.c_str()));
+        CHECK(edited.tracks.size() == 2 && edited.tracks[1].strips.empty());
+        CHECK(edited.tracks[0].strips[0].documentID == stripID && edited.tracks[0].strips[0].clip == 1);
+        auto secondID = scene.tracks[1].documentID;
+        CHECK(stripID && secondID && firstID != secondID);
+        history.MarkSaved();
+        click(remove);
+        CHECK(view.change == TimelineView::Change::None && !history.Modified());
+        click(remove);
+        commit(TimelineView::Change::RemoveTrack);
+        CHECK(scene.tracks.size() == 1 && scene.tracks[0].documentID == secondID && view.track == -1);
+        restore(history.Destination(false));
+        history.Accept(false);
+        CHECK(!history.Modified() && scene.tracks.size() == 2 && scene.tracks[0].documentID == firstID);
+        CHECK(strip().documentID == stripID && strip().clip == 1);
+        restore(history.Destination(true));
+        history.Accept(true);
+        CHECK(scene.tracks.size() == 1 && scene.tracks[0].documentID == secondID);
+        ctx.readOnly = true;
+        frame();
+        click(add);
+        CHECK(!view.Apply(scene));
+
+        // Display order is reversed. Drag the bottom row through a populated row to the top.
+        scene = Fixture();
+        scene.tracks[0].strips.resize(2);
+        scene.tracks[0].strips[1].start = 3.5f;
+        scene.tracks.emplace_back().name = "Top";
+        history.Reset(scene);
+        ++ctx.generation;
+        ctx.readOnly = false;
+        ctx.transport = TimelineTransport{0, 5, 0, false};
+        view = {};
+        frame();
+        const auto bottom = scene.tracks[0].documentID, middle = scene.tracks[1].documentID;
+        const auto original = strip();
+        const auto sibling = scene.tracks[0].strips[1].documentID;
+        auto preview = [&](float px, float py)
+        {
+            pointer(px, py);
+            frame();
+            CHECK(!view.Structural() && !history.Modified());
+            auto* label = view.Apply(scene);
+            CHECK(label);
+            return label;
+        };
+        pointer(60, 112);
+        button(true);
+        CHECK(view.track == 0 && view.strip == -1);
+        preview(60, 80);
+        CHECK(scene.tracks[0].documentID == middle && view.track == 1);
+        auto* reorder = preview(60, 48);
+        button(false);
+        CHECK(scene.tracks[2].documentID == bottom && scene.tracks[2].strips[0].documentID == original.documentID);
+        CHECK(view.track == 2 && history.Commit(scene, reorder, Fields(Section::Tracks)));
+        CHECK(history.Step(false)->label == "Reorder Timeline Track");
+        restore(history.Destination(false));
+        history.Accept(false);
+        CHECK(scene.tracks[0].documentID == bottom && !history.Modified() && !history.Step(false));
+        restore(history.Destination(true));
+        history.Accept(true);
+        CHECK(scene.tracks[2].documentID == bottom);
+        restore(history.Destination(false));
+        history.Accept(false);
+
+        // Returning to the original slot must preserve priority and the redo stack.
+        pointer(x, 112);
+        button(true);
+        CHECK(view.strip == 0);
+        preview(x, 80);
+        CHECK(view.track == 1 && view.strip == 1 && scene.tracks[1].strips[1].start == original.start);
+        CHECK(scene.tracks[0].strips[0].documentID == sibling);
+        preview(x, 48);
+        CHECK(scene.tracks[1].strips.size() == 1 && view.track == 2 && view.strip == 0);
+        preview(x, 112);
+        button(false);
+        CHECK(view.Apply(scene) && strip().documentID == original.documentID);
+        CHECK(!history.Commit(scene, "Round trip", Fields(Section::Tracks)) && history.Step(true));
+
+        pointer(x, 112);
+        button(true);
+        preview(x + 40, 80);
+        io.AddKeyEvent(ImGuiKey_Escape, true);
+        frame();
+        CHECK(view.change == TimelineView::Change::Cancel);
+        restore(history.Current());
+        io.AddKeyEvent(ImGuiKey_Escape, false);
+        button(false);
+        CHECK(strip().documentID == original.documentID && strip().start == original.start && !history.Modified());
+
+        pointer(x, 112);
+        button(true);
+        io.AddKeyEvent(ImGuiMod_Shift, true);
+        preview(x + 40, 80);
+        button(false);
+        auto* moveLabel = view.Apply(scene);
+        io.AddKeyEvent(ImGuiMod_Shift, false);
+        CHECK(moveLabel && history.Commit(scene, moveLabel, Fields(Section::Tracks)));
+        auto moved = scene.tracks[1].strips.back();
+        CHECK(moved.documentID == original.documentID && moved.clip == original.clip && moved.start > original.start);
+        CHECK(moved.rate == original.rate && moved.influence == original.influence && moved.cyclic == original.cyclic);
+        CHECK(std::abs(moved.start * 24 - std::round(moved.start * 24)) < .0001f);
+        CHECK(std::abs((moved.end - moved.start) - (original.end - original.start)) < .0001f);
+        CHECK(ApplyPropertyEdit(scene, *history.Step(false), false));
+        history.Accept(false);
+        CHECK(!history.Modified() && !history.Step(false) && strip().documentID == original.documentID);
+        CHECK(ApplyPropertyEdit(scene, *history.Step(true), true));
+        history.Accept(true);
+        CHECK(scene.tracks[1].strips.back().documentID == original.documentID);
+
+        ctx.readOnly = view.live = true;
+        ctx.transport.reset();
+        frame();
+        for (float px : {60.f, x})
+        {
+            pointer(px, 80);
+            button(true);
+            pointer(px, 48);
+            frame();
+            CHECK(!view.Apply(scene));
+            button(false);
+            CHECK(!view.Apply(scene) && scene.tracks[1].strips.back().documentID == original.documentID);
+        }
+
+        // Hold a track at the lower edge to reach lanes beyond the first screen, then cancel.
+        ctx.readOnly = false;
+        view = {};
+        scene.tracks.resize(25);
+        history.Reset(scene);
+        ++ctx.generation;
+        frame();
+        auto topID = scene.tracks.back().documentID;
+        pointer(32, 48);
+        button(true);
+        pointer(32, canvas.height + 8);
+        for (int i = 0; i < 20; ++i)
+        {
+            frame();
+            view.Apply(scene);
+        }
+        CHECK(view.track >= 0 && view.track < 25 - int(std::ceil(canvas.height / 32)) &&
+              scene.tracks[view.track].documentID == topID);
+        io.AddKeyEvent(ImGuiKey_Escape, true);
+        frame();
+        CHECK(view.change == TimelineView::Change::Cancel);
+        restore(history.Current());
+        io.AddKeyEvent(ImGuiKey_Escape, false);
+        button(false);
+        CHECK(scene.tracks.back().documentID == topID && !history.Modified());
+        scene = SharedSequence();
+        history.Reset(scene);
+        ++ctx.generation;
+        view = TimelineView{.player = 6};
+        ctx.transport = TimelineTransport{0, 2, 0, false};
+        frame();
+        view.live = true;
+        ctx.readOnly = true;
+        ctx.transport.reset();
+        frame();
+        ImGui::DestroyContext();
     }
 
     void CheckPlayback(ScriptPackage& timeline, const fs::path& packages)
@@ -103,6 +717,9 @@ namespace
         CHECK(scene.nodes[0].pose.position.x == 2 && scene.nodes[1].pose.scale == float3(1));
         CHECK(!history.Commit(scene, "Preview", allFields) && !history.Modified());
 
+        SceneData missing;
+        PlaySession withoutPackage(missing);
+        CHECK(!withoutPackage.Start(history.Current(), {}, error) && error.find("Timeline") != error.npos);
         SceneData world;
         PlaySession play(world);
         CHECK_MSG(play.Start(history.Current(), {}, error, packages), "{}", error);
@@ -216,6 +833,9 @@ void TestTimeline(const fs::path& packages, const char* model)
     auto* previous = host.Find(PackageID::Timeline);
     std::ofstream(project) << "return {}";
     CHECK(!load(PackageID::Timeline, project) && host.Find(PackageID::Timeline) == previous);
+    std::ofstream(project) << "require('foundation.timeline').register(function() end)";
+    CHECK(!load(PackageID::Timeline, project) && host.Find(PackageID::Timeline) == previous);
+    CHECK(error.find("panels") != error.npos);
     CHECK(previous->EvaluateTimeline(scene, 1.5f, -1, error) && scene.nodes[0].pose.position.x == 6.625f);
     std::ofstream(project) << "require('foundation').component('trilight.rig', {power='number'})";
     CHECK(!load(PackageID::Project, project) && host.Find(PackageID::Project) == local);
@@ -230,6 +850,9 @@ void TestTimeline(const fs::path& packages, const char* model)
     // A failed callback must never apply a partially submitted pose.
     std::ofstream(project) << R"(
         local t = require("foundation.timeline")
+        local ui = require("foundation.editor.ui")
+        ui.panel("timeline", "Timeline", function() end, {mount = "timeline"})
+        ui.panel("props", "Properties", function() end, {mount = "animation_properties"})
         t.register(function() t.sample(1, 4, 1) t.sample(99, 0, 1) end)
     )";
     ScriptHost invalid;
@@ -237,10 +860,19 @@ void TestTimeline(const fs::path& packages, const char* model)
     CHECK(invalid.Load(PackageID::Timeline, reinterpret_cast<const char*>(path.c_str()), error));
     CHECK(!invalid.Find(PackageID::Timeline)->EvaluateTimeline(scene, 0, -1, error));
     CHECK(error.find("invalid clip") != error.npos && scene.nodes[0].pose.position.x == 6.625f);
-    invalid.Evaluate(scene, 0, -1);
+    // At 1.5 seconds a native scheduler would have animated the root.
+    CHECK(!invalid.Evaluate(scene, 1.5f, -1));
     CHECK(scene.nodes[0].pose.position.x == 2);
+    CHECK(!invalid.Evaluate(scene, 1.5f, 0));
+    CHECK(scene.nodes[0].pose.position.x == 2);
+    auto entry = timeline.u8string();
+    CHECK(invalid.Load(PackageID::Timeline, reinterpret_cast<const char*>(entry.c_str()), error));
+    CHECK(invalid.Evaluate(scene, 1.5f, -1));
+    CHECK(scene.nodes[0].pose.position.x == 6.625f);
     CHECK(fs::remove(project));
     auto& evaluator = *host.Find(PackageID::Timeline);
+    CheckPlayers(evaluator, packages);
+    CheckPanels(evaluator);
     CheckPlayback(evaluator, packages);
     if (model)
         CheckSkin(evaluator, model);
