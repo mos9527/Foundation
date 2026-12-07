@@ -1,5 +1,6 @@
 #pragma once
 #include <Asset/Scene.hpp>
+#include <span>
 #include <Renderer/Renderer.hpp>
 
 namespace Editor
@@ -75,17 +76,34 @@ namespace Editor
         FSerializedBounds Bounds(mat4 const& world) const;
     };
 
+    // Clip indices refer to this scene for the duration of one evaluation.
+    struct ClipSample
+    {
+        int clip;
+        float time, influence;
+    };
+
     struct SceneData : Asset::SceneContents
     {
         String assetFolder; // Relative to the project document. Empty for portable loose documents.
         String environmentAsset;
+        void Schedule(float seconds, int soloClip, std::vector<ClipSample>& samples) const;
+        void SamplePose(std::span<const ClipSample> samples);
+        void PropagateTransforms();
+        // Native reference path, also used for initial poses on import workers.
         void Evaluate(float seconds, int soloClip = -1);
         float Duration() const;
         void Adopt(Asset::FImportedScene&& imported);
+        int PlaceAt(float3 point);
         bool Append(SceneData&& incoming, int parent = -1);
         const char* ReparentError(int node, int parent, Transform* basis = nullptr) const;
         bool Reparent(int node, int parent);
-        Vector<int> DeleteSubtree(int root, Vector<GeometryHandle>& geometry, Vector<TextureHandle>& density);
+        Vector<int> DeleteSubtrees(std::span<const int> roots, Vector<GeometryHandle>& geometry,
+                                   Vector<TextureHandle>& density);
+        Vector<int> DeleteSubtree(int root, Vector<GeometryHandle>& geometry, Vector<TextureHandle>& density)
+        {
+            return DeleteSubtrees({&root, 1}, geometry, density);
+        }
         float3 GeometryCenter(int node) const;
         Vector<Mesh> meshes{GLOBAL_ALLOC};
         Vector<SceneMeshInstance> instances{GLOBAL_ALLOC};

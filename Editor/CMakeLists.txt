@@ -11,19 +11,19 @@ FetchContent_Declare(imguizmo
 )
 FetchContent_MakeAvailable(imguizmo stb)
 include("${FOUNDATION_ROOT_DIR}/ThirdParty/stb.cmake")
-add_library(Foundation_SceneDocument STATIC Document.cpp DocumentJSON.cpp DocumentFile.cpp CookedGeometry.cpp ProjectLibrary.cpp Scene.cpp Import.cpp ViewLUTs.cpp)
-# Keep JSON parser exceptions inside the document codec boundary.
-set_source_files_properties(DocumentJSON.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+add_library(Foundation_SceneDocument STATIC Document.cpp DocumentJSON.cpp DocumentFile.cpp CookedGeometry.cpp ModelCatalog.cpp ProjectLibrary.cpp Scene.cpp HierarchySelection.cpp Import.cpp ViewLUTs.cpp)
+# Keep JSON parser exceptions inside the document and catalog codecs.
+set_source_files_properties(DocumentJSON.cpp ModelCatalog.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 if(MSVC)
-    set_property(SOURCE DocumentJSON.cpp APPEND PROPERTY COMPILE_OPTIONS /EHsc /U_HAS_EXCEPTIONS)
+    set_property(SOURCE DocumentJSON.cpp ModelCatalog.cpp APPEND PROPERTY COMPILE_OPTIONS /EHsc /U_HAS_EXCEPTIONS)
 else()
-    set_property(SOURCE DocumentJSON.cpp APPEND PROPERTY COMPILE_OPTIONS -fexceptions)
+    set_property(SOURCE DocumentJSON.cpp ModelCatalog.cpp APPEND PROPERTY COMPILE_OPTIONS -fexceptions)
 endif()
-target_link_libraries(Foundation_SceneDocument PRIVATE Foundation_Lua nlohmann_json::nlohmann_json PUBLIC Foundation_AssetImporter Foundation_GPUScene SDL3::SDL3)
+target_link_libraries(Foundation_SceneDocument PRIVATE Foundation_Lua cgltf nlohmann_json::nlohmann_json PUBLIC Foundation_AssetImporter Foundation_GPUScene SDL3::SDL3)
 add_executable(SceneCooker SceneCooker.cpp)
 target_link_libraries(SceneCooker PRIVATE Foundation_SceneDocument)
 add_executable(Editor WIN32
-    Main.cpp Behaviour.cpp Gameplay.cpp DocumentEditor.cpp PlaySession.cpp EditorPlay.cpp ScriptPackage.cpp ScriptScene.cpp ScriptUI.cpp AssetLoad.cpp AssetsPanel.cpp View.cpp Workspace.cpp Hierarchy.cpp Timeline.cpp Inspector.cpp Analysis.cpp
+    Main.cpp Behaviour.cpp Gameplay.cpp DocumentEditor.cpp PlaySession.cpp EditorPlay.cpp ScriptPackage.cpp TimelineEvaluator.cpp ScriptScene.cpp ScriptUI.cpp AssetLoad.cpp AssetsPanel.cpp View.cpp Workspace.cpp Hierarchy.cpp Timeline.cpp Inspector.cpp Analysis.cpp
     Style.cpp Shading.cpp Console.cpp Diagnostics.cpp SceneIcons.cpp LightGizmos.cpp Navigation.cpp RenderImage.cpp
     MaterialPresets.cpp Primitives.cpp
     "${imguizmo_SOURCE_DIR}/ImGuizmo.cpp"
@@ -65,10 +65,11 @@ if(FOUNDATION_WITH_TESTS)
     add_executable(EditorDocumentTests Tests/Document.cpp)
     target_link_libraries(EditorDocumentTests PRIVATE Foundation_SceneDocument)
     add_test(NAME EditorDocumentHistory COMMAND EditorDocumentTests "${CMAKE_CURRENT_BINARY_DIR}")
-    add_executable(EditorScriptTests Tests/ScriptPackage.cpp Behaviour.cpp Gameplay.cpp PlaySession.cpp ScriptPackage.cpp ScriptScene.cpp)
+    add_executable(EditorScriptTests Tests/ScriptPackage.cpp Behaviour.cpp Gameplay.cpp PlaySession.cpp ScriptPackage.cpp TimelineEvaluator.cpp ScriptScene.cpp)
     add_dependencies(EditorScriptTests EditorData)
-    target_sources(EditorScriptTests PRIVATE PlayPhysics.cpp Primitives.cpp)
+    target_sources(EditorScriptTests PRIVATE PlayPhysics.cpp Primitives.cpp Tests/Timeline.cpp)
     target_link_libraries(EditorScriptTests PRIVATE Foundation_Scripting Foundation_Physics Foundation_SceneDocument)
+    add_test(NAME EditorTimeline COMMAND EditorScriptTests --timeline "${DERIVED_DATA_DIR}/Editor/Packages")
     add_test(NAME EditorLuaPackages COMMAND EditorScriptTests "${CMAKE_CURRENT_BINARY_DIR}"
         "${CMAKE_CURRENT_SOURCE_DIR}/Tests/Scripts/transactions.lua"
         "${DERIVED_DATA_DIR}/Editor/Packages/TriLight/editor.lua")

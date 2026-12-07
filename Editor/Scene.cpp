@@ -165,11 +165,15 @@ namespace Editor
         n.parent = parent;
         return true;
     }
-    Vector<int> SceneData::DeleteSubtree(int root, Vector<GeometryHandle>& geometry, Vector<TextureHandle>& density)
+    Vector<int> SceneData::DeleteSubtrees(std::span<const int> roots, Vector<GeometryHandle>& geometry,
+                                          Vector<TextureHandle>& density)
     {
         Vector<uint8_t> removed(nodes.size(), 0, GLOBAL_ALLOC);
+        for (int root : roots)
+            removed[root] = 1;
         for (int i : order)
-            removed[i] = i == root || (nodes[i].parent >= 0 && removed[nodes[i].parent]);
+            if (nodes[i].parent >= 0)
+                removed[i] |= removed[nodes[i].parent];
 
         // Keep node IDs stable. Surviving skins can still use a removed joint's last world transform.
         std::erase_if(order, [&](int i) { return removed[i]; });
@@ -247,6 +251,49 @@ namespace Editor
         }
         return bounds;
     }
+    // Run on the incoming scene after its initial pose and skin buffers are ready.
+    int SceneData::PlaceAt(float3 point)
+    {
+        if (order.empty())
+            return -1;
+        auto bounds = FSerializedBounds::Empty();
+        std::vector<FSerializedBounds> local(meshes.size(), FSerializedBounds::Empty());
+        for (auto const& instance : instances)
+        {
+            auto const& node = nodes[instance.node];
+            if (!node.visible)
+                continue;
+            auto& box = local[instance.mesh];
+            if (!box.IsValid())
+                box = meshes[instance.mesh].Bounds(mat4(1));
+            if (box.IsValid())
+                bounds += TransformBounds(box, node.world);
+        }
+        int root = order.front();
+        float3 anchor = float3(nodes[root].OriginWorld()[3]);
+        if (bounds.IsValid())
+        {
+            anchor = (bounds.min + bounds.max) * .5f;
+            anchor.y = bounds.min.y;
+        }
+        if (std::ranges::count_if(order, [&](int i) { return nodes[i].parent < 0; }) > 1)
+        {
+            // Keep authored transforms and animation tracks local to one selectable placement.
+            root = int(nodes.size());
+            for (int i : order)
+                if (nodes[i].parent < 0)
+                    nodes[i].parent = root;
+            nodes.push_back({.name = name, .origin = anchor});
+            order.insert(order.begin(), root);
+        }
+        auto& node = nodes[root];
+        const float3 shift = point - anchor;
+        node.rest.position += shift;
+        node.pose.position += shift;
+        node.animationTranslationOffset += shift;
+        PropagateTransforms();
+        return root;
+    }
     float3 SceneData::GeometryCenter(int node) const
     {
         auto bounds = FSerializedBounds::Empty();
@@ -281,55 +328,78 @@ namespace Editor
         }
         return mix(left, right, u);
     }
-    void SceneData::Evaluate(float seconds, int soloClip)
+    void SceneData::Schedule(float seconds, int soloClip, std::vector<ClipSample>& samples) const
+    {
+        samples.clear();
+        if (soloClip >= 0)
+        {
+            samples.push_back({soloClip, seconds, 1});
+            return;
+        }
+        for (auto const& track : tracks)
+        {
+            if (track.mute)
+                continue;
+            for (auto const& s : track.strips)
+            {
+                if (seconds < s.start || seconds > s.end || s.influence <= 0)
+                    continue;
+                float span = s.clipEnd - s.clipStart, elapsed = (seconds - s.start) * s.rate;
+                if (span > 0)
+                    samples.push_back({s.clip,
+                                       s.clipStart + (s.cyclic ? std::fmod(elapsed, span) : std::min(elapsed, span)),
+                                       s.influence});
+            }
+        }
+    }
+
+    void SceneData::SamplePose(std::span<const ClipSample> samples)
     {
         for (int i : order)
             nodes[i].pose = nodes[i].rest;
-        auto apply = [&](int i, float local, float weight)
+        // Later samples override only the channels they contain.
+        for (auto const& sample : samples)
         {
-            for (auto const& c : clips[i].channels)
+            for (auto const& c : clips[sample.clip].channels)
             {
                 auto& node = nodes[c.node];
                 auto& p = node.pose;
-                float4 v = Sample(c, local);
+                float4 v = Sample(c, sample.time);
                 switch (c.path)
                 {
                 case ChannelPath::Translation:
-                    p.position = mix(p.position, float3(v) + node.animationTranslationOffset, weight);
+                    p.position = mix(p.position, float3(v) + node.animationTranslationOffset, sample.influence);
                     break;
                 case ChannelPath::Scale:
-                    p.scale = mix(p.scale, float3(v) * node.animationScaleFactor, weight);
+                    p.scale = mix(p.scale, float3(v) * node.animationScaleFactor, sample.influence);
                     break;
                 case ChannelPath::Rotation:
-                    p.rotation = normalize(
-                        slerp(p.rotation, node.animationRotationOffset * normalize(quat(v.x, v.y, v.z, v.w)), weight));
+                    p.rotation =
+                        normalize(slerp(p.rotation, node.animationRotationOffset * normalize(quat(v.x, v.y, v.z, v.w)),
+                                        sample.influence));
                     break;
                 }
             }
-        };
-        if (soloClip >= 0)
-            apply(soloClip, seconds, 1);
-        else
-            for (auto const& tr : tracks)
-            {
-                if (tr.mute)
-                    continue;
-                for (auto const& s : tr.strips)
-                {
-                    if (seconds < s.start || seconds > s.end || s.influence <= 0)
-                        continue;
-                    float span = s.clipEnd - s.clipStart, elapsed = (seconds - s.start) * s.rate;
-                    if (span > 0)
-                        apply(s.clip, s.clipStart + (s.cyclic ? std::fmod(elapsed, span) : std::min(elapsed, span)),
-                              s.influence);
-                }
-            }
+        }
+    }
+
+    void SceneData::PropagateTransforms()
+    {
         for (int i : order)
         {
             auto& n = nodes[i];
             n.world = (n.parent < 0 ? mat4(1) : nodes[n.parent].world) * n.pose.Matrix();
         }
     }
+
+    void SceneData::Evaluate(float seconds, int soloClip)
+    {
+        std::vector<ClipSample> samples;
+        Schedule(seconds, soloClip, samples);
+        SamplePose(samples);
+        PropagateTransforms();
+    }
+
     float SceneData::Duration() const
     {
         float end = 0;

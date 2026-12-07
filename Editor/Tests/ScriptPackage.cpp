@@ -157,13 +157,13 @@ static void TestPlay(DocumentImage const& rig, const char* editorEntry, fs::path
     CHECK(ApplyPropertyEdit(authored, *history.Step(false), false));
     history.Accept(false);
     auto undo = history.Step(false), redo = history.Step(true);
-    const auto entry = (fs::u8path(editorEntry).parent_path() / "runtime.lua").u8string();
+    const auto entry = fs::u8path(editorEntry).parent_path() / "runtime.lua";
     std::string error;
     for (int run = 0; run < 2; ++run)
     {
         SceneData world;
         PlaySession play(world);
-        CHECK_MSG(play.Start(history.Current(), reinterpret_cast<const char*>(entry.c_str()), error), "{}", error);
+        CHECK_MSG(play.Start(history.Current(), {entry}, error), "{}", error);
         CHECK(play.world.meshes.front().source == mesh && play.world.lights[1].light.power == 120.f);
         CHECK(play.Actions().size() == 1 && play.Actions()[0].key == "Space" && play.ticks == 0);
         play.SetInput(0, true, true);
@@ -179,10 +179,9 @@ static void TestPlay(DocumentImage const& rig, const char* editorEntry, fs::path
     std::ofstream(bad) << "local f = require('foundation')\n"
                          "local lamp = f.bound_lights('trilight.rig','key')[1]\n"
                          "f.on_tick(function() lamp:set('power', 0); error('broken cue') end)";
-    auto path = bad.u8string();
     SceneData failingWorld;
     PlaySession failing(failingWorld);
-    CHECK(failing.Start(history.Current(), reinterpret_cast<const char*>(path.c_str()), error));
+    CHECK(failing.Start(history.Current(), {bad}, error));
     CHECK(!failing.Advance(PlaySession::tickSeconds, false, error) && error.find("broken cue") != error.npos);
     CHECK(authored.lights[1].light.power == 120.f && fs::remove(bad));
 }
@@ -241,9 +240,9 @@ static void TestMarble(const fs::path& packages, const fs::path& folder)
         SceneData world;
         PlaySession game(world);
         // The tagged package can coexist with the active entry or be the active entry itself.
-        auto active = (packages / (run == 0 ? "TriLight" : "Marble") / "runtime.lua").u8string();
+        auto active = packages / (run == 0 ? "TriLight" : "Marble") / "runtime.lua";
         auto& input = run == 0 ? reopened : cookedHistory;
-        CHECK_MSG(game.Start(input.Current(), reinterpret_cast<const char*>(active.c_str()), error, packages), "{}",
+        CHECK_MSG(game.Start(input.Current(), {active, packages / "TriLight" / "runtime.lua"}, error, packages), "{}",
                   error);
         CHECK(game.Actions().size() == 5 && game.status == "Roll to the green pad");
         auto position = [&] { return float3(game.world.nodes[player].world[3]); };
@@ -322,7 +321,7 @@ static void TestMarble(const fs::path& packages, const fs::path& folder)
     CHECK(reopened.Commit(saved, "Stretch marble", allFields));
     SceneData invalidWorld;
     PlaySession invalid(invalidWorld);
-    CHECK(!invalid.Start(reopened.Current(), nullptr, error, packages) && error.find("Marble") != error.npos);
+    CHECK(!invalid.Start(reopened.Current(), {}, error, packages) && error.find("Marble") != error.npos);
     CHECK(saved.nodes[player].rest.scale.y == 1.8f);
 }
 
@@ -410,7 +409,7 @@ return {
         }
         PlaySession game(world);
         std::string error;
-        CHECK_MSG(game.Start(cooked ? snapshot.Current() : saved.Current(), nullptr, error, {},
+        CHECK_MSG(game.Start(cooked ? snapshot.Current() : saved.Current(), {}, error, {},
                              cooked ? nullptr : library.get()),
                   "{}", error);
         CHECK(game.Actions().size() == 5);
@@ -442,7 +441,7 @@ return {
     history.EmbedHistoricalScripts(*library);
     SceneData undoWorld;
     PlaySession undoPlay(undoWorld);
-    CHECK_MSG(undoPlay.Start(history.Destination(false), nullptr, error), "{}", error);
+    CHECK_MSG(undoPlay.Start(history.Destination(false), {}, error), "{}", error);
     auto file = fs::u8path(library->Source(probe).c_str());
     fs::rename(file, file.parent_path() / "Renamed.lua");
     fs::rename(file.string() + ".meta", file.parent_path() / "Renamed.lua.meta");
@@ -450,7 +449,7 @@ return {
     std::ofstream(file.parent_path() / "Renamed.lua") << "return {start=function(self) error('edited source') end}";
     SceneData world;
     PlaySession edited(world);
-    CHECK(!edited.Start(saved.Current(), nullptr, error, {}, library.get()));
+    CHECK(!edited.Start(saved.Current(), {}, error, {}, library.get()));
     CHECK(error.find("Finish pad") != error.npos && error.find("edited source") != error.npos);
     fs::remove_all(root);
 }
@@ -731,8 +730,15 @@ static void TestTriLight(const char* entry, const fs::path& folder, std::unique_
     CHECK(fs::remove(path));
 }
 
+void TestTimeline(fs::path const& packages, const char* model);
+
 int main(int argc, char** argv)
 {
+    if ((argc == 3 || argc == 4) && std::string_view(argv[1]) == "--timeline")
+    {
+        TestTimeline(fs::u8path(argv[2]), argc == 4 ? argv[3] : nullptr);
+        return 0;
+    }
     CHECK(argc == 4);
     auto folder = fs::u8path(argv[1]) / Format("lua-{}", SDL_GetTicksNS()).c_str();
     std::error_code ec;

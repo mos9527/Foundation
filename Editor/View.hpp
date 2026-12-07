@@ -184,8 +184,20 @@ namespace Editor
         double focusHoverStart{-1};
         int pickX{-1}, pickY{}, pressedGizmoNode{-1};
         PickMode pickMode{PickMode::Single};
+        struct AssetDrop
+        {
+            uint64_t document{};
+            String asset, part;
+            bool material{};
+            float3 point{};
+            // Capture the visible draw order at submission. A node can have several material slots.
+            std::vector<uint64_t> slots;
+            uint64_t slot{};
+        };
+        Optional<AssetDrop> assetDrop;
         void CancelPick()
         {
+            assetDrop.reset();
             pickX = -1;
             pickSubmitted = false;
             pickMode = PickMode::Single;

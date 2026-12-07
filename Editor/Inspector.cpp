@@ -1140,45 +1140,52 @@ namespace Editor
 
         void ScriptProperties(Workspace& w, Sections& sections)
         {
-            if (!w.scripts || w.scripts->Inspectors().empty())
-                return;
             auto ctx = w.ScriptState();
             const auto& node = ctx.scene.nodes[ctx.selected];
-            auto inspectors = w.scripts->Inspectors();
             std::vector<PanelItem> items;
+            ScriptPackage* owner = nullptr;
             int clicked = -1;
-            for (size_t i = 0; i < inspectors.size(); ++i)
+            for (auto& [id, package] : w.scripts.Packages())
             {
-                const auto& inspector = inspectors[i];
-                if (inspector.faulted || node.tag != inspector.tag.c_str())
-                    continue;
-                std::string diagnostic;
-                if (!w.scripts->DescribeInspector(i, ctx, items, diagnostic))
+                auto inspectors = package->Inspectors();
+                for (size_t i = 0; i < inspectors.size(); ++i)
                 {
-                    LOG(Editor, LogError, "{}", diagnostic);
-                    continue;
-                }
-                bool matches = sections.Matches(inspector.title.c_str(), "") ||
-                    std::ranges::any_of(items, [&](const PanelItem& item)
+                    const auto& inspector = inspectors[i];
+                    if (inspector.faulted || node.tag != inspector.tag.c_str())
+                        continue;
+                    std::string diagnostic;
+                    if (!package->DescribeInspector(i, ctx, items, diagnostic))
                     {
-                        const char* label = item.command >= 0 ? w.scripts->Commands()[item.command].title.c_str()
-                                                              : item.text.c_str();
-                        return sections.Matches(label, "");
-                    });
-                auto title = Format("{}###LuaInspector/{}/{}/{}", inspector.title, w.scripts->Entry(),
-                                    inspector.id, node.documentID);
-                if (sections.ShowMatched(title.c_str(), matches, true))
-                {
-                    ImGui::BeginDisabled(bool(w.game));
-                    int command = w.DrawScriptItems(items);
-                    ImGui::EndDisabled();
-                    if (command >= 0)
-                        clicked = command;
+                        LOG(Editor, LogError, "{}", diagnostic);
+                        continue;
+                    }
+                    bool matches = sections.Matches(inspector.title.c_str(), "") ||
+                        std::ranges::any_of(items,
+                                            [&](const PanelItem& item)
+                                            {
+                                                const char* label = item.command >= 0
+                                                    ? package->Commands()[item.command].title.c_str()
+                                                    : item.text.c_str();
+                                                return sections.Matches(label, "");
+                                            });
+                    auto title = Format("{}###LuaInspector/{}/{}/{}", inspector.title, package->Entry(), inspector.id,
+                                        node.documentID);
+                    if (sections.ShowMatched(title.c_str(), matches, true))
+                    {
+                        ImGui::BeginDisabled(bool(w.game));
+                        int command = w.DrawScriptItems(*package, items);
+                        ImGui::EndDisabled();
+                        if (command >= 0)
+                        {
+                            owner = package.get();
+                            clicked = command;
+                        }
+                    }
                 }
             }
             sections.EndSection();
-            if (clicked >= 0)
-                w.RunScript(size_t(clicked));
+            if (owner)
+                w.RunScript(*owner, size_t(clicked));
         }
 
         void ObjectProperties(Workspace& w, Sections& sections)

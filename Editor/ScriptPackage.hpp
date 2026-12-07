@@ -1,6 +1,8 @@
 #pragma once
 #include <Scripting/Package.hpp>
 #include <algorithm>
+#include <map>
+#include "TimelineEvaluator.hpp"
 #include "Document.hpp"
 #include "ScriptScene.hpp"
 
@@ -79,7 +81,9 @@ namespace Editor
     class ScriptPackage
     {
     public:
-        static bool Load(std::unique_ptr<ScriptPackage>& active, const char* path, std::string& error);
+        static bool Load(std::unique_ptr<ScriptPackage>& active, const char* path, std::string& error,
+                         bool timeline = false);
+        bool EvaluateTimeline(SceneData& scene, float time, int soloClip, std::string& error);
         const std::string& Entry() const { return vm.Entry(); }
         const std::string& ScopeName() const { return vm.Name(); }
         std::span<const ScriptCommand> Commands() const { return commands; }
@@ -93,7 +97,7 @@ namespace Editor
         bool Describe(size_t panel, ScriptContext context, std::vector<PanelItem>& items, std::string& error);
         bool DescribeInspector(size_t inspector, ScriptContext context, std::vector<PanelItem>& items,
                                std::string& error);
-        bool BuildGizmos(ScriptContext context, std::vector<GizmoLine>& lines, std::string& error);
+        bool BuildGizmos(ScriptContext context, std::vector<GizmoLine>& lines, std::string& error, bool append = false);
 
     private:
         struct Write
@@ -114,6 +118,8 @@ namespace Editor
             };
             std::vector<FieldWrite> fields;
         };
+        friend class ScriptHost;
+        void RestorePanels(const ScriptPackage* previous);
         struct Bindings;
         bool DescribeUI(const ScriptAction& action, ScriptContext& context, std::vector<PanelItem>& items,
                         std::string& error);
@@ -136,6 +142,27 @@ namespace Editor
         ScriptContext* context{};
         uint64_t serial{}, invocation{}, transaction{};
         bool registering{true};
+        std::unique_ptr<TimelineEvaluator> timeline;
+        bool timelineFaulted{};
         Foundation::Scripting::Package vm;
+    };
+
+    enum class PackageID
+    {
+        Timeline,
+        TriLight,
+        Project
+    };
+
+    class ScriptHost
+    {
+    public:
+        bool Load(PackageID id, const char* entry, std::string& error);
+        ScriptPackage* Find(PackageID id) const;
+        const auto& Packages() const { return packages; }
+        void Evaluate(SceneData& scene, float time, int soloClip);
+
+    private:
+        std::map<PackageID, std::unique_ptr<ScriptPackage>> packages;
     };
 } // namespace Editor

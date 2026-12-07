@@ -156,10 +156,11 @@ namespace Editor
                         workspace.AddLight(type);
                 ImGui::EndMenu();
             }
-            if (workspace.scripts)
+            bool first = true;
+            for (auto& [id, package] : workspace.scripts.Packages())
             {
-                auto commands = workspace.scripts->Commands();
-                bool first = true;
+                ImGui::PushID(int(id));
+                auto commands = package->Commands();
                 for (size_t i = 0; i < commands.size(); ++i)
                 {
                     const auto& command = commands[i];
@@ -170,9 +171,10 @@ namespace Editor
                     first = false;
                     ImGui::PushID(command.id.c_str());
                     if (ImGui::MenuItem(command.addMenuLabel.c_str(), nullptr, false, workspace.CanRunScript()))
-                        workspace.RunScript(i);
+                        workspace.RunScript(*package, i);
                     ImGui::PopID();
                 }
+                ImGui::PopID();
             }
         }
 
@@ -449,14 +451,7 @@ namespace Editor
         if (ImGui::IsMouseReleased(ImGuiMouseButton_Right) && !ImGui::IsMouseDragPastThreshold(ImGuiMouseButton_Right) &&
             (hoveredNode >= 0 || overBackground || ImGui::IsItemHovered()))
         {
-            HierarchyRow target{HierarchyRow::Node, hoveredNode};
-            if (selection.rows.contains(target))
-            {
-                selection.primary = target;
-                InspectSelection();
-            }
-            else
-                SelectNode(hoveredNode);
+            ApplyViewportPick(hoveredNode, PickMode::ContextMenu);
             ImGui::OpenPopup("Hierarchy actions");
         }
         ImGui::SetItemTooltip("Right-click to add at the scene root. Drag an object here to remove its parent.");

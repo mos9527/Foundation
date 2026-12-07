@@ -43,12 +43,13 @@ struct PickPush
 {
     uint2 pixel;
     uint32_t volumeBounds;
+    float placementDistance;
 };
 #ifdef __cplusplus
 static_assert(offsetof(DisplayPush, settings) == 56 && offsetof(DisplayPush, matcapBrightness) == 112 &&
               offsetof(DisplayPush, selectionAddress) == 120 && sizeof(DisplayPush) == 128);
 static_assert(sizeof(LightGizmoPush) == 24);
 static_assert(sizeof(FocusGuidePush) == 48);
-static_assert(sizeof(PickPush) == 12);
+static_assert(sizeof(PickPush) == 16);
 } // namespace Editor
 #endif

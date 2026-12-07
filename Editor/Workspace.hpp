@@ -1,4 +1,5 @@
 #pragma once
+#include <set>
 #include <RHIVulkan/Application.hpp>
 #include <RenderCore/Presenter.hpp>
 #include <SDL3/SDL.h>
@@ -22,7 +23,9 @@ namespace Editor
         saveDocumentEvent,
         cookSceneEvent,
         openScriptEvent,
-        projectImportEvent
+        projectImportEvent,
+        projectFolderEvent,
+        projectFolderFailedEvent
     };
     void RequestOpen(SDL_Window* window, FileEvent event = openSceneEvent, const char* directory = nullptr);
     enum class PropertiesTab
@@ -51,13 +54,30 @@ namespace Editor
         UniquePtr<JobSystem> jobs, importJobs, importWorkers;
         UniquePtr<JobSystem> libraryJobs;
         std::shared_ptr<ProjectLibrary> library;
-        String selectedAsset;
-        std::array<char, 128> assetSearch{}, assetFolderInput{"Assets"};
+        String selectedAsset, selectedPart;
+        std::array<char, 128> assetSearch{};
         ProjectLibrary::Listing shownAssets;
-        std::vector<size_t> filteredAssets;
+        struct AssetRow
+        {
+            size_t asset;
+            ModelPart const* part;
+        };
+        std::vector<AssetRow> filteredAssets;
+        std::set<String> expandedAssets;
+        int assetFilter{};
         void DrawAssets();
+        void AddModel(ProjectAsset const& asset, String const& localID, Optional<float3> placement = {});
+        void CopyMaterial(ProjectAsset const& asset, String const& localID, uint64_t slot);
+        void ViewportDropTarget(int index, ImVec2 origin, ImVec2 size);
+        void FinishViewportDrop(CameraView& view);
         void DrawAssetProperties();
-        bool CreateProject(String const& folder);
+        bool choosingFolder{}, revealImport{};
+        std::vector<String> pendingImports;
+        void ChooseProjectFolder();
+        void DrawProjectChooser();
+        void OpenProject(char const* path, bool interactive = true);
+        void ImportPath(char const* path);
+        void ChooseAssets();
         void RequestAsset(char const* path, bool copy);
         RHIDeviceScopedHandle<RHISurface> surface;
         RHIDeviceScopedHandle<RHISwapchain> swapchain;
@@ -76,7 +96,7 @@ namespace Editor
         } graphFeatures;
         uint64_t documentGeneration{};
         DocumentHistory history;
-        std::unique_ptr<ScriptPackage> scripts;
+        ScriptHost scripts;
         std::unique_ptr<ScriptPackage> anonymousConsole;
         struct Game
         {
@@ -107,30 +127,40 @@ namespace Editor
         void DrawGame(double elapsed, bool visible);
         void StopPlay();
         void SetPlayTransform(int node, Transform const& pivotPose, float3 parentOrigin);
-        std::string consoleInput, consolePackage;
+        std::string consoleInput;
+        Optional<PackageID> consolePackage;
+        bool scriptGesture{};
         bool focusConsoleInput{};
         std::vector<GizmoLine> scriptLines;
         Optional<ScriptDistanceSlider> distanceDrag;
         uint32_t distanceDragID{};
-        void LoadScript(const char* entry);
+        void LoadScript(std::string entry, PackageID id = PackageID::Project);
         bool CanRunScript() const;
-        void RunScript(size_t command);
+        void RunScript(ScriptPackage& package, size_t command);
         void DrawConsole();
         void DrawConsoleScope(float height);
         void ApplyScriptResult(const ScriptContext& ctx, int root);
         void DrawScriptPanels();
         void DrawAttachments(uint64_t owner);
         void OpenScriptSource(ProjectAsset const& asset);
-        int DrawScriptItems(std::span<const PanelItem> items);
+        int DrawScriptItems(const ScriptPackage& package, std::span<const PanelItem> items);
         TimelineTransport PreviewTransport() const;
         void ApplyTransport(const TimelineTransport& transport);
         ScriptContext ScriptState() const;
         String documentPath, editLabel;
         SectionMask editFields{};
         bool suppressDrag{};
-        Optional<Transform> gizmoStart;
+        struct GizmoStart
+        {
+            int index;
+            uint64_t id;
+            Transform rest, offsets;
+        };
+        std::vector<GizmoStart> gizmoStart;
         ImVec2 gizmoPress{};
-        uint64_t gizmoNode{};
+        void RememberGizmoPose(int i);
+        bool CanTransformGroup(bool scale) const;
+        void TransformGroup(mat4 const& delta, bool gizmo);
         void CheckLoadTargets(SceneData const& destination);
         void Edited(char const* label, SectionMask fields);
         void EditValue(bool changed, char const* label, Section section);

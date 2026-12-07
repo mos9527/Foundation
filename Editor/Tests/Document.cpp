@@ -39,6 +39,46 @@ namespace
         return s;
     }
 
+    void CheckViewportPlacement()
+    {
+        const float3 point(3, 2, 4);
+        SceneData empty;
+        CHECK(empty.PlaceAt(point) == -1);
+
+        auto single = Fixture();
+        single.clips[0].channels[0].interpolation = Interpolation::Linear;
+        single.Evaluate(0);
+        CHECK(single.PlaceAt(point) == 0);
+        CHECK(single.nodes[0].rest.position == float3(2.5f, 2, 4));
+        single.Evaluate(.5f, 0);
+        CHECK(float3(single.nodes[0].world[3]) == float3(3, 2.5f, 4.5f));
+
+        auto group = Fixture();
+        group.name = "Dropped scene";
+        group.nodes.push_back({.name = "Other", .rest = {.position = {4, 0, 0}}});
+        group.order.push_back(2);
+        group.instances.push_back({.node = 2, .motionID = 2});
+        group.Evaluate(0);
+        int root = group.PlaceAt(point);
+        CHECK(root == 3 && group.order.front() == root && group.nodes[root].name == group.name);
+        CHECK(group.nodes[0].parent == root && group.nodes[2].parent == root && group.nodes[1].parent == 0);
+        CHECK(float3(group.nodes[root].OriginWorld()[3]) == point);
+        CHECK(float3(group.nodes[0].world[3]) == float3(.5f, 2, 4));
+        CHECK(float3(group.nodes[2].world[3]) == float3(4.5f, 2, 4));
+
+        DocumentHistory history;
+        history.Reset(single);
+        history.RemapForAppend(group);
+        CHECK(single.Append(std::move(group)));
+        CHECK(history.Commit(single, "Place Asset", allFields));
+        SceneData undo, redo;
+        CHECK(DecodeDocument(history.Destination(false), undo) && undo.nodes.size() == 2 && undo.instances.size() == 1);
+        history.Accept(false);
+        CHECK(DecodeDocument(history.Destination(true), redo) && redo.nodes.size() == 6 && redo.instances.size() == 3);
+        redo.Evaluate(0);
+        CHECK(redo.order[2] == root + 2 && float3(redo.nodes[root + 2].OriginWorld()[3]) == point);
+    }
+
     void CheckHierarchySelection()
     {
         using Row = HierarchyRow;
@@ -68,6 +108,8 @@ namespace
         expect(c, c, {b, c});
         selection.PickNode(-1, PickMode::Toggle);
         expect(c, c, {b, c});
+        selection.PickNode(b.index, PickMode::ContextMenu);
+        expect(c, c, {b, c});
         // All visible instances of both nodes are outlined, including IDs spanning two words.
         std::vector<int> instances(34, a.index);
         instances[0] = instances[32] = b.index;
@@ -83,6 +125,12 @@ namespace
         selection.PickNode(b.index, PickMode::ContextMenu);
         expect(b, b, {b});
         selection.PickNode(b.index, PickMode::Single);
+        expect({}, {}, {});
+        selection.PickNode(a.index, PickMode::Toggle);
+        selection.PickNode(b.index, PickMode::Toggle);
+        selection.PickNode(d.index, PickMode::ContextMenu);
+        expect(d, d, {d});
+        selection.PickNode(-1, PickMode::ContextMenu);
         expect({}, {}, {});
         selection.BuildInstanceMask(instances, mask);
         CHECK(mask.empty());
@@ -124,6 +172,82 @@ namespace
         selection.ForVisibilityTargets(d, [&](int i) { scene.nodes[i].visible = true; });
         CHECK(selection.PrimaryNode() == b.index && !scene.nodes[0].visible && scene.nodes[1].visible);
     }
+    void CheckBatchActions()
+    {
+        auto scene = Fixture();
+        scene.nodes[1].rest.position = {0, 3, 0};
+        scene.nodes.push_back({.name = "Second", .rest = {.position = {4, 0, 0}}});
+        scene.nodes.push_back({.name = "Child", .parent = 2});
+        scene.nodes.push_back({.name = "Keep", .rest = {.position = {20, 0, 0}}});
+        scene.order = {0, 1, 2, 3, 4};
+        scene.instances.push_back({.node = 2, .motionID = 2});
+        scene.instances.push_back({.node = 4, .motionID = 3});
+        scene.cameras.push_back({.node = 3});
+        scene.cameras.push_back({.node = 4});
+        scene.Evaluate(0);
+        HierarchySelection selection;
+        selection.Replace({HierarchyRow::Viewport, 3});
+        selection.PickNode(0, PickMode::Toggle);
+        CHECK(!selection.MultipleNodes());
+        selection.PickNode(2, PickMode::Toggle);
+        selection.PickNode(1, PickMode::Toggle);
+        selection.PickNode(0, PickMode::ContextMenu);
+        CHECK(selection.MultipleNodes() && selection.PrimaryNode() == 1);
+        CHECK(selection.Nodes() == std::vector<int>({0, 1, 2}));
+        auto bounds = selection.FrameBounds(scene);
+        CHECK(bounds.max.x == 5 && bounds.max.y > 3 && bounds.min.x < 0);
+
+        DocumentHistory h;
+        h.Reset(scene);
+        CHECK(selection.SetOrigins(scene, true));
+        CHECK(scene.nodes[0].origin == float3(.5f, .5f, 0) && scene.nodes[2].origin == scene.nodes[0].origin);
+        CHECK(scene.nodes[1].origin == float3(0) && scene.nodes[4].origin == float3(0));
+        CHECK(h.Commit(scene, "Set Origin", Fields(Section::Nodes)) && h.Step(false)->changes.size() == 2);
+        CHECK(selection.SetOrigins(scene, false));
+        CHECK(scene.nodes[1].origin == float3(0, -3, 0) && scene.nodes[2].origin == float3(-4, 0, 0));
+
+        // The primary child aligns with the view through its parent. Its local pose stays intact.
+        auto delta = selection.Alignment(scene, selection.PrimaryNode(), {.position = {6, 5, 1}});
+        std::vector<int> roots;
+        selection.ForTransformRoots(scene, [](int) { return false; }, [&](int i)
+        {
+            roots.push_back(i);
+            scene.nodes[i].AlignPose(selection.TransformRoot(scene, i, delta, false, false));
+        });
+        CHECK(roots == std::vector<int>({0, 2}));
+        scene.Evaluate(0);
+        CHECK(float3(scene.nodes[1].world[3]) == float3(6, 5, 1));
+        CHECK(float3(scene.nodes[2].world[3]) == float3(10, 2, 1));
+        CHECK(scene.nodes[1].rest.position == float3(0, 3, 0));
+        // Rotate and scale around the active pivot, including an object under a translated parent.
+        auto pivot = glm::translate(mat4(1), float3(6, 5, 1));
+        auto turn = glm::rotate(mat4(1), radians(90.f), float3(0, 0, 1));
+        auto spun = selection.TransformRoot(scene, 2, pivot * turn * inverse(pivot), false, false);
+        CHECK(length(spun.position - float3(9, 9, 1)) < 1e-5f && spun.scale == float3(1));
+        auto grow = glm::scale(pivot, float3(2)) * inverse(pivot);
+        auto scaled = selection.TransformRoot(scene, 2, grow, true, false);
+        CHECK(scaled.position == float3(14, -1, 1) && scaled.scale == float3(2));
+        auto local = selection.TransformRoot(scene, 3, grow, true, false);
+        CHECK(local.position == float3(4, -3, 0) && local.scale == float3(2));
+        roots.clear();
+        selection.ForTransformRoots(scene, [](int i) { return i == 1; }, [&](int i) { roots.push_back(i); });
+        CHECK(roots == std::vector<int>({0, 1, 2}));
+
+        h.Reset(scene);
+        Vector<GeometryHandle> geometry(GLOBAL_ALLOC);
+        Vector<TextureHandle> density(GLOBAL_ALLOC);
+        auto cameras = scene.DeleteSubtrees(selection.Nodes(), geometry, density);
+        CHECK(cameras.size() == 3 && cameras[0] == -1 && cameras[1] == -1 && cameras[2] == 0);
+        CHECK(scene.order.size() == 1 && scene.order.front() == 4 && scene.lights.empty());
+        CHECK(geometry.empty() && scene.meshes.size() == 1 && scene.instances.front().node == 4);
+        CHECK(h.Commit(scene, "Delete Selection", allFields));
+        SceneData restored;
+        CHECK(DecodeDocument(h.Destination(false), restored) && restored.order.size() == 5);
+        CHECK(restored.cameras.size() == 3 && restored.instances.size() == 3 && restored.lights.size() == 1);
+        h.Accept(false);
+        CHECK(!h.Step(false) && DecodeDocument(h.Destination(true), restored) && restored.order.size() == 1);
+    }
+
     void CheckDesktopCook(char const* folder)
     {
         auto scene = Fixture();
@@ -195,6 +319,8 @@ int main(int argc, char** argv)
     if (argc != 2)
         return 2;
     CheckHierarchySelection();
+    CheckBatchActions();
+    CheckViewportPlacement();
     CheckDesktopCook(argv[1]);
     auto s = Fixture();
     DocumentHistory h;

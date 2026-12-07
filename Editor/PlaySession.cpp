@@ -202,18 +202,25 @@ namespace Editor
         return PublishTransforms(error);
     }
 
-    void PlaySession::Evaluate()
+    bool PlaySession::Evaluate(std::string& error)
     {
         float time = std::min(clipStart + float(ticks * tickSeconds), clipEnd);
         if (ticks && lastSample == time)
-            return;
+            return true;
+        if (timeline.Registered())
+        {
+            if (!timeline.Evaluate(timelineVM, world, time, soloClip, error))
+                return false;
+        }
+        else
+            world.Evaluate(time, soloClip);
         lastSample = time;
-        world.Evaluate(time, soloClip);
         needsPublish = true;
+        return true;
     }
 
-    bool PlaySession::Start(DocumentImage const& snapshot, const char* entry, std::string& error,
-                            std::filesystem::path const& packageRoot, ProjectLibrary* library)
+    bool PlaySession::Start(DocumentImage const& snapshot, const std::vector<std::filesystem::path>& runtimeEntries,
+                            std::string& error, std::filesystem::path const& packageRoot, ProjectLibrary* library)
     {
         if (started || !runtimes.empty())
         {
@@ -233,10 +240,34 @@ namespace Editor
         }
         else
             clipEnd = world.Duration();
-        Evaluate();
+        if (!world.clips.empty() && !packageRoot.empty())
+        {
+            auto path = (packageRoot / "Timeline" / "sequence.lua").u8string();
+            if (!timelineVM.Open(reinterpret_cast<const char*>(path.c_str()), TimelineEvaluator::Install, &timeline,
+                                 error))
+                return false;
+            if (!timeline.Registered())
+            {
+                error = "Timeline package did not register a sequence evaluator";
+                return false;
+            }
+        }
+        if (!Evaluate(error))
+            return false;
         std::vector<std::filesystem::path> entries;
-        if (entry)
-            entries.push_back(std::filesystem::u8path(entry).lexically_normal());
+        auto addEntry = [&](std::filesystem::path path)
+        {
+            path = path.lexically_normal();
+            auto sameEntry = [&](auto const& other)
+            {
+                std::error_code ec;
+                return path == other || std::filesystem::equivalent(path, other, ec);
+            };
+            if (std::none_of(entries.begin(), entries.end(), sameEntry))
+                entries.push_back(std::move(path));
+        };
+        for (auto& path : runtimeEntries)
+            addEntry(path);
         for (int i : world.order)
         {
             std::string_view tag(world.nodes[i].tag.c_str());
@@ -249,14 +280,7 @@ namespace Editor
                 error = "Invalid installed runtime package '" + std::string(name) + "'";
                 return false;
             }
-            auto path = (packageRoot / name / "runtime.lua").lexically_normal();
-            auto sameEntry = [&](auto const& other)
-            {
-                std::error_code ec;
-                return path == other || std::filesystem::equivalent(path, other, ec);
-            };
-            if (std::none_of(entries.begin(), entries.end(), sameEntry))
-                entries.push_back(std::move(path));
+            addEntry(packageRoot / name / "runtime.lua");
         }
         for (auto const& path : entries)
         {
@@ -304,8 +328,8 @@ namespace Editor
             for (auto& instance : instances)
                 if (!Callback(instance, "fixed_update", error, tickSeconds))
                     return false;
-            if (!world.clips.empty())
-                Evaluate();
+            if (!world.clips.empty() && !Evaluate(error))
+                return false;
             if (physics)
             {
                 if (physics->Step(float(tickSeconds)) != Foundation::Physics::PhysicsStatus::Ok)

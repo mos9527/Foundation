@@ -407,9 +407,11 @@ namespace Editor
         return WriteSceneFile(path, image, true, error, {}, library);
     }
 
+    enum class ProjectAccess { None, Existing, Editor };
+
     static bool ReadSceneFile(char const* path, SceneData& scene, bool cooked, String& error,
                               std::shared_ptr<ProjectLibrary>& library, JobSystem* workers, std::atomic_bool const& cancel,
-                              bool allowProject = true)
+                              ProjectAccess access = ProjectAccess::Existing)
     {
         size_t size{};
         UniquePtr<void, decltype(&SDL_free)> file(SDL_LoadFile(path, &size), &SDL_free);
@@ -465,10 +467,10 @@ namespace Editor
         String assetFolder;
         if (fileVersion == projectVersion)
         {
-            if (!allowProject) return false;
+            if (access == ProjectAccess::None) return false;
             r(assetFolder);
             if (!r.ok || assetFolder.empty()) return false;
-            library = ProjectLibrary::Open(path, assetFolder, false, error);
+            library = ProjectLibrary::Open(path, assetFolder, access == ProjectAccess::Editor, error);
             if (!library) return false;
         }
         struct ResourceRef
@@ -675,8 +677,31 @@ namespace Editor
     bool LoadModelTemplate(char const* path, SceneData& scene, String& error)
     {
         std::shared_ptr<ProjectLibrary> unused;
-        return ReadSceneFile(path, scene, false, error, unused, nullptr, std::atomic_bool{}, false);
+        return ReadSceneFile(path, scene, false, error, unused, nullptr, std::atomic_bool{}, ProjectAccess::None);
     }
+    bool LoadEditorProject(char const* path, SceneData& scene, String& error, std::shared_ptr<ProjectLibrary>& library,
+                           JobSystem* workers, std::atomic_bool const& cancel)
+    {
+        std::shared_ptr<ProjectLibrary> opened;
+        if (!ReadSceneFile(path, scene, false, error, opened, workers, cancel, ProjectAccess::Editor))
+        {
+            if (error.empty()) error = "Invalid or truncated Foundation document.";
+            return false;
+        }
+        if (!opened)
+        {
+            // Keep portable documents untouched on disk until the next explicit save.
+            opened = ProjectLibrary::Open(path, "Assets", true, error);
+            if (!opened || !opened->ImportEmbeddedScripts(scene.components, error))
+                return false;
+            scene.assetFolder = "Assets";
+        }
+        if (scene.name.empty())
+            scene.name = ProjectLibrary::Text(std::filesystem::u8path(path).stem());
+        library = std::move(opened);
+        return true;
+    }
+
     bool LoadProjectDocument(char const* path, SceneData& scene, String& error, std::shared_ptr<ProjectLibrary>& library,
                              JobSystem* workers, std::atomic_bool const& cancel)
     {

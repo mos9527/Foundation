@@ -59,6 +59,9 @@ namespace Editor
         std::shared_ptr<ProjectLibrary> library;
         JobSystem* libraryJobs{};
         std::optional<ProjectAsset> projectAsset;
+        String modelPart;
+        Optional<float3> placement;
+        int placementRoot{-1};
         bool copySource{};
         std::vector<SharedPtr<const FTexture>> uploadImages;
 

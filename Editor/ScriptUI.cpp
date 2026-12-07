@@ -1,4 +1,4 @@
-#include <imgui.h>
+#include <imgui_internal.h>
 #include <misc/cpp/imgui_stdlib.h>
 #include "Behaviour.hpp"
 #include "Style.hpp"
@@ -128,14 +128,24 @@ namespace Editor
             return changed;
         }
     } // namespace
-    void Workspace::LoadScript(const char* entry)
+    void Workspace::LoadScript(std::string entry, PackageID id)
     {
-        std::string diagnostic;
-        if (ScriptPackage::Load(scripts, entry, diagnostic))
+        if (scriptGesture || distanceDrag)
         {
-            if (consolePackage != scripts->Entry())
-                consolePackage.clear();
-            LOG(Editor, LogInfo, "Loaded Lua package {}", scripts->Entry());
+            suppressDrag = ImGui::IsMouseDown(ImGuiMouseButton_Left);
+            ImGui::ClearActiveID();
+            distanceDrag.reset();
+            CancelEdit();
+        }
+        std::string diagnostic;
+        auto* previous = consolePackage ? scripts.Find(*consolePackage) : nullptr;
+        auto oldEntry = previous ? previous->Entry() : std::string{};
+        if (scripts.Load(id, entry.c_str(), diagnostic))
+        {
+            if (consolePackage && scripts.Find(*consolePackage)->Entry() != oldEntry)
+                consolePackage.reset();
+            dirty = true;
+            LOG(Editor, LogInfo, "Loaded Lua package {}", entry);
         }
         else
         {
@@ -239,8 +249,8 @@ namespace Editor
             for (auto type : physicsComponents)
                 if (ImGui::MenuItem(type, nullptr, false, IsCollider(type) ? !collider : !rigid))
                     attach(PhysicsComponent(type));
-            if (scripts)
-                for (auto& schema : scripts->Schemas())
+            for (auto& [id, package] : scripts.Packages())
+                for (auto& schema : package->Schemas())
                 {
                     bool present = std::ranges::any_of(scene->components, [&](auto& c)
                                                        { return c.owner == owner && c.type == schema.type; });
@@ -264,14 +274,14 @@ namespace Editor
         ImGui::EndDisabled();
     }
 
-    bool Workspace::CanRunScript() const { return scripts && !editFields && DocumentReady(); }
+    bool Workspace::CanRunScript() const { return !editFields && DocumentReady(); }
 
     ScriptContext Workspace::ScriptState() const
     {
         ScriptContext ctx{*scene, documentGeneration, selection.PrimaryNode()};
         ctx.library = library.get();
         ctx.readOnly = bool(game);
-        if (!game && !still && !scene->clips.empty())
+        if (!game && !still && scripts.Find(PackageID::Timeline) && !scene->clips.empty())
         {
             auto state = PreviewTransport();
             if (state.end > state.begin)
@@ -280,14 +290,14 @@ namespace Editor
         return ctx;
     }
 
-    void Workspace::RunScript(size_t command)
+    void Workspace::RunScript(ScriptPackage& package, size_t command)
     {
         if (!CanRunScript())
             return;
         std::string diagnostic;
         int root;
         auto ctx = ScriptState();
-        if (!scripts->Run(command, ctx, history, diagnostic, &root))
+        if (!package.Run(command, ctx, history, diagnostic, &root))
         {
             LOG(Editor, LogError, "{}", diagnostic);
             error = diagnostic.c_str();
@@ -306,8 +316,8 @@ namespace Editor
 
     void Workspace::DrawConsoleScope(float height)
     {
-        bool usePackage = scripts && consolePackage == scripts->Entry();
-        const char* preview = usePackage ? scripts->ScopeName().c_str() : "Anonymous";
+        auto* scope = consolePackage ? scripts.Find(*consolePackage) : nullptr;
+        const char* preview = scope ? scope->ScopeName().c_str() : "Anonymous";
         float width = std::min(UI::Pixels(150), ImGui::GetContentRegionAvail().x * .32f);
         ImGui::SetNextItemWidth(std::max(1.f, width));
         ImGui::PushStyleVarY(ImGuiStyleVar_FramePadding, (height - ImGui::GetFontSize()) * .5f);
@@ -315,17 +325,17 @@ namespace Editor
         ImGui::PopStyleVar();
         if (open)
         {
-            if (ImGui::Selectable("Anonymous (default)", !usePackage))
-                consolePackage.clear();
-            if (!usePackage)
+            if (ImGui::Selectable("Anonymous (default)", !scope))
+                consolePackage.reset();
+            if (!scope)
                 ImGui::SetItemDefaultFocus();
-            if (scripts)
+            for (auto& [id, package] : scripts.Packages())
             {
-                ImGui::PushID("package");
-                if (ImGui::Selectable(scripts->ScopeName().c_str(), usePackage))
-                    consolePackage = scripts->Entry();
-                ImGui::SetItemTooltip("%s", scripts->Entry().c_str());
-                if (usePackage)
+                ImGui::PushID(int(id));
+                if (ImGui::Selectable(package->ScopeName().c_str(), consolePackage == id))
+                    consolePackage = id;
+                ImGui::SetItemTooltip("%s", package->Entry().c_str());
+                if (consolePackage == id)
                     ImGui::SetItemDefaultFocus();
                 ImGui::PopID();
             }
@@ -363,8 +373,8 @@ namespace Editor
         if (consoleInput.find_first_not_of(" \t\r\n") == std::string::npos)
             return;
         std::string diagnostic;
-        ScriptPackage* scope = scripts.get();
-        if (!scope || consolePackage.empty())
+        auto* scope = consolePackage ? scripts.Find(*consolePackage) : nullptr;
+        if (!scope)
         {
             if (!anonymousConsole && !ScriptPackage::Load(anonymousConsole, nullptr, diagnostic))
             {
@@ -387,8 +397,9 @@ namespace Editor
         }
     }
 
-    int Workspace::DrawScriptItems(std::span<const PanelItem> items)
+    int Workspace::DrawScriptItems(const ScriptPackage& package, std::span<const PanelItem> items)
     {
+        bool editing = editFields != 0;
         int clicked = -1;
         for (size_t i = 0; i < items.size(); ++i)
         {
@@ -455,7 +466,7 @@ namespace Editor
             }
             else if (item.command >= 0)
             {
-                auto& command = scripts->Commands()[item.command];
+                auto& command = package.Commands()[item.command];
                 ImGui::PushID(int(i));
                 ImGui::BeginDisabled(!CanRunScript());
                 if (ImGui::Button(command.title.c_str()))
@@ -466,39 +477,42 @@ namespace Editor
             else
                 ImGui::TextUnformatted(item.text.data(), item.text.data() + item.text.size());
         }
+        if (!editing && editFields)
+            scriptGesture = true;
         return clicked;
     }
 
     void Workspace::DrawScriptPanels()
     {
-        if (!scripts)
-            return;
         std::vector<PanelItem> items;
-        auto panels = scripts->Panels();
-        for (size_t i = 0; i < panels.size(); ++i)
+        for (auto& [id, package] : scripts.Packages())
         {
-            auto& panel = panels[i];
-            if (!panel.open)
-                continue;
-            auto title = Format("{}###LuaPanel/{}/{}", panel.title, scripts->Entry(), panel.id);
-            ImGui::SetNextWindowSize({UI::Pixels(280), UI::Pixels(150)}, ImGuiCond_FirstUseEver);
-            int clicked = -1;
-            if (ImGui::Begin(title.c_str(), &panel.open))
+            auto panels = package->Panels();
+            for (size_t i = 0; i < panels.size(); ++i)
             {
-                std::string diagnostic;
-                if (!scripts->Describe(i, ScriptState(), items, diagnostic))
+                auto& panel = panels[i];
+                if (!panel.open)
+                    continue;
+                auto title = Format("{}###LuaPanel/{}/{}", panel.title, package->Entry(), panel.id);
+                ImGui::SetNextWindowSize({UI::Pixels(280), UI::Pixels(150)}, ImGuiCond_FirstUseEver);
+                int clicked = -1;
+                if (ImGui::Begin(title.c_str(), &panel.open))
                 {
-                    panel.open = false;
-                    LOG(Editor, LogError, "{}", diagnostic);
-                    error = diagnostic.c_str();
+                    std::string diagnostic;
+                    if (!package->Describe(i, ScriptState(), items, diagnostic))
+                    {
+                        panel.open = false;
+                        LOG(Editor, LogError, "{}", diagnostic);
+                        error = diagnostic.c_str();
+                    }
+                    ImGui::BeginDisabled(bool(game));
+                    clicked = DrawScriptItems(*package, items);
+                    ImGui::EndDisabled();
                 }
-                ImGui::BeginDisabled(bool(game));
-                clicked = DrawScriptItems(items);
-                ImGui::EndDisabled();
+                ImGui::End();
+                if (clicked >= 0)
+                    RunScript(*package, size_t(clicked));
             }
-            ImGui::End();
-            if (clicked >= 0)
-                RunScript(size_t(clicked));
         }
     }
 } // namespace Editor

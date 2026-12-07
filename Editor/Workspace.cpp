@@ -132,9 +132,60 @@ namespace Editor
         if (game) invalidate(game->view);
     }
 
+    void Workspace::ChooseProjectFolder()
+    {
+        if (choosingFolder)
+            return;
+        choosingFolder = true;
+        auto props = SDL_CreateProperties();
+        SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_WINDOW_POINTER, window);
+        SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_TITLE_STRING, "Choose a folder to open or create a Foundation project");
+        SDL_ShowFileDialogWithProperties(SDL_FILEDIALOG_OPENFOLDER,
+            [](void* generation, char const* const* paths, int)
+            {
+                SDL_Event e{};
+                e.type = SDL_EVENT_USER;
+                e.user.code = paths ? projectFolderEvent : projectFolderFailedEvent;
+                e.user.data1 = paths ? (*paths ? SDL_strdup(*paths) : nullptr) : SDL_strdup(SDL_GetError());
+                e.user.data2 = generation;
+                if (!SDL_PushEvent(&e))
+                    SDL_free(e.user.data1);
+            }, reinterpret_cast<void*>(uintptr_t(documentGeneration)), props);
+        SDL_DestroyProperties(props);
+    }
+
+    void Workspace::DrawProjectChooser()
+    {
+        auto* vp = ImGui::GetMainViewport();
+        ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Always, {.5f, .5f});
+        ImGui::SetNextWindowSize({std::min(UI::Pixels(500), vp->WorkSize.x * .94f), 0});
+        if (ImGui::Begin("Foundation Editor", nullptr, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDocking |
+                          ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove))
+        {
+            ImGui::TextWrapped("Choose a project folder or open a .fndoc file. A folder without a document will get a new project with Assets and Library.");
+            if (!pendingImports.empty())
+                ImGui::TextDisabled("%zu files waiting to import", pendingImports.size());
+            if (!error.empty())
+                ImGui::TextWrapped("%s", error.c_str());
+            ImGui::Spacing();
+            ImGui::BeginDisabled(choosingFolder);
+            if (ImGui::Button("Choose folder..."))
+                ChooseProjectFolder();
+            ImGui::SameLine();
+            if (ImGui::Button("Open document..."))
+                RequestOpen(window);
+            ImGui::SameLine();
+            if (ImGui::Button("Quit"))
+                running = false;
+            ImGui::EndDisabled();
+        }
+        ImGui::End();
+    }
+
     void RequestOpen(SDL_Window* window, FileEvent event, const char* directory)
     {
-        static const SDL_DialogFileFilter scenes{"Foundation and glTF scenes", "fndoc;fscn;gltf;glb"},
+        static const SDL_DialogFileFilter documents{"Foundation project", "fndoc"},
+            scenes{"Foundation and glTF scenes", "fndoc;fscn;gltf;glb"},
             hdri{"Radiance HDR images", "hdr"};
         static const SDL_DialogFileFilter volumes{"NanoVDB density grids", "nvdb;nanovdb"};
         static const SDL_DialogFileFilter scripts{"Lua package entry", "lua"};
@@ -151,7 +202,8 @@ namespace Editor
                     SDL_free(e.user.data1);
             },
             reinterpret_cast<void*>(static_cast<intptr_t>(event)), window,
-            event == openScriptEvent        ? &scripts
+            event == openSceneEvent         ? &documents
+                : event == openScriptEvent   ? &scripts
                 : event == environmentPathEvent ? &hdri
                 : event == importVolumeEvent ? &volumes
                                              : &scenes,
@@ -270,12 +322,12 @@ namespace Editor
 
     void Workspace::DeleteSelected()
     {
-        const int selected = selection.PrimaryNode();
-        if (selected < 0)
+        if (game || selection.PrimaryNode() < 0)
             return;
+        auto selected = selection.Nodes();
         Vector<GeometryHandle> removedGeometry(GLOBAL_ALLOC);
         Vector<TextureHandle> removedDensity(GLOBAL_ALLOC);
-        auto cameraMap = scene->DeleteSubtree(selected, removedGeometry, removedDensity);
+        auto cameraMap = scene->DeleteSubtrees(selected, removedGeometry, removedDensity);
         scene->gpu->Retire(std::move(removedGeometry), std::move(removedDensity));
         for (auto& [id, view] : views)
         {
@@ -289,21 +341,16 @@ namespace Editor
             view.pressedGizmoNode = -1;
         }
         SelectNode(-1);
-        Edited("Delete Subtree", allFields);
+        Edited(selected.size() > 1 ? "Delete Selection" : "Delete Subtree", allFields);
     }
     void Workspace::DrawSceneContextMenu(bool picking)
     {
-        if (game)
+        if (!game)
         {
-            if (ImGui::MenuItem("Frame Selected", "F", false, !picking && selection.PrimaryNode() >= 0))
-                FrameSelected();
-            if (ImGui::MenuItem("Align Selected to View", nullptr, false, !picking && CanAlignSelectedToView()))
-                AlignSelectedToView();
-            return;
+            ImGui::BeginDisabled(picking);
+            DrawAddMenu();
+            ImGui::EndDisabled();
         }
-        ImGui::BeginDisabled(picking);
-        DrawAddMenu();
-        ImGui::EndDisabled();
         if (picking)
         {
             ImGui::TextDisabled("Picking object...");
@@ -311,36 +358,40 @@ namespace Editor
         }
         const int selected = selection.PrimaryNode();
         if (selected < 0)
+        {
+            if (game)
+                ImGui::TextDisabled("No object selected");
             return;
-        ImGui::Separator();
-        ImGui::TextDisabled("%s", scene->nodes[selected].name.c_str());
+        }
+        bool multiple = selection.MultipleNodes();
+        if (!game)
+            ImGui::Separator();
+        ImGui::TextDisabled("%s", multiple ? "(multiple selection)" : scene->nodes[selected].name.c_str());
         ImGui::Separator();
         if (ImGui::MenuItem("Frame Selected", "F"))
             FrameSelected();
         if (ImGui::MenuItem("Align Selected to View", nullptr, false, CanAlignSelectedToView()))
             AlignSelectedToView();
+        if (game)
+            return;
         if (ImGui::BeginMenu("Set Origin"))
         {
-            auto& node = scene->nodes[selected];
-            bool geometry = std::any_of(scene->instances.begin(), scene->instances.end(),
-                                        [&](auto const& instance) { return instance.node == selected; });
-            geometry |= std::any_of(scene->volumes.begin(), scene->volumes.end(),
-                                    [&](SceneVolume const& volume) { return volume.node == selected; });
-            if (ImGui::MenuItem("Geometry Center", nullptr, false, geometry))
+            auto included = [&](auto const& item) { return selection.ContainsNode(item.node); };
+            bool geometry = std::ranges::any_of(scene->instances, included) ||
+                std::ranges::any_of(scene->volumes, included);
+            bool world = std::ranges::any_of(selection.rows, [&](auto row)
             {
-                node.origin = scene->GeometryCenter(selected);
+                return row.kind == HierarchyRow::Node && determinant(mat3(scene->nodes[row.index].world)) != 0;
+            });
+            if (ImGui::MenuItem("Geometry Center", nullptr, false, geometry) && selection.SetOrigins(*scene, true))
                 Edited("Set Origin", Fields(Section::Nodes));
-            }
-            if (ImGui::MenuItem("World Origin", nullptr, false, determinant(mat3(node.world)) != 0))
-            {
-                node.origin = float3(inverse(node.world)[3]);
+            if (ImGui::MenuItem("World Origin", nullptr, false, world) && selection.SetOrigins(*scene, false))
                 Edited("Set Origin", Fields(Section::Nodes));
-            }
             ImGui::EndMenu();
         }
         auto camera = std::find_if(scene->cameras.begin(), scene->cameras.end(),
                                    [&](SceneCamera const& c) { return c.node == selected; });
-        if (camera != scene->cameras.end() && ImGui::BeginMenu("Align View"))
+        if (!multiple && camera != scene->cameras.end() && ImGui::BeginMenu("Align View"))
         {
             auto& view = views.at(focused);
             auto& node = scene->nodes[selected];
@@ -360,12 +411,56 @@ namespace Editor
         ImGui::Separator();
         if (ImGui::MenuItem("Delete", "Del"))
             DeleteSelected();
-        ImGui::SetItemTooltip("Delete the selected object and its children");
+        ImGui::SetItemTooltip("Delete selected objects and their descendants");
     }
+    bool Workspace::CanTransformGroup(bool scale) const
+    {
+        for (auto [kind, i] : selection.rows)
+            if (kind == HierarchyRow::Node &&
+                (determinant(mat3(scene->nodes[i].world)) == 0 || (game && scale && game->session.HasBody(i))))
+                return false;
+        return true;
+    }
+
+    void Workspace::TransformGroup(mat4 const& delta, bool gizmo)
+    {
+        bool scale = gizmo && operation == 2;
+        bool remember = gizmo && !game && gizmoStart.empty();
+        auto body = [&](int i) { return game && game->session.HasBody(i); };
+        selection.ForTransformRoots(*scene, body, [&](int i)
+        {
+            auto pose = selection.TransformRoot(*scene, i, delta, scale, body(i));
+            if (game)
+            {
+                std::string diagnostic;
+                if (body(i))
+                    game->session.SetBodyPose(i, {pose.position, pose.rotation}, diagnostic);
+                else
+                    game->session.SetLocalPose(i, pose, diagnostic);
+                if (!diagnostic.empty())
+                    error = diagnostic.c_str();
+                return;
+            }
+            if (remember)
+                RememberGizmoPose(i);
+            auto& node = scene->nodes[i];
+            node.AlignPose(pose);
+            if (scale)
+            {
+                auto factor = pose.scale / node.pose.scale;
+                node.rest.scale *= factor;
+                node.animationScaleFactor *= factor;
+            }
+        });
+        static constexpr const char* labels[] = {"Move Selection", "Rotate Selection", "Scale Selection"};
+        if (!game)
+            Edited(gizmo ? labels[operation] : "Align Selection", Fields(Section::Nodes));
+    }
+
     bool Workspace::CanAlignSelectedToView() const
     {
         const int selected = selection.PrimaryNode();
-        if ((game && still) || selected < 0 || determinant(mat3(scene->nodes[selected].world)) == 0)
+        if ((game && still) || selected < 0 || !CanTransformGroup(false))
             return false;
         int parent = scene->nodes[selected].parent;
         if (parent >= 0 && determinant(mat3(scene->nodes[parent].world)) == 0) return false;
@@ -379,6 +474,11 @@ namespace Editor
         Transform pose;
         View(ActiveView()).ResolveCamera(*scene, pose);
         int selected = selection.PrimaryNode();
+        if (selection.MultipleNodes())
+        {
+            TransformGroup(selection.Alignment(*scene, selected, pose), false);
+            return;
+        }
         if (game)
         {
             std::string diagnostic;
@@ -397,7 +497,7 @@ namespace Editor
         const int selected = selection.PrimaryNode();
         if (!scene)
             return;
-        if (selected >= 0)
+        if (selected >= 0 && !selection.MultipleNodes())
             for (auto const& camera : scene->cameras)
                 if (camera.node == selected)
                 {
@@ -407,21 +507,7 @@ namespace Editor
                             view.FrameCamera(pose);
                     return;
                 }
-        auto bounds = FSerializedBounds::Empty();
-        for (auto const& instance : scene->instances)
-        {
-            if (selected >= 0 && instance.node != selected)
-                continue;
-            bounds += scene->meshes[instance.mesh].Bounds(scene->nodes[instance.node].world);
-        }
-        for (auto const& volume : scene->volumes)
-            if (selected < 0 || selected == volume.node)
-                bounds += volume.Bounds(scene->nodes[volume.node].world);
-        if (!bounds.IsValid() && selected >= 0)
-        {
-            bounds.min = float3(scene->nodes[selected].world[3]) - float3(.2f);
-            bounds.max = bounds.min + float3(.4f);
-        }
+        auto bounds = selection.FrameBounds(*scene);
         if (!bounds.IsValid())
             return;
         for (auto& [i, v] : views)
@@ -471,8 +557,12 @@ namespace Editor
             {
                 DrawDocumentMenu("File");
                 ImGui::Separator();
-                if (ImGui::MenuItem("Open scene..."))
+                if (ImGui::MenuItem("Open or create project folder..."))
+                    ChooseProjectFolder();
+                if (ImGui::MenuItem("Open project document..."))
                     RequestOpen(window);
+                if (ImGui::MenuItem("Import assets...", nullptr, false, DocumentReady()))
+                    ChooseAssets();
                 if (ImGui::MenuItem("Append scene..."))
                     RequestOpen(window, appendSceneEvent);
                 if (ImGui::MenuItem("Import volume..."))
@@ -480,8 +570,18 @@ namespace Editor
                 ImGui::Separator();
                 if (ImGui::MenuItem("Open Lua package..."))
                     RequestOpen(window, openScriptEvent, app->ResolveRelativePathBase("Data/Editor/Packages").c_str());
-                if (ImGui::MenuItem("Reload Lua package", nullptr, false, bool(scripts)))
-                    LoadScript(scripts->Entry().c_str());
+                if (ImGui::BeginMenu("Reload Lua package", !scripts.Packages().empty()))
+                {
+                    for (auto& [id, package] : scripts.Packages())
+                    {
+                        ImGui::PushID(int(id));
+                        if (ImGui::MenuItem(package->ScopeName().c_str()))
+                            LoadScript(package->Entry(), id);
+                        ImGui::SetItemTooltip("%s", package->Entry().c_str());
+                        ImGui::PopID();
+                    }
+                    ImGui::EndMenu();
+                }
                 ImGui::Separator();
                 if (ImGui::MenuItem("Quit"))
                     running = false;
@@ -501,7 +601,7 @@ namespace Editor
                     palette = true;
                 if (ImGui::MenuItem("Delete Selected", "Del", false, selection.PrimaryNode() >= 0))
                     DeleteSelected();
-                ImGui::SetItemTooltip("Delete the selected object and its children");
+                ImGui::SetItemTooltip("Delete selected objects and their descendants");
                 ImGui::EndMenu();
             }
             ImGui::BeginDisabled(bool(game));
@@ -535,15 +635,19 @@ namespace Editor
                             graphResources = false;
                         ImGui::SetWindowFocus("Render graph###Analysis");
                     }
-                if (scripts && !scripts->Panels().empty())
+                for (auto& [id, package] : scripts.Packages())
                 {
+                    if (package->Panels().empty())
+                        continue;
                     ImGui::Separator();
-                    for (auto& panel : scripts->Panels())
+                    ImGui::PushID(int(id));
+                    for (auto& panel : package->Panels())
                     {
                         ImGui::PushID(panel.id.c_str());
                         ImGui::MenuItem(panel.title.c_str(), nullptr, &panel.open);
                         ImGui::PopID();
                     }
+                    ImGui::PopID();
                 }
                 ImGui::Separator();
                 if (ImGui::MenuItem("Reset workspace layout"))
@@ -1031,6 +1135,7 @@ namespace Editor
         ImGui::Image(v.image, avail);
         if (gameViewport)
             return;
+        ViewportDropTarget(i, p, avail);
 
         auto col = ImGui::GetStyleColorVec4(ImGuiCol_CheckMark);
         v.outlineColor = {col.x, col.y, col.z, col.w};
@@ -1168,7 +1273,7 @@ namespace Editor
         int parent = selected < 0 ? -1 : scene->nodes[selected].parent;
         bool localFrame = playBody || parent < 0 || determinant(mat3(scene->nodes[parent].world)) != 0.f;
         if (!(game && still) && gizmos && focused == i && selected >= 0 && matrixProjection && localFrame &&
-            !(playBody && operation == 2) &&
+            !(playBody && operation == 2) && (!selection.MultipleNodes() || CanTransformGroup(operation == 2)) &&
             project(float3(scene->nodes[selected].OriginWorld()[3]), gizmoCenter))
         {
             auto& node = scene->nodes[selected];
@@ -1186,19 +1291,18 @@ namespace Editor
             if (ImGuizmo::Manipulate(&v.ubo.view[0][0], &v.ubo.proj[0][0], ops[operation], ImGuizmo::LOCAL,
                                      &world[0][0], nullptr, io.KeyCtrl ? snap[operation] : nullptr))
             {
-                auto local = playBody || node.parent < 0 ? world : inverse(scene->nodes[node.parent].world) * world;
-                if (game)
+                if (selection.MultipleNodes())
+                    TransformGroup(world * inverse(node.OriginWorld()), true);
+                else if (game)
                 {
+                    auto local = playBody || node.parent < 0 ? world : inverse(scene->nodes[node.parent].world) * world;
                     SetPlayTransform(selected, Transform::FromMatrix(local), float3(0));
                 }
                 else
                 {
-                    if (!gizmoStart)
-                    {
-                        gizmoStart = node.rest;
-                        gizmoPress = io.MouseClickedPos[ImGuiMouseButton_Left];
-                        gizmoNode = node.documentID;
-                    }
+                    auto local = node.parent < 0 ? world : inverse(scene->nodes[node.parent].world) * world;
+                    if (gizmoStart.empty())
+                        RememberGizmoPose(selected);
                     node.SetRestAtOrigin(Transform::FromMatrix(local), float3(0));
                     bool light = std::any_of(scene->lights.begin(), scene->lights.end(),
                                              [&](auto const& l) { return l.node == selected; });
@@ -1301,7 +1405,7 @@ namespace Editor
             ImGui::IsMouseReleased(ImGuiMouseButton_Right) && !ImGui::IsMouseDragPastThreshold(ImGuiMouseButton_Right))
         {
             if (overGizmo || hoveredGizmoNode >= 0)
-                SelectNode(overGizmo ? selected : hoveredGizmoNode);
+                ApplyViewportPick(overGizmo ? selected : hoveredGizmoNode, PickMode::ContextMenu);
             else if (scene->instances.empty() && (!showVolumes || scene->volumes.empty()))
                 SelectNode(-1);
             else
@@ -1427,7 +1531,7 @@ namespace Editor
             {PSI_LIST_ALT, "Preview source clips", "Animation", !scene->clips.empty()},
             {PSI_SCREENSHOT, "Frame selected", "Viewport", true},
             {PSI_LIST_ALT, "Close camera view", "Rendering", !animation && panes.children[0]},
-            {PSI_FOLDER_OPEN_ALT, "Open scene", "File", true},
+            {PSI_FOLDER_OPEN_ALT, "Open project document", "File", true},
             {PSI_PLUS_SIGN, "Append scene", "File", true},
             {PSI_PICTURE, "Render image", "Rendering", CanRenderImage(ActiveView())},
             {PSI_MOVE, "Align Selected to View", "Viewport", CanAlignSelectedToView()},
@@ -1441,9 +1545,14 @@ namespace Editor
             commands.push_back({PSI_FILE_ALT, labels[i].c_str(), action.menu, CanExecute(action.command)});
         }
         const int scriptStart = int(commands.size());
-        if (scripts)
-            for (const auto& action : scripts->Commands())
-                commands.push_back({PSI_FILE_ALT, action.title.c_str(), "Lua", CanRunScript()});
+        std::vector<std::pair<ScriptPackage*, size_t>> scriptCommands;
+        for (auto& [id, package] : scripts.Packages())
+            for (size_t i = 0; i < package->Commands().size(); ++i)
+            {
+                commands.push_back(
+                    {PSI_FILE_ALT, package->Commands()[i].title.c_str(), package->ScopeName().c_str(), CanRunScript()});
+                scriptCommands.emplace_back(package.get(), i);
+            }
         std::vector<int> matches;
         for (int i = 0; i < int(commands.size()); i++)
             if (commands[i].enabled &&
@@ -1514,7 +1623,10 @@ namespace Editor
                 break;
             default:
                 if (execute >= scriptStart)
-                    RunScript(size_t(execute - scriptStart));
+                {
+                    auto [package, index] = scriptCommands[execute - scriptStart];
+                    RunScript(*package, index);
+                }
                 else
                     Execute(documentActions[size_t(execute) - std::size(workspaceCommands)].command);
                 break;

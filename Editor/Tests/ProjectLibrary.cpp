@@ -6,6 +6,186 @@
 namespace fs = std::filesystem;
 using namespace Editor;
 
+static void CheckProjectStartup(fs::path const& root)
+{
+    String error, document;
+    auto folder = root / "New Project";
+    CHECK(fs::create_directory(folder));
+    auto directory = ProjectLibrary::Text(folder);
+    CHECK(ResolveProject(directory.c_str(), document, error) == ProjectChoice::Ready);
+    CHECK(fs::equivalent(fs::u8path(document.c_str()), folder / "New Project.fndoc"));
+    SceneData scene;
+    std::shared_ptr<ProjectLibrary> library;
+    std::atomic_bool cancel{};
+    CHECK_MSG(LoadEditorProject(document.c_str(), scene, error, library, nullptr, cancel), "{}", error);
+    CHECK(library && scene.assetFolder == "Assets" && scene.nodes.empty());
+    CHECK(fs::is_directory(folder / "Assets") && fs::is_directory(folder / "Library"));
+    auto first = document;
+    fs::rename(folder / "New Project.fndoc", folder / "Existing.fndoc");
+    CHECK(ResolveProject(directory.c_str(), document, error) == ProjectChoice::Ready);
+    CHECK(document.ends_with("Existing.fndoc") && !fs::exists(fs::u8path(first.c_str())));
+    std::ofstream(folder / "Other.fndoc") << "broken";
+    CHECK(ResolveProject(directory.c_str(), document, error) == ProjectChoice::ChooseDocument);
+    CHECK(document.empty() && !fs::exists(fs::u8path(first.c_str())));
+    auto choice = ProjectLibrary::Text(folder / "Existing.fndoc");
+    CHECK(ResolveProject(choice.c_str(), document, error) == ProjectChoice::Ready);
+    CHECK_MSG(LoadEditorProject(document.c_str(), scene, error, library, nullptr, cancel), "{}", error);
+    CHECK(ResolveProject(first.c_str(), document, error) == ProjectChoice::Failed);
+    CHECK(!fs::exists(fs::u8path(first.c_str())));
+    auto custom = ProjectLibrary::Text(folder / "Custom.fndoc");
+    std::ofstream(folder / "Custom.fndoc") << R"({"format":"Foundation Scene","version":1,"assetFolder":"Source Art"})";
+    CHECK_MSG(LoadEditorProject(custom.c_str(), scene, error, library, nullptr, cancel), "{}", error);
+    CHECK(library && scene.assetFolder == "Source Art" && fs::is_directory(folder / "Source Art"));
+    auto loose = root / "Loose";
+    CHECK(fs::create_directory(loose));
+    auto portable = ProjectLibrary::Text(loose / "Portable.fndoc");
+    std::ofstream(loose / "Portable.fndoc") << R"({"format":"Foundation Scene","version":1})";
+    auto before = fs::file_size(loose / "Portable.fndoc");
+    CHECK_MSG(LoadEditorProject(portable.c_str(), scene, error, library, nullptr, cancel), "{}", error);
+    CHECK(library && scene.assetFolder == "Assets" && fs::is_directory(loose / "Library"));
+    CHECK(fs::file_size(loose / "Portable.fndoc") == before);
+    DocumentHistory history;
+    history.Reset(scene);
+    CHECK(SaveDocumentFile(portable.c_str(), history.Current(), error, scene.assetFolder));
+    CHECK(OpenBatchProject(portable.c_str(), error));
+}
+
+static void CheckSkin(ProjectLibrary& library, fs::path const& folder)
+{
+    auto path = folder / "Rig.gltf";
+    constexpr float positions[] = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    constexpr uint8_t joints[12]{};
+    constexpr float weights[] = {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0};
+    std::ofstream(folder / "rig.bin", std::ios::binary)
+        .write(reinterpret_cast<char const*>(positions), sizeof(positions))
+        .write(reinterpret_cast<char const*>(joints), sizeof(joints))
+        .write(reinterpret_cast<char const*>(weights), sizeof(weights));
+    std::ofstream(path) << R"({"asset":{"version":"2.0"},"buffers":[{"uri":"rig.bin","byteLength":96}],
+"bufferViews":[{"buffer":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":12},{"buffer":0,"byteOffset":48,"byteLength":48}],
+"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},
+{"bufferView":1,"componentType":5121,"count":3,"type":"VEC4"},{"bufferView":2,"componentType":5126,"count":3,"type":"VEC4"}],
+"meshes":[{"primitives":[{"attributes":{"POSITION":0,"JOINTS_0":1,"WEIGHTS_0":2}}]},{"primitives":[{"attributes":{"POSITION":0}}]}],
+"nodes":[{"name":"Root","children":[1,2,3]},{"name":"Joint"},{"name":"Body","mesh":0,"skin":0},{"name":"Prop","mesh":1}],
+"skins":[{"name":"Armature","joints":[1]}],"scenes":[{"nodes":[0]}],"scene":0})";
+    String error;
+    CHECK_MSG(library.Scan(error), "{}", error);
+    auto asset = library.At(path);
+    CHECK(asset && asset->catalog && asset->catalog->At(PartType::Skin, 0));
+    auto id = asset->catalog->At(PartType::Mesh, 0)->id;
+    std::ofstream(path, std::ios::app) << " ";
+    std::atomic_bool cancel{};
+    SceneData model;
+    CHECK_MSG(library.Model(*asset, model, nullptr, cancel, error, true, &id), "{}", error);
+    CHECK(model.nodes.size() == 3 && model.meshes.size() == 1 && model.skins.size() == 1);
+    CHECK(model.nodes[model.skins.front().joints.front()].name == "Joint");
+    CHECK(model.meshes[0].skin == 0 && model.nodes[model.meshes[0].node].name == "Body");
+    model.Evaluate(0, -1);
+    CHECK(model.meshes[0].PackSkin(model.skins[0], model.nodes));
+    CHECK(model.PlaceAt({2, 3, 4}) == model.order.front());
+    model.Evaluate(0, -1);
+    auto const& mesh = model.meshes.front();
+    auto bounds = mesh.Bounds(model.nodes[mesh.node].world);
+    CHECK(bounds.min == float3(1.5f, 3, 4) && bounds.max == float3(2.5f, 4, 4));
+}
+
+static void CheckCatalog(ProjectLibrary& library, fs::path const& folder)
+{
+    auto path = folder / "Scenes.gltf";
+    auto write = [&](bool reordered)
+    {
+        std::string first = R"({"attributes":{"POSITION":0},"material":0})";
+        std::string second = R"({"attributes":{"POSITION":0},"material":1})";
+        if (reordered)
+            std::swap(first, second);
+        std::ofstream file(path);
+        file
+            << R"({"asset":{"version":"2.0"},"buffers":[{"byteLength":36,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}],
+"bufferViews":[{"buffer":0,"byteLength":36}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},
+{"bufferView":0,"byteOffset":8,"componentType":5126,"count":2,"type":"SCALAR","min":[0],"max":[1]},
+{"bufferView":0,"componentType":5126,"count":2,"type":"VEC3"}],
+"animations":[{"name":"Move","samplers":[{"input":1,"output":2}],"channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}]},
+{"name":"Move","samplers":[{"input":1,"output":2}],"channels":[{"sampler":0,"target":{"node":1,"path":"translation"}}]}],
+"materials":[{"name":"Red"},{"name":"Blue"}],"meshes":[{"name":")"
+            << (reordered ? "Renamed" : "Body") << R"(","extras":{"foundation_id":"original-mesh"},"primitives":[)"
+            << first << ',' << second << R"(]},{"name":"Loose","primitives":[{"attributes":{"POSITION":0}}]}],
+"nodes":[{"name":"A","mesh":0},{"name":"B","mesh":0,"translation":[3,0,0]}],
+"scenes":[{"name":"Left","nodes":[0]},{"name":"Right","nodes":[1]}],"scene":1})";
+    };
+    write(false);
+    String error;
+    CHECK_MSG(library.Scan(error), "{}", error);
+    auto source = library.At(path);
+    CHECK(source && source->catalog);
+    auto id = [&](char const* name)
+    {
+        for (auto const& part : source->catalog->parts)
+            if (part.name == name)
+                return part.id;
+        return String{};
+    };
+    auto left = id("Left"), body = id("Body"), red = id("Red");
+    CHECK(!left.empty() && !body.empty() && !red.empty());
+    auto duplicate = id("Move [1]");
+    CHECK(!duplicate.empty() && duplicate != id("Move [2]"));
+    CHECK(source->catalog->Find(duplicate)->detail.find("1.000 s") != String::npos);
+    std::atomic_bool cancel{};
+    auto load = [&](String const& selection)
+    {
+        SceneData data;
+        CHECK_MSG(library.Model(*source, data, nullptr, cancel, error, false, &selection), "{}", error);
+        return data;
+    };
+    auto active = load({});
+    CHECK(active.nodes.size() == 1 && active.nodes[0].name == "B" && active.instances.size() == 2);
+    CHECK(active.nodes[0].rest.position.x == 3 && active.materials.size() == 2);
+    CHECK(active.clips.size() == 1 && active.clips[0].channels[0].node == 0);
+    auto loose = load(id("Loose"));
+    CHECK(loose.instances.size() == 1 && loose.nodes.size() == 1 && loose.clips.empty());
+    auto alternate = load(left);
+    CHECK(alternate.nodes.size() == 1 && alternate.nodes[0].name == "A");
+    auto standalone = load(body);
+    CHECK(standalone.nodes.size() == 1 && standalone.nodes[0].name == "Body");
+    CHECK(standalone.meshes.size() == 2 && standalone.meshes[0].part.starts_with(body));
+    auto firstSlot = standalone.meshes[0].part;
+    DocumentHistory history;
+    history.Reset(active);
+    auto again = load({});
+    history.RemapForAppend(again);
+    CHECK(active.Append(std::move(again)));
+    CHECK(active.nodes.size() == 2 && active.nodes[0].documentID != active.nodes[1].documentID);
+    CHECK(active.clips[1].channels.front().node == 1);
+    CHECK(history.Commit(active, "Place scene", allFields));
+    auto material = load(red);
+    CHECK(material.nodes.empty() && material.materials.size() == 1);
+    CHECK(!ProjectLibrary::AssignMaterial(active, 0, material, history));
+    CHECK(ProjectLibrary::AssignMaterial(active, active.instances[1].documentID, material, history));
+    CHECK(history.Commit(active, "Assign copy", allFields));
+    CHECK(active.instances[1].material == 4 && active.instances[3].material == 3);
+    SceneData undone, redone;
+    CHECK(DecodeDocument(history.Destination(false), undone) && undone.instances[1].material == 1);
+    history.Accept(false);
+    CHECK(DecodeDocument(history.Destination(true), redone) && redone.instances[1].material == 4);
+    history.Accept(true);
+    auto document = ProjectLibrary::Text(folder.parent_path() / "Placed.fndoc");
+    CHECK_MSG(SaveDocumentFile(document.c_str(), history.Current(), error, "Art"), "{}", error);
+    write(true);
+    auto updated = load(body);
+    CHECK(updated.meshes[1].part == firstSlot && updated.nodes[0].name == "Renamed");
+    CHECK_MSG(library.Scan(error), "{}", error);
+    source = library.At(path);
+    CHECK(source && source->catalog && id("Red") == red && id("Renamed") == body);
+    CHECK(id("Move [1]") != duplicate && !source->catalog->Find(duplicate));
+    SceneData restored;
+    CHECK_MSG(LoadDocumentFile(document.c_str(), restored, error), "{}", error);
+    CHECK(restored.meshes[0].part == firstSlot && restored.materialNames[restored.instances[1].material] == "Red");
+    auto previous = source->catalog;
+    std::ofstream(path) << "{";
+    SceneData invalid;
+    CHECK(!library.Model(*source, invalid, nullptr, cancel, error, true));
+    CHECK(library.Find(source->id)->catalog == previous);
+    write(true);
+}
+
 int main(int argc, char** argv)
 {
     if (argc != 2)
@@ -13,6 +193,7 @@ int main(int argc, char** argv)
     char uuid[40];
     auto root = fs::absolute(argv[1]) / FUUID::Generate().Format(uuid, sizeof(uuid));
     CHECK(fs::create_directory(root));
+    CheckProjectStartup(root);
     auto source = root / "original";
     fs::create_directory(source);
     auto doc = ProjectLibrary::Text(root / "Scene.fndoc");
@@ -38,6 +219,11 @@ int main(int argc, char** argv)
     ProjectAsset entry;
     CHECK_MSG(library->Import(model.c_str(), entry, error), "{}", error);
     CHECK(library->Entries()->size() == 3);
+    CHECK(entry.catalog &&
+          std::ranges::any_of(entry.catalog->parts, [](auto const& part)
+                              { return part.type == PartType::Texture && part.uri == "color.png"; }));
+    CheckCatalog(*library, root / "Art");
+    CheckSkin(*library, root / "Art");
     std::atomic_bool cancel{};
     SceneData scene;
     CHECK_MSG(library->Model(entry, scene, nullptr, cancel, error), "{}", error);
@@ -72,6 +258,7 @@ int main(int argc, char** argv)
     SceneData recovered;
     CHECK_MSG(LoadProjectDocument(doc.c_str(), recovered, error, library, nullptr, cancel), "{}", error);
     CHECK(recovered.assetFolder == "Art" && recovered.textures[0].sourceRevision != oldRevision);
+    CHECK(library->Find(entry.id)->catalog->Encode() == entry.catalog->Encode());
     CHECK(recovered.environmentMap && recovered.environmentAsset == scene.environmentAsset);
     CHECK(recovered.textures[0].image->bytes[0] == 42 && recovered.textures[0].assetID == asset.id);
     CHECK(recovered.materials[1].roughnessFactor == .37f &&
@@ -115,6 +302,28 @@ int main(int argc, char** argv)
     SceneData packed;
     CHECK_MSG(library->Model(entry, packed, nullptr, cancel, error), "{}", error);
     CHECK(packed.textures.size() == 1 && packed.textures[0].assetID == entry.id && !packed.textures[0].part.empty());
+    {
+        auto placement = ProjectLibrary::Text(root / "Placed.fndoc");
+        SceneData target, material;
+        DocumentHistory assignments;
+        CHECK_MSG(LoadDocumentFile(placement.c_str(), target, error), "{}", error);
+        assignments.Reset(target);
+        auto id = entry.catalog->At(PartType::Material, 0)->id;
+        for (auto index : {0, 2})
+        {
+            CHECK_MSG(library->Model(entry, material, nullptr, cancel, error, false, &id), "{}", error);
+            CHECK(ProjectLibrary::AssignMaterial(target, target.instances[index].documentID, material, assignments));
+            CHECK(assignments.Commit(target, "Assign material", allFields));
+        }
+        CHECK(target.textures.size() == 1 && target.textures[0].assetID == entry.id);
+        CHECK_MSG(SaveDocumentFile(placement.c_str(), assignments.Current(), error, "Art"), "{}", error);
+        SceneData linked;
+        CHECK_MSG(LoadDocumentFile(placement.c_str(), linked, error), "{}", error);
+        CHECK(linked.textures.front().part == packed.textures.front().part);
+        CHECK(linked.materials[linked.instances[2].material].baseColorTexture == 0);
+        auto result = ProjectLibrary::Text(root / "Placed.fscn");
+        CHECK_MSG(CookDesktopScene(result.c_str(), assignments.Current(), error, library.get()), "{}", error);
+    }
     DocumentHistory packedHistory;
     packedHistory.Reset(packed);
     auto packedDoc = ProjectLibrary::Text(root / "Packed.fndoc");
@@ -131,6 +340,10 @@ int main(int argc, char** argv)
     SceneData player;
     CHECK(LoadCookedScene(cooked.c_str(), player, error) && player.meshes[0].assetID.empty() &&
           player.textures[0].image->GetFormat() == RHIResourceFormat::Bc7Srgb);
+    auto placed = ProjectLibrary::Text(root / "Placed.fscn");
+    SceneData standalone;
+    CHECK_MSG(LoadCookedScene(placed.c_str(), standalone, error), "{}", error);
+    CHECK(standalone.nodes.size() == 2 && standalone.instances.size() == 4 && standalone.textures.size() == 1);
     CHECK(!LoadDocumentFile(doc.c_str(), recovered, error));
     fs::remove_all(root);
     return 0;

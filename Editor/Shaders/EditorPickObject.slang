@@ -21,7 +21,7 @@ void main()
     float depth = sceneDepth[pc.pixel];
     uint surface = ids[pc.pixel];
     result[0] = depth > 0 && surface < globalParams.instances.count ? surface : ~0u;
-    if (pc.volumeBounds == 0 || globalParams.volumes.count == 0) return;
+    if (pc.placementDistance <= 0 && (pc.volumeBounds == 0 || globalParams.volumes.count == 0)) return;
 
     float2 extent = float2(globalParams.fbWidth, globalParams.fbHeight);
     uint projection = globalParams.cameraProjection;
@@ -41,6 +41,25 @@ void main()
                                     globalParams.inverseView, projection);
         origin = globalParams.camPosition.xyz + globalParams.zNear * dir;
         if (depth > 0) closest = globalParams.zNear / depth - globalParams.zNear;
+    }
+
+    if (pc.placementDistance > 0)
+    {
+        // Empty space uses the floor grid. Near the horizon use the orbit depth to keep
+        // the asset within reach, including in front and side orthographic views.
+        if (depth <= 0 || surface >= globalParams.instances.count || !isfinite(closest) || closest < 0)
+        {
+            float floorT = abs(dir.y) > 1e-5f ? -origin.y / dir.y : -1;
+            float fallback = pc.placementDistance;
+            if (projection == uint(CameraProjection::Perspective))
+                fallback /= max(0.01f, dot(dir, globalParams.camDirection.xyz));
+            closest = floorT > 0 && floorT < 8 * fallback ? floorT : fallback;
+        }
+        uint3 point = asuint(origin + closest * dir);
+        result[1] = point.x;
+        result[2] = point.y;
+        result[3] = point.z;
+        return;
     }
 
     for (uint i = 0; i < globalParams.volumes.count; ++i)

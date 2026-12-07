@@ -96,7 +96,7 @@ namespace Editor
             return true;
         }
         bool Meta(fs::path const& path, String const& id, bool mips, bool newOnly,
-                  std::map<String, String> const& deps = {})
+                  std::map<String, String> const& deps = {}, ModelCatalog const* catalog = nullptr)
         {
             auto text = Format("id {}\nmipmaps {}\n", id, int(mips));
             for (auto const& [uri, target] : deps)
@@ -105,6 +105,8 @@ namespace Editor
                 line << "dependency " << std::quoted(uri.c_str()) << ' ' << target.c_str() << '\n';
                 text += line.str().c_str();
             }
+            if (catalog)
+                text += "catalog " + catalog->Encode() + "\n";
             return Publish(path, {reinterpret_cast<uint8_t const*>(text.data()), text.size()}, newOnly);
         }
         template <class A, class T>
@@ -164,6 +166,63 @@ namespace Editor
         auto s = path.generic_u8string();
         return {reinterpret_cast<char const*>(s.data()), s.size()};
     }
+
+    ProjectChoice ResolveProject(char const* input, String& document, String& error)
+    {
+        error.clear();
+        document.clear();
+        std::error_code ec;
+        auto root = fs::canonical(fs::u8path(input), ec);
+        if (!ec && fs::is_regular_file(root, ec) && IsDocumentPath(input))
+        {
+            document = ProjectLibrary::Text(root);
+            return ProjectChoice::Ready;
+        }
+        if (ec || !fs::is_directory(root, ec))
+        {
+            error = Format("Choose an existing project folder or .fndoc file. Could not open {}.", input);
+            return ProjectChoice::Failed;
+        }
+        for (fs::directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec))
+        {
+            auto path = ProjectLibrary::Text(it->path());
+            if (!IsDocumentPath(path.c_str()) || !it->is_regular_file(ec))
+                continue;
+            if (!document.empty())
+            {
+                document.clear();
+                return ProjectChoice::ChooseDocument;
+            }
+            document = std::move(path);
+        }
+        if (ec)
+        {
+            error = Format("Cannot scan project folder {}. {}", input, ec.message());
+            return ProjectChoice::Failed;
+        }
+        if (!document.empty())
+            return ProjectChoice::Ready;
+        auto name = root.filename();
+        name += ".fndoc";
+        auto path = root / name;
+        auto assets = root / "Assets";
+        if (root == root.root_path() || !Inside(root, assets) || !Inside(root, root / "Library"))
+        {
+            error = "Choose a project folder with local Assets and Library directories.";
+            return ProjectChoice::Failed;
+        }
+        fs::create_directories(assets, ec);
+        constexpr char initial[] = "{\n  \"format\": \"Foundation Scene\",\n  \"version\": 1,\n  \"assetFolder\": \"Assets\"\n}\n";
+        if (ec || !Publish(path, {reinterpret_cast<uint8_t const*>(initial), sizeof(initial) - 1}, true) ||
+            !fs::is_regular_file(path, ec))
+        {
+            error = Format("Cannot create a project in {}.", input);
+            return ProjectChoice::Failed;
+        }
+        document = ProjectLibrary::Text(path);
+        return ProjectChoice::Ready;
+    }
+
     std::shared_ptr<ProjectLibrary> ProjectLibrary::Open(char const* document, String const& folder, bool create,
                                                          String& error)
     {
@@ -205,6 +264,7 @@ namespace Editor
 
     bool ProjectLibrary::Scan(String& error)
     {
+        std::lock_guard importing(importMutex);
         std::error_code ec;
         std::map<String, ProjectAsset> ids;
         std::map<String, String> paths;
@@ -232,10 +292,31 @@ namespace Editor
             ProjectAsset asset{id.c_str(), rel, *type, bool(mips)};
             while (in >> field)
             {
+                if (field == "catalog" && *type == AssetType::Model && !asset.catalog)
+                {
+                    std::string json;
+                    std::getline(in, json);
+                    asset.catalog = ModelCatalog::Decode(json);
+                    if (!asset.catalog)
+                        return Fail(error, Format("Invalid model catalog in {}", Text(meta)));
+                    continue;
+                }
                 std::string uri, target;
                 if (field != "dependency" || !(in >> std::quoted(uri) >> target) || !ValidID(target))
                     return Fail(error, Format("Invalid dependency in {}", Text(meta)));
                 asset.dependencies.emplace(uri.c_str(), target.c_str());
+            }
+            in.close();
+            if (*type == AssetType::Model && !asset.catalog)
+            {
+                String why;
+                auto digest = FileDigest(path, false);
+                if (!digest.IsNil())
+                    asset.catalog = ModelCatalog::Read(Text(path).c_str(), ID(digest), nullptr, why);
+                if (asset.catalog && !Meta(meta, asset.id, asset.mipmaps, false, asset.dependencies, asset.catalog.get()))
+                    return Fail(error, Format("Cannot save model catalog in {}", Text(meta)));
+                if (!asset.catalog)
+                    states[asset.id] = "Invalid model";
             }
             if (!ids.emplace(asset.id, asset).second)
                 return Fail(error, Format("Duplicate asset ID in {}", Text(meta)));
@@ -259,17 +340,21 @@ namespace Editor
         if (ec)
             return Fail(error, Format("Could not scan {}: {}", Text(sources), ec.message()));
         std::lock_guard lock(mutex);
-        auto sorted = std::make_shared<std::vector<ProjectAsset>>();
-        sorted->reserve(paths.size());
-        for (auto const& [path, id] : paths)
-            sorted->push_back(ids.at(id));
-        listing = std::move(sorted);
         for (auto const& [id, saved] : states)
             if (!statuses.contains(id) || statuses[id] != "Cooking BC7")
                 statuses[id] = saved;
         byID = std::move(ids);
         byPath = std::move(paths);
+        RefreshListing();
         return true;
+    }
+    void ProjectLibrary::RefreshListing()
+    {
+        auto sorted = std::make_shared<std::vector<ProjectAsset>>();
+        sorted->reserve(byPath.size());
+        for (auto const& [path, id] : byPath)
+            sorted->push_back(byID.at(id));
+        listing = std::move(sorted);
     }
     ProjectLibrary::Listing ProjectLibrary::Entries() const
     {
@@ -515,8 +600,12 @@ namespace Editor
                 }
                 for (auto const& [mesh, usage] : usages)
                     ok &= !Geometry(*mesh, usage).empty();
-                for (auto const& t : model.textures)
+                for (auto& t : model.textures)
+                {
+                    if (!RefreshTexture(t, t.image->GetFormat() == RHIResourceFormat::R8G8B8A8Srgb, error))
+                        return false;
                     ok &= cookTexture(t);
+                }
                 if (model.environmentMap)
                 {
                     FEnvironmentLighting lighting;
@@ -582,16 +671,28 @@ namespace Editor
         return next;
     }
 
-    bool ProjectLibrary::Model(ProjectAsset const& asset, SceneData& data, JobSystem* workers,
-                               std::atomic_bool const& cancel, String& error, bool force)
+    bool ProjectLibrary::Model(ProjectAsset const& source, SceneData& data, JobSystem* workers,
+                               std::atomic_bool const& cancel, String& error, bool force, String const* selection)
     {
+        std::lock_guard importing(importMutex);
+        auto current = Find(source.id);
+        if (!current || current->type != AssetType::Model)
+            return Fail(error, "Model is missing from the asset index.");
+        auto const& asset = *current;
         auto path = fs::u8path(Source(asset).c_str());
         std::vector<uint8_t> key;
         Writer writer{key};
         auto digest = FileDigest(path, force);
         if (digest.IsNil())
             return Fail(error, Format("Could not read {}.", asset.path));
-        writer(asset.id, digest, uint32_t(3)); // Template schema for image parts and linked environments.
+        auto catalog = asset.catalog;
+        if (!catalog || catalog->revision != ID(digest))
+            catalog = ModelCatalog::Read(Source(asset).c_str(), ID(digest), catalog.get(), error);
+        if (!catalog)
+            return false;
+        writer(asset.id, digest, uint32_t(4)); // All scenes and persistent primitive/image keys.
+        for (auto const& part : catalog->parts)
+            writer(part.id);
         auto index = products / (std::string(Hash(key).c_str()) + ".deps");
         std::vector<String> dependencies;
         auto manifest = Product(index);
@@ -632,26 +733,51 @@ namespace Editor
                 writer(dependency);
             }
         }
-        if (links != asset.dependencies)
+        auto publish = [&]()
         {
+            if (cancel)
+                return Fail(error, "Import cancelled");
+            if (links == asset.dependencies && catalog == asset.catalog)
+                return true;
             auto meta = path;
             meta += ".meta";
-            if (!Meta(meta, asset.id, asset.mipmaps, false, links))
+            if (!Meta(meta, asset.id, asset.mipmaps, false, links, catalog.get()))
                 return Fail(error, Format("Could not write {}.", Text(meta)));
             std::lock_guard lock(mutex);
-            if (auto it = byID.find(asset.id); it != byID.end())
-                it->second.dependencies = links;
-        }
+            auto& updated = byID.at(asset.id);
+            updated.dependencies = links;
+            updated.catalog = catalog;
+            RefreshListing();
+            return true;
+        };
+        // Select against the exact catalog used to build this template, even if a second
+        // reimport is queued before the first placement reaches the UI.
+        auto finish = [&]() { return publish() && (!selection || Instantiate(*catalog, *selection, data, error)); };
         auto revision = Hash(key);
         auto snapshot = Text(products / (std::string(revision.c_str()) + ".fndoc"));
         std::error_code ec;
         if (fs::exists(fs::u8path(snapshot.c_str()), ec) && LoadModelTemplate(snapshot.c_str(), data, error))
-            return true;
+            return finish();
         error.clear();
         Asset::FImportedScene imported;
         String imageError;
         std::mutex imageErrors;
-        Asset::ExternalImageLoader images;
+        Asset::GltfImportContext images;
+        for (auto const& part : catalog->parts)
+        {
+            if (part.type == PartType::Image)
+                images.imageIDs.push_back(part.id);
+            if (part.type == PartType::Mesh)
+            {
+                auto& slots = images.primitiveIDs.emplace_back();
+                for (auto index : part.members)
+                {
+                    if (index >= catalog->parts.size() || catalog->parts[index].type != PartType::Primitive)
+                        return Fail(error, "Invalid primitive in model catalog.");
+                    slots.push_back(Format("{}/{}", part.id, catalog->parts[index].id));
+                }
+            }
+        }
         images.color = [&](SceneTexture& row, bool gamma)
         {
             String diagnostic;
@@ -704,7 +830,7 @@ namespace Editor
         DocumentImage image;
         uint64_t next = 1;
         CaptureDocument(data, next, image, allFields);
-        return SaveModelTemplate(snapshot.c_str(), image, error);
+        return SaveModelTemplate(snapshot.c_str(), image, error) && finish();
     }
 
     bool ProjectLibrary::UpdateModel(SceneData& scene, SceneData const& model, String const& id)
@@ -720,6 +846,7 @@ namespace Editor
             auto found = parts.find(m.part);
             if (found == parts.end())
             {
+                LOG(Editor, LogWarn, "Mesh part {} is missing or ambiguous after reimport. Keeping an embedded copy.", m.part);
                 m.assetID.clear(); // Preserve removed primitives as embedded resources on the next save.
                 changed = true;
                 continue;

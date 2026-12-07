@@ -425,7 +425,7 @@ namespace Editor
                                                                 .hostAccess = RHIResourceHostAccess::ReadWrite,
                                                                 .coherent = true},
                                                    .usage = RHIBufferUsageBits::StorageBuffer,
-                                                   .size = 4});
+                                                   .size = 4 * sizeof(uint32_t)});
         r->CreatePass(
             "Pick object", RHIDeviceQueueType::Graphics, 0,
             [=, this](PassHandle p, Renderer* g)
@@ -447,7 +447,8 @@ namespace Editor
             {
                 if (pickX < 0)
                     return;
-                PickPush pick{{uint32_t(pickX), uint32_t(pickY)}, uint32_t(pickVolumeBounds)};
+                PickPush pick{{uint32_t(pickX), uint32_t(pickY)}, uint32_t(pickVolumeBounds),
+                              assetDrop && !assetDrop->material ? std::max(.5f, distance) : 0.f};
                 g->CmdSetPipeline(p, cmd);
                 g->CmdSetPushConstant(p, cmd, RHIShaderStageBits::Compute, 0, pick);
                 g->CmdDispatch(p, cmd, {1, 1, 1});
@@ -832,8 +833,17 @@ namespace Editor
         int picked = -2;
         if (pickSubmitted)
         {
-            auto id = *graph->DerefResource(readback).Get<RHIBuffer*>()->Map<uint32_t>();
+            auto* result = graph->DerefResource(readback).Get<RHIBuffer*>()->Map<uint32_t>();
+            auto id = result[0];
             picked = id < pickNodes.size() ? pickNodes[id] : -1;
+            if (assetDrop)
+            {
+                if (!assetDrop->material)
+                    assetDrop->point = {std::bit_cast<float>(result[1]), std::bit_cast<float>(result[2]),
+                                        std::bit_cast<float>(result[3])};
+                else if (id < assetDrop->slots.size())
+                    assetDrop->slot = assetDrop->slots[id];
+            }
         }
         float ns = 0;
         auto stamps = graph->DbgProfilePassTiming(graph->GetSync(), ns);
@@ -868,6 +878,10 @@ namespace Editor
         if (pickX >= 0)
         {
             pickNodes = scene.instanceNodes;
+            if (assetDrop && assetDrop->material)
+                for (auto const& instance : scene.instances)
+                    if (scene.nodes[instance.node].visible)
+                        assetDrop->slots.push_back(instance.documentID);
             if (pickVolumeBounds)
                 pickNodes.insert(pickNodes.end(), scene.volumeNodes.begin(), scene.volumeNodes.end());
         }

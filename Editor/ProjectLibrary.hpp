@@ -6,6 +6,7 @@
 #include <map>
 #include <mutex>
 #include "CookedGeometry.hpp"
+#include "ModelCatalog.hpp"
 
 namespace Editor
 {
@@ -22,9 +23,16 @@ namespace Editor
         AssetType type{};
         bool mipmaps{};
         std::map<String, String> dependencies; // Original external URI to stable project asset ID.
+        std::shared_ptr<const ModelCatalog> catalog;
     };
 
     std::shared_ptr<ProjectLibrary> OpenBatchProject(char const* path, String& error);
+
+    // A folder selects its only document, or creates a project when it has none.
+    enum class ProjectChoice { Ready, ChooseDocument, Failed };
+    ProjectChoice ResolveProject(char const* input, String& document, String& error);
+    bool LoadEditorProject(char const* path, SceneData& scene, String& error, std::shared_ptr<ProjectLibrary>& library,
+                           JobSystem* workers, std::atomic_bool const& cancel);
 
     class ProjectLibrary : public std::enable_shared_from_this<ProjectLibrary>
     {
@@ -54,12 +62,17 @@ namespace Editor
         std::vector<uint8_t> Geometry(Asset::Mesh const& mesh, MeshUsage usage);
         bool Environment(FTexture const& image, FEnvironmentLighting& out, JobSystem* workers);
         SharedPtr<FTexture> EnvironmentSource(ProjectAsset const& asset, bool force);
+        // No selection loads the complete template. An empty local ID places the default scene.
         bool Model(ProjectAsset const& asset, SceneData& data, JobSystem* workers, std::atomic_bool const& cancel,
-                   String& error, bool force = false);
+                   String& error, bool force = false, String const* selection = nullptr);
+        static bool AssignMaterial(SceneData& scene, uint64_t slotID, SceneData& material, DocumentHistory& history);
         static bool UpdateModel(SceneData& scene, SceneData const& model, String const& id);
         static String Text(std::filesystem::path const& path);
 
     private:
+        static bool Instantiate(ModelCatalog const& catalog, String const& localID, SceneData& data, String& error);
+        void RefreshListing();
+        std::mutex importMutex;
         FUUID FileDigest(std::filesystem::path const& file, bool force);
         std::filesystem::path sources, products;
         mutable std::mutex mutex;

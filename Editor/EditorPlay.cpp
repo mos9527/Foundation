@@ -7,7 +7,7 @@ namespace Editor
 {
     bool Workspace::CanStartPlay() const
     {
-        return !game && scene && loads.empty() && !viewCheckpoint && !still && !pendingSave && !sphereDraft;
+        return DocumentReady() && loads.empty() && !still && !pendingSave && !sphereDraft;
     }
 
     bool Workspace::StartPlay()
@@ -16,23 +16,20 @@ namespace Editor
             return false;
         FinishEdit();
         auto next = std::make_unique<Game>(*scene);
-        std::string entry, diagnostic;
-        if (scripts)
+        std::string diagnostic;
+        std::vector<std::filesystem::path> entries;
+        for (auto& [id, package] : scripts.Packages())
         {
-            auto path = std::filesystem::u8path(scripts->Entry()).parent_path() / "runtime.lua";
+            auto path = std::filesystem::u8path(package->Entry()).parent_path() / "runtime.lua";
             std::error_code ec;
             if (std::filesystem::exists(path, ec))
-            {
-                auto utf8 = path.u8string();
-                entry.assign(reinterpret_cast<const char*>(utf8.data()), utf8.size());
-            }
+                entries.push_back(std::move(path));
             if (ec)
                 diagnostic = "Could not locate runtime.lua: " + ec.message();
         }
         auto packages = std::filesystem::u8path(app->ResolveRelativePathBase("Data/Editor/Packages").c_str());
         if (!diagnostic.empty() ||
-            !next->session.Start(history.Current(), entry.empty() ? nullptr : entry.c_str(), diagnostic, packages,
-                                 library.get()))
+            !next->session.Start(history.Current(), entries, diagnostic, packages, library.get()))
         {
             error = diagnostic.c_str();
             LOG(Editor, LogError, "Play startup: {}", diagnostic);

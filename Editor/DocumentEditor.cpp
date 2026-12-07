@@ -9,9 +9,10 @@ namespace Editor
     {
         editLabel.clear();
         editFields = 0;
+        scriptGesture = false;
         documentPath = path;
         distanceDrag.reset();
-        gizmoStart.reset();
+        gizmoStart.clear();
         history.Reset(*scene);
         UpdateDocumentTitle();
         history.changed = [this](DocumentEdit const&, ChangeOrigin)
@@ -52,27 +53,45 @@ namespace Editor
             Edited(label, Fields(section));
     }
 
+    void Workspace::RememberGizmoPose(int i)
+    {
+        if (gizmoStart.empty())
+            gizmoPress = ImGui::GetIO().MouseClickedPos[ImGuiMouseButton_Left];
+        auto const& n = scene->nodes[i];
+        gizmoStart.push_back({i, n.documentID, n.rest,
+                              {n.animationTranslationOffset, n.animationRotationOffset, n.animationScaleFactor}});
+    }
+
     void Workspace::FinishEdit()
     {
-        const int selected = selection.PrimaryNode();
-        if (gizmoStart && selected >= 0 && scene->nodes[selected].documentID == gizmoNode)
+        if (!gizmoStart.empty())
         {
-            auto& pose = scene->nodes[selected].rest;
             auto near = [](float3 a, float3 b) { return glm::all(glm::epsilonEqual(a, b, 1e-6f)); };
             auto pointer = ImGui::GetIO().MousePos;
             bool atOrigin = std::abs(pointer.x - gizmoPress.x) < .5f && std::abs(pointer.y - gizmoPress.y) < .5f;
-            if (atOrigin || (near(pose.position, gizmoStart->position) && near(pose.scale, gizmoStart->scale) &&
-                             (glm::length(pose.rotation - gizmoStart->rotation) < 1e-6f ||
-                              glm::length(pose.rotation + gizmoStart->rotation) < 1e-6f)))
+            for (auto const& start : gizmoStart)
             {
-                pose = *gizmoStart;
-                dirty = true;
+                if (size_t(start.index) >= scene->nodes.size() || scene->nodes[start.index].documentID != start.id)
+                    continue;
+                auto& node = scene->nodes[start.index];
+                auto& pose = node.rest;
+                if (atOrigin || (near(pose.position, start.rest.position) && near(pose.scale, start.rest.scale) &&
+                                 (glm::length(pose.rotation - start.rest.rotation) < 1e-6f ||
+                                  glm::length(pose.rotation + start.rest.rotation) < 1e-6f)))
+                {
+                    pose = start.rest;
+                    node.animationTranslationOffset = start.offsets.position;
+                    node.animationRotationOffset = start.offsets.rotation;
+                    node.animationScaleFactor = start.offsets.scale;
+                    dirty = true;
+                }
             }
+            gizmoStart.clear();
         }
-        gizmoStart.reset();
         if (editFields)
             history.Commit(*scene, std::move(editLabel), editFields);
         editFields = 0;
+        scriptGesture = false;
     }
 
     void Workspace::CancelEdit()
@@ -80,7 +99,8 @@ namespace Editor
         if (!editFields)
             return;
         editFields = 0;
-        gizmoStart.reset();
+        scriptGesture = false;
+        gizmoStart.clear();
         distanceDrag.reset();
         RestoreDocument(history.Current(), 0);
     }
@@ -115,7 +135,7 @@ namespace Editor
 
     bool Workspace::DocumentReady() const
     {
-        return scene && !game && !viewCheckpoint &&
+        return scene && library && !documentPath.empty() && !game && !viewCheckpoint &&
             std::none_of(loads.begin(), loads.end(), [](auto const& load)
                          { return load->kind == AssetLoad::Kind::Restore || load->kind == AssetLoad::Kind::Open; });
     }
@@ -126,6 +146,8 @@ namespace Editor
             return false;
         if (cmd == DocumentCommand::Cook)
             return !cookJob.IsValid();
+        if (cmd == DocumentCommand::SaveAs)
+            return loads.empty();
         if (cmd == DocumentCommand::Undo || cmd == DocumentCommand::Redo)
             return !editFields && history.Step(cmd == DocumentCommand::Redo);
         return true;
@@ -137,16 +159,14 @@ namespace Editor
         std::error_code ec;
         auto destination = std::filesystem::absolute(std::filesystem::u8path(path), ec).parent_path();
         if (ec) { error = Format("Invalid document path: {}", ec.message()); return; }
-        bool portable = false;
-        if (library)
-        {
-            auto current = std::filesystem::absolute(std::filesystem::u8path(documentPath.c_str()), ec).parent_path();
-            portable = !ec && !std::filesystem::equivalent(current, destination, ec);
-            if (ec) { error = Format("Cannot resolve the project directory: {}", ec.message()); return; }
-        }
+        auto current = std::filesystem::absolute(std::filesystem::u8path(documentPath.c_str()), ec).parent_path();
+        bool newProject = !ec && !std::filesystem::equivalent(current, destination, ec);
+        if (ec) { error = Format("Cannot resolve the project directory: {}", ec.message()); return; }
+        if (newProject && !loads.empty()) { error = "Finish importing before switching projects."; return; }
         auto snapshot = history.Current();
         std::vector<ScriptComponent> portableComponents;
-        if (portable)
+        std::shared_ptr<ProjectLibrary> target;
+        if (newProject)
         {
             SceneData detached;
             if (!DecodeDocument(snapshot, detached)) { error = "Could not create portable document."; return; }
@@ -159,6 +179,9 @@ namespace Editor
                         return;
                     c.scriptAsset.clear();
                 }
+            target = ProjectLibrary::Open(path, "Assets", true, error);
+            if (!target || !target->ImportEmbeddedScripts(detached.components, error))
+                return;
             portableComponents = detached.components;
             detached.environmentAsset.clear();
             uint64_t next = 1;
@@ -166,23 +189,25 @@ namespace Editor
                             Fields(Section::Meshes) | Fields(Section::Textures) | Fields(Section::Settings) |
                                 Fields(Section::Components));
         }
-        if (SaveDocumentFile(path, snapshot, error, portable ? String{} : scene->assetFolder))
+        if (SaveDocumentFile(path, snapshot, error, newProject ? String{"Assets"} : scene->assetFolder))
         {
             error.clear();
             documentPath = path;
-            if (portable)
+            if (newProject)
             {
-                history.EmbedHistoricalScripts(*library);
-                library.reset();
+                library = std::move(target);
+                ++documentGeneration;
                 selectedAsset.clear();
+                selectedPart.clear();
+                expandedAssets.clear();
+                shownAssets.reset();
                 scene->components = std::move(portableComponents);
-                scene->assetFolder.clear();
+                scene->assetFolder = "Assets";
                 scene->environmentAsset.clear();
                 for (auto& m : scene->meshes) m.assetID.clear();
                 for (auto& t : scene->textures) t.assetID.clear();
-                history.Commit(*scene, "Detach project sources",
-                               Fields(Section::Settings) | Fields(Section::Meshes) | Fields(Section::Textures) |
-                                   Fields(Section::Components));
+                // Undo records from the old library may contain IDs unavailable in the new project.
+                ResetDocument(path);
             }
             history.MarkSaved();
             UpdateDocumentTitle();
@@ -405,6 +430,6 @@ namespace Editor
         if (direction)
             history.Accept(direction > 0);
         else if (!label.empty())
-            history.Commit(*scene, std::move(label), Fields(Section::Meshes) | Fields(Section::Textures));
+            history.Commit(*scene, std::move(label), allFields);
     }
 } // namespace Editor

@@ -1,6 +1,6 @@
 #pragma once
 #include "Document.hpp"
-#include <Scripting/Package.hpp>
+#include "TimelineEvaluator.hpp"
 #include <Physics/JoltPhysicsWorld.hpp>
 #include <optional>
 
@@ -29,8 +29,9 @@ namespace Editor
         std::span<const Action> Actions() const { return actions; }
         void SetInput(size_t action, bool down, bool pressed);
         void ClearInput();
-        bool Start(DocumentImage const& snapshot, const char* entry, std::string& error,
-                   std::filesystem::path const& packageRoot = {}, ProjectLibrary* library = nullptr);
+        bool Start(DocumentImage const& snapshot, const std::vector<std::filesystem::path>& runtimeEntries,
+                   std::string& error, std::filesystem::path const& packageRoot = {},
+                   ProjectLibrary* library = nullptr);
         bool Advance(double elapsed, bool step, std::string& error);
         bool HasBody(int node) const { return size_t(node) < bodies.size() && bodies[node].has_value(); }
         bool SetLocalPose(int node, Transform const& pose, std::string& error);
@@ -100,6 +101,8 @@ namespace Editor
         bool DeliverContacts(std::string& error);
         bool AddBodies(std::string_view tag, bool sphere, bool dynamic, std::string& error);
         bool PublishTransforms(std::string& error);
-        void Evaluate();
+        TimelineEvaluator timeline;
+        Foundation::Scripting::Package timelineVM;
+        bool Evaluate(std::string& error);
     };
 } // namespace Editor

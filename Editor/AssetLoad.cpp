@@ -32,7 +32,7 @@ namespace Editor
         LOG(Editor, LogInfo, "Reading asset {}", path);
         Asset::FImportedScene imported;
         bool catalog = kind == Kind::ProjectImport;
-        if (catalog && copySource)
+        if (copySource)
         {
             projectAsset.emplace();
             if (!library->Import(path.c_str(), *projectAsset, error)) return;
@@ -44,7 +44,16 @@ namespace Editor
         }
         if (projectAsset && projectAsset->type == AssetType::Model)
         {
-            if (!library->Model(*projectAsset, data, workers, cancelled, error, catalog)) return;
+            const bool material = catalog && !modelPart.empty();
+            auto* selection = kind == Kind::Append || material ? &modelPart : nullptr;
+            if (!library->Model(*projectAsset, data, workers, cancelled, error, catalog && !material, selection)) return;
+            if (material)
+            {
+                for (auto& t : data.textures)
+                    if (!library->RefreshTexture(t, t.image->GetFormat() == RHIResourceFormat::R8G8B8A8Srgb, error))
+                        return;
+                return; // RestoreDocument uploads only resources missing in the destination.
+            }
             foundationScene = true; // The template has local document IDs to remap on append.
         }
         else if (catalog && projectAsset->type == AssetType::Texture)
@@ -104,7 +113,11 @@ namespace Editor
                  (IsCookedScenePath(path.c_str()) || IsDocumentPath(path.c_str())))
         {
             foundationScene = true;
-            if (IsCookedScenePath(path.c_str()))
+            if (kind == Kind::Open)
+            {
+                if (!LoadEditorProject(path.c_str(), data, error, library, workers, cancelled)) return;
+            }
+            else if (IsCookedScenePath(path.c_str()))
             {
                 if (!LoadCookedScene(path.c_str(), data, error)) return;
             }
@@ -112,29 +125,23 @@ namespace Editor
             {
                 std::shared_ptr<ProjectLibrary> opened;
                 if (!LoadProjectDocument(path.c_str(), data, error, opened, workers, cancelled)) return;
-                if (kind == Kind::Open) library = std::move(opened);
-                else
-                {
-                    for (auto& c : data.components)
-                        if (c.type == "LuaBehaviour" && !c.scriptAsset.empty() &&
-                            (!library || !library->Find(c.scriptAsset)))
-                        {
-                            if (!opened || !opened->ReadScript(c.scriptAsset, c.scriptName, c.scriptSource, error))
-                                return;
-                            c.scriptAsset.clear();
-                        }
-                    for (auto& m : data.meshes)
-                        if (!library || !library->Find(m.assetID)) m.assetID.clear();
-                    for (auto& t : data.textures)
-                        if (!library || !library->Find(t.assetID)) t.assetID.clear();
-                }
+                for (auto& c : data.components)
+                    if (c.type == "LuaBehaviour" && !c.scriptAsset.empty() && !library->Find(c.scriptAsset))
+                    {
+                        if (!opened || !opened->ReadScript(c.scriptAsset, c.scriptName, c.scriptSource, error))
+                            return;
+                        c.scriptAsset.clear();
+                    }
+                for (auto& m : data.meshes)
+                    if (!library->Find(m.assetID)) m.assetID.clear();
+                for (auto& t : data.textures)
+                    if (!library->Find(t.assetID)) t.assetID.clear();
             }
         }
         else if (kind != Kind::Restore)
         {
-            if (!Asset::ImportGltf(path.c_str(), imported, error, &cancelled, workers))
-                return;
-            data.Adopt(std::move(imported));
+            error = "Choose a project document or import this file through Assets.";
+            return;
         }
         if (cancelled || !error.empty())
             return;
@@ -191,7 +198,7 @@ namespace Editor
         if (!data.meshes.empty())
             LOG(Editor, LogInfo, "Preparing {} geometry resources for {} mesh instances", data.meshes.size(),
                 data.instances.size());
-        bool firstClip = data.tracks.empty() && !data.clips.empty();
+        bool firstClip = !placement && data.tracks.empty() && !data.clips.empty();
         data.Evaluate(firstClip ? data.clips.front().start : 0.f, firstClip ? 0 : -1);
         geometry.resize(data.meshes.size());
         Vector<uint8_t> failed(geometry.size(), 0, GLOBAL_ALLOC);
@@ -261,6 +268,15 @@ namespace Editor
             if (failed[i])
             {
                 error = Format("Could not prepare geometry for {}.", data.nodes[data.meshes[i].node].name);
+                return;
+            }
+        }
+        if (placement)
+        {
+            placementRoot = data.PlaceAt(*placement);
+            if (placementRoot < 0)
+            {
+                error = "The selected scene has no objects to place.";
                 return;
             }
         }
@@ -426,13 +442,66 @@ namespace Editor
         }
     }
 
+    void Workspace::OpenProject(char const* path, bool interactive)
+    {
+        String document;
+        switch (ResolveProject(path, document, error))
+        {
+        case ProjectChoice::ChooseDocument:
+            if (interactive)
+                RequestOpen(window, openSceneEvent, path);
+            else
+                error = "The project folder contains multiple documents. Specify a .fndoc file.";
+            return;
+        case ProjectChoice::Failed:
+            LOG(Editor, LogError, "{}", error);
+            return;
+        case ProjectChoice::Ready:
+            StopPlay();
+            StartLoad(ConstructUnique<AssetLoad>(GLOBAL_ALLOC, Kind::Open, document.c_str()));
+            return;
+        }
+    }
+
+    void Workspace::ImportPath(char const* path)
+    {
+        if (!path || !*path)
+            return;
+        std::error_code ec;
+        if (IsDocumentPath(path) || std::filesystem::is_directory(std::filesystem::u8path(path), ec))
+        {
+            OpenProject(path);
+            return;
+        }
+        StopPlay();
+        if (!DocumentReady())
+        {
+            pendingImports.emplace_back(path);
+            return;
+        }
+        auto* ext = std::strrchr(path, '.');
+        if (IsCookedScenePath(path))
+            Open(path, appendSceneEvent);
+        else if (ext && (!SDL_strcasecmp(ext, ".nvdb") || !SDL_strcasecmp(ext, ".nanovdb") || !SDL_strcasecmp(ext, ".vdb")))
+            Open(path, importVolumeEvent);
+        else
+            RequestAsset(path, true);
+    }
+
     void Workspace::Open(char const* path, FileEvent event)
     {
         if (!path || !*path)
             return;
+        if (event == openSceneEvent)
+        {
+            OpenProject(path);
+            return;
+        }
         StopPlay();
+        if (!DocumentReady())
+            return;
         auto ext = std::strrchr(path, '.');
-        if (event == openScriptEvent || (event == openSceneEvent && ext && !SDL_strcasecmp(ext, ".lua")))
+        if (event == openScriptEvent)
         {
             LoadScript(path);
             return;
@@ -443,17 +512,17 @@ namespace Editor
             LOG(Editor, LogWarn, "Could not import {}. {}", path, error);
             return;
         }
-        auto kind = Kind::Open;
+        auto kind = Kind::Append;
         if (event == environmentPathEvent || (ext && SDL_strcasecmp(ext, ".hdr") == 0))
             kind = Kind::Environment;
         else if (event == importVolumeEvent ||
                  (ext && (!SDL_strcasecmp(ext, ".nvdb") || !SDL_strcasecmp(ext, ".nanovdb"))))
             kind = Kind::Volume;
-        else if (event == appendSceneEvent)
-            kind = Kind::Append;
         auto load = ConstructUnique<AssetLoad>(GLOBAL_ALLOC, kind, path);
-        if (library && (kind == Kind::Append || kind == Kind::Environment))
+        if (kind == Kind::Append || kind == Kind::Environment)
             load->projectAsset = library->At(std::filesystem::u8path(path));
+        if (kind == Kind::Append && !IsDocumentPath(path) && !IsCookedScenePath(path))
+            load->copySource = !load->projectAsset;
         StartLoad(std::move(load));
     }
 
@@ -627,8 +696,22 @@ namespace Editor
             else if (asset.type == AssetType::Model)
             {
                 // Apply resource changes to the current document, including edits made during import.
+                FinishEdit();
                 SceneData current;
                 if (!DecodeDocument(history.Current(), current)) return;
+                if (!load.modelPart.empty())
+                {
+                    if (!ProjectLibrary::AssignMaterial(current, load.targetID, data, history))
+                    {
+                        error = "The target material slot is no longer available.";
+                        return;
+                    }
+                    DocumentImage image;
+                    uint64_t next = 1;
+                    CaptureDocument(current, next, image, allFields);
+                    RestoreDocument(image, 0, "Assign Material Copy");
+                    return;
+                }
                 bool changed = ProjectLibrary::UpdateModel(current, data, asset.id);
                 for (auto& t : current.textures)
                 {
@@ -640,6 +723,7 @@ namespace Editor
                     });
                     if (found == data.textures.end() && t.assetID == asset.id && !t.part.empty())
                     {
+                        LOG(Editor, LogWarn, "Image {} is missing or ambiguous after reimport. Keeping an embedded copy.", t.part);
                         t.assetID.clear();
                         t.part.clear();
                         changed = true;
@@ -663,7 +747,17 @@ namespace Editor
             }
             else
                 library->SetStatus(asset.id, "Imported");
+            if (selectedAsset != asset.id || load.copySource)
+                selectedPart.clear();
             selectedAsset = asset.id;
+            if (load.copySource)
+            {
+                assetSearch[0] = 0;
+                assetFilter = 0;
+                shownAssets.reset();
+                revealImport = true;
+                Inspect(PropertiesTab::Asset);
+            }
             return;
         }
         if (load.kind == Kind::Rebake)
@@ -774,10 +868,12 @@ namespace Editor
                 bool source = append || restore ? solo : scene->tracks.empty() && !scene->clips.empty();
                 float time =
                     append || restore ? (source ? clipTime : playhead) : (source ? scene->clips.front().start : 0.f);
-                scene->Evaluate(time, source && !scene->clips.empty() ? (append || restore ? clip : 0) : -1);
+                scripts.Evaluate(*scene, time, source && !scene->clips.empty() ? (append || restore ? clip : 0) : -1);
                 scene->Commit();
                 ConfigureViews(append || restore);
-                if (primitive || load.kind == Kind::Volume)
+                if (load.placement)
+                    SelectNode(firstNode + load.placementRoot);
+                else if (primitive || load.kind == Kind::Volume)
                 {
                     SelectNode(firstNode);
                     if (frameVolume)
@@ -791,18 +887,23 @@ namespace Editor
         {
             library = load.library;
             selectedAsset.clear();
-            ResetDocument(load.foundationScene && IsDocumentPath(load.path.c_str()) ? load.path.c_str() : "");
+            selectedPart.clear();
+            expandedAssets.clear();
+            shownAssets.reset();
+            revealImport = false;
+            ResetDocument(load.path.c_str());
         }
         else if (load.kind == Kind::Restore)
         {
             if (load.historyDirection)
                 history.Accept(load.historyDirection > 0);
             else if (!load.restoreLabel.empty())
-                history.Commit(*scene, std::move(load.restoreLabel), Fields(Section::Meshes) | Fields(Section::Textures));
+                history.Commit(*scene, std::move(load.restoreLabel), allFields);
         }
         else
         {
-            auto label = load.kind == Kind::Environment ? "Replace Environment"
+            auto label = load.placement ? "Place Asset"
+                : load.kind == Kind::Environment ? "Replace Environment"
                 : load.kind == Kind::Rebake             ? "Rebake Volume"
                 : load.kind == Kind::Volume             ? "Import Volume"
                 : load.kind == Kind::Primitive          ? (load.primitive == PrimitiveType::MarbleCourse ? "Add Marble Course" : "Add Primitive")

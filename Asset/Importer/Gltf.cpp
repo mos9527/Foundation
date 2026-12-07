@@ -247,7 +247,7 @@ namespace Asset
             String dir;
             Map<Pair<size_t, bool>, uint32_t> cache{GLOBAL_ALLOC};
             Vector<Pair<size_t, bool>> requests{GLOBAL_ALLOC};
-            ExternalImageLoader const* externalImages{};
+            GltfImportContext const* project{};
             Vector<unsigned char> Read(char const* uri, cgltf_buffer_view const* view) const
             {
                 Vector<unsigned char> bytes(GLOBAL_ALLOC);
@@ -311,19 +311,19 @@ namespace Asset
                 const char* source = im->uri && std::strncmp(im->uri, "data:", 5) != 0 ? im->uri : nullptr;
                 auto label = Label(im->name && *im->name ? im->name : source, "Image", image);
                 SceneTexture texture{.name = label};
-                if (source && externalImages)
+                if (source && project)
                 {
                     texture.sourceURI = source;
                     texture.sourceURI.resize(cgltf_decode_uri(texture.sourceURI.data()));
-                    if (externalImages->color(texture, gamma)) return texture;
+                    if (project->color(texture, gamma)) return texture;
                 }
                 LOG(Asset, LogInfo, "Decoding {} texture '{}' (image {})", gamma ? "sRGB" : "linear", label, image);
                 auto bytes = Read(im->uri, im->buffer_view);
                 bool opaque{};
                 if (auto tex = DecodeColorTexture(bytes, gamma, opaque))
                 {
-                    if (externalImages)
-                        texture.part = Format("image/{}/{}", image, gamma ? "srgb" : "linear");
+                    if (project)
+                        texture.part = Format("{}/{}", project->imageIDs[image], gamma ? "srgb" : "linear");
                     texture.image = std::move(tex);
                     texture.opaqueAlpha = opaque;
                     LOG(Asset, LogInfo, "Decoded texture '{}' ({} x {}, {} source bytes)", label,
@@ -399,7 +399,7 @@ namespace Asset
     {
         std::atomic_bool const* cancel{};
         JobSystem* workers{};
-        ExternalImageLoader const* externalImages{};
+        GltfImportContext const* project{};
         bool Read(char const* path, String& error);
     };
 
@@ -423,6 +423,17 @@ namespace Asset
             return false;
         }
         auto& d = *raw;
+        if (project)
+        {
+            bool matches = project->imageIDs.size() == d.images_count && project->primitiveIDs.size() == d.meshes_count;
+            for (size_t i = 0; matches && i < d.meshes_count; ++i)
+                matches = project->primitiveIDs[i].size() == d.meshes[i].primitives_count;
+            if (!matches)
+            {
+                error = "glTF source no longer matches its catalog. Reimport the model.";
+                return false;
+            }
+        }
         LOG(Asset, LogInfo, "Reading {} ({} meshes, {} images, {} nodes)", path, d.meshes_count, d.images_count,
             d.nodes_count);
         String filename(path);
@@ -430,7 +441,7 @@ namespace Asset
         name = filename.substr(slash == String::npos ? 0 : slash + 1);
         Images images{d, filename.substr(0, slash == String::npos ? 0 : slash + 1)};
         images.options = options;
-        images.externalImages = externalImages;
+        images.project = project;
         materialNames.push_back("Default material");
         materials.push_back(GSMaterial{.baseColorFactor = float4(1),
                                        .roughnessFactor = 1,
@@ -614,11 +625,11 @@ namespace Asset
             else if (e.type == cgltf_foundation_environment_type_hdri)
             {
                 bool resolved = false;
-                if (externalImages && e.uri && std::strncmp(e.uri, "data:", 5) != 0)
+                if (project && e.uri && std::strncmp(e.uri, "data:", 5) != 0)
                 {
                     String uri(e.uri);
                     uri.resize(cgltf_decode_uri(uri.data()));
-                    resolved = externalImages->environment(uri, environmentMap);
+                    resolved = project->environment(uri, environmentMap);
                 }
                 if (!resolved)
                     environmentMap = DecodeEnvironmentMap(images.Read(e.uri, e.buffer_view));
@@ -638,13 +649,33 @@ namespace Asset
                                                                            : mat4(1));
             }
         }
+        // Meshes with no node still belong to the project catalog. Give them private template
+        // nodes outside every scene so they can be placed on their own.
+        Vector<cgltf_mesh*> unplaced(GLOBAL_ALLOC);
+        if (project)
+        {
+            Vector<uint8_t> placed(d.meshes_count, 0, GLOBAL_ALLOC);
+            for (size_t i = 0; i < d.nodes_count; ++i)
+                if (auto* mesh = d.nodes[i].mesh)
+                    placed[mesh - d.meshes] = 1;
+            for (size_t i = 0; i < d.meshes_count; ++i)
+                if (!placed[i])
+                {
+                    unplaced.push_back(&d.meshes[i]);
+                    order.push_back(int(nodes.size()));
+                    nodes.emplace_back().name = Label(d.meshes[i].name, "Mesh", i);
+                }
+        }
         Map<Tuple<size_t, size_t, size_t>, uint32_t> primitives(GLOBAL_ALLOC);
         for (int i : order)
         {
             if (cancel && cancel->load()) { error = "Import cancelled"; return false; }
-            if (visible[i] != 2)
+            if (!project && visible[i] != 2)
                 continue;
-            auto& src = d.nodes[i];
+            cgltf_node standalone{};
+            if (size_t(i) >= d.nodes_count)
+                standalone.mesh = unplaced[size_t(i) - d.nodes_count];
+            auto& src = standalone.mesh ? standalone : d.nodes[i];
             if (src.camera && (src.camera->type == cgltf_camera_type_perspective ||
                                src.camera->type == cgltf_camera_type_orthographic))
             {
@@ -744,8 +775,8 @@ namespace Asset
                     }
                 }
                 instance.mesh = uint32_t(meshes.size());
-                if (externalImages)
-                    m.importPart = Format("{}/{}/{}", src.mesh - d.meshes, j, jointCount);
+                if (project)
+                    m.importPart = Format("{}/{}", project->primitiveIDs[src.mesh - d.meshes][j], jointCount);
                 primitives.emplace(key, instance.mesh);
                 meshes.push_back(std::move(m));
                 instances.push_back(instance);
@@ -810,12 +841,12 @@ namespace Asset
         return true;
     }
     bool ImportGltf(char const* path, FImportedScene& out, String& error, std::atomic_bool const* cancel,
-                    JobSystem* workers, ExternalImageLoader const* externalImages)
+                    JobSystem* workers, GltfImportContext const* project)
     {
         GltfReader incoming;
         incoming.cancel = cancel;
         incoming.workers = workers;
-        incoming.externalImages = externalImages;
+        incoming.project = project;
         if (!incoming.Read(path, error))
             return false;
         out = std::move(incoming);

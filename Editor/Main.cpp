@@ -89,7 +89,8 @@ namespace Editor
         first.pipeline = device->GetCapabilities().raytracingInline ? Pipeline::Progressive : Pipeline::Raster;
         viewRetirement = ConstructUnique<GPUSceneBuffers::Retirement>(GLOBAL_ALLOC, device.Get(), GLOBAL_ALLOC);
         CreateEmptyScene();
-        LoadScript(app->ResolveRelativePathBase("Data/Editor/Packages/TriLight/editor.lua").c_str());
+        LoadScript(app->ResolveRelativePathBase("Data/Editor/Packages/Timeline/editor.lua").c_str(), PackageID::Timeline);
+        LoadScript(app->ResolveRelativePathBase("Data/Editor/Packages/TriLight/editor.lua").c_str(), PackageID::TriLight);
     }
     void Workspace::CreateEmptyScene()
     {
@@ -118,6 +119,8 @@ namespace Editor
         editingLens = nullptr;
         history = {};
         editFields = 0;
+        scriptGesture = false;
+        distanceDrag.reset();
         documentPath.clear();
         library.reset();
         selectedAsset.clear();
@@ -219,7 +222,7 @@ namespace Editor
             resize = true;
             return;
         }
-        bool loadingOnly = viewCheckpoint || !scene ||
+        bool loadingOnly = viewCheckpoint || !scene || !library ||
             std::any_of(loads.begin(), loads.end(), [](auto const& load)
                         { return load->kind == AssetLoad::Kind::Open || load->kind == AssetLoad::Kind::Restore; });
         if (playing && !game && !still && !loadingOnly)
@@ -262,6 +265,8 @@ namespace Editor
             if (!game)
                 FinishGesture();
         }
+        if (!library && loads.empty())
+            DrawProjectChooser();
         DrawLoading();
         bool changedPose = !loadingOnly && (game ? game->session.needsPublish : dirty);
         if (changedPose)
@@ -270,7 +275,7 @@ namespace Editor
                 game->session.needsPublish = false;
             else
             {
-                scene->Evaluate(solo ? clipTime : playhead, solo ? clip : -1);
+                scripts.Evaluate(*scene, solo ? clipTime : playhead, solo ? clip : -1);
                 dirty = false;
             }
             scene->Commit();
@@ -284,12 +289,14 @@ namespace Editor
             settleHistory = changedPose;
         // Generate world-space guides once from the pose each visible camera is about to render.
         scriptLines.clear();
-        if (scripts && showScriptGizmos && !loadingOnly &&
+        if (showScriptGizmos && !loadingOnly &&
             std::any_of(views.begin(), views.end(), [](const auto& entry) { return entry.second.visible; }))
         {
             std::string diagnostic;
-            if (!scripts->BuildGizmos(ScriptState(), scriptLines, diagnostic))
-                LOG(Editor, LogError, "{}", diagnostic);
+            auto context = ScriptState();
+            for (auto& [id, package] : scripts.Packages())
+                if (!package->BuildGizmos(context, scriptLines, diagnostic, true))
+                    LOG(Editor, LogError, "{}", diagnostic);
         }
         // The live inspector can request a different graph after the viewport has drawn its UI.
         if (game && game->view.visible && !game->view.rebuild)
@@ -303,7 +310,9 @@ namespace Editor
             for (const auto& line : scriptLines)
                 v.lightGizmos.push_back({line.a, line.b, line.color, {}});
             int picked = v.Render(*scene, editingLens, selectionMask);
-            if (picked != -2)
+            if (picked != -2 && v.assetDrop)
+                FinishViewportDrop(v);
+            else if (picked != -2)
                 ApplyViewportPick(picked, v.pickMode);
         }
         SubmitEditorGraph(*composite);
@@ -370,6 +379,41 @@ int main(int argc, char** argv)
         std::printf("Cooked %zu project assets for %s\n", project->Entries()->size(), argv[2]);
         return 0;
     }
+    int frames = -1;
+    char const* project = nullptr;
+    std::vector<String> imports;
+    for (int i = 1; i < argc; ++i)
+    {
+        if (std::strcmp(argv[i], "--frames") == 0 && i + 1 < argc)
+        {
+            frames = std::atoi(argv[++i]);
+            continue;
+        }
+        bool explicitProject = std::strcmp(argv[i], "--project") == 0;
+        if (explicitProject && ++i == argc)
+        {
+            std::fprintf(stderr, "Expected a project directory or .fndoc after --project.\n");
+            return 2;
+        }
+        std::error_code ec;
+        if (explicitProject || Editor::IsDocumentPath(argv[i]) ||
+            std::filesystem::is_directory(std::filesystem::u8path(argv[i]), ec))
+        {
+            if (project)
+            {
+                std::fprintf(stderr, "Specify one project folder or .fndoc file.\n");
+                return 2;
+            }
+            project = argv[i];
+        }
+        else
+            imports.emplace_back(argv[i]);
+    }
+    if (!project && frames >= 0)
+    {
+        std::fprintf(stderr, "Editor --frames requires a project folder or .fndoc file.\n");
+        return 2;
+    }
     if (!SDL_Init(SDL_INIT_VIDEO))
         return 1;
     Editor::Workspace editor;
@@ -382,14 +426,11 @@ int main(int argc, char** argv)
         return 1;
     }
     editor.Initialize();
-    int frames = -1;
-    for (int i = 1; i < argc; i++)
-    {
-        if (std::strcmp(argv[i], "--frames") == 0 && i + 1 < argc)
-            frames = std::atoi(argv[++i]);
-        else
-            editor.Open(argv[i]);
-    }
+    editor.pendingImports = std::move(imports);
+    if (project)
+        editor.OpenProject(project, frames < 0);
+    else
+        editor.ChooseProjectFolder();
     uint64_t last = SDL_GetTicksNS();
     while (editor.running && frames != 0)
     {
@@ -415,6 +456,20 @@ int main(int argc, char** argv)
                     view.drag = Editor::ViewportDrag::None;
                     view.pressedGizmoNode = -1;
                 }
+            }
+            if (e.type == SDL_EVENT_USER &&
+                (e.user.code == Editor::projectFolderEvent || e.user.code == Editor::projectFolderFailedEvent))
+            {
+                editor.choosingFolder = false;
+                auto* path = static_cast<char const*>(e.user.data1);
+                if (uintptr_t(e.user.data2) == editor.documentGeneration && path)
+                {
+                    if (e.user.code == Editor::projectFolderFailedEvent)
+                        editor.error = path;
+                    else
+                        editor.OpenProject(path);
+                }
+                SDL_free(e.user.data1);
             }
             if (e.type == SDL_EVENT_USER &&
                 (e.user.code == Editor::openSceneEvent || e.user.code == Editor::appendSceneEvent ||
@@ -456,15 +511,17 @@ int main(int argc, char** argv)
             if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED)
                 editor.resize = true;
             if (e.type == SDL_EVENT_DROP_FILE && e.drop.data)
-            {
-                auto* ext = std::strrchr(e.drop.data, '.');
-                editor.Open(e.drop.data, ext && SDL_strcasecmp(ext, ".hdr") == 0 ? Editor::environmentPathEvent
-                                                                                 : Editor::openSceneEvent);
-            }
+                editor.ImportPath(e.drop.data);
         }
         if (!editor.running)
             break;
         editor.AdvanceLoads();
+        if (editor.DocumentReady() && !editor.pendingImports.empty())
+        {
+            auto pending = std::exchange(editor.pendingImports, {});
+            for (auto const& path : pending)
+                editor.ImportPath(path.c_str());
+        }
         if (SDL_GetWindowFlags(editor.window) & SDL_WINDOW_MINIMIZED)
         {
             SDL_Delay(25);
@@ -477,8 +534,11 @@ int main(int argc, char** argv)
         if (frames > 0 && editor.loads.empty())
             --frames;
     }
+    const int result = frames >= 0 && (!editor.library || !editor.error.empty()) ? 1 : 0;
+    if (result && !editor.error.empty())
+        std::fprintf(stderr, "%s\n", editor.error.c_str());
     editor.Shutdown();
     SDL_DestroyWindow(editor.window);
     SDL_Quit();
-    return 0;
+    return result;
 }

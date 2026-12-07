@@ -815,6 +815,12 @@ namespace Editor
         {
             lua_pushvalue(L, 1);
             lua_rawsetp(L, LUA_REGISTRYINDEX, &packageKey);
+            if (auto& timeline = Host(L).timeline)
+            {
+                lua_pushcfunction(L, TimelineEvaluator::Install);
+                lua_pushlightuserdata(L, timeline.get());
+                lua_call(L, 1, 0);
+            }
             lua_pushcfunction(L, Print);
             lua_setglobal(L, "print");
             static const luaL_Reg
@@ -967,20 +973,34 @@ namespace Editor
                     return write.power;
         return power;
     }
-    bool ScriptPackage::Load(std::unique_ptr<ScriptPackage>& active, const char* path, std::string& error)
+    bool ScriptPackage::Load(std::unique_ptr<ScriptPackage>& active, const char* path, std::string& error,
+                             bool timeline)
     {
         auto next = std::make_unique<ScriptPackage>();
+        if (timeline)
+            next->timeline = std::make_unique<TimelineEvaluator>();
         if (!next->vm.Open(path, Bindings::Install, next.get(), error))
             return false;
+        if (timeline && !next->timeline->Registered())
+        {
+            error = "Timeline package did not register a sequence evaluator";
+            return false;
+        }
         next->registering = false;
-        if (active && active->Entry() == next->Entry())
-            for (auto& panel : next->panels)
-                for (const auto& previous : active->panels)
-                    if (previous.id == panel.id)
-                        panel.open = previous.open;
+        next->RestorePanels(active.get());
         active = std::move(next);
         return true;
     }
+    void ScriptPackage::RestorePanels(const ScriptPackage* previous)
+    {
+        if (!previous || previous->Entry() != Entry())
+            return;
+        for (auto& panel : panels)
+            for (auto& old : previous->panels)
+                if (old.id == panel.id)
+                    panel.open = old.open;
+    }
+
     bool ScriptPackage::Invoke(const ScriptAction& action, ScriptContext& ctx, std::string& error)
     {
         lua_rawgeti(vm.State(), LUA_REGISTRYINDEX, action.callback);
@@ -1118,9 +1138,10 @@ namespace Editor
             items.clear();
         return ok;
     }
-    bool ScriptPackage::BuildGizmos(ScriptContext ctx, std::vector<GizmoLine>& lines, std::string& error)
+    bool ScriptPackage::BuildGizmos(ScriptContext ctx, std::vector<GizmoLine>& lines, std::string& error, bool append)
     {
-        lines.clear();
+        if (!append)
+            lines.clear();
         error.clear();
         overlay = &lines;
         for (auto& gizmo : gizmos)
@@ -1140,5 +1161,65 @@ namespace Editor
         }
         overlay = nullptr;
         return error.empty();
+    }
+
+    bool ScriptPackage::EvaluateTimeline(SceneData& scene, float time, int soloClip, std::string& error)
+    {
+        if (!timeline || timelineFaulted)
+            return false;
+        timelineFaulted = !timeline->Evaluate(vm, scene, time, soloClip, error);
+        return !timelineFaulted;
+    }
+
+    ScriptPackage* ScriptHost::Find(PackageID id) const
+    {
+        auto it = packages.find(id);
+        return it == packages.end() ? nullptr : it->second.get();
+    }
+
+    bool ScriptHost::Load(PackageID id, const char* entry, std::string& error)
+    {
+        // Opening an installed entry explicitly reloads that package in place.
+        if (id == PackageID::Project)
+            for (auto& [other, package] : packages)
+            {
+                std::error_code ec;
+                if (std::filesystem::equivalent(std::filesystem::u8path(entry),
+                                                std::filesystem::u8path(package->Entry()), ec))
+                {
+                    id = other;
+                    break;
+                }
+            }
+        std::unique_ptr<ScriptPackage> next;
+        if (!ScriptPackage::Load(next, entry, error, id == PackageID::Timeline))
+            return false;
+        // Component types persist outside the VM and must have one unambiguous owner.
+        for (auto& [other, package] : packages)
+            if (other != id)
+                for (auto& schema : next->Schemas())
+                    if (std::ranges::find(package->Schemas(), schema.type, &ScriptComponent::type) !=
+                        package->Schemas().end())
+                    {
+                        error = "Component type '" + std::string(schema.type.c_str()) + "' already belongs to " +
+                            package->Entry();
+                        return false;
+                    }
+        next->RestorePanels(Find(id));
+        packages[id] = std::move(next);
+        return true;
+    }
+
+    void ScriptHost::Evaluate(SceneData& scene, float time, int soloClip)
+    {
+        if (auto* package = Find(PackageID::Timeline); package && !scene.clips.empty())
+        {
+            std::string error;
+            if (package->EvaluateTimeline(scene, time, soloClip, error))
+                return;
+            if (!error.empty())
+                LOG(Editor, LogError, "Timeline evaluation failed, using native playback until reload: {}", error);
+        }
+        scene.Evaluate(time, soloClip);
     }
 } // namespace Editor
