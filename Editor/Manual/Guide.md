@@ -1,0 +1,43 @@
+# Foundation Editor manual
+
+Build a scene in **Edit**, run it in **Game**, then inspect the running simulation from either tab. This walkthrough uses the built-in Marble Course. It needs the desktop Editor and an empty project folder. No model download or external Lua installation is required.
+
+## Play your first scene
+
+1. Launch **Editor** and choose an empty folder named `Playground`. The Editor creates `Playground.fndoc`, `Assets/` and `Library/` there. If you already have a project open, use **File → Open or create project folder**.
+2. Choose **Add → Marble Course** and wait for **Board**, **Marble**, **Finish pad** and **Course camera** to appear in Hierarchy. Save the document.
+3. Press **F5**. Click inside the Game viewport so it receives keyboard input. Use **WASD** to roll around the end of the center bumper and onto the green pad. Press **R** to return to the start.
+4. Move away from spawn, then choose **Pause**. Switch to **Edit** and select **Marble**. Inspect its position under **Properties → Object**. Press **Step** to advance the simulation by one tick. The two tabs share the same running scene.
+5. Press **Shift+F5** to stop. Check that the marble returns to its authored start position. Switching to Edit alone leaves the session running.
+
+## Make a change you can feel
+
+Select **Board**. Under **Properties → Object → Components**, find `MarbleController.lua`. Change `speed` from `5` to `2` and play again. The ball should accelerate toward a lower top speed. Stop, undo the edit and inspect the field again.
+
+Why is the controller on the board? Its `marble` field points to a different node. The controller reads input, the body on **Marble** moves, and the trigger on **Finish pad** recognizes the same marble by its ID. That separation lets you change who controls a body without rebuilding the body.
+
+## Choose a task
+
+| I want to… | Read |
+| --- | --- |
+| Put an imported model in the scene, find a component or fix a missing reference | [Nodes, components and assets](Nodes.md) |
+| Write a script that responds when the marble starts moving | [Your first Lua behaviour](Behaviours.md) |
+| Bind a take, blend clips, place an IK target or cue a sequence | [Animation and IK](Animation.md) |
+| Make a reusable component with a searchable object field and Undo | [Building an Editor package](Packages.md) |
+| Look up a callback, type or return value | [Lua reference](Lua.md) |
+
+## Which kind of Lua file do I need?
+
+| Goal | Where the code runs | How to load it |
+| --- | --- | --- |
+| React to input, contacts or animation during Play | A Lua Behaviour attached to a node | Import a project script, then choose **Add Component → Lua Behaviour** |
+| Add commands, inspectors, panels or viewport guides | An Editor package | **File → Open Lua package** |
+| Inspect the current selection or try a small edit | Editor Console | **Window → Console** |
+
+A project behaviour and an Editor package can both call `require("foundation")`. Each host supplies its own module. A gameplay body handle belongs to a Play session. An Editor object handle belongs to one callback.
+
+## If the first run stalls
+
+- **Editing and Play are unavailable.** Finish opening a project. Cancelling the startup dialog leaves the Editor at the project chooser.
+- **The marble ignores the keyboard.** Resume the session and click the Game viewport. Leaving it clears movement input.
+- **A script stops Play.** Open **Window → Console** and look for the failing scene object and script. Correct the source, refresh changed field declarations and start a fresh session.

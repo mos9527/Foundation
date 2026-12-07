@@ -409,7 +409,7 @@ namespace
     {
         auto tables = gpu.BeginScene(2, 2, 2);
         tables.materials[0] = GSMaterial{};
-        tables.materials[0].baseColorFactor = float4(1.0f, 1.0f, 1.0f, 1.0f);
+        tables.materials[0].baseColorFactor = float4(0.7f, 1.0f, 0.4f, 1.0f);
         tables.materials[0].metallicFactor = 0.0f;
         tables.materials[0].roughnessFactor = 0.75f;
         tables.materials[0].ior = 1.5f;

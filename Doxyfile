@@ -21,6 +21,7 @@ INPUT                  = ./Source \
                          ./Examples \
                          ./Scripts \
                          ./ThirdParty \
+                         ./Editor/Manual \
                          ./DOCS.md
 EXAMPLE_PATH           = ./Examples
 RECURSIVE              = YES

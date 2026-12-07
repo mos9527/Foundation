@@ -1,0 +1,133 @@
+# Lua reference for the Editor and Play
+
+[Editor manual](Guide.md) · [Behaviour tutorial](Behaviours.md) · [Package tutorial](Packages.md) · [Animation and IK](Animation.md)
+
+This is a lookup guide for the APIs used in the tutorials. In the gameplay tables, `game` means `require("foundation")` in a project behaviour. In the Editor tables, `editor` means `require("foundation.editor")` and `gui` means `require("foundation.editor.ui")`. Square brackets indicate optional arguments.
+
+## Gameplay fields and callbacks
+
+A project script returns a table. Declare values in its `fields` table. Call methods with `:` so Lua supplies `self`. An attachment's `self.node` is its owner's document ID.
+
+| Declaration inside `fields` | Value on `self` during Play |
+| --- | --- |
+| `speed = 5`, `enabled = true`, `label = "Gate"` | A finite number, boolean or string initialized from the saved field |
+| `target = {type = "Node"}` | A node ID, or `nil` when unbound |
+| `walk = {type = "Clip"}` | A typed clip handle for Animator playback, or `nil` when unbound |
+
+The field names `node`, `start`, `fixed_update`, `late_update` and names beginning with `on_` are reserved. The Editor evaluates the script to discover its fields before a game exists. Look up live objects in `start`.
+
+| Method on the returned table | When it runs and what it receives |
+| --- | --- |
+| `start()` | Once per attachment after body creation. Register input and resolve handles here. |
+| `fixed_update(dt)` | Before animation and physics each tick. Time is in seconds. |
+| `on_trigger_enter(other)`, `on_trigger_exit(other)` | The other body's node ID |
+| `on_collision_enter(hit)` | `hit.other` is a node ID. `hit.point` and `hit.normal` are three-element arrays. |
+| `on_collision_exit(other)` | The other body's node ID |
+| `late_update(dt)` | After animation and physics, before IK |
+
+## Input, bodies and world queries
+
+| Call | Result or effect |
+| --- | --- |
+| `game.bind_action(name, key [, label])` | Register in `start`. Identical registrations share an action. A conflicting key or label for the same name raises an error. |
+| `game.down(name)`, `game.pressed(name)` | Held state and press edge. The edge clears after the tick. An unknown action raises an error. |
+| `game.set_status(text)`, `print(...)` | Write Game status or send a message to the Console |
+| `game.position(node)` | World `x, y, z` for a live node. An invalid node raises an error. |
+| `game.body(node)` | Body handle if present. Check the result before calling methods. |
+| `body:position()`, `body:velocity()` | Three numbers for world position or linear velocity |
+| `body:set_velocity(x, y, z)` | Replace a dynamic body's linear velocity. Preserve the current Y component when steering horizontally under gravity. |
+| `body:reset()` | Restore a dynamic body's spawn state |
+| `game.raycast(x, y, z, dx, dy, dz, distance [, group])` | Use a nonzero direction and positive distance. Group is `"all"`, `"static"` or `"moving"`. Returns `hitX, hitY, hitZ, nx, ny, nz, node, distance` or `nil` on a miss. |
+
+## Timeline players
+
+Get a player with `game.timeline(node)`. A missing player returns `nil` and a diagnostic. Times are in seconds.
+
+| Call | Result or effect |
+| --- | --- |
+| `player:play()`, `player:pause()` | Start or resume, or hold the current contribution |
+| `player:stop()` | Release the channels and return the clock to its initial offset |
+| `player:seek(seconds)` | Clamp to the sequence range and hold the pose without triggering markers |
+| `player:playing()`, `player:time()`, `player:duration()` | Playback flag, current time and sequence length |
+| `player:next_marker()` | Consume the next marker as `name, seconds`. Returns no values at the end. |
+
+Drain markers in one behaviour's `fixed_update`. It sees the previous evaluation's events. The next evaluation replaces the queue. Scrubbing and initial positioning are silent. At a loop boundary the end marker precedes time zero.
+
+## Animator and IK
+
+Get the Animator with `game.animator(node)` on the rig owner. Clip arguments below come from typed Clip fields. A take must have a playable binding on this actor.
+
+| Call | Result or effect |
+| --- | --- |
+| `actor:play()`, `actor:play(clip [, phase])` | Resume or start a take at normalized phase |
+| `actor:pause()`, `actor:stop()`, `actor:playing()` | Hold, release and reset, or query playback |
+| `actor:speed([rate])`, `actor:loop([enabled])` | Get or set playback rate from 0 to 100, or looping |
+| `actor:time()`, `actor:duration()`, `actor:phase()` | Motion time and duration in seconds, or normalized phase |
+| `actor:seek(seconds)`, `actor:phase(value)` | Clamp, cancel the transition and hold the pose |
+| `actor:crossfade(clip, seconds [, phase])` | Transition while both motions advance |
+| `actor:blend({{idle, 1-t}, {walk, t}})` | Normalize weights and synchronize takes by phase |
+| `actor:tree()`, `actor:parameter(name [, value])` | Resume the saved tree, or get or set a branch fraction |
+| `actor:layer(name [, weight])` | Get or set a layer weight from 0 to 1 |
+| `actor:bone(node)`, `bone:position()` | Look up a joint on this rig, then read world X, Y and Z |
+| `actor:mask(name, bone, weight [, children])` | Set a layer rule. Children inherit by default. A nil weight removes the rule. A nil bone clears the mask. |
+| `actor:ik(name)` | Look up an authored constraint by name. Returns `nil` if absent. |
+| `actor:two_bone(upper, middle, tip)`, `actor:aim(bone [, x, y, z])` | Create or reuse a session constraint from bone handles. The default aim axis is local +Z. |
+| `ik:target(node)`, `ik:target(x, y, z)` | Follow a node or use a world point. Pass `nil` to disable the target. |
+| `ik:pole(node)`, `ik:pole(x, y, z)` | Guide a two-bone bend. Pass `nil` to restore automatic bending. |
+| `ik:weight([value])`, `ik:reachable()` | Get or set influence from 0 to 1, or read the last solve's reachability. A skipped solve reports `nil`. |
+
+## Editor packages and Console
+
+A callback receives `ctx`. Check `ctx.object` before using the selection. Respect `ctx.read_only` in immediate panels. Document IDs, object handles and asset indices are different types of identity.
+
+| Call | Result or effect |
+| --- | --- |
+| `ctx.object:id()`, `ctx.document:object(id)` | Convert between a selected object and its document ID. Lookup returns `nil` for zero or a missing node. |
+| `ctx.selection:position()` | Selected world pivot as a table, or `nil` |
+| `ctx.document:nodes(tag)`, `object:child_with_tag(tag)` | Get matching snapshots with an `object` handle, or find the first matching direct child |
+| `object:component(type)`, `ctx.selection:component(type)` | Find an attachment or light on a node |
+| `component:get(field)` | Read the typed value. Unbound or missing references return `nil` and a diagnostic. |
+| `ctx.document:asset(type, index)` | Look up a `"Mesh"` or `"Clip"` by one-based document index |
+| `ctx.document:edit(label, callback)` | Stage an undoable change. The callback receives `tx`. |
+| `tx:create_node(descriptor)` | Create a node or subtree and return its root handle |
+| `tx:add_component(owner, type)` | Attach a declared component or supported built-in type. For `"LuaBehaviour"` also pass the project script asset ID as the third argument. |
+| `tx:get(component, field)`, `tx:set(component, field, value)` | Read or change a field. Pass a checked handle to bind a reference or `nil` to clear it. |
+| `object:mixer()`, `tx:set_mixer(object, settings)` | Read an Animator settings snapshot or commit an edited one |
+| `ctx.services:find("timeline.transport", 1)` | Preview transport when available. Check for `nil` before seeking or playing. |
+
+## Register a tool and draw a field
+
+Register commands and panels at package load time. The callback receives fresh handles on each invocation.
+
+| Call | Purpose |
+| --- | --- |
+| `require("foundation").component(type, schema)` | Declare fields using `"boolean"`, `"number"`, `"string"`, `"Node"`, `"Light"`, `"Mesh"` or `"Clip"` |
+| `editor.command(id, title, callback [, options])` | Register an F3 command. Set `options.add_menu` to its Add menu label. |
+| `editor.inspector(id, options, callback)` | Add a section for `options.tag` with `options.title` |
+| `editor.panel(id, title, callback)` | Describe a dockable panel of native properties and commands |
+| `gui.panel(id, title, callback [, options])` | Draw an immediate panel. Set `options.open` for its initial visibility. |
+| `ui:object_picker(label, current_id [, options])` | Return `id, changed`. Pass `0` or `nil` for an unset field. The result is a document ID. |
+| `ui:with_id(key, callback)` | Give repeated controls distinct identities |
+| `ui:canvas(id [, options], callback)` | Draw and handle input on a callback-scoped surface inside an immediate panel |
+| `editor.gizmo(id, callback)` | Draw world-space guides with the callback's gizmo handle |
+
+**Picker options** apply to immediate panels. `candidates` is an array of document IDs or rows with an `id` field. It filters search and viewport clicks together. `none` supplies the label of an optional clear row that returns zero. `width` sets the control width in logical pixels. Only save a change when `changed` is true. See the [complete panel](Packages.md).
+
+## Immediate controls, canvases and viewport guides
+
+Use these controls inside a `gui.panel` callback. Keep your values in Lua or read them from the document at the start of the frame. A label beginning with `##` provides a widget ID without visible text.
+
+| Call | Result or effect |
+| --- | --- |
+| `ui:available()`, `ui:row(callback)`, `ui:disabled(flag, callback)` | Read remaining width and height, arrange a horizontal group, or disable interaction inside a group |
+| `ui:text(text)`, `ui:separator()`, `ui:same_line()` | Draw text, separate groups or continue the current row |
+| `ui:button(label [, width, selected])` | True on activation |
+| `ui:checkbox(label, value)`, `ui:input_text(label, value)` | Return the new value and a change flag |
+| `ui:combo(label, choices, index [, width])` | Return a one-based index and a change flag. Supply a valid initial index and nonempty labels. |
+| `ui:slider_number(label, value, min, max)`, `ui:drag_number(label, value [, speed, min, max])` | Return value, changed, activated and deactivated. Use the last two to group a drag into one edit. |
+| `c:size()`, `c:measure(text)` | Read canvas dimensions or measure a label in logical pixels |
+| `c:text(x, y, text, color)`, `c:line(x1, y1, x2, y2, color [, thickness])` | Draw relative to the canvas's top left. A color can be a theme name or normalized RGBA array. |
+| `c:pointer()`, `c:hit_test(x, y, w, h)` | Read local pointer state or test a rectangle. A press captures the pointer until release or cancellation. |
+| `g:polyline(points, color)` | In a gizmo callback, draw connected world-space XYZ points with normalized RGBA color. The guide is read-only. |
+
+Canvas callbacks receive `c`. Gizmo callbacks receive `ctx, g`. Use the canvas for a 2D control such as a scrubber and the gizmo for a 3D guide such as the line from a hand to its target.

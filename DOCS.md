@@ -12,6 +12,14 @@ Please note that the Path Tracer is not a faithful recreation of PBRT - however 
 
 Sample scene and resources can be found at https://github.com/mos9527/Foundation-Resources
 
+### Foundation Editor
+
+Start with the [Editor manual](Editor/Manual/Guide.md) to build a playable scene using the in-built Editor!
+
+Learn how [nodes and components](Editor/Manual/Nodes.md) fit together, write a [Lua behaviour](Editor/Manual/Behaviours.md),
+or build an [Editor tool](Editor/Manual/Packages.md). For character work, see [Animation and IK](Editor/Manual/Animation.md).
+The [Lua reference](Editor/Manual/Lua.md) lists the calls available in each environment.
+
 ### Material Models
 #### Principled Material
 Layered PBR material interface based on the [OpenPBR model](https://academysoftwarefoundation.github.io/OpenPBR) (as seen in Blender's [Principled BSDF](https://docs.blender.org/manual/en/latest/render/shader_nodes/shader/principled.html)), offering full support with the exception of [3.8 Thin-film iridescence](https://academysoftwarefoundation.github.io/OpenPBR/#model/thin-filmiridescence)
@@ -71,11 +79,11 @@ Building
 ---
 Foundation requires CMake 3.26 or newer and a C++20 compiler.
 
-All third-party dependencies are included as [`FetchContent`](https://cmake.org/cmake/help/latest/module/FetchContent.html) declarations. See @ref Thirdparty for a comprehensive list.
+Foundation declares most dependencies with [`FetchContent`](https://cmake.org/cmake/help/latest/module/FetchContent.html). See the [third-party build notes](ThirdParty/README.md) for details.
 
 Foundation uses the host [Slang compiler](https://shader-slang.com) to build shaders, including NVIDIA NRD. CMake finds `slangc` on `PATH` or in the Vulkan SDK. To select a specific installation, pass `-DSLANGC_EXECUTABLE=/path/to/slangc` when configuring.
 
-[Vulkan SDK](https://vulkan.lunarg.com/) is required for building the @ref VulkanApplication backend.
+The [Vulkan backend](https://github.com/mos9527/Foundation/tree/dev/Source/RHIVulkan) requires the [Vulkan SDK](https://vulkan.lunarg.com/).
 
 CMake 3.30 or newer enables NRD by default. CMake builds the RELAX and clear shader variants directly with `slangc` and packages them in `Data/Shaders` alongside Foundation's shaders. Configure with `-DFOUNDATION_WITH_NRD=OFF` to build the realtime path tracer with raw diffuse and specular output.
 

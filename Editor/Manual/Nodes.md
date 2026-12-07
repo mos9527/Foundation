@@ -1,0 +1,53 @@
+# Nodes, components and assets
+
+[Editor manual](Guide.md) · [Write a behaviour](Behaviours.md) · [Build an Editor tool](Packages.md)
+
+A **node** is a place in the scene hierarchy. Its parent determines how a local transform becomes a world transform. A **component** gives a node data or behaviour. A **reference** connects two records without changing the hierarchy.
+
+## Follow one reference
+
+In the [Marble Course](Guide.md), select **Board** and look at the `marble` field on `MarbleController.lua`. The owner is Board. The target is Marble. Moving Board does not move Marble through this reference. Parenting would give them a spatial relationship.
+
+| Node | Attached data | Role during Play |
+| --- | --- | --- |
+| Board | BoxCollider, MarbleController.lua | Supports the ball and sends velocity commands to the referenced body |
+| Marble | SphereCollider, RigidBody | Jolt simulates the ball and updates its world pose |
+| Finish pad | BoxCollider with `is_trigger`, FinishZone.lua | Receives overlap events and checks which body entered |
+| Course camera | Scene camera | Supplies the initial Game view in this scene |
+
+### Pick a target without losing the owner
+
+1. Leave **Board** selected. Click its `marble` field and type part of a name. Click a row or press Enter for the first match. The number beside the name distinguishes duplicates.
+2. Alternatively, click the eyedropper, then click the ball in the viewport. The field receives the target while Board stays selected. Temporary rings let you pick joints and empty transforms that have no visible surface.
+3. A missed click leaves the picker armed. Press Escape, right-click or click the eyedropper again to cancel. Some fields restrict the candidates. A two-bone tip, for example, needs two joint ancestors.
+
+**Unbound** means the field has no target. **Missing** means it still contains an ID that no longer resolves. Undo a deletion or pick a replacement. Renaming a node does not change its ID. A stored ID is meaningful within its own document. A row number or a display name is a poor substitute for it.
+
+## Import and place a model
+
+Drop a GLB or glTF into the project. **Assets** shows the source and its parts. To create scene nodes, drag the model from Assets into the viewport or choose **Add to scene**. **File → Append scene** combines import and placement. A second placement gives you a second hierarchy with its own references.
+
+For a glTF with external buffers or images, keep the referenced files in their relative locations. If a model appears in Assets but the viewport is empty, check Hierarchy for a placement first. If the placement exists, select it and press **F** to frame it.
+
+| Project entry | What it holds | What to keep |
+| --- | --- | --- |
+| `Playground.fndoc` | Editable scene, transforms, components, track data and bindings | Save and version it |
+| `Assets/` | Imported sources, scripts and their `.meta` identities | Keep source files and matching metadata together |
+| `Library/` | Derived products for the current target | Treat as a local cache |
+
+These are the default folder names. An existing document can name a different source folder. For a portable runtime scene, use **File → Cook Desktop Scene**. The cook includes the current edits and attached behaviour sources. The command-line equivalent `SceneCooker Playground.fndoc Playground.fscn` reads the saved document. Keep the editable project for future authoring.
+
+## Choose a component
+
+Select a node and open **Properties → Object → Components → Add Component**.
+
+| Component | Where it belongs | Important constraint |
+| --- | --- | --- |
+| BoxCollider or SphereCollider | The node whose shape should interact with physics | One collider per node. A collider alone is static. A sphere requires uniform scale. |
+| RigidBody | The node with the collider | Set motion to `dynamic` for a simulated body. A dynamic body needs a collider on that node. |
+| Lua Behaviour | The node that owns one script instance | Multiple attachments can use the same source and keep independent fields |
+| Timeline | A node that should own a sequence clock | Several players can share a sequence and use different bindings |
+| Animator | The root responsible for a character's motion | A rig can drive several skinned meshes |
+| Armature | A skinned mesh node | The selected root must provide a compatible joint hierarchy |
+
+The [animation guide](Animation.md) explains how to trace a pose from the player to the mesh. For a gameplay script, start with [the speed probe](Behaviours.md).
