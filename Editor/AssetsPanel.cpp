@@ -187,7 +187,7 @@ namespace Editor
 
     void Workspace::ChooseAssets()
     {
-        static constexpr SDL_DialogFileFilter filter{"Project assets", "gltf;glb;png;jpg;jpeg;tga;bmp;hdr;lua"};
+        static constexpr SDL_DialogFileFilter filter{"Project assets", "gltf;glb;png;jpg;jpeg;tga;bmp;hdr;lua;wav"};
         SDL_ShowOpenFileDialog(
             [](void* generation, char const* const* files, int)
             {
@@ -216,8 +216,9 @@ namespace Editor
             return;
         }
         const bool ready = DocumentReady() && loads.empty();
-        static constexpr char const* filters[] = {"All assets", "Scene",          "Mesh",  "Material",   "Texture",
-                                                  "Skin",       "Animation Clip", "Model", "Lua script", "Environment"};
+        static constexpr char const* filters[] = {"All assets", "Scene",       "Mesh",           "Material",
+                                                  "Texture",    "Skin",        "Animation Clip", "Model",
+                                                  "Lua script", "Environment", "Audio"};
         bool refilter = false;
         if (ImGui::BeginMenuBar())
         {
@@ -242,7 +243,7 @@ namespace Editor
             ImGui::TableHeadersRow();
             auto assets = library->Entries();
             const bool filtering = assetFilter || assetSearch[0];
-            static constexpr char const* sourceTypes[] = {"Model", "Texture", "Environment", "Lua script"};
+            static constexpr char const* sourceTypes[] = {"Model", "Texture", "Environment", "Lua script", "Audio"};
             if (refilter || assets != shownAssets)
             {
                 filteredAssets.clear();
@@ -311,10 +312,12 @@ namespace Editor
                     bool selected = ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen();
                     const bool script = asset.type == AssetType::Script;
                     bool openScript = script && selected && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+                    bool audio = asset.type == AssetType::Audio;
                     bool place = Placeable(asset, part);
                     bool material = part && part->type == PartType::Material;
                     bool clip = part && part->type == PartType::Clip;
-                    if (ready && !still && (place || material || clip || asset.type == AssetType::Environment) &&
+                    if (ready && !still &&
+                        (place || material || clip || audio || asset.type == AssetType::Environment) &&
                         ImGui::BeginDragDropSource())
                     {
                         DraggedAsset drag{documentGeneration};
@@ -324,7 +327,8 @@ namespace Editor
                         ImGui::SetDragDropPayload(assetPayload, &drag, sizeof(drag), ImGuiCond_Once);
                         ImGui::TextUnformatted(part ? part->name.c_str() : asset.path.c_str());
                         ImGui::TextDisabled("%s",
-                                            clip           ? "Drop on a compatible canvas"
+                                            audio          ? "Drop on an Audio Player clip"
+                                                : clip     ? "Drop on a compatible canvas"
                                                 : place    ? "Drop in a viewport to place"
                                                 : material ? "Drop on a mesh to apply a material copy"
                                                            : "Drop in a viewport to set the environment");

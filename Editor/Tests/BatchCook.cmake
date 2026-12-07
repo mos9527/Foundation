@@ -8,6 +8,7 @@ file(WRITE "${project}/Art/Triangle.gltf" [=[
 "bufferViews":[{"buffer":0,"byteLength":36}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],
 "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"nodes":[{"mesh":0}],"scenes":[{"nodes":[0]}],"scene":0}
 ]=])
+file(COPY_FILE "${CMAKE_CURRENT_LIST_DIR}/../Manual/Examples/Marble/Assets/Audio/Impact.wav" "${project}/Art/Impact.wav")
 set(ENV{SDL_VIDEO_DRIVER} "no-video-driver")
 function(run expected)
     execute_process(COMMAND "${EDITOR}" --batchmode ${ARGN} WORKING_DIRECTORY "${project}" RESULT_VARIABLE code
@@ -27,6 +28,12 @@ file(TIMESTAMP "${products}" after "%s.%f")
 if(NOT before STREQUAL after)
     message(FATAL_ERROR "Warm batch cook rewrote cached geometry")
 endif()
+if(NOT EXISTS "${project}/Art/Impact.wav.meta")
+    message(FATAL_ERROR "Missing WAV asset sidecar")
+endif()
+file(WRITE "${project}/Art/Impact.wav" "bad WAV")
+run(1 Test.fndoc)
+file(COPY_FILE "${CMAKE_CURRENT_LIST_DIR}/../Manual/Examples/Marble/Assets/Audio/Impact.wav" "${project}/Art/Impact.wav")
 file(WRITE "${project}/Art/Controller.lua" "return {")
 run(1 Test.fndoc)
 run(1 missing.fndoc)

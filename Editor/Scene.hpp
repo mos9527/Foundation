@@ -95,6 +95,9 @@ namespace Editor
         String type;
         std::vector<ScriptField> fields;
         String scriptAsset, scriptName, scriptSource;
+        // Loose documents and cooked scenes carry the WAV instead of a project clip ID.
+        String audioName;
+        std::vector<uint8_t> audioBytes;
         TimelineSettings timeline;
         AnimatorSettings mixer;
         std::vector<BoneBinding> bones; // Armature overrides, including intermediate transforms.

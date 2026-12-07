@@ -2,8 +2,6 @@
 #include <Core/LogSink.hpp>
 #include <SDL3/SDL.h>
 #include <fstream>
-#include "../AssetLoad.hpp"
-#include "../Behaviour.hpp"
 #include "../PlaySession.hpp"
 
 using namespace Editor;
@@ -241,10 +239,12 @@ static void TestPlay(DocumentImage const& rig, const char* editorEntry, fs::path
 
 static void TestMarble(const fs::path& packages, const fs::path& folder)
 {
-    AssetLoad course(AssetLoad::Kind::Primitive, "Marble Course");
-    course.primitive = PrimitiveType::MarbleCourse;
-    course.GeneratePrimitive();
-    auto& authored = course.data;
+    SceneData authored;
+    std::shared_ptr<ProjectLibrary> library;
+    String diagnostic;
+    auto path = ProjectLibrary::Text(folder / "Marble.fndoc");
+    CHECK_MSG(LoadProjectDocument(path.c_str(), authored, diagnostic, library, nullptr, std::atomic_bool{}), "{}", diagnostic);
+    CHECK(library && library->Entries()->size() == 6);
     authored.Evaluate(0);
     CHECK(authored.cameras.size() == 1 && authored.meshes.size() == 2 && authored.instances.size() == 8);
     int player = authored.meshes[1].node;
@@ -252,7 +252,6 @@ static void TestMarble(const fs::path& packages, const fs::path& folder)
     int child = int(authored.nodes.size());
     authored.nodes.push_back({.name = "Attached marker", .parent = player, .rest = {.position = {0, .2f, 0}}});
     authored.order.push_back(child);
-    DocumentHistory history;
     authored.components.push_back({.owner = authored.nodes[player].documentID,
                                    .type = "LuaBehaviour",
                                    .scriptName = "ContactProbe.lua",
@@ -270,10 +269,12 @@ static void TestMarble(const fs::path& packages, const fs::path& folder)
                 end
             }
         )"});
-    history.Reset(authored);
+    DocumentHistory project, portable;
+    project.Reset(authored);
+    portable.Reset(authored);
+    portable.EmbedHistoricalAssets(*library);
     auto file = folder / "course.fndoc";
-    String diagnostic;
-    CHECK(SaveDocumentFile(file.string().c_str(), history.Current(), diagnostic));
+    CHECK(SaveDocumentFile(file.string().c_str(), portable.Current(), diagnostic));
     SceneData saved;
     DocumentHistory reopened;
     CHECK(LoadDocumentFile(file.string().c_str(), saved, diagnostic));
@@ -288,16 +289,13 @@ static void TestMarble(const fs::path& packages, const fs::path& folder)
     CHECK(fs::remove(cookedFile));
 
     std::string error;
-    for (int run = 0; run < 2; ++run)
+    for (auto* input : {&project, &reopened, &cookedHistory})
     {
         SceneData world;
         PlaySession game(world);
-        // The tagged package can coexist with the active entry or be the active entry itself.
-        auto active = packages / (run == 0 ? "TriLight" : "Marble") / "runtime.lua";
-        auto& input = run == 0 ? reopened : cookedHistory;
-        CHECK_MSG(game.Start(input.Current(), {active, packages / "TriLight" / "runtime.lua"}, error, packages), "{}",
-                  error);
-        CHECK(game.Actions().size() == 5 && game.status == "Roll to the green pad");
+        CHECK_MSG(game.Start(input->Current(), {}, error, packages, input == &project ? library.get() : nullptr),
+                  "{}", error);
+        CHECK(game.Actions().size() == 3 && game.status == "Roll to the green pad");
         auto position = [&] { return float3(game.world.nodes[player].world[3]); };
         auto tick = [&](int count)
         {
@@ -308,9 +306,17 @@ static void TestMarble(const fs::path& packages, const fs::path& folder)
         {
             game.ClearInput();
             auto a = game.Actions();
-            auto it = std::find_if(a.begin(), a.end(), [&](auto& action) { return action.key == key; });
+            auto it = std::ranges::find_if(a,
+                                           [&](auto& action)
+                                           {
+                                               return action.positive == key || action.negative == key ||
+                                                   std::ranges::find(action.buttons, key) != action.buttons.end();
+                                           });
             CHECK(it != a.end());
-            game.SetInput(size_t(it - a.begin()), true, true);
+            if (it->buttons.empty())
+                game.SetAxis(size_t(it - a.begin()), it->positive == key ? 1.f : -1.f);
+            else
+                game.SetInput(size_t(it - a.begin()), true, true);
         };
         CHECK(position() == spawn);
         int camera = world.cameras.front().node;
@@ -335,7 +341,7 @@ static void TestMarble(const fs::path& packages, const fs::path& folder)
         game.needsPublish = false;
         CHECK(game.SetLocalPose(camera, moved, error) && game.needsPublish);
         CHECK(world.nodes[camera].world == cameraWorld() && game.ticks == beforeEdit && position() == paused);
-        CHECK(authored.nodes[camera].rest.position == opening.position && !input.Modified());
+        CHECK(authored.nodes[camera].rest.position == opening.position && !input->Modified());
         tick(8);
         CHECK(position() == paused);
         CHECK(game.Advance(0, true, error) && position().z < paused.z);
@@ -367,7 +373,7 @@ static void TestMarble(const fs::path& packages, const fs::path& folder)
         CHECK(length(position() - teleported) < 1e-5f);
         CHECK(world.nodes[child].world == world.nodes[player].world * world.nodes[child].pose.Matrix());
         CHECK(game.Advance(0, true, error) && position().y < teleported.y);
-        CHECK(authored.nodes[player].rest.position == spawn && !history.Modified());
+        CHECK(authored.nodes[player].rest.position == spawn && !project.Modified());
     }
     // An edited sphere cannot silently acquire a collider with a different shape.
     saved.nodes[player].rest.scale.y *= 2;
@@ -378,34 +384,24 @@ static void TestMarble(const fs::path& packages, const fs::path& folder)
     CHECK(saved.nodes[player].rest.scale.y == 1.8f);
 }
 
-static void TestProjectBehaviours(fs::path const& folder, ScriptPackage& scripts)
+static void TestProjectBehaviours(fs::path const& root, ScriptPackage& scripts)
 {
-    auto root = folder / "behaviour-project";
-    fs::create_directory(root);
-    auto path = ProjectLibrary::Text(root / "Scene.fndoc");
+    auto path = ProjectLibrary::Text(root / "Marble.fndoc");
     String diagnostic;
-    auto library = ProjectLibrary::Open(path.c_str(), "Assets", true, diagnostic);
-    CHECK(library);
-    AssetLoad first(AssetLoad::Kind::Primitive, "Course A"), second(AssetLoad::Kind::Primitive, "Course B");
-    for (auto* course : {&first, &second})
-    {
-        course->primitive = PrimitiveType::MarbleCourse;
-        course->library = library;
-        course->GeneratePrimitive();
-        CHECK_MSG(course->error.empty(), "{}", course->error);
-    }
-    CHECK(library->Entries()->size() == 2);
+    std::shared_ptr<ProjectLibrary> library;
+    SceneData scene, second;
+    CHECK_MSG(LoadProjectDocument(path.c_str(), scene, diagnostic, library, nullptr, std::atomic_bool{}), "{}", diagnostic);
     DocumentHistory history;
-    SceneData& scene = first.data;
     history.Reset(scene);
+    CHECK(DecodeDocument(history.Current(), second));
     size_t offset = scene.nodes.size();
     int ball = scene.meshes[1].node;
     auto pad = std::ranges::find_if(scene.nodes, [](auto& n) { return n.name == "Finish pad"; }) - scene.nodes.begin();
-    auto controller = std::ranges::find_if(second.data.components, [](auto& c) { return c.type == "LuaBehaviour"; });
+    auto controller = std::ranges::find_if(second.components, [](auto& c) { return c.type == "LuaBehaviour"; });
     std::ranges::find(controller->fields, "speed", &ScriptField::name)->number = 1;
-    second.data.nodes[0].rest.position.x = 20;
-    history.RemapForAppend(second.data);
-    CHECK(scene.Append(std::move(second.data), -1));
+    second.nodes[0].rest.position.x = 20;
+    history.RemapForAppend(second);
+    CHECK(scene.Append(std::move(second), -1));
     CHECK(history.Commit(scene, "Second course", allFields));
     ProjectAsset probe;
     String source = R"(local game=require("foundation")
@@ -432,6 +428,7 @@ return {
         CHECK_MSG(scripts.Evaluate(command.c_str(), context, history, error), "{}", error);
     }
     ScriptContext editor{scene, 1, int(pad)};
+    editor.library = library.get();
     CHECK_MSG(scripts.Evaluate(R"(
         ctx.document:edit("Build collider",function(tx)
             local n=tx:create_node{name="Remote box", position={100,0,0}}
@@ -439,6 +436,12 @@ return {
             assert(not pcall(function() tx:set(c,"width",-1) end))
             tx:set(c,"is_trigger",true)
             tx:set(tx:add_component(n,"RigidBody"),"motion","kinematic")
+            local audio = tx:add_component(n, "AudioPlayer")
+            assert(not pcall(function() tx:add_component(n, "AudioPlayer") end))
+            assert(not pcall(function() tx:set(audio,"clip","not-a-WAV") end))
+            assert(not pcall(function() tx:set(audio,"volume",2) end))
+            tx:set(audio,"pitch",0.8)
+            tx:set(audio,"loop",true)
         end)
     )",
                                editor, history, error),
@@ -465,10 +468,11 @@ return {
         CHECK_MSG(game.Start(cooked ? snapshot.Current() : saved.Current(), {}, error, {},
                              cooked ? nullptr : library.get()),
                   "{}", error);
-        CHECK(game.Actions().size() == 5);
+        CHECK(game.Actions().size() == 3);
         auto actions = game.Actions();
-        auto right = std::ranges::find(actions, "D", &PlaySession::Action::key);
-        game.SetInput(size_t(right - actions.begin()), true, true);
+        auto right = std::ranges::find(actions, "D", &PlaySession::Action::positive);
+        CHECK(right != actions.end());
+        game.SetAxis(size_t(right - actions.begin()), .75f);
         for (int i = 0; i < 24; ++i)
             CHECK_MSG(game.Advance(game.tickSeconds, false, error), "{}", error);
         CHECK(world.nodes[ball].world[3].x + 20 > world.nodes[offset + ball].world[3].x + .4f);
@@ -491,7 +495,7 @@ return {
                   .c_str());
     }
     fs::rename(root / "Hidden", root / "Assets");
-    history.EmbedHistoricalScripts(*library);
+    history.EmbedHistoricalAssets(*library);
     SceneData undoWorld;
     PlaySession undoPlay(undoWorld);
     CHECK_MSG(undoPlay.Start(history.Destination(false), {}, error), "{}", error);
@@ -787,8 +791,30 @@ void TestImmediateUI(const char* test, const char* example);
 void TestTimeline(fs::path const& packages, const char* model);
 void TestFoxStage(fs::path const& source, fs::path const& packages, fs::path const& work);
 
+void TestPlayDevices(fs::path const& work, fs::path const& source);
+
 int main(int argc, char** argv)
 {
+    if (argc == 5 && std::string_view(argv[1]) == "--marble")
+    {
+        auto source = fs::u8path(argv[2]), packages = fs::u8path(argv[3]);
+        auto folder = fs::u8path(argv[4]) / Format("marble-{}", SDL_GetTicksNS()).c_str();
+        CHECK(fs::create_directory(folder));
+        fs::copy(source / "Assets", folder / "Assets", fs::copy_options::recursive);
+        CHECK(fs::copy_file(source / "Marble.fndoc", folder / "Marble.fndoc"));
+        TestMarble(packages, folder);
+        std::unique_ptr<ScriptPackage> scripts;
+        std::string error;
+        auto entry = ProjectLibrary::Text(packages / "TriLight/editor.lua");
+        CHECK_MSG(ScriptPackage::Load(scripts, entry.c_str(), error), "{}", error);
+        TestProjectBehaviours(folder, *scripts);
+        return 0;
+    }
+    if (argc == 4 && std::string_view(argv[1]) == "--devices")
+    {
+        TestPlayDevices(fs::u8path(argv[2]), fs::u8path(argv[3]));
+        return 0;
+    }
     if (argc == 5 && std::string_view(argv[1]) == "--fox-stage")
     {
         TestFoxStage(fs::u8path(argv[2]), fs::u8path(argv[3]), fs::u8path(argv[4]));
@@ -871,8 +897,6 @@ int main(int argc, char** argv)
     TestConsole(scripts, path);
     TestComponentFields(*scripts, folder);
     TestTriLight(argv[3], folder, scripts);
-    TestProjectBehaviours(folder, *scripts);
-    TestMarble(fs::u8path(argv[3]).parent_path().parent_path(), folder);
     CHECK(fs::remove(entry, ec));
     CHECK(fs::remove(folder / "settings.lua", ec));
     CHECK(fs::remove(folder, ec));

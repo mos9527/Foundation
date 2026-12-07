@@ -14,6 +14,7 @@ namespace Editor
     {
         if (!CanStartPlay())
             return false;
+        audioPreview.reset();
         FinishEdit();
         auto next = std::make_unique<Game>(*scene);
         std::string diagnostic;
@@ -36,17 +37,8 @@ namespace Editor
             return false;
         }
         for (auto const& action : next->session.Actions())
-        {
-            int key = ImGuiKey_Tab;
-            while (key < ImGuiKey_GamepadStart && action.key != ImGui::GetKeyName(ImGuiKey(key)))
-                ++key;
-            if (key == ImGuiKey_GamepadStart)
-            {
-                error = Format("Unknown Play key '{}' for action '{}'.", action.key, action.name);
+            if (!next->keys.emplace_back().Resolve(action, error))
                 return false;
-            }
-            next->keys.push_back(ImGuiKey(key));
-        }
 
         // The snapshot is from this document. Its resource rows have the same order as the resident scene.
         auto& world = next->session.world;
@@ -188,7 +180,7 @@ namespace Editor
         if (visible && !still && !ImGui::GetIO().AppFocusLost && ImGui::IsWindowFocused() && !ImGui::GetIO().WantTextInput &&
             !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId))
             for (size_t i = 0; i < game->keys.size(); ++i)
-                session.SetInput(i, ImGui::IsKeyDown(game->keys[i]), ImGui::IsKeyPressed(game->keys[i], false));
+                game->keys[i].Sample(session, i);
         else
             session.ClearInput();
 

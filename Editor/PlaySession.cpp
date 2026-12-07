@@ -54,6 +54,8 @@ namespace Editor
         luaL_getsubtable(L, LUA_REGISTRYINDEX, LUA_LOADED_TABLE);
         lua_newtable(L);
         bind("bind_action", BindAction);
+        bind("bind_axis", BindAxis);
+        bind("axis", Axis);
         bind("pressed", Pressed);
         bind("down", Down);
         bind("pointer_delta", [](lua_State* state)
@@ -66,6 +68,8 @@ namespace Editor
         });
         bind("set_status", SetStatus);
         bind("on_tick", OnTick);
+        bind("audio", NodeAudio);
+        InstallAudio(L);
         bind("body", NodeBody);
         bind("position", NodePosition);
         bind("set_local_pose", SetNodePose);
@@ -150,28 +154,123 @@ namespace Editor
         return 0;
     }
 
-    int PlaySession::BindAction(lua_State* L)
+    int PlaySession::BindAction(lua_State* L) { return RegisterAction(L, false); }
+    int PlaySession::BindAxis(lua_State* L) { return RegisterAction(L, true); }
+
+    int PlaySession::RegisterAction(lua_State* L, bool axis)
     {
         auto& host = Host(L);
-        const char* name = luaL_checkstring(L, 1);
-        const char* key = luaL_checkstring(L, 2);
-        const char* label = luaL_optstring(L, 3, name);
-        if ((!host.loadingRuntime && !host.startingBehaviours) || !*name || !*key)
-            return luaL_error(L, "Register a named key action at startup");
-        for (auto const& action : host.actions)
-            if (action.name == name)
+        auto name = luaL_checkstring(L, 1);
+        auto label = luaL_optstring(L, 3, name);
+        if ((!host.loadingRuntime && !host.startingBehaviours) || !*name)
+            return luaL_error(L, "Register a named input at startup");
+        // Validate before constructing the C++ binding. Lua errors unwind via longjmp.
+        auto key = [&](int index)
+        {
+            if (lua_type(L, index) != LUA_TSTRING || !*lua_tostring(L, index))
+                luaL_error(L, "Expected a nonempty key for '%s'", name);
+            return lua_tostring(L, index);
+        };
+        const char *negative = "", *positive = "", *analog = "";
+        size_t count = 0;
+        if (axis)
+        {
+            luaL_checktype(L, 2, LUA_TTABLE);
+            auto field = [&](const char* part)
             {
-                if (host.startingBehaviours && action.key == key && action.label == label)
-                    return 0;
-                return luaL_error(L, "Conflicting action '%s'", name);
+                lua_getfield(L, 2, part);
+                return lua_isnil(L, -1) ? "" : key(-1);
+            };
+            negative = field("negative");
+            positive = field("positive");
+            analog = field("axis");
+            if (!*negative && !*positive && !*analog)
+                return luaL_error(L, "Empty axis '%s'", name);
+        }
+        else if (lua_istable(L, 2))
+        {
+            count = lua_rawlen(L, 2);
+            if (!count || count > 32)
+                return luaL_error(L, "Expected 1 to 32 keys for '%s'", name);
+            for (size_t i = 1; i <= count; ++i)
+            {
+                lua_rawgeti(L, 2, i);
+                key(-1);
+                lua_pop(L, 1);
             }
-        host.actions.push_back({name, key, label});
-        return 0;
+        }
+        else
+            key(2);
+        {
+            Action action{name, {}, label};
+            auto describe = [&](const char* text)
+            {
+                if (!*text)
+                    return;
+                if (!action.key.empty())
+                    action.key += " / ";
+                action.key += text;
+            };
+            if (axis)
+            {
+                action.negative = negative;
+                action.positive = positive;
+                action.axis = analog;
+                describe(negative);
+                describe(positive);
+                describe(analog);
+            }
+            else if (count)
+                for (size_t i = 1; i <= count; ++i)
+                {
+                    lua_rawgeti(L, 2, i);
+                    action.buttons.emplace_back(lua_tostring(L, -1));
+                    describe(lua_tostring(L, -1));
+                    lua_pop(L, 1);
+                }
+            else
+            {
+                action.buttons.emplace_back(lua_tostring(L, 2));
+                describe(lua_tostring(L, 2));
+            }
+            auto it = std::ranges::find(host.actions, name, &Action::name);
+            if (it == host.actions.end())
+            {
+                host.actions.push_back(std::move(action));
+                return 0;
+            }
+            if (host.startingBehaviours && it->label == label && it->buttons == action.buttons &&
+                it->negative == negative && it->positive == positive && it->axis == analog)
+                return 0;
+        }
+        return luaL_error(L, "Conflicting action '%s'", name);
+    }
+
+    void PlaySession::SetAxis(size_t index, float value)
+    {
+        auto& a = actions.at(index);
+        a.value = std::clamp(value, -1.f, 1.f);
+        bool down = std::abs(a.value) > .1f;
+        a.pressed |= down && !a.down;
+        a.down = down;
+    }
+
+    int PlaySession::Axis(lua_State* L)
+    {
+        auto name = luaL_checkstring(L, 1);
+        for (auto& a : Host(L).actions)
+            if (a.name == name)
+            {
+                lua_pushnumber(L, a.value);
+                return 1;
+            }
+        return luaL_error(L, "Unknown axis '%s'", name);
     }
 
     void PlaySession::SetInput(size_t index, bool down, bool pressed)
     {
         auto& action = actions.at(index);
+        action.value = down ? 1.f : 0.f;
         action.down = down;
         action.pressed |= pressed;
     }
@@ -180,7 +279,10 @@ namespace Editor
     {
         pointerDelta = float3(0);
         for (auto& action : actions)
+        {
+            action.value = 0;
             action.down = action.pressed = false;
+        }
     }
 
     int PlaySession::ReadAction(lua_State* L, bool held)
@@ -334,6 +436,16 @@ namespace Editor
             error = "Could not instantiate the Play scene";
             return false;
         }
+        for (auto const& c : world.components)
+            if (c.type == "AudioPlayer")
+            {
+                String why;
+                if (!audio.Add(c, library, why))
+                {
+                    error = why.c_str();
+                    return false;
+                }
+            }
         world.MigrateTimeline();
         players.Sync(world, false);
         if (!StartAnimators(error))
@@ -426,6 +538,7 @@ namespace Editor
             error = "Start the Play session before advancing it";
             return false;
         }
+        audio.Update(paused);
         if (paused && !step)
             pointerDelta = float3(0);
         if (!paused)

@@ -1,10 +1,7 @@
-#include <SDL3/SDL.h>
 #include <algorithm>
 #include <cmath>
-#include <fstream>
 #include <glm/gtc/constants.hpp>
 #include "AssetLoad.hpp"
-#include "Behaviour.hpp"
 
 namespace Editor
 {
@@ -99,127 +96,12 @@ namespace Editor
             if (!settings.smoothNormals)
                 UseFaceNormals(mesh);
         }
-        void MakeMarbleCourse(SceneData& data)
-        {
-            auto node = [&](char const* name, char const* tag, float3 position, float3 scale = float3(1))
-            {
-                int i = int(data.nodes.size());
-                data.nodes.push_back({.name = name, .parent = 0, .rest = {.position = position, .scale = scale}, .tag = tag});
-                data.order.push_back(i);
-                return i;
-            };
-            auto material = [&](char const* name, float3 color)
-            {
-                data.materialNames.push_back(name);
-                data.materials.push_back({.baseColorFactor = float4(color, 1), .roughnessFactor = .5f,
-                                          .ior = 1.5f, .specularFactor = 1, .specularColorFactor = float3(1)});
-                return int(data.materials.size()) - 1;
-            };
-            auto cube = ConstructShared<Asset::Mesh>(GLOBAL_ALLOC);
-            MakeCube(*cube);
-            int ground = node("Board", "marble.solid", {0, -.25f, 0}, {12, .5f, 10});
-            data.meshes.push_back({.source = cube, .node = ground});
-            data.instances.push_back({.node = ground, .material = material("Board", {.17f, .22f, .30f}), .mesh = 0});
-            int rail = material("Bumpers", {.65f, .42f, .21f});
-            auto wall = [&](char const* name, float x, float z, float width, float depth)
-            {
-                int i = node(name, "marble.solid", {x, .35f, z}, {width, .7f, depth});
-                data.instances.push_back({.node = i, .material = rail, .mesh = 0});
-            };
-            wall("North rail", 0, -5, 12, .25f);
-            wall("South rail", 0, 5, 12, .25f);
-            wall("West rail", -6, 0, .25f, 10);
-            wall("East rail", 6, 0, .25f, 10);
-            wall("Center bumper", 0, 1.6f, .45f, 6.8f);
-            int goal = node("Finish pad", "marble.goal", {4, -.08f, 3}, {2, .2f, 2});
-            data.instances.push_back({.node = goal, .material = material("Finish", {.06f, .80f, .28f}), .mesh = 0});
-            auto sphere = ConstructShared<Asset::Mesh>(GLOBAL_ALLOC);
-            MakeUVSphere(*sphere, {});
-            int ball = node("Marble", "marble.player", {-4, .65f, 3}, float3(.9f));
-            data.meshes.push_back({.source = sphere, .node = ball});
-            data.instances.push_back({.node = ball, .material = material("Marble", {.92f, .21f, .06f}), .mesh = 1});
-            int camera = node("Course camera", "", {0, 13, 8});
-            data.nodes[camera].rest.rotation = glm::quatLookAt(normalize(-data.nodes[camera].rest.position), float3(0, 1, 0));
-            data.cameras.push_back({.node = camera, .fov = radians(52.f), .nearClip = .05f,
-                                    .projection = int(CameraProjection::Orthographic), .orthoHalfSize = {7, 5.5f}, .farClip = 100});
-            int sun = node("Course sun", "", {0, 5, 0});
-            data.nodes[sun].rest.rotation = glm::quatLookAt(normalize(float3(.4f, -1, -.6f)), float3(0, 1, 0));
-            data.lights.push_back({sun, {.flags = kGSLightTypeDirectional | to_integer(GSLightFlagsBits::UseShadow),
-                                         .color = {1, .94f, .85f}, .power = 3}});
-        }
     } // namespace
 
     void AssetLoad::GeneratePrimitive()
     {
         data.nodes.push_back({.name = path});
         data.order.push_back(0);
-        if (primitive == PrimitiveType::MarbleCourse)
-        {
-            MakeMarbleCourse(data);
-            // Allocate local identities so references survive append into a populated scene.
-            for (int i : data.order)
-                data.nodes[i].documentID = uint64_t(i) + 1;
-            int marble = data.meshes[1].node, goal = -1;
-            auto attach = [&](int owner, ScriptComponent c)
-            {
-                c.owner = data.nodes[owner].documentID;
-                data.components.push_back(std::move(c));
-            };
-            for (int i : data.order)
-            {
-                auto& node = data.nodes[i];
-                if (node.tag == "marble.solid")
-                    attach(i, PhysicsComponent("BoxCollider"));
-                else if (node.tag == "marble.player")
-                {
-                    attach(i, PhysicsComponent("SphereCollider"));
-                    attach(i, PhysicsComponent("RigidBody"));
-                }
-                else if (node.tag == "marble.goal")
-                {
-                    goal = i;
-                    auto collider = PhysicsComponent("BoxCollider");
-                    collider.fields[0].boolean = true;
-                    std::ranges::find(collider.fields, "height", &ScriptField::name)->number = 4;
-                    attach(i, std::move(collider));
-                }
-                node.tag.clear();
-            }
-            auto addScript = [&](int owner, char const* name)
-            {
-                auto file = std::filesystem::u8path(SDL_GetBasePath()) / "Data/Editor/Packages/Marble" / name;
-                std::ifstream in(file, std::ios::binary);
-                if (!in)
-                {
-                    error = Format("Cannot read Marble template {}.", name);
-                    return false;
-                }
-                String source{std::istreambuf_iterator<char>(in), {}};
-                ScriptComponent c;
-                if (library)
-                {
-                    ProjectAsset asset;
-                    if (!library->InstallScript(name, source, asset, error) ||
-                        !MakeBehaviour(*library, asset.id, c, error))
-                        return false;
-                }
-                else
-                {
-                    if (!DescribeBehaviour(name, source, c, error))
-                        return false;
-                    c.scriptSource = std::move(source);
-                }
-                auto binding = std::ranges::find(c.fields, "marble", &ScriptField::name);
-                if (binding != c.fields.end() && binding->type == ScriptFieldType::Node)
-                    binding->target = data.nodes[marble].documentID;
-                attach(owner, std::move(c));
-                return true;
-            };
-            if (!addScript(0, "MarbleController.lua") || !addScript(goal, "FinishZone.lua"))
-                return;
-            foundationScene = true;
-            return;
-        }
         if (primitive == PrimitiveType::UniformVolume)
         {
             auto density = ConstructShared<FTexture>(GLOBAL_ALLOC, GLOBAL_ALLOC);

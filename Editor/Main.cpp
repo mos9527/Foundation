@@ -255,6 +255,7 @@ namespace Editor
             }
             dirty = true;
         }
+        previewVisible = false;
         ImGui_ImplFoundation_NewFrame();
         float scale = SDL_GetWindowDisplayScale(window) / std::max(.01f, ImGui::GetIO().DisplayFramebufferScale.x);
         if (scale > 0 && scale != uiScale)
@@ -347,6 +348,7 @@ namespace Editor
             else if (picked != -2 && !objectPicker.ticket)
                 ApplyViewportPick(picked, v.pickMode);
         }
+        if (!previewVisible || game) audioPreview.reset();
         SubmitEditorGraph(*composite);
         auto present = presenter->Present(composite->GetRenderCompleteSemaphore().Get());
         if (present != RHISwapchainResult::Success || status == RHISwapchainResult::Suboptimal)
@@ -357,6 +359,7 @@ namespace Editor
     }
     void Workspace::Shutdown()
     {
+        audioPreview.reset();
         StopPlay();
         for (auto& load : loads)
             load->cancelled = true;
@@ -448,6 +451,9 @@ int main(int argc, char** argv)
     }
     if (!SDL_Init(SDL_INIT_VIDEO))
         return 1;
+    // Controller support is optional on machines without a gamepad backend.
+    if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD))
+        SDL_Log("Gamepad input unavailable: %s", SDL_GetError());
     Editor::Workspace editor;
     editor.window = SDL_CreateWindow("Foundation Editor", 1440, 860,
                                      SDL_WINDOW_VULKAN | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_RESIZABLE |

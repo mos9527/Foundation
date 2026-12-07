@@ -29,7 +29,9 @@ The field names `node`, `start`, `fixed_update`, `late_update` and names beginni
 
 | Call | Result or effect |
 | --- | --- |
-| `game.bind_action(name, key [, label])` | Register in `start`. Identical registrations share an action. A conflicting key or label for the same name raises an error. |
+| `game.bind_action(name, key [, label])` | Register in `start`. Pass one key or a list such as `{"Space", "GamepadFaceDown"}`. Identical registrations share an action. Conflicting bindings raise an error. |
+| `game.bind_axis(name, options [, label])` | Combine optional `negative` and `positive` keys with an optional `axis`. For example, `{negative="A", positive="D", axis="GamepadLeftX"}`. |
+| `game.axis(name)` | Returns a value from −1 to 1. A nonzero keyboard direction takes priority over the stick. A button action returns 0 or 1. |
 | `game.down(name)`, `game.pressed(name)` | Held state and press edge. The edge clears after the tick. An unknown action raises an error. |
 | `game.pointer_delta()` | Returns right-drag X and Y in Game view pixels and vertical wheel steps. Positive values mean right, down and wheel up. Deltas accumulate until the next fixed tick. Every behaviour sees the same values during that tick. |
 | `game.set_status(text)`, `print(...)` | Write Game status or send a message to the Console |
@@ -40,6 +42,22 @@ The field names `node`, `start`, `fixed_update`, `late_update` and names beginni
 | `body:set_velocity(x, y, z)` | Replace a dynamic body's linear velocity. Preserve the current Y component when steering horizontally under gravity. |
 | `body:reset()` | Restore a dynamic body's spawn state |
 | `game.raycast(x, y, z, dx, dy, dz, distance [, group])` | Use a nonzero direction and positive distance. Group is `"all"`, `"static"` or `"moving"`. Returns `hitX, hitY, hitZ, nx, ny, nz, node, distance` or `nil` on a miss. |
+
+The focused Game view reads the first connected SDL gamepad. Losing focus clears pending input. Stick axes are `GamepadLeftX`, `GamepadLeftY`, `GamepadRightX` and `GamepadRightY`. Positive values point right or down. `GamepadL2` and `GamepadR2` range from 0 to 1. Buttons use ImGui names such as `GamepadFaceDown`, `GamepadDpadUp`, `GamepadBack` and `GamepadStart`.
+
+## Audio players
+
+Call `local sound = game.audio(self.node)` to look up an [Audio Player](Nodes.md#add-a-sound-to-a-node). Missing players return `nil` and a diagnostic. An unbound clip plays silently.
+
+| Call | Result or effect |
+| --- | --- |
+| `sound:play()`, `sound:stop()` | Restart the primary sound from the beginning or stop it |
+| `sound:pause()`, `sound:resume()`, `sound:is_playing()` | Suspend, resume or query the primary sound |
+| `sound:play_one_shot()` | Play an independent, non-looping copy with the current volume and pitch. Up to 32 one-shots overlap per session. The oldest is replaced when full. |
+| `sound:set_volume(gain)`, `sound:set_pitch(ratio)` | Gain ranges from 0 to 1. Pitch ranges from 0.25 to 4 and changes playback speed. |
+| `sound:set_loop(enabled)` | Repeat the primary clip until stopped or looping is disabled |
+
+Pausing Play suspends all sounds. Stopping Play releases them. An Editor package can create an `"AudioPlayer"` with `tx:add_component` and set `clip` to a WAV asset ID or the empty string. Other fields are `volume`, `pitch`, `loop` and `play_on_start`.
 
 ## Timeline players
 

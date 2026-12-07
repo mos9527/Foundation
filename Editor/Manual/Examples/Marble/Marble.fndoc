@@ -1,0 +1,247 @@
+{
+  "format": "Foundation Scene",
+  "version": 1,
+  "assetFolder": "Assets",
+  "settings": {"name": "Marble Course", "environment": [0.32, 0.38, 0.45]},
+  "order": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+  "nodes": [
+    {"id": 1, "name": "Marble Course"},
+    {"id": 2, "name": "Board", "parent": 0, "position": [0, -0.25, 0], "scale": [12, 0.5, 10]},
+    {"id": 3, "name": "North rail", "parent": 0, "position": [0, 0.35, -5], "scale": [12, 0.7, 0.25]},
+    {"id": 4, "name": "South rail", "parent": 0, "position": [0, 0.35, 5], "scale": [12, 0.7, 0.25]},
+    {"id": 5, "name": "West rail", "parent": 0, "position": [-6, 0.35, 0], "scale": [0.25, 0.7, 10]},
+    {"id": 6, "name": "East rail", "parent": 0, "position": [6, 0.35, 0], "scale": [0.25, 0.7, 10]},
+    {"id": 7, "name": "Center bumper", "parent": 0, "position": [0, 0.35, 1.6], "scale": [0.45, 0.7, 6.8]},
+    {"id": 8, "name": "Finish pad", "parent": 0, "position": [4, -0.08, 3], "scale": [2, 0.2, 2]},
+    {"id": 9, "name": "Marble", "parent": 0, "position": [-4, 0.65, 3], "scale": [0.9, 0.9, 0.9]},
+    {"id": 10, "name": "Course camera", "parent": 0, "position": [0, 13, 8], "rotation": [-0.48780254, 0, 0, 0.872954]},
+    {
+      "id": 11,
+      "name": "Course sun",
+      "parent": 0,
+      "position": [0, 5, 0],
+      "rotation": [-0.43602994, -0.25796467, -0.13201924, 0.85199946]
+    }
+  ],
+  "materials": [
+    {
+      "id": 12,
+      "name": "Board",
+      "baseColorFactor": [0.17, 0.22, 0.3, 1],
+      "roughnessFactor": 0.5,
+      "ior": 1.5,
+      "specularFactor": 1,
+      "specularColorFactor": [1, 1, 1]
+    },
+    {
+      "id": 13,
+      "name": "Bumpers",
+      "baseColorFactor": [0.65, 0.42, 0.21, 1],
+      "roughnessFactor": 0.5,
+      "ior": 1.5,
+      "specularFactor": 1,
+      "specularColorFactor": [1, 1, 1]
+    },
+    {
+      "id": 14,
+      "name": "Finish",
+      "baseColorFactor": [0.06, 0.8, 0.28, 1],
+      "roughnessFactor": 0.5,
+      "ior": 1.5,
+      "specularFactor": 1,
+      "specularColorFactor": [1, 1, 1]
+    },
+    {
+      "id": 15,
+      "name": "Marble",
+      "baseColorFactor": [0.92, 0.21, 0.06, 1],
+      "roughnessFactor": 0.5,
+      "ior": 1.5,
+      "specularFactor": 1,
+      "specularColorFactor": [1, 1, 1]
+    }
+  ],
+  "meshes": [
+    {
+      "id": 16,
+      "node": 1,
+      "skin": -1,
+      "resource": 0,
+      "asset": "4ff31efa-dbb1-4d93-b104-677ef8660b95",
+      "part": "40ce18ab-6fc4-487a-9f61-4d4cbca8d71f/59dd4cea-e44d-4958-8418-a13a1aa81e53/0"
+    },
+    {
+      "id": 17,
+      "node": 8,
+      "skin": -1,
+      "resource": 1,
+      "asset": "4ff31efa-dbb1-4d93-b104-677ef8660b95",
+      "part": "b423f92f-9744-42c4-a1fd-cc2abb8baf1c/d2f461c6-4003-462c-93a4-1b06793b72f9/0"
+    }
+  ],
+  "meshResources": [
+    {
+      "asset": "4ff31efa-dbb1-4d93-b104-677ef8660b95",
+      "part": "40ce18ab-6fc4-487a-9f61-4d4cbca8d71f/59dd4cea-e44d-4958-8418-a13a1aa81e53/0"
+    },
+    {
+      "asset": "4ff31efa-dbb1-4d93-b104-677ef8660b95",
+      "part": "b423f92f-9744-42c4-a1fd-cc2abb8baf1c/d2f461c6-4003-462c-93a4-1b06793b72f9/0"
+    }
+  ],
+  "instances": [
+    {"id": 18, "node": 1, "mesh": 0, "material": 0, "motionID": 1},
+    {"id": 19, "node": 2, "mesh": 0, "material": 1, "motionID": 2},
+    {"id": 20, "node": 3, "mesh": 0, "material": 1, "motionID": 3},
+    {"id": 21, "node": 4, "mesh": 0, "material": 1, "motionID": 4},
+    {"id": 22, "node": 5, "mesh": 0, "material": 1, "motionID": 5},
+    {"id": 23, "node": 6, "mesh": 0, "material": 1, "motionID": 6},
+    {"id": 24, "node": 7, "mesh": 0, "material": 2, "motionID": 7},
+    {"id": 25, "node": 8, "mesh": 1, "material": 3, "motionID": 8}
+  ],
+  "cameras": [
+    {
+      "id": 26,
+      "node": 9,
+      "fov": 0.9075712,
+      "nearClip": 0.05,
+      "projection": 4,
+      "orthoHalfSize": [7, 5.5],
+      "farClip": 100
+    }
+  ],
+  "lights": [{"id": 27, "node": 10, "flags": 513, "color": [1, 0.94, 0.85], "power": 3}],
+  "components": [
+    {
+      "id": 28,
+      "owner": 2,
+      "type": "BoxCollider",
+      "fields": [
+        {"name": "is_trigger", "type": "boolean", "value": false},
+        {"name": "width", "type": "number", "value": 1},
+        {"name": "height", "type": "number", "value": 1},
+        {"name": "depth", "type": "number", "value": 1}
+      ]
+    },
+    {
+      "id": 29,
+      "owner": 3,
+      "type": "BoxCollider",
+      "fields": [
+        {"name": "is_trigger", "type": "boolean", "value": false},
+        {"name": "width", "type": "number", "value": 1},
+        {"name": "height", "type": "number", "value": 1},
+        {"name": "depth", "type": "number", "value": 1}
+      ]
+    },
+    {
+      "id": 30,
+      "owner": 4,
+      "type": "BoxCollider",
+      "fields": [
+        {"name": "is_trigger", "type": "boolean", "value": false},
+        {"name": "width", "type": "number", "value": 1},
+        {"name": "height", "type": "number", "value": 1},
+        {"name": "depth", "type": "number", "value": 1}
+      ]
+    },
+    {
+      "id": 31,
+      "owner": 5,
+      "type": "BoxCollider",
+      "fields": [
+        {"name": "is_trigger", "type": "boolean", "value": false},
+        {"name": "width", "type": "number", "value": 1},
+        {"name": "height", "type": "number", "value": 1},
+        {"name": "depth", "type": "number", "value": 1}
+      ]
+    },
+    {
+      "id": 32,
+      "owner": 6,
+      "type": "BoxCollider",
+      "fields": [
+        {"name": "is_trigger", "type": "boolean", "value": false},
+        {"name": "width", "type": "number", "value": 1},
+        {"name": "height", "type": "number", "value": 1},
+        {"name": "depth", "type": "number", "value": 1}
+      ]
+    },
+    {
+      "id": 33,
+      "owner": 7,
+      "type": "BoxCollider",
+      "fields": [
+        {"name": "is_trigger", "type": "boolean", "value": false},
+        {"name": "width", "type": "number", "value": 1},
+        {"name": "height", "type": "number", "value": 1},
+        {"name": "depth", "type": "number", "value": 1}
+      ]
+    },
+    {
+      "id": 34,
+      "owner": 8,
+      "type": "BoxCollider",
+      "fields": [
+        {"name": "is_trigger", "type": "boolean", "value": true},
+        {"name": "width", "type": "number", "value": 1},
+        {"name": "height", "type": "number", "value": 4},
+        {"name": "depth", "type": "number", "value": 1}
+      ]
+    },
+    {
+      "id": 35,
+      "owner": 9,
+      "type": "SphereCollider",
+      "fields": [{"name": "is_trigger", "type": "boolean", "value": false}, {"name": "radius", "type": "number", "value": 0.5}]
+    },
+    {"id": 36, "owner": 9, "type": "RigidBody", "fields": [{"name": "motion", "type": "string", "value": "dynamic"}]},
+    {
+      "id": 37,
+      "owner": 9,
+      "type": "AudioPlayer",
+      "fields": [
+        {"name": "clip", "type": "string", "value": "dd180137-34ab-47a0-90c7-15be4d5d6b68"},
+        {"name": "volume", "type": "number", "value": 1},
+        {"name": "pitch", "type": "number", "value": 1},
+        {"name": "loop", "type": "boolean", "value": false},
+        {"name": "play_on_start", "type": "boolean", "value": false}
+      ]
+    },
+    {
+      "id": 38,
+      "owner": 8,
+      "type": "AudioPlayer",
+      "fields": [
+        {"name": "clip", "type": "string", "value": "68d584f5-2c60-491e-9022-462603b89440"},
+        {"name": "volume", "type": "number", "value": 1},
+        {"name": "pitch", "type": "number", "value": 1},
+        {"name": "loop", "type": "boolean", "value": false},
+        {"name": "play_on_start", "type": "boolean", "value": false}
+      ]
+    },
+    {
+      "id": 39,
+      "owner": 2,
+      "type": "LuaBehaviour",
+      "fields": [{"name": "marble", "type": "Node", "value": 9}, {"name": "speed", "type": "number", "value": 5}],
+      "scriptAsset": "670ce558-3a54-48d5-96cb-dcb6726515ce",
+      "scriptName": "Scripts/MarbleController.lua"
+    },
+    {
+      "id": 40,
+      "owner": 8,
+      "type": "LuaBehaviour",
+      "fields": [{"name": "marble", "type": "Node", "value": 9}],
+      "scriptAsset": "4e14662c-f918-4acf-9e78-885e7852e9a6",
+      "scriptName": "Scripts/FinishZone.lua"
+    },
+    {
+      "id": 41,
+      "owner": 9,
+      "type": "LuaBehaviour",
+      "scriptAsset": "ea2fd8fd-6e92-4d8c-82bc-e64be8a82a7b",
+      "scriptName": "Scripts/MarbleImpact.lua"
+    }
+  ]
+}

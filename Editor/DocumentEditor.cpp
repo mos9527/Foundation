@@ -1,3 +1,4 @@
+#include "Wave.hpp"
 #include "Workspace.hpp"
 
 #include <ImGuizmo.h>
@@ -240,14 +241,18 @@ namespace Editor
             for (auto& mesh : detached.meshes) mesh.assetID.clear();
             for (auto& texture : detached.textures) texture.assetID.clear();
             for (auto& c : detached.components)
-                if (c.type == "LuaBehaviour" && !c.scriptAsset.empty())
+                if (c.type == "AudioPlayer")
+                {
+                    if (!EmbedAudio(c, library.get(), error)) return;
+                }
+                else if (c.type == "LuaBehaviour" && !c.scriptAsset.empty())
                 {
                     if (!library->ReadScript(c.scriptAsset, c.scriptName, c.scriptSource, error))
                         return;
                     c.scriptAsset.clear();
                 }
             target = ProjectLibrary::Open(path, "Assets", true, error);
-            if (!target || !target->ImportEmbeddedScripts(detached.components, error))
+            if (!target || !target->ImportEmbeddedAssets(detached.components, error))
                 return;
             portableComponents = detached.components;
             detached.environmentAsset.clear();

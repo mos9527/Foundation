@@ -15,7 +15,8 @@ namespace Editor
         Model,
         Texture,
         Environment,
-        Script
+        Script,
+        Audio
     };
     struct ClipDrop
     {
@@ -46,8 +47,10 @@ namespace Editor
                                                     String& error);
         bool InstallScript(String const& name, String const& source, ProjectAsset& asset, String& error,
                            bool preserveSource = false);
-        bool ImportEmbeddedScripts(std::vector<ScriptComponent>& components, String& error);
+        bool ImportEmbeddedAssets(std::vector<ScriptComponent>& components, String& error);
         bool ReadScript(String const& id, String& name, String& source, String& error) const;
+        bool ReadAudio(String const& id, String& name, std::vector<uint8_t>& bytes, String& error) const;
+        bool ValidateAudio(String const& id, String& error) const;
         bool ValidateScript(String const& id, String& error) const;
         bool CookAssets(String& error);
         bool Scan(String& error);
@@ -80,6 +83,8 @@ namespace Editor
         static String Text(std::filesystem::path const& path);
 
     private:
+        bool InstallSource(String const& name, Span<const uint8_t> bytes, AssetType type, ProjectAsset& asset,
+                           String& error, bool preserveSource);
         static bool Instantiate(ModelCatalog const& catalog, String const& localID, SceneData& data, String& error);
         void RefreshListing();
         std::mutex importMutex;

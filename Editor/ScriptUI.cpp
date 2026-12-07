@@ -2,6 +2,7 @@
 #include <misc/cpp/imgui_stdlib.h>
 #include <set>
 #include "Behaviour.hpp"
+#include "AssetDrag.hpp"
 #include "Style.hpp"
 #include "Workspace.hpp"
 
@@ -82,6 +83,50 @@ namespace Editor
                 }
             }
         }
+        bool DrawAudioClip(Workspace& w, ScriptComponent& c, ScriptField& f)
+        {
+            if (!w.library)
+                return false;
+            auto current = w.library->Find(f.text);
+            String label = current     ? current->path
+                : !f.text.empty()      ? "Missing WAV"
+                : !c.audioName.empty() ? c.audioName
+                                       : "Unbound";
+            auto previous = f.text;
+            bool clear = false;
+            if (ImGui::BeginCombo("##wave", label.c_str()))
+            {
+                if (ImGui::Selectable("Unbound", f.text.empty() && c.audioBytes.empty()))
+                    clear = true;
+                auto assets = w.library->Entries();
+                for (auto& item : *assets)
+                    if (item.type == AssetType::Audio && ImGui::Selectable(item.path.c_str(), f.text == item.id))
+                        f.text = item.id;
+                ImGui::EndCombo();
+            }
+            if (ImGui::BeginDragDropTarget())
+            {
+                auto* p = ImGui::GetDragDropPayload();
+                if (p && p->IsDataType(assetPayload) && p->DataSize == sizeof(DraggedAsset))
+                {
+                    auto& drag = *static_cast<DraggedAsset const*>(p->Data);
+                    auto asset = w.library->Find(drag.source);
+                    if (drag.document == w.documentGeneration && asset && asset->type == AssetType::Audio &&
+                        ImGui::AcceptDragDropPayload(assetPayload))
+                        f.text = asset->id;
+                }
+                ImGui::EndDragDropTarget();
+            }
+            if (clear)
+                f.text.clear();
+            if (f.text == previous && !(clear && !c.audioBytes.empty()))
+                return false;
+            c.audioBytes.clear();
+            c.audioName.clear();
+            w.audioPreview.reset();
+            return true;
+        }
+
         bool DrawComponentField(Workspace& workspace, ScriptComponent& component, ScriptField& field)
         {
             auto& scene = *workspace.scene;
@@ -198,26 +243,38 @@ namespace Editor
     {
         ImGui::BeginDisabled(!DocumentReady());
         uint64_t remove{};
-        bool collider = false, rigid = false, armature = false, animator = false;
+        bool audio = false, collider = false, rigid = false, armature = false, animator = false;
         for (auto& c : scene->components)
         {
             if (c.owner != owner)
                 continue;
             collider |= IsCollider(c.type);
+            audio |= c.type == "AudioPlayer";
             rigid |= c.type == "RigidBody";
             armature |= c.type == "Armature";
             animator |= c.type == "Animator";
             ImGui::PushID(Format("component-{}", c.documentID).c_str());
             auto asset = library && !c.scriptAsset.empty() ? library->Find(c.scriptAsset) : std::nullopt;
             auto const& label = c.type == "LuaBehaviour" ? (asset ? asset->path : c.scriptName) : c.type;
-            if (ImGui::TreeNodeEx(label.c_str(), ImGuiTreeNodeFlags_DefaultOpen))
+            if (ImGui::TreeNodeEx(c.type == "AudioPlayer" ? "Audio Player" : label.c_str(),
+                                  ImGuiTreeNodeFlags_DefaultOpen))
             {
                 for (auto& f : c.fields)
                 {
                     ImGui::PushID(f.name.c_str());
-                    UI::Property(c.type == "Armature" ? "Root bone" : f.name.c_str());
+                    UI::Property(c.type == "Armature"                                       ? "Root bone"
+                                     : c.type == "AudioPlayer" && f.name == "play_on_start" ? "Play on start"
+                                                                                            : f.name.c_str());
                     bool edited = false;
-                    if (c.type == "RigidBody" && f.name == "motion")
+                    if (c.type == "AudioPlayer" && f.name == "clip")
+                        edited = DrawAudioClip(*this, c, f);
+                    else if (c.type == "AudioPlayer" && f.type == ScriptFieldType::Number)
+                    {
+                        double min = f.name == "volume" ? 0 : .25, max = f.name == "volume" ? 1 : 4;
+                        edited = ImGui::SliderScalar("##value", ImGuiDataType_Double, &f.number, &min, &max, "%.2f",
+                                                     ImGuiSliderFlags_AlwaysClamp);
+                    }
+                    else if (c.type == "RigidBody" && f.name == "motion")
                     {
                         if (ImGui::BeginCombo("##motion", f.text.c_str()))
                         {
@@ -245,8 +302,46 @@ namespace Editor
                     else
                         edited = DrawComponentField(*this, c, f);
                     if (edited)
+                    {
+                        if (c.type == "AudioPlayer" && audioPreview && audioPreview->Contains(owner))
+                        {
+                            if (f.name == "volume")
+                                audioPreview->Volume(owner, float(f.number));
+                            if (f.name == "pitch")
+                                audioPreview->Pitch(owner, float(f.number));
+                            if (f.name == "loop")
+                                audioPreview->Loop(owner, f.boolean);
+                        }
                         Edited("Edit Component", Fields(Section::Components));
+                    }
                     ImGui::PopID();
+                }
+                if (c.type == "AudioPlayer")
+                {
+                    auto* clip = AudioClipField(c);
+                    ImGui::BeginDisabled(!clip || (clip->text.empty() && c.audioBytes.empty()));
+                    if (ImGui::Button("Play"))
+                    {
+                        audioPreview = std::make_unique<AudioWorld>();
+                        previewPaused = false;
+                        if (!audioPreview->Add(c, library.get(), error, true))
+                            audioPreview.reset();
+                    }
+                    ImGui::SameLine();
+                    bool active = audioPreview && audioPreview->Contains(owner);
+                    ImGui::BeginDisabled(!active);
+                    if (ImGui::Button(previewPaused && active ? "Resume" : "Pause"))
+                    {
+                        previewPaused = !previewPaused;
+                        audioPreview->Pause(owner, previewPaused);
+                    }
+                    ImGui::SameLine();
+                    if (ImGui::Button("Stop"))
+                        audioPreview.reset();
+                    ImGui::EndDisabled();
+                    ImGui::EndDisabled();
+                    if (audioPreview && audioPreview->Contains(owner))
+                        previewVisible = previewPaused || audioPreview->Playing(owner);
                 }
                 auto showAnimator = [&](int root)
                 {
@@ -372,6 +467,8 @@ namespace Editor
             auto binding = scene->DefaultArmature(owner);
             if (!binding.type.empty() && ImGui::MenuItem("Armature", nullptr, false, !armature))
                 attach(std::move(binding));
+            if (ImGui::MenuItem("Audio Player", nullptr, false, !audio))
+                attach(AudioComponent());
             for (auto type : physicsComponents)
                 if (ImGui::MenuItem(type, nullptr, false, IsCollider(type) ? !collider : !rigid))
                     attach(PhysicsComponent(type));

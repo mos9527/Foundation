@@ -1,12 +1,12 @@
 # Foundation Editor manual
 
-Build a scene in **Edit**, run it in **Game**, then inspect the running simulation from either tab. This walkthrough uses the built-in Marble Course. It needs the desktop Editor and an empty project folder. No model download or external Lua installation is required.
+Build a scene in **Edit**, run it in **Game**, then inspect the running simulation from either tab. This walkthrough uses the [Marble Course example](Examples/Marble/Marble.fndoc). Its project folder includes the geometry, Lua behaviours and sound effects.
 
 ## Play your first scene
 
-1. Launch **Editor** and choose an empty folder named `Playground`. The Editor creates `Playground.fndoc`, `Assets/` and `Library/` there. If you already have a project open, use **File → Open or create project folder**.
-2. Choose **Add → Marble Course** and wait for **Board**, **Marble**, **Finish pad** and **Course camera** to appear in Hierarchy. Save the document.
-3. Press **F5**. Click inside the Game viewport so it receives keyboard input. Use **WASD** to roll around the end of the center bumper and onto the green pad. Press **R** to return to the start.
+1. Copy the [Marble folder](Examples/Marble) to a working directory so you can edit the example freely. Keep `Marble.fndoc` and `Assets/` together, including the `.meta` files.
+2. Launch **Editor** and select the copied folder, or choose **File → Open or create project folder**. Expand **Marble Course** in Hierarchy to find **Board**, **Marble**, **Finish pad** and **Course camera**.
+3. Press **F5**. Click inside the Game viewport. Steer with **WASD** or the **left stick**. Roll around the center bumper and onto the green pad. Listen for a soft impact when the marble lands and a double-click at the finish. Press **R** or the controller’s **Back** button to restart.
 4. Move away from spawn, then choose **Pause**. Switch to **Edit** and select **Marble**. Inspect its position under **Properties → Object**. Press **Step** to advance the simulation by one tick. The two tabs share the same running scene.
 5. Press **Shift+F5** to stop. Check that the marble returns to its authored start position. Switching to Edit alone leaves the session running.
 

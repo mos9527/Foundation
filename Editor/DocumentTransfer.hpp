@@ -141,6 +141,13 @@ namespace Editor::DocumentIO
                                           });
                               });
                 }
+                if (c.type == "AudioPlayer")
+                    Extension(a, "wave", !c.audioBytes.empty(),
+                              [&]
+                              {
+                                  DOC_VALUES(c.audioName);
+                                  a.group("bytes", [&] { a.array(c.audioBytes); });
+                              });
                 if (c.type == "LuaBehaviour")
                 {
                     // Earlier packages could use this type name without an attached Lua source.

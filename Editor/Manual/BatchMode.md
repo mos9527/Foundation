@@ -21,8 +21,8 @@ Expect two source assets, `Diamond.gltf` and `Watch.lua`. A successful scene coo
 
 | Command | Reads | Writes | What success establishes |
 | --- | --- | --- | --- |
-| `Editor --batchmode project.fndoc` | Project header and supported files under `assetFolder`, including unused assets | Missing or updated `.meta` sidecars and derived products in `Library/PCVK-v1/` | The project opened, assets imported and Lua sources compiled for syntax |
-| `SceneCooker input.fndoc output.fscn` | Saved scene records, references and required source assets | A desktop FSCN file, including attached project behaviour sources | The scene loaded and passed the cooker's structural and binding checks |
+| `Editor --batchmode project.fndoc` | Project header and supported files under `assetFolder`, including unused assets | Missing or updated `.meta` sidecars and derived products in `Library/PCVK-v1/` | The project opened, assets imported, WAV files decoded and Lua sources compiled for syntax |
+| `SceneCooker input.fndoc output.fscn` | Saved scene records, references and required source assets | A desktop FSCN file, including attached project behaviour sources and assigned WAV clips | The scene loaded and passed the cooker's structural and binding checks |
 | Editor Play | The editable scene and runtime scripts | A temporary session | Callbacks, simulation and animation can be exercised at runtime |
 
 Neither command presses Play, executes gameplay callbacks or renders a screenshot. `Editor --frames` starts the graphical application for a bounded run. It is a separate mode.
@@ -50,7 +50,7 @@ Capture both output streams. Use the exit code as the success signal. An old `.f
 {"format": "Foundation Scene", "version": 1, "assetFolder": "Assets"}
 ```
 
-The scanner recognizes `.gltf`, `.glb`, `.lua`, `.hdr`, `.png`, `.jpg`, `.jpeg`, `.tga` and `.bmp`. An invalid Lua file under the source directory can fail batch import even if the current scene has no Lua components.
+The scanner recognizes `.gltf`, `.glb`, `.lua`, `.wav`, `.hdr`, `.png`, `.jpg`, `.jpeg`, `.tga` and `.bmp`. An invalid Lua file under the source directory can fail batch import even if the current scene has no Lua components.
 
 ### Read generated metadata
 

@@ -72,4 +72,4 @@ Try clearing the probe's `marble` field and pressing **F5**. The first assertion
 
 If the script is missing from **Lua Behaviour**, confirm that Assets lists the file as a Lua script and refresh the catalog. **File → Open Lua package** loads an [Editor extension](Packages.md), which has a different entry point.
 
-For a complete input example, open the course's `MarbleController.lua`. For a contact example, inspect `FinishZone.lua` on **Finish pad**. The [Lua reference](Lua.md) lists the signatures used by both.
+For a complete input example, open [MarbleController.lua](Examples/Marble/Assets/Scripts/MarbleController.lua). For a contact example, inspect `FinishZone.lua` on **Finish pad**. The [Lua reference](Lua.md) lists the signatures used by both.

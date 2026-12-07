@@ -4,6 +4,7 @@
 #include <cstring>
 #include <limits>
 #include "Behaviour.hpp"
+#include "Wave.hpp"
 #include "LuaLog.hpp"
 
 namespace Editor
@@ -868,7 +869,7 @@ namespace Editor
             const char* type = Name(L, 1);
             if (!std::strcmp(type, "Light") || std::string_view(type) == "Armature" ||
                 std::string_view(type) == "Animator" || IsCollider(type) || std::string_view(type) == "RigidBody" ||
-                std::string_view(type) == "LuaBehaviour" ||
+                std::string_view(type) == "LuaBehaviour" || std::string_view(type) == "AudioPlayer" ||
                 std::ranges::find(host.schemas, type, &ScriptComponent::type) != host.schemas.end())
                 return luaL_error(L, "duplicate component type '%s'", type);
             luaL_checktype(L, 2, LUA_TTABLE);
@@ -907,8 +908,9 @@ namespace Editor
             if (behaviour && (!host.context->library || !lua_isstring(L, 4)))
                 return luaL_error(L, "LuaBehaviour requires a project script asset ID");
             if (schema == host.schemas.end() && !behaviour && !IsCollider(type) &&
-                std::string_view(type) != "RigidBody" && std::string_view(type) != "Timeline" &&
-                std::string_view(type) != "Armature" && std::string_view(type) != "Animator")
+                std::string_view(type) != "AudioPlayer" && std::string_view(type) != "RigidBody" &&
+                std::string_view(type) != "Timeline" && std::string_view(type) != "Armature" &&
+                std::string_view(type) != "Animator")
                 return luaL_error(L, "undeclared component '%s'", type);
             bool ok = true;
             {
@@ -929,6 +931,8 @@ namespace Editor
                         if (!ok)
                             lua_pushliteral(L, "Armature requires a skinned mesh with a common root");
                     }
+                    else if (std::string_view(type) == "AudioPlayer")
+                        added = AudioComponent();
                     else if (std::string_view(type) == "Animator")
                         added = AnimatorComponent();
                     else if (std::string_view(type) == "Timeline")
@@ -1090,6 +1094,9 @@ namespace Editor
             case ScriptFieldType::Number:
                 luaL_checktype(L, 4, LUA_TNUMBER);
                 number = lua_tonumber(L, 4);
+                if (c.type == "AudioPlayer" &&
+                    (f.name == "volume" ? !(number >= 0 && number <= 1) : !(number >= .25 && number <= 4)))
+                    return luaL_error(L, "Invalid Audio Player %s", f.name.c_str());
                 if (c.type == "Animator" && (number < 0 || number > 100))
                     return luaL_error(L, "Animator speed must be between 0 and 100");
                 if (IsCollider(c.type) && !(number > 0 && number <= std::numeric_limits<float>::max() / 2))
@@ -1100,6 +1107,17 @@ namespace Editor
             case ScriptFieldType::String:
                 luaL_checktype(L, 4, LUA_TSTRING);
                 text = lua_tolstring(L, 4, &size);
+                if (c.type == "AudioPlayer" && f.name == "clip" && size)
+                {
+                    bool valid = false;
+                    if (host.context->library)
+                    {
+                        auto asset = host.context->library->Find(String(text, size));
+                        valid = asset && asset->type == AssetType::Audio;
+                    }
+                    if (!valid)
+                        return luaL_error(L, "Expected a WAV asset ID");
+                }
                 if (c.type == "RigidBody" && std::string_view(text, size) != "static" &&
                     std::string_view(text, size) != "dynamic" && std::string_view(text, size) != "kinematic")
                     return luaL_error(L, "unknown rigid body motion");
@@ -1587,6 +1605,11 @@ namespace Editor
                 auto* c = ByID(ctx.scene.components, write.component);
                 auto f = std::ranges::find(c->fields, write.field.name, &ScriptField::name);
                 *f = std::move(write.field);
+                if (c->type == "AudioPlayer" && f->name == "clip")
+                {
+                    c->audioName.clear();
+                    c->audioBytes.clear();
+                }
                 if (c->type == "Armature")
                     c->bones = std::move(write.bones);
             }

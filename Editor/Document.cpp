@@ -1,3 +1,4 @@
+#include "Wave.hpp"
 #include <unordered_set>
 #include "DocumentTransfer.hpp"
 #include "ProjectLibrary.hpp"
@@ -84,7 +85,7 @@ namespace Editor
         }
     } // namespace
 
-    void DocumentHistory::EmbedHistoricalScripts(ProjectLibrary const& library)
+    void DocumentHistory::EmbedHistoricalAssets(ProjectLibrary const& library)
     {
         // A portable Save As releases its project catalog. Undo may still restore earlier attachments.
         std::unordered_map<RowPtr, RowPtr> converted;
@@ -100,11 +101,18 @@ namespace Editor
                 auto& c = scratch.components.emplace_back();
                 Reader r{row->values};
                 Transfer(r, Section::Components, scratch, 0);
-                if (r.Done() && c.type == "LuaBehaviour" && !c.scriptAsset.empty())
+                if (!r.Done()) return;
+                bool embedded = false;
+                String error;
+                if (c.type == "AudioPlayer")
+                {
+                    auto* clip = AudioClipField(c);
+                    embedded = clip && !clip->text.empty() && EmbedAudio(c, &library, error);
+                }
+                else if (c.type == "LuaBehaviour" && !c.scriptAsset.empty())
                 {
                     auto [src, unread] = sources.try_emplace(c.scriptAsset);
                     auto& [name, source] = src->second;
-                    String error;
                     if (unread && !library.ReadScript(c.scriptAsset, name, source, error))
                         name.clear();
                     if (!name.empty())
@@ -112,12 +120,16 @@ namespace Editor
                         c.scriptName = name;
                         c.scriptSource = source;
                         c.scriptAsset.clear();
-                        auto local = std::make_shared<DocumentRow>();
-                        local->id = row->id;
-                        Writer w{local->values};
-                        Transfer(w, Section::Components, scratch, 0);
-                        it->second = std::move(local);
+                        embedded = true;
                     }
+                }
+                if (embedded)
+                {
+                    auto local = std::make_shared<DocumentRow>();
+                    local->id = row->id;
+                    Writer w{local->values};
+                    Transfer(w, Section::Components, scratch, 0);
+                    it->second = std::move(local);
                 }
             }
             row = it->second;

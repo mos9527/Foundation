@@ -12,8 +12,7 @@ namespace Editor
         Cube,
         Plane,
         UVSphere,
-        UniformVolume,
-        MarbleCourse
+        UniformVolume
     };
     struct UVSphereSettings
     {

@@ -17,6 +17,9 @@ namespace Editor
                                             "lights",   "clips",  "tracks",    "components"};
         static_assert(std::size(sections) == size_t(Section::Count));
 
+        std::string Hex(std::vector<uint8_t> const& bytes);
+        void Unhex(Json const& j, Writer& w);
+
         template <bool reading>
         struct Archive
         {
@@ -93,6 +96,18 @@ namespace Editor
             void operator()(T& v)
             {
                 value(*current, v);
+            }
+            // Keep embedded binary data compact, like mesh and image resources.
+            void array(std::vector<uint8_t>& bytes)
+            {
+                if constexpr (reading)
+                {
+                    bytes.clear();
+                    Writer w{bytes};
+                    Unhex(*current, w);
+                }
+                else
+                    *current = Hex(bytes);
             }
             template <class T>
             void array(T& v)

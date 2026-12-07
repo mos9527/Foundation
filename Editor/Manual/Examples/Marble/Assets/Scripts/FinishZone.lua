@@ -4,7 +4,9 @@ local zone = { fields = { marble = {type = "Node"} } }
 function zone:on_trigger_enter(other)
     if other == self.marble and not self.finished then
         self.finished = true
-        game.set_status("Finished! Press R to play again")
+        local audio = game.audio(self.node)
+        if audio then audio:play() end
+        game.set_status("Finished! Press R or Back to play again")
     end
 end
 

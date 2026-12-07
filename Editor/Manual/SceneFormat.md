@@ -81,6 +81,8 @@ A component row contains its own `id`, the owning node's ID, a case-sensitive `t
 
 Use one component of each type per owner, except that multiple `LuaBehaviour` attachments are allowed. Use one collider per node. Put the collider and dynamic RigidBody on the same node.
 
+For an `AudioPlayer`, supply a string field `clip` with the WAV sidecar UUID (or an empty string for unbound), number fields `volume` (0 to 1) and `pitch` (0.25 to 4), and boolean fields `loop` and `play_on_start`. The cooker resolves and embeds the WAV. See [Audio Player controls](Lua.md#audio-players).
+
 For a linked `LuaBehaviour`, put the script's asset UUID in `scriptAsset` and its source-relative name in `scriptName`. Write the attachment's saved fields explicitly to match the [Lua declarations](Behaviours.md). Batch mode compiles source for syntax. It does not instantiate the behaviour or populate this array.
 
 In Beacon, component `92` runs `Watch.lua` on **Director**. The behaviour finds the Timeline on `self.node` (10) and reads its `subject` Node field (20) to track **Beacon**. The script asset UUID identifies the code. Neither of the two numeric node IDs identifies a file.

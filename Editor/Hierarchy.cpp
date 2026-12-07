@@ -147,8 +147,6 @@ namespace Editor
             }
             if (item("Camera", SceneIcon::Camera))
                 workspace.AddCamera();
-            if (item("Marble Course", SceneIcon::Mesh))
-                workspace.RequestPrimitive(PrimitiveType::MarbleCourse);
             if (ImGui::BeginMenuEx("Light", PSI_SUN))
             {
                 for (uint32_t type = kGSLightTypeDirectional; type <= kGSLightTypeRect; ++type)

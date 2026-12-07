@@ -1,3 +1,4 @@
+#include "Wave.hpp"
 #include <SDL3/SDL.h>
 #include <unordered_set>
 #include "CookedGeometry.hpp"
@@ -170,6 +171,8 @@ namespace Editor
                 if (c.type.empty() || c.type == "Light" || c.type.find('\0') != String::npos ||
                     (!owners[c.owner].insert(c.type).second && c.type != "LuaBehaviour"))
                     return false;
+                if (c.type == "AudioPlayer" && !AudioSettings{}.Read(c))
+                    return false;
                 if (c.type == "Animator" && s.MixerError(0, c.mixer))
                     return false;
                 if (c.type == "Armature")
@@ -312,7 +315,11 @@ namespace Editor
                 t.sourceRevision.clear();
             }
             for (auto& c : scene.components)
-                if (c.type == "LuaBehaviour" && !c.scriptAsset.empty())
+                if (c.type == "AudioPlayer")
+                {
+                    if (!EmbedAudio(c, library, error)) return false;
+                }
+                else if (c.type == "LuaBehaviour" && !c.scriptAsset.empty())
                 {
                     if (!library)
                     {
@@ -832,7 +839,7 @@ namespace Editor
         {
             // Keep portable documents untouched on disk until the next explicit save.
             opened = ProjectLibrary::Open(path, "Assets", true, error);
-            if (!opened || !opened->ImportEmbeddedScripts(scene.components, error))
+            if (!opened || !opened->ImportEmbeddedAssets(scene.components, error))
                 return false;
             scene.assetFolder = "Assets";
         }

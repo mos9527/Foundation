@@ -1,3 +1,4 @@
+#include "Wave.hpp"
 #include <Asset/Importer/Curve.hpp>
 #include <Asset/Importer/Gltf.hpp>
 #include <Asset/Importer/Mesh.hpp>
@@ -13,10 +14,10 @@ namespace Editor
 
     void Workspace::RequestPrimitive(PrimitiveType type)
     {
-        static constexpr char const* names[] = {"Cube", "Plane", "UV Sphere", "Uniform Volume", "Marble Course"};
+        static constexpr char const* names[] = {"Cube", "Plane", "UV Sphere", "Uniform Volume"};
         auto load = ConstructUnique<AssetLoad>(GLOBAL_ALLOC, Kind::Primitive, names[int(type)]);
         load->document = documentGeneration;
-        load->targetNode = type == PrimitiveType::MarbleCourse ? -1 : selection.PrimaryNode();
+        load->targetNode = selection.PrimaryNode();
         if (load->targetNode >= 0) load->targetID = scene->nodes[load->targetNode].documentID;
         load->primitive = type;
         if (type == PrimitiveType::UVSphere)
@@ -36,6 +37,11 @@ namespace Editor
         {
             projectAsset.emplace();
             if (!library->Import(path.c_str(), *projectAsset, error)) return;
+        }
+        if (catalog && projectAsset->type == AssetType::Audio)
+        {
+            library->ValidateAudio(projectAsset->id, error);
+            return;
         }
         if (catalog && projectAsset->type == AssetType::Script)
         {
@@ -127,7 +133,13 @@ namespace Editor
                 std::shared_ptr<ProjectLibrary> opened;
                 if (!LoadProjectDocument(path.c_str(), data, error, opened, workers, cancelled)) return;
                 for (auto& c : data.components)
-                    if (c.type == "LuaBehaviour" && !c.scriptAsset.empty() && !library->Find(c.scriptAsset))
+                    if (c.type == "AudioPlayer")
+                    {
+                        auto* clip = AudioClipField(c);
+                        if (clip && !clip->text.empty() && !library->Find(clip->text) &&
+                            !EmbedAudio(c, opened.get(), error)) return;
+                    }
+                    else if (c.type == "LuaBehaviour" && !c.scriptAsset.empty() && !library->Find(c.scriptAsset))
                     {
                         if (!opened || !opened->ReadScript(c.scriptAsset, c.scriptName, c.scriptSource, error))
                             return;
@@ -160,7 +172,7 @@ namespace Editor
         }
         if (cancelled || !error.empty())
             return;
-        if (kind == Kind::Append && library && !library->ImportEmbeddedScripts(data.components, error))
+        if (kind == Kind::Append && library && !library->ImportEmbeddedAssets(data.components, error))
             return;
         if (!catalog && kind != Kind::Environment && kind != Kind::Restore && !foundationScene && data.meshes.empty() &&
             data.volumes.empty())
@@ -951,7 +963,7 @@ namespace Editor
                 : load.kind == Kind::Environment ? "Replace Environment"
                 : load.kind == Kind::Rebake             ? "Rebake Volume"
                 : load.kind == Kind::Volume             ? "Import Volume"
-                : load.kind == Kind::Primitive          ? (load.primitive == PrimitiveType::MarbleCourse ? "Add Marble Course" : "Add Primitive")
+                : load.kind == Kind::Primitive          ? "Add Primitive"
                                                         : "Append Scene";
             auto fields = load.kind == Kind::Environment ? Fields(Section::Settings)
                 : load.kind == Kind::Rebake              ? Fields(Section::Volumes)

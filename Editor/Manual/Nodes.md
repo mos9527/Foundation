@@ -11,8 +11,8 @@ In the [Marble Course](Guide.md), select **Board** and look at the `marble` fiel
 | Node | Attached data | Role during Play |
 | --- | --- | --- |
 | Board | BoxCollider, MarbleController.lua | Supports the ball and sends velocity commands to the referenced body |
-| Marble | SphereCollider, RigidBody | Jolt simulates the ball and updates its world pose |
-| Finish pad | BoxCollider with `is_trigger`, FinishZone.lua | Receives overlap events and checks which body entered |
+| Marble | SphereCollider, RigidBody, Audio Player, MarbleImpact.lua | Jolt moves the ball. Contact events play a short impact sound. |
+| Finish pad | BoxCollider with `is_trigger`, Audio Player, FinishZone.lua | Plays a double-click the first time the marble enters after each reset. |
 | Course camera | Scene camera | Supplies the initial Game view in this scene |
 
 ### Pick a target without losing the owner
@@ -22,6 +22,14 @@ In the [Marble Course](Guide.md), select **Board** and look at the `marble` fiel
 3. A missed click leaves the picker armed. Press Escape, right-click or click the eyedropper again to cancel. Some fields restrict the candidates. A two-bone tip, for example, needs two joint ancestors.
 
 **Unbound** means the field has no target. **Missing** means it still contains an ID that no longer resolves. Undo a deletion or pick a replacement. Renaming a node does not change its ID. A stored ID is meaningful within its own document. A row number or a display name is a poor substitute for it.
+
+## Add a sound to a node
+
+1. Drop a WAV file into the Editor or import it from **Assets**. Filter by **Audio** to see available clips.
+2. Select the node, then choose **Properties → Object → Components → Add Component → Audio Player**. Pick a WAV from the clip list or drag it from Assets onto the clip field.
+3. Use **Play**, **Pause** and **Stop** to preview it. Leaving the component stops the preview. Set volume, pitch and loop, then enable **Play on start** for automatic playback or [trigger it from Lua](Lua.md#audio-players).
+
+Each node can have one player. Playback is non-spatial. Use short sound effects since each distinct clip is decoded into memory. Project documents refer to the WAV by its asset ID, and cooked scenes embed the WAV data.
 
 ## Import and place a model
 

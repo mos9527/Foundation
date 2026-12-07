@@ -75,7 +75,7 @@ namespace Editor
     public:
         void Reset(SceneData& scene);
         uint64_t AllocateID() { return nextID++; }
-        void EmbedHistoricalScripts(ProjectLibrary const& library);
+        void EmbedHistoricalAssets(ProjectLibrary const& library);
         void RemapForAppend(SceneData& incoming);
         bool Commit(SceneData& scene, String label, SectionMask fields);
         DocumentEdit const* Step(bool redo) const;

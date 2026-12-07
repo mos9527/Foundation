@@ -5,16 +5,10 @@ function controller:start()
     self.body = assert(game.body(self.marble), "Bind Marble to a node with a rigid body")
     local _, y = self.body:position()
     self.spawn_y = y
-    game.bind_action("marble.forward", "W", "Forward")
-    game.bind_action("marble.back", "S", "Back")
-    game.bind_action("marble.left", "A", "Left")
-    game.bind_action("marble.right", "D", "Right")
-    game.bind_action("marble.reset", "R", "Restart")
+    game.bind_axis("marble.x", {negative="A", positive="D", axis="GamepadLeftX"}, "Left / Right")
+    game.bind_axis("marble.z", {negative="W", positive="S", axis="GamepadLeftY"}, "Forward / Back")
+    game.bind_action("marble.reset", {"R", "GamepadBack"}, "Restart")
     game.set_status("Roll to the green pad")
-end
-
-local function axis(positive, negative)
-    return (game.down(positive) and 1 or 0) - (game.down(negative) and 1 or 0)
 end
 
 function controller:fixed_update(dt)
@@ -24,8 +18,8 @@ function controller:fixed_update(dt)
         game.set_status("Roll to the green pad")
         return
     end
-    local dx = axis("marble.right", "marble.left")
-    local dz = axis("marble.back", "marble.forward")
+    local dx = game.axis("marble.x")
+    local dz = game.axis("marble.z")
     local length = math.max(1, math.sqrt(dx*dx + dz*dz))
     local x, vy, z = self.body:velocity()
     local steer = math.min(1, 9*dt)

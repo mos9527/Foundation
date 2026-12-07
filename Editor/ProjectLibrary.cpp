@@ -1,4 +1,4 @@
-#include "ProjectLibrary.hpp"
+#include "Wave.hpp"
 #include <Asset/Importer/Gltf.hpp>
 #include <SDL3/SDL.h>
 #include <fstream>
@@ -77,6 +77,8 @@ namespace Editor
             std::ranges::transform(ext, ext.begin(), [](unsigned char c) { return char(std::tolower(c)); });
             if (ext == ".gltf" || ext == ".glb")
                 return AssetType::Model;
+            if (ext == ".wav")
+                return AssetType::Audio;
             if (ext == ".lua")
                 return AssetType::Script;
             if (ext == ".hdr")
@@ -495,21 +497,27 @@ namespace Editor
     bool ProjectLibrary::InstallScript(String const& name, String const& source, ProjectAsset& asset, String& error,
                                        bool preserveSource)
     {
+        return InstallSource(name, {reinterpret_cast<uint8_t const*>(source.data()), source.size()}, AssetType::Script,
+                             asset, error, preserveSource);
+    }
+
+    bool ProjectLibrary::InstallSource(String const& name, Span<const uint8_t> bytes, AssetType type,
+                                       ProjectAsset& asset, String& error, bool preserveSource)
+    {
         auto leaf = fs::u8path(name.c_str());
-        if (leaf != leaf.filename() || Type(leaf) != AssetType::Script)
-            return Fail(error, "Invalid script name.");
-        auto file = sources / "Scripts" / leaf;
+        if (leaf != leaf.filename() || Type(leaf) != type)
+            return Fail(error, "Invalid embedded asset name.");
+        auto file = sources / (type == AssetType::Audio ? "Audio" : "Scripts") / leaf;
         if (!Inside(sources, file))
-            return Fail(error, "Script path is outside Assets.");
+            return Fail(error, "Asset path is outside Assets.");
         std::error_code ec;
         fs::create_directories(file.parent_path(), ec);
         if (ec)
-            return Fail(error, Format("Could not create Scripts: {}", ec.message()));
-        Span<const uint8_t> bytes{reinterpret_cast<uint8_t const*>(source.data()), source.size()};
+            return Fail(error, Format("Could not create asset folder: {}", ec.message()));
         for (int attempt = 0; attempt < 2; ++attempt)
         {
             if (!Inside(sources, file))
-                return Fail(error, "Invalid script destination.");
+                return Fail(error, "Invalid asset destination.");
             auto indexed = At(file);
             if (indexed && fs::is_regular_file(file, ec))
                 asset = *indexed;
@@ -517,20 +525,52 @@ namespace Editor
                 return Fail(error, Format("Could not install {}.", Text(file)));
             if (!preserveSource)
                 return true;
-            String path, existing;
-            if (!ReadScript(asset.id, path, existing, error))
-                return false;
-            if (existing == source)
+            if (std::ranges::equal(Read(file), bytes))
                 return true;
-            file = file.parent_path() / fs::u8path(Format("{}-{}.lua", Text(leaf.stem()), Hash(bytes)).c_str());
+            file = file.parent_path() /
+                fs::u8path(Format("{}-{}{}", Text(leaf.stem()), Hash(bytes), Text(leaf.extension())).c_str());
         }
-        return Fail(error, Format("Existing script conflicts with embedded {}.", name));
+        return Fail(error, Format("Existing file conflicts with embedded {}.", name));
     }
 
-    bool ProjectLibrary::ImportEmbeddedScripts(std::vector<ScriptComponent>& components, String& error)
+    bool ProjectLibrary::ReadAudio(String const& id, String& name, std::vector<uint8_t>& bytes, String& error) const
+    {
+        auto asset = Find(id);
+        if (!asset || asset->type != AssetType::Audio)
+            return Fail(error, Format("Missing WAV asset {}.", id));
+        auto path = fs::u8path(Source(*asset).c_str());
+        if (!Inside(sources, path))
+            return Fail(error, "WAV path is outside Assets.");
+        name = asset->path;
+        bytes = Read(path);
+        return !bytes.empty() || Fail(error, Format("Cannot read WAV {}.", name));
+    }
+
+    bool ProjectLibrary::ValidateAudio(String const& id, String& error) const
+    {
+        String name;
+        std::vector<uint8_t> bytes;
+        return ReadAudio(id, name, bytes, error) && Wave{}.Decode(bytes, name, error);
+    }
+
+    bool ProjectLibrary::ImportEmbeddedAssets(std::vector<ScriptComponent>& components, String& error)
     {
         for (auto& c : components)
         {
+            if (c.type == "AudioPlayer" && !c.audioBytes.empty())
+            {
+                ProjectAsset asset;
+                auto name = Text(fs::u8path(c.audioName.c_str()).filename());
+                auto* clip = AudioClipField(c);
+                if (!clip || !clip->text.empty())
+                    return Fail(error, "Invalid embedded Audio Player.");
+                if (!Wave{}.Decode(c.audioBytes, name, error) ||
+                    !InstallSource(name, c.audioBytes, AssetType::Audio, asset, error, true))
+                    return false;
+                clip->text = asset.id;
+                c.audioBytes.clear();
+                c.audioName.clear();
+            }
             if (c.type != "LuaBehaviour" || !c.scriptAsset.empty() || c.scriptName.empty())
                 continue;
             auto name = Text(fs::u8path(c.scriptName.c_str()).filename());
@@ -630,11 +670,17 @@ namespace Editor
                     ok &= Environment(*image, lighting, nullptr);
                 }
             }
+            else if (asset.type == AssetType::Audio)
+            {
+                if (!ValidateAudio(asset.id, error))
+                    return false;
+            }
             else if (!ValidateScript(asset.id, error))
                 return false;
             if (!ok)
                 return Fail(error, Format("Could not cook {}.", asset.path));
-            SetStatus(asset.id, asset.type == AssetType::Script ? "Imported" : "Cooked");
+            SetStatus(asset.id,
+                      (asset.type == AssetType::Script || asset.type == AssetType::Audio) ? "Imported" : "Cooked");
         }
         return true;
     }

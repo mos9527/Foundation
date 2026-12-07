@@ -1,5 +1,6 @@
 #pragma once
 #include "Document.hpp"
+#include "PlayAudio.hpp"
 #include "TimelineEvaluator.hpp"
 #include <Physics/JoltPhysicsWorld.hpp>
 #include <optional>
@@ -18,7 +19,10 @@ namespace Editor
         struct Action
         {
             std::string name, key, label;
+            std::vector<std::string> buttons;
+            std::string negative, positive, axis;
             bool pressed{}, down{};
+            float value{};
         };
         SceneData& world;
         TimelinePlayers players;
@@ -30,6 +34,7 @@ namespace Editor
         std::span<const Action> Actions() const { return actions; }
         void SetInput(size_t action, bool down, bool pressed);
         void AddPointerDelta(float dx, float dy, float wheel) { pointerDelta += float3(dx, dy, wheel); }
+        void SetAxis(size_t action, float value);
         void ClearInput();
         bool Start(DocumentImage const& snapshot, const std::vector<std::filesystem::path>& runtimeEntries,
                    std::string& error, std::filesystem::path const& packageRoot = {},
@@ -40,6 +45,10 @@ namespace Editor
         bool SetBodyPose(int node, Foundation::Physics::PhysicsBodyPose const& pose, std::string& error);
 
     private:
+        AudioWorld audio;
+        static void InstallAudio(lua_State* L);
+        static int NodeAudio(lua_State* L);
+        static int ControlAudio(lua_State* L);
         std::vector<Action> actions;
         float3 pointerDelta{0};
         struct Body
@@ -67,6 +76,9 @@ namespace Editor
         static int Install(lua_State* L);
         static PlaySession& Host(lua_State* L);
         static int BindAction(lua_State* L);
+        static int BindAxis(lua_State* L);
+        static int Axis(lua_State* L);
+        static int RegisterAction(lua_State* L, bool axis);
         static int Pressed(lua_State* L);
         static int Down(lua_State* L);
         static int ReadAction(lua_State* L, bool held);

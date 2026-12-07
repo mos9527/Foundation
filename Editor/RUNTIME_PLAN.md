@@ -135,7 +135,7 @@ Choose the **Game** workspace tab or press **F5** to run the current scene in th
 
 The Game viewport has its own camera, renderer, debug view and resolution controls. **Render** holds the current simulation tick while it captures a still, then restores playback to its previous running or paused state.
 
-Switch to **Edit** to navigate with the editor cameras, pick moving objects and inspect their world transforms. **Window → Timeline** shows the runtime sample in either tab. Pause, Step and Resume work in both. Game actions receive keys only while the Game viewport has focus. **Shift+F5** restores the authored scene and preview playhead from any workspace. [Game view](EditorPlay.cpp) · [Preview transport](Timeline.cpp)
+Switch to **Edit** to navigate with the editor cameras, pick moving objects and inspect their world transforms. **Window → Timeline** shows the runtime sample in either tab. Pause, Step and Resume work in both. Game actions receive keyboard and gamepad input while the Game viewport has focus. **Shift+F5** restores the authored scene and preview playhead from any workspace. [Game view](EditorPlay.cpp) · [Preview transport](Timeline.cpp)
 
 | Control | Behavior |
 | --- | --- |
@@ -148,16 +148,18 @@ Play instantiates mutable node and component records from the current document s
 
 Try **Add → Tri-Light Rig**, edit the bound key light’s power, then press **F5**. In the Game view, **Space** fades the key light over one second. Press it again to bring the light back up. Pause and Step through the fade, or Stop and inspect the unsaved power value. Re-entering Play starts a fresh cue. [Tri-Light runtime script](Data/Packages/TriLight/runtime.lua)
 
-For the playable example, start in an empty scene, choose **Add → Marble Course**, and press **F5**. Steer with **WASD**, go around the center bumper and roll onto the green pad. **R** resets the marble. The board, bumpers, marble, goal, light and camera are ordinary editable scene objects. The course can be saved as a Foundation document and reopened. [Marble controller](Data/Packages/Marble/MarbleController.lua) · [Finish zone](Data/Packages/Marble/FinishZone.lua)
+Open [Marble.fndoc](Manual/Examples/Marble/Marble.fndoc) in the Editor and press **F5**. Steer with **WASD** or the left stick, go around the center bumper and roll onto the green pad. **R** or **GamepadBack** resets the marble. The board, bumpers, marble, goal, light and camera are ordinary editable scene objects. The course can be saved as a Foundation document and reopened. [Marble controller](Manual/Examples/Marble/Assets/Scripts/MarbleController.lua) · [Finish zone](Manual/Examples/Marble/Assets/Scripts/FinishZone.lua)
 
-Each loaded Editor package can supply a sibling `runtime.lua`. A node tagged `runtime:Marble` also requests the installed `Packages/Marble/runtime.lua`. Names accept ASCII letters, digits, underscores and hyphens. Play loads each requested entry once in its own VM with package-local `require`. All entries share one session clock, input action map and physics world. Import the runtime API with `require("foundation")`.
+Each loaded Editor package can supply a sibling `runtime.lua`. A node can also request an installed package with a `runtime:PackageName` tag. Package names accept ASCII letters, digits, underscores and hyphens. Play loads each requested entry once in its own VM with package-local `require`. All entries share one session clock, input action map and physics world. Import the runtime API with `require("foundation")`.
 
 | Lua call | Behavior |
 | --- | --- |
 | `bound_lights(component_type, field)` | Resolve a named Light binding on each matching component. Return each live target once. Read and write its runtime power with `light:get("power")` and `light:set("power", value)`. |
-| `bind_action(name, key, label)` | At startup, bind a keyboard key such as `"Space"` and show the action in the Game toolbar. The label is optional. |
+| `bind_action(name, key, label)` | At startup, bind a key or a list such as `{"Space", "GamepadFaceDown"}` and show the action in the Game toolbar. The label is optional. |
+| `bind_axis(name, options, label)`, `axis(name)` | Combine digital directions with a stick or trigger. See [Lua controls](Manual/Lua.md#input-bodies-and-world-queries). |
+| `audio(node)` | Get the node’s [Audio Player](Manual/Lua.md#audio-players) to trigger WAV playback. |
 | `on_tick(function(dt) … end)` | Register one callback per package. Each fixed tick runs the callbacks, samples animation, steps Jolt and publishes the resulting transforms to the renderer. |
-| `down(name)`, `pressed(name)` | Read a held key across ticks or a key-down edge on the next tick. The Game view receives keyboard input while focused. Losing focus clears held and pending input. |
+| `down(name)`, `pressed(name)` | Read a held key across ticks or a key-down edge on the next tick. The Game view receives keyboard and gamepad input while focused. Losing focus clears held and pending input. |
 | `create_bodies(tag, shape, motion)` | At startup, create a collider for each tagged node in scene order and return the body handles. Choose `"box"` or `"sphere"` and `"static"` or `"dynamic"`. Colliders are centered unit primitives sized by the node's world scale. They require nonzero extents and an orthogonal, right-handed basis. Spheres also require uniform scale. |
 | `body:position()`, `body:velocity()` | Read three world-space numbers. On a dynamic body, `body:set_velocity(x, y, z)` sets linear velocity and `body:reset()` restores its starting pose and clears linear and angular velocity. |
 | `set_status(text)` | Show the gameplay objective or completion message in the Game toolbar. |
@@ -183,7 +185,7 @@ return {
 
 Bodies are created before any behaviour starts. Fixed updates run in scene and attachment order before Jolt steps. After pose publication the host delivers `on_trigger_enter(self, other)`, `on_trigger_exit(self, other)`, `on_collision_enter(self, hit)` and `on_collision_exit(self, other)` to behaviours on the participating nodes. A static sensor reports contacts with awake bodies. Use an active kinematic sensor to detect sleeping bodies too. Other is a node ID. A hit carries `other`, `point` and `normal` (toward the other body). Repeated identical input registrations share one action. A failing callback stops Play and identifies the attachment in the Console.
 
-Editor package transactions use `tx:add_component(node, "BoxCollider")`, `tx:add_component(node, "RigidBody")`, or `tx:add_component(node, "LuaBehaviour", asset_id)`. They return the attachment handle for field edits. Adding a Marble Course installs editable MarbleController.lua and FinishZone.lua in the project's `Assets/Scripts/` folder (or the configured source folder's `Scripts/` directory) and wires its local object references. A loose document embeds its behaviours, and creating an asset library materializes their source files. Existing scenes using the Marble runtime tag still load their package.
+Editor package transactions use `tx:add_component(node, "BoxCollider")`, `tx:add_component(node, "RigidBody")`, or `tx:add_component(node, "LuaBehaviour", asset_id)`. They return the attachment handle for field edits. The [Marble example](Manual/Examples/Marble) stores its scene in a project document, with its mesh, behaviours and WAV clips in Assets.
 
 ### Editable scene documents
 

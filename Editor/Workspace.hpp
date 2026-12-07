@@ -7,7 +7,7 @@
 #include "Console.hpp"
 #include "Document.hpp"
 #include "HierarchySelection.hpp"
-#include "PlaySession.hpp"
+#include "PlayInput.hpp"
 #include "SceneIcons.hpp"
 #include "ScriptPackage.hpp"
 #include "View.hpp"
@@ -117,10 +117,12 @@ namespace Editor
             std::map<int, CameraSettings> savedViews;
             ViewportOverlays savedOverlays;
             bool savedAutoSync{};
-            std::vector<ImGuiKey> keys;
+            std::vector<PlayInput> keys;
             bool foreground{}, focusOnOpen{}, stepRequested{};
         };
         std::unique_ptr<Game> game;
+        std::unique_ptr<AudioWorld> audioPreview;
+        bool previewVisible{}, previewPaused{};
         bool CanStartPlay() const;
         bool StartPlay();
         bool GameTab() const { return game && game->foreground; }
