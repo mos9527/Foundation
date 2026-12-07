@@ -1,0 +1,57 @@
+{
+  "format": "Foundation Scene",
+  "version": 1,
+  "assetFolder": "Assets",
+  "settings": {"name": "Beacon", "environment": [0.015, 0.025, 0.05]},
+  "nodes": [
+    {"id": 10, "name": "Director"},
+    {"id": 20, "name": "Beacon", "parent": 0, "position": [-1, 0, 0]},
+    {"id": 30, "name": "Camera", "position": [0, 0, 5], "rotation": [0, 0, 0, 1]},
+    {"id": 40, "name": "Key", "position": [0, 2, 3]}
+  ],
+  "order": [0, 1, 2, 3],
+  "cameras": [
+    {"id": 50, "node": 2, "projection": 0, "fov": 0.85, "nearClip": 0.05, "farClip": 100}
+  ],
+  "lights": [
+    {"id": 51, "node": 3, "flags": 2, "color": [1, 1, 1], "power": 80}
+  ],
+  "meshResources": [
+    {"asset": "c6254a57-401d-4f97-b202-4b2e99ba41ac",
+     "part": "1a3ef10e-c15d-44d1-b33c-9b62311f6ea3/ba8280cd-a73f-49bb-a1d0-366493a3acf1/0"}
+  ],
+  "meshes": [
+    {"id": 60, "node": 1, "resource": 0, "skin": -1,
+     "asset": "c6254a57-401d-4f97-b202-4b2e99ba41ac",
+     "part": "1a3ef10e-c15d-44d1-b33c-9b62311f6ea3/ba8280cd-a73f-49bb-a1d0-366493a3acf1/0"}
+  ],
+  "materials": [
+    {"id": 61, "name": "Amber", "baseColorFactor": [1, 0.36, 0.04, 1],
+     "emissiveFactor": [0.8, 0.17, 0.01], "roughnessFactor": 0.6, "ior": 1.5}
+  ],
+  "instances": [
+    {"id": 62, "node": 1, "mesh": 0, "material": 0, "motionID": 1}
+  ],
+  "clips": [{
+    "id": 80, "name": "Sweep", "start": 0, "end": 2,
+    "channels": [{
+      "documentID": 81, "nodeID": 20, "path": 0, "interpolation": 1,
+      "times": [0, 1, 2],
+      "values": [[-1, 0, 0, 0], [1, 0, 0, 0], [-1, 0, 0, 0]]
+    }]
+  }],
+  "tracks": [{
+    "id": 82, "name": "Motion", "sequence": 90,
+    "strips": [{
+      "documentID": 83, "clipID": 80, "start": 0, "end": 2,
+      "clipStart": 0, "clipEnd": 2, "rate": 1, "influence": 1
+    }]
+  }],
+  "components": [
+    {"id": 91, "owner": 10, "type": "Timeline",
+     "player": {"sequence": 90, "autoplay": true, "loop": true, "speed": 1}},
+    {"id": 92, "owner": 10, "type": "LuaBehaviour",
+     "scriptAsset": "b5511d5a-39a9-4eec-9552-7a1b6d48890c", "scriptName": "Watch.lua",
+     "fields": [{"name": "subject", "type": "Node", "value": 20}]}
+  ]
+}

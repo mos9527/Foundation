@@ -37,6 +37,8 @@ For a glTF with external buffers or images, keep the referenced files in their r
 
 These are the default folder names. An existing document can name a different source folder. For a portable runtime scene, use **File → Cook Desktop Scene**. The cook includes the current edits and attached behaviour sources. The command-line equivalent `SceneCooker Playground.fndoc Playground.fscn` reads the saved document. Keep the editable project for future authoring.
 
+To build the same structure from a script, follow the [JSON scene format](SceneFormat.md) and [batch workflow](BatchMode.md). The Beacon example links a model and a Lua script using the metadata generated during import.
+
 ## Choose a component
 
 Select a node and open **Properties → Object → Components → Add Component**.

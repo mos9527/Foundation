@@ -1,0 +1,110 @@
+# Authoring Foundation scenes in JSON
+
+[Editor manual](Guide.md) · [Batch mode and scene cooking](BatchMode.md) · [Nodes and components](Nodes.md)
+
+A `.fndoc` file is an editable scene. A script or coding agent can create one with a JSON writer, import its source assets with `Editor --batchmode` and check that the scene loads with `SceneCooker`. Neither command needs a viewport.
+
+For a working project, copy [Beacon](https://github.com/mos9527/Foundation/tree/dev/Editor/Manual/Examples/Beacon) from `Editor/Manual/Examples/Beacon` in the repository. Copy `Beacon.fndoc` and the entire `Assets` directory, including the `.meta` files. In Game, a diamond moves from left to right and back every two seconds. The attached Lua behaviour prints the side of the screen whenever it changes.
+
+## Start with a small document
+
+Create a folder containing `Stage.fndoc` and an empty `Assets/` directory. Write the following as UTF-8 JSON. It creates a parent, a point light and a perspective camera. Add geometry separately if you want a visible subject.
+
+```json
+{
+  "format": "Foundation Scene",
+  "version": 1,
+  "assetFolder": "Assets",
+  "settings": {"name": "Stage", "environment": [0.03, 0.04, 0.06]},
+  "nodes": [
+    {"id": 10, "name": "Rig"},
+    {"id": 20, "name": "Key", "parent": 0, "position": [0, 2, 3]},
+    {"id": 30, "name": "Camera", "position": [0, 0, 5]}
+  ],
+  "lights": [
+    {"id": 40, "node": 1, "flags": 2, "color": [1, 1, 1], "power": 80}
+  ],
+  "cameras": [
+    {"id": 50, "node": 2, "projection": 0, "fov": 0.85, "nearClip": 0.05, "farClip": 100}
+  ]
+}
+```
+
+Use the exact format string and numeric version above. `assetFolder` is relative to the document directory. A portable document can omit it and embed resources. Batch import requires a project with an existing source directory. Omitted sections and fields use reader defaults. Unknown keys may be ignored and disappear on save. Check spelling even when the cook succeeds.
+
+## Three kinds of reference
+
+The most common authoring mistake is using a valid number in the wrong place. In Stage, the light's `node: 1` refers to the second element of `nodes`. That node's persistent ID is `20`. Its `parent: 0` points at the first row, whose ID is `10`.
+
+| Kind | Where it is used | Example |
+| --- | --- | --- |
+| Zero-based array index | `nodes[].parent`, `order`, camera and light `node`, mesh `node` and `skin`, instance `node`, `mesh` and `material`, resource table indices | `"parent": 0` means the first node. A root uses `-1` or omits the field. |
+| Document ID | Top-level row `id`, component `owner`, reference field `value`, channel `nodeID`, strip `clipID`, Timeline sequence and binding IDs | `"owner": 10` attaches a component to Rig. A Node field with `"value": 20` refers to Key. |
+| Project asset UUID or part key | `scriptAsset`, resource `asset`, model `part`, imported source metadata | Read these strings from the asset's adjacent `.meta` file after [batch import](BatchMode.md). |
+
+Allocate a distinct positive integer ID for every row in `nodes`, `skins`, `materials`, `textures`, `meshes`, `instances`, `volumes`, `cameras`, `lights`, `clips`, `tracks` and `components`. Channels and strips take `documentID` from that same pool. Reserve a separate ID for each sequence and reuse it on the tracks and players that share it. `settings`, `order` and resource table entries do not need IDs.
+
+Use small exact integers for new documents. The reader stores IDs as unsigned 64-bit integers and reserves zero and the two largest values. Preserve existing IDs with an integer-safe JSON parser. When extending a document, reserve IDs mentioned by missing bindings too. Reusing one can silently reconnect a deleted target.
+
+## Hierarchy, transforms and rendering
+
+- **Nodes** use local `position` and `scale` triples. `rotation` is a unit quaternion in `[x, y, z, w]` order. Identity is `[0, 0, 0, 1]`. A new node defaults to the origin, identity rotation, unit scale and visible. `tag` is an optional role string. `joint` marks a bone.
+- **Order** is the list of active node indices. Each live node appears once, after its parent. Omit `order` when all rows are active and already parent-first. An explicit empty array activates no nodes. When editing an existing file, preserve inactive rows and their frozen transforms. Append new nodes to both `nodes` and an existing `order`.
+- **Cameras and lights** attach through their own arrays. Set the node transform to position them. For perspective projection use `projection: 0` and a vertical `fov` in radians. The low byte of a light's `flags` selects directional (1), point (2), spot (3), disk (4) or rectangle (5). Preserve higher flag bits on existing lights.
+- **Materials** hold factors and texture indices. `baseColorFactor` is RGBA, `emissiveFactor` is RGB. Omit unused texture slots on new materials. Slot index zero points to the first texture.
+- **Geometry** needs an instance. A node alone has no surface. In Beacon, `instances[0]` draws `meshes[0]` with `materials[0]` on `nodes[1]`. The mesh's `resource: 0` selects `meshResources[0]`. A second rigid instance can reuse the mesh and material with another node, row ID and motion ID.
+
+A linked mesh resource has `asset` and `part` strings. Keep the same pair on the mesh row. For a rigid glTF primitive the part is `mesh-UUID/primitive-UUID/0`. The last number is the skin's joint count for a skinned primitive. The [batch guide](BatchMode.md) shows how to derive the key. Texture rows use `imageResources` instead. Preserve the color-space choice and any embedded-image part key. Portable resources may contain a hexadecimal `data` payload. Let the Editor produce those payloads.
+
+## Components and Lua
+
+A component row contains its own `id`, the owning node's ID, a case-sensitive `type` and an optional `fields` array. Each field has a unique name within that component. These two rows can be added to Stage as its top-level `components` array to create a dynamic box on Rig. A collider supplies a physics shape. It does not draw a mesh.
+
+```json
+[
+  {"id": 60, "owner": 10, "type": "BoxCollider", "fields": [
+    {"name": "width", "type": "number", "value": 1},
+    {"name": "height", "type": "number", "value": 1},
+    {"name": "depth", "type": "number", "value": 1},
+    {"name": "is_trigger", "type": "boolean", "value": false}
+  ]},
+  {"id": 61, "owner": 10, "type": "RigidBody", "fields": [
+    {"name": "motion", "type": "string", "value": "dynamic"}
+  ]}
+]
+```
+
+| Field type | JSON value |
+| --- | --- |
+| `boolean`, `number`, `string` | A JSON boolean, finite number or string |
+| `Node`, `Light`, `Mesh`, `Clip` | The referenced row's document ID. Use `0` for unbound. A Light field takes the light record ID, not its node ID. |
+
+Use one component of each type per owner, except that multiple `LuaBehaviour` attachments are allowed. Use one collider per node. Put the collider and dynamic RigidBody on the same node.
+
+For a linked `LuaBehaviour`, put the script's asset UUID in `scriptAsset` and its source-relative name in `scriptName`. Write the attachment's saved fields explicitly to match the [Lua declarations](Behaviours.md). Batch mode compiles source for syntax. It does not instantiate the behaviour or populate this array.
+
+In Beacon, component `92` runs `Watch.lua` on **Director**. The behaviour finds the Timeline on `self.node` (10) and reads its `subject` Node field (20) to track **Beacon**. The script asset UUID identifies the code. Neither of the two numeric node IDs identifies a file.
+
+## Follow Beacon's animation
+
+| Record | Fields to follow |
+| --- | --- |
+| Clip `80` | `start` and `end` are seconds. Channel `documentID: 81` addresses node ID `20`. |
+| Channel `81` | `path: 0` translates the node. `interpolation: 1` linearly interpolates the keys at 0, 1 and 2 seconds. Each value has four numbers, including the unused fourth component for translation. |
+| Track `82` | `sequence: 90` groups the track with its player. Strip `documentID: 83` refers to `clipID: 80`. Its `start` and `end` locate it on the sequence. `clipStart` and `clipEnd` select the source interval. |
+| Timeline component `91` | The `player` object names sequence `90`, enables `autoplay` and `loop`, and uses positive `speed: 1`. The owner is Director. The clip animates Beacon. |
+
+For inline channels, `path` is translation (0), quaternion rotation (1) or scale (2). `interpolation` is step (0), linear (1) or cubic (2). Supply sorted, nonempty `times` and one four-number value per time for step or linear. Cubic needs three values per time in incoming tangent, value, outgoing tangent order.
+
+The reader accepts `nodeID` or a zero-based `node` on a channel and `clipID` or a zero-based `clip` on a strip. Supply just one form. Saving can convert inline channels to `node` indices. Linked takes can store `binding` metadata and `nodeID` without inline keys. Keep the project's asset catalog with those takes.
+
+For an existing rig, preserve `skins[].joints` and `inverseBind` in matching order. An Armature's `root` field is a Node ID. The Animator's `mixer` contains a preorder `tree`, ordered `layers` and an `ik` list. IK uses node IDs in `joint`, `target` and `pole`. A pole of zero selects automatic bending. Axis zero selects two-bone IK. Axes 1 through 6 aim along +X, −X, +Y, −Y, +Z and −Z respectively. See [Animation and IK](Animation.md) for the solve order.
+
+## Edit an existing scene safely
+
+1. Save or close the interactive Editor before replacing its on-disk document. Work on a copy and preserve the original asset directory layout.
+2. Find rows by ID. Change only the intended fields. If you reorder arrays, remap every dependent index, including inline channel indices. Preserving array order is usually easier.
+3. Write UTF-8 JSON with finite numbers and unique keys. Use a temporary file beside the document and replace it after checking the result.
+4. Run [batch import and a full scene cook](BatchMode.md). Test Play for behaviour callbacks and animated poses. Compare IDs, bindings and sampled values after a save and reopen. The writer may expand defaults, change float formatting and convert references.
+
+For the exact field names, see the [record definitions](https://github.com/mos9527/Foundation/blob/dev/Editor/DocumentTransfer.hpp), [JSON reader and writer](https://github.com/mos9527/Foundation/blob/dev/Editor/DocumentJSON.cpp) and [scene validation](https://github.com/mos9527/Foundation/blob/dev/Editor/DocumentFile.cpp).

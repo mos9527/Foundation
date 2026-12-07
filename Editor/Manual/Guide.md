@@ -21,6 +21,8 @@ Why is the controller on the board? Its `marble` field points to a different nod
 | I want to… | Read |
 | --- | --- |
 | Put an imported model in the scene, find a component or fix a missing reference | [Nodes, components and assets](Nodes.md) |
+| Write or modify a scene directly as a `.fndoc` file | [JSON scene format](SceneFormat.md) |
+| Import assets, generate a project with Python and check it without a viewport | [Batch import and scene cooking](BatchMode.md) |
 | Write a script that responds when the marble starts moving | [Your first Lua behaviour](Behaviours.md) |
 | Bind a take, blend clips, place an IK target or cue a sequence | [Animation and IK](Animation.md) |
 | Make a reusable component with a searchable object field and Undo | [Building an Editor package](Packages.md) |

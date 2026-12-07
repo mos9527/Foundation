@@ -20,6 +20,9 @@ Learn how [nodes and components](Editor/Manual/Nodes.md) fit together, write a [
 or build an [Editor tool](Editor/Manual/Packages.md). For character work, see [Animation and IK](Editor/Manual/Animation.md).
 The [Lua reference](Editor/Manual/Lua.md) lists the calls available in each environment.
 
+To generate scenes from scripts, see the [JSON scene format](Editor/Manual/SceneFormat.md) and
+[batch import and scene cooking](Editor/Manual/BatchMode.md). Both guides use the same animated example project.
+
 ### Material Models
 #### Principled Material
 Layered PBR material interface based on the [OpenPBR model](https://academysoftwarefoundation.github.io/OpenPBR) (as seen in Blender's [Principled BSDF](https://docs.blender.org/manual/en/latest/render/shader_nodes/shader/principled.html)), offering full support with the exception of [3.8 Thin-film iridescence](https://academysoftwarefoundation.github.io/OpenPBR/#model/thin-filmiridescence)
