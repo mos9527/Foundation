@@ -1,4 +1,5 @@
 #include "FogVolume.hpp"
+#include <algorithm>
 
 void BuildFogVolumePass(Renderer* renderer, RendererResources const& scene, RendererConfig const& config,
                         bool traceShadows, RendererOutputs& outputs)
@@ -10,12 +11,13 @@ void BuildFogVolumePass(Renderer* renderer, RendererResources const& scene, Rend
                         .format = input.aovFormat};
     outputs.diffuse = renderer->CreateResource("Fogged diffuse", desc);
     outputs.specular = renderer->CreateResource("Fogged specular", desc);
-    const bool halfRes = config.fogHalfResolution;
-    auto traceExtent = input.extent;
+    const auto scale = std::clamp(config.fogRenderScalePercent, 1u, 100u);
+    const auto scaledSize = [scale](uint32_t size) { return (size * scale + 99u) / 100u; };
+    const RHIExtent2D traceExtent{scaledSize(input.extent.x), scaledSize(input.extent.y)};
+    const bool scaled = traceExtent.x != input.extent.x || traceExtent.y != input.extent.y;
     ResourceHandle fogSignal = kInvalidHandle;
-    if (halfRes)
+    if (scaled)
     {
-        traceExtent = {(input.extent.x + 1u) / 2u, (input.extent.y + 1u) / 2u};
         fogSignal = renderer->CreateResource("Volume scattering and transmittance",
             RHITextureDesc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage,
                            .extent = {traceExtent.x, traceExtent.y, 1}, .format = input.aovFormat});
@@ -40,12 +42,12 @@ void BuildFogVolumePass(Renderer* renderer, RendererResources const& scene, Rend
     constexpr auto clamp = RHIDeviceSampler::SamplerDesc::AddressMode::ClampToEdge;
     auto fogSampler = renderer->CreateSampler({.addressMode = {.u = clamp, .v = clamp, .w = clamp}});
     renderer->CreatePass(
-        halfRes ? "Volume single scattering (half res)" : "Volume single scattering", RHIDeviceQueueType::Graphics, 0,
+        scaled ? "Volume single scattering (scaled)" : "Volume single scattering", RHIDeviceQueueType::Graphics, 0,
         [=](PassHandle p, Renderer* r)
         {
             auto shader = traceShadows ? "Data/Shaders/ECSFogVolume.spv" : "Data/Shaders/ECSFogVolume_NoRT.spv";
-            if (halfRes)
-                shader = traceShadows ? "Data/Shaders/ECSFogVolume_Half.spv" : "Data/Shaders/ECSFogVolume_NoRT_Half.spv";
+            if (scaled)
+                shader = traceShadows ? "Data/Shaders/ECSFogVolume_Scaled.spv" : "Data/Shaders/ECSFogVolume_NoRT_Scaled.spv";
             r->BindShader(p, RHIShaderStageBits::Compute, "main", r->GetApplication()->ResolveRelativePathBase(shader));
             if (traceShadows)
             {
@@ -62,7 +64,7 @@ void BuildFogVolumePass(Renderer* renderer, RendererResources const& scene, Rend
             r->BindBufferStorageRead(p, scene.volumeBuffer, stage, "fogInstances");
             r->BindTextureSampler(p, fogSampler, "fogSampler");
             r->BindDescriptorSetRead(p, "gTextures3D", scene.textures3D->GetDescriptorSetLayout());
-            if (halfRes)
+            if (scaled)
                 r->BindTextureUAV(p, fogSignal, "fogSignal", stage, color);
             else
                 bindComposite(p, r);
@@ -75,7 +77,7 @@ void BuildFogVolumePass(Renderer* renderer, RendererResources const& scene, Rend
                 r->CmdBindDescriptorSet(p, cmd, "gTextures2D", scene.textures2D->GetDescriptorSet());
             r->CmdDispatch(p, cmd, {traceExtent.x, traceExtent.y, 1});
         });
-    if (halfRes)
+    if (scaled)
         renderer->CreatePass(
             "Volume upsample and composite", RHIDeviceQueueType::Graphics, 0,
             [=](PassHandle p, Renderer* r)

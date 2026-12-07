@@ -39,13 +39,13 @@ foreach(SlangFile IN LISTS SLANG_FILES)
         slangc_compile("Shader_${ShaderName}_NoRT"
             SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_NoRT"
             DEFINES FOG_RT_SHADOWS=0)
-        slangc_compile("Shader_${ShaderName}_Half"
-            SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_Half"
-            CAPABILITIES ${ShaderCapabilities} DEFINES FOG_RT_SHADOWS=1 FOG_HALF_RES=1)
-        slangc_compile("Shader_${ShaderName}_NoRT_Half"
-            SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_NoRT_Half"
-            DEFINES FOG_RT_SHADOWS=0 FOG_HALF_RES=1)
-        add_dependencies(Foundation_Shaders "Shader_${ShaderName}_NoRT" "Shader_${ShaderName}_Half" "Shader_${ShaderName}_NoRT_Half")
+        slangc_compile("Shader_${ShaderName}_Scaled"
+            SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_Scaled"
+            CAPABILITIES ${ShaderCapabilities} DEFINES FOG_RT_SHADOWS=1 FOG_SCALED=1)
+        slangc_compile("Shader_${ShaderName}_NoRT_Scaled"
+            SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_NoRT_Scaled"
+            DEFINES FOG_RT_SHADOWS=0 FOG_SCALED=1)
+        add_dependencies(Foundation_Shaders "Shader_${ShaderName}_NoRT" "Shader_${ShaderName}_Scaled" "Shader_${ShaderName}_NoRT_Scaled")
     endif()
     if (ShaderName MATCHES "^ECSRasterScreen(Trace|Compose)$")
         slangc_compile("Shader_${ShaderName}_Half"

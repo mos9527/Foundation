@@ -102,6 +102,7 @@ namespace Editor
         int sampleLimit{}, renderSamples{64}, renderSeconds{};
         bool paused{};
         int resolutionPreset{}, resolutionPercent{100}, pendingScale{100};
+        int pendingFogScale = int(config.fogRenderScalePercent);
         float exposureOffset{};
         float adaptationHalfLife{.35f}, focusBias{};
         Optional<float> AutofocusDistance() const

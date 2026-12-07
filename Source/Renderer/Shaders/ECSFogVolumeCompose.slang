@@ -1,5 +1,6 @@
 import ICommon;
 #include "IFogComposite.slang"
+#include "IFogSampling.slang"
 
 uniform UBO globalParams;
 Texture2D<float> sceneDepth;
@@ -13,11 +14,17 @@ float ViewDepth(float z)
 
 float4 UpsampleFog(uint2 pixel, uint2 extent)
 {
-    uint2 base = pixel / 2u;
-    if (all((pixel & 1u) == 0u)) return fogSignal[base];
-
-    float2 f = float2(pixel & 1u) * 0.5f;
-    uint2 last = (extent - 1u) / 2u;
+    uint2 traceExtent;
+    fogSignal.GetDimensions(traceExtent.x, traceExtent.y);
+    // Invert FogSamplePixel to count samples at or before this pixel on each axis.
+    uint2 count = (2u * (pixel + 1u) * traceExtent + extent) / (2u * extent);
+    uint2 lo = max(count, 1u) - 1u;
+    uint2 hi = min(count, traceExtent - 1u);
+    uint2 p0 = FogSamplePixel(lo, extent, traceExtent);
+    if (all(pixel == p0)) return fogSignal[lo];
+    uint2 p1 = FogSamplePixel(hi, extent, traceExtent);
+    // Integer pixel spacing can vary across a row or column at fractional scales.
+    float2 f = saturate((float2(pixel) - float2(p0)) / float2(max(p1 - p0, 1u)));
     float z = sceneDepth[pixel];
     float viewZ = z > 0 ? ViewDepth(z) : 0;
     float4 sum = 0;
@@ -30,8 +37,8 @@ float4 UpsampleFog(uint2 pixel, uint2 extent)
     {
         float w = (x ? f.x : 1 - f.x) * (y ? f.y : 1 - f.y);
         if (w == 0) continue;
-        uint2 tap = min(base + uint2(x, y), last);
-        float tapZ = sceneDepth[tap * 2u];
+        uint2 tap = uint2(x ? hi.x : lo.x, y ? hi.y : lo.y);
+        float tapZ = sceneDepth[uint2(x ? p1.x : p0.x, y ? p1.y : p0.y)];
         float4 fog = fogSignal[tap];
         if (tapZ >= z && tapZ < fallbackZ) // Reversed Z: this ray stopped no farther than our surface.
         {

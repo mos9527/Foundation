@@ -3,7 +3,8 @@
 // a directory of lexically ordered frames. Captures hold the requested frame while accumulating.
 // --nvdb=file-or-directory bakes float density on the CPU. --grid selects a grid, --bake-res caps the longest axis.
 // --capture=image.png renders offscreen. --mode=progressive|realtime|raster,
-// --samples is the capture target. Preview: --view-steps, --shadow-steps. Raster: --no-ray-shadows.
+// --samples is the capture target. Preview: --fog-scale=25 (1-100 percent), --view-steps, --shadow-steps.
+// Raster: --no-ray-shadows.
 // Progressive: --spp (per frame), --bounces, --fog-shadow-samples.
 // --emission scales a warm glow. --no-lights turns off the sun and environment. --albedo scales scattering (0..1).
 #include <Renderer/GPUScene.hpp>
@@ -386,6 +387,7 @@ int main(int argc, char** argv)
     ubo.fogShadowSteps = quality("shadow-steps", ubo.fogShadowSteps, 1, 64);
     ubo.adaptiveThreshold = 0;
     RendererConfig cfg{};
+    cfg.fogRenderScalePercent = quality("fog-scale", cfg.fogRenderScalePercent, 1, 100);
     cfg.ptShaderExecutionReordering = !args["no-ser"];
     bool const hasRT = ctx.device->GetCapabilities().raytracingInline;
     ExampleRenderer mode = hasRT ? ExampleRenderer::ProgressivePT : ExampleRenderer::Raster;
@@ -470,6 +472,7 @@ int main(int argc, char** argv)
         }
         else
         {
+            input.wantResizeOrRebuild |= QualitySlider(input, "Fog render scale (%)", cfg.fogRenderScalePercent, 1, 100);
             QualitySlider(input, "View march steps", ubo.fogViewSteps, 1, 256);
             QualitySlider(input, "Shadow march steps", ubo.fogShadowSteps, 1, 64);
         }

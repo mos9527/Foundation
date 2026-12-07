@@ -470,14 +470,22 @@ namespace Editor
             }
             bool raster = v.pipeline == Pipeline::Raster, progressive = v.pipeline == Pipeline::Progressive;
             if (!w.scene->volumes.empty() && sections.Show("Volumes", progressive ? "fog shadow samples" :
-                    "fog marching quality view steps shadow steps half resolution half-resolution marching"))
+                    "fog marching quality view steps shadow steps render scale resolution"))
             {
                 if (progressive)
                     v.reset |= UIntProperty("Shadow samples", ubo.ptFogShadowSamples, 1, 16);
                 else
                 {
-                    v.rebuild |= ImGui::Checkbox("Half-resolution marching", &cfg.fogHalfResolution);
-                    ImGui::SetItemTooltip("March one fog ray per 2x2 render pixels. Surface lighting stays at full resolution.");
+                    UI::Property("Fog render scale");
+                    ImGui::SliderInt("##fogScale", &v.pendingFogScale, 1, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp);
+                    if (ImGui::IsItemDeactivatedAfterEdit() && v.pendingFogScale != int(cfg.fogRenderScalePercent))
+                    {
+                        cfg.fogRenderScalePercent = uint32_t(v.pendingFogScale);
+                        v.rebuild = true;
+                    }
+                    if (!ImGui::IsItemActive())
+                        v.pendingFogScale = int(cfg.fogRenderScalePercent);
+                    ImGui::SetItemTooltip("At 25%%, march one fog ray per 4x4 render pixels. Surface lighting is unchanged.");
                     v.reset |= UIntProperty("View steps", ubo.fogViewSteps, 1, 256);
                     v.reset |= UIntProperty("Shadow steps", ubo.fogShadowSteps, 1, 64);
                     ImGui::SetItemTooltip("Density samples per volume along each light ray. One is enough for uniform density.");

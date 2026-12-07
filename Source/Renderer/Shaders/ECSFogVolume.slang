@@ -10,7 +10,8 @@ import IAnalyticLight;
 uniform UBO globalParams;
 ByteAddressBuffer lights;
 Texture2D<float> sceneDepth;
-#ifdef FOG_HALF_RES
+#ifdef FOG_SCALED
+#include "IFogSampling.slang"
 RWTexture2D<float4> fogSignal;
 #else
 #include "IFogComposite.slang"
@@ -141,9 +142,11 @@ float4 MarchFog(uint2 pixel, float2 size)
 void main(uint2 tracePixel : SV_DispatchThreadID)
 {
     uint2 extent = uint2(globalParams.fbWidth, globalParams.fbHeight);
-#ifdef FOG_HALF_RES
-    uint2 pixel = tracePixel * 2u;
-    if (any(pixel >= extent)) return;
+#ifdef FOG_SCALED
+    uint2 traceExtent;
+    fogSignal.GetDimensions(traceExtent.x, traceExtent.y);
+    if (any(tracePixel >= traceExtent)) return;
+    uint2 pixel = FogSamplePixel(tracePixel, extent, traceExtent);
     fogSignal[tracePixel] = MarchFog(pixel, float2(extent));
 #else
     if (any(tracePixel >= extent)) return;

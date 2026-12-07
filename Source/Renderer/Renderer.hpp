@@ -48,7 +48,7 @@ struct RendererConfig
     MaterialFlags materialFlags{0u};
     CullFlags cullFlags{CullFlagsBits::Frustum | CullFlagsBits::Occlusion | CullFlagsBits::Backface};
     bool temporalReconstruction{}; // Use projection jitter and animated coverage for temporal reconstruction.
-    bool fogHalfResolution{true}; // Single-scattering preview only (raster and realtime PT).
+    uint32_t fogRenderScalePercent{25}; // Per axis, relative to renderExtent (1-100, raster and realtime PT).
     RHIExtent2D renderExtent{0u, 0u};
     PTSampler ptSampler{PTSampler::Sobol};
     LightSampler lightSamplerMode{LightSampler::BVH};
