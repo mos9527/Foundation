@@ -797,7 +797,8 @@ namespace Editor
         focusGuide.halfUp = float4(pose.rotation * float3(0, halfHeight, 0), 0);
     }
 
-    int CameraView::Render(Scene& scene, PhysicalLens const* editingLens, std::span<const uint32_t> selectionMask)
+    int CameraView::Render(Scene& scene, PhysicalLens const* editingLens, std::span<const uint32_t> selectionMask,
+                           bool repeatPlayPose)
     {
         motionBlur.frameSeconds = ImGui::GetIO().DeltaTime;
         scene.gpu->UpdateUBO(ubo);
@@ -828,7 +829,7 @@ namespace Editor
         Matrices(scene, scene.gpu->GetTLAS() != nullptr);
         UpdateFocusGuide(scene, editingLens);
         tracePaused = pipeline == Pipeline::Progressive && ubo.accumulatedFrames > 0 &&
-            (paused || (sampleLimit > 0 && ubo.accumulatedFrames >= uint32_t(sampleLimit)));
+            (repeatPlayPose || paused || (sampleLimit > 0 && ubo.accumulatedFrames >= uint32_t(sampleLimit)));
         lastRevision = scene.revision;
         int picked = -2;
         if (pickSubmitted)

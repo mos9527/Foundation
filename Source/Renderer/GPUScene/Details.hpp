@@ -143,6 +143,7 @@ struct GPUScene::Details
     Vector<GSInstancePose> mPreviousPoseRows;
     uint64_t mSceneSample{0};
     uint64_t mInstanceHistoryHash{kFNV1a64OffsetBasis};
+    uint64_t mLightHistoryHash{kFNV1a64OffsetBasis};
     uint64_t mDynamicHistoryRevision{0};
     bool mPosesPending{false}, mHoldMotionHistory{false};
     void ResolveInstanceHistory(GPUSceneTables const& tables, UpdateResult& result);

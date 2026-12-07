@@ -111,6 +111,7 @@ namespace Editor
                 ~SceneBinding() { active = std::move(authored); }
             } binding;
             PlaySession session;
+            uint64_t publishedTick{};
             explicit Game(SceneData& scene) : binding(scene), session(scene) {}
             CameraView view;
             std::map<int, CameraSettings> savedViews;

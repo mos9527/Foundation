@@ -284,7 +284,10 @@ namespace Editor
         if (changedPose)
         {
             if (game)
+            {
+                game->publishedTick = game->session.ticks;
                 game->session.needsPublish = false;
+            }
             else
             {
                 if (timelineChanged)
@@ -320,9 +323,13 @@ namespace Editor
                 if (!package->BuildGizmos(context, scriptLines, diagnostic, true))
                     LOG(Editor, LogError, "{}", diagnostic);
         }
+        // Rendering can outrun fixed updates. Keep one progressive batch per animated pose.
+        // A paused session or a tick without a scene update can converge normally.
+        bool const repeatPlayPose = game && !game->session.paused && !changedPose &&
+            game->publishedTick == game->session.ticks;
         // The live inspector can request a different graph after the viewport has drawn its UI.
         if (game && game->view.visible && !game->view.rebuild)
-            game->view.Render(*scene);
+            game->view.Render(*scene, nullptr, {}, repeatPlayPose);
         if (!GameTab() && !loadingOnly)
             selection.BuildInstanceMask(scene->instanceNodes, selectionMask);
         for (auto& [id, v] : views)
@@ -331,7 +338,7 @@ namespace Editor
                 continue;
             for (const auto& line : scriptLines)
                 v.lightGizmos.push_back({line.a, line.b, line.color, {}});
-            int picked = v.Render(*scene, editingLens, selectionMask);
+            int picked = v.Render(*scene, editingLens, selectionMask, repeatPlayPose);
             if (picked != -2 && v.assetDrop)
                 FinishViewportDrop(v);
             else if (picked != -2 && v.pickerTicket)

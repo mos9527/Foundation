@@ -237,6 +237,20 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
         mInstanceHistoryHash = FNV1a64Combine(mInstanceHistoryHash, res.instancesHash);
     res.materialsHash = FNV1a64(tables.materials);
     res.lightsHash = FNV1a64(tables.lights);
+    // Moving local lights should not restart RELAX and FSR across the entire image.
+    // Keep the full lightsHash for uploads, TLAS and light BVH updates.
+    mLightHistoryHash = kFNV1a64OffsetBasis;
+    for (auto light : tables.lights)
+    {
+        auto type = GSLightTypeCPU(light);
+        if (type == kGSLightTypePoint || type == kGSLightTypeSpot ||
+            type == kGSLightTypeDisk || type == kGSLightTypeRect)
+        {
+            // Shape and size are in params, independent of the transformed basis.
+            light.position = light.direction = light.dpdu = light.dpdv = float3(0);
+        }
+        mLightHistoryHash = FNV1a64CombineBytes(mLightHistoryHash, &light, sizeof(light));
+    }
     res.instances = UploadTable(mInstanceBuffer, tables.instances, res.instancesHash,
                                 owner.mLastUpdateResult.instances, owner.mLastUpdateResult.instancesHash);
     res.materials = UploadTable(mMaterialBuffer, tables.materials, res.materialsHash,
@@ -341,7 +355,7 @@ void GPUScene::InvalidateGeometryHistory(GeometryHandle handle)
 
 uint64_t GPUScene::GetReprojectionHistoryKey() const
 {
-    return FNV1a64(mImpl->mInstanceHistoryHash, mLastUpdateResult.materialsHash, mLastUpdateResult.lightsHash,
+    return FNV1a64(mImpl->mInstanceHistoryHash, mLastUpdateResult.materialsHash, mImpl->mLightHistoryHash,
                    mLastUpdateResult.volumesHash, mImpl->mDynamicHistoryRevision);
 }
 
