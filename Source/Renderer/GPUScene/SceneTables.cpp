@@ -229,7 +229,7 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
             auto uvw = glm::transpose(glm::inverse(world));
             *rows++ = {uvw[0],         uvw[1],       uvw[2],           v.densityScale,       v.maxDensity,
                        v.albedo,       v.anisotropy, v.densityTexture, v.nextDensityTexture, v.frameBlend,
-                       v.emissionColor};
+                       v.emissionColor, v.selfShadowing};
         }
     }
     res.instancesHash = FNV1a64(tables.instances);

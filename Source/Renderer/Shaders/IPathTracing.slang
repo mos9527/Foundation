@@ -906,7 +906,8 @@ bool SampleVisibleSceneLight<S : ISampler>(
     float3 geometryNormal,
     LightSampleContext ctx,
     inout S rng,
-    out LightLiSample Li)
+    out LightLiSample Li,
+    uint skipVolume = ~0u)
 {
     Li = SampleSceneLight(ctx, rng.sample(), rng.sample(), rng.sample2D());
     if (Li.pdf <= EPS)
@@ -926,7 +927,7 @@ bool SampleVisibleSceneLight<S : ISampler>(
     uint samples = max(1u, globalParams.ptFogShadowSamples);
     float total = 0;
     for (uint i = 0; i < samples; ++i)
-        total += FogTransmittance(shadowOrigin, Li.wi, Li.dist, tracking);
+        total += FogTransmittance(shadowOrigin, Li.wi, Li.dist, skipVolume, tracking);
     Li.Li *= total / float(samples);
 #endif
 

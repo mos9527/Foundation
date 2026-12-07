@@ -354,11 +354,11 @@ float3 VisualizeTextureLOD(HitPayload payload, float2 uvDX, float2 uvDY)
 }
 
 #if PT_VOLUMES
-void AddFogDirectLighting<S : ISampler>(LightSampleContext ctx, float3 forward, float g, float3 beta,
+void AddFogDirectLighting<S : ISampler>(LightSampleContext ctx, float3 forward, float g, uint skipVolume, float3 beta,
                                         uint bounce, AOVCategory category, inout S rng, inout PathRadiance radiance)
 {
     LightLiSample light;
-    if (!SampleVisibleSceneLight(ctx.p(), float3(0), ctx, rng, light)) return;
+    if (!SampleVisibleSceneLight(ctx.p(), float3(0), ctx, rng, light, skipVolume)) return;
     float phase = FogPhase(dot(forward, light.wi), g);
     float mis = light.isDelta || bounce == globalParams.ptMaxBounces ? 1 : PowerHeuristic(1, light.pdf, 1, phase);
     AddRadianceByCategory(radiance, beta * phase * light.Li * mis, bounce, category, AOVCategory::Diffuse, true);
@@ -479,7 +479,9 @@ void PathTrace<S : ISampler>(uint2 pix, uint subSample, inout S rng)
                 float g = abs(volume.anisotropy) <= 0.001f ? 0 : volume.anisotropy;
                 if (bounce == 0) firstBounceCategory = AOVCategory::Diffuse;
                 lastLightCtx = LightSampleContext(p, float3(0), false);
-                AddFogDirectLighting(lastLightCtx, ray.Direction, g, beta, bounce, firstBounceCategory, rng, radiance);
+                uint skipVolume = volume.selfShadowing != 0 ? ~0u : medium;
+                AddFogDirectLighting(lastLightCtx, ray.Direction, g, skipVolume, beta, bounce, firstBounceCategory,
+                                     rng, radiance);
                 if (bounce == globalParams.ptMaxBounces || !ContinueAfterRussianRoulette(beta, etaScale, bounce, rng))
                     break;
                 float3 wi = SampleFogPhase(ray.Direction, g, rng.sample2D());

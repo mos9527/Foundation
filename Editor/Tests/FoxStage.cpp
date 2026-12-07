@@ -181,11 +181,30 @@ static void CheckProject(fs::path const& source, fs::path const& packages, fs::p
     DocumentHistory history;
     CHECK_MSG(LoadProjectDocument(doc.c_str(), scene, error, library, nullptr, std::atomic_bool{}), "{}", error);
     history.Reset(scene);
+    // Both original documents predate the optional selfShadowing field.
+    CHECK(scene.volumes.size() == 1 && !scene.volumes.front().medium.selfShadowing);
+    if (play == PlayTrail)
+    {
+        auto& mist = scene.volumes.front().medium;
+        mist.selfShadowing = true;
+        CHECK(history.Commit(scene, "Edit Volume", Fields(Section::Volumes)));
+        CHECK(ApplyPropertyEdit(scene, *history.Step(false), false));
+        history.Accept(false);
+        CHECK(!mist.selfShadowing);
+        CHECK(ApplyPropertyEdit(scene, *history.Step(true), true));
+        history.Accept(true);
+        CHECK(mist.selfShadowing);
+        CHECK_MSG(SaveDocumentFile(doc.c_str(), history.Current(), error, "Assets"), "{}", error);
+        SceneData reopened;
+        CHECK_MSG(LoadProjectDocument(doc.c_str(), reopened, error, library, nullptr, std::atomic_bool{}), "{}", error);
+        CHECK(reopened.volumes.front().medium.selfShadowing);
+    }
     CHECK_MSG(CookDesktopScene(cooked.c_str(), history.Current(), error, library.get()), "{}", error);
     auto result = play(history.Current(), packages, library.get());
     library.reset();
     fs::rename(root / "Assets", root / "Hidden");
     CHECK_MSG(LoadCookedScene(cooked.c_str(), packed, error), "{}", error);
+    CHECK(packed.volumes.front().medium.selfShadowing == (play == PlayTrail));
     history.Reset(packed);
     CHECK(result == play(history.Current(), packages, nullptr));
     fs::remove_all(root);

@@ -19,6 +19,8 @@ struct GSVolume
     float frameBlend = 0;
     float3 emissionColor = float3(0); // Isotropic radiance per unit optical depth, j(x) = sigma_t(x) * emissionColor.
     glm::mat4 localToWorld{1};
+    bool selfShadowing = false;
+    uint8_t reserved[3]{}; // Keep the byte-hashed scene table free of uninitialized padding.
 
     glm::mat4 TextureToWorld() const
     {
@@ -37,9 +39,10 @@ struct GSFogVolume
     uint32_t densityTexture, nextDensityTexture;
     float frameBlend;
     float3 emissionColor;
+    uint32_t selfShadowing;
 };
 #ifdef __cplusplus
-static_assert(sizeof(GSFogVolume) == 96);
+static_assert(sizeof(GSFogVolume) == 100);
 #else
 float3 FogCoordinates(GSFogVolume v, float4 world)
 {

@@ -204,6 +204,7 @@ namespace Editor::DocumentIO
                 auto& m = v.medium;
                 DOC_VALUES(m.boundsMin, m.boundsMax, m.maxDensity, m.densityScale, m.albedo, m.anisotropy,
                            m.emissionColor);
+                Extension(a, "selfShadowing", true, [&] { a(m.selfShadowing); });
                 break;
             }
         case Section::Cameras:

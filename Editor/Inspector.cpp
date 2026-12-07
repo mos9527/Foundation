@@ -1087,13 +1087,17 @@ namespace Editor
 
         void VolumeProperties(Workspace& w, SceneVolume& volume, Sections& sections)
         {
-            if (sections.Show("Volume", "medium density scattering albedo anisotropy phase emission radiance"))
+            if (sections.Show("Volume", "medium density scattering albedo anisotropy phase emission radiance self shadowing"))
             {
                 auto& m = volume.medium;
                 UI::Property("Density scale");
                 w.EditValue(
                     ImGui::DragFloat("##density", &m.densityScale, .01f, 0, 1e6f, "%.3f", ImGuiSliderFlags_AlwaysClamp),
                     "Edit Volume", Section::Volumes);
+                UI::Property("Self Shadowing");
+                w.EditValue(ImGui::Checkbox("##selfShadowing", &m.selfShadowing), "Edit Volume", Section::Volumes);
+                ImGui::SetItemTooltip("Attenuate direct light through this volume when shading its own fog. "
+                                      "Useful for dense clouds and smoke. Other shadow casters are unaffected.");
                 UI::Property("Scattering albedo");
                 w.EditValue(ImGui::ColorEdit3("##albedo", &m.albedo.x, ImGuiColorEditFlags_Float), "Edit Volume",
                             Section::Volumes);

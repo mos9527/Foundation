@@ -58,6 +58,18 @@ struct FogCandidates
     }
 };
 
+// A lone volume needs only the exact box test below. Avoid a TLAS query per light and march step.
+FogCandidates FogShadowCandidates(float3 origin, float3 direction, float tMax, uint skipVolume)
+{
+    FogCandidates candidates = FogCandidates(origin, direction, 0, tMax);
+    if (globalParams.volumes.count == 1)
+    {
+        candidates.mask = skipVolume == 0 ? 0u : 1u;
+        candidates.nextBase = 1;
+    }
+    return candidates;
+}
+
 bool FogInterval(GSFogVolume v, float3 origin, float3 dir, inout float t0, inout float t1)
 {
     if (v.densityScale <= 0 || v.maxDensity <= 0) return false;
@@ -120,13 +132,14 @@ uint SampleFogEvent(float3 origin, float3 dir, float tMin, inout float tEnd, ino
     return selected;
 }
 
-float FogTransmittance(float3 origin, float3 dir, float tMax, inout PCG rng)
+float FogTransmittance(float3 origin, float3 dir, float tMax, uint skipVolume, inout PCG rng)
 {
     float tr = 1;
-    FogCandidates candidates = FogCandidates(origin, dir, 0, tMax);
+    FogCandidates candidates = FogShadowCandidates(origin, dir, tMax, skipVolume);
     uint i;
     while (tr > 0 && candidates.next(i))
     {
+        if (i == skipVolume) continue;
         GSFogVolume v = LoadFog(i);
         float begin = 0, end = tMax;
         if (!FogInterval(v, origin, dir, begin, end)) continue;

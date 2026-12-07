@@ -26,7 +26,7 @@ SamplerState materialSampler;
 #define FOG_USE_TLAS FOG_RT_SHADOWS
 #include "IFogVolume.slang"
 
-float LightTransmittance(float3 p, LightLiSample light, bool geometryShadows, uint2 pixel)
+float LightTransmittance(float3 p, LightLiSample light, bool geometryShadows, uint2 pixel, uint skipVolume)
 {
 #if FOG_RT_SHADOWS
     if (geometryShadows && light.dist > 2 * EPS_TMin)
@@ -39,10 +39,11 @@ float LightTransmittance(float3 p, LightLiSample light, bool geometryShadows, ui
 #endif
     float opticalDepth = 0;
     uint steps = max(1u, globalParams.fogShadowSteps);
-    FogCandidates candidates = FogCandidates(p, light.wi, 0, light.dist);
+    FogCandidates candidates = FogShadowCandidates(p, light.wi, light.dist, skipVolume);
     uint i;
     while (candidates.next(i))
     {
+        if (i == skipVolume) continue;
         GSFogVolume v = LoadFog(i);
         float begin = 0, end = light.dist;
         if (!FogInterval(v, p, light.wi, begin, end)) continue;
@@ -53,7 +54,8 @@ float LightTransmittance(float3 p, LightLiSample light, bool geometryShadows, ui
     return exp(-opticalDepth);
 }
 
-float3 IncidentLighting(float3 p, float3 dir, float g, float3 ambient, uint stepIndex, uint2 pixel)
+float3 IncidentLighting(float3 p, float3 dir, float g, float3 ambient, uint stepIndex, uint2 pixel,
+                        uint skipVolume)
 {
     float3 lighting = ambient;
     LightSampleContext ctx = LightSampleContext(p, float3(0), false);
@@ -65,7 +67,7 @@ float3 IncidentLighting(float3 p, float3 dir, float g, float3 ambient, uint step
         if (light.pdf <= 0 || !any(light.Li > 0)) continue;
         bool shadows = GSLightHasFlag(emitter, uint(GSLightFlagsBits.UseShadow));
         lighting += light.Li / light.pdf * FogPhase(dot(dir, light.wi), g) *
-                    LightTransmittance(p, light, shadows, pixel);
+                    LightTransmittance(p, light, shadows, pixel, skipVolume);
     }
     return lighting;
 }
@@ -127,7 +129,8 @@ float4 MarchFog(uint2 pixel, float2 size)
             if (extinction <= 0) continue;
             sigmaT += extinction;
             source += extinction * v.emissionColor;
-            source += extinction * v.albedo * IncidentLighting(p, dir, v.anisotropy, ambient, k, pixel);
+            uint skipVolume = v.selfShadowing != 0 ? ~0u : i;
+            source += extinction * v.albedo * IncidentLighting(p, dir, v.anisotropy, ambient, k, pixel, skipVolume);
         }
         if (sigmaT == 0) continue;
         float stepTr = exp(-sigmaT * ds);

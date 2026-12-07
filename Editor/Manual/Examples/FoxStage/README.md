@@ -45,6 +45,8 @@ To tune the course, move a lantern along Z within the 18-metre dolly range. Keep
 
 Select **Brook mist** in Hierarchy to adjust the fog behind the trail. Under **Volume**, change **Density scale** for visibility or **Scattering albedo** for tint. The scene embeds an 8 × 16 × 16 density grid that thins toward the treetops and the near bank. The volume stays fixed as the camera moves.
 
+**Self Shadowing** is off by default for the mist. Turn it on to let the volume absorb direct light on its way to scattering points inside the same volume. This is most visible in dense smoke or clouds. Raster, Realtime PT and Progressive PT all support the setting. Geometry shadows, attenuation through other volumes and fog along the camera ray remain active either way.
+
 ## Build and test
 
 Copy the whole project with its `.meta` sidecars. Foundation rebuilds the local Library. With Editor and SceneCooker on your path, you can launch, import or cook from this folder.

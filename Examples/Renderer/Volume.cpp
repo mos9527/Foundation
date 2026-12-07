@@ -4,6 +4,7 @@
 // --nvdb=file-or-directory bakes float density on the CPU. --grid selects a grid, --bake-res caps the longest axis.
 // --capture=image.png renders offscreen. --mode=progressive|realtime|raster,
 // --samples is the capture target. Preview: --fog-scale=25 (1-100 percent), --view-steps, --shadow-steps.
+// --self-shadowing attenuates direct light inside each volume in all three modes.
 // Raster: --no-ray-shadows.
 // Progressive: --spp (per frame), --bounces, --fog-shadow-samples.
 // --emission scales a warm glow. --no-lights turns off the sun and environment. --albedo scales scattering (0..1).
@@ -404,6 +405,7 @@ int main(int argc, char** argv)
         }
     }
     CHECK(hasRT || IsRaster(mode));
+    volumes[0].selfShadowing = args["self-shadowing"];
     args("density", importedGrid ? 9.0f : 2.0f) >> volumes[0].densityScale;
     CHECK(volumes[0].densityScale >= 0 && std::isfinite(volumes[0].densityScale));
     uint32_t captureSamples = 64;
@@ -463,6 +465,8 @@ int main(int argc, char** argv)
         bool lightsChanged = Examples_Button(input, sceneLights ? "Turn scene lights off" : "Turn scene lights on");
         if (lightsChanged)
             sceneLights = !sceneLights;
+        if (Examples_Button(input, volumes[0].selfShadowing ? "Disable self shadowing" : "Enable self shadowing"))
+            volumes[0].selfShadowing = !volumes[0].selfShadowing;
         reset |= Examples_Slider(input, "Phase g", volumes[0].anisotropy, -0.9f, 0.9f, 0.05f, "");
         if (IsProgressivePT(mode))
         {
@@ -478,6 +482,7 @@ int main(int argc, char** argv)
         }
         volumes[1].densityScale = volumes[0].densityScale;
         volumes[1].anisotropy = volumes[0].anisotropy;
+        volumes[1].selfShadowing = volumes[0].selfShadowing;
         if (Examples_Button(input, blocker ? "Remove shadow blocker" : "Add shadow blocker"))
         {
             blocker = !blocker;
