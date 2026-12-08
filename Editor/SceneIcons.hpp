@@ -18,6 +18,7 @@ namespace Editor
         Disk,
         Rect,
         Curve,
+        Probe,
         Cloud // Font glyph
     };
 

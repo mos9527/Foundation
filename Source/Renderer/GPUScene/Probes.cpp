@@ -3,7 +3,7 @@
 #include <glm/gtc/packing.hpp>
 #include "Details.hpp"
 
-static_assert(sizeof(GSProbeVolume) == 56);
+static_assert(sizeof(GSProbeVolume) == 64);
 
 GPUScene::Result GPUScene::Upload(FProbeVolume const& source, ProbeVolumeHandle& handle)
 {
@@ -193,10 +193,14 @@ bool GPUScene::Details::PrepareProbes(GPUSceneTables const& tables, UpdateResult
         dynamic |= !v.transfer.empty();
         sun |= !v.sun.empty();
     }
-    res.probeHash = layout;
+    CHECK(tables.probeBlendDistances.empty() || tables.probeBlendDistances.size() == tables.probeVolumes.size());
+    res.probeHash = tables.probeBlendDistances.empty()
+        ? layout
+        : FNV1a64CombineBytes(layout, tables.probeBlendDistances.data(),
+                              tables.probeBlendDistances.size() * sizeof(float));
     if (dynamic)
     {
-        res.probeHash = FNV1a64CombineBytes(layout, &tables.lights[0], sizeof(GSLight));
+        res.probeHash = FNV1a64CombineBytes(res.probeHash, &tables.lights[0], sizeof(GSLight));
         res.probeHash = FNV1a64CombineBytes(res.probeHash, owner.mEnvSHCoeffs.data(), sizeof(owner.mEnvSHCoeffs));
         res.probeHash = FNV1a64Combine(res.probeHash, owner.HasEnvironmentMap());
         if (sun)
@@ -266,8 +270,8 @@ void GPUScene::Details::CommitProbes(GPUSceneTables const& tables, UpdateResult&
                 std::memcpy(data, a.data(), bytes);
                 return first;
             };
-            row = {g.lower, g.upper,         g.counts.x,       g.counts.y,          g.counts.z,
-                   {},      upload(v.cells), upload(v.bricks), upload(v.visibility)};
+            row = {g.lower, g.upper,         g.counts.x,       g.counts.y,          g.counts.z, {}, upload(v.children),
+                   0.f,     upload(v.cells), upload(v.bricks), upload(v.visibility)};
         }
         uint32_t n = uint32_t(v.probes.size());
         auto [data, first] = mProbes->AllocateMore(n);
@@ -278,6 +282,7 @@ void GPUScene::Details::CommitProbes(GPUSceneTables const& tables, UpdateResult&
             std::memcpy(data, resolved.data(), n * sizeof(FProbeSH));
             resolved = resolved.subspan(n);
         }
+        row.blendDistance = tables.probeBlendDistances.empty() ? 0.f : tables.probeBlendDistances[i];
         row.probes = {first, n};
         rows[i] = row;
     }

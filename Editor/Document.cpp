@@ -457,7 +457,7 @@ namespace Editor
             {
             case Section::Settings:
                 row.image = scene.environmentMap;
-                row.probes = scene.bakedProbes;
+                row.probes = scene.probeRegions;
                 break;
             case Section::Textures:
                 row.image = scene.textures[i].image;
@@ -516,7 +516,7 @@ namespace Editor
             {
             case Section::Settings:
                 scene.environmentMap = std::const_pointer_cast<FTexture>(row.image);
-                scene.bakedProbes = row.probes;
+                scene.probeRegions = row.probes;
                 break;
             case Section::Textures:
                 scene.textures[i].image = row.image;
@@ -605,7 +605,8 @@ namespace Editor
                 scene.components[c.index].timeline = {};
                 scene.components[c.index].mixer = {};
             }
-            if (c.section == Section::Settings) scene.bakedProbes = (forward ? c.after : c.before)->probes;
+            if (c.section == Section::Settings)
+                scene.probeRegions = (forward ? c.after : c.before)->probes;
             Transfer(reader, c.section, scene, c.index);
             CHECK(reader.Done());
         }

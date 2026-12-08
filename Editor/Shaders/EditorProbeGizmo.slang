@@ -9,7 +9,7 @@ uniform UBO globalParams;
 Texture2D<float> sceneDepth;
 ByteAddressBuffer volumes;
 ByteAddressBuffer probes;
-struct Settings { float2 extent; float radius; float pad; };
+struct Settings { float2 extent; float radius; float row; };
 [[vk::push_constant]] Settings pc;
 
 struct Vertex
@@ -68,8 +68,8 @@ float4 fragMain(Vertex v) : SV_Target
         float basis[9];
         SHEvalBasis9(mul(globalParams.inverseView, float4(n, 0)).xyz, basis);
         // The Editor publishes one active field. Its resolved SH changes with sky and sun relighting.
-        if (!globalParams.probeVolumes.count) discard;
-        GSProbeVolume volume = GSLoad<GSProbeVolume>(volumes, globalParams.probeVolumes.offset);
+        if (uint(pc.row) >= globalParams.probeVolumes.count) discard;
+        GSProbeVolume volume = GSLoad<GSProbeVolume>(volumes, globalParams.probeVolumes.offset + uint(pc.row));
         uint index = v.index & 0x7fffffffu;
         if (index >= volume.probes.count) discard;
         PackedSH sh = GSLoad<PackedSH>(probes, volume.probes.offset + index);

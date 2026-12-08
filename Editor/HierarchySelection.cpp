@@ -47,6 +47,13 @@ namespace Editor
         for (auto const& volume : scene.volumes)
             if (all || selection.ContainsNode(volume.node))
                 boxes[volume.node] += volume.Bounds(space(volume.node));
+        for (auto& region : scene.probeRegions)
+            if (region.node >= 0 && (all || selection.ContainsNode(region.node)))
+            {
+                auto box = world ? scene.ProbeWorldGrid(region) : region.grid;
+                boxes[region.node] += box.lower;
+                boxes[region.node] += box.upper;
+            }
         return boxes;
     }
 

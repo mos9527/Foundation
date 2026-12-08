@@ -165,12 +165,50 @@ namespace Editor
         std::span<const float> mask{}; // Compiled per clip channel. Empty means full coverage.
     };
 
+    // Authored bounds can diverge from the resident field until the next bake.
+    struct ProbeRegion
+    {
+        String name{"Scene"};
+        int node{-1}; // Local box on an owner node, or a legacy world-space field.
+        FProbeGrid grid{};
+        float spacing{2.f}, minimumSpacing{.22f}, blend{.5f};
+        int priority{}, levels{2};
+        uint32_t samples{4096}, bounces{4}, maxProbes{32768};
+        bool visibility{true}, adaptiveSampling{true}, filter{true}, relight{};
+        float sunHalfArc{};
+        SharedPtr<const FProbeVolume> field;
+        bool operator==(ProbeRegion const&) const = default;
+        void UpdateGrid()
+        {
+            if (spacing > 0)
+                grid.SetSpacing(spacing);
+        }
+        int Depth() const
+        {
+            if (!spacing)
+                return levels; // A legacy grid has explicit counts.
+            int depth = 0;
+            for (float size = spacing / 3; depth < levels && size >= minimumSpacing; size /= 3)
+                ++depth;
+            return depth;
+        }
+        void Adopt(FProbeVolume const& volume);
+    };
+
     struct SceneData : Asset::SceneContents
     {
         String assetFolder; // Relative to the project document. Empty for portable loose documents.
         String environmentAsset;
-        SharedPtr<const FProbeVolume> bakedProbes;
+        std::vector<ProbeRegion> probeRegions;
         String probeIssue;
+        int ProbeIndex(int node) const;
+        bool ProbeOnly(int node) const;
+        void CreateProbeOwner(ProbeRegion& region);
+        FProbeGrid ProbeWorldGrid(ProbeRegion const& region) const;
+        bool SetProbeWorldGrid(ProbeRegion& region, FProbeGrid grid) const;
+        bool ProbeGridMatches(ProbeRegion const& region) const;
+        bool ProbeVisible(ProbeRegion const& region) const;
+        String const& ProbeName(ProbeRegion const& region) const;
         uint64_t ProbeSourceHash(FProbeVolume const& volume) const;
         Vector<uint32_t> ProbeContributors() const;
         void Schedule(float seconds, int soloClip, std::vector<ClipSample>& samples) const;
@@ -240,7 +278,8 @@ namespace Editor
         Scene(RHIDevice* device, JobSystem* jobs);
         void Commit();
         UniquePtr<GPUScene> gpu;
-        ProbeVolumeHandle probeVolume{};
+        Vector<ProbeVolumeHandle> probeHandles{GLOBAL_ALLOC};
+        Vector<float> probeBlends{GLOBAL_ALLOC};
         Map<int, TextureHandle> matcaps{GLOBAL_ALLOC}, viewLUTs{GLOBAL_ALLOC};
         Vector<TextureHandle> textureHandles{GLOBAL_ALLOC};
         Vector<int> volumeNodes{GLOBAL_ALLOC}; // Same row order as the committed GPU volume table.

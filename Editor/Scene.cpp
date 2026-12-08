@@ -25,8 +25,19 @@ namespace Editor
                 return false;
             ++insert;
         }
-        if (nodes.empty() && parent < 0 && !bakedProbes)
-            bakedProbes = std::move(other.bakedProbes);
+        if (probeRegions.size() + other.probeRegions.size() > 64)
+            return false;
+        if (nodes.empty() && parent < 0)
+            probeIssue = std::move(other.probeIssue);
+        for (auto& region : other.probeRegions)
+        {
+            if (region.node >= 0)
+                region.node += int(nodes.size());
+            // A merged scene has different contributors and needs its own bake.
+            if (!nodes.empty() || parent >= 0)
+                region.field.reset();
+            probeRegions.push_back(std::move(region));
+        }
         const int nodeBase = int(nodes.size()), skinBase = int(skins.size()), clipBase = int(clips.size());
         const int materialBase = int(materials.size());
         const uint32_t meshBase = uint32_t(meshes.size());
@@ -189,6 +200,7 @@ namespace Editor
 
         // Keep node IDs stable. Surviving skins can still use a removed joint's last world transform.
         std::erase_if(order, [&](int i) { return removed[i]; });
+        std::erase_if(probeRegions, [&](auto& region) { return region.node >= 0 && removed[region.node]; });
         auto removedNode = [&](auto const& item) { return removed[item.node]; };
         if (!components.empty())
         {
@@ -793,6 +805,116 @@ namespace Editor
         return true;
     }
 
+    int SceneData::ProbeIndex(int node) const
+    {
+        if (node >= 0)
+            for (size_t i = 0; i < probeRegions.size(); ++i)
+                if (probeRegions[i].node == node)
+                    return int(i);
+        return -1;
+    }
+
+    bool SceneData::ProbeOnly(int node) const
+    {
+        if (ProbeIndex(node) < 0)
+            return false;
+        auto owned = [node](auto& item) { return item.node == node; };
+        return !nodes[node].joint && std::ranges::none_of(instances, owned) && std::ranges::none_of(lights, owned) &&
+            std::ranges::none_of(cameras, owned) && std::ranges::none_of(volumes, owned) &&
+            std::ranges::none_of(components, [&](auto& c) { return c.owner == nodes[node].documentID; }) &&
+            std::ranges::none_of(order, [&](int i) { return nodes[i].parent == node; });
+    }
+
+    void SceneData::CreateProbeOwner(ProbeRegion& region)
+    {
+        // Preserve the exact world bounds of existing bakes. The node pivot is
+        // the box center, so scaling and the standard transform handles use it.
+        region.node = int(nodes.size());
+        nodes.push_back({.name = region.name, .origin = .5f * (region.grid.lower + region.grid.upper)});
+        order.push_back(region.node);
+    }
+
+    String const& SceneData::ProbeName(ProbeRegion const& region) const
+    {
+        return region.node < 0 ? region.name : nodes[region.node].name;
+    }
+
+    bool SceneData::ProbeVisible(ProbeRegion const& region) const
+    {
+        return region.node < 0 || nodes[region.node].visible;
+    }
+
+    // Use authored transforms so preview playback cannot move the bake or change
+    // its cook key. A parent can move the child's pivot, but the axes stay world aligned.
+    static void ProbePlacement(SceneData const& scene, int node, float3& offset, float3& scale)
+    {
+        offset = float3(0);
+        scale = float3(1);
+        if (node < 0)
+            return;
+        auto& owner = scene.nodes[node];
+        auto pivot = owner.origin;
+        auto center = float3(owner.rest.Matrix() * float4(pivot, 1));
+        scale = abs(owner.rest.scale);
+        for (int i = owner.parent; i >= 0; i = scene.nodes[i].parent)
+        {
+            auto& parent = scene.nodes[i];
+            center = float3(parent.rest.Matrix() * float4(center, 1));
+            scale *= abs(parent.rest.scale);
+        }
+        offset = center - scale * pivot;
+    }
+
+    FProbeGrid SceneData::ProbeWorldGrid(ProbeRegion const& region) const
+    {
+        auto grid = region.grid;
+        float3 offset, scale;
+        ProbePlacement(*this, region.node, offset, scale);
+        grid.lower = offset + grid.lower * scale;
+        grid.upper = offset + grid.upper * scale;
+        if (region.spacing > 0)
+            grid.SetSpacing(region.spacing);
+        return grid;
+    }
+
+    bool SceneData::SetProbeWorldGrid(ProbeRegion& region, FProbeGrid grid) const
+    {
+        float3 offset, scale;
+        ProbePlacement(*this, region.node, offset, scale);
+        if (any(lessThan(scale, float3(1e-7f))))
+            return false;
+        grid.lower = (grid.lower - offset) / scale;
+        grid.upper = (grid.upper - offset) / scale;
+        region.grid = grid;
+        region.UpdateGrid();
+        return true;
+    }
+
+    bool SceneData::ProbeGridMatches(ProbeRegion const& region) const
+    {
+        if (!region.field)
+            return false;
+        auto grid = ProbeWorldGrid(region);
+        auto& baked = region.field->grid;
+        return grid.counts == baked.counts && all(lessThanEqual(abs(grid.lower - baked.lower), float3(1e-5f))) &&
+            all(lessThanEqual(abs(grid.upper - baked.upper), float3(1e-5f)));
+    }
+
+    void ProbeRegion::Adopt(FProbeVolume const& v)
+    {
+        grid = v.grid;
+        spacing = 0;
+        samples = v.paths ? v.paths : 4096;
+        bounces = v.bounces;
+        levels = (v.bakeOptions & 8) ? 2 : (v.bakeOptions & 1) ? 1 : 0;
+        adaptiveSampling = (v.bakeOptions & 2) != 0;
+        filter = (v.bakeOptions & 4) != 0;
+        maxProbes = v.bakeOptions >> 8;
+        visibility = !v.visibility.empty();
+        relight = !v.transfer.empty();
+        sunHalfArc = degrees(v.sunHalfArc);
+    }
+
     Vector<uint32_t> SceneData::ProbeContributors() const
     {
         Vector<uint32_t> mask(GLOBAL_ALLOC);
@@ -932,9 +1054,9 @@ namespace Editor
         };
         auto count = uint32_t(std::count_if(volumes.begin(), volumes.end(), visibleVolume));
         auto t = gpu->BeginScene(uint32_t(instanceNodes.size()), uint32_t(materials.size()), lightCount, true, count,
-                                 probeVolume.IsValid() ? 1u : 0u);
-        if (probeVolume.IsValid())
-            t.probeVolumes[0] = probeVolume;
+                                 uint32_t(probeHandles.size()));
+        std::copy(probeHandles.begin(), probeHandles.end(), t.probeVolumes.begin());
+        t.probeBlendDistances = probeBlends;
         volumeNodes.clear();
         for (auto const& volume : volumes)
         {

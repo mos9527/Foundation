@@ -102,8 +102,11 @@ namespace Editor
                 }
                 ImGui::EndDisabled();
                 if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                    ImGui::SetTooltip("%s", busy ? "Cancel probe bake" : workspace.CanBakeProbes()
-                        ? "Bake diffuse probes with the current settings" : "Open probe settings to check bake requirements");
+                    ImGui::SetTooltip("%s",
+                                      busy ? "Cancel probe bake"
+                                          : workspace.CanBakeProbes()
+                                          ? "Bake the selected probe volume"
+                                          : "Open probe settings to check bake requirements");
                 if (ImGui::Button(PSI_COG "##ProbeSettings", {side, side}))
                 {
                     workspace.showProbes = true;
@@ -336,6 +339,8 @@ namespace Editor
         }
         else
         {
+            if (int probe = scene->ProbeIndex(selection.PrimaryNode()); probe >= 0)
+                selectedProbe = size_t(probe);
             Inspect(selection.PrimaryNode() >= 0 ? PropertiesTab::Object : PropertiesTab::Render);
             if (frame && selection.PrimaryNode() >= 0)
                 FrameSelected();
@@ -596,7 +601,8 @@ namespace Editor
                     DeleteSelected();
                 if (ImGui::IsKeyPressed(ImGuiKey_G))
                     operation = 0;
-                if (ImGui::IsKeyPressed(ImGuiKey_R))
+                if (ImGui::IsKeyPressed(ImGuiKey_R) &&
+                    (!scene || selection.MultipleNodes() || !scene->ProbeOnly(selection.PrimaryNode())))
                     operation = 1;
                 if (ImGui::IsKeyPressed(ImGuiKey_Q))
                     operation = 2;
@@ -1323,6 +1329,9 @@ namespace Editor
         bool overGizmo = DrawNavigation(i, p, avail) || draggingFocus;
         bool overFocusControl = false;
         const int selected = selection.PrimaryNode();
+        bool probeOnly = !selection.MultipleNodes() && scene->ProbeOnly(selected);
+        if (probeOnly && operation == 1)
+            operation = 0;
         auto camera = v.FocusGuideCamera(*scene, selected, editingLens);
         if (!camera && editingLens)
             camera = v.FocusGuideCamera(*scene, selected);
@@ -1381,7 +1390,9 @@ namespace Editor
             };
             tool(-1, PSI_SCREENSHOT, "Select");
             tool(0, PSI_MOVE, "Move (G) - hold Ctrl for 1-unit steps");
+            ImGui::BeginDisabled(probeOnly);
             tool(1, PSI_UNDO, "Rotate (R) - hold Ctrl for 15-degree steps");
+            ImGui::EndDisabled();
             tool(2, PSI_RESIZE_FULL, "Scale (Q) - hold Ctrl for 0.1 steps");
             ImGui::SetCursorScreenPos(resume);
         }
@@ -1569,7 +1580,7 @@ namespace Editor
             ImGui::SameLine();
             ImGui::Text("%u spp", v.ubo.accumulatedFrames);
         }
-        if (activeProbes && v.pipeline == Pipeline::Raster)
+        if (!publishedProbes.empty() && v.pipeline == Pipeline::Raster)
             DrawProbeStatus(i);
     }
     void Workspace::Focus(int i)

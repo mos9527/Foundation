@@ -66,7 +66,7 @@ namespace Editor
     {
         auto* draw = ImGui::GetWindowDrawList();
         auto& node = scene->nodes[arc.node];
-        auto& field = *activeProbes;
+        auto& field = *SelectedProbe().field;
         auto center = arc.center;
         const float radius = UI::Pixels(94);
         const ImU32 shadow = IM_COL32(24, 19, 12, 200);
@@ -183,7 +183,7 @@ namespace Editor
         view.lightGizmos.clear();
         const float2 renderScale{float(view.displayExtent.x) / size.x, float(view.displayExtent.y) / size.y};
         view.gizmoLineWidth = renderScale.y;
-        if (!showLights && !showCameras && !showVolumes && !objectPicker.Active())
+        if (!showLights && !showCameras && !showVolumes && !showProbeBounds && !objectPicker.Active())
             return -1;
         auto* draw = ImGui::GetWindowDrawList();
         const auto projection = view.ubo.cameraProjection;
@@ -251,7 +251,7 @@ namespace Editor
                 }
             };
             float3 x = float3(n.world[0]), y = float3(n.world[1]), z = -normalize(float3(n.world[2]));
-            if (type == kGSLightTypeDirectional && activeProbes && !activeProbes->sun.empty() &&
+            if (type == kGSLightTypeDirectional && SelectedProbe().field && !SelectedProbe().field->sun.empty() &&
                 !scene->gpu->ProbeSunUnavailable() && length(float3(n.world[2])) > 0 &&
                 (highlighted || showProbeBounds || showProbeSpheres || showProbeBricks))
                 sun = {entry.node, screen};
@@ -301,7 +301,7 @@ namespace Editor
                 closest = depth;
             }
         }
-        auto drawEdge = [&](float3 a, float3 b, float depth, int node, bool highlight)
+        auto drawEdge = [&](float3 a, float3 b, float depth, int node, bool highlight, bool drawLine = true)
         {
             if (IsMatrixProjection(projection))
             {
@@ -320,7 +320,8 @@ namespace Editor
                 (projection == uint32_t(CameraProjection::Panoramic) && std::abs(p.x - q.x) > size.x * .5f))
                 return;
             auto color = ImGui::GetColorU32(highlight ? ImGuiCol_CheckMark : ImGuiCol_Text);
-            draw->AddLine(p, q, color, UI::Pixels(highlight ? 2.f : 1.f));
+            if (drawLine)
+                draw->AddLine(p, q, color, UI::Pixels(highlight ? 2.f : 1.f));
             if (node >= 0 && hovered && depth < closest)
             {
                 auto mouse = ImGui::GetIO().MousePos;
@@ -333,6 +334,26 @@ namespace Editor
                 }
             }
         };
+        // Use the existing viewport selection path. ProbeGizmos draws the depth-tested lines.
+        if (showProbeBounds && hovered)
+            for (auto& region : scene->probeRegions)
+            {
+                if (region.node < 0 || !scene->ProbeVisible(region))
+                    continue;
+                auto grid = scene->ProbeWorldGrid(region);
+                for (int axis = 0; axis < 3; ++axis)
+                    for (int k = 0; k < 4; ++k)
+                    {
+                        float3 p = grid.lower;
+                        for (int j = 0; j < 2; ++j)
+                            if (k & (1 << j))
+                                p[(axis + j + 1) % 3] = grid.upper[(axis + j + 1) % 3];
+                        auto q = p;
+                        q[axis] = grid.upper[axis];
+                        drawEdge(float3(view.ubo.view * float4(p, 1)), float3(view.ubo.view * float4(q, 1)),
+                                 distance(.5f * (p + q), float3(view.ubo.camPosition)), region.node, false, false);
+                    }
+            }
         if (showVolumes)
             for (auto const& volume : scene->volumes)
             {

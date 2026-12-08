@@ -75,6 +75,7 @@ struct ProbeBake::State
     Vector<Estimate> pilot{GLOBAL_ALLOC};
     Vector<float3> pilotBlock{GLOBAL_ALLOC};
     uint32_t budget{}, cursor{}, groups{}, columns{}, begin{}, end{};
+    uint32_t secondStart{~0u};
     uint64_t traced{};
     float3 step{};
     float range{}, clearance{};
@@ -108,7 +109,7 @@ struct ProbeBake::State
         }
         bool inside = back > 32;
         v.range = inside ? 0.f : range;
-        float radius = clearance * (id < asset.grid.Size() ? 1.f : 1.f / 3);
+        float radius = clearance / (id < asset.grid.Size() ? 1.f : id < secondStart ? 3.f : 9.f);
         if (retry || (!inside && nearFront >= radius))
             return;
         float3 delta = inside ? Direction(backDir) * (nearBack + radius) : -Direction(frontDir) * (radius - nearFront);
@@ -120,7 +121,7 @@ struct ProbeBake::State
         moved.push_back(id);
     }
 
-    void Subdivide()
+    void Subdivide(bool nested)
     {
         auto n = asset.grid.counts, dims = n - 1u;
         struct Candidate
@@ -129,15 +130,33 @@ struct ProbeBake::State
             uint32_t cell;
         };
         Vector<Candidate> candidates(GLOBAL_ALLOC);
-        for (uint32_t i = 0; i < asset.cells.size(); i++)
+        // Child cells are sparse. Map each parent brick back to the global lattice
+        // so adjacent parents also share the probes on their common face.
+        Vector<uint3> parents(GLOBAL_ALLOC);
+        auto& cells = nested ? asset.children : asset.cells;
+        if (nested)
         {
-            auto p = Coord(i, dims);
+            parents.resize(asset.bricks.size());
+            for (uint32_t i = 0; i < asset.cells.size(); ++i)
+                if (asset.cells[i] != ~0u)
+                    parents[asset.cells[i]] = Coord(i, dims);
+            cells.assign(parents.size() * 27, ~0u);
+        }
+        const uint32_t scale = nested ? 3 : 1;
+        auto cornerID = [&](uint32_t i, uint3 corner)
+        {
+            if (!nested)
+                return Index(Coord(i, dims) + corner, n);
+            return asset.bricks[i / 27].index[Index(Coord(i % 27, uint3(3)) + corner, uint3(4))];
+        };
+        for (uint32_t i = 0; i < cells.size(); i++)
+        {
             float lo = 1, hi = 0, score = 0;
             float3 predicted(0), uncertainty(0);
             for (uint32_t k = 0; k < 8; k++)
             {
                 auto corner = Coord(k, uint3(2));
-                auto id = Index(p + corner, n);
+                auto id = cornerID(i, corner);
                 auto& v = asset.visibility[id];
                 if (!pilot.empty())
                 {
@@ -159,7 +178,7 @@ struct ProbeBake::State
                 {
                     float3 axis(0);
                     axis[a] = corner[a] ? -1.f : 1.f;
-                    score = std::max(score, 1 - Distance(v, axis) / step[a]);
+                    score = std::max(score, 1 - Distance(v, axis) * scale / step[a]);
                 }
             }
             // Compare a held-out center estimate to trilinear reconstruction. Subtract
@@ -178,24 +197,28 @@ struct ProbeBake::State
         std::sort(candidates.begin(), candidates.end(),
                   [](auto a, auto b) { return a.score == b.score ? a.cell < b.cell : a.score > b.score; });
         HashMap<uint32_t, uint32_t> shared(GLOBAL_ALLOC);
-        uint3 fine = dims * 3u + 1u;
+        uint3 fine = dims * (scale * 3u) + 1u;
+        // Leave room for local detail after the first visibility pass.
+        uint32_t cap = budget;
+        if (!nested && (asset.bakeOptions & 8u) && budget >= asset.grid.Size() + 112)
+            cap -= (budget - asset.grid.Size()) / 2;
         for (auto c : candidates)
         {
-            if (positions.size() + 56 > budget)
+            if (positions.size() + 56 > cap)
                 break;
-            uint3 p = Coord(c.cell, dims);
-            asset.cells[c.cell] = uint32_t(asset.bricks.size());
+            uint3 p = nested ? parents[c.cell / 27] * 3u + Coord(c.cell % 27, uint3(3)) : Coord(c.cell, dims);
+            cells[c.cell] = uint32_t(asset.bricks.size());
             auto& b = asset.bricks.emplace_back();
             for (uint32_t j = 0; j < 64; j++)
             {
                 uint3 q = p * 3u + Coord(j, uint3(4));
                 if (q % 3u == uint3(0))
-                    b.index[j] = Index(q / 3u, n);
+                    b.index[j] = cornerID(c.cell, Coord(j, uint3(4)) / 3u);
                 else
                 {
                     auto [it, added] = shared.emplace(Index(q, fine), uint32_t(positions.size()));
                     if (added)
-                        positions.push_back(asset.grid.lower + (float3(q) / 3.f + .5f) * step);
+                        positions.push_back(asset.grid.lower + (float3(q) / (3.f * scale) + .5f) * step);
                     b.index[j] = it->second;
                 }
             }
@@ -274,11 +297,25 @@ struct ProbeBake::State
                 batch = beforePilot;
                 positions.resize(asset.grid.Size());
             }
-            Subdivide();
+            Subdivide(false);
             pilot = Vector<Estimate>(GLOBAL_ALLOC);
             pilotBlock = Vector<float3>(GLOBAL_ALLOC);
             work.clear();
             for (uint32_t i = asset.grid.Size(); i < positions.size(); i++)
+                work.push_back(i);
+            if (!work.empty())
+            {
+                stage = Fine;
+                return;
+            }
+        }
+        if ((stage == Fine || stage == MoveFine) && (asset.bakeOptions & 8u) && secondStart == ~0u &&
+            positions.size() + 56 <= budget)
+        {
+            secondStart = uint32_t(positions.size());
+            Subdivide(true);
+            work.clear();
+            for (uint32_t i = secondStart; i < positions.size(); ++i)
                 work.push_back(i);
             if (!work.empty())
             {
@@ -320,13 +357,14 @@ struct ProbeBake::State
         // A symmetric one-ring pass. Never borrow across a blocked edge or a large DC jump.
         auto src = asset.probes;
         auto n = asset.grid.counts;
+        const uint32_t scale = asset.children.empty() ? 3u : 9u;
         Vector<uint3> lattice(positions.size(), GLOBAL_ALLOC);
         HashMap<uint32_t, uint32_t> lookup(GLOBAL_ALLOC);
         for (uint32_t i = 0; i < positions.size(); i++)
         {
             auto& v = asset.visibility[i];
-            lattice[i] = uint3(round(((positions[i] - v.offset - asset.grid.lower) / step - .5f) * 3.f));
-            lookup.emplace(Index(lattice[i], n * 3u), i);
+            lattice[i] = uint3(round(((positions[i] - v.offset - asset.grid.lower) / step - .5f) * float(scale)));
+            lookup.emplace(Index(lattice[i], n * scale), i);
         }
         for (uint32_t i = 0; i < positions.size(); i++)
         {
@@ -339,12 +377,12 @@ struct ProbeBake::State
                 for (int dir : {-1, 1})
                 {
                     auto q = int3(lattice[i]);
-                    for (int d = 1; d <= 3; d++)
+                    for (uint32_t d = 1; d <= scale; d++)
                     {
                         q[axis] += dir;
-                        if (q[axis] < 0 || q[axis] >= int(n[axis] * 3))
+                        if (q[axis] < 0 || q[axis] >= int(n[axis] * scale))
                             break;
-                        auto it = lookup.find(Index(uint3(q), n * 3u));
+                        auto it = lookup.find(Index(uint3(q), n * scale));
                         if (it == lookup.end())
                             continue;
                         uint32_t j = it->second;
@@ -386,7 +424,8 @@ bool ProbeBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& cac
         return false;
     }
     if (!count || !scene.GetLightCount() || !input.grid.Size() || !input.samples || input.samples > (1u << 20) ||
-        !input.batchSize || input.batchSize > 64 || input.bounces > 16 ||
+        (input.adaptive && (input.subdivisionLevels < 1 || input.subdivisionLevels > 2)) || !input.batchSize ||
+        input.batchSize > 64 || input.bounces > 16 ||
         (!input.contributors.empty() && input.contributors.size() != count))
     {
         error = "Invalid probe grid, sample budget or scene contributors.";
@@ -404,7 +443,7 @@ bool ProbeBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& cac
     v.paths = input.samples;
     v.bounces = input.bounces;
     v.bakeOptions = (input.adaptive ? 1u : 0u) | (input.adaptiveSampling ? 2u : 0u) | (input.filter ? 4u : 0u) |
-        (std::min(input.maxProbes, 1u << 20) << 8);
+        (input.adaptive && input.subdivisionLevels == 2 ? 8u : 0u) | (std::min(input.maxProbes, 1u << 20) << 8);
     uint32_t base = v.grid.Size();
     s.budget = input.adaptive ? std::min(1u << 20, input.maxProbes ? input.maxProbes : base * 4) : base;
     if (s.budget < base || !(input.sunHalfArc >= 0 && input.sunHalfArc < 180) || (input.sunHalfArc && !input.relight))
@@ -656,6 +695,8 @@ float ProbeBake::Progress() const
         float stageFraction = float(s.cursor) / s.work.size();
         if (s.stage == State::Pilot)
             stageFraction = (s.batch.firstSample + stageFraction * s.batch.batchSize) / 256.f;
+        if ((s.asset.bakeOptions & 8u) && s.stage >= State::Fine)
+            return .06f + .01f * (float(s.stage - State::Fine) + (s.secondStart == ~0u ? 0.f : 2.f) + stageFraction);
         return .02f * (float(s.stage) + stageFraction);
     }
     float f = (s.begin + (s.end - s.begin) * (float(s.batch.firstSample) / settings.samples)) / s.positions.size();

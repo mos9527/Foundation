@@ -11,6 +11,7 @@ struct ProbeBakeSettings
     // One entry per committed instance. Empty selects static mesh geometry.
     Span<const uint32_t> contributors{};
     bool visibility{}, adaptive{}, adaptiveSampling{}, filter{}, relight{};
+    uint32_t subdivisionLevels{1}; // Adaptive layouts support one or two 3x steps.
     uint32_t maxProbes{}; // Zero allows up to four times the base count.
     float sunHalfArc{}; // Degrees either side of the single directional light, zero keeps it fixed.
 };

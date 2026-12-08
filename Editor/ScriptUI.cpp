@@ -462,6 +462,11 @@ namespace Editor
                 scene->components.push_back(std::move(c));
                 history.Commit(*scene, "Add Component", Fields(Section::Components));
             };
+            int node = selection.PrimaryNode();
+            if (ImGui::MenuItem("Probe Volume", nullptr, false,
+                                node >= 0 && scene->ProbeIndex(node) < 0 && scene->probeRegions.size() < 64 &&
+                                    !probeBake.Active() && !requestProbeBake))
+                AddProbeVolume(node);
             if (ImGui::MenuItem("Animator", nullptr, false, !animator))
                 attach(AnimatorComponent());
             auto binding = scene->DefaultArmature(owner);

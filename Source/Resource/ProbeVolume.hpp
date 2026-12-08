@@ -16,8 +16,11 @@ struct FProbeGrid
     float3 lower{}, upper{};
     uint3 counts{4};
     [[nodiscard]] uint32_t Size() const;
+    bool operator==(FProbeGrid const&) const = default;
+    // Round up so the actual spacing never exceeds the requested world-space size.
+    void SetSpacing(float meters);
 };
-// One subdivision level. Neighboring bricks share indices on a 3x finer lattice.
+// Each subdivision divides a cell into 3 x 3 x 3 cells. Neighboring bricks share indices on a 3x finer lattice.
 struct FProbeBrick
 {
     uint32_t index[64]{};
@@ -42,6 +45,7 @@ struct FProbeVolume
     FProbeGrid grid{};
     Vector<FProbeSH> probes{GLOBAL_ALLOC};
     Vector<uint32_t> cells{GLOBAL_ALLOC}; // X fastest, ~0u means coarse.
+    Vector<uint32_t> children{GLOBAL_ALLOC}; // Optional, 27 child indices per first-level brick.
     Vector<FProbeBrick> bricks{GLOBAL_ALLOC};
     Vector<FProbeVisibility> visibility{GLOBAL_ALLOC};
     Vector<FProbeTransfer> transfer{GLOBAL_ALLOC};
@@ -49,7 +53,8 @@ struct FProbeVolume
     float3 sunCenter{}, sunTangent{};
     float sunHalfArc{}; // Radians. Five equally spaced samples along this great circle.
     uint32_t paths{}, bounces{};
-    uint32_t bakeOptions{}; // Bits 0..2 adaptive layout, adaptive samples, filtering. Probe cap in bits 8..28.
+    uint32_t
+        bakeOptions{}; // Bits 0..3 adaptive layout, adaptive samples, filtering, second level. Probe cap in bits 8..28.
     uint64_t sourceHash{};
     // World-space light travel directions. Angles are radians from the middle response.
     [[nodiscard]] float ProjectSunAngle(float3 direction) const;

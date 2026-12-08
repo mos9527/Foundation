@@ -40,7 +40,7 @@ namespace Editor
                     return;
                 g->CmdSetPipeline(p, cmd);
                 g->CmdSetPushConstant(p, cmd, RHIShaderStageBits::Vertex | RHIShaderStageBits::Fragment, 0,
-                                      float4(displayExtent.x, displayExtent.y, probeRadius, 0));
+                                      float4(displayExtent.x, displayExtent.y, probeRadius, float(probeRow)));
                 DrawGizmoQuads(p, g, cmd, probeMarkers, probeUploads);
             });
     }
@@ -81,10 +81,10 @@ namespace Editor
                 }
                 view.probeMarkers.push_back({p, v && !v->range ? ~0u : id});
             };
-            auto line = [&](float3 p, int axis, ImU32 color)
+            auto line = [&](float3 p, int axis, ImU32 color, float scale = 1.f)
             {
                 auto end = p;
-                end[axis] += step[axis];
+                end[axis] += step[axis] * scale;
                 float3 d = clamp(eye, p, end) - eye;
                 if (dot(d, d) > limit)
                     return;
@@ -126,6 +126,29 @@ namespace Editor
                 auto brick = brickAt(c);
                 if (brick == ~0u)
                     continue;
+                if (!field.children.empty())
+                    for (uint32_t sub = 0; sub < 27; ++sub)
+                    {
+                        auto child = field.children[brick * 27 + sub];
+                        if (child == ~0u)
+                            continue;
+                        auto start = p + float3(sub % 3, sub / 3 % 3, sub / 9) * (step / 3.f);
+                        for (uint32_t k = 0; k < 64; ++k)
+                        {
+                            uint3 corner(k % 4, k / 4 % 4, k / 16);
+                            auto point = start + float3(corner) * (step / 9.f);
+                            auto id = field.bricks[child].index[k];
+                            if (spheres && id >= base && !seen[id - base])
+                            {
+                                seen[id - base] = 1;
+                                marker(id, point);
+                            }
+                            if (bricks)
+                                for (int a = 0; a < 3; ++a)
+                                    if (!corner[a] && (corner[(a + 1) % 3] % 3 || corner[(a + 2) % 3] % 3))
+                                        line(point, a, IM_COL32(65, 242, 144, 150), 1.f / 3);
+                        }
+                    }
                 if (spheres)
                     for (uint32_t k = 0; k < 64; ++k)
                     {
@@ -170,20 +193,25 @@ namespace Editor
     {
         auto& view = views.at(index);
         view.probeMarkers.clear();
-        if (activeProbes && (showProbeSpheres || showProbeBricks))
+        auto& region = SelectedProbe();
+        auto& activeProbes = region.field;
+        auto row = std::ranges::find_if(publishedProbes, [&](auto& p) { return p.field == activeProbes; });
+        if (scene->ProbeVisible(region) && row != publishedProbes.end() && (showProbeSpheres || showProbeBricks))
         {
+            view.probeRow = uint32_t(row - publishedProbes.begin());
             view.probeRadius = UI::Pixels(probeRadius) * view.displayExtent.y / size.y;
             DrawField(view, *activeProbes, showProbeSpheres, showProbeBricks, probeDistance);
         }
 
-        auto& grid = probeSettings.grid;
-        if (showProbeBounds && grid.lower == float3(0) && grid.upper == float3(0))
+        bool bounds = showProbeBounds || (region.node >= 0 && selection.ContainsNode(region.node));
+        if (bounds && region.grid.lower == float3(0) && region.grid.upper == float3(0))
             FitProbeGrid();
+        auto grid = scene->ProbeWorldGrid(region);
         auto& drag = probeDrag;
         auto& io = ImGui::GetIO();
         const auto id = ImGui::GetID("##probeFace");
-        const bool editable = showProbeBounds && IsMatrixProjection(view.ubo.cameraProjection) && !game && !still &&
-            !probeBake.Active() && !requestProbeBake && loads.empty() && !objectPicker.Active() &&
+        const bool editable = bounds && scene->ProbeVisible(region) && IsMatrixProjection(view.ubo.cameraProjection) &&
+            !game && !still && !probeBake.Active() && !requestProbeBake && loads.empty() && !objectPicker.Active() &&
             view.drag == ViewportDrag::None;
         bool captured = drag.view == index;
         if (captured)
@@ -207,12 +235,35 @@ namespace Editor
             {
                 if (ImGui::GetActiveID() == id)
                     ImGui::ClearActiveID();
+                if (scene->SetProbeWorldGrid(region, grid) && !cancel && value != drag.start)
+                    RecordProbeEdit("Resize probe volume");
                 drag = {};
             }
+            else
+                scene->SetProbeWorldGrid(region, grid);
         }
-        if (!showProbeBounds || any(lessThanEqual(grid.upper, grid.lower)))
+        if (!bounds)
             return captured;
 
+        for (auto& other : scene->probeRegions)
+        {
+            if (!showProbeBounds || &other == &region || !scene->ProbeVisible(other))
+                continue;
+            auto otherGrid = scene->ProbeWorldGrid(other);
+            for (int axis = 0; axis < 3; ++axis)
+                for (int k = 0; k < 4; ++k)
+                {
+                    auto p = otherGrid.lower;
+                    for (int j = 0; j < 2; ++j)
+                        if (k & (1 << j))
+                            p[(axis + j + 1) % 3] = otherGrid.upper[(axis + j + 1) % 3];
+                    auto q = p;
+                    q[axis] = otherGrid.upper[axis];
+                    view.lightGizmos.push_back({p, q, IM_COL32(128, 188, 226, 105), {}});
+                }
+        }
+        if (!scene->ProbeVisible(region) || any(lessThanEqual(grid.upper, grid.lower)))
+            return captured;
         auto* draw = ImGui::GetWindowDrawList();
         auto vp = view.ubo.proj * view.ubo.view;
         float2 halfSize{.5f * size.x, -.5f * size.y};

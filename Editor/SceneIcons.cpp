@@ -43,6 +43,15 @@ namespace Editor
 
     void SceneIconAtlas::Draw(SceneIcon icon, ImVec2 min, ImVec2 max, ImU32 tint) const
     {
+        if (icon == SceneIcon::Probe)
+        {
+            auto* draw = ImGui::GetWindowDrawList();
+            float side = max.x - min.x;
+            for (float y : {.25f, .75f})
+                for (float x : {.25f, .75f})
+                    draw->AddCircleFilled({min.x + side * x, min.y + side * y}, side * .14f, tint, 10);
+            return;
+        }
         if (icon == SceneIcon::Cloud)
         {
             ImGui::GetWindowDrawList()->AddText(min, tint, PSI_CLOUD);

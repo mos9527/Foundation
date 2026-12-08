@@ -25,13 +25,19 @@ namespace Editor
     using SectionMask = uint32_t;
     constexpr SectionMask Fields(Section s) { return 1u << unsigned(s); }
     constexpr SectionMask allFields = (1u << unsigned(Section::Count)) - 1;
+    struct ProbeReference
+    {
+        ProbeRegion region;
+        uint64_t owner{};
+        String file;
+    };
     struct DocumentRow
     {
         uint64_t id{};
         std::vector<uint8_t> values;
         SharedPtr<const Asset::Mesh> mesh;
         SharedPtr<const FTexture> image;
-        SharedPtr<const FProbeVolume> probes;
+        std::vector<ProbeRegion> probes;
         bool operator==(DocumentRow const&) const = default;
     };
     using RowPtr = SharedPtr<const DocumentRow>;

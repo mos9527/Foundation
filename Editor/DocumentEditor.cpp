@@ -59,11 +59,15 @@ namespace Editor
         distanceDrag.reset();
         gizmoStart.clear();
         timelineChanged = true;
+        // Older documents have world-space fields without a hierarchy entry.
+        for (auto& region : scene->probeRegions)
+            if (region.node < 0)
+                scene->CreateProbeOwner(region);
         history.Reset(*scene);
         UpdateDocumentTitle();
         history.changed = [this](DocumentEdit const& edit, ChangeOrigin)
         {
-            if (scene->bakedProbes && scene->bakedProbes->sourceHash &&
+            if (!scene->probeRegions.empty() &&
                 std::ranges::any_of(edit.changes,
                                     [](auto& c)
                                     {
@@ -71,7 +75,13 @@ namespace Editor
                                             c.section != Section::Components;
                                     }))
             {
-                if (scene->ProbeSourceHash(*scene->bakedProbes) != scene->bakedProbes->sourceHash)
+                if (std::ranges::any_of(scene->probeRegions,
+                                        [&](auto const& region)
+                                        {
+                                            auto& field = region.field;
+                                            return field && field->sourceHash &&
+                                                scene->ProbeSourceHash(*field) != field->sourceHash;
+                                        }))
                     scene->probeIssue = "Diffuse probe field is stale. Rebake after scene changes.";
                 else
                     scene->probeIssue.clear();

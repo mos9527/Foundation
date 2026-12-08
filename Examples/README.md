@@ -37,13 +37,21 @@ The interactive HUD shows FPS, field size, bake or load time and placement stati
 
 ### Editor
 
-Pause playback and open **Render → Diffuse probes…**. Fit or edit the bounds, choose a probe cap and select **Bake**. The current field remains active during a replacement bake. Use **Relight sky** for changing environments. For a moving sun, set a nonzero half arc and use one directional light. **Freeze** stores the currently resolved lighting and removes the transfer data.
+Choose **Hierarchy → Add → Probe Volume** to place a box at the view pivot or under the selected parent. To attach one to an existing object, use **Object → Components → Add Component → Probe Volume**. Filter the hierarchy with `t:probe`, or click a box edge in the viewport. Press **F** to frame the selection.
 
-The viewport toolbar's **Bake** button uses the current settings and fits the scene on first use. Click the progress button to cancel, or the gear to open the settings. The camera button renders a still.
+Use **Move (G)** and **Scale (Q)** to place the box. The **Probe Volume** section also gives you a precise offset, size and spacing. Bounds stay world-aligned, even on a rotated object. Hiding the owner turns off its field. Moving or resizing keeps the previous bake in place until you rebake.
+
+Pause playback and open **Render → Diffuse probes…**. Fit or edit the bounds, choose a probe cap and select **Bake selected**. The current field remains active during a replacement bake. Use **Relight sky** for changing environments. For a moving sun, set a nonzero half arc and use one directional light. **Freeze** stores the currently resolved lighting and removes the transfer data.
+
+New volumes use **World-space spacing**. A 2 m base target and 0.22 m minimum allow two 3× refinement steps within the 32,768 probe budget. Smaller spacing increases probe density. **Paths per probe** controls sampling noise. The Editor rounds each axis up to fit the bounds. Existing fields keep their explicit resolution until you switch to spacing.
+
+For local detail, keep the broad scene bake and choose **Add volume**. Select the meshes you want to light and click **Fit selection**, then drag the bounds to include nearby receiving surfaces. Use a finer spacing and bake the selected volume. Higher **Priority** wins in overlaps. Later volumes win ties. **Edge blend** sets the inward transition distance in metres. Zero gives a hard switch. Priority and blending take effect without rebaking. **Clear** removes the selected bake and keeps its settings. **Remove** detaches the component and keeps the object. Delete a standalone volume in the hierarchy to remove its node too.
+
+The viewport toolbar's **Bake** button operates on the selected volume and fits the scene on first use. Click the progress button to cancel, or the gear to open the settings. The camera button renders a still.
 
 Use the three buttons beside the shading modes, **View → Diffuse probe gizmos**, or the **Viewport gizmos** section of the bake panel to toggle each overlay. Drag a mint face handle in perspective or orthographic view to resize the next bake. Press **Escape** to cancel a drag. The current field stays in place until you bake again.
 
-**Probe spheres** show the resolved diffuse SH, including runtime relighting. Red marks invalid probes, with dim red visible through geometry. Gold rims and lines mark relocated samples. **Brick grid** draws the base lattice in blue and its 3× subdivisions in orange. Adjust the draw distance and sphere radius in the bake panel to inspect dense areas.
+**Probe spheres** show the selected volume’s resolved diffuse SH, including runtime relighting. Red marks invalid probes, with dim red visible through geometry. Gold rims and lines mark relocated samples. **Brick grid** draws the base lattice in blue, 3× subdivisions in orange and 9× subdivisions in green. Adjust the draw distance and sphere radius in the bake panel to inspect dense areas.
 
 In **Lit**, enable **Screen-space indirect lighting** and adjust **Screen diffuse GI → Strength**. Visible hits replace a share of the local diffuse lighting based on strength and hit confidence. Misses retain the probe estimate inside the volume and the environment outside it. Set strength to zero to keep the baked look with live shadows and reflections.
 
@@ -51,6 +59,6 @@ In a raster viewport with a loaded field, use **APV** at the bottom right to sel
 
 For a field with a baked sun arc, enable light gizmos and select the directional light or turn on an APV overlay. Gold marks the five baked directions. The mint ring shows the direction used for bounced sunlight. An amber pointer shows the actual light direction when the two differ. Drag the ring along the arc to aim the light and its bounce together. Escape cancels the drag and Undo restores the previous direction.
 
-Saving a document creates a content-addressed `probes-*.fapv` file beside the `.fndoc`. Copy them together. **Save…** and **Load…** also work with standalone fields. Cooking embeds the field in the `.fscn`. Rebake or clear stale fields before cooking.
+Saving a document records all authored volumes, including unbaked ones. Each distinct bake creates a content-addressed `probes-*.fapv` file beside the `.fndoc`. Copy them together. **Save…** and **Load…** also work with standalone fields. Cooking embeds visible baked volumes in the `.fscn`. Rebake or clear stale fields before cooking.
 
 See the [implementation notes and APV plan](../Source/Renderer/Rasterizer/APV_PLAN.md) for the API and limitations.

@@ -268,6 +268,7 @@ namespace Editor
         Vector<ProbeMarker> probeMarkers{GLOBAL_ALLOC};
         Vector<RHIDeviceScopedHandle<RHIBuffer>> probeUploads{GLOBAL_ALLOC};
         float probeRadius{};
+        uint32_t probeRow{};
         void AddProbeGizmoPass(ResourceHandle target, RendererOutputs const& out, RendererResources const& resources);
         using FocusGuide = FocusGuidePush;
         FocusGuide focusGuide{};

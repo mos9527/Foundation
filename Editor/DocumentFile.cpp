@@ -13,7 +13,7 @@ namespace Editor
         constexpr char magic[] = "Foundation document";
         constexpr uint32_t version = 4;
         constexpr uint32_t projectVersion = 5;
-        constexpr uint32_t sceneMagic = fourCC("FSCN"), desktopProfile = fourCC("PCVK"), sceneVersion = 32;
+        constexpr uint32_t sceneMagic = fourCC("FSCN"), desktopProfile = fourCC("PCVK"), sceneVersion = 34;
 
         template <class A, class M>
         void MeshFields(A& a, M& m)
@@ -125,6 +125,9 @@ namespace Editor
                 if (!active(l.node) || (l.light.flags & kGSLightTypeMask) > kGSLightTypeRect ||
                     !std::isfinite(l.intensityScale) || l.intensityScale < 0)
                     return false;
+            for (auto const& region : s.probeRegions)
+                if (region.node != -1 && !active(region.node))
+                    return false;
             for (auto const& v : s.volumes)
                 if (!active(v.node) || (!v.grids.empty() && !In(v.grid, v.grids)) ||
                     v.density->GetDimension() != RHITextureDimension::E3D)
@@ -230,7 +233,7 @@ namespace Editor
         std::unordered_map<Asset::Mesh const*, std::pair<String, String>> linkedMeshes;
         std::unordered_map<FTexture const*, std::pair<String, String>> linkedImages;
         DocumentImage runtime;
-        Vector<unsigned char> probePayload(GLOBAL_ALLOC);
+        std::vector<ProbeRegion> regions;
         if (!assetFolder.empty())
         {
             SceneData scene;
@@ -250,14 +253,20 @@ namespace Editor
                 error = "Cannot cook invalid scene records.";
                 return false;
             }
-            if (scene.bakedProbes)
+            for (auto& region : scene.probeRegions)
             {
-                auto& v = *scene.bakedProbes;
-                if ((v.sourceHash && v.sourceHash != scene.ProbeSourceHash(v)) || !EncodeProbeVolume(v, probePayload))
+                if (!region.field || !scene.ProbeVisible(region))
+                    continue;
+                region.name = scene.ProbeName(region);
+                auto& v = *region.field;
+                if (!scene.ProbeGridMatches(region) || (v.sourceHash && v.sourceHash != scene.ProbeSourceHash(v)) ||
+                    !v.Valid())
                 {
-                    error = "The probe field is stale or invalid. Rebake or clear it before cooking.";
+                    error = Format("Probe volume '{}' is stale or invalid. Rebake or clear it before cooking.",
+                                   region.name);
                     return false;
                 }
+                regions.push_back(region);
             }
             for (auto& c : scene.components)
                 if (c.type == "Armature" && !c.armatureIssue.empty())
@@ -487,7 +496,24 @@ namespace Editor
             bytes(t->bytes);
         }
         if (cooked)
-            bytes(probePayload);
+        {
+            number(uint32_t(regions.size()));
+            Vector<unsigned char> payload(GLOBAL_ALLOC);
+            for (auto& region : regions)
+            {
+                bytes(region.name);
+                number(region.priority);
+                number(region.blend);
+                number(region.node);
+                if (!EncodeProbeVolume(*region.field, payload))
+                {
+                    ok = false;
+                    error = "Cannot encode cooked probe volume.";
+                    break;
+                }
+                bytes(payload);
+            }
+        }
         if (!SDL_CloseIO(file) && ok)
         {
             ok = false;
@@ -504,7 +530,7 @@ namespace Editor
     }
 
     bool SaveJSONDocument(char const*, DocumentImage const&, String&, String const&);
-    bool DecodeJSONDocument(Span<const uint8_t>, std::vector<uint8_t>&, String&, String&);
+    bool DecodeJSONDocument(Span<const uint8_t>, std::vector<uint8_t>&, String&, std::vector<ProbeReference>&);
     bool SaveModelTemplate(char const* path, DocumentImage const& image, String& error)
     {
         return WriteSceneFile(path, image, false, error, {}, nullptr);
@@ -536,13 +562,13 @@ namespace Editor
         error = cooked ? "Invalid or truncated cooked Foundation scene." : "Invalid or truncated Foundation document.";
         Reader r{{static_cast<const uint8_t*>(file.get()), size}};
         std::vector<uint8_t> decodedJSON;
-        String probeFile;
+        std::vector<ProbeReference> probeFiles;
         uint32_t format{};
         auto first = std::ranges::find_if(r.bytes, [](uint8_t c) { return !std::isspace(c); });
         bool bom = size >= 3 && r.bytes[0] == 0xef && r.bytes[1] == 0xbb && r.bytes[2] == 0xbf;
         if (!cooked && (bom || (first != r.bytes.end() && *first == '{')))
         {
-            if (!DecodeJSONDocument(r.bytes, decodedJSON, error, probeFile))
+            if (!DecodeJSONDocument(r.bytes, decodedJSON, error, probeFiles))
                 return false;
             r.bytes = decodedJSON;
         }
@@ -731,22 +757,37 @@ namespace Editor
                    r.array(t->bytes);
                    r.ok &= TextureValid(*t);
                });
-        SharedPtr<FProbeVolume> probes;
         if (cooked && format >= 32)
         {
-            uint64_t size{};
-            r(size);
-            if (!r.ok || size != r.bytes.size())
+            uint32_t count = 1;
+            if (format >= 33)
+                r(count);
+            if (!r.ok || count > 64)
                 return false;
-            if (size)
+            for (uint32_t i = 0; i < count; ++i)
             {
-                probes = std::make_shared<FProbeVolume>();
-                if (!DecodeProbeVolume(r.bytes, *probes))
+                ProbeReference ref;
+                auto& a = ref.region;
+                if (format >= 33)
+                    r(a.name, a.priority, a.blend);
+                if (format >= 34)
+                    r(a.node);
+                uint64_t size{};
+                r(size);
+                if (!r.ok || size > r.bytes.size() || !std::isfinite(a.blend) || a.blend < 0)
+                    return false;
+                if (!size && format == 32)
+                    break;
+                auto field = std::make_shared<FProbeVolume>();
+                if (!DecodeProbeVolume(r.bytes.first(size), *field))
                 {
                     error = "Invalid cooked diffuse probe field.";
                     return false;
                 }
                 r.bytes = r.bytes.subspan(size);
+                a.Adopt(*field);
+                a.field = std::move(field);
+                probeFiles.push_back(std::move(ref));
             }
         }
         if (!r.Done())
@@ -843,28 +884,60 @@ namespace Editor
             decoded.MigrateTimeline();
             decoded.MigrateArmatures();
         }
-        if (!probeFile.empty())
+        for (auto& ref : probeFiles)
         {
-            auto filename = ProjectLibrary::Text(std::filesystem::u8path(path).parent_path() / probeFile.c_str());
-            probes = std::make_shared<FProbeVolume>();
-            Vector<unsigned char> encoded(GLOBAL_ALLOC);
-            if (!LoadProbeVolume(filename.c_str(), *probes) || !EncodeProbeVolume(*probes, encoded) ||
-                Format("probes-{:016x}.fapv",
-                       FNV1a64CombineBytes(kFNV1a64OffsetBasis, encoded.data(), encoded.size())) != probeFile)
-                decoded.probeIssue = Format("Missing or damaged probe field {}. Rebake to replace it.", probeFile);
-            else if (probes->sourceHash && decoded.ProbeSourceHash(*probes) != probes->sourceHash)
-                decoded.probeIssue = "Diffuse probe field is stale. Rebake after scene changes.";
-            if (!decoded.probeIssue.empty())
+            auto& region = ref.region;
+            if (ref.owner)
             {
-                if (access != ProjectAccess::Editor)
+                auto it = std::ranges::find(decoded.nodes, ref.owner, &Node::documentID);
+                if (it == decoded.nodes.end())
                 {
-                    error = decoded.probeIssue;
+                    error = "Probe volume refers to a missing node.";
                     return false;
                 }
-                probes.reset();
+                region.node = int(it - decoded.nodes.begin());
             }
+            if (region.node != -1)
+            {
+                if (region.node < 0 || std::ranges::find(decoded.order, region.node) == decoded.order.end() ||
+                    decoded.ProbeIndex(region.node) >= 0)
+                {
+                    error = "Invalid or duplicate probe volume owner.";
+                    return false;
+                }
+                if (cooked && !decoded.SetProbeWorldGrid(region, region.grid))
+                    return false;
+            }
+            if (!ref.file.empty())
+            {
+                auto filename = ProjectLibrary::Text(std::filesystem::u8path(path).parent_path() / ref.file.c_str());
+                auto probes = std::make_shared<FProbeVolume>();
+                Vector<unsigned char> encoded(GLOBAL_ALLOC);
+                String issue;
+                if (!LoadProbeVolume(filename.c_str(), *probes) || !EncodeProbeVolume(*probes, encoded) ||
+                    Format("probes-{:016x}.fapv",
+                           FNV1a64CombineBytes(kFNV1a64OffsetBasis, encoded.data(), encoded.size())) != ref.file)
+                    issue = Format("Missing or damaged probe field {}. Rebake to replace it.", ref.file);
+                else if (probes->sourceHash && decoded.ProbeSourceHash(*probes) != probes->sourceHash)
+                    issue = Format("Probe volume '{}' is stale. Rebake after scene changes.", region.name);
+                if (!issue.empty())
+                {
+                    if (access != ProjectAccess::Editor)
+                    {
+                        error = issue;
+                        return false;
+                    }
+                    decoded.probeIssue = issue;
+                }
+                else
+                {
+                    if (region.grid.lower == float3(0) && region.grid.upper == float3(0))
+                        region.Adopt(*probes);
+                    region.field = std::move(probes);
+                }
+            }
+            decoded.probeRegions.push_back(std::move(region));
         }
-        decoded.bakedProbes = std::move(probes);
         decoded.assetFolder = std::move(assetFolder);
         scene = std::move(decoded);
         error.clear();

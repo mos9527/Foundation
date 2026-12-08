@@ -270,13 +270,27 @@ namespace Editor
         bool DrawProbeGizmos(int index, ImVec2 origin, ImVec2 size, bool hovered);
         void FitProbeGrid();
         ProbeBake probeBake;
-        ProbeBakeSettings probeSettings{.visibility=true,.adaptive=true,.adaptiveSampling=true,.filter=true};
+        ProbeRegion draftProbe;
+        size_t selectedProbe{};
+        struct PublishedProbe
+        {
+            SharedPtr<const FProbeVolume> field;
+            int priority;
+            float blend;
+            size_t index;
+        };
+        std::vector<PublishedProbe> publishedProbes;
         Optional<FProbeVolume> pendingProbes;
-        SharedPtr<const FProbeVolume> activeProbes;
+        Optional<ProbeRegion> bakingRegion;
+        FProbeGrid bakingGrid{};
+        bool importingProbe{};
+        ProbeRegion& SelectedProbe();
+        void RecordProbeEdit(char const* label);
+        void PublishProbes();
         void DrawProbes();
         void DrawProbeToolbar(int index, bool compact);
         void DrawProbeStatus(int index);
-        bool CanBakeProbes() const;
+        bool CanBakeProbes();
         void RequestProbeBake();
         void AdvanceProbes();
         void ProbeFile(const char* path, bool save);
@@ -301,6 +315,9 @@ namespace Editor
         void RebakeVolume(SceneVolume& volume);
         int AddNode(String name, mat4 const* world = nullptr);
         void AddCamera();
+        void AddProbeVolume(int owner = -1);
+        void RemoveProbeVolume(size_t index);
+        void DrawProbeComponent(int node);
         void AddLight(uint32_t type);
         void RequestPrimitive(PrimitiveType type);
         void Frame(float dt);

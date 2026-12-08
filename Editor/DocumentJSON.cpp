@@ -334,19 +334,42 @@ namespace Editor
                     for (auto& ch : clip.channels) ch.keys = empty;
             }
             Json doc = {{"format", "Foundation Scene"}, {"version", 1}};
-            if (scene.bakedProbes)
+            for (auto const& region : scene.probeRegions)
             {
-                // Content-addressed siblings preserve the previous document on an interrupted save.
-                Vector<unsigned char> payload(GLOBAL_ALLOC);
-                if (!EncodeProbeVolume(*scene.bakedProbes, payload))
-                    throw std::runtime_error("invalid probe field");
-                auto hash = FNV1a64CombineBytes(kFNV1a64OffsetBasis, payload.data(), payload.size());
-                auto name = Format("probes-{:016x}.fapv", hash);
-                auto file = std::filesystem::u8path(path).parent_path() / name.c_str();
-                auto filename = ProjectLibrary::Text(file);
-                if (!SaveProbeVolume(filename.c_str(), *scene.bakedProbes))
-                    throw std::runtime_error("could not save probe field");
-                doc["diffuseProbes"] = name.c_str();
+                auto& g = region.grid;
+                Json item = {{"name", scene.ProbeName(region).c_str()},
+                             {"priority", region.priority},
+                             {"blend", region.blend},
+                             {"lower", {g.lower.x, g.lower.y, g.lower.z}},
+                             {"upper", {g.upper.x, g.upper.y, g.upper.z}},
+                             {"counts", {g.counts.x, g.counts.y, g.counts.z}},
+                             {"spacing", region.spacing},
+                             {"minimumSpacing", region.minimumSpacing},
+                             {"levels", region.levels},
+                             {"samples", region.samples},
+                             {"bounces", region.bounces},
+                             {"maxProbes", region.maxProbes},
+                             {"visibility", region.visibility},
+                             {"adaptiveSampling", region.adaptiveSampling},
+                             {"filter", region.filter},
+                             {"relight", region.relight},
+                             {"sunHalfArc", region.sunHalfArc}};
+                if (region.node >= 0)
+                    item["nodeID"] = scene.nodes[region.node].documentID;
+                if (region.field)
+                {
+                    // Content-addressed siblings preserve the previous document on an interrupted save.
+                    Vector<unsigned char> payload(GLOBAL_ALLOC);
+                    if (!EncodeProbeVolume(*region.field, payload))
+                        throw std::runtime_error("invalid probe field");
+                    auto hash = FNV1a64CombineBytes(kFNV1a64OffsetBasis, payload.data(), payload.size());
+                    auto name = Format("probes-{:016x}.fapv", hash);
+                    auto filename = ProjectLibrary::Text(std::filesystem::u8path(path).parent_path() / name.c_str());
+                    if (!SaveProbeVolume(filename.c_str(), *region.field))
+                        throw std::runtime_error("could not save probe field");
+                    item["file"] = name.c_str();
+                }
+                doc["diffuseProbes"].push_back(std::move(item));
             }
             if (!folder.empty())
                 doc["assetFolder"] = folder.c_str();
@@ -465,7 +488,8 @@ namespace Editor
         }
     }
 
-    bool DecodeJSONDocument(Span<const uint8_t> input, std::vector<uint8_t>& bytes, String& error, String& probeFile)
+    bool DecodeJSONDocument(Span<const uint8_t> input, std::vector<uint8_t>& bytes, String& error,
+                            std::vector<ProbeReference>& probeFiles)
     {
         try
         {
@@ -475,11 +499,56 @@ namespace Editor
             String folder = doc.value("assetFolder", std::string{}).c_str();
             if (doc.contains("diffuseProbes"))
             {
-                auto name = doc.at("diffuseProbes").get<std::string>();
-                if (name.size() != 28 || !name.starts_with("probes-") || !name.ends_with(".fapv") ||
-                    name.substr(7, 16).find_first_not_of("0123456789abcdef") != std::string::npos)
-                    throw std::runtime_error("invalid diffuse probe reference");
-                probeFile = name.c_str();
+                auto& items = doc.at("diffuseProbes");
+                if (items.is_string())
+                    items = Json::array({items}); // Legacy single sidecar.
+                if (!items.is_array() || items.size() > 64)
+                    throw std::runtime_error("invalid diffuse probe volumes");
+                for (auto& item : items)
+                {
+                    auto& ref = probeFiles.emplace_back();
+                    auto& a = ref.region;
+                    std::string name;
+                    if (item.is_string())
+                        name = item.get<std::string>();
+                    else
+                    {
+                        ref.owner = item.value("nodeID", uint64_t(0));
+                        a.name = item.at("name").get<std::string>().c_str();
+                        for (int i = 0; i < 3; ++i)
+                        {
+                            a.grid.lower[i] = item.at("lower").at(i);
+                            a.grid.upper[i] = item.at("upper").at(i);
+                            a.grid.counts[i] = item.at("counts").at(i);
+                        }
+                        a.priority = item.at("priority");
+                        a.blend = item.at("blend");
+                        a.spacing = item.at("spacing");
+                        a.minimumSpacing = item.at("minimumSpacing");
+                        a.levels = item.at("levels");
+                        a.samples = item.at("samples");
+                        a.bounces = item.at("bounces");
+                        a.maxProbes = item.at("maxProbes");
+                        a.visibility = item.at("visibility");
+                        a.adaptiveSampling = item.at("adaptiveSampling");
+                        a.filter = item.at("filter");
+                        a.relight = item.at("relight");
+                        a.sunHalfArc = item.at("sunHalfArc");
+                        if (!(std::isfinite(a.blend) && a.blend >= 0 && std::isfinite(a.spacing) && a.spacing >= 0 &&
+                              std::isfinite(a.minimumSpacing) && a.minimumSpacing > 0 && a.levels >= 0 &&
+                              a.levels <= 2 && a.samples && a.samples <= (1u << 20) && a.bounces <= 16 &&
+                              a.maxProbes <= (1u << 20) && a.sunHalfArc >= 0 && a.sunHalfArc < 180))
+                            throw std::runtime_error("invalid probe settings");
+                        a.UpdateGrid();
+                        if (!item.contains("file"))
+                            continue;
+                        name = item.at("file").get<std::string>();
+                    }
+                    if (name.size() != 28 || !name.starts_with("probes-") || !name.ends_with(".fapv") ||
+                        name.substr(7, 16).find_first_not_of("0123456789abcdef") != std::string::npos)
+                        throw std::runtime_error("invalid diffuse probe reference");
+                    ref.file = name.c_str();
+                }
             }
             Writer w{bytes};
             constexpr char magic[] = "Foundation document";

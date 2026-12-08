@@ -31,12 +31,21 @@ namespace ProbeExample
         CHECK(!DecodeProbeVolume({bytes.data(), 11}, b));
         ProbeVolumeHandle handle;
         CHECK(gpu.Upload(a, handle) == GPUScene::Result::Ready);
+        ProbeVolumeHandle detail;
+        float blends[] = {.25f, 0};
         auto commit = [&](bool active, float sky = 1.f, float sunAngle = 0.f, bool mapped = false, float azimuth = 0.f,
                           float tilt = 0.f)
         {
-            auto t = gpu.BeginScene(1, 1, 2, false, 0, active ? 1 : 0);
+            auto t = gpu.BeginScene(1, 1, 2, false, 0, active ? (detail.IsValid() ? 2 : 1) : 0);
             if (active)
+            {
                 t.probeVolumes[0] = handle;
+                if (detail.IsValid())
+                {
+                    t.probeVolumes[1] = detail;
+                    t.probeBlendDistances = blends;
+                }
+            }
             t.instances[0] = {.resourceIndex = box.index};
             t.materials[0] = {.baseColorFactor = {0, 0, 0, 1}};
             t.lights[0] = {.flags =
@@ -53,6 +62,13 @@ namespace ProbeExample
         };
         auto first = commit(true);
         CHECK(commit(true).probeVolumes.offset == first.probeVolumes.offset);
+        CHECK(gpu.Upload(b, detail) == GPUScene::Result::Ready);
+        auto pair = commit(true);
+        CHECK(pair.probeVolumes.count == 2 && pair.probeHash != first.probeHash);
+        blends[0] = .5f;
+        CHECK(commit(true).probeHash != pair.probeHash);
+        gpu.Retire(detail);
+        detail = {};
         gpu.Retire(handle);
         CHECK(gpu.Query(handle) == GPUScene::Result::InvalidHandle);
         auto old = handle;
@@ -165,6 +181,16 @@ namespace ProbeExample
         for (auto& v : b.visibility)
             CHECK(!v.range);
         b.cells[0] = 1;
+        CHECK(!b.Valid());
+
+        // All eight invalid corners force subdivision, even without a lighting pilot.
+        settings.adaptive = true;
+        settings.subdivisionLevels = 2;
+        settings.maxProbes = 512;
+        CHECK(BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, settings, b, error));
+        CHECK(b.Valid() && b.children.size() == 27 && b.bricks.size() > 1 && b.probes.size() <= 512);
+        CHECK(EncodeProbeVolume(b, bytes) && DecodeProbeVolume(bytes, b) && b.children.size() == 27);
+        b.children[0] = 0; // Cannot reference a parent as a child.
         CHECK(!b.Valid());
         CHECK(gpu.Upload(a, handle) == GPUScene::Result::Ready);
         commit(true);

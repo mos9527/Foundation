@@ -109,9 +109,12 @@ namespace Editor
             scene->textureHandles.size(), scene->volumes.size());
         probeBake.Cancel();
         pendingProbes.reset();
-        activeProbes.reset();
+        publishedProbes.clear();
+        bakingRegion.reset();
+        importingProbe = false;
+        selectedProbe = 0;
         probeDrag = {};
-        probeSettings = {.visibility=true,.adaptive=true,.adaptiveSampling=true,.filter=true};
+        draftProbe = {};
         requestProbeBake = clearProbes = false;
         EndImageRender(true);
         for (auto& [id, view] : views)

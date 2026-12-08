@@ -197,7 +197,8 @@ public:
         Span<GSMaterial> materials;
         Span<GSLight> lights;
         Span<GSVolume> volumes;
-        Span<ProbeVolumeHandle> probeVolumes;
+        Span<ProbeVolumeHandle> probeVolumes; // Highest priority first.
+        Span<const float> probeBlendDistances; // Optional inward feather distances in world units.
         // When requested, fill one unique, generation-aware ID per instance. UINT64_MAX
         // opts out. Change the ID on a teleport or another break in correspondence.
         Span<uint64_t> instanceMotionIDs;

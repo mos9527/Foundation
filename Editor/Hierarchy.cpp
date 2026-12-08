@@ -20,7 +20,8 @@ namespace Editor
             GroupNode = 1 << 11,
             EmptyNode = 1 << 12,
             CurveNode = 1 << 13,
-            VolumeNode = 1 << 14
+            VolumeNode = 1 << 14,
+            ProbeNode = 1 << 15
         };
 
         constexpr struct
@@ -28,10 +29,10 @@ namespace Editor
             char const* name;
             uint32_t mask;
             SceneIcon icon;
-        } nodeTypes[] = {{"camera", CameraNode, SceneIcon::Camera}, {"joint", JointNode, SceneIcon::Joint},
-                         {"mesh", MeshNode, SceneIcon::Mesh},       {"curve", CurveNode, SceneIcon::Curve},
-                         {"volume", VolumeNode, SceneIcon::Cloud},  {"group", GroupNode, SceneIcon::OpenGroup},
-                         {"empty", EmptyNode, SceneIcon::Empty}};
+        } nodeTypes[] = {{"probe", ProbeNode, SceneIcon::Probe},     {"camera", CameraNode, SceneIcon::Camera},
+                         {"joint", JointNode, SceneIcon::Joint},     {"mesh", MeshNode, SceneIcon::Mesh},
+                         {"curve", CurveNode, SceneIcon::Curve},     {"volume", VolumeNode, SceneIcon::Cloud},
+                         {"group", GroupNode, SceneIcon::OpenGroup}, {"empty", EmptyNode, SceneIcon::Empty}};
 
         uint32_t TypeMask(char const* name, size_t length)
         {
@@ -145,6 +146,8 @@ namespace Editor
                     RequestOpen(workspace.window, importVolumeEvent);
                 ImGui::EndMenu();
             }
+            if (item("Probe Volume", SceneIcon::Probe))
+                workspace.AddProbeVolume();
             if (item("Camera", SceneIcon::Camera))
                 workspace.AddCamera();
             if (ImGui::BeginMenuEx("Light", PSI_SUN))
@@ -247,9 +250,10 @@ namespace Editor
         ImGui::SetNextItemWidth(-1);
         if (ImGui::InputTextWithHint("##Filter", "Filter scene (e.g. t:light)", filter.query, sizeof(filter.query)))
             filter.Build();
-        ImGui::SetItemTooltip("Combine a name and type (t:light Key) or include several types (t:mesh t:camera).\n"
-                              "Object types include light, camera, joint, mesh, curve, volume, group and empty.\n"
-                              "Use t:directional, t:point, t:spot, t:disk or t:rect for a light shape.");
+        ImGui::SetItemTooltip(
+            "Combine a name and type (t:light Key) or include several types (t:mesh t:camera).\n"
+            "Object types include light, camera, joint, mesh, curve, volume, probe, group and empty.\n"
+            "Use t:directional, t:point, t:spot, t:disk or t:rect for a light shape.");
         size_t matches = 0;
         hierarchyRows.clear();
         HierarchyRow clicked;
@@ -305,6 +309,9 @@ namespace Editor
                 hierarchyTypes[instance.node] |= scene->meshes[instance.mesh].source->curve ? CurveNode : MeshNode;
             for (auto const& volume : scene->volumes)
                 hierarchyTypes[volume.node] |= VolumeNode;
+            for (auto const& region : scene->probeRegions)
+                if (region.node >= 0)
+                    hierarchyTypes[region.node] |= ProbeNode;
             for (auto const& camera : scene->cameras)
                 hierarchyTypes[camera.node] |= CameraNode;
             for (auto const& light : scene->lights)

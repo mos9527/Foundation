@@ -753,7 +753,8 @@ namespace Editor
 #endif
         // Probe diagnostics bypass the temporal resolve, so keep their G-buffer samples stationary.
         if (pipeline == Pipeline::Raster && enableTAA && display == Display::Rendered &&
-            (stillImage || !config.probeDebug || !scene.bakedProbes))
+            (stillImage || !config.probeDebug ||
+             std::ranges::none_of(scene.probeRegions, [](auto& region) { return bool(region.field); })))
         {
             auto halton = [](uint32_t n, uint32_t base)
             {

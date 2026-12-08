@@ -29,6 +29,8 @@ FND_GPU_PUBLIC struct GSProbeVolume
     FND_GPU_PUBLIC float3 upper;
     FND_GPU_PUBLIC uint32_t nx, ny, nz;
     FND_GPU_PUBLIC GSOffsetCount probes;
+    FND_GPU_PUBLIC uint32_t children;
+    FND_GPU_PUBLIC float blendDistance;
     FND_GPU_PUBLIC uint32_t cells, bricks, visibility; // Absolute word offsets, ~0u for a legacy uniform field.
 };
 
