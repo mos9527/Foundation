@@ -1,26 +1,27 @@
 # Lightwell
 
-Open [Lightwell.fndoc](Lightwell.fndoc), press **F5**, then click the Game image to capture the mouse. Press **Esc** to release it or **Shift+F5** to stop Play.
+Open [Lightwell.fndoc](Lightwell.fndoc) and press **F5**. With Game focused, the first SDL gamepad works automatically, even if you connect it during Play. Button names below use the Xbox layout. For mouse look, click the Game image to capture the mouse and press **Esc** to release it. Press **Shift+F5** to stop Play.
 
 ## Try the lighting experiment
 
-Stay at the starting position and press **E**. The shutter slides open over 2.4 seconds. Watch the shaded faces of the white blocks and the plaster beside the three ochre stripes. The terracotta fins on the right bounce warm light back into the hall. Press **E** again to reverse the shutter, even while it is moving.
+Stay at the starting position and press **E** or **Xbox X**. The shutter slides open over 2.4 seconds. Watch the shaded faces of the white blocks and the plaster beside the three ochre stripes. The terracotta fins on the right bounce warm light back into the hall. Press the same button again to reverse the shutter, even while it is moving.
 
-Aim at a white box within four metres. When the dot turns amber, tap **E** to pick it up. Move it through the sunlight or carry it into another room, then tap **E** again to drop it. The box stays physical and releases if it gets caught behind a wall or too far away. Look away from the boxes with empty hands to operate the shutter.
+Aim at a white box within four metres. When the dot turns amber, tap **E** or **Xbox X** to pick it up. Move it through the sunlight or carry it into another room, then tap again to drop it. The box stays physical and releases if it gets caught behind a wall or too far away. Look away from the boxes with empty hands to operate the shutter.
 
 Play requests Realtime PT when ray queries are available and falls back to Raster otherwise. Auto exposure is enabled. For a fixed comparison, release the mouse and turn off **Auto exposure** in the Game view inspector. Switch rendering modes from the viewport toolbar. For a clean view, toggle **Game gizmos** in the Game bar.
 
 Walk through the doorway on your left into the blue gallery. Turn left again for the central atrium or head straight to the sunlit arcade. Cross the courtyard to the red gallery. The low passage at the back leads around the concrete partition and returns to the service hall. Try the same route with the flashlight on.
 
-| Control | Action |
-| --- | --- |
-| WASD / left stick | Walk and push the porcelain blocks |
-| Mouse / arrows / right stick | Look around |
-| Left Shift / Space | Sprint / jump |
-| E | Drop the held box, pick up the targeted box, or operate the service hall shutter |
-| F | Toggle the flashlight |
-| G | Outline the shutter and its travel, label its position and mark the blocks |
-| R | Return to the starting position and reset the blocks, shutter and flashlight |
+| Keyboard and mouse | Xbox | Action |
+| --- | --- | --- |
+| WASD | Left stick | Walk and push the porcelain blocks |
+| Mouse / arrows | Right stick | Look around |
+| Hold Left Shift | Press and hold left stick (LS) | Sprint |
+| Space | A | Jump |
+| E | X | Drop the held box, pick up the targeted box, or operate the service hall shutter |
+| F | Y | Toggle the flashlight |
+| G | D-pad up | Outline the shutter and its travel, label its position and mark the blocks |
+| R | View | Return to the starting position and reset the blocks, shutter and flashlight |
 
 ## How it works
 

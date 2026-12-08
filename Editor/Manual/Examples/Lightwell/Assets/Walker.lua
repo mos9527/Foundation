@@ -28,12 +28,12 @@ function walker:start()
     game.bind_axis("walk", {negative="W", positive="S", axis="GamepadLeftY"}, "Walk")
     game.bind_axis("turn", {negative="LeftArrow", positive="RightArrow", axis="GamepadRightX"}, "Turn")
     game.bind_axis("look", {negative="UpArrow", positive="DownArrow", axis="GamepadRightY"}, "Look")
-    game.bind_action("run", "LeftShift", "Sprint")
-    game.bind_action("jump", "Space", "Jump")
-    game.bind_action("interact", "E", "Pick up / drop box or operate shutter")
-    game.bind_action("light", "F", "Flashlight")
-    game.bind_action("reset", "R", "Reset")
-    game.bind_action("guides", "G", "Show lightwell guides")
+    game.bind_action("run", {"LeftShift", "GamepadL3"}, "Sprint (hold left stick)")
+    game.bind_action("jump", {"Space", "GamepadFaceDown"}, "Jump (A)")
+    game.bind_action("interact", {"E", "GamepadFaceLeft"}, "Pick up / drop box or operate shutter (X)")
+    game.bind_action("light", {"F", "GamepadFaceUp"}, "Flashlight (Y)")
+    game.bind_action("reset", {"R", "GamepadBack"}, "Reset (View)")
+    game.bind_action("guides", {"G", "GamepadDpadUp"}, "Show lightwell guides")
     self.body = assert(game.body(self.player))
     self.light = assert(game.light(self.torch))
     self.blocks = {
@@ -141,6 +141,27 @@ function walker:sync_view()
 end
 
 local paper, shade, amber = {1,1,.97,.94}, {.025,.028,.032,.76}, {1,.69,.22,1}
+local blue, yellow, ink = {.30,.72,1,1}, {1,.82,.24,1}, {.02,.04,.08,1}
+
+-- Show the keyboard key and Xbox face button together so either device can take over.
+local function prompt(g, x, y, key, button, color, label, centered, indicator)
+    local kw, h = g:measure(key)
+    local width = kw + h + g:measure(label) + 34 + (indicator and 14 or 0)
+    if centered then x = x - width/2 end
+    g:rect_filled(x, y, width, h+10, shade, 4)
+    x = x+10
+    if indicator then
+        g:circle_filled(x+2, y+5+h/2, 3, indicator)
+        x = x+14
+    end
+    g:text(x, y+5, key, paper)
+    x = x+kw+6+h/2
+    g:circle_filled(x, y+5+h/2, h/2+1, color)
+    g:text_centered(x, y+5, button, ink)
+    g:text(x+h/2+8, y+5, label, paper)
+    return width-20, h
+end
+
 function walker:on_draw_gizmos(g)
     local w, h = g:size()
     local x, y = w/2, h/2
@@ -161,24 +182,21 @@ function walker:on_draw_gizmos(g)
     g:circle_filled(x,y,1.55,self.target and amber or paper)
     local label
     if self.held then
-        label = "[E]  Drop box"
+        label = "Drop box"
     elseif self.target then
-        label = "[E]  Pick up box"
+        label = "Pick up box"
     elseif self.inside then
-        label = self.open and "[E]  Close shutter" or "[E]  Open shutter"
+        label = self.open and "Close shutter" or "Open shutter"
     end
     if label then
-        local tw, th = g:measure(label)
-        g:rect_filled(x-tw/2-10,y+24,tw+20,th+12,shade,4)
-        g:text_centered(x,y+29,label,paper)
+        local tw, th = prompt(g, x, y+24, "[E]", "X", blue, label, true)
         if not self.held and not self.target and self.travel > 0 and self.travel < 1 then
             g:rect_filled(x-tw/2,y+th+33,tw*self.travel,1.5,amber)
         end
     end
     if w > 310 and h > 180 then
-        g:rect_filled(14,h-40,120,25,shade,4)
-        g:circle_filled(26,h-27.5,3,self.lit and amber or {.55,.58,.6,1})
-        g:text(36,h-35,"[F]  Flashlight",paper)
+        local _, th = g:measure("Flashlight")
+        prompt(g, 14, h-th-24, "[F]", "Y", yellow, "Flashlight", false, self.lit and amber or {.55,.58,.6,1})
     end
 end
 

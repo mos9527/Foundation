@@ -1,6 +1,6 @@
 #include <SDL3/SDL.h>
 #include <cmath>
-#include "../PlaySession.hpp"
+#include "../PlayInput.hpp"
 #include "../ProjectLibrary.hpp"
 
 using namespace Editor;
@@ -13,6 +13,23 @@ static void Walk(const DocumentImage& scene, ProjectLibrary* library)
     std::string error;
     CHECK_MSG(game.Start(scene, {}, error, {}, library), "{}", error);
     CHECK(game.viewOptions.autoExposure == true && game.viewOptions.captureMouse && game.viewOptions.realtimePT);
+    auto checkBinding = [&](const char* name, ImGuiKey keyboard, ImGuiKey pad)
+    {
+        auto actions = game.Actions();
+        auto action = std::ranges::find(actions, name, &PlaySession::Action::name);
+        CHECK(action != actions.end());
+        String why;
+        PlayInput input;
+        CHECK_MSG(input.Resolve(*action, why), "{}", why);
+        CHECK(std::ranges::find(input.buttons, keyboard) != input.buttons.end());
+        CHECK(std::ranges::find(input.buttons, pad) != input.buttons.end());
+    };
+    checkBinding("run", ImGuiKey_LeftShift, ImGuiKey_GamepadL3);
+    checkBinding("jump", ImGuiKey_Space, ImGuiKey_GamepadFaceDown);
+    checkBinding("interact", ImGuiKey_E, ImGuiKey_GamepadFaceLeft);
+    checkBinding("light", ImGuiKey_F, ImGuiKey_GamepadFaceUp);
+    checkBinding("guides", ImGuiKey_G, ImGuiKey_GamepadDpadUp);
+    checkBinding("reset", ImGuiKey_R, ImGuiKey_GamepadBack);
     auto tick = [&](int count)
     {
         for (int i = 0; i < count; ++i)
