@@ -25,7 +25,7 @@ target_link_libraries(SceneCooker PRIVATE Foundation_SceneDocument)
 add_executable(Editor WIN32
     Main.cpp Animator.cpp Behaviour.cpp Gameplay.cpp PlayAudio.cpp DocumentEditor.cpp PlaySession.cpp EditorPlay.cpp ScriptPackage.cpp ImmediateUI.cpp TimelineView.cpp TimelineEvaluator.cpp ScriptScene.cpp ScriptUI.cpp AssetLoad.cpp AssetsPanel.cpp View.cpp Workspace.cpp Hierarchy.cpp Timeline.cpp Inspector.cpp Analysis.cpp
     Style.cpp Shading.cpp Console.cpp Diagnostics.cpp SceneIcons.cpp LightGizmos.cpp ProbeGizmos.cpp Navigation.cpp RenderImage.cpp Probes.cpp
-    MaterialPresets.cpp Primitives.cpp
+    MaterialPresets.cpp Primitives.cpp Progress.cpp
     "${imguizmo_SOURCE_DIR}/ImGuizmo.cpp"
 )
 target_include_directories(Editor PRIVATE "${imguizmo_SOURCE_DIR}")
@@ -68,7 +68,7 @@ if(FOUNDATION_WITH_TESTS)
     add_test(NAME EditorDocumentHistory COMMAND EditorDocumentTests "${CMAKE_CURRENT_BINARY_DIR}")
     add_executable(EditorScriptTests Tests/ScriptPackage.cpp Animator.cpp Behaviour.cpp Gameplay.cpp PlayAudio.cpp PlaySession.cpp ScriptPackage.cpp ImmediateUI.cpp TimelineView.cpp TimelineEvaluator.cpp ScriptScene.cpp)
     add_dependencies(EditorScriptTests EditorData)
-    target_sources(EditorScriptTests PRIVATE PlayPhysics.cpp Tests/Timeline.cpp Tests/ImmediateUI.cpp Tests/FoxStage.cpp Tests/Lightwell.cpp Tests/PlayDevices.cpp)
+    target_sources(EditorScriptTests PRIVATE PlayPhysics.cpp Progress.cpp Tests/Timeline.cpp Tests/ImmediateUI.cpp Tests/FoxStage.cpp Tests/Lightwell.cpp Tests/PlayDevices.cpp)
     target_link_libraries(EditorScriptTests PRIVATE ThirdParty_ImGui Foundation_Scripting Foundation_Physics Foundation_SceneDocument)
     add_test(NAME EditorImmediateUI COMMAND EditorScriptTests --ui
         "${CMAKE_CURRENT_SOURCE_DIR}/Tests/Scripts/immediate.lua"

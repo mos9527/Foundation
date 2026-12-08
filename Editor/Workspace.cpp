@@ -88,7 +88,7 @@ namespace Editor
             {
                 bool busy = workspace.probeBake.Active() || workspace.requestProbeBake;
                 ImGui::BeginDisabled(!busy && !workspace.CanBakeProbes());
-                auto label = busy ? Format(PSI_STOP "  {:.0f}%###Bake", 100.f * workspace.probeBake.Progress())
+                auto label = busy ? Format(PSI_STOP "  {}%###Bake", UI::Progress{0, workspace.probeBake.Progress()}.Percent())
                                   : String(PSI_BOLT "  Bake###Bake");
                 if (ImGui::Button(label.c_str(), {bakeWidth, side}))
                 {
@@ -1570,15 +1570,34 @@ namespace Editor
         if (!leftDown)
             v.pressedGizmoNode = -1;
         ImGui::SetCursorScreenPos(footer);
-        ImGui::TextDisabled("  %s     %u x %u",
-                            v.pipeline == Pipeline::Raster && v.display == Display::Normals
-                                ? "GBuffer 1"
-                                : outputs[int(v.display)].name,
-                            size.x, size.y);
-        if (v.pipeline == Pipeline::Progressive)
+        const auto samples = v.ubo.accumulatedFrames;
+        const bool tracing = v.pipeline == Pipeline::Progressive;
+        const bool compact = tracing && samples && width < UI::Pixels(265);
+        if (!compact)
+            ImGui::TextDisabled("  %s     %u x %u",
+                                v.pipeline == Pipeline::Raster && v.display == Display::Normals
+                                    ? "GBuffer 1"
+                                    : outputs[int(v.display)].name,
+                                size.x, size.y);
+        if (tracing)
         {
-            ImGui::SameLine();
-            ImGui::Text("%u spp", v.ubo.accumulatedFrames);
+            auto count = Format("{} spp", samples);
+            if (!compact)
+            {
+                ImGui::SameLine();
+                ImGui::TextUnformatted(count.c_str());
+            }
+            if (samples)
+            {
+                if (!compact)
+                    ImGui::SameLine();
+                const float barWidth = std::min(UI::Pixels(v.sampleLimit ? 310 : 158), ImGui::GetContentRegionAvail().x);
+                auto progress = UI::Progress::Measure(v.traceTimer.Elapsed(), samples, v.sampleLimit);
+                progress.finished = progress.fraction >= 1;
+                progress.paused = v.tracePaused;
+                UI::TimedProgressBar(progress, std::max(1.f, barWidth), ImGui::GetTextLineHeight(),
+                                     compact ? count.c_str() : nullptr);
+            }
         }
         if (!publishedProbes.empty() && v.pipeline == Pipeline::Raster)
             DrawProbeStatus(i);
@@ -1610,13 +1629,22 @@ namespace Editor
                                            : game        ? (game->session.paused ? "Play paused" : "Playing")
                                                          : (loads.empty() ? "Scene ready" : "Loading asset"));
                 ImGui::Separator();
-                if (selected >= 0)
-                    ImGui::TextDisabled("%s  /  %s", scene->name.c_str(), scene->nodes[selected].name.c_str());
-                else
+                const bool baking = !still && (requestProbeBake || probeBake.Active());
+                const float right = vp->Size.x - UI::Pixels(vp->Size.x > UI::Pixels(650) ? 244 : 10);
+                if (baking || completedTask)
                 {
-                    auto& view = View(ActiveView());
-                    ImGui::TextDisabled("%s  /  %s", view.name.c_str(), pipelineNames[int(view.pipeline)]);
+                    ImGui::TextUnformatted(baking ? "Bake" : completedTask);
+                    const float width = std::min(right - ImGui::GetCursorPosX(), UI::Pixels(baking ? 310 : 120));
+                    if (width > UI::Pixels(42))
+                        UI::TimedProgressBar({jobTimer.Elapsed(), baking ? probeBake.Progress() : 1., !baking},
+                                             width, ImGui::GetFrameHeight());
+                    ImGui::Separator();
                 }
+                auto& view = View(ActiveView());
+                auto context = selected >= 0 ? Format("{}  /  {}", scene->name, scene->nodes[selected].name)
+                                             : Format("{}  /  {}", view.name, pipelineNames[int(view.pipeline)]);
+                if (ImGui::GetCursorPosX() + ImGui::CalcTextSize(context.c_str()).x <= right)
+                    ImGui::TextDisabled("%s", context.c_str());
                 if (vp->Size.x > UI::Pixels(650))
                 {
                     ImGui::SameLine(vp->Size.x - UI::Pixels(234));

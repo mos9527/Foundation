@@ -77,8 +77,8 @@ namespace Editor
         }
         CancelPicks();
         still->Build(device, *pipelineCache, jobs.get(), *scene, source.BaseExtent());
-        renderStart = ImGui::GetTime();
-        renderElapsed = 0;
+        completedTask = nullptr;
+        jobTimer.Start();
     }
 
     void Workspace::EndImageRender(bool gpuComplete)
@@ -161,19 +161,11 @@ namespace Editor
         const auto samples = still->ubo.accumulatedFrames;
         const int target = still->renderSamples;
         const char* unit = still->pipeline == Pipeline::Progressive ? "spp" : "frames";
-        auto label = target ? Format("{} / {} {}    {:.1f} s", samples, target, unit, renderElapsed)
-                            : Format("{} {}    {:.1f} s", samples, unit, renderElapsed);
-        float fraction = target ? float(samples) / target : 0.f;
-        if (still->renderSeconds)
-            fraction = std::max(fraction, float(renderElapsed / still->renderSeconds));
-        else if (!target)
-            fraction = -float(ImGui::GetTime());
+        auto label = target ? Format("{} / {} {}", samples, target, unit) : Format("{} {}", samples, unit);
+        auto progress = UI::Progress::Measure(jobTimer.Elapsed(), samples, target, still->renderSeconds);
         const bool inlineButtons = width >= UI::Pixels(82) + 2 * (side + gap);
         const float barWidth = ImGui::GetContentRegionAvail().x - (inlineButtons ? 2 * (side + gap) : 0.f);
-        ImGui::PushStyleColor(ImGuiCol_PlotHistogram, ImGui::GetColorU32(ImGuiCol_CheckMark, .45f));
-        ImGui::ProgressBar(fraction, {std::max(1.f, barWidth), side}, label.c_str());
-        ImGui::PopStyleColor();
-        ImGui::SetItemTooltip("%s: %s", still->name.c_str(), label.c_str());
+        UI::TimedProgressBar(progress, std::max(1.f, barWidth), side, label.c_str());
         if (inlineButtons)
             ImGui::SameLine();
         if (ImGui::Button(PSI_STEP_FORWARD, {side, side}))
@@ -191,7 +183,6 @@ namespace Editor
     {
         if (!still)
             return;
-        renderElapsed = ImGui::GetTime() - renderStart;
         const bool progressive = still->pipeline == Pipeline::Progressive;
         const uint32_t previous = still->reset || still->lastRevision != scene->revision ? 0 : still->ubo.accumulatedFrames;
         const uint32_t target = uint32_t(still->renderSamples);
@@ -199,11 +190,13 @@ namespace Editor
             still->ubo.ptSamplesPerPixel = std::min(still->ubo.ptSamplesPerPixel, target - previous);
         const uint32_t batch = progressive ? still->ubo.ptSamplesPerPixel : 1u;
         still->stillImage->capture |= (target && previous + batch >= target) ||
-                                     (still->renderSeconds && renderElapsed >= still->renderSeconds);
+                                     (still->renderSeconds && jobTimer.Elapsed() >= still->renderSeconds);
         still->Render(*scene);
         if (still->stillImage->capture)
         {
             device->WaitIdle();
+            jobTimer.Pause();
+            completedTask = "Render";
             pendingSave.emplace(std::move(still->stillImage->pixels));
             EndImageRender(true);
             ChooseRenderPath("render");

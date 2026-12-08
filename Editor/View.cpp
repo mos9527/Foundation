@@ -861,7 +861,16 @@ namespace Editor
         Matrices(scene, scene.gpu->GetTLAS() != nullptr);
         UpdateFocusGuide(scene, editingLens);
         tracePaused = pipeline == Pipeline::Progressive && ubo.accumulatedFrames > 0 &&
-            (repeatPlayPose || paused || (sampleLimit > 0 && ubo.accumulatedFrames >= uint32_t(sampleLimit)));
+            (repeatPlayPose || paused || AtSampleLimit());
+        if (pipeline == Pipeline::Progressive && !stillImage)
+        {
+            if (!ubo.accumulatedFrames)
+                traceTimer.Start();
+            else if (tracePaused)
+                traceTimer.Pause();
+            else
+                traceTimer.Resume();
+        }
         lastRevision = scene.revision;
         int picked = -2;
         if (pickSubmitted)

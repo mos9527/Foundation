@@ -296,7 +296,8 @@ namespace Editor
         void ProbeFile(const char* path, bool save);
         UniquePtr<CameraView> still;
         Optional<RenderedPixels> pendingSave;
-        double renderStart{}, renderElapsed{};
+        UI::ProgressTimer jobTimer;
+        const char* completedTask{};
         PropertiesTab propertiesTab{PropertiesTab::Render};
         int pinnedView{-1};
         bool timelineOpen{true}, focusTimeline{};

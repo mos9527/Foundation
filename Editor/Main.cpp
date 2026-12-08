@@ -108,6 +108,7 @@ namespace Editor
         LOG(Editor, LogInfo, "Unloading '{}' ({} meshes, {} textures, {} volumes)", scene->name, scene->meshes.size(),
             scene->textureHandles.size(), scene->volumes.size());
         probeBake.Cancel();
+        completedTask = nullptr;
         pendingProbes.reset();
         publishedProbes.clear();
         bakingRegion.reset();
@@ -281,7 +282,12 @@ namespace Editor
         }
         ImGui::NewFrame();
         for (auto& [id, v] : views)
+        {
+            // Freeze the first displayed total before drawing the completed batch.
+            if (v.pipeline == Pipeline::Progressive && v.AtSampleLimit())
+                v.traceTimer.Pause();
             v.visible = false;
+        }
         if (!loadingOnly)
         {
             Draw(dt);
@@ -346,7 +352,10 @@ namespace Editor
         for (auto& [id, v] : views)
         {
             if (!v.visible || v.rebuild)
+            {
+                v.traceTimer.Pause();
                 continue;
+            }
             for (const auto& line : scriptLines)
                 v.lightGizmos.push_back({line.a, line.b, line.color, {}});
             int picked = v.Render(*scene, editingLens, selectionMask, repeatPlayPose);

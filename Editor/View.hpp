@@ -9,6 +9,7 @@
 #include "ViewLUTs.hpp"
 #include "Scene.hpp"
 #include "HierarchySelection.hpp"
+#include "Progress.hpp"
 
 namespace Editor
 {
@@ -132,6 +133,8 @@ namespace Editor
         }
         ViewportDrag drag{ViewportDrag::None};
         bool tracePaused{};
+        UI::ProgressTimer traceTimer;
+        bool AtSampleLimit() const { return sampleLimit > 0 && ubo.accumulatedFrames >= uint32_t(sampleLimit); }
         Optional<float3> orbitPivot;
         void FrameCamera(Transform const& pose);
         void SyncFraming(CameraFraming const& framing, bool cameraCut);

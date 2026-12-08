@@ -5,11 +5,50 @@
 #include "../AssetDrag.hpp"
 #include "../PlaySession.hpp"
 #include "../Style.hpp"
+#include "../Progress.hpp"
 #include <Math/ModelViewProjection.hpp>
 #include "../ProjectLibrary.hpp"
 #include "../ScriptPackage.hpp"
 
 using namespace Editor;
+
+static void TestTimedProgress()
+{
+    UI::ProgressTimer timer;
+    timer.Start(10);
+    timer.Pause(13);
+    CHECK(timer.Elapsed(40) == 3);
+    timer.Resume(40);
+    timer.Resume(41);
+    CHECK(timer.Elapsed(42) == 5);
+    timer.Start(43);
+    CHECK(timer.Elapsed(43) == 0);
+
+    using UI::Progress;
+    auto samples = Progress::Measure(5, 16, 64);
+    CHECK(samples.Caption() == "Elapsed 00:05    Remain 00:15    25%");
+    CHECK(Progress::Measure(5, 16, 64, 10).Remaining() == 5);
+    CHECK(Progress::Measure(5, 16, 64, 60).Remaining() == 15);
+    CHECK(Progress::Measure(5, 0, 0, 10).Percent() == 50);
+    CHECK(Progress::Measure(1, 0, 64).Caption() == "Elapsed 00:01    Remain --:--    0%");
+    CHECK(Progress::Measure(3601, 10, 0).Caption() == "Elapsed 1:00:01");
+    CHECK(Progress::Measure(10, 100, 100).Percent() == 99);
+    Progress done{.elapsed = 1.25, .fraction = 1, .finished = true};
+    CHECK(done.Percent() == 100 && done.Caption() == "Time: 1.25 s");
+
+    ImGui::NewFrame();
+    ImGui::SetNextWindowSize({600, 220});
+    ImGui::Begin("Progress test");
+    for (auto p : {samples, Progress{5, -1, false, true}, done})
+    {
+        UI::TimedProgressBar(p, 450, ImGui::GetFrameHeight(), "16 / 64 spp");
+        CHECK(ImGui::GetItemRectSize().x == 450);
+        UI::TimedProgressBar(p, 48, ImGui::GetTextLineHeight());
+        CHECK(ImGui::GetItemRectSize().x == 48);
+    }
+    ImGui::End();
+    ImGui::Render();
+}
 
 static void TestGameGizmos()
 {
@@ -297,6 +336,7 @@ void TestImmediateUI(const char* test, const char* example)
     ctx.transport.reset();
     frame("unavailable");
     scripts.reset();
+    TestTimedProgress();
     TestGameGizmos();
     ImGui::DestroyContext();
 }

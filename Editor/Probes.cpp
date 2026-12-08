@@ -233,6 +233,8 @@ namespace Editor
         bakingRegion = SelectedProbe();
         bakingGrid = scene->ProbeWorldGrid(*bakingRegion);
         requestProbeBake = true;
+        completedTask = nullptr;
+        jobTimer.Start();
     }
 
     void Workspace::DrawProbeToolbar(int index, bool compact)
@@ -699,7 +701,8 @@ namespace Editor
         ImGui::EndDisabled();
         if (busy)
         {
-            ImGui::ProgressBar(probeBake.Progress());
+            UI::TimedProgressBar({jobTimer.Elapsed(), probeBake.Progress()}, ImGui::GetContentRegionAvail().x,
+                                 ImGui::GetFrameHeight());
             if (ImGui::Button("Cancel bake"))
             {
                 requestProbeBake = false;
@@ -828,7 +831,8 @@ namespace Editor
             if (!probeBake.Begin(device, *pipelineCache, jobs.get(), gpu, settings, error))
                 return;
         }
-        if (probeBake.Active())
+        const bool baking = probeBake.Active();
+        if (baking)
         {
             if (!probeBake.Advance(gpu, error) || !probeBake.Complete())
                 return;
@@ -881,5 +885,10 @@ namespace Editor
             FinishEdit();
         }
         PublishProbes();
+        if (baking)
+        {
+            jobTimer.Pause();
+            completedTask = "Bake";
+        }
     }
 } // namespace Editor
