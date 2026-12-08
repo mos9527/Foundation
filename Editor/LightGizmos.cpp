@@ -1,6 +1,7 @@
 #include "Shaders/CameraProjection.h"
 #include "Style.hpp"
 #include "Workspace.hpp"
+#include <imgui_internal.h>
 
 namespace Editor
 {
@@ -53,30 +54,130 @@ namespace Editor
             {
                 if (lightGizmos.empty())
                     return;
-                // BeginExecute has waited for this slot, so other in-flight draws keep their buffer.
-                auto& upload = lightGizmoUploads[g->GetSync()];
-                size_t bytes = lightGizmos.size() * sizeof(LightGizmo);
-                if (!upload || upload->mDesc.size < bytes)
-                    upload = g->GetDevice()->CreateBuffer({.resource = {.heap = RHIDeviceHeapType::Upload,
-                                                                        .hostAccess = RHIResourceHostAccess::WriteOnly,
-                                                                        .coherent = true},
-                                                           .usage = RHIBufferUsageBits::VertexBuffer,
-                                                           .size = std::bit_ceil(bytes)});
-                std::memcpy(upload->Map(), lightGizmos.data(), bytes);
                 g->CmdSetPipeline(p, cmd);
                 g->CmdBindDescriptorSet(p, cmd, "textures", pool->GetDescriptorSet());
                 g->CmdSetPushConstant(p, cmd, RHIShaderStageBits::Vertex | RHIShaderStageBits::Fragment, 0,
                                       LightGizmoPush{gizmoIconRadius, gizmoLineWidth, atlas, float2(displayExtent.x, displayExtent.y)});
-                g->CmdBeginGraphics(p, cmd, displayExtent, {{{RHIAttachmentLoadOp::Load}}});
-                cmd->SetViewport(0, 0, displayExtent.x, displayExtent.y, 0, 1, true)
-                    .SetScissor(0, 0, displayExtent.x, displayExtent.y)
-                    .BindVertexBuffer(0, {{upload.Get()}}, {{0}})
-                    .Draw(6, uint32_t(lightGizmos.size()));
-                cmd->EndGraphics();
+                DrawGizmoQuads(p, g, cmd, lightGizmos, lightGizmoUploads);
             });
     }
 
-    int Workspace::DrawSceneGizmos(CameraView& view, ImVec2 origin, ImVec2 size, bool hovered)
+    bool Workspace::DrawSunArc(CameraView& view, SunArc arc, bool hovered)
+    {
+        auto* draw = ImGui::GetWindowDrawList();
+        auto& node = scene->nodes[arc.node];
+        auto& field = *activeProbes;
+        auto center = arc.center;
+        const float radius = UI::Pixels(94);
+        const ImU32 shadow = IM_COL32(24, 19, 12, 200);
+        const ImU32 gold = IM_COL32(255, 198, 68, 255);
+        auto project = [&](float3 d)
+        {
+            float3 v = mat3(view.ubo.view) * d;
+            return ImVec2(center.x + radius * v.x, center.y - radius * v.y);
+        };
+        auto sample = [&](float t) { return project(field.SunDirection(field.sunHalfArc * t)); };
+        // The five marked directions correspond to the response slots in ECSProbeTrace.
+        constexpr int segments = 64;
+        ImVec2 points[segments + 1];
+        for (int i = 0; i <= segments; ++i)
+            points[i] = sample(2.f * i / segments - 1.f);
+        draw->AddPolyline(points, segments + 1, shadow, 0, UI::Pixels(4));
+        draw->AddPolyline(points, segments + 1, gold, 0, UI::Pixels(2));
+        for (int i = 0; i <= segments; i += segments / 4)
+        {
+            float r = UI::Pixels(i == segments / 2 ? 4 : 3);
+            draw->AddCircleFilled(points[i], r + UI::Pixels(1), shadow);
+            draw->AddCircleFilled(points[i], r, gold);
+        }
+
+        const auto direction = -normalize(float3(node.world[2]));
+        float angle = field.ProjectSunAngle(direction);
+        auto handle = project(field.SunDirection(angle));
+        auto actual = project(direction);
+        bool projected = distance(field.SunDirection(angle), direction) > .0001f;
+        auto& io = ImGui::GetIO();
+        const float hit = UI::Pixels(10);
+        mat3 parent = node.parent < 0 ? mat3(1) : mat3(scene->nodes[node.parent].world);
+        const bool editable = !game && !still && !playing && !probeBake.Active() && !requestProbeBake &&
+            loads.empty() && !objectPicker.Active() && view.drag == ViewportDrag::None && !suppressDrag &&
+            determinant(parent) != 0.f && node.pose.scale.z != 0.f;
+        ImGui::PushID(arc.node);
+        ImGuiID id = ImGui::GetID("##sunArc");
+        ImGui::PopID();
+        bool active = ImGui::GetActiveID() == id;
+        bool hot = editable && hovered && !io.KeyAlt && !io.WantTextInput && !ImGui::IsAnyItemActive() &&
+            (ImLengthSqr(io.MousePos - handle) <= hit * hit ||
+             (projected && ImLengthSqr(io.MousePos - actual) <= hit * hit));
+        if (hot && ImGui::IsMouseClicked(0))
+        {
+            ImGui::SetActiveID(id, ImGui::GetCurrentWindow());
+            sunDrag = {node.pose.rotation, angle, io.MousePos - handle};
+            active = true;
+        }
+        if (active)
+        {
+            ImGui::KeepAliveID(id);
+            bool cancel = !editable || ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+            if (!cancel && ImGui::IsMousePosValid() && ImGui::IsMouseDragPastThreshold(0, UI::Pixels(1)))
+            {
+                // Fit to the displayed curve, not a screen polar angle. For edge-on views prefer
+                // the nearby branch when two parts of the projected arc overlap.
+                auto mouse = io.MousePos - sunDrag.offset;
+                float best = FLT_MAX;
+                for (int i = 0; i < segments; ++i)
+                {
+                    ImVec2 edge = points[i + 1] - points[i], delta = mouse - points[i];
+                    float t = std::clamp(ImDot(edge, delta) / std::max(ImLengthSqr(edge), 1e-8f), 0.f, 1.f);
+                    float candidate = (2.f * (float(i) + t) / segments - 1.f) * field.sunHalfArc;
+                    float change = candidate - sunDrag.angle;
+                    float score = ImLengthSqr(delta - edge * t) + .01f * change * change;
+                    if (score < best)
+                    {
+                        best = score;
+                        angle = candidate;
+                    }
+                }
+                sunDrag.angle = angle;
+                handle = project(field.SunDirection(angle));
+                projected = false;
+                // Solve in parent space so a scaled parent or mirrored local Z doesn't skew the aim.
+                auto axis = float3(0, 0, node.pose.scale.z < 0 ? 1.f : -1.f);
+                auto target = normalize(inverse(parent) * field.SunDirection(angle));
+                auto pose = node.pose;
+                pose.rotation = normalize(quat(sunDrag.rotation * axis, target) * sunDrag.rotation);
+                if (gizmoStart.empty())
+                    RememberGizmoPose(arc.node);
+                node.AlignPose(pose);
+                Edited("Aim Sun Along Baked Arc", Fields(Section::Nodes));
+            }
+            if (cancel || !ImGui::IsMouseDown(0))
+                ImGui::ClearActiveID();
+        }
+        if (projected)
+        {
+            // The real direction stays independent until the user drags the handle.
+            draw->AddLine(center, actual, shadow, UI::Pixels(3));
+            draw->AddLine(center, actual, gold, UI::Pixels(1.5f));
+            draw->AddCircleFilled(actual, UI::Pixels(4), shadow);
+            draw->AddCircleFilled(actual, UI::Pixels(3), gold);
+        }
+        auto ink = IM_COL32(83, 247, 196, 255);
+        auto r = UI::Pixels(hot || active ? 8 : 6);
+        draw->AddLine(center, handle, shadow, UI::Pixels(3));
+        draw->AddLine(center, handle, ink, UI::Pixels(1.5f));
+        draw->AddCircle(handle, r, shadow, 24, UI::Pixels(4));
+        draw->AddCircle(handle, r, ink, 24, UI::Pixels(2));
+        if (hot || active)
+        {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+            ImGui::SetTooltip("Sun bounce  %+.1f deg%s\nDrag to aim the sun along the baked arc.", degrees(angle),
+                              projected ? " (projected)" : "");
+        }
+        return hot || active;
+    }
+
+    int Workspace::DrawSceneGizmos(CameraView& view, ImVec2 origin, ImVec2 size, bool hovered, SunArc& sun)
     {
         const int selected = selection.PrimaryNode();
         view.lightGizmos.clear();
@@ -150,6 +251,10 @@ namespace Editor
                 }
             };
             float3 x = float3(n.world[0]), y = float3(n.world[1]), z = -normalize(float3(n.world[2]));
+            if (type == kGSLightTypeDirectional && activeProbes && !activeProbes->sun.empty() &&
+                !scene->gpu->ProbeSunUnavailable() && length(float3(n.world[2])) > 0 &&
+                (highlighted || showProbeBounds || showProbeSpheres || showProbeBricks))
+                sun = {entry.node, screen};
             if (type == kGSLightTypePoint)
                 ring(center, float3(view.ubo.inverseView[0]) * light.params.x,
                      float3(view.ubo.inverseView[1]) * light.params.x);

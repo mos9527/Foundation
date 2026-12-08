@@ -52,6 +52,7 @@ namespace Editor
         auto& view = next->view;
         static_cast<CameraSettings&>(view) = views.at(focused);
         view.name = "Game";
+        view.config.probeDebug = 0;
         view.BindCamera(world.cameras.empty() ? -1 : 0);
         auto& options = next->session.viewOptions;
         if (options.realtimePT)

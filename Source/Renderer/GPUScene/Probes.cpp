@@ -108,16 +108,17 @@ namespace
         return l;
     }
 
-    bool Resolve(FProbeVolume const& v, Lighting const& l, FProbeSH* dst, JobSystem* jobs)
+    bool Resolve(FProbeVolume const& v, Lighting const& l, FProbeSH* dst, JobSystem* jobs, bool* projected = nullptr)
     {
-        bool supported = true;
+        const bool hasSun = !v.sun.empty() && l.suns == 1 && length(l.direction) > .99f;
         int index = 0;
         float f = 0;
-        if (!v.sun.empty())
+        if (hasSun)
         {
-            float angle = atan2(dot(l.direction, v.sunTangent), dot(l.direction, v.sunCenter));
-            supported = l.suns == 1 && length(l.direction) > .99f && abs(angle) <= v.sunHalfArc + .0001f &&
-                abs(dot(l.direction, cross(v.sunCenter, v.sunTangent))) < .01f;
+            // Only the bounce lookup is constrained. Direct lighting still uses the authored direction.
+            float angle = v.ProjectSunAngle(l.direction);
+            if (projected && distance(l.direction, v.SunDirection(angle)) > .0001f)
+                *projected = true;
             float coord = clamp(2.f + angle * 2.f / v.sunHalfArc, 0.f, 4.f);
             index = std::min(int(coord), 3);
             f = coord - index;
@@ -142,7 +143,7 @@ namespace
                         float h = unpackHalf1x16(v.probes[i].rgb[j]) + direct[c];
                         for (int a = 0; a < 4; a++)
                             h += l.sky[a][c] * unpackHalf1x16(t.bounce[a][j]);
-                        if (supported && !v.sun.empty())
+                        if (hasSun)
                             h += l.sun[c] *
                                 mix(unpackHalf1x16(v.sun[i].response[index][j]),
                                     unpackHalf1x16(v.sun[i].response[index + 1][j]), f);
@@ -157,7 +158,7 @@ namespace
                                          [&](size_t begin, size_t end, JobContext&) { resolve(begin, end); }));
         else
             resolve(0, v.probes.size());
-        return supported;
+        return v.sun.empty() || hasSun;
     }
 } // namespace
 
@@ -207,6 +208,7 @@ bool GPUScene::Details::PrepareProbes(GPUSceneTables const& tables, UpdateResult
     {
         res.probeVolumes = previous.probeVolumes;
         res.probeSunOutOfRange = previous.probeSunOutOfRange;
+        res.probeSunUnavailable = previous.probeSunUnavailable;
         return false;
     }
     if (dynamic)
@@ -219,7 +221,7 @@ bool GPUScene::Details::PrepareProbes(GPUSceneTables const& tables, UpdateResult
                 continue;
             auto first = resolved.size();
             resolved.resize(first + v.probes.size());
-            res.probeSunOutOfRange |= !Resolve(v, lighting, resolved.data() + first, mJobs);
+            res.probeSunUnavailable |= !Resolve(v, lighting, resolved.data() + first, mJobs, &res.probeSunOutOfRange);
         }
     }
     return true;

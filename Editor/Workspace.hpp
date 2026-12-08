@@ -45,6 +45,7 @@ namespace Editor
     {
         bool gizmos{true}, bones{}, showGrid{true};
         bool showLights{true}, showCameras{true}, showVolumes{true}, showLightBVH{}, showScriptGizmos{true};
+        bool showProbeBounds{}, showProbeSpheres{}, showProbeBricks{};
         int operation{};
     };
     struct Workspace : ViewportOverlays
@@ -258,11 +259,25 @@ namespace Editor
         bool graphResources{};
         int renderCamera{-1};
         bool showProbes{}, requestProbeBake{}, clearProbes{};
+        float probeDistance{30.f}, probeRadius{6.f};
+        struct ProbeDrag
+        {
+            int view{-1}, face{};
+            ImVec2 mouse{};
+            float2 gradient{};
+            float start{}, perspective{};
+        } probeDrag;
+        bool DrawProbeGizmos(int index, ImVec2 origin, ImVec2 size, bool hovered);
+        void FitProbeGrid();
         ProbeBake probeBake;
         ProbeBakeSettings probeSettings{.visibility=true,.adaptive=true,.adaptiveSampling=true,.filter=true};
         Optional<FProbeVolume> pendingProbes;
         SharedPtr<const FProbeVolume> activeProbes;
         void DrawProbes();
+        void DrawProbeToolbar(int index, bool compact);
+        void DrawProbeStatus(int index);
+        bool CanBakeProbes() const;
+        void RequestProbeBake();
         void AdvanceProbes();
         void ProbeFile(const char* path, bool save);
         UniquePtr<CameraView> still;
@@ -319,7 +334,19 @@ namespace Editor
         void SetRowVisibility(HierarchyRow row, bool shown);
         void DrawSceneContextMenu(bool picking = false);
         void DeleteSelected();
-        int DrawSceneGizmos(CameraView& view, ImVec2 origin, ImVec2 size, bool hovered);
+        struct SunArc
+        {
+            int node{-1};
+            ImVec2 center{};
+        };
+        struct SunDrag
+        {
+            quat rotation{};
+            float angle{};
+            ImVec2 offset{};
+        } sunDrag;
+        bool DrawSunArc(CameraView& view, SunArc arc, bool hovered);
+        int DrawSceneGizmos(CameraView& view, ImVec2 origin, ImVec2 size, bool hovered, SunArc& sun);
         void DrawMemory(CameraView& view);
         bool CanRenderImage(int view) const { return (view == gameView ? bool(game) : !game) && !still && !pendingSave; }
         void StartImageRender(int view);

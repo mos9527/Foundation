@@ -62,6 +62,20 @@ uint32_t FProbeGrid::Size() const
     return size;
 }
 
+float FProbeVolume::ProjectSunAngle(float3 direction) const
+{
+    float x = dot(direction, sunCenter), y = dot(direction, sunTangent);
+    // Every point is equally close at the pole. Choose the middle instead of amplifying roundoff.
+    if (x * x + y * y < 1e-12f)
+        return 0.f;
+    return clamp(std::atan2(y, x), -sunHalfArc, sunHalfArc);
+}
+
+float3 FProbeVolume::SunDirection(float angle) const
+{
+    return std::cos(angle) * sunCenter + std::sin(angle) * sunTangent;
+}
+
 size_t FProbeVolume::StorageBytes() const
 {
     return probes.size() * sizeof(FProbeSH) + cells.size() * 4 + bricks.size() * sizeof(FProbeBrick) +

@@ -226,6 +226,27 @@ namespace Editor
         void DrawTexturePreview();
         Vector<int> pickNodes{GLOBAL_ALLOC};
         float4 outlineColor{}, gridColor{};
+        template <class T>
+        void DrawGizmoQuads(PassHandle p, Renderer* g, RHICommandList* cmd, Vector<T> const& instances,
+                            Vector<RHIDeviceScopedHandle<RHIBuffer>>& uploads)
+        {
+            // BeginExecute has waited for this slot, so other in-flight draws keep their buffer.
+            auto& upload = uploads[g->GetSync()];
+            size_t bytes = instances.size() * sizeof(T);
+            if (!upload || upload->mDesc.size < bytes)
+                upload = g->GetDevice()->CreateBuffer({.resource = {.heap = RHIDeviceHeapType::Upload,
+                                                                    .hostAccess = RHIResourceHostAccess::WriteOnly,
+                                                                    .coherent = true},
+                                                       .usage = RHIBufferUsageBits::VertexBuffer,
+                                                       .size = std::bit_ceil(bytes)});
+            std::memcpy(upload->Map(), instances.data(), bytes);
+            g->CmdBeginGraphics(p, cmd, displayExtent, {{{RHIAttachmentLoadOp::Load}}});
+            cmd->SetViewport(0, 0, displayExtent.x, displayExtent.y, 0, 1, true)
+                .SetScissor(0, 0, displayExtent.x, displayExtent.y)
+                .BindVertexBuffer(0, {{upload.Get()}}, {{0}})
+                .Draw(6, uint32_t(instances.size()));
+            cmd->EndGraphics();
+        }
         // One instanced quad per wire segment or icon. Only icons have an atlas rectangle.
         struct LightGizmo
         {
@@ -239,6 +260,15 @@ namespace Editor
         float gizmoLineWidth{};
         void AddLightGizmoPass(ResourceHandle target, RendererOutputs const& out, ResourceHandle sampler,
                                Scene const& scene);
+        struct ProbeMarker
+        {
+            float3 position;
+            uint32_t index;
+        };
+        Vector<ProbeMarker> probeMarkers{GLOBAL_ALLOC};
+        Vector<RHIDeviceScopedHandle<RHIBuffer>> probeUploads{GLOBAL_ALLOC};
+        float probeRadius{};
+        void AddProbeGizmoPass(ResourceHandle target, RendererOutputs const& out, RendererResources const& resources);
         using FocusGuide = FocusGuidePush;
         FocusGuide focusGuide{};
         // Returns an eligible scene camera or -1 for this view's orbit lens.

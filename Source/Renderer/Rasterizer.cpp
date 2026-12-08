@@ -849,6 +849,8 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                         r->BindBufferUniform(pass, GlobalUBO, stage, "globalParams");
                         r->BindBufferStorageRead(pass, gpu.probeVolumeBuffer, stage, "volumes");
                         r->BindBufferStorageRead(pass, gpu.probeBuffer, stage, "probes");
+                        r->BindTextureSRV(pass, GBufferRT0, "RT0", stage,
+                                          {.format = RHIResourceFormat::R8G8B8A8Unorm, .range = range});
                         r->BindTextureSRV(pass, GBufferRT1, "RT1", stage,
                                           {.format = kGBufferNormalFormat, .range = range});
                         r->BindTextureSRV(

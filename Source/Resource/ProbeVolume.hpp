@@ -51,6 +51,9 @@ struct FProbeVolume
     uint32_t paths{}, bounces{};
     uint32_t bakeOptions{}; // Bits 0..2 adaptive layout, adaptive samples, filtering. Probe cap in bits 8..28.
     uint64_t sourceHash{};
+    // World-space light travel directions. Angles are radians from the middle response.
+    [[nodiscard]] float ProjectSunAngle(float3 direction) const;
+    [[nodiscard]] float3 SunDirection(float angle) const;
     [[nodiscard]] size_t StorageBytes() const;
     [[nodiscard]] bool Valid() const;
 };

@@ -7,12 +7,13 @@ import IScreenSpace;
 uniform UBO globalParams;
 ByteAddressBuffer volumes;
 ByteAddressBuffer probes;
+Texture2D<float4> RT0;
 Texture2D<float4> RT1;
 Texture2D<float> depth;
 Texture2D<float> ao;
 RWTexture2D<float4> ambient;
 
-struct PackedSH { uint words[14]; };
+#include "ProbeSH.h"
 
 ByteAddressBuffer spatial;
 struct ProbeDisplay { uint mode; };
@@ -97,14 +98,7 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
         }
         else result.valid += weight;
         PackedSH sh = GSLoad<PackedSH>(probes, volume.probes.offset+index);
-        float3 value = 0;
-        [unroll] for (uint j=0;j<9;j++)
-        {
-            uint a=sh.words[(3*j)/2], b=sh.words[(3*j)/2+1];
-            uint3 bits = (j&1) ? uint3(a>>16,b,b>>16) : uint3(a,a>>16,b);
-            value += basis[j]*f16tof32(bits&65535u);
-        }
-        result.rgb += value*weight;
+        result.rgb += EvaluateProbeSH(sh, basis)*weight;
         result.total += weight;
     }
     result.rgb = max(result.rgb/max(result.total,1e-6),0);
@@ -152,7 +146,6 @@ float3 SampleVolume(GSProbeVolume volume, float3 p, float3 n)
         (.7+.3*float((cell.x+cell.y+cell.z)&1));
     if (display.mode==2) return float3(1-s.valid,s.valid,.05);
     if (display.mode==3) return float3(1-saturate(s.total),saturate(s.total),.05);
-    if (display.mode==4) return pow(s.rgb/(1+s.rgb),1.0/2.2);
     return s.rgb;
 }
 
@@ -164,17 +157,22 @@ void main(uint2 pixel : SV_DispatchThreadID)
     uint2 extent = uint2(globalParams.fbWidth, globalParams.fbHeight);
     if (any(pixel >= extent)) return;
     float z = depth[pixel];
-    float visibility = ao[pixel];
+    float visibility = display.mode ? 1 : ao[pixel];
     if (z > EPS)
     {
         float3 p = ReconstructScreenPosition(pixel, z, float2(extent), globalParams.inverseViewProj);
-        float3 n = unpackUnitOctahedralSnorm(RT1[pixel].xy * 2 - 1);
+        float4 surface = RT1[pixel];
+        float3 n = unpackUnitOctahedralSnorm(surface.xy * 2 - 1);
         for (uint i = 0; i < globalParams.probeVolumes.count; ++i)
         {
             GSProbeVolume v = GSLoad<GSProbeVolume>(volumes, globalParams.probeVolumes.offset + i);
             if (all(p >= v.lower) && all(p <= v.upper))
             {
-                ambient[pixel] = float4(min(65504, (display.mode ? 1 : visibility) * SampleVolume(v, p, n)), 0);
+                float3 rgb = SampleVolume(v, p, n);
+                // Match the diffuse material factor in ECSLighting, without realtime AO or fallback sky.
+                if (display.mode == 5) rgb *= RT0[pixel].rgb * (1 - surface.z);
+                if (display.mode == 4 || display.mode == 5) rgb = pow(rgb / (1 + rgb), 1.0/2.2);
+                ambient[pixel] = float4(min(65504, visibility * rgb), 0);
                 return;
             }
         }

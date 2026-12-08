@@ -29,6 +29,13 @@ namespace Editor
                 if (overlay.enabled == &Workspace::showVolumes)
                     ImGui::SetItemTooltip("Draw volume bounds and select volumes by clicking inside them");
             }
+            if (ImGui::BeginMenu("Diffuse probe gizmos"))
+            {
+                ImGui::MenuItem("Bake bounds", nullptr, &workspace.showProbeBounds);
+                ImGui::MenuItem("Probe spheres", nullptr, &workspace.showProbeSpheres);
+                ImGui::MenuItem("Brick grid", nullptr, &workspace.showProbeBricks);
+                ImGui::EndMenu();
+            }
         }
 
         Transform LocalViewPose(SceneData const& scene, int id, Transform const& pose)
@@ -46,7 +53,7 @@ namespace Editor
         void RenderButton(Workspace& workspace, int view)
         {
             ImGui::BeginDisabled(!workspace.CanRenderImage(view));
-            if (ImGui::Button("Render"))
+            if (ImGui::Button(PSI_CAMERA "##Render", {ImGui::GetFrameHeight(), ImGui::GetFrameHeight()}))
                 workspace.StartImageRender(view);
             ImGui::EndDisabled();
             ImGui::SetItemTooltip("Render %s", workspace.View(view).name.c_str());
@@ -60,19 +67,51 @@ namespace Editor
             const float right = ImGui::GetWindowWidth() - ImGui::GetStyle().ItemSpacing.x;
             const float available = right - ImGui::GetCursorPosX();
             const float pickerWidth = UI::Pixels(152);
-            const float renderWidth = ImGui::CalcTextSize("Render").x + 2 * ImGui::GetStyle().FramePadding.x;
+            const float renderWidth = side;
+            const float bakeWidth = ImGui::CalcTextSize(PSI_BOLT "  Bake").x + 2 * ImGui::GetStyle().FramePadding.x;
+            const float bakeTools = workspace.game ? 0.f : bakeWidth + side + 2 * gap;
             const float toggleWidth = side + UI::Pixels(4);
             const float buttonsWidth = std::size(overlays) * (toggleWidth + gap) - gap;
             const bool showRender = available >= renderWidth + gap + side;
-            const bool showPicker = available >= renderWidth + pickerWidth + side + 2 * gap;
-            const bool showButtons = available >= renderWidth + pickerWidth + buttonsWidth + 2 * gap;
+            const bool showBake = !workspace.game && available >= bakeTools + renderWidth + side + gap;
+            const bool showPicker = available >= bakeTools + renderWidth + pickerWidth + side + 2 * gap;
+            const bool showButtons = available >= bakeTools + renderWidth + pickerWidth + buttonsWidth + 2 * gap;
             if (available < side)
                 return;
 
-            const float width = (showRender ? renderWidth + gap : 0.f) + (showPicker ? pickerWidth + gap : 0.f) +
+            const float width = (showBake ? bakeTools : 0.f) + (showRender ? renderWidth + gap : 0.f) +
+                                (showPicker ? pickerWidth + gap : 0.f) +
                                 (showButtons ? buttonsWidth : side);
             ImGui::SetCursorPosX(right - width);
             ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {gap, ImGui::GetStyle().ItemSpacing.y});
+            if (showBake)
+            {
+                bool busy = workspace.probeBake.Active() || workspace.requestProbeBake;
+                ImGui::BeginDisabled(!busy && !workspace.CanBakeProbes());
+                auto label = busy ? Format(PSI_STOP "  {:.0f}%###Bake", 100.f * workspace.probeBake.Progress())
+                                  : String(PSI_BOLT "  Bake###Bake");
+                if (ImGui::Button(label.c_str(), {bakeWidth, side}))
+                {
+                    if (busy)
+                    {
+                        workspace.requestProbeBake = false;
+                        workspace.probeBake.Cancel();
+                    }
+                    else
+                        workspace.RequestProbeBake();
+                }
+                ImGui::EndDisabled();
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                    ImGui::SetTooltip("%s", busy ? "Cancel probe bake" : workspace.CanBakeProbes()
+                        ? "Bake diffuse probes with the current settings" : "Open probe settings to check bake requirements");
+                if (ImGui::Button(PSI_COG "##ProbeSettings", {side, side}))
+                {
+                    workspace.showProbes = true;
+                    ImGui::SetWindowCollapsed("Diffuse probes", false);
+                    ImGui::SetWindowFocus("Diffuse probes");
+                }
+                ImGui::SetItemTooltip("Diffuse probe settings");
+            }
             if (showRender)
                 RenderButton(workspace, workspace.focused);
             if (showPicker)
@@ -102,6 +141,12 @@ namespace Editor
                 ImGui::SetItemTooltip("Viewport controls");
                 if (ImGui::BeginPopup("Viewport controls"))
                 {
+                    if (!showBake && !workspace.game)
+                    {
+                        if (ImGui::MenuItem("Bake diffuse probes", nullptr, false, workspace.CanBakeProbes()))
+                            workspace.RequestProbeBake();
+                        ImGui::MenuItem("Diffuse probes...", nullptr, &workspace.showProbes);
+                    }
                     if (!showRender && ImGui::MenuItem("Render", nullptr, false, workspace.CanRenderImage(workspace.focused)))
                         workspace.StartImageRender(workspace.focused);
                     if (!showPicker)
@@ -1020,10 +1065,14 @@ namespace Editor
         float gap = ImGui::GetStyle().ItemSpacing.x;
         auto title = Format(PSI_CAMERA "  {}", v.name);
         const float pickerWidth = UI::Pixels(152);
-        const float renderWidth = ImGui::CalcTextSize("Render").x + 2 * ImGui::GetStyle().FramePadding.x;
-        const float renderTools = gameViewport ? pickerWidth + renderWidth + 2 * gap : 0.f;
-        const float compactWidth = ImGui::CalcTextSize(title.c_str()).x + 3 * (side + gap) +
-                                   2 * ImGui::GetStyle().FramePadding.x + renderTools;
+        const float renderWidth = side;
+        const float minWidth = ImGui::CalcTextSize(title.c_str()).x + 3 * (side + gap) +
+                               2 * ImGui::GetStyle().FramePadding.x;
+        const float probeWidth = 3 * side + 2 * UI::Pixels(1);
+        const bool compactProbes = width < minWidth + probeWidth + gap;
+        const float renderTools = gameViewport ? pickerWidth + renderWidth + 2 * gap
+                                               : (compactProbes ? side : probeWidth) + gap;
+        const float compactWidth = minWidth + renderTools;
         bool rayQueries = device->GetCapabilities().raytracingInline;
         const bool renderPreview = still && renderCamera == i;
         if (renderPreview)
@@ -1046,6 +1095,8 @@ namespace Editor
                 UI::Property("Debug view");
                 if (DisplayCombo(v))
                     selectedPass = -1;
+                if (!gameViewport)
+                    OverlayMenu(*this);
                 if (gameViewport)
                 {
                     UI::Property("Base resolution");
@@ -1080,9 +1131,11 @@ namespace Editor
                 Focus(i);
                 selectedPass = -1;
             }
-            if (gameViewport)
+            ImGui::SameLine();
+            if (!gameViewport)
+                DrawProbeToolbar(i, compactProbes);
+            else
             {
-                ImGui::SameLine();
                 float spare = ImGui::GetContentRegionAvail().x - renderWidth - gap - pickerWidth;
                 ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.f, spare));
                 RenderButton(*this, i);
@@ -1169,6 +1222,7 @@ namespace Editor
                 }
             }
             v.lightGizmos.clear();
+            v.probeMarkers.clear();
             if (game->showGizmos && !still)
             {
                 // Project against this tick's pose before Render builds its jittered UBO.
@@ -1260,7 +1314,8 @@ namespace Editor
                 }
             }
         }
-        int hoveredGizmoNode = DrawSceneGizmos(v, p, avail, hovered);
+        SunArc sun;
+        int hoveredGizmoNode = DrawSceneGizmos(v, p, avail, hovered, sun);
         ImDrawListSplitter layers;
         layers.Split(dl, 2);
         // Submit overlay widgets first for hit testing and draw them above the object handles.
@@ -1330,6 +1385,9 @@ namespace Editor
             tool(2, PSI_RESIZE_FULL, "Scale (Q) - hold Ctrl for 0.1 steps");
             ImGui::SetCursorScreenPos(resume);
         }
+        bool overSun = sun.node >= 0 && DrawSunArc(v, sun, hovered && !overGizmo);
+        bool overProbe = DrawProbeGizmos(i, p, avail, hovered && !overGizmo && !overSun) || overSun;
+        overGizmo |= overProbe;
         if (ImGui::IsMouseClicked(0))
         {
             v.pressedPickerTicket = picking ? objectPicker.ticket : 0;
@@ -1353,7 +1411,7 @@ namespace Editor
             ImGuizmo::SetID(i + 1);
             constexpr ImGuizmo::OPERATION ops[] = {ImGuizmo::TRANSLATE, ImGuizmo::ROTATE, ImGuizmo::SCALE};
             constexpr float snap[][3] = {{1, 1, 1}, {15, 15, 15}, {.1f, .1f, .1f}};
-            bool navigating = suppressDrag || draggingFocus || overFocusControl ||
+            bool navigating = suppressDrag || overProbe || draggingFocus || overFocusControl ||
                 (v.drag != ViewportDrag::None && ImGui::IsAnyMouseDown()) || (io.KeyAlt && !ImGuizmo::IsUsing());
             if (navigating)
                 ImGuizmo::Enable(false);
@@ -1511,6 +1569,8 @@ namespace Editor
             ImGui::SameLine();
             ImGui::Text("%u spp", v.ubo.accumulatedFrames);
         }
+        if (activeProbes && v.pipeline == Pipeline::Raster)
+            DrawProbeStatus(i);
     }
     void Workspace::Focus(int i)
     {

@@ -138,6 +138,7 @@ public:
     // Resolve a portable snapshot with the current committed lighting, suitable for static export.
     bool FreezeProbes(FProbeVolume& volume) const;
     [[nodiscard]] uint32_t GetProbeVolumeCount() const { return mLastUpdateResult.probeVolumes.count; }
+    [[nodiscard]] bool ProbeSunUnavailable() const { return mLastUpdateResult.probeSunUnavailable; }
     [[nodiscard]] bool ProbeSunOutOfRange() const { return mLastUpdateResult.probeSunOutOfRange; }
     [[nodiscard]] uint64_t GetBakeSourceKey() const;
 
@@ -165,7 +166,8 @@ public:
         GSOffsetCount volumes;
         GSOffsetCount probeVolumes;
         uint64_t probeHash{};
-        bool probeSunOutOfRange{};
+        bool probeSunOutOfRange{}; // At least one field used a projected sun direction.
+        bool probeSunUnavailable{}; // Sun transfer requires one valid directional light.
         GSOffsetCount previousPoses;
         GSOffsetCount materials;
         GSOffsetCount lights;

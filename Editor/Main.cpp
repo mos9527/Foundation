@@ -110,6 +110,7 @@ namespace Editor
         probeBake.Cancel();
         pendingProbes.reset();
         activeProbes.reset();
+        probeDrag = {};
         probeSettings = {.visibility=true,.adaptive=true,.adaptiveSampling=true,.filter=true};
         requestProbeBake = clearProbes = false;
         EndImageRender(true);

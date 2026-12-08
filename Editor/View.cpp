@@ -96,6 +96,8 @@ namespace Editor
             stillImage->pixels.hdr.Reset();
         }
         lightGizmoUploads.clear();
+        probeUploads.clear();
+        probeMarkers.clear();
         selectionUploads.clear();
         selectionAddress = selectionWordCount = 0;
         lightGizmos.clear();
@@ -440,6 +442,8 @@ namespace Editor
                 });
         }
         AddLightGizmoPass(final, overlay, sampler, scene);
+        if (res.probeBuffer != kInvalidHandle)
+            AddProbeGizmoPass(final, overlay, res);
         auto pickVolumes = res.volumeBuffer;
         if (pickVolumes == kInvalidHandle)
             pickVolumes = r->CreateResource("Volume Buffer", scene.gpu->GetVolumeBuffer());
@@ -747,7 +751,9 @@ namespace Editor
         }
         else
 #endif
-        if (pipeline == Pipeline::Raster && enableTAA && display == Display::Rendered)
+        // Probe diagnostics bypass the temporal resolve, so keep their G-buffer samples stationary.
+        if (pipeline == Pipeline::Raster && enableTAA && display == Display::Rendered &&
+            (stillImage || !config.probeDebug || !scene.bakedProbes))
         {
             auto halton = [](uint32_t n, uint32_t base)
             {

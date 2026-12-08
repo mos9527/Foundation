@@ -44,7 +44,8 @@ namespace
         CHECK(!DecodeProbeVolume({bytes.data(), 11}, b));
         ProbeVolumeHandle handle;
         CHECK(gpu.Upload(a, handle) == GPUScene::Result::Ready);
-        auto commit = [&](bool active, float sky = 1.f, float sunAngle = 0.f, bool mapped = false, float azimuth = 0.f)
+        auto commit = [&](bool active, float sky = 1.f, float sunAngle = 0.f, bool mapped = false, float azimuth = 0.f,
+                          float tilt = 0.f)
         {
             auto t = gpu.BeginScene(1, 1, 2, false, 0, active ? 1 : 0);
             if (active)
@@ -59,7 +60,7 @@ namespace
             t.lights[1] = {.flags = kGSLightTypeDirectional,
                            .color = float3(1),
                            .power = 100,
-                           .direction = {sin(radians(sunAngle)), -cos(radians(sunAngle)), 0}};
+                           .direction = {sin(radians(sunAngle)) * cos(tilt), -cos(radians(sunAngle)) * cos(tilt), sin(tilt)}};
             return gpu.EndScene(t);
         };
         auto first = commit(true);
@@ -116,15 +117,25 @@ namespace
         CHECK(gpu.FreezeProbes(b) && b.transfer.empty() && b.sun.empty());
         CHECK(std::abs(unpackHalf1x16(b.probes[0].rgb[0]) - 2 * sqrt(4 * pi<float>())) < .01f);
         CHECK(commit(true, .5f).probeHash != lit.probeHash);
-        // Known unit responses verify direction interpolation and the out-of-range guard.
+        // Known unit responses verify interpolation, projected bounce and frozen snapshots.
         for (int i = 0; i < 5; i++)
             transport.sun[0].response[i][0] = packHalf1x16(float(i) * .01f);
         commit(true, 0, 15);
         b = transport;
         CHECK(gpu.FreezeProbes(b) && abs(unpackHalf1x16(b.probes[0].rgb[0]) - 2.5f) < .004f);
-        CHECK(commit(true, 0, 85).probeSunOutOfRange);
-        b = transport;
-        CHECK(!gpu.FreezeProbes(b) && !b.sun.empty());
+        CHECK(!gpu.ProbeSunOutOfRange());
+        auto checkProjected = [&](float degrees, float tilt, float expected)
+        {
+            auto projected = commit(true, 0, degrees, false, 0, tilt);
+            CHECK(projected.probeSunOutOfRange && !projected.probeSunUnavailable);
+            CHECK(commit(true, 0, degrees, false, 0, tilt).probeSunOutOfRange);
+            b = transport;
+            CHECK(gpu.FreezeProbes(b) && abs(unpackHalf1x16(b.probes[0].rgb[0]) - expected) < .004f);
+        };
+        checkProjected(85, 0, 4);
+        checkProjected(-85, 0, 0);
+        checkProjected(15, .4f, 2.5f);
+        checkProjected(15, half_pi<float>(), 2);
         commit(false);
         gpu.Retire(handle);
         FTexture map(GLOBAL_ALLOC);
@@ -286,7 +297,7 @@ int main(int argc, char** argv)
             {
                 commit(0);
                 if (!gpu.FreezeProbes(volume))
-                    error = "Cannot freeze outside the baked sun trajectory.";
+                    error = "Freezing sun transfer requires one directional light.";
             }
         }
         if (error.empty() && save != args.params().end() && !SaveProbeVolume(save->second.c_str(), volume))
@@ -322,8 +333,10 @@ int main(int argc, char** argv)
     RendererUBO ubo{};
     ubo.ptMaxBounces = 4;
     ubo.adaptiveThreshold = 0;
-    if (gpu.ProbeSunOutOfRange())
-        std::fprintf(stderr, "Sun outside baked trajectory. Bounced sun omitted.\n");
+    if (gpu.ProbeSunUnavailable())
+        std::fprintf(stderr, "Bounced sun requires one directional light.\n");
+    else if (gpu.ProbeSunOutOfRange())
+        std::fprintf(stderr, "Sun bounce projected onto the baked arc.\n");
     RendererConfig cfg{};
     args("debug", 0) >> cfg.probeDebug;
     cfg.probeExactVisibility = args["exact"];
