@@ -259,8 +259,9 @@ namespace Editor
         int renderCamera{-1};
         bool showProbes{}, requestProbeBake{}, clearProbes{};
         ProbeBake probeBake;
-        ProbeBakeSettings probeSettings;
-        Optional<FProbeVolume> pendingProbes, activeProbes;
+        ProbeBakeSettings probeSettings{.visibility=true,.adaptive=true,.adaptiveSampling=true,.filter=true};
+        Optional<FProbeVolume> pendingProbes;
+        SharedPtr<const FProbeVolume> activeProbes;
         void DrawProbes();
         void AdvanceProbes();
         void ProbeFile(const char* path, bool save);

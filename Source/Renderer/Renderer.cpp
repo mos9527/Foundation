@@ -32,6 +32,7 @@ RendererResources CreateGPUSceneRendererResources(Renderer* renderer, GPUScene* 
     {
         resources.probeVolumeBuffer = renderer->CreateResource("Probe Volumes", scene->GetProbeVolumeBuffer());
         resources.probeBuffer = renderer->CreateResource("Probe SH", scene->GetProbeBuffer());
+        resources.probeSpatial = renderer->CreateResource("Probe spatial data", scene->GetProbeSpatialBuffer());
     }
     if (scene->GetVolumeCount())
         resources.volumeBuffer = renderer->CreateResource("Volume Buffer", scene->GetVolumeBuffer());

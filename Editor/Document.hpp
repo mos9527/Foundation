@@ -31,6 +31,7 @@ namespace Editor
         std::vector<uint8_t> values;
         SharedPtr<const Asset::Mesh> mesh;
         SharedPtr<const FTexture> image;
+        SharedPtr<const FProbeVolume> probes;
         bool operator==(DocumentRow const&) const = default;
     };
     using RowPtr = SharedPtr<const DocumentRow>;

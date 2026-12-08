@@ -1,4 +1,5 @@
 #include "Scene.hpp"
+#include <Core/Hash.hpp>
 #include <Math/Quantize.hpp>
 #include <algorithm>
 #include <cmath>
@@ -24,6 +25,8 @@ namespace Editor
                 return false;
             ++insert;
         }
+        if (nodes.empty() && parent < 0 && !bakedProbes)
+            bakedProbes = std::move(other.bakedProbes);
         const int nodeBase = int(nodes.size()), skinBase = int(skins.size()), clipBase = int(clips.size());
         const int materialBase = int(materials.size());
         const uint32_t meshBase = uint32_t(meshes.size());
@@ -788,6 +791,117 @@ namespace Editor
             packed[i] = FQVertex::Pack(v);
         }
         return true;
+    }
+
+    Vector<uint32_t> SceneData::ProbeContributors() const
+    {
+        Vector<uint32_t> mask(GLOBAL_ALLOC);
+        Vector<uint8_t> animated(nodes.size(), GLOBAL_ALLOC);
+        for (auto const& clip : clips)
+            for (auto const& channel : clip.channels)
+                if (uint32_t(channel.node) < animated.size())
+                    animated[channel.node] = 1;
+        for (auto const& instance : instances)
+        {
+            if (!nodes[instance.node].visible)
+                continue;
+            auto const& mesh = meshes[instance.mesh];
+            bool fixed = mesh.skin < 0 && !mesh.source->curve;
+            for (int i = instance.node; i >= 0 && fixed; i = nodes[i].parent)
+                fixed = !animated[i];
+            mask.push_back(fixed);
+        }
+        return mask;
+    }
+
+    // Hash authored contributors, independently of upload order, GPU slots and camera state.
+    uint64_t SceneData::ProbeSourceHash(FProbeVolume const& volume) const
+    {
+        uint64_t h =
+            FNV1a64(2u, volume.paths, volume.bounces, volume.bakeOptions, volume.transfer.empty(), volume.sun.empty());
+        auto add = [&](auto const& v) { h = FNV1a64CombineBytes(h, &v, sizeof(v)); };
+        auto array = [&](auto const& a)
+        {
+            h = FNV1a64Combine(h, uint64_t(a.size()));
+            h = FNV1a64CombineBytes(h, a.data(), a.size() * sizeof(a[0]));
+        };
+        auto texture = [&](FTexture const& t)
+        {
+            add(t.header);
+            add(t.header10);
+            array(t.bytes);
+        };
+        auto pose = [&](int index)
+        {
+            for (size_t depth = 0; index >= 0 && depth < nodes.size(); depth++)
+            {
+                auto& n = nodes[index];
+                add(n.rest.position);
+                add(n.rest.rotation);
+                add(n.rest.scale);
+                add(n.origin);
+                index = n.parent;
+            }
+        };
+        add(volume.grid);
+        add(volume.sunCenter);
+        add(volume.sunTangent);
+        add(volume.sunHalfArc);
+        if (volume.transfer.empty())
+        {
+            add(environmentPower);
+            add(useEnvironmentMap);
+            if (useEnvironmentMap && environmentMap)
+            {
+                add(environmentTint);
+                add(environmentAzimuth);
+                texture(*environmentMap);
+            }
+            else
+                add(environment);
+        }
+        auto mask = ProbeContributors();
+        size_t cursor = 0;
+        std::unordered_set<Asset::Mesh const*> hashed;
+        std::unordered_set<uint32_t> images;
+        for (auto& instance : instances)
+        {
+            if (!nodes[instance.node].visible || !mask[cursor++])
+                continue;
+            auto& m = meshes[instance.mesh];
+            pose(instance.node);
+            add(instance.mesh);
+            add(instance.material);
+            if (hashed.insert(m.source.get()).second)
+            {
+                array(m.source->vertices);
+                array(m.source->indices);
+            }
+            if (uint32_t(instance.material) < materials.size())
+            {
+                auto material = materials[instance.material];
+                add(material);
+                for (auto id : {material.baseColorTexture, material.metallicRoughnessTexture, material.emissiveTexture,
+                                material.transmissionTexture})
+                    if (id < textures.size() && textures[id].image && images.insert(id).second)
+                        texture(*textures[id].image);
+            }
+        }
+        for (auto& l : lights)
+        {
+            if (!nodes[l.node].visible)
+                continue;
+            if (!volume.sun.empty() && (l.light.flags & kGSLightTypeMask) == kGSLightTypeDirectional)
+            {
+                add(kGSLightTypeDirectional);
+                continue;
+            }
+            pose(l.node);
+            add(l.light);
+            add(l.normalizePower);
+            add(l.intensityScale);
+        }
+        return h;
     }
 
     void Scene::Commit()

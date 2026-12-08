@@ -1,4 +1,5 @@
 #include "Wave.hpp"
+#include <Core/Hash.hpp>
 #include <SDL3/SDL.h>
 #include <unordered_set>
 #include "CookedGeometry.hpp"
@@ -12,7 +13,7 @@ namespace Editor
         constexpr char magic[] = "Foundation document";
         constexpr uint32_t version = 4;
         constexpr uint32_t projectVersion = 5;
-        constexpr uint32_t sceneMagic = fourCC("FSCN"), desktopProfile = fourCC("PCVK"), sceneVersion = 31;
+        constexpr uint32_t sceneMagic = fourCC("FSCN"), desktopProfile = fourCC("PCVK"), sceneVersion = 32;
 
         template <class A, class M>
         void MeshFields(A& a, M& m)
@@ -229,6 +230,7 @@ namespace Editor
         std::unordered_map<Asset::Mesh const*, std::pair<String, String>> linkedMeshes;
         std::unordered_map<FTexture const*, std::pair<String, String>> linkedImages;
         DocumentImage runtime;
+        Vector<unsigned char> probePayload(GLOBAL_ALLOC);
         if (!assetFolder.empty())
         {
             SceneData scene;
@@ -247,6 +249,15 @@ namespace Editor
             {
                 error = "Cannot cook invalid scene records.";
                 return false;
+            }
+            if (scene.bakedProbes)
+            {
+                auto& v = *scene.bakedProbes;
+                if ((v.sourceHash && v.sourceHash != scene.ProbeSourceHash(v)) || !EncodeProbeVolume(v, probePayload))
+                {
+                    error = "The probe field is stale or invalid. Rebake or clear it before cooking.";
+                    return false;
+                }
             }
             for (auto& c : scene.components)
                 if (c.type == "Armature" && !c.armatureIssue.empty())
@@ -475,6 +486,8 @@ namespace Editor
             number(t->header10);
             bytes(t->bytes);
         }
+        if (cooked)
+            bytes(probePayload);
         if (!SDL_CloseIO(file) && ok)
         {
             ok = false;
@@ -491,7 +504,7 @@ namespace Editor
     }
 
     bool SaveJSONDocument(char const*, DocumentImage const&, String&, String const&);
-    bool DecodeJSONDocument(Span<const uint8_t>, std::vector<uint8_t>&, String&);
+    bool DecodeJSONDocument(Span<const uint8_t>, std::vector<uint8_t>&, String&, String&);
     bool SaveModelTemplate(char const* path, DocumentImage const& image, String& error)
     {
         return WriteSceneFile(path, image, false, error, {}, nullptr);
@@ -523,17 +536,19 @@ namespace Editor
         error = cooked ? "Invalid or truncated cooked Foundation scene." : "Invalid or truncated Foundation document.";
         Reader r{{static_cast<const uint8_t*>(file.get()), size}};
         std::vector<uint8_t> decodedJSON;
+        String probeFile;
+        uint32_t format{};
         auto first = std::ranges::find_if(r.bytes, [](uint8_t c) { return !std::isspace(c); });
         bool bom = size >= 3 && r.bytes[0] == 0xef && r.bytes[1] == 0xbb && r.bytes[2] == 0xbf;
         if (!cooked && (bom || (first != r.bytes.end() && *first == '{')))
         {
-            if (!DecodeJSONDocument(r.bytes, decodedJSON, error))
+            if (!DecodeJSONDocument(r.bytes, decodedJSON, error, probeFile))
                 return false;
             r.bytes = decodedJSON;
         }
         if (cooked)
         {
-            uint32_t signature{}, format{}, profile{};
+            uint32_t signature{}, profile{};
             r(signature, format);
             if (!r.ok || signature != sceneMagic)
                 return false;
@@ -716,6 +731,24 @@ namespace Editor
                    r.array(t->bytes);
                    r.ok &= TextureValid(*t);
                });
+        SharedPtr<FProbeVolume> probes;
+        if (cooked && format >= 32)
+        {
+            uint64_t size{};
+            r(size);
+            if (!r.ok || size != r.bytes.size())
+                return false;
+            if (size)
+            {
+                probes = std::make_shared<FProbeVolume>();
+                if (!DecodeProbeVolume(r.bytes, *probes))
+                {
+                    error = "Invalid cooked diffuse probe field.";
+                    return false;
+                }
+                r.bytes = r.bytes.subspan(size);
+            }
+        }
         if (!r.Done())
             return false;
         for (auto& ref : refs)
@@ -810,6 +843,28 @@ namespace Editor
             decoded.MigrateTimeline();
             decoded.MigrateArmatures();
         }
+        if (!probeFile.empty())
+        {
+            auto filename = ProjectLibrary::Text(std::filesystem::u8path(path).parent_path() / probeFile.c_str());
+            probes = std::make_shared<FProbeVolume>();
+            Vector<unsigned char> encoded(GLOBAL_ALLOC);
+            if (!LoadProbeVolume(filename.c_str(), *probes) || !EncodeProbeVolume(*probes, encoded) ||
+                Format("probes-{:016x}.fapv",
+                       FNV1a64CombineBytes(kFNV1a64OffsetBasis, encoded.data(), encoded.size())) != probeFile)
+                decoded.probeIssue = Format("Missing or damaged probe field {}. Rebake to replace it.", probeFile);
+            else if (probes->sourceHash && decoded.ProbeSourceHash(*probes) != probes->sourceHash)
+                decoded.probeIssue = "Diffuse probe field is stale. Rebake after scene changes.";
+            if (!decoded.probeIssue.empty())
+            {
+                if (access != ProjectAccess::Editor)
+                {
+                    error = decoded.probeIssue;
+                    return false;
+                }
+                probes.reset();
+            }
+        }
+        decoded.bakedProbes = std::move(probes);
         decoded.assetFolder = std::move(assetFolder);
         scene = std::move(decoded);
         error.clear();

@@ -98,7 +98,9 @@ float4 fragMain(float2 uv : TEXCOORD0) : SV_Target
 #else
     uint mode = pc.diagnostic;
     float3 rgb;
-    if (pc.colorSource == EDITOR_NO_TRACE)
+    if (pc.colorSource == EDITOR_PROBES)
+        rgb = diffuse[p].rgb;
+    else if (pc.colorSource == EDITOR_NO_TRACE)
         rgb = 0;
     else if (pc.colorSource == EDITOR_MOTION)
     {
@@ -132,7 +134,7 @@ float4 fragMain(float2 uv : TEXCOORD0) : SV_Target
         rgb = saturate(float3(2 * ratio - 1, 1 - abs(2 * ratio - 1), 1 - 2 * ratio));
     }
     else rgb = diffuse[p].rgb;
-    if (pc.colorSource == EDITOR_MOTION || pc.colorSource == EDITOR_VISIBILITY)
+    if (pc.colorSource == EDITOR_MOTION || pc.colorSource == EDITOR_VISIBILITY || pc.colorSource == EDITOR_PROBES)
         rgb = saturate(rgb);
     else if (mode == 0)
         rgb = UberPostprocess(rgb, uv, pc.settings, gTextures3D[NonUniformResourceIndex(pc.displayTexture)], displaySampler);

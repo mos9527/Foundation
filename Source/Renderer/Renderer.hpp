@@ -47,6 +47,8 @@ struct RendererConfig
     ViewFlags viewFlags{kRasterRTFeatures};
     MaterialFlags materialFlags{0u};
     CullFlags cullFlags{CullFlagsBits::Frustum | CullFlagsBits::Occlusion | CullFlagsBits::Backface};
+    uint32_t probeDebug{}; // 1 bricks, 2 validity, 3 weights, 4 indirect only.
+    bool probeExactVisibility{}; // Diagnostic ray queries.
     bool temporalReconstruction{}; // Use projection jitter and animated coverage for temporal reconstruction.
     uint32_t fogRenderScalePercent{25}; // Per axis, relative to renderExtent (1-100, raster and realtime PT).
     RHIExtent2D renderExtent{0u, 0u};
@@ -137,6 +139,7 @@ struct RendererResources
     ResourceHandle volumeBuffer{kInvalidHandle};
     ResourceHandle probeVolumeBuffer{kInvalidHandle};
     ResourceHandle probeBuffer{kInvalidHandle};
+    ResourceHandle probeSpatial{kInvalidHandle};
 };
 
 [[nodiscard]] RendererResources CreateGPUSceneRendererResources(Renderer* renderer, GPUScene* scene);

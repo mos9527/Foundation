@@ -1,15 +1,51 @@
 # Rasterizer baked diffuse GI
 
-**Status** — The first two milestones have a working static implementation. Adaptive placement, visibility weighting, relighting and scene cooking are planned.
+**Status** — All five milestones have an initial implementation. The production limits and differences from the original design are listed below.
 
 ## Current implementation
 
-The [two-room example](../../../Examples/Renderer/Probes.cpp) and **Render → Diffuse probes…** in the Editor use [ProbeBake](ProbeBake.hpp). See the [run instructions](../../../Examples/README.md#baked-diffuse-probes). The remaining sections describe the target architecture.
+The [two-room example](../../../Examples/Renderer/Probes.cpp) and **Render → Diffuse probes…** use the same [Rasterizer bake job](ProbeBake.hpp). See [run instructions](../../../Examples/README.md#baked-diffuse-probes) for comparisons, profiling and Editor controls.
 
-- Version 1 of `.fapv` stores a uniform, cell-centered grid. Each 56-byte probe stores nine RGB half-float SH coefficients convolved with the cosine kernel and divided by π. The last half is reserved. The asset contains the fixed sky, visible emission and diffuse bounce lighting from all committed lights. Direct analytic light remains live.
-- `ProbeBake::Begin` borrows the committed GPUScene and copies the mesh selection into a GPU mask. Keep the scene and its resources alive and unchanged until finish or cancellation. A change to the tracked scene tables cancels the job. Each `Advance` waits for one batch of up to 2,048 probes and 64 paths per probe. The compute shader reduces SH contributions per workgroup. The CPU accumulates FP32 sums and packs the final field. Independent scene snapshots and asynchronous readback remain future work.
-- Use `BakeProbeVolume` for blocking jobs, or `Begin`, `Advance`, `Finish` and `Cancel` for interactive jobs. Use the [asset codec](../../Resource/ProbeVolume.hpp) for files and memory. Upload the result through `GPUScene::Upload`, put its handle in `BeginScene`’s `probeVolumes` span, then call `EndScene`. Rebuild the raster graph when switching between zero and nonzero volumes. Retire replaced handles through GPUScene.
-- Rasterizer trilinearly samples the first containing volume, falls back to environment diffuse outside it, and disables screen-space diffuse GI for that view. No probe pass runs without a committed field. Thin walls can leak and moving receivers do not cast baked shadows. The Editor keeps a manually loaded field for the current scene session. Rebuild after changing geometry, materials, lights or sky.
+### API and storage
+
+- Use `BakeProbeVolume` for blocking jobs, or `ProbeBake::Begin`, `Advance`, `Finish` and `Cancel` between frames. Keep the GPUScene and resources alive. Tracked scene table changes cancel an active job. This implementation borrows the committed scene and uses a GPU contributor mask. It waits for each bounded dispatch and reads back reduced coefficients. Independent scene snapshots and asynchronous readback remain future work.
+- The [asset codec](../../Resource/ProbeVolume.hpp) reads v1 uniform fields and writes v2 fields. The payload contains 56 bytes of convolved RGB L2 SH per probe. Optional visibility adds 272 bytes per probe, four bytes per coarse cell and 256 bytes per refined brick. Optional sky and sun transfer add 234 and 270 bytes per probe respectively. A relightable asset stores fixed lighting in its SH array.
+- Upload the asset through `GPUScene::Upload`, put the handle in `BeginScene`’s `probeVolumes` span, then call `EndScene`. Rebuild the raster graph when switching between zero and nonzero volumes. Retire replaced handles through GPUScene. The first containing volume wins. Uncovered pixels use the normal environment. There is a hard cutoff at the outer bounds. Extend them beyond receiving surfaces.
+- Editor documents reference content-addressed siblings named `probes-<hash>.fapv`. The field and its settings participate in Undo. The Editor reports missing or stale fields in the probe panel. Cooking rejects stale fields. FSCN 32 embeds the validated field and reads versions 30 and 31. Freeze before cooking to ship only resolved SH and the spatial data. Keep the sidecar with the authored document. Unreferenced sidecars are retained.
+
+### Sampling and visibility
+
+The base lattice is cell-centered. Each selected interval becomes a 4 × 4 × 4 brick with three fine intervals per axis. One extra level is supported. Adjacent bricks share indices. The shader fades back to the coarse reconstruction across one fine interval at mixed boundaries. By default the Example and Editor cap the field at four times the base probe count.
+
+The geometry pass traces four rays per octahedral texel. Full-length rays classify backfaces, while normalized first and second distance moments use a finite local range. Each location gets at most one bounded relocation and retrace. Unresolved inside probes are excluded. The shader folds taps across octahedral seams, combines a normal bias and orientation weight with a cubed variance bound, then renormalizes. An uncovered fine neighborhood retries the base field. Fully blocked neighborhoods stay dark. The optional exact query tests opaque triangles in the live TLAS, including moving receivers. It is a diagnostic and can disagree with the baked contributor set.
+
+Refinement ranks obstructed edges and changes in openness. At 256 paths or more, an independent four-block pilot compares center lighting with corner interpolation and discounts two estimated standard errors. Each production block samples the entire sphere. Static probes can stop after 1,024 paths when the DC estimate converges. The optional offline filter borrows from visible axial neighbors with similar DC values. Relightable fields always trace the full budget and skip spatial filtering to retain the transfer response.
+
+### Relighting
+
+GPUScene keeps transfer data on the CPU and shares the resolved GPU field across views. Environment and designated sun changes trigger parallel CPU projection and a new paged SH snapshot. Static spatial pages are reused. Camera motion alone does not trigger this work.
+
+- Direct sky uses L2 visibility and an L2 sky. The resolver reconstructs raw radiance coefficients by undoing the nonzero L0–L2 cosine factors in the existing environment cache. A 4 × 8 spherical quadrature evaluates the product tensor once per lighting change. Bounced sky uses four L1 input columns.
+- Sun response uses five unit directional samples on a great-circle arc centered on the only directional light. The tangent is projected world X, or world Z near the X axis. A zero half arc keeps sun bounce fixed. The moving-sun approximation uses a delta source. An unsupported direction or light count disables that bounce and flags the scene. Direct lighting stays live.
+- Glass uses approximate coverage. Curves, specular transport and volumetric scattering are omitted. Rebake after changes to the static scene. Dynamic receivers can move through the field but cannot modify it.
+
+### Local verification
+
+Release Vulkan, GeForce RTX 5060, 800 × 450, receiver X = 2.6, 4,096 maximum paths, validation enabled. Timings are sample measurements and depend on the hardware and workload.
+
+| Measurement | Result |
+| --- | --- |
+| Static adaptive field | 4,452 probes, 84 bricks, 554 relocations, 1,485,000 payload bytes |
+| Lighting paths excluding geometry and pilot passes | 15,060,608 of 18,235,392 |
+| Bake or load preparation, static and sky plus sun | 0.126 s and 0.183 s for fresh bakes |
+| Observed process peak working set during those runs | 430 MiB and 421 MiB, including the application and driver |
+| Median GPU lookup over 40 frames | 0.030 ms legacy, 0.075 ms adaptive, 0.096 ms exact visibility |
+| Changing sky, CPU scene commit including projection | 0.46 ms averaged over ten changes |
+| Sky plus sun payload | 3,729,064 bytes with 4,452 probes and 85 bricks |
+
+The right-wall RMS difference between seeds 0 and 7 was 1.11 in 8-bit display luminance, compared with 3.86 for the original 1,024-path uniform default. Both sampling and layout changed. In the indirect view the strip immediately right of the divider measured 0.05 RMS against live ray visibility, compared with 14.28 for fixed uniform sampling. The doorway measured 0.03 versus 7.10. The maximum adjacent column change across the back-wall test strip was 0.33 versus 5.77. These local checks exclude the sphere and the panel edge where the diagnostic rays can reject every neighbor. The full room crop still measured 6.86 RMS against the diagnostic.
+
+Relative to fresh static bakes, the indirect view measured 1.11 RMS at the center sun direction and 1.51 halfway to the next direction. A cold load and a frozen relight each reproduced the respective source PNG byte for byte. The synthetic tests cover an unoccluded white environment, black enclosure, rotated directional environment, interpolated sun response, unsupported trajectory, corruption, cancellation and reset. The original design below remains a reference for future extensions.
 
 ## Target design
 

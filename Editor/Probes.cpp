@@ -60,11 +60,31 @@ namespace Editor
             ImGui::End();
             return;
         }
+        if (!scene->probeIssue.empty())
+            ImGui::TextWrapped("%s", scene->probeIssue.c_str());
         auto& grid = probeSettings.grid;
         if (grid.upper == float3(0) && grid.lower == float3(0))
             grid = FitGrid(*scene, grid.counts);
         bool busy = probeBake.Active() || requestProbeBake;
-        ImGui::TextUnformatted(activeProbes ? "Static probes active in Rasterizer" : "No baked probes");
+        if (activeProbes)
+        {
+            ImGui::Text("%zu probes, %zu bricks, %.2f MiB", activeProbes->probes.size(), activeProbes->bricks.size(),
+                        double(activeProbes->StorageBytes()) / 1048576.);
+            if (scene->gpu->ProbeSunOutOfRange())
+                ImGui::TextWrapped("Sun outside the baked arc. Bounced sunlight is disabled.");
+            auto& view = views.at(focused);
+            int mode = int(view.config.probeDebug);
+            if (ImGui::Combo("View", &mode, "Lit\0Bricks\0Validity\0Weights\0Indirect only\0"))
+            {
+                view.config.probeDebug = uint32_t(mode);
+                view.rebuild = true;
+            }
+            if (device->GetCapabilities().raytracingInline &&
+                ImGui::Checkbox("Exact visibility (RT)", &view.config.probeExactVisibility))
+                view.rebuild = true;
+        }
+        else
+            ImGui::TextUnformatted("No baked probes");
         ImGui::TextWrapped("The bake captures visible rigid meshes, lights and sky. Rebuild after changes. Glass uses "
                            "approximate coverage. Specular and volume bounces are omitted.");
         ImGui::BeginDisabled(busy || still || !loads.empty());
@@ -80,7 +100,38 @@ namespace Editor
             probeSettings.samples = std::clamp(samples, 1, 1 << 20);
         if (ImGui::SliderInt("Bounces", &bounces, 1, 8))
             probeSettings.bounces = uint32_t(bounces);
-        ImGui::Text("%u probes   %.2f MiB", grid.Size(), double(grid.Size()) * sizeof(FProbeSH) / 1048576.);
+        auto& s = probeSettings;
+        ImGui::Checkbox("Adaptive bricks", &s.adaptive);
+        if (s.adaptive)
+        {
+            int budget = int(s.maxProbes);
+            if (ImGui::InputInt("Probe cap (0 = 4x)", &budget))
+                s.maxProbes = uint32_t(std::clamp(budget, 0, 1 << 20));
+            s.visibility = true;
+        }
+        else
+            ImGui::Checkbox("Probe visibility", &s.visibility);
+        ImGui::Checkbox("Relight sky", &s.relight);
+        if (s.relight)
+        {
+            ImGui::SliderFloat("Sun half arc", &s.sunHalfArc, 0, 90, "%.1f degrees");
+            ImGui::TextWrapped(
+                "Use one directional light. Its current direction is the midpoint. Zero keeps its bounce fixed.");
+        }
+        else
+        {
+            s.sunHalfArc = 0;
+            ImGui::Checkbox("Adaptive sampling", &s.adaptiveSampling);
+            if (s.visibility)
+                ImGui::Checkbox("Filter visible neighbors", &s.filter);
+        }
+        uint32_t cap = s.adaptive ? std::min(1u << 20, s.maxProbes ? s.maxProbes : grid.Size() * 4) : grid.Size();
+        auto bytes = sizeof(FProbeSH) + (s.visibility ? sizeof(FProbeVisibility) : 0) +
+            (s.relight ? sizeof(FProbeTransfer) : 0) + (s.sunHalfArc ? sizeof(FProbeSun) : 0);
+        ImGui::Text("%u base probes, up to %.2f MiB", grid.Size(),
+                    (double(cap) * bytes + (s.visibility ? grid.Size() * 4. : 0) +
+                     (s.adaptive ? std::min(grid.Size(), cap / 8) * 256. : 0)) /
+                        1048576.);
         bool rt = device->GetCapabilities().raytracingInline;
         ImGui::BeginDisabled(!rt || !grid.Size() || scene->instanceNodes.empty() || playing);
         if (ImGui::Button("Bake"))
@@ -96,6 +147,18 @@ namespace Editor
         if (ImGui::Button("Save..."))
             SDL_ShowSaveFileDialog(ProbePath<true>, doc, window, &filter, 1, "lighting.fapv");
         ImGui::SameLine();
+        if (activeProbes && !activeProbes->transfer.empty())
+        {
+            if (ImGui::Button("Freeze"))
+            {
+                FProbeVolume frozen = *activeProbes;
+                if (scene->gpu->FreezeProbes(frozen))
+                    pendingProbes.emplace(std::move(frozen));
+                else
+                    error = "Cannot freeze outside the supported sun trajectory.";
+            }
+            ImGui::SameLine();
+        }
         if (ImGui::Button("Clear"))
             clearProbes = true;
         ImGui::EndDisabled();
@@ -130,22 +193,7 @@ namespace Editor
         if (requestProbeBake && !dirty)
         {
             requestProbeBake = false;
-            Vector<uint32_t> mask(GLOBAL_ALLOC);
-            Vector<uint8_t> animated(scene->nodes.size(), GLOBAL_ALLOC);
-            for (auto const& clip : scene->clips)
-                for (auto const& channel : clip.channels)
-                    if (uint32_t(channel.node) < animated.size())
-                        animated[channel.node] = 1;
-            for (auto const& instance : scene->instances)
-            {
-                if (!scene->nodes[instance.node].visible)
-                    continue;
-                auto const& mesh = scene->meshes[instance.mesh];
-                bool fixed = mesh.skin < 0 && !mesh.source->curve;
-                for (int i = instance.node; i >= 0 && fixed; i = scene->nodes[i].parent)
-                    fixed = !animated[i];
-                mask.push_back(fixed);
-            }
+            auto mask = scene->ProbeContributors();
             auto settings = probeSettings;
             settings.contributors = mask;
             if (!probeBake.Begin(device, *pipelineCache, jobs.get(), gpu, settings, error))
@@ -160,23 +208,56 @@ namespace Editor
                 return;
             pendingProbes.emplace(std::move(result));
         }
-        if (!pendingProbes && !clearProbes)
+        bool edit = pendingProbes.has_value() || clearProbes;
+        if (!edit && activeProbes == scene->bakedProbes)
             return;
-        ProbeVolumeHandle next;
+        auto target = scene->bakedProbes;
+        if (clearProbes)
+            target.reset();
         if (pendingProbes)
         {
-            if (gpu.Upload(*pendingProbes, next) != GPUScene::Result::Ready)
+            uint64_t key = scene->ProbeSourceHash(*pendingProbes);
+            if (pendingProbes->sourceHash && pendingProbes->sourceHash != key)
             {
                 pendingProbes.reset();
+                error = "This probe file belongs to a different scene or lighting setup.";
+                return;
+            }
+            pendingProbes->sourceHash = key;
+            target = std::make_shared<FProbeVolume>(std::move(*pendingProbes));
+            pendingProbes.reset();
+        }
+        ProbeVolumeHandle next;
+        if (target)
+        {
+            if (gpu.Upload(*target, next) != GPUScene::Result::Ready)
+            {
                 error = "Could not upload diffuse probes.";
                 return;
             }
-            probeSettings.grid = pendingProbes->grid;
+            auto& s = probeSettings;
+            s.grid = target->grid;
+            if (target->paths)
+                s.samples = target->paths;
+            s.bounces = target->bounces;
+            s.adaptive = (target->bakeOptions & 1) != 0;
+            s.adaptiveSampling = (target->bakeOptions & 2) != 0;
+            s.filter = (target->bakeOptions & 4) != 0;
+            s.maxProbes = target->bakeOptions >> 8;
+            s.visibility = !target->visibility.empty();
+            s.relight = !target->transfer.empty();
+            s.sunHalfArc = degrees(target->sunHalfArc);
+        }
+        if (edit)
+        {
+            FinishEdit();
+            scene->bakedProbes = target;
+            scene->probeIssue.clear();
+            history.Commit(*scene, target ? "Set diffuse probes" : "Clear diffuse probes", Fields(Section::Settings));
         }
         auto old = scene->probeVolume;
         scene->probeVolume = next;
-        activeProbes = std::move(pendingProbes);
-        pendingProbes.reset();
+        activeProbes = std::move(target);
         clearProbes = false;
         scene->Commit();
         ConfigureViews(true);

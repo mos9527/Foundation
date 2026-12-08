@@ -370,9 +370,32 @@ namespace
         hair->curve = curve;
         scene.meshes.push_back({.source = hair, .node = 1});
         scene.nodes[1].tag = "test.rig";
+        auto probes = std::make_shared<FProbeVolume>();
+        probes->grid = {{-1, -1, -1}, {1, 1, 1}, {2, 2, 2}};
+        probes->probes.resize(8);
+        probes->probes[3].rgb[0] = 0x3800;
+        probes->visibility.resize(8);
+        probes->cells.push_back(~0u);
+        probes->sourceHash = scene.ProbeSourceHash(*probes);
+        scene.bakedProbes = probes;
         DocumentHistory history;
         history.Reset(scene);
         String path = Format("{}/cook-{}.fscn", folder, SDL_GetTicksNS()), error;
+        auto authored = Format("{}.fndoc", path);
+        CHECK_MSG(SaveDocumentFile(authored.c_str(), history.Current(), error), "{}", error);
+        SceneData reopened;
+        CHECK_MSG(LoadDocumentFile(authored.c_str(), reopened, error), "{}", error);
+        CHECK(reopened.bakedProbes && reopened.bakedProbes->probes[3].rgb[0] == 0x3800);
+        scene.bakedProbes.reset();
+        CHECK(history.Commit(scene, "Clear probes", Fields(Section::Settings)));
+        CHECK(ApplyPropertyEdit(scene, *history.Step(false), false) && scene.bakedProbes == probes);
+        history.Accept(false);
+        auto originalPower = scene.environmentPower;
+        scene.environmentPower += 1;
+        CHECK(history.Commit(scene, "Change fixed sky", Fields(Section::Settings)));
+        CHECK(!CookDesktopScene(path.c_str(), history.Current(), error) && error.find("stale") != String::npos);
+        scene.environmentPower = originalPower;
+        CHECK(history.Commit(scene, "Restore sky", Fields(Section::Settings)));
         scene.components.push_back(
             {.owner = scene.nodes[1].documentID,
              .type = "test.cue",
@@ -382,6 +405,8 @@ namespace
         CHECK_MSG(CookDesktopScene(path.c_str(), history.Current(), error), "{}", error);
         SceneData loaded;
         CHECK_MSG(LoadCookedScene(path.c_str(), loaded, error), "{}", error);
+        CHECK(loaded.bakedProbes && loaded.bakedProbes->probes[3].rgb[0] == 0x3800 &&
+              loaded.bakedProbes->visibility.size() == 8);
         CHECK(history.Modified() && history.Step(false) == checkpoint &&
               color->GetFormat() == RHIResourceFormat::R8G8B8A8Srgb);
         CHECK(loaded.nodes[1].documentID == scene.nodes[1].documentID && loaded.nodes[1].tag == "test.rig");

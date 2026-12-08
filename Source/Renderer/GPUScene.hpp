@@ -134,7 +134,11 @@ public:
     void Retire(ProbeVolumeHandle handle);
     [[nodiscard]] RHIBuffer* GetProbeVolumeBuffer() const;
     [[nodiscard]] RHIBuffer* GetProbeBuffer() const;
+    [[nodiscard]] RHIBuffer* GetProbeSpatialBuffer() const;
+    // Resolve a portable snapshot with the current committed lighting, suitable for static export.
+    bool FreezeProbes(FProbeVolume& volume) const;
     [[nodiscard]] uint32_t GetProbeVolumeCount() const { return mLastUpdateResult.probeVolumes.count; }
+    [[nodiscard]] bool ProbeSunOutOfRange() const { return mLastUpdateResult.probeSunOutOfRange; }
     [[nodiscard]] uint64_t GetBakeSourceKey() const;
 
     Result UploadEnvironmentMap(FTexture const& source);
@@ -161,6 +165,7 @@ public:
         GSOffsetCount volumes;
         GSOffsetCount probeVolumes;
         uint64_t probeHash{};
+        bool probeSunOutOfRange{};
         GSOffsetCount previousPoses;
         GSOffsetCount materials;
         GSOffsetCount lights;

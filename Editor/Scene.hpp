@@ -169,6 +169,10 @@ namespace Editor
     {
         String assetFolder; // Relative to the project document. Empty for portable loose documents.
         String environmentAsset;
+        SharedPtr<const FProbeVolume> bakedProbes;
+        String probeIssue;
+        uint64_t ProbeSourceHash(FProbeVolume const& volume) const;
+        Vector<uint32_t> ProbeContributors() const;
         void Schedule(float seconds, int soloClip, std::vector<ClipSample>& samples) const;
         void SamplePose(std::span<const ClipSample> samples, std::span<const ClipSample> gameplay = {});
         // Each Animator owns a disjoint set of local transforms, including any non-joint intermediates.

@@ -165,7 +165,11 @@ struct GPUScene::Details
     uint32_t mProbeVersion{};
     UniquePtr<UploadGPUPagedBuffer<GSProbeVolume>> mProbeVolumes;
     UniquePtr<UploadGPUPagedBuffer<FProbeSH>> mProbes;
-    void CommitProbes(GPUSceneTables const& tables, UpdateResult& res);
+    UniquePtr<UploadGPUPagedBuffer<uint32_t>> mProbeSpatial;
+    uint64_t mProbeLayoutHash{};
+    Vector<GSProbeVolume> mProbeRows{mAllocator};
+    bool PrepareProbes(GPUSceneTables const& tables, UpdateResult& res, Vector<FProbeSH>& resolved);
+    void CommitProbes(GPUSceneTables const& tables, UpdateResult& res, Span<const FProbeSH> resolved);
     UploadGPUPagedBuffer<GSEmissiveCluster> mEmissiveClusterBuffer;
     UploadGPUPagedBuffer<GSLightBVHNode> mLightBVHNodeBuffer;
     Vector<LightBVHRefitLevel> mLightBVHRefitLevels;

@@ -98,10 +98,7 @@ void GPUScene::Details::ResolveInstanceHistory(GPUSceneTables const& tables, Upd
 
 GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSceneUpdateFlags flag)
 {
-    std::lock_guard<Mutex> residencyLock(mUploadStateMutex);
-    mUploadRetirement.BeginEpoch();
     UpdateResult res{};
-    CommitProbes(tables, res);
     CHECK_MSG(!tables.lights.empty(), "Scene must contain an environment light");
     std::sort(tables.lights.begin(), tables.lights.end(), [&](GSLight const& a, GSLight const& b)
               { return (a.flags & kGSLightTypeMask) < (b.flags & kGSLightTypeMask); });
@@ -112,6 +109,13 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
     // and improves NEE for the rest of the lights.
     environment.params.y =
         (environment.flags & to_integer(GSLightFlagsBits::EnvironmentMap)) != 0u ? owner.mEnvMapAverageRadiance : 0.0f;
+    // Job waits may service unrelated upload tasks. Finish CPU relighting before locking residency.
+    Vector<FProbeSH> resolved(mAllocator);
+    bool publish = PrepareProbes(tables, res, resolved);
+    std::lock_guard<Mutex> residencyLock(mUploadStateMutex);
+    mUploadRetirement.BeginEpoch();
+    if (publish)
+        CommitProbes(tables, res, resolved);
     // Resolve instance resources and build the draw list for optional deformation motion.
     mInstanceHistoryHash = kFNV1a64OffsetBasis;
     mHistoryDraws.clear();

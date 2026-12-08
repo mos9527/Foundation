@@ -17,6 +17,7 @@ import IPostprocess;
 #define EDITOR_DIRECT 4u
 #define EDITOR_VISIBILITY 5u
 #define EDITOR_NO_TRACE 6u
+#define EDITOR_PROBES 7u
 
 struct DisplayPush
 {

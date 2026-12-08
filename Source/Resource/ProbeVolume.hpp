@@ -17,10 +17,41 @@ struct FProbeGrid
     uint3 counts{4};
     [[nodiscard]] uint32_t Size() const;
 };
+// One subdivision level. Neighboring bricks share indices on a 3x finer lattice.
+struct FProbeBrick
+{
+    uint32_t index[64]{};
+};
+struct FProbeVisibility
+{
+    float3 offset{};
+    float range{}; // Zero marks an invalid location. Moments are normalized by range.
+    uint32_t moments[64]{}; // 8x8 octahedral, two UNORM16 moments per texel.
+};
+struct FProbeTransfer
+{
+    uint16_t sky[9]{}; // Scalar L2 visibility, before cosine convolution.
+    uint16_t bounce[4][27]{}; // L1 incident sky to convolved RGB L2.
+};
+struct FProbeSun
+{
+    uint16_t response[5][27]{};
+};
 struct FProbeVolume
 {
     FProbeGrid grid{};
     Vector<FProbeSH> probes{GLOBAL_ALLOC};
+    Vector<uint32_t> cells{GLOBAL_ALLOC}; // X fastest, ~0u means coarse.
+    Vector<FProbeBrick> bricks{GLOBAL_ALLOC};
+    Vector<FProbeVisibility> visibility{GLOBAL_ALLOC};
+    Vector<FProbeTransfer> transfer{GLOBAL_ALLOC};
+    Vector<FProbeSun> sun{GLOBAL_ALLOC};
+    float3 sunCenter{}, sunTangent{};
+    float sunHalfArc{}; // Radians. Five equally spaced samples along this great circle.
+    uint32_t paths{}, bounces{};
+    uint32_t bakeOptions{}; // Bits 0..2 adaptive layout, adaptive samples, filtering. Probe cap in bits 8..28.
+    uint64_t sourceHash{};
+    [[nodiscard]] size_t StorageBytes() const;
     [[nodiscard]] bool Valid() const;
 };
 

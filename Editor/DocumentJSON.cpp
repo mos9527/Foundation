@@ -1,5 +1,6 @@
 #include <SDL3/SDL.h>
 #include <fstream>
+#include <Core/Hash.hpp>
 #include <nlohmann/json.hpp>
 #include <unordered_map>
 #include <utility>
@@ -333,6 +334,20 @@ namespace Editor
                     for (auto& ch : clip.channels) ch.keys = empty;
             }
             Json doc = {{"format", "Foundation Scene"}, {"version", 1}};
+            if (scene.bakedProbes)
+            {
+                // Content-addressed siblings preserve the previous document on an interrupted save.
+                Vector<unsigned char> payload(GLOBAL_ALLOC);
+                if (!EncodeProbeVolume(*scene.bakedProbes, payload))
+                    throw std::runtime_error("invalid probe field");
+                auto hash = FNV1a64CombineBytes(kFNV1a64OffsetBasis, payload.data(), payload.size());
+                auto name = Format("probes-{:016x}.fapv", hash);
+                auto file = std::filesystem::u8path(path).parent_path() / name.c_str();
+                auto filename = ProjectLibrary::Text(file);
+                if (!SaveProbeVolume(filename.c_str(), *scene.bakedProbes))
+                    throw std::runtime_error("could not save probe field");
+                doc["diffuseProbes"] = name.c_str();
+            }
             if (!folder.empty())
                 doc["assetFolder"] = folder.c_str();
             std::vector<bool> active(scene.nodes.size());
@@ -450,7 +465,7 @@ namespace Editor
         }
     }
 
-    bool DecodeJSONDocument(Span<const uint8_t> input, std::vector<uint8_t>& bytes, String& error)
+    bool DecodeJSONDocument(Span<const uint8_t> input, std::vector<uint8_t>& bytes, String& error, String& probeFile)
     {
         try
         {
@@ -458,6 +473,14 @@ namespace Editor
             if (doc.at("format") != "Foundation Scene" || doc.at("version") != 1)
                 throw std::runtime_error("unsupported Foundation Scene JSON format");
             String folder = doc.value("assetFolder", std::string{}).c_str();
+            if (doc.contains("diffuseProbes"))
+            {
+                auto name = doc.at("diffuseProbes").get<std::string>();
+                if (name.size() != 28 || !name.starts_with("probes-") || !name.ends_with(".fapv") ||
+                    name.substr(7, 16).find_first_not_of("0123456789abcdef") != std::string::npos)
+                    throw std::runtime_error("invalid diffuse probe reference");
+                probeFile = name.c_str();
+            }
             Writer w{bytes};
             constexpr char magic[] = "Foundation document";
             w.raw(magic, sizeof(magic));

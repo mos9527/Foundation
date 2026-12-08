@@ -63,6 +63,19 @@ namespace Editor
         UpdateDocumentTitle();
         history.changed = [this](DocumentEdit const& edit, ChangeOrigin)
         {
+            if (scene->bakedProbes && scene->bakedProbes->sourceHash &&
+                std::ranges::any_of(edit.changes,
+                                    [](auto& c)
+                                    {
+                                        return c.section != Section::Cameras && c.section != Section::Tracks &&
+                                            c.section != Section::Components;
+                                    }))
+            {
+                if (scene->ProbeSourceHash(*scene->bakedProbes) != scene->bakedProbes->sourceHash)
+                    scene->probeIssue = "Diffuse probe field is stale. Rebake after scene changes.";
+                else
+                    scene->probeIssue.clear();
+            }
             // A pending GPU hit refers to node indices from the submitted scene.
             if (objectPicker.ticket &&
                 std::ranges::any_of(edit.changes, [](auto& c)

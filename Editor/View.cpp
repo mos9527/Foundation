@@ -117,7 +117,7 @@ namespace Editor
     bool CameraView::UsesFSR(Scene const& scene) const
     {
         if (!FOUNDATION_WITH_FSR || !enableFSR || pipeline == Pipeline::Progressive || display != Display::Rendered ||
-            stillImage || bypassPost)
+            stillImage || bypassPost || (pipeline == Pipeline::Raster && config.probeDebug && scene.gpu->GetProbeVolumeCount()))
             return false;
         Transform pose;
         return ResolveCamera(scene, pose).projection == int(CameraProjection::Perspective);
@@ -140,6 +140,8 @@ namespace Editor
         selectionUploads.resize(r->GetFrameSwaps());
         r->BeginSetup();
         RendererConfig cfg = config;
+        if (display != Display::Rendered || stillImage)
+            cfg.probeDebug = 0;
         cfg.renderExtent = extent;
         cfg.temporalReconstruction = builtFSR;
         if (pipeline != Pipeline::Raster)
@@ -219,7 +221,7 @@ namespace Editor
         auto filtered = out;
         Postprocess::FeatureContext stack{r, res, filtered};
         builtPostDepthOfField = UsesPostDepthOfField(scene);
-        if (!matcap && !motionView && !directView)
+        if (!matcap && !motionView && !directView && out.debugOutput == kInvalidHandle)
         {
             Postprocess::Feature features[5];
             size_t count = 0;
@@ -242,7 +244,8 @@ namespace Editor
         meterReadback = stack.cameraMeter;
         const auto sceneColor = stack.color;
         const auto glow = stack.bloom;
-        const uint32_t colorSource = motionView ? EDITOR_MOTION :
+        const bool probeDiagnostic = cfg.probeDebug && out.debugOutput != kInvalidHandle;
+        const uint32_t colorSource = probeDiagnostic ? EDITOR_PROBES : motionView ? EDITOR_MOTION :
             directView && out.directDiffuse == kInvalidHandle ? EDITOR_NO_TRACE :
             directView ? (display == Display::RTDirect ? EDITOR_DIRECT : EDITOR_VISIBILITY) :
             sceneColor != kInvalidHandle ? 2u :
