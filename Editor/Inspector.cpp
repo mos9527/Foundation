@@ -569,6 +569,8 @@ namespace Editor
                         Flag("Screen-space reflections", cfg.viewFlags, ViewFlagsBits::EnableRasterRTScreenReflections);
                     v.rebuild |= Flag("Screen-space indirect lighting", cfg.viewFlags,
                                       ViewFlagsBits::EnableRasterRTScreenIndirect);
+                    ImGui::SetItemTooltip("Blend visible surface lighting with baked probes or the sky. "
+                                          "Misses keep the local ambient lighting.");
                     ImGui::BeginDisabled(!(cfg.viewFlags & kRasterRTFeatures) &&
                                          v.display != Display::RTDirect && v.display != Display::RTVisibility);
                     RenderScale(v, "Lighting Quality", v.pendingLightingScale, cfg.rasterLightingScalePercent);
@@ -606,6 +608,8 @@ namespace Editor
                     ImGui::BeginDisabled(!caps.raytracingInline ||
                                          !(cfg.viewFlags & ViewFlagsBits::EnableRasterRTScreenIndirect));
                     v.rebuild |= FloatProperty("Strength", cfg.rasterIndirectStrength, 0, 1);
+                    ImGui::SetItemTooltip("At zero, use only probes or sky for indirect diffuse lighting. "
+                                          "At one, fully trust high-confidence screen hits.");
                     v.rebuild |= UIntProperty("Samples per pixel", cfg.rasterIndirectSamples, 1, 8);
                     v.rebuild |= FloatProperty("Ray distance", cfg.rasterIndirectMaxDistance, .01f, 10000, "%.2f",
                                                ImGuiSliderFlags_Logarithmic);

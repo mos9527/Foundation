@@ -21,12 +21,16 @@ The geometry pass traces four rays per octahedral texel. Full-length rays classi
 
 Refinement ranks obstructed edges and changes in openness. At 256 paths or more, an independent four-block pilot compares center lighting with corner interpolation and discounts two estimated standard errors. Each production block samples the entire sphere. Static probes can stop after 1,024 paths when the DC estimate converges. The optional offline filter borrows from visible axial neighbors with similar DC values. Relightable fields always trace the full budget and skip spatial filtering to retain the transfer response.
 
+### Screen-space indirect lighting
+
+SSGI and APV can run together in the lit raster view. Screen rays use the receiver’s probe lighting as their fallback, or the sky outside probe coverage. A visible hit samples the hit surface’s direct, emissive and ambient diffuse lighting. The trace blends by hit confidence. Composition subtracts the corresponding strength-weighted receiver ambient before adding the filtered signal, so the two full estimates do not stack. Probe diagnostics bypass screen lighting. The optional exact probe visibility query remains independent.
+
 ### Relighting
 
 GPUScene keeps transfer data on the CPU and shares the resolved GPU field across views. Environment and designated sun changes trigger parallel CPU projection and a new paged SH snapshot. Static spatial pages are reused. Camera motion alone does not trigger this work.
 
 - Direct sky uses L2 visibility and an L2 sky. The resolver reconstructs raw radiance coefficients by undoing the nonzero L0–L2 cosine factors in the existing environment cache. A 4 × 8 spherical quadrature evaluates the product tensor once per lighting change. Bounced sky uses four L1 input columns.
-- Sun response uses five unit directional samples on a great-circle arc centered on the only directional light. The tangent is projected world X, or world Z near the X axis. A zero half arc keeps sun bounce fixed. The moving-sun approximation uses a delta source. An unsupported direction or light count disables that bounce and flags the scene. Direct lighting stays live.
+- Sun response uses five unit directional samples on a great-circle arc centered on the only directional light. The tangent is projected world X, or world Z near the X axis. A zero half arc keeps sun bounce fixed. The moving-sun approximation uses a delta source. An off-arc direction projects to the closest baked angle. A missing or ambiguous directional light disables that bounce and flags the scene. Direct lighting stays live.
 - Glass uses approximate coverage. Curves, specular transport and volumetric scattering are omitted. Rebake after changes to the static scene. Dynamic receivers can move through the field but cannot modify it.
 
 ### Local verification
@@ -137,7 +141,7 @@ For sizing, the three baseline FP16 terms cost 18 + 216 + 54 = 288 bytes per pro
 - Start with a uniform layout in the final brick format. Use 4 × 4 × 4 probes per brick, sharing three cell intervals on each axis. Subdivide by three near static geometry and where independent validation samples show high reconstruction error. Bound depth and storage. Preserve shared boundary values and test coarse-to-fine transitions. Start with one authored axis-aligned volume and support multiple non-overlapping records in the scene table.
 - Classify probes using backface and clearance tests, relocate within bounded offsets, then retrace. Mark unresolved probes invalid. Store directional first-hit distance moments in a filtered octahedral atlas, initially 8 × 8 interior texels with seam borders. Normalize distances to a finite local range before squaring and packing.
 - Weight eight neighbors by spatial interpolation, validity, surface orientation and estimated visibility from each relocated probe to the biased receiver. Normalize surviving weights. Prefer a valid coarser neighborhood if local coverage fails. Flag holes in debug views and avoid injecting unoccluded sky into enclosed spaces. Blend to existing lighting at the outer boundary. Compare against exact ray visibility in a debug-only mode.
-- Integrate a shared diffuse lookup in [base raster lighting](../Shaders/ECSLighting.slang) and [deferred composition](../Shaders/ECSRasterScreenCompose.slang), including [screen lighting helpers](../Shaders/IRTScreenIndirect.slang). APV replaces diffuse environment lighting in coverage. Initially select APV or SSGI per view. Preserve direct RT shadows, SSR, specular IBL and emissive surface appearance. Keep GTAO optional and limited to short-range detail. Check for double darkening.
+- Integrate a shared diffuse lookup in [base raster lighting](../Shaders/ECSLighting.slang) and [deferred composition](../Shaders/ECSRasterScreenCompose.slang), including [screen lighting helpers](../Shaders/IRTScreenIndirect.slang). APV replaces diffuse environment lighting in coverage. Use APV as the fallback for SSGI. Preserve direct RT shadows, SSR, specular IBL and emissive surface appearance. Keep GTAO optional and limited to short-range detail. Check for double darkening.
 
 ## Delivery and acceptance
 

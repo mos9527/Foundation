@@ -16,6 +16,7 @@ target_link_libraries(ExampleRenderer_Gltf PRIVATE Example_Renderer)
 add_dependencies(ExampleRenderer_Gltf Foundation_Shaders Shader_PostprocessBasic)
 
 add_example(ExampleRenderer_Probes "Probes.cpp")
+target_sources(ExampleRenderer_Probes PRIVATE Probes/Rooms.cpp Probes/Preview.cpp Probes/Checks.cpp)
 target_link_libraries(ExampleRenderer_Probes PRIVATE Example_Renderer)
 add_dependencies(ExampleRenderer_Probes Foundation_Shaders Shader_PostprocessBasic)
 

@@ -165,12 +165,13 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
             if (hasMeshShaders)
                 cmd->FillBuffer(r->DerefResource(IndirectTaskCounter).Get<RHIBuffer*>(), 0u);
         });
-    bool disableRT = cfg.viewFlags & kDisableRTBuildFlags;
+    bool disableRT = (cfg.viewFlags & kDisableRTBuildFlags) || (cfg.probeDebug && gpu.probeBuffer != kInvalidHandle);
     bool const hasInlineRT = hasTLAS && renderer->GetDevice()->GetCapabilities().raytracingInline;
     bool useRTShadows = (cfg.viewFlags & ViewFlagsBits::EnableRasterRTShadows) && !disableRT && hasInlineRT;
     bool useRTReflections = (cfg.viewFlags & ViewFlagsBits::EnableRasterRTScreenReflections) && !disableRT && hasInlineRT;
-    bool useRTIndirect = gpu.probeBuffer == kInvalidHandle &&
-        (cfg.viewFlags & ViewFlagsBits::EnableRasterRTScreenIndirect) && !disableRT && hasInlineRT;
+    // Screen hits replace a weighted share of local ambient. Misses retain the probe or sky fallback.
+    bool useRTIndirect = (cfg.viewFlags & ViewFlagsBits::EnableRasterRTScreenIndirect) &&
+        cfg.rasterIndirectStrength > 0.f && !disableRT && hasInlineRT;
     uint32_t lightingViewFlags = cfg.viewFlags;
     if (!useRTShadows)
         lightingViewFlags &= ~to_integer(ViewFlagsBits::EnableRasterRTShadows);
