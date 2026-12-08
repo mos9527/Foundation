@@ -450,3 +450,29 @@ void Example_BuildExampleRenderer(ExampleRenderer renderer, Renderer* r, Rendere
         break;
     }
 }
+
+ResourceHandle Examples_ReadbackRGBA8(Renderer* r, ResourceHandle image, RHIExtent2D size)
+{
+    auto buffer = r->CreateResource("Capture",
+                                    RHIBufferDesc{.resource = {.heap = RHIDeviceHeapType::Readback,
+                                                               .hostAccess = RHIResourceHostAccess::ReadWrite,
+                                                               .coherent = true},
+                                                  .usage = RHIBufferUsageBits::TransferDestination,
+                                                  .size = size_t(size.x) * size.y * 4});
+    r->CreatePass(
+        "Capture RGBA8", RHIDeviceQueueType::Graphics, 0,
+        [=](PassHandle p, Renderer* g)
+        {
+            g->MakePassUncullable(p);
+            g->BindTextureCopySrc(p, image, RHITextureSubresourceRange::Create());
+            g->BindBufferCopyDst(p, buffer);
+        },
+        [=](PassHandle, Renderer* g, RHICommandList* cmd)
+        {
+            cmd->CopyImageToBuffer(g->DerefResource(image).Get<RHITexture*>(), RHITextureLayout::TransferSrc,
+                                   g->DerefResource(buffer).Get<RHIBuffer*>(),
+                                   {{{.srcLayer = {.aspect = RHITextureAspectFlagBits::Color, .layerCount = 1},
+                                      .extent = {size.x, size.y, 1}}}});
+        });
+    return buffer;
+}

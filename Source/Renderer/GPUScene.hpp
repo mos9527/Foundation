@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <Resource/Material.hpp>
 #include <Resource/Serialization.hpp>
+#include <Resource/ProbeVolume.hpp>
 #include "Curve.hpp"
 #include "Mesh.hpp"
 #include "Precompute.hpp"
@@ -32,6 +33,13 @@ struct GeometryHandle
     uint32_t index{~0u};
     uint32_t version{0};
     [[nodiscard]] bool IsValid() const { return index != ~0u; }
+};
+
+struct ProbeVolumeHandle
+{
+    uint32_t index{~0u}, version{};
+    [[nodiscard]] bool IsValid() const { return index != ~0u; }
+    bool operator==(ProbeVolumeHandle const&) const = default;
 };
 
 struct TextureHandle
@@ -120,6 +128,15 @@ public:
                   const char* debugName = nullptr, bool pinned = false);
     Result Upload(FTexture const& source, TextureHandle& outTexture, const char* debugName = nullptr,
                   bool pinned = false);
+    // Stage a validated CPU asset. EndScene publishes the referenced handles as one paged snapshot.
+    Result Upload(FProbeVolume const& source, ProbeVolumeHandle& handle);
+    [[nodiscard]] Result Query(ProbeVolumeHandle handle) const;
+    void Retire(ProbeVolumeHandle handle);
+    [[nodiscard]] RHIBuffer* GetProbeVolumeBuffer() const;
+    [[nodiscard]] RHIBuffer* GetProbeBuffer() const;
+    [[nodiscard]] uint32_t GetProbeVolumeCount() const { return mLastUpdateResult.probeVolumes.count; }
+    [[nodiscard]] uint64_t GetBakeSourceKey() const;
+
     Result UploadEnvironmentMap(FTexture const& source);
     void SetEnvironmentLighting(TextureHandle marginal, TextureHandle conditional, TextureHandle specular,
                                 FEnvironmentLighting const& lighting);
@@ -142,6 +159,8 @@ public:
     {
         GSOffsetCount instances;
         GSOffsetCount volumes;
+        GSOffsetCount probeVolumes;
+        uint64_t probeHash{};
         GSOffsetCount previousPoses;
         GSOffsetCount materials;
         GSOffsetCount lights;
@@ -171,6 +190,7 @@ public:
         Span<GSMaterial> materials;
         Span<GSLight> lights;
         Span<GSVolume> volumes;
+        Span<ProbeVolumeHandle> probeVolumes;
         // When requested, fill one unique, generation-aware ID per instance. UINT64_MAX
         // opts out. Change the ID on a teleport or another break in correspondence.
         Span<uint64_t> instanceMotionIDs;
@@ -181,7 +201,7 @@ public:
     // completion, not for a fixed number of frames. Previous UpdateResult ranges are
     // not valid for new recordings after a subsequent commit replaces them.
     GPUSceneTables BeginScene(uint32_t instanceCount, uint32_t materialCount, uint32_t lightCount,
-                              bool trackInstanceMotion = false, uint32_t volumeCount = 0);
+                              bool trackInstanceMotion = false, uint32_t volumeCount = 0, uint32_t probeCount = 0);
     void ResolveGeometry(GeometryHandle handle, uint32_t& outPrimitiveOffset, uint32_t& outPrimitiveType,
                          GSInstanceFlags& outPrimitiveFlags) const;
     UpdateResult EndScene(GPUSceneTables& tables, GPUSceneUpdateFlags flag = kDefaultGPUSceneUpdateFlags);

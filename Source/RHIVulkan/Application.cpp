@@ -210,6 +210,9 @@ VulkanApplication::VulkanApplication(Allocator* allocator, bool headless, const 
         }
     }
     for (auto* desired : kVulkanDesiredInstanceExtensions) {
+        // Headless bakes have no VK_KHR_surface, which the color space extension requires.
+        if (mHeadless && StringView(desired) == VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME)
+            continue;
         if (isExtensionAvailable(desired)) {
             enabledExtensions.push_back(desired);
         } else {

@@ -18,7 +18,7 @@ Texture2D<float4> RT0;
 Texture2D<float4> RT1;
 Texture2D<float4> RT2;
 Texture2D<float> depth;
-Texture2D<float> ambientOcclusion;
+Texture2D<float4> ambientOcclusion;
 RWTexture2D<float4> diffuseOutput;
 RWTexture2D<float4> specularOutput;
 #ifndef RASTER_BASE_ONLY
@@ -153,13 +153,9 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
 #ifndef RASTER_BASE_ONLY
         // With deferred RT, composition applies current GTAO to the diffuse environment.
         float3 diffuseAlbedo = baseColor * (1.0f - metallic);
-        float ao = (flags & uint32_t(ViewFlagsBits.EnableRasterAmbientOcclusion)) != 0
-                     ? ambientOcclusion.Load(uint3(tid, 0))
-                     : 1.0f;
-        if (envHasEnvMap)
-            Ld += ao * diffuseAlbedo * SHIrradiance(globalParams.envSHCoeffs, normalWS, EnvLightAzimuth()) * envTint;
-        else
-            Ld += ao * diffuseAlbedo * envTint;
+        float4 ambient = ambientOcclusion.Load(uint3(tid, 0));
+        float3 sky = envHasEnvMap ? SHIrradiance(globalParams.envSHCoeffs, normalWS, EnvLightAzimuth()) * envTint : envTint;
+        Ld += diffuseAlbedo * (globalParams.probeVolumes.count ? ambient.rgb + ambient.a * sky : ambient.r * sky);
 
 #endif
         float3 environmentSpecular = 0;

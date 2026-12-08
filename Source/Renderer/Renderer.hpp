@@ -135,6 +135,8 @@ struct RendererResources
     bool accelerationStructuresPrepared{false};
     // Rebuild the graph when crossing between empty and populated volume tables to select the PT variant.
     ResourceHandle volumeBuffer{kInvalidHandle};
+    ResourceHandle probeVolumeBuffer{kInvalidHandle};
+    ResourceHandle probeBuffer{kInvalidHandle};
 };
 
 [[nodiscard]] RendererResources CreateGPUSceneRendererResources(Renderer* renderer, GPUScene* scene);

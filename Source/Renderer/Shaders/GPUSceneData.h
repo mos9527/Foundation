@@ -23,6 +23,14 @@ FND_GPU_PUBLIC struct GSOffsetCount
 #ifdef __cplusplus
 #pragma pack(push, 1)
 #endif
+FND_GPU_PUBLIC struct GSProbeVolume
+{
+    FND_GPU_PUBLIC float3 lower;
+    FND_GPU_PUBLIC float3 upper;
+    FND_GPU_PUBLIC uint32_t nx, ny, nz;
+    FND_GPU_PUBLIC GSOffsetCount probes;
+};
+
 FND_GPU_PUBLIC struct GSMesh
 {
     FND_GPU_PUBLIC GSOffsetCount vertices; // Absolute byte offset + count in primitive pages (FVertex / FQVertex).

@@ -155,6 +155,17 @@ struct GPUScene::Details
     bool mLightBVHNeedsRefit{false};
     UploadGPUPagedBuffer<GSLight> mLightBuffer;
     UploadGPUPagedBuffer<GSFogVolume> mVolumeBuffer;
+    struct ProbeSlot
+    {
+        uint32_t version{};
+        FProbeVolume volume;
+    };
+    Vector<ProbeSlot> mProbeSlots{mAllocator};
+    Vector<ProbeVolumeHandle> mProbeHandles{mAllocator};
+    uint32_t mProbeVersion{};
+    UniquePtr<UploadGPUPagedBuffer<GSProbeVolume>> mProbeVolumes;
+    UniquePtr<UploadGPUPagedBuffer<FProbeSH>> mProbes;
+    void CommitProbes(GPUSceneTables const& tables, UpdateResult& res);
     UploadGPUPagedBuffer<GSEmissiveCluster> mEmissiveClusterBuffer;
     UploadGPUPagedBuffer<GSLightBVHNode> mLightBVHNodeBuffer;
     Vector<LightBVHRefitLevel> mLightBVHRefitLevels;
@@ -366,7 +377,7 @@ struct GPUScene::Details
     [[nodiscard]] Result Poll(size_t timeout);
 
     GPUSceneTables BeginScene(uint32_t instanceCount, uint32_t materialCount, uint32_t lightCount,
-                              bool trackInstanceMotion, uint32_t volumeCount);
+                              bool trackInstanceMotion, uint32_t volumeCount, uint32_t probeCount);
     UpdateResult EndScene(GPUSceneTables& tables, GPUSceneUpdateFlags flag);
 
     void DbgGetMemoryStatistics(Vector<MemoryStat>& outStats, Vector<PagePoolStat>* outPages = nullptr) const;

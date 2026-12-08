@@ -131,7 +131,7 @@ void BuildRasterRTScreenLighting(RasterFeatureContext& ctx, ResourceHandle envir
         BindSurface(ctx, pass, renderer);
         renderer->BindTextureSRV(
             pass, ctx.ambientOcclusion, "ambientOcclusion", kCompute,
-            {.format = RHIResourceFormat::R16Unorm, .range = RHITextureSubresourceRange::Create()});
+            {.format = ctx.ambientFormat, .range = RHITextureSubresourceRange::Create()});
         renderer->BindTextureSRV(pass, ctx.diffuse, "baseDiffuse", kCompute, color);
         renderer->BindTextureSampler(pass, lutSampler, "gLutSampler");
         renderer->BindDescriptorSetRead(pass, "gTextures2D", textures->GetDescriptorSetLayout());

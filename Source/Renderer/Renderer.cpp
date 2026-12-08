@@ -28,6 +28,11 @@ RendererResources CreateGPUSceneRendererResources(Renderer* renderer, GPUScene* 
         .hasDynamicTextures = scene->HasDynamicTextures(),
         .hasCurveGeometry = scene->HasCurveGeometry(),
     };
+    if (scene->GetProbeVolumeCount())
+    {
+        resources.probeVolumeBuffer = renderer->CreateResource("Probe Volumes", scene->GetProbeVolumeBuffer());
+        resources.probeBuffer = renderer->CreateResource("Probe SH", scene->GetProbeBuffer());
+    }
     if (scene->GetVolumeCount())
         resources.volumeBuffer = renderer->CreateResource("Volume Buffer", scene->GetVolumeBuffer());
     if ((resources.hasDynamicGeometry || resources.hasDynamicTextures) && scene->GetDynamicStagingBuffer())

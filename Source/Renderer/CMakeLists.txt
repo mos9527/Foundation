@@ -50,6 +50,7 @@ add_subdirectory(Shaders)
 add_library(Foundation_GPUScene STATIC
     GPUScene/GPUScene.cpp
     GPUScene/SceneTables.cpp
+    GPUScene/Probes.cpp
     GPUScene/Geometry.cpp
     GPUScene/Textures.cpp
     GPUScene/Uploads.cpp
@@ -81,6 +82,7 @@ target_include_directories(Foundation_GPUScene PUBLIC
 add_library(Foundation_Rasterizer STATIC
     Rasterizer.cpp
     Rasterizer/GTAO.cpp
+    Rasterizer/ProbeBake.cpp
     Rasterizer/RTScreenLighting.cpp
     Rasterizer/TAA.cpp
 )

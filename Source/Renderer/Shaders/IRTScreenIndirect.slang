@@ -15,7 +15,7 @@ public Texture2D<float4> RT0;
 public Texture2D<float4> RT1;
 public Texture2D<float> depth;
 public Texture2D<float> screenHiZ;
-public Texture2D<float> ambientOcclusion;
+public Texture2D<float4> ambientOcclusion;
 public ByteAddressBuffer lights;
 public Texture2D<float4> baseDiffuse;
 
@@ -61,7 +61,9 @@ public float3 ScreenEnvironmentRadiance(SamplerState environmentSampler, float3 
 
 public float3 RasterDiffuseAmbient(uint2 pixel, float3 normal)
 {
-    return ambientOcclusion.Load(int3(pixel, 0)) * ScreenEnvironmentIrradiance(normal);
+    float4 ambient = ambientOcclusion.Load(int3(pixel, 0));
+    float3 sky = ScreenEnvironmentIrradiance(normal);
+    return globalParams.probeVolumes.count ? ambient.rgb + ambient.a * sky : ambient.r * sky;
 }
 
 // A hit is projected in visibility pixels. Read direct light on its own grid only

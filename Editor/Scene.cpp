@@ -817,7 +817,10 @@ namespace Editor
             return node.visible && determinant(mat3(node.world)) != 0;
         };
         auto count = uint32_t(std::count_if(volumes.begin(), volumes.end(), visibleVolume));
-        auto t = gpu->BeginScene(uint32_t(instanceNodes.size()), uint32_t(materials.size()), lightCount, true, count);
+        auto t = gpu->BeginScene(uint32_t(instanceNodes.size()), uint32_t(materials.size()), lightCount, true, count,
+                                 probeVolume.IsValid() ? 1u : 0u);
+        if (probeVolume.IsValid())
+            t.probeVolumes[0] = probeVolume;
         volumeNodes.clear();
         for (auto const& volume : volumes)
         {

@@ -36,6 +36,7 @@ struct RasterFeatureContext
     ResourceHandle diffuse{kInvalidHandle};
     ResourceHandle specular{kInvalidHandle};
     ResourceHandle ambientOcclusion{kInvalidHandle};
+    RHIResourceFormat ambientFormat{RHIResourceFormat::R16Unorm};
 };
 
 using RasterFeature = RenderFeature<RasterFeatureContext, RasterInjectionPoint::BeforeLighting>;

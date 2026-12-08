@@ -161,6 +161,8 @@ VulkanDevice::VulkanDevice(VulkanApplication const& app, vk::raii::PhysicalDevic
 
     Vector<const char*> enabledExtensions(GetAllocator());
     for (auto* desired : kVulkanDesiredDeviceExtensions) {
+        if (app.IsHeadless() && StringView(desired) == VK_KHR_SWAPCHAIN_EXTENSION_NAME)
+            continue;
         if (isExtensionAvailable(desired)) {
             enabledExtensions.push_back(desired);
         } else {

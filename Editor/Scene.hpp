@@ -236,6 +236,7 @@ namespace Editor
         Scene(RHIDevice* device, JobSystem* jobs);
         void Commit();
         UniquePtr<GPUScene> gpu;
+        ProbeVolumeHandle probeVolume{};
         Map<int, TextureHandle> matcaps{GLOBAL_ALLOC}, viewLUTs{GLOBAL_ALLOC};
         Vector<TextureHandle> textureHandles{GLOBAL_ALLOC};
         Vector<int> volumeNodes{GLOBAL_ALLOC}; // Same row order as the committed GPU volume table.

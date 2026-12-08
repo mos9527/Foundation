@@ -385,6 +385,8 @@ void GPUScene::Details::DbgGetMemoryStatistics(Vector<MemoryStat>& outStats, Vec
     AddPages(mMaterialBuffer);
     AddPages(mLightBuffer);
     AddPages(mVolumeBuffer);
+    if (mProbeVolumes) AddPages(*mProbeVolumes);
+    if (mProbes) AddPages(*mProbes);
     AddPages(mEmissiveClusterBuffer);
     AddPages(mLightBVHNodeBuffer);
     AddPages(mLightBVHLightIndexBuffer);
@@ -582,6 +584,10 @@ void GPUScene::Details::Reset()
     ++mDynamicHistoryRevision;
     mLightBuffer.Reset();
     mVolumeBuffer.Reset();
+    mProbeSlots.clear();
+    mProbeHandles.clear();
+    if (mProbeVolumes) mProbeVolumes->Reset();
+    if (mProbes) mProbes->Reset();
     mEmissiveClusterBuffer.Reset();
     mLightBVHNodeBuffer.Reset();
     mLightBVHLightIndexBuffer.Reset();
@@ -659,9 +665,9 @@ GPUScene::Result GPUScene::Poll(size_t timeout) { return mImpl->Poll(timeout); }
 GPUScene::Result GPUScene::UploadEnvironmentMap(FTexture const& source) { return mImpl->UploadEnvironmentMap(source); }
 
 GPUScene::GPUSceneTables GPUScene::BeginScene(uint32_t instanceCount, uint32_t materialCount, uint32_t lightCount,
-                                              bool trackInstanceMotion, uint32_t volumeCount)
+                                              bool trackInstanceMotion, uint32_t volumeCount, uint32_t probeCount)
 {
-    return mImpl->BeginScene(instanceCount, materialCount, lightCount, trackInstanceMotion, volumeCount);
+    return mImpl->BeginScene(instanceCount, materialCount, lightCount, trackInstanceMotion, volumeCount, probeCount);
 }
 void GPUScene::ResolveGeometry(GeometryHandle handle, uint32_t& outPrimitiveOffset, uint32_t& outPrimitiveType,
                                GSInstanceFlags& outPrimitiveFlags) const

@@ -609,6 +609,7 @@ namespace Editor
             {
                 if (ImGui::MenuItem("Render image", nullptr, false, CanRenderImage(ActiveView())))
                     StartImageRender(ActiveView());
+                ImGui::MenuItem("Diffuse probes...", nullptr, &showProbes, !game);
                 ImGui::EndMenu();
             }
             if (ImGui::BeginMenu("Edit", !game))
@@ -705,6 +706,7 @@ namespace Editor
         {
             DrawPalette();
             DrawAddPopup();
+            if (showProbes) DrawProbes();
         }
         DrawStatus();
         auto* vp = ImGui::GetMainViewport();

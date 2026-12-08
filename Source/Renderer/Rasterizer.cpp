@@ -169,7 +169,8 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
     bool const hasInlineRT = hasTLAS && renderer->GetDevice()->GetCapabilities().raytracingInline;
     bool useRTShadows = (cfg.viewFlags & ViewFlagsBits::EnableRasterRTShadows) && !disableRT && hasInlineRT;
     bool useRTReflections = (cfg.viewFlags & ViewFlagsBits::EnableRasterRTScreenReflections) && !disableRT && hasInlineRT;
-    bool useRTIndirect = (cfg.viewFlags & ViewFlagsBits::EnableRasterRTScreenIndirect) && !disableRT && hasInlineRT;
+    bool useRTIndirect = gpu.probeBuffer == kInvalidHandle &&
+        (cfg.viewFlags & ViewFlagsBits::EnableRasterRTScreenIndirect) && !disableRT && hasInlineRT;
     uint32_t lightingViewFlags = cfg.viewFlags;
     if (!useRTShadows)
         lightingViewFlags &= ~to_integer(ViewFlagsBits::EnableRasterRTShadows);
@@ -806,7 +807,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                     [=](PassHandle self, Renderer* r)
                     {
                         r->BindTextureUAV(self, NeutralAO, "texture", RHIPipelineStageBits::ComputeShader,
-                                          RHITextureViewDesc{.format = RHIResourceFormat::R16Unorm,
+                                          RHITextureViewDesc{.format = effectCtx.ambientFormat,
                                                              .range = RHITextureSubresourceRange::Create()});
                         r->BindShader(self, RHIShaderStageBits::Compute, "main",
                                       r->GetApplication()->ResolveRelativePathBase("Data/Shaders/CSClearBuffer.spv"));
@@ -818,6 +819,37 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                         r->CmdSetPipeline(self, cmd);
                         r->CmdSetPushConstant(self, cmd, RHIShaderStageBits::Compute, 0, cdata);
                         r->CmdDispatch(self, cmd, {cdata.w, cdata.h, 1});
+                    });
+            }
+            if (gpu.probeBuffer != kInvalidHandle)
+            {
+                auto ao = effectCtx.ambientOcclusion;
+                effectCtx.ambientFormat = RHIResourceFormat::R16G16B16A16SignedFloat;
+                effectCtx.ambientOcclusion = renderer->CreateResource(
+                    "Probe diffuse ambient", RHITextureDesc{
+                        .usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage,
+                        .extent = {w, h, 1}, .format = effectCtx.ambientFormat});
+                renderer->CreatePass("Probe lighting", RHIDeviceQueueType::Graphics, 0,
+                    [=](PassHandle pass, Renderer* r)
+                    {
+                        constexpr auto stage = RHIPipelineStageBits::ComputeShader;
+                        auto range = RHITextureSubresourceRange::Create();
+                        r->BindShader(pass, RHIShaderStageBits::Compute, "main",
+                            r->GetApplication()->ResolveRelativePathBase("Data/Shaders/ECSProbeLighting.spv"));
+                        r->BindBufferUniform(pass, GlobalUBO, stage, "globalParams");
+                        r->BindBufferStorageRead(pass, gpu.probeVolumeBuffer, stage, "volumes");
+                        r->BindBufferStorageRead(pass, gpu.probeBuffer, stage, "probes");
+                        r->BindTextureSRV(pass, GBufferRT1, "RT1", stage, {.format=kGBufferNormalFormat, .range=range});
+                        r->BindTextureSRV(pass, Depth, "depth", stage, {.format=RHIResourceFormat::D32SignedFloat,
+                            .range=RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)});
+                        r->BindTextureSRV(pass, ao, "ao", stage, {.format=RHIResourceFormat::R16Unorm, .range=range});
+                        r->BindTextureUAV(pass, effectCtx.ambientOcclusion, "ambient", stage,
+                                          {.format=effectCtx.ambientFormat, .range=range});
+                    },
+                    [=](PassHandle pass, Renderer* r, RHICommandList* cmd)
+                    {
+                        r->CmdSetPipeline(pass, cmd);
+                        r->CmdDispatch(pass, cmd, {w, h, 1});
                     });
             }
             renderer->CreatePass(
@@ -857,7 +889,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                     if (!useRTShadows)
                         r->BindTextureSRV(self, effectCtx.ambientOcclusion, "ambientOcclusion",
                                           RHIPipelineStageBits::ComputeShader,
-                                          RHITextureViewDesc{.format = RHIResourceFormat::R16Unorm,
+                                          RHITextureViewDesc{.format = effectCtx.ambientFormat,
                                                              .range = RHITextureSubresourceRange::Create()});
                     r->BindDescriptorSetRead(self, "gTextures2D", gpu.textures2D->GetDescriptorSetLayout());
                     r->BindTextureUAV(self, DiffuseBuffer, "diffuseOutput", RHIPipelineStageBits::ComputeShader,

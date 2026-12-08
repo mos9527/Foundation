@@ -28,17 +28,19 @@ GSOffsetCount GPUScene::Details::UploadTable(UploadGPUPagedBuffer<T>& pages, Spa
 
 GPUScene::GPUSceneTables GPUScene::Details::BeginScene(uint32_t instanceCount, uint32_t materialCount,
                                                        uint32_t lightCount, bool trackInstanceMotion,
-                                                       uint32_t volumeCount)
+                                                       uint32_t volumeCount, uint32_t probeCount)
 {
     mMotionIDs.assign(trackInstanceMotion ? instanceCount : 0u, UINT64_MAX);
     owner.mCommittedInstances.resize(instanceCount);
     owner.mCommittedMaterials.resize(materialCount);
     owner.mCommittedLights.resize(lightCount);
     owner.mCommittedVolumes.resize(volumeCount);
+    mProbeHandles.assign(probeCount, ProbeVolumeHandle{});
     return {.instances = owner.mCommittedInstances,
             .materials = owner.mCommittedMaterials,
             .lights = owner.mCommittedLights,
             .volumes = owner.mCommittedVolumes,
+            .probeVolumes = mProbeHandles,
             .instanceMotionIDs = mMotionIDs};
 }
 
@@ -99,6 +101,7 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
     std::lock_guard<Mutex> residencyLock(mUploadStateMutex);
     mUploadRetirement.BeginEpoch();
     UpdateResult res{};
+    CommitProbes(tables, res);
     CHECK_MSG(!tables.lights.empty(), "Scene must contain an environment light");
     std::sort(tables.lights.begin(), tables.lights.end(), [&](GSLight const& a, GSLight const& b)
               { return (a.flags & kGSLightTypeMask) < (b.flags & kGSLightTypeMask); });
@@ -308,6 +311,7 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
 void GPUScene::UpdateUBO(RendererUBO& globals) const
 {
     globals.volumes = mLastUpdateResult.volumes;
+    globals.probeVolumes = mLastUpdateResult.probeVolumes;
     globals.instances = mLastUpdateResult.instances;
     globals.previousPoses = mLastUpdateResult.previousPoses;
     globals.motionHistoryHeld = mImpl->mHoldMotionHistory;
@@ -356,7 +360,7 @@ void GPUScene::InvalidateGeometryHistory(GeometryHandle handle)
 uint64_t GPUScene::GetReprojectionHistoryKey() const
 {
     return FNV1a64(mImpl->mInstanceHistoryHash, mLastUpdateResult.materialsHash, mImpl->mLightHistoryHash,
-                   mLastUpdateResult.volumesHash, mImpl->mDynamicHistoryRevision);
+                   mLastUpdateResult.volumesHash, mLastUpdateResult.probeHash, mImpl->mDynamicHistoryRevision);
 }
 
 void GPUScene::PrepareViewMotionHistory(RendererUBO& view, uint64_t& lastSample)

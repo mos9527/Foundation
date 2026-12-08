@@ -91,3 +91,5 @@ FImportedMesh Examples_MakePlaneMesh(float extent, float y = 0.0f, Allocator* al
 FImportedMesh Examples_MakeBoxMesh(float size, Allocator* alloc = GLOBAL_ALLOC);
 FImportedMesh Examples_MakeSphereMesh(float radius, uint32_t segments = 32, uint32_t rings = 16,
                                       Allocator* alloc = GLOBAL_ALLOC);
+
+ResourceHandle Examples_ReadbackRGBA8(Renderer* r, ResourceHandle image, RHIExtent2D size);

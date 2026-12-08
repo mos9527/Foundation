@@ -38,6 +38,7 @@ namespace Foundation::RHI {
         virtual bool RemoveFile(StringView path) const override;
 
         Allocator* GetAllocator() const { return mAllocator; }
+        [[nodiscard]] bool IsHeadless() const { return mHeadless; }
         auto const& GetVkInstance() const { return mInstance; }
         [[nodiscard]] vk::AllocationCallbacks const* GetVkAllocationCallbacks() const { return mVkAllocationCallbacks.Get(); }
         [[nodiscard]] VkAllocationCallbacks const* GetVkAllocationCallbacksNative() const { return mVkAllocationCallbacks.GetNative(); }

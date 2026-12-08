@@ -47,6 +47,7 @@ public struct UBO
     RENDERER_UBO_MEMBER GSOffsetCount instances;
     RENDERER_UBO_MEMBER GSOffsetCount materials;
     RENDERER_UBO_MEMBER GSOffsetCount volumes;
+    RENDERER_UBO_MEMBER GSOffsetCount probeVolumes RENDERER_UBO_DEFAULT();
     RENDERER_UBO_MEMBER GSOffsetCount previousPoses RENDERER_UBO_DEFAULT();
     RENDERER_UBO_MEMBER uint32_t motionHistoryHeld RENDERER_UBO_DEFAULT();
 

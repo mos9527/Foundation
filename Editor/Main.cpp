@@ -107,6 +107,11 @@ namespace Editor
         // AdvanceLoads has drained uploads and observed the last viewport and still-render submissions.
         LOG(Editor, LogInfo, "Unloading '{}' ({} meshes, {} textures, {} volumes)", scene->name, scene->meshes.size(),
             scene->textureHandles.size(), scene->volumes.size());
+        probeBake.Cancel();
+        pendingProbes.reset();
+        activeProbes.reset();
+        probeSettings = {};
+        requestProbeBake = clearProbes = false;
         EndImageRender(true);
         for (auto& [id, view] : views)
         {
@@ -135,7 +140,7 @@ namespace Editor
         EndImageRender(viewCheckpoint != 0);
         auto& gpu = *scene->gpu;
         GraphFeatures features{gpu.HasDynamicGeometry(), gpu.HasDynamicTextures(), gpu.HasCurveGeometry(),
-                               !scene->volumes.empty(), gpu.GetTLAS(), gpu.GetTexture2DPool()->GetStats().capacity,
+                               !scene->volumes.empty(), gpu.GetProbeVolumeCount() != 0, gpu.GetTLAS(), gpu.GetTexture2DPool()->GetStats().capacity,
                                gpu.GetTexture3DPool()->GetStats().capacity};
         bool rebuild = !prepare || features != graphFeatures;
         graphFeatures = features;
@@ -223,6 +228,7 @@ namespace Editor
         }
         if (resize)
             Swapchain();
+        AdvanceProbes();
         auto status = composite->BeginExecute(presenter.get());
         if (!RHISwapchainResultMayPresent(status))
         {
@@ -373,6 +379,7 @@ namespace Editor
         loads.clear();
 
         device->WaitIdle();
+        probeBake.Cancel();
         EndImageRender(true);
         pendingSave.reset();
         for (auto& [id, v] : views)
@@ -522,6 +529,12 @@ int main(int argc, char** argv)
                 }
                 else
                     editor.Open(static_cast<const char*>(e.user.data1), static_cast<Editor::FileEvent>(e.user.code));
+                SDL_free(e.user.data1);
+            }
+            if (e.type == SDL_EVENT_USER && (e.user.code == Editor::loadProbeEvent || e.user.code == Editor::saveProbeEvent))
+            {
+                if (uintptr_t(e.user.data2) == editor.documentGeneration && e.user.data1)
+                    editor.ProbeFile(static_cast<const char*>(e.user.data1), e.user.code == Editor::saveProbeEvent);
                 SDL_free(e.user.data1);
             }
             if (e.type == SDL_EVENT_USER && e.user.code == Editor::imagePathEvent)

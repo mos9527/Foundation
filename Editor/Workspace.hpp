@@ -11,6 +11,7 @@
 #include "SceneIcons.hpp"
 #include "ScriptPackage.hpp"
 #include "View.hpp"
+#include <Renderer/Rasterizer/ProbeBake.hpp>
 namespace Editor
 {
     enum FileEvent
@@ -18,6 +19,8 @@ namespace Editor
         openSceneEvent = 0x4645,
         appendSceneEvent,
         imagePathEvent,
+        loadProbeEvent,
+        saveProbeEvent,
         environmentPathEvent,
         importVolumeEvent,
         saveDocumentEvent,
@@ -89,7 +92,7 @@ namespace Editor
         UniquePtr<GPUSceneBuffers::Retirement> viewRetirement;
         struct GraphFeatures
         {
-            bool dynamicMeshes{}, dynamicTextures{}, curves{}, volumes{};
+            bool dynamicMeshes{}, dynamicTextures{}, curves{}, volumes{}, probes{};
             RHIAccelerationStructure* tlas{};
             uint32_t textures2D{}, textures3D{};
             bool operator==(GraphFeatures const&) const = default;
@@ -254,6 +257,13 @@ namespace Editor
         int graphTab{};
         bool graphResources{};
         int renderCamera{-1};
+        bool showProbes{}, requestProbeBake{}, clearProbes{};
+        ProbeBake probeBake;
+        ProbeBakeSettings probeSettings;
+        Optional<FProbeVolume> pendingProbes, activeProbes;
+        void DrawProbes();
+        void AdvanceProbes();
+        void ProbeFile(const char* path, bool save);
         UniquePtr<CameraView> still;
         Optional<RenderedPixels> pendingSave;
         double renderStart{}, renderElapsed{};
