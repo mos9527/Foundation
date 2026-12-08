@@ -60,7 +60,8 @@ namespace Editor
         bind("down", Down);
         bind("pointer_delta", [](lua_State* state)
         {
-            auto delta = Host(state).pointerDelta;
+            auto& host = Host(state);
+            auto delta = host.inFrameUpdate ? host.framePointerDelta : host.pointerDelta;
             lua_pushnumber(state, delta.x);
             lua_pushnumber(state, delta.y);
             lua_pushnumber(state, delta.z);
@@ -292,7 +293,8 @@ namespace Editor
         auto& a = actions.at(index);
         a.value = std::clamp(value, -1.f, 1.f);
         bool down = std::abs(a.value) > .1f;
-        a.pressed |= down && !a.down;
+        if (down && !a.down)
+            a.pressed = a.framePressed = true;
         a.down = down;
     }
 
@@ -314,25 +316,28 @@ namespace Editor
         action.value = down ? 1.f : 0.f;
         action.down = down;
         action.pressed |= pressed;
+        action.framePressed |= pressed;
     }
 
     void PlaySession::ClearInput()
     {
-        pointerDelta = float3(0);
+        pointerDelta = framePointerDelta = float3(0);
         for (auto& action : actions)
         {
             action.value = 0;
-            action.down = action.pressed = false;
+            action.down = action.pressed = action.framePressed = false;
         }
     }
 
     int PlaySession::ReadAction(lua_State* L, bool held)
     {
         const char* name = luaL_checkstring(L, 1);
-        for (auto& action : Host(L).actions)
+        auto& host = Host(L);
+        for (auto& action : host.actions)
             if (action.name == name)
             {
-                lua_pushboolean(L, held ? action.down : action.pressed);
+                bool pressed = host.inFrameUpdate ? action.framePressed : action.pressed;
+                lua_pushboolean(L, held ? action.down : pressed);
                 return 1;
             }
         return luaL_error(L, "Unknown action '%s'", name);
@@ -583,9 +588,27 @@ namespace Editor
         }
         audio.Update(paused);
         if (paused && !step)
-            pointerDelta = float3(0);
+        {
+            pointerDelta = framePointerDelta = float3(0);
+            return true;
+        }
+        double dt = paused ? tickSeconds : std::clamp(elapsed, 0.0, 0.1);
+        if (dt <= 0)
+            return true;
+        inFrameUpdate = true;
+        for (auto& instance : instances)
+            if (!Callback(instance, "update", error, dt))
+            {
+                inFrameUpdate = false;
+                return false;
+            }
+        inFrameUpdate = false;
+        framePointerDelta = float3(0);
+        for (auto& action : actions)
+            action.framePressed = false;
+
         if (!paused)
-            remainder += std::clamp(elapsed, 0.0, 0.1);
+            remainder += dt;
         while (paused ? step : remainder >= tickSeconds)
         {
             if (!paused)

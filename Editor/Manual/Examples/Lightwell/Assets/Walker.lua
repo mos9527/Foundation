@@ -69,31 +69,23 @@ function walker:carry(x, eye, z, c, s)
     self.held:set_velocity(ex*gain, ey*gain, ez*gain)
 end
 
-function walker:fixed_update(dt)
-    local x, y, z = self.body:position()
+function walker:update(dt)
+    local _, y = self.body:position()
     if y < -4 or game.pressed("reset") then
         self:reset()
+        self:sync_view()
         return
     end
     local dx, dy = game.pointer_delta()
     self.yaw = self.yaw - dx * .0025 - game.axis("turn") * dt * 2.2
     self.pitch = math.max(-1.52, math.min(1.52, self.pitch - dy * .0025 - game.axis("look") * dt * 1.7))
 
-    local u, v = game.axis("strafe"), game.axis("walk")
-    local speed = (game.down("run") and 6.6 or 3.5) / math.max(1, math.sqrt(u*u + v*v))
-    local c, s = math.cos(self.yaw), math.sin(self.yaw)
-    local _, vy = self.body:velocity()
-    if game.pressed("jump") and math.abs(vy) < .6 and game.raycast(x,y,z,0,-1,0,.49,"static") then
-        vy = 4.8
-    end
-    self.body:set_velocity((c*u+s*v)*speed, vy, (c*v-s*u)*speed)
-
     if game.pressed("guides") then self.guides = not self.guides end
     if game.pressed("light") then
         self.lit = not self.lit
         self.light:set("power", self.lit and 65 or 0)
     end
-    -- Act on the prompt from the last completed tick, even if the view turns this tick.
+    -- Act on the prompt from the last frame, even if the view turns this frame.
     if game.pressed("interact") then
         if self.held then
             self:drop()
@@ -103,15 +95,34 @@ function walker:fixed_update(dt)
             self.open = not self.open
         end
     end
-    if self.held then self:carry(x, y+eyeHeight, z, c, s) end
     local t = math.max(0, math.min(1, self.travel + (self.open and dt or -dt) / 2.4))
     if t ~= self.travel then
         self.travel = t
         game.set_local_pose(self.shutter, self.sx + 5.65*t*t*(3-2*t), self.sy, self.sz)
     end
+    self:sync_view()
+end
+
+function walker:fixed_update()
+    local x, y, z = self.body:position()
+    local u, v = game.axis("strafe"), game.axis("walk")
+    local speed = (game.down("run") and 6.6 or 3.5) / math.max(1, math.sqrt(u*u + v*v))
+    local c, s = math.cos(self.yaw), math.sin(self.yaw)
+    local _, vy = self.body:velocity()
+    if game.pressed("jump") and math.abs(vy) < .6 and game.raycast(x,y,z,0,-1,0,.49,"static") then
+        vy = 4.8
+    end
+    self.body:set_velocity((c*u+s*v)*speed, vy, (c*v-s*u)*speed)
+
+    if self.held then self:carry(x, y+eyeHeight, z, c, s) end
 end
 
 function walker:late_update()
+    -- A physics step may have moved the eye since this frame's input.
+    self:sync_view()
+end
+
+function walker:sync_view()
     -- Follow the body's position only. The sphere rolls independently of the camera.
     local x, y, z = self.body:position()
     self.inside = hall(x,z)

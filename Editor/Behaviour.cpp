@@ -98,8 +98,8 @@ namespace Editor
                     return false;
                 }
                 ScriptField f{.name = key};
-                if (f.name.empty() || f.name == "node" || f.name == "start" || f.name == "fixed_update" ||
-                    f.name == "late_update" || f.name.starts_with("on_"))
+                if (f.name.empty() || f.name == "node" || f.name == "start" || f.name == "update" ||
+                    f.name == "fixed_update" || f.name == "late_update" || f.name.starts_with("on_"))
                 {
                     error = Format("Reserved behaviour field '{}'.", f.name);
                     return false;

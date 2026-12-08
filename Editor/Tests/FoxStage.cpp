@@ -106,9 +106,10 @@ static std::string PlayHollow(DocumentImage const& scene, fs::path const& packag
     auto camera = [&] { return world.nodes[world.cameras.front().node].world; };
     auto spawn = fox();
     auto initial = camera();
-    // Two partial display frames must accumulate pointer input exactly once, including during catch-up.
+    // Orbit on the first display frame. Catch-up ticks must not repeat either frame's input.
     game.AddPointerDelta(100, 10, 1);
-    CHECK(game.Advance(game.tickSeconds * .5, false, error) && camera() == initial);
+    CHECK(game.Advance(game.tickSeconds * .5, false, error) && game.ticks == 0);
+    CHECK(std::abs(camera()[2].x - std::sin(.6f) * std::cos(.36f)) < .001f);
     game.AddPointerDelta(100, 10, 1);
     CHECK(game.Advance(game.tickSeconds * 1.5, false, error));
     CHECK(fox() == spawn && std::abs(camera()[2].x - std::sin(1.2f) * std::cos(.41f)) < .001f);

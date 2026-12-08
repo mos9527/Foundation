@@ -54,7 +54,9 @@ The probe measures horizontal speed. Ignoring Y prevents the short fall at spawn
 
 ## Choose the callback by the data you need
 
-Bodies exist before `start` runs. One simulation tick is 1/60 second. A rendered frame may include several ticks.
+Bodies exist before `start` runs. Each running Play frame begins with `update(dt)`. Use it for mouse look, zoom and toggles that should respond on the current frame. Multiply stick or keyboard turning speed by `dt` in seconds. Mouse deltas already measure the distance moved this frame. See [Lightwell's controller](Examples/Lightwell/Assets/Walker.lua) for an example.
+
+After `update`, Play runs zero or more 1/60-second simulation ticks in the order below. At 120 fps, there are two calls to `update` per simulation tick. Pause suspends both. **Step** runs one `update` with `dt = 1/60` and one tick.
 
 | Order | What happens | Typical use |
 | --- | --- | --- |

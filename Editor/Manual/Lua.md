@@ -14,16 +14,17 @@ A project script returns a table. Declare values in its `fields` table. Call met
 | `target = {type = "Node"}` | A node ID, or `nil` when unbound |
 | `walk = {type = "Clip"}` | A typed clip handle for Animator playback, or `nil` when unbound |
 
-The field names `node`, `start`, `fixed_update`, `late_update` and names beginning with `on_` are reserved. The Editor evaluates the script to discover its fields before a game exists. Look up live objects in `start`.
+The field names `node`, `start`, `update`, `fixed_update`, `late_update` and names beginning with `on_` are reserved. The Editor evaluates the script to discover its fields before a game exists. Look up live objects in `start`.
 
 | Method on the returned table | When it runs and what it receives |
 | --- | --- |
 | `start()` | Once per attachment after body creation. Register input and resolve handles here. |
-| `fixed_update(dt)` | Before animation and physics each tick. Time is in seconds. |
+| `update(dt)` | Once per running Play frame before any fixed ticks. `dt` is the frame duration in seconds, capped at 0.1. Use it for camera input and interactive controls. |
+| `fixed_update(dt)` | Before animation and physics each tick. `dt` is 1/60 second. |
 | `on_trigger_enter(other)`, `on_trigger_exit(other)` | The other body's node ID |
 | `on_collision_enter(hit)` | `hit.other` is a node ID. `hit.point` and `hit.normal` are three-element arrays. |
 | `on_collision_exit(other)` | The other body's node ID |
-| `late_update(dt)` | After animation and physics, before IK |
+| `late_update(dt)` | After animation and physics each fixed tick, before IK |
 | `on_draw_gizmos(g)` | Once per visible Game frame when Game gizmos are enabled, including while paused. See [Game gizmos](#game-gizmos). |
 
 ## Input, bodies and world queries
@@ -33,10 +34,10 @@ The field names `node`, `start`, `fixed_update`, `late_update` and names beginni
 | `game.bind_action(name, key [, label])` | Register in `start`. Pass one key or a list such as `{"Space", "GamepadFaceDown"}`. Identical registrations share an action. Conflicting bindings raise an error. |
 | `game.bind_axis(name, options [, label])` | Combine optional `negative` and `positive` keys with an optional `axis`. For example, `{negative="A", positive="D", axis="GamepadLeftX"}`. |
 | `game.axis(name)` | Returns a value from −1 to 1. A nonzero keyboard direction takes priority over the stick. A button action returns 0 or 1. |
-| `game.down(name)`, `game.pressed(name)` | Held state and press edge. The edge clears after the tick. An unknown action raises an error. |
+| `game.down(name)`, `game.pressed(name)` | Held state and press edge. An unknown action raises an error. |
 | `game.configure_view(options)` | In `start`, request Game-only defaults. `capture_mouse=true` enables click-to-look and Escape to release. `realtime_pt=true` selects Realtime PT with a Raster fallback. `auto_exposure` enables or disables metering. Omitted options keep their prior values. |
 | `game.light(node)` | First light on that node, or `nil`. Use `light:get("power")` and `light:set("power", value)`. |
-| `game.pointer_delta()` | Returns right-drag X and Y in Game view pixels and vertical wheel steps. With mouse capture enabled the first two values are relative motion while captured. Positive values mean right, down and wheel up. Deltas accumulate until the next fixed tick. Every behaviour sees the same values during that tick. |
+| `game.pointer_delta()` | Returns right-drag X and Y in Game view pixels and vertical wheel steps. With mouse capture enabled the first two values are relative motion while captured. Positive values mean right, down and wheel up. |
 | `game.set_status(text)`, `print(...)` | Write Game status or send a message to the Console |
 | `game.position(node)` | World `x, y, z` for a live node. An invalid node raises an error. |
 | `game.set_local_pose(node, x, y, z [, qx, qy, qz, qw])` | Move a node relative to its parent in Play. The optional quaternion is normalized. Omit it to preserve rotation. Scale is preserved. Like the Play inspector, this offsets animation and updates world transforms immediately. Use a node without a physics body. |
@@ -45,6 +46,8 @@ The field names `node`, `start`, `fixed_update`, `late_update` and names beginni
 | `body:set_velocity(x, y, z)` | Replace a dynamic body's linear velocity. Preserve the current Y component when steering horizontally under gravity. |
 | `body:reset()` | Restore a dynamic body's spawn state |
 | `game.raycast(x, y, z, dx, dy, dz, distance [, group])` | Use a nonzero direction and positive distance. Group is `"all"`, `"static"` or `"moving"`. Returns `hitX, hitY, hitZ, nx, ny, nz, node, distance` or `nil` on a miss. |
+
+`update` sees this frame's presses and pointer deltas. Fixed callbacks independently receive presses and accumulated motion since the previous tick. Every behaviour in the same phase sees the same input. If several ticks run in one frame, only the first sees those presses and deltas. Handle each toggle or mouse movement in one phase to avoid applying it twice.
 
 The focused Game view reads the first connected SDL gamepad. Losing focus clears pending input. Stick axes are `GamepadLeftX`, `GamepadLeftY`, `GamepadRightX` and `GamepadRightY`. Positive values point right or down. `GamepadL2` and `GamepadR2` range from 0 to 1. Buttons use ImGui names such as `GamepadFaceDown`, `GamepadDpadUp`, `GamepadBack` and `GamepadStart`.
 

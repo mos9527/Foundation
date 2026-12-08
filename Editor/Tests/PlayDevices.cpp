@@ -5,6 +5,62 @@
 using namespace Editor;
 namespace fs = std::filesystem;
 
+static void TestFrameInput()
+{
+    SceneData scene, world;
+    scene.nodes.push_back({.documentID = 1});
+    scene.order.push_back(0);
+    scene.components.push_back({.owner = 1, .type = "LuaBehaviour", .scriptName = "Frame.lua", .scriptSource = R"(
+        local g = require("foundation")
+        return {
+            start = function(self)
+                g.bind_action("tap", "Space")
+                self.frames, self.steps = 0, 0
+            end,
+            update = function(self, dt)
+                self.frames = self.frames + 1
+                local f = self.frames
+                assert(math.abs(dt * 240 - ({1, 1, 6, 4})[f]) < 1e-6)
+                assert(g.pressed("tap") == (f == 1))
+                local x, y, wheel = g.pointer_delta()
+                assert(x == ({2, 3, 0, 0})[f] and y == -x and wheel == x)
+                g.set_status("frame " .. f)
+            end,
+            fixed_update = function(self, dt)
+                self.steps = self.steps + 1
+                assert(self.frames >= 3 and dt == 1/60)
+                assert(g.pressed("tap") == (self.steps == 1) and not g.down("tap"))
+                local x, y, wheel = g.pointer_delta()
+                assert(x == (self.steps == 1 and 5 or 0) and y == -x and wheel == x)
+            end,
+            late_update = function(self)
+                assert(g.pressed("tap") == (self.steps == 1))
+                g.set_status("step " .. self.steps)
+            end
+        }
+    )"});
+    DocumentHistory history;
+    history.Reset(scene);
+    PlaySession game(world);
+    std::string error;
+    CHECK_MSG(game.Start(history.Current(), {}, error), "{}", error);
+    game.SetInput(0, true, true);
+    game.AddPointerDelta(2, -2, 2);
+    CHECK_MSG(game.Advance(1. / 240, false, error), "{}", error);
+    CHECK(game.status == "frame 1" && game.ticks == 0);
+    game.SetInput(0, false, false);
+    game.AddPointerDelta(3, -3, 3);
+    CHECK_MSG(game.Advance(1. / 240, false, error), "{}", error);
+    CHECK(game.status == "frame 2" && game.ticks == 0);
+    CHECK_MSG(game.Advance(6. / 240, false, error), "{}", error);
+    CHECK(game.status == "step 2" && game.ticks == 2);
+    game.paused = true;
+    game.AddPointerDelta(8, 0, 0);
+    CHECK(game.Advance(.1, false, error) && game.status == "step 2");
+    CHECK_MSG(game.Advance(0, true, error), "{}", error);
+    CHECK(game.status == "step 3" && game.ticks == 3);
+}
+
 static void TestPad()
 {
     auto* window = SDL_CreateWindow("Controller test", 640, 360, SDL_WINDOW_HIDDEN);
@@ -197,6 +253,7 @@ void TestPlayDevices(fs::path const& work, fs::path const& source)
 {
     CHECK(SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1"));
     CHECK(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD));
+    TestFrameInput();
     TestPad();
     TestAudio(work, source);
     SDL_Quit();

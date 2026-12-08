@@ -37,8 +37,19 @@ static void Walk(const DocumentImage& scene, ProjectLibrary* library)
     auto closed = position("Sliding roof");
     auto cube = position("Block 2");
     CHECK(world.lights.size() == 2 && world.lights[1].light.power == 0);
-    input("interact");
+    // The first 240 Hz frame can turn the camera and toggle the light before Jolt steps.
+    game.needsPublish = false;
+    game.AddPointerDelta(80, 0, 0);
     input("light");
+    CHECK_MSG(game.Advance(1. / 240, false, error), "{}", error);
+    CHECK(game.ticks == 15 && game.needsPublish && world.nodes[node("Eye")].world[2].x < -.15f);
+    CHECK(world.lights[1].light.power > 0);
+    game.AddPointerDelta(-80, 0, 0);
+    CHECK_MSG(game.Advance(3. / 240, false, error), "{}", error);
+    CHECK(game.ticks == 16 && std::abs(world.nodes[node("Eye")].world[2].x) < .001f);
+    CHECK(world.lights[1].light.power > 0);
+    game.ClearInput();
+    input("interact");
     tick(72);
     auto half = position("Sliding roof");
     CHECK(half.x > closed.x + 2 && half.x < closed.x + 3 && world.lights[1].light.power > 0);

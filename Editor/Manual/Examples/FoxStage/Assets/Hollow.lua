@@ -60,10 +60,11 @@ function hollow:reset()
         pad.lit = false
         pad.heart:seek(0)
     end
-    self:publish(0)
+    self:publish()
+    self:follow(0)
 end
 
-function hollow:fixed_update(dt)
+function hollow:update(dt)
     if game.pressed("restart") then self:reset() return end
     local dx, dy, wheel = game.pointer_delta()
     self.yaw = self.yaw + axis("look.left", "look.right")*dt*2.6 - dx*.006
@@ -71,6 +72,22 @@ function hollow:fixed_update(dt)
     self.zoom = clamp(self.zoom + axis("far", "near")*dt*3 - wheel*.36, 2.85, 4.85)
     if game.pressed("center") then self.yaw, self.pitch, self.zoom = self.facing, .31, 3.92 end
 
+    self:follow(dt)
+end
+
+function hollow:follow(dt)
+    -- Smooth translation independently of orbit input. Follow only part of the jump arc.
+    local follow = 1 - math.exp(-14*dt)
+    self.cx = self.cx + (self.x - self.cx)*follow
+    self.cz = self.cz + (self.z - self.cz)*follow
+    self.cy = self.cy + (self.y - self.cy)*(1 - math.exp(-7*dt))
+    local arm = self.zoom*cos(self.pitch) - .21
+    pose(self.camera, self.cx - sin(self.yaw)*arm, .64 + self.cy*.66 + self.zoom*sin(self.pitch),
+         self.cz - cos(self.yaw)*arm, self.yaw + math.pi, -self.pitch)
+end
+
+function hollow:fixed_update(dt)
+    if game.pressed("restart") then return end
     local front, left = axis("forward", "back"), axis("left", "right")
     local speed = (game.down("sprint") and 4.6 or 2.45) / math.max(1, length(front, left))
     local sx, sz = sin(self.yaw), cos(self.yaw)
@@ -130,10 +147,10 @@ function hollow:fixed_update(dt)
         self.anim:crossfade(clip, .14)
         self.motion = clip
     end
-    self:publish(dt)
+    self:publish()
 end
 
-function hollow:publish(dt)
+function hollow:publish()
     game.set_local_pose(self.pivot, self.x, self.y, self.z)
     pose(self.actor, 0, 0, 0, self.facing, -self.vy*.042)
     -- The companion points to the nearest unlit ring. Only turn the head toward goals ahead.
@@ -148,15 +165,6 @@ function hollow:publish(dt)
     end
     game.set_local_pose(self.firefly, dx*1.16, 1.03 + .12*sin(self.clock*3.7), dz*1.16)
     self.aim:weight(.44 * math.max(0, dx*sin(self.facing) + dz*cos(self.facing)))
-
-    -- Smooth translation independently of orbit input. Follow only part of the jump arc.
-    local follow = 1 - math.exp(-14*dt)
-    self.cx = self.cx + (self.x - self.cx)*follow
-    self.cz = self.cz + (self.z - self.cz)*follow
-    self.cy = self.cy + (self.y - self.cy)*(1 - math.exp(-7*dt))
-    local arm = self.zoom*cos(self.pitch) - .21
-    pose(self.camera, self.cx - sin(self.yaw)*arm, .64 + self.cy*.66 + self.zoom*sin(self.pitch),
-         self.cz - cos(self.yaw)*arm, self.yaw + math.pi, -self.pitch)
 
     local hint = "WASD move   Space jump   RMB orbit   Shift sprint"
     if self.lit == 3 then

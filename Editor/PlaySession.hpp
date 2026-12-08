@@ -36,7 +36,7 @@ namespace Editor
             std::string name, key, label;
             std::vector<std::string> buttons;
             std::string negative, positive, axis;
-            bool pressed{}, down{};
+            bool pressed{}, framePressed{}, down{};
             float value{};
         };
         SceneData& world;
@@ -53,7 +53,11 @@ namespace Editor
         } viewOptions;
         std::span<const Action> Actions() const { return actions; }
         void SetInput(size_t action, bool down, bool pressed);
-        void AddPointerDelta(float dx, float dy, float wheel) { pointerDelta += float3(dx, dy, wheel); }
+        void AddPointerDelta(float dx, float dy, float wheel)
+        {
+            framePointerDelta += float3(dx, dy, wheel);
+            pointerDelta += float3(dx, dy, wheel);
+        }
         void SetAxis(size_t action, float value);
         void ClearInput();
         bool Start(DocumentImage const& snapshot, const std::vector<std::filesystem::path>& runtimeEntries,
@@ -71,7 +75,9 @@ namespace Editor
         static int NodeAudio(lua_State* L);
         static int ControlAudio(lua_State* L);
         std::vector<Action> actions;
-        float3 pointerDelta{0};
+        // Frame callbacks and fixed ticks consume the same input at independent rates.
+        float3 pointerDelta{0}, framePointerDelta{0};
+        bool inFrameUpdate{};
         struct Body
         {
             Foundation::Physics::PhysicsBodyHandle handle;

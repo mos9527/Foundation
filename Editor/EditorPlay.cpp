@@ -1,4 +1,5 @@
 #include "Workspace.hpp"
+#include "Style.hpp"
 #include <imgui_internal.h>
 #include <ImGuizmo.h>
 #include <filesystem>
@@ -188,17 +189,42 @@ namespace Editor
             return;
         }
 
-        bool focusedGame = visible && !still && !ImGui::GetIO().AppFocusLost && ImGui::IsWindowFocused() &&
-                           !ImGui::GetIO().WantTextInput && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
-        if (GameTab() && session.viewOptions.captureMouse &&
-            (!focusedGame || session.paused || ImGui::IsKeyPressed(ImGuiKey_Escape, false)))
+        auto& v = game->view;
+        if (visible)
+        {
+            ImGui::PushID("Game viewport");
+            DrawViewport(gameView);
+            ImGui::PopID();
+        }
+        ImRect viewport(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+        auto& io = ImGui::GetIO();
+        bool focusedGame = v.visible && !still && !io.AppFocusLost && ImGui::IsWindowFocused() &&
+                           !io.WantTextInput && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
+        bool capture = session.viewOptions.captureMouse;
+        if (GameTab() && capture && (!focusedGame || session.paused || ImGui::IsKeyPressed(ImGuiKey_Escape, false)))
         {
             SDL_SetWindowRelativeMouseMode(window, false);
             session.ClearInput();
         }
         if (focusedGame)
+        {
             for (size_t i = 0; i < game->keys.size(); ++i)
                 game->keys[i].Sample(session, i);
+            if (!session.paused && capture)
+            {
+                if (SDL_GetWindowRelativeMouseMode(window))
+                    session.AddPointerDelta(relativeMotion.x, relativeMotion.y, io.MouseWheel);
+                else if (ImGui::IsItemClicked(ImGuiMouseButton_Left))
+                    SDL_SetWindowRelativeMouseMode(window, true);
+            }
+            else if (!session.paused && ImGui::IsItemHovered())
+            {
+                bool drag = ImGui::IsMouseDragging(ImGuiMouseButton_Right, 0.f) &&
+                            viewport.Contains(io.MouseClickedPos[ImGuiMouseButton_Right]);
+                auto delta = drag ? io.MouseDelta : ImVec2{};
+                session.AddPointerDelta(delta.x, delta.y, io.MouseWheel);
+            }
+        }
         else
             session.ClearInput();
 
@@ -211,11 +237,41 @@ namespace Editor
             LOG(Editor, LogError, "Play stopped: {}", diagnostic);
             StopPlay();
         }
-        else if (visible)
+        else if (v.visible)
         {
-            ImGui::PushID("Game viewport");
-            DrawViewport(gameView);
-            ImGui::PopID();
+            auto p = viewport.Min;
+            auto avail = viewport.GetSize();
+            ImGui::GetWindowDrawList()->AddImage(v.image, p, viewport.Max);
+            v.lightGizmos.clear();
+            v.probeMarkers.clear();
+            if (game->showGizmos && !still)
+            {
+                // Project against this frame's pose before Render builds its jittered UBO.
+                auto& frame = game->gizmos;
+                Transform pose;
+                auto camera = v.ResolveCamera(*scene, pose);
+                frame.view = viewMatrixRHReverseZ(pose.position, pose.rotation);
+                frame.projection = v.ProjectionMatrix(camera);
+                frame.lens = uint32_t(camera.projection);
+                frame.nearClip = camera.nearClip;
+                frame.aspect = float(v.extent.x) / v.extent.y;
+                ImGui::PushClipRect(p, viewport.Max, true);
+                bool ok = game->session.DrawGizmos(frame, p.x, p.y, avail.x, avail.y, diagnostic);
+                ImGui::PopClipRect();
+                if (!ok)
+                {
+                    game->showGizmos = false;
+                    error = diagnostic.c_str();
+                    LOG(Editor, LogError, "Game gizmos disabled: {}", diagnostic);
+                }
+                v.gizmoLineWidth = UI::Pixels(1) * v.displayExtent.y / avail.y;
+                for (auto const& line : frame.lines)
+                {
+                    // Negative atlas width tags game wires. The shader keeps editor wires' depth fade.
+                    float4 uv{0, 0, line.depthTest ? -1.f : -2.f, 0};
+                    v.lightGizmos.push_back({line.a, line.b, line.color, uv});
+                }
+            }
         }
     }
 } // namespace Editor
