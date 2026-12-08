@@ -776,7 +776,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                 .diffuse = DiffuseBuffer,
                 .specular = SpecularBuffer,
             };
-            // The graphics branch has no TLAS, shadow or AO dependency when RT direct is active.
+            // Probe sky visibility also feeds the base specular pass when RT direct is active.
             bool exactProbes = gpu.probeBuffer != kInvalidHandle && cfg.probeExactVisibility && hasInlineRT;
             if (screenLighting || exactProbes)
                 BuildGPUSceneAccelerationStructureUpdatePass(renderer, gpu);
@@ -826,10 +826,12 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
             if (gpu.probeBuffer != kInvalidHandle)
             {
                 auto ao = effectCtx.ambientOcclusion;
+                uint2 probeDisplay{cfg.probeDebug,
+                                   cfg.probeDebug == 6 || (!cfg.probeDebug && cfg.probeSpecularOcclusion)};
                 effectCtx.ambientFormat =
                     cfg.probeDebug ? RHIResourceFormat::R8G8B8A8Unorm : RHIResourceFormat::R16G16B16A16SignedFloat;
                 effectCtx.ambientOcclusion = renderer->CreateResource(
-                    "Probe diffuse ambient",
+                    "Probe ambient lighting",
                     RHITextureDesc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage,
                                    .extent = {w, h, 1},
                                    .format = effectCtx.ambientFormat});
@@ -843,7 +845,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                             pass, RHIShaderStageBits::Compute, "main",
                             r->GetApplication()->ResolveRelativePathBase(
                                 exactProbes ? "Data/Shaders/ECSProbeExact.spv" : "Data/Shaders/ECSProbeLighting.spv"));
-                        r->BindPushConstant(pass, RHIShaderStageBits::Compute, 0, sizeof(uint32_t));
+                        r->BindPushConstant(pass, RHIShaderStageBits::Compute, 0, sizeof(probeDisplay));
                         if (exactProbes)
                             r->BindAccelerationStructureSRV(pass, gpu.tlas, stage, "probeTLAS");
                         r->BindBufferStorageRead(pass, gpu.probeSpatial, stage, "spatial");
@@ -866,7 +868,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                     [=](PassHandle pass, Renderer* r, RHICommandList* cmd)
                     {
                         r->CmdSetPipeline(pass, cmd);
-                        r->CmdSetPushConstant(pass, cmd, RHIShaderStageBits::Compute, 0, cfg.probeDebug);
+                        r->CmdSetPushConstant(pass, cmd, RHIShaderStageBits::Compute, 0, probeDisplay);
                         r->CmdDispatch(pass, cmd, {w, h, 1});
                     });
                 if (cfg.probeDebug)
@@ -909,11 +911,14 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                                                              RHITextureAspectFlagBits::Depth)});
                     r->BindBufferStorageRead(self, LightBuffer, RHIPipelineStageBits::ComputeShader, "lights");
                     r->BindTextureSampler(self, LUTSampler, "gLutSampler");
-                    if (!useRTShadows)
-                        r->BindTextureSRV(self, effectCtx.ambientOcclusion, "ambientOcclusion",
-                                          RHIPipelineStageBits::ComputeShader,
-                                          RHITextureViewDesc{.format = effectCtx.ambientFormat,
-                                                             .range = RHITextureSubresourceRange::Create()});
+                    // Without probes the RT base pass never samples ambient. Reuse an existing
+                    // binding as a placeholder so this branch can still overlap with GTAO.
+                    bool needAmbient = !useRTShadows || gpu.probeBuffer != kInvalidHandle;
+                    r->BindTextureSRV(
+                        self, needAmbient ? effectCtx.ambientOcclusion : GBufferRT0, "ambientOcclusion",
+                        RHIPipelineStageBits::ComputeShader,
+                        {.format = needAmbient ? effectCtx.ambientFormat : RHIResourceFormat::R8G8B8A8Unorm,
+                         .range = RHITextureSubresourceRange::Create()});
                     r->BindDescriptorSetRead(self, "gTextures2D", gpu.textures2D->GetDescriptorSetLayout());
                     r->BindTextureUAV(self, DiffuseBuffer, "diffuseOutput", RHIPipelineStageBits::ComputeShader,
                                       RHITextureViewDesc{.format = RHIResourceFormat::R16G16B16A16SignedFloat,

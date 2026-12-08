@@ -6,7 +6,7 @@ import ITransmission;
 struct ProbeBatch
 {
     uint firstSample, batchSize, totalSamples, bounces;
-    uint seed, mode, stride, relight;
+    uint seed, mode, stride, prt;
     float3 center;
     float halfArc;
     float3 tangent;
@@ -126,7 +126,7 @@ float3 TraceDiffusePath(float3 origin, float3 d, inout PCG rng, float3 sunDir,
         HitPayload hit;
         if (!ProbeTraceRay(origin, d, INF, rng, hit))
         {
-            if (batch.relight)
+            if (batch.prt)
             {
                 escape = float4(d, bounce ? 2.0 : 1.0);
                 throughput = beta;
@@ -231,7 +231,7 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         float4 escape;
         float3 throughput, solar;
         samples[lane] = TraceDiffusePath(task.position, d, rng, sunDir, escape, throughput, solar);
-        if (batch.relight)
+        if (batch.prt)
         {
             escapes[lane] = escape;
             throughputs[lane] = throughput;
@@ -240,7 +240,7 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     }
     GroupMemoryBarrierWithGroupSync();
     // Each column holds nine RGB coefficients. Visibility uses the fourth component of column zero.
-    uint columns = batch.sun ? 10 : (batch.relight ? 5 : 1);
+    uint columns = batch.sun ? 10 : (batch.prt ? 5 : 1);
     for (uint k = lane; k < 9 * columns; k += 64)
     {
         uint col = k / 9;
@@ -253,7 +253,7 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
             if (!col)
             {
                 v.xyz = samples[i];
-                if (batch.relight) v.w = escapes[i].w == 1 ? 1 : 0;
+                if (batch.prt) v.w = escapes[i].w == 1 ? 1 : 0;
             }
             else if (col <= 4 && escapes[i].w == 2)
             {

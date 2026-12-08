@@ -22,11 +22,19 @@ The geometry pass traces four rays per octahedral texel. Full-length rays classi
 
 Refinement ranks obstructed edges and changes in openness. At 256 paths or more, an independent four-block pilot compares center lighting with corner interpolation and discounts two estimated standard errors. Each production block samples the entire sphere. Static probes can stop after 1,024 paths when the DC estimate converges. The optional offline filter borrows from visible axial neighbors with similar DC values. Relightable fields always trace the full budget and skip spatial filtering to retain the transfer response.
 
+### Specular sky occlusion
+
+GPUScene packs the nine unconvolved sky visibility coefficients of each relightable probe into five words (20 bytes) in the spatial buffer. They are independent of sky color and orientation. Static and frozen volumes have no transfer data and contribute unit visibility. Existing relightable files work without rebaking.
+
+The probe pass evaluates visibility around the world-space reflection direction. It filters L1 and L2 with roughness-dependent GGX band weights and uses the same interpolation, brick transitions and volume priorities as diffuse lighting. In the lit RGBA16F ambient buffer, negative alpha encodes specular sky occlusion inside coverage. Positive alpha retains the uncovered diffuse sky weight. Direct light and trusted glossy surface hits bypass the mask. The environment fallback uses it in both base shading and screen tracing. This approximation does not resolve fine contact shadows or replace the blocked sky with reflected local surfaces.
+
 ### Screen-space indirect lighting
 
 SSGI and APV can run together in the lit raster view. Screen rays use the receiver’s probe lighting as their fallback, or the sky outside probe coverage. A visible hit samples the hit surface’s direct, emissive and ambient diffuse lighting. The trace blends by hit confidence. Composition subtracts the corresponding strength-weighted receiver ambient before adding the filtered signal, so the two full estimates do not stack. Probe diagnostics bypass screen lighting. The optional exact probe visibility query remains independent.
 
 ### Relighting
+
+Precompute Radiance Transfer (PRT) is enabled by default in `ProbeBakeSettings`, new Editor volumes and the example. Disable it for a static bake (`--no-prt` in the example). The Editor reports the current field separately from the next bake settings. A static or frozen field requires a new PRT bake to gain sky relighting and specular sky occlusion.
 
 GPUScene keeps transfer data on the CPU and shares the resolved GPU field across views. Environment and designated sun changes trigger parallel CPU projection and a new paged SH snapshot. Static spatial pages are reused. Camera motion alone does not trigger this work.
 

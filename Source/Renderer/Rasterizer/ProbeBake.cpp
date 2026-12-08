@@ -6,7 +6,7 @@ namespace
     struct Batch
     {
         uint32_t firstSample{}, batchSize{}, totalSamples{}, bounces{};
-        uint32_t seed{}, mode{}, stride{}, relight{};
+        uint32_t seed{}, mode{}, stride{}, prt{};
         float3 center{};
         float halfArc{};
         float3 tangent{};
@@ -255,7 +255,7 @@ struct ProbeBake::State
         batch.halfArc = asset.sunHalfArc;
         asset.probes.resize(positions.size());
         noise.resize(positions.size());
-        if (batch.relight)
+        if (batch.prt)
             asset.transfer.resize(positions.size());
         if (batch.sun)
             asset.sun.resize(positions.size());
@@ -281,7 +281,7 @@ struct ProbeBake::State
                 batch.mode = 0;
                 batch.totalSamples = 256;
                 batch.seed ^= 0xad23b91u;
-                batch.sun = batch.relight = 0;
+                batch.sun = batch.prt = 0;
                 auto dims = asset.grid.counts - 1u;
                 for (uint32_t i = 0; i < asset.cells.size(); i++)
                     positions.push_back(asset.grid.lower + (float3(Coord(i, dims)) + 1.f) * step);
@@ -343,7 +343,7 @@ struct ProbeBake::State
             for (int k = 0; k < 9; k++)
             {
                 float4 v = src[9 * col + k] * scale;
-                if (col == 0 && batch.relight)
+                if (col == 0 && batch.prt)
                     asset.transfer[id].sky[k] = packHalf1x16(v.w);
                 v *= k == 0 ? 1.f : k < 4 ? 2.f / 3.f : .25f;
                 for (int c = 0; c < 3; c++)
@@ -434,6 +434,9 @@ bool ProbeBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& cac
 
     settings = input;
     settings.contributors = {};
+    // Transfer columns need the full sample budget and cannot use the static irradiance filter.
+    if (settings.precomputeRadianceTransfer)
+        settings.adaptiveSampling = settings.filter = false;
     source = &scene;
     key = scene.GetBakeSourceKey();
     state = ConstructUnique<State>(GLOBAL_ALLOC);
@@ -442,17 +445,18 @@ bool ProbeBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& cac
     v.grid = input.grid;
     v.paths = input.samples;
     v.bounces = input.bounces;
-    v.bakeOptions = (input.adaptive ? 1u : 0u) | (input.adaptiveSampling ? 2u : 0u) | (input.filter ? 4u : 0u) |
+    v.bakeOptions = (input.adaptive ? 1u : 0u) | (settings.adaptiveSampling ? 2u : 0u) | (settings.filter ? 4u : 0u) |
         (input.adaptive && input.subdivisionLevels == 2 ? 8u : 0u) | (std::min(input.maxProbes, 1u << 20) << 8);
     uint32_t base = v.grid.Size();
     s.budget = input.adaptive ? std::min(1u << 20, input.maxProbes ? input.maxProbes : base * 4) : base;
-    if (s.budget < base || !(input.sunHalfArc >= 0 && input.sunHalfArc < 180) || (input.sunHalfArc && !input.relight))
+    if (s.budget < base || !(input.sunHalfArc >= 0 && input.sunHalfArc < 180) ||
+        (input.sunHalfArc && !input.precomputeRadianceTransfer))
     {
         error = "Invalid probe budget or sun trajectory.";
         Cancel();
         return false;
     }
-    s.batch = {0, 0, input.samples, input.bounces, input.seed, 0, 0, input.relight};
+    s.batch = {0, 0, input.samples, input.bounces, input.seed, 0, 0, input.precomputeRadianceTransfer};
     if (input.sunHalfArc)
     {
         for (uint32_t i = 1; i < scene.GetLightCount(); i++)
@@ -481,7 +485,7 @@ bool ProbeBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& cac
             return false;
         }
     }
-    s.columns = s.batch.sun ? 10 : input.relight ? 5 : 1;
+    s.columns = s.batch.sun ? 10 : input.precomputeRadianceTransfer ? 5 : 1;
     s.step = (v.grid.upper - v.grid.lower) / float3(v.grid.counts);
     s.range = length(s.step) * 1.5f;
     s.clearance = .12f * std::min({s.step.x, s.step.y, s.step.z});
@@ -669,7 +673,7 @@ bool ProbeBake::Advance(GPUScene& scene, String& error)
             float3 dc = float3(dst[0]) * (4 * pi<float>() * .28209479f / 64.f);
             converged = e.Converged(dc - e.mean * float(e.blocks));
         }
-        if (s.counts[local] == settings.samples || (settings.adaptiveSampling && converged && !settings.relight))
+        if (s.counts[local] == settings.samples || (settings.adaptiveSampling && converged))
             s.Pack(id);
         else
             s.work[remaining++] = id;
@@ -712,7 +716,7 @@ bool ProbeBake::Finish(FProbeVolume& result, String& error)
     }
     LOG(ProbeBake, LogInfo, "{} paths across {} probes (maximum {} per probe)", state->traced, state->positions.size(),
         settings.samples);
-    if (settings.filter && !state->asset.visibility.empty() && !settings.relight)
+    if (settings.filter && !state->asset.visibility.empty())
         state->Filter();
     auto asset = std::move(state->asset);
     Cancel();

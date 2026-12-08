@@ -32,10 +32,10 @@ String Rooms::PrepareProbes(ExampleVulkanContext& ctx, argh::parser const& args,
         settings.contributors = contributors;
         settings.visibility = !args["uniform"];
         settings.adaptive = settings.visibility && !args["visibility-only"];
-        settings.relight = args["relight"];
-        settings.sunHalfArc = settings.relight && sun ? 60.f : 0.f;
+        settings.precomputeRadianceTransfer = !args["no-prt"];
+        settings.sunHalfArc = settings.precomputeRadianceTransfer && sun ? 60.f : 0.f;
         settings.filter = settings.visibility && !args["no-filter"];
-        settings.adaptiveSampling = !settings.relight && !args["fixed"];
+        settings.adaptiveSampling = !args["fixed"];
         args("samples", 4096) >> settings.samples;
         args("seed", 0) >> settings.seed;
         args("budget", 0) >> settings.maxProbes;

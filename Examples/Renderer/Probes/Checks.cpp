@@ -1,11 +1,38 @@
 #define SDL_MAIN_HANDLED
 #define FOUNDATION_EXAMPLES_IMPLEMENTATION
+#include <Renderer/Rasterizer.hpp>
 #include <Renderer/Rasterizer/ProbeBake.hpp>
 #include <glm/gtc/packing.hpp>
 #include "Example.hpp"
 
 namespace ProbeExample
 {
+    // The camera looks straight at the +Z face. V(w) = .5 + .3*w.z becomes .7
+    // after roughness-one filtering. Halfway through the blend to a static
+    // (unoccluded) volume, the expected specular sky visibility is .85.
+    static void CheckSkyVisibility(ExampleVulkanContext& ctx, GPUScene& gpu)
+    {
+        auto* r = ctx.renderer.get();
+        RendererConfig cfg{.viewFlags = {}, .probeDebug = 6, .renderExtent = {64, 64}};
+        RendererUBO ubo{};
+        FExampleOrbitCamera camera{.radius = 2, .rot = quat(0, 0, 0, 1)};
+        RendererOutputs out;
+        r->BeginSetup();
+        auto resources = CreateGPUSceneRendererResources(r, &gpu);
+        BuildRasterRenderGraph(r, &ubo, resources, cfg, out, {});
+        auto image = Examples_BuildTonemappingPass(r, &ubo, out, false);
+        auto readback = Examples_ReadbackRGBA8(r, image, cfg.renderExtent);
+        r->EndSetup();
+        gpu.UpdateUBO(ubo);
+        Examples_UpdateCameraUBO(ubo, r, camera, cfg);
+        Examples_NewFrame(r);
+        r->WaitForFrame();
+        auto* pixels = r->DerefResource(readback).Get<RHIBuffer*>()->Map<unsigned char>();
+        CHECK(std::abs(int(pixels[4 * (32 * 64 + 32)]) - 217) <= 2);
+        CHECK(pixels[0] == 255);
+        Examples_ResetRenderer(ctx);
+    }
+
     void CheckProbes(ExampleVulkanContext& ctx)
     {
         GPUScene gpu(ctx.device.Get(), ctx.jobs.get(), GLOBAL_ALLOC, {});
@@ -47,7 +74,7 @@ namespace ProbeExample
                 }
             }
             t.instances[0] = {.resourceIndex = box.index};
-            t.materials[0] = {.baseColorFactor = {0, 0, 0, 1}};
+            t.materials[0] = {.baseColorFactor = {0, 0, 0, 1}, .roughnessFactor = 1};
             t.lights[0] = {.flags =
                                kGSLightTypeEnvironment | (mapped ? to_integer(GSLightFlagsBits::EnvironmentMap) : 0u),
                            .color = float3(1),
@@ -67,6 +94,18 @@ namespace ProbeExample
         CHECK(pair.probeVolumes.count == 2 && pair.probeHash != first.probeHash);
         blends[0] = .5f;
         CHECK(commit(true).probeHash != pair.probeHash);
+        auto directional = a;
+        directional.transfer.resize(8);
+        for (auto& t : directional.transfer)
+        {
+            t.sky[0] = packHalf1x16(.5f * sqrt(4 * pi<float>()));
+            t.sky[2] = packHalf1x16(.3f * sqrt(4 * pi<float>() / 3));
+        }
+        gpu.Retire(handle);
+        CHECK(gpu.Upload(directional, handle) == GPUScene::Result::Ready);
+        blends[0] = 1;
+        commit(true);
+        CheckSkyVisibility(ctx, gpu);
         gpu.Retire(detail);
         detail = {};
         gpu.Retire(handle);
@@ -83,6 +122,8 @@ namespace ProbeExample
         // Exclude the only mesh. A white environment must remain unit white even with a bright sun.
         uint32_t mask[] = {0};
         ProbeBakeSettings settings{.grid = a.grid, .samples = 1025, .contributors = mask};
+        CHECK(settings.precomputeRadianceTransfer);
+        settings.precomputeRadianceTransfer = false; // Compare fixed SH against an unoccluded white sky.
         String error;
         ProbeBake job;
         CHECK(job.Begin(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, settings, error));
@@ -106,7 +147,7 @@ namespace ProbeExample
             }
         // Bake transport in the dark. The same field must reproduce a changing white sky.
         commit(false, 0);
-        settings.relight = true;
+        settings.precomputeRadianceTransfer = true;
         settings.sunHalfArc = 60;
         settings.visibility = true;
         settings.samples = 8192;
@@ -165,7 +206,7 @@ namespace ProbeExample
         }
         CHECK(mag > .5f);
         commit(false);
-        settings.relight = settings.visibility = false;
+        settings.precomputeRadianceTransfer = settings.visibility = false;
         settings.sunHalfArc = 0;
         // Move all probes inside the black box. Nothing escapes or reflects.
         mask[0] = 1;

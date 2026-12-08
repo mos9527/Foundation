@@ -352,7 +352,7 @@ namespace Editor
                              {"visibility", region.visibility},
                              {"adaptiveSampling", region.adaptiveSampling},
                              {"filter", region.filter},
-                             {"relight", region.relight},
+                             {"precomputeRadianceTransfer", region.precomputeRadianceTransfer},
                              {"sunHalfArc", region.sunHalfArc}};
                 if (region.node >= 0)
                     item["nodeID"] = scene.nodes[region.node].documentID;
@@ -532,7 +532,8 @@ namespace Editor
                         a.visibility = item.at("visibility");
                         a.adaptiveSampling = item.at("adaptiveSampling");
                         a.filter = item.at("filter");
-                        a.relight = item.at("relight");
+                        a.precomputeRadianceTransfer =
+                            item.value("precomputeRadianceTransfer", a.precomputeRadianceTransfer);
                         a.sunHalfArc = item.at("sunHalfArc");
                         if (!(std::isfinite(a.blend) && a.blend >= 0 && std::isfinite(a.spacing) && a.spacing >= 0 &&
                               std::isfinite(a.minimumSpacing) && a.minimumSpacing > 0 && a.levels >= 0 &&

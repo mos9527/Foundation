@@ -16,7 +16,7 @@ RWTexture2D<float4> ambient;
 #include "ProbeSH.h"
 
 ByteAddressBuffer spatial;
-struct ProbeDisplay { uint mode; };
+struct ProbeDisplay { uint mode; uint specularOcclusion; };
 [[vk::push_constant]] ProbeDisplay display;
 #ifdef PROBE_EXACT
 RaytracingAccelerationStructure probeTLAS;
@@ -60,9 +60,38 @@ float Visibility(uint start, float3 origin, float3 ray, float dist, float range)
 #endif
 }
 
-struct Field { float3 rgb; float total; float valid; };
+// Project the isotropic GGX environment prefilter (N=V=R) onto the L1 and L2
+// zonal bands. Rational fits to E[P_l(NoL)] for GGX half vectors weighted
+// by max(NoL,0), alpha = r^2. Max absolute band error < .001 on [0,1].
+// The DC band stays unchanged, so a fully open sky stays open at any roughness.
+void SkyBasis(float3 reflection, float r, out float basis[9])
+{
+    SHEvalBasis9(reflection, basis);
+    float2 bands = 1 - r*r*r * (float2(1.51518, 4.08219) - r * float2(.59918, 1.63077)) /
+        (1 + r * (float2(-1.16858, -1.43967) + r * float2(2.91770, 3.71057)));
+    [unroll] for (uint j = 1; j < 9; ++j)
+        basis[j] *= j < 4 ? bands.x : bands.y;
+}
+
+float ProbeSkyVisibility(uint start, float basis[9])
+{
+    // All five words belong to one contiguous GPUScene allocation.
+    uint64_t address = GSResolveElementAddress<uint>(spatial, start);
+    Ptr<uint, Access.Read, AddressSpace.Device> words = Ptr<uint, Access.Read, AddressSpace.Device>(address);
+    float sum = 0;
+    [unroll] for (uint j = 0; j < 4; ++j)
+    {
+        uint pair = words[j];
+        sum += dot(f16tof32(uint2(pair & 65535u, pair >> 16)), float2(basis[2*j], basis[2*j+1]));
+    }
+    return sum + f16tof32(words[4] & 65535u) * basis[8];
+}
+
+// Interpolate sky occlusion with the same valid probes, edge transitions and
+// volume priorities as diffuse irradiance. Non-PRT fields contribute zero occlusion.
+struct Field { float4 lighting; float total; float valid; };
 Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, float3 n,
-                    uint3 cell, float3 f, uint brick, float3 subOrigin, float scale)
+                    uint3 cell, float3 f, uint brick, float3 subOrigin, float scale, float skyBasis[9])
 {
     bool fine = brick != ~0u;
     float3 sub = f * 3;
@@ -98,10 +127,14 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
         }
         else result.valid += weight;
         PackedSH sh = GSLoad<PackedSH>(probes, volume.probes.offset+index);
-        result.rgb += EvaluateProbeSH(sh, basis)*weight;
+        result.lighting.rgb += EvaluateProbeSH(sh, basis)*weight;
+        if (display.specularOcclusion && volume.skyVisibility != ~0u)
+            result.lighting.a += (1 - ProbeSkyVisibility(volume.skyVisibility + 5*index, skyBasis)) * weight;
         result.total += weight;
     }
-    result.rgb = max(result.rgb/max(result.total,1e-6),0);
+    result.lighting /= max(result.total,1e-6);
+    result.lighting.rgb = max(result.lighting.rgb,0);
+    result.lighting.a = saturate(result.lighting.a);
     return result;
 }
 
@@ -113,7 +146,7 @@ uint Child(GSProbeVolume v, uint3 dims, uint3 q)
     return Word(v.children + root*27 + Linear(q%3,uint3(3)));
 }
 
-float3 SampleVolume(GSProbeVolume volume, float3 p, float3 n, out bool usable)
+float4 SampleVolume(GSProbeVolume volume, float3 p, float3 n, float skyBasis[9], out bool usable)
 {
     uint3 size = uint3(volume.nx,volume.ny,volume.nz);
     float3 step = (volume.upper-volume.lower)/float3(size);
@@ -123,7 +156,7 @@ float3 SampleVolume(GSProbeVolume volume, float3 p, float3 n, out bool usable)
     uint brick = ~0u;
     uint3 dims = size-1;
     if (volume.cells != ~0u) brick = Word(volume.cells+Linear(cell,dims));
-    Field s = SampleLevelSH(volume,size,step,p,n,cell,f,brick,0,brick == ~0u ? 1 : 3);
+    Field s = SampleLevelSH(volume,size,step,p,n,cell,f,brick,0,brick == ~0u ? 1 : 3,skyBasis);
     uint child = ~0u;
     if (brick != ~0u && volume.children != ~0u)
     {
@@ -133,7 +166,7 @@ float3 SampleVolume(GSProbeVolume volume, float3 p, float3 n, out bool usable)
         if (child != ~0u)
         {
             float3 local = 3*f-float3(sub);
-            Field detail = SampleLevelSH(volume,size,step,p,n,cell,local,child,float3(sub)/3,9);
+            Field detail = SampleLevelSH(volume,size,step,p,n,cell,local,child,float3(sub)/3,9,skyBasis);
             float blend = 1;
             [unroll] for (uint axis=0;axis<3;axis++)
             {
@@ -153,7 +186,7 @@ float3 SampleVolume(GSProbeVolume volume, float3 p, float3 n, out bool usable)
             if (detail.total>1e-5)
             {
                 float weight = s.total>1e-5 ? smoothstep(0,1,blend) : 1;
-                s.rgb = lerp(s.rgb,detail.rgb,weight);
+                s.lighting = lerp(s.lighting,detail.lighting,weight);
                 s.total = lerp(s.total,detail.total,weight);
                 s.valid = lerp(s.valid,detail.valid,weight);
             }
@@ -181,24 +214,24 @@ float3 SampleVolume(GSProbeVolume volume, float3 p, float3 n, out bool usable)
         if (s.total<1e-5) blend=0;
         if (blend<1)
         {
-            Field coarse=SampleLevelSH(volume,size,step,p,n,cell,f,~0u,0,1);
+            Field coarse=SampleLevelSH(volume,size,step,p,n,cell,f,~0u,0,1,skyBasis);
             if (coarse.total>1e-5)
             {
-                s.rgb=lerp(coarse.rgb,s.rgb,smoothstep(0,1,blend));
+                s.lighting=lerp(coarse.lighting,s.lighting,smoothstep(0,1,blend));
                 if (s.total<1e-5) s.total=coarse.total;
             }
         }
     }
     usable = s.total > 0;
-    if (display.mode==1 && child!=~0u) return float3(.18,1,.52);
-    if (display.mode==1) return (brick==~0u ? float3(.1,.4,.95) : float3(1,.56,.12)) *
+    if (display.mode==1 && child!=~0u) return float4(.18,1,.52,0);
+    if (display.mode==1) return (brick==~0u ? float4(.1,.4,.95,0) : float4(1,.56,.12,0)) *
         (.7+.3*float((cell.x+cell.y+cell.z)&1));
-    if (display.mode==2) return float3(1-s.valid,s.valid,.05);
-    if (display.mode==3) return float3(1-saturate(s.total),saturate(s.total),.05);
-    return s.rgb;
+    if (display.mode==2) return float4(1-s.valid,s.valid,.05,0);
+    if (display.mode==3) return float4(1-saturate(s.total),saturate(s.total),.05,0);
+    return s.lighting;
 }
 
-// RGB is preconvolved local irradiance / pi. Alpha carries the uncovered environment weight.
+// See RasterAmbient.h for the signed alpha convention.
 [shader("compute")]
 [numthreads(8,8,1)]
 void main(uint2 pixel : SV_DispatchThreadID)
@@ -212,9 +245,12 @@ void main(uint2 pixel : SV_DispatchThreadID)
         float3 p = ReconstructScreenPosition(pixel, z, float2(extent), globalParams.inverseViewProj);
         float4 surface = RT1[pixel];
         float3 n = unpackUnitOctahedralSnorm(surface.xy * 2 - 1);
+        float skyBasis[9] = {};
+        if (display.specularOcclusion)
+            SkyBasis(reflect(-SurfaceToCamera(globalParams, p), n), RT0[pixel].a, skyBasis);
         // Front-to-back priority. Feather only where a lower-priority field
         // covers the same point. Outside overlaps preserve the full local signal.
-        float3 rgb = 0, last = 0;
+        float4 lighting = 0, last = 0;
         float remaining = 1;
         bool covered = false;
         bool diagnostic = display.mode >= 1 && display.mode <= 3;
@@ -225,24 +261,30 @@ void main(uint2 pixel : SV_DispatchThreadID)
             if (any(edge < 0)) continue;
             covered = true;
             bool usable;
-            float3 local = SampleVolume(v,p,n,usable);
+            float4 local = SampleVolume(v,p,n,skyBasis,usable);
             if (!usable && !diagnostic) continue;
             last = local;
             float weight = 1;
             if (!diagnostic && v.blendDistance > 0 && i+1 < globalParams.probeVolumes.count)
                 weight = smoothstep(0,v.blendDistance,min(edge.x,min(edge.y,edge.z)));
-            rgb += remaining * weight * local;
+            lighting += remaining * weight * local;
             remaining *= 1-weight;
             if (remaining <= 0) break;
         }
         if (covered)
         {
-            rgb += remaining * last;
+            lighting += remaining * last;
+            if (display.mode == 6)
+            {
+                ambient[pixel] = float4(float3(1 - lighting.a), 1);
+                return;
+            }
+            float3 rgb = lighting.rgb;
             if (display.mode == 5) rgb *= RT0[pixel].rgb * (1 - surface.z);
             if (display.mode == 4 || display.mode == 5) rgb = pow(rgb / (1 + rgb), 1.0/2.2);
-            ambient[pixel] = float4(min(65504, visibility * rgb), 0);
+            ambient[pixel] = float4(min(65504, visibility * rgb), -lighting.a);
             return;
         }
     }
-    ambient[pixel] = float4(0, 0, 0, visibility);
+    ambient[pixel] = display.mode == 6 ? float4(1) : float4(0, 0, 0, visibility);
 }

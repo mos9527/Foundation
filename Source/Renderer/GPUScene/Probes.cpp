@@ -3,7 +3,7 @@
 #include <glm/gtc/packing.hpp>
 #include "Details.hpp"
 
-static_assert(sizeof(GSProbeVolume) == 64);
+static_assert(sizeof(GSProbeVolume) == 68);
 
 GPUScene::Result GPUScene::Upload(FProbeVolume const& source, ProbeVolumeHandle& handle)
 {
@@ -270,8 +270,20 @@ void GPUScene::Details::CommitProbes(GPUSceneTables const& tables, UpdateResult&
                 std::memcpy(data, a.data(), bytes);
                 return first;
             };
-            row = {g.lower, g.upper,         g.counts.x,       g.counts.y,          g.counts.z, {}, upload(v.children),
-                   0.f,     upload(v.cells), upload(v.bricks), upload(v.visibility)};
+            row = {g.lower, g.upper,         g.counts.x,       g.counts.y,           g.counts.z, {}, upload(v.children),
+                   0.f,     upload(v.cells), upload(v.bricks), upload(v.visibility), ~0u};
+            // Sky visibility never changes when relighting. Keep the much larger bounce matrix on the CPU.
+            if (!v.transfer.empty())
+            {
+                auto [sky, first] = mProbeSpatial->AllocateMore(uint32_t(v.transfer.size()) * 5);
+                row.skyVisibility = first;
+                for (auto const& t : v.transfer)
+                {
+                    sky[4] = 0;
+                    std::memcpy(sky, t.sky, sizeof(t.sky));
+                    sky += 5;
+                }
+            }
         }
         uint32_t n = uint32_t(v.probes.size());
         auto [data, first] = mProbes->AllocateMore(n);

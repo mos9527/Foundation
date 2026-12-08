@@ -10,7 +10,9 @@ struct ProbeBakeSettings
     uint32_t batchSize{64};
     // One entry per committed instance. Empty selects static mesh geometry.
     Span<const uint32_t> contributors{};
-    bool visibility{}, adaptive{}, adaptiveSampling{}, filter{}, relight{};
+    bool visibility{}, adaptive{}, adaptiveSampling{}, filter{};
+    bool precomputeRadianceTransfer{
+        true}; // Sky relighting and directional sky visibility. Disable for fixed diffuse SH.
     uint32_t subdivisionLevels{1}; // Adaptive layouts support one or two 3x steps.
     uint32_t maxProbes{}; // Zero allows up to four times the base count.
     float sunHalfArc{}; // Degrees either side of the single directional light, zero keeps it fixed.

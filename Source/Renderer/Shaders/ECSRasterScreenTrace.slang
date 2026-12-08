@@ -33,7 +33,8 @@ float4 TraceGlossy(uint2 pixel, float3 p, float3 n, float3 v, float3 F0, float r
         return float4(0, 0, 0, kScreenRadianceMax);
 
     float3 direction = toLocal.conjugate().rotate(wi);
-    float3 incoming = ScreenEnvironmentRadiance(environmentSampler, direction);
+    // Attenuate only the sky fallback. A trusted surface hit replaces it completely.
+    float3 incoming = ScreenEnvironmentRadiance(environmentSampler, direction) * ScreenSkyVisibility(pixel);
     SceneRayHit hit;
     ScreenHit screen;
     if (TraceVisibleSurface(pixel, p, n, direction, pc.originBias, pc.maxDistance,

@@ -11,7 +11,7 @@ Build the `ExampleRenderer_Probes` target. From the executable directory, run th
 .\ExampleRenderer_Probes.exe --load=rooms.fapv --capture=loaded.png --no-rt
 ```
 
-Omit `--capture` to open the interactive view. The moving sphere receives the baked lighting and is excluded from the bake. The default bake uses a 16 × 7 × 10 base grid, one adaptive level and at most 4,096 paths per probe. Baking requires inline ray queries. `--no-rt` switches off the raster view’s RT effects. An explicit `--exact` still requests ray queries for diagnostics.
+Omit `--capture` to open the interactive view. The moving sphere receives the baked lighting and is excluded from the bake. The default bake uses a 16 × 7 × 10 base grid, one adaptive level and 4,096 paths per probe. **Precompute Radiance Transfer (PRT)** is on by default. It stores sky visibility for specular occlusion and allows sky relighting. Use `--no-prt` for a smaller static diffuse bake. Baking requires inline ray queries. `--no-rt` switches off the raster view’s RT effects. An explicit `--exact` still requests ray queries for diagnostics.
 
 The example uses probes alone for indirect diffuse lighting. SSGI stays off. **Lit** keeps direct lights and reflections, while **Bake Only** isolates the baked diffuse contribution with material color.
 
@@ -19,16 +19,16 @@ The interactive HUD shows FPS, field size, bake or load time and placement stati
 
 ### Comparing quality and cost
 
-- Use `--uniform` for the original grid or `--visibility-only` for the same grid with directional visibility. Set `--budget=4480` to cap the total number of probes. `--fixed` disables early convergence and `--no-filter` disables offline spatial filtering.
+- Use `--uniform` for the original grid or `--visibility-only` for the same grid with directional visibility. Set `--budget=4480` to cap the total number of probes. For static bakes (`--no-prt`), `--fixed` disables early convergence and `--no-filter` disables offline spatial filtering. PRT always traces the full budget and skips this filter.
 - Use `--seed=7` to repeat the bake with different samples. Use `--receiver=-2` or `--receiver=2` with `--capture` to compare the same sphere in each room.
-- Use `--debug=1` to see coarse cells in blue and refined cells in orange, `2` for validity, `3` for the weight sum, `4` for irradiance and `5` for **Bake Only** with diffuse material color. `--exact` replaces the moment estimate with opaque mesh visibility in the current TLAS, including moving receivers.
+- Use `--debug=1` to see coarse cells in blue and refined cells in orange, `2` for validity, `3` for the weight sum, `4` for irradiance, `5` for **Bake Only** with diffuse material color and `6` for **Specular Sky Visibility**. Use `--no-specular-occlusion` to compare Lit captures of a relightable field. `--exact` replaces the moment estimate with opaque mesh visibility in the current TLAS, including moving receivers.
 - Run `--profile` for the median GPU lookup time over 40 measured frames. A relightable field also reports CPU scene commit time with a changing sky. Run `--test` for offscreen codec, GPUScene, visibility, sky and sun checks.
 - Run `--reference --capture=pt.png --samples=512` for a Progressive PT comparison. Here the sample count is per pixel.
 
 ### Changing the sky and sun
 
 ```powershell
-.\ExampleRenderer_Probes.exe --relight --sun=0 --save=day.fapv --capture=noon.png
+.\ExampleRenderer_Probes.exe --sun=0 --save=day.fapv --capture=noon.png
 .\ExampleRenderer_Probes.exe --load=day.fapv --sky=4 --sun=15 --capture=afternoon.png
 .\ExampleRenderer_Probes.exe --load=day.fapv --sky=4 --sun=15 --freeze --save=fixed.fapv --capture=fixed.png
 ```
@@ -41,7 +41,7 @@ Choose **Hierarchy → Add → Probe Volume** to place a box at the view pivot o
 
 Use **Move (G)** and **Scale (Q)** to place the box. The **Probe Volume** section also gives you a precise offset, size and spacing. Bounds stay world-aligned, even on a rotated object. Hiding the owner turns off its field. Moving or resizing keeps the previous bake in place until you rebake.
 
-Pause playback and open **Render → Diffuse probes…**. Fit or edit the bounds, choose a probe cap and select **Bake selected**. The current field remains active during a replacement bake. Use **Relight sky** for changing environments. For a moving sun, set a nonzero half arc and use one directional light. **Freeze** stores the currently resolved lighting and removes the transfer data.
+Pause playback and open **Render → Diffuse probes…**. Fit or edit the bounds, choose a probe cap and select **Bake selected**. The current field remains active during a replacement bake. **Current bake** identifies the loaded field. Under **Next bake**, **Precompute Radiance Transfer (PRT)** defaults to on. Changing it takes effect when you bake again. For a moving sun, set a nonzero half arc and use one directional light. **Freeze** stores the currently resolved diffuse lighting and removes the transfer data, including specular sky visibility.
 
 New volumes use **World-space spacing**. A 2 m base target and 0.22 m minimum allow two 3× refinement steps within the 32,768 probe budget. Smaller spacing increases probe density. **Paths per probe** controls sampling noise. The Editor rounds each axis up to fit the bounds. Existing fields keep their explicit resolution until you switch to spacing.
 
@@ -52,6 +52,8 @@ The viewport toolbar's **Bake** button operates on the selected volume and fits 
 Use the three buttons beside the shading modes, **View → Diffuse probe gizmos**, or the **Viewport gizmos** section of the bake panel to toggle each overlay. Drag a mint face handle in perspective or orthographic view to resize the next bake. Press **Escape** to cancel a drag. The current field stays in place until you bake again.
 
 **Probe spheres** show the selected volume’s resolved diffuse SH, including runtime relighting. Red marks invalid probes, with dim red visible through geometry. Gold rims and lines mark relocated samples. **Brick grid** draws the base lattice in blue, 3× subdivisions in orange and 9× subdivisions in green. Adjust the draw distance and sphere radius in the bake panel to inspect dense areas.
+
+For a **PRT** bake, open **APV** at the bottom right and toggle **Specular sky occlusion** in **Lit**. It is on by default for each viewport and works with existing relightable fields. **Specular Sky Visibility** shows the mask independently of the toggle. Black blocks the environment reflection. White leaves it unchanged, including outside coverage and in static or frozen volumes. The mask follows the reflection direction and material roughness. It cannot supply a reflection of the surface blocking the sky.
 
 In **Lit**, enable **Screen-space indirect lighting** and adjust **Screen diffuse GI → Strength**. Visible hits replace a share of the local diffuse lighting based on strength and hit confidence. Misses retain the probe estimate inside the volume and the environment outside it. Set strength to zero to keep the baked look with live shadows and reflections.
 

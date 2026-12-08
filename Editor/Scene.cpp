@@ -911,7 +911,7 @@ namespace Editor
         filter = (v.bakeOptions & 4) != 0;
         maxProbes = v.bakeOptions >> 8;
         visibility = !v.visibility.empty();
-        relight = !v.transfer.empty();
+        precomputeRadianceTransfer = !v.transfer.empty();
         sunHalfArc = degrees(v.sunHalfArc);
     }
 

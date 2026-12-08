@@ -10,6 +10,7 @@ import ILight;
 import IAnalyticLight;
 import ISceneRay;
 import ITables;
+#include "RasterAmbient.h"
 [[SpecializationConstant]] int flags;
 
 uniform UBO globalParams;
@@ -141,6 +142,8 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
         float3 Ld = 0;
         float3 Ls = 0;
 
+        float4 ambient = 0;
+        bool hasProbes = globalParams.probeVolumes.count != 0;
         bool diffuseOnly = (globalParams.dbgMaterialFlags & uint32_t(MaterialFlagsBits.DbgDiffuseOnly)) != 0u;
 #ifndef RASTER_BASE_ONLY
         DirectLighting light = EvaluateDirect(tid, p, normalWS, v, baseColor, metallic, roughness, diffuseOnly);
@@ -153,10 +156,12 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
 #ifndef RASTER_BASE_ONLY
         // With deferred RT, composition applies current GTAO to the diffuse environment.
         float3 diffuseAlbedo = baseColor * (1.0f - metallic);
-        float4 ambient = ambientOcclusion.Load(uint3(tid, 0));
+        ambient = ambientOcclusion.Load(uint3(tid, 0));
         float3 sky = envHasEnvMap ? SHIrradiance(globalParams.envSHCoeffs, normalWS, EnvLightAzimuth()) * envTint : envTint;
-        Ld += diffuseAlbedo * (globalParams.probeVolumes.count ? ambient.rgb + ambient.a * sky : ambient.r * sky);
-
+        Ld += diffuseAlbedo * RasterAmbientDiffuse(ambient, sky, hasProbes);
+#else
+        if (hasProbes)
+            ambient = ambientOcclusion.Load(uint3(tid, 0));
 #endif
         float3 environmentSpecular = 0;
         if (!diffuseOnly) {
@@ -173,6 +178,8 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
                 environmentSpecular = prefiltered * envTint * F;
             } else
                 environmentSpecular = envTint * F;
+            // Composition subtracts this same attenuated term when replacing it with a glossy trace.
+            environmentSpecular *= RasterSkyVisibility(ambient);
             Ls += environmentSpecular;
         }
 

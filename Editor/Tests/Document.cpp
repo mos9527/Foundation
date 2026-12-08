@@ -423,7 +423,9 @@ namespace
         probes->sourceHash = scene.ProbeSourceHash(*probes);
         scene.probeRegions.resize(3);
         auto& primary = scene.probeRegions[0];
+        CHECK(primary.precomputeRadianceTransfer);
         primary.Adopt(*probes);
+        CHECK(!primary.precomputeRadianceTransfer);
         primary.field = probes;
         auto& detail = scene.probeRegions[1];
         detail.name = "Detail";
@@ -454,6 +456,8 @@ namespace
         SceneData reopened;
         CHECK_MSG(LoadDocumentFile(authored.c_str(), reopened, error), "{}", error);
         CHECK(reopened.probeRegions.size() == 3 && reopened.probeRegions[0].field &&
+              !reopened.probeRegions[0].precomputeRadianceTransfer &&
+              reopened.probeRegions[1].precomputeRadianceTransfer &&
               reopened.probeRegions[0].field->probes[3].rgb[0] == 0x3800 && reopened.probeRegions[1].field &&
               reopened.probeRegions[1].node == probeNode && reopened.ProbeGridMatches(reopened.probeRegions[1]) &&
               reopened.probeRegions[1].name == "Detail" && reopened.probeRegions[1].priority == 7 &&

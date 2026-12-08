@@ -174,7 +174,8 @@ namespace Editor
         float spacing{2.f}, minimumSpacing{.22f}, blend{.5f};
         int priority{}, levels{2};
         uint32_t samples{4096}, bounces{4}, maxProbes{32768};
-        bool visibility{true}, adaptiveSampling{true}, filter{true}, relight{};
+        bool visibility{true}, adaptiveSampling{true}, filter{true};
+        bool precomputeRadianceTransfer{true};
         float sunHalfArc{};
         SharedPtr<const FProbeVolume> field;
         bool operator==(ProbeRegion const&) const = default;

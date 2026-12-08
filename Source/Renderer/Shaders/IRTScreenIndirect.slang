@@ -6,6 +6,7 @@ import IMath;
 import IBxDF;
 import ISceneRay;
 #include "IRasterGrid.slang"
+#include "RasterAmbient.h"
 
 
 public static const float kScreenRadianceMax = 65504.0f;
@@ -63,7 +64,13 @@ public float3 RasterDiffuseAmbient(uint2 pixel, float3 normal)
 {
     float4 ambient = ambientOcclusion.Load(int3(pixel, 0));
     float3 sky = ScreenEnvironmentIrradiance(normal);
-    return globalParams.probeVolumes.count ? ambient.rgb + ambient.a * sky : ambient.r * sky;
+    return RasterAmbientDiffuse(ambient, sky, globalParams.probeVolumes.count != 0);
+}
+
+public float ScreenSkyVisibility(uint2 pixel)
+{
+    if (!globalParams.probeVolumes.count) return 1;
+    return RasterSkyVisibility(ambientOcclusion.Load(int3(pixel, 0)));
 }
 
 // A hit is projected in visibility pixels. Read direct light on its own grid only

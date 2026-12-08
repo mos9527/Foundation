@@ -32,6 +32,7 @@ FND_GPU_PUBLIC struct GSProbeVolume
     FND_GPU_PUBLIC uint32_t children;
     FND_GPU_PUBLIC float blendDistance;
     FND_GPU_PUBLIC uint32_t cells, bricks, visibility; // Absolute word offsets, ~0u for a legacy uniform field.
+    FND_GPU_PUBLIC uint32_t skyVisibility; // Five words per probe (nine FP16 SH coefficients), ~0u without PRT.
 };
 
 FND_GPU_PUBLIC struct GSMesh

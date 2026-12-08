@@ -33,14 +33,15 @@ namespace ProbeExample
             Examples_PushColor(input, 104, 244, 203);
             Examples_Text(input,
                           Format("{} probes | {:.0f} FPS | {} probes | {} bricks | {:.2f} MiB",
-                                 field.transfer.empty() ? "Static" : "Relightable", rate, field.probes.size(),
+                                 field.transfer.empty() ? "Static" : "PRT", rate, field.probes.size(),
                                  field.bricks.size(), double(field.StorageBytes()) / 1048576.));
             Examples_PopColor(input);
             Examples_Text(input, stats);
 
             // The shader mode numbers are also the public --debug values.
-            constexpr const char* modes[] = {"Lit", "Bricks", "Validity", "Weights", "Irradiance", "Bake Only"};
-            for (uint32_t mode : {0u, 5u, 4u, 1u, 2u, 3u})
+            constexpr const char* modes[] = {
+                "Lit", "Bricks", "Validity", "Weights", "Irradiance", "Bake Only", "Specular Sky Visibility"};
+            for (uint32_t mode : {0u, 5u, 4u, 6u, 1u, 2u, 3u})
             {
                 if (mode)
                     Examples_SameLine(input, 5);
@@ -69,6 +70,17 @@ namespace ProbeExample
             }
             if (Examples_Button(input, moving ? "Pause sphere" : "Play sphere"))
                 moving = !moving;
+            if (!field.transfer.empty())
+            {
+                Examples_SameLine(input);
+                if (Examples_Button(input,
+                                    cfg.probeSpecularOcclusion ? "Specular sky occlusion: On"
+                                                               : "Specular sky occlusion: Off"))
+                {
+                    cfg.probeSpecularOcclusion = !cfg.probeSpecularOcclusion;
+                    input.wantResizeOrRebuild = true;
+                }
+            }
             if (Examples_Slider(input, "Sphere X", receiver, -3.f, 3.f, .05f, " m"))
             {
                 moving = false;
@@ -139,6 +151,7 @@ namespace ProbeExample
         RendererConfig cfg{};
         args("debug", 0) >> cfg.probeDebug;
         cfg.probeExactVisibility = args["exact"];
+        cfg.probeSpecularOcclusion = !args["no-specular-occlusion"];
         // Keep indirect diffuse lighting probe-only, independently of live shadows and reflections.
         cfg.viewFlags &= ~to_integer(ViewFlagsBits::EnableRasterRTScreenIndirect);
         if (args["no-rt"])

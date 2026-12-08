@@ -21,6 +21,13 @@ namespace Editor
                 SDL_free(e.user.data1);
         }
 
+        const char* ProbeBakeMode(FProbeVolume const& field)
+        {
+            if (field.transfer.empty())
+                return "Static";
+            return field.sun.empty() ? "PRT sky" : "PRT sky and sun";
+        }
+
         FProbeGrid FitGrid(Scene const& scene, uint3 counts)
         {
             auto box = FSerializedBounds::Empty();
@@ -123,7 +130,8 @@ namespace Editor
         else if (!scene->ProbeGridMatches(region))
             ImGui::TextWrapped("Placement changed. Rebake to update the lighting.");
         else
-            ImGui::Text("%zu probes, %zu bricks", region.field->probes.size(), region.field->bricks.size());
+            ImGui::Text("%s    %zu probes, %zu bricks", ProbeBakeMode(*region.field), region.field->probes.size(),
+                        region.field->bricks.size());
 
         ImGui::BeginDisabled(game || still || probeBake.Active() || requestProbeBake || !loads.empty());
         auto before = region;
@@ -304,7 +312,8 @@ namespace Editor
     void Workspace::DrawProbeStatus(int index)
     {
         auto& view = views.at(index);
-        const char* modes[] = {"Lit", "Bricks", "Validity", "Weights", "Irradiance", "Bake Only"};
+        const char* modes[] = {
+            "Lit", "Bricks", "Validity", "Weights", "Irradiance", "Bake Only", "Specular Sky Visibility"};
         int mode = view.display == Display::Rendered ? int(view.config.probeDebug) : 0;
         bool unavailable = scene->gpu->ProbeSunUnavailable();
         bool projected = scene->gpu->ProbeSunOutOfRange();
@@ -358,7 +367,17 @@ namespace Editor
             if (unavailable || projected)
                 ImGui::TextUnformatted(note);
             ImGui::Separator();
-            for (int k : {0, 5, 4, 1, 2, 3})
+            bool hasSky = std::ranges::any_of(publishedProbes, [](auto& p) { return !p.field->transfer.empty(); });
+            ImGui::BeginDisabled(!hasSky);
+            if (ImGui::MenuItem("Specular sky occlusion", nullptr, &view.config.probeSpecularOcclusion))
+                view.rebuild = true;
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("%s",
+                                  hasSky ? "Use baked sky visibility for environment reflections in Lit."
+                                         : "Enable Precompute Radiance Transfer and rebake to store sky visibility.");
+            ImGui::EndDisabled();
+            ImGui::Separator();
+            for (int k : {0, 5, 4, 6, 1, 2, 3})
             {
                 if (ImGui::MenuItem(modes[k], nullptr, view.display == Display::Rendered && k == mode))
                 {
@@ -367,6 +386,9 @@ namespace Editor
                     view.rebuild = true;
                     selectedPass = -1;
                 }
+                if (k == 6)
+                    ImGui::SetItemTooltip(
+                        "White is open sky or no PRT coverage. Black is blocked. Ignores the Lit toggle.");
                 if (k == 5)
                     ImGui::SetItemTooltip("Baked diffuse lighting with material color. No direct lights or realtime effects.");
                 if (k == 4)
@@ -424,6 +446,7 @@ namespace Editor
             ProbeRegion local = parent;
             local.grid = scene->ProbeWorldGrid(parent);
             local.field.reset();
+            local.precomputeRadianceTransfer = true;
             local.name = Format("Volume {}", regions.size() + 1);
             local.priority = std::min(parent.priority, 9999) + 1;
             auto extent = local.grid.upper - local.grid.lower;
@@ -449,6 +472,7 @@ namespace Editor
         ImGui::EndDisabled();
         auto& s = SelectedProbe();
         auto& activeProbes = s.field;
+        const bool bakedPRT = activeProbes && !activeProbes->transfer.empty();
         if (s.grid.upper == float3(0) && s.grid.lower == float3(0))
             FitProbeGrid();
         auto grid = scene->ProbeWorldGrid(s);
@@ -474,6 +498,7 @@ namespace Editor
         ImGui::EndDisabled();
         if (activeProbes)
         {
+            ImGui::Text("Current bake    %s", ProbeBakeMode(*activeProbes));
             ImGui::Text("%zu probes, %zu bricks, %.2f MiB", activeProbes->probes.size(), activeProbes->bricks.size(),
                         double(activeProbes->StorageBytes()) / 1048576.);
             if (scene->gpu->ProbeSunUnavailable())
@@ -481,6 +506,14 @@ namespace Editor
             else if (scene->gpu->ProbeSunOutOfRange())
                 ImGui::TextWrapped("Sun bounce uses the nearest point on the baked arc. Drag the mint handle to align the light.");
             auto& view = views.at(focused);
+            if (bakedPRT)
+            {
+                if (ImGui::Checkbox("Specular sky occlusion", &view.config.probeSpecularOcclusion))
+                    view.rebuild = true;
+                ImGui::SetItemTooltip("Applies to all PRT volumes in this viewport.");
+            }
+            else
+                ImGui::TextDisabled("Static probes have no specular sky occlusion.");
             if (device->GetCapabilities().raytracingInline &&
                 ImGui::Checkbox("Exact visibility (RT)", &view.config.probeExactVisibility))
                 view.rebuild = true;
@@ -507,10 +540,28 @@ namespace Editor
             if (showProbeBricks)
                 ImGui::TextWrapped("Blue shows the base grid, orange 3x and green 9x refinement.");
         }
-        ImGui::SeparatorText("Bake settings");
-        ImGui::TextWrapped("The bake captures visible rigid meshes, lights and sky. Rebuild after changes. Glass uses "
-                           "approximate coverage. Specular and volume bounces are omitted.");
+        ImGui::SeparatorText("Next bake");
         ImGui::BeginDisabled(busy || still || !loads.empty());
+        ImGui::Checkbox("Precompute Radiance Transfer (PRT)", &s.precomputeRadianceTransfer);
+        ImGui::SetItemTooltip("Stores sky visibility and diffuse transfer for changing environments. "
+                              "Uses the full path budget and more memory.");
+        if (s.precomputeRadianceTransfer)
+        {
+            ImGui::TextWrapped("Enables sky relighting and specular sky occlusion.");
+            ImGui::SliderFloat("Sun half arc", &s.sunHalfArc, 0, 90, "%.1f degrees");
+            ImGui::SetItemTooltip("Zero keeps bounced sunlight fixed. For a moving sun, use one directional light. "
+                                  "Its current direction is the midpoint of the arc.");
+        }
+        else
+        {
+            s.sunHalfArc = 0;
+            ImGui::TextWrapped("Static lighting uses the current sky and sun. No specular sky occlusion.");
+        }
+        if (activeProbes && s.precomputeRadianceTransfer != bakedPRT)
+            ImGui::TextWrapped("Bake selected to replace the current %s bake.", ProbeBakeMode(*activeProbes));
+        ImGui::SeparatorText("Placement and sampling");
+        ImGui::TextWrapped("Bakes visible rigid meshes, lights and sky. Glass uses approximate coverage. "
+                           "Specular and volume bounces are omitted.");
         if (ImGui::Button("Fit scene"))
             grid = FitGrid(*scene, grid.counts);
         ImGui::SameLine();
@@ -583,24 +634,16 @@ namespace Editor
             s.visibility = true;
         }
         else
-            ImGui::Checkbox("Probe visibility", &s.visibility);
-        ImGui::Checkbox("Relight sky", &s.relight);
-        if (s.relight)
+            ImGui::Checkbox("Probe-to-surface visibility", &s.visibility);
+        if (!s.precomputeRadianceTransfer)
         {
-            ImGui::SliderFloat("Sun half arc", &s.sunHalfArc, 0, 90, "%.1f degrees");
-            ImGui::TextWrapped(
-                "Use one directional light. Its current direction is the midpoint. Zero keeps its bounce fixed.");
-        }
-        else
-        {
-            s.sunHalfArc = 0;
             ImGui::Checkbox("Adaptive sampling", &s.adaptiveSampling);
             if (s.visibility)
                 ImGui::Checkbox("Filter visible neighbors", &s.filter);
         }
         uint32_t cap = s.Depth() ? std::min(1u << 20, s.maxProbes ? s.maxProbes : grid.Size() * 4) : grid.Size();
         auto bytes = sizeof(FProbeSH) + (s.visibility ? sizeof(FProbeVisibility) : 0) +
-            (s.relight ? sizeof(FProbeTransfer) : 0) + (s.sunHalfArc ? sizeof(FProbeSun) : 0);
+            (s.precomputeRadianceTransfer ? sizeof(FProbeTransfer) : 0) + (s.sunHalfArc ? sizeof(FProbeSun) : 0);
         ImGui::Text("%u base probes, up to %.2f MiB", grid.Size(),
                     (double(cap) * bytes + (s.visibility ? grid.Size() * 4. : 0) +
                      (s.Depth() ? std::min(grid.Size() * (s.Depth() == 2 ? 28u : 1u), cap / 8) * 364. : 0)) /
@@ -624,7 +667,7 @@ namespace Editor
         if (ImGui::Button("Save..."))
             SDL_ShowSaveFileDialog(ProbePath<true>, doc, window, &filter, 1, "lighting.fapv");
         ImGui::SameLine();
-        if (activeProbes && !activeProbes->transfer.empty())
+        if (bakedPRT)
         {
             if (ImGui::Button("Freeze"))
             {
@@ -634,6 +677,8 @@ namespace Editor
                 else
                     error = "Freezing sun transfer requires one directional light.";
             }
+            ImGui::SetItemTooltip("Store the current diffuse lighting as a static bake. "
+                                  "Removes PRT, including specular sky occlusion.");
             ImGui::SameLine();
         }
         if (ImGui::Button("Clear"))
@@ -762,7 +807,7 @@ namespace Editor
                                        .adaptive = region.Depth() > 0,
                                        .adaptiveSampling = region.adaptiveSampling,
                                        .filter = region.filter,
-                                       .relight = region.relight,
+                                       .precomputeRadianceTransfer = region.precomputeRadianceTransfer,
                                        .subdivisionLevels = uint32_t(region.Depth()),
                                        .maxProbes = region.maxProbes,
                                        .sunHalfArc = region.sunHalfArc};
@@ -808,7 +853,7 @@ namespace Editor
                 }
                 else if (region.field && !region.field->transfer.empty() && pendingProbes->transfer.empty())
                 {
-                    region.relight = false;
+                    region.precomputeRadianceTransfer = false;
                     region.sunHalfArc = 0;
                 }
                 region.field = std::make_shared<FProbeVolume>(std::move(*pendingProbes));
