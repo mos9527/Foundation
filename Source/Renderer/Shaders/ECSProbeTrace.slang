@@ -3,6 +3,11 @@
 import IScreenSpace;
 import ITransmission;
 
+// Matches Batch::Mode in ProbeBake.cpp.
+static const uint ProbeGeometryMode = 1;
+static const uint ProbeTrainMode = 2;
+static const uint ProbeGatherMode = 3;
+
 struct ProbeBatch
 {
     uint firstSample, batchSize, totalSamples, bounces;
@@ -11,6 +16,9 @@ struct ProbeBatch
     float halfArc;
     float3 tangent;
     uint sun;
+    uint cacheSlots;
+    float invCellSize;
+    uint lightBVH, padding;
 };
 [[vk::push_constant]] ProbeBatch batch;
 StructuredBuffer<uint> contributors;
@@ -64,36 +72,50 @@ float3 ProbeSky(float3 d)
     return sky;
 }
 
-// One uniform choice among analytic lights and emissive clusters. The sky is sampled by escape only.
+// Keep the original uniform reference over non-sky lights and emissive clusters.
 uint SourceCount() { return globalParams.lights.count - 1 + globalParams.emissiveClusters.count; }
 
 float3 ProbeDirect(float3 origin, float3 normal, inout PCG rng)
 {
     uint count = SourceCount();
     if (!count) return 0;
-    uint index = min(uint(rng.sample() * count), count - 1);
     LightSampleContext ctx = LightSampleContext(origin, normal);
+    uint selection;
+    float selectionPMF;
+    if (batch.lightBVH)
+    {
+        if (!SampleLightSelection(ctx, rng.sample(), selection, selectionPMF, false)) return 0;
+    }
+    else
+    {
+        uint index = 1 + min(uint(rng.sample() * count), count - 1);
+        selection = index < globalParams.lights.count ? index :
+            kLightSelectionClusterBit | (index - globalParams.lights.count);
+        selectionPMF = 1.0f / count;
+    }
+    // The sky is evaluated on escape and the relightable sun has its own sample.
+    // Masked draws are null events. Resampling would change the selection PMF.
+    if (selection == 0 || selection == batch.sun) return 0;
     LightLiSample s;
-    bool emitter = index >= globalParams.lights.count - 1;
+    bool emitter = IsClusterSelection(selection);
     if (emitter)
     {
-        uint cluster = index - (globalParams.lights.count - 1);
+        uint cluster = SelectionIndex(selection);
         if (!contributors[GetEmissiveCluster(cluster).instanceIndex]) return 0;
         s = SampleEmissiveCluster(cluster, ctx, rng.sample(), rng.sample2D());
     }
-    else if (index + 1 == batch.sun) return 0;
     else
-        s = SampleAnalyticLight(LoadSceneLight(index + 1), ctx, rng.sample2D());
+        s = SampleAnalyticLight(LoadSceneLight(selection), ctx, rng.sample2D());
     float cosinePDF = saturate(dot(normal, s.wi)) / Pi;
     if (s.pdf <= 0 || cosinePDF <= 0 || s.dist <= EPS_TMin * 2) return 0;
     HitPayload blocker;
     if (ProbeTraceRay(origin, s.wi, s.dist * 0.9999f, rng, blocker)) return 0;
-    float pdf = s.pdf / count;
+    float pdf = s.pdf * selectionPMF;
     float weight = emitter ? PowerHeuristic(1, pdf, 1, cosinePDF) : 1;
     return s.Li * (cosinePDF * weight / pdf);
 }
 
-float EmissionWeight(GSInstance inst, HitPayload hit, float3 origin, float3 direction, float prevPdf)
+float EmissionWeight(GSInstance inst, HitPayload hit, LightSampleContext prevCtx, float3 direction, float prevPdf)
 {
     if (prevPdf <= 0 || inst.emissiveClusterOffset == ~0u || GSInstanceIsDynamic(inst)) return 1;
     GSMesh mesh = GSLoadPrimitive<GSMesh>(gPrimBuffer, inst.resourceOffset);
@@ -110,17 +132,79 @@ float EmissionWeight(GSInstance inst, HitPayload hit, float3 origin, float3 dire
     float2 u0, u1, u2;
     LoadEmissiveClusterTriangle(c, tri, a, b, v, u0, u1, u2);
     TriangleLight light = TriangleLight(float3(1), a, b-a, v-a, true);
-    float pdf = pmf * light.PDF_Li(LightSampleContext(origin, float3(0)), direction, true) / SourceCount();
+    float selectionPMF = batch.lightBVH
+        ? EvalLightSelectionPMF(prevCtx, kLightSelectionClusterBit | clusterIndex, false)
+        : 1.0f / SourceCount();
+    float pdf = selectionPMF * pmf * light.PDF_Li(prevCtx, direction, true);
     return PowerHeuristic(1, prevPdf, 1, pdf);
 }
 
-float3 TraceDiffusePath(float3 origin, float3 d, inout PCG rng, float3 sunDir,
-    out float4 escape, out float3 throughput, out float3 solar)
+// Offline spatial hash. A cell represents incident diffuse lighting after
+// the first surface's local light sample, before its albedo. All probes train
+// the same table, then a separate gather reads it without concurrent writes.
+RWStructuredBuffer<uint> surfaceCache;
+uint ColumnCount() { return batch.sun ? 10 : (batch.prt ? 5 : 1); }
+
+uint FindSurface(float3 p, float3 n, uint instance)
 {
+    // Independent bucket and fingerprint. Separate instances and sides of a wall.
+    uint3 cell = asuint(int3(floor(p * batch.invCellSize)));
+    uint3 normal = uint3(round((n + 1) * 15.5f));
+    uint side = normal.x | (normal.y << 5) | (normal.z << 10);
+    uint bucket = hash(uint4(cell, hash(instance) ^ side));
+    uint tag = hash(uint4(cell.zyx, instance ^ hash(side))) | 1u;
+    for (uint i = 0; i < 8; ++i)
+    {
+        uint addr = ((bucket + i) & (batch.cacheSlots - 1)) * (2 + 3 * ColumnCount());
+        uint old;
+        if (batch.mode == ProbeTrainMode)
+        {
+            InterlockedCompareExchange(surfaceCache[addr], 0u, tag, old);
+            if (!old || old == tag) return addr;
+        }
+        else
+        {
+            old = surfaceCache[addr];
+            if (!old) break;
+            if (old == tag)
+            {
+                // Five sun directions divide the training budget.
+                if (surfaceCache[addr+1] >= (batch.sun ? 160u : 32u)) return addr;
+                break;
+            }
+        }
+    }
+    return ~0u;
+}
+
+void AccumulateResponse(uint addr, float3 value)
+{
+    // The L1 sky basis is signed. Use FP32 CAS so HDR values do not require
+    // a scene-specific fixed-point scale or native float atomics.
+    [unroll] for (uint c = 0; c < 3; ++c)
+    {
+        if (value[c] == 0) continue;
+        uint expected = 0;
+        for (;;)
+        {
+            uint old;
+            InterlockedCompareExchange(surfaceCache[addr+c], expected, asuint(asfloat(expected) + value[c]), old);
+            if (old == expected) break;
+            expected = old;
+        }
+    }
+}
+
+float3 TraceDiffusePath(float3 origin, float3 d, inout PCG rng, float3 sunDir,
+    out float4 escape, out float3 throughput, out float3 solar, out uint entry, out float3 modulation)
+{
+    entry = ~0u;
+    modulation = 0;
     escape = 0;
     throughput = solar = 0;
     float3 beta = 1, L = 0;
     float prevPdf = 0;
+    float3 prevNormal = 0;
     for (uint bounce = 0; bounce <= batch.bounces; ++bounce)
     {
         HitPayload hit;
@@ -138,9 +222,10 @@ float3 TraceDiffusePath(float3 origin, float3 d, inout PCG rng, float3 sunDir,
         HitState h = GetHitState(inst.resourceOffset, hit.primitive, hit.bary, inst, origin, d, hit.hitT);
         GSMaterial m = LoadMaterial(inst.materialIndex);
         float3 n = dot(h.geometryNormal, d) > 0 ? -h.geometryNormal : h.geometryNormal;
-        if (any(m.emissiveFactor > 0))
+        bool training = batch.mode == ProbeTrainMode && bounce == 0;
+        if (!training && any(m.emissiveFactor > 0))
             L += beta * EvaluateClusterEmission(hit.instance, h.uv, float3(0, 0, -dot(h.geometryNormal, d)))
-                * EmissionWeight(inst, hit, origin, d, prevPdf);
+                * EmissionWeight(inst, hit, LightSampleContext(origin, prevNormal), d, prevPdf);
         if (bounce == batch.bounces) break;
         float3 albedo = m.baseColorFactor.rgb;
         if (m.baseColorTexture != ~0u)
@@ -151,15 +236,30 @@ float3 TraceDiffusePath(float3 origin, float3 d, inout PCG rng, float3 sunDir,
         beta *= saturate(albedo) * (1 - saturate(metal));
         if (!any(beta > 0)) break;
         origin = OffsetRay(h.position, n);
-        L += beta * ProbeDirect(origin, n, rng);
-        if (batch.sun)
+        if (!training) L += beta * ProbeDirect(origin, n, rng);
+        if (!training && batch.sun)
         {
             HitPayload blocker;
             float cosine = saturate(dot(n, sunDir));
             if (cosine > 0 && !ProbeTraceRay(origin, sunDir, INF, rng, blocker))
                 solar += beta * (cosine / Pi);
         }
+        if (bounce == 0 && (training || batch.mode == ProbeGatherMode))
+        {
+            entry = FindSurface(h.position, n, hit.instance);
+            if (training)
+            {
+                if (entry == ~0u) break;
+                beta = 1; // Demodulate the first surface only.
+            }
+            else if (entry != ~0u)
+            {
+                modulation = beta / float(surfaceCache[entry+1]);
+                break;
+            }
+        }
         d = quatRotateToZ(n).conjugate().rotate(SampleCosineHemisphere(rng.sample2D()));
+        prevNormal = n;
         prevPdf = saturate(dot(n, d)) / Pi;
     }
     return L;
@@ -192,11 +292,9 @@ float4 ProbeGeometry(float3 p, uint lane, inout PCG rng)
     return float4(moments, nearest, backfaces);
 }
 
-groupshared float3 samples[64];
-groupshared float3 directions[64];
-groupshared float4 escapes[64];
-groupshared float3 throughputs[64];
-groupshared float4 solarSamples[64];
+groupshared float4 responses[10][64];
+groupshared float projection[9][64];
+groupshared uint reused[64];
 
 [shader("compute")]
 [numthreads(64, 1, 1)]
@@ -205,8 +303,9 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     ProbeTask task = tasks[group.x];
     uint id = task.id;
     uint index = batch.firstSample + lane;
-    PCG rng = PCG(uint2(id, batch.seed), index);
-    if (batch.mode)
+    uint seed = batch.mode == ProbeTrainMode ? batch.seed ^ 0x5c31b697u : batch.seed;
+    PCG rng = PCG(uint2(id, seed), index);
+    if (batch.mode == ProbeGeometryMode)
     {
         probeSums[group.x*batch.stride + lane] = ProbeGeometry(task.position, lane, rng);
         return;
@@ -216,7 +315,7 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         // Each 64-path block spans the whole sphere, including when a probe converges early.
         uint start = index & ~63u;
         uint count = min(64u, batch.totalSamples - start);
-        PCG rotation = PCG(uint2(id, batch.seed), start, 123);
+        PCG rotation = PCG(uint2(id, seed), start, 123);
         float z = 1 - 2 * (index - start + rng.sample()) / count;
         float phi = 2 * Pi * frac(reversebits(index - start) * (1.0f / 4294967296.0f) + rotation.sample());
         // Randomize the polar axis as well to decorrelate stratification from walls.
@@ -224,47 +323,55 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         float axisPhi = 2 * Pi * rotation.sample();
         float3 axis = float3(sqrt(saturate(1-axisZ*axisZ))*float2(cos(axisPhi),sin(axisPhi)), axisZ);
         float3 d = quatRotateToZ(axis).conjugate().rotate(float3(sqrt(saturate(1-z*z))*float2(cos(phi),sin(phi)),z));
-        directions[lane] = d;
+        if (batch.mode != ProbeTrainMode)
+        {
+            float basis[9];
+            SHEvalBasis9(d, basis);
+            [unroll] for (uint k = 0; k < 9; ++k) projection[k][lane] = basis[k];
+        }
         uint slot = min(4u, uint(5 * rotation.sample() + (index-start)) % 5u);
         float theta = (float(slot)*.5 - 1) * batch.halfArc;
         float3 sunDir = -(cos(theta)*batch.center + sin(theta)*batch.tangent);
         float4 escape;
         float3 throughput, solar;
-        samples[lane] = TraceDiffusePath(task.position, d, rng, sunDir, escape, throughput, solar);
-        if (batch.prt)
+        uint entry;
+        float3 modulation;
+        float3 fixedLight = TraceDiffusePath(task.position, d, rng, sunDir, escape, throughput, solar, entry, modulation);
+        float sky[9] = {};
+        if (escape.w == 2) SHEvalBasis9(escape.xyz, sky);
+        if (batch.mode == ProbeTrainMode && entry != ~0u)
+            InterlockedAdd(surfaceCache[entry+1], 1u);
+        for (uint col = 0; col < ColumnCount(); ++col)
         {
-            escapes[lane] = escape;
-            throughputs[lane] = throughput;
-            solarSamples[lane] = float4(solar*5, float(slot));
+            float3 v = 0;
+            if (col == 0) v = fixedLight;
+            else if (col <= 4) v = throughput * sky[col-1];
+            else if (col == 5 + slot) v = solar * 5;
+            if (entry != ~0u)
+            {
+                uint a = entry + 2 + col * 3;
+                if (batch.mode == ProbeTrainMode) AccumulateResponse(a, v);
+                else v += modulation * asfloat(uint3(surfaceCache[a], surfaceCache[a+1], surfaceCache[a+2]));
+            }
+            responses[col][lane] = float4(v, col == 0 && escape.w == 1 ? 1 : 0);
         }
+        reused[lane] = entry != ~0u ? 1 : 0;
     }
+    if (batch.mode == ProbeTrainMode) return;
     GroupMemoryBarrierWithGroupSync();
     // Each column holds nine RGB coefficients. Visibility uses the fourth component of column zero.
-    uint columns = batch.sun ? 10 : (batch.prt ? 5 : 1);
+    uint columns = ColumnCount();
+    if (batch.mode == ProbeGatherMode && lane == 0)
+    {
+        uint hits = 0;
+        for (uint i = 0; i < batch.batchSize; ++i) hits += reused[i];
+        probeSums[group.x * batch.stride + 9 * columns] = float4(float(hits), 0, 0, 0);
+    }
     for (uint k = lane; k < 9 * columns; k += 64)
     {
-        uint col = k / 9;
         float4 sum = 0;
         for (uint i = 0; i < batch.batchSize; ++i)
-        {
-            float basis[9];
-            SHEvalBasis9(directions[i], basis);
-            float4 v = 0;
-            if (!col)
-            {
-                v.xyz = samples[i];
-                if (batch.prt) v.w = escapes[i].w == 1 ? 1 : 0;
-            }
-            else if (col <= 4 && escapes[i].w == 2)
-            {
-                float sky[9];
-                SHEvalBasis9(escapes[i].xyz, sky);
-                v.xyz = throughputs[i] * sky[col-1];
-            }
-            else if (col >= 5 && solarSamples[i].w == float(col-5))
-                v.xyz = solarSamples[i].xyz;
-            sum += v * basis[k%9];
-        }
+            sum += responses[k/9][i] * projection[k%9][i];
         probeSums[group.x * batch.stride + k] = sum;
     }
 }

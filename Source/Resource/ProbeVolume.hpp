@@ -53,8 +53,8 @@ struct FProbeVolume
     float3 sunCenter{}, sunTangent{};
     float sunHalfArc{}; // Radians. Five equally spaced samples along this great circle.
     uint32_t paths{}, bounces{};
-    uint32_t
-        bakeOptions{}; // Bits 0..3 adaptive layout, adaptive samples, filtering, second level. Probe cap in bits 8..28.
+    uint32_t bakeOptions{}; // Bits 0..5 adaptive layout, adaptive samples, filter, second level, surface cache, BVH.
+                            // Probe cap in bits 8..28.
     uint64_t sourceHash{};
     // World-space light travel directions. Angles are radians from the middle response.
     [[nodiscard]] float ProjectSunAngle(float3 direction) const;

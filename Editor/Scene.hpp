@@ -175,7 +175,8 @@ namespace Editor
         int priority{}, levels{2};
         uint32_t samples{4096}, bounces{4}, maxProbes{32768};
         bool visibility{true}, adaptiveSampling{true}, filter{true};
-        bool precomputeRadianceTransfer{true};
+        bool precomputeRadianceTransfer{true}, surfaceCache{true};
+        LightSampler lightSamplerMode{LightSampler::BVH};
         float sunHalfArc{};
         SharedPtr<const FProbeVolume> field;
         bool operator==(ProbeRegion const&) const = default;

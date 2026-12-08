@@ -423,9 +423,11 @@ namespace
         probes->sourceHash = scene.ProbeSourceHash(*probes);
         scene.probeRegions.resize(3);
         auto& primary = scene.probeRegions[0];
-        CHECK(primary.precomputeRadianceTransfer);
+        CHECK(primary.precomputeRadianceTransfer && primary.surfaceCache &&
+              primary.lightSamplerMode == LightSampler::BVH);
         primary.Adopt(*probes);
-        CHECK(!primary.precomputeRadianceTransfer);
+        CHECK(!primary.precomputeRadianceTransfer && !primary.surfaceCache &&
+              primary.lightSamplerMode == LightSampler::Uniform);
         primary.field = probes;
         auto& detail = scene.probeRegions[1];
         detail.name = "Detail";
@@ -441,6 +443,8 @@ namespace
         const int probeNode = detail.node;
         auto& draft = scene.probeRegions[2];
         draft.name = "Unbaked";
+        draft.surfaceCache = false;
+        draft.lightSamplerMode = LightSampler::Uniform;
         draft.grid = {{-14.4f, -.4f, -14.4f}, {14.4f, 4.9f, 12.4f}};
         draft.UpdateGrid();
         CHECK(draft.grid.counts == uint3(15, 3, 14) && draft.Depth() == 2);
@@ -457,7 +461,8 @@ namespace
         CHECK_MSG(LoadDocumentFile(authored.c_str(), reopened, error), "{}", error);
         CHECK(reopened.probeRegions.size() == 3 && reopened.probeRegions[0].field &&
               !reopened.probeRegions[0].precomputeRadianceTransfer &&
-              reopened.probeRegions[1].precomputeRadianceTransfer &&
+              reopened.probeRegions[1].precomputeRadianceTransfer && reopened.probeRegions[1].surfaceCache &&
+              reopened.probeRegions[1].lightSamplerMode == LightSampler::BVH &&
               reopened.probeRegions[0].field->probes[3].rgb[0] == 0x3800 && reopened.probeRegions[1].field &&
               reopened.probeRegions[1].node == probeNode && reopened.ProbeGridMatches(reopened.probeRegions[1]) &&
               reopened.probeRegions[1].name == "Detail" && reopened.probeRegions[1].priority == 7 &&

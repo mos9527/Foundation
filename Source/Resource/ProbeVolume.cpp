@@ -214,7 +214,7 @@ bool DecodeProbeVolume(Span<const unsigned char> bytes, FProbeVolume& volume)
             return false;
         std::memcpy(&x, bytes.data() + offset, sizeof(x));
         offset += sizeof(x);
-        if ((x.flags & ~7u) || (x.options & 0xe00000f0u) || (x.options >> 8) > maxProbes ||
+        if ((x.flags & ~7u) || (x.options & 0xe00000c0u) || (x.options >> 8) > maxProbes ||
             bool(x.options & 8u) != (h.version == 3) || x.brickCount > CellCount(h.grid) * (h.version == 3 ? 28u : 1u))
             return false;
         v.sunCenter = x.center;

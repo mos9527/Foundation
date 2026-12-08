@@ -13,6 +13,8 @@ struct ProbeBakeSettings
     bool visibility{}, adaptive{}, adaptiveSampling{}, filter{};
     bool precomputeRadianceTransfer{
         true}; // Sky relighting and directional sky visibility. Disable for fixed diffuse SH.
+    bool surfaceCache{true}; // Bake-only, biased reuse of indirect diffuse transfer at the first surface.
+    LightSampler lightSamplerMode{LightSampler::BVH};
     uint32_t subdivisionLevels{1}; // Adaptive layouts support one or two 3x steps.
     uint32_t maxProbes{}; // Zero allows up to four times the base count.
     float sunHalfArc{}; // Degrees either side of the single directional light, zero keeps it fixed.

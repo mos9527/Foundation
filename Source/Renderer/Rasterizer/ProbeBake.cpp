@@ -5,19 +5,29 @@ namespace
 {
     struct Batch
     {
+        enum Mode : uint32_t
+        {
+            Trace,
+            Geometry,
+            Train,
+            Gather
+        };
         uint32_t firstSample{}, batchSize{}, totalSamples{}, bounces{};
         uint32_t seed{}, mode{}, stride{}, prt{};
         float3 center{};
         float halfArc{};
         float3 tangent{};
         uint32_t sun{};
+        uint32_t cacheSlots{};
+        float invCellSize{};
+        uint32_t lightBVH{}, padding{};
     };
     struct Task
     {
         float3 position;
         uint32_t id;
     };
-    static_assert(sizeof(Batch) == 64 && sizeof(Task) == 16);
+    static_assert(sizeof(Batch) == 80 && sizeof(Task) == 16);
     uint3 Coord(uint32_t i, uint3 n) { return {i % n.x, i / n.x % n.y, i / (n.x * n.y)}; }
     uint32_t Index(uint3 p, uint3 n) { return p.x + n.x * (p.y + n.y * p.z); }
     float SignNZ(float v) { return v < 0 ? -1.f : 1.f; }
@@ -67,6 +77,7 @@ struct ProbeBake::State
         Pilot,
         Fine,
         MoveFine,
+        TrainCache,
         Lighting,
         Done
     } stage{Base};
@@ -76,7 +87,7 @@ struct ProbeBake::State
     Vector<float3> pilotBlock{GLOBAL_ALLOC};
     uint32_t budget{}, cursor{}, groups{}, columns{}, begin{}, end{};
     uint32_t secondStart{~0u};
-    uint64_t traced{};
+    uint64_t traced{}, trainingPaths{}, cacheHits{};
     float3 step{};
     float range{}, clearance{};
     Vector<float3> positions{GLOBAL_ALLOC};
@@ -250,8 +261,24 @@ struct ProbeBake::State
 
     void StartLighting()
     {
+        // Train across the entire volume before any chunk gathers from the frozen cache.
+        if (batch.cacheSlots && stage != TrainCache)
+        {
+            stage = TrainCache;
+            batch.mode = Batch::Train;
+            batch.halfArc = asset.sunHalfArc;
+            batch.totalSamples = (asset.paths + 1) / 2;
+            batch.firstSample = cursor = 0;
+            work.clear();
+            for (uint32_t i = 0; i < positions.size(); ++i)
+                if (asset.visibility.empty() || asset.visibility[i].range > 0)
+                    work.push_back(i);
+            if (!work.empty())
+                return;
+        }
         stage = Lighting;
-        batch.mode = 0;
+        batch.mode = batch.cacheSlots ? Batch::Gather : Batch::Trace;
+        batch.totalSamples = asset.paths;
         batch.halfArc = asset.sunHalfArc;
         asset.probes.resize(positions.size());
         noise.resize(positions.size());
@@ -278,7 +305,7 @@ struct ProbeBake::State
             {
                 stage = Pilot;
                 beforePilot = batch;
-                batch.mode = 0;
+                batch.mode = Batch::Trace;
                 batch.totalSamples = 256;
                 batch.seed ^= 0xad23b91u;
                 batch.sun = batch.prt = 0;
@@ -426,6 +453,7 @@ bool ProbeBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& cac
     if (!count || !scene.GetLightCount() || !input.grid.Size() || !input.samples || input.samples > (1u << 20) ||
         (input.adaptive && (input.subdivisionLevels < 1 || input.subdivisionLevels > 2)) || !input.batchSize ||
         input.batchSize > 64 || input.bounces > 16 ||
+        (input.lightSamplerMode != LightSampler::BVH && input.lightSamplerMode != LightSampler::Uniform) ||
         (!input.contributors.empty() && input.contributors.size() != count))
     {
         error = "Invalid probe grid, sample budget or scene contributors.";
@@ -445,7 +473,10 @@ bool ProbeBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& cac
     v.grid = input.grid;
     v.paths = input.samples;
     v.bounces = input.bounces;
-    v.bakeOptions = (input.adaptive ? 1u : 0u) | (settings.adaptiveSampling ? 2u : 0u) | (settings.filter ? 4u : 0u) |
+    settings.surfaceCache = input.surfaceCache && input.bounces > 0;
+    bool lightBVH = input.lightSamplerMode == LightSampler::BVH;
+    v.bakeOptions = (lightBVH ? 32u : 0u) | (settings.surfaceCache ? 16u : 0u) | (input.adaptive ? 1u : 0u) |
+        (settings.adaptiveSampling ? 2u : 0u) | (settings.filter ? 4u : 0u) |
         (input.adaptive && input.subdivisionLevels == 2 ? 8u : 0u) | (std::min(input.maxProbes, 1u << 20) << 8);
     uint32_t base = v.grid.Size();
     s.budget = input.adaptive ? std::min(1u << 20, input.maxProbes ? input.maxProbes : base * 4) : base;
@@ -457,6 +488,7 @@ bool ProbeBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& cac
         return false;
     }
     s.batch = {0, 0, input.samples, input.bounces, input.seed, 0, 0, input.precomputeRadianceTransfer};
+    s.batch.lightBVH = lightBVH;
     if (input.sunHalfArc)
     {
         for (uint32_t i = 1; i < scene.GetLightCount(); i++)
@@ -497,10 +529,20 @@ bool ProbeBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& cac
     }
     for (uint32_t i = 0; i < base; i++)
         s.positions.push_back(v.grid.lower + (float3(Coord(i, v.grid.counts)) + .5f) * s.step);
-    s.batch.stride = 9 * s.columns;
+    if (settings.surfaceCache)
+    {
+        // Target half a fine step. Limit the number of cells spanning the volume
+        // to keep samples per cell useful even at the highest subdivision level.
+        float scale = input.adaptive ? (input.subdivisionLevels == 2 ? 9.f : 3.f) : 1.f;
+        float cell = std::max(.5f * std::min({s.step.x, s.step.y, s.step.z}) / scale,
+                              length(v.grid.upper - v.grid.lower) / 128.f);
+        s.batch.invCellSize = 1.f / cell;
+        s.batch.cacheSlots = 1u << 19;
+    }
+    s.batch.stride = 9 * s.columns + uint32_t(settings.surfaceCache);
     if (input.visibility || input.adaptive)
     {
-        s.batch.mode = 1;
+        s.batch.mode = Batch::Geometry;
         s.batch.stride = std::max(64u, s.batch.stride);
         s.batch.halfArc = s.range;
         auto dims = v.grid.counts - 1u;
@@ -522,15 +564,23 @@ bool ProbeBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& cac
         "Probe scene constants",
         RHIBufferDesc{.usage = RHIBufferUsageBits::UniformBuffer | RHIBufferUsageBits::TransferDestination,
                       .size = sizeof(RendererUBO)});
+    // GPUScene sorts directionals immediately after the sky. Only fixed directionals
+    // need the distant tree. The placement pilot temporarily treats the sun as fixed.
+    bool hasDirectional =
+        scene.GetLightCount() > 1 && (scene.GetLight(1).flags & kGSLightTypeMask) == kGSLightTypeDirectional;
     r->CreatePass(
         "Probe scene update", RHIDeviceQueueType::Graphics, 0,
         [=](PassHandle pass, Renderer* r) { r->BindBufferCopyDst(pass, ubo); },
-        [=](PassHandle, Renderer* r, RHICommandList* cmd)
+        [=, this](PassHandle, Renderer* r, RHICommandList* cmd)
         {
             RendererUBO globals{};
             gpu.scene->UpdateUBO(globals);
+            if (!hasDirectional || state->batch.sun)
+                globals.lightBVHDistantNodes = {};
             cmd->UpdateBuffer(r->DerefResource(ubo).Get<RHIBuffer*>(), 0, AsBytes(AsSpan(globals)));
         });
+    if (lightBVH)
+        BuildGPUSceneLightBVHRefitPasses(r, gpu, ubo);
     auto mask = r->CreateResource("Probe contributors",
                                   RHIBufferDesc{.resource = {.heap = RHIDeviceHeapType::Upload,
                                                              .hostAccess = RHIResourceHostAccess::WriteOnly,
@@ -550,6 +600,21 @@ bool ProbeBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& cac
                                                             .coherent = true},
                                                .usage = RHIBufferUsageBits::StorageBuffer,
                                                .size = capacity * s.batch.stride * sizeof(float4)});
+    // One tag, a path count and signed FP32 sums for each RGB response.
+    auto surfaceCache = r->CreateResource(
+        "Probe surface transfer",
+        RHIBufferDesc{.usage = RHIBufferUsageBits::StorageBuffer | RHIBufferUsageBits::TransferDestination,
+                      .size = size_t(std::max(1u, s.batch.cacheSlots)) * (2 + 3 * s.columns) * sizeof(uint32_t)});
+    if (settings.surfaceCache)
+        r->CreatePass(
+            "Clear probe surface transfer", RHIDeviceQueueType::Graphics, 0,
+            [=](PassHandle pass, Renderer* r) { r->BindBufferCopyDst(pass, surfaceCache); },
+            [=, initialized = false](PassHandle, Renderer* r, RHICommandList* cmd) mutable
+            {
+                if (!initialized)
+                    cmd->FillBuffer(r->DerefResource(surfaceCache).Get<RHIBuffer*>(), 0u);
+                initialized = true;
+            });
     auto sampler = r->CreateSampler(MakeTextureSamplerDesc(RendererConfig{}));
     using Address = RHIDeviceSampler::SamplerDesc::AddressMode;
     auto lut = r->CreateSampler({.addressMode = {Address::ClampToEdge, Address::ClampToEdge, Address::ClampToEdge}});
@@ -567,10 +632,14 @@ bool ProbeBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& cac
             r->BindBufferStorageRead(pass, gpu.materialBuffer, stage, "gMaterials");
             r->BindBufferStorageRead(pass, gpu.lightBuffer, stage, "gLights");
             r->BindBufferStorageRead(pass, gpu.emissiveClusterBuffer, stage, "gEmissiveClusters");
+            r->BindBufferStorageRead(pass, gpu.lightBVHNodeBuffer, stage, "lightBVHNodes");
+            r->BindBufferStorageRead(pass, gpu.lightBVHLightIndexBuffer, stage, "lightBVHLightIndices");
+            r->BindBufferStorageRead(pass, gpu.lightBVHBitmaskBuffer, stage, "lightBVHBitmasks");
             r->BindBufferStorageRead(pass, gpu.primitiveBuffer, stage, "gPrimBuffer");
             r->BindBufferStorageRead(pass, gpu.dynamicPrimitiveBuffer, stage, "gDynamicPrimBuffer");
             r->BindBufferStorageRead(pass, tasks, stage, "tasks");
             r->BindBufferStorageRead(pass, mask, stage, "contributors");
+            r->BindBufferUnordered(pass, surfaceCache, stage, "surfaceCache");
             r->BindBufferUnordered(pass, readback, stage, "probeSums");
             r->BindDescriptorSetRead(pass, "gTextures2D", gpu.textures2D->GetDescriptorSetLayout());
             r->BindTextureSampler(pass, sampler, "gTexSampler");
@@ -622,6 +691,19 @@ bool ProbeBake::Advance(GPUScene& scene, String& error)
     graph->ExecuteFrame();
     graph->EndExecute();
     graph->WaitForFrame();
+    if (s.stage == State::TrainCache)
+    {
+        s.trainingPaths += uint64_t(s.groups) * b.batchSize;
+        s.cursor += s.groups;
+        if (s.cursor == s.work.size())
+        {
+            s.cursor = 0;
+            b.firstSample += b.batchSize;
+            if (b.firstSample == b.totalSamples)
+                s.StartLighting();
+        }
+        return true;
+    }
     auto* data = graph->DerefResource(readback).Get<RHIBuffer*>()->Map<float4>();
     if (s.stage == State::Pilot)
     {
@@ -646,7 +728,7 @@ bool ProbeBake::Advance(GPUScene& scene, String& error)
         }
         return true;
     }
-    if (b.mode)
+    if (b.mode == Batch::Geometry)
     {
         for (uint32_t i = 0; i < s.groups; i++)
             s.Classify(s.work[s.cursor + i], data + i * b.stride,
@@ -666,6 +748,8 @@ bool ProbeBake::Advance(GPUScene& scene, String& error)
             dst[i] += x[i];
         s.counts[local] += b.batchSize;
         s.traced += b.batchSize;
+        if (b.cacheSlots)
+            s.cacheHits += uint32_t(x[9 * s.columns].x);
         auto& e = s.estimates[local];
         bool converged = false;
         if (s.counts[local] % 64 == 0)
@@ -694,7 +778,7 @@ float ProbeBake::Progress() const
     auto& s = *state;
     if (Complete())
         return 1;
-    if (s.stage < State::Lighting)
+    if (s.stage < State::TrainCache)
     {
         float stageFraction = float(s.cursor) / s.work.size();
         if (s.stage == State::Pilot)
@@ -704,6 +788,12 @@ float ProbeBake::Progress() const
         return .02f * (float(s.stage) + stageFraction);
     }
     float f = (s.begin + (s.end - s.begin) * (float(s.batch.firstSample) / settings.samples)) / s.positions.size();
+    if (s.batch.cacheSlots)
+    {
+        if (s.stage == State::TrainCache)
+            f = (s.batch.firstSample + float(s.cursor) / s.work.size() * s.batch.batchSize) / s.batch.totalSamples;
+        f = s.stage == State::TrainCache ? f / 3.f : (1.f + 2.f * f) / 3.f;
+    }
     return s.asset.visibility.empty() ? f : .1f + .9f * f;
 }
 
@@ -716,6 +806,9 @@ bool ProbeBake::Finish(FProbeVolume& result, String& error)
     }
     LOG(ProbeBake, LogInfo, "{} paths across {} probes (maximum {} per probe)", state->traced, state->positions.size(),
         settings.samples);
+    if (settings.surfaceCache)
+        LOG(ProbeBake, LogInfo, "Surface transfer cache: {} training paths, {} gathered paths reused a surface",
+            state->trainingPaths, state->cacheHits);
     if (settings.filter && !state->asset.visibility.empty())
         state->Filter();
     auto asset = std::move(state->asset);

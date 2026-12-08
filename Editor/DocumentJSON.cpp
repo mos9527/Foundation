@@ -353,6 +353,8 @@ namespace Editor
                              {"adaptiveSampling", region.adaptiveSampling},
                              {"filter", region.filter},
                              {"precomputeRadianceTransfer", region.precomputeRadianceTransfer},
+                             {"surfaceCache", region.surfaceCache},
+                             {"lightSampler", region.lightSamplerMode == LightSampler::BVH ? "bvh" : "uniform"},
                              {"sunHalfArc", region.sunHalfArc}};
                 if (region.node >= 0)
                     item["nodeID"] = scene.nodes[region.node].documentID;
@@ -532,6 +534,11 @@ namespace Editor
                         a.visibility = item.at("visibility");
                         a.adaptiveSampling = item.at("adaptiveSampling");
                         a.filter = item.at("filter");
+                        a.surfaceCache = item.value("surfaceCache", a.surfaceCache);
+                        auto sampler = item.value("lightSampler", "bvh");
+                        if (sampler != "bvh" && sampler != "uniform")
+                            throw std::runtime_error("invalid probe light sampler");
+                        a.lightSamplerMode = sampler == "bvh" ? LightSampler::BVH : LightSampler::Uniform;
                         a.precomputeRadianceTransfer =
                             item.value("precomputeRadianceTransfer", a.precomputeRadianceTransfer);
                         a.sunHalfArc = item.at("sunHalfArc");

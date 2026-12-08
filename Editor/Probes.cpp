@@ -447,6 +447,8 @@ namespace Editor
             local.grid = scene->ProbeWorldGrid(parent);
             local.field.reset();
             local.precomputeRadianceTransfer = true;
+            local.surfaceCache = true;
+            local.lightSamplerMode = LightSampler::BVH;
             local.name = Format("Volume {}", regions.size() + 1);
             local.priority = std::min(parent.priority, 9999) + 1;
             auto extent = local.grid.upper - local.grid.lower;
@@ -498,7 +500,9 @@ namespace Editor
         ImGui::EndDisabled();
         if (activeProbes)
         {
-            ImGui::Text("Current bake    %s", ProbeBakeMode(*activeProbes));
+            ImGui::Text("Current bake    %s, %s%s", ProbeBakeMode(*activeProbes),
+                        (activeProbes->bakeOptions & 32u) ? "Light BVH" : "Uniform",
+                        (activeProbes->bakeOptions & 16u) ? " + surface cache" : "");
             ImGui::Text("%zu probes, %zu bricks, %.2f MiB", activeProbes->probes.size(), activeProbes->bricks.size(),
                         double(activeProbes->StorageBytes()) / 1048576.);
             if (scene->gpu->ProbeSunUnavailable())
@@ -635,6 +639,14 @@ namespace Editor
         }
         else
             ImGui::Checkbox("Probe-to-surface visibility", &s.visibility);
+        int lightSampler = int(s.lightSamplerMode);
+        if (ImGui::Combo("Light sampler", &lightSampler, "Light BVH\0Uniform (reference)\0"))
+            s.lightSamplerMode = LightSampler(lightSampler);
+        ImGui::SetItemTooltip("Selects lights for this volume's bake, including surface cache training.\n"
+                              "Sky visibility and the relightable sun are sampled separately.");
+        ImGui::Checkbox("Diffuse surface cache", &s.surfaceCache);
+        ImGui::SetItemTooltip("Shares indirect bounces across probes. Adds 50%% training paths when bounces > 0.\n"
+                              "Can soften lighting across nearby surfaces. The cache is discarded after baking.");
         if (!s.precomputeRadianceTransfer)
         {
             ImGui::Checkbox("Adaptive sampling", &s.adaptiveSampling);
@@ -808,6 +820,8 @@ namespace Editor
                                        .adaptiveSampling = region.adaptiveSampling,
                                        .filter = region.filter,
                                        .precomputeRadianceTransfer = region.precomputeRadianceTransfer,
+                                       .surfaceCache = region.surfaceCache,
+                                       .lightSamplerMode = region.lightSamplerMode,
                                        .subdivisionLevels = uint32_t(region.Depth()),
                                        .maxProbes = region.maxProbes,
                                        .sunHalfArc = region.sunHalfArc};

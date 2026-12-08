@@ -33,6 +33,54 @@ namespace ProbeExample
         Examples_ResetRenderer(ctx);
     }
 
+    // Isolate fixed directional, point and emissive bounce in R, G and B.
+    // Subtract primary emission so direct visibility cannot hide a broken reverse MIS weight.
+    static void CheckLightSelection(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
+    {
+        auto t = gpu.BeginScene(2, 2, 12, false);
+        t.instances[0] = {.transform = {0, -.1f, 0}, .scale = {8, .2f, 8}, .resourceIndex = box.index};
+        t.instances[1] = {
+            .transform = {1, 1.6f, 0}, .scale = {1.4f, .1f, 1.4f}, .materialIndex = 1, .resourceIndex = box.index};
+        t.materials[0] = {.baseColorFactor = {.8f, .8f, .8f, 1}, .roughnessFactor = 1};
+        t.materials[1] = {.baseColorFactor = {0, 0, 0, 1}, .emissiveFactor = {0, 0, 6}, .roughnessFactor = 1};
+        t.lights[0] = {.flags = kGSLightTypeEnvironment, .power = 0};
+        t.lights[1] = {.flags = kGSLightTypeDirectional, .color = {1, 0, 0}, .power = 2, .direction = {0, -1, 0}};
+        for (int i = 0; i < 10; ++i)
+            t.lights[i + 2] = {.flags = kGSLightTypePoint,
+                               .color = {0, 1, 0},
+                               .power = i ? .05f : 2.f,
+                               .position = {-1.f + .25f * i, 1, .25f}};
+        auto tables = gpu.EndScene(t);
+        CHECK(tables.emissiveClusters.count && tables.lightBVH.valid && tables.lightBVH.distantNodes.count);
+        ProbeBakeSettings cfg{.grid = {{-.4f, .3f, -.4f}, {.4f, .7f, .4f}, {2, 2, 2}},
+                              .samples = 16384,
+                              .bounces = 0,
+                              .surfaceCache = false};
+        String error;
+        auto measure = [&]()
+        {
+            FProbeVolume v;
+            CHECK(BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, cfg, v, error));
+            CHECK(bool(v.bakeOptions & 32u) == (cfg.lightSamplerMode == LightSampler::BVH));
+            float3 sum(0);
+            for (auto& probe : v.probes)
+                for (int channel = 0; channel < 3; ++channel)
+                    sum[channel] += unpackHalf1x16(probe.rgb[channel]);
+            return sum / float(v.probes.size());
+        };
+        float3 primary = measure();
+        cfg.bounces = 1;
+        float3 bvh = measure() - primary;
+        cfg.lightSamplerMode = LightSampler::Uniform;
+        float3 uniform = measure() - primary;
+        for (int channel = 0; channel < 3; ++channel)
+        {
+            std::fprintf(stderr, "Probe bounce channel %d: BVH %.5f, uniform %.5f\n", channel, bvh[channel],
+                         uniform[channel]);
+            CHECK(bvh[channel] > .01f && std::abs(bvh[channel] - uniform[channel]) < .07f * bvh[channel]);
+        }
+    }
+
     void CheckProbes(ExampleVulkanContext& ctx)
     {
         GPUScene gpu(ctx.device.Get(), ctx.jobs.get(), GLOBAL_ALLOC, {});
@@ -61,7 +109,7 @@ namespace ProbeExample
         ProbeVolumeHandle detail;
         float blends[] = {.25f, 0};
         auto commit = [&](bool active, float sky = 1.f, float sunAngle = 0.f, bool mapped = false, float azimuth = 0.f,
-                          float tilt = 0.f)
+                          float tilt = 0.f, float albedo = 0.f)
         {
             auto t = gpu.BeginScene(1, 1, 2, false, 0, active ? (detail.IsValid() ? 2 : 1) : 0);
             if (active)
@@ -74,7 +122,7 @@ namespace ProbeExample
                 }
             }
             t.instances[0] = {.resourceIndex = box.index};
-            t.materials[0] = {.baseColorFactor = {0, 0, 0, 1}, .roughnessFactor = 1};
+            t.materials[0] = {.baseColorFactor = {albedo, albedo, albedo, 1}, .roughnessFactor = 1};
             t.lights[0] = {.flags =
                                kGSLightTypeEnvironment | (mapped ? to_integer(GSLightFlagsBits::EnvironmentMap) : 0u),
                            .color = float3(1),
@@ -122,7 +170,8 @@ namespace ProbeExample
         // Exclude the only mesh. A white environment must remain unit white even with a bright sun.
         uint32_t mask[] = {0};
         ProbeBakeSettings settings{.grid = a.grid, .samples = 1025, .contributors = mask};
-        CHECK(settings.precomputeRadianceTransfer);
+        CHECK(settings.precomputeRadianceTransfer && settings.surfaceCache &&
+              settings.lightSamplerMode == LightSampler::BVH);
         settings.precomputeRadianceTransfer = false; // Compare fixed SH against an unoccluded white sky.
         String error;
         ProbeBake job;
@@ -136,8 +185,11 @@ namespace ProbeExample
         CHECK(!job.Advance(gpu, error) && !job.Active() && !error.empty());
         commit(false);
         CHECK(BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, settings, a, error));
+        CHECK((a.bakeOptions & 16u) && (a.bakeOptions & 32u));
+        settings.surfaceCache = false;
         settings.batchSize = 37;
         CHECK(BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, settings, b, error));
+        CHECK(!(b.bakeOptions & 16u));
         for (size_t i = 0; i < a.probes.size(); ++i)
             for (int j = 0; j < 27; ++j)
             {
@@ -205,6 +257,33 @@ namespace ProbeExample
             CHECK(abs(before + unpackHalf1x16(rotated.probes[0].rgb[i])) < .06f);
         }
         CHECK(mag > .5f);
+        // A grey convex box reflects exactly half the unit sky on every hit.
+        // Exercise signed sky columns, all sun slots, and partial update/gather batches.
+        commit(false, 0, 0, false, 0, 0, .5f);
+        auto cached = settings;
+        mask[0] = 1;
+        cached.grid = {{-.4f, .5f, -.4f}, {.4f, 1.3f, .4f}, {2, 2, 2}};
+        cached.samples = 8193;
+        cached.bounces = 1;
+        cached.batchSize = 37;
+        cached.surfaceCache = true;
+        FProbeVolume field;
+        CHECK(BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, cached, field, error));
+        CHECK((field.bakeOptions & 16u) && !field.sun.empty() && !field.transfer.empty());
+        CHECK(EncodeProbeVolume(field, bytes) && DecodeProbeVolume(bytes, field));
+        for (size_t i = 0; i < field.probes.size(); ++i)
+        {
+            auto& t = field.transfer[i];
+            float blocked = sqrt(4 * pi<float>()) - unpackHalf1x16(t.sky[0]);
+            CHECK(blocked > .1f);
+            CHECK(std::abs(unpackHalf1x16(t.bounce[0][0]) - .5f * blocked * .28209479f) < .002f);
+            // Sky arriving after reflection from the top face is in the upper hemisphere.
+            CHECK(unpackHalf1x16(t.bounce[1][0]) > 0);
+            CHECK(unpackHalf1x16(t.bounce[0][3]) < 0);
+            CHECK(field.probes[i].rgb[0] == 0);
+            for (auto& response : field.sun[i].response)
+                CHECK(unpackHalf1x16(response[0]) > 0);
+        }
         commit(false);
         settings.precomputeRadianceTransfer = settings.visibility = false;
         settings.sunHalfArc = 0;
@@ -233,6 +312,7 @@ namespace ProbeExample
         CHECK(EncodeProbeVolume(b, bytes) && DecodeProbeVolume(bytes, b) && b.children.size() == 27);
         b.children[0] = 0; // Cannot reference a parent as a child.
         CHECK(!b.Valid());
+        CheckLightSelection(ctx, gpu, box);
         CHECK(gpu.Upload(a, handle) == GPUScene::Result::Ready);
         commit(true);
         gpu.Reset();

@@ -22,6 +22,18 @@ The geometry pass traces four rays per octahedral texel. Full-length rays classi
 
 Refinement ranks obstructed edges and changes in openness. At 256 paths or more, an independent four-block pilot compares center lighting with corner interpolation and discounts two estimated standard errors. Each production block samples the entire sphere. Static probes can stop after 1,024 paths when the DC estimate converges. The optional offline filter borrows from visible axial neighbors with similar DC values. Relightable fields always trace the full budget and skip spatial filtering to retain the transfer response.
 
+### Light selection
+
+The baker defaults to the same Light BVH as the path tracers. Each volume can select Uniform instead (`--uniform-lights` in the example). The choice applies to placement pilot rays, cache training and gathering. Both next-event sampling and the MIS weight of a cosine ray hitting an emissive triangle use the selection probability at the previous surface, including its normal. The scene's emissive sampling setting controls which clusters are registered.
+
+The sky contributes on escape and an animated sun uses a separate directional sample. Without fixed directional lights the baker skips the distant tree. If a fixed directional shares that tree with an HDRI, sky draws are null events, as are draws of excluded emitters. No rejection resampling changes the selection probabilities.
+
+### Diffuse surface cache
+
+`ProbeBakeSettings::surfaceCache` defaults to on for both static and PRT bakes. Zero-bounce bakes skip it. Disable it in the Editor or pass `--no-surface-cache` in the example to bake a reference. Caching uses two passes after placement. The first pass traces a separate sequence of `ceil(samples / 2)` paths per valid probe across the whole volume. A fixed world-space hash groups first hits by position, instance and quantized geometric normal. Each entry averages the rest of the diffuse path before applying the first surface's albedo. The remaining bounce budget therefore matches across all samples. Signed FP32 sums retain static RGB, four RGB sky transfer columns for PRT, and optionally five RGB sun responses. The scratch buffer uses 10, 34 or 64 MiB respectively.
+
+The gather pass traces the normal probe budget. It evaluates sky visibility, emission and direct lighting at the first hit as usual, applies local albedo to the cached continuation, and projects the combined result along the original probe ray. Unoccupied, saturated or under-sampled buckets fall back to tracing. A minimum of 32 training samples per cell (160 with a sun arc) limits noise from sparse entries. The table is read-only during gathering and discarded at bake completion. Only the option bit survives alongside the usual probe data. Spatial reuse is biased and can smooth sharp changes or leak across nearby surfaces on the same mesh. More gathering samples cannot remove this bias.
+
 ### Specular sky occlusion
 
 GPUScene packs the nine unconvolved sky visibility coefficients of each relightable probe into five words (20 bytes) in the spatial buffer. They are independent of sky color and orientation. Static and frozen volumes have no transfer data and contribute unit visibility. Existing relightable files work without rebaking.
