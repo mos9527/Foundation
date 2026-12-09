@@ -170,7 +170,7 @@ int main(int argc, char** argv)
         RendererUBO ubo{};
         RendererConfig cfg{.cullFlags{CullFlagsBits::Frustum | CullFlagsBits::Backface}};
         if (!ctx.device->GetCapabilities().raytracingInline)
-            cfg.viewFlags &= ~kRasterRTFeatures;
+            cfg.viewFlags &= ~to_integer(ViewFlagsBits::EnableRasterRTShadows);
 
         FExampleOrbitCamera camera{.center = {0.0f, 7.0f, 0.0f},
                                    .radius = 25.0f,

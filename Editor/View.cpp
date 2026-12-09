@@ -773,8 +773,11 @@ namespace Editor
             uint32_t index = ubo.accumulatedFrames % taa.sampleCount + 1;
             float2 sampleOffset = (float2(halton(index, 2), halton(index, 3)) - .5f) * taa.jitterSpread;
             // RELAX accepts samples within half a pixel of the center on each axis.
-            if (FOUNDATION_WITH_NRD && config.rasterDenoise && (config.viewFlags & kRasterRTFeatures) &&
-                hasTLAS && graph->GetDevice()->GetCapabilities().raytracingInline)
+            bool screenTrace = (config.viewFlags & ViewFlagsBits::EnableRasterRTScreenReflections) ||
+                               (config.viewFlags & ViewFlagsBits::EnableRasterRTScreenIndirect);
+            bool rtShadows = (config.viewFlags & ViewFlagsBits::EnableRasterRTShadows) && hasTLAS &&
+                             graph->GetDevice()->GetCapabilities().raytracingInline;
+            if (FOUNDATION_WITH_NRD && config.rasterDenoise && (screenTrace || rtShadows))
                 sampleOffset = glm::clamp(sampleOffset, -.5f, .5f);
             jitter = sampleOffset * 2.f / float2(extent.x, extent.y);
         }

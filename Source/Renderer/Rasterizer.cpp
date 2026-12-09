@@ -21,22 +21,23 @@ const ViewFlags kDisableRTBuildFlags = ViewFlagsBits::Overdraw | ViewFlagsBits::
 const RHIResourceFormat kGBufferNormalFormat = RHIResourceFormat::A2B10G10R10Unorm;
 
 static ResourceHandle BuildScreenHiZ(Renderer* renderer, RHIExtent2D extent,
-                                            ResourceHandle depth, ResourceHandle globals, PassHandle directTrace)
+                                     ResourceHandle depth, ResourceHandle globals, bool screenTrace, PassHandle directTrace)
 {
     // One SPD workgroup covers 64x64 source pixels and produces six reduced levels.
     // Align the allocation so the final partial tile survives every native texture mip.
     constexpr uint32_t tileSize = 64;
-    constexpr uint32_t mipLevels = 7;
+    constexpr uint32_t mipLevels = kScreenHiZMipLevels;
     RHIExtent2D groups{(extent.x + tileSize - 1) / tileSize, (extent.y + tileSize - 1) / tileSize};
     auto pyramid = renderer->CreateResource("Screen-space linear Hi-Z",
         RHITextureDesc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage,
                        .extent = {groups.x * tileSize, groups.y * tileSize, 1},
                        .format = RHIResourceFormat::R32SignedFloat, .mipLevels = mipLevels});
-    renderer->CreatePass("Screen-space linear Hi-Z SPD", RHIDeviceQueueType::Compute, 0u,
+    renderer->CreatePass("Screen-space linear Hi-Z SPD",
+        screenTrace ? RHIDeviceQueueType::Graphics : RHIDeviceQueueType::Compute, 0u,
         [=](PassHandle pass, Renderer* r)
         {
-            // Both run on the compute queue. Issue traversal first while graphics shades the G-buffer.
-            if (directTrace != kInvalidHandle && r->IsAsyncComputeEnabled())
+            // Without screen traces, issue direct lighting first on the shared compute queue.
+            if (!screenTrace && directTrace != kInvalidHandle && r->IsAsyncComputeEnabled())
                 r->BindPass(pass, directTrace);
             constexpr auto stage = RHIPipelineStageBits::ComputeShader;
             r->BindShader(pass, RHIShaderStageBits::Compute, "main",
@@ -168,14 +169,15 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
     bool disableRT = (cfg.viewFlags & kDisableRTBuildFlags) || (cfg.probeDebug && gpu.probeBuffer != kInvalidHandle);
     bool const hasInlineRT = hasTLAS && renderer->GetDevice()->GetCapabilities().raytracingInline;
     bool useRTShadows = (cfg.viewFlags & ViewFlagsBits::EnableRasterRTShadows) && !disableRT && hasInlineRT;
-    bool useRTReflections = (cfg.viewFlags & ViewFlagsBits::EnableRasterRTScreenReflections) && !disableRT && hasInlineRT;
+    bool useScreenReflections = (cfg.viewFlags & ViewFlagsBits::EnableRasterRTScreenReflections) && !disableRT &&
+        cfg.rasterReflectionStrength > 0.f;
     // Screen hits replace a weighted share of local ambient. Misses retain the probe or sky fallback.
-    bool useRTIndirect = (cfg.viewFlags & ViewFlagsBits::EnableRasterRTScreenIndirect) &&
-        cfg.rasterIndirectStrength > 0.f && !disableRT && hasInlineRT;
+    bool useScreenIndirect = (cfg.viewFlags & ViewFlagsBits::EnableRasterRTScreenIndirect) &&
+        cfg.rasterIndirectStrength > 0.f && !disableRT;
     uint32_t lightingViewFlags = cfg.viewFlags;
     if (!useRTShadows)
         lightingViewFlags &= ~to_integer(ViewFlagsBits::EnableRasterRTShadows);
-    if (!useRTReflections)
+    if (!useScreenReflections)
         lightingViewFlags &= ~to_integer(ViewFlagsBits::EnableRasterRTScreenReflections);
     ViewFlags gbufferViewFlags = cfg.viewFlags;
     if (cfg.forceTextureLOD0)
@@ -742,10 +744,10 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                                    RHITextureUsageBits::TransferSource | RHITextureUsageBits::RenderTarget,
                                .extent = {w, h, 1},
                                .format = RHIResourceFormat::R16G16B16A16SignedFloat});
-            bool const useRelax = FOUNDATION_WITH_NRD && cfg.rasterDenoise && (useRTShadows || useRTIndirect || useRTReflections);
-            const bool screenLighting = useRTIndirect || useRTReflections || useRTShadows;
+            bool const useRelax = FOUNDATION_WITH_NRD && cfg.rasterDenoise && (useRTShadows || useScreenIndirect || useScreenReflections);
+            const bool screenLighting = useScreenIndirect || useScreenReflections || useRTShadows;
             ResourceHandle environmentSpecular = kInvalidHandle;
-            if (useRTReflections)
+            if (useScreenReflections)
                 environmentSpecular = renderer->CreateResource(
                     "Raster Environment Specular",
                     RHITextureDesc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage,
@@ -780,7 +782,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
             };
             // Probe sky visibility also feeds the base specular pass when RT direct is active.
             bool exactProbes = gpu.probeBuffer != kInvalidHandle && cfg.probeExactVisibility && hasInlineRT;
-            if (screenLighting || exactProbes)
+            if (useRTShadows || exactProbes)
                 BuildGPUSceneAccelerationStructureUpdatePass(renderer, gpu);
             RasterDirectSamples direct;
             if (useRTShadows)
@@ -794,7 +796,8 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                 return feature.callback == GTAOFeatureCallback && feature.SupportsRenderer(RendererKind::Raster);
             });
             if (useGTAO || screenLighting)
-                effectCtx.screenHiZ = BuildScreenHiZ(renderer, {w, h}, Depth, GlobalUBO, direct.trace);
+                effectCtx.screenHiZ = BuildScreenHiZ(renderer, {w, h}, Depth, GlobalUBO,
+                                                      useScreenIndirect || useScreenReflections, direct.trace);
             BuildRenderFeatures(effectCtx, RasterInjectionPoint::AfterGBuffer, features);
             BuildRenderFeatures(effectCtx, RasterInjectionPoint::BeforeLighting, features);
             bool hasAmbientOcclusion = effectCtx.ambientOcclusion != kInvalidHandle;
@@ -885,14 +888,14 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                 {
                     uint32_t lightingFlags = lightingViewFlags |
                         (hasAmbientOcclusion ? to_integer(ViewFlagsBits::EnableRasterAmbientOcclusion) : 0u);
-                    auto shader = useRTReflections ? "Data/Shaders/ECSLighting_Reflections.spv" :
+                    auto shader = useScreenReflections ? "Data/Shaders/ECSLighting_Reflections.spv" :
                                                      "Data/Shaders/ECSLighting.spv";
                     if (useRTShadows)
-                        shader = useRTReflections ? "Data/Shaders/ECSLighting_BaseReflections.spv" :
+                        shader = useScreenReflections ? "Data/Shaders/ECSLighting_BaseReflections.spv" :
                                                     "Data/Shaders/ECSLighting_Base.spv";
                     r->BindShader(self, RHIShaderStageBits::Compute, "main",
                                   r->GetApplication()->ResolveRelativePathBase(shader), AsBytes(AsSpan(lightingFlags)));
-                    if (useRTReflections)
+                    if (useScreenReflections)
                         r->BindTextureUAV(self, environmentSpecular, "environmentSpecularOutput",
                                           RHIPipelineStageBits::ComputeShader,
                                           {.format = RHIResourceFormat::R16G16B16A16SignedFloat,
@@ -938,7 +941,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
             if (useRelax)
                 out.motionVectors = BuildGeometryMotionVectors(renderer, gpu, out);
             if (screenLighting)
-                BuildRasterRTScreenLighting(effectCtx, environmentSpecular, direct, useRTIndirect, useRTReflections,
+                BuildRasterScreenLighting(effectCtx, environmentSpecular, direct, useScreenIndirect, useScreenReflections,
                                             useRelax ? out.motionVectors : kInvalidHandle, LUTSampler);
             if (!disableRT && gpu.volumeBuffer != kInvalidHandle)
             {

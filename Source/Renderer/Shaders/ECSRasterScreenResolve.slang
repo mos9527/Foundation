@@ -1,0 +1,142 @@
+#include "IRasterScreenLighting.slang"
+
+SamplerState environmentSampler;
+RWTexture2D<float4> rawDiffuse;
+RWTexture2D<float4> rawSpecular;
+#ifdef RASTER_RELAX_GUIDES
+#include "NRD.hlsli"
+[[vk::image_format("rgb10_a2")]] RWTexture2D<float4> normalRoughness;
+RWTexture2D<float> linearDepth;
+#ifdef RASTER_SCALED
+Texture2D<float2> fullMotion;
+[[vk::image_format("rg16f")]] RWTexture2D<float2> reducedMotion;
+#endif
+#endif
+
+float4 PackSignal(float4 signal)
+{
+    float3 rgb = all(isfinite(signal.rgb)) ? signal.rgb : float3(0);
+    return clamp(float4(rgb, isfinite(signal.a) ? signal.a : 0), 0, kScreenRadianceMax);
+}
+
+Texture2DArray<uint> hitPixels;
+
+bool ReadHit(uint2 tap, uint layer, float3 origin, float screenFade,
+             out uint2 pixel, out float confidence, out float distance)
+{
+    uint encoded = hitPixels.Load(int4(tap, layer, 0));
+    distance = kScreenRadianceMax;
+    if (encoded == ~0u) return false;
+    uint2 extent = uint2(globalParams.fbWidth, globalParams.fbHeight);
+    pixel = uint2(encoded % extent.x, encoded / extent.x);
+    float2 uv = (float2(pixel) + .5f) / extent;
+    float2 edge = min(uv, 1 - uv);
+    confidence = screenFade > 0 ? saturate(min(edge.x, edge.y) / screenFade) : 1;
+    float3 p = ReconstructScreenPosition(pixel, depth[pixel], extent, globalParams.inverseViewProj);
+    distance = min(length(p - origin), kScreenRadianceMax);
+    return true;
+}
+
+float4 ResolveDiffuse(uint2 tap, float3 p, float3 ambient)
+{
+    float4 signal = 0;
+    for (uint i = 0; i < pc.diffuse.samples; ++i)
+    {
+        uint2 pixel;
+        float confidence, distance;
+        float3 incident = ambient;
+        if (ReadHit(tap, i, p, pc.diffuse.screenFade, pixel, confidence, distance))
+            incident = lerp(ambient, SurfaceDiffuse(int3(pixel, 0), sampledDirectDiffuse, pc.directEnabled != 0), confidence);
+        signal += float4(incident, distance);
+    }
+    return signal / float(pc.diffuse.samples);
+}
+
+float4 ResolveGlossy(uint2 tap, uint2 pixel, float3 p, float3 n, float3 v, float3 F0, float roughness)
+{
+    float3 direction, throughput;
+    if (!SampleGlossy(pixel, n, v, roughness, F0, direction, throughput))
+        return float4(0, 0, 0, kScreenRadianceMax);
+    float3 incoming = ScreenEnvironmentRadiance(environmentSampler, direction) * ScreenSkyVisibility(pixel);
+    uint2 hit;
+    float confidence, distance;
+    uint layer = pc.diffuseEnabled != 0 ? pc.diffuse.samples : 0;
+    if (ReadHit(tap, layer, p, pc.screenFade, hit, confidence, distance))
+    {
+        float3 diffuse = SurfaceDiffuse(int3(hit, 0), sampledDirectDiffuse, pc.directEnabled != 0);
+        float3 specular = baseSpecular[hit].rgb;
+        uint2 directTap;
+        if (pc.directEnabled != 0 && DirectTap(hit, sampledDirectSpecular, directTap))
+            specular += sampledDirectSpecular[directTap].rgb;
+        incoming = lerp(incoming, diffuse + specular, confidence);
+    }
+    return float4(incoming * throughput, distance);
+}
+
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void main(uint2 tracePixel : SV_DispatchThreadID)
+{
+    uint2 extent = uint2(globalParams.fbWidth, globalParams.fbHeight);
+#ifdef RASTER_SCALED
+    uint2 size;
+    rawDiffuse.GetDimensions(size.x, size.y);
+    if (any(tracePixel >= size)) return;
+    uint2 pixel = RasterSamplePixel(tracePixel, extent, size);
+#else
+    uint2 pixel = tracePixel;
+#endif
+    if (any(pixel >= extent))
+        return;
+#if defined(RASTER_RELAX_GUIDES) && defined(RASTER_SCALED)
+    reducedMotion[tracePixel] = fullMotion[pixel];
+#endif
+    float z = depth.Load(int3(pixel, 0));
+    float4 material = RT0.Load(int3(pixel, 0));
+    float4 packed = RT1.Load(int3(pixel, 0));
+    float3 n = unpackUnitOctahedralSnorm(packed.xy * 2 - 1);
+    float3 p = z > EPS ? ReconstructScreenPosition(pixel, z, float2(extent), globalParams.inverseViewProj) : 0;
+    float viewZ = screenHiZ.Load(int3(pixel, 0));
+    bool surface = z > EPS && viewZ > 0 && viewZ < kPTDenoisingRange;
+#ifdef RASTER_RELAX_GUIDES
+    linearDepth[tracePixel] = surface ? viewZ : kPTDenoisingRange * 2;
+    normalRoughness[tracePixel] = NRD_FrontEnd_PackNormalAndRoughness(n, material.a, 0);
+#endif
+    float3 v = SurfaceToCamera(globalParams, p);
+    float4 diff = 0, spec = 0;
+    if (surface && dot(n, v) > 0)
+    {
+        float3 albedo = ScreenDiffuseAlbedo(material, packed);
+        float3 F0 = lerp(float3(F0FromIor(1.5f)), material.rgb, packed.z);
+        bool traceDiffuse = pc.diffuseEnabled != 0 && pc.diffuse.strength > 0 && any(albedo > EPS);
+        bool traceGlossy = pc.specularEnabled != 0 && ReflectionBlend(material.a) > 0 &&
+                           (globalParams.dbgMaterialFlags & uint(MaterialFlagsBits.DbgDiffuseOnly)) == 0;
+        if (traceDiffuse)
+        {
+            diff = ResolveDiffuse(tracePixel, p, RasterDiffuseAmbient(pixel, n));
+            diff.rgb *= pc.diffuse.strength;
+        }
+        if (traceGlossy)
+        {
+            spec = ResolveGlossy(tracePixel, pixel, p, n, v, F0, material.a);
+            spec.rgb *= ReflectionBlend(material.a);
+        }
+        if (pc.directEnabled != 0)
+        {
+            float4 directD = sampledDirectDiffuse[tracePixel];
+            float4 directS = sampledDirectSpecular[tracePixel];
+            // Blend diffuse distances by energy. Glossy reprojection follows the reflected surface.
+            float indirectY = dot(diff.rgb * albedo, float3(0.2126f, 0.7152f, 0.0722f));
+            float directY = dot(directD.rgb, float3(0.2126f, 0.7152f, 0.0722f));
+            diff.a = traceDiffuse ? lerp(diff.a, directD.a, min(0.5f, directY / max(indirectY + directY, EPS))) : directD.a;
+            if (!traceGlossy)
+                spec.a = directD.a;
+            diff.rgb += directD.rgb / max(albedo, 1e-7f);
+            spec.rgb += directS.rgb;
+        }
+        if (traceGlossy || pc.directEnabled != 0)
+            spec.rgb /= SpecularMaterialFactor(n, v, F0, material.a);
+    }
+    rawDiffuse[tracePixel] = PackSignal(diff);
+    rawSpecular[tracePixel] = PackSignal(spec);
+}

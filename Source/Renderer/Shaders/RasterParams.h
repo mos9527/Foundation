@@ -24,6 +24,8 @@ FND_GPU_PUBLIC struct MeshletTaskWork
 #pragma pack(pop)
 #endif
 
+FND_GPU_CONST uint32_t kScreenHiZMipLevels = 7; // Full resolution plus the six SPD reductions.
+
 FND_GPU_PUBLIC struct GTAOPushConstants
 {
     FND_GPU_PUBLIC float radiusPixels, radiusWorld, intensity, bias;

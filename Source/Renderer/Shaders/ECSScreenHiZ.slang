@@ -2,7 +2,7 @@ import ICommon;
 
 uniform UBO globalParams;
 Texture2D<float> sourceDepth;
-RWTexture2D<float> depthMips[7];
+RWTexture2D<float> depthMips[kScreenHiZMipLevels];
 [[vk::push_constant]] uint2 sourceExtent;
 
 #define A_GPU
@@ -52,5 +52,5 @@ void SpdResetAtomicCounter(uint slice) {}
 [numthreads(256, 1, 1)]
 void main(uint2 group : SV_GroupID, uint lane : SV_GroupIndex)
 {
-    SpdDownsample(group, lane, 6, 1, 0);
+    SpdDownsample(group, lane, kScreenHiZMipLevels - 1, 1, 0);
 }

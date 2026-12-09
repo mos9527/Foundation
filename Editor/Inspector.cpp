@@ -555,7 +555,7 @@ namespace Editor
                     v.rebuild |= Flag("Occlusion culling", cfg.cullFlags, CullFlagsBits::Occlusion);
                     v.rebuild |= Flag("Backface culling", cfg.cullFlags, CullFlagsBits::Backface);
                 }
-                if (sections.Show("Ray tracing", "shadows reflections indirect lighting quality render scale resolution GI screen traces"))
+                if (sections.Show("Raster lighting", "shadows reflections indirect lighting quality render scale resolution GI screen traces"))
                 {
                     if (!caps.raytracingInline)
                         ImGui::TextDisabled("Hardware ray queries unavailable");
@@ -565,6 +565,8 @@ namespace Editor
                         ImGui::TextDisabled("Used by the Rendered output");
                     ImGui::BeginDisabled(!caps.raytracingInline);
                     v.rebuild |= Flag("Ray-traced shadows", cfg.viewFlags, ViewFlagsBits::EnableRasterRTShadows);
+                    v.reset |= FloatProperty("Shadow bias", ubo.rasterRTShadowBias, 0.f, .1f, "%.4f");
+                    ImGui::EndDisabled();
                     v.rebuild |=
                         Flag("Screen-space reflections", cfg.viewFlags, ViewFlagsBits::EnableRasterRTScreenReflections);
                     v.rebuild |= Flag("Screen-space indirect lighting", cfg.viewFlags,
@@ -576,8 +578,6 @@ namespace Editor
                     RenderScale(v, "Lighting Quality", v.pendingLightingScale, cfg.rasterLightingScalePercent);
                     ImGui::SetItemTooltip("RT direct lighting, reflections, indirect light and RELAX share this scale. "
                                           "50%% shades one sample per 2x2 render pixels.");
-                    ImGui::EndDisabled();
-                    v.reset |= FloatProperty("Shadow bias", ubo.rasterRTShadowBias, 0.f, .1f, "%.4f");
                     ImGui::EndDisabled();
                 }
                 if (sections.Show("Detail and lighting", "LOD threshold minimum point spot incident energy", false))
@@ -591,8 +591,7 @@ namespace Editor
                                   "strength roughness ray distance origin bias depth tolerance border",
                                   false))
                 {
-                    ImGui::BeginDisabled(!caps.raytracingInline ||
-                                         !(cfg.viewFlags & ViewFlagsBits::EnableRasterRTScreenReflections));
+                    ImGui::BeginDisabled(!(cfg.viewFlags & ViewFlagsBits::EnableRasterRTScreenReflections));
                     v.rebuild |= FloatProperty("Strength", cfg.rasterReflectionStrength, 0, 1);
                     v.rebuild |= FloatProperty("Max. roughness", cfg.rasterReflectionMaxRoughness, .01f, 1);
                     v.rebuild |= FloatProperty("Ray distance", cfg.rasterReflectionMaxDistance, .01f, 10000, "%.2f",
@@ -605,8 +604,7 @@ namespace Editor
                 if (sections.Show("Screen diffuse GI",
                                   "indirect strength samples ray distance bias tolerance border", false))
                 {
-                    ImGui::BeginDisabled(!caps.raytracingInline ||
-                                         !(cfg.viewFlags & ViewFlagsBits::EnableRasterRTScreenIndirect));
+                    ImGui::BeginDisabled(!(cfg.viewFlags & ViewFlagsBits::EnableRasterRTScreenIndirect));
                     v.rebuild |= FloatProperty("Strength", cfg.rasterIndirectStrength, 0, 1);
                     ImGui::SetItemTooltip("At zero, use only probes or sky for indirect diffuse lighting. "
                                           "At one, fully trust high-confidence screen hits.");

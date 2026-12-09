@@ -562,7 +562,7 @@ int main(int argc, char** argv)
     RendererUBO ubo{};
     RendererConfig cfg{.cullFlags{CullFlagsBits::Frustum | CullFlagsBits::Backface}};
     if (!ctx.device->GetCapabilities().raytracingInline)
-        cfg.viewFlags &= ~kRasterRTFeatures;
+        cfg.viewFlags &= ~to_integer(ViewFlagsBits::EnableRasterRTShadows);
 
     FMarioCamera camera{};
     RendererOutputs outputs{};
