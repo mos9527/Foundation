@@ -10,7 +10,7 @@ namespace ProbeExample
     // The camera looks straight at the +Z face. V(w) = .5 + .3*w.z becomes .7
     // after roughness-one filtering. Halfway through the blend to a static
     // (unoccluded) volume, the expected specular sky visibility is .85.
-    static void CheckSkyVisibility(ExampleVulkanContext& ctx, GPUScene& gpu)
+    static void CheckSkyVisibility(ExampleVulkanContext& ctx, GPUScene& gpu, int center, int offCenter)
     {
         auto* r = ctx.renderer.get();
         RendererConfig cfg{.viewFlags = {}, .probeDebug = 6, .renderExtent = {64, 64}};
@@ -28,7 +28,8 @@ namespace ProbeExample
         Examples_NewFrame(r);
         r->WaitForFrame();
         auto* pixels = r->DerefResource(readback).Get<RHIBuffer*>()->Map<unsigned char>();
-        CHECK(std::abs(int(pixels[4 * (32 * 64 + 32)]) - 217) <= 2);
+        CHECK(std::abs(int(pixels[4 * (32 * 64 + 32)]) - center) <= 2);
+        CHECK(std::abs(int(pixels[4 * (32 * 64 + 42)]) - offCenter) <= 2);
         CHECK(pixels[0] == 255);
         Examples_ResetRenderer(ctx);
     }
@@ -100,6 +101,9 @@ namespace ProbeExample
         invalid = a.grid;
         invalid.upper.y = invalid.lower.y;
         CHECK(!invalid.Size());
+        invalid = a.grid;
+        invalid.axes[2] = invalid.axes[0];
+        CHECK(!invalid.Size());
         CHECK(EncodeProbeVolume(a, bytes) && DecodeProbeVolume(bytes, b));
         bytes.back() ^= 1;
         CHECK(!DecodeProbeVolume(bytes, b) && b.Valid());
@@ -153,7 +157,19 @@ namespace ProbeExample
         CHECK(gpu.Upload(directional, handle) == GPUScene::Result::Ready);
         blends[0] = 1;
         commit(true);
-        CheckSkyVisibility(ctx, gpu);
+        CheckSkyVisibility(ctx, gpu, 217, 217);
+        // A narrow field across the cube's +Z face. Its first X layer is at world Z = .5.
+        // The second layer is fully occluded and the off-center pixel is outside the oriented box.
+        directional.grid = {{.4f, -1, -.125f}, {.8f, 1, .125f}, {2, 2, 2},
+                            mat3(float3(0, 0, 1), float3(0, 1, 0), float3(-1, 0, 0))};
+        for (size_t i = 1; i < directional.transfer.size(); i += 2)
+            directional.transfer[i] = {};
+        CHECK(EncodeProbeVolume(directional, bytes) && DecodeProbeVolume(bytes, directional));
+        gpu.Retire(handle);
+        CHECK(gpu.Upload(directional, handle) == GPUScene::Result::Ready);
+        blends[0] = 0;
+        commit(true);
+        CheckSkyVisibility(ctx, gpu, 179, 255);
         gpu.Retire(detail);
         detail = {};
         gpu.Retire(handle);
@@ -535,12 +551,17 @@ namespace ProbeExample
         CHECK(!b.Valid());
 
         // All eight invalid corners force subdivision, even without a lighting pilot.
+        // These grid coordinates lie outside the cube. Rotating them puts the entire field inside.
+        settings.grid = {{.54f, -.025f, -.025f}, {.59f, .025f, .025f}, {2, 2, 2},
+                         mat3_cast(angleAxis(radians(45.f), float3(0, 1, 0)))};
         settings.adaptive = true;
         settings.subdivisionLevels = 2;
         settings.maxProbes = 512;
         CHECK(BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, settings, b, error));
         CHECK(b.Valid() && b.children.size() == 27 && b.bricks.size() > 1 && b.probes.size() <= 512);
-        CHECK(EncodeProbeVolume(b, bytes) && DecodeProbeVolume(bytes, b) && b.children.size() == 27);
+        CHECK(std::ranges::all_of(b.visibility, [](auto& v) { return v.range == 0; }));
+        CHECK(EncodeProbeVolume(b, bytes) && DecodeProbeVolume(bytes, b) && b.children.size() == 27 &&
+              b.grid == settings.grid);
         b.children[0] = 0; // Cannot reference a parent as a child.
         CHECK(!b.Valid());
         CheckLightSelection(ctx, gpu, box);

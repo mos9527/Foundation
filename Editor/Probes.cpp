@@ -60,19 +60,22 @@ namespace Editor
             return changed;
         }
 
-        FProbeGrid FitGrid(Scene const& scene, uint3 counts)
+        FProbeGrid FitGrid(Scene const& scene, FProbeGrid grid)
         {
+            if (!grid.ValidAxes())
+                return grid;
+            const mat4 toGrid(inverse(grid.axes));
             auto box = FSerializedBounds::Empty();
             for (auto const& instance : scene.instances)
             {
                 auto const& node = scene.nodes[instance.node];
                 if (node.visible)
-                    box += scene.meshes[instance.mesh].Bounds(node.world);
+                    box += scene.meshes[instance.mesh].Bounds(toGrid * node.world);
             }
             if (!box.IsValid())
-                return {{-1, -1, -1}, {1, 1, 1}, counts};
-            float margin = std::max(.01f, length(box.max - box.min) * .01f);
-            return {box.min - margin, box.max + margin, counts};
+                return {float3(-1), float3(1), grid.counts, grid.axes};
+            float3 margin = std::max(.01f, length(box.max - box.min) * .01f) / grid.FaceDistances();
+            return {box.min - margin, box.max + margin, grid.counts, grid.axes};
         }
     } // namespace
 
@@ -153,7 +156,7 @@ namespace Editor
         auto& region = scene->probeRegions[index];
         auto grid = scene->ProbeWorldGrid(region);
         ImGui::PushID("ProbeComponent");
-        ImGui::TextDisabled("World-aligned   %.2f x %.2f x %.2f m", grid.upper.x - grid.lower.x,
+        ImGui::TextDisabled("Bake size   %.2f x %.2f x %.2f m", grid.upper.x - grid.lower.x,
                             grid.upper.y - grid.lower.y, grid.upper.z - grid.lower.z);
         if (!scene->ProbeVisible(region))
             ImGui::TextDisabled("Hidden");
@@ -168,13 +171,13 @@ namespace Editor
         ImGui::BeginDisabled(game || still || probeBake.Active() || requestProbeBake || !loads.empty());
         auto before = region;
         float3 size = region.grid.upper - region.grid.lower;
-        float3 offset = .5f * (region.grid.lower + region.grid.upper) - scene->nodes[node].origin;
+        float3 offset = region.grid.axes * (.5f * (region.grid.lower + region.grid.upper)) - scene->nodes[node].origin;
         UI::Property("Local size");
         bool resize = ImGui::DragFloat3("##size", &size.x, .02f, .001f, 100000.f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
         UI::Property("Offset");
         if (ImGui::DragFloat3("##offset", &offset.x, .02f, 0, 0, "%.3f") || resize)
         {
-            auto center = scene->nodes[node].origin + offset;
+            auto center = inverse(region.grid.axes) * (scene->nodes[node].origin + offset);
             region.grid.lower = center - .5f * size;
             region.grid.upper = center + .5f * size;
         }
@@ -234,7 +237,7 @@ namespace Editor
     void Workspace::FitProbeGrid()
     {
         auto& region = SelectedProbe();
-        if (!scene->SetProbeWorldGrid(region, FitGrid(*scene, region.grid.counts)))
+        if (!scene->SetProbeWorldGrid(region, FitGrid(*scene, scene->ProbeWorldGrid(region))))
             error = "Give the probe volume and its parents nonzero scale.";
     }
 
@@ -244,11 +247,13 @@ namespace Editor
             return false;
         auto& region = SelectedProbe();
         auto grid = scene->ProbeWorldGrid(region);
-        bool unset = grid.lower == float3(0) && grid.upper == float3(0);
+        const bool unset = region.grid.lower == float3(0) && region.grid.upper == float3(0);
+        const uint32_t base = grid.Size();
+        const bool canPlace =
+            unset ? grid.ValidAxes() : base && (!region.Depth() || !region.maxProbes || region.maxProbes >= base);
         return scene->ProbeVisible(region) && !game && !still && !playing && loads.empty() && !probeBake.Active() &&
             !requestProbeBake && !pendingProbes && !clearProbes && device->GetCapabilities().raytracingInline &&
-            !scene->instanceNodes.empty() &&
-            (unset || (grid.Size() && (!region.Depth() || !region.maxProbes || region.maxProbes >= grid.Size())));
+            !scene->instanceNodes.empty() && canPlace;
     }
 
     void Workspace::RequestProbeBake()
@@ -684,12 +689,13 @@ namespace Editor
         ImGui::TextWrapped("Bakes visible rigid meshes, lights and sky. Glass uses approximate coverage. "
                            "Specular and volume bounces are omitted.");
         if (ImGui::Button("Fit scene"))
-            grid = FitGrid(*scene, grid.counts);
+            grid = FitGrid(*scene, grid);
         ImGui::SameLine();
-        ImGui::BeginDisabled(selection.rows.empty());
+        ImGui::BeginDisabled(selection.rows.empty() || !grid.ValidAxes());
         if (ImGui::Button("Fit selection"))
         {
             auto box = FSerializedBounds::Empty();
+            const mat4 toGrid(inverse(grid.axes));
             for (auto& instance : scene->instances)
             {
                 auto& node = scene->nodes[instance.node];
@@ -698,14 +704,14 @@ namespace Editor
                 for (int i = instance.node; i >= 0; i = scene->nodes[i].parent)
                     if (selection.ContainsNode(i))
                     {
-                        box += scene->meshes[instance.mesh].Bounds(node.world);
+                        box += scene->meshes[instance.mesh].Bounds(toGrid * node.world);
                         break;
                     }
             }
             if (box.IsValid())
             {
                 // Keep receiving surfaces beyond the feathered band.
-                float margin = s.blend + std::max(.25f, s.spacing);
+                float3 margin = (s.blend + std::max(.25f, s.spacing)) / grid.FaceDistances();
                 grid.lower = box.min - margin;
                 grid.upper = box.max + margin;
                 showProbeBounds = true;

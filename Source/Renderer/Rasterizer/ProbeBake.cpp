@@ -148,6 +148,11 @@ struct ProbeBake::State
     Vector<uint32_t> counts{GLOBAL_ALLOC};
     Vector<float> noise{GLOBAL_ALLOC};
 
+    float3 WorldPosition(float3 lattice) const
+    {
+        return asset.grid.axes * (asset.grid.lower + (lattice + .5f) * step);
+    }
+
     void Classify(uint32_t id, float4 const* texels, bool retry)
     {
         auto& v = asset.visibility[id];
@@ -240,7 +245,7 @@ struct ProbeBake::State
                 {
                     float3 axis(0);
                     axis[a] = corner[a] ? -1.f : 1.f;
-                    score = std::max(score, 1 - Distance(v, axis) * scale / step[a]);
+                    score = std::max(score, 1 - Distance(v, asset.grid.axes * axis) * scale / step[a]);
                 }
             }
             // Compare a held-out center estimate to trilinear reconstruction. Subtract
@@ -280,7 +285,7 @@ struct ProbeBake::State
                 {
                     auto [it, added] = shared.emplace(Index(q, fine), uint32_t(positions.size()));
                     if (added)
-                        positions.push_back(asset.grid.lower + (float3(q) / (3.f * scale) + .5f) * step);
+                        positions.push_back(WorldPosition(float3(q) / (3.f * scale)));
                     b.index[j] = it->second;
                 }
             }
@@ -611,7 +616,7 @@ struct ProbeBake::State
                 batch.sun = batch.prt = 0;
                 auto dims = asset.grid.counts - 1u;
                 for (uint32_t i = 0; i < asset.cells.size(); i++)
-                    positions.push_back(asset.grid.lower + (float3(Coord(i, dims)) + 1.f) * step);
+                    positions.push_back(WorldPosition(float3(Coord(i, dims)) + .5f));
                 work.resize(positions.size());
                 for (uint32_t i = 0; i < work.size(); i++)
                     work[i] = i;
@@ -698,10 +703,12 @@ struct ProbeBake::State
         const uint32_t scale = asset.children.empty() ? 3u : 9u;
         Vector<uint3> lattice(positions.size(), GLOBAL_ALLOC);
         HashMap<uint32_t, uint32_t> lookup(GLOBAL_ALLOC);
+        const mat3 worldToGrid = inverse(asset.grid.axes);
         for (uint32_t i = 0; i < positions.size(); i++)
         {
             auto& v = asset.visibility[i];
-            lattice[i] = uint3(round(((positions[i] - v.offset - asset.grid.lower) / step - .5f) * float(scale)));
+            auto local = worldToGrid * (positions[i] - v.offset);
+            lattice[i] = uint3(round(((local - asset.grid.lower) / step - .5f) * float(scale)));
             lookup.emplace(Index(lattice[i], n * scale), i);
         }
         for (uint32_t i = 0; i < positions.size(); i++)
@@ -857,8 +864,11 @@ bool ProbeBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& cac
     }
     s.columns = s.batch.sun ? 10 : input.precomputeRadianceTransfer ? 5 : 1;
     s.step = (v.grid.upper - v.grid.lower) / float3(v.grid.counts);
-    s.range = length(s.step) * 1.5f;
-    s.clearance = .12f * std::min({s.step.x, s.step.y, s.step.z});
+    for (float y : {-1.f, 1.f})
+        for (float z : {-1.f, 1.f})
+            s.range = std::max(s.range, 1.5f * length(v.grid.axes * (s.step * float3(1, y, z))));
+    const float3 faceSpacing = s.step * v.grid.FaceDistances();
+    s.clearance = .12f * std::min({faceSpacing.x, faceSpacing.y, faceSpacing.z});
     if (!std::isfinite(s.range) || s.clearance <= 0)
     {
         error = "Invalid world-space probe spacing.";
@@ -866,7 +876,7 @@ bool ProbeBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& cac
         return false;
     }
     for (uint32_t i = 0; i < base; i++)
-        s.positions.push_back(v.grid.lower + (float3(Coord(i, v.grid.counts)) + .5f) * s.step);
+        s.positions.push_back(s.WorldPosition(float3(Coord(i, v.grid.counts))));
     if (settings.surfaceCache)
     {
         // Target half a fine step. Limit the number of cells spanning the volume

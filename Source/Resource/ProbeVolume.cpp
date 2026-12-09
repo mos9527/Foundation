@@ -5,28 +5,28 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 
 namespace
 {
     constexpr uint32_t maxProbes = 1u << 20;
     constexpr uint32_t magic = 0x56504146; // FAPV
+    constexpr uint32_t formatVersion = 4;
+    enum : uint32_t { HasVisibility = 1, HasTransfer = 2, HasSun = 4 };
     struct Header
     {
-        uint32_t tag, version, count;
+        uint32_t tag, version;
+        uint64_t sourceHash;
         FProbeGrid grid;
+        uint32_t probeCount, brickCount, childCount, flags;
+        uint32_t paths, bounces, bakeOptions;
+        float3 sunCenter, sunTangent;
+        float sunHalfArc;
         uint64_t checksum;
     };
     static_assert(std::endian::native == std::endian::little);
-    static_assert(sizeof(Header) == 56 && offsetof(Header, checksum) == 48 && sizeof(FProbeSH) == 56);
-    struct Extension
-    {
-        uint64_t sourceHash;
-        uint32_t flags, brickCount, paths, bounces;
-        float3 center, tangent;
-        float halfArc;
-        uint32_t options;
-    };
-    static_assert(sizeof(Extension) == 56 && sizeof(FProbeVisibility) == 272 && sizeof(FProbeBrick) == 256);
+    static_assert(sizeof(Header) == 152 && offsetof(Header, checksum) == 144 && sizeof(FProbeGrid) == 72);
+    static_assert(sizeof(FProbeSH) == 56 && sizeof(FProbeVisibility) == 272 && sizeof(FProbeBrick) == 256);
     constexpr size_t maxBytes = 1024ull * 1024 * 1024;
     uint64_t Checksum(Header const& h, Span<const unsigned char> bytes)
     {
@@ -49,6 +49,28 @@ namespace
     }
 } // namespace
 
+bool FProbeGrid::ValidAxes() const
+{
+    for (int i = 0; i < 3; ++i)
+        if (!Finite(axes[i]) || std::abs(dot(axes[i], axes[i]) - 1.f) > 1e-4f)
+            return false;
+    return std::abs(determinant(axes)) > 1e-6f;
+}
+
+float3 FProbeGrid::FaceDistances() const
+{
+    auto normals = transpose(inverse(axes));
+    return 1.f / float3(length(normals[0]), length(normals[1]), length(normals[2]));
+}
+
+std::array<float3, 8> FProbeGrid::Corners() const
+{
+    std::array<float3, 8> corners;
+    for (int i = 0; i < 8; ++i)
+        corners[i] = axes * float3(i & 1 ? upper.x : lower.x, i & 2 ? upper.y : lower.y, i & 4 ? upper.z : lower.z);
+    return corners;
+}
+
 void FProbeGrid::SetSpacing(float meters)
 {
     if (!std::isfinite(meters) || meters <= 0)
@@ -58,13 +80,20 @@ void FProbeGrid::SetSpacing(float meters)
     }
     for (int i = 0; i < 3; ++i)
     {
-        float count = std::ceil((upper[i] - lower[i]) / meters);
+        float intervals = (upper[i] - lower[i]) / meters;
+        // Rotation and basis conversion can put an integer extent a few ULPs above a cell boundary.
+        float nearest = std::round(intervals);
+        if (std::abs(intervals - nearest) <= 4.f * std::numeric_limits<float>::epsilon() * intervals)
+            intervals = nearest;
+        float count = std::ceil(intervals);
         counts[i] = std::isfinite(count) && count <= maxProbes ? uint32_t(std::max(2.f, count)) : 0;
     }
 }
 
 uint32_t FProbeGrid::Size() const
 {
+    if (!ValidAxes())
+        return 0;
     uint32_t size = 1;
     for (int i = 0; i < 3; ++i)
     {
@@ -100,12 +129,13 @@ size_t FProbeVolume::StorageBytes() const
 bool FProbeVolume::Valid() const
 {
     size_t n = probes.size();
-    if (!grid.Size() || n < grid.Size() || n > maxProbes ||
-        StorageBytes() > maxBytes - sizeof(Header) - sizeof(Extension))
+    const uint32_t base = grid.Size();
+    if (!base || n < base || n > maxProbes || StorageBytes() > maxBytes - sizeof(Header) ||
+        (bakeOptions & 0xe00000c0u) || (bakeOptions >> 8) > maxProbes)
         return false;
     if (visibility.empty())
     {
-        if (n != grid.Size() || !cells.empty() || !children.empty() || !bricks.empty())
+        if (n != base || !cells.empty() || !children.empty() || !bricks.empty())
             return false;
     }
     else
@@ -125,9 +155,10 @@ bool FProbeVolume::Valid() const
             for (auto i : b.index)
                 if (i >= n)
                     return false;
+        const mat3 worldToGrid = inverse(grid.axes);
         for (auto& v : visibility)
             if (!Finite(v.offset) || !std::isfinite(v.range) || v.range < 0 ||
-                any(greaterThan(abs(v.offset), grid.upper - grid.lower)))
+                any(greaterThan(abs(worldToGrid * v.offset), grid.upper - grid.lower)))
                 return false;
     }
     for (auto& p : probes)
@@ -161,20 +192,13 @@ bool EncodeProbeVolume(FProbeVolume const& v, Vector<unsigned char>& bytes)
 {
     if (!v.Valid())
         return false;
-    Header h{magic, (v.bakeOptions & 8u) ? 3u : 2u, uint32_t(v.probes.size()), v.grid, 0};
-    Extension x{v.sourceHash,
-                (!v.visibility.empty() ? 1u : 0u) | (!v.transfer.empty() ? 2u : 0u) | (!v.sun.empty() ? 4u : 0u),
-                uint32_t(v.bricks.size()),
-                v.paths,
-                v.bounces,
-                v.sunCenter,
-                v.sunTangent,
-                v.sunHalfArc,
-                v.bakeOptions};
-    bytes.resize(sizeof(h) + sizeof(x) + v.StorageBytes());
+    uint32_t flags = (v.visibility.empty() ? 0u : HasVisibility) | (v.transfer.empty() ? 0u : HasTransfer) |
+        (v.sun.empty() ? 0u : HasSun);
+    Header h{magic, formatVersion, v.sourceHash, v.grid, uint32_t(v.probes.size()), uint32_t(v.bricks.size()),
+             uint32_t(v.children.size()), flags, v.paths, v.bounces, v.bakeOptions, v.sunCenter, v.sunTangent,
+             v.sunHalfArc, 0};
+    bytes.resize(sizeof(h) + v.StorageBytes());
     auto* dst = bytes.data() + sizeof(h);
-    std::memcpy(dst, &x, sizeof(x));
-    dst += sizeof(x);
     auto put = [&](auto const& a)
     {
         if (a.empty())
@@ -185,11 +209,11 @@ bool EncodeProbeVolume(FProbeVolume const& v, Vector<unsigned char>& bytes)
     };
     put(v.probes);
     put(v.cells);
+    put(v.children);
     put(v.bricks);
     put(v.visibility);
     put(v.transfer);
     put(v.sun);
-    put(v.children);
     h.checksum = Checksum(h, bytes);
     std::memcpy(bytes.data(), &h, sizeof(h));
     return true;
@@ -201,30 +225,23 @@ bool DecodeProbeVolume(Span<const unsigned char> bytes, FProbeVolume& volume)
     if (bytes.size() < sizeof(h) || bytes.size() > maxBytes)
         return false;
     std::memcpy(&h, bytes.data(), sizeof(h));
-    if (h.tag != magic || (h.version < 1 || h.version > 3) || !h.grid.Size() || h.count < h.grid.Size() ||
-        h.count > maxProbes || h.checksum != Checksum(h, bytes))
+    if (h.tag != magic || h.version != formatVersion)
+        return false;
+    const uint32_t base = h.grid.Size();
+    if (!base || h.probeCount < base || h.probeCount > maxProbes ||
+        (h.flags & ~(HasVisibility | HasTransfer | HasSun)) || h.childCount > 27u * CellCount(h.grid) ||
+        h.brickCount > CellCount(h.grid) + h.childCount || h.checksum != Checksum(h, bytes))
         return false;
     FProbeVolume v;
     v.grid = h.grid;
+    v.sourceHash = h.sourceHash;
+    v.paths = h.paths;
+    v.bounces = h.bounces;
+    v.bakeOptions = h.bakeOptions;
+    v.sunCenter = h.sunCenter;
+    v.sunTangent = h.sunTangent;
+    v.sunHalfArc = h.sunHalfArc;
     size_t offset = sizeof(h);
-    Extension x{};
-    if (h.version >= 2)
-    {
-        if (bytes.size() - offset < sizeof(x))
-            return false;
-        std::memcpy(&x, bytes.data() + offset, sizeof(x));
-        offset += sizeof(x);
-        if ((x.flags & ~7u) || (x.options & 0xe00000c0u) || (x.options >> 8) > maxProbes ||
-            bool(x.options & 8u) != (h.version == 3) || x.brickCount > CellCount(h.grid) * (h.version == 3 ? 28u : 1u))
-            return false;
-        v.sunCenter = x.center;
-        v.sunTangent = x.tangent;
-        v.sunHalfArc = x.halfArc;
-        v.bakeOptions = x.options;
-        v.sourceHash = x.sourceHash;
-        v.paths = x.paths;
-        v.bounces = x.bounces;
-    }
     auto take = [&](auto& a, size_t n)
     {
         if (n > (bytes.size() - offset) / sizeof(a[0]))
@@ -237,10 +254,11 @@ bool DecodeProbeVolume(Span<const unsigned char> bytes, FProbeVolume& volume)
         }
         return true;
     };
-    if (!take(v.probes, h.count) || !take(v.cells, (x.flags & 1) ? CellCount(h.grid) : 0) ||
-        !take(v.bricks, x.brickCount) || !take(v.visibility, (x.flags & 1) ? h.count : 0) ||
-        !take(v.transfer, (x.flags & 2) ? h.count : 0) || !take(v.sun, (x.flags & 4) ? h.count : 0) ||
-        (h.version == 3 && !take(v.children, (bytes.size() - offset) / 4)) || offset != bytes.size() || !v.Valid())
+    if (!take(v.probes, h.probeCount) || !take(v.cells, (h.flags & HasVisibility) ? CellCount(h.grid) : 0) ||
+        !take(v.children, h.childCount) || !take(v.bricks, h.brickCount) ||
+        !take(v.visibility, (h.flags & HasVisibility) ? h.probeCount : 0) ||
+        !take(v.transfer, (h.flags & HasTransfer) ? h.probeCount : 0) ||
+        !take(v.sun, (h.flags & HasSun) ? h.probeCount : 0) || offset != bytes.size() || !v.Valid())
         return false;
     volume = std::move(v);
     return true;

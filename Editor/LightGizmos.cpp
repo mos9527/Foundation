@@ -340,19 +340,11 @@ namespace Editor
             {
                 if (region.node < 0 || !scene->ProbeVisible(region))
                     continue;
-                auto grid = scene->ProbeWorldGrid(region);
-                for (int axis = 0; axis < 3; ++axis)
-                    for (int k = 0; k < 4; ++k)
-                    {
-                        float3 p = grid.lower;
-                        for (int j = 0; j < 2; ++j)
-                            if (k & (1 << j))
-                                p[(axis + j + 1) % 3] = grid.upper[(axis + j + 1) % 3];
-                        auto q = p;
-                        q[axis] = grid.upper[axis];
-                        drawEdge(float3(view.ubo.view * float4(p, 1)), float3(view.ubo.view * float4(q, 1)),
-                                 distance(.5f * (p + q), float3(view.ubo.camPosition)), region.node, false, false);
-                    }
+                scene->ProbeWorldGrid(region).ForEachEdge([&](float3 p, float3 q)
+                {
+                    drawEdge(float3(view.ubo.view * float4(p, 1)), float3(view.ubo.view * float4(q, 1)),
+                             distance(.5f * (p + q), float3(view.ubo.camPosition)), region.node, false, false);
+                });
             }
         if (showVolumes)
             for (auto const& volume : scene->volumes)

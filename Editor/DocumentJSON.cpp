@@ -368,6 +368,9 @@ namespace Editor
                              {"surfaceCache", region.surfaceCache},
                              {"lightSampler", region.lightSamplerMode == LightSampler::BVH ? "bvh" : "uniform"},
                              {"sunHalfArc", region.sunHalfArc}};
+                if (g.axes != mat3(1))
+                    for (int i = 0; i < 3; ++i)
+                        item["axes"].push_back({g.axes[i].x, g.axes[i].y, g.axes[i].z});
                 if (region.node >= 0)
                     item["nodeID"] = scene.nodes[region.node].documentID;
                 if (region.field)
@@ -534,7 +537,12 @@ namespace Editor
                             a.grid.lower[i] = item.at("lower").at(i);
                             a.grid.upper[i] = item.at("upper").at(i);
                             a.grid.counts[i] = item.at("counts").at(i);
+                            if (item.contains("axes"))
+                                for (int j = 0; j < 3; ++j)
+                                    a.grid.axes[i][j] = item.at("axes").at(i).at(j);
                         }
+                        if (!a.grid.ValidAxes())
+                            throw std::runtime_error("invalid probe axes");
                         a.priority = item.at("priority");
                         a.blend = item.at("blend");
                         a.spacing = item.at("spacing");

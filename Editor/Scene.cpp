@@ -814,23 +814,13 @@ namespace Editor
         return -1;
     }
 
-    bool SceneData::ProbeOnly(int node) const
-    {
-        if (ProbeIndex(node) < 0)
-            return false;
-        auto owned = [node](auto& item) { return item.node == node; };
-        return !nodes[node].joint && std::ranges::none_of(instances, owned) && std::ranges::none_of(lights, owned) &&
-            std::ranges::none_of(cameras, owned) && std::ranges::none_of(volumes, owned) &&
-            std::ranges::none_of(components, [&](auto& c) { return c.owner == nodes[node].documentID; }) &&
-            std::ranges::none_of(order, [&](int i) { return nodes[i].parent == node; });
-    }
-
     void SceneData::CreateProbeOwner(ProbeRegion& region)
     {
         // Preserve the exact world bounds of existing bakes. The node pivot is
         // the box center, so scaling and the standard transform handles use it.
         region.node = int(nodes.size());
-        nodes.push_back({.name = region.name, .origin = .5f * (region.grid.lower + region.grid.upper)});
+        const float3 center = region.grid.axes * (.5f * (region.grid.lower + region.grid.upper));
+        nodes.push_back({.name = region.name, .origin = center});
         order.push_back(region.node);
     }
 
@@ -844,34 +834,40 @@ namespace Editor
         return region.node < 0 || nodes[region.node].visible;
     }
 
-    // Use authored transforms so preview playback cannot move the bake or change
-    // its cook key. A parent can move the child's pivot, but the axes stay world aligned.
-    static void ProbePlacement(SceneData const& scene, int node, float3& offset, float3& scale)
+    // Preview playback must not move the bake or change its cook key.
+    static mat4 ProbePlacement(SceneData const& scene, int node)
     {
-        offset = float3(0);
-        scale = float3(1);
-        if (node < 0)
-            return;
-        auto& owner = scene.nodes[node];
-        auto pivot = owner.origin;
-        auto center = float3(owner.rest.Matrix() * float4(pivot, 1));
-        scale = abs(owner.rest.scale);
-        for (int i = owner.parent; i >= 0; i = scene.nodes[i].parent)
+        mat4 world(1);
+        for (int i = node; i >= 0; i = scene.nodes[i].parent)
+            world = scene.nodes[i].rest.Matrix() * world;
+        return world;
+    }
+
+    static float3 AxisLengths(mat3 const& basis)
+    {
+        return {length(basis[0]), length(basis[1]), length(basis[2])};
+    }
+
+    static FProbeGrid TransformGrid(FProbeGrid grid, mat4 const& transform)
+    {
+        if (transform == mat4(1))
+            return grid;
+        const mat3 basis = mat3(transform) * grid.axes;
+        const float3 scale = AxisLengths(basis);
+        for (int i = 0; i < 3; ++i)
+            grid.axes[i] = scale[i] > 0 ? basis[i] / scale[i] : float3(0);
+        if (grid.ValidAxes())
         {
-            auto& parent = scene.nodes[i];
-            center = float3(parent.rest.Matrix() * float4(center, 1));
-            scale *= abs(parent.rest.scale);
+            const float3 offset = inverse(grid.axes) * float3(transform[3]);
+            grid.lower = grid.lower * scale + offset;
+            grid.upper = grid.upper * scale + offset;
         }
-        offset = center - scale * pivot;
+        return grid;
     }
 
     FProbeGrid SceneData::ProbeWorldGrid(ProbeRegion const& region) const
     {
-        auto grid = region.grid;
-        float3 offset, scale;
-        ProbePlacement(*this, region.node, offset, scale);
-        grid.lower = offset + grid.lower * scale;
-        grid.upper = offset + grid.upper * scale;
+        auto grid = TransformGrid(region.grid, ProbePlacement(*this, region.node));
         if (region.spacing > 0)
             grid.SetSpacing(region.spacing);
         return grid;
@@ -879,12 +875,25 @@ namespace Editor
 
     bool SceneData::SetProbeWorldGrid(ProbeRegion& region, FProbeGrid grid) const
     {
-        float3 offset, scale;
-        ProbePlacement(*this, region.node, offset, scale);
-        if (any(lessThan(scale, float3(1e-7f))))
+        const mat4 world = ProbePlacement(*this, region.node);
+        const auto current = TransformGrid(region.grid, world);
+        if (!current.ValidAxes() || !grid.ValidAxes())
             return false;
-        grid.lower = (grid.lower - offset) / scale;
-        grid.upper = (grid.upper - offset) / scale;
+        if (grid.axes == current.axes)
+        {
+            // Resizing keeps the authored basis exactly, including through repeated face drags.
+            const float3 offset = inverse(grid.axes) * float3(world[3]);
+            const float3 scale = AxisLengths(mat3(world) * region.grid.axes);
+            grid.lower = (grid.lower - offset) / scale;
+            grid.upper = (grid.upper - offset) / scale;
+            grid.axes = region.grid.axes;
+        }
+        else
+        {
+            grid = TransformGrid(grid, inverse(world));
+            if (!grid.ValidAxes())
+                return false;
+        }
         region.grid = grid;
         region.UpdateGrid();
         return true;
@@ -896,8 +905,9 @@ namespace Editor
             return false;
         auto grid = ProbeWorldGrid(region);
         auto& baked = region.field->grid;
-        return grid.counts == baked.counts && all(lessThanEqual(abs(grid.lower - baked.lower), float3(1e-5f))) &&
-            all(lessThanEqual(abs(grid.upper - baked.upper), float3(1e-5f)));
+        auto near = [](float3 a, float3 b) { return all(lessThanEqual(abs(a - b), float3(1e-5f))); };
+        return grid.counts == baked.counts && near(grid.lower, baked.lower) && near(grid.upper, baked.upper) &&
+            near(grid.axes[0], baked.axes[0]) && near(grid.axes[1], baked.axes[1]) && near(grid.axes[2], baked.axes[2]);
     }
 
     void ProbeRegion::Adopt(FProbeVolume const& v)

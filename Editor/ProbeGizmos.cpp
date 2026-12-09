@@ -193,6 +193,8 @@ namespace Editor
             const float3 step = (grid.upper - grid.lower) / float3(n);
             const float3 first = grid.lower + .5f * step;
             const float3 eye(view.ubo.camPosition);
+            const float3 gridEye = inverse(grid.axes) * eye;
+            const float3 gridRadius = distance / grid.FaceDistances();
             const float limit = distance * distance;
             const auto vp = view.ubo.proj * view.ubo.view;
             const bool matrix = IsMatrixProjection(view.ubo.cameraProjection);
@@ -203,6 +205,7 @@ namespace Editor
             auto marker = [&](uint32_t id, float3 origin)
             {
                 auto* v = field.visibility.empty() ? nullptr : &field.visibility[id];
+                origin = grid.axes * origin;
                 float3 p = v ? origin + v->offset : origin;
                 if (dot(p - eye, p - eye) > limit)
                     return;
@@ -223,7 +226,10 @@ namespace Editor
             {
                 auto end = p;
                 end[axis] += step[axis] * scale;
-                float3 d = clamp(eye, p, end) - eye;
+                p = grid.axes * p;
+                end = grid.axes * end;
+                auto segment = end - p;
+                float3 d = p + segment * clamp(dot(eye - p, segment) / dot(segment, segment), 0.f, 1.f) - eye;
                 if (dot(d, d) > limit)
                     return;
                 if (matrix)
@@ -240,13 +246,13 @@ namespace Editor
                 return field.cells.empty() ? ~0u : field.cells[c.x + cells.x * (c.y + cells.y * c.z)];
             };
             // Include the preceding cell and the baker's relocation margin along each axis.
-            auto bound = [&](float d)
+            auto bound = [&](float3 d)
             {
-                return uint3(clamp(floor((eye + d - first) / step), float3(0), float3(cells)));
+                return uint3(clamp(floor((gridEye + d - first) / step), float3(0), float3(cells)));
             };
-            uint3 lo = bound(-distance);
+            uint3 lo = bound(-gridRadius);
             lo -= min(lo, uint3(1));
-            uint3 hi = min(bound(distance) + 2u, cells);
+            uint3 hi = min(bound(gridRadius) + 2u, cells);
             for (uint32_t z = lo.z; z <= hi.z; ++z)
             for (uint32_t y = lo.y; y <= hi.y; ++y)
             for (uint32_t x = lo.x; x <= hi.x; ++x)
@@ -437,42 +443,26 @@ namespace Editor
         if (!bounds)
             return captured;
 
+        auto drawBounds = [&](FProbeGrid const& box, ImU32 color)
+        {
+            box.ForEachEdge([&](float3 p, float3 q) { view.lightGizmos.push_back({p, q, color, {}}); });
+        };
         for (auto& other : scene->probeRegions)
         {
             if (!showProbeBounds || &other == &region || !scene->ProbeVisible(other))
                 continue;
-            auto otherGrid = scene->ProbeWorldGrid(other);
-            for (int axis = 0; axis < 3; ++axis)
-                for (int k = 0; k < 4; ++k)
-                {
-                    auto p = otherGrid.lower;
-                    for (int j = 0; j < 2; ++j)
-                        if (k & (1 << j))
-                            p[(axis + j + 1) % 3] = otherGrid.upper[(axis + j + 1) % 3];
-                    auto q = p;
-                    q[axis] = otherGrid.upper[axis];
-                    view.lightGizmos.push_back({p, q, IM_COL32(128, 188, 226, 105), {}});
-                }
+            drawBounds(scene->ProbeWorldGrid(other), IM_COL32(128, 188, 226, 105));
         }
-        if (!scene->ProbeVisible(region) || any(lessThanEqual(grid.upper, grid.lower)))
+        if (!scene->ProbeVisible(region) || !grid.ValidAxes() || any(lessThanEqual(grid.upper, grid.lower)))
+            return captured;
+        drawBounds(grid, IM_COL32(80, 248, 200, 240));
+        if (!editable)
             return captured;
         auto* draw = ImGui::GetWindowDrawList();
-        auto vp = view.ubo.proj * view.ubo.view;
+        auto vp = view.ubo.proj * view.ubo.view * mat4(grid.axes);
         float2 halfSize{.5f * size.x, -.5f * size.y};
         for (int axis = 0; axis < 3; ++axis)
         {
-            int b = (axis + 1) % 3, c = (axis + 2) % 3;
-            for (int k = 0; k < 4; ++k)
-            {
-                auto p = grid.lower;
-                if (k & 1) p[b] = grid.upper[b];
-                if (k & 2) p[c] = grid.upper[c];
-                auto q = p;
-                q[axis] = grid.upper[axis];
-                view.lightGizmos.push_back({p, q, IM_COL32(80, 248, 200, 240), {}});
-            }
-            if (!editable)
-                continue;
             for (int side = 0; side < 2; ++side)
             {
                 int face = axis * 2 + side;

@@ -30,6 +30,17 @@ RaytracingAccelerationStructure probeTLAS;
 uint Word(uint i) { return GSLoad<uint>(spatial, i); }
 uint Linear(uint3 p, uint3 n) { return p.x+n.x*(p.y+n.y*p.z); }
 
+float3 ProbeGridPosition(GSProbeVolume v, float3 world)
+{
+    float3 d = world - v.origin;
+    return float3(dot(v.dual[0].xyz,d),dot(v.dual[1].xyz,d),dot(v.dual[2].xyz,d));
+}
+
+float3 ProbeWorldPosition(GSProbeVolume v, float3 local)
+{
+    return v.origin + local.x*v.axes[0] + local.y*v.axes[1] + local.z*v.axes[2];
+}
+
 float2 Moment(uint start, int2 ij)
 {
     // Reflect the bilinear taps over the octahedron's folded edges.
@@ -122,9 +133,10 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
             result.valid += weight;
             float3 offset = asfloat(uint3(Word(start),Word(start+1),Word(start+2)));
             float3 q = float3(cell)+(fine ? subOrigin + float3(base+corner)/scale : float3(corner));
-            float3 origin = volume.lower + (q+.5)*step + offset;
+            float3 origin = ProbeWorldPosition(volume,(q+.5)*step) + offset;
             float3 delta = origin-p;
-            float spacing = min(step.x,min(step.y,step.z))/scale;
+            float3 faceSpacing = step * float3(volume.dual[0].w,volume.dual[1].w,volume.dual[2].w);
+            float spacing = min(faceSpacing.x,min(faceSpacing.y,faceSpacing.z))/scale;
             float facing = saturate(.5+.5*dot(delta,n)/max(length(delta),1e-5));
             float3 ray = p+n*(.065*spacing)-origin;
             weight *= (.02+.98*facing*facing)*Visibility(start+4,origin,ray,length(ray),range);
@@ -166,11 +178,11 @@ uint Child(GSProbeVolume v, uint3 dims, uint3 q)
     return Word(v.children + root*27 + Linear(q%3,uint3(3)));
 }
 
-float4 SampleVolume(GSProbeVolume volume, float3 p, float3 n, float skyBasis[9], out bool usable)
+float4 SampleVolume(GSProbeVolume volume, float3 gridPosition, float3 p, float3 n, float skyBasis[9], out bool usable)
 {
     uint3 size = uint3(volume.nx,volume.ny,volume.nz);
-    float3 step = (volume.upper-volume.lower)/float3(size);
-    float3 x = clamp((p-volume.lower)/step-.5,0,float3(size-1));
+    float3 step = volume.extent/float3(size);
+    float3 x = clamp(gridPosition/step-.5,0,float3(size-1));
     uint3 cell = min(uint3(x),size-2);
     float3 f = x-float3(cell);
     uint brick = ~0u;
@@ -278,16 +290,20 @@ void main(uint2 pixel : SV_DispatchThreadID)
         for (uint i = 0; i < globalParams.probeVolumes.count; ++i)
         {
             GSProbeVolume v = GSLoad<GSProbeVolume>(volumes, globalParams.probeVolumes.offset + i);
-            float3 edge = min(p-v.lower,v.upper-p);
+            float3 gridPosition = ProbeGridPosition(v,p);
+            float3 edge = min(gridPosition,v.extent-gridPosition);
             if (any(edge < 0)) continue;
             covered = true;
             bool usable;
-            float4 local = SampleVolume(v,p,n,skyBasis,usable);
+            float4 local = SampleVolume(v,gridPosition,p,n,skyBasis,usable);
             if (!usable && !diagnostic) continue;
             last = local;
             float weight = 1;
             if (!diagnostic && v.blendDistance > 0 && i+1 < globalParams.probeVolumes.count)
+            {
+                edge *= float3(v.dual[0].w,v.dual[1].w,v.dual[2].w);
                 weight = smoothstep(0,v.blendDistance,min(edge.x,min(edge.y,edge.z)));
+            }
             lighting += remaining * weight * local;
             remaining *= 1-weight;
             if (remaining <= 0) break;

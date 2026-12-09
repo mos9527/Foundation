@@ -44,7 +44,9 @@ The interactive HUD shows FPS, field size, bake or load time and placement stati
 
 Choose **Hierarchy → Add → Probe Volume** to place a box at the view pivot or under the selected parent. To attach one to an existing object, use **Object → Components → Add Component → Probe Volume**. Filter the hierarchy with `t:probe`, or click a box edge in the viewport. Press **F** to frame the selection.
 
-Use **Move (G)** and **Scale (Q)** to place the box. The **Probe Volume** section also gives you a precise offset, size and spacing. Bounds stay world-aligned, even on a rotated object. Hiding the owner turns off its field. Moving or resizing keeps the previous bake in place until you rebake.
+Use **Move (G)**, **Rotate (R)** and **Scale (Q)** to place the box. Its bounds and probe lattice follow the owner and its parents. The **Probe Volume** section also gives you a precise offset, size and spacing. Hiding the owner turns off its field. After changing the transform, rebake to update the lighting.
+
+Probe assets use FAPV v4. Rebake fields from earlier versions and recook scenes that embed them.
 
 Pause playback and open **Render → Diffuse probes…**. Fit or edit the bounds, choose a probe cap and select **Bake selected**. The current field remains active during a replacement bake. **Current bake** identifies the loaded field. Under **Next bake**, **Precompute Radiance Transfer (PRT)** defaults to on. Changing it takes effect when you bake again. For a moving sun, set a nonzero half arc and use one directional light. **Freeze** stores the currently resolved diffuse lighting and removes the transfer data, including specular sky visibility.
 

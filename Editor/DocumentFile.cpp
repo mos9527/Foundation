@@ -917,7 +917,7 @@ namespace Editor
                 if (!LoadProbeVolume(filename.c_str(), *probes) || !EncodeProbeVolume(*probes, encoded) ||
                     Format("probes-{:016x}.fapv",
                            FNV1a64CombineBytes(kFNV1a64OffsetBasis, encoded.data(), encoded.size())) != ref.file)
-                    issue = Format("Missing or damaged probe field {}. Rebake to replace it.", ref.file);
+                    issue = Format("Could not load probe field {}. Rebake to replace it.", ref.file);
                 else if (probes->sourceHash && decoded.ProbeSourceHash(*probes) != probes->sourceHash)
                     issue = Format("Probe volume '{}' is stale. Rebake after scene changes.", region.name);
                 if (!issue.empty())

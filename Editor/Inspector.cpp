@@ -1306,15 +1306,12 @@ namespace Editor
                                       : n.AtOrigin(w.game ? n.pose : n.rest, parentOrigin);
                 UI::Property("Position");
                 bool edited = ImGui::DragFloat3("##position", &transform.position.x, .015f, 0, 0, "%.2f");
-                if (!w.scene->ProbeOnly(selected))
+                UI::Property("Rotation");
+                float3 angles = degrees(eulerAngles(transform.rotation));
+                if (ImGui::DragFloat3("##rotation", &angles.x, .25f, 0, 0, "%.1f"))
                 {
-                    UI::Property("Rotation");
-                    float3 angles = degrees(eulerAngles(transform.rotation));
-                    if (ImGui::DragFloat3("##rotation", &angles.x, .25f, 0, 0, "%.1f"))
-                    {
-                        transform.rotation = quat(radians(angles));
-                        edited = true;
-                    }
+                    transform.rotation = quat(radians(angles));
+                    edited = true;
                 }
                 UI::Property("Scale");
                 ImGui::BeginDisabled(body);

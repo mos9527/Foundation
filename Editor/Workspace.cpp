@@ -603,8 +603,7 @@ namespace Editor
                     DeleteSelected();
                 if (ImGui::IsKeyPressed(ImGuiKey_G))
                     operation = 0;
-                if (ImGui::IsKeyPressed(ImGuiKey_R) &&
-                    (!scene || selection.MultipleNodes() || !scene->ProbeOnly(selection.PrimaryNode())))
+                if (ImGui::IsKeyPressed(ImGuiKey_R))
                     operation = 1;
                 if (ImGui::IsKeyPressed(ImGuiKey_Q))
                     operation = 2;
@@ -1306,9 +1305,6 @@ namespace Editor
         bool overGizmo = DrawNavigation(i, p, avail) || draggingFocus;
         bool overFocusControl = false;
         const int selected = selection.PrimaryNode();
-        bool probeOnly = !selection.MultipleNodes() && scene->ProbeOnly(selected);
-        if (probeOnly && operation == 1)
-            operation = 0;
         auto camera = v.FocusGuideCamera(*scene, selected, editingLens);
         if (!camera && editingLens)
             camera = v.FocusGuideCamera(*scene, selected);
@@ -1367,9 +1363,7 @@ namespace Editor
             };
             tool(-1, PSI_SCREENSHOT, "Select");
             tool(0, PSI_MOVE, "Move (G) - hold Ctrl for 1-unit steps");
-            ImGui::BeginDisabled(probeOnly);
             tool(1, PSI_UNDO, "Rotate (R) - hold Ctrl for 15-degree steps");
-            ImGui::EndDisabled();
             tool(2, PSI_RESIZE_FULL, "Scale (Q) - hold Ctrl for 0.1 steps");
             ImGui::SetCursorScreenPos(resume);
         }

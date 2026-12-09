@@ -283,23 +283,39 @@ namespace
         region.spacing = 1;
         auto grid = scene.ProbeWorldGrid(region);
         CHECK(grid.lower == float3(5, -2, 0) && grid.upper == float3(9, 6, 6) && grid.counts == uint3(4, 8, 6));
+        auto baked = std::make_shared<FProbeVolume>();
+        baked->grid = grid;
+        region.field = baked;
+        CHECK(scene.ProbeGridMatches(region));
         scene.nodes[1].rest.rotation = angleAxis(.72f, float3(0, 1, 0));
-        CHECK(scene.ProbeWorldGrid(region) == grid);
+        scene.nodes[0].rest.rotation = angleAxis(.38f, float3(0, 0, 1));
+        CHECK(!scene.ProbeGridMatches(region));
+        auto rotated = scene.ProbeWorldGrid(region);
+        const mat4 world = scene.nodes[0].rest.Matrix() * scene.nodes[1].rest.Matrix();
+        auto expected = FSerializedBounds::Empty();
+        auto localCorners = region.grid.Corners(), worldCorners = rotated.Corners();
+        for (int corner = 0; corner < 8; ++corner)
+        {
+            float3 p = world * float4(localCorners[corner], 1);
+            CHECK(distance(worldCorners[corner], p) < 1e-5f);
+            expected += p;
+        }
         HierarchySelection selection;
         selection.Replace({HierarchyRow::Node, 1});
         auto bounds = selection.FrameBounds(scene);
-        CHECK(bounds.min == grid.lower && bounds.max == grid.upper);
-        grid.upper.y += 2;
-        CHECK(scene.SetProbeWorldGrid(region, grid) && scene.ProbeWorldGrid(region).upper == grid.upper);
-        CHECK(scene.ProbeWorldGrid(region).counts == uint3(4, 10, 6));
+        CHECK(distance(bounds.min, expected.min) < 1e-5f && distance(bounds.max, expected.max) < 1e-5f);
+        rotated.upper.y += 2;
+        CHECK(scene.SetProbeWorldGrid(region, rotated) && region.grid.axes == mat3(1));
+        rotated = scene.ProbeWorldGrid(region);
+        CHECK(std::abs(region.grid.upper.y - 3.f) < 1e-5f && rotated.counts.y == 10);
         DocumentHistory h;
         h.Reset(scene);
         scene.nodes[1].rest.position.x += 2;
         scene.nodes[1].visible = false;
-        CHECK(!scene.ProbeVisible(region) && scene.ProbeWorldGrid(region).lower.x == 9);
+        CHECK(!scene.ProbeVisible(region) && scene.ProbeWorldGrid(region).lower != rotated.lower);
         CHECK(h.Commit(scene, "Move probe", Fields(Section::Nodes)));
         CHECK(ApplyPropertyEdit(scene, *h.Step(false), false));
-        CHECK(scene.ProbeVisible(region) && scene.ProbeWorldGrid(region).lower == grid.lower);
+        CHECK(scene.ProbeVisible(region) && scene.ProbeWorldGrid(region) == rotated);
         Vector<GeometryHandle> geometry(GLOBAL_ALLOC);
         Vector<TextureHandle> density(GLOBAL_ALLOC);
         int root = 0;
@@ -311,7 +327,7 @@ namespace
         field.grid = grid;
         field.spacing = 0;
         legacy.CreateProbeOwner(field);
-        CHECK(legacy.ProbeWorldGrid(field) == grid && legacy.ProbeOnly(field.node));
+        CHECK(legacy.ProbeWorldGrid(field) == grid);
         CHECK(legacy.nodes[field.node].RestAtOrigin(float3(0)).position == (grid.lower + grid.upper) * .5f);
     }
 
@@ -453,12 +469,19 @@ namespace
         scene.CreateProbeOwner(detail);
         scene.nodes[detail.node].rest.scale = {2, 1, 1};
         CHECK(scene.SetProbeWorldGrid(detail, probes->grid) && scene.ProbeGridMatches(detail));
+        scene.nodes[detail.node].rest.rotation = angleAxis(.61f, float3(0, 1, 0));
+        scene.nodes[detail.node].rest.position = {130, 205, -75};
+        auto rotated = std::make_shared<FProbeVolume>(*probes);
+        rotated->grid = scene.ProbeWorldGrid(detail);
+        rotated->sourceHash = scene.ProbeSourceHash(*rotated);
+        detail.field = rotated;
         const int probeNode = detail.node;
         auto& draft = scene.probeRegions[2];
         draft.name = "Unbaked";
         draft.surfaceCache = false;
         draft.lightSamplerMode = LightSampler::Uniform;
         draft.grid = {{-14.4f, -.4f, -14.4f}, {14.4f, 4.9f, 12.4f}};
+        draft.grid.axes = mat3_cast(angleAxis(.3f, float3(0, 1, 0)));
         draft.UpdateGrid();
         CHECK(draft.grid.counts == uint3(15, 3, 14) && draft.Depth() == 2);
         draft.minimumSpacing = .5f;

@@ -3,7 +3,7 @@
 #include <glm/gtc/packing.hpp>
 #include "Details.hpp"
 
-static_assert(sizeof(GSProbeVolume) == 68);
+static_assert(sizeof(GSProbeVolume) == 152);
 
 GPUScene::Result GPUScene::Upload(FProbeVolume const& source, ProbeVolumeHandle& handle)
 {
@@ -270,8 +270,14 @@ void GPUScene::Details::CommitProbes(GPUSceneTables const& tables, UpdateResult&
                 std::memcpy(data, a.data(), bytes);
                 return first;
             };
-            row = {g.lower, g.upper,         g.counts.x,       g.counts.y,           g.counts.z, {}, upload(v.children),
-                   0.f,     upload(v.cells), upload(v.bricks), upload(v.visibility), ~0u};
+            row = {g.axes * g.lower, g.upper - g.lower, g.counts.x, g.counts.y, g.counts.z, {}, upload(v.children),
+                   0.f, upload(v.cells), upload(v.bricks), upload(v.visibility), ~0u};
+            const mat3 dual = transpose(inverse(g.axes));
+            for (int a = 0; a < 3; ++a)
+            {
+                row.axes[a] = g.axes[a];
+                row.dual[a] = float4(dual[a], 1.f / length(dual[a]));
+            }
             // Sky visibility never changes when relighting. Keep the much larger bounce matrix on the CPU.
             if (!v.transfer.empty())
             {

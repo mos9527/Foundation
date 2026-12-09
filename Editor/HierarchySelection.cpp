@@ -51,8 +51,8 @@ namespace Editor
             if (region.node >= 0 && (all || selection.ContainsNode(region.node)))
             {
                 auto box = world ? scene.ProbeWorldGrid(region) : region.grid;
-                boxes[region.node] += box.lower;
-                boxes[region.node] += box.upper;
+                for (float3 corner : box.Corners())
+                    boxes[region.node] += corner;
             }
         return boxes;
     }

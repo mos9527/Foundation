@@ -1,6 +1,7 @@
 #pragma once
 #include <Core/Container.hpp>
 #include <Math/Math.hpp>
+#include <array>
 
 using namespace Foundation::Core;
 using namespace Foundation::Math;
@@ -15,6 +16,20 @@ struct FProbeGrid
 {
     float3 lower{}, upper{};
     uint3 counts{4};
+    // Bounds are in metres along these unit axes. A scaled parent can skew them.
+    // Multiplying a grid-space point by axes gives its world position.
+    mat3 axes{1};
+    [[nodiscard]] bool ValidAxes() const;
+    [[nodiscard]] float3 FaceDistances() const; // Perpendicular metres per unit along each axis.
+    [[nodiscard]] std::array<float3, 8> Corners() const;
+    void ForEachEdge(auto&& edge) const
+    {
+        auto corners = Corners();
+        for (int i = 0; i < 8; ++i)
+            for (int bit : {1, 2, 4})
+                if (!(i & bit))
+                    edge(corners[i], corners[i | bit]);
+    }
     [[nodiscard]] uint32_t Size() const;
     bool operator==(FProbeGrid const&) const = default;
     // Round up so the actual spacing never exceeds the requested world-space size.

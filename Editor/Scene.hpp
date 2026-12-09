@@ -212,7 +212,6 @@ namespace Editor
         std::vector<ProbeRegion> probeRegions;
         String probeIssue;
         int ProbeIndex(int node) const;
-        bool ProbeOnly(int node) const;
         void CreateProbeOwner(ProbeRegion& region);
         FProbeGrid ProbeWorldGrid(ProbeRegion const& region) const;
         bool SetProbeWorldGrid(ProbeRegion& region, FProbeGrid grid) const;
