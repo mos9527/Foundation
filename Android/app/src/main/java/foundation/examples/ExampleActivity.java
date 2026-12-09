@@ -53,8 +53,6 @@ public class ExampleActivity extends SDLActivity {
         String example = getIntent().getStringExtra("android.app.lib_name");
         if ("ExampleRenderer_Volume".equals(example))
             return new String[] { "--mode=raster" };
-        if ("ExampleRenderer_Probes".equals(example))
-            return new String[] { "--samples=128", "--no-surface-cache" };
         return super.getArguments();
     }
 
