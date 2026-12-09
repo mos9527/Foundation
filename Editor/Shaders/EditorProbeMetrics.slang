@@ -64,9 +64,9 @@ void main(uint2 pixel : SV_DispatchThreadID)
     {
         float3 n = unpackUnitOctahedralSnorm(RT1[pixel].xy * 2 - 1);
         float basis[9] = {};
-        bool usable;
-        metric = SampleVolume(v, gridPosition, p, n, basis, usable).x;
-        if (!usable) metric = -1;
+        float support;
+        float value = SampleVolume(v, gridPosition, p, n, basis, support).x;
+        metric = support > 0 ? value / support : -1;
     }
     ambient[pixel] = float4(ProbeHeat(metric),1);
 }

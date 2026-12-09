@@ -106,6 +106,11 @@ float ProbeSkyVisibility(uint start, float basis[9])
 // Interpolate sky occlusion with the same valid probes, edge transitions and
 // volume priorities as diffuse irradiance. Non-PRT fields contribute zero occlusion.
 struct Field { float4 lighting; float total; float valid; };
+
+// An unobstructed stencil retains at least the facing weight floor. Below it,
+// a nearly blocked or invalid stencil hands its missing weight to its parent.
+static const float kMinProbeWeight = .02;
+
 Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, float3 n,
                     uint3 cell, float3 f, uint brick, float3 subOrigin, float scale, float skyBasis[9])
 {
@@ -139,8 +144,8 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
             float spacing = min(faceSpacing.x,min(faceSpacing.y,faceSpacing.z))/scale;
             float facing = saturate(.5+.5*dot(delta,n)/max(length(delta),1e-5));
             float3 ray = p+n*(.065*spacing)-origin;
-            weight *= (.02+.98*facing*facing)*Visibility(start+4,origin,ray,length(ray),range);
-            if (weight < 1e-6) continue;
+            weight *= lerp(kMinProbeWeight,1,facing*facing)*Visibility(start+4,origin,ray,length(ray),range);
+            if (weight <= 0) continue;
         }
         else result.valid += weight;
 #ifdef PROBE_METRICS
@@ -164,21 +169,48 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
 #endif
         result.total += weight;
     }
-    result.lighting /= max(result.total,1e-6);
     result.lighting.rgb = max(result.lighting.rgb,0);
-    result.lighting.a = saturate(result.lighting.a);
+    result.lighting.a = clamp(result.lighting.a,0,result.total);
+    result.lighting /= max(result.total,kMinProbeWeight);
     return result;
 }
 
-// Lookup in the sparse second level, including across a parent face.
-uint Child(GSProbeVolume v, uint3 dims, uint3 q)
+// Distance to the nearest unrefined cell, in fine intervals. Include cells
+// touching an edge or corner so both sides of a shared face get the same fade.
+float BrickBlend(GSProbeVolume v, uint3 dims, uint3 cell, float3 f, bool nested)
 {
-    uint root = Word(v.cells + Linear(q/3,dims));
-    if (root == ~0u) return ~0u;
-    return Word(v.children + root*27 + Linear(q%3,uint3(3)));
+    float3 faceDistance = 3 * min(f, 1 - f);
+    int3 direction = select(f < .5, int3(-1), int3(1));
+    int3 bounds = int3(nested ? 3 * dims : dims);
+    float nearestSq = 1;
+    [unroll] for (uint i = 1; i < 8; ++i)
+    {
+        int3 axes = int3(i, i >> 1, i >> 2) & 1;
+        float3 d = float3(axes) * faceDistance;
+        float distanceSq = dot(d, d);
+        int3 q = int3(cell) + axes * direction;
+        if (distanceSq >= nearestSq || any(q < 0) || any(q >= bounds)) continue;
+        uint3 p = uint3(q);
+        uint brick = Word(v.cells + Linear(nested ? p / 3 : p, dims));
+        if (nested && brick != ~0u)
+            brick = Word(v.children + brick * 27 + Linear(p % 3, uint3(3)));
+        if (brick == ~0u) nearestSq = distanceSq;
+    }
+    return smoothstep(0, 1, sqrt(nearestSq));
 }
 
-float4 SampleVolume(GSProbeVolume volume, float3 gridPosition, float3 p, float3 n, float skyBasis[9], out bool usable)
+float AddLevel(inout Field result, Field level, float fraction)
+{
+    // SampleLevelSH already discounts lighting when its denominator hits the floor.
+    // Only the supported fraction displaces the coarser reconstruction.
+    float used = fraction * saturate(level.total / kMinProbeWeight);
+    result.lighting += fraction * level.lighting;
+    result.total += used * level.total;
+    result.valid += used * level.valid;
+    return used;
+}
+
+float4 SampleVolume(GSProbeVolume volume, float3 gridPosition, float3 p, float3 n, float skyBasis[9], out float support)
 {
     uint3 size = uint3(volume.nx,volume.ny,volume.nz);
     float3 step = volume.extent/float3(size);
@@ -188,73 +220,40 @@ float4 SampleVolume(GSProbeVolume volume, float3 gridPosition, float3 p, float3 
     uint brick = ~0u;
     uint3 dims = size-1;
     if (volume.cells != ~0u) brick = Word(volume.cells+Linear(cell,dims));
-    Field s = SampleLevelSH(volume,size,step,p,n,cell,f,brick,0,brick == ~0u ? 1 : 3,skyBasis);
+    Field s = {};
     uint child = ~0u;
-    if (brick != ~0u && volume.children != ~0u)
-    {
-        uint3 sub = min(uint3(3*f),uint3(2));
-        uint3 q = cell*3+sub;
-        child = Word(volume.children + brick*27 + Linear(sub,uint3(3)));
-        if (child != ~0u)
-        {
-            float3 local = 3*f-float3(sub);
-            Field detail = SampleLevelSH(volume,size,step,p,n,cell,local,child,float3(sub)/3,9,skyBasis);
-            float blend = 1;
-            [unroll] for (uint axis=0;axis<3;axis++)
-            {
-                uint3 a = q;
-                if (q[axis]>0 && local[axis]<1.0/3)
-                {
-                    a[axis]--;
-                    if (Child(volume,dims,a)==~0u) blend=min(blend,3*local[axis]);
-                }
-                a=q;
-                if (q[axis]+1<dims[axis]*3 && local[axis]>2.0/3)
-                {
-                    a[axis]++;
-                    if (Child(volume,dims,a)==~0u) blend=min(blend,3*(1-local[axis]));
-                }
-            }
-            if (detail.total>1e-5)
-            {
-                float weight = s.total>1e-5 ? smoothstep(0,1,blend) : 1;
-                s.lighting = lerp(s.lighting,detail.lighting,weight);
-                s.total = lerp(s.total,detail.total,weight);
-                s.valid = lerp(s.valid,detail.valid,weight);
-            }
-        }
-    }
+    support = 0;
     if (brick != ~0u)
     {
-        // Blend at a coarse/fine interface only. Fine neighbors share all 16 face samples.
-        float blend = 1;
-        [unroll] for (uint axis=0;axis<3;axis++)
+        float fineWeight = BrickBlend(volume,dims,cell,f,false);
+        if (volume.children != ~0u)
         {
-            uint3 a = cell;
-            if (cell[axis]>0 && f[axis]<1.0/3)
+            uint3 sub = min(uint3(3*f),uint3(2));
+            child = Word(volume.children + brick*27 + Linear(sub,uint3(3)));
+            if (child != ~0u && fineWeight > 0)
             {
-                a[axis]--;
-                if (Word(volume.cells+Linear(a,dims))==~0u) blend=min(blend,3*f[axis]);
-            }
-            a=cell;
-            if (cell[axis]+1<dims[axis] && f[axis]>2.0/3)
-            {
-                a[axis]++;
-                if (Word(volume.cells+Linear(a,dims))==~0u) blend=min(blend,3*(1-f[axis]));
+                float3 local = 3*f-float3(sub);
+                float weight = fineWeight * BrickBlend(volume,dims,cell*3+sub,local,true);
+                Field detail = SampleLevelSH(volume,size,step,p,n,cell,local,child,float3(sub)/3,9,skyBasis);
+                support = AddLevel(s,detail,weight);
+                fineWeight -= support;
             }
         }
-        if (s.total<1e-5) blend=0;
-        if (blend<1)
+        if (fineWeight > 0)
         {
-            Field coarse=SampleLevelSH(volume,size,step,p,n,cell,f,~0u,0,1,skyBasis);
-            if (coarse.total>1e-5)
-            {
-                s.lighting=lerp(coarse.lighting,s.lighting,smoothstep(0,1,blend));
-                if (s.total<1e-5) s.total=coarse.total;
-            }
+            Field fine = SampleLevelSH(volume,size,step,p,n,cell,f,brick,0,3,skyBasis);
+            support += AddLevel(s,fine,fineWeight);
         }
     }
-    usable = s.total > 0;
+    float remaining = 1 - support;
+    if (remaining > 0)
+    {
+        Field coarse = SampleLevelSH(volume,size,step,p,n,cell,f,~0u,0,1,skyBasis);
+        s.lighting += remaining * coarse.lighting;
+        s.total += remaining * coarse.total;
+        s.valid += remaining * coarse.valid;
+        support += remaining * saturate(coarse.total / kMinProbeWeight);
+    }
     if (display.mode==1 && child!=~0u) return float4(.18,1,.52,0);
     if (display.mode==1) return (brick==~0u ? float4(.1,.4,.95,0) : float4(1,.56,.12,0)) *
         (.7+.3*float((cell.x+cell.y+cell.z)&1));
@@ -283,7 +282,7 @@ void main(uint2 pixel : SV_DispatchThreadID)
             SkyBasis(reflect(-SurfaceToCamera(globalParams, p), n), RT0[pixel].a, skyBasis);
         // Front-to-back priority. Feather only where a lower-priority field
         // covers the same point. Outside overlaps preserve the full local signal.
-        float4 lighting = 0, last = 0;
+        float4 lighting = 0, edgeRemainder = 0;
         float remaining = 1;
         bool covered = false;
         bool diagnostic = display.mode >= 1 && display.mode <= 3;
@@ -294,23 +293,26 @@ void main(uint2 pixel : SV_DispatchThreadID)
             float3 edge = min(gridPosition,v.extent-gridPosition);
             if (any(edge < 0)) continue;
             covered = true;
-            bool usable;
-            float4 local = SampleVolume(v,gridPosition,p,n,skyBasis,usable);
-            if (!usable && !diagnostic) continue;
-            last = local;
+            float support;
+            float4 local = SampleVolume(v,gridPosition,p,n,skyBasis,support);
+            if (support <= 0 && !diagnostic) continue;
             float weight = 1;
             if (!diagnostic && v.blendDistance > 0 && i+1 < globalParams.probeVolumes.count)
             {
                 edge *= float3(v.dual[0].w,v.dual[1].w,v.dual[2].w);
                 weight = smoothstep(0,v.blendDistance,min(edge.x,min(edge.y,edge.z)));
             }
+            // Restore the feathered light in proportion to the coverage still
+            // missing from lower priorities. Local lighting already includes support.
+            support = diagnostic ? 1 : saturate(support);
+            edgeRemainder = (1-support) * edgeRemainder + remaining * (1-weight) * local;
             lighting += remaining * weight * local;
-            remaining *= 1-weight;
+            remaining *= 1-weight*support;
             if (remaining <= 0) break;
         }
         if (covered)
         {
-            lighting += remaining * last;
+            lighting += edgeRemainder;
             if (display.mode == 6)
             {
                 ambient[pixel] = float4(float3(1 - lighting.a), 1);

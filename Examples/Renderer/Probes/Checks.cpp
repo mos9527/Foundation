@@ -7,10 +7,10 @@
 
 namespace ProbeExample
 {
-    // The camera looks straight at the +Z face. V(w) = .5 + .3*w.z becomes .7
-    // after roughness-one filtering. Halfway through the blend to a static
-    // (unoccluded) volume, the expected specular sky visibility is .85.
-    static void CheckSkyVisibility(ExampleVulkanContext& ctx, GPUScene& gpu, int center, int offCenter)
+    struct ExpectedPixel { int x, y, value; };
+
+    // The camera looks straight at the cube's +Z face.
+    static void CheckSkyVisibility(ExampleVulkanContext& ctx, GPUScene& gpu, std::initializer_list<ExpectedPixel> samples)
     {
         auto* r = ctx.renderer.get();
         RendererConfig cfg{.viewFlags = {}, .probeDebug = 6, .renderExtent = {64, 64}};
@@ -28,8 +28,8 @@ namespace ProbeExample
         Examples_NewFrame(r);
         r->WaitForFrame();
         auto* pixels = r->DerefResource(readback).Get<RHIBuffer*>()->Map<unsigned char>();
-        CHECK(std::abs(int(pixels[4 * (32 * 64 + 32)]) - center) <= 2);
-        CHECK(std::abs(int(pixels[4 * (32 * 64 + 42)]) - offCenter) <= 2);
+        for (auto [x, y, expected] : samples)
+            CHECK(std::abs(int(pixels[4 * (y * 64 + x)]) - expected) <= 2);
         CHECK(pixels[0] == 255);
         Examples_ResetRenderer(ctx);
     }
@@ -157,7 +157,8 @@ namespace ProbeExample
         CHECK(gpu.Upload(directional, handle) == GPUScene::Result::Ready);
         blends[0] = 1;
         commit(true);
-        CheckSkyVisibility(ctx, gpu, 217, 217);
+        // V(w) = .5 + .3*w.z becomes .7 at roughness one, or .85 halfway to the open field.
+        CheckSkyVisibility(ctx, gpu, {{32, 32, 217}, {42, 32, 217}});
         // A narrow field across the cube's +Z face. Its first X layer is at world Z = .5.
         // The second layer is fully occluded and the off-center pixel is outside the oriented box.
         directional.grid = {{.4f, -1, -.125f}, {.8f, 1, .125f}, {2, 2, 2},
@@ -169,7 +170,59 @@ namespace ProbeExample
         CHECK(gpu.Upload(directional, handle) == GPUScene::Result::Ready);
         blends[0] = 0;
         commit(true);
-        CheckSkyVisibility(ctx, gpu, 179, 255);
+        CheckSkyVisibility(ctx, gpu, {{32, 32, 179}, {42, 32, 255}});
+        gpu.Retire(detail);
+        detail = {};
+        // Three refined bricks surround an unrefined quadrant at x=y=0. At z=.5
+        // all four center pixels should approach the open coarse field, including
+        // the pixel in the diagonally opposite brick with two refined face neighbors.
+        FProbeVolume corner;
+        corner.grid = {{-1.5f, -1.5f, -.5f}, {1.5f, 1.5f, 1.5f}, {3, 3, 2}};
+        const auto baseCount = corner.grid.Size();
+        corner.probes.resize(baseCount + 1);
+        corner.transfer.resize(baseCount + 1);
+        corner.visibility.resize(baseCount + 1);
+        for (uint32_t i = 0; i <= baseCount; ++i)
+        {
+            auto& vis = corner.visibility[i];
+            vis.range = 8;
+            std::fill_n(vis.moments, 64, ~0u);
+            if (i < baseCount)
+                corner.transfer[i].sky[0] = packHalf1x16(sqrt(4 * pi<float>()));
+        }
+        corner.cells = {~0u, 0, 1, 2};
+        corner.bricks.resize(3);
+        for (auto& brick : corner.bricks)
+            std::fill_n(brick.index, 64, baseCount); // Uniform closed sky in the refined field.
+        gpu.Retire(handle);
+        CHECK(gpu.Upload(corner, handle) == GPUScene::Result::Ready);
+        commit(true);
+        CheckSkyVisibility(ctx, gpu, {{31, 31, 254}, {32, 31, 254}, {31, 32, 254}, {32, 32, 254}});
+
+        // With all quadrants refined, nearly blocked fine probes carry only a
+        // small fraction of the signal. Their residual weight must not take over.
+        corner.cells[0] = 3;
+        corner.bricks.resize(4);
+        corner.bricks[3] = corner.bricks[0];
+        gpu.Retire(handle);
+        CHECK(gpu.Upload(corner, handle) == GPUScene::Result::Ready);
+        commit(true);
+        CheckSkyVisibility(ctx, gpu, {{32, 32, 0}});
+        std::fill_n(corner.visibility.back().moments, 64, 0u);
+        gpu.Retire(handle);
+        CHECK(gpu.Upload(corner, handle) == GPUScene::Result::Ready);
+        commit(true);
+        CheckSkyVisibility(ctx, gpu, {{32, 32, 254}});
+        // Once the base is also blocked, a usable lower-priority volume supplies the remainder.
+        for (auto& vis : corner.visibility)
+            std::fill_n(vis.moments, 64, 0u);
+        auto closed = a;
+        closed.transfer.resize(closed.probes.size());
+        gpu.Retire(handle);
+        CHECK(gpu.Upload(corner, handle) == GPUScene::Result::Ready);
+        CHECK(gpu.Upload(closed, detail) == GPUScene::Result::Ready);
+        commit(true);
+        CheckSkyVisibility(ctx, gpu, {{32, 32, 0}});
         gpu.Retire(detail);
         detail = {};
         gpu.Retire(handle);
