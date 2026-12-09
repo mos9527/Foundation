@@ -36,6 +36,9 @@ android {
                 targets(
                     "ExampleRenderer_JoltPhysics",
                     "ExampleRenderer_Dynamic",
+                    "ExampleRenderer_Gltf",
+                    "ExampleRenderer_Probes",
+                    "ExampleRenderer_Volume",
                     "Example_BindlessSimple",
                     "Example_DebugText",
                     "Example_SDF2D",

@@ -1,4 +1,5 @@
-// GPUScene fog from static baked frames or two CPU-updated 3D textures.
+// Explore volumetric fog using baked density frames and animated 3D textures.
+
 // --source=static|dynamic|mixed, --frame=0.5, --fps=4. --density-dds accepts a 3D DDS or
 // a directory of lexically ordered frames. Captures hold the requested frame while accumulating.
 // --nvdb=file-or-directory bakes float density on the CPU. --grid selects a grid, --bake-res caps the longest axis.

@@ -14,6 +14,10 @@ target_include_directories(Example_Renderer PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 add_example(ExampleRenderer_Gltf "Gltf.cpp")
 target_link_libraries(ExampleRenderer_Gltf PRIVATE Example_Renderer)
 add_dependencies(ExampleRenderer_Gltf Foundation_Shaders Shader_PostprocessBasic)
+if(ANDROID)
+    configure_file("${FOUNDATION_ROOT_DIR}/Editor/Manual/Examples/Marble/Assets/Course.glb"
+                   "${ASSET_BUILD_DIR}/Course.glb" COPYONLY)
+endif()
 
 add_example(ExampleRenderer_Probes "Probes.cpp")
 target_sources(ExampleRenderer_Probes PRIVATE Probes/Rooms.cpp Probes/Preview.cpp Probes/Checks.cpp)

@@ -1,4 +1,6 @@
-// Minimal rest-pose glTF viewer. Usage: ExampleRenderer_Gltf model.glb [--frames=N]
+// Explore a glTF scene in its rest pose with an orbit camera.
+
+// Usage: ExampleRenderer_Gltf model.glb [--frames=N]
 #include <Asset/Importer/Curve.hpp>
 #include <Asset/Importer/Gltf.hpp>
 #include <Asset/Importer/Mesh.hpp>
@@ -142,18 +144,13 @@ namespace
 
 int main(int argc, char** argv)
 {
+#if !defined(__ANDROID__)
     if (argc < 2)
     {
         std::fprintf(stderr, "Usage: ExampleRenderer_Gltf model.gltf [--frames=N]\n");
         return 1;
     }
-    Asset::FImportedScene scene;
-    String error;
-    if (!Asset::ImportGltf(argv[1], scene, error) || scene.instances.empty())
-    {
-        std::fprintf(stderr, "Could not load geometry from %s. %s\n", argv[1], error.c_str());
-        return 1;
-    }
+#endif
     argh::parser args(argc, argv);
     int frames = -1;
     args("frames", -1) >> frames;
@@ -161,7 +158,14 @@ int main(int argc, char** argv)
         SDL_CreateWindow(FOUNDATION_APPLICATION_TITLE("glTF viewer"), 960, 640, Examples_SDLWindowFlagsVulkan);
     CHECK(window);
     auto ctx = Examples_InitVulkan(window, argc, argv);
-    bool ok = Show(scene, window, ctx, frames);
+    String path = argc > 1 ? String(argv[1]) : ctx.app->ResolveRelativePathBase("Data/Assets/Course.glb");
+    Asset::FImportedScene scene;
+    String error;
+    bool ok = Asset::ImportGltf(path.c_str(), scene, error) && !scene.instances.empty();
+    if (ok)
+        ok = Show(scene, window, ctx, frames);
+    else
+        std::fprintf(stderr, "Could not load geometry from %s. %s\n", path.c_str(), error.c_str());
     Examples_DestroyVulkan(window, ctx);
     return ok ? 0 : 1;
 }

@@ -1,3 +1,5 @@
+// Explore baked diffuse lighting in a series of rooms with a moving sphere.
+
 // Bake with --save=rooms.fapv, then run with --load=rooms.fapv --no-rt.
 #define SDL_MAIN_HANDLED
 #define FOUNDATION_EXAMPLES_IMPLEMENTATION
