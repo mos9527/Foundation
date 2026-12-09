@@ -4,7 +4,6 @@ import IBindless;
 import IFlags;
 import IMath;
 import IBxDF;
-import ISceneRay;
 #include "IRasterGrid.slang"
 #include "RasterAmbient.h"
 
@@ -20,13 +19,7 @@ public Texture2D<float4> ambientOcclusion;
 public ByteAddressBuffer lights;
 public Texture2D<float4> baseDiffuse;
 
-public RaytracingAccelerationStructure scene;
-public ByteAddressBuffer instances;
-public ByteAddressBuffer materials;
-public ByteAddressBuffer staticPrimitives;
-public ByteAddressBuffer dynamicPrimitives;
 public Texture2D<uint> instanceID;
-public SamplerState materialSampler;
 
 public float3 ScreenDiffuseAlbedo(float4 baseRoughness, float4 normalMetallic)
 {
@@ -99,39 +92,4 @@ public float3 SurfaceDiffuse(int3 tap, Texture2D<float4> directDiffuse, bool sep
             diffuse += directDiffuse[sample].rgb;
     }
     return diffuse;
-}
-
-public bool TraceVisibleSurface(uint2 sourcePixel, float3 p, float3 n, float3 direction, float bias, float maxDistance,
-                                float depthTolerance, float screenFade, out SceneRayHit hit, out ScreenHit screen)
-{
-    RayDesc ray;
-    ray.Origin = OffsetRay(p + n * bias, n);
-    ray.Direction = direction;
-    ray.TMin = EPS_TMin;
-    ray.TMax = maxDistance;
-    hit = TraceSceneClosest(scene, ray, globalParams, instances, materials,
-                            staticPrimitives, dynamicPrimitives, materialSampler, sourcePixel);
-    return ProjectVisibleSceneHit(hit, direction, sourcePixel, globalParams, instanceID, screenHiZ, RT1,
-                                  depthTolerance, screenFade, screen);
-}
-
-public float4 TraceDiffuse(RasterDiffuseSettings settings, uint2 pixel, float3 p, float3 n, float3 ambient,
-                           Texture2D<float4> directDiffuse, bool separateDirect)
-{
-    PCG rng = PCG(pixel, globalParams.frameNumber, 0u);
-    float4 signal = 0;
-    for (uint i = 0; i < settings.samples; ++i)
-    {
-        float2 sample = rng.sample2D();
-        sample.x = (i + sample.x) / float(settings.samples);
-        float3 direction = quatRotateToZ(n).conjugate().rotate(SampleCosineHemisphere(sample));
-        SceneRayHit hit;
-        ScreenHit screen;
-        float3 incident = ambient;
-        if (TraceVisibleSurface(pixel, p, n, direction, settings.originBias, settings.maxDistance,
-                                settings.depthTolerance, settings.screenFade, hit, screen))
-            incident = lerp(ambient, SurfaceDiffuse(int3(screen.pixel, 0), directDiffuse, separateDirect), screen.confidence);
-        signal += float4(incident, hit.valid ? min(hit.distance, kScreenRadianceMax) : kScreenRadianceMax);
-    }
-    return signal / float(settings.samples);
 }

@@ -279,7 +279,7 @@ int main(int argc, char** argv)
     RendererConfig cfg{.cullFlags{CullFlagsBits::Frustum | CullFlagsBits::Backface}};
     bool const raytracing = ctx.device->GetCapabilities().raytracingInline;
     if (!raytracing)
-        cfg.viewFlags &= ~kRasterRTFeatures;
+        cfg.viewFlags &= ~to_integer(ViewFlagsBits::EnableRasterRTShadows);
     ExampleRenderer renderer = ExampleRenderer::Raster;
     FExampleOrbitCamera camera{.center = {-0.7f, 3.42f, 0.0f},
                                .radius = 11.3f,

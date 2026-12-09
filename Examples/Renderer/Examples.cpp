@@ -108,7 +108,7 @@ bool Examples_RendererFlagsControls(ExampleInputState& input, ExampleRenderer re
             changed |= Examples_BitmaskCycleButton(input, "Raster Debug", cfg.viewFlags, names, values);
         }
         {
-            const char* items[] = {"RT Shadows", "RT Screen Reflections", "RT Screen Diffuse GI"};
+            const char* items[] = {"RT Shadows", "Screen Reflections", "Screen Diffuse GI"};
             const ViewFlagsBits values[] = {ViewFlagsBits::EnableRasterRTShadows,
                                            ViewFlagsBits::EnableRasterRTScreenReflections, ViewFlagsBits::EnableRasterRTScreenIndirect};
             changed |= Examples_BitmaskOptionPicker(input, cfg.viewFlags, items, values);

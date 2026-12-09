@@ -24,10 +24,9 @@ namespace
                 .strength = std::clamp(cfg.rasterIndirectStrength, 0.0f, 1.0f)};
     }
 
-    void BindSurface(RasterFeatureContext const& ctx, PassHandle pass, Renderer* renderer)
+    void BindGBuffer(RasterFeatureContext const& ctx, PassHandle pass, Renderer* renderer)
     {
         renderer->BindBufferUniform(pass, ctx.globalUBO, kCompute, "globalParams");
-        renderer->BindBufferStorageRead(pass, ctx.lightBuffer, kCompute, "lights");
         renderer->BindTextureSRV(
             pass, ctx.gbuffer0, "RT0", kCompute,
             {.format = RHIResourceFormat::R8G8B8A8Unorm, .range = RHITextureSubresourceRange::Create()});
@@ -37,6 +36,12 @@ namespace
         renderer->BindTextureSRV(pass, ctx.depth, "depth", kCompute,
                                  {.format = RHIResourceFormat::D32SignedFloat,
                                   .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)});
+    }
+
+    void BindSurface(RasterFeatureContext const& ctx, PassHandle pass, Renderer* renderer)
+    {
+        BindGBuffer(ctx, pass, renderer);
+        renderer->BindBufferStorageRead(pass, ctx.lightBuffer, kCompute, "lights");
     }
 
     void BindRayScene(RasterFeatureContext const& ctx, PassHandle pass, Renderer* renderer,
@@ -91,7 +96,7 @@ RasterDirectSamples BuildRasterDirect(RasterFeatureContext const& ctx, ResourceH
     return direct;
 }
 
-void BuildRasterRTScreenLighting(RasterFeatureContext& ctx, ResourceHandle environmentSpecular,
+void BuildRasterScreenLighting(RasterFeatureContext& ctx, ResourceHandle environmentSpecular,
                                  RasterDirectSamples direct, bool diffuseEnabled, bool specularEnabled,
                                  ResourceHandle motionVectors, ResourceHandle lutSampler)
 {
@@ -122,7 +127,6 @@ void BuildRasterRTScreenLighting(RasterFeatureContext& ctx, ResourceHandle envir
     signals.aovFormat = kFormat;
     signals.diffuse = create("Raster diffuse radiance and hit distance", kFormat, traceExtent);
     signals.specular = create("Raster glossy radiance and hit distance", kFormat, traceExtent);
-    auto materialSampler = r->CreateSampler(MakeTextureSamplerDesc(*ctx.cfg));
     using Address = RHIDeviceSampler::SamplerDesc::AddressMode;
     auto environmentSampler =
         r->CreateSampler({.addressMode = {Address::Repeat, Address::ClampToEdge, Address::ClampToEdge}});
@@ -159,20 +163,50 @@ void BuildRasterRTScreenLighting(RasterFeatureContext& ctx, ResourceHandle envir
         renderer->CmdSetPushConstant(pass, cmd, RHIShaderStageBits::Compute, 0, settings);
     };
 
+    const uint32_t layers = (diffuseEnabled ? settings.diffuse.samples : 0u) + uint32_t(specularEnabled);
+    RHITextureViewDesc hitView{.format = RHIResourceFormat::R32Uint, .dimension = RHITextureDimension::E2DArray,
+        .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Color, 0, 1, 0, std::max(layers, 1u))};
+    // The direct-only resolve never reads hitPixels. Reuse the single-layer integer G-buffer for its descriptor.
+    ResourceHandle hits = ctx.instanceID;
+    if (layers)
+    {
+        hits = r->CreateResource("Screen-space hit pixels",
+            RHITextureDesc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage,
+                           .extent = {traceExtent.x, traceExtent.y, 1}, .format = hitView.format, .arrayLayers = layers});
+        r->CreatePass("SSR and SSGI Hi-Z trace", RHIDeviceQueueType::Graphics, 0,
+            [=](PassHandle pass, Renderer* renderer)
+            {
+                if (direct.trace != kInvalidHandle && renderer->IsAsyncComputeEnabled())
+                    renderer->OrderPassSubmission(pass, direct.trace);
+                renderer->BindShader(pass, RHIShaderStageBits::Compute, "main",
+                    renderer->GetApplication()->ResolveRelativePathBase("Data/Shaders/ECSRasterScreenTrace.spv"));
+                BindGBuffer(ctx, pass, renderer);
+                renderer->BindTextureSRV(pass, ctx.screenHiZ, "screenHiZ", kCompute,
+                    {.format = kRelaxDepthFormat, .range = RHITextureSubresourceRange::Create(
+                        RHITextureAspectFlagBits::Color, 0, kScreenHiZMipLevels)});
+                renderer->BindTextureUAV(pass, hits, "hitPixels", kCompute, hitView);
+                renderer->BindPushConstant(pass, RHIShaderStageBits::Compute, 0, sizeof(RasterScreenSettings));
+            },
+            [=](PassHandle pass, Renderer* renderer, RHICommandList* cmd)
+            {
+                setConstants(pass, renderer, cmd);
+                renderer->CmdDispatch(pass, cmd, {traceExtent.x, traceExtent.y, 1});
+            });
+    }
     r->CreatePass(
-        diffuseEnabled || specularEnabled ? "RT Screen Diffuse and Glossy Trace" : "Pack raster direct lighting",
+        diffuseEnabled || specularEnabled ? "Raster screen hit lighting resolve" : "Pack raster direct lighting",
         RHIDeviceQueueType::Graphics, 0,
         [=](PassHandle pass, Renderer* renderer)
         {
             auto shader =
-                scaled ? "Data/Shaders/ECSRasterScreenTrace_Scaled.spv" : "Data/Shaders/ECSRasterScreenTrace.spv";
+                scaled ? "Data/Shaders/ECSRasterScreenResolve_Scaled.spv" : "Data/Shaders/ECSRasterScreenResolve.spv";
             if (denoise)
-                shader = scaled ? "Data/Shaders/ECSRasterScreenTrace_Guides_Scaled.spv"
-                                 : "Data/Shaders/ECSRasterScreenTrace_Guides.spv";
+                shader = scaled ? "Data/Shaders/ECSRasterScreenResolve_Guides_Scaled.spv"
+                                 : "Data/Shaders/ECSRasterScreenResolve_Guides.spv";
             renderer->BindShader(pass, RHIShaderStageBits::Compute, "main",
                                  renderer->GetApplication()->ResolveRelativePathBase(shader));
             bindSurface(pass, renderer);
-            BindRayScene(ctx, pass, renderer, materialSampler);
+            renderer->BindTextureSRV(pass, hits, "hitPixels", kCompute, hitView);
             BindScreenGeometry(ctx, pass, renderer);
             if (denoise && scaled)
             {

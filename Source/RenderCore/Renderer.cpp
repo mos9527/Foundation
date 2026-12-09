@@ -219,6 +219,12 @@ void Renderer::BindPass(PassHandle pass, PassHandle other)
     mSetup->trackedPasses[pass].bindPasses.emplace_back(other);
 }
 
+void Renderer::OrderPassSubmission(PassHandle pass, PassHandle earlier)
+{
+    CHECK(mState == State::Setup);
+    mSetup->add_edge(pass, earlier, kInvalidHandle);
+}
+
 void Renderer::DeclareBufferAccess(PassHandle pass, ResourceHandle handle, RHIPipelineStage stage,
                                    RHIResourceAccess access) const
 {

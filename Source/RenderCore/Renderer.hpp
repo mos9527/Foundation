@@ -811,6 +811,9 @@ namespace Foundation::RenderCore
          *        The ordering is enforced on recording, and on device execution.
          */
         void BindPass(PassHandle pass, PassHandle other);
+        /// Submit an independent producer of downstream work first, allowing the two queues to overlap.
+        /// This keeps the earlier pass live. Use BindPass for dependencies that require a device wait.
+        void OrderPassSubmission(PassHandle pass, PassHandle earlier);
         /**
          * @brief Binds shader file path to a certain pass at a certain stage.
          *

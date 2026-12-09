@@ -273,9 +273,10 @@ Unfortunately not the favourite child. Maybe one day.
 - [x] Screen Space Ambient Occlusion
   - [x] [GTAO](https://www.activision.com/cdn/research/PracticalRealtimeStrategiesTRfinal.pdf)
     - GTAO uses current-frame normals and linear Hi-Z. The depth-aware upsample reads the same frame's depth. The occlusion culler retains its separate history.
-- [x] RT shadows, screen reflections and screen diffuse GI default on where inline ray tracing is available. Each effect has its own toggle.
+- [x] Screen reflections and screen diffuse GI default on. RT shadows also default on when inline ray queries are available. Each effect has its own toggle.
   - **Lighting Quality** controls the shared per-axis resolution of RT direct lighting, SSR, SSGI and RELAX. The default of 50% traces one location per 2×2 render pixels. The G-buffer, motion vectors, picking and final composition remain at render resolution. Low scales can miss thin surfaces.
   - With RT shadows enabled, a tiled compute pass reads the G-buffer and traces into the scene TLAS. It evaluates punctual lights and samples one finite emitter per location. The graphics queue can shade emission and environment reflections concurrently. Composition applies GTAO to diffuse environment light.
+  - SSR and SSGI walk the current frame’s linear Hi-Z on the graphics queue. Each ray records a visible hit pixel. A separate resolve samples that pixel’s current lighting after RT direct is ready. Screen misses use the local probe or sky for diffuse and the environment for glossy.
   - RELAX filters the combined diffuse and specular signals once. With RELAX off, composition reconstructs the raw signals using the same instance, depth and normal checks.
   - **RT direct lighting** shows the raw shaded trace before filtering. **RT shadow visibility** shows the fraction of shadow rays that reach their lights. White means clear or no ray required. Blocked samples and the sky are black.
   - **Motion vectors** in Raster and Realtime PT visualize previous minus current screen position. Hue shows direction and brightness shows speed in render pixels per frame. Stationary pixels are black.

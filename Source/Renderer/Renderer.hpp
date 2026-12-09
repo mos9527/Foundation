@@ -84,7 +84,7 @@ struct RendererConfig
     float rasterReflectionMaxRoughness{0.8f};
     float rasterReflectionScreenFade{0.05f}; // UV border confidence fade
     float rasterReflectionStrength{1.0f}; // Blend with existing environment specular
-    // Screen-space diffuse transport with TLAS visibility.
+    // Denoise direct and screen-space lighting together.
     bool rasterDenoise{true};
     bool rasterDenoiseTemporal{true};
     uint32_t rasterLightingScalePercent{50}; // Per axis for RT direct, SSR, SSGI and RELAX.
