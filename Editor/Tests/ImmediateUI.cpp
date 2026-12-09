@@ -33,13 +33,32 @@ static void TestTimedProgress()
     CHECK(Progress::Measure(1, 0, 64).Caption() == "Elapsed 00:01    Remain --:--    0%");
     CHECK(Progress::Measure(3601, 10, 0).Caption() == "Elapsed 1:00:01");
     CHECK(Progress::Measure(10, 100, 100).Percent() == 99);
+    auto cache = samples;
+    cache.cacheRSE = .125f;
+    CHECK(cache.Caption() == "Elapsed 00:05    Remain 00:15    25%    Cache RSE 12.5%");
+    cache.fraction = -1;
+    cache.stage = "Refining cache";
+    cache.targetCacheRSE = .1f;
+    CHECK(cache.Caption() == "Elapsed 00:05    Cache RSE 12.5%    Target 10.0%");
+    cache.percentile = 99;
+    cache.converged = 28412;
+    cache.probeCount = 32734;
+    cache.paths = 5000000001ull;
+    CHECK(cache.Caption() == "Elapsed 00:05    28412/32734 converged    P99 RSE 12.5%    Target 10.0%    5000000001 paths");
     Progress done{.elapsed = 1.25, .fraction = 1, .finished = true};
     CHECK(done.Percent() == 100 && done.Caption() == "Time: 1.25 s");
+    done.paths = 5921920;
+    CHECK(done.Caption() == "Time: 1.25 s    5921920 paths");
 
     ImGui::NewFrame();
     ImGui::SetNextWindowSize({600, 220});
     ImGui::Begin("Progress test");
-    for (auto p : {samples, Progress{5, -1, false, true}, done})
+    for (float width : {450.f, 170.f, 90.f})
+    {
+        UI::TimedProgressBar({.elapsed = 5, .fraction = .25, .stage = "Training", .cacheRSE = .125f}, width, ImGui::GetFrameHeight());
+        CHECK(ImGui::GetItemRectSize().x == width);
+    }
+    for (auto p : {samples, cache, Progress{5, -1, false, true}, done})
     {
         UI::TimedProgressBar(p, 450, ImGui::GetFrameHeight(), "16 / 64 spp");
         CHECK(ImGui::GetItemRectSize().x == 450);
@@ -48,6 +67,38 @@ static void TestTimedProgress()
     }
     ImGui::End();
     ImGui::Render();
+
+    // Hover a bar long enough for ImGui's normal tooltip delay. A mixed tile
+    // and a short final tile exercise all three states in the same grid.
+    const uint32_t tiles[]{0, 2, 1, 1};
+    cache.convergedPerTile = tiles;
+    cache.probesPerTile = 2;
+    cache.probeCount = 7;
+    cache.converged = 4;
+    auto tooltipHeight = [&](const Progress& progress, bool hovered)
+    {
+        auto& io = ImGui::GetIO();
+        io.AddMousePosEvent(hovered ? 100.f : 590.f, 30.f);
+        for (int frame = 0; frame < 40; ++frame)
+        {
+            ImGui::NewFrame();
+            ImGui::SetNextWindowPos({10, 10});
+            ImGui::SetNextWindowSize({550, 100});
+            ImGui::Begin("Bake hover test", nullptr, ImGuiWindowFlags_NoDecoration);
+            UI::TimedProgressBar(progress, 460, 32);
+            ImGui::End();
+            ImGui::Render();
+        }
+        for (auto* window : GImGui->Windows)
+            if (window->Active && !window->Hidden && (window->Flags & ImGuiWindowFlags_Tooltip))
+                return window->Size.y;
+        return 0.f;
+    };
+    CHECK(tooltipHeight(cache, false) == 0);
+    const float plain = tooltipHeight(samples, true);
+    CHECK(plain > 0 && tooltipHeight(cache, true) > plain + 3 * ImGui::GetFontSize());
+    cache.finished = true;
+    CHECK(tooltipHeight(cache, true) > plain + 3 * ImGui::GetFontSize());
 }
 
 static void TestGameGizmos()

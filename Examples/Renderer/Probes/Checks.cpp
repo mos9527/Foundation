@@ -172,6 +172,9 @@ namespace ProbeExample
         ProbeBakeSettings settings{.grid = a.grid, .samples = 1025, .contributors = mask};
         CHECK(settings.precomputeRadianceTransfer && settings.surfaceCache &&
               settings.lightSamplerMode == LightSampler::BVH);
+        CHECK(settings.adaptiveTraining && settings.stopAtCacheRSE && settings.requiredConvergence == 99 && !settings.maxCellSamples);
+        settings.adaptiveTraining = settings.stopAtCacheRSE = false;
+        settings.requiredConvergence = 0;
         settings.precomputeRadianceTransfer = false; // Compare fixed SH against an unoccluded white sky.
         String error;
         ProbeBake job;
@@ -197,6 +200,33 @@ namespace ProbeExample
                 CHECK(std::abs(v - (j < 3 ? sqrt(4 * pi<float>()) : 0.f)) < .025f);
                 CHECK(std::abs(v - glm::unpackHalf1x16(b.probes[i].rgb[j])) < .002f);
             }
+        // Bright empty sky has a constant DC visibility response in PRT. Check
+        // stopping without retained diagnostics, including split 64-path blocks.
+        {
+            auto gather = settings;
+            gather.precomputeRadianceTransfer = true;
+            gather.samples = 1025;
+            gather.maxGatherSamples = 2051;
+            gather.targetGatherRSE = .01f;
+            FProbeDebug stats;
+            FProbeVolume gathered;
+            CHECK(job.Begin(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, gather, error));
+            while (!job.Complete())
+                CHECK(job.Advance(gpu, error));
+            CHECK(job.Finish(gathered, error, &stats));
+            CHECK(stats.probes.empty() && stats.gatherConverged == 8 && stats.gatherLimited == 0);
+            CHECK(stats.gatherTotal == 8 && stats.tracedPaths == 8 * 1088 && gathered.paths == 2051);
+            CHECK(gathered.transfer.size() == 8);
+            // Ensure early retirement packs every SH coefficient at the actual sample count.
+            gather.samples = 1088;
+            gather.targetGatherRSE = 0;
+            gather.collectDebug = true; // Match the 37+27 reduction order in each block.
+            FProbeVolume fixed;
+            CHECK(BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, gather, fixed, error));
+            for (size_t i = 0; i < fixed.probes.size(); ++i)
+                for (int k = 0; k < 9; ++k)
+                    CHECK(fixed.transfer[i].sky[k] == gathered.transfer[i].sky[k]);
+        }
         // Bake transport in the dark. The same field must reproduce a changing white sky.
         commit(false, 0);
         settings.precomputeRadianceTransfer = true;
@@ -268,7 +298,35 @@ namespace ProbeExample
         cached.batchSize = 37;
         cached.surfaceCache = true;
         FProbeVolume field;
-        CHECK(BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, cached, field, error));
+        cached.collectDebug = cached.retainSurfaces = true;
+        FProbeDebug debug;
+        CHECK(job.Begin(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, cached, error));
+        bool training = false, gathering = false;
+        while (!job.Complete())
+        {
+            training |= std::string_view(job.StageName()) == "Training";
+            gathering |= std::string_view(job.StageName()) == "Gathering";
+            CHECK(job.Advance(gpu, error));
+        }
+        CHECK(training && gathering && job.Finish(field, error, &debug));
+        CHECK(debug.probes.size() == field.probes.size() && !debug.surfaces.empty());
+        CHECK(debug.trainingPaths == 4097 * field.probes.size());
+        uint64_t reused = 0, hits = 0;
+        for (auto& p : debug.probes)
+        {
+            CHECK(p.samples == cached.samples && p.gatherError > 0 && std::isfinite(p.gatherError));
+            CHECK(p.reuse >= 0 && p.reuse <= 1);
+            if (p.reuse > 0)
+                CHECK(p.cacheError >= 0 && std::isfinite(p.cacheError));
+            reused += uint32_t(std::round(p.reuse * p.samples));
+        }
+        for (auto& cell : debug.surfaces)
+        {
+            hits += cell.hits;
+            if (cell.hits)
+                CHECK(cell.tag && cell.samples >= 160 && cell.error >= 0 && std::isfinite(cell.error));
+        }
+        CHECK(reused && reused == hits);
         CHECK((field.bakeOptions & 16u) && !field.sun.empty() && !field.transfer.empty());
         CHECK(EncodeProbeVolume(field, bytes) && DecodeProbeVolume(bytes, field));
         for (size_t i = 0; i < field.probes.size(); ++i)
@@ -284,6 +342,148 @@ namespace ProbeExample
             for (auto& response : field.sun[i].response)
                 CHECK(unpackHalf1x16(response[0]) > 0);
         }
+        // Direct surface continuations must preserve the same unit-sky response,
+        // including for a partial final wave and a separate refinement budget.
+        auto adaptive = cached;
+        adaptive.adaptiveTraining = true;
+        adaptive.initialTrainingSamples = 257;
+        adaptive.trainingSamples = 4097;
+        adaptive.maxCellSamples = 1024;
+        adaptive.targetCacheRSE = .02f;
+        adaptive.samples = 1025;
+        CHECK(job.Begin(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, adaptive, error));
+        bool refined = false;
+        float initialError = -1;
+        for (int step = 0; !job.Complete(); ++step)
+        {
+            CHECK(step < 512);
+            if (!refined && std::string_view(job.StageName()) == "Refining cache")
+            {
+                refined = true;
+                initialError = job.CacheRSE();
+            }
+            auto progress = job.Progress();
+            CHECK(job.Advance(gpu, error) && job.Progress() >= progress && job.Progress() <= 1);
+        }
+        CHECK(refined && initialError > 0 && job.Finish(field, error, &debug));
+        CHECK(debug.cacheRSE >= 0 && debug.cacheRSE < initialError);
+        CHECK(debug.refinementPaths && debug.trainingPaths <= 4097 * field.probes.size());
+        CHECK(debug.trainingPaths - debug.refinementPaths == 257 * field.probes.size());
+        hits = 0;
+        for (auto& cell : debug.surfaces)
+        {
+            CHECK(cell.samples <= adaptive.maxCellSamples);
+            hits += cell.hits;
+        }
+        CHECK(hits);
+        for (size_t i = 0; i < field.probes.size(); ++i)
+        {
+            CHECK(debug.probes[i].samples == adaptive.samples);
+            auto& t = field.transfer[i];
+            float blocked = sqrt(4 * pi<float>()) - unpackHalf1x16(t.sky[0]);
+            CHECK(std::abs(unpackHalf1x16(t.bounce[0][0]) - .5f * blocked * .28209479f) < .002f);
+        }
+        // A non-editor bake must still measure moments without retaining diagnostics.
+        adaptive.collectDebug = adaptive.retainSurfaces = false;
+        adaptive.maxCellSamples = 64;
+        CHECK(job.Begin(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, adaptive, error));
+        while (!job.Complete())
+            CHECK(job.Advance(gpu, error));
+        CHECK(job.Finish(field, error, &debug) && debug.surfaces.empty() && debug.probes.empty());
+        CHECK(debug.cacheRSE >= 0 && debug.refinementPaths && debug.trainingPaths < 4097 * field.probes.size());
+        // In target mode a stale path budget must neither shorten the pilot nor
+        // stop refinement. Test convergence, immediate success and the safety cap.
+        auto target = adaptive;
+        target.stopAtCacheRSE = true;
+        target.trainingSamples = 1;
+        target.maxCellSamples = 4096;
+        target.samples = 65;
+        auto runTarget = [&](float tolerance)
+        {
+            target.targetCacheRSE = tolerance;
+            CHECK(job.Begin(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, target, error));
+            CHECK(job.Progress() < 0 && job.TargetCacheRSE() == tolerance);
+            uint64_t previousPaths = 0;
+            for (int step = 0; !job.Complete(); ++step)
+            {
+                CHECK(step < 512);
+                CHECK(job.TracedPaths() >= previousPaths);
+                previousPaths = job.TracedPaths();
+                if (std::string_view(job.StageName()) == "Gathering")
+                    CHECK(job.Progress() >= 0 && job.Progress() <= 1);
+                CHECK(job.Advance(gpu, error));
+            }
+            CHECK(job.Finish(field, error, &debug) && field.paths == 65);
+            CHECK(debug.trainingPaths - debug.refinementPaths == target.initialTrainingSamples * field.probes.size());
+            CHECK(debug.targetCacheRSE == tolerance);
+            CHECK(debug.absoluteTrainingTolerance == (target.requiredConvergence ? target.absoluteTrainingTolerance : 0.f));
+            CHECK(debug.tracedPaths == debug.trainingPaths +
+                  (target.samples + (target.requiredConvergence ? 64u : 0u)) * field.probes.size());
+            CHECK(previousPaths <= debug.tracedPaths);
+        };
+        target.initialTrainingSamples = 4097;
+        runTarget(1.f);
+        CHECK(debug.ReachedTarget() && !debug.refinementPaths);
+        target.initialTrainingSamples = 257;
+        runTarget(1.f);
+        CHECK(debug.ReachedTarget() && debug.refinementPaths); // Initially below the sun lookup threshold.
+        runTarget(initialError * .6f);
+        CHECK(debug.ReachedTarget() && debug.refinementPaths);
+        target.maxCellSamples = 64;
+        runTarget(.01f);
+        CHECK(!debug.ReachedTarget() && debug.cacheRSE > .01f && debug.refinementPaths);
+        // Relative errors are propagated through the pilot's grouped, RGB-weighted
+        // cache links. Check nearest rank, fractional coverage and trace accounting.
+        FProbeConvergence quorum{.requiredPercent = 75, .converged = 5, .total = 8};
+        CHECK(!quorum.Reached());
+        ++quorum.converged;
+        CHECK(quorum.Reached());
+        target.requiredConvergence = 75;
+        target.maxCellSamples = 0; // Uncapped refinement must still reach the target.
+        target.collectDebug = target.retainSurfaces = true;
+        runTarget(.03f);
+        auto c = debug.convergence;
+        CHECK(c.total && c.converged && c.requiredPercent == 75 && debug.ReachedTarget());
+        CHECK(c.percentileRSE >= 0 && c.percentileRSE <= .03f && debug.refinementPaths);
+        CHECK(debug.probeRSE.size() == field.probes.size() && !debug.surfaces.empty());
+        CHECK(debug.convergedPerTile.size() == c.total); // One square per mapped probe on this small grid.
+        uint32_t convergedTiles = 0;
+        for (auto count : debug.convergedPerTile)
+        {
+            CHECK(count <= 1);
+            convergedTiles += count;
+        }
+        CHECK(convergedTiles == c.converged);
+        auto errors = debug.probeRSE;
+        std::sort(errors.begin(), errors.end(), [](float x, float y) { return (x < 0 ? 1e30f : x) < (y < 0 ? 1e30f : y); });
+        CHECK(errors[(75 * c.total + 99) / 100 - 1] == c.percentileRSE);
+        // At the same cell limit, the absolute allowance can satisfy a tight relative target.
+        target.maxCellSamples = 256;
+        target.absoluteTrainingTolerance = 1.f;
+        runTarget(.0001f);
+        CHECK(debug.ReachedTarget());
+        target.absoluteTrainingTolerance = 0.f;
+        runTarget(.0001f);
+        CHECK(!debug.ReachedTarget() && debug.convergence.percentileRSE > .0001f);
+        target.maxCellSamples = 48; // Ineligible for the sun lookup.
+        target.collectDebug = target.retainSurfaces = false;
+        runTarget(.01f);
+        CHECK(!debug.ReachedTarget() && debug.convergence.converged == 0 && debug.convergence.total == c.total);
+        CHECK(debug.convergence.percentileRSE < 0 && debug.probeRSE.empty());
+        // An explicit training budget can exceed the gather budget and end in a partial batch.
+        cached.visibility = cached.retainSurfaces = false;
+        cached.samples = 65;
+        cached.trainingSamples = 137;
+        CHECK(job.Begin(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, cached, error));
+        while (std::string_view(job.StageName()) == "Training")
+            CHECK(job.Advance(gpu, error));
+        CHECK(std::abs(job.Progress() - 137.f / 202.f) < 1e-5f);
+        while (!job.Complete())
+            CHECK(job.Advance(gpu, error));
+        CHECK(job.Finish(field, error, &debug));
+        CHECK(debug.trainingPaths == 137 * field.probes.size() && field.paths == 65);
+        for (auto& p : debug.probes)
+            CHECK(p.samples == 65);
         commit(false);
         settings.precomputeRadianceTransfer = settings.visibility = false;
         settings.sunHalfArc = 0;
@@ -292,10 +492,41 @@ namespace ProbeExample
         settings.grid.lower = float3(-.2f);
         settings.grid.upper = float3(.2f);
         settings.samples = 65;
-        CHECK(BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, settings, b, error));
+        auto shortBake = settings;
+        shortBake.collectDebug = true;
+        shortBake.surfaceCache = false;
+        shortBake.trainingSamples = 137;
+        CHECK(job.Begin(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, shortBake, error));
+        while (!job.Complete())
+            CHECK(job.Advance(gpu, error));
+        CHECK(job.Finish(b, error, &debug));
+        CHECK(!debug.trainingPaths && debug.surfaces.empty() && !debug.invCellSize && debug.probes.size() == b.probes.size());
+        for (auto& p : debug.probes)
+            CHECK(p.samples == 65 && p.gatherError < 0 && p.cacheError < 0 && p.reuse < 0);
         for (auto& probe : b.probes)
             for (auto h : probe.rgb)
                 CHECK(glm::unpackHalf1x16(h) == 0);
+        // Black enclosed probes have no relative estimate. The explicit gather
+        // target overrides legacy static sampling and terminates at the cap.
+        auto darkGather = shortBake;
+        darkGather.adaptiveSampling = true;
+        darkGather.targetGatherRSE = .01f;
+        darkGather.maxGatherSamples = 1153;
+        CHECK(job.Begin(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, darkGather, error));
+        while (!job.Complete())
+            CHECK(job.Advance(gpu, error));
+        CHECK(job.Finish(b, error, &debug));
+        CHECK(debug.gatherTotal == b.probes.size() && !debug.gatherConverged && debug.gatherLimited == debug.gatherTotal);
+        for (const auto& p : debug.probes)
+            CHECK(p.samples == 1153 && p.gatherError < 0);
+        target = shortBake;
+        target.absoluteTrainingTolerance = 0.f;
+        target.requiredConvergence = 99;
+        target.maxCellSamples = 0;
+        target.surfaceCache = target.adaptiveTraining = target.stopAtCacheRSE = true;
+        target.initialTrainingSamples = 257;
+        runTarget(.5f);
+        CHECK(!debug.ReachedTarget() && debug.cacheRSE < 0);
         settings.visibility = true;
         CHECK(BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, settings, b, error));
         for (auto& v : b.visibility)

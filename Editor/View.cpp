@@ -97,6 +97,7 @@ namespace Editor
         }
         lightGizmoUploads.clear();
         probeUploads.clear();
+        metricUpload.Reset();
         probeMarkers.clear();
         selectionUploads.clear();
         selectionAddress = selectionWordCount = 0;
@@ -142,7 +143,8 @@ namespace Editor
         selectionUploads.resize(r->GetFrameSwaps());
         r->BeginSetup();
         RendererConfig cfg = config;
-        if (display != Display::Rendered || stillImage)
+        if (display != Display::Rendered || stillImage ||
+            (cfg.probeDebug >= 7 && (!probeMetrics || !scene.gpu->GetProbeVolumeCount())))
             cfg.probeDebug = 0;
         cfg.renderExtent = extent;
         cfg.temporalReconstruction = builtFSR;
@@ -207,6 +209,8 @@ namespace Editor
                 if (lighting && enableTAA && !builtFSR)
                     features[count++] = TAAFeature(&taa);
                 BuildRasterRenderGraph(r, &ubo, res, cfg, out, {features, count});
+                if (cfg.probeDebug >= 7)
+                    AddProbeMetricPass(out, res);
                 break;
             }
         case Pipeline::Progressive:

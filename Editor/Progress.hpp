@@ -2,6 +2,8 @@
 #include <Core/Container.hpp>
 #include <SDL3/SDL_timer.h>
 
+struct FProbeDebug;
+
 namespace Editor::UI
 {
     // One clock per operation. Keep timing independent of which panels are open.
@@ -35,7 +37,17 @@ namespace Editor::UI
         double fraction; // Negative for open-ended work.
         bool finished{};
         bool paused{};
+        const char* stage{};
+        float cacheRSE{-1}, targetCacheRSE{}, absoluteTrainingTolerance{};
+        uint64_t paths{};
+        uint32_t converged{}, probeCount{}, percentile{};
 
+        float targetGatherRSE{};
+        uint32_t gatherConverged{}, gatherTotal{}, gatherLimited{};
+        std::span<const uint32_t> convergedPerTile{};
+        uint32_t probesPerTile{};
+
+        void SetProbeStats(const FProbeDebug& debug);
         // If both limits are set, the first one reached ends the job.
         static Progress Measure(double elapsed, double work, double total, double seconds = 0);
         double Remaining() const;

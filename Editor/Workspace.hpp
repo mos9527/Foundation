@@ -270,6 +270,11 @@ namespace Editor
         bool DrawProbeGizmos(int index, ImVec2 origin, ImVec2 size, bool hovered);
         void FitProbeGrid();
         ProbeBake probeBake;
+        bool retainProbeSurfaces{};
+        int probeColor{};
+        // Attach measurements to the actual bake, never to a reusable region index.
+        std::vector<std::pair<SharedPtr<const FProbeVolume>, SharedPtr<const FProbeDebug>>> probeDiagnostics;
+        SharedPtr<const FProbeDebug> FindProbeDebug(const SharedPtr<const FProbeVolume>& field) const;
         ProbeRegion draftProbe;
         size_t selectedProbe{};
         struct PublishedProbe
@@ -293,11 +298,14 @@ namespace Editor
         bool CanBakeProbes();
         void RequestProbeBake();
         void AdvanceProbes();
+        UI::Progress ProbeProgress() const;
         void ProbeFile(const char* path, bool save);
         UniquePtr<CameraView> still;
         Optional<RenderedPixels> pendingSave;
         UI::ProgressTimer jobTimer;
         const char* completedTask{};
+        uint64_t completedPaths{};
+        WeakPtr<const FProbeDebug> completedProbeDebug;
         PropertiesTab propertiesTab{PropertiesTab::Render};
         int pinnedView{-1};
         bool timelineOpen{true}, focusTimeline{};

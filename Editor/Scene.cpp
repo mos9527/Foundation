@@ -905,6 +905,9 @@ namespace Editor
         grid = v.grid;
         spacing = 0;
         samples = v.paths ? v.paths : 4096;
+        adaptiveGather = false; // Standalone fields store only the gather ceiling.
+        trainingSamples = 0; // Standalone probe assets omit the training budget.
+        adaptiveTraining = stopAtCacheRSE = perProbeRSE = false;
         bounces = v.bounces;
         levels = (v.bakeOptions & 8) ? 2 : (v.bakeOptions & 1) ? 1 : 0;
         adaptiveSampling = (v.bakeOptions & 2) != 0;

@@ -197,6 +197,7 @@ namespace Editor
             device->WaitIdle();
             jobTimer.Pause();
             completedTask = "Render";
+            completedPaths = 0;
             pendingSave.emplace(std::move(still->stillImage->pixels));
             EndImageRender(true);
             ChooseRenderPath("render");

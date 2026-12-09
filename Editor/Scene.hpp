@@ -1,7 +1,7 @@
 #pragma once
 #include <Asset/Scene.hpp>
 #include <span>
-#include <Renderer/Renderer.hpp>
+#include <Renderer/Rasterizer/ProbeBake.hpp>
 
 namespace Editor
 {
@@ -173,7 +173,15 @@ namespace Editor
         FProbeGrid grid{};
         float spacing{2.f}, minimumSpacing{.22f}, blend{.5f};
         int priority{}, levels{2};
-        uint32_t samples{4096}, bounces{4}, maxProbes{32768};
+        uint32_t samples{4096}, trainingSamples{}, bounces{4}, maxProbes{32768};
+        bool adaptiveGather{};
+        float targetGatherRSE{.01f};
+        uint32_t maxGatherSamples{65536};
+        bool adaptiveTraining{true}, stopAtCacheRSE{true}, perProbeRSE{true};
+        uint32_t requiredConvergence{99};
+        uint32_t initialTrainingSamples{ProbeBakeSettings::DefaultInitialTrainingSamples}, maxCellSamples{};
+        float targetCacheRSE{.1f};
+        float absoluteTrainingTolerance{ProbeBakeSettings::DefaultAbsoluteTrainingTolerance};
         bool visibility{true}, adaptiveSampling{true}, filter{true};
         bool precomputeRadianceTransfer{true}, surfaceCache{true};
         LightSampler lightSamplerMode{LightSampler::BVH};

@@ -700,6 +700,8 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
         out.baseColorRoughness = GBufferRT0;
         out.normalMetallic = GBufferRT1;
         out.instanceID = InstanceIDBuffer;
+        if (cfg.probeDebug >= 7) // The Editor supplies a separate bake diagnostic pass over the G-buffer.
+            return;
         ResourceHandle DebugOutput = kInvalidHandle;
         // Debug views
         if (cfg.viewFlags & ViewFlagsBits::Overdraw)

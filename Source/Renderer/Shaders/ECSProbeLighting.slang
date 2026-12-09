@@ -16,7 +16,12 @@ RWTexture2D<float4> ambient;
 #include "ProbeSH.h"
 
 ByteAddressBuffer spatial;
+#ifdef PROBE_METRICS
+ByteAddressBuffer measurements;
+struct ProbeDisplay { uint mode; uint row; uint count; float scale; };
+#else
 struct ProbeDisplay { uint mode; uint specularOcclusion; };
+#endif
 [[vk::push_constant]] ProbeDisplay display;
 #ifdef PROBE_EXACT
 RaytracingAccelerationStructure probeTLAS;
@@ -126,10 +131,25 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
             if (weight < 1e-6) continue;
         }
         else result.valid += weight;
+#ifdef PROBE_METRICS
+        if (index >= display.count) continue;
+        float metric;
+        if (display.mode == 0) // Scalar pilot RSE, scaled to twice the training target.
+            metric = asfloat(measurements.Load(index * 4)) / display.scale;
+        else
+        {
+            uint4 record = measurements.Load4(index * 16);
+            if (!record.x) continue;
+            metric = display.mode == 7 ? float(record.x) / display.scale : asfloat(record[display.mode - 7]);
+        }
+        if (metric < 0) continue;
+        result.lighting.x += metric * weight;
+#else
         PackedSH sh = GSLoad<PackedSH>(probes, volume.probes.offset+index);
         result.lighting.rgb += EvaluateProbeSH(sh, basis)*weight;
         if (display.specularOcclusion && volume.skyVisibility != ~0u)
             result.lighting.a += (1 - ProbeSkyVisibility(volume.skyVisibility + 5*index, skyBasis)) * weight;
+#endif
         result.total += weight;
     }
     result.lighting /= max(result.total,1e-6);
@@ -231,6 +251,7 @@ float4 SampleVolume(GSProbeVolume volume, float3 p, float3 n, float skyBasis[9],
     return s.lighting;
 }
 
+#ifndef PROBE_METRICS
 // See RasterAmbient.h for the signed alpha convention.
 [shader("compute")]
 [numthreads(8,8,1)]
@@ -288,3 +309,4 @@ void main(uint2 pixel : SV_DispatchThreadID)
     }
     ambient[pixel] = display.mode == 6 ? float4(1) : float4(0, 0, 0, visibility);
 }
+#endif

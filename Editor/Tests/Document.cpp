@@ -425,6 +425,8 @@ namespace
         auto& primary = scene.probeRegions[0];
         CHECK(primary.precomputeRadianceTransfer && primary.surfaceCache &&
               primary.lightSamplerMode == LightSampler::BVH);
+        CHECK(primary.adaptiveTraining && primary.stopAtCacheRSE && primary.perProbeRSE && primary.initialTrainingSamples == 1024 &&
+              primary.requiredConvergence == 99 && primary.maxCellSamples == 0 && primary.absoluteTrainingTolerance == 5e-5f);
         primary.Adopt(*probes);
         CHECK(!primary.precomputeRadianceTransfer && !primary.surfaceCache &&
               primary.lightSamplerMode == LightSampler::Uniform);
@@ -434,6 +436,17 @@ namespace
         detail.grid = probes->grid;
         detail.spacing = 1;
         detail.UpdateGrid();
+        detail.adaptiveGather = true;
+        detail.targetGatherRSE = .025f;
+        detail.maxGatherSamples = 12345;
+        detail.trainingSamples = 8191;
+        detail.adaptiveTraining = true;
+        detail.stopAtCacheRSE = detail.perProbeRSE = true;
+        detail.requiredConvergence = 97;
+        detail.initialTrainingSamples = 231;
+        detail.maxCellSamples = 7001;
+        detail.targetCacheRSE = .075f;
+        detail.absoluteTrainingTolerance = 2.5e-5f;
         detail.priority = 7;
         detail.blend = .25f;
         detail.field = probes;
@@ -462,6 +475,14 @@ namespace
         CHECK(reopened.probeRegions.size() == 3 && reopened.probeRegions[0].field &&
               !reopened.probeRegions[0].precomputeRadianceTransfer &&
               reopened.probeRegions[1].precomputeRadianceTransfer && reopened.probeRegions[1].surfaceCache &&
+              reopened.probeRegions[1].perProbeRSE && reopened.probeRegions[1].requiredConvergence == 97 &&
+              reopened.probeRegions[1].stopAtCacheRSE && !reopened.probeRegions[0].stopAtCacheRSE &&
+              reopened.probeRegions[1].adaptiveTraining && reopened.probeRegions[1].initialTrainingSamples == 231 &&
+              reopened.probeRegions[1].maxCellSamples == 7001 && reopened.probeRegions[1].targetCacheRSE == .075f &&
+              reopened.probeRegions[1].absoluteTrainingTolerance == 2.5e-5f &&
+              reopened.probeRegions[1].adaptiveGather && reopened.probeRegions[1].targetGatherRSE == .025f &&
+              reopened.probeRegions[1].maxGatherSamples == 12345 && !reopened.probeRegions[0].adaptiveGather &&
+              reopened.probeRegions[1].trainingSamples == 8191 && !reopened.probeRegions[0].trainingSamples &&
               reopened.probeRegions[1].lightSamplerMode == LightSampler::BVH &&
               reopened.probeRegions[0].field->probes[3].rgb[0] == 0x3800 && reopened.probeRegions[1].field &&
               reopened.probeRegions[1].node == probeNode && reopened.ProbeGridMatches(reopened.probeRegions[1]) &&

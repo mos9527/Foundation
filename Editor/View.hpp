@@ -11,8 +11,22 @@
 #include "HierarchySelection.hpp"
 #include "Progress.hpp"
 
+struct FProbeDebug;
+
 namespace Editor
 {
+    enum ProbeMetricView : int
+    {
+        ProbeSamples = 7, ProbeCacheReuse, ProbeGatherUncertainty, ProbeCacheUncertainty,
+        ProbeSurfaceSamples, ProbeSurfaceUncertainty, ProbeSurfaceHits, ProbePilotRSE
+    };
+    constexpr bool IsProbeSurfaceMetric(int mode) { return mode >= ProbeSurfaceSamples && mode <= ProbeSurfaceHits; }
+    const char* ProbeMetricUnavailable(int mode, const FProbeDebug* debug);
+    inline constexpr const char* probeViewNames[] = {
+        "Lit", "Bricks", "Validity", "Weights", "Irradiance", "Bake Only", "Specular Sky Visibility",
+        "Samples", "Cache reuse", "Gather uncertainty", "Cache uncertainty",
+        "Surface samples", "Surface uncertainty", "Surface hits", "Pilot probe RSE"};
+
     using Pipeline = RendererKind;
     enum class Display
     {
@@ -267,7 +281,12 @@ namespace Editor
         {
             float3 position;
             uint32_t index;
+            float metric{-2};
         };
+        SharedPtr<const FProbeDebug> probeMetrics;
+        uint32_t metricRow{}, metricBudget{};
+        RHIDeviceScopedHandle<RHIBuffer> metricUpload;
+        void AddProbeMetricPass(RendererOutputs& out, RendererResources const& resources);
         Vector<ProbeMarker> probeMarkers{GLOBAL_ALLOC};
         Vector<RHIDeviceScopedHandle<RHIBuffer>> probeUploads{GLOBAL_ALLOC};
         float probeRadius{};

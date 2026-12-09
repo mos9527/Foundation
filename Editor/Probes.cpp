@@ -28,6 +28,38 @@ namespace Editor
             return field.sun.empty() ? "PRT sky" : "PRT sky and sun";
         }
 
+        bool ModeButtons(const char* label, int& selected, std::initializer_list<const char*> modes)
+        {
+            ImGui::PushID(label);
+            ImGui::BeginGroup();
+            ImGui::TextUnformatted(label);
+            const float available = ImGui::GetContentRegionAvail().x, gap = UI::Pixels(2);
+            float widest = 0;
+            for (const char* mode : modes)
+                widest = std::max(widest, ImGui::CalcTextSize(mode).x);
+            widest += 2 * ImGui::GetStyle().FramePadding.x;
+            const int columns = std::clamp(int((available + gap) / (widest + gap)), 1, int(modes.size()));
+            const float width = std::max(1.f, std::floor((available - (columns - 1) * gap) / columns));
+            bool changed = false;
+            int i = 0;
+            for (const char* mode : modes)
+            {
+                if (i % columns)
+                    ImGui::SameLine(0, gap);
+                ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(i == selected ? ImGuiCol_HeaderActive : ImGuiCol_FrameBg));
+                if (ImGui::Button(mode, {width, 0}) && i != selected)
+                {
+                    selected = i;
+                    changed = true;
+                }
+                ImGui::PopStyleColor();
+                ++i;
+            }
+            ImGui::EndGroup();
+            ImGui::PopID();
+            return changed;
+        }
+
         FProbeGrid FitGrid(Scene const& scene, uint3 counts)
         {
             auto box = FSerializedBounds::Empty();
@@ -311,11 +343,17 @@ namespace Editor
             ImGui::EndPopup();
     }
 
+    SharedPtr<const FProbeDebug> Workspace::FindProbeDebug(const SharedPtr<const FProbeVolume>& field) const
+    {
+        for (auto& [volume, debug] : probeDiagnostics)
+            if (field == volume)
+                return debug;
+        return {};
+    }
+
     void Workspace::DrawProbeStatus(int index)
     {
         auto& view = views.at(index);
-        const char* modes[] = {
-            "Lit", "Bricks", "Validity", "Weights", "Irradiance", "Bake Only", "Specular Sky Visibility"};
         int mode = view.display == Display::Rendered ? int(view.config.probeDebug) : 0;
         bool unavailable = scene->gpu->ProbeSunUnavailable();
         bool projected = scene->gpu->ProbeSunOutOfRange();
@@ -330,7 +368,7 @@ namespace Editor
             ? Format("{} probes    {} bricks", probes, bricks)
             : Format("{} volumes    {} probes    {} bricks", publishedProbes.size(), probes, bricks);
         auto label = Format("APV  {}  " PSI_CHEVRON_DOWN "###ProbeView",
-                            view.display == Display::Rendered ? modes[mode] : "View");
+                            view.display == Display::Rendered ? probeViewNames[mode] : "View");
         float right = ImGui::GetWindowPos().x + ImGui::GetWindowWidth() - UI::Pixels(4);
         float free = right - ImGui::GetItemRectMax().x - ImGui::GetStyle().ItemSpacing.x;
         float button = ImGui::CalcTextSize(label.c_str(), nullptr, true).x + 2 * ImGui::GetStyle().FramePadding.x;
@@ -379,14 +417,46 @@ namespace Editor
                                          : "Enable Precompute Radiance Transfer and rebake to store sky visibility.");
             ImGui::EndDisabled();
             ImGui::Separator();
-            for (int k : {0, 5, 4, 6, 1, 2, 3})
+            auto& region = SelectedProbe();
+            auto debug = FindProbeDebug(region.field);
+            const int order[] = {0, 5, 4, 6, 1, 2, 3, ProbeSamples, ProbeCacheReuse, ProbeGatherUncertainty,
+                                 ProbeCacheUncertainty, ProbePilotRSE, ProbeSurfaceSamples, ProbeSurfaceUncertainty, ProbeSurfaceHits};
+            for (int k : order)
             {
-                if (ImGui::MenuItem(modes[k], nullptr, view.display == Display::Rendered && k == mode))
+                if (k == 7)
+                    ImGui::SeparatorText("Selected volume");
+                const char* reason = nullptr;
+                if (k >= 7)
+                {
+                    reason = ProbeMetricUnavailable(k, scene->ProbeVisible(region) ? debug.get() : nullptr);
+                }
+                ImGui::BeginDisabled(reason != nullptr);
+                if (ImGui::MenuItem(probeViewNames[k], nullptr, view.display == Display::Rendered && k == mode))
                 {
                     view.SetDisplay(Display::Rendered);
                     view.config.probeDebug = uint32_t(k);
                     view.rebuild = true;
                     selectedPass = -1;
+                }
+                ImGui::EndDisabled();
+                if (reason && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                    ImGui::SetTooltip("%s", reason);
+                if (!reason && k >= 7)
+                {
+                    const char* help[] = {
+                        "Gathered paths as a fraction of the path budget. Training paths are separate.",
+                        "Fraction of gathered paths that reused a cached continuation.",
+                        "Estimated relative standard error of the mean transfer over 64-path blocks. Ignores training "
+                        "noise.",
+                        "Average cell RSE over measured gather hits. A dim cell counts once per hit. "
+                        "Training tests each cell's weighted contribution to the probe instead.",
+                        "Training paths per surface cell. Log scale. Gray marks an unmatched surface.",
+                        "Estimated relative standard error of the cell's transfer. Gray marks missing or zero-energy "
+                        "data.",
+                        "Gather paths that reused each cell. Log scale. Gray marks an unmatched surface.",
+                        "Per-probe training RSE with the bake's absolute tolerance applied. "
+                        "The center of the scale is the training target."};
+                    ImGui::SetItemTooltip("%s", help[k - 7]);
                 }
                 if (k == 6)
                     ImGui::SetItemTooltip(
@@ -507,6 +577,30 @@ namespace Editor
                         (activeProbes->bakeOptions & 16u) ? " + surface cache" : "");
             ImGui::Text("%zu probes, %zu bricks, %.2f MiB", activeProbes->probes.size(), activeProbes->bricks.size(),
                         double(activeProbes->StorageBytes()) / 1048576.);
+            if (auto debug = FindProbeDebug(activeProbes); debug && (debug->trainingPaths || debug->targetCacheRSE > 0 || debug->targetGatherRSE > 0))
+            {
+                ImGui::TextDisabled("%llu paths traced (%llu training)", (unsigned long long)debug->tracedPaths,
+                                    (unsigned long long)debug->trainingPaths);
+                if (debug->targetGatherRSE > 0)
+                    ImGui::TextDisabled("Gather RSE %.2f%%    %u / %u probes met target, %u at path limit",
+                                        100 * debug->targetGatherRSE, debug->gatherConverged, debug->gatherTotal, debug->gatherLimited);
+                if (debug->targetCacheRSE > 0)
+                    ImGui::TextDisabled("%s (target %.1f%%)", debug->TrainingStatus(), 100 * debug->targetCacheRSE);
+                auto& c = debug->convergence;
+                if (c.requiredPercent)
+                {
+                    ImGui::TextDisabled("%u / %u probes converged (%u%% required)", c.converged, c.total, c.requiredPercent);
+                    if (c.percentileRSE >= 0)
+                        ImGui::TextDisabled("P%u probe RSE    %.2f%%", c.requiredPercent, 100 * c.percentileRSE);
+                    ImGui::SetItemTooltip("Pilot estimates for probes with cache hits. Hover a probe sphere for its RSE.");
+                }
+                if (debug->cacheRSE >= 0)
+                {
+                    ImGui::TextDisabled("Mean cache RSE    %.1f%%", 100 * debug->cacheRSE);
+                    ImGui::SetItemTooltip("Relative standard error of measured cells, weighted by initial hits.\n"
+                                          "Excludes spatial bias and cells with no measured energy.");
+                }
+            }
             if (scene->gpu->ProbeSunUnavailable())
                 ImGui::TextWrapped("Sun bounce requires one directional light.");
             else if (scene->gpu->ProbeSunOutOfRange())
@@ -541,7 +635,28 @@ namespace Editor
             if (showProbeSpheres)
             {
                 ImGui::SliderFloat("Sphere radius", &probeRadius, 2.f, 16.f, "%.1f px");
-                ImGui::TextWrapped("Red marks invalid probes. Gold rings and lines show relocation from the grid.");
+                auto debug = FindProbeDebug(activeProbes);
+                ImGui::BeginDisabled(!debug);
+                int selected = ProbeMetricUnavailable(probeColor, debug.get()) ? 0 : probeColor;
+                if (ImGui::BeginCombo("Sphere color", selected ? probeViewNames[selected] : "Irradiance"))
+                {
+                    const int colors[] = {0, ProbeSamples, ProbeCacheReuse, ProbeGatherUncertainty, ProbeCacheUncertainty, ProbePilotRSE};
+                    for (int mode : colors)
+                    {
+                        const char* reason = ProbeMetricUnavailable(mode, debug.get());
+                        ImGui::BeginDisabled(reason != nullptr);
+                        if (ImGui::Selectable(mode ? probeViewNames[mode] : "Irradiance", mode == selected))
+                            probeColor = mode;
+                        ImGui::EndDisabled();
+                        if (reason && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                            ImGui::SetTooltip("%s", reason);
+                    }
+                    ImGui::EndCombo();
+                }
+                ImGui::EndDisabled();
+                if (!debug)
+                    ImGui::TextDisabled("Rebake to inspect probe statistics.");
+                ImGui::TextWrapped("Red rims mark invalid probes. Gold rings and lines show relocation from the grid.");
             }
             if (showProbeBricks)
                 ImGui::TextWrapped("Blue shows the base grid, orange 3x and green 9x refinement.");
@@ -550,7 +665,7 @@ namespace Editor
         ImGui::BeginDisabled(busy || still || !loads.empty());
         ImGui::Checkbox("Precompute Radiance Transfer (PRT)", &s.precomputeRadianceTransfer);
         ImGui::SetItemTooltip("Stores sky visibility and diffuse transfer for changing environments. "
-                              "Uses the full path budget and more memory.");
+                              "Stores additional transfer coefficients per probe.");
         if (s.precomputeRadianceTransfer)
         {
             ImGui::TextWrapped("Enables sky relighting and specular sky occlusion.");
@@ -628,8 +743,27 @@ namespace Editor
             ImGui::Text("Finest target    %.3f m", s.spacing / (s.Depth() == 2 ? 9 : s.Depth() == 1 ? 3 : 1));
         }
         int samples = int(s.samples), bounces = int(s.bounces);
-        if (ImGui::InputInt("Paths per probe", &samples, 64, 1024))
+        if (ImGui::Checkbox("Adaptive gather", &s.adaptiveGather) && s.adaptiveGather)
+            s.maxGatherSamples = std::max(s.samples, s.maxGatherSamples);
+        ImGui::SetItemTooltip("Continue sampling each probe until its Gather uncertainty reaches the target or it hits the path limit.");
+        if (ImGui::InputInt(s.adaptiveGather ? "Minimum gather paths per probe" : "Gather paths per probe", &samples, 64, 1024))
+        {
             s.samples = std::clamp(samples, 1, 1 << 20);
+            if (s.adaptiveGather)
+                s.maxGatherSamples = std::max(s.samples, s.maxGatherSamples);
+        }
+        if (s.adaptiveGather)
+        {
+            float percent = 100 * s.targetGatherRSE;
+            if (ImGui::SliderFloat("Target gather RSE", &percent, .1f, 100.f, "%.1f%%",
+                                   ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp))
+                s.targetGatherRSE = percent / 100;
+            ImGui::SetItemTooltip("Checks the mean diffuse transfer every 64 paths after at least 16 blocks and the minimum path count.\n"
+                                  "Probes with no measurable signal run to the path limit.");
+            int limit = int(s.maxGatherSamples);
+            if (ImGui::InputInt("Maximum gather paths per probe", &limit, 1024, 8192))
+                s.maxGatherSamples = uint32_t(std::clamp(limit, int(s.samples), 1 << 20));
+        }
         if (ImGui::SliderInt("Bounces", &bounces, 1, 8))
             s.bounces = uint32_t(bounces);
         if (s.Depth())
@@ -642,16 +776,85 @@ namespace Editor
         else
             ImGui::Checkbox("Probe-to-surface visibility", &s.visibility);
         int lightSampler = int(s.lightSamplerMode);
-        if (ImGui::Combo("Light sampler", &lightSampler, "Light BVH\0Uniform (reference)\0"))
+        if (ModeButtons("Light sampler", lightSampler, {"Light BVH", "Uniform (reference)"}))
             s.lightSamplerMode = LightSampler(lightSampler);
         ImGui::SetItemTooltip("Selects lights for this volume's bake, including surface cache training.\n"
                               "Sky visibility and the relightable sun are sampled separately.");
         ImGui::Checkbox("Diffuse surface cache", &s.surfaceCache);
-        ImGui::SetItemTooltip("Shares indirect bounces across probes. Adds 50%% training paths when bounces > 0.\n"
+        ImGui::SetItemTooltip("Shares indirect bounces across probes in this volume.\n"
                               "Can soften lighting across nearby surfaces. The cache is discarded after baking.");
+        ImGui::BeginDisabled(!s.surfaceCache || !s.bounces);
+        ImGui::Checkbox("Adaptive training", &s.adaptiveTraining);
+        ImGui::SetItemTooltip("Refine noisy cells after the initial pass.\n"
+                              "Stores up to four surface hits per cell during baking (32 MiB extra).");
+        if (s.adaptiveTraining)
+        {
+            int criterion = !s.stopAtCacheRSE ? 0 : s.perProbeRSE ? 2 : 1;
+            if (ModeButtons("Convergence criterion", criterion, {"Path budget", "Mean cache RSE", "Per-probe RSE"}))
+            {
+                s.stopAtCacheRSE = criterion != 0;
+                s.perProbeRSE = criterion == 2;
+            }
+            ImGui::SetItemTooltip("RSE modes replace the training path budget with a target.\n"
+                                  "Per-probe RSE maps shared cells with a 64-ray pilot per valid probe.");
+        }
+        bool byError = s.adaptiveTraining && s.stopAtCacheRSE;
+        if (!byError)
+        {
+            int training = int(s.trainingSamples);
+            if (ImGui::InputInt("Training paths (0 = auto)", &training, 64, 1024))
+                s.trainingSamples = uint32_t(std::clamp(training, 0, 1 << 20));
+            ImGui::SetItemTooltip("Extra paths per valid probe to train the shared cache before gathering.\n"
+                                  "Auto uses half the gather budget, rounded up. Set to 0 to restore auto.");
+        }
+        auto paths = s.trainingSamples ? s.trainingSamples : ProbeBakeSettings::AutoTrainingSamples(s.samples);
+        if (!byError && s.surfaceCache && s.bounces && !s.trainingSamples)
+            ImGui::TextDisabled("Auto budgets %u paths per valid probe.", paths);
+        if (s.adaptiveTraining)
+        {
+            int initial = int(s.initialTrainingSamples), cap = int(s.maxCellSamples);
+            if (ImGui::InputInt("Initial paths per probe", &initial, 64, 1024))
+                s.initialTrainingSamples = uint32_t(std::clamp(initial, 1, 1 << 20));
+            if (!byError && s.initialTrainingSamples >= paths)
+                ImGui::TextWrapped("Initial paths use the entire training budget. Lower them to enable refinement.");
+            float percent = 100 * s.targetCacheRSE;
+            bool local = byError && s.perProbeRSE;
+            if (ImGui::SliderFloat(local ? "Target probe RSE" : "Target cache RSE", &percent, 1, 100, "%.1f%%",
+                                   ImGuiSliderFlags_AlwaysClamp))
+                s.targetCacheRSE = percent / 100;
+            ImGui::SetItemTooltip("%s", local ?
+                "Relative error target for each probe's cached diffuse transfer.\n"
+                "Excludes gather noise and spatial bias." : byError ?
+                "Stop when the mean relative standard error of measured cells reaches this target.\n"
+                "Initial hit counts weight the mean. Zero-energy cells have no estimate." :
+                "Per-cell relative standard error target with an absolute error floor.\n"
+                "The budget or cell limit can stop training before reaching it.");
+            if (local)
+            {
+                float tolerance = s.absoluteTrainingTolerance;
+                if (ImGui::InputFloat("Absolute training tolerance", &tolerance, 0.f, 0.f, "%.7g") && std::isfinite(tolerance))
+                    s.absoluteTrainingTolerance = std::max(0.f, tolerance);
+                ImGui::SetItemTooltip("A probe passes when its estimated transfer error meets either the relative or absolute target.\n"
+                                      "Lower values refine darker probes. Zero uses the relative target alone.");
+                int required = int(s.requiredConvergence);
+                if (ImGui::SliderInt("Required convergence", &required, 1, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp))
+                    s.requiredConvergence = uint32_t(required);
+                ImGui::SetItemTooltip("Share of probes with mapped cache hits that must meet the target.\n"
+                                      "Unmeasurable mapped probes count as unconverged. The cell limit still applies.");
+            }
+            if (ImGui::InputInt("Cell sample limit (0 = unlimited)", &cap, 64, 1024))
+                s.maxCellSamples = uint32_t(std::clamp(cap, 0, 1 << 20));
+            ImGui::SetItemTooltip("Zero allows refinement until the selected criterion is met or no cell can improve.\n"
+                                  "A positive limit caps further sampling of each cell. All initial hits are kept.");
+        }
+        ImGui::Checkbox("Retain surface cache diagnostics", &retainProbeSurfaces);
+        ImGui::SetItemTooltip(
+            "Keep an 8 MiB snapshot for surface heatmaps in this session. Excluded from saved bakes.");
+        ImGui::EndDisabled();
         if (!s.precomputeRadianceTransfer)
         {
-            ImGui::Checkbox("Adaptive sampling", &s.adaptiveSampling);
+            if (!s.adaptiveGather)
+                ImGui::Checkbox("Adaptive sampling", &s.adaptiveSampling);
             if (s.visibility)
                 ImGui::Checkbox("Filter visible neighbors", &s.filter);
         }
@@ -701,8 +904,7 @@ namespace Editor
         ImGui::EndDisabled();
         if (busy)
         {
-            UI::TimedProgressBar({jobTimer.Elapsed(), probeBake.Progress()}, ImGui::GetContentRegionAvail().x,
-                                 ImGui::GetFrameHeight());
+            UI::TimedProgressBar(ProbeProgress(), ImGui::GetContentRegionAvail().x, ImGui::GetFrameHeight());
             if (ImGui::Button("Cancel bake"))
             {
                 requestProbeBake = false;
@@ -723,6 +925,8 @@ namespace Editor
     void Workspace::PublishProbes()
     {
         auto& regions = scene->probeRegions;
+        std::erase_if(probeDiagnostics, [&](auto& pair)
+                      { return std::ranges::none_of(regions, [&](auto& r) { return r.field == pair.first; }); });
         size_t count = 0;
         for (auto& r : regions)
             count += r.field && scene->ProbeVisible(r);
@@ -785,6 +989,14 @@ namespace Editor
                 gpu.Retire(h);
     }
 
+    UI::Progress Workspace::ProbeProgress() const
+    {
+        UI::Progress p{.elapsed = jobTimer.Elapsed(), .fraction = probeBake.Progress(), .stage = probeBake.StageName()};
+        if (auto* debug = probeBake.Diagnostics())
+            p.SetProbeStats(*debug);
+        return p;
+    }
+
     void Workspace::AdvanceProbes()
     {
         if (!scene || game || still || !loads.empty() || viewCheckpoint)
@@ -816,6 +1028,16 @@ namespace Editor
             auto mask = scene->ProbeContributors();
             ProbeBakeSettings settings{.grid = bakingGrid,
                                        .samples = region.samples,
+                                       .targetGatherRSE = region.adaptiveGather ? region.targetGatherRSE : 0.f,
+                                       .maxGatherSamples = region.maxGatherSamples,
+                                       .trainingSamples = region.trainingSamples,
+                                       .adaptiveTraining = region.adaptiveTraining,
+                                       .stopAtCacheRSE = region.stopAtCacheRSE,
+                                       .requiredConvergence = region.perProbeRSE ? region.requiredConvergence : 0u,
+                                       .initialTrainingSamples = region.initialTrainingSamples,
+                                       .maxCellSamples = region.maxCellSamples,
+                                       .targetCacheRSE = region.targetCacheRSE,
+                                       .absoluteTrainingTolerance = region.absoluteTrainingTolerance,
                                        .bounces = region.bounces,
                                        .contributors = mask,
                                        .visibility = region.visibility,
@@ -827,18 +1049,24 @@ namespace Editor
                                        .lightSamplerMode = region.lightSamplerMode,
                                        .subdivisionLevels = uint32_t(region.Depth()),
                                        .maxProbes = region.maxProbes,
+                                       .collectDebug = true,
+                                       .retainSurfaces = retainProbeSurfaces,
                                        .sunHalfArc = region.sunHalfArc};
             if (!probeBake.Begin(device, *pipelineCache, jobs.get(), gpu, settings, error))
                 return;
         }
+        SharedPtr<FProbeDebug> debug;
         const bool baking = probeBake.Active();
         if (baking)
         {
             if (!probeBake.Advance(gpu, error) || !probeBake.Complete())
                 return;
             FProbeVolume result;
-            if (!probeBake.Finish(result, error))
+            debug = std::make_shared<FProbeDebug>();
+            if (!probeBake.Finish(result, error, debug.get()))
                 return;
+            completedPaths = debug->tracedPaths;
+            completedProbeDebug = debug;
             pendingProbes.emplace(std::move(result));
         }
         if (!requestProbeBake)
@@ -875,6 +1103,8 @@ namespace Editor
                     region.sunHalfArc = 0;
                 }
                 region.field = std::make_shared<FProbeVolume>(std::move(*pendingProbes));
+                if (debug)
+                    probeDiagnostics.emplace_back(region.field, std::move(debug));
                 pendingProbes.reset();
             }
             else

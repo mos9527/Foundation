@@ -7,6 +7,11 @@ import ITransmission;
 static const uint ProbeGeometryMode = 1;
 static const uint ProbeTrainMode = 2;
 static const uint ProbeGatherMode = 3;
+static const uint ProbeSnapshotMode = 4;
+static const uint ProbeMeasureMode = 5;
+static const uint ProbeRefineMode = 6;
+static const uint ProbeSurveyMode = 7;
+#include "ProbeSurface.h"
 
 struct ProbeBatch
 {
@@ -18,11 +23,11 @@ struct ProbeBatch
     uint sun;
     uint cacheSlots;
     float invCellSize;
-    uint lightBVH, padding;
+    uint lightBVH, debug, origins, perProbe;
 };
 [[vk::push_constant]] ProbeBatch batch;
 StructuredBuffer<uint> contributors;
-struct ProbeTask { float3 position; uint id; };
+struct ProbeTask { float3 position; uint id; uint first, count, origins, padding; };
 StructuredBuffer<ProbeTask> tasks;
 RWStructuredBuffer<float4> probeSums;
 
@@ -145,17 +150,30 @@ float EmissionWeight(GSInstance inst, HitPayload hit, LightSampleContext prevCtx
 RWStructuredBuffer<uint> surfaceCache;
 uint ColumnCount() { return batch.sun ? 10 : (batch.prt ? 5 : 1); }
 
+// Adaptive training needs the moment even without editor diagnostics.
+uint StatsCount() { return max(batch.debug, uint(batch.origins != 0)) + 2 * batch.perProbe; }
+uint CacheStride() { return 2 + 3 * ColumnCount() + StatsCount() + 4 * batch.origins; }
+uint MomentIndex(uint addr) { return addr + 2 + 3 * ColumnCount(); }
+
+uint OriginIndex(uint addr, uint index) { return MomentIndex(addr) + StatsCount() + 4 * index; }
+
+float RelativeError(uint addr, float energy)
+{
+    float n = float(surfaceCache[addr+1]);
+    float moment = asfloat(surfaceCache[MomentIndex(addr)]);
+    if (batch.perProbe)
+        moment += asfloat(surfaceCache[MomentIndex(addr)+1]) + asfloat(surfaceCache[MomentIndex(addr)+2]);
+    if (n < 2 || energy <= 0 || !isfinite(moment) || !isfinite(energy)) return -1;
+    return sqrt(max(0, n * moment / energy - 1) / (n - 1));
+}
+
 uint FindSurface(float3 p, float3 n, uint instance)
 {
-    // Independent bucket and fingerprint. Separate instances and sides of a wall.
-    uint3 cell = asuint(int3(floor(p * batch.invCellSize)));
-    uint3 normal = uint3(round((n + 1) * 15.5f));
-    uint side = normal.x | (normal.y << 5) | (normal.z << 10);
-    uint bucket = hash(uint4(cell, hash(instance) ^ side));
-    uint tag = hash(uint4(cell.zyx, instance ^ hash(side))) | 1u;
+    uint2 key = ProbeSurfaceKey(p, n, instance, batch.invCellSize);
+    uint bucket = key.x, tag = key.y;
     for (uint i = 0; i < 8; ++i)
     {
-        uint addr = ((bucket + i) & (batch.cacheSlots - 1)) * (2 + 3 * ColumnCount());
+        uint addr = ((bucket + i) & (batch.cacheSlots - 1)) * CacheStride();
         uint old;
         if (batch.mode == ProbeTrainMode)
         {
@@ -169,7 +187,8 @@ uint FindSurface(float3 p, float3 n, uint instance)
             if (old == tag)
             {
                 // Five sun directions divide the training budget.
-                if (surfaceCache[addr+1] >= (batch.sun ? 160u : 32u)) return addr;
+                // The pilot must also discover cells too sparse for final gathering.
+                if (batch.mode == ProbeSurveyMode || surfaceCache[addr+1] >= (batch.sun ? 160u : 32u)) return addr;
                 break;
             }
         }
@@ -177,25 +196,22 @@ uint FindSurface(float3 p, float3 n, uint instance)
     return ~0u;
 }
 
-void AccumulateResponse(uint addr, float3 value)
+void AccumulateValue(uint addr, float value)
 {
     // The L1 sky basis is signed. Use FP32 CAS so HDR values do not require
     // a scene-specific fixed-point scale or native float atomics.
-    [unroll] for (uint c = 0; c < 3; ++c)
+    if (value == 0) return;
+    uint expected = 0;
+    for (;;)
     {
-        if (value[c] == 0) continue;
-        uint expected = 0;
-        for (;;)
-        {
-            uint old;
-            InterlockedCompareExchange(surfaceCache[addr+c], expected, asuint(asfloat(expected) + value[c]), old);
-            if (old == expected) break;
-            expected = old;
-        }
+        uint old;
+        InterlockedCompareExchange(surfaceCache[addr], expected, asuint(asfloat(expected) + value), old);
+        if (old == expected) break;
+        expected = old;
     }
 }
 
-float3 TraceDiffusePath(float3 origin, float3 d, inout PCG rng, float3 sunDir,
+float3 TraceDiffusePath(float3 origin, float3 d, inout PCG rng, float3 sunDir, float3 initialNormal,
     out float4 escape, out float3 throughput, out float3 solar, out uint entry, out float3 modulation)
 {
     entry = ~0u;
@@ -203,9 +219,12 @@ float3 TraceDiffusePath(float3 origin, float3 d, inout PCG rng, float3 sunDir,
     escape = 0;
     throughput = solar = 0;
     float3 beta = 1, L = 0;
-    float prevPdf = 0;
-    float3 prevNormal = 0;
-    for (uint bounce = 0; bounce <= batch.bounces; ++bounce)
+    // Refinement resumes just after the first diffuse scatter. Keep its
+    // cosine PDF for emitter MIS and the original remaining bounce budget.
+    bool refining = batch.mode == ProbeRefineMode;
+    float prevPdf = refining ? saturate(dot(initialNormal, d)) / Pi : 0;
+    float3 prevNormal = initialNormal;
+    for (uint bounce = refining ? 1u : 0u; bounce <= batch.bounces; ++bounce)
     {
         HitPayload hit;
         if (!ProbeTraceRay(origin, d, INF, rng, hit))
@@ -223,7 +242,7 @@ float3 TraceDiffusePath(float3 origin, float3 d, inout PCG rng, float3 sunDir,
         GSMaterial m = LoadMaterial(inst.materialIndex);
         float3 n = dot(h.geometryNormal, d) > 0 ? -h.geometryNormal : h.geometryNormal;
         bool training = batch.mode == ProbeTrainMode && bounce == 0;
-        if (!training && any(m.emissiveFactor > 0))
+        if (batch.mode != ProbeSurveyMode && !training && any(m.emissiveFactor > 0))
             L += beta * EvaluateClusterEmission(hit.instance, h.uv, float3(0, 0, -dot(h.geometryNormal, d)))
                 * EmissionWeight(inst, hit, LightSampleContext(origin, prevNormal), d, prevPdf);
         if (bounce == batch.bounces) break;
@@ -235,6 +254,12 @@ float3 TraceDiffusePath(float3 origin, float3 d, inout PCG rng, float3 sunDir,
             metal *= gTextures2D[NonUniformResourceIndex(m.metallicRoughnessTexture)].SampleLevel(gTexSampler, h.uv, 0).b;
         beta *= saturate(albedo) * (1 - saturate(metal));
         if (!any(beta > 0)) break;
+        if (batch.mode == ProbeSurveyMode)
+        {
+            entry = FindSurface(h.position, n, hit.instance);
+            modulation = beta;
+            break;
+        }
         origin = OffsetRay(h.position, n);
         if (!training) L += beta * ProbeDirect(origin, n, rng);
         if (!training && batch.sun)
@@ -250,6 +275,17 @@ float3 TraceDiffusePath(float3 origin, float3 d, inout PCG rng, float3 sunDir,
             if (training)
             {
                 if (entry == ~0u) break;
+                // Each of the first hits owns a distinct record. Only later
+                // dispatches read these offset origins and geometric normals.
+                uint sampleIndex;
+                InterlockedAdd(surfaceCache[entry+1], 1u, sampleIndex);
+                if (sampleIndex < batch.origins)
+                {
+                    uint a = OriginIndex(entry, sampleIndex);
+                    [unroll] for (uint c = 0; c < 3; ++c) surfaceCache[a+c] = asuint(origin[c]);
+                    uint2 oct = uint2(round(saturate(packUnitOctahedralSnorm(n) * .5 + .5) * 65535));
+                    surfaceCache[a+3] = oct.x | (oct.y << 16);
+                }
                 beta = 1; // Demodulate the first surface only.
             }
             else if (entry != ~0u)
@@ -295,26 +331,67 @@ float4 ProbeGeometry(float3 p, uint lane, inout PCG rng)
 groupshared float4 responses[10][64];
 groupshared float projection[9][64];
 groupshared uint reused[64];
+groupshared float uncertainty[64];
 
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 {
+    if (batch.mode == ProbeSnapshotMode || batch.mode == ProbeMeasureMode)
+    {
+        uint id = group.x * 64 + lane;
+        uint addr = id * CacheStride();
+        float energy = 0;
+        for (uint j = 0; j < ColumnCount() * 3; ++j)
+        {
+            float sum = asfloat(surfaceCache[addr + 2 + j]);
+            energy += sum * sum;
+        }
+        uint n = surfaceCache[addr+1];
+        if (batch.mode == ProbeMeasureMode)
+        {
+            probeSums[id] = float4(asfloat(n), RelativeError(addr, energy), sqrt(energy) / max(n, 1u), 0);
+            if (batch.perProbe && n && batch.firstSample == batch.totalSamples)
+            {
+                // Trace of the covariance of the sample mean, separately for
+                // each color channel so a colored first hit can modulate it.
+                uint base = batch.cacheSlots + id * (ColumnCount()+1);
+                float3 squared = 0;
+                for (uint c = 0; c < ColumnCount(); ++c)
+                {
+                    uint a = addr + 2 + c * 3;
+                    float3 mean = asfloat(uint3(surfaceCache[a], surfaceCache[a+1], surfaceCache[a+2])) / float(n);
+                    squared += mean * mean;
+                    probeSums[base+1+c] = float4(mean, 0);
+                }
+                uint m = MomentIndex(addr);
+                float3 second = asfloat(uint3(surfaceCache[m], surfaceCache[m+1], surfaceCache[m+2])) / float(n);
+                probeSums[base] = float4(max(0, second - squared) / max(1u, n-1), 0);
+            }
+        }
+        else
+            probeSums[id] = float4(asfloat(surfaceCache[addr]), asfloat(n),
+                                   RelativeError(addr, energy), asfloat(surfaceCache[MomentIndex(addr)+1+2*batch.perProbe]));
+        return;
+    }
     ProbeTask task = tasks[group.x];
     uint id = task.id;
-    uint index = batch.firstSample + lane;
-    uint seed = batch.mode == ProbeTrainMode ? batch.seed ^ 0x5c31b697u : batch.seed;
+    bool refining = batch.mode == ProbeRefineMode;
+    bool training = refining || batch.mode == ProbeTrainMode;
+    bool survey = batch.mode == ProbeSurveyMode;
+    uint index = survey ? lane : (refining ? task.first : batch.firstSample) + lane;
+    uint seed = refining ? batch.seed ^ 0x39ac731bu : (training ? batch.seed ^ 0x5c31b697u : batch.seed);
     PCG rng = PCG(uint2(id, seed), index);
     if (batch.mode == ProbeGeometryMode)
     {
         probeSums[group.x*batch.stride + lane] = ProbeGeometry(task.position, lane, rng);
         return;
     }
-    if (lane < batch.batchSize)
+    if (survey || lane < (refining ? task.count : batch.batchSize))
     {
         // Each 64-path block spans the whole sphere, including when a probe converges early.
         uint start = index & ~63u;
-        uint count = min(64u, batch.totalSamples - start);
+        uint count = (refining || survey) ? 64u : min(64u, batch.totalSamples - start);
         PCG rotation = PCG(uint2(id, seed), start, 123);
         float z = 1 - 2 * (index - start + rng.sample()) / count;
         float phi = 2 * Pi * frac(reversebits(index - start) * (1.0f / 4294967296.0f) + rotation.sample());
@@ -323,7 +400,7 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         float axisPhi = 2 * Pi * rotation.sample();
         float3 axis = float3(sqrt(saturate(1-axisZ*axisZ))*float2(cos(axisPhi),sin(axisPhi)), axisZ);
         float3 d = quatRotateToZ(axis).conjugate().rotate(float3(sqrt(saturate(1-z*z))*float2(cos(phi),sin(phi)),z));
-        if (batch.mode != ProbeTrainMode)
+        if (!training && !survey)
         {
             float basis[9];
             SHEvalBasis9(d, basis);
@@ -336,11 +413,30 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         float3 throughput, solar;
         uint entry;
         float3 modulation;
-        float3 fixedLight = TraceDiffusePath(task.position, d, rng, sunDir, escape, throughput, solar, entry, modulation);
+        float3 origin = task.position, initialNormal = 0;
+        if (refining)
+        {
+            uint a = OriginIndex(id * CacheStride(), index % task.origins);
+            origin = asfloat(uint3(surfaceCache[a], surfaceCache[a+1], surfaceCache[a+2]));
+            uint oct = surfaceCache[a+3];
+            initialNormal = unpackUnitOctahedralSnorm(float2(oct & 65535u, oct >> 16) * (2.0 / 65535.0) - 1);
+            d = quatRotateToZ(initialNormal).conjugate().rotate(SampleCosineHemisphere(rng.sample2D()));
+        }
+        float3 fixedLight = TraceDiffusePath(origin, d, rng, sunDir, initialNormal, escape, throughput, solar, entry, modulation);
+        if (survey)
+        {
+            probeSums[group.x * 64 + lane] = float4(modulation, asfloat(entry == ~0u ? ~0u : entry / CacheStride()));
+            return;
+        }
         float sky[9] = {};
         if (escape.w == 2) SHEvalBasis9(escape.xyz, sky);
-        if (batch.mode == ProbeTrainMode && entry != ~0u)
+        if (refining)
+        {
+            entry = id * CacheStride();
             InterlockedAdd(surfaceCache[entry+1], 1u);
+        }
+        float energy = 0;
+        float3 moment = 0;
         for (uint col = 0; col < ColumnCount(); ++col)
         {
             float3 v = 0;
@@ -350,22 +446,57 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
             if (entry != ~0u)
             {
                 uint a = entry + 2 + col * 3;
-                if (batch.mode == ProbeTrainMode) AccumulateResponse(a, v);
-                else v += modulation * asfloat(uint3(surfaceCache[a], surfaceCache[a+1], surfaceCache[a+2]));
+                if (training)
+                {
+                    [unroll] for (uint c = 0; c < 3; ++c) AccumulateValue(a+c, v[c]);
+                    if (StatsCount()) moment += v*v;
+                }
+                else
+                {
+                    float3 sum = asfloat(uint3(surfaceCache[a], surfaceCache[a+1], surfaceCache[a+2]));
+                    v += modulation * sum;
+                    if (batch.debug) energy += dot(sum,sum);
+                }
             }
             responses[col][lane] = float4(v, col == 0 && escape.w == 1 ? 1 : 0);
         }
+        uncertainty[lane] = -1;
+        if (StatsCount() && entry != ~0u)
+        {
+            if (training)
+            {
+                if (batch.perProbe)
+                {
+                    [unroll] for (uint c = 0; c < 3; ++c) AccumulateValue(MomentIndex(entry)+c, moment[c]);
+                }
+                else AccumulateValue(MomentIndex(entry), moment.x + moment.y + moment.z);
+            }
+            else
+            {
+                uncertainty[lane] = RelativeError(entry, energy);
+                if (batch.debug == 2) InterlockedAdd(surfaceCache[MomentIndex(entry)+1+2*batch.perProbe], 1u);
+            }
+        }
         reused[lane] = entry != ~0u ? 1 : 0;
     }
-    if (batch.mode == ProbeTrainMode) return;
+    if (training) return;
     GroupMemoryBarrierWithGroupSync();
     // Each column holds nine RGB coefficients. Visibility uses the fourth component of column zero.
     uint columns = ColumnCount();
     if (batch.mode == ProbeGatherMode && lane == 0)
     {
         uint hits = 0;
-        for (uint i = 0; i < batch.batchSize; ++i) hits += reused[i];
-        probeSums[group.x * batch.stride + 9 * columns] = float4(float(hits), 0, 0, 0);
+        float errorSum = 0, measured = 0;
+        for (uint i = 0; i < batch.batchSize; ++i)
+        {
+            hits += reused[i];
+            if (uncertainty[i] >= 0)
+            {
+                errorSum += uncertainty[i];
+                measured++;
+            }
+        }
+        probeSums[group.x * batch.stride + 9 * columns] = float4(float(hits), errorSum, measured, 0);
     }
     for (uint k = lane; k < 9 * columns; k += 64)
     {

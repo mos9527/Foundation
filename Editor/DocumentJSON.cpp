@@ -347,6 +347,18 @@ namespace Editor
                              {"minimumSpacing", region.minimumSpacing},
                              {"levels", region.levels},
                              {"samples", region.samples},
+                             {"adaptiveGather", region.adaptiveGather},
+                             {"targetGatherRSE", region.targetGatherRSE},
+                             {"maxGatherSamples", region.maxGatherSamples},
+                             {"trainingSamples", region.trainingSamples},
+                             {"adaptiveTraining", region.adaptiveTraining},
+                             {"stopAtCacheRSE", region.stopAtCacheRSE},
+                             {"perProbeRSE", region.perProbeRSE},
+                             {"requiredConvergence", region.requiredConvergence},
+                             {"initialTrainingSamples", region.initialTrainingSamples},
+                             {"maxCellSamples", region.maxCellSamples},
+                             {"targetCacheRSE", region.targetCacheRSE},
+                             {"absoluteTrainingTolerance", region.absoluteTrainingTolerance},
                              {"bounces", region.bounces},
                              {"maxProbes", region.maxProbes},
                              {"visibility", region.visibility},
@@ -529,6 +541,18 @@ namespace Editor
                         a.minimumSpacing = item.at("minimumSpacing");
                         a.levels = item.at("levels");
                         a.samples = item.at("samples");
+                        a.adaptiveGather = item.value("adaptiveGather", false);
+                        a.targetGatherRSE = item.value("targetGatherRSE", a.targetGatherRSE);
+                        a.maxGatherSamples = item.value("maxGatherSamples", a.maxGatherSamples);
+                        a.trainingSamples = item.value("trainingSamples", 0u);
+                        a.adaptiveTraining = item.value("adaptiveTraining", false);
+                        a.stopAtCacheRSE = item.value("stopAtCacheRSE", false);
+                        a.perProbeRSE = item.value("perProbeRSE", false);
+                        a.requiredConvergence = item.value("requiredConvergence", a.requiredConvergence);
+                        a.initialTrainingSamples = item.value("initialTrainingSamples", a.initialTrainingSamples);
+                        a.maxCellSamples = item.value("maxCellSamples", 16384u);
+                        a.targetCacheRSE = item.value("targetCacheRSE", a.targetCacheRSE);
+                        a.absoluteTrainingTolerance = item.value("absoluteTrainingTolerance", a.absoluteTrainingTolerance);
                         a.bounces = item.at("bounces");
                         a.maxProbes = item.at("maxProbes");
                         a.visibility = item.at("visibility");
@@ -544,7 +568,16 @@ namespace Editor
                         a.sunHalfArc = item.at("sunHalfArc");
                         if (!(std::isfinite(a.blend) && a.blend >= 0 && std::isfinite(a.spacing) && a.spacing >= 0 &&
                               std::isfinite(a.minimumSpacing) && a.minimumSpacing > 0 && a.levels >= 0 &&
-                              a.levels <= 2 && a.samples && a.samples <= (1u << 20) && a.bounces <= 16 &&
+                              a.levels <= 2 && a.samples && a.samples <= (1u << 20) &&
+                              a.targetGatherRSE > 0 && a.targetGatherRSE <= 1 &&
+                              a.maxGatherSamples && a.maxGatherSamples <= (1u << 20) &&
+                              (!a.adaptiveGather || a.maxGatherSamples >= a.samples) &&
+                              a.trainingSamples <= (1u << 20) && a.bounces <= 16 &&
+                              a.initialTrainingSamples && a.initialTrainingSamples <= (1u << 20) &&
+                              a.maxCellSamples <= (1u << 20) &&
+                              a.requiredConvergence && a.requiredConvergence <= 100 &&
+                              a.targetCacheRSE > 0 && a.targetCacheRSE <= 1 &&
+                              std::isfinite(a.absoluteTrainingTolerance) && a.absoluteTrainingTolerance >= 0 &&
                               a.maxProbes <= (1u << 20) && a.sunHalfArc >= 0 && a.sunHalfArc < 180))
                             throw std::runtime_error("invalid probe settings");
                         a.UpdateGrid();

@@ -4,6 +4,7 @@ import IGPUScene;
 import IMath;
 #include "CameraProjection.h"
 #include "ProbeSH.h"
+#include "ProbeHeat.h"
 
 uniform UBO globalParams;
 Texture2D<float> sceneDepth;
@@ -17,11 +18,12 @@ struct Vertex
     float4 position : SV_Position;
     float2 uv : TEXCOORD0;
     nointerpolation uint index : TEXCOORD1;
+    nointerpolation float metric : TEXCOORD3;
     nointerpolation float3 facing : TEXCOORD2;
 };
 
 [shader("vertex")]
-Vertex vertMain(uint id : SV_VertexID, float3 center : POSITION, uint index : TEXCOORD0)
+Vertex vertMain(uint id : SV_VertexID, float3 center : POSITION, uint index : TEXCOORD0, float metric : TEXCOORD1)
 {
     static const float2 corners[6] = {float2(-1,1),float2(1,1),float2(-1,-1),
                                       float2(-1,-1),float2(1,1),float2(1,-1)};
@@ -29,6 +31,7 @@ Vertex vertMain(uint id : SV_VertexID, float3 center : POSITION, uint index : TE
     Vertex v = {};
     v.uv = corners[id];
     v.index = index;
+    v.metric = metric;
     v.facing = globalParams.cameraProjection == uint(CameraProjection::Orthographic)
         ? float3(0,0,1) : normalize(-p);
     if (IsMatrixProjection(globalParams.cameraProjection))
@@ -60,7 +63,8 @@ float4 fragMain(Vertex v) : SV_Target
     bool hidden = depth > v.position.z;
     if (hidden && !invalid) discard;
     float3 rgb = float3(1,.055,.045);
-    if (!invalid)
+    if (!invalid && v.metric >= -1) rgb = ProbeHeat(v.metric);
+    else if (!invalid)
     {
         float3 up = abs(v.facing.y) < .999 ? float3(0,1,0) : float3(0,0,1);
         float3 right = normalize(cross(up, v.facing));

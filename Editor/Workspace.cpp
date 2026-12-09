@@ -88,8 +88,10 @@ namespace Editor
             {
                 bool busy = workspace.probeBake.Active() || workspace.requestProbeBake;
                 ImGui::BeginDisabled(!busy && !workspace.CanBakeProbes());
-                auto label = busy ? Format(PSI_STOP "  {}%###Bake", UI::Progress{0, workspace.probeBake.Progress()}.Percent())
-                                  : String(PSI_BOLT "  Bake###Bake");
+                auto progress = workspace.probeBake.Progress();
+                auto label = !busy ? String(PSI_BOLT "  Bake###Bake") :
+                    progress < 0 ? String(PSI_STOP "  Stop###Bake") :
+                    Format(PSI_STOP "  {}%###Bake", UI::Progress{0, progress}.Percent());
                 if (ImGui::Button(label.c_str(), {bakeWidth, side}))
                 {
                     if (busy)
@@ -1181,6 +1183,30 @@ namespace Editor
             return;
         }
         RHIExtent2D size = glm::max(base * uint32_t(v.resolutionPercent) / 100u, RHIExtent2D(1));
+        // Resolve the selected bake before constructing any heatmap bindings.
+        if (!gameViewport && (v.config.probeDebug >= 7 || v.probeMetrics))
+        {
+            auto& region = SelectedProbe();
+            auto& activeProbes = region.field;
+            auto row = std::ranges::find_if(publishedProbes, [&](auto& p) { return p.field == activeProbes; });
+            auto debug =
+                scene->ProbeVisible(region) && row != publishedProbes.end() ? FindProbeDebug(activeProbes) : nullptr;
+            uint32_t mode = v.config.probeDebug;
+            if (mode >= ProbeSamples && ProbeMetricUnavailable(mode, debug.get()))
+            {
+                v.config.probeDebug = mode = 0;
+                v.rebuild = true;
+            }
+            auto metrics = mode >= 7 ? debug : nullptr;
+            auto metricRow = metrics ? uint32_t(row - publishedProbes.begin()) : 0u;
+            if (metrics != v.probeMetrics || metricRow != v.metricRow)
+            {
+                v.probeMetrics = metrics;
+                v.metricRow = metricRow;
+                v.metricBudget = metrics ? activeProbes->paths : 0;
+                v.rebuild = true;
+            }
+        }
         bool const useFSR = v.UsesFSR(*scene);
         RHIExtent2D presentation = size;
         if (useFSR)
@@ -1585,10 +1611,16 @@ namespace Editor
                 if (baking || completedTask)
                 {
                     ImGui::TextUnformatted(baking ? "Bake" : completedTask);
-                    const float width = std::min(right - ImGui::GetCursorPosX(), UI::Pixels(baking ? 310 : 120));
+                    const float width = std::min(right - ImGui::GetCursorPosX(), UI::Pixels(baking ? 460 : completedPaths ? 235 : 120));
                     if (width > UI::Pixels(42))
-                        UI::TimedProgressBar({jobTimer.Elapsed(), baking ? probeBake.Progress() : 1., !baking},
-                                             width, ImGui::GetFrameHeight());
+                    {
+                        auto p = baking ? ProbeProgress() :
+                            UI::Progress{.elapsed = jobTimer.Elapsed(), .fraction = 1., .finished = true, .paths = completedPaths};
+                        auto debug = !baking && completedPaths ? completedProbeDebug.lock() : nullptr;
+                        if (debug)
+                            p.SetProbeStats(*debug);
+                        UI::TimedProgressBar(p, width, ImGui::GetFrameHeight());
+                    }
                     ImGui::Separator();
                 }
                 auto& view = View(ActiveView());

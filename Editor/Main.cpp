@@ -111,6 +111,7 @@ namespace Editor
         completedTask = nullptr;
         pendingProbes.reset();
         publishedProbes.clear();
+        probeDiagnostics.clear();
         bakingRegion.reset();
         importingProbe = false;
         selectedProbe = 0;

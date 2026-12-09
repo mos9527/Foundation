@@ -39,6 +39,26 @@ String Rooms::PrepareProbes(ExampleVulkanContext& ctx, argh::parser const& args,
         settings.filter = settings.visibility && !args["no-filter"];
         settings.adaptiveSampling = !args["fixed"];
         args("samples", 4096) >> settings.samples;
+        args("target-gather-rse", 0.f) >> settings.targetGatherRSE;
+        args("max-gather-samples", std::max(settings.samples, settings.maxGatherSamples)) >> settings.maxGatherSamples;
+        args("training-samples", 0) >> settings.trainingSamples;
+        // Explicit sample budgets keep their fixed-training behavior unless an adaptive mode is requested.
+        const bool perProbe = args["per-probe-rse"] ||
+            (!args["stop-at-rse"] && !args["adaptive-training"] && !args["fixed-training"] &&
+             !args.params().contains("training-samples"));
+        settings.requiredConvergence = 0;
+        if (perProbe)
+        {
+            args("required-convergence", 99) >> settings.requiredConvergence;
+            if (!settings.requiredConvergence || settings.requiredConvergence > 100)
+                return "Required convergence must be 1 to 100 percent.";
+        }
+        settings.stopAtCacheRSE = args["stop-at-rse"] || settings.requiredConvergence;
+        settings.adaptiveTraining = settings.stopAtCacheRSE || args["adaptive-training"];
+        args("initial-training-samples", ProbeBakeSettings::DefaultInitialTrainingSamples) >> settings.initialTrainingSamples;
+        args("max-cell-samples", 0) >> settings.maxCellSamples;
+        args("target-cache-rse", .1f) >> settings.targetCacheRSE;
+        args("absolute-training-tolerance", ProbeBakeSettings::DefaultAbsoluteTrainingTolerance) >> settings.absoluteTrainingTolerance;
         args("seed", 0) >> settings.seed;
         args("budget", 0) >> settings.maxProbes;
 

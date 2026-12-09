@@ -5,6 +5,109 @@
 
 namespace Editor
 {
+    const char* ProbeMetricUnavailable(int mode, const FProbeDebug* debug)
+    {
+        if (!debug)
+            return "Select a visible volume baked in this Editor session.";
+        if (IsProbeSurfaceMetric(mode) && debug->surfaces.empty())
+            return "Rebake with Retain surface cache diagnostics enabled.";
+        if ((mode == ProbeCacheReuse || mode == ProbeCacheUncertainty) && !debug->invCellSize)
+            return "Rebake with the diffuse surface cache enabled.";
+        if (mode == ProbePilotRSE && (debug->probeRSE.empty() || debug->targetCacheRSE <= 0))
+            return "Rebake with adaptive training and the Per-probe RSE criterion.";
+        return nullptr;
+    }
+
+    // Normalize for the shared palette. Negative values are missing estimates.
+    static float ProbeHeatValue(int mode, const FProbeDebug& data, uint32_t id, uint32_t budget)
+    {
+        const auto& probe = data.probes[id];
+        if (!probe.samples)
+            return -1.f;
+        switch (mode)
+        {
+        case ProbeSamples: return float(probe.samples) / budget;
+        case ProbeCacheReuse: return probe.reuse;
+        case ProbeGatherUncertainty: return probe.gatherError;
+        case ProbeCacheUncertainty: return probe.cacheError;
+        case ProbePilotRSE:
+            return data.probeRSE[id] < 0 ? -1.f : data.probeRSE[id] / (2 * data.targetCacheRSE);
+        default: return -1.f;
+        }
+    }
+
+    void CameraView::AddProbeMetricPass(RendererOutputs& out, RendererResources const& res)
+    {
+        auto* r = graph.get();
+        const bool surface = IsProbeSurfaceMetric(config.probeDebug);
+        auto& data = *probeMetrics;
+        struct Push
+        {
+            uint32_t mode, row, count;
+            float scale;
+        };
+        Push pc{config.probeDebug, metricRow, uint32_t(data.probes.size()), float(metricBudget)};
+        const void* records = data.probes.data();
+        size_t stride = sizeof(FProbeDebug::Probe);
+        if (surface)
+        {
+            pc.count = uint32_t(data.surfaces.size());
+            pc.scale = data.invCellSize;
+            records = data.surfaces.data();
+            stride = sizeof(FProbeDebug::Surface);
+        }
+        else if (config.probeDebug == ProbePilotRSE)
+        {
+            pc.mode = 0; // A scalar per probe, normalized by scale during lookup.
+            pc.count = uint32_t(data.probeRSE.size());
+            pc.scale = 2 * data.targetCacheRSE;
+            records = data.probeRSE.data();
+            stride = sizeof(float);
+        }
+        const size_t bytes = pc.count * stride;
+        metricUpload = r->GetDevice()->CreateBuffer({.resource = {.heap = RHIDeviceHeapType::Upload,
+                                                                  .hostAccess = RHIResourceHostAccess::WriteOnly,
+                                                                  .coherent = true},
+                                                     .usage = RHIBufferUsageBits::StorageBuffer,
+                                                     .size = bytes});
+        std::memcpy(metricUpload->Map(), records, bytes);
+        auto buffer = r->CreateResource("Selected bake diagnostics", metricUpload.Get());
+        auto format = RHIResourceFormat::R8G8B8A8Unorm;
+        out.debugOutput = r->CreateResource(
+            "Probe heatmap",
+            RHITextureDesc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage,
+                           .extent = {out.extent.x, out.extent.y, 1},
+                           .format = format});
+        r->CreatePass(
+            "Probe heatmap", RHIDeviceQueueType::Graphics, 0,
+            [=](PassHandle pass, Renderer* g)
+            {
+                constexpr auto stage = RHIPipelineStageBits::ComputeShader;
+                auto range = RHITextureSubresourceRange::Create();
+                g->BindShader(pass, RHIShaderStageBits::Compute, "main",
+                              g->GetApplication()->ResolveRelativePathBase("Data/Shaders/EditorProbeMetrics.spv"));
+                g->BindPushConstant(pass, RHIShaderStageBits::Compute, 0, sizeof(Push));
+                g->BindBufferStorageRead(pass, buffer, stage, "measurements");
+                g->BindBufferStorageRead(pass, res.probeSpatial, stage, "spatial");
+                g->BindBufferStorageRead(pass, res.probeVolumeBuffer, stage, "volumes");
+                g->BindBufferUniform(pass, out.globalUBO, stage, "globalParams");
+                g->BindTextureSRV(pass, out.normalMetallic, "RT1", stage,
+                                  {.format = RHIResourceFormat::A2B10G10R10Unorm, .range = range});
+                g->BindTextureSRV(pass, out.instanceID, "ids", stage,
+                                  {.format = RHIResourceFormat::R32Uint, .range = range});
+                g->BindTextureSRV(pass, out.depth, "depth", stage,
+                                  {.format = RHIResourceFormat::D32SignedFloat,
+                                   .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)});
+                g->BindTextureUAV(pass, out.debugOutput, "ambient", stage, {.format = format, .range = range});
+            },
+            [=](PassHandle pass, Renderer* g, RHICommandList* cmd)
+            {
+                g->CmdSetPipeline(pass, cmd);
+                g->CmdSetPushConstant(pass, cmd, RHIShaderStageBits::Compute, 0, pc);
+                g->CmdDispatch(pass, cmd, {out.extent.x, out.extent.y, 1});
+            });
+    }
+
     void CameraView::AddProbeGizmoPass(ResourceHandle target, RendererOutputs const& out, RendererResources const& res)
     {
         probeUploads.resize(graph->GetFrameSwaps());
@@ -26,11 +129,17 @@ namespace Editor
                 g->BindBufferStorageRead(p, res.probeBuffer, stage, "probes");
                 g->BindBufferUniform(p, out.globalUBO, RHIPipelineStageBits::VertexShader | stage, "globalParams");
                 g->BindPushConstant(p, RHIShaderStageBits::Vertex | RHIShaderStageBits::Fragment, 0, sizeof(float4));
-                g->BindVertexInput(p, {.bindings = {{{sizeof(ProbeMarker), true}}},
-                                       .attributes = {{{.location = 0, .offset = offsetof(ProbeMarker, position),
-                                                        .format = RHIResourceFormat::R32G32B32SignedFloat},
-                                                       {.location = 1, .offset = offsetof(ProbeMarker, index),
-                                                        .format = RHIResourceFormat::R32Uint}}}});
+                g->BindVertexInput(
+                    p,
+                    {.bindings = {{{sizeof(ProbeMarker), true}}},
+                     .attributes = {
+                         {{.location = 0,
+                           .offset = offsetof(ProbeMarker, position),
+                           .format = RHIResourceFormat::R32G32B32SignedFloat},
+                          {.location = 1, .offset = offsetof(ProbeMarker, index), .format = RHIResourceFormat::R32Uint},
+                          {.location = 2,
+                           .offset = offsetof(ProbeMarker, metric),
+                           .format = RHIResourceFormat::R32SignedFloat}}}});
                 g->PassSetRasterizerFlags(p, {.cullMode = RHIPipelineState::PipelineStateDesc::Rasterizer::CullNone},
                                           {.depthTest = false, .depthWrite = false});
             },
@@ -47,6 +156,35 @@ namespace Editor
 
     namespace
     {
+        void HeatLegend(ImVec2 origin, ImVec2 size, int mode, uint32_t paths, float targetRSE)
+        {
+            if (size.x < UI::Pixels(260) || size.y < UI::Pixels(140))
+                return;
+            auto* draw = ImGui::GetWindowDrawList();
+            float x = origin.x + UI::Pixels(15), h = ImGui::GetTextLineHeightWithSpacing();
+            float y = origin.y + size.y - 3 * h - UI::Pixels(15), w = UI::Pixels(222);
+            draw->AddRectFilled({x - 7, y - 6}, {x + w + 7, y + 3 * h + 4}, IM_COL32(11, 14, 18, 221), 5);
+            draw->AddText({x, y}, IM_COL32_WHITE, probeViewNames[mode]);
+            ImU32 colors[] = {IM_COL32(26, 74, 242, 255), IM_COL32(13, 209, 194, 255), IM_COL32(255, 209, 43, 255),
+                              IM_COL32(250, 38, 18, 255)};
+            for (int i = 0; i < 3; ++i)
+                draw->AddRectFilledMultiColor({x + i * w / 3, y + 1.14f * h}, {x + (i + 1) * w / 3, y + 1.68f * h},
+                                              colors[i], colors[i + 1], colors[i + 1], colors[i]);
+            auto high = mode == ProbeSamples ? Format("{}", paths)
+                      : mode == ProbePilotRSE ? Format("{:.3g}%+", 200 * targetRSE)
+                      : String(mode == ProbeSurfaceSamples || mode == ProbeSurfaceHits ? "4095+ (log)"
+                               : mode == ProbeCacheReuse ? "100%" : "100%+");
+            if (mode == ProbePilotRSE)
+            {
+                auto label = Format("Target {:.3g}%", 100 * targetRSE);
+                draw->AddText({x + w - ImGui::CalcTextSize(label.c_str()).x, y}, IM_COL32_WHITE, label.c_str());
+                draw->AddLine({x + w * .5f, y + 1.1f * h}, {x + w * .5f, y + 1.75f * h}, IM_COL32_WHITE);
+            }
+            draw->AddText({x, y + 2 * h}, IM_COL32_WHITE, "0");
+            draw->AddText({x + w - ImGui::CalcTextSize(high.c_str()).x, y + 2 * h}, IM_COL32_WHITE, high.c_str());
+            draw->AddText({x + UI::Pixels(25), y + 2 * h}, IM_COL32(187, 191, 196, 255), "Gray = no data");
+        }
+
         // Each lattice edge is a single wire, even across the shared faces of adjacent bricks.
         void DrawField(CameraView& view, FProbeVolume const& field, bool spheres, bool bricks, float distance)
         {
@@ -196,11 +334,65 @@ namespace Editor
         auto& region = SelectedProbe();
         auto& activeProbes = region.field;
         auto row = std::ranges::find_if(publishedProbes, [&](auto& p) { return p.field == activeProbes; });
+        auto debug =
+            scene->ProbeVisible(region) && row != publishedProbes.end() ? FindProbeDebug(activeProbes) : nullptr;
+        auto mode = view.config.probeDebug;
+        int color = debug && showProbeSpheres ? probeColor : 0;
+        if (color && ProbeMetricUnavailable(color, debug.get()))
+            color = 0;
+        if (debug && mode >= 7 && view.display == Display::Rendered && view.pipeline == Pipeline::Raster)
+            HeatLegend(origin, size, mode, activeProbes->paths, debug->targetCacheRSE);
+        else if (color)
+            HeatLegend(origin, size, color, activeProbes->paths, debug->targetCacheRSE);
         if (scene->ProbeVisible(region) && row != publishedProbes.end() && (showProbeSpheres || showProbeBricks))
         {
             view.probeRow = uint32_t(row - publishedProbes.begin());
             view.probeRadius = UI::Pixels(probeRadius) * view.displayExtent.y / size.y;
             DrawField(view, *activeProbes, showProbeSpheres, showProbeBricks, probeDistance);
+            if (debug && showProbeSpheres)
+            {
+                auto vp = view.ubo.proj * view.ubo.view;
+                float2 half{.5f * size.x, -.5f * size.y};
+                auto mouse = ImGui::GetMousePos();
+                float2 cursor{mouse.x - origin.x - half.x, mouse.y - origin.y + half.y};
+                uint32_t hot = ~0u;
+                for (auto& marker : view.probeMarkers)
+                {
+                    if (marker.index == ~0u)
+                        continue;
+                    uint32_t id = marker.index & 0x7fffffffu;
+                    if (color)
+                        marker.metric = ProbeHeatValue(color, *debug, id, activeProbes->paths);
+                    if (!hovered || !IsMatrixProjection(view.ubo.cameraProjection))
+                        continue;
+                    auto q = vp * float4(marker.position, 1);
+                    auto delta = (float2(q) / q.w - view.ubo.rasterJitterNDC) * half - cursor;
+                    if (length(delta) <= UI::Pixels(probeRadius))
+                        hot = id;
+                }
+                if (hot != ~0u)
+                {
+                    auto& d = debug->probes[hot];
+                    ImGui::BeginTooltip();
+                    ImGui::Text("Probe %u    %u paths", hot, d.samples);
+                    auto percent = [](const char* label, float value)
+                    {
+                        if (value >= 0)
+                            ImGui::Text("%s    %.2f%%", label, value * 100);
+                        else
+                            ImGui::TextDisabled("%s    No estimate", label);
+                    };
+                    percent("Gather uncertainty", d.gatherError);
+                    if (debug->invCellSize)
+                    {
+                        percent("Cache reuse", d.reuse);
+                        percent("Mean cache uncertainty", d.cacheError);
+                        if (hot < debug->probeRSE.size())
+                            percent("Pilot probe RSE", debug->probeRSE[hot]);
+                    }
+                    ImGui::EndTooltip();
+                }
+            }
         }
 
         bool bounds = showProbeBounds || (region.node >= 0 && selection.ContainsNode(region.node));

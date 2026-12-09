@@ -47,7 +47,7 @@ struct RendererConfig
     ViewFlags viewFlags{kRasterRTFeatures};
     MaterialFlags materialFlags{0u};
     CullFlags cullFlags{CullFlagsBits::Frustum | CullFlagsBits::Occlusion | CullFlagsBits::Backface};
-    uint32_t probeDebug{}; // 1 bricks, 2 validity, 3 weights, 4 irradiance, 5 bake only, 6 specular sky visibility.
+    uint32_t probeDebug{}; // 1 bricks, 2 validity, 3 weights, 4 irradiance, 5 bake only, 6 specular sky visibility, 7+ Editor bake metrics.
     bool probeSpecularOcclusion{true}; // Attenuate environment reflections with relightable probes' sky visibility.
     bool probeExactVisibility{}; // Diagnostic ray queries.
     bool temporalReconstruction{}; // Use projection jitter and animated coverage for temporal reconstruction.
