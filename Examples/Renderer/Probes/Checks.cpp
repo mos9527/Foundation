@@ -34,6 +34,43 @@ namespace ProbeExample
         Examples_ResetRenderer(ctx);
     }
 
+    // Both fixtures and the floor stay in place. Only one fixture emits, and the
+    // budget allows just one refined cell. It must follow the illuminated floor.
+    static void CheckEmissivePlacement(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
+    {
+        ProbeBakeSettings cfg{.grid = {{-3, -.8f, -1.5f}, {3, 1.6f, 1.5f}, {8, 4, 4}},
+                              .samples = 64, .bounces = 0, .adaptive = true,
+                              .precomputeRadianceTransfer = false, .surfaceCache = false, .maxProbes = 128 + 56};
+        for (int side : {-1, 1})
+            for (bool clusters : {false, true})
+            {
+                auto t = gpu.BeginScene(3, 3, 1, false);
+                t.lights[0] = {.flags = kGSLightTypeEnvironment, .power = 0};
+                t.instances[0] = {.transform = {0, -.1f, 0}, .scale = {8, .2f, 4}, .resourceIndex = box.index};
+                t.materials[0] = {.baseColorFactor = {1, 1, 1, 1}, .roughnessFactor = 1};
+                for (uint32_t i = 1; i <= 2; ++i)
+                {
+                    int sign = i == 1 ? -1 : 1;
+                    t.instances[i] = {.transform = {sign * 1.6f, .4f, 0}, .scale = {.65f, .2f, .65f},
+                                      .materialIndex = i, .resourceIndex = box.index};
+                    t.materials[i] = {.baseColorFactor = {0, 0, 0, 1}, .emissiveFactor = float3(sign == side ? 8 : 0)};
+                }
+                GPUSceneUpdateFlags flags{};
+                if (clusters)
+                    flags = kDefaultGPUSceneUpdateFlags;
+                auto tables = gpu.EndScene(t, flags);
+                CHECK(bool(tables.emissiveClusters.count) == clusters);
+                FProbeVolume v;
+                String error;
+                CHECK(BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, cfg, v, error));
+                CHECK(v.bricks.size() == 1 && v.probes.size() == cfg.maxProbes);
+                auto brick = std::ranges::find(v.cells, 0u);
+                CHECK(brick != v.cells.end());
+                uint32_t cell = uint32_t(brick - v.cells.begin());
+                CHECK((int(cell % 7) - 3) * side > 0 && cell / 7 % 3 == 0);
+            }
+    }
+
     // Isolate fixed directional, point and emissive bounce in R, G and B.
     // Subtract primary emission so direct visibility cannot hide a broken reverse MIS weight.
     static void CheckLightSelection(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
@@ -617,6 +654,7 @@ namespace ProbeExample
               b.grid == settings.grid);
         b.children[0] = 0; // Cannot reference a parent as a child.
         CHECK(!b.Valid());
+        CheckEmissivePlacement(ctx, gpu, box);
         CheckLightSelection(ctx, gpu, box);
         CHECK(gpu.Upload(a, handle) == GPUScene::Result::Ready);
         commit(true);

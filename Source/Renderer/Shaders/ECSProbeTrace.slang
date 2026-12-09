@@ -11,6 +11,7 @@ static const uint ProbeSnapshotMode = 4;
 static const uint ProbeMeasureMode = 5;
 static const uint ProbeRefineMode = 6;
 static const uint ProbeSurveyMode = 7;
+static const uint ProbePlacementMode = 8;
 #include "ProbeSurface.h"
 
 struct ProbeBatch
@@ -27,7 +28,7 @@ struct ProbeBatch
 };
 [[vk::push_constant]] ProbeBatch batch;
 StructuredBuffer<uint> contributors;
-struct ProbeTask { float3 position; uint id; uint first, count, origins, padding; };
+struct ProbeTask { float3 position; uint id; uint first, count, origins, placementScale; };
 StructuredBuffer<ProbeTask> tasks;
 RWStructuredBuffer<float4> probeSums;
 
@@ -80,7 +81,7 @@ float3 ProbeSky(float3 d)
 // Keep the original uniform reference over non-sky lights and emissive clusters.
 uint SourceCount() { return globalParams.lights.count - 1 + globalParams.emissiveClusters.count; }
 
-float3 ProbeDirect(float3 origin, float3 normal, inout PCG rng)
+float3 ProbeDirect(float3 origin, float3 normal, inout PCG rng, float emissiveRange = 0)
 {
     uint count = SourceCount();
     if (!count) return 0;
@@ -103,6 +104,7 @@ float3 ProbeDirect(float3 origin, float3 normal, inout PCG rng)
     if (selection == 0 || selection == batch.sun) return 0;
     LightLiSample s;
     bool emitter = IsClusterSelection(selection);
+    if (emissiveRange > 0 && !emitter) return 0;
     if (emitter)
     {
         uint cluster = SelectionIndex(selection);
@@ -113,11 +115,26 @@ float3 ProbeDirect(float3 origin, float3 normal, inout PCG rng)
         s = SampleAnalyticLight(LoadSceneLight(selection), ctx, rng.sample2D());
     float cosinePDF = saturate(dot(normal, s.wi)) / Pi;
     if (s.pdf <= 0 || cosinePDF <= 0 || s.dist <= EPS_TMin * 2) return 0;
+    if (emissiveRange > 0 && s.dist >= emissiveRange) return 0;
     HitPayload blocker;
     if (ProbeTraceRay(origin, s.wi, s.dist * 0.9999f, rng, blocker)) return 0;
     float pdf = s.pdf * selectionPMF;
-    float weight = emitter ? PowerHeuristic(1, pdf, 1, cosinePDF) : 1;
+    // Placement takes only the explicit light sample. The path tracer also
+    // samples the emitter by cosine scattering and needs the MIS weight.
+    float weight = emissiveRange > 0 ? 1 - s.dist / emissiveRange :
+                   (emitter ? PowerHeuristic(1, pdf, 1, cosinePDF) : 1);
     return s.Li * (cosinePDF * weight / pdf);
+}
+
+float3 ProbeDiffuseAlbedo(GSMaterial m, float2 uv)
+{
+    float3 albedo = m.baseColorFactor.rgb;
+    if (m.baseColorTexture != ~0u)
+        albedo *= gTextures2D[NonUniformResourceIndex(m.baseColorTexture)].SampleLevel(gTexSampler, uv, 0).rgb;
+    float metal = m.metallicFactor;
+    if (m.metallicRoughnessTexture != ~0u)
+        metal *= gTextures2D[NonUniformResourceIndex(m.metallicRoughnessTexture)].SampleLevel(gTexSampler, uv, 0).b;
+    return saturate(albedo) * (1 - saturate(metal));
 }
 
 float EmissionWeight(GSInstance inst, HitPayload hit, LightSampleContext prevCtx, float3 direction, float prevPdf)
@@ -246,13 +263,7 @@ float3 TraceDiffusePath(float3 origin, float3 d, inout PCG rng, float3 sunDir, f
             L += beta * EvaluateClusterEmission(hit.instance, h.uv, float3(0, 0, -dot(h.geometryNormal, d)))
                 * EmissionWeight(inst, hit, LightSampleContext(origin, prevNormal), d, prevPdf);
         if (bounce == batch.bounces) break;
-        float3 albedo = m.baseColorFactor.rgb;
-        if (m.baseColorTexture != ~0u)
-            albedo *= gTextures2D[NonUniformResourceIndex(m.baseColorTexture)].SampleLevel(gTexSampler, h.uv, 0).rgb;
-        float metal = m.metallicFactor;
-        if (m.metallicRoughnessTexture != ~0u)
-            metal *= gTextures2D[NonUniformResourceIndex(m.metallicRoughnessTexture)].SampleLevel(gTexSampler, h.uv, 0).b;
-        beta *= saturate(albedo) * (1 - saturate(metal));
+        beta *= ProbeDiffuseAlbedo(m, h.uv);
         if (!any(beta > 0)) break;
         if (batch.mode == ProbeSurveyMode)
         {
@@ -301,9 +312,44 @@ float3 TraceDiffusePath(float3 origin, float3 d, inout PCG rng, float3 sunDir, f
     return L;
 }
 
-// Four stratified rays per octahedral texel. Keep signed clearance separate from the moments.
-float4 ProbeGeometry(float3 p, uint lane, inout PCG rng)
+// Measure nearby emission at a receiving surface. The cosine sample also works
+// when emissive meshes are not registered for explicit light sampling.
+float4 PlacementReceiver(GSMaterial material, HitState h, float range, PCG visibilityRng)
 {
+    PCG rng = visibilityRng;
+    float3 origin = OffsetRay(h.position, h.geometryNormal);
+    float3 light = 0;
+    // A cosine draw can also find contributing emitters absent from the light tree.
+    if (globalParams.emissiveClusters.count && rng.sample() < .75f)
+        light = ProbeDirect(origin, h.geometryNormal, rng, range);
+    else
+    {
+        float3 d = quatRotateToZ(h.geometryNormal).conjugate().rotate(SampleCosineHemisphere(rng.sample2D()));
+        HitPayload hit;
+        if (ProbeTraceRay(origin, d, range, rng, hit))
+        {
+            GSInstance inst = LoadSceneInstance(hit.instance);
+            if (any(LoadMaterial(inst.materialIndex).emissiveFactor > 0))
+            {
+                HitState source = GetHitState(inst.resourceOffset, hit.primitive, hit.bary, inst, origin, d, hit.hitT);
+                light = EvaluateClusterEmission(hit.instance, source.uv, float3(0, 0, -dot(source.geometryNormal, d))) *
+                    saturate(1 - hit.hitT / range);
+            }
+        }
+    }
+    if (!any(light > 0)) return 0;
+    float3 reflected = light * ProbeDiffuseAlbedo(material, h.uv);
+    if (material.transmissionFactor > 0)
+        reflected *= 1 - SampleMaterialTransmission(material, h.uv, gTexSampler);
+    float signal = max(reflected.x, max(reflected.y, reflected.z));
+    return float4(origin, signal / (signal + .025));
+}
+
+// Four stratified rays per octahedral texel. Use one front-facing first hit
+// per texel for placement, with an independent copy of the ray RNG.
+float4 ProbeGeometry(float3 p, uint lane, inout PCG rng, float placementRange, out float4 receiver)
+{
+    receiver = 0;
     float2 tile = float2(lane & 7, lane >> 3);
     float2 moments = 0;
     float nearest = batch.halfArc, backfaces = 0;
@@ -319,6 +365,8 @@ float4 ProbeGeometry(float3 p, uint lane, inout PCG rng)
             GSInstance inst = LoadSceneInstance(hit.instance);
             HitState h = GetHitState(inst.resourceOffset, hit.primitive, hit.bary, inst, p, d, hit.hitT);
             bool back = dot(h.geometryNormal, d) > 0;
+            if (i == 0 && !back && hit.hitT < placementRange)
+                receiver = PlacementReceiver(LoadMaterial(inst.materialIndex), h, placementRange, rng);
             if (back) backfaces += .25;
             if (hit.hitT < abs(nearest)) nearest = back ? -hit.hitT : hit.hitT;
             dist = saturate(hit.hitT / batch.halfArc);
@@ -382,9 +430,13 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     uint index = survey ? lane : (refining ? task.first : batch.firstSample) + lane;
     uint seed = refining ? batch.seed ^ 0x39ac731bu : (training ? batch.seed ^ 0x5c31b697u : batch.seed);
     PCG rng = PCG(uint2(id, seed), index);
-    if (batch.mode == ProbeGeometryMode)
+    if (batch.mode == ProbeGeometryMode || batch.mode == ProbePlacementMode)
     {
-        probeSums[group.x*batch.stride + lane] = ProbeGeometry(task.position, lane, rng);
+        float range = batch.mode == ProbePlacementMode ? batch.halfArc / float(task.placementScale) : 0;
+        float4 receiver;
+        probeSums[group.x*batch.stride + lane] = ProbeGeometry(task.position, lane, rng, range, receiver);
+        if (batch.mode == ProbePlacementMode)
+            probeSums[group.x*batch.stride + 64 + lane] = receiver;
         return;
     }
     if (survey || lane < (refining ? task.count : batch.batchSize))

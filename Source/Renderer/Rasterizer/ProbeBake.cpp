@@ -14,7 +14,8 @@ namespace
             Snapshot,
             Measure,
             Refine,
-            Survey
+            Survey,
+            Placement
         };
         uint32_t firstSample{}, batchSize{}, totalSamples{}, bounces{};
         uint32_t seed{}, mode{}, stride{}, prt{};
@@ -30,7 +31,8 @@ namespace
     {
         float3 position;
         uint32_t id;
-        uint32_t first{}, count{}, origins{}, padding{}; // Only for direct cell refinement.
+        uint32_t first{}, count{}, origins{}; // Direct cache refinement.
+        uint32_t placementScale{}; // Probe spacing divisor for receiver observations.
     };
     static_assert(sizeof(Batch) == 88 && sizeof(Task) == 32);
     uint3 Coord(uint32_t i, uint3 n) { return {i % n.x, i / n.x % n.y, i / (n.x * n.y)}; }
@@ -121,6 +123,8 @@ struct ProbeBake::State
     Vector<Statistics> statistics{GLOBAL_ALLOC};
     Vector<Estimate> pilot{GLOBAL_ALLOC};
     Vector<float3> pilotBlock{GLOBAL_ALLOC};
+    Vector<float> receiverScores{GLOBAL_ALLOC};
+    mat3 worldToGrid{1};
     uint32_t budget{}, cursor{}, groups{}, columns{}, begin{}, end{};
     uint32_t secondStart{~0u};
     uint32_t trainingSamples{}, initialSamples{};
@@ -153,6 +157,33 @@ struct ProbeBake::State
         return asset.grid.axes * (asset.grid.lower + (lattice + .5f) * step);
     }
 
+    void ScoreReceivers(const float4* hits)
+    {
+        const auto dims = asset.grid.counts - 1u;
+        const bool nested = stage == Fine || stage == MoveFine;
+        for (uint32_t i = 0; i < 64; ++i)
+        {
+            if (!(hits[i].w > 0))
+                continue;
+            float3 local = worldToGrid * float3(hits[i]) - asset.grid.lower;
+            if (any(lessThan(local, float3(0))) || any(greaterThan(local, asset.grid.upper - asset.grid.lower)))
+                continue;
+            // The runtime clamps the half-cell fringe to its outermost probe.
+            float3 lattice = clamp(local / step - .5f, float3(0), float3(dims));
+            uint3 cell = min(uint3(lattice), dims - 1u);
+            uint32_t index = Index(cell, dims);
+            if (nested)
+            {
+                uint32_t parent = asset.cells[index];
+                if (parent == ~0u)
+                    continue;
+                uint3 sub = min(uint3((lattice - float3(cell)) * 3.f), uint3(2));
+                index = parent * 27 + Index(sub, uint3(3));
+            }
+            receiverScores[index] += hits[i].w;
+        }
+    }
+
     void Classify(uint32_t id, float4 const* texels, bool retry)
     {
         auto& v = asset.visibility[id];
@@ -177,15 +208,19 @@ struct ProbeBake::State
         bool inside = back > 32;
         v.range = inside ? 0.f : range;
         float radius = clearance / (id < asset.grid.Size() ? 1.f : id < secondStart ? 3.f : 9.f);
-        if (retry || (!inside && nearFront >= radius))
-            return;
-        float3 delta = inside ? Direction(backDir) * (nearBack + radius) : -Direction(frontDir) * (radius - nearFront);
-        float limit = radius * 3.5f;
-        if (length(delta) > limit)
-            return;
-        v.offset = delta;
-        positions[id] += delta;
-        moved.push_back(id);
+        if (!retry && (inside || nearFront < radius))
+        {
+            float3 delta = inside ? Direction(backDir) * (nearBack + radius) : -Direction(frontDir) * (radius - nearFront);
+            if (length(delta) <= radius * 3.5f)
+            {
+                v.offset = delta;
+                positions[id] += delta;
+                moved.push_back(id);
+                return; // Count receiver observations only at the final probe position.
+            }
+        }
+        if (!inside && batch.mode == Batch::Placement)
+            ScoreReceivers(texels + 64);
     }
 
     void Subdivide(bool nested)
@@ -258,8 +293,12 @@ struct ProbeBake::State
                 residual = std::max(0.f, length(predicted - center.mean) - 2 * sigma) /
                     (.025f + length(predicted) + length(center.mean));
             }
-            if (score > .12f || hi - lo > .18f || residual > .12f)
-                candidates.push_back({score + hi - lo + residual, i});
+            // Each visible receiver observation contributes at most one. Four
+            // strong observations match the priority of an obstructed cell edge.
+            float hits = receiverScores.empty() ? 0.f : receiverScores[i];
+            float emissive = 2.f * hits / (4.f + hits);
+            if (score > .12f || hi - lo > .18f || residual > .12f || emissive > .12f)
+                candidates.push_back({score + hi - lo + residual + emissive, i});
         }
         std::sort(candidates.begin(), candidates.end(),
                   [](auto a, auto b) { return a.score == b.score ? a.cell < b.cell : a.score > b.score; });
@@ -291,6 +330,17 @@ struct ProbeBake::State
             }
         }
         asset.visibility.resize(positions.size());
+        if (batch.mode == Batch::Placement)
+        {
+            if (!nested && (asset.bakeOptions & 8u) && positions.size() + 56 <= budget)
+                receiverScores.assign(asset.bricks.size() * 27, 0.f);
+            else
+            {
+                receiverScores = Vector<float>(GLOBAL_ALLOC);
+                batch.mode = Batch::Geometry;
+                batch.stride = std::max(64u, 9 * columns + uint32_t(batch.cacheSlots != 0));
+            }
+        }
     }
 
     void NextChunk()
@@ -786,6 +836,12 @@ bool ProbeBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& cac
 
     settings = input;
     settings.contributors = {};
+    auto contributes = [&](uint32_t i, GSInstance const& instance)
+    {
+        bool include = input.contributors.empty() ? !(instance.type & to_integer(GSInstanceFlagsBits::Dynamic))
+                                                  : input.contributors[i] != 0;
+        return include && (instance.type & kGSInstanceTypeMask) == kGSInstanceTypeMesh;
+    };
     // The legacy static stop only examines fixed-light RGB. The gather RSE
     // controller observes every transfer column, including sky visibility.
     if (settings.precomputeRadianceTransfer || settings.targetGatherRSE > 0)
@@ -896,6 +952,22 @@ bool ProbeBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& cac
         s.batch.halfArc = s.range;
         auto dims = v.grid.counts - 1u;
         v.cells.assign(dims.x * dims.y * dims.z, ~0u);
+        if (input.adaptive && base + 56 <= s.budget)
+        {
+            for (uint32_t i = 0; i < count; ++i)
+            {
+                auto instance = scene.GetInstance(i);
+                if (!contributes(i, instance) || instance.materialIndex >= scene.GetMaterialCount())
+                    continue;
+                if (!any(greaterThan(scene.GetMaterial(instance.materialIndex).emissiveFactor, float3(0))))
+                    continue;
+                s.batch.mode = Batch::Placement;
+                s.batch.stride = 128;
+                s.worldToGrid = inverse(v.grid.axes);
+                s.receiverScores.assign(v.cells.size(), 0.f);
+                break;
+            }
+        }
         v.visibility.resize(base);
         for (uint32_t i = 0; i < base; i++)
             s.work.push_back(i);
@@ -1013,12 +1085,7 @@ bool ProbeBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& cac
     r->EndSetup();
     auto* enabled = r->DerefResource(mask).Get<RHIBuffer*>()->Map<uint32_t>();
     for (uint32_t i = 0; i < count; ++i)
-    {
-        auto instance = scene.GetInstance(i);
-        bool include = input.contributors.empty() ? !(instance.type & to_integer(GSInstanceFlagsBits::Dynamic))
-                                                  : input.contributors[i] != 0;
-        enabled[i] = include && (instance.type & kGSInstanceTypeMask) == kGSInstanceTypeMesh;
-    }
+        enabled[i] = contributes(i, scene.GetInstance(i));
     return true;
 }
 
@@ -1073,6 +1140,8 @@ bool ProbeBake::Advance(GPUScene& scene, String& error)
         {
             uint32_t id = s.work[s.cursor + i];
             list[i] = {s.positions[id], id};
+            if (b.mode == Batch::Placement)
+                list[i].placementScale = s.stage == State::Base || s.stage == State::MoveBase ? 1u : 3u;
         }
     }
     graph->BeginExecute();
@@ -1110,7 +1179,7 @@ bool ProbeBake::Advance(GPUScene& scene, String& error)
         }
         return true;
     }
-    if (b.mode != Batch::Geometry)
+    if (b.mode != Batch::Geometry && b.mode != Batch::Placement)
         s.debug.tracedPaths += uint64_t(s.groups) * b.batchSize;
     if (s.stage == State::TrainCache)
     {
@@ -1154,7 +1223,7 @@ bool ProbeBake::Advance(GPUScene& scene, String& error)
         }
         return true;
     }
-    if (b.mode == Batch::Geometry)
+    if (b.mode == Batch::Geometry || b.mode == Batch::Placement)
     {
         for (uint32_t i = 0; i < s.groups; i++)
             s.Classify(s.work[s.cursor + i], data + i * b.stride,
