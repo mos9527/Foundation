@@ -75,6 +75,7 @@ namespace Editor
         String label;
         std::vector<RecordChange> changes;
         uint64_t revision{};
+        bool NeedsProbeSourceCheck(SceneData const& scene) const;
     };
     bool ApplyPropertyEdit(SceneData& scene, DocumentEdit const& edit, bool forward);
     class DocumentHistory

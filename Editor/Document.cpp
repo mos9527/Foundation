@@ -614,6 +614,49 @@ namespace Editor
         return true;
     }
 
+    bool DocumentEdit::NeedsProbeSourceCheck(SceneData const& scene) const
+    {
+        std::vector<bool> changedNodes;
+        for (auto const& change : changes)
+        {
+            switch (change.section)
+            {
+            case Section::Settings:
+                // The settings row also holds the sky and baked fields. Editing a region's
+                // placement, bake parameters or blending leaves those inputs untouched.
+                if (!change.before || !change.after || change.before->values != change.after->values ||
+                    change.before->image != change.after->image ||
+                    !std::ranges::equal(change.before->probes, change.after->probes, {},
+                                        &ProbeRegion::field, &ProbeRegion::field))
+                    return true;
+                break;
+            case Section::Nodes:
+                if (!change.before || !change.after || change.index >= scene.nodes.size())
+                    return true;
+                changedNodes.resize(scene.nodes.size());
+                changedNodes[change.index] = true;
+                break;
+            case Section::Cameras:
+            case Section::Tracks:
+            case Section::Components:
+                break;
+            default:
+                return true;
+            }
+        }
+        if (changedNodes.empty())
+            return false;
+        // Moving a probe owner can also move a mesh or light anywhere below it.
+        auto affected = [&](auto const& item)
+        {
+            for (int i = item.node; i >= 0; i = scene.nodes[i].parent)
+                if (changedNodes[i])
+                    return true;
+            return false;
+        };
+        return std::ranges::any_of(scene.instances, affected) || std::ranges::any_of(scene.lights, affected);
+    }
+
     void DocumentHistory::Reset(SceneData& scene)
     {
         entries.clear();

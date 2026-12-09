@@ -331,6 +331,55 @@ namespace
         CHECK(legacy.nodes[field.node].RestAtOrigin(float3(0)).position == (grid.lower + grid.upper) * .5f);
     }
 
+    void CheckProbeSourceEdits()
+    {
+        auto scene = Fixture();
+        scene.probeRegions.resize(2);
+        auto& draft = scene.probeRegions.front();
+        scene.CreateProbeOwner(draft);
+        auto& baked = scene.probeRegions.back();
+        baked.field = std::make_shared<FProbeVolume>();
+        DocumentHistory history;
+        history.Reset(scene);
+        auto commit = [&](Section section, bool needsCheck)
+        {
+            CHECK(history.Commit(scene, "Edit", Fields(section)));
+            CHECK(history.Step(false)->NeedsProbeSourceCheck(scene) == needsCheck);
+        };
+
+        draft.grid.upper.x += 2;
+        commit(Section::Settings, false);
+        baked.samples *= 2;
+        baked.spacing *= .5f;
+        commit(Section::Settings, false);
+        baked.priority++;
+        baked.blend += .25f;
+        commit(Section::Settings, false);
+        scene.nodes[draft.node].rest.position.y += 1;
+        commit(Section::Nodes, false);
+
+        // The probe can share a hierarchy with a light or mesh.
+        scene.nodes[1].parent = draft.node;
+        commit(Section::Nodes, true);
+        scene.nodes[draft.node].rest.position.y += 1;
+        commit(Section::Nodes, true);
+        scene.nodes[scene.instances.front().node].rest.position.x += 1;
+        commit(Section::Nodes, true);
+
+        // Sky and probe controls can change in the same settings transaction.
+        baked.filter = !baked.filter;
+        scene.environmentPower += 1;
+        commit(Section::Settings, true);
+        scene.environmentMap = ConstructShared<FTexture>(GLOBAL_ALLOC, GLOBAL_ALLOC);
+        commit(Section::Settings, true);
+        baked.field.reset();
+        commit(Section::Settings, true);
+        auto restore = history.Step(false);
+        CHECK(ApplyPropertyEdit(scene, *restore, false));
+        history.Accept(false);
+        CHECK(scene.probeRegions.back().field && history.Step(true)->NeedsProbeSourceCheck(scene));
+    }
+
     void CheckBatchActions()
     {
         auto scene = Fixture();
@@ -579,6 +628,7 @@ int main(int argc, char** argv)
         return 2;
     CheckHierarchySelection();
     CheckProbeNodes();
+    CheckProbeSourceEdits();
     CheckBatchActions();
     CheckViewportPlacement();
     CheckDesktopCook(argv[1]);

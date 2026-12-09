@@ -67,13 +67,7 @@ namespace Editor
         UpdateDocumentTitle();
         history.changed = [this](DocumentEdit const& edit, ChangeOrigin)
         {
-            if (!scene->probeRegions.empty() &&
-                std::ranges::any_of(edit.changes,
-                                    [](auto& c)
-                                    {
-                                        return c.section != Section::Cameras && c.section != Section::Tracks &&
-                                            c.section != Section::Components;
-                                    }))
+            if (!scene->probeRegions.empty() && edit.NeedsProbeSourceCheck(*scene))
             {
                 if (std::ranges::any_of(scene->probeRegions,
                                         [&](auto const& region)
