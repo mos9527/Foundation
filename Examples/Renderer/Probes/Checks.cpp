@@ -71,6 +71,46 @@ namespace ProbeExample
             }
     }
 
+    // With geometry-only placement this budget can concentrate the finest bricks on one slab.
+    // A visible sky and a relightable black sky should both give detail to each lip.
+    static void CheckSkyLipPlacement(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
+    {
+        for (bool relightable : {false, true})
+        {
+            auto t = gpu.BeginScene(3, 1, 1, false);
+            t.lights[0] = {.flags = kGSLightTypeEnvironment, .color = float3(1), .power = relightable ? 0.f : 1.f};
+            t.materials[0] = {.baseColorFactor = float4(1), .roughnessFactor = 1};
+            t.instances[0] = {.transform = {0, -.25f, 0}, .scale = {16, .3f, 16}, .resourceIndex = box.index};
+            for (int side : {-1, 1})
+                t.instances[side < 0 ? 1 : 2] = {.transform = {side * 4.15f, 2.4f, 0}, .scale = {7.7f, .3f, 16},
+                                                 .resourceIndex = box.index};
+
+            gpu.EndScene(t);
+            ProbeBakeSettings cfg{.grid = {{-4.5f, -.5f, -4.5f}, {4.5f, 3.5f, 4.5f}, {9, 4, 9}},
+                                  .samples = 64, .bounces = 0, .adaptive = true,
+                                  .precomputeRadianceTransfer = relightable, .surfaceCache = false,
+                                  .subdivisionLevels = 2, .maxProbes = 2200};
+            FProbeVolume field;
+            String error;
+            CHECK(BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, cfg, field, error));
+            CHECK(field.probes.size() <= cfg.maxProbes);
+            // The 0.6 m slot is centered at X=0. Walk its length just below the slabs
+            // at X=±0.5, Y=2.2, in child column 1 and child row 0 of each parent.
+            for (uint32_t x : {3u, 4u})
+            {
+                uint32_t refined = 0;
+                for (uint32_t z = 0; z < 8; ++z)
+                {
+                    uint32_t parent = field.cells[x + 8 * (2 + 3 * z)];
+                    if (parent != ~0u)
+                        for (uint32_t childZ = 0; childZ < 3; ++childZ)
+                            refined += field.children[parent * 27 + 1 + 9 * childZ] != ~0u;
+                }
+                CHECK(refined >= 4);
+            }
+        }
+    }
+
     // Isolate fixed directional, point and emissive bounce in R, G and B.
     // Subtract primary emission so direct visibility cannot hide a broken reverse MIS weight.
     static void CheckLightSelection(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
@@ -655,6 +695,7 @@ namespace ProbeExample
         b.children[0] = 0; // Cannot reference a parent as a child.
         CHECK(!b.Valid());
         CheckEmissivePlacement(ctx, gpu, box);
+        CheckSkyLipPlacement(ctx, gpu, box);
         CheckLightSelection(ctx, gpu, box);
         CHECK(gpu.Upload(a, handle) == GPUScene::Result::Ready);
         commit(true);

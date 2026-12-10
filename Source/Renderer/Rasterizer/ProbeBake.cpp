@@ -26,6 +26,7 @@ namespace
         uint32_t cacheSlots{};
         float invCellSize{};
         uint32_t lightBVH{}, debug{}, origins{}, perProbe{};
+        uint32_t skyLips{}, emissiveReceivers{}; // Optional 64-lane readback blocks; sky lips use two.
     };
     struct Task
     {
@@ -34,7 +35,7 @@ namespace
         uint32_t first{}, count{}, origins{}; // Direct cache refinement.
         uint32_t placementScale{}; // Probe spacing divisor for receiver observations.
     };
-    static_assert(sizeof(Batch) == 88 && sizeof(Task) == 32);
+    static_assert(sizeof(Batch) == 96 && sizeof(Task) == 32);
     uint3 Coord(uint32_t i, uint3 n) { return {i % n.x, i / n.x % n.y, i / (n.x * n.y)}; }
     uint32_t Index(uint3 p, uint3 n) { return p.x + n.x * (p.y + n.y * p.z); }
     float SignNZ(float v) { return v < 0 ? -1.f : 1.f; }
@@ -123,7 +124,8 @@ struct ProbeBake::State
     Vector<Statistics> statistics{GLOBAL_ALLOC};
     Vector<Estimate> pilot{GLOBAL_ALLOC};
     Vector<float3> pilotBlock{GLOBAL_ALLOC};
-    Vector<float> receiverScores{GLOBAL_ALLOC};
+    enum ReceiverSignal { Emissive, SkyEdge };
+    Vector<float2> receiverScores{GLOBAL_ALLOC};
     mat3 worldToGrid{1};
     uint32_t budget{}, cursor{}, groups{}, columns{}, begin{}, end{};
     uint32_t secondStart{~0u};
@@ -157,7 +159,7 @@ struct ProbeBake::State
         return asset.grid.axes * (asset.grid.lower + (lattice + .5f) * step);
     }
 
-    void ScoreReceivers(const float4* hits)
+    void ScoreReceivers(const float4* hits, ReceiverSignal signal)
     {
         const auto dims = asset.grid.counts - 1u;
         const bool nested = stage == Fine || stage == MoveFine;
@@ -180,7 +182,7 @@ struct ProbeBake::State
                 uint3 sub = min(uint3((lattice - float3(cell)) * 3.f), uint3(2));
                 index = parent * 27 + Index(sub, uint3(3));
             }
-            receiverScores[index] += hits[i].w;
+            receiverScores[index][signal] += hits[i].w;
         }
     }
 
@@ -220,7 +222,15 @@ struct ProbeBake::State
             }
         }
         if (!inside && batch.mode == Batch::Placement)
-            ScoreReceivers(texels + 64);
+        {
+            if (batch.skyLips)
+            {
+                ScoreReceivers(texels + batch.skyLips, SkyEdge);
+                ScoreReceivers(texels + batch.skyLips + 64, SkyEdge);
+            }
+            if (batch.emissiveReceivers)
+                ScoreReceivers(texels + batch.emissiveReceivers, Emissive);
+        }
     }
 
     void Subdivide(bool nested)
@@ -295,10 +305,10 @@ struct ProbeBake::State
             }
             // Each visible receiver observation contributes at most one. Four
             // strong observations match the priority of an obstructed cell edge.
-            float hits = receiverScores.empty() ? 0.f : receiverScores[i];
-            float emissive = 2.f * hits / (4.f + hits);
-            if (score > .12f || hi - lo > .18f || residual > .12f || emissive > .12f)
-                candidates.push_back({score + hi - lo + residual + emissive, i});
+            float2 hits = receiverScores.empty() ? float2(0) : receiverScores[i];
+            float2 receivers = 2.f * hits / (4.f + hits);
+            if (score > .12f || hi - lo > .18f || residual > .12f || std::max(receivers.x, receivers.y) > .12f)
+                candidates.push_back({score + hi - lo + residual + receivers[Emissive] + receivers[SkyEdge], i});
         }
         std::sort(candidates.begin(), candidates.end(),
                   [](auto a, auto b) { return a.score == b.score ? a.cell < b.cell : a.score > b.score; });
@@ -333,10 +343,10 @@ struct ProbeBake::State
         if (batch.mode == Batch::Placement)
         {
             if (!nested && (asset.bakeOptions & 8u) && positions.size() + 56 <= budget)
-                receiverScores.assign(asset.bricks.size() * 27, 0.f);
+                receiverScores.assign(asset.bricks.size() * 27, float2(0));
             else
             {
-                receiverScores = Vector<float>(GLOBAL_ALLOC);
+                receiverScores = Vector<float2>(GLOBAL_ALLOC);
                 batch.mode = Batch::Geometry;
                 batch.stride = std::max(64u, 9 * columns + uint32_t(batch.cacheSlots != 0));
             }
@@ -954,6 +964,20 @@ bool ProbeBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& cac
         v.cells.assign(dims.x * dims.y * dims.z, ~0u);
         if (input.adaptive && base + 56 <= s.budget)
         {
+            // Relightable fields need sky coverage even when baked under a black sky.
+            uint32_t stride = 64;
+            bool skyLighting = input.precomputeRadianceTransfer;
+            for (uint32_t i = 0; !skyLighting && i < scene.GetLightCount(); ++i)
+            {
+                auto light = scene.GetLight(i);
+                skyLighting = (i == 0 || (light.flags & kGSLightTypeMask) == kGSLightTypeDirectional) &&
+                    light.power > 0 && any(greaterThan(light.color, float3(0)));
+            }
+            if (skyLighting)
+            {
+                s.batch.skyLips = stride;
+                stride += 2 * 64;
+            }
             for (uint32_t i = 0; i < count; ++i)
             {
                 auto instance = scene.GetInstance(i);
@@ -961,11 +985,16 @@ bool ProbeBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& cac
                     continue;
                 if (!any(greaterThan(scene.GetMaterial(instance.materialIndex).emissiveFactor, float3(0))))
                     continue;
-                s.batch.mode = Batch::Placement;
-                s.batch.stride = 128;
-                s.worldToGrid = inverse(v.grid.axes);
-                s.receiverScores.assign(v.cells.size(), 0.f);
+                s.batch.emissiveReceivers = stride;
+                stride += 64;
                 break;
+            }
+            if (stride > 64)
+            {
+                s.batch.mode = Batch::Placement;
+                s.batch.stride = stride;
+                s.worldToGrid = inverse(v.grid.axes);
+                s.receiverScores.assign(v.cells.size(), float2(0));
             }
         }
         v.visibility.resize(base);

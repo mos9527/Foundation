@@ -25,6 +25,7 @@ struct ProbeBatch
     uint cacheSlots;
     float invCellSize;
     uint lightBVH, debug, origins, perProbe;
+    uint skyLips, emissiveReceivers;
 };
 [[vk::push_constant]] ProbeBatch batch;
 StructuredBuffer<uint> contributors;
@@ -345,11 +346,84 @@ float4 PlacementReceiver(GSMaterial material, HitState h, float range, PCG visib
     return float4(origin, signal / (signal + .025));
 }
 
+// Follow the receiving side of a surface. A distant hit or a face pointing
+// the other way belongs to different geometry.
+bool IsLipReceiver(float3 point, float3 normal, float maxDistance, HitPayload hit)
+{
+    if (hit.hitT > maxDistance) return false;
+    GSInstance inst = LoadSceneInstance(hit.instance);
+    HitState h = GetHitState(inst.resourceOffset, hit.primitive, hit.bary, inst, point, -normal, hit.hitT);
+    return dot(h.geometryNormal, normal) > .85;
+}
+
+// Vote just inside the covered surface. Keep the confirmed point when moving
+// away from the opening would cross a wall or leave the receiver.
+float4 LipVote(float3 point, float3 normal, float3 inward, float inset, float maxDistance, PCG rng)
+{
+    HitPayload hit;
+    float3 candidate = point + inward * inset;
+    if (!ProbeTraceRay(point, inward, inset, rng, hit) &&
+        ProbeTraceRay(candidate, -normal, maxDistance, rng, hit) &&
+        IsLipReceiver(candidate, normal, maxDistance, hit))
+        point = candidate;
+    return float4(point, 1);
+}
+
+void FindSkyLips(HitState h, float range, uint lane, PCG rng, out float4 nearLip, out float4 farLip)
+{
+    nearLip = farLip = 0;
+    float3 n = h.geometryNormal;
+    float3 tangent = normalize(cross(n, abs(n.y) < .9 ? float3(0,1,0) : float3(1,0,0)));
+    float3 bitangent = cross(n, tangent);
+    float3 origin = h.position + n * (.035 * range);
+    float stride = .13 * range, maxDistance = .08 * range;
+    for (uint test = 0; test < 4; ++test)
+    {
+        uint axis = (lane + test) % 4;
+        float3 along = (axis < 2 ? tangent : bitangent) * ((axis & 1) ? -1.f : 1.f);
+        float3 previous = origin;
+        HitPayload hit;
+        // Find the first sky escape within three lateral steps of the surface hit.
+        for (uint k = 1; k <= 3; ++k)
+        {
+            float3 point = origin + along * (k * stride);
+            if (ProbeTraceRay(previous, along, stride, rng, hit)) break;
+            if (!ProbeTraceRay(point, -n, INF, rng, hit))
+            {
+                nearLip = LipVote(previous, n, -along, .65 * stride, maxDistance, rng);
+                previous = point;
+                break;
+            }
+            if (!IsLipReceiver(point, n, maxDistance, hit)) break;
+            previous = point;
+        }
+        if (!nearLip.w) continue;
+
+        // An opening can have a second receiver across it. Credit each lip's
+        // own brick once, even when both observations came from the same probe.
+        float3 firstOpen = previous;
+        for (uint k = 1; k <= 8; ++k)
+        {
+            float3 point = firstOpen + along * (k * stride);
+            if (ProbeTraceRay(previous, along, stride, rng, hit)) break;
+            if (ProbeTraceRay(point, -n, INF, rng, hit))
+            {
+                if (IsLipReceiver(point, n, maxDistance, hit))
+                    farLip = LipVote(point, n, along, .65 * stride, maxDistance, rng);
+                break;
+            }
+            previous = point;
+        }
+        return;
+    }
+}
+
 // Four stratified rays per octahedral texel. Use one front-facing first hit
 // per texel for placement, with an independent copy of the ray RNG.
-float4 ProbeGeometry(float3 p, uint lane, inout PCG rng, float placementRange, out float4 receiver)
+float4 ProbeGeometry(float3 p, uint lane, inout PCG rng, float placementRange,
+                     out float4 nearLip, out float4 farLip, out float4 emissive)
 {
-    receiver = 0;
+    nearLip = farLip = emissive = 0;
     float2 tile = float2(lane & 7, lane >> 3);
     float2 moments = 0;
     float nearest = batch.halfArc, backfaces = 0;
@@ -366,7 +440,12 @@ float4 ProbeGeometry(float3 p, uint lane, inout PCG rng, float placementRange, o
             HitState h = GetHitState(inst.resourceOffset, hit.primitive, hit.bary, inst, p, d, hit.hitT);
             bool back = dot(h.geometryNormal, d) > 0;
             if (i == 0 && !back && hit.hitT < placementRange)
-                receiver = PlacementReceiver(LoadMaterial(inst.materialIndex), h, placementRange, rng);
+            {
+                if (batch.skyLips)
+                    FindSkyLips(h, placementRange, lane, rng, nearLip, farLip);
+                if (batch.emissiveReceivers)
+                    emissive = PlacementReceiver(LoadMaterial(inst.materialIndex), h, placementRange, rng);
+            }
             if (back) backfaces += .25;
             if (hit.hitT < abs(nearest)) nearest = back ? -hit.hitT : hit.hitT;
             dist = saturate(hit.hitT / batch.halfArc);
@@ -433,10 +512,19 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     if (batch.mode == ProbeGeometryMode || batch.mode == ProbePlacementMode)
     {
         float range = batch.mode == ProbePlacementMode ? batch.halfArc / float(task.placementScale) : 0;
-        float4 receiver;
-        probeSums[group.x*batch.stride + lane] = ProbeGeometry(task.position, lane, rng, range, receiver);
+        uint base = group.x * batch.stride + lane;
+        float4 nearLip, farLip, emissive;
+        probeSums[base] = ProbeGeometry(task.position, lane, rng, range, nearLip, farLip, emissive);
         if (batch.mode == ProbePlacementMode)
-            probeSums[group.x*batch.stride + 64 + lane] = receiver;
+        {
+            if (batch.skyLips)
+            {
+                probeSums[base + batch.skyLips] = nearLip;
+                probeSums[base + batch.skyLips + 64] = farLip;
+            }
+            if (batch.emissiveReceivers)
+                probeSums[base + batch.emissiveReceivers] = emissive;
+        }
         return;
     }
     if (survey || lane < (refining ? task.count : batch.batchSize))
