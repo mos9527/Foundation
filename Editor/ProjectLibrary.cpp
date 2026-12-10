@@ -985,7 +985,8 @@ namespace Editor
         auto fmt = source->GetFormat();
         if (fmt != RHIResourceFormat::R8G8B8A8Srgb && fmt != RHIResourceFormat::R8G8B8A8Unorm)
             return source;
-        auto key = ImageKey(*source) + (mipmaps ? "-mips" : "-base");
+        // BC7 v2 preserves full coverage in opaque mode 6 blocks.
+        auto key = ImageKey(*source) + (mipmaps ? "-mips-v2" : "-base-v2");
         if (!background)
         {
             std::unique_lock lock(mutex);

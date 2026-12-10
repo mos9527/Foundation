@@ -1,0 +1,15 @@
+diff --git a/bc7enc.c b/bc7enc.c
+--- a/bc7enc.c
++++ b/bc7enc.c
+@@ -765,7 +765,10 @@ static uint64_t find_optimal_solution(uint32_t mode, vec4F xl, vec4F xh, const c
+ 			float best_err0 = 1e+9;
+ 			float best_err1 = 1e+9;
+ 
+-			for (int p = 0; p < 2; p++)
++			// Mode 6 shares each endpoint's low bit across RGBA. For opaque
++			// blocks, fit RGB only among endpoints that decode alpha to 255.
++			const int first_pbit = (mode == 6 && !pParams->m_has_alpha) ? 1 : 0;
++			for (int p = first_pbit; p < 2; p++)
+ 			{
+ 				color_quad_u8 xMinColor, xMaxColor;
+ 
