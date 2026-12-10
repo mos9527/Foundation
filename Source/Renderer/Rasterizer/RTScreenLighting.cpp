@@ -64,12 +64,14 @@ namespace
     }
 } // namespace
 
-RasterDirectSamples BuildRasterDirect(RasterFeatureContext const& ctx, ResourceHandle lutSampler)
+RasterDirectSamples BuildRasterDirect(RasterFeatureContext const& ctx, RendererResources const& gpu, ResourceHandle lutSampler)
 {
     auto* r = ctx.renderer;
     auto* textures = ctx.gpu->GetTexture2DPool();
     auto materialSampler = r->CreateSampler(MakeTextureSamplerDesc(*ctx.cfg));
     auto extent = LightingExtent(ctx.extent, ctx.cfg->rasterShadowScalePercent);
+    auto period = ctx.cfg->rasterLocalLightPeriod;
+    if (period > 2) period = 4;
     RHITextureDesc desc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage,
                         .extent = {extent.x, extent.y, 1}, .format = kFormat};
     RasterDirectSamples direct{r->CreateResource("RT direct diffuse and distance", desc),
@@ -77,8 +79,18 @@ RasterDirectSamples BuildRasterDirect(RasterFeatureContext const& ctx, ResourceH
     direct.trace = r->CreatePass("Raster RT direct lighting", RHIDeviceQueueType::Compute, 0,
         [=](PassHandle pass, Renderer* renderer)
         {
-            renderer->BindShader(pass, RHIShaderStageBits::Compute, "main",
-                renderer->GetApplication()->ResolveRelativePathBase("Data/Shaders/ECSRasterDirect.spv"));
+            if (period)
+            {
+                renderer->BindShader(pass, RHIShaderStageBits::Compute, "main",
+                    renderer->GetApplication()->ResolveRelativePathBase("Data/Shaders/ECSRasterDirect_BVH.spv"),
+                    AsBytes(AsSpan(period)));
+                renderer->BindBufferStorageRead(pass, gpu.lightBVHNodeBuffer, kCompute, "lightBVHNodes");
+                renderer->BindBufferStorageRead(pass, gpu.lightBVHLightIndexBuffer, kCompute, "lightBVHLightIndices");
+                renderer->BindBufferStorageRead(pass, gpu.emissiveClusterBuffer, kCompute, "gEmissiveClusters");
+            }
+            else
+                renderer->BindShader(pass, RHIShaderStageBits::Compute, "main",
+                    renderer->GetApplication()->ResolveRelativePathBase("Data/Shaders/ECSRasterDirect.spv"));
             BindSurface(ctx, pass, renderer);
             BindRayScene(ctx, pass, renderer, materialSampler);
             renderer->BindTextureSampler(pass, lutSampler, "gLutSampler");

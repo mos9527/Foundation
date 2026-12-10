@@ -178,6 +178,7 @@ public:
             GSOffsetCount nodes;
             GSOffsetCount nodeIndices;
             GSOffsetCount distantNodes;
+            GSOffsetCount distantLightIndices;
             GSOffsetCount bitmasks;
             GSOffsetCount lightIndices;
             GSOffsetCount globalLightIndices;

@@ -28,10 +28,78 @@ SamplerState materialSampler;
 #include "IRasterLights.slang"
 #include "IRasterGrid.slang"
 
+#ifndef RASTER_LIGHT_BVH
+#define RASTER_LIGHT_BVH 0
+#endif
+#if RASTER_LIGHT_BVH
+#define gLights lights
+ByteAddressBuffer gEmissiveClusters;
+#include "ILightBVH.slang"
+#undef gLights
+[[SpecializationConstant]] uint localPeriod = 2;
+
+DirectLighting SampleDirect(bool sampleLocal, uint2 pixel, float3 p, float3 n, float3 v,
+                            float3 albedo, float metallic, float roughness, bool diffuseOnly)
+{
+    DirectLighting result = {};
+    float visible = 0, rays = 0;
+    quat toLocal = quatRotateToZ(n);
+    float3 wo = toLocal.rotate(v);
+    LightSampleContext ctx = LightSampleContext(p, dot(n, v) >= 0 ? n : -n);
+    BasicPBRBSDF bsdf = BasicPBRBSDF(albedo, metallic, roughness, 0.0f, diffuseOnly);
+    PCG rng = PCG(pixel, globalParams.frameNumber, 2u);
+    GSOffsetCount distantIndices = globalParams.lightBVHDistantIndices;
+    for (uint i = 0; i < distantIndices.count; ++i)
+    {
+        uint index = GSLoad<uint>(lightBVHLightIndices, distantIndices.offset + i);
+        GSLight light = GetLight(index);
+        if (GSLightType(light) != kGSLightTypeDirectional) continue;
+        if (!HasSampleableExtent(light, kGSLightTypeDirectional, p)) light.params.x = 0;
+        AccumulateEmitter(pixel, ctx, light, SampleAnalyticLight(light, ctx, rng.sample2D()), 1.0f,
+                          toLocal, wo, bsdf, result.diffuse, result.specular, result.distance, visible, rays);
+    }
+
+    if (sampleLocal)
+    {
+        float pmf;
+        uint index;
+        if (SampleFiniteLightSelection(ctx, rng.sample(), index, pmf) && !IsClusterSelection(index))
+        {
+            // Raster uses analytic lighting. An emissive cluster is a null draw from the shared proposal.
+            GSLight light = GetLight(index);
+            uint type = GSLightType(light);
+            bool pointOrSpot = type == kGSLightTypePoint || type == kGSLightTypeSpot;
+            if (pointOrSpot && !HasSampleableExtent(light, type, p)) light.params.x = 0;
+            LightLiSample sample = SampleAnalyticLight(light, ctx, rng.sample2D());
+            float cutoff = globalParams.rasterMinLightTileIncidentEnergy;
+            if (pointOrSpot && (sample.isDelta ? MaxComponent(sample.Li) < cutoff :
+                MaxComponent(light.color * light.power) < cutoff * LengthSquared(light.position - p)))
+                sample.pdf = 0;
+            AccumulateEmitter(pixel, ctx, light, sample, float(localPeriod) / pmf, toLocal, wo, bsdf,
+                              result.diffuse, result.specular, result.distance, visible, rays);
+        }
+    }
+    result.visibility = rays > 0 ? visible / rays : 1;
+    return result;
+}
+#endif
+
 [shader("compute")]
 [numthreads(kTileWidth, kTileWidth, 1)]
 void main(uint2 tap : SV_DispatchThreadID, uint groupIndex : SV_GroupIndex)
 {
+#if RASTER_LIGHT_BVH
+    if (localPeriod > 1)
+    {
+        // Each quarter of the group shades one phase of the 2x2 pattern. Only active waves traverse the BVH.
+        uint halfWidth = kTileWidth / 2;
+        uint quad = groupIndex % (halfWidth * halfWidth);
+        uint phase = groupIndex / (halfWidth * halfWidth);
+        uint row = phase >> 1;
+        uint2 tileOrigin = tap & ~(kTileWidth - 1u);
+        tap = tileOrigin + 2 * uint2(quad % halfWidth, quad / halfWidth) + uint2((phase & 1u) ^ row, row);
+    }
+#endif
     uint2 size;
     diffuseOutput.GetDimensions(size.x, size.y);
     uint2 extent = uint2(globalParams.fbWidth, globalParams.fbHeight);
@@ -39,8 +107,10 @@ void main(uint2 tap : SV_DispatchThreadID, uint groupIndex : SV_GroupIndex)
     bool valid = all(tap < size);
     float z = valid ? depth[pixel] : 0;
     float3 p = z > EPS ? ReconstructScreenPosition(pixel, z, float2(extent), globalParams.inverseViewProj) : 0;
+#if !RASTER_LIGHT_BVH
     // Partial tiles must participate in every group barrier.
     CullLights(groupIndex, z > EPS, p);
+#endif
     if (!valid) return;
     if (z <= EPS)
     {
@@ -48,10 +118,25 @@ void main(uint2 tap : SV_DispatchThreadID, uint groupIndex : SV_GroupIndex)
         specularOutput[tap] = 0;
         return;
     }
+#if RASTER_LIGHT_BVH
+    // Rotate on the shadow grid. An even framebuffer stride would otherwise lock the phase at reduced resolution.
+    uint phase = ((tap.x ^ tap.y) & 1u) | ((tap.y & 1u) << 1);
+    bool sampleLocal = globalParams.lightBVHValid && ((phase + globalParams.frameNumber) & (localPeriod - 1u)) == 0;
+    if (!sampleLocal && globalParams.lightBVHDistantIndices.count == 0)
+    {
+        diffuseOutput[tap] = 0;
+        specularOutput[tap] = float4(0, 0, 0, 1);
+        return;
+    }
+#endif
     float4 material = RT0[pixel], packed = RT1[pixel];
     float3 n = unpackUnitOctahedralSnorm(packed.xy * 2 - 1);
     bool diffuseOnly = (globalParams.dbgMaterialFlags & uint(MaterialFlagsBits.DbgDiffuseOnly)) != 0;
+#if RASTER_LIGHT_BVH
+    DirectLighting light = SampleDirect(sampleLocal, pixel, p, n, SurfaceToCamera(globalParams, p),
+#else
     DirectLighting light = EvaluateDirect(pixel, p, n, SurfaceToCamera(globalParams, p),
+#endif
                                           material.rgb, packed.z, material.a, diffuseOnly);
     diffuseOutput[tap] = float4(clamp(light.diffuse, 0, 65504), light.distance);
     specularOutput[tap] = float4(clamp(light.specular, 0, 65504), light.visibility);

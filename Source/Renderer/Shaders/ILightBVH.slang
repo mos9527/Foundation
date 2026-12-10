@@ -394,6 +394,20 @@ public float EvalLightSelectionPMF(LightSampleContext ctx, uint lightIndex, bool
     return (finiteWeight / total) * traversalPdf * leafPdf;
 }
 
+// Conditional proposal over the finite tree, including any emissive clusters it contains.
+bool SampleFiniteLightSelection(LightSampleContext ctx, float u, out uint lightIndex, out float selectionPMF)
+{
+    lightIndex = ~0u;
+    selectionPMF = 0.0f;
+    float branchPMF, leafPMF;
+    uint leaf;
+    if (GetUBO().lightBVHValid == 0u || !TraverseLightBVH(ctx.p(), ctx.ns, ctx.upperHemisphere, u, branchPMF, leaf) ||
+        !PickLeafLight(leaf, u, leafPMF, lightIndex))
+        return false;
+    selectionPMF = branchPMF * leafPMF;
+    return selectionPMF > 0.0f;
+}
+
 public bool SampleLightSelection(LightSampleContext ctx, float u, out uint lightIndex, out float selectionPMF, bool useUniform)
 {
     lightIndex = ~0u;
@@ -437,18 +451,12 @@ public bool SampleLightSelection(LightSampleContext ctx, float u, out uint light
     }
 
     // Finite light path
-    if (finiteWeight <= 0.0f || GetUBO().lightBVHValid == 0u)
+    if (finiteWeight <= 0.0f)
         return false;
 
-    float uFinite = (uScaled - distantWeight) / finiteWeight;
-    uFinite = saturate(uFinite);
-    float leafPdf;
-    uint leafNodeIndex;
-    if (!TraverseLightBVH(posW, normalW, upperHemisphere, uFinite, leafPdf, leafNodeIndex))
+    float uFinite = saturate((uScaled - distantWeight) / finiteWeight);
+    if (!SampleFiniteLightSelection(ctx, uFinite, lightIndex, selectionPMF))
         return false;
-    float pickPdf;
-    if (!PickLeafLight(leafNodeIndex, uFinite, pickPdf, lightIndex))
-        return false;
-    selectionPMF = (finiteWeight / total) * leafPdf * pickPdf;
+    selectionPMF *= finiteWeight / total;
     return selectionPMF > 0.0f;
 }

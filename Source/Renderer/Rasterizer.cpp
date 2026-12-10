@@ -787,7 +787,9 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
             RasterDirectSamples direct;
             if (useRTShadows)
             {
-                direct = BuildRasterDirect(effectCtx, LUTSampler);
+                if (cfg.rasterLocalLightPeriod)
+                    BuildGPUSceneLightBVHRefitPasses(renderer, gpu, GlobalUBO);
+                direct = BuildRasterDirect(effectCtx, gpu, LUTSampler);
                 out.directDiffuse = direct.diffuse;
                 out.directSpecular = direct.specular;
             }

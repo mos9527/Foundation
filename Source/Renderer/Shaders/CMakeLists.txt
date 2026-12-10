@@ -34,6 +34,12 @@ foreach(SlangFile IN LISTS SLANG_FILES)
     set(PathtracerDefines)
     set(ShaderIncludes)
     set(ShaderDefines)
+    if (ShaderName STREQUAL "ECSRasterDirect")
+        slangc_compile("Shader_${ShaderName}_BVH"
+            SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_BVH"
+            CAPABILITIES ${ShaderCapabilities} DEFINES RASTER_LIGHT_BVH=1)
+        add_dependencies(Foundation_Shaders "Shader_${ShaderName}_BVH")
+    endif()
     if (ShaderName STREQUAL "ECSFogVolume")
         list(APPEND ShaderDefines FOG_RT_SHADOWS=1)
         slangc_compile("Shader_${ShaderName}_NoRT"

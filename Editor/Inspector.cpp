@@ -596,6 +596,18 @@ namespace Editor
                         ImGui::TextDisabled("Used by the Rendered output");
                     ImGui::BeginDisabled(!caps.raytracingInline);
                     v.rebuild |= Flag("Ray-traced shadows", cfg.viewFlags, ViewFlagsBits::EnableRasterRTShadows);
+                    UI::Property("Local light sampling");
+                    constexpr uint32_t periods[] = {2, 4, 1, 0};
+                    int mode = 0;
+                    for (int i = 0; i < IM_ARRAYSIZE(periods); ++i)
+                        if (cfg.rasterLocalLightPeriod == periods[i]) mode = i;
+                    if (ImGui::Combo("##localLightSampling", &mode,
+                                     "Light BVH (0.5 spp)\0Light BVH (0.25 spp)\0Light BVH (1 spp)\0Tiled reference\0"))
+                    {
+                        cfg.rasterLocalLightPeriod = periods[mode];
+                        v.rebuild = true;
+                    }
+                    ImGui::SetItemTooltip("Local samples per shadow texel per frame. Directional lights are evaluated separately.");
                     v.reset |= FloatProperty("Shadow bias", ubo.rasterRTShadowBias, 0.f, .1f, "%.4f");
                     ImGui::EndDisabled();
                     v.rebuild |=
