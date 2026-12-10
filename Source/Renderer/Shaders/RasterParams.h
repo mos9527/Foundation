@@ -29,6 +29,10 @@ FND_GPU_CONST uint32_t kRasterResolveCombined = 0;
 FND_GPU_CONST uint32_t kRasterResolveIndirect = 1;
 FND_GPU_CONST uint32_t kRasterResolveMerge = 2;
 FND_GPU_CONST uint32_t kRasterResolveUpsampleDirect = 3;
+FND_GPU_CONST uint32_t kProbeAOFull = 0;
+FND_GPU_CONST uint32_t kProbeAOHalf = 1;
+FND_GPU_CONST uint32_t kProbeAONeutral = 2;
+FND_GPU_CONST uint32_t kProbeReducedGather = 3; // Sample the reduced grid. Apply AO during reconstruction.
 
 FND_GPU_PUBLIC struct GTAOPushConstants
 {
@@ -47,7 +51,7 @@ FND_GPU_PUBLIC struct RasterDiffuseSettings
 };
 FND_GPU_PUBLIC struct RasterScreenSettings
 {
-    FND_GPU_PUBLIC uint32_t diffuseEnabled, specularEnabled, directEnabled;
+    FND_GPU_PUBLIC uint32_t diffuseEnabled, specularEnabled, directEnabled, baseIsEmissive;
     FND_GPU_PUBLIC float specularStrength;
     FND_GPU_PUBLIC float maxRoughness, maxDistance, originBias, depthTolerance, screenFade;
     FND_GPU_PUBLIC RasterDiffuseSettings diffuse;
@@ -59,5 +63,5 @@ static_assert(sizeof(MeshletTaskWork) == 12);
 static_assert(sizeof(GTAOPushConstants) == 24);
 static_assert(sizeof(TAAPushConstants) == 16);
 static_assert(sizeof(RasterDiffuseSettings) == 24);
-static_assert(sizeof(RasterScreenSettings) == 60);
+static_assert(sizeof(RasterScreenSettings) == 64);
 #endif

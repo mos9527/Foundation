@@ -8,12 +8,6 @@ namespace
     constexpr auto kCompute = RHIPipelineStageBits::ComputeShader;
     constexpr auto kFormat = RHIResourceFormat::R16G16B16A16SignedFloat;
 
-    RHIExtent2D LightingExtent(RHIExtent2D extent, uint32_t percent)
-    {
-        percent = std::clamp(percent, 1u, 100u);
-        return {(extent.x * percent + 99u) / 100u, (extent.y * percent + 99u) / 100u};
-    }
-
     RasterDiffuseSettings MakeRasterDiffuseSettings(RendererConfig const& cfg)
     {
         return {.samples = std::clamp(cfg.rasterIndirectSamples, 1u, 8u),
@@ -69,7 +63,7 @@ RasterDirectSamples BuildRasterDirect(RasterFeatureContext const& ctx, RendererR
     auto* r = ctx.renderer;
     auto* textures = ctx.gpu->GetTexture2DPool();
     auto materialSampler = r->CreateSampler(MakeTextureSamplerDesc(*ctx.cfg));
-    auto extent = LightingExtent(ctx.extent, ctx.cfg->rasterShadowScalePercent);
+    auto extent = RasterLightingExtent(ctx.extent, ctx.cfg->rasterShadowScalePercent);
     auto period = ctx.cfg->rasterLocalLightPeriod;
     if (period > 2) period = 4;
     RHITextureDesc desc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage,
@@ -109,12 +103,12 @@ RasterDirectSamples BuildRasterDirect(RasterFeatureContext const& ctx, RendererR
 
 void BuildRasterScreenLighting(RasterFeatureContext& ctx, ResourceHandle environmentSpecular,
                                  RasterDirectSamples direct, bool diffuseEnabled, bool specularEnabled,
-                                 ResourceHandle motionVectors, ResourceHandle lutSampler)
+                                 ResourceHandle motionVectors, ResourceHandle lutSampler, ResourceHandle* sceneColor)
 {
     auto* r = ctx.renderer;
     auto* textures = ctx.gpu->GetTexture2DPool();
     const bool hasGI = diffuseEnabled || specularEnabled;
-    const auto giExtent = hasGI ? LightingExtent(ctx.extent, ctx.cfg->rasterGIScalePercent) : direct.extent;
+    const auto giExtent = hasGI ? RasterLightingExtent(ctx.extent, ctx.cfg->rasterGIScalePercent) : direct.extent;
     const RHIExtent2D signalExtent{std::max(direct.extent.x, giExtent.x), std::max(direct.extent.y, giExtent.y)};
     const bool scaled = signalExtent != ctx.extent;
     auto create = [&](StringView name, RHIResourceFormat format, RHIExtent2D extent, RHITextureUsage extra = {})
@@ -149,7 +143,10 @@ void BuildRasterScreenLighting(RasterFeatureContext& ctx, ResourceHandle environ
         renderer->BindTextureSRV(
             pass, ctx.ambientOcclusion, "ambientOcclusion", kCompute,
             {.format = ctx.ambientFormat, .range = RHITextureSubresourceRange::Create()});
-        renderer->BindTextureSRV(pass, baseDiffuse, "baseDiffuse", kCompute, color);
+        auto diffuseView = color;
+        if (baseDiffuse == ctx.gbuffer2)
+            diffuseView.format = RHIResourceFormat::B10G11R11Ufloat;
+        renderer->BindTextureSRV(pass, baseDiffuse, "baseDiffuse", kCompute, diffuseView);
         renderer->BindTextureSampler(pass, lutSampler, "gLutSampler");
         renderer->BindDescriptorSetRead(pass, "gTextures2D", textures->GetDescriptorSetLayout());
         renderer->BindTextureSRV(pass, baseSpecular, "baseSpecular", kCompute, color);
@@ -163,6 +160,7 @@ void BuildRasterScreenLighting(RasterFeatureContext& ctx, ResourceHandle environ
     RasterScreenSettings const settings{.diffuseEnabled = diffuseEnabled,
                                         .specularEnabled = specularEnabled,
                                         .directEnabled = direct.diffuse != kInvalidHandle,
+                                        .baseIsEmissive = ctx.diffuse == ctx.gbuffer2,
                                         .specularStrength = std::clamp(cfg.rasterReflectionStrength, 0.0f, 1.0f),
                                         .maxRoughness = std::clamp(cfg.rasterReflectionMaxRoughness, 0.01f, 1.0f),
                                         .maxDistance = std::max(cfg.rasterReflectionMaxDistance, 1e-3f),
@@ -275,14 +273,26 @@ void BuildRasterScreenLighting(RasterFeatureContext& ctx, ResourceHandle environ
     constexpr auto aovUsage = RHITextureUsageBits::TransferSource | RHITextureUsageBits::RenderTarget;
     auto diffuse = create("Raster composed diffuse lighting", kFormat, ctx.extent, aovUsage);
     auto specular = create("Raster composed specular lighting", kFormat, ctx.extent, aovUsage);
+    ResourceHandle combined = kInvalidHandle;
+    if (sceneColor)
+    {
+        combined = create("Raster scene color", kFormat, ctx.extent);
+        *sceneColor = combined;
+    }
     r->CreatePass(
         "Raster screen lighting compose", RHIDeviceQueueType::Graphics, 0,
         [=](PassHandle pass, Renderer* renderer)
         {
+            auto shader = scaled ? "Data/Shaders/ECSRasterScreenCompose_Scaled.spv" :
+                                   "Data/Shaders/ECSRasterScreenCompose.spv";
+            if (combined != kInvalidHandle)
+            {
+                shader = scaled ? "Data/Shaders/ECSRasterScreenCompose_Color_Scaled.spv" :
+                                  "Data/Shaders/ECSRasterScreenCompose_Color.spv";
+                renderer->BindTextureUAV(pass, combined, "sceneColor", kCompute, color);
+            }
             renderer->BindShader(pass, RHIShaderStageBits::Compute, "main",
-                                 renderer->GetApplication()->ResolveRelativePathBase(
-                                     scaled ? "Data/Shaders/ECSRasterScreenCompose_Scaled.spv"
-                                             : "Data/Shaders/ECSRasterScreenCompose.spv"));
+                                 renderer->GetApplication()->ResolveRelativePathBase(shader));
             bindSurface(pass, renderer, ctx.diffuse, ctx.specular);
             BindScreenGeometry(ctx, pass, renderer);
             renderer->BindTextureSRV(pass, signals.diffuse, "diffuseSignal", kCompute, color);

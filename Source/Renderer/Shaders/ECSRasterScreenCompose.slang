@@ -5,7 +5,17 @@ Texture2D<float4> specularSignal;
 Texture2D<float4> environmentSpecular;
 RWTexture2D<float4> outputDiffuse;
 RWTexture2D<float4> outputSpecular;
+#ifdef RASTER_SCENE_COLOR
+RWTexture2D<float4> sceneColor;
 
+// The split targets store nonnegative FP16 radiance. Truncate before summing
+// so the combined color uses the same values as the two stored AOVs.
+float3 TruncateRadianceToFP16(float3 value)
+{
+    uint3 packed = f32tof16(value);
+    return f16tof32(packed - uint3(f16tof32(packed) > value));
+}
+#endif
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
@@ -15,9 +25,9 @@ void main(uint2 pixel : SV_DispatchThreadID)
     if (any(pixel >= extent))
         return;
     int3 tap = int3(pixel, 0);
-    float3 diffuse = baseDiffuse.Load(tap).rgb;
-    float3 specular = baseSpecular.Load(tap).rgb;
     float z = depth.Load(tap);
+    float3 diffuse = pc.baseIsEmissive && z <= EPS ? 0 : baseDiffuse.Load(tap).rgb;
+    float3 specular = baseSpecular.Load(tap).rgb;
     if (z > EPS)
     {
         float4 material = RT0.Load(tap);
@@ -65,6 +75,13 @@ void main(uint2 pixel : SV_DispatchThreadID)
             }
         }
     }
-    outputDiffuse[pixel] = float4(clamp(diffuse, 0, kScreenRadianceMax), 1);
-    outputSpecular[pixel] = float4(clamp(specular, 0, kScreenRadianceMax), 1);
+    diffuse = clamp(diffuse, 0, kScreenRadianceMax);
+    specular = clamp(specular, 0, kScreenRadianceMax);
+#ifdef RASTER_SCENE_COLOR
+    diffuse = TruncateRadianceToFP16(diffuse);
+    specular = TruncateRadianceToFP16(specular);
+    sceneColor[pixel] = float4(diffuse + specular, 1);
+#endif
+    outputDiffuse[pixel] = float4(diffuse, 1);
+    outputSpecular[pixel] = float4(specular, 1);
 }

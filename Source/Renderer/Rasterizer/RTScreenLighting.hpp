@@ -14,4 +14,4 @@ RasterDirectSamples BuildRasterDirect(RasterFeatureContext const& ctx, RendererR
 // Supplying motion vectors enables RELAX between tracing and composition.
 void BuildRasterScreenLighting(RasterFeatureContext& ctx, ResourceHandle environmentSpecular,
                                  RasterDirectSamples direct, bool diffuseEnabled, bool specularEnabled,
-                                 ResourceHandle motionVectors, ResourceHandle lutSampler);
+                                 ResourceHandle motionVectors, ResourceHandle lutSampler, ResourceHandle* sceneColor);

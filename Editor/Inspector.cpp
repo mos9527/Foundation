@@ -70,15 +70,35 @@ namespace Editor
 
     static void RasterLightingQuality(CameraView& view)
     {
-        struct Preset { const char* name; uint32_t shadows, gi; };
+        using enum ViewFlagsBits;
+        constexpr auto shadows = EnableRasterRTShadows;
+        constexpr auto reflections = EnableRasterRTScreenReflections;
+        struct Quality
+        {
+            // A zero resolution disables that effect. SSR and SSGI share their trace grid.
+            uint32_t shadows, ssr, ssgi, probes, localPeriod, diffuseSamples;
+            bool operator==(Quality const&) const = default;
+        };
+        struct Preset { const char* name; Quality quality; };
         static constexpr Preset presets[] = {
-            {"Low", 50, 25}, {"Medium", 50, 50}, {"High", 100, 50}, {"Ultra", 100, 100}
+            {"Basic",    {  0,   0,   0,  25, 0, 0}},
+            {"Low",      { 25,   0,   0,  25, 2, 0}},
+            {"Balanced", { 25,  50,   0,  25, 2, 0}},
+            {"High",     { 25,  50,  50,  25, 2, 2}},
+            {"Extreme",  { 50,  50,  50,  50, 2, 2}},
+            {"Ultra",    {100, 100, 100, 100, 0, 8}},
         };
         auto& cfg = view.config;
+        const bool rt = cfg.viewFlags & shadows;
+        const bool ssr = cfg.viewFlags & reflections;
+        const bool ssgi = cfg.viewFlags & EnableRasterRTScreenIndirect;
+        Quality active{rt ? cfg.rasterShadowScalePercent : 0, ssr ? cfg.rasterGIScalePercent : 0,
+                       ssgi ? cfg.rasterGIScalePercent : 0, cfg.rasterProbeScalePercent,
+                       rt ? cfg.rasterLocalLightPeriod : 0, ssgi ? cfg.rasterIndirectSamples : 0};
         const Preset* current = nullptr;
-        for (auto const& preset : presets)
-            if (preset.shadows == cfg.rasterShadowScalePercent && preset.gi == cfg.rasterGIScalePercent)
-                current = &preset;
+        if (!cfg.probeExactVisibility && (!ssr || cfg.rasterReflectionStrength > 0) && (!ssgi || cfg.rasterIndirectStrength > 0))
+            for (auto const& preset : presets)
+                if (active == preset.quality) current = &preset;
         UI::Property("Lighting Quality");
         if (ImGui::BeginCombo("##lightingQuality", current ? current->name : "Custom"))
         {
@@ -87,10 +107,29 @@ namespace Editor
                 bool selected = current == &preset;
                 if (ImGui::Selectable(preset.name, selected) && !selected)
                 {
-                    cfg.rasterShadowScalePercent = preset.shadows;
-                    cfg.rasterGIScalePercent = preset.gi;
-                    view.pendingShadowScale = int(preset.shadows);
-                    view.pendingGIScale = int(preset.gi);
+                    auto const& q = preset.quality;
+                    cfg.viewFlags &= ~kRasterRTFeatures;
+                    cfg.probeExactVisibility = false;
+                    cfg.rasterProbeScalePercent = q.probes;
+                    if (q.shadows)
+                    {
+                        cfg.viewFlags |= shadows;
+                        cfg.rasterShadowScalePercent = q.shadows;
+                        cfg.rasterLocalLightPeriod = q.localPeriod;
+                    }
+                    if (q.ssr)
+                    {
+                        cfg.viewFlags |= reflections;
+                        cfg.rasterGIScalePercent = q.ssr;
+                        if (cfg.rasterReflectionStrength == 0) cfg.rasterReflectionStrength = 1;
+                    }
+                    if (q.ssgi)
+                    {
+                        cfg.viewFlags |= EnableRasterRTScreenIndirect;
+                        cfg.rasterGIScalePercent = q.ssgi;
+                        cfg.rasterIndirectSamples = q.diffuseSamples;
+                        if (cfg.rasterIndirectStrength == 0) cfg.rasterIndirectStrength = 1;
+                    }
                     view.rebuild = true;
                 }
                 if (selected) ImGui::SetItemDefaultFocus();
@@ -586,8 +625,11 @@ namespace Editor
                     v.rebuild |= Flag("Occlusion culling", cfg.cullFlags, CullFlagsBits::Occlusion);
                     v.rebuild |= Flag("Backface culling", cfg.cullFlags, CullFlagsBits::Backface);
                 }
-                if (sections.Show("Raster lighting", "shadows reflections indirect lighting quality render scale resolution GI screen traces"))
+                if (sections.Show("Raster lighting", "shadows reflections indirect lighting quality presets probes render scale resolution GI screen traces"))
                 {
+                    RasterLightingQuality(v);
+                    RenderScale(v, "Probe Resolution", v.pendingProbeScale, cfg.rasterProbeScalePercent);
+                    ImGui::SetItemTooltip("Per-axis resolution of baked probe lighting. Probe diagnostics use full resolution.");
                     if (!caps.raytracingInline)
                         ImGui::TextDisabled("Hardware ray queries unavailable");
                     else if (v.display == Display::RTDirect || v.display == Display::RTVisibility)
@@ -616,13 +658,12 @@ namespace Editor
                                       ViewFlagsBits::EnableRasterRTScreenIndirect);
                     ImGui::SetItemTooltip("Blend visible surface lighting with baked probes or the sky. "
                                           "Misses keep the local ambient lighting.");
-                    ImGui::BeginDisabled(!(cfg.viewFlags & kRasterRTFeatures) &&
-                                         v.display != Display::RTDirect && v.display != Display::RTVisibility);
-                    RasterLightingQuality(v);
-                    ImGui::BeginDisabled(!caps.raytracingInline);
+                    bool rawShadows = v.display == Display::RTDirect || v.display == Display::RTVisibility;
+                    ImGui::BeginDisabled(!caps.raytracingInline || (!(cfg.viewFlags & ViewFlagsBits::EnableRasterRTShadows) && !rawShadows));
                     RenderScale(v, "RT Shadow Resolution", v.pendingShadowScale, cfg.rasterShadowScalePercent);
                     ImGui::SetItemTooltip("Per-axis resolution of ray-traced direct lighting and shadow visibility.");
                     ImGui::EndDisabled();
+                    ImGui::BeginDisabled(!(cfg.viewFlags & (ViewFlagsBits::EnableRasterRTScreenReflections | ViewFlagsBits::EnableRasterRTScreenIndirect)));
                     RenderScale(v, "RTGI Resolution", v.pendingGIScale, cfg.rasterGIScalePercent);
                     ImGui::SetItemTooltip("Per-axis resolution of screen-space reflections and diffuse GI.");
                     ImGui::EndDisabled();

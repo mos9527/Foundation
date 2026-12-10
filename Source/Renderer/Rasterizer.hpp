@@ -2,6 +2,12 @@
 #include "Renderer.hpp"
 #include "RenderFeature.hpp"
 
+inline RHIExtent2D RasterLightingExtent(RHIExtent2D extent, uint32_t percent)
+{
+    percent = std::clamp(percent, 1u, 100u);
+    return {(extent.x * percent + 99u) / 100u, (extent.y * percent + 99u) / 100u};
+}
+
 enum class RasterInjectionPoint : uint8_t
 {
     AfterGBuffer,
@@ -37,6 +43,8 @@ struct RasterFeatureContext
     ResourceHandle specular{kInvalidHandle};
     ResourceHandle ambientOcclusion{kInvalidHandle};
     RHIResourceFormat ambientFormat{RHIResourceFormat::R16Unorm};
+    ResourceHandle gtaoHalf{kInvalidHandle};
+    PassHandle gtaoUpsample{kInvalidHandle};
 };
 
 using RasterFeature = RenderFeature<RasterFeatureContext, RasterInjectionPoint::BeforeLighting>;
@@ -44,8 +52,11 @@ using RasterEffectCallback = RasterFeature::Callback;
 
 /**
  * @brief Builds the RenderGraph for the Raster renderer.
+ * @param sceneColor Optional request for the final diffuse + specular sum. Returns
+ * kInvalidHandle when a later lighting pass requires composing the sum separately.
  * @note AS updates through (@ref BuildGPUSceneAccelerationStructureUpdatePass) is already conditionally built by this
  * pass
  */
 extern void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererResources& gpu,
-                                   RendererConfig const& cfg, RendererOutputs& out, Span<const RasterFeature> features);
+                                   RendererConfig const& cfg, RendererOutputs& out, Span<const RasterFeature> features,
+                                   ResourceHandle* sceneColor = nullptr);

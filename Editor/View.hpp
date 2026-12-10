@@ -121,6 +121,7 @@ namespace Editor
         bool paused{};
         int resolutionPreset{}, resolutionPercent{100}, pendingScale{100};
         int pendingShadowScale = int(config.rasterShadowScalePercent);
+        int pendingProbeScale = int(config.rasterProbeScalePercent);
         int pendingGIScale = int(config.rasterGIScalePercent);
         int pendingFogScale = int(config.fogRenderScalePercent);
         float exposureOffset{};

@@ -41,16 +41,18 @@ float3 ProbeWorldPosition(GSProbeVolume v, float3 local)
     return v.origin + local.x*v.axes[0] + local.y*v.axes[1] + local.z*v.axes[2];
 }
 
-float2 Moment(uint start, int2 ij)
+typedef Ptr<uint, Access.Read, AddressSpace.Device> ProbeWords;
+
+float2 Moment(ProbeWords record, int2 ij)
 {
     // Reflect the bilinear taps over the octahedron's folded edges.
     if (ij.x < 0 || ij.x >= 8) ij = int2(clamp(ij.x,0,7),7-ij.y);
     if (ij.y < 0 || ij.y >= 8) ij = int2(7-ij.x,clamp(ij.y,0,7));
-    uint pair = Word(start + uint(ij.x+8*ij.y));
+    uint pair = record[4 + uint(ij.x+8*ij.y)];
     return float2(pair & 65535u, pair >> 16) / 65535.0;
 }
 
-float Visibility(uint start, float3 origin, float3 ray, float dist, float range)
+float Visibility(ProbeWords record, float3 origin, float3 ray, float dist, float range)
 {
     if (dist < 1e-5f) return 1;
 #ifdef PROBE_EXACT
@@ -67,8 +69,8 @@ float Visibility(uint start, float3 origin, float3 ray, float dist, float range)
     float2 uv = packUnitOctahedralSnorm(ray / dist)*4+3.5;
     int2 ij = int2(floor(uv));
     float2 f = frac(uv);
-    float2 m = lerp(lerp(Moment(start,ij),Moment(start,ij+int2(1,0)),f.x),
-                    lerp(Moment(start,ij+int2(0,1)),Moment(start,ij+1),f.x),f.y);
+    float2 m = lerp(lerp(Moment(record,ij),Moment(record,ij+int2(1,0)),f.x),
+                    lerp(Moment(record,ij+int2(0,1)),Moment(record,ij+1),f.x),f.y);
     float delta = max(0, dist/range - m.x - .002);
     float variance = max(.00001, m.y - m.x*m.x);
     float v = variance / (variance + delta*delta);
@@ -120,6 +122,8 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
     if (fine) f = sub - float3(base);
     float basis[9];
     SHEvalBasis9(n, basis);
+    // CommitProbes uploads the whole visibility array in one contiguous allocation.
+    uint64_t visibilityBase = volume.visibility != ~0u ? GSResolveElementAddress<uint>(spatial, volume.visibility) : 0;
     Field result = {};
     for (uint i=0;i<8;i++)
     {
@@ -132,11 +136,11 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
         else index = Linear(cell+corner,size);
         if (volume.visibility != ~0u)
         {
-            uint start = volume.visibility + index*68;
-            float range = asfloat(Word(start+3));
+            ProbeWords record = ProbeWords(visibilityBase + uint64_t(index) * (4 + 64) * sizeof(uint));
+            float range = asfloat(record[3]);
             if (range <= 0) continue;
             result.valid += weight;
-            float3 offset = asfloat(uint3(Word(start),Word(start+1),Word(start+2)));
+            float3 offset = asfloat(uint3(record[0], record[1], record[2]));
             float3 q = float3(cell)+(fine ? subOrigin + float3(base+corner)/scale : float3(corner));
             float3 origin = ProbeWorldPosition(volume,(q+.5)*step) + offset;
             float3 delta = origin-p;
@@ -144,7 +148,7 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
             float spacing = min(faceSpacing.x,min(faceSpacing.y,faceSpacing.z))/scale;
             float facing = saturate(.5+.5*dot(delta,n)/max(length(delta),1e-5));
             float3 ray = p+n*(.065*spacing)-origin;
-            weight *= lerp(kMinProbeWeight,1,facing*facing)*Visibility(start+4,origin,ray,length(ray),range);
+            weight *= lerp(kMinProbeWeight,1,facing*facing)*Visibility(record,origin,ray,length(ray),range);
             if (weight <= 0) continue;
         }
         else result.valid += weight;
@@ -263,15 +267,25 @@ float4 SampleVolume(GSProbeVolume volume, float3 gridPosition, float3 p, float3 
 }
 
 #ifndef PROBE_METRICS
-// See RasterAmbient.h for the signed alpha convention.
-[shader("compute")]
-[numthreads(8,8,1)]
-void main(uint2 pixel : SV_DispatchThreadID)
+import IGTAOUpsample;
+#include "IRasterGrid.slang"
+[[SpecializationConstant]] uint aoMode;
+
+float ProbeAmbientVisibility(uint2 pixel, uint2 extent, float z)
 {
-    uint2 extent = uint2(globalParams.fbWidth, globalParams.fbHeight);
-    if (any(pixel >= extent)) return;
-    float z = depth[pixel];
-    float visibility = display.mode ? 1 : ao[pixel];
+    if (aoMode == kProbeAOFull)
+        return ao[pixel];
+    if (aoMode == kProbeAOHalf)
+    {
+        // Match the R16_UNORM rounding of the standalone upsample.
+        return round(UpsampleGTAO(ao, depth, pixel, extent, z) * 65535.0f) / 65535.0f;
+    }
+    return 1;
+}
+
+// See RasterAmbient.h for the signed alpha convention.
+float4 EvaluateProbePixel(uint2 pixel, uint2 extent, float z, float visibility)
+{
     if (z > EPS)
     {
         float3 p = ReconstructScreenPosition(pixel, z, float2(extent), globalParams.inverseViewProj);
@@ -314,17 +328,29 @@ void main(uint2 pixel : SV_DispatchThreadID)
         {
             lighting += edgeRemainder;
             if (display.mode == 6)
-            {
-                ambient[pixel] = float4(float3(1 - lighting.a), 1);
-                return;
-            }
+                return float4(float3(1 - lighting.a), 1);
             float3 rgb = lighting.rgb;
             if (display.mode == 5) rgb *= RT0[pixel].rgb * (1 - surface.z);
             if (display.mode == 4 || display.mode == 5) rgb = pow(rgb / (1 + rgb), 1.0/2.2);
-            ambient[pixel] = float4(min(65504, visibility * rgb), -lighting.a);
-            return;
+            return float4(min(65504, visibility * rgb), -lighting.a);
         }
     }
-    ambient[pixel] = display.mode == 6 ? float4(1) : float4(0, 0, 0, visibility);
+    return display.mode == 6 ? float4(1) : float4(0, 0, 0, visibility);
 }
+
+#ifndef PROBE_RECONSTRUCT
+[shader("compute")]
+[numthreads(8,8,1)]
+void main(uint2 tap : SV_DispatchThreadID)
+{
+    uint2 extent = uint2(globalParams.fbWidth, globalParams.fbHeight);
+    uint2 size = extent;
+    if (aoMode == kProbeReducedGather)
+        ambient.GetDimensions(size.x, size.y);
+    if (any(tap >= size)) return;
+    uint2 pixel = aoMode == kProbeReducedGather ? RasterSamplePixel(tap, extent, size) : tap;
+    float z = depth[pixel];
+    ambient[tap] = EvaluateProbePixel(pixel, extent, z, ProbeAmbientVisibility(pixel, extent, z));
+}
+#endif
 #endif

@@ -53,11 +53,9 @@ bool UpsampleSignals(Texture2D<float4> diffuseSignal, Texture2D<float4> specular
     uint2 size;
     diffuseSignal.GetDimensions(size.x, size.y);
     uint2 extent = uint2(globalParams.fbWidth, globalParams.fbHeight);
-    // Invert the center mapping. Fractional scales alternate between adjacent pixel spacings.
-    uint2 count = (2u * (pixel + 1u) * size + extent) / (2u * extent);
-    uint2 lo = max(count, 1u) - 1u, hi = min(count, size - 1u);
-    uint2 p0 = RasterSamplePixel(lo, extent, size), p1 = RasterSamplePixel(hi, extent, size);
-    float2 f = saturate((float2(pixel) - float2(p0)) / float2(max(p1 - p0, 1u)));
+    uint2 lo, hi, p0, p1;
+    float2 f;
+    RasterFilterFootprint(pixel, extent, size, lo, hi, p0, p1, f);
     uint instance = instanceID[pixel];
     bool glossy = ReflectionBlend(roughness) > 0;
     float total = 0;

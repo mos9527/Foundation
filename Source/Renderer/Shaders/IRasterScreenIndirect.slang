@@ -79,9 +79,9 @@ public bool DirectTap(uint2 pixel, Texture2D<float4> direct, out uint2 tap)
            abs(screenHiZ[source] - screenHiZ[pixel]) <= .1f * screenHiZ[pixel];
 }
 
-public float3 SurfaceDiffuse(int3 tap, Texture2D<float4> directDiffuse, bool separateDirect)
+public float3 SurfaceDiffuse(int3 tap, Texture2D<float4> directDiffuse, bool separateDirect, bool includeBase)
 {
-    float3 diffuse = baseDiffuse.Load(tap).rgb;
+    float3 diffuse = includeBase ? baseDiffuse.Load(tap).rgb : 0;
     if (separateDirect)
     {
         float4 packed = RT1.Load(tap);

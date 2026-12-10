@@ -60,13 +60,13 @@ void GTAOFeatureCallback(RasterFeatureContext& ctx, void const* configPtr)
             r->CmdDispatch(self, cmd, {halfW, halfH, 1});
         });
 
-    renderer->CreatePass(
+    ctx.gtaoUpsample = renderer->CreatePass(
         "GTAO Upsample", RHIDeviceQueueType::Compute, 0u,
         [=](PassHandle self, Renderer* r)
         {
             r->BindShader(self, RHIShaderStageBits::Compute, "main",
                           r->GetApplication()->ResolveRelativePathBase("Data/Shaders/ECSGTAOUpsample.spv"));
-            r->BindTextureUAV(self, HalfAO, "halfAO", RHIPipelineStageBits::ComputeShader,
+            r->BindTextureSRV(self, HalfAO, "halfAO", RHIPipelineStageBits::ComputeShader,
                               RHITextureViewDesc{.format = kAOFormat, .range = RHITextureSubresourceRange::Create()});
             r->BindTextureSRV(
                 self, ctx.depth, "depth", RHIPipelineStageBits::ComputeShader,
@@ -82,4 +82,6 @@ void GTAOFeatureCallback(RasterFeatureContext& ctx, void const* configPtr)
         });
 
     ctx.ambientOcclusion = AO;
+    ctx.ambientFormat = kAOFormat;
+    ctx.gtaoHalf = HalfAO;
 }
