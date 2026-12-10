@@ -86,7 +86,6 @@ RasterDirectSamples BuildRasterDirect(RasterFeatureContext const& ctx, RendererR
                     AsBytes(AsSpan(period)));
                 renderer->BindBufferStorageRead(pass, gpu.lightBVHNodeBuffer, kCompute, "lightBVHNodes");
                 renderer->BindBufferStorageRead(pass, gpu.lightBVHLightIndexBuffer, kCompute, "lightBVHLightIndices");
-                renderer->BindBufferStorageRead(pass, gpu.emissiveClusterBuffer, kCompute, "gEmissiveClusters");
             }
             else
                 renderer->BindShader(pass, RHIShaderStageBits::Compute, "main",

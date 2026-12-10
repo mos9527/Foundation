@@ -33,7 +33,7 @@ SamplerState materialSampler;
 #endif
 #if RASTER_LIGHT_BVH
 #define gLights lights
-ByteAddressBuffer gEmissiveClusters;
+#define LIGHT_BVH_ANALYTIC_ONLY
 #include "ILightBVH.slang"
 #undef gLights
 [[SpecializationConstant]] uint localPeriod = 2;
@@ -63,9 +63,8 @@ DirectLighting SampleDirect(bool sampleLocal, uint2 pixel, float3 p, float3 n, f
     {
         float pmf;
         uint index;
-        if (SampleFiniteLightSelection(ctx, rng.sample(), index, pmf) && !IsClusterSelection(index))
+        if (SampleFiniteLightSelection(globalParams.lightBVHAnalyticRoot, ctx, rng.sample(), index, pmf))
         {
-            // Raster uses analytic lighting. An emissive cluster is a null draw from the shared proposal.
             GSLight light = GetLight(index);
             uint type = GSLightType(light);
             bool pointOrSpot = type == kGSLightTypePoint || type == kGSLightTypeSpot;
@@ -121,7 +120,8 @@ void main(uint2 tap : SV_DispatchThreadID, uint groupIndex : SV_GroupIndex)
 #if RASTER_LIGHT_BVH
     // Rotate on the shadow grid. An even framebuffer stride would otherwise lock the phase at reduced resolution.
     uint phase = ((tap.x ^ tap.y) & 1u) | ((tap.y & 1u) << 1);
-    bool sampleLocal = globalParams.lightBVHValid && ((phase + globalParams.frameNumber) & (localPeriod - 1u)) == 0;
+    bool sampleLocal = globalParams.lightBVHAnalyticRoot != ~0u &&
+                       ((phase + globalParams.frameNumber) & (localPeriod - 1u)) == 0;
     if (!sampleLocal && globalParams.lightBVHDistantIndices.count == 0)
     {
         diffuseOutput[tap] = 0;

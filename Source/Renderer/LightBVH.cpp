@@ -447,7 +447,7 @@ SplitFn getSplitFunction(LightBVHSplitHeuristic heuristic)
 }
 
 uint32_t buildInternal(LightBVHOptions const& options, SplitFn splitHeuristic, uint64_t bitmask, uint32_t depth,
-                       Range const& lightRange, BuildingData& data)
+                       Range const& lightRange, BuildingData& data, uint32_t presortedSplit = 0)
 {
     CHECK(lightRange.begin < lightRange.end);
 
@@ -460,17 +460,20 @@ uint32_t buildInternal(LightBVHOptions const& options, SplitFn splitHeuristic, u
     }
     CHECK(nodeBounds.valid());
 
-    bool trySplitting = lightRange.length() > 1u;
-    SplitResult splitResult = trySplitting ? splitHeuristic(data, lightRange, nodeBounds, options) : SplitResult{};
-
-    if (splitResult.isValid())
+    uint32_t middle = presortedSplit;
+    if (middle == 0 && lightRange.length() > 1u)
     {
+        SplitResult splitResult = splitHeuristic(data, lightRange, nodeBounds, options);
+        CHECK(splitResult.isValid());
         CHECK(lightRange.begin < splitResult.lightIndex && splitResult.lightIndex < lightRange.end);
+        middle = splitResult.lightIndex;
         auto comp = [dim = splitResult.axis](LightSortData const& a, LightSortData const& b)
         { return a.bounds.center()[dim] < b.bounds.center()[dim]; };
         std::nth_element(data.lightsData.begin() + lightRange.begin, data.lightsData.begin() + splitResult.lightIndex,
                          data.lightsData.begin() + lightRange.end, comp);
-
+    }
+    if (middle != 0)
+    {
         uint32_t nodeIndex = static_cast<uint32_t>(data.nodes.size());
         data.nodes.push_back({});
         LightBVHNode& node = data.nodes.back();
@@ -483,10 +486,10 @@ uint32_t buildInternal(LightBVHOptions const& options, SplitFn splitHeuristic, u
 
         uint32_t leftIndex =
             buildInternal(options, splitHeuristic, bitmask | (0ull << depth), depth + 1u,
-                          Range{lightRange.begin, splitResult.lightIndex}, data);
+                          Range{lightRange.begin, middle}, data);
         uint32_t rightIndex =
             buildInternal(options, splitHeuristic, bitmask | (1ull << depth), depth + 1u,
-                          Range{splitResult.lightIndex, lightRange.end}, data);
+                          Range{middle, lightRange.end}, data);
         CHECK(leftIndex == nodeIndex + 1u);
         LightBVHNodeSetInternal(data.nodes[nodeIndex], rightIndex);
         return nodeIndex;
@@ -742,6 +745,7 @@ LightBVHBuild BuildLightBVH(Span<GSLight const> lights, Span<GSEmissiveCluster c
         sort.entitySlot = i;
         data.lightsData.push_back(sort);
     }
+    uint32_t const analyticCount = static_cast<uint32_t>(data.lightsData.size());
     for (uint32_t i = 0; i < clusters.size(); ++i)
     {
         GSEmissiveCluster const& cluster = clusters[i];
@@ -765,7 +769,11 @@ LightBVHBuild BuildLightBVH(Span<GSLight const> lights, Span<GSEmissiveCluster c
         CHECK_MSG(data.lightsData.size() <= kLightBVHMaxLightOffset + kLightBVHMaxLightsPerLeaf,
                   "Finite light count exceeds Light BVH encoding limits");
         data.nodes.reserve(2u * data.lightsData.size());
-        buildInternal(options, splitFn, 0ull, 0u, Range{0u, static_cast<uint32_t>(data.lightsData.size())}, data);
+        // A mixed tree shares both subtrees with PT. Raster enters the analytic child directly.
+        uint32_t const count = static_cast<uint32_t>(data.lightsData.size());
+        bool const mixed = analyticCount > 0 && analyticCount < count;
+        if (analyticCount) bvh.analyticRootNode = mixed ? 1u : 0u;
+        buildInternal(options, splitFn, 0ull, 0u, Range{0u, count}, data, mixed ? analyticCount : 0u);
 
         float unusedCos = kLightBVHInvalidCosConeAngle;
         computeLightingConesInternal(0u, data, unusedCos);
@@ -835,6 +843,7 @@ bool ValidateLightBVH(LightBVHBuild const& bvh, Span<GSLight const> lights,
         else if (IsFiniteLightType(type) && proposalWeight > 0.0f)
             ++expectedFinite;
     }
+    uint32_t const expectedAnalytic = expectedFinite;
     for (GSEmissiveCluster const& cluster : clusters)
         if (cluster.flux > 0.0f)
             ++expectedFinite;
@@ -847,6 +856,14 @@ bool ValidateLightBVH(LightBVHBuild const& bvh, Span<GSLight const> lights,
         return Fail("distant BVH validity mismatch");
     if ((bvh.valid || expectedDistant != 0) && bvh.nodes.empty())
         return Fail("valid BVH has no nodes");
+    bool const mixed = expectedAnalytic > 0 && expectedFinite > expectedAnalytic;
+    if ((expectedAnalytic == 0 && bvh.analyticRootNode != UINT32_MAX) ||
+        (expectedAnalytic > 0 && bvh.analyticRootNode != (mixed ? 1u : 0u)))
+        return Fail("incorrect analytic subtree root");
+    if (mixed && LightBVHNodeIsLeaf(bvh.nodes[0]))
+        return Fail("mixed finite root has no children");
+    uint32_t const firstClusterNode = mixed ? LightBVHNodeRightChild(bvh.nodes[0]) :
+                                      (expectedAnalytic == 0 ? 0u : UINT32_MAX);
     if (bvh.finiteLightIndexCount != expectedFinite ||
         bvh.lightIndices.size() != static_cast<size_t>(expectedFinite + expectedDistant))
         return Fail("BVH light membership mismatch");
@@ -900,6 +917,8 @@ bool ValidateLightBVH(LightBVHBuild const& bvh, Span<GSLight const> lights,
             {
                 uint32_t lightIndex = bvh.lightIndices[offset + i];
                 bool isCluster = (lightIndex & kLightSelectionClusterBit) != 0u;
+                if (isCluster != (nodeIndex >= firstClusterNode))
+                    return Fail("finite light is in the wrong subtree");
                 uint32_t index = lightIndex & kLightSelectionIndexMask;
                 uint32_t entitySlot = isCluster ? static_cast<uint32_t>(lights.size()) + index : index;
                 if ((!isCluster && (index >= lights.size() || !IsFiniteLightType(GSLightTypeCPU(lights[index])))) ||

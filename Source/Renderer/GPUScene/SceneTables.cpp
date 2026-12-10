@@ -280,6 +280,7 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
 #endif
         UpdateResult::LightBVH& lightBVH = res.lightBVH;
         lightBVH.valid = bvh.valid;
+        lightBVH.analyticRoot = bvh.analyticRootNode;
         mLightBVHRefitLevels = bvh.refitLevels;
 
         // Empty tables still replace/retire the previous snapshot.
@@ -332,6 +333,7 @@ void GPUScene::UpdateUBO(RendererUBO& globals) const
     globals.firstLightBVHBitmask = mLastUpdateResult.lightBVH.bitmasks.offset;
     globals.lightBVHGlobalIndices = mLastUpdateResult.lightBVH.globalLightIndices;
     globals.lightBVHValid = mLastUpdateResult.lightBVH.valid;
+    globals.lightBVHAnalyticRoot = mLastUpdateResult.lightBVH.analyticRoot;
     globals.lightBVHDistantNodes = mLastUpdateResult.lightBVH.distantNodes;
     globals.lightBVHDistantIndices = mLastUpdateResult.lightBVH.distantLightIndices;
     globals.ggxLutEIndex = mLUTGGXEIndex.index;
