@@ -23,7 +23,7 @@ float4 PackSignal(float4 signal)
 Texture2DArray<uint> hitPixels;
 
 bool ReadHit(uint2 tap, uint layer, float3 origin, float screenFade,
-             out uint2 pixel, out float confidence, out float distance)
+             out uint2 pixel, out float confidence, out float distance, out bool includeBase)
 {
     uint encoded = hitPixels.Load(int4(tap, layer, 0));
     distance = kScreenRadianceMax;
@@ -33,7 +33,9 @@ bool ReadHit(uint2 tap, uint layer, float3 origin, float screenFade,
     float2 uv = (float2(pixel) + .5f) / extent;
     float2 edge = min(uv, 1 - uv);
     confidence = screenFade > 0 ? saturate(min(edge.x, edge.y) / screenFade) : 1;
-    float3 p = ReconstructScreenPosition(pixel, depth[pixel], extent, globalParams.inverseViewProj);
+    float hitDepth = depth[pixel];
+    includeBase = !pc.baseIsEmissive || hitDepth > EPS;
+    float3 p = ReconstructScreenPosition(pixel, hitDepth, extent, globalParams.inverseViewProj);
     distance = min(length(p - origin), kScreenRadianceMax);
     return true;
 }
@@ -45,9 +47,11 @@ float4 ResolveDiffuse(uint2 tap, float3 p, float3 ambient)
     {
         uint2 pixel;
         float confidence, distance;
+        bool includeBase;
         float3 incident = ambient;
-        if (ReadHit(tap, i, p, pc.diffuse.screenFade, pixel, confidence, distance))
-            incident = lerp(ambient, SurfaceDiffuse(int3(pixel, 0), sampledDirectDiffuse, pc.directEnabled != 0), confidence);
+        if (ReadHit(tap, i, p, pc.diffuse.screenFade, pixel, confidence, distance, includeBase))
+            incident = lerp(ambient, SurfaceDiffuse(int3(pixel, 0), sampledDirectDiffuse, pc.directEnabled != 0,
+                                                   includeBase), confidence);
         signal += float4(incident, distance);
     }
     return signal / float(pc.diffuse.samples);
@@ -63,10 +67,11 @@ float4 ResolveGlossy(uint2 tap, uint2 pixel, float3 p, float3 n, float3 v, float
         return float4(incoming * throughput, kScreenRadianceMax);
     uint2 hit;
     float confidence, distance;
+    bool includeBase;
     uint layer = pc.diffuseEnabled != 0 ? pc.diffuse.samples : 0;
-    if (ReadHit(tap, layer, p, pc.screenFade, hit, confidence, distance))
+    if (ReadHit(tap, layer, p, pc.screenFade, hit, confidence, distance, includeBase))
     {
-        float3 diffuse = SurfaceDiffuse(int3(hit, 0), sampledDirectDiffuse, pc.directEnabled != 0);
+        float3 diffuse = SurfaceDiffuse(int3(hit, 0), sampledDirectDiffuse, pc.directEnabled != 0, includeBase);
         float3 specular = baseSpecular[hit].rgb;
         uint2 directTap;
         if (pc.directEnabled != 0 && DirectTap(hit, sampledDirectSpecular, directTap))
@@ -159,11 +164,11 @@ void main(uint2 tracePixel : SV_DispatchThreadID)
             }
             // Blend diffuse distances by energy. Glossy reprojection follows the reflected surface.
             float indirectY = dot(diff.rgb * albedo, float3(0.2126f, 0.7152f, 0.0722f));
-            float directY = dot(directD.rgb, float3(0.2126f, 0.7152f, 0.0722f));
+            float directY = dot(directD.rgb * albedo, float3(0.2126f, 0.7152f, 0.0722f));
             diff.a = traceDiffuse ? lerp(diff.a, directD.a, min(0.5f, directY / max(indirectY + directY, EPS))) : directD.a;
             if (!traceGlossy)
                 spec.a = directD.a;
-            diff.rgb += directD.rgb / max(albedo, 1e-7f);
+            diff.rgb += directD.rgb;
             spec.rgb += directS.rgb;
         }
         if (traceGlossy || combineDirect)

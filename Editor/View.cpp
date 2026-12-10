@@ -198,6 +198,8 @@ namespace Editor
             res.volumeBuffer = r->CreateResource("Volume Buffer", scene.gpu->GetVolumeBuffer());
         res.accelerationStructuresPrepared = true;
         RendererOutputs out{};
+        ResourceHandle sceneColorFromRaster = kInvalidHandle;
+        builtPostDepthOfField = UsesPostDepthOfField(scene);
         switch (pipeline)
         {
         case Pipeline::Raster:
@@ -208,7 +210,9 @@ namespace Editor
                     features[count++] = GTAOFeature(&gtao);
                 if (lighting && enableTAA && !builtFSR)
                     features[count++] = TAAFeature(&taa);
-                BuildRasterRenderGraph(r, &ubo, res, cfg, out, {features, count});
+                const bool needsSceneColor = (builtFSR || builtPostDepthOfField) && !enableMotionBlur;
+                BuildRasterRenderGraph(r, &ubo, res, cfg, out, {features, count},
+                                      needsSceneColor ? &sceneColorFromRaster : nullptr);
                 if (cfg.probeDebug >= 7)
                     AddProbeMetricPass(out, res);
                 break;
@@ -225,8 +229,7 @@ namespace Editor
         if (motionView)
             out.motionVectors = BuildGeometryMotionVectors(r, res, out);
         auto filtered = out;
-        Postprocess::FeatureContext stack{r, res, filtered};
-        builtPostDepthOfField = UsesPostDepthOfField(scene);
+        Postprocess::FeatureContext stack{r, res, filtered, sceneColorFromRaster};
         if (!matcap && !motionView && !directView && out.debugOutput == kInvalidHandle)
         {
             Postprocess::Feature features[5];

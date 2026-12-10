@@ -2,6 +2,7 @@
 #include "Shaders/RasterParams.h"
 #include "FogVolume.hpp"
 #include "Rasterizer/GTAO.hpp"
+#include "Rasterizer/ProbeLighting.hpp"
 #include "Rasterizer/RTScreenLighting.hpp"
 #include "Rasterizer/TAA.hpp"
 #include <RenderUtils/CSClearBuffer.hpp>
@@ -62,7 +63,7 @@ static ResourceHandle BuildScreenHiZ(Renderer* renderer, RHIExtent2D extent,
 }
 
 void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererResources& gpu, RendererConfig const& cfg,
-                            RendererOutputs& out, Span<const RasterFeature> features)
+                            RendererOutputs& out, Span<const RasterFeature> features, ResourceHandle* sceneColor)
 {
     CHECK(renderer);
     CHECK(globals);
@@ -73,6 +74,8 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
         return feature.callback == TAAFeatureCallback && feature.SupportsRenderer(RendererKind::Raster);
     });
     out = {};
+    if (sceneColor)
+        *sceneColor = kInvalidHandle;
     RHIExtent2D renderExtent = cfg.renderExtent;
     if (renderExtent.x == 0u || renderExtent.y == 0u)
         renderExtent = renderer->GetSwapchainExtent();
@@ -732,7 +735,14 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
         }
         else
         {
-            auto DiffuseBuffer = renderer->CreateResource(
+            // Before-lighting extensions can bind the writable RGBA16F diffuse target.
+            // Built-in GTAO only needs the G-buffer, so the RT base can use emissive directly.
+            const bool useEmissive = useRTShadows && std::ranges::none_of(features, [](RasterFeature const& f)
+            {
+                return f.injectionPoint != RasterInjectionPoint::AfterLighting && f.callback &&
+                       f.callback != GTAOFeatureCallback && f.SupportsRenderer(RendererKind::Raster);
+            });
+            auto DiffuseBuffer = useEmissive ? GBufferRT2 : renderer->CreateResource(
                 "Diffuse",
                 RHITextureDesc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage |
                                    RHITextureUsageBits::TransferSource | RHITextureUsageBits::RenderTarget,
@@ -746,8 +756,10 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                                .format = RHIResourceFormat::R16G16B16A16SignedFloat});
             bool const useRelax = FOUNDATION_WITH_NRD && cfg.rasterDenoise && (useRTShadows || useScreenIndirect || useScreenReflections);
             const bool screenLighting = useScreenIndirect || useScreenReflections || useRTShadows;
-            ResourceHandle environmentSpecular = kInvalidHandle;
-            if (useScreenReflections)
+            // With RT direct lighting, base specular contains only the environment term.
+            ResourceHandle environmentSpecular = SpecularBuffer;
+            const bool separateEnvironment = useScreenReflections && !useRTShadows;
+            if (separateEnvironment)
                 environmentSpecular = renderer->CreateResource(
                     "Raster Environment Specular",
                     RHITextureDesc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage,
@@ -803,7 +815,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
             BuildRenderFeatures(effectCtx, RasterInjectionPoint::AfterGBuffer, features);
             BuildRenderFeatures(effectCtx, RasterInjectionPoint::BeforeLighting, features);
             bool hasAmbientOcclusion = effectCtx.ambientOcclusion != kInvalidHandle;
-            if (!hasAmbientOcclusion)
+            if (!hasAmbientOcclusion && gpu.probeBuffer == kInvalidHandle)
             {
                 effectCtx.ambientOcclusion = renderer->CreateResource(
                     "Ambient Occlusion Neutral",
@@ -832,52 +844,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
             }
             if (gpu.probeBuffer != kInvalidHandle)
             {
-                auto ao = effectCtx.ambientOcclusion;
-                uint2 probeDisplay{cfg.probeDebug,
-                                   cfg.probeDebug == 6 || (!cfg.probeDebug && cfg.probeSpecularOcclusion)};
-                effectCtx.ambientFormat =
-                    cfg.probeDebug ? RHIResourceFormat::R8G8B8A8Unorm : RHIResourceFormat::R16G16B16A16SignedFloat;
-                effectCtx.ambientOcclusion = renderer->CreateResource(
-                    "Probe ambient lighting",
-                    RHITextureDesc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage,
-                                   .extent = {w, h, 1},
-                                   .format = effectCtx.ambientFormat});
-                renderer->CreatePass(
-                    "Probe lighting", RHIDeviceQueueType::Graphics, 0,
-                    [=](PassHandle pass, Renderer* r)
-                    {
-                        constexpr auto stage = RHIPipelineStageBits::ComputeShader;
-                        auto range = RHITextureSubresourceRange::Create();
-                        r->BindShader(
-                            pass, RHIShaderStageBits::Compute, "main",
-                            r->GetApplication()->ResolveRelativePathBase(
-                                exactProbes ? "Data/Shaders/ECSProbeExact.spv" : "Data/Shaders/ECSProbeLighting.spv"));
-                        r->BindPushConstant(pass, RHIShaderStageBits::Compute, 0, sizeof(probeDisplay));
-                        if (exactProbes)
-                            r->BindAccelerationStructureSRV(pass, gpu.tlas, stage, "probeTLAS");
-                        r->BindBufferStorageRead(pass, gpu.probeSpatial, stage, "spatial");
-                        r->BindBufferUniform(pass, GlobalUBO, stage, "globalParams");
-                        r->BindBufferStorageRead(pass, gpu.probeVolumeBuffer, stage, "volumes");
-                        r->BindBufferStorageRead(pass, gpu.probeBuffer, stage, "probes");
-                        r->BindTextureSRV(pass, GBufferRT0, "RT0", stage,
-                                          {.format = RHIResourceFormat::R8G8B8A8Unorm, .range = range});
-                        r->BindTextureSRV(pass, GBufferRT1, "RT1", stage,
-                                          {.format = kGBufferNormalFormat, .range = range});
-                        r->BindTextureSRV(
-                            pass, Depth, "depth", stage,
-                            {.format = RHIResourceFormat::D32SignedFloat,
-                             .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)});
-                        r->BindTextureSRV(pass, ao, "ao", stage,
-                                          {.format = RHIResourceFormat::R16Unorm, .range = range});
-                        r->BindTextureUAV(pass, effectCtx.ambientOcclusion, "ambient", stage,
-                                          {.format = effectCtx.ambientFormat, .range = range});
-                    },
-                    [=](PassHandle pass, Renderer* r, RHICommandList* cmd)
-                    {
-                        r->CmdSetPipeline(pass, cmd);
-                        r->CmdSetPushConstant(pass, cmd, RHIShaderStageBits::Compute, 0, probeDisplay);
-                        r->CmdDispatch(pass, cmd, {w, h, 1});
-                    });
+                BuildProbeLighting(effectCtx, gpu, exactProbes);
                 if (cfg.probeDebug)
                 {
                     out.debugOutput = effectCtx.ambientOcclusion;
@@ -893,11 +860,11 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                     auto shader = useScreenReflections ? "Data/Shaders/ECSLighting_Reflections.spv" :
                                                      "Data/Shaders/ECSLighting.spv";
                     if (useRTShadows)
-                        shader = useScreenReflections ? "Data/Shaders/ECSLighting_BaseReflections.spv" :
-                                                    "Data/Shaders/ECSLighting_Base.spv";
+                        shader = useEmissive ? "Data/Shaders/ECSLighting_Specular.spv" :
+                                               "Data/Shaders/ECSLighting_Base.spv";
                     r->BindShader(self, RHIShaderStageBits::Compute, "main",
                                   r->GetApplication()->ResolveRelativePathBase(shader), AsBytes(AsSpan(lightingFlags)));
-                    if (useScreenReflections)
+                    if (separateEnvironment)
                         r->BindTextureUAV(self, environmentSpecular, "environmentSpecularOutput",
                                           RHIPipelineStageBits::ComputeShader,
                                           {.format = RHIResourceFormat::R16G16B16A16SignedFloat,
@@ -909,9 +876,10 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                     r->BindTextureSRV(self, GBufferRT1, "RT1", RHIPipelineStageBits::ComputeShader,
                                       RHITextureViewDesc{.format = kGBufferNormalFormat,
                                                          .range = RHITextureSubresourceRange::Create()});
-                    r->BindTextureSRV(self, GBufferRT2, "RT2", RHIPipelineStageBits::ComputeShader,
-                                      RHITextureViewDesc{.format = RHIResourceFormat::B10G11R11Ufloat,
-                                                         .range = RHITextureSubresourceRange::Create()});
+                    if (!useEmissive)
+                        r->BindTextureSRV(self, GBufferRT2, "RT2", RHIPipelineStageBits::ComputeShader,
+                                          {.format = RHIResourceFormat::B10G11R11Ufloat,
+                                           .range = RHITextureSubresourceRange::Create()});
                     r->BindTextureSRV(self, Depth, "depth", RHIPipelineStageBits::ComputeShader,
                                       RHITextureViewDesc{.format = RHIResourceFormat::D32SignedFloat,
                                                          .range = RHITextureSubresourceRange::Create(
@@ -927,9 +895,10 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                         {.format = needAmbient ? effectCtx.ambientFormat : RHIResourceFormat::R8G8B8A8Unorm,
                          .range = RHITextureSubresourceRange::Create()});
                     r->BindDescriptorSetRead(self, "gTextures2D", gpu.textures2D->GetDescriptorSetLayout());
-                    r->BindTextureUAV(self, DiffuseBuffer, "diffuseOutput", RHIPipelineStageBits::ComputeShader,
-                                      RHITextureViewDesc{.format = RHIResourceFormat::R16G16B16A16SignedFloat,
-                                                         .range = RHITextureSubresourceRange::Create()});
+                    if (!useEmissive)
+                        r->BindTextureUAV(self, DiffuseBuffer, "diffuseOutput", RHIPipelineStageBits::ComputeShader,
+                                          {.format = RHIResourceFormat::R16G16B16A16SignedFloat,
+                                           .range = RHITextureSubresourceRange::Create()});
                     r->BindTextureUAV(self, SpecularBuffer, "specularOutput", RHIPipelineStageBits::ComputeShader,
                                       RHITextureViewDesc{.format = RHIResourceFormat::R16G16B16A16SignedFloat,
                                                          .range = RHITextureSubresourceRange::Create()});
@@ -942,10 +911,20 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                 });
             if (useRelax)
                 out.motionVectors = BuildGeometryMotionVectors(renderer, gpu, out);
+            const bool fog = !disableRT && gpu.volumeBuffer != kInvalidHandle;
             if (screenLighting)
+            {
+                // Fog and AfterLighting extensions may modify the AOVs, including in place.
+                const bool combine = sceneColor && !fog && std::ranges::none_of(features, [](RasterFeature const& f)
+                {
+                    return f.injectionPoint == RasterInjectionPoint::AfterLighting && f.callback &&
+                           f.SupportsRenderer(RendererKind::Raster);
+                });
                 BuildRasterScreenLighting(effectCtx, environmentSpecular, direct, useScreenIndirect, useScreenReflections,
-                                            useRelax ? out.motionVectors : kInvalidHandle, LUTSampler);
-            if (!disableRT && gpu.volumeBuffer != kInvalidHandle)
+                                          useRelax ? out.motionVectors : kInvalidHandle, LUTSampler,
+                                          combine ? sceneColor : nullptr);
+            }
+            if (fog)
             {
                 out.diffuse = effectCtx.diffuse;
                 out.specular = effectCtx.specular;

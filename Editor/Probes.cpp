@@ -28,6 +28,70 @@ namespace Editor
             return field.sun.empty() ? "PRT sky" : "PRT sky and sun";
         }
 
+        struct BakePreset
+        {
+            const char* name;
+            uint32_t gather, initialTraining;
+            float targetRSE, absoluteTolerance;
+            uint32_t requiredPercent;
+            bool adaptiveStaticSampling;
+
+            bool Matches(ProbeRegion const& s) const
+            {
+                return s.samples == gather && s.initialTrainingSamples == initialTraining &&
+                    s.targetCacheRSE == targetRSE && s.absoluteTrainingTolerance == absoluteTolerance &&
+                    s.requiredConvergence == requiredPercent &&
+                    (s.precomputeRadianceTransfer || s.adaptiveSampling == adaptiveStaticSampling) &&
+                    !s.adaptiveGather && s.bounces == 4 && s.lightSamplerMode == LightSampler::BVH &&
+                    s.surfaceCache && s.adaptiveTraining && s.stopAtCacheRSE && s.perProbeRSE && s.maxCellSamples == 0;
+            }
+
+            void Apply(ProbeRegion& s) const
+            {
+                s.samples = gather;
+                s.initialTrainingSamples = initialTraining;
+                s.targetCacheRSE = targetRSE;
+                s.absoluteTrainingTolerance = absoluteTolerance;
+                s.requiredConvergence = requiredPercent;
+                s.adaptiveSampling = adaptiveStaticSampling;
+                s.adaptiveGather = false;
+                s.bounces = 4;
+                s.lightSamplerMode = LightSampler::BVH;
+                s.surfaceCache = s.adaptiveTraining = s.stopAtCacheRSE = s.perProbeRSE = true;
+                s.maxCellSamples = 0;
+            }
+        };
+
+        bool BakePresetCombo(ProbeRegion& region)
+        {
+            static constexpr BakePreset presets[] = {
+                {"Open",        4096,  1024, .10f,  5e-5f,   99, true},
+                {"Balanced",   12288,  4096, .075f, 3.5e-5f, 99, false},
+                {"Exhaustive", 32768, 16384, .05f,  2.5e-5f, 100, false},
+            };
+            auto current = std::ranges::find_if(presets, [&](auto const& preset) { return preset.Matches(region); });
+            bool changed = false;
+            if (ImGui::BeginCombo("Sampling preset", current == std::end(presets) ? "Custom" : current->name))
+            {
+                for (auto const& preset : presets)
+                {
+                    bool selected = current == &preset;
+                    if (ImGui::Selectable(preset.name, selected) && !selected)
+                    {
+                        preset.Apply(region);
+                        changed = true;
+                    }
+                    ImGui::SetItemTooltip("%u gather paths and %u initial training paths per probe.\n"
+                                          "Train until %u%% of mapped probes meet %.1f%% RSE or %.2g absolute error.",
+                                          preset.gather, preset.initialTraining, preset.requiredPercent,
+                                          100.f * preset.targetRSE, preset.absoluteTolerance);
+                    if (selected) ImGui::SetItemDefaultFocus();
+                }
+                ImGui::EndCombo();
+            }
+            return changed;
+        }
+
         bool ModeButtons(const char* label, int& selected, std::initializer_list<const char*> modes)
         {
             ImGui::PushID(label);
@@ -668,6 +732,7 @@ namespace Editor
         }
         ImGui::SeparatorText("Next bake");
         ImGui::BeginDisabled(busy || still || !loads.empty());
+        bool presetChanged = BakePresetCombo(s);
         ImGui::Checkbox("Precompute Radiance Transfer (PRT)", &s.precomputeRadianceTransfer);
         ImGui::SetItemTooltip("Stores sky visibility and diffuse transfer for changing environments. "
                               "Stores additional transfer coefficients per probe.");
@@ -874,7 +939,7 @@ namespace Editor
         if (grid != previousGrid && !scene->SetProbeWorldGrid(s, grid))
             error = "Give the probe volume and its parents nonzero scale.";
         if (before != s)
-            RecordProbeEdit("Edit probe volume");
+            RecordProbeEdit(presetChanged ? "Apply probe bake preset" : "Edit probe volume");
         bool rt = device->GetCapabilities().raytracingInline;
         ImGui::BeginDisabled(!CanBakeProbes());
         if (ImGui::Button("Bake selected"))

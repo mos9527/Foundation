@@ -17,10 +17,12 @@ uniform UBO globalParams;
 ByteAddressBuffer lights;
 Texture2D<float4> RT0;
 Texture2D<float4> RT1;
+#ifndef RASTER_SPECULAR_ONLY
 Texture2D<float4> RT2;
+RWTexture2D<float4> diffuseOutput;
+#endif
 Texture2D<float> depth;
 Texture2D<float4> ambientOcclusion;
-RWTexture2D<float4> diffuseOutput;
 RWTexture2D<float4> specularOutput;
 #ifndef RASTER_BASE_ONLY
 #define RASTER_RT_SHADOWS 0
@@ -31,6 +33,13 @@ static const uint kTileWidth = 16;
 #ifdef RASTER_REFLECTIONS
 RWTexture2D<float4> environmentSpecularOutput;
 #endif
+
+void StoreDiffuse(uint2 pixel, float3 diffuse)
+{
+#ifndef RASTER_SPECULAR_ONLY
+    diffuseOutput[pixel] = float4(diffuse, 1);
+#endif
+}
 
 float EnvLightAzimuth()
 {
@@ -62,7 +71,9 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
     if (validPixel) {
         color0 = RT0.Load(uint3(tid,0));
         color1 = RT1.Load(uint3(tid,0));
+#ifndef RASTER_SPECULAR_ONLY
         color2 = RT2.Load(uint3(tid,0));
+#endif
         ndcDepth = depth.Load(uint3(tid,0));
     }
 
@@ -89,7 +100,7 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
             tileColor = float3(1.0f, 0.0f, 1.0f);
         if ((tid.x & (kTileWidth - 1u)) == 0u || (tid.y & (kTileWidth - 1u)) == 0u)
             tileColor *= 0.2f;
-        diffuseOutput[tid] = float4(tileColor, 1.0f);
+        StoreDiffuse(tid, tileColor);
         specularOutput[tid] = float4(0.0f, 0.0f, 0.0f, 1.0f);
         return;
     }
@@ -99,7 +110,7 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
 #endif
     float3 baseColor = color0.xyz;
     if (ndcDepth <= EPS) {
-        diffuseOutput[tid] = float4(0.0f, 0.0f, 0.0f, 1.0f);
+        StoreDiffuse(tid, 0);
         float3 envLight = EnvLightTint();
         if (globalParams.hasEnvMap != 0u &&
             GSLightHasFlag(GSLoad<GSLight>(lights, globalParams.lights.offset), uint32_t(GSLightFlagsBits.EnvironmentMap))) {
@@ -125,15 +136,15 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
     if ((flags & (uint32_t(ViewFlagsBits.BaseColor) | uint32_t(ViewFlagsBits.Meshlet) |
                   uint32_t(ViewFlagsBits.TextureLOD))) != 0) {
         // Meshlet and Texture LOD are passed down to GBuffer RT0.
-        diffuseOutput[tid] = float4(baseColor, 1.0f);
+        StoreDiffuse(tid, baseColor);
         specularOutput[tid] = float4(0.0f, 0.0f, 0.0f, 1.0f);
         return;
     } else if ((flags & uint32_t(ViewFlagsBits.Normal)) != 0) {
-        diffuseOutput[tid] = float4(normalWS * 0.5f + 0.5f, 1.0f);
+        StoreDiffuse(tid, normalWS * 0.5f + 0.5f);
         specularOutput[tid] = float4(0.0f, 0.0f, 0.0f, 1.0f);
         return;
     } else if ((flags & uint32_t(ViewFlagsBits.Position)) != 0) {
-        diffuseOutput[tid] = float4(p.xyz, 1.0f);
+        StoreDiffuse(tid, p);
         specularOutput[tid] = float4(0.0f, 0.0f, 0.0f, 1.0f);
         return;
     } else {
@@ -188,7 +199,7 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
 #endif
         Ld += emissive;
 
-        diffuseOutput[tid] = float4(Ld, 1.0f);
+        StoreDiffuse(tid, Ld);
         specularOutput[tid] = float4(Ls, 1.0f);
     }
 }

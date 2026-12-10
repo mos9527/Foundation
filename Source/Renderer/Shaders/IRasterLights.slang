@@ -137,8 +137,8 @@ void AccumulateEmitter(uint2 pixel, LightSampleContext ctx, GSLight light, Light
     float3 wi = toLocal.rotate(sample.wi);
     if (sample.pdf <= 0 || !SameHemisphere(wo, wi))
         return;
-    float3 fd, fs;
-    bsdf.f(wo, wi, TransportMode::Radiance, fd, fs);
+    float3 fd = bsdf.EvalDiffuseResponse(wo, wi);
+    float3 fs = bsdf.EvalSpecular(wo, wi);
     float3 weighted = sample.Li * (AbsCosTheta(wi) * invSelectionPMF / sample.pdf);
     if (GSLightHasFlag(light, uint32_t(GSLightFlagsBits.UseShadow)))
     {
@@ -228,7 +228,12 @@ DirectLighting EvaluateDirect(uint2 tid, float3 p, float3 normalWS, float3 v,
             continue;
         float3 fd;
         float3 fs;
+#if RASTER_RT_SHADOWS
+        fd = bsdf.EvalDiffuseResponse(wo, wi);
+        fs = bsdf.EvalSpecular(wo, wi);
+#else
         bsdf.f(wo, wi, TransportMode::Radiance, fd, fs);
+#endif
         float vis = 1.0f;
 #if RASTER_RT_SHADOWS
         if (GSLightHasFlag(gl, uint32_t(GSLightFlagsBits.UseShadow))) {

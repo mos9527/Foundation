@@ -138,6 +138,7 @@ void main(uint2 tap : SV_DispatchThreadID, uint groupIndex : SV_GroupIndex)
     DirectLighting light = EvaluateDirect(pixel, p, n, SurfaceToCamera(globalParams, p),
 #endif
                                           material.rgb, packed.z, material.a, diffuseOnly);
+    // Keep diffuse lighting independent of the shadow texel's albedo until the receiver is known.
     diffuseOutput[tap] = float4(clamp(light.diffuse, 0, 65504), light.distance);
     specularOutput[tap] = float4(clamp(light.specular, 0, 65504), light.visibility);
 }

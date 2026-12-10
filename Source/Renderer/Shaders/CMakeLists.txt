@@ -71,6 +71,18 @@ foreach(SlangFile IN LISTS SLANG_FILES)
             add_dependencies(Foundation_Shaders "Shader_${ShaderName}_${variant}")
         endforeach()
     endif()
+    if (ShaderName STREQUAL "ECSRasterScreenCompose")
+        foreach(variant IN ITEMS Color Color_Scaled)
+            set(colorDefines RASTER_SCENE_COLOR=1)
+            if (variant STREQUAL "Color_Scaled")
+                list(APPEND colorDefines RASTER_SCALED=1)
+            endif()
+            slangc_compile("Shader_${ShaderName}_${variant}"
+                SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_${variant}"
+                CAPABILITIES ${ShaderCapabilities} DEFINES ${colorDefines})
+            add_dependencies(Foundation_Shaders "Shader_${ShaderName}_${variant}")
+        endforeach()
+    endif()
     if (ShaderName STREQUAL "ECSPTLightingInputs" OR ShaderName STREQUAL "ECSPTRemodulate")
         slangc_compile("Shader_${ShaderName}_Reduced"
             SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_Reduced"
@@ -94,13 +106,16 @@ foreach(SlangFile IN LISTS SLANG_FILES)
     )
     # Optional descriptors must be compiled out: shader reflection runs before Vulkan specialization.
     if (ShaderName STREQUAL "ECSLighting")
-        foreach(variant IN ITEMS Reflections Base BaseReflections)
+        foreach(variant IN ITEMS Reflections Base Specular)
             set(lightingDefines)
             if (variant MATCHES "Reflections")
                 list(APPEND lightingDefines RASTER_REFLECTIONS=1)
             endif()
             if (variant MATCHES "^Base")
                 list(APPEND lightingDefines RASTER_BASE_ONLY=1)
+            endif()
+            if (variant STREQUAL "Specular")
+                list(APPEND lightingDefines RASTER_BASE_ONLY=1 RASTER_SPECULAR_ONLY=1)
             endif()
             slangc_compile("Shader_ECSLighting_${variant}"
                 SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "ECSLighting_${variant}"
