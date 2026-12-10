@@ -490,8 +490,7 @@ namespace
         auto& primary = scene.probeRegions[0];
         CHECK(primary.precomputeRadianceTransfer && primary.surfaceCache &&
               primary.lightSamplerMode == LightSampler::BVH);
-        CHECK(primary.adaptiveTraining && primary.stopAtCacheRSE && primary.perProbeRSE && primary.initialTrainingSamples == 1024 &&
-              primary.requiredConvergence == 99 && primary.maxCellSamples == 0 && primary.absoluteTrainingTolerance == 5e-5f);
+        CHECK(ProbePresets::Balanced.Matches(primary) && !primary.adaptiveSampling);
         primary.Adopt(*probes);
         CHECK(!primary.precomputeRadianceTransfer && !primary.surfaceCache &&
               primary.lightSamplerMode == LightSampler::Uniform);

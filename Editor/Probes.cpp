@@ -28,75 +28,12 @@ namespace Editor
             return field.sun.empty() ? "PRT sky" : "PRT sky and sun";
         }
 
-        struct BakePreset
-        {
-            const char* name;
-            uint32_t gather, initialTraining;
-            float targetRSE, absoluteTolerance;
-            uint32_t requiredPercent;
-            bool adaptiveStaticSampling;
-
-            bool Matches(ProbeRegion const& s) const
-            {
-                return s.samples == gather && s.initialTrainingSamples == initialTraining &&
-                    s.targetCacheRSE == targetRSE && s.absoluteTrainingTolerance == absoluteTolerance &&
-                    s.requiredConvergence == requiredPercent &&
-                    (s.precomputeRadianceTransfer || s.adaptiveSampling == adaptiveStaticSampling) &&
-                    !s.adaptiveGather && s.bounces == 4 && s.lightSamplerMode == LightSampler::BVH &&
-                    s.surfaceCache && s.adaptiveTraining && s.stopAtCacheRSE && s.perProbeRSE && s.maxCellSamples == 0;
-            }
-
-            void Apply(ProbeRegion& s) const
-            {
-                s.samples = gather;
-                s.initialTrainingSamples = initialTraining;
-                s.targetCacheRSE = targetRSE;
-                s.absoluteTrainingTolerance = absoluteTolerance;
-                s.requiredConvergence = requiredPercent;
-                s.adaptiveSampling = adaptiveStaticSampling;
-                s.adaptiveGather = false;
-                s.bounces = 4;
-                s.lightSamplerMode = LightSampler::BVH;
-                s.surfaceCache = s.adaptiveTraining = s.stopAtCacheRSE = s.perProbeRSE = true;
-                s.maxCellSamples = 0;
-            }
-        };
-
-        bool BakePresetCombo(ProbeRegion& region)
-        {
-            static constexpr BakePreset presets[] = {
-                {"Open",        4096,  1024, .10f,  5e-5f,   99, true},
-                {"Balanced",   12288,  4096, .075f, 3.5e-5f, 99, false},
-                {"Exhaustive", 32768, 16384, .05f,  2.5e-5f, 100, false},
-            };
-            auto current = std::ranges::find_if(presets, [&](auto const& preset) { return preset.Matches(region); });
-            bool changed = false;
-            if (ImGui::BeginCombo("Sampling preset", current == std::end(presets) ? "Custom" : current->name))
-            {
-                for (auto const& preset : presets)
-                {
-                    bool selected = current == &preset;
-                    if (ImGui::Selectable(preset.name, selected) && !selected)
-                    {
-                        preset.Apply(region);
-                        changed = true;
-                    }
-                    ImGui::SetItemTooltip("%u gather paths and %u initial training paths per probe.\n"
-                                          "Train until %u%% of mapped probes meet %.1f%% RSE or %.2g absolute error.",
-                                          preset.gather, preset.initialTraining, preset.requiredPercent,
-                                          100.f * preset.targetRSE, preset.absoluteTolerance);
-                    if (selected) ImGui::SetItemDefaultFocus();
-                }
-                ImGui::EndCombo();
-            }
-            return changed;
-        }
-
-        bool ModeButtons(const char* label, int& selected, std::initializer_list<const char*> modes)
+        bool ModeButtons(const char* label, int& selected, std::initializer_list<const char*> modes,
+                         void (*tooltip)(int) = nullptr)
         {
             ImGui::PushID(label);
             ImGui::BeginGroup();
-            ImGui::TextUnformatted(label);
+            ImGui::Text("%s%s", label, selected < 0 ? " (Custom)" : "");
             const float available = ImGui::GetContentRegionAvail().x, gap = UI::Pixels(2);
             float widest = 0;
             for (const char* mode : modes)
@@ -117,11 +54,32 @@ namespace Editor
                     changed = true;
                 }
                 ImGui::PopStyleColor();
+                if (tooltip)
+                    tooltip(i);
                 ++i;
             }
             ImGui::EndGroup();
             ImGui::PopID();
             return changed;
+        }
+
+        bool BakePresetButtons(ProbeRegion& region)
+        {
+            static constexpr ProbeBakePreset presets[] = {
+                ProbePresets::Open, ProbePresets::Balanced, ProbePresets::Exhaustive};
+            auto showTooltip = [](int i) {
+                auto const& preset = presets[i];
+                ImGui::SetItemTooltip("%u gather paths and %u initial training paths per probe.\n"
+                                      "Train until %u%% of mapped probes meet %.1f%% RSE or %.2g absolute error.",
+                                      preset.gather, preset.initialTraining, preset.requiredPercent,
+                                      100.f * preset.targetRSE, preset.absoluteTolerance);
+            };
+            auto current = std::ranges::find_if(presets, [&](auto const& preset) { return preset.Matches(region); });
+            int selected = current == std::end(presets) ? -1 : int(current - presets);
+            if (!ModeButtons("Sampling preset", selected, {presets[0].name, presets[1].name, presets[2].name}, showTooltip))
+                return false;
+            presets[selected].Apply(region);
+            return true;
         }
 
         FProbeGrid FitGrid(Scene const& scene, FProbeGrid grid)
@@ -732,7 +690,7 @@ namespace Editor
         }
         ImGui::SeparatorText("Next bake");
         ImGui::BeginDisabled(busy || still || !loads.empty());
-        bool presetChanged = BakePresetCombo(s);
+        bool presetChanged = BakePresetButtons(s);
         ImGui::Checkbox("Precompute Radiance Transfer (PRT)", &s.precomputeRadianceTransfer);
         ImGui::SetItemTooltip("Stores sky visibility and diffuse transfer for changing environments. "
                               "Stores additional transfer coefficients per probe.");

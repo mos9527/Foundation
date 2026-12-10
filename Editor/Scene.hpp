@@ -165,6 +165,26 @@ namespace Editor
         std::span<const float> mask{}; // Compiled per clip channel. Empty means full coverage.
     };
 
+    struct ProbeRegion;
+    struct ProbeBakePreset
+    {
+        const char* name;
+        uint32_t gather, initialTraining;
+        float targetRSE, absoluteTolerance;
+        uint32_t requiredPercent;
+        bool adaptiveStaticSampling;
+
+        bool Matches(ProbeRegion const& region) const;
+        void Apply(ProbeRegion& region) const;
+    };
+
+    namespace ProbePresets
+    {
+        inline constexpr ProbeBakePreset Open{"Open", 4096, 1024, .10f, 5e-5f, 99, true};
+        inline constexpr ProbeBakePreset Balanced{"Balanced", 12288, 4096, .075f, 3.5e-5f, 99, false};
+        inline constexpr ProbeBakePreset Exhaustive{"Exhaustive", 32768, 16384, .05f, 2.5e-5f, 100, false};
+    }
+
     // Authored bounds can diverge from the resident field until the next bake.
     struct ProbeRegion
     {
@@ -173,16 +193,16 @@ namespace Editor
         FProbeGrid grid{};
         float spacing{2.f}, minimumSpacing{.22f}, blend{.5f};
         int priority{}, levels{2};
-        uint32_t samples{4096}, trainingSamples{}, bounces{4}, maxProbes{32768};
+        uint32_t samples{ProbePresets::Balanced.gather}, trainingSamples{}, bounces{4}, maxProbes{32768};
         bool adaptiveGather{};
         float targetGatherRSE{.01f};
         uint32_t maxGatherSamples{65536};
         bool adaptiveTraining{true}, stopAtCacheRSE{true}, perProbeRSE{true};
-        uint32_t requiredConvergence{99};
-        uint32_t initialTrainingSamples{ProbeBakeSettings::DefaultInitialTrainingSamples}, maxCellSamples{};
-        float targetCacheRSE{.1f};
-        float absoluteTrainingTolerance{ProbeBakeSettings::DefaultAbsoluteTrainingTolerance};
-        bool visibility{true}, adaptiveSampling{true}, filter{true};
+        uint32_t requiredConvergence{ProbePresets::Balanced.requiredPercent};
+        uint32_t initialTrainingSamples{ProbePresets::Balanced.initialTraining}, maxCellSamples{};
+        float targetCacheRSE{ProbePresets::Balanced.targetRSE};
+        float absoluteTrainingTolerance{ProbePresets::Balanced.absoluteTolerance};
+        bool visibility{true}, adaptiveSampling{ProbePresets::Balanced.adaptiveStaticSampling}, filter{true};
         bool precomputeRadianceTransfer{true}, surfaceCache{true};
         LightSampler lightSamplerMode{LightSampler::BVH};
         float sunHalfArc{};

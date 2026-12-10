@@ -557,10 +557,10 @@ namespace Editor
                         a.stopAtCacheRSE = item.value("stopAtCacheRSE", false);
                         a.perProbeRSE = item.value("perProbeRSE", false);
                         a.requiredConvergence = item.value("requiredConvergence", a.requiredConvergence);
-                        a.initialTrainingSamples = item.value("initialTrainingSamples", a.initialTrainingSamples);
+                        a.initialTrainingSamples = item.value("initialTrainingSamples", ProbePresets::Open.initialTraining);
                         a.maxCellSamples = item.value("maxCellSamples", 16384u);
-                        a.targetCacheRSE = item.value("targetCacheRSE", a.targetCacheRSE);
-                        a.absoluteTrainingTolerance = item.value("absoluteTrainingTolerance", a.absoluteTrainingTolerance);
+                        a.targetCacheRSE = item.value("targetCacheRSE", ProbePresets::Open.targetRSE);
+                        a.absoluteTrainingTolerance = item.value("absoluteTrainingTolerance", ProbePresets::Open.absoluteTolerance);
                         a.bounces = item.at("bounces");
                         a.maxProbes = item.at("maxProbes");
                         a.visibility = item.at("visibility");

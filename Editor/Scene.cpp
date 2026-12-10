@@ -910,6 +910,31 @@ namespace Editor
             near(grid.axes[0], baked.axes[0]) && near(grid.axes[1], baked.axes[1]) && near(grid.axes[2], baked.axes[2]);
     }
 
+    bool ProbeBakePreset::Matches(ProbeRegion const& s) const
+    {
+        return s.samples == gather && s.initialTrainingSamples == initialTraining &&
+            s.targetCacheRSE == targetRSE && s.absoluteTrainingTolerance == absoluteTolerance &&
+            s.requiredConvergence == requiredPercent &&
+            (s.precomputeRadianceTransfer || s.adaptiveSampling == adaptiveStaticSampling) &&
+            !s.adaptiveGather && s.bounces == 4 && s.lightSamplerMode == LightSampler::BVH &&
+            s.surfaceCache && s.adaptiveTraining && s.stopAtCacheRSE && s.perProbeRSE && s.maxCellSamples == 0;
+    }
+
+    void ProbeBakePreset::Apply(ProbeRegion& s) const
+    {
+        s.samples = gather;
+        s.initialTrainingSamples = initialTraining;
+        s.targetCacheRSE = targetRSE;
+        s.absoluteTrainingTolerance = absoluteTolerance;
+        s.requiredConvergence = requiredPercent;
+        s.adaptiveSampling = adaptiveStaticSampling;
+        s.adaptiveGather = false;
+        s.bounces = 4;
+        s.lightSamplerMode = LightSampler::BVH;
+        s.surfaceCache = s.adaptiveTraining = s.stopAtCacheRSE = s.perProbeRSE = true;
+        s.maxCellSamples = 0;
+    }
+
     void ProbeRegion::Adopt(FProbeVolume const& v)
     {
         grid = v.grid;
