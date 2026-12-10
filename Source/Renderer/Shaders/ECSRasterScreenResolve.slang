@@ -164,11 +164,11 @@ void main(uint2 tracePixel : SV_DispatchThreadID)
             }
             // Blend diffuse distances by energy. Glossy reprojection follows the reflected surface.
             float indirectY = dot(diff.rgb * albedo, float3(0.2126f, 0.7152f, 0.0722f));
-            float directY = dot(directD.rgb, float3(0.2126f, 0.7152f, 0.0722f));
+            float directY = dot(directD.rgb * albedo, float3(0.2126f, 0.7152f, 0.0722f));
             diff.a = traceDiffuse ? lerp(diff.a, directD.a, min(0.5f, directY / max(indirectY + directY, EPS))) : directD.a;
             if (!traceGlossy)
                 spec.a = directD.a;
-            diff.rgb += directD.rgb / max(albedo, 1e-7f);
+            diff.rgb += directD.rgb;
             spec.rgb += directS.rgb;
         }
         if (traceGlossy || combineDirect)

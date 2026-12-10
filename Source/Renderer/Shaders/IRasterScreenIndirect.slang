@@ -86,10 +86,11 @@ public float3 SurfaceDiffuse(int3 tap, Texture2D<float4> directDiffuse, bool sep
     {
         float4 packed = RT1.Load(tap);
         float3 n = unpackUnitOctahedralSnorm(packed.xy * 2 - 1);
-        diffuse += ScreenDiffuseAlbedo(RT0.Load(tap), packed) * RasterDiffuseAmbient(tap.xy, n);
+        float3 lighting = RasterDiffuseAmbient(tap.xy, n);
         uint2 sample;
         if (DirectTap(tap.xy, directDiffuse, sample))
-            diffuse += directDiffuse[sample].rgb;
+            lighting += directDiffuse[sample].rgb;
+        diffuse += ScreenDiffuseAlbedo(RT0.Load(tap), packed) * lighting;
     }
     return diffuse;
 }

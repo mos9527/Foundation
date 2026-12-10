@@ -70,7 +70,7 @@ void main(uint2 pixel : SV_DispatchThreadID)
             uint2 directTap;
             if (DirectTap(pixel, sampledDirectDiffuse, directTap))
             {
-                diffuse += sampledDirectDiffuse[directTap].rgb;
+                diffuse += albedo * sampledDirectDiffuse[directTap].rgb;
                 specular += sampledDirectSpecular[directTap].rgb;
             }
         }

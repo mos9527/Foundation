@@ -1191,7 +1191,14 @@ public struct BasicPBRBSDF : IBSDF {
         return LengthSquared(wi - wr) <= 1e-6f;
     }
 
-    float3 EvalSpecular(float3 wo, float3 wi) {
+    // Diffuse reflection per unit diffuse albedo, including the energy left by Fresnel.
+    public float3 EvalDiffuseResponse(float3 wo, float3 wi) {
+        if (!SameHemisphere(wo, wi))
+            return float3(0.0f);
+        return (1.0f - Fresnel(wo, wi)) * InvPi;
+    }
+
+    public float3 EvalSpecular(float3 wo, float3 wi) {
         if (!SameHemisphere(wo, wi) || !hasSpecular)
             return float3(0.0f);
 
@@ -1264,7 +1271,7 @@ public struct BasicPBRBSDF : IBSDF {
         bool reflected = SameHemisphere(wo, wi);
         if (reflected) {
             if (hasBottom)
-                fBottom = diffuseColor * (1.0f - Fresnel(wo, wi)) * InvPi;
+                fBottom = diffuseColor * EvalDiffuseResponse(wo, wi);
             if (hasSpecular)
                 fSpecular = (1.0f - glassWeight) * EvalSpecular(wo, wi);
         }
