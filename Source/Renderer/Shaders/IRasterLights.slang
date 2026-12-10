@@ -128,6 +128,31 @@ struct DirectLighting
     float visibility;
 };
 
+#if RASTER_RT_SHADOWS
+void AccumulateEmitter(uint2 pixel, LightSampleContext ctx, GSLight light, LightLiSample sample,
+                       float invSelectionPMF, quat toLocal, float3 wo, BasicPBRBSDF bsdf,
+                       inout float3 diffuse, inout float3 specular, inout float distance,
+                       inout float visible, inout float rays)
+{
+    float3 wi = toLocal.rotate(sample.wi);
+    if (sample.pdf <= 0 || !SameHemisphere(wo, wi))
+        return;
+    float3 fd, fs;
+    bsdf.f(wo, wi, TransportMode::Radiance, fd, fs);
+    float3 weighted = sample.Li * (AbsCosTheta(wi) * invSelectionPMF / sample.pdf);
+    if (GSLightHasFlag(light, uint32_t(GSLightFlagsBits.UseShadow)))
+    {
+        bool blocked = Shadowed(pixel, ctx.p(), ctx.ns, sample.wi, sample.dist);
+        if (blocked) weighted = 0;
+        visible += blocked ? 0 : 1;
+        rays += 1;
+    }
+    distance = min(sample.dist, 65504.0f);
+    diffuse += fd * weighted;
+    specular += fs * weighted;
+}
+#endif
+
 DirectLighting EvaluateDirect(uint2 tid, float3 p, float3 normalWS, float3 v,
                               float3 baseColor, float metallic, float roughness, bool diffuseOnly)
 {
@@ -222,24 +247,9 @@ DirectLighting EvaluateDirect(uint2 tid, float3 p, float3 normalWS, float3 v,
     if (sampledCount > 0)
     {
         GSLight emitter = GSLoad<GSLight>(lights, globalParams.lights.offset + selectedIndex);
-        LightLiSample sample = SampleAnalyticLight(emitter, LightSampleContext(p, normalWS), rng.sample2D());
-        float3 wi = toLocal.rotate(sample.wi);
-        if (sample.pdf > 0 && SameHemisphere(wo, wi))
-        {
-            float3 fd, fs;
-            bsdf.f(wo, wi, TransportMode::Radiance, fd, fs);
-            float3 weighted = sample.Li * (AbsCosTheta(wi) * float(sampledCount) / sample.pdf);
-            if (GSLightHasFlag(emitter, uint32_t(GSLightFlagsBits.UseShadow)))
-            {
-                bool blocked = Shadowed(tid, p, normalWS, sample.wi, sample.dist);
-                if (blocked) weighted = 0;
-                visible += blocked ? 0 : 1;
-                rays += 1;
-            }
-            hitDistance = min(sample.dist, 65504.0f);
-            Ld += fd * weighted;
-            Ls += fs * weighted;
-        }
+        LightSampleContext ctx = LightSampleContext(p, normalWS);
+        AccumulateEmitter(tid, ctx, emitter, SampleAnalyticLight(emitter, ctx, rng.sample2D()), float(sampledCount),
+                          toLocal, wo, bsdf, Ld, Ls, hitDistance, visible, rays);
     }
 #endif
     DirectLighting result;

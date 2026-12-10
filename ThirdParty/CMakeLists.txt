@@ -136,7 +136,10 @@ FetchContent_Declare(
 FetchContent_Declare(
     bc7enc
     GIT_REPOSITORY https://github.com/richgel999/bc7enc
-    GIT_SHALLOW TRUE
+    GIT_TAG f66c2e489b07138f2673a2fb3d27c1aa1d565c48
+    PATCH_COMMAND
+        ${GIT_EXECUTABLE} checkout HEAD -- bc7enc.c
+        COMMAND ${GIT_EXECUTABLE} apply --ignore-whitespace ${CMAKE_CURRENT_LIST_DIR}/bc7enc-opaque-alpha.patch
 )
 
 FetchContent_Declare(

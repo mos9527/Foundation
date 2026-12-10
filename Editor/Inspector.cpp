@@ -68,6 +68,37 @@ namespace Editor
         ImGui::PopID();
     }
 
+    static void RasterLightingQuality(CameraView& view)
+    {
+        struct Preset { const char* name; uint32_t shadows, gi; };
+        static constexpr Preset presets[] = {
+            {"Low", 50, 25}, {"Medium", 50, 50}, {"High", 100, 50}, {"Ultra", 100, 100}
+        };
+        auto& cfg = view.config;
+        const Preset* current = nullptr;
+        for (auto const& preset : presets)
+            if (preset.shadows == cfg.rasterShadowScalePercent && preset.gi == cfg.rasterGIScalePercent)
+                current = &preset;
+        UI::Property("Lighting Quality");
+        if (ImGui::BeginCombo("##lightingQuality", current ? current->name : "Custom"))
+        {
+            for (auto const& preset : presets)
+            {
+                bool selected = current == &preset;
+                if (ImGui::Selectable(preset.name, selected) && !selected)
+                {
+                    cfg.rasterShadowScalePercent = preset.shadows;
+                    cfg.rasterGIScalePercent = preset.gi;
+                    view.pendingShadowScale = int(preset.shadows);
+                    view.pendingGIScale = int(preset.gi);
+                    view.rebuild = true;
+                }
+                if (selected) ImGui::SetItemDefaultFocus();
+            }
+            ImGui::EndCombo();
+        }
+    }
+
     bool DisplayCombo(CameraView& v)
     {
         bool changed = false;
@@ -565,6 +596,18 @@ namespace Editor
                         ImGui::TextDisabled("Used by the Rendered output");
                     ImGui::BeginDisabled(!caps.raytracingInline);
                     v.rebuild |= Flag("Ray-traced shadows", cfg.viewFlags, ViewFlagsBits::EnableRasterRTShadows);
+                    UI::Property("Local light sampling");
+                    constexpr uint32_t periods[] = {2, 4, 1, 0};
+                    int mode = 0;
+                    for (int i = 0; i < IM_ARRAYSIZE(periods); ++i)
+                        if (cfg.rasterLocalLightPeriod == periods[i]) mode = i;
+                    if (ImGui::Combo("##localLightSampling", &mode,
+                                     "Light BVH (0.5 spp)\0Light BVH (0.25 spp)\0Light BVH (1 spp)\0Tiled reference\0"))
+                    {
+                        cfg.rasterLocalLightPeriod = periods[mode];
+                        v.rebuild = true;
+                    }
+                    ImGui::SetItemTooltip("Local samples per shadow texel per frame. Directional lights are evaluated separately.");
                     v.reset |= FloatProperty("Shadow bias", ubo.rasterRTShadowBias, 0.f, .1f, "%.4f");
                     ImGui::EndDisabled();
                     v.rebuild |=
@@ -575,9 +618,13 @@ namespace Editor
                                           "Misses keep the local ambient lighting.");
                     ImGui::BeginDisabled(!(cfg.viewFlags & kRasterRTFeatures) &&
                                          v.display != Display::RTDirect && v.display != Display::RTVisibility);
-                    RenderScale(v, "Lighting Quality", v.pendingLightingScale, cfg.rasterLightingScalePercent);
-                    ImGui::SetItemTooltip("RT direct lighting, reflections, indirect light and RELAX share this scale. "
-                                          "50%% shades one sample per 2x2 render pixels.");
+                    RasterLightingQuality(v);
+                    ImGui::BeginDisabled(!caps.raytracingInline);
+                    RenderScale(v, "RT Shadow Resolution", v.pendingShadowScale, cfg.rasterShadowScalePercent);
+                    ImGui::SetItemTooltip("Per-axis resolution of ray-traced direct lighting and shadow visibility.");
+                    ImGui::EndDisabled();
+                    RenderScale(v, "RTGI Resolution", v.pendingGIScale, cfg.rasterGIScalePercent);
+                    ImGui::SetItemTooltip("Per-axis resolution of screen-space reflections and diffuse GI.");
                     ImGui::EndDisabled();
                 }
                 if (sections.Show("Detail and lighting", "LOD threshold minimum point spot incident energy", false))

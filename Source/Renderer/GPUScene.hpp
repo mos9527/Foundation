@@ -175,9 +175,11 @@ public:
         struct LightBVH
         {
             uint32_t valid{0u};
+            uint32_t analyticRoot{UINT32_MAX};
             GSOffsetCount nodes;
             GSOffsetCount nodeIndices;
             GSOffsetCount distantNodes;
+            GSOffsetCount distantLightIndices;
             GSOffsetCount bitmasks;
             GSOffsetCount lightIndices;
             GSOffsetCount globalLightIndices;

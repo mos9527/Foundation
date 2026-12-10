@@ -120,7 +120,8 @@ namespace Editor
         int sampleLimit{}, renderSamples{64}, renderSeconds{};
         bool paused{};
         int resolutionPreset{}, resolutionPercent{100}, pendingScale{100};
-        int pendingLightingScale = int(config.rasterLightingScalePercent);
+        int pendingShadowScale = int(config.rasterShadowScalePercent);
+        int pendingGIScale = int(config.rasterGIScalePercent);
         int pendingFogScale = int(config.fogRenderScalePercent);
         float exposureOffset{};
         float adaptationHalfLife{.35f}, focusBias{};

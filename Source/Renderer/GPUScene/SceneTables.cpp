@@ -280,6 +280,7 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
 #endif
         UpdateResult::LightBVH& lightBVH = res.lightBVH;
         lightBVH.valid = bvh.valid;
+        lightBVH.analyticRoot = bvh.analyticRootNode;
         mLightBVHRefitLevels = bvh.refitLevels;
 
         // Empty tables still replace/retire the previous snapshot.
@@ -302,6 +303,11 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
             lightBVH.bitmasks.count = static_cast<uint32_t>(bvh.lightBitmasks.size());
         }
         lightBVH.lightIndices = UploadTable(mLightBVHLightIndexBuffer, Span<uint32_t>(bvh.lightIndices));
+        uint32_t first = bvh.finiteLightIndexCount, end = lightBVH.lightIndices.count;
+        // Slot zero is the sky. Omit it from the raster range when it is at either end of the distant tree.
+        if (first < end && bvh.lightIndices[first] == 0u) ++first;
+        if (first < end && bvh.lightIndices[end - 1] == 0u) --end;
+        lightBVH.distantLightIndices = {lightBVH.lightIndices.offset + first, end - first};
         lightBVH.globalLightIndices = UploadTable(mLightBVHGlobalIndexBuffer, Span<uint32_t>(bvh.globalLightIndices));
     }
 
@@ -327,7 +333,9 @@ void GPUScene::UpdateUBO(RendererUBO& globals) const
     globals.firstLightBVHBitmask = mLastUpdateResult.lightBVH.bitmasks.offset;
     globals.lightBVHGlobalIndices = mLastUpdateResult.lightBVH.globalLightIndices;
     globals.lightBVHValid = mLastUpdateResult.lightBVH.valid;
+    globals.lightBVHAnalyticRoot = mLastUpdateResult.lightBVH.analyticRoot;
     globals.lightBVHDistantNodes = mLastUpdateResult.lightBVH.distantNodes;
+    globals.lightBVHDistantIndices = mLastUpdateResult.lightBVH.distantLightIndices;
     globals.ggxLutEIndex = mLUTGGXEIndex.index;
     globals.ggxLutEavgIndex = mLUTGGXEavgIndex.index;
     globals.ggxLutEIORIndex = mLUTGGXEIORIndex.index;

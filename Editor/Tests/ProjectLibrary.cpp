@@ -2,6 +2,7 @@
 #include <Asset/Importer/Texture.hpp>
 #include <SDL3/SDL_main.h>
 #include <SDL3/SDL_process.h>
+#include <bc7decomp.h>
 #include <fstream>
 
 namespace fs = std::filesystem;
@@ -428,6 +429,14 @@ int main(int argc, char** argv)
     float environment[] = {1.f, .5f, .25f, 1.f};
     SaveHDR(environment, 1, 1, ProjectLibrary::Text(source / "light.hdr"));
     std::vector<unsigned char> pixels(128 * 128 * 4, 255);
+    for (int y = 0; y < 128; ++y)
+        for (int x = 0; x < 128; ++x)
+        {
+            size_t offset = 4 * (y * 128 + x);
+            pixels[offset] = uint8_t(2 * x);
+            pixels[offset + 1] = uint8_t(2 * y);
+            pixels[offset + 2] = uint8_t(x + y);
+        }
     SavePNG(pixels.data(), 128, 128, ProjectLibrary::Text(source / "color.png"));
     String error;
     auto library = ProjectLibrary::Open(doc.c_str(), "Art", true, error);
@@ -454,6 +463,13 @@ int main(int argc, char** argv)
     CHECK(!geometry.empty());
     auto tex = library->Texture(scene.textures[0].image, true, nullptr);
     CHECK(tex->GetNumMips() == 8 && tex->GetFormat() == RHIResourceFormat::Bc7Srgb);
+    for (size_t offset = 0; offset < tex->bytes.size(); offset += 16)
+    {
+        bc7decomp::color_rgba block[16];
+        CHECK(bc7decomp::unpack_bc7(tex->bytes.data() + offset, block));
+        for (auto const& pixel : block)
+            CHECK(pixel.a == 255);
+    }
     scene.materials[1].roughnessFactor = .37f;
     scene.components.push_back(
         {.owner = scene.nodes[0].documentID,

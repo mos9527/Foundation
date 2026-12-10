@@ -14,10 +14,12 @@ GSLight GetLight(uint lightIndex)
     return GSLoad<GSLight>(gLights, GetUBO().lights.offset + lightIndex);
 }
 
+#ifndef LIGHT_BVH_ANALYTIC_ONLY
 GSEmissiveCluster GetEmissiveCluster(uint clusterIndex)
 {
     return GSLoad<GSEmissiveCluster>(gEmissiveClusters, GetUBO().emissiveClusters.offset + clusterIndex);
 }
+#endif
 
 bool IsClusterSelection(uint selection)
 {
@@ -31,9 +33,10 @@ uint SelectionIndex(uint selection)
 
 float ComputeSelectionProposalWeight(uint selection)
 {
-    return IsClusterSelection(selection)
-        ? GetEmissiveCluster(SelectionIndex(selection)).flux
-        : ComputeLightProposalWeight(GetLight(selection));
+#ifndef LIGHT_BVH_ANALYTIC_ONLY
+    if (IsClusterSelection(selection)) return GetEmissiveCluster(SelectionIndex(selection)).flux;
+#endif
+    return ComputeLightProposalWeight(GetLight(selection));
 }
 
 uint SelectionEntitySlot(uint selection)
@@ -160,11 +163,11 @@ float EvalMixtureTotal(float3 posW, float3 normalW, bool upperHemisphere, out fl
     return finiteWeight + distantWeight;
 }
 
-bool TraverseLightBVH(float3 posW, float3 normalW, bool upperHemisphere, inout float u, out float pdf,
+bool TraverseLightBVH(uint root, float3 posW, float3 normalW, bool upperHemisphere, inout float u, out float pdf,
                       out uint leafNodeIndex)
 {
     pdf = 1.0f;
-    leafNodeIndex = GetUBO().lightBVHNodes.offset;
+    leafNodeIndex = GetUBO().lightBVHNodes.offset + root;
     uint header = LightBVHNodeHeader(GSLoad<GSLightBVHNode>(lightBVHNodes, leafNodeIndex));
     while ((header & kLightBVHLeafBit) == 0u)
     {
@@ -394,6 +397,20 @@ public float EvalLightSelectionPMF(LightSampleContext ctx, uint lightIndex, bool
     return (finiteWeight / total) * traversalPdf * leafPdf;
 }
 
+// The selection probability is conditional on the chosen subtree.
+bool SampleFiniteLightSelection(uint root, LightSampleContext ctx, float u, out uint lightIndex, out float selectionPMF)
+{
+    lightIndex = ~0u;
+    selectionPMF = 0.0f;
+    float branchPMF, leafPMF;
+    uint leaf;
+    if (root == ~0u || !TraverseLightBVH(root, ctx.p(), ctx.ns, ctx.upperHemisphere, u, branchPMF, leaf) ||
+        !PickLeafLight(leaf, u, leafPMF, lightIndex))
+        return false;
+    selectionPMF = branchPMF * leafPMF;
+    return selectionPMF > 0.0f;
+}
+
 public bool SampleLightSelection(LightSampleContext ctx, float u, out uint lightIndex, out float selectionPMF, bool useUniform)
 {
     lightIndex = ~0u;
@@ -437,18 +454,12 @@ public bool SampleLightSelection(LightSampleContext ctx, float u, out uint light
     }
 
     // Finite light path
-    if (finiteWeight <= 0.0f || GetUBO().lightBVHValid == 0u)
+    if (finiteWeight <= 0.0f)
         return false;
 
-    float uFinite = (uScaled - distantWeight) / finiteWeight;
-    uFinite = saturate(uFinite);
-    float leafPdf;
-    uint leafNodeIndex;
-    if (!TraverseLightBVH(posW, normalW, upperHemisphere, uFinite, leafPdf, leafNodeIndex))
+    float uFinite = saturate((uScaled - distantWeight) / finiteWeight);
+    if (!SampleFiniteLightSelection(0u, ctx, uFinite, lightIndex, selectionPMF))
         return false;
-    float pickPdf;
-    if (!PickLeafLight(leafNodeIndex, uFinite, pickPdf, lightIndex))
-        return false;
-    selectionPMF = (finiteWeight / total) * leafPdf * pickPdf;
+    selectionPMF *= finiteWeight / total;
     return selectionPMF > 0.0f;
 }

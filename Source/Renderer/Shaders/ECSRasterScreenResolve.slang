@@ -1,5 +1,6 @@
 #include "IRasterScreenLighting.slang"
 
+[[SpecializationConstant]] uint resolveMode;
 SamplerState environmentSampler;
 RWTexture2D<float4> rawDiffuse;
 RWTexture2D<float4> rawSpecular;
@@ -52,12 +53,14 @@ float4 ResolveDiffuse(uint2 tap, float3 p, float3 ambient)
     return signal / float(pc.diffuse.samples);
 }
 
-float4 ResolveGlossy(uint2 tap, uint2 pixel, float3 p, float3 n, float3 v, float3 F0, float roughness)
+float4 ResolveGlossy(uint2 tap, uint2 pixel, float3 p, float3 n, float3 v, float3 F0, float roughness, bool useHit)
 {
     float3 direction, throughput;
     if (!SampleGlossy(pixel, n, v, roughness, F0, direction, throughput))
         return float4(0, 0, 0, kScreenRadianceMax);
     float3 incoming = ScreenEnvironmentRadiance(environmentSampler, direction) * ScreenSkyVisibility(pixel);
+    if (!useHit)
+        return float4(incoming * throughput, kScreenRadianceMax);
     uint2 hit;
     float confidence, distance;
     uint layer = pc.diffuseEnabled != 0 ? pc.diffuse.samples : 0;
@@ -111,20 +114,49 @@ void main(uint2 tracePixel : SV_DispatchThreadID)
         bool traceDiffuse = pc.diffuseEnabled != 0 && pc.diffuse.strength > 0 && any(albedo > EPS);
         bool traceGlossy = pc.specularEnabled != 0 && ReflectionBlend(material.a) > 0 &&
                            (globalParams.dbgMaterialFlags & uint(MaterialFlagsBits.DbgDiffuseOnly)) == 0;
-        if (traceDiffuse)
+        if (resolveMode == kRasterResolveMerge)
         {
-            diff = ResolveDiffuse(tracePixel, p, RasterDiffuseAmbient(pixel, n));
-            diff.rgb *= pc.diffuse.strength;
+            // These inputs contain demodulated GI at its native resolution.
+            if (UpsampleSignals(baseDiffuse, baseSpecular, pixel, viewZ, n, material.a,
+                                pc.specularEnabled != 0, diff, spec))
+            {
+                if (traceGlossy) spec.rgb *= SpecularMaterialFactor(n, v, F0, material.a);
+            }
+            else
+            {
+                if (traceDiffuse) diff = float4(pc.diffuse.strength * RasterDiffuseAmbient(pixel, n), kScreenRadianceMax);
+                if (traceGlossy)
+                {
+                    spec = ResolveGlossy(tracePixel, pixel, p, n, v, F0, material.a, false);
+                    spec.rgb *= ReflectionBlend(material.a);
+                }
+            }
         }
-        if (traceGlossy)
+        else
         {
-            spec = ResolveGlossy(tracePixel, pixel, p, n, v, F0, material.a);
-            spec.rgb *= ReflectionBlend(material.a);
+            if (traceDiffuse)
+            {
+                diff = ResolveDiffuse(tracePixel, p, RasterDiffuseAmbient(pixel, n));
+                diff.rgb *= pc.diffuse.strength;
+            }
+            if (traceGlossy)
+            {
+                spec = ResolveGlossy(tracePixel, pixel, p, n, v, F0, material.a, true);
+                spec.rgb *= ReflectionBlend(material.a);
+            }
         }
-        if (pc.directEnabled != 0)
+        bool combineDirect = pc.directEnabled != 0 && resolveMode != kRasterResolveIndirect;
+        if (combineDirect)
         {
-            float4 directD = sampledDirectDiffuse[tracePixel];
-            float4 directS = sampledDirectSpecular[tracePixel];
+            float4 directD, directS;
+            if (resolveMode == kRasterResolveUpsampleDirect)
+                UpsampleSignals(sampledDirectDiffuse, sampledDirectSpecular, pixel, viewZ, n, material.a,
+                                false, directD, directS);
+            else
+            {
+                directD = sampledDirectDiffuse[tracePixel];
+                directS = sampledDirectSpecular[tracePixel];
+            }
             // Blend diffuse distances by energy. Glossy reprojection follows the reflected surface.
             float indirectY = dot(diff.rgb * albedo, float3(0.2126f, 0.7152f, 0.0722f));
             float directY = dot(directD.rgb, float3(0.2126f, 0.7152f, 0.0722f));
@@ -134,7 +166,7 @@ void main(uint2 tracePixel : SV_DispatchThreadID)
             diff.rgb += directD.rgb / max(albedo, 1e-7f);
             spec.rgb += directS.rgb;
         }
-        if (traceGlossy || pc.directEnabled != 0)
+        if (traceGlossy || combineDirect)
             spec.rgb /= SpecularMaterialFactor(n, v, F0, material.a);
     }
     rawDiffuse[tracePixel] = PackSignal(diff);

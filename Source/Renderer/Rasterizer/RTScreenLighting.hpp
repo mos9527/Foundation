@@ -5,10 +5,11 @@ struct RasterDirectSamples
 {
     ResourceHandle diffuse{kInvalidHandle};
     ResourceHandle specular{kInvalidHandle};
+    RHIExtent2D extent{};
     PassHandle trace{kInvalidHandle};
 };
 
-RasterDirectSamples BuildRasterDirect(RasterFeatureContext const& ctx, ResourceHandle lutSampler);
+RasterDirectSamples BuildRasterDirect(RasterFeatureContext const& ctx, RendererResources const& gpu, ResourceHandle lutSampler);
 
 // Supplying motion vectors enables RELAX between tracing and composition.
 void BuildRasterScreenLighting(RasterFeatureContext& ctx, ResourceHandle environmentSpecular,

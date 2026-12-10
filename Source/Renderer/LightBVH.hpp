@@ -202,6 +202,7 @@ struct LightBVHBuild
     Vector<LightBVHRefitLevel> refitLevels;
     LightBVHStats stats{};
     uint32_t distantRootNode = UINT32_MAX;
+    uint32_t analyticRootNode = UINT32_MAX; // Finite analytic lights only. Relative to the packed node table.
     uint32_t distantNodeCount = 0;
     uint32_t finiteLightIndexCount = 0;
     bool valid = false;
