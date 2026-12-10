@@ -44,3 +44,50 @@ bool SampleGlossy(uint2 pixel, float3 n, float3 v, float roughness, float3 F0,
     throughput = SchlickFresnel(F0, float3(1), saturate(dot(wo, wm))) * ggx.G(wo, wi) / ggx.G1(wo);
     return true;
 }
+
+// Gather the lower-resolution signal at a full-resolution G-buffer surface.
+bool UpsampleSignals(Texture2D<float4> diffuseSignal, Texture2D<float4> specularSignal,
+                     uint2 pixel, float z, float3 n, float roughness, bool matchGlossy,
+                     out float4 diffuse, out float4 specular)
+{
+    uint2 size;
+    diffuseSignal.GetDimensions(size.x, size.y);
+    uint2 extent = uint2(globalParams.fbWidth, globalParams.fbHeight);
+    // Invert the center mapping. Fractional scales alternate between adjacent pixel spacings.
+    uint2 count = (2u * (pixel + 1u) * size + extent) / (2u * extent);
+    uint2 lo = max(count, 1u) - 1u, hi = min(count, size - 1u);
+    uint2 p0 = RasterSamplePixel(lo, extent, size), p1 = RasterSamplePixel(hi, extent, size);
+    float2 f = saturate((float2(pixel) - float2(p0)) / float2(max(p1 - p0, 1u)));
+    uint instance = instanceID[pixel];
+    bool glossy = ReflectionBlend(roughness) > 0;
+    float total = 0;
+    diffuse = specular = 0;
+    [unroll] for (uint y = 0; y < 2; ++y)
+    [unroll] for (uint x = 0; x < 2; ++x)
+    {
+        float w = (x ? f.x : 1 - f.x) * (y ? f.y : 1 - f.y);
+        uint2 tap = uint2(x ? hi.x : lo.x, y ? hi.y : lo.y);
+        uint2 source = uint2(x ? p1.x : p0.x, y ? p1.y : p0.y);
+        if (w == 0 || instanceID[source] != instance)
+            continue;
+        float tapZ = screenHiZ[source];
+        if (tapZ >= kPTDenoisingRange || abs(tapZ - z) > 0.1f * z)
+            continue;
+        float3 tapN = unpackUnitOctahedralSnorm(RT1[source].xy * 2 - 1);
+        float tapRoughness = RT0[source].a;
+        if (matchGlossy && glossy != (ReflectionBlend(tapRoughness) > 0))
+            continue;
+        w *= pow(saturate(dot(n, tapN)), 8.0f) / (1 + 64 * abs(tapZ - z) / max(z, EPS));
+        diffuse += w * diffuseSignal[tap];
+        specular += w * specularSignal[tap];
+        total += w;
+    }
+    if (total <= 1e-6f)
+    {
+        diffuse = specular = 0;
+        return false;
+    }
+    diffuse /= total;
+    specular /= total;
+    return true;
+}

@@ -25,6 +25,10 @@ FND_GPU_PUBLIC struct MeshletTaskWork
 #endif
 
 FND_GPU_CONST uint32_t kScreenHiZMipLevels = 7; // Full resolution plus the six SPD reductions.
+FND_GPU_CONST uint32_t kRasterResolveCombined = 0;
+FND_GPU_CONST uint32_t kRasterResolveIndirect = 1;
+FND_GPU_CONST uint32_t kRasterResolveMerge = 2;
+FND_GPU_CONST uint32_t kRasterResolveUpsampleDirect = 3;
 
 FND_GPU_PUBLIC struct GTAOPushConstants
 {

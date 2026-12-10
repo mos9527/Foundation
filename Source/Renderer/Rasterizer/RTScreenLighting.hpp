@@ -5,6 +5,7 @@ struct RasterDirectSamples
 {
     ResourceHandle diffuse{kInvalidHandle};
     ResourceHandle specular{kInvalidHandle};
+    RHIExtent2D extent{};
     PassHandle trace{kInvalidHandle};
 };
 

@@ -87,7 +87,8 @@ struct RendererConfig
     // Denoise direct and screen-space lighting together.
     bool rasterDenoise{true};
     bool rasterDenoiseTemporal{true};
-    uint32_t rasterLightingScalePercent{50}; // Per axis for RT direct, SSR, SSGI and RELAX.
+    uint32_t rasterShadowScalePercent{50}; // Per-axis resolution of RT direct lighting.
+    uint32_t rasterGIScalePercent{50}; // Shared by screen-space reflections and diffuse GI.
     uint32_t rasterIndirectSamples{2u}; // Independent single-bounce samples per traced pixel
     float rasterIndirectStrength{1.0f};
     float rasterIndirectMaxDistance{1000.0f};
