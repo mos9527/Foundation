@@ -18,8 +18,8 @@ public struct BasicPBRMaterial : IMaterial {
     float transmission;
     public __init(float3 baseColor, float metallic, float roughness,
                   float3 emission = float3(0.0f), float transmission = 0.0f, bool diffuseOnly = false,
-                  float ior = 1.5f) {
-        this.surface = BasicPBRBSDF(baseColor, metallic, roughness, transmission, diffuseOnly, ior);
+                  float ior = 1.5f, float3 wo = float3(0, 0, 1), uint32_t ggxLutEIndex = ~0u) {
+        this.surface = BasicPBRBSDF(baseColor, metallic, roughness, transmission, diffuseOnly, ior, wo, ggxLutEIndex);
         this.subsurface = StubBSSRDF();
         this.emission = max(float3(0.0f), emission);
         this.transmission = diffuseOnly ? 0.0f : transmission;

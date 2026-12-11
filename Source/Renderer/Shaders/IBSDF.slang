@@ -1147,7 +1147,8 @@ public struct BasicPBRBSDF : IBSDF {
     bool hasBottom, hasSpecular, isDiffuseOnly;
 
     public __init(float3 baseColor, float metallic, float roughness, float transmission = 0.0f,
-                  bool diffuseOnly = false, float ior = 1.5f) {
+                  bool diffuseOnly = false, float ior = 1.5f, float3 wo = float3(0, 0, 1),
+                  uint32_t ggxLutEIndex = ~0u) {
         baseColor = max(baseColor, float3(0.0f));
         metallic = diffuseOnly ? 0.0f : saturate(metallic);
         transmission = diffuseOnly ? 0.0f : saturate(transmission);
@@ -1170,6 +1171,14 @@ public struct BasicPBRBSDF : IBSDF {
         float specularWeight = opaqueWeight * MaxComponent(F0);
         this.hasBottom = bottomWeight > EPS;
         this.hasSpecular = specularWeight > EPS;
+        if (ggxLutEIndex != ~0u && hasSpecular && (hasBottom || glassWeight > 0.0f)) {
+            // Sample glossy reflections by the energy visible from this direction. F0 alone
+            // undersamples grazing dielectrics and the firefly clamp clips the rare bright paths.
+            float2 lutE = GGXDirectionalAlbedoLut(ggxLutEIndex, wo, roughness, mfDistrib);
+            float3 reflected = saturate(reflectance(F0, float3(1.0f), lutE));
+            bottomWeight = MaxComponent(diffuseColor * max(1.0f - reflected, EPS));
+            specularWeight = opaqueWeight * max(MaxComponent(reflected), EPS);
+        }
         float weightSum = max(bottomWeight + specularWeight + glassWeight, EPS);
         this.pBottom = bottomWeight / weightSum;
         this.pSpecular = specularWeight / weightSum;

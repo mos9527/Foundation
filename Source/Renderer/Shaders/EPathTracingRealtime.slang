@@ -162,7 +162,8 @@ IMaterial MakeMaterial(HitPayload payload, inout HitState hit, float3 view, out 
 #if SHARC_UPDATE
     pbrMetalRough.y = max(globalParams.sharcRoughnessThreshold, pbrMetalRough.y);
 #endif
-    return BasicPBRMaterial(baseColor4.xyz, pbrMetalRough.z, pbrMetalRough.y, emissive4.xyz, transmission, diffuseOnly, ior);
+    return BasicPBRMaterial(baseColor4.xyz, pbrMetalRough.z, pbrMetalRough.y, emissive4.xyz,
+                            transmission, diffuseOnly, ior, wo, globalParams.ggxLutEIndex);
 }
 
 float3 VisualizeTextureLOD(HitPayload payload, float2 uvDX, float2 uvDY)
