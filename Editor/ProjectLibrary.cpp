@@ -118,7 +118,7 @@ namespace Editor
         bool Meta(fs::path const& path, String const& id, bool mips, bool newOnly,
                   std::map<String, String> const& deps = {}, ModelCatalog const* catalog = nullptr)
         {
-            auto text = Format("id {}\nmipmaps {}\n", id, int(mips));
+            auto text = Format("id {}\ngenerateMipmaps {}\n", id, int(mips));
             for (auto const& [uri, target] : deps)
             {
                 std::ostringstream line;
@@ -364,7 +364,7 @@ namespace Editor
             error = Format("Cannot open project source folder {}.", Text(lib->sources));
             return {};
         }
-        lib->products = cache / "PCVK-v2";
+        lib->products = cache / "PCVK-v3";
         if (!Inside(cache, lib->products))
         {
             error = "Invalid project cache directory.";
@@ -399,16 +399,20 @@ namespace Editor
             meta += ".meta";
             if (!Inside(sources, meta))
                 return Fail(error, "Invalid asset sidecar path.");
-            if (!fs::exists(meta, ec) && !Meta(meta, ID(FUUID::Generate()), false, true))
+            if (!fs::exists(meta, ec) && !Meta(meta, ID(FUUID::Generate()), *type == AssetType::Texture, true))
                 return Fail(error, Format("Could not create {}.", Text(meta)));
             MappedInputStream in(Text(meta));
             std::string field, id, mipField;
             int mips{};
-            if (!(in >> field >> id >> mipField >> mips) || field != "id" || !ValidID(id) || mipField != "mipmaps" ||
+            if (!(in >> field >> id >> mipField >> mips) || field != "id" || !ValidID(id) ||
+                (mipField != "generateMipmaps" && mipField != "mipmaps") ||
                 (mips != 0 && mips != 1))
                 return Fail(error, Format("Invalid asset metadata: {}", Text(meta)));
             auto rel = Text(path.lexically_relative(sources));
-            ProjectAsset asset{id.c_str(), rel, *type, bool(mips)};
+            // The old importer wrote "mipmaps 0" for every new texture. Only the current
+            // setting records an explicit opt-out. Asset IDs and model dependencies remain authored data.
+            bool generateMips = mipField == "generateMipmaps" ? bool(mips) : *type == AssetType::Texture;
+            ProjectAsset asset{id.c_str(), rel, *type, generateMips};
             while (in >> field)
             {
                 if (field == "catalog" && *type == AssetType::Model && !asset.catalog)
@@ -734,8 +738,7 @@ namespace Editor
         std::atomic_bool cancel{};
         auto cookTexture = [&](SceneTexture const& t)
         {
-            auto asset = Find(t.assetID);
-            return Texture(t.image, asset && asset->mipmaps, nullptr, t.assetID, &error, t.sourceRevision) && error.empty();
+            return MaterialTexture(t, nullptr, &error) && error.empty();
         };
         auto assets = Entries();
         for (auto const& asset : *assets)
@@ -1117,6 +1120,15 @@ namespace Editor
         return true;
     }
 
+    SharedPtr<const FTexture> ProjectLibrary::MaterialTexture(SceneTexture const& row, JobSystem* background,
+                                                               String* error)
+    {
+        auto asset = Find(row.assetID);
+        // Embedded/model images have no independently editable texture import settings.
+        bool generate = !asset || asset->type != AssetType::Texture || asset->mipmaps;
+        return Texture(row.image, generate, background, row.assetID, error, row.sourceRevision);
+    }
+
     SharedPtr<const FTexture> ProjectLibrary::Texture(SharedPtr<const FTexture> source, bool mipmaps,
                                                       JobSystem* background, String const& id, String* cacheError,
                                                       StringView revision)
@@ -1136,6 +1148,12 @@ namespace Editor
             Image(reader, *t);
             return reader.Done() && t->IsValid() ? t : nullptr;
         };
+        // Streamable chains need a mapped product before GPUScene can register them.
+        // The import worker can reuse or build that product on the first open.
+        bool streamable = source->GetViewDimension() == RHITextureDimension::E2D &&
+                          std::max(source->GetWidth(), source->GetHeight()) > GPUScene::kMaterialMipTailExtent &&
+                          (mipmaps || source->GetNumMips() > 1);
+        if (streamable) background = nullptr;
         if (background)
         {
             auto bytes = Read(file);
@@ -1172,6 +1190,8 @@ namespace Editor
             if (cacheError)
                 *cacheError = result.error;
             SetStatus(id, result.error.empty() ? "Cooked" : "Cache write failed");
+            if (streamable && result.value && !result.value->bytes.Backing())
+                return {};
             return result.value;
         }
         {

@@ -67,6 +67,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
 {
     CHECK(renderer);
     CHECK(globals);
+    globals->textureAnisotropy = cfg.textureAnisoEnable ? cfg.textureAnisoLevel : 1.0f;
     CHECK(gpu.scene);
     bool const hasMeshShaders = renderer->GetDevice()->GetCapabilities().meshShaders;
     bool const temporalCoverage = cfg.temporalReconstruction || std::any_of(features.begin(), features.end(), [](RasterFeature const& feature)
@@ -281,6 +282,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                                                                   .format = RHIResourceFormat::R32Uint});
     auto GBufferRT0 = renderer->CreateResource("GBuffer 0",
                                                RHITextureDesc{.usage = RHITextureUsageBits::RenderTarget |
+                                                                  RHITextureUsageBits::TransferSource |
                                                                   RHITextureUsageBits::StorageImage |
                                                                   RHITextureUsageBits::SampledImage,
                                                               .extent = {w, h, 1},

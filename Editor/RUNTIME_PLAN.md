@@ -230,7 +230,7 @@ Forest/
       bark.png
       bark.png.meta
   Library/
-    PCVK-v1/
+    PCVK-v3/
 ```
 
 **Import…** copies a model and its external dependencies into the source folder, or registers a texture or HDR environment. Files copied into the source folder manually appear after **Refresh**. For an HDR image choose **Use environment**. Select a texture source to change its mip setting.

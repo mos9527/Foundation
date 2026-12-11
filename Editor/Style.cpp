@@ -100,12 +100,12 @@ namespace Editor::UI
         return ImGui::Begin(title, nullptr, flags | ImGuiWindowFlags_MenuBar);
     }
 
-    bool ToolbarTab(const char* label, bool active)
+    bool ToolbarTab(const char* label, bool active, ImVec2 size)
     {
         auto bg = active ? ImGuiCol_TabSelected : ImGuiCol_MenuBarBg;
         ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(bg));
         ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(active ? ImGuiCol_Text : ImGuiCol_TextDisabled));
-        bool clicked = ImGui::Button(label);
+        bool clicked = ImGui::Button(label, size);
         ImGui::PopStyleColor(2);
         if (active)
         {
@@ -114,6 +114,41 @@ namespace Editor::UI
                                                 Pixels(2));
         }
         return clicked;
+    }
+
+    bool ModeButtons(const char* label, int& selected, std::initializer_list<const char*> modes,
+                     void (*tooltip)(int))
+    {
+        ImGui::PushID(label);
+        ImGui::BeginGroup();
+        ImGui::Text("%s%s", label, selected < 0 ? " (Custom)" : "");
+        const float available = ImGui::GetContentRegionAvail().x, gap = Pixels(2);
+        float widest = 0;
+        for (const char* mode : modes)
+            widest = std::max(widest, ImGui::CalcTextSize(mode).x);
+        widest += 2 * ImGui::GetStyle().FramePadding.x;
+        const int columns = std::clamp(int((available + gap) / (widest + gap)), 1, int(modes.size()));
+        const float width = std::max(1.f, std::floor((available - (columns - 1) * gap) / columns));
+        bool changed = false;
+        int i = 0;
+        for (const char* mode : modes)
+        {
+            if (i % columns)
+                ImGui::SameLine(0, gap);
+            ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(i == selected ? ImGuiCol_HeaderActive : ImGuiCol_FrameBg));
+            if (ImGui::Button(mode, {width, 0}) && i != selected)
+            {
+                selected = i;
+                changed = true;
+            }
+            ImGui::PopStyleColor();
+            if (tooltip)
+                tooltip(i);
+            ++i;
+        }
+        ImGui::EndGroup();
+        ImGui::PopID();
+        return changed;
     }
 
     void Property(const char* label)

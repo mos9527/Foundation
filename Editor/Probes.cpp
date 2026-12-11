@@ -28,41 +28,6 @@ namespace Editor
             return field.sun.empty() ? "PRT sky" : "PRT sky and sun";
         }
 
-        bool ModeButtons(const char* label, int& selected, std::initializer_list<const char*> modes,
-                         void (*tooltip)(int) = nullptr)
-        {
-            ImGui::PushID(label);
-            ImGui::BeginGroup();
-            ImGui::Text("%s%s", label, selected < 0 ? " (Custom)" : "");
-            const float available = ImGui::GetContentRegionAvail().x, gap = UI::Pixels(2);
-            float widest = 0;
-            for (const char* mode : modes)
-                widest = std::max(widest, ImGui::CalcTextSize(mode).x);
-            widest += 2 * ImGui::GetStyle().FramePadding.x;
-            const int columns = std::clamp(int((available + gap) / (widest + gap)), 1, int(modes.size()));
-            const float width = std::max(1.f, std::floor((available - (columns - 1) * gap) / columns));
-            bool changed = false;
-            int i = 0;
-            for (const char* mode : modes)
-            {
-                if (i % columns)
-                    ImGui::SameLine(0, gap);
-                ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(i == selected ? ImGuiCol_HeaderActive : ImGuiCol_FrameBg));
-                if (ImGui::Button(mode, {width, 0}) && i != selected)
-                {
-                    selected = i;
-                    changed = true;
-                }
-                ImGui::PopStyleColor();
-                if (tooltip)
-                    tooltip(i);
-                ++i;
-            }
-            ImGui::EndGroup();
-            ImGui::PopID();
-            return changed;
-        }
-
         bool BakePresetButtons(ProbeRegion& region)
         {
             static constexpr ProbeBakePreset presets[] = {
@@ -76,7 +41,7 @@ namespace Editor
             };
             auto current = std::ranges::find_if(presets, [&](auto const& preset) { return preset.Matches(region); });
             int selected = current == std::end(presets) ? -1 : int(current - presets);
-            if (!ModeButtons("Sampling preset", selected, {presets[0].name, presets[1].name, presets[2].name}, showTooltip))
+            if (!UI::ModeButtons("Sampling preset", selected, {presets[0].name, presets[1].name, presets[2].name}, showTooltip))
                 return false;
             presets[selected].Apply(region);
             return true;
@@ -805,7 +770,7 @@ namespace Editor
         else
             ImGui::Checkbox("Probe-to-surface visibility", &s.visibility);
         int lightSampler = int(s.lightSamplerMode);
-        if (ModeButtons("Light sampler", lightSampler, {"Light BVH", "Uniform (reference)"}))
+        if (UI::ModeButtons("Light sampler", lightSampler, {"Light BVH", "Uniform (reference)"}))
             s.lightSamplerMode = LightSampler(lightSampler);
         ImGui::SetItemTooltip("Selects lights for this volume's bake, including surface cache training.\n"
                               "Sky visibility and the relightable sun are sampled separately.");
@@ -819,7 +784,7 @@ namespace Editor
         if (s.adaptiveTraining)
         {
             int criterion = !s.stopAtCacheRSE ? 0 : s.perProbeRSE ? 2 : 1;
-            if (ModeButtons("Convergence criterion", criterion, {"Path budget", "Mean cache RSE", "Per-probe RSE"}))
+            if (UI::ModeButtons("Convergence criterion", criterion, {"Path budget", "Mean cache RSE", "Per-probe RSE"}))
             {
                 s.stopAtCacheRSE = criterion != 0;
                 s.perProbeRSE = criterion == 2;

@@ -57,6 +57,69 @@ namespace Editor
 
     static float BytesToMiB(size_t bytes) { return bytes / static_cast<float>(1 << 20u); }
 
+    static void DrawMemoryDistribution(RHIMemoryDistribution const& bytes)
+    {
+        static constexpr struct
+        {
+            RHIMemoryCategory category;
+            const char* label;
+            ImU32 color;
+        } segments[] = {
+            {RHIMemoryCategory::Textures, "Textures", IM_COL32(155, 64, 71, 255)},
+            {RHIMemoryCategory::Geometry, "Geometry", IM_COL32(129, 94, 27, 255)},
+            {RHIMemoryCategory::RTAS, "RTAS", IM_COL32(35, 99, 146, 255)},
+            {RHIMemoryCategory::Other, "Other", IM_COL32(47, 109, 76, 255)},
+        };
+        static_assert(std::size(segments) == size_t(RHIMemoryCategory::Count));
+        size_t total = 0;
+        for (size_t count : bytes)
+            total += count;
+        ImGui::Text("GPU allocations   %.1f MiB", BytesToMiB(total));
+        const ImVec2 start = ImGui::GetCursorScreenPos();
+        const ImVec2 size{std::max(1.f, ImGui::GetContentRegionAvail().x), ImGui::GetFrameHeight()};
+        ImGui::Dummy(size);
+        if (!ImGui::IsItemVisible())
+            return;
+
+        auto* draw = ImGui::GetWindowDrawList();
+        draw->AddRectFilled(start, start + size, ImGui::GetColorU32(ImGuiCol_FrameBg));
+        size_t cumulative = 0;
+        float left = start.x;
+        for (auto const& segment : segments)
+        {
+            const size_t count = bytes[size_t(segment.category)];
+            if (!count)
+                continue;
+            cumulative += count;
+            const float right = start.x + size.x * float(double(cumulative) / double(total));
+            draw->AddRectFilled({left, start.y}, {right, start.y + size.y}, segment.color);
+            char label[64];
+            std::snprintf(label, sizeof(label), "%s  %.1f MiB", segment.label, BytesToMiB(count));
+            const float room = right - left - 2.f * ImGui::GetStyle().FramePadding.x;
+            const char* text = ImGui::CalcTextSize(label).x <= room ? label : segment.label;
+            const ImVec2 extent = ImGui::CalcTextSize(text);
+            if (extent.x <= room)
+                draw->AddText({(left + right - extent.x) * .5f, start.y + (size.y - extent.y) * .5f},
+                              IM_COL32_WHITE, text);
+            left = right;
+        }
+        if (ImGui::BeginItemTooltip())
+        {
+            ImGui::TextUnformatted("Live buffer and image allocations across all heaps");
+            ImGui::Separator();
+            for (auto const& segment : segments)
+            {
+                const size_t count = bytes[size_t(segment.category)];
+                ImGui::ColorButton(segment.label, ImGui::ColorConvertU32ToFloat4(segment.color),
+                                   ImGuiColorEditFlags_NoTooltip, {ImGui::GetTextLineHeight(), ImGui::GetTextLineHeight()});
+                ImGui::SameLine();
+                ImGui::Text("%s   %.2f MiB   (%.1f%%)", segment.label, BytesToMiB(count),
+                            total ? 100.0 * double(count) / double(total) : 0.);
+            }
+            ImGui::EndTooltip();
+        }
+    }
+
     static void DrawGPUScenePageStatsTable(Vector<GPUScene::PagePoolStat>& stats)
     {
         size_t physicalPages = 0, leafTables = 0, liveBytes = 0, retiredBytes = 0, capacityBytes = 0, tableBytes = 0;
@@ -392,6 +455,7 @@ namespace Editor
 
     void Workspace::DrawMemory(CameraView& v)
     {
+        DrawMemoryDistribution(device->QueryMemoryDistribution());
         if (v.graph)
             v.DrawTexturePreview();
         if (ImGui::TreeNodeEx(PSI_SIGNAL " Device", ImGuiTreeNodeFlags_DefaultOpen))

@@ -1,11 +1,9 @@
 using namespace Foundation;
 using namespace Foundation::RHI;
-static void WarnIfUnexpectedMemoryPlacement(VulkanDevice const& device, VmaAllocation allocation,
+static void WarnIfUnexpectedMemoryPlacement(VulkanDevice const& device, VmaAllocationInfo const& info,
                                             RHIResourceDesc const& desc, const char* resourceType,
                                             bool allowTransferInstead = false)
 {
-    VmaAllocationInfo info{};
-    vmaGetAllocationInfo(device.GetVkAllocator(), allocation, &info);
     auto memoryProperties = device.GetVkPhysicalDevice().getMemoryProperties();
     auto flags = memoryProperties.memoryTypes[info.memoryType].propertyFlags;
 
@@ -125,10 +123,13 @@ VulkanBuffer::VulkanBuffer(VulkanDevice const& device, RHIBufferDesc const& desc
                                          .requiredFlags = requiredFlags};
     auto allocator = device.GetVkAllocator();
     VkBuffer buffer;
+    VmaAllocationInfo allocation{};
     auto res = vmaCreateBufferWithAlignment(allocator, reinterpret_cast<const VkBufferCreateInfo*>(&bufferInfo), &allocInfo, desc.alignment, &buffer, &mAllocation,
-                                            nullptr);
+                                            &allocation);
     CHECK(res == VK_SUCCESS && "failed to create Vulkan buffer");
-    WarnIfUnexpectedMemoryPlacement(device, mAllocation, desc.resource, "Buffer", desc.resource.staging);
+    mAllocationBytes = size_t(allocation.size);
+    device.AdjustAllocationBytes(desc.GetMemoryCategory(), ptrdiff_t(mAllocationBytes));
+    WarnIfUnexpectedMemoryPlacement(device, allocation, desc.resource, "Buffer", desc.resource.staging);
     mBuffer = vk::raii::Buffer(device.GetVkDevice(), vk::Buffer(buffer), device.GetVkAllocationCallbacks());
 }
 VulkanBuffer::VulkanBuffer(VulkanDevice const& device, RHIBufferDesc const& desc, vk::raii::Buffer&& buffer,
@@ -151,6 +152,7 @@ VulkanBuffer::~VulkanBuffer()
     {
         auto allocator = mDevice.GetVkAllocator();
         vmaDestroyBuffer(allocator, mBuffer.release(), mAllocation);
+        mDevice.AdjustAllocationBytes(mDesc.GetMemoryCategory(), -ptrdiff_t(mAllocationBytes));
     }
 }
 
@@ -174,20 +176,12 @@ void VulkanBuffer::Unmap()
         vmaUnmapMemory(mDevice.GetVkAllocator(), mAllocation);
     mMapped = nullptr;
 }
-size_t VulkanBuffer::GetAllocationSize() const
-{
-    if (!mAllocation)
-        return 0;
-    VmaAllocationInfo info{};
-    vmaGetAllocationInfo(mDevice.GetVkAllocator(), mAllocation, &info);
-    return static_cast<size_t>(info.size);
-}
 vk::DeviceAddress VulkanBuffer::GetBufferAddress() const
 {
     return mDevice.GetVkDevice().getBufferAddress({.buffer = mBuffer});
 }
 
-VulkanTexture::VulkanTexture(VulkanDevice const& device, RHITextureDesc const& desc) :
+VulkanTexture::VulkanTexture(VulkanDevice const& device, RHITextureDesc const& desc, size_t limit, size_t* requiredBytes) :
     RHITexture(device, desc), mDevice(device), mAliases(device.GetAllocator()), mViews(device.GetAllocator()),
     mShared(false)
 {
@@ -208,10 +202,32 @@ VulkanTexture::VulkanTexture(VulkanDevice const& device, RHITextureDesc const& d
                                          .requiredFlags = static_cast<VkMemoryPropertyFlags>(
                                              desc.resource.coherent ? VK_MEMORY_PROPERTY_HOST_COHERENT_BIT : 0)};
     auto allocator = device.GetVkAllocator();
+    if (requiredBytes)
+    {
+        auto const& vkDevice = device.GetVkDevice();
+        auto* dispatch = vkDevice.getDispatcher();
+        auto callbacks = reinterpret_cast<VkAllocationCallbacks const*>(device.GetVkAllocationCallbacks());
+        VkImage unbound{};
+        *requiredBytes = 0;
+        auto result = dispatch->vkCreateImage(*vkDevice, reinterpret_cast<VkImageCreateInfo const*>(&imageInfo),
+                                              callbacks, &unbound);
+        if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY || result == VK_ERROR_OUT_OF_HOST_MEMORY) return;
+        VkExpect(result);
+        VkMemoryRequirements requirements;
+        dispatch->vkGetImageMemoryRequirements(*vkDevice, unbound, &requirements);
+        dispatch->vkDestroyImage(*vkDevice, unbound, callbacks);
+        *requiredBytes = requirements.size;
+        if (*requiredBytes > limit) return;
+        allocInfo.flags |= VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT;
+    }
     VkImage image;
-    auto res = vmaCreateImage(allocator, reinterpret_cast<const VkImageCreateInfo*>(&imageInfo), &allocInfo, &image, &mAllocation, nullptr);
+    VmaAllocationInfo allocation{};
+    auto res = vmaCreateImage(allocator, reinterpret_cast<const VkImageCreateInfo*>(&imageInfo), &allocInfo, &image, &mAllocation, &allocation);
+    if (requiredBytes && (res == VK_ERROR_OUT_OF_DEVICE_MEMORY || res == VK_ERROR_OUT_OF_HOST_MEMORY)) return;
     CHECK_MSG(res == VK_SUCCESS, "failed to create Vulkan image");
-    WarnIfUnexpectedMemoryPlacement(device, mAllocation, desc.resource, "Texture");
+    mAllocationBytes = size_t(allocation.size);
+    device.AdjustAllocationBytes(RHIMemoryCategory::Textures, ptrdiff_t(mAllocationBytes));
+    WarnIfUnexpectedMemoryPlacement(device, allocation, desc.resource, "Texture");
     mImage = vk::raii::Image(device.GetVkDevice(), vk::Image(image), device.GetVkAllocationCallbacks());
 }
 
@@ -233,18 +249,12 @@ VulkanTexture::~VulkanTexture()
     {
         auto allocator = mDevice.GetVkAllocator();
         vmaDestroyImage(allocator, mImage.release(), mAllocation);
+        mDevice.AdjustAllocationBytes(RHIMemoryCategory::Textures, -ptrdiff_t(mAllocationBytes));
     }
 }
-size_t VulkanTexture::GetAllocationSize() const
-{
-    if (!mAllocation)
-        return 0;
-    VmaAllocationInfo info{};
-    vmaGetAllocationInfo(mDevice.GetVkAllocator(), mAllocation, &info);
-    return static_cast<size_t>(info.size);
-}
 
-RHITextureScopedHandle<RHITextureView> VulkanTexture::CreateTextureView(RHITextureViewDesc const& desc)
+RHITextureScopedHandle<RHITextureView> VulkanTexture::CreateTextureView(RHITextureViewDesc const& desc,
+                                                                        bool allowAllocationFailure)
 {
     auto const& device = mDevice.GetVkDevice();
     using enum RHITextureDimension;
@@ -272,7 +282,7 @@ RHITextureScopedHandle<RHITextureView> VulkanTexture::CreateTextureView(RHITextu
     case ECubeArray:
         type = vk::ImageViewType::eCubeArray;
     }
-    auto image_view = VkExpect(device.createImageView(
+    auto result = device.createImageView(
         vk::ImageViewCreateInfo{
             .image = *mImage,
             .viewType = type,
@@ -283,7 +293,10 @@ RHITextureScopedHandle<RHITextureView> VulkanTexture::CreateTextureView(RHITextu
                                           .levelCount = desc.range.mipCount,
                                           .baseArrayLayer = desc.range.layer.baseArrayLayer,
                                           .layerCount = desc.range.layer.layerCount}},
-        mDevice.GetVkAllocationCallbacks()));
+        mDevice.GetVkAllocationCallbacks());
+    if (allowAllocationFailure && (result.result == vk::Result::eErrorOutOfDeviceMemory ||
+                                   result.result == vk::Result::eErrorOutOfHostMemory)) return {};
+    auto image_view = VkExpect(std::move(result));
     return {this, mViews.CreateObject<VulkanTextureView>(*this, desc, std::move(image_view))};
 }
 RHITextureView* VulkanTexture::GetImageView(Handle handle) const { return mViews.GetObjectPtr<RHITextureView>(handle); }

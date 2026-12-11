@@ -3,6 +3,9 @@
 namespace Foundation::RHI
 {
     class RHIDevice;
+    enum class RHIMemoryCategory : uint8_t { Textures, Geometry, RTAS, Other, Count };
+    using RHIMemoryDistribution = Array<size_t, size_t(RHIMemoryCategory::Count)>;
+
     struct RHIResourceDesc
     {
         bool isAlias{false}; // If true, the resource is an alias of another resource.
@@ -34,6 +37,19 @@ namespace Foundation::RHI
         // This buffer represents allocations reached through device addresses. Its barriers must
         // cover those allocations as well, not just the address table. Backing buffers must be shared.
         bool deviceAddressTable{false};
+        // Classify buffers whose role cannot be inferred from their binding flags.
+        RHIMemoryCategory memoryCategory{RHIMemoryCategory::Other};
+
+        RHIMemoryCategory GetMemoryCategory() const
+        {
+            if (memoryCategory != RHIMemoryCategory::Other)
+                return memoryCategory;
+            if (usage & RHIBufferUsageBits::AccelerationStructureStorage)
+                return RHIMemoryCategory::RTAS;
+            if (usage & (RHIBufferUsageBits::VertexBuffer | RHIBufferUsageBits::IndexBuffer))
+                return RHIMemoryCategory::Geometry;
+            return RHIMemoryCategory::Other;
+        }
 
         static RHIBufferDesc CreateStagingDesc(size_t size)
         {
@@ -227,7 +243,7 @@ namespace Foundation::RHI
         RHITexture(RHIDevice const& device, RHITextureDesc const& desc) : mDevice(device), mDesc(desc) {}
 
         [[nodiscard]] virtual RHITextureScopedHandle<RHITextureView>
-        CreateTextureView(RHITextureViewDesc const& desc) = 0;
+        CreateTextureView(RHITextureViewDesc const& desc, bool allowAllocationFailure = false) = 0;
         [[nodiscard]] virtual RHITextureView* GetImageView(Handle handle) const = 0;
         virtual void DestroyImageView(Handle handle) = 0;
 

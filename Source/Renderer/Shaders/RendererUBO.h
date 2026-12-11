@@ -116,6 +116,16 @@ public struct UBO
     RENDERER_UBO_MEMBER uint32_t sharcEnabled RENDERER_UBO_DEFAULT(1u);
     RENDERER_UBO_MEMBER uint32_t sharcUpdateDownscale RENDERER_UBO_DEFAULT(5u);
 
+    // Material residency snapshot shared by all views of this scene frame.
+    RENDERER_UBO_MEMBER uint32_t textureAddressLo RENDERER_UBO_DEFAULT(0u);
+    RENDERER_UBO_MEMBER uint32_t textureAddressHi RENDERER_UBO_DEFAULT(0u);
+    RENDERER_UBO_MEMBER uint32_t textureCount RENDERER_UBO_DEFAULT(0u);
+    RENDERER_UBO_MEMBER uint32_t textureFrame RENDERER_UBO_DEFAULT(0u);
+    RENDERER_UBO_MEMBER uint32_t textureFeedback RENDERER_UBO_DEFAULT(0u);
+    RENDERER_UBO_MEMBER float textureAnisotropy RENDERER_UBO_DEFAULT(1.0f);
+    RENDERER_UBO_MEMBER int textureDetailBias RENDERER_UBO_DEFAULT(0);
+    RENDERER_UBO_MEMBER uint32_t textureMipDebug RENDERER_UBO_DEFAULT(0u);
+
     // Debug views
     RENDERER_UBO_MEMBER uint32_t dbgShowOutline RENDERER_UBO_DEFAULT(0u);
     RENDERER_UBO_MEMBER uint32_t dbgViewFlags RENDERER_UBO_DEFAULT(0u);

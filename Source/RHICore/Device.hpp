@@ -308,6 +308,9 @@ namespace Foundation::RHI
         virtual void DestroyBuffer(Handle handle) = 0;
 
         [[nodiscard]] virtual RHIDeviceScopedHandle<RHITexture> CreateTexture(RHITextureDesc const& desc) = 0;
+        // Optional allocations may fail under streaming pressure. Reports the image memory requirement before binding.
+        [[nodiscard]] virtual RHIDeviceScopedHandle<RHITexture> TryCreateTexture(
+            RHITextureDesc const& desc, size_t limit, size_t& requiredBytes) = 0;
         [[nodiscard]] virtual RHITexture* GetTexture(Handle handle) const = 0;
         virtual void DestroyTexture(Handle handle) = 0;
 
@@ -373,6 +376,8 @@ namespace Foundation::RHI
 
         virtual void QueryBudget(RHIDeviceHeapType heapType, size_t& used, size_t& budget) const = 0;
         virtual void QueryAllocationStats(size_t& blockBytes, size_t& allocationBytes) const = 0;
+        // Actual bytes of live, owned buffer and image allocations across all heaps.
+        virtual RHIMemoryDistribution QueryMemoryDistribution() const = 0;
         virtual void QueryMemoryStats(RHIDeviceMemoryStats& outStats) const = 0;
         virtual String QueryDeviceString() const = 0;
 

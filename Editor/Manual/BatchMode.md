@@ -21,7 +21,7 @@ Expect two source assets, `Diamond.gltf` and `Watch.lua`. A successful scene coo
 
 | Command | Reads | Writes | What success establishes |
 | --- | --- | --- | --- |
-| `Editor --batchmode project.fndoc` | Project header and supported files under `assetFolder`, including unused assets | Missing or updated `.meta` sidecars and derived products in `Library/PCVK-v1/` | The project opened, assets imported, WAV files decoded and Lua sources compiled for syntax |
+| `Editor --batchmode project.fndoc` | Project header and supported files under `assetFolder`, including unused assets | Missing or updated `.meta` sidecars and derived products in `Library/PCVK-v3/` | The project opened, assets imported, WAV files decoded and Lua sources compiled for syntax |
 | `SceneCooker input.fndoc output.fscn` | Saved scene records, references and required source assets | A desktop FSCN file, including attached project behaviour sources and assigned WAV clips | The scene loaded and passed the cooker's structural and binding checks |
 | Editor Play | The editable scene and runtime scripts | A temporary session | Callbacks, simulation and animation can be exercised at runtime |
 

@@ -64,7 +64,10 @@ namespace Editor
         void SetStatus(String const& id, String status);
         // Resolves an external image into the editable row. Cached GPU payloads are separate.
         bool RefreshTexture(SceneTexture& row, bool gamma, String& error, bool force = false, bool requireCache = false);
-        // Import and export can use the baked value after a cache write failure.
+        SharedPtr<const FTexture> MaterialTexture(SceneTexture const& row, JobSystem* background,
+                                                  String* error = nullptr);
+        // Streamable material chains require a published product. Other images can use the
+        // generated value after a cache write failure.
         // Batch cooking also checks the diagnostic to require a persistent product.
         SharedPtr<const FTexture> Texture(SharedPtr<const FTexture> source, bool mipmaps, JobSystem* background,
                                           String const& id = {}, String* cacheError = nullptr, StringView revision = {});

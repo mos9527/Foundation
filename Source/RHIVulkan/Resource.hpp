@@ -27,6 +27,7 @@ namespace Foundation::RHI
     protected:
         VulkanDevice const& mDevice;
         VmaAllocation mAllocation{nullptr};
+        size_t mAllocationBytes{};
 
         vk::raii::Buffer mBuffer{nullptr};
         void* mMapped{nullptr};
@@ -53,7 +54,7 @@ namespace Foundation::RHI
         RHIBufferScopedHandle<RHIBuffer> CreateAliasedBuffer(RHIBufferDesc const& desc, size_t offset) override;
         RHIBuffer* GetAliasedBuffer(Handle handle) const override;
         void DestroyAliasedBuffer(Handle handle) override;
-        [[nodiscard]] size_t GetAllocationSize() const override;
+        [[nodiscard]] size_t GetAllocationSize() const override { return mAllocationBytes; }
 
         void DebugSetObjectName(const char* name) override;
     };
@@ -64,6 +65,7 @@ namespace Foundation::RHI
     protected:
         VulkanDevice const& mDevice;
         VmaAllocation mAllocation{nullptr};
+        size_t mAllocationBytes{};
 
         vk::raii::Image mImage{nullptr};
 
@@ -73,7 +75,8 @@ namespace Foundation::RHI
     public:
         // Texture created by other means, e.g. swapchain or external source
         const bool mShared{false};
-        VulkanTexture(VulkanDevice const& device, RHITextureDesc const& desc);
+        VulkanTexture(VulkanDevice const& device, RHITextureDesc const& desc, size_t limit = SIZE_MAX,
+                      size_t* requiredBytes = nullptr);
         // Thin wrapper for textures created by swapchains or other external sources (e.g. aliasing)
         VulkanTexture(VulkanDevice const& device, RHITextureDesc const& desc, vk::raii::Image&& image,
                       bool shared = true);
@@ -81,14 +84,14 @@ namespace Foundation::RHI
 
         auto& GetVkImage() const { return mImage; }
 
-        RHITextureScopedHandle<RHITextureView> CreateTextureView(RHITextureViewDesc const& desc) override;
+        RHITextureScopedHandle<RHITextureView> CreateTextureView(RHITextureViewDesc const& desc, bool allowAllocationFailure = false) override;
         RHITextureView* GetImageView(Handle handle) const override;
         void DestroyImageView(Handle handle) override;
 
         RHITextureScopedHandle<RHITexture> CreateAliasedTexture(RHITextureDesc const& desc, size_t offset) override;
         RHITexture* GetAliasedTexture(Handle handle) const override;
         void DestroyAliasedTexture(Handle handle) override;
-        [[nodiscard]] size_t GetAllocationSize() const override;
+        [[nodiscard]] size_t GetAllocationSize() const override { return mAllocationBytes; }
 
         void DebugSetObjectName(const char* name) override;
 

@@ -320,6 +320,20 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
 
 void GPUScene::UpdateUBO(RendererUBO& globals) const
 {
+    std::lock_guard<Mutex> textureLock(mImpl->mUploadStateMutex);
+    globals.textureCount = 0;
+    globals.textureFeedback = 0;
+    if (mImpl->currentTextureFrame >= 0)
+    {
+        auto const& frame = mImpl->textureFrames[mImpl->currentTextureFrame];
+        uint64_t address = frame.buffer->GetBufferAddress();
+        globals.textureAddressLo = uint32_t(address);
+        globals.textureAddressHi = uint32_t(address >> 32);
+        globals.textureCount = frame.count;
+        globals.textureFrame = mImpl->textureSerial;
+        globals.textureFeedback = frame.feedback;
+        globals.textureDetailBias = textureStreaming.detailBias;
+    }
     globals.volumes = mLastUpdateResult.volumes;
     globals.probeVolumes = mLastUpdateResult.probeVolumes;
     globals.instances = mLastUpdateResult.instances;

@@ -56,8 +56,8 @@ bool ProbeTraceRay(float3 p, float3 d, float limit, inout PCG rng, out HitPayloa
         {
             float2 uv = GetHitUV(inst.resourceOffset, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), inst);
             if (m.baseColorTexture != ~0u)
-                alpha *= gTextures2D[NonUniformResourceIndex(m.baseColorTexture)].SampleLevel(gTexSampler, uv, 0).a;
-            alpha = RasterCoverageOpacity(alpha, SampleMaterialTransmission(m, uv, gTexSampler));
+                alpha *= MaterialSampleLevel(globalParams, m.baseColorTexture, gTexSampler, uv, 0).a;
+            alpha = RasterCoverageOpacity(alpha, SampleMaterialTransmission(globalParams, m, uv, gTexSampler));
         }
         if (alpha >= 1 || rng.sample() < alpha) q.CommitNonOpaqueTriangleHit();
     }
@@ -131,10 +131,10 @@ float3 ProbeDiffuseAlbedo(GSMaterial m, float2 uv)
 {
     float3 albedo = m.baseColorFactor.rgb;
     if (m.baseColorTexture != ~0u)
-        albedo *= gTextures2D[NonUniformResourceIndex(m.baseColorTexture)].SampleLevel(gTexSampler, uv, 0).rgb;
+        albedo *= MaterialSampleLevel(globalParams, m.baseColorTexture, gTexSampler, uv, 0).rgb;
     float metal = m.metallicFactor;
     if (m.metallicRoughnessTexture != ~0u)
-        metal *= gTextures2D[NonUniformResourceIndex(m.metallicRoughnessTexture)].SampleLevel(gTexSampler, uv, 0).b;
+        metal *= MaterialSampleLevel(globalParams, m.metallicRoughnessTexture, gTexSampler, uv, 0).b;
     return saturate(albedo) * (1 - saturate(metal));
 }
 
@@ -341,7 +341,7 @@ float4 PlacementReceiver(GSMaterial material, HitState h, float range, PCG visib
     if (!any(light > 0)) return 0;
     float3 reflected = light * ProbeDiffuseAlbedo(material, h.uv);
     if (material.transmissionFactor > 0)
-        reflected *= 1 - SampleMaterialTransmission(material, h.uv, gTexSampler);
+        reflected *= 1 - SampleMaterialTransmission(globalParams, material, h.uv, gTexSampler);
     float signal = max(reflected.x, max(reflected.y, reflected.z));
     return float4(origin, signal / (signal + .025));
 }

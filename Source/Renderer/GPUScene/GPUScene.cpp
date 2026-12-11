@@ -28,8 +28,9 @@ GPUScene::Details::Details(GPUScene& owner, RHIDevice* device, JobSystem* jobs, 
     mUploadRetirement(device, allocator),
     mDynamicStaging(device, allocator, mUploadRetirement, desc.uploadPageSize, "Dynamic Staging"),
     mMotionIDs(allocator), mRenderedPoses(allocator), mPendingPoses(allocator), mPreviousPoseRows(allocator),
-    mPreviousPoseBuffer(device, allocator, mUploadRetirement, desc.uploadPageSize, "Previous Instance Poses"),
-    mInstanceBuffer(device, allocator, mUploadRetirement, desc.uploadPageSize, "Instances"),
+    mPreviousPoseBuffer(device, allocator, mUploadRetirement, desc.uploadPageSize, "Previous Instance Poses",
+                        RHIMemoryCategory::Geometry),
+    mInstanceBuffer(device, allocator, mUploadRetirement, desc.uploadPageSize, "Instances", RHIMemoryCategory::Geometry),
     mMaterialBuffer(device, allocator, mUploadRetirement, desc.uploadPageSize, "Materials"),
     mLightBuffer(device, allocator, mUploadRetirement, desc.uploadPageSize, "Lights"),
     mVolumeBuffer(device, allocator, mUploadRetirement, desc.uploadPageSize, "Volumes"),
@@ -51,7 +52,7 @@ GPUScene::Details::Details(GPUScene& owner, RHIDevice* device, JobSystem* jobs, 
     mUploadTextureQueue(std::bit_ceil(static_cast<size_t>(desc.texturesBudget) + 1), allocator),
     mUploadBufferQueue(std::bit_ceil(static_cast<size_t>(kGPUSceneBufferQueueCapacity)), allocator),
     mLightBVHRefitLevels(allocator), mTLASInstanceStride(mDevice->WriteAccelerationStructureInstanceData({}, nullptr)),
-    mTLASInstances(device, allocator, mUploadRetirement, desc.uploadPageSize, "TLAS Instances")
+    mTLASInstances(device, allocator, mUploadRetirement, desc.uploadPageSize, "TLAS Instances", RHIMemoryCategory::RTAS)
 {
     CHECK(mDevice != nullptr);
     CHECK(mJobs != nullptr);
@@ -83,7 +84,8 @@ GPUScene::Details::Details(GPUScene& owner, RHIDevice* device, JobSystem* jobs, 
                      .hostAccess = mDirectGeometryUpload ? RHIResourceHostAccess::WriteOnly : RHIResourceHostAccess::Invisible,
                      .shared = true},
         .usage = RHIBufferUsageBits::TransferDestination | RHIBufferUsageBits::StorageBuffer |
-            RHIBufferUsageBits::DeviceAddress | RHIBufferUsageBits::AccelerationStructureBuildReadOnly};
+            RHIBufferUsageBits::DeviceAddress | RHIBufferUsageBits::AccelerationStructureBuildReadOnly,
+        .memoryCategory = RHIMemoryCategory::Geometry};
     mPrimitive = ConstructUnique<PrimitivePageBuffer>(allocator, device, allocator, desc.primitivePageSize,
                                                     geometryDesc, "Static Geometry");
     geometryDesc.resource.hostAccess = RHIResourceHostAccess::Invisible;
@@ -100,7 +102,8 @@ GPUScene::Details::Details(GPUScene& owner, RHIDevice* device, JobSystem* jobs, 
         .resource = {.heap = RHIDeviceHeapType::Local, .shared = false},
         .usage = RHIBufferUsageBits::StorageBuffer | RHIBufferUsageBits::DeviceAddress,
         .size = desc.tlasScratchBudget,
-        .alignment = 256 // Aligned to Vulkan spec. Should be large enough for other APIs as well?
+        .alignment = 256, // Aligned to Vulkan spec. Should be large enough for other APIs as well?
+        .memoryCategory = RHIMemoryCategory::RTAS
     });
     CHECK_MSG(mTLASBuffer->mDesc.size <= UINT32_MAX, "TLAS budget {} exceeds uint32_t range", mTLASBuffer->mDesc.size);
     RHIAccelerationStructureDesc tlasDesc{.type = RHIAccelerationStructureType::TopLevel,
@@ -131,7 +134,7 @@ GPUScene::Details::Details(GPUScene& owner, RHIDevice* device, JobSystem* jobs, 
             {.resource = {.heap = RHIDeviceHeapType::Local, .shared = false},
              .usage = RHIBufferUsageBits::StorageBuffer | RHIBufferUsageBits::TransferDestination |
                  RHIBufferUsageBits::DeviceAddress | RHIBufferUsageBits::AccelerationStructureBuildReadOnly,
-             .size = sizeof(LightAABBs)});
+             .size = sizeof(LightAABBs), .memoryCategory = RHIMemoryCategory::Geometry});
 
         ImmediateUpload upload(mDevice, sizeof(LightAABBs));
         {
@@ -208,7 +211,7 @@ GPUScene::Details::Details(GPUScene& owner, RHIDevice* device, JobSystem* jobs, 
             mDevice->CreateBuffer({.resource = {.heap = RHIDeviceHeapType::Local, .shared = false},
                                    .usage = RHIBufferUsageBits::StorageBuffer | RHIBufferUsageBits::DeviceAddress,
                                    .size = scratchSize,
-                                   .alignment = 256});
+                                   .alignment = 256, .memoryCategory = RHIMemoryCategory::RTAS});
 
         mRectBLAS = mDevice->CreateAccelerationStructure({.type = RHIAccelerationStructureType::BottomLevel,
                                                           .buffer = mLightBLASBuffer.Get(),
@@ -482,6 +485,7 @@ void GPUScene::Details::Collect()
             LOG(GPUScene, LogDebug, "Collect freed {} unreferenced geometry resources", freed);
     }
     {
+        std::lock_guard<Mutex> lock(mUploadStateMutex);
         Vector<uint8_t> referencedTex(mTexture2DSlots.size(), 0u, mAllocator);
         auto MarkTexture = [&](uint32_t index)
         {

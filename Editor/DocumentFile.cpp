@@ -324,11 +324,11 @@ namespace Editor
             {
                 if (library)
                 {
-                    auto asset = library->Find(t.assetID);
-                    auto product = library->Texture(t.image, asset && asset->mipmaps, nullptr, t.assetID, nullptr, t.sourceRevision);
+                    String diagnostic;
+                    auto product = library->MaterialTexture(t, nullptr, &diagnostic);
                     if (!product)
                     {
-                        error = Format("Failed to cache texture {}.", t.name);
+                        error = diagnostic.empty() ? Format("Failed to cache texture {}.", t.name) : std::move(diagnostic);
                         return false;
                     }
                     products[t.image.get()] = std::move(product);

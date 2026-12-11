@@ -31,7 +31,13 @@ static void TransitionTextureLayout(RHICommandList* cmd, RHITexture* texture, FT
     auto range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Color, 0, metadata.GetNumMips(), 0,
                                                     texture->mDesc.arrayLayers);
     cmd->BeginTransition();
-    cmd->SetImageTransition(texture, {.srcImgLayout = from, .dstImgLayout = to, .srcImgRange = range});
+    bool const starting = to == RHITextureLayout::TransferDst;
+    cmd->SetImageTransition(texture, {
+        .srcAccess = starting ? RHIResourceAccess{} : RHIResourceAccess(RHIResourceAccessBits::TransferWrite),
+        .dstAccess = starting ? RHIResourceAccess(RHIResourceAccessBits::TransferWrite) : RHIResourceAccess{},
+        .srcStage = starting ? RHIPipelineStageBits::TopOfPipe : RHIPipelineStageBits::Transfer,
+        .dstStage = starting ? RHIPipelineStageBits::Transfer : RHIPipelineStageBits::BottomOfPipe,
+        .srcImgLayout = from, .dstImgLayout = to, .srcImgRange = range});
     cmd->EndTransition();
 }
 

@@ -138,14 +138,15 @@ namespace Editor
         ImGui::PushID(engines ? "Engines" : "Debug views");
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {UI::Pixels(1), ImGui::GetStyle().ItemSpacing.y});
         int total = engines ? 3 : 0;
+        auto showOutput = [&](Display output) { return output != Display::TextureLOD && v.Supports(output); };
         if (!engines)
             for (int i = 0; i < int(Display::Count); ++i)
-                total += v.Supports(Display(i));
+                total += showOutput(Display(i));
         bool overflow = total > slots;
         bool menu = false;
         for (int i = 0; i < (engines ? 3 : int(Display::Count)); ++i)
         {
-            if (!engines && !v.Supports(Display(i)))
+            if (!engines && !showOutput(Display(i)))
                 continue;
             if (overflow && visible == slots - 1)
             {

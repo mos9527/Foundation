@@ -187,12 +187,320 @@ namespace ProbeExample
         CHECK(gpu.Query(handle) == GPUScene::Result::Ready);
     }
 
+    static void CheckMaterialStreaming(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
+    {
+        FTexture source(GLOBAL_ALLOC);
+        source.Initialize(RHIResourceFormat::R8G8B8A8Unorm, RHITextureDimension::E2D, 513, 515, 1, 10);
+        std::vector<uint8_t> bytes(source.GetSize());
+        size_t offset = 0;
+        for (uint32_t mip = 0; mip < source.GetNumMips(); ++mip)
+        {
+            size_t end = offset + source.GetSubresourceSize(0, mip);
+            for (; offset < end; offset += 4)
+            {
+                bytes[offset] = uint8_t(16 + mip * 20);
+                bytes[offset + 3] = mip == 5 ? 0 : 255;
+            }
+        }
+        source.bytes.Borrow(AssetBytes::FromOwned(std::move(bytes)));
+        auto descriptor = SerializedFromTexture(source);
+        auto blobs = source.BlobReader();
+        TextureHandle streamed, ordinary;
+        CHECK(gpu.UploadMaterialTexture(blobs, descriptor, streamed) == GPUScene::Result::InProgress);
+        CHECK(gpu.Upload(&blobs, descriptor, ordinary) == GPUScene::Result::InProgress);
+        gpu.Join();
+        auto commit = [&](TextureHandle handle)
+        {
+            auto t = gpu.BeginScene(1, 1, 1, false);
+            t.lights[0] = {.flags = kGSLightTypeEnvironment, .power = 0};
+            t.instances[0] = {.resourceIndex = box.index};
+            t.materials[0] = {.baseColorTexture = handle.index, .baseColorFactor = {1, 1, 1, 1}, .roughnessFactor = 1};
+            gpu.EndScene(t);
+        };
+        commit(streamed);
+        auto* r = ctx.renderer.get();
+        RendererConfig cfg{.viewFlags = ViewFlagsBits::BaseColor, .renderExtent = {512, 512}};
+        cfg.forceTextureLOD0 = true;
+        RendererUBO ubo{};
+        RendererOutputs out;
+        FExampleOrbitCamera camera{.radius = 2, .rot = quat(0, 0, 0, 1)};
+        r->BeginSetup();
+        auto resources = CreateGPUSceneRendererResources(r, &gpu);
+        BuildRasterRenderGraph(r, &ubo, resources, cfg, out, {});
+        auto readback = Examples_ReadbackRGBA8(r, out.baseColorRoughness, cfg.renderExtent);
+        r->EndSetup();
+        gpu.textureStreaming.budgetMiB = 4;
+        gpu.textureStreaming.uploadMiB = 1;
+        size_t peak = 0, maxUpload = 0;
+        Vector<Renderer::DebugGraphNode> nodes(GLOBAL_ALLOC);
+        Vector<Renderer::DebugGraphEdge> edges(GLOBAL_ALLOC);
+        r->DbgGetGraph(nodes, edges);
+        std::vector<double>* profile = nullptr;
+        auto draw = [&]
+        {
+            gpu.BeginTextureFrame();
+            gpu.UpdateUBO(ubo);
+            Examples_UpdateCameraUBO(ubo, r, camera, cfg);
+            r->BeginExecute();
+            if (profile)
+            {
+                float ns = 0;
+                auto stamps = r->DbgProfilePassTiming(r->GetSync(), ns);
+                uint64_t first = UINT64_MAX, last = 0;
+                for (auto const& node : nodes)
+                    if (node.used && 2 * size_t(node.handle) + 1 < stamps.size())
+                    {
+                        auto begin = stamps[2 * node.handle], end = stamps[2 * node.handle + 1];
+                        if (end > begin && begin) { first = std::min(first, begin); last = std::max(last, end); }
+                    }
+                if (last > first) profile->push_back(double(last - first) * ns * 1e-6);
+            }
+            r->ExecuteFrame();
+            r->EndExecute();
+            r->WaitForFrame();
+            auto stats = gpu.GetTextureStreamingStats();
+            maxUpload = std::max(maxUpload, stats.uploaded);
+            peak = std::max(peak, stats.resident + stats.pending + stats.retiring);
+            CHECK(stats.uploaded <= (1u << 20));
+            size_t center = (cfg.renderExtent.y / 2) * cfg.renderExtent.x + cfg.renderExtent.x / 2;
+            return int(r->DerefResource(readback).Get<RHIBuffer*>()->Map<uint8_t>()[4 * center]);
+        };
+        auto settle = [&](int expected)
+        {
+            for (uint32_t frame = 0; frame < 96; ++frame)
+                if (draw() == expected) return;
+            CHECK_MSG(false, "Streamed source mip did not resolve to red {}", expected);
+        };
+        CHECK(draw() == 76); // source mip 3 is the pinned 64x64 tail
+        settle(16);
+        CHECK(gpu.GetTextureStreamingStats().primaryReports > 0);
+        auto full = gpu.GetTextureStreamingStats().resident;
+        camera.center.x = 10;
+        for (int i = 0; i < 32; ++i) draw();
+        CHECK(gpu.GetTextureStreamingStats().resident < full);
+        camera.center.x = 0;
+        gpu.textureStreaming.budgetMiB = 1;
+        settle(36); // mip zero cannot fit the budget
+        gpu.textureStreaming.budgetMiB = 4;
+        settle(16);
+        CHECK(peak <= (4u << 20));
+        for (bool enabled : {false, true})
+        {
+            gpu.textureStreaming.feedback = enabled;
+            for (int i = 0; i < 8; ++i) draw();
+            std::vector<double> times;
+            profile = &times;
+            for (int i = 0; i < 40; ++i) draw();
+            profile = nullptr;
+            if (!times.empty())
+            {
+                std::sort(times.begin(), times.end());
+                std::fprintf(stderr, "Material streaming 512x512 GPU frame median feedback %s %.4f ms (%zu frames)\n",
+                             enabled ? "on" : "off", times[times.size() / 2], times.size());
+            }
+        }
+        gpu.textureStreaming.fixed = true;
+        gpu.textureStreaming.fixedMip = 4;
+        settle(96);
+        gpu.textureStreaming.fixedMip = 5;
+        settle(0); // The alpha-tested surface disappears when the resident source mip is transparent.
+        gpu.textureStreaming.fixedMip = 0;
+        settle(16);
+        int reference = draw();
+        commit(ordinary);
+        CHECK(draw() == reference);
+        std::fprintf(stderr, "Material streaming peak %zu bytes, maximum upload %zu bytes/frame\n", peak, maxUpload);
+        Examples_ResetRenderer(ctx);
+        // Inspect the raw overlay colors. A fixed coarse chain and a level-zero request have
+        // distinct requested and resident colors. Missing detail returns to black after promotion.
+        commit(streamed);
+        cfg.viewFlags = ViewFlagsBits::TextureLOD;
+        cfg.renderExtent = {64, 64};
+        r = ctx.renderer.get();
+        r->BeginSetup();
+        auto debugScene = CreateGPUSceneRendererResources(r, &gpu);
+        RendererOutputs debug;
+        BuildRasterRenderGraph(r, &ubo, debugScene, cfg, debug, {});
+        auto overlay = Examples_ReadbackRGBA8(r, debug.baseColorRoughness, cfg.renderExtent);
+        r->EndSetup();
+        auto mipColor = [&](uint32_t mode, uint32_t mip)
+        {
+            gpu.textureStreaming.fixedMip = mip;
+            for (int i = 0; i < 32 && !gpu.BeginTextureFrame(true); ++i) ctx.device->WaitIdle();
+            CHECK(gpu.FixedTextureMipReady());
+            gpu.UpdateUBO(ubo);
+            ubo.textureMipDebug = mode;
+            Examples_UpdateCameraUBO(ubo, r, camera, cfg);
+            Examples_NewFrame(r);
+            r->WaitForFrame();
+            auto pixel = r->DerefResource(overlay).Get<RHIBuffer*>()->Map<uint8_t>() + 4 * (32 * 64 + 32);
+            return std::array<int, 3>{pixel[0], pixel[1], pixel[2]};
+        };
+        CHECK(mipColor(0, 3)[2] >= 127);
+        CHECK(mipColor(1, 3)[1] == 255);
+        CHECK(mipColor(2, 3)[0] == 255);
+        CHECK((mipColor(2, 0) == std::array<int, 3>{0, 0, 0}));
+        Examples_ResetRenderer(ctx);
+        cfg.viewFlags = ViewFlagsBits::BaseColor;
+        // Compare the same image, sampler and camera through both path-tracing material paths.
+        cfg.renderExtent = {64, 64};
+        cfg.ptSharc = false;
+        for (auto kind : {ExampleRenderer::RealtimePT, ExampleRenderer::ProgressivePT})
+        {
+            r = ctx.renderer.get();
+            commit(streamed);
+            RendererOutputs trace;
+            r->BeginSetup();
+            auto scene = CreateGPUSceneRendererResources(r, &gpu);
+            Example_BuildExampleRenderer(kind, r, &ubo, scene, cfg, trace);
+            auto image = Examples_BuildTonemappingPass(r, &ubo, trace, false);
+            auto result = Examples_ReadbackRGBA8(r, image, cfg.renderExtent);
+            r->EndSetup();
+            auto sample = [&]
+            {
+                gpu.BeginTextureFrame(true);
+                gpu.UpdateUBO(ubo);
+                Examples_UpdateCameraUBO(ubo, r, camera, cfg);
+                ubo.accumulatedFrames = 0;
+                Examples_NewFrame(r);
+                r->WaitForFrame();
+                return r->DerefResource(result).Get<RHIBuffer*>()->Map<uint8_t>()[4 * (32 * 64 + 32)];
+            };
+            auto fullMip = sample();
+            commit(ordinary);
+            CHECK(fullMip == sample() && fullMip != 0);
+            commit(streamed);
+            gpu.textureStreaming.fixedMip = 4;
+            for (int i = 0; i < 32 && !gpu.FixedTextureMipReady(); ++i) sample();
+            CHECK(gpu.FixedTextureMipReady() && sample() > fullMip);
+            gpu.textureStreaming.fixedMip = 0;
+            for (int i = 0; i < 32 && !gpu.FixedTextureMipReady(); ++i) sample();
+            CHECK(gpu.FixedTextureMipReady());
+            Examples_ResetRenderer(ctx);
+        }
+
+        // The only textured surface is a wall behind the camera. A mirror on the cube sends
+        // rays back to the wall, which must acquire detail through secondary feedback alone.
+        auto mirror = gpu.BeginScene(2, 2, 1, false);
+        mirror.instances[0] = {.resourceIndex = box.index};
+        mirror.instances[1] = {.transform = {0, 0, 4}, .scale = {16, 16, .25f}, .materialIndex = 1, .resourceIndex = box.index};
+        mirror.materials[0] = {.baseColorFactor = float4(1), .metallicFactor = 1, .roughnessFactor = .005f,
+                               .ior = 1.5f, .specularFactor = 1, .specularColorFactor = float3(1)};
+        mirror.materials[1] = {.baseColorTexture = streamed.index, .baseColorFactor = float4(1), .roughnessFactor = .5f};
+        mirror.lights[0] = {.flags = kGSLightTypeEnvironment, .color = float3(1), .power = 1};
+        gpu.EndScene(mirror);
+        gpu.textureStreaming.fixedMip = 3;
+        for (int i = 0; i < 32 && !gpu.BeginTextureFrame(true); ++i) ctx.device->WaitIdle();
+        CHECK(gpu.FixedTextureMipReady());
+        auto coarse = gpu.GetTextureStreamingStats();
+        gpu.textureStreaming.fixed = false;
+        r = ctx.renderer.get();
+        cfg.viewFlags = {};
+        ubo.ptMaxBounces = 2;
+        RendererOutputs reflected;
+        r->BeginSetup();
+        auto scene = CreateGPUSceneRendererResources(r, &gpu);
+        Example_BuildExampleRealtimePathtracerRenderGraph(r, &ubo, scene, cfg, reflected);
+        auto image = Examples_BuildTonemappingPass(r, &ubo, reflected, false);
+        Examples_ReadbackRGBA8(r, image, cfg.renderExtent);
+        r->EndSetup();
+        for (int i = 0; i < 64; ++i)
+        {
+            gpu.BeginTextureFrame();
+            gpu.UpdateUBO(ubo);
+            Examples_UpdateCameraUBO(ubo, r, camera, cfg);
+            Examples_NewFrame(r);
+            r->WaitForFrame();
+            if (gpu.GetTextureStreamingStats().resident > coarse.resident) break;
+        }
+        auto reflectedStats = gpu.GetTextureStreamingStats();
+        CHECK(reflectedStats.primaryReports == coarse.primaryReports);
+        CHECK(reflectedStats.secondaryReports >= coarse.secondaryReports + 2 && reflectedStats.resident > coarse.resident);
+        Examples_ResetRenderer(ctx);
+        gpu.textureStreaming = {};
+        gpu.Retire(Vector<GeometryHandle>(GLOBAL_ALLOC), Vector<TextureHandle>({ordinary, streamed}, GLOBAL_ALLOC));
+        ctx.device->WaitIdle();
+        gpu.Join();
+        CHECK(gpu.GetTextureStreamingStats().textures == 0);
+
+        // The last reflection readback can still be queued on the CPU as the logical slot is reused.
+        // A replacement with no sampled pixels must stay at the tail.
+        FTexture compressed(GLOBAL_ALLOC);
+        compressed.Initialize(RHIResourceFormat::Bc7Unorm, RHITextureDimension::E2D, 1025, 1027, 1, 11);
+        FTexture color(GLOBAL_ALLOC);
+        color.Initialize(RHIResourceFormat::R8G8B8A8Unorm, RHITextureDimension::E2D, 4, 4);
+        color.bytes.resize(color.GetSize());
+        std::vector<uint8_t> blocks(compressed.GetSize());
+        size_t blockOffset = 0;
+        for (uint32_t level = 0; level < compressed.GetNumMips(); ++level)
+        {
+            for (size_t i = 0; i < color.bytes.size(); i += 4)
+            {
+                color.bytes[i] = level ? 0 : 255;
+                color.bytes[i + 2] = level ? 255 : 0;
+                color.bytes[i + 3] = 255;
+            }
+            auto encoded = color.EncodeBC7();
+            size_t end = blockOffset + compressed.GetSubresourceSize(0, level);
+            for (; blockOffset < end; blockOffset += 16)
+                std::memcpy(blocks.data() + blockOffset, encoded.bytes.data(), 16);
+        }
+        compressed.bytes.Borrow(AssetBytes::FromOwned(std::move(blocks)));
+        auto compressedDescriptor = SerializedFromTexture(compressed);
+        auto compressedBlobs = compressed.BlobReader();
+        TextureHandle replacement;
+        CHECK(gpu.UploadMaterialTexture(compressedBlobs, compressedDescriptor, replacement) == GPUScene::Result::InProgress);
+        CHECK(replacement.index == streamed.index && replacement.version != streamed.version);
+        gpu.Join();
+        auto baseline = gpu.GetTextureStreamingStats();
+        for (int i = 0; i < 8; ++i)
+        {
+            gpu.BeginTextureFrame();
+            ctx.device->WaitIdle();
+        }
+        auto idle = gpu.GetTextureStreamingStats();
+        CHECK(idle.resident == baseline.resident && !idle.pending &&
+              idle.primaryReports == baseline.primaryReports && idle.secondaryReports == baseline.secondaryReports);
+        // An odd-sized BC7 mip exceeds one staging frame. Its final block row is partial in both axes.
+        gpu.textureStreaming.uploadMiB = 1;
+        commit(replacement);
+        r = ctx.renderer.get();
+        cfg.viewFlags = ViewFlagsBits::BaseColor;
+        r->BeginSetup();
+        auto bcScene = CreateGPUSceneRendererResources(r, &gpu);
+        RendererOutputs bc;
+        BuildRasterRenderGraph(r, &ubo, bcScene, cfg, bc, {});
+        auto bcReadback = Examples_ReadbackRGBA8(r, bc.baseColorRoughness, cfg.renderExtent);
+        r->EndSetup();
+        for (uint32_t mip : {1u, 0u})
+        {
+            gpu.textureStreaming.fixedMip = mip;
+            for (int i = 0; i < 32 && !gpu.BeginTextureFrame(true); ++i)
+            {
+                CHECK(gpu.GetTextureStreamingStats().uploaded <= (1u << 20));
+                ctx.device->WaitIdle();
+            }
+            CHECK(gpu.FixedTextureMipReady());
+            gpu.UpdateUBO(ubo);
+            Examples_UpdateCameraUBO(ubo, r, camera, cfg);
+            Examples_NewFrame(r);
+            r->WaitForFrame();
+            auto pixel = r->DerefResource(bcReadback).Get<RHIBuffer*>()->Map<uint8_t>() + 4 * (32 * 64 + 32);
+            CHECK(pixel[mip == 0 ? 0 : 2] >= 254 && pixel[mip == 0 ? 2 : 0] <= 1);
+        }
+        Examples_ResetRenderer(ctx);
+        gpu.Retire(Vector<GeometryHandle>(GLOBAL_ALLOC), Vector<TextureHandle>({replacement}, GLOBAL_ALLOC));
+        ctx.device->WaitIdle();
+        gpu.Join();
+    }
+
     void CheckProbes(ExampleVulkanContext& ctx)
     {
         GPUScene gpu(ctx.device.Get(), ctx.jobs.get(), GLOBAL_ALLOC, {});
         CheckMappedTextureUpload(gpu);
         auto box = Upload(gpu, Examples_MakeBoxMesh(1));
         gpu.Join();
+        CheckMaterialStreaming(ctx, gpu, box);
         FProbeVolume a;
         a.grid = {{-1, -1, -1}, {1, 1, 1}, {2, 2, 2}};
         a.probes.resize(8);

@@ -185,24 +185,31 @@ namespace Editor
                 name, image.GetWidth(), image.GetHeight(), image.GetDepth(), image.GetNumMips(), image.bytes.size());
             textures.push_back({std::move(name), &image, SerializedFromTexture(image)});
         };
-        for (auto& src : data.textures)
+        uploadImages.resize(data.textures.size());
+        std::vector<String> textureErrors(data.textures.size());
+        Asset::ForEachImportItem(workers, "Prepare material textures", data.textures.size(), &cancelled, [&](size_t i)
         {
+            auto& src = data.textures[i];
             if (!library)
             {
-                texture(src.name, *src.image);
-                continue;
-            }
-            bool gamma = !src.image || src.image->GetFormat() == RHIResourceFormat::R8G8B8A8Srgb;
-            if (kind != Kind::Restore && !library->RefreshTexture(src, gamma, error, catalog)) return;
-            auto asset = library->Find(src.assetID);
-            auto image = library->Texture(src.image, asset && asset->mipmaps, libraryJobs, src.assetID, nullptr, src.sourceRevision);
-            if (!image)
-            {
-                error = Format("Failed to cache texture {}.", src.name);
+                uploadImages[i] = src.image;
                 return;
             }
-            uploadImages.push_back(image);
-            texture(src.name, *image);
+            bool gamma = !src.image || src.image->GetFormat() == RHIResourceFormat::R8G8B8A8Srgb;
+            auto& diagnostic = textureErrors[i];
+            if (kind != Kind::Restore && !library->RefreshTexture(src, gamma, diagnostic, catalog)) return;
+            uploadImages[i] = library->MaterialTexture(src, libraryJobs, &diagnostic);
+            if (!uploadImages[i] && diagnostic.empty()) diagnostic = Format("Failed to cache texture {}.", src.name);
+        });
+        if (cancelled) return;
+        for (size_t i = 0; i < uploadImages.size(); ++i)
+        {
+            if (!textureErrors[i].empty())
+            {
+                error = std::move(textureErrors[i]);
+                return;
+            }
+            texture(data.textures[i].name, *uploadImages[i]);
         }
         for (auto const& volume : data.volumes)
             texture(Format("{} / {}", data.nodes[volume.node].name, volume.bakedGrid), *volume.density);
@@ -337,32 +344,40 @@ namespace Editor
         return Format("{} {} '{}'", mesh.source->curve ? "curve" : "mesh", i, data.nodes[mesh.node].name);
     }
 
+    std::pair<uint32_t, uint32_t> AssetLoad::DescriptorCounts(GPUScene& gpu) const
+    {
+        auto streaming = gpu.GetTextureStreamingStats();
+        uint32_t images = gpu.GetTexture2DPool()->GetStats().activeBindings + streaming.tailsOnly;
+        uint32_t volumes = gpu.GetTexture3DPool()->GetStats().activeBindings;
+        bool canStream = streaming.textures != 0;
+        for (size_t i = 0; i < textures.size(); ++i)
+        {
+            if (i < retainedTextures.size() && retainedTextures[i].IsValid()) continue;
+            auto const& desc = textures[i].descriptor;
+            if (desc.GetViewDimension() == RHITextureDimension::E3D) ++volumes;
+            else ++images;
+            if (i < data.textures.size() && desc.GetNumMips() > 1 && std::max(desc.GetWidth(), desc.GetHeight()) > GPUScene::kMaterialMipTailExtent)
+            {
+                ++images; // Each streamed logical tail can also own one detailed physical image.
+                canStream = true;
+            }
+        }
+        return {images + uint32_t(canStream), volumes}; // One replacement upload may be in flight.
+    }
+
     bool AssetLoad::NeedsMoreDescriptors(GPUScene& gpu) const
     {
-        auto two = gpu.GetTexture2DPool()->GetStats();
-        auto three = gpu.GetTexture3DPool()->GetStats();
-        size_t volumes = data.volumes.size(), images = textures.size() - volumes;
-        for (auto h : retainedTextures)
-            if (h.IsValid())
-                --(h.is3D ? volumes : images);
-        return two.activeBindings + images > two.capacity || three.activeBindings + volumes > three.capacity;
+        auto [images, volumes] = DescriptorCounts(gpu);
+        return images > gpu.GetTexture2DPool()->GetStats().capacity || volumes > gpu.GetTexture3DPool()->GetStats().capacity;
     }
 
     bool AssetLoad::Submit(GPUScene& gpu)
     {
         if (!reserved)
         {
-            auto grow = [&](BindlessPool* pool, size_t count)
-            {
-                if (count)
-                    pool->ReserveAfterGPUCompletion(uint32_t(pool->GetStats().activeBindings + count));
-            };
-            size_t volumes = data.volumes.size(), images = textures.size() - volumes;
-            for (auto h : retainedTextures)
-                if (h.IsValid())
-                    --(h.is3D ? volumes : images);
-            grow(gpu.GetTexture3DPool(), volumes);
-            grow(gpu.GetTexture2DPool(), images);
+            auto [images, volumes] = DescriptorCounts(gpu);
+            gpu.GetTexture2DPool()->ReserveAfterGPUCompletion(images);
+            gpu.GetTexture3DPool()->ReserveAfterGPUCompletion(volumes);
             reserved = true;
         }
         size_t bytes = 0;
@@ -382,7 +397,9 @@ namespace Editor
                 }
                 else
                 {
-                    result = gpu.Upload(&reader, t.descriptor, t.handle, t.name.c_str());
+                    result = submitted < data.textures.size()
+                        ? gpu.UploadMaterialTexture(reader, t.descriptor, t.handle, t.name.c_str())
+                        : gpu.Upload(&reader, t.descriptor, t.handle, t.name.c_str());
                     bytes += t.image->bytes.size();
                 }
             }
@@ -982,7 +999,8 @@ namespace Editor
                                                         : allFields;
             history.Commit(*scene, label, fields);
         }
-        LOG(Editor, LogInfo, "Loaded {}", load.path);
+        LOG(Editor, LogInfo, "Loaded {} ({} streamed material textures in scene)", load.path,
+            gpu.GetTextureStreamingStats().textures);
     }
 
     void Workspace::DrawLoading()

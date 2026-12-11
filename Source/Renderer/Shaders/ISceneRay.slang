@@ -1,3 +1,4 @@
+import IMaterialTexture;
 import ICommon;
 import IFlags;
 import IMath;
@@ -88,9 +89,9 @@ public bool SceneCandidateCovered(UBO globals, ByteAddressBuffer instances, Byte
     else
         uv = SceneTriangleUV(staticPages, dynamicPages, instance, primitive, bary, readUV, coverageOffset);
     if (readAlpha)
-        opacity *= gTextures2D[NonUniformResourceIndex(material.baseColorTexture)].SampleLevel(materialSampler, uv, 0).a;
+        opacity *= MaterialSampleLevel(globals, material.baseColorTexture, materialSampler, uv, 0).a;
     if (readTransmission)
-        opacity = RasterCoverageOpacity(opacity, SampleMaterialTransmission(material, uv, materialSampler));
+        opacity = RasterCoverageOpacity(opacity, SampleMaterialTransmission(globals, material, uv, materialSampler));
     if (opacity >= 1.0f)
         return true;
     float2 screenUV;

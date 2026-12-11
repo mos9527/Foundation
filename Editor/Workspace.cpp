@@ -21,6 +21,33 @@ namespace Editor
             {"Volume bounds", PSI_CLOUD, &Workspace::showVolumes},    {"Light BVH bounds", PSI_SITEMAP, &Workspace::showLightBVH},
             {"Lua gizmos", PSI_MOVE, &Workspace::showScriptGizmos},   {"Floor grid", PSI_617, &Workspace::showGrid}};
 
+        constexpr struct { const char* name; const char* button; } mipViews[] = {
+            {"Requested mip", PSI_DOWNLOAD_ALT "##requestedMip"},
+            {"Finest resident mip", PSI_SIGNAL "##residentMip"},
+            {"Missing detail", PSI_WARNING_SIGN "##missingDetail"},
+        };
+
+        bool MipViewButtons(CameraView& view)
+        {
+            const float side = ImGui::GetFrameHeight();
+            bool changed = false;
+            for (uint32_t i = 0; i < std::size(mipViews); ++i)
+            {
+                if (i)
+                    ImGui::SameLine(0, UI::Pixels(1));
+                const bool selected = view.display == Display::TextureLOD && view.ubo.textureMipDebug == i;
+                if (UI::ToolbarTab(mipViews[i].button, selected, {side, side}) && !selected)
+                {
+                    view.SetDisplay(Display::TextureLOD);
+                    view.ubo.textureMipDebug = i;
+                    view.reset = true;
+                    changed = true;
+                }
+                ImGui::SetItemTooltip("Texture LOD / %s", mipViews[i].name);
+            }
+            return changed;
+        }
+
         void OverlayMenu(Workspace& workspace)
         {
             for (auto const& overlay : overlays)
@@ -1076,10 +1103,12 @@ namespace Editor
         const float minWidth = ImGui::CalcTextSize(title.c_str()).x + 3 * (side + gap) +
                                2 * ImGui::GetStyle().FramePadding.x;
         const float probeWidth = 3 * side + 2 * UI::Pixels(1);
-        const bool compactProbes = width < minWidth + probeWidth + gap;
+        const float mipWidth = std::size(mipViews) * side + (std::size(mipViews) - 1) * UI::Pixels(1);
+        const bool compactProbes = width < minWidth + mipWidth + probeWidth + 2 * gap;
         const float renderTools = gameViewport ? pickerWidth + renderWidth + 2 * gap
                                                : (compactProbes ? side : probeWidth) + gap;
-        const float compactWidth = minWidth + renderTools;
+        const float toolbarTail = mipWidth + gap + renderTools;
+        const float compactWidth = minWidth + toolbarTail;
         bool rayQueries = device->GetCapabilities().raytracingInline;
         const bool renderPreview = still && renderCamera == i;
         if (renderPreview)
@@ -1102,6 +1131,9 @@ namespace Editor
                 UI::Property("Debug view");
                 if (DisplayCombo(v))
                     selectedPass = -1;
+                UI::Property("Mip visualization");
+                if (MipViewButtons(v))
+                    selectedPass = -1;
                 if (!gameViewport)
                     OverlayMenu(*this);
                 if (gameViewport)
@@ -1121,18 +1153,20 @@ namespace Editor
                 Focus(i);
             ImGui::SameLine();
             ImGui::SetNextItemWidth(
-                std::clamp(ImGui::GetContentRegionAvail().x - 4 * (side + gap) - renderTools, side, UI::Pixels(140)));
+                std::clamp(ImGui::GetContentRegionAvail().x - 4 * (side + gap) - toolbarTail, side, UI::Pixels(140)));
             if (SceneCameraCombo(v, *scene))
                 Focus(i);
             ImGui::SameLine();
-            bool changed = ShadingRow(v, true, rayQueries, side + gap + renderTools);
+            bool changed = ShadingRow(v, true, rayQueries, side + gap + toolbarTail);
             ImGui::SameLine();
             auto divider = ImGui::GetCursorScreenPos();
             divider.x -= gap * .5f;
             ImGui::GetWindowDrawList()->AddLine({divider.x, divider.y + UI::Pixels(2)},
                                                 {divider.x, divider.y + side - UI::Pixels(2)},
                                                 ImGui::GetColorU32(ImGuiCol_Separator));
-            changed |= ShadingRow(v, false, rayQueries, renderTools);
+            changed |= ShadingRow(v, false, rayQueries, toolbarTail);
+            ImGui::SameLine();
+            changed |= MipViewButtons(v);
             if (changed)
             {
                 Focus(i);
@@ -1544,7 +1578,9 @@ namespace Editor
         const auto samples = v.ubo.accumulatedFrames;
         const bool tracing = v.pipeline == Pipeline::Progressive;
         const bool compact = tracing && samples && width < UI::Pixels(265);
-        if (!compact)
+        if (!compact && v.display == Display::TextureLOD && v.ubo.textureMipDebug < std::size(mipViews))
+            ImGui::TextDisabled("  Texture LOD / %s     %u x %u", mipViews[v.ubo.textureMipDebug].name, size.x, size.y);
+        else if (!compact)
             ImGui::TextDisabled("  %s     %u x %u",
                                 v.pipeline == Pipeline::Raster && v.display == Display::Normals
                                     ? "GBuffer 1"

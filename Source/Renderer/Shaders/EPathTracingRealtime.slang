@@ -87,35 +87,35 @@ void ComputeMain(uint3 tid : SV_DispatchThreadID)
 }
 #endif
 
-void SampleMaterials(GSMaterial material, float2 uv, float2 uvDX, float2 uvDY,
+void SampleMaterials(uint channel, GSMaterial material, float2 uv, float2 uvDX, float2 uvDY,
                           out float4 baseColor, out float4 normalTBN,
                           out float4 pbrMetalRough, out float4 emissive, out float transmission)
 {
     baseColor = material.baseColorFactor;
     if (material.baseColorTexture != ~0u)
-        baseColor *= SampleMaterialTexture(material.baseColorTexture, uv, uvDX, uvDY);
+        baseColor *= SampleMaterialTexture(material.baseColorTexture, uv, uvDX, uvDY, channel);
     if ((globalParams.dbgMaterialFlags & uint32_t(MaterialFlagsBits.DbgWhiteBaseColor)) != 0u)
         baseColor = float4(1.0f, 1.0f, 1.0f, baseColor.a);
 
     normalTBN = float4(0.0f, 0.0f, 1.0f, 0.0f);
     if (material.normalTexture != ~0u)
     {
-        float2 xy = (SampleMaterialTexture(material.normalTexture, uv, uvDX, uvDY).xy * 2.0f - 1.0f)
+        float2 xy = (SampleMaterialTexture(material.normalTexture, uv, uvDX, uvDY, channel).xy * 2.0f - 1.0f)
                   * material.normalScale;
         normalTBN.xyz = float3(xy, sqrt(saturate(1.0f - dot(xy, xy))));
     }
 
     pbrMetalRough = float4(1.0f, material.roughnessFactor, material.metallicFactor, 1.0f);
     if (material.metallicRoughnessTexture != ~0u)
-        pbrMetalRough *= SampleMaterialTexture(material.metallicRoughnessTexture, uv, uvDX, uvDY);
+        pbrMetalRough *= SampleMaterialTexture(material.metallicRoughnessTexture, uv, uvDX, uvDY, channel);
 
     emissive = float4(material.emissiveFactor, 0.0f);
     if (material.emissiveTexture != ~0u)
-        emissive *= SampleMaterialTexture(material.emissiveTexture, uv, uvDX, uvDY);
+        emissive *= SampleMaterialTexture(material.emissiveTexture, uv, uvDX, uvDY, channel);
 
     transmission = material.transmissionFactor;
     if (material.transmissionTexture != ~0u)
-        transmission *= SampleMaterialTexture(material.transmissionTexture, uv, uvDX, uvDY).r;
+        transmission *= SampleMaterialTexture(material.transmissionTexture, uv, uvDX, uvDY, channel).r;
 
     if ((globalParams.dbgMaterialFlags & uint32_t(MaterialFlagsBits.DbgDiffuseOnly)) != 0u)
     {
@@ -125,14 +125,14 @@ void SampleMaterials(GSMaterial material, float2 uv, float2 uvDX, float2 uvDY,
     }
 }
 
-IMaterial MakeMaterial(HitPayload payload, inout HitState hit, float3 view, out float3 wo,
+IMaterial MakeMaterial(uint channel, HitPayload payload, inout HitState hit, float3 view, out float3 wo,
                        out DenoiserMaterialGuide guide, out float3 sharcMaterialDemodulation, out float sharcRoughness)
 {
     float4 baseColor4, normalTBN, pbrMetalRough, emissive4;
     float transmission;
     GSInstance inst = LoadSceneInstance(payload.instance);
     GSMaterial material = LoadMaterial(inst.materialIndex);
-    SampleMaterials(material, hit.uv, hit.uvDX, hit.uvDY,
+    SampleMaterials(channel, material, hit.uv, hit.uvDX, hit.uvDY,
                              baseColor4, normalTBN, pbrMetalRough, emissive4, transmission);
     // Use the actual material roughness even in NoSHARC variants, before any cache-update clamp.
     guide.albedoMetallic = float4(baseColor4.xyz, saturate(pbrMetalRough.z));
@@ -173,13 +173,8 @@ float3 VisualizeTextureLOD(HitPayload payload, float2 uvDX, float2 uvDY)
     if (material.baseColorTexture == ~0u)
         return float3(0.0f);
 
-    if ((kCompileOptions & uint32_t(PTCompileOptionsBits.ForceTextureLOD0)) != 0u)
-        return VisualizeApproximateMipLevel(0.0f);
-
-    uint width, height;
-    gTextures2D[NonUniformResourceIndex(material.baseColorTexture)].GetDimensions(width, height);
-    float mipLevel = ApproximateMipLevelFromUVGradient(uvDX, uvDY, width, height);
-    return VisualizeApproximateMipLevel(mipLevel);
+    return MaterialMipColor(globalParams, material.baseColorTexture, uvDX, uvDY,
+                            (kCompileOptions & uint32_t(PTCompileOptionsBits.ForceTextureLOD0)) != 0);
 }
 
 #if SHARC_QUERY || SHARC_UPDATE
@@ -405,7 +400,7 @@ void PathTrace<S : ISampler>(uint2 pix, inout S rng)
         float3 sharcMaterialDemodulation;
         float sharcRoughness;
         IMaterial material = MakeMaterial(
-            hit.raw, hitState, view, wo, materialGuide, sharcMaterialDemodulation, sharcRoughness);
+            MaterialFeedbackChannel(globalParams, pix, bounce == 0), hit.raw, hitState, view, wo, materialGuide, sharcMaterialDemodulation, sharcRoughness);
 
 #if !SHARC_UPDATE
         if (hasAnyDebugView && bounce == 0)

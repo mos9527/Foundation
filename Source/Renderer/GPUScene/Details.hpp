@@ -6,6 +6,8 @@
 #include <Renderer/GPUScene.hpp>
 #include <Renderer/LightBVH.hpp>
 #include <thread>
+#include <map>
+#include <optional>
 #include "GPUSceneBuffer.hpp"
 
 template <typename T>
@@ -222,6 +224,59 @@ struct GPUScene::Details
         bool initialized{false};
         RHITextureDesc textureDesc{};
     };
+    struct StreamTexture
+    {
+        FBlobDeserializer blobs;
+        FSerializedTexture source;
+        uint32_t generation, tail, first, physical, wanted;
+        uint32_t lastPrimary{}, lastSecondary{}, secondaryHits{};
+        size_t tailBytes{}, detailBytes{};
+        std::array<size_t, 32> allocationBytes{};
+        uint32_t retryFrame{}, primaryMip{}, secondaryMip{};
+        bool tailVisible{};
+    };
+    struct MipUpload
+    {
+        uint32_t logical, generation, physical, first, mip, row{};
+        size_t completion{}, bytes{};
+        bool finished{}, cancelled{};
+    };
+    struct TextureFrame
+    {
+        RHIDeviceScopedHandle<RHIBuffer> buffer, host;
+        Vector<uint32_t> generations{GLOBAL_ALLOC};
+        UniquePtr<ImmediateContext> publish, readback;
+        RHIDeviceScopedHandle<RHIDeviceSemaphore> timeline;
+        size_t sequence{};
+        size_t checkpoint{};
+        uint32_t serial{}, count{};
+        bool feedback{};
+    };
+    std::map<uint32_t, StreamTexture> streams;
+    struct RetiredImage { uint32_t physical; size_t bytes, checkpoint; };
+    Vector<RetiredImage> retiredImages{GLOBAL_ALLOC};
+    std::optional<MipUpload> mipUpload;
+    UniquePtr<GPUSceneBuffers::Retirement> textureRetirement;
+    UniquePtr<ImmediateUpload> mipStaging;
+    struct RetiredStaging { UniquePtr<ImmediateUpload> staging; size_t checkpoint; };
+    Vector<RetiredStaging> retiredMipStaging{GLOBAL_ALLOC};
+    TextureFrame textureFrames[4];
+    int currentTextureFrame{-1};
+    uint32_t textureSerial{}, feedbackCycle{};
+    bool fixedSnapshot{}, streamDirty{}, previousFixed{};
+    uint32_t firstAutoFrame{};
+    uint32_t lastFixedMip{}, lastBudget{};
+    TextureStreamingStats streamStats{};
+    void DropStream(uint32_t id);
+    void ReadFeedback(TextureFrame& frame);
+    void SubmitFeedbackReadback(TextureFrame& frame);
+    void PublishTextureFrame(TextureFrame& frame, bool newTails);
+    void RetireDetail(uint32_t id, StreamTexture& texture);
+    bool StartMipUpload(bool fixed);
+    void PumpMipUpload(bool fixed);
+    TextureStreamingStats TextureStats() const;
+    bool FixedMipReady() const;
+    bool TickTextures(bool fixed);
     Vector<Texture> mTexture2DSlots;
     Vector<Texture> mTexture3DSlots;
     [[nodiscard]] Vector<Texture>& TextureSlots(bool is3D) { return is3D ? mTexture3DSlots : mTexture2DSlots; }

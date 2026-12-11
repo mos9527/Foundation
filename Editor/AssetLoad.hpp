@@ -89,6 +89,7 @@ namespace Editor
         String ResourceName(size_t index) const;
         void GeneratePrimitive();
         void Prepare(bool meshShaders, JobSystem* workers);
+        std::pair<uint32_t, uint32_t> DescriptorCounts(GPUScene& gpu) const;
         bool NeedsMoreDescriptors(GPUScene& gpu) const;
         bool Submit(GPUScene& gpu);
         void Discard(GPUScene& gpu);

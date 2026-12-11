@@ -126,6 +126,11 @@ namespace Foundation::RHI
         vk::raii::Device mDevice{nullptr};
 
         VmaAllocator mVkAllocator{nullptr};
+        mutable Mutex mMemoryDistributionMutex;
+        mutable RHIMemoryDistribution mMemoryDistribution{};
+        friend class VulkanTexture;
+        friend class VulkanBuffer;
+        void AdjustAllocationBytes(RHIMemoryCategory category, ptrdiff_t delta) const;
         // Device Object storage
         // Lifetimes and handle dereferencing are managed by the device.
         RHIObjectPool<> mStorage;
@@ -192,6 +197,8 @@ namespace Foundation::RHI
         void DestroyBuffer(Handle handle) override;
 
         RHIDeviceScopedHandle<RHITexture> CreateTexture(RHITextureDesc const& desc) override;
+        RHIDeviceScopedHandle<RHITexture> TryCreateTexture(RHITextureDesc const& desc, size_t limit,
+                                                          size_t& requiredBytes) override;
         RHITexture* GetTexture(Handle handle) const override;
         void DestroyTexture(Handle handle) override;
 
@@ -242,6 +249,7 @@ namespace Foundation::RHI
 
         void QueryBudget(RHIDeviceHeapType heapType, size_t& used, size_t& budget) const override;
         void QueryAllocationStats(size_t& blockBytes, size_t& allocationBytes) const override;
+        RHIMemoryDistribution QueryMemoryDistribution() const override;
         void QueryMemoryStats(RHIDeviceMemoryStats& outStats) const override;
         String QueryDeviceString() const override;
 

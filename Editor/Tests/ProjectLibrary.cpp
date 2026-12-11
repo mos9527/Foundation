@@ -458,6 +458,26 @@ int main(int argc, char** argv)
     CHECK(scene.meshes.size() == 1 && scene.textures.size() == 1);
     CHECK(scene.environmentMap && !scene.environmentAsset.empty());
     auto asset = *library->Find(scene.textures[0].assetID);
+    CHECK(asset.mipmaps); // New external textures generate mips by default.
+    auto metadata = fs::u8path(library->Source(asset).c_str());
+    metadata += ".meta";
+    std::ofstream(metadata) << "id " << asset.id.c_str() << "\nmipmaps 0\n";
+    CHECK_MSG(library->Scan(error), "{}", error);
+    CHECK(library->Find(asset.id)->mipmaps);
+    JobSystem textureJobs(JobSystemDesc{.workerCount = 1, .allocator = GLOBAL_ALLOC, .name = "Mip regression"});
+    auto cold = library->MaterialTexture(scene.textures[0], &textureJobs, &error);
+    CHECK_MSG(cold && error.empty(), "{}", error);
+    CHECK(cold->GetNumMips() == 8 && cold->GetFormat() == RHIResourceFormat::Bc7Srgb && cold->bytes.Backing());
+    auto embedded = scene.textures[0];
+    embedded.assetID.clear();
+    embedded.sourceRevision.clear();
+    auto inlineProduct = library->MaterialTexture(embedded, &textureJobs, &error);
+    CHECK(inlineProduct && inlineProduct->GetNumMips() == 8 && inlineProduct->bytes.Backing());
+    CHECK(library->SetMipmaps(asset, false, error) && library->Scan(error));
+    CHECK(!library->Find(asset.id)->mipmaps);
+    auto baseOnly = library->MaterialTexture(scene.textures[0], nullptr, &error);
+    CHECK(baseOnly && baseOnly->GetNumMips() == 1);
+    CHECK(library->SetMipmaps(asset, true, error));
     auto oldRevision = scene.textures[0].sourceRevision;
     auto geometry = library->Geometry(*scene.meshes[0].source, {.rigid = true});
     CHECK(!geometry.empty());
@@ -569,12 +589,13 @@ int main(int argc, char** argv)
     CHECK(reopened.textures[0].part == packed.textures[0].part && reopened.textures[0].image->bytes[0] == 42);
     CHECK_MSG(library->CookAssets(error), "{}", error);
     for (auto extension : {".mesh", ".bc7", ".lighting"})
-        CHECK(std::ranges::any_of(fs::directory_iterator(output / "PCVK-v2"),
+        CHECK(std::ranges::any_of(fs::directory_iterator(output / "PCVK-v3"),
                                   [&](auto& file) { return file.path().extension() == extension; }));
     fs::rename(root / "Art", root / "Hidden sources");
     SceneData player;
     CHECK(LoadCookedScene(cooked.c_str(), player, error) && player.meshes[0].assetID.empty() &&
-          player.textures[0].image->GetFormat() == RHIResourceFormat::Bc7Srgb);
+          player.textures[0].image->GetFormat() == RHIResourceFormat::Bc7Srgb &&
+          player.textures[0].image->GetNumMips() == 8);
     auto placed = ProjectLibrary::Text(root / "Placed.fscn");
     SceneData standalone;
     CHECK_MSG(LoadCookedScene(placed.c_str(), standalone, error), "{}", error);

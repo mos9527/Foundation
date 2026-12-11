@@ -126,6 +126,26 @@ public:
     
     Result Upload(FBlobDeserializer* blobs, FSerializedTexture const& source, TextureHandle& outTexture,
                   const char* debugName = nullptr, bool pinned = false);
+    static constexpr uint32_t kMaterialMipTailExtent = 64;
+    // Register an owned, randomly readable material mip chain. Other textures use ordinary upload.
+    Result UploadMaterialTexture(FBlobDeserializer& blobs, FSerializedTexture const& source,
+                                 TextureHandle& handle, const char* name = nullptr);
+    struct TextureStreamingSettings
+    {
+        uint32_t budgetMiB{1024}, uploadMiB{8}, fixedMip{};
+        int detailBias{};
+        bool fixed{}, feedback{true};
+    } textureStreaming;
+    struct TextureStreamingStats
+    {
+        size_t resident{}, pending{}, retiring{}, uploaded{};
+        uint32_t textures{}, tailsOnly{}, feedbackFrames{}, primaryReports{}, secondaryReports{};
+        bool waitingForFixedMip{};
+    };
+    TextureStreamingStats GetTextureStreamingStats() const;
+    // Call once between scene frames, after submitting all previous views. Fixed mode returns false until the selected mip is ready.
+    bool BeginTextureFrame(bool requireFixed = false);
+    [[nodiscard]] bool FixedTextureMipReady() const;
     Result Upload(FTexture const& source, TextureHandle& outTexture, const char* debugName = nullptr,
                   bool pinned = false);
     // Stage a validated CPU asset. EndScene publishes the referenced handles as one paged snapshot.

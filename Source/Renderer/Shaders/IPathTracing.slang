@@ -1,3 +1,4 @@
+import IMaterialTexture;
 import IGPUScene;
 import IBindless;
 import ITables;
@@ -213,11 +214,11 @@ void ApplyRayConeAnisotropy(inout HitState hit, GSInstance inst,
     hit.uvDY = (1.0f - u - v) * u0 + u * u1 + v * u2 - hit.uv;
 }
 
-float4 SampleMaterialTexture(uint textureIndex, float2 uv, float2 uvDX, float2 uvDY)
+float4 SampleMaterialTexture(uint textureIndex, float2 uv, float2 uvDX, float2 uvDY, uint channel)
 {
     if ((kCompileOptions & uint32_t(PTCompileOptionsBits.ForceTextureLOD0)) != 0)
-        return gTextures2D[NonUniformResourceIndex(textureIndex)].SampleLevel(gTexSampler, uv, 0);
-    return gTextures2D[NonUniformResourceIndex(textureIndex)].SampleGrad(gTexSampler, uv, uvDX, uvDY);
+        return MaterialSampleLevel(globalParams, textureIndex, gTexSampler, uv, 0, channel);
+    return MaterialSampleGrad(globalParams, textureIndex, gTexSampler, uv, uvDX, uvDY, channel);
 }
 
 HitState GetHitState(ByteAddressBuffer prims, uint meshOffset, uint primitive, float2 bary, GSInstance inst,
@@ -826,16 +827,13 @@ float3 EvaluateClusterEmission(uint instanceIndex, float2 uv, float3 wo)
     GSMaterial material = LoadMaterial(inst.materialIndex);
     float3 emission = material.emissiveFactor;
     if (material.emissiveTexture != ~0u)
-        emission *= gTextures2D[NonUniformResourceIndex(material.emissiveTexture)]
-            .SampleLevel(gTexSampler, uv, 0.0f).rgb;
+        emission *= MaterialSampleLevel(globalParams, material.emissiveTexture, gTexSampler, uv, 0.0f).rgb;
     float clearcoat = material.clearcoatFactor;
     if (material.clearcoatTexture != ~0u)
-        clearcoat *= gTextures2D[NonUniformResourceIndex(material.clearcoatTexture)]
-            .SampleLevel(gTexSampler, uv, 0.0f).r;
+        clearcoat *= MaterialSampleLevel(globalParams, material.clearcoatTexture, gTexSampler, uv, 0.0f).r;
     float clearcoatRoughness = material.clearcoatRoughnessFactor;
     if (material.clearcoatRoughnessTexture != ~0u)
-        clearcoatRoughness *= gTextures2D[NonUniformResourceIndex(material.clearcoatRoughnessTexture)]
-            .SampleLevel(gTexSampler, uv, 0.0f).g;
+        clearcoatRoughness *= MaterialSampleLevel(globalParams, material.clearcoatRoughnessTexture, gTexSampler, uv, 0.0f).g;
     return emission * CoatEscape(saturate(clearcoat), saturate(clearcoatRoughness), wo,
                                  globalParams.ggxLutEIndex, globalParams.ggxLutEavgIndex,
                                  globalParams.energyCompensation != 0u);
@@ -1364,7 +1362,8 @@ bool EvaluateOpacityAlphaTest<S : ISampler>(uint instance, uint primitive, float
     if (material.baseColorTexture != ~0u)
     {
         float2 uv = GetHitUV(inst.resourceOffset, primitive, bary, inst);
-        opacity *= gTextures2D[NonUniformResourceIndex(material.baseColorTexture)].SampleLevel(gTexSampler, uv, 0).a;
+        opacity *= MaterialSampleLevel(globalParams, material.baseColorTexture, gTexSampler, uv, 0,
+            cameraRay ? MaterialFeedbackChannel(globalParams, pixel, true) : 3).a;
     }
     if (opacity >= 1.0f) return false;
     if (opacity <= 0.0f) return true;

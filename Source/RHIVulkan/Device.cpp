@@ -414,6 +414,18 @@ void VulkanDevice::QueryAllocationStats(size_t& blockBytes, size_t& allocationBy
     }
 }
 
+void VulkanDevice::AdjustAllocationBytes(RHIMemoryCategory category, ptrdiff_t delta) const
+{
+    std::lock_guard lock(mMemoryDistributionMutex);
+    mMemoryDistribution[size_t(category)] += delta;
+}
+
+RHIMemoryDistribution VulkanDevice::QueryMemoryDistribution() const
+{
+    std::lock_guard lock(mMemoryDistributionMutex);
+    return mMemoryDistribution;
+}
+
 void VulkanDevice::QueryMemoryStats(RHIDeviceMemoryStats& outStats) const
 {
     outStats.heaps.clear();
@@ -848,6 +860,15 @@ void VulkanDevice::DestroyBuffer(Handle handle) { mStorage.DestroyObject(handle)
 RHIDeviceScopedHandle<RHITexture> VulkanDevice::CreateTexture(RHITextureDesc const& desc)
 {
     return {this, mStorage.CreateObject<VulkanTexture>(*this, desc)};
+}
+
+RHIDeviceScopedHandle<RHITexture> VulkanDevice::TryCreateTexture(RHITextureDesc const& desc, size_t limit,
+                                                                size_t& requiredBytes)
+{
+    RHIDeviceScopedHandle<RHITexture> result{this, mStorage.CreateObject<VulkanTexture>(*this, desc, limit, &requiredBytes)};
+    if (!*result.Get<VulkanTexture>()->GetVkImage())
+        result.Reset();
+    return result;
 }
 
 RHITexture* VulkanDevice::GetTexture(Handle handle) const { return mStorage.GetObjectPtr<RHITexture>(handle); }

@@ -234,7 +234,6 @@ namespace Editor
         }
         if (resize)
             Swapchain();
-        AdvanceProbes();
         auto status = composite->BeginExecute(presenter.get());
         if (!RHISwapchainResultMayPresent(status))
         {
@@ -298,6 +297,13 @@ namespace Editor
         if (!library && loads.empty())
             DrawProjectChooser();
         DrawLoading();
+        const bool fixedTextures = still || requestProbeBake || probeBake.Active() ||
+            (game && game->view.visible && game->view.pipeline == Pipeline::Progressive) ||
+            std::any_of(views.begin(), views.end(), [](auto const& entry)
+                        { return entry.second.visible && entry.second.pipeline == Pipeline::Progressive; });
+        bool texturesReady = loadingOnly || scene->gpu->BeginTextureFrame(fixedTextures);
+        if (texturesReady)
+            AdvanceProbes();
         bool changedPose = !loadingOnly && (game ? game->session.needsPublish : dirty);
         if (changedPose)
         {
@@ -346,13 +352,14 @@ namespace Editor
         bool const repeatPlayPose = game && !game->session.paused && !changedPose &&
             game->publishedTick == game->session.ticks;
         // The live inspector can request a different graph after the viewport has drawn its UI.
-        if (game && game->view.visible && !game->view.rebuild)
+        if (game && game->view.visible && !game->view.rebuild &&
+            (texturesReady || game->view.pipeline != Pipeline::Progressive))
             game->view.Render(*scene, nullptr, {}, repeatPlayPose);
         if (!GameTab() && !loadingOnly)
             selection.BuildInstanceMask(scene->instanceNodes, selectionMask);
         for (auto& [id, v] : views)
         {
-            if (!v.visible || v.rebuild)
+            if (!v.visible || v.rebuild || (!texturesReady && v.pipeline == Pipeline::Progressive))
             {
                 v.traceTimer.Pause();
                 continue;
@@ -374,7 +381,7 @@ namespace Editor
         if (present != RHISwapchainResult::Success || status == RHISwapchainResult::Suboptimal)
             resize = true;
         // The pane presents the last completed sample batch and its matching count before advancing.
-        if (!loadingOnly)
+        if (!loadingOnly && texturesReady)
             AdvanceImageRender();
     }
     void Workspace::Shutdown()

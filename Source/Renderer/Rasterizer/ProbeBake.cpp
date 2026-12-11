@@ -822,6 +822,11 @@ bool ProbeBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& cac
 {
     Cancel();
     error.clear();
+    if (!scene.FixedTextureMipReady())
+    {
+        error = "The selected material mip must finish streaming before the probe bake can begin.";
+        return false;
+    }
     uint32_t count = scene.GetInstanceCount();
     if (!device.Get()->GetCapabilities().raytracingInline || !scene.GetTLAS())
     {

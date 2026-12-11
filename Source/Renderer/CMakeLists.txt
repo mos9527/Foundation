@@ -53,6 +53,7 @@ add_library(Foundation_GPUScene STATIC
     GPUScene/Probes.cpp
     GPUScene/Geometry.cpp
     GPUScene/Textures.cpp
+    GPUScene/TextureStreaming.cpp
     GPUScene/Uploads.cpp
     GPUScene/Dynamic.cpp
     GPUScene/AccelerationStructures.cpp

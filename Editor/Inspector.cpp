@@ -863,8 +863,38 @@ namespace Editor
                 ImGui::TextWrapped("RELAX requires a build with FOUNDATION_WITH_NRD enabled.");
 #endif
             }
-            if (sections.Show("Textures", "mip filtering trilinear force mip zero LOD", false))
+            if (sections.Show("Textures", "streaming resident budget preset upload feedback detail bias fixed residency "
+                                          "mip filtering anisotropy trilinear force mip zero LOD", false))
             {
+                auto& gpu = *w.scene->gpu;
+                auto& streaming = gpu.textureStreaming;
+                auto stats = gpu.GetTextureStreamingStats();
+                ImGui::BeginDisabled(w.probeBake.Active() || (w.still && w.still->ubo.accumulatedFrames && !stats.waitingForFixedMip));
+                static constexpr uint32_t budgets[] = {128, 256, 512};
+                int preset = -1;
+                for (int i = 0; i < IM_ARRAYSIZE(budgets); ++i)
+                    if (streaming.budgetMiB == budgets[i])
+                        preset = i;
+                if (UI::ModeButtons("Resident budget preset", preset, {"Low 128 MiB", "Mid 256 MiB", "High 512 MiB"}))
+                    streaming.budgetMiB = budgets[preset];
+                UIntProperty("Resident budget (MiB)", streaming.budgetMiB, 1, 8192);
+                UIntProperty("Upload per frame (MiB)", streaming.uploadMiB, 1, 64);
+                ImGui::Checkbox("Sampler feedback", &streaming.feedback);
+                ImGui::SliderInt("Texture detail bias", &streaming.detailBias, -4, 4, "%d mips");
+                bool changed = ImGui::Checkbox("Fixed residency", &streaming.fixed);
+                changed |= UIntProperty("Fixed source mip", streaming.fixedMip, 0, 15);
+                if (changed)
+                    for (auto& [id, view] : w.views) view.reset = true;
+                ImGui::EndDisabled();
+                constexpr double mib = 1048576.0;
+                ImGui::Text("%u streamed textures, %.1f / %u MiB resident", stats.textures,
+                            stats.resident / mib, streaming.budgetMiB);
+                ImGui::Text("Pending %.1f, retiring %.1f, uploaded %.1f MiB", stats.pending / mib,
+                            stats.retiring / mib, stats.uploaded / mib);
+                if (stats.waitingForFixedMip)
+                    ImGui::TextWrapped("Waiting for fixed mip %u. If it exceeds the budget, select a coarser mip or raise the budget.",
+                                       streaming.fixedMip);
+                ImGui::Separator();
                 v.rebuild |= ImGui::Checkbox("Anisotropic filtering", &cfg.textureAnisoEnable);
                 ImGui::BeginDisabled(!cfg.textureAnisoEnable);
                 v.rebuild |= FloatProperty("Anisotropy", cfg.textureAnisoLevel, 1, 16, "%.0f");

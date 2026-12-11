@@ -93,6 +93,7 @@ GPUScene::Result GPUScene::Details::Upload(FBlobDeserializer* blobs, FSerialized
                           slots[outTextureIndex.index].version == outTextureIndex.version,
                       "Upload in-place update on a stale texture handle (slot {}, version {})", outTextureIndex.index,
                       outTextureIndex.version);
+            if (!is3D) DropStream(outTextureIndex.index);
             slots[outTextureIndex.index].pinned = pinned;
             slots[outTextureIndex.index].resident = false; // re-upload: not Ready until the drain completes
             pool.Update(outTextureIndex.index, std::move(texture), std::move(view));
@@ -120,11 +121,11 @@ GPUScene::Result GPUScene::Details::Upload(FTexture const& source, TextureHandle
 
 GPUScene::Result GPUScene::Details::Query(TextureHandle texture) const
 {
+    std::lock_guard<Mutex> lock(mUploadStateMutex);
     Vector<Texture> const& slots = TextureSlots(texture.is3D);
     if (!texture.IsValid() || texture.index >= slots.size() || !slots[texture.index].live ||
         slots[texture.index].version != texture.version)
         return Result::InvalidHandle;
-    std::lock_guard<Mutex> lock(mUploadStateMutex);
     return slots[texture.index].resident ? Result::Ready : Result::InProgress;
 }
 
@@ -182,6 +183,7 @@ void GPUScene::Details::FreeTextureSlot(bool is3D, uint32_t slot)
     Texture& s = slots[slot];
     if (!s.live)
         return;
+    if (!is3D) DropStream(slot);
     TexturePool(is3D).Free(slot); // releases the bindless binding + owned resource
     uint32_t const encoded = slot | (is3D ? 0x80000000u : 0u);
     for (size_t i = 0; i < mDynamicTextures.size(); ++i)
