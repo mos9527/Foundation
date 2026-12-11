@@ -4,6 +4,7 @@
 #include <limits>
 #include <memory>
 #include <istream>
+#include <utility>
 
 namespace Foundation::Core {
 
