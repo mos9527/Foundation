@@ -646,7 +646,8 @@ void PathTrace<S : ISampler>(uint2 pix, uint subSample, inout S rng)
         beta = localBeta * sample.f * AbsCosTheta(sample.wi) / sample.pdf;
         if (bounce == 0u)
             firstBounceCategory = sampleCategory;
-        lastSamplePDF = sample.pdf;
+        // A delta event has no competing light-sampling density.
+        lastSamplePDF = IsSpecular(sample.flags) ? 0.0f : sample.pdf;
         if (IsTransmission(sample.flags))
             etaScale *= sample.eta * sample.eta;
         if (!ContinueAfterRussianRoulette(beta, etaScale, bounce, rng))

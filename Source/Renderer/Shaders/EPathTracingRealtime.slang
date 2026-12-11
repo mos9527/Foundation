@@ -188,6 +188,7 @@ SharcHitData MakeSharcHitData(HitState hit, float3 materialDemodulation)
     data.positionWorld = hit.position;
     data.normalWorld = hit.geometryNormal;
     data.materialDemodulation = materialDemodulation;
+    data.emissive = float3(0.0f);
     return data;
 }
 #endif
@@ -469,16 +470,25 @@ void PathTrace<S : ISampler>(uint2 pix, inout S rng)
 #endif
         }
 
+        // Emission belongs to this surface hit. Evaluate it with the incoming segment's MIS weight.
+        PathRadiance hitEmission = PathRadiance();
+        if (!AddEmissiveClusterHitEmission(hit.raw, hitState, ray.Direction, beta, bounce,
+                                           firstBounceCategory, lastSamplePDF, lastLightCtx, hitEmission))
+            AddSurfaceEmissive(material, wo, beta, bounce, firstBounceCategory, hitEmission);
+
 #if !SHARC_UPDATE
+        radiance.diffuse += hitEmission.diffuse;
+        radiance.specular += hitEmission.specular;
 #if SHARC_QUERY
         if (bounce == 0 &&
             (globalParams.dbgViewFlags & uint32_t(ViewFlagsBits.SHARCRadiance)) != 0u)
         {
             SharcHitData sharcHit = MakeSharcHitData(hitState, sharcMaterialDemodulation);
-            float3 cachedRadiance = float3(0.0f);
-            SharcGetCachedRadiance(sharcParameters, sharcHit, cachedRadiance, false);
+            float3 cachedRadiance;
+            if (!SharcGetCachedRadiance(sharcParameters, sharcHit, cachedRadiance, false))
+                cachedRadiance = float3(0.0f);
             WritePrimaryInstanceID(pix, hit.raw.instance);
-            diffuse[pix] = float4(cachedRadiance, 1.0f);
+            diffuse[pix] = float4(cachedRadiance + hitEmission.diffuse + hitEmission.specular, 1.0f);
             specular[pix] = float4(0.0f);
             depth[pix] = WorldToNDCDepth(hitState.position);
             return;
@@ -520,31 +530,22 @@ void PathTrace<S : ISampler>(uint2 pix, inout S rng)
         }
 #endif
 
-        LightSampleContext previousLightCtx = lastLightCtx;
         LightSampleContext currentLightCtx =
             LightSampleContext(hitState.position, hitState.normal, !bsdf.HasTransmission());
+        lastLightCtx = currentLightCtx;
 #if SHARC_UPDATE
         PathRadiance localRadiance = PathRadiance();
-        if (!AddEmissiveClusterHitEmission(hit.raw, hitState, ray.Direction, float3(1.0f),
-                                           0u, AOVCategory::Undefined, lastSamplePDF,
-                                           previousLightCtx, localRadiance))
-            AddSurfaceEmissive(
-                material, wo, float3(1.0f), 0u, AOVCategory::Undefined, localRadiance);
-        lastLightCtx = currentLightCtx;
         if (!bsdf.IsDirac())
             AddLocalDirectLighting(hitState, bsdf, wo, float3(1.0f),
                                    0u, AOVCategory::Undefined, rng, currentLightCtx, localRadiance);
         SharcHitData sharcHit = MakeSharcHitData(hitState, sharcMaterialDemodulation);
+        // SHaRC propagates emission to earlier vertices while storing only scattered light at this vertex.
+        sharcHit.emissive = hitEmission.diffuse + hitEmission.specular;
         if (!SharcUpdateHit(
                 sharcParameters, sharcState, sharcHit,
                 localRadiance.diffuse + localRadiance.specular, rng.sample()))
             break;
 #else
-        if (!AddEmissiveClusterHitEmission(hit.raw, hitState, ray.Direction, localBeta,
-                                           bounce, firstBounceCategory, lastSamplePDF,
-                                           previousLightCtx, radiance))
-            AddSurfaceEmissive(material, wo, localBeta, bounce, firstBounceCategory, radiance);
-        lastLightCtx = currentLightCtx;
         if (!bsdf.IsDirac())
         {
             float lightDistance = AddLocalDirectLighting(hitState, bsdf, wo, localBeta, bounce,
