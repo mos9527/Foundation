@@ -8,7 +8,7 @@ Each reflection probe has a capture origin, an oriented box fitted to the surrou
 
 Bake scene-linear HDR radiance from static contributors at the capture origin. Include lit surfaces and visible emission. Keep the designated sun disk out of the capture since the rasterizer evaluates its direct specular highlight and shadow live. A sunlit wall belongs in the capture. Store the sharp image and GGX-prefiltered roughness mips. From the same sharp capture, also project luminance into world-space L2 spherical harmonics (SH), with solid-angle weighting and the APV's diffuse irradiance-divided-by-π convention. This small reference travels with the capture and can be generated without an APV bake.
 
-The baker traces static geometry with up to three diffuse bounces, including direct lighting at surface hits and visible emissives. Each probe stores an FP16 latitude-longitude image with the sharp base level and the same GGX mip chain used for the sky. The default 256 × 128 capture occupies about 341 KiB including mips. Baking needs inline ray queries. Runtime base shading only samples the capture.
+The baker traces static geometry with up to three diffuse bounces, including direct lighting at surface hits and visible emissives. Each probe stores an FP16 latitude-longitude image with the sharp base level and the same GGX mip chain used for the sky. The default 256 × 128 capture uses 1,024 samples per texel and occupies about 341 KiB including mips. In the enclosed Lightwell service hall, sharp-image error against a 4,096-sample reference measured 41% at 64 samples, 14% at 512, and 9% at 1,024 (128 × 64 capture, solid-angle-weighted relative RGB L1). Baking needs inline ray queries. Runtime base shading only samples the capture.
 
 ## Time of day
 

@@ -67,6 +67,6 @@ The [animation guide](Animation.md) explains how to trace a pose from the player
 
 Choose **Reflection Probe** in the hierarchy's add menu, or attach the component to an existing node. Fit **Box size** to the room and use **Capture offset** to put the origin where it can see the surfaces you want reflected. **Blend distance** feathers the reflection inside the box. In an overlap the smaller box takes priority.
 
-Pause playback and choose **Bake reflection** in the Object inspector. The bake uses the current lighting and static contributors. Save the document to keep the capture. Moving the capture origin requires a rebake. You can resize the box and adjust its blend distance after baking.
+Pause playback and choose **Bake reflection** in the Object inspector. The bake uses the current lighting and static contributors. The default is 1,024 samples per texel. Lower it for placement previews or raise it for a polished surface in a dim interior. Save the document to keep the capture. Moving the capture origin requires a rebake. You can resize the box and adjust its blend distance after baking.
 
 **APV normalization** defaults to **Attenuate only**, which can darken the capture where an irradiance volume finds less light. **Time of day** also permits brightening up to 4×. Select **Off** for a fixed emissive or when you want the original brightness. The position of captured sun patches stays fixed as lighting changes.

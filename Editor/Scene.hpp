@@ -94,7 +94,7 @@ namespace Editor
     {
         float3 halfSize{2}, offset{}, bakedOrigin{};
         float blend{.5f};
-        uint32_t normalization{1}, width{256}, samples{64};
+        uint32_t normalization{1}, width{256}, samples{1024};
         Array<float, 9> referenceSH{};
         SharedPtr<const FTexture> capture;
         float3 Origin(Node const& node) const { return float3(node.OriginWorld() * float4(offset, 1)); }
