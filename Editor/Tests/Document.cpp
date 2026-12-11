@@ -138,6 +138,22 @@ namespace
         CHECK(scene.components.size() == 1 && scene.meshes[1].detached);
     }
 
+    void CheckInstanceTransforms()
+    {
+        Transform parent{.position = {13, -1, 2}, .rotation = angleAxis(.9f, float3(0, 1, 0)),
+                         .scale = float3(.01f)};
+        for (auto scale : {float3(.03f, .2f, .06f), float3(.03f, -.2f, .06f), float3(0, .2f, .06f),
+                           float3(.03f, 0, .06f), float3(.03f, .2f, 0), float3(0, -.2f, 0), float3(0)})
+        {
+            Transform child{.position = {7, 8, -9}, .rotation = angleAxis(.6f, float3(1, 0, 0)), .scale = scale};
+            auto world = parent.Matrix() * child.Matrix();
+            auto actual = Transform::FromMatrix(world).Matrix();
+            CHECK(actual[3] == world[3]);
+            for (int axis = 0; axis < 3; ++axis)
+                CHECK(length(actual[axis] - world[axis]) <= 1e-5f * length(world[axis]));
+        }
+    }
+
     void CheckViewportPlacement()
     {
         const float3 point(3, 2, 4);
@@ -629,6 +645,7 @@ int main(int argc, char** argv)
     CheckProbeNodes();
     CheckProbeSourceEdits();
     CheckBatchActions();
+    CheckInstanceTransforms();
     CheckViewportPlacement();
     CheckDesktopCook(argv[1]);
     CheckArmatures(argv[1]);

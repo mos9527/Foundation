@@ -1,5 +1,4 @@
 #include "Scene.hpp"
-#include <glm/gtx/matrix_decompose.hpp>
 #include <glm/gtx/quaternion.hpp>
 
 namespace Asset
@@ -10,11 +9,41 @@ namespace Asset
     }
     Transform Transform::FromMatrix(mat4 const& value)
     {
-        Transform t;
-        float3 skew;
-        float4 perspective;
-        glm::decompose(value, t.scale, t.rotation, t.position, skew, perspective);
-        t.rotation = normalize(t.rotation);
+        // Factor the affine basis without an absolute determinant cutoff. A unit
+        // conversion in a parent can make three independent world axes very small.
+        const glm::dmat3 basis(value);
+        const glm::dvec3 zero(0);
+        auto x = basis[0];
+        if (x == zero)
+            x = cross(basis[1], basis[2]);
+        auto z = cross(x, basis[1]);
+        if (z == zero)
+            z = cross(x, cross(basis[2], x));
+
+        Transform t{.position = float3(value[3]), .scale = float3(0)};
+        if (z == zero)
+        {
+            // A collapsed TRS has at most one surviving axis here.
+            for (int i = 0; i < 3; ++i)
+                if (basis[i] != zero)
+                {
+                    auto magnitude = length(basis[i]);
+                    t.scale[i] = float(magnitude);
+                    t.rotation = glm::rotation(glm::dmat3(1)[i], basis[i] / magnitude);
+                    break;
+                }
+            return t;
+        }
+
+        // Orthogonalize in X, Y, Z order. Reflections retain the existing
+        // convention of putting a negative sign on all three scales.
+        x = normalize(x);
+        z = normalize(z);
+        if (dot(z, basis[2]) < 0)
+            x = -x;
+        auto y = cross(z, x);
+        t.scale = {float(dot(x, basis[0])), float(dot(y, basis[1])), float(dot(z, basis[2]))};
+        t.rotation = normalize(quat_cast(glm::dmat3(x, y, z)));
         return t;
     }
     Transform Node::AtOrigin(Transform transform, float3 parentOrigin) const
