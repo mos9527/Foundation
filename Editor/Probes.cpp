@@ -155,7 +155,7 @@ namespace Editor
         {
             FinishEdit();
             reflectionBakeTarget = component.documentID;
-            reflectionBakeOrigin = probe.Origin(*owner);
+            reflectionBakeOrigin = probe.Origin(owner->OriginWorld());
             requestProbeBake = true;
             completedTask = nullptr;
             jobTimer.Start();
@@ -170,7 +170,7 @@ namespace Editor
                 Edited("Clear reflection bake", Fields(Section::Components));
                 FinishEdit();
             }
-            else if (!probe.MatchesOrigin(*owner))
+            else if (!probe.MatchesOrigin(owner->OriginWorld()))
                 ImGui::TextDisabled("Capture origin moved. Rebake to use this probe.");
         }
         ImGui::EndDisabled();
@@ -193,7 +193,7 @@ namespace Editor
         auto owner = c == scene->components.end() ? scene->nodes.end()
                                                   : std::ranges::find(scene->nodes, c->owner, &Node::documentID);
         if (owner == scene->nodes.end() || !owner->visible || c->type != "ReflectionProbe" ||
-            distance(c->reflection.Origin(*owner), reflectionBakeOrigin) > .001f)
+            distance(c->reflection.Origin(owner->OriginWorld()), reflectionBakeOrigin) > .001f)
         {
             error = "Reflection capture placement changed during the bake.";
             probeBake.Cancel();

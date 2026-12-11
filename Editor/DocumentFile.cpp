@@ -258,11 +258,15 @@ namespace Editor
             }
             for (auto const& component : scene.components)
             {
-                if (component.type != "ReflectionProbe") continue;
+                if (component.type != "ReflectionProbe")
+                    continue;
                 cookedVersion = sceneVersion;
                 auto owner = std::ranges::find(scene.nodes, component.owner, &Node::documentID);
                 auto const& probe = component.reflection;
-                if (owner != scene.nodes.end() && owner->visible && probe.capture && !probe.MatchesOrigin(*owner))
+                if (!probe.capture || owner == scene.nodes.end() || !owner->visible)
+                    continue;
+                auto pivot = glm::translate(scene.RestWorld(int(owner - scene.nodes.begin())), owner->origin);
+                if (!probe.MatchesOrigin(pivot))
                 {
                     error = Format("Reflection probe '{}' moved. Rebake or clear it before cooking.", owner->name);
                     return false;

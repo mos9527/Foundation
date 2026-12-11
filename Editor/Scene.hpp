@@ -97,8 +97,8 @@ namespace Editor
         uint32_t normalization{1}, width{256}, samples{1024};
         Array<float, 9> referenceSH{};
         SharedPtr<const FTexture> capture;
-        float3 Origin(Node const& node) const { return float3(node.OriginWorld() * float4(offset, 1)); }
-        bool MatchesOrigin(Node const& node) const { return distance(Origin(node), bakedOrigin) <= .001f; }
+        float3 Origin(mat4 const& pivotToWorld) const { return float3(pivotToWorld * float4(offset, 1)); }
+        bool MatchesOrigin(mat4 const& pivotToWorld) const { return distance(Origin(pivotToWorld), bakedOrigin) <= .001f; }
         bool Valid() const;
     };
 
@@ -253,6 +253,7 @@ namespace Editor
         String probeIssue;
         int ProbeIndex(int node) const;
         void CreateProbeOwner(ProbeRegion& region);
+        mat4 RestWorld(int node) const;
         FProbeGrid ProbeWorldGrid(ProbeRegion const& region) const;
         bool SetProbeWorldGrid(ProbeRegion& region, FProbeGrid grid) const;
         bool ProbeGridMatches(ProbeRegion const& region) const;

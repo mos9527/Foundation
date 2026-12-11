@@ -30,6 +30,8 @@ Use that fallback in both raster paths. Base shading samples the roughness-prefi
 
 ### Scene comparisons
 
+At Lightwell's starting camera, a 128 × 64 capture at 1,024 samples per texel was compared with fresh captures under changed lighting. The comparison evaluated the bounded gain at the center of a 2 × 2 × 2 PRT field and weighted the panorama by solid angle. Scaling sky and lights to 15% gave about 2% relative RGB L1 error at the sharp mip. Rotating the sun 45° along its baked arc between keys gave 86% error at the sharp mip and 35% at mip 5. The correction tracked broad darkening while the captured sun patch stayed in place.
+
 - In Lightwell, place a box around the main interior with APV disabled. Pan until a bright wall leaves the screen. Check its position and brightness through the transition from screen hit to probe and with screen tracing disabled.
 - With normalization enabled, compare the bake lighting, a darker sky, and an intermediate sun direction on both a polished and a rough surface. Use a fresh capture at each test lighting as a reference. Check broad brightness separately from the position and color of the reflected window patch.
 - Exercise an APV boundary, a near-black reference, an enclosed room with a lit wall, and a fixed emissive. Check for finite gain, a smooth return to the standalone capture, and a single direct sun highlight.

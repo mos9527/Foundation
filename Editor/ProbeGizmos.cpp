@@ -349,7 +349,7 @@ namespace Editor
             FProbeGrid box{-c.reflection.halfSize, c.reflection.halfSize};
             box.ForEachEdge([&](float3 a, float3 b)
                             { view.lightGizmos.push_back({float3(world * float4(a, 1)), float3(world * float4(b, 1)), color, {}}); });
-            auto p = c.reflection.Origin(*owner);
+            auto p = c.reflection.Origin(owner->OriginWorld());
             for (int axis = 0; axis < 3; ++axis)
             {
                 float3 d(0);

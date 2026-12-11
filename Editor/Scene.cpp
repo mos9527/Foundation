@@ -836,11 +836,11 @@ namespace Editor
     }
 
     // Preview playback must not move the bake or change its cook key.
-    static mat4 ProbePlacement(SceneData const& scene, int node)
+    mat4 SceneData::RestWorld(int node) const
     {
         mat4 world(1);
-        for (int i = node; i >= 0; i = scene.nodes[i].parent)
-            world = scene.nodes[i].rest.Matrix() * world;
+        for (int i = node; i >= 0; i = nodes[i].parent)
+            world = nodes[i].rest.Matrix() * world;
         return world;
     }
 
@@ -868,7 +868,7 @@ namespace Editor
 
     FProbeGrid SceneData::ProbeWorldGrid(ProbeRegion const& region) const
     {
-        auto grid = TransformGrid(region.grid, ProbePlacement(*this, region.node));
+        auto grid = TransformGrid(region.grid, RestWorld(region.node));
         if (region.spacing > 0)
             grid.SetSpacing(region.spacing);
         return grid;
@@ -876,7 +876,7 @@ namespace Editor
 
     bool SceneData::SetProbeWorldGrid(ProbeRegion& region, FProbeGrid grid) const
     {
-        const mat4 world = ProbePlacement(*this, region.node);
+        const mat4 world = RestWorld(region.node);
         const auto current = TransformGrid(region.grid, world);
         if (!current.ValidAxes() || !grid.ValidAxes())
             return false;
@@ -1091,7 +1091,7 @@ namespace Editor
             auto const& probe = component.reflection;
             used.insert(probe.capture.get());
             auto owner = std::ranges::find(nodes, component.owner, &Node::documentID);
-            if (owner == nodes.end() || !owner->visible || !probe.MatchesOrigin(*owner))
+            if (owner == nodes.end() || !owner->visible || !probe.MatchesOrigin(owner->OriginWorld()))
                 continue;
             auto box = glm::scale(owner->OriginWorld(), probe.halfSize);
             float det = determinant(mat3(box));

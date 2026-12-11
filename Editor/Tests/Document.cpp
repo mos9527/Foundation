@@ -496,10 +496,19 @@ namespace
         scene.meshes.push_back({.source = hair, .node = 1});
         scene.nodes[1].tag = "test.rig";
         scene.nodes[1].documentID = 290;
+        scene.nodes[0].rest.position = {9, 2, -3};
+        scene.nodes[0].rest.rotation = angleAxis(.6f, float3(0, 1, 0));
+        scene.nodes[1].rest.position = {1, 2, 3};
+        scene.nodes[1].origin = {.5f, 0, -.25f};
         auto& reflection = scene.components.emplace_back();
         reflection.type = "ReflectionProbe";
         reflection.owner = scene.nodes[1].documentID;
         reflection.reflection.halfSize = {2, 3, 4};
+        reflection.reflection.offset = {.25f, 0, .75f};
+        // Cook reads the authored hierarchy before viewport world matrices exist.
+        auto captureLocal = scene.nodes[1].origin + reflection.reflection.offset;
+        reflection.reflection.bakedOrigin = float3(scene.nodes[0].rest.Matrix() * scene.nodes[1].rest.Matrix() *
+                                                   float4(captureLocal, 1));
         reflection.reflection.referenceSH[8] = -.25f;
         reflection.reflection.normalization = 2;
         auto capture = std::make_shared<FTexture>(GLOBAL_ALLOC);
