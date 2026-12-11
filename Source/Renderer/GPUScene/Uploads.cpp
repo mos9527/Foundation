@@ -52,10 +52,10 @@ bool GPUScene::Details::UploadBatchBegin()
     // Keep BLAS submits bounded to avoid TDR on large scenes.
     PendingGeometryUpload g;
     while (state->geometry.size() < kBLASBuildBatchSize && mUploadGeometryQueue.Pop(g))
-        state->geometry.push_back(g);
+        state->geometry.push_back(std::move(g));
     PendingTextureUpload t;
     while (mUploadTextureQueue.Pop(t))
-        state->textures.push_back(t);
+        state->textures.push_back(std::move(t));
     PendingBufferUpload b;
     while (mUploadBufferQueue.Pop(b))
         state->buffers.push_back(b);
@@ -70,7 +70,7 @@ bool GPUScene::Details::UploadBatchBegin()
             GPUSceneAccumulateUploadBudget(stagingBudget, pending.footprint);
     for (PendingTextureUpload const& pending : state->textures)
     {
-        auto const& metadata = static_cast<FTextureHeader const&>(*pending.source);
+        auto const& metadata = static_cast<FTextureHeader const&>(pending.source);
         for (uint32_t layer = 0; layer < metadata.GetNumLayers(); ++layer)
             for (uint32_t mip = 0; mip < metadata.GetNumMips(); ++mip)
                 GPUSceneAccumulateUploadBudget(
@@ -102,7 +102,7 @@ bool GPUScene::Details::UploadBatchBegin()
     }
     for (PendingTextureUpload const& pending : state->textures)
     {
-        auto const& metadata = static_cast<FTextureHeader const&>(*pending.source);
+        auto const& metadata = static_cast<FTextureHeader const&>(pending.source);
         taskCount += static_cast<size_t>(metadata.GetNumLayers()) * metadata.GetNumMips();
     }
 
@@ -257,10 +257,10 @@ void GPUScene::Details::PrepareUploads(UploadBatchState& state)
     }
     for (PendingTextureUpload const& pending : state.textures)
     {
-        FTextureHeader const& metadata = static_cast<FTextureHeader const&>(*pending.source);
+        FTextureHeader const& metadata = static_cast<FTextureHeader const&>(pending.source);
         for (uint32_t layer = 0; layer < metadata.GetNumLayers(); ++layer)
             for (uint32_t mip = 0; mip < metadata.GetNumMips(); ++mip)
-                IncludeBlob(pending.source->GetSubresourceBlob(layer, mip));
+                IncludeBlob(pending.source.GetSubresourceBlob(layer, mip));
     }
 
     size_t const workerCount = mJobs->GetMaxConcurrency();
@@ -312,7 +312,7 @@ void GPUScene::Details::PrepareUploads(UploadBatchState& state)
     Vector<Subresource> subresources(mAllocator);
     for (size_t slot = 0; slot < state.textures.size(); ++slot)
     {
-        FTextureHeader const& metadata = static_cast<FTextureHeader const&>(*state.textures[slot].source);
+        FTextureHeader const& metadata = static_cast<FTextureHeader const&>(state.textures[slot].source);
         for (uint32_t layer = 0; layer < metadata.GetNumLayers(); ++layer)
             for (uint32_t mip = 0; mip < metadata.GetNumMips(); ++mip)
                 subresources.push_back({slot, layer, mip, GPUSceneTextureSubresourceFootprint(metadata, layer, mip)});
@@ -323,7 +323,7 @@ void GPUScene::Details::PrepareUploads(UploadBatchState& state)
     for (Subresource const& subresource : subresources)
     {
         PendingTextureUpload& pending = state.textures[subresource.slot];
-        FTextureHeader const& metadata = static_cast<FTextureHeader const&>(*pending.source);
+        FTextureHeader const& metadata = static_cast<FTextureHeader const&>(pending.source);
         RHITexture* texture = SelectTexturePool(metadata.GetViewDimension()).GetResource(pending.index);
         CHECK(texture != nullptr);
         if (!transitioned[subresource.slot])
@@ -333,7 +333,7 @@ void GPUScene::Details::PrepareUploads(UploadBatchState& state)
             transitioned[subresource.slot] = 1u;
         }
         size_t const firstWrite = state.writes.size();
-        size_t const staged = StageTextureSubresource(&state.batch, *pending.source, texture, subresource.layer,
+        size_t const staged = StageTextureSubresource(&state.batch, pending.source, texture, subresource.layer,
                                                       subresource.mip, state.writes);
         CHECK_MSG(staged != 0, "Staging buffer too small for texture subresource");
         for (size_t i = firstWrite; i < state.writes.size(); ++i)
@@ -344,7 +344,7 @@ void GPUScene::Details::PrepareUploads(UploadBatchState& state)
         if (!transitioned[slot])
             continue;
         PendingTextureUpload& pending = state.textures[slot];
-        FTextureHeader const& metadata = static_cast<FTextureHeader const&>(*pending.source);
+        FTextureHeader const& metadata = static_cast<FTextureHeader const&>(pending.source);
         RHITexture* texture = SelectTexturePool(metadata.GetViewDimension()).GetResource(pending.index);
         TransitionTextureLayout(state.batch.Get(), texture, metadata, RHITextureLayout::TransferDst,
                                 RHITextureLayout::ShaderReadOnly);

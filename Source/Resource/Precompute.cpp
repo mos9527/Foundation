@@ -238,7 +238,7 @@ void PrefilterEnvmapSH9(const FTexture& source, Span<float3> sh9, JobSystem* job
               "Envmap prefilter expects RGBA32F. Got {}", source.GetFormat());
     const uint32_t width = source.GetWidth();
     const uint32_t height = source.GetHeight();
-    const float4* pixels = reinterpret_cast<const float4*>(source.GetSubresource(0, 0).data());
+    auto pixels = source.GetSubresource(0, 0);
     using SHRow = Array<float3, 9>;
     Vector<SHRow> rows(height, SHRow{}, alloc);
     EnvironmentRows(jobs, "EnvSH", height, [&](size_t begin, size_t end)
@@ -255,7 +255,8 @@ void PrefilterEnvmapSH9(const FTexture& source, Span<float3> sh9, JobSystem* job
                     float3 dir = EquirectUVToDirection({u, v});
                     float yb[9];
                     SHEvalBasis9(dir, yb);
-                    float4 p = pixels[y * width + x];
+                    float4 p;
+                    std::memcpy(&p, pixels.data() + (y * width + x) * sizeof(p), sizeof(p));
                     float3 rad = {p.x, p.y, p.z};
                     for (int b = 0; b < 9; ++b)
                         rows[y][b] += rad * yb[b] * dw;
@@ -374,7 +375,6 @@ void PrepareEnvironmentMap(FTexture const& source, FEnvironmentLighting& out, Jo
     uint32_t width = source.GetWidth();
     uint32_t height = source.GetHeight();
     Span<const unsigned char> data = source.GetSubresource(0, 0);
-    const float4* pixels = reinterpret_cast<const float4*>(data.data());
 
     Vector<float> f(width * height, alloc);
     EnvironmentRows(jobs, "EnvLuminance", height,
@@ -386,7 +386,8 @@ void PrepareEnvironmentMap(FTexture const& source, FEnvironmentLighting& out, Jo
                             float sinTheta = std::sin(pi<float>() * v);
                             for (uint32_t x = 0; x < width; ++x)
                             {
-                                float4 pixel = pixels[y * width + x];
+                                float4 pixel;
+                                std::memcpy(&pixel, data.data() + (y * width + x) * sizeof(pixel), sizeof(pixel));
                                 float luminance = max(pixel.x, max(pixel.y, pixel.z));
                                 f[y * width + x] = luminance * sinTheta;
                             }

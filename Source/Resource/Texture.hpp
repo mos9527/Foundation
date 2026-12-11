@@ -1,5 +1,5 @@
 #pragma once
-#include <Core/Container.hpp>
+#include <Core/AssetArray.hpp>
 #include <Math/Math.hpp>
 #include <RHICore/Resource.hpp>
 #include "Serialization.hpp"
@@ -77,14 +77,20 @@ struct FSerializedTexture : FTextureHeader
 
 struct FTexture : FTextureHeader
 {
-    mutable Vector<unsigned char> bytes;
+    AssetArray<unsigned char> bytes;
 
     FTexture(Allocator* alloc);
+    FBlobDeserializer BlobReader() const
+    {
+        if (bytes.Backing()) return FBlobDeserializer(bytes.Backing());
+        return FBlobDeserializer(Span<const unsigned char>(bytes));
+    }
     void Initialize(RHIResourceFormat format, RHITextureDimension dimension, uint32_t width, uint32_t height = 1,
                     uint32_t depth = 1, uint32_t mipCount = 1, uint32_t layerCount = 1);
     [[nodiscard]] bool IsValid() const { return FTextureHeader::IsValid() && bytes.size() == GetSize(); }
     // Get raw subresource slice that can be uploaded to the GPU directly
-    [[nodiscard]] Span<unsigned char> GetSubresource(uint32_t mipLevel = 0, uint32_t arrayLayer = 0) const;
+    [[nodiscard]] Span<const unsigned char> GetSubresource(uint32_t mipLevel = 0, uint32_t arrayLayer = 0) const;
+    [[nodiscard]] Span<unsigned char> GetSubresource(uint32_t mipLevel = 0, uint32_t arrayLayer = 0);
 
     /**
      * Generates full mipmap chain for uncompressed RGBA8 or RGBA32F textures.

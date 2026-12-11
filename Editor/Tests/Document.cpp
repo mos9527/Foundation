@@ -554,7 +554,7 @@ namespace
         CHECK(draft.Depth() == 0);
         DocumentHistory history;
         history.Reset(scene);
-        String path = Format("{}/cook-{}.fscn", folder, SDL_GetTicksNS()), error;
+        String path = Format("{}/cook-\u7eb9\u7406-{}.fscn", folder, SDL_GetTicksNS()), error;
         auto authored = Format("{}.fndoc", path);
         CHECK_MSG(SaveDocumentFile(authored.c_str(), history.Current(), error), "{}", error);
         SceneData reopened;
@@ -621,6 +621,16 @@ namespace
         CHECK(loaded.meshes[1].source->weights == skinned->weights && !loaded.meshes[1].cooked);
         CHECK(loaded.meshes[2].cooked->curve.vertices.count == 8 && loaded.meshes[2].cooked->curve.indices.count == 12);
         CHECK(loaded.meshes[2].source->curve->leaves[0].p1 == curve->leaves[0].p1);
+        CHECK(image->bytes.Backing() && g.backing);
+        CHECK(!AssetBytes::Open(Format("{}.missing", path)));
+        auto mipRef = SerializedFromTexture(*image).GetSubresourceBlob(0, 1);
+        auto deferred = image->BlobReader();
+        auto mip = std::as_const(*image).GetSubresource(1);
+        CHECK(deferred.StoredBytes(mipRef).data() == mip.data());
+        std::vector<uint8_t> expected(mip.begin(), mip.end());
+        FTexture edited = *image;
+        edited.GetSubresource(1)[0] ^= 255;
+        CHECK(edited.GetSubresource(1)[0] != mip.front() && !edited.bytes.Backing());
         size_t size{}, secondSize{};
         UniquePtr<void, decltype(&SDL_free)> first(SDL_LoadFile(path.c_str(), &size), &SDL_free);
         CHECK(first && size > 16 && !std::memcmp(first.get(), "FSCN", 4));
@@ -633,7 +643,13 @@ namespace
         static_cast<uint8_t*>(first.get())[8] ^= 1;
         CHECK(SDL_SaveFile(path.c_str(), first.get(), size));
         CHECK(!LoadCookedScene(path.c_str(), loaded, error) && error.find("profile") != String::npos);
+        CHECK(deferred.backing);
+        original.reset();
+        image.reset();
+        loaded = {};
         CHECK(SDL_RemovePath(path.c_str()));
+        std::vector<uint8_t> delayed(expected.size());
+        CHECK(deferred.ReadBytes(mipRef, delayed.data(), delayed.size(), GLOBAL_ALLOC) && delayed == expected);
     }
 } // namespace
 
@@ -778,7 +794,9 @@ int main(int argc, char** argv)
         CHECK(disk.components.size() == 1 && disk.components[0].type == "Timeline" && disk.nodes[1].documentID == id &&
               disk.nodes[1].tag.empty() && disk.lights[0].light.power == 20 && disk.lights[0].intensityScale == 1);
     }
-    CHECK(SDL_SaveFile(path.c_str(), "bad", 3));
+    auto replacement = path + ".tmp";
+    CHECK(SDL_SaveFile(replacement.c_str(), "bad", 3));
+    CHECK(!Platform::ReplaceFileGeneration(replacement, path));
     CHECK(!LoadDocumentFile(path.c_str(), disk, error) && disk.nodes.size() == 2);
     char const handAuthored[] =
         R"({"format":"Foundation Scene","version":1,"nodes":[{"id":7,"name":"Hand edited","position":[1,2,3]}]})";

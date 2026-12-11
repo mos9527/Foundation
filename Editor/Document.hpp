@@ -46,7 +46,7 @@ namespace Editor
     bool DecodeDocument(DocumentImage const& image, SceneData& scene);
     bool SaveDocumentFile(char const* path, DocumentImage const& image, String& error, String const& assetFolder = {});
     bool LoadDocumentFile(char const* path, SceneData& scene, String& error);
-    bool SaveModelTemplate(char const* path, DocumentImage const& image, String& error);
+    bool SaveModelTemplate(char const* path, DocumentImage const& image, String& error, bool cacheProduct = false);
     bool LoadModelTemplate(char const* path, SceneData& scene, String& error);
     bool IsDocumentPath(char const* path);
     class ProjectLibrary;

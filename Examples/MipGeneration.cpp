@@ -1,3 +1,4 @@
+#include <Core/MemoryMapped.hpp>
 // Generates a full mip chain for a texture on the GPU and displays the sampled result.
 // Uses the shared cameraman image asset as a simple compute mip-version test.
 #include <RenderUtils/CSDebugText.hpp>
@@ -16,7 +17,9 @@ int main(int argc, char** argv)
                                                                   });
     {
         int x, y, n;
-        stbi_uc* data = stbi_load(ctx.app->ResolveRelativePathBase("Data/Assets/cameraman.jpg").c_str(), &x, &y, &n, 4u);
+        auto file = AssetBytes::Open(ctx.app->ResolveRelativePathBase("Data/Assets/cameraman.jpg"));
+        CHECK(file && file.size() <= INT_MAX);
+        stbi_uc* data = stbi_load_from_memory(file.data(), int(file.size()), &x, &y, &n, 4u);
         CHECK_MSG(data, "Image did not load.");
         auto numMips = static_cast<uint32_t>(std::ceil(std::log2(std::max(x, y)))) + 1;
         auto texture = ImmediateCreateTexture(

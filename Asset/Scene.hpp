@@ -48,15 +48,15 @@ namespace Asset
     };
     struct Curve
     {
-        Vector<FCurveLeaf> leaves{GLOBAL_ALLOC};
+        AssetArray<FCurveLeaf> leaves{GLOBAL_ALLOC};
         FSerializedBounds bounds{FSerializedBounds::Empty()};
     };
     struct Mesh
     {
-        Vector<FVertex> vertices{GLOBAL_ALLOC};
-        Vector<uint32_t> indices{GLOBAL_ALLOC};
-        Vector<glm::uvec4> joints{GLOBAL_ALLOC};
-        Vector<float4> weights{GLOBAL_ALLOC};
+        AssetArray<FVertex> vertices{GLOBAL_ALLOC};
+        AssetArray<uint32_t> indices{GLOBAL_ALLOC};
+        AssetArray<glm::uvec4> joints{GLOBAL_ALLOC};
+        AssetArray<float4> weights{GLOBAL_ALLOC};
         SharedPtr<const Curve> curve;
         String importPart;
     };

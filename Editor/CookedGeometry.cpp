@@ -1,4 +1,5 @@
 #include "CookedGeometry.hpp"
+#include <Math/Quantize.hpp>
 #include <Asset/Importer/Curve.hpp>
 #include <Asset/Importer/Mesh.hpp>
 
@@ -37,44 +38,77 @@ namespace Editor
             a.array(dag.emissivePrimitiveMap);
         }
 
-        bool ValidRigidMesh(FImportedMesh const& mesh)
+        FBlobRef Blob(AssetBytes const& data, const uint8_t* base, uint32_t stride)
         {
-            auto const& d = mesh.dag;
-            size_t vertices = mesh.verticesQuantized.size();
-            auto const& indices = mesh.lods.front().indices;
-            auto invalidIndex = [vertices](uint32_t i) { return i >= vertices; };
-            if (!vertices || indices.empty() || indices.size() % 3 || d.meshlets.empty() ||
-                std::ranges::any_of(indices, invalidIndex) || std::ranges::any_of(d.meshletVtx, invalidIndex))
-                return false;
-            for (auto& m : d.meshlets)
+            return {.offset = size_t(data.data() - base), .storedSize = data.size(), .decodedSize = data.size(),
+                    .count = uint32_t(data.size() / stride), .stride = stride};
+        }
+        // Cooked scenes can be supplied independently of the Library. Their streams can start
+        // at an unaligned file offset, including arrays of uint32_t and float4.
+        template <class T>
+        T PackedValue(const uint8_t* bytes, size_t i)
+        {
+            T value;
+            std::memcpy(&value, bytes + i * sizeof(T), sizeof(T));
+            return value;
+        }
+
+        bool ValidRigidStreams(CookedGeometry const& g)
+        {
+            auto const& mesh = g.mesh;
+            auto read = [&]<class T>(FBlobRef const& ref, uint32_t i) {
+                return PackedValue<T>(g.backing.data() + ref.offset, i);
+            };
+            auto index = [&](FBlobRef const& ref, uint32_t i) { return read.operator()<uint32_t>(ref, i); };
+            auto meshlet = [&](uint32_t i) { return read.operator()<FMeshlet>(mesh.dagMeshlets, i); };
+            auto emitter = [&](uint32_t i) { return read.operator()<FEmissiveMeshlet>(mesh.emissiveMeshlets, i); };
+            for (auto const& ref : {mesh.lods.front().indices, mesh.dagMeshletVtx})
+                for (uint32_t i = 0; i < ref.count; ++i)
+                    if (index(ref, i) >= mesh.vertexCount)
+                        return false;
+            for (uint32_t i = 0; i < mesh.dagMeshlets.count; ++i)
             {
-                if (m.group >= d.groups.size() || (m.refined != UINT32_MAX && m.refined >= d.groups.size()) ||
-                    !m.vtxCount || m.vtxCount > kMeshletMaxVertices || !m.triCount ||
-                    m.triCount > kMeshletMaxTriangles || uint64_t(m.vtxOffset) + m.vtxCount > d.meshletVtx.size() ||
-                    uint64_t(m.triOffset) + 3 * m.triCount > d.meshletTri.size())
+                auto m = meshlet(i);
+                if (m.group >= mesh.dagGroups.count || (m.refined != UINT32_MAX && m.refined >= mesh.dagGroups.count) ||
+                    !m.vtxCount || m.vtxCount > kMeshletMaxVertices || !m.triCount || m.triCount > kMeshletMaxTriangles ||
+                    uint64_t(m.vtxOffset) + m.vtxCount > mesh.dagMeshletVtx.count ||
+                    uint64_t(m.triOffset) + 3 * m.triCount > mesh.dagMeshletTri.count)
                     return false;
+                auto triangles = g.backing.data() + mesh.dagMeshletTri.offset + m.triOffset;
                 for (uint32_t t = 0; t < 3 * m.triCount; ++t)
-                    if (d.meshletTri[m.triOffset + t] >= m.vtxCount)
+                    if (triangles[t] >= m.vtxCount)
                         return false;
             }
-            size_t aliases = 0;
-            for (auto& e : d.emissiveMeshlets)
+            uint64_t aliases = 0;
+            for (uint32_t i = 0; i < mesh.emissiveMeshlets.count; ++i)
             {
-                if (e.meshletIndex >= d.meshlets.size() || e.triCount != d.meshlets[e.meshletIndex].triCount ||
-                    e.aliasOffset != aliases || aliases + e.triCount > d.emissiveAliases.size())
+                auto e = emitter(i);
+                if (e.meshletIndex >= mesh.dagMeshlets.count || e.triCount != meshlet(e.meshletIndex).triCount ||
+                    e.aliasOffset != aliases || aliases + e.triCount > mesh.emissiveAliases.count)
                     return false;
                 for (uint32_t t = 0; t < e.triCount; ++t)
-                    if (d.emissiveAliases[aliases + t].alias >= e.triCount)
+                    if (read.operator()<GSAlias>(mesh.emissiveAliases, e.aliasOffset + t).alias >= e.triCount)
                         return false;
                 aliases += e.triCount;
             }
-            if (aliases != d.emissiveAliases.size() || d.emissivePrimitiveMap.size() != indices.size() / 3)
-                return false;
-            for (auto entry : d.emissivePrimitiveMap)
-                if ((entry >> 8) >= d.emissiveMeshlets.size() ||
-                    (entry & 255) >= d.emissiveMeshlets[entry >> 8].triCount)
+            for (uint32_t i = 0; i < mesh.emissivePrimitiveMap.count; ++i)
+            {
+                auto entry = index(mesh.emissivePrimitiveMap, i);
+                if ((entry >> 8) >= mesh.emissiveMeshlets.count || (entry & 255) >= emitter(entry >> 8).triCount)
                     return false;
-            return true;
+            }
+            return aliases == mesh.emissiveAliases.count;
+        }
+
+        void DecodeVertices(Span<const uint8_t> bytes, Span<FVertex> out)
+        {
+            for (auto& vertex : out)
+            {
+                FQVertex q;
+                std::memcpy(&q, bytes.data(), sizeof(q));
+                vertex = FQVertex::Unpack(q);
+                bytes = bytes.subspan(sizeof(q));
+            }
         }
     } // namespace
 
@@ -95,7 +129,7 @@ namespace Editor
         if (usage.skinned)
             streams |= skinStream;
         if (!streams || source.indices.empty() || source.indices.size() % 3 ||
-            std::ranges::any_of(source.indices, [&](uint32_t i) { return i >= source.vertices.size(); }))
+            std::ranges::any_of(std::as_const(source.indices), [&](uint32_t i) { return i >= source.vertices.size(); }))
             return false;
         a(streams);
         if (streams & skinStream)
@@ -108,34 +142,42 @@ namespace Editor
         return true;
     }
 
-    bool ReadCookedGeometry(DocumentIO::Reader& r, Asset::Mesh& source, SharedPtr<const CookedGeometry>& geometry)
+    bool ReadCookedGeometry(DocumentIO::Reader& r, Asset::Mesh& source, SharedPtr<const CookedGeometry>& geometry,
+                            bool trustedLibrary)
     {
+        if (!r.backing)
+        {
+            auto storage = AssetBytes::FromOwned({r.bytes.begin(), r.bytes.end()});
+            DocumentIO::Reader reader{storage.Bytes(), r.ok, r.description, std::move(storage)};
+            bool result = ReadCookedGeometry(reader, source, geometry, trustedLibrary);
+            r.bytes = r.bytes.last(reader.bytes.size());
+            r.ok = reader.ok;
+            return result;
+        }
         uint32_t streams{};
         r(streams);
         if (streams == curveStream)
         {
             auto curve = std::make_shared<Asset::Curve>();
             r(curve->bounds);
-            r.array(curve->leaves);
-            size_t count = curve->leaves.size();
-            size_t perLeaf = 8 * sizeof(FCurveDOTSVertex) + 12 * sizeof(uint32_t);
-            if (!r.ok || !curve->bounds.IsValid() || !count || count > UINT32_MAX / (perLeaf + sizeof(FCurveLeaf)) ||
-                count > r.bytes.size() / perLeaf)
-                return false;
+            auto start = r.bytes;
+            auto leaves = r.arrayBytes<FCurveLeaf>();
+            size_t count = leaves.size() / sizeof(FCurveLeaf);
+            if (!r.ok || !curve->bounds.IsValid() || !count || count > UINT32_MAX / 12) return false;
+            auto vertices = r.take(count * 8 * sizeof(FCurveDOTSVertex));
+            auto indices = r.take(count * 12 * sizeof(uint32_t));
+            if (!r.ok) return false;
+            if (!trustedLibrary)
+                for (size_t i = 0; i < count * 12; ++i)
+                    if (PackedValue<uint32_t>(indices.data(), i) / 8 != i / 12)
+                        return false;
             auto g = std::make_shared<CookedGeometry>();
-            MemoryBlobSerializer blobs(g->bytes);
-            auto& c = g->curve;
-            c.bounds = curve->bounds;
-            c.vertices = blobs.AppendBytes(r.bytes.data(), count * 8 * sizeof(FCurveDOTSVertex), uint32_t(count * 8),
-                                           sizeof(FCurveDOTSVertex));
-            r.bytes = r.bytes.subspan(c.vertices.storedSize);
-            Vector<uint32_t> indices(count * 12, 0, GLOBAL_ALLOC);
-            r.raw(indices.data(), indices.size() * sizeof(uint32_t));
-            for (size_t i = 0; i < indices.size(); ++i)
-                if (indices[i] / 8 != i / 12)
-                    return false;
-            c.indices = blobs.AppendArray(indices);
-            c.leaves = blobs.AppendArray(curve->leaves);
+            g->backing = r.backing.Slice(size_t(start.data() - r.backing.data()), start.size() - r.bytes.size());
+            g->curve.bounds = curve->bounds;
+            g->curve.vertices = Blob(vertices, start.data(), sizeof(FCurveDOTSVertex));
+            g->curve.indices = Blob(indices, start.data(), sizeof(uint32_t));
+            g->curve.leaves = Blob(leaves, start.data(), sizeof(FCurveLeaf));
+            curve->leaves.Borrow(std::move(leaves));
             source.curve = std::move(curve);
             geometry = std::move(g);
             return true;
@@ -147,27 +189,51 @@ namespace Editor
             SkinFields(r, source);
             if (!r.ok || source.indices.empty() || source.indices.size() % 3 ||
                 source.joints.size() != source.vertices.size() || source.weights.size() != source.vertices.size() ||
-                std::ranges::any_of(source.indices, [&](uint32_t i) { return i >= source.vertices.size(); }))
+                std::ranges::any_of(std::as_const(source.indices), [&](uint32_t i) { return i >= source.vertices.size(); }))
                 return false;
         }
         if (streams & rigidStream)
         {
-            FImportedMesh mesh(GLOBAL_ALLOC);
-            mesh.lods.emplace_back(GLOBAL_ALLOC);
-            RigidFields(r, mesh);
-            if (!r.ok || !ValidRigidMesh(mesh))
-                return false;
-            mesh.Dequantize();
-            auto [desc, bytes] = SerializedFromMesh(mesh);
+            auto start = r.bytes;
+            auto vertices = r.arrayBytes<FQVertex>();
+            auto indices = r.arrayBytes<uint32_t>();
+            if (!r.ok || vertices.empty() || indices.empty() || indices.size() % 12) return false;
             auto g = std::make_shared<CookedGeometry>();
-            g->mesh = std::move(desc);
-            g->bytes = std::move(bytes);
-            geometry = std::move(g);
+            auto& m = g->mesh;
+            m.vertices = Blob(vertices, start.data(), sizeof(FQVertex));
+            m.vertexCount = m.vertices.count;
+            auto& lod = m.lods.emplace_back();
+            lod.indices = Blob(indices, start.data(), sizeof(uint32_t));
+            lod.indexCount = lod.indices.count;
+            auto read = [&]<class T>(FBlobRef& ref) {
+                auto data = r.arrayBytes<T>();
+                if (r.ok) ref = Blob(data, start.data(), sizeof(T));
+            };
+            read.operator()<FLODGroup>(m.dagGroups);
+            read.operator()<FMeshlet>(m.dagMeshlets);
+            read.operator()<uint32_t>(m.dagMeshletVtx);
+            read.operator()<uint8_t>(m.dagMeshletTri);
+            read.operator()<FEmissiveMeshlet>(m.emissiveMeshlets);
+            read.operator()<GSAlias>(m.emissiveAliases);
+            read.operator()<uint32_t>(m.emissivePrimitiveMap);
+            if (!r.ok || !m.dagMeshlets.count || m.emissivePrimitiveMap.count != lod.indexCount / 3) return false;
+            g->backing = r.backing.Slice(size_t(start.data() - r.backing.data()), start.size() - r.bytes.size());
+            if (!trustedLibrary && !ValidRigidStreams(*g))
+                return false;
+            // The existing wire format omits mesh bounds. Read just the packed positions.
+            m.bounds = FSerializedBounds::Empty();
+            for (size_t i = 0; i < m.vertexCount; ++i)
+            {
+                uint16_t xyz[3];
+                std::memcpy(xyz, vertices.data() + i * sizeof(FQVertex), sizeof(xyz));
+                m.bounds += float3(dequantizeFP16(xyz[0]), dequantizeFP16(xyz[1]), dequantizeFP16(xyz[2]));
+            }
             if (!(streams & skinStream))
             {
-                source.vertices = std::move(mesh.vertices);
-                source.indices = std::move(mesh.lods.front().indices);
+                source.vertices.DecodeOnRead(std::move(vertices), m.vertexCount, DecodeVertices);
+                source.indices.Borrow(std::move(indices));
             }
+            geometry = std::move(g);
         }
         return true;
     }

@@ -1,3 +1,4 @@
+#include <Core/MemoryMapped.hpp>
 #include "Volume.hpp"
 #include <algorithm>
 #include <cstdio>
@@ -10,20 +11,18 @@
 namespace fs = std::filesystem;
 namespace
 {
-    std::ifstream OpenGrid(fs::path const& path)
+    struct GridInput : MappedInputStream
     {
-        std::ifstream stream(path, std::ios::binary);
-        if (!stream)
-            throw std::runtime_error("Could not open the NanoVDB file");
-        // GridHandle probes a raw header before trying container I/O. Abort a short
-        // read before it can use a partially initialized header or keep seeking.
-        stream.exceptions(std::ios::badbit | std::ios::failbit);
-        return stream;
-    }
+        explicit GridInput(fs::path const& path) : MappedInputStream(path.generic_u8string())
+        {
+            if (!*this) throw std::runtime_error("Could not map the NanoVDB file");
+            exceptions(std::ios::badbit | std::ios::failbit);
+        }
+    };
 
     auto ReadDensity(fs::path const& path, char const* name)
     {
-        auto stream = OpenGrid(path);
+        GridInput stream(path);
         auto handle = name ? nanovdb::io::readGrid(stream, std::string(name), nanovdb::HostBuffer{})
                            : nanovdb::io::readGrid(stream, 0, nanovdb::HostBuffer{});
         auto const* grid = handle.grid<float>();
@@ -135,7 +134,7 @@ bool ListVolumeDensityGrids(fs::path const& input, Vector<String>& grids, String
 {
     try
     {
-        auto stream = OpenGrid(input);
+        GridInput stream(input);
         grids.clear();
         nanovdb::io::FileHeader header;
         stream.read(reinterpret_cast<char*>(&header), sizeof(header));

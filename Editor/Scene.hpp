@@ -109,6 +109,12 @@ namespace Editor
     struct CookedGeometry
     {
         Vector<unsigned char> bytes{GLOBAL_ALLOC};
+        AssetBytes backing;
+        Span<const uint8_t> Payload() const { return backing ? backing.Bytes() : Span<const uint8_t>(bytes); }
+        FBlobDeserializer BlobReader() const
+        {
+            return backing ? FBlobDeserializer(backing) : FBlobDeserializer(Span<const uint8_t>(bytes));
+        }
         FSerializedMesh mesh;
         FSerializedCurve curve{};
     };

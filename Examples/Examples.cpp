@@ -1,3 +1,4 @@
+#include <Core/MemoryMapped.hpp>
 #define SDL_MAIN_HANDLED
 #define FOUNDATION_EXAMPLES_IMPLEMENTATION
 #include "Examples.hpp"
@@ -44,21 +45,8 @@ namespace
         if (!info)
             return data;
 
-        FILE* file = fopen(path.data(), "rb");
-        if (!file)
-        {
-            LOG(Examples, LogWarn, "Failed to open pipeline cache file for reading: {}", path);
-            return data;
-        }
-
-        auto size = static_cast<size_t>(info.Get().size);
-        data.resize(size);
-        if (fread(data.data(), 1, size, file) != size)
-        {
-            LOG(Examples, LogWarn, "Failed to read pipeline cache file: {}", path);
-            data.clear();
-        }
-        fclose(file);
+        auto file = AssetBytes::Open(path);
+        if (file) data.assign(file.begin(), file.end());
         return data;
     }
 
@@ -133,42 +121,37 @@ namespace
         String const prefDir(prefPath);
         SDL_free(prefPath);
 
-        SDL_IOStream* in = SDL_IOFromFile(String(source).c_str(), "rb");
-        if (!in)
+        AssetBytes file;
+#ifdef __ANDROID__
+        if (source.starts_with("content://"))
         {
-            LOG(Examples, LogError, "Failed to open '{}': {}", source, SDL_GetError());
+            if (auto* stream = SDL_IOFromFile(String(source).c_str(), "rb"))
+            {
+                int fd = int(SDL_GetNumberProperty(SDL_GetIOProperties(stream), SDL_PROP_IOSTREAM_FILE_DESCRIPTOR_NUMBER, -1));
+                auto length = SDL_GetIOSize(stream);
+                if (fd >= 0 && length > 0) file = AssetBytes::MapDescriptor(fd, 0, uint64_t(length));
+                SDL_CloseIO(stream);
+            }
+        }
+        else
+#endif
+            file = AssetBytes::Open(source);
+        if (!file || file.empty())
+        {
+            LOG(Examples, LogError, "Cannot map selected asset '{}'", source);
             return {};
         }
-
-        Array<unsigned char, 64 * 1024> buffer{};
-        size_t read = SDL_ReadIO(in, buffer.data(), buffer.size());
         String const destPath = Format("{}{}{}", prefDir, destStem,
-                                       extensionFromMagic ? extensionFromMagic({buffer.data(), read}) : StringView{});
-
-        SDL_IOStream* out = SDL_IOFromFile(destPath.c_str(), "wb");
-        if (!out)
-        {
-            LOG(Examples, LogError, "Failed to open '{}' for writing: {}", destPath, SDL_GetError());
-            SDL_CloseIO(in);
-            return {};
-        }
-
-        bool ok = true;
-        for (; read > 0; read = SDL_ReadIO(in, buffer.data(), buffer.size()))
-        {
-            if (SDL_WriteIO(out, buffer.data(), read) == read)
-                continue;
-            LOG(Examples, LogError, "Failed to write '{}': {}", destPath, SDL_GetError());
-            ok = false;
-            break;
-        }
-        ok = ok && SDL_GetIOStatus(in) == SDL_IO_STATUS_EOF;
-        SDL_CloseIO(in);
+                                       extensionFromMagic ? extensionFromMagic(file.Bytes()) : StringView{});
+        String tempPath = Format("{}.{}.tmp", destPath, SDL_GetTicksNS());
+        auto* out = SDL_IOFromFile(tempPath.c_str(), "wb");
+        if (!out) return {};
+        bool ok = SDL_WriteIO(out, file.data(), file.size()) == file.size();
         if (!SDL_CloseIO(out))
             ok = false;
-        if (!ok)
+        if (!ok || Platform::ReplaceFileGeneration(tempPath, destPath))
         {
-            SDL_RemovePath(destPath.c_str());
+            SDL_RemovePath(tempPath.c_str());
             return {};
         }
         LOG(Examples, LogInfo, "Copied '{}' to '{}'", source, destPath);

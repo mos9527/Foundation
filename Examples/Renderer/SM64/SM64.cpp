@@ -467,20 +467,11 @@ int main(int argc, char** argv)
                                           Examples_SDLWindowFlagsVulkan);
     auto ctx = Examples_InitVulkan(window, argc, argv, RendererDesc{});
     LoadSM64(ctx.app->ResolveRelativePathBase(SM64_LIB_NAME).c_str());
-    void* sm64_rom;
-    {
-        auto file = ctx.app->ResolveRelativePathBase(SM64_ROM_NAME);
-        auto info = ctx.app->QueryFileInfo(file);
-
-        FILE* romFile = fopen(file.c_str(), "rb");
-        CHECK(info && romFile != nullptr);
-        sm64_rom = GLOBAL_ALLOC->Allocate(info->size);
-        fread(sm64_rom, 1, info->size, romFile);
-        fclose(romFile);
-    }
+    auto rom = AssetBytes::Open(ctx.app->ResolveRelativePathBase(SM64_ROM_NAME));
+    CHECK(rom && !rom.empty());
     void* sm64_tex = GLOBAL_ALLOC->Allocate(SM64_TEXTURE_WIDTH * SM64_TEXTURE_HEIGHT * 4);
-    g_sm64.global_init(static_cast<uint8_t*>(sm64_rom), static_cast<uint8_t*>(sm64_tex));
-    g_sm64.audio_init(static_cast<uint8_t*>(sm64_rom));
+    g_sm64.global_init(rom.data(), static_cast<uint8_t*>(sm64_tex));
+    g_sm64.audio_init(rom.data());
     g_sm64.static_surfaces_load(surfaces, static_cast<uint32_t>(surfaces_count));
 
     SDL_AudioSpec audioSpec{};
@@ -674,7 +665,6 @@ int main(int argc, char** argv)
     g_sm64.mario_delete(marioId);
     g_sm64.global_terminate();
     FreeSM64();
-    GLOBAL_ALLOC->Deallocate(sm64_rom);
     GLOBAL_ALLOC->Deallocate(sm64_tex);
     Examples_DestroyVulkan(window, ctx);
     return 0;

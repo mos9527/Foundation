@@ -1,3 +1,4 @@
+#include <Core/MemoryMapped.hpp>
 #include "TimelineEvaluator.hpp"
 #include <cmath>
 #include <fstream>
@@ -120,11 +121,11 @@ namespace Editor
             std::error_code status;
             if (!fs::is_regular_file(entry, status) || fs::canonical(entry, status) != entry || status)
                 continue;
-            std::ifstream stream(entry, std::ios::binary);
+            auto file = AssetBytes::Open(entry.generic_u8string());
             auto name = entry.generic_u8string();
-            if (stream)
+            if (file)
                 extensions.emplace(std::string(name.begin(), name.end()),
-                                   std::string(std::istreambuf_iterator<char>(stream), {}));
+                                   std::string(file.begin(), file.end()));
         }
     }
 

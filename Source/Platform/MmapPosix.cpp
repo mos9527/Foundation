@@ -60,22 +60,29 @@ void UnmapView(MmapState& state) noexcept
     }
 }
 
-void MapView(MmapState& state)
+bool MapView(MmapState& state)
 {
     if (state.size == 0)
-        return;
+        return true;
 
     int protection = PROT_READ | (state.writable ? PROT_WRITE : 0);
     int flags = MAP_SHARED;
     void* data = mmap(nullptr, CheckedSizeT(state.size, "Memory mapped file size"), protection, flags,
                       ToFd(state.file), 0);
-    CHECK_MSG(data != MAP_FAILED, "mmap failed: {}", LastSystemErrorString());
+    if (data == MAP_FAILED) return false;
     state.data = data;
+    return true;
 }
 
 } // namespace
 
-void MmapOpen(MmapState& state, Core::StringView path, MmapAccess access)
+std::error_code ReplaceFileGeneration(Core::StringView source, Core::StringView destination)
+{
+    if (rename(Core::String(source).c_str(), Core::String(destination).c_str()) == 0) return {};
+    return {errno, std::generic_category()};
+}
+
+bool MmapOpen(MmapState& state, Core::StringView path, MmapAccess access)
 {
     MmapClose(state);
     state.writable = access == MmapAccess::ReadWrite;
@@ -83,10 +90,24 @@ void MmapOpen(MmapState& state, Core::StringView path, MmapAccess access)
 
     int flags = state.writable ? O_RDWR : O_RDONLY;
     int fd = open(pathString.c_str(), flags);
-    CHECK_MSG(fd >= 0, "open failed for {}: {}", pathString, LastSystemErrorString());
+    if (fd < 0) return false;
     state.file = fd;
-    state.size = GetFileSize64(fd);
-    MapView(state);
+    struct stat st{};
+    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size >= 0 && uint64_t(st.st_size) <= SIZE_MAX)
+    {
+        state.size = uint64_t(st.st_size);
+        if (MapView(state))
+        {
+            if (!state.writable && state.data)
+            {
+                close(fd);
+                state.file = -1;
+            }
+            return true;
+        }
+    }
+    MmapClose(state);
+    return false;
 }
 
 void MmapCreate(MmapState& state, Core::StringView path, uint64_t size)
@@ -100,7 +121,7 @@ void MmapCreate(MmapState& state, Core::StringView path, uint64_t size)
     CHECK_MSG(fd >= 0, "open failed for {}: {}", pathString, LastSystemErrorString());
     state.file = fd;
     SetFileSize64(fd, size);
-    MapView(state);
+    CHECK_MSG(MapView(state), "Cannot map file: {}", LastSystemErrorString());
 }
 
 void MmapOpenOrCreate(MmapState& state, Core::StringView path, uint64_t size)
@@ -116,7 +137,7 @@ void MmapOpenOrCreate(MmapState& state, Core::StringView path, uint64_t size)
     if (currentSize != size)
         SetFileSize64(fd, size);
     state.size = size;
-    MapView(state);
+    CHECK_MSG(MapView(state), "Cannot map file: {}", LastSystemErrorString());
 }
 
 void MmapResize(MmapState& state, uint64_t size)
@@ -130,7 +151,7 @@ void MmapResize(MmapState& state, uint64_t size)
     UnmapView(state);
     SetFileSize64(ToFd(state.file), size);
     state.size = size;
-    MapView(state);
+    CHECK_MSG(MapView(state), "Cannot map file: {}", LastSystemErrorString());
 }
 
 void MmapFlush(MmapState const& state, uint64_t offset, uint64_t size)
@@ -167,7 +188,7 @@ void MmapClose(MmapState& state) noexcept
 
 bool MmapIsOpen(MmapState const& state) noexcept
 {
-    return state.file >= 0;
+    return state.file >= 0 || state.data != nullptr;
 }
 
 } // namespace Foundation::Platform

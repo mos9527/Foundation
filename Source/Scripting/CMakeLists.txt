@@ -15,4 +15,4 @@ endif()
 
 add_library(Foundation_Scripting STATIC Package.cpp)
 target_include_directories(Foundation_Scripting PUBLIC ..)
-target_link_libraries(Foundation_Scripting PUBLIC Foundation_Lua)
+target_link_libraries(Foundation_Scripting PUBLIC Foundation_Lua PRIVATE Foundation_Core)

@@ -68,7 +68,7 @@ namespace Editor
         if (settings.clip.empty() && c.audioBytes.empty())
             return true;
         String name = c.audioName;
-        std::vector<uint8_t> source;
+        AssetBytes source;
         Span<const uint8_t> bytes = c.audioBytes;
         String key = settings.clip;
         if (key.empty())

@@ -169,7 +169,7 @@ void GPUScene::Details::UpdateDynamicTextureCPU(TextureHandle handle, FTexture c
     {
         for (uint32_t mip = 0; mip < source.GetNumMips(); ++mip)
         {
-            Span<unsigned char> subresource = source.GetSubresource(mip, layer);
+            auto subresource = source.GetSubresource(mip, layer);
             CHECK_MSG(subresource.size() <= UINT32_MAX, "Texture upload exceeds the virtual byte address range");
             uint32_t const srcOffset = AllocateDynamicStaging(static_cast<uint32_t>(subresource.size()), alignment);
             std::memcpy(mDynamicStaging.Mapped(srcOffset), subresource.data(), subresource.size());

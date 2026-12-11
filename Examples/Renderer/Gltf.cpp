@@ -29,7 +29,7 @@ namespace
         {
             auto const& image = *scene.textures[i].image;
             textures.push_back(SerializedFromTexture(image));
-            FBlobDeserializer blobs(image.bytes);
+            auto blobs = image.BlobReader();
             if (gpu.Upload(&blobs, textures.back(), handles[i]) != GPUScene::Result::InProgress)
                 return false;
         }

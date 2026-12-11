@@ -9,9 +9,15 @@ FTexture::FTexture(Allocator* alloc) : bytes(alloc)
 
 void LoadDDS(FTexture& texture, StringView path)
 {
-    MemoryMappedFile file(path, MemoryMappedAccess::ReadOnly);
+    auto file = AssetBytes::Open(path);
+    CHECK_MSG(file, "Cannot map DDS {}", path);
     MemoryReader reader(file.Bytes());
-    FDeserialize(reader, texture);
+    FDeserialize(reader, texture.magic);
+    CHECK(texture.magic == DDS_MAGIC);
+    FDeserialize(reader, texture.header);
+    texture.header10 = {};
+    if (texture.header.ddspf.fourCC == DDSPF_DX10.fourCC) FDeserialize(reader, texture.header10);
+    texture.bytes.Borrow(file.Slice(reader.tell(), texture.GetSize()));
 }
 
 void FTexture::Initialize(RHIResourceFormat format, RHITextureDimension dimension, uint32_t width, uint32_t height,
@@ -269,7 +275,7 @@ RHITextureDesc FTextureHeader::GetDesc() const
 }
 // https://learn.microsoft.com/en-us/windows/win32/direct3ddds/dx-graphics-dds-pguide#using-texture-arrays-in-direct3d-1011
 // [Layer 0 Mip 0][Layer 0 Mip 1]...[Layer 0 Mip N][Layer 1 Mip 0]...[Layer 1 Mip N]...
-Span<unsigned char> FTexture::GetSubresource(uint32_t mipLevel, uint32_t arrayLayer) const
+Span<const unsigned char> FTexture::GetSubresource(uint32_t mipLevel, uint32_t arrayLayer) const
 {
     uint32_t blockSize = GetBlockSize(), blockDim = 4;
     if (!blockSize)
@@ -288,6 +294,13 @@ Span<unsigned char> FTexture::GetSubresource(uint32_t mipLevel, uint32_t arrayLa
               arrayLayer, mipLevel, mipSize, bytes.size());
     return {bytes.data() + offset, bytes.data() + offsetEnd};
 }
+Span<unsigned char> FTexture::GetSubresource(uint32_t mipLevel, uint32_t arrayLayer)
+{
+    auto* base = bytes.data(); // Materialize a borrowed image before returning writable storage.
+    auto sub = std::as_const(*this).GetSubresource(mipLevel, arrayLayer);
+    return {base + (sub.data() - base), sub.size()};
+}
+
 float4 SampleF32Bilinear(Span<const float4> mip, uint32_t mipW, uint32_t mipH, float u, float v)
 {
     float fx = u * mipW - 0.5f, fy = v * mipH - 0.5f;
@@ -439,7 +452,7 @@ FSerializedTexture SerializedFromTexture(FTexture const& source, Allocator* allo
     for (uint32_t layer = 0; layer < layers; ++layer)
         for (uint32_t mip = 0; mip < mips; ++mip)
         {
-            Span<unsigned char> sub = source.GetSubresource(mip, layer);
+            auto sub = source.GetSubresource(mip, layer);
             FBlobRef ref{};
             ref.offset = static_cast<uint64_t>(sub.data() - base);
             ref.storedSize = sub.size_bytes();

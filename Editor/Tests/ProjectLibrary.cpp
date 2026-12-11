@@ -498,7 +498,7 @@ int main(int argc, char** argv)
     CHECK(recovered.textures[0].image->bytes[0] == 42 && recovered.textures[0].assetID == asset.id);
     CHECK(recovered.materials[1].roughnessFactor == .37f &&
           recovered.components[0].fields[0].target == recovered.meshes[0].documentID);
-    CHECK(library->Geometry(*recovered.meshes[0].source, {.rigid = true}) == geometry);
+    CHECK(std::ranges::equal(library->Geometry(*recovered.meshes[0].source, {.rigid = true}), geometry));
     history.Reset(recovered);
     auto cooked = ProjectLibrary::Text(root / "standalone.fscn");
     CHECK_MSG(CookDesktopScene(cooked.c_str(), history.Current(), error, library.get()), "{}", error);
@@ -569,7 +569,7 @@ int main(int argc, char** argv)
     CHECK(reopened.textures[0].part == packed.textures[0].part && reopened.textures[0].image->bytes[0] == 42);
     CHECK_MSG(library->CookAssets(error), "{}", error);
     for (auto extension : {".mesh", ".bc7", ".lighting"})
-        CHECK(std::ranges::any_of(fs::directory_iterator(output / "PCVK-v1"),
+        CHECK(std::ranges::any_of(fs::directory_iterator(output / "PCVK-v2"),
                                   [&](auto& file) { return file.path().extension() == extension; }));
     fs::rename(root / "Art", root / "Hidden sources");
     SceneData player;

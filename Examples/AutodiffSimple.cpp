@@ -1,3 +1,4 @@
+#include <Core/MemoryMapped.hpp>
 // GPU BC7-style block compression via gradient descent. Port of NVIDIA Falcor's TinyBC sample.
 #include <RenderUtils/CSDebugText.hpp>
 #include "Examples.hpp"
@@ -25,7 +26,9 @@ int main(int argc, char** argv)
                                                                   });
     {
         int x, y, n;
-        stbi_uc* data = stbi_load(ctx.app->ResolveRelativePathBase("Data/Assets/cameraman.jpg").c_str(), &x, &y, &n, 4u);
+        auto file = AssetBytes::Open(ctx.app->ResolveRelativePathBase("Data/Assets/cameraman.jpg"));
+        CHECK(file && file.size() <= INT_MAX);
+        stbi_uc* data = stbi_load_from_memory(file.data(), int(file.size()), &x, &y, &n, 4u);
         CHECK_MSG(data, "Image did not load.");
         CHECK_MSG((x % 4 == 0) && (y % 4 == 0), "Autodiff encoder requires dimensions that are multiples of 4.");
 

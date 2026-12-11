@@ -1,4 +1,4 @@
-#include <cgltf.h>
+#include <Asset/Importer/GltfFiles.hpp>
 #include <nlohmann/json.hpp>
 #include <set>
 #include "ProjectLibrary.hpp"
@@ -147,6 +147,7 @@ namespace Editor
                                                            ModelCatalog const* previous, String& error)
     {
         cgltf_options options{};
+        Asset::GltfFiles files(options);
         cgltf_data* raw{};
         if (cgltf_parse_file(&options, path, &raw) != cgltf_result_success)
         {

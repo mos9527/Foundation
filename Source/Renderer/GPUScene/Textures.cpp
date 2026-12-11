@@ -97,7 +97,7 @@ GPUScene::Result GPUScene::Details::Upload(FBlobDeserializer* blobs, FSerialized
             slots[outTextureIndex.index].resident = false; // re-upload: not Ready until the drain completes
             pool.Update(outTextureIndex.index, std::move(texture), std::move(view));
         }
-        pending = {.index = outTextureIndex.index, .blobs = *blobs, .source = &source};
+        pending = {.index = outTextureIndex.index, .blobs = *blobs, .source = source};
     }
     EnqueueUpload(mUploadTextureQueue, std::move(pending));
     return Result::InProgress;
@@ -109,11 +109,9 @@ GPUScene::Result GPUScene::Details::Upload(FTexture const& source, TextureHandle
     if (!source.IsValid())
         return Result::InvalidInput;
     FSerializedTexture adaptor = SerializedFromTexture(source, mAllocator);
-    FBlobDeserializer blobs(Span<const unsigned char>(source.bytes.data(), source.bytes.size()));
+    auto blobs = source.BlobReader();
     Result r = Upload(&blobs, adaptor, outTextureIndex, debugName, pinned);
-    // Lifetime for the serialized blob must outlive the upload itself, so we can't really do this asynchronously within
-    // this helper func. See also @ref FImportedMesh upload next, same thing here.
-    // TODO: Just offer SerializedFromTexture, etc as public APIs...
+    // This overload also accepts caller-owned pixel buffers and completes before they can be released.
     if (r != Result::InProgress)
         return r;
     Join();

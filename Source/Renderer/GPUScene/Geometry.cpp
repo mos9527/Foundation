@@ -234,7 +234,7 @@ GPUScene::Result GPUScene::Details::Upload(FBlobDeserializer* blobs, FSerialized
         outHandle = {slot, version};
         pending = {.handle = outHandle,
                    .blobs = *blobs,
-                   .mesh = &source,
+                   .mesh = std::make_shared<FSerializedMesh>(source),
                    .curve = nullptr,
                    .footprint = mDirectGeometryUpload ? 1 : GPUScene::CalculateMeshPrimitiveSize(source)};
     }
@@ -272,7 +272,7 @@ GPUScene::Result GPUScene::Details::Upload(FBlobDeserializer* blobs, FSerialized
         pending = {.handle = outHandle,
                    .blobs = *blobs,
                    .mesh = nullptr,
-                   .curve = &source,
+                   .curve = std::make_shared<FSerializedCurve>(source),
                    .footprint = mDirectGeometryUpload ? 1 : footprint};
     }
     EnqueueUpload(mUploadGeometryQueue, std::move(pending));

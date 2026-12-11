@@ -159,9 +159,38 @@ namespace ProbeExample
         }
     }
 
+    static void CheckMappedTextureUpload(GPUScene& gpu)
+    {
+        UniquePtr<char, decltype(&SDL_free)> folder(SDL_GetPrefPath("", "Foundation Examples"), &SDL_free);
+        CHECK(folder);
+        char uuid[40];
+        auto path = Format("{}{}.pixels", folder.get(), FUUID::Generate().Format(uuid, sizeof(uuid)));
+        auto next = path + ".tmp";
+        std::array<uint8_t, 80> pixels{}; // RGBA8 levels 4x4 and 2x2.
+        pixels.fill(37);
+        CHECK(SDL_SaveFile(path.c_str(), pixels.data(), pixels.size()));
+        TextureHandle handle;
+        {
+            FTexture image(GLOBAL_ALLOC);
+            image.Initialize(RHIResourceFormat::R8G8B8A8Unorm, RHITextureDimension::E2D, 4, 4, 1, 2);
+            image.bytes.Borrow(AssetBytes::Open(path));
+            auto descriptor = SerializedFromTexture(image);
+            auto reader = image.BlobReader();
+            CHECK(gpu.Upload(&reader, descriptor, handle) == GPUScene::Result::InProgress);
+        }
+        // Only the queued upload owns the old generation when the filename is replaced.
+        pixels.fill(203);
+        CHECK(SDL_SaveFile(next.c_str(), pixels.data(), pixels.size()));
+        CHECK(!Platform::ReplaceFileGeneration(next, path));
+        CHECK(SDL_RemovePath(path.c_str()));
+        gpu.Join();
+        CHECK(gpu.Query(handle) == GPUScene::Result::Ready);
+    }
+
     void CheckProbes(ExampleVulkanContext& ctx)
     {
         GPUScene gpu(ctx.device.Get(), ctx.jobs.get(), GLOBAL_ALLOC, {});
+        CheckMappedTextureUpload(gpu);
         auto box = Upload(gpu, Examples_MakeBoxMesh(1));
         gpu.Join();
         FProbeVolume a;
@@ -182,8 +211,11 @@ namespace ProbeExample
         invalid.axes[2] = invalid.axes[0];
         CHECK(!invalid.Size());
         CHECK(EncodeProbeVolume(a, bytes) && DecodeProbeVolume(bytes, b));
-        bytes.back() ^= 1;
-        CHECK(!DecodeProbeVolume(bytes, b) && b.Valid());
+        // Version 4 has the same payload layout and an obsolete 64-bit checksum.
+        uint32_t legacyVersion = 4;
+        std::memcpy(bytes.data() + sizeof(uint32_t), &legacyVersion, sizeof(legacyVersion));
+        bytes[144] ^= 0xff;
+        CHECK(DecodeProbeVolume(bytes, b) && b.probes.size() == a.probes.size() && b.probes[0].rgb[0] == a.probes[0].rgb[0]);
         CHECK(!DecodeProbeVolume({bytes.data(), 11}, b));
         ProbeVolumeHandle handle;
         CHECK(gpu.Upload(a, handle) == GPUScene::Result::Ready);

@@ -35,7 +35,7 @@ namespace Asset
         data = {.bounds = curve.bounds,
                 .vertices = serializer.AppendArray(vertices),
                 .indices = serializer.AppendArray(indices),
-                .leaves = serializer.AppendArray(leaves)};
+                .leaves = serializer.AppendBytes(leaves.data(), leaves.size() * sizeof(FCurveLeaf), uint32_t(leaves.size()), sizeof(FCurveLeaf))};
         return true;
     }
 } // namespace Asset

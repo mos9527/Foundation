@@ -71,9 +71,9 @@ android {
         }
     }
     
-    // Disable asset compression for shader files so we can read them directly or quickly extract them
+    // Asset file descriptors expose offsets only for uncompressed APK entries.
     androidResources {
-        noCompress.add("spv")
+        noCompress.add("")
     }
 }
 

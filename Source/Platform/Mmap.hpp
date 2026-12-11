@@ -1,6 +1,7 @@
 #pragma once
 #include <Core/Container.hpp>
 #include <cstdint>
+#include <system_error>
 
 namespace Foundation::Platform {
 
@@ -19,7 +20,9 @@ enum class MmapAccess
     ReadWrite,
 };
 
-void MmapOpen(MmapState& state, Core::StringView path, MmapAccess access);
+// Atomically publish a new asset generation while readers retain the old mapping.
+std::error_code ReplaceFileGeneration(Core::StringView source, Core::StringView destination);
+bool MmapOpen(MmapState& state, Core::StringView path, MmapAccess access);
 void MmapCreate(MmapState& state, Core::StringView path, uint64_t size);
 void MmapOpenOrCreate(MmapState& state, Core::StringView path, uint64_t size);
 void MmapResize(MmapState& state, uint64_t size);

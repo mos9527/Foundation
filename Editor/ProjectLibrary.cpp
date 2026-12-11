@@ -1,9 +1,12 @@
 #include "Wave.hpp"
+#include "ProductCache.hpp"
 #include <Asset/Importer/Gltf.hpp>
 #include <SDL3/SDL.h>
+#include <condition_variable>
 #include <fstream>
 #include <iomanip>
 #include <lua.hpp>
+#include <set>
 #include <sstream>
 
 namespace Editor
@@ -18,40 +21,55 @@ namespace Editor
             return uuid.Format(text, sizeof(text));
         }
         String Hash(Span<const uint8_t> bytes) { return ID(FUUID::FromBytes(bytes.data(), bytes.size())); }
-        std::vector<uint8_t> Read(fs::path const& path)
+        AssetBytes Read(fs::path const& path)
         {
-            std::ifstream in(path, std::ios::binary | std::ios::ate);
-            if (!in || in.tellg() <= 0)
-                return {};
-            std::vector<uint8_t> bytes(static_cast<size_t>(in.tellg()));
-            in.seekg(0);
-            if (!in.read(reinterpret_cast<char*>(bytes.data()), bytes.size()))
-                return {};
-            return bytes;
+            return AssetBytes::Open(ProjectLibrary::Text(path));
         }
-        bool Publish(fs::path const& path, Span<const uint8_t> bytes, bool newOnly = false)
+        bool Publish(fs::path const& path, Span<const uint8_t> bytes, bool newOnly = false,
+                     std::function<bool()> const& validExisting = {}, String* diagnostic = nullptr)
         {
             auto tmp = path;
             tmp += "." + std::string(ID(FUUID::Generate()).c_str()) + ".tmp";
-            std::ofstream out(tmp, std::ios::binary);
-            out.write(reinterpret_cast<char const*>(bytes.data()), bytes.size());
-            out.close();
-            std::error_code ec;
-            if (out && newOnly)
+            auto tempName = ProjectLibrary::Text(tmp);
+            auto name = ProjectLibrary::Text(path);
+            String error;
+            auto* file = SDL_IOFromFile(tempName.c_str(), "wb");
+            if (!file)
+                error = Format("Could not open temporary file for {} ({}).", name, SDL_GetError());
+            else
             {
-                fs::create_hard_link(tmp, path, ec);
-                if (ec && ec != std::errc::file_exists)
-                    fs::copy_file(tmp, path, fs::copy_options::none, ec);
+                if (SDL_WriteIO(file, bytes.data(), bytes.size()) != bytes.size())
+                    error = Format("Could not write temporary file for {} ({}).", name, SDL_GetError());
+                if (!SDL_CloseIO(file) && error.empty())
+                    error = Format("Could not close temporary file for {} ({}).", name, SDL_GetError());
             }
-            if (out && !newOnly &&
-                SDL_RenamePath(ProjectLibrary::Text(tmp).c_str(), ProjectLibrary::Text(path).c_str()))
-                return true;
+            std::error_code ec;
+            if (error.empty())
+            {
+                if (validExisting)
+                    error = InstallCacheFile(tmp, path, validExisting);
+                else if (newOnly)
+                {
+                    fs::create_hard_link(tmp, path, ec);
+                    if (ec && ec != std::errc::file_exists)
+                        fs::copy_file(tmp, path, fs::copy_options::none, ec);
+                    if (ec && ec != std::errc::file_exists)
+                        error = Format("Could not create {} ({}: {}).", name, ec.value(), ec.message());
+                }
+                else if (!(ec = Platform::ReplaceFileGeneration(tempName, name)))
+                    return true;
+                else
+                    error = Format("Could not replace {} ({}).", name, ec.message());
+            }
+            else if (validExisting && validExisting())
+                error.clear();
             std::error_code ignored;
             fs::remove(tmp, ignored);
-            if (out && newOnly && (!ec || ec == std::errc::file_exists))
-                return true;
-            LOG(Editor, LogWarn, "Could not publish {}", ProjectLibrary::Text(path));
-            return false;
+            if (diagnostic)
+                *diagnostic = error;
+            else if (!error.empty())
+                LOG(Editor, LogWarn, "{}", error);
+            return error.empty();
         }
         bool Fail(String& error, String message)
         {
@@ -87,7 +105,7 @@ namespace Editor
                 return AssetType::Texture;
             return {};
         }
-        bool ValidID(std::string const& id)
+        bool ValidID(std::string_view id)
         {
             if (id.size() != 36)
                 return false;
@@ -117,27 +135,126 @@ namespace Editor
             a(t.magic, t.header, t.header10);
             a.array(t.bytes);
         }
-        // Validate the complete product before passing its bytes to any resource decoder.
-        std::vector<uint8_t> Product(fs::path const& path)
+        bool Store(fs::path const& path, std::vector<uint8_t> const& bytes,
+                   std::function<bool()> const& useExisting = {}, String* error = nullptr)
         {
-            auto bytes = Read(path);
-            if (bytes.size() <= sizeof(FUUID))
-                return {};
-            FUUID expected;
-            std::memcpy(&expected, bytes.data() + bytes.size() - sizeof(expected), sizeof(expected));
-            bytes.resize(bytes.size() - sizeof(expected));
-            if (FUUID::FromBytes(bytes.data(), bytes.size()) != expected)
-                return {};
-            return bytes;
+            return Publish(path, bytes, false, useExisting, error);
         }
-        bool Store(fs::path const& path, std::vector<uint8_t>& bytes)
+
+        template <class T>
+        struct BakeResult
         {
-            auto digest = FUUID::FromBytes(bytes.data(), bytes.size());
-            Writer{bytes}(digest);
-            bool ok = Publish(path, bytes);
-            bytes.resize(bytes.size() - sizeof(digest));
-            return ok;
+            T value{};
+            String error; // A usable value with an error means only persistence failed.
+        };
+
+        // Active entries live only until the calling thread finishes. Waiters share its
+        // result, including an in-memory bake when the cache directory is unwritable.
+        template <class T>
+        struct ActiveBakes
+        {
+            struct Entry
+            {
+                BakeResult<T> result;
+                std::atomic<bool> ready{};
+            };
+            inline static std::mutex mutex;
+            inline static std::map<fs::path, std::shared_ptr<Entry>> active;
+
+            template <class Fn>
+            static BakeResult<T> Run(fs::path const& path, Fn&& work)
+            {
+                std::unique_lock lock(mutex);
+                auto [it, owner] = active.try_emplace(path);
+                if (owner)
+                    it->second = std::make_shared<Entry>();
+                auto entry = it->second;
+                lock.unlock();
+                if (!owner)
+                {
+                    entry->ready.wait(false);
+                    return entry->result;
+                }
+                entry->result = work();
+                lock.lock();
+                active.erase(it);
+                bool shared = entry.use_count() > 1;
+                lock.unlock();
+                entry->ready.store(true);
+                entry->ready.notify_all();
+                if (shared)
+                    return entry->result;
+                return std::move(entry->result);
+            }
+        };
+
+        template <class T, class Decode, class Bake>
+        BakeResult<T> GetProduct(fs::path const& path, Decode decode, Bake bake)
+        {
+            return ActiveBakes<T>::Run(path, [&]
+            {
+                auto load = [&]() -> T
+                {
+                    auto bytes = Read(path);
+                    if (bytes.empty())
+                        return {};
+                    Reader reader{bytes.Bytes()};
+                    reader.backing = bytes;
+                    auto value = decode(reader);
+                    return reader.Done() ? std::move(value) : T{};
+                };
+                std::error_code ec;
+                if (fs::is_regular_file(path, ec))
+                {
+                    BakeResult<T> hit{load()};
+                    if (!hit.value)
+                        hit.error = Format("Cannot read product {}.", ProjectLibrary::Text(path));
+                    return hit;
+                }
+                std::vector<uint8_t> bytes;
+                Writer writer{bytes};
+                BakeResult<T> result;
+                result.value = bake(writer, result.error);
+                if (!result.value)
+                    return result;
+
+                if (Store(path, bytes, [&] { return fs::is_regular_file(path, ec); }, &result.error))
+                {
+                    result.value = load();
+                    if (!result.value)
+                        result.error = Format("Cannot map published product {}.", ProjectLibrary::Text(path));
+                }
+                if (!result.error.empty())
+                    LOG(Editor, LogWarn, "{}", result.error);
+                return result;
+            });
         }
+
+        // Separate library handles can import the same template. Each caller keeps
+        // its own editable scene and cancellation flag, then loads the completed file.
+        class ModelBuildLock
+        {
+            inline static std::mutex mutex;
+            inline static std::condition_variable changed;
+            inline static std::set<fs::path> building;
+            fs::path path;
+        public:
+            explicit ModelBuildLock(fs::path file) : path(std::move(file))
+            {
+                std::unique_lock lock(mutex);
+                changed.wait(lock, [&] { return building.insert(path).second; });
+            }
+            ModelBuildLock(ModelBuildLock const&) = delete;
+            ModelBuildLock& operator=(ModelBuildLock const&) = delete;
+            ~ModelBuildLock()
+            {
+                {
+                    std::lock_guard lock(mutex);
+                    building.erase(path);
+                }
+                changed.notify_all();
+            }
+        };
         String ImageKey(FTexture const& image)
         {
             std::vector<uint8_t> key;
@@ -247,7 +364,7 @@ namespace Editor
             error = Format("Cannot open project source folder {}.", Text(lib->sources));
             return {};
         }
-        lib->products = cache / "PCVK-v1";
+        lib->products = cache / "PCVK-v2";
         if (!Inside(cache, lib->products))
         {
             error = "Invalid project cache directory.";
@@ -284,7 +401,7 @@ namespace Editor
                 return Fail(error, "Invalid asset sidecar path.");
             if (!fs::exists(meta, ec) && !Meta(meta, ID(FUUID::Generate()), false, true))
                 return Fail(error, Format("Could not create {}.", Text(meta)));
-            std::ifstream in(meta);
+            MappedInputStream in(Text(meta));
             std::string field, id, mipField;
             int mips{};
             if (!(in >> field >> id >> mipField >> mips) || field != "id" || !ValidID(id) || mipField != "mipmaps" ||
@@ -308,7 +425,6 @@ namespace Editor
                     return Fail(error, Format("Invalid dependency in {}", Text(meta)));
                 asset.dependencies.emplace(uri.c_str(), target.c_str());
             }
-            in.close();
             if (*type == AssetType::Model && (!asset.catalog || !asset.catalog->hasNodeKeys))
             {
                 String why;
@@ -324,7 +440,7 @@ namespace Editor
             if (!ids.emplace(asset.id, asset).second)
                 return Fail(error, Format("Duplicate asset ID in {}", Text(meta)));
             paths.emplace(rel, asset.id);
-            auto receipt = Product(products / (id + ".state"));
+            auto receipt = Read(products / (id + ".state"));
             if (!receipt.empty())
             {
                 Reader r{receipt};
@@ -405,7 +521,7 @@ namespace Editor
             Writer{bytes}(uint64_t(fs::file_size(path, ec)),
                           int64_t(fs::last_write_time(path, ec).time_since_epoch().count()), asset->second.mipmaps,
                           status);
-            if (!ec && Product(receipt) != bytes)
+            if (!ec && !std::ranges::equal(Read(receipt), bytes))
                 Store(receipt, bytes);
         }
         statuses[id] = std::move(status);
@@ -462,7 +578,7 @@ namespace Editor
                 auto to = destination(f);
                 if (!Inside(sources, to))
                     return Fail(error, "Asset destination is outside the source folder.");
-                if (fs::exists(to, ec) && Read(to) != Read(f))
+                if (fs::exists(to, ec) && !std::ranges::equal(Read(to), Read(f)))
                     return Fail(error, Format("A different source already exists at {}.", Text(to)));
             }
             std::vector<fs::path> copied;
@@ -533,7 +649,7 @@ namespace Editor
         return Fail(error, Format("Existing file conflicts with embedded {}.", name));
     }
 
-    bool ProjectLibrary::ReadAudio(String const& id, String& name, std::vector<uint8_t>& bytes, String& error) const
+    bool ProjectLibrary::ReadAudio(String const& id, String& name, AssetBytes& bytes, String& error) const
     {
         auto asset = Find(id);
         if (!asset || asset->type != AssetType::Audio)
@@ -549,7 +665,7 @@ namespace Editor
     bool ProjectLibrary::ValidateAudio(String const& id, String& error) const
     {
         String name;
-        std::vector<uint8_t> bytes;
+        AssetBytes bytes;
         return ReadAudio(id, name, bytes, error) && Wave{}.Decode(bytes, name, error);
     }
 
@@ -592,7 +708,7 @@ namespace Editor
         auto path = fs::u8path(Source(*asset).c_str());
         if (!Inside(sources, path))
             return Fail(error, "Script path is outside Assets.");
-        std::ifstream file(path, std::ios::binary);
+        MappedInputStream file(Text(path));
         if (!file)
             return Fail(error, Format("Cannot read {}.", asset->path));
         source.assign(std::istreambuf_iterator<char>(file), {});
@@ -619,7 +735,7 @@ namespace Editor
         auto cookTexture = [&](SceneTexture const& t)
         {
             auto asset = Find(t.assetID);
-            return bool(Texture(t.image, asset && asset->mipmaps, nullptr, t.assetID));
+            return Texture(t.image, asset && asset->mipmaps, nullptr, t.assetID, &error, t.sourceRevision) && error.empty();
         };
         auto assets = Entries();
         for (auto const& asset : *assets)
@@ -628,46 +744,48 @@ namespace Editor
             if (asset.type == AssetType::Model)
             {
                 SceneData model;
-                if (!Model(asset, model, nullptr, cancel, error))
+                if (!Model(asset, model, nullptr, cancel, error, false, nullptr, true))
                     return false;
                 std::map<Asset::Mesh const*, MeshUsage> usages;
                 for (auto const& mesh : model.meshes)
                 {
                     auto& usage = usages[mesh.source.get()];
+                    usage.revision = mesh.geometryRevision;
                     if (mesh.skin < 0)
                         usage.rigid = true;
                     else
                         usage.skinned = true;
                 }
                 for (auto const& [mesh, usage] : usages)
-                    ok &= !Geometry(*mesh, usage).empty();
+                    if (Geometry(*mesh, usage, &error).empty() || !error.empty())
+                        return Fail(error, Format("Could not cook geometry in {}. {}", asset.path, error));
                 for (auto& t : model.textures)
                 {
-                    if (!RefreshTexture(t, t.image->GetFormat() == RHIResourceFormat::R8G8B8A8Srgb, error))
+                    if (!RefreshTexture(t, t.image->GetFormat() == RHIResourceFormat::R8G8B8A8Srgb, error, false, true) ||
+                        !cookTexture(t))
                         return false;
-                    ok &= cookTexture(t);
                 }
                 if (model.environmentMap)
                 {
                     FEnvironmentLighting lighting;
-                    ok &= Environment(*model.environmentMap, lighting, nullptr);
+                    ok = Environment(*model.environmentMap, lighting, nullptr, &error);
                 }
             }
             else if (asset.type == AssetType::Texture)
             {
                 SceneTexture t{.assetID = asset.id};
-                if (!RefreshTexture(t, true, error))
+                if (!RefreshTexture(t, true, error, false, true))
                     return false;
                 ok = cookTexture(t);
             }
             else if (asset.type == AssetType::Environment)
             {
-                auto image = EnvironmentSource(asset, false);
-                ok = bool(image);
-                if (image)
+                auto image = EnvironmentSource(asset, false, &error);
+                ok = image && error.empty();
+                if (ok)
                 {
                     FEnvironmentLighting lighting;
-                    ok &= Environment(*image, lighting, nullptr);
+                    ok = Environment(*image, lighting, nullptr, &error);
                 }
             }
             else if (asset.type == AssetType::Audio)
@@ -678,14 +796,14 @@ namespace Editor
             else if (!ValidateScript(asset.id, error))
                 return false;
             if (!ok)
-                return Fail(error, Format("Could not cook {}.", asset.path));
+                return Fail(error, Format("Could not cook {}. {}", asset.path, error));
             SetStatus(asset.id,
                       (asset.type == AssetType::Script || asset.type == AssetType::Audio) ? "Imported" : "Cooked");
         }
         return true;
     }
 
-    FUUID ProjectLibrary::FileDigest(fs::path const& file, bool force)
+    FUUID ProjectLibrary::FileDigest(fs::path const& file, bool force, AssetBytes* generation)
     {
         std::error_code ec;
         const auto size = uint64_t(fs::file_size(file, ec));
@@ -696,30 +814,36 @@ namespace Editor
             return {};
         std::string name(ID(FUUID::FromString(Text(file.lexically_relative(sources)))).c_str());
         auto path = products / (name + ".stamp");
-        auto stamp = Product(path);
+        auto stamp = Read(path);
         uint64_t oldSize{};
         int64_t oldTime{};
         FUUID digest;
         Reader r{stamp};
         r(oldSize, oldTime, digest);
-        if (!force && r.Done() && size == oldSize && time == oldTime)
+        bool known = !force && r.Done() && size == oldSize && time == oldTime;
+        if (known && !generation)
             return digest;
         auto bytes = Read(file);
         if (bytes.empty() || bytes.size() != size || fs::last_write_time(file, ec).time_since_epoch().count() != time ||
             ec)
             return {};
+        if (generation)
+            *generation = bytes;
+        if (known)
+            return digest;
         auto next = FUUID::FromBytes(bytes.data(), bytes.size());
         if (!r.Done() || oldTime != time || oldSize != size || digest != next)
         {
-            stamp.clear();
-            Writer{stamp}(size, time, next);
-            Store(path, stamp);
+            std::vector<uint8_t> updated;
+            Writer{updated}(size, time, next);
+            Store(path, updated);
         }
         return next;
     }
 
     bool ProjectLibrary::Model(ProjectAsset const& source, SceneData& data, JobSystem* workers,
-                               std::atomic_bool const& cancel, String& error, bool force, String const* selection)
+                               std::atomic_bool const& cancel, String& error, bool force, String const* selection,
+                               bool requireCache)
     {
         std::lock_guard importing(importMutex);
         auto current = Find(source.id);
@@ -741,22 +865,24 @@ namespace Editor
         for (auto const& part : catalog->parts)
             writer(part.id);
         auto index = products / (std::string(Hash(key).c_str()) + ".deps");
-        std::vector<String> dependencies;
-        auto manifest = Product(index);
-        Reader reader{manifest};
-        reader.list(dependencies, [&](String& name) { reader(name); });
-        if (!reader.Done())
+        using Dependencies = std::optional<std::vector<String>>;
+        auto manifest = GetProduct<Dependencies>(index, [](Reader& reader) -> Dependencies
         {
-            dependencies.clear();
-            if (!Asset::GltfDependencies(Source(asset).c_str(), dependencies, error))
-                return false;
-            manifest.clear();
-            Writer out{manifest};
+            std::vector<String> dependencies;
+            reader.list(dependencies, [&](String& name) { reader(name); });
+            return dependencies;
+        }, [&](Writer& out, String& why) -> Dependencies
+        {
+            std::vector<String> dependencies;
+            if (!Asset::GltfDependencies(Source(asset).c_str(), dependencies, why))
+                return {};
             out.list(dependencies, [&](String const& name) { out(name); });
-            Store(index, manifest);
-        }
+            return dependencies;
+        });
+        if (!manifest.value || (requireCache && !manifest.error.empty()))
+            return Fail(error, std::move(manifest.error));
         std::map<String, String> links;
-        for (auto const& rel : dependencies)
+        for (auto const& rel : *manifest.value)
         {
             auto dep = path.parent_path() / fs::u8path(rel.c_str());
             if (!Inside(sources, dep))
@@ -801,9 +927,13 @@ namespace Editor
         // reimport is queued before the first placement reaches the UI.
         auto finish = [&]() { return publish() && (!selection || Instantiate(*catalog, *selection, data, error)); };
         auto revision = Hash(key);
-        auto snapshot = Text(products / (std::string(revision.c_str()) + ".fndoc"));
+        auto snapshotPath = products / (std::string(revision.c_str()) + ".fndoc");
+        ModelBuildLock modelLock(snapshotPath);
+        if (cancel)
+            return Fail(error, "Import cancelled");
+        auto snapshot = Text(snapshotPath);
         std::error_code ec;
-        if (fs::exists(fs::u8path(snapshot.c_str()), ec) && LoadModelTemplate(snapshot.c_str(), data, error))
+        if (fs::exists(snapshotPath, ec) && LoadModelTemplate(snapshot.c_str(), data, error))
             return finish();
         error.clear();
         Asset::FImportedScene imported;
@@ -833,7 +963,7 @@ namespace Editor
             if (!item || item->type != AssetType::Texture)
                 return false;
             row.assetID = dependency->second;
-            if (RefreshTexture(row, gamma, diagnostic, force))
+            if (RefreshTexture(row, gamma, diagnostic, force, requireCache))
                 return true;
             std::lock_guard lock(imageErrors);
             if (imageError.empty())
@@ -847,10 +977,15 @@ namespace Editor
             auto item = dependency == links.end() ? std::nullopt : Find(dependency->second);
             if (!item || item->type != AssetType::Environment)
                 return false;
-            image = EnvironmentSource(*item, force);
+            String diagnostic;
+            image = EnvironmentSource(*item, force, &diagnostic);
             environmentID = item->id;
-            if (!image)
-                imageError = Format("Could not decode environment {}.", item->path);
+            if (!image || (requireCache && !diagnostic.empty()))
+            {
+                std::lock_guard lock(imageErrors);
+                if (imageError.empty())
+                    imageError = std::move(diagnostic);
+            }
             return true;
         };
         if (!Asset::ImportGltf(Source(asset).c_str(), imported, error, &cancel, workers, &images))
@@ -882,7 +1017,7 @@ namespace Editor
             if (!texture.part.empty())
             {
                 texture.assetID = asset.id;
-                texture.sourceRevision = ImageKey(*texture.image);
+                texture.sourceRevision = revision + "-" + texture.part;
             }
         for (auto& mesh : data.meshes)
         {
@@ -893,7 +1028,14 @@ namespace Editor
         DocumentImage image;
         uint64_t next = 1;
         CaptureDocument(data, next, image, allFields);
-        return SaveModelTemplate(snapshot.c_str(), image, error) && finish();
+        String diagnostic;
+        if (!SaveModelTemplate(snapshot.c_str(), image, diagnostic, true))
+        {
+            LOG(Editor, LogWarn, "Model template for {}. {}", asset.path, diagnostic);
+            if (requireCache)
+                return Fail(error, std::move(diagnostic));
+        }
+        return finish();
     }
 
     bool ProjectLibrary::UpdateModel(SceneData& scene, SceneData const& model, String const& id)
@@ -925,106 +1067,112 @@ namespace Editor
         return changed;
     }
 
-    bool ProjectLibrary::RefreshTexture(SceneTexture& row, bool gamma, String& error, bool force)
+    bool ProjectLibrary::RefreshTexture(SceneTexture& row, bool gamma, String& error, bool force, bool requireCache)
     {
         if (row.assetID.empty() || !row.part.empty())
             return true;
         auto asset = Find(row.assetID);
         if (!asset)
-        {
-            error = Format("Missing source asset {} for {}.", row.assetID, row.name);
-            return false;
-        }
+            return Fail(error, Format("Missing source asset {} for {}.", row.assetID, row.name));
         auto path = fs::u8path(Source(*asset).c_str());
-        auto digest = FileDigest(path, force);
+        AssetBytes source;
+        auto digest = FileDigest(path, force, &source);
         if (digest.IsNil())
             return Fail(error, Format("Could not read {}.", asset->path));
         auto key = ID(digest);
-        if (row.image && row.sourceRevision == key)
+        if (!requireCache && row.image && row.sourceRevision == key)
             return true;
         auto decoded = products / (std::string(key.c_str()) + (gamma ? "-srgb.image" : "-linear.image"));
-        auto packed = Product(decoded);
-        if (!packed.empty())
+        struct Decoded
         {
-            Reader r{packed};
-            auto t = std::make_shared<FTexture>(GLOBAL_ALLOC);
-            r(row.opaqueAlpha);
-            Image(r, *t);
-            if (r.Done() && t->IsValid())
+            SharedPtr<FTexture> image;
+            bool opaque{};
+            explicit operator bool() const { return bool(image); }
+        };
+        auto result = GetProduct<Decoded>(decoded, [](Reader& reader)
+        {
+            Decoded value{std::make_shared<FTexture>(GLOBAL_ALLOC)};
+            reader(value.opaque);
+            Image(reader, *value.image);
+            return reader.Done() && value.image->IsValid() ? value : Decoded{};
+        }, [&](Writer& writer, String& why) -> Decoded
+        {
+            Decoded value;
+            value.image = Asset::DecodeColorTexture(source.Bytes(), gamma, value.opaque);
+            if (!value.image)
             {
-                row.image = std::move(t);
-                row.sourceRevision = key;
-                return true;
+                why = Format("Could not decode texture {}.", asset->path);
+                return {};
             }
-        }
-        auto bytes = Read(path);
-        if (bytes.empty() || key != Hash(bytes))
-        {
-            error = Format("Could not read consistent texture {}.", asset->path);
-            return false;
-        }
-        row.image = Asset::DecodeColorTexture(bytes, gamma, row.opaqueAlpha);
-        if (!row.image)
-        {
-            error = Format("Could not decode texture {}.", asset->path);
-            return false;
-        }
-        LOG(Editor, LogInfo, "Decoded project image {}", asset->path);
-        packed.clear();
-        Writer writer{packed};
-        writer(row.opaqueAlpha);
-        Image(writer, *row.image);
-        Store(decoded, packed);
+            LOG(Editor, LogInfo, "Decoded project image {}", asset->path);
+            writer(value.opaque);
+            Image(writer, *value.image);
+            return value;
+        });
+        if (!result.value || (requireCache && !result.error.empty()))
+            return Fail(error, std::move(result.error));
+        row.image = std::move(result.value.image);
+        row.opaqueAlpha = result.value.opaque;
         row.sourceRevision = key;
         return true;
     }
 
     SharedPtr<const FTexture> ProjectLibrary::Texture(SharedPtr<const FTexture> source, bool mipmaps,
-                                                      JobSystem* background, String const& id)
+                                                      JobSystem* background, String const& id, String* cacheError,
+                                                      StringView revision)
     {
+        if (cacheError)
+            cacheError->clear();
         auto fmt = source->GetFormat();
         if (fmt != RHIResourceFormat::R8G8B8A8Srgb && fmt != RHIResourceFormat::R8G8B8A8Unorm)
             return source;
-        // BC7 v2 preserves full coverage in opaque mode 6 blocks.
-        auto key = ImageKey(*source) + (mipmaps ? "-mips-v2" : "-base-v2");
-        if (!background)
-        {
-            std::unique_lock lock(mutex);
-            completed.wait(lock, [&] { return !pending.contains(key); });
-        }
+        auto identity = revision.empty() ? ImageKey(*source)
+                                         : Hash({reinterpret_cast<const uint8_t*>(revision.data()), revision.size()});
+        auto key = Format("{}-{}-{}", identity, uint32_t(fmt), mipmaps ? "mips-v2" : "base-v2");
         auto file = products / (std::string(key.c_str()) + ".bc7");
-        auto bytes = Product(file);
-        if (!bytes.empty())
+        auto decode = [](Reader& reader) -> SharedPtr<FTexture>
         {
             auto t = std::make_shared<FTexture>(GLOBAL_ALLOC);
-            Reader r{bytes};
-            Image(r, *t);
-            if (r.Done() && t->IsValid())
-            {
-                SetStatus(id, "Cooked");
-                return t;
-            }
-        }
-        if (mipmaps && source->GetNumMips() == 1)
+            Image(reader, *t);
+            return reader.Done() && t->IsValid() ? t : nullptr;
+        };
+        if (background)
         {
-            auto mipped = std::make_shared<FTexture>(*source);
+            auto bytes = Read(file);
+            Reader reader{.bytes = bytes.Bytes(), .backing = bytes};
+            if (!bytes.empty())
+                if (auto t = decode(reader))
+                {
+                    SetStatus(id, "Cooked");
+                    return t;
+                }
+        }
+        auto withMips = [mipmaps](SharedPtr<const FTexture> image) -> SharedPtr<const FTexture>
+        {
+            if (!mipmaps || image->GetNumMips() != 1)
+                return image;
+            auto mipped = std::make_shared<FTexture>(*image);
             mipped->GenerateMips();
-            source = std::move(mipped);
-        }
-        auto bake = [source, file](bool& saved)
+            return mipped;
+        };
+        if (background)
+            source = withMips(source); // The editor can upload the uncompressed mip chain immediately.
+        auto bake = [source, file, decode, withMips]
         {
-            auto t = std::make_shared<FTexture>(source->EncodeBC7());
-            std::vector<uint8_t> packed;
-            Writer writer{packed};
-            Image(writer, *t);
-            saved = Store(file, packed);
-            return t;
+            return GetProduct<SharedPtr<FTexture>>(file, decode, [&](Writer& writer, String&)
+            {
+                auto t = std::make_shared<FTexture>(withMips(source)->EncodeBC7());
+                Image(writer, *t);
+                return t;
+            });
         };
         if (!background)
         {
-            bool saved{};
-            auto result = bake(saved);
-            return saved ? result : nullptr;
+            auto result = bake();
+            if (cacheError)
+                *cacheError = result.error;
+            SetStatus(id, result.error.empty() ? "Cooked" : "Cache write failed");
+            return result.value;
         }
         {
             std::lock_guard lock(mutex);
@@ -1039,88 +1187,122 @@ namespace Editor
         background->CreateJob("Cook project texture",
                               [self = shared_from_this(), bake, key]
                               {
-                                  bool saved{};
-                                  bake(saved);
-                                  String status = saved ? "Cooked" : "Cache write failed";
+                                  auto result = bake();
+                                  String status = result.error.empty() ? "Cooked" : "Cache write failed";
                                   std::vector<String> ids;
                                   {
                                       std::lock_guard lock(self->mutex);
                                       ids = std::move(self->pending.at(key));
                                       self->pending.erase(key);
                                   }
-                                  self->completed.notify_all();
                                   for (auto const& id : ids)
                                       self->SetStatus(id, status);
                               });
         return source;
     }
 
-    std::vector<uint8_t> ProjectLibrary::Geometry(Asset::Mesh const& mesh, MeshUsage usage)
+    AssetBytes ProjectLibrary::Geometry(Asset::Mesh const& mesh, MeshUsage usage, String* cacheError,
+                                        StringView name)
     {
-        auto key = Format("{}-{}{}.mesh", MeshKey(mesh), int(usage.rigid), int(usage.skinned));
+        auto identity = ValidID(usage.revision) ? usage.revision : MeshKey(mesh);
+        auto key = Format("{}-{}{}.mesh", identity, int(usage.rigid), int(usage.skinned));
         auto path = products / key.c_str();
-        auto bytes = Product(path);
-        if (bytes.empty())
+        auto result = ActiveBakes<AssetBytes>::Run(path, [&]
         {
-            Writer writer{bytes};
+            std::error_code ec;
+            if (fs::is_regular_file(path, ec))
+            {
+                auto mapped = Read(path);
+                if (mapped.empty())
+                    return BakeResult<AssetBytes>{{}, Format("Cannot map mesh {}.", key)};
+                return BakeResult<AssetBytes>{std::move(mapped)};
+            }
+            BakeResult<AssetBytes> baked;
+            std::vector<uint8_t> generated;
+            Writer writer{generated};
             if (!WriteCookedGeometry(writer, mesh, usage))
-                return {};
-            if (!Store(path, bytes))
-                return {};
-        }
-        return bytes;
+                return BakeResult<AssetBytes>{{}, Format("Could not encode mesh {}.", key)};
+            if (Store(path, generated, [&] { return fs::is_regular_file(path, ec); }, &baked.error))
+            {
+                baked.value = Read(path);
+                if (baked.value.empty())
+                    baked.error = Format("Cannot map published mesh {}.", key);
+            }
+            else
+            {
+                LOG(Editor, LogWarn, "Baked mesh '{}'. {}", name.empty() ? StringView(key) : name, baked.error);
+                baked.value = AssetBytes::FromOwned(std::move(generated));
+            }
+            return baked;
+        });
+        if (cacheError)
+            *cacheError = std::move(result.error);
+        return std::move(result.value);
     }
-    SharedPtr<FTexture> ProjectLibrary::EnvironmentSource(ProjectAsset const& asset, bool force)
+
+    SharedPtr<FTexture> ProjectLibrary::EnvironmentSource(ProjectAsset const& asset, bool force, String* cacheError)
     {
         auto source = fs::u8path(Source(asset).c_str());
-        auto digest = FileDigest(source, force);
+        AssetBytes bytes;
+        auto digest = FileDigest(source, force, &bytes);
         if (digest.IsNil())
-            return {};
-        auto path = products / (std::string(ID(digest).c_str()) + ".hdrimage");
-        auto bytes = Product(path);
-        if (!bytes.empty())
         {
-            Reader r{bytes};
-            auto t = std::make_shared<FTexture>(GLOBAL_ALLOC);
-            Image(r, *t);
-            if (r.Done() && t->IsValid())
-                return t;
+            if (cacheError)
+                *cacheError = Format("Could not read {}.", asset.path);
+            return {};
         }
-        bytes = Read(source);
-        if (FUUID::FromBytes(bytes.data(), bytes.size()) != digest)
-            return {};
-        auto t = Asset::DecodeEnvironmentMap(bytes);
-        if (!t)
-            return {};
-        bytes.clear();
-        Writer w{bytes};
-        Image(w, *t);
-        if (!Store(path, bytes))
-            return {};
-        return t;
+        auto path = products / (std::string(ID(digest).c_str()) + ".hdrimage");
+        auto result = GetProduct<SharedPtr<FTexture>>(path, [](Reader& reader)
+        {
+            auto t = std::make_shared<FTexture>(GLOBAL_ALLOC);
+            Image(reader, *t);
+            return reader.Done() && t->IsValid() ? t : nullptr;
+        }, [&](Writer& writer, String& why) -> SharedPtr<FTexture>
+        {
+            auto t = Asset::DecodeEnvironmentMap(bytes.Bytes());
+            if (!t)
+            {
+                why = Format("Could not decode environment map {}.", asset.path);
+                return {};
+            }
+            Image(writer, *t);
+            return t;
+        });
+        if (cacheError)
+            *cacheError = std::move(result.error);
+        return result.value;
     }
-    bool ProjectLibrary::Environment(FTexture const& image, FEnvironmentLighting& out, JobSystem* workers)
+
+    bool ProjectLibrary::Environment(FTexture const& image, FEnvironmentLighting& out, JobSystem* workers,
+                                     String* cacheError)
     {
         auto path = products / (std::string(ImageKey(image).c_str()) + ".lighting");
-        auto transfer = [&](auto& codec)
+        auto transfer = [](auto& codec, FEnvironmentLighting& lighting)
         {
-            codec(out.sh, out.averageRadiance);
-            Image(codec, out.marginal);
-            Image(codec, out.conditional);
-            Image(codec, out.specular);
+            codec(lighting.sh, lighting.averageRadiance);
+            Image(codec, lighting.marginal);
+            Image(codec, lighting.conditional);
+            Image(codec, lighting.specular);
         };
-        auto bytes = Product(path);
-        if (!bytes.empty())
+        auto result = GetProduct<std::optional<FEnvironmentLighting>>(path, [&](Reader& reader)
+            -> std::optional<FEnvironmentLighting>
         {
-            Reader r{bytes};
-            transfer(r);
-            if (r.Done() && out.marginal.IsValid() && out.conditional.IsValid() && out.specular.IsValid())
-                return true;
-        }
-        PrepareEnvironmentMap(image, out, workers, GLOBAL_ALLOC);
-        bytes.clear();
-        Writer w{bytes};
-        transfer(w);
-        return Store(path, bytes);
+            FEnvironmentLighting lighting;
+            transfer(reader, lighting);
+            if (reader.Done() && lighting.marginal.IsValid() && lighting.conditional.IsValid() && lighting.specular.IsValid())
+                return lighting;
+            return {};
+        }, [&](Writer& writer, String&)
+        {
+            FEnvironmentLighting lighting;
+            PrepareEnvironmentMap(image, lighting, workers, GLOBAL_ALLOC);
+            transfer(writer, lighting);
+            return lighting;
+        });
+        if (result.value)
+            out = std::move(*result.value);
+        if (cacheError)
+            *cacheError = result.error;
+        return result.value.has_value() && result.error.empty();
     }
 } // namespace Editor

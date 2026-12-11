@@ -1,5 +1,5 @@
 #pragma once
-#include <Core/Container.hpp>
+#include <Core/AssetArray.hpp>
 #include <Math/Math.hpp>
 #include <array>
 
@@ -58,13 +58,13 @@ struct FProbeSun
 struct FProbeVolume
 {
     FProbeGrid grid{};
-    Vector<FProbeSH> probes{GLOBAL_ALLOC};
-    Vector<uint32_t> cells{GLOBAL_ALLOC}; // X fastest, ~0u means coarse.
-    Vector<uint32_t> children{GLOBAL_ALLOC}; // Optional, 27 child indices per first-level brick.
-    Vector<FProbeBrick> bricks{GLOBAL_ALLOC};
-    Vector<FProbeVisibility> visibility{GLOBAL_ALLOC};
-    Vector<FProbeTransfer> transfer{GLOBAL_ALLOC};
-    Vector<FProbeSun> sun{GLOBAL_ALLOC};
+    AssetArray<FProbeSH> probes{GLOBAL_ALLOC};
+    AssetArray<uint32_t> cells{GLOBAL_ALLOC}; // X fastest, ~0u means coarse.
+    AssetArray<uint32_t> children{GLOBAL_ALLOC}; // Optional, 27 child indices per first-level brick.
+    AssetArray<FProbeBrick> bricks{GLOBAL_ALLOC};
+    AssetArray<FProbeVisibility> visibility{GLOBAL_ALLOC};
+    AssetArray<FProbeTransfer> transfer{GLOBAL_ALLOC};
+    AssetArray<FProbeSun> sun{GLOBAL_ALLOC};
     float3 sunCenter{}, sunTangent{};
     float sunHalfArc{}; // Radians. Five equally spaced samples along this great circle.
     uint32_t paths{}, bounces{};
@@ -79,6 +79,6 @@ struct FProbeVolume
 };
 
 bool EncodeProbeVolume(FProbeVolume const& volume, Vector<unsigned char>& bytes);
-bool DecodeProbeVolume(Span<const unsigned char> bytes, FProbeVolume& volume);
+bool DecodeProbeVolume(Span<const unsigned char> bytes, FProbeVolume& volume, AssetBytes backing = {});
 bool LoadProbeVolume(const char* path, FProbeVolume& volume);
 bool SaveProbeVolume(const char* path, FProbeVolume const& volume);

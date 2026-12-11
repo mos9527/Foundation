@@ -2,7 +2,7 @@
 #include "Parallel.hpp"
 #include <Resource/SceneFlags.h>
 #define CGLTF_IMPLEMENTATION
-#include <cgltf.h>
+#include "GltfFiles.hpp"
 #include <meshoptimizer.h>
 #include <stb_image.h>
 #include <glm/gtc/type_ptr.hpp>
@@ -248,50 +248,41 @@ namespace Asset
             Map<Pair<size_t, bool>, uint32_t> cache{GLOBAL_ALLOC};
             Vector<Pair<size_t, bool>> requests{GLOBAL_ALLOC};
             GltfImportContext const* project{};
-            Vector<unsigned char> Read(char const* uri, cgltf_buffer_view const* view) const
+            Span<const uint8_t> Read(char const* uri, cgltf_buffer_view const* view, AssetBytes& storage) const
             {
-                Vector<unsigned char> bytes(GLOBAL_ALLOC);
                 if (view)
                 {
+                    // cgltf owns the buffer (including decoded meshopt views) until all image jobs finish.
                     auto p = cgltf_buffer_view_data(view);
-                    if (p)
-                        bytes.assign(p, p + view->size);
-                    return bytes;
+                    return p ? Span<const uint8_t>(p, view->size) : Span<const uint8_t>{};
                 }
                 if (!uri)
-                    return bytes;
+                    return {};
                 if (std::strncmp(uri, "data:", 5) == 0)
                 {
                     auto start = std::strstr(uri, ";base64,");
                     if (!start)
-                        return bytes;
+                        return {};
                     start += 8;
                     size_t chars = std::strlen(start);
                     if (chars == 0 || chars % 4)
-                        return bytes;
+                        return {};
                     size_t size = chars / 4 * 3 - (start[chars - 1] == '=') - (start[chars - 2] == '=');
                     void* p = nullptr;
-                    if (cgltf_load_buffer_base64(&options, size, start, &p) == cgltf_result_success)
-                    {
-                        auto b = static_cast<unsigned char*>(p);
-                        bytes.assign(b, b + size);
-                        options.memory.free_func(nullptr, p);
-                    }
+                    if (cgltf_load_buffer_base64(&options, size, start, &p) != cgltf_result_success)
+                        return {};
+                    std::shared_ptr<void> buffer(p, [memory = options.memory](void* ptr) {
+                        memory.free_func(memory.user_data, ptr);
+                    });
+                    storage = AssetBytes(std::move(buffer), {static_cast<const uint8_t*>(p), size});
                 }
                 else
                 {
                     String filename(uri);
                     filename.resize(cgltf_decode_uri(filename.data()));
-                    std::ifstream file(std::filesystem::u8path((dir + filename).c_str()), std::ios::binary | std::ios::ate);
-                    if (file && file.tellg() > 0)
-                    {
-                        bytes.resize(size_t(file.tellg()));
-                        file.seekg(0);
-                        if (!file.read(reinterpret_cast<char*>(bytes.data()), bytes.size()))
-                            bytes.clear();
-                    }
+                    storage = AssetBytes::Open(dir + filename);
                 }
-                return bytes;
+                return storage.Bytes();
             }
             cgltf_options options{};
             uint32_t Texture(cgltf_texture_view const& view, bool gamma)
@@ -318,7 +309,8 @@ namespace Asset
                     if (project->color(texture, gamma)) return texture;
                 }
                 LOG(Asset, LogInfo, "Decoding {} texture '{}' (image {})", gamma ? "sRGB" : "linear", label, image);
-                auto bytes = Read(im->uri, im->buffer_view);
+                AssetBytes storage;
+                auto bytes = Read(im->uri, im->buffer_view, storage);
                 bool opaque{};
                 if (auto tex = DecodeColorTexture(bytes, gamma, opaque))
                 {
@@ -357,6 +349,7 @@ namespace Asset
     bool GltfDependencies(char const* path, std::vector<String>& paths, String& error)
     {
         cgltf_options options{};
+        GltfFiles files(options);
         cgltf_data* raw{};
         if (cgltf_parse_file(&options, path, &raw) != cgltf_result_success)
         {
@@ -406,6 +399,7 @@ namespace Asset
     bool GltfReader::Read(char const* path, String& error)
     {
         cgltf_options options{};
+        GltfFiles files(options);
         options.memory.alloc_func = [](void*, cgltf_size n) -> void*
         { return GLOBAL_ALLOC->Allocate(n, alignof(std::max_align_t)); };
         options.memory.free_func = [](void*, void* p)
@@ -634,7 +628,10 @@ namespace Asset
                     resolved = project->environment(uri, environmentMap);
                 }
                 if (!resolved)
-                    environmentMap = DecodeEnvironmentMap(images.Read(e.uri, e.buffer_view));
+                {
+                    AssetBytes storage;
+                    environmentMap = DecodeEnvironmentMap(images.Read(e.uri, e.buffer_view, storage));
+                }
             }
         }
         for (size_t i = 0; i < d.skins_count; i++)

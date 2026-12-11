@@ -74,8 +74,10 @@ namespace Editor
         }
         if (!clip->text.empty())
         {
-            if (!library->ReadAudio(clip->text, c.audioName, c.audioBytes, error))
+            AssetBytes source;
+            if (!library->ReadAudio(clip->text, c.audioName, source, error))
                 return false;
+            c.audioBytes.assign(source.begin(), source.end());
             clip->text.clear();
         }
         return c.audioBytes.empty() || Wave{}.Decode(c.audioBytes, c.audioName, error);

@@ -4,6 +4,7 @@
 #include <cerrno>
 #include <cstring>
 #include <limits>
+#include <filesystem>
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -87,37 +88,76 @@ void UnmapView(MmapState& state) noexcept
     }
 }
 
-void MapView(MmapState& state)
+bool MapView(MmapState& state)
 {
     if (state.size == 0)
-        return;
+        return true;
 
     DWORD protect = state.writable ? PAGE_READWRITE : PAGE_READONLY;
     HANDLE mapping = CreateFileMappingA(ToHandle(state.file), nullptr, protect, 0, 0, nullptr);
-    CHECK_MSG(mapping != nullptr, "CreateFileMappingA failed: {}", LastSystemErrorString());
+    if (!mapping) return false;
     state.mapping = mapping;
 
     DWORD desiredAccess = state.writable ? FILE_MAP_WRITE : FILE_MAP_READ;
     state.data = MapViewOfFile(mapping, desiredAccess, 0, 0, 0);
-    CHECK_MSG(state.data != nullptr, "MapViewOfFile failed: {}", LastSystemErrorString());
+    return state.data != nullptr;
 }
 
 } // namespace
 
-void MmapOpen(MmapState& state, Core::StringView path, MmapAccess access)
+std::error_code ReplaceFileGeneration(Core::StringView source, Core::StringView destination)
+{
+    auto from = std::filesystem::u8path(source);
+    std::error_code ec;
+    auto to = std::filesystem::absolute(std::filesystem::u8path(destination), ec);
+    if (ec) return ec;
+    auto name = to.make_preferred().native();
+    // Keep a terminating wide NUL for the Win32 path conversion. FileNameLength excludes it.
+    DWORD size = DWORD(offsetof(FILE_RENAME_INFO, FileName) + (name.size() + 1) * sizeof(wchar_t));
+    std::vector<uint8_t> storage(size, 0);
+    auto* info = reinterpret_cast<FILE_RENAME_INFO*>(storage.data());
+    info->Flags = FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS;
+    info->RootDirectory = nullptr;
+    info->FileNameLength = DWORD(name.size() * sizeof(wchar_t));
+    std::memcpy(info->FileName, name.data(), info->FileNameLength);
+    HANDLE h = CreateFileW(from.c_str(), DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return {int(GetLastError()), std::system_category()};
+    if (!SetFileInformationByHandle(h, FileRenameInfoEx, info, size))
+        ec = {int(GetLastError()), std::system_category()};
+    CloseHandle(h);
+    return ec;
+}
+
+bool MmapOpen(MmapState& state, Core::StringView path, MmapAccess access)
 {
     MmapClose(state);
     state.writable = access == MmapAccess::ReadWrite;
     Core::String pathString(path);
 
     DWORD desiredAccess = state.writable ? GENERIC_READ | GENERIC_WRITE : GENERIC_READ;
-    DWORD shareMode = FILE_SHARE_READ | (state.writable ? 0 : FILE_SHARE_WRITE);
-    HANDLE file = CreateFileA(pathString.c_str(), desiredAccess, shareMode, nullptr, OPEN_EXISTING,
+    DWORD shareMode = FILE_SHARE_READ | (state.writable ? 0 : FILE_SHARE_WRITE | FILE_SHARE_DELETE);
+    HANDLE file = CreateFileW(std::filesystem::u8path(pathString.c_str()).c_str(), desiredAccess, shareMode, nullptr, OPEN_EXISTING,
                               FILE_ATTRIBUTE_NORMAL, nullptr);
-    CHECK_MSG(file != INVALID_HANDLE_VALUE, "CreateFileA failed for {}: {}", pathString, LastSystemErrorString());
+    if (file == INVALID_HANDLE_VALUE) return false;
     state.file = FromHandle(file);
-    state.size = GetFileSize64(file);
-    MapView(state);
+    LARGE_INTEGER size{};
+    if (GetFileSizeEx(file, &size) && size.QuadPart >= 0 && uint64_t(size.QuadPart) <= SIZE_MAX)
+    {
+        state.size = uint64_t(size.QuadPart);
+        if (MapView(state))
+        {
+            // The section retains the file. Dropping the read handle lets Windows rename parent directories.
+            if (!state.writable && state.mapping)
+            {
+                CloseHandle(file);
+                state.file = -1;
+            }
+            return true;
+        }
+    }
+    MmapClose(state);
+    return false;
 }
 
 void MmapCreate(MmapState& state, Core::StringView path, uint64_t size)
@@ -127,12 +167,12 @@ void MmapCreate(MmapState& state, Core::StringView path, uint64_t size)
     state.size = size;
     Core::String pathString(path);
 
-    HANDLE file = CreateFileA(pathString.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+    HANDLE file = CreateFileW(std::filesystem::u8path(pathString.c_str()).c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, nullptr,
                               CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    CHECK_MSG(file != INVALID_HANDLE_VALUE, "CreateFileA failed for {}: {}", pathString, LastSystemErrorString());
+    CHECK_MSG(file != INVALID_HANDLE_VALUE, "CreateFileW failed for {}: {}", pathString, LastSystemErrorString());
     state.file = FromHandle(file);
     SetFileSize64(file, size);
-    MapView(state);
+    CHECK_MSG(MapView(state), "Cannot map file: {}", LastSystemErrorString());
 }
 
 void MmapOpenOrCreate(MmapState& state, Core::StringView path, uint64_t size)
@@ -141,15 +181,15 @@ void MmapOpenOrCreate(MmapState& state, Core::StringView path, uint64_t size)
     state.writable = true;
     Core::String pathString(path);
 
-    HANDLE file = CreateFileA(pathString.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+    HANDLE file = CreateFileW(std::filesystem::u8path(pathString.c_str()).c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, nullptr,
                               OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    CHECK_MSG(file != INVALID_HANDLE_VALUE, "CreateFileA failed for {}: {}", pathString, LastSystemErrorString());
+    CHECK_MSG(file != INVALID_HANDLE_VALUE, "CreateFileW failed for {}: {}", pathString, LastSystemErrorString());
     state.file = FromHandle(file);
     uint64_t currentSize = GetFileSize64(file);
     if (currentSize != size)
         SetFileSize64(file, size);
     state.size = size;
-    MapView(state);
+    CHECK_MSG(MapView(state), "Cannot map file: {}", LastSystemErrorString());
 }
 
 void MmapResize(MmapState& state, uint64_t size)
@@ -163,7 +203,7 @@ void MmapResize(MmapState& state, uint64_t size)
     UnmapView(state);
     SetFileSize64(ToHandle(state.file), size);
     state.size = size;
-    MapView(state);
+    CHECK_MSG(MapView(state), "Cannot map file: {}", LastSystemErrorString());
 }
 
 void MmapFlush(MmapState const& state, uint64_t offset, uint64_t size)
@@ -196,7 +236,7 @@ void MmapClose(MmapState& state) noexcept
 
 bool MmapIsOpen(MmapState const& state) noexcept
 {
-    return state.file != -1;
+    return state.file != -1 || state.mapping != nullptr;
 }
 
 } // namespace Foundation::Platform

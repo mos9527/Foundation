@@ -11,7 +11,7 @@ namespace
 {
     constexpr uint32_t maxProbes = 1u << 20;
     constexpr uint32_t magic = 0x56504146; // FAPV
-    constexpr uint32_t formatVersion = 4;
+    constexpr uint32_t formatVersion = 5;
     enum : uint32_t { HasVisibility = 1, HasTransfer = 2, HasSun = 4 };
     struct Header
     {
@@ -28,11 +28,6 @@ namespace
     static_assert(sizeof(Header) == 152 && offsetof(Header, checksum) == 144 && sizeof(FProbeGrid) == 72);
     static_assert(sizeof(FProbeSH) == 56 && sizeof(FProbeVisibility) == 272 && sizeof(FProbeBrick) == 256);
     constexpr size_t maxBytes = 1024ull * 1024 * 1024;
-    uint64_t Checksum(Header const& h, Span<const unsigned char> bytes)
-    {
-        auto hash = FNV1a64CombineBytes(kFNV1a64OffsetBasis, &h, offsetof(Header, checksum));
-        return FNV1a64CombineBytes(hash, bytes.data() + sizeof(h), bytes.size() - sizeof(h));
-    }
     uint32_t CellCount(FProbeGrid const& g)
     {
         auto n = g.counts - 1u;
@@ -214,23 +209,23 @@ bool EncodeProbeVolume(FProbeVolume const& v, Vector<unsigned char>& bytes)
     put(v.visibility);
     put(v.transfer);
     put(v.sun);
-    h.checksum = Checksum(h, bytes);
+    h.checksum = 0; // Reserved in version 5.
     std::memcpy(bytes.data(), &h, sizeof(h));
     return true;
 }
 
-bool DecodeProbeVolume(Span<const unsigned char> bytes, FProbeVolume& volume)
+bool DecodeProbeVolume(Span<const unsigned char> bytes, FProbeVolume& volume, AssetBytes backing)
 {
     Header h{};
     if (bytes.size() < sizeof(h) || bytes.size() > maxBytes)
         return false;
     std::memcpy(&h, bytes.data(), sizeof(h));
-    if (h.tag != magic || h.version != formatVersion)
+    if (h.tag != magic || (h.version != 4 && h.version != formatVersion))
         return false;
     const uint32_t base = h.grid.Size();
     if (!base || h.probeCount < base || h.probeCount > maxProbes ||
         (h.flags & ~(HasVisibility | HasTransfer | HasSun)) || h.childCount > 27u * CellCount(h.grid) ||
-        h.brickCount > CellCount(h.grid) + h.childCount || h.checksum != Checksum(h, bytes))
+        h.brickCount > CellCount(h.grid) + h.childCount)
         return false;
     FProbeVolume v;
     v.grid = h.grid;
@@ -248,8 +243,13 @@ bool DecodeProbeVolume(Span<const unsigned char> bytes, FProbeVolume& volume)
             return false;
         if (n)
         {
-            a.resize(n);
-            std::memcpy(a.data(), bytes.data() + offset, n * sizeof(a[0]));
+            if (backing)
+                a.Borrow(backing.Slice(offset, n * sizeof(a[0])));
+            else
+            {
+                a.resize(n);
+                std::memcpy(a.data(), bytes.data() + offset, n * sizeof(a[0]));
+            }
             offset += n * sizeof(a[0]);
         }
         return true;
@@ -268,13 +268,8 @@ bool LoadProbeVolume(const char* path, FProbeVolume& volume)
 {
     if (!path || !*path)
         return false;
-    std::ifstream file(std::filesystem::u8path(path), std::ios::binary | std::ios::ate);
-    auto size = file.tellg();
-    if (size <= 0 || size > std::streamoff(maxBytes))
-        return false;
-    Vector<unsigned char> bytes(static_cast<size_t>(size), GLOBAL_ALLOC);
-    file.seekg(0);
-    return file.read(reinterpret_cast<char*>(bytes.data()), size) && DecodeProbeVolume(bytes, volume);
+    auto file = AssetBytes::Open(path);
+    return file && DecodeProbeVolume(file.Bytes(), volume, file);
 }
 
 bool SaveProbeVolume(const char* path, FProbeVolume const& volume)
@@ -297,7 +292,8 @@ bool SaveProbeVolume(const char* path, FProbeVolume const& volume)
     std::error_code ec;
     if (file.good())
     {
-        fs::rename(temp, target, ec);
+        auto name = temp.u8string();
+        ec = Foundation::Platform::ReplaceFileGeneration({reinterpret_cast<const char*>(name.data()), name.size()}, path);
         if (!ec)
             return true;
     }

@@ -1,3 +1,4 @@
+#include <Core/MemoryMapped.hpp>
 #include <tracy/Tracy.hpp>
 #include "Presenter.hpp"
 
@@ -914,14 +915,11 @@ void Renderer::BuildPipelineState(PassHandle pass)
     {
         if (!reflections.contains(shader_path))
         {
-            auto info = GetApplication()->QueryFileInfo(shader_path);
-            FILE* fp = fopen(shader_path.c_str(), "rb");
-            CHECK_MSG(fp, "Failed to open shader file {}", shader_path);
+            auto file = AssetBytes::Open(shader_path);
+            CHECK_MSG(file, "Cannot map shader {}", shader_path);
+            // Binding relocation below edits SPIR-V in place.
             auto& data = bytecodes.emplace(shader_path, Vector<char>(mAllocator)).first->second;
-            data.resize(info.Get().size);
-            size_t bytesRead = fread(data.data(), 1, data.size(), fp);
-            fclose(fp);
-            CHECK_MSG(bytesRead == data.size(), "Failed to read complete shader file {}", shader_path);
+            data.assign(file.begin(), file.end());
             reflections.emplace(shader_path, cache.GetShaderReflection(data));
         }
         // In BindShader we have already guaranteed these to be unique per stage

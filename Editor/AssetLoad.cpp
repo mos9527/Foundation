@@ -82,10 +82,9 @@ namespace Editor
             }
             else
             {
-                size_t size{};
-                UniquePtr<void, decltype(&SDL_free)> bytes(SDL_LoadFile(path.c_str(), &size), &SDL_free);
+                auto bytes = AssetBytes::Open(path);
                 if (bytes)
-                    data.environmentMap = Asset::DecodeEnvironmentMap({static_cast<unsigned char const*>(bytes.get()), size});
+                    data.environmentMap = Asset::DecodeEnvironmentMap(bytes.Bytes());
             }
             if (!data.environmentMap)
                 error = Format("Could not decode environment map {}.", path);
@@ -196,7 +195,7 @@ namespace Editor
             bool gamma = !src.image || src.image->GetFormat() == RHIResourceFormat::R8G8B8A8Srgb;
             if (kind != Kind::Restore && !library->RefreshTexture(src, gamma, error, catalog)) return;
             auto asset = library->Find(src.assetID);
-            auto image = library->Texture(src.image, asset && asset->mipmaps, libraryJobs, src.assetID);
+            auto image = library->Texture(src.image, asset && asset->mipmaps, libraryJobs, src.assetID, nullptr, src.sourceRevision);
             if (!image)
             {
                 error = Format("Failed to cache texture {}.", src.name);
@@ -228,7 +227,7 @@ namespace Editor
         bool firstClip = !placement && data.AuditionOnOpen();
         data.Evaluate(firstClip ? data.clips.front().start : 0.f, firstClip ? 0 : -1);
         geometry.resize(data.meshes.size());
-        Vector<uint8_t> failed(geometry.size(), 0, GLOBAL_ALLOC);
+        std::vector<String> failures(geometry.size());
         Asset::ForEachImportItem(workers, "Prepare scene geometry", geometry.size(), &cancelled, [&](size_t i)
         {
             auto& src = data.meshes[i];
@@ -239,11 +238,21 @@ namespace Editor
             auto const& source = *src.source;
             if (library && !src.cooked && src.skin < 0 && (meshShaders || source.curve || catalog))
             {
-                auto bytes = library->Geometry(source, {.rigid = true});
-                DocumentIO::Reader reader{bytes};
+                String diagnostic;
+                auto bytes = library->Geometry(source, {.rigid = true, .revision = src.geometryRevision}, &diagnostic, name);
+                if (bytes.empty())
+                {
+                    failures[i] = std::move(diagnostic);
+                    return;
+                }
+                DocumentIO::Reader reader{bytes.Bytes()};
+                reader.backing = bytes;
                 Asset::Mesh decoded;
-                failed[i] = !ReadCookedGeometry(reader, decoded, src.cooked) || !reader.Done();
-                if (failed[i]) return;
+                if (!ReadCookedGeometry(reader, decoded, src.cooked, true) || !reader.Done())
+                {
+                    failures[i] = "Invalid cooked geometry stream.";
+                    return;
+                }
             }
             if (src.cooked)
             {
@@ -251,13 +260,14 @@ namespace Editor
                     dst.upload = std::move(src.cooked);
                 else if (source.joints.empty())
                 {
-                    FBlobDeserializer reader(src.cooked->bytes);
-                    failed[i] = !reader.ReadArray(src.cooked->mesh.vertices, src.packed, GLOBAL_ALLOC);
+                    auto reader = src.cooked->BlobReader();
+                    if (!reader.ReadArray(src.cooked->mesh.vertices, src.packed, GLOBAL_ALLOC))
+                        failures[i] = "Could not read packed vertices.";
                     src.cooked.reset();
                 }
                 else
                     src.cooked.reset(); // A shared skin keeps its original vertex order for indexed draws.
-                if (dst.upload || failed[i] || !src.packed.empty())
+                if (dst.upload || !failures[i].empty() || !src.packed.empty())
                     return;
             }
             if (source.curve)
@@ -265,7 +275,8 @@ namespace Editor
                 LOG(Editor, LogInfo, "Preparing curve geometry {} '{}' ({} leaves)", i, name,
                     source.curve->leaves.size());
                 auto upload = std::make_shared<CookedGeometry>();
-                failed[i] = !Asset::PackCurve(*source.curve, upload->curve, upload->bytes);
+                if (!Asset::PackCurve(*source.curve, upload->curve, upload->bytes))
+                    failures[i] = "Could not pack curve geometry.";
                 dst.upload = std::move(upload);
                 return;
             }
@@ -290,11 +301,12 @@ namespace Editor
         });
         if (cancelled)
             return;
-        for (size_t i = 0; i < failed.size(); ++i)
+        for (size_t i = 0; i < failures.size(); ++i)
         {
-            if (failed[i])
+            if (!failures[i].empty())
             {
-                error = Format("Could not prepare geometry for {}.", data.nodes[data.meshes[i].node].name);
+                error = Format("Could not prepare geometry for '{}'. {}", data.nodes[data.meshes[i].node].name,
+                               failures[i]);
                 return;
             }
         }
@@ -362,7 +374,7 @@ namespace Editor
             if (submitted < textures.size())
             {
                 auto& t = textures[submitted];
-                FBlobDeserializer reader(t.image->bytes);
+                auto reader = t.image->BlobReader();
                 if (submitted < retainedTextures.size() && retainedTextures[submitted].IsValid())
                 {
                     t.handle = retainedTextures[submitted];
@@ -383,10 +395,10 @@ namespace Editor
                     result = Result::Ready;
                 else if (g.upload)
                 {
-                    FBlobDeserializer reader(g.upload->bytes);
+                    auto reader = g.upload->BlobReader();
                     result = mesh.source->curve ? gpu.Upload(&reader, g.upload->curve, mesh.geometry)
                                                 : gpu.Upload(&reader, g.upload->mesh, mesh.geometry);
-                    bytes += g.upload->bytes.size();
+                    bytes += g.upload->Payload().size();
                 }
                 else
                     result = gpu.Allocate(uint32_t(mesh.source->vertices.size()), uint32_t(mesh.source->indices.size()),

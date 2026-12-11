@@ -1,6 +1,11 @@
 #include "MemoryMapped.hpp"
 #include <Core/Logging.hpp>
 #include <limits>
+#ifdef __ANDROID__
+#include <unistd.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#endif
 
 namespace Foundation::Core {
 namespace {
@@ -54,7 +59,12 @@ MemoryMappedFile& MemoryMappedFile::operator=(MemoryMappedFile&& other) noexcept
 
 void MemoryMappedFile::Open(StringView path, MemoryMappedAccess access)
 {
-    Platform::MmapOpen(mState, path, ToPlatformAccess(access));
+    CHECK_MSG(TryOpen(path, access), "Cannot map file {}", path);
+}
+
+bool MemoryMappedFile::TryOpen(StringView path, MemoryMappedAccess access)
+{
+    return Platform::MmapOpen(mState, path, ToPlatformAccess(access));
 }
 
 void MemoryMappedFile::Create(StringView path, uint64_t size)
@@ -101,6 +111,71 @@ Span<const unsigned char> MemoryMappedFile::Bytes() const
 Span<unsigned char> MemoryMappedFile::MutableBytes()
 {
     return { MutableData(), CheckedSizeT(mState.size, "Memory mapped file size") };
+}
+
+AssetBytes AssetBytes::Open(StringView path)
+{
+    auto file = std::make_shared<MemoryMappedFile>();
+    if (!file->TryOpen(path, MemoryMappedAccess::ReadOnly)) return {};
+    return {file, file->Bytes()};
+}
+
+#ifdef __ANDROID__
+AssetBytes AssetBytes::MapDescriptor(int fd, uint64_t offset, uint64_t length)
+{
+    struct stat stat{};
+    if (fstat(fd, &stat) != 0 || stat.st_size < 0 || offset > uint64_t(stat.st_size) ||
+        length > uint64_t(stat.st_size) - offset || !length) return {};
+    long pageSize = sysconf(_SC_PAGESIZE);
+    if (pageSize <= 0) return {};
+    size_t delta = size_t(offset % uint64_t(pageSize));
+    if (length > SIZE_MAX - delta) return {};
+    size_t size = delta + size_t(length);
+    void* base = mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, off_t(offset - delta));
+    if (base == MAP_FAILED) return {};
+    std::shared_ptr<void> owner(base, [size](void* address) { munmap(address, size); });
+    return {std::move(owner), {static_cast<const uint8_t*>(base) + delta, size_t(length)}};
+}
+#endif
+
+AssetBytes AssetBytes::FromOwned(std::vector<uint8_t> data)
+{
+    auto storage = std::make_shared<const std::vector<uint8_t>>(std::move(data));
+    return {storage, *storage};
+}
+
+AssetBytes AssetBytes::Slice(size_t offset, size_t size) const
+{
+    CHECK(offset <= bytes.size() && size <= bytes.size() - offset);
+    return {owner, bytes.subspan(offset, size)};
+}
+
+MappedInputStream::Buffer::Buffer(Span<const uint8_t> bytes)
+{
+    static char empty;
+    auto* p = bytes.empty() ? &empty : reinterpret_cast<char*>(const_cast<uint8_t*>(bytes.data()));
+    setg(p, p, p + bytes.size());
+}
+
+MappedInputStream::Buffer::pos_type MappedInputStream::Buffer::seekoff(
+    off_type off, std::ios_base::seekdir dir, std::ios_base::openmode)
+{
+    auto* origin = dir == std::ios_base::beg ? eback() : dir == std::ios_base::cur ? gptr() : egptr();
+    if (off < eback() - origin || off > egptr() - origin) return pos_type(-1);
+    setg(eback(), origin + off, egptr());
+    return pos_type(gptr() - eback());
+}
+
+MappedInputStream::Buffer::pos_type MappedInputStream::Buffer::seekpos(pos_type pos, std::ios_base::openmode mode)
+{
+    return seekoff(off_type(pos), std::ios_base::beg, mode);
+}
+
+MappedInputStream::MappedInputStream(StringView path)
+    : std::istream(nullptr), source(AssetBytes::Open(path)), buffer(source.Bytes())
+{
+    rdbuf(&buffer);
+    if (!source) setstate(std::ios::failbit);
 }
 
 } // namespace Foundation::Core

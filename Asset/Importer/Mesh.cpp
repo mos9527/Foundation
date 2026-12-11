@@ -261,8 +261,8 @@ void FImportedMesh::Optimize() { OptimizeVertexIndex(vertices, lods[0].indices);
 FImportedMesh Asset::CookRigidMesh(Mesh const& source, Allocator* alloc)
 {
     FImportedMesh mesh(alloc);
-    mesh.vertices = source.vertices;
-    mesh.lods.emplace_back(alloc).indices = source.indices;
+    mesh.vertices.assign(source.vertices.begin(), source.vertices.end());
+    mesh.lods.emplace_back(alloc).indices.assign(source.indices.begin(), source.indices.end());
     mesh.Optimize();
     mesh.ClusterizeDAG();
     mesh.Quantize();

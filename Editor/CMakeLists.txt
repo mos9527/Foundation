@@ -11,7 +11,7 @@ FetchContent_Declare(imguizmo
 )
 FetchContent_MakeAvailable(imguizmo stb)
 include("${FOUNDATION_ROOT_DIR}/ThirdParty/stb.cmake")
-add_library(Foundation_SceneDocument STATIC Wave.cpp Armature.cpp IK.cpp Document.cpp DocumentJSON.cpp DocumentFile.cpp CookedGeometry.cpp ModelCatalog.cpp ClipBinding.cpp ProjectLibrary.cpp Scene.cpp HierarchySelection.cpp Import.cpp ViewLUTs.cpp)
+add_library(Foundation_SceneDocument STATIC Wave.cpp Armature.cpp IK.cpp Document.cpp DocumentJSON.cpp DocumentFile.cpp CookedGeometry.cpp ModelCatalog.cpp ClipBinding.cpp ProjectLibrary.cpp ProductCache.cpp Scene.cpp HierarchySelection.cpp Import.cpp ViewLUTs.cpp)
 # Keep JSON parser exceptions inside the document and catalog codecs.
 set_source_files_properties(DocumentJSON.cpp ModelCatalog.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 if(MSVC)

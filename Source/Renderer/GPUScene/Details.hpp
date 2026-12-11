@@ -244,15 +244,15 @@ struct GPUScene::Details
     {
         GeometryHandle handle{};
         FBlobDeserializer blobs{Span<const unsigned char>{}};
-        const FSerializedMesh* mesh{nullptr};
-        const FSerializedCurve* curve{nullptr};
+        std::shared_ptr<const FSerializedMesh> mesh;
+        std::shared_ptr<const FSerializedCurve> curve;
         size_t footprint{0}; // staging bytes (primitive); 0/1 when direct-mapped.
     };
     struct PendingTextureUpload
     {
         uint32_t index{UINT32_MAX};
         FBlobDeserializer blobs{Span<const unsigned char>{}};
-        const FSerializedTexture* source{nullptr};
+        FSerializedTexture source{};
     };
     struct PendingBufferUpload
     {

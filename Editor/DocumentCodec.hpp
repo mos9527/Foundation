@@ -66,6 +66,29 @@ namespace Editor::DocumentIO
         bool ok{true};
         using FieldBytes = std::pair<StringView, Span<const uint8_t>>;
         std::vector<FieldBytes>* description{};
+        AssetBytes backing;
+        AssetBytes take(size_t count)
+        {
+            if (!ok || count > bytes.size()) { ok = false; return {}; }
+            auto sub = bytes.first(count);
+            bytes = bytes.subspan(count);
+            if (backing) return backing.Slice(size_t(sub.data() - backing.data()), count);
+            return AssetBytes::FromOwned({sub.begin(), sub.end()});
+        }
+        template<class T>
+        AssetBytes arrayBytes()
+        {
+            uint64_t count{};
+            field(count);
+            if (!ok || count > UINT32_MAX || count > bytes.size() / sizeof(T)) { ok = false; return {}; }
+            return take(size_t(count) * sizeof(T));
+        }
+        template<class T>
+        void array(AssetArray<T>& out)
+        {
+            auto data = arrayBytes<T>();
+            if (ok) out.Borrow(std::move(data));
+        }
         bool Done() const { return ok && bytes.empty(); }
         void raw(void* dst, size_t size)
         {

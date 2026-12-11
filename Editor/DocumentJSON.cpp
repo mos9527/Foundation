@@ -268,7 +268,7 @@ namespace Editor
         // Batch import needs only the source directory; a scene may reference assets being repaired.
         try
         {
-            std::ifstream file(std::filesystem::u8path(path), std::ios::binary);
+            MappedInputStream file(path);
             if (!file)
                 throw std::runtime_error("cannot open project");
             String folder;
@@ -489,9 +489,15 @@ namespace Editor
             }
             auto temp = Format("{}.{}-{}.tmp", path, SDL_GetTicksNS(), SDL_rand_bits());
             auto contents = doc.dump(2) + "\n";
-            if (!SDL_SaveFile(temp.c_str(), contents.data(), contents.size()) || !SDL_RenamePath(temp.c_str(), path))
+            if (!SDL_SaveFile(temp.c_str(), contents.data(), contents.size()))
             {
                 error = SDL_GetError();
+                SDL_RemovePath(temp.c_str());
+                return false;
+            }
+            if (auto ec = Platform::ReplaceFileGeneration(temp, path))
+            {
+                error = Format("Cannot replace {}: {}", path, ec.message());
                 SDL_RemovePath(temp.c_str());
                 return false;
             }

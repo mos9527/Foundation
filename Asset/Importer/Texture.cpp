@@ -6,14 +6,9 @@
 
 void LoadRGBA8(FTexture& texture, StringView path, bool gamma)
 {
-    int width, height, channels;
-    stbi_uc* imgData = stbi_load(path.data(), &width, &height, &channels, STBI_rgb_alpha);
-    UniquePtr<stbi_uc, decltype(&stbi_image_free)> raii(imgData, &stbi_image_free);
-    CHECK_MSG(imgData != nullptr, "Failed to load image {}", path);
-
-    texture.Initialize(gamma ? RHIResourceFormat::R8G8B8A8Srgb : RHIResourceFormat::R8G8B8A8Unorm,
-                       RHITextureDimension::E2D, width, height);
-    texture.bytes.assign(imgData, imgData + width * height * 4);
+    auto file = AssetBytes::Open(path);
+    CHECK_MSG(file && file.size() <= INT_MAX, "Cannot map image {}", path);
+    LoadRGBA8(texture, file.Bytes(), gamma);
 }
 void LoadRGBA8(FTexture& texture, Span<const unsigned char> data, bool gamma)
 {
@@ -29,16 +24,9 @@ void LoadRGBA8(FTexture& texture, Span<const unsigned char> data, bool gamma)
 }
 void LoadHDR(FTexture& texture, StringView path)
 {
-    int width = 0, height = 0;
-    int channels = 0;
-    float* imgData = stbi_loadf(path.data(), &width, &height, &channels, STBI_rgb_alpha);
-    UniquePtr<float, decltype(&stbi_image_free)> raii(imgData, reinterpret_cast<void(*)(void*)>(&stbi_image_free));
-    CHECK_MSG(imgData != nullptr, "Failed to load HDR image {}", path);
-
-    texture.Initialize(RHIResourceFormat::R32G32B32A32SignedFloat, RHITextureDimension::E2D, width, height);
-    const size_t size = width * height * 4 * sizeof(float);
-    const auto* bytes = reinterpret_cast<const unsigned char*>(imgData);
-    texture.bytes.assign(bytes, bytes + size);
+    auto file = AssetBytes::Open(path);
+    CHECK_MSG(file && file.size() <= INT_MAX, "Cannot map image {}", path);
+    LoadHDR(texture, file.Bytes());
 }
 void LoadHDR(FTexture& texture, Span<const unsigned char> data)
 {

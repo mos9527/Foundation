@@ -4,6 +4,7 @@
 #include <unordered_set>
 #include "CookedGeometry.hpp"
 #include "ProjectLibrary.hpp"
+#include "ProductCache.hpp"
 
 namespace Editor
 {
@@ -226,7 +227,7 @@ namespace Editor
     }
 
     static bool WriteSceneFile(char const* path, DocumentImage const& image, bool cooked, String& error,
-                               String const& assetFolder, ProjectLibrary* library)
+                               String const& assetFolder, ProjectLibrary* library, bool cacheTemplate = false)
     {
         std::unordered_map<Asset::Mesh const*, MeshUsage> usage;
         std::unordered_map<FTexture const*, SharedPtr<const FTexture>> products;
@@ -313,6 +314,7 @@ namespace Editor
             for (auto& mesh : scene.meshes)
             {
                 auto& streams = usage[mesh.source.get()];
+                streams.revision = mesh.geometryRevision;
                 if (mesh.skin < 0)
                     streams.rigid = true;
                 else
@@ -323,7 +325,7 @@ namespace Editor
                 if (library)
                 {
                     auto asset = library->Find(t.assetID);
-                    auto product = library->Texture(t.image, asset && asset->mipmaps, nullptr);
+                    auto product = library->Texture(t.image, asset && asset->mipmaps, nullptr, t.assetID, nullptr, t.sourceRevision);
                     if (!product)
                     {
                         error = Format("Failed to cache texture {}.", t.name);
@@ -359,11 +361,12 @@ namespace Editor
                                 Fields(Section::Components) | Fields(Section::Nodes) | Fields(Section::Clips));
         }
         // Publish in one rename so a write or close failure preserves the previous file.
-        String temp = Format("{}.{}-{}.tmp", path, SDL_GetTicksNS(), SDL_rand_bits());
+        char uuid[40];
+        String temp = Format("{}.{}.tmp", path, FUUID::Generate().Format(uuid, sizeof(uuid)));
         auto* file = SDL_IOFromFile(temp.c_str(), "wb");
         if (!file)
         {
-            error = SDL_GetError();
+            error = Format("Could not open temporary file for {} ({}).", path, SDL_GetError());
             return false;
         }
         bool ok = true;
@@ -373,7 +376,7 @@ namespace Editor
             if (ok && size && SDL_WriteIO(file, ptr, size) != size)
             {
                 ok = false;
-                error = SDL_GetError();
+                error = Format("Could not write temporary file for {} ({}).", path, SDL_GetError());
             }
         };
         auto number = [&](auto value) { write(&value, sizeof(value)); };
@@ -432,8 +435,11 @@ namespace Editor
                 auto it = usage.find(mesh);
                 if (library && it != usage.end())
                 {
-                    payload = library->Geometry(*mesh, it->second);
-                    if (payload.empty()) { error = "Could not cook project geometry."; ok = false; break; }
+                    String diagnostic;
+                    auto mapped = library->Geometry(*mesh, it->second, &diagnostic, mesh->importPart);
+                    if (mapped.empty()) { error = std::move(diagnostic); ok = false; break; }
+                    write(mapped.data(), mapped.size());
+                    continue;
                 }
                 else if (it == usage.end() || !WriteCookedGeometry(a, *mesh, it->second))
                 {
@@ -517,23 +523,33 @@ namespace Editor
         if (!SDL_CloseIO(file) && ok)
         {
             ok = false;
-            error = SDL_GetError();
+            error = Format("Could not close temporary file for {} ({}).", path, SDL_GetError());
         }
-        if (ok && !SDL_RenamePath(temp.c_str(), path))
+        if (ok && cacheTemplate)
+        {
+            error = InstallCacheFile(std::filesystem::u8path(temp.c_str()), std::filesystem::u8path(path), [&]
+            {
+                SceneData existing;
+                String diagnostic;
+                return LoadModelTemplate(path, existing, diagnostic);
+            });
+            ok = error.empty();
+        }
+        else if (auto ec = ok ? Platform::ReplaceFileGeneration(temp, path) : std::error_code{}; ec)
         {
             ok = false;
-            error = SDL_GetError();
+            error = Format("Could not replace {} ({}).", path, ec.message());
         }
-        if (!ok)
+        if (!ok || cacheTemplate)
             SDL_RemovePath(temp.c_str());
         return ok;
     }
 
     bool SaveJSONDocument(char const*, DocumentImage const&, String&, String const&);
     bool DecodeJSONDocument(Span<const uint8_t>, std::vector<uint8_t>&, String&, std::vector<ProbeReference>&);
-    bool SaveModelTemplate(char const* path, DocumentImage const& image, String& error)
+    bool SaveModelTemplate(char const* path, DocumentImage const& image, String& error, bool cacheProduct)
     {
-        return WriteSceneFile(path, image, false, error, {}, nullptr);
+        return WriteSceneFile(path, image, false, error, {}, nullptr, cacheProduct);
     }
 
     bool SaveDocumentFile(char const* path, DocumentImage const& image, String& error, String const& assetFolder)
@@ -552,15 +568,16 @@ namespace Editor
                               std::shared_ptr<ProjectLibrary>& library, JobSystem* workers, std::atomic_bool const& cancel,
                               ProjectAccess access = ProjectAccess::Existing)
     {
-        size_t size{};
-        UniquePtr<void, decltype(&SDL_free)> file(SDL_LoadFile(path, &size), &SDL_free);
+        auto file = AssetBytes::Open(path);
+        size_t size = file.size();
         if (!file)
         {
-            error = SDL_GetError();
+            error = Format("Cannot map scene {}", path);
             return false;
         }
         error = cooked ? "Invalid or truncated cooked Foundation scene." : "Invalid or truncated Foundation document.";
-        Reader r{{static_cast<const uint8_t*>(file.get()), size}};
+        Reader r{file.Bytes()};
+        r.backing = file;
         std::vector<uint8_t> decodedJSON;
         std::vector<ProbeReference> probeFiles;
         uint32_t format{};
@@ -570,7 +587,8 @@ namespace Editor
         {
             if (!DecodeJSONDocument(r.bytes, decodedJSON, error, probeFiles))
                 return false;
-            r.bytes = decodedJSON;
+            r.backing = AssetBytes::FromOwned(std::move(decodedJSON));
+            r.bytes = r.backing.Bytes();
         }
         if (cooked)
         {
@@ -710,7 +728,7 @@ namespace Editor
                    }
                    else if (mesh->indices.empty() || mesh->indices.size() % 3)
                        r.ok = false;
-                   for (auto index : mesh->indices)
+                   for (auto index : std::as_const(mesh->indices))
                        if (!In(index, mesh->vertices))
                            r.ok = false;
                });
@@ -779,12 +797,12 @@ namespace Editor
                 if (!size && format == 32)
                     break;
                 auto field = std::make_shared<FProbeVolume>();
-                if (!DecodeProbeVolume(r.bytes.first(size), *field))
+                auto payload = r.take(size_t(size));
+                if (!DecodeProbeVolume(payload.Bytes(), *field, payload))
                 {
                     error = "Invalid cooked diffuse probe field.";
                     return false;
                 }
-                r.bytes = r.bytes.subspan(size);
                 a.Adopt(*field);
                 a.field = std::move(field);
                 probeFiles.push_back(std::move(ref));
@@ -912,11 +930,8 @@ namespace Editor
             {
                 auto filename = ProjectLibrary::Text(std::filesystem::u8path(path).parent_path() / ref.file.c_str());
                 auto probes = std::make_shared<FProbeVolume>();
-                Vector<unsigned char> encoded(GLOBAL_ALLOC);
                 String issue;
-                if (!LoadProbeVolume(filename.c_str(), *probes) || !EncodeProbeVolume(*probes, encoded) ||
-                    Format("probes-{:016x}.fapv",
-                           FNV1a64CombineBytes(kFNV1a64OffsetBasis, encoded.data(), encoded.size())) != ref.file)
+                if (!LoadProbeVolume(filename.c_str(), *probes))
                     issue = Format("Could not load probe field {}. Rebake to replace it.", ref.file);
                 else if (probes->sourceHash && decoded.ProbeSourceHash(*probes) != probes->sourceHash)
                     issue = Format("Probe volume '{}' is stale. Rebake after scene changes.", region.name);

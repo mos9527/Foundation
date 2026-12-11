@@ -1,6 +1,6 @@
 #include "Package.hpp"
 #include <algorithm>
-#include <fstream>
+#include <Core/MemoryMapped.hpp>
 #include <iterator>
 
 namespace Foundation::Scripting
@@ -47,13 +47,12 @@ namespace Foundation::Scripting
 
     bool Package::Read(const fs::path& path)
     {
-        std::ifstream stream(path, std::ios::binary);
+        auto bytes = Core::AssetBytes::Open(UTF8(path));
         chunkName = "@" + UTF8(path);
-        if (stream)
+        if (bytes)
         {
-            source.assign(std::istreambuf_iterator<char>(stream), {});
-            if (!stream.bad())
-                return true;
+            source.assign(bytes.begin(), bytes.end());
+            return true;
         }
         readError = "Could not read " + UTF8(path);
         return false;

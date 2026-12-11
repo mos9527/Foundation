@@ -1,6 +1,8 @@
 #include <SDL3/SDL.h>
 #if defined(__ANDROID__)
 #include <android/asset_manager.h>
+#include <Core/MemoryMapped.hpp>
+#include <unistd.h>
 #include <android/asset_manager_jni.h>
 #include <jni.h>
 #include <SDL3/SDL_system.h>
@@ -72,18 +74,24 @@ static bool ExtractAndroidAssetFile(AAssetManager* mgr, StringView assetPath, St
     AAsset* asset = AAssetManager_open(mgr, assetStr.c_str(), AASSET_MODE_BUFFER);
     if (!asset)
         return false;
-    off_t const size = AAsset_getLength(asset);
-    void const* buf = AAsset_getBuffer(asset);
+    off64_t offset{}, length{};
+    int fd = AAsset_openFileDescriptor64(asset, &offset, &length);
+    AAsset_close(asset);
+    if (fd < 0) return false;
+    auto source = Foundation::Core::AssetBytes::MapDescriptor(fd, offset, length);
+    close(fd);
+    if (!source && length) return false;
     String destStr(destPath);
     if (auto const sep = destStr.find_last_of("/\\"); sep != String::npos)
         SDL_CreateDirectory(destStr.substr(0, sep).c_str());
-    FILE* fp = fopen(destStr.c_str(), "wb");
-    bool ok = fp != nullptr;
-    if (ok && size > 0)
-        ok = buf && fwrite(buf, 1, static_cast<size_t>(size), fp) == static_cast<size_t>(size);
-    if (fp)
-        fclose(fp);
-    AAsset_close(asset);
+    String temporary = destStr + ".XXXXXX";
+    int out = mkstemp(temporary.data());
+    if (out < 0) return false;
+    FILE* fp = fdopen(out, "wb");
+    if (!fp) { close(out); unlink(temporary.c_str()); return false; }
+    bool ok = !length || fwrite(source.data(), 1, source.size(), fp) == source.size();
+    ok = fclose(fp) == 0 && ok && rename(temporary.c_str(), destStr.c_str()) == 0;
+    if (!ok) unlink(temporary.c_str());
     return ok;
 }
 

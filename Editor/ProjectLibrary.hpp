@@ -1,7 +1,6 @@
 #pragma once
 #include <Core/UUID.hpp>
 #include <Resource/Precompute.hpp>
-#include <condition_variable>
 #include <filesystem>
 #include <map>
 #include <mutex>
@@ -49,7 +48,7 @@ namespace Editor
                            bool preserveSource = false);
         bool ImportEmbeddedAssets(std::vector<ScriptComponent>& components, String& error);
         bool ReadScript(String const& id, String& name, String& source, String& error) const;
-        bool ReadAudio(String const& id, String& name, std::vector<uint8_t>& bytes, String& error) const;
+        bool ReadAudio(String const& id, String& name, AssetBytes& bytes, String& error) const;
         bool ValidateAudio(String const& id, String& error) const;
         bool ValidateScript(String const& id, String& error) const;
         bool CookAssets(String& error);
@@ -64,15 +63,18 @@ namespace Editor
         String Status(String const& id) const;
         void SetStatus(String const& id, String status);
         // Resolves an external image into the editable row. Cached GPU payloads are separate.
-        bool RefreshTexture(SceneTexture& row, bool gamma, String& error, bool force = false);
+        bool RefreshTexture(SceneTexture& row, bool gamma, String& error, bool force = false, bool requireCache = false);
+        // Import and export can use the baked value after a cache write failure.
+        // Batch cooking also checks the diagnostic to require a persistent product.
         SharedPtr<const FTexture> Texture(SharedPtr<const FTexture> source, bool mipmaps, JobSystem* background,
-                                          String const& id = {});
-        std::vector<uint8_t> Geometry(Asset::Mesh const& mesh, MeshUsage usage);
-        bool Environment(FTexture const& image, FEnvironmentLighting& out, JobSystem* workers);
-        SharedPtr<FTexture> EnvironmentSource(ProjectAsset const& asset, bool force);
+                                          String const& id = {}, String* cacheError = nullptr, StringView revision = {});
+        AssetBytes Geometry(Asset::Mesh const& mesh, MeshUsage usage, String* cacheError = nullptr,
+                                      StringView name = {});
+        bool Environment(FTexture const& image, FEnvironmentLighting& out, JobSystem* workers, String* cacheError = nullptr);
+        SharedPtr<FTexture> EnvironmentSource(ProjectAsset const& asset, bool force, String* cacheError = nullptr);
         // No selection loads the complete template. An empty local ID places the default scene.
         bool Model(ProjectAsset const& asset, SceneData& data, JobSystem* workers, std::atomic_bool const& cancel,
-                   String& error, bool force = false, String const* selection = nullptr);
+                   String& error, bool force = false, String const* selection = nullptr, bool requireCache = false);
         static bool AssignMaterial(SceneData& scene, uint64_t slotID, SceneData& material, DocumentHistory& history);
         static bool BindClip(SceneData& scene, SceneData const& model, String const& part, uint64_t root,
                              uint64_t replace, String& error);
@@ -88,13 +90,12 @@ namespace Editor
         static bool Instantiate(ModelCatalog const& catalog, String const& localID, SceneData& data, String& error);
         void RefreshListing();
         std::mutex importMutex;
-        FUUID FileDigest(std::filesystem::path const& file, bool force);
+        FUUID FileDigest(std::filesystem::path const& file, bool force, AssetBytes* generation = nullptr);
         std::filesystem::path sources, products;
         mutable std::mutex mutex;
         std::map<String, ProjectAsset> byID;
         Listing listing;
         std::map<String, String> byPath, statuses;
         std::map<String, std::vector<String>> pending;
-        std::condition_variable completed;
     };
 } // namespace Editor

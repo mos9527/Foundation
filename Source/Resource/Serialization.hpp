@@ -118,7 +118,9 @@ struct FBlobSerializer
 struct FBlobDeserializer
 {
     Span<const unsigned char> payload;
+    AssetBytes backing;
 
+    explicit FBlobDeserializer(AssetBytes source) : payload(source.Bytes()), backing(std::move(source)) {}
     explicit FBlobDeserializer(Span<const unsigned char> payload);
 
     Span<const unsigned char> StoredBytes(FBlobRef const& blob) const;
