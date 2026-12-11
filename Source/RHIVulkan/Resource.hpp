@@ -62,27 +62,33 @@ namespace Foundation::RHI
     class VulkanTextureView;
     class VulkanTexture : public RHITexture
     {
+        friend class VulkanTextureView;
+        struct Storage
+        {
+            VulkanDevice const& device;
+            SharedPtr<Storage> aliasSource;
+            vk::raii::Image image{nullptr};
+            VmaAllocation allocation{};
+            size_t allocationBytes{};
+            bool external{};
+
+            explicit Storage(VulkanDevice const& device) : device(device) {}
+            ~Storage();
+        };
     protected:
         VulkanDevice const& mDevice;
-        VmaAllocation mAllocation{nullptr};
-        size_t mAllocationBytes{};
-
-        vk::raii::Image mImage{nullptr};
+        SharedPtr<Storage> mStorage;
 
         RHIObjectPool<VulkanTexture> mAliases;
         RHIObjectPool<VulkanTextureView> mViews;
 
     public:
-        // Texture created by other means, e.g. swapchain or external source
-        const bool mShared{false};
         VulkanTexture(VulkanDevice const& device, RHITextureDesc const& desc, size_t limit = SIZE_MAX,
                       size_t* requiredBytes = nullptr);
         // Thin wrapper for textures created by swapchains or other external sources (e.g. aliasing)
         VulkanTexture(VulkanDevice const& device, RHITextureDesc const& desc, vk::raii::Image&& image,
                       bool shared = true);
-        ~VulkanTexture() override;
-
-        auto& GetVkImage() const { return mImage; }
+        auto const& GetVkImage() const { return mStorage->image; }
 
         RHITextureScopedHandle<RHITextureView> CreateTextureView(RHITextureViewDesc const& desc, bool allowAllocationFailure = false) override;
         RHITextureView* GetImageView(Handle handle) const override;
@@ -91,7 +97,7 @@ namespace Foundation::RHI
         RHITextureScopedHandle<RHITexture> CreateAliasedTexture(RHITextureDesc const& desc, size_t offset) override;
         RHITexture* GetAliasedTexture(Handle handle) const override;
         void DestroyAliasedTexture(Handle handle) override;
-        [[nodiscard]] size_t GetAllocationSize() const override { return mAllocationBytes; }
+        [[nodiscard]] size_t GetAllocationSize() const override { return mStorage->allocationBytes; }
 
         void DebugSetObjectName(const char* name) override;
 
@@ -100,16 +106,22 @@ namespace Foundation::RHI
 
     class VulkanTextureView : public RHITextureView
     {
+        struct Storage
+        {
+            SharedPtr<VulkanTexture::Storage> image;
+            vk::raii::ImageView view;
+        };
     protected:
-        vk::raii::ImageView mView{nullptr};
+        SharedPtr<Storage> mStorage;
         VulkanTexture& mImage;
 
     public:
         VulkanTextureView(VulkanTexture& image, RHITextureViewDesc const& desc, vk::raii::ImageView&& view);
 
         [[nodiscard]] RHITexture* GetTexture() const override { return &mImage; }
+        [[nodiscard]] SharedPtr<void> RetainForSampling() const override;
 
-        [[nodiscard]] auto const& GetVkImageView() const { return mView; }
+        [[nodiscard]] auto const& GetVkImageView() const { return mStorage->view; }
         [[nodiscard]] auto const& GetImage() const { return mImage; }
 
         void DebugSetObjectName(const char* name) override;

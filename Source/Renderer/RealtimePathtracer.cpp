@@ -177,14 +177,14 @@ void BuildRealtimePathTracerRenderGraph(Renderer* renderer, RendererUBO* globals
             r->BindBufferCopyDst(self, SharcAccumulation);
             r->BindBufferCopyDst(self, SharcResolved);
         },
-        [=, initialized = false](PassHandle, Renderer* r, RHICommandList* cmd) mutable
+        [=, lastMaterialMip = Optional<int>{}](PassHandle, Renderer* r, RHICommandList* cmd) mutable
         {
-            if (initialized)
+            if (lastMaterialMip == globals->ptMaterialMip)
                 return;
             cmd->FillBuffer(r->DerefResource(SharcHashEntries).Get<RHIBuffer*>(), 0u);
             cmd->FillBuffer(r->DerefResource(SharcAccumulation).Get<RHIBuffer*>(), 0u);
             cmd->FillBuffer(r->DerefResource(SharcResolved).Get<RHIBuffer*>(), 0u);
-            initialized = true;
+            lastMaterialMip = globals->ptMaterialMip;
         });
     if (sharcEnabled)
     {

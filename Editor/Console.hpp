@@ -2,6 +2,7 @@
 #include <Core/Container.hpp>
 #include <Core/LogSink.hpp>
 #include <cstdint>
+#include <cstdio>
 #include <mutex>
 
 struct ImGuiTextFilter;
@@ -10,6 +11,7 @@ namespace Editor
 {
     class ConsoleLog
     {
+        std::FILE* file{};
         struct Line
         {
             uint64_t sequence;

@@ -843,7 +843,11 @@ namespace Editor
                            bool repeatPlayPose)
     {
         motionBlur.frameSeconds = ImGui::GetIO().DeltaTime;
-        scene.gpu->UpdateUBO(ubo);
+        const auto textureRevision = scene.gpu->UpdateUBO(ubo);
+        const int materialMip = TracesPaths() ? int(scene.gpu->textureStreaming.fixedMip) : -1;
+        reset |= TracesPaths() && (lastTextureResidencyRevision != textureRevision || ubo.ptMaterialMip != materialMip);
+        ubo.ptMaterialMip = materialMip;
+        lastTextureResidencyRevision = textureRevision;
         if (reset || lastRevision != scene.revision)
         {
             ubo.accumulatedFrames = 0;

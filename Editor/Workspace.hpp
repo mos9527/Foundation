@@ -50,7 +50,7 @@ namespace Editor
     };
     struct Workspace : ViewportOverlays
     {
-        ConsoleLog console;
+        ConsoleLog& console;
         SDL_Window* window{};
         UniquePtr<VulkanApplication> app;
         RHIApplicationScopedHandle<RHIDevice> device;
@@ -258,6 +258,7 @@ namespace Editor
         int graphTab{};
         bool graphResources{};
         int renderCamera{-1};
+        bool tracePreviewRequested{};
         bool showProbes{}, requestProbeBake{}, clearProbes{};
         float probeDistance{30.f}, probeRadius{6.f};
         struct ProbeDrag
@@ -375,6 +376,7 @@ namespace Editor
         int DrawSceneGizmos(CameraView& view, ImVec2 origin, ImVec2 size, bool hovered, SunArc& sun);
         void DrawMemory(CameraView& view);
         bool CanRenderImage(int view) const { return (view == gameView ? bool(game) : !game) && !still && !pendingSave; }
+        bool CheckBakeMipBudget(const char* operation);
         void StartImageRender(int view);
         void EndImageRender(bool gpuComplete = false);
         bool DrawRenderProgress(int view);

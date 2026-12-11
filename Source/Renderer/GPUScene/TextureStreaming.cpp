@@ -13,6 +13,14 @@ struct MaterialMipRow
 };
 static_assert(sizeof(MaterialMipRow) == 16);
 
+RHITextureDesc MipChainDesc(FSerializedTexture const& source, uint32_t first)
+{
+    auto desc = source.GetDesc();
+    desc.extent = source.GetMipExtent(first);
+    desc.mipLevels -= first;
+    return desc;
+}
+
 RHIPipelineStage MaterialStages(RHIDevice* device)
 {
     RHIPipelineStage stages = RHIPipelineStageBits::AllGraphics | RHIPipelineStageBits::ComputeShader;
@@ -64,6 +72,7 @@ GPUScene::Result GPUScene::UploadMaterialTexture(FBlobDeserializer& blobs, FSeri
         auto bytes = mImpl->mTexture2DPool.GetResource(handle.index)->GetAllocationSize();
         mImpl->streams.emplace(handle.index, Details::StreamTexture{blobs, source, handle.version, tail, tail,
             handle.index, tail, 0, 0, 0, bytes, 0});
+        mImpl->fixedTextureFailure.reset();
         mImpl->streamDirty = true;
     }
     return result;
@@ -78,6 +87,7 @@ void GPUScene::Details::DropStream(uint32_t id)
     if (mipUpload && mipUpload->logical == id)
         mipUpload->cancelled = true; // outstanding transfer owns its physical image until completion
     streams.erase(it);
+    fixedTextureFailure.reset();
     streamDirty = true;
 }
 
@@ -138,9 +148,39 @@ void GPUScene::Details::RetireDetail(uint32_t id, StreamTexture& texture)
     texture.physical = id;
     texture.first = texture.tail;
     texture.detailBytes = 0;
+    streamDirty = true;
 }
 
-bool GPUScene::Details::StartMipUpload(bool fixed)
+String GPUScene::Details::FixedTextureBudgetError()
+{
+    auto const& settings = owner.textureStreaming;
+    if (fixedTextureFailure)
+    {
+        if (fixedTextureFailure->mip == settings.fixedMip && fixedTextureFailure->budgetMiB == settings.budgetMiB)
+            return fixedTextureFailure->message;
+        fixedTextureFailure.reset();
+    }
+    if (FixedMipReady()) return {};
+    const size_t budgetMiB = std::max(settings.budgetMiB, 1u);
+    size_t total = 0;
+    for (auto& [id, texture] : streams)
+    {
+        total += texture.tailBytes; // The fallback stays allocated alongside any other mip chain.
+        const uint32_t first = std::min(settings.fixedMip, texture.source.GetNumMips() - 1);
+        if (first == texture.tail) continue;
+        auto& bytes = texture.allocationBytes[first];
+        if (first == texture.first) bytes = texture.detailBytes;
+        else if (!bytes) bytes = mDevice->GetTextureAllocationSize(MipChainDesc(texture.source, first));
+        if (!bytes) return Format("Could not query GPU memory for Bake Mip Level {}.", settings.fixedMip);
+        total += bytes;
+    }
+    if (total <= budgetMiB * MiB) return {};
+    return Format("Path tracing textures are over budget. Under Textures, increase Resident budget or choose a "
+                  "coarser Bake Mip Level (higher number).\nMip {} requires {} MiB. The budget is {} MiB.",
+                  settings.fixedMip, (total + MiB - 1) / MiB, budgetMiB);
+}
+
+bool GPUScene::Details::StartMipUpload(bool fixed, String& error)
 {
     auto settings = owner.textureStreaming;
     size_t budget = std::max(settings.budgetMiB, 1u) * MiB;
@@ -161,7 +201,7 @@ bool GPUScene::Details::StartMipUpload(bool fixed)
             RetireDetail(id, texture);
             continue;
         }
-        if (texture.physical != id && age >= oldest && ((!fixed && age > holdCycles) || stats.resident > budget))
+        if (!fixed && texture.physical != id && age >= oldest && (age > holdCycles || stats.resident > budget))
         {
             oldest = age;
             cold = id;
@@ -173,11 +213,11 @@ bool GPUScene::Details::StartMipUpload(bool fixed)
             if (age >= victimAge) { secondaryVictim = id; victimAge = age; }
         }
         bool satisfied = fixed ? wanted == texture.first : wanted >= texture.first;
-        if (satisfied || textureSerial < texture.retryFrame || !mTexture2DSlots[id].resident) continue;
+        if (satisfied || (!fixed && textureSerial < texture.retryFrame) || !mTexture2DSlots[id].resident) continue;
         size_t bytes = 0;
         for (uint32_t mip = texture.source.GetNumMips(); mip-- > wanted;)
             bytes += texture.source.GetSubresourceSize(0, mip);
-        auto required = [&] { return std::max(bytes, texture.allocationBytes[wanted]); };
+        auto required = [&] { return texture.allocationBytes[wanted] ? texture.allocationBytes[wanted] : bytes; };
         // If primary detail cannot fit, make room ahead of secondary-only detail. Allow the
         // retirement checkpoint to complete before trying to spend the reclaimed bytes.
         while (!fixed && wanted < texture.first && (used >= budget || required() > budget - used))
@@ -186,8 +226,8 @@ bool GPUScene::Details::StartMipUpload(bool fixed)
                 primaryShortfall = std::min(primaryShortfall, required() - (budget - used));
             bytes -= texture.source.GetSubresourceSize(0, wanted++);
         }
-        if (fixed && used >= texture.detailBytes && used - texture.detailBytes < budget &&
-            required() <= budget - (used - texture.detailBytes) && (used >= budget || required() > budget - used))
+        if (fixed && texture.detailBytes &&
+            (used >= budget || required() > budget - used || pool.activeBindings >= pool.capacity))
         {
             RetireDetail(id, texture);
             continue;
@@ -208,16 +248,24 @@ bool GPUScene::Details::StartMipUpload(bool fixed)
         RetireDetail(secondaryVictim, streams.at(secondaryVictim));
         return false;
     }
-    if (best == UINT32_MAX || pool.activeBindings >= pool.capacity) return false;
+    if (best == UINT32_MAX) return false;
+    if (pool.activeBindings >= pool.capacity)
+    {
+        if (fixed && retiredImages.empty()) error = "No texture binding is available for the selected Bake Mip Level.";
+        return false;
+    }
     auto& texture = streams.at(best);
-    auto desc = texture.source.GetDesc();
-    desc.extent = texture.source.GetMipExtent(target);
-    desc.mipLevels -= target;
+    auto desc = MipChainDesc(texture.source, target);
     auto& requiredBytes = texture.allocationBytes[target];
     auto image = mDevice->TryCreateTexture(desc, budget - used, requiredBytes);
     if (!image)
     {
-        if (requiredBytes <= budget - used) texture.retryFrame = textureSerial + holdCycles;
+        if (requiredBytes <= budget - used)
+        {
+            if (fixed) error = Format("The GPU could not allocate texture memory for Bake Mip Level {}. "
+                                      "Choose a coarser level or free GPU memory.", settings.fixedMip);
+            texture.retryFrame = textureSerial + holdCycles;
+        }
         return false;
     }
     image->DebugSetObjectName(Format("Material texture {} from mip {}", best, target).c_str());
@@ -225,6 +273,7 @@ bool GPUScene::Details::StartMipUpload(bool fixed)
         .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Color, 0, desc.mipLevels, 0, 1)}, true);
     if (!view)
     {
+        if (fixed) error = "The GPU could not create a texture view for the selected Bake Mip Level.";
         texture.retryFrame = textureSerial + holdCycles;
         return false;
     }
@@ -234,7 +283,7 @@ bool GPUScene::Details::StartMipUpload(bool fixed)
     return true;
 }
 
-void GPUScene::Details::PumpMipUpload(bool fixed)
+void GPUScene::Details::PumpMipUpload(bool fixed, String& error)
 {
     if (mipUpload)
     {
@@ -269,12 +318,13 @@ void GPUScene::Details::PumpMipUpload(bool fixed)
                 texture.physical = upload.physical;
                 texture.first = upload.first;
                 texture.detailBytes = mTexture2DPool.GetResource(upload.physical)->GetAllocationSize();
+                streamDirty = true;
             }
             else mTexture2DPool.Free(upload.physical);
             mipUpload.reset();
         }
     }
-    if (!mipUpload && !StartMipUpload(fixed)) return;
+    if (!mipUpload && !StartMipUpload(fixed, error)) return;
     auto& upload = *mipUpload;
     if (upload.finished || upload.cancelled) return;
     auto& texture = streams.at(upload.logical);
@@ -391,7 +441,7 @@ void GPUScene::Details::SubmitFeedbackReadback(TextureFrame& frame)
     frame.readback->Submit(submit);
 }
 
-bool GPUScene::Details::TickTextures(bool fixed)
+bool GPUScene::Details::TickTextures(bool fixed, String& error)
 {
     streamStats.uploaded = 0;
     if (!textureRetirement) return true;
@@ -457,10 +507,11 @@ bool GPUScene::Details::TickTextures(bool fixed)
         if (prev.feedback) SubmitFeedbackReadback(prev);
         prev.checkpoint = textureRetirement->Checkpoint();
     }
-    PumpMipUpload(fixed);
+    PumpMipUpload(fixed, error);
     currentTextureFrame = -1;
     fixedSnapshot = false;
-    streamDirty = false;
+    const bool bindingsChanged = std::exchange(streamDirty, false);
+    if (bindingsChanged) ++textureResidencyRevision;
     if (streams.empty()) return true;
     auto& frame = textureFrames[next];
     frame.count = streams.rbegin()->first + 1;
@@ -495,6 +546,7 @@ bool GPUScene::Details::TickTextures(bool fixed)
     frame.serial = textureSerial;
     frame.feedback = !fixed && owner.textureStreaming.feedback;
     PublishTextureFrame(frame, newTails);
+    if (newTails && !bindingsChanged) ++textureResidencyRevision;
     currentTextureFrame = next;
     auto stats = TextureStats();
     fixedSnapshot = fixed && ready && !mipUpload && stats.resident <= std::max(1u, owner.textureStreaming.budgetMiB) * MiB;
@@ -503,11 +555,25 @@ bool GPUScene::Details::TickTextures(bool fixed)
     return !fixed || fixedSnapshot;
 }
 
-bool GPUScene::BeginTextureFrame(bool requireFixed)
+String GPUScene::FixedTextureBudgetError() const
 {
     std::lock_guard<Mutex> lock(mImpl->mUploadStateMutex);
-    bool ready = mImpl->TickTextures(requireFixed || textureStreaming.fixed);
-    mImpl->streamStats.waitingForFixedMip = !ready;
+    return mImpl->FixedTextureBudgetError();
+}
+
+bool GPUScene::BeginTextureFrame(bool requireFixed, String* error)
+{
+    std::lock_guard<Mutex> lock(mImpl->mUploadStateMutex);
+    const bool fixed = requireFixed || textureStreaming.fixed;
+    if (!fixed) mImpl->fixedTextureFailure.reset();
+    String failure = fixed ? mImpl->FixedTextureBudgetError() : String{};
+    // Keep publishing adaptive snapshots for interactive views if a reference job cannot start.
+    bool ready = mImpl->TickTextures(fixed && failure.empty(), failure);
+    if (!failure.empty() && !mImpl->fixedTextureFailure)
+        mImpl->fixedTextureFailure.emplace(textureStreaming.fixedMip, textureStreaming.budgetMiB, failure);
+    mImpl->streamStats.waitingForFixedMip = !ready && failure.empty();
+    ready &= failure.empty();
+    if (error) *error = std::move(failure);
     return ready;
 }
 

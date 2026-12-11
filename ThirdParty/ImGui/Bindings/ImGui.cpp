@@ -1,5 +1,7 @@
 #include "ImGui.hpp"
+#include <bitset>
 #include <filesystem>
+#include <unordered_map>
 #include "Fonts/PlexSansIcon.h"
 #include "tracy/Tracy.hpp"
 
@@ -20,7 +22,28 @@ constexpr size_t kUploadBudget = 16 * (1u << 20);
 constexpr size_t kVertexBufferSize = 16 * (1u << 20);
 constexpr size_t kIndexBufferSize = 16 * (1u << 20);
 
-UniquePtr<BindlessPool> gImGuiTexturePool = nullptr;
+static SharedPtr<BindlessPool> gImGuiTexturePool;
+struct RegisteredImage
+{
+    SharedPtr<BindlessPool> pool;
+    uint32_t slot;
+    ImGui_ImplFoundation_ImageSampler sampler;
+    SharedPtr<void> sampledView;
+
+    ~RegisteredImage() { pool->Free(slot); }
+};
+static ImTextureID gNextImageID = 0;
+static std::unordered_map<ImTextureID, SharedPtr<RegisteredImage>> gImages;
+static std::vector<ImTextureID> gRemovedImages;
+
+static ImTextureID RegisterImage(uint32_t slot, ImGui_ImplFoundation_ImageSampler sampler, SharedPtr<void> sampledView = {})
+{
+    // Draw lists may outlive a registration. Reusing a descriptor slot must never reuse its UI ID.
+    ImTextureID id = ++gNextImageID;
+    CHECK(id != ImTextureID_Invalid);
+    gImages.emplace(id, ConstructShared<RegisteredImage>(GLOBAL_ALLOC, gImGuiTexturePool, slot, sampler, std::move(sampledView)));
+    return id;
+}
 void* ImGui_ImplFoundation_MemAlloc(size_t sz, void*) { return GLOBAL_ALLOC->Allocate(sz, sizeof(std::max_align_t)); }
 void ImGui_ImplFoundation_MemFree(void* ptr, void*) { return GLOBAL_ALLOC->Deallocate(ptr); }
 struct ImGuiImplFoundationBd
@@ -42,13 +65,19 @@ void ImGui_ImplFoundation_Init(RHIDevice* device, SDL_Window* window)
                                                                // allowing for large meshes.
     io.BackendFlags |=
         ImGuiBackendFlags_RendererHasTextures; // We can honor ImGuiPlatformIO::Textures[] requests during render.
-    gImGuiTexturePool = ConstructUnique<BindlessPool>(GLOBAL_ALLOC, device, GLOBAL_ALLOC,
+    gImGuiTexturePool = ConstructShared<BindlessPool>(GLOBAL_ALLOC, device, GLOBAL_ALLOC,
                                                       BindlessPool::BindlessPoolDesc{.maxBindings = kMaxTextures});
     // Init windowing backend
     ImGui_ImplSDL3_InitForOther(window);
 }
 void ImGui_ImplFoundation_ProcessEvent(SDL_Event* event) { ImGui_ImplSDL3_ProcessEvent(event); }
-void ImGui_ImplFoundation_NewFrame() { ImGui_ImplSDL3_NewFrame(); }
+void ImGui_ImplFoundation_NewFrame()
+{
+    for (ImTextureID id : gRemovedImages)
+        gImages.erase(id);
+    gRemovedImages.clear();
+    ImGui_ImplSDL3_NewFrame();
+}
 void ImGui_ImplFoundation_Shutdown()
 {
     if (!gImGuiTexturePool)
@@ -66,28 +95,14 @@ void ImGui_ImplFoundation_Shutdown()
             tex->SetStatus(ImTextureStatus_Destroyed);
         }
     }
+    gRemovedImages.clear();
+    gImages.clear();
     gImGuiTexturePool.reset();
     gBackendData = {};
     io.BackendRendererName = nullptr;
     io.BackendRendererUserData = nullptr;
     io.BackendFlags &= ~(ImGuiBackendFlags_RendererHasVtxOffset | ImGuiBackendFlags_RendererHasTextures);
     platformIO.ClearRendererHandlers();
-}
-// Tagged pointer.
-Pair<uint32_t, ImGui_ImplFoundation_ImageSampler> ImGui_ImplFoundation_DecodeImTextureID(ImTextureID id)
-{
-    uint32_t handle = (id & ~0u) - 1; // 0 reserved
-    size_t sampler = id >> (sizeof(uint32_t) * 8);
-    return {handle, static_cast<ImGui_ImplFoundation_ImageSampler>(sampler)};
-}
-ImTextureID ImGui_ImplFoundation_EncodeImTextureID(
-    uint32_t handle, ImGui_ImplFoundation_ImageSampler sampler = ImGuiImplFoundationImageSamplerLinear)
-{
-    ImTextureID id = handle + 1; // 0 reserved
-    size_t smp = static_cast<ImTextureID>(sampler);
-    smp = smp << (sizeof(uint32_t) * 8);
-    id = id | smp;
-    return id;
 }
 void ImGui_ImplFoundation_ImplUpdateTexture(ImTextureData* tex)
 {
@@ -107,7 +122,7 @@ void ImGui_ImplFoundation_ImplUpdateTexture(ImTextureData* tex)
         auto view = hdl->CreateTextureView(
             {.format = RHIResourceFormat::R8G8B8A8Unorm, .range = RHITextureSubresourceRange::Create()});
         auto handle = gImGuiTexturePool->Allocate(std::move(hdl), std::move(view));
-        tex->SetTexID(ImGui_ImplFoundation_EncodeImTextureID(handle));
+        tex->SetTexID(RegisterImage(handle, ImGuiImplFoundationImageSamplerLinear));
         tex->BackendUserData = gImGuiTexturePool.get();
     }
     // Actually updating the texture
@@ -119,8 +134,7 @@ void ImGui_ImplFoundation_ImplUpdateTexture(ImTextureData* tex)
         const int upload_w = (tex->Status == ImTextureStatus_WantCreate) ? tex->Width : tex->UpdateRect.w;
         const int upload_h = (tex->Status == ImTextureStatus_WantCreate) ? tex->Height : tex->UpdateRect.h;
         size_t upload_pitch = upload_w * tex->BytesPerPixel;
-        auto [hdl, smp] = ImGui_ImplFoundation_DecodeImTextureID(tex->GetTexID());
-        RHITexture* texture = gImGuiTexturePool->GetResource(hdl);
+        RHITexture* texture = gImGuiTexturePool->GetResource(gImages.at(tex->GetTexID())->slot);
         auto staging = device->CreateBuffer({.resource = {.heap = RHIDeviceHeapType::Upload,
                                                           .hostAccess = RHIResourceHostAccess::WriteOnly,
                                                           .staging = true},
@@ -188,14 +202,13 @@ void ImGui_ImplFoundation_ImplUpdateTexture(ImTextureData* tex)
 ImTextureID ImGui_ImplFoundation_AddImage(RHITextureView* textureView, ImGui_ImplFoundation_ImageSampler sampler)
 {
     CHECK_MSG(gImGuiTexturePool, "Backend not initialized. Did you call ImGui_ImplFoundation_Init()?");
-    uint32_t handle = gImGuiTexturePool->Allocate(textureView);
-    return ImGui_ImplFoundation_EncodeImTextureID(handle, sampler);
+    auto sampledView = textureView->RetainForSampling();
+    return RegisterImage(gImGuiTexturePool->Allocate(textureView), sampler, std::move(sampledView));
 }
 void ImGui_ImplFoundation_RemoveImage(ImTextureID textureID)
 {
     CHECK_MSG(gImGuiTexturePool, "Backend not initialized. Did you call ImGui_ImplFoundation_Init()?");
-    auto [hdl, smp] = ImGui_ImplFoundation_DecodeImTextureID(textureID);
-    gImGuiTexturePool->Free(hdl);
+    gRemovedImages.push_back(textureID);
 }
 #pragma pack(push, 4)
 struct PushConstants
@@ -254,7 +267,8 @@ void ImGui_ImplFoundation_ImplPassSetup(PassHandle self, Renderer* r, ResourceHa
     r->PassSetRasterizerFlags(self, {.cullMode = RHIPipelineState::PipelineStateDesc::Rasterizer::CullNone});
 }
 void ImGui_ImplFoundation_ImplPassRecord(PassHandle self, Renderer* r, bool clear, RHICommandList* cmd,
-                                         ResourceHandle vtxBuffer, ResourceHandle idxBuffer)
+                                         ResourceHandle vtxBuffer, ResourceHandle idxBuffer,
+                                         ImGui_ImplFoundation_FrameImages& frameImages)
 {
     auto const& img_wh = r->GetSwapchainExtent();
     ImGui::Render();
@@ -322,6 +336,7 @@ void ImGui_ImplFoundation_ImplPassRecord(PassHandle self, Renderer* r, bool clea
     ImVec2 clip_off = draw_data->DisplayPos; // (0,0) unless using multi-viewports
     ImVec2 clip_scale = draw_data->FramebufferScale; // (1,1) unless using retina display which are often (2,2)
     int global_vtx_offset = 0, global_idx_offset = 0;
+    std::bitset<kMaxTextures> usedImages;
     for (const ImDrawList* draw_list : draw_data->CmdLists)
     {
         for (int cmd_i = 0; cmd_i < draw_list->CmdBuffer.Size; cmd_i++)
@@ -338,20 +353,18 @@ void ImGui_ImplFoundation_ImplPassRecord(PassHandle self, Renderer* r, bool clea
             clip_min.y = std::clamp(clip_min.y, 0.0f, static_cast<float>(fb_height));
             if (clip_max.x <= clip_min.x || clip_max.y <= clip_min.y)
                 continue;
-            cmd->SetScissor(clip_min.x, clip_min.y, clip_max.x - clip_min.x, clip_max.y - clip_min.y);
-            // All textures live in the @ref TexturePool - akin to D3D12's ResourceDescriptorHeap
-            // Whether they exist or not - push it
-            auto [textureId, samplerId] = ImGui_ImplFoundation_DecodeImTextureID(pcmd->GetTexID());
-            pc.textureId = textureId;
-            switch (samplerId)
+            auto it = gImages.find(pcmd->GetTexID());
+            if (it == gImages.end())
+                continue;
+            auto const& image = it->second;
+            if (!usedImages.test(image->slot))
             {
-            case ImGuiImplFoundationImageSamplerLinear:
-                pc.samplerId = 0;
-                break;
-            case ImGuiImplFoundationImageSamplerNearest:
-                pc.samplerId = 1;
-                break;
+                frameImages.push_back(image);
+                usedImages.set(image->slot);
             }
+            cmd->SetScissor(clip_min.x, clip_min.y, clip_max.x - clip_min.x, clip_max.y - clip_min.y);
+            pc.textureId = image->slot;
+            pc.samplerId = static_cast<uint32_t>(image->sampler);
             r->CmdSetPushConstant(self, cmd, RHIShaderStageBits::Vertex, 0, pc);
             // Draw!
             cmd->DrawIndexed(pcmd->ElemCount, 1, pcmd->IdxOffset + global_idx_offset,

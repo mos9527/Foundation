@@ -824,7 +824,8 @@ bool ProbeBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& cac
     error.clear();
     if (!scene.FixedTextureMipReady())
     {
-        error = "The selected material mip must finish streaming before the probe bake can begin.";
+        error = scene.FixedTextureBudgetError();
+        if (error.empty()) error = "The selected material mip must finish streaming before the probe bake can begin.";
         return false;
     }
     uint32_t count = scene.GetInstanceCount();
@@ -1128,6 +1129,12 @@ bool ProbeBake::Advance(GPUScene& scene, String& error)
     if (!Active() || source != &scene || key != scene.GetBakeSourceKey())
     {
         error = "Probe bake cancelled because the source scene changed.";
+        Cancel();
+        return false;
+    }
+    if (auto reason = scene.FixedTextureBudgetError(); !reason.empty())
+    {
+        error = std::move(reason);
         Cancel();
         return false;
     }

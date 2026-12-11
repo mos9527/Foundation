@@ -1,23 +1,84 @@
 #include "Console.hpp"
 #include "Style.hpp"
+#include <SDL3/SDL.h>
+#include <filesystem>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace Editor
 {
+    static std::FILE* OpenEditorLog(const std::filesystem::path& path)
+    {
+#ifdef _WIN32
+        // Append at the OS level so a batch cook can write alongside a live Editor.
+        auto handle = CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                  nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (handle == INVALID_HANDLE_VALUE) return nullptr;
+        int fd = _open_osfhandle(reinterpret_cast<intptr_t>(handle), _O_WRONLY | _O_BINARY);
+        if (fd < 0)
+        {
+            CloseHandle(handle);
+            return nullptr;
+        }
+        auto* file = _fdopen(fd, "wb");
+        if (!file) _close(fd);
+        return file;
+#else
+        return std::fopen(path.c_str(), "ab");
+#endif
+    }
+
     ConsoleLog::ConsoleLog()
     {
+        const char* base = SDL_GetBasePath();
+        if (base)
+            file = OpenEditorLog(std::filesystem::u8path(base) / "Editor.log");
         Foundation_SetLogSink(
             [](void* context, LogLevel level, const char* tag, double time, const char* message)
             {
                 auto& log = *static_cast<ConsoleLog*>(context);
+                auto text = Foundation::Core::Format("{:.3f}  [{}]  {}  {}", time, format_as<false>(level), tag, message);
+                if (log.file)
+                {
+                    text.push_back('\n');
+                    const bool written = std::fwrite(text.data(), 1, text.size(), log.file) == text.size();
+                    if (!written || std::fflush(log.file) != 0)
+                    {
+                        std::fclose(log.file);
+                        log.file = nullptr;
+                        std::fputs("Could not write to Editor.log.\n", stderr);
+                    }
+                    text.pop_back();
+                }
                 std::lock_guard lock(log.mutex);
                 if (log.pending.size() >= capacity)
                     log.pending.pop_front();
-                log.pending.push_back(
-                    {log.nextSequence++, level, Foundation::Core::Format("{:.3f}  [{}]  {}  {}", time, format_as<false>(level), tag, message)});
+                log.pending.push_back({log.nextSequence++, level, std::move(text)});
             },
             this);
+        if (!file)
+            LOG(Editor, LogWarn, "Could not open Editor.log in the executable directory.");
+#ifdef _WIN32
+        const auto pid = GetCurrentProcessId();
+#else
+        const auto pid = getpid();
+#endif
+        SDL_Time now;
+        SDL_DateTime utc;
+        if (SDL_GetCurrentTime(&now) && SDL_TimeToDateTime(now, &utc, false))
+            LOG(Editor, LogInfo, "Session started {:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC (PID {})",
+                utc.year, utc.month, utc.day, utc.hour, utc.minute, utc.second, pid);
     }
-    ConsoleLog::~ConsoleLog() { Foundation_SetLogSink(nullptr, nullptr); }
+    ConsoleLog::~ConsoleLog()
+    {
+        Foundation_SetLogSink(nullptr, nullptr);
+        if (file) std::fclose(file);
+    }
 
     uint64_t ConsoleLog::NextSequence()
     {

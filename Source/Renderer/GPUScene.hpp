@@ -143,8 +143,9 @@ public:
         bool waitingForFixedMip{};
     };
     TextureStreamingStats GetTextureStreamingStats() const;
-    // Call once between scene frames, after submitting all previous views. Fixed mode returns false until the selected mip is ready.
-    bool BeginTextureFrame(bool requireFixed = false);
+    // Call between scene frames after submitting all views. False with an empty error means uploads are pending.
+    bool BeginTextureFrame(bool requireFixed = false, String* error = nullptr);
+    [[nodiscard]] String FixedTextureBudgetError() const;
     [[nodiscard]] bool FixedTextureMipReady() const;
     Result Upload(FTexture const& source, TextureHandle& outTexture, const char* debugName = nullptr,
                   bool pinned = false);
@@ -178,7 +179,8 @@ public:
     [[nodiscard]] Result Poll(size_t timeout);
 
 
-    void UpdateUBO(RendererUBO& globals) const;
+    // Returns the published material texture residency revision for accumulation history.
+    uint64_t UpdateUBO(RendererUBO& globals) const;
 
     struct UpdateResult
     {

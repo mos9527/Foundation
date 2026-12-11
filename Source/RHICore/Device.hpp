@@ -308,6 +308,8 @@ namespace Foundation::RHI
         virtual void DestroyBuffer(Handle handle) = 0;
 
         [[nodiscard]] virtual RHIDeviceScopedHandle<RHITexture> CreateTexture(RHITextureDesc const& desc) = 0;
+        // Query the image memory requirement without allocating GPU memory. Zero indicates a failed query.
+        [[nodiscard]] virtual size_t GetTextureAllocationSize(RHITextureDesc const& desc) const = 0;
         // Optional allocations may fail under streaming pressure. Reports the image memory requirement before binding.
         [[nodiscard]] virtual RHIDeviceScopedHandle<RHITexture> TryCreateTexture(
             RHITextureDesc const& desc, size_t limit, size_t& requiredBytes) = 0;

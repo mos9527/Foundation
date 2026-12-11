@@ -130,6 +130,8 @@ public struct UBO
     RENDERER_UBO_MEMBER uint32_t dbgShowOutline RENDERER_UBO_DEFAULT(0u);
     RENDERER_UBO_MEMBER uint32_t dbgViewFlags RENDERER_UBO_DEFAULT(0u);
     RENDERER_UBO_MEMBER uint32_t dbgMaterialFlags RENDERER_UBO_DEFAULT(0u);
+    // Nonnegative values select one source mip for all path-traced material reads.
+    RENDERER_UBO_MEMBER int ptMaterialMip RENDERER_UBO_DEFAULT(-1);
 };
 
 // Here fbWidth/fbHeight are display dimensions; renderWidth/renderHeight address the internal targets.

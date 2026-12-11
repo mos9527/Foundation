@@ -264,6 +264,8 @@ namespace Foundation::RHI
     public:
         RHITextureView(RHITexture const& image, RHITextureViewDesc const& desc) : mImage(image), mDesc(desc) {}
         [[nodiscard]] virtual RHITexture* GetTexture() const = 0;
+        // Keep the native sampled view and its image memory alive independently of the RHI handles.
+        [[nodiscard]] virtual Core::SharedPtr<void> RetainForSampling() const = 0;
         virtual void DebugSetObjectName(const char* name) = 0;
     };
     class RHIAccelerationStructure;

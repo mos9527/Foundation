@@ -51,6 +51,7 @@ void ReportFeedback(UBO g, uint id, float2 uv, uint channel, float mip)
 public float4 MaterialSampleLevel(UBO g, uint id, SamplerState s, float2 uv, float level, uint channel = 3)
 {
     let t = ResolveMaterialTexture(g, id);
+    if (g.ptMaterialMip >= 0) level = float(g.ptMaterialMip);
     if (t.width != 0) ReportFeedback(g, id, uv, channel, level);
     return gTextures2D[NonUniformResourceIndex(t.physical)].SampleLevel(s, uv, max(0.0, level - float(t.first)));
 }
@@ -70,6 +71,7 @@ float RequestedMip(UBO g, float2 dx, float2 dy, uint width, uint height)
 
 public float4 MaterialSampleGrad(UBO g, uint id, SamplerState s, float2 uv, float2 dx, float2 dy, uint channel = 3)
 {
+    if (g.ptMaterialMip >= 0) return MaterialSampleLevel(g, id, s, uv, g.ptMaterialMip, channel);
     let t = ResolveMaterialTexture(g, id);
     if (t.width != 0 && channel != 0 && g.textureFeedback != 0)
         ReportFeedback(g, id, uv, channel, RequestedMip(g, dx, dy, t.width, t.height));
@@ -94,7 +96,8 @@ public float3 MaterialMipColor(UBO g, uint id, float2 dx, float2 dy, bool forceL
         last = levels - 1;
     }
     float requested = forceLevelZero ? 0.0 : RequestedMip(g, dx, dy, width, height);
-    requested = clamp(requested + (t.width != 0 ? g.textureDetailBias : 0), 0.0, float(last));
+    requested = g.ptMaterialMip >= 0 ? float(g.ptMaterialMip) : requested + (t.width != 0 ? g.textureDetailBias : 0);
+    requested = clamp(requested, 0.0, float(last));
     float value = g.textureMipDebug == 1 ? float(t.first) : requested;
     if (g.textureMipDebug == 2)
     {

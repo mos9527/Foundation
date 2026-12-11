@@ -1,6 +1,7 @@
 #pragma once
 #include <SDL3/SDL.h>
 #include <imgui.h>
+#include <vector>
 
 #include <RHICore/Device.hpp>
 #include <RenderCore/Renderer.hpp>
@@ -14,6 +15,7 @@ enum ImGui_ImplFoundation_ImageSampler
 };
 
 /* -- Internals -- */
+using ImGui_ImplFoundation_FrameImages = std::vector<std::shared_ptr<void>>;
 void ImGui_ImplFoundation_ImplUpdateTexture(ImTextureData* tex);
 void ImGui_ImplFoundation_ImplPassSetup(Foundation::RenderCore::PassHandle self,
                                         Foundation::RenderCore::Renderer* renderer,
@@ -25,7 +27,8 @@ void ImGui_ImplFoundation_ImplPassRecord(Foundation::RenderCore::PassHandle self
                                          Foundation::RenderCore::Renderer* renderer, bool clear,
                                          Foundation::RHI::RHICommandList* cmd,
                                          Foundation::RenderCore::ResourceHandle vtxBuffer,
-                                         Foundation::RenderCore::ResourceHandle idxBuffer);
+                                         Foundation::RenderCore::ResourceHandle idxBuffer,
+                                         ImGui_ImplFoundation_FrameImages& frameImages);
 void ImGui_ImplFoundation_ImplCreateResources(Foundation::RenderCore::Renderer* renderer,
                                               Foundation::RenderCore::ResourceHandle& outVtxBuffer,
                                               Foundation::RenderCore::ResourceHandle& outIdxBuffer,
@@ -76,6 +79,7 @@ void ImGui_ImplFoundation_Shutdown();
  * @param textureView The texture view to be used.
  * @param sampler The sampler to be used for the texture.
  * @return An ImTextureID that you can use with ImGui::Image() and other functions.
+ * @note The backend retains the sampled view and its backing image. The ID is unique to this registration.
  */
 ImTextureID
 ImGui_ImplFoundation_AddImage(Foundation::RHI::RHITextureView* textureView,
@@ -84,7 +88,8 @@ ImGui_ImplFoundation_AddImage(Foundation::RHI::RHITextureView* textureView,
 /**
  * @brief Unregisters a texture from the ImGui backend.
  * @param textureID The ID returned by @ref ImGui_ImplFoundation_AddImage.
- * @note Call this when you no longer need the texture in the UI to free up resources.
+ * @note Draws queued this frame can still use the image. Each submitted frame keeps its descriptor
+ *       and backing memory until its GPU fence completes. Later frames skip removed IDs.
  */
 void ImGui_ImplFoundation_RemoveImage(ImTextureID textureID);
 
@@ -116,10 +121,17 @@ Foundation::RenderCore::PassHandle ImGui_ImplFoundation_CreatePass(Foundation::R
             ImGui_ImplFoundation_ImplPassSetup(self, r, vtxBuffer, idxBuffer, linSampler, nearSampler);
             setup(self, r);
         },
-        [=](PassHandle self, Renderer* r, RHICommandList* cmd)
+        [=, frames = std::vector<ImGui_ImplFoundation_FrameImages>{}]
+        (PassHandle self, Renderer* r, RHICommandList* cmd) mutable
         {
+            // BeginExecute waited for the previous submission using this sync slot.
+            auto sync = r->GetSync();
+            if (frames.size() <= sync)
+                frames.resize(sync + 1);
+            auto& images = frames[sync];
+            images.clear();
             recordPrologue(self, r, cmd);
-            ImGui_ImplFoundation_ImplPassRecord(self, r, clear, cmd, vtxBuffer, idxBuffer);
+            ImGui_ImplFoundation_ImplPassRecord(self, r, clear, cmd, vtxBuffer, idxBuffer, images);
         });
 }
 

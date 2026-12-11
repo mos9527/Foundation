@@ -224,6 +224,14 @@ namespace Editor
             v.rebuild |= v.viewLUT != previousLUT;
         }
     }
+    bool Workspace::CheckBakeMipBudget(const char* operation)
+    {
+        auto reason = scene->gpu->FixedTextureBudgetError();
+        if (reason.empty()) return true;
+        error = Format("{} could not start. {}", operation, reason);
+        return false;
+    }
+
     void Workspace::Frame(float dt)
     {
         if (cookJob.IsValid() && cookJob.IsDone())
@@ -281,6 +289,7 @@ namespace Editor
             uiScale = scale;
         }
         ImGui::NewFrame();
+        tracePreviewRequested = false;
         for (auto& [id, v] : views)
         {
             // Freeze the first displayed total before drawing the completed batch.
@@ -297,11 +306,25 @@ namespace Editor
         if (!library && loads.empty())
             DrawProjectChooser();
         DrawLoading();
-        const bool fixedTextures = still || requestProbeBake || probeBake.Active() ||
-            (game && game->view.visible && game->view.pipeline == Pipeline::Progressive) ||
-            std::any_of(views.begin(), views.end(), [](auto const& entry)
-                        { return entry.second.visible && entry.second.pipeline == Pipeline::Progressive; });
-        bool texturesReady = loadingOnly || scene->gpu->BeginTextureFrame(fixedTextures);
+        const bool fixedJob = still || requestProbeBake || probeBake.Active();
+        String textureError;
+        const bool texturesReady = loadingOnly || scene->gpu->BeginTextureFrame(fixedJob || tracePreviewRequested, &textureError);
+        if (!textureError.empty())
+        {
+            if (fixedJob)
+            {
+                error = Format("{} stopped. {}", still ? "Still render" : "Probe bake", textureError);
+                requestProbeBake = false;
+                probeBake.Cancel();
+                bakingRegion.reset();
+                jobTimer.Pause();
+            }
+            if (!tracePreviewRequested && scene->gpu->textureStreaming.fixed)
+            {
+                scene->gpu->textureStreaming.fixed = false;
+                if (!fixedJob) error = Format("Fixed residency disabled. {}", textureError);
+            }
+        }
         if (texturesReady)
             AdvanceProbes();
         bool changedPose = !loadingOnly && (game ? game->session.needsPublish : dirty);
@@ -352,14 +375,14 @@ namespace Editor
         bool const repeatPlayPose = game && !game->session.paused && !changedPose &&
             game->publishedTick == game->session.ticks;
         // The live inspector can request a different graph after the viewport has drawn its UI.
-        if (game && game->view.visible && !game->view.rebuild &&
-            (texturesReady || game->view.pipeline != Pipeline::Progressive))
+        if (!loadingOnly && game && game->view.visible && !game->view.rebuild &&
+            (texturesReady || !game->view.TracesPaths()))
             game->view.Render(*scene, nullptr, {}, repeatPlayPose);
         if (!GameTab() && !loadingOnly)
             selection.BuildInstanceMask(scene->instanceNodes, selectionMask);
         for (auto& [id, v] : views)
         {
-            if (!v.visible || v.rebuild || (!texturesReady && v.pipeline == Pipeline::Progressive))
+            if (!v.visible || v.rebuild || (!texturesReady && v.TracesPaths()))
             {
                 v.traceTimer.Pause();
                 continue;
@@ -381,7 +404,9 @@ namespace Editor
         if (present != RHISwapchainResult::Success || status == RHISwapchainResult::Suboptimal)
             resize = true;
         // The pane presents the last completed sample batch and its matching count before advancing.
-        if (!loadingOnly && texturesReady)
+        if (still && !textureError.empty())
+            EndImageRender(); // The submitted UI can still reference the last rendered image.
+        else if (!loadingOnly && texturesReady)
             AdvanceImageRender();
     }
     void Workspace::Shutdown()
@@ -425,21 +450,23 @@ namespace Editor
 } // namespace Editor
 int main(int argc, char** argv)
 {
+    Editor::ConsoleLog console;
     if (argc >= 2 && (std::strcmp(argv[1], "--batchmode") == 0 || std::strcmp(argv[1], "-batchmode") == 0))
     {
         if (argc != 3 || !Editor::IsDocumentPath(argv[2]))
         {
-            std::fprintf(stderr, "Usage: Editor --batchmode project.fndoc\n");
+            LOG(Editor, LogError, "Usage: Editor --batchmode project.fndoc");
             return 2;
         }
         String error;
         auto project = Editor::OpenBatchProject(argv[2], error);
         if (!project || !project->CookAssets(error))
         {
-            std::fprintf(stderr, "%s: %s\n", argv[2], error.empty() ? "Project has no asset folder." : error.c_str());
+            LOG(Editor, LogError, "{}: {}", argv[2], error.empty() ? "Project has no asset folder." : error.c_str());
             return 1;
         }
         std::printf("Cooked %zu project assets for %s\n", project->Entries()->size(), argv[2]);
+        LOG(Editor, LogInfo, "Cooked {} project assets for {}", project->Entries()->size(), argv[2]);
         return 0;
     }
     int frames = -1;
@@ -455,7 +482,7 @@ int main(int argc, char** argv)
         bool explicitProject = std::strcmp(argv[i], "--project") == 0;
         if (explicitProject && ++i == argc)
         {
-            std::fprintf(stderr, "Expected a project directory or .fndoc after --project.\n");
+            LOG(Editor, LogError, "Expected a project directory or .fndoc after --project.");
             return 2;
         }
         std::error_code ec;
@@ -464,7 +491,7 @@ int main(int argc, char** argv)
         {
             if (project)
             {
-                std::fprintf(stderr, "Specify one project folder or .fndoc file.\n");
+                LOG(Editor, LogError, "Specify one project folder or .fndoc file.");
                 return 2;
             }
             project = argv[i];
@@ -474,20 +501,24 @@ int main(int argc, char** argv)
     }
     if (!project && frames >= 0)
     {
-        std::fprintf(stderr, "Editor --frames requires a project folder or .fndoc file.\n");
+        LOG(Editor, LogError, "Editor --frames requires a project folder or .fndoc file.");
         return 2;
     }
     if (!SDL_Init(SDL_INIT_VIDEO))
+    {
+        LOG(Editor, LogError, "Could not initialize video: {}", SDL_GetError());
         return 1;
+    }
     // Controller support is optional on machines without a gamepad backend.
     if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD))
-        SDL_Log("Gamepad input unavailable: %s", SDL_GetError());
-    Editor::Workspace editor;
+        LOG(Editor, LogWarn, "Gamepad input unavailable: {}", SDL_GetError());
+    Editor::Workspace editor{.console = console};
     editor.window = SDL_CreateWindow("Foundation Editor", 1440, 860,
                                      SDL_WINDOW_VULKAN | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_RESIZABLE |
                                          SDL_WINDOW_MAXIMIZED);
     if (!editor.window)
     {
+        LOG(Editor, LogError, "Could not create the Editor window: {}", SDL_GetError());
         SDL_Quit();
         return 1;
     }
@@ -609,7 +640,7 @@ int main(int argc, char** argv)
     }
     const int result = frames >= 0 && (!editor.library || !editor.error.empty()) ? 1 : 0;
     if (result && !editor.error.empty())
-        std::fprintf(stderr, "%s\n", editor.error.c_str());
+        LOG(Editor, LogError, "{}", editor.error);
     editor.Shutdown();
     SDL_DestroyWindow(editor.window);
     SDL_Quit();

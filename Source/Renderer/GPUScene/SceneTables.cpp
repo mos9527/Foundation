@@ -318,7 +318,7 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
     return res;
 }
 
-void GPUScene::UpdateUBO(RendererUBO& globals) const
+uint64_t GPUScene::UpdateUBO(RendererUBO& globals) const
 {
     std::lock_guard<Mutex> textureLock(mImpl->mUploadStateMutex);
     globals.textureCount = 0;
@@ -368,6 +368,7 @@ void GPUScene::UpdateUBO(RendererUBO& globals) const
     globals.hasEnvMap = HasEnvironmentMap() ? 1u : 0u;
     for (size_t i = 0; i < 9; ++i)
         globals.envSHCoeffs[i] = mEnvSHCoeffs[i];
+    return mImpl->textureResidencyRevision;
 }
 
 Span<const GPUScene::HistoryDraw> GPUScene::GetGeometryHistoryDraws() const

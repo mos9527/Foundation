@@ -281,6 +281,13 @@ namespace ProbeExample
         camera.center.x = 0;
         gpu.textureStreaming.budgetMiB = 1;
         settle(36); // mip zero cannot fit the budget
+        String fixedError;
+        CHECK(!gpu.BeginTextureFrame(true, &fixedError) && !fixedError.empty());
+        CHECK(!gpu.GetTextureStreamingStats().waitingForFixedMip);
+        gpu.textureStreaming.fixedMip = 1;
+        for (int i = 0; i < 32 && !gpu.BeginTextureFrame(true, &fixedError); ++i) ctx.device->WaitIdle();
+        CHECK(gpu.FixedTextureMipReady() && fixedError.empty());
+        gpu.textureStreaming.fixedMip = 0;
         gpu.textureStreaming.budgetMiB = 4;
         settle(16);
         CHECK(peak <= (4u << 20));
@@ -305,6 +312,12 @@ namespace ProbeExample
         gpu.textureStreaming.fixedMip = 5;
         settle(0); // The alpha-tested surface disappears when the resident source mip is transparent.
         gpu.textureStreaming.fixedMip = 0;
+        settle(16);
+        CHECK(gpu.FixedTextureMipReady());
+        gpu.textureStreaming.budgetMiB = 1;
+        CHECK(!gpu.BeginTextureFrame(true, &fixedError) && !fixedError.empty());
+        CHECK(!gpu.FixedTextureMipReady() && !gpu.GetTextureStreamingStats().waitingForFixedMip);
+        gpu.textureStreaming.budgetMiB = 4;
         settle(16);
         int reference = draw();
         commit(ordinary);
@@ -345,6 +358,7 @@ namespace ProbeExample
         // Compare the same image, sampler and camera through both path-tracing material paths.
         cfg.renderExtent = {64, 64};
         cfg.ptSharc = false;
+        cfg.forceTextureLOD0 = false;
         for (auto kind : {ExampleRenderer::RealtimePT, ExampleRenderer::ProgressivePT})
         {
             r = ctx.renderer.get();
@@ -360,6 +374,7 @@ namespace ProbeExample
             {
                 gpu.BeginTextureFrame(true);
                 gpu.UpdateUBO(ubo);
+                ubo.ptMaterialMip = int(gpu.textureStreaming.fixedMip);
                 Examples_UpdateCameraUBO(ubo, r, camera, cfg);
                 ubo.accumulatedFrames = 0;
                 Examples_NewFrame(r);
@@ -372,7 +387,13 @@ namespace ProbeExample
             commit(streamed);
             gpu.textureStreaming.fixedMip = 4;
             for (int i = 0; i < 32 && !gpu.FixedTextureMipReady(); ++i) sample();
-            CHECK(gpu.FixedTextureMipReady() && sample() > fullMip);
+            const auto coarseMip = sample();
+            CHECK(gpu.FixedTextureMipReady() && coarseMip > fullMip);
+            commit(ordinary);
+            CHECK(sample() == coarseMip); // Same source mip on an image whose physical base is still zero.
+            gpu.textureStreaming.fixedMip = 5;
+            CHECK(sample() == 0); // The ordinary image's mip 5 also controls alpha-tested visibility.
+            commit(streamed);
             gpu.textureStreaming.fixedMip = 0;
             for (int i = 0; i < 32 && !gpu.FixedTextureMipReady(); ++i) sample();
             CHECK(gpu.FixedTextureMipReady());
@@ -381,6 +402,8 @@ namespace ProbeExample
 
         // The only textured surface is a wall behind the camera. A mirror on the cube sends
         // rays back to the wall, which must acquire detail through secondary feedback alone.
+        ubo.ptMaterialMip = -1;
+        cfg.forceTextureLOD0 = true;
         auto mirror = gpu.BeginScene(2, 2, 1, false);
         mirror.instances[0] = {.resourceIndex = box.index};
         mirror.instances[1] = {.transform = {0, 0, 4}, .scale = {16, 16, .25f}, .materialIndex = 1, .resourceIndex = box.index};

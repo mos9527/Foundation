@@ -241,7 +241,8 @@ namespace Editor
         {
             auto p = viewport.Min;
             auto avail = viewport.GetSize();
-            ImGui::GetWindowDrawList()->AddImage(v.image, p, viewport.Max);
+            if (v.graph->GetFrame())
+                ImGui::GetWindowDrawList()->AddImage(v.image, p, viewport.Max);
             v.lightGizmos.clear();
             v.probeMarkers.clear();
             if (game->showGizmos && !still)

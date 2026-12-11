@@ -50,7 +50,7 @@ namespace Editor
 
     void Workspace::StartImageRender(int view)
     {
-        if (!CanRenderImage(view))
+        if (!CanRenderImage(view) || !CheckBakeMipBudget("Still render"))
             return;
         auto& source = View(view);
         if (view != gameView)

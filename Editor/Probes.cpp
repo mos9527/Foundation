@@ -245,7 +245,7 @@ namespace Editor
 
     void Workspace::RequestProbeBake()
     {
-        if (!CanBakeProbes())
+        if (!CanBakeProbes() || !CheckBakeMipBudget("Probe bake"))
             return;
         if (SelectedProbe().grid.lower == float3(0) && SelectedProbe().grid.upper == float3(0))
             FitProbeGrid();

@@ -189,6 +189,7 @@ namespace Editor
             bool capture{};
         };
         Optional<StillImage> stillImage;
+        bool TracesPaths() const { return pipeline == Pipeline::Progressive || pipeline == Pipeline::Realtime; }
         bool Supports(Display mode) const;
         bool UsesPostDepthOfField(SceneData const& scene) const;
         bool AutoExposureActive() const { return meter.autoExposure && display == Display::Rendered && !bypassPost; }
@@ -235,6 +236,7 @@ namespace Editor
         bool visible{}, pickSubmitted{}, pickVolumeBounds{}, rebuild{true}, reset{true};
         bool builtPostDepthOfField{};
         uint64_t lastRevision{};
+        uint64_t lastTextureResidencyRevision{};
         Vector<Renderer::DebugGraphNode> passes{GLOBAL_ALLOC};
         Vector<Renderer::DebugGraphEdge> edges{GLOBAL_ALLOC};
         Vector<Renderer::TexturePreviewStat> textures{GLOBAL_ALLOC};

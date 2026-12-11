@@ -792,18 +792,18 @@ namespace Editor
                 }
                 if (sections.Show("Light paths", "maximum bounces firefly clamp primary lights visible"))
                 {
-                    const char* presets[] = {"Direct", "Fast", "Full", "Uber"};
-                    const uint32_t bounces[] = {0, 8, 32, 100};
-                    for (int i = 0; i < 4; ++i)
+                    static constexpr struct { uint32_t bounces; float fireflyClamp; } presets[] = {
+                        {0, 1.f}, {8, 1.f}, {32, 1.f}, {100, 100.f}
+                    };
+                    int preset = -1;
+                    for (int i = 0; i < IM_ARRAYSIZE(presets); ++i)
+                        if (ubo.ptMaxBounces == presets[i].bounces && ubo.ptFireflyClamp == presets[i].fireflyClamp)
+                            preset = i;
+                    if (UI::ModeButtons("Path preset", preset, {"Direct", "Fast", "Full", "Uber"}))
                     {
-                        if (i)
-                            ImGui::SameLine();
-                        if (ImGui::SmallButton(presets[i]))
-                        {
-                            ubo.ptMaxBounces = bounces[i];
-                            ubo.ptFireflyClamp = i == 3 ? 100.f : 1.f;
-                            v.reset = true;
-                        }
+                        ubo.ptMaxBounces = presets[preset].bounces;
+                        ubo.ptFireflyClamp = presets[preset].fireflyClamp;
+                        v.reset = true;
                     }
                     UI::Property("Max. bounces");
                     v.reset |= UIntSlider("##bounces", ubo.ptMaxBounces, 0, 100);
@@ -863,13 +863,12 @@ namespace Editor
                 ImGui::TextWrapped("RELAX requires a build with FOUNDATION_WITH_NRD enabled.");
 #endif
             }
-            if (sections.Show("Textures", "streaming resident budget preset upload feedback detail bias fixed residency "
+            if (sections.Show("Textures", "streaming resident budget preset upload feedback detail bias fixed residency bake mip level "
                                           "mip filtering anisotropy trilinear force mip zero LOD", false))
             {
                 auto& gpu = *w.scene->gpu;
                 auto& streaming = gpu.textureStreaming;
                 auto stats = gpu.GetTextureStreamingStats();
-                ImGui::BeginDisabled(w.probeBake.Active() || (w.still && w.still->ubo.accumulatedFrames && !stats.waitingForFixedMip));
                 static constexpr uint32_t budgets[] = {128, 256, 512};
                 int preset = -1;
                 for (int i = 0; i < IM_ARRAYSIZE(budgets); ++i)
@@ -879,12 +878,17 @@ namespace Editor
                     streaming.budgetMiB = budgets[preset];
                 UIntProperty("Resident budget (MiB)", streaming.budgetMiB, 1, 8192);
                 UIntProperty("Upload per frame (MiB)", streaming.uploadMiB, 1, 64);
+                ImGui::BeginDisabled(w.probeBake.Active() || (w.still && w.still->ubo.accumulatedFrames));
                 ImGui::Checkbox("Sampler feedback", &streaming.feedback);
+                ImGui::SetItemTooltip("Collect texture requests when raster views stream adaptively.");
                 ImGui::SliderInt("Texture detail bias", &streaming.detailBias, -4, 4, "%d mips");
-                bool changed = ImGui::Checkbox("Fixed residency", &streaming.fixed);
-                changed |= UIntProperty("Fixed source mip", streaming.fixedMip, 0, 15);
-                if (changed)
-                    for (auto& [id, view] : w.views) view.reset = true;
+                ImGui::Checkbox("Fixed residency", &streaming.fixed);
+                ImGui::SetItemTooltip("Pin Bake Mip Level even when only raster viewports are visible.");
+                UIntProperty("Bake Mip Level", streaming.fixedMip, 0, 15);
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled))
+                    ImGui::SetTooltip("Progressive PT and Realtime PT sample this mip on every path, including reflections. "
+                                      "It also sets the finest resident mip for still renders and probe bakes. "
+                                      "0 is full resolution. Each higher level halves the width and height.");
                 ImGui::EndDisabled();
                 constexpr double mib = 1048576.0;
                 ImGui::Text("%u streamed textures, %.1f / %u MiB resident", stats.textures,
@@ -892,15 +896,16 @@ namespace Editor
                 ImGui::Text("Pending %.1f, retiring %.1f, uploaded %.1f MiB", stats.pending / mib,
                             stats.retiring / mib, stats.uploaded / mib);
                 if (stats.waitingForFixedMip)
-                    ImGui::TextWrapped("Waiting for fixed mip %u. If it exceeds the budget, select a coarser mip or raise the budget.",
-                                       streaming.fixedMip);
+                    ImGui::Text("Loading textures for Bake Mip Level %u.", streaming.fixedMip);
                 ImGui::Separator();
                 v.rebuild |= ImGui::Checkbox("Anisotropic filtering", &cfg.textureAnisoEnable);
                 ImGui::BeginDisabled(!cfg.textureAnisoEnable);
                 v.rebuild |= FloatProperty("Anisotropy", cfg.textureAnisoLevel, 1, 16, "%.0f");
                 ImGui::EndDisabled();
                 v.rebuild |= ImGui::Checkbox("Trilinear filtering", &cfg.textureTrilinear);
+                ImGui::BeginDisabled(v.TracesPaths());
                 v.rebuild |= ImGui::Checkbox("Force mip level 0", &cfg.forceTextureLOD0);
+                ImGui::EndDisabled();
             }
             if (sections.Show("Material overrides", "white base color diffuse only", false))
             {

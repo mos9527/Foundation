@@ -181,22 +181,50 @@ vk::DeviceAddress VulkanBuffer::GetBufferAddress() const
     return mDevice.GetVkDevice().getBufferAddress({.buffer = mBuffer});
 }
 
-VulkanTexture::VulkanTexture(VulkanDevice const& device, RHITextureDesc const& desc, size_t limit, size_t* requiredBytes) :
-    RHITexture(device, desc), mDevice(device), mAliases(device.GetAllocator()), mViews(device.GetAllocator()),
-    mShared(false)
+static vk::ImageCreateInfo TextureImageInfo(VulkanDevice const& device, RHITextureDesc const& desc,
+                                           uint32_t (&queueFamilies)[8])
 {
-    CHECK_MSG(desc.extent.x > 0 && desc.extent.y > 0 && desc.extent.z > 0,
-              "Extents must be greater than 0. Current x={},y={},z={}", desc.extent.x, desc.extent.y, desc.extent.z);
     vk::ImageCreateInfo imageInfo = vkImageCreateInfoFromRHITextureDesc(desc);
-    uint32_t queueFamilies[8]{};
     if (desc.resource.shared)
     {
         imageInfo.pQueueFamilyIndices = queueFamilies;
         imageInfo.queueFamilyIndexCount = FillQueueFamilies(device, &queueFamilies[0], desc.resource.sharedQueues);
-        // Fallback. VVL complians otherwise.
         if (imageInfo.queueFamilyIndexCount < 2)
             imageInfo.sharingMode = vk::SharingMode::eExclusive;
     }
+    return imageInfo;
+}
+
+static size_t ImageMemoryRequirement(VulkanDevice const& device, vk::ImageCreateInfo const& imageInfo)
+{
+    auto const& vkDevice = device.GetVkDevice();
+    auto* dispatch = vkDevice.getDispatcher();
+    auto callbacks = reinterpret_cast<VkAllocationCallbacks const*>(device.GetVkAllocationCallbacks());
+    VkImage unbound{};
+    auto result = dispatch->vkCreateImage(*vkDevice, reinterpret_cast<VkImageCreateInfo const*>(&imageInfo),
+                                          callbacks, &unbound);
+    if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY || result == VK_ERROR_OUT_OF_HOST_MEMORY) return 0;
+    VkExpect(result);
+    VkMemoryRequirements requirements;
+    dispatch->vkGetImageMemoryRequirements(*vkDevice, unbound, &requirements);
+    dispatch->vkDestroyImage(*vkDevice, unbound, callbacks);
+    return size_t(requirements.size);
+}
+
+size_t VulkanDevice::GetTextureAllocationSize(RHITextureDesc const& desc) const
+{
+    uint32_t queueFamilies[8]{};
+    return ImageMemoryRequirement(*this, TextureImageInfo(*this, desc, queueFamilies));
+}
+
+VulkanTexture::VulkanTexture(VulkanDevice const& device, RHITextureDesc const& desc, size_t limit, size_t* requiredBytes) :
+    RHITexture(device, desc), mDevice(device), mStorage(ConstructShared<Storage>(device.GetAllocator(), device)),
+    mAliases(device.GetAllocator()), mViews(device.GetAllocator())
+{
+    CHECK_MSG(desc.extent.x > 0 && desc.extent.y > 0 && desc.extent.z > 0,
+              "Extents must be greater than 0. Current x={},y={},z={}", desc.extent.x, desc.extent.y, desc.extent.z);
+    uint32_t queueFamilies[8]{};
+    auto imageInfo = TextureImageInfo(device, desc, queueFamilies);
     VmaAllocationCreateInfo allocInfo = {.flags = vmaAllocationFlagsFromRHIResourceHostAccess(desc.resource.hostAccess),
                                          .usage = vmaMemoryUsageFlagsFromResource(desc.resource),
                                          .requiredFlags = static_cast<VkMemoryPropertyFlags>(
@@ -204,52 +232,40 @@ VulkanTexture::VulkanTexture(VulkanDevice const& device, RHITextureDesc const& d
     auto allocator = device.GetVkAllocator();
     if (requiredBytes)
     {
-        auto const& vkDevice = device.GetVkDevice();
-        auto* dispatch = vkDevice.getDispatcher();
-        auto callbacks = reinterpret_cast<VkAllocationCallbacks const*>(device.GetVkAllocationCallbacks());
-        VkImage unbound{};
-        *requiredBytes = 0;
-        auto result = dispatch->vkCreateImage(*vkDevice, reinterpret_cast<VkImageCreateInfo const*>(&imageInfo),
-                                              callbacks, &unbound);
-        if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY || result == VK_ERROR_OUT_OF_HOST_MEMORY) return;
-        VkExpect(result);
-        VkMemoryRequirements requirements;
-        dispatch->vkGetImageMemoryRequirements(*vkDevice, unbound, &requirements);
-        dispatch->vkDestroyImage(*vkDevice, unbound, callbacks);
-        *requiredBytes = requirements.size;
-        if (*requiredBytes > limit) return;
+        *requiredBytes = ImageMemoryRequirement(device, imageInfo);
+        if (!*requiredBytes || *requiredBytes > limit) return;
         allocInfo.flags |= VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT;
     }
     VkImage image;
     VmaAllocationInfo allocation{};
-    auto res = vmaCreateImage(allocator, reinterpret_cast<const VkImageCreateInfo*>(&imageInfo), &allocInfo, &image, &mAllocation, &allocation);
+    auto res = vmaCreateImage(allocator, reinterpret_cast<const VkImageCreateInfo*>(&imageInfo), &allocInfo, &image, &mStorage->allocation, &allocation);
     if (requiredBytes && (res == VK_ERROR_OUT_OF_DEVICE_MEMORY || res == VK_ERROR_OUT_OF_HOST_MEMORY)) return;
     CHECK_MSG(res == VK_SUCCESS, "failed to create Vulkan image");
-    mAllocationBytes = size_t(allocation.size);
-    device.AdjustAllocationBytes(RHIMemoryCategory::Textures, ptrdiff_t(mAllocationBytes));
+    mStorage->allocationBytes = size_t(allocation.size);
+    device.AdjustAllocationBytes(RHIMemoryCategory::Textures, ptrdiff_t(mStorage->allocationBytes));
     WarnIfUnexpectedMemoryPlacement(device, allocation, desc.resource, "Texture");
-    mImage = vk::raii::Image(device.GetVkDevice(), vk::Image(image), device.GetVkAllocationCallbacks());
+    mStorage->image = vk::raii::Image(device.GetVkDevice(), vk::Image(image), device.GetVkAllocationCallbacks());
 }
 
 VulkanTexture::VulkanTexture(VulkanDevice const& device, RHITextureDesc const& desc, vk::raii::Image&& image,
                              bool shared) :
-    RHITexture(device, desc), mDevice(device), mImage(std::move(image)), mAliases(device.GetAllocator()),
-    mViews(device.GetAllocator()), mShared(shared)
+    RHITexture(device, desc), mDevice(device), mStorage(ConstructShared<Storage>(device.GetAllocator(), device)),
+    mAliases(device.GetAllocator()), mViews(device.GetAllocator())
 {
+    mStorage->image = std::move(image);
+    mStorage->external = shared;
 }
 
-VulkanTexture::~VulkanTexture()
+VulkanTexture::Storage::~Storage()
 {
-    if (mShared && *mImage)
+    if (external && *image)
     {
-        // If the image is shared (e.g. from a swapchain), we do not destroy it here.
-        mImage.release();
+        image.release();
     }
-    if (mAllocation)
+    if (allocation)
     {
-        auto allocator = mDevice.GetVkAllocator();
-        vmaDestroyImage(allocator, mImage.release(), mAllocation);
-        mDevice.AdjustAllocationBytes(RHIMemoryCategory::Textures, -ptrdiff_t(mAllocationBytes));
+        vmaDestroyImage(device.GetVkAllocator(), image.release(), allocation);
+        device.AdjustAllocationBytes(RHIMemoryCategory::Textures, -ptrdiff_t(allocationBytes));
     }
 }
 
@@ -284,7 +300,7 @@ RHITextureScopedHandle<RHITextureView> VulkanTexture::CreateTextureView(RHITextu
     }
     auto result = device.createImageView(
         vk::ImageViewCreateInfo{
-            .image = *mImage,
+            .image = *mStorage->image,
             .viewType = type,
             .format = vkFormatFromRHIFormat(desc.format),
             .subresourceRange =
@@ -303,8 +319,16 @@ RHITextureView* VulkanTexture::GetImageView(Handle handle) const { return mViews
 void VulkanTexture::DestroyImageView(Handle handle) { mViews.DestroyObject(handle); }
 
 VulkanTextureView::VulkanTextureView(VulkanTexture& image, RHITextureViewDesc const& desc, vk::raii::ImageView&& view) :
-    RHITextureView(image, desc), mView(std::move(view)), mImage(image)
+    RHITextureView(image, desc),
+    mStorage(ConstructShared<Storage>(image.GetDevice().GetAllocator(), image.mStorage, std::move(view))), mImage(image)
 {
+}
+
+SharedPtr<void> VulkanTextureView::RetainForSampling() const
+{
+    CHECK_MSG(!mStorage->image->external && (mImage.mDesc.usage & RHITextureUsageBits::SampledImage),
+              "A retained sampled view requires a sampleable, application-owned image");
+    return mStorage;
 }
 
 RHIBufferScopedHandle<RHIBuffer> VulkanBuffer::CreateAliasedBuffer(RHIBufferDesc const& desc, size_t offset)
@@ -333,19 +357,18 @@ RHITextureScopedHandle<RHITexture> VulkanTexture::CreateAliasedTexture(RHITextur
 {
     VkImage aliased;
     vk::ImageCreateInfo image_info = vkImageCreateInfoFromRHITextureDesc(desc);
-    vmaCreateAliasingImage2(mDevice.GetVkAllocator(), mAllocation, offset, reinterpret_cast<const VkImageCreateInfo*>(&image_info), &aliased);
-    return {this,
-            mAliases.CreateObject<VulkanTexture>(mDevice, desc,
-                                                 vk::raii::Image(mDevice.GetVkDevice(), aliased,
-                                                                 mDevice.GetVkAllocationCallbacks()),
-                                                 false /* shared=false */)};
+    vmaCreateAliasingImage2(mDevice.GetVkAllocator(), mStorage->allocation, offset, reinterpret_cast<const VkImageCreateInfo*>(&image_info), &aliased);
+    auto handle = mAliases.CreateObject<VulkanTexture>(mDevice, desc,
+        vk::raii::Image(mDevice.GetVkDevice(), aliased, mDevice.GetVkAllocationCallbacks()), false);
+    mAliases.GetObjectPtr(handle)->mStorage->aliasSource = mStorage;
+    return {this, handle};
 }
 RHITexture* VulkanTexture::GetAliasedTexture(Handle handle) const { return mAliases.GetObjectPtr<RHITexture>(handle); }
 void VulkanTexture::DestroyAliasedTexture(Handle handle) { mAliases.DestroyObject(handle); }
 
 void VulkanTexture::DebugSetObjectName(const char* name)
 {
-    VkImage handle = *mImage;
+    VkImage handle = *mStorage->image;
     mDevice.GetVkDevice().setDebugUtilsObjectNameEXT({.objectType = vk::ObjectType::eImage,
                                                       .objectHandle = reinterpret_cast<uint64_t>(handle),
                                                       .pObjectName = name});
@@ -353,7 +376,7 @@ void VulkanTexture::DebugSetObjectName(const char* name)
 
 void VulkanTextureView::DebugSetObjectName(const char* name)
 {
-    VkImageView handle = *mView;
+    VkImageView handle = *mStorage->view;
     mImage.GetDevice().GetVkDevice().setDebugUtilsObjectNameEXT({.objectType = vk::ObjectType::eImageView,
                                                                  .objectHandle = reinterpret_cast<uint64_t>(handle),
                                                                  .pObjectName = name});

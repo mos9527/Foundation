@@ -197,6 +197,7 @@ namespace Foundation::RHI
         void DestroyBuffer(Handle handle) override;
 
         RHIDeviceScopedHandle<RHITexture> CreateTexture(RHITextureDesc const& desc) override;
+        size_t GetTextureAllocationSize(RHITextureDesc const& desc) const override;
         RHIDeviceScopedHandle<RHITexture> TryCreateTexture(RHITextureDesc const& desc, size_t limit,
                                                           size_t& requiredBytes) override;
         RHITexture* GetTexture(Handle handle) const override;

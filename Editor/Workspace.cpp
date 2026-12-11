@@ -1215,6 +1215,25 @@ namespace Editor
             ImGui::TextDisabled("  %s    %u x %u    Rendering", pipelineNames[int(still->pipeline)], base.x, base.y);
             return;
         }
+        if (v.TracesPaths())
+        {
+            tracePreviewRequested = true;
+            if (!scene->gpu->FixedTextureMipReady())
+            {
+                auto message = scene->gpu->FixedTextureBudgetError();
+                if (message.empty())
+                    message = Format("Loading textures for Bake Mip Level {}…", scene->gpu->textureStreaming.fixedMip);
+                ImGui::Dummy(avail);
+                if (!gameViewport && ImGui::IsItemClicked()) Focus(i);
+                const float wrap = std::max(1.f, avail.x - 2 * ImGui::GetStyle().ItemSpacing.x);
+                const auto size = ImGui::CalcTextSize(message.c_str(), nullptr, false, wrap);
+                const auto pos = p + ImMax(ImVec2(0, 0), (avail - size) * .5f);
+                ImGui::PushClipRect(p, p + avail, true);
+                ImGui::RenderTextWrapped(pos, message.c_str(), nullptr, wrap);
+                ImGui::PopClipRect();
+                return;
+            }
+        }
         RHIExtent2D size = glm::max(base * uint32_t(v.resolutionPercent) / 100u, RHIExtent2D(1));
         // Resolve the selected bake before constructing any heatmap bindings.
         if (!gameViewport && (v.config.probeDebug >= 7 || v.probeMetrics))
@@ -1263,7 +1282,7 @@ namespace Editor
                 selectedPass = -1;
         }
         v.visible = true;
-        if (gameViewport)
+        if (gameViewport || (v.TracesPaths() && !v.graph->GetFrame()))
         {
             // DrawGame samples this rectangle before Play and submits its image only if Play succeeds.
             ImGui::Dummy(avail);

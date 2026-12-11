@@ -264,19 +264,27 @@ struct GPUScene::Details
     int currentTextureFrame{-1};
     uint32_t textureSerial{}, feedbackCycle{};
     bool fixedSnapshot{}, streamDirty{}, previousFixed{};
+    uint64_t textureResidencyRevision{};
     uint32_t firstAutoFrame{};
     uint32_t lastFixedMip{}, lastBudget{};
+    struct FixedTextureFailure
+    {
+        uint32_t mip, budgetMiB;
+        String message;
+    };
+    std::optional<FixedTextureFailure> fixedTextureFailure;
     TextureStreamingStats streamStats{};
     void DropStream(uint32_t id);
     void ReadFeedback(TextureFrame& frame);
     void SubmitFeedbackReadback(TextureFrame& frame);
     void PublishTextureFrame(TextureFrame& frame, bool newTails);
     void RetireDetail(uint32_t id, StreamTexture& texture);
-    bool StartMipUpload(bool fixed);
-    void PumpMipUpload(bool fixed);
+    bool StartMipUpload(bool fixed, String& error);
+    void PumpMipUpload(bool fixed, String& error);
     TextureStreamingStats TextureStats() const;
     bool FixedMipReady() const;
-    bool TickTextures(bool fixed);
+    String FixedTextureBudgetError();
+    bool TickTextures(bool fixed, String& error);
     Vector<Texture> mTexture2DSlots;
     Vector<Texture> mTexture3DSlots;
     [[nodiscard]] Vector<Texture>& TextureSlots(bool is3D) { return is3D ? mTexture3DSlots : mTexture2DSlots; }
