@@ -459,6 +459,9 @@ namespace Editor
                 row.image = scene.environmentMap;
                 row.probes = scene.probeRegions;
                 break;
+            case Section::Components:
+                row.image = scene.components[i].reflection.capture;
+                break;
             case Section::Textures:
                 row.image = scene.textures[i].image;
                 break;
@@ -517,6 +520,10 @@ namespace Editor
             case Section::Settings:
                 scene.environmentMap = std::const_pointer_cast<FTexture>(row.image);
                 scene.probeRegions = row.probes;
+                break;
+            case Section::Components:
+                scene.components[i].reflection.capture = row.image;
+                valid &= !row.image || scene.components[i].type == "ReflectionProbe";
                 break;
             case Section::Textures:
                 scene.textures[i].image = row.image;

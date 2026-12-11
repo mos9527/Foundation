@@ -186,6 +186,8 @@ public:
     {
         GSOffsetCount instances;
         GSOffsetCount volumes;
+        GSOffsetCount reflectionProbes;
+        uint64_t reflectionHash{};
         GSOffsetCount probeVolumes;
         uint64_t probeHash{};
         bool probeSunOutOfRange{}; // At least one field used a projected sun direction.
@@ -221,6 +223,7 @@ public:
         Span<GSMaterial> materials;
         Span<GSLight> lights;
         Span<GSVolume> volumes;
+        Span<GSReflectionProbe> reflectionProbes{}; // Borrowed until EndScene, highest priority first.
         Span<ProbeVolumeHandle> probeVolumes; // Highest priority first.
         Span<const float> probeBlendDistances; // Optional inward feather distances in world units.
         // When requested, fill one unique, generation-aware ID per instance. UINT64_MAX
@@ -382,6 +385,8 @@ public:
     }
     [[nodiscard]] uint32_t GetVolumeCount() const { return static_cast<uint32_t>(mCommittedVolumes.size()); }
     [[nodiscard]] RHIBuffer* GetVolumeBuffer() const;
+    [[nodiscard]] RHIBuffer* GetReflectionProbeBuffer() const;
+    [[nodiscard]] uint32_t GetReflectionProbeCount() const { return mLastUpdateResult.reflectionProbes.count; }
     [[nodiscard]] RHIBuffer* GetLightBuffer() const;
     [[nodiscard]] RHIBuffer* GetEmissiveClusterBuffer() const;
     [[nodiscard]] RHIBuffer* GetLightBVHNodeBuffer() const;

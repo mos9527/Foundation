@@ -1,4 +1,5 @@
 #include "RTScreenLighting.hpp"
+#include "ProbeLighting.hpp"
 #include <algorithm>
 #include "../Relax.hpp"
 #include "../Shaders/RasterParams.h"
@@ -220,6 +221,7 @@ void BuildRasterScreenLighting(RasterFeatureContext& ctx, ResourceHandle environ
                 renderer->BindShader(pass, RHIShaderStageBits::Compute, "main",
                                      renderer->GetApplication()->ResolveRelativePathBase(shader), AsBytes(AsSpan(mode)));
                 bindSurface(pass, renderer, inputDiffuse, inputSpecular);
+                BindReflectionProbes(ctx, pass, renderer);
                 renderer->BindTextureSRV(pass, hits, "hitPixels", kCompute, hitView);
                 BindScreenGeometry(ctx, pass, renderer);
                 if (writeGuides && reduced)

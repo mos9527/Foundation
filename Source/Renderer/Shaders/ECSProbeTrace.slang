@@ -12,6 +12,7 @@ static const uint ProbeMeasureMode = 5;
 static const uint ProbeRefineMode = 6;
 static const uint ProbeSurveyMode = 7;
 static const uint ProbePlacementMode = 8;
+static const uint ProbeReflectionMode = 9;
 #include "ProbeSurface.h"
 
 struct ProbeBatch
@@ -503,6 +504,30 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     }
     ProbeTask task = tasks[group.x];
     uint id = task.id;
+    if (batch.mode == ProbeReflectionMode) // One workgroup per panorama texel.
+    {
+        PCG sampleRng = PCG(uint2(id, batch.seed), batch.firstSample + lane);
+        float3 radiance = 0;
+        if (lane < batch.batchSize)
+        {
+            uint2 size = uint2(task.first, task.first / 2);
+            float2 uv = (float2(id % size.x, id / size.x) + sampleRng.sample2D()) / size;
+            float4 escape;
+            float3 throughput, solar, modulation;
+            uint entry;
+            radiance = TraceDiffusePath(task.position, EnvMapUVToDir(uv, 0), sampleRng, 0, 0,
+                                        escape, throughput, solar, entry, modulation);
+        }
+        responses[0][lane] = float4(radiance, 0);
+        GroupMemoryBarrierWithGroupSync();
+        if (lane == 0)
+        {
+            float3 sum = 0;
+            for (uint k = 0; k < batch.batchSize; ++k) sum += responses[0][k].rgb;
+            probeSums[group.x] = float4(sum, float(batch.batchSize));
+        }
+        return;
+    }
     bool refining = batch.mode == ProbeRefineMode;
     bool training = refining || batch.mode == ProbeTrainMode;
     bool survey = batch.mode == ProbeSurveyMode;

@@ -495,6 +495,17 @@ namespace
         hair->curve = curve;
         scene.meshes.push_back({.source = hair, .node = 1});
         scene.nodes[1].tag = "test.rig";
+        scene.nodes[1].documentID = 290;
+        auto& reflection = scene.components.emplace_back();
+        reflection.type = "ReflectionProbe";
+        reflection.owner = scene.nodes[1].documentID;
+        reflection.reflection.halfSize = {2, 3, 4};
+        reflection.reflection.referenceSH[8] = -.25f;
+        reflection.reflection.normalization = 2;
+        auto capture = std::make_shared<FTexture>(GLOBAL_ALLOC);
+        capture->Initialize(RHIResourceFormat::R16G16B16A16SignedFloat, RHITextureDimension::E2D, 16, 8, 1, 5);
+        capture->bytes.resize(capture->GetSize(), 61);
+        reflection.reflection.capture = capture;
         auto probes = std::make_shared<FProbeVolume>();
         probes->grid = {{-1, -1, -1}, {1, 1, 1}, {2, 2, 2}};
         probes->probes.resize(8);
@@ -559,6 +570,15 @@ namespace
         CHECK_MSG(SaveDocumentFile(authored.c_str(), history.Current(), error), "{}", error);
         SceneData reopened;
         CHECK_MSG(LoadDocumentFile(authored.c_str(), reopened, error), "{}", error);
+        auto checkReflection = [&](SceneData const& data)
+        {
+            auto c = std::ranges::find(data.components, "ReflectionProbe", &ScriptComponent::type);
+            CHECK(c != data.components.end() && c->owner == data.nodes[1].documentID);
+            CHECK(c->reflection.referenceSH[8] == -.25f && c->reflection.halfSize == float3(2, 3, 4));
+            CHECK(c->reflection.normalization == 2 && c->reflection.Valid() && c->reflection.capture);
+            CHECK(c->reflection.capture->bytes == capture->bytes);
+        };
+        checkReflection(reopened);
         CHECK(reopened.probeRegions.size() == 3 && reopened.probeRegions[0].field &&
               !reopened.probeRegions[0].precomputeRadianceTransfer &&
               reopened.probeRegions[1].precomputeRadianceTransfer && reopened.probeRegions[1].surfaceCache &&
@@ -586,6 +606,13 @@ namespace
         CHECK(!CookDesktopScene(path.c_str(), history.Current(), error) && error.find("stale") != String::npos);
         scene.nodes[probeNode].rest.position.x -= 1;
         CHECK(history.Commit(scene, "Restore volume", Fields(Section::Nodes)));
+        auto& localReflection =
+            std::ranges::find(scene.components, "ReflectionProbe", &ScriptComponent::type)->reflection;
+        localReflection.offset.x += 1;
+        CHECK(history.Commit(scene, "Move reflection capture", Fields(Section::Components)));
+        CHECK(!CookDesktopScene(path.c_str(), history.Current(), error) && error.find("moved") != String::npos);
+        localReflection.offset.x -= 1;
+        CHECK(history.Commit(scene, "Restore reflection capture", Fields(Section::Components)));
         auto originalPower = scene.environmentPower;
         scene.environmentPower += 1;
         CHECK(history.Commit(scene, "Change fixed sky", Fields(Section::Settings)));
@@ -610,12 +637,14 @@ namespace
               color->GetFormat() == RHIResourceFormat::R8G8B8A8Srgb);
         CHECK(loaded.nodes[1].documentID == scene.nodes[1].documentID && loaded.nodes[1].tag == "test.rig");
         CHECK(loaded.tracks[0].strips[0].documentID == scene.tracks[0].strips[0].documentID);
-        CHECK(loaded.components[0].owner == loaded.nodes[1].documentID &&
-              loaded.components[0].fields[0].target == loaded.lights[0].documentID);
+        auto cue = std::ranges::find(loaded.components, "test.cue", &ScriptComponent::type);
+        CHECK(cue != loaded.components.end() && cue->owner == loaded.nodes[1].documentID && cue->fields.size() == 1 &&
+              cue->fields[0].target == loaded.lights[0].documentID);
         CHECK(loaded.textures[0].image->bytes == scene.textures[0].image->bytes);
         auto image = loaded.textures[2].image;
         CHECK(image == loaded.textures[3].image && image->GetFormat() == RHIResourceFormat::Bc7Srgb);
         CHECK(image->GetNumMips() == color->GetNumMips() && image->bytes.size() == 96);
+        checkReflection(loaded);
         auto& g = *loaded.meshes[0].cooked;
         CHECK(g.mesh.vertexCount == 3 && g.mesh.lods.at(0).indexCount == 3 && g.mesh.dagMeshlets.count == 1);
         CHECK(loaded.meshes[1].source->weights == skinned->weights && !loaded.meshes[1].cooked);

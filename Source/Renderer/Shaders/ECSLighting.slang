@@ -52,13 +52,8 @@ float3 EnvLightTint()
     return gl.color * gl.power;
 }
 
-float ReflectionMipFromRoughness(float roughness, uint32_t numMips)
-{
-    const float kRoughestMip = 1.0f;
-    const float kScale = 1.2f;
-    float levelFrom1x1 = kRoughestMip - kScale * log2(max(roughness, 0.001f));
-    return float(numMips - 1u) - levelFrom1x1;
-}
+#include "ReflectionProbe.h"
+SamplerState reflectionSampler;
 
 [shader("compute")]
 [numthreads(kTileWidth, kTileWidth, 1)]
@@ -180,17 +175,18 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
             float3 F0 = lerp(float3(F0FromIor(1.5f)), baseColor, metallic);
             float2 lutE = SampleGGXLutE(globalParams.ggxLutEIndex, NoV, roughness);
             float3 F = F0 * lutE.x + (1.0f - F0) * lutE.y;
+            float3 R = reflect(-v, normalWS);
             if (envHasEnvMap) {
-                float3 R = 2.0f * NoV * normalWS - v;
                 float mip = ReflectionMipFromRoughness(roughness, globalParams.envMapPrefilteredMips);
                 float azimuth = EnvLightAzimuth();
                 float3 prefiltered = gTextures2D[NonUniformResourceIndex(globalParams.envMapTextureIndex)]
                                          .SampleLevel(gLutSampler, EnvMapDirToUV(R, azimuth), mip).xyz;
-                environmentSpecular = prefiltered * envTint * F;
+                environmentSpecular = prefiltered * envTint;
             } else
-                environmentSpecular = envTint * F;
+                environmentSpecular = envTint;
             // Composition subtracts this same attenuated term when replacing it with a glossy trace.
             environmentSpecular *= RasterSkyVisibility(ambient);
+            environmentSpecular = LocalReflection(tid, p, R, R, roughness, false, reflectionSampler, environmentSpecular) * F;
             Ls += environmentSpecular;
         }
 

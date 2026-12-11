@@ -7,18 +7,18 @@ void BuildProbeLighting(RasterFeatureContext& ctx, RendererResources const& gpu,
     auto full = ctx.extent;
     auto grid = cfg.probeDebug || exactVisibility ? full : RasterLightingExtent(full, cfg.rasterProbeScalePercent);
     auto format = cfg.probeDebug ? RHIResourceFormat::R8G8B8A8Unorm : RHIResourceFormat::R16G16B16A16SignedFloat;
-    uint2 display{cfg.probeDebug, cfg.probeDebug == 6 || (!cfg.probeDebug && cfg.probeSpecularOcclusion)};
+    uint2 diffuseDisplay{cfg.probeDebug, cfg.probeDebug == 6 || (!cfg.probeDebug && cfg.probeSpecularOcclusion)};
     auto texture = [&](StringView name, RHIExtent2D size)
     {
         return ctx.renderer->CreateResource(name,
             RHITextureDesc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage,
                            .extent = {size.x, size.y, 1}, .format = format});
     };
-    auto addPass = [&](StringView name, RHIExtent2D size, ResourceHandle output, ResourceHandle samples)
+    auto addPass = [&](StringView name, RHIExtent2D size, ResourceHandle output, ResourceHandle samples, uint2 display)
     {
         bool reduced = size != full;
         bool reconstruct = samples != kInvalidHandle;
-        bool sampleAO = !reduced && !cfg.probeDebug && ctx.ambientOcclusion != kInvalidHandle;
+        bool sampleAO = display.x != kReflectionIrradiance && !reduced && !cfg.probeDebug && ctx.ambientOcclusion != kInvalidHandle;
         ctx.renderer->CreatePass(name, RHIDeviceQueueType::Graphics, 0,
             [=](PassHandle pass, Renderer* r)
             {
@@ -69,13 +69,28 @@ void BuildProbeLighting(RasterFeatureContext& ctx, RendererResources const& gpu,
 
     auto output = texture("Probe ambient lighting", full);
     if (grid == full)
-        addPass("Probe lighting", full, output, kInvalidHandle);
+        addPass("Probe lighting", full, output, kInvalidHandle, diffuseDisplay);
     else
     {
         auto samples = texture("Probe lighting samples", grid);
-        addPass("Probe lighting", grid, samples, kInvalidHandle);
-        addPass("Probe lighting upsample", full, output, samples);
+        addPass("Probe lighting", grid, samples, kInvalidHandle, diffuseDisplay);
+        addPass("Probe lighting upsample", full, output, samples, diffuseDisplay);
+    }
+    if (!cfg.probeDebug && gpu.scene->GetReflectionProbeCount())
+    {
+        ctx.reflectionIrradiance = texture("Directional irradiance for reflection probes", full);
+        addPass("Reflection probe normalization", full, ctx.reflectionIrradiance, kInvalidHandle, {kReflectionIrradiance, 0});
     }
     ctx.ambientOcclusion = output;
     ctx.ambientFormat = format;
+}
+
+void BindReflectionProbes(RasterFeatureContext const& ctx, PassHandle pass, Renderer* renderer)
+{
+    constexpr auto stage = RHIPipelineStageBits::ComputeShader;
+    renderer->BindBufferStorageRead(pass, ctx.reflectionProbeBuffer, stage, "reflectionProbes");
+    bool normalized = ctx.reflectionIrradiance != kInvalidHandle;
+    renderer->BindTextureSRV(pass, normalized ? ctx.reflectionIrradiance : ctx.gbuffer0, "reflectionIrradiance", stage,
+        {.format = normalized ? RHIResourceFormat::R16G16B16A16SignedFloat : RHIResourceFormat::R8G8B8A8Unorm,
+         .range = RHITextureSubresourceRange::Create()});
 }

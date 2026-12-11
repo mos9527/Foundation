@@ -222,6 +222,10 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
               std::isfinite(volume.maxDensity * volume.densityScale));
         CHECK(std::abs(volume.anisotropy) < 1 && volume.frameBlend >= 0 && volume.frameBlend <= 1);
     }
+    res.reflectionHash = FNV1a64(tables.reflectionProbes);
+    res.reflectionProbes =
+        UploadTable(mReflectionProbeBuffer, tables.reflectionProbes, res.reflectionHash,
+                    owner.mLastUpdateResult.reflectionProbes, owner.mLastUpdateResult.reflectionHash);
     res.volumesHash = FNV1a64(tables.volumes);
     res.volumes = owner.mLastUpdateResult.volumes;
     if (res.volumesHash != owner.mLastUpdateResult.volumesHash || res.volumes.count != tables.volumes.size())
@@ -335,6 +339,7 @@ uint64_t GPUScene::UpdateUBO(RendererUBO& globals) const
         globals.textureDetailBias = textureStreaming.detailBias;
     }
     globals.volumes = mLastUpdateResult.volumes;
+    globals.reflectionProbes = mLastUpdateResult.reflectionProbes;
     globals.probeVolumes = mLastUpdateResult.probeVolumes;
     globals.instances = mLastUpdateResult.instances;
     globals.previousPoses = mLastUpdateResult.previousPoses;
@@ -387,7 +392,8 @@ void GPUScene::InvalidateGeometryHistory(GeometryHandle handle)
 uint64_t GPUScene::GetReprojectionHistoryKey() const
 {
     return FNV1a64(mImpl->mInstanceHistoryHash, mLastUpdateResult.materialsHash, mImpl->mLightHistoryHash,
-                   mLastUpdateResult.volumesHash, mLastUpdateResult.probeHash, mImpl->mDynamicHistoryRevision);
+                   mLastUpdateResult.volumesHash, mLastUpdateResult.probeHash, mLastUpdateResult.reflectionHash,
+                   mImpl->mDynamicHistoryRevision);
 }
 
 void GPUScene::PrepareViewMotionHistory(RendererUBO& view, uint64_t& lastSample)

@@ -28,6 +28,7 @@ struct RasterFeatureContext
     ResourceHandle instanceBuffer{kInvalidHandle};
     ResourceHandle materialBuffer{kInvalidHandle};
     ResourceHandle lightBuffer{kInvalidHandle};
+    ResourceHandle reflectionProbeBuffer{kInvalidHandle};
     ResourceHandle tlas{kInvalidHandle};
     ResourceHandle gbuffer0{kInvalidHandle};
     ResourceHandle gbuffer1{kInvalidHandle};
@@ -42,6 +43,7 @@ struct RasterFeatureContext
     ResourceHandle diffuse{kInvalidHandle};
     ResourceHandle specular{kInvalidHandle};
     ResourceHandle ambientOcclusion{kInvalidHandle};
+    ResourceHandle reflectionIrradiance{kInvalidHandle};
     RHIResourceFormat ambientFormat{RHIResourceFormat::R16Unorm};
     ResourceHandle gtaoHalf{kInvalidHandle};
     PassHandle gtaoUpsample{kInvalidHandle};

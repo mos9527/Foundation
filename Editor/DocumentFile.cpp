@@ -14,7 +14,7 @@ namespace Editor
         constexpr char magic[] = "Foundation document";
         constexpr uint32_t version = 4;
         constexpr uint32_t projectVersion = 5;
-        constexpr uint32_t sceneMagic = fourCC("FSCN"), desktopProfile = fourCC("PCVK"), sceneVersion = 34;
+        constexpr uint32_t sceneMagic = fourCC("FSCN"), desktopProfile = fourCC("PCVK"), sceneVersion = 35;
 
         template <class A, class M>
         void MeshFields(A& a, M& m)
@@ -176,6 +176,7 @@ namespace Editor
                 if (c.type.empty() || c.type == "Light" || c.type.find('\0') != String::npos ||
                     (!owners[c.owner].insert(c.type).second && c.type != "LuaBehaviour"))
                     return false;
+                if (c.type == "ReflectionProbe" && !c.reflection.Valid()) return false;
                 if (c.type == "AudioPlayer" && !AudioSettings{}.Read(c))
                     return false;
                 if (c.type == "Animator" && s.MixerError(0, c.mixer))
@@ -235,6 +236,7 @@ namespace Editor
         std::unordered_map<FTexture const*, std::pair<String, String>> linkedImages;
         DocumentImage runtime;
         std::vector<ProbeRegion> regions;
+        uint32_t cookedVersion = 34;
         if (!assetFolder.empty())
         {
             SceneData scene;
@@ -253,6 +255,18 @@ namespace Editor
             {
                 error = "Cannot cook invalid scene records.";
                 return false;
+            }
+            for (auto const& component : scene.components)
+            {
+                if (component.type != "ReflectionProbe") continue;
+                cookedVersion = sceneVersion;
+                auto owner = std::ranges::find(scene.nodes, component.owner, &Node::documentID);
+                auto const& probe = component.reflection;
+                if (owner != scene.nodes.end() && owner->visible && probe.capture && !probe.MatchesOrigin(*owner))
+                {
+                    error = Format("Reflection probe '{}' moved. Rebake or clear it before cooking.", owner->name);
+                    return false;
+                }
             }
             for (auto& region : scene.probeRegions)
             {
@@ -388,7 +402,7 @@ namespace Editor
         if (cooked)
         {
             number(sceneMagic);
-            number(sceneVersion);
+            number(cookedVersion);
             number(desktopProfile);
         }
         else

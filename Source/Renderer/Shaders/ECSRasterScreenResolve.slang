@@ -2,6 +2,7 @@
 
 [[SpecializationConstant]] uint resolveMode;
 SamplerState environmentSampler;
+#include "ReflectionProbe.h"
 RWTexture2D<float4> rawDiffuse;
 RWTexture2D<float4> rawSpecular;
 #ifdef RASTER_RELAX_GUIDES
@@ -63,6 +64,7 @@ float4 ResolveGlossy(uint2 tap, uint2 pixel, float3 p, float3 n, float3 v, float
     if (!SampleGlossy(pixel, n, v, roughness, F0, direction, throughput))
         return float4(0, 0, 0, kScreenRadianceMax);
     float3 incoming = ScreenEnvironmentRadiance(environmentSampler, direction) * ScreenSkyVisibility(pixel);
+    incoming = LocalReflection(pixel, p, direction, reflect(-v, n), roughness, true, environmentSampler, incoming);
     if (!useHit)
         return float4(incoming * throughput, kScreenRadianceMax);
     uint2 hit;

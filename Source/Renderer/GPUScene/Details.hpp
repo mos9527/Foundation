@@ -157,6 +157,7 @@ struct GPUScene::Details
     bool mLightBVHNeedsRefit{false};
     UploadGPUPagedBuffer<GSLight> mLightBuffer;
     UploadGPUPagedBuffer<GSFogVolume> mVolumeBuffer;
+    UploadGPUPagedBuffer<GSReflectionProbe> mReflectionProbeBuffer;
     struct ProbeSlot
     {
         uint32_t version{};

@@ -243,11 +243,13 @@ namespace Editor
     {
         ImGui::BeginDisabled(!DocumentReady());
         uint64_t remove{};
+        bool reflection = false;
         bool audio = false, collider = false, rigid = false, armature = false, animator = false;
         for (auto& c : scene->components)
         {
             if (c.owner != owner)
                 continue;
+            reflection |= c.type == "ReflectionProbe";
             collider |= IsCollider(c.type);
             audio |= c.type == "AudioPlayer";
             rigid |= c.type == "RigidBody";
@@ -256,7 +258,7 @@ namespace Editor
             ImGui::PushID(Format("component-{}", c.documentID).c_str());
             auto asset = library && !c.scriptAsset.empty() ? library->Find(c.scriptAsset) : std::nullopt;
             auto const& label = c.type == "LuaBehaviour" ? (asset ? asset->path : c.scriptName) : c.type;
-            if (ImGui::TreeNodeEx(c.type == "AudioPlayer" ? "Audio Player" : label.c_str(),
+            if (ImGui::TreeNodeEx(c.type == "AudioPlayer" ? "Audio Player" : c.type == "ReflectionProbe" ? "Reflection Probe" : label.c_str(),
                                   ImGuiTreeNodeFlags_DefaultOpen))
             {
                 for (auto& f : c.fields)
@@ -436,6 +438,7 @@ namespace Editor
                     }
                     ImGui::SameLine();
                 }
+                if (c.type == "ReflectionProbe") DrawReflectionProbe(c);
                 if (ImGui::Button("Remove Component"))
                     remove = c.documentID;
                 ImGui::TreePop();
@@ -463,6 +466,8 @@ namespace Editor
                 history.Commit(*scene, "Add Component", Fields(Section::Components));
             };
             int node = selection.PrimaryNode();
+            if (ImGui::MenuItem("Reflection Probe", nullptr, false, !reflection && node >= 0))
+                AddReflectionProbe(node);
             if (ImGui::MenuItem("Probe Volume", nullptr, false,
                                 node >= 0 && scene->ProbeIndex(node) < 0 && scene->probeRegions.size() < 64 &&
                                     !probeBake.Active() && !requestProbeBake))

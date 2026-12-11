@@ -15,7 +15,8 @@ namespace
             Measure,
             Refine,
             Survey,
-            Placement
+            Placement,
+            Reflection
         };
         uint32_t firstSample{}, batchSize{}, totalSamples{}, bounces{};
         uint32_t seed{}, mode{}, stride{}, prt{};
@@ -36,6 +37,11 @@ namespace
         uint32_t placementScale{}; // Probe spacing divisor for receiver observations.
     };
     static_assert(sizeof(Batch) == 96 && sizeof(Task) == 32);
+    bool Contributes(Span<const uint32_t> mask, uint32_t i, GSInstance const& instance)
+    {
+        bool include = mask.empty() ? !(instance.type & to_integer(GSInstanceFlagsBits::Dynamic)) : mask[i] != 0;
+        return include && (instance.type & kGSInstanceTypeMask) == kGSInstanceTypeMesh;
+    }
     uint3 Coord(uint32_t i, uint3 n) { return {i % n.x, i / n.x % n.y, i / (n.x * n.y)}; }
     uint32_t Index(uint3 p, uint3 n) { return p.x + n.x * (p.y + n.y * p.z); }
     float SignNZ(float v) { return v < 0 ? -1.f : 1.f; }
@@ -92,6 +98,7 @@ struct ProbeBake::State
         Done
     } stage{Base};
     FProbeVolume asset;
+    FTexture reflection{GLOBAL_ALLOC};
     Batch batch, beforePilot;
     FProbeDebug debug;
     // Welford over 64-ray blocks of the DC response, including direct
@@ -852,12 +859,6 @@ bool ProbeBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& cac
 
     settings = input;
     settings.contributors = {};
-    auto contributes = [&](uint32_t i, GSInstance const& instance)
-    {
-        bool include = input.contributors.empty() ? !(instance.type & to_integer(GSInstanceFlagsBits::Dynamic))
-                                                  : input.contributors[i] != 0;
-        return include && (instance.type & kGSInstanceTypeMask) == kGSInstanceTypeMesh;
-    };
     // The legacy static stop only examines fixed-light RGB. The gather RSE
     // controller observes every transfer column, including sky visibility.
     if (settings.precomputeRadianceTransfer || settings.targetGatherRSE > 0)
@@ -987,7 +988,7 @@ bool ProbeBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& cac
             for (uint32_t i = 0; i < count; ++i)
             {
                 auto instance = scene.GetInstance(i);
-                if (!contributes(i, instance) || instance.materialIndex >= scene.GetMaterialCount())
+                if (!Contributes(input.contributors, i, instance) || instance.materialIndex >= scene.GetMaterialCount())
                     continue;
                 if (!any(greaterThan(scene.GetMaterial(instance.materialIndex).emissiveFactor, float3(0))))
                     continue;
@@ -1009,6 +1010,54 @@ bool ProbeBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& cac
     }
     else
         s.StartLighting();
+    BuildGraph(device, cache, jobs, scene, input.contributors);
+    return true;
+}
+
+bool ProbeBake::BeginReflection(RHIApplicationHandle<RHIDevice> device, PipelineCache& cache, JobSystem* jobs,
+                                GPUScene& scene, float3 origin, uint32_t width, uint32_t samples,
+                                Span<const uint32_t> contributors, String& error)
+{
+    Cancel();
+    error.clear();
+    if (!device.Get()->GetCapabilities().raytracingInline || !scene.GetTLAS() || !scene.GetInstanceCount() ||
+        !scene.GetLightCount() || !scene.FixedTextureMipReady())
+    {
+        error = "Reflection baking requires a ready scene, fixed texture residency and inline ray tracing.";
+        return false;
+    }
+    if (width < 16 || width > 1024 || (width & (width - 1)) || !samples || samples > 4096 ||
+        !std::isfinite(length(origin)) || (!contributors.empty() && contributors.size() != scene.GetInstanceCount()))
+    {
+        error = "Invalid reflection capture dimensions, origin, samples or contributor mask.";
+        return false;
+    }
+    source = &scene;
+    key = scene.GetBakeSourceKey();
+    settings = {};
+    settings.surfaceCache = false;
+    state = ConstructUnique<State>(GLOBAL_ALLOC);
+    auto& s = *state;
+    s.stage = State::Lighting;
+    s.batch.mode = Batch::Reflection;
+    s.batch.bounces = 3;
+    s.batch.totalSamples = samples;
+    s.batch.lightBVH = 1;
+    s.batch.center = origin;
+    s.batch.stride = 1;
+    s.budget = width * (width / 2);
+    s.reflection.Initialize(RHIResourceFormat::R32G32B32A32SignedFloat, RHITextureDimension::E2D, width, width / 2);
+    s.reflection.bytes.resize(s.reflection.GetSize(), 0);
+    BuildGraph(device, cache, jobs, scene, contributors);
+    return true;
+}
+
+void ProbeBake::BuildGraph(RHIApplicationHandle<RHIDevice> device, PipelineCache& cache, JobSystem* jobs,
+                           GPUScene& scene, Span<const uint32_t> contributors)
+{
+    auto& s = *state;
+    uint32_t count = scene.GetInstanceCount();
+    bool lightBVH = s.batch.lightBVH != 0;
     RendererDesc desc{.asyncCompute = false, .threadCount = 0, .sharedPipelineCache = &cache};
     graph = ConstructUnique<Renderer>(GLOBAL_ALLOC, desc, device, RHIDeviceHandle<RHISwapchain>{}, jobs, GLOBAL_ALLOC);
     auto* r = graph.get();
@@ -1120,8 +1169,7 @@ bool ProbeBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& cac
     r->EndSetup();
     auto* enabled = r->DerefResource(mask).Get<RHIBuffer*>()->Map<uint32_t>();
     for (uint32_t i = 0; i < count; ++i)
-        enabled[i] = contributes(i, scene.GetInstance(i));
-    return true;
+        enabled[i] = Contributes(contributors, i, scene.GetInstance(i));
 }
 
 bool ProbeBake::Advance(GPUScene& scene, String& error)
@@ -1147,7 +1195,13 @@ bool ProbeBake::Advance(GPUScene& scene, String& error)
         ((b.debug || settings.targetGatherRSE > 0) && s.stage == State::Lighting))
         b.batchSize = std::min(b.batchSize, 64u - b.firstSample % 64);
     auto* list = graph->DerefResource(tasks).Get<RHIBuffer*>()->Map<Task>();
-    if (b.mode == Batch::Snapshot || b.mode == Batch::Measure)
+    if (b.mode == Batch::Reflection)
+    {
+        s.groups = std::min(chunk, s.budget - s.cursor);
+        for (uint32_t i = 0; i < s.groups; ++i)
+            list[i] = {b.center, s.cursor + i, s.reflection.GetWidth()};
+    }
+    else if (b.mode == Batch::Snapshot || b.mode == Batch::Measure)
         s.groups = b.cacheSlots / 64;
     else if (b.mode == Batch::Refine)
     {
@@ -1241,6 +1295,20 @@ bool ProbeBake::Advance(GPUScene& scene, String& error)
         return true;
     }
     auto* data = graph->DerefResource(readback).Get<RHIBuffer*>()->Map<float4>();
+    if (b.mode == Batch::Reflection)
+    {
+        auto pixels = reinterpret_cast<float4*>(s.reflection.bytes.data());
+        for (uint32_t i = 0; i < s.groups; ++i)
+            pixels[s.cursor+i] += data[i] / float(b.totalSamples);
+        s.cursor += s.groups;
+        if (s.cursor == s.budget)
+        {
+            s.cursor = 0;
+            b.firstSample += b.batchSize;
+            if (b.firstSample == b.totalSamples) s.stage = State::Done;
+        }
+        return true;
+    }
     if (s.stage == State::Pilot)
     {
         for (uint32_t i = 0; i < s.groups; i++)
@@ -1353,7 +1421,7 @@ const char* ProbeBake::StageName() const
     case State::RefineCache:
         return "Refining cache";
     case State::Lighting:
-        return "Gathering";
+        return state->batch.mode == Batch::Reflection ? "Capturing radiance" : "Gathering";
     case State::Snapshot:
         return "Reading diagnostics";
     case State::Done:
@@ -1378,6 +1446,8 @@ float ProbeBake::Progress() const
     auto& s = *state;
     if (Complete())
         return 1;
+    if (s.batch.mode == Batch::Reflection)
+        return (s.batch.firstSample + float(s.cursor) / s.budget * s.batch.batchSize) / s.batch.totalSamples;
     if (s.stage == State::Snapshot)
         return .999f;
     if (s.debug.targetCacheRSE > 0 && s.stage < State::Lighting)
@@ -1410,9 +1480,38 @@ float ProbeBake::Progress() const
     return s.batch.debug == 2 ? std::min(progress, .999f) : progress;
 }
 
+bool ProbeBake::FinishReflection(FTexture& capture, Array<float, 9>& referenceSH, JobSystem* jobs, String& error)
+{
+    if (!Complete() || state->batch.mode != Batch::Reflection || key != source->GetBakeSourceKey())
+    {
+        error = "Reflection capture is incomplete or out of date.";
+        return false;
+    }
+    auto sharp = std::move(state->reflection);
+    Cancel();
+    Array<float3, 9> sh{};
+    PrefilterEnvmapSH9(sharp, sh, jobs, GLOBAL_ALLOC);
+    for (size_t i = 0; i < sh.size(); ++i)
+        referenceSH[i] = dot(sh[i], float3(.2126f, .7152f, .0722f));
+    auto filtered = PrefilterEnvmapSpecular(sharp, jobs, GLOBAL_ALLOC);
+    FTexture packed(GLOBAL_ALLOC);
+    packed.Initialize(RHIResourceFormat::R16G16B16A16SignedFloat, RHITextureDimension::E2D, filtered.GetWidth(),
+                      filtered.GetHeight(), 1, filtered.GetNumMips());
+    packed.bytes.resize(packed.GetSize());
+    auto src = reinterpret_cast<float const*>(filtered.bytes.data());
+    auto dst = reinterpret_cast<uint16_t*>(packed.bytes.data());
+    for (size_t i = 0; i < packed.bytes.size() / sizeof(uint16_t); ++i)
+    {
+        if (!std::isfinite(src[i])) { error = "Non-finite reflection radiance."; return false; }
+        dst[i] = packHalf1x16(clamp(src[i], 0.f, 65504.f));
+    }
+    capture = std::move(packed);
+    return true;
+}
+
 bool ProbeBake::Finish(FProbeVolume& result, String& error, FProbeDebug* debug)
 {
-    if (!Complete() || source->GetBakeSourceKey() != key)
+    if (!Complete() || state->batch.mode == Batch::Reflection || source->GetBakeSourceKey() != key)
     {
         error = "Probe bake is incomplete or out of date.";
         return false;

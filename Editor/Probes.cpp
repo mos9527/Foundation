@@ -86,6 +86,149 @@ namespace Editor
         Edited(label, Fields(Section::Settings));
     }
 
+    void Workspace::AddReflectionProbe(int owner)
+    {
+        if (!scene || game || still)
+            return;
+        FinishEdit();
+        if (owner < 0)
+            owner = AddNode("Reflection Probe");
+        auto& node = scene->nodes[owner];
+        if (!node.documentID)
+            node.documentID = history.AllocateID();
+        ScriptComponent probe;
+        probe.owner = node.documentID;
+        probe.documentID = history.AllocateID();
+        probe.type = "ReflectionProbe";
+        scene->components.push_back(std::move(probe));
+        Edited("Add Reflection Probe", allFields);
+        FinishEdit();
+    }
+
+    void Workspace::DrawReflectionProbe(ScriptComponent& component)
+    {
+        auto& probe = component.reflection;
+        auto owner = std::ranges::find(scene->nodes, component.owner, &Node::documentID);
+        if (owner == scene->nodes.end())
+            return;
+        ImGui::BeginDisabled(game || playing || still || probeBake.Active() || requestProbeBake);
+        auto size = 2.f * probe.halfSize;
+        UI::Property("Box size");
+        bool edited = ImGui::DragFloat3("##box", &size.x, .05f, .002f, 1e5f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        if (edited)
+            probe.halfSize = .5f * size;
+        UI::Property("Capture offset");
+        edited |= ImGui::DragFloat3("##capture", &probe.offset.x, .02f);
+        UI::Property("Blend distance");
+        edited |= ImGui::DragFloat("##blend", &probe.blend, .02f, 0, 1e5f, "%.2f m", ImGuiSliderFlags_AlwaysClamp);
+        UI::Property("APV normalization");
+        int mode = int(probe.normalization);
+        if (ImGui::Combo("##gain", &mode, "Off\0Attenuate only\0Time of day (up to 4x)\0"))
+        {
+            probe.normalization = uint32_t(mode);
+            edited = true;
+        }
+        UI::Property("Capture width");
+        if (ImGui::BeginCombo("##width", Format("{} px", probe.width).c_str()))
+        {
+            for (uint32_t w : {64u, 128u, 256u, 512u, 1024u})
+                if (ImGui::Selectable(Format("{} px", w).c_str(), w == probe.width))
+                {
+                    probe.width = w;
+                    edited = true;
+                }
+            ImGui::EndCombo();
+        }
+        UI::Property("Samples per texel");
+        int samples = int(probe.samples);
+        if (ImGui::DragInt("##samples", &samples, 1, 1, 4096, "%d", ImGuiSliderFlags_AlwaysClamp))
+        {
+            probe.samples = uint32_t(samples);
+            edited = true;
+        }
+        if (edited)
+            Edited("Edit Reflection Probe", Fields(Section::Components));
+        ImGui::BeginDisabled(!owner->visible || !device->GetCapabilities().raytracingInline ||
+                             scene->instanceNodes.empty());
+        if (ImGui::Button(probe.capture ? "Rebake reflection" : "Bake reflection") &&
+            CheckBakeMipBudget("Reflection bake"))
+        {
+            FinishEdit();
+            reflectionBakeTarget = component.documentID;
+            reflectionBakeOrigin = probe.Origin(*owner);
+            requestProbeBake = true;
+            completedTask = nullptr;
+            jobTimer.Start();
+        }
+        ImGui::EndDisabled();
+        if (probe.capture)
+        {
+            ImGui::SameLine();
+            if (ImGui::Button("Clear bake"))
+            {
+                probe.capture.reset();
+                Edited("Clear reflection bake", Fields(Section::Components));
+                FinishEdit();
+            }
+            else if (!probe.MatchesOrigin(*owner))
+                ImGui::TextDisabled("Capture origin moved. Rebake to use this probe.");
+        }
+        ImGui::EndDisabled();
+        if (reflectionBakeTarget == component.documentID)
+        {
+            UI::TimedProgressBar(ProbeProgress(), ImGui::GetContentRegionAvail().x, ImGui::GetFrameHeight());
+            if (ImGui::Button("Cancel reflection bake"))
+            {
+                requestProbeBake = false;
+                probeBake.Cancel();
+                reflectionBakeTarget = 0;
+                jobTimer.Pause();
+            }
+        }
+    }
+
+    void Workspace::AdvanceReflectionBake()
+    {
+        auto c = std::ranges::find(scene->components, reflectionBakeTarget, &ScriptComponent::documentID);
+        auto owner = c == scene->components.end() ? scene->nodes.end()
+                                                  : std::ranges::find(scene->nodes, c->owner, &Node::documentID);
+        if (owner == scene->nodes.end() || !owner->visible || c->type != "ReflectionProbe" ||
+            distance(c->reflection.Origin(*owner), reflectionBakeOrigin) > .001f)
+        {
+            error = "Reflection capture placement changed during the bake.";
+            probeBake.Cancel();
+            requestProbeBake = false;
+        }
+        if (requestProbeBake)
+        {
+            if (dirty)
+                return;
+            requestProbeBake = false;
+            auto mask = scene->ProbeContributors();
+            probeBake.BeginReflection(device, *pipelineCache, jobs.get(), *scene->gpu, reflectionBakeOrigin,
+                                      c->reflection.width, c->reflection.samples, mask, error);
+        }
+        if (probeBake.Active() && probeBake.Advance(*scene->gpu, error))
+        {
+            if (!probeBake.Complete())
+                return;
+            auto capture = std::make_shared<FTexture>(GLOBAL_ALLOC);
+            Array<float, 9> reference{};
+            if (probeBake.FinishReflection(*capture, reference, jobs.get(), error))
+            {
+                FinishEdit();
+                c->reflection.capture = std::move(capture);
+                c->reflection.bakedOrigin = reflectionBakeOrigin;
+                c->reflection.referenceSH = reference;
+                Edited("Bake Reflection Probe", Fields(Section::Components));
+                FinishEdit();
+                completedTask = "Reflection bake";
+            }
+        }
+        reflectionBakeTarget = 0;
+        jobTimer.Pause();
+    }
+
     void Workspace::AddProbeVolume(int owner)
     {
         if (game || !scene || scene->probeRegions.size() >= 64 || probeBake.Active() || requestProbeBake)
@@ -997,6 +1140,12 @@ namespace Editor
         {
             probeBake.Cancel();
             requestProbeBake = false;
+            reflectionBakeTarget = 0;
+            return;
+        }
+        if (reflectionBakeTarget)
+        {
+            AdvanceReflectionBake();
             return;
         }
         auto& gpu = *scene->gpu;

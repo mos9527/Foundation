@@ -27,6 +27,19 @@ namespace Editor
             static constexpr bool loading = reading;
             Json* current;
             int sourceIndex{};
+            template <class T, size_t N>
+            void value(Json& j, std::array<T, N>& v)
+            {
+                if constexpr (reading)
+                {
+                    if (!j.is_array() || j.size() != N)
+                        throw std::runtime_error("invalid array size");
+                }
+                else
+                    j = Json::array();
+                for (size_t i = 0; i < N; ++i)
+                    value(j[i], v[i]);
+            }
             template <class T>
             void value(Json& j, T& v)
             {

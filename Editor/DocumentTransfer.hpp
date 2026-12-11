@@ -141,6 +141,12 @@ namespace Editor::DocumentIO
                                           });
                               });
                 }
+                if (c.type == "ReflectionProbe")
+                {
+                    auto& p = c.reflection;
+                    DOC_VALUES(p.halfSize, p.offset, p.bakedOrigin, p.blend, p.normalization, p.width, p.samples);
+                    DOC_VALUES(p.referenceSH);
+                }
                 if (c.type == "AudioPlayer")
                     Extension(a, "wave", !c.audioBytes.empty(),
                               [&]

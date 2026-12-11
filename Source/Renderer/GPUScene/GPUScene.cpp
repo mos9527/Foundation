@@ -34,6 +34,7 @@ GPUScene::Details::Details(GPUScene& owner, RHIDevice* device, JobSystem* jobs, 
     mMaterialBuffer(device, allocator, mUploadRetirement, desc.uploadPageSize, "Materials"),
     mLightBuffer(device, allocator, mUploadRetirement, desc.uploadPageSize, "Lights"),
     mVolumeBuffer(device, allocator, mUploadRetirement, desc.uploadPageSize, "Volumes"),
+    mReflectionProbeBuffer(device, allocator, mUploadRetirement, desc.uploadPageSize, "Reflection probes"),
     mEmissiveClusterBuffer(device, allocator, mUploadRetirement, desc.uploadPageSize, "Emissive Clusters"),
     mLightBVHNodeBuffer(device, allocator, mUploadRetirement, desc.uploadPageSize, "Light BVH Nodes"),
     mLightBVHLightIndexBuffer(device, allocator, mUploadRetirement, desc.uploadPageSize, "Light BVH Light Indices"),
@@ -388,6 +389,7 @@ void GPUScene::Details::DbgGetMemoryStatistics(Vector<MemoryStat>& outStats, Vec
     AddPages(mMaterialBuffer);
     AddPages(mLightBuffer);
     AddPages(mVolumeBuffer);
+    AddPages(mReflectionProbeBuffer);
     if (mProbeVolumes) AddPages(*mProbeVolumes);
     if (mProbes) AddPages(*mProbes);
     if (mProbeSpatial) AddPages(*mProbeSpatial);
@@ -589,6 +591,7 @@ void GPUScene::Details::Reset()
     ++mDynamicHistoryRevision;
     mLightBuffer.Reset();
     mVolumeBuffer.Reset();
+    mReflectionProbeBuffer.Reset();
     mProbeSlots.clear();
     mProbeHandles.clear();
     if (mProbeVolumes) mProbeVolumes->Reset();
@@ -766,6 +769,7 @@ RHIBuffer* GPUScene::GetPreviousPoseBuffer() const { return mImpl->mPreviousPose
 RHIBuffer* GPUScene::GetInstanceBuffer() const { return mImpl->mInstanceBuffer.GetPageTable(); }
 RHIBuffer* GPUScene::GetMaterialBuffer() const { return mImpl->mMaterialBuffer.GetPageTable(); }
 RHIBuffer* GPUScene::GetVolumeBuffer() const { return mImpl->mVolumeBuffer.GetPageTable(); }
+RHIBuffer* GPUScene::GetReflectionProbeBuffer() const { return mImpl->mReflectionProbeBuffer.GetPageTable(); }
 RHIBuffer* GPUScene::GetLightBuffer() const { return mImpl->mLightBuffer.GetPageTable(); }
 RHIBuffer* GPUScene::GetEmissiveClusterBuffer() const { return mImpl->mEmissiveClusterBuffer.GetPageTable(); }
 RHIBuffer* GPUScene::GetLightBVHNodeBuffer() const { return mImpl->mLightBVHNodeBuffer.GetPageTable(); }

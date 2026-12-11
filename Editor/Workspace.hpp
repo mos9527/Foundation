@@ -93,7 +93,7 @@ namespace Editor
         UniquePtr<GPUSceneBuffers::Retirement> viewRetirement;
         struct GraphFeatures
         {
-            bool dynamicMeshes{}, dynamicTextures{}, curves{}, volumes{}, probes{};
+            bool dynamicMeshes{}, dynamicTextures{}, curves{}, volumes{}, probes{}, reflections{};
             RHIAccelerationStructure* tlas{};
             uint32_t textures2D{}, textures3D{};
             bool operator==(GraphFeatures const&) const = default;
@@ -260,6 +260,11 @@ namespace Editor
         int renderCamera{-1};
         bool tracePreviewRequested{};
         bool showProbes{}, requestProbeBake{}, clearProbes{};
+        uint64_t reflectionBakeTarget{};
+        float3 reflectionBakeOrigin{};
+        void AdvanceReflectionBake();
+        void AddReflectionProbe(int owner = -1);
+        void DrawReflectionProbe(ScriptComponent& component);
         float probeDistance{30.f}, probeRadius{6.f};
         struct ProbeDrag
         {

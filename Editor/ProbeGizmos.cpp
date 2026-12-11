@@ -337,6 +337,26 @@ namespace Editor
     {
         auto& view = views.at(index);
         view.probeMarkers.clear();
+        for (auto const& c : scene->components)
+        {
+            if (c.type != "ReflectionProbe") continue;
+            auto owner = std::ranges::find(scene->nodes, c.owner, &Node::documentID);
+            if (owner == scene->nodes.end() || !owner->visible) continue;
+            bool selected = selection.PrimaryNode() == owner - scene->nodes.begin();
+            if (!selected && !showProbeBounds) continue;
+            auto world = owner->OriginWorld();
+            auto color = selected ? IM_COL32(255, 202, 82, 240) : IM_COL32(211, 168, 84, 128);
+            FProbeGrid box{-c.reflection.halfSize, c.reflection.halfSize};
+            box.ForEachEdge([&](float3 a, float3 b)
+                            { view.lightGizmos.push_back({float3(world * float4(a, 1)), float3(world * float4(b, 1)), color, {}}); });
+            auto p = c.reflection.Origin(*owner);
+            for (int axis = 0; axis < 3; ++axis)
+            {
+                float3 d(0);
+                d[axis] = .1f;
+                view.lightGizmos.push_back({p-d, p+d, color, {}});
+            }
+        }
         auto& region = SelectedProbe();
         auto& activeProbes = region.field;
         auto row = std::ranges::find_if(publishedProbes, [&](auto& p) { return p.field == activeProbes; });

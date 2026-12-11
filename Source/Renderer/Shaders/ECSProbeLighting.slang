@@ -121,7 +121,11 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
     uint3 base = min(uint3(sub), uint3(2));
     if (fine) f = sub - float3(base);
     float basis[9];
-    SHEvalBasis9(n, basis);
+    if (display.mode == kReflectionIrradiance)
+    {
+        [unroll] for (uint k = 0; k < 9; ++k) basis[k] = skyBasis[k];
+    }
+    else SHEvalBasis9(n, basis);
     // CommitProbes uploads the whole visibility array in one contiguous allocation.
     uint64_t visibilityBase = volume.visibility != ~0u ? GSResolveElementAddress<uint>(spatial, volume.visibility) : 0;
     Field result = {};
@@ -292,7 +296,9 @@ float4 EvaluateProbePixel(uint2 pixel, uint2 extent, float z, float visibility)
         float4 surface = RT1[pixel];
         float3 n = unpackUnitOctahedralSnorm(surface.xy * 2 - 1);
         float skyBasis[9] = {};
-        if (display.specularOcclusion)
+        if (display.mode == kReflectionIrradiance)
+            SHEvalBasis9(reflect(-SurfaceToCamera(globalParams, p), n), skyBasis);
+        else if (display.specularOcclusion)
             SkyBasis(reflect(-SurfaceToCamera(globalParams, p), n), RT0[pixel].a, skyBasis);
         // Front-to-back priority. Feather only where a lower-priority field
         // covers the same point. Outside overlaps preserve the full local signal.
@@ -310,6 +316,14 @@ float4 EvaluateProbePixel(uint2 pixel, uint2 extent, float z, float visibility)
             float support;
             float4 local = SampleVolume(v,gridPosition,p,n,skyBasis,support);
             if (support <= 0 && !diagnostic) continue;
+            if (display.mode == kReflectionIrradiance)
+            {
+                // Fade unreliable ratios at the outer edge over half a lattice cell.
+                float3 cellsToEdge = edge * float3(v.nx, v.ny, v.nz) / v.extent;
+                float edgeSupport = saturate(2 * min(cellsToEdge.x, min(cellsToEdge.y, cellsToEdge.z)));
+                local = float4(local.rgb, support) * edgeSupport;
+                support *= edgeSupport;
+            }
             float weight = 1;
             if (!diagnostic && v.blendDistance > 0 && i+1 < globalParams.probeVolumes.count)
             {
@@ -327,6 +341,11 @@ float4 EvaluateProbePixel(uint2 pixel, uint2 extent, float z, float visibility)
         if (covered)
         {
             lighting += edgeRemainder;
+            if (display.mode == kReflectionIrradiance)
+            {
+                float luma = dot(lighting.rgb, float3(.2126, .7152, .0722));
+                return float4(min(65504.f, luma / max(lighting.a, 1e-6f)), 0, 0, saturate(lighting.a));
+            }
             if (display.mode == 6)
                 return float4(float3(1 - lighting.a), 1);
             float3 rgb = lighting.rgb;
@@ -335,6 +354,7 @@ float4 EvaluateProbePixel(uint2 pixel, uint2 extent, float z, float visibility)
             return float4(min(65504, visibility * rgb), -lighting.a);
         }
     }
+    if (display.mode == kReflectionIrradiance) return 0;
     return display.mode == 6 ? float4(1) : float4(0, 0, 0, visibility);
 }
 

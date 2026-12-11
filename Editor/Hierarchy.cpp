@@ -146,6 +146,8 @@ namespace Editor
                     RequestOpen(workspace.window, importVolumeEvent);
                 ImGui::EndMenu();
             }
+            if (item("Reflection Probe", SceneIcon::Probe))
+                workspace.AddReflectionProbe();
             if (item("Probe Volume", SceneIcon::Probe))
                 workspace.AddProbeVolume();
             if (item("Camera", SceneIcon::Camera))

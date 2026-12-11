@@ -1,7 +1,8 @@
 #pragma once
 #include <Asset/Scene.hpp>
-#include <span>
 #include <Renderer/Rasterizer/ProbeBake.hpp>
+#include <map>
+#include <span>
 
 namespace Editor
 {
@@ -89,6 +90,18 @@ namespace Editor
         std::vector<AnimationLayer> layers;
         std::vector<IKSettings> constraints;
     };
+    struct ReflectionProbeSettings
+    {
+        float3 halfSize{2}, offset{}, bakedOrigin{};
+        float blend{.5f};
+        uint32_t normalization{1}, width{256}, samples{64};
+        Array<float, 9> referenceSH{};
+        SharedPtr<const FTexture> capture;
+        float3 Origin(Node const& node) const { return float3(node.OriginWorld() * float4(offset, 1)); }
+        bool MatchesOrigin(Node const& node) const { return distance(Origin(node), bakedOrigin) <= .001f; }
+        bool Valid() const;
+    };
+
     struct ScriptComponent
     {
         uint64_t documentID{}, owner{};
@@ -100,6 +113,7 @@ namespace Editor
         std::vector<uint8_t> audioBytes;
         TimelineSettings timeline;
         AnimatorSettings mixer;
+        ReflectionProbeSettings reflection;
         std::vector<BoneBinding> bones; // Armature overrides, including intermediate transforms.
         String armatureIssue; // Derived on document changes.
         int armatureAnimator{-1}; // Resolved from the bound root, including remapped skeletons.
@@ -322,6 +336,8 @@ namespace Editor
         uint64_t revision{};
 
     private:
+        std::map<SharedPtr<const FTexture>, TextureHandle> reflectionTextures;
+        Vector<GSReflectionProbe> ReflectionRows();
         bool supportsMeshShaders;
         bool UsesMeshlets(Mesh const& mesh) const { return supportsMeshShaders && mesh.skin < 0; }
     };

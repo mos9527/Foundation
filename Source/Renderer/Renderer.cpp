@@ -28,6 +28,7 @@ RendererResources CreateGPUSceneRendererResources(Renderer* renderer, GPUScene* 
         .hasDynamicTextures = scene->HasDynamicTextures(),
         .hasCurveGeometry = scene->HasCurveGeometry(),
     };
+    resources.reflectionProbeBuffer = renderer->CreateResource("Reflection probes", scene->GetReflectionProbeBuffer());
     if (scene->GetProbeVolumeCount())
     {
         resources.probeVolumeBuffer = renderer->CreateResource("Probe Volumes", scene->GetProbeVolumeBuffer());

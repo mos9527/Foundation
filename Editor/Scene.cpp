@@ -3,9 +3,10 @@
 #include <Math/Quantize.hpp>
 #include <algorithm>
 #include <cmath>
-#include <unordered_set>
 #include <glm/gtx/matrix_decompose.hpp>
 #include <glm/gtx/quaternion.hpp>
+#include <set>
+#include <unordered_set>
 
 namespace Editor
 {
@@ -1066,6 +1067,80 @@ namespace Editor
         return h;
     }
 
+    bool ReflectionProbeSettings::Valid() const
+    {
+        if (!std::isfinite(length(halfSize)) || any(lessThanEqual(halfSize, float3(0))) ||
+            !std::isfinite(length(offset)) || !std::isfinite(length(bakedOrigin)) || !std::isfinite(blend) ||
+            blend < 0 || normalization > 2 || width < 16 || width > 1024 || (width & (width - 1)) || !samples ||
+            samples > 4096 || !std::ranges::all_of(referenceSH, [](float x) { return std::isfinite(x); }))
+            return false;
+        return !capture ||
+            (capture->IsValid() && capture->GetViewDimension() == RHITextureDimension::E2D &&
+             capture->GetFormat() == RHIResourceFormat::R16G16B16A16SignedFloat &&
+             capture->GetWidth() == 2 * capture->GetHeight() && capture->GetNumMips() > 1);
+    }
+
+    Vector<GSReflectionProbe> Scene::ReflectionRows()
+    {
+        Vector<GSReflectionProbe> rows(GLOBAL_ALLOC);
+        std::set<FTexture const*> used;
+        for (auto const& component : components)
+        {
+            if (component.type != "ReflectionProbe" || !component.reflection.capture)
+                continue;
+            auto const& probe = component.reflection;
+            used.insert(probe.capture.get());
+            auto owner = std::ranges::find(nodes, component.owner, &Node::documentID);
+            if (owner == nodes.end() || !owner->visible || !probe.MatchesOrigin(*owner))
+                continue;
+            auto box = glm::scale(owner->OriginWorld(), probe.halfSize);
+            float det = determinant(mat3(box));
+            if (det == 0 || !std::isfinite(det))
+                continue;
+            auto found = reflectionTextures.find(probe.capture);
+            if (found == reflectionTextures.end())
+            {
+                TextureHandle texture;
+                if (gpu->Upload(*probe.capture, texture, "Baked reflection probe") != GPUScene::Result::Ready)
+                {
+                    LOG(Editor, LogError, "Could not upload reflection capture for {}", owner->name);
+                    continue;
+                }
+                found = reflectionTextures.emplace(probe.capture, texture).first;
+            }
+            auto dual = transpose(inverse(box));
+            GSReflectionProbe row{};
+            for (int i = 0; i < 3; ++i)
+                row.worldToBox[i] = dual[i];
+            row.captureOrigin = probe.bakedOrigin;
+            row.blendDistance = probe.blend;
+            row.texture = found->second.index;
+            row.mipCount = probe.capture->GetNumMips();
+            row.maximumGain = probe.normalization == 2 ? 4.f : float(probe.normalization);
+            std::copy(probe.referenceSH.begin(), probe.referenceSH.end(), row.referenceSH);
+            rows.push_back(row);
+        }
+        Vector<TextureHandle> retired(GLOBAL_ALLOC);
+        std::erase_if(reflectionTextures,
+                      [&](auto const& item)
+                      {
+                          if (used.contains(item.first.get()))
+                              return false;
+                          retired.push_back(item.second);
+                          return true;
+                      });
+        if (!retired.empty())
+            gpu->Retire(Vector<GeometryHandle>(GLOBAL_ALLOC), std::move(retired));
+        auto inverseVolume = [](GSReflectionProbe const& r)
+        {
+            return std::abs(
+                determinant(mat3(float3(r.worldToBox[0]), float3(r.worldToBox[1]), float3(r.worldToBox[2]))));
+        };
+        std::stable_sort(rows.begin(), rows.end(),
+                         [&](auto const& a, auto const& b) { return inverseVolume(a) > inverseVolume(b); });
+        return rows;
+    }
+
     void Scene::Commit()
     {
         gpu->BeginDynamicUpdate();
@@ -1093,10 +1168,12 @@ namespace Editor
             return node.visible && determinant(mat3(node.world)) != 0;
         };
         auto count = uint32_t(std::count_if(volumes.begin(), volumes.end(), visibleVolume));
+        auto reflections = ReflectionRows();
         auto t = gpu->BeginScene(uint32_t(instanceNodes.size()), uint32_t(materials.size()), lightCount, true, count,
                                  uint32_t(probeHandles.size()));
         std::copy(probeHandles.begin(), probeHandles.end(), t.probeVolumes.begin());
         t.probeBlendDistances = probeBlends;
+        t.reflectionProbes = reflections;
         volumeNodes.clear();
         for (auto const& volume : volumes)
         {

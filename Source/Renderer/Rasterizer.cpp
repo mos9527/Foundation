@@ -149,6 +149,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                                                    .size = sizeof(MeshletTaskDispatch)});
     }
 
+    const bool normalizeReflections = gpu.probeBuffer != kInvalidHandle && !cfg.probeDebug && gpu.scene->GetReflectionProbeCount();
     // NOTE: Lambda captures
     // NONE of the handle values outlive the renderer. Therefore, ALWAYS capture by value.
     renderer->CreatePass(
@@ -164,6 +165,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
             auto* ubo = r->DerefResource(GlobalUBO).Get<RHIBuffer*>();
             RendererUBO view = *globals;
             view.dbgViewFlags = cfg.viewFlags;
+            view.reflectionNormalization = normalizeReflections;
             view.rasterCoverageFrame = temporalCoverage ? view.frameNumber : 0u;
             gpu.scene->PrepareViewMotionHistory(view, lastSample);
             cmd->UpdateBuffer(ubo, 0, AsBytes(AsSpan(view)));
@@ -766,6 +768,8 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                     "Raster Environment Specular",
                     RHITextureDesc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage,
                                    .extent = {w, h, 1}, .format = RHIResourceFormat::R16G16B16A16SignedFloat});
+            using Address = RHIDeviceSampler::SamplerDesc::AddressMode;
+            auto reflectionSampler = renderer->CreateSampler({.addressMode = {Address::Repeat, Address::ClampToEdge, Address::ClampToEdge}});
             auto LUTSampler = renderer->CreateSampler({.addressMode = {
                                                            .u = RHIDeviceSampler::SamplerDesc::AddressMode::ClampToEdge,
                                                            .v = RHIDeviceSampler::SamplerDesc::AddressMode::ClampToEdge,
@@ -783,6 +787,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                 .instanceBuffer = InstanceBuffer,
                 .materialBuffer = MaterialBuffer,
                 .lightBuffer = LightBuffer,
+                .reflectionProbeBuffer = gpu.reflectionProbeBuffer,
                 .tlas = TLAS,
                 .gbuffer0 = GBufferRT0,
                 .gbuffer1 = GBufferRT1,
@@ -888,6 +893,8 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                                                              RHITextureAspectFlagBits::Depth)});
                     r->BindBufferStorageRead(self, LightBuffer, RHIPipelineStageBits::ComputeShader, "lights");
                     r->BindTextureSampler(self, LUTSampler, "gLutSampler");
+                    r->BindTextureSampler(self, reflectionSampler, "reflectionSampler");
+                    BindReflectionProbes(effectCtx, self, r);
                     // Without probes the RT base pass never samples ambient. Reuse an existing
                     // binding as a placeholder so this branch can still overlap with GTAO.
                     bool needAmbient = !useRTShadows || gpu.probeBuffer != kInvalidHandle;

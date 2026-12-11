@@ -29,6 +29,7 @@ FND_GPU_CONST uint32_t kRasterResolveCombined = 0;
 FND_GPU_CONST uint32_t kRasterResolveIndirect = 1;
 FND_GPU_CONST uint32_t kRasterResolveMerge = 2;
 FND_GPU_CONST uint32_t kRasterResolveUpsampleDirect = 3;
+FND_GPU_CONST uint32_t kReflectionIrradiance = ~0u; // Evaluate the receiver field along the mirror direction.
 FND_GPU_CONST uint32_t kProbeAOFull = 0;
 FND_GPU_CONST uint32_t kProbeAOHalf = 1;
 FND_GPU_CONST uint32_t kProbeAONeutral = 2;

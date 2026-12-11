@@ -24,6 +24,17 @@ FND_GPU_PUBLIC struct GSOffsetCount
 #ifdef __cplusplus
 #pragma pack(push, 1)
 #endif
+// The three rows map world positions into the unit box [-1,1].
+FND_GPU_PUBLIC struct GSReflectionProbe
+{
+    FND_GPU_PUBLIC float4 worldToBox[3];
+    FND_GPU_PUBLIC float3 captureOrigin;
+    FND_GPU_PUBLIC float blendDistance;
+    FND_GPU_PUBLIC uint32_t texture, mipCount;
+    FND_GPU_PUBLIC float maximumGain; // Zero disables APV normalization.
+    FND_GPU_PUBLIC float referenceSH[9]; // Cosine-convolved luminance divided by pi.
+};
+
 FND_GPU_PUBLIC struct GSProbeVolume
 {
     FND_GPU_PUBLIC float3 origin; // World position of the lower grid corner.

@@ -34,6 +34,127 @@ namespace ProbeExample
         Examples_ResetRenderer(ctx);
     }
 
+    static void CheckLocalReflections(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
+    {
+        auto source = gpu.BeginScene(1, 1, 1, false);
+        source.instances[0] = {.resourceIndex = box.index};
+        source.materials[0] = {.baseColorFactor = {0, 0, 0, 1}, .emissiveFactor = {4, 0, 0}};
+        source.lights[0] = {.flags = kGSLightTypeEnvironment, .color = {0, 1, 0}, .power = 1};
+        gpu.EndScene(source);
+
+        ProbeBake bake;
+        FTexture capture(GLOBAL_ALLOC);
+        Array<float, 9> sh{};
+        String error;
+        // The second batch has just one active lane. The cube occupies -Z and the +Z hemisphere sees green sky.
+        CHECK_MSG(
+            bake.BeginReflection(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, {0, 0, 1}, 32, 65, {}, error),
+            "{}", error);
+        while (!bake.Complete())
+            CHECK_MSG(bake.Advance(gpu, error), "{}", error);
+        CHECK_MSG(bake.FinishReflection(capture, sh, ctx.jobs.get(), error), "{}", error);
+        CHECK(capture.GetWidth() == 32 && capture.GetHeight() == 16 && capture.GetNumMips() == 6);
+        auto sharp = reinterpret_cast<uint16_t const*>(capture.GetSubresource(0).data());
+        auto red = 4 * (8 * 32 + 8), green = 4 * (8 * 32 + 24);
+        CHECK(unpackHalf1x16(sharp[red]) > 3.9f && unpackHalf1x16(sharp[red + 1]) < .01f);
+        CHECK(unpackHalf1x16(sharp[green]) < .01f && unpackHalf1x16(sharp[green + 1]) > .99f);
+        CHECK(sh[0] > 2 && std::ranges::all_of(sh, [](float x) { return std::isfinite(x); }));
+
+        TextureHandle texture;
+        CHECK(gpu.Upload(capture, texture) == GPUScene::Result::Ready);
+        GSReflectionProbe probe{};
+        for (int axis = 0; axis < 3; ++axis)
+            probe.worldToBox[axis][axis] = .5f;
+        probe.captureOrigin = {0, 0, 1};
+        probe.texture = texture.index;
+        probe.mipCount = capture.GetNumMips();
+        probe.maximumGain = 1;
+        std::copy(sh.begin(), sh.end(), probe.referenceSH);
+
+        FProbeVolume dark;
+        dark.grid = {{-2, -2, -2}, {2, 2, 2}, {2, 2, 2}};
+        dark.probes.resize(8);
+        ProbeVolumeHandle field;
+        CHECK(gpu.Upload(dark, field) == GPUScene::Result::Ready);
+        float receiverX = 0;
+        bool viewBack = false;
+        auto render = [&](bool local, bool apv, bool screen = false)
+        {
+            auto t = gpu.BeginScene(1, 1, 1, false, 0, apv ? 1 : 0);
+            t.instances[0] = {.transform = {receiverX, 0, 0}, .resourceIndex = box.index};
+            t.materials[0] = {.baseColorFactor = float4(1), .metallicFactor = 1, .roughnessFactor = .03f};
+            t.lights[0] = {.flags = kGSLightTypeEnvironment, .power = 0};
+            if (local)
+                t.reflectionProbes = {&probe, 1};
+            if (apv)
+                t.probeVolumes[0] = field;
+            gpu.EndScene(t);
+            RendererConfig cfg{.viewFlags = {}, .renderExtent = {64, 64}};
+            if (screen)
+                cfg.viewFlags |= ViewFlagsBits::EnableRasterRTScreenReflections;
+            RendererUBO ubo{};
+            RendererOutputs out;
+            auto* r = ctx.renderer.get();
+            r->BeginSetup();
+            auto resources = CreateGPUSceneRendererResources(r, &gpu);
+            BuildRasterRenderGraph(r, &ubo, resources, cfg, out, {});
+            auto image = Examples_BuildTonemappingPass(r, &ubo, out, false);
+            auto readback = Examples_ReadbackRGBA8(r, image, cfg.renderExtent);
+            r->EndSetup();
+            gpu.UpdateUBO(ubo);
+            FExampleOrbitCamera camera{.radius = 2, .rot = quat(0, 0, 0, 1)};
+            camera.center.x = receiverX;
+            if (viewBack)
+                camera.rot = angleAxis(pi<float>(), float3(0, 1, 0)) * camera.rot;
+            Examples_UpdateCameraUBO(ubo, r, camera, cfg);
+            Examples_NewFrame(r);
+            r->WaitForFrame();
+            auto* pixels = r->DerefResource(readback).Get<RHIBuffer*>()->Map<unsigned char>();
+            int value = pixels[4 * (32 * 64 + 32) + 1];
+            Examples_ResetRenderer(ctx);
+            return value;
+        };
+        int without = render(false, false), standalone = render(true, false);
+        CHECK_MSG(without < 4 && standalone > 100, "Global sky {} and standalone reflection {}", without, standalone);
+        int glossyMiss = render(true, false, true);
+        CHECK_MSG(std::abs(glossyMiss - standalone) < 15, "Screen miss {} and base {}", glossyMiss, standalone);
+        CHECK(render(true, true) < 4);
+        receiverX = 1.75f; // The dark APV fades across the last metre of its lattice.
+        int edge = render(true, true);
+        CHECK_MSG(edge > 8 && edge < standalone, "APV edge {} and raw capture {}", edge, standalone);
+        receiverX = 0;
+        auto brightest = dark;
+        for (auto& sample : brightest.probes)
+            for (int k = 0; k < 3; ++k)
+                sample.rgb[k] = packHalf1x16(20.f);
+        gpu.Retire(field);
+        CHECK(gpu.Upload(brightest, field) == GPUScene::Result::Ready);
+        CHECK(std::abs(render(true, true) - standalone) <= 2);
+        probe.maximumGain = 4;
+        CHECK(render(true, true) > standalone + 8);
+        gpu.Retire(field);
+        CHECK(gpu.Upload(dark, field) == GPUScene::Result::Ready);
+        probe.maximumGain = 0;
+        CHECK(std::abs(render(true, true) - standalone) <= 2);
+        probe.maximumGain = 1;
+        std::fill_n(probe.referenceSH, 9, 0.f);
+        CHECK(std::abs(render(true, true) - standalone) <= 2);
+        // Both receivers reflect straight down -Z. The near box wall projects
+        // the second receiver beyond the red cube's silhouette in the same capture.
+        viewBack = true;
+        probe.worldToBox[0].x = .25f;
+        probe.worldToBox[2].z = 1.25f;
+        CHECK(render(true, false) < 8);
+        receiverX = 3.25f;
+        CHECK(render(true, false) > 100);
+        receiverX = 0;
+        viewBack = false;
+        probe.worldToBox[0].w = 2;
+        CHECK(render(true, true) < 4);
+        gpu.Retire(field);
+        gpu.Retire(Vector<GeometryHandle>(GLOBAL_ALLOC), Vector<TextureHandle>({texture}, GLOBAL_ALLOC));
+    }
+
     // Both fixtures and the floor stay in place. Only one fixture emits, and the
     // budget allows just one refined cell. It must follow the illuminated floor.
     static void CheckEmissivePlacement(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
@@ -524,6 +645,7 @@ namespace ProbeExample
         auto box = Upload(gpu, Examples_MakeBoxMesh(1));
         gpu.Join();
         CheckMaterialStreaming(ctx, gpu, box);
+        CheckLocalReflections(ctx, gpu, box);
         FProbeVolume a;
         a.grid = {{-1, -1, -1}, {1, 1, 1}, {2, 2, 2}};
         a.probes.resize(8);

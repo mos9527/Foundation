@@ -118,6 +118,7 @@ namespace Editor
         probeDrag = {};
         draftProbe = {};
         requestProbeBake = clearProbes = false;
+        reflectionBakeTarget = 0;
         EndImageRender(true);
         for (auto& [id, view] : views)
         {
@@ -146,7 +147,8 @@ namespace Editor
         EndImageRender(viewCheckpoint != 0);
         auto& gpu = *scene->gpu;
         GraphFeatures features{gpu.HasDynamicGeometry(), gpu.HasDynamicTextures(), gpu.HasCurveGeometry(),
-                               !scene->volumes.empty(), gpu.GetProbeVolumeCount() != 0, gpu.GetTLAS(), gpu.GetTexture2DPool()->GetStats().capacity,
+                               !scene->volumes.empty(), gpu.GetProbeVolumeCount() != 0, gpu.GetReflectionProbeCount() != 0,
+                               gpu.GetTLAS(), gpu.GetTexture2DPool()->GetStats().capacity,
                                gpu.GetTexture3DPool()->GetStats().capacity};
         bool rebuild = !prepare || features != graphFeatures;
         graphFeatures = features;
@@ -306,7 +308,7 @@ namespace Editor
         if (!library && loads.empty())
             DrawProjectChooser();
         DrawLoading();
-        const bool fixedJob = still || requestProbeBake || probeBake.Active();
+        const bool fixedJob = still || requestProbeBake || reflectionBakeTarget || probeBake.Active();
         String textureError;
         const bool texturesReady = loadingOnly || scene->gpu->BeginTextureFrame(fixedJob || tracePreviewRequested, &textureError);
         if (!textureError.empty())
@@ -315,6 +317,7 @@ namespace Editor
             {
                 error = Format("{} stopped. {}", still ? "Still render" : "Probe bake", textureError);
                 requestProbeBake = false;
+                reflectionBakeTarget = 0;
                 probeBake.Cancel();
                 bakingRegion.reset();
                 jobTimer.Pause();
@@ -351,6 +354,8 @@ namespace Editor
                 dirty = false;
             }
             scene->Commit();
+            if (graphFeatures.reflections != (scene->gpu->GetReflectionProbeCount() != 0))
+                ConfigureViews(true);
         }
         if (!loadingOnly && (changedPose || settleHistory))
         {

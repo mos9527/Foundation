@@ -103,6 +103,9 @@ public:
     ProbeBake& operator=(ProbeBake const&) = delete;
     bool Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& cache, JobSystem* jobs, GPUScene& scene,
                ProbeBakeSettings const& settings, String& error);
+    bool BeginReflection(RHIApplicationHandle<RHIDevice> device, PipelineCache& cache, JobSystem* jobs, GPUScene& scene,
+                         float3 origin, uint32_t width, uint32_t samples, Span<const uint32_t> contributors, String& error);
+    bool FinishReflection(FTexture& capture, Array<float, 9>& referenceSH, JobSystem* jobs, String& error);
     bool Advance(GPUScene& scene, String& error);
     bool Finish(FProbeVolume& result, String& error, FProbeDebug* debug = nullptr);
     [[nodiscard]] const char* StageName() const;
@@ -121,6 +124,8 @@ private:
     ProbeBakeSettings settings{};
     GPUScene* source{};
     uint64_t key{};
+    void BuildGraph(RHIApplicationHandle<RHIDevice> device, PipelineCache& cache, JobSystem* jobs, GPUScene& scene,
+                    Span<const uint32_t> contributors);
     struct State;
     UniquePtr<State> state;
     ResourceHandle readback{kInvalidHandle}, tasks{kInvalidHandle};
