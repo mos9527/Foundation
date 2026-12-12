@@ -207,6 +207,8 @@ namespace Foundation::RenderCore
         };
         struct PhysicalState
         {
+            // With Scope queues[2]{}, GCC 13.1 rejects state = {} and can ICE in gimple_add_tmp_var
+            // on repeated assignments of PhysicalState{}. See https://godbolt.org/z/jGo19bjz9
             Array<Scope, 2> queues{};
             RHITextureLayout layout{};
         };
