@@ -236,6 +236,7 @@ VulkanDevice::VulkanDevice(VulkanApplication const& app, vk::raii::PhysicalDevic
     REQUEST_FEATURE(vk::PhysicalDeviceVulkan12Features, shaderFloat16)
     REQUEST_FEATURE(vk::PhysicalDeviceVulkan12Features, shaderInt8)
     REQUEST_FEATURE(vk::PhysicalDeviceVulkan12Features, descriptorIndexing)
+    REQUEST_FEATURE(vk::PhysicalDeviceVulkan12Features, shaderSampledImageArrayNonUniformIndexing)
     REQUEST_FEATURE(vk::PhysicalDeviceVulkan12Features, descriptorBindingSampledImageUpdateAfterBind)
     REQUEST_FEATURE(vk::PhysicalDeviceVulkan12Features, runtimeDescriptorArray)
     REQUEST_FEATURE(vk::PhysicalDeviceVulkan12Features, samplerFilterMinmax)

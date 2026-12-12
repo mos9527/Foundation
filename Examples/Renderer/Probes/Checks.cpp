@@ -4,6 +4,8 @@
 #include <Renderer/Rasterizer/ProbeBake.hpp>
 #include <glm/gtc/packing.hpp>
 #include "Example.hpp"
+#include <chrono>
+#include <thread>
 
 namespace ProbeExample
 {
@@ -638,8 +640,246 @@ namespace ProbeExample
         gpu.Join();
     }
 
+    // Compare the compiler's vector clocks against explicit transitive closure. Every event
+    // touches one unique buffer and one shared by several events on either queue.
+    static void CheckFrameGraphLifetimes(ExampleVulkanContext& ctx)
+    {
+        constexpr unsigned count = 12, resources = count + 4;
+        uint32_t seed = 0x1a507u;
+        auto next = [&] { return seed = seed * 1664525u + 1013904223u; };
+        for (unsigned trial = 0; trial < 12; ++trial)
+        {
+            Examples_ResetRenderer(ctx, {.asyncCompute = trial != 0, .threadCount = 0});
+            auto* r = ctx.renderer.get();
+            r->BeginSetup();
+            ResourceHandle buffers[resources];
+            for (auto& buffer : buffers)
+                buffer = r->CreateResource("Lifetime",
+                                           RHIBufferDesc{.usage = RHIBufferUsageBits::TransferSource, .size = 4});
+            uint32_t uses[resources]{}, dependencies[count]{}, ancestors[count]{};
+            RHIDeviceQueueType queues[count]{};
+            PassHandle passes[count]{};
+            for (unsigned i = 0; i < count; ++i)
+            {
+                queues[i] = r->IsAsyncComputeEnabled() && (next() & 0x80000000u) ? RHIDeviceQueueType::Compute
+                                                                                 : RHIDeviceQueueType::Graphics;
+                const unsigned shared = count + (next() >> 30);
+                uses[i] = 1u << i;
+                uses[shared] |= 1u << i;
+                dependencies[i] = (next() >> 20) & ((1u << i) - 1);
+                dependencies[i] &= next() >> 20;
+                passes[i] = r->CreatePass(
+                    "Lifetime event", queues[i], 0,
+                    [=, &passes](PassHandle p, Renderer* g)
+                    {
+                        if (i)
+                            g->OrderPassSubmission(p, passes[i - 1]);
+                        for (unsigned j = 0; j < i; ++j)
+                            if (dependencies[i] & (1u << j))
+                                g->BindPass(p, passes[j]);
+                        g->BindBufferCopySrc(p, buffers[i]);
+                        g->BindBufferCopySrc(p, buffers[shared]);
+                    },
+                    [](PassHandle, Renderer*, RHICommandList*) {});
+            }
+            r->EndSetup();
+            // A semaphore is signaled at group exit. Waiting for an early producer also
+            // orders the other queue's later passes in that same submission.
+            for (unsigned i = 0; i < count; ++i)
+            {
+                auto group = [&](unsigned j) { return r->GetTrackedPass(passes[j]).groupIndex; };
+                for (unsigned j = 0; j < i; ++j)
+                {
+                    bool edge = queues[i] == queues[j];
+                    for (unsigned k = 0; k < i; ++k)
+                        edge |= (dependencies[i] & (1u << k)) && group(k) == group(j);
+                    if (edge)
+                        ancestors[i] |= (1u << j) | ancestors[j];
+                }
+            }
+            const auto tracked = r->GetTrackedResources();
+            for (unsigned a = 0; a < resources; ++a)
+                for (unsigned b = 0; b < resources; ++b)
+                {
+                    bool ordered = uses[a] && uses[b];
+                    for (unsigned i = 0; i < count; ++i)
+                        if (uses[b] & (1u << i))
+                            ordered &= (ancestors[i] & uses[a]) == uses[a];
+                    CHECK_MSG(tracked[buffers[a]].lifetime.EndsBefore(tracked[buffers[b]].lifetime) == ordered,
+                              "Trial {} expected EndsBefore({}, {}) = {}", trial, a, b, ordered);
+                }
+        }
+    }
+
+    // Read back actual transfer results as well as checking the compiled wait edges.
+    static void CheckFrameGraphSynchronization(ExampleVulkanContext& ctx)
+    {
+        using enum RHIDeviceQueueType;
+        for (bool async : {false, true})
+            for (uint32_t workers : {0u, 4u})
+            {
+                Examples_ResetRenderer(ctx, {.asyncCompute = async, .threadCount = workers});
+                auto* r = ctx.renderer.get();
+                r->BeginSetup();
+                const RHIBufferDesc word{
+                    .usage = RHIBufferUsageBits::TransferSource | RHIBufferUsageBits::TransferDestination, .size = 4};
+                const auto x = r->CreateResource("Scratch", word);
+                const auto image = r->CreateResource("Independent mips",
+                                                     RHITextureDesc{.usage = RHITextureUsageBits::TransferSource |
+                                                                        RHITextureUsageBits::TransferDestination,
+                                                                    .extent = {2, 2, 1},
+                                                                    .format = RHIResourceFormat::R8G8B8A8Unorm,
+                                                                    .mipLevels = 2});
+                const auto mip0 = RHITextureSubresourceRange::Create();
+                const auto mip1 = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Color, 1);
+                const auto pixel =
+                    r->CreateResource("Mip result",
+                                      RHIBufferDesc{.resource = {.heap = RHIDeviceHeapType::Readback,
+                                                                 .hostAccess = RHIResourceHostAccess::ReadWrite,
+                                                                 .coherent = true},
+                                                    .usage = RHIBufferUsageBits::TransferDestination,
+                                                    .size = 4});
+                const auto history = r->CreateTemporalResource("History", word);
+                const auto output =
+                    r->CreateResource("Transfer results",
+                                      RHIBufferDesc{.resource = {.heap = RHIDeviceHeapType::Readback,
+                                                                 .hostAccess = RHIResourceHostAccess::ReadWrite,
+                                                                 .coherent = true},
+                                                    .usage = RHIBufferUsageBits::TransferDestination,
+                                                    .size = 16});
+                const auto noop = [](PassHandle, Renderer*, RHICommandList*) {};
+                const auto first = r->CreatePass(
+                    "Delayed producer", Compute, 0,
+                    [=](PassHandle p, Renderer* g)
+                    {
+                        g->BindBufferCopyDst(p, x);
+                        g->BindTextureCopyDst(p, image, mip1);
+                    },
+                    [=](PassHandle, Renderer* g, RHICommandList* cmd)
+                    {
+                        if (workers && g->GetFrame() == 1)
+                            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                        cmd->FillBuffer(g->DerefResource(x).Get<RHIBuffer*>(), 17);
+                        cmd->ClearColorImage(g->DerefResource(image).Get<RHITexture*>(), RHITextureLayout::TransferDst,
+                                             {0, 0, 1, 1}, mip1);
+                    });
+                const auto independent = r->CreatePass(
+                    "Independent work", Graphics, 0,
+                    [=](PassHandle p, Renderer* g)
+                    {
+                        g->OrderPassSubmission(p, first);
+                        g->BindTextureCopyDst(p, image, mip0);
+                    },
+                    [=](PassHandle, Renderer* g, RHICommandList* cmd)
+                    {
+                        cmd->ClearColorImage(g->DerefResource(image).Get<RHITexture*>(), RHITextureLayout::TransferDst,
+                                             {1, 0, 0, 1}, mip0);
+                    });
+                const auto explicitWait = r->CreatePass(
+                    "Explicit wait", Graphics, 0,
+                    [=](PassHandle p, Renderer* g)
+                    {
+                        g->OrderPassSubmission(p, independent);
+                        g->BindPass(p, first);
+                    },
+                    noop);
+                const auto second = r->CreatePass(
+                    "History producer", Compute, 0,
+                    [=](PassHandle p, Renderer* g)
+                    {
+                        g->OrderPassSubmission(p, explicitWait);
+                        g->BindTextureCopySrc(p, image, mip0);
+                        g->BindBufferCopyDst(p, pixel);
+                        g->BindBufferCopyDst(p, history.Current());
+                    },
+                    [=](PassHandle, Renderer* g, RHICommandList* cmd)
+                    {
+                        cmd->CopyImageToBuffer(g->DerefResource(image).Get<RHITexture*>(),
+                                               RHITextureLayout::TransferSrc, g->DerefResource(pixel).Get<RHIBuffer*>(),
+                                               {{{.srcLayer = mip0.layer, .extent = {1, 1, 1}}}});
+                        cmd->FillBuffer(g->DerefResource(history.Current()).Get<RHIBuffer*>(),
+                                        100u + uint32_t(g->GetFrame()));
+                    });
+                const auto join = r->CreatePass(
+                    "Join two producers", Graphics, 0,
+                    [=](PassHandle p, Renderer* g)
+                    {
+                        g->BindBufferCopySrc(p, x);
+                        g->BindBufferCopySrc(p, history.Current());
+                        g->BindBufferCopySrc(p, history.Previous());
+                        g->BindBufferCopyDst(p, output);
+                    },
+                    [=](PassHandle, Renderer* g, RHICommandList* cmd)
+                    {
+                        auto* dst = g->DerefResource(output).Get<RHIBuffer*>();
+                        cmd->CopyBuffer(g->DerefResource(x).Get<RHIBuffer*>(), dst, {{{.size = 4}}});
+                        cmd->CopyBuffer(g->DerefResource(history.Current()).Get<RHIBuffer*>(), dst,
+                                        {{{.dstOffset = 4, .size = 4}}});
+                        if (g->IsPreviousValid(history))
+                            cmd->CopyBuffer(g->DerefResource(history.Previous()).Get<RHIBuffer*>(), dst,
+                                            {{{.dstOffset = 8, .size = 4}}});
+                    });
+                const auto overwrite = r->CreatePass(
+                    "Overwrite after reader", Compute, 0, [=](PassHandle p, Renderer* g)
+                    { g->BindBufferCopyDst(p, x); }, [=](PassHandle, Renderer* g, RHICommandList* cmd)
+                    { cmd->FillBuffer(g->DerefResource(x).Get<RHIBuffer*>(), 23); });
+                const auto last = r->CreatePass(
+                    "Final read", Graphics, 0,
+                    [=](PassHandle p, Renderer* g)
+                    {
+                        g->BindBufferCopySrc(p, x);
+                        g->BindBufferCopyDst(p, output);
+                    },
+                    [=](PassHandle, Renderer* g, RHICommandList* cmd)
+                    {
+                        cmd->CopyBuffer(g->DerefResource(x).Get<RHIBuffer*>(),
+                                        g->DerefResource(output).Get<RHIBuffer*>(), {{{.dstOffset = 12, .size = 4}}});
+                    });
+                r->EndSetup();
+                Vector<Renderer::DebugGraphNode> nodes(GLOBAL_ALLOC);
+                Vector<Renderer::DebugGraphEdge> edges(GLOBAL_ALLOC);
+                r->DbgGetGraph(nodes, edges);
+                CHECK(nodes[independent].waitOrdinal == 0);
+                const auto& lifetime = r->GetTrackedResources()[image].lifetime;
+                CHECK(!lifetime.before.ticks[0] && !lifetime.before.ticks[1]);
+                if (r->IsAsyncComputeEnabled())
+                {
+                    CHECK(nodes[first].signalOrdinal == 1 && nodes[second].signalOrdinal == 2);
+                    // The mip transition executes at the earlier producer, before the explicit wait.
+                    CHECK(nodes[second].waitOrdinal == nodes[independent].signalOrdinal);
+                    CHECK(nodes[second].waitOrdinal < nodes[explicitWait].signalOrdinal);
+                    CHECK(nodes[explicitWait].waitOrdinal == nodes[first].signalOrdinal);
+                    CHECK(nodes[join].waitOrdinal == nodes[second].signalOrdinal);
+                    CHECK(nodes[overwrite].waitOrdinal == nodes[join].signalOrdinal);
+                    CHECK(nodes[last].waitOrdinal == nodes[overwrite].signalOrdinal);
+                }
+                else
+                    for (auto const& node : nodes)
+                        CHECK(node.queue == Graphics && !node.waitOrdinal);
+
+                for (uint32_t frame = 0; frame < 5; ++frame)
+                {
+                    if (frame == 2)
+                        r->InvalidateTemporalResource(history);
+                    CHECK(r->IsPreviousValid(history) == (frame != 0 && frame != 2));
+                    Examples_NewFrame(r);
+                    r->WaitForFrame();
+                    auto* values = r->DerefResource(output).Get<RHIBuffer*>()->Map<uint32_t>();
+                    CHECK(values[0] == 17 && values[1] == 100 + frame && values[3] == 23);
+                    auto* rgba = r->DerefResource(pixel).Get<RHIBuffer*>()->Map<uint8_t>();
+                    CHECK(rgba[0] == 255 && rgba[1] == 0 && rgba[2] == 0 && rgba[3] == 255);
+                    if (frame != 0 && frame != 2)
+                        CHECK(values[2] == 99 + frame);
+                }
+            }
+        Examples_ResetRenderer(ctx);
+        std::fprintf(stderr, "Frame graph synchronization checks passed\n");
+    }
+
     void CheckProbes(ExampleVulkanContext& ctx)
     {
+        CheckFrameGraphLifetimes(ctx);
+        CheckFrameGraphSynchronization(ctx);
         GPUScene gpu(ctx.device.Get(), ctx.jobs.get(), GLOBAL_ALLOC, {});
         CheckMappedTextureUpload(gpu);
         auto box = Upload(gpu, Examples_MakeBoxMesh(1));

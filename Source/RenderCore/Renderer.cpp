@@ -35,7 +35,7 @@ TrackedResource::TrackedResource(const ResourceHandle handle, StringView name, c
                 {
                     uint32_t i = mip * (textureLayers * kTextureAspectCount) + layer * kTextureAspectCount + aspect;
                     auto& state = lastSubresourceStates[i];
-                    state.producer = state.lastProducer = kInvalidHandle;
+                    state.producer = kInvalidHandle;
                     state.aspect = RHITextureAspectFlag(1u << aspect);
                     state.mip = mip, state.layer = layer;
                 }
@@ -60,7 +60,6 @@ TrackedPass::TrackedPass(Allocator* alloc, const PassHandle handle, StringView n
 }
 void TrackedPass::ResetPipeline()
 {
-    piplineStages = {};
     // Sets
     descriptorSets.clear();
     alternateDescriptorSets.clear();
@@ -75,7 +74,6 @@ Renderer::Renderer(RendererDesc const& desc, RHIApplicationHandle<RHIDevice> dev
                    RHIDeviceHandle<RHISwapchain> swapchain, Core::JobSystem* jobs, Allocator* allocator) :
     mState(State::Undefined), mAllocator(allocator), mJobs(jobs), mDesc(desc), mSwaps(mAllocator), mDevice(device),
     mSwapchain(swapchain), mExecuteArena(mAllocator, kExecuteArenaSize), mExecuteAlloc(mExecuteArena),
-    mExecuteSubmits(nullptr),
     mExecuteThreadPool(mDesc.threadCount, kMaxCommandListsPerThread * 2, allocator, "Renderer"),
     mExecutePerSwapCmds(allocator), mWaitIdle(device.Get())
 {
@@ -242,7 +240,7 @@ void Renderer::DeclareBufferAccess(PassHandle pass, ResourceHandle handle, RHIPi
         {
             _access |= access;
             _stage |= stage;
-            mSetup->trackedPasses[pass].piplineStages |= stage;
+            mSetup->trackedPasses[pass].pipelineStages |= stage;
             if (access & kAllShaderWrites)
                 resource.lastBufferState.producer = pass;
             return;
@@ -256,7 +254,7 @@ void Renderer::DeclareBufferAccess(PassHandle pass, ResourceHandle handle, RHIPi
         resource.lastBufferState.producer = pass;
     mSetup->trackedPasses[pass].bufferUsages.emplace_back(handle, access, stage);
     mSetup->trackedPasses[pass].resources.emplace_back(handle);
-    mSetup->trackedPasses[pass].piplineStages |= stage;
+    mSetup->trackedPasses[pass].pipelineStages |= stage;
 }
 
 void Renderer::DeclareTextureAccess(PassHandle pass, ResourceHandle handle, RHIPipelineStage stage,
@@ -300,7 +298,7 @@ void Renderer::DeclareTextureAccess(PassHandle pass, ResourceHandle handle, RHIP
         }
     }
     trackedPass.resources.emplace_back(handle);
-    trackedPass.piplineStages |= stage;
+    trackedPass.pipelineStages |= stage;
 }
 
 /* -- binding -- */
@@ -310,7 +308,28 @@ void Renderer::BindShader(PassHandle pass, RHIShaderStage stage, StringView entr
 {
     CHECK(mState == State::Setup);
     CHECK_MSG(stage.is_bitmask(), "Only one stage can be bound to a shader per pass");
-    auto& [path, ep, st, spec, rtGroup, rtGroupType] = mSetup->trackedPasses[pass].shaders.emplace_back(
+    // The submit plan must be complete before asynchronous PSO compilation starts.
+    auto& tracked = mSetup->trackedPasses[pass];
+    if (stage & RHIShaderStageBits::Compute)
+    {
+        tracked.isComputePass = true;
+        tracked.pipelineStages |= RHIPipelineStageBits::ComputeShader;
+    }
+    if (stage & (RHIShaderStageBits::RayAnyHit | RHIShaderStageBits::RayClosestHit | RHIShaderStageBits::RayMiss |
+                 RHIShaderStageBits::RayIntersection | RHIShaderStageBits::RayGeneration))
+    {
+        tracked.isRayTracingPass = true;
+        tracked.pipelineStages |= RHIPipelineStageBits::RayTracingShader;
+    }
+    if (stage & RHIShaderStageBits::Fragment)
+        tracked.pipelineStages |= RHIPipelineStageBits::FragmentShader;
+    if (stage & RHIShaderStageBits::Vertex)
+        tracked.pipelineStages |= RHIPipelineStageBits::VertexShader;
+    if (stage & RHIShaderStageBits::Mesh)
+        tracked.pipelineStages |= RHIPipelineStageBits::MeshShader;
+    if (stage & RHIShaderStageBits::Task)
+        tracked.pipelineStages |= RHIPipelineStageBits::TaskShader;
+    auto& [path, ep, st, spec, rtGroup, rtGroupType] = tracked.shaders.emplace_back(
         shader_path, entry_point, stage, mAllocator, rtHitGroupIndex, rtHitGroupType);
     spec.insert(spec.end(), specializationData.begin(), specializationData.end());
 }
@@ -543,6 +562,7 @@ void Renderer::BindBackbufferRTV(PassHandle pass,
               "Render into an explicit texture via BindTextureRTV instead.");
     auto& tpass = mSetup->trackedPasses[pass];
     tpass.backbufferRTV = blending;
+    tpass.pipelineStages |= RHIPipelineStageBits::RenderTargetOutput;
     if (mSetup->lastBackbufferProducer != kInvalidHandle)
         mSetup->add_edge(pass, mSetup->lastBackbufferProducer, kInvalidHandle);
     mSetup->lastBackbufferProducer = pass;
@@ -557,6 +577,7 @@ void Renderer::BindBackbufferUAV(PassHandle pass, StringView bind_point) const
     CHECK_MSG(!bind_point.empty(), "A backbuffer UAV binding requires a shader variable name");
     auto& tpass = mSetup->trackedPasses[pass];
     tpass.backbufferUAV = String(bind_point);
+    tpass.pipelineStages |= RHIPipelineStageBits::ComputeShader;
     if (mSetup->lastBackbufferProducer != kInvalidHandle)
         mSetup->add_edge(pass, mSetup->lastBackbufferProducer, kInvalidHandle);
     mSetup->lastBackbufferProducer = pass;
@@ -587,13 +608,13 @@ void Renderer::BindAccelerationStructureWrite(PassHandle pass, ResourceHandle as
 {
     CHECK(mState == State::Setup);
     mSetup->trackedPasses[pass].resources.emplace_back(as);
-    mSetup->trackedPasses[pass].piplineStages |= RHIPipelineStageBits::AccelerationBuild;
+    mSetup->trackedPasses[pass].pipelineStages |= RHIPipelineStageBits::AccelerationBuild;
     mSetup->trackedPasses[pass].asUsages.emplace_back(as, RHIResourceAccessBits::AccelerationStructureWrite,
                                                       RHIPipelineStageBits::AccelerationBuild);
-    if (mSetup->trackedResources[as].lastASState.lastProducer != kInvalidHandle &&
-        mSetup->trackedResources[as].lastASState.lastProducer != pass)
-        mSetup->add_edge(pass, mSetup->trackedResources[as].lastASState.lastProducer, as);
-    mSetup->trackedResources[as].lastASState.lastProducer = pass;
+    if (mSetup->trackedResources[as].lastBufferState.producer != kInvalidHandle &&
+        mSetup->trackedResources[as].lastBufferState.producer != pass)
+        mSetup->add_edge(pass, mSetup->trackedResources[as].lastBufferState.producer, as);
+    mSetup->trackedResources[as].lastBufferState.producer = pass;
 }
 
 void Renderer::BindAccelerationStructureSRV(PassHandle pass, ResourceHandle as, RHIPipelineStage stage,
@@ -601,13 +622,14 @@ void Renderer::BindAccelerationStructureSRV(PassHandle pass, ResourceHandle as, 
 {
     CHECK(mState == State::Setup);
     mSetup->trackedPasses[pass].resources.emplace_back(as);
+    mSetup->trackedPasses[pass].pipelineStages |= stage;
     mSetup->trackedPasses[pass].asBindings.emplace_back(as, RHIDescriptorType::AccelerationStructure, bind_point);
     mSetup->trackedPasses[pass].asUsages.emplace_back(
         as, RHIResourceAccessBits::ShaderRead | RHIResourceAccessBits::AccelerationStructureRead, stage);
     mSetup->bindingCounts[RHIDescriptorType::AccelerationStructure]++;
-    if (mSetup->trackedResources[as].lastASState.lastProducer != kInvalidHandle &&
-        mSetup->trackedResources[as].lastASState.lastProducer != pass)
-        mSetup->add_edge(pass, mSetup->trackedResources[as].lastASState.lastProducer, as);
+    if (mSetup->trackedResources[as].lastBufferState.producer != kInvalidHandle &&
+        mSetup->trackedResources[as].lastBufferState.producer != pass)
+        mSetup->add_edge(pass, mSetup->trackedResources[as].lastBufferState.producer, as);
 }
 
 void Renderer::PassSetRasterizerFlags(PassHandle pass,
@@ -638,6 +660,8 @@ Core::JobBarrier Renderer::EndSetup(bool wait)
             pass.pass->Setup(pass.handle, this);
         }
         CullPasses(mSetup->epilogue);
+        CompileSynchronization();
+        AnalyzeLifetimes();
         FinalizeResources();
         FinalizePasses();
     }
@@ -701,6 +725,39 @@ void Renderer::CullPasses(PassHandle epilogue) const
         }
     }
 
+    // A live reader of the old contents must precede the next overwrite. Add these edges
+    // after culling so an otherwise dead reader cannot keep a branch alive.
+    Map<TrackedResource::BufferState*, Vector<PassHandle>> readers(mAllocator);
+    for (auto const& pass : mSetup->trackedPasses)
+    {
+        if (!live.contains(pass.handle))
+            continue;
+        auto order = [&](ResourceHandle res, TrackedResource::BufferState& state, RHIResourceAccess access)
+        {
+            if (state.producer == kInvalidHandle || state.producer < pass.handle)
+                return;
+            if (access & (kAllShaderWrites | RHIResourceAccessBits::AccelerationStructureWrite))
+            {
+                auto it = readers.find(&state);
+                if (it == readers.end())
+                    return;
+                for (auto reader : it->second)
+                    if (reader != pass.handle)
+                        mSetup->add_edge(pass.handle, reader, res);
+                it->second.clear();
+            }
+            else
+                readers.try_emplace(&state, mAllocator).first->second.push_back(pass.handle);
+        };
+        for (auto const& [res, access, stage, range, layout] : pass.textureUsages)
+            for (auto& sub : mSetup->trackedResources[res].GetLastSubresourceStateOf(range))
+                order(res, sub, access);
+        for (auto const& [res, access, stage] : pass.bufferUsages)
+            order(res, mSetup->trackedResources[res].lastBufferState, access);
+        for (auto const& [res, access, stage] : pass.asUsages)
+            order(res, mSetup->trackedResources[res].lastBufferState, access);
+    }
+
     // 2. Compute in-degrees considering only live nodes
     Vector<int> live_in(mSetup->trackedPasses.size(), 0, mAllocator);
     for (auto u : live)
@@ -717,9 +774,8 @@ void Renderer::CullPasses(PassHandle epilogue) const
 
     // 3. Cull and topsort
     PriorityQueue<Pair<int, PassHandle>> pq(mAllocator); // (pri, node)
-    Vector<PassHandle> topo(mAllocator);
+    auto& exec = mSetup->execution;
     Vector<int> dis(mSetup->trackedPasses.size(), 0, mAllocator);
-    auto& in = mSetup->in; // (Legacy array)
 
     // Nodes with 0 live in-degree are roots of the live graph
     for (auto u : live)
@@ -733,7 +789,7 @@ void Renderer::CullPasses(PassHandle epilogue) const
     {
         auto [pri, u] = pq.top();
         pq.pop();
-        topo.push_back(u);
+        exec.push_back(u);
         if (mSetup->graph.size() > u)
         {
             for (const auto& v : mSetup->graph[u] | std::views::keys)
@@ -747,22 +803,35 @@ void Renderer::CullPasses(PassHandle epilogue) const
             }
         }
     }
-    // Sort by longest path
-    // Ordering is still valid topological order
-    Ranges::sort(topo, [&](auto const& a, auto const& b) { return dis[a] > dis[b]; });
-    auto& exec = mSetup->execution;
-    exec = topo;
+    CHECK_MSG(exec.size() == live.size(), "Render graph contains a dependency cycle");
     mSetup->epilogue = epilogue;
-    // Collect active resources
+    // Finish all scheduling decisions before assigning ordinals and resource lifetimes.
+    const bool presentOnGraphics =
+        mSwapchain.IsValid() && mSetup->trackedPasses[epilogue].queue == RHIDeviceQueueType::Graphics;
+    Ranges::sort(exec,
+                 [&](PassHandle a, PassHandle b)
+                 {
+                     if (dis[a] != dis[b])
+                         return dis[a] > dis[b];
+                     // Present must follow independent terminal work at depth zero.
+                     if (presentOnGraphics && (a == epilogue || b == epilogue))
+                         return a != epilogue;
+                     auto const& pa = mSetup->trackedPasses[a];
+                     auto const& pb = mSetup->trackedPasses[b];
+                     if (pa.queue != pb.queue)
+                         return pa.queue == RHIDeviceQueueType::Graphics;
+                     return a < b;
+                 });
+
+    // Scalar ordinals are inclusive diagnostics. AnalyzeLifetimes handles queue overlap.
     for (PassHandle ord = 0; ord < exec.size(); ord++)
     {
         auto& pass = mSetup->trackedPasses[exec[ord]];
         CHECK_MSG(exec[ord] == epilogue || live_in[exec[ord]] == 0,
                   "Cycles in render graph. Pass {} has at least one cycle connecting to it.", pass.name);
         pass.used = true;
-        // Derive lifetimes for resources from execution order
-        // FinalizeResources() uses this to overlap resources.
-        pass.ord = ord, pass.depth = dis[pass.handle];
+        pass.ord = ord;
+        pass.depth = dis[pass.handle];
         auto& resources = pass.resources;
         // Sort then make unique
         Ranges::sort(resources);
@@ -774,14 +843,9 @@ void Renderer::CullPasses(PassHandle epilogue) const
                 tres.hasGraphicsUsage = true;
             if (pass.queue == RHIDeviceQueueType::Compute)
                 tres.hasComputeUsage = true;
-            if (!mSetup->activeResources.contains(res))
-                mSetup->activeResources[res] = {ord, ord};
-            else
-            {
-                auto& [t_min, t_max] = mSetup->activeResources[res];
-                t_min = std::min(t_min, ord);
-                t_max = std::max(t_max, ord);
-            }
+            auto [it, inserted] = mSetup->activeResources.try_emplace(res, ord, ord);
+            if (!inserted)
+                it->second.second = ord;
         }
     }
     // Both physical slots are required whenever either temporal handle is active.
@@ -804,27 +868,6 @@ void Renderer::CullPasses(PassHandle epilogue) const
         auto& b = mSetup->trackedResources[temporal.slots[1]];
         a.hasGraphicsUsage = b.hasGraphicsUsage = a.hasGraphicsUsage || b.hasGraphicsUsage;
         a.hasComputeUsage = b.hasComputeUsage = a.hasComputeUsage || b.hasComputeUsage;
-    }
-    const bool presentOnGraphics = mSwapchain.IsValid() &&
-                                   mSetup->trackedPasses[epilogue].queue == RHIDeviceQueueType::Graphics;
-    // Reorder independent passes within each depth level.
-    for (PassHandle i = 0, j = 0; i < exec.size(); i = j)
-    {
-        while (j < exec.size() && mSetup->trackedPasses[exec[j]].depth == mSetup->trackedPasses[exec[i]].depth)
-            j++;
-        Ranges::sort(exec.begin() + i, exec.begin() + j,
-                     [&](PassHandle a, PassHandle b)
-                     {
-                         auto const& pa = mSetup->trackedPasses[a];
-                         auto const& pb = mSetup->trackedPasses[b];
-                         // Present is recorded on the final graphics group. Independent terminal
-                         // work (e.g. a temporal pyramid for next frame) can also have depth zero.
-                         if (presentOnGraphics && (a == epilogue || b == epilogue))
-                             return a != epilogue;
-                         if (pa.queue != pb.queue)
-                             return pa.queue == RHIDeviceQueueType::Graphics;
-                         return pa.handle < pb.handle;
-                     });
     }
     auto& groups = mSetup->executionGroups;
     // Grouping heuristics:
@@ -854,48 +897,314 @@ void Renderer::CullPasses(PassHandle epilogue) const
         auto& group =
             groups.emplace_back(static_cast<int>(groups.size()), mSetup->trackedPasses[exec[i]].queue, mAllocator);
         group.passes.insert(group.passes.end(), exec.begin() + i, exec.begin() + j);
-        // Collect dependencies
+        group.signalOrdinal = ++mSetup->groupCounts[group.QueueIndex()];
         for (auto pass : group.passes)
-        {
-            auto& tpass = mSetup->trackedPasses[pass];
-            tpass.groupIndex = group.groupIndex;
-            group.resources.insert(group.resources.end(), tpass.resources.begin(), tpass.resources.end());
-        }
-        // Sort and unique
-        Ranges::sort(group.resources);
-        group.resources.erase(Ranges::unique(group.resources).begin(), group.resources.end());
-        if (group.queue == RHIDeviceQueueType::Graphics)
-            mSetup->executionAnyGraphics = true;
-        else if (group.queue == RHIDeviceQueueType::Compute)
-            mSetup->executionAnyCompute = true;
-    }
-    // Assign last Graphics/Compute group
-    {
-        auto it = Ranges::find_if(groups | std::views::reverse,
-                                  [](auto const& g) { return g.queue == RHIDeviceQueueType::Graphics; });
-        if (it != groups.rend())
-            it->isLastGraphics = true;
-        it = Ranges::find_if(groups | std::views::reverse,
-                             [](auto const& g) { return g.queue == RHIDeviceQueueType::Compute; });
-        if (it != groups.rend())
-            it->isLastCompute = true;
-    }
-    // Assign graphics/compute group indices
-    {
-        for (auto& g : groups)
-        {
-            if (g.queue == RHIDeviceQueueType::Graphics)
-                g.graphicsGroupIndex = mSetup->executionNumGraphicsGroups++;
-            else if (g.queue == RHIDeviceQueueType::Compute)
-                g.computeGroupIndex = mSetup->executionNumComputeGroups++;
-        }
+            mSetup->trackedPasses[pass].groupIndex = group.groupIndex;
     }
     LOG(Renderer, LogDebug, "** Render Graph GraphViz **\n{}", DbgDumpGraphviz());
     LOG(Renderer, LogDebug, "** Render Graph Execution Order **\n{}", DbgDumpActivePasses());
-    LOG(Renderer, LogDebug, "** Render Graph Execution Groups **\n{}", DbgDumpExecutionGroups());
 }
 
 // NOTE: Assumes pass is fresh or already reset.
+namespace
+{
+    constexpr auto kGraphWrites = kAllShaderWrites | RHIResourceAccessBits::AccelerationStructureWrite;
+
+    // Merge adjacent ranges only within a single fixed barrier batch.
+    bool MergeImageRange(RHICommandList::TransitionDesc& a, RHICommandList::TransitionDesc const& b)
+    {
+        auto& range = a.srcImgRange;
+        auto const& next = b.srcImgRange;
+        if (!range.layer.aspect || range.layer.aspect != next.layer.aspect || a.srcStage != b.srcStage ||
+            a.dstStage != b.dstStage || a.srcAccess != b.srcAccess || a.dstAccess != b.dstAccess ||
+            a.srcImgLayout != b.srcImgLayout || a.dstImgLayout != b.dstImgLayout)
+            return false;
+        if (range.layer.baseArrayLayer == next.layer.baseArrayLayer &&
+            range.layer.layerCount == next.layer.layerCount &&
+            range.layer.mipLevel + range.mipCount == next.layer.mipLevel)
+        {
+            range.mipCount += next.mipCount;
+            return true;
+        }
+        if (range.layer.mipLevel == next.layer.mipLevel && range.mipCount == next.mipCount &&
+            range.layer.baseArrayLayer + range.layer.layerCount == next.layer.baseArrayLayer)
+        {
+            range.layer.layerCount += next.layer.layerCount;
+            return true;
+        }
+        return false;
+    }
+} // namespace
+
+void Renderer::CompileSynchronization()
+{
+    ZoneScoped;
+    using Group = RendererSetup::ExecutionGroup;
+    using Batch = RendererSetup::TransitionBatch;
+    auto& groups = mSetup->executionGroups;
+    auto& boundaries = mSetup->boundaries;
+    auto& passes = mSetup->trackedPasses;
+    mSetup->passTransitions.reserve(passes.size());
+    for (size_t i = 0; i < passes.size(); ++i)
+        mSetup->passTransitions.emplace_back(mAllocator);
+
+    // A group only waits on the opposite timeline. The largest signal covers all prior signals.
+    // Keep the union of the group's stages because the wait also covers the previous frame's tail.
+    auto waitFor = [&](Group& consumer, int source)
+    {
+        if (source < 0 || groups[source].queue == consumer.queue)
+            return;
+        CHECK(source < consumer.groupIndex);
+        consumer.waitOrdinal = std::max(consumer.waitOrdinal, groups[source].signalOrdinal);
+    };
+
+    // Keep a batch index instead of a pointer into a growing vector. Later readers of the
+    // same contents can extend this barrier's destination scope without a second barrier.
+    struct ReadBarrier
+    {
+        Batch* batch{};
+        size_t index{};
+        int group{};
+    };
+    struct History
+    {
+        size_t boundary;
+        int writer{-1}; // Includes image layout transitions.
+        int lastUse[2]{-1, -1};
+        ReadBarrier reads[2]{};
+    };
+    Map<TrackedResource::BufferState*, History> histories(mAllocator);
+    auto use = [&](Group& group, Batch& batch, ResourceHandle handle, size_t subresource, TrackedResource::Scope dst,
+                   RHITextureLayout layout = {}, RHITextureSubresourceRange range = {})
+    {
+        const bool image = subresource != SIZE_MAX;
+        auto& resource = mSetup->trackedResources[handle == kInvalidHandle ? mSwaps[0].backbuffer : handle];
+        auto* key = image ? static_cast<TrackedResource::BufferState*>(&resource.lastSubresourceStates[subresource])
+                          : &resource.lastBufferState;
+        auto [it, first] = histories.try_emplace(key, History{boundaries.size()});
+        auto& history = it->second;
+        if (first)
+            boundaries.push_back({handle, subresource});
+        auto& state = boundaries[history.boundary].finalState;
+        const size_t q = group.QueueIndex(), other = 1 - q;
+        const bool write = dst.access & kGraphWrites;
+        const bool changeLayout = image && (first || state.layout != layout);
+        const bool exclusive = write || changeLayout;
+        const auto local = state.queues[q];
+        // Semaphore waits cover remote accesses. Only local stages are legal in a queue's source scope.
+        waitFor(group, exclusive ? history.lastUse[other] : history.writer);
+        group.stages |= dst.stage;
+        RHICommandList::TransitionDesc desc{.srcAccess = local.access,
+                                            .dstAccess = dst.access,
+                                            .srcStage = local.stage,
+                                            .dstStage = dst.stage,
+                                            .srcImgLayout = state.layout,
+                                            .dstImgLayout = layout,
+                                            .srcImgRange = range};
+
+        // A first read on either queue can depend on its own previous-frame writes. An in-frame
+        // writer or layout transition already supplies that ordering for all later accesses.
+        const bool boundary = history.writer < 0 && history.lastUse[q] < 0;
+        const bool prepare = changeLayout && group.queue == RHIDeviceQueueType::Compute && history.lastUse[0] >= 0 &&
+            history.lastUse[1] < 0;
+        if (exclusive)
+        {
+            history.reads[0] = {};
+            history.reads[1] = {};
+        }
+        if (auto& read = history.reads[q]; read.batch)
+        {
+            auto& barrier = (*read.batch)[read.index].desc;
+            barrier.dstStage |= dst.stage;
+            barrier.dstAccess |= dst.access;
+            groups[read.group].stages |= dst.stage;
+        }
+        else if (boundary || changeLayout || (local.stage && (write || (local.access & kGraphWrites))))
+        {
+            auto* output = &batch;
+            auto* owner = &group;
+            if (prepare)
+            {
+                // Transition at the actual last graphics use so a subsequent graphics reader
+                // can run concurrently with compute. No look-ahead or frame wrap is needed.
+                auto& producer = groups[history.lastUse[0]];
+                desc.srcAccess = state.queues[0].access;
+                desc.srcStage = state.queues[0].stage;
+                producer.stages |= dst.stage;
+                output = &producer.exitTransitions;
+                owner = &producer;
+            }
+            else if (changeLayout && history.lastUse[other] >= 0)
+            {
+                // Chain the layout transition to the semaphore wait at the consumer stage.
+                desc.srcStage |= dst.stage;
+            }
+            if (!write)
+                history.reads[owner->QueueIndex()] = {output, output->size(), owner->groupIndex};
+            output->push_back({handle, desc, boundary ? history.boundary : SIZE_MAX});
+        }
+        if (exclusive)
+        {
+            history.writer = prepare && !write ? history.lastUse[0] : group.groupIndex;
+            history.lastUse[0] = history.lastUse[1] = -1;
+            state = {};
+            state.layout = layout;
+        }
+        history.lastUse[q] = group.groupIndex;
+        state.queues[q].stage |= dst.stage;
+        state.queues[q].access |= dst.access;
+    };
+
+    bool acquired = false;
+    for (auto& group : groups)
+    {
+        for (const auto handle : group.passes)
+        {
+            auto const& pass = passes[handle];
+            auto& batch = mSetup->passTransitions[handle];
+            group.stages |=
+                pass.pipelineStages ? pass.pipelineStages : RHIPipelineStage(RHIPipelineStageBits::TopOfPipe);
+            // OrderPassSubmission only contributed to the sort. BindPass also orders device work.
+            for (const auto producer : pass.bindPasses)
+            {
+                CHECK(passes[producer].used && passes[producer].ord < pass.ord);
+                waitFor(group, passes[producer].groupIndex);
+            }
+            for (auto const& [res, access, stage, range, layout] : pass.textureUsages)
+            {
+                auto& texture = mSetup->trackedResources[res];
+                for (auto& sub : texture.GetLastSubresourceStateOf(range))
+                    use(group, batch, res, &sub - texture.lastSubresourceStates.data(), {access, stage}, layout,
+                        sub.ToRange());
+            }
+            for (auto const& [res, access, stage] : pass.bufferUsages)
+                use(group, batch, res, SIZE_MAX, {access, stage});
+            for (auto const& [res, access, stage] : pass.asUsages)
+                use(group, batch, res, SIZE_MAX, {access, stage});
+            if (pass.backbufferRTV || pass.backbufferUAV)
+            {
+                CHECK(group.queue == RHIDeviceQueueType::Graphics);
+                if (!acquired)
+                    group.acquire = acquired = true;
+                const TrackedResource::Scope color{RHIResourceAccessBits::RenderTargetWrite |
+                                                       RHIResourceAccessBits::RenderTargetRead,
+                                                   RHIPipelineStageBits::RenderTargetOutput};
+                const TrackedResource::Scope storage{RHIResourceAccessBits::ShaderWrite,
+                                                     RHIPipelineStageBits::ComputeShader};
+                use(group, batch, kInvalidHandle, 0, pass.backbufferRTV ? color : storage,
+                    pass.backbufferRTV ? RHITextureLayout::RenderTarget : RHITextureLayout::General,
+                    RHITextureSubresourceRange::Create());
+            }
+        }
+    }
+    if (mSwapchain.IsValid())
+    {
+        auto& last = groups.back();
+        CHECK(last.queue == RHIDeviceQueueType::Graphics);
+        last.present = true;
+        if (!acquired)
+            last.acquire = true;
+        use(last, last.exitTransitions, kInvalidHandle, 0, {{}, RHIPipelineStageBits::BottomOfPipe},
+            RHITextureLayout::Present, RHITextureSubresourceRange::Create());
+    }
+    // Destination scopes are now final. Boundary ranges remain independent because their
+    // physical subresources may arrive in different layouts.
+    auto merge = [](Batch& batch)
+    {
+        size_t count = 0;
+        for (auto const& transition : batch)
+        {
+            if (count && transition.boundary == SIZE_MAX && batch[count - 1].boundary == SIZE_MAX &&
+                batch[count - 1].resource == transition.resource &&
+                MergeImageRange(batch[count - 1].desc, transition.desc))
+                continue;
+            batch[count++] = transition;
+        }
+        batch.resize(count);
+    };
+    for (auto& batch : mSetup->passTransitions)
+        merge(batch);
+    for (auto& group : groups)
+        merge(group.exitTransitions);
+    LOG(Renderer, LogDebug, "** Render Graph Execution Groups **\n{}", DbgDumpExecutionGroups());
+}
+
+void Renderer::AnalyzeLifetimes()
+{
+    ZoneScoped;
+    QueueClock clocks[2]{};
+    // Signal ordinals start at one. Slot zero represents no in-frame dependency.
+    Vector<QueueClock> graphics(mSetup->groupCounts[0] + 1, mAllocator);
+    Vector<QueueClock> compute(mSetup->groupCounts[1] + 1, mAllocator);
+    Vector<QueueClock>* published[] = {&graphics, &compute};
+    for (auto const& group : mSetup->executionGroups)
+    {
+        const size_t q = group.QueueIndex();
+        auto& clock = clocks[q];
+        // CompileSynchronization includes every destination stage of the group in this wait.
+        // A submission-only edge cannot advance the other queue's component.
+        clock.Merge((*published[1 - q])[group.waitOrdinal]);
+        for (auto handle : group.passes)
+        {
+            const auto& pass = mSetup->trackedPasses[handle];
+            CHECK((pass.pipelineStages & ~group.stages) == 0);
+            const auto before = clock;
+            ++clock.ticks[q];
+            for (auto res : pass.resources)
+                mSetup->trackedResources[res].lifetime.Include(before, clock);
+        }
+        if (!group.exitTransitions.empty())
+        {
+            const auto before = clock;
+            ++clock.ticks[q];
+            for (auto const& transition : group.exitTransitions)
+            {
+                if (transition.resource == kInvalidHandle)
+                    continue; // Present touches the acquired image, which never aliases.
+                CHECK((transition.desc.dstStage & ~group.stages) == 0);
+                mSetup->trackedResources[transition.resource].lifetime.Include(before, clock);
+            }
+        }
+        (*published[q])[group.signalOrdinal] = clock;
+    }
+}
+
+void Renderer::RecordTransitions(RHICommandList* cmd, size_t queue, const RendererSetup::TransitionBatch& batch) const
+{
+    bool begun = false;
+    for (auto const& transition : batch)
+    {
+        auto desc = transition.desc;
+        if (transition.boundary != SIZE_MAX)
+        {
+            auto const& state = *mBoundaryStates[transition.boundary];
+            auto const& src = state.queues[queue];
+            desc.srcAccess = src.access;
+            desc.srcStage = src.stage;
+            desc.srcImgLayout = state.layout;
+            if (desc.srcImgLayout != desc.dstImgLayout)
+            {
+                if (state.queues[1 - queue].stage)
+                    desc.srcStage |= desc.dstStage;
+            }
+            else if (!src.stage || !((src.access | desc.dstAccess) & kGraphWrites))
+                continue;
+        }
+        if (!begun)
+        {
+            cmd->BeginTransition();
+            begun = true;
+        }
+        const auto handle = transition.resource == kInvalidHandle ? mSwaps[GetSwap()].backbuffer : transition.resource;
+        DerefResourceAtFrame(handle, mFrameSwapped)
+            .Visit([&](RHITexture* p) { cmd->SetImageTransition(p, desc); },
+                   [&](RHIBuffer* p) { cmd->SetBufferTransition(p, desc); },
+                   [&](RHIAccelerationStructure* p) { cmd->SetAccelerationStructureTransition(p, desc); });
+    }
+    if (begun)
+        cmd->EndTransition();
+}
+
 void Renderer::BuildPipelineState(PassHandle pass)
 {
     CHECK_MSG(mState == State::Setup || mState == State::PostSetup, "Invalid state {}", mState);
@@ -922,21 +1231,6 @@ void Renderer::BuildPipelineState(PassHandle pass)
             data.assign(file.begin(), file.end());
             reflections.emplace(shader_path, cache.GetShaderReflection(data));
         }
-        // In BindShader we have already guaranteed these to be unique per stage
-        if (stage & RHIShaderStageBits::Compute)
-            tracked.isComputePass = true, tracked.piplineStages |= RHIPipelineStageBits::ComputeShader;
-        if (stage &
-            (RHIShaderStageBits::RayAnyHit | RHIShaderStageBits::RayClosestHit | RHIShaderStageBits::RayMiss |
-             RHIShaderStageBits::RayIntersection | RHIShaderStageBits::RayGeneration))
-            tracked.isRayTracingPass = true, tracked.piplineStages |= RHIPipelineStageBits::RayTracingShader;
-        if (stage & RHIShaderStageBits::Fragment)
-            tracked.piplineStages |= RHIPipelineStageBits::FragmentShader;
-        if (stage & RHIShaderStageBits::Vertex)
-            tracked.piplineStages |= RHIPipelineStageBits::VertexShader;
-        if (stage & RHIShaderStageBits::Mesh)
-            tracked.piplineStages |= RHIPipelineStageBits::MeshShader;
-        if (stage & RHIShaderStageBits::Task)
-            tracked.piplineStages |= RHIPipelineStageBits::TaskShader;
         bool found = false;
         auto const& reflection = reflections.at(shader_path);
         for (auto const& ep : reflection.mEntrypoints)
@@ -1497,13 +1791,6 @@ void Renderer::FinalizeResources()
         auto& desc = mSetup->trackedSamplers[hdl];
         mResources->samplers[hdl] = mDevice->CreateSampler(desc);
     }
-    // Reset resource states
-    for (auto& res : mSetup->trackedResources)
-    {
-        res.lastBufferState.reset();
-        for (auto& sta : res.lastSubresourceStates)
-            sta.reset();
-    }
 }
 
 void Renderer::DbgGetMemoryStatistics(Vector<MemoryStat>& outStats) const
@@ -1712,9 +1999,9 @@ void Renderer::WaitForFrame()
         return;
     Vector<RHIDeviceFence*> wait(mAllocator);
     wait.reserve(2);
-    if (mSetup->executionAnyGraphics && mSwaps[prevSync].graphicsFence.IsValid())
+    if (mSetup->groupCounts[0] && mSwaps[prevSync].graphicsFence.IsValid())
         wait.push_back(mSwaps[prevSync].graphicsFence.Get());
-    if (mSetup->executionAnyCompute && mSwaps[prevSync].computeFence.IsValid())
+    if (mSetup->groupCounts[1] && mSwaps[prevSync].computeFence.IsValid())
         wait.push_back(mSwaps[prevSync].computeFence.Get());
     WaitGpuFences(mDevice.Get(), wait, "WaitForFrame");
 }
@@ -1725,9 +2012,9 @@ void Renderer::WaitSync()
     ZoneScopedN("Wait for GPU");
     Vector<RHIDeviceFence*> wait(mExecuteAlloc.Ptr());
     wait.reserve(2);
-    if (mSetup && mSetup->executionAnyGraphics)
+    if (mSetup && mSetup->groupCounts[0])
         wait.push_back(mSwaps[mCurrentSync].graphicsFence.Get());
-    if (mSetup && mSetup->executionAnyCompute)
+    if (mSetup && mSetup->groupCounts[1])
         wait.push_back(mSwaps[mCurrentSync].computeFence.Get());
     WaitGpuFences(mDevice.Get(), wait, "WaitSync");
 }
@@ -1736,9 +2023,9 @@ void Renderer::ResetSync()
 {
     Vector<RHIDeviceFence*> wait(mExecuteAlloc.Ptr());
     wait.reserve(2);
-    if (mSetup && mSetup->executionAnyGraphics)
+    if (mSetup && mSetup->groupCounts[0])
         wait.push_back(mSwaps[mCurrentSync].graphicsFence.Get());
-    if (mSetup && mSetup->executionAnyCompute)
+    if (mSetup && mSetup->groupCounts[1])
         wait.push_back(mSwaps[mCurrentSync].computeFence.Get());
     if (!wait.empty())
         mDevice->ResetFences(wait);
@@ -1757,9 +2044,7 @@ void Renderer::BeginExecute(uint32_t swapImageIndex, RHIDeviceSemaphore* imageAc
     mState = State::Execute;
     // Reset per-frame arena
     mExecuteAlloc.Reset(mExecuteArena);
-    mExecuteSubmits = Construct<Vector<Pair<RHIDeviceQueueType, RHIDeviceQueue::SubmitDesc>>>(mExecuteAlloc.Ptr(),
-                                                                                              mExecuteAlloc.Ptr());
-    mExecuteSubmits->reserve(mSetup->executionGroups.size());
+    mGroupCommands = ConstructSpan<Span<RHICommandList*>>(mExecuteAlloc.Ptr(), mSetup->executionGroups.size());
     if (mSwapchain.IsValid())
     {
         CHECK_MSG(swapImageIndex < mFrameSwaps, "Invalid swapchain image index {}", swapImageIndex);
@@ -1814,191 +2099,6 @@ RHISwapchainResult Renderer::BeginExecute(Presenter* presenter)
         BeginExecute(image, presenter->GetImageAcquireSemaphore().Get());
     }
     return result;
-}
-
-void Renderer::ExecuteBarrierSubresourceState(PassHandle pass, RHITexture* res, TrackedResource::SubresourceState& sta,
-                                              RHIResourceAccess access, RHIPipelineStage stage, RHITextureLayout layout,
-                                              ExecuteBarrierPCmdOrPBarrierList cmd) const
-{
-    ZoneScoped;
-    if (access & kAllShaderWrites)
-    {
-        sta.lastProducer = pass;
-        sta.lastProducedFrame = mFrameSwapped;
-    }
-    if (pass != kInvalidHandle)
-        sta.lastOwnerQueue = mSetup->trackedPasses[pass].queue;
-    auto const& prepared = sta.preparedTransition;
-    if (prepared.consumer != kInvalidHandle)
-    {
-        CHECK_MSG(prepared.consumer == pass && prepared.frame == mFrameSwapped && prepared.access == access &&
-                      prepared.stage == stage && prepared.layout == layout,
-                  "Prepared texture transition does not match its consumer");
-        sta.access = access;
-        sta.stage = stage;
-        sta.layout = layout;
-        sta.preparedTransition = {};
-        return;
-    }
-    // RW resources need barriers even if the state doesn't change
-    // because of potential WAW hazards
-    if ((sta.access & kAllShaderWrites) != 0 || (access & kAllShaderWrites) != 0)
-    {
-        /* always barrier */
-    }
-    else if (mFrameSwapped != 0 && sta.access == access && sta.stage == stage && sta.layout == layout)
-        return;
-    RHICommandList::TransitionDesc desc{
-        .srcAccess = sta.access,
-        .dstAccess = access,
-        .srcStage = sta.stage,
-        .dstStage = stage,
-        .srcImgLayout = sta.layout,
-        .dstImgLayout = layout,
-        .srcImgRange = sta.ToRange(),
-    };
-    cmd.Visit([&](RHICommandList* cmdList) { cmdList->SetImageTransition(res, desc); },
-              [&](ExecuteBarrierList* barrierList) { barrierList->emplace_back(res, desc); });
-    sta.access = access;
-    sta.stage = stage;
-    sta.layout = layout;
-}
-
-void Renderer::ExecuteBarrierSubresource(PassHandle pass, TrackedResource& tres,
-                                         RHITextureSubresourceRange const& range, RHIResourceAccess access,
-                                         RHIPipelineStage stage, RHITextureLayout layout,
-                                         ExecuteBarrierPCmdOrPBarrierList cmd)
-{
-    ZoneScoped;
-    RHITexture* res = DerefPhysicalResource(tres.handle).Get<RHITexture*>();
-    bool any_range = false;
-    for (auto& sta : tres.GetLastSubresourceStateOf(range))
-    {
-        any_range = true;
-        ExecuteBarrierSubresourceState(pass, res, sta, access, stage, layout, cmd);
-    }
-    CHECK_MSG(any_range, "FIXME-ExecuteBarrierSubresource: Failed to match resource range on {}", tres.name);
-}
-
-void Renderer::ExecuteBarrierBuffer(PassHandle pass, TrackedResource& tres, RHIResourceAccess access,
-                                    RHIPipelineStage stage, ExecuteBarrierPCmdOrPBarrierList cmd)
-{
-    ZoneScoped;
-    if (access & kAllShaderWrites)
-    {
-        tres.lastBufferState.lastProducer = pass;
-        tres.lastBufferState.lastProducedFrame = mFrameSwapped;
-    }
-    if (pass != kInvalidHandle)
-        tres.lastBufferState.lastOwnerQueue = mSetup->trackedPasses[pass].queue;
-    auto const& prepared = tres.lastBufferState.preparedTransition;
-    if (prepared.consumer != kInvalidHandle)
-    {
-        CHECK_MSG(prepared.consumer == pass && prepared.frame == mFrameSwapped && prepared.access == access &&
-                      prepared.stage == stage,
-                  "Prepared buffer transition does not match its consumer");
-        tres.lastBufferState.access = access;
-        tres.lastBufferState.stage = stage;
-        tres.lastBufferState.preparedTransition = {};
-        return;
-    }
-    RHIBuffer* res = DerefPhysicalResource(tres.handle).Get<RHIBuffer*>();
-    /* Same as textures */
-    if ((tres.lastBufferState.access & kAllShaderWrites) != 0 || (access & kAllShaderWrites) != 0)
-    {
-        /* always barrier */
-    }
-    else if (mFrameSwapped != 0 && tres.lastBufferState.access == access && tres.lastBufferState.stage == stage)
-        return;
-    RHICommandList::TransitionDesc desc{
-        .srcAccess = tres.lastBufferState.access,
-        .dstAccess = access,
-        .srcStage = tres.lastBufferState.stage,
-        .dstStage = stage,
-    };
-    cmd.Visit([&](RHICommandList* cmdList) { cmdList->SetBufferTransition(res, desc); },
-              [&](ExecuteBarrierList* barrierList) { barrierList->emplace_back(res, desc); });
-    tres.lastBufferState.access = access;
-    tres.lastBufferState.stage = stage;
-}
-
-void Renderer::ExecuteBarrierAccelerationStructure(PassHandle pass, TrackedResource& tres, RHIResourceAccess access,
-                                                   RHIPipelineStage stage, ExecuteBarrierPCmdOrPBarrierList cmd)
-{
-    ZoneScoped;
-    const RHIResourceAccess kASWrites = kAllShaderWrites | RHIResourceAccessBits::AccelerationStructureWrite;
-    if (access & kASWrites)
-    {
-        tres.lastASState.lastProducer = pass;
-        tres.lastASState.lastProducedFrame = mFrameSwapped;
-    }
-    RHIAccelerationStructure* res = DerefPhysicalResource(tres.handle).Get<RHIAccelerationStructure*>();
-    /* Same as textures */
-    if ((tres.lastASState.access & kASWrites) != 0 || (access & kASWrites) != 0)
-    {
-        /* always barrier */
-    }
-    else if (mFrameSwapped != 0 && tres.lastASState.access == access && tres.lastASState.stage == stage)
-        return;
-    RHICommandList::TransitionDesc desc{
-        .srcAccess = tres.lastASState.access,
-        .dstAccess = access,
-        .srcStage = tres.lastASState.stage,
-        .dstStage = stage,
-    };
-    cmd.Visit([&](RHICommandList* cmdList) { cmdList->SetAccelerationStructureTransition(res, desc); },
-              [&](ExecuteBarrierList* barrierList) { barrierList->emplace_back(res, desc); });
-    tres.lastASState.access = access;
-    tres.lastASState.stage = stage;
-}
-
-void Renderer::ExecuteBarriers(TrackedPass& pass, ExecuteBarrierPCmdOrPBarrierList cmd)
-{
-    ZoneScoped;
-    // At this point the pass execution order has been determined
-    // (execution) and so are the resources' access patterns.
-    // Minimal synchronization barriers would always be the most optimal.
-    /* -- Textures -- */
-    // These are always disjoint ranges
-    for (auto [hdl, access, stage, range, layout] : pass.textureUsages)
-    {
-        auto& tres = mSetup->trackedResources[ResolveResourceHandle(hdl, mFrameSwapped)];
-        ExecuteBarrierSubresource(pass.handle, tres, range, access, stage, layout, cmd);
-    }
-    /* -- Backbuffer -- */
-    if (pass.backbufferRTV)
-    {
-        CHECK_MSG(pass.queue == RHIDeviceQueueType::Graphics, "Backbuffer RTV can only be used in Graphics queue");
-        const RHIResourceAccess rt_access =
-            RHIResourceAccessBits::RenderTargetWrite | RHIResourceAccessBits::RenderTargetRead;
-        const RHITextureLayout rt_layout = RHITextureLayout::RenderTarget;
-        const RHIPipelineStage rt_stage = RHIPipelineStageBits::RenderTargetOutput;
-        auto& tres = mSetup->trackedResources[mSwaps[GetSwap()].backbuffer];
-        ExecuteBarrierSubresource(pass.handle, tres, RHITextureSubresourceRange::Create(), rt_access, rt_stage,
-                                  rt_layout, cmd);
-    }
-    if (pass.backbufferUAV)
-    {
-        const RHIResourceAccess rt_access = RHIResourceAccessBits::ShaderWrite;
-        const RHITextureLayout rt_layout = RHITextureLayout::General;
-        const RHIPipelineStage rt_stage = RHIPipelineStageBits::ComputeShader;
-        auto& tres = mSetup->trackedResources[mSwaps[GetSwap()].backbuffer];
-        ExecuteBarrierSubresource(pass.handle, tres, RHITextureSubresourceRange::Create(), rt_access, rt_stage,
-                                  rt_layout, cmd);
-    }
-    /* -- Buffers -- */
-    // These are always global i.e. at most one per buffer per pass.
-    for (auto [hdl, access, stage] : pass.bufferUsages)
-    {
-        auto& tres = mSetup->trackedResources[ResolveResourceHandle(hdl, mFrameSwapped)];
-        ExecuteBarrierBuffer(pass.handle, tres, access, stage, cmd);
-    }
-    /* -- Acceleration Structures -- */
-    for (auto [hdl, access, stage] : pass.asUsages)
-    {
-        auto& tres = mSetup->trackedResources[ResolveResourceHandle(hdl, mFrameSwapped)];
-        ExecuteBarrierAccelerationStructure(pass.handle, tres, access, stage, cmd);
-    }
 }
 
 Renderer::ExecutePerThreadCommandLists::ExecutePerThreadCommandLists(RHIDevice* device, const size_t maxPerThread,
@@ -2065,140 +2165,34 @@ void Renderer::ExecuteFrame()
     CHECK_MSG(mPipelineStateCompilationComplete.load(std::memory_order_acquire),
               "Renderer PSO compilation is not complete.");
     auto& passes = mSetup->trackedPasses;
-    // Execute by groups
-    auto& groups = mSetup->executionGroups;
-    for (auto& group : groups)
+    // Resolve logical first uses against the actual physical slots before launching any workers.
+    mBoundaryStates = ConstructSpan<TrackedResource::PhysicalState*>(mExecuteAlloc.Ptr(), mSetup->boundaries.size());
+    for (size_t i = 0; i < mSetup->boundaries.size(); ++i)
     {
-        /* -- Inter queue sync -- */
-        auto Counter = [&](size_t ord) { return mFrameSwapped * groups.size() + ord + 1LL; };
-        auto CounterPrior = [&](size_t ord) { return (mFrameSwapped - 1LL) * groups.size() + ord + 1LL; };
-        // Collect producers that branched out before this group
-        // We only take groups that's produced in this frame before the current one
-        int graphicsWaitValue = CounterPrior(mSetup->executionNumGraphicsGroups - 1);
-        int computeWaitValue = CounterPrior(mSetup->executionNumComputeGroups - 1);
-        // ...since by default - we use the last frame's values
-        auto UpdateSyncGroup = [&](PassHandle pass, size_t frame)
-        {
-            if (pass == kInvalidHandle)
-                return;
-            auto& tpass = mSetup->trackedPasses[pass];
-            auto& tgroup = groups[tpass.groupIndex];
-            int graphicsValue =
-                frame == mFrameSwapped ? Counter(tgroup.graphicsGroupIndex) : CounterPrior(tgroup.graphicsGroupIndex);
-            int computeValue =
-                frame == mFrameSwapped ? Counter(tgroup.computeGroupIndex) : CounterPrior(tgroup.computeGroupIndex);
-            switch (tpass.queue)
-            {
-            case RHIDeviceQueueType::Graphics:
-                graphicsWaitValue = std::max(graphicsWaitValue, graphicsValue);
-                break;
-            default:
-            case RHIDeviceQueueType::Compute:
-                computeWaitValue = std::max(computeWaitValue, computeValue);
-                break;
-            }
-        };
-        auto UpdatePreparedSync = [&](TrackedResource::PreparedTransition const& prepared)
-        {
-            if (prepared.consumer == kInvalidHandle)
-                return;
-            CHECK_MSG(prepared.frame == mFrameSwapped && prepared.graphicsGroupIndex >= 0,
-                      "Invalid prepared transition submission");
-            graphicsWaitValue = std::max(graphicsWaitValue, static_cast<int>(Counter(prepared.graphicsGroupIndex)));
-        };
-        for (auto pass_handle : group.passes)
-        {
-            auto const& pass = mSetup->trackedPasses[pass_handle];
-            // Explicit producers
-            for (auto hdl : pass.bindPasses)
-            {
-                auto& tpass = mSetup->trackedPasses[hdl];
-                UpdateSyncGroup(hdl, tpass.frameExec);
-            }
-            // Textures
-            for (auto [hdl, access, stage, range, layout] : pass.textureUsages)
-            {
-                auto& tres = mSetup->trackedResources[ResolveResourceHandle(hdl, mFrameSwapped)];
-                for (auto const& sta : tres.GetLastSubresourceStateOf(range))
-                {
-                    UpdateSyncGroup(sta.lastProducer, sta.lastProducedFrame);
-                    UpdatePreparedSync(sta.preparedTransition);
-                }
-            }
-            // Buffers
-            for (auto [hdl, access, stage] : pass.bufferUsages)
-            {
-                auto& tres = mSetup->trackedResources[ResolveResourceHandle(hdl, mFrameSwapped)];
-                UpdateSyncGroup(tres.lastBufferState.lastProducer, tres.lastBufferState.lastProducedFrame);
-                UpdatePreparedSync(tres.lastBufferState.preparedTransition);
-            }
-            // Acceleration Structures
-            for (auto [hdl, access, stage] : pass.asUsages)
-            {
-                auto& tres = mSetup->trackedResources[ResolveResourceHandle(hdl, mFrameSwapped)];
-                UpdateSyncGroup(tres.lastASState.lastProducer, tres.lastASState.lastProducedFrame);
-            }
-            // Backbuffer
-            if (pass.backbufferRTV || pass.backbufferUAV)
-            {
-                auto& tres = mSetup->trackedResources[mSwaps[GetSwap()].backbuffer];
-                for (auto const& sta : tres.GetLastSubresourceStateOf(RHITextureSubresourceRange::Create()))
-                    UpdateSyncGroup(sta.lastProducer, sta.lastProducedFrame);
-            }
-        }
-        /* -- Recording -- */
-        // Count only the non-skipped ones
-        Vector<PassHandle> active(mExecuteAlloc.Ptr());
-        active.reserve(group.passes.size());
-        for (auto handle : group.passes)
-            if (passes[handle].used)
-                active.emplace_back(handle);
-        // Record all the active tasks
-        // If this is the last group and a swapchain backbuffer needs Present-layout + WSI sync
-        const bool needPresent = static_cast<size_t>(group.groupIndex) == groups.size() - 1 && mSwapchain.IsValid();
-        // Graphics then Compute - some resources (e.g. depth) needs to be transitioned on
-        // and only on the most capable queue.
-        size_t groupIndex = group.groupIndex;
-        size_t postTransitionGroupCount = 0;
-        if (group.queue == RHIDeviceQueueType::Graphics)
-        {
-            while (postTransitionGroupCount + 1 < groups.size())
-            {
-                size_t nextGroupIndex = (groupIndex + postTransitionGroupCount + 1) % groups.size();
-                if (groups[nextGroupIndex].queue == RHIDeviceQueueType::Graphics)
-                    break;
-                postTransitionGroupCount++;
-            }
-        }
-        bool needPostTransition = postTransitionGroupCount != 0;
-        // Next - we do all the passes in parallel - with transitions starting before the passes
-        auto passBarriers = ConstructSpan<ExecuteBarrierList>(mExecuteAlloc.Ptr(), active.size(), mExecuteAlloc.Ptr());
-        auto passCmds =
-            ConstructSpan<RHICommandList*>(mExecuteAlloc.Ptr(), active.size() + needPostTransition + needPresent);
-        {
-            // ExecuteBarriers - Set...Barrier calls are very, very cheap and doesn't reach the driver
-            // until a call to EndTransition on the cmd
-            ZoneScopedN("Pre-transition");
-            for (size_t i = 0; i < active.size(); ++i)
-                ExecuteBarriers(passes[active[i]], &passBarriers[i]);
-        }
+        auto const& boundary = mSetup->boundaries[i];
+        auto physical = boundary.resource == kInvalidHandle ? mSwaps[GetSwap()].backbuffer
+                                                            : ResolveResourceHandle(boundary.resource, mFrameSwapped);
+        auto& res = mSetup->trackedResources[physical];
+        mBoundaryStates[i] = boundary.subresource == SIZE_MAX
+            ? &res.lastBufferState.submitted
+            : &res.lastSubresourceStates[boundary.subresource].submitted;
+    }
+    for (auto const& group : mSetup->executionGroups)
+    {
+        auto const& active = group.passes;
+        auto& passCmds = mGroupCommands[group.groupIndex];
+        passCmds = ConstructSpan<RHICommandList*>(mExecuteAlloc.Ptr(), active.size() + !group.exitTransitions.empty());
         {
             ZoneScopedN("Schedule Records");
             auto* queryPool = mDesc.profilePasses ? mSwaps[mCurrentSync].dbgQueryPool.Get() : nullptr;
             struct RecordJob : public Job
             {
                 Renderer* r;
-                ExecuteBarrierList* barriers;
                 TrackedPass* pass;
                 RHICommandList** cmd;
-                size_t ord;
                 RHIDeviceQueryPool* queryPool;
-                // Write a lambda without writing a lambda
-                // For demonstration of custom job types - and that
-                // cmd buffers are thread-local, plus how we don't get thread_id in lambda in my implementation
-                RecordJob(Renderer* r, TrackedPass* pass, RHICommandList** cmd, size_t ord,
-                          ExecuteBarrierList* barriers, RHIDeviceQueryPool* queryPool) :
-                    r(r), barriers(barriers), pass(pass), cmd(cmd), ord(ord), queryPool(queryPool)
+                RecordJob(Renderer* r, TrackedPass* pass, RHICommandList** cmd, RHIDeviceQueryPool* queryPool) :
+                    r(r), pass(pass), cmd(cmd), queryPool(queryPool)
                 {
                 }
 
@@ -2210,16 +2204,9 @@ void Renderer::ExecuteFrame()
                     (*cmd)->Begin(r->mExecuteAlloc.Ptr());
                     if (queryPool)
                         (*cmd)->WriteTimestamp(queryPool, RHIPipelineStageBits::TopOfPipe, pass->handle * 2);
-                    (*cmd)->BeginTransition();
-                    for (auto& [res, desc] : (*barriers))
-                    {
-                        res.Visit([&](RHIBuffer* p) { (*cmd)->SetBufferTransition(p, desc); }, [&](RHITexture* p)
-                                  { (*cmd)->SetImageTransition(p, desc); }, [&](RHIAccelerationStructure* p)
-                                  { (*cmd)->SetAccelerationStructureTransition(p, desc); });
-                    }
-                    (*cmd)->EndTransition();
+                    auto const& group = r->mSetup->executionGroups[pass->groupIndex];
+                    r->RecordTransitions(*cmd, group.QueueIndex(), r->mSetup->passTransitions[pass->handle]);
                     (*cmd)->DebugBegin(pass->name.c_str());
-                    pass->frameExec = r->mFrameSwapped;
                     pass->pass->Record(pass->handle, r, *cmd);
                     (*cmd)->DebugEnd();
                     if (queryPool)
@@ -2232,173 +2219,24 @@ void Renderer::ExecuteFrame()
                 if (mDesc.threadCount)
                 {
                     mExecuteThreadPool.PushImplAlloc<RecordJob>(mExecuteAlloc.Ptr(), this, &passes[active[i]],
-                                                                &passCmds[i], i, &passBarriers[i], queryPool);
+                                                                &passCmds[i], queryPool);
                 }
                 else
                 {
-                    RecordJob job(this, &passes[active[i]], &passCmds[i], i, &passBarriers[i], queryPool);
+                    RecordJob job(this, &passes[active[i]], &passCmds[i], queryPool);
                     job.Execute(-1); // Main thread
                 }
             }
         }
+        if (!group.exitTransitions.empty())
         {
-            ZoneScopedN("Post Transition / Present");
-            // Only Compute resources _need_ to be transitioned here beforehand. So we only deal with that
-            if (needPostTransition)
-            {
-                const RHIPipelineStage graphicsOnlyStages =
-                    RHIPipelineStageBits::VertexShader | RHIPipelineStageBits::FragmentShader |
-                    RHIPipelineStageBits::MeshShader | RHIPipelineStageBits::TaskShader |
-                    RHIPipelineStageBits::RenderTargetOutput | RHIPipelineStageBits::EarlyFragmentTests |
-                    RHIPipelineStageBits::LateFragmentTests | RHIPipelineStageBits::AllGraphics;
-                Vector<TrackedResource::SubresourceState*> seenTextures(mExecuteAlloc.Ptr());
-                Vector<TrackedResource::BufferState*> seenBuffers(mExecuteAlloc.Ptr());
-                auto cmd = ExecuteAllocateCommandList(RHIDeviceQueueType::Graphics, -1);
-                cmd->Begin(mExecuteAlloc.Ptr());
-                cmd->DebugBegin("Graphics Pre Compute");
-                cmd->BeginTransition();
-                for (size_t groupOffset = 1; groupOffset <= postTransitionGroupCount; groupOffset++)
-                {
-                    auto& transitionGroup = groups[(groupIndex + groupOffset) % groups.size()];
-                    for (PassHandle pass : transitionGroup.passes)
-                    {
-                        auto& tracked = mSetup->trackedPasses[pass];
-                        if (!tracked.used)
-                            continue;
-                        for (auto [hdl, access, stage, range, layout] : tracked.textureUsages)
-                        {
-                            auto& tres = mSetup->trackedResources[ResolveResourceHandle(hdl, mFrameSwapped)];
-                            RHITexture* res = DerefPhysicalResource(tres.handle).Get<RHITexture*>();
-                            for (auto& sta : tres.GetLastSubresourceStateOf(range))
-                            {
-                                if (Ranges::find(seenTextures, &sta) != seenTextures.end())
-                                    continue;
-                                seenTextures.emplace_back(&sta);
-                                if (!(sta.stage & graphicsOnlyStages))
-                                    continue;
-                                CHECK_MSG(sta.preparedTransition.consumer == kInvalidHandle,
-                                          "Texture already has a prepared transition");
-                                RHICommandList::TransitionDesc desc{
-                                    .srcAccess = sta.access,
-                                    .dstAccess = access,
-                                    .srcStage = sta.stage,
-                                    .dstStage = stage,
-                                    .srcImgLayout = sta.layout,
-                                    .dstImgLayout = layout,
-                                    .srcImgRange = sta.ToRange(),
-                                };
-                                cmd->SetImageTransition(res, desc);
-                                sta.preparedTransition = {.consumer = pass,
-                                                          .frame = mFrameSwapped,
-                                                          .graphicsGroupIndex = group.graphicsGroupIndex,
-                                                          .access = access,
-                                                          .stage = stage,
-                                                          .layout = layout};
-                                sta.layout = layout;
-                            }
-                        }
-                        for (auto [hdl, access, stage] : tracked.bufferUsages)
-                        {
-                            auto& tres = mSetup->trackedResources[ResolveResourceHandle(hdl, mFrameSwapped)];
-                            auto& sta = tres.lastBufferState;
-                            if (Ranges::find(seenBuffers, &sta) != seenBuffers.end())
-                                continue;
-                            seenBuffers.emplace_back(&sta);
-                            if (!(sta.stage & graphicsOnlyStages))
-                                continue;
-                            CHECK_MSG(sta.preparedTransition.consumer == kInvalidHandle,
-                                      "Buffer already has a prepared transition");
-                            RHICommandList::TransitionDesc desc{
-                                .srcAccess = sta.access,
-                                .dstAccess = access,
-                                .srcStage = sta.stage,
-                                .dstStage = stage,
-                            };
-                            cmd->SetBufferTransition(DerefPhysicalResource(tres.handle).Get<RHIBuffer*>(), desc);
-                            sta.preparedTransition = {.consumer = pass,
-                                                      .frame = mFrameSwapped,
-                                                      .graphicsGroupIndex = group.graphicsGroupIndex,
-                                                      .access = access,
-                                                      .stage = stage};
-                        }
-                    }
-                }
-                cmd->EndTransition();
-                cmd->DebugEnd();
-                cmd->End();
-                passCmds[active.size()] = cmd;
-            }
-            // Transition the backbuffer
-            if (needPresent)
-            {
-                // Transition the Backbuffer to Present.
-                auto cmd = ExecuteAllocateCommandList(RHIDeviceQueueType::Graphics, -1);
-                cmd->Begin(mExecuteAlloc.Ptr());
-                cmd->BeginTransition();
-                ExecuteBarrierSubresource(kInvalidHandle, mSetup->trackedResources[mSwaps[GetSwap()].backbuffer],
-                                          RHITextureSubresourceRange::Create(), {}, RHIPipelineStageBits::BottomOfPipe,
-                                          RHITextureLayout::Present, cmd);
-                cmd->EndTransition();
-                cmd->End();
-                passCmds[active.size() + needPostTransition] = cmd;
-            }
-        }
-        /* -- Submission -- */
-        {
-            ZoneScopedN("Group Pre-submit");
-            auto* signal = Construct<RHIDeviceQueue::TimelinePair>(mExecuteAlloc.Ptr());
-            if (group.queue == RHIDeviceQueueType::Graphics)
-                *signal = RHIDeviceQueue::TimelinePair(mGraphicsTimeline.Get(), Counter(group.graphicsGroupIndex));
-            else
-                *signal = RHIDeviceQueue::TimelinePair(mComputeTimeline.Get(), Counter(group.computeGroupIndex));
-            // Submissions on the same queue are guaranteed to be ordered only by the barriers
-            // where ones w/o dependency may _execute_ concurrently in the driver
-            // However, cross-queue synchronization is still needed - we'll do timeline semaphores for that
-            // https://www.lunarg.com/wp-content/uploads/2021/08/Vulkan-Synchronization-SIGGRAPH-2021.pdf
-            auto* wait = Construct<Vector<RHIDeviceQueue::TimelinePair>>(mExecuteAlloc.Ptr(), mExecuteAlloc.Ptr());
-            auto* waitStage = Construct<Vector<RHIPipelineStage>>(mExecuteAlloc.Ptr(), mExecuteAlloc.Ptr());
-            wait->reserve(2);
-            waitStage->reserve(3);
-            RHIPipelineStage allStages{};
-            for (auto pass_handle : group.passes)
-            {
-                auto const& pass = mSetup->trackedPasses[pass_handle];
-                allStages |= pass.piplineStages;
-            }
-            if (!allStages)
-                allStages = RHIPipelineStageBits::AllGraphics | RHIPipelineStageBits::ComputeShader |
-                            RHIPipelineStageBits::AccelerationBuild | RHIPipelineStageBits::Transfer;
-            if (mSetup->executionNumGraphicsGroups && graphicsWaitValue >= 0 &&
-                group.queue == RHIDeviceQueueType::Compute)
-                wait->emplace_back(mGraphicsTimeline.Get(), graphicsWaitValue), waitStage->push_back(allStages);
-            if (mSetup->executionNumComputeGroups && computeWaitValue >= 0 &&
-                group.queue == RHIDeviceQueueType::Graphics)
-                wait->emplace_back(mComputeTimeline.Get(), computeWaitValue), waitStage->push_back(allStages);
-            if (needPresent)
-            {
-                // Last group to submit, and we need to present
-                CHECK_MSG(group.queue == RHIDeviceQueueType::Graphics,
-                          "FIXME-ExecuteFrame: Last pass ended on a non-Graphics queue");
-                waitStage->push_back(allStages | RHIPipelineStageBits::BottomOfPipe);
-                auto pPresentSemaphores = ConstructSpan<RHIDeviceSemaphore*>(mExecuteAlloc.Ptr(), 2);
-                pPresentSemaphores[0] = mExecuteImageAcquire;
-                pPresentSemaphores[1] = mSwaps[GetSwap()].render.Get();
-                mExecuteSubmits->push_back({RHIDeviceQueueType::Graphics,
-                                            {.timelineWaits = *wait,
-                                             .timelineSignals = {signal, 1},
-                                             .waits = pPresentSemaphores.subspan(0, 1),
-                                             .waitsStages = *waitStage,
-                                             .signals = pPresentSemaphores.subspan(1, 1),
-                                             .cmdLists = passCmds}});
-            }
-            else
-            {
-                mExecuteSubmits->push_back({group.queue,
-                                            {.timelineWaits = *wait,
-                                             .timelineSignals = {signal, 1},
-                                             .waitsStages = *waitStage,
-                                             .cmdLists = passCmds}});
-            }
+            auto* cmd = ExecuteAllocateCommandList(group.queue);
+            cmd->Begin(mExecuteAlloc.Ptr());
+            cmd->DebugBegin(group.present ? "Present" : "Graphics Pre Compute");
+            RecordTransitions(cmd, group.QueueIndex(), group.exitTransitions);
+            cmd->DebugEnd();
+            cmd->End();
+            passCmds[active.size()] = cmd;
         }
     }
 }
@@ -2416,38 +2254,44 @@ void Renderer::EndExecute(Span<RHIDeviceQueue* const> waitQueues)
     }
     {
         ZoneScopedN("Submit");
-        // Submit all the recorded command lists
-        int ctr = 0, lastGraphics = -1, lastCompute = -1;
-        for (const auto& qtype : *mExecuteSubmits | std::views::keys)
+        RHIDeviceSemaphore* timelines[] = {mGraphicsTimeline.Get(), mComputeTimeline.Get()};
+        RHIDeviceQueue* queues[] = {mGraphicsQueue, mComputeQueue};
+        RHIDeviceFence* fences[] = {mSwaps[mCurrentSync].graphicsFence.Get(), mSwaps[mCurrentSync].computeFence.Get()};
+        const auto& counts = mSetup->groupCounts;
+        const uint64_t bases[] = {mFrameSwapped * counts[0], mFrameSwapped * counts[1]};
+        RHIDeviceQueue::TimelinePair tails[2];
+        size_t tailCount = 0;
+        for (auto const& group : mSetup->executionGroups)
         {
-            if (qtype == RHIDeviceQueueType::Graphics)
-                lastGraphics = ctr;
-            if (qtype == RHIDeviceQueueType::Compute)
-                lastCompute = ctr;
-            ctr++;
+            const size_t q = group.QueueIndex(), other = 1 - q;
+            const RHIDeviceQueue::TimelinePair signal{timelines[q], bases[q] + group.signalOrdinal};
+            const RHIDeviceQueue::TimelinePair wait{timelines[other], bases[other] + group.waitOrdinal};
+            const bool last = group.signalOrdinal == counts[q];
+            const bool acquire = group.acquire && mExecuteImageAcquire;
+            auto* present = group.present ? mSwaps[GetSwap()].render.Get() : nullptr;
+            RHIPipelineStage stages[2];
+            size_t n = 0;
+            if (wait.second)
+                stages[n++] = group.stages;
+            if (acquire)
+                stages[n++] = RHIPipelineStageBits::TopOfPipe;
+            const RHIDeviceQueue::SubmitDesc submit{.timelineWaits = {&wait, wait.second ? 1u : 0u},
+                                                    .timelineSignals = {&signal, 1},
+                                                    .waits = {&mExecuteImageAcquire, acquire ? 1u : 0u},
+                                                    .waitsStages = {stages, n},
+                                                    .signals = {&present, present ? 1u : 0u},
+                                                    .cmdLists = mGroupCommands[group.groupIndex]};
+            queues[q]->Submit({&submit, 1}, last ? fences[q] : nullptr);
+            if (last)
+                tails[tailCount++] = signal;
         }
-        ctr = 0;
-        for (auto const& [qtype, submits] : *mExecuteSubmits)
+        for (size_t i = 0; i < mBoundaryStates.size(); ++i)
+            *mBoundaryStates[i] = mSetup->boundaries[i].finalState;
+        if (!waitQueues.empty() && tailCount)
         {
-            RHIDeviceQueue* q = qtype == RHIDeviceQueueType::Graphics ? mGraphicsQueue : mComputeQueue;
-            RHIDeviceFence* f = nullptr;
-            if (ctr == lastGraphics)
-                f = mSwaps[mCurrentSync].graphicsFence.Get();
-            if (ctr == lastCompute)
-                f = mSwaps[mCurrentSync].computeFence.Get();
-            q->Submit({{submits}}, f);
-            ctr++;
-        }
-        if (!waitQueues.empty() && !mExecuteSubmits->empty())
-        {
-            // Each used queue already signaled its own timeline in its final submission.
-            RHIDeviceQueue::TimelinePair points[2];
-            size_t count = 0;
-            for (int last : {lastGraphics, lastCompute})
-                if (last >= 0)
-                    points[count++] = (*mExecuteSubmits)[last].second.timelineSignals.front();
             const RHIPipelineStage stages[] = {RHIPipelineStageBits::TopOfPipe, RHIPipelineStageBits::TopOfPipe};
-            const RHIDeviceQueue::SubmitDesc wait{.timelineWaits = {points, count}, .waitsStages = {stages, count}};
+            const RHIDeviceQueue::SubmitDesc wait{.timelineWaits = {tails, tailCount},
+                                                  .waitsStages = {stages, tailCount}};
             for (auto* queue : waitQueues)
                 queue->Submit({&wait, 1});
         }
@@ -2586,6 +2430,8 @@ void Renderer::DbgGetGraph(Vector<DebugGraphNode>& outNodes, Vector<DebugGraphEd
             .depth = pass.depth,
             .ord = pass.ord,
             .groupIndex = pass.groupIndex,
+            .signalOrdinal = pass.used ? mSetup->executionGroups[pass.groupIndex].signalOrdinal : 0,
+            .waitOrdinal = pass.used ? mSetup->executionGroups[pass.groupIndex].waitOrdinal : 0,
         });
     }
 
@@ -2667,7 +2513,8 @@ String Renderer::DbgDumpExecutionGroups() const
     String out;
     for (const auto& group : mSetup->executionGroups)
     {
-        fmt::format_to(std::back_inserter(out), "{}: queue={}, passes=[", group.groupIndex, group.queue);
+        fmt::format_to(std::back_inserter(out), "{}: queue={}, signal={}, wait={}, stages={:#x}, passes=[",
+                       group.groupIndex, group.queue, group.signalOrdinal, group.waitOrdinal, group.stages.value);
         for (const auto& pass : group.passes)
             fmt::format_to(std::back_inserter(out), "{} ", pass);
         out.pop_back();

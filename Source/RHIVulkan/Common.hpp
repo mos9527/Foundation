@@ -253,6 +253,7 @@ namespace Foundation::RHI {
         if (stage & ComputeShader) flags |= vk::PipelineStageFlagBits::eComputeShader;
         if (stage & RayTracingShader) flags |= vk::PipelineStageFlagBits::eRayTracingShaderKHR;
         if (stage & MeshShader) flags |= vk::PipelineStageFlagBits::eMeshShaderEXT;
+        if (stage & TaskShader) flags |= vk::PipelineStageFlagBits::eTaskShaderEXT;
         if (stage & RenderTargetOutput) flags |= vk::PipelineStageFlagBits::eColorAttachmentOutput;
         if (stage & Transfer) flags |= vk::PipelineStageFlagBits::eTransfer;
         if (stage & EarlyFragmentTests) flags |= vk::PipelineStageFlagBits::eEarlyFragmentTests;

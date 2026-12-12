@@ -236,10 +236,15 @@ GPUScene::Details::Details(GPUScene& owner, RHIDevice* device, JobSystem* jobs, 
         rectDesc.dstAS = mRectBLAS.Get();
         cmd->BuildAccelerationStructure({{{rectDesc}}});
 
+        // Each build reads and writes the same scratch range.
+        const RHICommandList::TransitionDesc reuseScratch{
+            .srcAccess = RHIResourceAccessBits::AccelerationStructureWrite,
+            .dstAccess = RHIResourceAccessBits::AccelerationStructureRead |
+                         RHIResourceAccessBits::AccelerationStructureWrite,
+            .srcStage = RHIPipelineStageBits::AccelerationBuild,
+            .dstStage = RHIPipelineStageBits::AccelerationBuild};
         cmd->BeginTransition();
-        cmd->SetBufferTransition(
-            scratch.Get(),
-            {.srcStage = RHIPipelineStageBits::AccelerationBuild, .dstStage = RHIPipelineStageBits::AccelerationBuild});
+        cmd->SetBufferTransition(scratch.Get(), reuseScratch);
         cmd->EndTransition();
 
         diskDesc.scratchBuffer = scratch.Get();
@@ -248,9 +253,7 @@ GPUScene::Details::Details(GPUScene& owner, RHIDevice* device, JobSystem* jobs, 
         cmd->BuildAccelerationStructure({{{diskDesc}}});
 
         cmd->BeginTransition();
-        cmd->SetBufferTransition(
-            scratch.Get(),
-            {.srcStage = RHIPipelineStageBits::AccelerationBuild, .dstStage = RHIPipelineStageBits::AccelerationBuild});
+        cmd->SetBufferTransition(scratch.Get(), reuseScratch);
         cmd->EndTransition();
 
         sphereDesc.scratchBuffer = scratch.Get();

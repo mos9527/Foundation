@@ -22,7 +22,7 @@ namespace Foundation::RHI
         RHIDeviceQueue(RHIDevice const& device) : mDevice(device) {}
 
         virtual void WaitIdle() const = 0;
-        using TimelinePair = Pair<RHIDeviceSemaphore*, size_t>;
+        using TimelinePair = Pair<RHIDeviceSemaphore*, uint64_t>;
         struct SubmitDesc
         {
             // Semaphore(s) and the minimum values to wait on

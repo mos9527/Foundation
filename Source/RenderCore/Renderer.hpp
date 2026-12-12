@@ -108,6 +108,44 @@ namespace Foundation::RenderCore
                 RHITextureDesc, /* RHIAccelerationStructureDesc - not yet. Do we want to do this in RG at all? */
                 RHIBuffer*, RHITexture*, RHIAccelerationStructure*>;
     const size_t kTextureAspectCount = 3; // Color, depth, stencil @ref RHITextureAspectFlag
+    // Queue-local ticks count passes and group-exit transitions. A wait joins the source clock.
+    // Aspnes, "Vector clocks", section 6.2.3
+    // https://cs-www.cs.yale.edu/homes/aspnes/classes/465/notes.pdf#page=84
+    struct QueueClock
+    {
+        uint32_t ticks[2]{};
+
+        void Merge(QueueClock const& other)
+        {
+            for (size_t i = 0; i < 2; ++i)
+                ticks[i] = std::max(ticks[i], other.ticks[i]);
+        }
+    };
+
+    // Wu, "Resource Management with Frame Graph in Messiah", GPU Zen 3
+    // https://www.amazon.com/dp/B0DNXNM14K
+    // Independent mip writers can have different predecessors. Only the common predecessors
+    // of every access are guaranteed to finish before this resource starts.
+    struct ResourceLifetime
+    {
+        QueueClock before{{UINT32_MAX, UINT32_MAX}}, last{};
+
+        void Include(QueueClock const& start, QueueClock const& end)
+        {
+            for (size_t i = 0; i < 2; ++i)
+                before.ticks[i] = std::min(before.ticks[i], start.ticks[i]);
+            last.Merge(end);
+        }
+
+        [[nodiscard]] bool Used() const { return last.ticks[0] || last.ticks[1]; }
+
+        [[nodiscard]] bool EndsBefore(ResourceLifetime const& other) const
+        {
+            return Used() && other.Used() && last.ticks[0] <= other.before.ticks[0] &&
+                last.ticks[1] <= other.before.ticks[1];
+        }
+    };
+
     /**
      * @brief Internal tracking information for a resource in the frame graph.
      */
@@ -120,68 +158,29 @@ namespace Foundation::RenderCore
         uint8_t temporalFramesAgo{0};
         bool hasComputeUsage{false}; // Used in a compute pass?
         bool hasGraphicsUsage{false}; // Used in a graphics pass?
-        /* --- states --- */
-        // (Buffer) Last known state
-        // Transitions here are always global since granularity would be too fine. And seems
-        // like drivers don't really care?
-        // See Also: https://www.reddit.com/r/vulkan/comments/v2mswb/global_memory_barriers_vs_bufferimage_memory/
-        // TODO: Investigate
-        struct PreparedTransition
+        ResourceLifetime lifetime{}; // Logical accesses within this frame, including pre-transitions.
+        // The two queue scopes can contain independent readers. A write must cover both.
+        struct Scope
         {
-            PassHandle consumer{kInvalidHandle};
-            size_t frame{0};
-            int graphicsGroupIndex{-1};
             RHIResourceAccess access{};
             RHIPipelineStage stage{};
+        };
+        struct PhysicalState
+        {
+            Scope queues[2]{};
             RHITextureLayout layout{};
         };
         struct BufferState
         {
-            // Last pass to write at Setup time
-            PassHandle producer{kInvalidHandle};
-            // Last actual writer at Execute time
-            PassHandle lastProducer{kInvalidHandle};
-            size_t lastProducedFrame{0};
-            RHIDeviceQueueType lastOwnerQueue{RHIDeviceQueueType::Undefined};
-            PreparedTransition preparedTransition{};
-            RHIResourceAccess access{};
-            RHIPipelineStage stage{};
-            void reset()
-            {
-                producer = kInvalidHandle;
-                lastOwnerQueue = RHIDeviceQueueType::Undefined;
-                preparedTransition = {};
-                access = {};
-                stage = {};
-            }
+            PassHandle producer{kInvalidHandle}; // Setup only
+            PhysicalState submitted{}; // Last submission touching this physical slot
         } lastBufferState{};
 
-        // (Texture) Per-subresource states
         uint32_t textureLayers{0}, textureMips{0};
-        struct SubresourceState
+        struct SubresourceState : BufferState
         {
             size_t layer{0}, mip{0};
             RHITextureAspectFlagBits aspect{};
-            /* -- states -- */
-            // Last pass to write at Setup time
-            PassHandle producer{kInvalidHandle};
-            // Last actual writer at Execute time
-            PassHandle lastProducer{kInvalidHandle};
-            size_t lastProducedFrame{0};
-            RHIDeviceQueueType lastOwnerQueue{RHIDeviceQueueType::Undefined};
-            PreparedTransition preparedTransition{};
-            RHIResourceAccess access{};
-            RHIPipelineStage stage{};
-            RHITextureLayout layout{};
-            void reset()
-            {
-                producer = kInvalidHandle;
-                lastOwnerQueue = RHIDeviceQueueType::Undefined;
-                preparedTransition = {};
-                access = {};
-                stage = {};
-                layout = {};
-            }
             [[nodiscard]] RHITextureSubresourceRange ToRange() const;
         };
         // [mip...,
@@ -205,15 +204,11 @@ namespace Foundation::RenderCore
                        });
         }
 
-        using AccelerationStructureState = BufferState;
-        // (Acceleration Structure) Last known state
-        AccelerationStructureState lastASState{};
         void ResetStates()
         {
             lastBufferState = {};
-            lastASState = {};
             for (auto& sta : lastSubresourceStates)
-                sta.reset();
+                sta.submitted = {};
         }
         TrackedResource(ResourceHandle handle, StringView name, const ResourceDefinition& resourceDesc,
                         Allocator* alloc);
@@ -329,7 +324,6 @@ namespace Foundation::RenderCore
         Tuple<uint32_t, uint32_t, uint32_t> groupLocalSize{};
         size_t depth{}; // Depth in RG
         size_t ord{}; // Execution order
-        size_t frameExec{}; // Last frame this pass is executed
         /* -- Resources -- */
         Vector<PassHandle> bindPasses; // Referenced, explicit pass execute-before.
         Vector<Tuple<ResourceHandle, RHIResourceAccess, RHIPipelineStage, RHITextureSubresourceRange,
@@ -376,7 +370,7 @@ namespace Foundation::RenderCore
         /* -- Pipeline states (built at PSO setup) -- */
         int groupIndex{}; // executionGroup index
         // All stages used in this pass
-        RHIPipelineStageBits piplineStages{};
+        RHIPipelineStage pipelineStages{};
         // Pipeline states for the entire pass
         RHIDeviceHandle<RHIPipelineState> pso;
         // PSO Creation parameters
@@ -440,27 +434,43 @@ namespace Foundation::RenderCore
             Vector<PassHandle> execution;
             Map<RHIDescriptorType, uint32_t> bindingCounts;
             PassHandle epilogue{kInvalidHandle};
-            // Execution grouped by queue type
-            struct ExecutionGroups
+            // A sentinel resource denotes the dynamically acquired backbuffer.
+            struct Transition
             {
-                const int groupIndex{}; // Index in executionGroups
-                int graphicsGroupIndex{-1}; // Index of all unique graphics groups before this one
-                int computeGroupIndex{-1}; // Index of all unique compute groups before this one
-                const RHIDeviceQueueType queue{};
+                ResourceHandle resource;
+                RHICommandList::TransitionDesc desc;
+                size_t boundary{SIZE_MAX};
+            };
+            using TransitionBatch = Vector<Transition>;
+            Vector<TransitionBatch> passTransitions;
+            struct Boundary
+            {
+                ResourceHandle resource;
+                size_t subresource; // SIZE_MAX for a buffer or acceleration structure
+                TrackedResource::PhysicalState finalState{};
+            };
+            Vector<Boundary> boundaries;
+            struct ExecutionGroup
+            {
+                int groupIndex;
+                RHIDeviceQueueType queue;
                 Vector<PassHandle> passes;
-                // Resources used in this group
-                Vector<ResourceHandle> resources;
-                bool isLastGraphics = false;
-                bool isLastCompute = false;
+                TransitionBatch exitTransitions;
+                uint64_t signalOrdinal{};
+                // Only one other timeline exists. Ordinal zero denotes its previous frame tail.
+                uint64_t waitOrdinal{};
+                RHIPipelineStage stages{};
+                bool acquire{};
+                bool present{};
 
-                ExecutionGroups(int groupIndex, RHIDeviceQueueType queue, Allocator* allocator) :
-                    groupIndex(groupIndex), queue(queue), passes(allocator), resources(allocator)
+                ExecutionGroup(int index, RHIDeviceQueueType queue, Allocator* allocator) :
+                    groupIndex(index), queue(queue), passes(allocator), exitTransitions(allocator)
                 {
                 }
+                [[nodiscard]] size_t QueueIndex() const { return queue == RHIDeviceQueueType::Graphics ? 0 : 1; }
             };
-            Vector<ExecutionGroups> executionGroups;
-            bool executionAnyCompute{false}, executionAnyGraphics{false};
-            int executionNumGraphicsGroups{0}, executionNumComputeGroups{0};
+            Vector<ExecutionGroup> executionGroups;
+            uint64_t groupCounts[2]{};
             void add_edge(const PassHandle u, const PassHandle v, const ResourceHandle hdl)
             {
                 CHECK(u < kMaxRenderPasses && v < kMaxRenderPasses);
@@ -474,7 +484,8 @@ namespace Foundation::RenderCore
             explicit RendererSetup(Allocator* allocator) :
                 graph(allocator), in(allocator), trackedPasses(allocator), trackedResources(allocator),
                 temporalResources(allocator), trackedViews(allocator), trackedSamplers(allocator), activeResources(allocator),
-                descriptorSetWriters(allocator), execution(allocator), bindingCounts(allocator), executionGroups(allocator)
+                descriptorSetWriters(allocator), execution(allocator), bindingCounts(allocator),
+                passTransitions(allocator), boundaries(allocator), executionGroups(allocator)
             {
             }
         };
@@ -544,6 +555,8 @@ namespace Foundation::RenderCore
                                                        RHITextureViewDesc const& desc) const;
         // PostSetup
         void CullPasses(PassHandle epilogue) const;
+        void CompileSynchronization();
+        void AnalyzeLifetimes();
         void BuildPipelineState(PassHandle pass);
         Core::JobBarrier BuildPipelineStateAll();
         void FinalizeResources();
@@ -553,9 +566,9 @@ namespace Foundation::RenderCore
         // Temporary allocator for execution
         // This is reset every frame, and only guaranteed to be valid during Execute state.
         AllocatorStack mExecuteAlloc;
-        // Temporary storage for submits calls
-        // This is reset every frame, and only guaranteed to be valid during Execute state.
-        Vector<Pair<RHIDeviceQueueType, RHIDeviceQueue::SubmitDesc>>* mExecuteSubmits;
+        // The renderer owns the submitted states. Workers only read them until EndExecute joins.
+        Span<TrackedResource::PhysicalState*> mBoundaryStates;
+        Span<Span<RHICommandList*>> mGroupCommands;
         // Thread pool for concurrent command list recording
         ThreadPool mExecuteThreadPool;
         struct ExecutePerThreadCommandLists
@@ -578,56 +591,13 @@ namespace Foundation::RenderCore
          * @return A command list allocated from the appropriate pool only used for the specified thread_id (dense)
          */
         RHICommandList* ExecuteAllocateCommandList(RHIDeviceQueueType queue, int thread_id = -1);
-        /**
-         * @brief Helper to get the queue index of a queue type
-         */
-        [[nodiscard]] uint32_t ExecuteGetQueueFamily(RHIDeviceQueueType queue) const
-        {
-            switch (queue)
-            {
-            case RHIDeviceQueueType::Undefined:
-                return kCommandQueueTransferIgnored;
-            case RHIDeviceQueueType::Graphics:
-                return mGraphicsQueue->GetVkQueueFamily();
-            case RHIDeviceQueueType::Compute:
-                return mComputeQueue->GetVkQueueFamily();
-            default:
-                CHECK_MSG(false, "Unhandled queue type");
-                return kCommandQueueTransferIgnored;
-            }
-        }
-        using ExecuteBarrierList =
-            Vector<Pair<Variant<RHIBuffer*, RHITexture*, RHIAccelerationStructure*>, RHICommandList::TransitionDesc>>;
-        using ExecuteBarrierPCmdOrPBarrierList = Variant<RHICommandList*, ExecuteBarrierList*>;
-        void ExecuteBarrierSubresourceState(PassHandle pass, RHITexture* res, TrackedResource::SubresourceState& sta,
-                                            RHIResourceAccess access, RHIPipelineStage stage, RHITextureLayout layout,
-                                            ExecuteBarrierPCmdOrPBarrierList cmd) const;
-        /**
-         * @brief Executes barriers for a subresource range of a texture
-         */
-        void ExecuteBarrierSubresource(PassHandle pass, TrackedResource& res, RHITextureSubresourceRange const& range,
-                                       RHIResourceAccess access, RHIPipelineStage stage, RHITextureLayout layout,
-                                       ExecuteBarrierPCmdOrPBarrierList cmd);
-        /**
-         * @brief Executes barriers for a whole buffer
-         */
-        void ExecuteBarrierBuffer(PassHandle pass, TrackedResource& res, RHIResourceAccess access,
-                                  RHIPipelineStage stage, ExecuteBarrierPCmdOrPBarrierList cmd);
-        /**
-         * @brief Executes barriers for an acceleration structure
-         */
-        void ExecuteBarrierAccelerationStructure(PassHandle pass, TrackedResource& res, RHIResourceAccess access,
-                                                 RHIPipelineStage stage, ExecuteBarrierPCmdOrPBarrierList cmd);
+        void RecordTransitions(RHICommandList* cmd, size_t queue, const RendererSetup::TransitionBatch& batch) const;
         [[nodiscard]] ResourceHandle ResolveResourceHandle(ResourceHandle handle, uint64_t frame) const;
         [[nodiscard]] Variant<RHIBuffer*, RHITexture*, RHIAccelerationStructure*>
         DerefPhysicalResource(ResourceHandle handle) const;
         [[nodiscard]] Variant<RHIBuffer*, RHITexture*, RHIAccelerationStructure*>
         DerefResourceAtFrame(ResourceHandle handle, uint64_t frame) const;
         [[nodiscard]] RHITextureView* DerefTextureViewAtFrame(ResourceHandle handle, uint64_t frame) const;
-        /**
-         * @brief Executes all barriers for a pass
-         */
-        void ExecuteBarriers(TrackedPass& pass, ExecuteBarrierPCmdOrPBarrierList cmd);
         /**
          * @brief Waits for the GPU fences of the sync slot about to be reused.
          *        Internal. Called by @ref BeginExecute.
@@ -650,7 +620,7 @@ namespace Foundation::RenderCore
          *
          * @param swapImageIndex Image index from @ref RHISwapchain::GetNextImage. Ignored when headless.
          * @param imageAcquire   Binary semaphore signaled by @ref RHISwapchain::GetNextImage. May be
-         *                       null (headless); stored and waited on by the last graphics submit.
+         *                       null when headless. The first submit using the image waits on it.
          *
          * @note This is the private core; the public entry points are @ref BeginExecute() (headless)
          *       and @ref BeginExecute(Presenter*) (present loop).
@@ -808,7 +778,7 @@ namespace Foundation::RenderCore
          * @brief Declares an inter-pass dependency, where the *other* pass should execute-before the current pass.
          * @note  This is especially useful with passes without in-graph resource dependency, or the transitions are
          *        difficult to track within the Renderer.
-         *        The ordering is enforced on recording, and on device execution.
+         *        The GPU observes this dependency. CPU recording jobs can still run concurrently.
          */
         void BindPass(PassHandle pass, PassHandle other);
         /// Submit an independent producer of downstream work first, allowing the two queues to overlap.
@@ -1426,8 +1396,8 @@ namespace Foundation::RenderCore
          * @brief Executes all passes in the render graph for one frame.
          *
          * This includes recording command lists and submitting them to the appropriate queues.
-         * When a swapchain is bound, the last submit waits on the acquire semaphore and signals
-         * the render-complete semaphore; the caller must Present afterward.
+         * The first submit using a swapchain image waits for acquisition. The last graphics submit
+         * signals the render-complete semaphore for the caller to present.
          *
          * @note This is asynchronously executed - the function will return
          *       once all passes have been *scheduled* for recording.
@@ -1458,6 +1428,8 @@ namespace Foundation::RenderCore
             size_t depth{};
             size_t ord{};
             int groupIndex{};
+            uint64_t signalOrdinal{};
+            uint64_t waitOrdinal{}; // Zero means no same-frame wait on the other queue.
         };
         struct DebugGraphEdge
         {
