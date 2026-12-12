@@ -185,6 +185,19 @@ namespace Foundation::RenderCore
         bool persistent{}; // In-place history or exported to a consumer outside this graph.
         bool readsInitialContents{};
         bool aliasesMemory{};
+        // Final binding after allocation fallbacks. A history owner is a logical slot:
+        // its borrowers rotate with it. Imported and inactive resources have no placement.
+        struct Placement
+        {
+            ResourceHandle owner{kInvalidHandle};
+            uint64_t offset{}, bytes{};
+
+            [[nodiscard]] bool OverlapsBytes(Placement const& other) const
+            {
+                return owner != kInvalidHandle && owner == other.owner && bytes && other.bytes &&
+                    offset < other.offset + other.bytes && other.offset < offset + bytes;
+            }
+        } placement;
         RHIPipelineStage stages[2]{};
         // The two queue scopes can contain independent readers. A write must cover both.
         struct Scope

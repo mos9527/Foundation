@@ -28,6 +28,7 @@ Why is the controller on the board? Its `marble` field points to a different nod
 | Play a fox, follow a firefly and light three lanterns with timed input | [Fox Stage — Lantern Trail](Examples/FoxStage/README.md) |
 | Drive a third-person camera and jump between lanterns | [Firefly Hollow](Examples/FoxStage/README.md#firefly-hollow) |
 | Bind a take, blend clips, place an IK target or cue a sequence | [Animation and IK](Animation.md) |
+| Find which passes use a resource or reuse its memory | [Inspect the render graph](#inspect-the-render-graph) |
 | Make a reusable component with a searchable object field and Undo | [Building an Editor package](Packages.md) |
 | Look up a callback, type or return value | [Lua reference](Lua.md) |
 
@@ -40,6 +41,14 @@ Why is the controller on the board? Its `marble` field points to a different nod
 | Inspect the current selection or try a small edit | Editor Console | **Window → Console** |
 
 A project behaviour and an Editor package can both call `require("foundation")`. Each host supplies its own module. A gameplay body handle belongs to a Play session. An Editor object handle belongs to one callback.
+
+## Inspect the render graph
+
+Focus a camera view and open **Window → Profiler**.
+
+1. In **Lifetimes**, each column represents one pass in compiled order. Hover a pass for its name, GPU time and queue waits. Click it to list the resources it accesses. Teal marks reads, amber marks writes and split marks show both. Darker extensions show where history is held across a frame boundary.
+2. In **Aliasing**, each map represents one shared allocation. Pass order runs across the map and byte offsets increase downward. Click a resource to highlight its passes and the other resources that use overlapping bytes. Hover for the exact offset and size. Filtering keeps the whole matching allocation visible. History and its borrowers are grouped by logical slot as the physical backing rotates.
+3. In **GPU time**, expand **Overlap lanes** to compare measured durations and concurrency. Hover a pass for its timing distribution. **Pause** freezes the samples. The first two views work even before timestamps arrive.
 
 ## If the first run stalls
 

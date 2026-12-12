@@ -24,7 +24,7 @@ add_executable(SceneCooker SceneCooker.cpp)
 target_link_libraries(SceneCooker PRIVATE Foundation_SceneDocument)
 add_executable(Editor WIN32
     Main.cpp Animator.cpp Behaviour.cpp Gameplay.cpp PlayAudio.cpp DocumentEditor.cpp PlaySession.cpp EditorPlay.cpp ScriptPackage.cpp ImmediateUI.cpp TimelineView.cpp TimelineEvaluator.cpp ScriptScene.cpp ScriptUI.cpp AssetLoad.cpp AssetsPanel.cpp View.cpp Workspace.cpp Hierarchy.cpp Timeline.cpp Inspector.cpp Analysis.cpp
-    Style.cpp Shading.cpp Console.cpp Diagnostics.cpp SceneIcons.cpp LightGizmos.cpp ProbeGizmos.cpp Navigation.cpp RenderImage.cpp Probes.cpp
+    Style.cpp Shading.cpp Console.cpp Diagnostics.cpp Profiler.cpp SceneIcons.cpp LightGizmos.cpp ProbeGizmos.cpp Navigation.cpp RenderImage.cpp Probes.cpp
     MaterialPresets.cpp Primitives.cpp Progress.cpp
     "${imguizmo_SOURCE_DIR}/ImGuizmo.cpp"
 )

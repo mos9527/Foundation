@@ -97,6 +97,7 @@ namespace Editor
         CancelPick();
         pressedGizmoNode = -1;
         graphCanvas = {};
+        profileLayout = {};
         profile.clear();
         historyCount = historyIndex = 0;
         frameGPU = frameCPU = 0;
@@ -485,6 +486,7 @@ namespace Editor
         publishImage();
         r->DbgGetGraph(passes, edges);
         graphCanvas.Layout(passes, edges);
+        profileLayout.Build(*r, passes);
         r->DbgGetMemoryStatistics(memory);
     }
     Postprocess::UberSettings CameraSettings::DisplaySettings() const

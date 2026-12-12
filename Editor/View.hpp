@@ -172,6 +172,32 @@ namespace Editor
             float zoom{1};
             ImVec2 pan{};
         } graphCanvas;
+        struct ProfileLayout
+        {
+            struct Use
+            {
+                size_t ord;
+                RHIResourceAccess access;
+            };
+            struct Track
+            {
+                Vector<Use> uses{GLOBAL_ALLOC};
+                String sizeLabel;
+                // Half-open interval in pass order, including any reserved history tail or head.
+                size_t begin{}, end{};
+                Vector<ResourceHandle> occupants{GLOBAL_ALLOC}; // Only populated on allocation owners.
+            };
+            Vector<PassHandle> order{GLOBAL_ALLOC};
+            Vector<Track> tracks{GLOBAL_ALLOC}; // Indexed by logical resource handle.
+            Vector<ResourceHandle> resources{GLOBAL_ALLOC}, sharedBlocks{GLOBAL_ALLOC};
+            PassHandle selectedPass{kInvalidHandle};
+            ResourceHandle selectedResource{kInvalidHandle};
+            bool hasCompute{};
+            void Build(Renderer& graph, Span<const Renderer::DebugGraphNode> passes);
+        } profileLayout;
+        enum class ProfileMode { Lifetimes, Aliasing, Timing } profileMode{};
+        ImGuiTextFilter resourceFilter;
+        float profileZoom{1};
         struct PassTiming
         {
             float start{}, end{};

@@ -296,9 +296,11 @@ namespace Foundation::RenderCore
             };
             resource.desc.VisitDefault([&](RHIBufferDesc const& d) { create(d); },
                                        [&](RHITextureDesc const& d) { create(d); });
-            return DerefPhysicalResource(h).Visit([](RHIBuffer* b) { return b->GetAllocationSize(); },
-                                                  [](RHITexture* t) { return t->GetAllocationSize(); },
-                                                  [](RHIAccelerationStructure*) -> size_t { return 0; });
+            const auto bytes = DerefPhysicalResource(h).Visit([](RHIBuffer* b) { return b->GetAllocationSize(); },
+                                                             [](RHITexture* t) { return t->GetAllocationSize(); },
+                                                             [](RHIAccelerationStructure*) -> size_t { return 0; });
+            resource.placement = {h, 0, bytes};
+            return bytes;
         };
 
         // A Previous() read must have a producer for the same subresource in Current().
@@ -462,6 +464,7 @@ namespace Foundation::RenderCore
                 }
                 if (success)
                 {
+                    tracked[handle].placement = {owner.handle, start, items[i].memory.size};
                     ++stats.sharedObjects;
                     stats.nonzeroOffsets += start != 0;
                     continue;

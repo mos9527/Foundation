@@ -952,7 +952,23 @@ namespace ProbeExample
             r->EndSetup();
 
             auto const& stats = r->GetTransientMemoryStats();
-            CHECK(!r->GetTrackedResources()[output].aliasesMemory);
+            const auto tracked = r->GetTrackedResources();
+            CHECK(!tracked[output].aliasesMemory && tracked[output].placement.owner == output);
+            Vector<Renderer::MemoryStat> allocations(GLOBAL_ALLOC);
+            r->DbgGetMemoryStatistics(allocations);
+            uint64_t allocated = 0;
+            for (auto const& allocation : allocations)
+                allocated += allocation.bytes;
+            CHECK(allocated == stats.allocatedBytes);
+            for (auto const& resource : tracked)
+            {
+                auto const& range = resource.placement;
+                CHECK(range.owner < tracked.size() && range.bytes);
+                auto const& backing = tracked[range.owner].placement;
+                CHECK(backing.owner == range.owner && !backing.offset && range.offset + range.bytes <= backing.bytes);
+                if (mode == Independent)
+                    CHECK(range.owner == resource.handle);
+            }
             const auto large = ctx.device->GetMemoryRequirements(whole);
             const auto small = ctx.device->GetMemoryRequirements(part);
             if (!large.dedicated && !small.dedicated && large.alignment && small.alignment &&
@@ -968,6 +984,14 @@ namespace ProbeExample
                                                 : stats.offsetBytes));
                 CHECK(stats.nonzeroOffsets == size_t(mode == Auto || mode == Offset));
                 CHECK(!stats.fallbacks);
+                auto const& a = tracked[left].placement;
+                auto const& b = tracked[right].placement;
+                CHECK(!a.OverlapsBytes(b));
+                if (mode == Auto || mode == Offset)
+                {
+                    CHECK(a.owner == first && b.owner == first && a.offset == 0 && b.offset == half);
+                    CHECK(a.OverlapsBytes(tracked[first].placement) && b.OverlapsBytes(tracked[joined].placement));
+                }
             }
             // Two frames can be in flight. The third reuses the first command and fence slot.
             CHECK(r->GetFrameSwaps() == 2);
@@ -1070,6 +1094,10 @@ namespace ProbeExample
             CHECK(stats.rotatingAliases == 2 && !stats.fallbacks);
             CHECK(stats.allocatedBytes + requirements.size == stats.exclusiveHistoryBytes);
             CHECK(r->GetTrackedResources()[early].Alternates() && r->GetTrackedResources()[late].Alternates());
+            const auto tracked = r->GetTrackedResources();
+            CHECK(tracked[early].placement.owner == history.Current());
+            CHECK(tracked[late].placement.owner == history.Previous());
+            CHECK(!tracked[early].placement.OverlapsBytes(tracked[late].placement));
         }
         for (uint32_t i = 0; i < frames; ++i)
         {

@@ -1787,37 +1787,14 @@ void Renderer::DbgGetMemoryStatistics(Vector<MemoryStat>& outStats) const
     if (!mSetup || !mResources)
         return;
 
-    for (auto const& entry : mSetup->activeResources)
+    for (auto handle : mSetup->activeResources | std::views::keys)
     {
-        ResourceHandle handle = entry.first;
-        if (handle >= mSetup->trackedResources.size() || handle >= mResources->resources.size())
-            continue;
-
         auto const& tracked = mSetup->trackedResources[handle];
-        // Keep this renderer-owned so the render graph total does not double-count imported GPUScene/backbuffer
-        // resources.
-        const bool isBuffer = tracked.desc.GetIf<RHIBufferDesc>() != nullptr;
-        const bool isTexture = tracked.desc.GetIf<RHITextureDesc>() != nullptr;
-        const bool owned = isBuffer || isTexture;
-        if (!owned)
+        // Each backing is counted once, including both slots of a rotating history.
+        if (tracked.placement.owner != handle || !tracked.placement.bytes)
             continue;
-
-        size_t bytes = mResources->resources[handle].Visit(
-            [](RHIBuffer* buffer) -> size_t { return buffer ? buffer->GetAllocationSize() : 0; },
-            [](RHIDeviceScopedHandle<RHIBuffer> const& buffer) -> size_t
-            {
-                RHIBuffer* ptr = buffer.Get();
-                return ptr ? ptr->GetAllocationSize() : 0;
-            },
-            [](RHITexture* texture) -> size_t { return texture ? texture->GetAllocationSize() : 0; },
-            [](RHIDeviceScopedHandle<RHITexture> const& texture) -> size_t
-            {
-                RHITexture* ptr = texture.Get();
-                return ptr ? ptr->GetAllocationSize() : 0;
-            },
-            [](RHIAccelerationStructure*) -> size_t { return 0; });
-        if (bytes != 0)
-            outStats.push_back({Format("{} ({})", tracked.name, isTexture ? "Texture" : "Buffer"), bytes});
+        const char* type = tracked.desc.GetIf<RHITextureDesc>() ? "Texture" : "Buffer";
+        outStats.push_back({Format("{} ({})", tracked.name, type), size_t(tracked.placement.bytes)});
     }
 }
 
