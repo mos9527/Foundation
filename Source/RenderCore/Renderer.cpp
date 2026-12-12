@@ -189,7 +189,9 @@ Renderer::DerefPhysicalResource(ResourceHandle handle) const
 Variant<RHIBuffer*, RHITexture*, RHIAccelerationStructure*>
 Renderer::DerefResourceAtFrame(ResourceHandle handle, uint64_t frame) const
 {
-    return DerefPhysicalResource(ResolveResourceHandle(handle, frame));
+    const auto physical = ResolveResourceHandle(handle, frame);
+    const auto alternate = mSetup->trackedResources[handle].alternatePhysical;
+    return DerefPhysicalResource((frame & 1u) && alternate != kInvalidHandle ? alternate : physical);
 }
 
 RHITextureView* Renderer::DerefTextureViewAtFrame(ResourceHandle handle, uint64_t frame) const
@@ -1190,9 +1192,11 @@ void Renderer::RecordTransitions(RHICommandList* cmd, size_t queue, const Render
         auto desc = transition.desc;
         if (transition.boundary != SIZE_MAX)
         {
-            // A different object may have occupied these bytes since the last execution.
-            const bool alias = transition.resource != kInvalidHandle &&
-                               mSetup->trackedResources[transition.resource].aliasesMemory;
+            // Previous() inherits the submitted state of the last Current() write.
+            // Scratch and a new Current() may follow a different object in the same bytes.
+            auto const* resource =
+                transition.resource == kInvalidHandle ? nullptr : &mSetup->trackedResources[transition.resource];
+            const bool alias = resource && resource->aliasesMemory && !resource->temporalFramesAgo;
             if (alias && !desc.srcImgRange.layer.aspect)
                 continue; // The global handoff covers the incoming buffer.
             const TrackedResource::PhysicalState empty{};
@@ -1359,7 +1363,7 @@ void Renderer::BuildPipelineState(PassHandle pass)
         [&](auto const& binding)
         {
             auto handle = std::get<0>(binding);
-            return mSetup->trackedResources[handle].temporalFamily != kInvalidHandle;
+            return mSetup->trackedResources[handle].Alternates();
         });
     hasTemporalBindings |= Ranges::any_of(
         tracked.textureBindings,
@@ -1367,7 +1371,7 @@ void Renderer::BuildPipelineState(PassHandle pass)
         {
             auto view = std::get<0>(binding);
             auto resource = mSetup->trackedViews[view].first;
-            return mSetup->trackedResources[resource].temporalFamily != kInvalidHandle;
+            return mSetup->trackedResources[resource].Alternates();
         });
     // ...for Samplers
     for (auto& [sampler_handle, binding] : tracked.samplers)
@@ -1757,7 +1761,7 @@ void Renderer::FinalizeResources()
         auto [rhdl, desc] = mSetup->trackedViews[hdl];
         auto& views = mResources->views[hdl];
         auto const& tracked = mSetup->trackedResources[rhdl];
-        views.temporal = tracked.temporalFamily != kInvalidHandle;
+        views.temporal = tracked.Alternates();
         auto* first = DerefResourceAtFrame(rhdl, 0).Get<RHITexture*>();
         views.slots[0] = first->CreateTextureView(desc);
         if (views.temporal)
@@ -1891,6 +1895,14 @@ void Renderer::SetSwapchain(RHIDeviceHandle<RHISwapchain> swapchain)
             rt_res = backbuffer;
             mSetup->trackedResources[mSwaps[i].backbuffer].ResetStates();
         }
+    }
+    // Restarting at even parity can make an overwritten slot the first Previous().
+    // Its history is invalid and its old layout may belong to a scratch image.
+    for (auto& family : mSetup->temporalResources)
+    {
+        family.invalidatedFrame = 0;
+        for (auto h : family.slots)
+            mSetup->trackedResources[h].ResetStates();
     }
     // Reset semaphores index and swapchain frame count
     mFrameSwapped = mCurrentSwap = mCurrentSync = 0;

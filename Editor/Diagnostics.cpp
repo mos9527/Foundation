@@ -493,8 +493,12 @@ namespace Editor
                             saved / mib, stats.logicalBytes ? 100.0 * saved / stats.logicalBytes : 0.0);
                 ImGui::TextDisabled("Estimates in MiB    Independent %.1f    Zero offset %.1f    Packed %.1f",
                                     stats.logicalBytes / mib, stats.zeroOffsetBytes / mib, stats.offsetBytes / mib);
-                ImGui::TextDisabled("%zu aliases    %zu at nonzero offsets    %zu fallbacks",
-                                    stats.sharedObjects, stats.nonzeroOffsets, stats.fallbacks);
+                ImGui::TextDisabled("%zu aliases    %zu at nonzero offsets    %zu fallbacks", stats.sharedObjects,
+                                    stats.nonzeroOffsets, stats.fallbacks);
+                if (stats.rotatingAliases)
+                    ImGui::TextDisabled("History reuse    %zu alternating resources    %.1f MiB saved",
+                                        stats.rotatingAliases,
+                                        (double(stats.exclusiveHistoryBytes) - stats.allocatedBytes) / mib);
                 size_t totalBytes = DrawMemoryStatsTable("##RenderGraphMemoryTable", v.memory);
                 ImGui::Text("Renderer-Owned Total: %.1f MiB", totalBytes / static_cast<float>(1 << 20u));
             }

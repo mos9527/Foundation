@@ -42,7 +42,7 @@ namespace Foundation::RenderCore
             return mCurrent != kInvalidHandle && mPrevious != kInvalidHandle;
         }
     };
-    // Auto picks the smaller validated plan, preferring zero offsets on a tie.
+    // Auto minimizes planned bytes. Ties favor exclusive history, then zero offsets.
     enum class TransientMemoryMode { Independent, ZeroOffset, Offset, Auto };
 
     struct TransientMemoryStats
@@ -50,7 +50,8 @@ namespace Foundation::RenderCore
         // All graph-owned allocations, including exclusive resources. Imported storage is excluded.
         // The first three counters are estimates. allocatedBytes counts actual backing once.
         uint64_t logicalBytes{}, zeroOffsetBytes{}, offsetBytes{}, allocatedBytes{};
-        size_t sharedObjects{}, nonzeroOffsets{}, fallbacks{};
+        uint64_t exclusiveHistoryBytes{}; // Same placement mode with both history slots reserved.
+        size_t sharedObjects{}, nonzeroOffsets{}, rotatingAliases{}, fallbacks{};
     };
 
     /**
@@ -98,6 +99,8 @@ namespace Foundation::RenderCore
         TransientMemoryMode transientMemory{TransientMemoryMode::Auto};
         /// Command and fence slots without a swapchain. The caller must protect CPU updates to in-flight data.
         uint32_t headlessFramesInFlight{1};
+        /// Allow frame-local scratch to use idle portions of double-buffered histories.
+        bool aliasTemporal{true};
     };
     /* -- Constants -- */
     // Maximum number of render passes per frame
@@ -170,6 +173,12 @@ namespace Foundation::RenderCore
         ResourceDefinition desc;
         ResourceHandle temporalFamily{kInvalidHandle};
         uint8_t temporalFramesAgo{0};
+        // Scratch borrowed from a history slot has two bindings but no history of its own.
+        ResourceHandle alternatePhysical{kInvalidHandle};
+        [[nodiscard]] bool Alternates() const
+        {
+            return temporalFamily != kInvalidHandle || alternatePhysical != kInvalidHandle;
+        }
         bool hasComputeUsage{false}; // Used in a compute pass?
         bool hasGraphicsUsage{false}; // Used in a graphics pass?
         ResourceLifetime lifetime{}; // Logical accesses within this frame, including pre-transitions.
@@ -787,7 +796,9 @@ namespace Foundation::RenderCore
          * @brief Creates a double-buffered resource with frame-relative handles.
          *
          * Current() resolves to the resource written this frame and Previous() resolves to
-         * the resource written one frame earlier.
+         * the resource written one frame earlier. Initialize every subresource that
+         * Previous() reads. The graph may lend the slot to scratch before the first
+         * Current() write or after the final Previous() read.
          */
         template <typename T>
         [[nodiscard]] TemporalResourceHandle CreateTemporalResource(StringView name, T const& desc)
@@ -1165,6 +1176,7 @@ namespace Foundation::RenderCore
          * Bind...() or Declare...() in the pass *may* be allowed, but the behaviour is undefined as
          * the transitions will then not be tracked.
          *
+         * @note Resolve per frame. A frame-local handle can alternate between two objects.
          * @note This returns a rvalue @ref Variant - do not use a reference to the return value!
          */
         [[nodiscard]] Variant<RHIBuffer*, RHITexture*, RHIAccelerationStructure*>

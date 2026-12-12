@@ -136,7 +136,7 @@ namespace ProbeExample
         bool headless = !window;
         bool reference = args["reference"];
         auto capture = args.params().find("capture");
-        RendererDesc rendererDesc{.asyncCompute = !args["no-async"]};
+        RendererDesc rendererDesc{.asyncCompute = !args["no-async"], .aliasTemporal = !args["exclusive-history"]};
         std::string memory;
         args("memory", "auto") >> memory;
         if (memory == "independent")
@@ -147,7 +147,7 @@ namespace ProbeExample
             rendererDesc.transientMemory = TransientMemoryMode::Offset;
         else
             CHECK_MSG(memory == "auto", "Expected --memory=independent, zero, offset or auto");
-        if (args["no-async"] || memory != "auto")
+        if (!rendererDesc.asyncCompute || !rendererDesc.aliasTemporal || memory != "auto")
             Examples_ResetRenderer(ctx, rendererDesc);
         uint32_t width = 800, frames = 1;
         args("width", 800) >> width;
@@ -246,11 +246,13 @@ namespace ProbeExample
                     auto const& s = r->GetTransientMemoryStats();
                     std::fprintf(stderr,
                         "Frame graph %ux%u mode=%s independent=%zu zero=%zu offset=%zu allocated=%zu aliases=%zu "
-                        "nonzero=%zu fallback=%zu vmaBefore=%zu vmaAfter=%zu blocksBefore=%zu blocksAfter=%zu "
+                        "nonzero=%zu fallback=%zu exclusiveHistory=%zu rotating=%zu "
+                        "vmaBefore=%zu vmaAfter=%zu blocksBefore=%zu blocksAfter=%zu "
                         "localBefore=%zu localAfter=%zu localBlocksBefore=%zu localBlocksAfter=%zu\n",
                         cfg.renderExtent.x, cfg.renderExtent.y, memory.c_str(), size_t(s.logicalBytes),
                         size_t(s.zeroOffsetBytes), size_t(s.offsetBytes), size_t(s.allocatedBytes), s.sharedObjects,
-                        s.nonzeroOffsets, s.fallbacks, before.bytes, after.bytes, before.blocks, after.blocks,
+                        s.nonzeroOffsets, s.fallbacks, size_t(s.exclusiveHistoryBytes), s.rotatingAliases,
+                        before.bytes, after.bytes, before.blocks, after.blocks,
                         before.localBytes, after.localBytes, before.localBlocks, after.localBlocks);
                 }
                 input.wantResizeOrRebuild = false;

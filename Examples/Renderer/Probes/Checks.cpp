@@ -979,11 +979,178 @@ namespace ProbeExample
         std::fprintf(stderr, "Frame graph aliasing checks passed\n");
     }
 
+    // One slot cycles through early scratch, Current, Previous next frame, then late scratch.
+    // Using three fence slots also catches selecting bindings by sync index instead of frame parity.
+    template <typename Desc>
+    static void CheckTemporalAliasing(ExampleVulkanContext& ctx, Desc desc, bool async)
+    {
+        using enum RHIDeviceQueueType;
+        constexpr bool image = std::is_same_v<Desc, RHITextureDesc>;
+        constexpr uint32_t frames = 8;
+        Examples_ResetRenderer(ctx, {.asyncCompute = async, .headlessFramesInFlight = 3});
+        auto* r = ctx.renderer.get();
+        r->BeginSetup();
+        auto history = r->CreateTemporalResource("Ping-pong history", desc);
+        ResourceHandle early = r->CreateResource("Early scratch", desc);
+        ResourceHandle late = r->CreateResource("Late scratch", desc);
+        auto output = r->CreateResource("Ping-pong readback",
+                                        RHIBufferDesc{.resource = {.heap = RHIDeviceHeapType::Readback,
+                                                                   .hostAccess = RHIResourceHostAccess::ReadWrite,
+                                                                   .coherent = true},
+                                                      .usage = RHIBufferUsageBits::TransferDestination,
+                                                      .size = frames * 12});
+        auto range = RHITextureSubresourceRange::Create();
+        auto write = [&](RHIDeviceQueueType queue, ResourceHandle h, uint32_t base, PassHandle after)
+        {
+            return r->CreatePass(
+                "Write slot", queue, 0,
+                [=](PassHandle p, Renderer* g)
+                {
+                    if (after != kInvalidHandle)
+                        g->BindPass(p, after);
+                    if constexpr (image)
+                        g->BindTextureCopyDst(p, h, range);
+                    else
+                        g->BindBufferCopyDst(p, h);
+                },
+                [=](PassHandle, Renderer* g, RHICommandList* cmd)
+                {
+                    auto value = base + uint32_t(g->GetFrame());
+                    if constexpr (image)
+                        cmd->ClearColorImage(g->DerefResource(h).Get<RHITexture*>(), RHITextureLayout::TransferDst,
+                                             {value / 255.f, 0, 0, 1}, range);
+                    else
+                        cmd->FillBuffer(g->DerefResource(h).Get<RHIBuffer*>(), value);
+                });
+        };
+        auto read = [&](ResourceHandle h, uint32_t word, PassHandle after)
+        {
+            return r->CreatePass(
+                "Read slot", Graphics, 0,
+                [=](PassHandle p, Renderer* g)
+                {
+                    g->BindPass(p, after);
+                    if constexpr (image)
+                        g->BindTextureCopySrc(p, h, range);
+                    else
+                        g->BindBufferCopySrc(p, h);
+                    g->BindBufferCopyDst(p, output);
+                },
+                [=](PassHandle, Renderer* g, RHICommandList* cmd)
+                {
+                    if (h == history.Previous() && !g->IsPreviousValid(history))
+                        return;
+                    auto* dst = g->DerefResource(output).Get<RHIBuffer*>();
+                    const uint32_t offset = 12 * uint32_t(g->GetFrame()) + word * 4;
+                    if constexpr (image)
+                        cmd->CopyImageToBuffer(
+                            g->DerefResource(h).Get<RHITexture*>(), RHITextureLayout::TransferSrc, dst,
+                            {{{.dstBufferOffset = offset, .srcLayer = range.layer, .extent = {1, 1, 1}}}});
+                    else
+                        cmd->CopyBuffer(g->DerefResource(h).Get<RHIBuffer*>(), dst,
+                                        {{{.dstOffset = offset, .size = 4}}});
+                });
+        };
+        auto first = write(Graphics, early, 10, kInvalidHandle);
+        auto before = read(early, 0, first);
+        auto prior = read(history.Previous(), 1, before);
+        auto current = write(Compute, history.Current(), 70, prior);
+        auto last = write(Compute, late, 130, current);
+        read(late, 2, last);
+        r->EndSetup();
+
+        desc.resource.isAlias = true;
+        auto requirements = ctx.device->GetMemoryRequirements(desc);
+        auto const& stats = r->GetTransientMemoryStats();
+        if (!requirements.dedicated)
+        {
+            CHECK(stats.rotatingAliases == 2 && !stats.fallbacks);
+            CHECK(stats.allocatedBytes + requirements.size == stats.exclusiveHistoryBytes);
+            CHECK(r->GetTrackedResources()[early].Alternates() && r->GetTrackedResources()[late].Alternates());
+        }
+        for (uint32_t i = 0; i < frames; ++i)
+        {
+            if (i == 3)
+                r->InvalidateTemporalResource(history);
+            CHECK(r->IsPreviousValid(history) == (i != 0 && i != 3));
+            Examples_NewFrame(r);
+        }
+        r->WaitForFrame();
+        auto* values = r->DerefResource(output).Get<RHIBuffer*>()->Map<uint32_t>();
+        for (uint32_t i = 0; i < frames; ++i)
+        {
+            auto expected = [](uint32_t value) { return image ? (0xff000000u | value) : value; };
+            CHECK(values[3 * i] == expected(10 + i));
+            if (i != 0 && i != 3)
+                CHECK(values[3 * i + 1] == expected(70 + i - 1));
+            CHECK(values[3 * i + 2] == expected(130 + i));
+        }
+    }
+
+    // Setup-only graphs. Submission order supplies no cross-queue edge and a writer
+    // of one mip cannot initialize another mip of the same history.
+    static void CheckTemporalExclusions(ExampleVulkanContext& ctx)
+    {
+        using enum RHIDeviceQueueType;
+        for (bool missingMip : {false, true})
+        {
+            Examples_ResetRenderer(ctx);
+            auto* r = ctx.renderer.get();
+            if (!missingMip && !r->IsAsyncComputeEnabled())
+                continue;
+            r->BeginSetup();
+            const RHITextureDesc desc{.usage = RHITextureUsageBits::TransferSource |
+                                          RHITextureUsageBits::TransferDestination,
+                                      .extent = {64, 64, 1},
+                                      .format = RHIResourceFormat::R8G8B8A8Unorm,
+                                      .mipLevels = 2};
+            auto history = r->CreateTemporalResource("History", desc);
+            auto scratch = r->CreateResource("Scratch", desc);
+            auto mip0 = RHITextureSubresourceRange::Create();
+            auto mip1 = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Color, 1);
+            auto first = r->CreatePass(
+                "Scratch", Graphics, 0, [=](PassHandle p, Renderer* g) { g->BindTextureCopyDst(p, scratch, mip0); },
+                FRecordDefault{});
+            r->CreatePass(
+                "Update history", Compute, 0,
+                [=](PassHandle p, Renderer* g)
+                {
+                    if (missingMip)
+                        g->BindPass(p, first);
+                    else
+                        g->OrderPassSubmission(p, first);
+                    g->BindTextureCopySrc(p, history.Previous(), missingMip ? mip1 : mip0);
+                    g->BindTextureCopyDst(p, history.Current(), mip0);
+                },
+                FRecordDefault{});
+            r->EndSetup();
+            auto tracked = r->GetTrackedResources();
+            CHECK(tracked[scratch].lifetime.EndsBefore(tracked[history.Current()].lifetime) == missingMip);
+            CHECK(!tracked[scratch].aliasesMemory && !r->GetTransientMemoryStats().rotatingAliases);
+        }
+    }
+
     void CheckProbes(ExampleVulkanContext& ctx)
     {
         CheckFrameGraphLifetimes(ctx);
         CheckFrameGraphSynchronization(ctx);
         CheckTransientMemory(ctx);
+        CheckTemporalExclusions(ctx);
+        for (bool async : {false, true})
+        {
+            CheckTemporalAliasing(
+                ctx,
+                RHIBufferDesc{.usage = RHIBufferUsageBits::TransferSource | RHIBufferUsageBits::TransferDestination,
+                              .size = 65536},
+                async);
+            const uint32_t extent = async ? 128 : 64;
+            CheckTemporalAliasing(ctx, RHITextureDesc{.usage = RHITextureUsageBits::TransferSource |
+                                                              RHITextureUsageBits::TransferDestination,
+                                                       .extent = {extent, extent, 1},
+                                                       .format = RHIResourceFormat::R8G8B8A8Unorm}, async);
+        }
+        Examples_ResetRenderer(ctx);
+        std::fprintf(stderr, "Frame graph ping-pong checks passed\n");
         GPUScene gpu(ctx.device.Get(), ctx.jobs.get(), GLOBAL_ALLOC, {});
         CheckMappedTextureUpload(gpu);
         auto box = Upload(gpu, Examples_MakeBoxMesh(1));

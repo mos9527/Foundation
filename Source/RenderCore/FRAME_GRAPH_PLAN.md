@@ -17,13 +17,14 @@ P1 and P2 can ship with aliasing disabled. P3 and P4 produce a plan that can be 
 
 ## Implementation status
 
-P1 through P5 are implemented. Graph-owned contents are frame-local by default. `RendererDesc::transientMemory` defaults to `Auto`. P6 remains open. Both physical slots of a temporal resource still have exclusive storage.
+P1 through P6 are implemented. Graph-owned contents are frame-local by default. `RendererDesc::transientMemory` defaults to `Auto` and `RendererDesc::aliasTemporal` defaults to true. Set the latter to false to isolate the P5 behavior.
 
 * **P1**. `CullPasses()` keeps live readers ahead of overwrites. `CompileSynchronization()` reduces waits to one ordinal on the opposite queue. For queue `q`, the frame base is `frame * groupCounts[q]`. A wait ordinal of zero selects the previous tail, and an absolute wait value of zero skips the wait. Acquisition belongs to the first group that uses the image. Presentation belongs to the last graphics group.
 * **P2**. The same traversal compiles per-pass and group-exit batches. A layout change from graphics to compute can run at the last graphics use if there are no outstanding compute accesses. The main thread resolves boundary slots before recording. Workers fill in the incoming scopes and layout from immutable submitted state. `EndExecute()` commits the final states after submission.
-* **P3**. `AnalyzeLifetimes()` publishes a vector clock at each group signal. [ResourceLifetime::EndsBefore](Renderer.hpp) compares logical uses, including graphics pre-transitions. The scalar range remains available for diagnostics. Temporal slots still have independent backing.
+* **P3**. `AnalyzeLifetimes()` publishes a vector clock at each group signal. [ResourceLifetime::EndsBefore](Renderer.hpp) compares logical uses, including graphics pre-transitions. The scalar range remains available for diagnostics. Temporal roles have separate use clocks.
 * **P4**. [AllocateResources](TransientMemory.cpp) queries the Vulkan requirements, builds both greedy plans and checks every placement against the physical allocation and the other occupants. `Auto` selects the smaller valid plan, preferring zero offsets on a tie. An alias creation failure gives that object its own allocation before views and descriptors are created. The editor shows allocation totals under **Memory → Render Graph**. The resource inspector reads logical metadata without retaining image views.
 * **P5**. For each overlapping byte range, the compiler includes earlier occupants in this frame and later occupants from the previous frame. It combines their scopes into one memory barrier per affected pass at the first use on each queue. The existing timeline waits cover the other queue. Aliased images start each execution with discarded contents. No new timeline waits are introduced.
+* **P6**. Eligible histories keep two physical allocations. Scratch can borrow the idle part of either role's lifetime. The graph prebuilds both bindings for each borrower and selects the matching objects, views and descriptor sets by frame parity. On a tie the planner prefers exclusive history, then zero offsets.
 
 ## Resource contract
 
@@ -33,7 +34,7 @@ The graph owns logical handles for the lifetime of the renderer. The lifetime of
 | --- | --- | --- |
 | `CreateResource(name, desc)` | First initialization through the last declared use in one frame | Transient by default |
 | `CreatePersistentResource(name, desc)` | Across graph executions, including in-place updates | Exclusive |
-| `CreateTemporalResource(name, desc)` | `Current()` produces the next frame's `Previous()` | Exclusive until P6 |
+| `CreateTemporalResource(name, desc)` | `Current()` produces the next frame's `Previous()` | Two slots with optional reuse outside the protected interval |
 | `ImportResource(name, ptr)` | Caller controls storage and lifetime | Never alias or free the backing in the graph |
 | Exported views, swapchain images, CPU uploads and readbacks | Through the external consumer's completion | Keep separate from transient storage |
 
@@ -106,9 +107,19 @@ After placement, process each allocation in execution order. For every occupant 
 
 ## P6. Reuse temporal storage
 
-Replace the current union of both logical lifetimes for eligible [Hi-Z](../Renderer/Rasterizer.cpp) and [TAA](../Renderer/Rasterizer/TAA.cpp) resources. Keep both physical slots alive. In each frame, reserve `Previous()` from frame entry through its last read and `Current()` from its first write through frame exit and onward to the next frame's final read.
+[Hi-Z](../Renderer/Rasterizer.cpp) and [TAA](../Renderer/Rasterizer/TAA.cpp) use explicit history pairs. Each slot can lend its entire allocation or an aligned byte range. Only frame-local resources may borrow. Imported resources, SDK-private history, in-place accumulation and pairs with a missing producer for any previous read remain exclusive.
 
-Compile both parities and check the wrap from each parity into the other. A fixed binding must be legal in both. If a transient needs different backing on alternate frames, select prebuilt physical resources, views and descriptor sets by parity or keep that placement exclusive. Never rebind an in-flight object. Keep the persistent path for in-place accumulation.
+1. Copy the two logical lifetimes into [the planner](TransientMemory.cpp). Set `Previous.before` to zero and `Current.last` to infinity. This preserves the actual vector clocks for diagnostics. A borrower must end before the first current write or begin after every previous read. A submission-only edge cannot prove that ordering.
+2. Seed the packing pass with two distinct allocations per eligible pair. Compare the validated plans with and without these slots, each at zero and unrestricted offsets. Require a strict saving before enabling history reuse. The extra passes keep the same worst-case complexity.
+3. The two allocations have identical requirements. On odd frames swap each allocation together with all its occupants, preserving every range and order check. Create both aliases before publishing either. If either creation fails, allocate that resource independently. The [renderer](Renderer.cpp) selects the prebuilt bindings by frame index even when the number of frames in flight is odd.
+4. Carry the submitted physical state across the protected `Current → Previous` boundary. At the other boundary, merge the prior previous readers and overlapping late scratch into the source scopes for early scratch and the next current write. Existing timeline waits cover the remote queue. Camera cuts invalidate the history value without changing parity. Restarting the swapchain at frame zero resets both history slots' submitted states.
+
+```text
+                         frame f                     frame f + 1
+physical slot A    early scratch → Current  ──────→  Previous → late scratch
+physical slot B    Previous → late scratch  ──────→  early scratch → Current
+                   ↑ read before reuse               ↑ discard before reuse
+```
 
 **Verify** first-frame history, both parity transitions, several complete cycles, camera cuts, invalidation, resize and graph replacement. Check that a saved history value survives until its actual last reader. Compare memory and image results with P5 using exclusive temporal slots.
 
@@ -160,4 +171,32 @@ All sizes are MiB. The first three columns of measurements count **actual graph-
 * At 1080p, `--no-async` saved the same 54.32 MiB. With `--gtao --taa` and async compute, five frames went from 310.81 to 255.24 MiB with device-local blocks falling from 608 to 352 MiB. The maximum RGB differences were again one code value.
 * At 1080p, `--reference --samples=16` used 143.63 MiB in both modes. The progressive path tracer kept its accumulation storage exclusive and both captures matched exactly.
 
-These runs cover headless rendering. Presentation validation, deliberate allocation failure, realtime PT with FSR, and the CPU and GPU cost of the new barriers remain open. The next memory comparison is P6 against this baseline with exclusive history slots.
+These runs cover headless rendering. Presentation validation, deliberate allocation failure, realtime PT with FSR, and the CPU and GPU cost of the new barriers remain open. These P5 measurements reserve both history slots exclusively.
+
+### 2026-12-12 · P6
+
+Windows x64 Release, Radeon RX 9070 XT, Vulkan synchronization validation enabled. The [Probes preview](../../Examples/Renderer/Probes/Preview.cpp) ran eight raster frames per process with GTAO, TAA and async compute. P5 shares frame-local allocations and reserves both history slots. P6 additionally lends idle history storage. Compare the three configurations from the build's `bin` directory.
+
+```powershell
+$env:VK_LAYER_VALIDATE_SYNC = '1'
+foreach ($width in 1920, 2560, 3840) {
+    $common = @("--width=$width", "--frames=8", "--gtao", "--taa")
+    .\ExampleRenderer_Probes.exe @common --memory=independent "--capture=independent-$width.png"
+    .\ExampleRenderer_Probes.exe @common --exclusive-history "--capture=p5-$width.png"
+    .\ExampleRenderer_Probes.exe @common "--capture=p6-$width.png"
+}
+```
+
+The first three measurements are actual graph-owned allocations in MiB. The percentage uses P5 as its denominator. The final column counts whole VMA blocks on all device-local heaps. The editor's **Memory → Render Graph** panel reports the number of alternating scratch resources and their estimated incremental savings.
+
+| Extent | Independent | P5 | P6 | Saved over P5 | Alternating scratch resources | Device-local blocks (P5 → P6) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1920 × 1080 | 310.81 | 255.24 | 223.37 | 31.88 (12.49%) | 7 | 352 → 352 |
+| 2560 × 1440 | 535.17 | 430.16 | 372.66 | 57.50 (13.37%) | 8 | 608 → 608 |
+| 3840 × 2160 | 1158.08 | 923.57 | 796.07 | 127.50 (13.81%) | 8 | 1120 → 864 |
+
+At 4K this saves 362.01 MiB (31.26%) from the independent baseline. The device-local allocation deltas match the incremental graph savings byte for byte. All three configurations had identical group traces. The maximum absolute RGB difference was one 8-bit code value. No headless run reported validation errors or allocation fallbacks.
+
+* **Coverage.** Hi-Z alone gave no additional savings in Auto at these three extents. With GTAO and TAA, disabling async compute reproduced all three allocation savings. At 1440p, TAA alone saved the same 57.50 MiB as TAA with GTAO. Forcing zero offsets saved 58.44 MiB relative to P5 with zero offsets. Disabling ray tracing with TAA and GTAO saved 43.75 MiB over the corresponding P5 graph. NRD and FSR private history and in-place accumulation remain exclusive.
+* **Regression checks.** [CheckTemporalAliasing](../../Examples/Renderer/Probes/Checks.cpp) tests buffers and images across eight frames, three in-flight slots, both queue configurations and invalidation on frame index 3. Each early and late scratch value and every valid previous value matched. [CheckTemporalExclusions](../../Examples/Renderer/Probes/Checks.cpp) checks unordered cross-queue use and missing mip producers. The complete Probes test suite passed. The editor built successfully.
+* **Presentation.** A separate hidden-window test used three swapchain images and two rotating scratch textures. It recreated the swapchain after five frames, resizing from 1024 × 768 to 960 × 640. Readbacks matched for all five frames before the reset and seven frames after it. Synchronization validation still reported the previously observed `PRESENT_AFTER_WRITE` at presentation.
