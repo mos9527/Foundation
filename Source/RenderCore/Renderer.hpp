@@ -1141,6 +1141,10 @@ namespace Foundation::RenderCore
         Core::JobBarrier EndSetup(bool wait = true);
 #pragma endregion
 #pragma region Diagnostics
+        // Stable addresses used as RHIResourceDesc::userData for renderer-owned allocations.
+        static constexpr char kTextureAllocationTag[] = "Renderer Textures";
+        static constexpr char kBufferAllocationTag[] = "Renderer Buffers";
+
         struct MemoryStat
         {
             String name;

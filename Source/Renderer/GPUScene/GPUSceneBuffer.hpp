@@ -2,6 +2,7 @@
 #include <Core/Container.hpp>
 #include <Core/Logging.hpp>
 #include <RHICore/Device.hpp>
+#include <Renderer/GPUScene.hpp>
 #include <algorithm>
 #include <cstring>
 #include <Renderer/Shaders/GPUScenePaging.h>
@@ -103,13 +104,13 @@ class PagedBuffer
             {.resource = {.heap = RHIDeviceHeapType::Upload,
                           .hostAccess = RHIResourceHostAccess::WriteOnly,
                           .shared = true,
-                          .coherent = true},
+                          .coherent = true,
+                          .userData = mDesc.resource.userData},
              .usage = RHIBufferUsageBits::StorageBuffer | RHIBufferUsageBits::DeviceAddress |
                  RHIBufferUsageBits::TransferSource | RHIBufferUsageBits::TransferDestination,
              .size = size_t(entries) * sizeof(uint64_t),
              .alignment = alignof(uint64_t),
-             .deviceAddressTable = root,
-             .memoryCategory = mDesc.memoryCategory});
+             .deviceAddressTable = root});
         std::memset(buffer->Map(), 0, buffer->mDesc.size);
         buffer->DebugSetObjectName((root ? Format("GPUScene / {} / Page Table Root", mDebugName)
                                         : Format("GPUScene / {} / Page Table Leaf {}", mDebugName, index)).c_str());
@@ -319,15 +320,16 @@ class UploadBuffer : public PagedBuffer<T, PageShift>
 
 public:
     UploadBuffer(RHIDevice* device, Allocator* allocator, Retirement& retirement, size_t pageBytes,
-                 const char* debugName, RHIMemoryCategory category = RHIMemoryCategory::GPUSceneBuffers) :
+                 const char* debugName, const void* userData = GPUScene::kBufferAllocationTag) :
         PagedBuffer<T, PageShift>(device, allocator, pageBytes,
             {.resource = {.heap = RHIDeviceHeapType::Upload,
                           .hostAccess = RHIResourceHostAccess::WriteOnly,
                           .shared = true,
-                          .coherent = true},
+                          .coherent = true,
+                          .userData = userData},
              .usage = RHIBufferUsageBits::StorageBuffer | RHIBufferUsageBits::DeviceAddress |
                  RHIBufferUsageBits::TransferSource | RHIBufferUsageBits::AccelerationStructureBuildReadOnly,
-             .alignment = std::max<size_t>(16u, alignof(T)), .memoryCategory = category}, debugName),
+             .alignment = std::max<size_t>(16u, alignof(T))}, debugName),
         mRetirement(retirement), mCurrent(allocator), mRetired(allocator)
     {
     }

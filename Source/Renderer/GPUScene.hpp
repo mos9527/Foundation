@@ -241,6 +241,11 @@ public:
                          GSInstanceFlags& outPrimitiveFlags) const;
     UpdateResult EndScene(GPUSceneTables& tables, GPUSceneUpdateFlags flag = kDefaultGPUSceneUpdateFlags);
 
+    // Stable addresses used as RHIResourceDesc::userData for scene-owned allocations.
+    static constexpr char kTextureAllocationTag[] = "GPUScene Textures";
+    static constexpr char kBufferAllocationTag[] = "GPUScene Buffers";
+    static constexpr char kRTASAllocationTag[] = "GPUScene RTAS";
+
     struct MemoryStat
     {
         String name;

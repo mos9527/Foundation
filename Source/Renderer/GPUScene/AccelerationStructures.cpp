@@ -103,11 +103,10 @@ void GPUScene::Details::SubmitBLAS(UploadBatchState& state, ImmediateSubmitDesc 
     auto CreateBLASBuffer = [&](uint32_t bytes)
     {
         return mDevice->CreateBuffer({
-            .resource = {.heap = RHIDeviceHeapType::Local, .shared = false},
+            .resource = {.userData = kRTASAllocationTag},
             .usage = RHIBufferUsageBits::StorageBuffer | RHIBufferUsageBits::DeviceAddress |
                 RHIBufferUsageBits::AccelerationStructureStorage,
             .size = bytes,
-            .memoryCategory = RHIMemoryCategory::GPUSceneRTAS,
         });
     };
     if (meshBytes)
@@ -115,11 +114,10 @@ void GPUScene::Details::SubmitBLAS(UploadBatchState& state, ImmediateSubmitDesc 
     if (curveBytes)
         curveBuffer = CreateBLASBuffer(curveBytes);
     state.blasScratch = mDevice->CreateBuffer({
-        .resource = {.heap = RHIDeviceHeapType::Local, .shared = false},
+        .resource = {.userData = kRTASAllocationTag},
         .usage = RHIBufferUsageBits::StorageBuffer | RHIBufferUsageBits::DeviceAddress,
         .size = scratchBytes,
         .alignment = 256,
-        .memoryCategory = RHIMemoryCategory::GPUSceneRTAS,
     });
     state.blasContext = ConstructUnique<ImmediateContext>(mAllocator, RHIDeviceQueueType::Compute, mDevice);
     RHICommandList* cmd = state.blasContext->Get();
@@ -209,11 +207,10 @@ void GPUScene::Details::SubmitBLASCompaction(UploadBatchState& state)
     }
     LOG(GPUScene, LogDebug, "GPUScene compacting {} BLASes", compactSizes.size());
     auto compactBuffer = mDevice->CreateBuffer({
-        .resource = {.heap = RHIDeviceHeapType::Local, .shared = false},
+        .resource = {.userData = kRTASAllocationTag},
         .usage = RHIBufferUsageBits::StorageBuffer | RHIBufferUsageBits::DeviceAddress |
             RHIBufferUsageBits::AccelerationStructureStorage,
         .size = compactBytes,
-        .memoryCategory = RHIMemoryCategory::GPUSceneRTAS,
     });
     RHICommandList* cmd = state.blasContext->Get();
     cmd->Begin();
@@ -281,17 +278,15 @@ void GPUScene::Details::AllocateDynamicBLAS(Geometry& g)
     auto size = mDevice->GetAccelerationStructureSizeInfo(desc, sizeInfoScratch.Ptr());
     uint32_t const scratchSize = AlignUp(std::max(size.buildScratchSize, size.updateScratchSize), 256u);
     g.dynamicBLASBuffer =
-        mDevice->CreateBuffer({.resource = {.heap = RHIDeviceHeapType::Local, .shared = false},
+        mDevice->CreateBuffer({.resource = {.userData = kRTASAllocationTag},
                                .usage = RHIBufferUsageBits::StorageBuffer | RHIBufferUsageBits::DeviceAddress |
                                    RHIBufferUsageBits::AccelerationStructureStorage,
-                               .size = AlignUp(size.accelerationStructureSize, 256u),
-                               .memoryCategory = RHIMemoryCategory::GPUSceneRTAS});
+                               .size = AlignUp(size.accelerationStructureSize, 256u)});
     g.dynamicBLASScratch =
-        mDevice->CreateBuffer({.resource = {.heap = RHIDeviceHeapType::Local, .shared = false},
+        mDevice->CreateBuffer({.resource = {.userData = kRTASAllocationTag},
                                .usage = RHIBufferUsageBits::StorageBuffer | RHIBufferUsageBits::DeviceAddress,
                                .size = scratchSize,
-                               .alignment = 256,
-                               .memoryCategory = RHIMemoryCategory::GPUSceneRTAS});
+                               .alignment = 256});
     if (g.blas == UINT32_MAX)
         g.blas = FreelistPop(mBLASes, mBLASFreelist);
     mBLASes[g.blas] = mDevice->CreateAccelerationStructure({.type = RHIAccelerationStructureType::BottomLevel,

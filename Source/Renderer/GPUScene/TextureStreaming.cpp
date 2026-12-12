@@ -16,7 +16,7 @@ static_assert(sizeof(MaterialMipRow) == 16);
 RHITextureDesc MipChainDesc(FSerializedTexture const& source, uint32_t first)
 {
     auto desc = source.GetDesc();
-    desc.memoryCategory = RHIMemoryCategory::GPUSceneTextures;
+    desc.resource.userData = GPUScene::kTextureAllocationTag;
     desc.extent = source.GetMipExtent(first);
     desc.mipLevels -= first;
     return desc;
@@ -337,7 +337,7 @@ void GPUScene::Details::PumpMipUpload(bool fixed, String& error)
     }
     if (!mipStaging)
         mipStaging = ConstructUnique<ImmediateUpload>(mAllocator, mDevice, allowance, RHIDeviceQueueType::Graphics, 1,
-                                                      RHIMemoryCategory::GPUSceneBuffers);
+                                                      kBufferAllocationTag);
     ImmediateUpload::UploadBatch batch;
     if (!mipStaging->TryBeginBatch(batch)) return;
     auto* image = mTexture2DPool.GetResource(upload.physical);
@@ -522,12 +522,16 @@ bool GPUScene::Details::TickTextures(bool fixed, String& error)
     if (!frame.buffer || frame.buffer->mDesc.size < bytes)
     {
         auto copy = RHIBufferUsageBits::TransferDestination | RHIBufferUsageBits::TransferSource;
-        frame.buffer = mDevice->CreateBuffer({.resource = {.heap = RHIDeviceHeapType::Local, .shared = true},
-            .usage = copy | RHIBufferUsageBits::StorageBuffer | RHIBufferUsageBits::DeviceAddress, .size = bytes,
-            .memoryCategory = RHIMemoryCategory::GPUSceneBuffers});
-        frame.host = mDevice->CreateBuffer({.resource = {.heap = RHIDeviceHeapType::Upload,
-            .hostAccess = RHIResourceHostAccess::ReadWrite, .coherent = true}, .usage = copy, .size = bytes,
-            .memoryCategory = RHIMemoryCategory::GPUSceneBuffers});
+        frame.buffer = mDevice->CreateBuffer(
+            {.resource = {.shared = true, .userData = kBufferAllocationTag},
+             .usage = copy | RHIBufferUsageBits::StorageBuffer | RHIBufferUsageBits::DeviceAddress,
+             .size = bytes});
+        frame.host = mDevice->CreateBuffer(
+            {.resource = {.heap = RHIDeviceHeapType::Upload,
+                          .hostAccess = RHIResourceHostAccess::ReadWrite,
+                          .coherent = true,
+                          .userData = kBufferAllocationTag},
+             .usage = copy, .size = bytes});
         frame.buffer->DebugSetObjectName("Material mip table and feedback");
         frame.host->DebugSetObjectName("Material mip staging and readback");
     }

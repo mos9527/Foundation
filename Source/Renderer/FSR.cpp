@@ -500,10 +500,10 @@ namespace Postprocess
                 for (auto& frame : frames)
                     frame.constants =
                         device->CreateBuffer({.resource = {.heap = RHIDeviceHeapType::Upload,
-                                                           .hostAccess = RHIResourceHostAccess::WriteOnly},
+                                                           .hostAccess = RHIResourceHostAccess::WriteOnly,
+                                                           .userData = Renderer::kBufferAllocationTag},
                                               .usage = RHIBufferUsageBits::UniformBuffer,
-                                              .size = 768,
-                                              .memoryCategory = RHIMemoryCategory::RendererBuffers});
+                                              .size = 768});
             }
 
             void Record(PassHandle, Renderer* r, RHICommandList* list) override

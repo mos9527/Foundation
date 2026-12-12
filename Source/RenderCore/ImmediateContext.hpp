@@ -86,7 +86,7 @@ namespace Foundation::RenderCore
         };
 
         ImmediateUpload(RHIDevice* device, size_t capacity, RHIDeviceQueueType type = RHIDeviceQueueType::Graphics,
-                        size_t buffers = 1, RHIMemoryCategory category = RHIMemoryCategory::Other);
+                        size_t buffers = 1, const void* userData = nullptr);
 
         [[nodiscard]] size_t Capacity() const noexcept { return mCapacity; }
         [[nodiscard]] size_t LaneCount() const noexcept { return mLanes.size(); }
@@ -107,7 +107,7 @@ namespace Foundation::RenderCore
             size_t signalValue{};
             bool recording{};
 
-            UploadLane(RHIDevice* device, size_t capacity, RHIDeviceQueueType type, RHIMemoryCategory category);
+            UploadLane(RHIDevice* device, size_t capacity, RHIDeviceQueueType type, const void* userData);
         };
 
         RHIDevice* mDevice;

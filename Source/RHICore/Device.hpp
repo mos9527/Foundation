@@ -209,6 +209,11 @@ namespace Foundation::RHI
         size_t deviceLocalHostVisibleHeapSize;
         size_t maxStorageBufferRange;
     };
+    struct RHIAllocationGroup
+    {
+        const void* userData{}; // Input, matched by address against the backing resource's userData.
+        size_t bytes{}; // Output, zero if no live allocations match.
+    };
     struct RHIDeviceMemoryHeapStat
     {
         uint32_t heapIndex{};
@@ -379,8 +384,9 @@ namespace Foundation::RHI
 
         virtual void QueryBudget(RHIDeviceHeapType heapType, size_t& used, size_t& budget) const = 0;
         virtual void QueryAllocationStats(size_t& blockBytes, size_t& allocationBytes) const = 0;
-        // Actual bytes of live, owned buffer and image allocations across all heaps.
-        virtual RHIMemoryDistribution QueryMemoryDistribution() const = 0;
+        // Returns total live buffer and image bytes across all heaps, including unrequested groups.
+        // Fills the requested byte counts from the same snapshot. Aliases count only at their owner.
+        virtual size_t QueryMemoryDistribution(Span<RHIAllocationGroup> groups) const = 0;
         virtual void QueryMemoryStats(RHIDeviceMemoryStats& outStats) const = 0;
         virtual String QueryDeviceString() const = 0;
 

@@ -56,7 +56,7 @@ Allocator* VulkanDevice::GetAllocator() const { return mApp.GetAllocator(); }
 
 VulkanDevice::VulkanDevice(VulkanApplication const& app, vk::raii::PhysicalDevice physicalDevice) :
     RHIDevice(app), mApp(app), mPhysicalDevice(std::move(physicalDevice)),
-    mStorage(GetAllocator())
+    mAllocationBytesByUserData(GetAllocator()), mStorage(GetAllocator())
 {
     mPhysicalDeviceProperties = mPhysicalDevice.getProperties();
     mPipelineCacheKey = MakePipelineCacheKey(mPhysicalDeviceProperties);
@@ -415,16 +415,26 @@ void VulkanDevice::QueryAllocationStats(size_t& blockBytes, size_t& allocationBy
     }
 }
 
-void VulkanDevice::AdjustAllocationBytes(RHIMemoryCategory category, ptrdiff_t delta) const
+void VulkanDevice::AdjustAllocationBytes(const void* userData, ptrdiff_t delta) const
 {
     std::lock_guard lock(mMemoryDistributionMutex);
-    mMemoryDistribution[size_t(category)] += delta;
+    auto& bytes = mAllocationBytesByUserData[userData];
+    CHECK(delta >= 0 || bytes >= size_t(-delta));
+    bytes += delta;
+    mTotalAllocationBytes += delta;
+    if (!bytes)
+        mAllocationBytesByUserData.erase(userData);
 }
 
-RHIMemoryDistribution VulkanDevice::QueryMemoryDistribution() const
+size_t VulkanDevice::QueryMemoryDistribution(Span<RHIAllocationGroup> groups) const
 {
     std::lock_guard lock(mMemoryDistributionMutex);
-    return mMemoryDistribution;
+    for (auto& group : groups)
+    {
+        const auto it = mAllocationBytesByUserData.find(group.userData);
+        group.bytes = it != mAllocationBytesByUserData.end() ? it->second : 0;
+    }
+    return mTotalAllocationBytes;
 }
 
 void VulkanDevice::QueryMemoryStats(RHIDeviceMemoryStats& outStats) const

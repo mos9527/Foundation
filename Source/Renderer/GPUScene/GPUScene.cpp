@@ -52,8 +52,7 @@ GPUScene::Details::Details(GPUScene& owner, RHIDevice* device, JobSystem* jobs, 
     mUploadTextureQueue(std::bit_ceil(static_cast<size_t>(desc.texturesBudget) + 1), allocator),
     mUploadBufferQueue(std::bit_ceil(static_cast<size_t>(kGPUSceneBufferQueueCapacity)), allocator),
     mLightBVHRefitLevels(allocator), mTLASInstanceStride(mDevice->WriteAccelerationStructureInstanceData({}, nullptr)),
-    mTLASInstances(device, allocator, mUploadRetirement, desc.uploadPageSize, "TLAS Instances",
-                   RHIMemoryCategory::GPUSceneRTAS)
+    mTLASInstances(device, allocator, mUploadRetirement, desc.uploadPageSize, "TLAS Instances", kRTASAllocationTag)
 {
     CHECK(mDevice != nullptr);
     CHECK(mJobs != nullptr);
@@ -83,10 +82,10 @@ GPUScene::Details::Details(GPUScene& owner, RHIDevice* device, JobSystem* jobs, 
     RHIBufferDesc geometryDesc{
         .resource = {.heap = RHIDeviceHeapType::Local,
                      .hostAccess = mDirectGeometryUpload ? RHIResourceHostAccess::WriteOnly : RHIResourceHostAccess::Invisible,
-                     .shared = true},
+                     .shared = true,
+                     .userData = kBufferAllocationTag},
         .usage = RHIBufferUsageBits::TransferDestination | RHIBufferUsageBits::StorageBuffer |
-            RHIBufferUsageBits::DeviceAddress | RHIBufferUsageBits::AccelerationStructureBuildReadOnly,
-        .memoryCategory = RHIMemoryCategory::GPUSceneBuffers};
+            RHIBufferUsageBits::DeviceAddress | RHIBufferUsageBits::AccelerationStructureBuildReadOnly};
     mPrimitive = ConstructUnique<PrimitivePageBuffer>(allocator, device, allocator, desc.primitivePageSize,
                                                     geometryDesc, "Static Geometry");
     geometryDesc.resource.hostAccess = RHIResourceHostAccess::Invisible;
@@ -95,17 +94,15 @@ GPUScene::Details::Details(GPUScene& owner, RHIDevice* device, JobSystem* jobs, 
     if (mDirectGeometryUpload)
         LOG(GPUScene, LogDebug, "Direct GPU Memory Access available. Uploading geometry pages via direct copy.");
     mTLASBuffer =
-        mDevice->CreateBuffer({.resource = {.heap = RHIDeviceHeapType::Local, .shared = false},
+        mDevice->CreateBuffer({.resource = {.userData = kRTASAllocationTag},
                                .usage = RHIBufferUsageBits::StorageBuffer | RHIBufferUsageBits::DeviceAddress |
                                    RHIBufferUsageBits::AccelerationStructureStorage,
-                               .size = desc.tlasBudget,
-                               .memoryCategory = RHIMemoryCategory::GPUSceneRTAS});
+                               .size = desc.tlasBudget});
     mScratchBufferTLAS = mDevice->CreateBuffer({
-        .resource = {.heap = RHIDeviceHeapType::Local, .shared = false},
+        .resource = {.userData = kRTASAllocationTag},
         .usage = RHIBufferUsageBits::StorageBuffer | RHIBufferUsageBits::DeviceAddress,
         .size = desc.tlasScratchBudget,
         .alignment = 256, // Aligned to Vulkan spec. Should be large enough for other APIs as well?
-        .memoryCategory = RHIMemoryCategory::GPUSceneRTAS
     });
     CHECK_MSG(mTLASBuffer->mDesc.size <= UINT32_MAX, "TLAS budget {} exceeds uint32_t range", mTLASBuffer->mDesc.size);
     RHIAccelerationStructureDesc tlasDesc{.type = RHIAccelerationStructureType::TopLevel,
@@ -115,10 +112,9 @@ GPUScene::Details::Details(GPUScene& owner, RHIDevice* device, JobSystem* jobs, 
     owner.mTLAS = mDevice->CreateAccelerationStructure(tlasDesc);
 
     owner.mSobolMatricesBuffer =
-        mDevice->CreateBuffer({.resource = {.heap = RHIDeviceHeapType::Local, .shared = false},
+        mDevice->CreateBuffer({.resource = {.userData = kBufferAllocationTag},
                                .usage = RHIBufferUsageBits::StorageBuffer | RHIBufferUsageBits::TransferDestination,
-                               .size = sizeof(kSobolMatrices32),
-                               .memoryCategory = RHIMemoryCategory::GPUSceneBuffers});
+                               .size = sizeof(kSobolMatrices32)});
     owner.mSobolMatricesBuffer->DebugSetObjectName("Sobol Matrices");
     // Procedural AABBs
     {
@@ -134,14 +130,12 @@ GPUScene::Details::Details(GPUScene& owner, RHIDevice* device, JobSystem* jobs, 
         geo.sphere = RHIAccelerationStructureAABB{-1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f};
 
         mLightGeometryBuffer = mDevice->CreateBuffer(
-            {.resource = {.heap = RHIDeviceHeapType::Local, .shared = false},
+            {.resource = {.userData = kBufferAllocationTag},
              .usage = RHIBufferUsageBits::StorageBuffer | RHIBufferUsageBits::TransferDestination |
                  RHIBufferUsageBits::DeviceAddress | RHIBufferUsageBits::AccelerationStructureBuildReadOnly,
-             .size = sizeof(LightAABBs),
-             .memoryCategory = RHIMemoryCategory::GPUSceneBuffers});
+             .size = sizeof(LightAABBs)});
 
-        ImmediateUpload upload(mDevice, sizeof(LightAABBs), RHIDeviceQueueType::Graphics, 1,
-                               RHIMemoryCategory::GPUSceneBuffers);
+        ImmediateUpload upload(mDevice, sizeof(LightAABBs), RHIDeviceQueueType::Graphics, 1, kBufferAllocationTag);
         {
             ImmediateUpload::UploadBatch batch = upload.BeginBatch();
             char* ptr = batch.Upload(mLightGeometryBuffer.Get(), sizeof(LightAABBs), 0);
@@ -205,20 +199,18 @@ GPUScene::Details::Details(GPUScene& owner, RHIDevice* device, JobSystem* jobs, 
         uint32_t totalSize = sphereOffset + sphereSize.accelerationStructureSize;
 
         mLightBLASBuffer =
-            mDevice->CreateBuffer({.resource = {.heap = RHIDeviceHeapType::Local, .shared = false},
+            mDevice->CreateBuffer({.resource = {.userData = kRTASAllocationTag},
                                    .usage = RHIBufferUsageBits::StorageBuffer | RHIBufferUsageBits::DeviceAddress |
                                        RHIBufferUsageBits::AccelerationStructureStorage,
-                                   .size = totalSize,
-                                   .memoryCategory = RHIMemoryCategory::GPUSceneRTAS});
+                                   .size = totalSize});
 
         uint32_t scratchSize =
             std::max(std::max(rectSize.buildScratchSize, diskSize.buildScratchSize), sphereSize.buildScratchSize);
         auto scratch =
-            mDevice->CreateBuffer({.resource = {.heap = RHIDeviceHeapType::Local, .shared = false},
+            mDevice->CreateBuffer({.resource = {.userData = kRTASAllocationTag},
                                    .usage = RHIBufferUsageBits::StorageBuffer | RHIBufferUsageBits::DeviceAddress,
                                    .size = scratchSize,
-                                   .alignment = 256,
-                                   .memoryCategory = RHIMemoryCategory::GPUSceneRTAS});
+                                   .alignment = 256});
 
         mRectBLAS = mDevice->CreateAccelerationStructure({.type = RHIAccelerationStructureType::BottomLevel,
                                                           .buffer = mLightBLASBuffer.Get(),
@@ -303,10 +295,9 @@ GPUScene::Details::Details(GPUScene& owner, RHIDevice* device, JobSystem* jobs, 
         *reinterpret_cast<float*>(foundationDefaultTexture2DFloat.bytes.data()) = 1.0f;
         const size_t foundationDefaultBufferFloatSize = sizeof(float);
         owner.mFoundationDefaultBufferFloat =
-            mDevice->CreateBuffer({.resource = {.heap = RHIDeviceHeapType::Local, .shared = false},
+            mDevice->CreateBuffer({.resource = {.userData = kBufferAllocationTag},
                                    .usage = RHIBufferUsageBits::StorageBuffer | RHIBufferUsageBits::TransferDestination,
-                                   .size = foundationDefaultBufferFloatSize,
-                                   .memoryCategory = RHIMemoryCategory::GPUSceneBuffers});
+                                   .size = foundationDefaultBufferFloatSize});
         Upload(lutE, owner.mLUTGGXEIndex, nullptr, true);
         Upload(lutEavg, owner.mLUTGGXEavgIndex, nullptr, true);
         Upload(lutEIOR, owner.mLUTGGXEIORIndex, nullptr, true);

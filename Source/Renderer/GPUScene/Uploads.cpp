@@ -97,7 +97,7 @@ bool GPUScene::Details::UploadBatchBegin()
         // NOTE: BLAS builds happen on their own cmdlists on Graphics queue.
         mImmediateUpload = ConstructUnique<ImmediateUpload>(mAllocator, mDevice, mImmediateUploadCapacity,
                                                             RHIDeviceQueueType::Transfer, kUploadStagingBuffers,
-                                                            RHIMemoryCategory::GPUSceneBuffers);
+                                                            kBufferAllocationTag);
     }
     size_t taskCount = 0;
     for (PendingGeometryUpload const& pending : state->geometry)

@@ -76,7 +76,7 @@ namespace Foundation::RenderCore
     void ImmediateContext::WaitIdle() { mQueue->WaitIdle(); }
 
     ImmediateUpload::UploadLane::UploadLane(RHIDevice* device, size_t capacity, RHIDeviceQueueType type,
-                                            RHIMemoryCategory category) :
+                                            const void* userData) :
         ctx(type, device),
         staging(device->CreateBuffer({.resource =
                                           {
@@ -84,24 +84,24 @@ namespace Foundation::RenderCore
                                               .shared = false,
                                               .coherent = true,
                                               .staging = true,
+                                              .userData = userData,
                                           },
                                       .usage = RHIBufferUsageBits::TransferSource,
-                                      .size = capacity,
-                                      .memoryCategory = category}))
+                                      .size = capacity}))
     {
         begin = staging->Map<char>();
         end = begin + capacity;
     }
 
     ImmediateUpload::ImmediateUpload(RHIDevice* device, size_t capacity, RHIDeviceQueueType type, size_t buffers,
-                                     RHIMemoryCategory category) :
+                                     const void* userData) :
         mDevice(device), mCapacity(capacity), mLanes(GLOBAL_ALLOC), mSubmitSignals(GLOBAL_ALLOC)
     {
         size_t const laneCount = std::max<size_t>(buffers, 1u);
         mCompletionTimeline = device->CreateSemaphore(true);
         mLanes.reserve(laneCount);
         for (size_t i = 0; i < laneCount; ++i)
-            mLanes.emplace_back(Core::ConstructUnique<UploadLane>(GLOBAL_ALLOC, device, capacity, type, category));
+            mLanes.emplace_back(Core::ConstructUnique<UploadLane>(GLOBAL_ALLOC, device, capacity, type, userData));
         mSubmitSignals.reserve(laneCount + 1u);
     }
 

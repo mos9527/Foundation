@@ -881,6 +881,39 @@ namespace ProbeExample
         std::fprintf(stderr, "Frame graph synchronization checks passed\n");
     }
 
+    static void CheckAllocationUserData(RHIDevice* device)
+    {
+        // Equal contents, distinct identities. The query excludes the second tag but its bytes count in the total.
+        int tags[2]{};
+        RHIAllocationGroup groups[] = {{&tags[0]}, {nullptr}};
+        const size_t baseline = device->QueryMemoryDistribution(groups);
+        const size_t untagged = groups[1].bytes;
+        CHECK(groups[0].bytes == 0);
+        auto buffer = device->CreateBuffer({.resource = {.userData = &tags[1]},
+                                            .usage = RHIBufferUsageBits::TransferSource, .size = 256});
+        RHITextureDesc desc{.resource = {.userData = &tags[0]},
+                            .usage = RHITextureUsageBits::SampledImage,
+                            .extent = {16, 16, 1},
+                            .format = RHIResourceFormat::R8G8B8A8Unorm};
+        size_t requiredBytes{};
+        CHECK(!device->TryCreateTexture(desc, 0, requiredBytes));
+        CHECK(device->QueryMemoryDistribution(groups) == baseline + buffer->GetAllocationSize());
+        CHECK(groups[0].bytes == 0 && groups[1].bytes == untagged);
+
+        auto texture = device->CreateTexture(desc);
+        const size_t textureBytes = texture->GetAllocationSize();
+        auto view = texture->CreateTextureView({.format = desc.format, .range = RHITextureSubresourceRange::Create()});
+        auto retained = view->RetainForSampling();
+        view.Reset();
+        texture.Reset();
+        buffer.Reset();
+        CHECK(device->QueryMemoryDistribution(groups) == baseline + textureBytes);
+        CHECK(groups[0].bytes == textureBytes && groups[1].bytes == untagged);
+        retained.reset();
+        CHECK(device->QueryMemoryDistribution(groups) == baseline);
+        CHECK(groups[0].bytes == 0);
+    }
+
     // G writes one 64 MiB buffer, C needs both halves simultaneously, then G reuses the full range.
     static void CheckTransientMemory(ExampleVulkanContext& ctx)
     {
@@ -1015,7 +1048,9 @@ namespace ProbeExample
         constexpr bool image = std::is_same_v<Desc, RHITextureDesc>;
         constexpr uint32_t frames = 8;
         Examples_ResetRenderer(ctx, {.asyncCompute = async, .headlessFramesInFlight = 3});
-        auto expectedBytes = ctx.device->QueryMemoryDistribution();
+        RHIAllocationGroup groups[] = {{Renderer::kBufferAllocationTag}, {Renderer::kTextureAllocationTag}};
+        const size_t baseline = ctx.device->QueryMemoryDistribution(groups);
+        const size_t buffers = groups[0].bytes, textures = groups[1].bytes;
         auto* r = ctx.renderer.get();
         r->BeginSetup();
         auto history = r->CreateTemporalResource("Ping-pong history", desc);
@@ -1090,12 +1125,11 @@ namespace ProbeExample
         desc.resource.isAlias = true;
         auto requirements = ctx.device->GetMemoryRequirements(desc);
         auto const& stats = r->GetTransientMemoryStats();
-        // Only physical history slots and the readback count, even when scratch aliases both slots.
+        // Count each backing allocation once, including when scratch aliases both history slots.
         const size_t readbackBytes = r->GetTrackedResources()[output].placement.bytes;
-        expectedBytes[size_t(RHIMemoryCategory::RendererBuffers)] += readbackBytes;
-        expectedBytes[size_t(image ? RHIMemoryCategory::RendererTextures : RHIMemoryCategory::RendererBuffers)] +=
-            stats.allocatedBytes - readbackBytes;
-        CHECK(ctx.device->QueryMemoryDistribution() == expectedBytes);
+        CHECK(ctx.device->QueryMemoryDistribution(groups) == baseline + stats.allocatedBytes);
+        CHECK(groups[0].bytes == buffers + (image ? readbackBytes : stats.allocatedBytes));
+        CHECK(groups[1].bytes == textures + (image ? stats.allocatedBytes - readbackBytes : 0));
         if (!requirements.dedicated)
         {
             CHECK(stats.rotatingAliases == 2 && !stats.fallbacks);
@@ -1245,6 +1279,7 @@ namespace ProbeExample
 
     void CheckProbes(ExampleVulkanContext& ctx)
     {
+        CheckAllocationUserData(ctx.device.Get());
         CheckFrameGraphLifetimes(ctx);
         CheckFrameGraphSynchronization(ctx);
         CheckTransientMemory(ctx);
@@ -1264,16 +1299,22 @@ namespace ProbeExample
         }
         Examples_ResetRenderer(ctx);
         std::fprintf(stderr, "Frame graph ping-pong checks passed\n");
-        const auto beforeScene = ctx.device->QueryMemoryDistribution();
+        Array<RHIAllocationGroup, 3> sceneGroups{
+            {{GPUScene::kTextureAllocationTag}, {GPUScene::kBufferAllocationTag}, {GPUScene::kRTASAllocationTag}}};
+        const size_t beforeScene = ctx.device->QueryMemoryDistribution(sceneGroups);
+        const auto beforeGroups = sceneGroups;
         GPUScene gpu(ctx.device.Get(), ctx.jobs.get(), GLOBAL_ALLOC, {});
         CheckMappedTextureUpload(gpu);
         auto box = Upload(gpu, Examples_MakeBoxMesh(1));
         gpu.Join();
-        const auto withScene = ctx.device->QueryMemoryDistribution();
-        for (auto category : {RHIMemoryCategory::GPUSceneTextures, RHIMemoryCategory::GPUSceneBuffers,
-                              RHIMemoryCategory::GPUSceneRTAS})
-            CHECK(withScene[size_t(category)] > beforeScene[size_t(category)]);
-        CHECK(withScene[size_t(RHIMemoryCategory::Other)] == beforeScene[size_t(RHIMemoryCategory::Other)]);
+        const size_t withScene = ctx.device->QueryMemoryDistribution(sceneGroups);
+        size_t sceneBytes = 0;
+        for (size_t i = 0; i < sceneGroups.size(); ++i)
+        {
+            CHECK(sceneGroups[i].bytes > beforeGroups[i].bytes);
+            sceneBytes += sceneGroups[i].bytes - beforeGroups[i].bytes;
+        }
+        CHECK(withScene == beforeScene + sceneBytes);
         CheckMaterialStreaming(ctx, gpu, box);
         CheckLocalReflections(ctx, gpu, box);
         FProbeVolume a;

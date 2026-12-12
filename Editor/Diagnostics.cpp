@@ -57,28 +57,31 @@ namespace Editor
 
     static float BytesToMiB(size_t bytes) { return bytes / static_cast<float>(1 << 20u); }
 
-    static void DrawMemoryDistribution(RHIMemoryDistribution const& bytes)
+    static void DrawMemoryDistribution(RHIDevice const& device)
     {
         static constexpr struct
         {
-            RHIMemoryCategory category;
             const char* label;
             const char* compact;
             ImU32 color;
             const char* note = "";
         } segments[] = {
-            {RHIMemoryCategory::GPUSceneTextures, "GPUScene Textures", "Scene Tex", IM_COL32(155, 64, 71, 255)},
-            {RHIMemoryCategory::GPUSceneBuffers, "GPUScene Buffers", "Scene Buf", IM_COL32(129, 94, 27, 255),
-             " (incl. geometry)"},
-            {RHIMemoryCategory::GPUSceneRTAS, "GPUScene RTAS", "RTAS", IM_COL32(35, 99, 146, 255)},
-            {RHIMemoryCategory::RendererTextures, "Renderer Textures", "Render Tex", IM_COL32(106, 79, 153, 255)},
-            {RHIMemoryCategory::RendererBuffers, "Renderer Buffers", "Render Buf", IM_COL32(32, 112, 103, 255)},
-            {RHIMemoryCategory::Other, "Other", "Other", IM_COL32(83, 96, 110, 255)},
+            {GPUScene::kTextureAllocationTag, "Scene Tex", IM_COL32(155, 64, 71, 255)},
+            {GPUScene::kBufferAllocationTag, "Scene Buf", IM_COL32(129, 94, 27, 255), " (incl. geometry)"},
+            {GPUScene::kRTASAllocationTag, "RTAS", IM_COL32(35, 99, 146, 255)},
+            {Renderer::kTextureAllocationTag, "Render Tex", IM_COL32(106, 79, 153, 255)},
+            {Renderer::kBufferAllocationTag, "Render Buf", IM_COL32(32, 112, 103, 255)},
+            {"Other", "Other", IM_COL32(83, 96, 110, 255)},
         };
-        static_assert(std::size(segments) == size_t(RHIMemoryCategory::Count));
-        size_t total = 0;
-        for (size_t count : bytes)
-            total += count;
+        // Only known tag addresses double as labels. Never interpret arbitrary user data as a string.
+        Array<RHIAllocationGroup, std::size(segments)> groups{};
+        Span<RHIAllocationGroup> named{groups.data(), groups.size() - 1};
+        for (size_t i = 0; i < named.size(); ++i)
+            named[i].userData = segments[i].label;
+        const size_t total = device.QueryMemoryDistribution(named);
+        groups.back().bytes = total;
+        for (auto const& group : named)
+            groups.back().bytes -= group.bytes;
         ImGui::Text("GPU allocations   %.1f MiB", BytesToMiB(total));
         const ImVec2 start = ImGui::GetCursorScreenPos();
         const ImVec2 size{std::max(1.f, ImGui::GetContentRegionAvail().x), ImGui::GetFrameHeight()};
@@ -91,17 +94,18 @@ namespace Editor
         size_t cumulative = 0;
         float left = start.x;
         const float mouseX = ImGui::GetMousePos().x;
-        auto hovered = RHIMemoryCategory::Count;
-        for (auto const& segment : segments)
+        size_t hovered = groups.size();
+        for (size_t i = 0; i < groups.size(); ++i)
         {
-            const size_t count = bytes[size_t(segment.category)];
+            auto const& segment = segments[i];
+            const size_t count = groups[i].bytes;
             if (!count)
                 continue;
             cumulative += count;
             const float right = start.x + size.x * float(double(cumulative) / double(total));
             draw->AddRectFilled({left, start.y}, {right, start.y + size.y}, segment.color);
             if (mouseX >= left && mouseX < right)
-                hovered = segment.category;
+                hovered = i;
             char label[64];
             std::snprintf(label, sizeof(label), "%s  %.1f MiB", segment.label, BytesToMiB(count));
             const float room = right - left - 2.f * ImGui::GetStyle().FramePadding.x;
@@ -124,11 +128,12 @@ namespace Editor
             if (ImGui::BeginTable("##GPUAllocations", 3, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoSavedSettings))
             {
                 const float swatch = ImGui::GetTextLineHeight();
-                for (auto const& segment : segments)
+                for (size_t i = 0; i < groups.size(); ++i)
                 {
-                    const size_t count = bytes[size_t(segment.category)];
+                    auto const& segment = segments[i];
+                    const size_t count = groups[i].bytes;
                     ImGui::TableNextRow();
-                    if (segment.category == hovered)
+                    if (i == hovered)
                         ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0, ImGui::GetColorU32(ImGuiCol_HeaderHovered));
                     ImGui::TableNextColumn();
                     ImGui::ColorButton(segment.label, ImGui::ColorConvertU32ToFloat4(segment.color),
@@ -446,7 +451,7 @@ namespace Editor
 
     void Workspace::DrawMemory(CameraView& v)
     {
-        DrawMemoryDistribution(device->QueryMemoryDistribution());
+        DrawMemoryDistribution(*device.Get());
         if (ImGui::TreeNodeEx(PSI_SIGNAL " Device", ImGuiTreeNodeFlags_DefaultOpen))
         {
             {

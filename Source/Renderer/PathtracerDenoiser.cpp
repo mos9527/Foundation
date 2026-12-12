@@ -165,10 +165,11 @@ namespace
             frames.resize(r->GetFrameSwaps());
             for (auto& frame : frames)
                 frame.constants = device->CreateBuffer(
-                    {.resource = {.heap = RHIDeviceHeapType::Upload, .hostAccess = RHIResourceHostAccess::WriteOnly},
+                    {.resource = {.heap = RHIDeviceHeapType::Upload,
+                                  .hostAccess = RHIResourceHostAccess::WriteOnly,
+                                  .userData = Renderer::kBufferAllocationTag},
                      .usage = RHIBufferUsageBits::UniformBuffer,
-                     .size = constantStride * limits.setsMaxNum,
-                     .memoryCategory = RHIMemoryCategory::RendererBuffers});
+                     .size = constantStride * limits.setsMaxNum});
             pipelines.resize(desc->pipelinesNum);
         }
 

@@ -127,10 +127,11 @@ namespace Foundation::RHI
 
         VmaAllocator mVkAllocator{nullptr};
         mutable Mutex mMemoryDistributionMutex;
-        mutable RHIMemoryDistribution mMemoryDistribution{};
+        mutable Map<const void*, size_t> mAllocationBytesByUserData;
+        mutable size_t mTotalAllocationBytes{};
         friend class VulkanTexture;
         friend class VulkanBuffer;
-        void AdjustAllocationBytes(RHIMemoryCategory category, ptrdiff_t delta) const;
+        void AdjustAllocationBytes(const void* userData, ptrdiff_t delta) const;
         // Device Object storage
         // Lifetimes and handle dereferencing are managed by the device.
         RHIObjectPool<> mStorage;
@@ -251,7 +252,7 @@ namespace Foundation::RHI
 
         void QueryBudget(RHIDeviceHeapType heapType, size_t& used, size_t& budget) const override;
         void QueryAllocationStats(size_t& blockBytes, size_t& allocationBytes) const override;
-        RHIMemoryDistribution QueryMemoryDistribution() const override;
+        size_t QueryMemoryDistribution(Span<RHIAllocationGroup> groups) const override;
         void QueryMemoryStats(RHIDeviceMemoryStats& outStats) const override;
         String QueryDeviceString() const override;
 
