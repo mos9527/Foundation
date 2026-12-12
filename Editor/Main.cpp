@@ -1,6 +1,7 @@
 #include <SDL3/SDL_main.h>
 #include <cstdlib>
 #include <cstring>
+#include <string_view>
 #include <imgui_impl_sdl3.h>
 #include "Style.hpp"
 #include "Workspace.hpp"
@@ -39,7 +40,7 @@ namespace Editor
         }
         resize = false;
     }
-    void Workspace::Initialize()
+    void Workspace::Initialize(Optional<Pipeline> initialPipeline)
     {
         app = ConstructUnique<VulkanApplication>(GLOBAL_ALLOC, GLOBAL_ALLOC, false, "Foundation Editor");
         auto adapters = app->EnumerateDevices();
@@ -85,7 +86,13 @@ namespace Editor
         composite->EndSetup();
         auto& first = views[focused];
         first.name = "Camera 1";
-        first.pipeline = device->GetCapabilities().raytracingInline ? Pipeline::Progressive : Pipeline::Raster;
+        const bool rayQueries = device->GetCapabilities().raytracingInline;
+        first.pipeline = initialPipeline.value_or(rayQueries ? Pipeline::Progressive : Pipeline::Raster);
+        if (!rayQueries && first.pipeline != Pipeline::Raster)
+        {
+            LOG(Editor, LogWarn, "The requested path tracer requires ray queries. Using rasterization.");
+            first.pipeline = Pipeline::Raster;
+        }
         viewRetirement = ConstructUnique<GPUSceneBuffers::Retirement>(GLOBAL_ALLOC, device.Get(), GLOBAL_ALLOC);
         CreateEmptyScene();
         LoadScript(app->ResolveRelativePathBase("Data/Editor/Packages/Timeline/editor.lua").c_str(), PackageID::Timeline);
@@ -475,10 +482,34 @@ int main(int argc, char** argv)
         return 0;
     }
     int frames = -1;
+    Optional<Editor::Pipeline> initialPipeline;
     char const* project = nullptr;
     std::vector<String> imports;
     for (int i = 1; i < argc; ++i)
     {
+        const std::string_view arg = argv[i];
+        constexpr std::string_view rendererPrefix = "--renderer=";
+        if (arg == "--renderer" || arg.starts_with(rendererPrefix))
+        {
+            std::string_view value;
+            if (arg.starts_with(rendererPrefix))
+                value = arg.substr(rendererPrefix.size());
+            else
+                value = i + 1 < argc ? argv[++i] : "";
+            // The command line follows the order in the viewport's renderer menu.
+            if (value == "0")
+                initialPipeline = Editor::Pipeline::Progressive;
+            else if (value == "1")
+                initialPipeline = Editor::Pipeline::Realtime;
+            else if (value == "2")
+                initialPipeline = Editor::Pipeline::Raster;
+            else
+            {
+                LOG(Editor, LogError, "Expected --renderer 0 (PPT), 1 (RTPT) or 2 (Raster).");
+                return 2;
+            }
+            continue;
+        }
         if (std::strcmp(argv[i], "--frames") == 0 && i + 1 < argc)
         {
             frames = std::atoi(argv[++i]);
@@ -527,7 +558,7 @@ int main(int argc, char** argv)
         SDL_Quit();
         return 1;
     }
-    editor.Initialize();
+    editor.Initialize(initialPipeline);
     editor.pendingImports = std::move(imports);
     if (project)
         editor.OpenProject(project, frames < 0);

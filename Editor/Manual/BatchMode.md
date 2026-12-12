@@ -25,9 +25,19 @@ Expect two source assets, `Diamond.gltf` and `Watch.lua`. A successful scene coo
 | `SceneCooker input.fndoc output.fscn` | Saved scene records, references and required source assets | A desktop FSCN file, including attached project behaviour sources and assigned WAV clips | The scene loaded and passed the cooker's structural and binding checks |
 | Editor Play | The editable scene and runtime scripts | A temporary session | Callbacks, simulation and animation can be exercised at runtime |
 
-Neither command presses Play, executes gameplay callbacks or renders a screenshot. `Editor --frames` starts the graphical application for a bounded run. It is a separate mode.
+Neither command presses Play, executes gameplay callbacks or renders a screenshot.
 
-### Arguments and return codes
+### Run the graphical Editor
+
+Use `--renderer` to select the initial viewport pipeline. Choose `0` for progressive path tracing (PPT), `1` for realtime path tracing (RTPT), or `2` for rasterization. The default is PPT on devices with ray queries. Devices without ray queries use rasterization. A missing or invalid value returns exit code 2.
+
+```powershell
+Editor --project Lightwell/Lightwell.fndoc --renderer 2 --frames 8
+```
+
+`--renderer=2` also works. Omit `--frames` for an interactive session. Batch import has no viewport and takes no renderer option.
+
+### Batch arguments and return codes
 
 The batch flag must be the first argument. `-batchmode` is also accepted. Supply exactly one `.fndoc` path, including the filename. `--project`, a directory, additional imports and `--frames` do not belong on that command line. SceneCooker takes exactly one input `.fndoc` and one output `.fscn`. Create the output directory first.
 
