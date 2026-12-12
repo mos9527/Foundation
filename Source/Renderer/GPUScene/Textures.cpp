@@ -63,7 +63,9 @@ GPUScene::Result GPUScene::Details::Upload(FBlobDeserializer* blobs, FSerialized
         return Result::InvalidInput;
     FTextureHeader const& metadata = static_cast<FTextureHeader const&>(source);
     bool const is3D = IsTexture3DView(metadata.GetViewDimension());
-    auto texture = mDevice->CreateTexture(metadata.GetDesc());
+    auto desc = metadata.GetDesc();
+    desc.memoryCategory = RHIMemoryCategory::GPUSceneTextures;
+    auto texture = mDevice->CreateTexture(desc);
     if (debugName)
         texture->DebugSetObjectName(debugName);
     auto view = texture->CreateTextureView(
@@ -142,6 +144,7 @@ GPUScene::Result GPUScene::Details::Allocate(RHITextureDesc const& sourceDesc, c
 
     bool const is3D = IsTexture3DView(sourceDesc.dimension);
     RHITextureDesc desc = sourceDesc;
+    desc.memoryCategory = RHIMemoryCategory::GPUSceneTextures;
     desc.resource.shared |= isGpu;
     desc.usage |= RHITextureUsageBits::SampledImage;
     auto texture = mDevice->CreateTexture(desc);

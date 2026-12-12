@@ -1015,6 +1015,7 @@ namespace ProbeExample
         constexpr bool image = std::is_same_v<Desc, RHITextureDesc>;
         constexpr uint32_t frames = 8;
         Examples_ResetRenderer(ctx, {.asyncCompute = async, .headlessFramesInFlight = 3});
+        auto expectedBytes = ctx.device->QueryMemoryDistribution();
         auto* r = ctx.renderer.get();
         r->BeginSetup();
         auto history = r->CreateTemporalResource("Ping-pong history", desc);
@@ -1089,6 +1090,12 @@ namespace ProbeExample
         desc.resource.isAlias = true;
         auto requirements = ctx.device->GetMemoryRequirements(desc);
         auto const& stats = r->GetTransientMemoryStats();
+        // Only physical history slots and the readback count, even when scratch aliases both slots.
+        const size_t readbackBytes = r->GetTrackedResources()[output].placement.bytes;
+        expectedBytes[size_t(RHIMemoryCategory::RendererBuffers)] += readbackBytes;
+        expectedBytes[size_t(image ? RHIMemoryCategory::RendererTextures : RHIMemoryCategory::RendererBuffers)] +=
+            stats.allocatedBytes - readbackBytes;
+        CHECK(ctx.device->QueryMemoryDistribution() == expectedBytes);
         if (!requirements.dedicated)
         {
             CHECK(stats.rotatingAliases == 2 && !stats.fallbacks);
@@ -1257,10 +1264,16 @@ namespace ProbeExample
         }
         Examples_ResetRenderer(ctx);
         std::fprintf(stderr, "Frame graph ping-pong checks passed\n");
+        const auto beforeScene = ctx.device->QueryMemoryDistribution();
         GPUScene gpu(ctx.device.Get(), ctx.jobs.get(), GLOBAL_ALLOC, {});
         CheckMappedTextureUpload(gpu);
         auto box = Upload(gpu, Examples_MakeBoxMesh(1));
         gpu.Join();
+        const auto withScene = ctx.device->QueryMemoryDistribution();
+        for (auto category : {RHIMemoryCategory::GPUSceneTextures, RHIMemoryCategory::GPUSceneBuffers,
+                              RHIMemoryCategory::GPUSceneRTAS})
+            CHECK(withScene[size_t(category)] > beforeScene[size_t(category)]);
+        CHECK(withScene[size_t(RHIMemoryCategory::Other)] == beforeScene[size_t(RHIMemoryCategory::Other)]);
         CheckMaterialStreaming(ctx, gpu, box);
         CheckLocalReflections(ctx, gpu, box);
         FProbeVolume a;

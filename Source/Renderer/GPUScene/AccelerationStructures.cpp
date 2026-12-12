@@ -107,6 +107,7 @@ void GPUScene::Details::SubmitBLAS(UploadBatchState& state, ImmediateSubmitDesc 
             .usage = RHIBufferUsageBits::StorageBuffer | RHIBufferUsageBits::DeviceAddress |
                 RHIBufferUsageBits::AccelerationStructureStorage,
             .size = bytes,
+            .memoryCategory = RHIMemoryCategory::GPUSceneRTAS,
         });
     };
     if (meshBytes)
@@ -118,7 +119,7 @@ void GPUScene::Details::SubmitBLAS(UploadBatchState& state, ImmediateSubmitDesc 
         .usage = RHIBufferUsageBits::StorageBuffer | RHIBufferUsageBits::DeviceAddress,
         .size = scratchBytes,
         .alignment = 256,
-        .memoryCategory = RHIMemoryCategory::RTAS,
+        .memoryCategory = RHIMemoryCategory::GPUSceneRTAS,
     });
     state.blasContext = ConstructUnique<ImmediateContext>(mAllocator, RHIDeviceQueueType::Compute, mDevice);
     RHICommandList* cmd = state.blasContext->Get();
@@ -212,6 +213,7 @@ void GPUScene::Details::SubmitBLASCompaction(UploadBatchState& state)
         .usage = RHIBufferUsageBits::StorageBuffer | RHIBufferUsageBits::DeviceAddress |
             RHIBufferUsageBits::AccelerationStructureStorage,
         .size = compactBytes,
+        .memoryCategory = RHIMemoryCategory::GPUSceneRTAS,
     });
     RHICommandList* cmd = state.blasContext->Get();
     cmd->Begin();
@@ -282,12 +284,14 @@ void GPUScene::Details::AllocateDynamicBLAS(Geometry& g)
         mDevice->CreateBuffer({.resource = {.heap = RHIDeviceHeapType::Local, .shared = false},
                                .usage = RHIBufferUsageBits::StorageBuffer | RHIBufferUsageBits::DeviceAddress |
                                    RHIBufferUsageBits::AccelerationStructureStorage,
-                               .size = AlignUp(size.accelerationStructureSize, 256u)});
+                               .size = AlignUp(size.accelerationStructureSize, 256u),
+                               .memoryCategory = RHIMemoryCategory::GPUSceneRTAS});
     g.dynamicBLASScratch =
         mDevice->CreateBuffer({.resource = {.heap = RHIDeviceHeapType::Local, .shared = false},
                                .usage = RHIBufferUsageBits::StorageBuffer | RHIBufferUsageBits::DeviceAddress,
                                .size = scratchSize,
-                               .alignment = 256, .memoryCategory = RHIMemoryCategory::RTAS});
+                               .alignment = 256,
+                               .memoryCategory = RHIMemoryCategory::GPUSceneRTAS});
     if (g.blas == UINT32_MAX)
         g.blas = FreelistPop(mBLASes, mBLASFreelist);
     mBLASes[g.blas] = mDevice->CreateAccelerationStructure({.type = RHIAccelerationStructureType::BottomLevel,

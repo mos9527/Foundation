@@ -16,6 +16,7 @@ static_assert(sizeof(MaterialMipRow) == 16);
 RHITextureDesc MipChainDesc(FSerializedTexture const& source, uint32_t first)
 {
     auto desc = source.GetDesc();
+    desc.memoryCategory = RHIMemoryCategory::GPUSceneTextures;
     desc.extent = source.GetMipExtent(first);
     desc.mipLevels -= first;
     return desc;
@@ -334,7 +335,9 @@ void GPUScene::Details::PumpMipUpload(bool fixed, String& error)
         textureRetirement->BeginEpoch();
         retiredMipStaging.push_back({std::move(mipStaging), textureRetirement->Checkpoint()});
     }
-    if (!mipStaging) mipStaging = ConstructUnique<ImmediateUpload>(mAllocator, mDevice, allowance);
+    if (!mipStaging)
+        mipStaging = ConstructUnique<ImmediateUpload>(mAllocator, mDevice, allowance, RHIDeviceQueueType::Graphics, 1,
+                                                      RHIMemoryCategory::GPUSceneBuffers);
     ImmediateUpload::UploadBatch batch;
     if (!mipStaging->TryBeginBatch(batch)) return;
     auto* image = mTexture2DPool.GetResource(upload.physical);
@@ -520,9 +523,11 @@ bool GPUScene::Details::TickTextures(bool fixed, String& error)
     {
         auto copy = RHIBufferUsageBits::TransferDestination | RHIBufferUsageBits::TransferSource;
         frame.buffer = mDevice->CreateBuffer({.resource = {.heap = RHIDeviceHeapType::Local, .shared = true},
-            .usage = copy | RHIBufferUsageBits::StorageBuffer | RHIBufferUsageBits::DeviceAddress, .size = bytes});
+            .usage = copy | RHIBufferUsageBits::StorageBuffer | RHIBufferUsageBits::DeviceAddress, .size = bytes,
+            .memoryCategory = RHIMemoryCategory::GPUSceneBuffers});
         frame.host = mDevice->CreateBuffer({.resource = {.heap = RHIDeviceHeapType::Upload,
-            .hostAccess = RHIResourceHostAccess::ReadWrite, .coherent = true}, .usage = copy, .size = bytes});
+            .hostAccess = RHIResourceHostAccess::ReadWrite, .coherent = true}, .usage = copy, .size = bytes,
+            .memoryCategory = RHIMemoryCategory::GPUSceneBuffers});
         frame.buffer->DebugSetObjectName("Material mip table and feedback");
         frame.host->DebugSetObjectName("Material mip staging and readback");
     }

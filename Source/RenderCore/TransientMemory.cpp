@@ -338,6 +338,7 @@ namespace Foundation::RenderCore
                     storage.sharedQueues = RHIDeviceQueueFlagsBits::Graphics | RHIDeviceQueueFlagsBits::Compute;
                 }
                 constexpr bool image = std::is_same_v<std::decay_t<decltype(desc)>, RHITextureDesc>;
+                desc.memoryCategory = image ? RHIMemoryCategory::RendererTextures : RHIMemoryCategory::RendererBuffers;
                 if (history)
                     tracked[partner].desc = desc;
                 bool eligible = !res.persistent && !res.readsInitialContents &&

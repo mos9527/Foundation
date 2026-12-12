@@ -63,12 +63,17 @@ namespace Editor
         {
             RHIMemoryCategory category;
             const char* label;
+            const char* compact;
             ImU32 color;
+            const char* note = "";
         } segments[] = {
-            {RHIMemoryCategory::Textures, "Textures", IM_COL32(155, 64, 71, 255)},
-            {RHIMemoryCategory::Geometry, "Geometry", IM_COL32(129, 94, 27, 255)},
-            {RHIMemoryCategory::RTAS, "RTAS", IM_COL32(35, 99, 146, 255)},
-            {RHIMemoryCategory::Other, "Other", IM_COL32(47, 109, 76, 255)},
+            {RHIMemoryCategory::GPUSceneTextures, "GPUScene Textures", "Scene Tex", IM_COL32(155, 64, 71, 255)},
+            {RHIMemoryCategory::GPUSceneBuffers, "GPUScene Buffers", "Scene Buf", IM_COL32(129, 94, 27, 255),
+             " (incl. geometry)"},
+            {RHIMemoryCategory::GPUSceneRTAS, "GPUScene RTAS", "RTAS", IM_COL32(35, 99, 146, 255)},
+            {RHIMemoryCategory::RendererTextures, "Renderer Textures", "Render Tex", IM_COL32(106, 79, 153, 255)},
+            {RHIMemoryCategory::RendererBuffers, "Renderer Buffers", "Render Buf", IM_COL32(32, 112, 103, 255)},
+            {RHIMemoryCategory::Other, "Other", "Other", IM_COL32(83, 96, 110, 255)},
         };
         static_assert(std::size(segments) == size_t(RHIMemoryCategory::Count));
         size_t total = 0;
@@ -85,6 +90,8 @@ namespace Editor
         draw->AddRectFilled(start, start + size, ImGui::GetColorU32(ImGuiCol_FrameBg));
         size_t cumulative = 0;
         float left = start.x;
+        const float mouseX = ImGui::GetMousePos().x;
+        auto hovered = RHIMemoryCategory::Count;
         for (auto const& segment : segments)
         {
             const size_t count = bytes[size_t(segment.category)];
@@ -93,28 +100,47 @@ namespace Editor
             cumulative += count;
             const float right = start.x + size.x * float(double(cumulative) / double(total));
             draw->AddRectFilled({left, start.y}, {right, start.y + size.y}, segment.color);
+            if (mouseX >= left && mouseX < right)
+                hovered = segment.category;
             char label[64];
             std::snprintf(label, sizeof(label), "%s  %.1f MiB", segment.label, BytesToMiB(count));
             const float room = right - left - 2.f * ImGui::GetStyle().FramePadding.x;
-            const char* text = ImGui::CalcTextSize(label).x <= room ? label : segment.label;
-            const ImVec2 extent = ImGui::CalcTextSize(text);
-            if (extent.x <= room)
+            const char* labels[] = {label, segment.label, segment.compact};
+            for (const char* text : labels)
+            {
+                const ImVec2 extent = ImGui::CalcTextSize(text);
+                if (extent.x > room)
+                    continue;
                 draw->AddText({(left + right - extent.x) * .5f, start.y + (size.y - extent.y) * .5f},
                               IM_COL32_WHITE, text);
+                break;
+            }
             left = right;
         }
         if (ImGui::BeginItemTooltip())
         {
             ImGui::TextUnformatted("Live buffer and image allocations across all heaps");
             ImGui::Separator();
-            for (auto const& segment : segments)
+            if (ImGui::BeginTable("##GPUAllocations", 3, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoSavedSettings))
             {
-                const size_t count = bytes[size_t(segment.category)];
-                ImGui::ColorButton(segment.label, ImGui::ColorConvertU32ToFloat4(segment.color),
-                                   ImGuiColorEditFlags_NoTooltip, {ImGui::GetTextLineHeight(), ImGui::GetTextLineHeight()});
-                ImGui::SameLine();
-                ImGui::Text("%s   %.2f MiB   (%.1f%%)", segment.label, BytesToMiB(count),
-                            total ? 100.0 * double(count) / double(total) : 0.);
+                const float swatch = ImGui::GetTextLineHeight();
+                for (auto const& segment : segments)
+                {
+                    const size_t count = bytes[size_t(segment.category)];
+                    ImGui::TableNextRow();
+                    if (segment.category == hovered)
+                        ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0, ImGui::GetColorU32(ImGuiCol_HeaderHovered));
+                    ImGui::TableNextColumn();
+                    ImGui::ColorButton(segment.label, ImGui::ColorConvertU32ToFloat4(segment.color),
+                                       ImGuiColorEditFlags_NoTooltip, {swatch, swatch});
+                    ImGui::SameLine();
+                    ImGui::Text("%s%s", segment.label, segment.note);
+                    ImGui::TableNextColumn();
+                    ImGui::Text("%.2f MiB", BytesToMiB(count));
+                    ImGui::TableNextColumn();
+                    ImGui::Text("%.1f%%", total ? 100.0 * double(count) / double(total) : 0.);
+                }
+                ImGui::EndTable();
             }
             ImGui::EndTooltip();
         }

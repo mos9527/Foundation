@@ -109,7 +109,7 @@ class PagedBuffer
              .size = size_t(entries) * sizeof(uint64_t),
              .alignment = alignof(uint64_t),
              .deviceAddressTable = root,
-             .memoryCategory = mDesc.GetMemoryCategory()});
+             .memoryCategory = mDesc.memoryCategory});
         std::memset(buffer->Map(), 0, buffer->mDesc.size);
         buffer->DebugSetObjectName((root ? Format("GPUScene / {} / Page Table Root", mDebugName)
                                         : Format("GPUScene / {} / Page Table Leaf {}", mDebugName, index)).c_str());
@@ -319,7 +319,7 @@ class UploadBuffer : public PagedBuffer<T, PageShift>
 
 public:
     UploadBuffer(RHIDevice* device, Allocator* allocator, Retirement& retirement, size_t pageBytes,
-                 const char* debugName, RHIMemoryCategory category = RHIMemoryCategory::Other) :
+                 const char* debugName, RHIMemoryCategory category = RHIMemoryCategory::GPUSceneBuffers) :
         PagedBuffer<T, PageShift>(device, allocator, pageBytes,
             {.resource = {.heap = RHIDeviceHeapType::Upload,
                           .hostAccess = RHIResourceHostAccess::WriteOnly,

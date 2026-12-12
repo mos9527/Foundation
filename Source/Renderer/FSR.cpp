@@ -502,7 +502,8 @@ namespace Postprocess
                         device->CreateBuffer({.resource = {.heap = RHIDeviceHeapType::Upload,
                                                            .hostAccess = RHIResourceHostAccess::WriteOnly},
                                               .usage = RHIBufferUsageBits::UniformBuffer,
-                                              .size = 768});
+                                              .size = 768,
+                                              .memoryCategory = RHIMemoryCategory::RendererBuffers});
             }
 
             void Record(PassHandle, Renderer* r, RHICommandList* list) override

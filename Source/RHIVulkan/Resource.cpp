@@ -134,7 +134,7 @@ VulkanBuffer::VulkanBuffer(VulkanDevice const& device, RHIBufferDesc const& desc
                                             &allocation);
     CHECK(res == VK_SUCCESS && "failed to create Vulkan buffer");
     mAllocationBytes = size_t(allocation.size);
-    device.AdjustAllocationBytes(desc.GetMemoryCategory(), ptrdiff_t(mAllocationBytes));
+    device.AdjustAllocationBytes(desc.memoryCategory, ptrdiff_t(mAllocationBytes));
     WarnIfUnexpectedMemoryPlacement(device, allocation, desc.resource, "Buffer", desc.resource.staging);
     mBuffer = vk::raii::Buffer(device.GetVkDevice(), vk::Buffer(buffer), device.GetVkAllocationCallbacks());
 }
@@ -158,7 +158,7 @@ VulkanBuffer::~VulkanBuffer()
     {
         auto allocator = mDevice.GetVkAllocator();
         vmaDestroyBuffer(allocator, mBuffer.release(), mAllocation);
-        mDevice.AdjustAllocationBytes(mDesc.GetMemoryCategory(), -ptrdiff_t(mAllocationBytes));
+        mDevice.AdjustAllocationBytes(mDesc.memoryCategory, -ptrdiff_t(mAllocationBytes));
     }
 }
 
@@ -279,7 +279,8 @@ VulkanTexture::VulkanTexture(VulkanDevice const& device, RHITextureDesc const& d
     if (requiredBytes && (res == VK_ERROR_OUT_OF_DEVICE_MEMORY || res == VK_ERROR_OUT_OF_HOST_MEMORY)) return;
     CHECK_MSG(res == VK_SUCCESS, "failed to create Vulkan image");
     mStorage->allocationBytes = size_t(allocation.size);
-    device.AdjustAllocationBytes(RHIMemoryCategory::Textures, ptrdiff_t(mStorage->allocationBytes));
+    mStorage->memoryCategory = desc.memoryCategory;
+    device.AdjustAllocationBytes(mStorage->memoryCategory, ptrdiff_t(mStorage->allocationBytes));
     WarnIfUnexpectedMemoryPlacement(device, allocation, desc.resource, "Texture");
     mStorage->image = vk::raii::Image(device.GetVkDevice(), vk::Image(image), device.GetVkAllocationCallbacks());
 }
@@ -302,7 +303,7 @@ VulkanTexture::Storage::~Storage()
     if (allocation)
     {
         vmaDestroyImage(device.GetVkAllocator(), image.release(), allocation);
-        device.AdjustAllocationBytes(RHIMemoryCategory::Textures, -ptrdiff_t(allocationBytes));
+        device.AdjustAllocationBytes(memoryCategory, -ptrdiff_t(allocationBytes));
     }
 }
 

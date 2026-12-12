@@ -167,7 +167,8 @@ namespace
                 frame.constants = device->CreateBuffer(
                     {.resource = {.heap = RHIDeviceHeapType::Upload, .hostAccess = RHIResourceHostAccess::WriteOnly},
                      .usage = RHIBufferUsageBits::UniformBuffer,
-                     .size = constantStride * limits.setsMaxNum});
+                     .size = constantStride * limits.setsMaxNum,
+                     .memoryCategory = RHIMemoryCategory::RendererBuffers});
             pipelines.resize(desc->pipelinesNum);
         }
 

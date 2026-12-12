@@ -3,7 +3,17 @@
 namespace Foundation::RHI
 {
     class RHIDevice;
-    enum class RHIMemoryCategory : uint8_t { Textures, Geometry, RTAS, Other, Count };
+    // The allocation owner sets the category. Binding flags alone cannot identify the owner.
+    enum class RHIMemoryCategory : uint8_t
+    {
+        Other,
+        GPUSceneTextures,
+        GPUSceneBuffers,
+        GPUSceneRTAS,
+        RendererTextures,
+        RendererBuffers,
+        Count
+    };
     using RHIMemoryDistribution = Array<size_t, size_t(RHIMemoryCategory::Count)>;
 
     struct RHIMemoryRequirements
@@ -44,19 +54,7 @@ namespace Foundation::RHI
         // This buffer represents allocations reached through device addresses. Its barriers must
         // cover those allocations as well, not just the address table. Backing buffers must be shared.
         bool deviceAddressTable{false};
-        // Classify buffers whose role cannot be inferred from their binding flags.
         RHIMemoryCategory memoryCategory{RHIMemoryCategory::Other};
-
-        RHIMemoryCategory GetMemoryCategory() const
-        {
-            if (memoryCategory != RHIMemoryCategory::Other)
-                return memoryCategory;
-            if (usage & RHIBufferUsageBits::AccelerationStructureStorage)
-                return RHIMemoryCategory::RTAS;
-            if (usage & (RHIBufferUsageBits::VertexBuffer | RHIBufferUsageBits::IndexBuffer))
-                return RHIMemoryCategory::Geometry;
-            return RHIMemoryCategory::Other;
-        }
 
         static RHIBufferDesc CreateStagingDesc(size_t size)
         {
@@ -177,6 +175,7 @@ namespace Foundation::RHI
         uint32_t mipLevels{1};
         uint32_t arrayLayers{1}; // No. of images in an image array.
         RHITextureLayout initialLayout{RHITextureLayout::Undefined};
+        RHIMemoryCategory memoryCategory{RHIMemoryCategory::Other};
     };
     class RHITexture;
     class RHITextureView;

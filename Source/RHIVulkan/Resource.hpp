@@ -70,6 +70,7 @@ namespace Foundation::RHI
             vk::raii::Image image{nullptr};
             VmaAllocation allocation{};
             size_t allocationBytes{};
+            RHIMemoryCategory memoryCategory{RHIMemoryCategory::Other};
             bool external{};
 
             explicit Storage(VulkanDevice const& device) : device(device) {}
