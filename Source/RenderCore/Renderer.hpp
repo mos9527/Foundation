@@ -207,7 +207,7 @@ namespace Foundation::RenderCore
         };
         struct PhysicalState
         {
-            Scope queues[2]{};
+            Array<Scope, 2> queues{};
             RHITextureLayout layout{};
         };
         struct BufferState

@@ -923,7 +923,7 @@ namespace ProbeExample
                     {
                         uint32_t value = uint32_t(10 * g->GetFrame() + index + 1);
                         for (auto h : buffers)
-                            cmd->FillBuffer(g->DerefResource(h).Get<RHIBuffer*>(), value++);
+                            cmd->FillBuffer(g->DerefResource(h).template Get<RHIBuffer*>(), value++);
                     });
                 return r->CreatePass(
                     "Read back", queue, 0,
@@ -939,7 +939,7 @@ namespace ProbeExample
                         size_t offset = 16 * g->GetFrame() + 4 * index;
                         for (auto h : buffers)
                         {
-                            auto* src = g->DerefResource(h).Get<RHIBuffer*>();
+                            auto* src = g->DerefResource(h).template Get<RHIBuffer*>();
                             cmd->CopyBuffer(src, dst,
                                             {{{.srcOffset = src->mDesc.size - 4, .dstOffset = offset, .size = 4}}});
                             offset += 4;

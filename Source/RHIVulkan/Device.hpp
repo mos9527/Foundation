@@ -244,9 +244,8 @@ namespace Foundation::RHI
         void ResetFences(Span<RHIDeviceFence* const> fences) override;
         bool WaitForFences(Span<RHIDeviceFence* const> fences, bool wait_all, size_t timeout) override;
 
-        void SignalTimelineSemaphores(Span<const Pair<RHIDeviceSemaphore*, size_t>> semaphores) override;
-        bool WaitForTimelineSemaphores(Span<const Pair<RHIDeviceSemaphore*, size_t>> semaphores,
-                                       size_t timeout) override;
+        void SignalTimelineSemaphores(Span<const RHIDeviceQueue::TimelinePair> semaphores) override;
+        bool WaitForTimelineSemaphores(Span<const RHIDeviceQueue::TimelinePair> semaphores, size_t timeout) override;
 
         void WaitIdle() const override;
 

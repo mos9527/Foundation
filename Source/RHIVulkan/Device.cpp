@@ -675,7 +675,7 @@ bool VulkanDevice::WaitForFences(Span<RHIDeviceFence* const> fences, bool wait_a
     CHECK_MSG(false, "vkWaitForFences failed: {}", static_cast<int32_t>(res));
 }
 
-void VulkanDevice::SignalTimelineSemaphores(Span<const Pair<RHIDeviceSemaphore*, size_t>> semaphores)
+void VulkanDevice::SignalTimelineSemaphores(Span<const RHIDeviceQueue::TimelinePair> semaphores)
 {
     for (auto const& [signal, val] : semaphores)
     {
@@ -686,7 +686,7 @@ void VulkanDevice::SignalTimelineSemaphores(Span<const Pair<RHIDeviceSemaphore*,
     }
 }
 
-bool VulkanDevice::WaitForTimelineSemaphores(Span<const Pair<RHIDeviceSemaphore*, size_t>> semaphores, size_t timeout)
+bool VulkanDevice::WaitForTimelineSemaphores(Span<const RHIDeviceQueue::TimelinePair> semaphores, size_t timeout)
 {
     StackArena arena{};
     AllocatorStack alloc(arena);
