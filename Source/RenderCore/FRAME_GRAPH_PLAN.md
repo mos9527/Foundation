@@ -12,12 +12,13 @@ Compile the fixed parts of a view's render graph once in `Renderer::EndSetup()`.
 | [P4](#p4-plan-vulkan-allocations) | Validated placements, including nonzero offsets | Keep independent allocations until P5 |
 | [P5](#p5-compile-alias-barriers) | Memory dependencies between occupants of each allocation | Resolve the previous frame's final occupants |
 | [P6](#p6-reuse-temporal-storage) | Placements and transitions for both temporal slots | Select the active slot and preserve its history |
+| [P7](#p7-integrate-fsr-31) | Classify FSR scratch and history by SDK resource ID | Match SDK bindings to the graph's temporal roles |
 
 P1 and P2 can ship with aliasing disabled. P3 and P4 produce a plan that can be checked against the existing allocator. P5 enables sharing for ordinary transient resources. P6 extends it to eligible history pairs.
 
 ## Implementation status
 
-P1 through P6 are implemented. Graph-owned contents are frame-local by default. `RendererDesc::transientMemory` defaults to `Auto` and `RendererDesc::aliasTemporal` defaults to true. Set the latter to false to isolate the P5 behavior.
+P1 through P7 are implemented. Graph-owned contents are frame-local by default. `RendererDesc::transientMemory` defaults to `Auto` and `RendererDesc::aliasTemporal` defaults to true. Set the latter to false to reserve history slots while retaining frame-local aliasing.
 
 * **P1**. `CullPasses()` keeps live readers ahead of overwrites. `CompileSynchronization()` reduces waits to one ordinal on the opposite queue. For queue `q`, the frame base is `frame * groupCounts[q]`. A wait ordinal of zero selects the previous tail, and an absolute wait value of zero skips the wait. Acquisition belongs to the first group that uses the image. Presentation belongs to the last graphics group.
 * **P2**. The same traversal compiles per-pass and group-exit batches. A layout change from graphics to compute can run at the last graphics use if there are no outstanding compute accesses. The main thread resolves boundary slots before recording. Workers fill in the incoming scopes and layout from immutable submitted state. `EndExecute()` commits the final states after submission.
@@ -123,6 +124,16 @@ physical slot B    Previous → late scratch  ──────→  early scrat
 
 **Verify** first-frame history, both parity transitions, several complete cycles, camera cuts, invalidation, resize and graph replacement. Check that a saved history value survives until its actual last reader. Compare memory and image results with P5 using exclusive temporal slots.
 
+## P7. Integrate FSR 3.1
+
+The [FSR backend](../Renderer/FSR.cpp) declares the upscaler as one graphics-queue pass. The graph can reuse storage before and after that pass. FSR owns the barriers between its internal jobs.
+
+* Five uninitialized SDK scratch images marked aliasable and three shared inputs use frame-local storage. Prepare Inputs writes dilated depth and motion vectors. The SDK clears reconstructed previous depth and the SPD mip chain on every dispatch.
+* `NewLocks` needs its own allocation despite the aliasable flag. Prepare Reactivity writes sparse pixels. Accumulate reads the full image and clears it for the next frame. Initialize it to zero on first use.
+* Internal upscaled color and luma history each use a temporal pair. The SDK reads slot 1 on its first dispatch. Exchange the two binding records after every dispatch, including a reset, so the graph controls physical parity. Accumulation and luma remain private because the SDK clears both slots during initialization.
+
+**Verify** with `ExampleRenderer_Probes --test` in a build with FSR enabled. [CheckFSRHistory](../../Examples/Renderer/Probes/Checks.cpp) compares the linear HDR output of independent and automatic placement across eight frames with three in-flight slots, projection jitter and a history reset on frame index 3.
+
 ## Integration checks
 
 Build `Foundation_RenderCore`, `Foundation_RHIVulkan`, `Editor` and `ExampleRenderer_Probes`. Run the [headless probe checks](../../Examples/Renderer/Probes/Checks.cpp) with `ExampleRenderer_Probes --test`. Exercise raster with GTAO and TAA, progressive PT with pause and adaptive sampling, and realtime PT with NRD and FSR where available. Repeat representative cases with async compute on and off and with zero and multiple recording workers.
@@ -200,3 +211,14 @@ At 4K this saves 362.01 MiB (31.26%) from the independent baseline. The device-l
 * **Coverage.** Hi-Z alone gave no additional savings in Auto at these three extents. With GTAO and TAA, disabling async compute reproduced all three allocation savings. At 1440p, TAA alone saved the same 57.50 MiB as TAA with GTAO. Forcing zero offsets saved 58.44 MiB relative to P5 with zero offsets. Disabling ray tracing with TAA and GTAO saved 43.75 MiB over the corresponding P5 graph. NRD and FSR private history and in-place accumulation remain exclusive.
 * **Regression checks.** [CheckTemporalAliasing](../../Examples/Renderer/Probes/Checks.cpp) tests buffers and images across eight frames, three in-flight slots, both queue configurations and invalidation on frame index 3. Each early and late scratch value and every valid previous value matched. [CheckTemporalExclusions](../../Examples/Renderer/Probes/Checks.cpp) checks unordered cross-queue use and missing mip producers. The complete Probes test suite passed. The editor built successfully.
 * **Presentation.** A separate hidden-window test used three swapchain images and two rotating scratch textures. It recreated the swapchain after five frames, resizing from 1024 × 768 to 960 × 640. Readbacks matched for all five frames before the reset and seven frames after it. Synchronization validation still reported the previously observed `PRESENT_AFTER_WRITE` at presentation.
+
+### 2026-12-12 · P7
+
+Windows x64 Release, Radeon RX 9070 XT, synchronization validation enabled. Editor loaded a copy of [Lightwell](../../Editor/Manual/Examples/Lightwell/Lightwell.fndoc) in a fresh process for each run. Both builds used the P6 planner. The baseline retained all private FSR allocations. The table reports graph-owned MiB for the viewport at the same window size.
+
+| Pipeline | P6 | P7 | Saved | Rotating scratch resources |
+| --- | ---: | ---: | ---: | ---: |
+| Raster | 376.62 | 316.80 | 59.81 (15.88%) | 9 |
+| Realtime PT | 589.63 | 499.19 | 90.44 (15.34%) | 2 |
+
+Both graphs ran FSR with zero allocation fallbacks. The separate headless 2560 × 1440 to 3840 × 2160 raster benchmark with GTAO saved 154.69 MiB (702.43 → 547.74 MiB). Disabling RT reduced the saving to 31.88 MiB. The headless regression suite passed without validation errors. Windowed runs still reported the P6 presentation hazard. The API trace showed an extra render pass after the engine signaled its render semaphore, and the presentation stack included RTSS even when its implicit Vulkan layer was disabled.

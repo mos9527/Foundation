@@ -1,6 +1,7 @@
 #include "FSR.hpp"
 #include <Core/MemoryMapped.hpp>
 #include <FidelityFX/host/ffx_fsr3upscaler.h>
+#include <FidelityFX/gpu/fsr3upscaler/ffx_fsr3upscaler_resources.h>
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -59,6 +60,12 @@ namespace Postprocess
                 RHIResourceAccess access{};
                 bool initialClear{};
             };
+            // FFX resource indices are fixed at context creation. The views at those
+            // indices follow the SDK's read/write roles on each dispatch.
+            struct HistoryPair
+            {
+                int slot1{}, slot2{};
+            };
             struct Pipeline
             {
                 RHIDeviceHandle<RHIPipelineState> state;
@@ -81,6 +88,7 @@ namespace Postprocess
             alignas(std::max_align_t) FfxFsr3UpscalerContext context{};
             FfxFsr3UpscalerDispatchDescription dispatch{};
             Vector<Texture> textures; // FFX reserves zero for null resources.
+            HistoryPair colorHistory, lumaHistory;
             Array<Pipeline, std::size(shaders)> pipelines;
             RHIDeviceScopedHandle<RHIDeviceDescriptorPool> pool;
             Vector<Frame> frames;
@@ -116,7 +124,7 @@ namespace Postprocess
                 return int(textures.size() - 1);
             }
 
-            int Allocate(FfxCreateResourceDescription const& resource)
+            int Allocate(FfxCreateResourceDescription const& resource, bool frameLocal = false)
             {
                 // The FP32 reference Lanczos permutation evaluates the kernel analytically.
                 if (resource.resourceDescription.format == FFX_SURFACE_FORMAT_R16_SNORM)
@@ -131,14 +139,45 @@ namespace Postprocess
                 for (const wchar_t* c = resource.name; *c; ++c)
                     name.push_back(static_cast<char>(*c));
                 auto format = FormatOf(d.format);
-                auto h = renderer->CreatePersistentResource(name,
-                                                  RHITextureDesc{.usage = RHITextureUsageBits::StorageImage |
-                                                                     RHITextureUsageBits::SampledImage |
-                                                                     RHITextureUsageBits::TransferDestination,
-                                                                 .extent = {d.width, d.height, 1},
-                                                                 .format = format,
-                                                                 .mipLevels = d.mipCount});
+                RHITextureDesc desc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage |
+                                                 RHITextureUsageBits::TransferDestination,
+                                    .extent = {d.width, d.height, 1},
+                                    .format = format,
+                                    .mipLevels = d.mipCount};
+
+                // On the first dispatch FSR reads slot 1 and writes slot 2 for both pairs.
+                // Accumulation and Luma stay private because the SDK clears both sides at startup.
+                auto history = [&](HistoryPair& pair, bool firstSlot)
+                {
+                    CHECK(resource.initData.type == FFX_RESOURCE_INIT_DATA_TYPE_UNINITIALIZED);
+                    if (!pair.slot1)
+                    {
+                        auto handle = renderer->CreateTemporalResource(name, desc);
+                        pair.slot1 = BindTexture(handle.Previous(), d, format, false);
+                        pair.slot2 = BindTexture(handle.Current(), d, format, true);
+                    }
+                    return firstSlot ? pair.slot1 : pair.slot2;
+                };
+                switch (resource.id)
+                {
+                case FFX_FSR3UPSCALER_RESOURCE_IDENTIFIER_INTERNAL_UPSCALED_COLOR_1:
+                    return history(colorHistory, true);
+                case FFX_FSR3UPSCALER_RESOURCE_IDENTIFIER_INTERNAL_UPSCALED_COLOR_2:
+                    return history(colorHistory, false);
+                case FFX_FSR3UPSCALER_RESOURCE_IDENTIFIER_LUMA_HISTORY_1:
+                    return history(lumaHistory, true);
+                case FFX_FSR3UPSCALER_RESOURCE_IDENTIFIER_LUMA_HISTORY_2:
+                    return history(lumaHistory, false);
+                }
+
+                // PrepareReactivity writes NewLocks sparsely. Accumulate reads it and zeros
+                // every pixel for the next frame. Keep that zeroed image across the boundary.
+                const bool locks = resource.id == FFX_FSR3UPSCALER_RESOURCE_IDENTIFIER_NEW_LOCKS;
+                const bool scratch = !locks && resource.initData.type == FFX_RESOURCE_INIT_DATA_TYPE_UNINITIALIZED &&
+                    (frameLocal || (d.flags & FFX_RESOURCE_FLAGS_ALIASABLE));
+                auto h = scratch ? renderer->CreateResource(name, desc) : renderer->CreatePersistentResource(name, desc);
                 int index = BindTexture(h, d, format, true);
+                textures[index].initialClear = locks;
                 // The default mask, exposure and SPD counter are all initialized to zero by the SDK.
                 if (resource.initData.type != FFX_RESOURCE_INIT_DATA_TYPE_UNINITIALIZED)
                 {
@@ -363,7 +402,7 @@ namespace Postprocess
                                    job->clearJobDescriptor.color);
                         break;
                     case FFX_GPU_JOB_DISCARD:
-                        break; // Private, non-aliased graph allocations.
+                        break; // The graph handles aliasing at pass entry. Preserve the NewLocks clear.
                     default:
                         CHECK(false);
                     }
@@ -424,11 +463,13 @@ namespace Postprocess
                         inputSize);
                 FfxFsr3UpscalerSharedResourceDescriptions shared{};
                 CHECK(ffxFsr3UpscalerGetSharedResourceDescriptions(&context, &shared) == FFX_OK);
+                // These shared images only connect jobs within this dispatch. PrepareInputs
+                // writes depth and velocity, and FSR clears reconstructed depth every frame.
                 auto scratch = [&](FfxCreateResourceDescription const& d)
                 {
                     FfxResource res{};
                     res.description = d.resourceDescription;
-                    res.resource = reinterpret_cast<void*>(uintptr_t(Allocate(d)));
+                    res.resource = reinterpret_cast<void*>(uintptr_t(Allocate(d, true)));
                     return res;
                 };
                 dispatch.dilatedDepth = scratch(shared.dilatedDepth);
@@ -497,6 +538,10 @@ namespace Postprocess
                 dispatch.cameraFar = globals->zNear;
                 dispatch.cameraFovAngleVertical = 2.0f * std::atan(globals->cameraTanHalfFov.y);
                 CHECK(ffxFsr3UpscalerContextDispatch(&context, &dispatch) == FFX_OK);
+                // FSR advances its slot index per dispatch, including resets. Exchange the SDK
+                // bindings in lockstep so only the graph rotates the physical images.
+                for (auto pair : {colorHistory, lumaHistory})
+                    std::swap(textures[pair.slot1], textures[pair.slot2]);
                 buffer->Flush(0, constantBytes);
                 first = false;
             }

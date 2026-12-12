@@ -2,6 +2,9 @@
 #define FOUNDATION_EXAMPLES_IMPLEMENTATION
 #include <Renderer/Rasterizer.hpp>
 #include <Renderer/Rasterizer/ProbeBake.hpp>
+#if FOUNDATION_WITH_FSR
+#include <Renderer/FSR.hpp>
+#endif
 #include <glm/gtc/packing.hpp>
 #include "Example.hpp"
 #include <chrono>
@@ -1130,6 +1133,81 @@ namespace ProbeExample
         }
     }
 
+#if FOUNDATION_WITH_FSR
+    // Compare the linear HDR output before tonemapping. Three in-flight slots deliberately
+    // disagree with the two history slots, including across a reset on an odd dispatch.
+    static void CheckFSRHistory(ExampleVulkanContext& ctx, GPUScene& gpu)
+    {
+        constexpr RHIExtent2D input{128, 96}, target{192, 144};
+        constexpr size_t pixels = target.x * target.y;
+        constexpr float seconds = 1.f / 60.f;
+        Vector<float> reference(GLOBAL_ALLOC);
+        for (auto mode : {TransientMemoryMode::Independent, TransientMemoryMode::Auto})
+        {
+            Examples_ResetRenderer(ctx, {.transientMemory = mode, .headlessFramesInFlight = 3});
+            auto* r = ctx.renderer.get();
+            RendererConfig cfg{.viewFlags = {}, .temporalReconstruction = true, .renderExtent = input};
+            RendererUBO ubo{};
+            FExampleOrbitCamera camera{.radius = 2, .rot = quat(0, 0, 0, 1)};
+            RendererOutputs out;
+            r->BeginSetup();
+            auto resources = CreateGPUSceneRendererResources(r, &gpu);
+            BuildRasterRenderGraph(r, &ubo, resources, cfg, out, {});
+            Postprocess::FeatureContext stack{r, resources, out};
+            Postprocess::BuildFSRUpscale(stack, &ubo, target, &seconds);
+            CHECK(out.aovFormat == RHIResourceFormat::R16G16B16A16SignedFloat);
+            auto image = stack.color;
+            auto readback = r->CreateResource("FSR readback",
+                RHIBufferDesc{.resource = {.heap = RHIDeviceHeapType::Readback,
+                                           .hostAccess = RHIResourceHostAccess::ReadWrite, .coherent = true},
+                              .usage = RHIBufferUsageBits::TransferDestination, .size = pixels * 4 * sizeof(uint16_t)});
+            r->CreatePass("Capture FSR", RHIDeviceQueueType::Graphics, 0,
+                [=](PassHandle p, Renderer* g)
+                {
+                    g->MakePassUncullable(p);
+                    g->BindTextureCopySrc(p, image, RHITextureSubresourceRange::Create());
+                    g->BindBufferCopyDst(p, readback);
+                },
+                [=](PassHandle, Renderer* g, RHICommandList* cmd)
+                {
+                    cmd->CopyImageToBuffer(g->DerefResource(image).Get<RHITexture*>(), RHITextureLayout::TransferSrc,
+                        g->DerefResource(readback).Get<RHIBuffer*>(),
+                        {{{.srcLayer = {.aspect = RHITextureAspectFlagBits::Color, .layerCount = 1},
+                           .extent = {target.x, target.y, 1}}}});
+                });
+            r->EndSetup();
+            gpu.UpdateUBO(ubo);
+            Examples_UpdateCameraUBO(ubo, r, camera, cfg);
+            for (uint32_t frame = 0; frame < 8; ++frame)
+            {
+                if (frame == 3)
+                    ++ubo.ptDenoiseHistoryEpoch;
+                const auto jitter = Postprocess::FSRJitter(frame, input.x, target.x);
+                UpdateRendererCameraUBO(ubo, frame, camera.view, camera.proj,
+                                        jitter * float2(2.f / input.x, -2.f / input.y));
+                Examples_NewFrame(r);
+                r->WaitForFrame();
+                auto* data = r->DerefResource(readback).Get<RHIBuffer*>()->Map<uint16_t>();
+                for (size_t i = 0; i < pixels * 3; ++i)
+                {
+                    const float value = glm::unpackHalf1x16(data[4 * (i / 3) + i % 3]);
+                    CHECK(std::isfinite(value));
+                    if (mode == TransientMemoryMode::Independent)
+                        reference.push_back(value);
+                    else
+                    {
+                        float expected = reference[frame * pixels * 3 + i];
+                        CHECK_MSG(std::abs(value - expected) <= .002f * std::max(1.f, expected),
+                                  "FSR frame {} sample {}: {} vs {}", frame, i, value, expected);
+                    }
+                }
+            }
+        }
+        Examples_ResetRenderer(ctx);
+        std::fprintf(stderr, "FSR history checks passed\n");
+    }
+#endif
+
     void CheckProbes(ExampleVulkanContext& ctx)
     {
         CheckFrameGraphLifetimes(ctx);
@@ -1232,6 +1310,9 @@ namespace ProbeExample
         commit(true);
         // V(w) = .5 + .3*w.z becomes .7 at roughness one, or .85 halfway to the open field.
         CheckSkyVisibility(ctx, gpu, {{32, 32, 217}, {42, 32, 217}});
+#if FOUNDATION_WITH_FSR
+        CheckFSRHistory(ctx, gpu);
+#endif
         // A narrow field across the cube's +Z face. Its first X layer is at world Z = .5.
         // The second layer is fully occluded and the off-center pixel is outside the oriented box.
         directional.grid = {{.4f, -1, -.125f}, {.8f, 1, .125f}, {2, 2, 2},
