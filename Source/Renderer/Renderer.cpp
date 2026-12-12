@@ -6,42 +6,42 @@ RendererResources CreateGPUSceneRendererResources(Renderer* renderer, GPUScene* 
     CHECK(scene);
     RendererResources resources{
         .scene = scene,
-        .primitiveBuffer = renderer->CreateResource("Primitive Buffer", scene->GetPrimitiveBuffer()),
+        .primitiveBuffer = renderer->ImportResource("Primitive Buffer", scene->GetPrimitiveBuffer()),
         .dynamicPrimitiveBuffer =
-            renderer->CreateResource("Dynamic Primitive Buffer", scene->GetDynamicPrimitiveBuffer()),
-        .instanceBuffer = renderer->CreateResource("Instance Buffer", scene->GetInstanceBuffer()),
-        .previousPoseBuffer = renderer->CreateResource("Previous Instance Poses", scene->GetPreviousPoseBuffer()),
-        .materialBuffer = renderer->CreateResource("Material Buffer", scene->GetMaterialBuffer()),
-        .lightBuffer = renderer->CreateResource("Light Buffer", scene->GetLightBuffer()),
+            renderer->ImportResource("Dynamic Primitive Buffer", scene->GetDynamicPrimitiveBuffer()),
+        .instanceBuffer = renderer->ImportResource("Instance Buffer", scene->GetInstanceBuffer()),
+        .previousPoseBuffer = renderer->ImportResource("Previous Instance Poses", scene->GetPreviousPoseBuffer()),
+        .materialBuffer = renderer->ImportResource("Material Buffer", scene->GetMaterialBuffer()),
+        .lightBuffer = renderer->ImportResource("Light Buffer", scene->GetLightBuffer()),
         .emissiveClusterBuffer =
-            renderer->CreateResource("Emissive Cluster Buffer", scene->GetEmissiveClusterBuffer()),
-        .lightBVHNodeBuffer = renderer->CreateResource("Light BVH Nodes", scene->GetLightBVHNodeBuffer()),
+            renderer->ImportResource("Emissive Cluster Buffer", scene->GetEmissiveClusterBuffer()),
+        .lightBVHNodeBuffer = renderer->ImportResource("Light BVH Nodes", scene->GetLightBVHNodeBuffer()),
         .lightBVHLightIndexBuffer =
-            renderer->CreateResource("Light BVH Light Indices", scene->GetLightBVHLightIndexBuffer()),
-        .lightBVHBitmaskBuffer = renderer->CreateResource("Light BVH Bitmasks", scene->GetLightBVHBitmaskBuffer()),
+            renderer->ImportResource("Light BVH Light Indices", scene->GetLightBVHLightIndexBuffer()),
+        .lightBVHBitmaskBuffer = renderer->ImportResource("Light BVH Bitmasks", scene->GetLightBVHBitmaskBuffer()),
         .lightBVHNodeIndexBuffer =
-            renderer->CreateResource("Light BVH Node Indices", scene->GetLightBVHNodeIndexBuffer()),
-        .sobolMatricesBuffer = renderer->CreateResource("Sobol Matrices Buffer", scene->GetSobolMatricesBuffer()),
+            renderer->ImportResource("Light BVH Node Indices", scene->GetLightBVHNodeIndexBuffer()),
+        .sobolMatricesBuffer = renderer->ImportResource("Sobol Matrices Buffer", scene->GetSobolMatricesBuffer()),
         .textures2D = scene->GetTexture2DPool(),
         .textures3D = scene->GetTexture3DPool(),
         .hasDynamicGeometry = scene->HasDynamicGeometry(),
         .hasDynamicTextures = scene->HasDynamicTextures(),
         .hasCurveGeometry = scene->HasCurveGeometry(),
     };
-    resources.reflectionProbeBuffer = renderer->CreateResource("Reflection probes", scene->GetReflectionProbeBuffer());
+    resources.reflectionProbeBuffer = renderer->ImportResource("Reflection probes", scene->GetReflectionProbeBuffer());
     if (scene->GetProbeVolumeCount())
     {
-        resources.probeVolumeBuffer = renderer->CreateResource("Probe Volumes", scene->GetProbeVolumeBuffer());
-        resources.probeBuffer = renderer->CreateResource("Probe SH", scene->GetProbeBuffer());
-        resources.probeSpatial = renderer->CreateResource("Probe spatial data", scene->GetProbeSpatialBuffer());
+        resources.probeVolumeBuffer = renderer->ImportResource("Probe Volumes", scene->GetProbeVolumeBuffer());
+        resources.probeBuffer = renderer->ImportResource("Probe SH", scene->GetProbeBuffer());
+        resources.probeSpatial = renderer->ImportResource("Probe spatial data", scene->GetProbeSpatialBuffer());
     }
     if (scene->GetVolumeCount())
-        resources.volumeBuffer = renderer->CreateResource("Volume Buffer", scene->GetVolumeBuffer());
+        resources.volumeBuffer = renderer->ImportResource("Volume Buffer", scene->GetVolumeBuffer());
     if ((resources.hasDynamicGeometry || resources.hasDynamicTextures) && scene->GetDynamicStagingBuffer())
         resources.dynamicStagingBuffer =
-            renderer->CreateResource("Dynamic Primitive Staging", scene->GetDynamicStagingBuffer());
+            renderer->ImportResource("Dynamic Primitive Staging", scene->GetDynamicStagingBuffer());
     if (scene->GetTLAS())
-        resources.tlas = renderer->CreateResource("Scene TLAS", scene->GetTLAS());
+        resources.tlas = renderer->ImportResource("Scene TLAS", scene->GetTLAS());
     return resources;
 }
 

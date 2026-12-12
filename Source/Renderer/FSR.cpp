@@ -131,7 +131,7 @@ namespace Postprocess
                 for (const wchar_t* c = resource.name; *c; ++c)
                     name.push_back(static_cast<char>(*c));
                 auto format = FormatOf(d.format);
-                auto h = renderer->CreateResource(name,
+                auto h = renderer->CreatePersistentResource(name,
                                                   RHITextureDesc{.usage = RHITextureUsageBits::StorageImage |
                                                                      RHITextureUsageBits::SampledImage |
                                                                      RHITextureUsageBits::TransferDestination,

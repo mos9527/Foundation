@@ -58,6 +58,9 @@ namespace Foundation::RHI
             // Queue Transfer
             uint32_t srcQueueIndex = kCommandQueueTransferIgnored, dstQueueIndex = kCommandQueueTransferIgnored;
         };
+        // Complete overlapping accesses before a different resource uses the same bytes.
+        // This dependency precedes any initial layout transitions for the new occupant.
+        virtual void AliasMemory(RHIPipelineStage src, RHIPipelineStage dst) = 0;
         virtual RHICommandList& BeginTransition() = 0;
         virtual RHICommandList& SetBufferTransition(RHIBuffer* buffer, TransitionDesc const& desc) = 0;
         virtual RHICommandList& SetImageTransition(RHITexture* image, TransitionDesc const& desc) = 0;

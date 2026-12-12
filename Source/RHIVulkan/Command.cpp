@@ -89,6 +89,20 @@ RHICommandList& VulkanCommandList::BeginTransition()
 
 #include "Resource.hpp"
 
+void VulkanCommandList::AliasMemory(RHIPipelineStage src, RHIPipelineStage dst)
+{
+    CHECK(!mInTransition && dst);
+    // A barrier on the incoming image alone cannot make writes to another VkImage available.
+    // An empty local source scope joins cross-queue waits, including transitive dependencies.
+    vk::MemoryBarrier2 barrier{
+        .srcStageMask = src ? vkPipelineStageFlags2FromRHIPipelineStage(src)
+                            : vk::PipelineStageFlags2(vk::PipelineStageFlagBits2::eAllCommands),
+        .srcAccessMask = vk::AccessFlagBits2::eMemoryWrite,
+        .dstStageMask = vkPipelineStageFlags2FromRHIPipelineStage(dst),
+        .dstAccessMask = vk::AccessFlagBits2::eMemoryRead | vk::AccessFlagBits2::eMemoryWrite};
+    mCommandBuffer.pipelineBarrier2(vk::DependencyInfo{.memoryBarrierCount = 1, .pMemoryBarriers = &barrier});
+}
+
 RHICommandList& VulkanCommandList::SetBufferTransition(RHIBuffer* image, TransitionDesc const& desc)
 {
     CHECK(mInTransition && mBarriers && "Invalid barrier states.");

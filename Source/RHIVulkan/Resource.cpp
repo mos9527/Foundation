@@ -68,6 +68,7 @@ vk::ImageCreateInfo vkImageCreateInfoFromRHITextureDesc(RHITextureDesc const& de
         break;
     }
     return vk::ImageCreateInfo{
+        .flags = desc.resource.isAlias ? vk::ImageCreateFlags(vk::ImageCreateFlagBits::eAlias) : vk::ImageCreateFlags{},
         .imageType = type,
         .format = vkFormatFromRHIFormat(desc.format),
         .extent = vk::Extent3D{desc.extent.x, desc.extent.y, desc.extent.z},
@@ -97,22 +98,27 @@ uint32_t FillQueueFamilies(VulkanDevice const& device, uint32_t* dst, RHIDeviceQ
     }
     return p - dst;
 }
-VulkanBuffer::VulkanBuffer(VulkanDevice const& device, RHIBufferDesc const& desc) :
-    RHIBuffer(device, desc), mDevice(device), mAliases(device.GetAllocator())
+static vk::BufferCreateInfo BufferInfo(VulkanDevice const& device, RHIBufferDesc const& desc,
+                                       uint32_t (&queueFamilies)[8])
 {
     vk::BufferCreateInfo bufferInfo = vkBufferCreateInfoFromRHIBufferDesc(desc);
-
-    uint32_t queueFamilies[8]{};
     if (desc.resource.shared)
     {
         bufferInfo.pQueueFamilyIndices = queueFamilies;
         bufferInfo.queueFamilyIndexCount = FillQueueFamilies(device, &queueFamilies[0], desc.resource.sharedQueues);
-        // Fallback. VVL complians otherwise.
         if (bufferInfo.queueFamilyIndexCount < 2)
             bufferInfo.sharingMode = vk::SharingMode::eExclusive;
     }
-
+    return bufferInfo;
+}
+VulkanBuffer::VulkanBuffer(VulkanDevice const& device, RHIBufferDesc const& desc) :
+    RHIBuffer(device, desc), mDevice(device), mAliases(device.GetAllocator())
+{
+    uint32_t queueFamilies[8]{};
+    auto bufferInfo = BufferInfo(device, desc, queueFamilies);
     auto flags = vmaAllocationFlagsFromRHIResourceHostAccess(desc.resource.hostAccess);
+    if (desc.resource.isAlias)
+        flags |= VMA_ALLOCATION_CREATE_CAN_ALIAS_BIT;
     if (desc.resource.staging)
         flags |= VMA_ALLOCATION_CREATE_HOST_ACCESS_ALLOW_TRANSFER_INSTEAD_BIT | VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
     VkMemoryPropertyFlags requiredFlags = desc.resource.coherent ? VK_MEMORY_PROPERTY_HOST_COHERENT_BIT : 0;
@@ -195,6 +201,35 @@ static vk::ImageCreateInfo TextureImageInfo(VulkanDevice const& device, RHITextu
     return imageInfo;
 }
 
+RHIMemoryRequirements VulkanDevice::GetMemoryRequirements(RHIBufferDesc const& desc) const
+{
+    uint32_t families[8]{};
+    const auto info = BufferInfo(*this, desc, families);
+    const VkDeviceBufferMemoryRequirements query{.sType = VK_STRUCTURE_TYPE_DEVICE_BUFFER_MEMORY_REQUIREMENTS,
+                                                 .pCreateInfo = reinterpret_cast<const VkBufferCreateInfo*>(&info)};
+    VkMemoryDedicatedRequirements dedicated{.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS};
+    VkMemoryRequirements2 result{.sType = VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2, .pNext = &dedicated};
+    const auto& device = GetVkDevice();
+    device.getDispatcher()->vkGetDeviceBufferMemoryRequirements(*device, &query, &result);
+    auto const& r = result.memoryRequirements;
+    return {r.size, std::max<uint64_t>(r.alignment, desc.alignment), r.memoryTypeBits,
+            dedicated.requiresDedicatedAllocation != 0};
+}
+
+RHIMemoryRequirements VulkanDevice::GetMemoryRequirements(RHITextureDesc const& desc) const
+{
+    uint32_t families[8]{};
+    const auto info = TextureImageInfo(*this, desc, families);
+    const VkDeviceImageMemoryRequirements query{.sType = VK_STRUCTURE_TYPE_DEVICE_IMAGE_MEMORY_REQUIREMENTS,
+                                                .pCreateInfo = reinterpret_cast<const VkImageCreateInfo*>(&info)};
+    VkMemoryDedicatedRequirements dedicated{.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS};
+    VkMemoryRequirements2 result{.sType = VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2, .pNext = &dedicated};
+    const auto& device = GetVkDevice();
+    device.getDispatcher()->vkGetDeviceImageMemoryRequirements(*device, &query, &result);
+    auto const& r = result.memoryRequirements;
+    return {r.size, r.alignment, r.memoryTypeBits, dedicated.requiresDedicatedAllocation != 0};
+}
+
 static size_t ImageMemoryRequirement(VulkanDevice const& device, vk::ImageCreateInfo const& imageInfo)
 {
     auto const& vkDevice = device.GetVkDevice();
@@ -229,6 +264,8 @@ VulkanTexture::VulkanTexture(VulkanDevice const& device, RHITextureDesc const& d
                                          .usage = vmaMemoryUsageFlagsFromResource(desc.resource),
                                          .requiredFlags = static_cast<VkMemoryPropertyFlags>(
                                              desc.resource.coherent ? VK_MEMORY_PROPERTY_HOST_COHERENT_BIT : 0)};
+    if (desc.resource.isAlias)
+        allocInfo.flags |= VMA_ALLOCATION_CREATE_CAN_ALIAS_BIT;
     auto allocator = device.GetVkAllocator();
     if (requiredBytes)
     {
@@ -333,9 +370,14 @@ SharedPtr<void> VulkanTextureView::RetainForSampling() const
 
 RHIBufferScopedHandle<RHIBuffer> VulkanBuffer::CreateAliasedBuffer(RHIBufferDesc const& desc, size_t offset)
 {
-    VkBuffer aliased;
-    vk::BufferCreateInfo buffer_info = vkBufferCreateInfoFromRHIBufferDesc(desc);
-    vmaCreateAliasingBuffer2(mDevice.GetVkAllocator(), mAllocation, offset, reinterpret_cast<const VkBufferCreateInfo*>(&buffer_info), &aliased);
+    if (!mAllocation || !mDesc.resource.isAlias || !desc.resource.isAlias)
+        return {};
+    uint32_t families[8]{};
+    auto info = BufferInfo(mDevice, desc, families);
+    VkBuffer aliased{};
+    if (vmaCreateAliasingBuffer2(mDevice.GetVkAllocator(), mAllocation, offset,
+                                 reinterpret_cast<const VkBufferCreateInfo*>(&info), &aliased) != VK_SUCCESS)
+        return {};
     return {this,
             mAliases.CreateObject<VulkanBuffer>(mDevice, desc,
                                                 vk::raii::Buffer(mDevice.GetVkDevice(), aliased,
@@ -355,9 +397,14 @@ void VulkanBuffer::DebugSetObjectName(const char* name)
 
 RHITextureScopedHandle<RHITexture> VulkanTexture::CreateAliasedTexture(RHITextureDesc const& desc, size_t offset)
 {
-    VkImage aliased;
-    vk::ImageCreateInfo image_info = vkImageCreateInfoFromRHITextureDesc(desc);
-    vmaCreateAliasingImage2(mDevice.GetVkAllocator(), mStorage->allocation, offset, reinterpret_cast<const VkImageCreateInfo*>(&image_info), &aliased);
+    if (!mStorage->allocation || !mDesc.resource.isAlias || !desc.resource.isAlias)
+        return {};
+    uint32_t families[8]{};
+    auto info = TextureImageInfo(mDevice, desc, families);
+    VkImage aliased{};
+    if (vmaCreateAliasingImage2(mDevice.GetVkAllocator(), mStorage->allocation, offset,
+                                reinterpret_cast<const VkImageCreateInfo*>(&info), &aliased) != VK_SUCCESS)
+        return {};
     auto handle = mAliases.CreateObject<VulkanTexture>(mDevice, desc,
         vk::raii::Image(mDevice.GetVkDevice(), aliased, mDevice.GetVkAllocationCallbacks()), false);
     mAliases.GetObjectPtr(handle)->mStorage->aliasSource = mStorage;

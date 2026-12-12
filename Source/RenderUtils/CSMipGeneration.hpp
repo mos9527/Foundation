@@ -93,7 +93,7 @@ namespace Foundation::RenderUtils
 
             numWorkGroups = (dispatchThreadGroupCountXY[0]) * (dispatchThreadGroupCountXY[1]);
         };
-        auto SpdCounter = renderer->CreateResource(
+        auto SpdCounter = renderer->CreatePersistentResource(
             Format("{} SPD Atomics", name),
             RHIBufferDesc{
                 .usage = RHIBufferUsageBits::StorageBuffer | RHIBufferUsageBits::TransferDestination,

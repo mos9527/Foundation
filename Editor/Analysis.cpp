@@ -266,9 +266,20 @@ namespace Editor
             if (!graphResources)
                 DrawGraphCanvas(v, selectedPass);
         }
-        if (graphTab == 0 && graphResources && !v.textures.empty())
+        if (graphTab == 0 && graphResources && v.graph && !v.passes.empty())
         {
-            auto& all = v.textures;
+            // Inspect logical descriptions only. An intermediate image may already have been reused.
+            auto all = v.graph->GetTrackedResources() | std::views::filter([](auto const& resource)
+            {
+                return resource.lifetime.Used() && (resource.desc.template GetIf<RHITextureDesc>() ||
+                                                     resource.desc.template GetIf<RHITexture*>());
+            });
+            if (all.empty())
+            {
+                ImGui::TextDisabled("No active textures.");
+                ImGui::End();
+                return;
+            }
             auto selectedTexture =
                 std::find_if(all.begin(), all.end(), [&](auto const& t) { return t.name == v.inspectedResource; });
             if (selectedTexture == all.end())
@@ -288,7 +299,7 @@ namespace Editor
                 ImGui::Separator();
                 for (auto it = all.begin(); it != all.end(); ++it)
                 {
-                    ImGui::PushID(int(it->resourceHandle));
+                    ImGui::PushID(int(it->handle));
                     if (ImGui::Selectable(it->name.c_str(), it == selectedTexture))
                     {
                         v.inspectedResource = it->name;
@@ -307,9 +318,12 @@ namespace Editor
                 ImGui::SameLine();
                 ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_CheckMark), "%s", selectedTexture->name.c_str());
                 ImGui::Separator();
-                auto const& d = selectedTexture->view->GetTexture()->mDesc;
-                ImGui::TextDisabled("%s    %u x %u    %u mip(s)    %u layer(s)", format_as(selectedTexture->format),
+                auto* desc = selectedTexture->desc.GetIf<RHITextureDesc>();
+                auto const& d = desc ? *desc : selectedTexture->desc.Get<RHITexture*>()->mDesc;
+                ImGui::TextDisabled("%s    %u x %u    %u mip(s)    %u layer(s)", format_as(d.format),
                                     d.extent.x, d.extent.y, d.mipLevels, d.arrayLayers);
+                if (selectedTexture->aliasesMemory)
+                    ImGui::TextDisabled("Shares allocation with other transient resources");
                 ImGui::Spacing();
                 float w = ImGui::GetContentRegionAvail().x;
                 float card = std::max(1.f, std::min(w * .40f, UI::Pixels(240)));

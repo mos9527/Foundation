@@ -418,46 +418,9 @@ namespace Editor
     }
 
 
-    void CameraView::DrawTexturePreview()
-    {
-        if (!ImGui::TreeNode("Texture preview"))
-            return;
-        if (ImGui::BeginCombo("Texture", previewName.empty() ? "None" : previewName.c_str()))
-        {
-            if (ImGui::Selectable("None", previewName.empty()) && !previewName.empty())
-            {
-                previewName.clear();
-                rebuild = true;
-            }
-            for (auto const& t : textures)
-                if (CanPreview(t.view->GetTexture()->mDesc) &&
-                    ImGui::Selectable(t.name.c_str(), t.name == previewName) && t.name != previewName)
-                {
-                    previewName = t.name;
-                    rebuild = true;
-                }
-            ImGui::EndCombo();
-        }
-        if (visible && !rebuild && previewView != kInvalidHandle)
-        {
-            // Temporal resources alternate physical views each camera frame.
-            auto* view = graph->DerefTextureView(previewView);
-            auto [it, inserted] = previewImages.try_emplace(view, 0);
-            if (inserted)
-                it->second = ImGui_ImplFoundation_AddImage(view, ImGuiImplFoundationImageSamplerNearest);
-            auto const& d = view->GetTexture()->mDesc;
-            float width = std::min(float(d.extent.x), ImGui::GetContentRegionAvail().x);
-            ImGui::TextDisabled("%s    %u x %u", format_as(d.format), d.extent.x, d.extent.y);
-            ImGui::Image(it->second, {width, width * d.extent.y / d.extent.x});
-        }
-        ImGui::TreePop();
-    }
-
     void Workspace::DrawMemory(CameraView& v)
     {
         DrawMemoryDistribution(device->QueryMemoryDistribution());
-        if (v.graph)
-            v.DrawTexturePreview();
         if (ImGui::TreeNodeEx(PSI_SIGNAL " Device", ImGuiTreeNodeFlags_DefaultOpen))
         {
             {
@@ -523,6 +486,15 @@ namespace Editor
         {
             if (v.graph)
             {
+                const auto& stats = v.graph->GetTransientMemoryStats();
+                constexpr double mib = 1024.0 * 1024.0;
+                const double saved = double(stats.logicalBytes) - stats.allocatedBytes;
+                ImGui::Text("Allocated %.1f MiB    Saved %.1f MiB (%.1f%%)", stats.allocatedBytes / mib,
+                            saved / mib, stats.logicalBytes ? 100.0 * saved / stats.logicalBytes : 0.0);
+                ImGui::TextDisabled("Estimates in MiB    Independent %.1f    Zero offset %.1f    Packed %.1f",
+                                    stats.logicalBytes / mib, stats.zeroOffsetBytes / mib, stats.offsetBytes / mib);
+                ImGui::TextDisabled("%zu aliases    %zu at nonzero offsets    %zu fallbacks",
+                                    stats.sharedObjects, stats.nonzeroOffsets, stats.fallbacks);
                 size_t totalBytes = DrawMemoryStatsTable("##RenderGraphMemoryTable", v.memory);
                 ImGui::Text("Renderer-Owned Total: %.1f MiB", totalBytes / static_cast<float>(1 << 20u));
             }

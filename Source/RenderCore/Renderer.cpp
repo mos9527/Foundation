@@ -139,7 +139,8 @@ void Renderer::BeginSetup()
         SetSwapchain(mSwapchain);
     else
     {
-        mFrameSwaps = 1;
+        CHECK(mDesc.headlessFramesInFlight > 0);
+        mFrameSwaps = mDesc.headlessFramesInFlight;
         SetFrameSyncObjects();
     }
 }
@@ -708,6 +709,15 @@ void Renderer::CullPasses(PassHandle epilogue) const
             addRoot(state.producer);
     }
 
+    for (auto const& res : mSetup->trackedResources)
+    {
+        if (!res.persistent)
+            continue;
+        addRoot(res.lastBufferState.producer);
+        for (auto const& state : res.lastSubresourceStates)
+            addRoot(state.producer);
+    }
+
     size_t head = 0;
     while (head < q.size())
     {
@@ -988,6 +998,8 @@ void Renderer::CompileSynchronization()
         auto& state = boundaries[history.boundary].finalState;
         const size_t q = group.QueueIndex(), other = 1 - q;
         const bool write = dst.access & kGraphWrites;
+        resource.readsInitialContents |= first && !write;
+        resource.stages[q] |= dst.stage;
         const bool changeLayout = image && (first || state.layout != layout);
         const bool exclusive = write || changeLayout;
         const auto local = state.queues[q];
@@ -1031,6 +1043,7 @@ void Renderer::CompileSynchronization()
                 desc.srcAccess = state.queues[0].access;
                 desc.srcStage = state.queues[0].stage;
                 producer.stages |= dst.stage;
+                resource.stages[0] |= dst.stage;
                 output = &producer.exitTransitions;
                 owner = &producer;
             }
@@ -1177,14 +1190,20 @@ void Renderer::RecordTransitions(RHICommandList* cmd, size_t queue, const Render
         auto desc = transition.desc;
         if (transition.boundary != SIZE_MAX)
         {
-            auto const& state = *mBoundaryStates[transition.boundary];
+            // A different object may have occupied these bytes since the last execution.
+            const bool alias = transition.resource != kInvalidHandle &&
+                               mSetup->trackedResources[transition.resource].aliasesMemory;
+            if (alias && !desc.srcImgRange.layer.aspect)
+                continue; // The global handoff covers the incoming buffer.
+            const TrackedResource::PhysicalState empty{};
+            auto const& state = alias ? empty : *mBoundaryStates[transition.boundary];
             auto const& src = state.queues[queue];
             desc.srcAccess = src.access;
             desc.srcStage = src.stage;
             desc.srcImgLayout = state.layout;
             if (desc.srcImgLayout != desc.dstImgLayout)
             {
-                if (state.queues[1 - queue].stage)
+                if (alias || state.queues[1 - queue].stage)
                     desc.srcStage |= desc.dstStage;
             }
             else if (!src.stage || !((src.access | desc.dstAccess) & kGraphWrites))
@@ -1706,41 +1725,7 @@ void Renderer::FinalizeResources()
     mResources = ConstructUnique<ExecuteResources>(mAllocator, mAllocator);
     if (!mSetup->activeResources.empty())
         mResources->fit(mSetup->trackedResources.size());
-    // !! TODO: Overlap transient resources if possible
-    for (const auto& handle : mSetup->activeResources | std::views::keys)
-    {
-        auto& res = mSetup->trackedResources[handle];
-        bool needShared = res.hasComputeUsage && res.hasGraphicsUsage;
-        res.desc.Visit(
-            // Owned
-            [&](RHIBufferDesc const& desc)
-            {
-                RHIBufferDesc maybeShared = desc;
-                if (needShared)
-                    maybeShared.resource.shared = true,
-                    maybeShared.resource.sharedQueues =
-                        RHIDeviceQueueFlagsBits::Graphics | RHIDeviceQueueFlagsBits::Compute;
-                mResources->resources[handle] = mDevice->CreateBuffer(maybeShared);
-                DerefResource(handle).Get<RHIBuffer*>()->DebugSetObjectName(
-                    Format("{} [{}]", res.name, handle).c_str());
-            },
-            [&](RHITextureDesc const& desc)
-            {
-                RHITextureDesc maybeShared = desc;
-                if (needShared)
-                    maybeShared.resource.shared = true,
-                    maybeShared.resource.sharedQueues =
-                        RHIDeviceQueueFlagsBits::Graphics | RHIDeviceQueueFlagsBits::Compute;
-                mResources->resources[handle] = mDevice->CreateTexture(maybeShared);
-                DerefResource(handle).Get<RHITexture*>()->DebugSetObjectName(
-                    Format("{} [{}]", res.name, handle).c_str());
-            },
-            // Borrowed
-            [&](RHIBuffer* const ptr) { mResources->resources[handle] = ptr; },
-            [&](RHITexture* const ptr) { mResources->resources[handle] = ptr; },
-            [&](RHIAccelerationStructure* const ptr) { mResources->resources[handle] = ptr; },
-            [&](auto const&) { CHECK_MSG(false, "Unhandled resource type at creation time"); });
-    }
+    AllocateResources();
     // Add back buffers (if a swapchain is bound)
     if (mSwapchain.IsValid())
     {
@@ -1829,32 +1814,6 @@ void Renderer::DbgGetMemoryStatistics(Vector<MemoryStat>& outStats) const
             [](RHIAccelerationStructure*) -> size_t { return 0; });
         if (bytes != 0)
             outStats.push_back({Format("{} ({})", tracked.name, isTexture ? "Texture" : "Buffer"), bytes});
-    }
-}
-
-void Renderer::DbgGetTexturePreviews(Vector<TexturePreviewStat>& outStats) const
-{
-    if (!mSetup || !mResources)
-        return;
-
-    for (ResourceHandle viewHandle = 0; viewHandle < mSetup->trackedViews.size(); viewHandle++)
-    {
-        if (viewHandle >= mResources->views.size())
-            continue;
-
-        auto const& [resourceHandle, desc] = mSetup->trackedViews[viewHandle];
-        if (resourceHandle >= mSetup->trackedResources.size())
-            continue;
-
-        auto& executeView = mResources->views[viewHandle];
-        auto& physicalView = executeView.slots[executeView.temporal ? static_cast<size_t>(mFrameSwapped & 1u) : 0u];
-        RHITextureView* view = physicalView.Visit(
-            [](auto const& handle) -> RHITextureView* { return handle.IsValid() ? handle.Get() : nullptr; });
-        if (!view)
-            continue;
-
-        auto const& tracked = mSetup->trackedResources[resourceHandle];
-        outStats.push_back({tracked.name, resourceHandle, viewHandle, desc.format, view});
     }
 }
 
@@ -2205,6 +2164,9 @@ void Renderer::ExecuteFrame()
                     if (queryPool)
                         (*cmd)->WriteTimestamp(queryPool, RHIPipelineStageBits::TopOfPipe, pass->handle * 2);
                     auto const& group = r->mSetup->executionGroups[pass->groupIndex];
+                    auto const& dependency = pass->aliasDependency;
+                    if (dependency.dst)
+                        (*cmd)->AliasMemory(dependency.crossQueue ? RHIPipelineStage{} : dependency.src, dependency.dst);
                     r->RecordTransitions(*cmd, group.QueueIndex(), r->mSetup->passTransitions[pass->handle]);
                     (*cmd)->DebugBegin(pass->name.c_str());
                     pass->pass->Record(pass->handle, r, *cmd);

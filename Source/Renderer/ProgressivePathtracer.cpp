@@ -70,36 +70,36 @@ void BuildProgressivePathTracerRenderGraph(Renderer* renderer, RendererUBO* glob
     uint32_t h = std::max(renderExtent.y, 1u);
     constexpr RHIResourceFormat kPathTracerAOVFormat = RHIResourceFormat::R32G32B32A32SignedFloat;
     // AOV buffers
-    auto Diffuse = renderer->CreateResource(
+    auto Diffuse = renderer->CreatePersistentResource(
         "Diffuse",
         RHITextureDesc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage |
                            RHITextureUsageBits::TransferSource | RHITextureUsageBits::RenderTarget,
                        .extent = {w, h, 1},
                        .format = kPathTracerAOVFormat});
-    auto Specular = renderer->CreateResource(
+    auto Specular = renderer->CreatePersistentResource(
         "Specular",
         RHITextureDesc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage |
                            RHITextureUsageBits::TransferSource | RHITextureUsageBits::RenderTarget,
                        .extent = {w, h, 1},
                        .format = kPathTracerAOVFormat});
     // PT writes depth as a color UAV; PS-blit to a D32 DSV so consumers match raster.
-    auto DepthUAV = renderer->CreateResource(
+    auto DepthUAV = renderer->CreatePersistentResource(
         "Depth UAV",
         RHITextureDesc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage,
                        .extent = {w, h, 1},
                        .format = RHIResourceFormat::R32SignedFloat});
-    auto Depth = renderer->CreateResource(
+    auto Depth = renderer->CreatePersistentResource(
         "Depth",
         RHITextureDesc{.usage = RHITextureUsageBits::DepthStencil | RHITextureUsageBits::SampledImage,
                        .extent = {w, h, 1},
                        .format = RHIResourceFormat::D32SignedFloat});
     // Instance ID map: R32_UINT, written every frame on primary hit (no accumulation)
-    auto InstanceIDBuffer = renderer->CreateResource(
+    auto InstanceIDBuffer = renderer->CreatePersistentResource(
         "Instance ID Buffer",
         RHITextureDesc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage,
                        .extent = {w, h, 1},
                        .format = RHIResourceFormat::R32Uint});
-    auto AdaptiveAux = renderer->CreateResource("Adaptive Aux",
+    auto AdaptiveAux = renderer->CreatePersistentResource("Adaptive Aux",
                                                 RHITextureDesc{.usage = RHITextureUsageBits::StorageImage |
                                                                    RHITextureUsageBits::SampledImage |
                                                                    RHITextureUsageBits::TransferSource,

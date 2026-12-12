@@ -839,6 +839,8 @@ namespace ProbeExample
                 Vector<Renderer::DebugGraphNode> nodes(GLOBAL_ALLOC);
                 Vector<Renderer::DebugGraphEdge> edges(GLOBAL_ALLOC);
                 r->DbgGetGraph(nodes, edges);
+                CHECK(!r->GetTrackedResources()[history.Current()].aliasesMemory);
+                CHECK(!r->GetTrackedResources()[history.Previous()].aliasesMemory);
                 CHECK(nodes[independent].waitOrdinal == 0);
                 const auto& lifetime = r->GetTrackedResources()[image].lifetime;
                 CHECK(!lifetime.before.ticks[0] && !lifetime.before.ticks[1]);
@@ -876,10 +878,112 @@ namespace ProbeExample
         std::fprintf(stderr, "Frame graph synchronization checks passed\n");
     }
 
+    // G writes one 64 MiB buffer, C needs both halves simultaneously, then G reuses the full range.
+    static void CheckTransientMemory(ExampleVulkanContext& ctx)
+    {
+        using enum RHIDeviceQueueType;
+        using enum TransientMemoryMode;
+        constexpr size_t half = 32u << 20;
+        for (auto mode : {Independent, ZeroOffset, Offset, Auto})
+        {
+            Examples_ResetRenderer(ctx, {.transientMemory = mode, .headlessFramesInFlight = 2});
+            auto* r = ctx.renderer.get();
+            r->BeginSetup();
+            const RHIBufferDesc whole{.usage =
+                                          RHIBufferUsageBits::TransferSource | RHIBufferUsageBits::TransferDestination,
+                                      .size = 2 * half};
+            auto part = whole;
+            part.size = half;
+            const auto first = r->CreateResource("Whole", whole);
+            const auto left = r->CreateResource("Left", part);
+            const auto right = r->CreateResource("Right", part);
+            const auto joined = r->CreateResource("Joined", whole);
+            const auto output =
+                r->CreateResource("Readback",
+                                  RHIBufferDesc{.resource = {.heap = RHIDeviceHeapType::Readback,
+                                                             .hostAccess = RHIResourceHostAccess::ReadWrite,
+                                                             .coherent = true},
+                                                .usage = RHIBufferUsageBits::TransferDestination,
+                                                .size = 3 * 16});
+            auto roundTrip = [&](RHIDeviceQueueType queue, PassHandle after, auto buffers, size_t index)
+            {
+                r->CreatePass(
+                    "Fill", queue, 0,
+                    [=](PassHandle p, Renderer* g)
+                    {
+                        if (after != kInvalidHandle)
+                            g->BindPass(p, after);
+                        for (auto h : buffers)
+                            g->BindBufferCopyDst(p, h);
+                    },
+                    [=](PassHandle, Renderer* g, RHICommandList* cmd)
+                    {
+                        uint32_t value = uint32_t(10 * g->GetFrame() + index + 1);
+                        for (auto h : buffers)
+                            cmd->FillBuffer(g->DerefResource(h).Get<RHIBuffer*>(), value++);
+                    });
+                return r->CreatePass(
+                    "Read back", queue, 0,
+                    [=](PassHandle p, Renderer* g)
+                    {
+                        for (auto h : buffers)
+                            g->BindBufferCopySrc(p, h);
+                        g->BindBufferCopyDst(p, output);
+                    },
+                    [=](PassHandle, Renderer* g, RHICommandList* cmd)
+                    {
+                        auto* dst = g->DerefResource(output).Get<RHIBuffer*>();
+                        size_t offset = 16 * g->GetFrame() + 4 * index;
+                        for (auto h : buffers)
+                        {
+                            auto* src = g->DerefResource(h).Get<RHIBuffer*>();
+                            cmd->CopyBuffer(src, dst,
+                                            {{{.srcOffset = src->mDesc.size - 4, .dstOffset = offset, .size = 4}}});
+                            offset += 4;
+                        }
+                    });
+            };
+            auto split = roundTrip(Graphics, kInvalidHandle, std::array{first}, 0);
+            auto join = roundTrip(Compute, split, std::array{left, right}, 1);
+            roundTrip(Graphics, join, std::array{joined}, 3);
+            r->EndSetup();
+
+            auto const& stats = r->GetTransientMemoryStats();
+            CHECK(!r->GetTrackedResources()[output].aliasesMemory);
+            const auto large = ctx.device->GetMemoryRequirements(whole);
+            const auto small = ctx.device->GetMemoryRequirements(part);
+            if (!large.dedicated && !small.dedicated && large.alignment && small.alignment &&
+                small.size == half && large.size == 2 * half &&
+                large.alignment % small.alignment == 0 && half % small.alignment == 0 &&
+                !(large.memoryTypeBits & ~small.memoryTypeBits))
+            {
+                CHECK(stats.zeroOffsetBytes + 3 * half == stats.logicalBytes);
+                CHECK(stats.offsetBytes + 4 * half == stats.logicalBytes);
+                CHECK(stats.allocatedBytes ==
+                      (mode == Independent      ? stats.logicalBytes
+                           : mode == ZeroOffset ? stats.zeroOffsetBytes
+                                                : stats.offsetBytes));
+                CHECK(stats.nonzeroOffsets == size_t(mode == Auto || mode == Offset));
+                CHECK(!stats.fallbacks);
+            }
+            // Two frames can be in flight. The third reuses the first command and fence slot.
+            CHECK(r->GetFrameSwaps() == 2);
+            for (int i = 0; i < 3; ++i)
+                Examples_NewFrame(r);
+            r->WaitForFrame();
+            auto* values = r->DerefResource(output).Get<RHIBuffer*>()->Map<uint32_t>();
+            for (uint32_t i = 0; i < 12; ++i)
+                CHECK(values[i] == 10 * (i / 4) + i % 4 + 1);
+        }
+        Examples_ResetRenderer(ctx);
+        std::fprintf(stderr, "Frame graph aliasing checks passed\n");
+    }
+
     void CheckProbes(ExampleVulkanContext& ctx)
     {
         CheckFrameGraphLifetimes(ctx);
         CheckFrameGraphSynchronization(ctx);
+        CheckTransientMemory(ctx);
         GPUScene gpu(ctx.device.Get(), ctx.jobs.get(), GLOBAL_ALLOC, {});
         CheckMappedTextureUpload(gpu);
         auto box = Upload(gpu, Examples_MakeBoxMesh(1));

@@ -6,9 +6,16 @@ namespace Foundation::RHI
     enum class RHIMemoryCategory : uint8_t { Textures, Geometry, RTAS, Other, Count };
     using RHIMemoryDistribution = Array<size_t, size_t(RHIMemoryCategory::Count)>;
 
+    struct RHIMemoryRequirements
+    {
+        uint64_t size{};
+        uint64_t alignment{};
+        uint32_t memoryTypeBits{};
+        bool dedicated{};
+    };
     struct RHIResourceDesc
     {
-        bool isAlias{false}; // If true, the resource is an alias of another resource.
+        bool isAlias{false}; // Set for all objects sharing backing, including the allocation owner.
         /// Which heap the resource is allocated in
         RHIDeviceHeapType heap{RHIDeviceHeapType::Local};
         /// How the resource can be accessed by the host (CPU)

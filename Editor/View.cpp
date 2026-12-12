@@ -72,21 +72,10 @@ namespace Editor
         graph.ExecuteFrame();
         graph.EndExecute({queues, queues[0] == queues[1] ? 1u : 2u});
     }
-    bool CameraView::CanPreview(RHITextureDesc const& desc)
-    {
-        return desc.dimension == RHITextureDimension::E2D && desc.sampleCount == RHIMultisampleCount::E1 &&
-            (desc.usage & RHITextureUsageBits::SampledImage) && desc.format != RHIResourceFormat::Undefined &&
-            desc.format != RHIResourceFormat::D32SignedFloat && desc.format != RHIResourceFormat::D16Unorm &&
-            desc.format != RHIResourceFormat::R16Uint && desc.format != RHIResourceFormat::R32Uint;
-    }
     void CameraView::Destroy()
     {
         if (image)
             ImGui_ImplFoundation_RemoveImage(image);
-        for (auto const& [view, id] : previewImages)
-            ImGui_ImplFoundation_RemoveImage(id);
-        previewImages.clear();
-        previewView = kInvalidHandle;
         image = 0;
         imageView.Reset();
         graph.reset();
@@ -113,7 +102,6 @@ namespace Editor
         frameGPU = frameCPU = 0;
         passes.clear();
         edges.clear();
-        textures.clear();
         memory.clear();
         times.clear();
     }
@@ -261,7 +249,7 @@ namespace Editor
             (filtered.diffuse != out.diffuse || filtered.specular != out.specular ? 1u : 0u);
         const auto format = RHIResourceFormat::R8G8B8A8Unorm;
         size = displayExtent;
-        auto final = r->CreateResource("Viewport color",
+        auto final = r->CreatePersistentResource("Viewport color",
                                        RHITextureDesc{.usage = RHITextureUsageBits::RenderTarget |
                                                           RHITextureUsageBits::SampledImage |
                                                           RHITextureUsageBits::TransferSource,
@@ -489,37 +477,14 @@ namespace Editor
             });
         r->CreatePass(
             "Expose viewport to ImGui", RHIDeviceQueueType::Graphics, 0,
-            [=, this](PassHandle p, Renderer* g)
+            [=](PassHandle p, Renderer* g)
             {
                 g->BindTextureShaderRead(p, final, RHIPipelineStageBits::FragmentShader, range);
-                if (previewName.empty())
-                    return;
-                for (auto const& resource : g->GetTrackedResources())
-                {
-                    if (resource.name != previewName)
-                        continue;
-                    auto desc = resource.desc.GetIf<RHITextureDesc>();
-                    if (auto imported = resource.desc.GetIf<RHITexture*>())
-                        desc = &(*imported)->mDesc;
-                    if (desc && CanPreview(*desc))
-                        previewView = g->BindTextureShaderView(p, resource.handle, RHIPipelineStageBits::FragmentShader,
-                                                               {.format = desc->format, .range = range}, false);
-                    break;
-                }
             },
             FRecordDefault{});
         publishImage();
-        if (previewView == kInvalidHandle)
-            previewName.clear();
         r->DbgGetGraph(passes, edges);
         graphCanvas.Layout(passes, edges);
-        r->DbgGetTexturePreviews(textures);
-        // Several passes can view the same logical texture. Keep one row per resource.
-        std::sort(textures.begin(), textures.end(),
-                  [](auto const& a, auto const& b) { return a.resourceHandle < b.resourceHandle; });
-        textures.erase(std::unique(textures.begin(), textures.end(),
-                                   [](auto const& a, auto const& b) { return a.resourceHandle == b.resourceHandle; }),
-                       textures.end());
         r->DbgGetMemoryStatistics(memory);
     }
     Postprocess::UberSettings CameraSettings::DisplaySettings() const

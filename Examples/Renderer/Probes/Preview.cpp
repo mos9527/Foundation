@@ -1,4 +1,6 @@
 #include <Renderer/Rasterizer.hpp>
+#include <Renderer/Rasterizer/GTAO.hpp>
+#include <Renderer/Rasterizer/TAA.hpp>
 #include <stb_image_write.h>
 #include "Example.hpp"
 
@@ -108,6 +110,25 @@ namespace ProbeExample
         }
     };
 
+    struct MemorySnapshot
+    {
+        size_t bytes{}, blocks{}, localBytes{}, localBlocks{};
+    };
+
+    static MemorySnapshot MeasureMemory(RHIDevice* device)
+    {
+        RHIDeviceMemoryStats stats(GLOBAL_ALLOC);
+        device->QueryMemoryStats(stats);
+        MemorySnapshot snapshot{stats.total.allocationBytes, stats.total.blockBytes};
+        for (auto const& heap : stats.heaps)
+            if (heap.deviceLocal)
+            {
+                snapshot.localBytes += heap.allocationBytes;
+                snapshot.localBlocks += heap.blockBytes;
+            }
+        return snapshot;
+    }
+
     static void Preview(ExampleVulkanContext& ctx, SDL_Window* window, Rooms& rooms, FProbeVolume const& volume,
                         argh::parser const& args, double seconds)
     {
@@ -115,6 +136,23 @@ namespace ProbeExample
         bool headless = !window;
         bool reference = args["reference"];
         auto capture = args.params().find("capture");
+        RendererDesc rendererDesc{.asyncCompute = !args["no-async"]};
+        std::string memory;
+        args("memory", "auto") >> memory;
+        if (memory == "independent")
+            rendererDesc.transientMemory = TransientMemoryMode::Independent;
+        else if (memory == "zero")
+            rendererDesc.transientMemory = TransientMemoryMode::ZeroOffset;
+        else if (memory == "offset")
+            rendererDesc.transientMemory = TransientMemoryMode::Offset;
+        else
+            CHECK_MSG(memory == "auto", "Expected --memory=independent, zero, offset or auto");
+        if (args["no-async"] || memory != "auto")
+            Examples_ResetRenderer(ctx, rendererDesc);
+        uint32_t width = 800, frames = 1;
+        args("width", 800) >> width;
+        args("frames", 1) >> frames;
+        CHECK(width >= 16 && width <= 4096 && frames > 0);
         ProbeHUD hud;
         if (!reference)
         {
@@ -149,6 +187,14 @@ namespace ProbeExample
         else if (gpu.ProbeSunOutOfRange())
             std::fprintf(stderr, "Sun bounce projected onto the baked arc.\n");
         RendererConfig cfg{};
+        const GTAOConfig gtao{};
+        const TAAConfig taa{};
+        RasterFeature features[2];
+        size_t featureCount = 0;
+        if (args["gtao"])
+            features[featureCount++] = GTAOFeature(&gtao);
+        if (args["taa"])
+            features[featureCount++] = TAAFeature(&taa);
         args("debug", 0) >> cfg.probeDebug;
         cfg.probeExactVisibility = args["exact"];
         cfg.probeSpecularOcclusion = !args["no-specular-occlusion"];
@@ -172,26 +218,41 @@ namespace ProbeExample
                 hud.Update(input, cfg, volume, ctx.device->GetCapabilities().raytracingInline, rooms, dt,
                            int(ctx.renderer->GetSwapchainExtent().y));
                 if (input.wantResizeOrRebuild)
-                    Examples_ResetRenderer(ctx);
+                    Examples_ResetRenderer(ctx, rendererDesc);
                 rooms.Commit();
             }
             auto* r = ctx.renderer.get();
             if (input.wantResizeOrRebuild || headless)
             {
+                const auto before = headless ? MeasureMemory(ctx.device.Get()) : MemorySnapshot{};
                 r->BeginSetup();
-                cfg.renderExtent = headless ? RHIExtent2D{800, 450} : Examples_RenderExtent(r->GetSwapchainExtent());
+                cfg.renderExtent = headless ? RHIExtent2D{width, width * 9 / 16}
+                                            : Examples_RenderExtent(r->GetSwapchainExtent());
                 auto resources = CreateGPUSceneRendererResources(r, &gpu);
                 RendererOutputs out;
                 if (reference)
                     Example_BuildExampleProgressivePathTracerRenderGraph(r, &ubo, resources, cfg, out);
                 else
-                    BuildRasterRenderGraph(r, &ubo, resources, cfg, out, {});
+                    BuildRasterRenderGraph(r, &ubo, resources, cfg, out, {features, featureCount});
                 auto image = Examples_BuildTonemappingPass(r, &ubo, out, !headless);
                 if (headless)
                     readback = Examples_ReadbackRGBA8(r, image, cfg.renderExtent);
                 else
                     RenderUtils::createCSDebugTextPassBackBuffer(r, "Probe controls", Examples_HudLines(input));
                 r->EndSetup();
+                if (headless)
+                {
+                    const auto after = MeasureMemory(ctx.device.Get());
+                    auto const& s = r->GetTransientMemoryStats();
+                    std::fprintf(stderr,
+                        "Frame graph %ux%u mode=%s independent=%zu zero=%zu offset=%zu allocated=%zu aliases=%zu "
+                        "nonzero=%zu fallback=%zu vmaBefore=%zu vmaAfter=%zu blocksBefore=%zu blocksAfter=%zu "
+                        "localBefore=%zu localAfter=%zu localBlocksBefore=%zu localBlocksAfter=%zu\n",
+                        cfg.renderExtent.x, cfg.renderExtent.y, memory.c_str(), size_t(s.logicalBytes),
+                        size_t(s.zeroOffsetBytes), size_t(s.offsetBytes), size_t(s.allocatedBytes), s.sharedObjects,
+                        s.nonzeroOffsets, s.fallbacks, before.bytes, after.bytes, before.blocks, after.blocks,
+                        before.localBytes, after.localBytes, before.localBlocks, after.localBlocks);
+                }
                 input.wantResizeOrRebuild = false;
             }
             gpu.UpdateUBO(ubo);
@@ -202,13 +263,13 @@ namespace ProbeExample
             {
                 if (args["profile"] && !reference)
                     ProfileLookup(r);
-                uint32_t samples = 1;
+                uint32_t samples = frames;
                 if (reference)
                     args("samples", 512) >> samples;
                 samples = std::max(samples, 1u);
                 while (ubo.accumulatedFrames < samples)
                 {
-                    ubo.ptSamplesPerPixel = std::min(4u, samples - ubo.accumulatedFrames);
+                    ubo.ptSamplesPerPixel = reference ? std::min(4u, samples - ubo.accumulatedFrames) : 1u;
                     Examples_NewFrame(r);
                     ubo.accumulatedFrames += ubo.ptSamplesPerPixel;
                 }

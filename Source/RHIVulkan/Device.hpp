@@ -198,6 +198,8 @@ namespace Foundation::RHI
 
         RHIDeviceScopedHandle<RHITexture> CreateTexture(RHITextureDesc const& desc) override;
         size_t GetTextureAllocationSize(RHITextureDesc const& desc) const override;
+        RHIMemoryRequirements GetMemoryRequirements(RHIBufferDesc const& desc) const override;
+        RHIMemoryRequirements GetMemoryRequirements(RHITextureDesc const& desc) const override;
         RHIDeviceScopedHandle<RHITexture> TryCreateTexture(RHITextureDesc const& desc, size_t limit,
                                                           size_t& requiredBytes) override;
         RHITexture* GetTexture(Handle handle) const override;

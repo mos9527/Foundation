@@ -54,13 +54,12 @@ namespace
     }
 
     ResourceHandle CreateTexture(Renderer* r, StringView name, RHIExtent2D extent, RHIResourceFormat format,
-                                 RHITextureUsage extraUsage = {})
+                                 RHITextureUsage extraUsage = {}, bool persistent = false)
     {
-        return r->CreateResource(
-            name,
-            RHITextureDesc{.usage = extraUsage | RHITextureUsageBits::SampledImage | RHITextureUsageBits::StorageImage,
-                           .extent = {extent.x, extent.y, 1},
-                           .format = format});
+        const RHITextureDesc desc{
+            .usage = extraUsage | RHITextureUsageBits::SampledImage | RHITextureUsageBits::StorageImage,
+            .extent = {extent.x, extent.y, 1}, .format = format};
+        return persistent ? r->CreatePersistentResource(name, desc) : r->CreateResource(name, desc);
     }
 
     // The SDK chooses its passes and ping-pong resources each frame. The graph owns the images and
@@ -296,19 +295,21 @@ namespace
             external[size_t(Resource::OUT_DIFF_RADIANCE_HITDIST)] = bind(diffuseOutput, inputs.aovFormat, true);
             external[size_t(Resource::OUT_SPEC_RADIANCE_HITDIST)] = bind(specularOutput, inputs.aovFormat, true);
 
-            auto allocatePool = [&](auto& pool, Span<const nrd::TextureDesc> textures, char const* name)
+            auto allocatePool = [&](auto& pool, Span<const nrd::TextureDesc> textures, char const* name,
+                                    bool persistent)
             {
                 for (auto const& texture : textures)
                 {
                     uint32_t d = texture.downsampleFactor;
                     RHIExtent2D extent{(inputs.extent.x + d - 1) / d, (inputs.extent.y + d - 1) / d};
                     auto format = PoolFormat(texture.format);
-                    auto handle = CreateTexture(r, Format("NRD {} {}", name, pool.size()), extent, format);
+                    auto handle = CreateTexture(r, Format("NRD {} {}", name, pool.size()), extent, format, {},
+                                                persistent);
                     pool.push_back(bind(handle, format, true));
                 }
             };
-            allocatePool(permanent, {desc->permanentPool, desc->permanentPoolSize}, "History");
-            allocatePool(transient, {desc->transientPool, desc->transientPoolSize}, "Scratch");
+            allocatePool(permanent, {desc->permanentPool, desc->permanentPoolSize}, "History", true);
+            allocatePool(transient, {desc->transientPool, desc->transientPoolSize}, "Scratch", false);
             CreateBindings(r);
             nrd::RelaxSettings settings{};
             settings.minMaterialForDiffuse = 0.0f;

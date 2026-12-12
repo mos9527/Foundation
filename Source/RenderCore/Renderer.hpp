@@ -42,6 +42,17 @@ namespace Foundation::RenderCore
             return mCurrent != kInvalidHandle && mPrevious != kInvalidHandle;
         }
     };
+    // Auto picks the smaller validated plan, preferring zero offsets on a tie.
+    enum class TransientMemoryMode { Independent, ZeroOffset, Offset, Auto };
+
+    struct TransientMemoryStats
+    {
+        // All graph-owned allocations, including exclusive resources. Imported storage is excluded.
+        // The first three counters are estimates. allocatedBytes counts actual backing once.
+        uint64_t logicalBytes{}, zeroOffsetBytes{}, offsetBytes{}, allocatedBytes{};
+        size_t sharedObjects{}, nonzeroOffsets{}, fallbacks{};
+    };
+
     /**
      * @brief Parameters for @ref Renderer creation
      */
@@ -84,6 +95,9 @@ namespace Foundation::RenderCore
         /// Share live PSOs across renderers on the same device. The cache must outlive the renderer.
         /// When omitted, the renderer owns a local cache and can use pipelineCache as its driver backing.
         PipelineCache* sharedPipelineCache{nullptr};
+        TransientMemoryMode transientMemory{TransientMemoryMode::Auto};
+        /// Command and fence slots without a swapchain. The caller must protect CPU updates to in-flight data.
+        uint32_t headlessFramesInFlight{1};
     };
     /* -- Constants -- */
     // Maximum number of render passes per frame
@@ -159,6 +173,10 @@ namespace Foundation::RenderCore
         bool hasComputeUsage{false}; // Used in a compute pass?
         bool hasGraphicsUsage{false}; // Used in a graphics pass?
         ResourceLifetime lifetime{}; // Logical accesses within this frame, including pre-transitions.
+        bool persistent{}; // In-place history or exported to a consumer outside this graph.
+        bool readsInitialContents{};
+        bool aliasesMemory{};
+        RHIPipelineStage stages[2]{};
         // The two queue scopes can contain independent readers. A write must cover both.
         struct Scope
         {
@@ -227,9 +245,15 @@ namespace Foundation::RenderCore
         Vector<Variant<RHIBuffer*, RHIDeviceScopedHandle<RHIBuffer>, RHITexture*, RHIDeviceScopedHandle<RHITexture>,
                        RHIAccelerationStructure*>>
             resources;
+        // Destroy views first, then the alias objects, then their allocation owners.
+        Vector<RHIBufferScopedHandle<RHIBuffer>> bufferAliases;
+        Vector<RHITextureScopedHandle<RHITexture>> textureAliases;
         Vector<TextureViews> views;
         Vector<RHIDeviceScopedHandle<RHIDeviceSampler>> samplers;
-        explicit ExecuteResources(Allocator* allocator) : resources(allocator), views(allocator), samplers(allocator) {}
+        explicit ExecuteResources(Allocator* allocator) :
+            resources(allocator), bufferAliases(allocator), textureAliases(allocator), views(allocator), samplers(allocator)
+        {
+        }
         void fit(ResourceHandle handle)
         {
             resources.resize(std::max(resources.size(), static_cast<size_t>(handle + 1)));
@@ -336,6 +360,11 @@ namespace Foundation::RenderCore
             asUsages; // Referenced Acceleration Structures
         // Unique referenced resources (tex/buf/AS)
         Vector<ResourceHandle> resources;
+        struct AliasDependency
+        {
+            RHIPipelineStage src{}, dst{};
+            bool crossQueue{};
+        } aliasDependency;
         // Unique texture views
         Vector<ResourceHandle> texviews;
         /* -- Pipeline -- */
@@ -550,6 +579,8 @@ namespace Foundation::RenderCore
         RHIDeviceQueue *mGraphicsQueue{}, *mComputeQueue{};
 
         UniquePtr<RendererSetup> mSetup;
+        TransientMemoryStats mTransientMemory{};
+        void AllocateResources();
         // Setup
         [[nodiscard]] ResourceHandle CreateTextureView(PassHandle pass, ResourceHandle handle,
                                                        RHITextureViewDesc const& desc) const;
@@ -719,14 +750,12 @@ namespace Foundation::RenderCore
          * This is only available at Setup time.
          * No allocation is performed until EndSetup() is called.
          *
-         * All resources created by a pass that is not culled will be created, regardless of usage.
+         * Owned contents are frame-local by default. Declare every access and initialize
+         * the contents before reading them. Use CreatePersistentResource for exports or
+         * in-place accumulation and CreateTemporalResource for double-buffered history.
          *
-         * Resources can be imported by passing in RHIDeviceHandle<RHIBuffer> or
-         * RHIDeviceHandle<RHITexture>.
-         *
-         * @param desc Resources can be created by passing in @ref RHIBufferDesc, @ref RHITextureDesc, @ref
-         * RHIAccelerationStructureDesc and can be imported by passing in @ref RHIBuffer*, @ref RHITexture*, @ref
-         * RHIAccelerationStructure*.
+         * @param desc An RHIBufferDesc or RHITextureDesc for owned storage. For borrowed
+         * buffers, textures and acceleration structures, prefer ImportResource(name, ptr).
          *
          * @note ALWAYS ENSURE that your IMPORTED resources OUTLIVE the @ref Renderer. There's
          *       NO reference counting or tracking of the underlying resource lifetime.
@@ -740,6 +769,19 @@ namespace Foundation::RenderCore
             ResourceHandle index = mSetup->trackedResources.size();
             mSetup->trackedResources.emplace_back(index, name, desc, mAllocator);
             return mSetup->trackedResources.size() - 1;
+        }
+        template <typename T>
+        [[nodiscard]] ResourceHandle CreatePersistentResource(StringView name, T const& desc)
+        {
+            static_assert(std::is_same_v<T, RHIBufferDesc> || std::is_same_v<T, RHITextureDesc>);
+            const auto handle = CreateResource(name, desc);
+            mSetup->trackedResources[handle].persistent = true;
+            return handle;
+        }
+        template <typename T>
+        [[nodiscard]] ResourceHandle ImportResource(StringView name, T* resource)
+        {
+            return CreateResource(name, resource);
         }
         /**
          * @brief Creates a double-buffered resource with frame-relative handles.
@@ -1078,16 +1120,8 @@ namespace Foundation::RenderCore
             String name;
             size_t bytes;
         };
-        struct TexturePreviewStat
-        {
-            String name;
-            ResourceHandle resourceHandle{kInvalidHandle};
-            ResourceHandle viewHandle{kInvalidHandle};
-            RHIResourceFormat format{RHIResourceFormat::Undefined};
-            RHITextureView* view{};
-        };
         void DbgGetMemoryStatistics(Vector<MemoryStat>& outStats) const;
-        void DbgGetTexturePreviews(Vector<TexturePreviewStat>& outStats) const;
+        [[nodiscard]] TransientMemoryStats const& GetTransientMemoryStats() const { return mTransientMemory; }
 #pragma endregion
 #pragma region Swapchain
         /**
@@ -1300,7 +1334,7 @@ namespace Foundation::RenderCore
          * @note This value is guaranteed to be monotonic.
          */
         [[nodiscard]] uint64_t GetSync() const { return mCurrentSync; }
-        /** @brief Resources registered so far during graph setup. */
+        /** @brief Logical descriptions remain available after setup, even when storage has been reused. */
         [[nodiscard]] Span<const TrackedResource> GetTrackedResources() const
         {
             CHECK(mSetup);

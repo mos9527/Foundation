@@ -83,15 +83,15 @@ void BuildRealtimePathTracerRenderGraph(Renderer* renderer, RendererUBO* globals
     auto TexSampler = renderer->CreateSampler(MakeTextureSamplerDesc(cfg));
     uint32_t w = std::max(renderExtent.x, 1u);
     uint32_t h = std::max(renderExtent.y, 1u);
-    auto SharcHashEntries = renderer->CreateResource(
+    auto SharcHashEntries = renderer->CreatePersistentResource(
         "SHARC Hash Entries",
         RHIBufferDesc{.usage = RHIBufferUsageBits::StorageBuffer | RHIBufferUsageBits::TransferDestination,
                       .size = size_t(sharcEntries) * kSharcHashEntrySize});
-    auto SharcAccumulation = renderer->CreateResource(
+    auto SharcAccumulation = renderer->CreatePersistentResource(
         "SHARC Accumulation",
         RHIBufferDesc{.usage = RHIBufferUsageBits::StorageBuffer | RHIBufferUsageBits::TransferDestination,
                       .size = size_t(sharcEntries) * kSharcAccumulationEntrySize});
-    auto SharcResolved = renderer->CreateResource(
+    auto SharcResolved = renderer->CreatePersistentResource(
         "SHARC Resolved",
         RHIBufferDesc{.usage = RHIBufferUsageBits::StorageBuffer | RHIBufferUsageBits::TransferDestination,
                       .size = size_t(sharcEntries) * kSharcResolvedEntrySize});

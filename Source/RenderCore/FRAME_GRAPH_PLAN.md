@@ -17,11 +17,13 @@ P1 and P2 can ship with aliasing disabled. P3 and P4 produce a plan that can be 
 
 ## Implementation status
 
-P1 through P3 are implemented with independent physical allocations. The resource contract below is the migration target for P4. No new lifetime restrictions apply to existing callers yet.
+P1 through P5 are implemented. Graph-owned contents are frame-local by default. `RendererDesc::transientMemory` defaults to `Auto`. P6 remains open. Both physical slots of a temporal resource still have exclusive storage.
 
 * **P1**. `CullPasses()` keeps live readers ahead of overwrites. `CompileSynchronization()` reduces waits to one ordinal on the opposite queue. For queue `q`, the frame base is `frame * groupCounts[q]`. A wait ordinal of zero selects the previous tail, and an absolute wait value of zero skips the wait. Acquisition belongs to the first group that uses the image. Presentation belongs to the last graphics group.
 * **P2**. The same traversal compiles per-pass and group-exit batches. A layout change from graphics to compute can run at the last graphics use if there are no outstanding compute accesses. The main thread resolves boundary slots before recording. Workers fill in the incoming scopes and layout from immutable submitted state. `EndExecute()` commits the final states after submission.
 * **P3**. `AnalyzeLifetimes()` publishes a vector clock at each group signal. [ResourceLifetime::EndsBefore](Renderer.hpp) compares logical uses, including graphics pre-transitions. The scalar range remains available for diagnostics. Temporal slots still have independent backing.
+* **P4**. [AllocateResources](TransientMemory.cpp) queries the Vulkan requirements, builds both greedy plans and checks every placement against the physical allocation and the other occupants. `Auto` selects the smaller valid plan, preferring zero offsets on a tie. An alias creation failure gives that object its own allocation before views and descriptors are created. The editor shows allocation totals under **Memory → Render Graph**. The resource inspector reads logical metadata without retaining image views.
+* **P5**. For each overlapping byte range, the compiler includes earlier occupants in this frame and later occupants from the previous frame. It combines their scopes into one memory barrier per affected pass at the first use on each queue. The existing timeline waits cover the other queue. Aliased images start each execution with discarded contents. No new timeline waits are introduced.
 
 ## Resource contract
 
@@ -35,7 +37,7 @@ The graph owns logical handles for the lifetime of the renderer. The lifetime of
 | `ImportResource(name, ptr)` | Caller controls storage and lifetime | Never alias or free the backing in the graph |
 | Exported views, swapchain images, CPU uploads and readbacks | Through the external consumer's completion | Keep separate from transient storage |
 
-Keep existing pointer imports working during migration. Make the distinction explicit in [Renderer.hpp](Renderer.hpp). Keep resource lifetime policy in RenderCore and expose physical allocation requirements through the RHI.
+[Renderer.hpp](Renderer.hpp) accepts both `ImportResource` and legacy pointer imports through `CreateResource`. RenderCore keeps pure first reads out of the candidate set. A pass that loads existing contents during a read/write operation, skips initialization, or exports a result must explicitly preserve that resource. The RHI supplies physical allocation requirements.
 
 ## P1. Compile queue submissions
 
@@ -85,7 +87,7 @@ This generalizes Yuwen Wu's single-start test in [GPU Zen 3](https://www.amazon.
 
 Keep the [viewport image](../../Editor/View.cpp) alive for ImGui, including outstanding submissions. Remove arbitrary intermediate texture previews from [Editor diagnostics](../../Editor/Diagnostics.cpp) so they cannot extend every candidate's lifetime. Keep graph inspection, timing, picking, capture, metering and memory statistics.
 
-1. Extend [RHIDevice](../RHICore/Device.hpp) to query actual size, alignment, memory type bits and dedicated allocation requirements for buffers and images. Use the same creation flags, usage and queue families at query and creation. Exclude incompatible or dedicated-only resources. Initially separate buffers from optimal images and exclude externally addressed or host-visible allocations.
+1. Extend [RHIDevice](../RHICore/Device.hpp) to query actual size, alignment, memory type bits and dedicated allocation requirements for [buffers](https://docs.vulkan.org/refpages/latest/refpages/source/vkGetDeviceBufferMemoryRequirements.html) and [images](https://docs.vulkan.org/refpages/latest/refpages/source/vkGetDeviceImageMemoryRequirements.html). Use the same creation flags, usage and queue families at query and creation. Exclude incompatible or dedicated-only resources. Initially separate buffers from optimal images and exclude externally addressed or host-visible allocations.
 2. Stable-sort eligible resources by descending size with a deterministic handle tie-break. Build two plans using the same compatibility checks. The restricted plan uses offset zero. The offset plan visits compatible allocations in order, merges byte ranges occupied by conflicting lifetimes and chooses the best fitting aligned hole in the first allocation that fits. Create a new allocation if none fits.
 3. Validate every range against its allocation size, binding alignment and common memory type. Reject overlapping byte ranges unless P3 proves ordered lifetimes. Compare the sums of physical allocation sizes for the two plans. Prefer the smaller valid plan and use offset zero on ties. Greedy packing can regress when it has more placement choices.
 4. Prepare the [Vulkan resource backend](../RHIVulkan/Resource.cpp) for [VMA aliasing](https://gpuopen-librariesandsdks.github.io/VulkanMemoryAllocator/html/resource_aliasing.html). Allocate shared backing with `VMA_ALLOCATION_CREATE_CAN_ALIAS_BIT`. Pass allocation-relative offsets, check creation results and retain the backing until all aliased objects and retained views have retired. Count each backing once. Fall back to independent storage for failed placements before publishing descriptors.
@@ -126,3 +128,36 @@ Windows x64 Release, Radeon RX 9070 XT, Vulkan SDK 1.4.363.1. The P0 baseline en
 * A separate hidden-window test presented 12 frames with a three-image swapchain and recreated it after six frames. Synchronization validation reported `PRESENT_AFTER_WRITE`. A control program bypassing the graph reproduced the report. The Vulkan API trace showed an extra render pass and a submission with no wait or signal semaphores between the renderer's final signal and present. The source of that submission remains unconfirmed. Keep presentation validation open.
 
 The capture comparison checks output correctness. Per-subresource trace equivalence and CPU/GPU performance measurements remain open.
+
+### 2026-12-12 · P4 and P5
+
+Windows x64 Release on the same Radeon RX 9070 XT. `Foundation_RenderCore`, `Foundation_RHIVulkan`, `Editor` and `ExampleRenderer_Probes` built successfully. Run a fresh process per configuration from the build's `bin` directory. The [Probes preview](../../Examples/Renderer/Probes/Preview.cpp) runs raster with async compute, RT direct lighting, screen-space reflections and NRD. Indirect diffuse lighting comes from probes. The captures below use the fifth frame.
+
+```powershell
+$env:VK_LAYER_VALIDATE_SYNC = '1'
+foreach ($width in 1920, 2560, 3200, 3360, 3456, 3840) {
+    foreach ($mode in 'independent', 'zero', 'auto') {
+        .\ExampleRenderer_Probes.exe "--width=$width" --frames=5 "--memory=$mode" "--capture=probes-$width-$mode.png"
+    }
+}
+```
+
+All sizes are MiB. The first three columns of measurements count **actual graph-owned allocation bytes** once per backing, including persistent storage and readback. The savings are relative to independent storage. The last column gives **all VMA blocks on device-local heaps** after graph setup in the same three modes, including allocations outside the graph. The device-local allocation deltas matched the graph savings byte for byte. Block sizes depend on heap capacity, fragmentation and the allocator's existing pools. Neither metric measures OS residency.
+
+| Raster extent | Independent | Zero offset | Auto | Saved | Device-local blocks (independent / zero / auto) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1920 × 1080 | 245.81 | 209.00 | 191.49 | 54.32 (22.10%) | 352 / 352 / 352 |
+| 2560 × 1440 | 418.29 | 354.54 | 315.16 | 103.13 (24.65%) | 608 / 608 / 608 |
+| 3200 × 1800 | 661.22 | 560.03 | 506.96 | 154.26 (23.33%) | 864 / 608 / 608 |
+| 3360 × 1890 | 718.35 | 609.16 | 552.28 | 166.07 (23.12%) | 864 / 864 / 608 |
+| 3456 × 1944 | 753.75 | 637.75 | 578.24 | 175.51 (23.28%) | 864 / 864 / 864 |
+| 3840 × 2160 | 898.58 | 762.64 | 668.57 | 230.01 (25.60%) | 1120 / 864 / 864 |
+
+`Auto` chose nonzero offsets at every extent. At 4K, 10 of 16 alias objects used a nonzero offset, saving another 94.07 MiB over the zero-offset plan. Both plans avoided the same 256 MiB block. The three intermediate extents probe the next block threshold. At 3360 × 1890, only the offset plan avoided the extra block. Reversing the process launch order reproduced the result.
+
+* The group traces, including queue, wait and signal ordinals, stage masks and pass lists, matched across allocation modes. The maximum absolute RGB difference from independent storage was one 8-bit code value. The headless runs reported zero Vulkan validation errors and zero allocation fallbacks.
+* [CheckTransientMemory](../../Examples/Renderer/Probes/Checks.cpp) ran three frames using two in-flight slots. Graphics filled 64 MiB, compute used two simultaneous 32 MiB buffers, then graphics filled a new 64 MiB buffer. Excluding the 48-byte readback, independent, zero, offset and auto modes allocated 192, 96, 64 and 64 MiB respectively. Every readback matched. The lifetime, synchronization and probe checks also passed.
+* At 1080p, `--no-async` saved the same 54.32 MiB. With `--gtao --taa` and async compute, five frames went from 310.81 to 255.24 MiB with device-local blocks falling from 608 to 352 MiB. The maximum RGB differences were again one code value.
+* At 1080p, `--reference --samples=16` used 143.63 MiB in both modes. The progressive path tracer kept its accumulation storage exclusive and both captures matched exactly.
+
+These runs cover headless rendering. Presentation validation, deliberate allocation failure, realtime PT with FSR, and the CPU and GPU cost of the new barriers remain open. The next memory comparison is P6 against this baseline with exclusive history slots.

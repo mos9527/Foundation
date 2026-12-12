@@ -304,6 +304,8 @@ namespace Foundation::RHI
         virtual void DestroyFence(Handle handle) = 0;
 
         [[nodiscard]] virtual RHIDeviceScopedHandle<RHIBuffer> CreateBuffer(RHIBufferDesc const& desc) = 0;
+        [[nodiscard]] virtual RHIMemoryRequirements GetMemoryRequirements(RHIBufferDesc const& desc) const = 0;
+        [[nodiscard]] virtual RHIMemoryRequirements GetMemoryRequirements(RHITextureDesc const& desc) const = 0;
         [[nodiscard]] virtual RHIBuffer* GetBuffer(Handle handle) const = 0;
         virtual void DestroyBuffer(Handle handle) = 0;
 

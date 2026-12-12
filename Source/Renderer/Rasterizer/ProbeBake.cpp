@@ -1114,7 +1114,7 @@ void ProbeBake::BuildGraph(RHIApplicationHandle<RHIDevice> device, PipelineCache
     // Tag, count, signed RGB sums, optional moment/hits and four float4 hit records.
     uint32_t cacheStride = 2 + 3 * s.columns + std::max(s.batch.debug, uint32_t(s.batch.origins != 0)) +
         4 * s.batch.origins + 2 * s.batch.perProbe;
-    auto surfaceCache = r->CreateResource(
+    auto surfaceCache = r->CreatePersistentResource(
         "Probe surface transfer",
         RHIBufferDesc{.usage = RHIBufferUsageBits::StorageBuffer | RHIBufferUsageBits::TransferDestination,
                       .size = size_t(std::max(1u, s.batch.cacheSlots)) * cacheStride * sizeof(uint32_t)});

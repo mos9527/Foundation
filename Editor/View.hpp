@@ -239,12 +239,7 @@ namespace Editor
         uint64_t lastTextureResidencyRevision{};
         Vector<Renderer::DebugGraphNode> passes{GLOBAL_ALLOC};
         Vector<Renderer::DebugGraphEdge> edges{GLOBAL_ALLOC};
-        Vector<Renderer::TexturePreviewStat> textures{GLOBAL_ALLOC};
-        String inspectedResource, previewName;
-        ResourceHandle previewView{kInvalidHandle};
-        Map<RHITextureView*, ImTextureID> previewImages{GLOBAL_ALLOC};
-        static bool CanPreview(RHITextureDesc const& desc);
-        void DrawTexturePreview();
+        String inspectedResource;
         Vector<int> pickNodes{GLOBAL_ALLOC};
         float4 outlineColor{}, gridColor{};
         template <class T>

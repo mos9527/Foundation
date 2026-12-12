@@ -74,6 +74,7 @@ namespace Foundation::RHI
         RHICommandList& Begin(Allocator* scratchAllocator = nullptr) override;
 
         RHICommandList& BeginTransition() override;
+        void AliasMemory(RHIPipelineStage src, RHIPipelineStage dst) override;
         RHICommandList& SetBufferTransition(RHIBuffer* image, TransitionDesc const& desc) override;
         RHICommandList& SetImageTransition(RHITexture* image, TransitionDesc const& desc) override;
         RHICommandList& SetAccelerationStructureTransition(RHIAccelerationStructure* as,
