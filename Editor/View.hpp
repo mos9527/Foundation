@@ -190,6 +190,7 @@ namespace Editor
             Vector<PassHandle> order{GLOBAL_ALLOC};
             Vector<Track> tracks{GLOBAL_ALLOC}; // Indexed by logical resource handle.
             Vector<ResourceHandle> resources{GLOBAL_ALLOC}, sharedBlocks{GLOBAL_ALLOC};
+            Vector<ResourceHandle> unshared{GLOBAL_ALLOC}, external{GLOBAL_ALLOC};
             PassHandle selectedPass{kInvalidHandle};
             ResourceHandle selectedResource{kInvalidHandle};
             bool hasCompute{};
@@ -197,6 +198,7 @@ namespace Editor
         } profileLayout;
         enum class ProfileMode { Lifetimes, Aliasing, Timing } profileMode{};
         ImGuiTextFilter resourceFilter;
+        bool profileSharedOnly{};
         float profileZoom{1};
         struct PassTiming
         {

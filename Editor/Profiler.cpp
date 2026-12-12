@@ -73,20 +73,27 @@ namespace Editor
         for (auto h : resources)
         {
             const auto owner = all[h].placement.owner;
-            if (owner == kInvalidHandle || !all[h].aliasesMemory)
-                continue;
-            auto& occupants = tracks[owner].occupants;
-            occupants.push_back(h);
+            if (owner != kInvalidHandle && all[h].aliasesMemory)
+                tracks[owner].occupants.push_back(h);
+        }
+        for (auto h : resources)
+        {
+            const auto owner = all[h].placement.owner;
+            if (owner == kInvalidHandle)
+                external.push_back(h);
             // The other history slot can have alias barriers without an in-frame borrower.
-            if (occupants.size() == 2)
+            else if (tracks[owner].occupants.size() < 2)
+                unshared.push_back(h);
+            else if (h == owner)
                 sharedBlocks.push_back(owner);
         }
-        Ranges::sort(sharedBlocks,
-                     [&](auto a, auto b)
-                     {
-                         auto x = all[a].placement.bytes, y = all[b].placement.bytes;
-                         return x != y ? x > y : a < b;
-                     });
+        auto bySize = [&](auto a, auto b)
+        {
+            auto x = all[a].placement.bytes, y = all[b].placement.bytes;
+            return x != y ? x > y : a < b;
+        };
+        Ranges::sort(sharedBlocks, bySize);
+        Ranges::sort(unshared, bySize);
     }
 
     namespace
@@ -553,29 +560,52 @@ namespace Editor
                                            { return layout.order[use.ord] == layout.selectedPass; });
                     };
                     bool any = false;
-                    for (auto h : aliases ? layout.sharedBlocks : layout.resources)
+                    auto rows = [&](auto const& resources, const char* heading = nullptr)
                     {
-                        // Filtering an allocation keeps the other occupants for context.
-                        if (aliases ? !Ranges::any_of(layout.tracks[h].occupants, matches) : !matches(h))
-                            continue;
-                        if (aliases && any)
+                        for (auto h : resources)
                         {
-                            ImGui::TableNextRow(ImGuiTableRowFlags_None, UI::Pixels(2));
-                            ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0, amber);
-                        }
-                        any = true;
-                        if (aliases)
-                            Block(h);
-                        else
+                            if (!matches(h))
+                                continue;
+                            if (heading)
+                            {
+                                ImGui::TableNextRow(ImGuiTableRowFlags_Headers, row);
+                                ImGui::TableNextColumn();
+                                Label(ImGui::GetCursorScreenPos(), ImGui::GetContentRegionAvail().x, heading, text);
+                                heading = nullptr;
+                            }
                             Resource(h);
+                            any = true;
+                        }
+                    };
+                    if (!aliases)
+                        rows(layout.resources);
+                    else
+                    {
+                        for (auto owner : layout.sharedBlocks)
+                        {
+                            // Filtering an allocation keeps the other occupants for context.
+                            if (!Ranges::any_of(layout.tracks[owner].occupants, matches))
+                                continue;
+                            if (any)
+                            {
+                                ImGui::TableNextRow(ImGuiTableRowFlags_None, UI::Pixels(2));
+                                ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0, amber);
+                            }
+                            Block(owner);
+                            any = true;
+                        }
+                        if (!view.profileSharedOnly)
+                        {
+                            rows(layout.unshared, "Unshared allocations");
+                            rows(layout.external, "External resources");
+                        }
                     }
                     if (!any)
                     {
                         ImGui::TableNextRow();
                         ImGui::TableNextColumn();
-                        ImGui::TextDisabled("%s",
-                                            aliases && layout.sharedBlocks.empty() ? "No shared allocations"
-                                                                                   : "No matching resources");
+                        const bool noShared = aliases && view.profileSharedOnly && layout.sharedBlocks.empty();
+                        ImGui::TextDisabled("%s", noShared ? "No shared allocations" : "No matching resources");
                     }
                     ImGui::EndTable();
                 }
@@ -647,10 +677,16 @@ namespace Editor
         ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_PlotLines), "Read");
         ImGui::SameLine();
         ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_PlotHistogram), "Write");
+        if (profileMode == Aliasing)
+        {
+            if (width > UI::Pixels(480))
+                ImGui::SameLine();
+            ImGui::Checkbox("Shared only", &profileSharedOnly);
+        }
         auto& layout = profileLayout;
         if (layout.selectedPass != kInvalidHandle || layout.selectedResource != kInvalidHandle)
         {
-            if (width > UI::Pixels(520))
+            if (width > UI::Pixels(profileMode == Aliasing ? 620 : 520))
                 ImGui::SameLine();
             if (ImGui::Button("Clear selection"))
             {
@@ -669,8 +705,8 @@ namespace Editor
         {
             ImGui::SameLine();
             ImGui::TextDisabled("%s",
-                                profileMode == Aliasing
-                                    ? "Pass order across, byte offset down. Click to inspect."
+                                profileMode == Aliasing && !layout.sharedBlocks.empty()
+                                    ? "Shared maps show pass order across and byte offsets down."
                                     : "Click a pass to filter or a resource to highlight its uses.");
         }
         Timeline{*this}.Draw(profileMode == Aliasing);

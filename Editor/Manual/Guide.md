@@ -47,7 +47,7 @@ A project behaviour and an Editor package can both call `require("foundation")`.
 Focus a camera view and open **Window → Profiler**.
 
 1. In **Lifetimes**, each column represents one pass in compiled order. Hover a pass for its name, GPU time and queue waits. Click it to list the resources it accesses. Teal marks reads, amber marks writes and split marks show both. Darker extensions show where history is held across a frame boundary.
-2. In **Aliasing**, each map represents one shared allocation. Pass order runs across the map and byte offsets increase downward. Click a resource to highlight its passes and the other resources that use overlapping bytes. Hover for the exact offset and size. Filtering keeps the whole matching allocation visible. History and its borrowers are grouped by logical slot as the physical backing rotates.
+2. **Aliasing** shows all resources used by active passes. Shared allocations appear first, followed by individual rows for unshared allocations and external resources. Enable **Shared only** to hide those rows. Each shared allocation has a map with pass order across and byte offsets increasing downward. Click a resource to highlight its passes and the other resources that use overlapping bytes. Hover for the exact offset and size. Filtering keeps the whole matching allocation visible. History and its borrowers are grouped by logical slot as the physical backing rotates.
 3. In **GPU time**, expand **Overlap lanes** to compare measured durations and concurrency. Hover a pass for its timing distribution. **Pause** freezes the samples. The first two views work even before timestamps arrive.
 
 ## If the first run stalls
