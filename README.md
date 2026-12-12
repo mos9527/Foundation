@@ -17,3 +17,10 @@ Please check out the [Documentation](https://mos9527.com/Foundation/) for more i
 - https://mos9527.com/posts/foundation/pt-4-mesh-quantization/
 - https://mos9527.com/posts/foundation/pt-5-texture-compression-and-gbuffer/
 - https://mos9527.com/posts/foundation/pt-6-path-tracing-adventures/
+
+## See Also
+
+Discoveries made when developing Foundation. These are some fun ones.
+
+- [Cycles #47](https://projects.blender.org/blender/cycles/issues/47) - Inaccurate claim on Burley CDF Inversion not having a close-form solution
+- [GCC #129503](https://gcc.gnu.org/bugzilla/show_bug.cgi?id=129503) - ICE in gimple_add_tmp_var on repeated aggregate assignment with an array NSDMI
