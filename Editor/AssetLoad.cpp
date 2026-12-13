@@ -344,11 +344,12 @@ namespace Editor
         return Format("{} {} '{}'", mesh.source->curve ? "curve" : "mesh", i, data.nodes[mesh.node].name);
     }
 
-    std::pair<uint32_t, uint32_t> AssetLoad::DescriptorCounts(GPUScene& gpu) const
+    std::pair<uint32_t, uint32_t> AssetLoad::DescriptorCounts(Scene& scene) const
     {
+        auto& gpu = *scene.gpu;
         auto streaming = gpu.GetTextureStreamingStats();
         uint32_t images = gpu.GetTexture2DPool()->GetStats().activeBindings + streaming.tailsOnly;
-        uint32_t volumes = gpu.GetTexture3DPool()->GetStats().activeBindings;
+        uint32_t volumes = scene.Required3DBindings();
         bool canStream = streaming.textures != 0;
         for (size_t i = 0; i < textures.size(); ++i)
         {
@@ -365,17 +366,19 @@ namespace Editor
         return {images + uint32_t(canStream), volumes}; // One replacement upload may be in flight.
     }
 
-    bool AssetLoad::NeedsMoreDescriptors(GPUScene& gpu) const
+    bool AssetLoad::NeedsMoreDescriptors(Scene& scene) const
     {
-        auto [images, volumes] = DescriptorCounts(gpu);
+        auto& gpu = *scene.gpu;
+        auto [images, volumes] = DescriptorCounts(scene);
         return images > gpu.GetTexture2DPool()->GetStats().capacity || volumes > gpu.GetTexture3DPool()->GetStats().capacity;
     }
 
-    bool AssetLoad::Submit(GPUScene& gpu)
+    bool AssetLoad::Submit(Scene& scene)
     {
+        auto& gpu = *scene.gpu;
         if (!reserved)
         {
-            auto [images, volumes] = DescriptorCounts(gpu);
+            auto [images, volumes] = DescriptorCounts(scene);
             gpu.GetTexture2DPool()->ReserveAfterGPUCompletion(images);
             gpu.GetTexture3DPool()->ReserveAfterGPUCompletion(volumes);
             reserved = true;
@@ -686,14 +689,14 @@ namespace Editor
         if (load.submitted < load.Total())
         {
             // Growing a bindless pool replaces the descriptor layout used by existing graphs.
-            bool grow = !load.reserved && load.NeedsMoreDescriptors(gpu);
+            bool grow = !load.reserved && load.NeedsMoreDescriptors(*scene);
             if (grow && !viewCheckpoint)
             {
                 viewRetirement->BeginEpoch();
                 viewCheckpoint = viewRetirement->Checkpoint();
                 return;
             }
-            load.Submit(gpu);
+            load.Submit(*scene);
             if (grow)
             {
                 ConfigureViews(true);

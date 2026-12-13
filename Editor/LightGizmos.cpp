@@ -13,15 +13,9 @@ namespace Editor
         lightGizmoUploads.resize(graph->GetFrameSwaps());
         graph->CreatePass(
             "Light gizmos", RHIDeviceQueueType::Graphics, 0,
-            [=](PassHandle p, Renderer* g)
+            [=, this](PassHandle p, Renderer* g)
             {
-                auto shader = g->GetApplication()->ResolveRelativePathBase("Data/Shaders/EditorLightGizmo.spv");
-                g->BindShader(p, RHIShaderStageBits::Vertex, "vertMain", shader);
-                g->BindShader(p, RHIShaderStageBits::Fragment, "fragMain", shader);
-                g->BindTextureRTV(
-                    p, target,
-                    {.format = RHIResourceFormat::R8G8B8A8Unorm, .range = RHITextureSubresourceRange::Create()},
-                    RHIPipelineState::PipelineStateDesc::Attachment::Blending::GetAlphaBlending());
+                BindOverlay(p, g, target, "Data/Shaders/EditorLightGizmo.spv");
                 g->BindTextureSRV(p, out.depth, "sceneDepth", RHIPipelineStageBits::FragmentShader,
                                   {.format = RHIResourceFormat::D32SignedFloat,
                                    .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)});

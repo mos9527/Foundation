@@ -78,12 +78,14 @@ void ImGui_ImplFoundation_Shutdown();
  * @brief Registers a texture with the ImGui backend so it can be displayed in the UI.
  * @param textureView The texture view to be used.
  * @param sampler The sampler to be used for the texture.
+ * @param colorSpace Encoding of sampled RGB. HDR10 images already contain PQ values for an HDR10 backbuffer.
  * @return An ImTextureID that you can use with ImGui::Image() and other functions.
  * @note The backend retains the sampled view and its backing image. The ID is unique to this registration.
  */
 ImTextureID
 ImGui_ImplFoundation_AddImage(Foundation::RHI::RHITextureView* textureView,
-                              ImGui_ImplFoundation_ImageSampler sampler = ImGuiImplFoundationImageSamplerLinear);
+                              ImGui_ImplFoundation_ImageSampler sampler = ImGuiImplFoundationImageSamplerLinear,
+                              Foundation::RHI::RHIColorSpace colorSpace = Foundation::RHI::RHIColorSpace::SrgbNonLinear);
 
 /**
  * @brief Unregisters a texture from the ImGui backend.

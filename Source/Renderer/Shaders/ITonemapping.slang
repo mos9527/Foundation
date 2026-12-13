@@ -119,6 +119,16 @@ public struct PqEOTF : IEOTF {
     float3 Forward(TonemapInfo info, float3 Ep) { return 0; }
 }
 
+// Match SDR overlays and UI on the HDR10 output, with white at 100 nits.
+public float3 SrgbToPq(float3 rgb)
+{
+    TonemapInfo info;
+    SrgbEOTF srgb;
+    PqOOTF ootf;
+    PqEOTF pq;
+    return pq.Inverse(info, ootf.Transfer(info, srgb.Forward(info, rgb)));
+}
+
 public struct Tonemapper<OO, EO> : ITonemapper
     where OO : IOOTF
     where EO : IEOTF

@@ -7,6 +7,7 @@ struct Vertex
     float2 uv;
     uint textureId;
     uint samplerId;
+    uint isPQ;
 };
 struct PushConstants
 {
@@ -14,6 +15,7 @@ struct PushConstants
     float2 t; // translation
     uint textureId;
     uint samplerId;
+    uint isPQ;
 };
 
 [[vk::push_constant]] PushConstants pc;
@@ -35,6 +37,7 @@ Vertex vertMain(
     output.uv = uv;
     output.textureId = pc.textureId;
     output.samplerId = pc.samplerId;
+    output.isPQ = pc.isPQ;
     return output;
 }
 
@@ -67,18 +70,7 @@ float4 fragMain(Vertex vtx) : SV_Target
             break;
     }
     sample = vtx.color * sample;
-    TonemapInfo info;
-    if ((flags & kFlagsOutputSt2084) != 0) {
-        PqOOTF ootf;
-        PqEOTF eotf;
-        // 1.0 -> Paperwhite
-        // We take linear input. So invert (gamma-linear) first.
-        SrgbEOTF srgb;
-        sample.rgb = srgb.Forward(info, sample.rgb);
-        float3 L = ootf.Transfer(info, sample.rgb);
-        return float4(eotf.Inverse(info, L), sample.a);
-    } else {
-        // Output is already gamma-encoded.
-        return sample;
-    }
+    if ((flags & kFlagsOutputSt2084) != 0 && vtx.isPQ == 0)
+        sample.rgb = SrgbToPq(sample.rgb);
+    return sample;
 }

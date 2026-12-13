@@ -85,6 +85,9 @@ namespace Editor
         void RequestAsset(char const* path, bool copy);
         RHIDeviceScopedHandle<RHISurface> surface;
         RHIDeviceScopedHandle<RHISwapchain> swapchain;
+        Optional<bool> hdrPreference; // Follow the window until the user chooses an output.
+        bool hdrAvailable{}, refreshDisplay{};
+        bool HDROutput() const { return swapchain->mDesc.colorSpace == RHIColorSpace::Hdr10St2084; }
         UniquePtr<Presenter> presenter;
         UniquePtr<Renderer> composite, prepare;
         UniquePtr<Scene> scene;

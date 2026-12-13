@@ -1,4 +1,5 @@
 #include "Scene.hpp"
+#include "ViewLUTs.hpp"
 #include <Core/Hash.hpp>
 #include <Math/Quantize.hpp>
 #include <algorithm>
@@ -14,6 +15,14 @@ namespace Editor
         gpu(ConstructUnique<GPUScene>(GLOBAL_ALLOC, device, jobs, GLOBAL_ALLOC, GPUSceneDesc{})),
         supportsMeshShaders(device->GetCapabilities().meshShaders)
     {
+        gpu->GetTexture3DPool()->ReserveAfterGPUCompletion(Required3DBindings());
+    }
+
+    uint32_t Scene::Required3DBindings() const
+    {
+        // LUTs upload lazily. Reserve their slots before the camera graphs bind the descriptor layout.
+        const uint32_t remaining = kViewLUTSdrCount + kViewLUTHdrCount - uint32_t(viewLUTs.size());
+        return gpu->GetTexture3DPool()->GetStats().activeBindings + remaining;
     }
 
     bool SceneData::Append(SceneData&& other, int parent)

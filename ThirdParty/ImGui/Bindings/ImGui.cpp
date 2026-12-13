@@ -29,6 +29,7 @@ struct RegisteredImage
     uint32_t slot;
     ImGui_ImplFoundation_ImageSampler sampler;
     SharedPtr<void> sampledView;
+    RHIColorSpace colorSpace;
 
     ~RegisteredImage() { pool->Free(slot); }
 };
@@ -36,12 +37,14 @@ static ImTextureID gNextImageID = 0;
 static std::unordered_map<ImTextureID, SharedPtr<RegisteredImage>> gImages;
 static std::vector<ImTextureID> gRemovedImages;
 
-static ImTextureID RegisterImage(uint32_t slot, ImGui_ImplFoundation_ImageSampler sampler, SharedPtr<void> sampledView = {})
+static ImTextureID RegisterImage(uint32_t slot, ImGui_ImplFoundation_ImageSampler sampler, SharedPtr<void> sampledView = {},
+                                 RHIColorSpace colorSpace = RHIColorSpace::SrgbNonLinear)
 {
     // Draw lists may outlive a registration. Reusing a descriptor slot must never reuse its UI ID.
     ImTextureID id = ++gNextImageID;
     CHECK(id != ImTextureID_Invalid);
-    gImages.emplace(id, ConstructShared<RegisteredImage>(GLOBAL_ALLOC, gImGuiTexturePool, slot, sampler, std::move(sampledView)));
+    gImages.emplace(id, ConstructShared<RegisteredImage>(GLOBAL_ALLOC, gImGuiTexturePool, slot, sampler,
+                                                         std::move(sampledView), colorSpace));
     return id;
 }
 void* ImGui_ImplFoundation_MemAlloc(size_t sz, void*) { return GLOBAL_ALLOC->Allocate(sz, sizeof(std::max_align_t)); }
@@ -199,11 +202,12 @@ void ImGui_ImplFoundation_ImplUpdateTexture(ImTextureData* tex)
         tex->BackendUserData = nullptr;
     }
 }
-ImTextureID ImGui_ImplFoundation_AddImage(RHITextureView* textureView, ImGui_ImplFoundation_ImageSampler sampler)
+ImTextureID ImGui_ImplFoundation_AddImage(RHITextureView* textureView, ImGui_ImplFoundation_ImageSampler sampler,
+                                          RHIColorSpace colorSpace)
 {
     CHECK_MSG(gImGuiTexturePool, "Backend not initialized. Did you call ImGui_ImplFoundation_Init()?");
     auto sampledView = textureView->RetainForSampling();
-    return RegisterImage(gImGuiTexturePool->Allocate(textureView), sampler, std::move(sampledView));
+    return RegisterImage(gImGuiTexturePool->Allocate(textureView), sampler, std::move(sampledView), colorSpace);
 }
 void ImGui_ImplFoundation_RemoveImage(ImTextureID textureID)
 {
@@ -217,6 +221,7 @@ struct PushConstants
     float2 t; // translation
     uint textureId;
     uint samplerId;
+    uint isPQ;
 };
 #pragma pack(pop)
 
@@ -365,6 +370,7 @@ void ImGui_ImplFoundation_ImplPassRecord(PassHandle self, Renderer* r, bool clea
             cmd->SetScissor(clip_min.x, clip_min.y, clip_max.x - clip_min.x, clip_max.y - clip_min.y);
             pc.textureId = image->slot;
             pc.samplerId = static_cast<uint32_t>(image->sampler);
+            pc.isPQ = image->colorSpace == RHIColorSpace::Hdr10St2084;
             r->CmdSetPushConstant(self, cmd, RHIShaderStageBits::Vertex, 0, pc);
             // Draw!
             cmd->DrawIndexed(pcmd->ElemCount, 1, pcmd->IdxOffset + global_idx_offset,

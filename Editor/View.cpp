@@ -114,6 +114,18 @@ namespace Editor
         Transform pose;
         return ResolveCamera(scene, pose).projection == int(CameraProjection::Perspective);
     }
+    void CameraView::BindOverlay(PassHandle pass, Renderer* renderer, ResourceHandle target, const char* shaderPath) const
+    {
+        auto shader = renderer->GetApplication()->ResolveRelativePathBase(shaderPath);
+        const uint32_t outputPQ = hdrOutput;
+        renderer->BindShader(pass, RHIShaderStageBits::Vertex, "vertMain", shader, AsBytes(AsSpan(outputPQ)));
+        renderer->BindShader(pass, RHIShaderStageBits::Fragment, "fragMain", shader, AsBytes(AsSpan(outputPQ)));
+        renderer->BindTextureRTV(pass, target,
+                                 {.format = Postprocess::GetPostprocessOutputFormat(hdrOutput),
+                                  .range = RHITextureSubresourceRange::Create()},
+                                 RHIPipelineState::PipelineStateDesc::Attachment::Blending::GetAlphaBlending());
+    }
+
     void CameraView::Build(RHIApplicationScopedHandle<RHIDevice> const& device, PipelineCache& cache, JobSystem* jobs,
                            Scene& scene, RHIExtent2D size, RHIExtent2D presentation)
     {
@@ -166,10 +178,10 @@ namespace Editor
         }
         else
         {
-            auto& lut = scene.viewLUTs[viewLUT];
+            const auto& entry = hdrOutput ? kViewLUTsHdr[hdrViewLUT] : kViewLUTsSdr[sdrViewLUT];
+            auto& lut = scene.viewLUTs[entry.path];
             if (!lut.IsValid())
             {
-                auto entry = EnumerateViewLUTEntries(ViewLUTDomain::SDR)[viewLUT];
                 FTexture source(GLOBAL_ALLOC);
                 LoadDDS(source, r->GetApplication()->ResolveRelativePathBase(entry.path));
                 CHECK(scene.gpu->Upload(source, lut, entry.label, true) == GPUScene::Result::Ready);
@@ -248,7 +260,8 @@ namespace Editor
             directView ? (display == Display::RTDirect ? EDITOR_DIRECT : EDITOR_VISIBILITY) :
             sceneColor != kInvalidHandle ? 2u :
             (filtered.diffuse != out.diffuse || filtered.specular != out.specular ? 1u : 0u);
-        const auto format = RHIResourceFormat::R8G8B8A8Unorm;
+        const auto format = Postprocess::GetPostprocessOutputFormat(hdrOutput);
+        const uint32_t outputPQ = hdrOutput;
         size = displayExtent;
         auto final = r->CreatePersistentResource("Viewport color",
                                        RHITextureDesc{.usage = RHITextureUsageBits::RenderTarget |
@@ -265,7 +278,7 @@ namespace Editor
             {
                 const char* shader = matcap ? "Data/Shaders/EditorMatcap.spv" : "Data/Shaders/EditorDisplay.spv";
                 g->BindShader(p, RHIShaderStageBits::Fragment, "fragMain",
-                              g->GetApplication()->ResolveRelativePathBase(shader));
+                              g->GetApplication()->ResolveRelativePathBase(shader), AsBytes(AsSpan(outputPQ)));
                 if (matcap)
                 {
                     g->BindTextureSRV(p, out.normalMetallic, "normalMetallic", RHIPipelineStageBits::FragmentShader,
@@ -318,7 +331,8 @@ namespace Editor
         {
             r->EndSetup();
             imageView = r->DerefResource(final).Get<RHITexture*>()->CreateTextureView({.format = format, .range = range});
-            image = ImGui_ImplFoundation_AddImage(imageView.Get());
+            image = ImGui_ImplFoundation_AddImage(imageView.Get(), ImGuiImplFoundationImageSamplerLinear,
+                hdrOutput ? RHIColorSpace::Hdr10St2084 : RHIColorSpace::SrgbNonLinear);
             Matrices(scene, scene.gpu->GetTLAS() != nullptr);
         };
         if (stillImage)
@@ -373,13 +387,9 @@ namespace Editor
         }
         r->CreatePass(
             "Focus plane guide", RHIDeviceQueueType::Graphics, 0,
-            [=](PassHandle p, Renderer* g)
+            [=, this](PassHandle p, Renderer* g)
             {
-                auto shader = g->GetApplication()->ResolveRelativePathBase("Data/Shaders/EditorFocusGuide.spv");
-                g->BindShader(p, RHIShaderStageBits::Vertex, "vertMain", shader);
-                g->BindShader(p, RHIShaderStageBits::Fragment, "fragMain", shader);
-                g->BindTextureRTV(p, final, {.format = format, .range = range},
-                                  RHIPipelineState::PipelineStateDesc::Attachment::Blending::GetAlphaBlending());
+                BindOverlay(p, g, final, "Data/Shaders/EditorFocusGuide.spv");
                 RHITextureViewDesc depthView{.format = RHIResourceFormat::D32SignedFloat,
                     .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)};
                 g->BindTextureDSV(p, overlay.depth, depthView, true);
@@ -405,18 +415,14 @@ namespace Editor
         {
             r->CreatePass(
                 "Light BVH bounds", RHIDeviceQueueType::Graphics, 0,
-                [=](PassHandle p, Renderer* g)
+                [=, this](PassHandle p, Renderer* g)
                 {
-                    g->BindTextureRTV(p, final, {.format = format, .range = range},
-                                      RHIPipelineState::PipelineStateDesc::Attachment::Blending::GetAlphaBlending());
+                    BindOverlay(p, g, final, "Data/Shaders/EditorLightBVH.spv");
                     g->BindBufferStorageRead(p, res.lightBVHNodeBuffer, RHIPipelineStageBits::VertexShader,
                                              "lightBVHNodes");
                     g->BindBufferUniform(p, out.globalUBO,
                                          RHIPipelineStageBits::VertexShader | RHIPipelineStageBits::FragmentShader,
                                          "globalParams");
-                    auto shader = g->GetApplication()->ResolveRelativePathBase("Data/Shaders/EditorLightBVH.spv");
-                    g->BindShader(p, RHIShaderStageBits::Vertex, "vertMain", shader);
-                    g->BindShader(p, RHIShaderStageBits::Fragment, "fragMain", shader);
                     g->BindTextureSRV(p, overlay.depth, "sceneDepth", RHIPipelineStageBits::FragmentShader,
                                       {.format = RHIResourceFormat::D32SignedFloat,
                                        .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)});

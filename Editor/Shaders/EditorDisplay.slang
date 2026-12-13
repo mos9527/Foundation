@@ -1,7 +1,7 @@
 import ICommon;
 import IFlags;
 #include "ViewParams.h"
-import ITonemapping;
+#include "DisplayColor.h"
 import IMath;
 SamplerState displaySampler;
 uniform UBO globalParams;
@@ -62,11 +62,9 @@ float GridCoverage(float2 uv, int2 pixel, int2 hi)
 
 float3 EncodeDebug(float3 rgb)
 {
-    if (pc.encodeDebugSrgb == 0) return rgb;
-    // The UNORM viewport and SDR ImGui pass both pass through the encoded values.
     TonemapInfo info;
     SrgbEOTF srgb;
-    return srgb.Inverse(info, rgb);
+    return DisplaySRGB(pc.encodeDebugSrgb != 0 ? srgb.Inverse(info, rgb) : rgb);
 }
 
 bool IsSelected(uint instance)
@@ -135,7 +133,7 @@ float4 fragMain(float2 uv : TEXCOORD0) : SV_Target
     }
     else rgb = diffuse[p].rgb;
     if (pc.colorSource == EDITOR_MOTION || pc.colorSource == EDITOR_VISIBILITY || pc.colorSource == EDITOR_PROBES)
-        rgb = saturate(rgb);
+        rgb = DisplaySRGB(saturate(rgb));
     else if (mode == 0)
         rgb = UberPostprocess(rgb, uv, pc.settings, gTextures3D[NonUniformResourceIndex(pc.displayTexture)], displaySampler);
     else if (pc.colorSource == EDITOR_DIRECT || mode == uint(ViewFlagsBits.AOVDiffuse) || mode == uint(ViewFlagsBits.AOVSpecular) || mode == uint(ViewFlagsBits.SHARCRadiance))
@@ -146,10 +144,10 @@ float4 fragMain(float2 uv : TEXCOORD0) : SV_Target
     else rgb = EncodeDebug(rgb);
 #endif
     if (pc.grid.a > 0.0 && IsMatrixProjection(globalParams.cameraProjection))
-        rgb = lerp(rgb, pc.grid.rgb, GridCoverage(uv, p, hi) * pc.grid.a);
+        rgb = lerp(rgb, DisplaySRGB(pc.grid.rgb), GridCoverage(uv, p, hi) * pc.grid.a);
     if (pc.selectionWordCount != 0 && !IsSelected(ids[p]) &&
         (IsSelected(ids[max(p - int2(1,0), 0)]) || IsSelected(ids[min(p + int2(1,0), hi)]) ||
          IsSelected(ids[max(p - int2(0,1), 0)]) || IsSelected(ids[min(p + int2(0,1), hi)])))
-        rgb = lerp(rgb, pc.outline.rgb, pc.outline.a);
+        rgb = lerp(rgb, DisplaySRGB(pc.outline.rgb), pc.outline.a);
     return float4(rgb, 1);
 }

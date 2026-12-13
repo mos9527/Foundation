@@ -15,18 +15,42 @@ namespace Editor
         if (w <= 0 || h <= 0)
             return;
         device->WaitIdle();
-        swapchain.Reset();
-        if (!surface)
+        if (!surface || refreshDisplay)
+        {
+            // VulkanSurface caches the formats advertised by the current display.
+            composite.reset();
+            swapchain.Reset();
+            surface.Reset();
             surface = device->CreateSurface({.windowHandle = window});
+        }
         auto formats = surface->GetSupportedFormats();
-        auto selectedFormat = formats.front();
-        for (auto const& f : formats)
-            if ((f.format == RHIResourceFormat::R8G8B8A8Unorm || f.format == RHIResourceFormat::B8G8R8A8Unrom) &&
-                f.colorSpace == RHIColorSpace::SrgbNonLinear)
+        auto supported = [&](RHIColorSpace space, std::initializer_list<RHIResourceFormat> preferences)
+            -> Optional<RHISurfaceFormat>
+        {
+            for (auto format : preferences)
             {
-                selectedFormat = f;
-                break;
+                RHISurfaceFormat candidate{format, space};
+                if (std::ranges::find(formats, candidate) != formats.end())
+                    return candidate;
             }
+            return {};
+        };
+        using enum RHIResourceFormat;
+        auto hdr = supported(RHIColorSpace::Hdr10St2084, {A2B10G10R10Unorm, A2R10G10B10Unorm});
+        auto sdr = supported(RHIColorSpace::SrgbNonLinear,
+                             {R8G8B8A8Unorm, B8G8R8A8Unrom, A2B10G10R10Unorm, A2R10G10B10Unorm});
+        auto props = SDL_GetWindowProperties(window);
+        const bool knownHDR = SDL_HasProperty(props, SDL_PROP_WINDOW_HDR_ENABLED_BOOLEAN);
+        const bool windowHDR = SDL_GetBooleanProperty(props, SDL_PROP_WINDOW_HDR_ENABLED_BOOLEAN, false);
+        hdrAvailable = hdr && (windowHDR || !knownHDR);
+        const bool useHDR = hdrAvailable && hdrPreference.value_or(windowHDR);
+        CHECK_MSG(useHDR || sdr, "No compatible SDR swapchain format");
+        const auto selectedFormat = useHDR ? *hdr : *sdr;
+        // The UI pipeline specializes its fragment shader and attachment format at setup.
+        if (swapchain && (swapchain->mDesc.colorSpace != selectedFormat.colorSpace ||
+                          swapchain->mDesc.format != selectedFormat.format))
+            composite.reset();
+        swapchain.Reset();
         swapchain = device->CreateSwapchain({.format = selectedFormat.format,
                                              .colorSpace = selectedFormat.colorSpace,
                                              .extents = {uint32_t(w), uint32_t(h)},
@@ -34,11 +58,23 @@ namespace Editor
                                              .presentMode = RHISwapchainPresentMode::Fifo,
                                              .surface = surface});
         if (presenter)
-        {
             presenter->SetSwapchain(swapchain);
+        else
+            presenter = ConstructUnique<Presenter>(GLOBAL_ALLOC, device.Get(), swapchain, GLOBAL_ALLOC);
+        if (composite)
             composite->SetSwapchain(swapchain);
+        else
+        {
+            LOG(Editor, LogInfo, "Display output: {} ({}, {}), window HDR: {}, HDR10 surface: {}",
+                useHDR ? "HDR10" : "SDR", selectedFormat.format, selectedFormat.colorSpace,
+                knownHDR ? (windowHDR ? "enabled" : "disabled") : "unknown", hdr.has_value());
+            RendererDesc desc{.asyncCompute = false, .threadCount = 0, .sharedPipelineCache = pipelineCache.get()};
+            composite = ConstructUnique<Renderer>(GLOBAL_ALLOC, desc, device, swapchain, jobs.get(), GLOBAL_ALLOC);
+            composite->BeginSetup();
+            ImGui_ImplFoundation_CreatePass(composite.get(), "Editor UI", true, FSetupDefault{});
+            composite->EndSetup();
         }
-        resize = false;
+        resize = refreshDisplay = false;
     }
     void Workspace::Initialize(Optional<Pipeline> initialPipeline)
     {
@@ -71,19 +107,13 @@ namespace Editor
             .allocator = GLOBAL_ALLOC, .name = "Asset library"});
         importWorkers = ConstructUnique<JobSystem>(GLOBAL_ALLOC, JobSystemDesc{.workerCount = importConcurrency - 1,
             .allocator = GLOBAL_ALLOC, .name = "Asset preparation"});
-        Swapchain();
-        presenter = ConstructUnique<Presenter>(GLOBAL_ALLOC, device.Get(), swapchain, GLOBAL_ALLOC);
-        RendererDesc desc{.asyncCompute = false, .threadCount = 0, .sharedPipelineCache = pipelineCache.get()};
-        composite = ConstructUnique<Renderer>(GLOBAL_ALLOC, desc, device, swapchain, jobs.get(), GLOBAL_ALLOC);
         ImGui_ImplFoundation_SetupContextWithDefaultStyles();
         UI::Setup(app->ResolveRelativePathBase("Data/Fonts/Roboto-Medium.ttf").c_str());
         ImGui_ImplFoundation_Init(device.Get(), window);
+        Swapchain();
         sceneIcons.Load(device.Get(), app->ResolveRelativePathBase("Data/Editor/Icons/SceneIcons.png"));
         // ImGui scales the font on DPI changes. Scale widget geometry in the same coordinate space.
         baseStyle = ImGui::GetStyle();
-        composite->BeginSetup();
-        ImGui_ImplFoundation_CreatePass(composite.get(), "Editor UI", true, FSetupDefault{});
-        composite->EndSetup();
         auto& first = views[focused];
         first.name = "Camera 1";
         const bool rayQueries = device->GetCapabilities().raytracingInline;
@@ -226,11 +256,11 @@ namespace Editor
         {
             v.lastSceneCamera = -1;
             v.BindCamera(!scene->cameras.empty() ? 0 : -1);
-            int previousLUT = v.viewLUT;
-            v.viewLUT = scene->sdrViewLUT >= 0
-                ? scene->sdrViewLUT
-                : GetDefaultViewLUTIndex(ViewLUTDomain::SDR);
-            v.rebuild |= v.viewLUT != previousLUT;
+            int sdr = scene->sdrViewLUT >= 0 && scene->sdrViewLUT < kViewLUTSdrCount
+                ? scene->sdrViewLUT : kDefaultViewLUTSdr;
+            v.rebuild |= v.sdrViewLUT != sdr || v.hdrViewLUT != kDefaultViewLUTHdr;
+            v.sdrViewLUT = sdr;
+            v.hdrViewLUT = kDefaultViewLUTHdr;
         }
     }
     bool Workspace::CheckBakeMipBudget(const char* operation)
@@ -249,7 +279,7 @@ namespace Editor
                 error = std::move(cookError);
             cookJob = {};
         }
-        if (resize)
+        if (resize || refreshDisplay)
             Swapchain();
         auto status = composite->BeginExecute(presenter.get());
         if (!RHISwapchainResultMayPresent(status))
@@ -650,6 +680,8 @@ int main(int argc, char** argv)
                 editor.running = false;
             if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED)
                 editor.resize = true;
+            if (e.type == SDL_EVENT_WINDOW_HDR_STATE_CHANGED || e.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED)
+                editor.refreshDisplay = true;
             if (e.type == SDL_EVENT_DROP_FILE && e.drop.data)
                 editor.ImportPath(e.drop.data);
         }

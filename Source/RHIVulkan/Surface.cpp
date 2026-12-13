@@ -50,13 +50,13 @@ namespace Foundation::RHI {
                 }
                 
                 if (rhiFormat != Undefined) {
-                    RHIColorSpace rhiColorSpace = SrgbNonLinear;
+                    RHIColorSpace rhiColorSpace;
                     switch (fmt.colorSpace) {
                     case vk::ColorSpaceKHR::eSrgbNonlinear:
                         rhiColorSpace = SrgbNonLinear; break;
                     case vk::ColorSpaceKHR::eHdr10St2084EXT:
                         rhiColorSpace = Hdr10St2084; break;
-                    default: break;
+                    default: continue;
                     }
                     mSupportedFormats.push_back({rhiFormat, rhiColorSpace});
                 }

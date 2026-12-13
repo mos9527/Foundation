@@ -2,6 +2,7 @@ import ICommon;
 import IFlags;
 #include "CameraProjection.h"
 #include "ViewParams.h"
+#include "DisplayColor.h"
 
 uniform UBO globalParams;
 Texture2D<float> sceneDepth;
@@ -97,6 +98,7 @@ float4 fragMain(Vertex v) : SV_Target
     else
         color.a *= min(pc.lineWidth, saturate(.5 * pc.lineWidth + .5 - abs(v.edge)));
 
+    color.rgb = DisplaySRGB(color.rgb);
     if (v.wireMode == -2) return color; // Always-visible Game wire.
     // The whole sprite uses its anchor. Wires use their interpolated depth at each fragment.
     float2 pixel = v.icon ? v.iconPixel : v.position.xy;

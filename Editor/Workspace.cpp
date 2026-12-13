@@ -1268,7 +1268,8 @@ namespace Editor
             presentation = glm::max(size, base);
         }
         v.rebuild |= presentation.x != v.displayExtent.x || presentation.y != v.displayExtent.y ||
-                     v.builtFSR != useFSR;
+                     v.builtFSR != useFSR || v.hdrOutput != HDROutput();
+        v.hdrOutput = HDROutput();
         const bool lightBVH = !gameViewport && showLightBVH;
         v.rebuild |= v.drawLightBVH != lightBVH;
         v.drawLightBVH = lightBVH;

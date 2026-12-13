@@ -381,16 +381,38 @@ namespace Editor
             ImGui::SetItemTooltip("Show scene luminance before exposure. Zero EV marks 18%% gray.");
         }
 
-        void ColorManagementProperties(CameraView& v)
+        void ColorManagementProperties(Workspace& w, CameraView& v)
         {
-            auto looks = EnumerateViewLUTEntries(ViewLUTDomain::SDR);
+            bool hdr = w.HDROutput();
+            ImGui::BeginDisabled(!w.hdrAvailable);
+            if (ImGui::Checkbox("HDR display output", &hdr))
+            {
+                w.hdrPreference = hdr;
+                w.refreshDisplay = true;
+            }
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled))
+            {
+                ImGui::BeginTooltip();
+                ImGui::TextUnformatted("Switch all Editor and Game views between SDR and HDR10 (PQ).");
+                auto props = SDL_GetWindowProperties(w.window);
+                if (!w.hdrAvailable)
+                    ImGui::TextUnformatted("Enable system HDR on a display that supports HDR10.");
+                else if (SDL_HasProperty(props, SDL_PROP_WINDOW_HDR_HEADROOM_FLOAT))
+                    ImGui::Text("HDR headroom: %.2fx SDR white",
+                                SDL_GetFloatProperty(props, SDL_PROP_WINDOW_HDR_HEADROOM_FLOAT, 1.f));
+                ImGui::EndTooltip();
+            }
+
+            auto looks = EnumerateViewLUTEntries(hdr ? ViewLUTDomain::HDR : ViewLUTDomain::SDR);
+            int& selected = hdr ? v.hdrViewLUT : v.sdrViewLUT;
             UI::Property("View transform");
-            if (ImGui::BeginCombo("##look", looks[v.viewLUT].label))
+            if (ImGui::BeginCombo("##look", looks[selected].label))
             {
                 for (int i = 0; i < int(looks.size()); ++i)
-                    if (ImGui::Selectable(looks[i].label, v.viewLUT == i) && i != v.viewLUT)
+                    if (ImGui::Selectable(looks[i].label, selected == i) && i != selected)
                     {
-                        v.viewLUT = i;
+                        selected = i;
                         v.rebuild = true;
                     }
                 ImGui::EndCombo();
@@ -482,7 +504,7 @@ namespace Editor
                 "drag focus ring focus point histogram luminance metering");
             bool showEffects = std::any_of(std::begin(effects), std::end(effects), visible);
             bool showColor = showAll || sections.Matches("Color management",
-                "view transform look LUT post exposure offset compensation EV");
+                "HDR display output HDR10 SDR PQ view transform look LUT post exposure offset compensation EV");
             if (!sections.ShowMatched(section, showDof || showMeter || showEffects || showColor, false))
                 return;
 
@@ -525,7 +547,7 @@ namespace Editor
                     v.rebuild = true;
             }
             if (effectSections.ShowMatched("Color management", showColor, false))
-                ColorManagementProperties(v);
+                ColorManagementProperties(w, v);
             effectSections.EndSection();
             if (ImGui::Button("Reload compiled shaders"))
                 v.rebuild = true;

@@ -113,14 +113,9 @@ namespace Editor
         probeUploads.resize(graph->GetFrameSwaps());
         graph->CreatePass(
             "Probe gizmos", RHIDeviceQueueType::Graphics, 0,
-            [=](PassHandle p, Renderer* g)
+            [=, this](PassHandle p, Renderer* g)
             {
-                auto shader = g->GetApplication()->ResolveRelativePathBase("Data/Shaders/EditorProbeGizmo.spv");
-                g->BindShader(p, RHIShaderStageBits::Vertex, "vertMain", shader);
-                g->BindShader(p, RHIShaderStageBits::Fragment, "fragMain", shader);
-                g->BindTextureRTV(p, target,
-                                  {.format = RHIResourceFormat::R8G8B8A8Unorm, .range = RHITextureSubresourceRange::Create()},
-                                  RHIPipelineState::PipelineStateDesc::Attachment::Blending::GetAlphaBlending());
+                BindOverlay(p, g, target, "Data/Shaders/EditorProbeGizmo.spv");
                 constexpr auto stage = RHIPipelineStageBits::FragmentShader;
                 g->BindTextureSRV(p, out.depth, "sceneDepth", stage,
                                   {.format = RHIResourceFormat::D32SignedFloat,

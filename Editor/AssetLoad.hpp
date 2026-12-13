@@ -89,9 +89,9 @@ namespace Editor
         String ResourceName(size_t index) const;
         void GeneratePrimitive();
         void Prepare(bool meshShaders, JobSystem* workers);
-        std::pair<uint32_t, uint32_t> DescriptorCounts(GPUScene& gpu) const;
-        bool NeedsMoreDescriptors(GPUScene& gpu) const;
-        bool Submit(GPUScene& gpu);
+        std::pair<uint32_t, uint32_t> DescriptorCounts(Scene& scene) const;
+        bool NeedsMoreDescriptors(Scene& scene) const;
+        bool Submit(Scene& scene);
         void Discard(GPUScene& gpu);
     };
 } // namespace Editor

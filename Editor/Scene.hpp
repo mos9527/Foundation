@@ -327,10 +327,12 @@ namespace Editor
     public:
         Scene(RHIDevice* device, JobSystem* jobs);
         void Commit();
+        uint32_t Required3DBindings() const;
         UniquePtr<GPUScene> gpu;
         Vector<ProbeVolumeHandle> probeHandles{GLOBAL_ALLOC};
         Vector<float> probeBlends{GLOBAL_ALLOC};
-        Map<int, TextureHandle> matcaps{GLOBAL_ALLOC}, viewLUTs{GLOBAL_ALLOC};
+        Map<int, TextureHandle> matcaps{GLOBAL_ALLOC};
+        Map<StringView, TextureHandle> viewLUTs{GLOBAL_ALLOC};
         Vector<TextureHandle> textureHandles{GLOBAL_ALLOC};
         Vector<int> volumeNodes{GLOBAL_ALLOC}; // Same row order as the committed GPU volume table.
         uint32_t sceneIconTexture{};

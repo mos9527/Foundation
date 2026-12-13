@@ -5,6 +5,7 @@ import IMath;
 #include "CameraProjection.h"
 #include "ProbeSH.h"
 #include "ProbeHeat.h"
+#include "DisplayColor.h"
 
 uniform UBO globalParams;
 Texture2D<float> sceneDepth;
@@ -82,5 +83,6 @@ float4 fragMain(Vertex v) : SV_Target
     }
     float edge = (1 - sqrt(r2)) * pc.radius;
     float3 rim = invalid ? float3(.4,0,0) : moved ? float3(1,.8,.18) : float3(.56,.68,.77);
-    return float4(lerp(rim, rgb, saturate(edge - (moved ? 1.5 : .5))), saturate(edge) * (hidden ? .4 : 1));
+    rgb = lerp(rim, rgb, saturate(edge - (moved ? 1.5 : .5)));
+    return float4(DisplaySRGB(rgb), saturate(edge) * (hidden ? .4 : 1));
 }

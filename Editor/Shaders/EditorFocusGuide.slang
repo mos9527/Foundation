@@ -1,5 +1,6 @@
 import ICommon;
 #include "ViewParams.h"
+#include "DisplayColor.h"
 
 uniform UBO globalParams;
 Texture2D<float> sceneDepth;
@@ -44,5 +45,6 @@ float4 fragMain(Vertex input) : SV_Target
     float t = saturate(gap / fadeWidth);
     float contact = 1.0 - smoothstep(0.15, 1.0, t);
     float alpha = (0.065 + lines * 0.23 + edge * 0.48 + contact * 0.35) * smoothstep(0.0, 0.3, t);
-    return float4(lerp(float3(0.15, 0.76, 0.9), float3(0.7, 1.0, 0.87), contact), saturate(alpha));
+    float3 color = lerp(float3(0.15, 0.76, 0.9), float3(0.7, 1.0, 0.87), contact);
+    return float4(DisplaySRGB(color), saturate(alpha));
 }

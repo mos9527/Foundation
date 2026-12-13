@@ -4,6 +4,7 @@ import IGPUScene;
 import ICommon;
 import IFlags;
 #include "CameraProjection.h"
+#include "DisplayColor.h"
 uniform UBO globalParams;
 ByteAddressBuffer lightBVHNodes;
 
@@ -174,5 +175,5 @@ float4 fragMain(VertexOutput input) : SV_TARGET
             visibility = 1.0f - smoothstep(0.0f, 0.15f, delta);
     }
     float alpha = input.color.a * lerp(0.28f, 1.0f, visibility);
-    return float4(input.color.rgb, alpha);
+    return float4(DisplaySRGB(input.color.rgb), alpha);
 }

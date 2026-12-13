@@ -116,7 +116,7 @@ namespace Editor
         Postprocess::UberSettings DisplaySettings() const;
         int matcapIndex{kDefaultMatcap};
         float matcapBrightness{1.f};
-        int viewLUT{GetDefaultViewLUTIndex(ViewLUTDomain::SDR)};
+        int sdrViewLUT{kDefaultViewLUTSdr}, hdrViewLUT{kDefaultViewLUTHdr};
         int sampleLimit{}, renderSamples{64}, renderSeconds{};
         bool paused{};
         int resolutionPreset{}, resolutionPercent{100}, pendingScale{100};
@@ -270,6 +270,7 @@ namespace Editor
         String inspectedResource;
         Vector<int> pickNodes{GLOBAL_ALLOC};
         float4 outlineColor{}, gridColor{};
+        void BindOverlay(PassHandle pass, Renderer* renderer, ResourceHandle target, const char* shaderPath) const;
         template <class T>
         void DrawGizmoQuads(PassHandle p, Renderer* g, RHICommandList* cmd, Vector<T> const& instances,
                             Vector<RHIDeviceScopedHandle<RHIBuffer>>& uploads)
@@ -328,7 +329,7 @@ namespace Editor
         Vector<Renderer::MemoryStat> memory{GLOBAL_ALLOC};
         Vector<double> times{GLOBAL_ALLOC};
         RHIExtent2D displayExtent{};
-        bool builtFSR{};
+        bool builtFSR{}, hdrOutput{}; // Still renders use the SDR transform for PNG readback.
         bool UsesFSR(Scene const& scene) const;
         void Destroy();
         void Build(RHIApplicationScopedHandle<RHIDevice> const& device, PipelineCache& cache, JobSystem* jobs,
