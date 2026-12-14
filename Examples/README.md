@@ -15,7 +15,7 @@ Omit `--capture` to open the interactive view. The moving sphere receives the ba
 
 The example uses probes alone for indirect diffuse lighting. SSGI stays off. **Lit** keeps direct lights and reflections, while **Bake Only** isolates the baked diffuse contribution with material color.
 
-The interactive HUD shows FPS, field size, bake or load time and placement statistics. Click a view name to change diagnostics or **Visibility** to compare the validity atlas with live ray queries when available. Drag **Sphere X** to position and pause the receiver. Press **Space** to resume or pause motion and **H** to hide or restore the HUD. Relightable fields expose sky intensity and, with a baked arc and `--sun`, sun angle. Captures omit the HUD.
+The interactive HUD shows FPS, field size, bake or load time and placement statistics. Click a view name to change diagnostics or **Visibility** to compare baked visibility with live ray queries when available. Drag **Sphere X** to position and pause the receiver. Press **Space** to resume or pause motion and **H** to hide or restore the HUD. Relightable fields expose sky intensity and, with a baked arc and `--sun`, sun angle. Captures omit the HUD.
 
 ### Comparing quality and cost
 
@@ -46,11 +46,13 @@ Choose **Hierarchy → Add → Probe Volume** to place a box at the view pivot o
 
 Use **Move (G)**, **Rotate (R)** and **Scale (Q)** to place the box. Its bounds and probe lattice follow the owner and its parents. The **Probe Volume** section also gives you a precise offset, size and spacing. Hiding the owner turns off its field. After changing the transform, rebake to update the lighting.
 
-Probe assets use FAPV v6. Rebake fields from earlier versions and recook scenes that embed them.
+Probe assets use FAPV v8. Rebake fields from earlier versions and recook scenes that embed them.
+
+Adaptive bakes store eight visibility masks per cell. Each mask records which corner probes the center of that octant can see. If the octant center is behind the surface, the lookup steps toward the front using the surface normal. Within the selected cell, diffuse lighting and sky occlusion share smoothly blended corner weights from centers on the receiver side. **Validity** shows probe classification. **Weights** shows the surviving interpolation weight. **Exact visibility (RT)** bypasses baked occlusion and tests valid lattice corners against the live scene. Thin or moving blockers and transitions between cells can still give different results.
 
 Pause playback and open **Render → Diffuse probes…**. Fit or edit the bounds, choose a probe cap and select **Bake selected**. The current field remains active during a replacement bake. **Current bake** identifies the loaded field. Under **Next bake**, **Precompute Radiance Transfer (PRT)** defaults to on. Changing it takes effect when you bake again. For a moving sun, set a nonzero half arc and use one directional light. **Freeze** stores the currently resolved diffuse lighting and removes the transfer data, including specular sky visibility.
 
-New volumes use **World-space spacing**. A 2 m base target and 0.22 m minimum allow two 3× refinement steps within the 32,768 probe budget. Smaller spacing increases probe density. **Paths per probe** controls sampling noise. The Editor rounds each axis up to fit the bounds. Existing fields keep their explicit resolution until you switch to spacing.
+New volumes use **World-space spacing**. A 2 m base target and 0.22 m minimum allow two 3× refinement steps within the 32,768 probe budget. The Editor rounds each axis up to a whole number of cells and places a probe at each vertex, including both ends. A 3.2 m span at 2 m spacing has two cells and three probes before subdivision. Explicit resolution counts probes per axis. Keep receiving surfaces inside the bounds. **Paths per probe** controls sampling noise.
 
 For local detail, keep the broad scene bake and choose **Add volume**. Select the meshes you want to light and click **Fit selection**, then drag the bounds to include nearby receiving surfaces. Use a finer spacing and bake the selected volume. Higher **Priority** wins in overlaps. Later volumes win ties. **Edge blend** sets the inward transition distance in metres. Zero gives a hard switch. Priority and blending take effect without rebaking. **Clear** removes the selected bake and keeps its settings. **Remove** detaches the component and keeps the object. Delete a standalone volume in the hierarchy to remove its node too.
 

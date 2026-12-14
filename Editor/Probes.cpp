@@ -707,9 +707,10 @@ namespace Editor
         ImGui::EndDisabled();
         if (activeProbes)
         {
-            ImGui::Text("Current bake    %s, %s%s", ProbeBakeMode(*activeProbes),
+            ImGui::Text("Current bake    %s, %s%s%s", ProbeBakeMode(*activeProbes),
                         (activeProbes->bakeOptions & 32u) ? "Light BVH" : "Uniform",
-                        (activeProbes->bakeOptions & 16u) ? " + surface cache" : "");
+                        (activeProbes->bakeOptions & 16u) ? " + surface cache" : "",
+                        activeProbes->cellVisibility.empty() ? "" : ", octant visibility");
             ImGui::Text("%zu probes, %zu bricks, %.2f MiB", activeProbes->probes.size(), activeProbes->bricks.size(),
                         double(activeProbes->StorageBytes()) / 1048576.);
             if (auto debug = FindProbeDebug(activeProbes); debug && debug->leafCells)
@@ -756,9 +757,12 @@ namespace Editor
             }
             else
                 ImGui::TextDisabled("Static probes have no specular sky occlusion.");
-            if (device->GetCapabilities().raytracingInline &&
-                ImGui::Checkbox("Exact visibility (RT)", &view.config.probeExactVisibility))
-                view.rebuild = true;
+            if (device->GetCapabilities().raytracingInline)
+            {
+                if (ImGui::Checkbox("Exact visibility (RT)", &view.config.probeExactVisibility))
+                    view.rebuild = true;
+                ImGui::SetItemTooltip("Bypass baked octant masks and trace from each valid lattice corner to the surface.");
+            }
         }
         else
             ImGui::TextUnformatted("No baked probes");
@@ -1005,10 +1009,19 @@ namespace Editor
         uint32_t cap = s.Depth() ? std::min(1u << 20, s.maxProbes ? s.maxProbes : grid.Size() * 4) : grid.Size();
         auto bytes = sizeof(FProbeSH) +
             (s.precomputeRadianceTransfer ? sizeof(FProbeTransfer) : 0) + (s.sunHalfArc ? sizeof(FProbeSun) : 0);
-        ImGui::Text("%u base probes, up to %.2f MiB", grid.Size(),
-                    (double(cap) * bytes + (s.visibility ? (grid.Size() + (cap + 31) / 32) * 4. : 0) +
-                     (s.Depth() ? std::min(grid.Size() * (s.Depth() == 2 ? 28u : 1u), cap / 8) * 364. : 0)) /
-                        1048576.);
+        auto dims = grid.Size() ? grid.counts - 1u : uint3(0);
+        uint32_t cells = dims.x * dims.y * dims.z;
+        double payload = double(cap) * bytes;
+        if (s.visibility || s.Depth())
+            payload += (cells + (cap + 31) / 32) * sizeof(uint32_t);
+        if (s.Depth())
+        {
+            uint32_t bricks = std::min(cells * (s.Depth() == 2 ? 28u : 1u), cap / 8);
+            payload += bricks * sizeof(FProbeBrick) + (cells + 27 * bricks) * sizeof(FProbeCellVisibility);
+            if (s.Depth() == 2)
+                payload += std::min(cells, bricks) * 27 * sizeof(uint32_t);
+        }
+        ImGui::Text("%u base probes, up to %.2f MiB", grid.Size(), payload / 1048576.);
         if (grid != previousGrid && !scene->SetProbeWorldGrid(s, grid))
             error = "Give the probe volume and its parents nonzero scale.";
         if (before != s)

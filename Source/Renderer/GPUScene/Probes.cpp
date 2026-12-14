@@ -6,7 +6,7 @@
 #include <glm/gtc/packing.hpp>
 #include "Details.hpp"
 
-static_assert(sizeof(GSProbeVolume) == 212);
+static_assert(sizeof(GSProbeVolume) == 216);
 
 GPUScene::Result GPUScene::Upload(FProbeVolume const& source, ProbeVolumeHandle& handle)
 {
@@ -189,6 +189,8 @@ namespace
     // A tile covers three cells. The coarse lattice duplicates its boundary probes
     // just like the adaptive bricks, so no linear footprint can cross an atlas seam.
     uint3 CoarseTiles(FProbeVolume const& v) { return (v.grid.counts + 1u) / 3u; }
+    // Each 4^3 probe tile spans 3^3 cells, with two visibility samples per cell axis.
+    uint3 MaskExtent(uint3 extent) { return (extent / 4u) * 6u; }
     uint32_t Product(uint3 n) { return n.x * n.y * n.z; }
     uint32_t Linear(uint3 p, uint3 n) { return p.x + n.x * (p.y + n.y * p.z); }
     uint3 Unflatten(uint32_t i, uint3 n) { return {i % n.x, i / n.x % n.y, i / (n.x * n.y)}; }
@@ -208,19 +210,19 @@ namespace
         return b;
     }
 
-    // Coarse tiles can end mid-brick. Leave padded cells and the uppermost texel of each axis empty.
-    void PackStaticTile(uint8_t* validity, uint16_t* sky, uint3 extent, uint32_t tile,
+    // Coarse tiles can end mid-brick. Leave padded cells empty.
+    void PackStaticTile(uint8_t* masks, uint16_t* sky, uint3 extent, uint32_t tile,
                         FProbeVolume const& v, uint32_t localTile, FProbeBrick const& b)
     {
         const uint32_t stride = Product(extent);
-        uint3 origin = Unflatten(tile, extent / 4u) * 4u;
-        uint3 dims = CoarseTiles(v), cells(3);
-        if (localTile < Product(dims))
-            cells = min(cells, v.grid.counts - 1u - Unflatten(localTile, dims) * 3u);
+        const uint3 tilePos = Unflatten(tile, extent / 4u);
+        const uint3 dims = CoarseTiles(v), gridCells = v.grid.counts - 1u;
+        const bool coarse = localTile < Product(dims);
+        const uint3 first = coarse ? Unflatten(localTile, dims) * 3u : uint3(0);
+        const uint3 cells = coarse ? min(uint3(3), gridCells - first) : uint3(3);
         for (uint32_t i = 0; i < 64; ++i)
         {
             uint3 p = Unflatten(i, uint3(4));
-            uint32_t texel = Linear(origin + p, extent);
             if (all(lessThan(p, cells)))
             {
                 uint32_t mask = 0;
@@ -229,10 +231,19 @@ namespace
                     uint32_t index = b.index[Linear(p + Unflatten(k, uint3(2)), uint3(4))];
                     if (v.ProbeValid(index)) mask |= 1u << k;
                 }
-                validity[texel] = uint8_t(mask);
+                const size_t cell = coarse ? Linear(first + p, gridCells) :
+                    v.cells.size() + (localTile - Product(dims)) * 27u + Linear(p, uint3(3));
+                const uint3 origin = tilePos * 6u + p * 2u;
+                for (uint32_t j = 0; j < 8; ++j)
+                {
+                    uint3 q = origin + Unflatten(j, uint3(2));
+                    masks[Linear(q, MaskExtent(extent))] =
+                        uint8_t(v.cellVisibility.empty() ? mask : mask & v.cellVisibility[cell][j]);
+                }
             }
             if (!v.transfer.empty())
             {
+                uint32_t texel = Linear(tilePos * 4u + p, extent);
                 auto const& sh = v.transfer[b.index[i]].sky;
                 std::copy_n(sh, 4, sky + size_t(texel) * 4);
                 std::copy_n(sh + 4, 4, sky + (size_t(stride) + texel) * 4);
@@ -329,7 +340,7 @@ bool GPUScene::Details::PrepareProbes(GPUSceneTables const& tables, UpdateResult
     atlas.hasSky = dynamic;
     if (layout != mProbeLayoutHash || tables.probeVolumes.size() != mProbeRows.size())
     {
-        atlas.validity.resize(Product(atlas.extent), 0);
+        atlas.masks.resize(Product(MaskExtent(atlas.extent)), 0);
         if (dynamic) atlas.sky.resize(size_t(Product(atlas.extent)) * 9, 0);
     }
     Lighting lighting{};
@@ -354,8 +365,8 @@ bool GPUScene::Details::PrepareProbes(GPUSceneTables const& tables, UpdateResult
             {
                 auto indices = TileIndices(v, i);
                 atlas.scales[base + i] = PackTile(atlas.planes.data(), atlas.extent, base + i, indices, sh);
-                if (!atlas.validity.empty())
-                    PackStaticTile(atlas.validity.data(), atlas.sky.data(), atlas.extent, base + i, v, i, indices);
+                if (!atlas.masks.empty())
+                    PackStaticTile(atlas.masks.data(), atlas.sky.data(), atlas.extent, base + i, v, i, indices);
             }
         };
         if (mJobs && count >= 16)
@@ -400,7 +411,7 @@ void GPUScene::Details::ResizeProbeAtlas(uint3 extent, bool sky)
             .resource = {.userData = GPUScene::kTextureAllocationTag},
             .dimension = RHITextureDimension::E3D,
             .usage = RHITextureUsageBits::TransferDestination | RHITextureUsageBits::SampledImage,
-            .extent = extent, .format = format});
+            .extent = i == 7 ? MaskExtent(extent) : extent, .format = format});
         texture->DebugSetObjectName(Format("Probe SH atlas {}", i).c_str());
         auto view = texture->CreateTextureView({.format = format, .dimension = RHITextureDimension::E3D,
                                                 .range = RHITextureSubresourceRange::Create()});
@@ -455,11 +466,11 @@ void GPUScene::Details::CommitProbes(GPUSceneTables const& tables, UpdateResult&
         auto& uploads = fixed ? mProbeStaticUploads : mProbeAtlasUploads;
         uploads.push_back({texture, src.buffer, mProbeAtlasInitialized,
             {.srcBufferOffset = uint32_t(src.offset), .dstLayer = {.aspect = RHITextureAspectFlagBits::Color},
-             .extent = atlas.extent}});
+             .extent = plane == 7 ? MaskExtent(atlas.extent) : atlas.extent}});
     };
     for (uint32_t plane = 0; plane < 7 && stride; ++plane)
         stage(plane, atlas.planes.data() + size_t(plane) * stride, size_t(stride) * 4);
-    if (!atlas.validity.empty()) stage(7, atlas.validity.data(), stride);
+    if (!atlas.masks.empty()) stage(7, atlas.masks.data(), atlas.masks.size());
     if (!atlas.sky.empty())
     {
         stage(8, atlas.sky.data(), size_t(stride) * 8);
@@ -492,7 +503,9 @@ void GPUScene::Details::CommitProbes(GPUSceneTables const& tables, UpdateResult&
                    .atlasBase = base, .atlasWidth = atlas.extent.x / 4u,
                    .atlasInvExtent = 1.f / float3(atlas.extent), .children = upload(v.children),
                    .cells = upload(v.cells), .bricks = upload(v.bricks),
-                   .validity = mProbeAtlasImages.slots[7], .skyTextures = {~0u, ~0u, ~0u}};
+                   .visibility = mProbeAtlasImages.slots[7],
+                   .validityBits = v.cellVisibility.empty() ? ~0u : upload(v.validity),
+                   .skyTextures = {~0u, ~0u, ~0u}};
             if (!v.transfer.empty())
                 std::copy_n(mProbeAtlasImages.slots + 8, 3, row.skyTextures);
             std::copy_n(mProbeAtlasImages.slots, 7, row.atlasTextures);

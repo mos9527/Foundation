@@ -105,52 +105,200 @@ void AddProbeLight(inout Field result, GSProbeVolume v, uint tile, float3 local,
 }
 #endif
 
-// Trilinear centroid of the valid corners. Zero support hands the sample to its parent.
-float WarpProbeUVW(uint mask, inout float3 f)
+uint LoadProbeMask(uint textureIndex, uint3 coord)
 {
-    if (mask == 255) return 1;
-    if (!mask) return 0;
-    // The four components are the YZ corners in X-major mask order.
+    return probeMasks[NonUniformResourceIndex(textureIndex)].Load(int4(coord, 0));
+}
+
+uint ProbeValidityMask(GSProbeVolume volume, uint3 size, uint3 cell, uint brick, uint3 local, uint3 maskOrigin)
+{
+    // Exact rays and the Validity view must see every valid probe, even if the octant center was occluded.
+#if defined(PROBE_EXACT) || (!defined(RASTER_PROBES) && !defined(PROBE_METRICS))
+    if (volume.validityBits != ~0u)
+    {
+        uint mask = 0;
+        [unroll] for (uint i = 0; i < 8; ++i)
+        {
+            uint3 corner = uint3(i, i >> 1, i >> 2) & 1;
+            uint id = brick == ~0u ? Linear(cell + corner, size) :
+                Word(volume.bricks + brick * 64 + Linear(local + corner, uint3(4)));
+            mask |= ((Word(volume.validityBits + id / 32) >> (id & 31)) & 1u) << i;
+        }
+        return mask;
+    }
+#endif
+    // Fields without octant data repeat the same validity byte at all eight centers.
+    return LoadProbeMask(volume.visibility, maskOrigin);
+}
+
+#ifndef PROBE_EXACT
+// One visibility per corner, grouped by X with YZ varying within each vector.
+struct CornerVisibility { float4 lowX; float4 highX; };
+
+CornerVisibility UnpackProbeMask(uint mask)
+{
     uint4 pairs = mask.xxxx >> uint4(0,2,4,6);
+    CornerVisibility v = {float4(pairs & 1), float4((pairs >> 1) & 1)};
+    return v;
+}
+
+CornerVisibility FilterProbeMasks(uint textureIndex, uint3 origin, uint3 octant, float3 f,
+                                  float3 halfStep, float cutoff)
+{
+    float3 t = smoothstep(float3(.25), float3(.75), f);
+    uint3 fixedHigh = select(t >= 1, uint3(1), uint3(0));
+    uint3 active = select((t > 0) & (t < 1), uint3(1), uint3(0));
+    uint axes = active.x | (active.y << 1) | (active.z << 2);
+    if (!axes) return UnpackProbeMask(LoadProbeMask(textureIndex, origin + octant));
+
+    // Enumerate just the subsets of the transition axes (2, 4 or 8 taps).
+    // Only centers on the receiver side participate, including empty masks.
+    CornerVisibility sum = {};
+    float total = 0;
+    [loop] for (uint bits = axes; ; bits = (bits - 1) & axes)
+    {
+        uint3 tap = fixedHigh | (uint3(bits, bits >> 1, bits >> 2) & 1);
+        if (dot(float3(tap), halfStep) >= cutoff)
+        {
+            float3 w = lerp(1-t, t, float3(tap));
+            float weight = w.x * w.y * w.z;
+            CornerVisibility v = UnpackProbeMask(LoadProbeMask(textureIndex, origin + tap));
+            sum.lowX += weight * v.lowX;
+            sum.highX += weight * v.highX;
+            total += weight;
+        }
+        if (!bits) break;
+    }
+    // The forward correction can select a center outside the filter footprint.
+    if (total == 0) return UnpackProbeMask(LoadProbeMask(textureIndex, origin + octant));
+    sum.lowX /= total;
+    sum.highX /= total;
+    return sum;
+}
+
+// Trilinear centroid of the visible corners. Zero support hands the sample to its parent.
+float WarpProbeUVW(CornerVisibility visibility, inout float3 f)
+{
     float4 yz = float4(1-f.y, f.y, 1-f.y, f.y) * float4(1-f.z, 1-f.z, f.z, f.z);
-    float4 high = float4((pairs >> 1) & 1) * (yz * f.x);
-    float4 row = float4(pairs & 1) * (yz * (1-f.x)) + high;
+    float4 high = visibility.highX * (yz * f.x);
+    float4 row = visibility.lowX * (yz * (1-f.x)) + high;
     float total = dot(row, float4(1));
     if (total < 1e-6) return 0;
     f = saturate(float3(dot(high, float4(1)), row.y + row.w, row.z + row.w) / total);
     return total;
 }
+#endif
 
-Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, float3 n,
-                    uint3 cell, float3 f, uint brick, float3 subOrigin, float scale, ProbeBasis basis)
+uint BrickAt(GSProbeVolume v, uint3 dims, uint3 p, bool nested)
+{
+    uint brick = Word(v.cells + Linear(nested ? p / 3 : p, dims));
+    if (nested && brick != ~0u)
+        brick = Word(v.children + brick * 27 + Linear(p % 3, uint3(3)));
+    return brick;
+}
+
+// A baked ray starts at the octant center, which can be behind the receiver
+// even after bias. Step toward the front along the most effective grid axis.
+int3 ForwardOctant(uint3 cell, uint3 bounds, uint3 octant, float3 projection, float behind)
+{
+    int3 direction = select(projection < 0, int3(-1), int3(1));
+    int3 next = int3(2 * cell + octant) + direction;
+    float3 gain = select((next >= 0) & (next < int3(2 * bounds)), abs(projection) * .5, float3(0));
+    int3 offset = 0;
+    // Two steps can be necessary on a diagonal. Never leave the volume.
+    [unroll] for (uint i = 0; i < 2; ++i)
+    {
+        float best = max(gain.x, max(gain.y, gain.z));
+        if (behind <= 0 || best <= 0) break;
+        int3 axis = gain.x == best ? int3(1,0,0) : gain.y == best ? int3(0,1,0) : int3(0,0,1);
+        offset += direction * axis;
+        behind -= best;
+        gain = select(axis != 0, float3(0), gain);
+    }
+    // At an outer face there may be no front sample. Avoid a lateral jump
+    // driven by a small tangential component of the shading normal.
+    return behind > 0 ? int3(octant) : int3(octant) + offset;
+}
+
+Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, float4 plane,
+                    uint3 cell, float3 f, uint brick, uint3 subCell, uint scale, ProbeBasis basis)
 {
     bool fine = brick != ~0u;
-    float3 sub = f * 3;
-    uint3 base = min(uint3(sub), uint3(2));
-    if (fine) f = sub - float3(base);
+    uint3 local = cell % 3;
+    if (fine)
+    {
+        local = min(uint3(3*f), uint3(2));
+        f = 3*f - float3(local);
+    }
+#ifndef PROBE_EXACT
+    uint3 octant = select(f >= .5, uint3(1), uint3(0));
+    // The low octant center is at (.25,.25,.25). Express the receiver plane
+    // relative to it so the same half-space test applies to every filter tap.
+    float3 halfStep = .5 * plane.xyz;
+    float cutoff = dot(f - .25, plane.xyz) - plane.w * scale;
+    float behind = cutoff - dot(float3(octant), halfStep);
+    if (behind > 1e-5 * scale)
+    {
+        uint3 current = fine ? cell * scale + 3 * subCell + local : cell;
+        int3 o = ForwardOctant(current, (size-1) * scale, octant, plane.xyz, behind);
+        int3 shift = select(o < 0, int3(-1), select(o > 1, int3(1), int3(0)));
+        octant = uint3(o - 2 * shift);
+        if (any(shift != 0))
+        {
+            // Each mask addresses its own corners. On a crossing use the
+            // destination tile and project onto the shared face or edge.
+            uint3 moved = uint3(int3(current) + shift);
+            if (!fine) cell = moved;
+            else if (any(moved / 3 != current / 3))
+            {
+                brick = BrickAt(volume, size-1, moved / 3, scale == 9);
+                if (brick == ~0u) return (Field)0;
+            }
+            local = moved % 3;
+            // Move the plane into the destination cell before clamping the SH position.
+            cutoff -= dot(float3(shift), plane.xyz);
+            f = saturate(f - float3(shift));
+        }
+    }
+#endif
     uint3 coarse = (size + 1) / 3;
     uint tile = volume.atlasBase + (fine ? coarse.x * coarse.y * coarse.z + brick : Linear(cell / 3, coarse));
-    uint3 local = fine ? base : cell % 3;
-    uint3 origin = ProbeTileOrigin(volume, tile);
-    uint mask = probeMasks[NonUniformResourceIndex(volume.validity)].Load(int4(origin + local, 0));
+    uint3 maskOrigin = 6 * ProbeTileCoord(volume, tile) + 2 * local;
     Field result = {};
+#ifdef PROBE_EXACT
+    uint mask = ProbeValidityMask(volume, size, cell, brick, local, maskOrigin);
+#else
+    CornerVisibility visibility;
+    if (volume.validityBits != ~0u && ProbeMode() != 2)
+        visibility = FilterProbeMasks(volume.visibility, maskOrigin, octant, f, halfStep, cutoff - 1e-5 * scale);
+    else
+    {
+        uint mask = ProbeValidityMask(volume, size, cell, brick, local, maskOrigin);
+        visibility = UnpackProbeMask(mask);
+        if (ProbeMode() == 2) result.valid = countbits(mask) / 8.0;
+    }
+#endif
 #if !defined(PROBE_METRICS) && !defined(PROBE_EXACT)
-    result.total = WarpProbeUVW(mask, f);
+    result.total = WarpProbeUVW(visibility, f);
     if (!result.total) return result;
     AddProbeLight(result, volume, tile, float3(local) + f, 1, basis);
-    if (ProbeMode() == 2) result.valid = countbits(mask) / 8.0;
 #else
     // Only diagnostics need individual probes. Live ray queries use nominal lattice locations.
     for (uint i = 0; i < 8; ++i)
     {
+#ifdef PROBE_EXACT
         if (!(mask & (1u << i))) continue;
+#endif
         uint3 corner = uint3(i,i>>1,i>>2)&1;
         float3 weights = lerp(1-f,f,float3(corner));
         float weight = weights.x*weights.y*weights.z;
+#ifdef PROBE_METRICS
+        weight *= (i & 1) ? visibility.highX[i >> 1] : visibility.lowX[i >> 1];
+#endif
         if (weight <= 0) continue;
         result.valid += weight;
 #ifdef PROBE_METRICS
-        uint index = fine ? Word(volume.bricks + brick*64 + Linear(base+corner,uint3(4))) : Linear(cell+corner,size);
+        uint index = fine ? Word(volume.bricks + brick*64 + Linear(local+corner,uint3(4))) : Linear(cell+corner,size);
         if (index >= display.count) continue;
         float metric;
         if (ProbeMode() == 0)
@@ -164,8 +312,8 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
         if (metric < 0) continue;
         result.lighting.x += metric * weight;
 #else
-        float3 q = float3(cell) + (fine ? subOrigin + float3(base+corner)/scale : float3(corner));
-        float3 pos = (q + .5) * step;
+        float3 q = float3(cell) + (fine ? float3(subCell)/3 + float3(local+corner)/scale : float3(corner));
+        float3 pos = q * step;
         float3 target = volume.origin + pos.x*volume.axes[0] + pos.y*volume.axes[1] + pos.z*volume.axes[2];
         if (!VisibleCorner(target, p)) continue;
         AddProbeLight(result, volume, tile, float3(local + corner), weight, basis);
@@ -197,11 +345,7 @@ float BrickBlend(GSProbeVolume v, uint3 dims, uint3 cell, float3 f, bool nested)
         float distanceSq = dot(d, d);
         int3 q = int3(cell) + axes * direction;
         if (distanceSq >= nearestSq || any(q < 0) || any(q >= bounds)) continue;
-        uint3 p = uint3(q);
-        uint brick = Word(v.cells + Linear(nested ? p / 3 : p, dims));
-        if (nested && brick != ~0u)
-            brick = Word(v.children + brick * 27 + Linear(p % 3, uint3(3)));
-        if (brick == ~0u) nearestSq = distanceSq;
+        if (BrickAt(v,dims,uint3(q),nested) == ~0u) nearestSq = distanceSq;
     }
     return smoothstep(0, 1, sqrt(nearestSq));
 }
@@ -219,7 +363,9 @@ float AddLevel(inout Field result, Field level, float fraction)
 Field SampleVolume(GSProbeVolume volume, float3 gridPosition, float3 p, float3 n, ProbeBasis basis, out float support)
 {
     uint3 size = uint3(volume.nx,volume.ny,volume.nz);
-    float3 step = volume.extent/float3(size);
+    uint3 dims = size-1;
+    float3 step = volume.extent/float3(dims);
+    float3 surface = gridPosition;
     // Use the same bias across brick boundaries, bounded by the finest spacing.
     if (volume.cells != ~0u)
     {
@@ -228,11 +374,21 @@ Field SampleVolume(GSProbeVolume volume, float3 gridPosition, float3 p, float3 n
         p += n * (.065 * min(spacing.x, min(spacing.y, spacing.z)) / divisor);
         gridPosition = ProbeGridPosition(volume,p);
     }
-    float3 x = clamp(gridPosition/step-.5,0,float3(size-1));
-    uint3 cell = min(uint3(x),size-2);
+    // On the upper face select the last cell with fraction one.
+    float3 x = clamp(gridPosition/step,0,float3(dims));
+    float4 plane = 0;
+#ifndef PROBE_EXACT
+    if (volume.validityBits != ~0u && ProbeMode() != 2)
+    {
+        // Express the world receiver plane in base cell units, including
+        // the actual displacement after clamping the bias to the volume.
+        float3 projection = float3(dot(n,volume.axes[0]),dot(n,volume.axes[1]),dot(n,volume.axes[2]));
+        plane = float4(projection * step, dot(projection, x * step - surface));
+    }
+#endif
+    uint3 cell = min(uint3(x),dims-1);
     float3 f = x-float3(cell);
     uint brick = ~0u;
-    uint3 dims = size-1;
     if (volume.cells != ~0u) brick = Word(volume.cells+Linear(cell,dims));
     Field s = {};
     uint child = ~0u;
@@ -248,21 +404,21 @@ Field SampleVolume(GSProbeVolume volume, float3 gridPosition, float3 p, float3 n
             {
                 float3 local = 3*f-float3(sub);
                 float weight = fineWeight * BrickBlend(volume,dims,cell*3+sub,local,true);
-                Field detail = SampleLevelSH(volume,size,step,p,n,cell,local,child,float3(sub)/3,9,basis);
+                Field detail = SampleLevelSH(volume,size,step,p,plane,cell,local,child,sub,9,basis);
                 support = AddLevel(s,detail,weight);
                 fineWeight -= support;
             }
         }
         if (fineWeight > 0)
         {
-            Field fine = SampleLevelSH(volume,size,step,p,n,cell,f,brick,0,3,basis);
+            Field fine = SampleLevelSH(volume,size,step,p,plane,cell,f,brick,0,3,basis);
             support += AddLevel(s,fine,fineWeight);
         }
     }
     float remaining = 1 - support;
     if (remaining > 0)
     {
-        Field coarse = SampleLevelSH(volume,size,step,p,n,cell,f,~0u,0,1,basis);
+        Field coarse = SampleLevelSH(volume,size,step,p,plane,cell,f,~0u,0,1,basis);
         support += AddLevel(s,coarse,remaining);
     }
     if (ProbeMode()==1 && child!=~0u) s.lighting = float4(.18,1,.52,0);
@@ -345,7 +501,7 @@ float4 EvaluateProbeSurface(float3 p, float3 n, float3 mirrorDirection, float4 m
         {
             // Only the mirror ratio fades over the outer half cell. A lower
             // priority field can still contribute after diffuse is fully covered.
-            float3 cellsToEdge = edge * float3(v.nx, v.ny, v.nz) / v.extent;
+            float3 cellsToEdge = edge * (float3(v.nx, v.ny, v.nz) - 1) / v.extent;
             float fade = saturate(2 * min(cellsToEdge.x, min(cellsToEdge.y, cellsToEdge.z)));
             BlendVolume(mirror, float4(local.reflected, support) * fade, support * fade, weight);
         }

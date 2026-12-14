@@ -17,10 +17,11 @@ namespace ProbeExample
 
     // The camera looks straight at the cube's +Z face.
     static void CheckProbePixels(ExampleVulkanContext& ctx, GPUScene& gpu, std::initializer_list<ExpectedPixel> samples,
-                                 uint32_t mode = 6, Span<const ExpectedPixel> extra = {})
+                                 uint32_t mode = 6, Span<const ExpectedPixel> extra = {}, bool exact = false)
     {
         auto* r = ctx.renderer.get();
         RendererConfig cfg{.viewFlags = {}, .probeDebug = mode, .renderExtent = {64, 64}};
+        cfg.probeExactVisibility = exact;
         RendererUBO ubo{};
         FExampleOrbitCamera camera{.radius = 2, .rot = quat(0, 0, 0, 1)};
         RendererOutputs out;
@@ -55,7 +56,7 @@ namespace ProbeExample
         // The cube face is halfway between Z layers 3 and 4, inside the second
         // coarse tile. Layer 3 is duplicated at the boundary of the two tiles.
         FProbeVolume v;
-        v.grid = {{-1, -1, -3.5f}, {1, 1, 3.5f}, {2, 2, 7}};
+        v.grid = {{-1, -1, -3}, {1, 1, 3}, {2, 2, 7}};
         v.probes.resize(v.grid.Size());
         float3 l1(-.5f, .5f, 0), l2(.25f, -.25f, -.5f);
         for (uint32_t i = 0; i < v.probes.size(); ++i)
@@ -69,7 +70,7 @@ namespace ProbeExample
                 if (i < 4) sh.rgb[3 + c] = packHalf1x16(32.f); // Different scale in tile zero.
             }
         }
-        auto check = [&](float3 light)
+        auto check = [&](float3 light, bool exact = false)
         {
             ProbeVolumeHandle h;
             CHECK(gpu.Upload(v, h) == GPUScene::Result::Ready);
@@ -80,7 +81,7 @@ namespace ProbeExample
             t.lights[0] = {.flags = kGSLightTypeEnvironment, .power = 0};
             gpu.EndScene(t);
             auto code = [&](int c) { return int(std::round(255.f * std::pow(light[c] / (1.f + light[c]), 1.f / 2.2f))); };
-            CheckProbePixels(ctx, gpu, {{32, 32, code(0)}, {32, 32, code(1), 1}, {32, 32, code(2), 2}}, 4);
+            CheckProbePixels(ctx, gpu, {{32, 32, code(0)}, {32, 32, code(1), 1}, {32, 32, code(2), 2}}, 4, {}, exact);
             gpu.Retire(h);
         };
         check(float3(2 * .28209479f) + .48860251f * l1 + .63078313f * l2);
@@ -99,20 +100,86 @@ namespace ProbeExample
         std::fill_n(v.bricks[1].index, 64, 8u);
         for (int c = 0; c < 3; ++c)
             v.probes[8].rgb[c] = packHalf1x16(float(1 << c));
+        v.cellVisibility.resize(1 + 2 * 27);
+        v.cellVisibility[1 + 27 + 13].fill(255); // Only the central cell in the child brick has support.
         check(.28209479f * float3(1, 2, 4));
+        v.cellVisibility[1 + 27 + 13].fill(0);
+        check(float3(0));
 
-        // At the clamped lower fringe a nonzero mask can have zero surviving weight.
+        // The normal bias takes the face to the upper Z bound. Only the last layer has weight.
         v = {};
-        v.grid = {{-.1f, -1, -.5f}, {1.9f, 1, 1.5f}, {2, 2, 2}};
+        v.grid = {{-1, -1, -.5f}, {1, 1, .51f}, {2, 2, 2}};
         v.cells = {~0u};
         v.probes.resize(8);
-        v.validity = {0xaau}; // Only high-X probes survive. The center pixel has f.x == 0.
+        v.validity = {0x0fu}; // A nonzero mask with no surviving weight.
         for (auto& probe : v.probes)
             std::fill_n(probe.rgb, 3, packHalf1x16(4.f));
         check(float3(0));
+        v.validity[0] = 0xf0u;
+        check(float3(4 * .28209479f));
+        v.cellVisibility.resize(1);
+        v.cellVisibility[0].fill(0);
+        check(float3(0));
+        if (ctx.device->GetCapabilities().raytracingInline)
+            check(float3(4 * .28209479f), true); // Live visibility ignores the empty baked octants.
         v.validity[0] |= 1u << 8;
         CHECK(!v.Valid()); // Tail bits in the final validity word are reserved.
 
+        // The +Z face at fractional Z=.34 is in the low half even after bias. Its octant
+        // center at .25 is behind the face. Use the front mask, keeping f=.405.
+        v = {};
+        v.grid = {{-1, -1, .16f}, {1, 1, 1.16f}, {2, 2, 2}};
+        v.cells = {~0u};
+        v.validity = {255u};
+        v.probes.resize(8);
+        for (uint32_t i = 4; i < 8; ++i)
+            std::fill_n(v.probes[i].rgb, 3, packHalf1x16(4.f));
+        // A nonempty back mask would pull the centroid down if it entered the filter.
+        v.cellVisibility.push_back({0x0f, 0x0f, 0x0f, 0x0f, 255, 255, 255, 255});
+        check(float3(.405f * 4 * .28209479f));
+
+        // The same world normal points toward decreasing local X after rotation.
+        v.grid = {{-1.16f, -1, -1}, {-.16f, 1, 1}, {2, 2, 2},
+                  mat3(float3(0, 0, -1), float3(0, 1, 0), float3(1, 0, 0))};
+        v.cellVisibility[0] = {0x55, 0, 0x55, 0, 0x55, 0, 0x55, 0};
+        for (uint32_t i = 0; i < 8; ++i)
+            std::fill_n(v.probes[i].rgb, 3, packHalf1x16(i & 1 ? 0.f : 4.f));
+        check(float3(4 * .28209479f));
+
+        // The next octant crosses a coarse atlas tile. Only the shared face
+        // (Z layer 3) should contribute, even with a fully open mask.
+        v = {};
+        v.grid = {{-1, -1, -2.34f}, {1, 1, 1.66f}, {2, 2, 5}};
+        v.cells.resize(4, ~0u);
+        v.validity = {(1u << 20) - 1};
+        v.probes.resize(20);
+        for (uint32_t i = 12; i < 16; ++i)
+            std::fill_n(v.probes[i].rgb, 3, packHalf1x16(4.f));
+        v.cellVisibility.resize(4);
+        v.cellVisibility[3] = {255, 255, 255, 255, 0, 0, 0, 0};
+        check(float3(4 * .28209479f));
+
+        // Cross from child 4 into child 13. If it is missing, use the parent.
+        v = {};
+        v.grid = {{-1.5f, -1.5f, -2.34f}, {1.5f, 1.5f, 6.66f}, {2, 2, 2}};
+        v.bakeOptions = 8;
+        v.cells = {0};
+        v.children.resize(27, ~0u);
+        v.children[4] = 1;
+        v.children[13] = 2;
+        v.validity = {0x3ffu};
+        v.probes.resize(10);
+        v.bricks.resize(3);
+        std::fill_n(v.bricks[0].index, 64, 8u);
+        std::fill_n(v.bricks[2].index, 64, 9u);
+        std::fill_n(v.probes[8].rgb, 3, packHalf1x16(1.f));
+        std::fill_n(v.probes[9].rgb, 3, packHalf1x16(4.f));
+        v.cellVisibility.resize(1 + 3 * 27);
+        v.cellVisibility[1 + 13].fill(255);
+        v.cellVisibility[1 + 2 * 27 + 4].fill(255);
+        check(float3(4 * .28209479f));
+        v.children[13] = ~0u;
+        check(float3(.28209479f));
     }
 
     // Each of 16 x 16 non-overlapping cells carries one mask. Encode corner XYZ in DC
@@ -129,17 +196,26 @@ namespace ProbeExample
         };
         float spacing = length(point(17,16) - point(16,16));
         const float3 f(.31f,.49f,.68f);
-        float3 lower = min(point(16,16), point(46,46)) + spacing * (float3(0,0,.065f) - .5f - f);
+        float3 lower = min(point(16,16), point(46,46)) + spacing * (float3(0,0,.065f) - f);
         FProbeVolume v;
-        v.grid = {lower, lower + float3(32,32,2) * spacing, {32,32,2}};
+        v.grid = {lower, lower + float3(31,31,1) * spacing, {32,32,2}};
         v.probes.resize(v.grid.Size());
         v.validity.resize(v.grid.Size() / 32);
         v.cells.resize(31 * 31, ~0u);
         Vector<ExpectedPixel> expected(GLOBAL_ALLOC);
+        auto expect = [&](int x, int y, float3 centroid, bool supported)
+        {
+            for (int j = 0; j < 3; ++j)
+            {
+                float light = supported ? .28209479f * (.5f + 3 * centroid[j]) : 0;
+                int code = int(std::round(255.f * std::pow(light / (1 + light), 1.f / 2.2f)));
+                expected.push_back({x, y, code, j});
+            }
+        };
         for (uint32_t mask = 0; mask < 256; ++mask)
         {
             int x = 16 + 2 * int(mask % 16), y = 16 + 2 * int(mask / 16);
-            uint3 cell = uint3((point(x,y) - lower) / spacing - .5f);
+            uint3 cell = uint3((point(x,y) - lower) / spacing);
             float3 sum(0);
             float total = 0;
             for (uint32_t k = 0; k < 8; ++k)
@@ -156,29 +232,58 @@ namespace ProbeExample
                 sum += float3(c) * weight;
                 total += weight;
             }
-            for (int j = 0; j < 3; ++j)
-            {
-                float light = total ? .28209479f * (.5f + 3 * sum[j] / total) : 0;
-                int code = int(std::round(255.f * std::pow(light / (1 + light), 1.f / 2.2f)));
-                expected.push_back({x, y, code, j});
-            }
+            expect(x, y, total ? sum / total : float3(0), total > 0);
         }
-        ProbeVolumeHandle h;
-        CHECK(gpu.Upload(v, h) == GPUScene::Result::Ready);
-        auto t = gpu.BeginScene(1, 1, 1, false, 0, 1);
-        t.probeVolumes[0] = h;
-        t.instances[0] = {.resourceIndex = box.index};
-        t.materials[0] = {.baseColorFactor = float4(1)};
-        t.lights[0] = {.flags = kGSLightTypeEnvironment, .power = 0};
-        gpu.EndScene(t);
-        CheckProbePixels(ctx, gpu, {}, 4, expected);
-        gpu.Retire(h);
+        auto check = [&]
+        {
+            ProbeVolumeHandle h;
+            CHECK(gpu.Upload(v, h) == GPUScene::Result::Ready);
+            auto t = gpu.BeginScene(1, 1, 1, false, 0, 1);
+            t.probeVolumes[0] = h;
+            t.instances[0] = {.resourceIndex = box.index};
+            t.materials[0] = {.baseColorFactor = float4(1)};
+            t.lights[0] = {.flags = kGSLightTypeEnvironment, .power = 0};
+            gpu.EndScene(t);
+            CheckProbePixels(ctx, gpu, {}, 4, expected);
+            gpu.Retire(h);
+        };
+        check();
+        // Reproduce the same 256 masks with valid probes and visibility confined to f's octant.
+        std::ranges::fill(v.validity, ~0u);
+        v.cellVisibility.resize(v.cells.size());
+        for (uint32_t mask = 0; mask < 256; ++mask)
+        {
+            int x = 16 + 2 * int(mask % 16), y = 16 + 2 * int(mask / 16);
+            uint3 cell = uint3((point(x,y) - lower) / spacing);
+            v.cellVisibility[cell.x + 31 * cell.y][4] = uint8_t(mask);
+        }
+        check();
+
+        // Move the grid under the same pixels, preserving the corner colors.
+        auto filtered = [&](float3 fraction, FProbeCellVisibility masks, float3 centroid)
+        {
+            v.grid.lower = lower + spacing * (f - fraction);
+            v.grid.upper = v.grid.lower + float3(31,31,1) * spacing;
+            std::ranges::fill(v.cellVisibility, masks);
+            expected.clear();
+            expect(32, 32, centroid, true);
+            check();
+        };
+        // Classroom blind: at the Y midpoint, corners 4, 6 and 7 have visibility
+        // 1, 1 and .5. Normalize once after blending, not once per octant.
+        filtered({.5f,.5f,.8f}, {0,0,0,0,0x50,0x50,0xd0,0xd0}, {.2f,.6f,1});
+
+        // Each octant sees only its corresponding corner. All eight centers
+        // are in front of the surface at Z=.2475, just inside the lower center.
+        const float3 p(.375f,.625f,.3125f);
+        const float3 t = smoothstep(float3(.25f), float3(.75f), p);
+        filtered(p, {1,2,4,8,16,32,64,128}, p * t / (p * t + (1.f - p) * (1.f - t)));
     }
 
     static void CheckCellVisibility(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
     {
         auto scene = gpu.BeginScene(1, 1, 1, false);
-        scene.instances[0] = {.scale = {.02f, 4, 4}, .resourceIndex = box.index};
+        scene.instances[0] = {.scale = {.0002f, 4, 4}, .resourceIndex = box.index};
         scene.materials[0] = {.baseColorFactor = float4(1)};
         scene.lights[0] = {.flags = kGSLightTypeEnvironment, .power = 0};
         gpu.EndScene(scene);
@@ -197,13 +302,32 @@ namespace ProbeExample
         };
         bake();
         CHECK(debug.leafCells == 1 && debug.disagreeingCells == 1);
+        const FProbeCellVisibility split{0x55, 0xaa, 0x55, 0xaa, 0x55, 0xaa, 0x55, 0xaa};
+        CHECK(v.cellVisibility.size() == 1 && v.cellVisibility[0] == split);
+        // The positive-X centers are only 0.2 mm outside the wall. A surface-ray bias would skip it.
+        settings.grid.lower.x = -.7497f;
+        settings.grid.upper.x = .2503f;
+        bake();
+        CHECK(v.cellVisibility[0] == split);
+        settings.grid.lower.x = -1;
+        settings.grid.upper.x = 1;
         wall = 0;
         bake();
         CHECK(debug.leafCells == 1 && debug.disagreeingCells == 0);
+        CHECK(std::ranges::all_of(v.cellVisibility[0], [](uint8_t mask) { return mask == 255; }));
         wall = 1;
         settings.maxProbes = 64;
         bake();
         CHECK(v.bricks.size() == 1 && debug.leafCells == 27 && debug.disagreeingCells == 9);
+        CHECK(v.cellVisibility.size() == 28 && v.cellVisibility[0] == split);
+        for (uint32_t i = 0; i < 27; ++i)
+            CHECK((v.cellVisibility[i + 1] == split) == (i % 3 == 1));
+        Vector<unsigned char> bytes(GLOBAL_ALLOC);
+        FProbeVolume decoded;
+        CHECK(EncodeProbeVolume(v, bytes) && DecodeProbeVolume(bytes, decoded));
+        CHECK(decoded.cellVisibility == v.cellVisibility);
+        decoded.cellVisibility.resize(27);
+        CHECK(!decoded.Valid());
     }
 
     static void CheckLocalReflections(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
@@ -246,8 +370,8 @@ namespace ProbeExample
         std::copy(sh.begin(), sh.end(), probe.referenceSH);
 
         FProbeVolume dark;
-        dark.grid = {{-2, -2, -2}, {2, 2, 2}, {2, 2, 2}};
-        dark.probes.resize(8);
+        dark.grid = {{-2, -2, -2}, {2, 2, 2}, {3, 3, 3}};
+        dark.probes.resize(dark.grid.Size());
         ProbeVolumeHandle field;
         CHECK(gpu.Upload(dark, field) == GPUScene::Result::Ready);
         float receiverX = 0;
@@ -480,7 +604,7 @@ namespace ProbeExample
     // budget allows just one refined cell. It must follow the illuminated floor.
     static void CheckEmissivePlacement(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
     {
-        ProbeBakeSettings cfg{.grid = {{-3, -.8f, -1.5f}, {3, 1.6f, 1.5f}, {8, 4, 4}},
+        ProbeBakeSettings cfg{.grid = {{-2.625f, -.5f, -1.125f}, {2.625f, 1.3f, 1.125f}, {8, 4, 4}},
                               .samples = 64, .bounces = 0, .adaptive = true,
                               .precomputeRadianceTransfer = false, .surfaceCache = false, .maxProbes = 128 + 56};
         for (int side : {-1, 1})
@@ -528,7 +652,7 @@ namespace ProbeExample
                                                  .resourceIndex = box.index};
 
             gpu.EndScene(t);
-            ProbeBakeSettings cfg{.grid = {{-4.5f, -.5f, -4.5f}, {4.5f, 3.5f, 4.5f}, {9, 4, 9}},
+            ProbeBakeSettings cfg{.grid = {{-4, 0, -4}, {4, 3, 4}, {9, 4, 9}},
                                   .samples = 64, .bounces = 0, .adaptive = true,
                                   .precomputeRadianceTransfer = relightable, .surfaceCache = false,
                                   .subdivisionLevels = 2, .maxProbes = 2200};
@@ -572,7 +696,7 @@ namespace ProbeExample
                                .position = {-1.f + .25f * i, 1, .25f}};
         auto tables = gpu.EndScene(t);
         CHECK(tables.emissiveClusters.count && tables.lightBVH.valid && tables.lightBVH.distantNodes.count);
-        ProbeBakeSettings cfg{.grid = {{-.4f, .3f, -.4f}, {.4f, .7f, .4f}, {2, 2, 2}},
+        ProbeBakeSettings cfg{.grid = {{-.2f, .4f, -.2f}, {.2f, .6f, .2f}, {2, 2, 2}},
                               .samples = 16384,
                               .bounces = 0,
                               .surfaceCache = false};
@@ -1656,7 +1780,7 @@ namespace ProbeExample
         invalid.axes[2] = invalid.axes[0];
         CHECK(!invalid.Size());
         CHECK(EncodeProbeVolume(a, bytes) && DecodeProbeVolume(bytes, b));
-        uint32_t legacyVersion = 5;
+        uint32_t legacyVersion = 7;
         std::memcpy(bytes.data() + sizeof(uint32_t), &legacyVersion, sizeof(legacyVersion));
         CHECK(!DecodeProbeVolume(bytes, b));
         CHECK(!DecodeProbeVolume({bytes.data(), 11}, b));
@@ -1714,8 +1838,8 @@ namespace ProbeExample
 #if FOUNDATION_WITH_FSR
         CheckFSRHistory(ctx, gpu);
 #endif
-        // A narrow field across the cube's +Z face. Its first X layer is at world Z = .5.
-        // The second layer is fully occluded and the off-center pixel is outside the oriented box.
+        // The +Z face is a quarter of the way from the first X layer to the occluded second
+        // layer. Expect .75 * .7 visibility here and open sky outside the oriented box.
         directional.grid = {{.4f, -1, -.125f}, {.8f, 1, .125f}, {2, 2, 2},
                             mat3(float3(0, 0, 1), float3(0, 1, 0), float3(-1, 0, 0))};
         for (size_t i = 1; i < directional.transfer.size(); i += 2)
@@ -1725,9 +1849,27 @@ namespace ProbeExample
         CHECK(gpu.Upload(directional, handle) == GPUScene::Result::Ready);
         blends[0] = 0;
         commit(true);
-        CheckProbePixels(ctx, gpu, {{32, 32, 179}, {42, 32, 255}});
+        CheckProbePixels(ctx, gpu, {{32, 32, 134}, {42, 32, 255}});
         gpu.Retire(detail);
         detail = {};
+        // Both layers are valid. Keep the biased position outside the transition
+        // band when checking the open and closed sky samples independently.
+        directional.grid.lower.x = .42f;
+        directional.grid.upper.x = .82f;
+        directional.cells = {~0u};
+        directional.validity = {255u};
+        directional.cellVisibility.push_back({0x55, 0xaa, 0x55, 0xaa, 0x55, 0xaa, 0x55, 0xaa});
+        gpu.Retire(handle);
+        CHECK(gpu.Upload(directional, handle) == GPUScene::Result::Ready);
+        commit(true);
+        CheckProbePixels(ctx, gpu, {{32, 32, 179}});
+        directional.grid.lower.x = .2f;
+        directional.grid.upper.x = .6f;
+        gpu.Retire(handle);
+        CHECK(gpu.Upload(directional, handle) == GPUScene::Result::Ready);
+        commit(true);
+        CheckProbePixels(ctx, gpu, {{32, 32, 0}});
+
         // Three refined bricks surround an unrefined quadrant at x=y=0. At z=.5
         // all four center pixels should approach the open coarse field, including
         // the pixel in the diagonally opposite brick with two refined face neighbors.
@@ -1757,6 +1899,8 @@ namespace ProbeExample
         commit(true);
         CheckProbePixels(ctx, gpu, {{32, 32, 0}});
         corner.validity[0] &= ~(1u << baseCount);
+        corner.cellVisibility.resize(corner.cells.size() + 27 * corner.bricks.size());
+        for (auto& masks : corner.cellVisibility) masks.fill(255); // Invalid probes still have no support.
         gpu.Retire(handle);
         CHECK(gpu.Upload(corner, handle) == GPUScene::Result::Ready);
         commit(true);
@@ -1908,7 +2052,7 @@ namespace ProbeExample
         commit(false, 0, 0, false, 0, 0, .5f);
         auto cached = settings;
         mask[0] = 1;
-        cached.grid = {{-.4f, .5f, -.4f}, {.4f, 1.3f, .4f}, {2, 2, 2}};
+        cached.grid = {{-.2f, .7f, -.2f}, {.2f, 1.1f, .2f}, {2, 2, 2}};
         cached.samples = 8193;
         cached.bounces = 1;
         cached.batchSize = 37;
@@ -2160,6 +2304,7 @@ namespace ProbeExample
         CHECK(debug.leafCells == 1 + 26 * b.bricks.size() && debug.uncoveredCells == debug.leafCells);
         CHECK(debug.disagreeingCells == 0 && debug.relocations.size() == b.probes.size());
         CHECK(b.Valid() && b.children.size() == 27 && b.bricks.size() > 1 && b.probes.size() <= 512);
+        CHECK(b.cellVisibility.size() == 1 + 27 * b.bricks.size());
         CHECK(std::ranges::all_of(b.validity, [](auto bits) { return bits == 0; }));
         CHECK(EncodeProbeVolume(b, bytes) && DecodeProbeVolume(bytes, b) && b.children.size() == 27 &&
               b.grid == settings.grid);

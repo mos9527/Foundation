@@ -298,7 +298,8 @@ namespace
         region.grid = {{-1, -2, -1}, {1, 2, 1}};
         region.spacing = 1;
         auto grid = scene.ProbeWorldGrid(region);
-        CHECK(grid.lower == float3(5, -2, 0) && grid.upper == float3(9, 6, 6) && grid.counts == uint3(4, 8, 6));
+        CHECK(grid.lower == float3(5, -2, 0) && grid.upper == float3(9, 6, 6) && grid.counts == uint3(5, 9, 7));
+        CHECK(grid.Step() == float3(1));
         auto baked = std::make_shared<FProbeVolume>();
         baked->grid = grid;
         region.field = baked;
@@ -323,7 +324,7 @@ namespace
         rotated.upper.y += 2;
         CHECK(scene.SetProbeWorldGrid(region, rotated) && region.grid.axes == mat3(1));
         rotated = scene.ProbeWorldGrid(region);
-        CHECK(std::abs(region.grid.upper.y - 3.f) < 1e-5f && rotated.counts.y == 10);
+        CHECK(std::abs(region.grid.upper.y - 3.f) < 1e-5f && rotated.counts.y == 11);
         DocumentHistory h;
         h.Reset(scene);
         scene.nodes[1].rest.position.x += 2;
@@ -521,6 +522,7 @@ namespace
         probes->probes[3].rgb[0] = 0x3800;
         probes->validity = {0xbfu};
         probes->cells.push_back(~0u);
+        probes->cellVisibility.push_back({0x15, 0xaa, 0x15, 0xaa, 0x15, 0xaa, 0x15, 0xaa});
         probes->sourceHash = scene.ProbeSourceHash(*probes);
         scene.probeRegions.resize(3);
         auto& primary = scene.probeRegions[0];
@@ -534,7 +536,7 @@ namespace
         auto& detail = scene.probeRegions[1];
         detail.name = "Detail";
         detail.grid = probes->grid;
-        detail.spacing = 1;
+        detail.spacing = 2;
         detail.UpdateGrid();
         detail.adaptiveGather = true;
         detail.targetGatherRSE = .025f;
@@ -567,7 +569,7 @@ namespace
         draft.grid = {{-14.4f, -.4f, -14.4f}, {14.4f, 4.9f, 12.4f}};
         draft.grid.axes = mat3_cast(angleAxis(.3f, float3(0, 1, 0)));
         draft.UpdateGrid();
-        CHECK(draft.grid.counts == uint3(15, 3, 14) && draft.Depth() == 2);
+        CHECK(draft.grid.counts == uint3(16, 4, 15) && draft.Depth() == 2);
         draft.minimumSpacing = .5f;
         CHECK(draft.Depth() == 1);
         draft.minimumSpacing = 1.f;
@@ -604,7 +606,7 @@ namespace
               reopened.probeRegions[0].field->probes[3].rgb[0] == 0x3800 && reopened.probeRegions[1].field &&
               reopened.probeRegions[1].node == probeNode && reopened.ProbeGridMatches(reopened.probeRegions[1]) &&
               reopened.probeRegions[1].name == "Detail" && reopened.probeRegions[1].priority == 7 &&
-              reopened.probeRegions[1].blend == .25f && reopened.probeRegions[1].spacing == 1 &&
+              reopened.probeRegions[1].blend == .25f && reopened.probeRegions[1].spacing == 2 &&
               reopened.probeRegions[2] == draft);
         scene.probeRegions.clear();
         CHECK(history.Commit(scene, "Clear probes", Fields(Section::Settings)));
@@ -641,6 +643,7 @@ namespace
         CHECK(loaded.probeRegions.size() == 2 && loaded.probeRegions[0].field &&
               loaded.probeRegions[0].field->probes[3].rgb[0] == 0x3800 &&
               loaded.probeRegions[0].field->validity[0] == 0xbfu && loaded.probeRegions[1].priority == 7 &&
+              loaded.probeRegions[0].field->cellVisibility == probes->cellVisibility &&
               loaded.probeRegions[1].blend == .25f && loaded.probeRegions[1].name == "Detail" &&
               loaded.probeRegions[1].node == probeNode && loaded.ProbeGridMatches(loaded.probeRegions[1]));
         CHECK(history.Modified() && history.Step(false) == checkpoint &&

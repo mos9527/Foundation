@@ -6,7 +6,7 @@
 using namespace Foundation::Core;
 using namespace Foundation::Math;
 
-// Uniform cell-centered static field, X fastest. Nine real RGB SH coefficients, cosine convolved / pi.
+// Nine real RGB SH coefficients, cosine convolved / pi.
 // Each probe occupies 14 words. The last half is reserved and must be zero.
 struct FProbeSH
 {
@@ -15,6 +15,7 @@ struct FProbeSH
 struct FProbeGrid
 {
     float3 lower{}, upper{};
+    // Vertex counts, X fastest. The first and last vertices lie on the bounds.
     uint3 counts{4};
     // Bounds are in metres along these unit axes. A scaled parent can skew them.
     // Multiplying a grid-space point by axes gives its world position.
@@ -31,6 +32,7 @@ struct FProbeGrid
                     edge(corners[i], corners[i | bit]);
     }
     [[nodiscard]] uint32_t Size() const;
+    [[nodiscard]] float3 Step() const { return (upper - lower) / float3(counts - 1u); }
     bool operator==(FProbeGrid const&) const = default;
     // Round up so the actual spacing never exceeds the requested world-space size.
     void SetSpacing(float meters);
@@ -40,6 +42,8 @@ struct FProbeBrick
 {
     uint32_t index[64]{};
 };
+// One corner mask per octant. Both octants and bits use x + 2*y + 4*z.
+using FProbeCellVisibility = std::array<uint8_t, 8>;
 struct FProbeTransfer
 {
     uint16_t sky[9]{}; // Scalar L2 visibility, before cosine convolution.
@@ -51,13 +55,15 @@ struct FProbeSun
 };
 struct FProbeVolume
 {
-    static constexpr uint32_t FormatVersion = 6;
+    static constexpr uint32_t FormatVersion = 8;
     FProbeGrid grid{};
     AssetArray<FProbeSH> probes{GLOBAL_ALLOC};
     AssetArray<uint32_t> cells{GLOBAL_ALLOC}; // X fastest, ~0u means coarse.
     AssetArray<uint32_t> children{GLOBAL_ALLOC}; // Optional, 27 child indices per first-level brick.
     AssetArray<FProbeBrick> bricks{GLOBAL_ALLOC};
     AssetArray<uint32_t> validity{GLOBAL_ALLOC}; // One bit per unique probe. Uniform fields omit the array.
+    // Base cells followed by 27 cells per brick, including parents sampled during level blending.
+    AssetArray<FProbeCellVisibility> cellVisibility{GLOBAL_ALLOC};
     [[nodiscard]] bool ProbeValid(uint32_t id) const
     {
         return validity.empty() || (validity[id / 32] & (1u << (id % 32))) != 0;

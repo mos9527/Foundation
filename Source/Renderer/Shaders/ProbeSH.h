@@ -8,15 +8,15 @@ SamplerState probeSampler;
 
 struct ProbeSH { float3 coeff[9]; };
 
-uint3 ProbeTileOrigin(GSProbeVolume v, uint tile)
+uint3 ProbeTileCoord(GSProbeVolume v, uint tile)
 {
     uint w = v.atlasWidth;
-    return 4 * uint3(tile % w, tile / w % w, tile / (w*w));
+    return uint3(tile % w, tile / w % w, tile / (w*w));
 }
 
 float3 ProbeUVW(GSProbeVolume v, uint tile, float3 local)
 {
-    return (float3(ProbeTileOrigin(v, tile)) + .5 + clamp(local, 0, 3)) * v.atlasInvExtent;
+    return (float3(4 * ProbeTileCoord(v, tile)) + .5 + clamp(local, 0, 3)) * v.atlasInvExtent;
 }
 
 ProbeSH SampleProbeSH(GSProbeVolume v, uint tile, float3 local)

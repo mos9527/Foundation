@@ -35,13 +35,14 @@ struct ProbeTask { float3 position; uint id; uint first, count, origins, placeme
 StructuredBuffer<ProbeTask> tasks;
 RWStructuredBuffer<float4> probeSums;
 
-bool ProbeTraceRay(float3 p, float3 d, float limit, inout PCG rng, out HitPayload hit, bool anyHit = false)
+bool ProbeTraceRay(float3 p, float3 d, float limit, inout PCG rng, out HitPayload hit, bool anyHit = false,
+                   float tMin = EPS_TMin)
 {
     hit = {};
     RayDesc ray;
     ray.Origin = p;
     ray.Direction = d;
-    ray.TMin = EPS_TMin;
+    ray.TMin = tMin;
     ray.TMax = limit;
     // Test even opaque candidates so excluded receivers never participate in shadow queries either.
     RayQuery<RAY_FLAG_FORCE_NON_OPAQUE> q;
@@ -479,11 +480,13 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         float3 ray = target.position - origin;
         float dist = length(ray);
         bool visible = target.placementScale != 0;
-        if (visible && dist > 2 * EPS_TMin)
+        // Neither endpoint is a shading hit. A full surface bias can skip a floor next to the octant center.
+        const float epsilon = 1e-6f;
+        if (visible && dist > 2 * epsilon)
         {
             PCG rng = PCG(uint2(target.id, center.id), lane);
             HitPayload hit;
-            visible = !ProbeTraceRay(origin, ray / dist, dist - EPS_TMin, rng, hit, true);
+            visible = !ProbeTraceRay(origin, ray / dist, dist - epsilon, rng, hit, true, epsilon);
         }
         reused[lane] = visible ? 1u << corner : 0;
         GroupMemoryBarrierWithGroupSync();
@@ -497,13 +500,16 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         if (!lane)
         {
             uint common = 255, combined = 0;
+            // Preserve all eight masks in the existing float4 readback. Each float holds up to 24 exact bits.
+            uint3 packed = 0;
             [unroll] for (uint j = 0; j < 8; ++j)
             {
                 uint mask = uint(projection[0][j]);
                 common &= mask;
                 combined |= mask;
+                packed[j / 3] |= mask << (8 * (j % 3));
             }
-            probeSums[group.x] = float4(combined ? countbits(combined ^ common) : 9, 0, 0, 0);
+            probeSums[group.x] = float4(combined ? countbits(combined ^ common) : 9, float3(packed));
         }
         return;
     }

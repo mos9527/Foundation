@@ -192,8 +192,8 @@ namespace Editor
         {
             auto& grid = field.grid;
             const uint3 n = grid.counts, cells = n - 1u;
-            const float3 step = (grid.upper - grid.lower) / float3(n);
-            const float3 first = grid.lower + .5f * step;
+            const float3 step = grid.Step();
+            const float3 first = grid.lower;
             const float3 eye(view.ubo.camPosition);
             const float3 gridEye = inverse(grid.axes) * eye;
             const float3 gridRadius = distance / grid.FaceDistances();

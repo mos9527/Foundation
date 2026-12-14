@@ -172,7 +172,7 @@ struct ProbeBake::State
 
     float3 WorldPosition(float3 lattice) const
     {
-        return asset.grid.axes * (asset.grid.lower + (lattice + .5f) * step);
+        return asset.grid.axes * (asset.grid.lower + lattice * step);
     }
 
     void ScoreReceivers(const float4* hits, ReceiverSignal signal)
@@ -186,8 +186,7 @@ struct ProbeBake::State
             float3 local = worldToGrid * float3(hits[i]) - asset.grid.lower;
             if (any(lessThan(local, float3(0))) || any(greaterThan(local, asset.grid.upper - asset.grid.lower)))
                 continue;
-            // The runtime clamps the half-cell fringe to its outermost probe.
-            float3 lattice = clamp(local / step - .5f, float3(0), float3(dims));
+            float3 lattice = clamp(local / step, float3(0), float3(dims));
             uint3 cell = min(uint3(lattice), dims - 1u);
             uint32_t index = Index(cell, dims);
             if (nested)
@@ -741,6 +740,7 @@ struct ProbeBake::State
         placementMode = batch.mode;
         batch.mode = Batch::Cells;
         cellScores.resize(asset.bricks.empty() ? asset.cells.size() : (asset.bricks.size() - firstBrick) * 27);
+        asset.cellVisibility.resize(asset.cells.size() + asset.bricks.size() * 27);
     }
 
     void FinishCells()
@@ -820,8 +820,8 @@ struct ProbeBake::State
     {
         // A symmetric one-ring pass. Never borrow across a blocked edge or a large DC jump.
         auto src = asset.probes;
-        auto n = asset.grid.counts;
         const uint32_t scale = asset.children.empty() ? 3u : 9u;
+        const uint3 fine = (asset.grid.counts - 1u) * scale + 1u;
         Vector<uint3> lattice(positions.size(), GLOBAL_ALLOC);
         HashMap<uint32_t, uint32_t> lookup(GLOBAL_ALLOC);
         const mat3 worldToGrid = inverse(asset.grid.axes);
@@ -829,8 +829,8 @@ struct ProbeBake::State
         {
             auto& v = visibility[i];
             auto local = worldToGrid * (positions[i] - v.offset);
-            lattice[i] = uint3(round(((local - asset.grid.lower) / step - .5f) * float(scale)));
-            lookup.emplace(Index(lattice[i], n * scale), i);
+            lattice[i] = uint3(round((local - asset.grid.lower) / step * float(scale)));
+            lookup.emplace(Index(lattice[i], fine), i);
         }
         for (uint32_t i = 0; i < positions.size(); i++)
         {
@@ -846,9 +846,9 @@ struct ProbeBake::State
                     for (uint32_t d = 1; d <= scale; d++)
                     {
                         q[axis] += dir;
-                        if (q[axis] < 0 || q[axis] >= int(n[axis] * scale))
+                        if (q[axis] < 0 || q[axis] >= int(fine[axis]))
                             break;
-                        auto it = lookup.find(Index(uint3(q), n * scale));
+                        auto it = lookup.find(Index(uint3(q), fine));
                         if (it == lookup.end())
                             continue;
                         uint32_t j = it->second;
@@ -990,7 +990,7 @@ bool ProbeBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& cac
         }
     }
     s.columns = s.batch.sun ? 10 : input.precomputeRadianceTransfer ? 5 : 1;
-    s.step = (v.grid.upper - v.grid.lower) / float3(v.grid.counts);
+    s.step = v.grid.Step();
     for (float y : {-1.f, 1.f})
         for (float z : {-1.f, 1.f})
             s.range = std::max(s.range, 1.5f * length(v.grid.axes * (s.step * float3(1, y, z))));
@@ -1305,8 +1305,14 @@ bool ProbeBake::Advance(GPUScene& scene, String& error)
     if (b.mode == Batch::Cells)
     {
         auto* scores = graph->DerefResource(readback).Get<RHIBuffer*>()->Map<float4>();
+        const size_t levelStart = s.asset.cellVisibility.size() - s.cellScores.size();
         for (uint32_t i = 0; i < s.groups; ++i)
+        {
+            auto& masks = s.asset.cellVisibility[levelStart + s.cursor];
+            for (uint32_t j = 0; j < 8; ++j)
+                masks[j] = uint8_t(uint32_t(scores[i][1 + j / 3]) >> (8 * (j % 3)));
             s.cellScores[s.cursor++] = uint8_t(scores[i].x);
+        }
         if (s.cursor == s.cellScores.size())
             s.FinishCells();
         return true;

@@ -187,10 +187,10 @@ struct GPUScene::Details
     {
         uint3 extent{};
         Vector<uint32_t> planes, scales;
-        Vector<uint8_t> validity;
+        Vector<uint8_t> masks;
         Vector<uint16_t> sky;
         bool hasSky{};
-        explicit ProbeAtlasPacking(Allocator* a) : planes(a), scales(a), validity(a), sky(a) {}
+        explicit ProbeAtlasPacking(Allocator* a) : planes(a), scales(a), masks(a), sky(a) {}
     };
     UniquePtr<UploadGPUPagedBuffer<uint32_t>> mProbeSpatial;
     uint64_t mProbeLayoutHash{};

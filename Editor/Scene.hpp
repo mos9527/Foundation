@@ -200,9 +200,9 @@ namespace Editor
 
     namespace ProbePresets
     {
-        inline constexpr ProbeBakePreset Open{"Open", 4096, 1024, .10f, 5e-5f, 99, true};
-        inline constexpr ProbeBakePreset Balanced{"Balanced", 12288, 4096, .075f, 3.5e-5f, 99, false};
-        inline constexpr ProbeBakePreset Exhaustive{"Exhaustive", 32768, 16384, .05f, 2.5e-5f, 100, false};
+        inline constexpr ProbeBakePreset Open{"Open", 1024, 1024, .10f, 5e-5f, 99, true};
+        inline constexpr ProbeBakePreset Balanced{"Balanced", 4096, 4096, .075f, 3.5e-5f, 99, false};
+        inline constexpr ProbeBakePreset Exhaustive{"Exhaustive", 4096, 16384, .05f, 2.5e-5f, 100, false};
     }
 
     // Authored bounds can diverge from the resident field until the next bake.
