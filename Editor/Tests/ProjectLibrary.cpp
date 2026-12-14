@@ -8,6 +8,31 @@
 namespace fs = std::filesystem;
 using namespace Editor;
 
+static void CheckEnvironmentFormat(ProjectLibrary& library, JobSystem& jobs)
+{
+    FTexture image(GLOBAL_ALLOC);
+    image.Initialize(RHIResourceFormat::R32G32B32A32SignedFloat, RHITextureDimension::E2D, 8, 4);
+    image.bytes.resize(image.GetSize());
+    std::fill_n(reinterpret_cast<float4*>(image.bytes.data()), 32, float4(115200.f, 32768.f, 128.f, 1.f));
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        String error;
+        FEnvironmentLighting lighting;
+        CHECK_MSG(library.Environment(image, lighting, &jobs, &error), "{}", error);
+        CHECK(lighting.averageRadiance > 110000.f);
+        auto const& map = lighting.specular;
+        CHECK(map.GetFormat() == RHIResourceFormat::E5B9G9R9Ufloat && map.GetNumMips() == 4);
+        CHECK(map.GetSize() == (32 + 8 + 2 + 1) * sizeof(uint32_t));
+        // At shared exponent 31 the step is 128. Only the red channel saturates.
+        for (uint32_t mip = 0; mip < map.GetNumMips(); ++mip)
+        {
+            uint32_t pixel;
+            std::memcpy(&pixel, map.GetSubresource(mip).data(), sizeof(pixel));
+            CHECK(pixel == ((31u << 27) | (1u << 18) | (256u << 9) | 511u));
+        }
+    }
+}
+
 static void CheckProjectStartup(fs::path const& root)
 {
     String error, document;
@@ -591,6 +616,7 @@ int main(int argc, char** argv)
     for (auto extension : {".mesh", ".bc7", ".lighting"})
         CHECK(std::ranges::any_of(fs::directory_iterator(output / "PCVK-v3"),
                                   [&](auto& file) { return file.path().extension() == extension; }));
+    CheckEnvironmentFormat(*library, textureJobs);
     fs::rename(root / "Art", root / "Hidden sources");
     SceneData player;
     CHECK(LoadCookedScene(cooked.c_str(), player, error) && player.meshes[0].assetID.empty() &&

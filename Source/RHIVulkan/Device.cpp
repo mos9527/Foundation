@@ -337,6 +337,13 @@ VulkanDevice::VulkanDevice(VulkanApplication const& app, vk::raii::PhysicalDevic
     const bool timestampQueries = properties.limits.timestampPeriod != 0.0f &&
         families[graphics.first].timestampValidBits != 0 &&
         families[compute.first].timestampValidBits != 0;
+    // The emissive attachment only requires color writes. Raster lighting also writes
+    // the packed format from compute and samples it with linear filtering in post.
+    vk::StructureChain<vk::FormatProperties2, vk::FormatProperties3> packed;
+    (*mPhysicalDevice).getFormatProperties2(vk::Format::eB10G11R11UfloatPack32, &packed.get<vk::FormatProperties2>());
+    using F = vk::FormatFeatureFlagBits2;
+    constexpr auto required = F::eStorageImage | F::eStorageWriteWithoutFormat | F::eSampledImage |
+                              F::eSampledImageFilterLinear | F::eColorAttachment | F::eTransferSrc;
     // Fill in device capabilities
     mDeviceCaps = {
         .dedicatedCompute = mQueues->graphics != mQueues->compute,
@@ -347,6 +354,7 @@ VulkanDevice::VulkanDevice(VulkanApplication const& app, vk::raii::PhysicalDevic
         .raytracingInline = hasRayQuery,
         .raytracingPipeline = hasRayTracingPipeline,
         .timestampQueries = timestampQueries,
+        .packedHDRStorage = (packed.get<vk::FormatProperties3>().optimalTilingFeatures & required) == required,
         .integratedGPU =
             rhiDeviceTypeFromVkPhysicalDeviceType(properties.deviceType) == RHIDeviceType::Integrated,
         // Hint for ReBAR or UMA architectures

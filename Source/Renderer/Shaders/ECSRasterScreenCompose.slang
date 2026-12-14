@@ -1,4 +1,5 @@
 #include "IRasterScreenLighting.slang"
+#include "RasterColor.h"
 
 Texture2D<float4> diffuseSignal;
 Texture2D<float4> specularSignal;
@@ -8,10 +9,11 @@ RWTexture2D<float4> outputSpecular;
 #ifdef RASTER_SCENE_COLOR
 RWTexture2D<float4> sceneColor;
 
-// The split targets store nonnegative FP16 radiance. Truncate before summing
-// so the combined color uses the same values as the two stored AOVs.
-float3 TruncateRadianceToFP16(float3 value)
+// Use the stored AOV values when producing the combined color in this pass.
+float3 TruncateRadiance(float3 value)
 {
+    if (globalParams.rasterPackedHDR)
+        return QuantizePackedHDR(value, 0);
     uint3 packed = f32tof16(value);
     return f16tof32(packed - uint3(f16tof32(packed) > value));
 }
@@ -75,12 +77,13 @@ void main(uint2 pixel : SV_DispatchThreadID)
             }
         }
     }
-    diffuse = clamp(diffuse, 0, kScreenRadianceMax);
-    specular = clamp(specular, 0, kScreenRadianceMax);
+    float3 limit = globalParams.rasterPackedHDR ? kPackedHDRMax : float3(kScreenRadianceMax);
+    diffuse = clamp(diffuse, 0, limit);
+    specular = clamp(specular, 0, limit);
 #ifdef RASTER_SCENE_COLOR
-    diffuse = TruncateRadianceToFP16(diffuse);
-    specular = TruncateRadianceToFP16(specular);
-    sceneColor[pixel] = float4(diffuse + specular, 1);
+    diffuse = TruncateRadiance(diffuse);
+    specular = TruncateRadiance(specular);
+    sceneColor[pixel] = float4(min(diffuse + specular, limit), 1);
 #endif
     outputDiffuse[pixel] = float4(diffuse, 1);
     outputSpecular[pixel] = float4(specular, 1);

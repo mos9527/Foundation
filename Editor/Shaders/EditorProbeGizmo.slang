@@ -10,7 +10,7 @@ import IMath;
 uniform UBO globalParams;
 Texture2D<float> sceneDepth;
 ByteAddressBuffer volumes;
-ByteAddressBuffer probes;
+ByteAddressBuffer spatial;
 struct Settings { float2 extent; float radius; float row; };
 [[vk::push_constant]] Settings pc;
 
@@ -77,7 +77,10 @@ float4 fragMain(Vertex v) : SV_Target
         GSProbeVolume volume = GSLoad<GSProbeVolume>(volumes, globalParams.probeVolumes.offset + uint(pc.row));
         uint index = v.index & 0x7fffffffu;
         if (index >= volume.probes.count) discard;
-        PackedSH sh = GSLoad<PackedSH>(probes, volume.probes.offset + index);
+        uint address = GSLoad<uint>(spatial, volume.probes.offset + index);
+        if (address == ~0u) discard;
+        uint3 texel = uint3(address, address >> 2, address >> 4) & 3;
+        ProbeSH sh = SampleProbeSH(volume, address >> 6, float3(texel));
         float3 value = max(EvaluateProbeSH(sh, basis), 0);
         rgb = pow(value / (1 + value), 1.0/2.2);
     }

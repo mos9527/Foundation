@@ -1,8 +1,28 @@
 #pragma once
+#include <algorithm>
 #include <bit>
+#include <cmath>
 #include "Math.hpp"
 namespace Foundation::Math
 {
+    // RGB9E5 stores three unsigned mantissas with a shared scale of 2^(E-24).
+    inline uint32_t quantizeRGB9E5(float3 rgb)
+    {
+        rgb = clamp(rgb, 0.f, 65408.f);
+        const float peak = std::max({rgb.x, rgb.y, rgb.z});
+        int e;
+        std::frexp(peak, &e);
+        int exponent = peak > 0 ? std::max(0, e + 15) : 0;
+        float scale = std::ldexp(1.f, 24 - exponent);
+        if (peak * scale >= 511.5f)
+        {
+            ++exponent;
+            scale *= .5f;
+        }
+        auto q = [scale](float v) { return uint32_t(v * scale + .5f); };
+        return q(rgb.x) | (q(rgb.y) << 9) | (q(rgb.z) << 18) | (uint32_t(exponent) << 27);
+    }
+
     /**
      * Quantize a float into a floating point value with a limited number of significant mantissa bits, preserving the
      * IEEE-754 fp32 binary representation Generates +-inf for overflow, preserves NaN, flushes denormals to zero,

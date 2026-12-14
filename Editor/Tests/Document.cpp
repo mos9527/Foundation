@@ -512,7 +512,7 @@ namespace
         reflection.reflection.referenceSH[8] = -.25f;
         reflection.reflection.normalization = 2;
         auto capture = std::make_shared<FTexture>(GLOBAL_ALLOC);
-        capture->Initialize(RHIResourceFormat::R16G16B16A16SignedFloat, RHITextureDimension::E2D, 16, 8, 1, 5);
+        capture->Initialize(RHIResourceFormat::E5B9G9R9Ufloat, RHITextureDimension::E2D, 16, 8, 1, 5);
         capture->bytes.resize(capture->GetSize(), 61);
         reflection.reflection.capture = capture;
         auto probes = std::make_shared<FProbeVolume>();
@@ -585,6 +585,7 @@ namespace
             CHECK(c != data.components.end() && c->owner == data.nodes[1].documentID);
             CHECK(c->reflection.referenceSH[8] == -.25f && c->reflection.halfSize == float3(2, 3, 4));
             CHECK(c->reflection.normalization == 2 && c->reflection.Valid() && c->reflection.capture);
+            CHECK(c->reflection.capture->GetFormat() == RHIResourceFormat::E5B9G9R9Ufloat);
             CHECK(c->reflection.capture->bytes == capture->bytes);
         };
         checkReflection(reopened);

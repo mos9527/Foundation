@@ -298,7 +298,10 @@ namespace Editor
                             handle = out.motionVectors;
                         }
                         else if (directView && out.directDiffuse != kInvalidHandle)
+                        {
+                            format = kRasterSignalFormat;
                             handle = handle == out.specular ? out.directSpecular : out.directDiffuse;
+                        }
                         g->BindTextureSRV(p, debug ? out.debugOutput : handle, name, RHIPipelineStageBits::FragmentShader,
                                           {.format = format, .range = range});
                     };
@@ -444,7 +447,7 @@ namespace Editor
                 });
         }
         AddLightGizmoPass(final, overlay, sampler, scene);
-        if (res.probeBuffer != kInvalidHandle)
+        if (res.probeAtlasData != kInvalidHandle)
             AddProbeGizmoPass(final, overlay, res);
         auto pickVolumes = res.volumeBuffer;
         if (pickVolumes == kInvalidHandle)

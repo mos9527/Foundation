@@ -1,3 +1,5 @@
+#include "RasterColor.h"
+[[SpecializationConstant]] uint packedHDR;
 Texture2D<float4> source, specular;
 struct Params { float threshold; float split; };
 [[vk::push_constant]] Params pc;
@@ -18,5 +20,5 @@ float4 fragMain(float4 position : SV_Position) : SV_Target
         float luminance = dot(c, float3(.2126, .7152, .0722));
         sum += c * saturate((luminance - pc.threshold) / max(luminance, 1e-6));
     }
-    return float4(.25 * sum, 1);
+    return float4(LimitRasterColor(.25 * sum, packedHDR), 1);
 }

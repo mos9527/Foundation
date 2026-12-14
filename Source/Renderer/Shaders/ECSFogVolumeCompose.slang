@@ -1,8 +1,8 @@
 import ICommon;
+uniform UBO globalParams;
 #include "IFogComposite.slang"
 #include "IFogSampling.slang"
 
-uniform UBO globalParams;
 Texture2D<float> sceneDepth;
 Texture2D<float4> fogSignal;
 

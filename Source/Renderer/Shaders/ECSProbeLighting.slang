@@ -6,14 +6,21 @@ import IScreenSpace;
 
 uniform UBO globalParams;
 ByteAddressBuffer volumes;
-ByteAddressBuffer probes;
 Texture2D<float4> RT0;
 Texture2D<float4> RT1;
 Texture2D<float> depth;
 Texture2D<float> ao;
 RWTexture2D<float4> ambient;
+#ifdef PROBE_REFLECTIONS
+RWTexture2D<float2> reflection;
+static const bool kNormalizeReflections = true;
+#else
+static const bool kNormalizeReflections = false;
+#endif
 
+#ifndef PROBE_METRICS
 #include "ProbeSH.h"
+#endif
 
 ByteAddressBuffer spatial;
 #ifdef PROBE_METRICS
@@ -82,9 +89,8 @@ float Visibility(ProbeWords record, float3 origin, float3 ray, float dist, float
 // zonal bands. Rational fits to E[P_l(NoL)] for GGX half vectors weighted
 // by max(NoL,0), alpha = r^2. Max absolute band error < .001 on [0,1].
 // The DC band stays unchanged, so a fully open sky stays open at any roughness.
-void SkyBasis(float3 reflection, float r, out float basis[9])
+void FilterSkyBasis(float r, inout float basis[9])
 {
-    SHEvalBasis9(reflection, basis);
     float2 bands = 1 - r*r*r * (float2(1.51518, 4.08219) - r * float2(.59918, 1.63077)) /
         (1 + r * (float2(-1.16858, -1.43967) + r * float2(2.91770, 3.71057)));
     [unroll] for (uint j = 1; j < 9; ++j)
@@ -107,28 +113,49 @@ float ProbeSkyVisibility(uint start, float basis[9])
 
 // Interpolate sky occlusion with the same valid probes, edge transitions and
 // volume priorities as diffuse irradiance. Non-PRT fields contribute zero occlusion.
-struct Field { float4 lighting; float total; float valid; };
+struct ProbeBasis { float diffuse[9]; float sky[9]; float mirror[9]; };
+struct Field { float4 lighting; float3 reflected; float total; float valid; };
 
 // An unobstructed stencil retains at least the facing weight floor. Below it,
 // a nearly blocked or invalid stencil hands its missing weight to its parent.
 static const float kMinProbeWeight = .02;
 
+#ifndef PROBE_METRICS
+void AddProbeLight(inout Field result, GSProbeVolume volume, uint tile, float3 uv, float weight, ProbeBasis basis)
+{
+    ProbeSH sh = SampleProbeSH(volume, tile, uv);
+    result.lighting.rgb += EvaluateProbeSH(sh, basis.diffuse) * weight;
+    if (kNormalizeReflections)
+        result.reflected += EvaluateProbeSH(sh, basis.mirror) * weight;
+}
+#endif
+
 Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, float3 n,
-                    uint3 cell, float3 f, uint brick, float3 subOrigin, float scale, float skyBasis[9])
+                    uint3 cell, float3 f, uint brick, float3 subOrigin, float scale, ProbeBasis basis)
 {
     bool fine = brick != ~0u;
     float3 sub = f * 3;
     uint3 base = min(uint3(sub), uint3(2));
     if (fine) f = sub - float3(base);
-    float basis[9];
-    if (display.mode == kReflectionIrradiance)
-    {
-        [unroll] for (uint k = 0; k < 9; ++k) basis[k] = skyBasis[k];
-    }
-    else SHEvalBasis9(n, basis);
     // CommitProbes uploads the whole visibility array in one contiguous allocation.
     uint64_t visibilityBase = volume.visibility != ~0u ? GSResolveElementAddress<uint>(spatial, volume.visibility) : 0;
     Field result = {};
+#ifndef PROBE_METRICS
+    uint3 coarse = (size + 1) / 3;
+    uint tile = volume.atlasBase + (fine ? coarse.x * coarse.y * coarse.z + brick : Linear(cell / 3, coarse));
+    float3 local = float3(fine ? base : cell % 3);
+    float3 centroid = 0;
+    float weights[8] = {};
+    bool blocked = false;
+    if (volume.visibility == ~0u && (!display.specularOcclusion || volume.skyVisibility == ~0u))
+    {
+        result.total = result.valid = 1;
+        AddProbeLight(result, volume, tile, local + f, 1, basis);
+        result.lighting.rgb = max(result.lighting.rgb, 0);
+        result.reflected = max(result.reflected, 0);
+        return result;
+    }
+#endif
     for (uint i=0;i<8;i++)
     {
         uint3 corner = uint3(i,i>>1,i>>2)&1;
@@ -142,7 +169,13 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
         {
             ProbeWords record = ProbeWords(visibilityBase + uint64_t(index) * (4 + 64) * sizeof(uint));
             float range = asfloat(record[3]);
-            if (range <= 0) continue;
+            if (range <= 0)
+            {
+#ifndef PROBE_METRICS
+                blocked = true;
+#endif
+                continue;
+            }
             result.valid += weight;
             float3 offset = asfloat(uint3(record[0], record[1], record[2]));
             float3 q = float3(cell)+(fine ? subOrigin + float3(base+corner)/scale : float3(corner));
@@ -152,7 +185,11 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
             float spacing = min(faceSpacing.x,min(faceSpacing.y,faceSpacing.z))/scale;
             float facing = saturate(.5+.5*dot(delta,n)/max(length(delta),1e-5));
             float3 ray = p+n*(.065*spacing)-origin;
-            weight *= lerp(kMinProbeWeight,1,facing*facing)*Visibility(record,origin,ray,length(ray),range);
+            float visible = Visibility(record,origin,ray,length(ray),range);
+#ifndef PROBE_METRICS
+            blocked = blocked || visible < kMinProbeWeight;
+#endif
+            weight *= lerp(kMinProbeWeight,1,facing*facing)*visible;
             if (weight <= 0) continue;
         }
         else result.valid += weight;
@@ -170,16 +207,37 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
         if (metric < 0) continue;
         result.lighting.x += metric * weight;
 #else
-        PackedSH sh = GSLoad<PackedSH>(probes, volume.probes.offset+index);
-        result.lighting.rgb += EvaluateProbeSH(sh, basis)*weight;
+        centroid += float3(corner) * weight;
+        weights[i] = weight;
         if (display.specularOcclusion && volume.skyVisibility != ~0u)
-            result.lighting.a += (1 - ProbeSkyVisibility(volume.skyVisibility + 5*index, skyBasis)) * weight;
+            result.lighting.a += (1 - ProbeSkyVisibility(volume.skyVisibility + 5*index, basis.sky)) * weight;
 #endif
         result.total += weight;
     }
+#ifndef PROBE_METRICS
+    // Recenter the hardware footprint on the visible probes. When a corner
+    // is blocked, a single trilinear sample can reintroduce light through a
+    // wall. Interpolate each X pair separately to preserve the exact weights.
+#ifdef PROBE_EXACT
+    blocked = true;
+#endif
+    if (blocked)
+    {
+        for (uint j = 0; j < 8; j += 2)
+        {
+            float pair = weights[j] + weights[j+1];
+            if (pair <= 0) continue;
+            float3 uv = float3(weights[j+1] / pair, (j >> 1) & 1, j >> 2);
+            AddProbeLight(result, volume, tile, local + uv, pair, basis);
+        }
+    }
+    else if (result.total > 0)
+        AddProbeLight(result, volume, tile, local + centroid / result.total, result.total, basis);
+#endif
     result.lighting.rgb = max(result.lighting.rgb,0);
     result.lighting.a = clamp(result.lighting.a,0,result.total);
     result.lighting /= max(result.total,kMinProbeWeight);
+    result.reflected = max(result.reflected,0) / max(result.total,kMinProbeWeight);
     return result;
 }
 
@@ -213,12 +271,13 @@ float AddLevel(inout Field result, Field level, float fraction)
     // Only the supported fraction displaces the coarser reconstruction.
     float used = fraction * saturate(level.total / kMinProbeWeight);
     result.lighting += fraction * level.lighting;
+    result.reflected += fraction * level.reflected;
     result.total += used * level.total;
     result.valid += used * level.valid;
     return used;
 }
 
-float4 SampleVolume(GSProbeVolume volume, float3 gridPosition, float3 p, float3 n, float skyBasis[9], out float support)
+Field SampleVolume(GSProbeVolume volume, float3 gridPosition, float3 p, float3 n, ProbeBasis basis, out float support)
 {
     uint3 size = uint3(volume.nx,volume.ny,volume.nz);
     float3 step = volume.extent/float3(size);
@@ -242,37 +301,37 @@ float4 SampleVolume(GSProbeVolume volume, float3 gridPosition, float3 p, float3 
             {
                 float3 local = 3*f-float3(sub);
                 float weight = fineWeight * BrickBlend(volume,dims,cell*3+sub,local,true);
-                Field detail = SampleLevelSH(volume,size,step,p,n,cell,local,child,float3(sub)/3,9,skyBasis);
+                Field detail = SampleLevelSH(volume,size,step,p,n,cell,local,child,float3(sub)/3,9,basis);
                 support = AddLevel(s,detail,weight);
                 fineWeight -= support;
             }
         }
         if (fineWeight > 0)
         {
-            Field fine = SampleLevelSH(volume,size,step,p,n,cell,f,brick,0,3,skyBasis);
+            Field fine = SampleLevelSH(volume,size,step,p,n,cell,f,brick,0,3,basis);
             support += AddLevel(s,fine,fineWeight);
         }
     }
     float remaining = 1 - support;
     if (remaining > 0)
     {
-        Field coarse = SampleLevelSH(volume,size,step,p,n,cell,f,~0u,0,1,skyBasis);
+        Field coarse = SampleLevelSH(volume,size,step,p,n,cell,f,~0u,0,1,basis);
         s.lighting += remaining * coarse.lighting;
+        s.reflected += remaining * coarse.reflected;
         s.total += remaining * coarse.total;
         s.valid += remaining * coarse.valid;
         support += remaining * saturate(coarse.total / kMinProbeWeight);
     }
-    if (display.mode==1 && child!=~0u) return float4(.18,1,.52,0);
-    if (display.mode==1) return (brick==~0u ? float4(.1,.4,.95,0) : float4(1,.56,.12,0)) *
+    if (display.mode==1 && child!=~0u) s.lighting = float4(.18,1,.52,0);
+    else if (display.mode==1) s.lighting = (brick==~0u ? float4(.1,.4,.95,0) : float4(1,.56,.12,0)) *
         (.7+.3*float((cell.x+cell.y+cell.z)&1));
-    if (display.mode==2) return float4(1-s.valid,s.valid,.05,0);
-    if (display.mode==3) return float4(1-saturate(s.total),saturate(s.total),.05,0);
-    return s.lighting;
+    else if (display.mode==2) s.lighting = float4(1-s.valid,s.valid,.05,0);
+    else if (display.mode==3) s.lighting = float4(1-saturate(s.total),saturate(s.total),.05,0);
+    return s;
 }
 
 #ifndef PROBE_METRICS
 import IGTAOUpsample;
-#include "IRasterGrid.slang"
 [[SpecializationConstant]] uint aoMode;
 
 float ProbeAmbientVisibility(uint2 pixel, uint2 extent, float z)
@@ -287,23 +346,43 @@ float ProbeAmbientVisibility(uint2 pixel, uint2 extent, float z)
     return 1;
 }
 
-// See RasterAmbient.h for the signed alpha convention.
-float4 EvaluateProbePixel(uint2 pixel, uint2 extent, float z, float visibility)
+// Restore the feathered light in proportion to the coverage still missing
+// from lower priorities. Local lighting already includes support.
+struct VolumeBlend { float4 lighting; float4 edgeRemainder; float remaining; };
+
+void BlendVolume(inout VolumeBlend blend, float4 local, float support, float weight)
 {
+    support = saturate(support);
+    blend.edgeRemainder = (1-support) * blend.edgeRemainder + blend.remaining * (1-weight) * local;
+    blend.lighting += blend.remaining * weight * local;
+    blend.remaining *= 1-weight*support;
+}
+
+// See RasterAmbient.h for the signed alpha convention. Reflection irradiance excludes AO.
+float4 EvaluateProbePixel(uint2 pixel, uint2 extent, float z, float visibility, out float2 irradiance)
+{
+    irradiance = 0;
     if (z > EPS)
     {
         float3 p = ReconstructScreenPosition(pixel, z, float2(extent), globalParams.inverseViewProj);
         float4 surface = RT1[pixel];
         float3 n = unpackUnitOctahedralSnorm(surface.xy * 2 - 1);
-        float skyBasis[9] = {};
-        if (display.mode == kReflectionIrradiance)
-            SHEvalBasis9(reflect(-SurfaceToCamera(globalParams, p), n), skyBasis);
-        else if (display.specularOcclusion)
-            SkyBasis(reflect(-SurfaceToCamera(globalParams, p), n), RT0[pixel].a, skyBasis);
+        ProbeBasis basis = {};
+        SHEvalBasis9(n, basis.diffuse);
+        if (kNormalizeReflections || display.specularOcclusion)
+        {
+            SHEvalBasis9(reflect(-SurfaceToCamera(globalParams, p), n), basis.mirror);
+            if (display.specularOcclusion)
+            {
+                basis.sky = basis.mirror;
+                FilterSkyBasis(RT0[pixel].a, basis.sky);
+            }
+        }
         // Front-to-back priority. Feather only where a lower-priority field
         // covers the same point. Outside overlaps preserve the full local signal.
-        float4 lighting = 0, edgeRemainder = 0;
-        float remaining = 1;
+        VolumeBlend diffuse = {}, mirror = {};
+        diffuse.remaining = 1;
+        mirror.remaining = kNormalizeReflections ? 1 : 0;
         bool covered = false;
         bool diagnostic = display.mode >= 1 && display.mode <= 3;
         for (uint i = 0; i < globalParams.probeVolumes.count; ++i)
@@ -314,38 +393,34 @@ float4 EvaluateProbePixel(uint2 pixel, uint2 extent, float z, float visibility)
             if (any(edge < 0)) continue;
             covered = true;
             float support;
-            float4 local = SampleVolume(v,gridPosition,p,n,skyBasis,support);
+            Field local = SampleVolume(v,gridPosition,p,n,basis,support);
             if (support <= 0 && !diagnostic) continue;
-            if (display.mode == kReflectionIrradiance)
-            {
-                // Fade unreliable ratios at the outer edge over half a lattice cell.
-                float3 cellsToEdge = edge * float3(v.nx, v.ny, v.nz) / v.extent;
-                float edgeSupport = saturate(2 * min(cellsToEdge.x, min(cellsToEdge.y, cellsToEdge.z)));
-                local = float4(local.rgb, support) * edgeSupport;
-                support *= edgeSupport;
-            }
             float weight = 1;
             if (!diagnostic && v.blendDistance > 0 && i+1 < globalParams.probeVolumes.count)
             {
-                edge *= float3(v.dual[0].w,v.dual[1].w,v.dual[2].w);
-                weight = smoothstep(0,v.blendDistance,min(edge.x,min(edge.y,edge.z)));
+                float3 distance = edge * float3(v.dual[0].w,v.dual[1].w,v.dual[2].w);
+                weight = smoothstep(0,v.blendDistance,min(distance.x,min(distance.y,distance.z)));
             }
-            // Restore the feathered light in proportion to the coverage still
-            // missing from lower priorities. Local lighting already includes support.
-            support = diagnostic ? 1 : saturate(support);
-            edgeRemainder = (1-support) * edgeRemainder + remaining * (1-weight) * local;
-            lighting += remaining * weight * local;
-            remaining *= 1-weight*support;
-            if (remaining <= 0) break;
+            BlendVolume(diffuse, local.lighting, diagnostic ? 1 : support, weight);
+            if (kNormalizeReflections)
+            {
+                // Only the mirror ratio fades over the outer half cell. A lower
+                // priority field can still contribute after diffuse is fully covered.
+                float3 cellsToEdge = edge * float3(v.nx, v.ny, v.nz) / v.extent;
+                float fade = saturate(2 * min(cellsToEdge.x, min(cellsToEdge.y, cellsToEdge.z)));
+                BlendVolume(mirror, float4(local.reflected, support) * fade, support * fade, weight);
+            }
+            if (diffuse.remaining <= 0 && mirror.remaining <= 0) break;
         }
         if (covered)
         {
-            lighting += edgeRemainder;
-            if (display.mode == kReflectionIrradiance)
+            if (kNormalizeReflections)
             {
-                float luma = dot(lighting.rgb, float3(.2126, .7152, .0722));
-                return float4(min(65504.f, luma / max(lighting.a, 1e-6f)), 0, 0, saturate(lighting.a));
+                float4 live = mirror.lighting + mirror.edgeRemainder;
+                float luma = dot(live.rgb, float3(.2126, .7152, .0722));
+                irradiance = float2(min(65504.f, luma / max(live.a, 1e-6f)), saturate(live.a));
             }
+            float4 lighting = diffuse.lighting + diffuse.edgeRemainder;
             if (display.mode == 6)
                 return float4(float3(1 - lighting.a), 1);
             float3 rgb = lighting.rgb;
@@ -354,23 +429,20 @@ float4 EvaluateProbePixel(uint2 pixel, uint2 extent, float z, float visibility)
             return float4(min(65504, visibility * rgb), -lighting.a);
         }
     }
-    if (display.mode == kReflectionIrradiance) return 0;
     return display.mode == 6 ? float4(1) : float4(0, 0, 0, visibility);
 }
 
-#ifndef PROBE_RECONSTRUCT
 [shader("compute")]
 [numthreads(8,8,1)]
-void main(uint2 tap : SV_DispatchThreadID)
+void main(uint2 pixel : SV_DispatchThreadID)
 {
     uint2 extent = uint2(globalParams.fbWidth, globalParams.fbHeight);
-    uint2 size = extent;
-    if (aoMode == kProbeReducedGather)
-        ambient.GetDimensions(size.x, size.y);
-    if (any(tap >= size)) return;
-    uint2 pixel = aoMode == kProbeReducedGather ? RasterSamplePixel(tap, extent, size) : tap;
+    if (any(pixel >= extent)) return;
     float z = depth[pixel];
-    ambient[tap] = EvaluateProbePixel(pixel, extent, z, ProbeAmbientVisibility(pixel, extent, z));
-}
+    float2 irradiance;
+    ambient[pixel] = EvaluateProbePixel(pixel, extent, z, ProbeAmbientVisibility(pixel, extent, z), irradiance);
+#ifdef PROBE_REFLECTIONS
+    reflection[pixel] = irradiance;
 #endif
+}
 #endif

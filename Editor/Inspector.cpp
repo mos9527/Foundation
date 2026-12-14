@@ -76,24 +76,24 @@ namespace Editor
         struct Quality
         {
             // A zero resolution disables that effect. SSR and SSGI share their trace grid.
-            uint32_t shadows, ssr, ssgi, probes, localPeriod, diffuseSamples;
+            uint32_t shadows, ssr, ssgi, localPeriod, diffuseSamples;
             bool operator==(Quality const&) const = default;
         };
         struct Preset { const char* name; Quality quality; };
         static constexpr Preset presets[] = {
-            {"Basic",    {  0,   0,   0,  25, 0, 0}},
-            {"Low",      { 25,   0,   0,  25, 2, 0}},
-            {"Balanced", { 25,  50,   0,  25, 2, 0}},
-            {"High",     { 25,  50,  50,  25, 2, 2}},
-            {"Extreme",  { 50,  50,  50,  50, 2, 2}},
-            {"Ultra",    {100, 100, 100, 100, 0, 8}},
+            {"Basic",    {  0,   0,   0, 0, 0}},
+            {"Low",      { 25,   0,   0, 2, 0}},
+            {"Balanced", { 25,  50,   0, 2, 0}},
+            {"High",     { 25,  50,  50, 2, 2}},
+            {"Extreme",  { 50,  50,  50, 2, 2}},
+            {"Ultra",    {100, 100, 100, 0, 8}},
         };
         auto& cfg = view.config;
         const bool rt = cfg.viewFlags & shadows;
         const bool ssr = cfg.viewFlags & reflections;
         const bool ssgi = cfg.viewFlags & EnableRasterRTScreenIndirect;
         Quality active{rt ? cfg.rasterShadowScalePercent : 0, ssr ? cfg.rasterGIScalePercent : 0,
-                       ssgi ? cfg.rasterGIScalePercent : 0, cfg.rasterProbeScalePercent,
+                       ssgi ? cfg.rasterGIScalePercent : 0,
                        rt ? cfg.rasterLocalLightPeriod : 0, ssgi ? cfg.rasterIndirectSamples : 0};
         const Preset* current = nullptr;
         if (!cfg.probeExactVisibility && (!ssr || cfg.rasterReflectionStrength > 0) && (!ssgi || cfg.rasterIndirectStrength > 0))
@@ -110,7 +110,6 @@ namespace Editor
                     auto const& q = preset.quality;
                     cfg.viewFlags &= ~kRasterRTFeatures;
                     cfg.probeExactVisibility = false;
-                    cfg.rasterProbeScalePercent = q.probes;
                     if (q.shadows)
                     {
                         cfg.viewFlags |= shadows;
@@ -650,8 +649,6 @@ namespace Editor
                 if (sections.Show("Raster lighting", "shadows reflections indirect lighting quality presets probes render scale resolution GI screen traces"))
                 {
                     RasterLightingQuality(v);
-                    RenderScale(v, "Probe Resolution", v.pendingProbeScale, cfg.rasterProbeScalePercent);
-                    ImGui::SetItemTooltip("Per-axis resolution of baked probe lighting. Probe diagnostics use full resolution.");
                     if (!caps.raytracingInline)
                         ImGui::TextDisabled("Hardware ray queries unavailable");
                     else if (v.display == Display::RTDirect || v.display == Display::RTVisibility)

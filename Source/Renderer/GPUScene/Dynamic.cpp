@@ -173,9 +173,10 @@ void GPUScene::Details::UpdateDynamicTextureCPU(TextureHandle handle, FTexture c
             CHECK_MSG(subresource.size() <= UINT32_MAX, "Texture upload exceeds the virtual byte address range");
             uint32_t const srcOffset = AllocateDynamicStaging(static_cast<uint32_t>(subresource.size()), alignment);
             std::memcpy(mDynamicStaging.Mapped(srcOffset), subresource.data(), subresource.size());
+            auto src = mDynamicStaging.Resolve(srcOffset);
             mDynamicTextureUploads.push_back(
-                {texture, state.initialized,
-                 {.srcBufferOffset = srcOffset,
+                {texture, src.buffer, state.initialized,
+                 {.srcBufferOffset = static_cast<uint32_t>(src.offset),
                   .dstLayer = {.aspect = RHITextureAspectFlagBits::Color,
                                .mipLevel = mip,
                                .baseArrayLayer = layer,
@@ -271,11 +272,16 @@ void GPUScene::Details::UploadDynamicTexturesCPU(RHICommandList* cmd)
               "UploadDynamicTexturesCPU recorded while a dynamic update is still in progress "
               "(call EndDynamicUpdate before the upload pass)");
     CHECK(cmd);
-    if (mDynamicTextureUploads.empty())
+    CopyTextureUploads(cmd, mDynamicTextureUploads);
+}
+
+void GPUScene::Details::CopyTextureUploads(RHICommandList* cmd, Vector<DynamicTextureUpload>& uploads)
+{
+    if (uploads.empty())
         return;
 
     Vector<RHITexture*> transitioned(mAllocator);
-    for (DynamicTextureUpload const& upload : mDynamicTextureUploads)
+    for (DynamicTextureUpload const& upload : uploads)
     {
         if (std::find(transitioned.begin(), transitioned.end(), upload.texture) == transitioned.end())
         {
@@ -298,12 +304,9 @@ void GPUScene::Details::UploadDynamicTexturesCPU(RHICommandList* cmd)
             cmd->EndTransition();
         }
     }
-    for (DynamicTextureUpload const& upload : mDynamicTextureUploads)
+    for (DynamicTextureUpload const& upload : uploads)
     {
-        auto src = mDynamicStaging.Resolve(upload.region.srcBufferOffset);
-        auto region = upload.region;
-        region.srcBufferOffset = static_cast<uint32_t>(src.offset);
-        cmd->CopyBufferToImage(src.buffer, upload.texture, RHITextureLayout::TransferDst, {&region, 1});
+        cmd->CopyBufferToImage(upload.staging, upload.texture, RHITextureLayout::TransferDst, {&upload.region, 1});
     }
     for (RHITexture* texture : transitioned)
     {
@@ -321,7 +324,7 @@ void GPUScene::Details::UploadDynamicTexturesCPU(RHICommandList* cmd)
                  RHITextureAspectFlagBits::Color, 0, texture->mDesc.mipLevels, 0, texture->mDesc.arrayLayers)});
         cmd->EndTransition();
     }
-    mDynamicTextureUploads.clear();
+    uploads.clear();
 }
 
 void GPUScene::Details::BeginDynamicTextureGPU(RHICommandList* cmd, bool is3D, GPUScene::DynamicTextureGPUAccess access)

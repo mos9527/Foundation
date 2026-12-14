@@ -34,6 +34,12 @@ foreach(SlangFile IN LISTS SLANG_FILES)
     set(PathtracerDefines)
     set(ShaderIncludes)
     set(ShaderDefines)
+    if (ShaderName MATCHES "^ECSProbe(Lighting|Exact)$")
+        slangc_compile("Shader_${ShaderName}_Reflections"
+            SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_Reflections"
+            CAPABILITIES ${ShaderCapabilities} DEFINES PROBE_REFLECTIONS=1)
+        add_dependencies(Foundation_Shaders "Shader_${ShaderName}_Reflections")
+    endif()
     if (ShaderName STREQUAL "ECSRasterDirect")
         slangc_compile("Shader_${ShaderName}_BVH"
             SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_BVH"

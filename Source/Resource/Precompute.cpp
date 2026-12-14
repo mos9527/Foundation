@@ -1,5 +1,6 @@
 #include "Precompute.hpp"
 #include <Core/JobSystem.hpp>
+#include <Math/Quantize.hpp>
 #include <cmath>
 #include <numbers>
 // Vose
@@ -294,10 +295,15 @@ FTexture PrefilterEnvmapSpecular(const FTexture& source, JobSystem* jobs, Alloca
     }
 
     FTexture result(alloc);
-    result.Initialize(source.GetFormat(), source.GetDimension(), width, height, 1, numMips, 1);
+    // GGX always reads the full-precision pyramid. Quantize each output level only once.
+    result.Initialize(RHIResourceFormat::E5B9G9R9Ufloat, source.GetDimension(), width, height, 1, numMips, 1);
     result.bytes.resize(result.GetSize());
-    std::memcpy(result.GetSubresource(0, 0).data(), source.GetSubresource(0, 0).data(),
-                source.GetSubresourceSize(0, 0));
+    auto* sharp = reinterpret_cast<uint32_t*>(result.GetSubresource(0, 0).data());
+    EnvironmentRows(jobs, "EnvSharp", height, [&](size_t begin, size_t end)
+        {
+            for (size_t i = begin * width; i < end * width; ++i)
+                sharp[i] = quantizeRGB9E5(float3(mipPtrs[0][i]));
+        });
 
     for (uint32_t mip = 1; mip < numMips; ++mip)
     {
@@ -307,7 +313,7 @@ FTexture PrefilterEnvmapSpecular(const FTexture& source, JobSystem* jobs, Alloca
         const float a2 = std::pow(roughness, 4.0f);
         const uint32_t numSamples = roughness < 0.1f ? 32u : 64u;
         const float texelSolidAngle = (4.0f * kPi) / static_cast<float>(6u * mipWidth * mipHeight) * 2.0f;
-        float4* dst = reinterpret_cast<float4*>(result.GetSubresource(mip, 0).data());
+        auto* dst = reinterpret_cast<uint32_t*>(result.GetSubresource(mip, 0).data());
 
         EnvironmentRows(jobs, "EnvSpecular", mipHeight,
                         [&](size_t begin, size_t end)
@@ -363,7 +369,7 @@ FTexture PrefilterEnvmapSpecular(const FTexture& source, JobSystem* jobs, Alloca
                                             AccumulateSample(l, pdf);
                                         }
                                     }
-                                    dst[y * mipWidth + x] = weight > 0.0f ? filtered / weight : float4(0.0f);
+                                    dst[y * mipWidth + x] = weight > 0.f ? quantizeRGB9E5(float3(filtered) / weight) : 0u;
                                 }
                         });
     }

@@ -84,6 +84,7 @@ public struct UBO
     RENDERER_UBO_MEMBER uint32_t sheenLtcIndex RENDERER_UBO_DEFAULT(UINT32_MAX);
     RENDERER_UBO_MEMBER uint32_t blueNoiseIndex RENDERER_UBO_DEFAULT(UINT32_MAX);
     RENDERER_UBO_MEMBER uint32_t rasterCoverageFrame RENDERER_UBO_DEFAULT(0u);
+    RENDERER_UBO_MEMBER uint32_t rasterPackedHDR RENDERER_UBO_DEFAULT(0u);
 
     // Raster culling, lighting and fog preview
     RENDERER_UBO_MEMBER float lodThreshold RENDERER_UBO_DEFAULT(1e-3f);

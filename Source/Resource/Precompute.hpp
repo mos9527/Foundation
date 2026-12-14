@@ -49,6 +49,7 @@ struct PiecewiseConstant2D
     float PDF(float2 sample) const;
 };
 void PrefilterEnvmapSH9(const FTexture& source, Span<float3> sh9, JobSystem* jobs, Allocator* alloc);
+// RGBA32F panorama in, RGB9E5 sharp radiance and GGX mips out.
 FTexture PrefilterEnvmapSpecular(const FTexture& source, JobSystem* jobs, Allocator* alloc);
 float ReflectionRoughnessFromMip(uint32_t mip, uint32_t numMips);
 float ReflectionMipFromRoughness(float roughness, uint32_t numMips);

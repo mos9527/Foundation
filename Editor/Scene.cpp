@@ -1085,7 +1085,8 @@ namespace Editor
             return false;
         return !capture ||
             (capture->IsValid() && capture->GetViewDimension() == RHITextureDimension::E2D &&
-             capture->GetFormat() == RHIResourceFormat::R16G16B16A16SignedFloat &&
+             (capture->GetFormat() == RHIResourceFormat::E5B9G9R9Ufloat ||
+              capture->GetFormat() == RHIResourceFormat::R16G16B16A16SignedFloat) &&
              capture->GetWidth() == 2 * capture->GetHeight() && capture->GetNumMips() > 1);
     }
 

@@ -15,12 +15,15 @@ void BuildFogVolumePass(Renderer* renderer, RendererResources const& scene, Rend
     const auto scaledSize = [scale](uint32_t size) { return (size * scale + 99u) / 100u; };
     const RHIExtent2D traceExtent{scaledSize(input.extent.x), scaledSize(input.extent.y)};
     const bool scaled = traceExtent.x != input.extent.x || traceExtent.y != input.extent.y;
+    // The reduced signal carries transmittance in alpha until composition.
+    RHITextureViewDesc const signal{.format = RHIResourceFormat::R16G16B16A16SignedFloat,
+                                    .range = RHITextureSubresourceRange::Create()};
     ResourceHandle fogSignal = kInvalidHandle;
     if (scaled)
     {
         fogSignal = renderer->CreateResource("Volume scattering and transmittance",
             RHITextureDesc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage,
-                           .extent = {traceExtent.x, traceExtent.y, 1}, .format = input.aovFormat});
+                           .extent = {traceExtent.x, traceExtent.y, 1}, .format = signal.format});
     }
     constexpr auto stage = RHIPipelineStageBits::ComputeShader;
     RHITextureViewDesc color{.format = input.aovFormat, .range = RHITextureSubresourceRange::Create()};
@@ -65,7 +68,7 @@ void BuildFogVolumePass(Renderer* renderer, RendererResources const& scene, Rend
             r->BindTextureSampler(p, fogSampler, "fogSampler");
             r->BindDescriptorSetRead(p, "gTextures3D", scene.textures3D->GetDescriptorSetLayout());
             if (scaled)
-                r->BindTextureUAV(p, fogSignal, "fogSignal", stage, color);
+                r->BindTextureUAV(p, fogSignal, "fogSignal", stage, signal);
             else
                 bindComposite(p, r);
         },
@@ -85,7 +88,7 @@ void BuildFogVolumePass(Renderer* renderer, RendererResources const& scene, Rend
                 r->BindShader(p, RHIShaderStageBits::Compute, "main",
                               r->GetApplication()->ResolveRelativePathBase("Data/Shaders/ECSFogVolumeCompose.spv"));
                 bindView(p, r);
-                r->BindTextureSRV(p, fogSignal, "fogSignal", stage, color);
+                r->BindTextureSRV(p, fogSignal, "fogSignal", stage, signal);
                 bindComposite(p, r);
             },
             [=](PassHandle p, Renderer* r, RHICommandList* cmd)

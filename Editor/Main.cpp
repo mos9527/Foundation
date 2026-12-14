@@ -195,7 +195,7 @@ namespace Editor
         EndImageRender(viewCheckpoint != 0);
         auto& gpu = *scene->gpu;
         GraphFeatures features{gpu.HasDynamicGeometry(), gpu.HasDynamicTextures(), gpu.HasCurveGeometry(),
-                               !scene->volumes.empty(), gpu.GetProbeVolumeCount() != 0, gpu.GetReflectionProbeCount() != 0,
+                               !scene->volumes.empty(), gpu.GetProbeVolumeCount() != 0, gpu.HasNormalizedReflections(),
                                gpu.GetTLAS(), gpu.GetTexture2DPool()->GetStats().capacity,
                                gpu.GetTexture3DPool()->GetStats().capacity};
         bool rebuild = !prepare || features != graphFeatures;
@@ -402,7 +402,7 @@ namespace Editor
                 dirty = false;
             }
             scene->Commit();
-            if (graphFeatures.reflections != (scene->gpu->GetReflectionProbeCount() != 0))
+            if (graphFeatures.normalizedReflections != scene->gpu->HasNormalizedReflections())
                 ConfigureViews(true);
         }
         if (!loadingOnly && (changedPose || settleHistory))

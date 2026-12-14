@@ -1,4 +1,5 @@
 import ICommon;
+#include "RasterColor.h"
 
 Texture2D<float4> currentDiffuse;
 Texture2D<float4> currentSpecular;
@@ -22,7 +23,7 @@ void main(uint2 tid : SV_DispatchThreadID)
 
     float4 diffuse = currentDiffuse.Load(int3(tid, 0));
     float4 specular = currentSpecular.Load(int3(tid, 0));
-    if (pc.historyValid == 0u)
+    if (pc.historyWeight == 0)
     {
         outputDiffuse[tid] = float4(diffuse.rgb, 1.0f);
         outputSpecular[tid] = float4(specular.rgb, 1.0f);
@@ -54,10 +55,18 @@ void main(uint2 tid : SV_DispatchThreadID)
         previousSpecular.rgb = clamp(previousSpecular.rgb, specularMin, specularMax);
     }
 
-    float previousSamples = max(previousDiffuse.a, 1.0f);
-    float runningAverageWeight = previousSamples / (previousSamples + 1.0f);
-    float historyWeight = min(saturate(pc.historyWeight), runningAverageWeight);
-    float nextSamples = min(previousSamples + 1.0f, 1024.0f);
-    outputDiffuse[tid] = float4(lerp(diffuse.rgb, previousDiffuse.rgb, historyWeight), nextSamples);
-    outputSpecular[tid] = float4(lerp(specular.rgb, previousSpecular.rgb, historyWeight), nextSamples);
+    float3 d = lerp(diffuse.rgb, previousDiffuse.rgb, pc.historyWeight);
+    float3 s = lerp(specular.rgb, previousSpecular.rgb, pc.historyWeight);
+    if (pc.packedHDR)
+    {
+        // A deterministic store can discard every small temporal update. Vary
+        // the rounding threshold per pixel and frame without disturbing a fixed point.
+        uint state = (tid.x + width * tid.y + pc.frameIndex * 0x9e3779b9u) * 747796405u + 2891336453u;
+        uint hash = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+        uint offset = ((hash >> 22u) ^ hash) >> 14u;
+        d = QuantizePackedHDR(d, offset);
+        s = QuantizePackedHDR(s, offset);
+    }
+    outputDiffuse[tid] = float4(d, 1);
+    outputSpecular[tid] = float4(s, 1);
 }

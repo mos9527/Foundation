@@ -110,12 +110,12 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
     environment.params.y =
         (environment.flags & to_integer(GSLightFlagsBits::EnvironmentMap)) != 0u ? owner.mEnvMapAverageRadiance : 0.0f;
     // Job waits may service unrelated upload tasks. Finish CPU relighting before locking residency.
-    Vector<FProbeSH> resolved(mAllocator);
-    bool publish = PrepareProbes(tables, res, resolved);
+    ProbeAtlasPacking atlas(mAllocator);
+    bool publish = PrepareProbes(tables, res, atlas);
     std::lock_guard<Mutex> residencyLock(mUploadStateMutex);
     mUploadRetirement.BeginEpoch();
     if (publish)
-        CommitProbes(tables, res, resolved);
+        CommitProbes(tables, res, atlas);
     // Resolve instance resources and build the draw list for optional deformation motion.
     mInstanceHistoryHash = kFNV1a64OffsetBasis;
     mHistoryDraws.clear();
@@ -223,6 +223,8 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
         CHECK(std::abs(volume.anisotropy) < 1 && volume.frameBlend >= 0 && volume.frameBlend <= 1);
     }
     res.reflectionHash = FNV1a64(tables.reflectionProbes);
+    res.hasNormalizedReflections = std::ranges::any_of(tables.reflectionProbes,
+        [](GSReflectionProbe const& probe) { return probe.maximumGain > 0; });
     res.reflectionProbes =
         UploadTable(mReflectionProbeBuffer, tables.reflectionProbes, res.reflectionHash,
                     owner.mLastUpdateResult.reflectionProbes, owner.mLastUpdateResult.reflectionHash);

@@ -17,7 +17,7 @@ struct ColorTarget
 // Keep the renderer's working precision, including RGBA32F progressive output.
 template <typename Setup, typename Record>
 ColorTarget ColorPass(Renderer* renderer, StringView name, RHIExtent2D extent, RHITextureViewDesc view,
-                      const char* shader, Setup setup, Record record)
+                      const char* shader, Setup setup, Record record, Optional<uint32_t> specialization = {})
 {
     auto target = renderer->CreateResource(name, RHITextureDesc{
         .usage = RHITextureUsageBits::RenderTarget | RHITextureUsageBits::SampledImage,
@@ -25,7 +25,8 @@ ColorTarget ColorPass(Renderer* renderer, StringView name, RHIExtent2D extent, R
     RenderUtils::createPSFullscreenPassRTV(renderer, name, target, view, extent,
         [=](PassHandle p, Renderer* r)
         {
-            r->BindShader(p, RHIShaderStageBits::Fragment, "fragMain", r->GetApplication()->ResolveRelativePathBase(shader));
+            r->BindShader(p, RHIShaderStageBits::Fragment, "fragMain", r->GetApplication()->ResolveRelativePathBase(shader),
+                          specialization ? AsBytes(AsSpan(*specialization)) : Span<const char>{});
             setup(p, r);
         }, record);
     return {target, extent, view};
@@ -128,7 +129,7 @@ void BuildBloom(FeatureContext& ctx, void const* data)
             {
                 float2 params{first ? config->threshold : 0.f, first && split ? 1.f : 0.f};
                 r->CmdSetPushConstant(p, cmd, RHIShaderStageBits::Fragment, 0, params);
-            });
+            }, uint32_t(src.view.format == RHIResourceFormat::B10G11R11Ufloat));
     } while (last + 1 < levels.size() && (levels[last].extent.x > 1 || levels[last].extent.y > 1));
 
     using Address = RHIDeviceSampler::SamplerDesc::AddressMode;
@@ -167,7 +168,7 @@ ResourceHandle FeatureContext::SceneColor()
         {
             r->BindTextureSRV(p, diffuse, "diffuse", kFragment, target.view);
             r->BindTextureSRV(p, specular, "specular", kFragment, target.view);
-        }, FRecordDefault{}).texture;
+        }, FRecordDefault{}, uint32_t(target.view.format == RHIResourceFormat::B10G11R11Ufloat)).texture;
     return color;
 }
 

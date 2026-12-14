@@ -2,12 +2,6 @@
 #include "../Shaders/RasterParams.h"
 #include <algorithm>
 
-namespace
-{
-constexpr RHIResourceFormat kTAAFormat = RHIResourceFormat::R16G16B16A16SignedFloat;
-
-} // namespace
-
 void TAAFeatureCallback(RasterFeatureContext& ctx, void const* configPtr)
 {
     CHECK(configPtr);
@@ -21,16 +15,11 @@ void TAAFeatureCallback(RasterFeatureContext& ctx, void const* configPtr)
     uint32_t const w = ctx.extent.x;
     uint32_t const h = ctx.extent.y;
 
-    auto DiffuseHistory = renderer->CreateTemporalResource(
-        "TAA Diffuse History",
-        RHITextureDesc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage,
-                       .extent = {w, h, 1},
-                       .format = kTAAFormat});
-    auto SpecularHistory = renderer->CreateTemporalResource(
-        "TAA Specular History",
-        RHITextureDesc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage,
-                       .extent = {w, h, 1},
-                       .format = kTAAFormat});
+    RHITextureDesc desc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage |
+                                 RHITextureUsageBits::TransferSource,
+                        .extent = {w, h, 1}, .format = ctx.aovFormat};
+    auto DiffuseHistory = renderer->CreateTemporalResource("TAA Diffuse History", desc);
+    auto SpecularHistory = renderer->CreateTemporalResource("TAA Specular History", desc);
 
     renderer->CreatePass(
         "TAA Resolve", RHIDeviceQueueType::Compute, 0u,
@@ -38,7 +27,7 @@ void TAAFeatureCallback(RasterFeatureContext& ctx, void const* configPtr)
         {
             r->BindShader(self, RHIShaderStageBits::Compute, "main",
                           r->GetApplication()->ResolveRelativePathBase("Data/Shaders/ECSTAA.spv"));
-            RHITextureViewDesc const view{.format = kTAAFormat, .range = RHITextureSubresourceRange::Create()};
+            RHITextureViewDesc const view{.format = ctx.aovFormat, .range = RHITextureSubresourceRange::Create()};
             r->BindTextureSRV(self, ctx.diffuse, "currentDiffuse", RHIPipelineStageBits::ComputeShader, view);
             r->BindTextureSRV(self, ctx.specular, "currentSpecular", RHIPipelineStageBits::ComputeShader, view);
             r->BindTextureSRV(self, DiffuseHistory.Previous(), "historyDiffuse",
@@ -51,15 +40,20 @@ void TAAFeatureCallback(RasterFeatureContext& ctx, void const* configPtr)
                               view);
             r->BindPushConstant(self, RHIShaderStageBits::Compute, 0, sizeof(TAAPushConstants));
         },
-        [=](PassHandle self, Renderer* r, RHICommandList* cmd)
+        [=, resetFrame = uint64_t{}](PassHandle self, Renderer* r, RHICommandList* cmd) mutable
         {
-            bool const historyValid = ctx.globals->accumulatedFrames > 0u &&
-                r->IsPreviousValid(DiffuseHistory) && r->IsPreviousValid(SpecularHistory);
+            // This resolve accepts or rejects history for the entire view. Track its
+            // age once, including resource invalidations independent of camera cuts.
+            auto frame = r->GetFrame();
+            if (!ctx.globals->accumulatedFrames || !r->IsPreviousValid(DiffuseHistory) ||
+                !r->IsPreviousValid(SpecularHistory))
+                resetFrame = frame;
+            float age = float(std::min<uint64_t>(frame - resetFrame, ctx.globals->accumulatedFrames));
             TAAPushConstants const push{
-                .historyWeight = std::clamp(config->historyWeight, 0.0f, 0.99f),
-                .historyValid = historyValid ? 1u : 0u,
+                .historyWeight = std::min(std::clamp(config->historyWeight, 0.0f, 0.99f), age / (age + 1.0f)),
                 .neighborhoodClamp = config->neighborhoodClamp ? 1u : 0u,
-                .padding = 0u,
+                .frameIndex = uint32_t(frame),
+                .packedHDR = ctx.aovFormat == RHIResourceFormat::B10G11R11Ufloat,
             };
             r->CmdSetPipeline(self, cmd);
             r->CmdSetPushConstant(self, cmd, RHIShaderStageBits::Compute, 0, push);

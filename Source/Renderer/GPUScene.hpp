@@ -154,7 +154,8 @@ public:
     [[nodiscard]] Result Query(ProbeVolumeHandle handle) const;
     void Retire(ProbeVolumeHandle handle);
     [[nodiscard]] RHIBuffer* GetProbeVolumeBuffer() const;
-    [[nodiscard]] RHIBuffer* GetProbeBuffer() const;
+    [[nodiscard]] RHIBuffer* GetProbeAtlasData() const;
+    void UploadProbeAtlas(RHICommandList* cmd);
     [[nodiscard]] RHIBuffer* GetProbeSpatialBuffer() const;
     // Resolve a portable snapshot with the current committed lighting, suitable for static export.
     bool FreezeProbes(FProbeVolume& volume) const;
@@ -190,6 +191,7 @@ public:
         uint64_t reflectionHash{};
         GSOffsetCount probeVolumes;
         uint64_t probeHash{};
+        bool hasNormalizedReflections{};
         bool probeSunOutOfRange{}; // At least one field used a projected sun direction.
         bool probeSunUnavailable{}; // Sun transfer requires one valid directional light.
         GSOffsetCount previousPoses;
@@ -392,6 +394,7 @@ public:
     [[nodiscard]] RHIBuffer* GetVolumeBuffer() const;
     [[nodiscard]] RHIBuffer* GetReflectionProbeBuffer() const;
     [[nodiscard]] uint32_t GetReflectionProbeCount() const { return mLastUpdateResult.reflectionProbes.count; }
+    [[nodiscard]] bool HasNormalizedReflections() const { return mLastUpdateResult.hasNormalizedReflections; }
     [[nodiscard]] RHIBuffer* GetLightBuffer() const;
     [[nodiscard]] RHIBuffer* GetEmissiveClusterBuffer() const;
     [[nodiscard]] RHIBuffer* GetLightBVHNodeBuffer() const;

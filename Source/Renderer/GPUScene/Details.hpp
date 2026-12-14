@@ -117,6 +117,7 @@ struct GPUScene::Details
     struct DynamicTextureUpload
     {
         RHITexture* texture{nullptr};
+        RHIBuffer* staging{nullptr};
         bool initialized{false};
         RHICommandList::CopyImageRegion region{};
     };
@@ -167,12 +168,30 @@ struct GPUScene::Details
     Vector<ProbeVolumeHandle> mProbeHandles{mAllocator};
     uint32_t mProbeVersion{};
     UniquePtr<UploadGPUPagedBuffer<GSProbeVolume>> mProbeVolumes;
-    UniquePtr<UploadGPUPagedBuffer<FProbeSH>> mProbes;
+    // The atlas is shared by all active volumes. Its page table supplies scales and editor lookup indices.
+    UniquePtr<UploadGPUPagedBuffer<uint32_t>> mProbeAtlasData;
+    struct ProbeAtlasImages
+    {
+        uint32_t slots[7]{};
+        size_t checkpoint{};
+    };
+    ProbeAtlasImages mProbeAtlasImages;
+    Vector<ProbeAtlasImages> mRetiredProbeAtlases{mAllocator};
+    Vector<DynamicTextureUpload> mProbeAtlasUploads{mAllocator};
+    uint3 mProbeAtlasExtent{};
+    bool mProbeAtlasInitialized{};
+    void ResizeProbeAtlas(uint3 extent);
+    struct ProbeAtlasPacking
+    {
+        uint3 extent{};
+        Vector<uint32_t> planes, scales;
+        explicit ProbeAtlasPacking(Allocator* a) : planes(a), scales(a) {}
+    };
     UniquePtr<UploadGPUPagedBuffer<uint32_t>> mProbeSpatial;
     uint64_t mProbeLayoutHash{};
     Vector<GSProbeVolume> mProbeRows{mAllocator};
-    bool PrepareProbes(GPUSceneTables const& tables, UpdateResult& res, Vector<FProbeSH>& resolved);
-    void CommitProbes(GPUSceneTables const& tables, UpdateResult& res, Span<const FProbeSH> resolved);
+    bool PrepareProbes(GPUSceneTables const& tables, UpdateResult& res, ProbeAtlasPacking& atlas);
+    void CommitProbes(GPUSceneTables const& tables, UpdateResult& res, ProbeAtlasPacking const& atlas);
     UploadGPUPagedBuffer<GSEmissiveCluster> mEmissiveClusterBuffer;
     UploadGPUPagedBuffer<GSLightBVHNode> mLightBVHNodeBuffer;
     Vector<LightBVHRefitLevel> mLightBVHRefitLevels;
@@ -478,6 +497,7 @@ struct GPUScene::Details
     [[nodiscard]] uint32_t UpdateDynamicTextureGPU(TextureHandle handle, GPUScene::DynamicTextureGPUAccess access);
     void EndDynamicUpdate();
     void UploadDynamicGeometryCPU(RHICommandList* cmd);
+    void CopyTextureUploads(RHICommandList* cmd, Vector<DynamicTextureUpload>& uploads);
     void UploadDynamicTexturesCPU(RHICommandList* cmd);
     void BeginDynamicTextureGPU(RHICommandList* cmd, bool is3D, GPUScene::DynamicTextureGPUAccess access);
     void EndDynamicTextureGPU(RHICommandList* cmd, bool is3D, GPUScene::DynamicTextureGPUAccess access);

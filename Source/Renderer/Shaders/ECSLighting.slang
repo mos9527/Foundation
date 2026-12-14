@@ -11,6 +11,7 @@ import IAnalyticLight;
 import ISceneRay;
 import ITables;
 #include "RasterAmbient.h"
+#include "RasterColor.h"
 [[SpecializationConstant]] int flags;
 
 uniform UBO globalParams;
@@ -37,7 +38,7 @@ RWTexture2D<float4> environmentSpecularOutput;
 void StoreDiffuse(uint2 pixel, float3 diffuse)
 {
 #ifndef RASTER_SPECULAR_ONLY
-    diffuseOutput[pixel] = float4(diffuse, 1);
+    diffuseOutput[pixel] = float4(LimitRasterColor(diffuse, globalParams.rasterPackedHDR), 1);
 #endif
 }
 
@@ -118,7 +119,7 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
                            .SampleLevel(gLutSampler, EnvMapDirToUV(dir, azimuth), 0).xyz;
             envLight = Le * EnvLightTint();
         }
-        specularOutput[tid] = float4(envLight, 1.0f);
+        specularOutput[tid] = float4(LimitRasterColor(envLight, globalParams.rasterPackedHDR), 1.0f);
         return;
     }
 
@@ -191,11 +192,11 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
         }
 
 #ifdef RASTER_REFLECTIONS
-        environmentSpecularOutput[tid] = float4(environmentSpecular, 1.0f);
+        environmentSpecularOutput[tid] = float4(LimitRasterColor(environmentSpecular, globalParams.rasterPackedHDR), 1.0f);
 #endif
         Ld += emissive;
 
         StoreDiffuse(tid, Ld);
-        specularOutput[tid] = float4(Ls, 1.0f);
+        specularOutput[tid] = float4(LimitRasterColor(Ls, globalParams.rasterPackedHDR), 1.0f);
     }
 }

@@ -111,6 +111,7 @@ namespace Editor
     void CameraView::AddProbeGizmoPass(ResourceHandle target, RendererOutputs const& out, RendererResources const& res)
     {
         probeUploads.resize(graph->GetFrameSwaps());
+        auto probeSampler = graph->CreateSampler({});
         graph->CreatePass(
             "Probe gizmos", RHIDeviceQueueType::Graphics, 0,
             [=, this](PassHandle p, Renderer* g)
@@ -121,7 +122,10 @@ namespace Editor
                                   {.format = RHIResourceFormat::D32SignedFloat,
                                    .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)});
                 g->BindBufferStorageRead(p, res.probeVolumeBuffer, stage, "volumes");
-                g->BindBufferStorageRead(p, res.probeBuffer, stage, "probes");
+                g->BindBufferStorageRead(p, res.probeAtlasData, stage, "probes");
+                g->BindTextureSampler(p, probeSampler, "probeSampler");
+                g->BindBufferStorageRead(p, res.probeSpatial, stage, "spatial");
+                g->BindDescriptorSetRead(p, "gTextures3D", res.textures3D->GetDescriptorSetLayout());
                 g->BindBufferUniform(p, out.globalUBO, RHIPipelineStageBits::VertexShader | stage, "globalParams");
                 g->BindPushConstant(p, RHIShaderStageBits::Vertex | RHIShaderStageBits::Fragment, 0, sizeof(float4));
                 g->BindVertexInput(
@@ -138,11 +142,12 @@ namespace Editor
                 g->PassSetRasterizerFlags(p, {.cullMode = RHIPipelineState::PipelineStateDesc::Rasterizer::CullNone},
                                           {.depthTest = false, .depthWrite = false});
             },
-            [this](PassHandle p, Renderer* g, RHICommandList* cmd)
+            [this, pool = res.textures3D](PassHandle p, Renderer* g, RHICommandList* cmd)
             {
                 if (probeMarkers.empty())
                     return;
                 g->CmdSetPipeline(p, cmd);
+                g->CmdBindDescriptorSet(p, cmd, "gTextures3D", pool->GetDescriptorSet());
                 g->CmdSetPushConstant(p, cmd, RHIShaderStageBits::Vertex | RHIShaderStageBits::Fragment, 0,
                                       float4(displayExtent.x, displayExtent.y, probeRadius, float(probeRow)));
                 DrawGizmoQuads(p, g, cmd, probeMarkers, probeUploads);

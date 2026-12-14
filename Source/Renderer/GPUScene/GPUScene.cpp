@@ -11,7 +11,7 @@
 
 static constexpr size_t kGPUSceneBufferQueueCapacity = 256u;
 static constexpr size_t kMinDirectGeometryUploadHeapSize = 512ull * (1ull << 20);
-static constexpr uint32_t kGPUScenePersistentTexture3DBindings = 3u; // GGX IOR/Inv IOR + sheen LTC LUTs.
+static constexpr uint32_t kGPUScenePersistentTexture3DBindings = 3u + 7u; // GGX IOR/Inv IOR, sheen LTC and APV planes.
 static constexpr uint32_t kGPUSceneTextureBindingSlack = 8u;
 
 GPUScene::GPUScene(RHIDevice* device, JobSystem* jobs, Allocator* allocator, GPUSceneDesc const& desc,
@@ -392,7 +392,7 @@ void GPUScene::Details::DbgGetMemoryStatistics(Vector<MemoryStat>& outStats, Vec
     AddPages(mVolumeBuffer);
     AddPages(mReflectionProbeBuffer);
     if (mProbeVolumes) AddPages(*mProbeVolumes);
-    if (mProbes) AddPages(*mProbes);
+    if (mProbeAtlasData) AddPages(*mProbeAtlasData);
     if (mProbeSpatial) AddPages(*mProbeSpatial);
     AddPages(mEmissiveClusterBuffer);
     AddPages(mLightBVHNodeBuffer);
@@ -596,8 +596,18 @@ void GPUScene::Details::Reset()
     mProbeSlots.clear();
     mProbeHandles.clear();
     if (mProbeVolumes) mProbeVolumes->Reset();
-    if (mProbes) mProbes->Reset();
+    if (mProbeAtlasData) mProbeAtlasData->Reset();
     if (mProbeSpatial) mProbeSpatial->Reset();
+    if (mProbeAtlasExtent.x)
+        for (auto slot : mProbeAtlasImages.slots)
+            mTexture3DPool.Free(slot);
+    for (auto const& retired : mRetiredProbeAtlases)
+        for (auto slot : retired.slots)
+            mTexture3DPool.Free(slot);
+    mRetiredProbeAtlases.clear();
+    mProbeAtlasUploads.clear();
+    mProbeAtlasExtent = {};
+    mProbeAtlasInitialized = false;
     mProbeRows.clear();
     mProbeLayoutHash = 0;
     mEmissiveClusterBuffer.Reset();

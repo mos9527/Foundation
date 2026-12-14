@@ -1296,7 +1296,7 @@ namespace Editor
     bool ProjectLibrary::Environment(FTexture const& image, FEnvironmentLighting& out, JobSystem* workers,
                                      String* cacheError)
     {
-        auto path = products / (std::string(ImageKey(image).c_str()) + ".lighting");
+        auto path = products / (std::string(ImageKey(image).c_str()) + ".rgb9e5.lighting");
         auto transfer = [](auto& codec, FEnvironmentLighting& lighting)
         {
             codec(lighting.sh, lighting.averageRadiance);
@@ -1309,7 +1309,8 @@ namespace Editor
         {
             FEnvironmentLighting lighting;
             transfer(reader, lighting);
-            if (reader.Done() && lighting.marginal.IsValid() && lighting.conditional.IsValid() && lighting.specular.IsValid())
+            if (reader.Done() && lighting.marginal.IsValid() && lighting.conditional.IsValid() &&
+                lighting.specular.IsValid() && lighting.specular.GetFormat() == RHIResourceFormat::E5B9G9R9Ufloat)
                 return lighting;
             return {};
         }, [&](Writer& writer, String&)

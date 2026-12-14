@@ -75,6 +75,11 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
         return feature.callback == TAAFeatureCallback && feature.SupportsRenderer(RendererKind::Raster);
     });
     out = {};
+    // FSR's external surfaces require FP16, and world positions can be negative.
+    const bool packedHDR = renderer->GetDevice()->GetCapabilities().packedHDRStorage &&
+                           !cfg.temporalReconstruction && !(cfg.viewFlags & ViewFlagsBits::Position);
+    if (packedHDR)
+        out.aovFormat = RHIResourceFormat::B10G11R11Ufloat;
     if (sceneColor)
         *sceneColor = kInvalidHandle;
     RHIExtent2D renderExtent = cfg.renderExtent;
@@ -149,7 +154,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                                                    .size = sizeof(MeshletTaskDispatch)});
     }
 
-    const bool normalizeReflections = gpu.probeBuffer != kInvalidHandle && !cfg.probeDebug && gpu.scene->GetReflectionProbeCount();
+    const bool normalizeReflections = gpu.probeAtlasData != kInvalidHandle && !cfg.probeDebug && gpu.scene->HasNormalizedReflections();
     // NOTE: Lambda captures
     // NONE of the handle values outlive the renderer. Therefore, ALWAYS capture by value.
     renderer->CreatePass(
@@ -167,12 +172,13 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
             view.dbgViewFlags = cfg.viewFlags;
             view.reflectionNormalization = normalizeReflections;
             view.rasterCoverageFrame = temporalCoverage ? view.frameNumber : 0u;
+            view.rasterPackedHDR = packedHDR;
             gpu.scene->PrepareViewMotionHistory(view, lastSample);
             cmd->UpdateBuffer(ubo, 0, AsBytes(AsSpan(view)));
             if (hasMeshShaders)
                 cmd->FillBuffer(r->DerefResource(IndirectTaskCounter).Get<RHIBuffer*>(), 0u);
         });
-    bool disableRT = (cfg.viewFlags & kDisableRTBuildFlags) || (cfg.probeDebug && gpu.probeBuffer != kInvalidHandle);
+    bool disableRT = (cfg.viewFlags & kDisableRTBuildFlags) || (cfg.probeDebug && gpu.probeAtlasData != kInvalidHandle);
     bool const hasInlineRT = hasTLAS && renderer->GetDevice()->GetCapabilities().raytracingInline;
     bool useRTShadows = (cfg.viewFlags & ViewFlagsBits::EnableRasterRTShadows) && !disableRT && hasInlineRT;
     bool useScreenReflections = (cfg.viewFlags & ViewFlagsBits::EnableRasterRTScreenReflections) && !disableRT &&
@@ -739,7 +745,8 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
         }
         else
         {
-            // Before-lighting extensions can bind the writable RGBA16F diffuse target.
+            const auto aovFormat = out.aovFormat;
+            // Before-lighting extensions can bind the writable diffuse target.
             // Built-in GTAO only needs the G-buffer, so the RT base can use emissive directly.
             const bool useEmissive = useRTShadows && std::ranges::none_of(features, [](RasterFeature const& f)
             {
@@ -751,13 +758,13 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                 RHITextureDesc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage |
                                    RHITextureUsageBits::TransferSource | RHITextureUsageBits::RenderTarget,
                                .extent = {w, h, 1},
-                               .format = RHIResourceFormat::R16G16B16A16SignedFloat});
+                               .format = aovFormat});
             auto SpecularBuffer = renderer->CreateResource(
                 "Specular",
                 RHITextureDesc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage |
                                    RHITextureUsageBits::TransferSource | RHITextureUsageBits::RenderTarget,
                                .extent = {w, h, 1},
-                               .format = RHIResourceFormat::R16G16B16A16SignedFloat});
+                               .format = aovFormat});
             bool const useRelax = FOUNDATION_WITH_NRD && cfg.rasterDenoise && (useRTShadows || useScreenIndirect || useScreenReflections);
             const bool screenLighting = useScreenIndirect || useScreenReflections || useRTShadows;
             // With RT direct lighting, base specular contains only the environment term.
@@ -767,7 +774,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                 environmentSpecular = renderer->CreateResource(
                     "Raster Environment Specular",
                     RHITextureDesc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage,
-                                   .extent = {w, h, 1}, .format = RHIResourceFormat::R16G16B16A16SignedFloat});
+                                   .extent = {w, h, 1}, .format = aovFormat});
             using Address = RHIDeviceSampler::SamplerDesc::AddressMode;
             auto reflectionSampler = renderer->CreateSampler({.addressMode = {Address::Repeat, Address::ClampToEdge, Address::ClampToEdge}});
             auto LUTSampler = renderer->CreateSampler({.addressMode = {
@@ -798,9 +805,10 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                 .hizSampler = HIZSampler,
                 .diffuse = DiffuseBuffer,
                 .specular = SpecularBuffer,
+                .aovFormat = aovFormat,
             };
             // Probe sky visibility also feeds the base specular pass when RT direct is active.
-            bool exactProbes = gpu.probeBuffer != kInvalidHandle && cfg.probeExactVisibility && hasInlineRT;
+            bool exactProbes = gpu.probeAtlasData != kInvalidHandle && cfg.probeExactVisibility && hasInlineRT;
             if (useRTShadows || exactProbes)
                 BuildGPUSceneAccelerationStructureUpdatePass(renderer, gpu);
             RasterDirectSamples direct;
@@ -822,7 +830,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
             BuildRenderFeatures(effectCtx, RasterInjectionPoint::AfterGBuffer, features);
             BuildRenderFeatures(effectCtx, RasterInjectionPoint::BeforeLighting, features);
             bool hasAmbientOcclusion = effectCtx.ambientOcclusion != kInvalidHandle;
-            if (!hasAmbientOcclusion && gpu.probeBuffer == kInvalidHandle)
+            if (!hasAmbientOcclusion && gpu.probeAtlasData == kInvalidHandle)
             {
                 effectCtx.ambientOcclusion = renderer->CreateResource(
                     "Ambient Occlusion Neutral",
@@ -849,9 +857,9 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                         r->CmdDispatch(self, cmd, {cdata.w, cdata.h, 1});
                     });
             }
-            if (gpu.probeBuffer != kInvalidHandle)
+            if (gpu.probeAtlasData != kInvalidHandle)
             {
-                BuildProbeLighting(effectCtx, gpu, exactProbes);
+                BuildProbeLighting(effectCtx, gpu, exactProbes, normalizeReflections);
                 if (cfg.probeDebug)
                 {
                     out.debugOutput = effectCtx.ambientOcclusion;
@@ -874,7 +882,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                     if (separateEnvironment)
                         r->BindTextureUAV(self, environmentSpecular, "environmentSpecularOutput",
                                           RHIPipelineStageBits::ComputeShader,
-                                          {.format = RHIResourceFormat::R16G16B16A16SignedFloat,
+                                          {.format = aovFormat,
                                            .range = RHITextureSubresourceRange::Create()});
                     r->BindBufferUniform(self, GlobalUBO, RHIPipelineStageBits::ComputeShader, "globalParams");
                     r->BindTextureSRV(self, GBufferRT0, "RT0", RHIPipelineStageBits::ComputeShader,
@@ -897,7 +905,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                     BindReflectionProbes(effectCtx, self, r);
                     // Without probes the RT base pass never samples ambient. Reuse an existing
                     // binding as a placeholder so this branch can still overlap with GTAO.
-                    bool needAmbient = !useRTShadows || gpu.probeBuffer != kInvalidHandle;
+                    bool needAmbient = !useRTShadows || gpu.probeAtlasData != kInvalidHandle;
                     r->BindTextureSRV(
                         self, needAmbient ? effectCtx.ambientOcclusion : GBufferRT0, "ambientOcclusion",
                         RHIPipelineStageBits::ComputeShader,
@@ -906,10 +914,10 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                     r->BindDescriptorSetRead(self, "gTextures2D", gpu.textures2D->GetDescriptorSetLayout());
                     if (!useEmissive)
                         r->BindTextureUAV(self, DiffuseBuffer, "diffuseOutput", RHIPipelineStageBits::ComputeShader,
-                                          {.format = RHIResourceFormat::R16G16B16A16SignedFloat,
+                                          {.format = aovFormat,
                                            .range = RHITextureSubresourceRange::Create()});
                     r->BindTextureUAV(self, SpecularBuffer, "specularOutput", RHIPipelineStageBits::ComputeShader,
-                                      RHITextureViewDesc{.format = RHIResourceFormat::R16G16B16A16SignedFloat,
+                                      RHITextureViewDesc{.format = aovFormat,
                                                          .range = RHITextureSubresourceRange::Create()});
                 },
                 [=](PassHandle self, Renderer* r, RHICommandList* cmd)

@@ -2,6 +2,9 @@
 #include "Renderer.hpp"
 #include "RenderFeature.hpp"
 
+// Raw RT and screen-space signals store visibility or hit distance in alpha.
+inline constexpr auto kRasterSignalFormat = RHIResourceFormat::R16G16B16A16SignedFloat;
+
 inline RHIExtent2D RasterLightingExtent(RHIExtent2D extent, uint32_t percent)
 {
     percent = std::clamp(percent, 1u, 100u);
@@ -42,6 +45,7 @@ struct RasterFeatureContext
     ResourceHandle screenHiZ{kInvalidHandle};
     ResourceHandle diffuse{kInvalidHandle};
     ResourceHandle specular{kInvalidHandle};
+    RHIResourceFormat aovFormat{RHIResourceFormat::R16G16B16A16SignedFloat};
     ResourceHandle ambientOcclusion{kInvalidHandle};
     ResourceHandle reflectionIrradiance{kInvalidHandle};
     RHIResourceFormat ambientFormat{RHIResourceFormat::R16Unorm};

@@ -121,6 +121,8 @@ namespace Foundation::RHI {
         case A2R10G10B10Snorm: return vk::Format::eA2R10G10B10SnormPack32;
         case A2B10G10R10Unorm: return vk::Format::eA2B10G10R10UnormPack32;
         case A2B10G10R10Snorm: return vk::Format::eA2B10G10R10SnormPack32;
+        case E5B9G9R9Ufloat: return vk::Format::eE5B9G9R9UfloatPack32;
+        case R8G8B8A8Snorm: return vk::Format::eR8G8B8A8Snorm;
         case B10G11R11Ufloat: return vk::Format::eB10G11R11UfloatPack32;
         case R32SignedFloat: return vk::Format::eR32Sfloat;
         case R32G32SignedFloat: return vk::Format::eR32G32Sfloat;

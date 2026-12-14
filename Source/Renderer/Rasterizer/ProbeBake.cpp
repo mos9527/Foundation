@@ -1489,23 +1489,14 @@ bool ProbeBake::FinishReflection(FTexture& capture, Array<float, 9>& referenceSH
     }
     auto sharp = std::move(state->reflection);
     Cancel();
+    auto pixels = reinterpret_cast<float const*>(sharp.bytes.data());
+    for (size_t i = 0; i < sharp.bytes.size() / sizeof(float); ++i)
+        if (!std::isfinite(pixels[i])) { error = "Non-finite reflection radiance."; return false; }
     Array<float3, 9> sh{};
     PrefilterEnvmapSH9(sharp, sh, jobs, GLOBAL_ALLOC);
     for (size_t i = 0; i < sh.size(); ++i)
         referenceSH[i] = dot(sh[i], float3(.2126f, .7152f, .0722f));
-    auto filtered = PrefilterEnvmapSpecular(sharp, jobs, GLOBAL_ALLOC);
-    FTexture packed(GLOBAL_ALLOC);
-    packed.Initialize(RHIResourceFormat::R16G16B16A16SignedFloat, RHITextureDimension::E2D, filtered.GetWidth(),
-                      filtered.GetHeight(), 1, filtered.GetNumMips());
-    packed.bytes.resize(packed.GetSize());
-    auto src = reinterpret_cast<float const*>(filtered.bytes.data());
-    auto dst = reinterpret_cast<uint16_t*>(packed.bytes.data());
-    for (size_t i = 0; i < packed.bytes.size() / sizeof(uint16_t); ++i)
-    {
-        if (!std::isfinite(src[i])) { error = "Non-finite reflection radiance."; return false; }
-        dst[i] = packHalf1x16(clamp(src[i], 0.f, 65504.f));
-    }
-    capture = std::move(packed);
+    capture = PrefilterEnvmapSpecular(sharp, jobs, GLOBAL_ALLOC);
     return true;
 }
 

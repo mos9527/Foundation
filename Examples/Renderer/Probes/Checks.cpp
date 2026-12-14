@@ -2,6 +2,7 @@
 #define FOUNDATION_EXAMPLES_IMPLEMENTATION
 #include <Renderer/Rasterizer.hpp>
 #include <Renderer/Rasterizer/ProbeBake.hpp>
+#include <Renderer/Rasterizer/TAA.hpp>
 #if FOUNDATION_WITH_FSR
 #include <Renderer/FSR.hpp>
 #endif
@@ -12,18 +13,21 @@
 
 namespace ProbeExample
 {
-    struct ExpectedPixel { int x, y, value; };
+    struct ExpectedPixel { int x, y, value, channel{}; };
 
     // The camera looks straight at the cube's +Z face.
-    static void CheckSkyVisibility(ExampleVulkanContext& ctx, GPUScene& gpu, std::initializer_list<ExpectedPixel> samples)
+    static void CheckProbePixels(ExampleVulkanContext& ctx, GPUScene& gpu, std::initializer_list<ExpectedPixel> samples,
+                                 uint32_t mode = 6)
     {
         auto* r = ctx.renderer.get();
-        RendererConfig cfg{.viewFlags = {}, .probeDebug = 6, .renderExtent = {64, 64}};
+        RendererConfig cfg{.viewFlags = {}, .probeDebug = mode, .renderExtent = {64, 64}};
         RendererUBO ubo{};
         FExampleOrbitCamera camera{.radius = 2, .rot = quat(0, 0, 0, 1)};
         RendererOutputs out;
         r->BeginSetup();
         auto resources = CreateGPUSceneRendererResources(r, &gpu);
+        if (mode == 4)
+            BuildGPUSceneUpdatePass(r, resources);
         BuildRasterRenderGraph(r, &ubo, resources, cfg, out, {});
         auto image = Examples_BuildTonemappingPass(r, &ubo, out, false);
         auto readback = Examples_ReadbackRGBA8(r, image, cfg.renderExtent);
@@ -33,10 +37,71 @@ namespace ProbeExample
         Examples_NewFrame(r);
         r->WaitForFrame();
         auto* pixels = r->DerefResource(readback).Get<RHIBuffer*>()->Map<unsigned char>();
-        for (auto [x, y, expected] : samples)
-            CHECK(std::abs(int(pixels[4 * (y * 64 + x)]) - expected) <= 2);
-        CHECK(pixels[0] == 255);
+        for (auto [x, y, expected, channel] : samples)
+        {
+            int actual = pixels[4 * (y * 64 + x) + channel];
+            CHECK_MSG(std::abs(actual - expected) <= 2, "Probe pixel ({}, {}) channel {}: {} vs {}", x, y, channel,
+                      actual, expected);
+        }
+        if (mode == 6) CHECK(pixels[0] == 255);
         Examples_ResetRenderer(ctx);
+    }
+
+    static void CheckProbeAtlas(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
+    {
+        // The cube face is halfway between Z layers 3 and 4, inside the second
+        // coarse tile. Layer 3 is duplicated at the boundary of the two tiles.
+        FProbeVolume v;
+        v.grid = {{-1, -1, -3.5f}, {1, 1, 3.5f}, {2, 2, 7}};
+        v.probes.resize(v.grid.Size());
+        float3 l1(-.5f, .5f, 0), l2(.25f, -.25f, -.5f);
+        for (uint32_t i = 0; i < v.probes.size(); ++i)
+        {
+            auto& sh = v.probes[i];
+            for (int c = 0; c < 3; ++c)
+            {
+                sh.rgb[c] = packHalf1x16(i / 4 == 3 ? 1.f : 3.f);
+                sh.rgb[6 + c] = packHalf1x16(l1[c]); // Y(1,0)
+                sh.rgb[18 + c] = packHalf1x16(l2[c]); // Y(2,0)
+                if (i < 4) sh.rgb[3 + c] = packHalf1x16(32.f); // Different scale in tile zero.
+            }
+        }
+        auto check = [&](float3 light)
+        {
+            ProbeVolumeHandle h;
+            CHECK(gpu.Upload(v, h) == GPUScene::Result::Ready);
+            auto t = gpu.BeginScene(1, 1, 1, false, 0, 1);
+            t.probeVolumes[0] = h;
+            t.instances[0] = {.resourceIndex = box.index};
+            t.materials[0] = {.baseColorFactor = float4(1)};
+            t.lights[0] = {.flags = kGSLightTypeEnvironment, .power = 0};
+            gpu.EndScene(t);
+            auto code = [&](int c) { return int(std::round(255.f * std::pow(light[c] / (1.f + light[c]), 1.f / 2.2f))); };
+            CheckProbePixels(ctx, gpu, {{32, 32, code(0)}, {32, 32, code(1), 1}, {32, 32, code(2), 2}}, 4);
+            gpu.Retire(h);
+        };
+        check(float3(2 * .28209479f) + .48860251f * l1 + .63078313f * l2);
+
+        // A child brick in the central subcell replaces the coarse and parent
+        // coefficients. The other 26 subcells stay at the first refinement level.
+        v = {};
+        v.grid = {{-2, -2, -1.5f}, {2, 2, 2.5f}, {2, 2, 2}};
+        v.bakeOptions = 8;
+        v.probes.resize(9);
+        v.visibility.resize(9);
+        for (auto& vis : v.visibility)
+        {
+            vis.range = 16;
+            std::fill_n(vis.moments, 64, ~0u);
+        }
+        v.cells = {0};
+        v.children.resize(27, ~0u);
+        v.children[13] = 1;
+        v.bricks.resize(2);
+        std::fill_n(v.bricks[1].index, 64, 8u);
+        for (int c = 0; c < 3; ++c)
+            v.probes[8].rgb[c] = packHalf1x16(float(1 << c));
+        check(.28209479f * float3(1, 2, 4));
     }
 
     static void CheckLocalReflections(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
@@ -59,10 +124,12 @@ namespace ProbeExample
             CHECK_MSG(bake.Advance(gpu, error), "{}", error);
         CHECK_MSG(bake.FinishReflection(capture, sh, ctx.jobs.get(), error), "{}", error);
         CHECK(capture.GetWidth() == 32 && capture.GetHeight() == 16 && capture.GetNumMips() == 6);
-        auto sharp = reinterpret_cast<uint16_t const*>(capture.GetSubresource(0).data());
-        auto red = 4 * (8 * 32 + 8), green = 4 * (8 * 32 + 24);
-        CHECK(unpackHalf1x16(sharp[red]) > 3.9f && unpackHalf1x16(sharp[red + 1]) < .01f);
-        CHECK(unpackHalf1x16(sharp[green]) < .01f && unpackHalf1x16(sharp[green + 1]) > .99f);
+        CHECK(capture.GetFormat() == RHIResourceFormat::E5B9G9R9Ufloat && capture.GetBpp() == 32);
+        auto sharp = reinterpret_cast<uint32_t const*>(capture.GetSubresource(0).data());
+        auto red = unpackF3x9_E1x5(sharp[8 * 32 + 8]);
+        auto green = unpackF3x9_E1x5(sharp[8 * 32 + 24]);
+        CHECK(red.x > 3.9f && red.y < .01f);
+        CHECK(green.x < .01f && green.y > .99f);
         CHECK(sh[0] > 2 && std::ranges::all_of(sh, [](float x) { return std::isfinite(x); }));
 
         TextureHandle texture;
@@ -83,7 +150,7 @@ namespace ProbeExample
         CHECK(gpu.Upload(dark, field) == GPUScene::Result::Ready);
         float receiverX = 0;
         bool viewBack = false;
-        auto render = [&](bool local, bool apv, bool screen = false)
+        auto render = [&](bool local, bool apv, bool screen = false, bool exact = false)
         {
             auto t = gpu.BeginScene(1, 1, 1, false, 0, apv ? 1 : 0);
             t.instances[0] = {.transform = {receiverX, 0, 0}, .resourceIndex = box.index};
@@ -94,7 +161,9 @@ namespace ProbeExample
             if (apv)
                 t.probeVolumes[0] = field;
             gpu.EndScene(t);
+            CHECK(gpu.HasNormalizedReflections() == (local && probe.maximumGain > 0));
             RendererConfig cfg{.viewFlags = {}, .renderExtent = {64, 64}};
+            cfg.probeExactVisibility = exact;
             if (screen)
                 cfg.viewFlags |= ViewFlagsBits::EnableRasterRTScreenReflections;
             RendererUBO ubo{};
@@ -124,6 +193,8 @@ namespace ProbeExample
         int glossyMiss = render(true, false, true);
         CHECK_MSG(std::abs(glossyMiss - standalone) < 15, "Screen miss {} and base {}", glossyMiss, standalone);
         CHECK(render(true, true) < 4);
+        CHECK(render(true, true, true) < 4);
+        CHECK(render(true, true, false, true) < 4);
         receiverX = 1.75f; // The dark APV fades across the last metre of its lattice.
         int edge = render(true, true);
         CHECK_MSG(edge > 8 && edge < standalone, "APV edge {} and raw capture {}", edge, standalone);
@@ -158,6 +229,63 @@ namespace ProbeExample
         CHECK(render(true, true) < 4);
         gpu.Retire(field);
         gpu.Retire(Vector<GeometryHandle>(GLOBAL_ALLOC), Vector<TextureHandle>({texture}, GLOBAL_ALLOC));
+    }
+
+    static void CheckPackedTAA(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
+    {
+        if (!ctx.device->GetCapabilities().packedHDRStorage)
+            return;
+        auto setEmission = [&](float value)
+        {
+            auto t = gpu.BeginScene(1, 1, 1, false);
+            t.instances[0] = {.resourceIndex = box.index};
+            t.materials[0] = {.baseColorFactor = float4(1), .emissiveFactor = float3(value)};
+            t.lights[0] = {.flags = kGSLightTypeEnvironment, .power = 0};
+            gpu.EndScene(t);
+        };
+        setEmission(.25f);
+        auto* r = ctx.renderer.get();
+        RendererConfig cfg{.viewFlags = {}, .renderExtent = {64, 64}};
+        RendererUBO ubo{};
+        RendererOutputs out;
+        TAAConfig taa{.historyWeight = .99f, .neighborhoodClamp = false};
+        RasterFeature features[] = {TAAFeature(&taa)};
+        r->BeginSetup();
+        auto resources = CreateGPUSceneRendererResources(r, &gpu);
+        BuildRasterRenderGraph(r, &ubo, resources, cfg, out, features);
+        CHECK(out.aovFormat == RHIResourceFormat::B10G11R11Ufloat);
+        // Raw copy of one 32-bit texel per pixel.
+        auto readback = Examples_ReadbackRGBA8(r, out.diffuse, cfg.renderExtent);
+        r->EndSetup();
+        FExampleOrbitCamera camera{.radius = 1.f, .rot = quat(0, 0, 0, 1)};
+        auto draw = [&](uint32_t age)
+        {
+            gpu.UpdateUBO(ubo);
+            Examples_UpdateCameraUBO(ubo, r, camera, cfg);
+            ubo.accumulatedFrames = age;
+            Examples_NewFrame(r);
+            r->WaitForFrame();
+            auto pixels = r->DerefResource(readback).Get<RHIBuffer*>()->Map<uint32_t>();
+            double sum = 0;
+            for (int y = 16; y < 48; ++y)
+                for (int x = 16; x < 48; ++x)
+                    sum += glm::unpackF2x11_1x10(pixels[y * 64 + x]).z;
+            return sum / 1024;
+        };
+        CHECK(draw(0) == .25);
+        setEmission(.75f);
+        CHECK(draw(1) == .5);
+        CHECK(std::abs(draw(2) - 7.0 / 12) < .002);
+        // After a cut, a one-ULP change in blue must accumulate even when
+        // each individual update is smaller than the packed history step.
+        setEmission(1.f / 1024);
+        CHECK(draw(0) == 1.0 / 1024);
+        setEmission(33.f / 32768);
+        for (uint32_t age = 1; age < 32; ++age)
+            draw(age);
+        double steps = draw(32) * 32768 - 32;
+        CHECK_MSG(steps > .9 && steps <= 1, "Packed TAA advanced {} blue steps", steps);
+        Examples_ResetRenderer(ctx);
     }
 
     // Both fixtures and the floor stay in place. Only one fixture emits, and the
@@ -1316,7 +1444,9 @@ namespace ProbeExample
         }
         CHECK(withScene == beforeScene + sceneBytes);
         CheckMaterialStreaming(ctx, gpu, box);
+        CheckProbeAtlas(ctx, gpu, box);
         CheckLocalReflections(ctx, gpu, box);
+        CheckPackedTAA(ctx, gpu, box);
         FProbeVolume a;
         a.grid = {{-1, -1, -1}, {1, 1, 1}, {2, 2, 2}};
         a.probes.resize(8);
@@ -1391,7 +1521,7 @@ namespace ProbeExample
         blends[0] = 1;
         commit(true);
         // V(w) = .5 + .3*w.z becomes .7 at roughness one, or .85 halfway to the open field.
-        CheckSkyVisibility(ctx, gpu, {{32, 32, 217}, {42, 32, 217}});
+        CheckProbePixels(ctx, gpu, {{32, 32, 217}, {42, 32, 217}});
 #if FOUNDATION_WITH_FSR
         CheckFSRHistory(ctx, gpu);
 #endif
@@ -1406,7 +1536,7 @@ namespace ProbeExample
         CHECK(gpu.Upload(directional, handle) == GPUScene::Result::Ready);
         blends[0] = 0;
         commit(true);
-        CheckSkyVisibility(ctx, gpu, {{32, 32, 179}, {42, 32, 255}});
+        CheckProbePixels(ctx, gpu, {{32, 32, 179}, {42, 32, 255}});
         gpu.Retire(detail);
         detail = {};
         // Three refined bricks surround an unrefined quadrant at x=y=0. At z=.5
@@ -1433,7 +1563,7 @@ namespace ProbeExample
         gpu.Retire(handle);
         CHECK(gpu.Upload(corner, handle) == GPUScene::Result::Ready);
         commit(true);
-        CheckSkyVisibility(ctx, gpu, {{31, 31, 254}, {32, 31, 254}, {31, 32, 254}, {32, 32, 254}});
+        CheckProbePixels(ctx, gpu, {{31, 31, 254}, {32, 31, 254}, {31, 32, 254}, {32, 32, 254}});
 
         // With all quadrants refined, nearly blocked fine probes carry only a
         // small fraction of the signal. Their residual weight must not take over.
@@ -1443,12 +1573,12 @@ namespace ProbeExample
         gpu.Retire(handle);
         CHECK(gpu.Upload(corner, handle) == GPUScene::Result::Ready);
         commit(true);
-        CheckSkyVisibility(ctx, gpu, {{32, 32, 0}});
+        CheckProbePixels(ctx, gpu, {{32, 32, 0}});
         std::fill_n(corner.visibility.back().moments, 64, 0u);
         gpu.Retire(handle);
         CHECK(gpu.Upload(corner, handle) == GPUScene::Result::Ready);
         commit(true);
-        CheckSkyVisibility(ctx, gpu, {{32, 32, 254}});
+        CheckProbePixels(ctx, gpu, {{32, 32, 254}});
         // Once the base is also blocked, a usable lower-priority volume supplies the remainder.
         for (auto& vis : corner.visibility)
             std::fill_n(vis.moments, 64, 0u);
@@ -1458,7 +1588,7 @@ namespace ProbeExample
         CHECK(gpu.Upload(corner, handle) == GPUScene::Result::Ready);
         CHECK(gpu.Upload(closed, detail) == GPUScene::Result::Ready);
         commit(true);
-        CheckSkyVisibility(ctx, gpu, {{32, 32, 0}});
+        CheckProbePixels(ctx, gpu, {{32, 32, 0}});
         gpu.Retire(detail);
         detail = {};
         gpu.Retire(handle);

@@ -32,7 +32,7 @@ RendererResources CreateGPUSceneRendererResources(Renderer* renderer, GPUScene* 
     if (scene->GetProbeVolumeCount())
     {
         resources.probeVolumeBuffer = renderer->ImportResource("Probe Volumes", scene->GetProbeVolumeBuffer());
-        resources.probeBuffer = renderer->ImportResource("Probe SH", scene->GetProbeBuffer());
+        resources.probeAtlasData = renderer->ImportResource("Probe atlas data", scene->GetProbeAtlasData());
         resources.probeSpatial = renderer->ImportResource("Probe spatial data", scene->GetProbeSpatialBuffer());
     }
     if (scene->GetVolumeCount())
@@ -49,7 +49,8 @@ void BuildGPUSceneUpdatePass(Renderer* renderer, RendererResources& resources)
 {
     CHECK(renderer);
     CHECK(resources.scene);
-    if (resources.updatePassScheduled || (!resources.hasDynamicGeometry && !resources.hasDynamicTextures))
+    if (resources.updatePassScheduled || (!resources.hasDynamicGeometry && !resources.hasDynamicTextures &&
+                                          resources.probeAtlasData == kInvalidHandle))
         return;
     resources.updatePassScheduled = true;
     GPUScene* scene = resources.scene;
@@ -86,12 +87,13 @@ void BuildGPUSceneUpdatePass(Renderer* renderer, RendererResources& resources)
         "GPUScene Host Update", RHIDeviceQueueType::Graphics, 0u,
         [=](PassHandle self, Renderer* r)
         {
-            if (resources.hasDynamicTextures)
+            if (resources.hasDynamicTextures || resources.probeAtlasData != kInvalidHandle)
             {
                 r->MakePassUncullable(self);
                 // UploadDynamicTexturesCPU records the layout transitions. Readers of either
                 // bindless pool must run after those uploads, including on the first frame.
-                r->BindDescriptorSetWrite(self, resources.textures2D->GetDescriptorSetLayout());
+                if (resources.hasDynamicTextures)
+                    r->BindDescriptorSetWrite(self, resources.textures2D->GetDescriptorSetLayout());
                 r->BindDescriptorSetWrite(self, resources.textures3D->GetDescriptorSetLayout());
             }
             if (resources.dynamicStagingBuffer != kInvalidHandle)
@@ -105,6 +107,8 @@ void BuildGPUSceneUpdatePass(Renderer* renderer, RendererResources& resources)
                 scene->UploadDynamicGeometryCPU(cmd);
             if (resources.hasDynamicTextures)
                 scene->UploadDynamicTexturesCPU(cmd);
+            if (resources.probeAtlasData != kInvalidHandle)
+                scene->UploadProbeAtlas(cmd);
         });
 }
 

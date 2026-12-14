@@ -202,6 +202,7 @@ namespace Foundation::RHI
         bool raytracingInline;
         bool raytracingPipeline;
         bool timestampQueries;
+        bool packedHDRStorage; // B10G11R11 sampled, renderable and writable by unformatted storage shaders.
         bool integratedGPU;
         bool deviceLocalHostVisibleBuffers;
         // Direct GPU memory access thanks to either UMA or ReBAR

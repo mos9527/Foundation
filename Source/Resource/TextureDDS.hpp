@@ -474,6 +474,9 @@ inline void ddsSetFormat(DDS_HEADER& header, DDS_HEADER_DXT10& header10, uint32_
     case A2B10G10R10Unorm:
         header10.dxgiFormat = DXGI_FORMAT_R10G10B10A2_UNORM;
         break;
+    case E5B9G9R9Ufloat:
+        header10.dxgiFormat = DXGI_FORMAT_R9G9B9E5_SHAREDEXP;
+        break;
     case R16G16B16A16SignedFloat:
         header10.dxgiFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
         break;
