@@ -87,6 +87,8 @@ namespace Editor
         RHIDeviceScopedHandle<RHISwapchain> swapchain;
         Optional<bool> hdrPreference; // Follow the window until the user chooses an output.
         bool hdrAvailable{}, refreshDisplay{};
+        bool vsync{false};
+        RHISwapchainPresentMode vsyncOffMode{RHISwapchainPresentMode::Fifo};
         bool HDROutput() const { return swapchain->mDesc.colorSpace == RHIColorSpace::Hdr10St2084; }
         UniquePtr<Presenter> presenter;
         UniquePtr<Renderer> composite, prepare;

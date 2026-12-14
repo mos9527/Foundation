@@ -17,11 +17,20 @@ namespace Editor
         device->WaitIdle();
         if (!surface || refreshDisplay)
         {
-            // VulkanSurface caches the formats advertised by the current display.
+            // VulkanSurface caches the formats and present modes of the current display.
             composite.reset();
             swapchain.Reset();
             surface.Reset();
             surface = device->CreateSurface({.windowHandle = window});
+            using enum RHISwapchainPresentMode;
+            const auto modes = surface->GetSupportedPresentModes();
+            vsyncOffMode = Fifo;
+            for (auto mode : {Tearing, Mailbox})
+                if (std::ranges::find(modes, mode) != modes.end())
+                {
+                    vsyncOffMode = mode;
+                    break;
+                }
         }
         auto formats = surface->GetSupportedFormats();
         auto supported = [&](RHIColorSpace space, std::initializer_list<RHIResourceFormat> preferences)
@@ -46,16 +55,18 @@ namespace Editor
         const bool useHDR = hdrAvailable && hdrPreference.value_or(windowHDR);
         CHECK_MSG(useHDR || sdr, "No compatible SDR swapchain format");
         const auto selectedFormat = useHDR ? *hdr : *sdr;
-        // The UI pipeline specializes its fragment shader and attachment format at setup.
+        const auto presentMode = vsync ? RHISwapchainPresentMode::Fifo : vsyncOffMode;
+        // UI setup depends on the output format and the back buffer count, which can vary by present mode.
         if (swapchain && (swapchain->mDesc.colorSpace != selectedFormat.colorSpace ||
-                          swapchain->mDesc.format != selectedFormat.format))
+                          swapchain->mDesc.format != selectedFormat.format ||
+                          swapchain->mDesc.presentMode != presentMode))
             composite.reset();
         swapchain.Reset();
         swapchain = device->CreateSwapchain({.format = selectedFormat.format,
                                              .colorSpace = selectedFormat.colorSpace,
                                              .extents = {uint32_t(w), uint32_t(h)},
                                              .minBufferCount = 3,
-                                             .presentMode = RHISwapchainPresentMode::Fifo,
+                                             .presentMode = presentMode,
                                              .surface = surface});
         if (presenter)
             presenter->SetSwapchain(swapchain);
@@ -65,8 +76,8 @@ namespace Editor
             composite->SetSwapchain(swapchain);
         else
         {
-            LOG(Editor, LogInfo, "Display output: {} ({}, {}), window HDR: {}, HDR10 surface: {}",
-                useHDR ? "HDR10" : "SDR", selectedFormat.format, selectedFormat.colorSpace,
+            LOG(Editor, LogInfo, "Display output: {} ({}, {}), present mode: {}, window HDR: {}, HDR10 surface: {}",
+                useHDR ? "HDR10" : "SDR", selectedFormat.format, selectedFormat.colorSpace, presentMode,
                 knownHDR ? (windowHDR ? "enabled" : "disabled") : "unknown", hdr.has_value());
             RendererDesc desc{.asyncCompute = false, .threadCount = 0, .sharedPipelineCache = pipelineCache.get()};
             composite = ConstructUnique<Renderer>(GLOBAL_ALLOC, desc, device, swapchain, jobs.get(), GLOBAL_ALLOC);

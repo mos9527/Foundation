@@ -689,6 +689,22 @@ namespace Editor
                 if (ImGui::MenuItem("Render image", nullptr, false, CanRenderImage(ActiveView())))
                     StartImageRender(ActiveView());
                 ImGui::MenuItem("Diffuse probes...", nullptr, &showProbes, !game);
+                ImGui::Separator();
+                const bool canDisableVSync = vsyncOffMode != RHISwapchainPresentMode::Fifo;
+                if (ImGui::MenuItem("VSync", nullptr, vsync || !canDisableVSync, canDisableVSync))
+                {
+                    vsync = !vsync;
+                    resize = true;
+                }
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled))
+                {
+                    if (!canDisableVSync)
+                        ImGui::SetTooltip("This display only supports synchronized presentation.");
+                    else if (vsyncOffMode == RHISwapchainPresentMode::Mailbox)
+                        ImGui::SetTooltip("Disable to render ahead using Mailbox. Display updates stay synchronized.");
+                    else
+                        ImGui::SetTooltip("Sync Edit and Game to the display refresh rate. Disabling may cause tearing.");
+                }
                 ImGui::EndMenu();
             }
             if (ImGui::BeginMenu("Edit", !game))

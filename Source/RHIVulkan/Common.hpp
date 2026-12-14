@@ -1,6 +1,8 @@
 #pragma once
 #define VULKAN_HPP_NO_CONSTRUCTORS
 #define VULKAN_HPP_NO_EXCEPTIONS
+// Let acquire and present return OutOfDate to the swapchain rebuild path on window resize.
+#define VULKAN_HPP_HANDLE_ERROR_OUT_OF_DATE_AS_SUCCESS
 #ifndef VULKAN_HPP_ASSERT_ON_RESULT
 #define VULKAN_HPP_ASSERT_ON_RESULT(expr) CHECK(expr)
 #endif
