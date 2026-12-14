@@ -172,20 +172,25 @@ struct GPUScene::Details
     UniquePtr<UploadGPUPagedBuffer<uint32_t>> mProbeAtlasData;
     struct ProbeAtlasImages
     {
-        uint32_t slots[7]{};
+        uint32_t slots[11]{}; // Seven RGB SH planes, cell validity, optional three sky SH planes.
+        uint32_t count{};
+        Span<const uint32_t> Slots() const { return {slots, count}; }
         size_t checkpoint{};
     };
     ProbeAtlasImages mProbeAtlasImages;
     Vector<ProbeAtlasImages> mRetiredProbeAtlases{mAllocator};
-    Vector<DynamicTextureUpload> mProbeAtlasUploads{mAllocator};
+    Vector<DynamicTextureUpload> mProbeAtlasUploads{mAllocator}, mProbeStaticUploads{mAllocator};
     uint3 mProbeAtlasExtent{};
     bool mProbeAtlasInitialized{};
-    void ResizeProbeAtlas(uint3 extent);
+    void ResizeProbeAtlas(uint3 extent, bool sky);
     struct ProbeAtlasPacking
     {
         uint3 extent{};
         Vector<uint32_t> planes, scales;
-        explicit ProbeAtlasPacking(Allocator* a) : planes(a), scales(a) {}
+        Vector<uint8_t> validity;
+        Vector<uint16_t> sky;
+        bool hasSky{};
+        explicit ProbeAtlasPacking(Allocator* a) : planes(a), scales(a), validity(a), sky(a) {}
     };
     UniquePtr<UploadGPUPagedBuffer<uint32_t>> mProbeSpatial;
     uint64_t mProbeLayoutHash{};

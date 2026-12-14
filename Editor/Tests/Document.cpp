@@ -519,7 +519,7 @@ namespace
         probes->grid = {{-1, -1, -1}, {1, 1, 1}, {2, 2, 2}};
         probes->probes.resize(8);
         probes->probes[3].rgb[0] = 0x3800;
-        probes->visibility.resize(8);
+        probes->validity = {0xbfu};
         probes->cells.push_back(~0u);
         probes->sourceHash = scene.ProbeSourceHash(*probes);
         scene.probeRegions.resize(3);
@@ -640,7 +640,7 @@ namespace
         CHECK_MSG(LoadCookedScene(path.c_str(), loaded, error), "{}", error);
         CHECK(loaded.probeRegions.size() == 2 && loaded.probeRegions[0].field &&
               loaded.probeRegions[0].field->probes[3].rgb[0] == 0x3800 &&
-              loaded.probeRegions[0].field->visibility.size() == 8 && loaded.probeRegions[1].priority == 7 &&
+              loaded.probeRegions[0].field->validity[0] == 0xbfu && loaded.probeRegions[1].priority == 7 &&
               loaded.probeRegions[1].blend == .25f && loaded.probeRegions[1].name == "Detail" &&
               loaded.probeRegions[1].node == probeNode && loaded.ProbeGridMatches(loaded.probeRegions[1]));
         CHECK(history.Modified() && history.Step(false) == checkpoint &&

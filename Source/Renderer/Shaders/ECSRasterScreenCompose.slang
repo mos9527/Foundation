@@ -40,7 +40,7 @@ void main(uint2 pixel : SV_DispatchThreadID)
         float viewZ = -mul(globalParams.view, float4(p, 1)).z;
         bool usable = viewZ > 0 && viewZ < kPTDenoisingRange && dot(n, v) > 0;
         float3 albedo = ScreenDiffuseAlbedo(material, packed);
-        if (pc.directEnabled != 0)
+        if (pc.directEnabled != 0 && !globalParams.probeVolumes.count)
             diffuse += albedo * RasterDiffuseAmbient(pixel, n);
         float4 diff = 0, spec = 0;
 #ifdef RASTER_SCALED

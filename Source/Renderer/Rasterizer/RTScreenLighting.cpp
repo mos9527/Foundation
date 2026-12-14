@@ -141,9 +141,14 @@ void BuildRasterScreenLighting(RasterFeatureContext& ctx, ResourceHandle environ
     auto bindSurface = [=](PassHandle pass, Renderer* renderer, ResourceHandle baseDiffuse, ResourceHandle baseSpecular)
     {
         BindSurface(ctx, pass, renderer);
-        renderer->BindTextureSRV(
-            pass, ctx.ambientOcclusion, "ambientOcclusion", kCompute,
-            {.format = ctx.ambientFormat, .range = RHITextureSubresourceRange::Create()});
+        // A probe-lit base includes ambient even with deferred direct. Only SSGI/SSR read probeGI.
+        bool useAO = !ctx.gpu->GetProbeVolumeCount();
+        renderer->BindTextureSRV(pass, useAO ? ctx.ambientOcclusion : ctx.gbuffer0, "ambientOcclusion", kCompute,
+            {.format = useAO ? ctx.ambientFormat : RHIResourceFormat::R8G8B8A8Unorm,
+             .range = RHITextureSubresourceRange::Create()});
+        bool useGI = ctx.probeGI != kInvalidHandle;
+        renderer->BindTextureSRV(pass, useGI ? ctx.probeGI : ctx.instanceID, "probeGI", kCompute,
+                                 ProbeGIView(useGI ? uint32_t(diffuseEnabled) + uint32_t(specularEnabled) : 1u));
         // The grid merge reads resolved GI signals in place of the base lighting.
         auto const& baseView = baseSpecular == ctx.specular ? color : signal;
         auto diffuseView = baseView;
@@ -223,7 +228,7 @@ void BuildRasterScreenLighting(RasterFeatureContext& ctx, ResourceHandle environ
                 renderer->BindShader(pass, RHIShaderStageBits::Compute, "main",
                                      renderer->GetApplication()->ResolveRelativePathBase(shader), AsBytes(AsSpan(mode)));
                 bindSurface(pass, renderer, inputDiffuse, inputSpecular);
-                BindReflectionProbes(ctx, pass, renderer);
+                renderer->BindBufferStorageRead(pass, ctx.reflectionProbeBuffer, kCompute, "reflectionProbes");
                 renderer->BindTextureSRV(pass, hits, "hitPixels", kCompute, hitView);
                 BindScreenGeometry(ctx, pass, renderer);
                 if (writeGuides && reduced)

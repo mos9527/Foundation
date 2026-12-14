@@ -6,7 +6,7 @@
 #include <glm/gtc/packing.hpp>
 #include "Details.hpp"
 
-static_assert(sizeof(GSProbeVolume) == 204);
+static_assert(sizeof(GSProbeVolume) == 212);
 
 GPUScene::Result GPUScene::Upload(FProbeVolume const& source, ProbeVolumeHandle& handle)
 {
@@ -208,6 +208,39 @@ namespace
         return b;
     }
 
+    // Coarse tiles can end mid-brick. Leave padded cells and the uppermost texel of each axis empty.
+    void PackStaticTile(uint8_t* validity, uint16_t* sky, uint3 extent, uint32_t tile,
+                        FProbeVolume const& v, uint32_t localTile, FProbeBrick const& b)
+    {
+        const uint32_t stride = Product(extent);
+        uint3 origin = Unflatten(tile, extent / 4u) * 4u;
+        uint3 dims = CoarseTiles(v), cells(3);
+        if (localTile < Product(dims))
+            cells = min(cells, v.grid.counts - 1u - Unflatten(localTile, dims) * 3u);
+        for (uint32_t i = 0; i < 64; ++i)
+        {
+            uint3 p = Unflatten(i, uint3(4));
+            uint32_t texel = Linear(origin + p, extent);
+            if (all(lessThan(p, cells)))
+            {
+                uint32_t mask = 0;
+                for (uint32_t k = 0; k < 8; ++k)
+                {
+                    uint32_t index = b.index[Linear(p + Unflatten(k, uint3(2)), uint3(4))];
+                    if (v.ProbeValid(index)) mask |= 1u << k;
+                }
+                validity[texel] = uint8_t(mask);
+            }
+            if (!v.transfer.empty())
+            {
+                auto const& sh = v.transfer[b.index[i]].sky;
+                std::copy_n(sh, 4, sky + size_t(texel) * 4);
+                std::copy_n(sh + 4, 4, sky + (size_t(stride) + texel) * 4);
+                sky[size_t(stride) * 8 + texel] = sh[8];
+            }
+        }
+    }
+
     // Keep each band's scale constant over the interpolation footprint. Filtering
     // per-probe ratios and multiplying by interpolated L0 would bias the result.
     uint32_t PackTile(uint32_t* dst, uint3 extent, uint32_t tile, FProbeBrick const& b, FProbeSH const* sh)
@@ -293,6 +326,12 @@ bool GPUScene::Details::PrepareProbes(GPUSceneTables const& tables, UpdateResult
               "Probe atlas exceeds the upload address space");
     atlas.planes.resize(size_t(Product(atlas.extent)) * 7);
     atlas.scales.resize(tiles);
+    atlas.hasSky = dynamic;
+    if (layout != mProbeLayoutHash || tables.probeVolumes.size() != mProbeRows.size())
+    {
+        atlas.validity.resize(Product(atlas.extent), 0);
+        if (dynamic) atlas.sky.resize(size_t(Product(atlas.extent)) * 9, 0);
+    }
     Lighting lighting{};
     if (dynamic)
         lighting = PrepareLighting(tables.lights, owner.mEnvSHCoeffs, owner.HasEnvironmentMap());
@@ -312,7 +351,12 @@ bool GPUScene::Details::PrepareProbes(GPUSceneTables const& tables, UpdateResult
         auto pack = [&](size_t begin, size_t end)
         {
             for (uint32_t i = uint32_t(begin); i < end; ++i)
-                atlas.scales[base + i] = PackTile(atlas.planes.data(), atlas.extent, base + i, TileIndices(v, i), sh);
+            {
+                auto indices = TileIndices(v, i);
+                atlas.scales[base + i] = PackTile(atlas.planes.data(), atlas.extent, base + i, indices, sh);
+                if (!atlas.validity.empty())
+                    PackStaticTile(atlas.validity.data(), atlas.sky.data(), atlas.extent, base + i, v, i, indices);
+            }
         };
         if (mJobs && count >= 16)
             mJobs->Wait(mJobs->ParallelFor("Pack probe atlas", count, 8,
@@ -324,16 +368,17 @@ bool GPUScene::Details::PrepareProbes(GPUSceneTables const& tables, UpdateResult
     return true;
 }
 
-void GPUScene::Details::ResizeProbeAtlas(uint3 extent)
+void GPUScene::Details::ResizeProbeAtlas(uint3 extent, bool sky)
 {
     // Descriptors referenced by submitted views must survive layout changes.
     std::erase_if(mRetiredProbeAtlases, [&](ProbeAtlasImages const& a)
     {
         if (!mUploadRetirement.IsComplete(a.checkpoint)) return false;
-        for (auto slot : a.slots) mTexture3DPool.Free(slot);
+        for (auto slot : a.Slots()) mTexture3DPool.Free(slot);
         return true;
     });
-    if (extent == mProbeAtlasExtent) return;
+    uint32_t count = extent.x ? (sky ? 11u : 8u) : 0;
+    if (extent == mProbeAtlasExtent && count == mProbeAtlasImages.count) return;
     if (mProbeAtlasExtent.x)
     {
         mProbeAtlasImages.checkpoint = mUploadRetirement.Checkpoint();
@@ -341,12 +386,16 @@ void GPUScene::Details::ResizeProbeAtlas(uint3 extent)
     }
     mProbeAtlasInitialized = false;
     mProbeAtlasExtent = extent;
+    mProbeAtlasImages.count = count;
     if (!extent.x) return;
 
-    mTexture3DPool.Reserve(mTexture3DPool.GetStats().activeBindings + 7);
-    for (uint32_t i = 0; i < 7; ++i)
+    mTexture3DPool.Reserve(mTexture3DPool.GetStats().activeBindings + count);
+    for (uint32_t i = 0; i < count; ++i)
     {
         auto format = i ? RHIResourceFormat::R8G8B8A8Snorm : RHIResourceFormat::E5B9G9R9Ufloat;
+        if (i == 7) format = RHIResourceFormat::R8Uint;
+        if (i == 8 || i == 9) format = RHIResourceFormat::R16G16B16A16SignedFloat;
+        if (i == 10) format = RHIResourceFormat::R16SignedFloat;
         auto texture = mDevice->CreateTexture({
             .resource = {.userData = GPUScene::kTextureAllocationTag},
             .dimension = RHITextureDimension::E3D,
@@ -362,6 +411,7 @@ void GPUScene::Details::ResizeProbeAtlas(uint3 extent)
 void GPUScene::UploadProbeAtlas(RHICommandList* cmd)
 {
     if (mImpl->mProbeAtlasUploads.empty()) return;
+    mImpl->CopyTextureUploads(cmd, mImpl->mProbeStaticUploads);
     mImpl->CopyTextureUploads(cmd, mImpl->mProbeAtlasUploads);
     mImpl->mProbeAtlasInitialized = true;
 }
@@ -376,31 +426,45 @@ void GPUScene::Details::CommitProbes(GPUSceneTables const& tables, UpdateResult&
         mProbeAtlasData = ConstructUnique<UploadGPUPagedBuffer<uint32_t>>(
             mAllocator, mDevice, mAllocator, mUploadRetirement, 65536u, "Probe atlas data");
         mProbeSpatial = ConstructUnique<UploadGPUPagedBuffer<uint32_t>>(mAllocator, mDevice, mAllocator,
-                                                                        mUploadRetirement, 65536u, "Probe visibility");
+                                                                        mUploadRetirement, 65536u, "Probe spatial data");
     }
     uint32_t count = uint32_t(tables.probeVolumes.size());
     bool rebuild = layout != mProbeLayoutHash || count != mProbeRows.size();
     if (rebuild)
     {
         mProbeSpatial->BeginUpdate();
+        mProbeStaticUploads.clear();
         mProbeRows.resize(count);
         mProbeLayoutHash = layout;
     }
     // Multiple edits may arrive before a draw. Only the latest atlas needs uploading.
     mProbeAtlasUploads.clear();
-    ResizeProbeAtlas(atlas.extent);
+    ResizeProbeAtlas(atlas.extent, atlas.hasSky);
     mProbeAtlasData->BeginUpdate();
     uint32_t stride = Product(atlas.extent);
-    for (uint32_t plane = 0; plane < 7 && stride; ++plane)
+    auto stage = [&](uint32_t plane, const void* pixels, size_t bytes)
     {
-        auto [data, first] = mProbeAtlasData->AllocateMore(stride, 4);
-        std::memcpy(data, atlas.planes.data() + size_t(plane) * stride, stride * sizeof(uint32_t));
-        auto src = mProbeAtlasData->Resolve(first);
+        // Spatial pages and their pending copies survive a relight before the first draw.
+        bool fixed = plane >= 7;
+        auto& pages = fixed ? *mProbeSpatial : *mProbeAtlasData;
+        auto [data, first] = pages.AllocateMore(uint32_t(bytes / 4), 4);
+        std::memcpy(data, pixels, bytes);
+        auto src = pages.Resolve(first);
         CHECK(src.offset <= UINT32_MAX);
         auto texture = mTexture3DPool.GetResource(mProbeAtlasImages.slots[plane]);
-        mProbeAtlasUploads.push_back({texture, src.buffer, mProbeAtlasInitialized,
+        auto& uploads = fixed ? mProbeStaticUploads : mProbeAtlasUploads;
+        uploads.push_back({texture, src.buffer, mProbeAtlasInitialized,
             {.srcBufferOffset = uint32_t(src.offset), .dstLayer = {.aspect = RHITextureAspectFlagBits::Color},
              .extent = atlas.extent}});
+    };
+    for (uint32_t plane = 0; plane < 7 && stride; ++plane)
+        stage(plane, atlas.planes.data() + size_t(plane) * stride, size_t(stride) * 4);
+    if (!atlas.validity.empty()) stage(7, atlas.validity.data(), stride);
+    if (!atlas.sky.empty())
+    {
+        stage(8, atlas.sky.data(), size_t(stride) * 8);
+        stage(9, atlas.sky.data() + size_t(stride) * 4, size_t(stride) * 8);
+        stage(10, atlas.sky.data() + size_t(stride) * 8, size_t(stride) * 2);
     }
     auto [scales, scaleOffset] = mProbeAtlasData->AllocateMore(uint32_t(atlas.scales.size()));
     if (scales) std::memcpy(scales, atlas.scales.data(), atlas.scales.size() * sizeof(uint32_t));
@@ -428,7 +492,9 @@ void GPUScene::Details::CommitProbes(GPUSceneTables const& tables, UpdateResult&
                    .atlasBase = base, .atlasWidth = atlas.extent.x / 4u,
                    .atlasInvExtent = 1.f / float3(atlas.extent), .children = upload(v.children),
                    .cells = upload(v.cells), .bricks = upload(v.bricks),
-                   .visibility = upload(v.visibility), .skyVisibility = ~0u};
+                   .validity = mProbeAtlasImages.slots[7], .skyTextures = {~0u, ~0u, ~0u}};
+            if (!v.transfer.empty())
+                std::copy_n(mProbeAtlasImages.slots + 8, 3, row.skyTextures);
             std::copy_n(mProbeAtlasImages.slots, 7, row.atlasTextures);
             // A shared probe may have several copies. Any copy represents the same sphere.
             Vector<uint32_t> addresses(v.probes.size(), ~0u, mAllocator);
@@ -446,18 +512,6 @@ void GPUScene::Details::CommitProbes(GPUSceneTables const& tables, UpdateResult&
             {
                 row.axes[a] = g.axes[a];
                 row.dual[a] = float4(dual[a], 1.f / length(dual[a]));
-            }
-            // Sky visibility never changes when relighting. Keep the much larger bounce matrix on the CPU.
-            if (!v.transfer.empty())
-            {
-                auto [sky, first] = mProbeSpatial->AllocateMore(uint32_t(v.transfer.size()) * 5);
-                row.skyVisibility = first;
-                for (auto const& t : v.transfer)
-                {
-                    sky[4] = 0;
-                    std::memcpy(sky, t.sky, sizeof(t.sky));
-                    sky += 5;
-                }
             }
         }
         row.atlasScales = scaleOffset;

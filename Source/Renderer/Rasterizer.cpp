@@ -747,8 +747,9 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
         {
             const auto aovFormat = out.aovFormat;
             // Before-lighting extensions can bind the writable diffuse target.
-            // Built-in GTAO only needs the G-buffer, so the RT base can use emissive directly.
-            const bool useEmissive = useRTShadows && std::ranges::none_of(features, [](RasterFeature const& f)
+            // With probes, the RT base also writes diffuse GI. Only an emissive-only base can alias RT2.
+            const bool probeLighting = gpu.probeAtlasData != kInvalidHandle && !disableRT;
+            const bool useEmissive = useRTShadows && !probeLighting && std::ranges::none_of(features, [](RasterFeature const& f)
             {
                 return f.injectionPoint != RasterInjectionPoint::AfterLighting && f.callback &&
                        f.callback != GTAOFeatureCallback && f.SupportsRenderer(RendererKind::Raster);
@@ -857,26 +858,52 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                         r->CmdDispatch(self, cmd, {cdata.w, cdata.h, 1});
                     });
             }
-            if (gpu.probeAtlasData != kInvalidHandle)
+            if (gpu.probeAtlasData != kInvalidHandle && cfg.probeDebug)
             {
-                BuildProbeLighting(effectCtx, gpu, exactProbes, normalizeReflections);
-                if (cfg.probeDebug)
-                {
-                    out.debugOutput = effectCtx.ambientOcclusion;
-                    return;
-                }
+                out.debugOutput = BuildProbeDebug(effectCtx, gpu, exactProbes);
+                return;
             }
+            const uint32_t giLayers = probeLighting ? uint32_t(useScreenIndirect) + uint32_t(useScreenReflections) : 0;
+            if (giLayers)
+                effectCtx.probeGI = renderer->CreateResource("Screen probe GI",
+                    RHITextureDesc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage,
+                                   .extent = {w, h, 1}, .format = RHIResourceFormat::R32Uint, .arrayLayers = giLayers});
             renderer->CreatePass(
                 "Lighting", RHIDeviceQueueType::Graphics, 0u,
                 [=](PassHandle self, Renderer* r)
                 {
                     uint32_t lightingFlags = lightingViewFlags |
                         (hasAmbientOcclusion ? to_integer(ViewFlagsBits::EnableRasterAmbientOcclusion) : 0u);
-                    auto shader = useScreenReflections ? "Data/Shaders/ECSLighting_Reflections.spv" :
-                                                     "Data/Shaders/ECSLighting.spv";
-                    if (useRTShadows)
+                    String shader;
+                    if (probeLighting)
+                    {
+                        shader = Format("Data/Shaders/ECSLighting_Probes{}{}{}.spv", giLayers ? "GI" : "",
+                                        separateEnvironment ? "Reflections" : "", exactProbes ? "Exact" : "");
+                        lightingFlags = BindProbeAO(effectCtx, self, r) |
+                            (normalizeReflections ? kProbeNormalize : 0u) |
+                            (cfg.probeSpecularOcclusion ? kProbeSkyOcclusion : 0u) |
+                            (useRTShadows ? kProbeDeferredDirect : 0u) |
+                            (useScreenIndirect ? kProbeScreenDiffuse : 0u) |
+                            (useScreenReflections ? kProbeScreenSpecular : 0u);
+                        BindProbeField(r, self, gpu, LUTSampler, exactProbes);
+                        if (giLayers)
+                            r->BindTextureUAV(self, effectCtx.probeGI, "probeGI", RHIPipelineStageBits::ComputeShader,
+                                              ProbeGIView(giLayers));
+                    }
+                    else if (useRTShadows)
                         shader = useEmissive ? "Data/Shaders/ECSLighting_Specular.spv" :
                                                "Data/Shaders/ECSLighting_Base.spv";
+                    else
+                    {
+                        shader = useScreenReflections ? "Data/Shaders/ECSLighting_Reflections.spv" :
+                                                        "Data/Shaders/ECSLighting.spv";
+                        // Debug views bypass lighting even when the scene contains APV.
+                        bool useAO = effectCtx.ambientOcclusion != kInvalidHandle;
+                        r->BindTextureSRV(self, useAO ? effectCtx.ambientOcclusion : GBufferRT0,
+                                          "ambientOcclusion", RHIPipelineStageBits::ComputeShader,
+                                          {.format = useAO ? effectCtx.ambientFormat : RHIResourceFormat::R8G8B8A8Unorm,
+                                           .range = RHITextureSubresourceRange::Create()});
+                    }
                     r->BindShader(self, RHIShaderStageBits::Compute, "main",
                                   r->GetApplication()->ResolveRelativePathBase(shader), AsBytes(AsSpan(lightingFlags)));
                     if (separateEnvironment)
@@ -902,15 +929,8 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                     r->BindBufferStorageRead(self, LightBuffer, RHIPipelineStageBits::ComputeShader, "lights");
                     r->BindTextureSampler(self, LUTSampler, "gLutSampler");
                     r->BindTextureSampler(self, reflectionSampler, "reflectionSampler");
-                    BindReflectionProbes(effectCtx, self, r);
-                    // Without probes the RT base pass never samples ambient. Reuse an existing
-                    // binding as a placeholder so this branch can still overlap with GTAO.
-                    bool needAmbient = !useRTShadows || gpu.probeAtlasData != kInvalidHandle;
-                    r->BindTextureSRV(
-                        self, needAmbient ? effectCtx.ambientOcclusion : GBufferRT0, "ambientOcclusion",
-                        RHIPipelineStageBits::ComputeShader,
-                        {.format = needAmbient ? effectCtx.ambientFormat : RHIResourceFormat::R8G8B8A8Unorm,
-                         .range = RHITextureSubresourceRange::Create()});
+                    r->BindBufferStorageRead(self, effectCtx.reflectionProbeBuffer, RHIPipelineStageBits::ComputeShader,
+                                             "reflectionProbes");
                     r->BindDescriptorSetRead(self, "gTextures2D", gpu.textures2D->GetDescriptorSetLayout());
                     if (!useEmissive)
                         r->BindTextureUAV(self, DiffuseBuffer, "diffuseOutput", RHIPipelineStageBits::ComputeShader,
@@ -922,7 +942,10 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                 },
                 [=](PassHandle self, Renderer* r, RHICommandList* cmd)
                 {
-                    r->CmdSetPipeline(self, cmd);
+                    if (probeLighting)
+                        CmdSetProbePipeline(r, self, cmd, gpu);
+                    else
+                        r->CmdSetPipeline(self, cmd);
                     r->CmdBindDescriptorSet(self, cmd, "gTextures2D", gpu.textures2D->GetDescriptorSet());
                     r->CmdDispatch(self, cmd, {w, h, 1});
                 });

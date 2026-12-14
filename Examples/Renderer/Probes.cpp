@@ -67,8 +67,11 @@ String Rooms::PrepareProbes(ExampleVulkanContext& ctx, argh::parser const& args,
         // Center the baked arc at noon, then preview at the requested sun angle.
         Commit(settings.sunHalfArc ? 0.f : angle);
         String error;
-        if (!BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, settings, volume, error))
+        FProbeDebug diagnostics;
+        if (!BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, settings, volume, error, &diagnostics))
             return error.empty() ? String("Probe bake failed.") : error;
+        relocated = std::count_if(diagnostics.relocations.begin(), diagnostics.relocations.end(),
+                                  [](float3 p) { return p != float3(0); });
     }
     seconds = double(SDL_GetTicksNS() - started) * 1e-9;
 

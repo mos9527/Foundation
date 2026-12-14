@@ -63,8 +63,11 @@ float4 ResolveGlossy(uint2 tap, uint2 pixel, float3 p, float3 n, float3 v, float
     float3 direction, throughput;
     if (!SampleGlossy(pixel, n, v, roughness, F0, direction, throughput))
         return float4(0, 0, 0, kScreenRadianceMax);
-    float3 incoming = ScreenEnvironmentRadiance(environmentSampler, direction) * ScreenSkyVisibility(pixel);
-    incoming = LocalReflection(pixel, p, direction, reflect(-v, n), roughness, true, environmentSampler, incoming);
+    float2 live;
+    float sky;
+    ScreenReflection(pixel, pc.diffuseEnabled, live, sky);
+    float3 incoming = ScreenEnvironmentRadiance(environmentSampler, direction) * sky;
+    incoming = LocalReflection(live, p, direction, reflect(-v, n), roughness, true, environmentSampler, incoming);
     if (!useHit)
         return float4(incoming * throughput, kScreenRadianceMax);
     uint2 hit;

@@ -40,12 +40,6 @@ struct FProbeBrick
 {
     uint32_t index[64]{};
 };
-struct FProbeVisibility
-{
-    float3 offset{};
-    float range{}; // Zero marks an invalid location. Moments are normalized by range.
-    uint32_t moments[64]{}; // 8x8 octahedral, two UNORM16 moments per texel.
-};
 struct FProbeTransfer
 {
     uint16_t sky[9]{}; // Scalar L2 visibility, before cosine convolution.
@@ -57,12 +51,17 @@ struct FProbeSun
 };
 struct FProbeVolume
 {
+    static constexpr uint32_t FormatVersion = 6;
     FProbeGrid grid{};
     AssetArray<FProbeSH> probes{GLOBAL_ALLOC};
     AssetArray<uint32_t> cells{GLOBAL_ALLOC}; // X fastest, ~0u means coarse.
     AssetArray<uint32_t> children{GLOBAL_ALLOC}; // Optional, 27 child indices per first-level brick.
     AssetArray<FProbeBrick> bricks{GLOBAL_ALLOC};
-    AssetArray<FProbeVisibility> visibility{GLOBAL_ALLOC};
+    AssetArray<uint32_t> validity{GLOBAL_ALLOC}; // One bit per unique probe. Uniform fields omit the array.
+    [[nodiscard]] bool ProbeValid(uint32_t id) const
+    {
+        return validity.empty() || (validity[id / 32] & (1u << (id % 32))) != 0;
+    }
     AssetArray<FProbeTransfer> transfer{GLOBAL_ALLOC};
     AssetArray<FProbeSun> sun{GLOBAL_ALLOC};
     float3 sunCenter{}, sunTangent{};

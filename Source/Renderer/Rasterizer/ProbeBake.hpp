@@ -25,9 +25,11 @@ struct FProbeDebug
         uint32_t hits{};
     };
     Vector<Probe> probes{GLOBAL_ALLOC};
+    Vector<float3> relocations{GLOBAL_ALLOC};
     Vector<Surface> surfaces{GLOBAL_ALLOC};
     Vector<float> probeRSE{GLOBAL_ALLOC}; // Optional pilot estimate, indexed like probes.
     Vector<uint32_t> convergedPerTile{GLOBAL_ALLOC}; // Last complete per-probe checkpoint, for the progress grid.
+    uint32_t leafCells{}, disagreeingCells{}, uncoveredCells{};
     float targetGatherRSE{};
     uint32_t gatherTotal{}, gatherConverged{}, gatherLimited{};
     float invCellSize{};
@@ -133,4 +135,4 @@ private:
 };
 
 bool BakeProbeVolume(RHIApplicationHandle<RHIDevice> device, PipelineCache& cache, JobSystem* jobs, GPUScene& scene,
-                     ProbeBakeSettings const& settings, FProbeVolume& result, String& error);
+                     ProbeBakeSettings const& settings, FProbeVolume& result, String& error, FProbeDebug* debug = nullptr);

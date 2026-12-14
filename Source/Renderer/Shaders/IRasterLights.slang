@@ -1,4 +1,13 @@
+#ifdef RASTER_PROBES
+// Smaller workgroups reduce register pressure in the combined APV shader.
+// Skip reduction for up to three analytic lights plus the environment.
+// The full-list loop applies the same per-pixel energy cutoff as the tiled path.
+static const uint kTileWidth = 8;
+bool UseLightTiles() { return globalParams.lights.count > 4; }
+#else
 static const uint kTileWidth = 16;
+bool UseLightTiles() { return true; }
+#endif
 static const uint kTileThreadCount = kTileWidth * kTileWidth;
 static const uint kTileLightCapacity = 256;
 static const float kMinLightDistanceSquared = 1e-8f;
@@ -165,7 +174,9 @@ DirectLighting EvaluateDirect(uint2 tid, float3 p, float3 normalWS, float3 v,
 
     BasicPBRBSDF bsdf = BasicPBRBSDF(baseColor, metallic, roughness, 0.0f, diffuseOnly);
 
-    bool useFullLightList = tileLightOverflow != 0u;
+    bool useFullLightList = true;
+    if (UseLightTiles())
+        useFullLightList = tileLightOverflow != 0u;
     uint lightCount = useFullLightList ? globalParams.lights.count : min(tileLightCount, kTileLightCapacity);
 #if RASTER_RT_SHADOWS
     PCG rng = PCG(tid, globalParams.frameNumber, 2u);

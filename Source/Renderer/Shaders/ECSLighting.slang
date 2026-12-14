@@ -12,7 +12,12 @@ import ISceneRay;
 import ITables;
 #include "RasterAmbient.h"
 #include "RasterColor.h"
+#ifdef RASTER_PROBES
+// Debug views have their own pipelines. This variant specializes the APV options instead.
+static const uint flags = 0;
+#else
 [[SpecializationConstant]] int flags;
+#endif
 
 uniform UBO globalParams;
 ByteAddressBuffer lights;
@@ -23,7 +28,18 @@ Texture2D<float4> RT2;
 RWTexture2D<float4> diffuseOutput;
 #endif
 Texture2D<float> depth;
-Texture2D<float4> ambientOcclusion;
+#ifdef RASTER_PROBES
+#include "ProbeLighting.h"
+static const bool kDeferredDirect = (probeOptions & kProbeDeferredDirect) != 0;
+#ifdef RASTER_PROBE_GI
+RWTexture2DArray<uint> probeGI;
+#endif
+#else
+static const bool kDeferredDirect = false;
+#ifndef RASTER_BASE_ONLY
+Texture2D<float> ambientOcclusion;
+#endif
+#endif
 RWTexture2D<float4> specularOutput;
 #ifndef RASTER_BASE_ONLY
 #define RASTER_RT_SHADOWS 0
@@ -84,7 +100,9 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
                                      uint32_t(ViewFlagsBits.TextureLOD) | uint32_t(ViewFlagsBits.Normal) |
                                      uint32_t(ViewFlagsBits.Position);
     bool showLightTiles = (flags & uint32_t(ViewFlagsBits.LightTiles)) != 0;
-    if (showLightTiles || (flags & bypassLightingFlags) == 0)
+    // Slot zero is the environment. An environment-only view has no analytic lights to bin.
+    bool evaluateDirect = !kDeferredDirect && globalParams.lights.count > 1u;
+    if (showLightTiles || (evaluateDirect && UseLightTiles() && (flags & bypassLightingFlags) == 0))
         CullLights(groupIndex, hasSurface, p);
     if (!validPixel) return;
     if (showLightTiles) {
@@ -149,26 +167,37 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
         float3 Ld = 0;
         float3 Ls = 0;
 
-        float4 ambient = 0;
-        bool hasProbes = globalParams.probeVolumes.count != 0;
+        float3 R = reflect(-v, normalWS);
+        float2 live = 0;
+        float skyVisibility = 1;
         bool diffuseOnly = (globalParams.dbgMaterialFlags & uint32_t(MaterialFlagsBits.DbgDiffuseOnly)) != 0u;
-#ifndef RASTER_BASE_ONLY
-        DirectLighting light = EvaluateDirect(tid, p, normalWS, v, baseColor, metallic, roughness, diffuseOnly);
-        Ld = light.diffuse;
-        Ls = light.specular;
+#ifdef RASTER_PROBES
+        float aoValue = ProbeAmbientVisibility(tid, uint2(globalParams.fbWidth, globalParams.fbHeight), ndcDepth);
+        float4 local = EvaluateProbeSurface(p, normalWS, R, color0, metallic, aoValue, live);
+        skyVisibility = 1 + min(local.a, 0);
 #endif
         float3 envTint = EnvLightTint();
         bool envHasEnvMap = globalParams.hasEnvMap != 0u &&
             GSLightHasFlag(GSLoad<GSLight>(lights, globalParams.lights.offset), uint32_t(GSLightFlagsBits.EnvironmentMap));
 #ifndef RASTER_BASE_ONLY
-        // With deferred RT, composition applies current GTAO to the diffuse environment.
-        float3 diffuseAlbedo = baseColor * (1.0f - metallic);
-        ambient = ambientOcclusion.Load(uint3(tid, 0));
-        float3 sky = envHasEnvMap ? SHIrradiance(globalParams.envSHCoeffs, normalWS, EnvLightAzimuth()) * envTint : envTint;
-        Ld += diffuseAlbedo * RasterAmbientDiffuse(ambient, sky, hasProbes);
+        float3 sky = envTint;
+#ifdef RASTER_PROBES
+        if (local.a > 0 && envHasEnvMap)
+            sky *= SHIrradiance(globalParams.envSHCoeffs, normalWS, EnvLightAzimuth());
+        float3 ambient = local.rgb + max(local.a, 0) * sky;
+#ifdef RASTER_PROBE_GI
+        bool writeDiffuse = (probeOptions & kProbeScreenDiffuse) != 0;
+        if (writeDiffuse)
+            probeGI[uint3(tid, 0)] = PackScreenDiffuse(ambient);
+        if (probeOptions & kProbeScreenSpecular)
+            probeGI[uint3(tid, uint(writeDiffuse))] = PackScreenReflection(live, skyVisibility);
+#endif
 #else
-        if (hasProbes)
-            ambient = ambientOcclusion.Load(uint3(tid, 0));
+        if (envHasEnvMap)
+            sky *= SHIrradiance(globalParams.envSHCoeffs, normalWS, EnvLightAzimuth());
+        float3 ambient = ambientOcclusion.Load(uint3(tid, 0)) * sky;
+#endif
+        Ld += baseColor * (1.0f - metallic) * ambient;
 #endif
         float3 environmentSpecular = 0;
         if (!diffuseOnly) {
@@ -176,7 +205,6 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
             float3 F0 = lerp(float3(F0FromIor(1.5f)), baseColor, metallic);
             float2 lutE = SampleGGXLutE(globalParams.ggxLutEIndex, NoV, roughness);
             float3 F = F0 * lutE.x + (1.0f - F0) * lutE.y;
-            float3 R = reflect(-v, normalWS);
             if (envHasEnvMap) {
                 float mip = ReflectionMipFromRoughness(roughness, globalParams.envMapPrefilteredMips);
                 float azimuth = EnvLightAzimuth();
@@ -186,13 +214,21 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
             } else
                 environmentSpecular = envTint;
             // Composition subtracts this same attenuated term when replacing it with a glossy trace.
-            environmentSpecular *= RasterSkyVisibility(ambient);
-            environmentSpecular = LocalReflection(tid, p, R, R, roughness, false, reflectionSampler, environmentSpecular) * F;
+            environmentSpecular *= skyVisibility;
+            environmentSpecular = LocalReflection(live, p, R, R, roughness, false, reflectionSampler, environmentSpecular) * F;
             Ls += environmentSpecular;
         }
 
 #ifdef RASTER_REFLECTIONS
         environmentSpecularOutput[tid] = float4(LimitRasterColor(environmentSpecular, globalParams.rasterPackedHDR), 1.0f);
+#endif
+#ifndef RASTER_BASE_ONLY
+        if (evaluateDirect)
+        {
+            DirectLighting light = EvaluateDirect(tid, p, normalWS, v, baseColor, metallic, roughness, diffuseOnly);
+            Ld += light.diffuse;
+            Ls += light.specular;
+        }
 #endif
         Ld += emissive;
 

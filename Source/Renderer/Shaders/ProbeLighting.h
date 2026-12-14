@@ -1,0 +1,372 @@
+#pragma once
+#include "ProbeSH.h"
+
+ByteAddressBuffer volumes;
+ByteAddressBuffer spatial;
+#ifdef PROBE_METRICS
+ByteAddressBuffer measurements;
+struct ProbeDisplay { uint mode; uint row; uint count; float scale; };
+[[vk::push_constant]] ProbeDisplay display;
+#elif defined(RASTER_PROBES)
+[[SpecializationConstant]] uint probeOptions;
+static const bool kNormalizeReflections = (probeOptions & kProbeNormalize) != 0;
+#else
+struct ProbeDisplay { uint mode; };
+[[vk::push_constant]] ProbeDisplay display;
+static const bool kNormalizeReflections = false;
+#endif
+
+uint ProbeMode()
+{
+#ifdef RASTER_PROBES
+    return 0;
+#else
+    return display.mode;
+#endif
+}
+
+#ifndef PROBE_METRICS
+bool ProbeOcclusion()
+{
+#ifdef RASTER_PROBES
+    return (probeOptions & kProbeSkyOcclusion) != 0;
+#else
+    return display.mode == 6;
+#endif
+}
+#endif
+
+#ifdef PROBE_EXACT
+RaytracingAccelerationStructure probeTLAS;
+#endif
+
+uint Word(uint i) { return GSLoad<uint>(spatial, i); }
+uint Linear(uint3 p, uint3 n) { return p.x+n.x*(p.y+n.y*p.z); }
+
+float3 ProbeGridPosition(GSProbeVolume v, float3 world)
+{
+    float3 d = world - v.origin;
+    return float3(dot(v.dual[0].xyz,d),dot(v.dual[1].xyz,d),dot(v.dual[2].xyz,d));
+}
+
+// This is the same resident 3D descriptor pool as gTextures3D, with an integer view for mask loads.
+Texture3D<uint> probeMasks[];
+
+#ifdef PROBE_EXACT
+bool VisibleCorner(float3 origin, float3 p)
+{
+    float3 ray = p - origin;
+    float dist = length(ray);
+    if (dist < 1e-5f) return true;
+    RayDesc r;
+    r.Origin = origin;
+    r.Direction = ray / dist;
+    r.TMin = 1e-6f;
+    r.TMax = dist;
+    RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
+    q.TraceRayInline(probeTLAS, RAY_FLAG_NONE, uint(GSRayMask::Mesh), r);
+    while(q.Proceed()) {}
+    return q.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
+}
+#endif
+
+// Project the isotropic GGX environment prefilter (N=V=R) onto the L1 and L2
+// zonal bands. Rational fits to E[P_l(NoL)] for GGX half vectors weighted
+// by max(NoL,0), alpha = r^2. Max absolute band error < .001 on [0,1].
+// The DC band stays unchanged, so a fully open sky stays open at any roughness.
+float2 SkyBandWeights(float r)
+{
+    return 1 - r*r*r * (float2(1.51518, 4.08219) - r * float2(.59918, 1.63077)) /
+        (1 + r * (float2(-1.16858, -1.43967) + r * float2(2.91770, 3.71057)));
+}
+
+struct ProbeBasis { float diffuse[9]; float mirror[9]; float2 skyBands; };
+struct Field { float4 lighting; float3 reflected; float total; float valid; };
+
+#ifndef PROBE_METRICS
+void AddProbeLight(inout Field result, GSProbeVolume v, uint tile, float3 local, float weight, ProbeBasis basis)
+{
+    ProbeSH sh = SampleProbeSH(v, tile, local);
+    result.lighting.rgb += EvaluateProbeSH(sh, basis.diffuse) * weight;
+    if (kNormalizeReflections)
+        result.reflected += EvaluateProbeSH(sh, basis.mirror) * weight;
+    if (ProbeOcclusion() && v.skyTextures[0] != ~0u)
+    {
+        float3 uvw = ProbeUVW(v, tile, local);
+        float4 a = gTextures3D[NonUniformResourceIndex(v.skyTextures[0])].SampleLevel(probeSampler, uvw, 0);
+        float4 b = gTextures3D[NonUniformResourceIndex(v.skyTextures[1])].SampleLevel(probeSampler, uvw, 0);
+        float c = gTextures3D[NonUniformResourceIndex(v.skyTextures[2])].SampleLevel(probeSampler, uvw, 0).x;
+        float l1 = 0, l2 = c * basis.mirror[8];
+        [unroll] for (uint j = 1; j < 4; ++j) l1 += a[j] * basis.mirror[j];
+        [unroll] for (uint k = 0; k < 4; ++k) l2 += b[k] * basis.mirror[k+4];
+        float sky = a.x * basis.mirror[0] + dot(float2(l1, l2), basis.skyBands);
+        result.lighting.a += (1 - sky) * weight;
+    }
+}
+#endif
+
+// Trilinear centroid of the valid corners. Zero support hands the sample to its parent.
+float WarpProbeUVW(uint mask, inout float3 f)
+{
+    if (mask == 255) return 1;
+    if (!mask) return 0;
+    // The four components are the YZ corners in X-major mask order.
+    uint4 pairs = mask.xxxx >> uint4(0,2,4,6);
+    float4 yz = float4(1-f.y, f.y, 1-f.y, f.y) * float4(1-f.z, 1-f.z, f.z, f.z);
+    float4 high = float4((pairs >> 1) & 1) * (yz * f.x);
+    float4 row = float4(pairs & 1) * (yz * (1-f.x)) + high;
+    float total = dot(row, float4(1));
+    if (total < 1e-6) return 0;
+    f = saturate(float3(dot(high, float4(1)), row.y + row.w, row.z + row.w) / total);
+    return total;
+}
+
+Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, float3 n,
+                    uint3 cell, float3 f, uint brick, float3 subOrigin, float scale, ProbeBasis basis)
+{
+    bool fine = brick != ~0u;
+    float3 sub = f * 3;
+    uint3 base = min(uint3(sub), uint3(2));
+    if (fine) f = sub - float3(base);
+    uint3 coarse = (size + 1) / 3;
+    uint tile = volume.atlasBase + (fine ? coarse.x * coarse.y * coarse.z + brick : Linear(cell / 3, coarse));
+    uint3 local = fine ? base : cell % 3;
+    uint3 origin = ProbeTileOrigin(volume, tile);
+    uint mask = probeMasks[NonUniformResourceIndex(volume.validity)].Load(int4(origin + local, 0));
+    Field result = {};
+#if !defined(PROBE_METRICS) && !defined(PROBE_EXACT)
+    result.total = WarpProbeUVW(mask, f);
+    if (!result.total) return result;
+    AddProbeLight(result, volume, tile, float3(local) + f, 1, basis);
+    if (ProbeMode() == 2) result.valid = countbits(mask) / 8.0;
+#else
+    // Only diagnostics need individual probes. Live ray queries use nominal lattice locations.
+    for (uint i = 0; i < 8; ++i)
+    {
+        if (!(mask & (1u << i))) continue;
+        uint3 corner = uint3(i,i>>1,i>>2)&1;
+        float3 weights = lerp(1-f,f,float3(corner));
+        float weight = weights.x*weights.y*weights.z;
+        if (weight <= 0) continue;
+        result.valid += weight;
+#ifdef PROBE_METRICS
+        uint index = fine ? Word(volume.bricks + brick*64 + Linear(base+corner,uint3(4))) : Linear(cell+corner,size);
+        if (index >= display.count) continue;
+        float metric;
+        if (ProbeMode() == 0)
+            metric = asfloat(measurements.Load(index * 4)) / display.scale;
+        else
+        {
+            uint4 record = measurements.Load4(index * 16);
+            if (!record.x) continue;
+            metric = ProbeMode() == 7 ? float(record.x) / display.scale : asfloat(record[ProbeMode() - 7]);
+        }
+        if (metric < 0) continue;
+        result.lighting.x += metric * weight;
+#else
+        float3 q = float3(cell) + (fine ? subOrigin + float3(base+corner)/scale : float3(corner));
+        float3 pos = (q + .5) * step;
+        float3 target = volume.origin + pos.x*volume.axes[0] + pos.y*volume.axes[1] + pos.z*volume.axes[2];
+        if (!VisibleCorner(target, p)) continue;
+        AddProbeLight(result, volume, tile, float3(local + corner), weight, basis);
+#endif
+        result.total += weight;
+    }
+    if (result.total < 1e-6) return (Field)0;
+    result.lighting /= result.total;
+    result.reflected /= result.total;
+#endif
+    result.lighting.rgb = max(result.lighting.rgb,0);
+    result.lighting.a = saturate(result.lighting.a);
+    result.reflected = max(result.reflected,0);
+    return result;
+}
+
+// Distance to the nearest unrefined cell, in fine intervals. Include cells
+// touching an edge or corner so both sides of a shared face get the same fade.
+float BrickBlend(GSProbeVolume v, uint3 dims, uint3 cell, float3 f, bool nested)
+{
+    float3 faceDistance = 3 * min(f, 1 - f);
+    int3 direction = select(f < .5, int3(-1), int3(1));
+    int3 bounds = int3(nested ? 3 * dims : dims);
+    float nearestSq = 1;
+    [unroll] for (uint i = 1; i < 8; ++i)
+    {
+        int3 axes = int3(i, i >> 1, i >> 2) & 1;
+        float3 d = float3(axes) * faceDistance;
+        float distanceSq = dot(d, d);
+        int3 q = int3(cell) + axes * direction;
+        if (distanceSq >= nearestSq || any(q < 0) || any(q >= bounds)) continue;
+        uint3 p = uint3(q);
+        uint brick = Word(v.cells + Linear(nested ? p / 3 : p, dims));
+        if (nested && brick != ~0u)
+            brick = Word(v.children + brick * 27 + Linear(p % 3, uint3(3)));
+        if (brick == ~0u) nearestSq = distanceSq;
+    }
+    return smoothstep(0, 1, sqrt(nearestSq));
+}
+
+float AddLevel(inout Field result, Field level, float fraction)
+{
+    if (!level.total) return 0;
+    result.lighting += fraction * level.lighting;
+    result.reflected += fraction * level.reflected;
+    result.total += fraction * level.total;
+    result.valid += fraction * level.valid;
+    return fraction;
+}
+
+Field SampleVolume(GSProbeVolume volume, float3 gridPosition, float3 p, float3 n, ProbeBasis basis, out float support)
+{
+    uint3 size = uint3(volume.nx,volume.ny,volume.nz);
+    float3 step = volume.extent/float3(size);
+    // Use the same bias across brick boundaries, bounded by the finest spacing.
+    if (volume.cells != ~0u)
+    {
+        float3 spacing = step * float3(volume.dual[0].w,volume.dual[1].w,volume.dual[2].w);
+        float divisor = volume.children != ~0u ? 9 : (volume.bricks != ~0u ? 3 : 1);
+        p += n * (.065 * min(spacing.x, min(spacing.y, spacing.z)) / divisor);
+        gridPosition = ProbeGridPosition(volume,p);
+    }
+    float3 x = clamp(gridPosition/step-.5,0,float3(size-1));
+    uint3 cell = min(uint3(x),size-2);
+    float3 f = x-float3(cell);
+    uint brick = ~0u;
+    uint3 dims = size-1;
+    if (volume.cells != ~0u) brick = Word(volume.cells+Linear(cell,dims));
+    Field s = {};
+    uint child = ~0u;
+    support = 0;
+    if (brick != ~0u)
+    {
+        float fineWeight = BrickBlend(volume,dims,cell,f,false);
+        if (volume.children != ~0u)
+        {
+            uint3 sub = min(uint3(3*f),uint3(2));
+            child = Word(volume.children + brick*27 + Linear(sub,uint3(3)));
+            if (child != ~0u && fineWeight > 0)
+            {
+                float3 local = 3*f-float3(sub);
+                float weight = fineWeight * BrickBlend(volume,dims,cell*3+sub,local,true);
+                Field detail = SampleLevelSH(volume,size,step,p,n,cell,local,child,float3(sub)/3,9,basis);
+                support = AddLevel(s,detail,weight);
+                fineWeight -= support;
+            }
+        }
+        if (fineWeight > 0)
+        {
+            Field fine = SampleLevelSH(volume,size,step,p,n,cell,f,brick,0,3,basis);
+            support += AddLevel(s,fine,fineWeight);
+        }
+    }
+    float remaining = 1 - support;
+    if (remaining > 0)
+    {
+        Field coarse = SampleLevelSH(volume,size,step,p,n,cell,f,~0u,0,1,basis);
+        support += AddLevel(s,coarse,remaining);
+    }
+    if (ProbeMode()==1 && child!=~0u) s.lighting = float4(.18,1,.52,0);
+    else if (ProbeMode()==1) s.lighting = (brick==~0u ? float4(.1,.4,.95,0) : float4(1,.56,.12,0)) *
+        (.7+.3*float((cell.x+cell.y+cell.z)&1));
+    else if (ProbeMode()==2) s.lighting = float4(1-s.valid,s.valid,.05,0);
+    else if (ProbeMode()==3) s.lighting = float4(1-saturate(s.total),saturate(s.total),.05,0);
+    return s;
+}
+
+#ifndef PROBE_METRICS
+#ifdef RASTER_PROBES
+import IGTAOUpsample;
+Texture2D<float> ao;
+
+float ProbeAmbientVisibility(uint2 pixel, uint2 extent, float z)
+{
+    uint aoMode = probeOptions & kProbeAOMask;
+    if (aoMode == kProbeAOFull)
+        return ao[pixel];
+    if (aoMode == kProbeAOHalf)
+    {
+        // Match the R16_UNORM rounding of the standalone upsample.
+        return round(UpsampleGTAO(ao, depth, pixel, extent, z) * 65535.0f) / 65535.0f;
+    }
+    return 1;
+}
+#endif
+
+// Restore the feathered light in proportion to the coverage still missing
+// from lower priorities. Local lighting already includes support.
+struct VolumeBlend { float4 lighting; float4 edgeRemainder; float remaining; };
+
+void BlendVolume(inout VolumeBlend blend, float4 local, float support, float weight)
+{
+    support = saturate(support);
+    blend.edgeRemainder = (1-support) * blend.edgeRemainder + blend.remaining * (1-weight) * local;
+    blend.lighting += blend.remaining * weight * local;
+    blend.remaining *= 1-weight*support;
+}
+
+// Positive alpha selects the uncovered sky, negative alpha attenuates sky reflections.
+float4 EvaluateProbeSurface(float3 p, float3 n, float3 mirrorDirection, float4 material,
+                            float metallic, float visibility, out float2 irradiance)
+{
+    irradiance = 0;
+    ProbeBasis basis = {};
+    SHEvalBasis9(n, basis.diffuse);
+    if (kNormalizeReflections || ProbeOcclusion())
+    {
+        SHEvalBasis9(mirrorDirection, basis.mirror);
+        if (ProbeOcclusion())
+            basis.skyBands = SkyBandWeights(material.a);
+    }
+    // Front-to-back priority. Feather only where a lower-priority field
+    // covers the same point. Outside overlaps preserve the full local signal.
+    VolumeBlend diffuse = {}, mirror = {};
+    diffuse.remaining = 1;
+    mirror.remaining = kNormalizeReflections ? 1 : 0;
+    bool covered = false;
+    bool diagnostic = ProbeMode() >= 1 && ProbeMode() <= 3;
+    for (uint i = 0; i < globalParams.probeVolumes.count; ++i)
+    {
+        GSProbeVolume v = GSLoad<GSProbeVolume>(volumes, globalParams.probeVolumes.offset + i);
+        float3 gridPosition = ProbeGridPosition(v,p);
+        float3 edge = min(gridPosition,v.extent-gridPosition);
+        if (any(edge < 0)) continue;
+        float support;
+        Field local = SampleVolume(v,gridPosition,p,n,basis,support);
+        if (support <= 0 && !diagnostic) continue;
+        covered = true;
+        float weight = 1;
+        if (!diagnostic && v.blendDistance > 0 && i+1 < globalParams.probeVolumes.count)
+        {
+            float3 distance = edge * float3(v.dual[0].w,v.dual[1].w,v.dual[2].w);
+            weight = smoothstep(0,v.blendDistance,min(distance.x,min(distance.y,distance.z)));
+        }
+        BlendVolume(diffuse, local.lighting, diagnostic ? 1 : support, weight);
+        if (kNormalizeReflections)
+        {
+            // Only the mirror ratio fades over the outer half cell. A lower
+            // priority field can still contribute after diffuse is fully covered.
+            float3 cellsToEdge = edge * float3(v.nx, v.ny, v.nz) / v.extent;
+            float fade = saturate(2 * min(cellsToEdge.x, min(cellsToEdge.y, cellsToEdge.z)));
+            BlendVolume(mirror, float4(local.reflected, support) * fade, support * fade, weight);
+        }
+        if (diffuse.remaining <= 0 && mirror.remaining <= 0) break;
+    }
+    if (covered)
+    {
+        if (kNormalizeReflections)
+        {
+            float4 live = mirror.lighting + mirror.edgeRemainder;
+            float luma = dot(live.rgb, float3(.2126, .7152, .0722));
+            irradiance = float2(min(65504.f, luma / max(live.a, 1e-6f)), saturate(live.a));
+        }
+        float4 lighting = diffuse.lighting + diffuse.edgeRemainder;
+        if (ProbeMode() == 6)
+            return float4(float3(1 - lighting.a), 1);
+        float3 rgb = lighting.rgb;
+        if (ProbeMode() == 5) rgb *= material.rgb * (1 - metallic);
+        if (ProbeMode() == 4 || ProbeMode() == 5) rgb = pow(rgb / (1 + rgb), 1.0/2.2);
+        return float4(min(65504, visibility * rgb), -lighting.a);
+    }
+    return ProbeMode() == 6 ? float4(1) : float4(0, 0, 0, visibility);
+}
+#endif

@@ -13,6 +13,7 @@ namespace ProbeExample
         ProbeVolumeHandle probes;
         float sky = 1, angle = 0, receiver = 0;
         bool sun{};
+        size_t relocated{};
 
         Rooms(GPUScene& gpu, argh::parser const& args);
         String PrepareProbes(ExampleVulkanContext& ctx, argh::parser const& args, FProbeVolume& volume,

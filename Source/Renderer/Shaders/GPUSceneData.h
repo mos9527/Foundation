@@ -47,8 +47,9 @@ FND_GPU_PUBLIC struct GSProbeVolume
     FND_GPU_PUBLIC uint32_t atlasTextures[7]; // RGB9E5 L0 followed by six RGBA8_SNORM planes.
     FND_GPU_PUBLIC uint32_t children;
     FND_GPU_PUBLIC float blendDistance;
-    FND_GPU_PUBLIC uint32_t cells, bricks, visibility; // Absolute word offsets, ~0u for a uniform field.
-    FND_GPU_PUBLIC uint32_t skyVisibility; // Five words per probe (nine FP16 SH coefficients), ~0u without PRT.
+    FND_GPU_PUBLIC uint32_t cells, bricks; // Absolute word offsets, ~0u for a uniform field.
+    FND_GPU_PUBLIC uint32_t validity; // R8_UINT mask at each cell's lower texel.
+    FND_GPU_PUBLIC uint32_t skyTextures[3]; // FP16 planes (4 + 4 + 1), ~0u without PRT.
     FND_GPU_PUBLIC float3 axes[3]; // Grid-to-world columns.
     FND_GPU_PUBLIC float4 dual[3]; // World-to-grid rows, with perpendicular face distance per metre in w.
 };

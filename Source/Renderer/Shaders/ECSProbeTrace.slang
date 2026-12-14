@@ -13,6 +13,7 @@ static const uint ProbeRefineMode = 6;
 static const uint ProbeSurveyMode = 7;
 static const uint ProbePlacementMode = 8;
 static const uint ProbeReflectionMode = 9;
+static const uint ProbeCellsMode = 10;
 #include "ProbeSurface.h"
 
 struct ProbeBatch
@@ -34,7 +35,7 @@ struct ProbeTask { float3 position; uint id; uint first, count, origins, placeme
 StructuredBuffer<ProbeTask> tasks;
 RWStructuredBuffer<float4> probeSums;
 
-bool ProbeTraceRay(float3 p, float3 d, float limit, inout PCG rng, out HitPayload hit)
+bool ProbeTraceRay(float3 p, float3 d, float limit, inout PCG rng, out HitPayload hit, bool anyHit = false)
 {
     hit = {};
     RayDesc ray;
@@ -60,7 +61,11 @@ bool ProbeTraceRay(float3 p, float3 d, float limit, inout PCG rng, out HitPayloa
                 alpha *= MaterialSampleLevel(globalParams, m.baseColorTexture, gTexSampler, uv, 0).a;
             alpha = RasterCoverageOpacity(alpha, SampleMaterialTransmission(globalParams, m, uv, gTexSampler));
         }
-        if (alpha >= 1 || rng.sample() < alpha) q.CommitNonOpaqueTriangleHit();
+        if (alpha >= 1 || rng.sample() < alpha)
+        {
+            q.CommitNonOpaqueTriangleHit();
+            if (anyHit) return true;
+        }
     }
     if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return false;
     hit.instance = q.CommittedInstanceID();
@@ -465,6 +470,43 @@ groupshared float uncertainty[64];
 [numthreads(64, 1, 1)]
 void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 {
+    if (batch.mode == ProbeCellsMode)
+    {
+        uint corner = lane & 7;
+        ProbeTask target = tasks[group.x * 8 + corner];
+        ProbeTask center = tasks[group.x * 8 + (lane >> 3)];
+        float3 origin = asfloat(uint3(center.first, center.count, center.origins));
+        float3 ray = target.position - origin;
+        float dist = length(ray);
+        bool visible = target.placementScale != 0;
+        if (visible && dist > 2 * EPS_TMin)
+        {
+            PCG rng = PCG(uint2(target.id, center.id), lane);
+            HitPayload hit;
+            visible = !ProbeTraceRay(origin, ray / dist, dist - EPS_TMin, rng, hit, true);
+        }
+        reused[lane] = visible ? 1u << corner : 0;
+        GroupMemoryBarrierWithGroupSync();
+        if (lane < 8)
+        {
+            uint mask = 0;
+            [unroll] for (uint i = 0; i < 8; ++i) mask |= reused[lane * 8 + i];
+            projection[0][lane] = float(mask);
+        }
+        GroupMemoryBarrierWithGroupSync();
+        if (!lane)
+        {
+            uint common = 255, combined = 0;
+            [unroll] for (uint j = 0; j < 8; ++j)
+            {
+                uint mask = uint(projection[0][j]);
+                common &= mask;
+                combined |= mask;
+            }
+            probeSums[group.x] = float4(combined ? countbits(combined ^ common) : 9, 0, 0, 0);
+        }
+        return;
+    }
     if (batch.mode == ProbeSnapshotMode || batch.mode == ProbeMeasureMode)
     {
         uint id = group.x * 64 + lane;

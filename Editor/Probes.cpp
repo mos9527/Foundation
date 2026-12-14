@@ -712,6 +712,13 @@ namespace Editor
                         (activeProbes->bakeOptions & 16u) ? " + surface cache" : "");
             ImGui::Text("%zu probes, %zu bricks, %.2f MiB", activeProbes->probes.size(), activeProbes->bricks.size(),
                         double(activeProbes->StorageBytes()) / 1048576.);
+            if (auto debug = FindProbeDebug(activeProbes); debug && debug->leafCells)
+            {
+                ImGui::TextDisabled("Visibility varies in %u / %u leaf cells (%.1f%%), %u uncovered",
+                                    debug->disagreeingCells, debug->leafCells,
+                                    100.f * debug->disagreeingCells / debug->leafCells, debug->uncoveredCells);
+                ImGui::SetItemTooltip("Eight subcell centers tested against the eight corner probes at bake time.");
+            }
             if (auto debug = FindProbeDebug(activeProbes); debug && (debug->trainingPaths || debug->targetCacheRSE > 0 || debug->targetGatherRSE > 0))
             {
                 ImGui::TextDisabled("%llu paths traced (%llu training)", (unsigned long long)debug->tracedPaths,
@@ -911,7 +918,7 @@ namespace Editor
             s.visibility = true;
         }
         else
-            ImGui::Checkbox("Probe-to-surface visibility", &s.visibility);
+            ImGui::Checkbox("Classify and relocate probes", &s.visibility);
         int lightSampler = int(s.lightSamplerMode);
         if (UI::ModeButtons("Light sampler", lightSampler, {"Light BVH", "Uniform (reference)"}))
             s.lightSamplerMode = LightSampler(lightSampler);
@@ -996,10 +1003,10 @@ namespace Editor
                 ImGui::Checkbox("Filter visible neighbors", &s.filter);
         }
         uint32_t cap = s.Depth() ? std::min(1u << 20, s.maxProbes ? s.maxProbes : grid.Size() * 4) : grid.Size();
-        auto bytes = sizeof(FProbeSH) + (s.visibility ? sizeof(FProbeVisibility) : 0) +
+        auto bytes = sizeof(FProbeSH) +
             (s.precomputeRadianceTransfer ? sizeof(FProbeTransfer) : 0) + (s.sunHalfArc ? sizeof(FProbeSun) : 0);
         ImGui::Text("%u base probes, up to %.2f MiB", grid.Size(),
-                    (double(cap) * bytes + (s.visibility ? grid.Size() * 4. : 0) +
+                    (double(cap) * bytes + (s.visibility ? (grid.Size() + (cap + 31) / 32) * 4. : 0) +
                      (s.Depth() ? std::min(grid.Size() * (s.Depth() == 2 ? 28u : 1u), cap / 8) * 364. : 0)) /
                         1048576.);
         if (grid != previousGrid && !scene->SetProbeWorldGrid(s, grid))

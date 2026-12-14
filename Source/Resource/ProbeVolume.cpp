@@ -11,8 +11,7 @@ namespace
 {
     constexpr uint32_t maxProbes = 1u << 20;
     constexpr uint32_t magic = 0x56504146; // FAPV
-    constexpr uint32_t formatVersion = 5;
-    enum : uint32_t { HasVisibility = 1, HasTransfer = 2, HasSun = 4 };
+    enum : uint32_t { HasValidity = 1, HasTransfer = 2, HasSun = 4 };
     struct Header
     {
         uint32_t tag, version;
@@ -26,7 +25,7 @@ namespace
     };
     static_assert(std::endian::native == std::endian::little);
     static_assert(sizeof(Header) == 152 && offsetof(Header, checksum) == 144 && sizeof(FProbeGrid) == 72);
-    static_assert(sizeof(FProbeSH) == 56 && sizeof(FProbeVisibility) == 272 && sizeof(FProbeBrick) == 256);
+    static_assert(sizeof(FProbeSH) == 56 && sizeof(FProbeBrick) == 256);
     constexpr size_t maxBytes = 1024ull * 1024 * 1024;
     uint32_t CellCount(FProbeGrid const& g)
     {
@@ -117,7 +116,7 @@ float3 FProbeVolume::SunDirection(float angle) const
 size_t FProbeVolume::StorageBytes() const
 {
     return probes.size() * sizeof(FProbeSH) + (cells.size() + children.size()) * 4 +
-        bricks.size() * sizeof(FProbeBrick) + visibility.size() * sizeof(FProbeVisibility) +
+        bricks.size() * sizeof(FProbeBrick) + validity.size() * sizeof(uint32_t) +
         transfer.size() * sizeof(FProbeTransfer) + sun.size() * sizeof(FProbeSun);
 }
 
@@ -128,7 +127,7 @@ bool FProbeVolume::Valid() const
     if (!base || n < base || n > maxProbes || StorageBytes() > maxBytes - sizeof(Header) ||
         (bakeOptions & 0xe00000c0u) || (bakeOptions >> 8) > maxProbes)
         return false;
-    if (visibility.empty())
+    if (validity.empty())
     {
         if (n != base || !cells.empty() || !children.empty() || !bricks.empty())
             return false;
@@ -136,7 +135,7 @@ bool FProbeVolume::Valid() const
     else
     {
         size_t parents = children.empty() ? bricks.size() : children.size() / 27;
-        if (visibility.size() != n || cells.size() != CellCount(grid) || parents > cells.size() ||
+        if (validity.size() != (n + 31) / 32 || cells.size() != CellCount(grid) || parents > cells.size() ||
             parents > bricks.size() || bricks.size() - parents > children.size() || children.size() % 27 ||
             (!children.empty() && !(bakeOptions & 8u)))
             return false;
@@ -150,11 +149,8 @@ bool FProbeVolume::Valid() const
             for (auto i : b.index)
                 if (i >= n)
                     return false;
-        const mat3 worldToGrid = inverse(grid.axes);
-        for (auto& v : visibility)
-            if (!Finite(v.offset) || !std::isfinite(v.range) || v.range < 0 ||
-                any(greaterThan(abs(worldToGrid * v.offset), grid.upper - grid.lower)))
-                return false;
+        if (n % 32 && (validity.back() >> (n % 32)))
+            return false;
     }
     for (auto& p : probes)
         if (p.rgb[27] || !ValidHalves(p.rgb))
@@ -187,9 +183,9 @@ bool EncodeProbeVolume(FProbeVolume const& v, Vector<unsigned char>& bytes)
 {
     if (!v.Valid())
         return false;
-    uint32_t flags = (v.visibility.empty() ? 0u : HasVisibility) | (v.transfer.empty() ? 0u : HasTransfer) |
+    uint32_t flags = (v.validity.empty() ? 0u : HasValidity) | (v.transfer.empty() ? 0u : HasTransfer) |
         (v.sun.empty() ? 0u : HasSun);
-    Header h{magic, formatVersion, v.sourceHash, v.grid, uint32_t(v.probes.size()), uint32_t(v.bricks.size()),
+    Header h{magic, FProbeVolume::FormatVersion, v.sourceHash, v.grid, uint32_t(v.probes.size()), uint32_t(v.bricks.size()),
              uint32_t(v.children.size()), flags, v.paths, v.bounces, v.bakeOptions, v.sunCenter, v.sunTangent,
              v.sunHalfArc, 0};
     bytes.resize(sizeof(h) + v.StorageBytes());
@@ -206,10 +202,10 @@ bool EncodeProbeVolume(FProbeVolume const& v, Vector<unsigned char>& bytes)
     put(v.cells);
     put(v.children);
     put(v.bricks);
-    put(v.visibility);
+    put(v.validity);
     put(v.transfer);
     put(v.sun);
-    h.checksum = 0; // Reserved in version 5.
+    h.checksum = 0; // Reserved.
     std::memcpy(bytes.data(), &h, sizeof(h));
     return true;
 }
@@ -220,11 +216,11 @@ bool DecodeProbeVolume(Span<const unsigned char> bytes, FProbeVolume& volume, As
     if (bytes.size() < sizeof(h) || bytes.size() > maxBytes)
         return false;
     std::memcpy(&h, bytes.data(), sizeof(h));
-    if (h.tag != magic || (h.version != 4 && h.version != formatVersion))
+    if (h.tag != magic || h.version != FProbeVolume::FormatVersion)
         return false;
     const uint32_t base = h.grid.Size();
     if (!base || h.probeCount < base || h.probeCount > maxProbes ||
-        (h.flags & ~(HasVisibility | HasTransfer | HasSun)) || h.childCount > 27u * CellCount(h.grid) ||
+        (h.flags & ~(HasValidity | HasTransfer | HasSun)) || h.childCount > 27u * CellCount(h.grid) ||
         h.brickCount > CellCount(h.grid) + h.childCount)
         return false;
     FProbeVolume v;
@@ -254,9 +250,9 @@ bool DecodeProbeVolume(Span<const unsigned char> bytes, FProbeVolume& volume, As
         }
         return true;
     };
-    if (!take(v.probes, h.probeCount) || !take(v.cells, (h.flags & HasVisibility) ? CellCount(h.grid) : 0) ||
+    if (!take(v.probes, h.probeCount) || !take(v.cells, (h.flags & HasValidity) ? CellCount(h.grid) : 0) ||
         !take(v.children, h.childCount) || !take(v.bricks, h.brickCount) ||
-        !take(v.visibility, (h.flags & HasVisibility) ? h.probeCount : 0) ||
+        !take(v.validity, (h.flags & HasValidity) ? (h.probeCount + 31) / 32 : 0) ||
         !take(v.transfer, (h.flags & HasTransfer) ? h.probeCount : 0) ||
         !take(v.sun, (h.flags & HasSun) ? h.probeCount : 0) || offset != bytes.size() || !v.Valid())
         return false;

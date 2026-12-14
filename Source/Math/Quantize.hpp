@@ -11,7 +11,7 @@ namespace Foundation::Math
         rgb = clamp(rgb, 0.f, 65408.f);
         const float peak = std::max({rgb.x, rgb.y, rgb.z});
         int e;
-        std::frexp(peak, &e);
+        (void)std::frexp(peak, &e);
         int exponent = peak > 0 ? std::max(0, e + 15) : 0;
         float scale = std::ldexp(1.f, 24 - exponent);
         if (peak * scale >= 511.5f)

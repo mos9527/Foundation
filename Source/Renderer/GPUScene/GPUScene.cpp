@@ -599,13 +599,15 @@ void GPUScene::Details::Reset()
     if (mProbeAtlasData) mProbeAtlasData->Reset();
     if (mProbeSpatial) mProbeSpatial->Reset();
     if (mProbeAtlasExtent.x)
-        for (auto slot : mProbeAtlasImages.slots)
+        for (auto slot : mProbeAtlasImages.Slots())
             mTexture3DPool.Free(slot);
     for (auto const& retired : mRetiredProbeAtlases)
-        for (auto slot : retired.slots)
+        for (auto slot : retired.Slots())
             mTexture3DPool.Free(slot);
     mRetiredProbeAtlases.clear();
     mProbeAtlasUploads.clear();
+    mProbeStaticUploads.clear();
+    mProbeAtlasImages = {};
     mProbeAtlasExtent = {};
     mProbeAtlasInitialized = false;
     mProbeRows.clear();

@@ -960,7 +960,7 @@ namespace Editor
         surfaceCache = (v.bakeOptions & 16) != 0;
         lightSamplerMode = (v.bakeOptions & 32) ? LightSampler::BVH : LightSampler::Uniform;
         maxProbes = v.bakeOptions >> 8;
-        visibility = !v.visibility.empty();
+        visibility = !v.validity.empty();
         precomputeRadianceTransfer = !v.transfer.empty();
         sunHalfArc = degrees(v.sunHalfArc);
     }
@@ -990,7 +990,7 @@ namespace Editor
     uint64_t SceneData::ProbeSourceHash(FProbeVolume const& volume) const
     {
         uint64_t h =
-            FNV1a64(2u, volume.paths, volume.bounces, volume.bakeOptions, volume.transfer.empty(), volume.sun.empty());
+            FNV1a64(FProbeVolume::FormatVersion, volume.paths, volume.bounces, volume.bakeOptions, volume.transfer.empty(), volume.sun.empty());
         auto add = [&](auto const& v) { h = FNV1a64CombineBytes(h, &v, sizeof(v)); };
         auto array = [&](auto const& a)
         {

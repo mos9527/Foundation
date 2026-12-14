@@ -17,7 +17,7 @@ namespace ProbeExample
 
     // The camera looks straight at the cube's +Z face.
     static void CheckProbePixels(ExampleVulkanContext& ctx, GPUScene& gpu, std::initializer_list<ExpectedPixel> samples,
-                                 uint32_t mode = 6)
+                                 uint32_t mode = 6, Span<const ExpectedPixel> extra = {})
     {
         auto* r = ctx.renderer.get();
         RendererConfig cfg{.viewFlags = {}, .probeDebug = mode, .renderExtent = {64, 64}};
@@ -37,12 +37,15 @@ namespace ProbeExample
         Examples_NewFrame(r);
         r->WaitForFrame();
         auto* pixels = r->DerefResource(readback).Get<RHIBuffer*>()->Map<unsigned char>();
-        for (auto [x, y, expected, channel] : samples)
+        auto check = [&](ExpectedPixel sample)
         {
+            auto [x, y, expected, channel] = sample;
             int actual = pixels[4 * (y * 64 + x) + channel];
             CHECK_MSG(std::abs(actual - expected) <= 2, "Probe pixel ({}, {}) channel {}: {} vs {}", x, y, channel,
                       actual, expected);
-        }
+        };
+        for (auto sample : samples) check(sample);
+        for (auto sample : extra) check(sample);
         if (mode == 6) CHECK(pixels[0] == 255);
         Examples_ResetRenderer(ctx);
     }
@@ -88,12 +91,7 @@ namespace ProbeExample
         v.grid = {{-2, -2, -1.5f}, {2, 2, 2.5f}, {2, 2, 2}};
         v.bakeOptions = 8;
         v.probes.resize(9);
-        v.visibility.resize(9);
-        for (auto& vis : v.visibility)
-        {
-            vis.range = 16;
-            std::fill_n(vis.moments, 64, ~0u);
-        }
+        v.validity = {0x1ffu};
         v.cells = {0};
         v.children.resize(27, ~0u);
         v.children[13] = 1;
@@ -102,6 +100,110 @@ namespace ProbeExample
         for (int c = 0; c < 3; ++c)
             v.probes[8].rgb[c] = packHalf1x16(float(1 << c));
         check(.28209479f * float3(1, 2, 4));
+
+        // At the clamped lower fringe a nonzero mask can have zero surviving weight.
+        v = {};
+        v.grid = {{-.1f, -1, -.5f}, {1.9f, 1, 1.5f}, {2, 2, 2}};
+        v.cells = {~0u};
+        v.probes.resize(8);
+        v.validity = {0xaau}; // Only high-X probes survive. The center pixel has f.x == 0.
+        for (auto& probe : v.probes)
+            std::fill_n(probe.rgb, 3, packHalf1x16(4.f));
+        check(float3(0));
+        v.validity[0] |= 1u << 8;
+        CHECK(!v.Valid()); // Tail bits in the final validity word are reserved.
+
+    }
+
+    // Each of 16 x 16 non-overlapping cells carries one mask. Encode corner XYZ in DC
+    // so the three output channels measure the warped coordinates independently.
+    static void CheckProbeMasks(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
+    {
+        FExampleOrbitCamera camera{.radius = 2, .rot = quat(0, 0, 0, 1)};
+        camera.RefreshMatrices();
+        const mat4 inv = inverse(camera.proj * camera.view);
+        auto point = [&](int x, int y)
+        {
+            auto q = inv * float4((x + .5f) / 32 - 1, 1 - (y + .5f) / 32, camera.zNear / 1.5f, 1);
+            return float3(q) / q.w;
+        };
+        float spacing = length(point(17,16) - point(16,16));
+        const float3 f(.31f,.49f,.68f);
+        float3 lower = min(point(16,16), point(46,46)) + spacing * (float3(0,0,.065f) - .5f - f);
+        FProbeVolume v;
+        v.grid = {lower, lower + float3(32,32,2) * spacing, {32,32,2}};
+        v.probes.resize(v.grid.Size());
+        v.validity.resize(v.grid.Size() / 32);
+        v.cells.resize(31 * 31, ~0u);
+        Vector<ExpectedPixel> expected(GLOBAL_ALLOC);
+        for (uint32_t mask = 0; mask < 256; ++mask)
+        {
+            int x = 16 + 2 * int(mask % 16), y = 16 + 2 * int(mask / 16);
+            uint3 cell = uint3((point(x,y) - lower) / spacing - .5f);
+            float3 sum(0);
+            float total = 0;
+            for (uint32_t k = 0; k < 8; ++k)
+            {
+                uint3 c(k & 1, (k >> 1) & 1, k >> 2);
+                uint3 p = cell + c;
+                uint32_t i = p.x + 32 * (p.y + 32 * p.z);
+                for (int j = 0; j < 3; ++j)
+                    v.probes[i].rgb[j] = packHalf1x16(.5f + float(c[j]) * 3);
+                if (!(mask & (1u << k))) continue;
+                v.validity[i / 32] |= 1u << (i % 32);
+                float3 w = mix(1.f - f, f, float3(c));
+                float weight = w.x * w.y * w.z;
+                sum += float3(c) * weight;
+                total += weight;
+            }
+            for (int j = 0; j < 3; ++j)
+            {
+                float light = total ? .28209479f * (.5f + 3 * sum[j] / total) : 0;
+                int code = int(std::round(255.f * std::pow(light / (1 + light), 1.f / 2.2f)));
+                expected.push_back({x, y, code, j});
+            }
+        }
+        ProbeVolumeHandle h;
+        CHECK(gpu.Upload(v, h) == GPUScene::Result::Ready);
+        auto t = gpu.BeginScene(1, 1, 1, false, 0, 1);
+        t.probeVolumes[0] = h;
+        t.instances[0] = {.resourceIndex = box.index};
+        t.materials[0] = {.baseColorFactor = float4(1)};
+        t.lights[0] = {.flags = kGSLightTypeEnvironment, .power = 0};
+        gpu.EndScene(t);
+        CheckProbePixels(ctx, gpu, {}, 4, expected);
+        gpu.Retire(h);
+    }
+
+    static void CheckCellVisibility(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
+    {
+        auto scene = gpu.BeginScene(1, 1, 1, false);
+        scene.instances[0] = {.scale = {.02f, 4, 4}, .resourceIndex = box.index};
+        scene.materials[0] = {.baseColorFactor = float4(1)};
+        scene.lights[0] = {.flags = kGSLightTypeEnvironment, .power = 0};
+        gpu.EndScene(scene);
+        uint32_t wall = 1;
+        ProbeBakeSettings settings{.grid = {{-1,-1,-1},{1,1,1},{2,2,2}}, .samples = 64,
+                                   .contributors = {&wall, 1}, .adaptive = true,
+                                   .precomputeRadianceTransfer = false, .surfaceCache = false, .maxProbes = 8};
+        FProbeVolume v;
+        String error;
+        FProbeDebug debug;
+        auto bake = [&]
+        {
+            CHECK_MSG(BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, settings, v, error, &debug),
+                      "{}", error);
+            CHECK((v.validity[0] & 255u) == 255 && debug.uncoveredCells == 0);
+        };
+        bake();
+        CHECK(debug.leafCells == 1 && debug.disagreeingCells == 1);
+        wall = 0;
+        bake();
+        CHECK(debug.leafCells == 1 && debug.disagreeingCells == 0);
+        wall = 1;
+        settings.maxProbes = 64;
+        bake();
+        CHECK(v.bricks.size() == 1 && debug.leafCells == 27 && debug.disagreeingCells == 9);
     }
 
     static void CheckLocalReflections(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
@@ -229,6 +331,92 @@ namespace ProbeExample
         CHECK(render(true, true) < 4);
         gpu.Retire(field);
         gpu.Retire(Vector<GeometryHandle>(GLOBAL_ALLOC), Vector<TextureHandle>({texture}, GLOBAL_ALLOC));
+    }
+
+    // The cube sees a constant field and no direct illumination. A screen miss
+    // must preserve that field and deferred direct must not add it a second time.
+    static void CheckProbeLighting(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
+    {
+        FProbeVolume field;
+        field.grid = {{-2, -2, -2}, {2, 2, 2}, {2, 2, 2}};
+        field.probes.resize(8);
+        for (auto& probe : field.probes)
+            for (int c = 0; c < 3; ++c)
+                probe.rgb[c] = packHalf1x16(1.f / (1 << c));
+        ProbeVolumeHandle handle;
+        CHECK(gpu.Upload(field, handle) == GPUScene::Result::Ready);
+        auto render = [&](uint32_t mask, uint32_t lights = 1u)
+        {
+            auto t = gpu.BeginScene(1, 1, lights, false, 0, 1);
+            t.instances[0] = {.resourceIndex = box.index};
+            t.materials[0] = {.baseColorFactor = float4(1), .metallicFactor = 0, .roughnessFactor = .6f};
+            t.lights[0] = {.flags = kGSLightTypeEnvironment, .power = 0};
+            for (uint32_t i = 1; i < lights; ++i)
+                t.lights[i] = {.flags = kGSLightTypeDirectional, .color = float3(1),
+                               .power = i == 1 ? 1.f : 0.f, .direction = {0, 0, -1}};
+            t.probeVolumes[0] = handle;
+            gpu.EndScene(t);
+
+            auto* r = ctx.renderer.get();
+            bool indirect = mask & 1, glossy = mask & 2, direct = mask & 4;
+            RendererConfig cfg{.viewFlags = {}, .renderExtent = {64, 64}};
+            if (indirect) cfg.viewFlags |= ViewFlagsBits::EnableRasterRTScreenIndirect;
+            if (glossy) cfg.viewFlags |= ViewFlagsBits::EnableRasterRTScreenReflections;
+            if (direct) cfg.viewFlags |= ViewFlagsBits::EnableRasterRTShadows;
+            cfg.rasterDenoise = false;
+            cfg.rasterGIScalePercent = direct ? 100 : 50;
+            RendererUBO ubo{};
+            RendererOutputs out;
+            r->BeginSetup();
+            auto resources = CreateGPUSceneRendererResources(r, &gpu);
+            BuildRasterRenderGraph(r, &ubo, resources, cfg, out, {});
+            auto image = Examples_BuildTonemappingPass(r, &ubo, out, false);
+            auto readback = Examples_ReadbackRGBA8(r, image, cfg.renderExtent);
+            r->EndSetup();
+            Vector<Renderer::DebugGraphNode> nodes(GLOBAL_ALLOC);
+            Vector<Renderer::DebugGraphEdge> edges(GLOBAL_ALLOC);
+            r->DbgGetGraph(nodes, edges);
+            bool lit = false, traced = false;
+            for (auto const& node : nodes)
+            {
+                if (!node.used) continue;
+                CHECK(node.name != "Probe lighting" && node.name != "Probe debug");
+                lit |= node.name == "Lighting";
+                traced |= node.name == "Raster RT direct lighting";
+            }
+            CHECK(lit && traced == direct);
+            uint32_t count = 0;
+            for (auto const& resource : r->GetTrackedResources())
+                if (resource.name == "Screen probe GI")
+                {
+                    auto const& desc = resource.desc.Get<RHITextureDesc>();
+                    CHECK(desc.arrayLayers == uint32_t(indirect) + uint32_t(glossy));
+                    CHECK(desc.format == RHIResourceFormat::R32Uint);
+                    ++count;
+                }
+            CHECK(count == uint32_t(indirect || glossy));
+            gpu.UpdateUBO(ubo);
+            FExampleOrbitCamera camera{.radius = 2, .rot = quat(0, 0, 0, 1)};
+            Examples_UpdateCameraUBO(ubo, r, camera, cfg);
+            Examples_NewFrame(r);
+            r->WaitForFrame();
+            auto* pixel = r->DerefResource(readback).Get<RHIBuffer*>()->Map<unsigned char>() + 4 * (32 * 64 + 32);
+            int3 value(pixel[0], pixel[1], pixel[2]);
+            Examples_ResetRenderer(ctx);
+            return value;
+        };
+        int3 reference = render(0);
+        for (uint32_t mask = 1; mask < 8; ++mask)
+        {
+            int3 value = render(mask);
+            for (int c = 0; c < 3; ++c)
+                CHECK_MSG(reference[c] > 8 && std::abs(value[c] - reference[c]) <= 3,
+                          "Probe lighting mask {} channel {}: {} vs {}", mask, c, value[c], reference[c]);
+        }
+        // Zero-power lights switch the same lit receiver to tiled evaluation.
+        int3 shortList = render(0, 2);
+        CHECK(shortList.x > reference.x && shortList == render(0, 5));
+        gpu.Retire(handle);
     }
 
     static void CheckPackedTAA(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
@@ -1445,7 +1633,10 @@ namespace ProbeExample
         CHECK(withScene == beforeScene + sceneBytes);
         CheckMaterialStreaming(ctx, gpu, box);
         CheckProbeAtlas(ctx, gpu, box);
+        CheckProbeMasks(ctx, gpu, box);
+        CheckCellVisibility(ctx, gpu, box);
         CheckLocalReflections(ctx, gpu, box);
+        CheckProbeLighting(ctx, gpu, box);
         CheckPackedTAA(ctx, gpu, box);
         FProbeVolume a;
         a.grid = {{-1, -1, -1}, {1, 1, 1}, {2, 2, 2}};
@@ -1465,11 +1656,9 @@ namespace ProbeExample
         invalid.axes[2] = invalid.axes[0];
         CHECK(!invalid.Size());
         CHECK(EncodeProbeVolume(a, bytes) && DecodeProbeVolume(bytes, b));
-        // Version 4 has the same payload layout and an obsolete 64-bit checksum.
-        uint32_t legacyVersion = 4;
+        uint32_t legacyVersion = 5;
         std::memcpy(bytes.data() + sizeof(uint32_t), &legacyVersion, sizeof(legacyVersion));
-        bytes[144] ^= 0xff;
-        CHECK(DecodeProbeVolume(bytes, b) && b.probes.size() == a.probes.size() && b.probes[0].rgb[0] == a.probes[0].rgb[0]);
+        CHECK(!DecodeProbeVolume(bytes, b));
         CHECK(!DecodeProbeVolume({bytes.data(), 11}, b));
         ProbeVolumeHandle handle;
         CHECK(gpu.Upload(a, handle) == GPUScene::Result::Ready);
@@ -1547,15 +1736,9 @@ namespace ProbeExample
         const auto baseCount = corner.grid.Size();
         corner.probes.resize(baseCount + 1);
         corner.transfer.resize(baseCount + 1);
-        corner.visibility.resize(baseCount + 1);
-        for (uint32_t i = 0; i <= baseCount; ++i)
-        {
-            auto& vis = corner.visibility[i];
-            vis.range = 8;
-            std::fill_n(vis.moments, 64, ~0u);
-            if (i < baseCount)
-                corner.transfer[i].sky[0] = packHalf1x16(sqrt(4 * pi<float>()));
-        }
+        corner.validity = {(1u << (baseCount + 1)) - 1};
+        for (uint32_t i = 0; i < baseCount; ++i)
+            corner.transfer[i].sky[0] = packHalf1x16(sqrt(4 * pi<float>()));
         corner.cells = {~0u, 0, 1, 2};
         corner.bricks.resize(3);
         for (auto& brick : corner.bricks)
@@ -1565,8 +1748,7 @@ namespace ProbeExample
         commit(true);
         CheckProbePixels(ctx, gpu, {{31, 31, 254}, {32, 31, 254}, {31, 32, 254}, {32, 32, 254}});
 
-        // With all quadrants refined, nearly blocked fine probes carry only a
-        // small fraction of the signal. Their residual weight must not take over.
+        // With all quadrants refined, the fine field has full support until its only probe is invalid.
         corner.cells[0] = 3;
         corner.bricks.resize(4);
         corner.bricks[3] = corner.bricks[0];
@@ -1574,14 +1756,13 @@ namespace ProbeExample
         CHECK(gpu.Upload(corner, handle) == GPUScene::Result::Ready);
         commit(true);
         CheckProbePixels(ctx, gpu, {{32, 32, 0}});
-        std::fill_n(corner.visibility.back().moments, 64, 0u);
+        corner.validity[0] &= ~(1u << baseCount);
         gpu.Retire(handle);
         CHECK(gpu.Upload(corner, handle) == GPUScene::Result::Ready);
         commit(true);
         CheckProbePixels(ctx, gpu, {{32, 32, 254}});
         // Once the base is also blocked, a usable lower-priority volume supplies the remainder.
-        for (auto& vis : corner.visibility)
-            std::fill_n(vis.moments, 64, 0u);
+        corner.validity[0] = 0;
         auto closed = a;
         closed.transfer.resize(closed.probes.size());
         gpu.Retire(handle);
@@ -1671,7 +1852,7 @@ namespace ProbeExample
         settings.batchSize = 64;
         FProbeVolume transport;
         CHECK(BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, settings, transport, error));
-        CHECK(transport.transfer.size() == 8 && transport.sun.size() == 8 && transport.visibility[0].range > 0);
+        CHECK(transport.transfer.size() == 8 && transport.sun.size() == 8 && transport.ProbeValid(0));
         CHECK(EncodeProbeVolume(transport, bytes) && DecodeProbeVolume(bytes, b));
         CHECK(gpu.Upload(b, handle) == GPUScene::Result::Ready);
         auto lit = commit(true, 2);
@@ -1964,8 +2145,7 @@ namespace ProbeExample
         CHECK(!debug.ReachedTarget() && debug.cacheRSE < 0);
         settings.visibility = true;
         CHECK(BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, settings, b, error));
-        for (auto& v : b.visibility)
-            CHECK(!v.range);
+        CHECK(b.validity.size() == 1 && !b.validity[0]);
         b.cells[0] = 1;
         CHECK(!b.Valid());
 
@@ -1976,9 +2156,11 @@ namespace ProbeExample
         settings.adaptive = true;
         settings.subdivisionLevels = 2;
         settings.maxProbes = 512;
-        CHECK(BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, settings, b, error));
+        CHECK(BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, settings, b, error, &debug));
+        CHECK(debug.leafCells == 1 + 26 * b.bricks.size() && debug.uncoveredCells == debug.leafCells);
+        CHECK(debug.disagreeingCells == 0 && debug.relocations.size() == b.probes.size());
         CHECK(b.Valid() && b.children.size() == 27 && b.bricks.size() > 1 && b.probes.size() <= 512);
-        CHECK(std::ranges::all_of(b.visibility, [](auto& v) { return v.range == 0; }));
+        CHECK(std::ranges::all_of(b.validity, [](auto bits) { return bits == 0; }));
         CHECK(EncodeProbeVolume(b, bytes) && DecodeProbeVolume(bytes, b) && b.children.size() == 27 &&
               b.grid == settings.grid);
         b.children[0] = 0; // Cannot reference a parent as a child.
@@ -2021,7 +2203,8 @@ namespace ProbeExample
             auto stamps = r->DbgProfilePassTiming(r->GetSync(), ns);
             for (auto& node : nodes)
             {
-                if (frame < 8 || !node.used || node.name != "Probe lighting" || 2u * node.handle + 1 >= stamps.size())
+                if (frame < 8 || !node.used || 2u * node.handle + 1 >= stamps.size() ||
+                    (node.name != "Lighting" && node.name != "Probe debug"))
                     continue;
                 auto a = stamps[node.handle * 2], b = stamps[node.handle * 2 + 1];
                 if (b > a)
@@ -2033,7 +2216,7 @@ namespace ProbeExample
         if (!times.empty())
         {
             std::sort(times.begin(), times.end());
-            std::fprintf(stderr, "Probe profile GPU median %.4f ms (%zu frames)\n", times[times.size() / 2],
+            std::fprintf(stderr, "Probe profile lighting pass GPU median %.4f ms (%zu frames)\n", times[times.size() / 2],
                          times.size());
         }
     }

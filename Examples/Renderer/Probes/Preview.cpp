@@ -61,7 +61,7 @@ namespace ProbeExample
             // Keep the center of the two-room scene clear of controls.
             int rows = 4 + !field.transfer.empty() + !field.sun.empty();
             input.uiY = std::max(input.uiY, height - 16 - rows * input.uiLineHeight);
-            if (rayQueries && !field.visibility.empty())
+            if (rayQueries && !field.validity.empty())
             {
                 if (Examples_Button(input, cfg.probeExactVisibility ? "Visibility: Exact (RT)" : "Visibility: Baked"))
                 {
@@ -157,15 +157,14 @@ namespace ProbeExample
         if (!reference)
         {
             auto load = args.params().find("load");
-            size_t invalid = 0, moved = 0;
-            for (auto& v : volume.visibility)
-            {
-                invalid += v.range == 0;
-                moved += v.offset != float3(0);
-            }
-            hud.stats = Format("{} in {:.3f} s | {} x {} x {} base | {} invalid | {} relocated",
+            size_t invalid = 0;
+            for (uint32_t i = 0; i < volume.probes.size(); ++i)
+                invalid += !volume.ProbeValid(i);
+            size_t moved = rooms.relocated;
+            hud.stats = Format("{} in {:.3f} s | {} x {} x {} base | {} invalid",
                                load != args.params().end() ? "Loaded" : "Baked", seconds, volume.grid.counts.x,
-                               volume.grid.counts.y, volume.grid.counts.z, invalid, moved);
+                               volume.grid.counts.y, volume.grid.counts.z, invalid);
+            if (load == args.params().end()) hud.stats += Format(" | {} relocated", moved);
             std::fprintf(stderr, "Probe stats %zu probes, %zu bricks, %zu invalid, %zu moved, %zu bytes, %.3f s\n",
                          volume.probes.size(), volume.bricks.size(), invalid, moved, volume.StorageBytes(), seconds);
         }

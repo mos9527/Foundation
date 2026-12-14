@@ -135,6 +135,7 @@ namespace Foundation::RHI {
         case R32Uint: return vk::Format::eR32Uint;
         case R16Uint: return vk::Format::eR16Uint;
         case R8Unorm: return vk::Format::eR8Unorm;
+        case R8Uint: return vk::Format::eR8Uint;
         case R16Unorm: return vk::Format::eR16Unorm;
         case D32SignedFloat: return vk::Format::eD32Sfloat;
         case D16Unorm: return vk::Format::eD16Unorm;

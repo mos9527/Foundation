@@ -47,7 +47,7 @@ struct RasterFeatureContext
     ResourceHandle specular{kInvalidHandle};
     RHIResourceFormat aovFormat{RHIResourceFormat::R16G16B16A16SignedFloat};
     ResourceHandle ambientOcclusion{kInvalidHandle};
-    ResourceHandle reflectionIrradiance{kInvalidHandle};
+    ResourceHandle probeGI{kInvalidHandle}; // Optional screen-space diffuse and reflection layers.
     RHIResourceFormat ambientFormat{RHIResourceFormat::R16Unorm};
     ResourceHandle gtaoHalf{kInvalidHandle};
     PassHandle gtaoUpsample{kInvalidHandle};

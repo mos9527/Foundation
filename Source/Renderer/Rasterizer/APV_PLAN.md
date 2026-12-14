@@ -1,6 +1,6 @@
 # Rasterizer baked diffuse GI
 
-**Status** — The current renderer uses a full-resolution SH atlas gather with per-corner visibility. The next revision moves [visibility testing into subdivision](#placement-interpolation-and-raster-integration) and adds [Inspector texture previews](#inspector-texture-previews). Both changes are planned.
+**Status** — FAPV v6 uses [bake-time visibility tests and a validity atlas](#placement-interpolation-and-raster-integration). Rebake v4/v5 fields and recook scenes containing them. The [Inspector texture previews](#inspector-texture-previews) are planned.
 
 ## Current implementation
 
@@ -9,22 +9,22 @@ The [two-room example](../../../Examples/Renderer/Probes.cpp) and **Render → D
 ### API and storage
 
 - Use `BakeProbeVolume` for blocking jobs, or `ProbeBake::Begin`, `Advance`, `Finish` and `Cancel` between frames. Keep the GPUScene and resources alive. Tracked scene table changes cancel an active job. This implementation borrows the committed scene and uses a GPU contributor mask. It waits for each bounded dispatch and reads back reduced coefficients. Independent scene snapshots and asynchronous readback remain future work.
-- The [asset codec](../../Resource/ProbeVolume.hpp) writes FAPV v5. Each field stores its lattice axes, bounds and resolution in the header. Two-level bakes store 27 child indices per first-level brick when refining further. The payload contains 56 bytes of convolved RGB L2 SH per probe. Optional visibility adds 272 bytes per probe, four bytes per coarse cell and 256 bytes per refined brick. Optional sky and sun transfer add 234 and 270 bytes per probe respectively. A relightable asset stores fixed lighting in its SH array.
+- The [asset codec](../../Resource/ProbeVolume.hpp) writes FAPV v6. Each field stores its lattice axes, bounds and resolution in the header. Two-level bakes store 27 child indices per first-level brick when refining further. The payload contains 56 bytes of convolved RGB L2 SH per probe. Classified fields add one validity bit per probe (rounded up to whole 32-bit words), four bytes per coarse cell and 256 bytes per refined brick. Optional sky and sun transfer add 234 and 270 bytes per probe respectively. A relightable asset stores fixed lighting in its SH array.
 - Upload the asset through `GPUScene::Upload`, put the handle in `BeginScene`’s `probeVolumes` span, then call `EndScene`. Rebuild the raster graph when switching between zero and nonzero volumes. Retire replaced handles through GPUScene. Submit handles in descending priority order with an optional matching probeBlendDistances span in metres. The shader blends inward across each edge and retains full weight if no other usable field covers the point. Brick, validity and weight diagnostics inspect the first matching volume. Uncovered pixels use the normal environment. There is a hard cutoff at the outer bounds. Extend them beyond receiving surfaces.
-- Each Probe Volume component references its owner by stable node ID in `.fndoc`. The Editor creates owners for older fields on open. The lattice follows the authored rest transforms of the owner and its parents, including rotation and nonuniform scale. Probe positions follow the lattice. SH, relocation offsets and directional visibility are measured in world space. Changes to placement take effect on the next bake, while visibility, priority and edge blend update immediately.
+- Each Probe Volume component references its owner by stable node ID in `.fndoc`. The Editor creates owners for older fields on open. The lattice follows the authored rest transforms of the owner and its parents, including rotation and nonuniform scale. Probe positions follow the lattice. SH and relocation offsets are measured in world space. Relocation offsets last only for the current bake session. Changes to placement take effect on the next bake, while visibility, priority and edge blend update immediately.
 - Editor documents reference content-addressed siblings named `probes-<hash>.fapv`. The field and its settings participate in Undo. The Editor reports missing or stale fields in the probe panel. Cooking rejects stale fields. FSCN 34 embeds visible baked fields with their owner indices, names, priorities and blend distances. The loader still reads versions 30 through 33. Freeze before cooking to ship only resolved SH and the spatial data. Keep the sidecar with the authored document. Unreferenced sidecars are retained.
 
 ### Sampling and visibility
 
-The base lattice is cell-centered. Each selected interval becomes a 4 × 4 × 4 brick with three fine intervals per axis. Up to two 3× subdivisions give 9× linear resolution. For two levels the first pass reserves half the additional probe budget for child cells when possible. Child ranking uses first-level visibility data. Adjacent bricks share indices. The shader fades back to the coarse reconstruction across one fine interval at mixed boundaries. The example keeps one level and a 4× cap. New Editor volumes default to 2 m nominal spacing, a 0.22 m refinement target, two levels and a 32,768 probe cap. Each axis rounds up to a whole number of cells with at least two probes. Nominal spacing determines which 3× steps qualify. Actual spacing depends on the bounds.
+The base lattice is cell-centered. Each selected interval becomes a 4 × 4 × 4 brick with three fine intervals per axis. Up to two 3× subdivisions give 9× linear resolution. For two levels the first pass reserves half the additional probe budget for child cells when possible. Each level tests subcell visibility after relocating its new probes. Adjacent bricks share indices. The shader fades back to the coarse reconstruction across one fine interval at mixed boundaries. The example keeps one level and a 4× cap. New Editor volumes default to 2 m nominal spacing, a 0.22 m refinement target, two levels and a 32,768 probe cap. Each axis rounds up to a whole number of cells with at least two probes. Nominal spacing determines which 3× steps qualify. Actual spacing depends on the bounds.
 
-[GPUScene](../GPUScene/Probes.cpp) packs the resolved field into seven filterable 3D textures shared by all active volumes. Each 4 × 4 × 4 tile holds one brick. The coarse grid uses the same tiling, repeating the last probe to pad partial tiles. Neighbors duplicate their common face so each cell fits in a single tile. L0 uses RGB9E5. Six RGBA8 SNORM textures hold the other 24 coefficients in RGB order. A pair of FP16 scales per tile stores the largest absolute coefficient in each of L1 and L2. The SH payload costs 28 bytes per atlas texel plus four bytes per tile, excluding duplicated probes, alignment, visibility and upload buffers.
+[GPUScene](../GPUScene/Probes.cpp) packs the resolved field into seven filterable 3D textures shared by all active volumes. Each 4 × 4 × 4 tile holds one brick. The coarse grid uses the same tiling, repeating the last probe to pad partial tiles. Neighbors duplicate their common face so each cell fits in a single tile. L0 uses RGB9E5. Six RGBA8 SNORM textures hold the other 24 coefficients in RGB order. A pair of FP16 scales per tile stores the largest absolute coefficient in each of L1 and L2. An R8_UINT atlas stores the eight corner validity bits at the lower texel of each cell. The resolved field costs 29 bytes per atlas texel plus four bytes per tile, excluding duplicated probes, alignment, sky transfer and upload buffers.
 
-The full-resolution [probe pass](../Shaders/ECSProbeLighting.slang) uses the centroid of the visibility and facing weights as the trilinear lookup position. This approximates nonseparable weights. Invalid or nearly blocked corners switch the cell to four separately weighted X pairs so excluded probes cannot bleed across a wall. Exact visibility uses the paired filter as well. Both diffuse lighting and reflection normalization use the same filtered SH.
+The full-resolution [Lighting shader](../Shaders/ECSLighting.slang) calls the shared [APV lookup](../Shaders/ProbeLighting.h). The lookup applies a bounded normal bias and reads one validity mask per contributing level. A fully valid cell samples the original trilinear position. Mixed cells move the sample to the weighted centroid of valid corners. Nonseparable masks can still interpolate an invalid corner. Empty cells and zero surviving weight fall back to the parent, then the next volume or the sky. Diffuse lighting and reflection normalization share one trilinear sample per SH plane per level.
 
-The geometry pass traces four rays per octahedral texel. Full-length rays classify backfaces, while normalized first and second distance moments use a finite local range. Each location gets at most one bounded relocation and retrace. Unresolved inside probes are excluded. The shader folds taps across octahedral seams, combines a normal bias and orientation weight with a cubed variance bound, then renormalizes. An uncovered fine neighborhood retries the base field. Fully blocked neighborhoods stay dark. The optional exact query tests opaque triangles in the live TLAS, including moving receivers. It is a diagnostic and can disagree with the baked contributor set.
+The geometry pass traces four rays per octahedral texel. Full-length rays classify backfaces. Normalized first and second distance moments have a finite local range and remain in bake scratch through the optional offline filter. Each location gets at most one bounded relocation and retrace. Unresolved interior probes are invalid. The optional exact diagnostic queries opaque triangles in the live TLAS from nominal probe positions. Moving objects and relocation can cause it to disagree with the bake.
 
-Both subdivision levels rank obstructed edges, changes in openness and diffuse surfaces lit by nearby emissive geometry. Relightable fields and static fields with sky or directional lighting also refine around sky openings. From a front-facing hit, the baker steps along the surface looking for a ray that escapes to the sky. It gives one vote to the brick at the near lip and one to the brick at the far lip if it finds a reachable, similarly oriented surface across the opening. The search distance scales with probe spacing. Emissive receivers contribute a separate bounded score using visible mesh-light samples and local cosine rays.
+Both subdivision levels rank subcell visibility disagreement, obstructed edges, changes in openness and diffuse surfaces lit by nearby emissive geometry. Relightable fields and static fields with sky or directional lighting also refine around sky openings. From a front-facing hit, the baker steps along the surface looking for a ray that escapes to the sky. It gives one vote to the brick at the near lip and one to the brick at the far lip if it finds a reachable, similarly oriented surface across the opening. The search distance scales with probe spacing. Emissive receivers contribute a separate bounded score using visible mesh-light samples and local cosine rays.
 
 At 256 paths or more, an independent four-block pilot compares base-cell center lighting with corner interpolation and discounts two estimated standard errors. Each production block samples the entire sphere. Static probes can stop after 1,024 paths when the DC estimate converges. The optional offline filter borrows from visible axial neighbors with similar DC values. Relightable fields use fixed gather counts by default and skip spatial filtering. Enabling **Adaptive gather** gives static and relightable fields a separate per-probe target for the **Gather uncertainty** diagnostic. Each valid probe traces at least the configured minimum (4,096 by default). At complete 64-path blocks, after at least 16 blocks, the baker tests the relative standard error of the DC response across the stored transfer columns. A probe stops when it meets the target or reaches the maximum path count (65,536 by default). Zero-energy probes have no relative estimate and run to the cap. The Editor reports converged and capped counts separately.
 
@@ -58,7 +58,7 @@ The gather pass traces the normal probe budget. It evaluates sky visibility, emi
 
 The Editor requests an independent `FProbeDebug` result with each bake. Diagnostics belong to the selected field for the current session. Replacing or clearing that field drops the measurements. Saved volumes, scene documents and runtime probe buffers omit them. During a bake the panel and footer report the current stage and an overall ETA based on elapsed time and weighted progress.
 
-Use **Diffuse probes → Probe spheres → Sphere color** for individual samples and hover a projected sphere to read its values. The raster viewport's **APV → Selected volume** menu interpolates those values using the baked visibility weights. Gray means no usable measurement. Sample counts exclude training paths. Reuse counts cached continuations over all gather rays.
+Use **Diffuse probes → Probe spheres → Sphere color** for individual samples and hover a projected sphere to read its values. The raster viewport's **APV → Selected volume** menu interpolates those values using the valid corner weights. Gray means no usable measurement. Sample counts exclude training paths. Reuse counts cached continuations over all gather rays.
 
 **Pilot probe RSE** is available in both views after a per-probe RSE training bake. It shows the training estimate with the bake's absolute tolerance applied. The center tick marks that bake's relative target, and the warm end of the scale represents twice the target or higher.
 
@@ -68,13 +68,26 @@ Gather uncertainty estimates the relative standard error of the DC response cond
 
 ### Specular sky occlusion
 
-GPUScene packs the nine unconvolved sky visibility coefficients of each relightable probe into five words (20 bytes) in the spatial buffer. They are independent of sky color and orientation. Static and frozen volumes have no transfer data and contribute unit visibility. Existing relightable files work without rebaking.
+GPUScene packs the nine unconvolved sky visibility coefficients of each relightable probe into two RGBA16F planes and one R16F plane. They use the same coordinates and hardware filtering as the lighting atlas and cost 18 bytes per atlas texel. The planes are allocated only if any published field uses transfer. Lighting changes reuse these planes and validity. Static and frozen fields contribute unit sky visibility.
 
-The probe pass evaluates visibility around the world-space reflection direction. It filters L1 and L2 with roughness-dependent GGX band weights and uses the same interpolation, brick transitions and volume priorities as diffuse lighting. In the lit RGBA16F ambient buffer, negative alpha encodes specular sky occlusion inside coverage. Positive alpha retains the uncovered diffuse sky weight. Direct light and trusted glossy surface hits bypass the mask. The environment fallback uses it in both base shading and screen tracing. This approximation does not resolve fine contact shadows or replace the blocked sky with reflected local surfaces.
+Lighting evaluates visibility around the world-space reflection direction. It filters L1 and L2 with roughness-dependent GGX band weights and uses the same interpolation, brick transitions and volume priorities as diffuse lighting. The in-register lookup result uses negative alpha for specular sky occlusion inside coverage and positive alpha for diffuse sky weight outside coverage. Direct light and trusted glossy surface hits bypass the mask. The environment fallback uses it in both base shading and screen tracing. This approximation does not resolve fine contact shadows or replace the blocked sky with reflected local surfaces.
 
 The [reflection probe plan](REFLECTION_PROBE_PLAN.md) describes standalone local radiance captures with optional brightness normalization from the resolved APV irradiance. Each capture has its own placement and bounds. The directional sky visibility above applies to the global sky fallback.
 
 ### Screen-space indirect lighting
+
+The [raster graph](../Rasterizer.cpp) evaluates APV once per surface pixel in Lighting, including with RT direct and exact visibility enabled. It writes the ambient term times diffuse albedo into base diffuse alongside emission. With APV, [screen hits](../Shaders/IRasterScreenIndirect.slang) and [composition](../Shaders/ECSRasterScreenCompose.slang) only need to add the deferred direct contribution. Without APV the deferred path can still reuse the emissive G-buffer. Only the dedicated probe debug views use a standalone probe dispatch.
+
+Lighting allocates one optional full-resolution `Screen probe GI` array for APV receivers. It writes one R32_UINT layer per enabled consumer. [Packing and decoding](../Shaders/RasterAmbient.h) use the same formulas in Lighting and the screen shaders.
+
+| Active consumers | Layer 0 | Layer 1 | Bytes per pixel |
+| --- | --- | --- | ---: |
+| Neither, including RT direct alone | — | — | 0 |
+| SSGI | Diffuse ambient after AO and sky fallback, before albedo, RGB9E5 | — | 4 |
+| SSR | Mirror irradiance luminance in FP16, support and sky visibility in UNORM8 | — | 4 |
+| SSGI and SSR | Diffuse ambient | Reflection data | 8 |
+
+The separate environment specular term used to subtract the base reflection when SSR is active without RT direct is unchanged.
 
 SSGI and APV can run together in the lit raster view. Screen rays use the receiver’s probe lighting as their fallback, or the sky outside probe coverage. A visible hit samples the hit surface’s direct, emissive and ambient diffuse lighting. The trace blends by hit confidence. Composition subtracts the corresponding strength-weighted receiver ambient before adding the filtered signal, so the two full estimates do not stack. Probe diagnostics bypass screen lighting. The optional exact probe visibility query remains independent.
 
@@ -89,6 +102,34 @@ GPUScene keeps transfer data on the CPU and shares the resolved GPU field across
 - Glass uses approximate coverage. Curves, specular transport and volumetric scattering are omitted. Rebake after changes to the static scene. Dynamic receivers can move through the field but cannot modify it.
 
 ### Local verification
+
+[Probe checks](../../../Examples/Renderer/Probes/Checks.cpp) exercise all eight combinations of SSGI, SSR and RT direct with a constant diffuse field. They verify the combined pass, the optional array and layer count, and stable receiver color. The sampling tests cover all 256 masks with a nonuniform fraction and independently computed centroids, a zero-weight mixed mask, tile boundaries, parent and volume fallback, sky filtering, invalid interiors and contributor exclusion. In a synthetic scene a thin wall splits one cell. With no subdivision budget the cell reports disagreement. With one subdivision nine of the 27 children report disagreement. Excluding the wall removes the signal.
+
+The 800 × 450 two-room example with 4,096 paths per probe and PRT produced 4,452 probes, 79 bricks and 1,315,104 payload bytes. Of 2,864 leaf cells, 31 had differing masks and 231 had no coverage. A fresh bake and a separate process loading the saved field with `--no-rt` produced byte-identical PNGs at receiver X = 2.6.
+
+**Classroom with APV in Lighting, 2026-12-14.** The same v6 bake, camera, PRT, normalized reflection probe and Vulkan hardware were used on both sides. The Editor harness disabled raster RT direct, GTAO, TAA, FSR, motion blur and bloom. SSGI and SSR used 50% resolution on each axis with RELAX. Each cell shows a median over 256 frames after 72 warmup frames at 3840 × 2160. The old lighting time sums Probe lighting and Lighting per frame before taking the median. The new shader uses 8 × 8 groups and skips tile reduction for up to three analytic lights. The timings include those changes.
+
+| Configuration | Separate lighting passes | Combined Lighting | Camera GPU before / after | Mean absolute RGB difference, 8-bit |
+| --- | ---: | ---: | ---: | ---: |
+| APV | 3.633 ms | 3.319 ms | 5.896 / 5.515 ms | 0.0034 |
+| APV, SSGI and SSR | 3.716 ms | 2.995 ms | 19.686 / 19.151 ms | 0.0109 |
+
+The optional GI array costs 31.64 MiB per layer at this resolution, before alignment. The previous normalized path allocated 94.92 MiB for ambient and reflection irradiance. With RT direct the combined pass also needs a writable base diffuse target where the old graph could reuse emission.
+
+**Classroom before folding APV into Lighting, 2026-12-14.** Windows Release, Vulkan, GeForce RTX 5060. A local Editor harness rendered Camera 1 at 3840 × 2160 with PRT, specular sky occlusion and one normalized reflection probe. Raster RT features, GTAO, TAA, FSR, motion blur and bloom were off. Each version ran three times with 72 warmup frames and 256 measured frames per run. The table pools the 768 GPU timestamp samples per version.
+
+| Measurement | FAPV v5 (`403059fd`) | FAPV v6 |
+| --- | ---: | ---: |
+| Probe lighting, median / p95 | 6.705 / 7.333 ms | 2.235 / 2.597 ms |
+| Camera GPU, median / p95 | 10.099 / 10.889 ms | 5.615 / 6.085 ms |
+| Probes / bricks | 22,424 / 670 | 22,558 / 677 |
+| Field file | 12,778,440 bytes | 6,722,584 bytes |
+
+The v5 run loaded the existing field. The v6 run used a fresh bake with two subdivision levels and a maximum of 32,768 paths per probe. Placement changed along with lookup. At the final level, 3,327 of 17,642 leaves (18.86%) had differing visibility masks and 687 had no coverage. This fraction measures spatial disagreement among sampled subcell centers. It does not estimate the fraction of affected pixels. The cache training target was 5% RSE at every measured probe. 22,462 of 22,464 met it.
+
+**Image differences.** Comparing the two Classroom stills gave a mean absolute difference of 1.05 per 8-bit RGB channel. 2.99% of pixels differed by more than 8 in at least one channel. To hold placement fixed, a separate comparison used the same v6 field and toggled the live TLAS diagnostic. The mean difference was 2.11 in Classroom and 0.15 in the two-room example. The fraction over 8 was 5.54% and 0.86% respectively. The diagnostic traces opaque geometry from nominal lattice positions, so these numbers include differences from relocation and coverage as well as the UVW approximation.
+
+### Historical measurements before FAPV v6
 
 Release Vulkan, GeForce RTX 5060, 800 × 450, receiver X = 2.6, 4,096 maximum paths, validation enabled. Timings are sample measurements and depend on the hardware and workload.
 
@@ -193,22 +234,22 @@ For sizing, the three baseline FP16 terms cost 18 + 216 + 54 = 288 bytes per pro
 
 ## Placement, interpolation and raster integration
 
-**Planned revision.** Visibility depends on both endpoints. Two valid probes can be on opposite sides of a wall. Spend the subdivision budget where that relationship changes. At the depth or probe limit, accept residual leakage. The only mask sampled at runtime describes which of the eight corner probes are valid.
+Visibility depends on both endpoints. Two valid probes can be on opposite sides of a wall. Spend the subdivision budget where that relationship changes. At the depth or probe limit, accept residual leakage. The only mask sampled at runtime describes which of the eight corner probes are valid.
 
 ### Bake visibility at each level
 
 1. Keep the existing [classification and bounded relocation](ProbeBake.cpp). Retrace moved probes before testing cells. Keep distance moments and offsets in bake scratch through placement and offline filtering. An unresolved interior probe is invalid. A valid probe with zero irradiance is still valid.
 2. Before each `Subdivide` decision, use the [bake shader](../Shaders/ECSProbeTrace.slang) and existing TLAS. Dispatch one 64-lane group per cell. Lane `i` tests subcell center `i >> 3` against corner `i & 7`. Place centers at ¼ and ¾ along each local axis, transform to world space and trace a bounded segment to the relocated corner. Skip invalid targets, bias endpoints and stop at the first accepted blocker. Use the same contributor mask and material coverage as the bake, with repeatable sampling for partial coverage.
-3. Reduce each group to eight temporary 8-bit visibility masks. Score disagreement with `popcount(OR(masks) ^ AND(masks)) / 8`. Add this signal to the existing edge, openness, pilot, emissive and sky-opening scores. Identical masks can miss a thin occluder. An all-zero result also needs a coverage check. Keep the existing two 3× steps, shared probes, deterministic ranking and probe cap.
+3. Reduce each group to eight temporary 8-bit visibility masks. Score disagreement with `popcount(OR(masks) ^ AND(masks)) / 8`. Add this signal to the existing edge, openness, pilot, emissive and sky-opening scores. Identical masks can miss a thin occluder. All-zero masks receive the maximum refinement score for this signal and are counted separately as uncovered. Keep the existing two 3× steps, shared probes, deterministic ranking and probe cap.
 4. Repeat after refining and relocating each level. Report the number and fraction of final cells with disagreement, including those stopped by the budget or depth limit. Discard the query masks. There is no extra per-subcell runtime storage or fallback ray query.
 
 Moving receivers sample the same field at their current positions. Exclude moving geometry from baked blockers through the [contributor mask](../../../Editor/Scene.cpp), including objects moved only by scripts when identified by the caller. Moving occluders cannot update baked transport. Keep the live TLAS comparison as an optional diagnostic.
 
 ### Publish validity and lighting
 
-- Version the FAPV payload and invalidate derived data. Require a rebake and recook for the new layout. Replace each 272-byte visibility record with one packed validity bit per unique probe. Keep relocation arrows and detailed placement metrics in session diagnostics. On reload show nominal lattice locations and the saved validity.
+- FAPV v6 stores one packed validity bit per unique classified probe. The version participates in the scene hash. The Editor shows relocation arrows and detailed placement metrics for the current bake. On reload it shows nominal lattice locations and saved validity.
 - During [atlas packing](../GPUScene/Probes.cpp), assemble one byte per cell from the eight probe IDs, using bit `x + 2*y + 4*z` for a corner. Write it at the cell's lower texel in a matching `R8_UINT` 3D atlas. Include coarse tiles, all refined levels and parents used in transitions. Initialize unused texels to zero. This CPU step needs no extra trace or bake dispatch.
-- Add a typed `Texture3D<uint>` binding and the R8 unsigned integer format mapping. The existing [bindless 3D array](../Shaders/IBindless.slang) is float-typed. Keep the seven RGB9E5 and RGBA8 SNORM planes and two FP16 band scales. Lighting plus validity costs 29 bytes per atlas texel plus four bytes per tile, before padding, duplication, indirection and sky data.
+- The typed `Texture3D<uint>` binding uses the same descriptor pool as the [float 3D textures](../Shaders/IBindless.slang). The mask uses an unsigned R8 load. Relighting only replaces the seven RGB9E5 and RGBA8 SNORM lighting planes and two FP16 band scales.
 - Pack the nine scalar sky-visibility SH coefficients for relightable volumes into filterable 3D planes at the same coordinates. Filter before evaluating the roughness-dependent reflection basis. Static and frozen volumes supply unit sky visibility. Relighting updates the resolved RGB planes and scales while reusing validity and sky planes.
 
 ### Full-resolution lookup
@@ -221,7 +262,7 @@ Apply a bounded normal bias relative to probe spacing. Resolve the volume, brick
 | Mixed | Compute `Σ(validᵢ wᵢ cᵢ) / Σ(validᵢ wᵢ)` from the byte and `f` using ALU only. For a near-zero denominator, take the same fallback as `0x00`. |
 | `0x00` | Return no support. Let the parent level or next eligible volume contribute. |
 
-Sample each SH plane once at the resulting coordinates. The centroid preserves the first spatial moment but can still mix invalid corners for nonseparable masks. Accept that error. Remove per-corner distance, facing and sky reads and the four-pair filter from normal rendering. Keep brick transitions, priority, uncovered-sky handling and the shared diffuse and reflection-normalization lookup. Keep [SSGI fallback](../Shaders/IRasterScreenIndirect.slang) and optional GTAO. Do not restore the reduced-resolution gather or upsample pass.
+Sample each SH plane once at the resulting coordinates. The centroid preserves the first spatial moment but can mix invalid corners for nonseparable masks. Brick transitions, priority, uncovered sky, [SSGI fallback](../Shaders/IRasterScreenIndirect.slang) and optional GTAO remain active. Only diagnostics inspect individual corners. The normal render path uses no per-corner depth or facing reads and no reconstruction pass.
 
 ## Inspector texture previews
 

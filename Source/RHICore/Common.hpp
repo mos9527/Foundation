@@ -74,6 +74,7 @@ namespace Foundation::RHI {
         R8Unorm,
         E5B9G9R9Ufloat,
         R8G8B8A8Snorm,
+        R8Uint,
     };
     ENUM_NAME_CONV_BEGIN(RHIResourceFormat)
         ENUM_NAME(R8Unorm)
@@ -88,6 +89,7 @@ namespace Foundation::RHI {
         ENUM_NAME(B10G11R11Ufloat)
         ENUM_NAME(E5B9G9R9Ufloat)
         ENUM_NAME(R8G8B8A8Snorm)
+        ENUM_NAME(R8Uint)
         ENUM_NAME(R32SignedFloat)
         ENUM_NAME(R32G32SignedFloat)
         ENUM_NAME(R32G32B32SignedFloat)

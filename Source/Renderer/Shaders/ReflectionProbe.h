@@ -10,9 +10,8 @@ float ReflectionMipFromRoughness(float roughness, uint32_t numMips)
 }
 
 ByteAddressBuffer reflectionProbes;
-Texture2D<float2> reflectionIrradiance;
 
-float3 LocalReflection(uint2 pixel, float3 p, float3 direction, float3 mirrorDirection,
+float3 LocalReflection(float2 live, float3 p, float3 direction, float3 mirrorDirection,
                        float roughness, bool sharp, SamplerState samplerState, float3 sky)
 {
     float remaining = 1;
@@ -39,7 +38,6 @@ float3 LocalReflection(uint2 pixel, float3 p, float3 direction, float3 mirrorDir
         float3 radiance = gTextures2D[NonUniformResourceIndex(probe.texture)].SampleLevel(samplerState, uv, mip).rgb;
         if (globalParams.reflectionNormalization && probe.maximumGain > 0)
         {
-            float2 live = reflectionIrradiance.Load(int3(pixel, 0));
             float basis[9];
             SHEvalBasis9(mirrorDirection, basis);
             float reference = 0;

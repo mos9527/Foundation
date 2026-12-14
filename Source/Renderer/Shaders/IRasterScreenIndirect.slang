@@ -15,7 +15,8 @@ public Texture2D<float4> RT0;
 public Texture2D<float4> RT1;
 public Texture2D<float> depth;
 public Texture2D<float> screenHiZ;
-public Texture2D<float4> ambientOcclusion;
+public Texture2D<float> ambientOcclusion;
+public Texture2DArray<uint> probeGI;
 public ByteAddressBuffer lights;
 public Texture2D<float4> baseDiffuse;
 
@@ -55,15 +56,17 @@ public float3 ScreenEnvironmentRadiance(SamplerState environmentSampler, float3 
 
 public float3 RasterDiffuseAmbient(uint2 pixel, float3 normal)
 {
-    float4 ambient = ambientOcclusion.Load(int3(pixel, 0));
-    float3 sky = ScreenEnvironmentIrradiance(normal);
-    return RasterAmbientDiffuse(ambient, sky, globalParams.probeVolumes.count != 0);
+    if (globalParams.probeVolumes.count)
+        return UnpackScreenDiffuse(probeGI.Load(int4(pixel, 0, 0)));
+    return ambientOcclusion.Load(int3(pixel, 0)) * ScreenEnvironmentIrradiance(normal);
 }
 
-public float ScreenSkyVisibility(uint2 pixel)
+public void ScreenReflection(uint2 pixel, uint diffuseEnabled, out float2 live, out float sky)
 {
-    if (!globalParams.probeVolumes.count) return 1;
-    return RasterSkyVisibility(ambientOcclusion.Load(int3(pixel, 0)));
+    live = 0;
+    sky = 1;
+    if (globalParams.probeVolumes.count)
+        UnpackScreenReflection(probeGI.Load(int4(pixel, diffuseEnabled, 0)), live, sky);
 }
 
 // A hit is projected in visibility pixels. Read direct light on its own grid only
@@ -85,8 +88,10 @@ public float3 SurfaceDiffuse(int3 tap, Texture2D<float4> directDiffuse, bool sep
     if (separateDirect)
     {
         float4 packed = RT1.Load(tap);
-        float3 n = unpackUnitOctahedralSnorm(packed.xy * 2 - 1);
-        float3 lighting = RasterDiffuseAmbient(tap.xy, n);
+        // With APV, baseDiffuse already includes the full-resolution ambient term.
+        float3 lighting = 0;
+        if (!globalParams.probeVolumes.count)
+            lighting = RasterDiffuseAmbient(tap.xy, unpackUnitOctahedralSnorm(packed.xy * 2 - 1));
         uint2 sample;
         if (DirectTap(tap.xy, directDiffuse, sample))
             lighting += directDiffuse[sample].rgb;

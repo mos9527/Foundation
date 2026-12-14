@@ -34,12 +34,6 @@ foreach(SlangFile IN LISTS SLANG_FILES)
     set(PathtracerDefines)
     set(ShaderIncludes)
     set(ShaderDefines)
-    if (ShaderName MATCHES "^ECSProbe(Lighting|Exact)$")
-        slangc_compile("Shader_${ShaderName}_Reflections"
-            SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_Reflections"
-            CAPABILITIES ${ShaderCapabilities} DEFINES PROBE_REFLECTIONS=1)
-        add_dependencies(Foundation_Shaders "Shader_${ShaderName}_Reflections")
-    endif()
     if (ShaderName STREQUAL "ECSRasterDirect")
         slangc_compile("Shader_${ShaderName}_BVH"
             SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_BVH"
@@ -112,8 +106,19 @@ foreach(SlangFile IN LISTS SLANG_FILES)
     )
     # Optional descriptors must be compiled out: shader reflection runs before Vulkan specialization.
     if (ShaderName STREQUAL "ECSLighting")
-        foreach(variant IN ITEMS Reflections Base Specular)
+        foreach(variant IN ITEMS Reflections Base Specular
+                Probes ProbesGI ProbesGIReflections
+                ProbesExact ProbesGIExact ProbesGIReflectionsExact)
             set(lightingDefines)
+            if (variant MATCHES "^Probes")
+                list(APPEND lightingDefines RASTER_PROBES=1)
+            endif()
+            if (variant MATCHES "GI")
+                list(APPEND lightingDefines RASTER_PROBE_GI=1)
+            endif()
+            if (variant MATCHES "Exact")
+                list(APPEND lightingDefines PROBE_EXACT=1)
+            endif()
             if (variant MATCHES "Reflections")
                 list(APPEND lightingDefines RASTER_REFLECTIONS=1)
             endif()

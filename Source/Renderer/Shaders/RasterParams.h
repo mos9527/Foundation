@@ -32,6 +32,13 @@ FND_GPU_CONST uint32_t kRasterResolveUpsampleDirect = 3;
 FND_GPU_CONST uint32_t kProbeAOFull = 0;
 FND_GPU_CONST uint32_t kProbeAOHalf = 1;
 FND_GPU_CONST uint32_t kProbeAONeutral = 2;
+// A single Vulkan specialization constant controls the APV lighting variant.
+FND_GPU_CONST uint32_t kProbeAOMask = 3;
+FND_GPU_CONST uint32_t kProbeNormalize = 1u << 2;
+FND_GPU_CONST uint32_t kProbeSkyOcclusion = 1u << 3;
+FND_GPU_CONST uint32_t kProbeDeferredDirect = 1u << 4;
+FND_GPU_CONST uint32_t kProbeScreenDiffuse = 1u << 5;
+FND_GPU_CONST uint32_t kProbeScreenSpecular = 1u << 6;
 
 FND_GPU_PUBLIC struct GTAOPushConstants
 {

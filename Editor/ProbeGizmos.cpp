@@ -87,6 +87,7 @@ namespace Editor
                 g->BindShader(pass, RHIShaderStageBits::Compute, "main",
                               g->GetApplication()->ResolveRelativePathBase("Data/Shaders/EditorProbeMetrics.spv"));
                 g->BindPushConstant(pass, RHIShaderStageBits::Compute, 0, sizeof(Push));
+                g->BindDescriptorSetRead(pass, "probeMasks", res.textures3D->GetDescriptorSetLayout());
                 g->BindBufferStorageRead(pass, buffer, stage, "measurements");
                 g->BindBufferStorageRead(pass, res.probeSpatial, stage, "spatial");
                 g->BindBufferStorageRead(pass, res.probeVolumeBuffer, stage, "volumes");
@@ -103,6 +104,7 @@ namespace Editor
             [=](PassHandle pass, Renderer* g, RHICommandList* cmd)
             {
                 g->CmdSetPipeline(pass, cmd);
+                g->CmdBindDescriptorSet(pass, cmd, "probeMasks", res.textures3D->GetDescriptorSet());
                 g->CmdSetPushConstant(pass, cmd, RHIShaderStageBits::Compute, 0, pc);
                 g->CmdDispatch(pass, cmd, {out.extent.x, out.extent.y, 1});
             });
@@ -186,7 +188,7 @@ namespace Editor
         }
 
         // Each lattice edge is a single wire, even across the shared faces of adjacent bricks.
-        void DrawField(CameraView& view, FProbeVolume const& field, bool spheres, bool bricks, float distance)
+        void DrawField(CameraView& view, FProbeVolume const& field, FProbeDebug const* debug, bool spheres, bool bricks, float distance)
         {
             auto& grid = field.grid;
             const uint3 n = grid.counts, cells = n - 1u;
@@ -204,9 +206,10 @@ namespace Editor
                 seen.resize(field.probes.size() - base);
             auto marker = [&](uint32_t id, float3 origin)
             {
-                auto* v = field.visibility.empty() ? nullptr : &field.visibility[id];
+                bool valid = field.ProbeValid(id);
+                float3 offset = debug && id < debug->relocations.size() ? debug->relocations[id] : float3(0);
                 origin = grid.axes * origin;
-                float3 p = v ? origin + v->offset : origin;
+                float3 p = origin + offset;
                 if (dot(p - eye, p - eye) > limit)
                     return;
                 if (matrix)
@@ -215,12 +218,12 @@ namespace Editor
                     if (q.w <= 0 || q.z < 0 || q.z > q.w || abs(q.x) > 1.1f * q.w || abs(q.y) > 1.1f * q.w)
                         return;
                 }
-                if (v && v->offset != float3(0))
+                if (offset != float3(0))
                 {
                     view.lightGizmos.push_back({origin, p, IM_COL32(255, 205, 45, 255), {}});
                     id |= 0x80000000u; // Gold rim even when the sphere covers the relocation line.
                 }
-                view.probeMarkers.push_back({p, v && !v->range ? ~0u : id});
+                view.probeMarkers.push_back({p, valid ? id : ~0u});
             };
             auto line = [&](float3 p, int axis, ImU32 color, float scale = 1.f)
             {
@@ -374,7 +377,7 @@ namespace Editor
         {
             view.probeRow = uint32_t(row - publishedProbes.begin());
             view.probeRadius = UI::Pixels(probeRadius) * view.displayExtent.y / size.y;
-            DrawField(view, *activeProbes, showProbeSpheres, showProbeBricks, probeDistance);
+            DrawField(view, *activeProbes, debug.get(), showProbeSpheres, showProbeBricks, probeDistance);
             if (debug && showProbeSpheres)
             {
                 auto vp = view.ubo.proj * view.ubo.view;

@@ -3,6 +3,12 @@
 
 namespace
 {
+    struct FProbeVisibility
+    {
+        float3 offset{};
+        float range{}; // Zero marks an invalid location. Moments are normalized by range.
+        uint32_t moments[64]{}; // 8x8 octahedral, two UNORM16 moments per texel.
+    };
     struct Batch
     {
         enum Mode : uint32_t
@@ -16,7 +22,8 @@ namespace
             Refine,
             Survey,
             Placement,
-            Reflection
+            Reflection,
+            Cells
         };
         uint32_t firstSample{}, batchSize{}, totalSamples{}, bounces{};
         uint32_t seed{}, mode{}, stride{}, prt{};
@@ -29,6 +36,7 @@ namespace
         uint32_t lightBVH{}, debug{}, origins{}, perProbe{};
         uint32_t skyLips{}, emissiveReceivers{}; // Optional 64-lane readback blocks; sky lips use two.
     };
+    // Cells reuse the last 16 bytes for a subcell center (float bits) and target validity.
     struct Task
     {
         float3 position;
@@ -98,6 +106,7 @@ struct ProbeBake::State
         Done
     } stage{Base};
     FProbeVolume asset;
+    Vector<FProbeVisibility> visibility{GLOBAL_ALLOC}; // Bake scratch, through the offline filter.
     FTexture reflection{GLOBAL_ALLOC};
     Batch batch, beforePilot;
     FProbeDebug debug;
@@ -195,7 +204,7 @@ struct ProbeBake::State
 
     void Classify(uint32_t id, float4 const* texels, bool retry)
     {
-        auto& v = asset.visibility[id];
+        auto& v = visibility[id];
         float back = 0, nearFront = range, nearBack = range;
         uint32_t frontDir = 0, backDir = 0;
         for (uint32_t i = 0; i < 64; i++)
@@ -240,6 +249,38 @@ struct ProbeBake::State
         }
     }
 
+    // Only the current level is queried. A refined parent is excluded from leaf statistics.
+    Vector<uint8_t> cellScores{GLOBAL_ALLOC}; // Disagreeing corner count, or 9 for no coverage.
+    uint32_t firstBrick{}, placementMode{};
+
+    uint32_t CornerID(bool nested, uint32_t i, uint3 corner) const
+    {
+        if (!nested)
+            return Index(Coord(i, asset.grid.counts - 1u) + corner, asset.grid.counts);
+        return asset.bricks[firstBrick + i / 27].index[Index(Coord(i % 27, uint3(3)) + corner, uint3(4))];
+    }
+
+    void CellTasks(Task* list, uint32_t count) const
+    {
+        bool fine = !asset.bricks.empty();
+        float scale = fine ? (firstBrick ? 9.f : 3.f) : 1.f;
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            uint32_t cell = cursor + i;
+            uint32_t lower = CornerID(fine, cell, uint3(0));
+            float3 origin = positions[lower] - visibility[lower].offset;
+            for (uint32_t j = 0; j < 8; ++j)
+            {
+                uint3 corner = Coord(j, uint3(2));
+                uint32_t id = CornerID(fine, cell, corner);
+                float3 f = float3(corner) * .5f + .25f;
+                uint3 center = floatBitsToUint(origin + asset.grid.axes * (f * step / scale));
+                // Each task supplies one relocated target and one subcell center.
+                list[i * 8 + j] = {positions[id], id, center.x, center.y, center.z, visibility[id].range > 0};
+            }
+        }
+    }
+
     void Subdivide(bool nested)
     {
         auto n = asset.grid.counts, dims = n - 1u;
@@ -262,12 +303,6 @@ struct ProbeBake::State
             cells.assign(parents.size() * 27, ~0u);
         }
         const uint32_t scale = nested ? 3 : 1;
-        auto cornerID = [&](uint32_t i, uint3 corner)
-        {
-            if (!nested)
-                return Index(Coord(i, dims) + corner, n);
-            return asset.bricks[i / 27].index[Index(Coord(i % 27, uint3(3)) + corner, uint3(4))];
-        };
         for (uint32_t i = 0; i < cells.size(); i++)
         {
             float lo = 1, hi = 0, score = 0;
@@ -275,8 +310,8 @@ struct ProbeBake::State
             for (uint32_t k = 0; k < 8; k++)
             {
                 auto corner = Coord(k, uint3(2));
-                auto id = cornerID(i, corner);
-                auto& v = asset.visibility[id];
+                auto id = CornerID(nested, i, corner);
+                auto& v = visibility[id];
                 if (!pilot.empty())
                 {
                     predicted += pilot[id].mean / 8.f;
@@ -314,8 +349,9 @@ struct ProbeBake::State
             // strong observations match the priority of an obstructed cell edge.
             float2 hits = receiverScores.empty() ? float2(0) : receiverScores[i];
             float2 receivers = 2.f * hits / (4.f + hits);
-            if (score > .12f || hi - lo > .18f || residual > .12f || std::max(receivers.x, receivers.y) > .12f)
-                candidates.push_back({score + hi - lo + residual + receivers[Emissive] + receivers[SkyEdge], i});
+            float disagreement = std::min(1.f, float(cellScores[i]) / 8.f);
+            if (disagreement > 0 || score > .12f || hi - lo > .18f || residual > .12f || std::max(receivers.x, receivers.y) > .12f)
+                candidates.push_back({disagreement + score + hi - lo + residual + receivers[Emissive] + receivers[SkyEdge], i});
         }
         std::sort(candidates.begin(), candidates.end(),
                   [](auto a, auto b) { return a.score == b.score ? a.cell < b.cell : a.score > b.score; });
@@ -336,7 +372,7 @@ struct ProbeBake::State
             {
                 uint3 q = p * 3u + Coord(j, uint3(4));
                 if (q % 3u == uint3(0))
-                    b.index[j] = cornerID(c.cell, Coord(j, uint3(4)) / 3u);
+                    b.index[j] = CornerID(nested, c.cell, Coord(j, uint3(4)) / 3u);
                 else
                 {
                     auto [it, added] = shared.emplace(Index(q, fine), uint32_t(positions.size()));
@@ -346,7 +382,7 @@ struct ProbeBake::State
                 }
             }
         }
-        asset.visibility.resize(positions.size());
+        visibility.resize(positions.size());
         if (batch.mode == Batch::Placement)
         {
             if (!nested && (asset.bakeOptions & 8u) && positions.size() + 56 <= budget)
@@ -369,7 +405,7 @@ struct ProbeBake::State
             begin = end;
             end = std::min(begin + chunk, uint32_t(positions.size()));
             for (uint32_t i = begin; i < end; i++)
-                if (asset.visibility.empty() || asset.visibility[i].range > 0)
+                if (visibility.empty() || visibility[i].range > 0)
                     work.push_back(i);
         }
         if (work.empty())
@@ -398,7 +434,7 @@ struct ProbeBake::State
             batch.firstSample = cursor = 0;
             work.clear();
             for (uint32_t i = 0; i < positions.size(); ++i)
-                if (asset.visibility.empty() || asset.visibility[i].range > 0)
+                if (visibility.empty() || visibility[i].range > 0)
                     work.push_back(i);
             validProbes = uint32_t(work.size());
             if (!work.empty())
@@ -413,8 +449,8 @@ struct ProbeBake::State
         batch.mode = batch.cacheSlots ? Batch::Gather : Batch::Trace;
         batch.totalSamples = asset.paths;
         if (debug.targetGatherRSE > 0)
-            debug.gatherTotal = asset.visibility.empty() ? uint32_t(positions.size()) :
-                uint32_t(std::count_if(asset.visibility.begin(), asset.visibility.end(), [](const auto& probe) { return probe.range > 0; }));
+            debug.gatherTotal = visibility.empty() ? uint32_t(positions.size()) :
+                uint32_t(std::count_if(visibility.begin(), visibility.end(), [](const auto& probe) { return probe.range > 0; }));
         batch.halfArc = asset.sunHalfArc;
         asset.probes.resize(positions.size());
         noise.resize(positions.size());
@@ -696,32 +732,50 @@ struct ProbeBake::State
                 batch = beforePilot;
                 positions.resize(asset.grid.Size());
             }
-            Subdivide(false);
-            pilot = Vector<Estimate>(GLOBAL_ALLOC);
-            pilotBlock = Vector<float3>(GLOBAL_ALLOC);
-            work.clear();
-            for (uint32_t i = asset.grid.Size(); i < positions.size(); i++)
-                work.push_back(i);
-            if (!work.empty())
-            {
-                stage = Fine;
-                return;
-            }
         }
-        if ((stage == Fine || stage == MoveFine) && (asset.bakeOptions & 8u) && secondStart == ~0u &&
-            positions.size() + 56 <= budget)
+        if (!adaptive)
         {
-            secondStart = uint32_t(positions.size());
-            Subdivide(true);
-            work.clear();
-            for (uint32_t i = secondStart; i < positions.size(); ++i)
-                work.push_back(i);
-            if (!work.empty())
-            {
-                stage = Fine;
-                return;
-            }
+            StartLighting();
+            return;
         }
+        placementMode = batch.mode;
+        batch.mode = Batch::Cells;
+        cellScores.resize(asset.bricks.empty() ? asset.cells.size() : (asset.bricks.size() - firstBrick) * 27);
+    }
+
+    void FinishCells()
+    {
+        cursor = 0;
+        batch.mode = placementMode;
+        bool fine = !asset.bricks.empty();
+        uint32_t previousBricks = uint32_t(asset.bricks.size());
+        uint32_t previousCount = uint32_t(positions.size());
+        bool refine = (!fine || (firstBrick == 0 && (asset.bakeOptions & 8u))) && previousCount + 56 <= budget;
+        if (refine)
+        {
+            if (fine) secondStart = previousCount;
+            Subdivide(fine);
+        }
+        auto const& indices = fine ? asset.children : asset.cells;
+        for (size_t i = 0; i < cellScores.size(); ++i)
+        {
+            if (refine && indices[i] != ~0u) continue;
+            ++debug.leafCells;
+            if (cellScores[i] == 9) ++debug.uncoveredCells;
+            else if (cellScores[i]) ++debug.disagreeingCells;
+        }
+        pilot = Vector<Estimate>(GLOBAL_ALLOC);
+        pilotBlock = Vector<float3>(GLOBAL_ALLOC);
+        if (positions.size() > previousCount)
+        {
+            firstBrick = previousBricks;
+            work.clear();
+            for (uint32_t i = previousCount; i < positions.size(); ++i)
+                work.push_back(i);
+            stage = Fine;
+            return;
+        }
+        cellScores = Vector<uint8_t>(GLOBAL_ALLOC);
         StartLighting();
     }
 
@@ -773,14 +827,14 @@ struct ProbeBake::State
         const mat3 worldToGrid = inverse(asset.grid.axes);
         for (uint32_t i = 0; i < positions.size(); i++)
         {
-            auto& v = asset.visibility[i];
+            auto& v = visibility[i];
             auto local = worldToGrid * (positions[i] - v.offset);
             lattice[i] = uint3(round(((local - asset.grid.lower) / step - .5f) * float(scale)));
             lookup.emplace(Index(lattice[i], n * scale), i);
         }
         for (uint32_t i = 0; i < positions.size(); i++)
         {
-            if (!asset.visibility[i].range || noise[i] < .005f)
+            if (!visibility[i].range || noise[i] < .005f)
                 continue;
             float sum[27]{}, weight = 1;
             for (int c = 0; c < 27; c++)
@@ -799,8 +853,8 @@ struct ProbeBake::State
                             continue;
                         uint32_t j = it->second;
                         auto ray = positions[j] - positions[i];
-                        if (!asset.visibility[j].range ||
-                            std::min(Distance(asset.visibility[i], ray), Distance(asset.visibility[j], -ray)) <
+                        if (!visibility[j].range ||
+                            std::min(Distance(visibility[i], ray), Distance(visibility[j], -ray)) <
                                 length(ray) * .95f)
                             break;
                         float3 a(sum[0], sum[1], sum[2]), b;
@@ -1004,7 +1058,7 @@ bool ProbeBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& cac
                 s.receiverScores.assign(v.cells.size(), float2(0));
             }
         }
-        v.visibility.resize(base);
+        s.visibility.resize(base);
         for (uint32_t i = 0; i < base; i++)
             s.work.push_back(i);
     }
@@ -1098,7 +1152,7 @@ void ProbeBake::BuildGraph(RHIApplicationHandle<RHIDevice> device, PipelineCache
                                                          .hostAccess = RHIResourceHostAccess::WriteOnly,
                                                          .coherent = true},
                                             .usage = RHIBufferUsageBits::StorageBuffer,
-                                            .size = capacity * sizeof(Task)});
+                                            .size = capacity * sizeof(Task) * (settings.adaptive ? 8 : 1)});
     // Per-probe stopping reads each cell's RGB variance and signed mean columns
     // after a complete round. The pilot reuses the same buffer for its 64 hits.
     uint32_t measureStride = s.batch.perProbe ? 2 + s.columns : 1;
@@ -1195,7 +1249,12 @@ bool ProbeBake::Advance(GPUScene& scene, String& error)
         ((b.debug || settings.targetGatherRSE > 0) && s.stage == State::Lighting))
         b.batchSize = std::min(b.batchSize, 64u - b.firstSample % 64);
     auto* list = graph->DerefResource(tasks).Get<RHIBuffer*>()->Map<Task>();
-    if (b.mode == Batch::Reflection)
+    if (b.mode == Batch::Cells)
+    {
+        s.groups = std::min({chunk, s.budget, uint32_t(s.cellScores.size()) - s.cursor});
+        s.CellTasks(list, s.groups);
+    }
+    else if (b.mode == Batch::Reflection)
     {
         s.groups = std::min(chunk, s.budget - s.cursor);
         for (uint32_t i = 0; i < s.groups; ++i)
@@ -1243,6 +1302,15 @@ bool ProbeBake::Advance(GPUScene& scene, String& error)
     graph->ExecuteFrame();
     graph->EndExecute();
     graph->WaitForFrame();
+    if (b.mode == Batch::Cells)
+    {
+        auto* scores = graph->DerefResource(readback).Get<RHIBuffer*>()->Map<float4>();
+        for (uint32_t i = 0; i < s.groups; ++i)
+            s.cellScores[s.cursor++] = uint8_t(scores[i].x);
+        if (s.cursor == s.cellScores.size())
+            s.FinishCells();
+        return true;
+    }
     if (s.stage == State::Snapshot)
     {
         s.debug.surfaces.resize(b.cacheSlots);
@@ -1405,6 +1473,7 @@ const char* ProbeBake::StageName() const
 {
     if (!Active())
         return "Preparing";
+    if (state->batch.mode == Batch::Cells) return "Testing cell visibility";
     switch (state->stage)
     {
     case State::Base:
@@ -1454,11 +1523,17 @@ float ProbeBake::Progress() const
         return -1.f;
     if (s.stage < State::TrainCache)
     {
+        if (s.batch.mode == Batch::Cells)
+        {
+            float fraction = float(s.cursor) / s.cellScores.size();
+            float start = s.asset.bricks.empty() ? .05f : (s.firstBrick ? .095f : .075f);
+            return start + (s.asset.bricks.empty() ? .01f : .005f) * fraction;
+        }
         float stageFraction = float(s.cursor) / s.work.size();
         if (s.stage == State::Pilot)
-            stageFraction = (s.batch.firstSample + stageFraction * s.batch.batchSize) / 256.f;
-        if ((s.asset.bakeOptions & 8u) && s.stage >= State::Fine)
-            return .06f + .01f * (float(s.stage - State::Fine) + (s.secondStart == ~0u ? 0.f : 2.f) + stageFraction);
+            stageFraction = (s.batch.firstSample + stageFraction * s.batch.batchSize) / 512.f;
+        if (s.stage >= State::Fine)
+            return .06f + (s.firstBrick ? .02f : 0.f) + .0075f * (float(s.stage - State::Fine) + stageFraction);
         return .02f * (float(s.stage) + stageFraction);
     }
     // Once the cache is frozen the actual training cost is known.
@@ -1476,7 +1551,7 @@ float ProbeBake::Progress() const
         paths = training + gather;
     }
     float f = paths / (training + s.asset.paths);
-    float progress = s.asset.visibility.empty() ? f : .1f + .9f * f;
+    float progress = s.visibility.empty() ? f : .1f + .9f * f;
     return s.batch.debug == 2 ? std::min(progress, .999f) : progress;
 }
 
@@ -1509,6 +1584,9 @@ bool ProbeBake::Finish(FProbeVolume& result, String& error, FProbeDebug* debug)
     }
     LOG(ProbeBake, LogInfo, "{} paths across {} probes (maximum {} per probe)", state->traced, state->positions.size(),
         state->asset.paths);
+    if (auto& d = state->debug; d.leafCells)
+        LOG(ProbeBake, LogInfo, "Cell visibility: {}/{} leaves disagree ({:.2f}%), {} uncovered",
+            d.disagreeingCells, d.leafCells, 100.f * d.disagreeingCells / d.leafCells, d.uncoveredCells);
     if (state->debug.targetGatherRSE > 0)
         LOG(ProbeBake, LogInfo, "Gather target {:.2f}%: {}/{} probes converged, {} at the path limit",
             100 * state->debug.targetGatherRSE, state->debug.gatherConverged, state->debug.gatherTotal, state->debug.gatherLimited);
@@ -1534,9 +1612,20 @@ bool ProbeBake::Finish(FProbeVolume& result, String& error, FProbeDebug* debug)
             LOG(ProbeBake, LogInfo, "{}", d.TrainingStatus());
         }
     }
-    if (settings.filter && !state->asset.visibility.empty())
+    if (settings.filter && !state->visibility.empty())
         state->Filter();
     auto asset = std::move(state->asset);
+    if (!state->visibility.empty())
+    {
+        asset.validity.resize((asset.probes.size() + 31) / 32, 0u);
+        if (debug) state->debug.relocations.resize(asset.probes.size());
+        for (uint32_t i = 0; i < asset.probes.size(); ++i)
+        {
+            auto const& probe = state->visibility[i];
+            if (probe.range > 0) asset.validity[i / 32] |= 1u << (i % 32);
+            if (debug) state->debug.relocations[i] = probe.offset;
+        }
+    }
     auto diagnostics = std::move(state->debug);
     Cancel();
     if (!asset.Valid())
@@ -1560,7 +1649,7 @@ void ProbeBake::Cancel()
 }
 
 bool BakeProbeVolume(RHIApplicationHandle<RHIDevice> device, PipelineCache& cache, JobSystem* jobs, GPUScene& scene,
-                     ProbeBakeSettings const& settings, FProbeVolume& result, String& error)
+                     ProbeBakeSettings const& settings, FProbeVolume& result, String& error, FProbeDebug* debug)
 {
     ProbeBake job;
     if (!job.Begin(device, cache, jobs, scene, settings, error))
@@ -1568,5 +1657,5 @@ bool BakeProbeVolume(RHIApplicationHandle<RHIDevice> device, PipelineCache& cach
     while (!job.Complete())
         if (!job.Advance(scene, error))
             return false;
-    return job.Finish(result, error);
+    return job.Finish(result, error, debug);
 }
