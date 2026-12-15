@@ -131,6 +131,7 @@ namespace Editor
             {
                 std::shared_ptr<ProjectLibrary> opened;
                 if (!LoadProjectDocument(path.c_str(), data, error, opened, workers, cancelled)) return;
+                if (opened && !opened->ReadModules(data.modules, error)) return;
                 for (auto& c : data.components)
                     if (c.type == "AudioPlayer")
                     {
@@ -171,7 +172,7 @@ namespace Editor
         }
         if (cancelled || !error.empty())
             return;
-        if (kind == Kind::Append && library && !library->ImportEmbeddedAssets(data.components, error))
+        if (kind == Kind::Append && library && !library->ImportEmbeddedAssets(data, error))
             return;
         if (!catalog && kind != Kind::Environment && kind != Kind::Restore && !foundationScene && data.meshes.empty() &&
             data.volumes.empty())

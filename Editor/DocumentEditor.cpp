@@ -324,8 +324,9 @@ namespace Editor
                         return;
                     c.scriptAsset.clear();
                 }
+            if (library && !library->ReadModules(detached.modules, error)) return;
             target = ProjectLibrary::Open(path, "Assets", true, error);
-            if (!target || !target->ImportEmbeddedAssets(detached.components, error))
+            if (!target || !target->ImportEmbeddedAssets(detached, error))
                 return;
             portableComponents = detached.components;
             detached.environmentAsset.clear();
@@ -347,6 +348,7 @@ namespace Editor
                 expandedAssets.clear();
                 shownAssets.reset();
                 scene->components = std::move(portableComponents);
+                scene->modules.clear();
                 scene->assetFolder = "Assets";
                 scene->environmentAsset.clear();
                 for (auto& m : scene->meshes) m.assetID.clear();

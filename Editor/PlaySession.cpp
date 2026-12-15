@@ -106,6 +106,15 @@ namespace Editor
             return 1;
         });
         bind("set_status", SetStatus);
+        auto& session = *static_cast<PlaySession*>(lua_touserdata(L, 1));
+        // Registry references belong to the project VM. Legacy runtime packages own separate VMs.
+        if (L == session.gameplay.State())
+        {
+            bind("get_component", [](lua_State* state) { return QueryComponents(state, ComponentQuery::FirstOnNode); });
+            bind("get_components", [](lua_State* state) { return QueryComponents(state, ComponentQuery::AllOnNode); });
+            bind("find_components", [](lua_State* state) { return QueryComponents(state, ComponentQuery::AllInScene); });
+            bind("find_nodes", FindNodes);
+        }
         bind("on_tick", OnTick);
         bind("audio", NodeAudio);
         InstallAudio(L);

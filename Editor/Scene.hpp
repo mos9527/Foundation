@@ -28,6 +28,12 @@ namespace Editor
         uint64_t target{};
         mutable int targetIndex{-1}; // Lookup hint. Only the typed target ID is serialized.
     };
+    struct ScriptModule
+    {
+        String path, source;
+        // Only Modules/<identifier>/.../<identifier>.lua can become a project module.
+        String Name() const;
+    };
     struct TimelineSlot
     {
         // The original clip's document ID identifies a reusable slot across track edits.
@@ -263,6 +269,7 @@ namespace Editor
     {
         String assetFolder; // Relative to the project document. Empty for portable loose documents.
         String environmentAsset;
+        std::vector<ScriptModule> modules; // Embedded once per portable or cooked scene.
         RenderSettings renderSettings;
         std::vector<ProbeRegion> probeRegions;
         String probeIssue;

@@ -46,7 +46,8 @@ namespace Editor
                                                     String& error);
         bool InstallScript(String const& name, String const& source, ProjectAsset& asset, String& error,
                            bool preserveSource = false);
-        bool ImportEmbeddedAssets(std::vector<ScriptComponent>& components, String& error);
+        bool ImportEmbeddedAssets(SceneData& scene, String& error);
+        bool ReadModules(std::vector<ScriptModule>& modules, String& error) const;
         bool ReadScript(String const& id, String& name, String& source, String& error) const;
         bool ReadAudio(String const& id, String& name, AssetBytes& bytes, String& error) const;
         bool ValidateAudio(String const& id, String& error) const;

@@ -27,6 +27,57 @@ The field names `node`, `start`, `update`, `fixed_update`, `late_update` and nam
 | `late_update(dt)` | After animation and physics each fixed tick, before IK |
 | `on_draw_gizmos(g)` | Once per visible Game frame when Game gizmos are enabled, including while paused. See [Game gizmos](#game-gizmos). |
 
+## Project modules and behaviour queries
+
+Project behaviours can load Lua modules from the project's source folder. For example, save this file as
+`Assets/Modules/Shift/Grid.lua` and refresh Assets. Use your project's actual source folder in place of `Assets`.
+
+```lua
+local grid = { supply = nil }
+return grid
+```
+
+In an attached `Socket.lua`, the grid can hold the live instance that has power.
+
+```lua
+local grid = require("Shift.Grid")
+local socket = {}
+
+function socket:connect()
+    grid.supply = self
+end
+
+function socket:powered()
+    return grid.supply == self
+end
+
+return socket
+```
+
+Every behaviour in this Play session gets the same returned table. Stopping and starting Play creates a fresh
+module cache. The Editor also loads modules in a separate VM when inspecting fields. Keep scene queries in
+`start` or later callbacks. At the top level, define functions, constants and data that can be evaluated without
+a running game. Modules can require other modules. Use case-sensitive, dot-separated identifiers and a lowercase
+`.lua` extension. Each segment starts with an ASCII letter or underscore and can also contain digits.
+Native module names such as `foundation` and `math` are reserved.
+
+| Call | Result |
+| --- | --- |
+| `game.get_component(node, "Socket")` | First matching Lua behaviour on this node, or `nil` |
+| `game.get_components(node [, "Socket"])` | All matching instances in attachment order. Omit the name for every behaviour on the node. |
+| `game.find_components("Socket")` | Matching instances in scene order, then attachment order |
+| `game.find_nodes("target")` | IDs of nodes with that exact tag, in scene order |
+
+Use the script filename without its extension, or give the exact source path such as `Panels/Socket.lua` to
+distinguish scripts that share a filename. A list query returns a fresh array and an empty array means no match.
+The entries are the original instance tables. Calling `socket:connect()` changes the same instance that receives
+callbacks. Built-in components still use their own accessors such as `game.light(node)`.
+
+All instances and their saved fields exist before the first `start`. A peer's own `start` may still be pending.
+Resolve references in `start`, then read initialized state in `update` or `fixed_update`. Cache frequently used
+references to avoid scanning the scene and allocating result arrays every tick. See [Night Shift](Examples/NightShift/README.md)
+for a working circuit, hoist and gate.
+
 ## Input, bodies and world queries
 
 | Call | Result or effect |

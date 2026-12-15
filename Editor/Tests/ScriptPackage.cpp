@@ -1,4 +1,5 @@
 #include "../ScriptPackage.hpp"
+#include "../Behaviour.hpp"
 #include <Core/LogSink.hpp>
 #include <SDL3/SDL.h>
 #include <fstream>
@@ -235,6 +236,105 @@ static void TestPlay(DocumentImage const& rig, const char* editorEntry, fs::path
     CHECK(failing.Start(history.Current(), {bad}, error));
     CHECK(!failing.Advance(PlaySession::tickSeconds, false, error) && error.find("broken cue") != error.npos);
     CHECK(authored.lights[1].light.power == 120.f && fs::remove(bad));
+}
+
+static void TestProjectModules(fs::path const& root)
+{
+    auto assets = root / "Source";
+    CHECK(fs::create_directories(assets / "Modules/game"));
+    std::ofstream(assets / "Modules/game/config.lua") << "return {initial = 5}";
+    std::ofstream(assets / "Modules/game/state.lua")
+        << "private = 42; return {config = require('game.config'), calls = 0}";
+    std::ofstream(assets / "Modules/Unused.lua") << "error('unused module executed')";
+    std::ofstream(assets / "Counter.lua") << R"(
+        local state = require("game.state")
+        local counter = { fields = { value = state.config.initial } }
+        function counter:add()
+            state.calls = state.calls + 1
+            self.value = self.value + 1
+        end
+        return counter
+    )";
+    std::ofstream(assets / "Check.lua") << R"(
+        local game = require("foundation")
+        local state = require("game.state")
+        assert(private == nil and not pcall(require, "../Counter") and not pcall(require, "Counter"))
+        return {
+            start = function(self)
+                local nodes = game.find_nodes("target")
+                assert(#nodes == 2 and nodes[1] == 2 and nodes[2] == 3)
+                assert(game.get_component(self.node, "Check") == self and game.get_components(self.node)[1] == self)
+                assert(game.get_component(999, "Check") == nil and #game.get_components(999) == 0)
+                assert(not game.get_component(self.node, "Counter") and #game.find_components("Absent") == 0)
+                local a = game.get_components(nodes[1], "Counter")
+                local all = game.find_components("Counter")
+                assert(#a == 2 and #all == 3 and a[1] == all[1] and a[2] == all[2] and a[1] ~= a[2])
+                assert(game.get_component(nodes[1], "Counter") == a[1] and all[3].node == nodes[2])
+                assert(state.calls == 0 and all[1].value == 5)
+                a[1]:add()
+            end,
+            fixed_update = function(self)
+                local all = game.find_components("Counter")
+                assert(state.calls == 1 and all[1].value == 6 and all[2].value == 5)
+                game.set_status("shared")
+            end
+        }
+    )";
+    String why;
+    auto path = ProjectLibrary::Text(root / "Modules.fndoc");
+    auto library = ProjectLibrary::Open(path.c_str(), "Source", false, why);
+    CHECK_MSG(library, "{}", why);
+    ScriptComponent invalid;
+    CHECK(!MakeBehaviour(*library, library->At(assets / "Modules/game/config.lua")->id, invalid, why));
+    CHECK(why.find("cannot be attached") != String::npos);
+    why.clear();
+    SceneData scene;
+    scene.nodes.push_back({.documentID = 1});
+    scene.nodes.push_back({.documentID = 2, .tag = "target"});
+    scene.nodes.push_back({.documentID = 3, .tag = "target"});
+    scene.order = {0, 1, 2};
+    for (int owner : {1, 2, 2, 3})
+    {
+        auto asset = library->At(assets / (owner == 1 ? "Check.lua" : "Counter.lua"));
+        auto& component = scene.components.emplace_back();
+        CHECK_MSG(asset && MakeBehaviour(*library, asset->id, component, why), "{}", why);
+        component.owner = owner;
+    }
+    DocumentHistory history;
+    auto play = [&](SceneData& data, ProjectLibrary* project)
+    {
+        history.Reset(data);
+        SceneData world;
+        PlaySession game(world);
+        std::string error;
+        CHECK_MSG(game.Start(history.Current(), {}, error, {}, project), "{}", error);
+        CHECK_MSG(game.Advance(game.tickSeconds, false, error), "{}", error);
+        CHECK(game.status == "shared");
+    };
+    play(scene, library.get());
+    play(scene, library.get());
+    CHECK(!DescribeBehaviour("Broken.lua", "return require('game.missing')", invalid, why));
+    CHECK(why.find("game.missing") != String::npos);
+    why.clear();
+    auto cooked = ProjectLibrary::Text(root / "Modules.fscn");
+    CHECK_MSG(CookDesktopScene(cooked.c_str(), history.Current(), why, library.get()), "{}", why);
+    fs::rename(assets, root / "Hidden");
+    SceneData packed;
+    CHECK_MSG(LoadCookedScene(cooked.c_str(), packed, why), "{}", why);
+    CHECK(packed.modules.size() == 3);
+    play(packed, nullptr);
+    auto copy = ProjectLibrary::Open(path.c_str(), "Copy", true, why);
+    CHECK_MSG(copy && copy->ImportEmbeddedAssets(packed, why), "{}", why);
+    play(packed, copy.get());
+    SceneData conflict;
+    conflict.modules.push_back({"Modules/game/config.lua", "return {}"});
+    CHECK(!copy->ImportEmbeddedAssets(conflict, why));
+    play(packed, copy.get());
+    for (auto name : {"Modules/../Bad.lua", "Modules/a.b.lua", "Modules/foundation.lua", "Modules/2.lua"})
+    {
+        conflict.modules[0].path = name;
+        CHECK(!copy->ImportEmbeddedAssets(conflict, why));
+    }
 }
 
 static void TestProjectBehaviours(fs::path const& root, ScriptPackage& scripts)
@@ -661,6 +761,7 @@ int main(int argc, char** argv)
         std::string error;
         auto entry = ProjectLibrary::Text(packages / "TriLight/editor.lua");
         CHECK_MSG(ScriptPackage::Load(scripts, entry.c_str(), error), "{}", error);
+        TestProjectModules(folder / "Modules");
         TestProjectBehaviours(folder, *scripts);
         return 0;
     }

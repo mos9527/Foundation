@@ -673,9 +673,70 @@ namespace Editor
         return ReadAudio(id, name, bytes, error) && Wave{}.Decode(bytes, name, error);
     }
 
-    bool ProjectLibrary::ImportEmbeddedAssets(std::vector<ScriptComponent>& components, String& error)
+    String ScriptModule::Name() const
     {
-        for (auto& c : components)
+        constexpr StringView prefix = "Modules/";
+        if (!path.starts_with(prefix) || !path.ends_with(".lua"))
+            return {};
+        String name = path.substr(prefix.size(), path.size() - prefix.size() - 4);
+        bool first = true;
+        for (char& c : name)
+        {
+            if (c == '/' && !first)
+            {
+                c = '.';
+                first = true;
+            }
+            else if (c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                     (!first && c >= '0' && c <= '9'))
+                first = false;
+            else
+                return {};
+        }
+        if (first || name == "foundation" || name == "math" || name == "table" || name == "string" ||
+            name == "utf8" || name == "package" || name == "_G")
+            return {};
+        return name;
+    }
+
+    bool ProjectLibrary::ReadModules(std::vector<ScriptModule>& modules, String& error) const
+    {
+        auto assets = Entries();
+        modules.clear();
+        for (auto const& asset : *assets)
+        {
+            if (asset.type != AssetType::Script || !asset.path.starts_with("Modules/"))
+                continue;
+            auto& module = modules.emplace_back();
+            if (!ReadScript(asset.id, module.path, module.source, error))
+                return false;
+            if (module.Name().empty())
+                return Fail(error, Format("Invalid or reserved Lua module path '{}'.", module.path));
+        }
+        return true;
+    }
+
+    bool ProjectLibrary::ImportEmbeddedAssets(SceneData& scene, String& error)
+    {
+        // Renaming a module would break every require that refers to it. Never replace a different source.
+        for (auto const& module : scene.modules)
+        {
+            if (module.Name().empty())
+                return Fail(error, Format("Invalid or reserved Lua module path '{}'.", module.path));
+            auto file = sources / fs::u8path(module.path.c_str());
+            if (!Inside(sources, file))
+                return Fail(error, "Module path is outside Assets.");
+            std::error_code ec;
+            fs::create_directories(file.parent_path(), ec);
+            Span<const uint8_t> bytes{reinterpret_cast<uint8_t const*>(module.source.data()), module.source.size()};
+            if (ec || !Inside(sources, file) || (!fs::exists(file, ec) && !Publish(file, bytes, true)) ||
+                !fs::is_regular_file(file, ec) || !std::ranges::equal(Read(file), bytes))
+                return Fail(error, Format("Could not install Lua module '{}' without a conflict.", module.path));
+        }
+        if (!scene.modules.empty() && !Scan(error))
+            return false;
+        scene.modules.clear();
+        for (auto& c : scene.components)
         {
             if (c.type == "AudioPlayer" && !c.audioBytes.empty())
             {
@@ -725,6 +786,8 @@ namespace Editor
         String name, source;
         if (!ReadScript(id, name, source, error))
             return false;
+        if (name.starts_with("Modules/") && ScriptModule{.path = name}.Name().empty())
+            return Fail(error, Format("Invalid or reserved Lua module path '{}'.", name));
         std::unique_ptr<lua_State, decltype(&lua_close)> lua(luaL_newstate(), lua_close);
         if (!lua)
             return Fail(error, "Could not allocate Lua compiler.");

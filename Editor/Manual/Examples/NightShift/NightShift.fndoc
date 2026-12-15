@@ -1,0 +1,1539 @@
+{
+  "format": "Foundation Scene",
+  "version": 1,
+  "assetFolder": "Assets",
+  "settings": {
+    "name": "Night Shift",
+    "environment": [
+      0.18,
+      0.27,
+      0.4
+    ],
+    "exposure": 0.35
+  },
+  "nodes": [
+    {
+      "id": 1,
+      "name": "Dock 07",
+      "position": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "id": 14,
+      "name": "Switchboard",
+      "position": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "id": 15,
+      "name": "Light socket",
+      "position": [
+        -3.9,
+        0.36,
+        2
+      ]
+    },
+    {
+      "id": 16,
+      "name": "Hoist socket",
+      "position": [
+        0,
+        0.36,
+        2
+      ]
+    },
+    {
+      "id": 17,
+      "name": "Gate socket",
+      "position": [
+        3.9,
+        0.36,
+        2
+      ]
+    },
+    {
+      "id": 18,
+      "name": "Selector",
+      "position": [
+        -3.9,
+        0.36,
+        2
+      ]
+    },
+    {
+      "id": 19,
+      "name": "Fuse",
+      "position": [
+        -3.9,
+        0.36,
+        2
+      ]
+    },
+    {
+      "id": 20,
+      "name": "Lifting head",
+      "position": [
+        -0.6,
+        3.57,
+        -0.55
+      ]
+    },
+    {
+      "id": 21,
+      "name": "Container",
+      "position": [
+        -0.6,
+        2.92,
+        -0.55
+      ]
+    },
+    {
+      "id": 22,
+      "name": "Barrier",
+      "position": [
+        2.5,
+        1.37,
+        -0.53
+      ]
+    },
+    {
+      "id": 23,
+      "name": "Courier",
+      "position": [
+        -0.6,
+        0,
+        -0.55
+      ]
+    },
+    {
+      "id": 101,
+      "name": "Work light",
+      "position": [
+        -4.15,
+        3.19,
+        -1.11
+      ]
+    },
+    {
+      "id": 104,
+      "name": "Backup",
+      "position": [
+        -4.15,
+        2.83,
+        0.97
+      ]
+    },
+    {
+      "id": 107,
+      "name": "Work light",
+      "position": [
+        4.15,
+        3.19,
+        -1.11
+      ]
+    },
+    {
+      "id": 110,
+      "name": "Backup",
+      "position": [
+        4.15,
+        2.83,
+        0.97
+      ]
+    },
+    {
+      "id": 113,
+      "name": "Skylight",
+      "position": [
+        0,
+        8,
+        0
+      ],
+      "rotation": [
+        -0.43603,
+        -0.25796,
+        -0.13202,
+        0.851999
+      ]
+    },
+    {
+      "id": 115,
+      "name": "Dock camera",
+      "position": [
+        -3.17,
+        7.26,
+        14.91
+      ],
+      "rotation": [
+        -0.19854974189454835,
+        -0.1026971299617313,
+        -0.02092467766894259,
+        0.9744708601880726
+      ]
+    }
+  ],
+  "order": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16
+  ],
+  "lights": [
+    {
+      "id": 102,
+      "node": 11,
+      "flags": 514,
+      "power": 36.0,
+      "color": [
+        1,
+        0.78,
+        0.51
+      ],
+      "params": [
+        0.21,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "id": 105,
+      "node": 12,
+      "flags": 514,
+      "power": 0,
+      "color": [
+        1,
+        0.16,
+        0.046
+      ],
+      "params": [
+        0.21,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "id": 108,
+      "node": 13,
+      "flags": 514,
+      "power": 36.0,
+      "color": [
+        1,
+        0.78,
+        0.51
+      ],
+      "params": [
+        0.21,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "id": 111,
+      "node": 14,
+      "flags": 514,
+      "power": 0,
+      "color": [
+        1,
+        0.16,
+        0.046
+      ],
+      "params": [
+        0.21,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "id": 114,
+      "node": 15,
+      "flags": 513,
+      "power": 1.83,
+      "color": [
+        0.64,
+        0.81,
+        1
+      ],
+      "params": [
+        0.045,
+        0,
+        0,
+        0
+      ]
+    }
+  ],
+  "components": [
+    {
+      "id": 92,
+      "owner": 14,
+      "type": "LuaBehaviour",
+      "fields": [
+        {
+          "name": "fuse",
+          "type": "Node",
+          "value": 19
+        },
+        {
+          "name": "cursor",
+          "type": "Node",
+          "value": 18
+        },
+        {
+          "name": "train",
+          "type": "Node",
+          "value": 23
+        }
+      ],
+      "scriptName": "Console.lua",
+      "scriptAsset": "3b3b2f3b-7f92-4640-8525-871e8de75d54"
+    },
+    {
+      "id": 93,
+      "owner": 14,
+      "type": "AudioPlayer",
+      "fields": [
+        {
+          "name": "clip",
+          "type": "string",
+          "value": "1bbe223a-93a1-4ea3-89dd-21a8e0b6ffa9"
+        },
+        {
+          "name": "volume",
+          "type": "number",
+          "value": 0.52
+        },
+        {
+          "name": "pitch",
+          "type": "number",
+          "value": 1
+        },
+        {
+          "name": "loop",
+          "type": "boolean",
+          "value": false
+        },
+        {
+          "name": "play_on_start",
+          "type": "boolean",
+          "value": false
+        }
+      ]
+    },
+    {
+      "id": 94,
+      "owner": 15,
+      "type": "LuaBehaviour",
+      "fields": [
+        {
+          "name": "label",
+          "type": "string",
+          "value": "Light"
+        }
+      ],
+      "scriptName": "Socket.lua",
+      "scriptAsset": "d8a79da5-a953-46b2-b4e8-1514ad534cb1"
+    },
+    {
+      "id": 95,
+      "owner": 16,
+      "type": "LuaBehaviour",
+      "fields": [
+        {
+          "name": "label",
+          "type": "string",
+          "value": "Hoist"
+        }
+      ],
+      "scriptName": "Socket.lua",
+      "scriptAsset": "d8a79da5-a953-46b2-b4e8-1514ad534cb1"
+    },
+    {
+      "id": 96,
+      "owner": 17,
+      "type": "LuaBehaviour",
+      "fields": [
+        {
+          "name": "label",
+          "type": "string",
+          "value": "Gate"
+        }
+      ],
+      "scriptName": "Socket.lua",
+      "scriptAsset": "d8a79da5-a953-46b2-b4e8-1514ad534cb1"
+    },
+    {
+      "id": 97,
+      "owner": 20,
+      "type": "LuaBehaviour",
+      "fields": [
+        {
+          "name": "feed",
+          "type": "Node",
+          "value": 16
+        },
+        {
+          "name": "drop",
+          "type": "number",
+          "value": 1.45
+        },
+        {
+          "name": "seconds",
+          "type": "number",
+          "value": 1.6
+        }
+      ],
+      "scriptName": "Hoist.lua",
+      "scriptAsset": "3d2986e5-9f65-4fa8-96db-fde5bef93aae"
+    },
+    {
+      "id": 98,
+      "owner": 22,
+      "type": "LuaBehaviour",
+      "fields": [
+        {
+          "name": "feed",
+          "type": "Node",
+          "value": 17
+        },
+        {
+          "name": "height",
+          "type": "number",
+          "value": 2.45
+        }
+      ],
+      "scriptName": "Gate.lua",
+      "scriptAsset": "0b885cc5-0b98-469e-8ea4-afa15428af2d"
+    },
+    {
+      "id": 99,
+      "owner": 23,
+      "type": "LuaBehaviour",
+      "fields": [
+        {
+          "name": "crane",
+          "type": "Node",
+          "value": 20
+        },
+        {
+          "name": "barrier",
+          "type": "Node",
+          "value": 22
+        },
+        {
+          "name": "cargo",
+          "type": "Node",
+          "value": 21
+        },
+        {
+          "name": "distance",
+          "type": "number",
+          "value": 4.73
+        }
+      ],
+      "scriptName": "Freight.lua",
+      "scriptAsset": "e9f5d7b0-02fb-4c04-ac9d-369daa661a8a"
+    },
+    {
+      "id": 100,
+      "owner": 23,
+      "type": "AudioPlayer",
+      "fields": [
+        {
+          "name": "clip",
+          "type": "string",
+          "value": "9a78865f-a271-4eb3-b38c-fb127400aa54"
+        },
+        {
+          "name": "volume",
+          "type": "number",
+          "value": 0.52
+        },
+        {
+          "name": "pitch",
+          "type": "number",
+          "value": 1
+        },
+        {
+          "name": "loop",
+          "type": "boolean",
+          "value": false
+        },
+        {
+          "name": "play_on_start",
+          "type": "boolean",
+          "value": false
+        }
+      ]
+    },
+    {
+      "id": 103,
+      "owner": 101,
+      "type": "LuaBehaviour",
+      "fields": [
+        {
+          "name": "feed",
+          "type": "Node",
+          "value": 15
+        },
+        {
+          "name": "power",
+          "type": "number",
+          "value": 36.0
+        },
+        {
+          "name": "emergency",
+          "type": "boolean",
+          "value": false
+        }
+      ],
+      "scriptName": "Lamp.lua",
+      "scriptAsset": "34e00fcd-e456-4a90-bd1d-ed9380f470fe"
+    },
+    {
+      "id": 106,
+      "owner": 104,
+      "type": "LuaBehaviour",
+      "fields": [
+        {
+          "name": "feed",
+          "type": "Node",
+          "value": 15
+        },
+        {
+          "name": "power",
+          "type": "number",
+          "value": 12.0
+        },
+        {
+          "name": "emergency",
+          "type": "boolean",
+          "value": true
+        }
+      ],
+      "scriptName": "Lamp.lua",
+      "scriptAsset": "34e00fcd-e456-4a90-bd1d-ed9380f470fe"
+    },
+    {
+      "id": 109,
+      "owner": 107,
+      "type": "LuaBehaviour",
+      "fields": [
+        {
+          "name": "feed",
+          "type": "Node",
+          "value": 15
+        },
+        {
+          "name": "power",
+          "type": "number",
+          "value": 36.0
+        },
+        {
+          "name": "emergency",
+          "type": "boolean",
+          "value": false
+        }
+      ],
+      "scriptName": "Lamp.lua",
+      "scriptAsset": "34e00fcd-e456-4a90-bd1d-ed9380f470fe"
+    },
+    {
+      "id": 112,
+      "owner": 110,
+      "type": "LuaBehaviour",
+      "fields": [
+        {
+          "name": "feed",
+          "type": "Node",
+          "value": 15
+        },
+        {
+          "name": "power",
+          "type": "number",
+          "value": 12.0
+        },
+        {
+          "name": "emergency",
+          "type": "boolean",
+          "value": true
+        }
+      ],
+      "scriptName": "Lamp.lua",
+      "scriptAsset": "34e00fcd-e456-4a90-bd1d-ed9380f470fe"
+    }
+  ],
+  "cameras": [
+    {
+      "id": 116,
+      "node": 16,
+      "projection": 0,
+      "fov": 0.671,
+      "nearClip": 0.05,
+      "farClip": 160
+    }
+  ],
+  "meshResources": [
+    {
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "5d3c66ae-8edb-44c0-b668-381ac90fe7f5/2a8664a6-3e14-4497-8ec1-e43eb8866516/0"
+    },
+    {
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "3076ee2c-0828-4b92-8729-ae9e316b652d/de934078-cb91-4fdb-9ff2-aa41d2bb3d6a/0"
+    },
+    {
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "d872285c-a64b-48a4-92a5-31189c68234d/16712dee-5f65-489c-9c1b-2b50a5832e77/0"
+    },
+    {
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "9562cd70-579e-4cbb-ae34-07d2289f5f4e/71b55b5e-ccb5-43f9-b4f1-babaa7923c8e/0"
+    },
+    {
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "f77bf2a7-f89a-4773-b93f-7048c2799201/628ba5f9-77ba-4bfc-9b56-e241b3457fc9/0"
+    },
+    {
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "b390d285-2585-476d-b16f-4f9a6a328046/cef49b9d-6380-4377-a29c-2977b3d083f9/0"
+    },
+    {
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "d7adca76-90cf-44d1-9c35-5fd41c4f263e/36770ca3-5048-45db-b5a3-49106f24cb60/0"
+    },
+    {
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "8ce4cf2a-1d84-43a9-bad9-ea7fd77ab8f1/f445e113-da42-4938-9b81-de38465616db/0"
+    },
+    {
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "71b6c711-84b7-4ca3-8489-57f79aeaa1f4/1f1f7dd8-bd53-4088-8aba-122daefef937/0"
+    },
+    {
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "0df3ce05-e4d5-4a4f-834b-1270723f4220/675e4b93-0105-4b6f-bd6f-135dcb198d39/0"
+    },
+    {
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "ee7f7e32-4639-4177-b57c-2a8dc05975d2/a0ebfd6a-f3fb-4055-a51b-e18f8e219b56/0"
+    },
+    {
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "b08097c3-7d2e-410c-a47c-ed18eb2a4c9e/9b834bc8-afdc-40f6-a1ee-d2dbbadcb570/0"
+    },
+    {
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "55647c40-462d-4576-96f3-48873152cf91/57af81e1-a255-428d-8040-fc160041c482/0"
+    },
+    {
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "b6b01c11-416a-4779-ba4b-ccbbe8614682/d1c0ff8d-6d38-40d9-96a7-09ed68a23c28/0"
+    },
+    {
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "20c1cdb5-82df-4f8a-844b-f446a1debc05/52a14cbf-97c4-4e0f-bc67-cc216f6973a3/0"
+    },
+    {
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "52e50e6f-4f34-429b-89d7-2cbaf293e1ec/d14b4931-a482-4d77-930f-9285b374e62f/0"
+    },
+    {
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "e9e36286-bdee-4aa0-9961-366f924fc070/52e8eb92-17dd-4ebb-bd9c-c56e00feb7f1/0"
+    },
+    {
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "4f9972e3-3c25-4644-9f9b-e3a703d9adf0/8a3a3f03-adfb-43c6-91d6-2c9876af18b7/0"
+    },
+    {
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "555c53cb-a339-47c0-959a-04025e38087a/4e03e6ff-07a8-4558-aed1-b2fd58132fba/0"
+    },
+    {
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "99a47bfb-d027-449f-9cdb-c42a32bdbd39/0dbee56d-cffd-4cf3-ae5b-fabfefff9449/0"
+    },
+    {
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "149a31ab-0140-46b5-96e2-5c1227feb7d1/6c8d5057-5c44-4df9-9d72-d6032500a7e4/0"
+    },
+    {
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "d8a0ab65-d833-48af-9c26-7f9132cdac47/5a2f914a-326e-44e2-9166-97ebcb585acc/0"
+    },
+    {
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "0c40f3e6-fe90-4518-a3f5-de9fb81ca119/4576b7f8-9dc1-4b4c-a04a-af2ef3b90c02/0"
+    },
+    {
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "ab9ea0f1-c898-4fe8-a652-97fe1ecfab8b/966b2151-ca3b-48d5-a3ad-d8f726f3c48c/0"
+    },
+    {
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "3d6a6319-2705-4815-8f75-eedb00962c8d/00db399a-aea3-41da-8dbc-3220b1ff0726/0"
+    },
+    {
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "63a0eb1c-1af2-44cc-83c3-d28169d2a15b/da0d29fa-4b98-404a-b6cc-282308286828/0"
+    },
+    {
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "5250dd3a-c8f6-4915-8f1a-5966e0755129/fcebe9d8-80ce-47ed-ab31-4b17d4d746f4/0"
+    },
+    {
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "7f5cec07-fd76-437a-a210-5ce74f4019e4/4116c856-6a5d-4e9e-a05e-5c306cd935c7/0"
+    },
+    {
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "f8fabf04-067f-46f5-986d-31e0835fb0e7/6fce0d92-a44f-471c-bde3-60e2962f295f/0"
+    },
+    {
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "d0cce2f6-3781-4d41-a1df-2f202f798bde/3e621133-a636-4eca-9860-86d8589ade82/0"
+    },
+    {
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "6f0c15cd-3d15-4bc5-b772-9059076850c2/99b7e139-41b5-4eab-853d-e0572f7276d1/0"
+    },
+    {
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "4a9036a9-26a3-4b79-a943-97c107ddd12f/4fdb0ff6-af8b-47d9-a54e-60785e0df807/0"
+    },
+    {
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "2ea02632-3246-482c-9b28-4186203da3e2/cc1b54d3-55cf-4de3-9ac0-a27a86a9ea9d/0"
+    },
+    {
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "757e8f35-3063-451c-ac43-d56dab6a7241/7ae8ab56-854e-425a-a564-01321610dd6c/0"
+    }
+  ],
+  "meshes": [
+    {
+      "id": 24,
+      "node": 0,
+      "resource": 0,
+      "skin": -1,
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "5d3c66ae-8edb-44c0-b668-381ac90fe7f5/2a8664a6-3e14-4497-8ec1-e43eb8866516/0"
+    },
+    {
+      "id": 26,
+      "node": 0,
+      "resource": 1,
+      "skin": -1,
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "3076ee2c-0828-4b92-8729-ae9e316b652d/de934078-cb91-4fdb-9ff2-aa41d2bb3d6a/0"
+    },
+    {
+      "id": 28,
+      "node": 0,
+      "resource": 2,
+      "skin": -1,
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "d872285c-a64b-48a4-92a5-31189c68234d/16712dee-5f65-489c-9c1b-2b50a5832e77/0"
+    },
+    {
+      "id": 30,
+      "node": 0,
+      "resource": 3,
+      "skin": -1,
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "9562cd70-579e-4cbb-ae34-07d2289f5f4e/71b55b5e-ccb5-43f9-b4f1-babaa7923c8e/0"
+    },
+    {
+      "id": 32,
+      "node": 0,
+      "resource": 4,
+      "skin": -1,
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "f77bf2a7-f89a-4773-b93f-7048c2799201/628ba5f9-77ba-4bfc-9b56-e241b3457fc9/0"
+    },
+    {
+      "id": 34,
+      "node": 0,
+      "resource": 5,
+      "skin": -1,
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "b390d285-2585-476d-b16f-4f9a6a328046/cef49b9d-6380-4377-a29c-2977b3d083f9/0"
+    },
+    {
+      "id": 36,
+      "node": 0,
+      "resource": 6,
+      "skin": -1,
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "d7adca76-90cf-44d1-9c35-5fd41c4f263e/36770ca3-5048-45db-b5a3-49106f24cb60/0"
+    },
+    {
+      "id": 38,
+      "node": 0,
+      "resource": 7,
+      "skin": -1,
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "8ce4cf2a-1d84-43a9-bad9-ea7fd77ab8f1/f445e113-da42-4938-9b81-de38465616db/0"
+    },
+    {
+      "id": 40,
+      "node": 0,
+      "resource": 8,
+      "skin": -1,
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "71b6c711-84b7-4ca3-8489-57f79aeaa1f4/1f1f7dd8-bd53-4088-8aba-122daefef937/0"
+    },
+    {
+      "id": 42,
+      "node": 5,
+      "resource": 9,
+      "skin": -1,
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "0df3ce05-e4d5-4a4f-834b-1270723f4220/675e4b93-0105-4b6f-bd6f-135dcb198d39/0"
+    },
+    {
+      "id": 44,
+      "node": 6,
+      "resource": 10,
+      "skin": -1,
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "ee7f7e32-4639-4177-b57c-2a8dc05975d2/a0ebfd6a-f3fb-4055-a51b-e18f8e219b56/0"
+    },
+    {
+      "id": 46,
+      "node": 6,
+      "resource": 11,
+      "skin": -1,
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "b08097c3-7d2e-410c-a47c-ed18eb2a4c9e/9b834bc8-afdc-40f6-a1ee-d2dbbadcb570/0"
+    },
+    {
+      "id": 48,
+      "node": 6,
+      "resource": 12,
+      "skin": -1,
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "55647c40-462d-4576-96f3-48873152cf91/57af81e1-a255-428d-8040-fc160041c482/0"
+    },
+    {
+      "id": 50,
+      "node": 6,
+      "resource": 13,
+      "skin": -1,
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "b6b01c11-416a-4779-ba4b-ccbbe8614682/d1c0ff8d-6d38-40d9-96a7-09ed68a23c28/0"
+    },
+    {
+      "id": 52,
+      "node": 6,
+      "resource": 14,
+      "skin": -1,
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "20c1cdb5-82df-4f8a-844b-f446a1debc05/52a14cbf-97c4-4e0f-bc67-cc216f6973a3/0"
+    },
+    {
+      "id": 54,
+      "node": 7,
+      "resource": 15,
+      "skin": -1,
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "52e50e6f-4f34-429b-89d7-2cbaf293e1ec/d14b4931-a482-4d77-930f-9285b374e62f/0"
+    },
+    {
+      "id": 56,
+      "node": 7,
+      "resource": 16,
+      "skin": -1,
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "e9e36286-bdee-4aa0-9961-366f924fc070/52e8eb92-17dd-4ebb-bd9c-c56e00feb7f1/0"
+    },
+    {
+      "id": 58,
+      "node": 7,
+      "resource": 17,
+      "skin": -1,
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "4f9972e3-3c25-4644-9f9b-e3a703d9adf0/8a3a3f03-adfb-43c6-91d6-2c9876af18b7/0"
+    },
+    {
+      "id": 60,
+      "node": 7,
+      "resource": 18,
+      "skin": -1,
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "555c53cb-a339-47c0-959a-04025e38087a/4e03e6ff-07a8-4558-aed1-b2fd58132fba/0"
+    },
+    {
+      "id": 62,
+      "node": 8,
+      "resource": 19,
+      "skin": -1,
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "99a47bfb-d027-449f-9cdb-c42a32bdbd39/0dbee56d-cffd-4cf3-ae5b-fabfefff9449/0"
+    },
+    {
+      "id": 64,
+      "node": 8,
+      "resource": 20,
+      "skin": -1,
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "149a31ab-0140-46b5-96e2-5c1227feb7d1/6c8d5057-5c44-4df9-9d72-d6032500a7e4/0"
+    },
+    {
+      "id": 66,
+      "node": 8,
+      "resource": 21,
+      "skin": -1,
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "d8a0ab65-d833-48af-9c26-7f9132cdac47/5a2f914a-326e-44e2-9166-97ebcb585acc/0"
+    },
+    {
+      "id": 68,
+      "node": 0,
+      "resource": 22,
+      "skin": -1,
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "0c40f3e6-fe90-4518-a3f5-de9fb81ca119/4576b7f8-9dc1-4b4c-a04a-af2ef3b90c02/0"
+    },
+    {
+      "id": 70,
+      "node": 9,
+      "resource": 23,
+      "skin": -1,
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "ab9ea0f1-c898-4fe8-a652-97fe1ecfab8b/966b2151-ca3b-48d5-a3ad-d8f726f3c48c/0"
+    },
+    {
+      "id": 72,
+      "node": 9,
+      "resource": 24,
+      "skin": -1,
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "3d6a6319-2705-4815-8f75-eedb00962c8d/00db399a-aea3-41da-8dbc-3220b1ff0726/0"
+    },
+    {
+      "id": 74,
+      "node": 9,
+      "resource": 25,
+      "skin": -1,
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "63a0eb1c-1af2-44cc-83c3-d28169d2a15b/da0d29fa-4b98-404a-b6cc-282308286828/0"
+    },
+    {
+      "id": 76,
+      "node": 9,
+      "resource": 26,
+      "skin": -1,
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "5250dd3a-c8f6-4915-8f1a-5966e0755129/fcebe9d8-80ce-47ed-ab31-4b17d4d746f4/0"
+    },
+    {
+      "id": 78,
+      "node": 10,
+      "resource": 27,
+      "skin": -1,
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "7f5cec07-fd76-437a-a210-5ce74f4019e4/4116c856-6a5d-4e9e-a05e-5c306cd935c7/0"
+    },
+    {
+      "id": 80,
+      "node": 10,
+      "resource": 28,
+      "skin": -1,
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "f8fabf04-067f-46f5-986d-31e0835fb0e7/6fce0d92-a44f-471c-bde3-60e2962f295f/0"
+    },
+    {
+      "id": 82,
+      "node": 10,
+      "resource": 29,
+      "skin": -1,
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "d0cce2f6-3781-4d41-a1df-2f202f798bde/3e621133-a636-4eca-9860-86d8589ade82/0"
+    },
+    {
+      "id": 84,
+      "node": 10,
+      "resource": 30,
+      "skin": -1,
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "6f0c15cd-3d15-4bc5-b772-9059076850c2/99b7e139-41b5-4eab-853d-e0572f7276d1/0"
+    },
+    {
+      "id": 86,
+      "node": 10,
+      "resource": 31,
+      "skin": -1,
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "4a9036a9-26a3-4b79-a943-97c107ddd12f/4fdb0ff6-af8b-47d9-a54e-60785e0df807/0"
+    },
+    {
+      "id": 88,
+      "node": 10,
+      "resource": 32,
+      "skin": -1,
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "2ea02632-3246-482c-9b28-4186203da3e2/cc1b54d3-55cf-4de3-9ac0-a27a86a9ea9d/0"
+    },
+    {
+      "id": 90,
+      "node": 10,
+      "resource": 33,
+      "skin": -1,
+      "asset": "49bf2cd0-4fb3-417c-9dff-193d690a20d4",
+      "part": "757e8f35-3063-451c-ac43-d56dab6a7241/7ae8ab56-854e-425a-a564-01321610dd6c/0"
+    }
+  ],
+  "instances": [
+    {
+      "id": 25,
+      "node": 0,
+      "mesh": 0,
+      "material": 11,
+      "motionID": 1
+    },
+    {
+      "id": 27,
+      "node": 0,
+      "mesh": 1,
+      "material": 0,
+      "motionID": 2
+    },
+    {
+      "id": 29,
+      "node": 0,
+      "mesh": 2,
+      "material": 1,
+      "motionID": 3
+    },
+    {
+      "id": 31,
+      "node": 0,
+      "mesh": 3,
+      "material": 2,
+      "motionID": 4
+    },
+    {
+      "id": 33,
+      "node": 0,
+      "mesh": 4,
+      "material": 4,
+      "motionID": 5
+    },
+    {
+      "id": 35,
+      "node": 0,
+      "mesh": 5,
+      "material": 5,
+      "motionID": 6
+    },
+    {
+      "id": 37,
+      "node": 0,
+      "mesh": 6,
+      "material": 6,
+      "motionID": 7
+    },
+    {
+      "id": 39,
+      "node": 0,
+      "mesh": 7,
+      "material": 3,
+      "motionID": 8
+    },
+    {
+      "id": 41,
+      "node": 0,
+      "mesh": 8,
+      "material": 8,
+      "motionID": 9
+    },
+    {
+      "id": 43,
+      "node": 5,
+      "mesh": 9,
+      "material": 9,
+      "motionID": 10
+    },
+    {
+      "id": 45,
+      "node": 6,
+      "mesh": 10,
+      "material": 8,
+      "motionID": 11
+    },
+    {
+      "id": 47,
+      "node": 6,
+      "mesh": 11,
+      "material": 9,
+      "motionID": 12
+    },
+    {
+      "id": 49,
+      "node": 6,
+      "mesh": 12,
+      "material": 6,
+      "motionID": 13
+    },
+    {
+      "id": 51,
+      "node": 6,
+      "mesh": 13,
+      "material": 0,
+      "motionID": 14
+    },
+    {
+      "id": 53,
+      "node": 6,
+      "mesh": 14,
+      "material": 10,
+      "motionID": 15
+    },
+    {
+      "id": 55,
+      "node": 7,
+      "mesh": 15,
+      "material": 4,
+      "motionID": 16
+    },
+    {
+      "id": 57,
+      "node": 7,
+      "mesh": 16,
+      "material": 0,
+      "motionID": 17
+    },
+    {
+      "id": 59,
+      "node": 7,
+      "mesh": 17,
+      "material": 6,
+      "motionID": 18
+    },
+    {
+      "id": 61,
+      "node": 7,
+      "mesh": 18,
+      "material": 10,
+      "motionID": 19
+    },
+    {
+      "id": 63,
+      "node": 8,
+      "mesh": 19,
+      "material": 7,
+      "motionID": 20
+    },
+    {
+      "id": 65,
+      "node": 8,
+      "mesh": 20,
+      "material": 3,
+      "motionID": 21
+    },
+    {
+      "id": 67,
+      "node": 8,
+      "mesh": 21,
+      "material": 0,
+      "motionID": 22
+    },
+    {
+      "id": 69,
+      "node": 0,
+      "mesh": 22,
+      "material": 10,
+      "motionID": 23
+    },
+    {
+      "id": 71,
+      "node": 9,
+      "mesh": 23,
+      "material": 6,
+      "motionID": 24
+    },
+    {
+      "id": 73,
+      "node": 9,
+      "mesh": 24,
+      "material": 4,
+      "motionID": 25
+    },
+    {
+      "id": 75,
+      "node": 9,
+      "mesh": 25,
+      "material": 7,
+      "motionID": 26
+    },
+    {
+      "id": 77,
+      "node": 9,
+      "mesh": 26,
+      "material": 3,
+      "motionID": 27
+    },
+    {
+      "id": 79,
+      "node": 10,
+      "mesh": 27,
+      "material": 0,
+      "motionID": 28
+    },
+    {
+      "id": 81,
+      "node": 10,
+      "mesh": 28,
+      "material": 6,
+      "motionID": 29
+    },
+    {
+      "id": 83,
+      "node": 10,
+      "mesh": 29,
+      "material": 5,
+      "motionID": 30
+    },
+    {
+      "id": 85,
+      "node": 10,
+      "mesh": 30,
+      "material": 4,
+      "motionID": 31
+    },
+    {
+      "id": 87,
+      "node": 10,
+      "mesh": 31,
+      "material": 7,
+      "motionID": 32
+    },
+    {
+      "id": 89,
+      "node": 10,
+      "mesh": 32,
+      "material": 9,
+      "motionID": 33
+    },
+    {
+      "id": 91,
+      "node": 10,
+      "mesh": 33,
+      "material": 10,
+      "motionID": 34
+    }
+  ],
+  "materials": [
+    {
+      "name": "Midnight lacquer",
+      "id": 2,
+      "baseColorFactor": [
+        0.018,
+        0.038,
+        0.062,
+        1
+      ],
+      "roughnessFactor": 0.42,
+      "metallicFactor": 0,
+      "ior": 1.5,
+      "specularFactor": 1,
+      "specularColorFactor": [
+        1,
+        1,
+        1
+      ],
+      "emissiveFactor": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "name": "Harbour blue",
+      "id": 3,
+      "baseColorFactor": [
+        0.025,
+        0.22,
+        0.25,
+        1
+      ],
+      "roughnessFactor": 0.31,
+      "metallicFactor": 0.18,
+      "ior": 1.5,
+      "specularFactor": 1,
+      "specularColorFactor": [
+        1,
+        1,
+        1
+      ],
+      "emissiveFactor": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "name": "Sea glass",
+      "id": 4,
+      "baseColorFactor": [
+        0.16,
+        0.54,
+        0.51,
+        1
+      ],
+      "roughnessFactor": 0.42,
+      "metallicFactor": 0,
+      "ior": 1.5,
+      "specularFactor": 1,
+      "specularColorFactor": [
+        1,
+        1,
+        1
+      ],
+      "emissiveFactor": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "name": "Bone enamel",
+      "id": 5,
+      "baseColorFactor": [
+        0.86,
+        0.82,
+        0.66,
+        1
+      ],
+      "roughnessFactor": 0.31,
+      "metallicFactor": 0,
+      "ior": 1.5,
+      "specularFactor": 1,
+      "specularColorFactor": [
+        1,
+        1,
+        1
+      ],
+      "emissiveFactor": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "name": "Brushed steel",
+      "id": 6,
+      "baseColorFactor": [
+        0.38,
+        0.46,
+        0.5,
+        1
+      ],
+      "roughnessFactor": 0.29,
+      "metallicFactor": 0.7,
+      "ior": 1.5,
+      "specularFactor": 1,
+      "specularColorFactor": [
+        1,
+        1,
+        1
+      ],
+      "emissiveFactor": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "name": "Rubber",
+      "id": 7,
+      "baseColorFactor": [
+        0.011,
+        0.016,
+        0.022,
+        1
+      ],
+      "roughnessFactor": 0.62,
+      "metallicFactor": 0,
+      "ior": 1.5,
+      "specularFactor": 1,
+      "specularColorFactor": [
+        1,
+        1,
+        1
+      ],
+      "emissiveFactor": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "name": "Saffron",
+      "id": 8,
+      "baseColorFactor": [
+        1,
+        0.48,
+        0.035,
+        1
+      ],
+      "roughnessFactor": 0.32,
+      "metallicFactor": 0,
+      "ior": 1.5,
+      "specularFactor": 1,
+      "specularColorFactor": [
+        1,
+        1,
+        1
+      ],
+      "emissiveFactor": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "name": "Vermilion",
+      "id": 9,
+      "baseColorFactor": [
+        0.92,
+        0.092,
+        0.028,
+        1
+      ],
+      "roughnessFactor": 0.31,
+      "metallicFactor": 0,
+      "ior": 1.5,
+      "specularFactor": 1,
+      "specularColorFactor": [
+        1,
+        1,
+        1
+      ],
+      "emissiveFactor": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "name": "Contact brass",
+      "id": 10,
+      "baseColorFactor": [
+        0.85,
+        0.44,
+        0.11,
+        1
+      ],
+      "roughnessFactor": 0.24,
+      "metallicFactor": 0.72,
+      "ior": 1.5,
+      "specularFactor": 1,
+      "specularColorFactor": [
+        1,
+        1,
+        1
+      ],
+      "emissiveFactor": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "name": "Ice diode",
+      "id": 11,
+      "baseColorFactor": [
+        0.27,
+        0.92,
+        0.8,
+        1
+      ],
+      "roughnessFactor": 0.42,
+      "metallicFactor": 0,
+      "ior": 1.5,
+      "specularFactor": 1,
+      "specularColorFactor": [
+        1,
+        1,
+        1
+      ],
+      "emissiveFactor": [
+        0.12,
+        2.5,
+        1.65
+      ]
+    },
+    {
+      "name": "Filament",
+      "id": 12,
+      "baseColorFactor": [
+        1,
+        0.67,
+        0.16,
+        1
+      ],
+      "roughnessFactor": 0.42,
+      "metallicFactor": 0,
+      "ior": 1.5,
+      "specularFactor": 1,
+      "specularColorFactor": [
+        1,
+        1,
+        1
+      ],
+      "emissiveFactor": [
+        3,
+        1.15,
+        0.22
+      ]
+    },
+    {
+      "name": "Backdrop",
+      "id": 13,
+      "baseColorFactor": [
+        0.019,
+        0.036,
+        0.059,
+        1
+      ],
+      "roughnessFactor": 0.78,
+      "metallicFactor": 0,
+      "ior": 1.5,
+      "specularFactor": 1,
+      "specularColorFactor": [
+        1,
+        1,
+        1
+      ],
+      "emissiveFactor": [
+        0,
+        0,
+        0
+      ]
+    }
+  ]
+}

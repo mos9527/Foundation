@@ -178,14 +178,18 @@ namespace Editor
         {
             size_t component;
             int node, ref, prototype;
+            String type;
         };
         ImmediateUI gizmos;
         void RequireUpdate(lua_State* L) const;
         std::vector<Instance> instances;
         std::unordered_map<uint64_t, int> nodeIndices;
         std::vector<int> bodyNodes;
-        std::vector<std::vector<size_t>> contactReceivers;
-        bool startingBehaviours{};
+        std::vector<std::vector<size_t>> nodeBehaviours;
+        enum class ComponentQuery { FirstOnNode, AllOnNode, AllInScene };
+        static int QueryComponents(lua_State* L, ComponentQuery query);
+        static int FindNodes(lua_State* L);
+        bool behavioursReady{}, startingBehaviours{};
         std::vector<std::unique_ptr<Runtime>> runtimes;
         Foundation::Scripting::Package gameplay;
         bool StartBehaviours(ProjectLibrary* library, std::string& error);

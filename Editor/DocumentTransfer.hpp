@@ -37,7 +37,16 @@ namespace Editor::DocumentIO
         case Section::Settings:
             DOC_VALUES(s.name, s.environment, s.environmentTint, s.environmentPower, s.environmentAzimuth, s.exposure,
                        s.sdrView, s.sdrViewLUT, s.useEnvironmentMap, s.emissiveNEE);
-            OptionalSource(a, s.environmentAsset);
+            // The binary module suffix follows the optional environment ID, even when that ID is empty.
+            if constexpr (std::is_same_v<A, Writer>)
+            {
+                if (!s.environmentAsset.empty() || !s.modules.empty())
+                    a(s.environmentAsset);
+            }
+            else
+                OptionalSource(a, s.environmentAsset);
+            Extension(a, "modules", !s.modules.empty(),
+                      [&] { a.list(s.modules, [&](ScriptModule& module) { DOC_VALUES(module.path, module.source); }); });
             break;
         case Section::Order:
             a.group("order", [&] { a.array(s.order); });

@@ -494,7 +494,8 @@ namespace Editor
             {
                 auto assets = library->Entries();
                 for (auto const& item : *assets)
-                    if (item.type == AssetType::Script && ImGui::MenuItem(item.path.c_str()))
+                    if (item.type == AssetType::Script && !item.path.starts_with("Modules/") &&
+                        ImGui::MenuItem(item.path.c_str()))
                     {
                         ScriptComponent c;
                         if (MakeBehaviour(*library, item.id, c, error))

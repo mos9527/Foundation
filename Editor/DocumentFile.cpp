@@ -14,7 +14,7 @@ namespace Editor
         constexpr char magic[] = "Foundation document";
         constexpr uint32_t version = 4;
         constexpr uint32_t projectVersion = 5;
-        constexpr uint32_t sceneMagic = fourCC("FSCN"), desktopProfile = fourCC("PCVK"), sceneVersion = 35;
+        constexpr uint32_t sceneMagic = fourCC("FSCN"), desktopProfile = fourCC("PCVK"), sceneVersion = 36;
 
         template <class A, class M>
         void MeshFields(A& a, M& m)
@@ -168,6 +168,10 @@ namespace Editor
                     if (!In(strip.clip, s.clips))
                         return false;
             }
+            std::unordered_set<StringView> modulePaths;
+            for (auto const& module : s.modules)
+                if (module.Name().empty() || !modulePaths.insert(module.path).second)
+                    return false;
             if (s.components.empty())
                 return true;
             std::unordered_map<uint64_t, std::unordered_set<StringView>> owners;
@@ -260,7 +264,7 @@ namespace Editor
             {
                 if (component.type != "ReflectionProbe")
                     continue;
-                cookedVersion = sceneVersion;
+                cookedVersion = 35;
                 auto owner = std::ranges::find(scene.nodes, component.owner, &Node::documentID);
                 auto const& probe = component.reflection;
                 if (!probe.capture || owner == scene.nodes.end() || !owner->visible)
@@ -370,6 +374,10 @@ namespace Editor
                         return false;
                     c.scriptAsset.clear();
                 }
+            if (library && !library->ReadModules(scene.modules, error))
+                return false;
+            if (!scene.modules.empty())
+                cookedVersion = sceneVersion;
             uint64_t next = 1;
             for (auto& m : scene.meshes)
                 m.assetID.clear();
@@ -1003,7 +1011,7 @@ namespace Editor
         {
             // Keep portable documents untouched on disk until the next explicit save.
             opened = ProjectLibrary::Open(path, "Assets", true, error);
-            if (!opened || !opened->ImportEmbeddedAssets(scene.components, error))
+            if (!opened || !opened->ImportEmbeddedAssets(scene, error))
                 return false;
             scene.assetFolder = "Assets";
         }

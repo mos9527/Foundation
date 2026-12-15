@@ -24,6 +24,7 @@ Why is the controller on the board? Its `marble` field points to a different nod
 | Write or modify a scene directly as a `.fndoc` file | [JSON scene format](SceneFormat.md) |
 | Import assets, generate a project with Python and check it without a viewport | [Batch import and scene cooking](BatchMode.md) |
 | Write a script that responds when the marble starts moving | [Your first Lua behaviour](Behaviours.md) |
+| Share a power circuit across behaviours and dispatch a freight cart | [Night Shift](Examples/NightShift/README.md) |
 | Walk through a dynamic GI scene, operate a skylight and draw a HUD | [Lightwell](Examples/Lightwell/README.md) |
 | Play a fox, follow a firefly and light three lanterns with timed input | [Fox Stage — Lantern Trail](Examples/FoxStage/README.md) |
 | Drive a third-person camera and jump between lanterns | [Firefly Hollow](Examples/FoxStage/README.md#firefly-hollow) |
@@ -37,6 +38,7 @@ Why is the controller on the board? Its `marble` field points to a different nod
 | Goal | Where the code runs | How to load it |
 | --- | --- | --- |
 | React to input, contacts or animation during Play | A Lua Behaviour attached to a node | Import a project script, then choose **Add Component → Lua Behaviour** |
+| Share code or state between behaviours | A module in the Play VM | Put a Lua module under `Assets/Modules/` and [load it with require](Lua.md#project-modules-and-behaviour-queries) |
 | Add commands, inspectors, panels or viewport guides | An Editor package | **File → Open Lua package** |
 | Inspect the current selection or try a small edit | Editor Console | **Window → Console** |
 

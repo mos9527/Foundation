@@ -19,9 +19,8 @@ namespace Editor
         return c;
     }
 
-    bool LoadPrototype(Foundation::Scripting::Package& vm, String const& name, String const& source, std::string& error)
+    static bool LoadChunk(lua_State* L, String const& name, String const& source, std::string& error)
     {
-        auto* L = vm.State();
         if (luaL_loadbufferx(L, source.data(), source.size(), Format("@{}", name).c_str(), "t") != LUA_OK)
         {
             error = lua_tostring(L, -1);
@@ -35,6 +34,41 @@ namespace Editor
         lua_setfield(L, -2, "__index");
         lua_setmetatable(L, -2);
         lua_setupvalue(L, -2, 1);
+        return true;
+    }
+
+    bool InstallModules(lua_State* L, std::span<const ScriptModule> modules, std::string& error)
+    {
+        // Native require handles lazy execution and caching. Never search the host filesystem.
+        luaL_getsubtable(L, LUA_REGISTRYINDEX, LUA_PRELOAD_TABLE);
+        for (auto const& module : modules)
+        {
+            auto name = module.Name();
+            lua_getfield(L, -1, name.c_str());
+            bool duplicate = !lua_isnil(L, -1);
+            lua_pop(L, 1);
+            if (name.empty() || duplicate)
+            {
+                error = Format("Invalid or duplicate Lua module '{}'.", module.path).c_str();
+                lua_pop(L, 1);
+                return false;
+            }
+            if (!LoadChunk(L, module.path, module.source, error))
+            {
+                lua_pop(L, 1);
+                return false;
+            }
+            lua_setfield(L, -2, name.c_str());
+        }
+        lua_pop(L, 1);
+        return true;
+    }
+
+    bool LoadPrototype(Foundation::Scripting::Package& vm, String const& name, String const& source, std::string& error)
+    {
+        auto* L = vm.State();
+        if (!LoadChunk(L, name, source, error))
+            return false;
         if (!vm.Call(0, error, 1))
             return false;
         if (lua_istable(L, -1))
@@ -47,15 +81,22 @@ namespace Editor
     bool MakeBehaviour(ProjectLibrary& library, String const& id, ScriptComponent& component, String& error)
     {
         String source, name;
-        if (!library.ReadScript(id, name, source, error))
+        std::vector<ScriptModule> modules;
+        if (!library.ReadScript(id, name, source, error) || !library.ReadModules(modules, error))
             return false;
-        if (!DescribeBehaviour(name, source, component, error))
+        if (name.starts_with("Modules/"))
+        {
+            error = "Project modules are loaded with require and cannot be attached as behaviours.";
+            return false;
+        }
+        if (!DescribeBehaviour(name, source, component, error, modules))
             return false;
         component.scriptAsset = id;
         return true;
     }
 
-    bool DescribeBehaviour(String const& name, String const& source, ScriptComponent& component, String& error)
+    bool DescribeBehaviour(String const& name, String const& source, ScriptComponent& component, String& error,
+                           std::span<const ScriptModule> modules)
     {
         Foundation::Scripting::Package vm;
         std::string diagnostic;
@@ -66,7 +107,8 @@ namespace Editor
             lua_setfield(L, -2, "foundation");
             return 0;
         };
-        if (!vm.Open(nullptr, install, nullptr, diagnostic) || !LoadPrototype(vm, name, source, diagnostic))
+        if (!vm.Open(nullptr, install, nullptr, diagnostic) || !InstallModules(vm.State(), modules, diagnostic) ||
+            !LoadPrototype(vm, name, source, diagnostic))
         {
             error = diagnostic.c_str();
             return false;

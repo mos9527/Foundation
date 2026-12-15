@@ -27,6 +27,12 @@ Expect two source assets, `Diamond.gltf` and `Watch.lua`. A successful scene coo
 
 Neither command presses Play, executes gameplay callbacks or renders a screenshot.
 
+For [project modules](Lua.md#project-modules-and-behaviour-queries), the cooker embeds the entire
+`Modules/` directory of indexed Lua sources once per scene. This includes modules selected dynamically
+with `require`. Keep unrelated scripts outside that directory. These scenes use FSCN 36 and need an
+Editor that can read it. Scenes without modules retain their previous format. Test in Play to catch
+missing module names and errors that only occur when a module executes.
+
 ### Run the graphical Editor
 
 The Editor opens the [renderer saved in the document](SceneFormat.md#editor-render-settings). Use `--renderer` to override the initial viewport pipeline. Choose `0` for progressive path tracing (PPT), `1` for realtime path tracing (RTPT), or `2` for rasterization. Documents without a renderer default to PPT on devices with ray queries. Devices without ray queries use rasterization. Saving preserves the document's choice until you change the renderer in the Editor. A missing or invalid command-line value returns exit code 2.

@@ -183,6 +183,10 @@ return {
 }
 ```
 
+Project [modules and behaviour queries](Manual/Lua.md#project-modules-and-behaviour-queries) share the Play VM.
+Every attachment exists before the first `start`. The cooker embeds project modules once in FSCN 36.
+See [Night Shift](Manual/Examples/NightShift/README.md) for a puzzle built from cooperating scripts.
+
 Bodies are created before any behaviour starts. Fixed updates run in scene and attachment order before Jolt steps. After pose publication the host delivers `on_trigger_enter(self, other)`, `on_trigger_exit(self, other)`, `on_collision_enter(self, hit)` and `on_collision_exit(self, other)` to behaviours on the participating nodes. A static sensor reports contacts with awake bodies. Use an active kinematic sensor to detect sleeping bodies too. Other is a node ID. A hit carries `other`, `point` and `normal` (toward the other body). Repeated identical input registrations share one action. A failing callback stops Play and identifies the attachment in the Console.
 
 Editor package transactions use `tx:add_component(node, "BoxCollider")`, `tx:add_component(node, "RigidBody")`, or `tx:add_component(node, "LuaBehaviour", asset_id)`. They return the attachment handle for field edits. The [Marble example](Manual/Examples/Marble) stores its scene in a project document, with its mesh, behaviours and WAV clips in Assets.

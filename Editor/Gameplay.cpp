@@ -10,8 +10,13 @@ namespace Editor
         std::unordered_map<uint64_t, std::vector<size_t>> byOwner;
         for (size_t i = 0; i < world.components.size(); ++i)
             byOwner[world.components[i].owner].push_back(i);
-        std::map<std::pair<String, String>, int> prototypes;
-        contactReceivers.resize(world.nodes.size());
+        struct Prototype
+        {
+            int ref;
+            String path, type;
+        };
+        std::map<std::pair<String, String>, Prototype> prototypes;
+        nodeBehaviours.resize(world.nodes.size());
         for (int node : world.order)
         {
             auto id = world.nodes[node].documentID;
@@ -51,7 +56,7 @@ namespace Editor
                 }
                 if (c.type == "LuaBehaviour" && (!c.scriptAsset.empty() || !c.scriptName.empty()))
                 {
-                    contactReceivers[node].push_back(instances.size());
+                    nodeBehaviours[node].push_back(instances.size());
                     instances.push_back({i, node, LUA_NOREF, LUA_NOREF});
                 }
             }
@@ -94,9 +99,17 @@ namespace Editor
         if (!gameplay.Open(nullptr, Install, this, error))
             return false;
         auto* L = gameplay.State();
+        String diagnostic;
+        if (library && !library->ReadModules(world.modules, diagnostic))
+        {
+            error = diagnostic.c_str();
+            return false;
+        }
+        if (!InstallModules(L, world.modules, error))
+            return false;
         for (auto& instance : instances)
         {
-            auto const& c = world.components[instance.component];
+            auto& c = world.components[instance.component];
             auto key =
                 c.scriptAsset.empty() ? std::pair{c.scriptName, c.scriptSource} : std::pair{c.scriptAsset, String{}};
             auto [proto, added] = prototypes.try_emplace(std::move(key));
@@ -113,8 +126,12 @@ namespace Editor
                     error = std::string(world.nodes[instance.node].name.c_str()) + ": " + error;
                     return false;
                 }
-                proto->second = luaL_ref(L, LUA_REGISTRYINDEX);
+                proto->second.ref = luaL_ref(L, LUA_REGISTRYINDEX);
+                proto->second.path = name;
+                proto->second.type = ProjectLibrary::Text(std::filesystem::u8path(name.c_str()).stem());
             }
+            c.scriptName = proto->second.path;
+            instance.type = proto->second.type;
             lua_newtable(L);
             lua_pushinteger(L, c.owner);
             lua_setfield(L, -2, "node");
@@ -143,15 +160,16 @@ namespace Editor
                 }
                 lua_setfield(L, -2, f.name.c_str());
             }
-            instance.prototype = proto->second;
+            instance.prototype = proto->second.ref;
             lua_newtable(L);
-            lua_rawgeti(L, LUA_REGISTRYINDEX, proto->second);
+            lua_rawgeti(L, LUA_REGISTRYINDEX, instance.prototype);
             lua_setfield(L, -2, "__index");
             lua_setmetatable(L, -2);
             instance.ref = luaL_ref(L, LUA_REGISTRYINDEX);
         }
         if (physics)
             physics->EnableContactEvents();
+        behavioursReady = true;
         startingBehaviours = true;
         for (auto const& instance : instances)
             if (!Callback(instance, "start", error))
@@ -161,6 +179,68 @@ namespace Editor
             }
         startingBehaviours = false;
         return true;
+    }
+
+    int PlaySession::QueryComponents(lua_State* L, ComponentQuery query)
+    {
+        auto& host = Host(L);
+        if (!host.behavioursReady)
+            return luaL_error(L, "Query behaviours in start or a later callback");
+        bool global = query == ComponentQuery::AllInScene;
+        bool first = query == ComponentQuery::FirstOnNode;
+        std::span<const size_t> local;
+        if (!global)
+        {
+            auto owner = host.nodeIndices.find(uint64_t(luaL_checkinteger(L, 1)));
+            if (owner != host.nodeIndices.end())
+                local = host.nodeBehaviours[owner->second];
+        }
+        int arg = global ? 1 : 2;
+        StringView type;
+        if (query != ComponentQuery::AllOnNode || !lua_isnoneornil(L, arg))
+        {
+            size_t length;
+            auto* key = luaL_checklstring(L, arg, &length);
+            luaL_argcheck(L, length > 0, arg, "expected a behaviour name");
+            type = StringView(key, length);
+        }
+        if (!first)
+            lua_newtable(L);
+        lua_Integer count = 0;
+        for (size_t i = 0, n = global ? host.instances.size() : local.size(); i < n; ++i)
+        {
+            auto const& instance = host.instances[global ? i : local[i]];
+            if (!type.empty() && instance.type != type && host.world.components[instance.component].scriptName != type)
+                continue;
+            lua_rawgeti(L, LUA_REGISTRYINDEX, instance.ref);
+            if (first)
+                return 1;
+            lua_rawseti(L, -2, ++count);
+        }
+        if (first)
+            lua_pushnil(L);
+        return 1;
+    }
+
+    int PlaySession::FindNodes(lua_State* L)
+    {
+        auto& host = Host(L);
+        if (!host.behavioursReady)
+            return luaL_error(L, "Query nodes in start or a later callback");
+        size_t length;
+        auto* tag = luaL_checklstring(L, 1, &length);
+        lua_newtable(L);
+        lua_Integer count = 0;
+        for (int index : host.world.order)
+        {
+            auto const& node = host.world.nodes[index];
+            if (node.tag == StringView(tag, length))
+            {
+                lua_pushinteger(L, node.documentID);
+                lua_rawseti(L, -2, ++count);
+            }
+        }
+        return 1;
     }
 
     void PlaySession::RequireUpdate(lua_State* L) const
@@ -259,7 +339,7 @@ namespace Editor
             auto method = event.sensor ? (event.entered ? "on_trigger_enter" : "on_trigger_exit")
                                        : (event.entered ? "on_collision_enter" : "on_collision_exit");
             for (int receiver : {first, second})
-                for (auto i : contactReceivers[receiver])
+                for (auto i : nodeBehaviours[receiver])
                     if (!Callback(instances[i], method, error, 0, &event, receiver == first ? second : first,
                                   receiver == second))
                         return false;
