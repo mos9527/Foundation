@@ -17,7 +17,6 @@ void BindProbeField(Renderer* r, PassHandle pass, RendererResources const& gpu,
     r->BindBufferStorageRead(pass, gpu.probeVolumeBuffer, stage, "volumes");
     r->BindBufferStorageRead(pass, gpu.probeAtlasData, stage, "probes");
     r->BindTextureSampler(pass, sampler, "probeSampler");
-    r->BindDescriptorSetRead(pass, "probeMasks", gpu.textures3D->GetDescriptorSetLayout());
     r->BindDescriptorSetRead(pass, "gTextures3D", gpu.textures3D->GetDescriptorSetLayout());
 }
 
@@ -27,7 +26,6 @@ void CmdSetProbePipeline(Renderer* r, PassHandle pass, RHICommandList* cmd, Rend
     if (!gpu.updatePassScheduled && !gpu.accelerationStructuresPrepared)
         gpu.scene->UploadProbeAtlas(cmd);
     r->CmdSetPipeline(pass, cmd);
-    r->CmdBindDescriptorSet(pass, cmd, "probeMasks", gpu.textures3D->GetDescriptorSet());
     r->CmdBindDescriptorSet(pass, cmd, "gTextures3D", gpu.textures3D->GetDescriptorSet());
 }
 

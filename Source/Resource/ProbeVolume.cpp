@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <utility>
 
 namespace
 {
@@ -31,6 +32,10 @@ namespace
     {
         auto n = g.counts - 1u;
         return n.x * n.y * n.z;
+    }
+    size_t CellValidityWords(FProbeVolume const& v)
+    {
+        return v.cellVisibility.empty() ? (v.cells.size() + 27 * v.bricks.size() + 3) / 4 : 0;
     }
     bool Finite(float3 v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); }
     template <typename T>
@@ -116,9 +121,76 @@ float3 FProbeVolume::SunDirection(float angle) const
 size_t FProbeVolume::StorageBytes() const
 {
     return probes.size() * sizeof(FProbeSH) + (cells.size() + children.size()) * 4 +
-        bricks.size() * sizeof(FProbeBrick) + validity.size() * sizeof(uint32_t) +
-        cellVisibility.size() * sizeof(FProbeCellVisibility) +
+        bricks.size() * sizeof(FProbeBrick) + (brickNeighbors.size() + validity.size()) * sizeof(uint32_t) +
+        cellVisibility.size() * sizeof(FProbeCellVisibility) + cellValidity.size() * sizeof(uint32_t) +
         transfer.size() * sizeof(FProbeTransfer) + sun.size() * sizeof(FProbeSun);
+}
+
+bool FProbeVolume::FinalizeSampling()
+{
+    brickNeighbors.assign(bricks.size(), 0u);
+    cellValidity.assign(CellValidityWords(*this), 0u);
+    if (!Valid())
+        return false;
+    if (cells.empty())
+        return true;
+
+    const auto& v = std::as_const(*this);
+    const uint3 dims = grid.counts - 1u;
+    auto linear = [](uint3 p, uint3 n) { return p.x + n.x * (p.y + n.y * p.z); };
+    auto coord = [](uint32_t i, uint3 n) { return uint3(i % n.x, i / n.x % n.y, i / (n.x * n.y)); };
+
+    // An outer face never fades. A child across a parent boundary can be missing
+    // either because its parent is coarse or because that parent has no such child.
+    auto neighbors = [&](uint3 p, bool nested)
+    {
+        uint32_t mask = 0;
+        const uint3 bounds = nested ? 3u * dims : dims;
+        for (uint32_t i = 0; i < 27; ++i)
+        {
+            uint3 q = p + coord(i, uint3(3)) - 1u;
+            if (any(greaterThanEqual(q, bounds))) continue;
+            uint32_t id = v.cells[linear(nested ? q / 3u : q, dims)];
+            if (nested && id != ~0u)
+                id = v.children[27 * id + linear(q % 3u, uint3(3))];
+            if (id == ~0u) mask |= 1u << i;
+        }
+        return mask;
+    };
+    for (uint32_t i = 0; i < cells.size(); ++i)
+    {
+        uint32_t parent = v.cells[i];
+        if (parent == ~0u) continue;
+        uint3 p = coord(i, dims);
+        brickNeighbors[parent] = neighbors(p, false);
+        if (children.empty()) continue;
+        for (uint32_t j = 0; j < 27; ++j)
+        {
+            uint32_t child = v.children[27 * parent + j];
+            if (child != ~0u)
+                brickNeighbors[child] = neighbors(3u * p + coord(j, uint3(3)), true);
+        }
+    }
+
+    for (uint32_t i = 0; i < cells.size() + 27 * bricks.size(); ++i)
+    {
+        const bool coarse = i < cells.size();
+        const uint32_t sub = coarse ? 0 : i - uint32_t(cells.size());
+        uint3 p = coarse ? coord(i, dims) : coord(sub % 27, uint3(3));
+        uint8_t valid = 0;
+        for (uint32_t j = 0; j < 8; ++j)
+        {
+            uint3 q = p + coord(j, uint3(2));
+            uint32_t id = coarse ? linear(q, grid.counts) : v.bricks[sub / 27].index[linear(q, uint3(4))];
+            if (ProbeValid(id)) valid |= uint8_t(1u << j);
+        }
+        if (cellVisibility.empty())
+            cellValidity[i / 4] |= uint32_t(valid) << (8 * (i % 4));
+        else
+            for (auto& octant : cellVisibility[i])
+                octant &= valid;
+    }
+    return true;
 }
 
 bool FProbeVolume::Valid() const
@@ -128,6 +200,11 @@ bool FProbeVolume::Valid() const
     if (!base || n < base || n > maxProbes || StorageBytes() > maxBytes - sizeof(Header) ||
         (bakeOptions & 0xe00000c0u) || (bakeOptions >> 8) > maxProbes)
         return false;
+    if (brickNeighbors.size() != bricks.size() || cellValidity.size() != CellValidityWords(*this))
+        return false;
+    for (auto mask : brickNeighbors)
+        if (mask >> 27 || (mask & (1u << 13)))
+            return false;
     if (validity.empty())
     {
         if (n != base || !cells.empty() || !children.empty() || !bricks.empty() || !cellVisibility.empty())
@@ -141,12 +218,22 @@ bool FProbeVolume::Valid() const
             (!cellVisibility.empty() && cellVisibility.size() != cells.size() + 27 * bricks.size()) ||
             (!children.empty() && !(bakeOptions & 8u)))
             return false;
+        // A brick's neighborhood belongs to exactly one lattice location.
+        Vector<uint8_t> used(bricks.size(), 0, GLOBAL_ALLOC);
+        size_t assigned = 0;
         for (auto i : cells)
-            if (i != ~0u && i >= parents)
-                return false;
+        {
+            if (i == ~0u) continue;
+            if (i >= parents || std::exchange(used[i], 1)) return false;
+            ++assigned;
+        }
         for (auto i : children)
-            if (i != ~0u && (i < parents || i >= bricks.size()))
-                return false;
+        {
+            if (i == ~0u) continue;
+            if (i < parents || i >= bricks.size() || std::exchange(used[i], 1)) return false;
+            ++assigned;
+        }
+        if (assigned != bricks.size()) return false;
         for (auto& b : bricks)
             for (auto i : b.index)
                 if (i >= n)
@@ -204,8 +291,10 @@ bool EncodeProbeVolume(FProbeVolume const& v, Vector<unsigned char>& bytes)
     put(v.cells);
     put(v.children);
     put(v.bricks);
+    put(v.brickNeighbors);
     put(v.validity);
     put(v.cellVisibility);
+    put(v.cellValidity);
     put(v.transfer);
     put(v.sun);
     h.checksum = 0; // Reserved.
@@ -255,9 +344,10 @@ bool DecodeProbeVolume(Span<const unsigned char> bytes, FProbeVolume& volume, As
         return true;
     };
     if (!take(v.probes, h.probeCount) || !take(v.cells, (h.flags & HasValidity) ? CellCount(h.grid) : 0) ||
-        !take(v.children, h.childCount) || !take(v.bricks, h.brickCount) ||
+        !take(v.children, h.childCount) || !take(v.bricks, h.brickCount) || !take(v.brickNeighbors, h.brickCount) ||
         !take(v.validity, (h.flags & HasValidity) ? (h.probeCount + 31) / 32 : 0) ||
         !take(v.cellVisibility, (h.flags & HasCellVisibility) ? CellCount(h.grid) + size_t(h.brickCount) * 27 : 0) ||
+        !take(v.cellValidity, CellValidityWords(v)) ||
         !take(v.transfer, (h.flags & HasTransfer) ? h.probeCount : 0) ||
         !take(v.sun, (h.flags & HasSun) ? h.probeCount : 0) || offset != bytes.size() || !v.Valid())
         return false;

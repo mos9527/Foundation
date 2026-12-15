@@ -55,15 +55,21 @@ struct FProbeSun
 };
 struct FProbeVolume
 {
-    static constexpr uint32_t FormatVersion = 8;
+    static constexpr uint32_t FormatVersion = 9;
     FProbeGrid grid{};
     AssetArray<FProbeSH> probes{GLOBAL_ALLOC};
     AssetArray<uint32_t> cells{GLOBAL_ALLOC}; // X fastest, ~0u means coarse.
     AssetArray<uint32_t> children{GLOBAL_ALLOC}; // Optional, 27 child indices per first-level brick.
     AssetArray<FProbeBrick> bricks{GLOBAL_ALLOC};
+    // Missing same-level neighbors inside the grid. Bit (dx+1) + 3*(dy+1) + 9*(dz+1).
+    AssetArray<uint32_t> brickNeighbors{GLOBAL_ALLOC};
     AssetArray<uint32_t> validity{GLOBAL_ALLOC}; // One bit per unique probe. Uniform fields omit the array.
-    // Base cells followed by 27 cells per brick, including parents sampled during level blending.
+    // Two little-endian words per cell, with invalid corners removed. Base cells then 27 per brick.
     AssetArray<FProbeCellVisibility> cellVisibility{GLOBAL_ALLOC};
+    // Classified fields without octant tests use just one corner mask per cell, four per word.
+    AssetArray<uint32_t> cellValidity{GLOBAL_ALLOC};
+    // Call after baking the topology, raw octant visibility and final probe validity.
+    [[nodiscard]] bool FinalizeSampling();
     [[nodiscard]] bool ProbeValid(uint32_t id) const
     {
         return validity.empty() || (validity[id / 32] & (1u << (id % 32))) != 0;

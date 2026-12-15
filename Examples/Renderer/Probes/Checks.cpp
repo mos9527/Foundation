@@ -73,6 +73,7 @@ namespace ProbeExample
         auto check = [&](float3 light, bool exact = false)
         {
             ProbeVolumeHandle h;
+            CHECK(v.FinalizeSampling());
             CHECK(gpu.Upload(v, h) == GPUScene::Result::Ready);
             auto t = gpu.BeginScene(1, 1, 1, false, 0, 1);
             t.probeVolumes[0] = h;
@@ -103,6 +104,8 @@ namespace ProbeExample
         v.cellVisibility.resize(1 + 2 * 27);
         v.cellVisibility[1 + 27 + 13].fill(255); // Only the central cell in the child brick has support.
         check(.28209479f * float3(1, 2, 4));
+        CHECK(v.brickNeighbors[0] == 0); // Outer boundaries never fade.
+        CHECK(v.brickNeighbors[1] == ((1u << 27) - 1u - (1u << 13))); // All 26 neighbors are missing.
         v.cellVisibility[1 + 27 + 13].fill(0);
         check(float3(0));
 
@@ -178,8 +181,12 @@ namespace ProbeExample
         v.cellVisibility[1 + 13].fill(255);
         v.cellVisibility[1 + 2 * 27 + 4].fill(255);
         check(float3(4 * .28209479f));
+        CHECK(!(v.brickNeighbors[1] & (1u << 22))); // +Z is refined.
         v.children[13] = ~0u;
+        v.bricks.resize(2);
+        v.cellVisibility.resize(1 + 2 * 27);
         check(float3(.28209479f));
+        CHECK(v.brickNeighbors[1] & (1u << 22));
     }
 
     // Each of 16 x 16 non-overlapping cells carries one mask. Encode corner XYZ in DC
@@ -237,6 +244,7 @@ namespace ProbeExample
         auto check = [&]
         {
             ProbeVolumeHandle h;
+            CHECK(v.FinalizeSampling());
             CHECK(gpu.Upload(v, h) == GPUScene::Result::Ready);
             auto t = gpu.BeginScene(1, 1, 1, false, 0, 1);
             t.probeVolumes[0] = h;
@@ -326,8 +334,33 @@ namespace ProbeExample
         FProbeVolume decoded;
         CHECK(EncodeProbeVolume(v, bytes) && DecodeProbeVolume(bytes, decoded));
         CHECK(decoded.cellVisibility == v.cellVisibility);
+        CHECK(decoded.brickNeighbors == v.brickNeighbors && decoded.brickNeighbors.size() == 1);
+        decoded.brickNeighbors[0] = 1u << 13;
+        CHECK(!decoded.Valid());
+        decoded.brickNeighbors[0] = 0;
         decoded.cellVisibility.resize(27);
         CHECK(!decoded.Valid());
+
+        // Two children touch across a parent boundary. Other neighbors along
+        // the shared face are coarse. Test the two opposite stencil bits.
+        FProbeVolume pair;
+        pair.grid = {{0, 0, 0}, {2, 1, 1}, {3, 2, 2}};
+        pair.probes.resize(pair.grid.Size());
+        pair.validity = {0xffeu};
+        pair.cells = {0, 1};
+        pair.bakeOptions = 8;
+        pair.children.resize(54, ~0u);
+        pair.children[14] = 2;
+        pair.children[27 + 12] = 3;
+        pair.bricks.resize(4);
+        CHECK(pair.FinalizeSampling());
+        CHECK(!(pair.brickNeighbors[2] & (1u << 14)) && !(pair.brickNeighbors[3] & (1u << 12)));
+        CHECK(pair.brickNeighbors[2] & (1u << 17));
+        CHECK(pair.cellValidity[0] == 0xfffeu); // Only the first base corner is invalid. Bricks reference probe 0.
+        CHECK(EncodeProbeVolume(pair, bytes) && DecodeProbeVolume(bytes, decoded));
+        CHECK(decoded.brickNeighbors == pair.brickNeighbors && decoded.cellValidity == pair.cellValidity);
+        pair.children[27 + 12] = 2;
+        CHECK(!pair.Valid());
     }
 
     static void CheckLocalReflections(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
@@ -1910,7 +1943,7 @@ namespace ProbeExample
         invalid.axes[2] = invalid.axes[0];
         CHECK(!invalid.Size());
         CHECK(EncodeProbeVolume(a, bytes) && DecodeProbeVolume(bytes, b));
-        uint32_t legacyVersion = 7;
+        uint32_t legacyVersion = 8;
         std::memcpy(bytes.data() + sizeof(uint32_t), &legacyVersion, sizeof(legacyVersion));
         CHECK(!DecodeProbeVolume(bytes, b));
         CHECK(!DecodeProbeVolume({bytes.data(), 11}, b));
@@ -2015,6 +2048,8 @@ namespace ProbeExample
         corner.bricks.resize(3);
         for (auto& brick : corner.bricks)
             std::fill_n(brick.index, 64, baseCount); // Uniform closed sky in the refined field.
+        CHECK(corner.FinalizeSampling());
+        CHECK(corner.brickNeighbors[2] == (1u << 9)); // Only the -X,-Y diagonal is missing.
         gpu.Retire(handle);
         CHECK(gpu.Upload(corner, handle) == GPUScene::Result::Ready);
         commit(true);
@@ -2024,6 +2059,8 @@ namespace ProbeExample
         corner.cells[0] = 3;
         corner.bricks.resize(4);
         corner.bricks[3] = corner.bricks[0];
+        CHECK(corner.FinalizeSampling());
+        CHECK(std::ranges::all_of(corner.brickNeighbors, [](uint32_t mask) { return !mask; }));
         gpu.Retire(handle);
         CHECK(gpu.Upload(corner, handle) == GPUScene::Result::Ready);
         commit(true);
@@ -2031,12 +2068,15 @@ namespace ProbeExample
         corner.validity[0] &= ~(1u << baseCount);
         corner.cellVisibility.resize(corner.cells.size() + 27 * corner.bricks.size());
         for (auto& masks : corner.cellVisibility) masks.fill(255); // Invalid probes still have no support.
+        CHECK(corner.FinalizeSampling());
+        CHECK(corner.cellVisibility[0][0] == 255 && corner.cellVisibility.back()[7] == 0);
         gpu.Retire(handle);
         CHECK(gpu.Upload(corner, handle) == GPUScene::Result::Ready);
         commit(true);
         CheckProbePixels(ctx, gpu, {{32, 32, 254}});
         // Once the base is also blocked, a usable lower-priority volume supplies the remainder.
         corner.validity[0] = 0;
+        CHECK(corner.FinalizeSampling());
         auto closed = a;
         closed.transfer.resize(closed.probes.size());
         gpu.Retire(handle);
@@ -2420,6 +2460,9 @@ namespace ProbeExample
         settings.visibility = true;
         CHECK(BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, settings, b, error));
         CHECK(b.validity.size() == 1 && !b.validity[0]);
+        CHECK(b.cellVisibility.empty() && b.cellValidity.size() == 1 && b.cellValidity[0] == 0);
+        CHECK(EncodeProbeVolume(b, bytes) && DecodeProbeVolume(bytes, b));
+        CHECK(b.cellValidity.size() == 1 && b.cellValidity[0] == 0);
         b.cells[0] = 1;
         CHECK(!b.Valid());
 

@@ -1634,7 +1634,7 @@ bool ProbeBake::Finish(FProbeVolume& result, String& error, FProbeDebug* debug)
     }
     auto diagnostics = std::move(state->debug);
     Cancel();
-    if (!asset.Valid())
+    if (!asset.FinalizeSampling())
     {
         error = "Invalid probe geometry or overflowing probe lighting. Check the volume and lights.";
         return false;

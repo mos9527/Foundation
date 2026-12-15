@@ -87,7 +87,6 @@ namespace Editor
                 g->BindShader(pass, RHIShaderStageBits::Compute, "main",
                               g->GetApplication()->ResolveRelativePathBase("Data/Shaders/EditorProbeMetrics.spv"));
                 g->BindPushConstant(pass, RHIShaderStageBits::Compute, 0, sizeof(Push));
-                g->BindDescriptorSetRead(pass, "probeMasks", res.textures3D->GetDescriptorSetLayout());
                 g->BindBufferStorageRead(pass, buffer, stage, "measurements");
                 g->BindBufferStorageRead(pass, res.probeSpatial, stage, "spatial");
                 g->BindBufferStorageRead(pass, res.probeVolumeBuffer, stage, "volumes");
@@ -104,7 +103,6 @@ namespace Editor
             [=](PassHandle pass, Renderer* g, RHICommandList* cmd)
             {
                 g->CmdSetPipeline(pass, cmd);
-                g->CmdBindDescriptorSet(pass, cmd, "probeMasks", res.textures3D->GetDescriptorSet());
                 g->CmdSetPushConstant(pass, cmd, RHIShaderStageBits::Compute, 0, pc);
                 g->CmdDispatch(pass, cmd, {out.extent.x, out.extent.y, 1});
             });

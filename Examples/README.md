@@ -46,7 +46,7 @@ Choose **Hierarchy → Add → Probe Volume** to place a box at the view pivot o
 
 Use **Move (G)**, **Rotate (R)** and **Scale (Q)** to place the box. Its bounds and probe lattice follow the owner and its parents. The **Probe Volume** section also gives you a precise offset, size and spacing. Hiding the owner turns off its field. After changing the transform, rebake to update the lighting.
 
-Probe assets use FAPV v8. Rebake fields from earlier versions and recook scenes that embed them.
+Probe assets use FAPV v9. Rebake fields from earlier versions and recook scenes that embed them.
 
 Adaptive bakes store eight visibility masks per cell. Each mask records which corner probes the center of that octant can see. If the octant center is behind the surface, the lookup steps toward the front using the surface normal. Within the selected cell, diffuse lighting and sky occlusion share smoothly blended corner weights from centers on the receiver side. **Validity** shows probe classification. **Weights** shows the surviving interpolation weight. **Exact visibility (RT)** bypasses baked occlusion and tests valid lattice corners against the live scene. Thin or moving blockers and transitions between cells can still give different results.
 

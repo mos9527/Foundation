@@ -48,8 +48,9 @@ FND_GPU_PUBLIC struct GSProbeVolume
     FND_GPU_PUBLIC uint32_t children;
     FND_GPU_PUBLIC float blendDistance;
     FND_GPU_PUBLIC uint32_t cells, bricks; // Absolute word offsets, ~0u for a uniform field.
-    FND_GPU_PUBLIC uint32_t visibility; // R8_UINT corner mask per octant in a 6^3 tile.
-    FND_GPU_PUBLIC uint32_t validityBits; // Raw probe bits for Exact and Validity, ~0u if masks already hold validity.
+    FND_GPU_PUBLIC uint32_t brickNeighbors; // One word per brick, missing neighbors in a 3^3 stencil.
+    FND_GPU_PUBLIC uint32_t visibility; // Two words of baked octant masks per cell, ~0u if absent.
+    FND_GPU_PUBLIC uint32_t validityBits; // Probe bits with octants, otherwise a byte per cell. ~0u for uniform.
     FND_GPU_PUBLIC uint32_t skyTextures[3]; // FP16 planes (4 + 4 + 1), ~0u without PRT.
     FND_GPU_PUBLIC float3 axes[3]; // Grid-to-world columns.
     FND_GPU_PUBLIC float4 dual[3]; // World-to-grid rows, with perpendicular face distance per metre in w.

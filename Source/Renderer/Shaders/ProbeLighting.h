@@ -49,9 +49,6 @@ float3 ProbeGridPosition(GSProbeVolume v, float3 world)
     return float3(dot(v.dual[0].xyz,d),dot(v.dual[1].xyz,d),dot(v.dual[2].xyz,d));
 }
 
-// This is the same resident 3D descriptor pool as gTextures3D, with an integer view for mask loads.
-Texture3D<uint> probeMasks[];
-
 #ifdef PROBE_EXACT
 bool VisibleCorner(float3 origin, float3 p)
 {
@@ -105,16 +102,17 @@ void AddProbeLight(inout Field result, GSProbeVolume v, uint tile, float3 local,
 }
 #endif
 
-uint LoadProbeMask(uint textureIndex, uint3 coord)
+uint ProbeCellIndex(uint3 dims, uint3 cell, uint brick, uint3 local)
 {
-    return probeMasks[NonUniformResourceIndex(textureIndex)].Load(int4(coord, 0));
+    return brick == ~0u ? Linear(cell, dims) : dims.x * dims.y * dims.z + brick * 27 + Linear(local, uint3(3));
 }
 
-uint ProbeValidityMask(GSProbeVolume volume, uint3 size, uint3 cell, uint brick, uint3 local, uint3 maskOrigin)
+uint ProbeValidityMask(GSProbeVolume volume, uint3 size, uint3 cell, uint brick, uint3 local)
 {
-    // Exact rays and the Validity view must see every valid probe, even if the octant center was occluded.
+    if (volume.validityBits == ~0u) return 255u;
 #if defined(PROBE_EXACT) || (!defined(RASTER_PROBES) && !defined(PROBE_METRICS))
-    if (volume.validityBits != ~0u)
+    // Exact rays and the Validity view ignore baked octant occlusion.
+    if (volume.visibility != ~0u)
     {
         uint mask = 0;
         [unroll] for (uint i = 0; i < 8; ++i)
@@ -127,8 +125,8 @@ uint ProbeValidityMask(GSProbeVolume volume, uint3 size, uint3 cell, uint brick,
         return mask;
     }
 #endif
-    // Fields without octant data repeat the same validity byte at all eight centers.
-    return LoadProbeMask(volume.visibility, maskOrigin);
+    uint index = ProbeCellIndex(size - 1, cell, brick, local);
+    return (Word(volume.validityBits + index / 4) >> (8 * (index & 3))) & 255u;
 }
 
 #ifndef PROBE_EXACT
@@ -142,14 +140,22 @@ CornerVisibility UnpackProbeMask(uint mask)
     return v;
 }
 
-CornerVisibility FilterProbeMasks(uint textureIndex, uint3 origin, uint3 octant, float3 f,
-                                  float3 halfStep, float cutoff)
+uint MaskByte(uint2 masks, uint3 tap)
 {
+    return ((tap.z ? masks.y : masks.x) >> (8 * tap.x + 16 * tap.y)) & 255u;
+}
+
+CornerVisibility FilterProbeMasks(uint index, uint3 octant, float3 f, float3 halfStep, float cutoff)
+{
+    uint2 masks = uint2(Word(index), Word(index + 1));
+    uint first = masks.x & 255u;
+    if (masks.x == masks.y && masks.x == first * 0x01010101u)
+        return UnpackProbeMask(first);
     float3 t = smoothstep(float3(.25), float3(.75), f);
     uint3 fixedHigh = select(t >= 1, uint3(1), uint3(0));
     uint3 active = select((t > 0) & (t < 1), uint3(1), uint3(0));
     uint axes = active.x | (active.y << 1) | (active.z << 2);
-    if (!axes) return UnpackProbeMask(LoadProbeMask(textureIndex, origin + octant));
+    if (!axes) return UnpackProbeMask(MaskByte(masks, octant));
 
     // Enumerate just the subsets of the transition axes (2, 4 or 8 taps).
     // Only centers on the receiver side participate, including empty masks.
@@ -162,7 +168,7 @@ CornerVisibility FilterProbeMasks(uint textureIndex, uint3 origin, uint3 octant,
         {
             float3 w = lerp(1-t, t, float3(tap));
             float weight = w.x * w.y * w.z;
-            CornerVisibility v = UnpackProbeMask(LoadProbeMask(textureIndex, origin + tap));
+            CornerVisibility v = UnpackProbeMask(MaskByte(masks, tap));
             sum.lowX += weight * v.lowX;
             sum.highX += weight * v.highX;
             total += weight;
@@ -170,7 +176,7 @@ CornerVisibility FilterProbeMasks(uint textureIndex, uint3 origin, uint3 octant,
         if (!bits) break;
     }
     // The forward correction can select a center outside the filter footprint.
-    if (total == 0) return UnpackProbeMask(LoadProbeMask(textureIndex, origin + octant));
+    if (total == 0) return UnpackProbeMask(MaskByte(masks, octant));
     sum.lowX /= total;
     sum.highX /= total;
     return sum;
@@ -263,17 +269,20 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
 #endif
     uint3 coarse = (size + 1) / 3;
     uint tile = volume.atlasBase + (fine ? coarse.x * coarse.y * coarse.z + brick : Linear(cell / 3, coarse));
-    uint3 maskOrigin = 6 * ProbeTileCoord(volume, tile) + 2 * local;
     Field result = {};
 #ifdef PROBE_EXACT
-    uint mask = ProbeValidityMask(volume, size, cell, brick, local, maskOrigin);
+    uint mask = ProbeValidityMask(volume, size, cell, brick, local);
 #else
     CornerVisibility visibility;
-    if (volume.validityBits != ~0u && ProbeMode() != 2)
-        visibility = FilterProbeMasks(volume.visibility, maskOrigin, octant, f, halfStep, cutoff - 1e-5 * scale);
+    if (volume.visibility != ~0u && ProbeMode() != 2)
+    {
+        // Forward correction may have crossed into a different cell or brick.
+        uint index = ProbeCellIndex(size - 1, cell, brick, local);
+        visibility = FilterProbeMasks(volume.visibility + 2 * index, octant, f, halfStep, cutoff - 1e-5 * scale);
+    }
     else
     {
-        uint mask = ProbeValidityMask(volume, size, cell, brick, local, maskOrigin);
+        uint mask = ProbeValidityMask(volume, size, cell, brick, local);
         visibility = UnpackProbeMask(mask);
         if (ProbeMode() == 2) result.valid = countbits(mask) / 8.0;
     }
@@ -332,20 +341,20 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
 
 // Distance to the nearest unrefined cell, in fine intervals. Include cells
 // touching an edge or corner so both sides of a shared face get the same fade.
-float BrickBlend(GSProbeVolume v, uint3 dims, uint3 cell, float3 f, bool nested)
+float BrickBlend(GSProbeVolume v, uint brick, float3 f)
 {
+    uint mask = Word(v.brickNeighbors + brick);
+    if (!mask) return 1;
     float3 faceDistance = 3 * min(f, 1 - f);
-    int3 direction = select(f < .5, int3(-1), int3(1));
-    int3 bounds = int3(nested ? 3 * dims : dims);
+    // Only the nearest face on each axis can be within one fine interval.
+    int3 direction = select(f < .5, int3(-1,-3,-9), int3(1,3,9));
     float nearestSq = 1;
     [unroll] for (uint i = 1; i < 8; ++i)
     {
         int3 axes = int3(i, i >> 1, i >> 2) & 1;
         float3 d = float3(axes) * faceDistance;
-        float distanceSq = dot(d, d);
-        int3 q = int3(cell) + axes * direction;
-        if (distanceSq >= nearestSq || any(q < 0) || any(q >= bounds)) continue;
-        if (BrickAt(v,dims,uint3(q),nested) == ~0u) nearestSq = distanceSq;
+        int bit = 13 + dot(axes, direction);
+        nearestSq = min(nearestSq, (mask & (1u << bit)) ? dot(d,d) : 1.0);
     }
     return smoothstep(0, 1, sqrt(nearestSq));
 }
@@ -378,7 +387,7 @@ Field SampleVolume(GSProbeVolume volume, float3 gridPosition, float3 p, float3 n
     float3 x = clamp(gridPosition/step,0,float3(dims));
     float4 plane = 0;
 #ifndef PROBE_EXACT
-    if (volume.validityBits != ~0u && ProbeMode() != 2)
+    if (volume.visibility != ~0u && ProbeMode() != 2)
     {
         // Express the world receiver plane in base cell units, including
         // the actual displacement after clamping the bias to the volume.
@@ -395,7 +404,7 @@ Field SampleVolume(GSProbeVolume volume, float3 gridPosition, float3 p, float3 n
     support = 0;
     if (brick != ~0u)
     {
-        float fineWeight = BrickBlend(volume,dims,cell,f,false);
+        float fineWeight = BrickBlend(volume,brick,f);
         if (volume.children != ~0u)
         {
             uint3 sub = min(uint3(3*f),uint3(2));
@@ -403,7 +412,7 @@ Field SampleVolume(GSProbeVolume volume, float3 gridPosition, float3 p, float3 n
             if (child != ~0u && fineWeight > 0)
             {
                 float3 local = 3*f-float3(sub);
-                float weight = fineWeight * BrickBlend(volume,dims,cell*3+sub,local,true);
+                float weight = fineWeight * BrickBlend(volume,child,local);
                 Field detail = SampleLevelSH(volume,size,step,p,plane,cell,local,child,sub,9,basis);
                 support = AddLevel(s,detail,weight);
                 fineWeight -= support;
