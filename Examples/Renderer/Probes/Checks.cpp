@@ -17,12 +17,13 @@ namespace ProbeExample
 
     // The camera looks straight at the cube's +Z face.
     static void CheckProbePixels(ExampleVulkanContext& ctx, GPUScene& gpu, std::initializer_list<ExpectedPixel> samples,
-                                 uint32_t mode = 6, Span<const ExpectedPixel> extra = {}, bool exact = false)
+                                 uint32_t mode = 6, Span<const ExpectedPixel> extra = {}, bool exact = false, float ev = 0)
     {
         auto* r = ctx.renderer.get();
         RendererConfig cfg{.viewFlags = {}, .probeDebug = mode, .renderExtent = {64, 64}};
         cfg.probeExactVisibility = exact;
         RendererUBO ubo{};
+        ubo.dbgProbeEV = ev;
         FExampleOrbitCamera camera{.radius = 2, .rot = quat(0, 0, 0, 1)};
         RendererOutputs out;
         r->BeginSetup();
@@ -67,10 +68,10 @@ namespace ProbeExample
                 sh.rgb[c] = packHalf1x16(i / 4 == 3 ? 1.f : 3.f);
                 sh.rgb[6 + c] = packHalf1x16(l1[c]); // Y(1,0)
                 sh.rgb[18 + c] = packHalf1x16(l2[c]); // Y(2,0)
-                if (i < 4) sh.rgb[3 + c] = packHalf1x16(32.f); // Different scale in tile zero.
+                if (i < 4) sh.rgb[3 + c] = packHalf1x16(32.f); // Bright outer layer in tile zero.
             }
         }
-        auto check = [&](float3 light, bool exact = false)
+        auto check = [&](float3 light, bool exact = false, float ev = 0, uint32_t mode = 4)
         {
             ProbeVolumeHandle h;
             CHECK(v.FinalizeSampling());
@@ -81,11 +82,32 @@ namespace ProbeExample
             t.materials[0] = {.baseColorFactor = float4(1)};
             t.lights[0] = {.flags = kGSLightTypeEnvironment, .power = 0};
             gpu.EndScene(t);
+            light *= std::exp2(ev);
             auto code = [&](int c) { return int(std::round(255.f * std::pow(light[c] / (1.f + light[c]), 1.f / 2.2f))); };
-            CheckProbePixels(ctx, gpu, {{32, 32, code(0)}, {32, 32, code(1), 1}, {32, 32, code(2), 2}}, 4, {}, exact);
+            CheckProbePixels(ctx, gpu, {{32, 32, code(0)}, {32, 32, code(1), 1}, {32, 32, code(2), 2}}, mode, {}, exact, ev);
             gpu.Retire(h);
         };
         check(float3(2 * .28209479f) + .48860251f * l1 + .63078313f * l2);
+
+        // A bright probe outside the footprint must not quantize away the dim
+        // signed lobes at the shared face. Sample both copies of that face.
+        for (uint32_t i = 0; i < v.probes.size(); ++i)
+        {
+            auto& sh = v.probes[i];
+            for (int c = 0; c < 3; ++c)
+            {
+                sh.rgb[c] = packHalf1x16(2.f / 256);
+                sh.rgb[6 + c] = packHalf1x16(l1[c] / 256);
+                sh.rgb[18 + c] = packHalf1x16(l2[c] / 256);
+                if (i < 4) sh.rgb[12 + c] = packHalf1x16(-16.f);
+            }
+        }
+        float3 dim = (float3(2 * .28209479f) + .48860251f * l1 + .63078313f * l2) / 256.f;
+        check(dim, false, 8);
+        v.grid.lower.z += 1;
+        v.grid.upper.z += 1;
+        check(dim, false, 8);
+        check(dim, false, 7, 5);
 
         // A child brick in the central subcell replaces the coarse and parent
         // coefficients. The other 26 subcells stay at the first refinement level.

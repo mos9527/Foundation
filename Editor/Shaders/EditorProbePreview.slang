@@ -79,7 +79,7 @@ float4 AtlasColor(GSProbeVolume v, uint3 p)
     }
     else
     {
-        // Reassemble RGB across the physical RGBA8 planes and apply the tile's L1/L2 scales.
+        // Use the renderer's RGB9E5 and FP16 layout.
         ProbeSH sh = SampleProbeSH(v, tile, float3(p % 4));
         value = sh.coeff[pc.coefficient];
         if (pc.channel) value = value[pc.channel - 1];

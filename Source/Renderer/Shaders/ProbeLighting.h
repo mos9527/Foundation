@@ -529,7 +529,11 @@ float4 EvaluateProbeSurface(float3 p, float3 n, float3 mirrorDirection, float4 m
             return float4(float3(1 - lighting.a), 1);
         float3 rgb = lighting.rgb;
         if (ProbeMode() == 5) rgb *= material.rgb * (1 - metallic);
-        if (ProbeMode() == 4 || ProbeMode() == 5) rgb = pow(rgb / (1 + rgb), 1.0/2.2);
+        if (ProbeMode() == 4 || ProbeMode() == 5)
+        {
+            rgb *= exp2(globalParams.dbgProbeEV);
+            rgb = pow(rgb / (1 + rgb), 1.0/2.2);
+        }
         return float4(min(65504, visibility * rgb), -lighting.a);
     }
     return ProbeMode() == 6 ? float4(1) : float4(0, 0, 0, visibility);

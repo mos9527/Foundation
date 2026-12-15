@@ -15,7 +15,6 @@ void BindProbeField(Renderer* r, PassHandle pass, RendererResources const& gpu,
         r->BindAccelerationStructureSRV(pass, gpu.tlas, stage, "probeTLAS");
     r->BindBufferStorageRead(pass, gpu.probeSpatial, stage, "spatial");
     r->BindBufferStorageRead(pass, gpu.probeVolumeBuffer, stage, "volumes");
-    r->BindBufferStorageRead(pass, gpu.probeAtlasData, stage, "probes");
     r->BindTextureSampler(pass, sampler, "probeSampler");
     r->BindDescriptorSetRead(pass, "gTextures3D", gpu.textures3D->GetDescriptorSetLayout());
 }

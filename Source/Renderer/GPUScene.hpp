@@ -157,7 +157,6 @@ public:
     [[nodiscard]] Result Query(ProbeVolumeHandle handle) const;
     void Retire(ProbeVolumeHandle handle);
     [[nodiscard]] RHIBuffer* GetProbeVolumeBuffer() const;
-    [[nodiscard]] RHIBuffer* GetProbeAtlasData() const;
     void UploadProbeAtlas(RHICommandList* cmd);
     [[nodiscard]] RHIBuffer* GetProbeSpatialBuffer() const;
     // Resolve a portable snapshot with the current committed lighting, suitable for static export.

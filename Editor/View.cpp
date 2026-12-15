@@ -257,6 +257,8 @@ namespace Editor
         const auto sceneColor = stack.color;
         const auto glow = stack.bloom;
         const bool probeDiagnostic = cfg.probeDebug && out.debugOutput != kInvalidHandle;
+        const bool probeLitPreview = pipeline == Pipeline::Raster && display == Display::Rendered && !stillImage &&
+                                     !cfg.probeDebug && res.probeVolumeBuffer != kInvalidHandle;
         const uint32_t colorSource = probeDiagnostic ? EDITOR_PROBES : motionView ? EDITOR_MOTION :
             directView && out.directDiffuse == kInvalidHandle ? EDITOR_NO_TRACE :
             directView ? (display == Display::RTDirect ? EDITOR_DIRECT : EDITOR_VISIBILITY) :
@@ -323,13 +325,16 @@ namespace Editor
                 g->BindDescriptorSetRead(p, displaySet, displayPool->GetDescriptorSetLayout());
                 g->BindPushConstant(p, RHIShaderStageBits::Fragment, 0, sizeof(DisplayPush));
             },
-            [this, displayPool, displaySet, displayTexture, colorSource, glow](PassHandle p, Renderer* g, RHICommandList* cmd)
+            [this, displayPool, displaySet, displayTexture, colorSource, glow, probeLitPreview]
+            (PassHandle p, Renderer* g, RHICommandList* cmd)
             {
                 g->CmdBindDescriptorSet(p, cmd, displaySet, displayPool->GetDescriptorSet());
                 DisplayPush pc{outlineColor, gridColor, selectionWordCount, uint32_t(outputs[int(display)].flag),
                                displayTexture, encodeDebugSrgb, bypassPost && colorSource < EDITOR_MOTION ? 0u : colorSource,
                                !bypassPost && glow != kInvalidHandle ? bloom.intensity : 0.f,
                                DisplaySettings(), matcapBrightness, selectionAddress};
+                if (probeLitPreview)
+                    pc.settings.Exposure += probeLitEV;
                 g->CmdSetPushConstant(p, cmd, RHIShaderStageBits::Fragment, 0, pc);
             });
         auto publishImage = [&]
@@ -449,7 +454,7 @@ namespace Editor
                 });
         }
         AddLightGizmoPass(final, overlay, sampler, scene);
-        if (res.probeAtlasData != kInvalidHandle)
+        if (res.probeVolumeBuffer != kInvalidHandle)
             AddProbeGizmoPass(final, overlay, res);
         auto pickVolumes = res.volumeBuffer;
         if (pickVolumes == kInvalidHandle)
@@ -713,6 +718,7 @@ namespace Editor
         float nearPlane = camera.nearClip, vfov = camera.fov;
         const float baseEV = AutoExposureActive() ? metered.exposure.value_or(scene.exposure) : scene.exposure;
         ubo.camEV = baseEV + exposureOffset;
+        ubo.dbgProbeEV = config.probeDebug == 4 ? probeIrradianceEV : config.probeDebug == 5 ? probeBakeEV : 0.f;
         ubo.cameraProjection = uint32_t(camera.projection);
         auto const& optics = camera.lens;
         const bool autoFocus = AutoFocusActive(scene);

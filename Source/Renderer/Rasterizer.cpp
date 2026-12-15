@@ -169,7 +169,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
     const ResourceHandle cullInitBuffers[] = {
         IndirectTaskCounter, IndirectTaskDispatch, OccludedInstanceCounter, OccludedInstanceDispatch,
         earlyDraw.counter, earlyDraw.dispatch, lateDraw.counter, lateDraw.dispatch};
-    const bool normalizeReflections = gpu.probeAtlasData != kInvalidHandle && !cfg.probeDebug && gpu.scene->HasNormalizedReflections();
+    const bool normalizeReflections = gpu.probeVolumeBuffer != kInvalidHandle && !cfg.probeDebug && gpu.scene->HasNormalizedReflections();
     // NOTE: Lambda captures
     // NONE of the handle values outlive the renderer. Therefore, ALWAYS capture by value.
     renderer->CreatePass(
@@ -195,7 +195,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                 if (buffer != kInvalidHandle)
                     cmd->FillBuffer(r->DerefResource(buffer).Get<RHIBuffer*>(), 0u);
         });
-    bool disableRT = (cfg.viewFlags & kDisableRTBuildFlags) || (cfg.probeDebug && gpu.probeAtlasData != kInvalidHandle);
+    bool disableRT = (cfg.viewFlags & kDisableRTBuildFlags) || (cfg.probeDebug && gpu.probeVolumeBuffer != kInvalidHandle);
     bool const hasInlineRT = hasTLAS && renderer->GetDevice()->GetCapabilities().raytracingInline;
     bool useRTShadows = (cfg.viewFlags & ViewFlagsBits::EnableRasterRTShadows) && !disableRT && hasInlineRT;
     bool useScreenReflections = (cfg.viewFlags & ViewFlagsBits::EnableRasterRTScreenReflections) && !disableRT &&
@@ -739,7 +739,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
             const auto aovFormat = out.aovFormat;
             // Before-lighting extensions can bind the writable diffuse target.
             // With probes, the RT base also writes diffuse GI. Only an emissive-only base can alias RT2.
-            const bool probeLighting = gpu.probeAtlasData != kInvalidHandle && !disableRT;
+            const bool probeLighting = gpu.probeVolumeBuffer != kInvalidHandle && !disableRT;
             const bool useEmissive = useRTShadows && !probeLighting && std::ranges::none_of(features, [](RasterFeature const& f)
             {
                 return f.injectionPoint != RasterInjectionPoint::AfterLighting && f.callback &&
@@ -800,7 +800,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                 .aovFormat = aovFormat,
             };
             // Probe sky visibility also feeds the base specular pass when RT direct is active.
-            bool exactProbes = gpu.probeAtlasData != kInvalidHandle && cfg.probeExactVisibility && hasInlineRT;
+            bool exactProbes = gpu.probeVolumeBuffer != kInvalidHandle && cfg.probeExactVisibility && hasInlineRT;
             if (useRTShadows || exactProbes)
                 BuildGPUSceneAccelerationStructureUpdatePass(renderer, gpu);
             RasterDirectSamples direct;
@@ -822,7 +822,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
             BuildRenderFeatures(effectCtx, RasterInjectionPoint::AfterGBuffer, features);
             BuildRenderFeatures(effectCtx, RasterInjectionPoint::BeforeLighting, features);
             bool hasAmbientOcclusion = effectCtx.ambientOcclusion != kInvalidHandle;
-            if (!hasAmbientOcclusion && gpu.probeAtlasData == kInvalidHandle)
+            if (!hasAmbientOcclusion && gpu.probeVolumeBuffer == kInvalidHandle)
             {
                 effectCtx.ambientOcclusion = renderer->CreateResource(
                     "Ambient Occlusion Neutral",
@@ -849,7 +849,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                         r->CmdDispatch(self, cmd, {cdata.w, cdata.h, 1});
                     });
             }
-            if (gpu.probeAtlasData != kInvalidHandle && cfg.probeDebug)
+            if (gpu.probeVolumeBuffer != kInvalidHandle && cfg.probeDebug)
             {
                 out.debugOutput = BuildProbeDebug(effectCtx, gpu, exactProbes);
                 return;

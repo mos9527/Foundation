@@ -143,7 +143,6 @@ struct RendererResources
     ResourceHandle volumeBuffer{kInvalidHandle};
     ResourceHandle reflectionProbeBuffer{kInvalidHandle};
     ResourceHandle probeVolumeBuffer{kInvalidHandle};
-    ResourceHandle probeAtlasData{kInvalidHandle};
     ResourceHandle probeSpatial{kInvalidHandle};
 };
 

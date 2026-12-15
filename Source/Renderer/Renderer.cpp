@@ -32,7 +32,6 @@ RendererResources CreateGPUSceneRendererResources(Renderer* renderer, GPUScene* 
     if (scene->GetProbeVolumeCount())
     {
         resources.probeVolumeBuffer = renderer->ImportResource("Probe Volumes", scene->GetProbeVolumeBuffer());
-        resources.probeAtlasData = renderer->ImportResource("Probe atlas data", scene->GetProbeAtlasData());
         resources.probeSpatial = renderer->ImportResource("Probe spatial data", scene->GetProbeSpatialBuffer());
     }
     if (scene->GetVolumeCount())
@@ -50,7 +49,7 @@ void BuildGPUSceneUpdatePass(Renderer* renderer, RendererResources& resources)
     CHECK(renderer);
     CHECK(resources.scene);
     if (resources.updatePassScheduled || (!resources.hasDynamicGeometry && !resources.hasDynamicTextures &&
-                                          resources.probeAtlasData == kInvalidHandle))
+                                          resources.probeVolumeBuffer == kInvalidHandle))
         return;
     resources.updatePassScheduled = true;
     GPUScene* scene = resources.scene;
@@ -87,7 +86,7 @@ void BuildGPUSceneUpdatePass(Renderer* renderer, RendererResources& resources)
         "GPUScene Host Update", RHIDeviceQueueType::Graphics, 0u,
         [=](PassHandle self, Renderer* r)
         {
-            if (resources.hasDynamicTextures || resources.probeAtlasData != kInvalidHandle)
+            if (resources.hasDynamicTextures || resources.probeVolumeBuffer != kInvalidHandle)
             {
                 r->MakePassUncullable(self);
                 // UploadDynamicTexturesCPU records the layout transitions. Readers of either
@@ -107,7 +106,7 @@ void BuildGPUSceneUpdatePass(Renderer* renderer, RendererResources& resources)
                 scene->UploadDynamicGeometryCPU(cmd);
             if (resources.hasDynamicTextures)
                 scene->UploadDynamicTexturesCPU(cmd);
-            if (resources.probeAtlasData != kInvalidHandle)
+            if (resources.probeVolumeBuffer != kInvalidHandle)
                 scene->UploadProbeAtlas(cmd);
         });
 }

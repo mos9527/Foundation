@@ -6,13 +6,13 @@ import IMath;
 #include "ProbeSH.h"
 #include "ProbeHeat.h"
 #include "DisplayColor.h"
+#include "ViewParams.h"
 
 uniform UBO globalParams;
 Texture2D<float> sceneDepth;
 ByteAddressBuffer volumes;
 ByteAddressBuffer spatial;
-struct Settings { float2 extent; float radius; float row; };
-[[vk::push_constant]] Settings pc;
+[[vk::push_constant]] ProbeGizmoPush pc;
 
 struct Vertex
 {
@@ -72,16 +72,15 @@ float4 fragMain(Vertex v) : SV_Target
         float3 n = v.uv.x * right + v.uv.y * cross(v.facing, right) + sqrt(1-r2) * v.facing;
         float basis[9];
         SHEvalBasis9(mul(globalParams.inverseView, float4(n, 0)).xyz, basis);
-        // The Editor publishes one active field. Its resolved SH changes with sky and sun relighting.
-        if (uint(pc.row) >= globalParams.probeVolumes.count) discard;
-        GSProbeVolume volume = GSLoad<GSProbeVolume>(volumes, globalParams.probeVolumes.offset + uint(pc.row));
+        if (pc.row >= globalParams.probeVolumes.count) discard;
+        GSProbeVolume volume = GSLoad<GSProbeVolume>(volumes, globalParams.probeVolumes.offset + pc.row);
         uint index = v.index & 0x7fffffffu;
         if (index >= volume.probes.count) discard;
         uint address = GSLoad<uint>(spatial, volume.probes.offset + index);
         if (address == ~0u) discard;
         uint3 texel = uint3(address, address >> 2, address >> 4) & 3;
         ProbeSH sh = SampleProbeSH(volume, address >> 6, float3(texel));
-        float3 value = max(EvaluateProbeSH(sh, basis), 0);
+        float3 value = max(EvaluateProbeSH(sh, basis), 0) * pc.exposure;
         rgb = pow(value / (1 + value), 1.0/2.2);
     }
     float edge = (1 - sqrt(r2)) * pc.radius;

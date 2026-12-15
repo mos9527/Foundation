@@ -7,6 +7,7 @@ namespace Editor
 {
     struct Workspace;
     struct ScriptComponent;
+    void ProbeExposureSlider(const char* label, float& ev, const char* help);
 
     // A node can have both a reflection probe and a diffuse field open in the same frame.
     struct ProbePreview
@@ -31,7 +32,7 @@ namespace Editor
 
         int mip{}, mode{}, normal{2}, coefficient{}, channel{}, brick{-1};
         int axes[3]{1, 2, 1}, slices[3]{-1, -1, -1};
-        float captureEV{}, fieldEV{};
+        float captureEV{}, fieldEV{}, atlasEV{};
         bool outlines{true};
         uint3 selected{};
         uint32_t atlasBase{};

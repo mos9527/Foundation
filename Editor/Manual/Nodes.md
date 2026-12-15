@@ -76,7 +76,13 @@ Expand **Capture preview** to see all six directions before box projection, blen
 
 ## Inspect baked diffuse lighting
 
-Select a baked **Probe Volume** in the hierarchy and expand **Baked irradiance preview** in the Object inspector. Choose a **View**, select **X**, **Y** or **Z** as the slice axis and drag **Slice** to move through the data.
+Open **APV** at the bottom right of a raster viewport to adjust the current preview. **Lit**, **Irradiance** and **Bake Only** each keep their own exposure in that viewport. **Lit preview** adds an offset after camera metering. The other two views use their own exposure independently of the camera.
+
+Enable **Probe spheres** in **Diffuse probes** and choose **Irradiance** for **Sphere color**. Use **Sphere exposure** to brighten the spheres across all viewports. The surface, diagnostic colors and outlines stay unchanged. The **Diffuse probes** panel also shows the active viewport's exposure control.
+
+Preview sliders range from -12 to +12 EV. Ctrl-click to enter a value or right-click to reset to 0 EV. These adjustments leave the bake, camera settings, Play and still renders unchanged.
+
+Select a baked **Probe Volume** in the hierarchy and expand **Baked irradiance preview** in the Object inspector. Choose a **View**, select **X**, **Y** or **Z** as the slice axis and drag **Slice** to move through the data. The inspector remembers separate exposure values for **Irradiance** and **SH atlas**.
 
 - **Irradiance** shows this volume's diffuse lighting before material color. Use the six signed axis buttons to choose a world-space surface normal. Click a point to see the nearest base probe's world position and directional lighting. A red marker identifies an invalid probe.
 - **SH atlas** shows physical texture coordinates. Choose a spherical harmonic coefficient and color channel. Mid-gray represents zero for signed coefficients. Hover to identify a tile, brick and probe. Areas outside this volume's tiles are transparent.

@@ -215,7 +215,9 @@ namespace Editor
         void AddProbeMetricPass(RendererOutputs& out, RendererResources const& resources);
         Vector<ProbeMarker> probeMarkers{GLOBAL_ALLOC};
         Vector<RHIDeviceScopedHandle<RHIBuffer>> probeUploads{GLOBAL_ALLOC};
-        float probeRadius{};
+        // Per-view display adjustments stay out of camera settings, Play and still renders.
+        float probeLitEV{}, probeIrradianceEV{}, probeBakeEV{};
+        float probeRadius{}, probeSphereExposure{1.f};
         uint32_t probeRow{};
         void AddProbeGizmoPass(ResourceHandle target, RendererOutputs const& out, RendererResources const& resources);
         using FocusGuide = FocusGuidePush;

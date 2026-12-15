@@ -168,8 +168,8 @@ struct GPUScene::Details
     Vector<ProbeVolumeHandle> mProbeHandles{mAllocator};
     uint32_t mProbeVersion{};
     UniquePtr<UploadGPUPagedBuffer<GSProbeVolume>> mProbeVolumes;
-    // The atlas is shared by all active volumes. Its page table supplies scales and editor lookup indices.
-    UniquePtr<UploadGPUPagedBuffer<uint32_t>> mProbeAtlasData;
+    // Relighting replaces only the staging pages for the seven lighting planes.
+    UniquePtr<UploadGPUPagedBuffer<uint32_t>> mProbeAtlasStaging;
     struct ProbeAtlasImages
     {
         uint32_t slots[10]{}; // Seven RGB SH planes, optional three sky SH planes.
@@ -186,10 +186,10 @@ struct GPUScene::Details
     struct ProbeAtlasPacking
     {
         uint3 extent{};
-        Vector<uint32_t> planes, scales;
-        Vector<uint16_t> sky;
+        Vector<uint32_t> l0;
+        Vector<uint16_t> bands, sky;
         bool hasSky{};
-        explicit ProbeAtlasPacking(Allocator* a) : planes(a), scales(a), sky(a) {}
+        explicit ProbeAtlasPacking(Allocator* a) : l0(a), bands(a), sky(a) {}
     };
     UniquePtr<UploadGPUPagedBuffer<uint32_t>> mProbeSpatial;
     uint64_t mProbeLayoutHash{};

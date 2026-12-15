@@ -38,6 +38,14 @@ struct LightGizmoPush
     float2 targetExtent;
 };
 
+struct ProbeGizmoPush
+{
+    float2 extent;
+    float radius;
+    uint32_t row;
+    float exposure;
+};
+
 struct FocusGuidePush
 {
     float4 centerAndFocus FND_GPU_DEFAULT();
@@ -55,6 +63,7 @@ struct PickPush
 static_assert(offsetof(DisplayPush, settings) == 56 && offsetof(DisplayPush, matcapBrightness) == 112 &&
               offsetof(DisplayPush, selectionAddress) == 120 && sizeof(DisplayPush) == 128);
 static_assert(sizeof(LightGizmoPush) == 24);
+static_assert(sizeof(ProbeGizmoPush) == 20);
 static_assert(sizeof(FocusGuidePush) == 48);
 static_assert(sizeof(PickPush) == 16);
 } // namespace Editor

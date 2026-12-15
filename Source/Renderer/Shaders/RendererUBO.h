@@ -128,6 +128,7 @@ public struct UBO
     RENDERER_UBO_MEMBER uint32_t textureMipDebug RENDERER_UBO_DEFAULT(0u);
 
     // Debug views
+    RENDERER_UBO_MEMBER float dbgProbeEV RENDERER_UBO_DEFAULT(0.0f); // Irradiance and Bake Only, before tonemapping.
     RENDERER_UBO_MEMBER uint32_t dbgShowOutline RENDERER_UBO_DEFAULT(0u);
     RENDERER_UBO_MEMBER uint32_t dbgViewFlags RENDERER_UBO_DEFAULT(0u);
     RENDERER_UBO_MEMBER uint32_t dbgMaterialFlags RENDERER_UBO_DEFAULT(0u);

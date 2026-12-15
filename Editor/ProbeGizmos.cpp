@@ -122,12 +122,11 @@ namespace Editor
                                   {.format = RHIResourceFormat::D32SignedFloat,
                                    .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)});
                 g->BindBufferStorageRead(p, res.probeVolumeBuffer, stage, "volumes");
-                g->BindBufferStorageRead(p, res.probeAtlasData, stage, "probes");
                 g->BindTextureSampler(p, probeSampler, "probeSampler");
                 g->BindBufferStorageRead(p, res.probeSpatial, stage, "spatial");
                 g->BindDescriptorSetRead(p, "gTextures3D", res.textures3D->GetDescriptorSetLayout());
                 g->BindBufferUniform(p, out.globalUBO, RHIPipelineStageBits::VertexShader | stage, "globalParams");
-                g->BindPushConstant(p, RHIShaderStageBits::Vertex | RHIShaderStageBits::Fragment, 0, sizeof(float4));
+                g->BindPushConstant(p, RHIShaderStageBits::Vertex | RHIShaderStageBits::Fragment, 0, sizeof(ProbeGizmoPush));
                 g->BindVertexInput(
                     p,
                     {.bindings = {{{sizeof(ProbeMarker), true}}},
@@ -149,7 +148,8 @@ namespace Editor
                 g->CmdSetPipeline(p, cmd);
                 g->CmdBindDescriptorSet(p, cmd, "gTextures3D", pool->GetDescriptorSet());
                 g->CmdSetPushConstant(p, cmd, RHIShaderStageBits::Vertex | RHIShaderStageBits::Fragment, 0,
-                                      float4(displayExtent.x, displayExtent.y, probeRadius, float(probeRow)));
+                                      ProbeGizmoPush{float2(displayExtent.x, displayExtent.y), probeRadius, probeRow,
+                                                     probeSphereExposure});
                 DrawGizmoQuads(p, g, cmd, probeMarkers, probeUploads);
             });
     }
@@ -374,6 +374,7 @@ namespace Editor
         if (scene->ProbeVisible(region) && row != publishedProbes.end() && (showProbeSpheres || showProbeBricks))
         {
             view.probeRow = uint32_t(row - publishedProbes.begin());
+            view.probeSphereExposure = std::exp2(probeSphereEV);
             view.probeRadius = UI::Pixels(probeRadius) * view.displayExtent.y / size.y;
             DrawField(view, *activeProbes, debug.get(), showProbeSpheres, showProbeBricks, probeDistance);
             if (debug && showProbeSpheres)

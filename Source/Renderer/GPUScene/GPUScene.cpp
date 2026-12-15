@@ -392,7 +392,7 @@ void GPUScene::Details::DbgGetMemoryStatistics(Vector<MemoryStat>& outStats, Vec
     AddPages(mVolumeBuffer);
     AddPages(mReflectionProbeBuffer);
     if (mProbeVolumes) AddPages(*mProbeVolumes);
-    if (mProbeAtlasData) AddPages(*mProbeAtlasData);
+    if (mProbeAtlasStaging) AddPages(*mProbeAtlasStaging);
     if (mProbeSpatial) AddPages(*mProbeSpatial);
     AddPages(mEmissiveClusterBuffer);
     AddPages(mLightBVHNodeBuffer);
@@ -596,7 +596,7 @@ void GPUScene::Details::Reset()
     mProbeSlots.clear();
     mProbeHandles.clear();
     if (mProbeVolumes) mProbeVolumes->Reset();
-    if (mProbeAtlasData) mProbeAtlasData->Reset();
+    if (mProbeAtlasStaging) mProbeAtlasStaging->Reset();
     if (mProbeSpatial) mProbeSpatial->Reset();
     if (mProbeAtlasExtent.x)
         for (auto slot : mProbeAtlasImages.Slots())

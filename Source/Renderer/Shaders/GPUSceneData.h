@@ -41,10 +41,10 @@ FND_GPU_PUBLIC struct GSProbeVolume
     FND_GPU_PUBLIC float3 extent; // Metres along each grid axis.
     FND_GPU_PUBLIC uint32_t nx, ny, nz;
     FND_GPU_PUBLIC GSOffsetCount probes; // Probe index to atlas texel, used by the editor.
-    FND_GPU_PUBLIC uint32_t atlasBase, atlasScales; // First tile and shared half2 scale table.
+    FND_GPU_PUBLIC uint32_t atlasBase; // First tile in the shared atlas.
     FND_GPU_PUBLIC uint32_t atlasWidth; // Square XY slice, in tiles.
     FND_GPU_PUBLIC float3 atlasInvExtent;
-    FND_GPU_PUBLIC uint32_t atlasTextures[7]; // RGB9E5 L0 followed by six RGBA8_SNORM planes.
+    FND_GPU_PUBLIC uint32_t atlasTextures[7]; // RGB9E5 L0 followed by six RGBA16F planes.
     FND_GPU_PUBLIC uint32_t children;
     FND_GPU_PUBLIC float blendDistance;
     FND_GPU_PUBLIC uint32_t cells, bricks; // Absolute word offsets, ~0u for a uniform field.

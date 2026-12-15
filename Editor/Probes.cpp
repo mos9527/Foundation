@@ -28,6 +28,38 @@ namespace Editor
             return field.sun.empty() ? "PRT sky" : "PRT sky and sun";
         }
 
+        float* ProbeViewExposure(CameraView& view)
+        {
+            if (view.pipeline != Pipeline::Raster || view.display != Display::Rendered)
+                return nullptr;
+            switch (view.config.probeDebug)
+            {
+            case 0: return &view.probeLitEV;
+            case 4: return &view.probeIrradianceEV;
+            case 5: return &view.probeBakeEV;
+            default: return nullptr;
+            }
+        }
+
+        void DrawProbeExposure(CameraView& view)
+        {
+            auto* ev = ProbeViewExposure(view);
+            if (!ev)
+                return;
+            if (view.config.probeDebug == 0)
+                ProbeExposureSlider("Lit preview", *ev,
+                                    "Offset this viewport after metering. Play and still renders keep the camera exposure.");
+            else
+                ProbeExposureSlider(probeViewNames[view.config.probeDebug], *ev,
+                                    "Expose this probe view independently of the camera.");
+        }
+
+        void SphereExposure(float& ev)
+        {
+            ProbeExposureSlider("Sphere exposure", ev,
+                                "Expose irradiance on probe spheres only. Diagnostics and rims keep their colors.");
+        }
+
         bool BakePresetButtons(ProbeRegion& region)
         {
             static constexpr ProbeBakePreset presets[] = {
@@ -508,8 +540,10 @@ namespace Editor
         auto status = publishedProbes.size() == 1
             ? Format("{} probes    {} bricks", probes, bricks)
             : Format("{} volumes    {} probes    {} bricks", publishedProbes.size(), probes, bricks);
-        auto label = Format("APV  {}  " PSI_CHEVRON_DOWN "###ProbeView",
-                            view.display == Display::Rendered ? probeViewNames[mode] : "View");
+        auto* ev = ProbeViewExposure(view);
+        auto label = Format("APV  {}{}  " PSI_CHEVRON_DOWN "###ProbeView",
+                            view.display == Display::Rendered ? probeViewNames[mode] : "View",
+                            ev && *ev != 0 ? Format("  {:+.2f} EV", *ev) : String{});
         float right = ImGui::GetWindowPos().x + ImGui::GetWindowWidth() - UI::Pixels(4);
         float free = right - ImGui::GetItemRectMax().x - ImGui::GetStyle().ItemSpacing.x;
         float button = ImGui::CalcTextSize(label.c_str(), nullptr, true).x + 2 * ImGui::GetStyle().FramePadding.x;
@@ -560,6 +594,16 @@ namespace Editor
             ImGui::Separator();
             auto& region = SelectedProbe();
             auto debug = FindProbeDebug(region.field);
+            bool spheres = showProbeSpheres && (!probeColor || ProbeMetricUnavailable(probeColor, debug.get()));
+            if (ev || spheres)
+            {
+                ImGui::PushItemWidth(UI::Pixels(155));
+                DrawProbeExposure(view);
+                if (spheres)
+                    SphereExposure(probeSphereEV);
+                ImGui::PopItemWidth();
+                ImGui::Separator();
+            }
             const int order[] = {0, 5, 4, 6, 1, 2, 3, ProbeSamples, ProbeCacheReuse, ProbeGatherUncertainty,
                                  ProbeCacheUncertainty, ProbePilotRSE, ProbeSurfaceSamples, ProbeSurfaceUncertainty, ProbeSurfaceHits};
             for (int k : order)
@@ -755,6 +799,8 @@ namespace Editor
             else if (scene->gpu->ProbeSunOutOfRange())
                 ImGui::TextWrapped("Sun bounce uses the nearest point on the baked arc. Drag the mint handle to align the light.");
             auto& view = views.at(focused);
+            if (!publishedProbes.empty())
+                DrawProbeExposure(view);
             if (bakedPRT)
             {
                 if (ImGui::Checkbox("Specular sky occlusion", &view.config.probeSpecularOcclusion))
@@ -806,6 +852,8 @@ namespace Editor
                     ImGui::EndCombo();
                 }
                 ImGui::EndDisabled();
+                if (!selected)
+                    SphereExposure(probeSphereEV);
                 if (!debug)
                     ImGui::TextDisabled("Rebake to inspect probe statistics.");
                 ImGui::TextWrapped("Red rims mark invalid probes. Gold rings and lines show relocation from the grid.");

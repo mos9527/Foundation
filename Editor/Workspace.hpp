@@ -276,7 +276,7 @@ namespace Editor
         void AdvanceReflectionBake();
         void AddReflectionProbe(int owner = -1);
         void DrawReflectionProbe(ScriptComponent& component);
-        float probeDistance{30.f}, probeRadius{6.f};
+        float probeDistance{30.f}, probeRadius{6.f}, probeSphereEV{};
         struct ProbeDrag
         {
             int view{-1}, face{};

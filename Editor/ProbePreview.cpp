@@ -6,6 +6,17 @@
 
 namespace Editor
 {
+    void ProbeExposureSlider(const char* label, float& ev, const char* help)
+    {
+        // A preview slider and its view selector can have the same label in the APV popup.
+        ImGui::PushID(&ev);
+        ImGui::SliderFloat(label, &ev, -12.f, 12.f, "%+.2f EV", ImGuiSliderFlags_AlwaysClamp);
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Right))
+            ev = 0;
+        ImGui::SetItemTooltip("%s\nCtrl-click to enter a value. Right-click to reset to 0 EV.", help);
+        ImGui::PopID();
+    }
+
     void ProbePreview::Target::Reset()
     {
         if (!graph)
@@ -59,7 +70,6 @@ namespace Editor
             {
                 gpu.probeVolumeBuffer = graph->ImportResource("Probe volumes", scene->GetProbeVolumeBuffer());
                 gpu.probeSpatial = graph->ImportResource("Probe spatial data", scene->GetProbeSpatialBuffer());
-                gpu.probeAtlasData = graph->ImportResource("Probe scales", scene->GetProbeAtlasData());
             }
             graph->CreatePass(
                 field ? "Preview irradiance" : "Preview capture", RHIDeviceQueueType::Graphics, 0,
@@ -123,8 +133,7 @@ namespace Editor
                 ImGui::SetNextItemWidth(-1);
             else
                 UI::Property("Exposure");
-            ImGui::SliderFloat("##exposure", &ev, -10.f, 10.f, "%+.2f EV", clampSlider);
-            ImGui::SetItemTooltip("Preview exposure only. Ctrl-click to enter a value.");
+            ProbeExposureSlider("##exposure", ev, "Preview exposure only.");
         }
 
         void Cross(ImTextureID image, float width, bool field)
@@ -413,8 +422,9 @@ namespace Editor
         }
         if (light || atlas)
         {
-            Exposure(fieldEV);
-            pc.exposure = std::exp2(fieldEV);
+            float& ev = atlas ? atlasEV : fieldEV;
+            Exposure(ev);
+            pc.exposure = std::exp2(ev);
         }
         int& axis = axes[mode];
         bool axisChanged = AxisButtons(axis, false);

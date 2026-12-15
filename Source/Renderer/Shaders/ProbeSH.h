@@ -1,9 +1,8 @@
 #pragma once
 import IBindless;
 
-// The seven planes share coordinates. Coefficients are cosine convolved and
-// divided by pi. Filtering happens before decoding the two constant tile scales.
-ByteAddressBuffer probes;
+// All planes share filter coordinates. L0 uses RGB9E5 and the signed bands use
+// RGBA16F. Coefficients are already cosine convolved and divided by pi.
 SamplerState probeSampler;
 
 struct ProbeSH { float3 coeff[9]; };
@@ -22,8 +21,6 @@ float3 ProbeUVW(GSProbeVolume v, uint tile, float3 local)
 ProbeSH SampleProbeSH(GSProbeVolume v, uint tile, float3 local)
 {
     float3 uvw = ProbeUVW(v, tile, local);
-    uint packed = GSLoad<uint>(probes, v.atlasScales + tile);
-    float2 scale = f16tof32(uint2(packed & 65535u, packed >> 16));
     ProbeSH sh;
     sh.coeff[0] = gTextures3D[NonUniformResourceIndex(v.atlasTextures[0])].SampleLevel(probeSampler, uvw, 0).rgb;
     [unroll] for (uint group = 0; group < 2; ++group)
@@ -33,10 +30,10 @@ ProbeSH SampleProbeSH(GSProbeVolume v, uint tile, float3 local)
         float4 b = gTextures3D[NonUniformResourceIndex(v.atlasTextures[i+1])].SampleLevel(probeSampler, uvw, 0);
         float4 c = gTextures3D[NonUniformResourceIndex(v.atlasTextures[i+2])].SampleLevel(probeSampler, uvw, 0);
         uint j = 1 + 4*group;
-        sh.coeff[j]   = a.xyz * (group == 0 ? scale.x : scale.y);
-        sh.coeff[j+1] = float3(a.w, b.xy) * (group == 0 ? scale.x : scale.y);
-        sh.coeff[j+2] = float3(b.zw, c.x) * (group == 0 ? scale.x : scale.y);
-        sh.coeff[j+3] = c.yzw * scale.y;
+        sh.coeff[j]   = a.xyz;
+        sh.coeff[j+1] = float3(a.w, b.xy);
+        sh.coeff[j+2] = float3(b.zw, c.x);
+        sh.coeff[j+3] = c.yzw;
     }
     return sh;
 }
