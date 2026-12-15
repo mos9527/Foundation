@@ -1,5 +1,23 @@
 Examples
 ---
+## Stochastic order-independent transparency
+
+Build and run [ExampleRenderer_OIT](Renderer/OIT.cpp). The example generates its own geometry and uses the renderer's existing alpha coverage tests. Each sample sees the nearest surface that passes its test. For independent tests, a layer with opacity `a` behind `n` equally opaque surfaces contributes with probability `a * (1 - a)^n`. The order along the view ray matters. The order of the instance table should only affect the sample pattern.
+
+Select **Ribbons** and **Shuffle/frame**. The ribbons cross, so their depth order varies across the image. The colored numbers in the upper right show the first nine submitted layer IDs on wide windows. Compare **Single frame** with **TAA**, then try **Forward** and **Reverse** without moving the camera. Compare the converged colors, since reordering changes the blue-noise pattern. **Panes** shows a stack of cutouts. **Shells** includes both sides of each sphere. For 128 layers, try an opacity of 0.02.
+
+**Space** starts or pauses rotation independently of shuffling. **R** restores the initial view and stops rotation. **H** toggles the HUD. Devices with inline ray tracing also offer **RealtimePT** and **ProgressivePT**. Raster and RealtimePT share a screen-space TAA resolve that shortens its history during movement. RealtimePT uses full-resolution samples with NRD and SHaRC disabled. ProgressivePT accumulates one sample per pixel each frame and restarts when the camera or geometry moves.
+
+To capture a repeatable comparison, run from the executable directory. Captures default to 1280 × 720 with 96 frames for accumulation or one for `--single`. Add `--play` for a fixed 1/60 s animation step per captured frame.
+
+```powershell
+.\ExampleRenderer_OIT.exe --scene=ribbons --order=shuffle --single --capture=single.png
+.\ExampleRenderer_OIT.exe --scene=ribbons --order=shuffle --frames=96 --capture=taa.png
+.\ExampleRenderer_OIT.exe --scene=ribbons --order=reverse --frames=96 --capture=reverse.png
+.\ExampleRenderer_OIT.exe --scene=shells --mode=realtime --layers=6 --alpha=0.15 --capture=shells.png
+.\ExampleRenderer_OIT.exe --scene=panes --mode=progressive --frames=256 --capture=panes.png
+```
+
 ## Baked diffuse probes
 
 Start in [Probes.cpp](Renderer/Probes.cpp) for the bake or load decision, optional save, and GPUScene upload and publication. The [preview and HUD](Renderer/Probes/Preview.cpp), [room geometry](Renderer/Probes/Rooms.cpp) and [regression checks and profiling](Renderer/Probes/Checks.cpp) live separately.

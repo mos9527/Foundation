@@ -794,7 +794,7 @@ bool Examples_Button(ExampleInputState& input, StringView text)
 }
 
 bool Examples_Slider(ExampleInputState& input, StringView label, float& value, float minValue, float maxValue,
-                     float step, const char* unit, bool drag)
+                     float step, const char* unit, bool drag, int decimals)
 {
     constexpr int kBarSegments = 10;
     if (minValue > maxValue)
@@ -817,7 +817,7 @@ bool Examples_Slider(ExampleInputState& input, StringView label, float& value, f
     for (int i = 0; i < kBarSegments; ++i)
         bar[i] = i < filled ? '=' : '-';
     RenderUtils::CSDebugTextData& barLine = NextHudLine(input);
-    auto text = Format(" {} [{}] {:.4f}{}", label, bar, value, unit);
+    auto text = Format(" {} [{}] {:.{}f}{}", label, bar, value, decimals, unit);
     if (drag)
     {
         PlaceControl(input, barLine);

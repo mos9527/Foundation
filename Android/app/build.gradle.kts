@@ -38,6 +38,7 @@ android {
                     "ExampleRenderer_Dynamic",
                     "ExampleRenderer_Gltf",
                     "ExampleRenderer_Probes",
+                    "ExampleRenderer_OIT",
                     "ExampleRenderer_Volume",
                     "Example_BindlessSimple",
                     "Example_DebugText",

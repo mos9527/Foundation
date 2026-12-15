@@ -184,7 +184,7 @@ void Examples_PopColor(ExampleInputState& input);
 void Examples_Text(ExampleInputState& input, StringView text);
 bool Examples_Button(ExampleInputState& input, StringView text);
 bool Examples_Slider(ExampleInputState& input, StringView label, float& value, float minValue, float maxValue,
-                     float step = 0.01f, const char* unit = "x", bool draggable = true);
+                     float step = 0.01f, const char* unit = "x", bool draggable = true, int decimals = 4);
 Span<const RenderUtils::CSDebugTextData> Examples_HudLines(ExampleInputState const& input);
 void Examples_NewFrame(Renderer* renderer); // Headless
 void Examples_NewFrame(SDL_Window* window, ExampleVulkanContext& ctx); // To Window WSI

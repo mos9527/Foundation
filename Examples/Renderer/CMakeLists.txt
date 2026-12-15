@@ -28,6 +28,10 @@ add_example(ExampleRenderer_Dynamic "Dynamic.cpp")
 target_link_libraries(ExampleRenderer_Dynamic PUBLIC Example_Common Example_Renderer)
 add_dependencies(ExampleRenderer_Dynamic Foundation_Shaders Shader_PostprocessBasic Shader_DynamicFoliage)
 
+add_example(ExampleRenderer_OIT "OIT.cpp")
+target_link_libraries(ExampleRenderer_OIT PRIVATE Example_Renderer)
+add_dependencies(ExampleRenderer_OIT Foundation_Shaders Shader_PostprocessBasic)
+
 if(TARGET Foundation_VolumeDensityBake)
     add_example(ExampleRenderer_Volume "Volume.cpp")
     target_link_libraries(ExampleRenderer_Volume PRIVATE Example_Renderer Foundation_VolumeDensityBake)
