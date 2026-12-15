@@ -1,3 +1,4 @@
+#include "../CameraSettings.hpp"
 #include "../Document.hpp"
 #include "../HierarchySelection.hpp"
 #include <SDL3/SDL.h>
@@ -39,6 +40,115 @@ namespace
         s.materials[0].baseColorTexture = 1;
         s.instances.push_back({.node = 0, .motionID = 1});
         return s;
+    }
+
+    void CheckRenderSettings(const char* folder)
+    {
+        auto path = Format("{}/render-{}.fndoc", folder, SDL_GetTicksNS());
+        String error;
+        SceneData scene;
+        auto read = [&](const char* json)
+        {
+            CHECK(SDL_SaveFile(path.c_str(), json, std::strlen(json)));
+            return LoadDocumentFile(path.c_str(), scene, error);
+        };
+        CHECK(read(R"({"format":"Foundation Scene","version":1,"settings":{"sdrViewLUT":1}})"));
+        CHECK(scene.renderSettings.Empty() && scene.sdrViewLUT == 1);
+        CHECK(read(R"({"format":"Foundation Scene","version":1,"settings":{"sdrViewLUT":1},
+            "render":{"renderer":"rtpt","resolutionPreset":99,"raster":{"taa":{"sampleCount":0}},
+                      "postprocess":{"hdrViewLUT":-1,"bloom":{"enableBloom":true}}}})"));
+        CameraSettings view;
+        GPUScene::TextureStreamingSettings streaming;
+        scene.renderSettings.Apply(view, streaming);
+        CHECK(view.pipeline == Pipeline::Realtime && view.resolutionPreset == 0 && view.taa.sampleCount == 2);
+        CHECK(view.enableBloom && view.sdrViewLUT == 1 && view.hdrViewLUT == kDefaultViewLUTHdr);
+        CHECK(!read(R"({"format":"Foundation Scene","version":1,"render":{"renderer":"bad"}})"));
+        CHECK(!read(R"({"format":"Foundation Scene","version":1,"render":{"rtpt":{"ptLightingSampling":10}}})"));
+        CHECK(!read(R"({"format":"Foundation Scene","version":1,"render":{"postprocess":[]}})"));
+        CHECK(!read(R"({"format":"Foundation Scene","version":1,"render":{"postprocess":{"focusBias":1e80}}})"));
+
+        auto baseline = scene.renderSettings;
+        for (bool rayQueries : {false, true})
+        {
+            baseline.Apply(view, streaming, rayQueries, Pipeline::Progressive);
+            CHECK(view.pipeline == (rayQueries ? Pipeline::Progressive : Pipeline::Raster));
+            RenderSettings saved;
+            saved.Capture(view, streaming);
+            CHECK(saved == baseline);
+        }
+        baseline.Apply(view, streaming);
+        DocumentHistory history;
+        history.Reset(scene);
+        view.resolutionPreset = 2;
+        view.resolutionPercent = 73;
+        view.ubo.ptSamplesPerPixel = 7;
+        view.ubo.ptMaxBounces = 24;
+        view.ubo.ptFireflyClamp = 3.25f;
+        view.config.ptSampler = PTSampler::PCG;
+        view.config.ptSharc = false;
+        view.config.ptLightingSampling = PTLightingSampling::Quarter;
+        view.config.ptDenoiseDiffuseHistory = 43;
+        view.config.rasterGIScalePercent = 71;
+        view.config.rasterShadowScalePercent = 25;
+        view.config.fogRenderScalePercent = 33;
+        view.config.viewFlags = ViewFlagsBits::EnableRasterRTShadows | ViewFlagsBits::ForceRasterHardShadows;
+        view.config.cullFlags = CullFlagsBits::Backface;
+        view.gtao.radiusWorld = 3.5f;
+        view.taa.sampleCount = 16;
+        view.lens.dof = true;
+        view.lens.focus = 2.5f;
+        view.meter.autoExposure = view.meter.autoFocus = true;
+        view.meter.focusPoint = {.2f, .3f};
+        view.enableMotionBlur = view.enableVignette = view.enableColorGrading = true;
+        view.bloom.intensity = .42f;
+        view.motionBlur.maxSamples = 8;
+        view.exposureOffset = 1.33f;
+        view.grading.channelMixer[2][1] = -.123f;
+        view.hdrViewLUT = 1;
+        view.renderSamples = 1024;
+        streaming.budgetMiB = 512;
+        streaming.fixedMip = 3;
+        streaming.streamPT = false;
+        scene.renderSettings.Capture(view, streaming);
+        CHECK(history.Commit(scene, "Render settings", Fields(Section::Settings)) && history.Modified());
+        auto edit = history.Step(false);
+        CHECK(edit && !edit->NeedsProbeSourceCheck(scene));
+        CHECK(ApplyPropertyEdit(scene, *edit, false) && scene.renderSettings == baseline);
+        history.Accept(false);
+        CHECK(!history.Modified() && ApplyPropertyEdit(scene, *history.Step(true), true));
+        history.Accept(true);
+        view.ubo.accumulatedFrames = 56;
+        view.motionBlur.frameSeconds = .123f;
+        view.metered.exposure = 3.f;
+        view.display = Display::Normals;
+        view.paused = true;
+        view.documentOrbitLens = view.lens;
+        view.lens = {};
+        scene.renderSettings.Capture(view, streaming);
+        CHECK(!history.Commit(scene, "Preview", allFields));
+        view.lens = *view.documentOrbitLens;
+        view.documentOrbitLens.reset();
+        for (auto pipeline : {Pipeline::Realtime, Pipeline::Progressive, Pipeline::Raster})
+        {
+            view.pipeline = pipeline;
+            scene.renderSettings.Capture(view, streaming);
+            history.Commit(scene, "Renderer", Fields(Section::Settings));
+            CHECK_MSG(SaveDocumentFile(path.c_str(), history.Current(), error), "{}", error);
+            SceneData reopened;
+            CHECK_MSG(LoadDocumentFile(path.c_str(), reopened, error), "{}", error);
+            CHECK(reopened.renderSettings == scene.renderSettings);
+            CameraSettings restored;
+            GPUScene::TextureStreamingSettings textures;
+            reopened.renderSettings.Apply(restored, textures);
+            CHECK(restored.pipeline == pipeline && restored.pendingScale == 73 && restored.pendingGIScale == 71 &&
+                  restored.pendingShadowScale == 25 && restored.pendingFogScale == 33);
+            CHECK(restored.ubo.ptSamplesPerPixel == 7 && !restored.config.ptSharc && restored.taa.sampleCount == 16);
+            CHECK(restored.meter.autoExposure && restored.enableBloom && restored.bloom.intensity == .42f &&
+                  restored.grading.channelMixer == view.grading.channelMixer && restored.lens == view.lens);
+            CHECK(!restored.paused && restored.display == Display::Rendered && !restored.ubo.accumulatedFrames &&
+                  !restored.metered.exposure && textures.PathTracingMip() == 3);
+        }
+        CHECK(SDL_RemovePath(path.c_str()));
     }
 
     void CheckArmatures(const char* folder)
@@ -706,6 +816,7 @@ int main(int argc, char** argv)
     CheckInstanceTransforms();
     CheckViewportPlacement();
     CheckDesktopCook(argv[1]);
+    CheckRenderSettings(argv[1]);
     CheckArmatures(argv[1]);
     auto s = Fixture();
     DocumentHistory h;

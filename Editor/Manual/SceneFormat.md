@@ -56,6 +56,26 @@ Use small exact integers for new documents. The reader stores IDs as unsigned 64
 
 A linked mesh resource has `asset` and `part` strings. Keep the same pair on the mesh row. For a rigid glTF primitive the part is `mesh-UUID/primitive-UUID/0`. The last number is the skin's joint count for a skinned primitive. The [batch guide](BatchMode.md) shows how to derive the key. Texture rows use `imageResources` instead. Preserve the color-space choice and any embedded-image part key. Portable resources may contain a hexadecimal `data` payload. Let the Editor produce those payloads.
 
+## Editor render settings
+
+Save and Save As store one `render` object from the focused Edit viewport. Opening the document initializes all Edit viewports from that object. A split can still use a different renderer for comparison. Focus the view you want before saving. Play overrides, debug outputs, pause state, accumulated samples and live meter readings stay in the session.
+
+The object is optional in version 1. For example, this document starts in Realtime PT with bloom enabled and keeps an eight-sample batch ready for Progressive PT.
+
+```json
+{
+  "format": "Foundation Scene",
+  "version": 1,
+  "render": {
+    "renderer": "rtpt",
+    "ppt": {"ptSamplesPerPixel": 8},
+    "postprocess": {"bloom": {"enableBloom": true, "threshold": 1.5}}
+  }
+}
+```
+
+Choose `ppt`, `rtpt` or `raster` for `renderer`. The path tracers share `pathTracing` settings such as bounce count. The `ppt`, `rtpt` and `raster` groups retain their own options even while inactive. The other groups are `fog`, `textures` and `postprocess`. The orbit lens belongs to `postprocess.orbitLens`. Scene camera lenses stay on the camera records. Cooking omits the Editor's `render` object.
+
 ## Components and Lua
 
 A component row contains its own `id`, the owning node's ID, a case-sensitive `type` and an optional `fields` array. Each field has a unique name within that component. These two rows can be added to Stage as its top-level `components` array to create a dynamic box on Rig. A collider supplies a physics shape. It does not draw a mesh.

@@ -4,6 +4,7 @@
 #include <nlohmann/json.hpp>
 #include <unordered_map>
 #include <utility>
+#include "CameraSettings.hpp"
 #include "DocumentTransfer.hpp"
 #include "ProjectLibrary.hpp"
 
@@ -66,6 +67,19 @@ namespace Editor
                     }
                     else
                         j = scriptFieldTypes[size_t(v)];
+                }
+                else if constexpr (std::is_same_v<T, Pipeline>)
+                {
+                    constexpr const char* names[] = {"raster", "ppt", "rtpt"};
+                    if constexpr (reading)
+                    {
+                        auto it = std::ranges::find(names, j.get<std::string>());
+                        if (it == std::end(names))
+                            throw std::runtime_error("expected renderer raster, ppt or rtpt");
+                        v = Pipeline(it - names);
+                    }
+                    else
+                        j = names[int(v)];
                 }
                 else if constexpr (std::is_enum_v<T>)
                 {
@@ -199,6 +213,177 @@ namespace Editor
             }
         };
 
+        // Share the field list between editable JSON and the in-memory history snapshot.
+        // Never copy whole GPU structs: config has pointers and the UBO changes every frame.
+        template <class A, class View, class Streaming>
+        void RenderFields(A& a, View& v, Streaming& streaming)
+        {
+            auto& c = v.config;
+            auto& u = v.ubo;
+            auto group = [&](const char* name, auto fn)
+            {
+                a.group(name, [&]
+                {
+                    if constexpr (std::is_same_v<A, Archive<true>>)
+                        if (!a.current->is_object())
+                            throw std::runtime_error("expected render settings object");
+                    fn();
+                });
+            };
+#define VALUES(...) a.named(#__VA_ARGS__, __VA_ARGS__)
+            if constexpr (A::loading)
+                a.named("renderer", v.pipeline);
+            else
+            {
+                auto pipeline = v.documentPipeline.value_or(v.pipeline);
+                a.named("renderer", pipeline);
+            }
+            VALUES(v.resolutionPreset, v.resolutionPercent, v.enableFSR);
+            a.named("materialFlags", c.materialFlags.value);
+            group("fog", [&] { VALUES(c.fogRenderScalePercent, u.fogViewSteps, u.fogShadowSteps, u.ptFogShadowSamples); });
+            group("raster", [&]
+            {
+                a.named("viewFlags,cullFlags", c.viewFlags.value, c.cullFlags.value);
+                VALUES(c.probeSpecularOcclusion, c.probeExactVisibility, u.lodThreshold, u.rasterRTShadowBias,
+                       c.rasterMinLightTileIncidentEnergy, c.rasterShadowScalePercent, c.rasterLocalLightPeriod,
+                       c.rasterGIScalePercent, c.rasterBilinearUpsampling, c.rasterDenoise, c.rasterDenoiseTemporal,
+                       c.rasterReflectionStrength, c.rasterReflectionMaxRoughness, c.rasterReflectionMaxDistance,
+                       c.rasterReflectionOriginBias, c.rasterReflectionDepthTolerance, c.rasterReflectionScreenFade,
+                       c.rasterIndirectStrength, c.rasterIndirectSamples, c.rasterIndirectMaxDistance,
+                       c.rasterIndirectOriginBias, c.rasterIndirectDepthTolerance, c.rasterIndirectScreenFade);
+                group("gtao", [&]
+                {
+                    VALUES(v.enableGTAO, v.gtao.radiusPixels, v.gtao.radiusWorld, v.gtao.intensity, v.gtao.bias,
+                           v.gtao.directionCount, v.gtao.stepCount);
+                });
+                group("taa", [&]
+                {
+                    VALUES(v.enableTAA, v.taa.historyWeight, v.taa.jitterSpread, v.taa.sampleCount, v.taa.neighborhoodClamp);
+                });
+            });
+            group("pathTracing", [&]
+            {
+                VALUES(c.ptSampler, c.lightSamplerMode, c.energyCompensation, c.ptPrimaryLightVisibility,
+                       c.ptShaderExecutionReordering, u.ptMaxBounces, u.ptFireflyClamp);
+            });
+            group("ppt", [&] { VALUES(u.ptSamplesPerPixel, v.sampleLimit, v.renderSamples, v.renderSeconds); });
+            group("rtpt", [&]
+            {
+                VALUES(c.ptSharc, c.ptDenoise, c.ptDenoiseTemporal, c.ptLightingSampling,
+                       c.ptDenoiseDiffuseHistory, c.ptDenoiseSpecularHistory);
+            });
+            group("textures", [&]
+            {
+                VALUES(c.textureAnisoEnable, c.textureAnisoLevel, c.textureTrilinear, c.forceTextureLOD0,
+                       streaming.budgetMiB, streaming.uploadMiB, streaming.fixedMip, streaming.detailBias,
+                       streaming.fixed, streaming.feedback, streaming.streamPT);
+            });
+            group("postprocess", [&]
+            {
+                VALUES(v.bypassPost, v.sdrViewLUT, v.hdrViewLUT, v.exposureOffset, v.adaptationHalfLife,
+                       v.meter.autoExposure, v.meter.autoFocus, v.meter.focusPoint, v.focusBias, v.meter.histogram);
+                group("orbitLens", [&]
+                {
+                    auto lens = v.documentOrbitLens.value_or(v.lens);
+                    VALUES(lens.dof, lens.sensor, lens.fstop, lens.focus, lens.blades, lens.bladeRotation, lens.apertureRatio);
+                    if constexpr (A::loading)
+                        v.lens = lens;
+                });
+                group("motionBlur", [&] { VALUES(v.enableMotionBlur, v.motionBlur.shutterMs, v.motionBlur.maxSamples); });
+                group("bloom", [&] { VALUES(v.enableBloom, v.bloom.threshold, v.bloom.intensity); });
+                group("vignette", [&] { VALUES(v.enableVignette, v.vignetteIntensity, v.vignetteSmoothness); });
+                group("grading", [&]
+                {
+                    VALUES(v.enableColorGrading, v.grading.temperature, v.grading.tint, v.grading.saturation,
+                           v.grading.contrast, v.grading.channelMixer);
+                });
+            });
+#undef VALUES
+        }
+
+        void ValidateRenderSettings(CameraSettings& v, GPUScene::TextureStreamingSettings& streaming)
+        {
+            auto& c = v.config;
+            auto& u = v.ubo;
+            if (c.ptSampler > PTSampler::Sobol || c.lightSamplerMode > LightSampler::Uniform ||
+                c.ptLightingSampling > PTLightingSampling::Quarter || c.rasterLocalLightPeriod == 3 ||
+                c.rasterLocalLightPeriod > 4)
+                throw std::runtime_error("invalid render sampling mode");
+            c.viewFlags &= kRasterRTFeatures | ViewFlagsBits::ForceRasterHardShadows;
+            c.cullFlags &= CullFlagsBits::Frustum | CullFlagsBits::Occlusion | CullFlagsBits::Backface;
+            c.materialFlags &= MaterialFlagsBits::DbgWhiteBaseColor | MaterialFlagsBits::DbgDiffuseOnly;
+            if (size_t(v.resolutionPreset) >= std::size(viewportResolutions)) v.resolutionPreset = 0;
+            if (unsigned(v.sdrViewLUT) >= kViewLUTSdrCount) v.sdrViewLUT = kDefaultViewLUTSdr;
+            if (unsigned(v.hdrViewLUT) >= kViewLUTHdrCount) v.hdrViewLUT = kDefaultViewLUTHdr;
+
+            // Hand-edited files bypass the inspector's limits, including the TAA sample divisor.
+            auto limit = []<class T>(T& value, T low, T high) { value = std::clamp(value, low, high); };
+            limit(v.resolutionPercent, 25, 100);
+            limit(c.fogRenderScalePercent, 1u, 100u);
+            limit(u.fogViewSteps, 1u, 256u);
+            limit(u.fogShadowSteps, 1u, 64u);
+            limit(u.ptFogShadowSamples, 1u, 16u);
+            limit(u.lodThreshold, 1e-8f, 1.f);
+            limit(u.rasterRTShadowBias, 0.f, .1f);
+            limit(c.rasterMinLightTileIncidentEnergy, 0.f, 10.f);
+            limit(c.rasterShadowScalePercent, 1u, 100u);
+            limit(c.rasterGIScalePercent, 1u, 100u);
+            limit(c.rasterReflectionStrength, 0.f, 1.f);
+            limit(c.rasterReflectionMaxRoughness, .01f, 1.f);
+            limit(c.rasterReflectionMaxDistance, .01f, 10000.f);
+            limit(c.rasterReflectionOriginBias, 0.f, .05f);
+            limit(c.rasterReflectionDepthTolerance, 0.f, .1f);
+            limit(c.rasterReflectionScreenFade, 0.f, .25f);
+            limit(c.rasterIndirectStrength, 0.f, 1.f);
+            limit(c.rasterIndirectSamples, 1u, 8u);
+            limit(c.rasterIndirectMaxDistance, .01f, 10000.f);
+            limit(c.rasterIndirectOriginBias, 0.f, .05f);
+            limit(c.rasterIndirectDepthTolerance, 0.f, .1f);
+            limit(c.rasterIndirectScreenFade, 0.f, .25f);
+            limit(v.gtao.radiusPixels, 4.f, 96.f);
+            limit(v.gtao.radiusWorld, .1f, 8.f);
+            limit(v.gtao.intensity, 0.f, 6.f);
+            limit(v.gtao.bias, 0.f, .25f);
+            limit(v.gtao.directionCount, 1u, 8u);
+            limit(v.gtao.stepCount, 1u, 16u);
+            limit(v.taa.historyWeight, 0.f, .99f);
+            limit(v.taa.jitterSpread, 0.f, 2.f);
+            limit(v.taa.sampleCount, 2u, 32u);
+            limit(u.ptMaxBounces, 0u, 100u);
+            limit(u.ptFireflyClamp, 1.f, 100.f);
+            limit(u.ptSamplesPerPixel, 1u, 64u);
+            limit(v.sampleLimit, 0, 4096);
+            v.renderSamples = std::max(v.renderSamples, 0);
+            v.renderSeconds = std::max(v.renderSeconds, 0);
+            limit(c.ptDenoiseDiffuseHistory, 1u, 64u);
+            limit(c.ptDenoiseSpecularHistory, 1u, 64u);
+            limit(c.textureAnisoLevel, 1.f, 16.f);
+            limit(streaming.budgetMiB, 1u, 8192u);
+            limit(streaming.uploadMiB, 1u, 64u);
+            limit(streaming.fixedMip, 0u, 15u);
+            limit(streaming.detailBias, -4, 4);
+            limit(v.exposureOffset, -12.f, 12.f);
+            limit(v.adaptationHalfLife, 0.f, 5.f);
+            v.meter.focusPoint = glm::clamp(v.meter.focusPoint, 0.f, 1.f);
+            limit(v.lens.sensor, 1.f, 100.f);
+            limit(v.lens.fstop, .1f, 128.f);
+            limit(v.lens.focus, .1f, 1000.f);
+            limit(v.lens.blades, 0u, 16u);
+            limit(v.lens.apertureRatio, .01f, 16.f);
+            limit(v.motionBlur.shutterMs, 0.f, 100.f);
+            limit(v.motionBlur.maxSamples, 4u, 32u);
+            limit(v.bloom.threshold, 0.f, 16.f);
+            limit(v.bloom.intensity, 0.f, 2.f);
+            limit(v.vignetteIntensity, 0.f, 1.f);
+            limit(v.vignetteSmoothness, .01f, 1.f);
+            limit(v.grading.temperature, Postprocess::kMinTemperature, Postprocess::kMaxTemperature);
+            limit(v.grading.tint, -100.f, 100.f);
+            limit(v.grading.saturation, 0.f, 2.f);
+            limit(v.grading.contrast, .25f, 2.f);
+            for (int i = 0; i < 3; ++i)
+                v.grading.channelMixer[i] = glm::clamp(v.grading.channelMixer[i], -2.f, 2.f);
+        }
+
         std::string Hex(std::vector<uint8_t> const& bytes)
         {
             constexpr char digits[] = "0123456789abcdef";
@@ -276,6 +461,35 @@ namespace Editor
         }
     } // namespace
 
+    void RenderSettings::Capture(CameraSettings const& view, GPUScene::TextureStreamingSettings const& streaming)
+    {
+        values.clear();
+        Writer writer{values};
+        RenderFields(writer, view, streaming);
+    }
+
+    void RenderSettings::Apply(CameraSettings& view, GPUScene::TextureStreamingSettings& streaming,
+                               bool rayQueries, Optional<RendererKind> overridePipeline) const
+    {
+        Reader reader{values};
+        RenderFields(reader, view, streaming);
+        CHECK(reader.Done());
+        view.documentOrbitLens.reset();
+        auto requested = overridePipeline.value_or(view.pipeline);
+        auto active = rayQueries ? requested : Pipeline::Raster;
+        view.documentPipeline.reset();
+        if (active != view.pipeline)
+        {
+            view.documentPipeline = view.pipeline;
+            view.pipeline = active;
+        }
+        view.pendingScale = view.resolutionPercent;
+        view.pendingShadowScale = int(view.config.rasterShadowScalePercent);
+        view.pendingGIScale = int(view.config.rasterGIScalePercent);
+        view.pendingFogScale = int(view.config.fogRenderScalePercent);
+        view.ubo.ptPrimaryLightVisibility = view.config.ptPrimaryLightVisibility;
+    }
+
     std::shared_ptr<ProjectLibrary> OpenBatchProject(char const* path, String& error)
     {
         // Batch import needs only the source directory; a scene may reference assets being repaired.
@@ -347,6 +561,14 @@ namespace Editor
                     for (auto& ch : clip.channels) ch.keys = empty;
             }
             Json doc = {{"format", "Foundation Scene"}, {"version", 1}};
+            if (!scene.renderSettings.Empty())
+            {
+                CameraSettings view;
+                GPUScene::TextureStreamingSettings streaming;
+                scene.renderSettings.Apply(view, streaming);
+                Archive<false> writer{&doc["render"]};
+                RenderFields(writer, view, streaming);
+            }
             for (auto const& region : scene.probeRegions)
             {
                 auto& g = region.grid;
@@ -525,7 +747,7 @@ namespace Editor
     }
 
     bool DecodeJSONDocument(Span<const uint8_t> input, std::vector<uint8_t>& bytes, String& error,
-                            std::vector<ProbeReference>& probeFiles)
+                            std::vector<ProbeReference>& probeFiles, RenderSettings& renderSettings)
     {
         try
         {
@@ -533,6 +755,21 @@ namespace Editor
             if (doc.at("format") != "Foundation Scene" || doc.at("version") != 1)
                 throw std::runtime_error("unsupported Foundation Scene JSON format");
             String folder = doc.value("assetFolder", std::string{}).c_str();
+            if (doc.contains("render"))
+            {
+                auto& render = doc.at("render");
+                if (!render.is_object())
+                    throw std::runtime_error("expected render settings object");
+                CameraSettings view;
+                view.pipeline = Pipeline::Progressive;
+                if (doc.contains("settings"))
+                    view.sdrViewLUT = doc.at("settings").value("sdrViewLUT", kDefaultViewLUTSdr);
+                GPUScene::TextureStreamingSettings streaming;
+                Archive<true> reader{&render};
+                RenderFields(reader, view, streaming);
+                ValidateRenderSettings(view, streaming);
+                renderSettings.Capture(view, streaming);
+            }
             if (doc.contains("diffuseProbes"))
             {
                 auto& items = doc.at("diffuseProbes");

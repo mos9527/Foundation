@@ -38,6 +38,7 @@ namespace Editor
         SharedPtr<const Asset::Mesh> mesh;
         SharedPtr<const FTexture> image;
         std::vector<ProbeRegion> probes;
+        RenderSettings renderSettings;
         bool operator==(DocumentRow const&) const = default;
     };
     using RowPtr = SharedPtr<const DocumentRow>;

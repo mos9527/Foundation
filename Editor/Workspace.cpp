@@ -199,6 +199,8 @@ namespace Editor
     {
         if (camera >= 0)
             Edited("Edit Camera", Fields(Section::Cameras));
+        else if (orbit && lensOnly)
+            orbit->documentOrbitLens.reset();
         auto invalidate = [&](CameraView& view)
         {
             if ((camera >= 0 ? view.sceneCamera == camera : &view == orbit) &&
@@ -1173,7 +1175,8 @@ namespace Editor
             if (SceneCameraCombo(v, *scene))
                 Focus(i);
             ImGui::SameLine();
-            bool changed = ShadingRow(v, true, rayQueries, side + gap + toolbarTail);
+            const bool changedEngine = ShadingRow(v, true, rayQueries, side + gap + toolbarTail);
+            bool changed = changedEngine;
             ImGui::SameLine();
             auto divider = ImGui::GetCursorScreenPos();
             divider.x -= gap * .5f;
@@ -1185,7 +1188,11 @@ namespace Editor
             changed |= MipViewButtons(v);
             if (changed)
             {
+                // The engine buttons also work on an unfocused split.
+                const bool switched = focused != i;
                 Focus(i);
+                if (switched && changedEngine && !game)
+                    SyncRenderSettings(true);
                 selectedPass = -1;
             }
             ImGui::SameLine();
@@ -1654,6 +1661,8 @@ namespace Editor
                 SDL_SetWindowRelativeMouseMode(window, false);
             previous.drag = ViewportDrag::None;
             focused = i;
+            if (!game)
+                observedRenderSettings.Capture(views.at(focused), scene->gpu->textureStreaming);
             selectedPass = -1;
         }
     }

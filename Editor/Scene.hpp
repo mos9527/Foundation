@@ -245,10 +245,25 @@ namespace Editor
         void Adopt(FProbeVolume const& volume);
     };
 
+    struct CameraSettings;
+    // Only authored viewport fields, packed like history records. No frame state or GPU references.
+    struct RenderSettings
+    {
+        void Capture(CameraSettings const& view, GPUScene::TextureStreamingSettings const& streaming);
+        void Apply(CameraSettings& view, GPUScene::TextureStreamingSettings& streaming,
+                   bool rayQueries = true, Optional<RendererKind> overridePipeline = {}) const;
+        bool Empty() const { return values.empty(); }
+        bool operator==(RenderSettings const&) const = default;
+
+    private:
+        std::vector<uint8_t> values;
+    };
+
     struct SceneData : Asset::SceneContents
     {
         String assetFolder; // Relative to the project document. Empty for portable loose documents.
         String environmentAsset;
+        RenderSettings renderSettings;
         std::vector<ProbeRegion> probeRegions;
         String probeIssue;
         int ProbeIndex(int node) const;

@@ -42,6 +42,7 @@ namespace Editor
             return;
         engineOutputs[int(pipeline)] = display;
         pipeline = next;
+        documentPipeline.reset();
         display = Supports(engineOutputs[int(next)]) ? engineOutputs[int(next)] : Display::Rendered;
         rebuild = true;
     }
@@ -624,6 +625,8 @@ namespace Editor
         if (projection == int(CameraProjection::Orthographic))
             orthoHalfHeight = src.OrthoHalfHeight(extent.y ? float(extent.x) / extent.y : 1.f);
         target = pose.position - rotation * float3(0, 0, distance);
+        if (!documentOrbitLens)
+            documentOrbitLens = lens;
         lens = src.lens;
         BindCamera(-1);
     }

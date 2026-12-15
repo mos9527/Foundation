@@ -127,6 +127,7 @@ namespace Editor
             GameGizmoFrame gizmos;
             bool showGizmos{true};
             std::map<int, CameraSettings> savedViews;
+            GPUScene::TextureStreamingSettings savedStreaming;
             ViewportOverlays savedOverlays;
             bool savedAutoSync{};
             std::vector<PlayInput> keys;
@@ -225,6 +226,10 @@ namespace Editor
         void InstallDocument(SceneData&& data);
         void RestoreDocument(DocumentImage const& image, int direction, String label = {});
         void ResetDocument(char const* path = "");
+        void SyncRenderSettings(bool force = false);
+        void RestoreRenderSettings();
+        Optional<Pipeline> launchPipeline;
+        RenderSettings observedRenderSettings, renderScratch;
         size_t viewCheckpoint{};
         Array<TextureHandle, 3> environmentHandles{};
         void AdvanceLoads();

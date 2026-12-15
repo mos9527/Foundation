@@ -69,6 +69,7 @@ namespace Editor
         view.sampleLimit = 0;
         for (auto const& [id, editorView] : views)
             next->savedViews.emplace(id, editorView);
+        next->savedStreaming = scene->gpu->textureStreaming;
         next->savedOverlays = *this;
         next->savedAutoSync = autoSyncCameras;
         game = std::move(next);
@@ -132,6 +133,8 @@ namespace Editor
         }
         static_cast<ViewportOverlays&>(*this) = game->savedOverlays;
         autoSyncCameras = game->savedAutoSync;
+        scene->gpu->textureStreaming = game->savedStreaming;
+        observedRenderSettings.Capture(views.at(focused), scene->gpu->textureStreaming);
         syncedFraming.reset();
         game.reset();
         CancelPicks();

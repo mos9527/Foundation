@@ -127,13 +127,7 @@ namespace Editor
         baseStyle = ImGui::GetStyle();
         auto& first = views[focused];
         first.name = "Camera 1";
-        const bool rayQueries = device->GetCapabilities().raytracingInline;
-        first.pipeline = initialPipeline.value_or(rayQueries ? Pipeline::Progressive : Pipeline::Raster);
-        if (!rayQueries && first.pipeline != Pipeline::Raster)
-        {
-            LOG(Editor, LogWarn, "The requested path tracer requires ray queries. Using rasterization.");
-            first.pipeline = Pipeline::Raster;
-        }
+        launchPipeline = initialPipeline;
         viewRetirement = ConstructUnique<GPUSceneBuffers::Retirement>(GLOBAL_ALLOC, device.Get(), GLOBAL_ALLOC);
         CreateEmptyScene();
         LoadScript(app->ResolveRelativePathBase("Data/Editor/Packages/Timeline/editor.lua").c_str(), PackageID::Timeline);
@@ -145,10 +139,10 @@ namespace Editor
     {
         scene = ConstructUnique<Scene>(GLOBAL_ALLOC, device.Get(), jobs.get());
         scene->name = "Untitled";
-        ResetDocument();
         scene->Commit();
         scene->sceneIconTexture = scene->gpu->GetTexture2DPool()->Allocate(sceneIcons.view.Get());
         ConfigureViews(false);
+        ResetDocument();
     }
     void Workspace::UnloadScene()
     {
@@ -264,16 +258,27 @@ namespace Editor
         dirty = false;
         error.clear();
         FrameSelected(true);
+        const bool rayQueries = device->GetCapabilities().raytracingInline;
+        if (scene->renderSettings.Empty())
+        {
+            CameraSettings defaults;
+            defaults.pipeline = rayQueries ? Pipeline::Progressive : Pipeline::Raster;
+            if (unsigned(scene->sdrViewLUT) < kViewLUTSdrCount)
+                defaults.sdrViewLUT = scene->sdrViewLUT;
+            scene->renderSettings.Capture(defaults, {});
+        }
         for (auto& [id, v] : views)
         {
             v.lastSceneCamera = -1;
             v.BindCamera(!scene->cameras.empty() ? 0 : -1);
-            int sdr = scene->sdrViewLUT >= 0 && scene->sdrViewLUT < kViewLUTSdrCount
-                ? scene->sdrViewLUT : kDefaultViewLUTSdr;
-            v.rebuild |= v.sdrViewLUT != sdr || v.hdrViewLUT != kDefaultViewLUTHdr;
-            v.sdrViewLUT = sdr;
-            v.hdrViewLUT = kDefaultViewLUTHdr;
+            scene->renderSettings.Apply(v, gpu.textureStreaming, rayQueries, launchPipeline);
+            v.display = Display::Rendered;
+            v.engineOutputs = {};
+            v.config.probeDebug = 0;
+            v.paused = false;
+            v.rebuild = true;
         }
+        observedRenderSettings = scene->renderSettings;
     }
     bool Workspace::CheckBakeMipBudget(const char* operation)
     {
@@ -352,7 +357,10 @@ namespace Editor
         {
             Draw(dt);
             if (!game)
+            {
+                SyncRenderSettings();
                 FinishGesture();
+            }
         }
         if (!library && loads.empty())
             DrawProjectChooser();

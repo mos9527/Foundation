@@ -564,7 +564,8 @@ namespace Editor
     }
 
     bool SaveJSONDocument(char const*, DocumentImage const&, String&, String const&);
-    bool DecodeJSONDocument(Span<const uint8_t>, std::vector<uint8_t>&, String&, std::vector<ProbeReference>&);
+    bool DecodeJSONDocument(Span<const uint8_t>, std::vector<uint8_t>&, String&, std::vector<ProbeReference>&,
+                            RenderSettings&);
     bool SaveModelTemplate(char const* path, DocumentImage const& image, String& error, bool cacheProduct)
     {
         return WriteSceneFile(path, image, false, error, {}, nullptr, cacheProduct);
@@ -598,12 +599,13 @@ namespace Editor
         r.backing = file;
         std::vector<uint8_t> decodedJSON;
         std::vector<ProbeReference> probeFiles;
+        RenderSettings renderSettings;
         uint32_t format{};
         auto first = std::ranges::find_if(r.bytes, [](uint8_t c) { return !std::isspace(c); });
         bool bom = size >= 3 && r.bytes[0] == 0xef && r.bytes[1] == 0xbb && r.bytes[2] == 0xbf;
         if (!cooked && (bom || (first != r.bytes.end() && *first == '{')))
         {
-            if (!DecodeJSONDocument(r.bytes, decodedJSON, error, probeFiles))
+            if (!DecodeJSONDocument(r.bytes, decodedJSON, error, probeFiles, renderSettings))
                 return false;
             r.backing = AssetBytes::FromOwned(std::move(decodedJSON));
             r.bytes = r.backing.Bytes();
@@ -972,6 +974,7 @@ namespace Editor
             decoded.probeRegions.push_back(std::move(region));
         }
         decoded.assetFolder = std::move(assetFolder);
+        decoded.renderSettings = std::move(renderSettings);
         scene = std::move(decoded);
         error.clear();
         return true;

@@ -981,6 +981,12 @@ namespace Editor
             shownAssets.reset();
             revealImport = false;
             ResetDocument(load.path.c_str());
+            auto const& view = views.at(focused);
+            if (!device->GetCapabilities().raytracingInline &&
+                launchPipeline.value_or(view.documentPipeline.value_or(view.pipeline)) != Pipeline::Raster)
+                LOG(Editor, LogWarn, "The requested path tracer requires ray queries. Using rasterization.");
+            launchPipeline.reset();
+            LOG(Editor, LogInfo, "Opened {} with {}", documentPath, pipelineNames[int(view.pipeline)]);
         }
         else if (load.kind == Kind::Restore)
         {

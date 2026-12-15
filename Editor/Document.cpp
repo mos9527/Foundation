@@ -66,6 +66,7 @@ namespace Editor
             if (before.image != after.image)
                 result.push_back("image");
             if (before.probes != after.probes) result.push_back("diffuse probes");
+            if (before.renderSettings != after.renderSettings) result.push_back("render settings");
             if (before.mesh != after.mesh)
                 result.push_back("geometry");
             return result;
@@ -458,6 +459,7 @@ namespace Editor
             case Section::Settings:
                 row.image = scene.environmentMap;
                 row.probes = scene.probeRegions;
+                row.renderSettings = scene.renderSettings;
                 break;
             case Section::Components:
                 row.image = scene.components[i].reflection.capture;
@@ -520,6 +522,7 @@ namespace Editor
             case Section::Settings:
                 scene.environmentMap = std::const_pointer_cast<FTexture>(row.image);
                 scene.probeRegions = row.probes;
+                scene.renderSettings = row.renderSettings;
                 break;
             case Section::Components:
                 scene.components[i].reflection.capture = row.image;
@@ -613,7 +616,11 @@ namespace Editor
                 scene.components[c.index].mixer = {};
             }
             if (c.section == Section::Settings)
-                scene.probeRegions = (forward ? c.after : c.before)->probes;
+            {
+                auto& settings = forward ? c.after : c.before;
+                scene.probeRegions = settings->probes;
+                scene.renderSettings = settings->renderSettings;
+            }
             Transfer(reader, c.section, scene, c.index);
             CHECK(reader.Done());
         }

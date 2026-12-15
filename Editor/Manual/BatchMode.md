@@ -29,7 +29,7 @@ Neither command presses Play, executes gameplay callbacks or renders a screensho
 
 ### Run the graphical Editor
 
-Use `--renderer` to select the initial viewport pipeline. Choose `0` for progressive path tracing (PPT), `1` for realtime path tracing (RTPT), or `2` for rasterization. The default is PPT on devices with ray queries. Devices without ray queries use rasterization. A missing or invalid value returns exit code 2.
+The Editor opens the [renderer saved in the document](SceneFormat.md#editor-render-settings). Use `--renderer` to override the initial viewport pipeline. Choose `0` for progressive path tracing (PPT), `1` for realtime path tracing (RTPT), or `2` for rasterization. Documents without a renderer default to PPT on devices with ray queries. Devices without ray queries use rasterization. Saving preserves the document's choice until you change the renderer in the Editor. A missing or invalid command-line value returns exit code 2.
 
 ```powershell
 Editor --project Lightwell/Lightwell.fndoc --renderer 2 --frames 8

@@ -65,8 +65,21 @@ namespace Editor
                 scene->CreateProbeOwner(region);
         history.Reset(*scene);
         UpdateDocumentTitle();
-        history.changed = [this](DocumentEdit const& edit, ChangeOrigin)
+        history.changed = [this](DocumentEdit const& edit, ChangeOrigin origin)
         {
+            for (auto const& change : edit.changes)
+                if (change.section == Section::Settings && change.before && change.after &&
+                    change.before->renderSettings != change.after->renderSettings)
+                {
+                    if (origin != ChangeOrigin::Edit)
+                        RestoreRenderSettings();
+                    // A post effect must not republish the scene or discard converged PT samples.
+                    if (edit.changes.size() == 1 && change.fields.size() == 1)
+                    {
+                        UpdateDocumentTitle();
+                        return;
+                    }
+                }
             if (!scene->probeRegions.empty() && edit.NeedsProbeSourceCheck(*scene))
             {
                 if (std::ranges::any_of(scene->probeRegions,
@@ -103,6 +116,45 @@ namespace Editor
             for (auto& [id, view] : views)
                 view.reset = true;
         };
+    }
+
+    void Workspace::SyncRenderSettings(bool force)
+    {
+        // A split is a comparison view. Merely switching focus doesn't create an undo step.
+        renderScratch.Capture(views.at(focused), scene->gpu->textureStreaming);
+        if (!force && renderScratch == observedRenderSettings)
+            return;
+        observedRenderSettings = renderScratch;
+        if (scene->renderSettings == renderScratch)
+            return;
+        scene->renderSettings = renderScratch;
+        if (!editFields)
+            editLabel = "Edit Render Settings";
+        editFields |= Fields(Section::Settings);
+    }
+
+    void Workspace::RestoreRenderSettings()
+    {
+        auto& v = views.at(focused);
+        auto documentLens = v.documentOrbitLens;
+        auto currentLens = v.lens;
+        Optional<Pipeline> overridePipeline;
+        if (v.documentPipeline)
+            overridePipeline = v.pipeline;
+        scene->renderSettings.Apply(v, scene->gpu->textureStreaming, device->GetCapabilities().raytracingInline,
+                                    overridePipeline);
+        // Undoing an unrelated effect should keep the optics borrowed during navigation.
+        if (documentLens && *documentLens == v.lens)
+        {
+            v.documentOrbitLens = documentLens;
+            v.lens = currentLens;
+        }
+        if (!v.Supports(v.display))
+            v.SetDisplay(Display::Rendered);
+        v.metered = {};
+        v.rebuild = v.reset = true;
+        selectedPass = -1;
+        observedRenderSettings = scene->renderSettings;
     }
 
     void Workspace::UpdateDocumentTitle()
@@ -181,12 +233,15 @@ namespace Editor
     {
         if (!editFields)
             return;
+        bool restoreRender = scene->renderSettings != history.Current()[size_t(Section::Settings)][0]->renderSettings;
         editFields = 0;
         scriptGesture = false;
         animationEdit = PanelMount::Window;
         gizmoStart.clear();
         distanceDrag.reset();
         RestoreDocument(history.Current(), 0);
+        if (restoreRender)
+            RestoreRenderSettings();
     }
 
     void Workspace::FinishGesture()
@@ -240,6 +295,7 @@ namespace Editor
 
     void Workspace::SaveDocument(char const* path)
     {
+        SyncRenderSettings(true);
         FinishEdit();
         std::error_code ec;
         auto destination = std::filesystem::absolute(std::filesystem::u8path(path), ec).parent_path();
