@@ -51,6 +51,8 @@ FND_GPU_PUBLIC struct GSProbeVolume
     FND_GPU_PUBLIC uint32_t brickNeighbors; // One word per brick, missing neighbors in a 3^3 stencil.
     FND_GPU_PUBLIC uint32_t visibility; // Two words of baked octant masks per cell, ~0u if absent.
     FND_GPU_PUBLIC uint32_t validityBits; // Probe bits with octants, otherwise a byte per cell. ~0u for uniform.
+    FND_GPU_PUBLIC uint32_t partitionLUT; // 256 binary masks followed by 16 mixed-mask partitions.
+    FND_GPU_PUBLIC uint32_t cellPartitions; // Four bits per cell, ~0u without octants.
     FND_GPU_PUBLIC uint32_t skyTextures[3]; // FP16 planes (4 + 4 + 1), ~0u without PRT.
     FND_GPU_PUBLIC float3 axes[3]; // Grid-to-world columns.
     FND_GPU_PUBLIC float4 dual[3]; // World-to-grid rows, with perpendicular face distance per metre in w.

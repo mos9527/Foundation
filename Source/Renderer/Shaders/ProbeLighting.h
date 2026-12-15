@@ -145,22 +145,29 @@ uint MaskByte(uint2 masks, uint3 tap)
     return ((tap.z ? masks.y : masks.x) >> (8 * tap.x + 16 * tap.y)) & 255u;
 }
 
-CornerVisibility FilterProbeMasks(uint index, uint3 octant, float3 f, float3 halfStep, float cutoff)
+// A single nonempty mask blended with empty taps still has binary relative
+// weights. Return ~0u only when different nonempty masks contribute.
+CornerVisibility FilterProbeMasks(uint index, uint3 octant, float3 f, float3 halfStep, float cutoff, out uint mask)
 {
     uint2 masks = uint2(Word(index), Word(index + 1));
-    uint first = masks.x & 255u;
-    if (masks.x == masks.y && masks.x == first * 0x01010101u)
-        return UnpackProbeMask(first);
+    mask = masks.x & 255u;
+    if (masks.x == masks.y && masks.x == mask * 0x01010101u)
+        return UnpackProbeMask(mask);
     float3 t = smoothstep(float3(.25), float3(.75), f);
     uint3 fixedHigh = select(t >= 1, uint3(1), uint3(0));
     uint3 active = select((t > 0) & (t < 1), uint3(1), uint3(0));
     uint axes = active.x | (active.y << 1) | (active.z << 2);
-    if (!axes) return UnpackProbeMask(MaskByte(masks, octant));
+    if (!axes)
+    {
+        mask = MaskByte(masks, octant);
+        return UnpackProbeMask(mask);
+    }
 
     // Enumerate just the subsets of the transition axes (2, 4 or 8 taps).
     // Only centers on the receiver side participate, including empty masks.
     CornerVisibility sum = {};
     float total = 0;
+    mask = 0;
     [loop] for (uint bits = axes; ; bits = (bits - 1) & axes)
     {
         uint3 tap = fixedHigh | (uint3(bits, bits >> 1, bits >> 2) & 1);
@@ -168,7 +175,10 @@ CornerVisibility FilterProbeMasks(uint index, uint3 octant, float3 f, float3 hal
         {
             float3 w = lerp(1-t, t, float3(tap));
             float weight = w.x * w.y * w.z;
-            CornerVisibility v = UnpackProbeMask(MaskByte(masks, tap));
+            uint bitsAtTap = MaskByte(masks, tap);
+            if (bitsAtTap && mask != bitsAtTap)
+                mask = mask == 0 ? bitsAtTap : ~0u;
+            CornerVisibility v = UnpackProbeMask(bitsAtTap);
             sum.lowX += weight * v.lowX;
             sum.highX += weight * v.highX;
             total += weight;
@@ -176,22 +186,30 @@ CornerVisibility FilterProbeMasks(uint index, uint3 octant, float3 f, float3 hal
         if (!bits) break;
     }
     // The forward correction can select a center outside the filter footprint.
-    if (total == 0) return UnpackProbeMask(MaskByte(masks, octant));
+    if (total == 0)
+    {
+        mask = MaskByte(masks, octant);
+        return UnpackProbeMask(mask);
+    }
     sum.lowX /= total;
     sum.highX /= total;
     return sum;
 }
 
-// Trilinear centroid of the visible corners. Zero support hands the sample to its parent.
-float WarpProbeUVW(CornerVisibility visibility, inout float3 f)
+uint ProbeGroups(GSProbeVolume volume, uint index, uint mask, float3 f)
 {
-    float4 yz = float4(1-f.y, f.y, 1-f.y, f.y) * float4(1-f.z, 1-f.z, f.z, f.z);
-    float4 high = visibility.highX * (yz * f.x);
-    float4 row = visibility.lowX * (yz * (1-f.x)) + high;
-    float total = dot(row, float4(1));
-    if (total < 1e-6) return 0;
-    f = saturate(float3(dot(high, float4(1)), row.y + row.w, row.z + row.w) / total);
-    return total;
+    if (mask == 255u) return 255u;
+    if (mask == ~0u)
+    {
+        uint packed = Word(volume.cellPartitions + index / 8);
+        uint id = (packed >> (4 * (index & 7))) & 15u;
+        return Word(volume.partitionLUT + 256 + id);
+    }
+    // A correction onto a shared face or edge can reduce the binary mask.
+    mask &= f.x == 0 ? 0x55u : f.x == 1 ? 0xaau : 0xffu;
+    mask &= f.y == 0 ? 0x33u : f.y == 1 ? 0xccu : 0xffu;
+    mask &= f.z == 0 ? 0x0fu : f.z == 1 ? 0xf0u : 0xffu;
+    return Word(volume.partitionLUT + mask);
 }
 #endif
 
@@ -274,23 +292,40 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
     uint mask = ProbeValidityMask(volume, size, cell, brick, local);
 #else
     CornerVisibility visibility;
+    uint mask, cellIndex = 0;
     if (volume.visibility != ~0u && ProbeMode() != 2)
     {
         // Forward correction may have crossed into a different cell or brick.
-        uint index = ProbeCellIndex(size - 1, cell, brick, local);
-        visibility = FilterProbeMasks(volume.visibility + 2 * index, octant, f, halfStep, cutoff - 1e-5 * scale);
+        cellIndex = ProbeCellIndex(size - 1, cell, brick, local);
+        visibility = FilterProbeMasks(volume.visibility + 2 * cellIndex, octant, f, halfStep, cutoff - 1e-5 * scale, mask);
     }
     else
     {
-        uint mask = ProbeValidityMask(volume, size, cell, brick, local);
+        mask = ProbeValidityMask(volume, size, cell, brick, local);
         visibility = UnpackProbeMask(mask);
         if (ProbeMode() == 2) result.valid = countbits(mask) / 8.0;
     }
 #endif
 #if !defined(PROBE_METRICS) && !defined(PROBE_EXACT)
-    result.total = WarpProbeUVW(visibility, f);
-    if (!result.total) return result;
-    AddProbeLight(result, volume, tile, float3(local) + f, 1, basis);
+    float4 yz = float4(1-f.y, f.y, 1-f.y, f.y) * float4(1-f.z, 1-f.z, f.z, f.z);
+    float4 low = visibility.lowX * (yz * (1-f.x));
+    float4 high = visibility.highX * (yz * f.x);
+    float total = dot(low + high, float4(1));
+    if (total < 1e-6) return result;
+    result.total = total;
+    // Each group is separable, so its centroid reproduces the individual
+    // corner weights. Combine the groups before clamping SH or sky visibility.
+    uint groups = ProbeGroups(volume, cellIndex, mask, f);
+    [loop] for (; groups; groups >>= 8)
+    {
+        CornerVisibility group = UnpackProbeMask(groups);
+        float4 hi = high * group.highX;
+        float4 row = low * group.lowX + hi;
+        float weight = dot(row, float4(1));
+        if (weight <= 0) continue;
+        float3 uvw = saturate(float3(dot(hi, float4(1)), row.y + row.w, row.z + row.w) / weight);
+        AddProbeLight(result, volume, tile, float3(local) + uvw, weight / total, basis);
+    }
 #else
     // Only diagnostics need individual probes. Live ray queries use nominal lattice locations.
     for (uint i = 0; i < 8; ++i)

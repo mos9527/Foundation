@@ -1,12 +1,13 @@
 #include <Core/JobSystem.hpp>
 #include <Math/Quantize.hpp>
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <glm/gtc/packing.hpp>
 #include "Details.hpp"
 
-static_assert(sizeof(GSProbeVolume) == 216);
+static_assert(sizeof(GSProbeVolume) == 224);
 
 GPUScene::Result GPUScene::Upload(FProbeVolume const& source, ProbeVolumeHandle& handle)
 {
@@ -44,6 +45,52 @@ void GPUScene::Retire(ProbeVolumeHandle handle)
 
 namespace
 {
+    // One byte per trilinear lookup, low byte first. Bits index x + 2y + 4z.
+    // Cube, face splits (optionally splitting one face again), three skew
+    // edges, four parallel edges, and the empty cell.
+    constexpr uint32_t kPartitions[16] = {
+        0xff,
+        0xaa55, 0x882255, 0xaa4411,
+        0xcc33, 0x884433, 0xcc2211,
+        0xf00f, 0xa0500f, 0xf00a05,
+        0x0c5022, 0x0ca011, 0xc00a11, 0xc00522,
+        0xc0300c03, 0
+    };
+    constexpr uint64_t kOctantBytes = 0x0101010101010101ull;
+
+    bool SeparableGroup(uint64_t masks)
+    {
+        // Compare opposite faces in all eight octants at once. A side that is
+        // always empty or two identical sides give a fixed factor on this axis.
+        // Two fixed factors leave just a 1D distribution under any octant blend.
+        auto fixed = [masks](uint64_t low, int shift)
+        {
+            uint64_t a = masks & low, b = (masks >> shift) & low;
+            return !a || !b || a == b;
+        };
+        return fixed(0x55 * kOctantBytes, 1) + fixed(0x33 * kOctantBytes, 2) +
+               fixed(0x0f * kOctantBytes, 4) >= 2;
+    }
+
+    uint32_t ProbePartition(uint64_t masks)
+    {
+        if (!masks) return 15;
+        // Try the fewest lookups first. The skew edges omit two opposite
+        // corners, so require full coverage as well as separability.
+        for (uint32_t id : {0u, 1u, 4u, 7u, 2u, 3u, 5u, 6u, 8u, 9u, 10u, 11u, 12u, 13u})
+        {
+            uint64_t remaining = masks;
+            for (uint32_t groups = kPartitions[id]; groups; groups >>= 8)
+            {
+                uint64_t group = remaining & ((groups & 255u) * kOctantBytes);
+                if (!SeparableGroup(group)) break;
+                remaining ^= group;
+            }
+            if (!remaining) return id;
+        }
+        return 14; // Four edges can represent arbitrary weights.
+    }
+
     struct Lighting
     {
         float3 sky[4]{};
@@ -428,6 +475,15 @@ void GPUScene::Details::CommitProbes(GPUSceneTables const& tables, UpdateResult&
         stage(8, atlas.sky.data() + size_t(stride) * 4, size_t(stride) * 8);
         stage(9, atlas.sky.data() + size_t(stride) * 8, size_t(stride) * 2);
     }
+    uint32_t partitionLUT = ~0u;
+    if (rebuild && count)
+    {
+        auto [data, first] = mProbeSpatial->AllocateMore(256 + std::size(kPartitions));
+        partitionLUT = first;
+        for (uint32_t mask = 0; mask < 256; ++mask)
+            data[mask] = kPartitions[ProbePartition(mask)];
+        std::copy_n(kPartitions, std::size(kPartitions), data + 256);
+    }
     uint32_t base = 0;
     auto [rows, offset] = mProbeVolumes->Allocate(count);
     res.probeVolumes = {offset, count};
@@ -454,7 +510,21 @@ void GPUScene::Details::CommitProbes(GPUSceneTables const& tables, UpdateResult&
                    .cells = upload(v.cells), .bricks = upload(v.bricks),
                    .brickNeighbors = upload(v.brickNeighbors), .visibility = upload(v.cellVisibility),
                    .validityBits = upload(v.cellVisibility.empty() ? v.cellValidity : v.validity),
+                   .partitionLUT = partitionLUT, .cellPartitions = ~0u,
                    .skyTextures = {~0u, ~0u, ~0u}};
+            if (!v.cellVisibility.empty())
+            {
+                uint32_t cells = uint32_t(v.cellVisibility.size());
+                auto [data, first] = mProbeSpatial->AllocateMore((cells + 7) / 8);
+                row.cellPartitions = first;
+                for (uint32_t j = 0; j < cells; j += 8)
+                {
+                    uint32_t packed = 0;
+                    for (uint32_t k = 0; k < 8 && j + k < cells; ++k)
+                        packed |= ProbePartition(std::bit_cast<uint64_t>(v.cellVisibility[j + k])) << (4 * k);
+                    data[j / 8] = packed;
+                }
+            }
             if (!v.transfer.empty())
                 std::copy_n(mProbeAtlasImages.slots + 7, 3, row.skyTextures);
             std::copy_n(mProbeAtlasImages.slots, 7, row.atlasTextures);

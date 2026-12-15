@@ -211,8 +211,8 @@ namespace ProbeExample
         CHECK(v.brickNeighbors[1] & (1u << 22));
     }
 
-    // Each of 16 x 16 non-overlapping cells carries one mask. Encode corner XYZ in DC
-    // so the three output channels measure the warped coordinates independently.
+    // Each of 16 x 16 non-overlapping cells carries one mask. First check the
+    // centroid with XYZ colors, then isolate the individual corner weights.
     static void CheckProbeMasks(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
     {
         FExampleOrbitCamera camera{.radius = 2, .rot = quat(0, 0, 0, 1)};
@@ -232,11 +232,11 @@ namespace ProbeExample
         v.validity.resize(v.grid.Size() / 32);
         v.cells.resize(31 * 31, ~0u);
         Vector<ExpectedPixel> expected(GLOBAL_ALLOC);
-        auto expect = [&](int x, int y, float3 centroid, bool supported)
+        auto expect = [&](int x, int y, float3 dc)
         {
             for (int j = 0; j < 3; ++j)
             {
-                float light = supported ? .28209479f * (.5f + 3 * centroid[j]) : 0;
+                float light = .28209479f * dc[j];
                 int code = int(std::round(255.f * std::pow(light / (1 + light), 1.f / 2.2f)));
                 expected.push_back({x, y, code, j});
             }
@@ -261,7 +261,7 @@ namespace ProbeExample
                 sum += float3(c) * weight;
                 total += weight;
             }
-            expect(x, y, total ? sum / total : float3(0), total > 0);
+            expect(x, y, total ? .5f + 3.f * sum / total : float3(0));
         }
         auto check = [&]
         {
@@ -290,24 +290,70 @@ namespace ProbeExample
         check();
 
         // Move the grid under the same pixels, preserving the corner colors.
-        auto filtered = [&](float3 fraction, FProbeCellVisibility masks, float3 centroid)
+        auto filtered = [&](float3 fraction, FProbeCellVisibility masks, float3 dc)
         {
             v.grid.lower = lower + spacing * (f - fraction);
             v.grid.upper = v.grid.lower + float3(31,31,1) * spacing;
             std::ranges::fill(v.cellVisibility, masks);
             expected.clear();
-            expect(32, 32, centroid, true);
+            expect(32, 32, dc);
             check();
         };
         // Classroom blind: at the Y midpoint, corners 4, 6 and 7 have visibility
         // 1, 1 and .5. Normalize once after blending, not once per octant.
-        filtered({.5f,.5f,.8f}, {0,0,0,0,0x50,0x50,0xd0,0xd0}, {.2f,.6f,1});
+        const FProbeCellVisibility blind{0,0,0,0,0x50,0x50,0xd0,0xd0};
+        filtered({.5f,.5f,.8f}, blind, .5f + 3.f * float3(.2f,.6f,1));
 
         // Each octant sees only its corresponding corner. All eight centers
         // are in front of the surface at Z=.2475, just inside the lower center.
         const float3 p(.375f,.625f,.3125f);
         const float3 t = smoothstep(float3(.25f), float3(.75f), p);
-        filtered(p, {1,2,4,8,16,32,64,128}, p * t / (p * t + (1.f - p) * (1.f - t)));
+        filtered(p, {1,2,4,8,16,32,64,128}, .5f + 3.f * p * t / (p * t + (1.f - p) * (1.f - t)));
+
+        // A single centroid also passes the XYZ checks above. Light three
+        // separate corners per draw and compare with an eight-corner sum.
+        v.grid.lower = lower;
+        v.grid.upper = lower + float3(31,31,1) * spacing;
+        auto checkWeights = [&](int first, bool mixed)
+        {
+            expected.clear();
+            float blend = smoothstep(.25f, .75f, f.y);
+            for (int mask = 0; mask < 256; ++mask)
+            {
+                int x = 16 + 2 * (mask % 16), y = 16 + 2 * (mask / 16);
+                uint3 cell = uint3((point(x,y) - lower) / spacing);
+                // Only the upper Z centers survive. This permutation across Y
+                // exercises all 15 nonempty partitions in the mixed path.
+                uint8_t a = uint8_t(mask), b = mixed ? uint8_t(3 * mask + 18) : a;
+                v.cellVisibility[cell.x + 31 * cell.y] = {0,0,0,0,a,a,b,b};
+                float3 sum(0);
+                float total = 0;
+                for (int k = 0; k < 8; ++k)
+                {
+                    uint3 c(k & 1, (k >> 1) & 1, k >> 2);
+                    uint3 q = cell + c;
+                    auto& sh = v.probes[q.x + 32 * (q.y + 32 * q.z)];
+                    float3 w = mix(1.f - f, f, float3(c));
+                    float weight = w.x * w.y * w.z * mix(float((a >> k) & 1), float((b >> k) & 1), blend);
+                    for (int j = 0; j < 3; ++j)
+                    {
+                        float dc = k == first + j ? 3.f : 0.f;
+                        sh.rgb[j] = packHalf1x16(dc);
+                        sum[j] += dc * weight;
+                    }
+                    total += weight;
+                }
+                expect(x, y, total ? sum / total : float3(0));
+            }
+            check();
+        };
+        for (int first : {0, 3, 5})
+        {
+            checkWeights(first, false);
+            checkWeights(first, true);
+        }
+        // RGB now isolates corners 5, 6 and 7. One centroid gave 8%, 48%, 12%.
+        filtered({.5f,.5f,.8f}, blind, 3.f * float3(0,.4f,.2f));
     }
 
     static void CheckCellVisibility(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
