@@ -215,10 +215,8 @@ Done:
   - Blender OCIO Config used to generated LUTs for SDR/HDR ACES1.3/2.0/AgX/Standard (sRGB. v. PQ) transforms
     - See also https://docs.blender.org/manual/en/latest/render/color_management/
     - Obtains 1-to-1 matching output :)
-- [x] Adaptive Sampling (https://jo.dreggn.org/home/2009_stopping.pdf)
-  - Per-pixel then dialated with a box filter. Same as Cycles.
-  - Kills the warps to skip converged pixels, not regenerating paths as discussed in [Megakernels Considered Harmful: Wavefront Path Tracing on GPUs](https://research.nvidia.com/sites/default/files/pubs/2013-07_Megakernels-Considered-Harmful/laine2013hpg_paper.pdf)
-    - TODO? Perhaps unnecessary if we'd actually move to wavefronts...
+- [x] Uniform samples per pixel for progressive path tracing
+  - [PT mip streaming](ASSET_STREAMING_PLAN.md#path-traced-material-mips) keeps accumulated samples through texture updates. For a fixed-mip reference, turn off **PT mip streaming** under **Textures**.
 - [x] Hair Shading
   - [A Practical and Controllable Hair and Fur Model for Production Path Tracing [Chiang et al. 2016]](https://sci-hub.sg/storage/2024/5766/a1c3a0a1d0aeccafa669d9c39f33341d/chiang2016.pdf)
   - Impl based again based on PBRT's https://www.pbr-book.org/4ed/Reflection_Models/Scattering_from_Hair

@@ -99,12 +99,6 @@ void BuildProgressivePathTracerRenderGraph(Renderer* renderer, RendererUBO* glob
         RHITextureDesc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage,
                        .extent = {w, h, 1},
                        .format = RHIResourceFormat::R32Uint});
-    auto AdaptiveAux = renderer->CreatePersistentResource("Adaptive Aux",
-                                                RHITextureDesc{.usage = RHITextureUsageBits::StorageImage |
-                                                                   RHITextureUsageBits::SampledImage |
-                                                                   RHITextureUsageBits::TransferSource,
-                                                               .extent = {w, h, 1},
-                                                               .format = kPathTracerAOVFormat});
     ResourceHandle EnvMapSampler = renderer->CreateSampler({
         .filter = {RHIDeviceSampler::SamplerDesc::Filter::Linear, RHIDeviceSampler::SamplerDesc::Filter::Linear},
     });
@@ -172,9 +166,6 @@ void BuildProgressivePathTracerRenderGraph(Renderer* renderer, RendererUBO* glob
             r->BindTextureUAV(self, InstanceIDBuffer, "instanceIDBuffer", pipelineStage,
                               RHITextureViewDesc{.format = RHIResourceFormat::R32Uint,
                                                  .range = RHITextureSubresourceRange::Create()});
-            r->BindTextureUAV(
-                self, AdaptiveAux, "adaptiveAux", pipelineStage,
-                RHITextureViewDesc{.format = kPathTracerAOVFormat, .range = RHITextureSubresourceRange::Create()});
             r->BindTextureSampler(self, EnvMapSampler, "gEnvMapSampler");
             r->BindDescriptorSetRead(self, "gTextures2D", gpu.textures2D->GetDescriptorSetLayout());
             r->BindDescriptorSetRead(self, "gTextures3D", gpu.textures3D->GetDescriptorSetLayout());
@@ -195,52 +186,6 @@ void BuildProgressivePathTracerRenderGraph(Renderer* renderer, RendererUBO* glob
         });
 
     RenderUtils::createPSDepthCopyPass(renderer, "Copy Depth UAV to DSV", DepthUAV, Depth, {w, h});
-
-    renderer->CreatePass(
-        "Adaptive Filter X", RHIDeviceQueueType::Graphics, 0u,
-        [=](PassHandle self, Renderer* r)
-        {
-            if (globals->adaptiveThreshold > 0.0f)
-                r->MakePassUncullable(self);
-            r->BindShader(self, RHIShaderStageBits::Compute, "ComputeMain",
-                          r->GetApplication()->ResolveRelativePathBase("Data/Shaders/ECSAdaptiveFilter.spv"),
-                          AsBytes(AsSpan(0u))); // Pass 0
-            r->BindTextureUAV(
-                self, AdaptiveAux, "adaptiveAux", RHIPipelineStageBits::ComputeShader,
-                RHITextureViewDesc{.format = kPathTracerAOVFormat, .range = RHITextureSubresourceRange::Create()});
-            r->BindBufferUniform(self, GlobalUBO, RHIPipelineStageBits::ComputeShader, "globalParams");
-        },
-        [=](PassHandle self, Renderer* r, RHICommandList* cmd)
-        {
-            if (globals->adaptiveThreshold > 0.0f)
-            {
-                r->CmdSetPipeline(self, cmd);
-                cmd->Dispatch((w - 1) / 8 + 1, (h - 1) / 8 + 1, 1);
-            }
-        });
-
-    renderer->CreatePass(
-        "Adaptive Filter Y", RHIDeviceQueueType::Graphics, 0u,
-        [=](PassHandle self, Renderer* r)
-        {
-            if (globals->adaptiveThreshold > 0.0f)
-                r->MakePassUncullable(self);
-            r->BindShader(self, RHIShaderStageBits::Compute, "ComputeMain",
-                          r->GetApplication()->ResolveRelativePathBase("Data/Shaders/ECSAdaptiveFilter.spv"),
-                          AsBytes(AsSpan(1u))); // Pass 1
-            r->BindTextureUAV(
-                self, AdaptiveAux, "adaptiveAux", RHIPipelineStageBits::ComputeShader,
-                RHITextureViewDesc{.format = kPathTracerAOVFormat, .range = RHITextureSubresourceRange::Create()});
-            r->BindBufferUniform(self, GlobalUBO, RHIPipelineStageBits::ComputeShader, "globalParams");
-        },
-        [=](PassHandle self, Renderer* r, RHICommandList* cmd)
-        {
-            if (globals->adaptiveThreshold > 0.0f)
-            {
-                r->CmdSetPipeline(self, cmd);
-                cmd->Dispatch((w - 1) / 8 + 1, (h - 1) / 8 + 1, 1);
-            }
-        });
 
     out.extent = {w, h};
     out.globalUBO = GlobalUBO;

@@ -1234,7 +1234,7 @@ namespace Editor
         if (v.TracesPaths())
         {
             tracePreviewRequested = true;
-            if (!scene->gpu->FixedTextureMipReady())
+            if (scene->gpu->textureStreaming.PathTracingMip() >= 0 && !scene->gpu->FixedTextureMipReady())
             {
                 auto message = scene->gpu->FixedTextureBudgetError();
                 if (message.empty())

@@ -263,7 +263,6 @@ namespace Editor
         bool visible{}, pickSubmitted{}, pickVolumeBounds{}, rebuild{true}, reset{true};
         bool builtPostDepthOfField{};
         uint64_t lastRevision{};
-        uint64_t lastTextureResidencyRevision{};
         Vector<Renderer::DebugGraphNode> passes{GLOBAL_ALLOC};
         Vector<Renderer::DebugGraphEdge> edges{GLOBAL_ALLOC};
         String inspectedResource;

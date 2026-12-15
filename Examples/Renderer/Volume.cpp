@@ -362,7 +362,6 @@ int main(int argc, char** argv)
     ubo.ptFogShadowSamples = quality("fog-shadow-samples", ubo.ptFogShadowSamples, 1, 16);
     ubo.fogViewSteps = quality("view-steps", ubo.fogViewSteps, 1, 256);
     ubo.fogShadowSteps = quality("shadow-steps", ubo.fogShadowSteps, 1, 64);
-    ubo.adaptiveThreshold = 0;
     RendererConfig cfg{};
     cfg.fogRenderScalePercent = quality("fog-scale", cfg.fogRenderScalePercent, 1, 100);
     cfg.ptShaderExecutionReordering = !args["no-ser"];

@@ -819,11 +819,12 @@ namespace Editor
                            bool repeatPlayPose)
     {
         motionBlur.frameSeconds = ImGui::GetIO().DeltaTime;
-        const auto textureRevision = scene.gpu->UpdateUBO(ubo);
-        const int materialMip = TracesPaths() ? int(scene.gpu->textureStreaming.fixedMip) : -1;
-        reset |= TracesPaths() && (lastTextureResidencyRevision != textureRevision || ubo.ptMaterialMip != materialMip);
+        scene.gpu->UpdateUBO(ubo);
+        // Keep accumulated samples and denoiser history through residency changes.
+        // Only switching the sampling policy or explicitly selecting a fixed mip invalidates them.
+        const int materialMip = TracesPaths() ? scene.gpu->textureStreaming.PathTracingMip() : -1;
+        reset |= TracesPaths() && ubo.ptMaterialMip != materialMip;
         ubo.ptMaterialMip = materialMip;
-        lastTextureResidencyRevision = textureRevision;
         if (reset || lastRevision != scene.revision)
         {
             ubo.accumulatedFrames = 0;

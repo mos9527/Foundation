@@ -134,7 +134,10 @@ public:
     {
         uint32_t budgetMiB{1024}, uploadMiB{8}, fixedMip{};
         int detailBias{};
-        bool fixed{}, feedback{true};
+        bool fixed{}, feedback{true}, streamPT{true};
+
+        // A nonnegative override pins the source mip for every path-traced material lookup.
+        int PathTracingMip() const { return streamPT && !fixed ? -1 : int(fixedMip); }
     } textureStreaming;
     struct TextureStreamingStats
     {

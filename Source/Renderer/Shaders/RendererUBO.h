@@ -103,8 +103,6 @@ public struct UBO
     RENDERER_UBO_MEMBER uint32_t ptSamplesPerPixel RENDERER_UBO_DEFAULT(1u); // Always >= 1.
     RENDERER_UBO_MEMBER uint32_t ptPrimaryLightVisibility RENDERER_UBO_DEFAULT(0u); // Analytic lights + sun disks on bounce 0.
     RENDERER_UBO_MEMBER uint32_t ptFogShadowSamples RENDERER_UBO_DEFAULT(1u); // Independent ratio-tracking estimates per visible light sample.
-    RENDERER_UBO_MEMBER uint32_t adaptiveMinSamples RENDERER_UBO_DEFAULT(32u);
-    RENDERER_UBO_MEMBER float adaptiveThreshold RENDERER_UBO_DEFAULT(0.01f); // 0 = disabled
     // Increment on scene edits/camera cuts, not ordinary camera movement. Applied on the next trace.
     RENDERER_UBO_MEMBER uint32_t ptDenoiseHistoryEpoch RENDERER_UBO_DEFAULT(0u);
 

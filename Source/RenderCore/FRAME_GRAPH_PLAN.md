@@ -85,7 +85,7 @@ This generalizes Yuwen Wu's single-start test in [GPU Zen 3](https://www.amazon.
 
 ## P4. Plan Vulkan allocations
 
-**Audit existing lifetimes before enabling reuse.** Preserve [progressive PT](../Renderer/ProgressivePathtracer.cpp) accumulation and adaptive state, including depth and instance IDs when paused or skipping converged pixels. Preserve [SHARC](../Renderer/RealtimePathtracer.cpp), NRD's permanent pool, FSR's private history and the [probe surface cache](../Renderer/Rasterizer/ProbeBake.cpp). Reset [SPD counters](../RenderUtils/CSMipGeneration.hpp) every execution or make them persistent. Keep live outputs and persistent producers reachable during culling.
+**Audit existing lifetimes before enabling reuse.** Preserve [progressive PT](../Renderer/ProgressivePathtracer.cpp) accumulation, depth and instance IDs while tracing is paused. Preserve [SHARC](../Renderer/RealtimePathtracer.cpp), NRD's permanent pool, FSR's private history and the [probe surface cache](../Renderer/Rasterizer/ProbeBake.cpp). Reset [SPD counters](../RenderUtils/CSMipGeneration.hpp) every execution or make them persistent. Keep live outputs and persistent producers reachable during culling.
 
 Keep the [viewport image](../../Editor/View.cpp) alive for ImGui, including outstanding submissions. Remove arbitrary intermediate texture previews from [Editor diagnostics](../../Editor/Diagnostics.cpp) so they cannot extend every candidate's lifetime. Keep graph inspection, timing, picking, capture, metering and memory statistics.
 
@@ -136,7 +136,7 @@ The [FSR backend](../Renderer/FSR.cpp) declares the upscaler as one graphics-que
 
 ## Integration checks
 
-Build `Foundation_RenderCore`, `Foundation_RHIVulkan`, `Editor` and `ExampleRenderer_Probes`. Run the [headless probe checks](../../Examples/Renderer/Probes/Checks.cpp) with `ExampleRenderer_Probes --test`. Exercise raster with GTAO and TAA, progressive PT with pause and adaptive sampling, and realtime PT with NRD and FSR where available. Repeat representative cases with async compute on and off and with zero and multiple recording workers.
+Build `Foundation_RenderCore`, `Foundation_RHIVulkan`, `Editor` and `ExampleRenderer_Probes`. Run the [headless probe checks](../../Examples/Renderer/Probes/Checks.cpp) with `ExampleRenderer_Probes --test`. Exercise raster with GTAO and TAA, progressive PT with pause and mip streaming, and realtime PT with NRD and FSR where available. Repeat representative cases with async compute on and off and with zero and multiple recording workers.
 
 Capture the same scene, extent, features and frame sequence for each comparison. Record setup time, steady-state CPU scheduling and recording time, GPU frame time, timeline waits, barrier counts, graph allocation bytes and VMA block bytes. Compare actual outputs as well as validation reports. Record measured results here as each phase lands.
 

@@ -451,16 +451,16 @@ void Example_BuildExampleRenderer(ExampleRenderer renderer, Renderer* r, Rendere
     }
 }
 
-ResourceHandle Examples_ReadbackRGBA8(Renderer* r, ResourceHandle image, RHIExtent2D size)
+ResourceHandle Examples_ReadbackColor(Renderer* r, ResourceHandle image, RHIExtent2D size, size_t bytesPerPixel)
 {
     auto buffer = r->CreateResource("Capture",
                                     RHIBufferDesc{.resource = {.heap = RHIDeviceHeapType::Readback,
                                                                .hostAccess = RHIResourceHostAccess::ReadWrite,
                                                                .coherent = true},
                                                   .usage = RHIBufferUsageBits::TransferDestination,
-                                                  .size = size_t(size.x) * size.y * 4});
+                                                  .size = size_t(size.x) * size.y * bytesPerPixel});
     r->CreatePass(
-        "Capture RGBA8", RHIDeviceQueueType::Graphics, 0,
+        "Capture color", RHIDeviceQueueType::Graphics, 0,
         [=](PassHandle p, Renderer* g)
         {
             g->MakePassUncullable(p);

@@ -180,7 +180,6 @@ namespace ProbeExample
         FExampleOrbitCamera camera{.center = {0, 1.45f, 0}, .radius = 8, .rot = quat(0, 0, 0, 1)};
         RendererUBO ubo{};
         ubo.ptMaxBounces = 4;
-        ubo.adaptiveThreshold = 0;
         if (gpu.ProbeSunUnavailable())
             std::fprintf(stderr, "Bounced sun requires one directional light.\n");
         else if (gpu.ProbeSunOutOfRange())

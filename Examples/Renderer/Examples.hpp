@@ -92,4 +92,8 @@ FImportedMesh Examples_MakeBoxMesh(float size, Allocator* alloc = GLOBAL_ALLOC);
 FImportedMesh Examples_MakeSphereMesh(float radius, uint32_t segments = 32, uint32_t rings = 16,
                                       Allocator* alloc = GLOBAL_ALLOC);
 
-ResourceHandle Examples_ReadbackRGBA8(Renderer* r, ResourceHandle image, RHIExtent2D size);
+ResourceHandle Examples_ReadbackColor(Renderer* r, ResourceHandle image, RHIExtent2D size, size_t bytesPerPixel);
+inline ResourceHandle Examples_ReadbackRGBA8(Renderer* r, ResourceHandle image, RHIExtent2D size)
+{
+    return Examples_ReadbackColor(r, image, size, 4);
+}

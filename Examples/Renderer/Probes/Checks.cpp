@@ -938,9 +938,9 @@ namespace ProbeExample
             r->EndSetup();
             auto sample = [&]
             {
-                gpu.BeginTextureFrame(true);
+                ubo.ptMaterialMip = gpu.textureStreaming.PathTracingMip();
+                gpu.BeginTextureFrame(ubo.ptMaterialMip >= 0);
                 gpu.UpdateUBO(ubo);
-                ubo.ptMaterialMip = int(gpu.textureStreaming.fixedMip);
                 Examples_UpdateCameraUBO(ubo, r, camera, cfg);
                 ubo.accumulatedFrames = 0;
                 Examples_NewFrame(r);
@@ -963,6 +963,75 @@ namespace ProbeExample
             gpu.textureStreaming.fixedMip = 0;
             for (int i = 0; i < 32 && !gpu.FixedTextureMipReady(); ++i) sample();
             CHECK(gpu.FixedTextureMipReady());
+
+            // Release the fixed chain. Both tracers must request detail with only the tail
+            // resident, even when full-resolution fixed rendering would exceed the budget.
+            gpu.textureStreaming.fixedMip = 3;
+            for (int i = 0; i < 32 && !gpu.FixedTextureMipReady(); ++i) sample();
+            CHECK(gpu.FixedTextureMipReady());
+            gpu.textureStreaming.fixed = false;
+            gpu.textureStreaming.fixedMip = 0;
+            gpu.textureStreaming.budgetMiB = 1;
+            CHECK(!gpu.FixedTextureBudgetError().empty());
+            const auto tail = gpu.GetTextureStreamingStats();
+            for (int i = 0; i < 64 && gpu.GetTextureStreamingStats().tailsOnly; ++i) sample();
+            CHECK(ubo.ptMaterialMip == -1 && ubo.textureFeedback);
+            const auto detail = gpu.GetTextureStreamingStats();
+            CHECK(detail.primaryReports > tail.primaryReports && detail.resident > tail.resident);
+            CHECK(!detail.waitingForFixedMip && detail.resident <= (1u << 20));
+            gpu.textureStreaming.budgetMiB = 4;
+            gpu.textureStreaming.fixed = true;
+            for (int i = 0; i < 32 && !gpu.FixedTextureMipReady(); ++i) sample();
+            CHECK(gpu.FixedTextureMipReady());
+            Examples_ResetRenderer(ctx);
+        }
+
+        // A constant emitter changes from red 76 (tail) to 16 (mip zero). Read the linear
+        // running mean and per-pixel SPP through promotion, past the old adaptive cutoff.
+        {
+            auto t = gpu.BeginScene(1, 1, 1, false);
+            t.instances[0] = {.resourceIndex = box.index};
+            t.materials[0] = {.emissiveTexture = streamed.index, .baseColorFactor = float4(1),
+                              .emissiveFactor = float3(1), .roughnessFactor = 1};
+            t.lights[0] = {.flags = kGSLightTypeEnvironment, .power = 0};
+            gpu.EndScene(t);
+            gpu.textureStreaming.fixed = false;
+            gpu.textureStreaming.streamPT = false;
+            gpu.textureStreaming.fixedMip = 3;
+            CHECK(gpu.textureStreaming.PathTracingMip() == 3);
+            for (int i = 0; i < 32 && !gpu.BeginTextureFrame(true); ++i) ctx.device->WaitIdle();
+            CHECK(gpu.FixedTextureMipReady());
+            gpu.textureStreaming.streamPT = true;
+            ubo.ptMaterialMip = gpu.textureStreaming.PathTracingMip();
+            ubo.ptSamplesPerPixel = 3;
+            cfg.viewFlags = {};
+            cfg.forceTextureLOD0 = true;
+            r = ctx.renderer.get();
+            r->BeginSetup();
+            auto scene = CreateGPUSceneRendererResources(r, &gpu);
+            RendererOutputs trace;
+            Example_BuildExampleRenderer(ExampleRenderer::ProgressivePT, r, &ubo, scene, cfg, trace);
+            auto pixels = Examples_ReadbackColor(r, trace.diffuse, cfg.renderExtent, sizeof(float4));
+            r->EndSetup();
+            uint32_t coarseSamples = 0;
+            for (int i = 0; i < 24; ++i)
+            {
+                CHECK(gpu.BeginTextureFrame());
+                gpu.UpdateUBO(ubo);
+                Examples_UpdateCameraUBO(ubo, r, camera, cfg);
+                Examples_NewFrame(r);
+                r->WaitForFrame();
+                if (gpu.GetTextureStreamingStats().tailsOnly) coarseSamples += ubo.ptSamplesPerPixel;
+                ubo.accumulatedFrames += ubo.ptSamplesPerPixel;
+                auto* color = r->DerefResource(pixels).Get<RHIBuffer*>()->Map<float4>();
+                const float expected = (16.f + 60.f * coarseSamples / ubo.accumulatedFrames) / 255.f;
+                CHECK_MSG(std::abs(color[32 * 64 + 32].x - expected) < .001f,
+                          "Streaming mean {} expected {} at {} spp", color[32 * 64 + 32].x, expected, ubo.accumulatedFrames);
+                for (int j = 0; j < 64 * 64; ++j)
+                    CHECK(color[j].w == float(ubo.accumulatedFrames));
+            }
+            CHECK(coarseSamples && coarseSamples < ubo.accumulatedFrames);
+            ubo.ptSamplesPerPixel = 1;
             Examples_ResetRenderer(ctx);
         }
 

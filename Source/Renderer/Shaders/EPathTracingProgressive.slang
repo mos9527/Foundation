@@ -3,10 +3,7 @@
 #include "IPathTracing.slang"
 // Sobol sampler
 StructuredBuffer<uint> gSobolMatrices;
-// Adaptive sampling & accumalation
-RWTexture2D<float4> adaptiveAux;
-// "A Hierarchical Automatic Stopping Condition for Monte Carlo Global Illumination" Hanika 08
-// Cycles does this: subsequent X-Y blur pass is used instead of actually going hierarchical...
+
 void AccumulatePathRadiance(uint2 pix, PathRadiance radiance, float sampleCount)
 {
     float4 outD = float4(radiance.diffuse, sampleCount);
@@ -22,34 +19,6 @@ void AccumulatePathRadiance(uint2 pix, PathRadiance radiance, float sampleCount)
         currentD.a = sampleCount;
         diffuse[pix] = currentD;
         specular[pix] += (outS - specular[pix]) * invN;
-    }
-
-    uint frameA = (uint(sampleCount) + 1) / 2;
-    float3 totalRadiance = outD.rgb + outS.rgb;
-    if (uint(sampleCount) % 2 == 1)
-    {
-        float3 currentA = adaptiveAux[pix].xyz;
-        if (frameA == 1) {
-            adaptiveAux[pix] = float4(totalRadiance, 0.0f);
-        } else {
-            float invNA = 1.0f / float(frameA);
-            adaptiveAux[pix] = float4(currentA + (totalRadiance - currentA) * invNA, adaptiveAux[pix].w);
-        }
-    }
-
-    if (sampleCount > globalParams.adaptiveMinSamples && globalParams.adaptiveThreshold > 0.0f)
-    {
-        float3 I = diffuse[pix].rgb + specular[pix].rgb;
-        float3 A = adaptiveAux[pix].xyz;
-
-        float error_difference = abs(I.r - A.r) + abs(I.g - A.g) + abs(I.b - A.b);
-        float intensity = I.r + I.g + I.b;
-
-        float error_normalize = intensity < 1.0f ? sqrt(intensity) : intensity;
-        float error = error_difference / (0.0001f + error_normalize);
-
-        bool did_converge = (error < globalParams.adaptiveThreshold);
-        adaptiveAux[pix] = float4(adaptiveAux[pix].xyz, did_converge ? 1.0f : 0.0f);
     }
 }
 
@@ -171,13 +140,6 @@ void RayGenerationImpl(uint2 pix)
 {
     if (pix.x >= uint(globalParams.fbWidth) || pix.y >= uint(globalParams.fbHeight))
         return;
-
-    if (globalParams.accumulatedFrames > globalParams.adaptiveMinSamples &&
-        globalParams.adaptiveThreshold > 0.0f &&
-        adaptiveAux[pix].w != 0.0f)
-    {
-        return;
-    }
 
     for (uint subSample = 0; subSample < globalParams.ptSamplesPerPixel; subSample++)
     {
@@ -366,8 +328,6 @@ void PathTrace<S : ISampler>(uint2 pix, uint subSample, inout S rng)
     float etaScale = 1.0f;
     PathRadiance radiance = PathRadiance();
     AOVCategory firstBounceCategory = AOVCategory::Undefined;
-    bool resetAccumulation = globalParams.accumulatedFrames == 0u && subSample == 0u;
-    float sampleCount = resetAccumulation ? 1.0f : diffuse[pix].a + 1.0f;
     float lastSamplePDF = 0.0f;
     LightSampleContext lastLightCtx = LightSampleContext(float3(0.0f), float3(0.0f));
     const int supportDebugViewFlags = int(uint32_t(ViewFlagsBits.BaseColor) | uint32_t(ViewFlagsBits.Normal) |
@@ -656,6 +616,6 @@ void PathTrace<S : ISampler>(uint2 pix, uint subSample, inout S rng)
         ++bounce;
     }
     WritePrimaryInstanceID(pix, primaryInstance);
-    AccumulatePathRadiance(pix, radiance, sampleCount);
+    AccumulatePathRadiance(pix, radiance, float(globalParams.accumulatedFrames + subSample + 1u));
     depth[pix] = primaryDepth;
 }

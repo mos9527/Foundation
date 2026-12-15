@@ -752,7 +752,7 @@ namespace Editor
             {
                 if (sections.Show("Sampling",
                                   progressive
-                                      ? "sequence sampler Sobol PCG samples per frame render samples time limit adaptive noise threshold minimum"
+                                      ? "sequence sampler Sobol PCG samples per frame render samples time limit viewport sample limit"
                                       : "sequence sampler Sobol PCG"))
                 {
                     UI::Property("Sequence");
@@ -784,21 +784,6 @@ namespace Editor
                         ImGui::SetItemTooltip("Finish the still render after this many seconds. Zero removes the time limit.");
                         UI::Property("Samples per frame");
                         v.reset |= UIntSlider("##spp", ubo.ptSamplesPerPixel, 1, 64);
-                        bool adaptive = ubo.adaptiveThreshold > 0;
-                        if (ImGui::Checkbox("Adaptive sampling", &adaptive))
-                        {
-                            ubo.adaptiveThreshold = adaptive ? .01f : 0.f;
-                            // The progressive graph culls the filter passes when adaptation is off.
-                            v.rebuild = true;
-                        }
-                        if (adaptive)
-                        {
-                            UI::Property("Min. samples");
-                            v.reset |= UIntSlider("##minSamples", ubo.adaptiveMinSamples, 1, 256);
-                            UI::Property("Noise threshold");
-                            v.reset |= ImGui::SliderFloat("##threshold", &ubo.adaptiveThreshold, .0001f, 1.f, "%.3f",
-                                                          ImGuiSliderFlags_AlwaysClamp);
-                        }
                         UI::Property("Viewport sample limit");
                         ImGui::SliderInt("##limit", &v.sampleLimit, 0, 4096, v.sampleLimit ? "%d" : "Off",
                                          ImGuiSliderFlags_Logarithmic);
@@ -882,7 +867,7 @@ namespace Editor
                 ImGui::TextWrapped("RELAX requires a build with FOUNDATION_WITH_NRD enabled.");
 #endif
             }
-            if (sections.Show("Textures", "streaming resident budget preset upload feedback detail bias fixed residency bake mip level "
+            if (sections.Show("Textures", "PT mip streaming path tracing resident budget preset upload feedback detail bias fixed residency bake mip level "
                                           "mip filtering anisotropy trilinear force mip zero LOD", false))
             {
                 auto& gpu = *w.scene->gpu;
@@ -898,15 +883,20 @@ namespace Editor
                 UIntProperty("Resident budget (MiB)", streaming.budgetMiB, 1, 8192);
                 UIntProperty("Upload per frame (MiB)", streaming.uploadMiB, 1, 64);
                 ImGui::BeginDisabled(w.probeBake.Active() || (w.still && w.still->ubo.accumulatedFrames));
+                ImGui::BeginDisabled(streaming.fixed);
+                ImGui::Checkbox("PT mip streaming", &streaming.streamPT);
+                ImGui::SetItemTooltip("Stream textures for Progressive PT and Realtime PT, including still renders. "
+                                      "Early samples keep their original texture detail. Disable to wait for Bake Mip Level.");
                 ImGui::Checkbox("Sampler feedback", &streaming.feedback);
-                ImGui::SetItemTooltip("Collect texture requests when raster views stream adaptively.");
+                ImGui::SetItemTooltip("Collect material mip requests from raster and path-traced views.");
                 ImGui::SliderInt("Texture detail bias", &streaming.detailBias, -4, 4, "%d mips");
+                ImGui::EndDisabled();
                 ImGui::Checkbox("Fixed residency", &streaming.fixed);
-                ImGui::SetItemTooltip("Pin Bake Mip Level even when only raster viewports are visible.");
+                ImGui::SetItemTooltip("Pin Bake Mip Level for all views. Overrides PT mip streaming.");
                 UIntProperty("Bake Mip Level", streaming.fixedMip, 0, 15);
                 if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled))
-                    ImGui::SetTooltip("Progressive PT and Realtime PT sample this mip on every path, including reflections. "
-                                      "It also sets the finest resident mip for still renders and probe bakes. "
+                    ImGui::SetTooltip("Fixed PT uses this mip on every path, including reflections. "
+                                      "It also sets the finest resident mip for raster stills and probe bakes. "
                                       "0 is full resolution. Each higher level halves the width and height.");
                 ImGui::EndDisabled();
                 constexpr double mib = 1048576.0;
@@ -922,7 +912,7 @@ namespace Editor
                 v.rebuild |= FloatProperty("Anisotropy", cfg.textureAnisoLevel, 1, 16, "%.0f");
                 ImGui::EndDisabled();
                 v.rebuild |= ImGui::Checkbox("Trilinear filtering", &cfg.textureTrilinear);
-                ImGui::BeginDisabled(v.TracesPaths());
+                ImGui::BeginDisabled(v.TracesPaths() && streaming.PathTracingMip() >= 0);
                 v.rebuild |= ImGui::Checkbox("Force mip level 0", &cfg.forceTextureLOD0);
                 ImGui::EndDisabled();
             }

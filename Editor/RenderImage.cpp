@@ -50,9 +50,12 @@ namespace Editor
 
     void Workspace::StartImageRender(int view)
     {
-        if (!CanRenderImage(view) || !CheckBakeMipBudget("Still render"))
+        if (!CanRenderImage(view))
             return;
         auto& source = View(view);
+        if ((!source.TracesPaths() || scene->gpu->textureStreaming.PathTracingMip() >= 0) &&
+            !CheckBakeMipBudget("Still render"))
+            return;
         if (view != gameView)
         {
             ShowGameTab(false);

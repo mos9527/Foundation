@@ -356,21 +356,24 @@ namespace Editor
         if (!library && loads.empty())
             DrawProjectChooser();
         DrawLoading();
-        const bool fixedJob = still || requestProbeBake || reflectionBakeTarget || probeBake.Active();
+        const bool fixedPT = !loadingOnly && scene->gpu->textureStreaming.PathTracingMip() >= 0;
+        const bool fixedPreview = fixedPT && tracePreviewRequested;
+        const bool fixedStill = still && (!still->TracesPaths() || fixedPT);
+        const bool fixedJob = fixedStill || requestProbeBake || reflectionBakeTarget || probeBake.Active();
         String textureError;
-        const bool texturesReady = loadingOnly || scene->gpu->BeginTextureFrame(fixedJob || tracePreviewRequested, &textureError);
+        const bool texturesReady = loadingOnly || scene->gpu->BeginTextureFrame(fixedJob || fixedPreview, &textureError);
         if (!textureError.empty())
         {
             if (fixedJob)
             {
-                error = Format("{} stopped. {}", still ? "Still render" : "Probe bake", textureError);
+                error = Format("{} stopped. {}", fixedStill ? "Still render" : "Probe bake", textureError);
                 requestProbeBake = false;
                 reflectionBakeTarget = 0;
                 probeBake.Cancel();
                 bakingRegion.reset();
                 jobTimer.Pause();
             }
-            if (!tracePreviewRequested && scene->gpu->textureStreaming.fixed)
+            if (!fixedPreview && scene->gpu->textureStreaming.fixed)
             {
                 scene->gpu->textureStreaming.fixed = false;
                 if (!fixedJob) error = Format("Fixed residency disabled. {}", textureError);
@@ -429,13 +432,13 @@ namespace Editor
             game->publishedTick == game->session.ticks;
         // The live inspector can request a different graph after the viewport has drawn its UI.
         if (!loadingOnly && game && game->view.visible && !game->view.rebuild &&
-            (texturesReady || !game->view.TracesPaths()))
+            (texturesReady || !fixedPT || !game->view.TracesPaths()))
             game->view.Render(*scene, nullptr, {}, repeatPlayPose);
         if (!GameTab() && !loadingOnly)
             selection.BuildInstanceMask(scene->instanceNodes, selectionMask);
         for (auto& [id, v] : views)
         {
-            if (!v.visible || v.rebuild || (!texturesReady && v.TracesPaths()))
+            if (!v.visible || v.rebuild || (!texturesReady && fixedPT && v.TracesPaths()))
             {
                 v.traceTimer.Pause();
                 continue;
@@ -457,9 +460,9 @@ namespace Editor
         if (present != RHISwapchainResult::Success || status == RHISwapchainResult::Suboptimal)
             resize = true;
         // The pane presents the last completed sample batch and its matching count before advancing.
-        if (still && !textureError.empty())
+        if (fixedStill && !textureError.empty())
             EndImageRender(); // The submitted UI can still reference the last rendered image.
-        else if (!loadingOnly && texturesReady)
+        else if (!loadingOnly && (texturesReady || !fixedStill))
             AdvanceImageRender();
     }
     void Workspace::Shutdown()
