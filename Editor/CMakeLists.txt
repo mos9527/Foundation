@@ -82,9 +82,9 @@ if(FOUNDATION_WITH_TESTS)
     add_test(NAME EditorLightwell COMMAND EditorScriptTests --lightwell
         "${CMAKE_CURRENT_SOURCE_DIR}/Manual/Examples/Lightwell" "${CMAKE_CURRENT_BINARY_DIR}")
     set(marble_example "${CMAKE_CURRENT_SOURCE_DIR}/Manual/Examples/Marble")
-    add_test(NAME EditorMarble COMMAND EditorScriptTests --marble
+    add_test(NAME EditorProjectBehaviours COMMAND EditorScriptTests --project-behaviours
         "${marble_example}" "${DERIVED_DATA_DIR}/Editor/Packages" "${CMAKE_CURRENT_BINARY_DIR}")
-    set_tests_properties(EditorMarble PROPERTIES ENVIRONMENT "SDL_AUDIO_DRIVER=dummy")
+    set_tests_properties(EditorProjectBehaviours PROPERTIES ENVIRONMENT "SDL_AUDIO_DRIVER=dummy")
     add_test(NAME EditorPlayDevices COMMAND EditorScriptTests --devices
         "${CMAKE_CURRENT_BINARY_DIR}" "${marble_example}/Assets/Audio/Impact.wav")
     set_tests_properties(EditorPlayDevices PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=disk")

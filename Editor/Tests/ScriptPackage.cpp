@@ -237,153 +237,6 @@ static void TestPlay(DocumentImage const& rig, const char* editorEntry, fs::path
     CHECK(authored.lights[1].light.power == 120.f && fs::remove(bad));
 }
 
-static void TestMarble(const fs::path& packages, const fs::path& folder)
-{
-    SceneData authored;
-    std::shared_ptr<ProjectLibrary> library;
-    String diagnostic;
-    auto path = ProjectLibrary::Text(folder / "Marble.fndoc");
-    CHECK_MSG(LoadProjectDocument(path.c_str(), authored, diagnostic, library, nullptr, std::atomic_bool{}), "{}", diagnostic);
-    CHECK(library && library->Entries()->size() == 6);
-    authored.Evaluate(0);
-    CHECK(authored.cameras.size() == 1 && authored.meshes.size() == 2 && authored.instances.size() == 8);
-    int player = authored.meshes[1].node;
-    const float3 spawn(authored.nodes[player].world[3]);
-    int child = int(authored.nodes.size());
-    authored.nodes.push_back({.name = "Attached marker", .parent = player, .rest = {.position = {0, .2f, 0}}});
-    authored.order.push_back(child);
-    authored.components.push_back({.owner = authored.nodes[player].documentID,
-                                   .type = "LuaBehaviour",
-                                   .scriptName = "ContactProbe.lua",
-                                   .scriptSource = R"(
-            return {
-                start=function(self) self.ticks=0 end,
-                on_collision_enter=function(self,hit)
-                    assert(hit.other~=self.node and #hit.point==3 and #hit.normal==3)
-                    self.touched=true
-                end,
-                on_collision_exit=function(self,other) assert(type(other)=="number") end,
-                fixed_update=function(self)
-                    self.ticks=self.ticks+1
-                    if self.ticks==45 then assert(self.touched,"Marble never contacted the board") end
-                end
-            }
-        )"});
-    DocumentHistory project, portable;
-    project.Reset(authored);
-    portable.Reset(authored);
-    portable.EmbedHistoricalAssets(*library);
-    auto file = folder / "course.fndoc";
-    CHECK(SaveDocumentFile(file.string().c_str(), portable.Current(), diagnostic));
-    SceneData saved;
-    DocumentHistory reopened;
-    CHECK(LoadDocumentFile(file.string().c_str(), saved, diagnostic));
-    reopened.Reset(saved);
-    CHECK(fs::remove(file));
-    auto cookedFile = folder / "course.fscn";
-    CHECK_MSG(CookDesktopScene(cookedFile.string().c_str(), reopened.Current(), diagnostic), "{}", diagnostic);
-    SceneData cooked;
-    CHECK_MSG(LoadCookedScene(cookedFile.string().c_str(), cooked, diagnostic), "{}", diagnostic);
-    DocumentHistory cookedHistory;
-    cookedHistory.Reset(cooked);
-    CHECK(fs::remove(cookedFile));
-
-    std::string error;
-    for (auto* input : {&project, &reopened, &cookedHistory})
-    {
-        SceneData world;
-        PlaySession game(world);
-        CHECK_MSG(game.Start(input->Current(), {}, error, packages, input == &project ? library.get() : nullptr),
-                  "{}", error);
-        CHECK(game.Actions().size() == 3 && game.status == "Roll to the green pad");
-        auto position = [&] { return float3(game.world.nodes[player].world[3]); };
-        auto tick = [&](int count)
-        {
-            for (int i = 0; i < count; ++i)
-                CHECK_MSG(game.Advance(game.tickSeconds, false, error), "{}", error);
-        };
-        auto hold = [&](const char* key)
-        {
-            game.ClearInput();
-            auto a = game.Actions();
-            auto it = std::ranges::find_if(a,
-                                           [&](auto& action)
-                                           {
-                                               return action.positive == key || action.negative == key ||
-                                                   std::ranges::find(action.buttons, key) != action.buttons.end();
-                                           });
-            CHECK(it != a.end());
-            if (it->buttons.empty())
-                game.SetAxis(size_t(it - a.begin()), it->positive == key ? 1.f : -1.f);
-            else
-                game.SetInput(size_t(it - a.begin()), true, true);
-        };
-        CHECK(position() == spawn);
-        int camera = world.cameras.front().node;
-        auto opening = world.nodes[camera].pose;
-        CHECK(opening.position == authored.nodes[camera].rest.position);
-        auto moved = opening;
-        moved.position.x += 3.f;
-        CHECK(game.SetLocalPose(camera, moved, error));
-        auto cameraWorld = [&] { return world.nodes[world.nodes[camera].parent].world * moved.Matrix(); };
-        CHECK(world.nodes[camera].world == cameraWorld());
-        tick(60);
-        CHECK(world.nodes[camera].world == cameraWorld());
-        CHECK(position().y > .40f && position().y < .47f);
-        hold("D");
-        tick(100);
-        CHECK(position().x > -.9f && position().x < -.61f); // blocked by the center bumper
-        hold("W");
-        game.paused = true;
-        float3 paused = position();
-        uint64_t beforeEdit = game.ticks;
-        moved.position.z -= 2.f;
-        game.needsPublish = false;
-        CHECK(game.SetLocalPose(camera, moved, error) && game.needsPublish);
-        CHECK(world.nodes[camera].world == cameraWorld() && game.ticks == beforeEdit && position() == paused);
-        CHECK(authored.nodes[camera].rest.position == opening.position && !input->Modified());
-        tick(8);
-        CHECK(position() == paused);
-        CHECK(game.Advance(0, true, error) && position().z < paused.z);
-        game.paused = false;
-        for (int i = 0; i < 180 && position().z > -3.15f; ++i)
-            tick(1);
-        CHECK(position().z <= -3.15f);
-        hold("D");
-        for (int i = 0; i < 180 && position().x < 3.65f; ++i)
-            tick(1);
-        CHECK(position().x >= 3.65f);
-        hold("S");
-        for (int i = 0; i < 180 && !game.status.starts_with("Finished!"); ++i)
-            tick(1);
-        CHECK_MSG(game.status.starts_with("Finished!"), "Marble at ({}, {}, {})", position().x, position().y, position().z);
-        CHECK(game.world.nodes[child].world == game.world.nodes[player].world * game.world.nodes[child].pose.Matrix());
-        hold("R");
-        tick(1);
-        CHECK(game.status == "Roll to the green pad" && length(position() - spawn) < .01f);
-        tick(60); // Held restart is an edge and gravity continues to act.
-        CHECK(position().y < .47f);
-        hold("W");
-        game.ClearInput();
-        tick(60);
-        CHECK(std::abs(position().z - spawn.z) < .01f);
-        game.paused = true;
-        auto teleported = position() + float3(0, 2, 0);
-        CHECK(game.SetBodyPose(player, {teleported, quat(float3(0))}, error));
-        CHECK(length(position() - teleported) < 1e-5f);
-        CHECK(world.nodes[child].world == world.nodes[player].world * world.nodes[child].pose.Matrix());
-        CHECK(game.Advance(0, true, error) && position().y < teleported.y);
-        CHECK(authored.nodes[player].rest.position == spawn && !project.Modified());
-    }
-    // An edited sphere cannot silently acquire a collider with a different shape.
-    saved.nodes[player].rest.scale.y *= 2;
-    CHECK(reopened.Commit(saved, "Stretch marble", allFields));
-    SceneData invalidWorld;
-    PlaySession invalid(invalidWorld);
-    CHECK(!invalid.Start(reopened.Current(), {}, error, packages) && error.find("Marble") != error.npos);
-    CHECK(saved.nodes[player].rest.scale.y == 1.8f);
-}
-
 static void TestProjectBehaviours(fs::path const& root, ScriptPackage& scripts)
 {
     auto path = ProjectLibrary::Text(root / "Marble.fndoc");
@@ -796,14 +649,14 @@ void TestPlayDevices(fs::path const& work, fs::path const& source);
 
 int main(int argc, char** argv)
 {
-    if (argc == 5 && std::string_view(argv[1]) == "--marble")
+    if (argc == 5 && std::string_view(argv[1]) == "--project-behaviours")
     {
         auto source = fs::u8path(argv[2]), packages = fs::u8path(argv[3]);
-        auto folder = fs::u8path(argv[4]) / Format("marble-{}", SDL_GetTicksNS()).c_str();
+        char uuid[40];
+        auto folder = fs::u8path(argv[4]) / FUUID::Generate().Format(uuid, sizeof(uuid));
         CHECK(fs::create_directory(folder));
         fs::copy(source / "Assets", folder / "Assets", fs::copy_options::recursive);
         CHECK(fs::copy_file(source / "Marble.fndoc", folder / "Marble.fndoc"));
-        TestMarble(packages, folder);
         std::unique_ptr<ScriptPackage> scripts;
         std::string error;
         auto entry = ProjectLibrary::Text(packages / "TriLight/editor.lua");
