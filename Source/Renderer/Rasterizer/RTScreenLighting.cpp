@@ -288,6 +288,8 @@ void BuildRasterScreenLighting(RasterFeatureContext& ctx, ResourceHandle environ
         combined = create("Raster scene color", ctx.aovFormat, ctx.extent);
         *sceneColor = combined;
     }
+    const uint32_t upsampling = cfg.rasterBilinearUpsampling ? kRasterUpsampleBilinear :
+        !hasGI && !denoise ? kRasterUpsampleDirectBilateral : kRasterUpsampleBilateral;
     r->CreatePass(
         "Raster screen lighting compose", RHIDeviceQueueType::Graphics, 0,
         [=](PassHandle pass, Renderer* renderer)
@@ -301,7 +303,8 @@ void BuildRasterScreenLighting(RasterFeatureContext& ctx, ResourceHandle environ
                 renderer->BindTextureUAV(pass, combined, "sceneColor", kCompute, color);
             }
             renderer->BindShader(pass, RHIShaderStageBits::Compute, "main",
-                                 renderer->GetApplication()->ResolveRelativePathBase(shader));
+                                 renderer->GetApplication()->ResolveRelativePathBase(shader),
+                                 scaled ? AsBytes(AsSpan(upsampling)) : Span<const char>{});
             bindSurface(pass, renderer, ctx.diffuse, ctx.specular);
             BindScreenGeometry(ctx, pass, renderer);
             renderer->BindTextureSRV(pass, signals.diffuse, "diffuseSignal", kCompute, signal);

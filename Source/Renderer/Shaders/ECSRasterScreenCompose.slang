@@ -1,6 +1,21 @@
 #include "IRasterScreenLighting.slang"
 #include "RasterColor.h"
 
+#ifdef RASTER_SCALED
+[[SpecializationConstant]] uint upsampling;
+
+// Use the same sample centers as the bilateral gather, including the lower-pixel
+// tie break at exact half and quarter resolution.
+float2 BilinearSignalUV(uint2 pixel, uint2 extent, uint2 size)
+{
+    if (all(extent == size * 4u) || all(extent == size * 2u))
+        return (float2(pixel) + 1.0f) / float2(extent);
+    uint2 lo, hi, p0, p1;
+    float2 f;
+    RasterFilterFootprint(pixel, extent, size, lo, hi, p0, p1, f);
+    return (float2(lo) + f + 0.5f) / float2(size);
+}
+#endif
 Texture2D<float4> diffuseSignal;
 Texture2D<float4> specularSignal;
 Texture2D<float4> environmentSpecular;
@@ -44,9 +59,18 @@ void main(uint2 pixel : SV_DispatchThreadID)
             diffuse += albedo * RasterDiffuseAmbient(pixel, n);
         float4 diff = 0, spec = 0;
 #ifdef RASTER_SCALED
-        if (usable)
+        if (usable && upsampling == kRasterUpsampleBilinear)
+        {
+            uint2 size;
+            diffuseSignal.GetDimensions(size.x, size.y);
+            float2 uv = BilinearSignalUV(pixel, extent, size);
+            // The LUT sampler is linear with clamp-to-edge addressing.
+            diff = diffuseSignal.SampleLevel(gLutSampler, uv, 0);
+            spec = specularSignal.SampleLevel(gLutSampler, uv, 0);
+        }
+        else if (usable)
             usable = UpsampleSignals(diffuseSignal, specularSignal, pixel, viewZ, n, material.a,
-                                     pc.specularEnabled != 0, diff, spec);
+                                     pc.specularEnabled != 0, diff, spec, upsampling == kRasterUpsampleDirectBilateral);
 #else
         diff = diffuseSignal.Load(tap);
         spec = specularSignal.Load(tap);

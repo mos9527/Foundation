@@ -40,8 +40,14 @@ bool PointSpotIntersectsAABB(GSLight light, TileBounds bounds)
 }
 
 #if RASTER_RT_SHADOWS
-bool HasSampleableExtent(GSLight light, uint type, float3 p)
+bool ForceHardShadows()
 {
+    return (globalParams.dbgViewFlags & uint(ViewFlagsBits.ForceRasterHardShadows)) != 0;
+}
+
+bool HasSampleableExtent(GSLight light, float3 p)
+{
+    uint type = GSLightType(light);
     if (type == kGSLightTypeDisk || type == kGSLightTypeRect)
         return true;
     if (light.params.x <= 0)
@@ -187,13 +193,18 @@ DirectLighting EvaluateDirect(uint2 tid, float3 p, float3 normalWS, float3 v,
         uint lightIndex = useFullLightList ? li : tileLightIndices[li];
         GSLight gl = GSLoad<GSLight>(lights, globalParams.lights.offset + lightIndex);
         uint32_t lightType = GSLightType(gl);
-        float3 lightColor = gl.color * gl.power;
-        if (!any(lightColor > 0.0f)) continue;
         if (lightType == kGSLightTypeEnvironment) // Environment: handled as IBL below.
             continue;
+#if RASTER_RT_SHADOWS
+        // Keep the original type for the point/spot energy cutoff below.
+        if (ForceHardShadows())
+            gl = PunctualLight(gl, p);
+#endif
+        float3 lightColor = gl.color * gl.power;
+        if (!any(lightColor > 0.0f)) continue;
 
 #if RASTER_RT_SHADOWS
-        if (HasSampleableExtent(gl, lightType, p))
+        if (HasSampleableExtent(gl, p))
         {
             // Select one finite emitter uniformly from the tile, including overflow tiles.
             // Match the per-pixel cutoff used by the tile bounds for point and spot lights.

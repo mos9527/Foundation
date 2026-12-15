@@ -87,6 +87,7 @@ struct RendererConfig
     // Denoise direct and screen-space lighting together.
     bool rasterDenoise{true};
     bool rasterDenoiseTemporal{true};
+    bool rasterBilinearUpsampling{false}; // Final lighting composition only. Default to edge-aware bilateral filtering.
     uint32_t rasterShadowScalePercent{50}; // Per-axis resolution of RT direct lighting.
     uint32_t rasterLocalLightPeriod{2}; // One BVH sample per 1, 2 or 4 shadow texels. Zero selects the tiled reference.
     uint32_t rasterGIScalePercent{50}; // Shared by screen-space reflections and diffuse GI.

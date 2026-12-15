@@ -469,7 +469,7 @@ namespace ProbeExample
                 probe.rgb[c] = packHalf1x16(1.f / (1 << c));
         ProbeVolumeHandle handle;
         CHECK(gpu.Upload(field, handle) == GPUScene::Result::Ready);
-        auto render = [&](uint32_t mask, uint32_t lights = 1u)
+        auto render = [&](uint32_t mask, uint32_t lights = 1u, bool bilinear = false)
         {
             auto t = gpu.BeginScene(1, 1, lights, false, 0, 1);
             t.instances[0] = {.resourceIndex = box.index};
@@ -488,6 +488,7 @@ namespace ProbeExample
             if (glossy) cfg.viewFlags |= ViewFlagsBits::EnableRasterRTScreenReflections;
             if (direct) cfg.viewFlags |= ViewFlagsBits::EnableRasterRTShadows;
             cfg.rasterDenoise = false;
+            cfg.rasterBilinearUpsampling = bilinear;
             cfg.rasterGIScalePercent = direct ? 100 : 50;
             RendererUBO ubo{};
             RendererOutputs out;
@@ -500,15 +501,19 @@ namespace ProbeExample
             Vector<Renderer::DebugGraphNode> nodes(GLOBAL_ALLOC);
             Vector<Renderer::DebugGraphEdge> edges(GLOBAL_ALLOC);
             r->DbgGetGraph(nodes, edges);
-            bool lit = false, traced = false;
+            bool lit = false, traced = false, packed = false, composed = false;
             for (auto const& node : nodes)
             {
                 if (!node.used) continue;
                 CHECK(node.name != "Probe lighting" && node.name != "Probe debug");
                 lit |= node.name == "Lighting";
                 traced |= node.name == "Raster RT direct lighting";
+                packed |= node.name == "Pack raster direct lighting";
+                composed |= node.name == "Raster screen lighting compose";
             }
             CHECK(lit && traced == direct);
+            CHECK(packed == (direct && !indirect && !glossy));
+            CHECK(composed == (direct || indirect || glossy));
             uint32_t count = 0;
             for (auto const& resource : r->GetTrackedResources())
                 if (resource.name == "Screen probe GI")
@@ -533,6 +538,10 @@ namespace ProbeExample
         for (uint32_t mask = 1; mask < 8; ++mask)
         {
             int3 value = render(mask);
+            // Both filters should agree inside a flat, uniformly lit receiver.
+            // Masks 1-4 use a reduced lighting grid, the rest compose at full resolution.
+            if (mask <= 4)
+                CHECK(value == render(mask, 1, true));
             for (int c = 0; c < 3; ++c)
                 CHECK_MSG(reference[c] > 8 && std::abs(value[c] - reference[c]) <= 3,
                           "Probe lighting mask {} channel {}: {} vs {}", mask, c, value[c], reference[c]);
@@ -541,6 +550,56 @@ namespace ProbeExample
         int3 shortList = render(0, 2);
         CHECK(shortList.x > reference.x && shortList == render(0, 5));
         gpu.Retire(handle);
+    }
+
+    static void CheckRasterHardShadows(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
+    {
+        // A narrow blocker covers the center of each emitter as seen from the middle
+        // of the receiver. Both sides of the receiver should stay lit on every frame.
+        for (auto type : {kGSLightTypeDirectional, kGSLightTypePoint, kGSLightTypeSpot, kGSLightTypeDisk, kGSLightTypeRect})
+        {
+            auto t = gpu.BeginScene(2, 1, 2, false);
+            t.instances[0] = {.scale = {2, 2, 1}, .resourceIndex = box.index};
+            t.instances[1] = {.transform = {.5f, 0, 1}, .scale = {.18f, 2, .025f}, .resourceIndex = box.index};
+            t.materials[0] = {.baseColorFactor = float4(1), .metallicFactor = 0, .roughnessFactor = 1};
+            t.lights[0] = {.flags = kGSLightTypeEnvironment, .power = 0};
+            t.lights[1] = {.flags = type | to_integer(GSLightFlagsBits::UseShadow),
+                           .color = float3(1), .power = 2, .position = {1, 0, 1.5f},
+                           .direction = normalize(float3(-1, 0, -1)), .params = {.6f, .6f, .4f, 0},
+                           .dpdu = {1, 0, 0}, .dpdv = {0, -1, 0}};
+            gpu.EndScene(t);
+            for (auto [period, bilinear] : {std::pair{0u, false}, std::pair{1u, false}, std::pair{1u, true}})
+            {
+                auto* r = ctx.renderer.get();
+                RendererConfig cfg{.viewFlags = ViewFlagsBits::EnableRasterRTShadows | ViewFlagsBits::ForceRasterHardShadows,
+                                   .renderExtent = {64, 64}, .rasterDenoise = false,
+                                   .rasterBilinearUpsampling = bilinear,
+                                   .rasterShadowScalePercent = 25, .rasterLocalLightPeriod = period};
+                RendererUBO ubo{};
+                RendererOutputs out;
+                r->BeginSetup();
+                auto resources = CreateGPUSceneRendererResources(r, &gpu);
+                ResourceHandle sceneColor = kInvalidHandle;
+                BuildRasterRenderGraph(r, &ubo, resources, cfg, out, {}, period ? &sceneColor : nullptr);
+                CHECK((sceneColor != kInvalidHandle) == (period != 0));
+                auto image = Examples_BuildTonemappingPass(r, &ubo, out, false);
+                auto readback = Examples_ReadbackRGBA8(r, image, cfg.renderExtent);
+                r->EndSetup();
+                FExampleOrbitCamera camera{.radius = 2, .rot = quat(0, 0, 0, 1)};
+                for (int frame = 0; frame < 2; ++frame)
+                {
+                    gpu.UpdateUBO(ubo);
+                    Examples_UpdateCameraUBO(ubo, r, camera, cfg);
+                    Examples_NewFrame(r);
+                    r->WaitForFrame();
+                    auto* row = r->DerefResource(readback).Get<RHIBuffer*>()->Map<uint8_t>() + 4 * 32 * 64;
+                    CHECK_MSG(row[4 * 12] > 20 && row[4 * 32] < 4 && row[4 * 52] > 20,
+                              "Hard shadow type {} period {} bilinear {} frame {}: {} {} {}", type, period, bilinear, frame,
+                              row[4 * 12], row[4 * 32], row[4 * 52]);
+                }
+                Examples_ResetRenderer(ctx);
+            }
+        }
     }
 
     static void CheckPackedTAA(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
@@ -1830,6 +1889,8 @@ namespace ProbeExample
         CheckCellVisibility(ctx, gpu, box);
         CheckLocalReflections(ctx, gpu, box);
         CheckProbeLighting(ctx, gpu, box);
+        if (ctx.device->GetCapabilities().raytracingInline)
+            CheckRasterHardShadows(ctx, gpu, box);
         CheckPackedTAA(ctx, gpu, box);
         FProbeVolume a;
         a.grid = {{-1, -1, -1}, {1, 1, 1}, {2, 2, 2}};

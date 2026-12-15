@@ -152,9 +152,11 @@ namespace Editor
         if (pipeline != Pipeline::Raster)
             cfg.viewFlags = 0u;
         const bool lighting = UsesLighting(display);
+        const bool directView = display == Display::RTDirect || display == Display::RTVisibility;
         if (!lighting)
         {
-            cfg.viewFlags = 0u;
+            // The raw RT outputs should trace the same shadow rays as the rendered view.
+            cfg.viewFlags &= directView ? to_integer(ViewFlagsBits::ForceRasterHardShadows) : 0u;
             cfg.ptDenoise = cfg.rasterDenoise = false;
         }
         cfg.ptRenderPaused = &tracePaused;
@@ -226,7 +228,6 @@ namespace Editor
             break;
         }
         const bool motionView = display == Display::MotionVectors;
-        const bool directView = display == Display::RTDirect || display == Display::RTVisibility;
         if (motionView)
             out.motionVectors = BuildGeometryMotionVectors(r, res, out);
         auto filtered = out;

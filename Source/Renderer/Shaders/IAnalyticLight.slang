@@ -4,6 +4,27 @@ import ICommon;
 import IFlags;
 import IGPUScene;
 
+// Collapse the emitter to its center for hard shadows. Convert area radiance
+// to point intensity using the projected area seen by this receiver.
+public GSLight PunctualLight(GSLight light, float3 p)
+{
+    uint type = GSLightType(light);
+    if (type == kGSLightTypeDisk || type == kGSLightTypeRect)
+    {
+        float3 areaNormal = cross(light.dpdu, light.dpdv);
+        if (type == kGSLightTypeDisk)
+            areaNormal *= Pi * light.params.x * light.params.y;
+        else
+            areaNormal *= 4.0f;
+        float3 delta = p - light.position;
+        float projected = dot(areaNormal, delta) * rsqrt(max(dot(delta, delta), 1e-20f));
+        light.power *= GSLightHasFlag(light, uint(GSLightFlagsBits.TwoSided)) ? abs(projected) : max(projected, 0.0f);
+        light.flags = (light.flags & ~kGSLightTypeMask) | kGSLightTypePoint;
+    }
+    light.params.x = 0; // Angular diameter or sphere radius. Keep spot cone angles.
+    return light;
+}
+
 public LightLiSample SampleAnalyticLight(GSLight gl, LightSampleContext ctx, float2 u)
 {
     SampledSpectrum Lemit = SampledSpectrum(gl.color * gl.power);

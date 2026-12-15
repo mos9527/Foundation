@@ -102,6 +102,7 @@ SHARED_BITMASK_ENUM_BEGIN(ViewFlags, uint32_t)
     EnableRasterAmbientOcclusion = 1u << 17,
     EnableRasterRTScreenReflections = 1u << 18,
     EnableRasterRTScreenIndirect = 1u << 19,
+    ForceRasterHardShadows = 1u << 20,
     ForceTextureLOD0 = 1u << 24
 SHARED_BITMASK_ENUM_END()
 

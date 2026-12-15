@@ -76,13 +76,17 @@ namespace Editor
         struct Quality
         {
             // A zero resolution disables that effect. SSR and SSGI share their trace grid.
-            uint32_t shadows, ssr, ssgi, localPeriod, diffuseSamples;
+            uint32_t shadows{}, ssr{}, ssgi{}, localPeriod{}, diffuseSamples{};
+            bool gtao{true}, fsr{FOUNDATION_WITH_FSR != 0}, denoise{FOUNDATION_WITH_NRD != 0};
+            bool hardShadows{}, bilinearUpsampling{};
             bool operator==(Quality const&) const = default;
         };
         struct Preset { const char* name; Quality quality; };
         static constexpr Preset presets[] = {
-            {"Basic",    {  0,   0,   0, 0, 0}},
-            {"Low",      { 25,   0,   0, 2, 0}},
+            {"Basic",    {.gtao = false, .fsr = false, .denoise = false}},
+            // Sample every shadow texel so the rotating checkerboard is never exposed without RELAX.
+            {"Low",      {.shadows = 25, .localPeriod = 1, .gtao = false, .denoise = false,
+                          .hardShadows = true, .bilinearUpsampling = true}},
             {"Balanced", { 25,  50,   0, 2, 0}},
             {"High",     { 25,  50,  50, 2, 2}},
             {"Extreme",  { 50,  50,  50, 2, 2}},
@@ -94,9 +98,14 @@ namespace Editor
         const bool ssgi = cfg.viewFlags & EnableRasterRTScreenIndirect;
         Quality active{rt ? cfg.rasterShadowScalePercent : 0, ssr ? cfg.rasterGIScalePercent : 0,
                        ssgi ? cfg.rasterGIScalePercent : 0,
-                       rt ? cfg.rasterLocalLightPeriod : 0, ssgi ? cfg.rasterIndirectSamples : 0};
+                       rt ? cfg.rasterLocalLightPeriod : 0, ssgi ? cfg.rasterIndirectSamples : 0,
+                       view.enableGTAO, view.enableFSR, FOUNDATION_WITH_NRD && (rt || ssr || ssgi) && cfg.rasterDenoise,
+                       rt && (cfg.viewFlags & ForceRasterHardShadows)};
+        const auto scale = std::max({active.shadows, active.ssr, active.ssgi});
+        active.bilinearUpsampling = scale > 0 && scale < 100 && cfg.rasterBilinearUpsampling;
         const Preset* current = nullptr;
-        if (!cfg.probeExactVisibility && (!ssr || cfg.rasterReflectionStrength > 0) && (!ssgi || cfg.rasterIndirectStrength > 0))
+        if (!cfg.probeExactVisibility && (!ssr || cfg.rasterReflectionStrength > 0) &&
+            (!ssgi || cfg.rasterIndirectStrength > 0))
             for (auto const& preset : presets)
                 if (active == preset.quality) current = &preset;
         UI::Property("Lighting Quality");
@@ -108,11 +117,17 @@ namespace Editor
                 if (ImGui::Selectable(preset.name, selected) && !selected)
                 {
                     auto const& q = preset.quality;
-                    cfg.viewFlags &= ~kRasterRTFeatures;
+                    cfg.viewFlags &= ~(kRasterRTFeatures | ForceRasterHardShadows);
                     cfg.probeExactVisibility = false;
+                    cfg.rasterBilinearUpsampling = q.bilinearUpsampling;
+                    view.enableGTAO = q.gtao;
+                    view.enableFSR = q.fsr;
+                    if (q.shadows || q.ssr || q.ssgi)
+                        cfg.rasterDenoise = q.denoise;
                     if (q.shadows)
                     {
                         cfg.viewFlags |= shadows;
+                        if (q.hardShadows) cfg.viewFlags |= ForceRasterHardShadows;
                         cfg.rasterShadowScalePercent = q.shadows;
                         cfg.rasterLocalLightPeriod = q.localPeriod;
                     }
@@ -646,17 +661,25 @@ namespace Editor
                     v.rebuild |= Flag("Occlusion culling", cfg.cullFlags, CullFlagsBits::Occlusion);
                     v.rebuild |= Flag("Backface culling", cfg.cullFlags, CullFlagsBits::Backface);
                 }
-                if (sections.Show("Raster lighting", "shadows reflections indirect lighting quality presets probes render scale resolution GI screen traces"))
+                if (sections.Show("Raster lighting", "force hard shadows reflections indirect lighting quality presets "
+                                                     "probes render scale resolution GI screen traces upsampling bilateral bilinear"))
                 {
                     RasterLightingQuality(v);
+                    const bool rawShadows = v.display == Display::RTDirect || v.display == Display::RTVisibility;
                     if (!caps.raytracingInline)
                         ImGui::TextDisabled("Hardware ray queries unavailable");
-                    else if (v.display == Display::RTDirect || v.display == Display::RTVisibility)
+                    else if (rawShadows)
                         ImGui::TextDisabled("Raw trace before filtering and composition");
                     else if (v.display != Display::Rendered)
                         ImGui::TextDisabled("Used by the Rendered output");
                     ImGui::BeginDisabled(!caps.raytracingInline);
                     v.rebuild |= Flag("Ray-traced shadows", cfg.viewFlags, ViewFlagsBits::EnableRasterRTShadows);
+                    const bool traceShadows = rawShadows || (cfg.viewFlags & ViewFlagsBits::EnableRasterRTShadows);
+                    ImGui::BeginDisabled(!traceShadows);
+                    v.rebuild |= Flag("Force hard shadows", cfg.viewFlags, ViewFlagsBits::ForceRasterHardShadows);
+                    ImGui::SetItemTooltip("Trace toward light centers or the central direction of a distant light. "
+                                          "Scene light sizes are unchanged.");
+                    ImGui::EndDisabled();
                     UI::Property("Local light sampling");
                     constexpr uint32_t periods[] = {2, 4, 1, 0};
                     int mode = 0;
@@ -677,14 +700,29 @@ namespace Editor
                                       ViewFlagsBits::EnableRasterRTScreenIndirect);
                     ImGui::SetItemTooltip("Blend visible surface lighting with baked probes or the sky. "
                                           "Misses keep the local ambient lighting.");
-                    bool rawShadows = v.display == Display::RTDirect || v.display == Display::RTVisibility;
-                    ImGui::BeginDisabled(!caps.raytracingInline || (!(cfg.viewFlags & ViewFlagsBits::EnableRasterRTShadows) && !rawShadows));
+                    ImGui::BeginDisabled(!caps.raytracingInline || !traceShadows);
                     RenderScale(v, "RT Shadow Resolution", v.pendingShadowScale, cfg.rasterShadowScalePercent);
                     ImGui::SetItemTooltip("Per-axis resolution of ray-traced direct lighting and shadow visibility.");
                     ImGui::EndDisabled();
                     ImGui::BeginDisabled(!(cfg.viewFlags & (ViewFlagsBits::EnableRasterRTScreenReflections | ViewFlagsBits::EnableRasterRTScreenIndirect)));
                     RenderScale(v, "RTGI Resolution", v.pendingGIScale, cfg.rasterGIScalePercent);
                     ImGui::SetItemTooltip("Per-axis resolution of screen-space reflections and diffuse GI.");
+                    ImGui::EndDisabled();
+                    const bool screenGI =
+                        ((cfg.viewFlags & ViewFlagsBits::EnableRasterRTScreenReflections) && cfg.rasterReflectionStrength > 0) ||
+                        ((cfg.viewFlags & ViewFlagsBits::EnableRasterRTScreenIndirect) && cfg.rasterIndirectStrength > 0);
+                    const auto signalScale = std::max(caps.raytracingInline && traceShadows ? cfg.rasterShadowScalePercent : 0u,
+                                                      screenGI ? cfg.rasterGIScalePercent : 0u);
+                    ImGui::BeginDisabled(rawShadows || signalScale == 0 || signalScale >= 100);
+                    UI::Property("Lighting upsampling");
+                    int filter = cfg.rasterBilinearUpsampling ? 1 : 0;
+                    if (ImGui::Combo("##lightingUpsampling", &filter, "Bilateral\0Bilinear\0"))
+                    {
+                        cfg.rasterBilinearUpsampling = filter == 1;
+                        v.rebuild = true;
+                    }
+                    ImGui::SetItemTooltip("Upsample the final lighting grid to render resolution. Bilateral preserves surface "
+                                          "edges. Bilinear is faster but can blend lighting across objects.");
                     ImGui::EndDisabled();
                 }
                 if (sections.Show("Detail and lighting", "LOD threshold minimum point spot incident energy", false))

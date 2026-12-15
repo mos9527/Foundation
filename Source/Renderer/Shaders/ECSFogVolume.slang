@@ -62,6 +62,10 @@ float3 IncidentLighting(float3 p, float3 dir, float g, float3 ambient, uint step
     for (uint i = 1; i < globalParams.lights.count; ++i)
     {
         GSLight emitter = GSLoad<GSLight>(lights, globalParams.lights.offset + i);
+#if FOG_RT_SHADOWS
+        if ((globalParams.dbgViewFlags & uint(ViewFlagsBits.ForceRasterHardShadows)) != 0)
+            emitter = PunctualLight(emitter, p);
+#endif
         float2 u = frac((stepIndex + i) * float2(0.75487767f, 0.56984030f));
         LightLiSample light = SampleAnalyticLight(emitter, ctx, u);
         if (light.pdf <= 0 || !any(light.Li > 0)) continue;

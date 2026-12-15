@@ -54,7 +54,7 @@ DirectLighting SampleDirect(bool sampleLocal, uint2 pixel, float3 p, float3 n, f
         uint index = GSLoad<uint>(lightBVHLightIndices, distantIndices.offset + i);
         GSLight light = GetLight(index);
         if (GSLightType(light) != kGSLightTypeDirectional) continue;
-        if (!HasSampleableExtent(light, kGSLightTypeDirectional, p)) light.params.x = 0;
+        if (ForceHardShadows() || !HasSampleableExtent(light, p)) light.params.x = 0;
         AccumulateEmitter(pixel, ctx, light, SampleAnalyticLight(light, ctx, rng.sample2D()), 1.0f,
                           toLocal, wo, bsdf, result.diffuse, result.specular, result.distance, visible, rays);
     }
@@ -68,7 +68,10 @@ DirectLighting SampleDirect(bool sampleLocal, uint2 pixel, float3 p, float3 n, f
             GSLight light = GetLight(index);
             uint type = GSLightType(light);
             bool pointOrSpot = type == kGSLightTypePoint || type == kGSLightTypeSpot;
-            if (pointOrSpot && !HasSampleableExtent(light, type, p)) light.params.x = 0;
+            if (ForceHardShadows())
+                light = PunctualLight(light, p);
+            else if (pointOrSpot && !HasSampleableExtent(light, p))
+                light.params.x = 0;
             LightLiSample sample = SampleAnalyticLight(light, ctx, rng.sample2D());
             float cutoff = globalParams.rasterMinLightTileIncidentEnergy;
             if (pointOrSpot && (sample.isDelta ? MaxComponent(sample.Li) < cutoff :

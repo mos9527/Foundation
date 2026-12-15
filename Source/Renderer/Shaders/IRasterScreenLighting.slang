@@ -48,14 +48,25 @@ bool SampleGlossy(uint2 pixel, float3 n, float3 v, float roughness, float3 F0,
 // Gather the lower-resolution signal at a full-resolution G-buffer surface.
 bool UpsampleSignals(Texture2D<float4> diffuseSignal, Texture2D<float4> specularSignal,
                      uint2 pixel, float z, float3 n, float roughness, bool matchGlossy,
-                     out float4 diffuse, out float4 specular)
+                     out float4 diffuse, out float4 specular, bool packedDirect = false)
 {
     uint2 size;
     diffuseSignal.GetDimensions(size.x, size.y);
     uint2 extent = uint2(globalParams.fbWidth, globalParams.fbHeight);
     uint2 lo, hi, p0, p1;
     float2 f;
-    RasterFilterFootprint(pixel, extent, size, lo, hi, p0, p1, f);
+    // At exactly 25% the sample centers are 4*i+1. Rounded extents need the general mapping.
+    if (packedDirect && all(extent == size * 4u))
+    {
+        uint2 count = (pixel + 3u) >> 2;
+        lo = max(count, 1u) - 1u;
+        hi = min(count, size - 1u);
+        p0 = 4u * lo + 1u;
+        p1 = 4u * hi + 1u;
+        f = saturate((float2(pixel) - float2(p0)) / float2(max(p1 - p0, 1u)));
+    }
+    else
+        RasterFilterFootprint(pixel, extent, size, lo, hi, p0, p1, f);
     uint instance = instanceID[pixel];
     bool glossy = ReflectionBlend(roughness) > 0;
     float total = 0;
@@ -66,15 +77,26 @@ bool UpsampleSignals(Texture2D<float4> diffuseSignal, Texture2D<float4> specular
         float w = (x ? f.x : 1 - f.x) * (y ? f.y : 1 - f.y);
         uint2 tap = uint2(x ? hi.x : lo.x, y ? hi.y : lo.y);
         uint2 source = uint2(x ? p1.x : p0.x, y ? p1.y : p0.y);
-        if (w == 0 || instanceID[source] != instance)
-            continue;
-        float tapZ = screenHiZ[source];
-        if (tapZ >= kPTDenoisingRange || abs(tapZ - z) > 0.1f * z)
-            continue;
+        float tapZ;
+        if (packedDirect)
+        {
+            // PackSignal guarantees finite values. Zero rejected weights so all four
+            // taps can be fetched without divergent early exits.
+            tapZ = screenHiZ[source];
+            bool valid = instanceID[source] == instance && tapZ < kPTDenoisingRange && abs(tapZ - z) <= 0.1f * z;
+            w = valid ? w : 0;
+        }
+        else
+        {
+            if (w == 0 || instanceID[source] != instance)
+                continue;
+            tapZ = screenHiZ[source];
+            if (tapZ >= kPTDenoisingRange || abs(tapZ - z) > 0.1f * z)
+                continue;
+            if (matchGlossy && glossy != (ReflectionBlend(RT0[source].a) > 0))
+                continue;
+        }
         float3 tapN = unpackUnitOctahedralSnorm(RT1[source].xy * 2 - 1);
-        float tapRoughness = RT0[source].a;
-        if (matchGlossy && glossy != (ReflectionBlend(tapRoughness) > 0))
-            continue;
         w *= pow(saturate(dot(n, tapN)), 8.0f) / (1 + 64 * abs(tapZ - z) / max(z, EPS));
         diffuse += w * diffuseSignal[tap];
         specular += w * specularSignal[tap];
