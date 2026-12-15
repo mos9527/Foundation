@@ -185,6 +185,7 @@ namespace Editor
                 jobTimer.Pause();
             }
         }
+        probePreview.DrawCapture(*this, &component);
     }
 
     void Workspace::AdvanceReflectionBake()
@@ -298,7 +299,8 @@ namespace Editor
             ImGui::Text("%s    %zu probes, %zu bricks", ProbeBakeMode(*region.field), region.field->probes.size(),
                         region.field->bricks.size());
 
-        ImGui::BeginDisabled(game || still || probeBake.Active() || requestProbeBake || !loads.empty());
+        auto locked = [&] { return game || still || probeBake.Active() || requestProbeBake || !loads.empty(); };
+        ImGui::BeginDisabled(locked());
         auto before = region;
         float3 size = region.grid.upper - region.grid.lower;
         float3 offset = region.grid.axes * (.5f * (region.grid.lower + region.grid.upper)) - scene->nodes[node].origin;
@@ -326,17 +328,21 @@ namespace Editor
             RecordProbeEdit("Edit Probe Volume");
         }
         selectedProbe = size_t(index);
+        constexpr const char* settings = "Bake settings";
+        UI::ButtonRow actions(2, ImGui::CalcTextSize(settings).x);
         ImGui::BeginDisabled(!CanBakeProbes());
-        if (ImGui::Button("Bake"))
+        if (actions.Button("Bake"))
             RequestProbeBake();
         ImGui::EndDisabled();
-        ImGui::SameLine();
-        if (ImGui::Button("Bake settings"))
+        if (actions.Button(settings))
         {
             showProbes = true;
             ImGui::SetWindowCollapsed("Diffuse probes", false);
             ImGui::SetWindowFocus("Diffuse probes");
         }
+        ImGui::EndDisabled();
+        probePreview.DrawField(*this, size_t(index));
+        ImGui::BeginDisabled(locked());
         if (ImGui::Button("Remove component"))
             RemoveProbeVolume(size_t(index));
         ImGui::EndDisabled();

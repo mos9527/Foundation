@@ -783,6 +783,12 @@ RHIBuffer* GPUScene::GetInstanceBuffer() const { return mImpl->mInstanceBuffer.G
 RHIBuffer* GPUScene::GetMaterialBuffer() const { return mImpl->mMaterialBuffer.GetPageTable(); }
 RHIBuffer* GPUScene::GetVolumeBuffer() const { return mImpl->mVolumeBuffer.GetPageTable(); }
 RHIBuffer* GPUScene::GetReflectionProbeBuffer() const { return mImpl->mReflectionProbeBuffer.GetPageTable(); }
+GPUScene::ProbeAtlasInfo GPUScene::GetProbeAtlasInfo(uint32_t volume) const
+{
+    CHECK(volume < GetProbeVolumeCount());
+    return {mLastUpdateResult.probeHash, mLastUpdateResult.probeVolumes.offset + volume,
+            mImpl->mProbeRows[volume].atlasBase, mImpl->mProbeAtlasExtent};
+}
 RHIBuffer* GPUScene::GetLightBuffer() const { return mImpl->mLightBuffer.GetPageTable(); }
 RHIBuffer* GPUScene::GetEmissiveClusterBuffer() const { return mImpl->mEmissiveClusterBuffer.GetPageTable(); }
 RHIBuffer* GPUScene::GetLightBVHNodeBuffer() const { return mImpl->mLightBVHNodeBuffer.GetPageTable(); }

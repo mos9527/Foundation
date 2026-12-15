@@ -1,6 +1,6 @@
 # Rasterizer baked diffuse GI
 
-**Status** — FAPV v9 bakes both brick neighborhoods and [cell visibility](#sampling-and-visibility) into the field. Probes sit at grid vertices, including the volume faces. Rebake earlier fields and recook scenes containing them. The [Inspector texture previews](#inspector-texture-previews) are planned.
+**Status** — FAPV v9 bakes both brick neighborhoods and [cell visibility](#sampling-and-visibility) into the field. Probes sit at grid vertices, including the volume faces. Rebake earlier fields and recook scenes containing them. The Editor can [preview the published lighting and atlas](#inspector-texture-previews).
 
 ## Current implementation
 
@@ -278,10 +278,12 @@ Sample each SH plane once at the resulting coordinates. The centroid preserves t
 
 ## Inspector texture previews
 
-Add collapsible previews to the selected [Probe Volume and Reflection Probe components](../../../Editor/Probes.cpp). Share a small Editor-only 2D render target and the [viewport image registration path](../../../Editor/View.cpp). Schedule a preview only while visible and dirty, after the selected resource is published. Reacquire the resource after replacement, relighting, undo or scene changes. Retire previous images after submitted draws finish. Keep preview state out of the document, bake key and Undo.
+The [Inspector](../../../Editor/ProbePreview.cpp) creates separate 2D targets on demand so a node can show both components at once. The [preview shader](../../../Editor/Shaders/EditorProbePreview.slang) reads the published GPU resources directly. The Editor checks the committed field hash, row, texture handle and preview controls before dispatching for a visible image. The controls are local to the Editor and stay out of the document, bake key and Undo. [User guide](../../../Editor/Manual/Nodes.md#inspect-baked-diffuse-lighting)
 
-- **Texture3D slice.** Select the X, Y or Z axis, slice index, atlas plane and channel. Show the selected volume's tile range in the shared atlas, with optional brick outlines. Present L0 as HDR, signed coefficients around zero with their tile scales, and octant visibility as an unfiltered byte with eight corner bits on hover. Include sky SH where available. Label physical atlas coordinates separately from world positions.
-- **Reflection capture.** Show a [six-face cube cross](REFLECTION_PROBE_PLAN.md#inspector-preview) with mip selection and exposure. The same display can inspect the prefiltered environment.
+- **Irradiance** calls the rasterizer's `SampleVolume` for the selected volume and world-space normal. It includes relighting, receiver bias, visibility and brick transitions. It excludes other volumes, sky fallback and material response. Click a slice to evaluate the nearest base probe's SH over six faces.
+- **SH atlas** isolates the selected volume's tiles in the physical 3D atlas. It decodes the RGB coefficients with their tile scales and exposes the sky visibility coefficients for relightable fields. L0 uses the HDR display curve. Signed values center on gray.
+- **Visibility** displays the number of contributing corners per octant or classified cell. Hover to read the unfiltered byte and its eight corner bits.
+- **Reflection capture** shows a [six-face cube cross](REFLECTION_PROBE_PLAN.md#inspector-preview) with mip selection and exposure. The same display can inspect the prefiltered environment.
 - **Checks.** Verify first and last slices on a nonsymmetric test volume, adjacent volumes, partial tiles and invalid corners. Test rebake, clear, undo and hidden or stale probes. A collapsed Inspector must add no per-frame pass or full-volume readback.
 
 ## Delivery and acceptance

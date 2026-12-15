@@ -42,8 +42,6 @@ namespace Editor
                                             sign};
                 }
             std::sort(std::begin(tips), std::end(tips), [](auto& a, auto& b) { return a.depth < b.depth; });
-            constexpr ImU32 colors[] = {IM_COL32(239, 86, 110, 255), IM_COL32(156, 203, 84, 255),
-                                        IM_COL32(88, 161, 245, 255)};
             constexpr char const* labels[] = {"X", "Y", "Z"};
             float radius = side * .112f;
             AxisTip const* hit = nullptr;
@@ -52,13 +50,13 @@ namespace Editor
                     hit = &tip;
             for (auto const& tip : tips)
             {
-                auto ink = colors[tip.axis];
+                auto ink = UI::AxisColors[tip.axis];
                 if (tip.sign > 0)
                     draw->AddLine(center, tip.point, ink, UI::Pixels(2));
             }
             for (auto const& tip : tips)
             {
-                auto ink = colors[tip.axis];
+                auto ink = UI::AxisColors[tip.axis];
                 draw->AddCircleFilled(tip.point, radius, tip.sign > 0 ? ink : IM_COL32(43, 47, 53, 255));
                 draw->AddCircle(tip.point, radius, &tip == hit ? ImGui::GetColorU32(ImGuiCol_Text) : ink, 0,
                                 UI::Pixels(1.5f));

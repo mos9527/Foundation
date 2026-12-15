@@ -327,6 +327,7 @@ namespace Editor
     public:
         Scene(RHIDevice* device, JobSystem* jobs);
         void Commit();
+        TextureHandle ReflectionTexture(ReflectionProbeSettings const& probe) const;
         uint32_t Required3DBindings() const;
         UniquePtr<GPUScene> gpu;
         Vector<ProbeVolumeHandle> probeHandles{GLOBAL_ALLOC};

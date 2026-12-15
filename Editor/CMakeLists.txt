@@ -25,7 +25,7 @@ target_link_libraries(SceneCooker PRIVATE Foundation_SceneDocument)
 add_executable(Editor WIN32
     Main.cpp Animator.cpp Behaviour.cpp Gameplay.cpp PlayAudio.cpp DocumentEditor.cpp PlaySession.cpp EditorPlay.cpp ScriptPackage.cpp ImmediateUI.cpp TimelineView.cpp TimelineEvaluator.cpp ScriptScene.cpp ScriptUI.cpp AssetLoad.cpp AssetsPanel.cpp View.cpp Workspace.cpp Hierarchy.cpp Timeline.cpp Inspector.cpp Analysis.cpp
     Style.cpp Shading.cpp Console.cpp Diagnostics.cpp Profiler.cpp SceneIcons.cpp LightGizmos.cpp ProbeGizmos.cpp Navigation.cpp RenderImage.cpp Probes.cpp
-    MaterialPresets.cpp Primitives.cpp Progress.cpp
+    MaterialPresets.cpp Primitives.cpp Progress.cpp ProbePreview.cpp
     "${imguizmo_SOURCE_DIR}/ImGuizmo.cpp"
 )
 target_include_directories(Editor PRIVATE "${imguizmo_SOURCE_DIR}")
@@ -46,11 +46,15 @@ add_custom_target(EditorData
 add_dependencies(Editor EditorData)
 target_sources(Editor PRIVATE PlayPhysics.cpp)
 include(slangc_compile)
-foreach(shader IN ITEMS EditorDisplay EditorPickObject EditorLightGizmo EditorProbeGizmo EditorProbeMetrics EditorLightBVH EditorFocusGuide EditorCaptureStill)
+foreach(shader IN ITEMS EditorDisplay EditorPickObject EditorLightGizmo EditorProbeGizmo EditorProbeMetrics EditorProbePreview EditorLightBVH EditorFocusGuide EditorCaptureStill)
     slangc_compile(Shader_${shader} SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/${shader}.slang" OUTPUT_DIR "${SHADER_BUILD_DIR}"
         INCLUDE_DIRS "${FOUNDATION_ROOT_DIR}/Source/Renderer/Shaders")
     add_dependencies(Editor Shader_${shader})
 endforeach()
+slangc_compile(Shader_EditorCapturePreview SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/EditorProbePreview.slang"
+    OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "EditorCapturePreview"
+    INCLUDE_DIRS "${FOUNDATION_ROOT_DIR}/Source/Renderer/Shaders" DEFINES EDITOR_CAPTURE_PREVIEW=1)
+add_dependencies(Editor Shader_EditorCapturePreview)
 slangc_compile(Shader_EditorMatcap SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/EditorDisplay.slang"
     OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "EditorMatcap"
     INCLUDE_DIRS "${FOUNDATION_ROOT_DIR}/Source/Renderer/Shaders" DEFINES EDITOR_MATCAP=1)

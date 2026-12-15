@@ -8,6 +8,7 @@
 #include "Document.hpp"
 #include "HierarchySelection.hpp"
 #include "PlayInput.hpp"
+#include "ProbePreview.hpp"
 #include "SceneIcons.hpp"
 #include "ScriptPackage.hpp"
 #include "View.hpp"
@@ -281,6 +282,7 @@ namespace Editor
         bool DrawProbeGizmos(int index, ImVec2 origin, ImVec2 size, bool hovered);
         void FitProbeGrid();
         ProbeBake probeBake;
+        ProbePreview probePreview;
         bool retainProbeSurfaces{};
         int probeColor{};
         // Attach measurements to the actual bake, never to a reusable region index.

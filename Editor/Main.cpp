@@ -156,6 +156,7 @@ namespace Editor
         LOG(Editor, LogInfo, "Unloading '{}' ({} meshes, {} textures, {} volumes)", scene->name, scene->meshes.size(),
             scene->textureHandles.size(), scene->volumes.size());
         probeBake.Cancel();
+        probePreview.Reset();
         completedTask = nullptr;
         pendingProbes.reset();
         publishedProbes.clear();
@@ -482,6 +483,7 @@ namespace Editor
 
         device->WaitIdle();
         probeBake.Cancel();
+        probePreview.Reset();
         EndImageRender(true);
         pendingSave.reset();
         for (auto& [id, v] : views)

@@ -163,6 +163,14 @@ public:
     // Resolve a portable snapshot with the current committed lighting, suitable for static export.
     bool FreezeProbes(FProbeVolume& volume) const;
     [[nodiscard]] uint32_t GetProbeVolumeCount() const { return mLastUpdateResult.probeVolumes.count; }
+    // Coordinates in the current committed atlas. Reacquire after EndScene, including sky/sun edits.
+    struct ProbeAtlasInfo
+    {
+        uint64_t hash;
+        uint32_t row, firstTile;
+        uint3 extent;
+    };
+    [[nodiscard]] ProbeAtlasInfo GetProbeAtlasInfo(uint32_t volume) const;
     [[nodiscard]] bool ProbeSunUnavailable() const { return mLastUpdateResult.probeSunUnavailable; }
     [[nodiscard]] bool ProbeSunOutOfRange() const { return mLastUpdateResult.probeSunOutOfRange; }
     [[nodiscard]] uint64_t GetBakeSourceKey() const;

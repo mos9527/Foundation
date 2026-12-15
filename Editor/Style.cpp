@@ -116,27 +116,42 @@ namespace Editor::UI
         return clicked;
     }
 
+    ButtonRow::ButtonRow(int count, float minLabelWidth) : columns(count), gap(std::floor(Pixels(2)))
+    {
+        const float available = ImGui::GetContentRegionAvail().x;
+        if (minLabelWidth > 0)
+        {
+            float minimum = minLabelWidth + 2 * ImGui::GetStyle().FramePadding.x;
+            columns = std::clamp(int((available + gap) / (minimum + gap)), 1, count);
+        }
+        step = (available + gap) / columns;
+    }
+
+    bool ButtonRow::Button(const char* label)
+    {
+        if (column)
+            ImGui::SameLine(0, gap);
+        float width = std::floor((column + 1) * step) - std::floor(column * step) - gap;
+        column = (column + 1) % columns;
+        return ImGui::Button(label, {std::max(1.f, width), 0});
+    }
+
     bool ModeButtons(const char* label, int& selected, std::initializer_list<const char*> modes,
                      void (*tooltip)(int))
     {
         ImGui::PushID(label);
         ImGui::BeginGroup();
         ImGui::Text("%s%s", label, selected < 0 ? " (Custom)" : "");
-        const float available = ImGui::GetContentRegionAvail().x, gap = Pixels(2);
         float widest = 0;
         for (const char* mode : modes)
             widest = std::max(widest, ImGui::CalcTextSize(mode).x);
-        widest += 2 * ImGui::GetStyle().FramePadding.x;
-        const int columns = std::clamp(int((available + gap) / (widest + gap)), 1, int(modes.size()));
-        const float width = std::max(1.f, std::floor((available - (columns - 1) * gap) / columns));
+        ButtonRow buttons(int(modes.size()), widest);
         bool changed = false;
         int i = 0;
         for (const char* mode : modes)
         {
-            if (i % columns)
-                ImGui::SameLine(0, gap);
             ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(i == selected ? ImGuiCol_HeaderActive : ImGuiCol_FrameBg));
-            if (ImGui::Button(mode, {width, 0}) && i != selected)
+            if (buttons.Button(mode) && i != selected)
             {
                 selected = i;
                 changed = true;

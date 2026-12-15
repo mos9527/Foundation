@@ -1090,6 +1090,12 @@ namespace Editor
              capture->GetWidth() == 2 * capture->GetHeight() && capture->GetNumMips() > 1);
     }
 
+    TextureHandle Scene::ReflectionTexture(ReflectionProbeSettings const& probe) const
+    {
+        auto it = reflectionTextures.find(probe.capture);
+        return it == reflectionTextures.end() ? TextureHandle{} : it->second;
+    }
+
     Vector<GSReflectionProbe> Scene::ReflectionRows()
     {
         Vector<GSReflectionProbe> rows(GLOBAL_ALLOC);

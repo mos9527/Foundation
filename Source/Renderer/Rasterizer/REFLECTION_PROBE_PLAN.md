@@ -2,7 +2,7 @@
 
 The rasterizer uses one static radiance capture per manually placed reflection probe for off-screen glossy indirect light. Optional adaptive probe volume (APV) normalization adjusts its brightness as the sky and designated sun change. [Editor authoring guide](../../../Editor/Manual/Nodes.md#bake-a-reflection-probe)
 
-**Status** — The baker currently stores a 2:1 panorama. The planned [Inspector preview](#inspector-preview) works with that layout. [Native cubemaps and a shared HDRI pipeline](#proposed-cubemap-and-hdri-pipeline) are a separate proposal.
+**Status** — The baker stores a 2:1 panorama. The [Inspector preview](#inspector-preview) displays it as six faces. [Native cubemaps and a shared HDRI pipeline](#proposed-cubemap-and-hdri-pipeline) are a separate proposal.
 
 ## Placement and capture
 
@@ -28,7 +28,7 @@ Use that fallback in both raster paths. Base shading samples the roughness-prefi
 
 ## Inspector preview
 
-In [DrawReflectionProbe](../../../Editor/Probes.cpp), present the selected capture as a labeled 4 × 3 cross. Use the [shared Editor preview target](APV_PLAN.md#inspector-texture-previews). Include a mip slider, exposure in stops, dimensions and format. Mip 0 shows the sharp capture. Higher levels reveal the GGX filter. Keep exposure local to the preview. Show the stored radiance before box projection, blending and APV gain.
+Expand **Capture preview** in the [Reflection Probe component](../../../Editor/Probes.cpp) to see a labeled 4 × 3 cross, mip dimensions and texture format. Mip 0 shows the sharp capture. Higher levels reveal the GGX filter. Exposure in stops affects only the preview. The cross shows stored radiance before box projection, blending and APV gain.
 
 ```text
        +Y
@@ -36,7 +36,7 @@ In [DrawReflectionProbe](../../../Editor/Probes.cpp), present the selected captu
        -Y
 ```
 
-Map each face texel to a world direction using one face basis shared with baking. With the current panorama, apply [EnvMapDirToUV](../Shaders/IMath.slang) and sample the selected 2D mip. With a native cube, sample by direction. Both paths use the same face orientation. The environment Inspector can reuse the cross for the cached sky. Label an absent, stale or rebuilding capture and refresh on replacement.
+The [Editor shader](../../../Editor/Shaders/EditorProbePreview.slang) maps each face texel to a direction, applies [EnvMapDirToUV](../Shaders/IMath.slang) and samples the selected panorama mip. **Prefiltered sky preview** in the Environment inspector uses the same mapping. The [preview controls](APV_PLAN.md#inspector-texture-previews) report missing, moved or baking captures and refresh when the replacement is published.
 
 ## Proposed cubemap and HDRI pipeline
 

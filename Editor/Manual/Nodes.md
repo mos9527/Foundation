@@ -58,6 +58,7 @@ Select a node and open **Properties → Object → Components → Add Component*
 | Lua Behaviour | The node that owns one script instance | Multiple attachments can use the same source and keep independent fields |
 | Timeline | A node that should own a sequence clock | Several players can share a sequence and use different bindings |
 | Reflection Probe | A room or another area with distinctive reflections | Fit the box to the walls and place the capture origin in free space. One probe can serve the room without an irradiance volume. |
+| Probe Volume | An area that needs baked diffuse lighting | Bake again after moving or resizing the volume. |
 | Animator | The root responsible for a character's motion | A rig can drive several skinned meshes |
 | Armature | A skinned mesh node | The selected root must provide a compatible joint hierarchy |
 
@@ -69,4 +70,14 @@ Choose **Reflection Probe** in the hierarchy's add menu, or attach the component
 
 Pause playback and choose **Bake reflection** in the Object inspector. The bake uses the current lighting and static contributors. The default is 1,024 samples per texel. Lower it for placement previews or raise it for a polished surface in a dim interior. Save the document to keep the capture. Moving the capture origin requires a rebake. You can resize the box and adjust its blend distance after baking.
 
+Expand **Capture preview** to see all six directions before box projection, blending and APV normalization. **GGX mip** starts at the sharp capture. Increase it to inspect progressively rougher reflections. With an HDRI active, **Environment → Environment light → Prefiltered sky preview** shows the same controls for the sky. **Exposure** changes only the preview.
+
 **APV normalization** defaults to **Attenuate only**, which can darken the capture where an irradiance volume finds less light. **Time of day** also permits brightening up to 4×. Select **Off** for a fixed emissive or when you want the original brightness. The position of captured sun patches stays fixed as lighting changes.
+
+## Inspect baked diffuse lighting
+
+Select a baked **Probe Volume** in the hierarchy and expand **Baked irradiance preview** in the Object inspector. Choose a **View**, select **X**, **Y** or **Z** as the slice axis and drag **Slice** to move through the data.
+
+- **Irradiance** shows this volume's diffuse lighting before material color. Use the six signed axis buttons to choose a world-space surface normal. Click a point to see the nearest base probe's world position and directional lighting. A red marker identifies an invalid probe.
+- **SH atlas** shows physical texture coordinates. Choose a spherical harmonic coefficient and color channel. Mid-gray represents zero for signed coefficients. Hover to identify a tile, brick and probe. Areas outside this volume's tiles are transparent.
+- **Visibility** shows how many of the eight corners can contribute. Select the base grid or a brick and hover to read the mask. Bit 0 is the low X, Y, Z corner. Adding 1, 2 or 4 selects high X, Y or Z respectively.

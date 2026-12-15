@@ -1142,7 +1142,8 @@ namespace Editor
 
         void EnvironmentProperties(Workspace& w, Sections& sections)
         {
-            if (!sections.Show("Environment light", "source solid color tint strength power HDRI map azimuth rotation"))
+            if (!sections.Show("Environment light",
+                               "source solid color tint strength power HDRI map azimuth rotation prefiltered sky preview mip"))
                 return;
             auto& scene = *w.scene;
             bool mapped = scene.environmentMap && scene.useEnvironmentMap;
@@ -1185,6 +1186,7 @@ namespace Editor
                     RequestOpen(w.window, environmentPathEvent);
                 ImGui::EndDisabled();
                 ImGui::SetItemTooltip("%u x %u", scene.environmentMap->GetWidth(), scene.environmentMap->GetHeight());
+                w.probePreview.DrawCapture(w);
             }
         }
 
@@ -1575,7 +1577,8 @@ namespace Editor
                 w.EditValue(Flag("Cast shadows", l.flags, GSLightFlagsBits::UseShadow), "Edit Light", Section::Lights);
             }
             if (w.scene->ProbeIndex(selected) >= 0 &&
-                sections.Show("Probe Volume", "probe volume bake spacing bounds priority blend"))
+                sections.Show("Probe Volume",
+                              "baked irradiance preview spacing bounds priority blend SH atlas visibility"))
                 w.DrawProbeComponent(selected);
             if (sections.Show("Visibility", "visible frame selected align selected to view"))
             {
@@ -1596,7 +1599,7 @@ namespace Editor
             }
             if (sections.Show("Components",
                               "armature root bone animator timeline physics collider rigid body lua behaviour script "
-                              "probe volume"))
+                              "probe volume reflection probe capture preview GGX mip"))
                 w.DrawAttachments(n.documentID);
         }
     } // namespace
