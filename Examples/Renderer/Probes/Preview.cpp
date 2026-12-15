@@ -184,7 +184,11 @@ namespace ProbeExample
             std::fprintf(stderr, "Bounced sun requires one directional light.\n");
         else if (gpu.ProbeSunOutOfRange())
             std::fprintf(stderr, "Sun bounce projected onto the baked arc.\n");
-        RendererConfig cfg{};
+        // Start with the Editor's Basic lighting. Even with --rt, diffuse GI comes only from probes.
+        const bool rt = args["rt"] && !args["no-rt"];
+        RendererConfig cfg{.viewFlags = {}, .rasterDenoise = rt};
+        if (rt)
+            cfg.viewFlags = ViewFlagsBits::EnableRasterRTShadows | ViewFlagsBits::EnableRasterRTScreenReflections;
         const GTAOConfig gtao{};
         const TAAConfig taa{};
         RasterFeature features[2];
@@ -196,10 +200,6 @@ namespace ProbeExample
         args("debug", 0) >> cfg.probeDebug;
         cfg.probeExactVisibility = args["exact"];
         cfg.probeSpecularOcclusion = !args["no-specular-occlusion"];
-        // Keep indirect diffuse lighting probe-only, independently of live shadows and reflections.
-        cfg.viewFlags &= ~to_integer(ViewFlagsBits::EnableRasterRTScreenIndirect);
-        if (args["no-rt"])
-            cfg.viewFlags = {};
         ResourceHandle readback = kInvalidHandle;
         uint64_t previous = SDL_GetTicksNS();
         while (true)

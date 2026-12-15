@@ -7,13 +7,13 @@ Start in [Probes.cpp](Renderer/Probes.cpp) for the bake or load decision, option
 Build the `ExampleRenderer_Probes` target. From the executable directory, run these commands to bake the two rooms and load the saved lighting in a separate process.
 
 ```powershell
-.\ExampleRenderer_Probes.exe --save=rooms.fapv --samples=4096 --capture=baked.png --no-rt
-.\ExampleRenderer_Probes.exe --load=rooms.fapv --capture=loaded.png --no-rt
+.\ExampleRenderer_Probes.exe --save=rooms.fapv --samples=4096 --capture=baked.png
+.\ExampleRenderer_Probes.exe --load=rooms.fapv --capture=loaded.png
 ```
 
-Omit `--capture` to open the interactive view. The moving sphere receives the baked lighting and is excluded from the bake. The default bake uses a 16 × 7 × 10 base grid, one adaptive level and 4,096 paths per probe. **Precompute Radiance Transfer (PRT)** is on by default. It stores sky visibility for specular occlusion and allows sky relighting. Use `--no-prt` for a smaller static diffuse bake. Baking requires inline ray queries. `--no-rt` switches off the raster view’s RT effects. An explicit `--exact` still requests ray queries for diagnostics.
+Omit `--capture` to open the interactive view. The moving sphere receives the baked lighting and is excluded from the bake. The default bake uses a 16 × 7 × 10 base grid, one adaptive level and 4,096 paths per probe. **Precompute Radiance Transfer (PRT)** is on by default. It stores sky visibility for specular occlusion and allows sky relighting. Use `--no-prt` for a smaller static diffuse bake. Baking requires inline ray queries.
 
-The example uses probes alone for indirect diffuse lighting. SSGI stays off. **Lit** keeps direct lights and reflections, while **Bake Only** isolates the baked diffuse contribution with material color.
+The preview defaults to the Editor’s **Basic** lighting preset. **Lit** keeps unshadowed direct lights and environment reflections. **Bake Only** isolates the baked diffuse contribution with material color. Use `--rt` to enable ray-traced shadows, screen-space reflections and NRD RELAX where available. `--no-rt` takes precedence. Both modes use probes alone for indirect diffuse lighting, so SSGI stays off. The `--exact` visibility diagnostic works independently.
 
 The interactive HUD shows FPS, field size, bake or load time and placement statistics. Click a view name to change diagnostics or **Visibility** to compare baked visibility with live ray queries when available. Drag **Sphere X** to position and pause the receiver. Press **Space** to resume or pause motion and **H** to hide or restore the HUD. Relightable fields expose sky intensity and, with a baked arc and `--sun`, sun angle. Captures omit the HUD.
 

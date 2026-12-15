@@ -159,7 +159,7 @@ Windows x64 Release on the same Radeon RX 9070 XT. `Foundation_RenderCore`, `Fou
 $env:VK_LAYER_VALIDATE_SYNC = '1'
 foreach ($width in 1920, 2560, 3200, 3360, 3456, 3840) {
     foreach ($mode in 'independent', 'zero', 'auto') {
-        .\ExampleRenderer_Probes.exe "--width=$width" --frames=5 "--memory=$mode" "--capture=probes-$width-$mode.png"
+        .\ExampleRenderer_Probes.exe --rt "--width=$width" --frames=5 "--memory=$mode" "--capture=probes-$width-$mode.png"
     }
 }
 ```
@@ -191,7 +191,7 @@ Windows x64 Release, Radeon RX 9070 XT, Vulkan synchronization validation enable
 ```powershell
 $env:VK_LAYER_VALIDATE_SYNC = '1'
 foreach ($width in 1920, 2560, 3840) {
-    $common = @("--width=$width", "--frames=8", "--gtao", "--taa")
+    $common = @("--width=$width", "--frames=8", "--rt", "--gtao", "--taa")
     .\ExampleRenderer_Probes.exe @common --memory=independent "--capture=independent-$width.png"
     .\ExampleRenderer_Probes.exe @common --exclusive-history "--capture=p5-$width.png"
     .\ExampleRenderer_Probes.exe @common "--capture=p6-$width.png"
