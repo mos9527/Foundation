@@ -80,7 +80,7 @@ struct ProbeBakeSettings
     float absoluteTrainingTolerance{DefaultAbsoluteTrainingTolerance}; // Zero uses relative error alone.
     uint32_t bounces{4};
     uint32_t seed{};
-    uint32_t batchSize{64};
+    uint32_t batchSize{64}; // Paths per workgroup. Several dispatches can share one submission.
     // One entry per committed instance. Empty selects static mesh geometry.
     Span<const uint32_t> contributors{};
     bool visibility{}, adaptive{}, adaptiveSampling{}, filter{};
@@ -95,7 +95,7 @@ struct ProbeBakeSettings
 };
 
 // Advance between scene commits, on the render thread. Each step finishes one bounded
-// batch before returning, so cancellation and scene replacement never leave borrowed GPU work.
+// submission before returning, so cancellation and scene replacement never leave borrowed GPU work.
 class ProbeBake
 {
 public:

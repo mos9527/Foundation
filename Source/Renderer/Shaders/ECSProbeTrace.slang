@@ -1,4 +1,4 @@
-// Camera-independent Lambertian path tracer. Only the active batch is reduced here.
+// Camera-independent Lambertian path tracer with chunk-local lighting accumulation.
 #include "IPathTracing.slang"
 import IScreenSpace;
 import ITransmission;
@@ -14,6 +14,7 @@ static const uint ProbeSurveyMode = 7;
 static const uint ProbePlacementMode = 8;
 static const uint ProbeReflectionMode = 9;
 static const uint ProbeCellsMode = 10;
+static const uint ProbePilotMode = 11;
 #include "ProbeSurface.h"
 
 struct ProbeBatch
@@ -28,12 +29,17 @@ struct ProbeBatch
     float invCellSize;
     uint lightBVH, debug, origins, perProbe;
     uint skyLips, emissiveReceivers;
+    uint taskBase, roundIndex, minSamples;
+    float targetRSE;
+    uint legacyStop, queueBase, queueStride;
 };
 [[vk::push_constant]] ProbeBatch batch;
 StructuredBuffer<uint> contributors;
 struct ProbeTask { float3 position; uint id; uint first, count, origins, placementScale; };
 StructuredBuffer<ProbeTask> tasks;
 RWStructuredBuffer<float4> probeSums;
+RWStructuredBuffer<float4> probeAccum;
+RWStructuredBuffer<uint> gatherQueue;
 
 bool ProbeTraceRay(float3 p, float3 d, float limit, inout PCG rng, out HitPayload hit, bool anyHit = false,
                    float tMin = EPS_TMin)
@@ -467,6 +473,62 @@ groupshared float projection[9][64];
 groupshared uint reused[64];
 groupshared float uncertainty[64];
 
+// Each group owns a stable task index for the duration of this dispatch.
+// Publish DC to lane zero without reading a UAV written by a different lane.
+groupshared float4 cumulativeSH[90];
+groupshared uint retired;
+
+// Welford over complete, independently stratified 64-path blocks. The
+// all-column norm includes visibility, even for transport baked under a black sky.
+float4 GatherStatistics(uint base, uint columns, uint samples)
+{
+    uint blocks = samples / 64;
+    // xyz track the static DC mean and variance. The two w lanes store the
+    // sum of squared deviations and squared norm across all transfer columns.
+    float4 mean = batch.firstSample ? probeAccum[base] : 0;
+    float4 m2 = batch.firstSample ? probeAccum[base+1] : 0;
+    bool whole = samples % 64 == 0;
+    if (whole)
+    {
+        float3 dc = cumulativeSH[0].xyz * (4 * Pi * .28209479f / 64);
+        float3 observation = dc - mean.xyz * float(blocks - 1);
+        float3 delta = observation - mean.xyz;
+        mean.xyz += delta / float(blocks);
+        m2.xyz += delta * (observation - mean.xyz);
+        if (batch.debug || batch.targetRSE > 0)
+        {
+            m2.w = 0;
+            for (uint c = 0; c < columns; ++c)
+            {
+                uint addr = base + 2 + c;
+                float4 avg = blocks == 1 ? 0 : probeAccum[addr];
+                float4 diff = cumulativeSH[c * 9] - avg * float(blocks);
+                avg += diff / float(blocks);
+                probeAccum[addr] = avg;
+                mean.w += dot(diff, diff) * (blocks - 1) / blocks;
+                m2.w += dot(avg, avg);
+            }
+        }
+    }
+    probeAccum[base] = mean;
+    probeAccum[base+1] = m2;
+    float rse = -1, noise = 0;
+    float divisor = float(blocks * (blocks - 1));
+    if (blocks > 1)
+    {
+        if (m2.w > 0)
+        {
+            float error = sqrt(mean.w / (m2.w * divisor));
+            if (isfinite(error)) rse = error;
+        }
+        noise = length(sqrt(max(m2.xyz, 0) / divisor)) / (length(mean.xyz) + .001f);
+    }
+    float3 tolerance = .025f * abs(mean.xyz) + .001f;
+    bool converged = batch.legacyStop && all(m2.xyz <= tolerance * tolerance * divisor);
+    bool target = batch.targetRSE > 0 && samples >= batch.minSamples && rse >= 0 && rse <= batch.targetRSE;
+    return float4(rse, noise, whole && blocks >= 16 && (converged || target) ? 1 : 0, 0);
+}
+
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
@@ -550,7 +612,10 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
                                    RelativeError(addr, energy), asfloat(surfaceCache[MomentIndex(addr)+1+2*batch.perProbe]));
         return;
     }
-    ProbeTask task = tasks[group.x];
+    uint taskIndex = group.x;
+    if (batch.queueStride && batch.firstSample)
+        taskIndex = gatherQueue[batch.queueBase + (batch.roundIndex & 1) * batch.queueStride + group.x];
+    ProbeTask task = tasks[batch.taskBase + taskIndex];
     uint id = task.id;
     if (batch.mode == ProbeReflectionMode) // One workgroup per panorama texel.
     {
@@ -572,7 +637,12 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         {
             float3 sum = 0;
             for (uint k = 0; k < batch.batchSize; ++k) sum += responses[0][k].rgb;
-            probeSums[group.x] = float4(sum, float(batch.batchSize));
+            float4 value = float4(sum, float(batch.batchSize)) / float(batch.totalSamples);
+            if (batch.firstSample) value += probeAccum[group.x];
+            if (batch.firstSample + batch.batchSize == batch.totalSamples)
+                probeSums[group.x] = value;
+            else
+                probeAccum[group.x] = value;
         }
         return;
     }
@@ -646,7 +716,7 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         if (refining)
         {
             entry = id * CacheStride();
-            InterlockedAdd(surfaceCache[entry+1], 1u);
+            if (!lane) InterlockedAdd(surfaceCache[entry+1], task.count);
         }
         float energy = 0;
         float3 moment = 0;
@@ -661,7 +731,12 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
                 uint a = entry + 2 + col * 3;
                 if (training)
                 {
-                    [unroll] for (uint c = 0; c < 3; ++c) AccumulateValue(a+c, v[c]);
+                    // Every active lane in a refinement group targets the same cell.
+                    // Combine before contending for the same FP32 CAS, including short tails.
+                    float3 contribution = v;
+                    if (refining) contribution = WaveActiveSum(v);
+                    if (!refining || WaveIsFirstLane())
+                        [unroll] for (uint c = 0; c < 3; ++c) AccumulateValue(a+c, contribution[c]);
                     if (StatsCount()) moment += v*v;
                 }
                 else
@@ -678,11 +753,15 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         {
             if (training)
             {
-                if (batch.perProbe)
+                if (refining) moment = WaveActiveSum(moment);
+                if (!refining || WaveIsFirstLane())
                 {
-                    [unroll] for (uint c = 0; c < 3; ++c) AccumulateValue(MomentIndex(entry)+c, moment[c]);
+                    if (batch.perProbe)
+                    {
+                        [unroll] for (uint c = 0; c < 3; ++c) AccumulateValue(MomentIndex(entry)+c, moment[c]);
+                    }
+                    else AccumulateValue(MomentIndex(entry), moment.x + moment.y + moment.z);
                 }
-                else AccumulateValue(MomentIndex(entry), moment.x + moment.y + moment.z);
             }
             else
             {
@@ -696,26 +775,66 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     GroupMemoryBarrierWithGroupSync();
     // Each column holds nine RGB coefficients. Visibility uses the fourth component of column zero.
     uint columns = ColumnCount();
-    if (batch.mode == ProbeGatherMode && lane == 0)
-    {
-        uint hits = 0;
-        float errorSum = 0, measured = 0;
-        for (uint i = 0; i < batch.batchSize; ++i)
-        {
-            hits += reused[i];
-            if (uncertainty[i] >= 0)
-            {
-                errorSum += uncertainty[i];
-                measured++;
-            }
-        }
-        probeSums[group.x * batch.stride + 9 * columns] = float4(float(hits), errorSum, measured, 0);
-    }
+    // [9 SH per column][cache metrics][mean, m2][one DC mean per column].
+    uint base = taskIndex * (10 * columns + 3);
+    uint stats = base + 9 * columns;
+    uint outputBase = taskIndex * batch.stride;
     for (uint k = lane; k < 9 * columns; k += 64)
     {
         float4 sum = 0;
         for (uint i = 0; i < batch.batchSize; ++i)
             sum += responses[k/9][i] * projection[k%9][i];
-        probeSums[group.x * batch.stride + k] = sum;
+        if (batch.mode == ProbePilotMode)
+            probeSums[outputBase + k] = sum;
+        else
+        {
+            if (batch.firstSample) sum += probeAccum[base+k];
+            probeAccum[base+k] = sum;
+            cumulativeSH[k] = sum;
+        }
     }
+    if (batch.mode == ProbePilotMode) return;
+    GroupMemoryBarrierWithGroupSync();
+    if (lane == 0)
+    {
+        uint samples = batch.firstSample + batch.batchSize;
+        float4 metrics = batch.firstSample ? probeAccum[stats] : 0;
+        if (batch.mode == ProbeGatherMode)
+        {
+            float3 block = 0;
+            for (uint i = 0; i < batch.batchSize; ++i)
+            {
+                block.x += reused[i];
+                if (uncertainty[i] >= 0)
+                {
+                    block.y += uncertainty[i];
+                    block.z += 1;
+                }
+            }
+            metrics.xyz += block;
+        }
+        metrics.w = samples;
+        float4 result = GatherStatistics(stats+1, columns, samples);
+        retired = samples == batch.totalSamples || result.z > 0;
+        if (retired)
+        {
+            probeSums[outputBase + 9 * columns] = metrics;
+            probeSums[outputBase + 9 * columns + 1] = result;
+        }
+        else
+        {
+            probeAccum[stats] = metrics;
+            if (batch.queueStride)
+            {
+                // Each counter doubles as the next DispatchIndirect group count.
+                uint slot;
+                InterlockedAdd(gatherQueue[3 * batch.roundIndex], 1u, slot);
+                gatherQueue[batch.queueBase + ((batch.roundIndex + 1) & 1) * batch.queueStride + slot] = taskIndex;
+            }
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (retired)
+        for (uint k = lane; k < 9 * columns; k += 64)
+            probeSums[outputBase + k] = cumulativeSH[k];
 }

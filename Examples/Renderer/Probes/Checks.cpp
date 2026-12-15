@@ -2225,6 +2225,18 @@ namespace ProbeExample
                 for (int k = 0; k < 9; ++k)
                     CHECK(fixed.transfer[i].sky[k] == gathered.transfer[i].sky[k]);
         }
+        // The static stop must still wait for sixteen whole blocks even on a constant sky.
+        {
+            auto legacy = settings;
+            legacy.adaptiveSampling = legacy.collectDebug = true;
+            legacy.samples = 1537;
+            FProbeVolume field;
+            FProbeDebug debug;
+            CHECK(BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, legacy, field, error, &debug));
+            CHECK(debug.tracedPaths == 8 * 1024);
+            for (const auto& p : debug.probes)
+                CHECK(p.samples == 1024);
+        }
         // Bake transport in the dark. The same field must reproduce a changing white sky.
         commit(false, 0);
         settings.precomputeRadianceTransfer = true;
@@ -2517,6 +2529,39 @@ namespace ProbeExample
         CHECK(debug.gatherTotal == b.probes.size() && !debug.gatherConverged && debug.gatherLimited == debug.gatherTotal);
         for (const auto& p : debug.probes)
             CHECK(p.samples == 1153 && p.gatherError < 0);
+        // Alternate probes inside the black box with probes in open sky. The
+        // survivors cross a submission boundary after compaction, then the final
+        // partial chunk reuses all scratch. Compare stable IDs with a fixed run.
+        {
+            auto mixed = darkGather;
+            mixed.grid = {{0, -.2f, -.2f}, {1.2f, .2f, .2f}, {2, 33, 32}};
+            mixed.samples = 1025;
+            mixed.batchSize = 37;
+            mixed.targetGatherRSE = .25f;
+            mixed.maxGatherSamples = 1665;
+            FProbeVolume adaptiveField, reference;
+            CHECK(job.Begin(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, mixed, error));
+            uint32_t steps = 0;
+            while (!job.Complete())
+            {
+                float progress = job.Progress();
+                CHECK(job.Advance(gpu, error) && job.Progress() >= progress && job.Progress() <= 1);
+                ++steps;
+            }
+            CHECK(job.Finish(adaptiveField, error, &debug));
+            uint32_t half = mixed.grid.Size() / 2;
+            CHECK(steps < 32 && debug.gatherConverged == half && debug.gatherLimited == half);
+            CHECK(debug.tracedPaths == uint64_t(half) * (1088 + mixed.maxGatherSamples));
+            mixed.adaptiveSampling = false;
+            mixed.targetGatherRSE = 0;
+            mixed.samples = 1088;
+            CHECK(BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, mixed, reference, error));
+            for (uint32_t i = 0; i < mixed.grid.Size(); ++i)
+            {
+                CHECK(debug.probes[i].samples == (i % 2 ? 1088 : mixed.maxGatherSamples));
+                CHECK(!std::memcmp(&adaptiveField.probes[i], &reference.probes[i], sizeof(FProbeSH)));
+            }
+        }
         target = shortBake;
         target.absoluteTrainingTolerance = 0.f;
         target.requiredConvergence = 99;
