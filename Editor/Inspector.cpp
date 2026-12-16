@@ -78,17 +78,17 @@ namespace Editor
             // A zero resolution disables that effect. SSR and SSGI share their trace grid.
             uint32_t shadows{}, ssr{}, ssgi{}, localPeriod{}, diffuseSamples{};
             bool gtao{true}, fsr{FOUNDATION_WITH_FSR != 0}, denoise{FOUNDATION_WITH_NRD != 0};
-            bool hardShadows{}, bilinearUpsampling{};
+            bool hardShadows{};
             bool operator==(Quality const&) const = default;
         };
-        struct Preset { const char* name; Quality quality; };
+        struct Preset { const char* name; Quality quality; bool bilinearUpsampling{}; };
         static constexpr Preset presets[] = {
             {"Basic",    {.gtao = false, .fsr = false, .denoise = false}},
             // Sample every shadow texel so the rotating checkerboard is never exposed without RELAX.
-            {"Low",      {.shadows = 25, .localPeriod = 1, .gtao = false, .denoise = false,
-                          .hardShadows = true, .bilinearUpsampling = true}},
-            {"Balanced", { 25,  50,   0, 2, 0}},
-            {"High",     { 25,  50,  50, 2, 2}},
+            {"Low",      {.shadows = 100, .localPeriod = 1, .gtao = false, .denoise = false,
+                          .hardShadows = true}, true},
+            {"Balanced", { 50,  50,   0, 2, 0}},
+            {"High",     { 50,  50,  50, 2, 2}},
             {"Extreme",  { 50,  50,  50, 2, 2}},
             {"Ultra",    {100, 100, 100, 0, 8}},
         };
@@ -102,12 +102,17 @@ namespace Editor
                        view.enableGTAO, view.enableFSR, FOUNDATION_WITH_NRD && (rt || ssr || ssgi) && cfg.rasterDenoise,
                        rt && (cfg.viewFlags & ForceRasterHardShadows)};
         const auto scale = std::max({active.shadows, active.ssr, active.ssgi});
-        active.bilinearUpsampling = scale > 0 && scale < 100 && cfg.rasterBilinearUpsampling;
+        const bool upsampling = scale > 0 && scale < 100;
         const Preset* current = nullptr;
         if (!cfg.probeExactVisibility && (!ssr || cfg.rasterReflectionStrength > 0) &&
             (!ssgi || cfg.rasterIndirectStrength > 0))
             for (auto const& preset : presets)
-                if (active == preset.quality) current = &preset;
+                if (active == preset.quality && (!upsampling || cfg.rasterBilinearUpsampling == preset.bilinearUpsampling))
+                {
+                    // High and Extreme share settings. Prefer the user's choice, defaulting to Extreme.
+                    current = &preset;
+                    if (view.lastLightingPreset == preset.name) break;
+                }
         UI::Property("Lighting Quality");
         if (ImGui::BeginCombo("##lightingQuality", current ? current->name : "Custom"))
         {
@@ -117,9 +122,11 @@ namespace Editor
                 if (ImGui::Selectable(preset.name, selected) && !selected)
                 {
                     auto const& q = preset.quality;
+                    view.lastLightingPreset = preset.name;
+                    if (current && current->quality == q) continue;
                     cfg.viewFlags &= ~(kRasterRTFeatures | ForceRasterHardShadows);
                     cfg.probeExactVisibility = false;
-                    cfg.rasterBilinearUpsampling = q.bilinearUpsampling;
+                    cfg.rasterBilinearUpsampling = preset.bilinearUpsampling;
                     view.enableGTAO = q.gtao;
                     view.enableFSR = q.fsr;
                     if (q.shadows || q.ssr || q.ssgi)
