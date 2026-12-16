@@ -185,6 +185,32 @@ namespace ProbeExample
         v.cellVisibility[3] = {255, 255, 255, 255, 0, 0, 0, 0};
         check(float3(4 * .28209479f));
 
+        // A floor beside a wall can have an empty footprint on one side of a
+        // cell face. Only the shared X layer is dim. Both far layers are bright.
+        v = {};
+        v.grid = {{-.9f, -.5f, 0}, {1.1f, .5f, 1}, {3, 2, 2}};
+        v.cells.resize(2, ~0u);
+        v.validity = {0xfffu};
+        v.probes.resize(12);
+        for (uint32_t i = 0; i < 12; ++i)
+            std::fill_n(v.probes[i].rgb, 3, packHalf1x16(i % 3 == 1 ? 1.f : 8.f));
+        v.cellVisibility.resize(2);
+        v.cellVisibility[1].fill(255);
+        check(float3(.28209479f));
+        v.cellVisibility[1].fill(0xaa); // Neighbor sees only its far face.
+        check(float3(0));
+        v.cellVisibility[1].fill(255);
+        v.cellVisibility[0].fill(0x55); // Never replace a nonempty local mask.
+        check(float3(8 * .28209479f));
+        v.grid.lower.x = -1.1f;
+        v.grid.upper.x = .9f;
+        v.cellVisibility[0].fill(255);
+        v.cellVisibility[1].fill(0);
+        check(float3(.28209479f)); // Same shared probes going the other way.
+        v.grid.lower.x = -1.5f;
+        v.grid.upper.x = .5f;
+        check(float3(0)); // Too far from the face.
+
         // Cross from child 4 into child 13. If it is missing, use the parent.
         v = {};
         v.grid = {{-1.5f, -1.5f, -2.34f}, {1.5f, 1.5f, 6.66f}, {2, 2, 2}};

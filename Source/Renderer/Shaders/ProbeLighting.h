@@ -221,6 +221,52 @@ uint BrickAt(GSProbeVolume v, uint3 dims, uint3 p, bool nested)
     return brick;
 }
 
+#ifndef PROBE_EXACT
+// Along a wall the nearest octant center can be inside the blocker even
+// though the receiver lies in the open strip between it and the cell face.
+// Only borrow visibility for probes shared with the cell across that face.
+uint SharedFaceMask(GSProbeVolume v, uint3 dims, uint3 current, uint scale, uint3 octant,
+                    float3 f, float3 halfStep, float cutoff)
+{
+    // Search only the outer quarter where filtering clamps to a single
+    // center on this axis. The reflected center is one half-step away.
+    float nearest = .25;
+    float center = dot(float3(octant), halfStep);
+    uint result = 0;
+    [loop] for (uint axis = 0; axis < 3; ++axis)
+    {
+        bool high = octant[axis] != 0;
+        float distance = high ? 1 - f[axis] : f[axis];
+        if (distance >= nearest) continue;
+        int direction = high ? 1 : -1;
+        if (center + direction * halfStep[axis] < cutoff) continue;
+        uint3 neighbor = current;
+        neighbor[axis] += direction;
+        if (neighbor[axis] >= dims[axis] * scale) continue;
+        uint brick = ~0u;
+        if (scale != 1)
+        {
+            brick = BrickAt(v, dims, neighbor / 3, scale == 9);
+            if (brick == ~0u) continue;
+        }
+        uint index = v.visibility + 2 * ProbeCellIndex(dims, neighbor, brick, neighbor % 3);
+        uint3 tap = octant;
+        tap[axis] ^= 1u;
+        uint mask = MaskByte(uint2(Word(index), Word(index + 1)), tap);
+        // Mirror only the touching face into this cell's corner numbering.
+        uint shift = 1u << axis;
+        uint lowFace = uint3(0x55, 0x33, 0x0f)[axis];
+        uint shared = high ? (mask & lowFace) << shift : (mask >> shift) & lowFace;
+        if (shared)
+        {
+            nearest = distance;
+            result = shared;
+        }
+    }
+    return result;
+}
+#endif
+
 // A baked ray starts at the octant center, which can be behind the receiver
 // even after bias. Step toward the front along the most effective grid axis.
 int3 ForwardOctant(uint3 cell, uint3 bounds, uint3 octant, float3 projection, float behind)
@@ -261,9 +307,9 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
     float3 halfStep = .5 * plane.xyz;
     float cutoff = dot(f - .25, plane.xyz) - plane.w * scale;
     float behind = cutoff - dot(float3(octant), halfStep);
+    uint3 current = fine ? cell * scale + 3 * subCell + local : cell;
     if (behind > 1e-5 * scale)
     {
-        uint3 current = fine ? cell * scale + 3 * subCell + local : cell;
         int3 o = ForwardOctant(current, (size-1) * scale, octant, plane.xyz, behind);
         int3 shift = select(o < 0, int3(-1), select(o > 1, int3(1), int3(0)));
         octant = uint3(o - 2 * shift);
@@ -279,6 +325,7 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
                 if (brick == ~0u) return (Field)0;
             }
             local = moved % 3;
+            current = moved;
             // Move the plane into the destination cell before clamping the SH position.
             cutoff -= dot(float3(shift), plane.xyz);
             f = saturate(f - float3(shift));
@@ -297,7 +344,13 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
     {
         // Forward correction may have crossed into a different cell or brick.
         cellIndex = ProbeCellIndex(size - 1, cell, brick, local);
-        visibility = FilterProbeMasks(volume.visibility + 2 * cellIndex, octant, f, halfStep, cutoff - 1e-5 * scale, mask);
+        cutoff -= 1e-5 * scale;
+        visibility = FilterProbeMasks(volume.visibility + 2 * cellIndex, octant, f, halfStep, cutoff, mask);
+        if (!mask)
+        {
+            mask = SharedFaceMask(volume, size - 1, current, scale, octant, f, halfStep, cutoff);
+            visibility = UnpackProbeMask(mask);
+        }
     }
     else
     {
