@@ -169,6 +169,15 @@ namespace Asset
             if ((!normals.empty() && normals.size() != 3 * n) || (!tangents.empty() && tangents.size() != 4 * n) ||
                 (!uv.empty() && uv.size() != 2 * n))
                 return false;
+            if (auto lm = cgltf_find_accessor(&p, cgltf_attribute_type_texcoord, 1))
+            {
+                auto coords = Values(lm);
+                if (coords.size() != n * 2)
+                    return false;
+                m.lightmapUV.resize(n);
+                for (size_t i = 0; i < n; ++i)
+                    m.lightmapUV[i] = glm::make_vec2(&coords[2 * i]);
+            }
             m.vertices.resize(n);
             for (size_t i = 0; i < n; i++)
             {

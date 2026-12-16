@@ -1,0 +1,163 @@
+#include "Lightmap.hpp"
+#include <Core/UUID.hpp>
+#include <Math/Quantize.hpp>
+#include <filesystem>
+#include <fstream>
+#include <glm/gtc/packing.hpp>
+
+namespace
+{
+    struct Header
+    {
+        uint32_t magic, version, size, bindings, samples, bounces, indirect, reserved;
+        uint64_t sourceHash, checksum;
+    };
+    constexpr uint32_t Magic = 0x314d4c46; // FLM1
+    static_assert(sizeof(Header) == 48 && sizeof(FLightmapBinding) == 24 && sizeof(FLightmapTexel) == 28);
+    static_assert(std::endian::native == std::endian::little);
+    uint64_t Checksum(Header const& h, const void* bindings, const void* texels)
+    {
+        auto hash = FNV1a64(&h, offsetof(Header, checksum));
+        hash = FNV1a64CombineBytes(hash, bindings, size_t(h.bindings) * sizeof(FLightmapBinding));
+        return FNV1a64CombineBytes(hash, texels, size_t(h.size) * h.size * sizeof(FLightmapTexel));
+    }
+} // namespace
+
+float3 FLightmapSample::Evaluate(float3 n) const
+{
+    return max(float3(0), .2820947918f * dc + .4886025119f * (y * n.y + z * n.z + x * n.x));
+}
+
+bool FLightmapTexel::Pack(const float4* p)
+{
+    for (int c = 0; c < 3; ++c)
+        if (!(p[0][c] >= 0 && p[0][c] <= 65408))
+            return false;
+    dc = quantizeRGB9E5(float3(p[0]));
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 4; ++j)
+        {
+            float v = p[1 + i][j];
+            if (!(std::abs(v) <= 65504) || (j == 3 && v < 0))
+                return false;
+            bands[i][j] = glm::packHalf1x16(v);
+        }
+    return true;
+}
+
+FLightmapSample FLightmapTexel::Unpack() const
+{
+    auto band = [&](int i)
+    {
+        return float3(glm::unpackHalf1x16(bands[i][0]), glm::unpackHalf1x16(bands[i][1]),
+                      glm::unpackHalf1x16(bands[i][2]));
+    };
+    // Decode the shared exponent directly, including exponent zero.
+    auto rgb = float3(dc & 511u, (dc >> 9) & 511u, (dc >> 18) & 511u) * std::ldexp(1.f, int(dc >> 27) - 24);
+    return {rgb,
+            band(0),
+            band(1),
+            band(2),
+            {glm::unpackHalf1x16(bands[0][3]), glm::unpackHalf1x16(bands[1][3]), glm::unpackHalf1x16(bands[2][3])}};
+}
+
+FLightmapSample FLightmap::Sample(float2 uv) const
+{
+    float2 p = clamp(uv * float(size) - .5f, float2(0), float2(float(size - 1)));
+    FLightmapSample result;
+    for (uint32_t j = 0; j < 2; ++j)
+        for (uint32_t i = 0; i < 2; ++i)
+        {
+            auto u = std::min(uint32_t(p.x) + i, size - 1), v = std::min(uint32_t(p.y) + j, size - 1);
+            auto s = texels[v * size + u].Unpack();
+            float w = (i ? fract(p.x) : 1 - fract(p.x)) * (j ? fract(p.y) : 1 - fract(p.y));
+            result.dc += w * s.dc;
+            result.x += w * s.x;
+            result.y += w * s.y;
+            result.z += w * s.z;
+            result.reference += w * s.reference;
+        }
+    return result;
+}
+
+bool FLightmap::Valid() const
+{
+    if (!size || size > MaxSize || texels.size() != size_t(size) * size || !samples || samples > (1u << 20) ||
+        bounces > 16 || bindings.empty() || bindings.size() > (1u << 20))
+        return false;
+    for (size_t i = 0; i < bindings.size(); ++i)
+    {
+        auto& b = bindings[i];
+        if (i && bindings[i - 1].instance >= b.instance)
+            return false;
+        for (int j = 0; j < 2; ++j)
+            if (!(b.scale[j] > 0 && b.offset[j] >= 0 && b.scale[j] + b.offset[j] <= 1.000001f))
+                return false;
+    }
+    for (auto& t : texels)
+        for (auto& band : t.bands)
+        {
+            if (band[3] > 0x8000)
+                return false;
+            for (auto v : band)
+                if ((v & 0x7c00) == 0x7c00)
+                    return false;
+        }
+    return true;
+}
+
+bool LoadLightmap(const char* path, FLightmap& result)
+{
+    if (!path || !*path)
+        return false;
+    auto file = AssetBytes::Open(path);
+    if (!file || file.size() < sizeof(Header))
+        return false;
+    Header h;
+    std::memcpy(&h, file.data(), sizeof(h));
+    if (h.magic != Magic || h.version != 1 || h.indirect > 1 || h.reserved || !h.size || h.size > FLightmap::MaxSize ||
+        !h.bindings || h.bindings > (1u << 20))
+        return false;
+    size_t offset = sizeof(h) + h.bindings * sizeof(FLightmapBinding);
+    if (file.size() != offset + size_t(h.size) * h.size * sizeof(FLightmapTexel) ||
+        h.checksum != Checksum(h, file.data() + sizeof(h), file.data() + offset))
+        return false;
+    FLightmap map{h.sourceHash, h.size, h.samples, h.bounces, h.indirect != 0};
+    map.bindings.resize(h.bindings);
+    map.texels.resize(size_t(h.size) * h.size);
+    std::memcpy(map.bindings.data(), file.data() + sizeof(h), offset - sizeof(h));
+    std::memcpy(map.texels.data(), file.data() + offset, file.size() - offset);
+    if (!map.Valid())
+        return false;
+    result = std::move(map);
+    return true;
+}
+
+bool SaveLightmap(const char* path, const FLightmap& map)
+{
+    if (!path || !*path || !map.Valid())
+        return false;
+    Header h{Magic,          1, map.size, uint32_t(map.bindings.size()), map.samples, map.bounces, map.indirectOnly, 0,
+             map.sourceHash, 0};
+    h.checksum = Checksum(h, map.bindings.data(), map.texels.data());
+    namespace fs = std::filesystem;
+    auto temp = fs::u8path(path);
+    char uuid[40];
+    temp += ".";
+    temp += FUUID::Generate().Format(uuid, sizeof(uuid));
+    temp += ".tmp";
+    std::ofstream f(temp, std::ios::binary);
+    if (!f)
+        return false;
+    f.write(reinterpret_cast<const char*>(&h), sizeof(h));
+    f.write(reinterpret_cast<const char*>(map.bindings.data()), sizeof(FLightmapBinding) * map.bindings.size());
+    f.write(reinterpret_cast<const char*>(map.texels.data()), sizeof(FLightmapTexel) * map.texels.size());
+    f.close();
+    auto name = temp.u8string();
+    if (f.good() &&
+        !Foundation::Platform::ReplaceFileGeneration({reinterpret_cast<const char*>(name.data()), name.size()}, path))
+        return true;
+    std::error_code ec;
+    fs::remove(temp, ec);
+    return false;
+}

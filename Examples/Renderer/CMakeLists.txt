@@ -12,6 +12,11 @@ target_link_libraries(Example_Renderer PUBLIC Example_Common Foundation_AssetImp
 target_include_directories(Example_Renderer PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
 add_example(ExampleRenderer_Gltf "Gltf.cpp")
+if(NOT ANDROID)
+    include("${FOUNDATION_ROOT_DIR}/ThirdParty/json.cmake")
+    target_sources(ExampleRenderer_Gltf PRIVATE Lightmap.cpp LightmapExport.cpp)
+    target_link_libraries(ExampleRenderer_Gltf PRIVATE ThirdParty_STB nlohmann_json::nlohmann_json)
+endif()
 target_link_libraries(ExampleRenderer_Gltf PRIVATE Example_Renderer)
 add_dependencies(ExampleRenderer_Gltf Foundation_Shaders Shader_PostprocessBasic)
 if(ANDROID)

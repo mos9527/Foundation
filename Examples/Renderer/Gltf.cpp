@@ -6,6 +6,10 @@
 #include <Asset/Importer/Mesh.hpp>
 #include <argh.h>
 #include "Examples.hpp"
+#ifndef __ANDROID__
+#include <filesystem>
+#include "Lightmap.hpp"
+#endif
 
 namespace
 {
@@ -17,7 +21,17 @@ namespace
         Vector<unsigned char> bytes{GLOBAL_ALLOC};
     };
 
-    bool Show(Asset::FImportedScene& scene, SDL_Window* window, ExampleVulkanContext& ctx, int frames)
+    void UpdateWorld(Asset::FImportedScene& scene)
+    {
+        for (int i : scene.order)
+        {
+            auto& n = scene.nodes[i];
+            n.world = (n.parent >= 0 ? scene.nodes[n.parent].world : mat4(1)) * n.rest.Matrix();
+        }
+    }
+
+    bool Show(Asset::FImportedScene& scene, SDL_Window* window, ExampleVulkanContext& ctx, int frames,
+              argh::parser const& args, String& error)
     {
         Vector<Geometry> geometry(scene.meshes.size(), GLOBAL_ALLOC);
         Vector<FSerializedTexture> textures(GLOBAL_ALLOC);
@@ -59,7 +73,7 @@ namespace
         ExampleInputState input;
         while (gpu.Poll(0) == GPUScene::Result::InProgress)
         {
-            if (Examples_PollEvents(window, ctx, input))
+            if (window && Examples_PollEvents(window, ctx, input))
                 return true;
             SDL_Delay(1);
         }
@@ -69,16 +83,13 @@ namespace
         for (auto const& g : geometry)
             if (gpu.Query(g.handle) != GPUScene::Result::Ready)
                 return false;
-        auto tables = gpu.BeginScene(uint32_t(scene.instances.size()), uint32_t(scene.materials.size()), 2);
+        const bool bake = !window;
+        auto tables = gpu.BeginScene(uint32_t(scene.instances.size()), uint32_t(scene.materials.size()),
+                                     bake ? uint32_t(scene.lights.size() + 1) : 2);
         for (size_t i = 0; i < scene.materials.size(); ++i)
         {
             tables.materials[i] = scene.materials[i];
             Asset::RemapTextures(tables.materials[i], [&](uint32_t index) { return handles[index].index; });
-        }
-        for (int i : scene.order)
-        {
-            auto& n = scene.nodes[i];
-            n.world = (n.parent >= 0 ? scene.nodes[n.parent].world : mat4(1)) * n.rest.Matrix();
         }
         auto bounds = FSerializedBounds::Empty();
         for (size_t i = 0; i < scene.instances.size(); ++i)
@@ -99,6 +110,14 @@ namespace
                                  float4(mask & 1 ? box.max.x : box.min.x, mask & 2 ? box.max.y : box.min.y,
                                         mask & 4 ? box.max.z : box.min.z, 1));
         }
+#ifndef __ANDROID__
+        if (bake)
+        {
+            SetLightmapLights(scene, tables.lights);
+            gpu.EndScene(tables);
+            return BakeGltfLightmap(scene, gpu, ctx, args, error);
+        }
+#endif
         tables.lights[0] = {.flags = kGSLightTypeEnvironment, .color = float3(.5f), .power = 1};
         tables.lights[1] = {.flags = kGSLightTypeDirectional,
                             .color = float3(1),
@@ -147,13 +166,72 @@ int main(int argc, char** argv)
 #if !defined(__ANDROID__)
     if (argc < 2)
     {
-        std::fprintf(stderr, "Usage: ExampleRenderer_Gltf model.gltf [--frames=N]\n");
+        std::fprintf(stderr,
+                     "Usage: ExampleRenderer_Gltf model.gltf [--frames=N] [--bake-lightmap=file.flm | "
+                     "--load-lightmap=file.flm] [--export=folder]\n");
         return 1;
     }
 #endif
     argh::parser args(argc, argv);
     int frames = -1;
     args("frames", -1) >> frames;
+#ifndef __ANDROID__
+    const bool bake = args.params().contains("bake-lightmap");
+    const bool load = args.params().contains("load-lightmap");
+    if ((load && bake) || (args.params().contains("export") && !(load || bake)) ||
+        args[{"bake-lightmap", "load-lightmap", "export"}])
+    {
+        std::fprintf(stderr,
+                     "Use --bake-lightmap=file.flm or --load-lightmap=file.flm with optional --export=folder.\n");
+        return 1;
+    }
+    if (load || bake)
+    {
+        namespace fs = std::filesystem;
+        const auto& path = args.params().at(bake ? "bake-lightmap" : "load-lightmap");
+        std::error_code ec;
+        auto input = fs::u8path(argv[1]);
+        auto field = fs::u8path(path);
+        if (path.empty() || fs::equivalent(input, field, ec))
+        {
+            std::fprintf(stderr, "Choose a lightmap file separate from the source scene.\n");
+            return 1;
+        }
+        if (args.params().contains("export"))
+        {
+            auto dir = fs::u8path(args.params().at("export"));
+            for (auto name :
+                 {"Unlit.glb", "Unlit.exr", "Unlit.png", "Direction.exr", "Irradiance.exr", "manifest.json"})
+                if (dir.empty() || fs::equivalent(input, dir / name, ec) || fs::equivalent(field, dir / name, ec) ||
+                    fs::absolute(dir / name).lexically_normal() == fs::absolute(field).lexically_normal())
+                {
+                    std::fprintf(stderr, "Choose an export directory that keeps the input files separate.\n");
+                    return 1;
+                }
+        }
+        Asset::FImportedScene scene;
+        String error;
+        if (!Asset::ImportGltf(argv[1], scene, error) || scene.instances.empty() || scene.environmentMap)
+        {
+            std::fprintf(stderr, "Lightmapping needs a triangle scene with a constant sky. %s\n", error.c_str());
+            return 1;
+        }
+        UpdateWorld(scene);
+        bool ok;
+        if (load)
+            ok = ExportGltfLightmap(scene, path.c_str(), args, error);
+        else
+        {
+            auto ctx = Examples_InitVulkan(nullptr, argc, argv);
+            ok = Show(scene, nullptr, ctx, 0, args, error);
+            Examples_DestroyVulkan(nullptr, ctx);
+        }
+        if (!ok)
+            std::fprintf(stderr, "Lightmap failed. %s\n",
+                         error.empty() ? "Check geometry and GPU uploads." : error.c_str());
+        return ok ? 0 : 1;
+    }
+#endif
     SDL_Window* window =
         SDL_CreateWindow(FOUNDATION_APPLICATION_TITLE("glTF viewer"), 960, 640, Examples_SDLWindowFlagsVulkan);
     CHECK(window);
@@ -163,7 +241,10 @@ int main(int argc, char** argv)
     String error;
     bool ok = Asset::ImportGltf(path.c_str(), scene, error) && !scene.instances.empty();
     if (ok)
-        ok = Show(scene, window, ctx, frames);
+    {
+        UpdateWorld(scene);
+        ok = Show(scene, window, ctx, frames, args, error);
+    }
     else
         std::fprintf(stderr, "Could not load geometry from %s. %s\n", path.c_str(), error.c_str());
     Examples_DestroyVulkan(window, ctx);

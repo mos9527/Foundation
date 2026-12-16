@@ -84,6 +84,7 @@ add_library(Foundation_Rasterizer STATIC
     Rasterizer.cpp
     Rasterizer/GTAO.cpp
     Rasterizer/ProbeBake.cpp
+    Rasterizer/LightmapBake.cpp
     Rasterizer/ProbeLighting.cpp
     Rasterizer/RTScreenLighting.cpp
     Rasterizer/TAA.cpp

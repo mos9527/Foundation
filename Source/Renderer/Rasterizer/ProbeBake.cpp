@@ -1,3 +1,4 @@
+#include "BakeScene.hpp"
 #include "ProbeBake.hpp"
 #include <glm/gtc/packing.hpp>
 
@@ -1349,17 +1350,7 @@ void ProbeBake::BuildGraph(RHIApplicationHandle<RHIDevice> device, PipelineCache
             r->MakePassUncullable(pass);
             r->BindShader(pass, RHIShaderStageBits::Compute, "main",
                           r->GetApplication()->ResolveRelativePathBase("Data/Shaders/ECSProbeTrace.spv"));
-            r->BindBufferUniform(pass, ubo, stage, "globalParams");
-            r->BindAccelerationStructureSRV(pass, gpu.tlas, stage, "TLAS");
-            r->BindBufferStorageRead(pass, gpu.instanceBuffer, stage, "gInstances");
-            r->BindBufferStorageRead(pass, gpu.materialBuffer, stage, "gMaterials");
-            r->BindBufferStorageRead(pass, gpu.lightBuffer, stage, "gLights");
-            r->BindBufferStorageRead(pass, gpu.emissiveClusterBuffer, stage, "gEmissiveClusters");
-            r->BindBufferStorageRead(pass, gpu.lightBVHNodeBuffer, stage, "lightBVHNodes");
-            r->BindBufferStorageRead(pass, gpu.lightBVHLightIndexBuffer, stage, "lightBVHLightIndices");
-            r->BindBufferStorageRead(pass, gpu.lightBVHBitmaskBuffer, stage, "lightBVHBitmasks");
-            r->BindBufferStorageRead(pass, gpu.primitiveBuffer, stage, "gPrimBuffer");
-            r->BindBufferStorageRead(pass, gpu.dynamicPrimitiveBuffer, stage, "gDynamicPrimBuffer");
+            BindBakeScene(r, pass, gpu, ubo);
             r->BindBufferStorageRead(pass, tasks, stage, "tasks");
             r->BindBufferStorageRead(pass, mask, stage, "contributors");
             r->BindBufferUnordered(pass, surfaceCache, stage, "surfaceCache");

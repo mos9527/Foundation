@@ -1,0 +1,91 @@
+# Static SH lightmaps
+
+**First working version.** The [desktop glTF example](../../../Examples/README.md#static-sh-lightmaps) bakes a single static SH atlas, saves it to `.flm` and exports RGB, directional and Unlit assets. The CPU exporter can run in a new process without initializing Vulkan. The Editor document format, runtime rasterizer bindings, automatic unwrap, chart-aware mips, denoising, compression and relighting remain future work.
+
+## Lighting contract
+
+Use world-space **RGB L1 SH** (four RGB coefficients) for static diffuse receivers. Follow the [probe basis](../Shaders/IMath.slang) and [probe lighting convention](../Shaders/ProbeSH.h). Store scene-linear irradiance divided by π, with cosine convolution already applied. Material diffuse reflectance, receiver emission, exposure, tone mapping and screen-space AO stay outside the lighting data.
+
+For unit world-space shading normal `n`, evaluate the first four terms of `SHEvalBasis9` in Foundation order.
+
+```text
+F(n) = 0.28209479 C0 + 0.48860251 (Cy n.y + Cz n.z + Cx n.x)
+diffuse = diffuseReflectance * max(0, F(n))
+```
+
+Also accumulate `Eref`, the cosine-weighted RGB response divided by π at the unperturbed interpolated shading normal `n0`, from the same paths. This gives RGB and directional exports a reference independent of L1 truncation. A narrow emitter can give a different value from `F(n0)`. Measure that error separately from quantization. Use the geometric normal for ray offsets and the surface side test.
+
+Choose and record the lighting policy before tracing.
+
+- **Indirect only** suits a renderer evaluating all direct light live. Exclude unscattered paths to the sky, emitters and analytic lights at the receiver. Preserve their contributions after a diffuse bounce. Provide direct sky visibility separately if the consumer needs it.
+- **Full static diffuse** also includes direct contributions from the selected static sources. Use this for a complete unlit export. The consumer must skip the corresponding realtime contributions.
+
+Record the included sources, sky treatment and receiver policy with the bake. Never add APV and LM estimates of the same paths. Use APV for dynamic or uncovered receivers. Invalidate the field when baked lights, contributors, receiver transforms, UVs or relevant materials change.
+
+## FLM1 layout
+
+[FLM1](../../Resource/Lightmap.cpp) is little-endian. A 48-byte header stores eight 32-bit words (magic, version, square atlas size, binding count, samples, bounces, indirect flag and reserved), a 64-bit source fingerprint and a 64-bit payload checksum including the header prefix. Each 24-byte binding stores an imported instance index, mesh primitive index, UV scale and offset. Imported indices are meaningful only for the matching source and import order. The fingerprint includes geometry, UVs, world transforms, materials, texture data and lighting. The reader validates sizes, hashes, binding order and finite values.
+
+Texels follow the bindings in row-major order, with v=0 first. The four values below are interleaved per texel. The current format stores mip 0 only.
+
+| Plane | Format | Contents | Bytes per texel |
+|---|---|---|---:|
+| 0 | RGB9E5 | Nonnegative RGB DC coefficient `C0` | 4 |
+| 1 | RGBA16F | Signed RGB `Cy`, reference red | 8 |
+| 2 | RGBA16F | Signed RGB `Cz`, reference green | 8 |
+| 3 | RGBA16F | Signed RGB `Cx`, reference blue | 8 |
+
+This uses Foundation's existing [RGB9E5 quantizer](../../Math/Quantize.hpp) for L0. Its unsigned mantissas would clip negative first-order coefficients. The GPU accumulates FP32 values. The CPU checks range, quantizes once and pads the quantized data. Defer any custom shared-exponent encoding until there is a measured error and bandwidth target.
+
+The uncompressed planes cost **28 bytes per texel**, including `Eref` in the three available alpha channels. One 2048² atlas costs 112 MiB at mip 0 and about 149 MiB with a full chain. A 4096² atlas costs 448 MiB at mip 0 and about 597 MiB with mips. These figures exclude metadata and bake scratch. Start testing with a small atlas. Measure actual occupied texels, resident bytes, peak scratch and shader cost before picking shipping settings.
+
+## Export from a completed bake
+
+Emit scene-linear EXRs and a manifest describing atlas bindings, UV channel and origin, axis conversion, lighting policy, color space and units. Preserve the artist's material UVs. Reuse the matching source scene for normals, UV mappings and materials when needed. Reject mismatched geometry or material hashes. A standalone lighting atlas cannot recover receiver albedo or emission.
+
+| Target | Conversion | Required inputs |
+|---|---|---|
+| Native SH | Save `.flm` and provide CPU sampling. | Baked field and receiver bindings |
+| Non-directional | Export `Eref`. Multiply by diffuse reflectance once in the consuming shader. | Baked field |
+| [Unlit](#direct-unlit-export) | Foundation combines the lighting with receiver materials in atlas space. | Full static diffuse bake and matching Foundation scene |
+| Unity-style directional | Export `Eref` plus a dominant direction and rebalancing coefficient. | Baked field and matching `n0` in target space |
+
+### Direct unlit export
+
+Run the conversion in Foundation after baking or from a reloaded `.flm` and its matching scene. No DCC, custom consumer shader or additional path tracing is needed. A complete export requires full static diffuse lighting. For an indirect-only bake, report the missing direct contribution and offer the partial result only as a diagnostic.
+
+1. Rasterize the receiver mesh again in atlas space at the requested **output** resolution. Use `atlasUV = UV1 * scale + offset` per instance. Recover UV0 and the tangent frame from each covered triangle. The first exporter uses bilinear level-zero sampling. A larger output preserves fine material detail even when the SH atlas is coarse. It cannot restore missing lighting detail.
+2. Sample base color, metallic, normal and emission using the [raster material conventions](../Shaders/EPSGBuffer.slang). Use `Eref` for the unperturbed response. To bake normal-map detail, evaluate `max(0, F(nMapped))` at the world-space material normal, matching native SH shading. Select one response per material. Compute `baseColor * (1 - metallic) * response + emission` in linear space. Apply material factors once. Flag predominantly metallic and transmissive surfaces because the flattened image omits view-dependent reflections and refraction.
+3. Dilate the finished color within chart gutters. Export a scene-linear HDR EXR plus atlas bindings first. For an SDR preview, apply the selected exposure and tone curve once and encode sRGB PNG. Record those choices independently of the lighting bake.
+
+**Portable model.** Package the preview with a static GLB using [`KHR_materials_unlit`](https://github.com/KhronosGroup/glTF/tree/main/extensions/2.0/Khronos/KHR_materials_unlit). Put the final atlas coordinates in the exported copy's `TEXCOORD_0`, splitting UV streams for instances with different placements. Bind the corresponding atlas as the base color texture, use a white factor and omit any vertex tint already baked into the image. Preserve source meshes and UVs. Verify in an independent viewer with unlit support.
+
+Test repeated UV0 tiles, mirrored tangent frames, emissive details and two differently lit instances of one mesh. Compare the EXR with the corresponding diffuse-plus-emission reference before exposure, then check that an external viewer's scene lights do not shade the GLB again.
+
+### Unity directional export
+
+For Unity, expand the luminance of the unclamped SH response into `a + dot(b, n)`. Transform the linear term and normal to Unity world axes, including handedness. Start with `d = b / a` for positive, reliable DC. Limit its length below one and fall back to zero for dark or isotropic texels. Use a linear data texture and the [Unity decoder](https://github.com/Unity-Technologies/Graphics/blob/2022.3/staging/Packages/com.unity.render-pipelines.core/ShaderLibrary/EntityLighting.hlsl#L238).
+
+```text
+dir.rgb = quantize(0.5 + 0.5 * d)
+dir.a   = quantize(0.5 + dot(n0, dir.rgb - 0.5))
+decoded = Eref * (0.5 + dot(n, dir.rgb - 0.5)) / max(1e-4, dir.a)
+```
+
+Compute alpha from the RGB values decoded at the export precision. This limits gain error near grazing angles. Reduce directionality if the denominator approaches Unity's floor. The fit reproduces the reference at `n0` before texture filtering and encoding error. A single direction loses independent red, green and blue angular responses. Test opposing colored lights and grazing normals. Validate in Unity with `Mesh.uv2`, `LightmapSettings.lightmaps`, `Renderer.lightmapIndex` and `Renderer.lightmapScaleOffset`. Check the target importer, HDR decode and scene reload. Shadowmask data and mixed-light channel assignment are outside v1.
+
+## Current implementation and validation
+
+[Receiver preparation](../../../Asset/Lightmap.cpp) imports existing UV1, checks range, nonzero UV area and center overlap, and reconstructs position, both normals and UV0. A center hit takes priority over a conservative edge sample. The latter covers narrow chart tips and subpixel bevels. The two-texel dilation assumes adequate authored gutters. It cannot detect every subpixel overlap or repair chart seams.
+
+[The compute shader](../Shaders/ECSLightmap.slang) samples the geometric hemisphere uniformly with stratified elevation. It shares ray queries, light selection, emissive MIS and diffuse bounces with [probe tracing](../Shaders/IBakeLighting.h). It accumulates incident radiance times the SH basis divided by PDF, applies convolution factors 1 and 2/3 and estimates the cosine-weighted reference separately. The [blocking scheduler](LightmapBake.cpp) processes up to 4096 receivers per chunk, with 64 lanes per texel and up to eight dispatches per submission.
+
+[The integration test](../../../Examples/Renderer/TestLightmap.py) checks unit-sky energy, signed lobes, dispatch boundaries, a second-process export, GLB UVs, corruption, stale sources, repeated meshes and missing UV1. Follow-up checks include chart seam error, a black enclosure, full Unity import, HDR decode and quality at equal wall time with optional offline denoising.
+
+## Time of day
+
+The spatial representation and the lighting update policy are independent. With fixed geometry, visibility and materials, diffuse transport is linear in source radiance. Blending linear SH coefficients before clamping gives the response to a crossfade of two lighting inputs. A rotating sun follows a different path. Two baked shadow edges can coexist during a crossfade.
+
+Keep moving direct sunlight and its shadows live. For a later experiment, separate invariant lighting from changing sky and sun bounce. Bake the invariant sources into the LM and resolve only the complementary sources through [APV](APV_PLAN.md). Use explicit source masks, a shared lighting convention and matching dynamic-receiver coverage before combining the fields. Compare against fresh bakes at intermediate sun angles, including a narrow window.
+
+[Horizon Zero Dawn](https://80.lv/articles/horizon-zero-dawn-interview-with-the-team) blended four sun-bounce states in irradiance volumes, separately storing static lighting and sky visibility. [The Division](https://www.gdcvault.com/play/1023273/Global-Illumination-in-Tom-Clancy) used radiance transfer probes for changing lights. Both approaches can light receivers throughout space. Their update costs and approximation errors differ.

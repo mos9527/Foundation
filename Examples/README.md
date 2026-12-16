@@ -18,6 +18,25 @@ To capture a repeatable comparison, run from the executable directory. Captures 
 .\ExampleRenderer_OIT.exe --scene=panes --mode=progressive --frames=256 --capture=panes.png
 ```
 
+## Static SH lightmaps
+
+Build [ExampleRenderer_Gltf](Renderer/Gltf.cpp) for desktop. The headless baker needs Vulkan inline ray tracing. Use a static glTF or GLB with material UVs in `TEXCOORD_0` and a non-overlapping lightmap layout in `TEXCOORD_1`. The examples below run from the executable directory.
+
+```powershell
+.\ExampleRenderer_Gltf.exe scene.glb --bake-lightmap=scene.flm --size=1024 --samples=1024 --bounces=3 --export=preview
+.\ExampleRenderer_Gltf.exe scene.glb --load-lightmap=scene.flm --export=delivery --output-size=2048 --exposure=1
+```
+
+The second command runs on the CPU. It verifies the scene against the saved field, then resolves the materials at the requested resolution. Omit `--export` to check the field alone. Use separate export folders for different bakes. Files with matching output names are replaced.
+
+- Defaults are 512², 256 samples per covered texel and three diffuse bounces. The bake uses glTF lights, emissive triangles and a constant environment. The default sky is linear RGB (0.32, 0.38, 0.45). Use `EXT_foundation_environment` to change it. HDRI, curves and skinned meshes are unsupported.
+- All triangle instances contribute to lighting. Only instances with UV1 receive a lightmap. Supply unique charts within [0,1] with room for two texels of dilation on each side. Overlap checks use texel centers. Add `--grid` to place each receiver into a separate tile when multiple instances share a layout. Automatic UV generation is deferred.
+- `Irradiance.exr` contains linear RGB irradiance divided by π. `Direction.exr` is the companion **linear data** texture with a Unity-style directional fit in glTF world axes. Use [the decoding formula](../Source/Renderer/Rasterizer/LIGHTMAP_PLAN.md#unity-directional-export) and match the consuming normal basis. `manifest.json` gives per-instance scale and offset.
+- Full static bakes also export scene-linear `Unlit.exr`, a tone-mapped sRGB `Unlit.png` and a standalone `Unlit.glb` containing the flattened receivers. Use a viewer that supports `KHR_materials_unlit`. The opaque preview shows diffuse lighting and emission. Metallic surfaces may appear dark. `--exposure` sets the PNG and GLB exposure in stops. `--output-size` changes only the Unlit resolution. Both atlas dimensions are limited to 4096.
+- Use `--indirect-only` when evaluating direct lighting at runtime. This omits the Unlit files. Avoid adding baked contributions again via probes or realtime lighting.
+
+Run the GPU integration test from the repository root with `python Examples/Renderer/TestLightmap.py out/build/x64-Release/bin/ExampleRenderer_Gltf.exe`.
+
 ## Baked diffuse probes
 
 Start in [Probes.cpp](Renderer/Probes.cpp) for the bake or load decision, optional save, and GPUScene upload and publication. The [preview and HUD](Renderer/Probes/Preview.cpp), [room geometry](Renderer/Probes/Rooms.cpp) and [regression checks and profiling](Renderer/Probes/Checks.cpp) live separately.

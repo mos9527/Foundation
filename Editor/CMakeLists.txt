@@ -1,10 +1,5 @@
 include(FetchContent)
-FetchContent_Declare(nlohmann_json
-    GIT_REPOSITORY https://github.com/nlohmann/json.git
-    GIT_TAG v3.11.3
-    GIT_SHALLOW TRUE)
-FetchContent_MakeAvailable(nlohmann_json)
-configure_file("${nlohmann_json_SOURCE_DIR}/LICENSE.MIT" "${DERIVED_DATA_DIR}/Licenses/nlohmann-json.txt" COPYONLY)
+include("${FOUNDATION_ROOT_DIR}/ThirdParty/json.cmake")
 FetchContent_Declare(imguizmo
     GIT_REPOSITORY https://github.com/hrydgard/ImGuizmo
     GIT_TAG 5088891e308f14556c6c961aac1be79e1fc1850f
