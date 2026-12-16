@@ -2192,8 +2192,9 @@ void Renderer::ExecuteFrame()
     }
 }
 
-void Renderer::EndExecute(Span<RHIDeviceQueue* const> waitQueues)
+void Renderer::EndExecute(Span<RHIDeviceQueue* const> waitQueues, Span<RHIDeviceFence* const> waitFences)
 {
+    CHECK(waitFences.empty() || waitFences.size() == waitQueues.size());
     ZoneScoped;
     CHECK_MSG(mState == State::Execute, "Renderer bad state ({}). EndExecute() may only be called once per frame.",
               mState);
@@ -2238,13 +2239,13 @@ void Renderer::EndExecute(Span<RHIDeviceQueue* const> waitQueues)
         }
         for (size_t i = 0; i < mBoundaryStates.size(); ++i)
             *mBoundaryStates[i] = mSetup->boundaries[i].finalState;
-        if (!waitQueues.empty() && tailCount)
+        if (!waitQueues.empty() && (tailCount || !waitFences.empty()))
         {
             const RHIPipelineStage stages[] = {RHIPipelineStageBits::TopOfPipe, RHIPipelineStageBits::TopOfPipe};
             const RHIDeviceQueue::SubmitDesc wait{.timelineWaits = {tails, tailCount},
                                                   .waitsStages = {stages, tailCount}};
-            for (auto* queue : waitQueues)
-                queue->Submit({&wait, 1});
+            for (size_t i = 0; i < waitQueues.size(); ++i)
+                waitQueues[i]->Submit({&wait, 1}, waitFences.empty() ? nullptr : waitFences[i]);
         }
     }
     mCurrentSync = (mCurrentSync + 1) % mFrameSwaps;

@@ -286,7 +286,7 @@ namespace Editor
         } probeDrag;
         bool DrawProbeGizmos(int index, ImVec2 origin, ImVec2 size, bool hovered);
         void FitProbeGrid();
-        ProbeBake probeBake;
+        ProbeBake probeBake{ProbeBake::Execution::Async};
         ProbePreview probePreview;
         bool retainProbeSurfaces{};
         int probeColor{};

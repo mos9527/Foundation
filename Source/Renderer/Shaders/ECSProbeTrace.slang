@@ -31,7 +31,7 @@ struct ProbeBatch
     uint skyLips, emissiveReceivers;
     uint taskBase, roundIndex, minSamples;
     float targetRSE;
-    uint legacyStop, queueBase, queueStride;
+    uint legacyStop, queueBase, queueStride, resultBase;
 };
 [[vk::push_constant]] ProbeBatch batch;
 StructuredBuffer<uint> contributors;
@@ -536,8 +536,8 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     if (batch.mode == ProbeCellsMode)
     {
         uint corner = lane & 7;
-        ProbeTask target = tasks[group.x * 8 + corner];
-        ProbeTask center = tasks[group.x * 8 + (lane >> 3)];
+        ProbeTask target = tasks[batch.taskBase + group.x * 8 + corner];
+        ProbeTask center = tasks[batch.taskBase + group.x * 8 + (lane >> 3)];
         float3 origin = asfloat(uint3(center.first, center.count, center.origins));
         float3 ray = target.position - origin;
         float dist = length(ray);
@@ -571,7 +571,7 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
                 combined |= mask;
                 packed[j / 3] |= mask << (8 * (j % 3));
             }
-            probeSums[group.x] = float4(combined ? countbits(combined ^ common) : 9, float3(packed));
+            probeSums[batch.resultBase + group.x] = float4(combined ? countbits(combined ^ common) : 9, float3(packed));
         }
         return;
     }
@@ -655,7 +655,7 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     if (batch.mode == ProbeGeometryMode || batch.mode == ProbePlacementMode)
     {
         float range = batch.mode == ProbePlacementMode ? batch.halfArc / float(task.placementScale) : 0;
-        uint base = group.x * batch.stride + lane;
+        uint base = batch.resultBase + group.x * batch.stride + lane;
         float4 nearLip, farLip, emissive;
         probeSums[base] = ProbeGeometry(task.position, lane, rng, range, nearLip, farLip, emissive);
         if (batch.mode == ProbePlacementMode)
@@ -708,7 +708,7 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         float3 fixedLight = TraceDiffusePath(origin, d, rng, sunDir, initialNormal, escape, throughput, solar, entry, modulation);
         if (survey)
         {
-            probeSums[group.x * 64 + lane] = float4(modulation, asfloat(entry == ~0u ? ~0u : entry / CacheStride()));
+            probeSums[batch.resultBase + group.x * 64 + lane] = float4(modulation, asfloat(entry == ~0u ? ~0u : entry / CacheStride()));
             return;
         }
         float sky[9] = {};
@@ -778,7 +778,7 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     // [9 SH per column][cache metrics][mean, m2][one DC mean per column].
     uint base = taskIndex * (10 * columns + 3);
     uint stats = base + 9 * columns;
-    uint outputBase = taskIndex * batch.stride;
+    uint outputBase = batch.resultBase + taskIndex * batch.stride;
     for (uint k = lane; k < 9 * columns; k += 64)
     {
         float4 sum = 0;

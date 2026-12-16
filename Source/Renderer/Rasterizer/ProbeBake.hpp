@@ -94,12 +94,14 @@ struct ProbeBakeSettings
     float sunHalfArc{}; // Degrees either side of the single directional light, zero keeps it fixed.
 };
 
-// Advance between scene commits, on the render thread. Each step finishes one bounded
-// submission before returning, so cancellation and scene replacement never leave borrowed GPU work.
+// Advance on the render thread between scene commits. Keep the scene, pipeline cache
+// and job system alive through Finish or Cancel. Async callers poll once per frame.
+// Cancel drains only outstanding bake work before releasing the borrowed resources.
 class ProbeBake
 {
 public:
-    ProbeBake();
+    enum class Execution { Blocking, Async };
+    explicit ProbeBake(Execution execution = Execution::Blocking);
     ~ProbeBake();
     ProbeBake(ProbeBake const&) = delete;
     ProbeBake& operator=(ProbeBake const&) = delete;
@@ -108,6 +110,8 @@ public:
     bool BeginReflection(RHIApplicationHandle<RHIDevice> device, PipelineCache& cache, JobSystem* jobs, GPUScene& scene,
                          float3 origin, uint32_t width, uint32_t samples, Span<const uint32_t> contributors, String& error);
     bool FinishReflection(FTexture& capture, Array<float, 9>& referenceSH, JobSystem* jobs, String& error);
+    // Returns false on failure. Blocking finishes one submission. Async retires
+    // ready submissions and queues up to two without waiting for the GPU.
     bool Advance(GPUScene& scene, String& error);
     bool Finish(FProbeVolume& result, String& error, FProbeDebug* debug = nullptr);
     [[nodiscard]] const char* StageName() const;
@@ -119,6 +123,7 @@ public:
     void Cancel();
     [[nodiscard]] float Progress() const; // Negative until target-driven training ends.
     [[nodiscard]] bool Active() const { return graph != nullptr; }
+    [[nodiscard]] uint32_t InFlight() const; // Submitted batches not yet retired by Advance.
     [[nodiscard]] bool Complete() const;
 
 private:
@@ -129,6 +134,10 @@ private:
     void BuildGraph(RHIApplicationHandle<RHIDevice> device, PipelineCache& cache, JobSystem* jobs, GPUScene& scene,
                     Span<const uint32_t> contributors);
     struct State;
+    struct Submission;
+    bool Submit(Submission& submission, uint32_t slot);
+    void Consume(Submission const& submission);
+    Execution execution;
     UniquePtr<State> state;
     ResourceHandle readback{kInvalidHandle}, tasks{kInvalidHandle};
     UniquePtr<Renderer> graph;

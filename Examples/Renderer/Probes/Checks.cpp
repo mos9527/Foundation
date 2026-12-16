@@ -431,6 +431,22 @@ namespace ProbeExample
         CHECK(!pair.Valid());
     }
 
+    static void PollBake(ProbeBake& bake, GPUScene& gpu, String& error, bool untilSubmitted = false)
+    {
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+        while (!bake.Complete())
+        {
+            float progress = bake.Progress();
+            CHECK_MSG(bake.Advance(gpu, error), "{}", error);
+            CHECK(bake.Progress() >= progress && bake.Progress() <= 1 && bake.InFlight() <= 2);
+            if (untilSubmitted && bake.InFlight())
+                return;
+            CHECK(std::chrono::steady_clock::now() < deadline);
+            std::this_thread::yield();
+        }
+        CHECK(!bake.InFlight() && bake.Progress() == 1);
+    }
+
     static void CheckLocalReflections(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
     {
         auto source = gpu.BeginScene(1, 1, 1, false);
@@ -458,6 +474,25 @@ namespace ProbeExample
         CHECK(red.x > 3.9f && red.y < .01f);
         CHECK(green.x < .01f && green.y > .99f);
         CHECK(sh[0] > 2 && std::ranges::all_of(sh, [](float x) { return std::isfinite(x); }));
+
+        // Four chunks, each with a single trailing sample in the second submission.
+        {
+            ProbeBake async(ProbeBake::Execution::Async);
+            FTexture expected(GLOBAL_ALLOC), result(GLOBAL_ALLOC);
+            Array<float, 9> a{}, b{};
+            CHECK(bake.BeginReflection(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, {0, 0, 1}, 128, 513,
+                                       {}, error));
+            PollBake(bake, gpu, error);
+            CHECK(bake.FinishReflection(expected, a, ctx.jobs.get(), error));
+            CHECK(async.BeginReflection(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, {0, 0, 1}, 128, 513,
+                                       {}, error));
+            PollBake(async, gpu, error, true);
+            CHECK(async.InFlight() == 2 && async.Progress() == 0);
+            PollBake(async, gpu, error);
+            CHECK(async.TracedPaths() == 128 * 64 * 513);
+            CHECK(async.FinishReflection(result, b, ctx.jobs.get(), error));
+            CHECK(expected.bytes == result.bytes && a == b);
+        }
 
         TextureHandle texture;
         CHECK(gpu.Upload(capture, texture) == GPUScene::Result::Ready);
@@ -2191,6 +2226,31 @@ namespace ProbeExample
         settings.batchSize = 37;
         CHECK(BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, settings, b, error));
         CHECK(!(b.bakeOptions & 16u));
+        {
+            ProbeBake async(ProbeBake::Execution::Async);
+            auto start = [&]
+            {
+                CHECK(async.Begin(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, settings, error));
+                PollBake(async, gpu, error, true);
+                CHECK(async.InFlight() == 2 && !async.TracedPaths() && async.Progress() == 0);
+            };
+            CHECK(async.Begin(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, settings, error));
+            async.Cancel(); // Setup may still be running.
+            start();
+            async.Cancel();
+            CHECK(!async.Active() && !async.InFlight());
+            start();
+            commit(false, .25f);
+            CHECK(!async.Advance(gpu, error) && !async.Active() && !error.empty());
+            commit(false);
+            start();
+            PollBake(async, gpu, error);
+            CHECK(async.TracedPaths() == settings.grid.Size() * settings.samples);
+            FProbeVolume result;
+            CHECK(async.Finish(result, error));
+            CHECK(result.probes.size() == b.probes.size());
+            CHECK(!std::memcmp(result.probes.data(), b.probes.data(), b.probes.size() * sizeof(FProbeSH)));
+        }
         for (size_t i = 0; i < a.probes.size(); ++i)
             for (int j = 0; j < 27; ++j)
             {
@@ -2198,6 +2258,24 @@ namespace ProbeExample
                 CHECK(std::abs(v - (j < 3 ? sqrt(4 * pi<float>()) : 0.f)) < .025f);
                 CHECK(std::abs(v - glm::unpackHalf1x16(b.probes[i].rgb[j])) < .002f);
             }
+        // Placement, pilot and visibility all span multiple readback slots.
+        // The box makes each range distinct, including the partial final range.
+        {
+            auto spatial = settings;
+            spatial.grid.counts = {17, 14, 12};
+            spatial.contributors = {};
+            spatial.samples = 256;
+            spatial.adaptive = spatial.visibility = true;
+            spatial.maxProbes = spatial.grid.Size() + 256;
+            FProbeVolume reference, result;
+            CHECK(BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, spatial, reference, error));
+            ProbeBake async(ProbeBake::Execution::Async);
+            CHECK(async.Begin(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, spatial, error));
+            PollBake(async, gpu, error);
+            CHECK(async.Finish(result, error));
+            Vector<unsigned char> encoded(GLOBAL_ALLOC);
+            CHECK(EncodeProbeVolume(reference, bytes) && EncodeProbeVolume(result, encoded) && bytes == encoded);
+        }
         // Bright empty sky has a constant DC visibility response in PRT. Check
         // stopping without retained diagnostics, including split 64-path blocks.
         {
@@ -2552,6 +2630,17 @@ namespace ProbeExample
             uint32_t half = mixed.grid.Size() / 2;
             CHECK(steps < 32 && debug.gatherConverged == half && debug.gatherLimited == half);
             CHECK(debug.tracedPaths == uint64_t(half) * (1088 + mixed.maxGatherSamples));
+            ProbeBake async(ProbeBake::Execution::Async);
+            FProbeDebug stats;
+            CHECK(async.Begin(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, mixed, error));
+            PollBake(async, gpu, error);
+            CHECK(async.Finish(reference, error, &stats));
+            CHECK(stats.tracedPaths == debug.tracedPaths && stats.gatherConverged == half && stats.gatherLimited == half);
+            CHECK(stats.probes.size() == debug.probes.size() && reference.probes.size() == adaptiveField.probes.size());
+            CHECK(!std::memcmp(reference.probes.data(), adaptiveField.probes.data(),
+                               reference.probes.size() * sizeof(FProbeSH)));
+            for (size_t i = 0; i < stats.probes.size(); ++i)
+                CHECK(stats.probes[i].samples == debug.probes[i].samples);
             mixed.adaptiveSampling = false;
             mixed.targetGatherRSE = 0;
             mixed.samples = 1088;

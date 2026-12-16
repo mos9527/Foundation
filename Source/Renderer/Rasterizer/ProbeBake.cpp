@@ -9,7 +9,8 @@ namespace
         float range{}; // Zero marks an invalid location. Moments are normalized by range.
         uint32_t moments[64]{}; // 8x8 octahedral, two UNORM16 moments per texel.
     };
-    constexpr uint32_t kDispatches = 8; // Bound synchronous work between cancellation points.
+    constexpr uint32_t kDispatches = 8; // Bound the work per submission.
+    constexpr uint32_t kInFlight = 2;
     // Each indirect command holds {live count, 1, 1}. Two lists alternate
     // between dispatches. An even submission always leaves the first list live.
     static_assert(kDispatches % 2 == 0);
@@ -45,7 +46,7 @@ namespace
         uint32_t skyLips{}, emissiveReceivers{}; // Optional 64-lane readback blocks; sky lips use two.
         uint32_t taskBase{}, round{}, minSamples{};
         float targetRSE{};
-        uint32_t legacyStop{}, queueBase{}, queueStride{};
+        uint32_t legacyStop{}, queueBase{}, queueStride{}, resultBase{};
     };
     // Cells reuse the last 16 bytes for a subcell center (float bits) and target validity.
     struct Task
@@ -55,7 +56,7 @@ namespace
         uint32_t first{}, count{}, origins{}; // Direct cache refinement.
         uint32_t placementScale{}; // Probe spacing divisor for receiver observations.
     };
-    static_assert(sizeof(Batch) == 124 && sizeof(Task) == 32);
+    static_assert(sizeof(Batch) == 128 && sizeof(Task) == 32);
     bool Contributes(Span<const uint32_t> mask, uint32_t i, GSInstance const& instance)
     {
         bool include = mask.empty() ? !(instance.type & to_integer(GSInstanceFlagsBits::Dynamic)) : mask[i] != 0;
@@ -97,6 +98,16 @@ namespace
     };
 } // namespace
 
+// A slot owns its upload and readback ranges until both editor queues have
+// passed the graph's timeline waits. The graph's own fences precede those waits.
+struct ProbeBake::Submission
+{
+    Array<RHIDeviceScopedHandle<RHIDeviceFence>, 2> fences;
+    Array<RHIDeviceFence*, 2> handles{};
+    uint32_t mode{}, groups{}, resultBase{}, lastSample{}, paths{};
+    bool checkpoint{};
+};
+
 struct ProbeBake::State
 {
     enum Stage
@@ -123,6 +134,19 @@ struct ProbeBake::State
     };
     Array<Dispatch, kDispatches> dispatches{};
     uint32_t dispatchCount{};
+    JobSystem* jobs{};
+    JobBarrier setup;
+    Array<RHIDeviceQueue*, 2> queues{};
+    uint32_t queueCount{};
+    Array<Submission, kInFlight> submissions{};
+    uint32_t head{}, pending{}, taskStride{}, resultStride{}, lightingTasks{}, completedSamples{};
+    // Only a readback-dependent transition stops further recording. Consume
+    // in order so classifiers, the pilot and cache survey see stable indices.
+    bool CanSubmit() const
+    {
+        return pending < kInFlight && (!pending || !submissions[(head + pending - 1) % kInFlight].checkpoint);
+    }
+    Span<RHIDeviceFence* const> Fences(Submission const& slot) const { return {slot.handles.data(), queueCount}; }
     FProbeDebug debug;
     ResourceHandle commandReadback{kInvalidHandle};
     uint32_t live{}; // Current chunk. Stable task indices outlive adaptive compaction.
@@ -131,7 +155,7 @@ struct ProbeBake::State
     enum ReceiverSignal { Emissive, SkyEdge };
     Vector<float2> receiverScores{GLOBAL_ALLOC};
     mat3 worldToGrid{1};
-    uint32_t budget{}, cursor{}, groups{}, columns{}, end{};
+    uint32_t budget{}, cursor{}, columns{}, end{};
     uint32_t secondStart{~0u};
     uint32_t trainingSamples{}, initialSamples{};
     uint32_t validProbes{}, mappedProbes{};
@@ -244,13 +268,13 @@ struct ProbeBake::State
         return asset.bricks[firstBrick + i / 27].index[Index(Coord(i % 27, uint3(3)) + corner, uint3(4))];
     }
 
-    void CellTasks(Task* list, uint32_t count) const
+    void CellTasks(Task* list, uint32_t first, uint32_t count) const
     {
         bool fine = !asset.bricks.empty();
         float scale = fine ? (firstBrick ? 9.f : 3.f) : 1.f;
         for (uint32_t i = 0; i < count; ++i)
         {
-            uint32_t cell = cursor + i;
+            uint32_t cell = first + i;
             uint32_t lower = CornerID(fine, cell, uint3(0));
             float3 origin = positions[lower] - visibility[lower].offset;
             for (uint32_t j = 0; j < 8; ++j)
@@ -382,7 +406,7 @@ struct ProbeBake::State
 
     // Cache writers never consume probeSums. Record independent task ranges up
     // to the next CPU decision, preserving the original sample and task order.
-    void ScheduleTraining(Task* list, ProbeBakeSettings const& settings)
+    void ScheduleTraining(Task* list, ProbeBakeSettings const& settings, Submission& submission)
     {
         uint32_t offset = 0;
         while (dispatchCount < kDispatches)
@@ -404,9 +428,7 @@ struct ProbeBake::State
                         list[offset + n++] = {{}, r.cell, r.first, count, std::min(batch.origins, demand[r.cell])};
                         r.first += count;
                         r.count -= count;
-                        debug.trainingPaths += count;
-                        debug.refinementPaths += count;
-                        debug.tracedPaths += count;
+                        submission.paths += count;
                     }
                     if (!r.count)
                         ++cursor;
@@ -422,8 +444,7 @@ struct ProbeBake::State
                     uint32_t id = work[cursor++];
                     list[offset + i] = {positions[id], id};
                 }
-                debug.trainingPaths += n * params.batchSize;
-                debug.tracedPaths += n * params.batchSize;
+                submission.paths += n * params.batchSize;
                 if (cursor == work.size())
                 {
                     cursor = 0;
@@ -485,7 +506,7 @@ struct ProbeBake::State
     void NextChunk()
     {
         work.clear();
-        batch.firstSample = 0;
+        completedSamples = batch.firstSample = 0;
         while (work.empty() && end < positions.size())
         {
             uint32_t begin = end;
@@ -551,7 +572,7 @@ struct ProbeBake::State
     // One independent direction block samples the gather's first-hit mapping.
     // Merge repeated observations before squaring the weights. Every lookup of
     // the same cell shares one random estimate, regardless of the ray count.
-    void MapProbes(const float4* hits)
+    void MapProbes(const float4* hits, uint32_t groups)
     {
         if (!cursor)
         {
@@ -963,7 +984,7 @@ struct ProbeBake::State
     }
 };
 
-ProbeBake::ProbeBake() = default;
+ProbeBake::ProbeBake(Execution execution) : execution(execution) {}
 ProbeBake::~ProbeBake() { Cancel(); }
 
 bool ProbeBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& cache, JobSystem* jobs, GPUScene& scene,
@@ -1200,7 +1221,22 @@ void ProbeBake::BuildGraph(RHIApplicationHandle<RHIDevice> device, PipelineCache
     auto& s = *state;
     uint32_t count = scene.GetInstanceCount();
     bool lightBVH = s.batch.lightBVH != 0;
-    RendererDesc desc{.asyncCompute = false, .threadCount = 0, .sharedPipelineCache = &cache};
+    const bool async = execution == Execution::Async;
+    const uint32_t slots = async ? kInFlight : 1;
+    if (async)
+    {
+        s.queues = {device->GetDeviceQueue(RHIDeviceQueueType::Graphics),
+                    device->GetDeviceQueue(RHIDeviceQueueType::Compute)};
+        s.queueCount = s.queues[0] == s.queues[1] ? 1u : 2u;
+        for (auto& slot : s.submissions)
+            for (uint32_t i = 0; i < s.queueCount; ++i)
+            {
+                slot.fences[i] = device->CreateFence();
+                slot.handles[i] = slot.fences[i].Get();
+            }
+    }
+    RendererDesc desc{.asyncCompute = false, .threadCount = 0, .sharedPipelineCache = &cache,
+                      .headlessFramesInFlight = slots};
     graph = ConstructUnique<Renderer>(GLOBAL_ALLOC, desc, device, RHIDeviceHandle<RHISwapchain>{}, jobs, GLOBAL_ALLOC);
     auto* r = graph.get();
     r->BeginSetup();
@@ -1236,14 +1272,14 @@ void ProbeBake::BuildGraph(RHIApplicationHandle<RHIDevice> device, PipelineCache
                                                 .size = count * sizeof(uint32_t)});
     auto capacity = s.batch.origins ? chunk : std::min(chunk, s.budget);
     // Cells address eight corners per group. Each cache dispatch has its own task range.
-    auto taskCount = capacity * std::max(settings.adaptive ? 8u : 1u, settings.surfaceCache ? kDispatches : 1u);
+    s.taskStride = capacity * std::max(settings.adaptive ? 8u : 1u, settings.surfaceCache ? kDispatches : 1u);
     tasks = r->CreatePersistentResource("Probe trace tasks",
                                         RHIBufferDesc{.resource = {.heap = RHIDeviceHeapType::Upload,
                                                                    .hostAccess = RHIResourceHostAccess::WriteOnly,
                                                                    .coherent = true},
                                                       .usage = RHIBufferUsageBits::StorageBuffer,
-                                                      .size = taskCount * sizeof(Task)});
-    // Scratch persists across synchronous submissions, bounded by a single chunk.
+                                                      .size = slots * s.taskStride * sizeof(Task)});
+    // Scratch persists across submissions, bounded by a single chunk.
     // SH, cache metrics, two moments and one DC mean per transfer column.
     auto accumulator =
         r->CreatePersistentResource("Probe accumulation",
@@ -1274,14 +1310,17 @@ void ProbeBake::BuildGraph(RHIApplicationHandle<RHIDevice> device, PipelineCache
     // after a complete round. The pilot reuses the same buffer for its 64 hits.
     uint32_t measureStride = s.batch.perProbe ? 2 + s.columns : 1;
     uint32_t checkpointSize = (s.batch.debug || s.batch.origins) ? s.batch.cacheSlots * measureStride : 0u;
+    // Only independent spatial ranges need two result slots. Cache checkpoints
+    // and lighting chunks own the entire readback until the CPU consumes them.
+    s.resultStride = capacity * std::max(s.batch.stride, s.batch.perProbe ? 64u : 1u);
+    const auto results = std::max({slots * s.resultStride, capacity * (9 * s.columns + 2), checkpointSize});
     readback = r->CreatePersistentResource(
         "Probe batch SH",
         RHIBufferDesc{.resource = {.heap = RHIDeviceHeapType::Readback,
                                    .hostAccess = RHIResourceHostAccess::ReadWrite,
                                    .coherent = true},
                       .usage = RHIBufferUsageBits::StorageBuffer,
-                      .size = std::max(capacity * std::max(s.batch.stride, 9 * s.columns + 2), checkpointSize) *
-                          sizeof(float4)});
+                      .size = results * sizeof(float4)});
     // Tag, count, signed RGB sums, optional moment/hits and four float4 hit records.
     uint32_t cacheStride = 2 + 3 * s.columns + std::max(s.batch.debug, uint32_t(s.batch.origins != 0)) +
         4 * s.batch.origins + 2 * s.batch.perProbe;
@@ -1399,7 +1438,8 @@ void ProbeBake::BuildGraph(RHIApplicationHandle<RHIDevice> device, PipelineCache
                                     {{{.size = sizeof(GatherCommands)}}});
             });
     }
-    r->EndSetup();
+    s.jobs = jobs;
+    s.setup = r->EndSetup(!async || !jobs->GetWorkerCount());
     auto* enabled = r->DerefResource(mask).Get<RHIBuffer*>()->Map<uint32_t>();
     for (uint32_t i = 0; i < count; ++i)
         enabled[i] = Contributes(contributors, i, scene.GetInstance(i));
@@ -1419,59 +1459,128 @@ bool ProbeBake::Advance(GPUScene& scene, String& error)
         Cancel();
         return false;
     }
-    if (Complete())
+    auto& s = *state;
+    if (!s.setup.IsEmpty())
         return true;
+    // A zero-timeout poll covers both the shader writes and any cross-queue
+    // handoff. Never map the slot or reset its command pool before it signals.
+    while (s.pending)
+    {
+        auto& slot = s.submissions[s.head];
+        if (!graph->GetDevice()->WaitForFences(s.Fences(slot), true, 0))
+            break;
+        Consume(slot);
+        s.head = (s.head + 1) % kInFlight;
+        --s.pending;
+    }
+    while (!Complete() && s.CanSubmit())
+    {
+        uint32_t index = (s.head + s.pending) % kInFlight;
+        auto& slot = s.submissions[index];
+        if (!Submit(slot, index))
+            break;
+        if (execution == Execution::Blocking)
+        {
+            graph->WaitForFrame();
+            Consume(slot);
+            break;
+        }
+        ++s.pending;
+    }
+    return true;
+}
+
+bool ProbeBake::Submit(Submission& slot, uint32_t index)
+{
     auto& s = *state;
     auto& b = s.batch;
-    b.batchSize = std::min(settings.batchSize, b.totalSamples - b.firstSample);
-    if (s.stage == State::Pilot)
-        b.batchSize = std::min(b.batchSize, 64u - b.firstSample % 64);
-    auto* list = graph->DerefResource(tasks).Get<RHIBuffer*>()->Map<Task>();
+    slot.mode = b.mode;
+    slot.paths = slot.groups = slot.resultBase = 0;
+    slot.checkpoint = true;
+    uint32_t taskBase = index * s.taskStride;
+    auto* list = graph->DerefResource(tasks).Get<RHIBuffer*>()->Map<Task>() + taskBase;
     s.dispatchCount = 0;
-    bool training = b.mode == Batch::Train || b.mode == Batch::Refine;
-    if (training)
+    if (b.mode == Batch::Train || b.mode == Batch::Refine)
     {
-        s.ScheduleTraining(list, settings);
+        s.ScheduleTraining(list, settings, slot);
         if (!s.dispatchCount)
-            return true;
-    }
-    else if (b.mode == Batch::Cells)
-    {
-        s.groups = std::min({chunk, s.budget, uint32_t(s.cellScores.size()) - s.cursor});
-        s.CellTasks(list, s.groups);
+            return false; // A zero-sized refinement round advanced to Measure.
+        slot.checkpoint = b.mode != slot.mode || (b.mode == Batch::Train && b.firstSample == b.totalSamples);
     }
     else if (s.stage == State::Lighting)
+    {
+        // A whole chunk shares one stable, read-only task list. Its last
+        // dispatch must retire before another chunk reuses the accumulator.
+        if (!b.firstSample)
+            s.lightingTasks = taskBase;
+        taskBase = s.lightingTasks;
         s.ScheduleLighting(list, settings);
+        slot.lastSample = b.firstSample;
+        slot.checkpoint = s.commandReadback != kInvalidHandle || b.firstSample == b.totalSamples;
+    }
     else if (b.mode == Batch::Snapshot || b.mode == Batch::Measure)
-        s.groups = b.cacheSlots / 64;
+        slot.groups = b.cacheSlots / 64;
     else
     {
-        s.groups = std::min({chunk, s.budget, uint32_t(s.work.size()) - s.cursor});
-        for (uint32_t i = 0; i < s.groups; i++)
-        {
-            uint32_t id = s.work[s.cursor + i];
-            list[i] = {s.positions[id], id};
-            if (b.mode == Batch::Placement)
-                list[i].placementScale = s.stage == State::Base || s.stage == State::MoveBase ? 1u : 3u;
-        }
+        // cursor counts retired groups. Include the one earlier range that may
+        // still be queued when recording the other half of the ring.
+        uint32_t first = s.cursor + (s.pending ? s.submissions[s.head].groups : 0);
+        uint32_t total = uint32_t(b.mode == Batch::Cells ? s.cellScores.size() : s.work.size());
+        slot.groups = std::min({chunk, s.budget, total - first});
+        slot.resultBase = index * s.resultStride;
+        slot.checkpoint = first + slot.groups == total;
+        if (s.stage == State::Pilot)
+            b.batchSize = std::min(settings.batchSize, 64u - b.firstSample % 64);
+        if (b.mode == Batch::Cells)
+            s.CellTasks(list, first, slot.groups);
+        else
+            for (uint32_t i = 0; i < slot.groups; ++i)
+            {
+                uint32_t id = s.work[first + i];
+                list[i] = {s.positions[id], id};
+                if (b.mode == Batch::Placement)
+                    list[i].placementScale = s.stage == State::Base || s.stage == State::MoveBase ? 1u : 3u;
+            }
     }
     if (!s.dispatchCount)
-        s.dispatches[s.dispatchCount++] = {b, s.groups};
+        s.dispatches[s.dispatchCount++] = {b, slot.groups};
+    for (uint32_t i = 0; i < s.dispatchCount; ++i)
+    {
+        s.dispatches[i].params.taskBase += taskBase;
+        s.dispatches[i].params.resultBase = slot.resultBase;
+    }
     graph->BeginExecute();
     graph->ExecuteFrame();
-    graph->EndExecute();
-    graph->WaitForFrame();
-    if (training)
+    if (execution == Execution::Async)
     {
-        if (b.mode == Batch::Train && b.firstSample == b.totalSamples)
-            s.StartLighting();
-        return true;
+        graph->GetDevice()->ResetFences(s.Fences(slot));
+        graph->EndExecute({s.queues.data(), s.queueCount}, s.Fences(slot));
     }
+    else
+        graph->EndExecute();
+    return true;
+}
+
+void ProbeBake::Consume(Submission const& slot)
+{
+    auto& s = *state;
+    auto& b = s.batch;
+    if (slot.mode == Batch::Train || slot.mode == Batch::Refine)
+    {
+        s.debug.tracedPaths += slot.paths;
+        s.debug.trainingPaths += slot.paths;
+        if (slot.mode == Batch::Refine)
+            s.debug.refinementPaths += slot.paths;
+        if (slot.checkpoint && b.mode == Batch::Train && b.firstSample == b.totalSamples)
+            s.StartLighting();
+        return;
+    }
+    auto results = [&] { return graph->DerefResource(readback).Get<RHIBuffer*>()->Map<float4>() + slot.resultBase; };
     if (b.mode == Batch::Cells)
     {
-        auto* scores = graph->DerefResource(readback).Get<RHIBuffer*>()->Map<float4>();
+        auto* scores = results();
         const size_t levelStart = s.asset.cellVisibility.size() - s.cellScores.size();
-        for (uint32_t i = 0; i < s.groups; ++i)
+        for (uint32_t i = 0; i < slot.groups; ++i)
         {
             auto& masks = s.asset.cellVisibility[levelStart + s.cursor];
             for (uint32_t j = 0; j < 8; ++j)
@@ -1480,75 +1589,81 @@ bool ProbeBake::Advance(GPUScene& scene, String& error)
         }
         if (s.cursor == s.cellScores.size())
             s.FinishCells();
-        return true;
+        return;
     }
     if (s.stage == State::Snapshot)
     {
         s.debug.surfaces.resize(b.cacheSlots);
-        std::memcpy(s.debug.surfaces.data(), graph->DerefResource(readback).Get<RHIBuffer*>()->Map(),
+        std::memcpy(s.debug.surfaces.data(), results(),
                     b.cacheSlots * sizeof(FProbeDebug::Surface));
         s.stage = State::Done;
-        return true;
+        return;
     }
     if (b.mode == Batch::Measure)
     {
-        s.MeasureCache(graph->DerefResource(readback).Get<RHIBuffer*>()->Map<float4>(), settings);
-        return true;
+        s.MeasureCache(results(), settings);
+        return;
     }
     if (b.mode == Batch::Survey)
     {
-        s.MapProbes(graph->DerefResource(readback).Get<RHIBuffer*>()->Map<float4>());
-        s.debug.tracedPaths += uint64_t(s.groups) * 64;
-        s.cursor += s.groups;
+        s.MapProbes(results(), slot.groups);
+        s.debug.tracedPaths += uint64_t(slot.groups) * 64;
+        s.cursor += slot.groups;
         if (s.cursor == s.work.size())
         {
             s.cursor = 0;
             b.mode = Batch::Measure;
         }
-        return true;
+        return;
     }
     if (s.stage == State::Lighting)
     {
-        auto* commands = s.commandReadback != kInvalidHandle ?
-            graph->DerefResource(s.commandReadback).Get<RHIBuffer*>()->Map<uint3>() : nullptr;
         uint32_t paths = 0;
-        for (uint32_t i = 0; i < s.dispatchCount; ++i)
+        if (s.commandReadback != kInvalidHandle)
         {
-            paths += s.live * s.dispatches[i].params.batchSize;
-            if (commands)
+            // Adaptive dispatches depend on the previous live count and always
+            // form a checkpoint, so their command readback is never shared.
+            auto* commands = graph->DerefResource(s.commandReadback).Get<RHIBuffer*>()->Map<uint3>();
+            for (uint32_t i = 0; i < s.dispatchCount; ++i)
+            {
+                paths += s.live * s.dispatches[i].params.batchSize;
                 s.live = commands[i].x;
+            }
         }
+        else
+            paths = s.live * (slot.lastSample - s.completedSamples);
+        s.completedSamples = slot.lastSample;
         s.debug.tracedPaths += paths;
         if (b.mode == Batch::Reflection)
         {
-            if (b.firstSample == b.totalSamples)
+            if (slot.lastSample == b.totalSamples)
             {
                 auto pixels = reinterpret_cast<float4*>(s.reflection.bytes.data());
-                auto* data = graph->DerefResource(readback).Get<RHIBuffer*>()->Map<float4>();
+                auto* data = results();
                 std::copy_n(data, s.live, pixels + s.cursor);
                 s.cursor += s.live;
-                b.firstSample = 0;
+                s.completedSamples = b.firstSample = 0;
                 if (s.cursor == s.budget)
                     s.stage = State::Done;
             }
-            return true;
+            return;
         }
         s.traced += paths;
-        if (!s.live || b.firstSample == b.totalSamples)
+        if (!s.live || slot.lastSample == b.totalSamples)
         {
-            auto* data = graph->DerefResource(readback).Get<RHIBuffer*>()->Map<float4>();
-            uint32_t stride = s.dispatches[0].params.stride;
+            auto* data = results();
+            uint32_t stride = 9 * s.columns + 2;
             for (uint32_t i = 0; i < s.work.size(); ++i)
                 s.Pack(s.work[i], data + i * stride);
             s.NextChunk();
         }
-        return true;
+        return;
     }
-    auto* data = graph->DerefResource(readback).Get<RHIBuffer*>()->Map<float4>();
+    auto* data = results();
     if (s.stage == State::Pilot)
     {
-        s.debug.tracedPaths += uint64_t(s.groups) * b.batchSize;
-        for (uint32_t i = 0; i < s.groups; i++)
+        s.debug.tracedPaths += uint64_t(slot.groups) * b.batchSize;
+        for (uint32_t i = 0; i < slot.groups; i++)
         {
             uint32_t id = s.cursor + i;
             auto& block = s.pilotBlock[id];
@@ -1559,7 +1674,7 @@ bool ProbeBake::Advance(GPUScene& scene, String& error)
                 block = float3(0);
             }
         }
-        s.cursor += s.groups;
+        s.cursor += slot.groups;
         if (s.cursor == s.work.size())
         {
             s.cursor = 0;
@@ -1567,23 +1682,25 @@ bool ProbeBake::Advance(GPUScene& scene, String& error)
             if (b.firstSample == b.totalSamples)
                 s.NextStage(settings.adaptive);
         }
-        return true;
+        return;
     }
-    for (uint32_t i = 0; i < s.groups; i++)
+    for (uint32_t i = 0; i < slot.groups; i++)
         s.Classify(s.work[s.cursor + i], data + i * b.stride,
                    s.stage == State::MoveBase || s.stage == State::MoveFine);
-    s.cursor += s.groups;
+    s.cursor += slot.groups;
     if (s.cursor == s.work.size())
         s.NextStage(settings.adaptive);
-    return true;
 }
 
-bool ProbeBake::Complete() const { return Active() && state->stage == State::Done; }
+uint32_t ProbeBake::InFlight() const { return Active() ? state->pending : 0; }
+bool ProbeBake::Complete() const { return Active() && state->stage == State::Done && !InFlight(); }
 
 const char* ProbeBake::StageName() const
 {
     if (!Active())
         return "Preparing";
+    if (!state->setup.IsEmpty())
+        return "Compiling bake pipelines";
     if (state->batch.mode == Batch::Cells) return "Testing cell visibility";
     switch (state->stage)
     {
@@ -1627,7 +1744,7 @@ float ProbeBake::Progress() const
     if (Complete())
         return 1;
     if (s.batch.mode == Batch::Reflection)
-        return (s.cursor + float(s.live) * s.batch.firstSample / s.batch.totalSamples) / s.budget;
+        return (s.cursor + float(s.live) * s.completedSamples / s.batch.totalSamples) / s.budget;
     if (s.stage == State::Snapshot)
         return .999f;
     if (s.debug.targetCacheRSE > 0 && s.stage < State::Lighting)
@@ -1658,7 +1775,7 @@ float ProbeBake::Progress() const
         // Retired and invalid probes have no remaining work. Live probes in this
         // chunk are at the same absolute sample index.
         float gather = float(((s.end - s.live) * double(s.asset.paths) +
-                              s.live * double(s.batch.firstSample)) / s.positions.size());
+                              s.live * double(s.completedSamples)) / s.positions.size());
         paths = training + gather;
     }
     float f = paths / (training + s.asset.paths);
@@ -1753,7 +1870,18 @@ bool ProbeBake::Finish(FProbeVolume& result, String& error, FProbeDebug* debug)
 void ProbeBake::Cancel()
 {
     if (graph)
+    {
+        auto& s = *state;
+        if (!s.setup.IsEmpty())
+            s.jobs->Wait(s.setup);
+        for (uint32_t i = 0; i < s.pending; ++i)
+        {
+            auto& slot = s.submissions[(s.head + i) % kInFlight];
+            const bool complete = graph->GetDevice()->WaitForFences(s.Fences(slot), true, SIZE_MAX);
+            CHECK(complete);
+        }
         graph->ReleaseAfterGPUCompletion();
+    }
     graph.reset();
     source = nullptr;
     state.reset();
