@@ -21,7 +21,8 @@ namespace Editor::UI
     {
         if (finished)
             return 0;
-        return fraction > 0 && elapsed > 0 ? elapsed * (1 - fraction) / fraction : -1;
+        double measured = elapsed - setupSeconds;
+        return fraction > 0 && measured > 0 ? measured * (1 - fraction) / fraction : -1;
     }
 
     int Progress::Percent() const { return finished ? 100 : std::clamp(int(fraction * 100), 0, 99); }

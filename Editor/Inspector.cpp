@@ -920,7 +920,7 @@ namespace Editor
                     streaming.budgetMiB = budgets[preset];
                 UIntProperty("Resident budget (MiB)", streaming.budgetMiB, 1, 8192);
                 UIntProperty("Upload per frame (MiB)", streaming.uploadMiB, 1, 64);
-                ImGui::BeginDisabled(w.probeBake.Active() || (w.still && w.still->ubo.accumulatedFrames));
+                ImGui::BeginDisabled(w.lightmapJob || w.probeBake.Active() || (w.still && w.still->ubo.accumulatedFrames));
                 ImGui::BeginDisabled(streaming.fixed);
                 ImGui::Checkbox("PT mip streaming", &streaming.streamPT);
                 ImGui::SetItemTooltip("Stream textures for Progressive PT and Realtime PT, including still renders. "

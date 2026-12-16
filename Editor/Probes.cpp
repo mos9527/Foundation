@@ -143,7 +143,7 @@ namespace Editor
         auto owner = std::ranges::find(scene->nodes, component.owner, &Node::documentID);
         if (owner == scene->nodes.end())
             return;
-        ImGui::BeginDisabled(game || playing || still || probeBake.Active() || requestProbeBake);
+        ImGui::BeginDisabled(game || playing || still || lightmapJob || probeBake.Active() || requestProbeBake);
         auto size = 2.f * probe.halfSize;
         UI::Property("Box size");
         bool edited = ImGui::DragFloat3("##box", &size.x, .05f, .002f, 1e5f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
@@ -419,7 +419,7 @@ namespace Editor
         const uint32_t base = grid.Size();
         const bool canPlace =
             unset ? grid.ValidAxes() : base && (!region.Depth() || !region.maxProbes || region.maxProbes >= base);
-        return scene->ProbeVisible(region) && !game && !still && !playing && loads.empty() && !probeBake.Active() &&
+        return scene->ProbeVisible(region) && !game && !still && !playing && loads.empty() && !lightmapJob && !probeBake.Active() &&
             !requestProbeBake && !pendingProbes && !clearProbes && device->GetCapabilities().raytracingInline &&
             !scene->instanceNodes.empty() && canPlace;
     }

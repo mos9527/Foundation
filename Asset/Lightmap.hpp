@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <Resource/Lightmap.hpp>
 #include "Scene.hpp"
 
@@ -14,7 +15,7 @@ namespace Asset
         Unwrap // Regenerate all receiver UVs.
     };
     bool PrepareLightmap(FImportedScene const& scene, LightmapLayout layout, FLightmap& map,
-                         Vector<FLightmapSurface>& surfaces, String& error);
+                         Vector<FLightmapSurface>& surfaces, String& error, std::atomic<bool>* cancelled = nullptr);
     void PadLightmap(FLightmap& map, Span<const FLightmapSurface> surfaces);
     enum class LightmapOutput
     {

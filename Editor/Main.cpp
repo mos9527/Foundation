@@ -161,6 +161,11 @@ namespace Editor
         probeDrag = {};
         draftProbe = {};
         requestProbeBake = clearProbes = false;
+        CancelLightmap();
+        lightmap.reset();
+        lightmapStatus.clear();
+        for (auto& [id, v] : views)
+            v.lightmap.reset();
         reflectionBakeTarget = 0;
         EndImageRender(true);
         for (auto& [id, view] : views)
@@ -368,14 +373,15 @@ namespace Editor
         const bool fixedPT = !loadingOnly && scene->gpu->textureStreaming.PathTracingMip() >= 0;
         const bool fixedPreview = fixedPT && tracePreviewRequested;
         const bool fixedStill = still && (!still->TracesPaths() || fixedPT);
-        const bool fixedJob = fixedStill || requestProbeBake || reflectionBakeTarget || probeBake.Active();
+        const bool fixedJob = fixedStill || lightmapJob || requestProbeBake || reflectionBakeTarget || probeBake.Active();
         String textureError;
         const bool texturesReady = loadingOnly || scene->gpu->BeginTextureFrame(fixedJob || fixedPreview, &textureError);
         if (!textureError.empty())
         {
             if (fixedJob)
             {
-                error = Format("{} stopped. {}", fixedStill ? "Still render" : "Probe bake", textureError);
+                error = Format("{} stopped. {}", fixedStill ? "Still render" : lightmapJob ? "Lightmap bake" : "Probe bake", textureError);
+                CancelLightmap();
                 requestProbeBake = false;
                 reflectionBakeTarget = 0;
                 probeBake.Cancel();
@@ -388,8 +394,14 @@ namespace Editor
                 if (!fixedJob) error = Format("Fixed residency disabled. {}", textureError);
             }
         }
+        if (lightmapJob && (loadingOnly || game || still || playing || !loads.empty() || viewCheckpoint))
+            CancelLightmap();
         if (texturesReady)
+        {
             AdvanceProbes();
+            if (lightmapJob && !dirty)
+                AdvanceLightmap();
+        }
         bool changedPose = !loadingOnly && (game ? game->session.needsPublish : dirty);
         if (changedPose)
         {
@@ -414,6 +426,8 @@ namespace Editor
                 dirty = false;
             }
             scene->Commit();
+            if ((lightmap || lightmapJob) && !game)
+                CheckLightmap();
             if (graphFeatures.normalizedReflections != scene->gpu->HasNormalizedReflections())
                 ConfigureViews(true);
         }
@@ -476,6 +490,7 @@ namespace Editor
     }
     void Workspace::Shutdown()
     {
+        CancelLightmap();
         audioPreview.reset();
         StopPlay();
         for (auto& load : loads)
@@ -492,6 +507,9 @@ namespace Editor
         device->WaitIdle();
         probeBake.Cancel();
         probePreview.Reset();
+        lightmap.reset();
+        for (auto& [id, v] : views)
+            v.lightmap.reset();
         EndImageRender(true);
         pendingSave.reset();
         for (auto& [id, v] : views)

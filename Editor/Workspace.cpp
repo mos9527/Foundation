@@ -96,7 +96,8 @@ namespace Editor
             const float pickerWidth = UI::Pixels(152);
             const float renderWidth = side;
             const float bakeWidth = ImGui::CalcTextSize(PSI_BOLT "  Bake").x + 2 * ImGui::GetStyle().FramePadding.x;
-            const float bakeTools = workspace.game ? 0.f : bakeWidth + side + 2 * gap;
+            const float modeWidth = ImGui::CalcTextSize("Lightmap").x + side + 2 * ImGui::GetStyle().FramePadding.x;
+            const float bakeTools = workspace.game ? 0.f : modeWidth + bakeWidth + side + 3 * gap;
             const float toggleWidth = side + UI::Pixels(4);
             const float buttonsWidth = std::size(overlays) * (toggleWidth + gap) - gap;
             const bool showRender = available >= renderWidth + gap + side;
@@ -113,9 +114,15 @@ namespace Editor
             ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {gap, ImGui::GetStyle().ItemSpacing.y});
             if (showBake)
             {
-                bool busy = workspace.probeBake.Active() || workspace.requestProbeBake;
-                ImGui::BeginDisabled(!busy && !workspace.CanBakeProbes());
-                auto progress = workspace.probeBake.Progress();
+                ImGui::SetNextItemWidth(modeWidth);
+                workspace.DrawBakeMode();
+                const bool probes = workspace.bakeMode == BakeMode::APV;
+                const bool probeBusy = workspace.probeBake.Active() || workspace.requestProbeBake;
+                const bool busy = probeBusy || workspace.lightmapJob;
+                const bool ready = probes ? workspace.CanBakeProbes() : workspace.CanBakeLightmap();
+                ImGui::BeginDisabled(!busy && !ready);
+                auto progress = workspace.lightmapJob ? workspace.LightmapProgress().fraction :
+                                probeBusy ? workspace.probeBake.Progress() : -1.f;
                 auto label = !busy ? String(PSI_BOLT "  Bake###Bake") :
                     progress < 0 ? String(PSI_STOP "  Stop###Bake") :
                     Format(PSI_STOP "  {}%###Bake", UI::Progress{0, progress}.Percent());
@@ -123,26 +130,22 @@ namespace Editor
                 {
                     if (busy)
                     {
+                        workspace.CancelLightmap();
                         workspace.requestProbeBake = false;
                         workspace.probeBake.Cancel();
                     }
-                    else
+                    else if (probes)
                         workspace.RequestProbeBake();
+                    else
+                        workspace.RequestLightmap();
                 }
                 ImGui::EndDisabled();
                 if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                    ImGui::SetTooltip("%s",
-                                      busy ? "Cancel probe bake"
-                                          : workspace.CanBakeProbes()
-                                          ? "Bake the selected probe volume"
-                                          : "Open probe settings to check bake requirements");
-                if (ImGui::Button(PSI_COG "##ProbeSettings", {side, side}))
-                {
-                    workspace.showProbes = true;
-                    ImGui::SetWindowCollapsed("Diffuse probes", false);
-                    ImGui::SetWindowFocus("Diffuse probes");
-                }
-                ImGui::SetItemTooltip("Diffuse probe settings");
+                    ImGui::SetTooltip("%s", busy ? "Cancel bake" : !ready ? "Open settings to check bake requirements" :
+                        probes ? "Bake the selected probe volume" : "Bake the scene for Lightmap and Unlit previews");
+                if (ImGui::Button(PSI_COG "##BakeSettings", {side, side}))
+                    workspace.OpenBakeSettings();
+                ImGui::SetItemTooltip("%s", probes ? "Diffuse probe settings" : "Lightmapper settings");
             }
             if (showRender)
                 RenderButton(workspace, workspace.focused);
@@ -175,9 +178,26 @@ namespace Editor
                 {
                     if (!showBake && !workspace.game)
                     {
-                        if (ImGui::MenuItem("Bake diffuse probes", nullptr, false, workspace.CanBakeProbes()))
-                            workspace.RequestProbeBake();
-                        ImGui::MenuItem("Diffuse probes...", nullptr, &workspace.showProbes);
+                        ImGui::SetNextItemWidth(UI::Pixels(160));
+                        workspace.DrawBakeMode();
+                        const bool probes = workspace.bakeMode == BakeMode::APV;
+                        if (workspace.probeBake.Active() || workspace.requestProbeBake || workspace.lightmapJob)
+                        {
+                            if (ImGui::MenuItem("Cancel bake"))
+                            {
+                                workspace.CancelLightmap();
+                                workspace.requestProbeBake = false;
+                                workspace.probeBake.Cancel();
+                            }
+                        }
+                        else if (ImGui::MenuItem(probes ? "Bake diffuse probes" : "Bake lightmap", nullptr, false,
+                                                 probes ? workspace.CanBakeProbes() : workspace.CanBakeLightmap()))
+                        {
+                            if (probes) workspace.RequestProbeBake();
+                            else workspace.RequestLightmap();
+                        }
+                        if (ImGui::MenuItem(probes ? "Diffuse probes..." : "Lightmapper..."))
+                            workspace.OpenBakeSettings();
                     }
                     if (!showRender && ImGui::MenuItem("Render", nullptr, false, workspace.CanRenderImage(workspace.focused)))
                         workspace.StartImageRender(workspace.focused);
@@ -690,7 +710,23 @@ namespace Editor
             {
                 if (ImGui::MenuItem("Render image", nullptr, false, CanRenderImage(ActiveView())))
                     StartImageRender(ActiveView());
-                ImGui::MenuItem("Diffuse probes...", nullptr, &showProbes, !game);
+                const bool modeLocked = BakeModeLocked();
+                if (ImGui::MenuItem("Diffuse probes...", nullptr, showProbes,
+                                    !game && (!modeLocked || bakeMode == BakeMode::APV)))
+                {
+                    if (showProbes) showProbes = false;
+                    else { SetBakeMode(BakeMode::APV); OpenBakeSettings(); }
+                }
+                if (ImGui::MenuItem("Lightmapper...", nullptr, showLightmapper,
+                                    !game && (!modeLocked || bakeMode != BakeMode::APV)))
+                {
+                    if (showLightmapper) showLightmapper = false;
+                    else
+                    {
+                        if (bakeMode == BakeMode::APV) SetBakeMode(BakeMode::Lightmap);
+                        OpenBakeSettings();
+                    }
+                }
                 ImGui::Separator();
                 const bool canDisableVSync = vsyncOffMode != RHISwapchainPresentMode::Fifo;
                 if (ImGui::MenuItem("VSync", nullptr, vsync || !canDisableVSync, canDisableVSync))
@@ -803,7 +839,14 @@ namespace Editor
         {
             DrawPalette();
             DrawAddPopup();
+            if (focusBakeSettings && (showProbes || showLightmapper))
+            {
+                ImGui::SetNextWindowCollapsed(false);
+                ImGui::SetNextWindowFocus();
+                focusBakeSettings = false;
+            }
             if (showProbes) DrawProbes();
+            if (showLightmapper) DrawLightmapper();
         }
         DrawStatus();
         auto* vp = ImGui::GetMainViewport();
@@ -1197,7 +1240,12 @@ namespace Editor
             }
             ImGui::SameLine();
             if (!gameViewport)
-                DrawProbeToolbar(i, compactProbes);
+            {
+                if (bakeMode == BakeMode::APV)
+                    DrawProbeToolbar(i, compactProbes);
+                else
+                    ImGui::TextDisabled("%s", bakeModeNames[int(bakeMode)]);
+            }
             else
             {
                 float spare = ImGui::GetContentRegionAvail().x - renderWidth - gap - pickerWidth;
@@ -1258,8 +1306,18 @@ namespace Editor
             }
         }
         RHIExtent2D size = glm::max(base * uint32_t(v.resolutionPercent) / 100u, RHIExtent2D(1));
+        const auto mode = gameViewport || game ? BakeMode::APV : bakeMode;
+        auto field = mode == BakeMode::APV ? nullptr : lightmap;
+        if (v.bakeMode != mode || v.lightmap != field)
+        {
+            v.bakeMode = mode;
+            v.lightmap = field;
+            v.rebuild = true;
+        }
+        v.lightmapEV = lightmapEV;
+        v.lightingOnly = lightmapOnly;
         // Resolve the selected bake before constructing any heatmap bindings.
-        if (!gameViewport && (v.config.probeDebug >= 7 || v.probeMetrics))
+        if (!gameViewport && mode == BakeMode::APV && (v.config.probeDebug >= 7 || v.probeMetrics))
         {
             auto& region = SelectedProbe();
             auto& activeProbes = region.field;
@@ -1445,7 +1503,7 @@ namespace Editor
             ImGui::SetCursorScreenPos(resume);
         }
         bool overSun = sun.node >= 0 && DrawSunArc(v, sun, hovered && !overGizmo);
-        bool overProbe = DrawProbeGizmos(i, p, avail, hovered && !overGizmo && !overSun) || overSun;
+        bool overProbe = (mode == BakeMode::APV && DrawProbeGizmos(i, p, avail, hovered && !overGizmo && !overSun)) || overSun;
         overGizmo |= overProbe;
         if (ImGui::IsMouseClicked(0))
         {
@@ -1649,7 +1707,13 @@ namespace Editor
                                      compact ? count.c_str() : nullptr);
             }
         }
-        if (!publishedProbes.empty() && v.pipeline == Pipeline::Raster)
+        if (v.LightmapView())
+        {
+            ImGui::SameLine();
+            ImGui::TextDisabled("%s", lightmapJob ? LightmapProgress().stage :
+                                v.lightmap ? bakeModeNames[int(v.bakeMode)] : "No lightmap  /  Bake to preview");
+        }
+        else if (!publishedProbes.empty() && v.pipeline == Pipeline::Raster && v.bakeMode == BakeMode::APV)
             DrawProbeStatus(i);
     }
     void Workspace::Focus(int i)
@@ -1681,7 +1745,7 @@ namespace Editor
                                            : game        ? (game->session.paused ? "Play paused" : "Playing")
                                                          : (loads.empty() ? "Scene ready" : "Loading asset"));
                 ImGui::Separator();
-                const bool baking = !still && (requestProbeBake || probeBake.Active());
+                const bool baking = !still && (lightmapJob || requestProbeBake || probeBake.Active());
                 const float right = vp->Size.x - UI::Pixels(vp->Size.x > UI::Pixels(650) ? 244 : 10);
                 if (baking || completedTask)
                 {
@@ -1689,7 +1753,7 @@ namespace Editor
                     const float width = std::min(right - ImGui::GetCursorPosX(), UI::Pixels(baking ? 460 : completedPaths ? 235 : 120));
                     if (width > UI::Pixels(42))
                     {
-                        auto p = baking ? ProbeProgress() :
+                        auto p = lightmapJob ? LightmapProgress() : baking ? ProbeProgress() :
                             UI::Progress{.elapsed = jobTimer.Elapsed(), .fraction = 1., .finished = true, .paths = completedPaths};
                         auto debug = !baking && completedPaths ? completedProbeDebug.lock() : nullptr;
                         if (debug)

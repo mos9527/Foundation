@@ -47,6 +47,8 @@ namespace Editor::UI
         std::span<const uint32_t> convergedPerTile{};
         uint32_t probesPerTile{};
 
+        double setupSeconds{}; // Exclude preparation from the throughput estimate.
+
         void SetProbeStats(const FProbeDebug& debug);
         // If both limits are set, the first one reached ends the job.
         static Progress Measure(double elapsed, double work, double total, double seconds = 0);

@@ -4,7 +4,7 @@
 
 namespace Asset
 {
-    bool UnwrapLightmap(FImportedScene const& scene, FLightmap& map, String& error);
+    bool UnwrapLightmap(FImportedScene const& scene, FLightmap& map, String& error, std::atomic<bool>* cancelled);
 
     uint64_t LightmapSourceHash(FImportedScene const& scene)
     {
@@ -310,7 +310,7 @@ namespace Asset
     } // namespace
 
     bool PrepareLightmap(FImportedScene const& scene, LightmapLayout layout, FLightmap& map,
-                         Vector<FLightmapSurface>& surfaces, String& error)
+                         Vector<FLightmapSurface>& surfaces, String& error, std::atomic<bool>* cancelled)
     {
         map.bindings.clear();
         map.cornerUV.clear();
@@ -330,7 +330,7 @@ namespace Asset
             if (layout == LightmapLayout::Unwrap || !scene.meshes[inst.mesh].lightmapUV.empty())
                 map.bindings.push_back({i, inst.mesh});
         }
-        if (layout == LightmapLayout::Unwrap && !UnwrapLightmap(scene, map, error))
+        if (layout == LightmapLayout::Unwrap && !UnwrapLightmap(scene, map, error, cancelled))
             return false;
         if (layout == LightmapLayout::Grid && !map.bindings.empty())
         {

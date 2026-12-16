@@ -10,6 +10,10 @@ struct FProbeDebug;
 
 namespace Editor
 {
+    enum class BakeMode { APV, Lightmap, Unlit };
+    inline constexpr const char* bakeModeNames[] = {"APV", "Lightmap", "Unlit"};
+    struct LightmapPreview;
+
     enum ProbeMetricView : int
     {
         ProbeSamples = 7, ProbeCacheReuse, ProbeGatherUncertainty, ProbeCacheUncertainty,
@@ -209,6 +213,15 @@ namespace Editor
             uint32_t index;
             float metric{-2};
         };
+        BakeMode bakeMode{BakeMode::APV};
+        SharedPtr<const LightmapPreview> lightmap;
+        float lightmapEV{};
+        bool lightingOnly{};
+        bool LightmapView() const
+        {
+            return bakeMode != BakeMode::APV && pipeline == Pipeline::Raster && display == Display::Rendered && !stillImage;
+        }
+        void BuildLightmapPreview(RendererOutputs& out, RendererResources const& res);
         SharedPtr<const FProbeDebug> probeMetrics;
         uint32_t metricRow{}, metricBudget{};
         RHIDeviceScopedHandle<RHIBuffer> metricUpload;

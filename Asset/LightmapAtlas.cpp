@@ -6,7 +6,7 @@ namespace Asset
 {
     // Supply one mesh per instance. Two instances can have different world
     // surface areas, UV placements and baked lighting even when they share a BLAS.
-    bool UnwrapLightmap(FImportedScene const& scene, FLightmap& map, String& error)
+    bool UnwrapLightmap(FImportedScene const& scene, FLightmap& map, String& error, std::atomic<bool>* cancelled)
     {
         if (map.size < 8 || map.size > FLightmap::MaxSize || map.bindings.empty())
         {
@@ -52,12 +52,19 @@ namespace Asset
             error = "Could not create xatlas context.";
             return false;
         }
+        if (cancelled)
+            xatlas::SetProgressCallback(atlas.get(), [](xatlas::ProgressCategory, int, void* user)
+            {
+                return !static_cast<std::atomic<bool>*>(user)->load(std::memory_order_relaxed);
+            }, cancelled);
         Vector<Vertex> vertices(GLOBAL_ALLOC);
         for (auto& b : map.bindings)
         {
             auto& mesh = scene.meshes[b.primitive];
             mat3 linear(scene.nodes[scene.instances[b.instance].node].world);
             auto normalMatrix = transpose(inverse(linear)) * (determinant(linear) < 0 ? -1.f : 1.f);
+            if (cancelled && *cancelled)
+                return false;
             vertices.clear();
             vertices.reserve(mesh.vertices.size());
             for (auto& v : mesh.vertices)
@@ -88,6 +95,8 @@ namespace Asset
             }
         }
         xatlas::ComputeCharts(atlas.get());
+        if (cancelled && *cancelled)
+            return false;
         xatlas::PackOptions pack;
         pack.resolution = map.size;
         pack.maxChartSize = map.size;
@@ -95,12 +104,16 @@ namespace Asset
         // Estimate density first. The estimate can exceed the requested
         // resolution. Repack at reduced density instead of shrinking gutters.
         xatlas::PackCharts(atlas.get(), pack);
+        if (cancelled && *cancelled)
+            return false;
         uint32_t span = std::max(atlas->width, atlas->height);
         for (int attempt = 0; span > map.size && attempt < 6; ++attempt)
         {
             pack.resolution = 0;
             pack.texelsPerUnit = atlas->texelsPerUnit * (.96f * map.size / span);
             xatlas::PackCharts(atlas.get(), pack);
+            if (cancelled && *cancelled)
+                return false;
             span = std::max(atlas->width, atlas->height);
         }
         if (!span || span > map.size || atlas->atlasCount != 1 || atlas->meshCount != map.bindings.size())

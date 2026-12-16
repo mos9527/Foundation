@@ -270,6 +270,24 @@ namespace Editor
         bool graphResources{};
         int renderCamera{-1};
         bool tracePreviewRequested{};
+        BakeMode bakeMode{BakeMode::APV};
+        SharedPtr<LightmapPreview> lightmap;
+        SharedPtr<struct LightmapJob> lightmapJob;
+        bool showLightmapper{}, lightmapOnly{}, focusBakeSettings{};
+        int lightmapSize{1024}, lightmapSamples{4096}, lightmapBounces{3};
+        float lightmapEV{};
+        String lightmapStatus;
+        bool BakeModeLocked() const;
+        void SetBakeMode(BakeMode mode);
+        void OpenBakeSettings();
+        void DrawBakeMode();
+        void DrawLightmapper();
+        bool CanBakeLightmap() const;
+        void RequestLightmap();
+        void AdvanceLightmap();
+        void CheckLightmap();
+        void CancelLightmap();
+        UI::Progress LightmapProgress() const;
         bool showProbes{}, requestProbeBake{}, clearProbes{};
         uint64_t reflectionBakeTarget{};
         float3 reflectionBakeOrigin{};
@@ -392,7 +410,7 @@ namespace Editor
         bool DrawSunArc(CameraView& view, SunArc arc, bool hovered);
         int DrawSceneGizmos(CameraView& view, ImVec2 origin, ImVec2 size, bool hovered, SunArc& sun);
         void DrawMemory(CameraView& view);
-        bool CanRenderImage(int view) const { return (view == gameView ? bool(game) : !game) && !still && !pendingSave; }
+        bool CanRenderImage(int view) const { return (view == gameView ? bool(game) : !game) && !still && !lightmapJob && !pendingSave; }
         bool CheckBakeMipBudget(const char* operation);
         void StartImageRender(int view);
         void EndImageRender(bool gpuComplete = false);

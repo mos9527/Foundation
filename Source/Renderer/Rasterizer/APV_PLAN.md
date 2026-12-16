@@ -2,6 +2,8 @@
 
 **Status** — FAPV v9 bakes both brick neighborhoods and [cell visibility](#sampling-and-visibility) into the field. Probes sit at grid vertices, including the volume faces. Rebake earlier fields and recook scenes containing them. The Editor can [preview the published lighting and atlas](#inspector-texture-previews).
 
+See the [baked GI contributor proposal](GI_CONTRIBUTORS_PLAN.md) for per-instance and per-light exclusions shared with Lightmap.
+
 ## Current implementation
 
 The [two-room example](../../../Examples/Renderer/Probes.cpp) and **Render → Diffuse probes…** use the same [Rasterizer bake job](ProbeBake.hpp). See [run instructions](../../../Examples/README.md#baked-diffuse-probes) for comparisons, profiling and Editor controls.

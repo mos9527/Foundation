@@ -2,6 +2,12 @@
 
 **First working version.** The [desktop glTF example](../../../Examples/README.md#static-sh-lightmaps) bakes a single static SH atlas, saves it to `.flm` and exports RGB, directional and Unlit assets. The CPU exporter can run in a new process without initializing Vulkan. The Editor document format, runtime rasterizer bindings, chart-aware mips, denoising, compression and relighting remain future work.
 
+## Editor preview
+
+The toolbar selects APV, Lightmap or Unlit. Bake and settings follow that selection. [Lightmap and Unlit](../../../Editor/Lightmapper.cpp) share one session-local result. Lightmap evaluates the SH field with the material and surface normal. Unlit shows the flattened diffuse and emission atlas. Play, still renders and saved scenes keep their existing lighting. The [contributor plan](GI_CONTRIBUTORS_PLAN.md) covers excluded lights and meshes.
+
+The Editor starts at 1024², 4096 samples per covered texel and three bounces. Preparation and resolve run on the import worker. During tracing the toolbar, Lightmapper and status bar report completed sample work. The ETA uses tracing time alone. Stop discards pending output. A successful bake replaces the previous preview in one step. Changes to baked scene inputs invalidate the preview.
+
 ## Lighting contract
 
 Use world-space **RGB L1 SH** (four RGB coefficients) for static diffuse receivers. Follow the [probe basis](../Shaders/IMath.slang) and [probe lighting convention](../Shaders/ProbeSH.h). Store scene-linear irradiance divided by π, with cosine convolution already applied. Material diffuse reflectance, receiver emission, exposure, tone mapping and screen-space AO stay outside the lighting data.
@@ -20,7 +26,7 @@ Choose and record the lighting policy before tracing.
 - **Indirect only** suits a renderer evaluating all direct light live. Exclude unscattered paths to the sky, emitters and analytic lights at the receiver. Preserve their contributions after a diffuse bounce. Provide direct sky visibility separately if the consumer needs it.
 - **Full static diffuse** also includes direct contributions from the selected static sources. Use this for a complete unlit export. The consumer must skip the corresponding realtime contributions.
 
-Record the included sources, sky treatment and receiver policy with the bake. Never add APV and LM estimates of the same paths. Use APV for dynamic or uncovered receivers. Invalidate the field when baked lights, contributors, receiver transforms, UVs or relevant materials change.
+Record the included sources, sky treatment and receiver policy with the bake. Never add APV and LM estimates of the same paths. The Editor keeps the APV and LM previews separate. Invalidate the field when baked lights, contributors, receiver transforms, UVs or relevant materials change.
 
 ## Layout and file versions
 
@@ -82,7 +88,7 @@ Compute alpha from the RGB values decoded at the export precision. This limits g
 
 Rasterization checks range, nonzero UV area and center overlap, and reconstructs position, both normals and UV0. A center hit takes priority over a conservative edge sample. The latter covers narrow chart tips and subpixel bevels. The two-texel dilation assumes adequate chart gutters. It cannot detect every subpixel overlap or repair chart seams.
 
-[The compute shader](../Shaders/ECSLightmap.slang) samples the geometric hemisphere uniformly with stratified elevation. It shares ray queries, light selection, emissive MIS and diffuse bounces with [probe tracing](../Shaders/IBakeLighting.h). It accumulates incident radiance times the SH basis divided by PDF, applies convolution factors 1 and 2/3 and estimates the cosine-weighted reference separately. The [blocking scheduler](LightmapBake.cpp) processes up to 4096 receivers per chunk, with 64 lanes per texel and up to eight dispatches per submission.
+[The compute shader](../Shaders/ECSLightmap.slang) samples the geometric hemisphere uniformly with stratified elevation. It shares ray queries, light selection, emissive MIS and diffuse bounces with [probe tracing](../Shaders/IBakeLighting.h). It accumulates incident radiance times the SH basis divided by PDF, applies convolution factors 1 and 2/3 and estimates the cosine-weighted reference separately. The [scheduler](LightmapBake.cpp) processes up to 4096 covered texels per chunk, with 64 lanes per texel and up to eight dispatches per submission. Two submissions can be in flight. The Editor polls completion fences and the CLI waits on the same scheduler.
 
 [The integration test](../../../Examples/Renderer/TestLightmap.py) checks unit-sky energy, signed lobes, dispatch boundaries, a second-process export, GLB UVs, corruption, stale sources, automatic packing, repeated and mirrored instances, UV persistence, generated GLB indices and the authored layout path. Follow-up checks include chart seam error, a black enclosure, full Unity import, HDR decode and quality at equal wall time with optional offline denoising.
 

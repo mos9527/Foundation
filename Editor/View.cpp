@@ -110,7 +110,7 @@ namespace Editor
     bool CameraView::UsesFSR(Scene const& scene) const
     {
         if (!FOUNDATION_WITH_FSR || !enableFSR || pipeline == Pipeline::Progressive || display != Display::Rendered ||
-            stillImage || bypassPost || (pipeline == Pipeline::Raster && config.probeDebug && scene.gpu->GetProbeVolumeCount()))
+            stillImage || LightmapView() || bypassPost || (pipeline == Pipeline::Raster && config.probeDebug && scene.gpu->GetProbeVolumeCount()))
             return false;
         Transform pose;
         return ResolveCamera(scene, pose).projection == int(CameraProjection::Perspective);
@@ -145,7 +145,7 @@ namespace Editor
         selectionUploads.resize(r->GetFrameSwaps());
         r->BeginSetup();
         RendererConfig cfg = config;
-        if (display != Display::Rendered || stillImage ||
+        if (display != Display::Rendered || stillImage || bakeMode != BakeMode::APV ||
             (cfg.probeDebug >= 7 && (!probeMetrics || !scene.gpu->GetProbeVolumeCount())))
             cfg.probeDebug = 0;
         cfg.renderExtent = extent;
@@ -208,6 +208,18 @@ namespace Editor
         {
         case Pipeline::Raster:
             {
+                if (LightmapView() && lightmap)
+                {
+                    BuildLightmapPreview(out, res);
+                    break;
+                }
+                if (LightmapView())
+                {
+                    // Before the first bake, show the original base colors without APV or direct lighting.
+                    cfg.viewFlags = to_integer(ViewFlagsBits::BaseColor);
+                    ubo.dbgViewFlags = cfg.viewFlags;
+                    res.probeVolumeBuffer = kInvalidHandle;
+                }
                 RasterFeature features[2];
                 size_t count = 0;
                 if (lighting && enableGTAO)
@@ -256,9 +268,9 @@ namespace Editor
         meterReadback = stack.cameraMeter;
         const auto sceneColor = stack.color;
         const auto glow = stack.bloom;
-        const bool probeDiagnostic = cfg.probeDebug && out.debugOutput != kInvalidHandle;
+        const bool probeDiagnostic = (cfg.probeDebug || LightmapView()) && out.debugOutput != kInvalidHandle;
         const bool probeLitPreview = pipeline == Pipeline::Raster && display == Display::Rendered && !stillImage &&
-                                     !cfg.probeDebug && res.probeVolumeBuffer != kInvalidHandle;
+                                     !LightmapView() && !cfg.probeDebug && res.probeVolumeBuffer != kInvalidHandle;
         const uint32_t colorSource = probeDiagnostic ? EDITOR_PROBES : motionView ? EDITOR_MOTION :
             directView && out.directDiffuse == kInvalidHandle ? EDITOR_NO_TRACE :
             directView ? (display == Display::RTDirect ? EDITOR_DIRECT : EDITOR_VISIBILITY) :
@@ -454,7 +466,7 @@ namespace Editor
                 });
         }
         AddLightGizmoPass(final, overlay, sampler, scene);
-        if (res.probeVolumeBuffer != kInvalidHandle)
+        if (bakeMode == BakeMode::APV && res.probeVolumeBuffer != kInvalidHandle)
             AddProbeGizmoPass(final, overlay, res);
         auto pickVolumes = res.volumeBuffer;
         if (pickVolumes == kInvalidHandle)
@@ -745,7 +757,7 @@ namespace Editor
         else
 #endif
         // Probe diagnostics bypass the temporal resolve, so keep their G-buffer samples stationary.
-        if (pipeline == Pipeline::Raster && enableTAA && display == Display::Rendered &&
+        if (pipeline == Pipeline::Raster && enableTAA && display == Display::Rendered && !(LightmapView() && lightmap) &&
             (stillImage || !config.probeDebug ||
              std::ranges::none_of(scene.probeRegions, [](auto& region) { return bool(region.field); })))
         {
