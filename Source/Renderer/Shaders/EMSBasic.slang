@@ -11,6 +11,7 @@ StructuredBuffer<uint2> inMeshletIndices; // (x: Meshlet ID, y: Instance ID)
 struct MSGroup {
     GSInstance instance;
     GSMesh mesh;
+    float4 lightmapST;
     uint32_t meshletID;
     FMeshlet meshlet;
 }
@@ -32,7 +33,9 @@ void main(
         uint2 indices = inMeshletIndices[drawID];
         group.meshletID = indices.x;
         group.instance = GSLoad<GSInstance>(instances, indices.y);
-        group.mesh = GSLoadPrimitive<GSMesh>(primitive, group.instance.resourceOffset);
+        GSLightmapBinding binding = RasterMeshBinding(globalParams, group.instance, indices.y);
+        group.mesh = GSLoadPrimitive<GSMesh>(primitive, binding.primitiveOffset);
+        group.lightmapST = binding.scaleOffset;
         group.meshlet = GSLoadPrimitive<FMeshlet>(primitive, group.mesh.meshlets.offset + group.meshletID * sizeof(FMeshlet));
     }
     GroupMemoryBarrierWithGroupSync();
@@ -60,6 +63,12 @@ void main(
         v2f.bitangent = cross(normal, tangent) * bitangentSign;
         v2f.bitangentSign = bitangentSign;
         v2f.uv = uv;
+        v2f.lightmapUV = -1;
+        if (group.lightmapST.x > 0)
+        {
+            uint uv1 = GSLoadPrimitive<uint>(primitive, group.mesh.uv1Offset + ind * sizeof(uint));
+            v2f.lightmapUV = FQDecodeUV1(uv1) * group.lightmapST.xy + group.lightmapST.zw;
+        }
         v2f.meshlet = group.mesh.meshletGlobalIndex + group.meshletID;
         v2f.materialIndex = group.instance.materialIndex;
         v2f.coverageOffset = CoverageVertexOffset(ind);

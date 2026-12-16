@@ -4,7 +4,39 @@
 
 namespace Asset
 {
-    bool UnwrapLightmap(FImportedScene const& scene, FLightmap& map, String& error, std::atomic<bool>* cancelled);
+    bool PackLightmapRects(FImportedScene const& scene, FLightmap& map, String& error, std::atomic<bool>* cancelled,
+                           Vector<uint32_t>* triangles);
+
+    static bool GenerateUVs(FImportedScene const& scene, LightmapLayout layout)
+    {
+        return layout == LightmapLayout::Unwrap ||
+            (layout == LightmapLayout::Auto &&
+             std::none_of(scene.instances.begin(), scene.instances.end(), [&](auto& instance)
+             {
+                 auto& mesh = scene.meshes[instance.mesh];
+                 return !mesh.lightmapUV.empty() && mesh.lightmapCharts.empty();
+             }));
+    }
+
+    bool CookLightmapMeshes(FImportedScene& scene, LightmapLayout layout, String& error, std::atomic<bool>* cancelled)
+    {
+        for (auto& inst : scene.instances)
+            if (inst.mesh >= scene.meshes.size() || inst.node < 0 || size_t(inst.node) >= scene.nodes.size() ||
+                inst.skin >= 0 || scene.meshes[inst.mesh].curve)
+            {
+                error = "The static lightmapper supports rigid triangle geometry only.";
+                return false;
+            }
+        if (GenerateUVs(scene, layout))
+            for (auto& inst : scene.instances)
+                if (!CookLightmapMesh(scene.meshes[inst.mesh], error, cancelled))
+                {
+                    if (!error.empty())
+                        error = Format("Mesh {}. {}", inst.mesh, error);
+                    return false;
+                }
+        return true;
+    }
 
     uint64_t LightmapSourceHash(FImportedScene const& scene)
     {
@@ -73,6 +105,7 @@ namespace Asset
             uint32_t material;
             float2 uv;
             float3 tangent, bitangent;
+            uint32_t chart;
         };
 
         // Homogeneous edge equations give opposite signs on a shared edge.
@@ -112,7 +145,7 @@ namespace Asset
 
         template <class Fn>
         bool Rasterize(FImportedScene const& scene, FLightmap const& map, uint32_t size, Vector<uint8_t>& covered,
-                       String& error, Fn visit)
+                       String& error, Fn visit, Span<const uint32_t> triangles = {})
         {
             if (!size || size > FLightmap::MaxSize || map.bindings.empty())
             {
@@ -189,6 +222,9 @@ namespace Asset
                     }
                     if (area == 0)
                     {
+                        // A generated sub-texel sliver may collapse in the UNORM16 stream.
+                        if (map.meshLocal)
+                            continue;
                         error = Format("Degenerate UV1 on instance {}, triangle {}.", binding.instance, first / 3);
                         return false;
                     }
@@ -208,7 +244,9 @@ namespace Asset
                                         uint32_t(instance.material),
                                         interpolate(&FVertex::uv),
                                         t,
-                                        cross(normal, t) * flip};
+                                        cross(normal, t) * flip,
+                                        triangles.empty() ? binding.instance + 1 :
+                                            triangles[(firstCorner - mesh.indices.size() + first) / 3]};
                     };
                     Edge e0(p[1], p[2]), e1(p[2], p[0]), e2(p[0], p[1]);
                     auto lo = glm::ivec2(max(floor(min(p[0], min(p[1], p[2]))), glm::dvec2(0)));
@@ -263,7 +301,8 @@ namespace Asset
         }
 
         template <class T>
-        void Dilate(Vector<T>& pixels, Vector<uint8_t>& mask, uint32_t size, uint32_t width)
+        void Dilate(Vector<T>& pixels, Vector<uint8_t>& mask, uint32_t size, uint32_t width,
+                    Span<uint32_t> charts = {})
         {
             // Only copy from a preceding ring, never propagate across a row in one pass.
             for (uint32_t ring = 1; ring <= width; ++ring)
@@ -278,6 +317,8 @@ namespace Asset
                             if (mask[j] && mask[j] <= ring)
                             {
                                 pixels[i] = pixels[j];
+                                if (!charts.empty())
+                                    charts[i] = charts[j] | LightmapPadding;
                                 mask[i] = uint8_t(ring + 1);
                                 break;
                             }
@@ -309,28 +350,26 @@ namespace Asset
         }
     } // namespace
 
-    bool PrepareLightmap(FImportedScene const& scene, LightmapLayout layout, FLightmap& map,
-                         Vector<FLightmapSurface>& surfaces, String& error, std::atomic<bool>* cancelled)
+    bool PrepareLightmap(FImportedScene& scene, LightmapLayout layout, FLightmap& map,
+                         Vector<FLightmapSurface>& surfaces, String& error, std::atomic<bool>* cancelled,
+                         Vector<uint32_t>* charts)
     {
         map.bindings.clear();
         map.cornerUV.clear();
         surfaces.clear();
-        if (layout == LightmapLayout::Auto &&
-            std::none_of(scene.instances.begin(), scene.instances.end(),
-                         [&](auto& instance) { return !scene.meshes[instance.mesh].lightmapUV.empty(); }))
-            layout = LightmapLayout::Unwrap;
+        if (charts)
+            charts->clear();
+        if (!CookLightmapMeshes(scene, layout, error, cancelled))
+            return false;
+        map.meshLocal = GenerateUVs(scene, layout);
         for (uint32_t i = 0; i < scene.instances.size(); ++i)
         {
             auto& inst = scene.instances[i];
-            if (inst.skin >= 0 || scene.meshes[inst.mesh].curve)
-            {
-                error = "The static lightmapper supports rigid triangle geometry only.";
-                return false;
-            }
-            if (layout == LightmapLayout::Unwrap || !scene.meshes[inst.mesh].lightmapUV.empty())
+            if (!scene.meshes[inst.mesh].lightmapUV.empty())
                 map.bindings.push_back({i, inst.mesh});
         }
-        if (layout == LightmapLayout::Unwrap && !UnwrapLightmap(scene, map, error, cancelled))
+        Vector<uint32_t> triangles(GLOBAL_ALLOC);
+        if (map.meshLocal && !PackLightmapRects(scene, map, error, cancelled, charts ? &triangles : nullptr))
             return false;
         if (layout == LightmapLayout::Grid && !map.bindings.empty())
         {
@@ -349,16 +388,36 @@ namespace Asset
         }
         map.sourceHash = LightmapSourceHash(scene);
         Vector<uint8_t> covered(GLOBAL_ALLOC);
+        if (charts && map.size <= FLightmap::MaxSize)
+            charts->assign(size_t(map.size) * map.size, 0);
         return Rasterize(scene, map, map.size, covered, error,
-                         [&](Receiver const& r) { surfaces.push_back(r.surface); });
+                         [&](Receiver const& r)
+                         {
+                             surfaces.push_back(r.surface);
+                             if (charts)
+                                 (*charts)[r.surface.pixel] = r.chart;
+                         }, triangles);
     }
 
-    void PadLightmap(FLightmap& map, Span<const FLightmapSurface> surfaces)
+    void PadLightmap(FLightmap& map, Span<const FLightmapSurface> surfaces, Span<uint32_t> charts)
     {
+        CHECK(charts.empty() || charts.size() == map.texels.size());
         Vector<uint8_t> mask(map.texels.size(), GLOBAL_ALLOC);
         for (auto& s : surfaces)
             mask[s.pixel] = 1;
-        Dilate(map.texels, mask, map.size, 2);
+        Dilate(map.texels, mask, map.size, 2, charts);
+    }
+
+    float3 LightmapDirection(FLightmapSample const& sh)
+    {
+        const float3 lum(.2126f, .7152f, .0722f);
+        float a = .28209479f * dot(lum, sh.dc);
+        float3 b = .48860251f * float3(dot(lum, sh.x), dot(lum, sh.y), dot(lum, sh.z));
+        auto d = a > 1.e-6f ? b / std::max(a, length(b) / .98f) : float3(0);
+        float3 rgb = .5f + .5f * d;
+        for (int k = 0; k < 3; ++k)
+            rgb[k] = glm::unpackHalf1x16(glm::packHalf1x16(rgb[k]));
+        return rgb;
     }
 
     bool ResolveLightmap(FImportedScene const& scene, FLightmap const& map, LightmapOutput target, uint32_t size,
@@ -401,13 +460,7 @@ namespace Asset
                               pixel = float4(sh.reference, 1);
                           else if (target == LightmapOutput::Direction)
                           {
-                              const float3 lum(.2126f, .7152f, .0722f);
-                              float a = .28209479f * dot(lum, sh.dc);
-                              float3 b = .48860251f * float3(dot(lum, sh.x), dot(lum, sh.y), dot(lum, sh.z));
-                              auto d = a > 1.e-6f ? b / std::max(a, length(b) / .98f) : float3(0);
-                              float3 rgb = .5f + .5f * d;
-                              for (int k = 0; k < 3; ++k)
-                                  rgb[k] = glm::unpackHalf1x16(glm::packHalf1x16(rgb[k]));
+                              auto rgb = LightmapDirection(sh);
                               pixel = float4(rgb, .5f + dot(n, rgb - .5f));
                           }
                           else

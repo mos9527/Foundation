@@ -79,7 +79,7 @@ bool loadInstanceMesh(uint iid, out GSInstance inst, out GSMesh mesh)
     inst = GSLoad<GSInstance>(instances, iid);
     if (GSInstanceType(inst) != 0u || GSInstanceIsDynamic(inst))
         return false;
-    mesh = GSLoadPrimitive<GSMesh>(primitive, inst.resourceOffset);
+    mesh = GSLoadPrimitive<GSMesh>(primitive, RasterMeshBinding(globalParams, inst, iid).primitiveOffset);
 
     float3 worldCenter = pointToWorld(mesh.boundsCenter, inst);
     float3 viewCenter = mul(globalParams.view, float4(worldCenter, 1.0f)).xyz;

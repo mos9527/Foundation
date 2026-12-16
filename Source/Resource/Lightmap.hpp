@@ -42,8 +42,8 @@ struct FLightmap
     uint32_t size{}, samples{}, bounces{};
     bool indirectOnly{};
     Vector<FLightmapBinding> bindings{GLOBAL_ALLOC};
-    // Generated layouts have one UV per source index, in binding order.
-    // UV seams do not change source vertices, indices, or shared instances.
+    bool meshLocal{}; // FLM3 references the UV1 stream of the cooked mesh by sourceHash.
+    // Legacy FLM2 files store a UV per source index in binding order.
     Vector<float2> cornerUV{GLOBAL_ALLOC};
     Vector<FLightmapTexel> texels{GLOBAL_ALLOC};
 

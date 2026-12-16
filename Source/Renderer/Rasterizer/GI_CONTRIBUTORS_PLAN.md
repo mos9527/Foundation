@@ -15,13 +15,13 @@
 
 Reception remains separate. A moving object can sample APV with contribution disabled. APV still excludes skins, curves and animated hierarchies. LM requires rigid triangle contributors. Disable contribution on unsupported geometry before baking. At least one eligible visible mesh is required.
 
-The Editor lightmap previews show excluded rigid meshes with their base color and emission. They remain selectable. Skins and curves are omitted from these previews. Neither preview adds live direct lighting. Explicit receiver-only LM meshes and a live direct-light overlay remain future work.
+In Lightmap mode the Editor keeps excluded objects visible and selectable, including skins and curves. They receive direct light and sky ambient. On baked receivers, contributing lights keep their live specular response and excluded lights contribute both diffuse and specular. Unlit and Lighting only use base color and emission for objects outside the atlas.
 
 ## Implementation
 
 [Scene::Commit](../../../Editor/Scene.cpp) keeps the full realtime scene and a second list of eligible lights in authored order. Both include the environment. [GPUScene](../GPUScene/GPUScene.cpp) builds an immutable view for each Editor bake with dense instance and material tables, a dedicated TLAS, emitter clusters and a new sampling distribution. Geometry buffers, bottom-level acceleration structures and resident textures are borrowed from the live scene. The scene-wide fixed mip budget still applies. Bake jobs release the view after their submission fences retire.
 
-Filtering before BVH construction keeps excluded emitters out of the selection probabilities and MIS weights. [Probe relighting](../GPUScene/Probes.cpp) and freezing a sun transfer use the same selected lights. [The lightmapper](../../../Editor/Lightmapper.cpp) unwraps only contributors and resolves only their materials and images. The corner stream binds baked UVs to current viewport instance IDs. Updating the live layout can rebuild that stream while retaining the same atlas.
+Filtering before BVH construction keeps excluded emitters out of the selection probabilities and MIS weights. [Probe relighting](../GPUScene/Probes.cpp) and freezing a sun transfer use the same selected lights. [The lightmapper](../../../Editor/Lightmapper.cpp) unwraps only contributors and resolves only their materials and images. A per-view table binds mesh-local UV1 and the atlas transform to current viewport instance IDs. Changing the visibility of an excluded mesh rebuilds that table while retaining the atlas.
 
 Changing membership invalidates affected lighting. Later changes to excluded objects leave it valid. Shared material edits and motion of an excluded parent still matter if they change an included mesh. The session key uses effective transforms and immutable asset identities. The persisted probe fingerprint uses authored content and locally assigned resource indices. Older fingerprints remain accepted for scenes without explicit exclusions.
 

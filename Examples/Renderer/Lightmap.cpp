@@ -30,7 +30,7 @@ void SetLightmapLights(Asset::FImportedScene const& scene, Span<GSLight> lights)
     }
 }
 
-bool BakeGltfLightmap(Asset::FImportedScene const& scene, GPUScene& gpu, ExampleVulkanContext& ctx,
+bool BakeGltfLightmap(Asset::FImportedScene& scene, GPUScene& gpu, ExampleVulkanContext& ctx,
                       argh::parser const& args, String& error)
 {
     auto& path = args.params().at("bake-lightmap");
@@ -51,9 +51,7 @@ bool BakeGltfLightmap(Asset::FImportedScene const& scene, GPUScene& gpu, Example
         return false;
     auto start = SDL_GetTicksNS();
     Println("Prepared {} layout and rasterized {}x{} in {:.3f} s. Coverage {:.1f}%.",
-            !map.cornerUV.empty() ? "xatlas"
-                : args["grid"]    ? "UV1 grid"
-                                  : "UV1",
+            map.meshLocal ? "mesh-local UV1 rectangles" : args["grid"] ? "UV1 grid" : "UV1",
             map.size, map.size, (start - prepare) * 1.e-9, 100.0 * surfaces.size() / (map.size * map.size));
     if (!BakeLightmap(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, surfaces, map, error))
         return false;

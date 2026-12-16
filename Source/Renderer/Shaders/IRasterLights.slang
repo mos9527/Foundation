@@ -143,9 +143,16 @@ struct DirectLighting
     float visibility;
 };
 
+// A full static lightmap owns the diffuse response of its participating lights.
+// Keep the same light samples and visibility for the view-dependent lobe.
+bool BakedDiffuse(bool fullReceiver, GSLight light)
+{
+    return fullReceiver && GSLightHasFlag(light, uint(GSLightFlagsBits.BakedDiffuse));
+}
+
 #if RASTER_RT_SHADOWS
 void AccumulateEmitter(uint2 pixel, LightSampleContext ctx, GSLight light, LightLiSample sample,
-                       float invSelectionPMF, quat toLocal, float3 wo, BasicPBRBSDF bsdf,
+                       float invSelectionPMF, quat toLocal, float3 wo, BasicPBRBSDF bsdf, bool fullReceiver,
                        inout float3 diffuse, inout float3 specular, inout float distance,
                        inout float visible, inout float rays)
 {
@@ -163,13 +170,14 @@ void AccumulateEmitter(uint2 pixel, LightSampleContext ctx, GSLight light, Light
         rays += 1;
     }
     distance = min(sample.dist, 65504.0f);
-    diffuse += fd * weighted;
+    if (!BakedDiffuse(fullReceiver, light))
+        diffuse += fd * weighted;
     specular += fs * weighted;
 }
 #endif
 
 DirectLighting EvaluateDirect(uint2 tid, float3 p, float3 normalWS, float3 v,
-                              float3 baseColor, float metallic, float roughness, bool diffuseOnly)
+                              float3 baseColor, float metallic, float roughness, bool diffuseOnly, bool fullReceiver)
 {
     float3 Ld = 0, Ls = 0;
     float hitDistance = 0;
@@ -266,7 +274,8 @@ DirectLighting EvaluateDirect(uint2 tid, float3 p, float3 normalWS, float3 v,
         }
 #endif
         float3 lightContrib = AbsCosTheta(wi) * vis * lightColor * atten;
-        Ld += fd * lightContrib;
+        if (!BakedDiffuse(fullReceiver, gl))
+            Ld += fd * lightContrib;
         Ls += fs * lightContrib;
     }
 
@@ -276,7 +285,7 @@ DirectLighting EvaluateDirect(uint2 tid, float3 p, float3 normalWS, float3 v,
         GSLight emitter = GSLoad<GSLight>(lights, globalParams.lights.offset + selectedIndex);
         LightSampleContext ctx = LightSampleContext(p, normalWS);
         AccumulateEmitter(tid, ctx, emitter, SampleAnalyticLight(emitter, ctx, rng.sample2D()), float(sampledCount),
-                          toLocal, wo, bsdf, Ld, Ls, hitDistance, visible, rays);
+                          toLocal, wo, bsdf, fullReceiver, Ld, Ls, hitDistance, visible, rays);
     }
 #endif
     DirectLighting result;

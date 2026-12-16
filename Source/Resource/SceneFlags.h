@@ -103,7 +103,11 @@ SHARED_BITMASK_ENUM_BEGIN(ViewFlags, uint32_t)
     EnableRasterRTScreenReflections = 1u << 18,
     EnableRasterRTScreenIndirect = 1u << 19,
     ForceRasterHardShadows = 1u << 20,
-    ForceTextureLOD0 = 1u << 24
+    RasterLightmap = 1u << 21,
+    LightmapIndirectOnly = 1u << 22,
+    LightmapUnlit = 1u << 23,
+    ForceTextureLOD0 = 1u << 24,
+    LightmapLightingOnly = 1u << 25
 SHARED_BITMASK_ENUM_END()
 
 SHARED_BITMASK_ENUM_BEGIN(MaterialFlags, uint32_t)
@@ -152,13 +156,15 @@ SHARED_ENUM_END()
 SHARED_BITMASK_ENUM_BEGIN(GSInstanceFlags, uint32_t)
     Dynamic = 0x100u,
     Transmissive = 0x200u,
-    Opaque = 0x800u
+    Opaque = 0x800u,
+    LightmapReceiver = 0x1000u
 SHARED_BITMASK_ENUM_END()
 
 SHARED_BITMASK_ENUM_BEGIN(GSLightFlags, uint32_t)
     TwoSided = 0x100u,
     UseShadow = 0x200u,
-    EnvironmentMap = 0x400u
+    EnvironmentMap = 0x400u,
+    BakedDiffuse = 0x800u
 SHARED_BITMASK_ENUM_END()
 
 #undef SHARED_BITMASK_ENUM_BEGIN

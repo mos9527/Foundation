@@ -58,6 +58,13 @@ FND_GPU_PUBLIC struct GSProbeVolume
     FND_GPU_PUBLIC float4 dual[3]; // World-to-grid rows, with perpendicular face distance per metre in w.
 };
 
+// Dense live instance order. Only receivers have an alternate raster geometry offset.
+FND_GPU_PUBLIC struct GSLightmapBinding
+{
+    FND_GPU_PUBLIC float4 scaleOffset;
+    FND_GPU_PUBLIC uint32_t primitiveOffset;
+};
+
 FND_GPU_PUBLIC struct GSMesh
 {
     FND_GPU_PUBLIC GSOffsetCount vertices; // Absolute byte offset + count in primitive pages (FVertex / FQVertex).
@@ -73,6 +80,7 @@ FND_GPU_PUBLIC struct GSMesh
     FND_GPU_PUBLIC float3 boundsCenter;
     FND_GPU_PUBLIC float3 boundsExtent;
     FND_GPU_PUBLIC uint32_t historyOffset FND_GPU_DEFAULT(UINT32_MAX);
+    FND_GPU_PUBLIC uint32_t uv1Offset FND_GPU_DEFAULT(UINT32_MAX); // Optional UNORM16x2 per vertex.
 };
 
 FND_GPU_PUBLIC struct GSInstance
@@ -137,7 +145,8 @@ FND_GPU_PUBLIC struct LightBVHRefitPush
 #ifdef __cplusplus
 static_assert(sizeof(LightBVHRefitPush) == 8);
 static_assert(sizeof(GSOffsetCount) == 8);
-static_assert(sizeof(GSMesh) == 96);
+static_assert(sizeof(GSLightmapBinding) == 20);
+static_assert(sizeof(GSMesh) == 100);
 static_assert(sizeof(GSInstance) == 60);
 static_assert(sizeof(GSInstancePose) == 44);
 static_assert(sizeof(GSEmissiveCluster) == 44);

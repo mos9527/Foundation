@@ -35,9 +35,11 @@ static const bool kDeferredDirect = (probeOptions & kProbeDeferredDirect) != 0;
 RWTexture2DArray<uint> probeGI;
 #endif
 #else
-static const bool kDeferredDirect = false;
+static const bool kDeferredDirect = (flags & uint(ViewFlagsBits.EnableRasterRTShadows)) != 0;
 #ifndef RASTER_BASE_ONLY
 Texture2D<float> ambientOcclusion;
+Texture2D<uint> instanceID;
+ByteAddressBuffer instances;
 #endif
 #endif
 RWTexture2D<float4> specularOutput;
@@ -101,7 +103,8 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
                                      uint32_t(ViewFlagsBits.Position);
     bool showLightTiles = (flags & uint32_t(ViewFlagsBits.LightTiles)) != 0;
     // Slot zero is the environment. An environment-only view has no analytic lights to bin.
-    bool evaluateDirect = !kDeferredDirect && globalParams.lights.count > 1u;
+    const uint bakedOnly = uint(ViewFlagsBits.LightmapUnlit) | uint(ViewFlagsBits.LightmapLightingOnly);
+    bool evaluateDirect = !kDeferredDirect && !(flags & bakedOnly) && globalParams.lights.count > 1u;
     if (showLightTiles || (evaluateDirect && UseLightTiles() && (flags & bypassLightingFlags) == 0))
         CullLights(groupIndex, hasSurface, p);
     if (!validPixel) return;
@@ -146,6 +149,20 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
     float metallic = color1.z;
     float roughness = color0.w;
     float3 emissive = color2.xyz;
+    bool receiver = false, fullReceiver = false;
+#if !defined(RASTER_BASE_ONLY) && !defined(RASTER_PROBES)
+    if (flags & uint(ViewFlagsBits.RasterLightmap))
+    {
+        receiver = LightmapReceiver(flags, GSLoad<GSInstance>(instances, globalParams.instances.offset + instanceID[tid]));
+        if (flags & bakedOnly)
+        {
+            StoreDiffuse(tid, receiver ? emissive : baseColor + emissive);
+            specularOutput[tid] = float4(0, 0, 0, 1);
+            return;
+        }
+        fullReceiver = receiver && !(flags & uint(ViewFlagsBits.LightmapIndirectOnly));
+    }
+#endif
 
     if ((flags & (uint32_t(ViewFlagsBits.BaseColor) | uint32_t(ViewFlagsBits.Meshlet) |
                   uint32_t(ViewFlagsBits.TextureLOD))) != 0) {
@@ -195,7 +212,7 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
 #else
         if (envHasEnvMap)
             sky *= SHIrradiance(globalParams.envSHCoeffs, normalWS, EnvLightAzimuth());
-        float3 ambient = ambientOcclusion.Load(uint3(tid, 0)) * sky;
+        float3 ambient = receiver ? 0 : ambientOcclusion.Load(uint3(tid, 0)) * sky;
 #endif
         Ld += baseColor * (1.0f - metallic) * ambient;
 #endif
@@ -225,7 +242,7 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
 #ifndef RASTER_BASE_ONLY
         if (evaluateDirect)
         {
-            DirectLighting light = EvaluateDirect(tid, p, normalWS, v, baseColor, metallic, roughness, diffuseOnly);
+            DirectLighting light = EvaluateDirect(tid, p, normalWS, v, baseColor, metallic, roughness, diffuseOnly, fullReceiver);
             Ld += light.diffuse;
             Ls += light.specular;
         }

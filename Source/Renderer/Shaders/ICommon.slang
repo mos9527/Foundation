@@ -31,6 +31,9 @@ public void FQDecode(in FQVertex v, out float3 normal, out float3 tangent, out f
     unpackTBN(v.tbn32, normal, tangent, bitangentSign);
     uv = float2(v.uv);
 }
+public float2 FQDecodeUV1(uint packed) {
+    return float2(packed & 65535u, packed >> 16) / 65535.0;
+}
 public struct MIndex {
     public uint8_t v0;
     public uint8_t v1;
@@ -41,6 +44,10 @@ public struct MIndex {
 public uint32_t GSInstanceType(GSInstance i) { return i.type & kGSInstanceTypeMask; }
 // True when the instance's primitive data lives in the dynamic page pool (CPU- or GPU-authored).
 public bool GSInstanceIsDynamic(GSInstance i) { return (i.type & uint32_t(GSInstanceFlagsBits.Dynamic)) != 0u; }
+public bool LightmapReceiver(uint flags, GSInstance i)
+{
+    return (flags & uint(ViewFlagsBits.RasterLightmap)) && (i.type & uint(GSInstanceFlagsBits.LightmapReceiver));
+}
 public bool GSInstanceTransmits(GSInstance i) { return (i.type & uint(GSInstanceFlagsBits.Transmissive)) != 0; }
 public struct FCurveDOTSVertex
 {
@@ -81,6 +88,21 @@ public float ComputeLightProposalWeight(GSLight light) {
 }
 #include "RendererUBO.h"
 
+// Culling and draw must use the same seam-split geometry. Ray queries, history and
+// other views continue to address the original instance in GPUScene.
+public GSLightmapBinding RasterMeshBinding(UBO view, GSInstance inst, uint instanceID)
+{
+    if (LightmapReceiver(view.dbgViewFlags, inst))
+    {
+        uint64_t addr = (uint64_t(view.lightmapBindingsHi) << 32) | view.lightmapBindingsLo;
+        return Ptr<GSLightmapBinding, Access.Read, AddressSpace.Device>(addr)[instanceID - view.instances.offset];
+    }
+    GSLightmapBinding result;
+    result.scaleOffset = float4(0, 0, -1, -1);
+    result.primitiveOffset = inst.resourceOffset;
+    return result;
+}
+
 public float3 SurfaceToCamera(UBO camera, float3 position)
 {
     return camera.cameraProjection == uint32_t(CameraProjection::Orthographic)
@@ -105,6 +127,7 @@ public struct V2F
     public float3 bitangent : BITANGENT;
     public float bitangentSign : BITSIGN;
     public float2 uv : TEXCOORD0;
+    public float2 lightmapUV : TEXCOORD1;
     public uint32_t meshlet : ID;
     public uint32_t materialIndex : MATID;
     public uint32_t instanceID : INSTID;

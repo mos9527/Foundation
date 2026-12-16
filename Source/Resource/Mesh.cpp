@@ -150,6 +150,11 @@ Pair<FSerializedMesh, Vector<unsigned char>> SerializedFromMesh(FImportedMesh co
     MemoryBlobSerializer serializer(payload);
 
     desc.vertices = serializer.AppendArray(mesh.verticesQuantized);
+    if (!mesh.uv1.empty())
+    {
+        CHECK(mesh.uv1.size() == desc.vertexCount);
+        desc.uv1 = serializer.AppendArray(mesh.uv1);
+    }
 
     desc.lods.reserve(mesh.lods.size());
     for (auto const& lod : mesh.lods)
@@ -171,7 +176,7 @@ Pair<FSerializedMesh, Vector<unsigned char>> SerializedFromMesh(FImportedMesh co
 }
 
 FImportedMesh::FImportedMesh(Allocator* alloc) :
-    vertices(alloc), verticesQuantized(alloc), lods(alloc), dag(alloc)
+    vertices(alloc), verticesQuantized(alloc), uv1(alloc), lods(alloc), dag(alloc)
 {
 }
 
@@ -190,7 +195,7 @@ void FImportedMesh::Dequantize()
 // -- optimize
 size_t FImportedMesh::CalculateQuantizedBound(bool incLod, bool incDag) const
 {
-    size_t size = verticesQuantized.size() * sizeof(FQVertex);
+    size_t size = verticesQuantized.size() * sizeof(FQVertex) + uv1.size() * sizeof(uint32_t);
     if (incLod)
         for (auto const& lod : lods)
             size += lod.indices.size() * sizeof(uint32_t);

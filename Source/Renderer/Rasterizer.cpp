@@ -18,7 +18,8 @@ constexpr size_t kMaxMeshletCount = 1e6;
 constexpr size_t kMaxMeshletTaskWorkCount = kMaxMeshletCount / kMeshWorkGroupSize;
 constexpr size_t kMaxInstanceCount = 65536;
 const ViewFlags kDisableRTBuildFlags = ViewFlagsBits::Overdraw | ViewFlagsBits::Meshlet | ViewFlagsBits::BaseColor |
-    ViewFlagsBits::Normal | ViewFlagsBits::Position | ViewFlagsBits::LightTiles | ViewFlagsBits::TextureLOD;
+    ViewFlagsBits::Normal | ViewFlagsBits::Position | ViewFlagsBits::LightTiles | ViewFlagsBits::TextureLOD |
+    ViewFlagsBits::LightmapUnlit | ViewFlagsBits::LightmapLightingOnly;
 const RHIResourceFormat kGBufferNormalFormat = RHIResourceFormat::A2B10G10R10Unorm;
 
 static ResourceHandle BuildScreenHiZ(Renderer* renderer, RHIExtent2D extent,
@@ -186,6 +187,8 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
             auto* ubo = r->DerefResource(GlobalUBO).Get<RHIBuffer*>();
             RendererUBO view = *globals;
             view.dbgViewFlags = cfg.viewFlags;
+            if (gpu.probeVolumeBuffer == kInvalidHandle)
+                view.probeVolumes = {};
             view.reflectionNormalization = normalizeReflections;
             view.rasterCoverageFrame = temporalCoverage ? view.frameNumber : 0u;
             view.rasterPackedHDR = packedHDR;
@@ -201,7 +204,8 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
     bool useScreenReflections = (cfg.viewFlags & ViewFlagsBits::EnableRasterRTScreenReflections) && !disableRT &&
         cfg.rasterReflectionStrength > 0.f;
     // Screen hits replace a weighted share of local ambient. Misses retain the probe or sky fallback.
-    bool useScreenIndirect = (cfg.viewFlags & ViewFlagsBits::EnableRasterRTScreenIndirect) &&
+    const bool lightmapped = cfg.viewFlags & ViewFlagsBits::RasterLightmap;
+    bool useScreenIndirect = !lightmapped && (cfg.viewFlags & ViewFlagsBits::EnableRasterRTScreenIndirect) &&
         cfg.rasterIndirectStrength > 0.f && !disableRT;
     uint32_t lightingViewFlags = cfg.viewFlags;
     if (!useRTShadows)
@@ -740,7 +744,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
             // Before-lighting extensions can bind the writable diffuse target.
             // With probes, the RT base also writes diffuse GI. Only an emissive-only base can alias RT2.
             const bool probeLighting = gpu.probeVolumeBuffer != kInvalidHandle && !disableRT;
-            const bool useEmissive = useRTShadows && !probeLighting && std::ranges::none_of(features, [](RasterFeature const& f)
+            const bool useEmissive = useRTShadows && !probeLighting && !lightmapped && std::ranges::none_of(features, [](RasterFeature const& f)
             {
                 return f.injectionPoint != RasterInjectionPoint::AfterLighting && f.callback &&
                        f.callback != GTAOFeatureCallback && f.SupportsRenderer(RendererKind::Raster);
@@ -881,13 +885,15 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                             r->BindTextureUAV(self, effectCtx.probeGI, "probeGI", RHIPipelineStageBits::ComputeShader,
                                               ProbeGIView(giLayers));
                     }
-                    else if (useRTShadows)
+                    else if (useRTShadows && !lightmapped)
                         shader = useEmissive ? "Data/Shaders/ECSLighting_Specular.spv" :
                                                "Data/Shaders/ECSLighting_Base.spv";
                     else
                     {
-                        shader = useScreenReflections ? "Data/Shaders/ECSLighting_Reflections.spv" :
+                        shader = separateEnvironment ? "Data/Shaders/ECSLighting_Reflections.spv" :
                                                         "Data/Shaders/ECSLighting.spv";
+                        r->BindBufferStorageRead(self, InstanceBuffer, RHIPipelineStageBits::ComputeShader, "instances");
+                        r->BindTextureSRV(self, InstanceIDBuffer, "instanceID", RHIPipelineStageBits::ComputeShader, idView);
                         // Debug views bypass lighting even when the scene contains APV.
                         bool useAO = effectCtx.ambientOcclusion != kInvalidHandle;
                         r->BindTextureSRV(self, useAO ? effectCtx.ambientOcclusion : GBufferRT0,

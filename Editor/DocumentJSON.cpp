@@ -674,16 +674,7 @@ namespace Editor
                                  auto& mesh = *record.mesh;
                                  std::vector<uint8_t> bytes;
                                  Writer w{bytes};
-                                 w.array(mesh.vertices);
-                                 w.array(mesh.indices);
-                                 w.array(mesh.joints);
-                                 w.array(mesh.weights);
-                                 w(bool(mesh.curve));
-                                 if (mesh.curve)
-                                 {
-                                     w(mesh.curve->bounds);
-                                     w.array(mesh.curve->leaves);
-                                 }
+                                 WriteMeshData(w, mesh);
                                  return {{"data", Hex(bytes)}};
                              });
                     resource(row, record.image, imageIDs, "imageResources",

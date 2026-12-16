@@ -245,6 +245,7 @@ void GPUScene::Details::PrepareUploads(UploadBatchState& state)
         if (pending.mesh)
         {
             IncludeBlob(pending.mesh->vertices);
+            IncludeBlob(pending.mesh->uv1);
             if (!pending.mesh->lods.empty())
                 IncludeBlob(pending.mesh->lods[0].indices);
             IncludeBlob(pending.mesh->dagGroups);
@@ -301,7 +302,8 @@ void GPUScene::Details::PrepareUploads(UploadBatchState& state)
         CHECK_MSG(staged != 0, "Staging buffer too small for geometry upload");
         for (size_t i = firstWrite; i < state.writes.size(); ++i)
             state.writes[i].blobs = &pending.blobs;
-        state.geometryHandles.push_back(pending.handle);
+        if (pending.buildBLAS)
+            state.blasHandles.push_back(pending.handle);
     }
     for (PendingBufferUpload const& pending : state.buffers)
     {
@@ -384,7 +386,7 @@ void GPUScene::Details::SubmitUploads(UploadBatchState& state)
     state.batch.End();
     state.nextSemaphoreTimeline = mImmediateUpload->CompletionTimeline();
     state.nextSemaphoreTimelineValue = state.batch.CompletionValue();
-    if (!state.geometryHandles.empty())
+    if (!state.blasHandles.empty())
     {
         RHIDeviceQueue::TimelinePair wait{state.nextSemaphoreTimeline, state.nextSemaphoreTimelineValue};
         RHIPipelineStage waitStage = RHIPipelineStageBits::AccelerationBuild;
@@ -396,16 +398,19 @@ void GPUScene::Details::SubmitUploads(UploadBatchState& state)
 void GPUScene::Details::UploadBatchEnd(UploadBatchState& state)
 {
     std::lock_guard<Mutex> lock(mUploadStateMutex);
-    CHECK(state.geometryHandles.size() == state.geometryBLAS.size());
-    for (size_t i = 0; i < state.geometryHandles.size(); ++i)
+    CHECK(state.blasHandles.size() == state.geometryBLAS.size());
+    for (size_t i = 0; i < state.blasHandles.size(); ++i)
     {
-        if (Geometry* geometry = ResolveGeometry(state.geometryHandles[i]))
+        if (Geometry* geometry = ResolveGeometry(state.blasHandles[i]))
         {
             mTLASDirty = true;
             geometry->blas = state.geometryBLAS[i];
-            geometry->state = ResourceState::Ready;
         }
     }
+    // Raster-only meshes finish with the same transfer fence, without a BLAS slot.
+    for (auto const& pending : state.geometry)
+        if (Geometry* geometry = ResolveGeometry(pending.handle))
+            geometry->state = ResourceState::Ready;
     for (auto const& [index, is3D] : state.uploadedTextures)
     {
         Vector<Texture>& slots = TextureSlots(is3D);

@@ -35,6 +35,7 @@ public struct GSGPUMeshView
     public GSMeshStream<FQVertex> vertices;
     public GSMeshStream<uint> indices;
     public uint historyOffset;
+    public uint uv1Offset;
 };
 
 public GSGPUMeshView GSGPUMeshOpen(ByteAddressBuffer pages, uint meshOffset)
@@ -44,6 +45,7 @@ public GSGPUMeshView GSGPUMeshOpen(ByteAddressBuffer pages, uint meshOffset)
     view.vertices = OpenStream<FQVertex>(pages, mesh.vertices);
     view.indices = OpenStream<uint>(pages, mesh.indices);
     view.historyOffset = mesh.historyOffset;
+    view.uv1Offset = mesh.uv1Offset;
     return view;
 }
 

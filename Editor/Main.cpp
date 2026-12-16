@@ -162,8 +162,7 @@ namespace Editor
         draftProbe = {};
         requestProbeBake = clearProbes = false;
         CancelLightmap();
-        lightmap.reset();
-        lightmapStatus.clear();
+        ClearLightmap();
         for (auto& [id, v] : views)
             v.lightmap.reset();
         reflectionBakeTarget = 0;
@@ -439,6 +438,8 @@ namespace Editor
             if (graphFeatures.normalizedReflections != scene->gpu->HasNormalizedReflections())
                 ConfigureViews(true);
         }
+        if (lightmapExport)
+            AdvanceLightmapExport();
         if (!loadingOnly && (changedPose || settleHistory))
         {
             prepare->BeginExecute();
@@ -515,7 +516,7 @@ namespace Editor
         device->WaitIdle();
         CancelProbeBake();
         probePreview.Reset();
-        lightmap.reset();
+        ClearLightmap();
         for (auto& [id, v] : views)
             v.lightmap.reset();
         EndImageRender(true);

@@ -333,6 +333,7 @@ struct GPUScene::Details
         FBlobDeserializer blobs{Span<const unsigned char>{}};
         std::shared_ptr<const FSerializedMesh> mesh;
         std::shared_ptr<const FSerializedCurve> curve;
+        bool buildBLAS{true};
         size_t footprint{0}; // staging bytes (primitive); 0/1 when direct-mapped.
     };
     struct PendingTextureUpload
@@ -360,7 +361,7 @@ struct GPUScene::Details
     {
         explicit UploadBatchState(Allocator* allocator) :
             allocator(allocator), geometry(allocator), textures(allocator), buffers(allocator), writes(allocator),
-            scratchArenas(allocator), scratchAllocators(allocator), geometryHandles(allocator), geometryBLAS(allocator),
+            scratchArenas(allocator), scratchAllocators(allocator), blasHandles(allocator), geometryBLAS(allocator),
             uploadedTextures(allocator), uncompactedBLAS(allocator), meshGeometryIndices(allocator)
         {
         }
@@ -381,7 +382,7 @@ struct GPUScene::Details
         Arena scratchArena{};
         Vector<Arena> scratchArenas;
         Vector<UniquePtr<AllocatorStack>> scratchAllocators;
-        Vector<GeometryHandle> geometryHandles;
+        Vector<GeometryHandle> blasHandles;
         Vector<uint32_t> geometryBLAS;
         Vector<Pair<uint32_t, bool>> uploadedTextures;
         RHIDeviceScopedHandle<RHIDeviceSemaphore> completionTimeline;
@@ -445,7 +446,7 @@ struct GPUScene::Details
     ~Details();
 
     /* Mesh */
-    Result Upload(FBlobDeserializer* blobs, FSerializedMesh const& source, GeometryHandle& outHandle);
+    Result Upload(FBlobDeserializer* blobs, FSerializedMesh const& source, GeometryHandle& outHandle, MeshUsage usage);
     Result Upload(FImportedMesh const& source, GeometryHandle& outHandle);
     Result Allocate(uint32_t vertexCount, uint32_t indexCount, GeometryHandle& outHandle, bool isGpu, GPUScene::GeometryHistory history);
     Result Allocate(uint32_t vertexCount, uint32_t indexCount, uint32_t leafCount,

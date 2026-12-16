@@ -40,6 +40,7 @@ struct FSerializedMesh
     FUUID id{};
     FSerializedBounds bounds;
     FBlobRef vertices;
+    FBlobRef uv1; // Optional UNORM16x2, indexed like FQVertex.
     uint32_t vertexCount{0};
     Vector<FSerializedMeshLOD> lods;
     FBlobRef dagGroups;
@@ -60,6 +61,7 @@ struct FImportedMesh
 {
     Vector<FVertex> vertices; // Full precision, raw vertices. Used by importers.
     Vector<FQVertex> verticesQuantized; // Quantized vertex data for GPU upload.
+    Vector<uint32_t> uv1; // Optional packed secondary UV channel.
     struct LOD
     {
         Vector<uint32_t> indices; // Full precision triangle indices

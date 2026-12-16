@@ -85,6 +85,8 @@ RasterDirectSamples BuildRasterDirect(RasterFeatureContext const& ctx, RendererR
                 renderer->BindShader(pass, RHIShaderStageBits::Compute, "main",
                     renderer->GetApplication()->ResolveRelativePathBase("Data/Shaders/ECSRasterDirect.spv"));
             BindSurface(ctx, pass, renderer);
+            renderer->BindTextureSRV(pass, ctx.instanceID, "instanceID", kCompute,
+                                     {.format = RHIResourceFormat::R32Uint, .range = RHITextureSubresourceRange::Create()});
             BindRayScene(ctx, pass, renderer, materialSampler);
             renderer->BindTextureSampler(pass, lutSampler, "gLutSampler");
             renderer->BindDescriptorSetRead(pass, "gTextures2D", textures->GetDescriptorSetLayout());

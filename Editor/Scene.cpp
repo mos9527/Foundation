@@ -1296,6 +1296,8 @@ namespace Editor
                                           .scale = tr.scale,
                                           .materialIndex = uint32_t(instance.material),
                                           .resourceIndex = mesh.geometry.index};
+            if (instance.contributeGI && mesh.skin < 0 && !mesh.source->curve)
+                t.instances[idx].type |= to_integer(GSInstanceFlagsBits::LightmapReceiver);
             if (uint32_t(instance.material) < materials.size())
             {
                 auto const& material = materials[instance.material];
@@ -1337,9 +1339,12 @@ namespace Editor
                 if (lights[i].normalizePower)
                     l.power /= pi<float>() * (disk ? pi<float>() : 4.f) * width * height;
             }
-            t.lights[lightIndex++] = l;
             if (lights[i].contributeGI)
+            {
                 bakeLights.push_back(l);
+                l.flags |= to_integer(GSLightFlagsBits::BakedDiffuse);
+            }
+            t.lights[lightIndex++] = l;
         }
         t.probeLights = bakeLights;
         gpu->EndScene(t, emissiveNEE ? to_integer(kDefaultGPUSceneUpdateFlags) : 0u);

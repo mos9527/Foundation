@@ -54,6 +54,13 @@ public float3 ScreenEnvironmentRadiance(SamplerState environmentSampler, float3 
         .SampleLevel(environmentSampler, EnvMapDirToUV(direction, azimuth), 0.0f).rgb * tint;
 }
 
+// APV and lightmap views have already resolved ambient at visibility resolution,
+// including the sky fallback on objects outside the bake.
+public bool BaseIncludesAmbient()
+{
+    return globalParams.probeVolumes.count || (globalParams.dbgViewFlags & uint(ViewFlagsBits.RasterLightmap));
+}
+
 public float3 RasterDiffuseAmbient(uint2 pixel, float3 normal)
 {
     if (globalParams.probeVolumes.count)
@@ -90,7 +97,7 @@ public float3 SurfaceDiffuse(int3 tap, Texture2D<float4> directDiffuse, bool sep
         float4 packed = RT1.Load(tap);
         // With APV, baseDiffuse already includes the full-resolution ambient term.
         float3 lighting = 0;
-        if (!globalParams.probeVolumes.count)
+        if (!BaseIncludesAmbient())
             lighting = RasterDiffuseAmbient(tap.xy, unpackUnitOctahedralSnorm(packed.xy * 2 - 1));
         uint2 sample;
         if (DirectTap(tap.xy, directDiffuse, sample))

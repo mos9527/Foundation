@@ -26,12 +26,24 @@ Why is the controller on the board? Its `marble` field points to a different nod
 | Write a script that responds when the marble starts moving | [Your first Lua behaviour](Behaviours.md) |
 | Share a power circuit across behaviours and dispatch a freight cart | [Night Shift](Examples/NightShift/README.md) |
 | Walk through a dynamic GI scene, operate a skylight and draw a HUD | [Lightwell](Examples/Lightwell/README.md) |
+| Inspect a baked atlas or export a self-contained GLB | [Bake and export a lightmap](#bake-and-export-a-lightmap) |
 | Play a fox, follow a firefly and light three lanterns with timed input | [Fox Stage — Lantern Trail](Examples/FoxStage/README.md) |
 | Drive a third-person camera and jump between lanterns | [Firefly Hollow](Examples/FoxStage/README.md#firefly-hollow) |
 | Bind a take, blend clips, place an IK target or cue a sequence | [Animation and IK](Animation.md) |
 | Find which passes use a resource or reuse its memory | [Inspect the render graph](#inspect-the-render-graph) |
 | Make a reusable component with a searchable object field and Undo | [Building an Editor package](Packages.md) |
 | Look up a callback, type or return value | [Lua reference](Lua.md) |
+
+## Bake and export a lightmap
+
+1. Select **Lightmap** or **Unlit** beside **Bake** and open the gear menu. Both modes share one bake. Visible rigid meshes with **Contribute to baked GI** enabled receive atlas space. Turn the flag off for moving objects and lights you want to exclude.
+2. Click **Bake lightmap**. The first bake generates UV1 once per contributing mesh. Rebaking reuses that layout and repacks the instance rectangles for the selected atlas size. When the bake finishes, open **Atlas preview**. Scroll over the image to zoom, drag to pan and hover for texel values before exposure. **Fit** restores the full atlas.
+3. Use **Charts** to inspect the UV islands. **Coverage** shows sampled texels in teal, padding in orange and unused space in dark gray. **Irradiance**, **Direction** and the SH layers isolate lighting data. Mid-gray represents zero in signed L1 layers.
+4. For a standalone asset, choose **Unlit GLB** and click **Export...**. The GLB combines baked receivers into one static mesh with an embedded PNG. At original resolution, the **Unlit** layer in **Atlas preview** shows the RGB values used by the PNG. Exposure affects the GLB and PNG. Debug overlays and channel selection only affect the inspector.
+
+In the Edit viewport, **Lightmap** uses the material normal for baked diffuse and keeps real-time specular highlights and lights excluded from the bake. **Lighting only** isolates the baked irradiance. **Unlit** displays the flattened atlas on receivers. All three use the camera’s post-processing settings, so use **Atlas preview** to check export colors. Play and still renders keep their existing lighting.
+
+Choose **All files + UV manifest** to create a new folder with the GLB, PNG, linear EXRs, native SH lightmap and `Receivers.glb`. The latter contains static geometry and normals with material UV0 and final atlas UV1. Use UV1 directly for the EXRs. The manifest maps index ranges to the original materials. The resolution setting applies to the unlit outputs. The Editor keeps the result in memory until you clear it, change a contributor, replace the bake or close the scene. Export before closing to keep the files.
 
 ## Which kind of Lua file do I need?
 

@@ -269,6 +269,8 @@ namespace Editor
             { key(FUUID::FromBytes(values.data(), values.size() * sizeof(values[0]))); };
             add(mesh.vertices);
             add(mesh.indices);
+            if (!mesh.lightmapUV.empty())
+                add(mesh.lightmapUV);
             add(mesh.weights);
             add(mesh.joints);
             if (mesh.curve)
@@ -927,7 +929,7 @@ namespace Editor
             catalog = ModelCatalog::Read(Source(asset).c_str(), ID(digest), catalog.get(), error);
         if (!catalog)
             return false;
-        writer(asset.id, digest, uint32_t(5)); // Includes source hierarchy provenance and clip IDs.
+        writer(asset.id, digest, uint32_t(6)); // Model templates now preserve authored UV1.
         for (auto const& part : catalog->parts)
             writer(part.id);
         auto index = products / (std::string(Hash(key).c_str()) + ".deps");

@@ -215,14 +215,14 @@ namespace Editor
             float metric{-2};
         };
         BakeMode bakeMode{BakeMode::APV};
-        SharedPtr<const LightmapPreview> lightmap;
+        SharedPtr<const LightmapPreview> lightmap, builtLightmap;
         float lightmapEV{};
         bool lightingOnly{};
         bool LightmapView() const
         {
             return bakeMode != BakeMode::APV && pipeline == Pipeline::Raster && display == Display::Rendered && !stillImage;
         }
-        void BuildLightmapPreview(RendererOutputs& out, RendererResources const& res);
+        void BindLightmap(RendererConfig& cfg);
         SharedPtr<const FProbeDebug> probeMetrics;
         uint32_t metricRow{}, metricBudget{};
         RHIDeviceScopedHandle<RHIBuffer> metricUpload;

@@ -16,14 +16,6 @@ namespace Editor
         constexpr uint32_t projectVersion = 5;
         constexpr uint32_t sceneMagic = fourCC("FSCN"), desktopProfile = fourCC("PCVK"), sceneVersion = 36;
 
-        template <class A, class M>
-        void MeshFields(A& a, M& m)
-        {
-            a.array(m.vertices);
-            a.array(m.indices);
-            a.array(m.joints);
-            a.array(m.weights);
-        }
         template <class T>
         struct ResourceTable
         {
@@ -476,13 +468,7 @@ namespace Editor
                 write(payload.data(), payload.size());
                 continue;
             }
-            MeshFields(a, *mesh);
-            a(bool(mesh->curve));
-            if (mesh->curve)
-            {
-                a(mesh->curve->bounds);
-                a.array(mesh->curve->leaves);
-            }
+            WriteMeshData(a, *mesh);
             write(payload.data(), payload.size());
         }
         number(uint64_t(textures.values.size()));
@@ -743,10 +729,13 @@ namespace Editor
                        r.ok = ReadCookedGeometry(r, *mesh, geometry.emplace_back());
                        return;
                    }
-                   MeshFields(r, *mesh);
-                   bool curve{};
-                   r(curve);
-                   if (curve)
+                   r.array(mesh->vertices);
+                   r.array(mesh->indices);
+                   r.array(mesh->joints);
+                   r.array(mesh->weights);
+                   MeshData kind{};
+                   r(kind);
+                   if (kind == MeshData::Curve)
                    {
                        auto data = std::make_shared<Asset::Curve>();
                        r(data->bounds);
@@ -754,8 +743,17 @@ namespace Editor
                        r.ok &= !data->leaves.empty();
                        mesh->curve = std::move(data);
                    }
-                   else if (mesh->indices.empty() || mesh->indices.size() % 3)
-                       r.ok = false;
+                   else
+                   {
+                       if (kind == MeshData::TrianglesUV1)
+                       {
+                           r.array(mesh->lightmapUV);
+                           r.ok &= mesh->lightmapUV.size() == mesh->vertices.size();
+                       }
+                       else if (kind != MeshData::Triangles)
+                           r.ok = false;
+                       r.ok &= !mesh->indices.empty() && mesh->indices.size() % 3 == 0;
+                   }
                    for (auto index : std::as_const(mesh->indices))
                        if (!In(index, mesh->vertices))
                            r.ok = false;

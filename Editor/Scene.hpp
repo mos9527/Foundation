@@ -357,6 +357,13 @@ namespace Editor
         TextureHandle ReflectionTexture(ReflectionProbeSettings const& probe) const;
         uint32_t Required3DBindings() const;
         UniquePtr<GPUScene> gpu;
+        // Only populated for lightmap contributors. A replacement source gets a new layout.
+        struct LightmapMesh
+        {
+            SharedPtr<const Asset::Mesh> source;
+            GeometryHandle geometry;
+        };
+        std::map<std::weak_ptr<const Asset::Mesh>, LightmapMesh, std::owner_less<>> lightmapMeshes;
         Vector<ProbeVolumeHandle> probeHandles{GLOBAL_ALLOC};
         Vector<float> probeBlends{GLOBAL_ALLOC};
         Map<int, TextureHandle> matcaps{GLOBAL_ALLOC};

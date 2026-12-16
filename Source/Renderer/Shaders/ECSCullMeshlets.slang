@@ -89,7 +89,7 @@ void main(uint groupIndex: SV_GroupIndex, uint2 groupID: SV_GroupID) {
     if (groupIndex >= work.numMeshlets)
         return; // Inactive
     GSInstance inst = GSLoad<GSInstance>(instances, work.instanceID);
-    GSMesh mesh = GSLoadPrimitive<GSMesh>(primitive, inst.resourceOffset);
+    GSMesh mesh = GSLoadPrimitive<GSMesh>(primitive, RasterMeshBinding(globalParams, inst, work.instanceID).primitiveOffset);
     uint32_t meshletID = work.firstMeshlet + groupIndex;
     float scale = max(max(abs(inst.scale.x), abs(inst.scale.y)), abs(inst.scale.z));
     // -- LOD selection --

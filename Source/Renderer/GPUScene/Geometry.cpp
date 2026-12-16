@@ -6,7 +6,7 @@ static void FreelistPush(Vector<uint32_t>& freelist, uint32_t slot) { freelist.p
 size_t GPUScene::CalculateMeshPrimitiveSize(FSerializedMesh const& src)
 {
     uint64_t lod0Size = src.lods.empty() ? 0 : src.lods[0].indices.decodedSize;
-    return sizeof(GSMesh) + src.vertices.decodedSize + lod0Size + src.dagGroups.decodedSize +
+    return sizeof(GSMesh) + src.vertices.decodedSize + src.uv1.decodedSize + lod0Size + src.dagGroups.decodedSize +
         src.dagMeshlets.decodedSize + src.dagMeshletVtx.decodedSize + src.dagMeshletTri.decodedSize +
         src.emissiveMeshlets.decodedSize + src.emissiveAliases.decodedSize + src.emissivePrimitiveMap.decodedSize;
 }
@@ -26,7 +26,8 @@ void GPUScene::Details::FlushDirectGeometryUpload()
 
 GPUScene::Result GPUScene::Details::ReserveMesh(FSerializedMesh const& src, GSMesh& outData, uint32_t& outOffset)
 {
-    if (src.lods.empty() || !src.bounds.IsValid())
+    if (src.lods.empty() || !src.bounds.IsValid() ||
+        (src.uv1.decodedSize && src.uv1.decodedSize != uint64_t(src.vertexCount) * sizeof(uint32_t)))
         return Result::InvalidInput;
     auto const& lod0 = src.lods[0];
     const size_t size = GPUScene::CalculateMeshPrimitiveSize(src);
@@ -53,6 +54,8 @@ GPUScene::Result GPUScene::Details::ReserveMesh(FSerializedMesh const& src, GSMe
     Skip(sizeof(GSMesh));
     outData.vertices.count = src.vertexCount;
     outData.vertices.offset = outOffset + Skip(static_cast<size_t>(src.vertices.decodedSize));
+    if (src.uv1.decodedSize)
+        outData.uv1Offset = outOffset + Skip(static_cast<size_t>(src.uv1.decodedSize));
     outData.indices.count = lod0.indexCount;
     outData.indices.offset = outOffset + Skip(static_cast<size_t>(lod0.indices.decodedSize));
     outData.groups.count = src.dagGroups.count;
@@ -99,6 +102,8 @@ size_t GPUScene::Details::StageMesh(ImmediateUpload::UploadBatch* batch, FSerial
     { outWrites.push_back({blob, ptr + (absOffset - offset), static_cast<size_t>(blob.decodedSize)}); };
     auto const& lod0 = src.lods[0];
     AppendBlobWrite(src.vertices, header.vertices.offset);
+    if (src.uv1.decodedSize)
+        AppendBlobWrite(src.uv1, header.uv1Offset);
     AppendBlobWrite(lod0.indices, header.indices.offset);
     AppendBlobWrite(src.dagGroups, header.groups.offset);
     AppendBlobWrite(src.dagMeshlets, header.meshlets.offset);
@@ -190,7 +195,7 @@ size_t GPUScene::Details::StageCurve(ImmediateUpload::UploadBatch* batch, FSeria
 }
 
 GPUScene::Result GPUScene::Details::Upload(FBlobDeserializer* blobs, FSerializedMesh const& source,
-                                      GeometryHandle& outHandle)
+                                             GeometryHandle& outHandle, MeshUsage usage)
 {
     CHECK(blobs != nullptr);
     PendingGeometryUpload pending;
@@ -236,6 +241,7 @@ GPUScene::Result GPUScene::Details::Upload(FBlobDeserializer* blobs, FSerialized
                    .blobs = *blobs,
                    .mesh = std::make_shared<FSerializedMesh>(source),
                    .curve = nullptr,
+                   .buildBLAS = usage == MeshUsage::RasterAndRayTracing,
                    .footprint = mDirectGeometryUpload ? 1 : GPUScene::CalculateMeshPrimitiveSize(source)};
     }
     EnqueueUpload(mUploadGeometryQueue, std::move(pending));
@@ -291,7 +297,7 @@ GPUScene::Result GPUScene::Details::Upload(FImportedMesh const& source, Geometry
 
     auto [adaptor, payload] = SerializedFromMesh(source, mAllocator);
     FBlobDeserializer blobs(Span<const unsigned char>(payload.data(), payload.size()));
-    Result r = Upload(&blobs, adaptor, outHandle);
+    Result r = Upload(&blobs, adaptor, outHandle, MeshUsage::RasterAndRayTracing);
     if (r != Result::InProgress)
         return r;
     Join();

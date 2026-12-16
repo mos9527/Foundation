@@ -273,6 +273,11 @@ namespace Editor
         BakeMode bakeMode{BakeMode::APV};
         SharedPtr<LightmapPreview> lightmap;
         SharedPtr<struct LightmapJob> lightmapJob;
+        SharedPtr<struct LightmapInspector> lightmapInspector;
+        SharedPtr<struct LightmapExportJob> lightmapExport;
+        void ClearLightmap();
+        SharedPtr<const struct LightmapResult> LightmapData() const;
+        void AdvanceLightmapExport();
         bool showLightmapper{}, lightmapOnly{}, focusBakeSettings{};
         int lightmapSize{1024}, lightmapSamples{4096}, lightmapBounces{3};
         float lightmapEV{};

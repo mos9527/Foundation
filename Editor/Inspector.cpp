@@ -662,6 +662,8 @@ namespace Editor
             }
             if (raster)
             {
+                const bool lm = v.LightmapView();
+                const bool bakedOnly = lm && (!v.lightmap || v.bakeMode == BakeMode::Unlit || v.lightingOnly);
                 if (sections.Show("Culling", "frustum occlusion backfaces backface"))
                 {
                     v.rebuild |= Flag("Frustum culling", cfg.cullFlags, CullFlagsBits::Frustum);
@@ -671,6 +673,11 @@ namespace Editor
                 if (sections.Show("Raster lighting", "force hard shadows reflections indirect lighting quality presets "
                                                      "probes render scale resolution GI screen traces upsampling bilateral bilinear"))
                 {
+                    if (bakedOnly)
+                        ImGui::TextDisabled("Live lighting is off in this view.");
+                    else if (lm)
+                        ImGui::TextDisabled("Lightmap replaces screen-space diffuse GI.");
+                    ImGui::BeginDisabled(bakedOnly);
                     RasterLightingQuality(v);
                     const bool rawShadows = v.display == Display::RTDirect || v.display == Display::RTVisibility;
                     if (!caps.raytracingInline)
@@ -703,21 +710,24 @@ namespace Editor
                     ImGui::EndDisabled();
                     v.rebuild |=
                         Flag("Screen-space reflections", cfg.viewFlags, ViewFlagsBits::EnableRasterRTScreenReflections);
+                    ImGui::BeginDisabled(lm);
                     v.rebuild |= Flag("Screen-space indirect lighting", cfg.viewFlags,
                                       ViewFlagsBits::EnableRasterRTScreenIndirect);
                     ImGui::SetItemTooltip("Blend visible surface lighting with baked probes or the sky. "
                                           "Misses keep the local ambient lighting.");
+                    ImGui::EndDisabled();
                     ImGui::BeginDisabled(!caps.raytracingInline || !traceShadows);
                     RenderScale(v, "RT Shadow Resolution", v.pendingShadowScale, cfg.rasterShadowScalePercent);
                     ImGui::SetItemTooltip("Per-axis resolution of ray-traced direct lighting and shadow visibility.");
                     ImGui::EndDisabled();
-                    ImGui::BeginDisabled(!(cfg.viewFlags & (ViewFlagsBits::EnableRasterRTScreenReflections | ViewFlagsBits::EnableRasterRTScreenIndirect)));
+                    const bool screenDiffuse = !lm && (cfg.viewFlags & ViewFlagsBits::EnableRasterRTScreenIndirect);
+                    ImGui::BeginDisabled(!screenDiffuse && !(cfg.viewFlags & ViewFlagsBits::EnableRasterRTScreenReflections));
                     RenderScale(v, "RTGI Resolution", v.pendingGIScale, cfg.rasterGIScalePercent);
                     ImGui::SetItemTooltip("Per-axis resolution of screen-space reflections and diffuse GI.");
                     ImGui::EndDisabled();
                     const bool screenGI =
                         ((cfg.viewFlags & ViewFlagsBits::EnableRasterRTScreenReflections) && cfg.rasterReflectionStrength > 0) ||
-                        ((cfg.viewFlags & ViewFlagsBits::EnableRasterRTScreenIndirect) && cfg.rasterIndirectStrength > 0);
+                        (screenDiffuse && cfg.rasterIndirectStrength > 0);
                     const auto signalScale = std::max(caps.raytracingInline && traceShadows ? cfg.rasterShadowScalePercent : 0u,
                                                       screenGI ? cfg.rasterGIScalePercent : 0u);
                     ImGui::BeginDisabled(rawShadows || signalScale == 0 || signalScale >= 100);
@@ -731,6 +741,7 @@ namespace Editor
                     ImGui::SetItemTooltip("Upsample the final lighting grid to render resolution. Bilateral preserves surface "
                                           "edges. Bilinear is faster but can blend lighting across objects.");
                     ImGui::EndDisabled();
+                    ImGui::EndDisabled();
                 }
                 if (sections.Show("Detail and lighting", "LOD threshold minimum point spot incident energy", false))
                 {
@@ -743,7 +754,7 @@ namespace Editor
                                   "strength roughness ray distance origin bias depth tolerance border",
                                   false))
                 {
-                    ImGui::BeginDisabled(!(cfg.viewFlags & ViewFlagsBits::EnableRasterRTScreenReflections));
+                    ImGui::BeginDisabled(bakedOnly || !(cfg.viewFlags & ViewFlagsBits::EnableRasterRTScreenReflections));
                     v.rebuild |= FloatProperty("Strength", cfg.rasterReflectionStrength, 0, 1);
                     v.rebuild |= FloatProperty("Max. roughness", cfg.rasterReflectionMaxRoughness, .01f, 1);
                     v.rebuild |= FloatProperty("Ray distance", cfg.rasterReflectionMaxDistance, .01f, 10000, "%.2f",
@@ -756,7 +767,7 @@ namespace Editor
                 if (sections.Show("Screen diffuse GI",
                                   "indirect strength samples ray distance bias tolerance border", false))
                 {
-                    ImGui::BeginDisabled(!(cfg.viewFlags & ViewFlagsBits::EnableRasterRTScreenIndirect));
+                    ImGui::BeginDisabled(lm || !(cfg.viewFlags & ViewFlagsBits::EnableRasterRTScreenIndirect));
                     v.rebuild |= FloatProperty("Strength", cfg.rasterIndirectStrength, 0, 1);
                     ImGui::SetItemTooltip("At zero, use only probes or sky for indirect diffuse lighting. "
                                           "At one, fully trust high-confidence screen hits.");

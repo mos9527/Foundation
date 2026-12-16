@@ -55,8 +55,10 @@ namespace Asset
     {
         AssetArray<FVertex> vertices{GLOBAL_ALLOC};
         AssetArray<uint32_t> indices{GLOBAL_ALLOC};
-        // Source vertex order, before render mesh welding and LOD generation.
+        // UV1 shares vertex IDs with UV0. A generated layout is already optimized and split along seams.
         AssetArray<float2> lightmapUV{GLOBAL_ALLOC};
+        AssetArray<uint32_t> lightmapCharts{GLOBAL_ALLOC}; // Mesh-local chart ID per LOD0 triangle.
+        float lightmapAspect{1}; // Preserve chart proportions when placing the normalized rectangle.
         AssetArray<glm::uvec4> joints{GLOBAL_ALLOC};
         AssetArray<float4> weights{GLOBAL_ALLOC};
         SharedPtr<const Curve> curve;

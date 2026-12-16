@@ -1,4 +1,5 @@
 #include <meshoptimizer.h>
+#include <glm/gtc/packing.hpp>
 #define CLUSTERLOD_IMPLEMENTATION
 #include <clusterlod.h>
 #include "Mesh.hpp"
@@ -7,13 +8,13 @@ void OptimizeVertexIndex(Vector<Vertex>& vertices, Vector<Index>& indices)
 {
     Vector<uint32_t> remap(vertices.size(), vertices.get_allocator());
     size_t unique = meshopt_generateVertexRemap(remap.data(), indices.data(), indices.size(), vertices.data(),
-                                                vertices.size(), sizeof(FVertex));
-    meshopt_remapVertexBuffer(vertices.data(), vertices.data(), vertices.size(), sizeof(FVertex), remap.data());
+                                                vertices.size(), sizeof(Vertex));
+    meshopt_remapVertexBuffer(vertices.data(), vertices.data(), vertices.size(), sizeof(Vertex), remap.data());
     meshopt_remapIndexBuffer(indices.data(), indices.data(), indices.size(), remap.data());
     vertices.resize(unique);
     meshopt_optimizeVertexCache(indices.data(), indices.data(), indices.size(), vertices.size());
     meshopt_optimizeVertexFetch(vertices.data(), indices.data(), indices.size(), vertices.data(), vertices.size(),
-                                sizeof(FVertex));
+                                sizeof(Vertex));
 }
 
 // -- simplify
@@ -101,8 +102,27 @@ void FImportedMesh::ClusterizeDAG()
 {
     clodConfig config = clodDefaultConfig(kMeshletMaxTriangles);
     config.max_vertices = kMeshletMaxVertices;
-    const float attribute_weights[9] = {/* normal */ 0.5f, 0.5f, 0.5f, /* tangent */ 0.5f, 0.5f, 0.5f,
-                                        /* bitangent sign */ 0.5f, /* uv */ 1.0f, 1.0f};
+    // Keep chart discontinuities through simplification, including permissive LODs.
+    struct Attributes
+    {
+        float3 normal, tangent;
+        float sign;
+        float2 uv, uv1;
+    };
+    Vector<Attributes> attributes(vertices.get_allocator().mResource);
+    if (!uv1.empty())
+    {
+        CHECK(uv1.size() == vertices.size());
+        attributes.reserve(vertices.size());
+        for (size_t i = 0; i < vertices.size(); ++i)
+        {
+            auto& v = vertices[i];
+            attributes.push_back({v.normal, v.tangent, v.bitangentSign, v.uv, glm::unpackUnorm2x16(uv1[i])});
+        }
+        config.simplify_fallback_sloppy = false;
+    }
+    const float attribute_weights[11] = {/* normal */ 0.5f, 0.5f, 0.5f, /* tangent */ 0.5f, 0.5f, 0.5f,
+                                        /* bitangent sign */ 0.5f, /* uv */ 1.0f, 1.0f, /* uv1 */ 1.0f, 1.0f};
     clodMesh mesh{.indices = lods[0].indices.data(),
                   .index_count = lods[0].indices.size(),
                   .vertex_count = vertices.size(),
@@ -112,6 +132,13 @@ void FImportedMesh::ClusterizeDAG()
                   .vertex_attributes_stride = sizeof(FVertex),
                   .attribute_weights = attribute_weights,
                   .attribute_count = 9};
+    if (!attributes.empty())
+    {
+        mesh.vertex_attributes = &attributes.front().normal.x;
+        mesh.vertex_attributes_stride = sizeof(Attributes);
+        mesh.attribute_count = 11;
+        mesh.attribute_protect_mask = 3u << 9;
+    }
     Vector<DAGCluster> dagClusters(vertices.get_allocator().mResource);
     clodBuild(config, mesh,
               [&](clodGroup group, const clodCluster* clusters, size_t cluster_count) -> int
@@ -256,14 +283,45 @@ void FImportedMesh::ClusterizeDAG()
     }
     dagClusters = {}; // No longer needed
 }
-void FImportedMesh::Optimize() { OptimizeVertexIndex(vertices, lods[0].indices); }
+void FImportedMesh::Optimize()
+{
+    if (uv1.empty())
+        return OptimizeVertexIndex(vertices, lods[0].indices);
+    // An authored UV1 seam also participates in the weld key.
+    CHECK(uv1.size() == vertices.size());
+    struct Vertex
+    {
+        FVertex v;
+        uint32_t secondary;
+    };
+    Vector<Vertex> joined(vertices.get_allocator().mResource);
+    joined.reserve(vertices.size());
+    for (size_t i = 0; i < vertices.size(); ++i)
+        joined.push_back({vertices[i], uv1[i]});
+    OptimizeVertexIndex(joined, lods[0].indices);
+    vertices.resize(joined.size());
+    uv1.resize(joined.size());
+    for (size_t i = 0; i < joined.size(); ++i)
+    {
+        vertices[i] = joined[i].v;
+        uv1[i] = joined[i].secondary;
+    }
+}
 
 FImportedMesh Asset::CookRigidMesh(Mesh const& source, Allocator* alloc)
 {
     FImportedMesh mesh(alloc);
     mesh.vertices.assign(source.vertices.begin(), source.vertices.end());
     mesh.lods.emplace_back(alloc).indices.assign(source.indices.begin(), source.indices.end());
-    mesh.Optimize();
+    if (source.lightmapUV.size() == source.vertices.size())
+    {
+        mesh.uv1.reserve(source.lightmapUV.size());
+        for (auto uv : source.lightmapUV)
+            mesh.uv1.push_back(glm::packUnorm2x16(uv));
+    }
+    // The local atlas cook already ran Optimize and split the vertices. Keep those exact IDs.
+    if (source.lightmapCharts.empty())
+        mesh.Optimize();
     mesh.ClusterizeDAG();
     mesh.Quantize();
     return mesh;

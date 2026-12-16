@@ -52,6 +52,46 @@ float4 SampleMaterialTexture(uint textureIndex, float2 uv, uint channel)
     return MaterialSample(globalParams, textureIndex, textureSampler, uv, channel);
 }
 
+// FLM RGB9E5 DC + signed half L1 bands, followed by the resolved linear unlit color.
+struct LightmapTexel
+{
+    uint dc;
+    uint2 y, z, x;
+    uint unlit;
+};
+
+float3 DecodeLightmapRGB9E5(uint c)
+{
+    return float3(c & 511u, (c >> 9) & 511u, (c >> 18) & 511u) * exp2(float(c >> 27) - 24);
+}
+
+float3 DecodeLightmapBand(uint2 b)
+{
+    return f16tof32(uint3(b.x & 65535u, b.x >> 16, b.y & 65535u));
+}
+
+float3 ReadLightmap(int2 p, float3 n)
+{
+    p = clamp(p, 0, int(globalParams.lightmapSize) - 1);
+    uint64_t address = (uint64_t(globalParams.lightmapTexelsHi) << 32) | globalParams.lightmapTexelsLo;
+    uint index = p.y * globalParams.lightmapSize + p.x;
+    LightmapTexel t = Ptr<LightmapTexel, Access.Read, AddressSpace.Device>(address)[index];
+    if (flags & uint(ViewFlagsBits.LightmapUnlit))
+        return DecodeLightmapRGB9E5(t.unlit);
+    float3 l1 = DecodeLightmapBand(t.x) * n.x + DecodeLightmapBand(t.y) * n.y + DecodeLightmapBand(t.z) * n.z;
+    return 0.28209479f * DecodeLightmapRGB9E5(t.dc) + 0.48860251f * l1;
+}
+
+float3 SampleLightmap(float2 uv, float3 n)
+{
+    float2 f = uv * globalParams.lightmapSize - 0.5f;
+    int2 p = int2(floor(f));
+    f = frac(f);
+    float3 a = lerp(ReadLightmap(p, n), ReadLightmap(p + int2(1, 0), n), f.x);
+    float3 b = lerp(ReadLightmap(p + int2(0, 1), n), ReadLightmap(p + 1, n), f.x);
+    return max(0, lerp(a, b, f.y));
+}
+
 Fragment drawGBuffer(V2F input, float2 fragCoord){
     Fragment output;
     uint channel = MaterialFeedbackChannel(globalParams, uint2(fragCoord), true);
@@ -94,7 +134,17 @@ Fragment drawGBuffer(V2F input, float2 fragCoord){
     output.RT0 = float4(baseColor.xyz, pbrMetalRough.y); // BaseColor, Roughness
     // Use the spare two alpha bits for a moderate reactive mask at fractional coverage.
     output.RT1 = float4(normalOct, pbrMetalRough.z, 2.0f * coverage * (1.0f - coverage));
-    output.RT2 = float3(emissive.xyz); // Emissive
+    output.RT2 = emissive.xyz;
+    if ((flags & uint(ViewFlagsBits.RasterLightmap)) && input.lightmapUV.x >= 0)
+    {
+        // Evaluate directional irradiance after normal mapping. RT2 already feeds the
+        // full-resolution diffuse base, so lighting needs no extra attachment or resolve.
+        float3 baked = SampleLightmap(input.lightmapUV, normal);
+        if (flags & (uint(ViewFlagsBits.LightmapUnlit) | uint(ViewFlagsBits.LightmapLightingOnly)))
+            output.RT2 = baked;
+        else
+            output.RT2 += baked * baseColor.rgb * (1 - saturate(pbrMetalRough.z));
+    }
     output.RT3 = input.instanceID - globalParams.instances.offset;
     return output;
 }

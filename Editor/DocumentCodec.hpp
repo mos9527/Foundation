@@ -178,4 +178,23 @@ namespace Editor::DocumentIO
             (one(values), ...);
         }
     };
+
+    // Original inline meshes used a one-byte curve flag. Values 0 and 1 keep their wire layouts.
+    enum class MeshData : uint8_t { Triangles, Curve, TrianglesUV1 };
+
+    inline void WriteMeshData(Writer& w, Asset::Mesh const& mesh)
+    {
+        w.array(mesh.vertices);
+        w.array(mesh.indices);
+        w.array(mesh.joints);
+        w.array(mesh.weights);
+        w(mesh.curve ? MeshData::Curve : mesh.lightmapUV.empty() ? MeshData::Triangles : MeshData::TrianglesUV1);
+        if (mesh.curve)
+        {
+            w(mesh.curve->bounds);
+            w.array(mesh.curve->leaves);
+        }
+        else if (!mesh.lightmapUV.empty())
+            w.array(mesh.lightmapUV);
+    }
 } // namespace Editor::DocumentIO

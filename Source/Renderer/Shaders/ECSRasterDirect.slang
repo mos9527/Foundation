@@ -14,6 +14,7 @@ uniform UBO globalParams;
 ByteAddressBuffer lights;
 Texture2D<float4> RT0;
 Texture2D<float4> RT1;
+Texture2D<uint> instanceID;
 Texture2D<float> depth;
 RWTexture2D<float4> diffuseOutput;
 RWTexture2D<float4> specularOutput;
@@ -39,7 +40,7 @@ SamplerState materialSampler;
 [[SpecializationConstant]] uint localPeriod = 2;
 
 DirectLighting SampleDirect(bool sampleLocal, uint2 pixel, float3 p, float3 n, float3 v,
-                            float3 albedo, float metallic, float roughness, bool diffuseOnly)
+                            float3 albedo, float metallic, float roughness, bool diffuseOnly, bool fullReceiver)
 {
     DirectLighting result = {};
     float visible = 0, rays = 0;
@@ -56,7 +57,7 @@ DirectLighting SampleDirect(bool sampleLocal, uint2 pixel, float3 p, float3 n, f
         if (GSLightType(light) != kGSLightTypeDirectional) continue;
         if (ForceHardShadows() || !HasSampleableExtent(light, p)) light.params.x = 0;
         AccumulateEmitter(pixel, ctx, light, SampleAnalyticLight(light, ctx, rng.sample2D()), 1.0f,
-                          toLocal, wo, bsdf, result.diffuse, result.specular, result.distance, visible, rays);
+                          toLocal, wo, bsdf, fullReceiver, result.diffuse, result.specular, result.distance, visible, rays);
     }
 
     if (sampleLocal)
@@ -77,7 +78,7 @@ DirectLighting SampleDirect(bool sampleLocal, uint2 pixel, float3 p, float3 n, f
             if (pointOrSpot && (sample.isDelta ? MaxComponent(sample.Li) < cutoff :
                 MaxComponent(light.color * light.power) < cutoff * LengthSquared(light.position - p)))
                 sample.pdf = 0;
-            AccumulateEmitter(pixel, ctx, light, sample, float(localPeriod) / pmf, toLocal, wo, bsdf,
+            AccumulateEmitter(pixel, ctx, light, sample, float(localPeriod) / pmf, toLocal, wo, bsdf, fullReceiver,
                               result.diffuse, result.specular, result.distance, visible, rays);
         }
     }
@@ -135,12 +136,16 @@ void main(uint2 tap : SV_DispatchThreadID, uint groupIndex : SV_GroupIndex)
     float4 material = RT0[pixel], packed = RT1[pixel];
     float3 n = unpackUnitOctahedralSnorm(packed.xy * 2 - 1);
     bool diffuseOnly = (globalParams.dbgMaterialFlags & uint(MaterialFlagsBits.DbgDiffuseOnly)) != 0;
+    bool fullReceiver = false;
+    uint flags = globalParams.dbgViewFlags;
+    if ((flags & uint(ViewFlagsBits.RasterLightmap)) && !(flags & uint(ViewFlagsBits.LightmapIndirectOnly)))
+        fullReceiver = LightmapReceiver(flags, GSLoad<GSInstance>(instances, globalParams.instances.offset + instanceID[pixel]));
 #if RASTER_LIGHT_BVH
     DirectLighting light = SampleDirect(sampleLocal, pixel, p, n, SurfaceToCamera(globalParams, p),
 #else
     DirectLighting light = EvaluateDirect(pixel, p, n, SurfaceToCamera(globalParams, p),
 #endif
-                                          material.rgb, packed.z, material.a, diffuseOnly);
+                                          material.rgb, packed.z, material.a, diffuseOnly, fullReceiver);
     // Keep diffuse lighting independent of the shadow texel's albedo until the receiver is known.
     diffuseOutput[tap] = float4(clamp(light.diffuse, 0, 65504), light.distance);
     specularOutput[tap] = float4(clamp(light.specular, 0, 65504), light.visibility);

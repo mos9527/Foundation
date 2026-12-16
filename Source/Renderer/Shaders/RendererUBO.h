@@ -127,6 +127,13 @@ public struct UBO
     RENDERER_UBO_MEMBER int textureDetailBias RENDERER_UBO_DEFAULT(0);
     RENDERER_UBO_MEMBER uint32_t textureMipDebug RENDERER_UBO_DEFAULT(0u);
 
+    // Per-view lightmap data. Addresses are split for the 4-byte scalar UBO layout.
+    RENDERER_UBO_MEMBER uint32_t lightmapBindingsLo RENDERER_UBO_DEFAULT(0u);
+    RENDERER_UBO_MEMBER uint32_t lightmapBindingsHi RENDERER_UBO_DEFAULT(0u);
+    RENDERER_UBO_MEMBER uint32_t lightmapTexelsLo RENDERER_UBO_DEFAULT(0u);
+    RENDERER_UBO_MEMBER uint32_t lightmapTexelsHi RENDERER_UBO_DEFAULT(0u);
+    RENDERER_UBO_MEMBER uint32_t lightmapSize RENDERER_UBO_DEFAULT(0u);
+
     // Debug views
     RENDERER_UBO_MEMBER float dbgProbeEV RENDERER_UBO_DEFAULT(0.0f); // Irradiance and Bake Only, before tonemapping.
     RENDERER_UBO_MEMBER uint32_t dbgShowOutline RENDERER_UBO_DEFAULT(0u);

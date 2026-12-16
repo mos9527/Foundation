@@ -130,7 +130,7 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
         uint32_t const type = g->type | static_cast<uint32_t>(flags);
         uint32_t const opaque = inst.type & to_integer(GSInstanceFlagsBits::Opaque);
         inst.resourceOffset = resourceOffset;
-        inst.type = type;
+        inst.type = type | (inst.type & to_integer(GSInstanceFlagsBits::LightmapReceiver));
         if (inst.materialIndex < tables.materials.size())
         {
             auto const& material = tables.materials[inst.materialIndex];

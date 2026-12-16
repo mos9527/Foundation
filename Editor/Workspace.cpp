@@ -142,7 +142,7 @@ namespace Editor
                 ImGui::EndDisabled();
                 if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                     ImGui::SetTooltip("%s", busy ? "Cancel bake" : !ready ? "Open settings to check bake requirements" :
-                        probes ? "Bake the selected probe volume" : "Bake the scene for Lightmap and Unlit previews");
+                        probes ? "Bake the selected probe volume" : "Bake the scene for Lightmap and Unlit modes");
                 if (ImGui::Button(PSI_COG "##BakeSettings", {side, side}))
                     workspace.OpenBakeSettings();
                 ImGui::SetItemTooltip("%s", probes ? "Diffuse probe settings" : "Lightmapper settings");
@@ -1308,7 +1308,8 @@ namespace Editor
         RHIExtent2D size = glm::max(base * uint32_t(v.resolutionPercent) / 100u, RHIExtent2D(1));
         const auto mode = gameViewport || game ? BakeMode::APV : bakeMode;
         auto field = mode == BakeMode::APV ? nullptr : lightmap;
-        if (v.bakeMode != mode || v.lightmap != field)
+        if (v.bakeMode != mode || v.lightmap != field ||
+            (field && mode == BakeMode::Lightmap && v.lightingOnly != lightmapOnly))
         {
             v.bakeMode = mode;
             v.lightmap = field;

@@ -80,6 +80,7 @@ namespace Editor
         image = 0;
         imageView.Reset();
         graph.reset();
+        builtLightmap.reset();
         if (stillImage)
         {
             stillImage->pixels.png.Reset();
@@ -110,7 +111,8 @@ namespace Editor
     bool CameraView::UsesFSR(Scene const& scene) const
     {
         if (!FOUNDATION_WITH_FSR || !enableFSR || pipeline == Pipeline::Progressive || display != Display::Rendered ||
-            stillImage || LightmapView() || bypassPost || (pipeline == Pipeline::Raster && config.probeDebug && scene.gpu->GetProbeVolumeCount()))
+            stillImage || bypassPost ||
+            (pipeline == Pipeline::Raster && !LightmapView() && config.probeDebug && scene.gpu->GetProbeVolumeCount()))
             return false;
         Transform pose;
         return ResolveCamera(scene, pose).projection == int(CameraProjection::Perspective);
@@ -208,17 +210,14 @@ namespace Editor
         {
         case Pipeline::Raster:
             {
-                if (LightmapView() && lightmap)
-                {
-                    BuildLightmapPreview(out, res);
-                    break;
-                }
                 if (LightmapView())
                 {
-                    // Before the first bake, show the original base colors without APV or direct lighting.
-                    cfg.viewFlags = to_integer(ViewFlagsBits::BaseColor);
-                    ubo.dbgViewFlags = cfg.viewFlags;
                     res.probeVolumeBuffer = kInvalidHandle;
+                    if (lightmap)
+                        BindLightmap(cfg);
+                    else
+                        cfg.viewFlags = to_integer(ViewFlagsBits::BaseColor);
+                    ubo.dbgViewFlags = cfg.viewFlags;
                 }
                 RasterFeature features[2];
                 size_t count = 0;
@@ -268,7 +267,7 @@ namespace Editor
         meterReadback = stack.cameraMeter;
         const auto sceneColor = stack.color;
         const auto glow = stack.bloom;
-        const bool probeDiagnostic = (cfg.probeDebug || LightmapView()) && out.debugOutput != kInvalidHandle;
+        const bool probeDiagnostic = cfg.probeDebug && out.debugOutput != kInvalidHandle;
         const bool probeLitPreview = pipeline == Pipeline::Raster && display == Display::Rendered && !stillImage &&
                                      !LightmapView() && !cfg.probeDebug && res.probeVolumeBuffer != kInvalidHandle;
         const uint32_t colorSource = probeDiagnostic ? EDITOR_PROBES : motionView ? EDITOR_MOTION :
@@ -347,6 +346,8 @@ namespace Editor
                                DisplaySettings(), matcapBrightness, selectionAddress};
                 if (probeLitPreview)
                     pc.settings.Exposure += probeLitEV;
+                if (builtLightmap)
+                    pc.settings.Exposure += lightmapEV;
                 g->CmdSetPushConstant(p, cmd, RHIShaderStageBits::Fragment, 0, pc);
             });
         auto publishImage = [&]
@@ -757,8 +758,8 @@ namespace Editor
         else
 #endif
         // Probe diagnostics bypass the temporal resolve, so keep their G-buffer samples stationary.
-        if (pipeline == Pipeline::Raster && enableTAA && display == Display::Rendered && !(LightmapView() && lightmap) &&
-            (stillImage || !config.probeDebug ||
+        if (pipeline == Pipeline::Raster && enableTAA && display == Display::Rendered &&
+            (stillImage || LightmapView() || !config.probeDebug ||
              std::ranges::none_of(scene.probeRegions, [](auto& region) { return bool(region.field); })))
         {
             auto halton = [](uint32_t n, uint32_t base)

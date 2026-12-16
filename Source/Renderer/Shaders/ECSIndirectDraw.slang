@@ -24,7 +24,11 @@ void main(uint tid : SV_DispatchThreadID)
     if (filter.curve)
         count = GSLoadPrimitive<GSCurveSet>(primitive, dynamicPrimitives, dynamic, inst.resourceOffset).indices.count;
     else
-        count = GSLoadPrimitive<GSMesh>(primitive, dynamicPrimitives, dynamic, inst.resourceOffset).indices.count;
+    {
+        GSLightmapBinding binding = RasterMeshBinding(globalParams, inst, iid);
+        count = GSLoadPrimitive<GSMesh>(primitive, dynamicPrimitives, dynamic && binding.scaleOffset.x == 0,
+                                        binding.primitiveOffset).indices.count;
+    }
     uint draw = outDrawCount[0].add(1);
     outDrawCmds[draw] = {count, 1u, 0u, 0u};
     outDrawInstanceIDs[draw] = iid;

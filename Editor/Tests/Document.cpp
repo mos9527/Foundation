@@ -618,6 +618,9 @@ namespace
     void CheckDesktopCook(char const* folder)
     {
         auto scene = Fixture();
+        auto receiver = std::make_shared<Asset::Mesh>(*scene.meshes[0].source);
+        receiver->lightmapUV = {float2(0), float2(1, 0), float2(0, 1)};
+        scene.meshes[0].source = receiver;
         auto color = std::make_shared<FTexture>(GLOBAL_ALLOC);
         color->Initialize(RHIResourceFormat::R8G8B8A8Srgb, RHITextureDimension::E2D, 7, 5);
         color->bytes.resize(color->GetSize(), 189);
@@ -801,6 +804,11 @@ namespace
         CHECK(image->GetNumMips() == color->GetNumMips() && image->bytes.size() == 96);
         checkReflection(loaded);
         auto& g = *loaded.meshes[0].cooked;
+        CHECK(g.mesh.uv1.count == g.mesh.vertexCount && g.mesh.uv1.stride == sizeof(uint32_t));
+        auto& rigid = *loaded.meshes[0].source;
+        CHECK(rigid.lightmapUV.size() == 3);
+        for (size_t i = 0; i < rigid.vertices.size(); ++i)
+            CHECK(rigid.lightmapUV[i] == float2(rigid.vertices[i].position));
         CHECK(g.mesh.vertexCount == 3 && g.mesh.lods.at(0).indexCount == 3 && g.mesh.dagMeshlets.count == 1);
         CHECK(loaded.meshes[1].source->weights == skinned->weights && !loaded.meshes[1].cooked);
         CHECK(loaded.meshes[2].cooked->curve.vertices.count == 8 && loaded.meshes[2].cooked->curve.indices.count == 12);

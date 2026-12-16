@@ -18,7 +18,7 @@ static bool IsSunDiskLight(GSLight const& light)
 
 void GPUScene::Details::SubmitBLAS(UploadBatchState& state, ImmediateSubmitDesc const& submitDesc)
 {
-    size_t const count = state.geometryHandles.size();
+    size_t const count = state.blasHandles.size();
     Vector<RHIAccelerationStructureGeometryInfo> geometries(count, mAllocator);
     Vector<RHIAccelerationStructureBuildRangeInfo> ranges(count, mAllocator);
     Vector<RHIAccelerationStructureBuildDesc> builds(count, mAllocator);
@@ -35,7 +35,7 @@ void GPUScene::Details::SubmitBLAS(UploadBatchState& state, ImmediateSubmitDesc 
     for (size_t i = 0; i < count; ++i)
     {
         std::lock_guard<Mutex> lock(mUploadStateMutex);
-        Geometry* geometry = ResolveGeometry(state.geometryHandles[i]);
+        Geometry* geometry = ResolveGeometry(state.blasHandles[i]);
         CHECK(geometry != nullptr);
         bool const curve = geometry->type == kGSInstanceTypeCurve;
         curves[i] = curve;

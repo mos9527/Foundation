@@ -1,51 +1,57 @@
-#include <memory>
-#include <xatlas.h>
 #include "Lightmap.hpp"
+#include <glm/gtc/packing.hpp>
+#include <xatlas.h>
+#define STBRP_STATIC
+#define STB_RECT_PACK_IMPLEMENTATION
+#include <stb_rect_pack.h>
 
 namespace Asset
 {
-    // Supply one mesh per instance. Two instances can have different world
-    // surface areas, UV placements and baked lighting even when they share a BLAS.
-    bool UnwrapLightmap(FImportedScene const& scene, FLightmap& map, String& error, std::atomic<bool>* cancelled)
+    bool CookLightmapMesh(Mesh& mesh, String& error, std::atomic<bool>* cancelled)
     {
-        if (map.size < 8 || map.size > FLightmap::MaxSize || map.bindings.empty())
+        if (cancelled && *cancelled)
+            return false;
+        if (!mesh.lightmapCharts.empty())
+            return mesh.lightmapUV.size() == mesh.vertices.size() && mesh.lightmapCharts.size() * 3 == mesh.indices.size();
+        if (mesh.curve || mesh.vertices.empty() || mesh.vertices.size() > UINT32_MAX ||
+            mesh.indices.empty() || mesh.indices.size() % 3 || mesh.indices.size() > UINT32_MAX ||
+            std::ranges::any_of(mesh.indices, [&](uint32_t i) { return i >= mesh.vertices.size(); }))
         {
-            error = "Automatic UV generation needs a static receiver and an atlas size of 8..4096.";
+            error = "Invalid rigid mesh for lightmap UV generation.";
             return false;
         }
-        struct Vertex
-        {
-            float3 position, normal;
-        };
-        size_t corners = 0;
+
+        // Same weld, cache and fetch remap as the render cook. Stay in FP32 here:
+        // FP16 positions can collapse narrow bevels before xatlas sees them.
+        FImportedMesh lod(GLOBAL_ALLOC);
+        lod.vertices.assign(mesh.vertices.begin(), mesh.vertices.end());
+        auto& indices = lod.lods.emplace_back(GLOBAL_ALLOC).indices;
+        indices.assign(mesh.indices.begin(), mesh.indices.end());
+        lod.Optimize();
+        auto& vertices = lod.vertices;
+        Vector<float3> positions(GLOBAL_ALLOC);
+        positions.reserve(vertices.size());
         float extent = 0;
-        for (auto& b : map.bindings)
+        for (auto& v : vertices)
         {
-            auto& mesh = scene.meshes[b.primitive];
-            mat3 linear(scene.nodes[scene.instances[b.instance].node].world);
-            float det = determinant(linear);
-            if (mesh.vertices.empty() || mesh.vertices.size() > UINT32_MAX || mesh.indices.empty() ||
-                mesh.indices.size() % 3 || mesh.indices.size() > UINT32_MAX - corners || !std::isfinite(det) ||
-                det == 0)
+            auto p = v.position - vertices.front().position;
+            if (!std::isfinite(dot(p, p)) || !std::isfinite(dot(v.normal, v.normal)))
             {
-                error = Format("Invalid mesh or transform for xatlas on instance {}.", b.instance);
+                error = "Non-finite vertex data for xatlas.";
                 return false;
             }
-            corners += mesh.indices.size();
-            for (auto& vertex : mesh.vertices)
-            {
-                auto delta = linear * (vertex.position - mesh.vertices[0].position);
-                extent = std::max(extent, length(delta));
-            }
+            positions.push_back(p);
+            extent = std::max(extent, length(p));
         }
-        // xatlas uses an absolute area threshold. A single scene-wide scale
-        // keeps small bevels above it while preserving relative texel density.
-        const float scale = extent > 0 ? 8192.f / extent : 0;
-        if (!(scale > 0) || !std::isfinite(scale))
+        // xatlas uses an absolute area threshold.
+        if (!(extent > 0) || !std::isfinite(8192.f / extent))
         {
-            error = "Cannot unwrap a scene with no finite surface extent.";
+            error = "Cannot unwrap a mesh with no finite surface extent.";
             return false;
         }
+        for (auto& p : positions)
+            p *= 8192.f / extent;
+
         auto atlas = std::unique_ptr<xatlas::Atlas, decltype(&xatlas::Destroy)>(xatlas::Create(), xatlas::Destroy);
         if (!atlas)
         {
@@ -57,96 +63,179 @@ namespace Asset
             {
                 return !static_cast<std::atomic<bool>*>(user)->load(std::memory_order_relaxed);
             }, cancelled);
-        Vector<Vertex> vertices(GLOBAL_ALLOC);
+        xatlas::MeshDecl decl;
+        decl.vertexCount = uint32_t(vertices.size());
+        decl.vertexPositionData = positions.data();
+        decl.vertexPositionStride = sizeof(float3);
+        decl.vertexNormalData = &vertices.front().normal;
+        decl.vertexNormalStride = sizeof(FVertex);
+        decl.indexData = indices.data();
+        decl.indexCount = uint32_t(indices.size());
+        decl.indexFormat = xatlas::IndexFormat::UInt32;
+        auto added = xatlas::AddMesh(atlas.get(), decl);
+        if (added != xatlas::AddMeshError::Success)
+        {
+            error = Format("Cannot add mesh to xatlas. {}", xatlas::StringForEnum(added));
+            return false;
+        }
+        // Fixed local density makes the mesh independent of atlas size and of all other instances.
+        xatlas::PackOptions pack;
+        pack.resolution = 512;
+        pack.padding = 2;
+        xatlas::Generate(atlas.get(), {}, pack);
+        if (cancelled && *cancelled)
+            return false;
+        if (!atlas->width || !atlas->height || atlas->atlasCount != 1 || atlas->meshCount != 1 ||
+            atlas->meshes[0].indexCount != indices.size())
+        {
+            error = "xatlas could not produce one local UV layout for this mesh.";
+            return false;
+        }
+        auto& output = atlas->meshes[0];
+        float2 span(atlas->width, atlas->height);
+        Mesh result;
+        result.importPart = mesh.importPart;
+        result.lightmapAspect = span.x / span.y;
+        result.vertices.resize(output.vertexCount);
+        result.lightmapUV.resize(output.vertexCount);
+        result.indices.resize(indices.size());
+        result.lightmapCharts.resize(indices.size() / 3);
+        for (size_t i = 0; i < output.vertexCount; ++i)
+        {
+            auto& v = output.vertexArray[i];
+            if (v.xref >= vertices.size())
+            {
+                error = "Invalid vertex remap from xatlas.";
+                return false;
+            }
+            result.vertices[i] = vertices[v.xref];
+            // Match the UNORM16x2 stream used for GPU shading exactly.
+            float2 uv = v.atlasIndex < 0 ? float2(0) : float2(v.uv[0], v.uv[1]) / span;
+            result.lightmapUV[i] = glm::unpackUnorm2x16(glm::packUnorm2x16(uv));
+        }
+        for (size_t i = 0; i < indices.size(); ++i)
+        {
+            auto index = output.indexArray[i];
+            if (index >= output.vertexCount || output.vertexArray[index].xref != indices[i])
+            {
+                error = Format("Invalid xatlas remap on triangle {}.", i / 3);
+                return false;
+            }
+            result.indices[i] = index;
+            if (i % 3 == 0)
+            {
+                auto& v = output.vertexArray[index];
+                if (v.atlasIndex != 0)
+                {
+                    // Already quantized scene archives can contain collapsed triangles.
+                    auto a = positions[indices[i]], b = positions[indices[i + 1]], c = positions[indices[i + 2]];
+                    if (length(cross(b - a, c - a)) > 0)
+                    {
+                        error = Format("xatlas could not map triangle {}.", i / 3);
+                        return false;
+                    }
+                }
+                result.lightmapCharts[i / 3] = uint32_t(std::max(0, v.chartIndex));
+            }
+        }
+        mesh = std::move(result);
+        return true;
+    }
+
+    bool PackLightmapRects(FImportedScene const& scene, FLightmap& map, String& error,
+                           std::atomic<bool>* cancelled, Vector<uint32_t>* triangles)
+    {
+        if (map.size < 8 || map.size > FLightmap::MaxSize || map.bindings.empty() || map.bindings.size() > INT_MAX)
+        {
+            error = "Rectangle packing needs a receiver and an atlas size of 8..4096.";
+            return false;
+        }
+        Vector<glm::dvec2> dimensions(GLOBAL_ALLOC);
+        Vector<uint32_t> chartCounts(GLOBAL_ALLOC);
+        uint32_t chartBase = 1;
+        double maxEdge = 0;
         for (auto& b : map.bindings)
         {
+            if (cancelled && *cancelled)
+                return false;
             auto& mesh = scene.meshes[b.primitive];
             mat3 linear(scene.nodes[scene.instances[b.instance].node].world);
-            auto normalMatrix = transpose(inverse(linear)) * (determinant(linear) < 0 ? -1.f : 1.f);
-            if (cancelled && *cancelled)
-                return false;
-            vertices.clear();
-            vertices.reserve(mesh.vertices.size());
-            for (auto& v : mesh.vertices)
+            double worldArea = 0, uvArea = 0;
+            uint32_t chartCount = 0;
+            for (size_t i = 0; i < mesh.indices.size(); i += 3)
             {
-                float3 p = linear * (v.position - mesh.vertices[0].position) * scale;
-                float3 n = normalMatrix * v.normal;
-                if (!std::isfinite(dot(p, p)) || !std::isfinite(dot(n, n)))
+                auto a = mesh.indices[i], c = mesh.indices[i + 1], d = mesh.indices[i + 2];
+                auto p = mesh.vertices[a].position;
+                worldArea += length(cross(linear * (mesh.vertices[c].position - p),
+                                          linear * (mesh.vertices[d].position - p)));
+                auto u = mesh.lightmapUV[c] - mesh.lightmapUV[a], v = mesh.lightmapUV[d] - mesh.lightmapUV[a];
+                uvArea += std::abs(u.x * v.y - u.y * v.x);
+                uint32_t chart = mesh.lightmapCharts[i / 3];
+                if (chart >= LightmapPadding - chartBase)
                 {
-                    error = Format("Invalid vertex data for xatlas on instance {}.", b.instance);
+                    error = "Too many lightmap charts.";
                     return false;
                 }
-                vertices.push_back({p, dot(n, n) > 0 ? normalize(n) : float3(0)});
+                if (triangles)
+                    triangles->push_back(chartBase + chart);
+                chartCount = std::max(chartCount, chart + 1);
             }
+            chartBase += chartCount;
+            chartCounts.push_back(chartCount);
+            // Correct for empty space within each mesh rectangle as well as non-uniform instance scales.
+            double area = worldArea / uvArea;
+            glm::dvec2 size(std::sqrt(area * mesh.lightmapAspect), std::sqrt(area / mesh.lightmapAspect));
+            if (!(size.x > 0 && size.y > 0 && std::isfinite(size.x + size.y)))
+            {
+                error = Format("Invalid receiver area on instance {}.", b.instance);
+                return false;
+            }
+            dimensions.push_back(size);
+            maxEdge = std::max({maxEdge, size.x, size.y});
+        }
 
-            xatlas::MeshDecl decl;
-            decl.vertexCount = uint32_t(vertices.size());
-            decl.vertexPositionData = &vertices.front().position;
-            decl.vertexNormalData = &vertices.front().normal;
-            decl.vertexPositionStride = decl.vertexNormalStride = sizeof(Vertex);
-            decl.indexData = mesh.indices.data();
-            decl.indexCount = uint32_t(mesh.indices.size());
-            decl.indexFormat = xatlas::IndexFormat::UInt32;
-            auto result = xatlas::AddMesh(atlas.get(), decl, uint32_t(map.bindings.size()));
-            if (result != xatlas::AddMeshError::Success)
-            {
-                error = Format("Cannot add instance {} to xatlas. {}", b.instance, xatlas::StringForEnum(result));
-                return false;
-            }
-        }
-        xatlas::ComputeCharts(atlas.get());
-        if (cancelled && *cancelled)
-            return false;
-        xatlas::PackOptions pack;
-        pack.resolution = map.size;
-        pack.maxChartSize = map.size;
-        pack.padding = 2;
-        // Estimate density first. The estimate can exceed the requested
-        // resolution. Repack at reduced density instead of shrinking gutters.
-        xatlas::PackCharts(atlas.get(), pack);
-        if (cancelled && *cancelled)
-            return false;
-        uint32_t span = std::max(atlas->width, atlas->height);
-        for (int attempt = 0; span > map.size && attempt < 6; ++attempt)
+        // Skyline packing never rotates a receiver. Search a common density and keep the best successful
+        // placement. The two-texel outer gutter is in final atlas pixels, independent of local chart padding.
+        constexpr int border = 2;
+        Vector<stbrp_rect> rects(dimensions.size(), GLOBAL_ALLOC);
+        Vector<stbrp_node> nodes(map.size, GLOBAL_ALLOC);
+        // Very small objects may still have many islands. Budget up to a 6x6 footprint
+        // per island, capped at a fifth of the atlas. Relax this floor on tight layouts.
+        double perChart = std::min(36., .2 * map.size * map.size / (chartBase - 1));
+        double hi = (map.size - 2 * border + 1) / maxEdge, lo = 0;
+        const double initial = hi;
+        for (int attempt = 0; attempt < 16; ++attempt)
         {
-            pack.resolution = 0;
-            pack.texelsPerUnit = atlas->texelsPerUnit * (.96f * map.size / span);
-            xatlas::PackCharts(atlas.get(), pack);
             if (cancelled && *cancelled)
                 return false;
-            span = std::max(atlas->width, atlas->height);
-        }
-        if (!span || span > map.size || atlas->atlasCount != 1 || atlas->meshCount != map.bindings.size())
-        {
-            error = Format("xatlas could not fit all charts with padding in one {}x{} atlas. Increase --size.",
-                           map.size, map.size);
-            return false;
-        }
-        Vector<float2> uv(GLOBAL_ALLOC);
-        uv.reserve(corners);
-        for (size_t i = 0; i < map.bindings.size(); ++i)
-        {
-            auto& b = map.bindings[i];
-            auto& input = scene.meshes[b.primitive];
-            auto& output = atlas->meshes[i];
-            if (output.indexCount != input.indices.size())
+            double density = (lo + hi) * .5;
+            for (size_t i = 0; i < dimensions.size(); ++i)
             {
-                error = Format("xatlas changed the triangle count on instance {}.", b.instance);
-                return false;
+                auto size = dimensions[i] * density;
+                double minArea = chartCounts[i] * perChart * std::min(1., 4 * density / initial);
+                if (size.x * size.y < minArea)
+                    size *= std::sqrt(minArea / (size.x * size.y));
+                auto pixels = [&](double edge) { return std::max(2, int(std::min(edge, double(map.size)))) + 2 * border; };
+                rects[i] = {int(i), pixels(size.x), pixels(size.y)};
             }
-            for (uint32_t j = 0; j < output.indexCount; ++j)
+            stbrp_context context;
+            stbrp_init_target(&context, map.size, map.size, nodes.data(), int(nodes.size()));
+            if (!stbrp_pack_rects(&context, rects.data(), int(rects.size())))
             {
-                auto& v = output.vertexArray[output.indexArray[j]];
-                if (v.xref != input.indices[j] || v.atlasIndex != 0)
-                {
-                    error = Format("xatlas could not map instance {}, triangle {}. Check for collapsed faces.",
-                                   b.instance, j / 3);
-                    return false;
-                }
-                uv.push_back(float2(v.uv[0], v.uv[1]) / float(span));
+                hi = density;
+                continue;
+            }
+            lo = density;
+            for (auto& r : rects)
+            {
+                auto& b = map.bindings[r.id];
+                b.scale = float2(r.w - 2 * border, r.h - 2 * border) / float(map.size);
+                b.offset = float2(r.x + border, r.y + border) / float(map.size);
             }
         }
-        map.cornerUV = std::move(uv);
-        return true;
+        if (lo > 0)
+            return true;
+        error = "Atlas too small for the receiver rectangles and two-texel borders. Increase the atlas size.";
+        return false;
     }
 } // namespace Asset

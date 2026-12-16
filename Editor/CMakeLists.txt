@@ -20,13 +20,13 @@ target_link_libraries(SceneCooker PRIVATE Foundation_SceneDocument)
 add_executable(Editor WIN32
     Main.cpp Animator.cpp Behaviour.cpp Gameplay.cpp PlayAudio.cpp DocumentEditor.cpp PlaySession.cpp EditorPlay.cpp ScriptPackage.cpp ImmediateUI.cpp TimelineView.cpp TimelineEvaluator.cpp ScriptScene.cpp ScriptUI.cpp AssetLoad.cpp AssetsPanel.cpp View.cpp Workspace.cpp Hierarchy.cpp Timeline.cpp Inspector.cpp Analysis.cpp
     Style.cpp Shading.cpp Console.cpp Diagnostics.cpp Profiler.cpp SceneIcons.cpp LightGizmos.cpp ProbeGizmos.cpp Navigation.cpp RenderImage.cpp Probes.cpp
-    MaterialPresets.cpp Primitives.cpp Progress.cpp ProbePreview.cpp Lightmapper.cpp
+    MaterialPresets.cpp Primitives.cpp Progress.cpp ProbePreview.cpp Lightmapper.cpp LightmapInspector.cpp
     "${imguizmo_SOURCE_DIR}/ImGuizmo.cpp"
 )
 FetchContent_GetProperties(bc7enc SOURCE_DIR bc7enc_dir)
 target_sources(Editor PRIVATE "${bc7enc_dir}/bc7decomp.cpp")
 target_include_directories(Editor PRIVATE "${imguizmo_SOURCE_DIR}" "${bc7enc_dir}")
-target_link_libraries(Editor PRIVATE ThirdParty_ImGui ThirdParty_STB Foundation_Scripting Foundation_Physics Foundation_SceneDocument Foundation_Rasterizer Foundation_RealtimePathtracer
+target_link_libraries(Editor PRIVATE ThirdParty_ImGui ThirdParty_STB Foundation_LightmapExport Foundation_Scripting Foundation_Physics Foundation_SceneDocument Foundation_Rasterizer Foundation_RealtimePathtracer
     Foundation_ProgressivePathtracer Foundation_RenderUtils)
 if(TARGET Foundation_VolumeDensityBake)
     target_link_libraries(Editor PRIVATE Foundation_VolumeDensityBake)
@@ -43,7 +43,7 @@ add_custom_target(EditorData
 add_dependencies(Editor EditorData)
 target_sources(Editor PRIVATE PlayPhysics.cpp)
 include(slangc_compile)
-foreach(shader IN ITEMS EditorDisplay EditorPickObject EditorLightGizmo EditorProbeGizmo EditorProbeMetrics EditorLightmap EditorProbePreview EditorLightBVH EditorFocusGuide EditorCaptureStill)
+foreach(shader IN ITEMS EditorDisplay EditorPickObject EditorLightGizmo EditorProbeGizmo EditorProbeMetrics EditorProbePreview EditorLightBVH EditorFocusGuide EditorCaptureStill)
     slangc_compile(Shader_${shader} SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/${shader}.slang" OUTPUT_DIR "${SHADER_BUILD_DIR}"
         INCLUDE_DIRS "${FOUNDATION_ROOT_DIR}/Source/Renderer/Shaders")
     add_dependencies(Editor Shader_${shader})
@@ -58,6 +58,9 @@ slangc_compile(Shader_EditorMatcap SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/E
 add_dependencies(Editor Shader_EditorMatcap Foundation_Shaders)
 
 if(FOUNDATION_WITH_TESTS)
+    add_executable(EditorLightmapTests Tests/Lightmap.cpp)
+    target_link_libraries(EditorLightmapTests PRIVATE Foundation_LightmapExport ThirdParty_STB)
+    add_test(NAME EditorLightmapExport COMMAND EditorLightmapTests "${CMAKE_CURRENT_BINARY_DIR}")
     add_test(NAME EditorBatchCook COMMAND ${CMAKE_COMMAND} "-DEDITOR=$<TARGET_FILE:Editor>"
         "-DWORK=${CMAKE_CURRENT_BINARY_DIR}" -P "${CMAKE_CURRENT_SOURCE_DIR}/Tests/BatchCook.cmake")
     add_executable(EditorProjectTests Tests/ProjectLibrary.cpp "${bc7enc_dir}/bc7decomp.cpp")

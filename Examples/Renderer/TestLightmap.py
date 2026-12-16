@@ -84,41 +84,49 @@ def check_glb(folder):
 
 
 def check_generated(folder, field):
-    # Each original index has a UV, even at chart seams or shared instances.
+    # One UV stream per cooked mesh. FLM3 contains only bindings and texels.
     data = field.read_bytes()
     magic, version, size, count, _, _, _, corners = struct.unpack_from("<8I", data)
-    assert (magic, version, size, count, corners) == (0x324d4c46, 2, 128, 2, 12)
-    start = 48+count*24
-    uv = (folder/"LightmapUV.bin").read_bytes()
-    assert len(uv) == 8*corners and uv == data[start:start+len(uv)]
-    coords = list(struct.iter_unpack("<ff", uv))
-    assert all(0 <= u <= 1 and 0 <= v <= 1 for u,v in coords)
-    bindings = json.loads((folder/"manifest.json").read_text())["bindings"]
-    assert [(b["firstCorner"],b["cornerCount"]) for b in bindings] == [(0,6),(6,6)]
+    assert (magic, version, size, count, corners) == (0x334d4c46, 3, 128, 2, 0)
+    assert len(data) == 48 + count*24 + size*size*28
+    first, second = struct.iter_unpack("<II4f", data[48:48+count*24])
+    assert first[:2] == (0,0) and second[:2] == (1,0)
+    sx,sy,ox,oy = first[2:]
+    tx,ty,px,py = second[2:]
+    assert 3.5 < tx*ty/(sx*sy) < 4.5
+    assert (ox+sx <= px or px+tx <= ox or oy+sy <= py or py+ty <= oy)
+    assert not (folder/"LightmapUV.bin").exists()
+    manifest = json.loads((folder/"manifest.json").read_text())
+    assert [(b["firstIndex"],b["indexCount"]) for b in manifest["bindings"]] == [(0,6),(6,6)]
+    assert all("scale" not in b for b in manifest["bindings"])
 
-    def area(triangle):
-        (x,y),(a,b),(c,d) = triangle
-        return abs((a-x)*(d-y)-(b-y)*(c-x))*.5
+    def read(file):
+        glb = (folder/file).read_bytes()
+        length, = struct.unpack_from("<I", glb, 12)
+        doc = json.loads(glb[20:20+length])
+        primitive = doc["meshes"][0]["primitives"][0]
 
-    areas = [area(coords[i:i+3])+area(coords[i+3:i+6]) for i in (0,6)]
-    # The second receiver is mirrored and has twice the world-space dimensions.
-    assert 3.5 < areas[1]/areas[0] < 4.5, areas
-    assert set(coords[:6]).isdisjoint(coords[6:])
+        def stream(index, layout):
+            view = doc["bufferViews"][doc["accessors"][index]["bufferView"]]
+            begin = 28+length+view["byteOffset"]
+            return list(struct.iter_unpack(layout, glb[begin:begin+view["byteLength"]]))
 
-    glb = (folder/"Unlit.glb").read_bytes()
-    length, = struct.unpack_from("<I", glb, 12)
-    doc = json.loads(glb[20:20+length])
-    primitive = doc["meshes"][0]["primitives"][0]
+        attrs = primitive["attributes"]
+        return {name:stream(attrs[name], "<ff") for name in attrs if name.startswith("TEXCOORD")}, [
+            i for i, in stream(primitive["indices"], "<I")]
 
-    def read(index, layout):
-        view = doc["bufferViews"][doc["accessors"][index]["bufferView"]]
-        begin = 28+length+view["byteOffset"]
-        return list(struct.iter_unpack(layout, glb[begin:begin+view["byteLength"]]))
-
-    packed = read(primitive["attributes"]["TEXCOORD_0"], "<ff")
-    indices = read(primitive["indices"], "<I")
-    # GLB reverses winding on the mirrored receiver.
-    assert [packed[i] for i, in indices] == [coords[i] for i in (0,1,2,3,4,5,6,8,7,9,11,10)]
+    attrs, indices = read(manifest["receivers"])
+    unlit, unlit_indices = read("Unlit.glb")
+    assert indices == unlit_indices and len(indices) == 12
+    assert attrs["TEXCOORD_1"] == unlit["TEXCOORD_0"]
+    assert set(attrs["TEXCOORD_0"]) == {(0,0),(2,0),(2,2),(0,2)}
+    coords = attrs["TEXCOORD_1"]
+    assert len(coords) == 8 and all(0 <= u <= 1 and 0 <= v <= 1 for u,v in coords)
+    # Undo each ST to recover the same local UV1. Winding flips for the mirrored instance.
+    for (u,v),(x,y) in zip(coords[:4],coords[4:]):
+        assert abs((u-ox)/sx - (x-px)/tx) < 1e-6
+        assert abs((v-oy)/sy - (y-py)/ty) < 1e-6
+    assert indices[6:] == [4+indices[i] for i in (0,2,1,3,5,4)]
 
 
 def test(exe, root):
@@ -222,7 +230,7 @@ def test(exe, root):
     run(bake, "--size=4", failure="8..4096")
     quad(scene, copies=2)
     run(bake, "--unwrap", "--size=128", "--samples=1", "--indirect-only", f"--export={root/'repacked'}")
-    assert (root/"repacked"/"LightmapUV.bin").stat().st_size == 12*8
+    assert (root/"repacked"/"Receivers.glb").is_file()
     assert not (root/"repacked"/"Unlit.glb").exists()
     run(f"--bake-lightmap={scene}", failure="separate")
     print("Lightmap integration checks passed.")

@@ -14,6 +14,7 @@ namespace
     };
     constexpr uint32_t Authored = 0x314d4c46; // FLM1
     constexpr uint32_t Generated = 0x324d4c46; // FLM2
+    constexpr uint32_t MeshLocal = 0x334d4c46; // FLM3
     static_assert(sizeof(float2) == 8);
     static_assert(sizeof(Header) == 48 && sizeof(FLightmapBinding) == 24 && sizeof(FLightmapTexel) == 28);
     static_assert(std::endian::native == std::endian::little);
@@ -97,7 +98,7 @@ bool FLightmap::Valid() const
             if (!(b.scale[j] > 0 && b.offset[j] >= 0 && b.scale[j] + b.offset[j] <= 1.000001f))
                 return false;
     }
-    if (cornerUV.size() > UINT32_MAX || cornerUV.size() % 3)
+    if ((meshLocal && !cornerUV.empty()) || cornerUV.size() > UINT32_MAX || cornerUV.size() % 3)
         return false;
     for (auto uv : cornerUV)
         if (!(uv.x >= 0 && uv.x <= 1 && uv.y >= 0 && uv.y <= 1))
@@ -125,7 +126,8 @@ bool LoadLightmap(const char* path, FLightmap& result)
     std::memcpy(&h, file.data(), sizeof(h));
     const bool authored = h.magic == Authored && h.version == 1 && h.cornerCount == 0;
     const bool generated = h.magic == Generated && h.version == 2 && h.cornerCount && h.cornerCount % 3 == 0;
-    if ((!authored && !generated) || h.indirect > 1 || !h.size || h.size > FLightmap::MaxSize || !h.bindings ||
+    const bool local = h.magic == MeshLocal && h.version == 3 && !h.cornerCount;
+    if ((!authored && !generated && !local) || h.indirect > 1 || !h.size || h.size > FLightmap::MaxSize || !h.bindings ||
         h.bindings > (1u << 20))
         return false;
     const size_t corners = sizeof(h) + h.bindings * sizeof(FLightmapBinding);
@@ -134,6 +136,7 @@ bool LoadLightmap(const char* path, FLightmap& result)
         h.checksum != Checksum(h, file.data() + sizeof(h), file.data() + corners, file.data() + offset))
         return false;
     FLightmap map{h.sourceHash, h.size, h.samples, h.bounces, h.indirect != 0};
+    map.meshLocal = local;
     map.bindings.resize(h.bindings);
     map.cornerUV.resize(h.cornerCount);
     map.texels.resize(size_t(h.size) * h.size);
@@ -152,8 +155,8 @@ bool SaveLightmap(const char* path, const FLightmap& map)
     if (!path || !*path || !map.Valid())
         return false;
     const bool generated = !map.cornerUV.empty();
-    Header h{generated ? Generated : Authored,
-             generated ? 2u : 1u,
+    Header h{map.meshLocal ? MeshLocal : generated ? Generated : Authored,
+             map.meshLocal ? 3u : generated ? 2u : 1u,
              map.size,
              uint32_t(map.bindings.size()),
              map.samples,

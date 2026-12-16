@@ -1,5 +1,6 @@
 #include "CookedGeometry.hpp"
 #include <Math/Quantize.hpp>
+#include <glm/gtc/packing.hpp>
 #include <Asset/Importer/Curve.hpp>
 #include <Asset/Importer/Mesh.hpp>
 
@@ -11,7 +12,8 @@ namespace Editor
         {
             rigidStream = 1,
             skinStream = 2,
-            curveStream = 4
+            curveStream = 4,
+            uv1Stream = 8
         };
 
         template <class A, class M>
@@ -36,6 +38,8 @@ namespace Editor
             a.array(dag.emissiveMeshlets);
             a.array(dag.emissiveAliases);
             a.array(dag.emissivePrimitiveMap);
+            if (!mesh.uv1.empty())
+                a.array(mesh.uv1);
         }
 
         FBlobRef Blob(AssetBytes const& data, const uint8_t* base, uint32_t stride)
@@ -131,6 +135,12 @@ namespace Editor
         if (!streams || source.indices.empty() || source.indices.size() % 3 ||
             std::ranges::any_of(std::as_const(source.indices), [&](uint32_t i) { return i >= source.vertices.size(); }))
             return false;
+        if (usage.rigid && !source.lightmapUV.empty())
+        {
+            if (source.lightmapUV.size() != source.vertices.size())
+                return false;
+            streams |= uv1Stream;
+        }
         a(streams);
         if (streams & skinStream)
             SkinFields(a, source);
@@ -182,7 +192,8 @@ namespace Editor
             geometry = std::move(g);
             return true;
         }
-        if (!streams || (streams & ~(rigidStream | skinStream)))
+        if (!streams || (streams & ~(rigidStream | skinStream | uv1Stream)) ||
+            ((streams & uv1Stream) && !(streams & rigidStream)))
             return false;
         if (streams & skinStream)
         {
@@ -216,6 +227,19 @@ namespace Editor
             read.operator()<FEmissiveMeshlet>(m.emissiveMeshlets);
             read.operator()<GSAlias>(m.emissiveAliases);
             read.operator()<uint32_t>(m.emissivePrimitiveMap);
+            if (streams & uv1Stream)
+            {
+                auto uv = r.arrayBytes<uint32_t>();
+                if (!r.ok || uv.size() != size_t(m.vertexCount) * sizeof(uint32_t))
+                    return false;
+                m.uv1 = Blob(uv, start.data(), sizeof(uint32_t));
+                if (!(streams & skinStream))
+                    source.lightmapUV.DecodeOnRead(std::move(uv), m.vertexCount, [](Span<const uint8_t> src, Span<float2> dst)
+                    {
+                        for (size_t i = 0; i < dst.size(); ++i)
+                            dst[i] = glm::unpackUnorm2x16(PackedValue<uint32_t>(src.data(), i));
+                    });
+            }
             if (!r.ok || !m.dagMeshlets.count || m.emissivePrimitiveMap.count != lod.indexCount / 3) return false;
             g->backing = r.backing.Slice(size_t(start.data() - r.backing.data()), start.size() - r.bytes.size());
             if (!trustedLibrary && !ValidRigidStreams(*g))

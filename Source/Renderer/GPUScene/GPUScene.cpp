@@ -681,9 +681,10 @@ void GPUScene::Details::Reset()
         c = float3(0.0f);
 }
 
-GPUScene::Result GPUScene::Upload(FBlobDeserializer* blobs, FSerializedMesh const& source, GeometryHandle& outHandle)
+GPUScene::Result GPUScene::Upload(FBlobDeserializer* blobs, FSerializedMesh const& source, GeometryHandle& outHandle,
+                                  MeshUsage usage)
 {
-    return mImpl->Upload(blobs, source, outHandle);
+    return mImpl->Upload(blobs, source, outHandle, usage);
 }
 
 GPUScene::Result GPUScene::Upload(FImportedMesh const& source, GeometryHandle& outHandle)

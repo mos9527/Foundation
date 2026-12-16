@@ -206,7 +206,7 @@ int main(int argc, char** argv)
         if (args.params().contains("export"))
         {
             auto dir = fs::u8path(args.params().at("export"));
-            for (auto name : {"LightmapUV.bin", "Unlit.glb", "Unlit.exr", "Unlit.png", "Direction.exr",
+            for (auto name : {"LightmapUV.bin", "Receivers.glb", "Unlit.glb", "Unlit.exr", "Unlit.png", "Direction.exr",
                               "Irradiance.exr", "manifest.json"})
                 if (dir.empty() || fs::equivalent(input, dir / name, ec) || fs::equivalent(field, dir / name, ec) ||
                     fs::absolute(dir / name).lexically_normal() == fs::absolute(field).lexically_normal())
@@ -228,6 +228,13 @@ int main(int argc, char** argv)
             ok = ExportGltfLightmap(scene, path.c_str(), args, error);
         else
         {
+            using Layout = Asset::LightmapLayout;
+            auto layout = args["unwrap"] ? Layout::Unwrap : args["grid"] ? Layout::Grid : Layout::Auto;
+            if (!Asset::CookLightmapMeshes(scene, layout, error))
+            {
+                std::fprintf(stderr, "Lightmap cook failed. %s\n", error.c_str());
+                return 1;
+            }
             auto ctx = Examples_InitVulkan(nullptr, argc, argv);
             ok = Show(scene, nullptr, ctx, 0, args, error);
             Examples_DestroyVulkan(nullptr, ctx);

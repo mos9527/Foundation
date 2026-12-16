@@ -81,6 +81,8 @@ constexpr GPUSceneUpdateFlagsBits kDefaultGPUSceneUpdateFlags =
 class GPUScene
 {
 public:
+    // Raster-only variants share the original instance's ray geometry and never enter a TLAS.
+    enum class MeshUsage { RasterAndRayTracing, RasterOnly };
     enum class GeometryHistory { None, KeepPositionHistory };
 
     using HistoryCapture = GSHistoryCapture;
@@ -111,7 +113,8 @@ public:
     GPUScene(GPUScene& source, Span<const uint32_t> contributors, Span<const GSLight> lights, GPUSceneUpdateFlags flags);
     ~GPUScene();
 
-    Result Upload(FBlobDeserializer* blobs, FSerializedMesh const& source, GeometryHandle& outHandle);
+    Result Upload(FBlobDeserializer* blobs, FSerializedMesh const& source, GeometryHandle& outHandle,
+                  MeshUsage usage = MeshUsage::RasterAndRayTracing);
     Result Upload(FImportedMesh const& source, GeometryHandle& outHandle);
 
     /**
