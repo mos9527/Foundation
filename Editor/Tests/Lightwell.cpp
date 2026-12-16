@@ -182,11 +182,62 @@ void TestLightwell(const fs::path& source, const fs::path& work)
     DocumentHistory history;
     CHECK_MSG(LoadProjectDocument(doc.c_str(), scene, error, library, nullptr, std::atomic_bool{}), "{}", error);
     history.Reset(scene);
+
+    // Work on the test copy. Both objects still participate in the playable scene.
+    auto roof = std::ranges::find_if(scene.instances, [&](auto& i) { return scene.nodes[i.node].name == "Sliding roof"; });
+    auto hand = std::ranges::find_if(scene.lights, [&](auto& l) { return scene.nodes[l.node].name == "Hand light"; });
+    CHECK(roof != scene.instances.end() && hand != scene.lights.end() && roof->contributeGI && hand->contributeGI);
+    FProbeVolume field;
+    auto initial = scene.ProbeSourceHash(field);
+    auto initialLM = scene.BakeStamp(false);
+    hand->contributeGI = false;
+    CHECK(scene.ProbeSourceHash(field) != initial && scene.BakeStamp(false) != initialLM);
+    auto noHand = scene.BakeStamp(false);
+    for (auto& mesh : scene.instances)
+        if (mesh.node == roof->node)
+            mesh.contributeGI = false;
+    CHECK(noHand != scene.BakeStamp(false));
+    CHECK(history.Commit(scene, "Exclude dynamic objects", Fields(Section::Instances) | Fields(Section::Lights)));
+    CHECK(ApplyPropertyEdit(scene, *history.Step(false), false));
+    history.Accept(false);
+    CHECK(hand->contributeGI && roof->contributeGI && scene.ProbeSourceHash(field) == initial);
+    CHECK(ApplyPropertyEdit(scene, *history.Step(true), true));
+    history.Accept(true);
+    CHECK(!hand->contributeGI && !roof->contributeGI);
+    auto lm = scene.BakeStamp(false), apv = scene.BakeStamp(true);
+    field.sourceHash = scene.ProbeSourceHash(field);
+    auto edited = scene;
+    auto& light = edited.lights[hand - scene.lights.begin()];
+    light.light.power += 10000;
+    edited.nodes[light.node].world[3].x += 1;
+    edited.nodes[roof->node].rest.position.y += 2;
+    edited.nodes[roof->node].world[3].y += 2;
+    CHECK(edited.MatchesProbeSource(field) && edited.BakeStamp(false) == lm && edited.BakeStamp(true) == apv);
+    edited.nodes[roof->node].visible = false;
+    edited.lights.erase(edited.lights.begin() + (hand - scene.lights.begin()));
+    CHECK(edited.MatchesProbeSource(field) && edited.BakeStamp(false) == lm && edited.BakeStamp(true) == apv);
+    edited.lights.front().light.power += 10;
+    CHECK(!edited.MatchesProbeSource(field) && edited.BakeStamp(false) != lm && edited.BakeStamp(true) != apv);
+
+    auto checkExclusions = [](SceneData const& data)
+    {
+        CHECK(std::ranges::count_if(data.instances, [&](auto& i)
+            { return data.nodes[i.node].name == "Sliding roof" && !i.contributeGI; }) == 3);
+        CHECK(std::ranges::any_of(data.lights, [&](auto& l)
+            { return data.nodes[l.node].name == "Hand light" && !l.contributeGI; }));
+    };
+    CHECK_MSG(SaveDocumentFile(doc.c_str(), history.Current(), error, scene.assetFolder), "{}", error);
+    SceneData reopened;
+    std::shared_ptr<ProjectLibrary> saved;
+    CHECK_MSG(LoadProjectDocument(doc.c_str(), reopened, error, saved, nullptr, std::atomic_bool{}), "{}", error);
+    checkExclusions(reopened);
+    saved.reset();
     CHECK_MSG(CookDesktopScene(cooked.c_str(), history.Current(), error, library.get()), "{}", error);
     Walk(history.Current(), library.get());
     library.reset();
     fs::rename(root / "Assets", root / "Hidden");
     CHECK_MSG(LoadCookedScene(cooked.c_str(), packed, error), "{}", error);
+    checkExclusions(packed);
     history.Reset(packed);
     Walk(history.Current(), nullptr);
     fs::remove_all(root);

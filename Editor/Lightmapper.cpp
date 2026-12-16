@@ -9,11 +9,19 @@
 
 namespace Editor
 {
+    struct PreviewAtlas
+    {
+        RHIDeviceScopedHandle<RHIBuffer> texels;
+        Vector<float2> uv{GLOBAL_ALLOC};
+    };
+
     struct LightmapPreview
     {
         uint32_t size{}, samples{}, bounces{};
         size_t receivers{};
-        RHIDeviceScopedHandle<RHIBuffer> vertices, texels;
+        SharedPtr<PreviewAtlas> atlas;
+        RHIDeviceScopedHandle<RHIBuffer> vertices;
+        uint64_t layout{};
         uint32_t vertexCount{};
         uint64_t stamp{};
         size_t coverage{};
@@ -30,7 +38,7 @@ namespace Editor
             uint32_t instance;
             float2 atlasUV, uv;
             float3 normal;
-            uint32_t material;
+            uint32_t padding;
             float4 tangent;
         };
         struct Pixel
@@ -44,7 +52,6 @@ namespace Editor
         Vector<SharedPtr<const Asset::Mesh>> meshes{GLOBAL_ALLOC};
         FLightmap map;
         Vector<FLightmapSurface> surfaces{GLOBAL_ALLOC};
-        Vector<Corner> vertices{GLOBAL_ALLOC};
         Vector<Pixel> pixels{GLOBAL_ALLOC};
         String error;
         std::atomic<bool> cancelled{};
@@ -64,6 +71,7 @@ namespace Editor
         double setupSeconds{};
         SharedPtr<LightmapWork> work = std::make_shared<LightmapWork>();
         JobHandle worker;
+        UniquePtr<GPUScene> scene;
         LightmapBake bake;
     };
 
@@ -159,8 +167,8 @@ namespace Editor
         ImGui::SetNextItemWidth(UI::Pixels(144));
         ImGui::SliderInt("Bounces", &lightmapBounces, 0, 16);
         ImGui::EndDisabled();
-        ImGui::TextWrapped(
-            "xatlas packs visible rigid meshes into one atlas. Changes to lighting or geometry cancel the bake.");
+        ImGui::TextWrapped("xatlas packs visible rigid GI contributors into one atlas. Changes to lighting or geometry "
+                           "cancel the bake.");
         ImGui::BeginDisabled(!CanBakeLightmap());
         if (ImGui::Button("Bake lightmap"))
             RequestLightmap();
@@ -206,38 +214,13 @@ namespace Editor
             ImGui::TextDisabled("Base colors until the first bake.");
         if (!lightmapStatus.empty())
             ImGui::TextWrapped("%s", lightmapStatus.c_str());
-        ImGui::TextWrapped("Preview only. The scene document, Play and still renders keep their original lighting.");
+        ImGui::TextWrapped("Excluded rigid meshes show base color and emission. Skinned meshes and curves are hidden "
+                           "in the baked preview. Play and still renders keep their original lighting.");
         ImGui::End();
     }
 
     namespace
     {
-        // Track committed inputs, excluding camera motion, selection and APV settings.
-        // Asset meshes and images are immutable. Their identity is enough for a session-local preview.
-        uint64_t LightmapStamp(Scene const& scene)
-        {
-            auto h = kFNV1a64OffsetBasis;
-            auto add = [&](auto const& v) { h = FNV1a64CombineBytes(h, &v, sizeof(v)); };
-            for (auto& inst : scene.instances)
-            {
-                auto& node = scene.nodes[inst.node];
-                if (!node.visible)
-                    continue;
-                add(inst.node);
-                add(node.world);
-                add(inst.material);
-                add(scene.meshes[inst.mesh].source.get());
-                add(scene.materials[inst.material]);
-            }
-            for (auto& t : scene.textures)
-                add(t.image.get());
-            add(scene.environmentMap.get());
-            add(scene.useEnvironmentMap);
-            for (uint32_t i = 0; i < scene.gpu->GetLightCount(); ++i)
-                add(scene.gpu->GetLight(i));
-            return h;
-        }
-
         // Project assets can have BC7-backed CPU images. Decode only mip zero
         // for the same CPU material evaluation used by the standalone exporter.
         bool DecodeImage(Asset::SceneTexture& t)
@@ -270,26 +253,33 @@ namespace Editor
         bool Snapshot(Scene const& scene, LightmapWork& work, String& error)
         {
             auto& source = work.source;
-            source.nodes = scene.nodes;
-            source.materials = scene.materials;
-            source.textures = scene.textures;
             source.environment = scene.environment;
             source.environmentPower = scene.environmentPower;
+            auto node = [&](int index)
+            {
+                auto& n = source.nodes.emplace_back(scene.nodes[index]);
+                n.parent = -1; // The committed world transform is already resolved.
+                return int(source.nodes.size() - 1);
+            };
             for (auto& l : scene.lights)
-                if (scene.nodes[l.node].visible)
-                    source.lights.push_back(l);
+                if (l.contributeGI && scene.nodes[l.node].visible)
+                    source.lights.emplace_back(l).node = node(l.node);
+
             Vector<uint32_t> remap(scene.meshes.size(), UINT32_MAX, GLOBAL_ALLOC);
-            // Keep exactly the order of Scene::Commit for picking and material indices.
+            Vector<int> materials(scene.materials.size(), -1, GLOBAL_ALLOC);
+            Vector<uint32_t> textures(scene.textures.size(), UINT32_MAX, GLOBAL_ALLOC);
+            // Follow the dense bake table, independently of the viewport's live pick IDs.
             for (auto& inst : scene.instances)
             {
-                if (!scene.nodes[inst.node].visible)
+                if (!inst.contributeGI || !scene.nodes[inst.node].visible)
                     continue;
                 auto& mesh = scene.meshes[inst.mesh];
                 if (!mesh.source || mesh.source->curve || mesh.skin >= 0 || mesh.source->vertices.empty() ||
                     mesh.source->indices.empty())
                 {
-                    error = Format("Hide skinned, curve or unavailable geometry before baking. Check '{}'.",
-                                   scene.nodes[inst.node].name);
+                    error =
+                        Format("Disable Contribute to baked GI on skinned, curve or unavailable geometry. Check '{}'.",
+                               scene.nodes[inst.node].name);
                     return false;
                 }
                 if (remap[inst.mesh] == UINT32_MAX)
@@ -297,11 +287,27 @@ namespace Editor
                     remap[inst.mesh] = uint32_t(work.meshes.size());
                     work.meshes.push_back(mesh.source);
                 }
-                source.instances.push_back({inst.node, inst.material, -1, remap[inst.mesh]});
+                auto& material = materials[inst.material];
+                if (material < 0)
+                {
+                    material = int(source.materials.size());
+                    auto& m = source.materials.emplace_back(scene.materials[inst.material]);
+                    Asset::RemapTextures(m,
+                                         [&](uint32_t id)
+                                         {
+                                             if (textures[id] == UINT32_MAX)
+                                             {
+                                                 textures[id] = uint32_t(source.textures.size());
+                                                 source.textures.push_back(scene.textures[id]);
+                                             }
+                                             return textures[id];
+                                         });
+                }
+                source.instances.push_back({node(inst.node), material, -1, remap[inst.mesh]});
             }
-            if (source.instances.size() != scene.gpu->GetInstanceCount())
+            if (source.instances.empty())
             {
-                error = "Scene changed before lightmap bake. Retry after the upload completes.";
+                error = "Enable Contribute to baked GI on at least one visible rigid mesh.";
                 return false;
             }
             return true;
@@ -355,55 +361,90 @@ namespace Editor
             work.pixels.resize(image.size());
             for (size_t i = 0; i < image.size(); ++i)
                 work.pixels[i] = {map.texels[i], quantizeRGB9E5(float3(image[i]))};
-
-            // Draw the original indexed corners, including chart splits. The
-            // cooked meshlet stream can have a different vertex and LOD order.
-            auto& vertices = work.vertices;
-            vertices.resize(map.cornerUV.size());
-            size_t c = 0;
-            for (auto& b : map.bindings)
-            {
-                auto& inst = src.instances[b.instance];
-                auto& m = src.meshes[b.primitive];
-                auto w = src.nodes[inst.node].world;
-                auto normal = transpose(inverse(mat3(w)));
-                float sign = determinant(mat3(w)) < 0 ? -1.f : 1.f;
-                for (auto i : m.indices)
-                {
-                    auto& v = m.vertices[i];
-                    vertices[c] = {float3(w * float4(v.position, 1)),
-                                   b.instance,
-                                   map.cornerUV[c],
-                                   v.uv,
-                                   normal * v.normal,
-                                   uint32_t(inst.material),
-                                   float4(mat3(w) * v.tangent, v.bitangentSign * sign)};
-                    ++c;
-                }
-            }
         }
 
-        void UploadPreview(RHIDevice* device, LightmapWork const& work, LightmapPreview& field)
+        // Only the corner stream depends on the dense live instance IDs. Recreate
+        // it when visibility or ordering changes and share the completed atlas.
+        uint64_t PreviewLayout(Scene const& scene)
         {
-            auto upload = [&](auto const& data)
+            uint64_t layout = kFNV1a64OffsetBasis;
+            for (auto& inst : scene.instances)
+                if (scene.nodes[inst.node].visible)
+                {
+                    auto& mesh = scene.meshes[inst.mesh];
+                    layout = FNV1a64(layout, inst.motionID, reinterpret_cast<uintptr_t>(mesh.source.get()), mesh.skin,
+                                     inst.contributeGI);
+                }
+            return layout;
+        }
+
+        auto PreviewBuffer(RHIDevice* device, size_t bytes)
+        {
+            return device->CreateBuffer({.resource = {.heap = RHIDeviceHeapType::Upload,
+                                                      .hostAccess = RHIResourceHostAccess::WriteOnly,
+                                                      .coherent = true},
+                                         .usage = RHIBufferUsageBits::StorageBuffer,
+                                         .size = bytes});
+        }
+
+        SharedPtr<LightmapPreview> BindPreview(RHIDevice* device, Scene const& scene, LightmapPreview const& src)
+        {
+            auto result = std::make_shared<LightmapPreview>();
+            auto& field = *result;
+            field.atlas = src.atlas;
+            field.size = src.size;
+            field.samples = src.samples;
+            field.bounces = src.bounces;
+            field.receivers = src.receivers;
+            field.coverage = src.coverage;
+            field.seconds = src.seconds;
+            field.stamp = src.stamp;
+            field.layout = PreviewLayout(scene);
+            size_t count = 0;
+            auto rigid = [&](SceneMeshInstance const& inst)
             {
-                size_t bytes = data.size() * sizeof(data[0]);
-                auto buffer = device->CreateBuffer({.resource = {.heap = RHIDeviceHeapType::Upload,
-                                                                 .hostAccess = RHIResourceHostAccess::WriteOnly,
-                                                                 .coherent = true},
-                                                    .usage = RHIBufferUsageBits::StorageBuffer,
-                                                    .size = bytes});
-                std::memcpy(buffer->Map<uint8_t>(), data.data(), bytes);
-                return buffer;
+                auto& m = scene.meshes[inst.mesh];
+                return m.source && !m.source->curve && m.skin < 0;
             };
+            for (auto& inst : scene.instances)
+                if (scene.nodes[inst.node].visible && rigid(inst))
+                    count += scene.meshes[inst.mesh].source->indices.size();
+            field.vertexCount = uint32_t(count);
+            field.vertices = PreviewBuffer(device, count * sizeof(LightmapWork::Corner));
+            auto* out = field.vertices->Map<LightmapWork::Corner>();
+            uint32_t id = 0;
+            size_t corner = 0;
+            for (auto& inst : scene.instances)
+            {
+                if (!scene.nodes[inst.node].visible)
+                    continue;
+                auto liveID = id++;
+                if (!rigid(inst))
+                    continue;
+                auto& mesh = *scene.meshes[inst.mesh].source;
+                for (auto index : mesh.indices)
+                {
+                    auto& v = mesh.vertices[index];
+                    auto uv = inst.contributeGI ? field.atlas->uv[corner++] : float2(-1);
+                    *out++ = {v.position, liveID, uv, v.uv, v.normal, 0, float4(v.tangent, v.bitangentSign)};
+                }
+            }
+            CHECK(corner == field.atlas->uv.size());
+            return result;
+        }
+
+        void UploadPreview(RHIDevice* device, LightmapWork& work, LightmapPreview& field)
+        {
+            field.atlas = std::make_shared<PreviewAtlas>();
+            field.atlas->uv = std::move(work.map.cornerUV);
+            size_t bytes = work.pixels.size() * sizeof(LightmapWork::Pixel);
+            field.atlas->texels = PreviewBuffer(device, bytes);
+            std::memcpy(field.atlas->texels->Map<uint8_t>(), work.pixels.data(), bytes);
             field.size = work.map.size;
             field.samples = work.map.samples;
             field.bounces = work.map.bounces;
             field.receivers = work.map.bindings.size();
             field.coverage = work.surfaces.size();
-            field.vertexCount = uint32_t(work.vertices.size());
-            field.vertices = upload(work.vertices);
-            field.texels = upload(work.pixels);
         }
     } // namespace
 
@@ -442,12 +483,14 @@ namespace Editor
 
     void Workspace::CheckLightmap()
     {
-        auto stamp = LightmapStamp(*scene);
+        auto stamp = scene->BakeStamp(false);
         if (lightmapJob && lightmapJob->step != LightmapJob::Waiting && lightmapJob->stamp != stamp)
         {
             CancelLightmap();
             lightmapStatus = "Lightmap bake cancelled because lighting or geometry changed.";
         }
+        if (lightmap && lightmap->stamp == stamp && lightmap->layout != PreviewLayout(*scene))
+            lightmap = BindPreview(device.Get(), *scene, *lightmap);
         if (lightmap && lightmap->stamp != stamp)
         {
             lightmap.reset();
@@ -473,7 +516,7 @@ namespace Editor
         {
             if (!Snapshot(*scene, work, work.error))
                 return fail(work.error);
-            job.stamp = LightmapStamp(*scene);
+            job.stamp = scene->BakeStamp(false);
             job.step = LightmapJob::Preparing;
             job.worker = importJobs->CreateJob("Prepare lightmap", [data = job.work] { Prepare(*data); });
             return;
@@ -490,25 +533,30 @@ namespace Editor
         }
         if (job.step == LightmapJob::Preparing)
         {
-            if (!job.bake.Begin(device, *pipelineCache, jobs.get(), *scene->gpu, work.surfaces, work.map, work.error))
+            job.scene = scene->CreateBakeScene(false);
+            if (!job.scene || job.scene->GetInstanceCount() != work.source.instances.size())
+                return fail("Scene changed before lightmap tracing.");
+            if (!job.bake.Begin(device, *pipelineCache, jobs.get(), *job.scene, work.surfaces, work.map, work.error))
                 return fail(work.error);
             job.step = LightmapJob::Tracing;
         }
         if (job.step == LightmapJob::Tracing)
         {
-            if (!job.bake.Advance(*scene->gpu, work.error))
+            if (!job.bake.Advance(*job.scene, work.error))
                 return fail(work.error);
             if (!job.setupSeconds && job.bake.Progress() >= 0)
                 job.setupSeconds = jobTimer.Elapsed();
             if (!job.bake.Complete())
                 return;
             job.bake.Finish(work.map);
+            job.scene.reset();
             job.step = LightmapJob::Resolving;
             job.worker = importJobs->CreateJob("Resolve lightmap", [data = job.work] { Resolve(*data); });
             return;
         }
-        auto result = std::make_shared<LightmapPreview>();
-        UploadPreview(device.Get(), work, *result);
+        LightmapPreview preview;
+        UploadPreview(device.Get(), work, preview);
+        auto result = BindPreview(device.Get(), *scene, preview);
         result->stamp = job.stamp;
         jobTimer.Pause();
         result->seconds = jobTimer.Elapsed();
@@ -554,7 +602,7 @@ namespace Editor
             { g->BindBufferCopyDst(p, out.globalUBO); }, [=, this](PassHandle, Renderer* g, RHICommandList* cmd)
             { cmd->UpdateBuffer(g->DerefResource(out.globalUBO).Get<RHIBuffer*>(), 0, AsBytes(AsSpan(ubo))); });
         auto corners = r->CreateResource("Lightmap corners", field->vertices.Get());
-        auto pixels = r->CreateResource("Lightmap atlas", field->texels.Get());
+        auto pixels = r->CreateResource("Lightmap atlas", field->atlas->texels.Get());
         auto sampler = r->CreateSampler(MakeTextureSamplerDesc(config));
         struct Push
         {
@@ -571,6 +619,7 @@ namespace Editor
                 constexpr auto fs = RHIPipelineStageBits::FragmentShader;
                 g->BindBufferUniform(p, out.globalUBO, RHIPipelineStageBits::AllGraphics, "globalParams");
                 g->BindBufferStorageRead(p, corners, RHIPipelineStageBits::VertexShader, "corners");
+                g->BindBufferStorageRead(p, res.instanceBuffer, RHIPipelineStageBits::VertexShader, "instances");
                 g->BindBufferStorageRead(p, pixels, fs, "lightmap");
                 g->BindBufferStorageRead(p, res.materialBuffer, fs, "materials");
                 g->BindTextureSampler(p, sampler, "textureSampler");

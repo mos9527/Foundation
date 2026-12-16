@@ -149,7 +149,7 @@ namespace Editor
         // AdvanceLoads has drained uploads and observed the last viewport and still-render submissions.
         LOG(Editor, LogInfo, "Unloading '{}' ({} meshes, {} textures, {} volumes)", scene->name, scene->meshes.size(),
             scene->textureHandles.size(), scene->volumes.size());
-        probeBake.Cancel();
+        CancelProbeBake();
         probePreview.Reset();
         completedTask = nullptr;
         pendingProbes.reset();
@@ -384,7 +384,7 @@ namespace Editor
                 CancelLightmap();
                 requestProbeBake = false;
                 reflectionBakeTarget = 0;
-                probeBake.Cancel();
+                CancelProbeBake();
                 bakingRegion.reset();
                 jobTimer.Pause();
             }
@@ -426,6 +426,14 @@ namespace Editor
                 dirty = false;
             }
             scene->Commit();
+            if (probeBake.Active() && probeBakeStamp != scene->BakeStamp(true))
+            {
+                CancelProbeBake();
+                reflectionBakeTarget = 0;
+                bakingRegion.reset();
+                jobTimer.Pause();
+                error = "Probe bake cancelled because a lighting contributor changed.";
+            }
             if ((lightmap || lightmapJob) && !game)
                 CheckLightmap();
             if (graphFeatures.normalizedReflections != scene->gpu->HasNormalizedReflections())
@@ -505,7 +513,7 @@ namespace Editor
         loads.clear();
 
         device->WaitIdle();
-        probeBake.Cancel();
+        CancelProbeBake();
         probePreview.Reset();
         lightmap.reset();
         for (auto& [id, v] : views)

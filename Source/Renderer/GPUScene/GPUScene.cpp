@@ -22,6 +22,48 @@ GPUScene::GPUScene(RHIDevice* device, JobSystem* jobs, Allocator* allocator, GPU
     mImpl = ConstructUnique<Details>(allocator, *this, device, jobs, allocator, desc, frameScratch);
 }
 
+GPUScene::GPUScene(GPUScene& source, Span<const uint32_t> contributors, Span<const GSLight> lights,
+                   GPUSceneUpdateFlags flags) :
+    mBakeSource(&source), mCommittedInstances(source.mImpl->mAllocator), mCommittedLights(source.mImpl->mAllocator),
+    mCommittedVolumes(source.mImpl->mAllocator), mCommittedMaterials(source.mImpl->mAllocator)
+{
+    CHECK(!source.mBakeSource && contributors.size() == source.GetInstanceCount() && !lights.empty());
+    auto& assets = *source.mImpl;
+    auto* allocator = assets.mAllocator;
+    GPUSceneDesc desc{.geometryReserve = 1};
+    desc.tlasBudget = uint32_t(assets.mTLASBuffer->mDesc.size);
+    desc.tlasScratchBudget = uint32_t(assets.mScratchBufferTLAS->mDesc.size);
+    mImpl = ConstructUnique<Details>(allocator, *this, assets.mDevice, assets.mJobs, allocator, desc, nullptr);
+    mEnvMapAverageRadiance = source.mEnvMapAverageRadiance;
+    mEnvMapIndex = source.mEnvMapIndex;
+
+    Vector<uint32_t> materials(source.GetMaterialCount(), UINT32_MAX, allocator);
+    uint32_t instanceCount = 0, materialCount = 0;
+    for (uint32_t i = 0; i < contributors.size(); ++i)
+        if (contributors[i])
+        {
+            ++instanceCount;
+            auto material = source.GetInstance(i).materialIndex;
+            CHECK(material < materials.size());
+            auto& index = materials[material];
+            if (index == UINT32_MAX)
+                index = materialCount++;
+        }
+    auto tables = BeginScene(instanceCount, materialCount, uint32_t(lights.size()), false);
+    std::copy(lights.begin(), lights.end(), tables.lights.begin());
+    uint32_t dst = 0;
+    for (uint32_t i = 0; i < contributors.size(); ++i)
+        if (contributors[i])
+        {
+            auto& row = tables.instances[dst++];
+            row = source.GetInstance(i);
+            auto material = row.materialIndex;
+            row.materialIndex = materials[material];
+            tables.materials[row.materialIndex] = source.GetMaterial(material);
+        }
+    EndScene(tables, flags);
+}
+
 GPUScene::Details::Details(GPUScene& owner, RHIDevice* device, JobSystem* jobs, Allocator* allocator,
                            GPUSceneDesc const& desc, AllocatorStack* frameScratch) :
     owner(owner), mDevice(device), mJobs(jobs), mAllocator(allocator), mStackAlloc(frameScratch),
@@ -110,6 +152,8 @@ GPUScene::Details::Details(GPUScene& owner, RHIDevice* device, JobSystem* jobs, 
                                           .buffer = mTLASBuffer.Get(),
                                           .size = static_cast<uint32_t>(mTLASBuffer->mDesc.size)};
     owner.mTLAS = mDevice->CreateAccelerationStructure(tlasDesc);
+    if (owner.mBakeSource)
+        return;
 
     owner.mSobolMatricesBuffer =
         mDevice->CreateBuffer({.resource = {.userData = kBufferAllocationTag},
@@ -322,6 +366,9 @@ GPUScene::Details::Details(GPUScene& owner, RHIDevice* device, JobSystem* jobs, 
 
 GPUScene::~GPUScene()
 {
+    // The owning bake job has already joined its pipeline setup and submission fences.
+    if (mBakeSource)
+        return;
     // The public AS/default resources are destroyed before mImpl, so synchronize here.
     mImpl->Join();
     mImpl->mDevice->WaitIdle();
@@ -775,8 +822,8 @@ void GPUScene::BuildBLAS(RHICommandList* cmd) { mImpl->BuildBLAS(cmd); }
 uint32_t GPUScene::GetDynamicRefitCount() const { return mImpl->mLastRefitCount; }
 uint32_t GPUScene::GetDynamicRebuildCount() const { return mImpl->mLastRebuildCount; }
 
-RHIBuffer* GPUScene::GetPrimitiveBuffer() const { return mImpl->mPrimitive->GetPageTable(); }
-RHIBuffer* GPUScene::GetDynamicPrimitiveBuffer() const { return mImpl->mDynamicPrimitive->GetPageTable(); }
+RHIBuffer* GPUScene::GetPrimitiveBuffer() const { return Assets().mImpl->mPrimitive->GetPageTable(); }
+RHIBuffer* GPUScene::GetDynamicPrimitiveBuffer() const { return Assets().mImpl->mDynamicPrimitive->GetPageTable(); }
 RHIBuffer* GPUScene::GetDynamicStagingBuffer() const { return mImpl->mDynamicStaging.GetPageTable(); }
 RHIBuffer* GPUScene::GetPreviousPoseBuffer() const { return mImpl->mPreviousPoseBuffer.GetPageTable(); }
 RHIBuffer* GPUScene::GetInstanceBuffer() const { return mImpl->mInstanceBuffer.GetPageTable(); }
@@ -814,7 +861,7 @@ uint32_t GPUScene::GetLightBVHRefitLevelNodeCount(uint32_t level) const
 uint32_t GPUScene::GetLightBVHFirstNodeIndex() const { return mLastUpdateResult.lightBVH.nodeIndices.offset; }
 GSOffsetCount GPUScene::GetLightBVHNodes() const { return mLastUpdateResult.lightBVH.nodes; }
 GSOffsetCount GPUScene::GetLightBVHDistantNodes() const { return mLastUpdateResult.lightBVH.distantNodes; }
-BindlessPool* GPUScene::GetTexture2DPool() { return &mImpl->mTexture2DPool; }
-BindlessPool* GPUScene::GetTexture3DPool() { return &mImpl->mTexture3DPool; }
-BindlessPool const* GPUScene::GetTexture2DPool() const { return &mImpl->mTexture2DPool; }
-BindlessPool const* GPUScene::GetTexture3DPool() const { return &mImpl->mTexture3DPool; }
+BindlessPool* GPUScene::GetTexture2DPool() { return &Assets().mImpl->mTexture2DPool; }
+BindlessPool* GPUScene::GetTexture3DPool() { return &Assets().mImpl->mTexture3DPool; }
+BindlessPool const* GPUScene::GetTexture2DPool() const { return &Assets().mImpl->mTexture2DPool; }
+BindlessPool const* GPUScene::GetTexture3DPool() const { return &Assets().mImpl->mTexture3DPool; }

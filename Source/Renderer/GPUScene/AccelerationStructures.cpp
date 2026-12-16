@@ -430,16 +430,18 @@ void GPUScene::Details::EnsureTLASCapacity(uint32_t totalInstances)
 
 GPUScene::TLASBuildResult GPUScene::Details::BuildTLAS(RHICommandList* cmd, bool update)
 {
-    std::lock_guard<Mutex> residencyLock(mUploadStateMutex);
+    // Bake views own their TLAS but borrow every BLAS, including procedural shapes.
+    auto& assets = *owner.Assets().mImpl;
+    std::lock_guard<Mutex> residencyLock(assets.mUploadStateMutex);
     mUploadRetirement.BeginEpoch();
     // Fixed-domain texture animation updates the volume table or texels only.
     if (update && mTLASBuilt && !mTLASDirty && mDynamicGeometries.empty())
         return TLASBuildResult::Built;
     auto GeometryReady = [&](uint32_t resourceIndex) -> bool
     {
-        if (resourceIndex >= mGeometry.size())
+        if (resourceIndex >= assets.mGeometry.size())
             return false;
-        Geometry const& g = mGeometry[resourceIndex];
+        Geometry const& g = assets.mGeometry[resourceIndex];
         if (!g.live || g.state != ResourceState::Ready)
             return false;
         if (g.dynamic && !g.dynamicIsBuilt)
@@ -511,7 +513,7 @@ GPUScene::TLASBuildResult GPUScene::Details::BuildTLAS(RHICommandList* cmd, bool
             res.transformTranslation[0] = src->position.x;
             res.transformTranslation[1] = src->position.y;
             res.transformTranslation[2] = src->position.z;
-            res.blas = mSphereBLAS.Get();
+            res.blas = assets.mSphereBLAS.Get();
             res.shaderBindingTableRecordOffset = kSphereLightSBTOffset;
             return res;
         }
@@ -533,7 +535,7 @@ GPUScene::TLASBuildResult GPUScene::Details::BuildTLAS(RHICommandList* cmd, bool
         res.transformTranslation[0] = src->position.x;
         res.transformTranslation[1] = src->position.y;
         res.transformTranslation[2] = src->position.z;
-        res.blas = (type == kGSLightTypeDisk) ? mDiskBLAS.Get() : mRectBLAS.Get();
+        res.blas = (type == kGSLightTypeDisk) ? assets.mDiskBLAS.Get() : assets.mRectBLAS.Get();
         res.shaderBindingTableRecordOffset = (type == kGSLightTypeDisk) ? kDiskLightSBTOffset : kRectLightSBTOffset;
         return res;
     };
@@ -548,12 +550,12 @@ GPUScene::TLASBuildResult GPUScene::Details::BuildTLAS(RHICommandList* cmd, bool
             GSInstance const& inst = owner.mCommittedInstances[i];
             if (!GeometryReady(inst.resourceIndex))
                 continue;
-            Geometry const* g = &mGeometry[inst.resourceIndex];
+            Geometry const* g = &assets.mGeometry[inst.resourceIndex];
             // Ray queries index the scene buffer and compare with raster pick IDs.
             // An earlier instance can still be waiting for its BLAS.
             auto data = ConvertInstance(inst, i);
             data.blas = (!g->dynamic && g->type == kGSInstanceTypeCurve)
-                ? mCurveBLASes[g->blas].Get() : mBLASes[g->blas].Get();
+                ? assets.mCurveBLASes[g->blas].Get() : assets.mBLASes[g->blas].Get();
             pInstances += mDevice->WriteAccelerationStructureInstanceData(data, pInstances);
         }
         // The analytic sphere BLAS is a single procedural [-1,1]^3 AABB.
@@ -562,7 +564,7 @@ GPUScene::TLASBuildResult GPUScene::Details::BuildTLAS(RHICommandList* cmd, bool
         {
             auto const& v = owner.mCommittedVolumes[i];
             RHIAccelerationStructureGeometryInstance data{
-                .blas = mSphereBLAS.Get(), .instanceID = i, .mask = to_integer(GSRayMask::Volume)};
+                .blas = assets.mSphereBLAS.Get(), .instanceID = i, .mask = to_integer(GSRayMask::Volume)};
             auto world = v.TextureToWorld();
             auto center = world * float4(.5f, .5f, .5f, 1);
             for (int row = 0; row < 3; ++row)

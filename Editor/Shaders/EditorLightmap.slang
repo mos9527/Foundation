@@ -1,9 +1,11 @@
 import ICommon;
+import IMath;
 import IGPUScene;
 import IMaterialTexture;
 
 uniform UBO globalParams;
 ByteAddressBuffer materials;
+ByteAddressBuffer instances;
 SamplerState textureSampler;
 
 struct Corner
@@ -12,7 +14,7 @@ struct Corner
     uint instance;
     float2 atlasUV, uv;
     float3 normal;
-    uint material;
+    uint padding;
     float4 tangent;
 };
 
@@ -47,13 +49,16 @@ Varying vertMain(uint vertex : SV_VertexID)
 {
     Corner c = corners[vertex];
     Varying v;
-    v.position = mul(globalParams.proj, mul(globalParams.view, float4(c.position,1)));
+    GSInstance inst = GSLoad<GSInstance>(instances, globalParams.instances.offset + c.instance);
+    float3 world = inst.rotation.rotate(c.position * inst.scale) + inst.transform;
+    v.position = mul(globalParams.proj, mul(globalParams.view, float4(world,1)));
     v.atlasUV = c.atlasUV;
     v.uv = c.uv;
     v.instance = c.instance;
-    v.material = c.material;
-    v.normal = c.normal;
-    v.tangent = c.tangent;
+    v.material = inst.materialIndex;
+    v.normal = inst.rotation.rotate(c.normal / inst.scale);
+    v.tangent = float4(inst.rotation.rotate(c.tangent.xyz * inst.scale),
+                       c.tangent.w * sign(inst.scale.x * inst.scale.y * inst.scale.z));
     return v;
 }
 
@@ -91,7 +96,8 @@ Output fragMain(Varying v)
 {
     float3 n = normalize(v.normal);
     float3 albedo = 1, emission = 0;
-    if (settings.unlit == 0)
+    bool receiver = v.atlasUV.x >= 0;
+    if (settings.unlit == 0 || !receiver)
     {
         GSMaterial m = GSLoad<GSMaterial>(materials, globalParams.materials.offset + v.material);
         uint channel = MaterialFeedbackChannel(globalParams, uint2(v.position.xy), true);
@@ -105,7 +111,7 @@ Output fragMain(Varying v)
                 n = normalize(t*xy.x + cross(n,t)*sign(v.tangent.w)*xy.y + n*sqrt(saturate(1-dot(xy,xy))));
             }
         }
-        if (!settings.lightingOnly)
+        if (!settings.lightingOnly || !receiver)
         {
             albedo = m.baseColorFactor.rgb;
             float metal = m.metallicFactor;
@@ -113,13 +119,14 @@ Output fragMain(Varying v)
                 albedo *= MaterialSample(globalParams,m.baseColorTexture,textureSampler,v.uv,channel).rgb;
             if (m.metallicRoughnessTexture != ~0u)
                 metal *= MaterialSample(globalParams,m.metallicRoughnessTexture,textureSampler,v.uv,channel).b;
-            albedo *= 1 - saturate(metal);
+            if (receiver) albedo *= 1 - saturate(metal);
             emission = m.emissiveFactor;
             if (m.emissiveTexture != ~0u)
                 emission *= MaterialSample(globalParams,m.emissiveTexture,textureSampler,v.uv,channel).rgb;
         }
     }
-    float3 rgb = (SampleAtlas(v.atlasUV,n)*albedo + emission) * exp2(settings.exposure);
+    float3 irradiance = receiver ? SampleAtlas(v.atlasUV,n) : float3(1);
+    float3 rgb = (irradiance * albedo + emission) * exp2(settings.exposure);
     rgb = rgb/(1+rgb);
     Output o;
     o.color = float4(select(rgb<=.0031308, 12.92*rgb, 1.055*pow(rgb,1/2.4)-.055),1);

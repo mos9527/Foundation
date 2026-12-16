@@ -1502,6 +1502,40 @@ namespace Editor
             for (auto& volume : w.scene->volumes)
                 if (volume.node == selected)
                     VolumeProperties(w, volume, sections);
+            const auto count = std::ranges::count(w.scene->instances, selected, &SceneMeshInstance::node);
+            if (count && sections.Show("Baked lighting", "contribute baked GI probes lightmap mesh"))
+            {
+                const auto enabled = std::ranges::count_if(w.scene->instances, [&](auto& mesh)
+                    { return mesh.node == selected && mesh.contributeGI; });
+                bool all = enabled == count;
+                ImGui::PushID("meshGI");
+                ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, enabled && !all);
+                if (ImGui::Checkbox("Contribute to baked GI", &all))
+                {
+                    for (auto& mesh : w.scene->instances)
+                        if (mesh.node == selected)
+                            mesh.contributeGI = all;
+                    w.Edited("Set Mesh GI Contribution", Fields(Section::Instances));
+                }
+                ImGui::PopItemFlag();
+                ImGui::SetItemTooltip("Include this object's meshes in baked shadows, emission and bounce lighting. "
+                                      "Disabled meshes also skip lightmap packing. Realtime visibility is unchanged.");
+                if (count > 1 && ImGui::TreeNode("Individual meshes"))
+                {
+                    int slot = 0;
+                    for (auto& mesh : w.scene->instances)
+                    {
+                        if (mesh.node != selected)
+                            continue;
+                        ++slot;
+                        auto label = Format("{}  /  {}", slot, w.scene->materialNames[mesh.material]);
+                        w.EditValue(ImGui::Checkbox(label.c_str(), &mesh.contributeGI),
+                                    "Set Mesh GI Contribution", Section::Instances);
+                    }
+                    ImGui::TreePop();
+                }
+                ImGui::PopID();
+            }
             MaterialProperties(w, sections);
             for (int index = 0; index < int(w.scene->cameras.size()); ++index)
             {
@@ -1519,7 +1553,7 @@ namespace Editor
             {
                 if (item.node != selected ||
                     !sections.Show("Light",
-                                   "type color power intensity scale shadows radius angular diameter cone area two sided normalize"))
+                                   "type color power intensity scale shadows radius angular diameter cone area two sided normalize contribute baked GI"))
                     continue;
                 auto& l = item.light;
                 int type = int(l.flags & kGSLightTypeMask) - 1;
@@ -1575,6 +1609,9 @@ namespace Editor
                                 Section::Lights);
                 }
                 w.EditValue(Flag("Cast shadows", l.flags, GSLightFlagsBits::UseShadow), "Edit Light", Section::Lights);
+                w.EditValue(ImGui::Checkbox("Contribute to baked GI", &item.contributeGI),
+                            "Set Light GI Contribution", Section::Lights);
+                ImGui::SetItemTooltip("Include this light in probe and lightmap bakes. Realtime lighting is unchanged.");
             }
             if (w.scene->ProbeIndex(selected) >= 0 &&
                 sections.Show("Probe Volume",

@@ -132,7 +132,7 @@ namespace Editor
                     {
                         workspace.CancelLightmap();
                         workspace.requestProbeBake = false;
-                        workspace.probeBake.Cancel();
+                        workspace.CancelProbeBake();
                     }
                     else if (probes)
                         workspace.RequestProbeBake();
@@ -187,7 +187,7 @@ namespace Editor
                             {
                                 workspace.CancelLightmap();
                                 workspace.requestProbeBake = false;
-                                workspace.probeBake.Cancel();
+                                workspace.CancelProbeBake();
                             }
                         }
                         else if (ImGui::MenuItem(probes ? "Bake diffuse probes" : "Bake lightmap", nullptr, false,

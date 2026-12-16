@@ -86,8 +86,7 @@ namespace Editor
                                         [&](auto const& region)
                                         {
                                             auto& field = region.field;
-                                            return field && field->sourceHash &&
-                                                scene->ProbeSourceHash(*field) != field->sourceHash;
+                                            return field && !scene->MatchesProbeSource(*field);
                                         }))
                     scene->probeIssue = "Diffuse probe field is stale. Rebake after scene changes.";
                 else

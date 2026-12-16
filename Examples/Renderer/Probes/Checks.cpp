@@ -1,6 +1,7 @@
 #define SDL_MAIN_HANDLED
 #define FOUNDATION_EXAMPLES_IMPLEMENTATION
 #include <Renderer/Rasterizer.hpp>
+#include <Renderer/Rasterizer/LightmapBake.hpp>
 #include <Renderer/Rasterizer/ProbeBake.hpp>
 #include <Renderer/Rasterizer/TAA.hpp>
 #if FOUNDATION_WITH_FSR
@@ -918,6 +919,44 @@ namespace ProbeExample
                          uniform[channel]);
             CHECK(bvh[channel] > .01f && std::abs(bvh[channel] - uniform[channel]) < .07f * bvh[channel]);
         }
+    }
+
+    static void CheckBakeViewLights(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
+    {
+        // Lightwell's hand light still needs a sphere BLAS at zero power. Exercise
+        // every procedural light shape in the same filtered view used by the Editor.
+        auto t = gpu.BeginScene(1, 1, 5);
+        t.instances[0] = {.transform = {0, -.1f, 0}, .scale = {4, .2f, 4}, .resourceIndex = box.index};
+        t.materials[0] = {.baseColorFactor = {1, 1, 1, 1}, .roughnessFactor = 1};
+        t.lights[0] = {.flags = kGSLightTypeEnvironment, .power = 0};
+        t.lights[1] = {.flags = kGSLightTypeSpot, .color = {1, 1, 1}, .power = 0, .position = {0, 2, 0},
+                       .direction = {0, -1, 0}, .params = {.025f, .96f, .87f, 0}};
+        t.lights[2] = {.flags = kGSLightTypePoint, .color = {1, 0, 0}, .power = 8, .position = {0, 1, 0},
+                       .params = {.05f, 0, 0, 0}};
+        t.lights[3] = {.flags = kGSLightTypeDisk, .color = {0, 1, 0}, .power = 1, .position = {1, 1, 0},
+                       .direction = {0, -1, 0}, .params = {.2f, .2f, 0, 0}, .dpdu = {1, 0, 0}, .dpdv = {0, 0, 1}};
+        t.lights[4] = {.flags = kGSLightTypeRect, .color = {0, 0, 1}, .power = 1, .position = {-1, 1, 0},
+                       .direction = {0, -1, 0}, .dpdu = {.2f, 0, 0}, .dpdv = {0, 0, .2f}};
+        gpu.EndScene(t);
+
+        const uint32_t mask[] = {1};
+        GPUScene view(gpu, mask, t.lights, kDefaultGPUSceneUpdateFlags);
+        FLightmapSurface surface{.position = {0, .01f, 0}, .geometric = {0, 1, 0}, .normal = {0, 1, 0}};
+        auto bake = [&](GPUScene& scene)
+        {
+            FLightmap map;
+            map.size = 1;
+            map.samples = 256;
+            map.bindings.push_back({});
+            String error;
+            CHECK_MSG(BakeLightmap(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), scene, {&surface, 1}, map, error),
+                      "{}", error);
+            CHECK(map.texels.size() == 1 && map.texels[0].Unpack().dc.x > 0);
+            return map.texels[0];
+        };
+        auto expected = bake(gpu);
+        auto actual = bake(view);
+        CHECK(std::memcmp(&expected, &actual, sizeof(expected)) == 0);
     }
 
     static void CheckMappedTextureUpload(GPUScene& gpu)
@@ -2688,6 +2727,7 @@ namespace ProbeExample
         CheckEmissivePlacement(ctx, gpu, box);
         CheckSkyLipPlacement(ctx, gpu, box);
         CheckLightSelection(ctx, gpu, box);
+        CheckBakeViewLights(ctx, gpu, box);
         CHECK(gpu.Upload(a, handle) == GPUScene::Result::Ready);
         commit(true);
         gpu.Reset();

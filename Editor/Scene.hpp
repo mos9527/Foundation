@@ -161,6 +161,7 @@ namespace Editor
         uint32_t mesh{};
         uint64_t motionID{};
         uint64_t documentID{};
+        bool contributeGI{true};
     };
     struct SceneVolume
     {
@@ -281,8 +282,10 @@ namespace Editor
         bool ProbeGridMatches(ProbeRegion const& region) const;
         bool ProbeVisible(ProbeRegion const& region) const;
         String const& ProbeName(ProbeRegion const& region) const;
-        uint64_t ProbeSourceHash(FProbeVolume const& volume) const;
+        uint64_t ProbeSourceHash(FProbeVolume const& volume, bool legacy = false) const;
+        bool MatchesProbeSource(FProbeVolume const& volume) const;
         Vector<uint32_t> ProbeContributors() const;
+        uint64_t BakeStamp(bool probes) const;
         void Schedule(float seconds, int soloClip, std::vector<ClipSample>& samples) const;
         void SamplePose(std::span<const ClipSample> samples, std::span<const ClipSample> gameplay = {});
         // Each Animator owns a disjoint set of local transforms, including any non-joint intermediates.
@@ -349,6 +352,8 @@ namespace Editor
     public:
         Scene(RHIDevice* device, JobSystem* jobs);
         void Commit();
+        UniquePtr<GPUScene> CreateBakeScene(bool probes) const;
+        bool FreezeProbes(FProbeVolume& volume) const { return gpu->FreezeProbes(volume, bakeLights); }
         TextureHandle ReflectionTexture(ReflectionProbeSettings const& probe) const;
         uint32_t Required3DBindings() const;
         UniquePtr<GPUScene> gpu;
@@ -364,6 +369,7 @@ namespace Editor
     private:
         std::map<SharedPtr<const FTexture>, TextureHandle> reflectionTextures;
         Vector<GSReflectionProbe> ReflectionRows();
+        Vector<GSLight> bakeLights{GLOBAL_ALLOC};
         bool supportsMeshShaders;
         bool UsesMeshlets(Mesh const& mesh) const { return supportsMeshShaders && mesh.skin < 0; }
     };

@@ -282,7 +282,7 @@ namespace Editor
                     continue;
                 region.name = scene.ProbeName(region);
                 auto& v = *region.field;
-                if (!scene.ProbeGridMatches(region) || (v.sourceHash && v.sourceHash != scene.ProbeSourceHash(v)) ||
+                if (!scene.ProbeGridMatches(region) || !scene.MatchesProbeSource(v) ||
                     !v.Valid())
                 {
                     error = Format("Probe volume '{}' is stale or invalid. Rebake or clear it before cooking.",
@@ -961,7 +961,7 @@ namespace Editor
                 String issue;
                 if (!LoadProbeVolume(filename.c_str(), *probes))
                     issue = Format("Could not load probe field {}. Rebake to replace it.", ref.file);
-                else if (probes->sourceHash && decoded.ProbeSourceHash(*probes) != probes->sourceHash)
+                else if (!decoded.MatchesProbeSource(*probes))
                     issue = Format("Probe volume '{}' is stale. Rebake after scene changes.", region.name);
                 if (!issue.empty())
                 {

@@ -112,7 +112,8 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
     // Job waits may service unrelated upload tasks. Finish CPU relighting before locking residency.
     ProbeAtlasPacking atlas(mAllocator);
     bool publish = PrepareProbes(tables, res, atlas);
-    std::lock_guard<Mutex> residencyLock(mUploadStateMutex);
+    auto& assets = *owner.Assets().mImpl;
+    std::lock_guard<Mutex> residencyLock(assets.mUploadStateMutex);
     mUploadRetirement.BeginEpoch();
     if (publish)
         CommitProbes(tables, res, atlas);
@@ -122,7 +123,7 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
     for (uint32_t i = 0; i < tables.instances.size(); ++i)
     {
         GSInstance& inst = tables.instances[i];
-        Geometry* g = ResolveGeometry({inst.resourceIndex, 0u});
+        Geometry* g = assets.ResolveGeometry({inst.resourceIndex, 0u});
         CHECK_MSG(g, "Instance isn't assigned with a valid resourceIndex");
         uint32_t const resourceOffset = g->offset;
         GSInstanceFlags const flags = g->dynamic ? GSInstanceFlagsBits::Dynamic : GSInstanceFlagsBits{};
@@ -172,7 +173,7 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
                 3.0f;
             if (emissionWeight <= 0.0f)
                 continue;
-            Geometry* geometry = ResolveGeometry({inst.resourceIndex, 0u});
+            Geometry* geometry = assets.ResolveGeometry({inst.resourceIndex, 0u});
             if (!geometry || geometry->emissiveMeshlets.empty())
                 continue;
 
@@ -326,20 +327,6 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
 
 uint64_t GPUScene::UpdateUBO(RendererUBO& globals) const
 {
-    std::lock_guard<Mutex> textureLock(mImpl->mUploadStateMutex);
-    globals.textureCount = 0;
-    globals.textureFeedback = 0;
-    if (mImpl->currentTextureFrame >= 0)
-    {
-        auto const& frame = mImpl->textureFrames[mImpl->currentTextureFrame];
-        uint64_t address = frame.buffer->GetBufferAddress();
-        globals.textureAddressLo = uint32_t(address);
-        globals.textureAddressHi = uint32_t(address >> 32);
-        globals.textureCount = frame.count;
-        globals.textureFrame = mImpl->textureSerial;
-        globals.textureFeedback = frame.feedback;
-        globals.textureDetailBias = textureStreaming.detailBias;
-    }
     globals.volumes = mLastUpdateResult.volumes;
     globals.reflectionProbes = mLastUpdateResult.reflectionProbes;
     globals.probeVolumes = mLastUpdateResult.probeVolumes;
@@ -357,6 +344,25 @@ uint64_t GPUScene::UpdateUBO(RendererUBO& globals) const
     globals.lightBVHAnalyticRoot = mLastUpdateResult.lightBVH.analyticRoot;
     globals.lightBVHDistantNodes = mLastUpdateResult.lightBVH.distantNodes;
     globals.lightBVHDistantIndices = mLastUpdateResult.lightBVH.distantLightIndices;
+    return Assets().UpdateAssetGlobals(globals);
+}
+
+uint64_t GPUScene::UpdateAssetGlobals(RendererUBO& globals) const
+{
+    std::lock_guard<Mutex> textureLock(mImpl->mUploadStateMutex);
+    globals.textureCount = 0;
+    globals.textureFeedback = 0;
+    if (mImpl->currentTextureFrame >= 0)
+    {
+        auto const& frame = mImpl->textureFrames[mImpl->currentTextureFrame];
+        uint64_t address = frame.buffer->GetBufferAddress();
+        globals.textureAddressLo = uint32_t(address);
+        globals.textureAddressHi = uint32_t(address >> 32);
+        globals.textureCount = frame.count;
+        globals.textureFrame = mImpl->textureSerial;
+        globals.textureFeedback = frame.feedback;
+        globals.textureDetailBias = textureStreaming.detailBias;
+    }
     globals.ggxLutEIndex = mLUTGGXEIndex.index;
     globals.ggxLutEavgIndex = mLUTGGXEavgIndex.index;
     globals.ggxLutEIORIndex = mLUTGGXEIORIndex.index;

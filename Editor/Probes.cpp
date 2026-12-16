@@ -212,7 +212,7 @@ namespace Editor
             if (ImGui::Button("Cancel reflection bake"))
             {
                 requestProbeBake = false;
-                probeBake.Cancel();
+                CancelProbeBake();
                 reflectionBakeTarget = 0;
                 jobTimer.Pause();
             }
@@ -229,7 +229,7 @@ namespace Editor
             distance(c->reflection.Origin(owner->OriginWorld()), reflectionBakeOrigin) > .001f)
         {
             error = "Reflection capture placement changed during the bake.";
-            probeBake.Cancel();
+            CancelProbeBake();
             requestProbeBake = false;
         }
         if (requestProbeBake)
@@ -237,11 +237,11 @@ namespace Editor
             if (dirty)
                 return;
             requestProbeBake = false;
-            auto mask = scene->ProbeContributors();
-            probeBake.BeginReflection(device, *pipelineCache, jobs.get(), *scene->gpu, reflectionBakeOrigin,
-                                      c->reflection.width, c->reflection.samples, mask, error);
+            if (PrepareProbeScene())
+                probeBake.BeginReflection(device, *pipelineCache, jobs.get(), *probeBakeScene, reflectionBakeOrigin,
+                                          c->reflection.width, c->reflection.samples, {}, error);
         }
-        if (probeBake.Active() && probeBake.Advance(*scene->gpu, error))
+        if (probeBake.Active() && probeBake.Advance(*probeBakeScene, error))
         {
             if (!probeBake.Complete())
                 return;
@@ -258,6 +258,7 @@ namespace Editor
                 completedTask = "Reflection bake";
             }
         }
+        CancelProbeBake();
         reflectionBakeTarget = 0;
         jobTimer.Pause();
     }
@@ -1100,7 +1101,7 @@ namespace Editor
             if (ImGui::Button("Freeze"))
             {
                 FProbeVolume frozen = *activeProbes;
-                if (scene->gpu->FreezeProbes(frozen))
+                if (scene->FreezeProbes(frozen))
                     pendingProbes.emplace(std::move(frozen));
                 else
                     error = "Freezing sun transfer requires one directional light.";
@@ -1119,7 +1120,7 @@ namespace Editor
             if (ImGui::Button("Cancel bake"))
             {
                 requestProbeBake = false;
-                probeBake.Cancel();
+                CancelProbeBake();
             }
         }
         else if (!rt)
@@ -1208,21 +1209,40 @@ namespace Editor
         return p;
     }
 
+    void Workspace::CancelProbeBake()
+    {
+        probeBake.Cancel();
+        probeBakeScene.reset();
+    }
+
+    bool Workspace::PrepareProbeScene()
+    {
+        probeBakeScene = scene->CreateBakeScene(true);
+        if (!probeBakeScene)
+        {
+            error = "Probe baking needs a visible, static mesh with Contribute to baked GI enabled.";
+            return false;
+        }
+        probeBakeStamp = scene->BakeStamp(true);
+        return true;
+    }
+
     void Workspace::AdvanceProbes()
     {
         if (!scene || game || still || !loads.empty() || viewCheckpoint)
         {
-            probeBake.Cancel();
+            CancelProbeBake();
             requestProbeBake = false;
             reflectionBakeTarget = 0;
             return;
         }
+        if (probeBake.Active() && dirty)
+            return; // Validate the new committed inputs before submitting or publishing.
         if (reflectionBakeTarget)
         {
             AdvanceReflectionBake();
             return;
         }
-        auto& gpu = *scene->gpu;
         auto* target = &SelectedProbe();
         if (bakingRegion && bakingRegion->node >= 0 && (requestProbeBake || probeBake.Active()))
         {
@@ -1235,14 +1255,15 @@ namespace Editor
             (!bakingRegion || *bakingRegion != region || bakingGrid != scene->ProbeWorldGrid(region) ||
              !scene->ProbeVisible(region)))
         {
-            probeBake.Cancel();
+            CancelProbeBake();
             requestProbeBake = false;
             error = "Probe volume changed during baking. Restart the bake.";
         }
         if (requestProbeBake && !dirty)
         {
             requestProbeBake = false;
-            auto mask = scene->ProbeContributors();
+            if (!PrepareProbeScene())
+                return;
             ProbeBakeSettings settings{.grid = bakingGrid,
                                        .samples = region.samples,
                                        .targetGatherRSE = region.adaptiveGather ? region.targetGatherRSE : 0.f,
@@ -1256,7 +1277,6 @@ namespace Editor
                                        .targetCacheRSE = region.targetCacheRSE,
                                        .absoluteTrainingTolerance = region.absoluteTrainingTolerance,
                                        .bounces = region.bounces,
-                                       .contributors = mask,
                                        .visibility = region.visibility,
                                        .adaptive = region.Depth() > 0,
                                        .adaptiveSampling = region.adaptiveSampling,
@@ -1269,19 +1289,22 @@ namespace Editor
                                        .collectDebug = true,
                                        .retainSurfaces = retainProbeSurfaces,
                                        .sunHalfArc = region.sunHalfArc};
-            if (!probeBake.Begin(device, *pipelineCache, jobs.get(), gpu, settings, error))
-                return;
+            if (!probeBake.Begin(device, *pipelineCache, jobs.get(), *probeBakeScene, settings, error))
+                return CancelProbeBake();
         }
         SharedPtr<FProbeDebug> debug;
         const bool baking = probeBake.Active();
         if (baking)
         {
-            if (!probeBake.Advance(gpu, error) || !probeBake.Complete())
+            if (!probeBake.Advance(*probeBakeScene, error))
+                return CancelProbeBake();
+            if (!probeBake.Complete())
                 return;
             FProbeVolume result;
             debug = std::make_shared<FProbeDebug>();
             if (!probeBake.Finish(result, error, debug.get()))
-                return;
+                return CancelProbeBake();
+            probeBakeScene.reset();
             completedPaths = debug->tracedPaths;
             completedProbeDebug = debug;
             pendingProbes.emplace(std::move(result));
@@ -1295,7 +1318,7 @@ namespace Editor
             {
                 bool imported = std::exchange(importingProbe, false);
                 uint64_t key = scene->ProbeSourceHash(*pendingProbes);
-                if (pendingProbes->sourceHash && pendingProbes->sourceHash != key)
+                if (pendingProbes->sourceHash && pendingProbes->sourceHash != key && !scene->MatchesProbeSource(*pendingProbes))
                 {
                     pendingProbes.reset();
                     error = "This probe file belongs to a different scene or lighting setup.";

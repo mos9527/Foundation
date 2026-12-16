@@ -219,7 +219,7 @@ bool LightmapBake::Advance(GPUScene& scene, String& error, bool wait)
         {
             auto* enabled = r->DerefResource(s.mask).Get<RHIBuffer*>()->Map<uint32_t>();
             for (uint32_t i = 0; i < scene.GetInstanceCount(); ++i)
-                enabled[i] = !(scene.GetInstance(i).type & to_integer(GSInstanceFlagsBits::Dynamic));
+                enabled[i] = scene.BakeContributor(i);
         }
         s.groups = uint32_t(std::min<size_t>(kChunk, s.surfaces.size() - s.offset));
         auto* list = r->DerefResource(s.tasks).Get<RHIBuffer*>()->Map<FLightmapSurface>();

@@ -7,6 +7,7 @@
 #include <glm/gtx/matrix_decompose.hpp>
 #include <glm/gtx/quaternion.hpp>
 #include <set>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace Editor
@@ -978,7 +979,7 @@ namespace Editor
             if (!nodes[instance.node].visible)
                 continue;
             auto const& mesh = meshes[instance.mesh];
-            bool fixed = mesh.skin < 0 && !mesh.source->curve;
+            bool fixed = instance.contributeGI && mesh.skin < 0 && !mesh.source->curve;
             for (int i = instance.node; i >= 0 && fixed; i = nodes[i].parent)
                 fixed = !animated[i];
             mask.push_back(fixed);
@@ -986,8 +987,63 @@ namespace Editor
         return mask;
     }
 
-    // Hash authored contributors, independently of upload order, GPU slots and camera state.
-    uint64_t SceneData::ProbeSourceHash(FProbeVolume const& volume) const
+    // Session-local key for in-flight jobs and LM previews. GPU table indices and
+    // unused assets can change when a realtime-only object is inserted or deleted.
+    uint64_t SceneData::BakeStamp(bool probes) const
+    {
+        auto h = kFNV1a64OffsetBasis;
+        auto add = [&](auto const& v) { h = FNV1a64CombineBytes(h, &v, sizeof(v)); };
+        auto mask = probes ? ProbeContributors() : Vector<uint32_t>(GLOBAL_ALLOC);
+        size_t cursor = 0;
+        for (auto& instance : instances)
+        {
+            auto& node = nodes[instance.node];
+            if (!node.visible || !(probes ? mask[cursor++] : instance.contributeGI))
+                continue;
+            add(instance.motionID);
+            add(node.world);
+            add(meshes[instance.mesh].source.get());
+            auto material = materials[instance.material];
+            RemapTextures(material, [&](uint32_t id)
+            {
+                add(textures[id].image.get());
+                return 0u;
+            });
+            add(material);
+        }
+        add(emissiveNEE);
+        add(environmentPower);
+        add(useEnvironmentMap);
+        if (useEnvironmentMap && environmentMap)
+        {
+            add(environmentMap.get());
+            add(environmentTint);
+            add(environmentAzimuth);
+        }
+        else
+            add(environment);
+        for (auto& l : lights)
+            if (l.contributeGI && nodes[l.node].visible)
+            {
+                add(nodes[l.node].world);
+                add(l.light);
+                add(l.normalizePower);
+                add(l.EffectivePower());
+            }
+        return h;
+    }
+
+    bool SceneData::MatchesProbeSource(FProbeVolume const& volume) const
+    {
+        if (!volume.sourceHash || volume.sourceHash == ProbeSourceHash(volume))
+            return true;
+        // Old fields hashed raw asset indices. They predate explicit opt-outs.
+        return std::ranges::all_of(instances, &SceneMeshInstance::contributeGI) &&
+            std::ranges::all_of(lights, &SceneLight::contributeGI) && volume.sourceHash == ProbeSourceHash(volume, true);
+    }
+
+    // Hash authored contributors independently of upload order, GPU slots and camera state.
+    uint64_t SceneData::ProbeSourceHash(FProbeVolume const& volume, bool legacy) const
     {
         uint64_t h =
             FNV1a64(FProbeVolume::FormatVersion, volume.paths, volume.bounces, volume.bakeOptions, volume.transfer.empty(), volume.sun.empty());
@@ -1034,6 +1090,14 @@ namespace Editor
         }
         auto mask = ProbeContributors();
         size_t cursor = 0;
+        // Assign local IDs on first reference, independently of objects outside the bake.
+        std::unordered_map<uint32_t, uint32_t> meshIDs, materialIDs, textureIDs;
+        auto index = [&](auto& ids, uint32_t id)
+        {
+            return legacy ? id : ids.try_emplace(id, uint32_t(ids.size())).first->second;
+        };
+        if (!legacy)
+            add(emissiveNEE);
         std::unordered_set<Asset::Mesh const*> hashed;
         std::unordered_set<uint32_t> images;
         for (auto& instance : instances)
@@ -1042,8 +1106,8 @@ namespace Editor
                 continue;
             auto& m = meshes[instance.mesh];
             pose(instance.node);
-            add(instance.mesh);
-            add(instance.material);
+            add(index(meshIDs, instance.mesh));
+            add(index(materialIDs, instance.material));
             if (hashed.insert(m.source.get()).second)
             {
                 array(m.source->vertices);
@@ -1052,7 +1116,9 @@ namespace Editor
             if (uint32_t(instance.material) < materials.size())
             {
                 auto material = materials[instance.material];
-                add(material);
+                auto normalized = material;
+                RemapTextures(normalized, [&](uint32_t id) { return index(textureIDs, id); });
+                add(normalized);
                 for (auto id : {material.baseColorTexture, material.metallicRoughnessTexture, material.emissiveTexture,
                                 material.transmissionTexture})
                     if (id < textures.size() && textures[id].image && images.insert(id).second)
@@ -1061,7 +1127,7 @@ namespace Editor
         }
         for (auto& l : lights)
         {
-            if (!nodes[l.node].visible)
+            if (!l.contributeGI || !nodes[l.node].visible)
                 continue;
             if (!volume.sun.empty() && (l.light.flags & kGSLightTypeMask) == kGSLightTypeDirectional)
             {
@@ -1157,6 +1223,20 @@ namespace Editor
         return rows;
     }
 
+    UniquePtr<GPUScene> Scene::CreateBakeScene(bool probes) const
+    {
+        auto mask = probes ? ProbeContributors() : Vector<uint32_t>(GLOBAL_ALLOC);
+        if (!probes)
+            for (auto& instance : instances)
+                if (nodes[instance.node].visible)
+                    mask.push_back(instance.contributeGI);
+        if (mask.size() != gpu->GetInstanceCount() || std::ranges::none_of(mask, [](auto i) { return i != 0; }))
+            return {};
+        auto flags = emissiveNEE ? to_integer(kDefaultGPUSceneUpdateFlags) : 0u;
+        return ConstructUnique<GPUScene>(GLOBAL_ALLOC, *gpu, Span<const uint32_t>(mask),
+                                         Span<const GSLight>(bakeLights), flags);
+    }
+
     void Scene::Commit()
     {
         gpu->BeginDynamicUpdate();
@@ -1232,6 +1312,9 @@ namespace Editor
                     .color = mapped ? environmentTint : environment,
                     .power = environmentPower,
                     .params = {environmentAzimuth, 0, 0, 0}};
+        // Keep authored ordering until the two independent light tables are sorted.
+        bakeLights.clear();
+        bakeLights.push_back(t.lights[0]);
         size_t lightIndex = 1;
         for (size_t i = 0; i < lights.size(); i++)
         {
@@ -1255,7 +1338,10 @@ namespace Editor
                     l.power /= pi<float>() * (disk ? pi<float>() : 4.f) * width * height;
             }
             t.lights[lightIndex++] = l;
+            if (lights[i].contributeGI)
+                bakeLights.push_back(l);
         }
+        t.probeLights = bakeLights;
         gpu->EndScene(t, emissiveNEE ? to_integer(kDefaultGPUSceneUpdateFlags) : 0u);
         ++revision;
     }

@@ -29,6 +29,15 @@ namespace Editor::DocumentIO
     }
 
     template <class A>
+    void Contribution(A& a, bool& enabled)
+    {
+        // Older rows and the default value have no suffix. Undo can reuse a disabled component.
+        if constexpr (A::loading)
+            enabled = true;
+        Extension(a, "contributeGI", !enabled, [&] { a(enabled); });
+    }
+
+    template <class A>
     void Transfer(A& a, Section section, SceneData& s, size_t i, bool frozen = false)
     {
 #define DOC_VALUES(...) a.named(#__VA_ARGS__, __VA_ARGS__)
@@ -216,6 +225,7 @@ namespace Editor::DocumentIO
             {
                 auto& v = s.instances[i];
                 DOC_VALUES(v.node, v.mesh, v.material, v.motionID);
+                Contribution(a, v.contributeGI);
                 break;
             }
         case Section::Volumes:
@@ -243,6 +253,7 @@ namespace Editor::DocumentIO
                 auto& l = item.light;
                 DOC_VALUES(item.node, l.flags, l.color, l.power, l.position, l.direction, l.params, l.dpdu, l.dpdv,
                            item.normalizePower, item.intensityScale);
+                Contribution(a, item.contributeGI);
                 break;
             }
         case Section::Clips:

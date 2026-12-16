@@ -212,13 +212,15 @@ namespace
     }
 } // namespace
 
-bool GPUScene::FreezeProbes(FProbeVolume& volume) const
+bool GPUScene::FreezeProbes(FProbeVolume& volume, Span<const GSLight> probeLights) const
 {
     if (!volume.Valid() || mCommittedLights.empty())
         return false;
     if (volume.transfer.empty())
         return true;
-    auto lighting = PrepareLighting(mCommittedLights, mEnvSHCoeffs, HasEnvironmentMap());
+    if (probeLights.empty())
+        probeLights = mCommittedLights;
+    auto lighting = PrepareLighting(probeLights, mEnvSHCoeffs, HasEnvironmentMap());
     Vector<FProbeSH> frozen(volume.probes.size(), GLOBAL_ALLOC);
     if (!Resolve(volume, lighting, frozen.data(), mImpl->mJobs))
         return false;
@@ -288,6 +290,7 @@ namespace
 
 bool GPUScene::Details::PrepareProbes(GPUSceneTables const& tables, UpdateResult& res, ProbeAtlasPacking& atlas)
 {
+    Span<const GSLight> lights = tables.probeLights.empty() ? Span<const GSLight>(tables.lights) : tables.probeLights;
     auto const& previous = owner.mLastUpdateResult;
     uint64_t layout = tables.probeVolumes.empty() ? 0 : FNV1a64(tables.probeVolumes);
     bool dynamic = false, sun = false;
@@ -305,11 +308,11 @@ bool GPUScene::Details::PrepareProbes(GPUSceneTables const& tables, UpdateResult
                               tables.probeBlendDistances.size() * sizeof(float));
     if (dynamic)
     {
-        res.probeHash = FNV1a64CombineBytes(res.probeHash, &tables.lights[0], sizeof(GSLight));
+        res.probeHash = FNV1a64CombineBytes(res.probeHash, &lights[0], sizeof(GSLight));
         res.probeHash = FNV1a64CombineBytes(res.probeHash, owner.mEnvSHCoeffs.data(), sizeof(owner.mEnvSHCoeffs));
         res.probeHash = FNV1a64Combine(res.probeHash, owner.HasEnvironmentMap());
         if (sun)
-            for (auto& l : tables.lights)
+            for (auto& l : lights)
                 if (GSLightTypeCPU(l) == kGSLightTypeDirectional)
                     res.probeHash = FNV1a64CombineBytes(res.probeHash, &l, sizeof(l));
     }
@@ -341,7 +344,7 @@ bool GPUScene::Details::PrepareProbes(GPUSceneTables const& tables, UpdateResult
         atlas.sky.resize(size_t(Product(atlas.extent)) * 9, 0);
     Lighting lighting{};
     if (dynamic)
-        lighting = PrepareLighting(tables.lights, owner.mEnvSHCoeffs, owner.HasEnvironmentMap());
+        lighting = PrepareLighting(lights, owner.mEnvSHCoeffs, owner.HasEnvironmentMap());
     uint32_t base = 0;
     Vector<FProbeSH> resolved(mAllocator);
     for (auto h : tables.probeVolumes)

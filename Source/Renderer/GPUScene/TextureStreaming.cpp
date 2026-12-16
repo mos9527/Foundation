@@ -566,6 +566,8 @@ bool GPUScene::Details::TickTextures(bool fixed, String& error)
 
 String GPUScene::FixedTextureBudgetError() const
 {
+    if (mBakeSource)
+        return mBakeSource->FixedTextureBudgetError();
     std::lock_guard<Mutex> lock(mImpl->mUploadStateMutex);
     return mImpl->FixedTextureBudgetError();
 }
@@ -600,6 +602,8 @@ bool GPUScene::Details::FixedMipReady() const
 
 bool GPUScene::FixedTextureMipReady() const
 {
+    if (mBakeSource)
+        return mBakeSource->FixedTextureMipReady();
     std::lock_guard<Mutex> lock(mImpl->mUploadStateMutex);
     return mImpl->FixedMipReady();
 }

@@ -179,6 +179,7 @@ namespace Asset
         uint64_t documentID{};
         float intensityScale{1.f};
         float sampledPower{-1.f}; // Transient Timeline override, never serialized.
+        bool contributeGI{true};
         float EffectivePower() const;
         void SetType(uint32_t type);
     };

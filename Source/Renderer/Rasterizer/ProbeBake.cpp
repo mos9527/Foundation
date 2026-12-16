@@ -58,10 +58,11 @@ namespace
         uint32_t placementScale{}; // Probe spacing divisor for receiver observations.
     };
     static_assert(sizeof(Batch) == 128 && sizeof(Task) == 32);
-    bool Contributes(Span<const uint32_t> mask, uint32_t i, GSInstance const& instance)
+    bool Contributes(Span<const uint32_t> mask, uint32_t i, GPUScene const& scene)
     {
-        bool include = mask.empty() ? !(instance.type & to_integer(GSInstanceFlagsBits::Dynamic)) : mask[i] != 0;
-        return include && (instance.type & kGSInstanceTypeMask) == kGSInstanceTypeMesh;
+        if (mask.empty())
+            return scene.BakeContributor(i);
+        return mask[i] && (scene.GetInstance(i).type & kGSInstanceTypeMask) == kGSInstanceTypeMesh;
     }
     uint3 Coord(uint32_t i, uint3 n) { return {i % n.x, i / n.x % n.y, i / (n.x * n.y)}; }
     uint32_t Index(uint3 p, uint3 n) { return p.x + n.x * (p.y + n.y * p.z); }
@@ -1152,7 +1153,7 @@ bool ProbeBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& cac
             for (uint32_t i = 0; i < count; ++i)
             {
                 auto instance = scene.GetInstance(i);
-                if (!Contributes(input.contributors, i, instance) || instance.materialIndex >= scene.GetMaterialCount())
+                if (!Contributes(input.contributors, i, scene) || instance.materialIndex >= scene.GetMaterialCount())
                     continue;
                 if (!any(greaterThan(scene.GetMaterial(instance.materialIndex).emissiveFactor, float3(0))))
                     continue;
@@ -1433,7 +1434,7 @@ void ProbeBake::BuildGraph(RHIApplicationHandle<RHIDevice> device, PipelineCache
     s.setup = r->EndSetup(!async || !jobs->GetWorkerCount());
     auto* enabled = r->DerefResource(mask).Get<RHIBuffer*>()->Map<uint32_t>();
     for (uint32_t i = 0; i < count; ++i)
-        enabled[i] = Contributes(contributors, i, scene.GetInstance(i));
+        enabled[i] = Contributes(contributors, i, scene);
 }
 
 bool ProbeBake::Advance(GPUScene& scene, String& error)

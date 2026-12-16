@@ -507,6 +507,38 @@ namespace
         CHECK(scene.probeRegions.back().field && history.Step(true)->NeedsProbeSourceCheck(scene));
     }
 
+    void CheckGIContributors()
+    {
+        auto scene = Fixture();
+        scene.clips.clear();
+        scene.tracks.clear();
+        scene.nodes.push_back({.name = "Excluded"});
+        scene.meshes.insert(scene.meshes.begin(), {.source = std::make_shared<Asset::Mesh>(*scene.meshes[0].source),
+                                                  .node = 2});
+        scene.instances.front().mesh = 1;
+        scene.instances.insert(scene.instances.begin(), {.node = 2, .mesh = 0, .motionID = 2, .contributeGI = false});
+        auto mask = scene.ProbeContributors();
+        CHECK(mask.size() == 2 && !mask[0] && mask[1]);
+        FProbeVolume field;
+        field.sourceHash = scene.ProbeSourceHash(field);
+        auto lm = scene.BakeStamp(false);
+        auto apv = scene.BakeStamp(true);
+        // The same material still belongs to an included instance.
+        auto material = scene.materials[0];
+        scene.materials[0].emissiveFactor.x += 1;
+        CHECK(!scene.MatchesProbeSource(field) && scene.BakeStamp(false) != lm && scene.BakeStamp(true) != apv);
+        scene.materials[0] = material;
+        scene.instances.erase(scene.instances.begin());
+        scene.meshes.erase(scene.meshes.begin());
+        scene.instances[0].mesh = 0;
+        CHECK(scene.MatchesProbeSource(field) && scene.BakeStamp(false) == lm && scene.BakeStamp(true) == apv);
+        field.sourceHash = scene.ProbeSourceHash(field, true);
+        CHECK(scene.MatchesProbeSource(field));
+        scene.instances[0].contributeGI = false;
+        CHECK(!scene.MatchesProbeSource(field));
+        CHECK(!scene.ProbeContributors()[0]);
+    }
+
     void CheckBatchActions()
     {
         auto scene = Fixture();
@@ -812,6 +844,7 @@ int main(int argc, char** argv)
     CheckHierarchySelection();
     CheckProbeNodes();
     CheckProbeSourceEdits();
+    CheckGIContributors();
     CheckBatchActions();
     CheckInstanceTransforms();
     CheckViewportPlacement();

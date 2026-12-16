@@ -1,32 +1,32 @@
 # Baked GI contributors
 
-**Proposal for APV and Lightmap.** Let an artist take the Lightwell hand light and sliding roof out of a bake without hiding either from the scene. Moving, editing or deleting an excluded object should leave a running bake, the published result and the next fixed-seed bake unchanged.
+**Contribute to baked GI** is enabled by default. It affects APV, reflection probe captures and the Editor lightmapper. Lightmap and Unlit display the same baked field. The ordinary realtime renderer, Play, visibility and shadow controls remain independent.
 
-## Authoring contract
+## Editor controls
 
-Add **Contribute to baked GI** to each mesh instance and each analytic light. Store the override on the component, so two instances of one asset can differ. Missing values default to enabled under the existing visibility and eligibility rules. Preserve APV's exclusion of skins, curves and animated hierarchies. Check LM eligibility only after filtering, so an excluded skinned character can stay visible while baking.
+- Select a light and open **Object → Light**. Disable **Contribute to baked GI** for movable lights such as the Lightwell hand light.
+- Select a mesh object and open **Object → Baked lighting**. The checkbox sets all its mesh instances. Expand **Individual meshes** for separate overrides. A mixed selection displays a dash. Lightwell's sliding roof has three parts.
+- The flag belongs to the instance. Other copies of the same asset and users of the same material keep their own settings. Undo, project documents, portable documents and desktop cooking preserve overrides. Older documents retain their previous defaults.
 
 | Component | Enabled | Disabled |
-| --- | --- | --- |
-| Analytic light | Include eligible direct and indirect paths for the chosen bake policy. | Omit it from baking. Keep realtime light and shadow settings. |
-| Mesh instance | Include occlusion, emission and diffuse bounce. Eligible LM receivers get charts. | Omit geometry, shadows, emission, bounce and LM charts. Keep normal rendering and picking. |
+|---|---|---|
+| Analytic light | Include eligible direct and indirect paths for the chosen bake policy. | Exclude from sampling, the light BVH and APV sun transfer. |
+| Rigid mesh | Include occlusion, emission and diffuse bounce. Eligible LM receivers get charts. | Skip the bake TLAS, shadows, emission, bounce, probe placement and LM charts. |
 
-GI reception is a separate decision. In v1, dynamic meshes may sample APV as usual. LM assigns charts to eligible static contributors by default. Keep a distinct receiver list so contributor-only occluders can be supported without charts, as in the authored UV1 path. Defer explicit receiver-only LM meshes. Their transforms and UVs affect baked output even when they contribute no light.
+Reception remains separate. A moving object can sample APV with contribution disabled. APV still excludes skins, curves and animated hierarchies. LM requires rigid triangle contributors. Disable contribution on unsupported geometry before baking. At least one eligible visible mesh is required.
 
-The toolbar selects one preview at a time. Unlit is a flattened view of the same lightmap. Keep the LM and Unlit previews explicit about showing only baked lighting. Draw excluded geometry separately for context and picking, with a clear fallback material. A live direct-light overlay would be separate work. Never add baked direct light twice. Preserve the environment and the existing APV transfer and sun policies.
+The Editor lightmap previews show excluded rigid meshes with their base color and emission. They remain selectable. Skins and curves are omitted from these previews. Neither preview adds live direct lighting. Explicit receiver-only LM meshes and a live direct-light overlay remain future work.
 
-## Implementation order
+## Implementation
 
-1. **Define membership and invalidation together.** Add flags to [SceneMeshInstance](../../../Editor/Scene.hpp) and [SceneLight](../../../Asset/Scene.hpp), Inspector controls, undo, document round trips, asset replacement and cook support. Build one filtered description of geometry, emitters, lights, reachable materials and textures, plus the LM receiver list. Use stable component IDs and deterministic ordering. Map those IDs to dense bake indices and current viewport IDs separately. Keep the live scene intact.
-2. **Start with local lights.** Build a bake-specific light list and sampling distribution from included lights. Keep the sky slot and remap any transfer sun. Use the same list for direct lighting, bounces, light BVH construction, selection probabilities and MIS. First prove the Hand light test below. Ship the toggle only when filtering and invalidation both work.
-3. **Apply the same contract to mesh instances.** Reference immutable geometry and texture resources from a filtered bake scene. Build the bake TLAS, emissive clusters and sampling distributions from included instances. Apply the selection to ray hits, shadows, APV placement, visibility, refinement and surface cache training. Build LM charts and coverage from receivers only. Filtering a sampled emitter after selection in [IBakeLighting.h](../Shaders/IBakeLighting.h) leaves a null event and can change noise at fixed sample count.
-4. **Publish and reload by identity.** Derive the running job key, stale checks and serialized fingerprints from the same selected inputs. Replace whole-scene dependencies in [GPUScene::GetBakeSourceKey](../GPUScene/Probes.cpp), [ProbeSourceHash](../../../Editor/Scene.cpp), [LightmapStamp](../../../Editor/Lightmapper.cpp) and [LightmapSourceHash](../../../Asset/Lightmap.cpp). Track bake settings and receiver layout separately. Hash effective world transforms and referenced material and image content. Ignore transient GPU handles, excluded data and unrelated array indices. Rebind IDs on preview and reload. Version the binding format if serialized IDs change and test legacy data.
+[Scene::Commit](../../../Editor/Scene.cpp) keeps the full realtime scene and a second list of eligible lights in authored order. Both include the environment. [GPUScene](../GPUScene/GPUScene.cpp) builds an immutable view for each Editor bake with dense instance and material tables, a dedicated TLAS, emitter clusters and a new sampling distribution. Geometry buffers, bottom-level acceleration structures and resident textures are borrowed from the live scene. The scene-wide fixed mip budget still applies. Bake jobs release the view after their submission fences retire.
 
-A membership change invalidates the affected result once. Subsequent edits to excluded inputs leave it valid. Moving an excluded parent that carries an included child still changes that child's world transform. A shared material edit still counts if an included mesh uses it. Preserve retirement fences and resource ownership separately from the content key so unrelated edits cannot free inputs to a running job.
+Filtering before BVH construction keeps excluded emitters out of the selection probabilities and MIS weights. [Probe relighting](../GPUScene/Probes.cpp) and freezing a sun transfer use the same selected lights. [The lightmapper](../../../Editor/Lightmapper.cpp) unwraps only contributors and resolves only their materials and images. The corner stream binds baked UVs to current viewport instance IDs. Updating the live layout can rebuild that stream while retaining the same atlas.
 
-## Lightwell acceptance tests
+Changing membership invalidates affected lighting. Later changes to excluded objects leave it valid. Shared material edits and motion of an excluded parent still matter if they change an included mesh. The session key uses effective transforms and immutable asset identities. The persisted probe fingerprint uses authored content and locally assigned resource indices. Older fingerprints remain accepted for scenes without explicit exclusions.
 
-- Exclude **Hand light**, bake, then move, recolor, hide, delete and reinsert it during and after a bake. Realtime lighting responds. No stale warning or cancellation occurs. A repeat on the same GPU with fixed settings and seed has identical baked coefficients.
-- Exclude **Sliding roof** and an emissive mesh. Compare with the same scene with both removed. Check skylight, shadows, emissive sampling, APV cells, LM UVs, coverage and coefficients. An excluded mesh inserted before a receiver must preserve picking and binding.
-- Re-enable one component. Invalidate once. Changing an included light, shared material or parent transform invalidates again. Check undo, redo, reopen and cook. Verify old documents retain their previous defaults.
-- Check empty receiver sets, sky-only lighting and multiple instances sharing a mesh. Camera navigation and selection never invalidate either bake.
+## Regression checks
+
+- [Lightwell](../../../Editor/Tests/Lightwell.cpp) exercises the hand light and sliding roof, edits and removes excluded inputs, verifies undo, redo, project reload and desktop cooking, and runs the playable scene.
+- [Document tests](../../../Editor/Tests/Document.cpp) cover shared material dependencies, masked instances, asset renumbering and legacy probe hashes.
+- For GPU comparisons, insert a bright local light and an emissive mesh ahead of an existing receiver. Compare a filtered bake with a scene that omits both objects on the same GPU with a fixed seed. Check APV coefficients, lightmap coverage, UVs and texels. Change the excluded inputs while tracing and verify that the active job finishes.

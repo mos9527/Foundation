@@ -106,6 +106,9 @@ public:
 
     GPUScene(RHIDevice* device, JobSystem* jobs, Allocator* allocator, GPUSceneDesc const& desc,
              AllocatorStack* frameScratch = nullptr);
+    // Immutable bake tables, light distribution and TLAS. The source owns geometry,
+    // BLASes and texture residency until all submissions using this view retire.
+    GPUScene(GPUScene& source, Span<const uint32_t> contributors, Span<const GSLight> lights, GPUSceneUpdateFlags flags);
     ~GPUScene();
 
     Result Upload(FBlobDeserializer* blobs, FSerializedMesh const& source, GeometryHandle& outHandle);
@@ -160,7 +163,7 @@ public:
     void UploadProbeAtlas(RHICommandList* cmd);
     [[nodiscard]] RHIBuffer* GetProbeSpatialBuffer() const;
     // Resolve a portable snapshot with the current committed lighting, suitable for static export.
-    bool FreezeProbes(FProbeVolume& volume) const;
+    bool FreezeProbes(FProbeVolume& volume, Span<const GSLight> probeLights = {}) const;
     [[nodiscard]] uint32_t GetProbeVolumeCount() const { return mLastUpdateResult.probeVolumes.count; }
     // Coordinates in the current committed atlas. Reacquire after EndScene, including sky/sun edits.
     struct ProbeAtlasInfo
@@ -237,6 +240,7 @@ public:
         Span<GSVolume> volumes;
         Span<GSReflectionProbe> reflectionProbes{}; // Borrowed until EndScene, highest priority first.
         Span<ProbeVolumeHandle> probeVolumes; // Highest priority first.
+        Span<const GSLight> probeLights{}; // Optional filtered PRT inputs, including the sky at index zero.
         Span<const float> probeBlendDistances; // Optional inward feather distances in world units.
         // When requested, fill one unique, generation-aware ID per instance. UINT64_MAX
         // opts out. Change the ID on a teleport or another break in correspondence.
@@ -367,6 +371,14 @@ public:
         return mCommittedInstances[index];
     }
     [[nodiscard]] uint32_t GetInstanceCount() const { return static_cast<uint32_t>(mCommittedInstances.size()); }
+    // A filtered view already encodes authoring eligibility. Rigid meshes can
+    // use dynamic storage on devices without mesh shaders.
+    [[nodiscard]] bool BakeContributor(uint32_t i) const
+    {
+        auto type = GetInstance(i).type;
+        return (type & kGSInstanceTypeMask) == kGSInstanceTypeMesh &&
+            (mBakeSource || !(type & to_integer(GSInstanceFlagsBits::Dynamic)));
+    }
     [[nodiscard]] uint32_t InstanceFromTLAS(uint32_t tlasID) const
     {
         return tlasID < mCommittedInstances.size() ? tlasID : UINT32_MAX;
@@ -433,13 +445,17 @@ public:
         return mTLAS.IsValid() ? mTLAS.Get() : nullptr;
     }
     /* Samplers */
-    [[nodiscard]] RHIBuffer* GetSobolMatricesBuffer() const { return mSobolMatricesBuffer.Get(); }
+    [[nodiscard]] RHIBuffer* GetSobolMatricesBuffer() const { return Assets().mSobolMatricesBuffer.Get(); }
 
     void Reset();
 
 private:
     struct Details;
     UniquePtr<Details> mImpl;
+    GPUScene* mBakeSource{};
+    GPUScene& Assets() { return mBakeSource ? *mBakeSource : *this; }
+    GPUScene const& Assets() const { return mBakeSource ? *mBakeSource : *this; }
+    uint64_t UpdateAssetGlobals(RendererUBO& globals) const;
 
     UpdateResult mLastUpdateResult;
     // Per-frame commits

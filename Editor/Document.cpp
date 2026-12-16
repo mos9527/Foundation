@@ -587,6 +587,7 @@ namespace Editor
             case Section::Settings:
             case Section::Nodes:
             case Section::Lights:
+            case Section::Instances:
             case Section::Cameras:
             case Section::Materials:
             case Section::Volumes:
@@ -663,6 +664,8 @@ namespace Editor
         // Moving a probe owner can also move a mesh or light anywhere below it.
         auto affected = [&](auto const& item)
         {
+            if (!item.contributeGI)
+                return false;
             for (int i = item.node; i >= 0; i = scene.nodes[i].parent)
                 if (changedNodes[i])
                     return true;

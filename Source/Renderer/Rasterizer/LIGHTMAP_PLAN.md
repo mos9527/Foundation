@@ -4,7 +4,7 @@
 
 ## Editor preview
 
-The toolbar selects APV, Lightmap or Unlit. Bake and settings follow that selection. [Lightmap and Unlit](../../../Editor/Lightmapper.cpp) share one session-local result. Lightmap evaluates the SH field with the material and surface normal. Unlit shows the flattened diffuse and emission atlas. Play, still renders and saved scenes keep their existing lighting. The [contributor plan](GI_CONTRIBUTORS_PLAN.md) covers excluded lights and meshes.
+The toolbar selects APV, Lightmap or Unlit. Bake and settings follow that selection. [Lightmap and Unlit](../../../Editor/Lightmapper.cpp) share one session-local result. Lightmap evaluates the SH field with the material and surface normal. Unlit shows the flattened diffuse and emission atlas. Play, still renders and saved scenes keep their existing lighting. Use [Contribute to baked GI](GI_CONTRIBUTORS_PLAN.md) to exclude individual lights or meshes without hiding them in the scene.
 
 The Editor starts at 1024², 4096 samples per covered texel and three bounces. Preparation and resolve run on the import worker. During tracing the toolbar, Lightmapper and status bar report completed sample work. The ETA uses tracing time alone. Stop discards pending output. A successful bake replaces the previous preview in one step. Changes to baked scene inputs invalidate the preview.
 
