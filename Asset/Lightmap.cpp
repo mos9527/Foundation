@@ -4,6 +4,8 @@
 
 namespace Asset
 {
+    bool UnwrapLightmap(FImportedScene const& scene, FLightmap& map, String& error);
+
     uint64_t LightmapSourceHash(FImportedScene const& scene)
     {
         auto h = kFNV1a64OffsetBasis;
@@ -44,6 +46,23 @@ namespace Asset
             value(l.normalizePower);
         }
         return h;
+    }
+
+    bool MatchesLightmap(FImportedScene const& scene, FLightmap const& map)
+    {
+        if (map.sourceHash != LightmapSourceHash(scene))
+            return false;
+        size_t count = 0;
+        for (auto& b : map.bindings)
+        {
+            if (b.instance >= scene.instances.size() || scene.instances[b.instance].mesh != b.primitive)
+                return false;
+            auto& m = scene.meshes[b.primitive];
+            if (map.cornerUV.empty() && m.lightmapUV.size() != m.vertices.size())
+                return false;
+            count += m.indices.size();
+        }
+        return map.cornerUV.empty() || map.cornerUV.size() == count;
     }
 
     namespace
@@ -102,6 +121,7 @@ namespace Asset
             }
             covered.assign(size_t(size) * size, 0);
             Vector<Receiver> subpixel(GLOBAL_ALLOC);
+            size_t firstCorner = 0;
             for (auto& binding : map.bindings)
             {
                 if (binding.instance >= scene.instances.size() ||
@@ -114,7 +134,10 @@ namespace Asset
                 auto& mesh = scene.meshes[instance.mesh];
                 auto world = scene.nodes[instance.node].world;
                 float det = determinant(mat3(world));
-                if (mesh.lightmapUV.size() != mesh.vertices.size() || !(std::abs(det) > 0) || !std::isfinite(det))
+                const float2* generated = map.cornerUV.empty() ? nullptr : map.cornerUV.data() + firstCorner;
+                firstCorner += mesh.indices.size();
+                if ((!generated && mesh.lightmapUV.size() != mesh.vertices.size()) || !(std::abs(det) > 0) ||
+                    !std::isfinite(det))
                 {
                     error = Format("Invalid transform or missing UV1 on instance {}.", binding.instance);
                     return false;
@@ -129,7 +152,7 @@ namespace Asset
                     for (int i = 0; i < 3; ++i)
                     {
                         auto index = mesh.indices[first + i];
-                        float2 uv = mesh.lightmapUV[index];
+                        float2 uv = generated ? generated[first + i] : mesh.lightmapUV[index];
                         if (!(uv.x >= 0 && uv.x <= 1 && uv.y >= 0 && uv.y <= 1))
                         {
                             error = Format("UV1 outside the unit square on instance {}, vertex {}.", binding.instance,
@@ -213,9 +236,9 @@ namespace Asset
                             }
                             if (covered[pixel] == 1)
                             {
-                                error = Format(
-                                    "Overlapping UV1 at ({}, {}) on instance {}. Supply unique UVs or use --grid.", x,
-                                    y, binding.instance);
+                                error = Format("Overlapping UV1 at ({}, {}) on instance {}. Supply unique UVs or use "
+                                               "--unwrap or --grid.",
+                                               x, y, binding.instance);
                                 return false;
                             }
                             covered[pixel] = 1;
@@ -286,11 +309,16 @@ namespace Asset
         }
     } // namespace
 
-    bool PrepareLightmap(FImportedScene const& scene, bool grid, FLightmap& map, Vector<FLightmapSurface>& surfaces,
-                         String& error)
+    bool PrepareLightmap(FImportedScene const& scene, LightmapLayout layout, FLightmap& map,
+                         Vector<FLightmapSurface>& surfaces, String& error)
     {
         map.bindings.clear();
+        map.cornerUV.clear();
         surfaces.clear();
+        if (layout == LightmapLayout::Auto &&
+            std::none_of(scene.instances.begin(), scene.instances.end(),
+                         [&](auto& instance) { return !scene.meshes[instance.mesh].lightmapUV.empty(); }))
+            layout = LightmapLayout::Unwrap;
         for (uint32_t i = 0; i < scene.instances.size(); ++i)
         {
             auto& inst = scene.instances[i];
@@ -299,10 +327,12 @@ namespace Asset
                 error = "The static lightmapper supports rigid triangle geometry only.";
                 return false;
             }
-            if (!scene.meshes[inst.mesh].lightmapUV.empty())
+            if (layout == LightmapLayout::Unwrap || !scene.meshes[inst.mesh].lightmapUV.empty())
                 map.bindings.push_back({i, inst.mesh});
         }
-        if (grid && !map.bindings.empty())
+        if (layout == LightmapLayout::Unwrap && !UnwrapLightmap(scene, map, error))
+            return false;
+        if (layout == LightmapLayout::Grid && !map.bindings.empty())
         {
             uint32_t columns = uint32_t(std::ceil(std::sqrt(double(map.bindings.size()))));
             if (map.size / columns <= 4)
@@ -334,7 +364,7 @@ namespace Asset
     bool ResolveLightmap(FImportedScene const& scene, FLightmap const& map, LightmapOutput target, uint32_t size,
                          Vector<float4>& image, String& error)
     {
-        if (!map.Valid() || map.sourceHash != LightmapSourceHash(scene))
+        if (!map.Valid() || !MatchesLightmap(scene, map))
         {
             error = "Lightmap does not match the source scene, material or UV data.";
             return false;

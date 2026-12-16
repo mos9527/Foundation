@@ -44,9 +44,17 @@ bool BakeGltfLightmap(Asset::FImportedScene const& scene, GPUScene& gpu, Example
     }
     map.indirectOnly = args["indirect-only"];
     Vector<FLightmapSurface> surfaces(GLOBAL_ALLOC);
-    if (!Asset::PrepareLightmap(scene, args["grid"], map, surfaces, error))
+    using Layout = Asset::LightmapLayout;
+    auto layout = args["unwrap"] ? Layout::Unwrap : args["grid"] ? Layout::Grid : Layout::Auto;
+    auto prepare = SDL_GetTicksNS();
+    if (!Asset::PrepareLightmap(scene, layout, map, surfaces, error))
         return false;
     auto start = SDL_GetTicksNS();
+    Println("Prepared {} layout and rasterized {}x{} in {:.3f} s. Coverage {:.1f}%.",
+            !map.cornerUV.empty() ? "xatlas"
+                : args["grid"]    ? "UV1 grid"
+                                  : "UV1",
+            map.size, map.size, (start - prepare) * 1.e-9, 100.0 * surfaces.size() / (map.size * map.size));
     if (!BakeLightmap(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, surfaces, map, error))
         return false;
     Asset::PadLightmap(map, surfaces);

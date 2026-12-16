@@ -1,6 +1,6 @@
 # Static SH lightmaps
 
-**First working version.** The [desktop glTF example](../../../Examples/README.md#static-sh-lightmaps) bakes a single static SH atlas, saves it to `.flm` and exports RGB, directional and Unlit assets. The CPU exporter can run in a new process without initializing Vulkan. The Editor document format, runtime rasterizer bindings, automatic unwrap, chart-aware mips, denoising, compression and relighting remain future work.
+**First working version.** The [desktop glTF example](../../../Examples/README.md#static-sh-lightmaps) bakes a single static SH atlas, saves it to `.flm` and exports RGB, directional and Unlit assets. The CPU exporter can run in a new process without initializing Vulkan. The Editor document format, runtime rasterizer bindings, chart-aware mips, denoising, compression and relighting remain future work.
 
 ## Lighting contract
 
@@ -22,11 +22,13 @@ Choose and record the lighting policy before tracing.
 
 Record the included sources, sky treatment and receiver policy with the bake. Never add APV and LM estimates of the same paths. Use APV for dynamic or uncovered receivers. Invalidate the field when baked lights, contributors, receiver transforms, UVs or relevant materials change.
 
-## FLM1 layout
+## Layout and file versions
 
 [FLM1](../../Resource/Lightmap.cpp) is little-endian. A 48-byte header stores eight 32-bit words (magic, version, square atlas size, binding count, samples, bounces, indirect flag and reserved), a 64-bit source fingerprint and a 64-bit payload checksum including the header prefix. Each 24-byte binding stores an imported instance index, mesh primitive index, UV scale and offset. Imported indices are meaningful only for the matching source and import order. The fingerprint includes geometry, UVs, world transforms, materials, texture data and lighting. The reader validates sizes, hashes, binding order and finite values.
 
-Texels follow the bindings in row-major order, with v=0 first. The four values below are interleaved per texel. The current format stores mip 0 only.
+Authored UV1 and grid placements keep the original FLM1 format. [Generated layouts](../../../Asset/LightmapAtlas.cpp) use magic FLM2 and version 2. The eighth word holds the total number of triangle corners. The bindings are followed by one float32 UV pair per original mesh index in binding order, including both sides of UV seams. This stream is included in the checksum. The exporter verifies its length against the matching scene and can reconstruct the atlas without another unwrap. It also writes this stream to `LightmapUV.bin` with receiver ranges in the manifest.
+
+Texels follow the bindings and any generated UVs in row-major order, with v=0 first. The four values below are interleaved per texel. The current format stores mip 0 only.
 
 | Plane | Format | Contents | Bytes per texel |
 |---|---|---|---:|
@@ -76,11 +78,13 @@ Compute alpha from the RGB values decoded at the export precision. This limits g
 
 ## Current implementation and validation
 
-[Receiver preparation](../../../Asset/Lightmap.cpp) imports existing UV1, checks range, nonzero UV area and center overlap, and reconstructs position, both normals and UV0. A center hit takes priority over a conservative edge sample. The latter covers narrow chart tips and subpixel bevels. The two-texel dilation assumes adequate authored gutters. It cannot detect every subpixel overlap or repair chart seams.
+[Receiver preparation](../../../Asset/Lightmap.cpp) keeps authored UV1 when present. With no UV1, or with `--unwrap`, xatlas charts each rigid instance in world-space proportions and packs all charts together. Translations are removed and a common scale keeps small bevels above the library’s area threshold. Packing reserves two texels plus bilinear filtering space. When the initial density estimate exceeds the requested size, bounded repacking reduces density to fit a single atlas. The final uniform UV scale preserves chart proportions. A layout that still exceeds the requested size is rejected.
+
+Rasterization checks range, nonzero UV area and center overlap, and reconstructs position, both normals and UV0. A center hit takes priority over a conservative edge sample. The latter covers narrow chart tips and subpixel bevels. The two-texel dilation assumes adequate chart gutters. It cannot detect every subpixel overlap or repair chart seams.
 
 [The compute shader](../Shaders/ECSLightmap.slang) samples the geometric hemisphere uniformly with stratified elevation. It shares ray queries, light selection, emissive MIS and diffuse bounces with [probe tracing](../Shaders/IBakeLighting.h). It accumulates incident radiance times the SH basis divided by PDF, applies convolution factors 1 and 2/3 and estimates the cosine-weighted reference separately. The [blocking scheduler](LightmapBake.cpp) processes up to 4096 receivers per chunk, with 64 lanes per texel and up to eight dispatches per submission.
 
-[The integration test](../../../Examples/Renderer/TestLightmap.py) checks unit-sky energy, signed lobes, dispatch boundaries, a second-process export, GLB UVs, corruption, stale sources, repeated meshes and missing UV1. Follow-up checks include chart seam error, a black enclosure, full Unity import, HDR decode and quality at equal wall time with optional offline denoising.
+[The integration test](../../../Examples/Renderer/TestLightmap.py) checks unit-sky energy, signed lobes, dispatch boundaries, a second-process export, GLB UVs, corruption, stale sources, automatic packing, repeated and mirrored instances, UV persistence, generated GLB indices and the authored layout path. Follow-up checks include chart seam error, a black enclosure, full Unity import, HDR decode and quality at equal wall time with optional offline denoising.
 
 ## Time of day
 

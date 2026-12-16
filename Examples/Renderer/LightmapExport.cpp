@@ -3,8 +3,10 @@
 #include <filesystem>
 #include <fstream>
 #include <glm/gtc/packing.hpp>
+#include <map>
 #include <nlohmann/json.hpp>
 #include <stb_image_write.h>
+#include <tuple>
 #include "Lightmap.hpp"
 
 namespace
@@ -126,27 +128,47 @@ namespace
         std::vector<float2> uv;
         std::vector<uint32_t> indices;
         float3 lo(FLT_MAX), hi(-FLT_MAX);
+        size_t firstCorner = 0;
         for (auto& b : map.bindings)
         {
             auto& instance = scene.instances[b.instance];
             auto world = scene.nodes[instance.node].world;
             auto& mesh = scene.meshes[b.primitive];
             bool mirrored = determinant(mat3(world)) < 0;
-            auto base = uint32_t(positions.size());
-            for (size_t i = 0; i < mesh.vertices.size(); ++i)
+            auto append = [&](uint32_t index, float2 coord)
             {
-                float3 p(world * float4(mesh.vertices[i].position, 1));
+                float3 p(world * float4(mesh.vertices[index].position, 1));
                 lo = min(lo, p);
                 hi = max(hi, p);
                 positions.push_back(p);
-                uv.push_back(mesh.lightmapUV[i] * b.scale + b.offset);
-            }
-            for (size_t i = 0; i < mesh.indices.size(); i += 3)
+                uv.push_back(coord * b.scale + b.offset);
+            };
+            const size_t start = indices.size();
+            if (map.cornerUV.empty())
             {
-                indices.push_back(base + mesh.indices[i]);
-                indices.push_back(base + mesh.indices[i + (mirrored ? 2 : 1)]);
-                indices.push_back(base + mesh.indices[i + (mirrored ? 1 : 2)]);
+                auto base = uint32_t(positions.size());
+                for (uint32_t i = 0; i < mesh.vertices.size(); ++i)
+                    append(i, mesh.lightmapUV[i]);
+                for (auto index : mesh.indices)
+                    indices.push_back(base + index);
             }
+            else
+            {
+                // A shared source vertex can straddle a generated UV seam.
+                std::map<std::tuple<uint32_t, float, float>, uint32_t> remap;
+                for (auto index : mesh.indices)
+                {
+                    auto coord = map.cornerUV[firstCorner++];
+                    auto [it, inserted] =
+                        remap.emplace(std::tuple{index, coord.x, coord.y}, uint32_t(positions.size()));
+                    if (inserted)
+                        append(index, coord);
+                    indices.push_back(it->second);
+                }
+            }
+            if (mirrored)
+                for (size_t i = start; i < indices.size(); i += 3)
+                    std::swap(indices[i + 1], indices[i + 2]);
         }
 
         JSON doc;
@@ -218,7 +240,7 @@ bool ExportGltfLightmap(Asset::FImportedScene const& scene, const char* path, ar
         error = Format("Missing, invalid or corrupt lightmap {}.", path);
         return false;
     }
-    if (map.sourceHash != Asset::LightmapSourceHash(scene))
+    if (!Asset::MatchesLightmap(scene, map))
     {
         error = "Lightmap does not match the source scene, material or UV data.";
         return false;
@@ -256,12 +278,36 @@ bool ExportGltfLightmap(Asset::FImportedScene const& scene, const char* path, ar
                  {"direction", "Direction.exr"},
                  {"directionSpace", "glTF world"},
                  {"uv", "TEXCOORD_1 * scale + offset, v=0 at first row"}};
+    if (!map.cornerUV.empty())
+    {
+        std::ofstream file(dir / "LightmapUV.bin", std::ios::binary);
+        Write(file, map.cornerUV.data(), map.cornerUV.size() * sizeof(float2));
+        file.close();
+        if (!file.good())
+        {
+            error = "Cannot write generated lightmap coordinates.";
+            return false;
+        }
+        info["uv"] = "Generated per-corner UVs in original triangle index order, v=0 at first row";
+        info["cornerUV"] = {{"file", "LightmapUV.bin"}, {"format", "float32x2 little-endian"}};
+    }
+    size_t firstCorner = 0;
     for (auto& b : map.bindings)
-        info["bindings"].push_back({{"instance", b.instance},
-                                    {"primitive", b.primitive},
-                                    {"node", scene.instances[b.instance].node},
-                                    {"scale", {b.scale.x, b.scale.y}},
-                                    {"offset", {b.offset.x, b.offset.y}}});
+    {
+        JSON binding = {{"instance", b.instance},
+                        {"primitive", b.primitive},
+                        {"node", scene.instances[b.instance].node},
+                        {"scale", {b.scale.x, b.scale.y}},
+                        {"offset", {b.offset.x, b.offset.y}}};
+        if (!map.cornerUV.empty())
+        {
+            size_t count = scene.meshes[b.primitive].indices.size();
+            binding["firstCorner"] = firstCorner;
+            binding["cornerCount"] = count;
+            firstCorner += count;
+        }
+        info["bindings"].push_back(std::move(binding));
+    }
     Vector<float4> image(GLOBAL_ALLOC);
     using Output = Asset::LightmapOutput;
     auto exr = [&](Output target, const char* file, uint32_t resolution)

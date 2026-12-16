@@ -13,6 +13,11 @@ All rights to the respective third-party libraries are retained by their origina
 Licenses
 ===
 
+xatlas
+---
+
+[Upstream xatlas](https://github.com/jpcy/xatlas) supplies UV generation and chart packing for Foundation_Asset. The build copies the MIT license to `Licenses/xatlas.txt`.
+
 cgltf
 ---
 

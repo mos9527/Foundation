@@ -166,9 +166,10 @@ int main(int argc, char** argv)
 #if !defined(__ANDROID__)
     if (argc < 2)
     {
-        std::fprintf(stderr,
-                     "Usage: ExampleRenderer_Gltf model.gltf [--frames=N] [--bake-lightmap=file.flm | "
-                     "--load-lightmap=file.flm] [--export=folder]\n");
+        std::fprintf(
+            stderr,
+            "Usage: ExampleRenderer_Gltf model.gltf [--frames=N] [--bake-lightmap=file.flm [--unwrap | --grid] | "
+            "--load-lightmap=file.flm] [--export=folder]\n");
         return 1;
     }
 #endif
@@ -183,6 +184,11 @@ int main(int argc, char** argv)
     {
         std::fprintf(stderr,
                      "Use --bake-lightmap=file.flm or --load-lightmap=file.flm with optional --export=folder.\n");
+        return 1;
+    }
+    if ((args["unwrap"] && args["grid"]) || (!bake && args[{"unwrap", "grid"}]))
+    {
+        std::fprintf(stderr, "Use --unwrap or --grid with --bake-lightmap. Reload uses the saved layout.\n");
         return 1;
     }
     if (load || bake)
@@ -200,8 +206,8 @@ int main(int argc, char** argv)
         if (args.params().contains("export"))
         {
             auto dir = fs::u8path(args.params().at("export"));
-            for (auto name :
-                 {"Unlit.glb", "Unlit.exr", "Unlit.png", "Direction.exr", "Irradiance.exr", "manifest.json"})
+            for (auto name : {"LightmapUV.bin", "Unlit.glb", "Unlit.exr", "Unlit.png", "Direction.exr",
+                              "Irradiance.exr", "manifest.json"})
                 if (dir.empty() || fs::equivalent(input, dir / name, ec) || fs::equivalent(field, dir / name, ec) ||
                     fs::absolute(dir / name).lexically_normal() == fs::absolute(field).lexically_normal())
                 {

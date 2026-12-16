@@ -83,6 +83,44 @@ def check_glb(folder):
     assert data[start:start+view["byteLength"]] == (folder/"Unlit.png").read_bytes()
 
 
+def check_generated(folder, field):
+    # Each original index has a UV, even at chart seams or shared instances.
+    data = field.read_bytes()
+    magic, version, size, count, _, _, _, corners = struct.unpack_from("<8I", data)
+    assert (magic, version, size, count, corners) == (0x324d4c46, 2, 128, 2, 12)
+    start = 48+count*24
+    uv = (folder/"LightmapUV.bin").read_bytes()
+    assert len(uv) == 8*corners and uv == data[start:start+len(uv)]
+    coords = list(struct.iter_unpack("<ff", uv))
+    assert all(0 <= u <= 1 and 0 <= v <= 1 for u,v in coords)
+    bindings = json.loads((folder/"manifest.json").read_text())["bindings"]
+    assert [(b["firstCorner"],b["cornerCount"]) for b in bindings] == [(0,6),(6,6)]
+
+    def area(triangle):
+        (x,y),(a,b),(c,d) = triangle
+        return abs((a-x)*(d-y)-(b-y)*(c-x))*.5
+
+    areas = [area(coords[i:i+3])+area(coords[i+3:i+6]) for i in (0,6)]
+    # The second receiver is mirrored and has twice the world-space dimensions.
+    assert 3.5 < areas[1]/areas[0] < 4.5, areas
+    assert set(coords[:6]).isdisjoint(coords[6:])
+
+    glb = (folder/"Unlit.glb").read_bytes()
+    length, = struct.unpack_from("<I", glb, 12)
+    doc = json.loads(glb[20:20+length])
+    primitive = doc["meshes"][0]["primitives"][0]
+
+    def read(index, layout):
+        view = doc["bufferViews"][doc["accessors"][index]["bufferView"]]
+        begin = 28+length+view["byteOffset"]
+        return list(struct.iter_unpack(layout, glb[begin:begin+view["byteLength"]]))
+
+    packed = read(primitive["attributes"]["TEXCOORD_0"], "<ff")
+    indices = read(primitive["indices"], "<I")
+    # GLB reverses winding on the mirrored receiver.
+    assert [packed[i] for i, in indices] == [coords[i] for i in (0,1,2,3,4,5,6,8,7,9,11,10)]
+
+
 def test(exe, root):
     scene = root/"quad.gltf"
     field = root/"quad.flm"
@@ -164,8 +202,28 @@ def test(exe, root):
     run(bake, "--size=16", "--samples=256", "--bounces=0", f"--export={root/'direct'}")
     direct = first_exr_pixel(root/"direct"/"Irradiance.exr",3)
     assert max(abs(x-1) for x in direct) < .005, direct
-    quad(scene, uv=False)
-    run(bake, failure="TEXCOORD_1")
+    quad(scene, copies=2, uv=False)
+    doc = json.loads(scene.read_text())
+    doc["nodes"][1].update(scale=[-2,2,1], translation=[5,0,0])
+    scene.write_text(json.dumps(doc))
+    original = scene.read_bytes()
+    generated = root/"generated"
+    run(bake, "--size=128", "--samples=65", "--bounces=0", f"--export={generated}")
+    assert scene.read_bytes() == original
+    check_generated(generated, field)
+    saved = field.read_bytes()
+    run(load, f"--export={root/'again'}")
+    for file in generated.iterdir():
+        assert file.read_bytes() == (root/"again"/file.name).read_bytes()
+    field.write_bytes(saved[:96] + bytes([saved[96]^1]) + saved[97:])
+    run(load, failure="corrupt")
+    run(bake, "--grid", failure="TEXCOORD_1")
+    run(bake, "--grid", "--unwrap", failure="or --grid")
+    run(bake, "--size=4", failure="8..4096")
+    quad(scene, copies=2)
+    run(bake, "--unwrap", "--size=128", "--samples=1", "--indirect-only", f"--export={root/'repacked'}")
+    assert (root/"repacked"/"LightmapUV.bin").stat().st_size == 12*8
+    assert not (root/"repacked"/"Unlit.glb").exists()
     run(f"--bake-lightmap={scene}", failure="separate")
     print("Lightmap integration checks passed.")
 

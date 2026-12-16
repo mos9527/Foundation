@@ -1,4 +1,11 @@
-add_library(Foundation_Asset STATIC Scene.cpp Lightmap.cpp)
+FetchContent_MakeAvailable(xatlas)
+find_package(Threads REQUIRED)
+add_library(ThirdParty_xatlas STATIC "${xatlas_SOURCE_DIR}/source/xatlas/xatlas.cpp")
+target_include_directories(ThirdParty_xatlas PUBLIC "${xatlas_SOURCE_DIR}/source/xatlas")
+target_link_libraries(ThirdParty_xatlas PRIVATE Threads::Threads)
+configure_file("${xatlas_SOURCE_DIR}/LICENSE" "${DERIVED_DATA_DIR}/Licenses/xatlas.txt" COPYONLY)
+
+add_library(Foundation_Asset STATIC Scene.cpp Lightmap.cpp LightmapAtlas.cpp)
 target_include_directories(Foundation_Asset PUBLIC "${FOUNDATION_ROOT_DIR}")
-target_link_libraries(Foundation_Asset PUBLIC Foundation_ResourceData)
+target_link_libraries(Foundation_Asset PUBLIC Foundation_ResourceData PRIVATE ThirdParty_xatlas)
 add_subdirectory(Importer)
