@@ -1,3 +1,17 @@
+/**
+ * @file
+ * @brief Probe baking, sample budgets and convergence diagnostics.
+ * For proposals on sharing samples and allocating work, see sections C and E of PATH_GUIDED_BAKE_PLAN.md.
+ *
+ * @note References:
+ *  - Chen et al., Spatial Multiple Importance Sampling for Real-Time Irradiance Probes
+ *    - https://doi.org/10.1109/TVCG.2026.3669877
+ *  - Grittmann et al., Efficiency-Aware Multiple Importance Sampling
+ *    - https://graphics.cg.uni-saarland.de/papers/grittmann-2022-eamis.pdf
+ *  - Adaptive Dynamic Global Illumination, on allocating work across probes and directions
+ *    - https://sayan1an.github.io/pdfs/adgi.pdf
+ */
+
 #pragma once
 #include "../Renderer.hpp"
 

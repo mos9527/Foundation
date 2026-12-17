@@ -1,3 +1,22 @@
+/**
+ * @file
+ * @brief Static diffuse lightmap baking and directional reconstruction.
+ * The baker stores signed SH coefficients. The examples below compare directional encodings
+ * and options for changing the lighting after a bake.
+ *
+ * @note References:
+ *  - Unity directional lightmaps and the EntityLighting decoder
+ *    - https://docs.unity3d.com/6000.0/Documentation/Manual/LightmappingDirectional.html
+ *    - https://github.com/Unity-Technologies/Graphics/blob/2022.3/staging/Packages/com.unity.render-pipelines.core/ShaderLibrary/EntityLighting.hlsl#L238
+ *  - Bakery directional modes
+ *    - https://geom.io/bakery/wiki/index.php?title=Manual#Directional_mode
+ *  - Microsoft, Representing PRT with Textures
+ *    - https://learn.microsoft.com/en-us/windows/win32/direct3d9/representing-prt-with-textures
+ *  - Alternative lighting states in The Witness and Unreal Precomputed Lighting Scenarios
+ *    - https://the-witness.net/news/2010/04/graphics-tech-multi-lightmaps/
+ *    - https://dev.epicgames.com/documentation/unreal-engine/using-precomputed-lighting-scenarios-in-unreal-engine
+ */
+
 #pragma once
 #include <Resource/Lightmap.hpp>
 #include "../Renderer.hpp"

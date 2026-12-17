@@ -1,3 +1,11 @@
+/**
+ * @file
+ * @brief Volumetric lighting and composition.
+ * @note References:
+ *  - Frostbite, Physically Based and Unified Volumetric Rendering (SIGGRAPH 2015)
+ *    - https://advances.realtimerendering.com/s2015/Frostbite%20PB%20and%20unified%20volumetrics.pptx
+ */
+
 #pragma once
 #include "Renderer.hpp"
 

@@ -1,8 +1,28 @@
+/**
+ * @file
+ * @brief Shared directional sampling for baked lighting.
+ * @note References:
+ *  - Vorba et al., On-line Learning of Parametric Mixture Models for Light Transport Simulation (2014)
+ *    - https://doi.org/10.1145/2601097.2601203
+ *  - Mueller et al., Practical Path Guiding for Efficient Light-Transport Simulation (2017)
+ *    - https://tom94.net/data/publications/mueller17practical/mueller17practical-author.pdf
+ *  - Path Guiding in Production, SIGGRAPH 2019 course notes
+ *    - https://tom94.net/data/courses/vorba19guiding/vorba19guiding.pdf
+ *  - Production examples in Blender Cycles and Disney Hyperion
+ *    - https://developer.blender.org/docs/release_notes/3.4/cycles/
+ *    - https://blog.yiningkarlli.com/2025/08/path-guiding-in-production.html
+ */
+
 // Equal-solid-angle (polar cosine, azimuth) square used for both the probe
 // sphere and the lightmap hemisphere. Density is relative to uniform.
 groupshared float guide[72]; // Eight conditional CDFs, then the marginal over z.
 groupshared float guideFloor;
 
+// Rath et al., Variance-Aware Path Guiding (2020), sec. 3. The continuation is stochastic,
+// so the target density follows the conditional RMS of the contribution.
+// https://graphics.cg.uni-saarland.de/papers/rath-2020-siggraph-guiding-paper.pdf#page=4
+// https://graphics.cg.uni-saarland.de/publications/rath-2020-siggraph-guiding.html
+// https://doi.org/10.1145/3386569.3392441
 // Each lane supplies one bin's accumulated second moment.
 void BuildGuide(float weight, uint lane)
 {

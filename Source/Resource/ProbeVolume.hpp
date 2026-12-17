@@ -1,3 +1,19 @@
+/**
+ * @file
+ * @brief Probe grids, baked transfer coefficients and sky visibility.
+ * @note References:
+ *  - Precomputed Lighting in Call of Duty Infinite Warfare
+ *    - https://research.activision.com/publications/archives/precomputed-lighting-in-call-of-dutyinfinite-warfare
+ *  - Adaptive probe layouts in Unreal Volumetric Lightmaps and Unity Adaptive Probe Volumes
+ *    - https://dev.epicgames.com/documentation/en-us/unreal-engine/volumetric-lightmaps-in-unreal-engine
+ *    - https://unity.com/blog/engine-platform/new-ways-of-applying-global-illumination-in-unity-6
+ *  - Time-of-day lighting in Horizon Zero Dawn and The Division
+ *    - https://80.lv/articles/horizon-zero-dawn-interview-with-the-team
+ *    - https://www.gdcvault.com/play/1023273/Global-Illumination-in-Tom-Clancy
+ *  - Ghost of Tsushima, Real-Time Samurai Cinema, slides 23-24 on bounced skylight
+ *    - https://advances.realtimerendering.com/s2021/jpatry_advances2021/index.html#/23
+ */
+
 #pragma once
 #include <Core/AssetArray.hpp>
 #include <Math/Math.hpp>

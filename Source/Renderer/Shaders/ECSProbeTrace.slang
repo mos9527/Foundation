@@ -212,6 +212,8 @@ groupshared uint retired;
 #include "IProbeGuide.h"
 #endif
 
+// For stopping based on standard error, see O'Donnell, Precomputed Global Illumination in Frostbite (GDC 2018).
+// https://media.contentapi.ea.com/content/dam/eacom/frostbite/files/gdc2018-precomputedgiobalilluminationinfrostbite.pdf
 // Welford over complete, independently stratified 64-path blocks. The
 // all-column norm includes visibility, even for transport baked under a black sky.
 float4 GatherStatistics(uint base, uint columns, uint samples)

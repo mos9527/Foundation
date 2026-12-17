@@ -1,3 +1,18 @@
+/**
+ * @file
+ * @brief GPU feedback and mip residency for scene textures.
+ * @note References:
+ *  - Xu et al., Residual Path Integrals for Re-rendering, for comparison with progressive accumulation
+ *    - https://bingxu.tech/projects/2024_residual/page.html
+ *  - OptiX Toolkit demand loading
+ *    - https://github.com/NVIDIA/optix-toolkit/tree/master/DemandLoading
+ *  - DirectX sampler feedback and SPIR-V texture footprints
+ *    - https://microsoft.github.io/DirectX-Specs/d3d/SamplerFeedback.html
+ *    - https://github.khronos.org/SPIRV-Registry/extensions/NV/SPV_NV_shader_image_footprint.html
+ *  - The Design and Evolution of Disney's Hyperion Renderer
+ *    - https://www.yiningkarlli.com/projects/hyperiondesign.html
+ */
+
 #include "Details.hpp"
 #include <algorithm>
 #include <cstring>
@@ -444,6 +459,9 @@ void GPUScene::Details::SubmitFeedbackReadback(TextureFrame& frame)
     frame.readback->Submit(submit);
 }
 
+// For comparison, Disney streams Ptex tiles. Our feedback and residency operate on whole mip levels.
+// https://www.yiningkarlli.com/projects/gpuptex.html
+// https://blog.yiningkarlli.com/2025/08/texture-streaming-pipeline-for-real-time-gpu-ray-tracing.html
 bool GPUScene::Details::TickTextures(bool fixed, String& error)
 {
     streamStats.uploaded = 0;

@@ -114,6 +114,8 @@ namespace
 
     // Flatten each binding into final atlas space. For the EXR companion mesh keep material UV0
     // and write final UV1. The standalone unlit version only needs the atlas in TEXCOORD_0.
+    // The glTF unlit extension displays the baked base color without applying lighting again.
+    // https://github.com/KhronosGroup/glTF/tree/main/extensions/2.0/Khronos/KHR_materials_unlit
     bool WriteReceiverScene(fs::path const& path, Asset::FImportedScene const& scene, FLightmap const& map,
                             Bytes const* png = nullptr)
     {

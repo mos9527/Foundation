@@ -231,6 +231,7 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     for (uint i = 0; i < batch.count; ++i) hits += reused[i];
     bool done = false;
     float errorRatio = -1;
+    // Compare GatherStatistics in ECSProbeTrace.slang. Here L0, L1 and the cosine reference must each converge.
     if (adaptive && count >= batch.minimum && blocks >= 4 && batch.count == 64)
     {
         float3 energy = 0, m2 = 0, ref = 0;

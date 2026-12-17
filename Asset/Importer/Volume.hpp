@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Import NanoVDB density grids into volume textures.
+ * @note References:
+ *  - NanoVDB grid representation and the portable PNanoVDB accessors
+ *    - https://www.openvdb.org/documentation/doxygen/NanoVDB_FAQ.html
+ *    - https://www.openvdb.org/documentation/doxygen/PNanoVDB_8h.html
+ */
+
 #pragma once
 #include <Asset/Scene.hpp>
 #include <atomic>

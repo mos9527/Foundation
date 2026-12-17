@@ -12,6 +12,9 @@ namespace Asset
     // Avoid starting a thread for just a few charts.
     static constexpr size_t MinTrianglesPerThread = 4096;
 
+    // Use xatlas to unwrap a single mesh. Every instance shares its non-overlapping UV1 charts.
+    // https://github.com/jpcy/xatlas
+    // https://docs.unity.com/en-us/engine/6000.0/manual/lighting-overview/direct-and-indirect-lighting/lightmapping/lighting-gi-uvs/uvs
     static bool CookLocalUVs(Mesh const& mesh, Mesh& cooked, String& error, std::atomic<bool>* cancelled,
                              size_t threads)
     {
@@ -309,6 +312,8 @@ namespace Asset
             for (auto& r : rects)
             {
                 auto& b = map.bindings[r.id];
+                // Map local UV1 into the instance rectangle inside its gutter, as in Unity lightmapScaleOffset.
+                // https://docs.unity3d.com/6000.0/Documentation/ScriptReference/Renderer-lightmapScaleOffset.html
                 b.scale = float2(r.w - 2 * border, r.h - 2 * border) / float(map.size);
                 b.offset = float2(r.x + border, r.y + border) / float(map.size);
             }

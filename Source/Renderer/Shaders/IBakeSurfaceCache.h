@@ -1,3 +1,24 @@
+/**
+ * @file
+ * @brief Offline diffuse path reuse for probe and lightmap gathers.
+ * The baker trains a spatial hash before gathering. The termination studies below explore
+ * other ways to decide when to reuse an estimate.
+ *
+ * @note References:
+ *  - Ward et al., A Ray Tracing Solution for Diffuse Interreflection (1988)
+ *    - https://doi.org/10.1145/54852.378490
+ *  - Ben-Artzi et al., Interactive BRDF Editing, on reuse during precomputation
+ *    - https://www.cs.columbia.edu/cg/pdfs/brdfedit.pdf
+ *  - Massively Parallel Path Space Filtering, on spatial hashing
+ *    - https://arxiv.org/html/1902.05942v2
+ *  - Unreal Engine GPU Lightmass, irradiance caching and first-bounce guiding
+ *    - https://dev.epicgames.com/documentation/unreal-engine/gpu-lightmass-global-illumination-in-unreal-engine
+ *  - Optimizing Path Termination for Radiance Caching Through Explicit Variance Trading
+ *    - https://publikationen.bibliothek.kit.edu/1000174408
+ *  - Real-time Neural Radiance Caching for Path Tracing
+ *    - https://arxiv.org/abs/2106.12372
+ */
+
 // Shared by diffuse probe, reflection and lightmap tracing. Modes match the CPU batches.
 #include "ProbeSurface.h"
 static const uint ProbeTrainMode = 2;
@@ -121,6 +142,9 @@ float3 TraceDiffusePath(float3 origin, float3 d, inout PCG rng, float3 sunDir, f
             if (cosine > 0 && !ProbeTraceRay(origin, sunDir, INF, rng, blocker))
                 solar += beta * (cosine / Pi);
         }
+        // Apers et al. (Ray Tracing Gems, ch. 23, sec. 3.3.3) propose ending a path at a cached
+        // indirect estimate. Here the first hit keeps its direct sample and reuses the diffuse tail.
+        // https://media.contentapi.ea.com/content/dam/eacom/frostbite/files/2019-ray-tracing-gems-chapter-23-apers-edblom-derousiers-hillaire.pdf#page=20
         if (bounce == 0 && (training || batch.mode == ProbeGatherMode))
         {
             // Require a cell diagonal of clearance along both surface normals.

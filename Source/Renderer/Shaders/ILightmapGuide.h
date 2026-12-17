@@ -41,6 +41,9 @@ void RecordFeedback(uint bin, float3 radiance, float density)
     }
 }
 
+// For iterative updates in a production baker, see Seyb et al., UberBake (2020), sec. 4.2.
+// https://www.activision.com/cdn/research/The_design_and_evolution_of_the_UberBake_light_baking_system_FINAL.pdf#page=8
+// https://research.activision.com/publications/2020-09/the-design-and-evolution-of-the-uberbake-light-baking-system
 void FinishFeedback(uint task, uint lane)
 {
     if (lane >= 16) return;
@@ -66,6 +69,10 @@ void StoreGuide(uint base, uint lane, uint vectors)
     }
 }
 
+// Silvennoinen and Sloan, Ray Guiding for Production Lightmap Baking (2019), secs. 2.2-2.5.
+// We pool nearby texels in a fixed 8x8 grid and retain each path with its original PDF.
+// https://arisilvennoinen.github.io/Publications/ray_guiding_For_production_lightmap_baking_author_version.pdf
+// https://www.activision.com/cdn/research/ray_guiding_for_production_lightmap_baking_final.pptx
 void PrepareGuide(uint task, Surface s, uint lane)
 {
 #ifdef LIGHTMAP_FEEDBACK

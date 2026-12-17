@@ -1,3 +1,15 @@
+/**
+ * @file
+ * @brief Raster passes and lighting resources.
+ * @note References:
+ *  - The Visibility Buffer and Bindless Texturing for Deferred Rendering and Decals, for comparison with the G-buffer
+ *    - https://jcgt.org/published/0002/02/04/
+ *    - https://therealmjp.github.io/posts/bindless-texturing-for-deferred-rendering-and-decals/
+ *  - Nanite geometry processing and programmable rasterization
+ *    - https://advances.realtimerendering.com/s2021/Karis_Nanite_SIGGRAPH_Advances_2021_final.pdf
+ *    - https://www.unrealengine.com/en-US/tech-blog/bringing-nanite-to-fortnite-battle-royale-in-chapter-4
+ */
+
 #pragma once
 #include "Renderer.hpp"
 #include "RenderFeature.hpp"

@@ -1,3 +1,23 @@
+/**
+ * @file
+ * @brief First-direction sampling for relightable probes.
+ * The minimax and group weighting papers below give context for the retired B4 experiment.
+ * See ../Rasterizer/PATH_GUIDED_BAKE_PLAN.md for the comparison with the current RMS targets.
+ *
+ * @note References:
+ *  - He and Owen, Optimal Mixture Weights in Multiple Importance Sampling, sec. 3.3
+ *    - https://ar5iv.labs.arxiv.org/html/1411.3954#S3.SS3.p7
+ *  - Roy and Evangelou, Selection of Proposal Distributions for Multiple Importance Sampling, sec. 3.2
+ *    - https://arxiv.org/html/1805.00829v4#S3.SS2
+ *  - Beh and Morio, importance sampling for several expectations, Theorems 3.2 and 5.3
+ *    - https://arxiv.org/html/2611.20831v1#S3.SS2
+ *    - https://arxiv.org/html/2611.20831v1#S5.SS3
+ *  - Sagawa et al., Distributionally Robust Neural Networks for Group Shifts, sec. 5
+ *    - https://ar5iv.labs.arxiv.org/html/1911.08731#S5
+ *  - Agarwal and Zhang, Minimax Regret Optimization for Robust Machine Learning under Distribution Shift
+ *    - https://proceedings.mlr.press/v178/agarwal22b.html
+ */
+
 // One immutable first-direction proposal per probe between checkpoints.
 // Each task appends 16 float4 moments and 18 float4 CDF entries to probeAccum.
 #include "IBakeGuide.h"

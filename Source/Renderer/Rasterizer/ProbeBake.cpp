@@ -331,6 +331,9 @@ struct ProbeBake::State
         }
     }
 
+    // Greger et al., The Irradiance Volume (1998), Fig. 4, illustrates nested grids.
+    // https://www.sci.utah.edu/~bigler/images/msthesis/The%20irradiance%20volume.pdf#page=5
+    // https://ieeexplore.ieee.org/document/656788/
     void Subdivide(bool nested)
     {
         auto n = asset.grid.counts, dims = n - 1u;
@@ -356,6 +359,8 @@ struct ProbeBake::State
         for (uint32_t i = 0; i < cells.size(); i++)
         {
             float lo = 1, hi = 0, score = 0;
+            // Oat, Irradiance Volumes for Games (GDC 2005), slides 32-39, discusses where to refine.
+            // https://www.chrisoat.com/papers/Oat_GDC2005_IrradianceVolumesForGames.pdf#page=32
             float3 predicted(0), uncertainty(0);
             for (uint32_t k = 0; k < 8; k++)
             {

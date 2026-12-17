@@ -145,6 +145,8 @@ namespace Postprocess
                                     .format = format,
                                     .mipLevels = d.mipCount};
 
+                // Match the history indices in the FSR 3.1 upscaler host code.
+                // https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/v1.1.4/sdk/src/components/fsr3upscaler/ffx_fsr3upscaler.cpp#L867
                 // On the first dispatch FSR reads slot 1 and writes slot 2 for both pairs.
                 // Accumulation and Luma stay private because the SDK clears both sides at startup.
                 auto history = [&](HistoryPair& pair, bool firstSlot)
@@ -342,6 +344,8 @@ namespace Postprocess
                 cmd->DebugEnd();
             }
 
+            // Implement the FidelityFX SDK v1.1.4 backend callbacks for the frame graph.
+            // https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/v1.1.4/sdk/include/FidelityFX/host/ffx_interface.h
             FfxInterface Backend()
             {
                 FfxInterface api{};
@@ -389,6 +393,8 @@ namespace Postprocess
                     *cb = {size / 4, reinterpret_cast<uint32_t*>(self.constants + offset)};
                     return FfxErrorCode(FFX_OK);
                 };
+                // The SDK determines pass order before submitting jobs to this callback.
+                // https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/v1.1.4/sdk/src/components/fsr3upscaler/ffx_fsr3upscaler.cpp#L1142
                 api.fpScheduleGpuJob = [](FfxInterface* api, const FfxGpuJobDescription* job)
                 {
                     auto& self = Self(api);
@@ -456,6 +462,8 @@ namespace Postprocess
                                                   RHIResourceFormat::R16G16SignedFloat, false, inputSize);
                 dispatch.output = external(output, FFX_SURFACE_FORMAT_R16G16B16A16_FLOAT,
                                            RHIResourceFormat::R16G16B16A16SignedFloat, true, outputSize);
+                // The reactive mask controls how much history survives at rapidly changing pixels.
+                // https://gpuopen.com/manuals/fidelityfx_sdk/techniques/super-resolution-upscaler/#reactive-mask
                 if (reactive != kInvalidHandle)
                     dispatch.reactive = external(
                         reactive, packedReactive ? FFX_SURFACE_FORMAT_R10G10B10A2_UNORM : FFX_SURFACE_FORMAT_R8_UNORM,

@@ -1,3 +1,13 @@
+/**
+ * @file
+ * @brief Probe field bindings for diffuse shading and reflection occlusion.
+ * @note References:
+ *  - All-Frequency Precomputed Radiance Transfer for Glossy Objects
+ *    - https://www.microsoft.com/en-us/research/publication/frequency-precomputed-radiance-transfer-glossy-objects/
+ *  - Wang et al., All-Frequency Rendering of Dynamic, Spatially-Varying Reflectance
+ *    - https://www.microsoft.com/en-us/research/wp-content/uploads/2009/12/sg.pdf
+ */
+
 #pragma once
 #include "../Rasterizer.hpp"
 

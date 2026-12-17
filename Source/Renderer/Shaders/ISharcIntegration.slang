@@ -20,6 +20,9 @@ RWStructuredBuffer<SharcPackedData> sharcResolved;
 RWStructuredBuffer<SharcAccumulationData> sharcAccumulation;
 #endif
 
+// NVIDIA SHaRC integration and the RTXPT update pass. These buffers persist across realtime frames.
+// https://github.com/NVIDIA-RTX/RTXGI/blob/main/Docs/SharcGuide.md
+// https://github.com/NVIDIA-RTX/RTXPT/blob/main/Docs/Design.md#sharc-update
 SharcParameters MakeSharcParameters()
 {
     SharcParameters parameters;

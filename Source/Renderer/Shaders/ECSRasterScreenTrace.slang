@@ -13,6 +13,9 @@ void ClipPlane(float origin, float slope, inout float first, inout float last)
         last = -1;
 }
 
+// See FidelityFX SSSR (Intersection) for hierarchical traversal and EEVEE for screen-space ray tracing.
+// https://gpuopen.com/manuals/fidelityfx_sdk/techniques/stochastic-screen-space-reflections/#intersection
+// https://github.com/blender/blender/blob/main/source/blender/draw/engines/eevee/shaders/eevee_ray_trace.bsl.hh
 uint TraceHiZ(uint2 sourcePixel, uint2 extent, float3 viewOrigin, float3 viewDirection,
               float3 direction, float maxDistance, float thickness)
 {

@@ -86,6 +86,8 @@ float FogDensity(GSFogVolume v, float3 position)
     return lerp(density, next, v.frameBlend);
 }
 
+// PBRT 4e, sec. 14.2. Use delta tracking to sample collisions and ratio tracking for transmittance.
+// https://pbr-book.org/4ed/Light_Transport_II_Volume_Rendering/Volume_Scattering_Integrators
 // A separate PCG stream keeps variable-length null tracking out of the Sobol dimension budget.
 float TrackFog(GSFogVolume v, float3 origin, float3 dir, float t0, float t1,
                bool transmittanceOnly, inout PCG rng, out float eventT)

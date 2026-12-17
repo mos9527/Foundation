@@ -1,3 +1,20 @@
+/**
+ * @file
+ * @brief Interpolate probe lighting with per-octant corner visibility.
+ * The methods below illustrate other ways to reduce light leaks. Here the baker traces rays
+ * from each octant to the cell corners and the shader filters their visibility masks.
+ *
+ * @note References:
+ *  - Distance moments in Dynamic Diffuse Global Illumination with Ray-Traced Irradiance Fields
+ *    - https://jcgt.org/published/0008/02/01/
+ *  - Scaling Probe-Based Real-Time Dynamic Global Illumination for Production and the RTXGI lookup
+ *    - https://arxiv.org/abs/2009.10796
+ *    - https://github.com/NVIDIAGameWorks/RTXGI-DDGI/blob/main/rtxgi-sdk/shaders/ddgi/Irradiance.hlsl#L90-L171
+ *  - Unity APV virtual offsets and rendering layer masks
+ *    - https://github.com/Unity-Technologies/Graphics/blob/557f6ac22b948284f57ffae6a789751fd1f63620/Packages/com.unity.render-pipelines.core/Editor/Lighting/ProbeVolume/VirtualOffset/TraceVirtualOffset.urtshader#L65-L119
+ *    - https://github.com/Unity-Technologies/Graphics/blob/557f6ac22b948284f57ffae6a789751fd1f63620/Packages/com.unity.render-pipelines.core/Editor/Lighting/ProbeVolume/RenderingLayerMask/TraceRenderingLayerMask.urtshader#L21-L85
+ */
+
 #pragma once
 #ifdef PROBE_RECEIVER
 // Bake-time lookup of a single probe's linear weight, without SH textures.
@@ -209,6 +226,9 @@ CornerVisibility FilterProbeMasks(uint index, uint3 octant, float3 f, float3 hal
     return sum;
 }
 
+// Unity APV QualityLeakReduction groups one binary mask for trilinear sampling.
+// Filtered weights here can also select a partition precomputed across all eight octants.
+// https://github.com/Unity-Technologies/Graphics/blob/09e812d2cbd497aa507fe67c07319cd9e384388c/Packages/com.unity.render-pipelines.core/Runtime/Lighting/ProbeVolume/ProbeVolume.hlsl#L576-L615
 uint ProbeGroups(GSProbeVolume volume, uint index, uint mask, float3 f)
 {
     if (mask == 255u) return 255u;

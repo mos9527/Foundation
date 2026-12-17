@@ -1,9 +1,20 @@
+/**
+ * @file
+ * @brief Progressive path tracing with per-pixel radiance accumulation.
+ * @note References:
+ *  - An alternative execution model in Disney's Sorted Deferred Shading for Production Path Tracing
+ *    - https://www.disneyanimation.com/publications/sorted-deferred-shading-for-production-path-tracing/
+ */
+
 // Progressive Path Tracer
 // Reference tracer implementing all material models.
 #include "IPathTracing.slang"
 // Sobol sampler
 StructuredBuffer<uint> gSobolMatrices;
 
+// Lee, Zeichner and Li, A Texture Streaming Pipeline for Real-Time GPU Ray Tracing (2025), secs. 2.2, 3, 5.
+// Keep coarse-mip samples when finer detail arrives. After N samples, the first K still contribute K/N.
+// https://www.yiningkarlli.com/projects/gpuptex/siggraph2025_gpuptex.pdf
 void AccumulatePathRadiance(uint2 pix, PathRadiance radiance, float sampleCount)
 {
     float4 outD = float4(radiance.diffuse, sampleCount);

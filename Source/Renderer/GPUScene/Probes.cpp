@@ -1,3 +1,19 @@
+/**
+ * @file
+ * @brief Resolve probe lighting and partition corner weights for hardware interpolation.
+ * A separable weight tensor fits in one trilinear fetch. SeparableGroup tests a sufficient
+ * condition for this to hold across the entire cell.
+ *
+ * @note References:
+ *  - Tensors of Nonnegative Rank Two, and Mixtures and Products in Two Graphical Models
+ *    - https://arxiv.org/abs/1305.0539
+ *    - https://arxiv.org/abs/1709.05276
+ *  - Bilinear Accelerated Filter Approximation, on combining filter weights into texture fetches
+ *    - https://josiahmanson.com/research/bilinear_accelerated/
+ *  - GPU Gems 2, ch. 20, Fast Third-Order Texture Filtering
+ *    - https://developer.nvidia.com/gpugems/gpugems2/part-iii-high-quality-rendering/chapter-20-fast-third-order-texture-filtering
+ */
+
 #include <Core/JobSystem.hpp>
 #include <Math/Quantize.hpp>
 #include <algorithm>
@@ -45,6 +61,9 @@ void GPUScene::Retire(ProbeVolumeHandle handle)
 
 namespace
 {
+    // Compare the Unity APV lookup table and the per-corner validity masks that index it.
+    // https://github.com/Unity-Technologies/Graphics/blob/09e812d2cbd497aa507fe67c07319cd9e384388c/Packages/com.unity.render-pipelines.core/Runtime/Lighting/ProbeVolume/ProbeVolumeConstantRuntimeResources.cs#L242-L262
+    // https://github.com/Unity-Technologies/Graphics/blob/09e812d2cbd497aa507fe67c07319cd9e384388c/Packages/com.unity.render-pipelines.core/Editor/Lighting/ProbeVolume/ProbeGIBaking.Invalidation.cs#L167-L200
     // One byte per trilinear lookup, low byte first. Bits index x + 2y + 4z.
     // Cube, face splits (optionally splitting one face again), three skew
     // edges, four parallel edges, and the empty cell.
@@ -72,6 +91,9 @@ namespace
                fixed(0x0f * kOctantBytes, 4) >= 2;
     }
 
+    // Compare Fast Probe-Leaking Elimination Using Mask Decomposition. We test each partition
+    // for exact separability under any blend of the eight octant masks in this cell.
+    // https://link.springer.com/article/10.1007/s00371-022-02576-1
     uint32_t ProbePartition(uint64_t masks)
     {
         if (!masks) return 15;
@@ -158,6 +180,10 @@ namespace
         return l;
     }
 
+    // Sloan, Kautz and Snyder, Precomputed Radiance Transfer (2002), sec. 8 on neighborhood transfer.
+    // Relightable probes store four bounced sky columns and optional responses along the sun arc.
+    // https://cseweb.ucsd.edu/~ravir/6998/papers/p527-sloan.pdf
+    // https://jankautz.com/publications/prtSIG02.pdf
     bool Resolve(FProbeVolume const& v, Lighting const& l, FProbeSH* dst, JobSystem* jobs, bool* projected = nullptr)
     {
         const bool hasSun = !v.sun.empty() && l.suns == 1 && length(l.direction) > .99f;
@@ -165,6 +191,8 @@ namespace
         float f = 0;
         if (hasSun)
         {
+            // For another approach to volumetric relighting, see the Quantum Break SIGGRAPH 2015 notes.
+            // https://advances.realtimerendering.com/s2015/SIGGRAPH_2015_Remedy_Notes.pdf
             // Only the bounce lookup is constrained. Direct lighting still uses the authored direction.
             float angle = v.ProjectSunAngle(l.direction);
             if (projected && distance(l.direction, v.SunDirection(angle)) > .0001f)

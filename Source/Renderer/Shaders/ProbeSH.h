@@ -1,3 +1,17 @@
+/**
+ * @file
+ * @brief Sample cosine-convolved spherical harmonics from the probe atlas.
+ * @note References:
+ *  - Real-time Global Illumination by Precomputed Local Reconstruction from Sparse Radiance Probes
+ *    - https://arisilvennoinen.github.io/Projects/RTGI/index.html
+ *  - Gaussian Compression for Precomputed Indirect Illumination
+ *    - https://doi.org/10.1145/3721238.3730758
+ *  - Frequency-Aware Spatial-Angular Gaussians for Efficient Global Illumination Precomputation and Real-Time Rendering
+ *    - https://onlinelibrary.wiley.com/doi/10.1111/cgf.70542
+ *  - Unity APV DecodeSH, for comparison with our signed FP16 bands
+ *    - https://github.com/Unity-Technologies/Graphics/blob/09e812d2cbd497aa507fe67c07319cd9e384388c/Packages/com.unity.render-pipelines.core/Runtime/Lighting/ProbeVolume/DecodeSH.hlsl#L9-L30
+ */
+
 #pragma once
 import IBindless;
 

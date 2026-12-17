@@ -1,3 +1,18 @@
+/**
+ * @file
+ * @brief Estimate how strongly each probe direction affects nearby receivers.
+ * These papers explore related sampling problems. For the squared interpolation weights and
+ * cosine-convolved SH kernel used here, see section B3 of ../Rasterizer/PATH_GUIDED_BAKE_PLAN.md.
+ *
+ * @note References:
+ *  - A Data-Driven Paradigm for Precomputed Radiance Transfer, on sampling lighting conditions
+ *    - https://arxiv.org/abs/2206.13112
+ *  - Adaptive Dynamic Global Illumination, on selecting probes and directions
+ *    - https://sayan1an.github.io/adgi.html
+ *  - Global Illumination Based on Surfels, slides 87-110 on directional sampling
+ *    - https://advances.realtimerendering.com/s2021/SIGGRAPH%20Advances%202021%20-%20Surfel%20GI.pdf#page=87
+ */
+
 // One surface survey per probe. The guide uses only the angular response,
 // never the measured surfaces' radiance. The survey RNG is independent of
 // the paths that estimate transfer.

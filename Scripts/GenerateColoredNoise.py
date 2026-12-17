@@ -51,6 +51,9 @@ class Density:
         op(timeline, self.temporal[t:t + FRAMES], out=timeline)
 
 
+# Ulichney's void-and-cluster ranking and the NVIDIA STBN implementation.
+# https://cv.ulichney.com/papers/1993-void-cluster.pdf
+# https://github.com/NVIDIAGameWorks/SpatiotemporalBlueNoiseSDK/blob/main/Libraries/Scalar/VoidAndCluster/VoidAndCluster.cpp
 def generate():
     grid = Density()
     energy = grid.energy

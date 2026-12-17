@@ -1,3 +1,14 @@
+/**
+ * @file
+ * @brief Frame graph scheduling and rendering passes.
+ * @note References:
+ *  - Khronos subpasses and dynamic rendering local reads, for tile-local data reuse
+ *    - https://github.com/KhronosGroup/Vulkan-Samples/blob/main/samples/performance/subpasses/README.adoc
+ *    - https://github.com/KhronosGroup/Vulkan-Docs/blob/main/appendices/VK_KHR_dynamic_rendering_local_read.adoc
+ *  - NVIDIA, Advanced API Performance, on async compute and overlap
+ *    - https://developer.nvidia.com/blog/advanced-api-performance-async-compute-and-overlap/
+ */
+
 #pragma once
 #include <Core/AllocatorStack.hpp>
 #include <Core/JobSystem.hpp>

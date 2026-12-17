@@ -46,6 +46,11 @@ public float LoadBlueNoise(uint textureIndex, uint2 pixel, uint frame = 0u)
     return LoadBlueNoiseTexel(textureIndex, pixel, frame, size, atlasHeight);
 }
 
+// Enderton et al., Stochastic Transparency. The random decision represents coverage,
+// which glTF treats separately from transmission. See also Wyman and McGuire, Hashed Alpha Testing.
+// https://research.nvidia.com/publication/2011-08_stochastic-transparency
+// https://github.com/KhronosGroup/glTF/tree/main/extensions/2.0/Khronos/KHR_materials_transmission#interaction-with-alpha-coverage
+// https://research.nvidia.com/labs/rtr/publication/wyman2017hashed/
 // Translate an entire mask per layer. Each trip through the atlas starts at a new
 // spatial offset so long accumulations don't repeat the same few ranks per pixel.
 public bool BlueNoiseCovered(float opacity, uint textureIndex, uint2 pixel, uint sampleIndex, uint layer)

@@ -1,3 +1,15 @@
+/**
+ * @file
+ * @brief Realtime path tracing and RELAX signal generation.
+ * @note References:
+ *  - Bitterli et al., ReSTIR for dynamic direct lighting (see the TODO below)
+ *    - https://research.nvidia.com/labs/rtr/publication/bitterli2020spatiotemporal/
+ *  - NRD Sample, an alternative glass path with separate radiance lookup and compositing
+ *    - https://github.com/NVIDIA-RTX/NRD-Sample/blob/457df82699e97622ec0f4e1f5f092c09242f12e7/Shaders/RaytracingShared.hlsli#L804-L830
+ *    - https://github.com/NVIDIA-RTX/NRD-Sample/blob/457df82699e97622ec0f4e1f5f092c09242f12e7/Shaders/TraceTransparent.cs.hlsl#L57-L92
+ *    - https://github.com/NVIDIA-RTX/NRD-Sample/blob/457df82699e97622ec0f4e1f5f092c09242f12e7/Shaders/TraceTransparent.cs.hlsl#L249-L268
+ */
+
 // "Realtime" Path Tracer
 // TODO:
 //  [] ReSTIR DI
@@ -602,6 +614,9 @@ void PathTrace<S : ISampler>(uint2 pix, inout S rng)
 #if PT_WITH_NRD
     if (packRadiance)
     {
+        // NRD uses a separate hit distance per lobe even when direct and indirect radiance share a signal.
+        // https://github.com/NVIDIA-RTX/NRD#hit-distance
+        // https://github.com/NVIDIA-RTX/NRD/blob/8f12a22fc90e6a3c7f5da4c9c3103633c842963a/README.md#combined-denoising-of-direct-and-indirect-lighting
         diff = RELAX_FrontEnd_PackRadianceAndHitDist(radiance.diffuse / diffuseFactor, hitDistance.x, true);
         spec = RELAX_FrontEnd_PackRadianceAndHitDist(radiance.specular / specularFactor, hitDistance.y, true);
     }
