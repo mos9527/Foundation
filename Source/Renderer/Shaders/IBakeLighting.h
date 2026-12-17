@@ -53,10 +53,10 @@ float3 ProbeSky(float3 d)
 // Keep the original uniform reference over non-sky lights and emissive clusters.
 uint SourceCount() { return globalParams.lights.count - 1 + globalParams.emissiveClusters.count; }
 
-// Surface SH projects radiance itself with a uniform hemisphere proposal.
+// Surface SH projects radiance itself with a hemisphere proposal.
 // Diffuse bounces use the cosine proposal and apply its Lambertian factor here.
 float3 SampleBakeLight(float3 origin, float3 normal, inout PCG rng, float emissiveRange,
-                       bool uniformHemisphere, out float3 wi)
+                       bool receiver, out float3 wi)
 {
     wi = 0;
     uint count = SourceCount();
@@ -96,12 +96,15 @@ float3 SampleBakeLight(float3 origin, float3 normal, inout PCG rng, float emissi
     if (ProbeTraceRay(origin, s.wi, s.dist * 0.9999f, rng, blocker)) return 0;
     wi = s.wi;
     float pdf = s.pdf * selectionPMF;
-    float otherPDF = uniformHemisphere ? .5f / Pi : cosinePDF;
+    float otherPDF = receiver ? .5f / Pi : cosinePDF;
+#ifdef LIGHTMAP_GUIDE
+    if (receiver && emitter && batch.first >= 64) otherPDF = GuidePDF(normal, s.wi);
+#endif
     // Placement takes only the explicit light sample. The path tracer also
     // samples the emitter by cosine scattering and needs the MIS weight.
     float weight = emissiveRange > 0 ? 1 - s.dist / emissiveRange :
                    (emitter ? PowerHeuristic(1, pdf, 1, otherPDF) : 1);
-    return s.Li * ((uniformHemisphere ? 1.f : cosinePDF) * weight / pdf);
+    return s.Li * ((receiver ? 1.f : cosinePDF) * weight / pdf);
 }
 
 float3 ProbeDirect(float3 origin, float3 normal, inout PCG rng, float emissiveRange = 0)

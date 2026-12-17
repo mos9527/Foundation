@@ -1,6 +1,7 @@
 """Run with Python 3 and the path to ExampleRenderer_Gltf on an inline RT device."""
 import base64
 import json
+import math
 from pathlib import Path
 import re
 import struct
@@ -245,6 +246,17 @@ def test(exe, root):
     for values in struct.iter_unpack("<I12e", field.read_bytes()[72:]):
         assert abs(values[5]+1.02333) < .005
         assert max(abs(x-1) for x in values[4::4]) < .005
+    # Uniform radiance gives a uniform guide. A single block cannot use
+    # its own pilot. A partial second block must still count every path.
+    run(bake, "--size=16", "--samples=64")
+    uniform = field.read_bytes()
+    output = run(bake, "--size=16", "--samples=64", "--guided-gather")
+    assert "Guided gather:" not in output and field.read_bytes() == uniform
+    output = run(bake, "--size=16", "--samples=65", "--guided-gather")
+    assert "Guided gather: 256 paths" in output, output
+    for values in struct.iter_unpack("<I12e", field.read_bytes()[72:]):
+        assert max(abs(x-1) for x in values[4::4]) < .02
+
     # Skip compaction until the minimum. The first eligibility check can
     # happen mid-submission, after several full batches were queued ahead.
     delayed = run(bake, "--size=16", "--samples=2049", "--min-samples=1537", "--target-gather-rse=0.05")
@@ -282,6 +294,14 @@ def test(exe, root):
     error = sum((x-y)**2 for a,b in zip(reference_rgb(), reference) for x,y in zip(a,b))
     assert error / sum(x*x for a in reference for x in a) < .001, error
 
+    guided = run(*walls, "--samples=1025", "--guided-gather", "--surface-cache",
+                 "--training-samples=8", "--cache-cell-size=0.04", "--target-gather-rse=0.004")
+    converged, capped, paths = map(int, re.search(
+        r"(\d+) converged, (\d+) capped, (\d+) paths", guided).groups())
+    assert min(converged, capped) > 0 and f"Guided gather: {paths-64*(converged+capped)} paths" in guided, guided
+    error = sum((x-y)**2 for a,b in zip(reference_rgb(), reference) for x,y in zip(a,b))
+    assert error / sum(x*x for a in reference for x in a) < .001, error
+
     # For these walls all hits are closer than the diagonal of a coarse cell.
     # The cache must fall back to tracing, without changing even one texel.
     run(*walls, "--samples=129")
@@ -298,6 +318,47 @@ def test(exe, root):
                  "--surface-cache", "--training-samples=65", "--target-cache-rse=0")
     assert "16640 initial paths, 0 refinement paths, 0 reused paths" in output, output
     assert not any(field.read_bytes()[72:])
+    # A parallel square at unit distance has a closed-form cosine integral.
+    # Check both a small sunlit reflector and a larger emitter where the two
+    # first-segment MIS techniques must use identical competing PDFs.
+    def corner(x, y):
+        u, v = math.hypot(1, x), math.hypot(1, y)
+        return (x/u*math.atan(y/u) + y/v*math.atan(x/v)) / (2*math.pi)
+
+    for emissive, offset, radius in [(False, 1.25, .2), (True, 0., .85)]:
+        quad(scene, copies=2, color=0)
+        doc = json.loads(scene.read_text())
+        doc["nodes"][1].update(scale=[radius,radius,1], translation=[offset,0,-1], rotation=[0,1,0,0])
+        mat = doc["materials"][0]
+        mat["pbrMetallicRoughness"]["baseColorFactor"] = [1]*4
+        if emissive:
+            mat["emissiveFactor"] = [1]*3
+            mode = ["--bounces=0"]
+        else:
+            doc["extensionsUsed"].append(ext)
+            doc["extensions"] = {ext:dict(lights=[dict(type="directional", intensity=683*math.pi)])}
+            doc["nodes"].append(dict(extensions={ext:dict(light=0)}))
+            doc["scenes"][0]["nodes"].append(2)
+            mode = ["--indirect-only", "--bounces=1"]
+        scene.write_text(json.dumps(doc))
+        size = 256
+        width = size//2 - 4
+        expected = []
+        for row in range(width):
+            for col in range(width):
+                x, y = offset + 1 - (col+.5)*2/width, 1 - (row+.5)*2/width
+                expected.append(sum(i*j*corner(x+i*radius, y+j*radius) for i in (1,-1) for j in (1,-1)))
+
+        # Use the same randomized 64-path blocks with early termination disabled.
+        errors = []
+        for flags in [[], ["--guided-gather"]]:
+            run(bake, "--grid", f"--size={size}", "--samples=1024", "--min-samples=1024",
+                "--target-gather-rse=0.01", *mode, *flags)
+            pixels = reference_rgb()
+            actual = [pixels[(row+2)*size+col+2][0] for row in range(width) for col in range(width)]
+            assert abs(sum(actual) / sum(expected) - 1) < .015
+            errors.append(sum((a-b)**2 for a,b in zip(actual, expected)))
+        assert errors[1] < .65 * errors[0], errors
     print("Lightmap integration checks passed.")
 
 

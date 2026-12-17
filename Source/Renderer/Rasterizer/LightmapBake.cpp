@@ -22,8 +22,10 @@ namespace
         uint32_t cacheSlots{}, origins{}, offset{}, minimum{};
         float invCellSize{}, cacheRSE{}, gatherRSE{}, absoluteError{};
         uint32_t queueBase{sizeof(GatherCommands) / sizeof(uint32_t)}, queueStride{kChunk}, round{};
+        uint32_t guideTasks{};
+        float guideRadius{};
     };
-    static_assert(sizeof(FLightmapSurface) == 40 && sizeof(Batch) == 76);
+    static_assert(sizeof(FLightmapSurface) == 40 && sizeof(Batch) == 84);
 } // namespace
 
 struct LightmapBake::State
@@ -51,6 +53,7 @@ struct LightmapBake::State
     Batch batch;
     LightmapBakeStats stats;
     uint32_t groups{}, live{}, gatherLimit{}, completedSamples{};
+    bool guided{};
     bool Gathering() const { return batch.mode == Batch::Gather || batch.mode == Batch::Trace; }
     // Before the first submission that can retire a texel all groups stay
     // live. The CPU can queue those full submissions without a checkpoint.
@@ -171,6 +174,9 @@ bool LightmapBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& 
     b.minimum = settings.minSamples;
     b.gatherRSE = settings.targetGatherRSE;
     b.absoluteError = settings.absoluteError;
+    const bool guided = settings.guidedGather && map.samples > kSamples;
+    s.guided = guided;
+    b.guideRadius = length(upper - lower) / 64.f;
     if (cacheEnabled)
     {
         b.mode = Batch::Train;
@@ -247,9 +253,11 @@ bool LightmapBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& 
                                                                .coherent = true},
                                                   .usage = RHIBufferUsageBits::StorageBuffer,
                                                   .size = kChunk * 5 * sizeof(float4)});
+    // Per task, 9 float4 accumulators and optionally 64 pilot bins + 72 CDF entries.
+    const uint32_t stride = 9 + (guided ? 16 + 18 : 0);
     auto accum = r->CreatePersistentResource(
         "Lightmap accumulation",
-        RHIBufferDesc{.usage = RHIBufferUsageBits::StorageBuffer, .size = kChunk * 9 * sizeof(float4)});
+        RHIBufferDesc{.usage = RHIBufferUsageBits::StorageBuffer, .size = kChunk * stride * sizeof(float4)});
     // Tag, count, static RGB, squared norm and optional offset hit records.
     auto surfaceCache = CreateBakeSurfaceCache(r, b.cacheSlots, 6 + 4 * b.origins);
     const bool adaptive = s.stats.adaptive;
@@ -265,7 +273,8 @@ bool LightmapBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& 
             constexpr auto stage = RHIPipelineStageBits::ComputeShader;
             r->MakePassUncullable(pass);
             r->BindShader(pass, RHIShaderStageBits::Compute, "main",
-                          r->GetApplication()->ResolveRelativePathBase("Data/Shaders/ECSLightmap.spv"));
+                          r->GetApplication()->ResolveRelativePathBase(guided ? "Data/Shaders/ECSLightmap_Guided.spv"
+                                                                              : "Data/Shaders/ECSLightmap.spv"));
             BindBakeScene(r, pass, gpu, ubo);
             r->BindBufferStorageRead(pass, tasks, stage, "surfaces");
             r->BindBufferStorageRead(pass, mask, stage, "contributors");
@@ -288,6 +297,7 @@ bool LightmapBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& 
             constexpr auto rw = RHIResourceAccessBits::ShaderRead | RHIResourceAccessBits::ShaderWrite;
             auto* args = r->DerefResource(queue).Get<RHIBuffer*>();
             auto params = s.batch;
+            params.guideTasks = s.groups; // Original task count, even after queue compaction.
             for (uint32_t i = 0; i < kDispatches && params.first < params.total; ++i)
             {
                 if (i)
@@ -387,6 +397,8 @@ bool LightmapBake::Advance(GPUScene& scene, String& error, bool wait)
             {
                 auto metrics = data[i * 5 + 4];
                 s.stats.gatherPaths += uint32_t(metrics.x);
+                if (s.guided)
+                    s.stats.guidedPaths += uint32_t(metrics.x) - kSamples;
                 s.stats.reusedPaths += uint32_t(metrics.y);
                 s.stats.converged += uint32_t(metrics.z);
                 auto pixel = s.surfaces[b.offset + i].pixel;
@@ -472,6 +484,8 @@ const char* LightmapBake::Stage() const
         return "Training surface cache";
     if (state->batch.mode == Batch::Refine)
         return "Refining surface cache";
+    if (state->guided)
+        return state->stats.adaptive ? "Adaptive guided gather" : "Guided gather";
     return state->stats.adaptive ? "Adaptive gather" : "Gathering";
 }
 

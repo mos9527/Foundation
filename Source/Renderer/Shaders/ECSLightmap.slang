@@ -9,17 +9,11 @@ struct LightmapBatch
     uint mode, indirect, lightBVH, sun;
     uint cacheSlots, origins, offset, minimum;
     float invCellSize, cacheRSE, gatherRSE, absoluteError;
-    uint queueBase, queueStride, roundIndex;
+    uint queueBase, queueStride, roundIndex, guideTasks;
+    float guideRadius;
 };
 [[vk::push_constant]] LightmapBatch batch;
 StructuredBuffer<uint> contributors;
-#include "IBakeLighting.h"
-
-// One static RGB column and its squared norm. No sky/sun transfer.
-uint ColumnCount() { return 1; }
-uint StatsCount() { return 1; }
-bool BakePRT() { return false; }
-#include "IBakeSurfaceCache.h"
 
 struct Surface
 {
@@ -34,17 +28,28 @@ RWStructuredBuffer<float4> sums;
 RWStructuredBuffer<float4> accumulation;
 RWStructuredBuffer<uint> gatherQueue;
 
+#ifdef LIGHTMAP_GUIDE
+#include "ILightmapGuide.h"
+#endif
+#include "IBakeLighting.h"
+
+// One static RGB column and its squared norm. No sky/sun transfer.
+uint ColumnCount() { return 1; }
+uint StatsCount() { return 1; }
+bool BakePRT() { return false; }
+#include "IBakeSurfaceCache.h"
+
 float3 CachedSum(uint addr)
 {
     return asfloat(uint3(surfaceCache[addr+2], surfaceCache[addr+3], surfaceCache[addr+4]));
 }
 
-float3 IncidentRadiance(float3 p, float3 n, float3 d, inout PCG rng, out uint entry)
+float3 IncidentRadiance(float3 p, float3 n, float3 d, inout PCG rng, out uint entry, float pdf = .5f / Pi)
 {
     float4 escape;
     float3 throughput, solar, modulation;
     float3 L = TraceDiffusePath(p, d, rng, 0, n, escape, throughput, solar, entry, modulation,
-                                .5f / Pi, batch.indirect != 0);
+                                pdf, batch.indirect != 0);
     if (entry != ~0u)
     {
         if (batch.mode == ProbeTrainMode)
@@ -129,28 +134,48 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     if (adaptive && batch.first >= batch.minimum)
         task = gatherQueue[batch.queueBase + (batch.roundIndex & 1) * batch.queueStride + group.x];
     Surface s = surfaces[task];
+#ifdef LIGHTMAP_GUIDE
+    bool blockSampling = true;
+    bool guided = !training && batch.first >= 64;
+    if (guided) PrepareGuide(task, s, lane);
+#else
+    bool blockSampling = adaptive || training;
+#endif
     if (lane < batch.count)
     {
         uint index = batch.first + lane;
         uint seed = training ? 0x5c31b697u : 0;
         PCG rng = PCG(uint2(s.pixel, seed), index);
         float3 p = OffsetRay(s.position, s.geometric);
-        // Adaptive estimates need independent whole hemispheres, even when
-        // retiring early. Preserve the original fixed reference sequence.
+        // Adaptive estimates and the guide pilot need whole hemispheres per
+        // block. Preserve the original fixed reference sequence otherwise.
         float z = (float(index) + rng.sample()) / float(batch.total);
-        float phi = (2 * Pi) * rng.sample();
-        if (adaptive || training)
+        float azimuth = rng.sample();
+        float density = 1;
+        if (blockSampling)
         {
             PCG rotation = PCG(uint2(s.pixel, seed), batch.first, 123);
             z = (float(lane) + rng.sample()) / float(batch.count);
-            phi = 2 * Pi * frac(reversebits(lane) * (1.0f / 4294967296.0f) + rotation.sample());
+            azimuth = frac(reversebits(lane) * (1.0f / 4294967296.0f) + rotation.sample());
         }
+#ifdef LIGHTMAP_GUIDE
+        if (guided) density = SampleGuide(z, azimuth);
+#endif
+        float phi = (2 * Pi) * azimuth;
         float2 xy = sqrt(saturate(1 - z*z)) * float2(cos(phi), sin(phi));
         float3 d = quatRotateToZ(s.geometric).conjugate().rotate(float3(xy, z));
         uint entry;
-        float3 ray = IncidentRadiance(p, s.geometric, d, rng, entry) * (2 * Pi);
+        float3 radiance = IncidentRadiance(p, s.geometric, d, rng, entry, density * (.5f / Pi));
         if (!training)
         {
+#ifdef LIGHTMAP_GUIDE
+            if (!batch.first)
+            {
+                // Every run of eight lanes covers all eight azimuth bins.
+                guide[(lane & ~7u) + uint(azimuth*8)] = dot(radiance, radiance);
+            }
+#endif
+            float3 ray = radiance * ((2 * Pi) / density);
             reused[lane] = entry != ~0u;
             float3 wi = 0, light = 0;
             if (!batch.indirect) light = SampleBakeLight(p, s.geometric, rng, 0, true, wi);
@@ -165,6 +190,9 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     }
     if (training) return;
     GroupMemoryBarrierWithGroupSync();
+#ifdef LIGHTMAP_GUIDE
+    if (!batch.first) StoreGuide(PilotBase(task), lane, 16);
+#endif
     uint base = task * 9;
     uint count = batch.first + batch.count;
     uint blocks = count / 64;

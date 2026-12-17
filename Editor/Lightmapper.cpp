@@ -224,6 +224,9 @@ namespace Editor
                 }
             }
             ImGui::EndDisabled();
+            ImGui::Checkbox("Guided gather", &settings.guidedGather);
+            ImGui::SetItemTooltip("Experimental. Use the first 64 samples per texel to find bright directions.\n"
+                                  "Nearby texels share the guide. Only subsequent gather rays are redirected.");
             ImGui::Checkbox("Adaptive gather", &lightmapAdaptiveGather);
             ImGui::InputInt(lightmapAdaptiveGather ? "Maximum samples per texel" : "Samples per texel",
                             &lightmapSamples, 64, 256);
@@ -306,6 +309,8 @@ namespace Editor
             if (stats.adaptive)
                 ImGui::Text("%u converged    %zu capped at %u", stats.converged, m.coverage - stats.converged,
                             m.samples);
+            if (stats.guidedPaths)
+                ImGui::Text("Guided gather    %.1f%% of paths", 100. * stats.guidedPaths / stats.gatherPaths);
             if (stats.trainingPaths)
             {
                 ImGui::Text("Surface cache    %.1f%% reuse", 100. * stats.reusedPaths / stats.gatherPaths);
@@ -789,6 +794,8 @@ namespace Editor
             result->seconds);
         LOG(Editor, LogInfo, "Lightmap stages: train {:.3f} s, refine {:.3f} s, gather {:.3f} s",
             debug.trainSeconds, debug.refineSeconds, debug.gatherSeconds);
+        if (stats.guidedPaths)
+            LOG(Editor, LogInfo, "Lightmap guide: {} paths after the 64 spp pilot", stats.guidedPaths);
         if (debug.cacheTarget)
             LOG(Editor, LogInfo, "Lightmap cells: {:.2f}% RSE, {} occupied, {} met, {} black, {} above target, {} at max",
                 100 * debug.cacheTarget, stats.occupiedCells, stats.cacheConverged, stats.blackCells,
