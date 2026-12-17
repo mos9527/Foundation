@@ -27,15 +27,24 @@ namespace Asset
                 error = "The static lightmapper supports rigid triangle geometry only.";
                 return false;
             }
-        if (GenerateUVs(scene, layout))
-            for (auto& inst : scene.instances)
-                if (!CookLightmapMesh(scene.meshes[inst.mesh], error, cancelled))
-                {
-                    if (!error.empty())
-                        error = Format("Mesh {}. {}", inst.mesh, error);
-                    return false;
-                }
-        return true;
+        if (!GenerateUVs(scene, layout))
+            return true;
+        // Instances sharing a mesh must never cook into the same slot concurrently.
+        Vector<Mesh const*> sources(scene.meshes.size(), nullptr, GLOBAL_ALLOC);
+        for (auto& inst : scene.instances)
+        {
+            auto& mesh = scene.meshes[inst.mesh];
+            if (mesh.lightmapCharts.empty())
+                sources[inst.mesh] = &mesh;
+            else if (!CookLightmapMesh(mesh, error, cancelled))
+            {
+                if (!error.empty())
+                    error = Format("Mesh {}. {}", inst.mesh, error);
+                return false;
+            }
+        }
+        return CookLightmapBatch(sources, nullptr, error, cancelled,
+                                 [&](size_t i, Mesh&& mesh) { scene.meshes[i] = std::move(mesh); });
     }
 
     uint64_t LightmapSourceHash(FImportedScene const& scene)

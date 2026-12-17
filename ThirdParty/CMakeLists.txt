@@ -109,10 +109,18 @@ FetchContent_Declare(
 add_library(cgltf INTERFACE)
 target_include_directories(cgltf INTERFACE "${CMAKE_CURRENT_LIST_DIR}")
 
+# Keep the per-atlas thread budget patch in sync in existing build trees.
+set(xatlas_patch "${CMAKE_CURRENT_LIST_DIR}/xatlas-threads.patch")
+file(SHA256 "${xatlas_patch}" xatlas_patch_hash)
+set(xatlas_build_patch "${CMAKE_CURRENT_BINARY_DIR}/xatlas-${xatlas_patch_hash}.patch")
+configure_file("${xatlas_patch}" "${xatlas_build_patch}" COPYONLY)
 FetchContent_Declare(
     xatlas
     GIT_REPOSITORY https://github.com/jpcy/xatlas.git
     GIT_TAG f700c7790aaa030e794b52ba7791a05c085faf0c
+    PATCH_COMMAND
+        "${GIT_EXECUTABLE}" restore --source=HEAD -- source/xatlas/xatlas.cpp source/xatlas/xatlas.h
+        COMMAND "${GIT_EXECUTABLE}" apply --ignore-whitespace "${xatlas_build_patch}"
 )
 
 FetchContent_Declare(

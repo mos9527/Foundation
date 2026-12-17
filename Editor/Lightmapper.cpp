@@ -468,32 +468,26 @@ namespace Editor
 
     namespace
     {
-        void Prepare(LightmapWork& work)
+        void Prepare(LightmapWork& work, JobSystem* workers)
         {
             work.stage = "Cooking lightmap geometry";
             work.uploads.resize(work.originals.size());
-            for (size_t i = 0; i < work.result.meshes.size(); ++i)
+            Vector<Asset::Mesh const*> sources(work.originals.size(), nullptr, GLOBAL_ALLOC);
+            for (size_t i = 0; i < sources.size(); ++i)
+                if (!work.result.meshes[i])
+                    sources[i] = work.originals[i].get();
+            auto pack = [&](size_t i, Asset::Mesh&& mesh)
             {
-                if (work.cancelled)
-                    return;
-                if (work.result.meshes[i])
-                    continue;
-                auto mesh = std::make_shared<Asset::Mesh>(*work.originals[i]);
-                if (!Asset::CookLightmapMesh(*mesh, work.error, &work.cancelled))
-                {
-                    work.error = Format("Mesh {}. {}", i, work.error);
-                    return;
-                }
-                if (work.cancelled)
-                    return;
-                auto packed = Asset::PackMesh(*mesh);
+                auto packed = Asset::PackMesh(mesh);
                 auto& upload = work.uploads[i];
                 upload = ConstructUnique<CookedGeometry>(GLOBAL_ALLOC);
                 upload->mesh = std::move(packed.first);
                 // The upload queue can outlive cancellation of the worker or its owning job.
                 upload->backing = AssetBytes::FromOwned({packed.second.begin(), packed.second.end()});
-                work.result.meshes[i] = std::move(mesh);
-            }
+                work.result.meshes[i] = std::make_shared<Asset::Mesh>(std::move(mesh));
+            };
+            if (!Asset::CookLightmapBatch(sources, workers, work.error, &work.cancelled, pack))
+                return;
             work.stage = "Preparing materials";
             auto& src = work.source;
             if (!work.result.Expand(src, work.error, &work.cancelled))
@@ -717,7 +711,8 @@ namespace Editor
                 return fail(work.error);
             job.stamp = scene->BakeStamp(false);
             job.step = LightmapJob::Preparing;
-            job.worker = importJobs->CreateJob("Prepare lightmap", [data = job.work] { Prepare(*data); });
+            job.worker = importJobs->CreateJob("Prepare lightmap",
+                [data = job.work, workers = importWorkers.get()] { Prepare(*data, workers); });
             return;
         }
         if (job.worker.IsValid())

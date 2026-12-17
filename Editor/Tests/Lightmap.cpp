@@ -1,12 +1,13 @@
 #include <Asset/LightmapExport.hpp>
 #include <Asset/Importer/Mesh.hpp>
 #include <glm/gtc/packing.hpp>
+#include <Core/JobSystem.hpp>
 #include <Core/UUID.hpp>
 #include <filesystem>
 #include <set>
 #include <stb_image.h>
 
-static void CheckLocalTopology()
+static Asset::Mesh Cube()
 {
     Asset::Mesh cube;
     for (int i = 0; i < 8; ++i)
@@ -16,6 +17,12 @@ static void CheckLocalTopology()
     }
     cube.indices = {0, 2, 1, 1, 2, 3, 4, 5, 6, 5, 7, 6, 0, 1, 4, 1, 5, 4,
                     2, 6, 3, 3, 6, 7, 0, 4, 2, 2, 4, 6, 1, 3, 5, 3, 7, 5};
+    return cube;
+}
+
+static void CheckLocalTopology()
+{
+    auto cube = Cube();
     String error;
     std::atomic<bool> cancelled{true};
     CHECK(!Asset::CookLightmapMesh(cube, error, &cancelled) && cube.vertices.size() == 8);
@@ -39,11 +46,67 @@ static void CheckLocalTopology()
     CHECK(packed.first.uv1.decodedSize == authored.uv1.size() * sizeof(uint32_t));
 }
 
+static void CheckParallelCook()
+{
+    auto cube = Cube(), face = Cube();
+    face.indices.resize(6);
+    Asset::Mesh const* sources[] = {&face, nullptr, &cube, &face};
+    Asset::Mesh results[4];
+    JobSystem workers({.workerCount = 2, .allocator = GLOBAL_ALLOC});
+    String error;
+    std::atomic_bool cancelled{};
+    auto pack = [&](size_t i, Asset::Mesh&& mesh)
+    {
+        CHECK(sources[i] && results[i].vertices.empty());
+        auto packed = Asset::PackMesh(mesh);
+        CHECK(packed.first.uv1.count == mesh.vertices.size());
+        results[i] = std::move(mesh);
+    };
+    CHECK(Asset::CookLightmapBatch(sources, &workers, error, &cancelled, pack));
+    CHECK(results[1].vertices.empty() && face.lightmapUV.empty() && cube.lightmapUV.empty());
+    for (size_t i : {0, 2, 3})
+    {
+        auto reference = *sources[i];
+        CHECK(Asset::CookLightmapMesh(reference, error));
+        CHECK(reference.indices == results[i].indices && reference.lightmapUV == results[i].lightmapUV);
+        CHECK(reference.lightmapCharts == results[i].lightmapCharts &&
+              reference.lightmapAspect == results[i].lightmapAspect);
+    }
+
+    // A mix of repeated, unreferenced and cached meshes must keep the original slot IDs.
+    Asset::FImportedScene scene;
+    scene.nodes.resize(4);
+    scene.meshes = {face, {}, cube, results[3]};
+    scene.instances = {{0, 0, -1, 2}, {1, 0, -1, 0}, {2, 0, -1, 2}, {3, 0, -1, 3}};
+    auto cached = scene.meshes[3].lightmapUV.data();
+    CHECK(Asset::CookLightmapMeshes(scene, Asset::LightmapLayout::Unwrap, error));
+    CHECK(scene.meshes[0].lightmapUV == results[0].lightmapUV && scene.meshes[1].lightmapUV.empty());
+    CHECK(scene.meshes[2].lightmapUV == results[2].lightmapUV && scene.meshes[3].lightmapUV.data() == cached);
+
+    // On the caller alone the largest mesh should run first. Cancelling it skips pending slots.
+    JobSystem caller({.workerCount = 0, .allocator = GLOBAL_ALLOC});
+    auto stop = [&](size_t i, Asset::Mesh&&)
+    {
+        CHECK(i == 2);
+        cancelled = true;
+    };
+    CHECK(!Asset::CookLightmapBatch(sources, &caller, error, &cancelled, stop));
+    CHECK(cancelled && error.empty());
+    CHECK(!Asset::CookLightmapBatch(sources, &workers, error, &cancelled, pack));
+    cancelled = false;
+
+    // A failure reports the original mesh index even after sorting.
+    cube.indices[0] = UINT32_MAX;
+    CHECK(!Asset::CookLightmapBatch(sources, &workers, error, &cancelled, [](size_t, Asset::Mesh&&) {}));
+    CHECK(error.starts_with("Mesh 2.") && !cancelled);
+}
+
 int main(int argc, char** argv)
 {
     if (argc != 2)
         return 2;
     CheckLocalTopology();
+    CheckParallelCook();
     Asset::FImportedScene scene;
     scene.nodes.resize(2);
     scene.nodes[1].world[0][0] = -1;

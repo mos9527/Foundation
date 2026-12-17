@@ -3,6 +3,7 @@
 #include <cstring>
 #include <string_view>
 #include <imgui_impl_sdl3.h>
+#include <Asset/Importer/Parallel.hpp>
 #include "Style.hpp"
 #include "Workspace.hpp"
 
@@ -113,7 +114,7 @@ namespace Editor
         importJobs = ConstructUnique<JobSystem>(GLOBAL_ALLOC, JobSystemDesc{.workerCount = 1, .maxJobs = 1024,
             .maxBarriers = 16, .readyQueueSize = 1024, .allocator = GLOBAL_ALLOC, .name = "Asset import"});
         // The import coordinator helps process each batch. Leave CPU headroom for the live viewports.
-        auto importConcurrency = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 8u);
+        auto importConcurrency = Asset::ImportConcurrency();
         libraryJobs = ConstructUnique<JobSystem>(GLOBAL_ALLOC, JobSystemDesc{.workerCount = 1,
             .allocator = GLOBAL_ALLOC, .name = "Asset library"});
         importWorkers = ConstructUnique<JobSystem>(GLOBAL_ALLOC, JobSystemDesc{.workerCount = importConcurrency - 1,

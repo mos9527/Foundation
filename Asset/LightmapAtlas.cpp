@@ -1,5 +1,7 @@
 #include "Lightmap.hpp"
+#include "Importer/Parallel.hpp"
 #include <glm/gtc/packing.hpp>
+#include <optional>
 #include <xatlas.h>
 #define STBRP_STATIC
 #define STB_RECT_PACK_IMPLEMENTATION
@@ -7,12 +9,25 @@
 
 namespace Asset
 {
-    bool CookLightmapMesh(Mesh& mesh, String& error, std::atomic<bool>* cancelled)
+    // Avoid starting a thread for just a few charts.
+    static constexpr size_t MinTrianglesPerThread = 4096;
+
+    static bool CookLocalUVs(Mesh const& mesh, Mesh& cooked, String& error, std::atomic<bool>* cancelled,
+                             size_t threads)
     {
         if (cancelled && *cancelled)
             return false;
         if (!mesh.lightmapCharts.empty())
-            return mesh.lightmapUV.size() == mesh.vertices.size() && mesh.lightmapCharts.size() * 3 == mesh.indices.size();
+        {
+            if (mesh.lightmapUV.size() != mesh.vertices.size() || mesh.lightmapCharts.size() * 3 != mesh.indices.size())
+            {
+                error = "Invalid cached lightmap UVs or chart count.";
+                return false;
+            }
+            if (&cooked != &mesh)
+                cooked = mesh;
+            return true;
+        }
         if (mesh.curve || mesh.vertices.empty() || mesh.vertices.size() > UINT32_MAX ||
             mesh.indices.empty() || mesh.indices.size() % 3 || mesh.indices.size() > UINT32_MAX ||
             std::ranges::any_of(mesh.indices, [&](uint32_t i) { return i >= mesh.vertices.size(); }))
@@ -52,7 +67,8 @@ namespace Asset
         for (auto& p : positions)
             p *= 8192.f / extent;
 
-        auto atlas = std::unique_ptr<xatlas::Atlas, decltype(&xatlas::Destroy)>(xatlas::Create(), xatlas::Destroy);
+        auto atlas = std::unique_ptr<xatlas::Atlas, decltype(&xatlas::Destroy)>(xatlas::Create(uint32_t(threads)),
+                                                                                xatlas::Destroy);
         if (!atlas)
         {
             error = "Could not create xatlas context.";
@@ -138,8 +154,72 @@ namespace Asset
                 result.lightmapCharts[i / 3] = uint32_t(std::max(0, v.chartIndex));
             }
         }
-        mesh = std::move(result);
+        cooked = std::move(result);
         return true;
+    }
+
+    bool CookLightmapMesh(Mesh& mesh, String& error, std::atomic<bool>* cancelled)
+    {
+        auto threads = std::clamp<size_t>(mesh.indices.size() / 3 / MinTrianglesPerThread, 1, ImportConcurrency());
+        return CookLocalUVs(mesh, mesh, error, cancelled, threads);
+    }
+
+    bool CookLightmapBatch(Span<Mesh const* const> sources, JobSystem* workers, String& error,
+                           std::atomic<bool>* cancelled, std::function<void(size_t, Mesh&&)> const& finish)
+    {
+        if (cancelled && *cancelled)
+            return false;
+        Vector<size_t> order(GLOBAL_ALLOC);
+        size_t totalTriangles = 0;
+        for (size_t i = 0; i < sources.size(); ++i)
+            if (sources[i])
+            {
+                order.push_back(i);
+                totalTriangles += sources[i]->indices.size() / 3;
+            }
+        if (order.empty())
+            return true;
+        // Schedule large meshes first without changing receiver, upload or chart order.
+        std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b)
+        {
+            return sources[a]->indices.size() > sources[b]->indices.size();
+        });
+
+        // Reserve extra xatlas threads only for meshes spanning multiple shares of the work.
+        // Rounding the share up and the thread counts down keeps both levels within budget.
+        size_t budget = workers ? workers->GetMaxConcurrency() : ImportConcurrency();
+        size_t share = std::max(MinTrianglesPerThread, (totalTriangles + budget - 1) / budget);
+        auto atlasThreads = [&](size_t i) { return std::max<size_t>(1, sources[i]->indices.size() / 3 / share); };
+        size_t concurrency = budget;
+        for (size_t i : order)
+            concurrency -= atlasThreads(i) - 1;
+        concurrency = std::min(concurrency, order.size());
+
+        // The Editor supplies its import pool. Standalone cooks need helpers only on a cache miss.
+        std::optional<JobSystem> local;
+        if (!workers && concurrency > 1)
+            workers = &local.emplace(JobSystemDesc{.workerCount = concurrency - 1, .allocator = GLOBAL_ALLOC,
+                                                   .name = "Lightmap"});
+
+        std::atomic_bool failed{};
+        auto cook = [&](size_t slot)
+        {
+            if (failed)
+                return;
+            size_t i = order[slot];
+            Mesh cooked;
+            String diagnostic;
+            if (!CookLocalUVs(*sources[i], cooked, diagnostic, cancelled, atlasThreads(i)))
+            {
+                if (!(cancelled && *cancelled) && !failed.exchange(true))
+                    error = Format("Mesh {}. {}", i, diagnostic);
+                return;
+            }
+            if (!failed && !(cancelled && *cancelled))
+                finish(i, std::move(cooked));
+        };
+        ForEachImportItem(workers, "Cook lightmap mesh", order.size(), cancelled, cook, concurrency);
+        return !failed && !(cancelled && *cancelled);
     }
 
     bool PackLightmapRects(FImportedScene const& scene, FLightmap& map, String& error,

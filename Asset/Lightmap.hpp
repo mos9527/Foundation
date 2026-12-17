@@ -1,7 +1,13 @@
 #pragma once
 #include <atomic>
+#include <functional>
 #include <Resource/Lightmap.hpp>
 #include "Scene.hpp"
+
+namespace Foundation::Core
+{
+    class JobSystem;
+}
 
 namespace Asset
 {
@@ -19,6 +25,10 @@ namespace Asset
     bool CookLightmapMesh(Mesh& mesh, String& error, std::atomic<bool>* cancelled = nullptr);
     bool CookLightmapMeshes(FImportedScene& scene, LightmapLayout layout, String& error,
                             std::atomic<bool>* cancelled = nullptr);
+    // One slot per distinct source. Null slots are already cached. The caller participates
+    // from outside the worker pool. finish runs concurrently and may update only its own slot.
+    bool CookLightmapBatch(Span<Mesh const* const> sources, JobSystem* workers, String& error,
+                           std::atomic<bool>* cancelled, std::function<void(size_t, Mesh&&)> const& finish);
     // Optional inspector data. Zero means empty, positive IDs identify xatlas charts
     // (one island per binding for authored UVs). The high bit marks dilated texels.
     constexpr uint32_t LightmapPadding = 1u << 31;

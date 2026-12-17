@@ -1,0 +1,95 @@
+--- a/source/xatlas/xatlas.cpp
++++ b/source/xatlas/xatlas.cpp
+@@ -3129,3 +3129,3 @@
+ public:
+-	TaskScheduler() : m_shutdown(false)
++	explicit TaskScheduler(uint32_t threadCount) : m_shutdown(false)
+ 	{
+@@ -3133,3 +3133,5 @@
+ 		// Max with current task scheduler usage is 1 per thread + 1 deep nesting, but allow for some slop.
+-		m_maxGroups = std::thread::hardware_concurrency() * 4;
++		if (!threadCount)
++			threadCount = max(1u, std::thread::hardware_concurrency());
++		m_maxGroups = threadCount * 4;
+ 		m_groups = XA_ALLOC_ARRAY(MemTag::Default, TaskGroup, m_maxGroups);
+@@ -3141,3 +3143,3 @@
+ 		}
+-		m_workers.resize(std::thread::hardware_concurrency() <= 1 ? 1 : std::thread::hardware_concurrency() - 1);
++		m_workers.resize(threadCount - 1);
+ 		for (uint32_t i = 0; i < m_workers.size(); i++) {
+@@ -3170,3 +3172,3 @@
+ 	{
+-		return max(1u, std::thread::hardware_concurrency()); // Including the main thread.
++		return m_workers.size() + 1; // Including the calling thread.
+ 	}
+@@ -3306,2 +3308,4 @@
+ public:
++	explicit TaskScheduler(uint32_t) {}
++
+ 	~TaskScheduler()
+@@ -3423,11 +3427,6 @@
+ public:
+-	ThreadLocal()
+-	{
+-#if XA_MULTITHREADED
+-		const uint32_t n = std::thread::hardware_concurrency();
+-#else
+-		const uint32_t n = 1;
+-#endif
+-		m_array = XA_ALLOC_ARRAY(MemTag::Default, T, n);
+-		for (uint32_t i = 0; i < n; i++)
++	explicit ThreadLocal(const TaskScheduler *scheduler) : m_count(scheduler->threadCount())
++	{
++		m_array = XA_ALLOC_ARRAY(MemTag::Default, T, m_count);
++		for (uint32_t i = 0; i < m_count; i++)
+ 			new (&m_array[i]) T;
+@@ -3437,8 +3436,3 @@
+ 	{
+-#if XA_MULTITHREADED
+-		const uint32_t n = std::thread::hardware_concurrency();
+-#else
+-		const uint32_t n = 1;
+-#endif
+-		for (uint32_t i = 0; i < n; i++)
++		for (uint32_t i = 0; i < m_count; i++)
+ 			m_array[i].~T();
+@@ -3453,2 +3447,3 @@
+ private:
++	uint32_t m_count;
+ 	T *m_array;
+@@ -7937,6 +7932,6 @@
+ 		// Larger meshes are added first to reduce the chance of thread starvation.
+-		ThreadLocal<segment::Atlas> atlas;
+-		ThreadLocal<UniformGrid2> boundaryGrid; // For Quality boundary intersection.
+-		ThreadLocal<ChartCtorBuffers> chartBuffers;
+-		ThreadLocal<PiecewiseParam> piecewiseParam;
++		ThreadLocal<segment::Atlas> atlas(taskScheduler);
++		ThreadLocal<UniformGrid2> boundaryGrid(taskScheduler); // For Quality boundary intersection.
++		ThreadLocal<ChartCtorBuffers> chartBuffers(taskScheduler);
++		ThreadLocal<PiecewiseParam> piecewiseParam(taskScheduler);
+ 		MeshComputeChartsTaskGroupArgs taskGroupArgs;
+@@ -8178,3 +8173,3 @@
+ 		// Run one task per chart.
+-		ThreadLocal<BoundingBox2D> boundingBox;
++		ThreadLocal<BoundingBox2D> boundingBox(taskScheduler);
+ 		TaskGroupHandle taskGroup = taskScheduler->createTaskGroup(&boundingBox, chartCount);
+@@ -8893,3 +8888,3 @@
+ 
+-Atlas *Create()
++Atlas *Create(uint32_t threadCount)
+ {
+@@ -8897,3 +8892,3 @@
+ 	memset(&ctx->atlas, 0, sizeof(Atlas));
+-	ctx->taskScheduler = XA_NEW(internal::MemTag::Default, internal::TaskScheduler);
++	ctx->taskScheduler = XA_NEW_ARGS(internal::MemTag::Default, internal::TaskScheduler, threadCount);
+ 	return &ctx->atlas;
+--- a/source/xatlas/xatlas.h
++++ b/source/xatlas/xatlas.h
+@@ -96,5 +96,5 @@
+ 
+-// Create an empty atlas.
+-Atlas *Create();
++// Thread count includes the caller. Zero selects hardware concurrency.
++Atlas *Create(uint32_t threadCount = 0);
+ 
+ void Destroy(Atlas *atlas);
