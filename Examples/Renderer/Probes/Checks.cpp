@@ -2268,7 +2268,7 @@ namespace ProbeExample
         // Exclude the only mesh. A white environment must remain unit white even with a bright sun.
         uint32_t mask[] = {0};
         ProbeBakeSettings settings{.grid = a.grid, .samples = 1025, .contributors = mask};
-        CHECK(settings.precomputeRadianceTransfer && settings.surfaceCache &&
+        CHECK(settings.precomputeRadianceTransfer && settings.surfaceCache && settings.guide == ProbeGuide::Uniform &&
               settings.lightSamplerMode == LightSampler::BVH);
         CHECK(settings.adaptiveTraining && settings.stopAtCacheRSE && settings.requiredConvergence == 99 && !settings.maxCellSamples);
         settings.adaptiveTraining = settings.stopAtCacheRSE = false;
@@ -2495,6 +2495,33 @@ namespace ProbeExample
             for (auto& response : field.sun[i].response)
                 CHECK(unpackHalf1x16(response[0]) > 0);
         }
+        // A half-reflecting box partitions a constant sky between visible
+        // directions and reflected paths. Both sides must use the draw PDF.
+        // Exercise split pilot/feedback blocks, all sun slots and a 1-ray tail.
+        for (auto guide : {ProbeGuide::Transport, ProbeGuide::Relit})
+        {
+            auto cfg = cached;
+            cfg.guide = guide;
+            cfg.retainSurfaces = false;
+            cfg.surfaceCache = guide == ProbeGuide::Relit;
+            FProbeVolume guided;
+            FProbeDebug stats;
+            CHECK(BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, cfg, guided, error, &stats));
+            CHECK(guided.Valid() && stats.tracedPaths == stats.trainingPaths + 8 * cfg.samples);
+            CHECK(stats.trainingPaths == (cfg.surfaceCache ? debug.trainingPaths : 0));
+            CHECK(std::memcmp(field.transfer.data(), guided.transfer.data(), sizeof(FProbeTransfer) * 8));
+            for (size_t i = 0; i < guided.probes.size(); ++i)
+            {
+                const auto& t = guided.transfer[i];
+                float visible = unpackHalf1x16(t.sky[0]);
+                float total = visible + 2 * unpackHalf1x16(t.bounce[0][0]) / .28209479f;
+                CHECK(std::abs(total - sqrt(4 * pi<float>())) < .06f);
+                CHECK(std::abs(visible - unpackHalf1x16(field.transfer[i].sky[0])) < .06f);
+                CHECK(unpackHalf1x16(t.bounce[1][0]) > 0 && unpackHalf1x16(t.bounce[0][3]) < 0);
+                for (auto& response : guided.sun[i].response)
+                    CHECK(unpackHalf1x16(response[0]) > 0);
+            }
+        }
         // Direct surface continuations must preserve the same unit-sky response,
         // including for a partial final wave and a separate refinement budget.
         auto adaptive = cached;
@@ -2675,8 +2702,11 @@ namespace ProbeExample
         // Alternate probes inside the black box with probes in open sky. The
         // survivors cross a submission boundary after compaction, then the final
         // partial chunk reuses all scratch. Compare stable IDs with a fixed run.
+        for (bool guided : {false, true})
         {
             auto mixed = darkGather;
+            mixed.precomputeRadianceTransfer = guided;
+            mixed.guide = guided ? ProbeGuide::Transport : ProbeGuide::Uniform;
             mixed.grid = {{0, -.2f, -.2f}, {1.2f, .2f, .2f}, {2, 33, 32}};
             mixed.samples = 1025;
             mixed.batchSize = 37;
@@ -2704,6 +2734,9 @@ namespace ProbeExample
             CHECK(stats.probes.size() == debug.probes.size() && reference.probes.size() == adaptiveField.probes.size());
             CHECK(!std::memcmp(reference.probes.data(), adaptiveField.probes.data(),
                                reference.probes.size() * sizeof(FProbeSH)));
+            if (guided)
+                CHECK(!std::memcmp(reference.transfer.data(), adaptiveField.transfer.data(),
+                                   reference.transfer.size() * sizeof(FProbeTransfer)));
             for (size_t i = 0; i < stats.probes.size(); ++i)
                 CHECK(stats.probes[i].samples == debug.probes[i].samples);
             mixed.adaptiveSampling = false;
@@ -2714,6 +2747,8 @@ namespace ProbeExample
             {
                 CHECK(debug.probes[i].samples == (i % 2 ? 1088 : mixed.maxGatherSamples));
                 CHECK(!std::memcmp(&adaptiveField.probes[i], &reference.probes[i], sizeof(FProbeSH)));
+                if (guided)
+                    CHECK(!std::memcmp(&adaptiveField.transfer[i], &reference.transfer[i], sizeof(FProbeTransfer)));
             }
         }
         target = shortBake;

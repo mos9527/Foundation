@@ -36,6 +36,12 @@ Both subdivision levels rank subcell visibility disagreement, obstructed edges, 
 
 At 256 paths or more, an independent four-block pilot compares base-cell center lighting with corner interpolation and discounts two estimated standard errors. Each production block samples the entire sphere. Static probes can stop after 1,024 paths when the DC estimate converges. Relightable fields use fixed gather counts by default. Enabling **Adaptive gather** gives static and relightable fields a separate per-probe target for the **Gather uncertainty** diagnostic. Each valid probe traces at least the configured minimum (4,096 by default). At complete 64-path blocks, after at least 16 blocks, the baker tests the relative standard error of the DC response across the stored transfer columns. A probe stops when it meets the target or reaches the maximum path count (65,536 by default). Zero-energy probes have no relative estimate and run to the cap. The Editor reports converged and capped counts separately.
 
+### Guided PRT gathering
+
+**Gather guide** defaults to **Uniform**. The experimental **Transport** and **Relit** options learn a separate full-sphere distribution for each probe during final gather. The first 64 paths are uniform. The guide changes the first direction only. It leaves placement, cache training, the independent mapping pilot, visibility queries and the runtime asset format unchanged. Adaptive gather tests the same DC statistic on the weighted samples. The scene document stores the choice for the next bake. Importing a standalone field restores Uniform.
+
+See [path guiding for relightable probes](PATH_GUIDED_BAKE_PLAN.md#b-path-guiding-for-relightable-probes) for the estimators, tradeoffs and measurements.
+
 ### Bake scheduling
 
 The Editor schedules pipeline compilation on the job system when workers are available. Each `Advance` polls the oldest submission with a zero timeout, consumes ready results in order and fills up to two slots. `InFlight` counts submissions awaiting retirement. Each slot has a separate task upload range and spatial readback range. The graphics queue runs the bake, and handoff fences cover the graph's timeline waits on both graphics and compute queues before resources can be released. Cancellation can wait for outstanding compilation and submissions. It discards partial results and leaves the published field intact.
@@ -225,7 +231,7 @@ Start with 4,096 paths per probe, 64 paths per batch and up to four diffuse surf
 
 ### Path estimator
 
-1. Sample the full sphere uniformly at the probe. There is no receiver normal yet. Record the first covered geometry hit for visibility even if it scatters no diffuse light. Ignore analytic light shapes for this distance.
+1. Sample the full sphere at the probe. There is no receiver normal yet. Use uniform directions by default. With a [PRT guide](#guided-prt-gathering), apply the reciprocal directional density to the SH projection. Record the first covered geometry hit for visibility even if it scatters no diffuse light. Ignore analytic light shapes for this distance.
 2. At a hit, evaluate emission and textured diffuse reflectance. Use the raster convention of base color times the nonmetallic fraction for opaque surfaces. Sample a light explicitly and trace a shadow ray. Continue with a cosine-weighted hemisphere sample. For a Lambertian bounce the BRDF, cosine and sampling PDF simplify to a throughput multiplier of diffuse reflectance.
 3. Sample analytic lights explicitly at surfaces only. Give emitters sampled by both light selection and path continuation complementary MIS weights. At the last allowed surface give the explicit sample full weight when continuation is disabled. For relightable sky transfer use escaping paths alone, with no HDRI-dependent sky sampling. Keep designated sun samples separate from the static light sampler.
 4. Share low-level routines from [IPathTracing.slang](../Shaders/IPathTracing.slang) and [ISceneRay.slang](../Shaders/ISceneRay.slang). Preserve cutout coverage and geometric-normal ray offsets on both path and shadow rays. Use one documented coverage approximation for transmissive surfaces across all bake queries. Keep camera outputs, full BSDF sampling, denoisers, SHaRC and temporal history out of the bake shaders.

@@ -946,6 +946,15 @@ namespace Editor
             ImGui::Text("Finest target    %.3f m", s.spacing / (s.Depth() == 2 ? 9 : s.Depth() == 1 ? 3 : 1));
         }
         int samples = int(s.samples), bounces = int(s.bounces);
+        if (s.precomputeRadianceTransfer)
+        {
+            int guide = int(s.guide);
+            if (UI::ModeButtons("Gather guide", guide, {"Uniform", "Transport", "Relit"}))
+                s.guide = ProbeGuide(guide);
+            ImGui::SetItemTooltip("Experimental PRT sampling after 64 uniform paths per probe.\n"
+                                  "Transport learns from all stored responses. Relit tests two sky gradients\n"
+                                  "and the available sun positions. Both update during gathering.");
+        }
         if (ImGui::Checkbox("Adaptive gather", &s.adaptiveGather) && s.adaptiveGather)
             s.maxGatherSamples = std::max(s.samples, s.maxGatherSamples);
         ImGui::SetItemTooltip("Continue sampling each probe until its Gather uncertainty reaches the target or it hits the path limit.");
@@ -1263,6 +1272,7 @@ namespace Editor
                                        .samples = region.samples,
                                        .targetGatherRSE = region.adaptiveGather ? region.targetGatherRSE : 0.f,
                                        .maxGatherSamples = region.maxGatherSamples,
+                                       .guide = region.precomputeRadianceTransfer ? region.guide : ProbeGuide::Uniform,
                                        .trainingSamples = region.trainingSamples,
                                        .adaptiveTraining = region.adaptiveTraining,
                                        .stopAtCacheRSE = region.stopAtCacheRSE,

@@ -34,6 +34,15 @@ foreach(SlangFile IN LISTS SLANG_FILES)
     set(PathtracerDefines)
     set(ShaderIncludes)
     set(ShaderDefines)
+    if (ShaderName STREQUAL "ECSProbeTrace")
+        slangc_compile("Shader_${ShaderName}_Transport"
+            SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_Transport"
+            CAPABILITIES ${ShaderCapabilities} DEFINES PROBE_GUIDE=1)
+        slangc_compile("Shader_${ShaderName}_Relit"
+            SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_Relit"
+            CAPABILITIES ${ShaderCapabilities} DEFINES PROBE_GUIDE=1 PROBE_RELIGHT=1)
+        add_dependencies(Foundation_Shaders "Shader_${ShaderName}_Transport" "Shader_${ShaderName}_Relit")
+    endif()
     if (ShaderName STREQUAL "ECSLightmap")
         slangc_compile("Shader_${ShaderName}_Guided"
             SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_Guided"

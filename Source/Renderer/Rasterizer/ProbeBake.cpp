@@ -486,7 +486,7 @@ struct ProbeBake::State
                 params.minSamples = settings.samples;
                 params.targetRSE = settings.targetGatherRSE;
                 params.legacyStop = settings.adaptiveSampling;
-                if (params.debug || params.targetRSE > 0 || params.legacyStop)
+                if (params.debug || params.targetRSE > 0 || params.legacyStop || settings.guide != ProbeGuide::Uniform)
                     params.batchSize = std::min(params.batchSize, 64u - params.firstSample % 64);
                 if (params.targetRSE > 0 || params.legacyStop)
                 {
@@ -949,6 +949,8 @@ bool ProbeBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& cac
         !std::isfinite(input.absoluteTrainingTolerance) || input.absoluteTrainingTolerance < 0 ||
         (input.adaptive && (input.subdivisionLevels < 1 || input.subdivisionLevels > 2)) || !input.batchSize ||
         input.batchSize > 64 || input.bounces > 16 ||
+        (input.guide != ProbeGuide::Uniform && (!input.precomputeRadianceTransfer ||
+            (input.guide != ProbeGuide::Transport && input.guide != ProbeGuide::Relit))) ||
         (input.lightSamplerMode != LightSampler::BVH && input.lightSamplerMode != LightSampler::Uniform) ||
         (!input.contributors.empty() && input.contributors.size() != count))
     {
@@ -969,6 +971,7 @@ bool ProbeBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& cac
     auto& v = s.asset;
     v.grid = input.grid;
     v.paths = input.targetGatherRSE > 0 ? input.maxGatherSamples : input.samples;
+    if (v.paths <= 64) settings.guide = ProbeGuide::Uniform;
     s.debug.targetGatherRSE = input.targetGatherRSE;
     v.bounces = input.bounces;
     settings.surfaceCache = input.surfaceCache && input.bounces > 0;
@@ -1215,10 +1218,12 @@ void ProbeBake::BuildGraph(RHIApplicationHandle<RHIDevice> device, PipelineCache
                                                       .size = slots * s.taskStride * sizeof(Task)});
     // Scratch persists across submissions, bounded by a single chunk.
     // SH, cache metrics, two moments and one DC mean per transfer column.
+    // A guided task appends 64 second-moment sums and 72 CDF entries (IProbeGuide.h).
+    const uint32_t guideStride = settings.guide == ProbeGuide::Uniform ? 0 : 16 + 18;
     auto accumulator =
         r->CreatePersistentResource("Probe accumulation",
                                     RHIBufferDesc{.usage = RHIBufferUsageBits::StorageBuffer,
-                                                  .size = capacity * (10 * s.columns + 3) * sizeof(float4)});
+                                                  .size = capacity * (10 * s.columns + 3 + guideStride) * sizeof(float4)});
     const bool adaptiveGather = settings.adaptiveSampling || settings.targetGatherRSE > 0;
     auto gathering = [this] { return state->stage == State::Lighting; };
     auto queue = CreateBakeQueue(r, adaptiveGather ? capacity : 0u, gathering);
@@ -1250,8 +1255,10 @@ void ProbeBake::BuildGraph(RHIApplicationHandle<RHIDevice> device, PipelineCache
         {
             constexpr auto stage = RHIPipelineStageBits::ComputeShader;
             r->MakePassUncullable(pass);
-            r->BindShader(pass, RHIShaderStageBits::Compute, "main",
-                          r->GetApplication()->ResolveRelativePathBase("Data/Shaders/ECSProbeTrace.spv"));
+            const char* shader = settings.guide == ProbeGuide::Relit ? "Data/Shaders/ECSProbeTrace_Relit.spv" :
+                settings.guide == ProbeGuide::Transport ? "Data/Shaders/ECSProbeTrace_Transport.spv" :
+                "Data/Shaders/ECSProbeTrace.spv";
+            r->BindShader(pass, RHIShaderStageBits::Compute, "main", r->GetApplication()->ResolveRelativePathBase(shader));
             BindBakeScene(r, pass, gpu, ubo);
             r->BindBufferStorageRead(pass, tasks, stage, "tasks");
             r->BindBufferStorageRead(pass, mask, stage, "contributors");

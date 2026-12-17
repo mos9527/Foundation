@@ -583,6 +583,8 @@ namespace Editor
                              {"levels", region.levels},
                              {"samples", region.samples},
                              {"adaptiveGather", region.adaptiveGather},
+                             {"gatherGuide", region.guide == ProbeGuide::Relit ? "relit" :
+                                             region.guide == ProbeGuide::Transport ? "transport" : "uniform"},
                              {"targetGatherRSE", region.targetGatherRSE},
                              {"maxGatherSamples", region.maxGatherSamples},
                              {"trainingSamples", region.trainingSamples},
@@ -796,6 +798,11 @@ namespace Editor
                         a.levels = item.at("levels");
                         a.samples = item.at("samples");
                         a.adaptiveGather = item.value("adaptiveGather", false);
+                        auto guide = item.value("gatherGuide", "uniform");
+                        if (guide != "uniform" && guide != "transport" && guide != "relit")
+                            throw std::runtime_error("invalid PRT gather guide");
+                        a.guide = guide == "relit" ? ProbeGuide::Relit :
+                            guide == "transport" ? ProbeGuide::Transport : ProbeGuide::Uniform;
                         a.targetGatherRSE = item.value("targetGatherRSE", a.targetGatherRSE);
                         a.maxGatherSamples = item.value("maxGatherSamples", a.maxGatherSamples);
                         a.trainingSamples = item.value("trainingSamples", 0u);

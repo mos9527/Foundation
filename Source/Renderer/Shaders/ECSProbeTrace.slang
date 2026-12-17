@@ -208,6 +208,10 @@ groupshared float uncertainty[64];
 groupshared float4 cumulativeSH[90];
 groupshared uint retired;
 
+#ifdef PROBE_GUIDE
+#include "IProbeGuide.h"
+#endif
+
 // Welford over complete, independently stratified 64-path blocks. The
 // all-column norm includes visibility, even for transport baked under a black sky.
 float4 GatherStatistics(uint base, uint columns, uint samples)
@@ -399,23 +403,60 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         }
         return;
     }
+    // [9 SH per column][cache metrics][mean, m2][one DC mean per column].
+    uint columns = ColumnCount();
+    uint stride = 10 * columns + 3;
+#ifdef PROBE_GUIDE
+    bool gathering = !training && !survey && batch.mode != ProbePilotMode;
+    uint guideOffset = taskIndex * (stride + 34) + stride;
+    stride += 34;
+    uint bin = 0;
+    float invDensity = 1;
+    float3 guideDirection = 0;
+    if (gathering && batch.firstSample >= 64) LoadProbeGuide(guideOffset, lane);
+#endif
     if (survey || lane < (refining ? task.count : batch.batchSize))
     {
         // Each 64-path block spans the whole sphere, including when a probe converges early.
         uint start = index & ~63u;
         uint count = (refining || survey) ? 64u : min(64u, batch.totalSamples - start);
         PCG rotation = PCG(uint2(id, seed), start, 123);
-        float z = 1 - 2 * (index - start + rng.sample()) / count;
-        float phi = 2 * Pi * frac(reversebits(index - start) * (1.0f / 4294967296.0f) + rotation.sample());
+        float u = (index - start + rng.sample()) / count;
+        float vPhi = frac(reversebits(index - start) * (1.0f / 4294967296.0f) + rotation.sample());
         // Randomize the polar axis as well to decorrelate stratification from walls.
         float axisZ = 2 * rotation.sample() - 1;
         float axisPhi = 2 * Pi * rotation.sample();
+#ifdef PROBE_GUIDE
+        if (gathering)
+        {
+            // Keep the first block's random polar axis for this probe. The
+            // azimuth scramble and independent sun-slot shift change per block.
+            if (start)
+            {
+                PCG frame = PCG(uint2(id, seed), 0, 123);
+                frame.sample();
+                axisZ = 2 * frame.sample() - 1;
+                axisPhi = 2 * Pi * frame.sample();
+                u = min(u, .99999994f);
+                invDensity = rcp(SampleGuide(u, vPhi, bin));
+            }
+            else bin = (index & ~7u) + uint(vPhi * 8);
+        }
+#endif
+        float z = 1 - 2 * u;
+        float phi = 2 * Pi * vPhi;
         float3 axis = float3(sqrt(saturate(1-axisZ*axisZ))*float2(cos(axisPhi),sin(axisPhi)), axisZ);
         float3 d = quatRotateToZ(axis).conjugate().rotate(float3(sqrt(saturate(1-z*z))*float2(cos(phi),sin(phi)),z));
         if (!training && !survey)
         {
             float basis[9];
             SHEvalBasis9(d, basis);
+#ifdef PROBE_GUIDE
+            guideDirection = d;
+            // Pack multiplies by 4*pi/N. Correct all signed columns and sky
+            // visibility using the density relative to a uniform sphere.
+            [unroll] for (uint k = 0; k < 9; ++k) basis[k] *= invDensity;
+#endif
             [unroll] for (uint k = 0; k < 9; ++k) projection[k][lane] = basis[k];
         }
         uint slot = min(4u, uint(5 * rotation.sample() + (index-start)) % 5u);
@@ -499,10 +540,11 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     }
     if (training) return;
     GroupMemoryBarrierWithGroupSync();
+#ifdef PROBE_GUIDE
+    if (gathering) UpdateProbeGuide(guideOffset, lane, bin, guideDirection, invDensity);
+#endif
     // Each column holds nine RGB coefficients. Visibility uses the fourth component of column zero.
-    uint columns = ColumnCount();
-    // [9 SH per column][cache metrics][mean, m2][one DC mean per column].
-    uint base = taskIndex * (10 * columns + 3);
+    uint base = taskIndex * stride;
     uint stats = base + 9 * columns;
     uint outputBase = batch.resultBase + taskIndex * batch.stride;
     for (uint k = lane; k < 9 * columns; k += 64)

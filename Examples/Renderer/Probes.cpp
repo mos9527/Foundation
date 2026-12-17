@@ -35,6 +35,14 @@ String Rooms::PrepareProbes(ExampleVulkanContext& ctx, argh::parser const& args,
         settings.visibility = !args["uniform"];
         settings.adaptive = settings.visibility && !args["visibility-only"];
         settings.precomputeRadianceTransfer = !args["no-prt"];
+        if (auto it = args.params().find("guide"); it != args.params().end())
+        {
+            if (it->second == "transport") settings.guide = ProbeGuide::Transport;
+            else if (it->second == "relit") settings.guide = ProbeGuide::Relit;
+            else if (it->second != "uniform") return "Use --guide=uniform, transport or relit.";
+            if (!settings.precomputeRadianceTransfer && settings.guide != ProbeGuide::Uniform)
+                return "Guided probe gathering requires PRT.";
+        }
         settings.surfaceCache = !args["no-surface-cache"];
         settings.lightSamplerMode = args["uniform-lights"] ? LightSampler::Uniform : LightSampler::BVH;
         settings.sunHalfArc = settings.precomputeRadianceTransfer && sun ? 60.f : 0.f;

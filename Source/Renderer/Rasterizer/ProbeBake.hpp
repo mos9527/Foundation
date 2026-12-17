@@ -63,12 +63,16 @@ struct FProbeDebug
 };
 static_assert(sizeof(FProbeDebug::Probe) == 16 && sizeof(FProbeDebug::Surface) == 16);
 
+// First-direction proposal for PRT gather. Standalone fields store only the result.
+enum class ProbeGuide { Uniform, Transport, Relit };
+
 struct ProbeBakeSettings
 {
     FProbeGrid grid{};
     uint32_t samples{4096};
     float targetGatherRSE{}; // Positive enables per-probe stopping, with samples as the minimum.
     uint32_t maxGatherSamples{65536};
+    ProbeGuide guide{ProbeGuide::Uniform};
     uint32_t trainingSamples{}; // Extra paths per valid probe. Zero selects the automatic budget.
     static constexpr uint32_t AutoTrainingSamples(uint32_t gather) { return (gather + 1) / 2; }
     bool adaptiveTraining{true}, stopAtCacheRSE{true};
