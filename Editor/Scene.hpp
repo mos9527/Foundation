@@ -222,7 +222,7 @@ namespace Editor
         int priority{}, levels{2};
         uint32_t samples{ProbePresets::Balanced.gather}, trainingSamples{}, bounces{4}, maxProbes{32768};
         bool adaptiveGather{};
-        ProbeGuide guide{ProbeGuide::Uniform};
+        ProbeGuide guide{ProbeBakeSettings::DefaultGuide};
         float targetGatherRSE{.01f};
         uint32_t maxGatherSamples{65536};
         bool adaptiveTraining{true}, stopAtCacheRSE{true}, perProbeRSE{true};

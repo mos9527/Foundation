@@ -87,7 +87,8 @@ struct ProbeBakeSettings
     uint32_t samples{4096};
     float targetGatherRSE{}; // Positive enables per-probe stopping, with samples as the minimum.
     uint32_t maxGatherSamples{65536};
-    ProbeGuide guide{ProbeGuide::Uniform};
+    static constexpr ProbeGuide DefaultGuide = ProbeGuide::Receiver;
+    ProbeGuide guide{DefaultGuide}; // Static bakes always use uniform directions.
     uint32_t trainingSamples{}; // Extra paths per valid probe. Zero selects the automatic budget.
     static constexpr uint32_t AutoTrainingSamples(uint32_t gather) { return (gather + 1) / 2; }
     bool adaptiveTraining{true}, stopAtCacheRSE{true};

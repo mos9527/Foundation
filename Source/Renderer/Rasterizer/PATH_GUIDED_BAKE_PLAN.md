@@ -29,7 +29,7 @@ The adaptive run retired 3605 additional texels at the target. Overall time stay
 
 ## B. Path guiding for relightable probes
 
-B0 through B3 are available under **Next bake → Gather guide** in the Editor and via `--guide=uniform|transport|relit|receiver` in ExampleRenderer_Probes. Uniform remains the default. B4 is retired, C is a research proposal and E is deferred. The guide applies only to PRT final gather. Placement, probe-to-cache mapping, DSC refinement and cell visibility keep their original sampling sequences.
+B0 through B3 are available under **Next bake → Gather guide** in the Editor and via `--guide=uniform|transport|relit|receiver` in ExampleRenderer_Probes. Receiver is the default for PRT. B4 is retired, C is a research proposal and E is deferred. The guide applies only to PRT final gather. Placement, probe-to-cache mapping, DSC refinement and cell visibility keep their original sampling sequences.
 
 ### What should the guide learn?
 
@@ -63,7 +63,7 @@ B2 tests two skies proportional to `1 + 0.6 y ± 0.6 x`, crossed with the availa
 
 - Compare B0, B1 and B2 at equal path counts and similar total time. Rotate run order, use independent reference seeds, and separate uncached runs from runs with identical DSC training settings. Record guide memory, path count and signed energy drift.
 - Measure linear RGB after [relighting](../GPUScene/Probes.cpp) and [surface reconstruction](../Shaders/ProbeLighting.h). Include held-out sky gradients, interpolated low sun, fixed-only light, small windows and occlusion boundaries. Report RMSE, P95 and the worst lighting state. Track L0, L1, L2 and sky visibility separately. The current DC-based gather RSE cannot establish directional accuracy.
-- Verify support, pilot accounting, short final blocks, queue compaction, async submissions and chunk reuse before enabling adaptive stopping in comparisons. Keep uniform as the default while evaluating regressions.
+- Verify support, pilot accounting, short final blocks, queue compaction, async submissions and chunk reuse before enabling adaptive stopping in comparisons. Use `--guide=uniform` as the baseline when evaluating regressions.
 
 ### First results on RTX 5060
 
@@ -126,7 +126,7 @@ Rooms uses 62371 area samples on the main walls, floor, ceiling and partition fa
 | Lightwell | Receiver | 4096 | 0.003616 | 0.007292 | 94.80 |
 | Lightwell | Uniform | 6400 | 0.003375 | 0.006771 | 92.16 |
 
-- The fixed emitter dominates Rooms. After subtracting the fixed-only response, static RMSE for Relit / Receiver / Uniform at 8192 was 0.001498 / 0.001275 / 0.001157. The moving sphere gave 0.001587 / 0.001823 / 0.001005. Keep Uniform as the default. Check the lighting difference as well as the combined image when choosing a guide for changing lights.
+- The fixed emitter dominates Rooms. After subtracting the fixed-only response, static RMSE for Relit / Receiver / Uniform at 8192 was 0.001498 / 0.001275 / 0.001157. The moving sphere gave 0.001587 / 0.001823 / 0.001005. Uniform gave the lowest error in this comparison. Check the lighting difference as well as the combined image when choosing a guide for changing lights.
 - At constant strength 0.85, Rooms static RMSE was 0.004379 and sphere RMSE was 0.005873. Reducing it to 0.50 gave 0.005074 and 0.005431. Fading with interpolation support retained the static improvement and cut the sphere regression relative to Relit from 12.2% to 2.4%. The fade was tuned on Rooms. Validate on additional moving receivers.
 - Without DSC, 4096-path static RMSE for Relit → Receiver was 0.008044 → 0.006492 in Rooms and 0.004350 → 0.004292 in Lightwell. With DSC the median supported probe counts were 842/1108 and 1055/2091. A separate two-level Lightwell timing run with a 4480-probe cap produced 4452 probes and 47 bricks. Receiver took 190.81 ms versus 188.31 ms for Relit. Adaptive layout quality still needs a surface comparison.
 

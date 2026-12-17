@@ -181,22 +181,20 @@ namespace Editor
         if ((!lightmap && !lightmapJob) || ImGui::CollapsingHeader("Bake settings"))
         {
             ImGui::BeginDisabled(bool(lightmapJob));
-            ImGui::SetNextItemWidth(UI::Pixels(144));
-            if (ImGui::BeginCombo("Atlas size", Format("{} x {}", lightmapSize, lightmapSize).c_str()))
-            {
-                for (int n : {128, 256, 512, 1024, 2048, 4096})
-                    if (ImGui::Selectable(Format("{} x {}", n, n).c_str(), lightmapSize == n))
-                        lightmapSize = n;
-                ImGui::EndCombo();
-            }
-            auto& settings = lightmapSettings;
-            ImGui::PushItemWidth(UI::Pixels(144));
-            ImGui::SliderInt("Bounces", &lightmapBounces, 0, 16);
-            auto samples = [](const char* label, uint32_t& value, int limit)
+            const auto& style = ImGui::GetStyle();
+            const float width = ImGui::GetContentRegionAvail().x;
+            const float half = (width - style.ItemSpacing.x) * .5f;
+            const float right = ImGui::GetCursorPosX() + half + style.ItemSpacing.x;
+            // Leave room for the largest sample count and both step buttons.
+            const float sampleWidth = ImGui::CalcTextSize("1048576").x +
+                2 * (style.FramePadding.x + ImGui::GetFrameHeight() + style.ItemInnerSpacing.x);
+            const bool paired = half >= sampleWidth + style.ItemInnerSpacing.x + ImGui::CalcTextSize("Paths / texel").x;
+            const float column = paired ? half : width;
+            auto samples = [](const char* label, auto& value, int limit)
             {
                 int n = int(value);
                 if (ImGui::InputInt(label, &n, 64, 256))
-                    value = uint32_t(std::clamp(n, 1, limit));
+                    value = std::clamp(n, 1, limit);
             };
             auto target = [](const char* label, float& value)
             {
@@ -204,61 +202,129 @@ namespace Editor
                 if (ImGui::DragFloat(label, &percent, .1f, .01f, 100.f, "%.2f%%", ImGuiSliderFlags_AlwaysClamp))
                     value = percent / 100;
             };
+            ImGui::PushItemWidth(column - ImGui::CalcTextSize("Atlas size").x - style.ItemInnerSpacing.x);
+            if (ImGui::BeginCombo("Atlas size", Format("{} x {}", lightmapSize, lightmapSize).c_str()))
+            {
+                for (int n : {128, 256, 512, 1024, 2048, 4096})
+                    if (ImGui::Selectable(Format("{} x {}", n, n).c_str(), lightmapSize == n))
+                        lightmapSize = n;
+                ImGui::EndCombo();
+            }
+            if (paired)
+                ImGui::SameLine(right);
+            ImGui::SliderInt("Bounces", &lightmapBounces, 0, 16);
+            ImGui::PopItemWidth();
+
+            auto& settings = lightmapSettings;
             ImGui::BeginDisabled(!lightmapBounces);
             ImGui::Checkbox("Diffuse surface cache", &settings.surfaceCache);
             ImGui::SetItemTooltip(
                 "Share indirect diffuse paths across receivers. Coarse cells can blur or leak lighting.");
             if (settings.surfaceCache)
             {
-                samples("Training paths per texel", settings.trainingSamples, 1 << 20);
+                const bool compact = column - style.ItemInnerSpacing.x - sampleWidth <
+                    ImGui::CalcTextSize("Training paths per texel").x;
+                const char* trainingLabel = compact ? "Paths / texel" : "Training paths per texel";
+                ImGui::SetNextItemWidth(column - ImGui::CalcTextSize(trainingLabel).x - style.ItemInnerSpacing.x);
+                samples(trainingLabel, settings.trainingSamples, 1 << 20);
+                ImGui::SetItemTooltip("Initial training paths per covered texel.");
+                if (paired)
+                    ImGui::SameLine(right);
+                const char* cacheLabel = compact ? "Cache RSE" : "Cache target RSE";
+                const float labelWidth = ImGui::CalcTextSize(compact ? "Cache cell size" : cacheLabel).x;
+                ImGui::PushItemWidth(column - labelWidth - style.ItemInnerSpacing.x);
                 ImGui::DragFloat("Cache cell size", &settings.cellSize, .001f, 0.f, 10000.f,
                                  settings.cellSize == 0 ? "Auto" : "%.4f", ImGuiSliderFlags_AlwaysClamp);
                 ImGui::SetItemTooltip("World units. Set to zero to fit the grid to the receiver bounds.");
                 ImGui::Checkbox("Adaptive training", &lightmapAdaptiveTraining);
                 if (lightmapAdaptiveTraining)
                 {
-                    target("Cache target RSE", settings.targetCacheRSE);
+                    if (paired)
+                        ImGui::SameLine(right);
+                    target(cacheLabel, settings.targetCacheRSE);
                     ImGui::SetItemTooltip("Relative standard error of each surface cell's mean RGB continuation.\n"
                                           "Refine in 64-path blocks, up to 1024 extra paths per occupied cell.\n"
                                           "Does not change the initial path count or the gather target.");
                 }
+                ImGui::PopItemWidth();
             }
             ImGui::EndDisabled();
-            ImGui::Checkbox("Guided gather", &settings.guidedGather);
-            ImGui::SetItemTooltip("Use the first 64 samples per texel to find bright directions.\n"
-                                  "Nearby texels share the guide. Only subsequent gather rays are redirected.");
-            if (settings.guidedGather)
+
+            constexpr auto tableFlags = ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoSavedSettings;
+            const float toggleWidth = ImGui::GetFrameHeight() + style.ItemInnerSpacing.x +
+                ImGui::CalcTextSize("Adaptive gather").x + 2 * style.CellPadding.x;
+            const int toggles = std::clamp(int(width / toggleWidth), 1, 3);
+            if (ImGui::BeginTable("##GatherOptions", toggles, tableFlags))
             {
-                ImGui::Checkbox("Guide feedback", &settings.guideFeedback);
-                ImGui::SetItemTooltip("Update the guide after 256, 1024 and 4096 samples if more rays remain.\n"
-                                      "Uses existing gather paths. No extra training rays.");
+                ImGui::TableNextColumn();
+                ImGui::Checkbox("Guided gather", &settings.guidedGather);
+                ImGui::SetItemTooltip("Use the first 64 samples per texel to find bright directions.\n"
+                                      "Nearby texels share the guide. Only subsequent gather rays are redirected.");
+                if (settings.guidedGather)
+                {
+                    ImGui::TableNextColumn();
+                    ImGui::Checkbox("Guide feedback", &settings.guideFeedback);
+                    ImGui::SetItemTooltip("Update the guide after 256, 1024 and 4096 samples if more rays remain.\n"
+                                          "Uses existing gather paths. No extra training rays.");
+                }
+                ImGui::TableNextColumn();
+                ImGui::Checkbox("Adaptive gather", &lightmapAdaptiveGather);
+                ImGui::EndTable();
             }
-            ImGui::Checkbox("Adaptive gather", &lightmapAdaptiveGather);
-            ImGui::InputInt(lightmapAdaptiveGather ? "Maximum samples per texel" : "Samples per texel",
-                            &lightmapSamples, 64, 256);
-            lightmapSamples = std::clamp(lightmapSamples, 1, 1 << 20);
-            if (lightmapAdaptiveGather)
+
+            const float cell = width / 3 - 2 * style.CellPadding.x;
+            const bool stacked = cell < sampleWidth;
+            if (!lightmapAdaptiveGather)
             {
+                ImGui::SetNextItemWidth(-ImGui::CalcTextSize("Samples per texel").x - style.ItemInnerSpacing.x);
+                samples("Samples per texel", lightmapSamples, 1 << 20);
+            }
+            else if (ImGui::BeginTable("##GatherSettings", stacked ? 2 : 3, tableFlags | ImGuiTableFlags_BordersInnerV))
+            {
+                const bool compact = cell < ImGui::CalcTextSize("Maximum samples per texel").x;
+                const char* maximum = compact ? "Max samples/texel" : "Maximum samples per texel";
+                const char* minimum = compact ? "Min samples/texel" : "Minimum samples per texel";
+                if (!stacked)
+                {
+                    ImGui::TableSetupColumn(maximum);
+                    ImGui::TableSetupColumn(minimum);
+                    ImGui::TableSetupColumn("Gather target RSE");
+                    ImGui::TableHeadersRow();
+                }
+                auto parameter = [stacked](const char* label)
+                {
+                    ImGui::TableNextColumn();
+                    if (stacked)
+                    {
+                        ImGui::AlignTextToFramePadding();
+                        ImGui::TextUnformatted(label);
+                        ImGui::TableNextColumn();
+                    }
+                    ImGui::SetNextItemWidth(-FLT_MIN);
+                };
+                parameter(maximum);
+                samples("##Maximum", lightmapSamples, 1 << 20);
                 settings.minSamples = std::min(settings.minSamples, uint32_t(lightmapSamples));
-                samples("Minimum samples per texel", settings.minSamples, lightmapSamples);
-                ImGui::SetItemTooltip("Checks start after four complete 64-path blocks.");
-                target("Gather target RSE", settings.targetGatherRSE);
+                parameter(minimum);
+                samples("##Minimum", settings.minSamples, lightmapSamples);
+                ImGui::SetItemTooltip("Minimum samples per texel. Checks start after four complete 64-path blocks.");
+                parameter("Gather target RSE");
+                target("##GatherTargetRSE", settings.targetGatherRSE);
                 ImGui::SetItemTooltip("Relative standard error per texel over complete 64-path blocks.\n"
                                       "L0, L1 and the cosine reference must each pass the relative or absolute test.\n"
                                       "Absolute tolerance %.2g. Excludes cache error.", settings.absoluteError);
+                ImGui::EndTable();
             }
-            ImGui::PopItemWidth();
             ImGui::EndDisabled();
             ImGui::TextDisabled("One atlas for visible rigid GI contributors.");
         }
         ImGui::BeginDisabled(!CanBakeLightmap());
-        if (ImGui::Button("Bake lightmap"))
+        if (ImGui::Button("Bake lightmap", {-FLT_MIN, 0}))
             RequestLightmap();
         ImGui::EndDisabled();
         if (lightmapJob)
         {
-            ImGui::SameLine();
-            if (ImGui::Button("Cancel"))
+            if (ImGui::Button("Cancel", {-FLT_MIN, 0}))
                 CancelLightmap();
             if (lightmapJob)
             {
@@ -271,13 +337,12 @@ namespace Editor
         }
         else if (lightmap)
         {
-            ImGui::SameLine();
+            UI::ButtonRow actions(2);
             ImGui::BeginDisabled(bool(lightmapExport));
-            if (ImGui::Button(lightmapExport ? "Exporting..." : "Export..."))
+            if (actions.Button(lightmapExport ? "Exporting..." : "Export..."))
                 ImGui::OpenPopup("Export lightmap");
             ImGui::EndDisabled();
-            ImGui::SameLine();
-            if (ImGui::Button("Clear result"))
+            if (actions.Button("Clear result"))
                 ClearLightmap();
         }
         else if (!device->GetCapabilities().raytracingInline)

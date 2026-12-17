@@ -948,13 +948,21 @@ namespace Editor
         int samples = int(s.samples), bounces = int(s.bounces);
         if (s.precomputeRadianceTransfer)
         {
+            auto showTooltip = [](int i) {
+                static constexpr const char* tips[] = {
+                    "Choose the first direction of every path uniformly over the sphere.",
+                    "After 64 uniform paths per probe, learn which directions to favor\n"
+                    "from the combined strength of all stored transfer coefficients.",
+                    "After 64 uniform paths per probe, favor directions that contribute\n"
+                    "the most light under two sky gradients and the baked sun positions.",
+                    "Trace 64 extra rays per probe to find nearby static surfaces.\n"
+                    "After 64 uniform paths, weight the Relit guide by how much those\n"
+                    "surfaces use the probe. Fall back to Relit if none do."};
+                ImGui::SetItemTooltip("%s", tips[i]);
+            };
             int guide = int(s.guide);
-            if (UI::ModeButtons("Gather guide", guide, {"Uniform", "Transport", "Relit", "Receiver"}))
+            if (UI::ModeButtons("Gather guide", guide, {"Uniform", "Transport", "Relit", "Receiver"}, showTooltip))
                 s.guide = ProbeGuide(guide);
-            ImGui::SetItemTooltip("Experimental PRT sampling after 64 uniform paths per probe.\n"
-                                  "Transport learns from all stored responses. Relit tests two sky gradients\n"
-                                  "and the available sun positions. Receiver also weights directions by\n"
-                                  "how much nearby surfaces use the probe. All update during gathering.");
         }
         if (ImGui::Checkbox("Adaptive gather", &s.adaptiveGather) && s.adaptiveGather)
             s.maxGatherSamples = std::max(s.samples, s.maxGatherSamples);
@@ -1273,7 +1281,7 @@ namespace Editor
                                        .samples = region.samples,
                                        .targetGatherRSE = region.adaptiveGather ? region.targetGatherRSE : 0.f,
                                        .maxGatherSamples = region.maxGatherSamples,
-                                       .guide = region.precomputeRadianceTransfer ? region.guide : ProbeGuide::Uniform,
+                                       .guide = region.guide,
                                        .trainingSamples = region.trainingSamples,
                                        .adaptiveTraining = region.adaptiveTraining,
                                        .stopAtCacheRSE = region.stopAtCacheRSE,

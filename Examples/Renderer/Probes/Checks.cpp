@@ -920,6 +920,7 @@ namespace ProbeExample
         CHECK(tables.emissiveClusters.count && tables.lightBVH.valid && tables.lightBVH.distantNodes.count);
         ProbeBakeSettings cfg{.grid = {{-.2f, .4f, -.2f}, {.2f, .6f, .2f}, {2, 2, 2}},
                               .samples = 16384,
+                              .guide = ProbeGuide::Uniform,
                               .bounces = 0,
                               .surfaceCache = false};
         String error;
@@ -2268,11 +2269,12 @@ namespace ProbeExample
         // Exclude the only mesh. A white environment must remain unit white even with a bright sun.
         uint32_t mask[] = {0};
         ProbeBakeSettings settings{.grid = a.grid, .samples = 1025, .contributors = mask};
-        CHECK(settings.precomputeRadianceTransfer && settings.surfaceCache && settings.guide == ProbeGuide::Uniform &&
+        CHECK(settings.precomputeRadianceTransfer && settings.surfaceCache && settings.guide == ProbeGuide::Receiver &&
               settings.lightSamplerMode == LightSampler::BVH);
         CHECK(settings.adaptiveTraining && settings.stopAtCacheRSE && settings.requiredConvergence == 99 && !settings.maxCellSamples);
         settings.adaptiveTraining = settings.stopAtCacheRSE = false;
         settings.requiredConvergence = 0;
+        settings.guide = ProbeGuide::Uniform; // Reference for the guided PRT comparisons below.
         settings.precomputeRadianceTransfer = false; // Compare fixed SH against an unoccluded white sky.
         String error;
         ProbeBake job;

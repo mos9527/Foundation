@@ -799,12 +799,15 @@ namespace Editor
                         a.levels = item.at("levels");
                         a.samples = item.at("samples");
                         a.adaptiveGather = item.value("adaptiveGather", false);
-                        auto guide = item.value("gatherGuide", "uniform");
-                        if (guide != "uniform" && guide != "transport" && guide != "relit" && guide != "receiver")
-                            throw std::runtime_error("invalid PRT gather guide");
-                        a.guide = guide == "receiver" ? ProbeGuide::Receiver :
-                            guide == "relit" ? ProbeGuide::Relit :
-                            guide == "transport" ? ProbeGuide::Transport : ProbeGuide::Uniform;
+                        if (item.contains("gatherGuide"))
+                        {
+                            auto const& guide = item.at("gatherGuide");
+                            if (guide == "uniform") a.guide = ProbeGuide::Uniform;
+                            else if (guide == "transport") a.guide = ProbeGuide::Transport;
+                            else if (guide == "relit") a.guide = ProbeGuide::Relit;
+                            else if (guide == "receiver") a.guide = ProbeGuide::Receiver;
+                            else throw std::runtime_error("invalid PRT gather guide");
+                        }
                         a.targetGatherRSE = item.value("targetGatherRSE", a.targetGatherRSE);
                         a.maxGatherSamples = item.value("maxGatherSamples", a.maxGatherSamples);
                         a.trainingSamples = item.value("trainingSamples", 0u);

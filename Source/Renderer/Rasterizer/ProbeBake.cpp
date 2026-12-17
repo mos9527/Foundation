@@ -1005,9 +1005,8 @@ bool ProbeBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& cac
         !std::isfinite(input.absoluteTrainingTolerance) || input.absoluteTrainingTolerance < 0 ||
         (input.adaptive && (input.subdivisionLevels < 1 || input.subdivisionLevels > 2)) || !input.batchSize ||
         input.batchSize > 64 || input.bounces > 16 ||
-        (input.guide != ProbeGuide::Uniform && (!input.precomputeRadianceTransfer ||
-            (input.guide != ProbeGuide::Transport && input.guide != ProbeGuide::Relit &&
-             input.guide != ProbeGuide::Receiver))) ||
+        (input.guide != ProbeGuide::Uniform && input.guide != ProbeGuide::Transport &&
+         input.guide != ProbeGuide::Relit && input.guide != ProbeGuide::Receiver) ||
         (input.lightSamplerMode != LightSampler::BVH && input.lightSamplerMode != LightSampler::Uniform) ||
         (!input.contributors.empty() && input.contributors.size() != count))
     {
@@ -1028,7 +1027,7 @@ bool ProbeBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& cac
     auto& v = s.asset;
     v.grid = input.grid;
     v.paths = input.targetGatherRSE > 0 ? input.maxGatherSamples : input.samples;
-    if (v.paths <= 64) settings.guide = ProbeGuide::Uniform;
+    if (!settings.precomputeRadianceTransfer || v.paths <= 64) settings.guide = ProbeGuide::Uniform;
     s.debug.targetGatherRSE = input.targetGatherRSE;
     v.bounces = input.bounces;
     settings.surfaceCache = input.surfaceCache && input.bounces > 0;
@@ -1191,8 +1190,7 @@ bool ProbeBake::BeginReflection(RHIApplicationHandle<RHIDevice> device, Pipeline
     }
     source = &scene;
     key = scene.GetBakeSourceKey();
-    settings = {};
-    settings.surfaceCache = false;
+    settings = {.guide = ProbeGuide::Uniform, .surfaceCache = false};
     state = ConstructUnique<State>(GLOBAL_ALLOC);
     auto& s = *state;
     s.stage = State::Lighting;
