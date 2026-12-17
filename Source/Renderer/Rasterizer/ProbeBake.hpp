@@ -83,7 +83,7 @@ struct ProbeBakeSettings
     uint32_t batchSize{64}; // Paths per workgroup. Several dispatches can share one submission.
     // One entry per committed instance. Empty selects static mesh geometry.
     Span<const uint32_t> contributors{};
-    bool visibility{}, adaptive{}, adaptiveSampling{}, filter{};
+    bool visibility{}, adaptive{}, adaptiveSampling{};
     bool precomputeRadianceTransfer{
         true}; // Sky relighting and directional sky visibility. Disable for fixed diffuse SH.
     bool surfaceCache{true}; // Bake-only, biased reuse of indirect diffuse transfer at the first surface.

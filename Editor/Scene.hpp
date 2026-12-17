@@ -229,7 +229,7 @@ namespace Editor
         uint32_t initialTrainingSamples{ProbePresets::Balanced.initialTraining}, maxCellSamples{};
         float targetCacheRSE{ProbePresets::Balanced.targetRSE};
         float absoluteTrainingTolerance{ProbePresets::Balanced.absoluteTolerance};
-        bool visibility{true}, adaptiveSampling{ProbePresets::Balanced.adaptiveStaticSampling}, filter{true};
+        bool visibility{true}, adaptiveSampling{ProbePresets::Balanced.adaptiveStaticSampling};
         bool precomputeRadianceTransfer{true}, surfaceCache{true};
         LightSampler lightSamplerMode{LightSampler::BVH};
         float sunHalfArc{};

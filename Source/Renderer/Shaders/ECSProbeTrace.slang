@@ -5,17 +5,12 @@ import ITransmission;
 
 // Matches Batch::Mode in ProbeBake.cpp.
 static const uint ProbeGeometryMode = 1;
-static const uint ProbeTrainMode = 2;
-static const uint ProbeGatherMode = 3;
 static const uint ProbeSnapshotMode = 4;
 static const uint ProbeMeasureMode = 5;
-static const uint ProbeRefineMode = 6;
-static const uint ProbeSurveyMode = 7;
 static const uint ProbePlacementMode = 8;
 static const uint ProbeReflectionMode = 9;
 static const uint ProbeCellsMode = 10;
 static const uint ProbePilotMode = 11;
-#include "ProbeSurface.h"
 
 struct ProbeBatch
 {
@@ -43,18 +38,13 @@ RWStructuredBuffer<uint> gatherQueue;
 
 #include "IBakeLighting.h"
 
-// Offline spatial hash. A cell represents incident diffuse lighting after
-// the first surface's local light sample, before its albedo. All probes train
-// the same table, then a separate gather reads it without concurrent writes.
-RWStructuredBuffer<uint> surfaceCache;
 uint ColumnCount() { return batch.sun ? 10 : (batch.prt ? 5 : 1); }
 
 // Adaptive training needs the moment even without editor diagnostics.
 uint StatsCount() { return max(batch.debug, uint(batch.origins != 0)) + 2 * batch.perProbe; }
-uint CacheStride() { return 2 + 3 * ColumnCount() + StatsCount() + 4 * batch.origins; }
-uint MomentIndex(uint addr) { return addr + 2 + 3 * ColumnCount(); }
 
-uint OriginIndex(uint addr, uint index) { return MomentIndex(addr) + StatsCount() + 4 * index; }
+bool BakePRT() { return batch.prt != 0; }
+#include "IBakeSurfaceCache.h"
 
 float RelativeError(uint addr, float energy)
 {
@@ -64,134 +54,6 @@ float RelativeError(uint addr, float energy)
         moment += asfloat(surfaceCache[MomentIndex(addr)+1]) + asfloat(surfaceCache[MomentIndex(addr)+2]);
     if (n < 2 || energy <= 0 || !isfinite(moment) || !isfinite(energy)) return -1;
     return sqrt(max(0, n * moment / energy - 1) / (n - 1));
-}
-
-uint FindSurface(float3 p, float3 n, uint instance)
-{
-    uint2 key = ProbeSurfaceKey(p, n, instance, batch.invCellSize);
-    uint bucket = key.x, tag = key.y;
-    for (uint i = 0; i < 8; ++i)
-    {
-        uint addr = ((bucket + i) & (batch.cacheSlots - 1)) * CacheStride();
-        uint old;
-        if (batch.mode == ProbeTrainMode)
-        {
-            InterlockedCompareExchange(surfaceCache[addr], 0u, tag, old);
-            if (!old || old == tag) return addr;
-        }
-        else
-        {
-            old = surfaceCache[addr];
-            if (!old) break;
-            if (old == tag)
-            {
-                // Five sun directions divide the training budget.
-                // The pilot must also discover cells too sparse for final gathering.
-                if (batch.mode == ProbeSurveyMode || surfaceCache[addr+1] >= (batch.sun ? 160u : 32u)) return addr;
-                break;
-            }
-        }
-    }
-    return ~0u;
-}
-
-void AccumulateValue(uint addr, float value)
-{
-    // The L1 sky basis is signed. Use FP32 CAS so HDR values do not require
-    // a scene-specific fixed-point scale or native float atomics.
-    if (value == 0) return;
-    uint expected = 0;
-    for (;;)
-    {
-        uint old;
-        InterlockedCompareExchange(surfaceCache[addr], expected, asuint(asfloat(expected) + value), old);
-        if (old == expected) break;
-        expected = old;
-    }
-}
-
-float3 TraceDiffusePath(float3 origin, float3 d, inout PCG rng, float3 sunDir, float3 initialNormal,
-    out float4 escape, out float3 throughput, out float3 solar, out uint entry, out float3 modulation)
-{
-    entry = ~0u;
-    modulation = 0;
-    escape = 0;
-    throughput = solar = 0;
-    float3 beta = 1, L = 0;
-    // Refinement resumes just after the first diffuse scatter. Keep its
-    // cosine PDF for emitter MIS and the original remaining bounce budget.
-    bool refining = batch.mode == ProbeRefineMode;
-    float prevPdf = refining ? saturate(dot(initialNormal, d)) / Pi : 0;
-    float3 prevNormal = initialNormal;
-    for (uint bounce = refining ? 1u : 0u; bounce <= batch.bounces; ++bounce)
-    {
-        HitPayload hit;
-        if (!ProbeTraceRay(origin, d, INF, rng, hit))
-        {
-            if (batch.prt)
-            {
-                escape = float4(d, bounce ? 2.0 : 1.0);
-                throughput = beta;
-            }
-            else L += beta * ProbeSky(d);
-            break;
-        }
-        GSInstance inst = LoadSceneInstance(hit.instance);
-        HitState h = GetHitState(inst.resourceOffset, hit.primitive, hit.bary, inst, origin, d, hit.hitT);
-        GSMaterial m = LoadMaterial(inst.materialIndex);
-        float3 n = dot(h.geometryNormal, d) > 0 ? -h.geometryNormal : h.geometryNormal;
-        bool training = batch.mode == ProbeTrainMode && bounce == 0;
-        if (batch.mode != ProbeSurveyMode && !training && any(m.emissiveFactor > 0))
-            L += beta * EvaluateClusterEmission(hit.instance, h.uv, float3(0, 0, -dot(h.geometryNormal, d)))
-                * EmissionWeight(inst, hit, LightSampleContext(origin, prevNormal), d, prevPdf);
-        if (bounce == batch.bounces) break;
-        beta *= ProbeDiffuseAlbedo(m, h.uv);
-        if (!any(beta > 0)) break;
-        if (batch.mode == ProbeSurveyMode)
-        {
-            entry = FindSurface(h.position, n, hit.instance);
-            modulation = beta;
-            break;
-        }
-        origin = OffsetRay(h.position, n);
-        if (!training) L += beta * ProbeDirect(origin, n, rng);
-        if (!training && batch.sun)
-        {
-            HitPayload blocker;
-            float cosine = saturate(dot(n, sunDir));
-            if (cosine > 0 && !ProbeTraceRay(origin, sunDir, INF, rng, blocker))
-                solar += beta * (cosine / Pi);
-        }
-        if (bounce == 0 && (training || batch.mode == ProbeGatherMode))
-        {
-            entry = FindSurface(h.position, n, hit.instance);
-            if (training)
-            {
-                if (entry == ~0u) break;
-                // Each of the first hits owns a distinct record. Only later
-                // dispatches read these offset origins and geometric normals.
-                uint sampleIndex;
-                InterlockedAdd(surfaceCache[entry+1], 1u, sampleIndex);
-                if (sampleIndex < batch.origins)
-                {
-                    uint a = OriginIndex(entry, sampleIndex);
-                    [unroll] for (uint c = 0; c < 3; ++c) surfaceCache[a+c] = asuint(origin[c]);
-                    uint2 oct = uint2(round(saturate(packUnitOctahedralSnorm(n) * .5 + .5) * 65535));
-                    surfaceCache[a+3] = oct.x | (oct.y << 16);
-                }
-                beta = 1; // Demodulate the first surface only.
-            }
-            else if (entry != ~0u)
-            {
-                modulation = beta / float(surfaceCache[entry+1]);
-                break;
-            }
-        }
-        d = quatRotateToZ(n).conjugate().rotate(SampleCosineHemisphere(rng.sample2D()));
-        prevNormal = n;
-        prevPdf = saturate(dot(n, d)) / Pi;
-    }
-    return L;
 }
 
 // Measure nearby emission at a receiving surface. The cosine sample also works
@@ -380,7 +242,7 @@ float4 GatherStatistics(uint base, uint columns, uint samples)
     }
     probeAccum[base] = mean;
     probeAccum[base+1] = m2;
-    float rse = -1, noise = 0;
+    float rse = -1;
     float divisor = float(blocks * (blocks - 1));
     if (blocks > 1)
     {
@@ -389,12 +251,11 @@ float4 GatherStatistics(uint base, uint columns, uint samples)
             float error = sqrt(mean.w / (m2.w * divisor));
             if (isfinite(error)) rse = error;
         }
-        noise = length(sqrt(max(m2.xyz, 0) / divisor)) / (length(mean.xyz) + .001f);
     }
     float3 tolerance = .025f * abs(mean.xyz) + .001f;
     bool converged = batch.legacyStop && all(m2.xyz <= tolerance * tolerance * divisor);
     bool target = batch.targetRSE > 0 && samples >= batch.minSamples && rse >= 0 && rse <= batch.targetRSE;
-    return float4(rse, noise, whole && blocks >= 16 && (converged || target) ? 1 : 0, 0);
+    return float4(rse, 0, whole && blocks >= 16 && (converged || target) ? 1 : 0, 0);
 }
 
 [shader("compute")]
@@ -567,10 +428,7 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         float3 origin = task.position, initialNormal = 0;
         if (refining)
         {
-            uint a = OriginIndex(id * CacheStride(), index % task.origins);
-            origin = asfloat(uint3(surfaceCache[a], surfaceCache[a+1], surfaceCache[a+2]));
-            uint oct = surfaceCache[a+3];
-            initialNormal = unpackUnitOctahedralSnorm(float2(oct & 65535u, oct >> 16) * (2.0 / 65535.0) - 1);
+            LoadSurfaceOrigin(id * CacheStride(), index % task.origins, origin, initialNormal);
             d = quatRotateToZ(initialNormal).conjugate().rotate(SampleCosineHemisphere(rng.sample2D()));
         }
         float3 fixedLight = TraceDiffusePath(origin, d, rng, sunDir, initialNormal, escape, throughput, solar, entry, modulation);

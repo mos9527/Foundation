@@ -2,7 +2,6 @@
 #include <Core/Hash.hpp>
 #include <Math/Quantize.hpp>
 #include <RenderCore/ImmediateContext.hpp>
-#include <Renderer/Rasterizer/LightmapBake.hpp>
 #include <atomic>
 #include <Asset/Importer/Mesh.hpp>
 #include <bc7decomp.h>
@@ -69,6 +68,7 @@ namespace Editor
         JobHandle worker;
         UniquePtr<GPUScene> scene;
         LightmapBake bake;
+        LightmapBakeSettings settings;
         LightmapPreview preview;
         UniquePtr<ImmediateUpload> upload;
         size_t uploadValue{};
@@ -140,6 +140,13 @@ namespace Editor
         map.size = lightmapSize;
         map.samples = lightmapSamples;
         map.bounces = lightmapBounces;
+        lightmapJob->settings = lightmapSettings;
+        auto& settings = lightmapJob->settings;
+        if (!lightmapAdaptiveTraining)
+            settings.targetCacheRSE = 0;
+        if (!lightmapAdaptiveGather)
+            settings.targetGatherRSE = 0;
+        settings.minSamples = std::min(settings.minSamples, map.samples);
         completedTask = nullptr;
         completedPaths = 0;
         jobTimer.Start();
@@ -171,7 +178,7 @@ namespace Editor
             ImGui::End();
             return;
         }
-        if (!lightmap || ImGui::CollapsingHeader("Bake settings"))
+        if ((!lightmap && !lightmapJob) || ImGui::CollapsingHeader("Bake settings"))
         {
             ImGui::BeginDisabled(bool(lightmapJob));
             ImGui::SetNextItemWidth(UI::Pixels(144));
@@ -182,11 +189,56 @@ namespace Editor
                         lightmapSize = n;
                 ImGui::EndCombo();
             }
-            ImGui::SetNextItemWidth(UI::Pixels(144));
-            ImGui::InputInt("Samples per texel", &lightmapSamples, 64, 256);
-            lightmapSamples = std::clamp(lightmapSamples, 1, 1 << 20);
-            ImGui::SetNextItemWidth(UI::Pixels(144));
+            auto& settings = lightmapSettings;
+            ImGui::PushItemWidth(UI::Pixels(144));
             ImGui::SliderInt("Bounces", &lightmapBounces, 0, 16);
+            auto samples = [](const char* label, uint32_t& value, int limit)
+            {
+                int n = int(value);
+                if (ImGui::InputInt(label, &n, 64, 256))
+                    value = uint32_t(std::clamp(n, 1, limit));
+            };
+            auto target = [](const char* label, float& value)
+            {
+                float percent = value * 100;
+                if (ImGui::DragFloat(label, &percent, .1f, .01f, 100.f, "%.2f%%", ImGuiSliderFlags_AlwaysClamp))
+                    value = percent / 100;
+            };
+            ImGui::BeginDisabled(!lightmapBounces);
+            ImGui::Checkbox("Diffuse surface cache", &settings.surfaceCache);
+            ImGui::SetItemTooltip(
+                "Share indirect diffuse paths across receivers. Coarse cells can blur or leak lighting.");
+            if (settings.surfaceCache)
+            {
+                samples("Training paths per texel", settings.trainingSamples, 1 << 20);
+                ImGui::DragFloat("Cache cell size", &settings.cellSize, .001f, 0.f, 10000.f,
+                                 settings.cellSize == 0 ? "Auto" : "%.4f", ImGuiSliderFlags_AlwaysClamp);
+                ImGui::SetItemTooltip("World units. Set to zero to fit the grid to the receiver bounds.");
+                ImGui::Checkbox("Adaptive training", &lightmapAdaptiveTraining);
+                if (lightmapAdaptiveTraining)
+                {
+                    target("Cache target RSE", settings.targetCacheRSE);
+                    ImGui::SetItemTooltip("Relative standard error of each surface cell's mean RGB continuation.\n"
+                                          "Refine in 64-path blocks, up to 1024 extra paths per occupied cell.\n"
+                                          "Does not change the initial path count or the gather target.");
+                }
+            }
+            ImGui::EndDisabled();
+            ImGui::Checkbox("Adaptive gather", &lightmapAdaptiveGather);
+            ImGui::InputInt(lightmapAdaptiveGather ? "Maximum samples per texel" : "Samples per texel",
+                            &lightmapSamples, 64, 256);
+            lightmapSamples = std::clamp(lightmapSamples, 1, 1 << 20);
+            if (lightmapAdaptiveGather)
+            {
+                settings.minSamples = std::min(settings.minSamples, uint32_t(lightmapSamples));
+                samples("Minimum samples per texel", settings.minSamples, lightmapSamples);
+                ImGui::SetItemTooltip("Checks start after four complete 64-path blocks.");
+                target("Gather target RSE", settings.targetGatherRSE);
+                ImGui::SetItemTooltip("Relative standard error per texel over complete 64-path blocks.\n"
+                                      "L0, L1 and the cosine reference must each pass the relative or absolute test.\n"
+                                      "Absolute tolerance %.2g. Excludes cache error.", settings.absoluteError);
+            }
+            ImGui::PopItemWidth();
             ImGui::EndDisabled();
             ImGui::TextDisabled("One atlas for visible rigid GI contributors.");
         }
@@ -200,7 +252,13 @@ namespace Editor
             if (ImGui::Button("Cancel"))
                 CancelLightmap();
             if (lightmapJob)
-                UI::TimedProgressBar(LightmapProgress(), ImGui::GetContentRegionAvail().x, ImGui::GetFrameHeight());
+            {
+                auto p = LightmapProgress();
+                auto width = ImGui::GetContentRegionAvail().x;
+                UI::TimedProgressBar(p, width, ImGui::GetFrameHeight());
+                if (p.lightmap)
+                    UI::DrawLightmapProgress(*p.lightmap, width);
+            }
         }
         else if (lightmap)
         {
@@ -239,9 +297,29 @@ namespace Editor
         if (lightmap)
         {
             auto& m = *lightmap;
-            ImGui::Text("%u x %u    %u spp    %u bounces", m.size, m.size, m.samples, m.bounces);
+            auto& debug = m.atlas->data->debug;
+            auto& stats = debug.stats;
+            if (lightmapJob)
+                ImGui::SeparatorText("Previous bake");
+            ImGui::Text("%u x %u    %.1f spp    %u bounces", m.size, m.size, double(stats.gatherPaths) / m.coverage,
+                        m.bounces);
+            if (stats.adaptive)
+                ImGui::Text("%u converged    %zu capped at %u", stats.converged, m.coverage - stats.converged,
+                            m.samples);
+            if (stats.trainingPaths)
+            {
+                ImGui::Text("Surface cache    %.1f%% reuse", 100. * stats.reusedPaths / stats.gatherPaths);
+                ImGui::SetItemTooltip("%llu initial paths, %llu extra paths across %u cells",
+                                      (unsigned long long)stats.trainingPaths,
+                                      (unsigned long long)stats.refinementPaths, stats.refinedCells);
+            }
             ImGui::Text("%zu receivers    %.1f%% coverage    %.2f s", m.receivers,
                         100. * lightmap->coverage / (m.size * m.size), lightmap->seconds);
+            if (!lightmapJob)
+            {
+                bool details = ImGui::CollapsingHeader("Bake diagnostics");
+                UI::DrawLightmapProgress(debug, ImGui::GetContentRegionAvail().x, details);
+            }
             DrawLightmapInspector(*this, LightmapData());
         }
         else
@@ -548,14 +626,17 @@ namespace Editor
             p.stage = "Uploading lightmap geometry";
             break;
         case LightmapJob::Tracing:
+            p.lightmap = &job.work->result.debug;
             p.fraction = job.bake.Progress();
-            p.stage = p.fraction < 0 ? "Preparing pipeline" : "Tracing";
+            p.stage = job.bake.Stage();
             p.setupSeconds = job.setupSeconds;
             break;
         case LightmapJob::Resolving:
+            p.lightmap = &job.work->result.debug;
             p.stage = "Resolving atlas";
             break;
         case LightmapJob::Publishing:
+            p.lightmap = &job.preview.atlas->data->debug;
             p.stage = "Uploading lightmap atlas";
             break;
         }
@@ -671,7 +752,8 @@ namespace Editor
             job.scene = scene->CreateBakeScene(false);
             if (!job.scene || job.scene->GetInstanceCount() != work.source.instances.size())
                 return fail("Scene changed before lightmap tracing.");
-            if (!job.bake.Begin(device, *pipelineCache, jobs.get(), *job.scene, work.surfaces, work.result.map, work.error))
+            if (!job.bake.Begin(device, *pipelineCache, jobs.get(), *job.scene, work.surfaces, work.result.map,
+                                work.error, job.settings, &work.result.debug))
                 return fail(work.error);
             job.step = LightmapJob::Tracing;
         }
@@ -700,8 +782,24 @@ namespace Editor
         result->stamp = job.stamp;
         jobTimer.Pause();
         result->seconds = jobTimer.Elapsed();
-        LOG(Editor, LogInfo, "Baked lightmap {}x{}, {} receivers, {} texels, {} spp in {:.3f} s", result->size,
-            result->size, result->receivers, result->coverage, result->samples, result->seconds);
+        auto& debug = result->atlas->data->debug;
+        auto& stats = debug.stats;
+        LOG(Editor, LogInfo, "Baked lightmap {}x{}, {} receivers, {} texels, {:.1f} spp in {:.3f} s", result->size,
+            result->size, result->receivers, result->coverage, double(stats.gatherPaths) / result->coverage,
+            result->seconds);
+        LOG(Editor, LogInfo, "Lightmap stages: train {:.3f} s, refine {:.3f} s, gather {:.3f} s",
+            debug.trainSeconds, debug.refineSeconds, debug.gatherSeconds);
+        if (debug.cacheTarget)
+            LOG(Editor, LogInfo, "Lightmap cells: {:.2f}% RSE, {} occupied, {} met, {} black, {} above target, {} at max",
+                100 * debug.cacheTarget, stats.occupiedCells, stats.cacheConverged, stats.blackCells,
+                stats.CacheLimited(), debug.extraBlocks.back());
+        if (stats.trainingPaths)
+            LOG(Editor, LogInfo, "Lightmap cache: {} initial, {} refinement, {} reused paths ({:.2f}%)",
+                stats.trainingPaths, stats.refinementPaths, stats.reusedPaths,
+                100. * stats.reusedPaths / stats.gatherPaths);
+        if (stats.adaptive)
+            LOG(Editor, LogInfo, "Lightmap gather: {} converged, {} capped at {} spp, {} paths", stats.converged,
+                result->coverage - stats.converged, result->samples, stats.gatherPaths);
         lightmapInspector.reset();
         lightmap = std::move(result);
         completedTask = "Lightmap";

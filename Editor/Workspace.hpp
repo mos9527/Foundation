@@ -13,6 +13,7 @@
 #include "ScriptPackage.hpp"
 #include "View.hpp"
 #include <Renderer/Rasterizer/ProbeBake.hpp>
+#include <Renderer/Rasterizer/LightmapBake.hpp>
 namespace Editor
 {
     enum FileEvent
@@ -279,7 +280,9 @@ namespace Editor
         SharedPtr<const struct LightmapResult> LightmapData() const;
         void AdvanceLightmapExport();
         bool showLightmapper{}, lightmapOnly{}, focusBakeSettings{};
-        int lightmapSize{1024}, lightmapSamples{4096}, lightmapBounces{3};
+        int lightmapSize{1024}, lightmapSamples{8192}, lightmapBounces{3};
+        LightmapBakeSettings lightmapSettings{.surfaceCache = true, .minSamples = 4096, .targetGatherRSE = .01f};
+        bool lightmapAdaptiveTraining{true}, lightmapAdaptiveGather{true};
         float lightmapEV{};
         String lightmapStatus;
         bool BakeModeLocked() const;

@@ -3,6 +3,7 @@
 #include <SDL3/SDL_timer.h>
 
 struct FProbeDebug;
+struct LightmapBakeDebug;
 
 namespace Editor::UI
 {
@@ -47,6 +48,7 @@ namespace Editor::UI
         std::span<const uint32_t> convergedPerTile{};
         uint32_t probesPerTile{};
 
+        const LightmapBakeDebug* lightmap{};
         double setupSeconds{}; // Exclude preparation from the throughput estimate.
 
         void SetProbeStats(const FProbeDebug& debug);
@@ -57,5 +59,6 @@ namespace Editor::UI
         Foundation::Core::String Caption() const;
     };
 
+    void DrawLightmapProgress(const LightmapBakeDebug& debug, float width, bool details = true);
     void TimedProgressBar(Progress progress, float width, float height, const char* detail = nullptr);
 } // namespace Editor::UI

@@ -38,7 +38,6 @@ String Rooms::PrepareProbes(ExampleVulkanContext& ctx, argh::parser const& args,
         settings.surfaceCache = !args["no-surface-cache"];
         settings.lightSamplerMode = args["uniform-lights"] ? LightSampler::Uniform : LightSampler::BVH;
         settings.sunHalfArc = settings.precomputeRadianceTransfer && sun ? 60.f : 0.f;
-        settings.filter = settings.visibility && !args["no-filter"];
         settings.adaptiveSampling = !args["fixed"];
         args("samples", 4096) >> settings.samples;
         args("target-gather-rse", 0.f) >> settings.targetGatherRSE;

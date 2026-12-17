@@ -1,5 +1,6 @@
 #pragma once
 #include <Asset/LightmapExport.hpp>
+#include <Renderer/Rasterizer/LightmapBake.hpp>
 
 namespace Editor
 {
@@ -13,6 +14,7 @@ namespace Editor
         Asset::FImportedScene snapshot;
         Vector<SharedPtr<const Asset::Mesh>> meshes{GLOBAL_ALLOC};
         FLightmap map;
+        LightmapBakeDebug debug;
         Vector<uint32_t> charts{GLOBAL_ALLOC};
         Vector<float4> unlit{GLOBAL_ALLOC};
 

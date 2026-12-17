@@ -957,7 +957,6 @@ namespace Editor
         bounces = v.bounces;
         levels = (v.bakeOptions & 8) ? 2 : (v.bakeOptions & 1) ? 1 : 0;
         adaptiveSampling = (v.bakeOptions & 2) != 0;
-        filter = (v.bakeOptions & 4) != 0;
         surfaceCache = (v.bakeOptions & 16) != 0;
         lightSamplerMode = (v.bakeOptions & 32) ? LightSampler::BVH : LightSampler::Uniform;
         maxProbes = v.bakeOptions >> 8;

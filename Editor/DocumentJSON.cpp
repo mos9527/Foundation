@@ -598,7 +598,6 @@ namespace Editor
                              {"maxProbes", region.maxProbes},
                              {"visibility", region.visibility},
                              {"adaptiveSampling", region.adaptiveSampling},
-                             {"filter", region.filter},
                              {"precomputeRadianceTransfer", region.precomputeRadianceTransfer},
                              {"surfaceCache", region.surfaceCache},
                              {"lightSampler", region.lightSamplerMode == LightSampler::BVH ? "bvh" : "uniform"},
@@ -812,7 +811,6 @@ namespace Editor
                         a.maxProbes = item.at("maxProbes");
                         a.visibility = item.at("visibility");
                         a.adaptiveSampling = item.at("adaptiveSampling");
-                        a.filter = item.at("filter");
                         a.surfaceCache = item.value("surfaceCache", a.surfaceCache);
                         auto sampler = item.value("lightSampler", "bvh");
                         if (sampler != "bvh" && sampler != "uniform")

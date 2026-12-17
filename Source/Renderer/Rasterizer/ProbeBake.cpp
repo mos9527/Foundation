@@ -10,13 +10,8 @@ namespace
         float range{}; // Zero marks an invalid location. Moments are normalized by range.
         uint32_t moments[64]{}; // 8x8 octahedral, two UNORM16 moments per texel.
     };
-    constexpr uint32_t kDispatches = 8; // Bound the work per submission.
+    constexpr uint32_t kDispatches = kBakeDispatches;
     constexpr uint32_t kInFlight = 2;
-    // Each indirect command holds {live count, 1, 1}. Two lists alternate
-    // between dispatches. An even submission always leaves the first list live.
-    static_assert(kDispatches % 2 == 0);
-    using GatherCommands = Array<uint3, kDispatches>;
-    static_assert(sizeof(GatherCommands) == 12 * kDispatches);
 
     struct Batch
     {
@@ -126,7 +121,7 @@ struct ProbeBake::State
         Done
     } stage{Base};
     FProbeVolume asset;
-    Vector<FProbeVisibility> visibility{GLOBAL_ALLOC}; // Bake scratch, through the offline filter.
+    Vector<FProbeVisibility> visibility{GLOBAL_ALLOC}; // Bake scratch for classification and relocation.
     FTexture reflection{GLOBAL_ALLOC};
     Batch batch, beforePilot;
     struct Dispatch
@@ -179,7 +174,6 @@ struct ProbeBake::State
     float range{}, clearance{};
     Vector<float3> positions{GLOBAL_ALLOC};
     Vector<uint32_t> work{GLOBAL_ALLOC}, moved{GLOBAL_ALLOC};
-    Vector<float> noise{GLOBAL_ALLOC};
 
     float3 WorldPosition(float3 lattice) const
     {
@@ -416,7 +410,7 @@ struct ProbeBake::State
             Batch params = batch;
             params.taskBase = offset;
             params.batchSize = std::min(settings.batchSize, batch.totalSamples - batch.firstSample);
-            if (settings.adaptiveSampling || settings.filter)
+            if (settings.adaptiveSampling)
                 params.batchSize = std::min(params.batchSize, 64u - params.firstSample % 64);
             uint32_t n = 0;
             if (batch.mode == Batch::Refine)
@@ -492,7 +486,7 @@ struct ProbeBake::State
                 params.minSamples = settings.samples;
                 params.targetRSE = settings.targetGatherRSE;
                 params.legacyStop = settings.adaptiveSampling;
-                if (params.debug || params.targetRSE > 0 || params.legacyStop || settings.filter)
+                if (params.debug || params.targetRSE > 0 || params.legacyStop)
                     params.batchSize = std::min(params.batchSize, 64u - params.firstSample % 64);
                 if (params.targetRSE > 0 || params.legacyStop)
                 {
@@ -558,7 +552,6 @@ struct ProbeBake::State
                 uint32_t(std::count_if(visibility.begin(), visibility.end(), [](const auto& probe) { return probe.range > 0; }));
         batch.halfArc = asset.sunHalfArc;
         asset.probes.resize(positions.size());
-        noise.resize(positions.size());
         if (batch.debug)
         {
             debug.probes.resize(positions.size());
@@ -892,7 +885,6 @@ struct ProbeBake::State
         float4 metrics = src[columns * 9], result = src[columns * 9 + 1];
         float scale = 4 * pi<float>() / metrics.w;
         cacheHits += uint32_t(metrics.x);
-        noise[id] = result.y;
         if (debug.targetGatherRSE > 0)
         {
             if (result.z > 0)
@@ -924,64 +916,6 @@ struct ProbeBake::State
                 for (int c = 0; c < 3; c++)
                     dst[3 * k + c] = packHalf1x16(v[c]);
             }
-        }
-    }
-
-    void Filter()
-    {
-        // A symmetric one-ring pass. Never borrow across a blocked edge or a large DC jump.
-        auto src = asset.probes;
-        const uint32_t scale = asset.children.empty() ? 3u : 9u;
-        const uint3 fine = (asset.grid.counts - 1u) * scale + 1u;
-        Vector<uint3> lattice(positions.size(), GLOBAL_ALLOC);
-        HashMap<uint32_t, uint32_t> lookup(GLOBAL_ALLOC);
-        const mat3 worldToGrid = inverse(asset.grid.axes);
-        for (uint32_t i = 0; i < positions.size(); i++)
-        {
-            auto& v = visibility[i];
-            auto local = worldToGrid * (positions[i] - v.offset);
-            lattice[i] = uint3(round((local - asset.grid.lower) / step * float(scale)));
-            lookup.emplace(Index(lattice[i], fine), i);
-        }
-        for (uint32_t i = 0; i < positions.size(); i++)
-        {
-            if (!visibility[i].range || noise[i] < .005f)
-                continue;
-            float sum[27]{}, weight = 1;
-            for (int c = 0; c < 27; c++)
-                sum[c] = unpackHalf1x16(src[i].rgb[c]);
-            for (int axis = 0; axis < 3; axis++)
-                for (int dir : {-1, 1})
-                {
-                    auto q = int3(lattice[i]);
-                    for (uint32_t d = 1; d <= scale; d++)
-                    {
-                        q[axis] += dir;
-                        if (q[axis] < 0 || q[axis] >= int(fine[axis]))
-                            break;
-                        auto it = lookup.find(Index(uint3(q), fine));
-                        if (it == lookup.end())
-                            continue;
-                        uint32_t j = it->second;
-                        auto ray = positions[j] - positions[i];
-                        if (!visibility[j].range ||
-                            std::min(Distance(visibility[i], ray), Distance(visibility[j], -ray)) <
-                                length(ray) * .95f)
-                            break;
-                        float3 a(sum[0], sum[1], sum[2]), b;
-                        for (int k = 0; k < 3; k++)
-                            b[k] = unpackHalf1x16(src[j].rgb[k]);
-                        a /= weight;
-                        float diff = length(a - b) / (.01f + length(a) + length(b));
-                        float w = .45f * std::min(1.f, noise[i] * 30) * std::exp(-diff * diff * 100.f);
-                        for (int k = 0; k < 27; k++)
-                            sum[k] += w * unpackHalf1x16(src[j].rgb[k]);
-                        weight += w;
-                        break;
-                    }
-                }
-            for (int k = 0; k < 27; k++)
-                asset.probes[i].rgb[k] = packHalf1x16(sum[k] / weight);
         }
     }
 };
@@ -1028,8 +962,6 @@ bool ProbeBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& cac
     // controller observes every transfer column, including sky visibility.
     if (settings.precomputeRadianceTransfer || settings.targetGatherRSE > 0)
         settings.adaptiveSampling = false;
-    if (settings.precomputeRadianceTransfer)
-        settings.filter = false;
     source = &scene;
     key = scene.GetBakeSourceKey();
     state = ConstructUnique<State>(GLOBAL_ALLOC);
@@ -1057,7 +989,7 @@ bool ProbeBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& cac
     }
     bool lightBVH = input.lightSamplerMode == LightSampler::BVH;
     v.bakeOptions = (lightBVH ? 32u : 0u) | (settings.surfaceCache ? 16u : 0u) | (input.adaptive ? 1u : 0u) |
-        (settings.adaptiveSampling ? 2u : 0u) | (settings.filter ? 4u : 0u) |
+        (settings.adaptiveSampling ? 2u : 0u) |
         (input.adaptive && input.subdivisionLevels == 2 ? 8u : 0u) | (std::min(input.maxProbes, 1u << 20) << 8);
     uint32_t base = v.grid.Size();
     s.budget = input.adaptive ? std::min(1u << 20, input.maxProbes ? input.maxProbes : base * 4) : base;
@@ -1288,26 +1220,8 @@ void ProbeBake::BuildGraph(RHIApplicationHandle<RHIDevice> device, PipelineCache
                                     RHIBufferDesc{.usage = RHIBufferUsageBits::StorageBuffer,
                                                   .size = capacity * (10 * s.columns + 3) * sizeof(float4)});
     const bool adaptiveGather = settings.adaptiveSampling || settings.targetGatherRSE > 0;
-    auto queue = r->CreatePersistentResource(
-        "Probe gather queue",
-        RHIBufferDesc{.usage = RHIBufferUsageBits::StorageBuffer | RHIBufferUsageBits::IndirectBuffer |
-                          RHIBufferUsageBits::TransferDestination | RHIBufferUsageBits::TransferSource,
-                      .size = sizeof(GatherCommands) + (adaptiveGather ? 2 * capacity * sizeof(uint32_t) : 0)});
-    if (adaptiveGather)
-    {
-        // Clear only the argument header. The first list may still be in use.
-        r->CreatePass(
-            "Reset probe counts", RHIDeviceQueueType::Graphics, 0,
-            [=](PassHandle pass, Renderer* r) { r->BindBufferCopyDst(pass, queue); },
-            [=, this](PassHandle, Renderer* r, RHICommandList* cmd)
-            {
-                if (state->stage != State::Lighting)
-                    return;
-                GatherCommands commands;
-                commands.fill(uint3(0, 1, 1));
-                cmd->UpdateBuffer(r->DerefResource(queue).Get<RHIBuffer*>(), 0, AsBytes(AsSpan(commands)));
-            });
-    }
+    auto gathering = [this] { return state->stage == State::Lighting; };
+    auto queue = CreateBakeQueue(r, adaptiveGather ? capacity : 0u, gathering);
     // Per-probe stopping reads each cell's RGB variance and signed mean columns
     // after a complete round. The pilot reuses the same buffer for its 64 hits.
     uint32_t measureStride = s.batch.perProbe ? 2 + s.columns : 1;
@@ -1326,20 +1240,7 @@ void ProbeBake::BuildGraph(RHIApplicationHandle<RHIDevice> device, PipelineCache
     // Tag, count, signed RGB sums, optional moment/hits and four float4 hit records.
     uint32_t cacheStride = 2 + 3 * s.columns + std::max(s.batch.debug, uint32_t(s.batch.origins != 0)) +
         4 * s.batch.origins + 2 * s.batch.perProbe;
-    auto surfaceCache = r->CreatePersistentResource(
-        "Probe surface transfer",
-        RHIBufferDesc{.usage = RHIBufferUsageBits::StorageBuffer | RHIBufferUsageBits::TransferDestination,
-                      .size = size_t(std::max(1u, s.batch.cacheSlots)) * cacheStride * sizeof(uint32_t)});
-    if (settings.surfaceCache)
-        r->CreatePass(
-            "Clear probe surface transfer", RHIDeviceQueueType::Graphics, 0,
-            [=](PassHandle pass, Renderer* r) { r->BindBufferCopyDst(pass, surfaceCache); },
-            [=, initialized = false](PassHandle, Renderer* r, RHICommandList* cmd) mutable
-            {
-                if (!initialized)
-                    cmd->FillBuffer(r->DerefResource(surfaceCache).Get<RHIBuffer*>(), 0u);
-                initialized = true;
-            });
+    auto surfaceCache = CreateBakeSurfaceCache(r, s.batch.cacheSlots, cacheStride);
     auto sampler = r->CreateSampler(MakeTextureSamplerDesc(RendererConfig{}));
     using Address = RHIDeviceSampler::SamplerDesc::AddressMode;
     auto lut = r->CreateSampler({.addressMode = {Address::ClampToEdge, Address::ClampToEdge, Address::ClampToEdge}});
@@ -1407,29 +1308,7 @@ void ProbeBake::BuildGraph(RHIApplicationHandle<RHIDevice> device, PipelineCache
             }
         });
     if (adaptiveGather)
-    {
-        s.commandReadback = r->CreateResource("Probe live counts",
-                                              RHIBufferDesc{.resource = {.heap = RHIDeviceHeapType::Readback,
-                                                                         .hostAccess = RHIResourceHostAccess::ReadWrite,
-                                                                         .coherent = true},
-                                                            .usage = RHIBufferUsageBits::TransferDestination,
-                                                            .size = sizeof(GatherCommands)});
-        r->CreatePass(
-            "Read probe counts", RHIDeviceQueueType::Graphics, 0,
-            [=, this](PassHandle pass, Renderer* r)
-            {
-                r->MakePassUncullable(pass);
-                r->BindBufferCopySrc(pass, queue);
-                r->BindBufferCopyDst(pass, state->commandReadback);
-            },
-            [=, this](PassHandle, Renderer* r, RHICommandList* cmd)
-            {
-                if (state->stage == State::Lighting)
-                    cmd->CopyBuffer(r->DerefResource(queue).Get<RHIBuffer*>(),
-                                    r->DerefResource(state->commandReadback).Get<RHIBuffer*>(),
-                                    {{{.size = sizeof(GatherCommands)}}});
-            });
-    }
+        s.commandReadback = ReadBakeCounts(r, queue, gathering);
     s.jobs = jobs;
     s.setup = r->EndSetup(!async || !jobs->GetWorkerCount());
     auto* enabled = r->DerefResource(mask).Get<RHIBuffer*>()->Map<uint32_t>();
@@ -1832,8 +1711,6 @@ bool ProbeBake::Finish(FProbeVolume& result, String& error, FProbeDebug* debug)
             LOG(ProbeBake, LogInfo, "{}", d.TrainingStatus());
         }
     }
-    if (settings.filter && !state->visibility.empty())
-        state->Filter();
     auto asset = std::move(state->asset);
     if (!state->visibility.empty())
     {

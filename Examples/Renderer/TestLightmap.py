@@ -2,6 +2,7 @@
 import base64
 import json
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
@@ -143,6 +144,7 @@ def test(exe, root):
             assert result.returncode != 0 and failure in result.stdout, result.stdout
         else:
             assert result.returncode == 0, result.stdout
+        return result.stdout
 
     quad(scene)
     out = root/"baked"
@@ -233,6 +235,69 @@ def test(exe, root):
     assert (root/"repacked"/"Receivers.glb").is_file()
     assert not (root/"repacked"/"Unlit.glb").exists()
     run(f"--bake-lightmap={scene}", failure="separate")
+    # Every early-retired block must cover the whole hemisphere. The first
+    # 256 elevations of a 1025-sample fixed sequence would give Eref ~0.25.
+    quad(scene)
+    adaptive = run(bake, "--size=16", "--bounces=0", "--surface-cache", "--samples=1025",
+                   "--min-samples=256", "--target-gather-rse=0.05")
+    assert "Surface cache:" not in adaptive
+    assert "256 converged, 0 capped, 65536 paths" in adaptive, adaptive
+    for values in struct.iter_unpack("<I12e", field.read_bytes()[72:]):
+        assert abs(values[5]+1.02333) < .005
+        assert max(abs(x-1) for x in values[4::4]) < .005
+    # Skip compaction until the minimum. The first eligibility check can
+    # happen mid-submission, after several full batches were queued ahead.
+    delayed = run(bake, "--size=16", "--samples=2049", "--min-samples=1537", "--target-gather-rse=0.05")
+    assert "256 converged, 0 capped, 409600 paths" in delayed, delayed
+    run(bake, "--samples=256", "--min-samples=512", "--target-gather-rse=0.02",
+        failure="Invalid lightmap cache")
+    run(bake, "--surface-cache", "--training-samples=0", failure="Invalid lightmap cache")
+
+    # Two facing, differently oriented receivers span multiple upload chunks.
+    # Sparse initial training forces refinement. A non-aligned cap exercises
+    # both compacted submissions and the final single-lane tail.
+    quad(scene, copies=2)
+    doc = json.loads(scene.read_text())
+    doc["nodes"][1].update(rotation=[0,1,0,0], translation=[0,0,-1])
+    scene.write_text(json.dumps(doc))
+    walls = (bake, "--size=192", "--grid")
+    run(*walls, "--samples=4096")
+    def reference_rgb():
+        return [v[4::4] for v in struct.iter_unpack("<I12e", field.read_bytes()[96:])]
+    reference = reference_rgb()
+    output = run(*walls, "--samples=1025", "--surface-cache", "--training-samples=8",
+                 "--cache-cell-size=0.04", "--target-gather-rse=0.004")
+    training, refinement, reused = map(int, re.search(
+        r"(\d+) initial paths, (\d+) refinement paths, (\d+) reused paths", output).groups())
+    converged, capped, paths = map(int, re.search(
+        r"(\d+) converged, (\d+) capped, (\d+) paths", output).groups())
+    occupied, met, black, limited = map(int, re.search(
+        r"(\d+) occupied, (\d+) met target, (\d+) black, (\d+) above target", output).groups())
+    assert occupied == met + black + limited and occupied > 0, output
+    assert refinement % 64 == 0 and limited * 1024 <= refinement <= occupied * 1024, output
+    assert training == 8 * (converged + capped) and training > 8 * 8192
+    assert refinement > 0 and 0 < reused < paths and min(converged, capped) > 0, output
+    assert 256 * converged <= paths - capped * 1025 <= 1024 * converged
+    assert (paths - capped * 1025) % 64 == 0
+    error = sum((x-y)**2 for a,b in zip(reference_rgb(), reference) for x,y in zip(a,b))
+    assert error / sum(x*x for a in reference for x in a) < .001, error
+
+    # For these walls all hits are closer than the diagonal of a coarse cell.
+    # The cache must fall back to tracing, without changing even one texel.
+    run(*walls, "--samples=129")
+    fallback = field.read_bytes()
+    output = run(*walls, "--samples=129", "--surface-cache", "--cache-cell-size=8",
+                 "--target-cache-rse=0")
+    assert "Cache cells:" not in output
+    assert "0 reused paths (0.00%)" in output and field.read_bytes() == fallback, output
+
+    # Fixed training and fixed gather also work independently. A miss must
+    # follow the original reference sequence, including indirect-only escape.
+    quad(scene)
+    output = run(bake, "--size=16", "--indirect-only", "--samples=513",
+                 "--surface-cache", "--training-samples=65", "--target-cache-rse=0")
+    assert "16640 initial paths, 0 refinement paths, 0 reused paths" in output, output
+    assert not any(field.read_bytes()[72:])
     print("Lightmap integration checks passed.")
 
 

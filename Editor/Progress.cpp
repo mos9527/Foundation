@@ -1,8 +1,9 @@
 #include "Progress.hpp"
 #include <Renderer/Rasterizer/ProbeBake.hpp>
+#include <Renderer/Rasterizer/LightmapBake.hpp>
 #include <algorithm>
 #include <cmath>
-#include <imgui.h>
+#include <imgui_internal.h>
 
 namespace Editor::UI
 {
@@ -148,6 +149,157 @@ namespace Editor::UI
             ImGui::TextDisabled("Up to %u mapped probes per square, in probe order", p.probesPerTile);
     }
 
+    static void DrawCacheHistogram(const LightmapBakeDebug& d, float width)
+    {
+        auto& s = d.stats;
+        ImGui::Separator();
+        ImGui::Text("Cell RSE %.2f%%    %u met    %u above", d.cacheTarget * 100, s.cacheConverged, s.CacheLimited());
+        ImGui::SetItemTooltip("Cells still above the target used all 1024 extra paths.\n"
+                              "A cell can meet the target on its last block.");
+        ImGui::TextDisabled("%u occupied    %u black    %u refined", s.occupiedCells, s.blackCells, s.refinedCells);
+        ImGui::SetItemTooltip("Black cells stop at 256 or more samples. Their relative error is undefined.");
+        const float height = 3.5f * ImGui::GetFontSize();
+        auto origin = ImGui::GetCursorScreenPos();
+        ImGui::Dummy({width, height});
+        auto* draw = ImGui::GetWindowDrawList();
+        auto peak = *std::max_element(d.extraBlocks.begin(), d.extraBlocks.end());
+        float pitch = width / float(d.extraBlocks.size());
+        for (size_t i = 0; i < d.extraBlocks.size(); ++i)
+        {
+            float x = origin.x + i * pitch;
+            float bar = height * d.extraBlocks[i] / std::max(peak, 1u);
+            auto color = i == d.RefinementBlocks ? IM_COL32(237, 160, 73, 255) : IM_COL32(81, 181, 170, 255);
+            if (bar > 0)
+                draw->AddRectFilled({x, origin.y + height - std::max(1.f, bar)}, {x + pitch - 1, origin.y + height},
+                                    color);
+        }
+        if (ImGui::IsItemHovered())
+        {
+            int bin = std::clamp(int((ImGui::GetMousePos().x - origin.x) / pitch), 0, int(d.RefinementBlocks));
+            ImGui::SetTooltip("%d extra paths per cell\n%u cells (%.1f%% of occupied)", bin * 64, d.extraBlocks[bin],
+                              100. * d.extraBlocks[bin] / std::max(1u, s.occupiedCells));
+        }
+        ImGui::TextDisabled("0 to 1024 extra paths per cell    %u at max", d.extraBlocks.back());
+        ImGui::SetItemTooltip("%llu extra paths across %u cells", (unsigned long long)s.refinementPaths,
+                              s.refinedCells);
+    }
+
+    static void DrawReceiverGrid(const LightmapBakeDebug& d, float width)
+    {
+        const bool train = d.phase == d.Train;
+        const bool adaptive = !train && d.stats.adaptive;
+        constexpr ImU32 pending = IM_COL32(71, 78, 88, 255), partial = IM_COL32(89, 155, 228, 255);
+        constexpr ImU32 done = IM_COL32(81, 181, 170, 255), capped = IM_COL32(237, 160, 73, 255);
+        const float em = ImGui::GetFontSize();
+        const float pitch = std::max(1.f, std::floor(std::min(.49f * width, 13 * em) / d.Side));
+        const float size = pitch * d.Side;
+        auto* draw = ImGui::GetWindowDrawList();
+        auto origin = ImGui::GetCursorScreenPos();
+        ImGui::Dummy({size, size});
+        draw->AddRectFilled(origin, {origin.x + size, origin.y + size}, IM_COL32(16, 19, 23, 255));
+        for (uint32_t i = 0; i < d.tiles.size(); ++i)
+        {
+            auto& t = d.tiles[i];
+            if (!t.covered)
+                continue;
+            auto n = train ? t.trained : t.gathered;
+            float x = origin.x + pitch * (i % d.Side), y = origin.y + pitch * (i / d.Side);
+            float side = pitch >= 4 ? pitch - 1 : pitch;
+            // Multiple charts can share one tile. Show its completed portion
+            // even while the last chart is still waiting for a later batch.
+            float fill = std::round(side * n / t.covered);
+            if (n && n < t.covered && side >= 2)
+                fill = std::clamp(fill, 1.f, side - 1);
+            if (fill < side)
+                draw->AddRectFilled({x, y}, {x + side, y + side - fill}, n ? partial : pending);
+            if (fill > 0)
+            {
+                auto ink = done;
+                if (adaptive)
+                    ink = ImGui::GetColorU32(ImLerp(ImGui::ColorConvertU32ToFloat4(capped),
+                                                    ImGui::ColorConvertU32ToFloat4(done), float(t.converged) / n));
+                draw->AddRectFilled({x, y + side - fill}, {x + side, y + side}, ink);
+            }
+        }
+        if (ImGui::IsItemHovered())
+        {
+            auto mouse = ImGui::GetMousePos();
+            auto x = std::clamp(int((mouse.x - origin.x) / pitch), 0, int(d.Side) - 1);
+            auto y = std::clamp(int((mouse.y - origin.y) / pitch), 0, int(d.Side) - 1);
+            auto& t = d.tiles[y * d.Side + x];
+            ImGui::BeginTooltip();
+            ImGui::Text("Atlas tile (%d, %d)    %u covered", x, y, t.covered);
+            if (train)
+                ImGui::Text("%u trained", t.trained);
+            else if (t.gathered)
+            {
+                ImGui::Text("%u gathered    %.1f spp", t.gathered, double(t.paths) / t.gathered);
+                if (adaptive)
+                    ImGui::Text("%u met target    %u capped", t.converged, t.gathered - t.converged);
+                if (d.stats.trainingPaths)
+                    ImGui::Text("%.1f%% cache reuse", 100. * t.reused / t.paths);
+            }
+            ImGui::EndTooltip();
+        }
+        ImGui::SameLine();
+        ImGui::BeginGroup();
+        ImGui::Text("%u / %u", d.completed, d.total);
+        ImGui::TextDisabled("%s texels", train ? "Trained" : "Gathered");
+        if (d.active)
+        {
+            ImGui::Text("%u active", d.active);
+            if (d.spp)
+                ImGui::TextDisabled("Batch %u spp", d.spp);
+        }
+        else if (d.completed)
+            ImGui::Text("%.1f spp", double(d.stats.gatherPaths) / d.completed);
+        if (adaptive)
+        {
+            ImGui::TextDisabled("Texel RSE %.2f%%", 100 * d.gatherTarget);
+            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(done), "%u met target", d.stats.converged);
+            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(capped), "%u capped", d.completed - d.stats.converged);
+        }
+        else
+            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(done), "Full tile");
+        if (d.phase != d.Finished)
+            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(partial), "Partial tile");
+        if (!train && d.stats.trainingPaths && d.stats.gatherPaths)
+            ImGui::Text("%.1f%% reuse", 100. * d.stats.reusedPaths / d.stats.gatherPaths);
+        ImGui::EndGroup();
+    }
+
+    void DrawLightmapProgress(const LightmapBakeDebug& d, float width, bool details)
+    {
+        if (d.phase == d.Preparing)
+            return;
+        ImGui::BeginGroup();
+        if (d.phase == d.Train || d.stats.trainingPaths)
+        {
+            ImGui::Text("Train %.2fs", d.trainSeconds);
+            ImGui::SameLine();
+            if (d.cacheTarget)
+            {
+                ImGui::Text("Refine %.2fs", d.refineSeconds);
+                ImGui::SameLine();
+            }
+        }
+        ImGui::Text("Gather %.2fs", d.gatherSeconds);
+        ImGui::EndGroup();
+        ImGui::SetItemTooltip("Completed batches\nTrain    %llu paths\nRefine   %llu paths\nGather   %llu paths\n"
+                              "Wall time includes frame polling and excludes setup, resolve and upload.",
+                              (unsigned long long)d.stats.trainingPaths, (unsigned long long)d.stats.refinementPaths,
+                              (unsigned long long)d.stats.gatherPaths);
+        if (!details)
+            return;
+        width = std::max(40.f, width);
+        if (d.phase != d.Refine)
+            DrawReceiverGrid(d, width);
+        else
+            ImGui::Text("Scanning cache    %u / %u slots", d.completed, d.total);
+        if (d.cacheTarget && d.phase != d.Train)
+            DrawCacheHistogram(d, width);
+    }
+
     void TimedProgressBar(Progress p, float width, float height, const char* detail)
     {
         auto label = p.Caption();
@@ -271,6 +423,11 @@ namespace Editor::UI
                             100 * p.targetGatherRSE, p.gatherConverged, p.gatherTotal, p.gatherLimited);
             if (p.percentile)
                 DrawProbeGrid(p);
+            if (p.lightmap && p.lightmap->phase != LightmapBakeDebug::Preparing)
+            {
+                ImGui::Separator();
+                DrawLightmapProgress(*p.lightmap, std::min(wrap, 22 * em));
+            }
             ImGui::EndTooltip();
         }
     }

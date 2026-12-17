@@ -1054,13 +1054,8 @@ namespace Editor
         ImGui::SetItemTooltip(
             "Keep an 8 MiB snapshot for surface heatmaps in this session. Excluded from saved bakes.");
         ImGui::EndDisabled();
-        if (!s.precomputeRadianceTransfer)
-        {
-            if (!s.adaptiveGather)
-                ImGui::Checkbox("Adaptive sampling", &s.adaptiveSampling);
-            if (s.visibility)
-                ImGui::Checkbox("Filter visible neighbors", &s.filter);
-        }
+        if (!s.precomputeRadianceTransfer && !s.adaptiveGather)
+            ImGui::Checkbox("Adaptive sampling", &s.adaptiveSampling);
         uint32_t cap = s.Depth() ? std::min(1u << 20, s.maxProbes ? s.maxProbes : grid.Size() * 4) : grid.Size();
         auto bytes = sizeof(FProbeSH) +
             (s.precomputeRadianceTransfer ? sizeof(FProbeTransfer) : 0) + (s.sunHalfArc ? sizeof(FProbeSun) : 0);
@@ -1280,7 +1275,6 @@ namespace Editor
                                        .visibility = region.visibility,
                                        .adaptive = region.Depth() > 0,
                                        .adaptiveSampling = region.adaptiveSampling,
-                                       .filter = region.filter,
                                        .precomputeRadianceTransfer = region.precomputeRadianceTransfer,
                                        .surfaceCache = region.surfaceCache,
                                        .lightSamplerMode = region.lightSamplerMode,

@@ -494,7 +494,7 @@ namespace
         commit(Section::Nodes, true);
 
         // Sky and probe controls can change in the same settings transaction.
-        baked.filter = !baked.filter;
+        baked.surfaceCache = !baked.surfaceCache;
         scene.environmentPower += 1;
         commit(Section::Settings, true);
         scene.environmentMap = ConstructShared<FTexture>(GLOBAL_ALLOC, GLOBAL_ALLOC);

@@ -43,6 +43,18 @@ bool BakeGltfLightmap(Asset::FImportedScene& scene, GPUScene& gpu, ExampleVulkan
         return false;
     }
     map.indirectOnly = args["indirect-only"];
+    LightmapBakeSettings settings;
+    settings.surfaceCache = args["surface-cache"];
+    if (!(args("training-samples", settings.trainingSamples) >> settings.trainingSamples) ||
+        !(args("target-cache-rse", settings.targetCacheRSE) >> settings.targetCacheRSE) ||
+        !(args("cache-cell-size", 0.f) >> settings.cellSize) ||
+        !(args("target-gather-rse", 0.f) >> settings.targetGatherRSE) ||
+        !(args("min-samples", std::min(map.samples, settings.minSamples)) >> settings.minSamples) ||
+        !(args("absolute-gather-error", settings.absoluteError) >> settings.absoluteError))
+    {
+        error = "Invalid lightmap cache or adaptive sampling settings.";
+        return false;
+    }
     Vector<FLightmapSurface> surfaces(GLOBAL_ALLOC);
     using Layout = Asset::LightmapLayout;
     auto layout = args["unwrap"] ? Layout::Unwrap : args["grid"] ? Layout::Grid : Layout::Auto;
@@ -51,9 +63,12 @@ bool BakeGltfLightmap(Asset::FImportedScene& scene, GPUScene& gpu, ExampleVulkan
         return false;
     auto start = SDL_GetTicksNS();
     Println("Prepared {} layout and rasterized {}x{} in {:.3f} s. Coverage {:.1f}%.",
-            map.meshLocal ? "mesh-local UV1 rectangles" : args["grid"] ? "UV1 grid" : "UV1",
+            map.meshLocal      ? "mesh-local UV1 rectangles"
+                : args["grid"] ? "UV1 grid"
+                               : "UV1",
             map.size, map.size, (start - prepare) * 1.e-9, 100.0 * surfaces.size() / (map.size * map.size));
-    if (!BakeLightmap(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, surfaces, map, error))
+    LightmapBakeStats stats;
+    if (!BakeLightmap(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, surfaces, map, error, settings, &stats))
         return false;
     Asset::PadLightmap(map, surfaces);
     if (!SaveLightmap(path.c_str(), map))
@@ -61,7 +76,17 @@ bool BakeGltfLightmap(Asset::FImportedScene& scene, GPUScene& gpu, ExampleVulkan
         error = Format("Cannot write lightmap {}.", path.c_str());
         return false;
     }
-    Println("Baked {} receivers, {} covered texels at {} spp in {:.3f} s. Saved {}", map.bindings.size(),
-            surfaces.size(), map.samples, (SDL_GetTicksNS() - start) * 1.e-9, path.c_str());
+    if (stats.trainingPaths)
+        Println("Surface cache: {} initial paths, {} refinement paths, {} reused paths ({:.2f}%).", stats.trainingPaths,
+                stats.refinementPaths, stats.reusedPaths, 100. * stats.reusedPaths / stats.gatherPaths);
+    if (stats.occupiedCells)
+        Println("Cache cells: {} occupied, {} met target, {} black, {} above target at the limit.", stats.occupiedCells,
+                stats.cacheConverged, stats.blackCells, stats.CacheLimited());
+    if (stats.adaptive)
+        Println("Adaptive gather: {} converged, {} capped, {} paths (limit {} spp).", stats.converged,
+                surfaces.size() - stats.converged, stats.gatherPaths, map.samples);
+    Println("Baked {} receivers, {} covered texels at {:.1f} spp in {:.3f} s. Saved {}", map.bindings.size(),
+            surfaces.size(), double(stats.gatherPaths) / surfaces.size(), (SDL_GetTicksNS() - start) * 1.e-9,
+            path.c_str());
     return !args.params().contains("export") || ExportGltfLightmap(scene, path.c_str(), args, error);
 }

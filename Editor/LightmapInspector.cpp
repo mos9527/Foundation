@@ -18,10 +18,14 @@ namespace Editor
             BandY,
             BandZ,
             Charts,
-            Coverage
+            Coverage,
+            GatherSamples,
+            GatherError,
+            CacheReuse
         };
-        constexpr const char* layers[] = {"Unlit",   "Irradiance", "Direction", "SH L0",   "SH L1 X",
-                                          "SH L1 Y", "SH L1 Z",    "Charts",    "Coverage"};
+        constexpr const char* layers[] = {"Unlit",    "Irradiance",     "Direction",    "SH L0",
+                                          "SH L1 X",  "SH L1 Y",        "SH L1 Z",      "Charts",
+                                          "Coverage", "Gather samples", "Gather error", "Cache reuse"};
         struct AtlasDisplay
         {
             int layer{}, channel{};
@@ -41,6 +45,20 @@ namespace Editor
             {
                 auto h = (chart & ~Asset::LightmapPadding) * 0x9e3779b9u;
                 return .22f + float3(h & 255u, h >> 8 & 255u, h >> 16 & 255u) * (.78f / 255);
+            }
+            if (layer >= GatherSamples)
+            {
+                auto& t = data.debug.texels[i];
+                const float3 low(.19f, .31f, .66f), met(.32f, .71f, .67f), high(.98f, .61f, .23f);
+                if (layer == GatherError)
+                {
+                    if (t.errorRatio < 0)
+                        return float3(.35f);
+                    return t.converged ? mix(low, met, std::min(1.f, t.errorRatio))
+                                       : mix(high, float3(.79f, .14f, .21f), clamp(std::log2(t.errorRatio), 0.f, 1.f));
+                }
+                float f = layer == CacheReuse ? t.reusePermille * .001f : float(t.samples) / data.map.samples;
+                return f < .5f ? mix(low, met, 2 * f) : mix(met, high, 2 * f - 1);
             }
             auto sh = data.map.texels[i].Unpack();
             switch (layer)
@@ -78,7 +96,7 @@ namespace Editor
             {
                 auto* rgba = pixels.data() + i * 4;
                 uint32_t id = data.charts[i];
-                if (!id || (!display.padding && (id & Asset::LightmapPadding)))
+                if (!id || ((display.layer >= GatherSamples || !display.padding) && (id & Asset::LightmapPadding)))
                 {
                     rgba[0] = 16;
                     rgba[1] = 19;
@@ -164,7 +182,21 @@ namespace Editor
         {
             auto width = ImGui::GetContentRegionAvail().x;
             ImGui::SetNextItemWidth(std::max(UI::Pixels(88), width - UI::Pixels(140)));
-            ImGui::Combo("##Atlas layer", &display.layer, layers, IM_ARRAYSIZE(layers));
+            auto& d = data->debug;
+            if (ImGui::BeginCombo("##Atlas layer", layers[display.layer]))
+            {
+                for (int i = 0; i < IM_ARRAYSIZE(layers); ++i)
+                {
+                    if (((i == GatherSamples || i == GatherError) && !d.stats.adaptive) ||
+                        (i == CacheReuse && !d.stats.trainingPaths))
+                        continue;
+                    if (ImGui::Selectable(layers[i], display.layer == i))
+                        display.layer = i;
+                    if (display.layer == i)
+                        ImGui::SetItemDefaultFocus();
+                }
+                ImGui::EndCombo();
+            }
             ImGui::SameLine();
             ImGui::SetNextItemWidth(UI::Pixels(58));
             ImGui::BeginDisabled(display.layer >= Charts);
@@ -230,16 +262,49 @@ namespace Editor
                         auto rgb = ReadPixel(*data, i, display.layer);
                         ImGui::Text("%s   %.5g   %.5g   %.5g", layers[display.layer], rgb.x, rgb.y, rgb.z);
                     }
+                    if (!(id & Asset::LightmapPadding) && !d.texels.empty())
+                    {
+                        auto& t = d.texels[i];
+                        ImGui::Text("Gather %u spp%s", unsigned(t.samples),
+                                    !d.stats.adaptive ? ""
+                                        : t.converged ? "    Met target"
+                                                      : "    Capped");
+                        if (d.stats.trainingPaths)
+                            ImGui::Text("Cache reuse %.1f%%", t.reusePermille * .1);
+                        if (d.stats.adaptive)
+                        {
+                            if (t.errorRatio >= 0)
+                                ImGui::Text("Worst error %.3gx tolerance", t.errorRatio);
+                            else
+                                ImGui::TextDisabled("No complete test at final sample count");
+                            ImGui::TextDisabled("RSE %.2f%%    Absolute %.2g", 100 * d.gatherTarget, d.absoluteError);
+                        }
+                    }
                     auto u = data->unlit[i];
                     if (display.layer != Unlit)
                         ImGui::Text("Unlit   %.5g   %.5g   %.5g", u.x, u.y, u.z);
                 }
                 ImGui::EndTooltip();
             }
-            ImGui::Checkbox("Show padding", &display.padding);
+            bool padding = display.padding && display.layer < GatherSamples;
+            ImGui::BeginDisabled(display.layer >= GatherSamples);
+            if (ImGui::Checkbox("Show padding", &padding))
+                display.padding = padding;
+            ImGui::EndDisabled();
             ImGui::SameLine();
             ImGui::Checkbox("Chart edges", &display.edges);
-            if (display.layer == Coverage)
+            if (display.layer == GatherError)
+            {
+                ImGui::TextDisabled("Blue / teal met target    Orange / red above");
+                ImGui::SetItemTooltip(
+                    "Worst standard error divided by its allowed error across L0, L1 and the cosine reference.\n"
+                    "1x is the threshold. Red starts at 2x. Gray means no final estimate.");
+            }
+            else if (display.layer == GatherSamples)
+                ImGui::TextDisabled("Blue 0    Teal %g    Orange %u spp", .5 * d.limit, d.limit);
+            else if (display.layer == CacheReuse)
+                ImGui::TextDisabled("Blue 0%%    Teal 50%%    Orange 100%%");
+            else if (display.layer == Coverage)
                 ImGui::TextDisabled("Teal = covered    Orange = padding");
             else if (display.layer >= BandX && display.layer <= BandZ)
                 ImGui::TextDisabled("Signed SH coefficients. Mid-gray = zero.");

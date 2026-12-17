@@ -6,6 +6,7 @@
 #include "../PlaySession.hpp"
 #include "../Style.hpp"
 #include "../Progress.hpp"
+#include <Renderer/Rasterizer/LightmapBake.hpp>
 #include <Math/ModelViewProjection.hpp>
 #include "../ProjectLibrary.hpp"
 #include "../ScriptPackage.hpp"
@@ -99,6 +100,31 @@ static void TestTimedProgress()
     CHECK(plain > 0 && tooltipHeight(cache, true) > plain + 3 * ImGui::GetFontSize());
     cache.finished = true;
     CHECK(tooltipHeight(cache, true) > plain + 3 * ImGui::GetFontSize());
+
+    LightmapBakeDebug lm{};
+    lm.size = 1024;
+    lm.coverage = lm.total = 3;
+    lm.At(0).covered = 2;
+    lm.At(0).trained = lm.At(0).gathered = lm.At(0).converged = 1;
+    lm.At(lm.size * lm.size - 1).covered = 1;
+    CHECK(lm.tiles.front().covered == 2 && lm.tiles.back().covered == 1);
+    lm.stats.adaptive = true;
+    lm.cacheTarget = .05f;
+    lm.gatherTarget = .01f;
+    samples.lightmap = &lm;
+    for (auto phase : {lm.Train, lm.Refine, lm.Gather, lm.Finished})
+    {
+        lm.phase = phase;
+        if (phase == lm.Gather)
+        {
+            lm.stats.occupiedCells = 3;
+            lm.stats.blackCells = lm.stats.cacheConverged = 1;
+            lm.extraBlocks.front() = 2;
+            lm.extraBlocks.back() = 1;
+            CHECK(lm.stats.CacheLimited() == 1);
+        }
+        CHECK(tooltipHeight(samples, true) > plain + 3 * ImGui::GetFontSize());
+    }
 }
 
 static void TestGameGizmos()

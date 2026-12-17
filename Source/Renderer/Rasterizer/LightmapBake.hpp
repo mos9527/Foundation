@@ -2,8 +2,69 @@
 #include <Resource/Lightmap.hpp>
 #include "../Renderer.hpp"
 
+// Defaults reproduce the uncached, fixed-sample reference. FLightmap::samples
+// is the gather limit. Neither the table nor the live task queue is serialized.
+struct LightmapBakeSettings
+{
+    bool surfaceCache{};
+    uint32_t trainingSamples{64}; // Initial paths per covered texel.
+    float targetCacheRSE{.05f}; // Zero freezes the table after initial training.
+    float cellSize{}; // World units. Zero fits the grid to the receiver bounds.
+    uint32_t minSamples{256};
+    float targetGatherRSE{}; // Zero traces the full budget at every texel.
+    float absoluteError{.00005f};
+};
+
+struct LightmapBakeStats
+{
+    uint64_t trainingPaths{}, refinementPaths{}, gatherPaths{}, reusedPaths{};
+    uint32_t refinedCells{}, converged{};
+    // Only measured in adaptive refinement. Black cells have no relative estimate.
+    uint32_t occupiedCells{}, cacheConverged{}, blackCells{};
+    uint32_t CacheLimited() const { return occupiedCells - cacheConverged - blackCells; }
+    bool adaptive{};
+};
+
+// Optional live diagnostics. A tile follows atlas coordinates, never hash order.
+// Counters and texels are published only after a whole chunk has retired.
+struct LightmapBakeDebug
+{
+    enum Phase
+    {
+        Preparing,
+        Train,
+        Refine,
+        Gather,
+        Finished
+    } phase{};
+    static constexpr uint32_t Side = 32, RefinementBlocks = 16;
+    struct Tile
+    {
+        uint32_t covered{}, trained{}, gathered{}, converged{};
+        uint64_t paths{}, reused{};
+    };
+    struct Texel
+    {
+        uint32_t samples : 21;
+        uint32_t reusePermille : 10;
+        uint32_t converged : 1;
+        float errorRatio; // Worst standard error / allowed error, negative when untested.
+    };
+    static_assert(sizeof(Texel) == 8);
+    Array<Tile, Side * Side> tiles{};
+    Array<uint32_t, RefinementBlocks + 1> extraBlocks{}; // Occupied cells by number of extra 64-path blocks.
+    Vector<Texel> texels{GLOBAL_ALLOC};
+    LightmapBakeStats stats;
+    uint32_t size{}, coverage{}, limit{}, completed{}, total{}, active{}, spp{};
+    float cacheTarget{}, gatherTarget{}, absoluteError{};
+    double trainSeconds{}, refineSeconds{}, gatherSeconds{};
+
+    Tile& At(uint32_t pixel) { return tiles[(pixel / size * Side / size) * Side + pixel % size * Side / size]; }
+};
+
 // Keep the scene and receiver span alive and unchanged until Finish or Cancel.
-// Advance polls submitted GPU work by default. Progress counts retired samples.
+// If supplied, debug must also outlive the bake. Read it between calls to Advance.
+// Advance polls submitted GPU work by default. Progress includes training and early retirement.
 class LightmapBake
 {
 public:
@@ -12,11 +73,13 @@ public:
     LightmapBake(LightmapBake const&) = delete;
     LightmapBake& operator=(LightmapBake const&) = delete;
     bool Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& cache, JobSystem* jobs, GPUScene& scene,
-               Span<const FLightmapSurface> surfaces, FLightmap const& map, String& error);
+               Span<const FLightmapSurface> surfaces, FLightmap const& map, String& error,
+               LightmapBakeSettings settings = {}, LightmapBakeDebug* debug = nullptr);
     bool Advance(GPUScene& scene, String& error, bool wait = false);
     [[nodiscard]] double Progress() const;
+    [[nodiscard]] const char* Stage() const;
     [[nodiscard]] bool Complete() const;
-    void Finish(FLightmap& map);
+    LightmapBakeStats Finish(FLightmap& map);
     void Cancel();
 
 private:
@@ -24,7 +87,8 @@ private:
     UniquePtr<State> state;
 };
 
-// Blocking, fixed-sample reference bake. The caller supplies receiver coverage,
+// Blocking bake. The caller supplies receiver coverage,
 // bindings and settings. Uncovered texels stay black until chart padding.
 bool BakeLightmap(RHIApplicationHandle<RHIDevice> device, PipelineCache& cache, JobSystem* jobs, GPUScene& scene,
-                  Span<const FLightmapSurface> surfaces, FLightmap& map, String& error);
+                  Span<const FLightmapSurface> surfaces, FLightmap& map, String& error,
+                  LightmapBakeSettings settings = {}, LightmapBakeStats* stats = nullptr);
