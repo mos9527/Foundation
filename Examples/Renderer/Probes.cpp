@@ -39,7 +39,8 @@ String Rooms::PrepareProbes(ExampleVulkanContext& ctx, argh::parser const& args,
         {
             if (it->second == "transport") settings.guide = ProbeGuide::Transport;
             else if (it->second == "relit") settings.guide = ProbeGuide::Relit;
-            else if (it->second != "uniform") return "Use --guide=uniform, transport or relit.";
+            else if (it->second == "receiver") settings.guide = ProbeGuide::Receiver;
+            else if (it->second != "uniform") return "Use --guide=uniform, transport, relit or receiver.";
             if (!settings.precomputeRadianceTransfer && settings.guide != ProbeGuide::Uniform)
                 return "Guided probe gathering requires PRT.";
         }

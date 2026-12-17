@@ -30,6 +30,7 @@ struct FProbeDebug
     Vector<float> probeRSE{GLOBAL_ALLOC}; // Optional pilot estimate, indexed like probes.
     Vector<uint32_t> convergedPerTile{GLOBAL_ALLOC}; // Last complete per-probe checkpoint, for the progress grid.
     uint32_t leafCells{}, disagreeingCells{}, uncoveredCells{};
+    uint32_t receiverProbes{}, receiverHits{}; // Supported probes and surface samples in the receiver guide.
     float targetGatherRSE{};
     uint32_t gatherTotal{}, gatherConverged{}, gatherLimited{};
     float invCellSize{};
@@ -64,7 +65,7 @@ struct FProbeDebug
 static_assert(sizeof(FProbeDebug::Probe) == 16 && sizeof(FProbeDebug::Surface) == 16);
 
 // First-direction proposal for PRT gather. Standalone fields store only the result.
-enum class ProbeGuide { Uniform, Transport, Relit };
+enum class ProbeGuide { Uniform, Transport, Relit, Receiver };
 
 struct ProbeBakeSettings
 {

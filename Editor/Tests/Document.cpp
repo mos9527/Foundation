@@ -684,7 +684,7 @@ namespace
         detail.spacing = 2;
         detail.UpdateGrid();
         detail.adaptiveGather = true;
-        detail.guide = ProbeGuide::Relit;
+        detail.guide = ProbeGuide::Receiver;
         detail.targetGatherRSE = .025f;
         detail.maxGatherSamples = 12345;
         detail.trainingSamples = 8191;
@@ -746,7 +746,7 @@ namespace
               reopened.probeRegions[1].maxCellSamples == 7001 && reopened.probeRegions[1].targetCacheRSE == .075f &&
               reopened.probeRegions[1].absoluteTrainingTolerance == 2.5e-5f &&
               reopened.probeRegions[1].adaptiveGather && reopened.probeRegions[1].targetGatherRSE == .025f &&
-              reopened.probeRegions[1].guide == ProbeGuide::Relit && reopened.probeRegions[0].guide == ProbeGuide::Uniform &&
+              reopened.probeRegions[1].guide == ProbeGuide::Receiver && reopened.probeRegions[0].guide == ProbeGuide::Uniform &&
               reopened.probeRegions[1].maxGatherSamples == 12345 && !reopened.probeRegions[0].adaptiveGather &&
               reopened.probeRegions[1].trainingSamples == 8191 && !reopened.probeRegions[0].trainingSamples &&
               reopened.probeRegions[1].lightSamplerMode == LightSampler::BVH &&

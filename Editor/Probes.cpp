@@ -949,11 +949,12 @@ namespace Editor
         if (s.precomputeRadianceTransfer)
         {
             int guide = int(s.guide);
-            if (UI::ModeButtons("Gather guide", guide, {"Uniform", "Transport", "Relit"}))
+            if (UI::ModeButtons("Gather guide", guide, {"Uniform", "Transport", "Relit", "Receiver"}))
                 s.guide = ProbeGuide(guide);
             ImGui::SetItemTooltip("Experimental PRT sampling after 64 uniform paths per probe.\n"
                                   "Transport learns from all stored responses. Relit tests two sky gradients\n"
-                                  "and the available sun positions. Both update during gathering.");
+                                  "and the available sun positions. Receiver also weights directions by\n"
+                                  "how much nearby surfaces use the probe. All update during gathering.");
         }
         if (ImGui::Checkbox("Adaptive gather", &s.adaptiveGather) && s.adaptiveGather)
             s.maxGatherSamples = std::max(s.samples, s.maxGatherSamples);

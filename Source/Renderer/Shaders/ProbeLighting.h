@@ -1,8 +1,17 @@
 #pragma once
+#ifdef PROBE_RECEIVER
+// Bake-time lookup of a single probe's linear weight, without SH textures.
+ByteAddressBuffer spatial;
+uint ProbeMode() { return 0; }
+// The bake owns one contiguous upload buffer. Only committed GPUScene
+// volumes use paged address tables.
+uint Word(uint i) { return spatial.Load(4 * i); }
+#else
 #include "ProbeSH.h"
 
 ByteAddressBuffer volumes;
 ByteAddressBuffer spatial;
+uint Word(uint i) { return GSLoad<uint>(spatial, i); }
 #ifdef PROBE_METRICS
 ByteAddressBuffer measurements;
 struct ProbeDisplay { uint mode; uint row; uint count; float scale; };
@@ -39,8 +48,8 @@ bool ProbeOcclusion()
 #ifdef PROBE_EXACT
 RaytracingAccelerationStructure probeTLAS;
 #endif
+#endif
 
-uint Word(uint i) { return GSLoad<uint>(spatial, i); }
 uint Linear(uint3 p, uint3 n) { return p.x+n.x*(p.y+n.y*p.z); }
 
 float3 ProbeGridPosition(GSProbeVolume v, float3 world)
@@ -77,10 +86,14 @@ float2 SkyBandWeights(float r)
         (1 + r * (float2(-1.16858, -1.43967) + r * float2(2.91770, 3.71057)));
 }
 
+#ifdef PROBE_RECEIVER
+struct ProbeBasis { uint target; };
+#else
 struct ProbeBasis { float diffuse[9]; float mirror[9]; float2 skyBands; };
+#endif
 struct Field { float4 lighting; float3 reflected; float total; float valid; };
 
-#ifndef PROBE_METRICS
+#if !defined(PROBE_METRICS) && !defined(PROBE_RECEIVER)
 void AddProbeLight(inout Field result, GSProbeVolume v, uint tile, float3 local, float weight, ProbeBasis basis)
 {
     ProbeSH sh = SampleProbeSH(v, tile, local);
@@ -359,7 +372,7 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
         if (ProbeMode() == 2) result.valid = countbits(mask) / 8.0;
     }
 #endif
-#if !defined(PROBE_METRICS) && !defined(PROBE_EXACT)
+#if !defined(PROBE_METRICS) && !defined(PROBE_EXACT) && !defined(PROBE_RECEIVER)
     float4 yz = float4(1-f.y, f.y, 1-f.y, f.y) * float4(1-f.z, 1-f.z, f.z, f.z);
     float4 low = visibility.lowX * (yz * (1-f.x));
     float4 high = visibility.highX * (yz * f.x);
@@ -380,7 +393,7 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
         AddProbeLight(result, volume, tile, float3(local) + uvw, weight / total, basis);
     }
 #else
-    // Only diagnostics need individual probes. Live ray queries use nominal lattice locations.
+    // Diagnostics and receiver guiding need individual probe IDs.
     for (uint i = 0; i < 8; ++i)
     {
 #ifdef PROBE_EXACT
@@ -389,13 +402,18 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
         uint3 corner = uint3(i,i>>1,i>>2)&1;
         float3 weights = lerp(1-f,f,float3(corner));
         float weight = weights.x*weights.y*weights.z;
-#ifdef PROBE_METRICS
+#if defined(PROBE_METRICS) || defined(PROBE_RECEIVER)
         weight *= (i & 1) ? visibility.highX[i >> 1] : visibility.lowX[i >> 1];
 #endif
         if (weight <= 0) continue;
         result.valid += weight;
-#ifdef PROBE_METRICS
+#if defined(PROBE_METRICS) || defined(PROBE_RECEIVER)
         uint index = fine ? Word(volume.bricks + brick*64 + Linear(local+corner,uint3(4))) : Linear(cell+corner,size);
+#ifdef PROBE_RECEIVER
+        // All corners enter the denominator. AddLevel merges duplicate IDs
+        // across grid levels before the guide squares their combined weight.
+        if (index == basis.target) result.lighting.x += weight;
+#else
         if (index >= display.count) continue;
         float metric;
         if (ProbeMode() == 0)
@@ -408,6 +426,7 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
         }
         if (metric < 0) continue;
         result.lighting.x += metric * weight;
+#endif
 #else
         float3 q = float3(cell) + (fine ? float3(subCell)/3 + float3(local+corner)/scale : float3(corner));
         float3 pos = q * step;
@@ -526,7 +545,7 @@ Field SampleVolume(GSProbeVolume volume, float3 gridPosition, float3 p, float3 n
     return s;
 }
 
-#ifndef PROBE_METRICS
+#if !defined(PROBE_METRICS) && !defined(PROBE_RECEIVER)
 #ifdef RASTER_PROBES
 import IGTAOUpsample;
 Texture2D<float> ao;

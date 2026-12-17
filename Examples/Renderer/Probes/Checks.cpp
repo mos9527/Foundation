@@ -2498,7 +2498,7 @@ namespace ProbeExample
         // A half-reflecting box partitions a constant sky between visible
         // directions and reflected paths. Both sides must use the draw PDF.
         // Exercise split pilot/feedback blocks, all sun slots and a 1-ray tail.
-        for (auto guide : {ProbeGuide::Transport, ProbeGuide::Relit})
+        for (auto guide : {ProbeGuide::Transport, ProbeGuide::Relit, ProbeGuide::Receiver})
         {
             auto cfg = cached;
             cfg.guide = guide;
@@ -2508,6 +2508,9 @@ namespace ProbeExample
             FProbeDebug stats;
             CHECK(BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, cfg, guided, error, &stats));
             CHECK(guided.Valid() && stats.tracedPaths == stats.trainingPaths + 8 * cfg.samples);
+            // This volume is entirely above the box, so even visible hits
+            // have zero runtime weight. The guide must fall back to Relit.
+            CHECK(!stats.receiverHits && !stats.receiverProbes);
             CHECK(stats.trainingPaths == (cfg.surfaceCache ? debug.trainingPaths : 0));
             CHECK(std::memcmp(field.transfer.data(), guided.transfer.data(), sizeof(FProbeTransfer) * 8));
             for (size_t i = 0; i < guided.probes.size(); ++i)
@@ -2521,6 +2524,34 @@ namespace ProbeExample
                 for (auto& response : guided.sun[i].response)
                     CHECK(unpackHalf1x16(response[0]) > 0);
             }
+        }
+        // Include the top face, and compare against the same Relit prior.
+        // Only the gather may change. Placement, masks and path counts may not.
+        {
+            auto cfg = cached;
+            cfg.retainSurfaces = cfg.surfaceCache = false;
+            cfg.grid = {{-.65f, .25f, -.65f}, {.65f, 1.25f, .65f}, {4, 4, 4}};
+            cfg.samples = 1025;
+            cfg.adaptive = true;
+            cfg.subdivisionLevels = 2;
+            cfg.maxProbes = 512;
+            cfg.guide = ProbeGuide::Receiver;
+            FProbeVolume guided, relit;
+            FProbeDebug stats;
+            ProbeBake async(ProbeBake::Execution::Async);
+            CHECK(async.Begin(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, cfg, error));
+            PollBake(async, gpu, error);
+            CHECK(async.Finish(guided, error, &stats));
+            CHECK(guided.Valid() && !guided.bricks.empty() && !guided.cellVisibility.empty());
+            CHECK(stats.receiverProbes > 0 && stats.receiverHits >= stats.receiverProbes &&
+                  stats.receiverHits <= stats.receiverProbes * 64);
+            cfg.guide = ProbeGuide::Relit;
+            FProbeDebug control;
+            CHECK(BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, cfg, relit, error, &control));
+            CHECK(stats.tracedPaths == control.tracedPaths && guided.probes.size() == relit.probes.size());
+            CHECK(guided.cellVisibility.size() == relit.cellVisibility.size() &&
+                  std::equal(guided.cellVisibility.begin(), guided.cellVisibility.end(), relit.cellVisibility.begin()));
+            CHECK(std::memcmp(guided.transfer.data(), relit.transfer.data(), guided.transfer.size() * sizeof(FProbeTransfer)));
         }
         // Direct surface continuations must preserve the same unit-sky response,
         // including for a partial final wave and a separate refinement budget.
@@ -2702,11 +2733,12 @@ namespace ProbeExample
         // Alternate probes inside the black box with probes in open sky. The
         // survivors cross a submission boundary after compaction, then the final
         // partial chunk reuses all scratch. Compare stable IDs with a fixed run.
-        for (bool guided : {false, true})
+        for (auto guide : {ProbeGuide::Uniform, ProbeGuide::Transport, ProbeGuide::Receiver})
         {
             auto mixed = darkGather;
+            bool guided = guide != ProbeGuide::Uniform;
             mixed.precomputeRadianceTransfer = guided;
-            mixed.guide = guided ? ProbeGuide::Transport : ProbeGuide::Uniform;
+            mixed.guide = guide;
             mixed.grid = {{0, -.2f, -.2f}, {1.2f, .2f, .2f}, {2, 33, 32}};
             mixed.samples = 1025;
             mixed.batchSize = 37;

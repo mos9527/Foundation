@@ -146,6 +146,8 @@ struct ProbeBake::State
     Span<RHIDeviceFence* const> Fences(Submission const& slot) const { return {slot.handles.data(), queueCount}; }
     FProbeDebug debug;
     ResourceHandle commandReadback{kInvalidHandle};
+    ResourceHandle receiverLayout{kInvalidHandle}, receiverVolume{kInvalidHandle};
+    bool layoutReady{};
     uint32_t live{}; // Current chunk. Stable task indices outlive adaptive compaction.
     Vector<PilotEstimate> pilot{GLOBAL_ALLOC};
     Vector<float3> pilotBlock{GLOBAL_ALLOC};
@@ -178,6 +180,50 @@ struct ProbeBake::State
     float3 WorldPosition(float3 lattice) const
     {
         return asset.grid.axes * (asset.grid.lower + lattice * step);
+    }
+
+    bool FinalizeLayout()
+    {
+        if (!visibility.empty())
+        {
+            asset.validity.resize((asset.probes.size() + 31) / 32, 0u);
+            for (uint32_t i = 0; i < asset.probes.size(); ++i)
+                if (visibility[i].range > 0) asset.validity[i / 32] |= 1u << (i % 32);
+        }
+        return asset.FinalizeSampling();
+    }
+
+    // Upload only the geometry needed by SampleVolume. One immutable layout
+    // serves every gather chunk, including probes shared by multiple bricks.
+    bool UploadReceiverLayout(Renderer* r)
+    {
+        if (!FinalizeLayout()) return false;
+        auto* data = r->DerefResource(receiverLayout).Get<RHIBuffer*>()->Map<uint32_t>();
+        uint32_t next = 0;
+        auto upload = [&](auto const& a)
+        {
+            if (a.empty()) return ~0u;
+            uint32_t first = next;
+            size_t bytes = a.size() * sizeof(a[0]);
+            std::memcpy(data + first, a.data(), bytes);
+            next += uint32_t(bytes / sizeof(uint32_t));
+            return first;
+        };
+        const auto& g = asset.grid;
+        GSProbeVolume v{.origin = g.axes * g.lower, .extent = g.upper - g.lower,
+                        .nx = g.counts.x, .ny = g.counts.y, .nz = g.counts.z,
+                        .children = upload(asset.children), .cells = upload(asset.cells),
+                        .bricks = upload(asset.bricks), .brickNeighbors = upload(asset.brickNeighbors),
+                        .visibility = upload(asset.cellVisibility), .validityBits = upload(asset.cellValidity)};
+        const mat3 dual = transpose(inverse(g.axes));
+        for (int a = 0; a < 3; ++a)
+        {
+            v.axes[a] = g.axes[a];
+            v.dual[a] = float4(dual[a], 1.f / length(dual[a]));
+        }
+        *r->DerefResource(receiverVolume).Get<RHIBuffer*>()->Map<GSProbeVolume>() = v;
+        layoutReady = true;
+        return true;
     }
 
     void ScoreReceivers(const float4* hits, ReceiverSignal signal)
@@ -883,6 +929,11 @@ struct ProbeBake::State
     void Pack(uint32_t id, float4 const* src)
     {
         float4 metrics = src[columns * 9], result = src[columns * 9 + 1];
+        if (layoutReady)
+        {
+            debug.receiverProbes += result.y > 0;
+            debug.receiverHits += uint32_t(result.y);
+        }
         float scale = 4 * pi<float>() / metrics.w;
         cacheHits += uint32_t(metrics.x);
         if (debug.targetGatherRSE > 0)
@@ -950,7 +1001,8 @@ bool ProbeBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& cac
         (input.adaptive && (input.subdivisionLevels < 1 || input.subdivisionLevels > 2)) || !input.batchSize ||
         input.batchSize > 64 || input.bounces > 16 ||
         (input.guide != ProbeGuide::Uniform && (!input.precomputeRadianceTransfer ||
-            (input.guide != ProbeGuide::Transport && input.guide != ProbeGuide::Relit))) ||
+            (input.guide != ProbeGuide::Transport && input.guide != ProbeGuide::Relit &&
+             input.guide != ProbeGuide::Receiver))) ||
         (input.lightSamplerMode != LightSampler::BVH && input.lightSamplerMode != LightSampler::Uniform) ||
         (!input.contributors.empty() && input.contributors.size() != count))
     {
@@ -1219,7 +1271,22 @@ void ProbeBake::BuildGraph(RHIApplicationHandle<RHIDevice> device, PipelineCache
     // Scratch persists across submissions, bounded by a single chunk.
     // SH, cache metrics, two moments and one DC mean per transfer column.
     // A guided task appends 64 second-moment sums and 72 CDF entries (IProbeGuide.h).
-    const uint32_t guideStride = settings.guide == ProbeGuide::Uniform ? 0 : 16 + 18;
+    const bool receiver = settings.guide == ProbeGuide::Receiver;
+    if (receiver)
+    {
+        // Each brick adds at least its eight unique interior probes. Bound the
+        // topology before adaptive subdivision has selected the final bricks.
+        uint32_t base = settings.grid.Size();
+        uint32_t bricks = (s.budget - base) / 8;
+        uint32_t words = 3 * base + (27 + 64 + 1 + 2 * 27) * bricks;
+        RHIBufferDesc upload{.resource = {.heap = RHIDeviceHeapType::Upload,
+                                          .hostAccess = RHIResourceHostAccess::WriteOnly, .coherent = true},
+                             .usage = RHIBufferUsageBits::StorageBuffer, .size = words * sizeof(uint32_t)};
+        s.receiverLayout = r->CreatePersistentResource("Probe receiver layout", upload);
+        upload.size = sizeof(GSProbeVolume);
+        s.receiverVolume = r->CreatePersistentResource("Probe receiver volume", upload);
+    }
+    const uint32_t guideStride = settings.guide == ProbeGuide::Uniform ? 0 : 16 + 18 + (receiver ? 17 : 0);
     auto accumulator =
         r->CreatePersistentResource("Probe accumulation",
                                     RHIBufferDesc{.usage = RHIBufferUsageBits::StorageBuffer,
@@ -1255,12 +1322,18 @@ void ProbeBake::BuildGraph(RHIApplicationHandle<RHIDevice> device, PipelineCache
         {
             constexpr auto stage = RHIPipelineStageBits::ComputeShader;
             r->MakePassUncullable(pass);
-            const char* shader = settings.guide == ProbeGuide::Relit ? "Data/Shaders/ECSProbeTrace_Relit.spv" :
+            const char* shader = receiver ? "Data/Shaders/ECSProbeTrace_Receiver.spv" :
+                settings.guide == ProbeGuide::Relit ? "Data/Shaders/ECSProbeTrace_Relit.spv" :
                 settings.guide == ProbeGuide::Transport ? "Data/Shaders/ECSProbeTrace_Transport.spv" :
                 "Data/Shaders/ECSProbeTrace.spv";
             r->BindShader(pass, RHIShaderStageBits::Compute, "main", r->GetApplication()->ResolveRelativePathBase(shader));
             BindBakeScene(r, pass, gpu, ubo);
             r->BindBufferStorageRead(pass, tasks, stage, "tasks");
+            if (receiver)
+            {
+                r->BindBufferStorageRead(pass, state->receiverLayout, stage, "spatial");
+                r->BindBufferStorageRead(pass, state->receiverVolume, stage, "receiverVolume");
+            }
             r->BindBufferStorageRead(pass, mask, stage, "contributors");
             r->BindBufferUnordered(pass, surfaceCache, stage, "surfaceCache");
             r->BindBufferUnordered(pass, readback, stage, "probeSums");
@@ -1353,6 +1426,13 @@ bool ProbeBake::Advance(GPUScene& scene, String& error)
     }
     while (!Complete() && s.CanSubmit())
     {
+        if (s.stage == State::Lighting && s.receiverLayout != kInvalidHandle && !s.layoutReady &&
+            !s.UploadReceiverLayout(graph.get()))
+        {
+            error = "Invalid probe layout for receiver guiding.";
+            Cancel();
+            return false;
+        }
         uint32_t index = (s.head + s.pending) % kInFlight;
         auto& slot = s.submissions[index];
         if (!Submit(slot, index))
@@ -1718,21 +1798,20 @@ bool ProbeBake::Finish(FProbeVolume& result, String& error, FProbeDebug* debug)
             LOG(ProbeBake, LogInfo, "{}", d.TrainingStatus());
         }
     }
-    auto asset = std::move(state->asset);
-    if (!state->visibility.empty())
+    if (settings.guide == ProbeGuide::Receiver)
+        LOG(ProbeBake, LogInfo, "Receiver guide: {} probes supported by {} surface samples",
+            state->debug.receiverProbes, state->debug.receiverHits);
+    if (debug && !state->visibility.empty())
     {
-        asset.validity.resize((asset.probes.size() + 31) / 32, 0u);
-        if (debug) state->debug.relocations.resize(asset.probes.size());
-        for (uint32_t i = 0; i < asset.probes.size(); ++i)
-        {
-            auto const& probe = state->visibility[i];
-            if (probe.range > 0) asset.validity[i / 32] |= 1u << (i % 32);
-            if (debug) state->debug.relocations[i] = probe.offset;
-        }
+        state->debug.relocations.resize(state->asset.probes.size());
+        for (uint32_t i = 0; i < state->asset.probes.size(); ++i)
+            state->debug.relocations[i] = state->visibility[i].offset;
     }
+    bool valid = state->layoutReady ? state->asset.Valid() : state->FinalizeLayout();
+    auto asset = std::move(state->asset);
     auto diagnostics = std::move(state->debug);
     Cancel();
-    if (!asset.FinalizeSampling())
+    if (!valid)
     {
         error = "Invalid probe geometry or overflowing probe lighting. Check the volume and lights.";
         return false;

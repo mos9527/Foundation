@@ -1,6 +1,10 @@
 // One immutable first-direction proposal per probe between checkpoints.
 // Each task appends 16 float4 moments and 18 float4 CDF entries to probeAccum.
 #include "IBakeGuide.h"
+static const uint ProbeGuideVectors = 16 + 18;
+#ifdef PROBE_RECEIVER
+#include "IProbeReceivers.h"
+#endif
 
 groupshared uint probeBin[64];
 groupshared float probeMoment[64];
@@ -57,7 +61,7 @@ float ProbeGuidePower(uint lane, float3 d)
 #endif
 }
 
-void UpdateProbeGuide(uint offset, uint lane, uint bin, float3 d, float invDensity)
+void UpdateProbeGuide(uint offset, uint lane, uint bin, float3 d, float invDensity, float receiverPower)
 {
     uint last = batch.totalSamples > 4096 ? 4096 : batch.totalSamples > 1024 ? 1024 :
                 batch.totalSamples > 256 ? 256 : 64;
@@ -94,7 +98,10 @@ void UpdateProbeGuide(uint offset, uint lane, uint bin, float3 d, float invDensi
         if (lane < 16)
             [unroll] for (uint j = 0; j < 4; ++j) guide[4 * lane + j] = moments[j];
         GroupMemoryBarrierWithGroupSync();
-        BuildGuide(guide[lane], lane);
+#ifdef PROBE_RECEIVER
+        if (batch.firstSample) receiverPower = probeAccum[offset + ProbeGuideVectors + lane/4][lane%4];
+#endif
+        BuildGuide(guide[lane] * receiverPower, lane);
         if (lane < 18)
         {
             uint i = lane * 4;

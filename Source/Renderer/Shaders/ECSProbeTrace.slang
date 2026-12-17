@@ -408,8 +408,16 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     uint stride = 10 * columns + 3;
 #ifdef PROBE_GUIDE
     bool gathering = !training && !survey && batch.mode != ProbePilotMode;
-    uint guideOffset = taskIndex * (stride + 34) + stride;
-    stride += 34;
+    uint guideStride = ProbeGuideVectors;
+    float receiverPower = 1;
+#ifdef PROBE_RECEIVER
+    guideStride = ReceiverHitOffset + 1;
+#endif
+    uint guideOffset = taskIndex * (stride + guideStride) + stride;
+    stride += guideStride;
+#ifdef PROBE_RECEIVER
+    if (gathering && !batch.firstSample) receiverPower = ReceiverPower(task, lane, guideOffset);
+#endif
     uint bin = 0;
     float invDensity = 1;
     float3 guideDirection = 0;
@@ -541,7 +549,7 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     if (training) return;
     GroupMemoryBarrierWithGroupSync();
 #ifdef PROBE_GUIDE
-    if (gathering) UpdateProbeGuide(guideOffset, lane, bin, guideDirection, invDensity);
+    if (gathering) UpdateProbeGuide(guideOffset, lane, bin, guideDirection, invDensity, receiverPower);
 #endif
     // Each column holds nine RGB coefficients. Visibility uses the fourth component of column zero.
     uint base = taskIndex * stride;
@@ -586,6 +594,9 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         retired = samples == batch.totalSamples || result.z > 0;
         if (retired)
         {
+#ifdef PROBE_RECEIVER
+            result.y = probeAccum[guideOffset + ReceiverHitOffset].x;
+#endif
             probeSums[outputBase + 9 * columns] = metrics;
             probeSums[outputBase + 9 * columns + 1] = result;
         }

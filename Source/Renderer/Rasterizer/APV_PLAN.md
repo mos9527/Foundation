@@ -38,7 +38,9 @@ At 256 paths or more, an independent four-block pilot compares base-cell center 
 
 ### Guided PRT gathering
 
-**Gather guide** defaults to **Uniform**. The experimental **Transport** and **Relit** options learn a separate full-sphere distribution for each probe during final gather. The first 64 paths are uniform. The guide changes the first direction only. It leaves placement, cache training, the independent mapping pilot, visibility queries and the runtime asset format unchanged. Adaptive gather tests the same DC statistic on the weighted samples. The scene document stores the choice for the next bake. Importing a standalone field restores Uniform.
+**Gather guide** defaults to **Uniform**. The experimental **Transport**, **Relit** and **Receiver** options learn a separate full-sphere distribution for each probe during final gather. The first 64 lighting paths are uniform. The guide changes the first direction only. It leaves placement, cache training, the independent mapping pilot, cell visibility and the runtime asset format unchanged. Adaptive gather tests the same DC statistic on the weighted samples. The scene document stores the choice for the next bake. Importing a standalone field restores Uniform.
+
+**Receiver** weights the Relit proposal by the diffuse response of nearby static surfaces. It makes an independent 64-ray geometry survey at each valid probe when a guide can be used. These rays are excluded from lighting path counts. The log reports supported probes and surface hits. Each volume uses its own final layout, masks and interpolation. Unobserved probes use Relit. Compare static surfaces and moving receivers separately before choosing this mode.
 
 See [path guiding for relightable probes](PATH_GUIDED_BAKE_PLAN.md#b-path-guiding-for-relightable-probes) for the estimators, tradeoffs and measurements.
 

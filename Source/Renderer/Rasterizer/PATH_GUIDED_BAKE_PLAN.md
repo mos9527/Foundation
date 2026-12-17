@@ -29,7 +29,7 @@ The adaptive run retired 3605 additional texels at the target. Overall time stay
 
 ## B. Path guiding for relightable probes
 
-B0, B1 and B2 are available under **Next bake → Gather guide** in the Editor and via `--guide=uniform|transport|relit` in ExampleRenderer_Probes. Uniform remains the default. B3, B4 and E are research proposals. The guide applies only to PRT final gather. Placement, probe-to-cache mapping, DSC refinement and cell visibility keep their original sampling sequences.
+B0 through B3 are available under **Next bake → Gather guide** in the Editor and via `--guide=uniform|transport|relit|receiver` in ExampleRenderer_Probes. Uniform remains the default. B4 is retired, C is a research proposal and E is deferred. The guide applies only to PRT final gather. Placement, probe-to-cache mapping, DSC refinement and cell visibility keep their original sampling sequences.
 
 ### What should the guide learn?
 
@@ -45,11 +45,11 @@ This minimizes the direction-dependent second moment in an equal-cost, independe
 | B1 | RMS over fixed RGB, four sky bounce columns, optional five sun columns and scalar sky visibility |
 | B2 | RMS after relighting each path under several skies and sun positions |
 | B3 | Include actual receiver normals, probe interpolation and cell visibility in R |
-| B4 | Protect rare lighting states by constraining worst-case error alongside average error |
+| B4 (retired) | Reweight lighting states to limit regressions relative to Uniform |
 
 For an orthonormal SH band, the sum of squared basis functions is constant over the sphere. Even with per-band cosine convolution, an equal-weight coefficient norm cannot see which normals use a probe. The four sky bounce basis values also have constant squared norm for an uncached sky escape. B1 can still learn throughput, occlusion and emission. B2 should distinguish paths with similar throughput that respond differently to the lighting ensemble.
 
-The tracer samples one of five sun slots and multiplies its contribution by five. A cache hit can also supply all five columns. Learn from the actual noisy estimator. Squaring a single sampled slot cannot recover correlations between mutually exclusive direct sun samples. Compare paired or joint direction and sun sampling separately. Keep the direction PDF independent of the sampled slot in the first experiment.
+The tracer samples one of five sun slots and multiplies its contribution by five. A cache hit can also supply all five columns. Learn from the actual noisy estimator. Squaring a single sampled slot cannot recover correlations between mutually exclusive direct sun samples. The direction PDF remains independent of the sampled slot. Joint sampling is deferred.
 
 ### First implementation
 
@@ -86,29 +86,85 @@ Timings are warm wall times within each scene. Rooms includes the example's scen
 
 - Rooms benefits mostly from guiding toward fixed emission. Error in the changing component alone increases. Lightwell has no fixed contribution. An initial unit-white prior gave 0.00939 all-state RMSE there with DSC. Matching the authored light scales reduced it to 0.00776.
 - In Lightwell with DSC, Relit reduced noon RMSE from 0.01475 to 0.01340 but increased the two sunless errors from 0.00269 and 0.00442 to 0.00311 and 0.00503. Both scenes still favor uniform at similar bake times.
-- Next, isolate guide overhead from frame stratification with a fixed-frame uniform control. Profile training and gathering separately. Test a sky-only component in the prior and protect held-out states before adding spatial sharing. Gate any default change on equal-time receiver error and the worst lighting state.
+- B4 tested a sky-only component and protection against regressions. Keep equal-time receiver error and the worst lighting state as criteria for any default change.
 
 ### B3. Receiver-weighted guiding
 
-Start with diffuse GI at a fixed probe layout and DSC. Place area-weighted test points on the static receiving surfaces, with a separate set for evaluation. For moving objects, include a small uniform distribution of positions and normals in occupied space. A camera view alone would leave much of a reusable field unrepresented.
+The target is diffuse GI on a set of receiving surfaces at a fixed probe layout and DSC. Reserve independent receiver samples for evaluation. Moving objects may have a different distribution of positions and normals than the static geometry.
 
 1. At each receiver r, reuse the [runtime lookup](../Shaders/ProbeLighting.h) to emit the final normalized weights a[r,p] for unique probes. Match normal bias, cell visibility, parent blending and shared brick indices. Merge repeated occurrences of a probe before squaring. Start with one volume. Keep reflection normalization and specular visibility as separate validation metrics.
 2. Let y[r] contain the nine basis values at the receiver normal. Accumulate a symmetric 9 × 9 matrix per probe, G[p] = Σr area[r] a[r,p]² y[r] y[r]ᵀ. The square follows from independent gather errors conditioned on a frozen cache. Correlated training error needs E. A probe above a floor should favor directions seen from an upward-facing surface.
 3. For one direction and lighting state, let h be the nine RGB coefficients after [relighting](../GPUScene/Probes.cpp), including convolution exactly once. The target power is Σrgb hᵀ G[p] h. For paths with separable directional projection h = b(w) L, precompute bᵀ G[p] b at each guide bin using that probe's frame. Direct sky uses the visibility product matrix and needs its own projected response. Compare the bin approximation with a reference that evaluates G per sample. Use B2 when receiver support is missing.
 4. Normalize within each probe for directional guiding. Preserve the total influence separately for later allocation across probes. A scalar importance attached to a probe alone cancels during PDF normalization. Retain the uniform component for unseen directions.
 
-Measure decoded surface error against the same layout baked at high spp before comparing to a path-traced scene. This separates integration variance from SH truncation, interpolation and leakage. Test floors, walls, thin partitions and held-out moving receivers. Compare the pilot and matrix cost against the time saved in the gather.
+#### Receiver implementation
+
+The [receiver survey](../Shaders/IProbeReceivers.h) traces 64 independent stratified geometry rays once from each valid, relocated probe. It keeps front-facing first hits on bake contributors inside the volume. The survey uses interpolated vertex normals and the same single-volume lookup as runtime, including the normal bias, masks, brick transitions and fallback to the parent. The result for probe p is its weight a at that receiver. Hits sample solid angle, so estimate area by distance² / max(0.05, cosine to geometric normal). This limits grazing outliers. Occluded surfaces and dynamic meshes are missing from this estimate.
+
+For a separable contribution, the SH addition theorem gives the cosine-convolved L2 response up to a common factor. Let c be the dot product of the receiver normal and the guide bin's center direction. The response is K(c) = 1 + 2c + 5(3c² − 1)/8. Sum area × a² × K(c)² directly over the survey. This evaluates the matrix expression at the 64 bin centers without materializing G. Divide by the sum of area × a² and the isotropic mean of K² (127/48). As in B2, direct sky uses radiance along the ray as an approximation to the full sky visibility product.
+
+Blend this factor with one using strength 0.85 × min(1, Σ a²). The sum here measures interpolation support across the 64 observations, independent of the area conversion. Very weak support fades back to Relit. Multiply B2's cumulative second moments by the resulting factors before smoothing and rebuilding each CDF. The 25% uniform mixture, per-path density correction and equal path weights are unchanged. B3 adds 272 bytes of scratch per active probe (544 KiB per full chunk) plus a temporary upload of the volume's topology. No new runtime textures or FAPV fields are required.
+
+#### Receiver results on RTX 5060
+
+Use the fixed classified layouts, six lighting states and DSC budgets from B2. Evaluate linear diffuse RGB **at surfaces**. Interpolate decoded SH using the volume's normal bias, trilinear weights and valid corners, then clamp negative RGB. The reference averages two independent uncached uniform 131072-path fields at the same layout (seeds 81 and 82). This measures integration error within a given field representation. It excludes runtime atlas quantization, SH truncation error against ground truth, multi-volume blending and camera effects.
+
+Rooms uses 62371 area samples on the main walls, floor, ceiling and partition faces. Also test an untrained moving receiver at 57344 points on a sphere of radius 0.48 m with seven center positions along its path. Lightwell uses 24371 in-volume samples drawn by triangle area on GI contributors. Receiver samples are independent of the bake. RMSE pools the six states. P95 is the 95th percentile over surface points of their six-state RMSE. Entries are medians over seeds 3, 7 and 11. Times are warm blocking bakes on a prepared scene, including DSC and the survey, excluding scene commit and file I/O. Rooms times use two rounds per seed. Each scene has an extra uniform run at a similar wall time.
+
+| Surface set | Guide | Paths | RMSE | P95 | Bake ms |
+|---|---|---:|---:|---:|---:|
+| Rooms static | Uniform | 4096 | 0.008947 | 0.019650 | 35.35 |
+| Rooms static | Relit | 4096 | 0.005855 | 0.012657 | 46.37 |
+| Rooms static | Receiver | 4096 | 0.004342 | 0.009283 | 47.70 |
+| Rooms static | Uniform | 8192 | 0.006541 | 0.014556 | 47.75 |
+| Rooms sphere | Uniform | 4096 | 0.007428 | 0.015571 | 35.35 |
+| Rooms sphere | Relit | 4096 | 0.005233 | 0.010998 | 46.37 |
+| Rooms sphere | Receiver | 4096 | 0.005360 | 0.010947 | 47.70 |
+| Rooms sphere | Uniform | 8192 | 0.005656 | 0.011971 | 47.75 |
+| Lightwell | Uniform | 4096 | 0.004122 | 0.008159 | 71.89 |
+| Lightwell | Relit | 4096 | 0.003665 | 0.007292 | 94.80 |
+| Lightwell | Receiver | 4096 | 0.003616 | 0.007292 | 94.80 |
+| Lightwell | Uniform | 6400 | 0.003375 | 0.006771 | 92.16 |
+
+- The fixed emitter dominates Rooms. After subtracting the fixed-only response, static RMSE for Relit / Receiver / Uniform at 8192 was 0.001498 / 0.001275 / 0.001157. The moving sphere gave 0.001587 / 0.001823 / 0.001005. Keep Uniform as the default. Check the lighting difference as well as the combined image when choosing a guide for changing lights.
+- At constant strength 0.85, Rooms static RMSE was 0.004379 and sphere RMSE was 0.005873. Reducing it to 0.50 gave 0.005074 and 0.005431. Fading with interpolation support retained the static improvement and cut the sphere regression relative to Relit from 12.2% to 2.4%. The fade was tuned on Rooms. Validate on additional moving receivers.
+- Without DSC, 4096-path static RMSE for Relit → Receiver was 0.008044 → 0.006492 in Rooms and 0.004350 → 0.004292 in Lightwell. With DSC the median supported probe counts were 842/1108 and 1055/2091. A separate two-level Lightwell timing run with a 4480-probe cap produced 4452 probes and 47 bricks. Receiver took 190.81 ms versus 188.31 ms for Relit. Adaptive layout quality still needs a surface comparison.
 
 ### B4. Protecting difficult lighting states
 
-First test B4 on B2 independently of B3. In Lightwell the scene-scaled prior improved noon but lost accuracy when the sun was off. Begin with three groups of states (sky only, high sun, low sun). Classify the five sun positions by actual elevation along the bake arc. Reserve distinct skies and intermediate sun angles for evaluation.
+**Retired experiment.** B2 improved noon in Lightwell but lost accuracy with the sun off. We tested fixed sky weights and group distributionally robust optimization (DRO) in a standalone harness. A single sky weight captured most of the benefit of optimizing six weights, and Uniform still gave lower pooled surface error at similar bake time. No B4 modes, calibrated weights or online multiplier updates ship in the baker.
 
-The cheapest control changes only [ProbeGuidePower](../Shaders/IProbeGuide.h). The two sky gradients already give sky-only power as dot(mean, mean) + dot(delta, delta) before adding the sun. Mix that with B2 using fixed energy scales from a pilot. Sweep sky-only weight over 0, 0.25 and 0.5 with the existing single table. This tests whether the missing sky-only case explains the regression. For dynamic weighting, three 64-bin float tables add 512 bytes per active probe over B2, or 1 MiB per 2048-probe chunk, plus any per-state summary statistics.
+#### Offline optimization
 
-1. Track per-state squared contribution in each of the 64 bins. For a sampled state response X and density d relative to uniform, accumulate ||X||²/d into its bin. Use B3's quadratic form if available. Estimate the reference energy e[s] in a pilot, with an absolute floor for near-black states.
-2. For each candidate density, predict the variance of the mean per state from the second-moment sum divided by candidate density, minus squared mean, divided by path count. Divide by e[s] for relative squared error. Use an independent validation set to check the ranking. Stratification and guide updates make this a proxy.
-3. Start with a fixed mixture of prior and equal state weights. Then try a bounded update toward the highest predicted relative errors at each feedback checkpoint. Rebuild a **single** PDF proportional to sqrt(Σs alpha[s] moment[s,bin] / e[s]), with a floor on state weights and the usual uniform mixture. Always use the actual draw PDF for all transfer columns. Keep the five-way sun draw independent.
-4. Sweep the protection strength. Report mean error, worst state, worst decile and per-state spatial P95 at equal wall time. Reject improvements that simply move the error to another held-out sky or reduce precision on fixed emission. Compare with uniform, B2, B3 and B3+B4.
+Using B2 without receiver weighting, we recorded RGB moments for 64 bins per probe at 32768 uniform paths per probe (seeds 3, 7 and 11). Each of six groups averaged the two B2 skies with the sun off or at one of five sun slots. For group s, the variance proxy V[s] averaged the second moment divided by candidate density over probes and bins, then subtracted the average squared probe mean. U[s] is the same quantity under Uniform. This model assumes independent paths and a frozen DSC.
+
+- **B4a** added a scalar multiple of sky-only power to [B2](../Shaders/IProbeGuide.h). **B4b** minimized the largest variance relative to signal energy. This can still regress against Uniform on dim skies.
+- **B4c** minimized mean variance over the five solar groups subject to V[s] ≤ U[s] in all six groups. The CPU solved for six nonnegative Lagrange multipliers shared across the volume. Each probe normalized the square root of the reweighted moments with a minimum density of 0.25 relative to Uniform. Only the sky-only constraint was active. Its extra power coefficient ranged from 1.637 to 1.655 across seeds.
+- A separate minimax control minimized the largest V[s] / U[s]. Optimizing one sky weight gave 0.797 versus 0.770 for all six weights, about 1.8% additional reduction in predicted worst RMSE. With the baker's smoothing and 25% uniform mixture, the scalar optimum was about 3.62. These coefficients are specific to Lightwell.
+
+Checking a constraint on the same samples used to fit the distribution was optimistic. With 64, 256 and 1024 pilot paths, the smoothed sky-weight fit predicted a worst ratio near 1.0. The remaining samples gave 1.150, 1.037 and 1.009. Even the full pilot's constrained PDF, frozen and replayed on the GPU, regressed by up to 9.52% in surface RMSE on the original 136-state grid. The proxy omits stratification, shared cache errors and receiver reconstruction.
+
+#### Feedback gather on RTX 5060
+
+The GPU kept the calibrated group weights fixed and updated each probe's direction PDF during gather. We used the B3 Lightwell layout, DSC budget, 24371 surface points and uncached reference. A second grid paired eight new sky gradients with the sun off and 16 intermediate solar angles each. For each state we took median surface RMSE over seeds 29, 37, 47, 53, 61, 71 and 83. Pooled RMSE is the RMS of those 136 medians. Worst change is the largest per-state percentage change from Uniform 4096. Times include DSC and gather and exclude offline calibration.
+
+| Guide | Paths | Pooled RMSE | Worst change | Bake ms |
+|---|---:|---:|---:|---:|
+| Uniform | 4096 | 0.005600 | 0.00% | 71.85 |
+| B2 Relit | 4096 | 0.004881 | +12.66% | 93.01 |
+| B4a sky weight 3.62 | 4096 | 0.005057 | −1.57% | 92.79 |
+| B4b relative variance | 4096 | 0.004966 | +12.13% | 93.17 |
+| B4c constrained fit, sky weight 1.65 | 4096 | 0.004940 | +3.97% | 93.68 |
+| Six-group minimax variance ratio | 4096 | 0.005034 | −0.56% | 92.53 |
+| Uniform | 6400 | 0.004694 | −10.93% | 91.07 |
+
+Negative worst changes apply to the state medians only. One seed with sky weight 3.62 still regressed by 10.96%. The study covered one fixed layout and static receivers.
+
+#### Deferred performance work
+
+- Reduce guide overhead, including a possible split between training and guided gather shader variants. B2 took about 21 ms more than Uniform 4096, with about 7.5 ms of that difference outside gather.
+- Sample the first direction and sun slot jointly.
+- Allocate paths across probes using receiver influence and estimated error per millisecond. Section E records the related training and gathering proposal.
 
 ## C. Sharing across probes
 
@@ -150,6 +206,8 @@ Lightwell, full lighting with the layout and DSC settings from A. The reference 
 Keep equal path weights. The large emitter benefited, but Lightwell showed little change and all three variants raised local error on the small reflector. Before trying weighting on relightable probes, test a variance estimate based on independent block means and validate it across held-out lighting states. A single atlas brightness correction has no obvious counterpart for signed transfer under many lights.
 
 ## E. Joint allocation of training and gathering
+
+**Deferred.** The following design remains untested.
 
 Extend [MapProbes and MeasureProbes](ProbeBake.cpp) beyond DC per probe. For a scalar cache error shared by probes p with first-hit weights h[p,c] and receiver weights w[p], its variance contribution is (Σp w[p] h[p,c])² Var[cell c]. Combine weights before squaring. Treating each lookup as independent can underestimate the error. Generalize to signed SH and relighting before using this approximation to allocate work.
 

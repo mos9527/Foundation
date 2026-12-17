@@ -41,7 +41,11 @@ foreach(SlangFile IN LISTS SLANG_FILES)
         slangc_compile("Shader_${ShaderName}_Relit"
             SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_Relit"
             CAPABILITIES ${ShaderCapabilities} DEFINES PROBE_GUIDE=1 PROBE_RELIGHT=1)
-        add_dependencies(Foundation_Shaders "Shader_${ShaderName}_Transport" "Shader_${ShaderName}_Relit")
+        slangc_compile("Shader_${ShaderName}_Receiver"
+            SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_Receiver"
+            CAPABILITIES ${ShaderCapabilities} DEFINES PROBE_GUIDE=1 PROBE_RELIGHT=1 PROBE_RECEIVER=1)
+        add_dependencies(Foundation_Shaders "Shader_${ShaderName}_Transport" "Shader_${ShaderName}_Relit"
+                         "Shader_${ShaderName}_Receiver")
     endif()
     if (ShaderName STREQUAL "ECSLightmap")
         slangc_compile("Shader_${ShaderName}_Guided"
