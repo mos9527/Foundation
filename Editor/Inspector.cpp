@@ -76,21 +76,41 @@ namespace Editor
         struct Quality
         {
             // A zero resolution disables that effect. SSR and SSGI share their trace grid.
-            uint32_t shadows{}, ssr{}, ssgi{}, localPeriod{}, diffuseSamples{};
+            uint32_t shadows{}, ssr{}, ssgi{}, lightBVHSampleRate{}, diffuseSamples{};
             bool gtao{true}, fsr{FOUNDATION_WITH_FSR != 0}, denoise{FOUNDATION_WITH_NRD != 0};
             bool hardShadows{};
             bool operator==(Quality const&) const = default;
         };
         struct Preset { const char* name; Quality quality; bool bilinearUpsampling{}; };
         static constexpr Preset presets[] = {
-            {"Basic",    {.gtao = false, .fsr = false, .denoise = false}},
-            // Sample every shadow texel so the rotating checkerboard is never exposed without RELAX.
-            {"Low",      {.shadows = 100, .localPeriod = 1, .gtao = false, .denoise = false,
-                          .hardShadows = true}, true},
-            {"Balanced", { 50,  50,   0, 2, 0}},
-            {"High",     { 50,  50,  50, 2, 2}},
-            {"Extreme",  { 50,  50,  50, 2, 2}},
-            {"Ultra",    {100, 100, 100, 0, 8}},
+            {.name = "Basic",
+             .quality = {.shadows = 0, .ssr = 0, .ssgi = 0, .lightBVHSampleRate = 0, .diffuseSamples = 0,
+                         .gtao = false, .fsr = false, .denoise = false, .hardShadows = false},
+             .bilinearUpsampling = true},
+            {.name = "Low",
+             .quality = {.shadows = 100, .ssr = 0, .ssgi = 0, .lightBVHSampleRate = 1, .diffuseSamples = 0,
+                         .gtao = false, .fsr = false, .denoise = false, .hardShadows = true},
+             .bilinearUpsampling = true},
+            {.name = "Balanced",
+             .quality = {.shadows = 50, .ssr = 50, .ssgi = 0, .lightBVHSampleRate = 2, .diffuseSamples = 0,
+                         .gtao = true, .fsr = FOUNDATION_WITH_FSR != 0, .denoise = FOUNDATION_WITH_NRD != 0,
+                         .hardShadows = false},
+             .bilinearUpsampling = false},
+            {.name = "High",
+             .quality = {.shadows = 50, .ssr = 50, .ssgi = 50, .lightBVHSampleRate = 2, .diffuseSamples = 2,
+                         .gtao = true, .fsr = FOUNDATION_WITH_FSR != 0, .denoise = FOUNDATION_WITH_NRD != 0,
+                         .hardShadows = false},
+             .bilinearUpsampling = false},
+            {.name = "Extreme",
+             .quality = {.shadows = 50, .ssr = 50, .ssgi = 50, .lightBVHSampleRate = 2, .diffuseSamples = 2,
+                         .gtao = true, .fsr = FOUNDATION_WITH_FSR != 0, .denoise = FOUNDATION_WITH_NRD != 0,
+                         .hardShadows = false},
+             .bilinearUpsampling = false},
+            {.name = "Ultra",
+             .quality = {.shadows = 100, .ssr = 100, .ssgi = 100, .lightBVHSampleRate = 0, .diffuseSamples = 8,
+                         .gtao = true, .fsr = FOUNDATION_WITH_FSR != 0, .denoise = FOUNDATION_WITH_NRD != 0,
+                         .hardShadows = false},
+             .bilinearUpsampling = false},
         };
         auto& cfg = view.config;
         const bool rt = cfg.viewFlags & shadows;
@@ -136,7 +156,7 @@ namespace Editor
                         cfg.viewFlags |= shadows;
                         if (q.hardShadows) cfg.viewFlags |= ForceRasterHardShadows;
                         cfg.rasterShadowScalePercent = q.shadows;
-                        cfg.rasterLocalLightPeriod = q.localPeriod;
+                        cfg.rasterLocalLightPeriod = q.lightBVHSampleRate;
                     }
                     if (q.ssr)
                     {
