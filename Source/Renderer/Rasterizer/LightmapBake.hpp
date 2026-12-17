@@ -2,7 +2,7 @@
 #include <Resource/Lightmap.hpp>
 #include "../Renderer.hpp"
 
-// Defaults reproduce the uncached, fixed-sample reference. FLightmap::samples
+// Defaults use guided gathering with feedback and no cache. FLightmap::samples
 // is the gather limit. Neither the table nor the live task queue is serialized.
 struct LightmapBakeSettings
 {
@@ -13,13 +13,15 @@ struct LightmapBakeSettings
     uint32_t minSamples{256};
     float targetGatherRSE{}; // Zero traces the full budget at every texel.
     float absoluteError{.00005f};
-    bool guidedGather{}; // Learn a first-segment proposal from the first 64 gather samples.
+    bool guidedGather{true}; // Learn a first-segment proposal from the first 64 gather samples.
+    bool guideFeedback{true}; // Update an enabled guide using later gather samples.
 };
 
 struct LightmapBakeStats
 {
     uint64_t trainingPaths{}, refinementPaths{}, gatherPaths{}, reusedPaths{};
     uint64_t guidedPaths{}; // Excludes the uniform pilot.
+    uint64_t feedbackPaths{}; // Subset traced with a guide updated after the pilot.
     uint32_t refinedCells{}, converged{};
     // Only measured in adaptive refinement. Black cells have no relative estimate.
     uint32_t occupiedCells{}, cacheConverged{}, blackCells{};

@@ -53,7 +53,7 @@ struct LightmapBake::State
     Batch batch;
     LightmapBakeStats stats;
     uint32_t groups{}, live{}, gatherLimit{}, completedSamples{};
-    bool guided{};
+    bool guided{}, feedback{};
     bool Gathering() const { return batch.mode == Batch::Gather || batch.mode == Batch::Trace; }
     // Before the first submission that can retire a texel all groups stay
     // live. The CPU can queue those full submissions without a checkpoint.
@@ -176,6 +176,7 @@ bool LightmapBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& 
     b.absoluteError = settings.absoluteError;
     const bool guided = settings.guidedGather && map.samples > kSamples;
     s.guided = guided;
+    s.feedback = guided && settings.guideFeedback && map.samples > 256;
     b.guideRadius = length(upper - lower) / 64.f;
     if (cacheEnabled)
     {
@@ -254,7 +255,8 @@ bool LightmapBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& 
                                                   .usage = RHIBufferUsageBits::StorageBuffer,
                                                   .size = kChunk * 5 * sizeof(float4)});
     // Per task, 9 float4 accumulators and optionally 64 pilot bins + 72 CDF entries.
-    const uint32_t stride = 9 + (guided ? 16 + 18 : 0);
+    // Feedback collects another 64 bins while neighbors read the last published snapshot.
+    const uint32_t stride = 9 + (guided ? 16 + 18 : 0) + (s.feedback ? 16 : 0);
     auto accum = r->CreatePersistentResource(
         "Lightmap accumulation",
         RHIBufferDesc{.usage = RHIBufferUsageBits::StorageBuffer, .size = kChunk * stride * sizeof(float4)});
@@ -266,6 +268,9 @@ bool LightmapBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& 
     auto sampler = r->CreateSampler(MakeTextureSamplerDesc(RendererConfig{}));
     using Address = RHIDeviceSampler::SamplerDesc::AddressMode;
     auto lut = r->CreateSampler({.addressMode = {Address::ClampToEdge, Address::ClampToEdge, Address::ClampToEdge}});
+    const char* shader = s.feedback ? "Data/Shaders/ECSLightmap_Feedback.spv"
+        : guided                    ? "Data/Shaders/ECSLightmap_Guided.spv"
+                                    : "Data/Shaders/ECSLightmap.spv";
     r->CreatePass(
         "Trace lightmap", RHIDeviceQueueType::Graphics, 0,
         [=](PassHandle pass, Renderer* r)
@@ -273,8 +278,7 @@ bool LightmapBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& 
             constexpr auto stage = RHIPipelineStageBits::ComputeShader;
             r->MakePassUncullable(pass);
             r->BindShader(pass, RHIShaderStageBits::Compute, "main",
-                          r->GetApplication()->ResolveRelativePathBase(guided ? "Data/Shaders/ECSLightmap_Guided.spv"
-                                                                              : "Data/Shaders/ECSLightmap.spv"));
+                          r->GetApplication()->ResolveRelativePathBase(shader));
             BindBakeScene(r, pass, gpu, ubo);
             r->BindBufferStorageRead(pass, tasks, stage, "surfaces");
             r->BindBufferStorageRead(pass, mask, stage, "contributors");
@@ -399,6 +403,8 @@ bool LightmapBake::Advance(GPUScene& scene, String& error, bool wait)
                 s.stats.gatherPaths += uint32_t(metrics.x);
                 if (s.guided)
                     s.stats.guidedPaths += uint32_t(metrics.x) - kSamples;
+                if (s.feedback && metrics.x > 256)
+                    s.stats.feedbackPaths += uint32_t(metrics.x) - 256;
                 s.stats.reusedPaths += uint32_t(metrics.y);
                 s.stats.converged += uint32_t(metrics.z);
                 auto pixel = s.surfaces[b.offset + i].pixel;

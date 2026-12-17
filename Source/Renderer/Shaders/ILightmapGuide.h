@@ -4,8 +4,59 @@
 groupshared float guide[72]; // Eight conditional CDFs, then the marginal over z.
 groupshared float guideFloor;
 
-uint PilotBase(uint task) { return batch.queueStride * 9 + task * 16; }
+uint SnapshotBase(uint task) { return batch.queueStride * 9 + task * 16; }
 uint GuideBase(uint task) { return batch.queueStride * (9 + 16) + task * 18; }
+
+bool RebuildGuide(uint first)
+{
+#ifdef LIGHTMAP_FEEDBACK
+    if (first == 256 || first == 1024 || first == 4096) return true;
+#endif
+    return first == 64;
+}
+
+#ifdef LIGHTMAP_FEEDBACK
+groupshared uint feedback[64];
+
+bool CollectFeedback()
+{
+    // Stop writing moments as soon as no later block can use them.
+    uint last = batch.total > 4096 ? 4096 : (batch.total > 1024 ? 1024 : 256);
+    return batch.first < last;
+}
+
+void RecordFeedback(uint bin, float3 radiance, float density)
+{
+    // Estimate the integral of squared radiance over this bin. Density is
+    // relative to uniform, so pilot and subsequent blocks have equal weight.
+    // Several lanes can land in one bin after warping.
+    float value = dot(radiance, radiance) / density;
+    if (value == 0) return;
+    uint expected = 0;
+    for (;;)
+    {
+        uint old;
+        InterlockedCompareExchange(feedback[bin], expected, asuint(asfloat(expected) + value), old);
+        if (old == expected) break;
+        expected = old;
+    }
+}
+
+void FinishFeedback(uint task, uint lane)
+{
+    if (lane >= 16) return;
+    // At a checkpoint every group reads its neighbors' published moments.
+    // Write private sums until the dispatch immediately BEFORE the next
+    // checkpoint. The normal accumulation barrier publishes them together.
+    uint snapshot = SnapshotBase(task) + lane;
+    uint scratch = batch.queueStride * (9 + 16 + 18) + task * 16 + lane;
+    uint src = RebuildGuide(batch.first) ? snapshot : scratch;
+    uint dst = RebuildGuide(batch.first + 64) ? snapshot : scratch;
+    uint i = lane * 4;
+    float4 block = asfloat(uint4(feedback[i], feedback[i+1], feedback[i+2], feedback[i+3]));
+    accumulation[dst] = accumulation[src] + block;
+}
+#endif
 
 void StoreGuide(uint base, uint lane, uint vectors)
 {
@@ -18,7 +69,10 @@ void StoreGuide(uint base, uint lane, uint vectors)
 
 void PrepareGuide(uint task, Surface s, uint lane)
 {
-    if (batch.first > 64)
+#ifdef LIGHTMAP_FEEDBACK
+    if (CollectFeedback()) feedback[lane] = 0;
+#endif
+    if (!RebuildGuide(batch.first))
     {
         if (lane < 18)
         {
@@ -30,8 +84,8 @@ void PrepareGuide(uint task, Surface s, uint lane)
     }
 
     // Rasterization emits runs of adjacent texels. Pool only nearby, similarly
-    // oriented receivers in this run. Pilot storage stays immutable even when
-    // other groups finish their CDFs first or the live queue is reordered.
+    // oriented receivers in this run. Retired texels retain their last snapshot
+    // and contribute in proportion to the number of paths they published.
     uint first = task & ~31u;
     float weight = 0;
     for (uint i = first; i < min(first + 32, batch.guideTasks); ++i)
@@ -39,7 +93,7 @@ void PrepareGuide(uint task, Surface s, uint lane)
         Surface t = surfaces[i];
         float3 delta = t.position - s.position;
         if (dot(t.geometric, s.geometric) > .99f && dot(delta, delta) <= batch.guideRadius * batch.guideRadius)
-            weight += accumulation[PilotBase(i) + lane/4][lane%4];
+            weight += accumulation[SnapshotBase(i) + lane/4][lane%4];
     }
     guide[lane] = weight;
     GroupMemoryBarrierWithGroupSync();
@@ -56,8 +110,8 @@ void PrepareGuide(uint task, Surface s, uint lane)
         moment += (dy == 0 ? 6 : 1) * (6 * center + sides);
     }
     GroupMemoryBarrierWithGroupSync();
-    // All bins have the same pilot count and kernel normalization. Both
-    // factors cancel when we normalize the distribution.
+    // All bins share the same total path budget and kernel normalization.
+    // Both factors cancel when we normalize the distribution.
     guide[lane] = sqrt(moment);
     GroupMemoryBarrierWithGroupSync();
     if (lane < 8)
@@ -119,10 +173,11 @@ float GuideDensity(uint row, uint col)
     return 64 * BinMass(64, row) * BinMass(row*8, col);
 }
 
-float SampleGuide(inout float z, inout float azimuth)
+float SampleGuide(inout float z, inout float azimuth, out uint bin)
 {
     uint row = WarpAxis(64, z);
     uint col = WarpAxis(row*8, azimuth);
+    bin = row*8 + col;
     return GuideDensity(row, col);
 }
 

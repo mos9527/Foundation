@@ -38,7 +38,10 @@ foreach(SlangFile IN LISTS SLANG_FILES)
         slangc_compile("Shader_${ShaderName}_Guided"
             SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_Guided"
             CAPABILITIES ${ShaderCapabilities} DEFINES LIGHTMAP_GUIDE=1)
-        add_dependencies(Foundation_Shaders "Shader_${ShaderName}_Guided")
+        slangc_compile("Shader_${ShaderName}_Feedback"
+            SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_Feedback"
+            CAPABILITIES ${ShaderCapabilities} DEFINES LIGHTMAP_GUIDE=1 LIGHTMAP_FEEDBACK=1)
+        add_dependencies(Foundation_Shaders "Shader_${ShaderName}_Guided" "Shader_${ShaderName}_Feedback")
     endif()
     if (ShaderName STREQUAL "ECSRasterDirect")
         slangc_compile("Shader_${ShaderName}_BVH"

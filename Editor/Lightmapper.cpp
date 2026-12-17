@@ -225,8 +225,14 @@ namespace Editor
             }
             ImGui::EndDisabled();
             ImGui::Checkbox("Guided gather", &settings.guidedGather);
-            ImGui::SetItemTooltip("Experimental. Use the first 64 samples per texel to find bright directions.\n"
+            ImGui::SetItemTooltip("Use the first 64 samples per texel to find bright directions.\n"
                                   "Nearby texels share the guide. Only subsequent gather rays are redirected.");
+            if (settings.guidedGather)
+            {
+                ImGui::Checkbox("Guide feedback", &settings.guideFeedback);
+                ImGui::SetItemTooltip("Update the guide after 256, 1024 and 4096 samples if more rays remain.\n"
+                                      "Uses existing gather paths. No extra training rays.");
+            }
             ImGui::Checkbox("Adaptive gather", &lightmapAdaptiveGather);
             ImGui::InputInt(lightmapAdaptiveGather ? "Maximum samples per texel" : "Samples per texel",
                             &lightmapSamples, 64, 256);
@@ -311,6 +317,8 @@ namespace Editor
                             m.samples);
             if (stats.guidedPaths)
                 ImGui::Text("Guided gather    %.1f%% of paths", 100. * stats.guidedPaths / stats.gatherPaths);
+            if (stats.feedbackPaths)
+                ImGui::Text("Updated guide    %.1f%% of paths", 100. * stats.feedbackPaths / stats.gatherPaths);
             if (stats.trainingPaths)
             {
                 ImGui::Text("Surface cache    %.1f%% reuse", 100. * stats.reusedPaths / stats.gatherPaths);
@@ -796,6 +804,8 @@ namespace Editor
             debug.trainSeconds, debug.refineSeconds, debug.gatherSeconds);
         if (stats.guidedPaths)
             LOG(Editor, LogInfo, "Lightmap guide: {} paths after the 64 spp pilot", stats.guidedPaths);
+        if (stats.feedbackPaths)
+            LOG(Editor, LogInfo, "Lightmap feedback: {} paths with an updated guide", stats.feedbackPaths);
         if (debug.cacheTarget)
             LOG(Editor, LogInfo, "Lightmap cells: {:.2f}% RSE, {} occupied, {} met, {} black, {} above target, {} at max",
                 100 * debug.cacheTarget, stats.occupiedCells, stats.cacheConverged, stats.blackCells,

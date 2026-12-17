@@ -159,7 +159,8 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
             azimuth = frac(reversebits(lane) * (1.0f / 4294967296.0f) + rotation.sample());
         }
 #ifdef LIGHTMAP_GUIDE
-        if (guided) density = SampleGuide(z, azimuth);
+        uint bin = 0;
+        if (guided) density = SampleGuide(z, azimuth, bin);
 #endif
         float phi = (2 * Pi) * azimuth;
         float2 xy = sqrt(saturate(1 - z*z)) * float2(cos(phi), sin(phi));
@@ -174,6 +175,9 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
                 // Every run of eight lanes covers all eight azimuth bins.
                 guide[(lane & ~7u) + uint(azimuth*8)] = dot(radiance, radiance);
             }
+#ifdef LIGHTMAP_FEEDBACK
+            else if (CollectFeedback()) RecordFeedback(bin, radiance, density);
+#endif
 #endif
             float3 ray = radiance * ((2 * Pi) / density);
             reused[lane] = entry != ~0u;
@@ -191,7 +195,10 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     if (training) return;
     GroupMemoryBarrierWithGroupSync();
 #ifdef LIGHTMAP_GUIDE
-    if (!batch.first) StoreGuide(PilotBase(task), lane, 16);
+    if (!batch.first) StoreGuide(SnapshotBase(task), lane, 16);
+#ifdef LIGHTMAP_FEEDBACK
+    else if (CollectFeedback()) FinishFeedback(task, lane);
+#endif
 #endif
     uint base = task * 9;
     uint count = batch.first + batch.count;

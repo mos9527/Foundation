@@ -248,14 +248,26 @@ def test(exe, root):
         assert max(abs(x-1) for x in values[4::4]) < .005
     # Uniform radiance gives a uniform guide. A single block cannot use
     # its own pilot. A partial second block must still count every path.
-    run(bake, "--size=16", "--samples=64")
+    run(bake, "--size=16", "--samples=64", "--no-guided-gather")
     uniform = field.read_bytes()
     output = run(bake, "--size=16", "--samples=64", "--guided-gather")
     assert "Guided gather:" not in output and field.read_bytes() == uniform
-    output = run(bake, "--size=16", "--samples=65", "--guided-gather")
+    output = run(bake, "--size=16", "--samples=65")
     assert "Guided gather: 256 paths" in output, output
     for values in struct.iter_unpack("<I12e", field.read_bytes()[72:]):
         assert max(abs(x-1) for x in values[4::4]) < .02
+
+    # No feedback is needed until another block can consume the update.
+    run(bake, "--size=16", "--samples=256", "--no-guide-feedback")
+    frozen = field.read_bytes()
+    output = run(bake, "--size=16", "--samples=256")
+    assert "Guide feedback:" not in output and field.read_bytes() == frozen
+    for limit in (257, 4097):
+        output = run(bake, "--size=16", f"--samples={limit}")
+        assert f"Guided gather: {256*(limit-64)} paths" in output, output
+        assert f"Guide feedback: {256*(limit-256)} paths" in output, output
+        for values in struct.iter_unpack("<I12e", field.read_bytes()[72:]):
+            assert max(abs(x-1) for x in values[4::4]) < .01
 
     # Skip compaction until the minimum. The first eligibility check can
     # happen mid-submission, after several full batches were queued ahead.
@@ -273,12 +285,13 @@ def test(exe, root):
     doc["nodes"][1].update(rotation=[0,1,0,0], translation=[0,0,-1])
     scene.write_text(json.dumps(doc))
     walls = (bake, "--size=192", "--grid")
-    run(*walls, "--samples=4096")
+    run(*walls, "--samples=4096", "--no-guided-gather")
     def reference_rgb():
         return [v[4::4] for v in struct.iter_unpack("<I12e", field.read_bytes()[96:])]
     reference = reference_rgb()
-    output = run(*walls, "--samples=1025", "--surface-cache", "--training-samples=8",
+    output = run(*walls, "--samples=1025", "--no-guided-gather", "--surface-cache", "--training-samples=8",
                  "--cache-cell-size=0.04", "--target-gather-rse=0.004")
+    assert "Guided gather:" not in output and "Guide feedback:" not in output, output
     training, refinement, reused = map(int, re.search(
         r"(\d+) initial paths, (\d+) refinement paths, (\d+) reused paths", output).groups())
     converged, capped, paths = map(int, re.search(
@@ -294,19 +307,25 @@ def test(exe, root):
     error = sum((x-y)**2 for a,b in zip(reference_rgb(), reference) for x,y in zip(a,b))
     assert error / sum(x*x for a in reference for x in a) < .001, error
 
-    guided = run(*walls, "--samples=1025", "--guided-gather", "--surface-cache",
-                 "--training-samples=8", "--cache-cell-size=0.04", "--target-gather-rse=0.004")
-    converged, capped, paths = map(int, re.search(
-        r"(\d+) converged, (\d+) capped, (\d+) paths", guided).groups())
-    assert min(converged, capped) > 0 and f"Guided gather: {paths-64*(converged+capped)} paths" in guided, guided
-    error = sum((x-y)**2 for a,b in zip(reference_rgb(), reference) for x,y in zip(a,b))
-    assert error / sum(x*x for a in reference for x in a) < .001, error
+    # After compaction, neighbors must still use the original task indices.
+    for flags in [["--no-guide-feedback"], []]:
+        guided = run(*walls, "--samples=1025", *flags, "--surface-cache",
+                     "--training-samples=8", "--cache-cell-size=0.04", "--target-gather-rse=0.004")
+        converged, capped, paths = map(int, re.search(
+            r"(\d+) converged, (\d+) capped, (\d+) paths", guided).groups())
+        assert min(converged, capped) > 0 and f"Guided gather: {paths-64*(converged+capped)} paths" in guided, guided
+        if "--no-guide-feedback" in flags:
+            assert "Guide feedback:" not in guided, guided
+        else:
+            assert f"Guide feedback: {paths-256*(converged+capped)} paths" in guided, guided
+        error = sum((x-y)**2 for a,b in zip(reference_rgb(), reference) for x,y in zip(a,b))
+        assert error / sum(x*x for a in reference for x in a) < .001, error
 
     # For these walls all hits are closer than the diagonal of a coarse cell.
     # The cache must fall back to tracing, without changing even one texel.
-    run(*walls, "--samples=129")
+    run(*walls, "--samples=129", "--no-guided-gather")
     fallback = field.read_bytes()
-    output = run(*walls, "--samples=129", "--surface-cache", "--cache-cell-size=8",
+    output = run(*walls, "--samples=129", "--no-guided-gather", "--surface-cache", "--cache-cell-size=8",
                  "--target-cache-rse=0")
     assert "Cache cells:" not in output
     assert "0 reused paths (0.00%)" in output and field.read_bytes() == fallback, output
@@ -314,7 +333,7 @@ def test(exe, root):
     # Fixed training and fixed gather also work independently. A miss must
     # follow the original reference sequence, including indirect-only escape.
     quad(scene)
-    output = run(bake, "--size=16", "--indirect-only", "--samples=513",
+    output = run(bake, "--size=16", "--indirect-only", "--samples=513", "--no-guided-gather",
                  "--surface-cache", "--training-samples=65", "--target-cache-rse=0")
     assert "16640 initial paths, 0 refinement paths, 0 reused paths" in output, output
     assert not any(field.read_bytes()[72:])
@@ -351,14 +370,16 @@ def test(exe, root):
 
         # Use the same randomized 64-path blocks with early termination disabled.
         errors = []
-        for flags in [[], ["--guided-gather"]]:
+        for flags in [["--no-guided-gather"], ["--no-guide-feedback"], []]:
             run(bake, "--grid", f"--size={size}", "--samples=1024", "--min-samples=1024",
                 "--target-gather-rse=0.01", *mode, *flags)
             pixels = reference_rgb()
             actual = [pixels[(row+2)*size+col+2][0] for row in range(width) for col in range(width)]
             assert abs(sum(actual) / sum(expected) - 1) < .015
             errors.append(sum((a-b)**2 for a,b in zip(actual, expected)))
-        assert errors[1] < .65 * errors[0], errors
+        assert max(errors[1:]) < .65 * errors[0], errors
+        if not emissive:
+            assert errors[2] < errors[1], errors
     print("Lightmap integration checks passed.")
 
 

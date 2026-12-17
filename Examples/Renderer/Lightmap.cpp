@@ -45,7 +45,8 @@ bool BakeGltfLightmap(Asset::FImportedScene& scene, GPUScene& gpu, ExampleVulkan
     map.indirectOnly = args["indirect-only"];
     LightmapBakeSettings settings;
     settings.surfaceCache = args["surface-cache"];
-    settings.guidedGather = args["guided-gather"];
+    settings.guidedGather = !args["no-guided-gather"];
+    settings.guideFeedback = settings.guidedGather && !args["no-guide-feedback"];
     if (!(args("training-samples", settings.trainingSamples) >> settings.trainingSamples) ||
         !(args("target-cache-rse", settings.targetCacheRSE) >> settings.targetCacheRSE) ||
         !(args("cache-cell-size", 0.f) >> settings.cellSize) ||
@@ -85,6 +86,8 @@ bool BakeGltfLightmap(Asset::FImportedScene& scene, GPUScene& gpu, ExampleVulkan
                 stats.cacheConverged, stats.blackCells, stats.CacheLimited());
     if (stats.guidedPaths)
         Println("Guided gather: {} paths after the 64 spp pilot.", stats.guidedPaths);
+    if (stats.feedbackPaths)
+        Println("Guide feedback: {} paths with an updated guide.", stats.feedbackPaths);
     if (stats.adaptive)
         Println("Adaptive gather: {} converged, {} capped, {} paths (limit {} spp).", stats.converged,
                 surfaces.size() - stats.converged, stats.gatherPaths, map.samples);
