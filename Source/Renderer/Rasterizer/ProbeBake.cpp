@@ -414,7 +414,7 @@ struct ProbeBake::State
         uint3 fine = dims * (scale * 3u) + 1u;
         // Leave room for local detail after the first visibility pass.
         uint32_t cap = budget;
-        if (!nested && (asset.bakeOptions & 8u) && budget >= asset.grid.Size() + 112)
+        if (!nested && (asset.bakeOptions & FProbeVolume::SecondLevel) && budget >= asset.grid.Size() + 112)
             cap -= (budget - asset.grid.Size()) / 2;
         for (auto c : candidates)
         {
@@ -440,7 +440,7 @@ struct ProbeBake::State
         visibility.resize(positions.size());
         if (batch.mode == Batch::Placement)
         {
-            if (!nested && (asset.bakeOptions & 8u) && positions.size() + 56 <= budget)
+            if (!nested && (asset.bakeOptions & FProbeVolume::SecondLevel) && positions.size() + 56 <= budget)
                 receiverScores.assign(asset.bricks.size() * 27, float2(0));
             else
             {
@@ -901,7 +901,8 @@ struct ProbeBake::State
         bool fine = !asset.bricks.empty();
         uint32_t previousBricks = uint32_t(asset.bricks.size());
         uint32_t previousCount = uint32_t(positions.size());
-        bool refine = (!fine || (firstBrick == 0 && (asset.bakeOptions & 8u))) && previousCount + 56 <= budget;
+        bool refine =
+            (!fine || (firstBrick == 0 && (asset.bakeOptions & FProbeVolume::SecondLevel))) && previousCount + 56 <= budget;
         if (refine)
         {
             if (fine) secondStart = previousCount;
@@ -1048,9 +1049,12 @@ bool ProbeBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& cac
             s.trainingSamples;
     }
     bool lightBVH = input.lightSamplerMode == LightSampler::BVH;
-    v.bakeOptions = (lightBVH ? 32u : 0u) | (settings.surfaceCache ? 16u : 0u) | (input.adaptive ? 1u : 0u) |
-        (settings.adaptiveSampling ? 2u : 0u) |
-        (input.adaptive && input.subdivisionLevels == 2 ? 8u : 0u) | (std::min(input.maxProbes, 1u << 20) << 8);
+    v.bakeOptions = (lightBVH ? FProbeVolume::LightBVH : 0u) |
+        (settings.surfaceCache ? FProbeVolume::SurfaceCache : 0u) |
+        (input.adaptive ? FProbeVolume::AdaptiveLayout : 0u) |
+        (settings.adaptiveSampling ? FProbeVolume::AdaptiveSamples : 0u) |
+        (input.adaptive && input.subdivisionLevels == 2 ? FProbeVolume::SecondLevel : 0u) |
+        (std::min(input.maxProbes, 1u << 20) << FProbeVolume::ProbeCapShift);
     uint32_t base = v.grid.Size();
     s.budget = input.adaptive ? std::min(1u << 20, input.maxProbes ? input.maxProbes : base * 4) : base;
     if (s.budget < base || !(input.sunHalfArc >= 0 && input.sunHalfArc < 180) ||

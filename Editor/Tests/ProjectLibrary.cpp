@@ -625,7 +625,7 @@ int main(int argc, char** argv)
     CHECK(reopened.textures[0].part == packed.textures[0].part && reopened.textures[0].image->bytes[0] == 42);
     CHECK_MSG(library->CookAssets(error), "{}", error);
     for (auto extension : {".mesh", ".bc7", ".lighting"})
-        CHECK(std::ranges::any_of(fs::directory_iterator(output / "PCVK-v3"),
+        CHECK(std::ranges::any_of(fs::directory_iterator(output / "PCVK-v4"),
                                   [&](auto& file) { return file.path().extension() == extension; }));
     CheckEnvironmentFormat(*library, textureJobs);
     fs::rename(root / "Art", root / "Hidden sources");

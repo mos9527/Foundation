@@ -218,7 +218,7 @@ namespace Editor
     struct ProbeRegion
     {
         String name{"Scene"};
-        int node{-1}; // Local box on an owner node, or a legacy world-space field.
+        int node{-1};
         FProbeGrid grid{};
         float spacing{2.f}, minimumSpacing{.22f}, blend{.5f};
         int priority{}, levels{2};
@@ -246,7 +246,7 @@ namespace Editor
         int Depth() const
         {
             if (!spacing)
-                return levels; // A legacy grid has explicit counts.
+                return levels;
             int depth = 0;
             for (float size = spacing / 3; depth < levels && size >= minimumSpacing; size /= 3)
                 ++depth;
@@ -301,7 +301,7 @@ namespace Editor
         bool ProbeGridMatches(ProbeRegion const& region) const;
         bool ProbeVisible(ProbeRegion const& region) const;
         String const& ProbeName(ProbeRegion const& region) const;
-        uint64_t ProbeSourceHash(FProbeVolume const& volume, bool legacy = false) const;
+        uint64_t ProbeSourceHash(FProbeVolume const& volume) const;
         bool MatchesProbeSource(FProbeVolume const& volume) const;
         uint64_t LightmapSourceHash(FLightmap const& map) const;
         bool MatchesLightmapSource(FLightmap const& map, uint64_t sceneHash = 0) const;

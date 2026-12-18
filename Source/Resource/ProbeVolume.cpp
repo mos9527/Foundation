@@ -22,10 +22,9 @@ namespace
         uint32_t paths, bounces, bakeOptions;
         float3 sunCenter, sunTangent;
         float sunHalfArc;
-        uint64_t checksum;
     };
     static_assert(std::endian::native == std::endian::little);
-    static_assert(sizeof(Header) == 152 && offsetof(Header, checksum) == 144 && sizeof(FProbeGrid) == 72);
+    static_assert(sizeof(Header) == 144 && sizeof(FProbeGrid) == 72);
     static_assert(sizeof(FProbeSH) == 56 && sizeof(FProbeBrick) == 256 && sizeof(FProbeCellVisibility) == 8);
     constexpr size_t maxBytes = 1024ull * 1024 * 1024;
     uint32_t CellCount(FProbeGrid const& g)
@@ -198,7 +197,8 @@ bool FProbeVolume::Valid() const
     size_t n = probes.size();
     const uint32_t base = grid.Size();
     if (!base || n < base || n > maxProbes || StorageBytes() > maxBytes - sizeof(Header) ||
-        (bakeOptions & 0xe00000c0u) || (bakeOptions >> 8) > maxProbes)
+        (bakeOptions & ~(OptionFlagsMask | 0x1fffff00u)) || ((bakeOptions & SecondLevel) && !(bakeOptions & AdaptiveLayout)) ||
+        (bakeOptions >> ProbeCapShift) > maxProbes)
         return false;
     if (brickNeighbors.size() != bricks.size() || cellValidity.size() != CellValidityWords(*this))
         return false;
@@ -216,7 +216,7 @@ bool FProbeVolume::Valid() const
         if (validity.size() != (n + 31) / 32 || cells.size() != CellCount(grid) || parents > cells.size() ||
             parents > bricks.size() || bricks.size() - parents > children.size() || children.size() % 27 ||
             (!cellVisibility.empty() && cellVisibility.size() != cells.size() + 27 * bricks.size()) ||
-            (!children.empty() && !(bakeOptions & 8u)))
+            (!children.empty() && !(bakeOptions & SecondLevel)))
             return false;
         // A brick's neighborhood belongs to exactly one lattice location.
         Vector<uint8_t> used(bricks.size(), 0, GLOBAL_ALLOC);
@@ -276,7 +276,7 @@ bool EncodeProbeVolume(FProbeVolume const& v, Vector<unsigned char>& bytes)
         (v.sun.empty() ? 0u : HasSun) | (v.cellVisibility.empty() ? 0u : HasCellVisibility);
     Header h{magic, FProbeVolume::FormatVersion, v.sourceHash, v.grid, uint32_t(v.probes.size()), uint32_t(v.bricks.size()),
              uint32_t(v.children.size()), flags, v.paths, v.bounces, v.bakeOptions, v.sunCenter, v.sunTangent,
-             v.sunHalfArc, 0};
+             v.sunHalfArc};
     bytes.resize(sizeof(h) + v.StorageBytes());
     auto* dst = bytes.data() + sizeof(h);
     auto put = [&](auto const& a)
@@ -297,7 +297,6 @@ bool EncodeProbeVolume(FProbeVolume const& v, Vector<unsigned char>& bytes)
     put(v.cellValidity);
     put(v.transfer);
     put(v.sun);
-    h.checksum = 0; // Reserved.
     std::memcpy(bytes.data(), &h, sizeof(h));
     return true;
 }

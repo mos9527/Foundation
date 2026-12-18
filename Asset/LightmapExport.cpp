@@ -297,7 +297,7 @@ bool Asset::ExportLightmapSet(const char* path, FImportedScene const& scene, FLi
         error = Format("Cannot create export directory {}.", path);
         return false;
     }
-    JSON info = {{"version", 1},
+    JSON info = {{"version", 2},
                  {"size", map.size},
                  {"samples", map.samples},
                  {"bounces", map.bounces},
@@ -315,7 +315,6 @@ bool Asset::ExportLightmapSet(const char* path, FImportedScene const& scene, FLi
             error = "Cannot write the receiver mesh with atlas UV1.";
             return false;
         }
-        info["version"] = 2;
         info["receivers"] = "Receivers.glb";
         info["uv"] = "TEXCOORD_1 in final atlas space, v=0 at first row";
     }

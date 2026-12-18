@@ -160,6 +160,13 @@ namespace Editor
         if (usage.rigid)
         {
             auto mesh = Asset::CookRigidMesh(*rigidSource);
+            FSerializedBounds bounds = FSerializedBounds::Empty();
+            for (auto const& v : mesh.verticesQuantized)
+                bounds += float3(dequantizeFP16(v.position[0]), dequantizeFP16(v.position[1]),
+                                 dequantizeFP16(v.position[2]));
+            if (!bounds.IsValid())
+                return false;
+            a(bounds);
             RigidFields(a, mesh);
         }
         return true;
@@ -218,12 +225,15 @@ namespace Editor
         }
         if (streams & rigidStream)
         {
+            FSerializedBounds bounds;
+            r(bounds);
             auto start = r.bytes;
             auto vertices = r.arrayBytes<FQVertex>();
             auto indices = r.arrayBytes<uint32_t>();
-            if (!r.ok || vertices.empty() || indices.empty() || indices.size() % 12) return false;
+            if (!r.ok || !bounds.IsValid() || vertices.empty() || indices.empty() || indices.size() % 12) return false;
             auto g = std::make_shared<CookedGeometry>();
             auto& m = g->mesh;
+            m.bounds = bounds;
             m.vertices = Blob(vertices, start.data(), sizeof(FQVertex));
             m.vertexCount = m.vertices.count;
             auto& lod = m.lods.emplace_back();
@@ -257,14 +267,6 @@ namespace Editor
             g->backing = r.backing.Slice(size_t(start.data() - r.backing.data()), start.size() - r.bytes.size());
             if (!trustedLibrary && !ValidRigidStreams(*g))
                 return false;
-            // The existing wire format omits mesh bounds. Read just the packed positions.
-            m.bounds = FSerializedBounds::Empty();
-            for (size_t i = 0; i < m.vertexCount; ++i)
-            {
-                uint16_t xyz[3];
-                std::memcpy(xyz, vertices.data() + i * sizeof(FQVertex), sizeof(xyz));
-                m.bounds += float3(dequantizeFP16(xyz[0]), dequantizeFP16(xyz[1]), dequantizeFP16(xyz[2]));
-            }
             if (!(streams & skinStream))
             {
                 source.vertices.DecodeOnRead(std::move(vertices), m.vertexCount, DecodeVertices);

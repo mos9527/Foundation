@@ -450,13 +450,13 @@ namespace
         scene.DeleteSubtrees({&root, 1}, geometry, density);
         CHECK(scene.probeRegions.empty());
 
-        SceneData legacy;
-        auto& field = legacy.probeRegions.emplace_back();
+        SceneData created;
+        auto& field = created.probeRegions.emplace_back();
         field.grid = grid;
         field.spacing = 0;
-        legacy.CreateProbeOwner(field);
-        CHECK(legacy.ProbeWorldGrid(field) == grid);
-        CHECK(legacy.nodes[field.node].RestAtOrigin(float3(0)).position == (grid.lower + grid.upper) * .5f);
+        created.CreateProbeOwner(field);
+        CHECK(created.ProbeWorldGrid(field) == grid);
+        CHECK(created.nodes[field.node].RestAtOrigin(float3(0)).position == (grid.lower + grid.upper) * .5f);
     }
 
     void CheckProbeSourceEdits()
@@ -466,6 +466,8 @@ namespace
         auto& draft = scene.probeRegions.front();
         scene.CreateProbeOwner(draft);
         auto& baked = scene.probeRegions.back();
+        baked.name = "Baked";
+        scene.CreateProbeOwner(baked);
         baked.field = std::make_shared<FProbeVolume>();
         DocumentHistory history;
         history.Reset(scene);
@@ -533,8 +535,6 @@ namespace
         scene.meshes.erase(scene.meshes.begin());
         scene.instances[0].mesh = 0;
         CHECK(scene.MatchesProbeSource(field) && scene.BakeStamp(false) == lm && scene.BakeStamp(true) == apv);
-        field.sourceHash = scene.ProbeSourceHash(field, true);
-        CHECK(scene.MatchesProbeSource(field));
         scene.instances[0].contributeGI = false;
         CHECK(!scene.MatchesProbeSource(field));
         CHECK(!scene.ProbeContributors()[0]);
@@ -679,6 +679,7 @@ namespace
         CHECK(!primary.precomputeRadianceTransfer && !primary.surfaceCache &&
               primary.lightSamplerMode == LightSampler::Uniform);
         primary.field = probes;
+        scene.CreateProbeOwner(primary);
         auto& detail = scene.probeRegions[1];
         detail.name = "Detail";
         detail.grid = probes->grid;
@@ -721,6 +722,7 @@ namespace
         CHECK(draft.Depth() == 1);
         draft.minimumSpacing = 1.f;
         CHECK(draft.Depth() == 0);
+        scene.CreateProbeOwner(draft);
         DocumentHistory history;
         history.Reset(scene);
         String path = Format("{}/cook-\u7eb9\u7406-{}.fscn", folder, SDL_GetTicksNS()), error;
@@ -852,7 +854,7 @@ namespace
     void CheckLightmapPersistence(char const* dir)
     {
         auto scene = Fixture();
-        // Use a non-UV1 mesh so cooking exercises automatic mesh-local UV1 unwrap (FLM3).
+        // Use a non-UV1 mesh so cooking exercises automatic mesh-local UV1 unwrap.
         auto quad = std::make_shared<Asset::Mesh>();
         quad->vertices = {
             {{-1, -1, 0}, {0, 0, 1}, {1, 0, 0}, 1, {0, 0}},
@@ -945,7 +947,7 @@ namespace
         CHECK(ApplyPropertyEdit(scene, *history.Step(false), false));
         history.Accept(false);
 
-        // Cook .fscn v37 and verify unwrapped UV1 receiver geometry + embedded lightmap round-trip.
+        // Cook .fscn and verify unwrapped UV1 receiver geometry + embedded lightmap round-trip.
         CHECK_MSG(CookDesktopScene(cookedPath.c_str(), history.Current(), error), "{}", error);
         SceneData runtime;
         CHECK_MSG(LoadCookedScene(cookedPath.c_str(), runtime, error), "{}", error);
@@ -1073,51 +1075,8 @@ int main(int argc, char** argv)
     CHECK(disk.textures[0].image->bytes == s.textures[0].image->bytes);
     h.Reset(disk);
     CHECK(!h.Modified() && !h.Step(false) && !h.Step(true));
-    // V1 node records ended immediately before the empty role tag length.
     CHECK(disk.components.size() == 1 && disk.components[0].type == "Timeline" &&
           disk.tracks[0].sequence == disk.components[0].timeline.sequence);
-    disk.components.clear();
-    disk.tracks[0].sequence = 0;
-    h.Reset(disk);
-    auto legacy = h.Current();
-    for (auto& row : legacy[size_t(Section::Lights)])
-    {
-        auto old = std::make_shared<DocumentRow>(*row);
-        old->values.resize(old->values.size() - sizeof(float));
-        row = old;
-    }
-    for (uint32_t version : {3u, 2u, 1u})
-    {
-        if (version == 1)
-            for (auto& row : legacy[size_t(Section::Nodes)])
-            {
-                auto old = std::make_shared<DocumentRow>(*row);
-                old->values.resize(old->values.size() - sizeof(uint64_t));
-                row = old;
-            }
-        CHECK(SaveModelTemplate(path.c_str(), legacy, error));
-        size_t size{};
-        UniquePtr<void, decltype(&SDL_free)> file(SDL_LoadFile(path.c_str(), &size), &SDL_free);
-        auto* bytes = static_cast<uint8_t*>(file.get());
-        std::memcpy(bytes + sizeof("Foundation document"), &version, sizeof(version));
-        size_t offset = sizeof("Foundation document") + sizeof(version);
-        for (size_t k = 0; k < size_t(Section::Components); ++k)
-        {
-            offset += sizeof(uint64_t);
-            for (auto& row : legacy[k])
-                offset += 24 + row->values.size();
-        }
-        // Versions 1 and 2 went straight from tracks to the resource tables.
-        if (version < 3)
-        {
-            std::memmove(bytes + offset, bytes + offset + 8, size - offset - 8);
-            size -= 8;
-        }
-        CHECK(SDL_SaveFile(path.c_str(), bytes, size));
-        CHECK_MSG(LoadDocumentFile(path.c_str(), disk, error), "{}", error);
-        CHECK(disk.components.size() == 1 && disk.components[0].type == "Timeline" && disk.nodes[1].documentID == id &&
-              disk.nodes[1].tag.empty() && disk.lights[0].light.power == 20 && disk.lights[0].intensityScale == 1);
-    }
     auto replacement = path + ".tmp";
     CHECK(SDL_SaveFile(replacement.c_str(), "bad", 3));
     CHECK(!Platform::ReplaceFileGeneration(replacement, path));

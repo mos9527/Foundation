@@ -366,7 +366,7 @@ namespace Editor
             error = Format("Cannot open project source folder {}.", Text(lib->sources));
             return {};
         }
-        lib->products = cache / "PCVK-v3";
+        lib->products = cache / "PCVK-v4";
         if (!Inside(cache, lib->products))
         {
             error = "Invalid project cache directory.";
@@ -929,7 +929,7 @@ namespace Editor
             catalog = ModelCatalog::Read(Source(asset).c_str(), ID(digest), catalog.get(), error);
         if (!catalog)
             return false;
-        writer(asset.id, digest, uint32_t(6)); // Model templates now preserve authored UV1.
+        writer(asset.id, digest, uint32_t(7));
         for (auto const& part : catalog->parts)
             writer(part.id);
         auto index = products / (std::string(Hash(key).c_str()) + ".deps");

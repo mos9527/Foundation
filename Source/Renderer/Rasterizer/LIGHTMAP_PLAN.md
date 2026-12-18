@@ -30,9 +30,9 @@ Record the included sources, sky treatment and receiver policy with the bake. Ne
 
 ## Layout and file versions
 
-[FLM1](../../Resource/Lightmap.cpp) is little-endian. A 48-byte header stores eight 32-bit words (magic, version, square atlas size, binding count, samples, bounces, indirect flag and reserved), a 64-bit source fingerprint and a 64-bit payload checksum including the header prefix. Each 24-byte binding stores an imported instance index, mesh primitive index, UV scale and offset. Imported indices are meaningful only for the matching source and import order. The fingerprint includes geometry, UVs, world transforms, materials, texture data and lighting. The reader validates sizes, hashes, binding order and finite values.
+[FLM v4](../../Resource/Lightmap.cpp) is little-endian. A 48-byte header stores eight 32-bit words (`"FLM "` magic, version 4, square atlas size, binding count, samples, bounces, indirect flag and mesh-local flag), a 64-bit source fingerprint and a 64-bit payload checksum including the header prefix. Each 24-byte binding stores an imported instance index, mesh primitive index, UV scale and offset. Imported indices are meaningful only for the matching source and import order. The fingerprint includes geometry, UVs, world transforms, materials, texture data and lighting. The reader validates sizes, hashes, binding order and finite values.
 
-Authored UV1 and grid placements use FLM1. [Generated layouts](../../../Asset/LightmapAtlas.cpp) use FLM3. Its eighth header word is zero. It stores only the per-instance bindings and texels. The source fingerprint covers the optimized, seam-split LOD0 and quantized UV1. The CLI recooks this mesh-local data from glTF for verification and export. Rebuild the field if the fingerprint changes.
+[Generated layouts](../../../Asset/LightmapAtlas.cpp) set the mesh-local flag and store only the per-instance bindings and texels. The source fingerprint covers the optimized, seam-split LOD0 and quantized UV1. The CLI recooks this mesh-local data from glTF for verification and export. Rebuild the field if the fingerprint changes.
 
 Texels follow the bindings in row-major order, with v=0 first. The four values below are interleaved per texel. The current format stores mip 0 only.
 

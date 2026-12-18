@@ -37,12 +37,13 @@ struct FLightmapTexel
 
 struct FLightmap
 {
+    static constexpr uint32_t FormatVersion = 4;
     static constexpr uint32_t MaxSize = 4096;
     uint64_t sourceHash{};
     uint32_t size{}, samples{}, bounces{};
     bool indirectOnly{};
     Vector<FLightmapBinding> bindings{GLOBAL_ALLOC};
-    bool meshLocal{}; // FLM3 references the UV1 stream of the cooked mesh by sourceHash.
+    bool meshLocal{};
     Vector<FLightmapTexel> texels{GLOBAL_ALLOC};
 
     bool Valid() const;

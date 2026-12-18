@@ -8,33 +8,44 @@ namespace Editor::DocumentIO
     {
         if constexpr (requires { a.source(id, rest...); })
             a.source(id, rest...);
-        else if constexpr (std::is_same_v<A, Reader>)
-        {
-            if (!a.bytes.empty())
-                a.group("asset source", [&] { a(id, rest...); });
-        }
-        else if (!id.empty())
+        else
             a.group("asset source", [&] { a(id, rest...); });
     }
-    // Each row has its own byte length. Old rows end before this optional suffix.
+
     template <class A, class F>
-    void Extension(A& a, StringView name, bool present, F fn)
+    void OptionalGroup(A& a, StringView name, bool present, F fn)
     {
-        if constexpr (std::is_same_v<A, Reader>)
-            present = !a.bytes.empty();
-        else if constexpr (A::loading)
-            present = true;
-        if (present)
+        if constexpr (std::is_same_v<A, Writer>)
+            a.group(name, [&]
+            {
+                a(present);
+                if (present)
+                    fn();
+            });
+        else if constexpr (std::is_same_v<A, Reader>)
+            a.group(name, [&]
+            {
+                bool stored{};
+                a(stored);
+                if (stored)
+                    fn();
+            });
+        else if (A::loading || present)
             a.group(name, fn);
     }
 
     template <class A>
     void Contribution(A& a, bool& enabled)
     {
-        // Older rows and the default value have no suffix. Undo can reuse a disabled component.
-        if constexpr (A::loading)
-            enabled = true;
-        Extension(a, "contributeGI", !enabled, [&] { a(enabled); });
+        if constexpr (std::is_same_v<A, Writer> || std::is_same_v<A, Reader>)
+            a.group("contributeGI", [&] { a(enabled); });
+        else
+        {
+            if constexpr (A::loading)
+                enabled = true;
+            if (A::loading || !enabled)
+                a.group("contributeGI", [&] { a(enabled); });
+        }
     }
 
     template <class A>
@@ -46,16 +57,10 @@ namespace Editor::DocumentIO
         case Section::Settings:
             DOC_VALUES(s.name, s.environment, s.environmentTint, s.environmentPower, s.environmentAzimuth, s.exposure,
                        s.sdrView, s.sdrViewLUT, s.useEnvironmentMap, s.emissiveNEE);
-            // The binary module suffix follows the optional environment ID, even when that ID is empty.
-            if constexpr (std::is_same_v<A, Writer>)
-            {
-                if (!s.environmentAsset.empty() || !s.modules.empty())
-                    a(s.environmentAsset);
-            }
-            else
-                OptionalSource(a, s.environmentAsset);
-            Extension(a, "modules", !s.modules.empty(),
-                      [&] { a.list(s.modules, [&](ScriptModule& module) { DOC_VALUES(module.path, module.source); }); });
+            OptionalSource(a, s.environmentAsset);
+            OptionalGroup(
+                a, "modules", !s.modules.empty(),
+                [&] { a.list(s.modules, [&](ScriptModule& module) { DOC_VALUES(module.path, module.source); }); });
             break;
         case Section::Order:
             a.group("order", [&] { a.array(s.order); });
@@ -74,8 +79,8 @@ namespace Editor::DocumentIO
                                 a(n.world);
                         });
                 DOC_VALUES(n.tag);
-                Extension(a, "originAsset", !n.assetID.empty(),
-                          [&] { DOC_VALUES(n.assetID, n.sourceName, n.sourceKey, n.instanceRoot); });
+                OptionalGroup(a, "originAsset", !n.assetID.empty(),
+                              [&] { DOC_VALUES(n.assetID, n.sourceName, n.sourceKey, n.instanceRoot); });
                 break;
             }
         case Section::Components:
@@ -107,10 +112,10 @@ namespace Editor::DocumentIO
                                    });
                         });
                 if (c.type == "Armature")
-                    Extension(a, "bones", !c.bones.empty(),
-                              [&] { a.list(c.bones, [&](BoneBinding& b) { DOC_VALUES(b.source, b.target); }); });
+                    OptionalGroup(a, "bones", !c.bones.empty(),
+                                  [&] { a.list(c.bones, [&](BoneBinding& b) { DOC_VALUES(b.source, b.target); }); });
                 if (c.type == "Animator")
-                    Extension(
+                    OptionalGroup(
                         a, "mixer", !c.mixer.tree.empty() || !c.mixer.layers.empty() || !c.mixer.constraints.empty(),
                         [&]
                         {
@@ -136,28 +141,27 @@ namespace Editor::DocumentIO
                                                            });
                                                });
                                     });
-                            Extension(a, "ik", !c.mixer.constraints.empty(),
-                                      [&]
-                                      {
-                                          a.list(c.mixer.constraints, [&](IKSettings& k)
-                                                 { DOC_VALUES(k.name, k.joint, k.target, k.pole, k.axis, k.weight); });
-                                      });
+                            OptionalGroup(a, "ik", !c.mixer.constraints.empty(),
+                                          [&]
+                                          {
+                                              a.list(c.mixer.constraints, [&](IKSettings& k)
+                                                     { DOC_VALUES(k.name, k.joint, k.target, k.pole, k.axis, k.weight); });
+                                          });
                         });
                 if (c.type == "Timeline")
                 {
                     auto& p = c.timeline;
-                    Extension(a, "player", true,
-                              [&]
-                              {
-                                  DOC_VALUES(p.sequence, p.autoplay, p.loop, p.bindOwner, p.offset, p.speed,
-                                             p.priority);
-                                  a.group("slots",
-                                          [&]
-                                          {
-                                              a.list(p.slots,
-                                                     [&](TimelineSlot& slot) { DOC_VALUES(slot.source, slot.target); });
-                                          });
-                              });
+                    a.group("player",
+                            [&]
+                            {
+                                DOC_VALUES(p.sequence, p.autoplay, p.loop, p.bindOwner, p.offset, p.speed, p.priority);
+                                a.group("slots",
+                                        [&]
+                                        {
+                                            a.list(p.slots,
+                                                   [&](TimelineSlot& slot) { DOC_VALUES(slot.source, slot.target); });
+                                        });
+                            });
                 }
                 if (c.type == "ReflectionProbe")
                 {
@@ -166,29 +170,21 @@ namespace Editor::DocumentIO
                     DOC_VALUES(p.referenceSH);
                 }
                 if (c.type == "AudioPlayer")
-                    Extension(a, "wave", !c.audioBytes.empty(),
-                              [&]
-                              {
-                                  DOC_VALUES(c.audioName);
-                                  a.group("bytes", [&] { a.array(c.audioBytes); });
-                              });
+                    OptionalGroup(a, "wave", !c.audioBytes.empty(),
+                                  [&]
+                                  {
+                                      DOC_VALUES(c.audioName);
+                                      a.group("bytes", [&] { a.array(c.audioBytes); });
+                                  });
                 if (c.type == "LuaBehaviour")
-                {
-                    // Earlier packages could use this type name without an attached Lua source.
-                    if constexpr (std::is_same_v<A, Reader>)
-                    {
-                        if (a.bytes.empty())
-                            break;
-                    }
                     DOC_VALUES(c.scriptAsset, c.scriptName, c.scriptSource);
-                }
                 break;
             }
         case Section::Skins:
             a.group("joints", [&] { a.array(s.skins[i].joints); });
             a.group("inverseBind", [&] { a.array(s.skins[i].inverseBind); });
-            Extension(a, "root", s.skins[i].root >= 0, [&] { a(s.skins[i].root); });
-            Extension(a, "animatorRoot", s.skins[i].animatorRoot >= 0, [&] { a(s.skins[i].animatorRoot); });
+            OptionalGroup(a, "root", s.skins[i].root >= 0, [&] { a(s.skins[i].root); });
+            OptionalGroup(a, "animatorRoot", s.skins[i].animatorRoot >= 0, [&] { a(s.skins[i].animatorRoot); });
             break;
         case Section::Materials:
             {
@@ -210,8 +206,17 @@ namespace Editor::DocumentIO
                 auto& texture = s.textures[i];
                 DOC_VALUES(texture.name, texture.opaqueAlpha);
                 OptionalSource(a, texture.assetID, texture.sourceRevision);
-                if (!texture.assetID.empty())
-                    OptionalSource(a, texture.part);
+                if constexpr (requires { a.source(texture.part); })
+                {
+                    if (!texture.assetID.empty())
+                        a.source(texture.part);
+                }
+                else
+                    a.group("part", [&]
+                    {
+                        if (!texture.assetID.empty())
+                            a(texture.part);
+                    });
                 break;
             }
         case Section::Meshes:
@@ -235,8 +240,7 @@ namespace Editor::DocumentIO
                 a.group("grids", [&] { a.list(v.grids, [&](auto& grid) { a(grid); }); });
                 auto& m = v.medium;
                 DOC_VALUES(m.boundsMin, m.boundsMax, m.maxDensity, m.densityScale, m.albedo, m.anisotropy,
-                           m.emissionColor);
-                Extension(a, "selfShadowing", true, [&] { a(m.selfShadowing); });
+                           m.emissionColor, m.selfShadowing);
                 break;
             }
         case Section::Cameras:
@@ -282,8 +286,8 @@ namespace Editor::DocumentIO
                                            transferKeys(*ch.keys);
                                    });
                         });
-                Extension(a, "binding", !c.assetID.empty() || c.targetRoot,
-                          [&] { DOC_VALUES(c.assetID, c.part, c.targetRoot, c.issue, c.filtered); });
+                OptionalGroup(a, "binding", !c.assetID.empty() || c.targetRoot,
+                              [&] { DOC_VALUES(c.assetID, c.part, c.targetRoot, c.issue, c.filtered); });
                 break;
             }
         case Section::Tracks:
@@ -301,8 +305,8 @@ namespace Editor::DocumentIO
                                    });
                         });
                 auto& data = t.data;
-                Extension(a, "sequence", t.sequence != 0 || !data.type.empty(), [&] { a(t.sequence); });
-                Extension(
+                OptionalGroup(a, "sequence", t.sequence != 0, [&] { a(t.sequence); });
+                OptionalGroup(
                     a, "content", !data.type.empty(),
                     [&]
                     {

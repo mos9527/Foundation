@@ -2,7 +2,7 @@
 
 The rasterizer uses one static radiance capture per manually placed reflection probe for off-screen glossy indirect light. Optional adaptive probe volume (APV) normalization adjusts its brightness as the sky and designated sun change. [Editor authoring guide](../../../Editor/Manual/Nodes.md#bake-a-reflection-probe)
 
-**Status** — Implemented with native `TextureCube` storage (`RGB9E5`), direct cube-face path tracing, shared seamless HDR cubemap GGX prefiltering for both local captures and imported HDRIs, Inspector 4 × 3 cross cubemap preview, and Radiance `.hdr` export. FSCN 38 carries cubemap reflection probes.
+**Status** — Implemented with native `TextureCube` storage (`RGB9E5`), direct cube-face path tracing, shared seamless HDR cubemap GGX prefiltering for both local captures and imported HDRIs, Inspector 4 × 3 cross cubemap preview, and Radiance `.hdr` export. FSCN 39 carries cubemap reflection probes.
 
 ## Placement and capture
 
@@ -68,7 +68,7 @@ Optional **Export HDRI** can turn a local capture into a reusable 2:1 Radiance `
 
 ## Validation
 
-`ExampleRenderer_Probes --test` exercises capture orientation, emissive and sky radiance, box projection from offset receivers, a screen-space miss, the APV boundary, bounded gain and a black reference. `EditorDocumentHistory` covers authored and cooked round trips and rejects cooking a moved capture. FSCN 35 carries reflection probes. Scenes without them still cook as version 34.
+`ExampleRenderer_Probes --test` exercises capture orientation, emissive and sky radiance, box projection from offset receivers, a screen-space miss, the APV boundary, bounded gain and a black reference. `EditorDocumentHistory` covers authored and cooked round trips and rejects cooking a moved capture.
 
 For the proposed work, use a labeled axis pattern to check all six face centers, edge rotations and corners in the Inspector and renderer. Verify constant radiance, a high-contrast source across a seam, SH energy, mip selection and HDR export/reimport. Compare panorama and cube bakes at similar total ray budgets. A 256 × 128 panorama has 32,768 base texels, a 64² cube has 24,576 and a 128² cube has 98,304.
 

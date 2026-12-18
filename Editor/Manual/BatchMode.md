@@ -21,7 +21,7 @@ Expect two source assets, `Diamond.gltf` and `Watch.lua`. A successful scene coo
 
 | Command | Reads | Writes | What success establishes |
 | --- | --- | --- | --- |
-| `Editor --batchmode project.fndoc` | Project header and supported files under `assetFolder`, including unused assets | Missing or updated `.meta` sidecars and derived products in `Library/PCVK-v3/` | The project opened, assets imported, WAV files decoded and Lua sources compiled for syntax |
+| `Editor --batchmode project.fndoc` | Project header and supported files under `assetFolder`, including unused assets | Missing or updated `.meta` sidecars and derived products in `Library/PCVK-v4/` | The project opened, assets imported, WAV files decoded and Lua sources compiled for syntax |
 | `SceneCooker input.fndoc output.fscn` | Saved scene records, references and required source assets | A desktop FSCN file, including attached project behaviour sources and assigned WAV clips | The scene loaded and passed the cooker's structural and binding checks |
 | Editor Play | The editable scene and runtime scripts | A temporary session | Callbacks, simulation and animation can be exercised at runtime |
 
@@ -29,8 +29,7 @@ Neither command presses Play, executes gameplay callbacks or renders a screensho
 
 For [project modules](Lua.md#project-modules-and-behaviour-queries), the cooker embeds the entire
 `Modules/` directory of indexed Lua sources once per scene. This includes modules selected dynamically
-with `require`. Keep unrelated scripts outside that directory. These scenes use FSCN 36 and need an
-Editor that can read it. Scenes without modules retain their previous format. Test in Play to catch
+with `require`. Keep unrelated scripts outside that directory. Test in Play to catch
 missing module names and errors that only occur when a module executes.
 
 ### Run the graphical Editor

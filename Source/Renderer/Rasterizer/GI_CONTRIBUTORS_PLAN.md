@@ -23,10 +23,10 @@ In Lightmap mode the Editor keeps excluded objects visible and selectable, inclu
 
 Filtering before BVH construction keeps excluded emitters out of the selection probabilities and MIS weights. [Probe relighting](../GPUScene/Probes.cpp) and freezing a sun transfer use the same selected lights. [The lightmapper](../../../Editor/Lightmapper.cpp) unwraps only contributors and resolves only their materials and images. A per-view table binds mesh-local UV1 and the atlas transform to current viewport instance IDs. Changing the visibility of an excluded mesh rebuilds that table while retaining the atlas.
 
-Changing membership invalidates affected lighting. Later changes to excluded objects leave it valid. Shared material edits and motion of an excluded parent still matter if they change an included mesh. The session key uses effective transforms and immutable asset identities. The persisted probe fingerprint uses authored content and locally assigned resource indices. Older fingerprints remain accepted for scenes without explicit exclusions.
+Changing membership invalidates affected lighting. Later changes to excluded objects leave it valid. Shared material edits and motion of an excluded parent still matter if they change an included mesh. The session key uses effective transforms and immutable asset identities. The persisted probe fingerprint uses authored content and locally assigned resource indices.
 
 ## Regression checks
 
 - [Lightwell](../../../Editor/Tests/Lightwell.cpp) exercises the hand light and sliding roof, edits and removes excluded inputs, verifies undo, redo, project reload and desktop cooking, and runs the playable scene.
-- [Document tests](../../../Editor/Tests/Document.cpp) cover shared material dependencies, masked instances, asset renumbering and legacy probe hashes.
+- [Document tests](../../../Editor/Tests/Document.cpp) cover shared material dependencies, masked instances and asset renumbering.
 - For GPU comparisons, insert a bright local light and an emissive mesh ahead of an existing receiver. Compare a filtered bake with a scene that omits both objects on the same GPU with a fixed seed. Check APV coefficients, lightmap coverage, UVs and texels. Change the excluded inputs while tracing and verify that the active job finishes.

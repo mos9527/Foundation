@@ -179,7 +179,6 @@ namespace Editor::DocumentIO
         }
     };
 
-    // Original inline meshes used a one-byte curve flag. Values 0 and 1 keep their wire layouts.
     enum class MeshData : uint8_t { Triangles, Curve, TrianglesUV1 };
 
     inline void WriteMeshData(Writer& w, Asset::Mesh const& mesh)

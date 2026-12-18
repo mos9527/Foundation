@@ -86,10 +86,9 @@ def check_glb(folder):
 
 
 def check_generated(folder, field):
-    # One UV stream per cooked mesh. FLM3 contains only bindings and texels.
     data = field.read_bytes()
-    magic, version, size, count, _, _, _, corners = struct.unpack_from("<8I", data)
-    assert (magic, version, size, count, corners) == (0x334d4c46, 3, 128, 2, 0)
+    magic, version, size, count, _, _, indirect, local = struct.unpack_from("<8I", data)
+    assert (magic, version, size, count, indirect, local) == (0x204d4c46, 4, 128, 2, 0, 1)
     assert len(data) == 48 + count*24 + size*size*28
     first, second = struct.iter_unpack("<II4f", data[48:48+count*24])
     assert first[:2] == (0,0) and second[:2] == (1,0)
@@ -97,7 +96,6 @@ def check_generated(folder, field):
     tx,ty,px,py = second[2:]
     assert 3.5 < tx*ty/(sx*sy) < 4.5
     assert (ox+sx <= px or px+tx <= ox or oy+sy <= py or py+ty <= oy)
-    assert not (folder/"LightmapUV.bin").exists()
     manifest = json.loads((folder/"manifest.json").read_text())
     assert [(b["firstIndex"],b["indexCount"]) for b in manifest["bindings"]] == [(0,6),(6,6)]
     assert all("scale" not in b for b in manifest["bindings"])
@@ -151,7 +149,7 @@ def test(exe, root):
     out = root/"baked"
     run(bake, "--size=16", "--samples=513", "--bounces=0", f"--export={out}")
     data = field.read_bytes()
-    assert struct.unpack_from("<8I", data) == (0x314d4c46,1,16,1,513,0,0,0)
+    assert struct.unpack_from("<8I", data) == (0x204d4c46,4,16,1,513,0,0,0)
     assert len(data) == 48+24+16*16*28
     for values in struct.iter_unpack("<I12e", data[72:]):
         dc = values[0]

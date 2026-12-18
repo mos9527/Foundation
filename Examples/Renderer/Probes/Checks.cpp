@@ -114,7 +114,7 @@ namespace ProbeExample
         // coefficients. The other 26 subcells stay at the first refinement level.
         v = {};
         v.grid = {{-2, -2, -1.5f}, {2, 2, 2.5f}, {2, 2, 2}};
-        v.bakeOptions = 8;
+        v.bakeOptions = FProbeVolume::AdaptiveLayout | FProbeVolume::SecondLevel;
         v.probes.resize(9);
         v.validity = {0x1ffu};
         v.cells = {0};
@@ -214,7 +214,7 @@ namespace ProbeExample
         // Cross from child 4 into child 13. If it is missing, use the parent.
         v = {};
         v.grid = {{-1.5f, -1.5f, -2.34f}, {1.5f, 1.5f, 6.66f}, {2, 2, 2}};
-        v.bakeOptions = 8;
+        v.bakeOptions = FProbeVolume::AdaptiveLayout | FProbeVolume::SecondLevel;
         v.cells = {0};
         v.children.resize(27, ~0u);
         v.children[4] = 1;
@@ -443,7 +443,7 @@ namespace ProbeExample
         pair.probes.resize(pair.grid.Size());
         pair.validity = {0xffeu};
         pair.cells = {0, 1};
-        pair.bakeOptions = 8;
+        pair.bakeOptions = FProbeVolume::AdaptiveLayout | FProbeVolume::SecondLevel;
         pair.children.resize(54, ~0u);
         pair.children[14] = 2;
         pair.children[27 + 12] = 3;
@@ -1016,7 +1016,7 @@ namespace ProbeExample
         {
             FProbeVolume v;
             CHECK(BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, cfg, v, error));
-            CHECK(bool(v.bakeOptions & 32u) == (cfg.lightSamplerMode == LightSampler::BVH));
+            CHECK(bool(v.bakeOptions & FProbeVolume::LightBVH) == (cfg.lightSamplerMode == LightSampler::BVH));
             float3 sum(0);
             for (auto& probe : v.probes)
                 for (int channel = 0; channel < 3; ++channel)
@@ -2200,7 +2200,7 @@ namespace ProbeExample
         invalid.axes[2] = invalid.axes[0];
         CHECK(!invalid.Size());
         CHECK(EncodeProbeVolume(a, bytes) && DecodeProbeVolume(bytes, b));
-        uint32_t legacyVersion = 8;
+        uint32_t legacyVersion = FProbeVolume::FormatVersion - 1;
         std::memcpy(bytes.data() + sizeof(uint32_t), &legacyVersion, sizeof(legacyVersion));
         CHECK(!DecodeProbeVolume(bytes, b));
         CHECK(!DecodeProbeVolume({bytes.data(), 11}, b));
@@ -2376,11 +2376,11 @@ namespace ProbeExample
         CHECK(!job.Advance(gpu, error) && !job.Active() && !error.empty());
         commit(false);
         CHECK(BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, settings, a, error));
-        CHECK((a.bakeOptions & 16u) && (a.bakeOptions & 32u));
+        CHECK((a.bakeOptions & FProbeVolume::SurfaceCache) && (a.bakeOptions & FProbeVolume::LightBVH));
         settings.surfaceCache = false;
         settings.batchSize = 37;
         CHECK(BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, settings, b, error));
-        CHECK(!(b.bakeOptions & 16u));
+        CHECK(!(b.bakeOptions & FProbeVolume::SurfaceCache));
         {
             ProbeBake async(ProbeBake::Execution::Async);
             auto start = [&]
@@ -2570,7 +2570,7 @@ namespace ProbeExample
                 CHECK(cell.tag && cell.samples >= 160 && cell.error >= 0 && std::isfinite(cell.error));
         }
         CHECK(reused && reused == hits);
-        CHECK((field.bakeOptions & 16u) && !field.sun.empty() && !field.transfer.empty());
+        CHECK((field.bakeOptions & FProbeVolume::SurfaceCache) && !field.sun.empty() && !field.transfer.empty());
         CHECK(EncodeProbeVolume(field, bytes) && DecodeProbeVolume(bytes, field));
         for (size_t i = 0; i < field.probes.size(); ++i)
         {

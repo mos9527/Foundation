@@ -9,11 +9,10 @@ namespace
 {
     struct Header
     {
-        uint32_t magic, version, size, bindings, samples, bounces, indirect, reserved;
+        uint32_t magic, version, size, bindings, samples, bounces, indirect, meshLocal;
         uint64_t sourceHash, checksum;
     };
-    constexpr uint32_t Authored = 0x314d4c46; // FLM1
-    constexpr uint32_t MeshLocal = 0x334d4c46; // FLM3
+    constexpr uint32_t Magic = 0x204d4c46; // "FLM "
     static_assert(sizeof(Header) == 48 && sizeof(FLightmapBinding) == 24 && sizeof(FLightmapTexel) == 28);
     static_assert(std::endian::native == std::endian::little);
     uint64_t Checksum(Header const& h, const void* bindings, const void* texels)
@@ -113,17 +112,15 @@ bool DecodeLightmap(Span<const uint8_t> bytes, FLightmap& result)
         return false;
     Header h;
     std::memcpy(&h, bytes.data(), sizeof(h));
-    const bool authored = h.magic == Authored && h.version == 1;
-    const bool local = h.magic == MeshLocal && h.version == 3;
-    if ((!authored && !local) || h.reserved || h.indirect > 1 || !h.size || h.size > FLightmap::MaxSize ||
-        !h.bindings || h.bindings > (1u << 20))
+    if (h.magic != Magic || h.version != FLightmap::FormatVersion || h.indirect > 1 || h.meshLocal > 1 || !h.size ||
+        h.size > FLightmap::MaxSize || !h.bindings || h.bindings > (1u << 20))
         return false;
     const size_t offset = sizeof(h) + size_t(h.bindings) * sizeof(FLightmapBinding);
     if (bytes.size() != offset + size_t(h.size) * h.size * sizeof(FLightmapTexel) ||
         h.checksum != Checksum(h, bytes.data() + sizeof(h), bytes.data() + offset))
         return false;
     FLightmap map{h.sourceHash, h.size, h.samples, h.bounces, h.indirect != 0};
-    map.meshLocal = local;
+    map.meshLocal = h.meshLocal != 0;
     map.bindings.resize(h.bindings);
     map.texels.resize(size_t(h.size) * h.size);
     std::memcpy(map.bindings.data(), bytes.data() + sizeof(h), offset - sizeof(h));
@@ -138,14 +135,14 @@ bool EncodeLightmap(const FLightmap& map, Vector<uint8_t>& out)
 {
     if (!map.Valid())
         return false;
-    Header h{map.meshLocal ? MeshLocal : Authored,
-             map.meshLocal ? 3u : 1u,
+    Header h{Magic,
+             FLightmap::FormatVersion,
              map.size,
              uint32_t(map.bindings.size()),
              map.samples,
              map.bounces,
              map.indirectOnly,
-             0u,
+             map.meshLocal,
              map.sourceHash,
              0};
     h.checksum = Checksum(h, map.bindings.data(), map.texels.data());

@@ -206,7 +206,7 @@ int main(int argc, char** argv)
         if (args.params().contains("export"))
         {
             auto dir = fs::u8path(args.params().at("export"));
-            for (auto name : {"LightmapUV.bin", "Receivers.glb", "Unlit.glb", "Unlit.exr", "Unlit.png", "Direction.exr",
+            for (auto name : {"Receivers.glb", "Unlit.glb", "Unlit.exr", "Unlit.png", "Direction.exr",
                               "Irradiance.exr", "manifest.json"})
                 if (dir.empty() || fs::equivalent(input, dir / name, ec) || fs::equivalent(field, dir / name, ec) ||
                     fs::absolute(dir / name).lexically_normal() == fs::absolute(field).lexically_normal())

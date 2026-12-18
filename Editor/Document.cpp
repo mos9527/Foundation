@@ -56,7 +56,6 @@ namespace Editor
             if (before.values != after.values)
             {
                 auto old = describe(before), fresh = describe(after);
-                // Fields have schema order. Conditional tail fields can appear on deletion of a joint.
                 for (size_t i = 0; i < std::max(old.size(), fresh.size()); ++i)
                 {
                     if (i >= old.size() || i >= fresh.size() || !std::ranges::equal(old[i].second, fresh[i].second))

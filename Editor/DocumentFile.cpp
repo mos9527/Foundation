@@ -12,9 +12,9 @@ namespace Editor
     {
         using namespace DocumentIO;
         constexpr char magic[] = "Foundation document";
-        constexpr uint32_t version = 4;
-        constexpr uint32_t projectVersion = 5;
-        constexpr uint32_t sceneMagic = fourCC("FSCN"), desktopProfile = fourCC("PCVK"), sceneVersion = 38;
+        constexpr uint32_t templateVersion = 5;
+        constexpr uint32_t projectVersion = 6;
+        constexpr uint32_t sceneMagic = fourCC("FSCN"), desktopProfile = fourCC("PCVK"), sceneVersion = 39;
 
         template <class T>
         struct ResourceTable
@@ -118,9 +118,12 @@ namespace Editor
                 if (!active(l.node) || (l.light.flags & kGSLightTypeMask) > kGSLightTypeRect ||
                     !std::isfinite(l.intensityScale) || l.intensityScale < 0)
                     return false;
-            for (auto const& region : s.probeRegions)
-                if (region.node != -1 && !active(region.node))
+            for (size_t i = 0; i < s.probeRegions.size(); ++i)
+            {
+                auto const& region = s.probeRegions[i];
+                if (!active(region.node) || s.ProbeIndex(region.node) != int(i))
                     return false;
+            }
             for (auto const& v : s.volumes)
                 if (!active(v.node) || (!v.grids.empty() && !In(v.grid, v.grids)) ||
                     v.density->GetDimension() != RHITextureDimension::E3D)
@@ -224,28 +227,15 @@ namespace Editor
     }
 
     static bool WriteSceneFile(char const* path, DocumentImage const& image, bool cooked, String& error,
-                               String const& assetFolder, ProjectLibrary* library, bool cacheTemplate = false)
+                               ProjectLibrary* library, bool cacheTemplate = false)
     {
         std::unordered_map<Asset::Mesh const*, MeshUsage> usage;
         std::unordered_map<FTexture const*, SharedPtr<const FTexture>> products;
-        std::unordered_map<Asset::Mesh const*, std::pair<String, String>> linkedMeshes;
-        std::unordered_map<FTexture const*, std::pair<String, String>> linkedImages;
         DocumentImage runtime;
         std::vector<ProbeRegion> regions;
         SharedPtr<const FLightmap> cookedLightmap;
         bool cookedLightmapEnabled{};
-        if (!assetFolder.empty())
-        {
-            SceneData scene;
-            if (!DecodeDocument(image, scene)) { error = "Invalid project scene records."; return false; }
-            for (auto const& m : scene.meshes)
-                if (!m.assetID.empty()) linkedMeshes.emplace(m.source.get(), std::pair{m.assetID, m.part});
-            for (auto const& t : scene.textures)
-                if (!t.assetID.empty()) linkedImages.emplace(t.image.get(), std::pair{t.assetID, t.part});
-            if (scene.environmentMap && !scene.environmentAsset.empty())
-                linkedImages.emplace(scene.environmentMap.get(), std::pair{scene.environmentAsset, String{}});
-        }
-        else if (cooked)
+        if (cooked)
         {
             SceneData scene;
             if (!DecodeDocument(image, scene) || !ReferencesValid(scene))
@@ -423,10 +413,10 @@ namespace Editor
             number(desktopProfile);
         }
         else
+        {
             write(magic, sizeof(magic));
-        number(assetFolder.empty() ? version : projectVersion);
-        if (!assetFolder.empty())
-            bytes(assetFolder);
+            number(templateVersion);
+        }
         ResourceTable<Asset::Mesh> meshes;
         ResourceTable<FTexture> textures;
         for (size_t section = 0; section < image.size(); ++section)
@@ -450,17 +440,6 @@ namespace Editor
         {
             std::vector<uint8_t> payload;
             Writer a{payload};
-            if (!assetFolder.empty())
-            {
-                auto it = linkedMeshes.find(mesh);
-                number(uint8_t(it != linkedMeshes.end()));
-                if (it != linkedMeshes.end())
-                {
-                    bytes(it->second.first);
-                    bytes(it->second.second);
-                    continue;
-                }
-            }
             if (cooked)
             {
                 auto it = usage.find(mesh);
@@ -489,19 +468,6 @@ namespace Editor
         {
             if (!ok)
                 break;
-            if (!assetFolder.empty())
-            {
-                auto it = linkedImages.find(t);
-                // 0 = inline, 1 = source image, 2 = image subresource of a model.
-                number(uint8_t(it == linkedImages.end() ? 0 : it->second.second.empty() ? 1 : 2));
-                if (it != linkedImages.end())
-                {
-                    bytes(it->second.first);
-                    number(uint8_t(t->GetFormat() == RHIResourceFormat::R8G8B8A8Srgb));
-                    if (!it->second.second.empty()) bytes(it->second.second);
-                    continue;
-                }
-            }
             FTexture compressed(GLOBAL_ALLOC);
             if (cooked)
             {
@@ -532,7 +498,6 @@ namespace Editor
             Vector<unsigned char> payload(GLOBAL_ALLOC);
             for (auto& region : regions)
             {
-                bytes(region.name);
                 number(region.priority);
                 number(region.blend);
                 number(region.node);
@@ -583,7 +548,7 @@ namespace Editor
                             LightmapReference&, RenderSettings&);
     bool SaveModelTemplate(char const* path, DocumentImage const& image, String& error, bool cacheProduct)
     {
-        return WriteSceneFile(path, image, false, error, {}, nullptr, cacheProduct);
+        return WriteSceneFile(path, image, false, error, nullptr, cacheProduct);
     }
 
     bool SaveDocumentFile(char const* path, DocumentImage const& image, String& error, String const& assetFolder)
@@ -593,7 +558,7 @@ namespace Editor
 
     bool CookDesktopScene(char const* path, DocumentImage const& image, String& error, ProjectLibrary* library)
     {
-        return WriteSceneFile(path, image, true, error, {}, library);
+        return WriteSceneFile(path, image, true, error, library);
     }
 
     enum class ProjectAccess { None, Existing, Editor };
@@ -618,13 +583,16 @@ namespace Editor
         RenderSettings renderSettings;
         auto first = std::ranges::find_if(r.bytes, [](uint8_t c) { return !std::isspace(c); });
         bool bom = size >= 3 && r.bytes[0] == 0xef && r.bytes[1] == 0xbb && r.bytes[2] == 0xbf;
-        if (!cooked && (bom || (first != r.bytes.end() && *first == '{')))
+        if (!cooked && access != ProjectAccess::None)
         {
+            if (!(bom || (first != r.bytes.end() && *first == '{')))
+                return false;
             if (!DecodeJSONDocument(r.bytes, decodedJSON, error, probeFiles, lightmapRef, renderSettings))
                 return false;
             r.backing = AssetBytes::FromOwned(std::move(decodedJSON));
             r.bytes = r.backing.Bytes();
         }
+        uint32_t fileVersion = templateVersion;
         if (cooked)
         {
             uint32_t signature{}, format{}, profile{};
@@ -649,13 +617,12 @@ namespace Editor
             r.raw(signature, sizeof(signature));
             if (!r.ok || std::memcmp(signature, magic, sizeof(magic)))
                 return false;
-        }
-        uint32_t fileVersion{};
-        r(fileVersion);
-        if (fileVersion < 1 || fileVersion > projectVersion || (cooked && fileVersion != version))
-        {
-            error = Format("Unsupported Foundation document version {}.", fileVersion);
-            return false;
+            r(fileVersion);
+            if (fileVersion != templateVersion && fileVersion != projectVersion)
+            {
+                error = Format("Unsupported Foundation document version {}.", fileVersion);
+                return false;
+            }
         }
         DocumentImage image;
         String assetFolder;
@@ -676,8 +643,7 @@ namespace Editor
         std::vector<uint32_t> meshResources;
         std::unordered_set<uint64_t> ids;
         auto uniqueID = [&](uint64_t id) { return id && id < UINT64_MAX - 1 && ids.insert(id).second; };
-        size_t sections = fileVersion < 3 ? size_t(Section::Components) : image.size();
-        for (size_t k = 0; k < sections; ++k)
+        for (size_t k = 0; k < image.size(); ++k)
         {
             uint64_t count{};
             r(count);
@@ -690,11 +656,6 @@ namespace Editor
                 r.array(ref.row->values);
                 if (!r.ok || (k >= size_t(Section::Nodes) && !uniqueID(ref.row->id)))
                     return false;
-                // V2 appends a length-prefixed role tag to each node record.
-                if (fileVersion == 1 && k == size_t(Section::Nodes))
-                    ref.row->values.resize(ref.row->values.size() + sizeof(uint64_t), 0);
-                if (fileVersion < 4 && k == size_t(Section::Lights))
-                    Writer{ref.row->values}.field(1.f);
                 image[k].push_back(ref.row);
                 if (cooked && k == size_t(Section::Meshes))
                     meshResources.push_back(ref.mesh);
@@ -832,7 +793,7 @@ namespace Editor
             {
                 ProbeReference ref;
                 auto& a = ref.region;
-                r(a.name, a.priority, a.blend, a.node);
+                r(a.priority, a.blend, a.node);
                 uint64_t size{};
                 r(size);
                 if (!r.ok || !size || size > r.bytes.size() || !std::isfinite(a.blend) || a.blend < 0)
@@ -966,27 +927,25 @@ namespace Editor
         for (auto& ref : probeFiles)
         {
             auto& region = ref.region;
-            if (ref.owner)
+            if (!cooked)
             {
                 auto it = std::ranges::find(decoded.nodes, ref.owner, &Node::documentID);
-                if (it == decoded.nodes.end())
+                if (!ref.owner || it == decoded.nodes.end())
                 {
                     error = "Probe volume refers to a missing node.";
                     return false;
                 }
                 region.node = int(it - decoded.nodes.begin());
             }
-            if (region.node != -1)
+            if (region.node < 0 || std::ranges::find(decoded.order, region.node) == decoded.order.end() ||
+                decoded.ProbeIndex(region.node) >= 0)
             {
-                if (region.node < 0 || std::ranges::find(decoded.order, region.node) == decoded.order.end() ||
-                    decoded.ProbeIndex(region.node) >= 0)
-                {
-                    error = "Invalid or duplicate probe volume owner.";
-                    return false;
-                }
-                if (cooked && !decoded.SetProbeWorldGrid(region, region.grid))
-                    return false;
+                error = "Invalid or duplicate probe volume owner.";
+                return false;
             }
+            region.name = decoded.nodes[region.node].name;
+            if (cooked && !decoded.SetProbeWorldGrid(region, region.grid))
+                return false;
             if (!ref.file.empty())
             {
                 auto filename = ProjectLibrary::Text(std::filesystem::u8path(path).parent_path() / ref.file.c_str());
@@ -1006,11 +965,7 @@ namespace Editor
                     decoded.probeIssue = issue;
                 }
                 else
-                {
-                    if (region.grid.lower == float3(0) && region.grid.upper == float3(0))
-                        region.Adopt(*probes);
                     region.field = std::move(probes);
-                }
             }
             decoded.probeRegions.push_back(std::move(region));
         }

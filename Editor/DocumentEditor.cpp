@@ -59,10 +59,6 @@ namespace Editor
         distanceDrag.reset();
         gizmoStart.clear();
         timelineChanged = true;
-        // Older documents have world-space fields without a hierarchy entry.
-        for (auto& region : scene->probeRegions)
-            if (region.node < 0)
-                scene->CreateProbeOwner(region);
         bakeMode = scene->lightmap.enabled ? BakeMode::Lightmap : BakeMode::APV;
         history.Reset(*scene);
         UpdateDocumentTitle();

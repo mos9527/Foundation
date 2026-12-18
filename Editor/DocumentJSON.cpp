@@ -498,35 +498,17 @@ namespace Editor
             MappedInputStream file(path);
             if (!file)
                 throw std::runtime_error("cannot open project");
-            String folder;
-            if (file.peek() == 'F')
-            {
-                constexpr char magic[] = "Foundation document";
-                char signature[sizeof(magic)]{};
-                uint32_t version{};
-                uint64_t length{};
-                if (!file.read(signature, sizeof(signature)) || std::memcmp(signature, magic, sizeof(magic)) ||
-                    !file.read(reinterpret_cast<char*>(&version), sizeof(version)) || version != 5 ||
-                    !file.read(reinterpret_cast<char*>(&length), sizeof(length)) || length > 32768)
-                    throw std::runtime_error("expected a project document with an asset folder");
-                folder.resize(size_t(length));
-                if (!file.read(folder.data(), folder.size()))
-                    throw std::runtime_error("truncated project header");
-            }
-            else
-            {
-                auto doc = Json::parse(file,
-                                       [](int depth, Json::parse_event_t event, Json& value)
-                                       {
-                                           return event != Json::parse_event_t::key ||
-                                               (depth == 1 &&
-                                                (value == "format" || value == "version" || value == "assetFolder"));
-                                       });
-                if (doc.at("format") != "Foundation Scene" || doc.at("version") != 1)
-                    throw std::runtime_error("unsupported Foundation Scene JSON format");
-                auto value = doc.value("assetFolder", std::string{});
-                folder.assign(value.data(), value.size());
-            }
+            auto doc = Json::parse(file,
+                                   [](int depth, Json::parse_event_t event, Json& value)
+                                   {
+                                       return event != Json::parse_event_t::key ||
+                                           (depth == 1 &&
+                                            (value == "format" || value == "version" || value == "assetFolder"));
+                                   });
+            if (doc.at("format") != "Foundation Scene" || doc.at("version") != 1)
+                throw std::runtime_error("unsupported Foundation Scene JSON format");
+            auto value = doc.value("assetFolder", std::string{});
+            String folder{value.data(), value.size()};
             if (folder.empty() || folder.find('\0') != String::npos)
                 throw std::runtime_error("project requires an assetFolder");
             return ProjectLibrary::Open(path, folder, false, error);
@@ -572,7 +554,7 @@ namespace Editor
             for (auto const& region : scene.probeRegions)
             {
                 auto& g = region.grid;
-                Json item = {{"name", scene.ProbeName(region).c_str()},
+                Json item = {{"nodeID", scene.nodes.at(region.node).documentID},
                              {"priority", region.priority},
                              {"blend", region.blend},
                              {"lower", {g.lower.x, g.lower.y, g.lower.z}},
@@ -608,8 +590,6 @@ namespace Editor
                 if (g.axes != mat3(1))
                     for (int i = 0; i < 3; ++i)
                         item["axes"].push_back({g.axes[i].x, g.axes[i].y, g.axes[i].z});
-                if (region.node >= 0)
-                    item["nodeID"] = scene.nodes[region.node].documentID;
                 if (region.field)
                 {
                     // Content-addressed siblings preserve the previous document on an interrupted save.
@@ -624,41 +604,6 @@ namespace Editor
                     item["file"] = name.c_str();
                 }
                 doc["diffuseProbes"].push_back(std::move(item));
-            }
-            if (scene.lightmap != SceneLightmap{})
-            {
-                auto const& lm = scene.lightmap;
-                auto const& s = lm.settings;
-                Json item = {{"enabled", lm.enabled},
-                             {"size", lm.size},
-                             {"samples", lm.samples},
-                             {"bounces", lm.bounces},
-                             {"surfaceCache", s.surfaceCache},
-                             {"trainingSamples", s.trainingSamples},
-                             {"adaptiveTraining", lm.adaptiveTraining},
-                             {"targetCacheRSE", s.targetCacheRSE},
-                             {"cellSize", s.cellSize},
-                             {"guidedGather", s.guidedGather},
-                             {"guideFeedback", s.guideFeedback},
-                             {"adaptiveGather", lm.adaptiveGather},
-                             {"minSamples", s.minSamples},
-                             {"targetGatherRSE", s.targetGatherRSE},
-                             {"absoluteError", s.absoluteError}};
-                if (lm.field)
-                {
-                    Vector<uint8_t> payload(GLOBAL_ALLOC);
-                    if (!EncodeLightmap(*lm.field, payload))
-                        throw std::runtime_error("invalid lightmap");
-                    auto hash = FNV1a64CombineBytes(kFNV1a64OffsetBasis, payload.data(), payload.size());
-                    auto name = Format("lightmap-{:016x}.flm", hash);
-                    auto filename = ProjectLibrary::Text(std::filesystem::u8path(path).parent_path() / name.c_str());
-                    if (!SaveLightmap(filename.c_str(), *lm.field))
-                        throw std::runtime_error("could not save lightmap");
-                    item["file"] = name.c_str();
-                    if (lm.sceneHash)
-                        item["sceneHash"] = lm.sceneHash;
-                }
-                doc["lightmap"] = std::move(item);
             }
             if (scene.lightmap != SceneLightmap{})
             {
@@ -836,91 +781,86 @@ namespace Editor
             }
             if (doc.contains("diffuseProbes"))
             {
-                auto& items = doc.at("diffuseProbes");
-                if (items.is_string())
-                    items = Json::array({items}); // Legacy single sidecar.
+                auto const& items = doc.at("diffuseProbes");
                 if (!items.is_array() || items.size() > 64)
                     throw std::runtime_error("invalid diffuse probe volumes");
-                for (auto& item : items)
+                for (auto const& item : items)
                 {
+                    if (!item.is_object())
+                        throw std::runtime_error("invalid diffuse probe volume");
                     auto& ref = probeFiles.emplace_back();
                     auto& a = ref.region;
-                    std::string name;
-                    if (item.is_string())
-                        name = item.get<std::string>();
-                    else
+                    ref.owner = item.at("nodeID").get<uint64_t>();
+                    if (!ref.owner)
+                        throw std::runtime_error("missing probe volume owner");
+                    for (int i = 0; i < 3; ++i)
                     {
-                        ref.owner = item.value("nodeID", uint64_t(0));
-                        a.name = item.at("name").get<std::string>().c_str();
-                        for (int i = 0; i < 3; ++i)
-                        {
-                            a.grid.lower[i] = item.at("lower").at(i);
-                            a.grid.upper[i] = item.at("upper").at(i);
-                            a.grid.counts[i] = item.at("counts").at(i);
-                            if (item.contains("axes"))
-                                for (int j = 0; j < 3; ++j)
-                                    a.grid.axes[i][j] = item.at("axes").at(i).at(j);
-                        }
-                        if (!a.grid.ValidAxes())
-                            throw std::runtime_error("invalid probe axes");
-                        a.priority = item.at("priority");
-                        a.blend = item.at("blend");
-                        a.spacing = item.at("spacing");
-                        a.minimumSpacing = item.at("minimumSpacing");
-                        a.levels = item.at("levels");
-                        a.samples = item.at("samples");
-                        a.adaptiveGather = item.value("adaptiveGather", false);
-                        if (item.contains("gatherGuide"))
-                        {
-                            auto const& guide = item.at("gatherGuide");
-                            if (guide == "uniform") a.guide = ProbeGuide::Uniform;
-                            else if (guide == "transport") a.guide = ProbeGuide::Transport;
-                            else if (guide == "relit") a.guide = ProbeGuide::Relit;
-                            else if (guide == "receiver") a.guide = ProbeGuide::Receiver;
-                            else throw std::runtime_error("invalid PRT gather guide");
-                        }
-                        a.targetGatherRSE = item.value("targetGatherRSE", a.targetGatherRSE);
-                        a.maxGatherSamples = item.value("maxGatherSamples", a.maxGatherSamples);
-                        a.trainingSamples = item.value("trainingSamples", 0u);
-                        a.adaptiveTraining = item.value("adaptiveTraining", false);
-                        a.stopAtCacheRSE = item.value("stopAtCacheRSE", false);
-                        a.perProbeRSE = item.value("perProbeRSE", false);
-                        a.requiredConvergence = item.value("requiredConvergence", a.requiredConvergence);
-                        a.initialTrainingSamples = item.value("initialTrainingSamples", ProbePresets::Open.initialTraining);
-                        a.maxCellSamples = item.value("maxCellSamples", 16384u);
-                        a.targetCacheRSE = item.value("targetCacheRSE", ProbePresets::Open.targetRSE);
-                        a.absoluteTrainingTolerance = item.value("absoluteTrainingTolerance", ProbePresets::Open.absoluteTolerance);
-                        a.bounces = item.at("bounces");
-                        a.maxProbes = item.at("maxProbes");
-                        a.visibility = item.at("visibility");
-                        a.adaptiveSampling = item.at("adaptiveSampling");
-                        a.surfaceCache = item.value("surfaceCache", a.surfaceCache);
-                        auto sampler = item.value("lightSampler", "bvh");
-                        if (sampler != "bvh" && sampler != "uniform")
-                            throw std::runtime_error("invalid probe light sampler");
-                        a.lightSamplerMode = sampler == "bvh" ? LightSampler::BVH : LightSampler::Uniform;
-                        a.precomputeRadianceTransfer =
-                            item.value("precomputeRadianceTransfer", a.precomputeRadianceTransfer);
-                        a.sunHalfArc = item.at("sunHalfArc");
-                        if (!(std::isfinite(a.blend) && a.blend >= 0 && std::isfinite(a.spacing) && a.spacing >= 0 &&
-                              std::isfinite(a.minimumSpacing) && a.minimumSpacing > 0 && a.levels >= 0 &&
-                              a.levels <= 2 && a.samples && a.samples <= (1u << 20) &&
-                              a.targetGatherRSE > 0 && a.targetGatherRSE <= 1 &&
-                              a.maxGatherSamples && a.maxGatherSamples <= (1u << 20) &&
-                              (!a.adaptiveGather || a.maxGatherSamples >= a.samples) &&
-                              a.trainingSamples <= (1u << 20) && a.bounces <= 16 &&
-                              a.initialTrainingSamples && a.initialTrainingSamples <= (1u << 20) &&
-                              a.maxCellSamples <= (1u << 20) &&
-                              a.requiredConvergence && a.requiredConvergence <= 100 &&
-                              a.targetCacheRSE > 0 && a.targetCacheRSE <= 1 &&
-                              std::isfinite(a.absoluteTrainingTolerance) && a.absoluteTrainingTolerance >= 0 &&
-                              a.maxProbes <= (1u << 20) && a.sunHalfArc >= 0 && a.sunHalfArc < 180))
-                            throw std::runtime_error("invalid probe settings");
-                        a.UpdateGrid();
-                        if (!item.contains("file"))
-                            continue;
-                        name = item.at("file").get<std::string>();
+                        a.grid.lower[i] = item.at("lower").at(i);
+                        a.grid.upper[i] = item.at("upper").at(i);
+                        a.grid.counts[i] = item.at("counts").at(i);
+                        if (item.contains("axes"))
+                            for (int j = 0; j < 3; ++j)
+                                a.grid.axes[i][j] = item.at("axes").at(i).at(j);
                     }
+                    if (!a.grid.ValidAxes())
+                        throw std::runtime_error("invalid probe axes");
+                    a.priority = item.at("priority");
+                    a.blend = item.at("blend");
+                    a.spacing = item.at("spacing");
+                    a.minimumSpacing = item.at("minimumSpacing");
+                    a.levels = item.at("levels");
+                    a.samples = item.at("samples");
+                    a.adaptiveGather = item.value("adaptiveGather", false);
+                    if (item.contains("gatherGuide"))
+                    {
+                        auto const& guide = item.at("gatherGuide");
+                        if (guide == "uniform") a.guide = ProbeGuide::Uniform;
+                        else if (guide == "transport") a.guide = ProbeGuide::Transport;
+                        else if (guide == "relit") a.guide = ProbeGuide::Relit;
+                        else if (guide == "receiver") a.guide = ProbeGuide::Receiver;
+                        else throw std::runtime_error("invalid PRT gather guide");
+                    }
+                    a.targetGatherRSE = item.value("targetGatherRSE", a.targetGatherRSE);
+                    a.maxGatherSamples = item.value("maxGatherSamples", a.maxGatherSamples);
+                    a.trainingSamples = item.value("trainingSamples", 0u);
+                    a.adaptiveTraining = item.value("adaptiveTraining", false);
+                    a.stopAtCacheRSE = item.value("stopAtCacheRSE", false);
+                    a.perProbeRSE = item.value("perProbeRSE", false);
+                    a.requiredConvergence = item.value("requiredConvergence", a.requiredConvergence);
+                    a.initialTrainingSamples = item.value("initialTrainingSamples", ProbePresets::Open.initialTraining);
+                    a.maxCellSamples = item.value("maxCellSamples", 16384u);
+                    a.targetCacheRSE = item.value("targetCacheRSE", ProbePresets::Open.targetRSE);
+                    a.absoluteTrainingTolerance = item.value("absoluteTrainingTolerance", ProbePresets::Open.absoluteTolerance);
+                    a.bounces = item.at("bounces");
+                    a.maxProbes = item.at("maxProbes");
+                    a.visibility = item.at("visibility");
+                    a.adaptiveSampling = item.at("adaptiveSampling");
+                    a.surfaceCache = item.value("surfaceCache", a.surfaceCache);
+                    auto sampler = item.value("lightSampler", "bvh");
+                    if (sampler != "bvh" && sampler != "uniform")
+                        throw std::runtime_error("invalid probe light sampler");
+                    a.lightSamplerMode = sampler == "bvh" ? LightSampler::BVH : LightSampler::Uniform;
+                    a.precomputeRadianceTransfer =
+                        item.value("precomputeRadianceTransfer", a.precomputeRadianceTransfer);
+                    a.sunHalfArc = item.at("sunHalfArc");
+                    if (!(std::isfinite(a.blend) && a.blend >= 0 && std::isfinite(a.spacing) && a.spacing >= 0 &&
+                          std::isfinite(a.minimumSpacing) && a.minimumSpacing > 0 && a.levels >= 0 &&
+                          a.levels <= 2 && a.samples && a.samples <= (1u << 20) &&
+                          a.targetGatherRSE > 0 && a.targetGatherRSE <= 1 &&
+                          a.maxGatherSamples && a.maxGatherSamples <= (1u << 20) &&
+                          (!a.adaptiveGather || a.maxGatherSamples >= a.samples) &&
+                          a.trainingSamples <= (1u << 20) && a.bounces <= 16 &&
+                          a.initialTrainingSamples && a.initialTrainingSamples <= (1u << 20) &&
+                          a.maxCellSamples <= (1u << 20) &&
+                          a.requiredConvergence && a.requiredConvergence <= 100 &&
+                          a.targetCacheRSE > 0 && a.targetCacheRSE <= 1 &&
+                          std::isfinite(a.absoluteTrainingTolerance) && a.absoluteTrainingTolerance >= 0 &&
+                          a.maxProbes <= (1u << 20) && a.sunHalfArc >= 0 && a.sunHalfArc < 180))
+                        throw std::runtime_error("invalid probe settings");
+                    a.UpdateGrid();
+                    if (!item.contains("file"))
+                        continue;
+                    auto name = item.at("file").get<std::string>();
                     if (name.size() != 28 || !name.starts_with("probes-") || !name.ends_with(".fapv") ||
                         name.substr(7, 16).find_first_not_of("0123456789abcdef") != std::string::npos)
                         throw std::runtime_error("invalid diffuse probe reference");
@@ -965,7 +905,7 @@ namespace Editor
             Writer w{bytes};
             constexpr char magic[] = "Foundation document";
             w.raw(magic, sizeof(magic));
-            w(uint32_t(folder.empty() ? 4 : 5));
+            w(uint32_t(folder.empty() ? 5 : 6));
             if (!folder.empty())
                 w(folder);
             auto indices = [&](const char* name)
@@ -977,8 +917,7 @@ namespace Editor
                 return result;
             };
             auto nodes = indices("nodes"), clips = indices("clips");
-            // Only the container differs. Feed the same typed records and resource tables to the
-            // existing project resolver and legacy reader so references are validated in one place.
+            // Feed the same typed records and resource tables to the shared validator and project resolver.
             for (size_t k = 0; k < std::size(sections); ++k)
             {
                 auto section = Section(k);

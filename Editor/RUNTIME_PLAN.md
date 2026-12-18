@@ -6,7 +6,7 @@ Build toward an editable Example that someone can open, change, play, and run in
 
 **First patch.** Move a light with the existing transform gizmo. Show the movement in every viewport during the drag. On release, add one **Move Light** entry to the document's history. Undo and Redo must reproduce the two authored transforms. Escape must cancel the drag. This exercises a real editing path before migrating the rest of the Editor.
 
-The native Editor now tracks authored edits separately from the frame loop's pose updates. Playing or scrubbing an animation leaves the saved checkpoint intact. A `.fndoc` stores authored records, persistent IDs, and one copy of each shared mesh or texture payload. Legacy binary version 2 added an optional node tag. Binary version 1 files open with empty tags. Save As creates an editable document from an imported scene. Reopening it starts a fresh history. [Document history](Document.cpp) · [Save and Open](DocumentFile.cpp)
+The native Editor now tracks authored edits separately from the frame loop's pose updates. Playing or scrubbing an animation leaves the saved checkpoint intact. A `.fndoc` stores authored JSON records, persistent IDs, and one copy of each shared mesh or texture payload. Save As creates an editable document from an imported scene. Reopening it starts a fresh history. [Document history](Document.cpp) · [Save and Open](DocumentFile.cpp)
 
 | Command | Windows and Linux | macOS |
 | --- | --- | --- |
@@ -184,7 +184,7 @@ return {
 ```
 
 Project [modules and behaviour queries](Manual/Lua.md#project-modules-and-behaviour-queries) share the Play VM.
-Every attachment exists before the first `start`. The cooker embeds project modules once in FSCN 36.
+Every attachment exists before the first `start`. The cooker embeds project modules once per scene.
 See [Night Shift](Manual/Examples/NightShift/README.md) for a puzzle built from cooperating scripts.
 
 Bodies are created before any behaviour starts. Fixed updates run in scene and attachment order before Jolt steps. After pose publication the host delivers `on_trigger_enter(self, other)`, `on_trigger_exit(self, other)`, `on_collision_enter(self, hit)` and `on_collision_exit(self, other)` to behaviours on the participating nodes. A static sensor reports contacts with awake bodies. Use an active kinematic sensor to detect sleeping bodies too. Other is a node ID. A hit carries `other`, `point` and `normal` (toward the other body). Repeated identical input registrations share one action. A failing callback stops Play and identifies the attachment in the Console.
@@ -193,7 +193,7 @@ Editor package transactions use `tx:add_component(node, "BoxCollider")`, `tx:add
 
 ### Editable scene documents
 
-Save writes UTF-8 JSON in the existing `.fndoc` extension. Binary Foundation documents still open, and the next Save writes JSON. This minimal project uses an Assets directory beside the document.
+Save writes UTF-8 JSON in the `.fndoc` extension. This minimal project uses an Assets directory beside the document.
 
 ```json
 {
@@ -210,7 +210,7 @@ Scene records, transforms, fields and stable bindings are text. Omitted properti
 
 Choose **File → Cook Desktop Scene…** to export the current document, including unsaved edits, in the background. For a saved document, run `SceneCooker input.fndoc output.fscn`. Drop the result into an open project or use **File → Append scene…** to add its contents to the current document. [Cooker CLI](SceneCooker.cpp) · [Export and load](DocumentFile.cpp)
 
-The desktop Vulkan profile writes an `FSCN` v31 header and accepts v30 scenes. The file contains a `PCVK` target identifier, versioned scene records and deduplicated mesh and texture payloads. Persistent IDs, animation, runtime tags and typed component bindings survive export. Rigid geometry carries packed vertices, indexed triangles, meshlets and emissive sampling tables. Curves carry their packed render geometry and leaves. Skinned meshes retain the full-precision inputs used to deform them at runtime. [Geometry streams](CookedGeometry.cpp)
+The desktop Vulkan profile writes an `FSCN` v39 header with a `PCVK` target identifier, versioned scene records and deduplicated mesh and texture payloads. Persistent IDs, animation, runtime tags and typed component bindings survive export. Rigid geometry carries bounds, packed vertices, indexed triangles, meshlets and emissive sampling tables. Curves carry their packed render geometry and leaves. Skinned meshes retain the full-precision inputs used to deform them at runtime. [Geometry streams](CookedGeometry.cpp)
 
 The cooker converts ordinary 2D RGBA8 textures to BC7, preserving linear or sRGB interpretation and the existing mip chain. Other texture formats, HDR environments and volume densities keep their representation. The Editor can open the exported scene independently of its source files. The cook embeds attached project behaviour sources. Legacy package entry points resolve from the Editor installation.
 

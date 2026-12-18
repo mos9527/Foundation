@@ -970,11 +970,11 @@ namespace Editor
         trainingSamples = 0; // Standalone probe assets omit the training budget.
         adaptiveTraining = stopAtCacheRSE = perProbeRSE = false;
         bounces = v.bounces;
-        levels = (v.bakeOptions & 8) ? 2 : (v.bakeOptions & 1) ? 1 : 0;
-        adaptiveSampling = (v.bakeOptions & 2) != 0;
-        surfaceCache = (v.bakeOptions & 16) != 0;
-        lightSamplerMode = (v.bakeOptions & 32) ? LightSampler::BVH : LightSampler::Uniform;
-        maxProbes = v.bakeOptions >> 8;
+        levels = (v.bakeOptions & FProbeVolume::SecondLevel) ? 2 : (v.bakeOptions & FProbeVolume::AdaptiveLayout) ? 1 : 0;
+        adaptiveSampling = (v.bakeOptions & FProbeVolume::AdaptiveSamples) != 0;
+        surfaceCache = (v.bakeOptions & FProbeVolume::SurfaceCache) != 0;
+        lightSamplerMode = (v.bakeOptions & FProbeVolume::LightBVH) ? LightSampler::BVH : LightSampler::Uniform;
+        maxProbes = v.bakeOptions >> FProbeVolume::ProbeCapShift;
         visibility = !v.validity.empty();
         precomputeRadianceTransfer = !v.transfer.empty();
         sunHalfArc = degrees(v.sunHalfArc);
@@ -1049,15 +1049,11 @@ namespace Editor
 
     bool SceneData::MatchesProbeSource(FProbeVolume const& volume) const
     {
-        if (!volume.sourceHash || volume.sourceHash == ProbeSourceHash(volume))
-            return true;
-        // Old fields hashed raw asset indices. They predate explicit opt-outs.
-        return std::ranges::all_of(instances, &SceneMeshInstance::contributeGI) &&
-            std::ranges::all_of(lights, &SceneLight::contributeGI) && volume.sourceHash == ProbeSourceHash(volume, true);
+        return !volume.sourceHash || volume.sourceHash == ProbeSourceHash(volume);
     }
 
     // Hash authored contributors independently of upload order, GPU slots and camera state.
-    uint64_t SceneData::ProbeSourceHash(FProbeVolume const& volume, bool legacy) const
+    uint64_t SceneData::ProbeSourceHash(FProbeVolume const& volume) const
     {
         uint64_t h =
             FNV1a64(FProbeVolume::FormatVersion, volume.paths, volume.bounces, volume.bakeOptions, volume.transfer.empty(), volume.sun.empty());
@@ -1108,10 +1104,9 @@ namespace Editor
         std::unordered_map<uint32_t, uint32_t> meshIDs, materialIDs, textureIDs;
         auto index = [&](auto& ids, uint32_t id)
         {
-            return legacy ? id : ids.try_emplace(id, uint32_t(ids.size())).first->second;
+            return ids.try_emplace(id, uint32_t(ids.size())).first->second;
         };
-        if (!legacy)
-            add(emissiveNEE);
+        add(emissiveNEE);
         std::unordered_set<Asset::Mesh const*> hashed;
         std::unordered_set<uint32_t> images;
         for (auto& instance : instances)
@@ -1177,7 +1172,7 @@ namespace Editor
 
     uint64_t SceneData::LightmapSourceHash(FLightmap const& map) const
     {
-        uint64_t h = FNV1a64(uint32_t(1), map.size, map.bounces, map.indirectOnly, map.meshLocal);
+        uint64_t h = FNV1a64(FLightmap::FormatVersion, map.size, map.bounces, map.indirectOnly, map.meshLocal);
         auto add = [&](auto const& v) { h = FNV1a64CombineBytes(h, &v, sizeof(v)); };
         auto array = [&](auto const& a)
         {

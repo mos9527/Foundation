@@ -823,8 +823,8 @@ namespace Editor
         if (activeProbes)
         {
             ImGui::Text("Current bake    %s, %s%s%s", ProbeBakeMode(*activeProbes),
-                        (activeProbes->bakeOptions & 32u) ? "Light BVH" : "Uniform",
-                        (activeProbes->bakeOptions & 16u) ? " + surface cache" : "",
+                        (activeProbes->bakeOptions & FProbeVolume::LightBVH) ? "Light BVH" : "Uniform",
+                        (activeProbes->bakeOptions & FProbeVolume::SurfaceCache) ? " + surface cache" : "",
                         activeProbes->cellVisibility.empty() ? "" : ", octant visibility");
             ImGui::Text("%zu probes, %zu bricks, %.2f MiB", activeProbes->probes.size(), activeProbes->bricks.size(),
                         double(activeProbes->StorageBytes()) / 1048576.);

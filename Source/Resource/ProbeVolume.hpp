@@ -71,7 +71,17 @@ struct FProbeSun
 };
 struct FProbeVolume
 {
-    static constexpr uint32_t FormatVersion = 9;
+    static constexpr uint32_t FormatVersion = 10;
+    enum BakeOption : uint32_t
+    {
+        AdaptiveLayout = 1u << 0,
+        AdaptiveSamples = 1u << 1,
+        SecondLevel = 1u << 2,
+        SurfaceCache = 1u << 3,
+        LightBVH = 1u << 4,
+        ProbeCapShift = 8,
+        OptionFlagsMask = AdaptiveLayout | AdaptiveSamples | SecondLevel | SurfaceCache | LightBVH
+    };
     FProbeGrid grid{};
     AssetArray<FProbeSH> probes{GLOBAL_ALLOC};
     AssetArray<uint32_t> cells{GLOBAL_ALLOC}; // X fastest, ~0u means coarse.
@@ -95,8 +105,7 @@ struct FProbeVolume
     float3 sunCenter{}, sunTangent{};
     float sunHalfArc{}; // Radians. Five equally spaced samples along this great circle.
     uint32_t paths{}, bounces{};
-    uint32_t bakeOptions{}; // Bits 0..5 adaptive layout, adaptive samples, reserved (legacy filter), second level, surface cache, BVH.
-                            // Probe cap in bits 8..28.
+    uint32_t bakeOptions{}; // BakeOption flags in bits 0..4, probe cap in bits 8..28.
     uint64_t sourceHash{};
     // World-space light travel directions. Angles are radians from the middle response.
     [[nodiscard]] float ProjectSunAngle(float3 direction) const;
