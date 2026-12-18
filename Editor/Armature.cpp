@@ -65,7 +65,7 @@ namespace Editor
                 error = Format("Expected a matching root for '{}'.", src.name);
                 return false;
             }
-            HashMap<int, int> mapped({{skin->root, *target}}, GLOBAL_ALLOC);
+            HashMap<int, int> mapped({{skin->root, *target}}, 0, GLOBAL_ALLOC);
             Vector<int> path(GLOBAL_ALLOC);
             for (int joint : skin->joints)
             {

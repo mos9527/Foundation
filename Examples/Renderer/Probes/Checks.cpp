@@ -805,6 +805,7 @@ namespace ProbeExample
 
     static void CheckRasterHardShadows(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
     {
+        constexpr Pair<unsigned, bool> modes[] = {{0u, false}, {1u, false}, {1u, true}};
         // A narrow blocker covers the center of each emitter as seen from the middle
         // of the receiver. Both sides of the receiver should stay lit on every frame.
         for (auto type : {kGSLightTypeDirectional, kGSLightTypePoint, kGSLightTypeSpot, kGSLightTypeDisk, kGSLightTypeRect})
@@ -819,7 +820,7 @@ namespace ProbeExample
                            .direction = normalize(float3(-1, 0, -1)), .params = {.6f, .6f, .4f, 0},
                            .dpdu = {1, 0, 0}, .dpdv = {0, -1, 0}};
             gpu.EndScene(t);
-            for (auto [period, bilinear] : {Pair{0u, false}, Pair{1u, false}, Pair{1u, true}})
+            for (auto [period, bilinear] : modes)
             {
                 auto* r = ctx.renderer.get();
                 RendererConfig cfg{.viewFlags = ViewFlagsBits::EnableRasterRTShadows | ViewFlagsBits::ForceRasterHardShadows,

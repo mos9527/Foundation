@@ -676,7 +676,8 @@ namespace Asset
                     nodes.emplace_back().name = Label(d.meshes[i].name, "Mesh", i);
                 }
         }
-        Map<Tuple<size_t, size_t, size_t>, uint32_t> primitives(GLOBAL_ALLOC);
+        using PrimitiveKey = Tuple<size_t, size_t, size_t>;
+        Map<PrimitiveKey, uint32_t> primitives(GLOBAL_ALLOC);
         for (int i : order)
         {
             if (cancel && cancel->load()) { error = "Import cancelled"; return false; }
@@ -746,7 +747,7 @@ namespace Asset
             {
                 auto& p = src.mesh->primitives[j];
                 auto jointCount = src.skin ? src.skin->joints_count : 0;
-                auto key = Tuple{size_t(src.mesh - d.meshes), j, size_t(jointCount)};
+                PrimitiveKey key{size_t(src.mesh - d.meshes), j, jointCount};
                 auto radius = CurveRadius(p);
                 MeshInstance instance{.node = i,
                                       .material = p.material ? int(p.material - d.materials) + 1 : 0,
