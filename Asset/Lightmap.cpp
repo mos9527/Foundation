@@ -93,17 +93,15 @@ namespace Asset
     {
         if (map.sourceHash != LightmapSourceHash(scene))
             return false;
-        size_t count = 0;
         for (auto& b : map.bindings)
         {
             if (b.instance >= scene.instances.size() || scene.instances[b.instance].mesh != b.primitive)
                 return false;
             auto& m = scene.meshes[b.primitive];
-            if (map.cornerUV.empty() && m.lightmapUV.size() != m.vertices.size())
+            if (m.lightmapUV.size() != m.vertices.size())
                 return false;
-            count += m.indices.size();
         }
-        return map.cornerUV.empty() || map.cornerUV.size() == count;
+        return true;
     }
 
     namespace
@@ -163,7 +161,7 @@ namespace Asset
             }
             covered.assign(size_t(size) * size, 0);
             Vector<Receiver> subpixel(GLOBAL_ALLOC);
-            size_t firstCorner = 0;
+            size_t firstIndex = 0;
             for (auto& binding : map.bindings)
             {
                 if (binding.instance >= scene.instances.size() ||
@@ -176,10 +174,7 @@ namespace Asset
                 auto& mesh = scene.meshes[instance.mesh];
                 auto world = scene.nodes[instance.node].world;
                 float det = determinant(mat3(world));
-                const float2* generated = map.cornerUV.empty() ? nullptr : map.cornerUV.data() + firstCorner;
-                firstCorner += mesh.indices.size();
-                if ((!generated && mesh.lightmapUV.size() != mesh.vertices.size()) || !(std::abs(det) > 0) ||
-                    !std::isfinite(det))
+                if (mesh.lightmapUV.size() != mesh.vertices.size() || !(std::abs(det) > 0) || !std::isfinite(det))
                 {
                     error = Format("Invalid transform or missing UV1 on instance {}.", binding.instance);
                     return false;
@@ -194,7 +189,7 @@ namespace Asset
                     for (int i = 0; i < 3; ++i)
                     {
                         auto index = mesh.indices[first + i];
-                        float2 uv = generated ? generated[first + i] : mesh.lightmapUV[index];
+                        float2 uv = mesh.lightmapUV[index];
                         if (!(uv.x >= 0 && uv.x <= 1 && uv.y >= 0 && uv.y <= 1))
                         {
                             error = Format("UV1 outside the unit square on instance {}, vertex {}.", binding.instance,
@@ -255,7 +250,7 @@ namespace Asset
                                         t,
                                         cross(normal, t) * flip,
                                         triangles.empty() ? binding.instance + 1 :
-                                            triangles[(firstCorner - mesh.indices.size() + first) / 3]};
+                                            triangles[(firstIndex + first) / 3]};
                     };
                     Edge e0(p[1], p[2]), e1(p[2], p[0]), e2(p[0], p[1]);
                     auto lo = glm::ivec2(max(floor(min(p[0], min(p[1], p[2]))), glm::dvec2(0)));
@@ -299,6 +294,7 @@ namespace Asset
                     error = Format("No covered texels on instance {}. Increase atlas resolution.", binding.instance);
                     return false;
                 }
+                firstIndex += mesh.indices.size();
             }
             for (auto& r : subpixel)
                 if (covered[r.surface.pixel] == 2)
@@ -364,7 +360,6 @@ namespace Asset
                          Vector<uint32_t>* charts)
     {
         map.bindings.clear();
-        map.cornerUV.clear();
         surfaces.clear();
         if (charts)
             charts->clear();

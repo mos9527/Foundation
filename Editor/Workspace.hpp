@@ -23,6 +23,7 @@ namespace Editor
         imagePathEvent,
         loadProbeEvent,
         saveProbeEvent,
+        exportReflectionEvent,
         environmentPathEvent,
         importVolumeEvent,
         saveDocumentEvent,
@@ -102,7 +103,7 @@ namespace Editor
         {
             bool dynamicMeshes{}, dynamicTextures{}, curves{}, volumes{}, probes{}, normalizedReflections{};
             RHIAccelerationStructure* tlas{};
-            uint32_t textures2D{}, textures3D{};
+            uint32_t textures2D{}, textures3D{}, texturesCube{};
             bool operator==(GraphFeatures const&) const = default;
         } graphFeatures;
         uint64_t documentGeneration{};
@@ -232,7 +233,7 @@ namespace Editor
         Optional<Pipeline> launchPipeline;
         RenderSettings observedRenderSettings, renderScratch;
         size_t viewCheckpoint{};
-        Array<TextureHandle, 3> environmentHandles{};
+        Array<TextureHandle, 4> environmentHandles{};
         void AdvanceLoads();
         void DrawLoading();
         void PublishLoad(AssetLoad& load);
@@ -273,16 +274,15 @@ namespace Editor
         bool tracePreviewRequested{};
         BakeMode bakeMode{BakeMode::APV};
         SharedPtr<LightmapPreview> lightmap;
+        std::vector<std::pair<std::weak_ptr<const FLightmap>, SharedPtr<struct PreviewAtlas>>> lightmapAtlases;
+        std::pair<SharedPtr<const FLightmap>, SharedPtr<const struct LightmapResult>> stagedLightmapData;
         SharedPtr<struct LightmapJob> lightmapJob;
         SharedPtr<struct LightmapInspector> lightmapInspector;
         SharedPtr<struct LightmapExportJob> lightmapExport;
-        void ClearLightmap();
+        void ClearLightmap(bool dropCache = true);
         SharedPtr<const struct LightmapResult> LightmapData() const;
         void AdvanceLightmapExport();
         bool showLightmapper{}, lightmapOnly{}, focusBakeSettings{};
-        int lightmapSize{1024}, lightmapSamples{8192}, lightmapBounces{3};
-        LightmapBakeSettings lightmapSettings{.surfaceCache = true, .minSamples = 4096, .targetGatherRSE = .01f};
-        bool lightmapAdaptiveTraining{true}, lightmapAdaptiveGather{true};
         float lightmapEV{};
         String lightmapStatus;
         bool BakeModeLocked() const;
@@ -292,14 +292,16 @@ namespace Editor
         void DrawLightmapper();
         bool CanBakeLightmap() const;
         void RequestLightmap();
+        void PublishLightmap();
         void AdvanceLightmap();
         void CheckLightmap();
         void CancelLightmap();
         UI::Progress LightmapProgress() const;
         bool showProbes{}, requestProbeBake{}, clearProbes{};
-        uint64_t reflectionBakeTarget{};
+        uint64_t reflectionBakeTarget{}, reflectionExportTarget{};
         float3 reflectionBakeOrigin{};
         void AdvanceReflectionBake();
+        void ExportReflectionHDR(char const* path);
         void AddReflectionProbe(int owner = -1);
         void DrawReflectionProbe(ScriptComponent& component);
         float probeDistance{30.f}, probeRadius{6.f}, probeSphereEV{};

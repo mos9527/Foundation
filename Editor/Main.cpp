@@ -197,7 +197,8 @@ namespace Editor
         GraphFeatures features{gpu.HasDynamicGeometry(), gpu.HasDynamicTextures(), gpu.HasCurveGeometry(),
                                !scene->volumes.empty(), gpu.GetProbeVolumeCount() != 0, gpu.HasNormalizedReflections(),
                                gpu.GetTLAS(), gpu.GetTexture2DPool()->GetStats().capacity,
-                               gpu.GetTexture3DPool()->GetStats().capacity};
+                               gpu.GetTexture3DPool()->GetStats().capacity,
+                               gpu.GetTextureCubePool()->GetStats().capacity};
         bool rebuild = !prepare || features != graphFeatures;
         graphFeatures = features;
         CancelPicks();
@@ -399,8 +400,13 @@ namespace Editor
         if (texturesReady)
         {
             AdvanceProbes();
-            if (lightmapJob && !dirty)
-                AdvanceLightmap();
+            if (!dirty)
+            {
+                if (lightmapJob)
+                    AdvanceLightmap();
+                if (!game && loads.empty() && !viewCheckpoint)
+                    PublishLightmap();
+            }
         }
         bool changedPose = !loadingOnly && (game ? game->session.needsPublish : dirty);
         if (changedPose)
@@ -434,9 +440,10 @@ namespace Editor
                 jobTimer.Pause();
                 error = "Probe bake cancelled because a lighting contributor changed.";
             }
-            if ((lightmap || lightmapJob) && !game)
+            if (lightmap || lightmapJob || scene->lightmap.field)
                 CheckLightmap();
-            if (graphFeatures.normalizedReflections != scene->gpu->HasNormalizedReflections())
+            if (graphFeatures.normalizedReflections != scene->gpu->HasNormalizedReflections() ||
+                graphFeatures.texturesCube != scene->gpu->GetTextureCubePool()->GetStats().capacity)
                 ConfigureViews(true);
         }
         if (lightmapExport)
@@ -705,6 +712,12 @@ int main(int argc, char** argv)
             {
                 if (uintptr_t(e.user.data2) == editor.documentGeneration && e.user.data1)
                     editor.ProbeFile(static_cast<const char*>(e.user.data1), e.user.code == Editor::saveProbeEvent);
+                SDL_free(e.user.data1);
+            }
+            if (e.type == SDL_EVENT_USER && e.user.code == Editor::exportReflectionEvent)
+            {
+                if (uintptr_t(e.user.data2) == editor.documentGeneration && e.user.data1)
+                    editor.ExportReflectionHDR(static_cast<const char*>(e.user.data1));
                 SDL_free(e.user.data1);
             }
             if (e.type == SDL_EVENT_USER && e.user.code == Editor::imagePathEvent)

@@ -24,6 +24,7 @@ RendererResources CreateGPUSceneRendererResources(Renderer* renderer, GPUScene* 
         .sobolMatricesBuffer = renderer->ImportResource("Sobol Matrices Buffer", scene->GetSobolMatricesBuffer()),
         .textures2D = scene->GetTexture2DPool(),
         .textures3D = scene->GetTexture3DPool(),
+        .texturesCube = scene->GetTextureCubePool(),
         .hasDynamicGeometry = scene->HasDynamicGeometry(),
         .hasDynamicTextures = scene->HasDynamicTextures(),
         .hasCurveGeometry = scene->HasCurveGeometry(),
@@ -92,7 +93,10 @@ void BuildGPUSceneUpdatePass(Renderer* renderer, RendererResources& resources)
                 // UploadDynamicTexturesCPU records the layout transitions. Readers of either
                 // bindless pool must run after those uploads, including on the first frame.
                 if (resources.hasDynamicTextures)
+                {
                     r->BindDescriptorSetWrite(self, resources.textures2D->GetDescriptorSetLayout());
+                    r->BindDescriptorSetWrite(self, resources.texturesCube->GetDescriptorSetLayout());
+                }
                 r->BindDescriptorSetWrite(self, resources.textures3D->GetDescriptorSetLayout());
             }
             if (resources.dynamicStagingBuffer != kInvalidHandle)

@@ -209,9 +209,9 @@ GPUScene::Result GPUScene::Details::Poll(size_t timeout)
                         FreeGeometry(h.index);
                 for (auto h : batch.textures)
                 {
-                    auto& slots = TextureSlots(h.is3D);
+                    auto& slots = TextureSlots(h.pool);
                     if (h.IsValid() && h.index < slots.size() && slots[h.index].live && slots[h.index].version == h.version)
-                        FreeTextureSlot(h.is3D, h.index);
+                        FreeTextureSlot(h.pool, h.index);
                 }
                 return true;
             });
@@ -357,7 +357,7 @@ void GPUScene::Details::PrepareUploads(UploadBatchState& state)
         RHITexture* texture = SelectTexturePool(metadata.GetViewDimension()).GetResource(pending.index);
         TransitionTextureLayout(state.batch.Get(), texture, metadata, RHITextureLayout::TransferDst,
                                 RHITextureLayout::ShaderReadOnly);
-        state.uploadedTextures.emplace_back(pending.index, IsTexture3DView(metadata.GetViewDimension()));
+        state.uploadedTextures.emplace_back(pending.index, ClassifyTexturePool(metadata.GetViewDimension()));
     }
 }
 
@@ -411,9 +411,9 @@ void GPUScene::Details::UploadBatchEnd(UploadBatchState& state)
     for (auto const& pending : state.geometry)
         if (Geometry* geometry = ResolveGeometry(pending.handle))
             geometry->state = ResourceState::Ready;
-    for (auto const& [index, is3D] : state.uploadedTextures)
+    for (auto const& [index, poolKind] : state.uploadedTextures)
     {
-        Vector<Texture>& slots = TextureSlots(is3D);
+        Vector<Texture>& slots = TextureSlots(poolKind);
         if (index < slots.size())
             slots[index].resident = true;
     }

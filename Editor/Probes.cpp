@@ -1,6 +1,9 @@
 #include "Style.hpp"
+#include <Core/UUID.hpp>
+#include <Resource/Precompute.hpp>
 #include <misc/cpp/imgui_stdlib.h>
 #include <Fonts/PlexSansIcon.h>
+#include <stb_image_write.h>
 #include "Workspace.hpp"
 
 namespace Editor
@@ -15,6 +18,19 @@ namespace Editor
             SDL_Event e{};
             e.type = SDL_EVENT_USER;
             e.user.code = save ? saveProbeEvent : loadProbeEvent;
+            e.user.data1 = SDL_strdup(*files);
+            e.user.data2 = document;
+            if (!SDL_PushEvent(&e))
+                SDL_free(e.user.data1);
+        }
+
+        void SDLCALL ReflectionHDRPath(void* document, char const* const* files, int)
+        {
+            if (!files || !*files)
+                return;
+            SDL_Event e{};
+            e.type = SDL_EVENT_USER;
+            e.user.code = exportReflectionEvent;
             e.user.data1 = SDL_strdup(*files);
             e.user.data2 = document;
             if (!SDL_PushEvent(&e))
@@ -160,10 +176,10 @@ namespace Editor
             probe.normalization = uint32_t(mode);
             edited = true;
         }
-        UI::Property("Capture width");
+        UI::Property("Face size");
         if (ImGui::BeginCombo("##width", Format("{} px", probe.width).c_str()))
         {
-            for (uint32_t w : {64u, 128u, 256u, 512u, 1024u})
+            for (uint32_t w : {32u, 64u, 128u, 256u, 512u, 1024u})
                 if (ImGui::Selectable(Format("{} px", w).c_str(), w == probe.width))
                 {
                     probe.width = w;
@@ -195,6 +211,14 @@ namespace Editor
         ImGui::EndDisabled();
         if (probe.capture)
         {
+            ImGui::SameLine();
+            if (ImGui::Button("Export HDRI..."))
+            {
+                static SDL_DialogFileFilter hdrFilter{"Radiance HDR image", "hdr"};
+                reflectionExportTarget = component.documentID;
+                SDL_ShowSaveFileDialog(ReflectionHDRPath, reinterpret_cast<void*>(uintptr_t(documentGeneration)),
+                                       window, &hdrFilter, 1, "reflection.hdr");
+            }
             ImGui::SameLine();
             if (ImGui::Button("Clear bake"))
             {
@@ -261,6 +285,46 @@ namespace Editor
         CancelProbeBake();
         reflectionBakeTarget = 0;
         jobTimer.Pause();
+    }
+
+    void Workspace::ExportReflectionHDR(char const* path)
+    {
+        if (!scene || !path || !*path)
+            return;
+        auto c = std::ranges::find(scene->components, reflectionExportTarget, &ScriptComponent::documentID);
+        if (c == scene->components.end() || c->type != "ReflectionProbe" || !c->reflection.capture)
+        {
+            error = "Selected reflection probe has no baked capture to export.";
+            return;
+        }
+        auto const& cube = *c->reflection.capture;
+        FTexture panorama = ReprojectCubemapToPanorama(cube, 4u * cube.GetWidth(), jobs.get(), GLOBAL_ALLOC);
+        char uuid[40];
+        auto temporary = Format("{}.{}.tmp", path, FUUID::Generate().Format(uuid, sizeof(uuid)));
+        struct Output
+        {
+            SDL_IOStream* file;
+            bool ok;
+        } out{SDL_IOFromFile(temporary.c_str(), "wb"), true};
+        if (!out.file)
+        {
+            error = "Could not open destination file for HDRI export.";
+            return;
+        }
+        auto write = [](void* context, void* data, int bytes)
+        {
+            auto& out = *static_cast<Output*>(context);
+            out.ok &= SDL_WriteIO(out.file, data, bytes) == size_t(bytes);
+        };
+        int encoded = stbi_write_hdr_to_func(write, &out, int(panorama.GetWidth()), int(panorama.GetHeight()), 4,
+                                             reinterpret_cast<float const*>(panorama.bytes.data()));
+        if (SDL_CloseIO(out.file) && encoded && out.ok && SDL_RenamePath(temporary.c_str(), path))
+        {
+            completedTask = "HDRI export";
+            return;
+        }
+        SDL_RemovePath(temporary.c_str());
+        error = "Could not write Radiance HDR image.";
     }
 
     void Workspace::AddProbeVolume(int owner)

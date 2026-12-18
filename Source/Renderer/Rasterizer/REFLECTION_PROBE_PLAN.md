@@ -2,7 +2,7 @@
 
 The rasterizer uses one static radiance capture per manually placed reflection probe for off-screen glossy indirect light. Optional adaptive probe volume (APV) normalization adjusts its brightness as the sky and designated sun change. [Editor authoring guide](../../../Editor/Manual/Nodes.md#bake-a-reflection-probe)
 
-**Status** — The baker stores a 2:1 panorama. The [Inspector preview](#inspector-preview) displays it as six faces. [Native cubemaps and a shared HDRI pipeline](#proposed-cubemap-and-hdri-pipeline) are a separate proposal.
+**Status** — Implemented with native `TextureCube` storage (`RGB9E5`), direct cube-face path tracing, shared seamless HDR cubemap GGX prefiltering for both local captures and imported HDRIs, Inspector 4 × 3 cross cubemap preview, and Radiance `.hdr` export. FSCN 38 carries cubemap reflection probes.
 
 ## Placement and capture
 

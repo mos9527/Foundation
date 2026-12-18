@@ -55,7 +55,7 @@ The tracer samples one of five sun slots and multiplies its contribution by five
 
 The [probe guide](../Shaders/IProbeGuide.h) uses the [same CDF and smoothing kernel](../Shaders/IBakeGuide.h) as LM. The first 64 stratified rays cover an 8 × 8 equal-area sphere grid in a random frame fixed per probe. Subsequent blocks change the azimuth scramble and sun-slot shift. Warp both stratified coordinates through the CDF and mix 25% uniform mass for full support. For density d relative to uniform, accumulate the squared target divided by d for feedback and multiply the SH projection by 1/d for every column including visibility. Keep every estimate with its original sampling weight. Rebuild after 64, 256, 1024 and 4096 paths if another block remains.
 
-The [trace shader](../Shaders/ECSProbeTrace.slang) indexes moments and CDFs by the original task through queue compaction. Each probe adds 544 bytes of temporary storage, at most 1.0625 MiB per 2048-probe chunk. No guide survives the bake. The guide kernels currently run in a variant of the full trace shader, so measure training as well as gathering.
+The [trace shader](../Shaders/ECSProbeTrace.slang) indexes moments and CDFs by the original task through queue compaction. Each probe adds 544 bytes of temporary storage, at most 1.0625 MiB per 2048-probe chunk. No guide survives the bake. Placement, surface-cache training, the receiver survey, active guide training and frozen-guide gathering compile as separate stage shaders so pre-gather and post-checkpoint dispatches do not pay guide occupancy or register overhead.
 
 B2 tests two skies proportional to `1 + 0.6 y ± 0.6 x`, crossed with the available sun slots. Use the authored sky and sun RGB scales, with unit white for a disabled light. This is a small prior, independent of any HDRI detail. Evaluate the direct sky along the sampled direction and the bounce response through the four sky columns. The direct term approximates the effect of runtime SH truncation. These choices affect sample allocation only. All lighting states can still be resolved from the same FAPV.
 
@@ -160,9 +160,14 @@ The GPU kept the calibrated group weights fixed and updated each probe's directi
 
 Negative worst changes apply to the state medians only. One seed with sky weight 3.62 still regressed by 10.96%. The study covered one fixed layout and static receivers.
 
+#### Stage-split shader timings on RTX 5060
+
+Splitting `ECSProbeTrace.slang` into dedicated placement (`_Setup`), DSC (`_Cache`), one-dispatch receiver survey (`_Receiver`), active guide training (`_Transport` / `_Relit` before the final checkpoint) and frozen-guide gather (`_Guide` after the final checkpoint), while trimming gather `groupshared` below 12 KiB, preserved exact uncached outputs and identical 6-digit surface RMSE while cutting warm bake times on the same RTX 5060 setups to:
+- **Rooms** (1108 valid probes, DSC 2048): `Uniform 4096` `35.35 → 25.47 ms`, `Relit 4096` `46.37 → 27.23 ms`, `Receiver 4096` `47.70 → 27.48 ms`, `Uniform 8192` `47.75 → 34.43 ms`.
+- **Lightwell** (2091 valid probes, DSC 2048): `Uniform 4096` `71.89 → 64.33 ms`, `Relit 4096` `94.80 → 65.99 ms`, `Receiver 4096` `94.80 → 65.63 ms`, `Uniform 6400` `92.16 → 83.51 ms` (two-level adaptive 4452 probes: `Relit` `190.5 → 149.8 ms`, `Receiver` `196.6 → 158.4 ms`).
+
 #### Deferred performance work
 
-- Reduce guide overhead, including a possible split between training and guided gather shader variants. B2 took about 21 ms more than Uniform 4096, with about 7.5 ms of that difference outside gather.
 - Sample the first direction and sun slot jointly.
 - Allocate paths across probes using receiver influence and estimated error per millisecond. Section E records the related training and gathering proposal.
 

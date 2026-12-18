@@ -3,6 +3,20 @@
 [[SpecializationConstant]] uint resolveMode;
 SamplerState environmentSampler;
 #include "ReflectionProbe.h"
+
+float3 ScreenEnvironmentRadiance(float3 direction)
+{
+    if (globalParams.lights.count == 0u)
+        return float3(0.0f);
+    GSLight env = GSLoad<GSLight>(lights, globalParams.lights.offset);
+    float3 tint = env.color * env.power;
+    if (globalParams.hasEnvMap == 0u ||
+        !GSLightHasFlag(env, uint32_t(GSLightFlagsBits.EnvironmentMap)))
+        return tint;
+    float azimuth = env.params.x * (Pi / 180.0f);
+    return gTexturesCube[NonUniformResourceIndex(globalParams.envMapSpecularIndex)]
+        .SampleLevel(environmentSampler, EnvRotateDirection(direction, azimuth), 0.0f).rgb * tint;
+}
 RWTexture2D<float4> rawDiffuse;
 RWTexture2D<float4> rawSpecular;
 #ifdef RASTER_RELAX_GUIDES
@@ -66,7 +80,7 @@ float4 ResolveGlossy(uint2 tap, uint2 pixel, float3 p, float3 n, float3 v, float
     float2 live;
     float sky;
     ScreenReflection(pixel, pc.diffuseEnabled, live, sky);
-    float3 incoming = ScreenEnvironmentRadiance(environmentSampler, direction) * sky;
+    float3 incoming = ScreenEnvironmentRadiance(direction) * sky;
     incoming = LocalReflection(live, p, direction, reflect(-v, n), roughness, true, environmentSampler, incoming);
     if (!useHit)
         return float4(incoming * throughput, kScreenRadianceMax);

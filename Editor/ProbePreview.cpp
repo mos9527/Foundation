@@ -38,7 +38,7 @@ namespace Editor
     void ProbePreview::Target::Render(Workspace& w, bool field, ProbePreviewPush const& next, uint64_t hash)
     {
         auto* scene = w.scene->gpu.get();
-        auto* pool = field ? scene->GetTexture3DPool() : scene->GetTexture2DPool();
+        auto* pool = field ? scene->GetTexture3DPool() : scene->GetTextureCubePool();
         auto size = pool->GetStats().capacity;
         if (capacity != size)
             Reset();
@@ -62,7 +62,7 @@ namespace Editor
                                .extent = {kPreviewSide, height, 1},
                                .format = format});
             using Address = RHIDeviceSampler::SamplerDesc::AddressMode;
-            auto sampler = graph->CreateSampler({.addressMode = {.u = field ? Address::ClampToEdge : Address::Repeat,
+            auto sampler = graph->CreateSampler({.addressMode = {.u = Address::ClampToEdge,
                                                                  .v = Address::ClampToEdge,
                                                                  .w = Address::ClampToEdge}});
             RendererResources gpu{.scene = scene, .textures3D = scene->GetTexture3DPool()};
@@ -85,8 +85,8 @@ namespace Editor
                         BindProbeField(r, p, gpu, sampler, false);
                     else
                     {
-                        r->BindDescriptorSetRead(p, "gTextures2D", pool->GetDescriptorSetLayout());
-                        r->BindTextureSampler(p, sampler, "panoramaSampler");
+                        r->BindDescriptorSetRead(p, "gTexturesCube", pool->GetDescriptorSetLayout());
+                        r->BindTextureSampler(p, sampler, "cubeSampler");
                     }
                     r->BindTextureUAV(p, result, "preview", RHIPipelineStageBits::ComputeShader,
                                       {.format = format, .range = range});
@@ -98,7 +98,7 @@ namespace Editor
                     else
                     {
                         r->CmdSetPipeline(p, cmd);
-                        r->CmdBindDescriptorSet(p, cmd, "gTextures2D", pool->GetDescriptorSet());
+                        r->CmdBindDescriptorSet(p, cmd, "gTexturesCube", pool->GetDescriptorSet());
                     }
                     r->CmdSetPushConstant(p, cmd, RHIShaderStageBits::Compute, 0, params);
                     uint32_t rows = field && params.mode != kIrradianceSlice ? kPreviewSide : height;
@@ -164,7 +164,7 @@ namespace Editor
             return;
         auto& scene = *w.scene;
         const char* status = nullptr;
-        TextureHandle texture = w.environmentHandles[2];
+        TextureHandle texture = w.environmentHandles[3];
         if (reflection)
         {
             auto const& probe = reflection->reflection;
@@ -185,14 +185,15 @@ namespace Editor
             ImGui::TextDisabled("%s", status);
         else
         {
-            auto const& desc = scene.gpu->GetTexture2DPool()->GetResource(texture.index)->mDesc;
+            auto const& desc = scene.gpu->GetTextureCubePool()->GetResource(texture.index)->mDesc;
             int last = int(desc.mipLevels) - 1;
             mip = std::clamp(mip, 0, last);
             UI::Property("GGX mip");
             ImGui::SliderInt("##mip", &mip, 0, last, "%d", clampSlider);
-            ImGui::SetItemTooltip("Mip 0 is the sharp panorama. Higher levels show the GGX filter.");
+            ImGui::SetItemTooltip("Mip 0 is the sharp cubemap. Higher levels show the GGX filter.");
             Exposure(captureEV);
-            ImGui::TextDisabled("%u x %u   %s", std::max(1u, desc.extent.x >> mip), std::max(1u, desc.extent.y >> mip),
+            ImGui::TextDisabled("%u x %u x 6   %s", std::max(1u, desc.extent.x >> mip),
+                                std::max(1u, desc.extent.y >> mip),
                                 desc.format == RHIResourceFormat::E5B9G9R9Ufloat ? "RGB9E5" : "RGBA16F");
             float width = std::max(1.f, ImGui::GetContentRegionAvail().x);
             if (ImGui::IsRectVisible({width, width * .75f}))

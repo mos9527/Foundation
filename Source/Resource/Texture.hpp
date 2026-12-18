@@ -23,8 +23,8 @@ struct FTextureHeader
     [[nodiscard]] RHITextureDimension GetViewDimension() const;
     [[nodiscard]] uint32_t GetNumLayers() const
     {
-        if (header.caps2 & DDS_CUBEMAP)
-            return 6;
+        if ((header.caps2 & DDS_CUBEMAP) || header10.miscFlag == DDS_RESOURCE_MISC_FLAG::DDS_RESOURCE_MISC_TEXTURECUBE)
+            return 6u * std::max(1u, header10.arraySize);
         if (header10.arraySize)
             return header10.arraySize;
         return 1;
@@ -109,6 +109,12 @@ float4 SampleF32Trilinear(const float4* const* mips, const uint32_t* mipW, const
                           float u, float v, float mip);
 float2 EquirectDirectionToUV(float3 dir);
 float3 EquirectUVToDirection(float2 uv);
+float3 CubeFaceUVToDirection(uint32_t face, float u, float v);
+void CubeDirectionToFaceUV(float3 dir, uint32_t& face, float& u, float& v);
+float CubeTexelSolidAngle(uint32_t x, uint32_t y, uint32_t faceSize);
+float4 SampleCubeF32Bilinear(const float4* const faces[6], uint32_t size, float3 dir);
+float4 SampleCubeF32Trilinear(Span<const float4* const> mipFaces, const uint32_t* mipSizes, uint32_t mipCount,
+                              float3 dir, float mip);
 /* -- Serialization -- */
 template <>
 inline void FSerialize(FWriter& w, FSerializedTexture const& obj)

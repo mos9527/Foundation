@@ -133,6 +133,7 @@ struct RendererResources
     ResourceHandle tlas{kInvalidHandle};
     BindlessPool* textures2D{nullptr};
     BindlessPool* textures3D{nullptr};
+    BindlessPool* texturesCube{nullptr};
     bool hasDynamicGeometry{false};
     bool hasDynamicTextures{false};
     bool hasCurveGeometry{false};
@@ -233,27 +234,68 @@ PassHandle BuildGPUSceneTextures3DUpdatePass(Renderer* renderer, StringView name
 }
 
 template <typename FSetup, typename FRecord>
+PassHandle BuildGPUSceneTexturesCubeUpdatePass(Renderer* renderer, StringView name, RendererResources const& resources,
+                                               FSetup&& setup, FRecord&& record)
+{
+    CHECK(renderer);
+    CHECK(resources.scene);
+    CHECK(resources.texturesCube);
+    PassHandle preTransition = renderer->CreatePass(
+        Format("{} Pre-Transition", name), RHIDeviceQueueType::Graphics, 100u, FSetupDefault{},
+        [resources](PassHandle, Renderer*, RHICommandList* cmd)
+        { resources.scene->BeginDynamicTextureGPU(cmd, TexturePoolKind::ECube, GPUScene::DynamicTextureGPUAccess::UAV); });
+    PassHandle update = renderer->CreatePass(
+        name, RHIDeviceQueueType::Compute, 100u,
+        [resources, preTransition, setup = std::forward<FSetup>(setup)](PassHandle self, Renderer* r) mutable
+        {
+            r->BindPass(self, preTransition);
+            r->BindDescriptorSetWrite(self, "gStorageTexturesCube",
+                                      resources.texturesCube->GetStorageDescriptorSetLayout(),
+                                      resources.texturesCube->GetDescriptorSetLayout());
+            setup(self, r);
+        },
+        [resources, record = std::forward<FRecord>(record)](PassHandle self, Renderer* r, RHICommandList* cmd) mutable
+        {
+            r->CmdBindDescriptorSet(self, cmd, "gStorageTexturesCube",
+                                    resources.texturesCube->GetStorageDescriptorSet());
+            record(self, r, cmd);
+        });
+    return renderer->CreatePass(
+        Format("{} Post-Transition", name), RHIDeviceQueueType::Graphics, 100u,
+        [resources, update](PassHandle self, Renderer* r)
+        {
+            r->BindPass(self, update);
+            r->BindDescriptorSetWrite(self, resources.texturesCube->GetStorageDescriptorSetLayout(),
+                                      resources.texturesCube->GetDescriptorSetLayout());
+        },
+        [resources](PassHandle, Renderer*, RHICommandList* cmd)
+        { resources.scene->EndDynamicTextureGPU(cmd, TexturePoolKind::ECube, GPUScene::DynamicTextureGPUAccess::UAV); });
+}
+
+template <typename FSetup, typename FRecord>
 PassHandle BuildGPUSceneRenderToTexturePass(Renderer* renderer, StringView name, RendererResources const& resources,
                                             TextureHandle target, FSetup&& setup, FRecord&& record)
 {
     CHECK(renderer);
     CHECK(resources.scene);
-    CHECK(resources.textures2D);
+    BindlessPool* const pool = target.pool == TexturePoolKind::ECube ? resources.texturesCube : resources.textures2D;
+    CHECK(pool);
     RHITexture* texture =
         resources.scene->ResolveDynamicTextureGPU(target, RHITextureUsageBits::RenderTarget);
     CHECK(texture);
     ResourceHandle const targetResource = renderer->CreateResource(Format("{} Target", name), texture);
+    RHITextureDimension const rtvDim =
+        texture->mDesc.dimension == RHITextureDimension::ECube ? RHITextureDimension::E2DArray : texture->mDesc.dimension;
     RHITextureViewDesc const targetView{
         .format = texture->mDesc.format,
-        .dimension = texture->mDesc.dimension,
+        .dimension = rtvDim,
         .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Color, 0, texture->mDesc.mipLevels, 0,
                                                     texture->mDesc.arrayLayers)};
     PassHandle const update = renderer->CreatePass(
         name, RHIDeviceQueueType::Graphics, 100u,
-        [resources, targetResource, targetView, setup = std::forward<FSetup>(setup)](PassHandle self,
-                                                                                    Renderer* r) mutable
+        [pool, targetResource, targetView, setup = std::forward<FSetup>(setup)](PassHandle self, Renderer* r) mutable
         {
-            r->BindDescriptorSetWrite(self, resources.textures2D->GetDescriptorSetLayout());
+            r->BindDescriptorSetWrite(self, pool->GetDescriptorSetLayout());
             r->BindTextureRTV(self, targetResource, targetView);
             setup(self, r);
         },
@@ -261,7 +303,7 @@ PassHandle BuildGPUSceneRenderToTexturePass(Renderer* renderer, StringView name,
         { record(self, r, cmd); });
     return renderer->CreatePass(
         Format("{} Post-Transition", name), RHIDeviceQueueType::Graphics, 100u,
-        [resources, targetResource, texture, update](PassHandle self, Renderer* r)
+        [pool, targetResource, texture, update](PassHandle self, Renderer* r)
         {
             r->BindPass(self, update);
             r->BindTextureShaderRead(
@@ -270,7 +312,7 @@ PassHandle BuildGPUSceneRenderToTexturePass(Renderer* renderer, StringView name,
                     RHIPipelineStageBits::RayTracingShader,
                 RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Color, 0, texture->mDesc.mipLevels, 0,
                                                    texture->mDesc.arrayLayers));
-            r->BindDescriptorSetWrite(self, resources.textures2D->GetDescriptorSetLayout());
+            r->BindDescriptorSetWrite(self, pool->GetDescriptorSetLayout());
             r->MakePassUncullable(self);
         },
         [resources, target](PassHandle, Renderer*, RHICommandList*)

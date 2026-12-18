@@ -537,6 +537,7 @@ struct ProbeBake::State
                 params.minSamples = settings.samples;
                 params.targetRSE = settings.targetGatherRSE;
                 params.legacyStop = settings.adaptiveSampling;
+                params.emissiveReceivers = settings.guide == ProbeGuide::Receiver;
                 if (params.debug || params.targetRSE > 0 || params.legacyStop || settings.guide != ProbeGuide::Uniform)
                     params.batchSize = std::min(params.batchSize, 64u - params.firstSample % 64);
                 if (params.targetRSE > 0 || params.legacyStop)
@@ -1200,8 +1201,9 @@ bool ProbeBake::BeginReflection(RHIApplicationHandle<RHIDevice> device, Pipeline
     s.batch.lightBVH = 1;
     s.batch.center = origin;
     s.batch.stride = 1;
-    s.budget = width * (width / 2);
-    s.reflection.Initialize(RHIResourceFormat::R32G32B32A32SignedFloat, RHITextureDimension::E2D, width, width / 2);
+    s.budget = 6u * width * width;
+    s.reflection.Initialize(RHIResourceFormat::R32G32B32A32SignedFloat, RHITextureDimension::ECube, width, width, 1, 1,
+                            6);
     s.reflection.bytes.resize(s.reflection.GetSize(), 0);
     BuildGraph(device, cache, jobs, scene, contributors);
     return true;
@@ -1319,77 +1321,189 @@ void ProbeBake::BuildGraph(RHIApplicationHandle<RHIDevice> device, PipelineCache
     auto sampler = r->CreateSampler(MakeTextureSamplerDesc(RendererConfig{}));
     using Address = RHIDeviceSampler::SamplerDesc::AddressMode;
     auto lut = r->CreateSampler({.addressMode = {Address::ClampToEdge, Address::ClampToEdge, Address::ClampToEdge}});
-    r->CreatePass(
-        "Trace diffuse probes", RHIDeviceQueueType::Graphics, 0,
-        [=, this](PassHandle pass, Renderer* r)
+    constexpr auto stage = RHIPipelineStageBits::ComputeShader;
+    auto bindCommon = [=, this](PassHandle pass, Renderer* r, const char* shader)
+    {
+        r->MakePassUncullable(pass);
+        r->BindShader(pass, RHIShaderStageBits::Compute, "main", r->GetApplication()->ResolveRelativePathBase(shader));
+        BindBakeScene(r, pass, gpu, ubo);
+        r->BindBufferStorageRead(pass, tasks, stage, "tasks");
+        r->BindBufferStorageRead(pass, mask, stage, "contributors");
+        r->BindDescriptorSetRead(pass, "gTextures2D", gpu.textures2D->GetDescriptorSetLayout());
+        r->BindTextureSampler(pass, sampler, "gTexSampler");
+        r->BindTextureSampler(pass, lut, "gLutSampler");
+        r->BindPushConstant(pass, RHIShaderStageBits::Compute, 0, sizeof(Batch));
+    };
+    auto runRange = [this, gpu, surfaceCache, accumulator, queue](PassHandle pass, Renderer* r, RHICommandList* cmd,
+                                                                  uint32_t begin, uint32_t end)
+    {
+        if (begin >= end)
+            return;
+        r->CmdSetPipeline(pass, cmd);
+        r->CmdBindDescriptorSet(pass, cmd, "gTextures2D", gpu.textures2D->GetDescriptorSet());
+        constexpr auto compute = RHIPipelineStageBits::ComputeShader;
+        constexpr auto rw = RHIResourceAccessBits::ShaderRead | RHIResourceAccessBits::ShaderWrite;
+        constexpr auto indirect = RHIPipelineStageBits::DrawIndirect;
+        constexpr auto access = rw | RHIResourceAccessBits::IndirectCommandRead;
+        auto* args = r->DerefResource(queue).Get<RHIBuffer*>();
+        for (uint32_t i = begin; i < end; ++i)
         {
-            constexpr auto stage = RHIPipelineStageBits::ComputeShader;
-            r->MakePassUncullable(pass);
-            const char* shader = receiver ? "Data/Shaders/ECSProbeTrace_Receiver.spv" :
-                settings.guide == ProbeGuide::Relit ? "Data/Shaders/ECSProbeTrace_Relit.spv" :
-                settings.guide == ProbeGuide::Transport ? "Data/Shaders/ECSProbeTrace_Transport.spv" :
-                "Data/Shaders/ECSProbeTrace.spv";
-            r->BindShader(pass, RHIShaderStageBits::Compute, "main", r->GetApplication()->ResolveRelativePathBase(shader));
-            BindBakeScene(r, pass, gpu, ubo);
-            r->BindBufferStorageRead(pass, tasks, stage, "tasks");
-            if (receiver)
+            auto& dispatch = state->dispatches[i];
+            bool compact = dispatch.params.queueStride != 0;
+            if (i > begin)
             {
-                r->BindBufferStorageRead(pass, state->receiverLayout, stage, "spatial");
-                r->BindBufferStorageRead(pass, state->receiverVolume, stage, "receiverVolume");
+                cmd->BeginTransition();
+                auto sync = [&](ResourceHandle buffer)
+                {
+                    cmd->SetBufferTransition(
+                        r->DerefResource(buffer).Get<RHIBuffer*>(),
+                        {.srcAccess = rw, .dstAccess = rw, .srcStage = compute, .dstStage = compute});
+                };
+                if (dispatch.params.cacheSlots)
+                    sync(surfaceCache);
+                if (state->stage == State::Lighting)
+                    sync(accumulator);
+                if (compact)
+                    cmd->SetBufferTransition(args,
+                                             {.srcAccess = access,
+                                              .dstAccess = access,
+                                              .srcStage = compute | indirect,
+                                              .dstStage = compute | indirect});
+                cmd->EndTransition();
             }
-            r->BindBufferStorageRead(pass, mask, stage, "contributors");
+            r->CmdSetPushConstant(pass, cmd, RHIShaderStageBits::Compute, 0, dispatch.params);
+            if (compact && i)
+                cmd->DispatchIndirect(args, (i - 1) * sizeof(uint3));
+            else
+                cmd->Dispatch(dispatch.groups, 1, 1);
+        }
+    };
+
+    if (s.batch.mode == Batch::Reflection)
+    {
+        r->CreatePass(
+            "Capture reflection probe", RHIDeviceQueueType::Graphics, 0,
+            [=](PassHandle pass, Renderer* r)
+            {
+                bindCommon(pass, r, "Data/Shaders/ECSProbeTrace_Reflection.spv");
+                r->BindBufferUnordered(pass, readback, stage, "probeSums");
+                r->BindBufferUnordered(pass, accumulator, stage, "probeAccum");
+            },
+            [=](PassHandle pass, Renderer* r, RHICommandList* cmd) { runRange(pass, r, cmd, 0, state->dispatchCount); });
+    }
+    else
+    {
+        const bool guided = settings.guide != ProbeGuide::Uniform;
+        auto guideStop = [](uint32_t total)
+        { return total > 4096 ? 4096u : total > 1024 ? 1024u : total > 256 ? 256u : 64u; };
+
+        if (s.batch.mode == Batch::Geometry || s.batch.mode == Batch::Placement)
+        {
+            r->CreatePass(
+                "Probe placement", RHIDeviceQueueType::Graphics, 0,
+                [=](PassHandle pass, Renderer* r)
+                {
+                    bindCommon(pass, r, "Data/Shaders/ECSProbeTrace_Setup.spv");
+                    r->BindBufferUnordered(pass, readback, stage, "probeSums");
+                },
+                [=, this](PassHandle pass, Renderer* r, RHICommandList* cmd)
+                {
+                    if (!state->dispatchCount)
+                        return;
+                    auto m = state->dispatches[0].params.mode;
+                    if (m == Batch::Geometry || m == Batch::Placement || m == Batch::Cells)
+                        runRange(pass, r, cmd, 0, state->dispatchCount);
+                });
+        }
+        if (s.batch.cacheSlots)
+        {
+            r->CreatePass(
+                "Probe surface cache", RHIDeviceQueueType::Graphics, 0,
+                [=](PassHandle pass, Renderer* r)
+                {
+                    bindCommon(pass, r, "Data/Shaders/ECSProbeTrace_Cache.spv");
+                    r->BindBufferUnordered(pass, surfaceCache, stage, "surfaceCache");
+                    r->BindBufferUnordered(pass, readback, stage, "probeSums");
+                },
+                [=, this](PassHandle pass, Renderer* r, RHICommandList* cmd)
+                {
+                    if (!state->dispatchCount)
+                        return;
+                    auto m = state->dispatches[0].params.mode;
+                    if (m == Batch::Train || m == Batch::Refine || m == Batch::Survey || m == Batch::Measure ||
+                        m == Batch::Snapshot)
+                        runRange(pass, r, cmd, 0, state->dispatchCount);
+                });
+        }
+        if (receiver)
+        {
+            r->CreatePass(
+                "Probe receiver survey", RHIDeviceQueueType::Graphics, 0,
+                [=, this](PassHandle pass, Renderer* r)
+                {
+                    bindCommon(pass, r, "Data/Shaders/ECSProbeTrace_Receiver.spv");
+                    r->BindBufferStorageRead(pass, state->receiverLayout, stage, "spatial");
+                    r->BindBufferStorageRead(pass, state->receiverVolume, stage, "receiverVolume");
+                    r->BindBufferUnordered(pass, accumulator, stage, "probeAccum");
+                },
+                [this, gpu](PassHandle pass, Renderer* r, RHICommandList* cmd)
+                {
+                    if (!state->dispatchCount || state->stage != State::Lighting ||
+                        state->dispatches[0].params.firstSample != 0)
+                        return;
+                    r->CmdSetPipeline(pass, cmd);
+                    r->CmdBindDescriptorSet(pass, cmd, "gTextures2D", gpu.textures2D->GetDescriptorSet());
+                    r->CmdSetPushConstant(pass, cmd, RHIShaderStageBits::Compute, 0, state->dispatches[0].params);
+                    cmd->Dispatch(state->dispatches[0].groups, 1, 1);
+                });
+        }
+        auto bindGather = [=](PassHandle pass, Renderer* r, const char* shader)
+        {
+            bindCommon(pass, r, shader);
             r->BindBufferUnordered(pass, surfaceCache, stage, "surfaceCache");
             r->BindBufferUnordered(pass, readback, stage, "probeSums");
             r->BindBufferUnordered(pass, accumulator, stage, "probeAccum");
             r->BindBufferUnordered(pass, queue, stage, "gatherQueue");
             if (adaptiveGather)
                 r->BindBufferIndirectRead(pass, queue);
-            r->BindDescriptorSetRead(pass, "gTextures2D", gpu.textures2D->GetDescriptorSetLayout());
-            r->BindTextureSampler(pass, sampler, "gTexSampler");
-            r->BindTextureSampler(pass, lut, "gLutSampler");
-            r->BindPushConstant(pass, RHIShaderStageBits::Compute, 0, sizeof(Batch));
-        },
-        [this, gpu, surfaceCache, accumulator, queue](PassHandle pass, Renderer* r, RHICommandList* cmd)
+        };
+        if (guided)
         {
-            r->CmdSetPipeline(pass, cmd);
-            r->CmdBindDescriptorSet(pass, cmd, "gTextures2D", gpu.textures2D->GetDescriptorSet());
-            constexpr auto compute = RHIPipelineStageBits::ComputeShader;
-            constexpr auto rw = RHIResourceAccessBits::ShaderRead | RHIResourceAccessBits::ShaderWrite;
-            constexpr auto indirect = RHIPipelineStageBits::DrawIndirect;
-            constexpr auto access = rw | RHIResourceAccessBits::IndirectCommandRead;
-            auto* args = r->DerefResource(queue).Get<RHIBuffer*>();
-            for (uint32_t i = 0; i < state->dispatchCount; ++i)
-            {
-                auto& dispatch = state->dispatches[i];
-                bool compact = dispatch.params.queueStride != 0;
-                if (i)
+            const char* trainShader = settings.guide == ProbeGuide::Transport ?
+                "Data/Shaders/ECSProbeTrace_Transport.spv" :
+                "Data/Shaders/ECSProbeTrace_Relit.spv";
+            r->CreatePass(
+                "Train probe guide", RHIDeviceQueueType::Graphics, 0,
+                [=](PassHandle pass, Renderer* r) { bindGather(pass, r, trainShader); },
+                [=, this](PassHandle pass, Renderer* r, RHICommandList* cmd)
                 {
-                    cmd->BeginTransition();
-                    auto sync = [&](ResourceHandle buffer)
-                    {
-                        cmd->SetBufferTransition(
-                            r->DerefResource(buffer).Get<RHIBuffer*>(),
-                            {.srcAccess = rw, .dstAccess = rw, .srcStage = compute, .dstStage = compute});
-                    };
-                    if (dispatch.params.cacheSlots)
-                        sync(surfaceCache);
-                    if (state->stage == State::Lighting)
-                        sync(accumulator);
-                    if (compact)
-                        cmd->SetBufferTransition(args,
-                                                 {.srcAccess = access,
-                                                  .dstAccess = access,
-                                                  .srcStage = compute | indirect,
-                                                  .dstStage = compute | indirect});
-                    cmd->EndTransition();
+                    if (!state->dispatchCount || state->stage != State::Lighting)
+                        return;
+                    uint32_t last = guideStop(state->dispatches[0].params.totalSamples);
+                    uint32_t end = 0;
+                    while (end < state->dispatchCount && state->dispatches[end].params.firstSample < last)
+                        ++end;
+                    runRange(pass, r, cmd, 0, end);
+                });
+        }
+        r->CreatePass(
+            "Gather diffuse probes", RHIDeviceQueueType::Graphics, 0,
+            [=](PassHandle pass, Renderer* r)
+            { bindGather(pass, r, guided ? "Data/Shaders/ECSProbeTrace_Guide.spv" : "Data/Shaders/ECSProbeTrace.spv"); },
+            [=, this](PassHandle pass, Renderer* r, RHICommandList* cmd)
+            {
+                if (!state->dispatchCount || (state->stage != State::Lighting && state->stage != State::Pilot))
+                    return;
+                uint32_t begin = 0;
+                if (guided && state->stage == State::Lighting)
+                {
+                    uint32_t last = guideStop(state->dispatches[0].params.totalSamples);
+                    while (begin < state->dispatchCount && state->dispatches[begin].params.firstSample < last)
+                        ++begin;
                 }
-                r->CmdSetPushConstant(pass, cmd, RHIShaderStageBits::Compute, 0, dispatch.params);
-                if (compact && i)
-                    cmd->DispatchIndirect(args, (i - 1) * sizeof(uint3));
-                else
-                    cmd->Dispatch(dispatch.groups, 1, 1);
-            }
-        });
+                runRange(pass, r, cmd, begin, state->dispatchCount);
+            });
+    }
     if (adaptiveGather)
         s.commandReadback = ReadBakeCounts(r, queue, gathering);
     s.jobs = jobs;

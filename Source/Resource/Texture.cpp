@@ -29,6 +29,12 @@ void FTexture::Initialize(RHIResourceFormat format, RHITextureDimension dimensio
               "1D textures must have height/depth of 1");
     CHECK_MSG(dimension != RHITextureDimension::E2D || depth == 1, "2D textures must have depth of 1");
     CHECK_MSG(dimension != RHITextureDimension::E3D || layerCount == 1, "3D texture arrays are not supported");
+    if (dimension == RHITextureDimension::ECube && layerCount == 1)
+        layerCount = 6;
+    CHECK_MSG(dimension != RHITextureDimension::ECube || (width == height && depth == 1 && layerCount == 6),
+              "Cubemap textures must be square with depth 1 and 6 layers");
+    CHECK_MSG(dimension != RHITextureDimension::ECubeArray || (width == height && depth == 1 && layerCount % 6 == 0),
+              "Cubemap arrays must be square with depth 1 and a multiple of 6 layers");
 
     ddsCreateHeader(header, width, height, mipCount, depth);
     ddsSetFormat(header, header10, layerCount, format, dimension);
@@ -54,7 +60,7 @@ RHITextureDimension FTextureHeader::GetDimension() const
 }
 RHITextureDimension FTextureHeader::GetViewDimension() const
 {
-    if (header.caps2 & DDS_CUBEMAP)
+    if ((header.caps2 & DDS_CUBEMAP) || header10.miscFlag == DDS_RESOURCE_MISC_FLAG::DDS_RESOURCE_MISC_TEXTURECUBE)
         return GetNumLayers() > 6 ? RHITextureDimension::ECubeArray : RHITextureDimension::ECube;
     RHITextureDimension dimension = GetDimension();
     if (GetNumLayers() > 1)
@@ -266,9 +272,12 @@ RHIExtent3D FTextureHeader::GetMipExtent(uint32_t mipLevel) const
 }
 RHITextureDesc FTextureHeader::GetDesc() const
 {
+    RHITextureDimension const viewDim = GetViewDimension();
+    RHITextureDimension const descDim =
+        (viewDim == RHITextureDimension::ECube || viewDim == RHITextureDimension::ECubeArray) ? viewDim : GetDimension();
     return RHITextureDesc{
         .resource = { .shared = true },
-        .dimension = GetDimension(),
+        .dimension = descDim,
         .usage = RHITextureUsageBits::TransferDestination | RHITextureUsageBits::SampledImage,
         .extent = GetMipExtent(0),
         .format = GetFormat(),
@@ -343,6 +352,111 @@ float3 EquirectUVToDirection(float2 uv)
     float st = std::sin(theta), ct = std::cos(theta);
     return {st * std::cos(phi), ct, st * std::sin(phi)};
 }
+float3 CubeFaceUVToDirection(uint32_t face, float u, float v)
+{
+    float qx = 2.0f * u - 1.0f;
+    float qy = 2.0f * v - 1.0f;
+    switch (face)
+    {
+    case 0: return normalize(float3(1.0f, -qy, -qx));
+    case 1: return normalize(float3(-1.0f, -qy, qx));
+    case 2: return normalize(float3(qx, 1.0f, qy));
+    case 3: return normalize(float3(qx, -1.0f, -qy));
+    case 4: return normalize(float3(qx, -qy, 1.0f));
+    default: return normalize(float3(-qx, -qy, -1.0f));
+    }
+}
+void CubeDirectionToFaceUV(float3 dir, uint32_t& face, float& u, float& v)
+{
+    float ax = std::abs(dir.x), ay = std::abs(dir.y), az = std::abs(dir.z);
+    float sc, tc, ma;
+    if (ax >= ay && ax >= az)
+    {
+        ma = ax;
+        if (dir.x >= 0.0f) { face = 0; sc = -dir.z; tc = -dir.y; }
+        else { face = 1; sc = dir.z; tc = -dir.y; }
+    }
+    else if (ay >= ax && ay >= az)
+    {
+        ma = ay;
+        if (dir.y >= 0.0f) { face = 2; sc = dir.x; tc = dir.z; }
+        else { face = 3; sc = dir.x; tc = -dir.z; }
+    }
+    else
+    {
+        ma = az;
+        if (dir.z >= 0.0f) { face = 4; sc = dir.x; tc = -dir.y; }
+        else { face = 5; sc = -dir.x; tc = -dir.y; }
+    }
+    float invMa = ma > 0.0f ? 0.5f / ma : 0.0f;
+    u = std::clamp(sc * invMa + 0.5f, 0.0f, 1.0f);
+    v = std::clamp(tc * invMa + 0.5f, 0.0f, 1.0f);
+}
+float CubeTexelSolidAngle(uint32_t x, uint32_t y, uint32_t faceSize)
+{
+    auto area = [](float sx, float sy) { return std::atan2(sx * sy, std::sqrt(sx * sx + sy * sy + 1.0f)); };
+    float inv = 2.0f / static_cast<float>(faceSize);
+    float x0 = static_cast<float>(x) * inv - 1.0f, x1 = static_cast<float>(x + 1) * inv - 1.0f;
+    float y0 = static_cast<float>(y) * inv - 1.0f, y1 = static_cast<float>(y + 1) * inv - 1.0f;
+    return area(x0, y0) - area(x0, y1) - area(x1, y0) + area(x1, y1);
+}
+float4 SampleCubeF32Bilinear(const float4* const faces[6], uint32_t size, float3 dir)
+{
+    uint32_t face;
+    float u, v;
+    CubeDirectionToFaceUV(dir, face, u, v);
+    float fx = u * size - 0.5f, fy = v * size - 0.5f;
+    int ix = static_cast<int>(std::floor(fx)), iy = static_cast<int>(std::floor(fy));
+    float tx = fx - ix, ty = fy - iy;
+    int limit = static_cast<int>(size);
+    if (ix >= 0 && ix + 1 < limit && iy >= 0 && iy + 1 < limit)
+    {
+        const float4* f = faces[face];
+        float4 c00 = f[static_cast<size_t>(iy) * size + ix];
+        float4 c10 = f[static_cast<size_t>(iy) * size + ix + 1];
+        float4 c01 = f[static_cast<size_t>(iy + 1) * size + ix];
+        float4 c11 = f[static_cast<size_t>(iy + 1) * size + ix + 1];
+        return mix(mix(c00, c10, float4(tx)), mix(c01, c11, float4(tx)), float4(ty));
+    }
+    auto Fetch = [&](int x, int y, bool& corner) -> float4
+    {
+        bool ox = x < 0 || x >= limit, oy = y < 0 || y >= limit;
+        corner = ox && oy;
+        if (!ox && !oy)
+            return faces[face][static_cast<size_t>(y) * size + x];
+        if (corner)
+            return float4(0.0f);
+        float3 tapDir = CubeFaceUVToDirection(face, (static_cast<float>(x) + 0.5f) / size,
+                                              (static_cast<float>(y) + 0.5f) / size);
+        uint32_t tf;
+        float tu, tv;
+        CubeDirectionToFaceUV(tapDir, tf, tu, tv);
+        int txIdx = std::clamp(static_cast<int>(tu * size), 0, limit - 1);
+        int tyIdx = std::clamp(static_cast<int>(tv * size), 0, limit - 1);
+        return faces[tf][static_cast<size_t>(tyIdx) * size + txIdx];
+    };
+    bool k00, k10, k01, k11;
+    float4 c00 = Fetch(ix, iy, k00), c10 = Fetch(ix + 1, iy, k10);
+    float4 c01 = Fetch(ix, iy + 1, k01), c11 = Fetch(ix + 1, iy + 1, k11);
+    if (k00) c00 = 0.5f * (c10 + c01);
+    if (k10) c10 = 0.5f * (c00 + c11);
+    if (k01) c01 = 0.5f * (c00 + c11);
+    if (k11) c11 = 0.5f * (c10 + c01);
+    return mix(mix(c00, c10, float4(tx)), mix(c01, c11, float4(tx)), float4(ty));
+}
+float4 SampleCubeF32Trilinear(Span<const float4* const> mipFaces, const uint32_t* mipSizes, uint32_t mipCount,
+                              float3 dir, float mip)
+{
+    float level = std::clamp(mip, 0.0f, static_cast<float>(mipCount - 1));
+    uint32_t l0 = static_cast<uint32_t>(std::floor(level));
+    uint32_t l1 = std::min(l0 + 1, mipCount - 1);
+    float t = level - l0;
+    float4 a = SampleCubeF32Bilinear(&mipFaces[static_cast<size_t>(l0) * 6u], mipSizes[l0], dir);
+    if (l0 == l1 || t <= 0.0f)
+        return a;
+    float4 b = SampleCubeF32Bilinear(&mipFaces[static_cast<size_t>(l1) * 6u], mipSizes[l1], dir);
+    return mix(a, b, float4(t));
+}
 void FTexture::GenerateMips()
 {
     CHECK_MSG(GetNumMips() == 1, "Texture already has mipmaps");
@@ -354,11 +468,14 @@ void FTexture::GenerateMips()
     numMips = 1 + static_cast<uint32_t>(std::floor(std::log2(numMips)));
     if (numMips <= GetNumMips())
         return;
-    RHITextureDimension dimension = GetDimension();
+    RHITextureDimension dimension = GetViewDimension();
     uint32_t width = GetWidth(), height = GetHeight(), depth = GetDepth(), layerCount = GetNumLayers();
+    size_t const mip0Size = GetSubresourceSize(0, 0);
     ddsCreateHeader(header, width, height, numMips, depth);
     ddsSetFormat(header, header10, layerCount, format, dimension);
     bytes.resize(GetSize());
+    for (uint32_t layer = layerCount; layer-- > 1;)
+        std::memmove(GetSubresource(0, layer).data(), bytes.data() + static_cast<size_t>(layer) * mip0Size, mip0Size);
     auto SrgbToLinear = [&](bool inverse = false /* linear to gamma */)
     {
         for (size_t i = 0; i < bytes.size(); i += 4)

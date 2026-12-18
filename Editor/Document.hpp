@@ -31,6 +31,12 @@ namespace Editor
         uint64_t owner{};
         String file;
     };
+    struct LightmapReference
+    {
+        SceneLightmap lightmap;
+        String file;
+        bool present{};
+    };
     struct DocumentRow
     {
         uint64_t id{};
@@ -38,6 +44,7 @@ namespace Editor
         SharedPtr<const Asset::Mesh> mesh;
         SharedPtr<const FTexture> image;
         std::vector<ProbeRegion> probes;
+        SceneLightmap lightmap;
         RenderSettings renderSettings;
         bool operator==(DocumentRow const&) const = default;
     };

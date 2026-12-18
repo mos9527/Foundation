@@ -1,6 +1,7 @@
 #include "../CameraSettings.hpp"
 #include "../Document.hpp"
 #include "../HierarchySelection.hpp"
+#include "../ProjectLibrary.hpp"
 #include <SDL3/SDL.h>
 #include <cstdio>
 
@@ -658,7 +659,7 @@ namespace
         reflection.reflection.referenceSH[8] = -.25f;
         reflection.reflection.normalization = 2;
         auto capture = std::make_shared<FTexture>(GLOBAL_ALLOC);
-        capture->Initialize(RHIResourceFormat::E5B9G9R9Ufloat, RHITextureDimension::E2D, 16, 8, 1, 5);
+        capture->Initialize(RHIResourceFormat::E5B9G9R9Ufloat, RHITextureDimension::ECube, 16, 16, 1, 5, 6);
         capture->bytes.resize(capture->GetSize(), 61);
         reflection.reflection.capture = capture;
         auto probes = std::make_shared<FProbeVolume>();
@@ -733,7 +734,9 @@ namespace
             CHECK(c != data.components.end() && c->owner == data.nodes[1].documentID);
             CHECK(c->reflection.referenceSH[8] == -.25f && c->reflection.halfSize == float3(2, 3, 4));
             CHECK(c->reflection.normalization == 2 && c->reflection.Valid() && c->reflection.capture);
-            CHECK(c->reflection.capture->GetFormat() == RHIResourceFormat::E5B9G9R9Ufloat);
+            CHECK(c->reflection.capture->GetFormat() == RHIResourceFormat::E5B9G9R9Ufloat &&
+                  c->reflection.capture->GetViewDimension() == RHITextureDimension::ECube &&
+                  c->reflection.capture->GetNumLayers() == 6);
             CHECK(c->reflection.capture->bytes == capture->bytes);
         };
         checkReflection(reopened);
@@ -845,6 +848,130 @@ namespace
         std::vector<uint8_t> delayed(expected.size());
         CHECK(deferred.ReadBytes(mipRef, delayed.data(), delayed.size(), GLOBAL_ALLOC) && delayed == expected);
     }
+
+    void CheckLightmapPersistence(char const* dir)
+    {
+        auto scene = Fixture();
+        // Use a non-UV1 mesh so cooking exercises automatic mesh-local UV1 unwrap (FLM3).
+        auto quad = std::make_shared<Asset::Mesh>();
+        quad->vertices = {
+            {{-1, -1, 0}, {0, 0, 1}, {1, 0, 0}, 1, {0, 0}},
+            {{1, -1, 0}, {0, 0, 1}, {1, 0, 0}, 1, {1, 0}},
+            {{1, 1, 0}, {0, 0, 1}, {1, 0, 0}, 1, {1, 1}},
+            {{-1, 1, 0}, {0, 0, 1}, {1, 0, 0}, 1, {0, 1}},
+        };
+        quad->indices = {0, 1, 2, 0, 2, 3};
+        scene.meshes[0].source = quad;
+
+        auto field = std::make_shared<FLightmap>();
+        field->size = 16;
+        field->samples = 512;
+        field->bounces = 2;
+        field->meshLocal = true;
+        field->bindings.push_back({.instance = 0, .primitive = 0, .scale = {.75f, .75f}, .offset = {.125f, .125f}});
+        field->texels.resize(16 * 16);
+        float4 planes[] = {float4(1.5f, 1.f, .5f, 0), float4(.1f, 0, 0, .4f), float4(0, -.2f, 0, .3f),
+                           float4(0, 0, .3f, .2f)};
+        for (auto& t : field->texels)
+            CHECK(t.Pack(planes));
+        CHECK(field->Valid());
+
+        DocumentHistory history;
+        history.Reset(scene);
+
+        scene.lightmap.enabled = true;
+        scene.lightmap.size = 16;
+        scene.lightmap.samples = 512;
+        scene.lightmap.bounces = 2;
+        scene.lightmap.adaptiveTraining = false;
+        scene.lightmap.adaptiveGather = true;
+        scene.lightmap.settings.surfaceCache = true;
+        scene.lightmap.settings.trainingSamples = 128;
+        scene.lightmap.settings.targetCacheRSE = .04f;
+        scene.lightmap.settings.cellSize = .5f;
+        scene.lightmap.settings.guidedGather = true;
+        scene.lightmap.settings.guideFeedback = false;
+        scene.lightmap.settings.minSamples = 128;
+        scene.lightmap.settings.targetGatherRSE = .02f;
+        scene.lightmap.settings.absoluteError = 1e-4f;
+        scene.lightmap.field = field;
+        scene.lightmap.sceneHash = scene.LightmapSourceHash(*field);
+        CHECK(scene.MatchesLightmapSource(*field, scene.lightmap.sceneHash));
+        CHECK(history.Commit(scene, "Bake Lightmap", Fields(Section::Settings)));
+        CHECK(history.Step(false)->NeedsProbeSourceCheck(scene));
+
+        // Undo and Redo via fast in-place property edit.
+        CHECK(ApplyPropertyEdit(scene, *history.Step(false), false));
+        history.Accept(false);
+        CHECK(!scene.lightmap.enabled && !scene.lightmap.field);
+        CHECK(ApplyPropertyEdit(scene, *history.Step(true), true));
+        history.Accept(true);
+        CHECK(scene.lightmap.enabled && scene.lightmap.field == field);
+
+        // Save .fndoc + content-addressed .flm sidecar and reopen.
+        Vector<uint8_t> encoded(GLOBAL_ALLOC);
+        CHECK(EncodeLightmap(*field, encoded));
+        auto sidecarHash = FNV1a64CombineBytes(kFNV1a64OffsetBasis, encoded.data(), encoded.size());
+        String docPath = Format("{}/lm-{}.fndoc", dir, SDL_GetTicksNS());
+        String sidecarPath = Format("{}/lightmap-{:016x}.flm", dir, sidecarHash);
+        String cookedPath = Format("{}/lm-{}.fscn", dir, SDL_GetTicksNS());
+        String error;
+        CHECK_MSG(SaveDocumentFile(docPath.c_str(), history.Current(), error), "{}", error);
+        CHECK(AssetBytes::Open(sidecarPath.c_str()));
+
+        SceneData reopened;
+        CHECK_MSG(LoadDocumentFile(docPath.c_str(), reopened, error), "{}", error);
+        CHECK(reopened.lightmap.enabled && reopened.lightmap.field && reopened.lightmapIssue.empty() &&
+              reopened.lightmap.size == 16 && reopened.lightmap.samples == 512 && reopened.lightmap.bounces == 2 &&
+              !reopened.lightmap.adaptiveTraining && reopened.lightmap.adaptiveGather &&
+              reopened.lightmap.settings == scene.lightmap.settings &&
+              reopened.lightmap.sceneHash == scene.lightmap.sceneHash &&
+              reopened.lightmap.field->bindings == field->bindings &&
+              reopened.lightmap.field->texels[7].dc == field->texels[7].dc);
+
+        // Stale checks reject cooking when a GI contributor moves or lighting changes, and recover when restored.
+        scene.nodes[0].rest.position.x += 1.f;
+        CHECK(history.Commit(scene, "Move Receiver", Fields(Section::Nodes)));
+        CHECK(history.Step(false)->NeedsProbeSourceCheck(scene));
+        CHECK(!scene.MatchesLightmapSource(*scene.lightmap.field, scene.lightmap.sceneHash));
+        CHECK(!CookDesktopScene(cookedPath.c_str(), history.Current(), error) && error.find("stale") != String::npos);
+        CHECK(ApplyPropertyEdit(scene, *history.Step(false), false));
+        history.Accept(false);
+        CHECK(scene.MatchesLightmapSource(*scene.lightmap.field, scene.lightmap.sceneHash));
+
+        scene.lights[0].intensityScale = 2.f;
+        CHECK(history.Commit(scene, "Brighten Light", Fields(Section::Lights)));
+        CHECK(!CookDesktopScene(cookedPath.c_str(), history.Current(), error) && error.find("stale") != String::npos);
+        CHECK(ApplyPropertyEdit(scene, *history.Step(false), false));
+        history.Accept(false);
+
+        // Cook .fscn v37 and verify unwrapped UV1 receiver geometry + embedded lightmap round-trip.
+        CHECK_MSG(CookDesktopScene(cookedPath.c_str(), history.Current(), error), "{}", error);
+        SceneData runtime;
+        CHECK_MSG(LoadCookedScene(cookedPath.c_str(), runtime, error), "{}", error);
+        CHECK(runtime.lightmap.enabled && runtime.lightmap.field &&
+              runtime.lightmap.field->meshLocal && runtime.lightmap.field->size == 16 &&
+              runtime.lightmap.field->bindings == field->bindings &&
+              runtime.lightmap.field->texels[7].dc == field->texels[7].dc &&
+              runtime.meshes[0].lightmapCooked && runtime.meshes[0].cooked &&
+              runtime.meshes[0].cooked->mesh.uv1.count == runtime.meshes[0].cooked->mesh.vertexCount &&
+              runtime.meshes[0].source->lightmapUV.size() == runtime.meshes[0].source->vertices.size());
+
+        // Missing sidecar fails strict batch load, while Editor project open reports lightmapIssue cleanly.
+        CHECK(SDL_RemovePath(sidecarPath.c_str()));
+        SceneData broken;
+        CHECK(!LoadDocumentFile(docPath.c_str(), broken, error));
+        SceneData editable;
+        std::shared_ptr<ProjectLibrary> openedLib;
+        CHECK_MSG(LoadEditorProject(docPath.c_str(), editable, error, openedLib, nullptr, std::atomic_bool{}), "{}", error);
+        CHECK(editable.lightmap.enabled && !editable.lightmap.field && !editable.lightmapIssue.empty());
+        openedLib.reset();
+        std::error_code ec;
+        std::filesystem::remove_all(std::filesystem::u8path(dir) / "Assets", ec);
+        std::filesystem::remove_all(std::filesystem::u8path(dir) / "Library", ec);
+        CHECK(SDL_RemovePath(docPath.c_str()));
+        CHECK(SDL_RemovePath(cookedPath.c_str()));
+    }
 } // namespace
 
 int main(int argc, char** argv)
@@ -859,6 +986,7 @@ int main(int argc, char** argv)
     CheckInstanceTransforms();
     CheckViewportPlacement();
     CheckDesktopCook(argv[1]);
+    CheckLightmapPersistence(argv[1]);
     CheckRenderSettings(argv[1]);
     CheckArmatures(argv[1]);
     auto s = Fixture();

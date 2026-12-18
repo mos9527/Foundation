@@ -21,5 +21,7 @@ namespace Editor
         bool Expand(Asset::FImportedScene& scene, String& error, std::atomic<bool> const* cancelled = nullptr) const;
     };
 
+    struct AssetLoad;
+    void PrepareLoadedLightmap(AssetLoad& load, JobSystem* workers);
     void DrawLightmapInspector(Workspace& w, SharedPtr<const LightmapResult> const& result);
 } // namespace Editor

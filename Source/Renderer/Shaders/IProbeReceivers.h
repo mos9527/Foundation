@@ -21,7 +21,6 @@
 groupshared float4 receivers[64];
 groupshared float influence[64];
 StructuredBuffer<GSProbeVolume> receiverVolume;
-static const uint ReceiverHitOffset = ProbeGuideVectors + 16;
 
 float4 SurveyReceiver(ProbeTask task, uint lane)
 {

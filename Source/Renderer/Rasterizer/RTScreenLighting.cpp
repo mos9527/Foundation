@@ -139,7 +139,8 @@ void BuildRasterScreenLighting(RasterFeatureContext& ctx, ResourceHandle environ
     signals.specular = create("Raster glossy radiance and hit distance", kRasterSignalFormat, signalExtent);
     using Address = RHIDeviceSampler::SamplerDesc::AddressMode;
     auto environmentSampler =
-        r->CreateSampler({.addressMode = {Address::Repeat, Address::ClampToEdge, Address::ClampToEdge}});
+        r->CreateSampler({.addressMode = {Address::ClampToEdge, Address::ClampToEdge, Address::ClampToEdge}});
+    auto* cubeTextures = ctx.gpu->GetTextureCubePool();
     auto bindSurface = [=](PassHandle pass, Renderer* renderer, ResourceHandle baseDiffuse, ResourceHandle baseSpecular)
     {
         BindSurface(ctx, pass, renderer);
@@ -230,6 +231,7 @@ void BuildRasterScreenLighting(RasterFeatureContext& ctx, ResourceHandle environ
                 renderer->BindShader(pass, RHIShaderStageBits::Compute, "main",
                                      renderer->GetApplication()->ResolveRelativePathBase(shader), AsBytes(AsSpan(mode)));
                 bindSurface(pass, renderer, inputDiffuse, inputSpecular);
+                renderer->BindDescriptorSetRead(pass, "gTexturesCube", cubeTextures->GetDescriptorSetLayout());
                 renderer->BindBufferStorageRead(pass, ctx.reflectionProbeBuffer, kCompute, "reflectionProbes");
                 renderer->BindTextureSRV(pass, hits, "hitPixels", kCompute, hitView);
                 BindScreenGeometry(ctx, pass, renderer);
@@ -255,6 +257,7 @@ void BuildRasterScreenLighting(RasterFeatureContext& ctx, ResourceHandle environ
             {
                 setConstants(pass, renderer, cmd);
                 renderer->CmdBindDescriptorSet(pass, cmd, "gTextures2D", textures->GetDescriptorSet());
+                renderer->CmdBindDescriptorSet(pass, cmd, "gTexturesCube", cubeTextures->GetDescriptorSet());
                 renderer->CmdDispatch(pass, cmd, {output.extent.x, output.extent.y, 1});
             });
     };

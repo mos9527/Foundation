@@ -34,6 +34,7 @@ struct LightmapBakeSettings
     float absoluteError{.00005f};
     bool guidedGather{true}; // Learn a first-segment proposal from the first 64 gather samples.
     bool guideFeedback{true}; // Update an enabled guide using later gather samples.
+    bool operator==(const LightmapBakeSettings&) const = default;
 };
 
 struct LightmapBakeStats

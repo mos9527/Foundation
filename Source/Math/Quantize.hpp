@@ -23,6 +23,12 @@ namespace Foundation::Math
         return q(rgb.x) | (q(rgb.y) << 9) | (q(rgb.z) << 18) | (uint32_t(exponent) << 27);
     }
 
+    inline float3 dequantizeRGB9E5(uint32_t packed)
+    {
+        float scale = std::ldexp(1.f, int(packed >> 27) - 24);
+        return float3(float(packed & 0x1ffu), float((packed >> 9) & 0x1ffu), float((packed >> 18) & 0x1ffu)) * scale;
+    }
+
     /**
      * Quantize a float into a floating point value with a limited number of significant mantissa bits, preserving the
      * IEEE-754 fp32 binary representation Generates +-inf for overflow, preserves NaN, flushes denormals to zero,

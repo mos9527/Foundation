@@ -625,6 +625,76 @@ namespace Editor
                 }
                 doc["diffuseProbes"].push_back(std::move(item));
             }
+            if (scene.lightmap != SceneLightmap{})
+            {
+                auto const& lm = scene.lightmap;
+                auto const& s = lm.settings;
+                Json item = {{"enabled", lm.enabled},
+                             {"size", lm.size},
+                             {"samples", lm.samples},
+                             {"bounces", lm.bounces},
+                             {"surfaceCache", s.surfaceCache},
+                             {"trainingSamples", s.trainingSamples},
+                             {"adaptiveTraining", lm.adaptiveTraining},
+                             {"targetCacheRSE", s.targetCacheRSE},
+                             {"cellSize", s.cellSize},
+                             {"guidedGather", s.guidedGather},
+                             {"guideFeedback", s.guideFeedback},
+                             {"adaptiveGather", lm.adaptiveGather},
+                             {"minSamples", s.minSamples},
+                             {"targetGatherRSE", s.targetGatherRSE},
+                             {"absoluteError", s.absoluteError}};
+                if (lm.field)
+                {
+                    Vector<uint8_t> payload(GLOBAL_ALLOC);
+                    if (!EncodeLightmap(*lm.field, payload))
+                        throw std::runtime_error("invalid lightmap");
+                    auto hash = FNV1a64CombineBytes(kFNV1a64OffsetBasis, payload.data(), payload.size());
+                    auto name = Format("lightmap-{:016x}.flm", hash);
+                    auto filename = ProjectLibrary::Text(std::filesystem::u8path(path).parent_path() / name.c_str());
+                    if (!SaveLightmap(filename.c_str(), *lm.field))
+                        throw std::runtime_error("could not save lightmap");
+                    item["file"] = name.c_str();
+                    if (lm.sceneHash)
+                        item["sceneHash"] = lm.sceneHash;
+                }
+                doc["lightmap"] = std::move(item);
+            }
+            if (scene.lightmap != SceneLightmap{})
+            {
+                auto const& lm = scene.lightmap;
+                auto const& s = lm.settings;
+                Json item = {{"enabled", lm.enabled},
+                             {"size", lm.size},
+                             {"samples", lm.samples},
+                             {"bounces", lm.bounces},
+                             {"surfaceCache", s.surfaceCache},
+                             {"trainingSamples", s.trainingSamples},
+                             {"adaptiveTraining", lm.adaptiveTraining},
+                             {"targetCacheRSE", s.targetCacheRSE},
+                             {"cellSize", s.cellSize},
+                             {"guidedGather", s.guidedGather},
+                             {"guideFeedback", s.guideFeedback},
+                             {"adaptiveGather", lm.adaptiveGather},
+                             {"minSamples", s.minSamples},
+                             {"targetGatherRSE", s.targetGatherRSE},
+                             {"absoluteError", s.absoluteError}};
+                if (lm.field)
+                {
+                    Vector<uint8_t> payload(GLOBAL_ALLOC);
+                    if (!EncodeLightmap(*lm.field, payload))
+                        throw std::runtime_error("invalid lightmap");
+                    auto hash = FNV1a64CombineBytes(kFNV1a64OffsetBasis, payload.data(), payload.size());
+                    auto name = Format("lightmap-{:016x}.flm", hash);
+                    auto filename = ProjectLibrary::Text(std::filesystem::u8path(path).parent_path() / name.c_str());
+                    if (!SaveLightmap(filename.c_str(), *lm.field))
+                        throw std::runtime_error("could not save lightmap");
+                    item["file"] = name.c_str();
+                    if (lm.sceneHash)
+                        item["sceneHash"] = lm.sceneHash;
+                }
+                doc["lightmap"] = std::move(item);
+            }
             if (!folder.empty())
                 doc["assetFolder"] = folder.c_str();
             std::vector<bool> active(scene.nodes.size());
@@ -740,7 +810,8 @@ namespace Editor
     }
 
     bool DecodeJSONDocument(Span<const uint8_t> input, std::vector<uint8_t>& bytes, String& error,
-                            std::vector<ProbeReference>& probeFiles, RenderSettings& renderSettings)
+                            std::vector<ProbeReference>& probeFiles, LightmapReference& lightmapRef,
+                            RenderSettings& renderSettings)
     {
         try
         {
@@ -854,6 +925,41 @@ namespace Editor
                         name.substr(7, 16).find_first_not_of("0123456789abcdef") != std::string::npos)
                         throw std::runtime_error("invalid diffuse probe reference");
                     ref.file = name.c_str();
+                }
+            }
+            if (doc.contains("lightmap"))
+            {
+                auto const& item = doc.at("lightmap");
+                if (!item.is_object())
+                    throw std::runtime_error("invalid lightmap");
+                lightmapRef.present = true;
+                auto& lm = lightmapRef.lightmap;
+                auto& s = lm.settings;
+                lm.enabled = item.value("enabled", false);
+                lm.size = item.value("size", lm.size);
+                lm.samples = item.value("samples", lm.samples);
+                lm.bounces = item.value("bounces", lm.bounces);
+                s.surfaceCache = item.value("surfaceCache", s.surfaceCache);
+                s.trainingSamples = item.value("trainingSamples", s.trainingSamples);
+                lm.adaptiveTraining = item.value("adaptiveTraining", lm.adaptiveTraining);
+                s.targetCacheRSE = item.value("targetCacheRSE", s.targetCacheRSE);
+                s.cellSize = item.value("cellSize", s.cellSize);
+                s.guidedGather = item.value("guidedGather", s.guidedGather);
+                s.guideFeedback = item.value("guideFeedback", s.guideFeedback);
+                lm.adaptiveGather = item.value("adaptiveGather", lm.adaptiveGather);
+                s.minSamples = item.value("minSamples", s.minSamples);
+                s.targetGatherRSE = item.value("targetGatherRSE", s.targetGatherRSE);
+                s.absoluteError = item.value("absoluteError", s.absoluteError);
+                lm.sceneHash = item.value("sceneHash", uint64_t(0));
+                if (!lm.Valid() || (lm.adaptiveGather && s.minSamples > lm.samples))
+                    throw std::runtime_error("invalid lightmap settings");
+                if (item.contains("file"))
+                {
+                    auto name = item.at("file").get<std::string>();
+                    if (name.size() != 29 || !name.starts_with("lightmap-") || !name.ends_with(".flm") ||
+                        name.substr(9, 16).find_first_not_of("0123456789abcdef") != std::string::npos)
+                        throw std::runtime_error("invalid lightmap reference");
+                    lightmapRef.file = name.c_str();
                 }
             }
             Writer w{bytes};

@@ -493,30 +493,118 @@ namespace ProbeExample
         while (!bake.Complete())
             CHECK_MSG(bake.Advance(gpu, error), "{}", error);
         CHECK_MSG(bake.FinishReflection(capture, sh, ctx.jobs.get(), error), "{}", error);
-        CHECK(capture.GetWidth() == 32 && capture.GetHeight() == 16 && capture.GetNumMips() == 6);
+        CHECK(capture.GetViewDimension() == RHITextureDimension::ECube && capture.GetNumLayers() == 6);
+        CHECK(capture.GetWidth() == 32 && capture.GetHeight() == 32 && capture.GetNumMips() == 6);
         CHECK(capture.GetFormat() == RHIResourceFormat::E5B9G9R9Ufloat && capture.GetBpp() == 32);
-        auto sharp = reinterpret_cast<uint32_t const*>(capture.GetSubresource(0).data());
-        auto red = unpackF3x9_E1x5(sharp[8 * 32 + 8]);
-        auto green = unpackF3x9_E1x5(sharp[8 * 32 + 24]);
+        auto faceCenter = [&](uint32_t face)
+        {
+            auto words = reinterpret_cast<uint32_t const*>(capture.GetSubresource(0, face).data());
+            return unpackF3x9_E1x5(words[16 * 32 + 16]);
+        };
+        auto red = faceCenter(5);   // -Z looks from (0, 0, 1) straight at the red cube at the origin.
+        auto green = faceCenter(4); // +Z looks away into the green sky.
         CHECK(red.x > 3.9f && red.y < .01f);
         CHECK(green.x < .01f && green.y > .99f);
         CHECK(sh[0] > 2 && std::ranges::all_of(sh, [](float x) { return std::isfinite(x); }));
 
-        // Four chunks, each with a single trailing sample in the second submission.
+        // Cross-seam GGX prefilter and HDRI panorama reprojection round-trip.
+        {
+            FTexture seamCube(GLOBAL_ALLOC);
+            seamCube.Initialize(RHIResourceFormat::R32G32B32A32SignedFloat, RHITextureDimension::ECube, 16, 16, 1, 1, 6);
+            seamCube.bytes.resize(seamCube.GetSize(), 0);
+            // Place a bright strip on +X right next to its -Z/+Z edges; +Z face starts completely dark.
+            auto* posX = reinterpret_cast<float4*>(seamCube.GetSubresource(0, 0).data());
+            for (uint32_t y = 0; y < 16; ++y)
+                posX[y * 16 + 0] = float4(16.f, 8.f, 4.f, 1.f); // u near 0 on +X borders +Z (u near 1 on +Z).
+            FTexture filtered = PrefilterEnvmapSpecular(seamCube, ctx.jobs.get(), GLOBAL_ALLOC);
+            CHECK(filtered.GetViewDimension() == RHITextureDimension::ECube && filtered.GetNumMips() == 5);
+            // Adjacent +Z border texel at mip 2 must receive filtered energy across the cube edge seam.
+            auto* posZMip2 = reinterpret_cast<uint32_t const*>(filtered.GetSubresource(2, 4).data());
+            float3 bled = unpackF3x9_E1x5(posZMip2[2 * 4 + 3]);
+            CHECK(bled.x > .1f && bled.x > bled.y && bled.y > bled.z);
+
+            FTexture reprojected = ReprojectCubemapToPanorama(capture, 128, ctx.jobs.get(), GLOBAL_ALLOC);
+            CHECK(reprojected.GetWidth() == 128 && reprojected.GetHeight() == 64);
+            float2 uvNegZ = EquirectDirectionToUV({0, 0, -1});
+            float2 uvPosZ = EquirectDirectionToUV({0, 0, 1});
+            auto const* pano = reinterpret_cast<float4 const*>(reprojected.bytes.data());
+            float4 pRed = SampleF32Bilinear({pano, 128 * 64}, 128, 64, uvNegZ.x, uvNegZ.y);
+            float4 pGreen = SampleF32Bilinear({pano, 128 * 64}, 128, 64, uvPosZ.x, uvPosZ.y);
+            CHECK(pRed.x > 3.8f && pRed.y < .05f && pGreen.x < .05f && pGreen.y > .95f);
+        }
+
+        // Dynamic CPU, UAV, and RTV cubemap allocation & GPU execution.
+        {
+            TextureHandle dynCpuCube, dynUavCube, dynRtvCube;
+            CHECK(gpu.Allocate(RHITextureDesc{.dimension = RHITextureDimension::ECube,
+                                              .extent = {4, 4, 1},
+                                              .format = RHIResourceFormat::E5B9G9R9Ufloat,
+                                              .mipLevels = 1,
+                                              .arrayLayers = 6},
+                               dynCpuCube, false, "Dynamic CPU cube") == GPUScene::Result::Ready);
+            CHECK(gpu.Allocate(RHITextureDesc{.dimension = RHITextureDimension::ECube,
+                                              .usage = RHITextureUsageBits::StorageImage,
+                                              .extent = {4, 4, 1},
+                                              .format = RHIResourceFormat::R16G16B16A16SignedFloat,
+                                              .mipLevels = 1,
+                                              .arrayLayers = 6},
+                               dynUavCube, true, "Dynamic UAV cube") == GPUScene::Result::Ready);
+            CHECK(gpu.Allocate(RHITextureDesc{.dimension = RHITextureDimension::ECube,
+                                              .usage = RHITextureUsageBits::RenderTarget,
+                                              .extent = {4, 4, 1},
+                                              .format = RHIResourceFormat::R8G8B8A8Unorm,
+                                              .mipLevels = 1,
+                                              .arrayLayers = 6},
+                               dynRtvCube, true, "Dynamic RTV cube") == GPUScene::Result::Ready);
+            CHECK(dynCpuCube.pool == TexturePoolKind::ECube && dynUavCube.pool == TexturePoolKind::ECube &&
+                  dynRtvCube.pool == TexturePoolKind::ECube);
+            FTexture dynSrc(GLOBAL_ALLOC);
+            dynSrc.Initialize(RHIResourceFormat::E5B9G9R9Ufloat, RHITextureDimension::ECube, 4, 4, 1, 1, 6);
+            dynSrc.bytes.resize(dynSrc.GetSize(), 0);
+            gpu.BeginDynamicUpdate();
+            gpu.UpdateDynamicTextureCPU(dynCpuCube, dynSrc);
+            (void)gpu.UpdateDynamicTextureGPU(dynUavCube, GPUScene::DynamicTextureGPUAccess::UAV);
+            (void)gpu.UpdateDynamicTextureGPU(dynRtvCube, GPUScene::DynamicTextureGPUAccess::RTV);
+            gpu.EndDynamicUpdate();
+
+            auto* r = ctx.renderer.get();
+            r->BeginSetup();
+            auto dynResources = CreateGPUSceneRendererResources(r, &gpu);
+            BuildGPUSceneUpdatePass(r, dynResources);
+            auto uavDone = r->CreatePass(
+                "Dynamic Cube UAV Transition", RHIDeviceQueueType::Graphics, 0u,
+                [&](PassHandle self, Renderer* ren) { ren->MakePassUncullable(self); },
+                [&](PassHandle, Renderer*, RHICommandList* cmd)
+                {
+                    gpu.BeginDynamicTextureGPU(cmd, TexturePoolKind::ECube, GPUScene::DynamicTextureGPUAccess::UAV);
+                    gpu.EndDynamicTextureGPU(cmd, TexturePoolKind::ECube, GPUScene::DynamicTextureGPUAccess::UAV);
+                });
+            (void)uavDone;
+            BuildGPUSceneRenderToTexturePass(
+                r, "Dynamic Cube RTV", dynResources, dynRtvCube,
+                [](PassHandle self, Renderer* ren) { ren->MakePassUncullable(self); },
+                [](PassHandle, Renderer*, RHICommandList*) {});
+            r->EndSetup();
+            Examples_NewFrame(r);
+            r->WaitForFrame();
+            Examples_ResetRenderer(ctx);
+        }
+
+        // Six chunks, each with a single trailing sample in the second submission.
         {
             ProbeBake async(ProbeBake::Execution::Async);
             FTexture expected(GLOBAL_ALLOC), result(GLOBAL_ALLOC);
             Array<float, 9> a{}, b{};
-            CHECK(bake.BeginReflection(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, {0, 0, 1}, 128, 513,
+            CHECK(bake.BeginReflection(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, {0, 0, 1}, 64, 513,
                                        {}, error));
             PollBake(bake, gpu, error);
             CHECK(bake.FinishReflection(expected, a, ctx.jobs.get(), error));
-            CHECK(async.BeginReflection(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, {0, 0, 1}, 128, 513,
+            CHECK(async.BeginReflection(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, {0, 0, 1}, 64, 513,
                                        {}, error));
             PollBake(async, gpu, error, true);
             CHECK(async.InFlight() == 2 && async.Progress() == 0);
             PollBake(async, gpu, error);
-            CHECK(async.TracedPaths() == 128 * 64 * 513);
+            CHECK(async.TracedPaths() == 6 * 64 * 64 * 513);
             CHECK(async.FinishReflection(result, b, ctx.jobs.get(), error));
             CHECK(expected.bytes == result.bytes && a == b);
         }

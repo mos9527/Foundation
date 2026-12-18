@@ -1,5 +1,6 @@
 #pragma once
 #include <Asset/Scene.hpp>
+#include <Renderer/Rasterizer/LightmapBake.hpp>
 #include <Renderer/Rasterizer/ProbeBake.hpp>
 #include <map>
 #include <span>
@@ -100,7 +101,7 @@ namespace Editor
     {
         float3 halfSize{2}, offset{}, bakedOrigin{};
         float blend{.5f};
-        uint32_t normalization{1}, width{256}, samples{1024};
+        uint32_t normalization{1}, width{128}, samples{1024};
         Array<float, 9> referenceSH{};
         SharedPtr<const FTexture> capture;
         float3 Origin(mat4 const& pivotToWorld) const { return float3(pivotToWorld * float4(offset, 1)); }
@@ -152,6 +153,7 @@ namespace Editor
         Vector<mat4> palette{GLOBAL_ALLOC};
         Vector<FQVertex> packed{GLOBAL_ALLOC};
         SharedPtr<const CookedGeometry> cooked; // Held until the asynchronous upload completes.
+        bool lightmapCooked{};
         String assetID, part, geometryRevision;
         FSerializedBounds Bounds(mat4 const& transform) const;
     };
@@ -267,6 +269,20 @@ namespace Editor
         std::vector<uint8_t> values;
     };
 
+    struct SceneLightmap
+    {
+        bool enabled{};
+        uint32_t size{1024}, samples{8192}, bounces{3};
+        LightmapBakeSettings settings{.surfaceCache = true, .minSamples = 4096, .targetGatherRSE = .01f};
+        bool adaptiveTraining{true}, adaptiveGather{true};
+        uint64_t sceneHash{};
+        SharedPtr<const FLightmap> field;
+
+        bool Valid() const;
+        void Adopt(FLightmap const& map);
+        bool operator==(SceneLightmap const&) const = default;
+    };
+
     struct SceneData : Asset::SceneContents
     {
         String assetFolder; // Relative to the project document. Empty for portable loose documents.
@@ -275,6 +291,8 @@ namespace Editor
         RenderSettings renderSettings;
         std::vector<ProbeRegion> probeRegions;
         String probeIssue;
+        SceneLightmap lightmap;
+        String lightmapIssue;
         int ProbeIndex(int node) const;
         void CreateProbeOwner(ProbeRegion& region);
         mat4 RestWorld(int node) const;
@@ -285,6 +303,8 @@ namespace Editor
         String const& ProbeName(ProbeRegion const& region) const;
         uint64_t ProbeSourceHash(FProbeVolume const& volume, bool legacy = false) const;
         bool MatchesProbeSource(FProbeVolume const& volume) const;
+        uint64_t LightmapSourceHash(FLightmap const& map) const;
+        bool MatchesLightmapSource(FLightmap const& map, uint64_t sceneHash = 0) const;
         Vector<uint32_t> ProbeContributors() const;
         uint64_t BakeStamp(bool probes) const;
         void Schedule(float seconds, int soloClip, std::vector<ClipSample>& samples) const;
@@ -357,6 +377,7 @@ namespace Editor
         bool FreezeProbes(FProbeVolume& volume) const { return gpu->FreezeProbes(volume, bakeLights); }
         TextureHandle ReflectionTexture(ReflectionProbeSettings const& probe) const;
         uint32_t Required3DBindings() const;
+        uint32_t RequiredCubeBindings() const;
         UniquePtr<GPUScene> gpu;
         // Only populated for lightmap contributors. A replacement source gets a new layout.
         struct LightmapMesh

@@ -63,34 +63,51 @@ namespace Editor
         for (auto& region : scene->probeRegions)
             if (region.node < 0)
                 scene->CreateProbeOwner(region);
+        bakeMode = scene->lightmap.enabled ? BakeMode::Lightmap : BakeMode::APV;
         history.Reset(*scene);
         UpdateDocumentTitle();
         history.changed = [this](DocumentEdit const& edit, ChangeOrigin origin)
         {
             for (auto const& change : edit.changes)
-                if (change.section == Section::Settings && change.before && change.after &&
-                    change.before->renderSettings != change.after->renderSettings)
+                if (change.section == Section::Settings && change.before && change.after)
                 {
-                    if (origin != ChangeOrigin::Edit)
-                        RestoreRenderSettings();
-                    // A post effect must not republish the scene or discard converged PT samples.
-                    if (edit.changes.size() == 1 && change.fields.size() == 1)
+                    if (origin != ChangeOrigin::Edit && change.before->lightmap.enabled != change.after->lightmap.enabled)
+                        bakeMode = scene->lightmap.enabled
+                            ? (bakeMode == BakeMode::Unlit ? BakeMode::Unlit : BakeMode::Lightmap)
+                            : BakeMode::APV;
+                    if (change.before->renderSettings != change.after->renderSettings)
                     {
-                        UpdateDocumentTitle();
-                        return;
+                        if (origin != ChangeOrigin::Edit)
+                            RestoreRenderSettings();
+                        // A post effect must not republish the scene or discard converged PT samples.
+                        if (edit.changes.size() == 1 && change.fields.size() == 1)
+                        {
+                            UpdateDocumentTitle();
+                            return;
+                        }
                     }
                 }
-            if (!scene->probeRegions.empty() && edit.NeedsProbeSourceCheck(*scene))
+            if ((!scene->probeRegions.empty() || scene->lightmap.field) && edit.NeedsProbeSourceCheck(*scene))
             {
-                if (std::ranges::any_of(scene->probeRegions,
-                                        [&](auto const& region)
-                                        {
-                                            auto& field = region.field;
-                                            return field && !scene->MatchesProbeSource(*field);
-                                        }))
-                    scene->probeIssue = "Diffuse probe field is stale. Rebake after scene changes.";
-                else
-                    scene->probeIssue.clear();
+                if (!scene->probeRegions.empty())
+                {
+                    if (std::ranges::any_of(scene->probeRegions,
+                                            [&](auto const& region)
+                                            {
+                                                auto& field = region.field;
+                                                return field && !scene->MatchesProbeSource(*field);
+                                            }))
+                        scene->probeIssue = "Diffuse probe field is stale. Rebake after scene changes.";
+                    else
+                        scene->probeIssue.clear();
+                }
+                if (scene->lightmap.field)
+                {
+                    if (!scene->MatchesLightmapSource(*scene->lightmap.field, scene->lightmap.sceneHash))
+                        scene->lightmapIssue = "Lightmap is stale. Rebake after scene changes.";
+                    else
+                        scene->lightmapIssue.clear();
+                }
             }
             // A pending GPU hit refers to node indices from the submitted scene.
             if (objectPicker.ticket &&
@@ -470,6 +487,7 @@ namespace Editor
                 continue;
             auto& old = *it->second;
             mesh.initialUpload = old.initialUpload;
+            mesh.lightmapCooked = old.lightmapCooked;
             mesh.packed = std::move(old.packed);
             mesh.palette = std::move(old.palette);
         }
@@ -545,6 +563,7 @@ namespace Editor
                 if (it != meshes.end() && it->second->source == m.source && it->second->skin == m.skin)
                 {
                     m.geometry = it->second->geometry;
+                    m.lightmapCooked = it->second->lightmapCooked;
                     load->geometry[i].retained = true;
                 }
             }
@@ -564,6 +583,7 @@ namespace Editor
                 retain(t.documentID, t.image.get());
             for (auto const& v : data.volumes)
                 retain(v.documentID, v.density.get());
+            load->retainedLightmapMeshes = scene->lightmapMeshes;
             load->data = std::move(data);
             load->historyDirection = direction;
             load->restoreLabel = std::move(label);

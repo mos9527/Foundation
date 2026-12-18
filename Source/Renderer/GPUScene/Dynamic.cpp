@@ -146,7 +146,7 @@ void GPUScene::Details::UpdateDynamicTextureCPU(TextureHandle handle, FTexture c
 {
     CHECK_MSG(mDynamicIsUpdate,
               "UpdateDynamicTextureCPU must be called inside a BeginDynamicUpdate / EndDynamicUpdate window");
-    Vector<Texture>& slots = TextureSlots(handle.is3D);
+    Vector<Texture>& slots = TextureSlots(handle.pool);
     CHECK_MSG(handle.IsValid() && handle.index < slots.size() && slots[handle.index].live &&
                   slots[handle.index].version == handle.version,
               "UpdateDynamicTextureCPU on an invalid texture handle");
@@ -161,7 +161,7 @@ void GPUScene::Details::UpdateDynamicTextureCPU(TextureHandle handle, FTexture c
                   sourceDesc.arrayLayers == state.textureDesc.arrayLayers,
               "UpdateDynamicTextureCPU source description does not match the allocated texture");
 
-    BindlessPool& pool = TexturePool(handle.is3D);
+    BindlessPool& pool = TexturePool(handle.pool);
     RHITexture* texture = pool.GetResource(handle.index);
     CHECK(texture);
     uint32_t const alignment = GetTextureUploadAlignment(source);
@@ -191,19 +191,20 @@ uint32_t GPUScene::Details::UpdateDynamicTextureGPU(TextureHandle handle, GPUSce
 {
     CHECK_MSG(mDynamicIsUpdate,
               "UpdateDynamicTextureGPU must be called inside a BeginDynamicUpdate / EndDynamicUpdate window");
-    Vector<Texture>& slots = TextureSlots(handle.is3D);
+    Vector<Texture>& slots = TextureSlots(handle.pool);
     CHECK_MSG(handle.IsValid() && handle.index < slots.size() && slots[handle.index].live &&
                   slots[handle.index].version == handle.version,
               "UpdateDynamicTextureGPU on an invalid texture handle");
     Texture& state = slots[handle.index];
     CHECK_MSG(state.dynamicTexture, "UpdateDynamicTextureGPU requires a dynamically allocated texture");
     CHECK_MSG(state.isGpu, "UpdateDynamicTextureGPU called on CPU-authored texture");
-    CHECK_MSG(access != GPUScene::DynamicTextureGPUAccess::RTV || !handle.is3D, "RTV updates only support 2D textures");
+    CHECK_MSG(access != GPUScene::DynamicTextureGPUAccess::RTV || handle.pool != TexturePoolKind::E3D,
+              "RTV updates only support 2D and cubemap textures");
     RHITextureUsage const requiredUsage = access == GPUScene::DynamicTextureGPUAccess::UAV
         ? RHITextureUsageBits::StorageImage
         : RHITextureUsageBits::RenderTarget;
     CHECK_MSG(state.textureDesc.usage & requiredUsage, "Dynamic texture does not support the requested GPU access");
-    uint32_t const encodedSlot = handle.index | (handle.is3D ? 0x80000000u : 0u);
+    uint32_t const encodedSlot = EncodeDynamicSlot(handle.pool, handle.index);
     auto const existing = std::find_if(mDynamicTextureGPUUpdates.begin(), mDynamicTextureGPUUpdates.end(),
                                        [encodedSlot](DynamicTextureGPUUpdate const& update)
                                        { return update.encodedSlot == encodedSlot; });
@@ -327,7 +328,8 @@ void GPUScene::Details::CopyTextureUploads(RHICommandList* cmd, Vector<DynamicTe
     uploads.clear();
 }
 
-void GPUScene::Details::BeginDynamicTextureGPU(RHICommandList* cmd, bool is3D, GPUScene::DynamicTextureGPUAccess access)
+void GPUScene::Details::BeginDynamicTextureGPU(RHICommandList* cmd, TexturePoolKind targetPool,
+                                               GPUScene::DynamicTextureGPUAccess access)
 {
     CHECK(cmd);
     if (mDynamicTextureGPUUpdates.empty())
@@ -339,10 +341,10 @@ void GPUScene::Details::BeginDynamicTextureGPU(RHICommandList* cmd, bool is3D, G
         if (update.access != access)
             continue;
         uint32_t const encoded = update.encodedSlot;
-        if (((encoded & 0x80000000u) != 0) != is3D)
+        if (DecodeDynamicPool(encoded) != targetPool)
             continue;
-        uint32_t const slot = encoded & ~0x80000000u;
-        Vector<Texture> const& slots = TextureSlots(is3D);
+        uint32_t const slot = DecodeDynamicIndex(encoded);
+        Vector<Texture> const& slots = TextureSlots(targetPool);
         CHECK_MSG(slot < slots.size() && slots[slot].live && slots[slot].dynamicTexture,
                   "Dynamic GPU texture slot {} is no longer valid", slot);
         Texture const& state = slots[slot];
@@ -351,7 +353,7 @@ void GPUScene::Details::BeginDynamicTextureGPU(RHICommandList* cmd, bool is3D, G
             : RHITextureUsageBits::RenderTarget;
         CHECK_MSG(state.textureDesc.usage & requiredUsage,
                   "Dynamic GPU texture slot {} does not support the requested write access", slot);
-        RHITexture* texture = TexturePool(is3D).GetResource(slot);
+        RHITexture* texture = TexturePool(targetPool).GetResource(slot);
         CHECK(texture);
         RHIResourceAccess const writeAccess = access == GPUScene::DynamicTextureGPUAccess::UAV
             ? RHIResourceAccessBits::ShaderWrite
@@ -380,7 +382,8 @@ void GPUScene::Details::BeginDynamicTextureGPU(RHICommandList* cmd, bool is3D, G
     }
 }
 
-void GPUScene::Details::EndDynamicTextureGPU(RHICommandList* cmd, bool is3D, GPUScene::DynamicTextureGPUAccess access)
+void GPUScene::Details::EndDynamicTextureGPU(RHICommandList* cmd, TexturePoolKind targetPool,
+                                             GPUScene::DynamicTextureGPUAccess access)
 {
     CHECK(cmd);
     if (mDynamicTextureGPUUpdates.empty())
@@ -390,13 +393,13 @@ void GPUScene::Details::EndDynamicTextureGPU(RHICommandList* cmd, bool is3D, GPU
         if (update.access != access)
             continue;
         uint32_t const encoded = update.encodedSlot;
-        if (((encoded & 0x80000000u) != 0) != is3D)
+        if (DecodeDynamicPool(encoded) != targetPool)
             continue;
-        uint32_t const slot = encoded & ~0x80000000u;
-        Vector<Texture> const& slots = TextureSlots(is3D);
+        uint32_t const slot = DecodeDynamicIndex(encoded);
+        Vector<Texture>& slots = TextureSlots(targetPool);
         CHECK_MSG(slot < slots.size() && slots[slot].live && slots[slot].dynamicTexture,
                   "Dynamic GPU texture slot {} is no longer valid", slot);
-        Texture& state = TextureSlots(is3D)[slot];
+        Texture& state = slots[slot];
         RHIResourceAccess const writeAccess = access == GPUScene::DynamicTextureGPUAccess::UAV
             ? RHIResourceAccessBits::ShaderWrite
             : RHIResourceAccessBits::RenderTargetWrite;
@@ -406,7 +409,7 @@ void GPUScene::Details::EndDynamicTextureGPU(RHICommandList* cmd, bool is3D, GPU
         RHITextureLayout const writeLayout = access == GPUScene::DynamicTextureGPUAccess::UAV
             ? RHITextureLayout::General
             : RHITextureLayout::RenderTarget;
-        RHITexture* texture = TexturePool(is3D).GetResource(slot);
+        RHITexture* texture = TexturePool(targetPool).GetResource(slot);
         CHECK(texture);
         cmd->BeginTransition();
         cmd->SetImageTransition(
@@ -424,34 +427,34 @@ void GPUScene::Details::EndDynamicTextureGPU(RHICommandList* cmd, bool is3D, GPU
         state.initialized = true;
     }
     auto first = std::remove_if(mDynamicTextureGPUUpdates.begin(), mDynamicTextureGPUUpdates.end(),
-                                [is3D, access](DynamicTextureGPUUpdate const& update)
+                                [targetPool, access](DynamicTextureGPUUpdate const& update)
                                 {
                                     return update.access == access &&
-                                        ((update.encodedSlot & 0x80000000u) != 0) == is3D;
+                                        DecodeDynamicPool(update.encodedSlot) == targetPool;
                                 });
     mDynamicTextureGPUUpdates.erase(first, mDynamicTextureGPUUpdates.end());
 }
 
 RHITexture* GPUScene::Details::ResolveDynamicTextureGPU(TextureHandle handle, RHITextureUsage requiredUsage)
 {
-    CHECK_MSG(!handle.is3D, "Render-to-texture only supports 2D textures");
-    Vector<Texture> const& slots = mTexture2DSlots;
+    CHECK_MSG(handle.pool != TexturePoolKind::E3D, "Render-to-texture only supports 2D and cubemap textures");
+    Vector<Texture> const& slots = TextureSlots(handle.pool);
     CHECK_MSG(handle.IsValid() && handle.index < slots.size() && slots[handle.index].live &&
                   slots[handle.index].version == handle.version,
               "ResolveDynamicTextureGPU on an invalid texture handle");
     Texture const& state = slots[handle.index];
     CHECK_MSG(state.dynamicTexture && state.isGpu, "ResolveDynamicTextureGPU requires a dynamic GPU texture");
     CHECK_MSG(state.textureDesc.usage & requiredUsage, "Dynamic GPU texture does not support the required usage");
-    return mTexture2DPool.GetResource(handle.index);
+    return TexturePool(handle.pool).GetResource(handle.index);
 }
 
 void GPUScene::Details::CompleteDynamicTextureGPU(TextureHandle handle, GPUScene::DynamicTextureGPUAccess access)
 {
-    Vector<Texture>& slots = TextureSlots(handle.is3D);
+    Vector<Texture>& slots = TextureSlots(handle.pool);
     CHECK_MSG(handle.IsValid() && handle.index < slots.size() && slots[handle.index].live &&
                   slots[handle.index].version == handle.version,
               "CompleteDynamicTextureGPU on an invalid texture handle");
-    uint32_t const encodedSlot = handle.index | (handle.is3D ? 0x80000000u : 0u);
+    uint32_t const encodedSlot = EncodeDynamicSlot(handle.pool, handle.index);
     auto const update = std::find_if(mDynamicTextureGPUUpdates.begin(), mDynamicTextureGPUUpdates.end(),
                                      [encodedSlot, access](DynamicTextureGPUUpdate const& candidate)
                                      { return candidate.encodedSlot == encodedSlot && candidate.access == access; });

@@ -428,12 +428,29 @@ public void SHEvalBasis9(float3 d, out float y[9])
     y[7] = 1.0925484305920790f * x * z;
     y[8] = 0.5462742152960395f * (x2 - y2);
 }
+public float3 EnvRotateDirection(float3 d, float azimuth)
+{
+    float s, c;
+    sincos(azimuth, s, c);
+    return float3(c * d.x + s * d.z, d.y, c * d.z - s * d.x);
+}
+public float3 CubeFaceDirection(uint face, float2 uv)
+{
+    float2 q = 2.0f * uv - 1.0f;
+    switch (face)
+    {
+    case 0: return normalize(float3(1.0f, -q.y, -q.x));
+    case 1: return normalize(float3(-1.0f, -q.y, q.x));
+    case 2: return normalize(float3(q.x, 1.0f, q.y));
+    case 3: return normalize(float3(q.x, -1.0f, -q.y));
+    case 4: return normalize(float3(q.x, -q.y, 1.0f));
+    default: return normalize(float3(-q.x, -q.y, -1.0f));
+    }
+}
 public float3 SHIrradiance(float3 coeffs[9], float3 n, float azimuth)
 {
     // Evaluate the unrotated map's coefficients in the same frame as EnvMapDirToUV.
-    float s, c;
-    sincos(azimuth, s, c);
-    n.xz = float2(c * n.x + s * n.z, c * n.z - s * n.x);
+    n = EnvRotateDirection(n, azimuth);
     float y[9];
     SHEvalBasis9(n, y);
     float3 r = float3(0.0f);

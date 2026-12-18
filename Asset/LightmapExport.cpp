@@ -3,10 +3,8 @@
 #include <filesystem>
 #include <fstream>
 #include <glm/gtc/packing.hpp>
-#include <map>
 #include <nlohmann/json.hpp>
 #include <stb_image_write.h>
-#include <tuple>
 
 namespace
 {
@@ -123,7 +121,6 @@ namespace
         std::vector<float2> uv, materialUV;
         std::vector<uint32_t> indices;
         float3 lo(FLT_MAX), hi(-FLT_MAX);
-        size_t firstCorner = 0;
         for (auto& b : map.bindings)
         {
             auto& instance = scene.instances[b.instance];
@@ -131,43 +128,24 @@ namespace
             auto& mesh = scene.meshes[b.primitive];
             bool mirrored = determinant(mat3(world)) < 0;
             auto normalMatrix = transpose(inverse(mat3(world)));
-            auto append = [&](uint32_t index, float2 coord)
+            const size_t start = indices.size();
+            auto base = uint32_t(positions.size());
+            for (uint32_t i = 0; i < mesh.vertices.size(); ++i)
             {
-                float3 p(world * float4(mesh.vertices[index].position, 1));
+                float3 p(world * float4(mesh.vertices[i].position, 1));
                 lo = min(lo, p);
                 hi = max(hi, p);
                 positions.push_back(p);
-                uv.push_back(coord * b.scale + b.offset);
+                uv.push_back(mesh.lightmapUV[i] * b.scale + b.offset);
                 if (!png)
                 {
-                    auto n = normalMatrix * mesh.vertices[index].normal;
+                    auto n = normalMatrix * mesh.vertices[i].normal;
                     normals.push_back(dot(n, n) > 0 ? normalize(n) : float3(0, 0, 1));
-                    materialUV.push_back(mesh.vertices[index].uv);
-                }
-            };
-            const size_t start = indices.size();
-            if (map.cornerUV.empty())
-            {
-                auto base = uint32_t(positions.size());
-                for (uint32_t i = 0; i < mesh.vertices.size(); ++i)
-                    append(i, mesh.lightmapUV[i]);
-                for (auto index : mesh.indices)
-                    indices.push_back(base + index);
-            }
-            else
-            {
-                // A shared source vertex can straddle a generated UV seam.
-                std::map<std::tuple<uint32_t, float, float>, uint32_t> remap;
-                for (auto index : mesh.indices)
-                {
-                    auto coord = map.cornerUV[firstCorner++];
-                    auto [it, inserted] =
-                        remap.emplace(std::tuple{index, coord.x, coord.y}, uint32_t(positions.size()));
-                    if (inserted)
-                        append(index, coord);
-                    indices.push_back(it->second);
+                    materialUV.push_back(mesh.vertices[i].uv);
                 }
             }
+            for (auto index : mesh.indices)
+                indices.push_back(base + index);
             if (mirrored)
                 for (size_t i = start; i < indices.size(); i += 3)
                     std::swap(indices[i + 1], indices[i + 2]);
@@ -341,20 +319,7 @@ bool Asset::ExportLightmapSet(const char* path, FImportedScene const& scene, FLi
         info["receivers"] = "Receivers.glb";
         info["uv"] = "TEXCOORD_1 in final atlas space, v=0 at first row";
     }
-    if (!map.cornerUV.empty())
-    {
-        std::ofstream file(dir / "LightmapUV.bin", std::ios::binary);
-        Write(file, map.cornerUV.data(), map.cornerUV.size() * sizeof(float2));
-        file.close();
-        if (!file.good())
-        {
-            error = "Cannot write generated lightmap coordinates.";
-            return false;
-        }
-        info["uv"] = "Generated per-corner UVs in original triangle index order, v=0 at first row";
-        info["cornerUV"] = {{"file", "LightmapUV.bin"}, {"format", "float32x2 little-endian"}};
-    }
-    size_t firstCorner = 0;
+    size_t firstIndex = 0;
     for (auto& b : map.bindings)
     {
         JSON binding = {{"instance", b.instance},
@@ -367,16 +332,9 @@ bool Asset::ExportLightmapSet(const char* path, FImportedScene const& scene, FLi
             binding.erase("scale");
             binding.erase("offset");
             binding["material"] = scene.instances[b.instance].material;
-            binding["firstIndex"] = firstCorner;
+            binding["firstIndex"] = firstIndex;
             binding["indexCount"] = scene.meshes[b.primitive].indices.size();
-            firstCorner += scene.meshes[b.primitive].indices.size();
-        }
-        if (!map.cornerUV.empty())
-        {
-            size_t count = scene.meshes[b.primitive].indices.size();
-            binding["firstCorner"] = firstCorner;
-            binding["cornerCount"] = count;
-            firstCorner += count;
+            firstIndex += scene.meshes[b.primitive].indices.size();
         }
         info["bindings"].push_back(std::move(binding));
     }

@@ -12,12 +12,13 @@
 static constexpr size_t kGPUSceneBufferQueueCapacity = 256u;
 static constexpr size_t kMinDirectGeometryUploadHeapSize = 512ull * (1ull << 20);
 static constexpr uint32_t kGPUScenePersistentTexture3DBindings = 3u + 7u; // GGX IOR/Inv IOR, sheen LTC and APV planes.
+static constexpr uint32_t kGPUSceneDefaultTextureCubeBindings = 64u;
 static constexpr uint32_t kGPUSceneTextureBindingSlack = 8u;
 
 GPUScene::GPUScene(RHIDevice* device, JobSystem* jobs, Allocator* allocator, GPUSceneDesc const& desc,
                    AllocatorStack* frameScratch) :
     mCommittedInstances(allocator), mCommittedLights(allocator), mCommittedVolumes(allocator),
-    mCommittedMaterials(allocator)
+    mCommittedReflectionProbes(allocator), mCommittedMaterials(allocator)
 {
     mImpl = ConstructUnique<Details>(allocator, *this, device, jobs, allocator, desc, frameScratch);
 }
@@ -25,7 +26,8 @@ GPUScene::GPUScene(RHIDevice* device, JobSystem* jobs, Allocator* allocator, GPU
 GPUScene::GPUScene(GPUScene& source, Span<const uint32_t> contributors, Span<const GSLight> lights,
                    GPUSceneUpdateFlags flags) :
     mBakeSource(&source), mCommittedInstances(source.mImpl->mAllocator), mCommittedLights(source.mImpl->mAllocator),
-    mCommittedVolumes(source.mImpl->mAllocator), mCommittedMaterials(source.mImpl->mAllocator)
+    mCommittedVolumes(source.mImpl->mAllocator), mCommittedReflectionProbes(source.mImpl->mAllocator),
+    mCommittedMaterials(source.mImpl->mAllocator)
 {
     CHECK(!source.mBakeSource && contributors.size() == source.GetInstanceCount() && !lights.empty());
     auto& assets = *source.mImpl;
@@ -36,6 +38,7 @@ GPUScene::GPUScene(GPUScene& source, Span<const uint32_t> contributors, Span<con
     mImpl = ConstructUnique<Details>(allocator, *this, assets.mDevice, assets.mJobs, allocator, desc, nullptr);
     mEnvMapAverageRadiance = source.mEnvMapAverageRadiance;
     mEnvMapIndex = source.mEnvMapIndex;
+    mEnvMapSpecularIndex = source.mEnvMapSpecularIndex;
 
     Vector<uint32_t> materials(source.GetMaterialCount(), UINT32_MAX, allocator);
     uint32_t instanceCount = 0, materialCount = 0;
@@ -85,7 +88,9 @@ GPUScene::Details::Details(GPUScene& owner, RHIDevice* device, JobSystem* jobs, 
     mTexture2DPool(device, allocator, {.maxBindings = desc.texturesBudget}),
     mTexture3DPool(device, allocator,
                    {.maxBindings = kGPUScenePersistentTexture3DBindings + kGPUSceneTextureBindingSlack}),
-    mTexture2DSlots(allocator), mTexture3DSlots(allocator), mBLASes(allocator), mBLASBuffers(allocator),
+    mTextureCubePool(device, allocator, {.maxBindings = kGPUSceneDefaultTextureCubeBindings}),
+    mTexture2DSlots(allocator), mTexture3DSlots(allocator), mTextureCubeSlots(allocator), mBLASes(allocator),
+    mBLASBuffers(allocator),
     mBLASFreelist(allocator), mCurveBLASes(allocator), mCurveBLASBuffers(allocator), mCurveBLASFreelist(allocator),
     mGeometry(allocator), mGeometryFreelist(allocator), mDynamicUploadRegions(allocator),
     mDynamicTextureUploads(allocator), mDynamicTextureGPUUpdates(allocator), mDynamicTextures(allocator),
@@ -117,6 +122,7 @@ GPUScene::Details::Details(GPUScene& owner, RHIDevice* device, JobSystem* jobs, 
     mCurveBLASBuffers.reserve(desc.geometryReserve);
     mTexture2DSlots.reserve(desc.texturesBudget);
     mTexture3DSlots.reserve(kGPUScenePersistentTexture3DBindings + kGPUSceneTextureBindingSlack);
+    mTextureCubeSlots.reserve(kGPUSceneDefaultTextureCubeBindings);
     auto caps = mDevice->GetCapabilities();
     size_t minDirectGeometryHeapSize = std::max<size_t>(desc.primitivePageSize, kMinDirectGeometryUploadHeapSize);
     mDirectGeometryUpload = caps.integratedGPU && caps.deviceLocalHostVisibleBuffers &&
@@ -337,6 +343,10 @@ GPUScene::Details::Details(GPUScene& owner, RHIDevice* device, JobSystem* jobs, 
         foundationDefaultTexture2DFloat.Initialize(RHIResourceFormat::R32SignedFloat, RHITextureDimension::E2D, 1, 1);
         foundationDefaultTexture2DFloat.bytes.resize(sizeof(float));
         *reinterpret_cast<float*>(foundationDefaultTexture2DFloat.bytes.data()) = 1.0f;
+        FTexture foundationDefaultTextureCube(mAllocator);
+        foundationDefaultTextureCube.Initialize(RHIResourceFormat::E5B9G9R9Ufloat, RHITextureDimension::ECube, 1, 1, 1,
+                                                1, 6);
+        foundationDefaultTextureCube.bytes.assign(foundationDefaultTextureCube.GetSize(), 0u);
         const size_t foundationDefaultBufferFloatSize = sizeof(float);
         owner.mFoundationDefaultBufferFloat =
             mDevice->CreateBuffer({.resource = {.userData = kBufferAllocationTag},
@@ -352,6 +362,8 @@ GPUScene::Details::Details(GPUScene& owner, RHIDevice* device, JobSystem* jobs, 
         Upload(foundationDefaultTexture2D, owner.mFoundationDefaultTexture2DIndex, "_FoundationDefaultTexture2D", true);
         Upload(foundationDefaultTexture2DFloat, owner.mFoundationDefaultTexture2DFloatIndex,
                "_FoundationDefaultTexture2DFloat", true);
+        Upload(foundationDefaultTextureCube, owner.mFoundationDefaultTextureCubeIndex, "_FoundationDefaultTextureCube",
+               true);
         Upload(blueNoise, owner.mBlueNoiseIndex, "Blue Noise", true);
         const float foundationDefaultBufferFloat = 1.0f;
         Upload(owner.mFoundationDefaultBufferFloat.Get(),
@@ -451,6 +463,7 @@ void GPUScene::Details::DbgGetMemoryStatistics(Vector<MemoryStat>& outStats, Vec
 
     auto texture2DStats = mTexture2DPool.GetStats();
     auto texture3DStats = mTexture3DPool.GetStats();
+    auto textureCubeStats = mTextureCubePool.GetStats();
     size_t blasBytes = SumBuffers(mBLASBuffers);
     size_t curveBLASBytes = SumBuffers(mCurveBLASBuffers);
     size_t tlasBytes = AddBufferSize(mTLASBuffer);
@@ -462,6 +475,7 @@ void GPUScene::Details::DbgGetMemoryStatistics(Vector<MemoryStat>& outStats, Vec
 
     outStats.push_back({"Texture2D Pool (Texture)", texture2DStats.ownedTextureBytes});
     outStats.push_back({"Texture3D Pool (Texture)", texture3DStats.ownedTextureBytes});
+    outStats.push_back({"TextureCube Pool (Texture)", textureCubeStats.ownedTextureBytes});
     outStats.push_back({"Mesh BLAS (Buffer)", blasBytes});
     outStats.push_back({"Curve BLAS (Buffer)", curveBLASBytes});
     outStats.push_back({"TLAS (Buffer)", tlasBytes});
@@ -482,6 +496,7 @@ String GPUScene::Details::DbgGetBufferStatistics() const
 
     auto texture2DStats = mTexture2DPool.GetStats();
     auto texture3DStats = mTexture3DPool.GetStats();
+    auto textureCubeStats = mTextureCubePool.GetStats();
     for (auto const& page : pages)
     {
         constexpr float mib = static_cast<float>(1 << 20u);
@@ -504,6 +519,11 @@ String GPUScene::Details::DbgGetBufferStatistics() const
                    texture3DStats.ownedTextureBytes / static_cast<float>(1 << 20u),
                    texture3DStats.referencedTextureBytes / static_cast<float>(1 << 20u), texture3DStats.activeBindings,
                    texture3DStats.capacity, texture3DStats.ownedTextureBindings);
+    fmt::format_to(std::back_inserter(res),
+                   "TextureCube Pool: {:.1f} MB owned, {:.1f} MB referenced, used {} / {} bindings, owned {} textures\n",
+                   textureCubeStats.ownedTextureBytes / static_cast<float>(1 << 20u),
+                   textureCubeStats.referencedTextureBytes / static_cast<float>(1 << 20u),
+                   textureCubeStats.activeBindings, textureCubeStats.capacity, textureCubeStats.ownedTextureBindings);
     for (auto const& stat : stats)
         fmt::format_to(std::back_inserter(res), "{}: {:.1f} MB\n", stat.name,
                        stat.bytes / static_cast<float>(1 << 20u));
@@ -566,7 +586,7 @@ void GPUScene::Details::Collect()
             Texture const& s = mTexture2DSlots[slot];
             if (s.live && !s.pinned && !referencedTex[slot])
             {
-                FreeTextureSlot(false, slot);
+                FreeTextureSlot(TexturePoolKind::E2D, slot);
                 ++freedTex;
             }
         }
@@ -582,7 +602,23 @@ void GPUScene::Details::Collect()
             auto const& texture = mTexture3DSlots[slot];
             if (texture.live && !texture.pinned && !referenced3D[slot])
             {
-                FreeTextureSlot(true, slot);
+                FreeTextureSlot(TexturePoolKind::E3D, slot);
+                ++freedTex;
+            }
+        }
+        Vector<uint8_t> referencedCube(mTextureCubeSlots.size(), 0u, mAllocator);
+        if (owner.mEnvMapSpecularIndex.index != UINT32_MAX &&
+            owner.mEnvMapSpecularIndex.index < referencedCube.size())
+            referencedCube[owner.mEnvMapSpecularIndex.index] = 1;
+        for (auto const& probe : owner.mCommittedReflectionProbes)
+            if (probe.texture != UINT32_MAX && probe.texture < referencedCube.size())
+                referencedCube[probe.texture] = 1;
+        for (uint32_t slot = 0; slot < mTextureCubeSlots.size(); ++slot)
+        {
+            auto const& texture = mTextureCubeSlots[slot];
+            if (texture.live && !texture.pinned && !referencedCube[slot])
+            {
+                FreeTextureSlot(TexturePoolKind::ECube, slot);
                 ++freedTex;
             }
         }
@@ -629,6 +665,7 @@ void GPUScene::Details::Reset()
     owner.mCommittedInstances.clear();
     owner.mCommittedLights.clear();
     owner.mCommittedVolumes.clear();
+    owner.mCommittedReflectionProbes.clear();
     owner.mCommittedMaterials.clear();
     mMaterialBuffer.Reset();
     mInstanceBuffer.Reset();
@@ -803,13 +840,13 @@ uint32_t GPUScene::UpdateDynamicTextureGPU(TextureHandle handle, DynamicTextureG
 void GPUScene::EndDynamicUpdate() { mImpl->EndDynamicUpdate(); }
 void GPUScene::UploadDynamicGeometryCPU(RHICommandList* cmd) { mImpl->UploadDynamicGeometryCPU(cmd); }
 void GPUScene::UploadDynamicTexturesCPU(RHICommandList* cmd) { mImpl->UploadDynamicTexturesCPU(cmd); }
-void GPUScene::BeginDynamicTextureGPU(RHICommandList* cmd, bool is3D, DynamicTextureGPUAccess access)
+void GPUScene::BeginDynamicTextureGPU(RHICommandList* cmd, TexturePoolKind pool, DynamicTextureGPUAccess access)
 {
-    mImpl->BeginDynamicTextureGPU(cmd, is3D, access);
+    mImpl->BeginDynamicTextureGPU(cmd, pool, access);
 }
-void GPUScene::EndDynamicTextureGPU(RHICommandList* cmd, bool is3D, DynamicTextureGPUAccess access)
+void GPUScene::EndDynamicTextureGPU(RHICommandList* cmd, TexturePoolKind pool, DynamicTextureGPUAccess access)
 {
-    mImpl->EndDynamicTextureGPU(cmd, is3D, access);
+    mImpl->EndDynamicTextureGPU(cmd, pool, access);
 }
 RHITexture* GPUScene::ResolveDynamicTextureGPU(TextureHandle handle, RHITextureUsage requiredUsage) const
 {
@@ -864,5 +901,7 @@ GSOffsetCount GPUScene::GetLightBVHNodes() const { return mLastUpdateResult.ligh
 GSOffsetCount GPUScene::GetLightBVHDistantNodes() const { return mLastUpdateResult.lightBVH.distantNodes; }
 BindlessPool* GPUScene::GetTexture2DPool() { return &Assets().mImpl->mTexture2DPool; }
 BindlessPool* GPUScene::GetTexture3DPool() { return &Assets().mImpl->mTexture3DPool; }
+BindlessPool* GPUScene::GetTextureCubePool() { return &Assets().mImpl->mTextureCubePool; }
 BindlessPool const* GPUScene::GetTexture2DPool() const { return &Assets().mImpl->mTexture2DPool; }
 BindlessPool const* GPUScene::GetTexture3DPool() const { return &Assets().mImpl->mTexture3DPool; }
+BindlessPool const* GPUScene::GetTextureCubePool() const { return &Assets().mImpl->mTextureCubePool; }

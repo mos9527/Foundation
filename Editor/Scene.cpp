@@ -26,6 +26,16 @@ namespace Editor
         return gpu->GetTexture3DPool()->GetStats().activeBindings + remaining;
     }
 
+    uint32_t Scene::RequiredCubeBindings() const
+    {
+        std::set<FTexture const*> pending;
+        for (auto const& component : components)
+            if (component.type == "ReflectionProbe" && component.reflection.capture &&
+                !reflectionTextures.contains(component.reflection.capture))
+                pending.insert(component.reflection.capture.get());
+        return gpu->GetTextureCubePool()->GetStats().activeBindings + uint32_t(pending.size());
+    }
+
     bool SceneData::Append(SceneData&& other, int parent)
     {
         auto insert = order.end();
@@ -39,7 +49,11 @@ namespace Editor
         if (probeRegions.size() + other.probeRegions.size() > 64)
             return false;
         if (nodes.empty() && parent < 0)
+        {
             probeIssue = std::move(other.probeIssue);
+            lightmap = std::move(other.lightmap);
+            lightmapIssue = std::move(other.lightmapIssue);
+        }
         for (auto& region : other.probeRegions)
         {
             if (region.node >= 0)
@@ -1142,6 +1156,139 @@ namespace Editor
         return h;
     }
 
+    bool SceneLightmap::Valid() const
+    {
+        auto finiteRange = [](float v, float hi) { return std::isfinite(v) && v >= 0.f && v <= hi; };
+        return size >= 1 && size <= FLightmap::MaxSize && (size & (size - 1)) == 0 && samples >= 1 &&
+            samples <= (1u << 20) && bounces <= 16 && settings.trainingSamples >= 1 &&
+            settings.trainingSamples <= (1u << 20) && settings.minSamples >= 1 && settings.minSamples <= (1u << 20) &&
+            finiteRange(settings.cellSize, 10000.f) && finiteRange(settings.targetCacheRSE, 1.f) &&
+            finiteRange(settings.targetGatherRSE, 1.f) && finiteRange(settings.absoluteError, 1.f) &&
+            (!field || field->Valid());
+    }
+
+    void SceneLightmap::Adopt(FLightmap const& map)
+    {
+        size = map.size;
+        samples = map.samples;
+        bounces = map.bounces;
+        settings.minSamples = std::min(settings.minSamples, samples);
+    }
+
+    uint64_t SceneData::LightmapSourceHash(FLightmap const& map) const
+    {
+        uint64_t h = FNV1a64(uint32_t(1), map.size, map.bounces, map.indirectOnly, map.meshLocal);
+        auto add = [&](auto const& v) { h = FNV1a64CombineBytes(h, &v, sizeof(v)); };
+        auto array = [&](auto const& a)
+        {
+            h = FNV1a64Combine(h, uint64_t(a.size()));
+            h = FNV1a64CombineBytes(h, a.data(), a.size() * sizeof(a[0]));
+        };
+        auto texture = [&](FTexture const& t)
+        {
+            add(t.header);
+            add(t.header10);
+            array(t.bytes);
+        };
+        auto pose = [&](int index)
+        {
+            for (size_t depth = 0; index >= 0 && depth < nodes.size(); depth++)
+            {
+                auto& n = nodes[index];
+                add(n.rest.position);
+                add(n.rest.rotation);
+                add(n.rest.scale);
+                add(n.origin);
+                index = n.parent;
+            }
+        };
+        add(emissiveNEE);
+        add(environmentPower);
+        add(useEnvironmentMap);
+        if (useEnvironmentMap && environmentMap)
+        {
+            add(environmentTint);
+            add(environmentAzimuth);
+            texture(*environmentMap);
+        }
+        else
+            add(environment);
+
+        std::unordered_map<uint32_t, uint32_t> meshIDs, materialIDs, textureIDs;
+        auto index = [&](auto& ids, uint32_t id) { return ids.try_emplace(id, uint32_t(ids.size())).first->second; };
+        std::unordered_set<Asset::Mesh const*> hashed;
+        std::unordered_set<uint32_t> images;
+        for (auto& instance : instances)
+        {
+            if (!instance.contributeGI || !nodes[instance.node].visible)
+                continue;
+            auto& m = meshes[instance.mesh];
+            if (m.skin >= 0 || !m.source || m.source->curve)
+                continue;
+            pose(instance.node);
+            add(index(meshIDs, instance.mesh));
+            add(index(materialIDs, instance.material));
+            if (hashed.insert(m.source.get()).second)
+            {
+                array(m.source->vertices);
+                array(m.source->indices);
+                if (!map.meshLocal)
+                    array(m.source->lightmapUV);
+            }
+            if (uint32_t(instance.material) < materials.size())
+            {
+                auto material = materials[instance.material];
+                auto normalized = material;
+                RemapTextures(normalized, [&](uint32_t id) { return index(textureIDs, id); });
+                add(normalized);
+                for (auto id : {material.baseColorTexture, material.metallicRoughnessTexture, material.normalTexture,
+                                material.emissiveTexture, material.transmissionTexture})
+                    if (id < textures.size() && textures[id].image && images.insert(id).second)
+                        texture(*textures[id].image);
+            }
+        }
+        for (auto& l : lights)
+        {
+            if (!l.contributeGI || !nodes[l.node].visible)
+                continue;
+            pose(l.node);
+            add(l.light);
+            add(l.normalizePower);
+            add(l.intensityScale);
+        }
+        return h;
+    }
+
+    bool SceneData::MatchesLightmapSource(FLightmap const& map, uint64_t sceneHash) const
+    {
+        if (!map.Valid())
+            return false;
+        std::unordered_map<Asset::Mesh const*, uint32_t> slots;
+        uint32_t receiver = 0;
+        for (auto const& instance : instances)
+        {
+            if (!instance.contributeGI || uint32_t(instance.node) >= nodes.size() || !nodes[instance.node].visible)
+                continue;
+            if (uint32_t(instance.mesh) >= meshes.size())
+                return false;
+            auto const& m = meshes[instance.mesh];
+            if (m.skin >= 0 || !m.source || m.source->curve || m.source->vertices.empty() || m.source->indices.empty())
+                return false;
+            if (!map.meshLocal && m.source->lightmapUV.size() != m.source->vertices.size())
+                return false;
+            uint32_t slot = slots.try_emplace(m.source.get(), uint32_t(slots.size())).first->second;
+            if (receiver >= map.bindings.size())
+                return false;
+            auto const& b = map.bindings[receiver];
+            if (b.instance != receiver || b.primitive != slot)
+                return false;
+            ++receiver;
+        }
+        if (receiver != map.bindings.size())
+            return false;
+        return !sceneHash || sceneHash == LightmapSourceHash(map);
+    }
+
     bool ReflectionProbeSettings::Valid() const
     {
         if (!std::isfinite(length(halfSize)) || any(lessThanEqual(halfSize, float3(0))) ||
@@ -1150,10 +1297,11 @@ namespace Editor
             samples > 4096 || !std::ranges::all_of(referenceSH, [](float x) { return std::isfinite(x); }))
             return false;
         return !capture ||
-            (capture->IsValid() && capture->GetViewDimension() == RHITextureDimension::E2D &&
+            (capture->IsValid() && capture->GetViewDimension() == RHITextureDimension::ECube &&
              (capture->GetFormat() == RHIResourceFormat::E5B9G9R9Ufloat ||
               capture->GetFormat() == RHIResourceFormat::R16G16B16A16SignedFloat) &&
-             capture->GetWidth() == 2 * capture->GetHeight() && capture->GetNumMips() > 1);
+             capture->GetWidth() == capture->GetHeight() && capture->GetNumLayers() == 6 &&
+             capture->GetNumMips() > 1);
     }
 
     TextureHandle Scene::ReflectionTexture(ReflectionProbeSettings const& probe) const
@@ -1165,6 +1313,7 @@ namespace Editor
     Vector<GSReflectionProbe> Scene::ReflectionRows()
     {
         Vector<GSReflectionProbe> rows(GLOBAL_ALLOC);
+        gpu->GetTextureCubePool()->Reserve(RequiredCubeBindings());
         std::set<FTexture const*> used;
         for (auto const& component : components)
         {

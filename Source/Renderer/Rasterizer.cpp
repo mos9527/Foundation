@@ -772,7 +772,8 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                     RHITextureDesc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage,
                                    .extent = {w, h, 1}, .format = aovFormat});
             using Address = RHIDeviceSampler::SamplerDesc::AddressMode;
-            auto reflectionSampler = renderer->CreateSampler({.addressMode = {Address::Repeat, Address::ClampToEdge, Address::ClampToEdge}});
+            auto reflectionSampler =
+                renderer->CreateSampler({.addressMode = {Address::ClampToEdge, Address::ClampToEdge, Address::ClampToEdge}});
             auto LUTSampler = renderer->CreateSampler({.addressMode = {
                                                            .u = RHIDeviceSampler::SamplerDesc::AddressMode::ClampToEdge,
                                                            .v = RHIDeviceSampler::SamplerDesc::AddressMode::ClampToEdge,
@@ -929,6 +930,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                     r->BindBufferStorageRead(self, effectCtx.reflectionProbeBuffer, RHIPipelineStageBits::ComputeShader,
                                              "reflectionProbes");
                     r->BindDescriptorSetRead(self, "gTextures2D", gpu.textures2D->GetDescriptorSetLayout());
+                    r->BindDescriptorSetRead(self, "gTexturesCube", gpu.texturesCube->GetDescriptorSetLayout());
                     if (!useEmissive)
                         r->BindTextureUAV(self, DiffuseBuffer, "diffuseOutput", RHIPipelineStageBits::ComputeShader,
                                           {.format = aovFormat,
@@ -944,6 +946,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                     else
                         r->CmdSetPipeline(self, cmd);
                     r->CmdBindDescriptorSet(self, cmd, "gTextures2D", gpu.textures2D->GetDescriptorSet());
+                    r->CmdBindDescriptorSet(self, cmd, "gTexturesCube", gpu.texturesCube->GetDescriptorSet());
                     r->CmdDispatch(self, cmd, {w, h, 1});
                 });
             if (useRelax)

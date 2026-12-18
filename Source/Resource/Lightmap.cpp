@@ -9,20 +9,17 @@ namespace
 {
     struct Header
     {
-        uint32_t magic, version, size, bindings, samples, bounces, indirect, cornerCount;
+        uint32_t magic, version, size, bindings, samples, bounces, indirect, reserved;
         uint64_t sourceHash, checksum;
     };
     constexpr uint32_t Authored = 0x314d4c46; // FLM1
-    constexpr uint32_t Generated = 0x324d4c46; // FLM2
     constexpr uint32_t MeshLocal = 0x334d4c46; // FLM3
-    static_assert(sizeof(float2) == 8);
     static_assert(sizeof(Header) == 48 && sizeof(FLightmapBinding) == 24 && sizeof(FLightmapTexel) == 28);
     static_assert(std::endian::native == std::endian::little);
-    uint64_t Checksum(Header const& h, const void* bindings, const void* corners, const void* texels)
+    uint64_t Checksum(Header const& h, const void* bindings, const void* texels)
     {
         auto hash = FNV1a64(&h, offsetof(Header, checksum));
         hash = FNV1a64CombineBytes(hash, bindings, size_t(h.bindings) * sizeof(FLightmapBinding));
-        hash = FNV1a64CombineBytes(hash, corners, size_t(h.cornerCount) * sizeof(float2));
         return FNV1a64CombineBytes(hash, texels, size_t(h.size) * h.size * sizeof(FLightmapTexel));
     }
 } // namespace
@@ -98,11 +95,6 @@ bool FLightmap::Valid() const
             if (!(b.scale[j] > 0 && b.offset[j] >= 0 && b.scale[j] + b.offset[j] <= 1.000001f))
                 return false;
     }
-    if ((meshLocal && !cornerUV.empty()) || cornerUV.size() > UINT32_MAX || cornerUV.size() % 3)
-        return false;
-    for (auto uv : cornerUV)
-        if (!(uv.x >= 0 && uv.x <= 1 && uv.y >= 0 && uv.y <= 1))
-            return false;
     for (auto& t : texels)
         for (auto& band : t.bands)
         {
@@ -115,57 +107,73 @@ bool FLightmap::Valid() const
     return true;
 }
 
-bool LoadLightmap(const char* path, FLightmap& result)
+bool DecodeLightmap(Span<const uint8_t> bytes, FLightmap& result)
 {
-    if (!path || !*path)
-        return false;
-    auto file = AssetBytes::Open(path);
-    if (!file || file.size() < sizeof(Header))
+    if (bytes.size() < sizeof(Header))
         return false;
     Header h;
-    std::memcpy(&h, file.data(), sizeof(h));
-    const bool authored = h.magic == Authored && h.version == 1 && h.cornerCount == 0;
-    const bool generated = h.magic == Generated && h.version == 2 && h.cornerCount && h.cornerCount % 3 == 0;
-    const bool local = h.magic == MeshLocal && h.version == 3 && !h.cornerCount;
-    if ((!authored && !generated && !local) || h.indirect > 1 || !h.size || h.size > FLightmap::MaxSize || !h.bindings ||
-        h.bindings > (1u << 20))
+    std::memcpy(&h, bytes.data(), sizeof(h));
+    const bool authored = h.magic == Authored && h.version == 1;
+    const bool local = h.magic == MeshLocal && h.version == 3;
+    if ((!authored && !local) || h.reserved || h.indirect > 1 || !h.size || h.size > FLightmap::MaxSize ||
+        !h.bindings || h.bindings > (1u << 20))
         return false;
-    const size_t corners = sizeof(h) + h.bindings * sizeof(FLightmapBinding);
-    const uint64_t offset = corners + uint64_t(h.cornerCount) * sizeof(float2);
-    if (file.size() != offset + size_t(h.size) * h.size * sizeof(FLightmapTexel) ||
-        h.checksum != Checksum(h, file.data() + sizeof(h), file.data() + corners, file.data() + offset))
+    const size_t offset = sizeof(h) + size_t(h.bindings) * sizeof(FLightmapBinding);
+    if (bytes.size() != offset + size_t(h.size) * h.size * sizeof(FLightmapTexel) ||
+        h.checksum != Checksum(h, bytes.data() + sizeof(h), bytes.data() + offset))
         return false;
     FLightmap map{h.sourceHash, h.size, h.samples, h.bounces, h.indirect != 0};
     map.meshLocal = local;
     map.bindings.resize(h.bindings);
-    map.cornerUV.resize(h.cornerCount);
     map.texels.resize(size_t(h.size) * h.size);
-    std::memcpy(map.bindings.data(), file.data() + sizeof(h), corners - sizeof(h));
-    if (h.cornerCount)
-        std::memcpy(map.cornerUV.data(), file.data() + corners, offset - corners);
-    std::memcpy(map.texels.data(), file.data() + offset, file.size() - offset);
+    std::memcpy(map.bindings.data(), bytes.data() + sizeof(h), offset - sizeof(h));
+    std::memcpy(map.texels.data(), bytes.data() + offset, bytes.size() - offset);
     if (!map.Valid())
         return false;
     result = std::move(map);
     return true;
 }
 
-bool SaveLightmap(const char* path, const FLightmap& map)
+bool EncodeLightmap(const FLightmap& map, Vector<uint8_t>& out)
 {
-    if (!path || !*path || !map.Valid())
+    if (!map.Valid())
         return false;
-    const bool generated = !map.cornerUV.empty();
-    Header h{map.meshLocal ? MeshLocal : generated ? Generated : Authored,
-             map.meshLocal ? 3u : generated ? 2u : 1u,
+    Header h{map.meshLocal ? MeshLocal : Authored,
+             map.meshLocal ? 3u : 1u,
              map.size,
              uint32_t(map.bindings.size()),
              map.samples,
              map.bounces,
              map.indirectOnly,
-             uint32_t(map.cornerUV.size()),
+             0u,
              map.sourceHash,
              0};
-    h.checksum = Checksum(h, map.bindings.data(), map.cornerUV.data(), map.texels.data());
+    h.checksum = Checksum(h, map.bindings.data(), map.texels.data());
+    const size_t bindingsBytes = sizeof(FLightmapBinding) * map.bindings.size();
+    const size_t texelBytes = sizeof(FLightmapTexel) * map.texels.size();
+    out.resize(sizeof(h) + bindingsBytes + texelBytes);
+    uint8_t* dst = out.data();
+    std::memcpy(dst, &h, sizeof(h));
+    dst += sizeof(h);
+    std::memcpy(dst, map.bindings.data(), bindingsBytes);
+    dst += bindingsBytes;
+    std::memcpy(dst, map.texels.data(), texelBytes);
+    return true;
+}
+
+bool LoadLightmap(const char* path, FLightmap& result)
+{
+    if (!path || !*path)
+        return false;
+    auto file = AssetBytes::Open(path);
+    return file && DecodeLightmap(file.Bytes(), result);
+}
+
+bool SaveLightmap(const char* path, const FLightmap& map)
+{
+    Vector<uint8_t> payload(GLOBAL_ALLOC);
+    if (!path || !*path || !EncodeLightmap(map, payload))
+        return false;
     namespace fs = std::filesystem;
     auto temp = fs::u8path(path);
     char uuid[40];
@@ -175,11 +183,7 @@ bool SaveLightmap(const char* path, const FLightmap& map)
     std::ofstream f(temp, std::ios::binary);
     if (!f)
         return false;
-    f.write(reinterpret_cast<const char*>(&h), sizeof(h));
-    f.write(reinterpret_cast<const char*>(map.bindings.data()), sizeof(FLightmapBinding) * map.bindings.size());
-    if (generated)
-        f.write(reinterpret_cast<const char*>(map.cornerUV.data()), sizeof(float2) * map.cornerUV.size());
-    f.write(reinterpret_cast<const char*>(map.texels.data()), sizeof(FLightmapTexel) * map.texels.size());
+    f.write(reinterpret_cast<const char*>(payload.data()), payload.size());
     f.close();
     auto name = temp.u8string();
     if (f.good() &&

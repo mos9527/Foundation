@@ -35,17 +35,32 @@ foreach(SlangFile IN LISTS SLANG_FILES)
     set(ShaderIncludes)
     set(ShaderDefines)
     if (ShaderName STREQUAL "ECSProbeTrace")
-        slangc_compile("Shader_${ShaderName}_Transport"
-            SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_Transport"
-            CAPABILITIES ${ShaderCapabilities} DEFINES PROBE_GUIDE=1)
-        slangc_compile("Shader_${ShaderName}_Relit"
-            SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_Relit"
-            CAPABILITIES ${ShaderCapabilities} DEFINES PROBE_GUIDE=1 PROBE_RELIGHT=1)
+        list(APPEND ShaderDefines PROBE_STAGE_GATHER=1 PROBE_GATHER_ONLY=1)
+        slangc_compile("Shader_${ShaderName}_Setup"
+            SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_Setup"
+            CAPABILITIES ${ShaderCapabilities} DEFINES PROBE_STAGE_SETUP=1)
+        slangc_compile("Shader_${ShaderName}_Cache"
+            SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_Cache"
+            CAPABILITIES ${ShaderCapabilities} DEFINES PROBE_STAGE_CACHE=1 PROBE_CACHE_ONLY=1)
+        slangc_compile("Shader_${ShaderName}_Reflection"
+            SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_Reflection"
+            CAPABILITIES ${ShaderCapabilities} DEFINES PROBE_STAGE_REFLECTION=1 PROBE_GATHER_ONLY=1 PROBE_NO_CACHE=1)
         slangc_compile("Shader_${ShaderName}_Receiver"
             SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_Receiver"
-            CAPABILITIES ${ShaderCapabilities} DEFINES PROBE_GUIDE=1 PROBE_RELIGHT=1 PROBE_RECEIVER=1)
-        add_dependencies(Foundation_Shaders "Shader_${ShaderName}_Transport" "Shader_${ShaderName}_Relit"
-                         "Shader_${ShaderName}_Receiver")
+            CAPABILITIES ${ShaderCapabilities} DEFINES PROBE_STAGE_RECEIVER=1 PROBE_RECEIVER=1)
+        slangc_compile("Shader_${ShaderName}_Guide"
+            SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_Guide"
+            CAPABILITIES ${ShaderCapabilities} DEFINES PROBE_STAGE_GATHER=1 PROBE_GATHER_ONLY=1 PROBE_GUIDE=1)
+        slangc_compile("Shader_${ShaderName}_Transport"
+            SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_Transport"
+            CAPABILITIES ${ShaderCapabilities} DEFINES PROBE_STAGE_GATHER=1 PROBE_GATHER_ONLY=1 PROBE_GUIDE=1 PROBE_GUIDE_TRAIN=1)
+        slangc_compile("Shader_${ShaderName}_Relit"
+            SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_Relit"
+            CAPABILITIES ${ShaderCapabilities} DEFINES PROBE_STAGE_GATHER=1 PROBE_GATHER_ONLY=1 PROBE_GUIDE=1 PROBE_GUIDE_TRAIN=1 PROBE_RELIGHT=1)
+        add_dependencies(Foundation_Shaders "Shader_${ShaderName}_Setup" "Shader_${ShaderName}_Cache"
+                         "Shader_${ShaderName}_Reflection" "Shader_${ShaderName}_Receiver"
+                         "Shader_${ShaderName}_Guide" "Shader_${ShaderName}_Transport"
+                         "Shader_${ShaderName}_Relit")
     endif()
     if (ShaderName STREQUAL "ECSLightmap")
         slangc_compile("Shader_${ShaderName}_Guided"

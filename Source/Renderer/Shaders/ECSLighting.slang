@@ -225,8 +225,8 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
             if (envHasEnvMap) {
                 float mip = ReflectionMipFromRoughness(roughness, globalParams.envMapPrefilteredMips);
                 float azimuth = EnvLightAzimuth();
-                float3 prefiltered = gTextures2D[NonUniformResourceIndex(globalParams.envMapTextureIndex)]
-                                         .SampleLevel(gLutSampler, EnvMapDirToUV(R, azimuth), mip).xyz;
+                float3 prefiltered = gTexturesCube[NonUniformResourceIndex(globalParams.envMapSpecularIndex)]
+                                         .SampleLevel(reflectionSampler, EnvRotateDirection(R, azimuth), mip).xyz;
                 environmentSpecular = prefiltered * envTint;
             } else
                 environmentSpecular = envTint;

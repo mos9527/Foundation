@@ -79,17 +79,28 @@ namespace Editor
             SharedPtr<const CookedGeometry> upload;
             bool retained{};
         };
+        struct LightmapMeshUpload
+        {
+            SharedPtr<const Asset::Mesh> original;
+            SharedPtr<const Asset::Mesh> cooked;
+            SharedPtr<const CookedGeometry> upload;
+            GeometryHandle handle{};
+            bool retained{};
+        };
+        std::map<std::weak_ptr<const Asset::Mesh>, Scene::LightmapMesh, std::owner_less<>> retainedLightmapMeshes;
         Vector<Texture> textures{GLOBAL_ALLOC};
         Vector<Geometry> geometry{GLOBAL_ALLOC};
+        Vector<LightmapMeshUpload> lightmapGeometry{GLOBAL_ALLOC};
+        SharedPtr<const struct LightmapResult> lightmapData;
         FEnvironmentLighting lighting;
         size_t environmentStart{}, submitted{}, ready{};
         bool reserved{};
         explicit AssetLoad(Kind kind, char const* path) : kind(kind), path(path) {}
-        size_t Total() const { return textures.size() + geometry.size(); }
+        size_t Total() const { return textures.size() + geometry.size() + lightmapGeometry.size(); }
         String ResourceName(size_t index) const;
         void GeneratePrimitive();
         void Prepare(bool meshShaders, JobSystem* workers);
-        std::pair<uint32_t, uint32_t> DescriptorCounts(Scene& scene) const;
+        std::tuple<uint32_t, uint32_t, uint32_t> DescriptorCounts(Scene& scene) const;
         bool NeedsMoreDescriptors(Scene& scene) const;
         bool Submit(Scene& scene);
         void Discard(GPUScene& gpu);

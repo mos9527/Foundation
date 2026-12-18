@@ -40,20 +40,6 @@ public float3 ScreenEnvironmentIrradiance(float3 normal)
     return hasMap ? SHIrradiance(globalParams.envSHCoeffs, normal, radians(env.params.x)) * tint : tint;
 }
 
-public float3 ScreenEnvironmentRadiance(SamplerState environmentSampler, float3 direction)
-{
-    if (globalParams.lights.count == 0u)
-        return float3(0.0f);
-    GSLight env = GSLoad<GSLight>(lights, globalParams.lights.offset);
-    float3 tint = env.color * env.power;
-    if (globalParams.hasEnvMap == 0u ||
-        !GSLightHasFlag(env, uint32_t(GSLightFlagsBits.EnvironmentMap)))
-        return tint;
-    float azimuth = env.params.x * (Pi / 180.0f);
-    return gTextures2D[NonUniformResourceIndex(globalParams.envMapTextureIndex)]
-        .SampleLevel(environmentSampler, EnvMapDirToUV(direction, azimuth), 0.0f).rgb * tint;
-}
-
 // APV and lightmap views have already resolved ambient at visibility resolution,
 // including the sky fallback on objects outside the bake.
 public bool BaseIncludesAmbient()

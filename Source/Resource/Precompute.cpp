@@ -237,10 +237,48 @@ void PrefilterEnvmapSH9(const FTexture& source, Span<float3> sh9, JobSystem* job
     CHECK(sh9.size() == 9);
     CHECK_MSG(source.GetFormat() == RHIResourceFormat::R32G32B32A32SignedFloat,
               "Envmap prefilter expects RGBA32F. Got {}", source.GetFormat());
+    using SHRow = Array<float3, 9>;
+    if (source.GetViewDimension() == RHITextureDimension::ECube)
+    {
+        const uint32_t size = source.GetWidth();
+        CHECK(size == source.GetHeight() && source.GetNumLayers() == 6);
+        const float4* faces[6]{};
+        for (uint32_t f = 0; f < 6; ++f)
+            faces[f] = reinterpret_cast<const float4*>(source.GetSubresource(0, f).data());
+        Vector<SHRow> rows(static_cast<size_t>(6) * size, SHRow{}, alloc);
+        EnvironmentRows(jobs, "CubeSH", rows.size(), [&](size_t begin, size_t end)
+            {
+                for (size_t row = begin; row < end; ++row)
+                {
+                    uint32_t face = static_cast<uint32_t>(row / size);
+                    uint32_t y = static_cast<uint32_t>(row % size);
+                    float v = (static_cast<float>(y) + 0.5f) / size;
+                    const float4* src = faces[face] + static_cast<size_t>(y) * size;
+                    for (uint32_t x = 0; x < size; ++x)
+                    {
+                        float u = (static_cast<float>(x) + 0.5f) / size;
+                        float3 dir = CubeFaceUVToDirection(face, u, v);
+                        float dw = CubeTexelSolidAngle(x, y, size);
+                        float yb[9];
+                        SHEvalBasis9(dir, yb);
+                        float3 rad = float3(src[x]);
+                        for (int b = 0; b < 9; ++b)
+                            rows[row][b] += rad * yb[b] * dw;
+                    }
+                }
+            });
+        for (float3& coeff : sh9)
+            coeff = float3(0.0f);
+        for (SHRow const& row : rows)
+            for (int b = 0; b < 9; ++b)
+                sh9[b] += row[b];
+        for (int b = 0; b < 9; ++b)
+            sh9[b] *= kSHConvScale[b] * kInvPi;
+        return;
+    }
     const uint32_t width = source.GetWidth();
     const uint32_t height = source.GetHeight();
     auto pixels = source.GetSubresource(0, 0);
-    using SHRow = Array<float3, 9>;
     Vector<SHRow> rows(height, SHRow{}, alloc);
     EnvironmentRows(jobs, "EnvSH", height, [&](size_t begin, size_t end)
         {
@@ -272,58 +310,139 @@ void PrefilterEnvmapSH9(const FTexture& source, Span<float3> sh9, JobSystem* job
     for (int b = 0; b < 9; ++b)
         sh9[b] *= kSHConvScale[b] * kInvPi;
 }
-FTexture PrefilterEnvmapSpecular(const FTexture& source, JobSystem* jobs, Allocator* alloc)
+
+FTexture SamplePanoramaToCubemap(const FTexture& panorama, uint32_t faceSize, JobSystem* jobs, Allocator* alloc)
 {
-    CHECK_MSG(source.GetFormat() == RHIResourceFormat::R32G32B32A32SignedFloat,
-              "Envmap prefilter expects RGBA32F. Got {}", source.GetFormat());
-    const uint32_t width = source.GetWidth();
-    const uint32_t height = source.GetHeight();
+    CHECK_MSG(panorama.GetFormat() == RHIResourceFormat::R32G32B32A32SignedFloat &&
+                  panorama.GetViewDimension() == RHITextureDimension::E2D,
+              "Panorama-to-cubemap expects RGBA32F 2D texture");
+    CHECK_MSG(faceSize > 0 && (faceSize & (faceSize - 1)) == 0, "Invalid cubemap face size {}", faceSize);
+    const uint32_t width = panorama.GetWidth(), height = panorama.GetHeight();
     FTexture pyramid(alloc);
-    pyramid.Initialize(source.GetFormat(), source.GetDimension(), width, height, 1, 1, 1);
-    pyramid.bytes.assign(source.bytes.begin(), source.bytes.end());
+    pyramid.Initialize(panorama.GetFormat(), RHITextureDimension::E2D, width, height, 1, 1, 1);
+    auto base = panorama.GetSubresource(0, 0);
+    pyramid.bytes.assign(base.begin(), base.end());
     pyramid.GenerateMips();
     const uint32_t numMips = pyramid.GetNumMips();
-
     Vector<uint32_t> mipW(numMips, alloc), mipH(numMips, alloc);
     Vector<const float4*> mipPtrs(numMips, alloc);
     for (uint32_t m = 0; m < numMips; ++m)
     {
         mipW[m] = std::max(1u, width >> m);
         mipH[m] = std::max(1u, height >> m);
-        auto sub = pyramid.GetSubresource(m, 0);
-        mipPtrs[m] = reinterpret_cast<const float4*>(sub.data());
+        mipPtrs[m] = reinterpret_cast<const float4*>(pyramid.GetSubresource(m, 0).data());
+    }
+    FTexture cube(alloc);
+    cube.Initialize(RHIResourceFormat::R32G32B32A32SignedFloat, RHITextureDimension::ECube, faceSize, faceSize, 1, 1, 6);
+    cube.bytes.resize(cube.GetSize());
+    float4* dstFaces[6]{};
+    for (uint32_t f = 0; f < 6; ++f)
+        dstFaces[f] = reinterpret_cast<float4*>(cube.GetSubresource(0, f).data());
+    const float basePanoScale = (kPi / height) * (2.0f * kPi / width);
+    EnvironmentRows(jobs, "EnvToCube", static_cast<size_t>(6) * faceSize, [&](size_t begin, size_t end)
+        {
+            for (size_t row = begin; row < end; ++row)
+            {
+                uint32_t face = static_cast<uint32_t>(row / faceSize);
+                uint32_t y = static_cast<uint32_t>(row % faceSize);
+                float v = (static_cast<float>(y) + 0.5f) / faceSize;
+                float4* dst = dstFaces[face] + static_cast<size_t>(y) * faceSize;
+                for (uint32_t x = 0; x < faceSize; ++x)
+                {
+                    float u = (static_cast<float>(x) + 0.5f) / faceSize;
+                    float3 dir = CubeFaceUVToDirection(face, u, v);
+                    float2 uv = EquirectDirectionToUV(dir);
+                    float sinTheta = std::sqrt(std::max(0.0f, 1.0f - dir.y * dir.y));
+                    float panoSolidAngle = std::max(1e-8f, basePanoScale * sinTheta);
+                    float cubeSolidAngle = CubeTexelSolidAngle(x, y, faceSize);
+                    float srcMip = std::max(0.0f, 0.5f * std::log2(std::max(1e-12f, cubeSolidAngle / panoSolidAngle)));
+                    dst[x] = SampleF32Trilinear(mipPtrs.data(), mipW.data(), mipH.data(), numMips, uv.x, uv.y, srcMip);
+                }
+            }
+        });
+    return cube;
+}
+
+FTexture PrefilterEnvmapSpecular(const FTexture& source, JobSystem* jobs, Allocator* alloc)
+{
+    CHECK_MSG(source.GetFormat() == RHIResourceFormat::R32G32B32A32SignedFloat,
+              "Envmap prefilter expects RGBA32F. Got {}", source.GetFormat());
+    FTexture converted(alloc);
+    const FTexture* cubeSource = &source;
+    if (source.GetViewDimension() != RHITextureDimension::ECube)
+    {
+        uint32_t autoFace =
+            std::clamp(std::bit_ceil(std::max(source.GetWidth() / 4u, source.GetHeight() / 2u)), 4u, 1024u);
+        converted = SamplePanoramaToCubemap(source, autoFace, jobs, alloc);
+        cubeSource = &converted;
+    }
+    const uint32_t faceSize = cubeSource->GetWidth();
+    CHECK(faceSize == cubeSource->GetHeight() && cubeSource->GetNumLayers() == 6);
+    FTexture pyramid(alloc);
+    pyramid.Initialize(RHIResourceFormat::R32G32B32A32SignedFloat, RHITextureDimension::ECube, faceSize, faceSize, 1, 1, 6);
+    pyramid.bytes.resize(pyramid.GetSize());
+    for (uint32_t f = 0; f < 6; ++f)
+    {
+        auto srcFace = cubeSource->GetSubresource(0, f);
+        std::memcpy(pyramid.GetSubresource(0, f).data(), srcFace.data(), srcFace.size_bytes());
+    }
+    pyramid.GenerateMips();
+    const uint32_t numMips = pyramid.GetNumMips();
+
+    Vector<uint32_t> mipSizes(numMips, alloc);
+    Vector<const float4*> mipFaces(static_cast<size_t>(numMips) * 6u, alloc);
+    for (uint32_t m = 0; m < numMips; ++m)
+    {
+        mipSizes[m] = std::max(1u, faceSize >> m);
+        for (uint32_t f = 0; f < 6; ++f)
+            mipFaces[static_cast<size_t>(m) * 6u + f] =
+                reinterpret_cast<const float4*>(pyramid.GetSubresource(m, f).data());
     }
 
     FTexture result(alloc);
-    // GGX always reads the full-precision pyramid. Quantize each output level only once.
-    result.Initialize(RHIResourceFormat::E5B9G9R9Ufloat, source.GetDimension(), width, height, 1, numMips, 1);
+    // GGX always reads the full-precision cubemap pyramid. Quantize each output level only once.
+    result.Initialize(RHIResourceFormat::E5B9G9R9Ufloat, RHITextureDimension::ECube, faceSize, faceSize, 1, numMips, 6);
     result.bytes.resize(result.GetSize());
-    auto* sharp = reinterpret_cast<uint32_t*>(result.GetSubresource(0, 0).data());
-    EnvironmentRows(jobs, "EnvSharp", height, [&](size_t begin, size_t end)
+    uint32_t* sharpFaces[6]{};
+    for (uint32_t f = 0; f < 6; ++f)
+        sharpFaces[f] = reinterpret_cast<uint32_t*>(result.GetSubresource(0, f).data());
+    EnvironmentRows(jobs, "CubeSharp", static_cast<size_t>(6) * faceSize, [&](size_t begin, size_t end)
         {
-            for (size_t i = begin * width; i < end * width; ++i)
-                sharp[i] = quantizeRGB9E5(float3(mipPtrs[0][i]));
+            for (size_t row = begin; row < end; ++row)
+            {
+                uint32_t face = static_cast<uint32_t>(row / faceSize);
+                size_t y = row % faceSize;
+                const float4* src = mipFaces[face] + y * faceSize;
+                uint32_t* dst = sharpFaces[face] + y * faceSize;
+                for (uint32_t x = 0; x < faceSize; ++x)
+                    dst[x] = quantizeRGB9E5(float3(src[x]));
+            }
         });
 
+    const float baseTexelSolidAngle = (4.0f * kPi) / (6.0f * static_cast<float>(faceSize) * static_cast<float>(faceSize));
     for (uint32_t mip = 1; mip < numMips; ++mip)
     {
-        const uint32_t mipWidth = std::max(1u, width >> mip);
-        const uint32_t mipHeight = std::max(1u, height >> mip);
+        const uint32_t mipSize = mipSizes[mip];
         const float roughness = ReflectionRoughnessFromMip(mip, numMips);
         const float a2 = std::pow(roughness, 4.0f);
         const uint32_t numSamples = roughness < 0.1f ? 32u : 64u;
-        const float texelSolidAngle = (4.0f * kPi) / static_cast<float>(6u * mipWidth * mipHeight) * 2.0f;
-        auto* dst = reinterpret_cast<uint32_t*>(result.GetSubresource(mip, 0).data());
+        uint32_t* dstFaces[6]{};
+        for (uint32_t f = 0; f < 6; ++f)
+            dstFaces[f] = reinterpret_cast<uint32_t*>(result.GetSubresource(mip, f).data());
 
-        EnvironmentRows(jobs, "EnvSpecular", mipHeight,
+        EnvironmentRows(jobs, "CubeSpecular", static_cast<size_t>(6) * mipSize,
                         [&](size_t begin, size_t end)
                         {
-                            for (size_t y = begin; y < end; ++y)
-                                for (uint32_t x = 0; x < mipWidth; ++x)
+                            for (size_t row = begin; row < end; ++row)
+                            {
+                                uint32_t face = static_cast<uint32_t>(row / mipSize);
+                                uint32_t y = static_cast<uint32_t>(row % mipSize);
+                                float v = (static_cast<float>(y) + 0.5f) / mipSize;
+                                uint32_t* dst = dstFaces[face] + static_cast<size_t>(y) * mipSize;
+                                for (uint32_t x = 0; x < mipSize; ++x)
                                 {
-                                    float u = (x + 0.5f) / mipWidth;
-                                    float v = (static_cast<float>(y) + 0.5f) / mipHeight;
-                                    float3 n = EquirectUVToDirection({u, v});
+                                    float u = (static_cast<float>(x) + 0.5f) / mipSize;
+                                    float3 n = CubeFaceUVToDirection(face, u, v);
                                     float3 up = std::abs(n.y) < 0.999f ? float3(0, 1, 0) : float3(1, 0, 0);
                                     float3 t = normalize(cross(up, n));
                                     float3 b = cross(n, t);
@@ -337,11 +456,9 @@ FTexture PrefilterEnvmapSpecular(const FTexture& source, JobSystem* jobs, Alloca
                                         if (NoL <= 0.0f || pdf <= 0.0f)
                                             return;
                                         float sampleSolidAngle = 1.0f / (numSamples * pdf);
-                                        float srcMip = 0.5f * std::log2(sampleSolidAngle / texelSolidAngle);
+                                        float srcMip = 0.5f * std::log2(sampleSolidAngle / baseTexelSolidAngle);
                                         float3 w = normalize(toWorld * l);
-                                        float2 uv = EquirectDirectionToUV(w);
-                                        float4 s = SampleF32Trilinear(mipPtrs.data(), mipW.data(), mipH.data(), numMips,
-                                                                      uv.x, uv.y, srcMip);
+                                        float4 s = SampleCubeF32Trilinear(mipFaces, mipSizes.data(), numMips, w, srcMip);
                                         filtered += s * NoL;
                                         weight += NoL;
                                     };
@@ -369,11 +486,62 @@ FTexture PrefilterEnvmapSpecular(const FTexture& source, JobSystem* jobs, Alloca
                                             AccumulateSample(l, pdf);
                                         }
                                     }
-                                    dst[y * mipWidth + x] = weight > 0.f ? quantizeRGB9E5(float3(filtered) / weight) : 0u;
+                                    dst[x] = weight > 0.f ? quantizeRGB9E5(float3(filtered) / weight) : 0u;
                                 }
+                            }
                         });
     }
     return result;
+}
+
+FTexture ReprojectCubemapToPanorama(const FTexture& cube, uint32_t width, JobSystem* jobs, Allocator* alloc)
+{
+    CHECK_MSG(cube.GetViewDimension() == RHITextureDimension::ECube && cube.GetNumLayers() == 6,
+              "Reprojection expects a 6-face cubemap");
+    uint32_t const size = cube.GetWidth();
+    uint32_t const height = std::max(1u, width / 2u);
+    Vector<float4> unpacked(static_cast<size_t>(6) * size * size, alloc);
+    const float4* faces[6]{};
+    for (uint32_t f = 0; f < 6; ++f)
+    {
+        float4* dst = unpacked.data() + static_cast<size_t>(f) * size * size;
+        faces[f] = dst;
+        auto sub = cube.GetSubresource(0, f);
+        if (cube.GetFormat() == RHIResourceFormat::R32G32B32A32SignedFloat)
+            std::memcpy(dst, sub.data(), sub.size_bytes());
+        else if (cube.GetFormat() == RHIResourceFormat::E5B9G9R9Ufloat)
+        {
+            auto const* packed = reinterpret_cast<const uint32_t*>(sub.data());
+            for (size_t i = 0; i < static_cast<size_t>(size) * size; ++i)
+                dst[i] = float4(dequantizeRGB9E5(packed[i]), 1.0f);
+        }
+        else if (cube.GetFormat() == RHIResourceFormat::R16G16B16A16SignedFloat)
+        {
+            auto const* packed = reinterpret_cast<const uint16_t*>(sub.data());
+            for (size_t i = 0; i < static_cast<size_t>(size) * size; ++i)
+                dst[i] = {dequantizeFP16(packed[i * 4 + 0]), dequantizeFP16(packed[i * 4 + 1]),
+                          dequantizeFP16(packed[i * 4 + 2]), dequantizeFP16(packed[i * 4 + 3])};
+        }
+        else
+            CHECK_MSG(false, "Unsupported cubemap format {} for HDRI export", cube.GetFormat());
+    }
+    FTexture out(alloc);
+    out.Initialize(RHIResourceFormat::R32G32B32A32SignedFloat, RHITextureDimension::E2D, width, height, 1, 1, 1);
+    out.bytes.resize(out.GetSize());
+    auto* pixels = reinterpret_cast<float4*>(out.bytes.data());
+    EnvironmentRows(jobs, "CubeToPano", height, [&](size_t begin, size_t end)
+        {
+            for (size_t y = begin; y < end; ++y)
+            {
+                float v = (static_cast<float>(y) + 0.5f) / height;
+                for (uint32_t x = 0; x < width; ++x)
+                {
+                    float u = (static_cast<float>(x) + 0.5f) / width;
+                    pixels[y * width + x] = SampleCubeF32Bilinear(faces, size, EquirectUVToDirection({u, v}));
+                }
+            }
+        });
+    return out;
 }
 
 void PrepareEnvironmentMap(FTexture const& source, FEnvironmentLighting& out, JobSystem* jobs, Allocator* alloc)
@@ -381,6 +549,11 @@ void PrepareEnvironmentMap(FTexture const& source, FEnvironmentLighting& out, Jo
     uint32_t width = source.GetWidth();
     uint32_t height = source.GetHeight();
     Span<const unsigned char> data = source.GetSubresource(0, 0);
+
+    out.panorama.Initialize(RHIResourceFormat::E5B9G9R9Ufloat, RHITextureDimension::E2D, width, height, 1, 1, 1);
+    out.panorama.bytes.resize(out.panorama.GetSize());
+    auto* panoDst = reinterpret_cast<uint32_t*>(out.panorama.bytes.data());
+    auto const* panoSrc = reinterpret_cast<const float4*>(data.data());
 
     Vector<float> f(width * height, alloc);
     EnvironmentRows(jobs, "EnvLuminance", height,
@@ -392,10 +565,11 @@ void PrepareEnvironmentMap(FTexture const& source, FEnvironmentLighting& out, Jo
                             float sinTheta = std::sin(pi<float>() * v);
                             for (uint32_t x = 0; x < width; ++x)
                             {
-                                float4 pixel;
-                                std::memcpy(&pixel, data.data() + (y * width + x) * sizeof(pixel), sizeof(pixel));
+                                size_t idx = y * width + x;
+                                float4 pixel = panoSrc[idx];
+                                panoDst[idx] = quantizeRGB9E5(float3(pixel));
                                 float luminance = max(pixel.x, max(pixel.y, pixel.z));
-                                f[y * width + x] = luminance * sinTheta;
+                                f[idx] = luminance * sinTheta;
                             }
                         }
                     });
@@ -420,6 +594,8 @@ void PrepareEnvironmentMap(FTexture const& source, FEnvironmentLighting& out, Jo
     }
 
     store(out.conditional, conditionalCDF, conditionalWidth, height);
-    PrefilterEnvmapSH9(source, out.sh, jobs, alloc);
-    out.specular = PrefilterEnvmapSpecular(source, jobs, alloc);
+    uint32_t faceSize = std::clamp(std::bit_ceil(std::max(width / 4u, height / 2u)), 4u, 1024u);
+    FTexture sharpCube = SamplePanoramaToCubemap(source, faceSize, jobs, alloc);
+    PrefilterEnvmapSH9(sharpCube, out.sh, jobs, alloc);
+    out.specular = PrefilterEnvmapSpecular(sharpCube, jobs, alloc);
 }

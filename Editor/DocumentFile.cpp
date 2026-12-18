@@ -14,7 +14,7 @@ namespace Editor
         constexpr char magic[] = "Foundation document";
         constexpr uint32_t version = 4;
         constexpr uint32_t projectVersion = 5;
-        constexpr uint32_t sceneMagic = fourCC("FSCN"), desktopProfile = fourCC("PCVK"), sceneVersion = 36;
+        constexpr uint32_t sceneMagic = fourCC("FSCN"), desktopProfile = fourCC("PCVK"), sceneVersion = 38;
 
         template <class T>
         struct ResourceTable
@@ -232,7 +232,8 @@ namespace Editor
         std::unordered_map<FTexture const*, std::pair<String, String>> linkedImages;
         DocumentImage runtime;
         std::vector<ProbeRegion> regions;
-        uint32_t cookedVersion = 34;
+        SharedPtr<const FLightmap> cookedLightmap;
+        bool cookedLightmapEnabled{};
         if (!assetFolder.empty())
         {
             SceneData scene;
@@ -256,7 +257,6 @@ namespace Editor
             {
                 if (component.type != "ReflectionProbe")
                     continue;
-                cookedVersion = 35;
                 auto owner = std::ranges::find(scene.nodes, component.owner, &Node::documentID);
                 auto const& probe = component.reflection;
                 if (!probe.capture || owner == scene.nodes.end() || !owner->visible)
@@ -282,6 +282,17 @@ namespace Editor
                     return false;
                 }
                 regions.push_back(region);
+            }
+            cookedLightmapEnabled = scene.lightmap.enabled;
+            if (scene.lightmap.field)
+            {
+                if (!scene.lightmap.Valid() ||
+                    !scene.MatchesLightmapSource(*scene.lightmap.field, scene.lightmap.sceneHash))
+                {
+                    error = "Lightmap is stale or invalid. Rebake or clear it before cooking.";
+                    return false;
+                }
+                cookedLightmap = scene.lightmap.field;
             }
             for (auto& c : scene.components)
                 if (c.type == "Armature" && !c.armatureIssue.empty())
@@ -334,6 +345,10 @@ namespace Editor
                 else
                     streams.skinned = true;
             }
+            if (cookedLightmap && cookedLightmap->meshLocal)
+                for (auto const& inst : scene.instances)
+                    if (inst.contributeGI && scene.nodes[inst.node].visible)
+                        usage[scene.meshes[inst.mesh].source.get()].lightmap = true;
             for (auto& t : scene.textures)
             {
                 if (library)
@@ -368,8 +383,6 @@ namespace Editor
                 }
             if (library && !library->ReadModules(scene.modules, error))
                 return false;
-            if (!scene.modules.empty())
-                cookedVersion = sceneVersion;
             uint64_t next = 1;
             for (auto& m : scene.meshes)
                 m.assetID.clear();
@@ -406,7 +419,7 @@ namespace Editor
         if (cooked)
         {
             number(sceneMagic);
-            number(cookedVersion);
+            number(sceneVersion);
             number(desktopProfile);
         }
         else
@@ -531,6 +544,14 @@ namespace Editor
                 }
                 bytes(payload);
             }
+            number(uint8_t(cookedLightmapEnabled));
+            payload.clear();
+            if (ok && cookedLightmap && !EncodeLightmap(*cookedLightmap, payload))
+            {
+                ok = false;
+                error = "Cannot encode cooked lightmap.";
+            }
+            bytes(payload);
         }
         if (!SDL_CloseIO(file) && ok)
         {
@@ -559,7 +580,7 @@ namespace Editor
 
     bool SaveJSONDocument(char const*, DocumentImage const&, String&, String const&);
     bool DecodeJSONDocument(Span<const uint8_t>, std::vector<uint8_t>&, String&, std::vector<ProbeReference>&,
-                            RenderSettings&);
+                            LightmapReference&, RenderSettings&);
     bool SaveModelTemplate(char const* path, DocumentImage const& image, String& error, bool cacheProduct)
     {
         return WriteSceneFile(path, image, false, error, {}, nullptr, cacheProduct);
@@ -593,26 +614,26 @@ namespace Editor
         r.backing = file;
         std::vector<uint8_t> decodedJSON;
         std::vector<ProbeReference> probeFiles;
+        LightmapReference lightmapRef;
         RenderSettings renderSettings;
-        uint32_t format{};
         auto first = std::ranges::find_if(r.bytes, [](uint8_t c) { return !std::isspace(c); });
         bool bom = size >= 3 && r.bytes[0] == 0xef && r.bytes[1] == 0xbb && r.bytes[2] == 0xbf;
         if (!cooked && (bom || (first != r.bytes.end() && *first == '{')))
         {
-            if (!DecodeJSONDocument(r.bytes, decodedJSON, error, probeFiles, renderSettings))
+            if (!DecodeJSONDocument(r.bytes, decodedJSON, error, probeFiles, lightmapRef, renderSettings))
                 return false;
             r.backing = AssetBytes::FromOwned(std::move(decodedJSON));
             r.bytes = r.backing.Bytes();
         }
         if (cooked)
         {
-            uint32_t signature{}, profile{};
+            uint32_t signature{}, format{}, profile{};
             r(signature, format);
             if (!r.ok || signature != sceneMagic)
                 return false;
-            if (format < 30 || format > sceneVersion)
+            if (format != sceneVersion)
             {
-                error = Format("Unsupported FSCN version {} (expected 30 through {}).", format, sceneVersion);
+                error = Format("Unsupported FSCN version {} (expected {}).", format, sceneVersion);
                 return false;
             }
             r(profile);
@@ -801,27 +822,21 @@ namespace Editor
                    r.array(t->bytes);
                    r.ok &= TextureValid(*t);
                });
-        if (cooked && format >= 32)
+        if (cooked)
         {
-            uint32_t count = 1;
-            if (format >= 33)
-                r(count);
+            uint32_t count{};
+            r(count);
             if (!r.ok || count > 64)
                 return false;
             for (uint32_t i = 0; i < count; ++i)
             {
                 ProbeReference ref;
                 auto& a = ref.region;
-                if (format >= 33)
-                    r(a.name, a.priority, a.blend);
-                if (format >= 34)
-                    r(a.node);
+                r(a.name, a.priority, a.blend, a.node);
                 uint64_t size{};
                 r(size);
-                if (!r.ok || size > r.bytes.size() || !std::isfinite(a.blend) || a.blend < 0)
+                if (!r.ok || !size || size > r.bytes.size() || !std::isfinite(a.blend) || a.blend < 0)
                     return false;
-                if (!size && format == 32)
-                    break;
                 auto field = std::make_shared<FProbeVolume>();
                 auto payload = r.take(size_t(size));
                 if (!DecodeProbeVolume(payload.Bytes(), *field, payload))
@@ -832,6 +847,25 @@ namespace Editor
                 a.Adopt(*field);
                 a.field = std::move(field);
                 probeFiles.push_back(std::move(ref));
+            }
+            uint8_t lmEnabled{};
+            uint64_t lmSize{};
+            r(lmEnabled, lmSize);
+            if (!r.ok || lmEnabled > 1 || lmSize > r.bytes.size())
+                return false;
+            lightmapRef.present = lmEnabled || lmSize > 0;
+            lightmapRef.lightmap.enabled = lmEnabled != 0;
+            if (lmSize)
+            {
+                auto field = std::make_shared<FLightmap>();
+                auto payload = r.take(size_t(lmSize));
+                if (!DecodeLightmap(payload.Bytes(), *field))
+                {
+                    error = "Invalid cooked lightmap.";
+                    return false;
+                }
+                lightmapRef.lightmap.Adopt(*field);
+                lightmapRef.lightmap.field = std::move(field);
             }
         }
         if (!r.Done())
@@ -921,6 +955,7 @@ namespace Editor
                     m.cooked = geometry[meshResources[i]];
                     if (!m.cooked)
                         return false;
+                    m.lightmapCooked = m.cooked->mesh.uv1.count == m.cooked->mesh.vertexCount;
                 }
             }
         if (access != ProjectAccess::None)
@@ -978,6 +1013,56 @@ namespace Editor
                 }
             }
             decoded.probeRegions.push_back(std::move(region));
+        }
+        if (lightmapRef.present)
+        {
+            decoded.lightmap = std::move(lightmapRef.lightmap);
+            if (cooked)
+            {
+                if (decoded.lightmap.field)
+                {
+                    if (!decoded.MatchesLightmapSource(*decoded.lightmap.field))
+                    {
+                        error = "Invalid cooked lightmap bindings.";
+                        return false;
+                    }
+                    for (auto const& inst : decoded.instances)
+                        if (inst.contributeGI && decoded.nodes[inst.node].visible)
+                        {
+                            auto const& m = decoded.meshes[inst.mesh];
+                            if (!m.cooked || m.cooked->mesh.uv1.count != m.cooked->mesh.vertexCount)
+                            {
+                                error = "Cooked lightmap receiver is missing UV1.";
+                                return false;
+                            }
+                        }
+                }
+            }
+            else if (!lightmapRef.file.empty())
+            {
+                auto filename = ProjectLibrary::Text(std::filesystem::u8path(path).parent_path() / lightmapRef.file.c_str());
+                auto map = std::make_shared<FLightmap>();
+                String issue;
+                if (!LoadLightmap(filename.c_str(), *map))
+                    issue = Format("Could not load lightmap {}. Rebake to replace it.", lightmapRef.file);
+                else if (!decoded.MatchesLightmapSource(*map, decoded.lightmap.sceneHash))
+                    issue = "Lightmap is stale. Rebake after scene changes.";
+                if (!issue.empty())
+                {
+                    if (access != ProjectAccess::Editor)
+                    {
+                        error = issue;
+                        return false;
+                    }
+                    decoded.lightmapIssue = issue;
+                    decoded.lightmap.sceneHash = 0;
+                }
+                else
+                {
+                    decoded.lightmap.Adopt(*map);
+                    decoded.lightmap.field = std::move(map);
+                }
+            }
         }
         decoded.assetFolder = std::move(assetFolder);
         decoded.renderSettings = std::move(renderSettings);

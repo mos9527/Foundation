@@ -27,7 +27,7 @@ float ReflectionMipFromRoughness(float roughness, uint32_t numMips)
 ByteAddressBuffer reflectionProbes;
 
 // Lagarde, Parallax-Corrected Cubemap (2012), and Unity HDRP reflection proxies.
-// Project the box exit point back to the capture origin before converting to lat-long UVs.
+// Project the box exit point back to the capture origin and sample the cubemap directly.
 // https://seblagarde.wordpress.com/2012/09/29/image-based-lighting-approaches-and-parallax-corrected-cubemap/
 // https://docs.unity3d.com/Packages/com.unity.render-pipelines.high-definition@17.3/manual/Reflection-Proxy-Volume.html
 float3 LocalReflection(float2 live, float3 p, float3 direction, float3 mirrorDirection,
@@ -52,9 +52,9 @@ float3 LocalReflection(float2 live, float3 p, float3 direction, float3 mirrorDir
         float weight = probe.blendDistance > 0 ? smoothstep(0, probe.blendDistance, edge) : 1;
         if (weight <= 0) continue;
         float3 ray = p - probe.captureOrigin + direction * exitDistance;
-        float2 uv = EnvMapDirToUV(dot(ray, ray) > 1e-12f ? normalize(ray) : direction, 0);
+        float3 sampleDir = dot(ray, ray) > 1e-12f ? normalize(ray) : direction;
         float mip = sharp ? 0 : ReflectionMipFromRoughness(roughness, probe.mipCount);
-        float3 radiance = gTextures2D[NonUniformResourceIndex(probe.texture)].SampleLevel(samplerState, uv, mip).rgb;
+        float3 radiance = gTexturesCube[NonUniformResourceIndex(probe.texture)].SampleLevel(samplerState, sampleDir, mip).rgb;
         // Compare Unity APV GetReflectionProbeNormalizationFactor. The ratio adjusts intensity
         // while the parallax-corrected lookup above determines the position of reflected features.
         // https://github.com/Unity-Technologies/Graphics/blob/09e812d2cbd497aa507fe67c07319cd9e384388c/Packages/com.unity.render-pipelines.core/Runtime/Lighting/ProbeVolume/ProbeVolume.hlsl#L1000-L1006

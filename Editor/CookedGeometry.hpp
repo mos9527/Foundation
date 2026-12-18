@@ -5,7 +5,7 @@ namespace Editor
 {
     struct MeshUsage
     {
-        bool rigid{}, skinned{};
+        bool rigid{}, skinned{}, lightmap{};
         String revision; // Content ID recorded when the source mesh was imported.
     };
     bool WriteCookedGeometry(DocumentIO::Writer& writer, Asset::Mesh const& source, MeshUsage usage);

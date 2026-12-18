@@ -3,6 +3,7 @@
 #include <glm/gtc/packing.hpp>
 #include <Asset/Importer/Curve.hpp>
 #include <Asset/Importer/Mesh.hpp>
+#include <Asset/Lightmap.hpp>
 
 namespace Editor
 {
@@ -121,7 +122,7 @@ namespace Editor
         if (source.curve)
         {
             CookedGeometry g;
-            if (usage.skinned || !Asset::PackCurve(*source.curve, g.curve, g.bytes))
+            if (usage.skinned || usage.lightmap || !Asset::PackCurve(*source.curve, g.curve, g.bytes))
                 return false;
             a(uint32_t(curveStream), g.curve.bounds);
             a.array(source.curve->leaves);
@@ -132,12 +133,24 @@ namespace Editor
         uint32_t streams = usage.rigid ? rigidStream : 0;
         if (usage.skinned)
             streams |= skinStream;
+        if (usage.lightmap && !usage.rigid)
+            return false;
         if (!streams || source.indices.empty() || source.indices.size() % 3 ||
             std::ranges::any_of(std::as_const(source.indices), [&](uint32_t i) { return i >= source.vertices.size(); }))
             return false;
-        if (usage.rigid && !source.lightmapUV.empty())
+        Asset::Mesh unwrapped;
+        Asset::Mesh const* rigidSource = &source;
+        if (usage.lightmap)
         {
-            if (source.lightmapUV.size() != source.vertices.size())
+            unwrapped = source;
+            String diagnostic;
+            if (!Asset::CookLightmapMesh(unwrapped, diagnostic))
+                return false;
+            rigidSource = &unwrapped;
+        }
+        if (usage.rigid && !rigidSource->lightmapUV.empty())
+        {
+            if (rigidSource->lightmapUV.size() != rigidSource->vertices.size())
                 return false;
             streams |= uv1Stream;
         }
@@ -146,7 +159,7 @@ namespace Editor
             SkinFields(a, source);
         if (usage.rigid)
         {
-            auto mesh = Asset::CookRigidMesh(source);
+            auto mesh = Asset::CookRigidMesh(*rigidSource);
             RigidFields(a, mesh);
         }
         return true;

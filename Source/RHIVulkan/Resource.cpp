@@ -67,8 +67,12 @@ vk::ImageCreateInfo vkImageCreateInfoFromRHITextureDesc(RHITextureDesc const& de
         type = vk::ImageType::e2D;
         break;
     }
+    vk::ImageCreateFlags flags =
+        desc.resource.isAlias ? vk::ImageCreateFlags(vk::ImageCreateFlagBits::eAlias) : vk::ImageCreateFlags{};
+    if (desc.dimension == ECube || desc.dimension == ECubeArray)
+        flags |= vk::ImageCreateFlagBits::eCubeCompatible;
     return vk::ImageCreateInfo{
-        .flags = desc.resource.isAlias ? vk::ImageCreateFlags(vk::ImageCreateFlagBits::eAlias) : vk::ImageCreateFlags{},
+        .flags = flags,
         .imageType = type,
         .format = vkFormatFromRHIFormat(desc.format),
         .extent = vk::Extent3D{desc.extent.x, desc.extent.y, desc.extent.z},

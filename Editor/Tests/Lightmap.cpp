@@ -130,7 +130,7 @@ int main(int argc, char** argv)
     String error;
     CHECK(Asset::PrepareLightmap(scene, Asset::LightmapLayout::Unwrap, map, surfaces, error, nullptr, &charts));
     CHECK(charts.size() == 64 * 64 && !surfaces.empty());
-    CHECK(map.meshLocal && map.cornerUV.empty() && map.bindings.size() == 2);
+    CHECK(map.meshLocal && map.bindings.size() == 2);
     CHECK(map.bindings[0].primitive == map.bindings[1].primitive && map.bindings[0].offset != map.bindings[1].offset);
     auto* uv = mesh.lightmapUV.data();
     FLightmap resized{.size = 128, .samples = 1};
@@ -178,7 +178,7 @@ int main(int argc, char** argv)
     auto native = write("Lighting.flm", File::Native);
     FLightmap loaded;
     CHECK(LoadLightmap(native.c_str(), loaded) && Asset::MatchesLightmap(scene, loaded));
-    CHECK(loaded.meshLocal && loaded.cornerUV.empty() && loaded.bindings == map.bindings);
+    CHECK(loaded.meshLocal && loaded.bindings == map.bindings);
     {
         auto texture = AssetBytes::Open(png.c_str());
         auto model = AssetBytes::Open(glb.c_str());

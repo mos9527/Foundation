@@ -1306,17 +1306,21 @@ namespace Editor
             }
         }
         RHIExtent2D size = glm::max(base * uint32_t(v.resolutionPercent) / 100u, RHIExtent2D(1));
-        const auto mode = gameViewport || game ? BakeMode::APV : bakeMode;
+        const auto mode = gameViewport || game
+            ? (scene->lightmap.enabled && lightmap ? BakeMode::Lightmap : BakeMode::APV)
+            : bakeMode;
         auto field = mode == BakeMode::APV ? nullptr : lightmap;
+        const bool only = !(gameViewport || game) && lightmapOnly;
         if (v.bakeMode != mode || v.lightmap != field ||
-            (field && mode == BakeMode::Lightmap && v.lightingOnly != lightmapOnly))
+            (field && mode == BakeMode::Lightmap && v.lightingOnly != only))
         {
             v.bakeMode = mode;
             v.lightmap = field;
+            v.lightingOnly = only;
             v.rebuild = true;
         }
         v.lightmapEV = lightmapEV;
-        v.lightingOnly = lightmapOnly;
+        v.lightingOnly = only;
         // Resolve the selected bake before constructing any heatmap bindings.
         if (!gameViewport && mode == BakeMode::APV && (v.config.probeDebug >= 7 || v.probeMetrics))
         {

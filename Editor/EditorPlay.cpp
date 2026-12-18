@@ -46,6 +46,7 @@ namespace Editor
         for (size_t i = 0; i < world.meshes.size(); ++i)
         {
             world.meshes[i].geometry = next->binding.authored.meshes[i].geometry;
+            world.meshes[i].lightmapCooked = next->binding.authored.meshes[i].lightmapCooked;
             world.meshes[i].initialUpload = false;
         }
         for (size_t i = 0; i < world.volumes.size(); ++i)

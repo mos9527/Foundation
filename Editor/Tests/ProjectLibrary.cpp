@@ -20,16 +20,27 @@ static void CheckEnvironmentFormat(ProjectLibrary& library, JobSystem& jobs)
         FEnvironmentLighting lighting;
         CHECK_MSG(library.Environment(image, lighting, &jobs, &error), "{}", error);
         CHECK(lighting.averageRadiance > 110000.f);
+        auto const& pano = lighting.panorama;
+        CHECK(pano.GetFormat() == RHIResourceFormat::E5B9G9R9Ufloat &&
+              pano.GetViewDimension() == RHITextureDimension::E2D && pano.GetNumMips() == 1 &&
+              pano.GetSize() == 32 * sizeof(uint32_t));
         auto const& map = lighting.specular;
-        CHECK(map.GetFormat() == RHIResourceFormat::E5B9G9R9Ufloat && map.GetNumMips() == 4);
-        CHECK(map.GetSize() == (32 + 8 + 2 + 1) * sizeof(uint32_t));
+        CHECK(map.GetFormat() == RHIResourceFormat::E5B9G9R9Ufloat &&
+              map.GetViewDimension() == RHITextureDimension::ECube && map.GetNumLayers() == 6 &&
+              map.GetWidth() == 4 && map.GetHeight() == 4 && map.GetNumMips() == 3);
+        CHECK(map.GetSize() == 6 * (16 + 4 + 1) * sizeof(uint32_t));
         // At shared exponent 31 the step is 128. Only the red channel saturates.
-        for (uint32_t mip = 0; mip < map.GetNumMips(); ++mip)
-        {
-            uint32_t pixel;
-            std::memcpy(&pixel, map.GetSubresource(mip).data(), sizeof(pixel));
-            CHECK(pixel == ((31u << 27) | (1u << 18) | (256u << 9) | 511u));
-        }
+        constexpr uint32_t expectedWord = (31u << 27) | (1u << 18) | (256u << 9) | 511u;
+        uint32_t panoPixel;
+        std::memcpy(&panoPixel, pano.GetSubresource(0, 0).data(), sizeof(panoPixel));
+        CHECK(panoPixel == expectedWord);
+        for (uint32_t face = 0; face < 6; ++face)
+            for (uint32_t mip = 0; mip < map.GetNumMips(); ++mip)
+            {
+                uint32_t pixel;
+                std::memcpy(&pixel, map.GetSubresource(mip, face).data(), sizeof(pixel));
+                CHECK(pixel == expectedWord);
+            }
     }
 }
 

@@ -223,6 +223,10 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
               std::isfinite(volume.maxDensity * volume.densityScale));
         CHECK(std::abs(volume.anisotropy) < 1 && volume.frameBlend >= 0 && volume.frameBlend <= 1);
     }
+    for (auto const& probe : tables.reflectionProbes)
+        CHECK_MSG(probe.texture < mTextureCubeSlots.size() && mTextureCubeSlots[probe.texture].live,
+                  "Reflection probe requires a live GPUScene cubemap texture");
+    owner.mCommittedReflectionProbes.assign(tables.reflectionProbes.begin(), tables.reflectionProbes.end());
     res.reflectionHash = FNV1a64(tables.reflectionProbes);
     res.hasNormalizedReflections = std::ranges::any_of(tables.reflectionProbes,
         [](GSReflectionProbe const& probe) { return probe.maximumGain > 0; });
@@ -372,6 +376,8 @@ uint64_t GPUScene::UpdateAssetGlobals(RendererUBO& globals) const
     globals.sheenLtcIndex = mLUTSheenLTCIndex.index;
     globals.blueNoiseIndex = mBlueNoiseIndex.index;
     globals.envMapTextureIndex = HasEnvironmentMap() ? mEnvMapIndex.index : mFoundationDefaultTexture2DIndex.index;
+    globals.envMapSpecularIndex =
+        mEnvMapSpecularIndex.IsValid() ? mEnvMapSpecularIndex.index : mFoundationDefaultTextureCubeIndex.index;
     globals.envMapMarginalCDFIndex =
         mEnvMapMarginalCDFIndex.IsValid() ? mEnvMapMarginalCDFIndex.index : mFoundationDefaultTexture2DFloatIndex.index;
     globals.envMapConditionalCDFIndex = mEnvMapConditionalCDFIndex.IsValid()

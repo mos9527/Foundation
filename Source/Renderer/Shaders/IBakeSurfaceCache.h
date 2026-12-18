@@ -43,6 +43,12 @@ uint FindSurface(float3 p, float3 n, uint instance)
     {
         uint addr = ((bucket + i) & (batch.cacheSlots - 1)) * CacheStride();
         uint old;
+#ifdef PROBE_GATHER_ONLY
+        old = surfaceCache[addr];
+        if (!old) break;
+        if (old == tag)
+            return surfaceCache[addr+1] >= (batch.sun ? 160u : 32u) ? addr : ~0u;
+#else
         if (batch.mode == ProbeTrainMode)
         {
             InterlockedCompareExchange(surfaceCache[addr], 0u, tag, old);
@@ -60,6 +66,7 @@ uint FindSurface(float3 p, float3 n, uint instance)
                 break;
             }
         }
+#endif
     }
     return ~0u;
 }
@@ -100,7 +107,13 @@ float3 TraceDiffusePath(float3 origin, float3 d, inout PCG rng, float3 sunDir, f
     float3 beta = 1, L = 0;
     // Refinement resumes just after the first diffuse scatter. Keep its
     // cosine PDF for emitter MIS and the original remaining bounce budget.
+#ifdef PROBE_GATHER_ONLY
+    const bool refining = false;
+    const bool surveyMode = false;
+#else
     bool refining = batch.mode == ProbeRefineMode;
+    bool surveyMode = batch.mode == ProbeSurveyMode;
+#endif
     float prevPdf = refining ? saturate(dot(initialNormal, d)) / Pi : receiverPDF;
     float3 prevNormal = initialNormal;
     for (uint bounce = refining ? 1u : 0u; bounce <= batch.bounces; ++bounce)
@@ -120,14 +133,18 @@ float3 TraceDiffusePath(float3 origin, float3 d, inout PCG rng, float3 sunDir, f
         HitState h = GetHitState(inst.resourceOffset, hit.primitive, hit.bary, inst, origin, d, hit.hitT);
         GSMaterial m = LoadMaterial(inst.materialIndex);
         float3 n = dot(h.geometryNormal, d) > 0 ? -h.geometryNormal : h.geometryNormal;
+#ifdef PROBE_GATHER_ONLY
+        const bool training = false;
+#else
         bool training = batch.mode == ProbeTrainMode && bounce == 0;
-        if ((bounce || !indirectOnly) && batch.mode != ProbeSurveyMode && !training && any(m.emissiveFactor > 0))
+#endif
+        if ((bounce || !indirectOnly) && !surveyMode && !training && any(m.emissiveFactor > 0))
             L += beta * EvaluateClusterEmission(hit.instance, h.uv, float3(0, 0, -dot(h.geometryNormal, d)))
                 * EmissionWeight(inst, hit, LightSampleContext(origin, prevNormal), d, prevPdf);
         if (bounce == batch.bounces) break;
         beta *= ProbeDiffuseAlbedo(m, h.uv);
         if (!any(beta > 0)) break;
-        if (batch.mode == ProbeSurveyMode)
+        if (surveyMode)
         {
             entry = FindSurface(h.position, n, hit.instance);
             modulation = beta;
@@ -145,13 +162,19 @@ float3 TraceDiffusePath(float3 origin, float3 d, inout PCG rng, float3 sunDir, f
         // Apers et al. (Ray Tracing Gems, ch. 23, sec. 3.3.3) propose ending a path at a cached
         // indirect estimate. Here the first hit keeps its direct sample and reuses the diffuse tail.
         // https://media.contentapi.ea.com/content/dam/eacom/frostbite/files/2019-ray-tracing-gems-chapter-23-apers-edblom-derousiers-hillaire.pdf#page=20
+#ifndef PROBE_NO_CACHE
+#ifdef PROBE_CACHE_ONLY
+        if (training)
+#else
         if (bounce == 0 && (training || batch.mode == ProbeGatherMode))
+#endif
         {
             // Require a cell diagonal of clearance along both surface normals.
             // This rejects back faces, thin gaps and grazing contacts on lightmaps.
             float clearance = hit.hitT * min(dot(initialNormal, d), -dot(h.geometryNormal, d));
             bool eligible = receiverPDF == 0 || clearance * batch.invCellSize > sqrt(3.f);
             if (eligible) entry = FindSurface(h.position, n, hit.instance);
+#ifndef PROBE_GATHER_ONLY
             if (training)
             {
                 if (entry == ~0u) break;
@@ -168,12 +191,16 @@ float3 TraceDiffusePath(float3 origin, float3 d, inout PCG rng, float3 sunDir, f
                 }
                 beta = 1; // Demodulate the first surface only.
             }
-            else if (entry != ~0u)
+#endif
+#ifndef PROBE_CACHE_ONLY
+            if (!training && entry != ~0u)
             {
                 modulation = beta / float(surfaceCache[entry+1]);
                 break;
             }
+#endif
         }
+#endif
         d = quatRotateToZ(n).conjugate().rotate(SampleCosineHemisphere(rng.sample2D()));
         prevNormal = n;
         prevPdf = saturate(dot(n, d)) / Pi;

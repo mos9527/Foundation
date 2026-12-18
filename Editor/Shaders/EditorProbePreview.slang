@@ -31,7 +31,7 @@ float4 DisplayLight(float3 value)
 }
 
 #ifdef EDITOR_CAPTURE_PREVIEW
-SamplerState panoramaSampler;
+SamplerState cubeSampler;
 
 [shader("compute")]
 [numthreads(8,8,1)]
@@ -40,10 +40,7 @@ void main(uint2 pixel : SV_DispatchThreadID)
     float3 d = CubeDirection(pixel);
     float4 color = 0;
     if (any(d != 0))
-    {
-        float2 uv = EnvMapDirToUV(normalize(d), 0);
-        color = DisplayLight(gTextures2D[NonUniformResourceIndex(pc.source)].SampleLevel(panoramaSampler, uv, pc.index).rgb);
-    }
+        color = DisplayLight(gTexturesCube[NonUniformResourceIndex(pc.source)].SampleLevel(cubeSampler, normalize(d), pc.index).rgb);
     preview[pixel] = color;
 }
 #else

@@ -22,12 +22,7 @@
 // Each task appends 16 float4 moments and 18 float4 CDF entries to probeAccum.
 #include "IBakeGuide.h"
 static const uint ProbeGuideVectors = 16 + 18;
-#ifdef PROBE_RECEIVER
-#include "IProbeReceivers.h"
-#endif
-
-groupshared uint probeBin[64];
-groupshared float probeMoment[64];
+static const uint ReceiverHitOffset = ProbeGuideVectors + 16;
 
 void LoadProbeGuide(uint offset, uint lane)
 {
@@ -39,10 +34,14 @@ void LoadProbeGuide(uint offset, uint lane)
     GroupMemoryBarrierWithGroupSync();
 }
 
+#ifdef PROBE_GUIDE_TRAIN
+groupshared uint probeBin[64];
+groupshared float probeMoment[64];
+
 // All columns already include any cached continuation. The sampled solar
 // term already carries the reciprocal slot probability. Keep this noise in
 // the RMS target, even when the actual scene has no sky illumination.
-float ProbeGuidePower(uint lane, float3 d)
+float ProbeGuidePower(uint lane, float2 d)
 {
 #ifdef PROBE_RELIGHT
     // Two analytic sky gradients 1 + 0.6*y +/- 0.6*x, crossed with the
@@ -51,11 +50,12 @@ float ProbeGuidePower(uint lane, float3 d)
     GSLight sky = LoadSceneLight(0);
     float3 tint = sky.color * sky.power;
     if (!any(tint > 0)) tint = 1;
-    float4 fixedLight = responses[0][lane];
+    float3 fixedLight = responses[0][lane];
+    float vis = skyVis[lane];
     // Evaluate visible sky along d. Bounced sky uses the asset's real L0/L1 basis.
-    float3 mean = fixedLight.xyz + tint * (fixedLight.w * (1 + .6f * d.y)
-                + responses[1][lane].xyz / .28209479f + responses[2][lane].xyz * (.6f / .48860251f));
-    float3 delta = .6f * tint * (fixedLight.w * d.x + responses[4][lane].xyz / .48860251f);
+    float3 mean = fixedLight + tint * (vis * (1 + .6f * d.y)
+                + responses[1][lane] / .28209479f + responses[2][lane] * (.6f / .48860251f));
+    float3 delta = .6f * tint * (vis * d.x + responses[4][lane] / .48860251f);
     float power = dot(mean, mean);
     if (batch.sun)
     {
@@ -65,23 +65,23 @@ float ProbeGuidePower(uint lane, float3 d)
         power = 0;
         [unroll] for (uint i = 5; i < 10; ++i)
         {
-            float3 v = mean + scale * responses[i][lane].xyz;
+            float3 v = mean + scale * responses[i][lane];
             power += .2f * dot(v, v);
         }
     }
     return power + dot(delta, delta);
 #else
-    float power = 0;
+    float power = skyVis[lane] * skyVis[lane];
     for (uint c = 0; c < ColumnCount(); ++c)
     {
-        float4 v = responses[c][lane];
+        float3 v = responses[c][lane];
         power += dot(v, v);
     }
     return power;
 #endif
 }
 
-void UpdateProbeGuide(uint offset, uint lane, uint bin, float3 d, float invDensity, float receiverPower)
+void UpdateProbeGuide(uint offset, uint lane, float2 d)
 {
     uint last = batch.totalSamples > 4096 ? 4096 : batch.totalSamples > 1024 ? 1024 :
                 batch.totalSamples > 256 ? 256 : 64;
@@ -90,8 +90,7 @@ void UpdateProbeGuide(uint offset, uint lane, uint bin, float3 d, float invDensi
     if (lane < batch.batchSize)
     {
         // Estimate the bin integral of squared response. Apply 1/pdf once.
-        float m = ProbeGuidePower(lane, d) * invDensity;
-        probeBin[lane] = bin;
+        float m = ProbeGuidePower(lane, d) * probeMoment[lane];
         probeMoment[lane] = isfinite(m) ? m : 0;
     }
     GroupMemoryBarrierWithGroupSync();
@@ -118,9 +117,7 @@ void UpdateProbeGuide(uint offset, uint lane, uint bin, float3 d, float invDensi
         if (lane < 16)
             [unroll] for (uint j = 0; j < 4; ++j) guide[4 * lane + j] = moments[j];
         GroupMemoryBarrierWithGroupSync();
-#ifdef PROBE_RECEIVER
-        if (batch.firstSample) receiverPower = probeAccum[offset + ProbeGuideVectors + lane/4][lane%4];
-#endif
+        float receiverPower = batch.emissiveReceivers ? probeAccum[offset + ProbeGuideVectors + lane/4][lane%4] : 1;
         BuildGuide(guide[lane] * receiverPower, lane);
         if (lane < 18)
         {
@@ -129,3 +126,4 @@ void UpdateProbeGuide(uint offset, uint lane, uint bin, float3 d, float invDensi
         }
     }
 }
+#endif

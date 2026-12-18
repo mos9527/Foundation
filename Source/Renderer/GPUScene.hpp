@@ -42,11 +42,18 @@ struct ProbeVolumeHandle
     bool operator==(ProbeVolumeHandle const&) const = default;
 };
 
+enum class TexturePoolKind : uint8_t
+{
+    E2D = 0,
+    E3D = 1,
+    ECube = 2,
+};
+
 struct TextureHandle
 {
     uint32_t index{~0u};
     uint32_t version{0};
-    bool is3D{false};
+    TexturePoolKind pool{TexturePoolKind::E2D};
     [[nodiscard]] bool IsValid() const { return index != ~0u; }
 };
 
@@ -181,8 +188,8 @@ public:
     [[nodiscard]] uint64_t GetBakeSourceKey() const;
 
     Result UploadEnvironmentMap(FTexture const& source);
-    void SetEnvironmentLighting(TextureHandle marginal, TextureHandle conditional, TextureHandle specular,
-                                FEnvironmentLighting const& lighting);
+    void SetEnvironmentLighting(TextureHandle marginal, TextureHandle conditional, TextureHandle panorama,
+                                TextureHandle specular, FEnvironmentLighting const& lighting);
     // Call between frames after submitting the last references and completing uploads for these handles.
     void Retire(Vector<GeometryHandle> geometry, Vector<TextureHandle> textures);
     [[nodiscard]] bool HasEnvironmentMap() const { return mEnvMapIndex.IsValid(); }
@@ -352,8 +359,16 @@ public:
      */
     void UploadDynamicGeometryCPU(RHICommandList* cmd);
     void UploadDynamicTexturesCPU(RHICommandList* cmd);
-    void BeginDynamicTextureGPU(RHICommandList* cmd, bool is3D, DynamicTextureGPUAccess access);
-    void EndDynamicTextureGPU(RHICommandList* cmd, bool is3D, DynamicTextureGPUAccess access);
+    void BeginDynamicTextureGPU(RHICommandList* cmd, TexturePoolKind pool, DynamicTextureGPUAccess access);
+    void EndDynamicTextureGPU(RHICommandList* cmd, TexturePoolKind pool, DynamicTextureGPUAccess access);
+    void BeginDynamicTextureGPU(RHICommandList* cmd, bool is3D, DynamicTextureGPUAccess access)
+    {
+        BeginDynamicTextureGPU(cmd, is3D ? TexturePoolKind::E3D : TexturePoolKind::E2D, access);
+    }
+    void EndDynamicTextureGPU(RHICommandList* cmd, bool is3D, DynamicTextureGPUAccess access)
+    {
+        EndDynamicTextureGPU(cmd, is3D ? TexturePoolKind::E3D : TexturePoolKind::E2D, access);
+    }
     [[nodiscard]] RHITexture* ResolveDynamicTextureGPU(TextureHandle handle, RHITextureUsage requiredUsage) const;
     void CompleteDynamicTextureGPU(TextureHandle handle, DynamicTextureGPUAccess access);
 
@@ -437,8 +452,10 @@ public:
     /* Textures */
     [[nodiscard]] BindlessPool* GetTexture2DPool();
     [[nodiscard]] BindlessPool* GetTexture3DPool();
+    [[nodiscard]] BindlessPool* GetTextureCubePool();
     [[nodiscard]] BindlessPool const* GetTexture2DPool() const;
     [[nodiscard]] BindlessPool const* GetTexture3DPool() const;
+    [[nodiscard]] BindlessPool const* GetTextureCubePool() const;
     [[nodiscard]] RHITexture* GetFoundationDefaultTexture2D() const;
     [[nodiscard]] RHITexture* GetFoundationDefaultTexture2DFloat() const;
     [[nodiscard]] RHIBuffer* GetFoundationDefaultBufferFloat() const { return mFoundationDefaultBufferFloat.Get(); }
@@ -465,6 +482,7 @@ private:
     Vector<GSInstance> mCommittedInstances;
     Vector<GSLight> mCommittedLights;
     Vector<GSVolume> mCommittedVolumes;
+    Vector<GSReflectionProbe> mCommittedReflectionProbes;
     Vector<GSMaterial> mCommittedMaterials;
     RHIDeviceScopedHandle<RHIAccelerationStructure> mTLAS;
     uint32_t mLastTLASInstancesCount{0};
@@ -476,6 +494,7 @@ public:
     // Texture Handles
     TextureHandle mFoundationDefaultTexture2DIndex;
     TextureHandle mFoundationDefaultTexture2DFloatIndex;
+    TextureHandle mFoundationDefaultTextureCubeIndex;
     // Precomputed LUTs (texture2D pool)
     TextureHandle mLUTGGXEIndex;
     TextureHandle mLUTGGXEavgIndex;
@@ -486,8 +505,9 @@ public:
     TextureHandle mLUTGGXEIORIndex;
     TextureHandle mLUTGGXEIORInvIndex;
     TextureHandle mLUTSheenLTCIndex;
-    // Environment map (texture2D pool)
+    // Environment map (panorama/CDFs in texture2D pool, specular in textureCube pool)
     TextureHandle mEnvMapIndex;
+    TextureHandle mEnvMapSpecularIndex;
     TextureHandle mEnvMapMarginalCDFIndex;
     TextureHandle mEnvMapConditionalCDFIndex;
     uint32_t mEnvMapPrefilteredMips{0u};

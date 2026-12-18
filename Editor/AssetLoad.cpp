@@ -4,6 +4,7 @@
 #include <Asset/Importer/Mesh.hpp>
 #include <Asset/Importer/Parallel.hpp>
 #include <glm/gtx/quaternion.hpp>
+#include "LightmapInspector.hpp"
 #include "Style.hpp"
 #include "Workspace.hpp"
 
@@ -226,6 +227,7 @@ namespace Editor
                 PrepareEnvironmentMap(*data.environmentMap, lighting, workers, GLOBAL_ALLOC);
             texture("Environment marginal CDF", lighting.marginal);
             texture("Environment conditional CDF", lighting.conditional);
+            texture("Environment panorama", lighting.panorama);
             texture("Environment specular", lighting.specular);
         }
         stage = "Preparing geometry";
@@ -327,10 +329,19 @@ namespace Editor
                 return;
             }
         }
+        if ((kind == Kind::Open || kind == Kind::Restore || (kind == Kind::Append && foundationScene)) &&
+            data.lightmap.field)
+        {
+            stage = "Preparing lightmap";
+            PrepareLoadedLightmap(*this, workers);
+            if (cancelled || !error.empty())
+                return;
+        }
         stage = "Uploading resources";
         if (catalog)
         {
             geometry.clear();
+            lightmapGeometry.clear();
             if (projectAsset->type != AssetType::Texture || !data.textures.front().documentID)
                 textures.clear(); // Catalog-only assets do not acquire GPU residency.
         }
@@ -341,22 +352,29 @@ namespace Editor
         if (index < textures.size())
             return Format("texture {} '{}'", index, textures[index].name);
         auto i = index - textures.size();
-        auto const& mesh = data.meshes[i];
-        return Format("{} {} '{}'", mesh.source->curve ? "curve" : "mesh", i, data.nodes[mesh.node].name);
+        if (i < geometry.size())
+        {
+            auto const& mesh = data.meshes[i];
+            return Format("{} {} '{}'", mesh.source->curve ? "curve" : "mesh", i, data.nodes[mesh.node].name);
+        }
+        return Format("lightmap mesh {}", i - geometry.size());
     }
 
-    std::pair<uint32_t, uint32_t> AssetLoad::DescriptorCounts(Scene& scene) const
+    std::tuple<uint32_t, uint32_t, uint32_t> AssetLoad::DescriptorCounts(Scene& scene) const
     {
         auto& gpu = *scene.gpu;
         auto streaming = gpu.GetTextureStreamingStats();
         uint32_t images = gpu.GetTexture2DPool()->GetStats().activeBindings + streaming.tailsOnly;
         uint32_t volumes = scene.Required3DBindings();
+        uint32_t cubes = scene.RequiredCubeBindings();
         bool canStream = streaming.textures != 0;
         for (size_t i = 0; i < textures.size(); ++i)
         {
             if (i < retainedTextures.size() && retainedTextures[i].IsValid()) continue;
             auto const& desc = textures[i].descriptor;
-            if (desc.GetViewDimension() == RHITextureDimension::E3D) ++volumes;
+            auto const viewDim = desc.GetViewDimension();
+            if (viewDim == RHITextureDimension::E3D) ++volumes;
+            else if (viewDim == RHITextureDimension::ECube) ++cubes;
             else ++images;
             if (i < data.textures.size() && desc.GetNumMips() > 1 && std::max(desc.GetWidth(), desc.GetHeight()) > GPUScene::kMaterialMipTailExtent)
             {
@@ -364,14 +382,19 @@ namespace Editor
                 canStream = true;
             }
         }
-        return {images + uint32_t(canStream), volumes}; // One replacement upload may be in flight.
+        for (auto const& c : data.components)
+            if (c.type == "ReflectionProbe" && c.reflection.capture)
+                ++cubes;
+        return {images + uint32_t(canStream), volumes, cubes}; // One replacement upload may be in flight.
     }
 
     bool AssetLoad::NeedsMoreDescriptors(Scene& scene) const
     {
         auto& gpu = *scene.gpu;
-        auto [images, volumes] = DescriptorCounts(scene);
-        return images > gpu.GetTexture2DPool()->GetStats().capacity || volumes > gpu.GetTexture3DPool()->GetStats().capacity;
+        auto [images, volumes, cubes] = DescriptorCounts(scene);
+        return images > gpu.GetTexture2DPool()->GetStats().capacity ||
+            volumes > gpu.GetTexture3DPool()->GetStats().capacity ||
+            cubes > gpu.GetTextureCubePool()->GetStats().capacity;
     }
 
     bool AssetLoad::Submit(Scene& scene)
@@ -379,9 +402,10 @@ namespace Editor
         auto& gpu = *scene.gpu;
         if (!reserved)
         {
-            auto [images, volumes] = DescriptorCounts(scene);
+            auto [images, volumes, cubes] = DescriptorCounts(scene);
             gpu.GetTexture2DPool()->ReserveAfterGPUCompletion(images);
             gpu.GetTexture3DPool()->ReserveAfterGPUCompletion(volumes);
+            gpu.GetTextureCubePool()->ReserveAfterGPUCompletion(cubes);
             reserved = true;
         }
         size_t bytes = 0;
@@ -407,7 +431,7 @@ namespace Editor
                     bytes += t.image->bytes.size();
                 }
             }
-            else
+            else if (submitted < textures.size() + geometry.size())
             {
                 size_t i = submitted - textures.size();
                 auto& g = geometry[i];
@@ -428,6 +452,18 @@ namespace Editor
                                                         : GPUScene::GeometryHistory::KeepPositionHistory);
                 bytes += mesh.packed.size() * sizeof(FQVertex);
             }
+            else
+            {
+                auto& lg = lightmapGeometry[submitted - textures.size() - geometry.size()];
+                if (lg.retained)
+                    result = Result::Ready;
+                else
+                {
+                    auto reader = lg.upload->BlobReader();
+                    result = gpu.Upload(&reader, lg.upload->mesh, lg.handle, GPUScene::MeshUsage::RasterOnly);
+                    bytes += lg.upload->Payload().size();
+                }
+            }
             if (result != Result::InProgress && result != Result::Ready)
             {
                 error = Format("Could not upload {} from {} (GPUScene result {}).", name, path, int(result));
@@ -446,6 +482,9 @@ namespace Editor
         for (size_t i = 0; i < data.meshes.size(); ++i)
             if (data.meshes[i].geometry.IsValid() && (i >= geometry.size() || !geometry[i].retained))
                 geometryHandles.push_back(data.meshes[i].geometry);
+        for (auto const& lg : lightmapGeometry)
+            if (lg.handle.IsValid() && !lg.retained)
+                geometryHandles.push_back(lg.handle);
         for (size_t i = 0; i < textures.size(); ++i)
             if (textures[i].handle.IsValid() && (i >= retainedTextures.size() || !retainedTextures[i].IsValid()))
                 textureHandles.push_back(textures[i].handle);
@@ -656,8 +695,11 @@ namespace Editor
         while (load.ready < load.submitted)
         {
             size_t i = load.ready;
-            auto status = i < load.textures.size() ? gpu.Query(load.textures[i].handle)
-                                                   : gpu.Query(load.data.meshes[i - load.textures.size()].geometry);
+            auto status = i < load.textures.size()
+                ? gpu.Query(load.textures[i].handle)
+                : i < load.textures.size() + load.geometry.size()
+                    ? gpu.Query(load.data.meshes[i - load.textures.size()].geometry)
+                    : gpu.Query(load.lightmapGeometry[i - load.textures.size() - load.geometry.size()].handle);
             if (status != Result::Ready)
             {
                 load.error = Format("Loading {} from {} failed (GPUScene result {}).", load.ResourceName(i), load.path,
@@ -885,7 +927,7 @@ namespace Editor
                     for (size_t i = 0; i < environmentHandles.size(); ++i)
                         environmentHandles[i] = load.textures[load.environmentStart + i].handle;
                 gpu.SetEnvironmentLighting(environmentHandles[0], environmentHandles[1], environmentHandles[2],
-                                           load.lighting);
+                                           environmentHandles[3], load.lighting);
             }
             if (load.kind == Kind::Environment)
             {
@@ -940,6 +982,10 @@ namespace Editor
                     static_cast<SceneData&>(*scene) = std::move(data);
                 for (size_t i = 0; i < textureCount; ++i)
                     scene->textureHandles.push_back(load.textures[i].handle);
+                for (auto const& lg : load.lightmapGeometry)
+                    scene->lightmapMeshes[lg.original] = {lg.cooked, lg.handle};
+                if (load.lightmapData && scene->lightmap.field)
+                    stagedLightmapData = {scene->lightmap.field, std::move(load.lightmapData)};
                 if (!restore && !load.foundationScene && !primitive && scene->lights.empty())
                 {
                     int node = int(scene->nodes.size());

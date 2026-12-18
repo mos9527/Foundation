@@ -49,16 +49,21 @@ struct PiecewiseConstant2D
     float PDF(float2 sample) const;
 };
 void PrefilterEnvmapSH9(const FTexture& source, Span<float3> sh9, JobSystem* jobs, Allocator* alloc);
-// RGBA32F panorama in, RGB9E5 sharp radiance and GGX mips out.
+FTexture SamplePanoramaToCubemap(const FTexture& panorama, uint32_t faceSize, JobSystem* jobs, Allocator* alloc);
+// RGBA32F cubemap (or panorama) in, RGB9E5 cubemap with sharp mip 0 and GGX mips out.
 FTexture PrefilterEnvmapSpecular(const FTexture& source, JobSystem* jobs, Allocator* alloc);
+FTexture ReprojectCubemapToPanorama(const FTexture& cube, uint32_t width, JobSystem* jobs, Allocator* alloc);
 float ReflectionRoughnessFromMip(uint32_t mip, uint32_t numMips);
 float ReflectionMipFromRoughness(float roughness, uint32_t numMips);
 
 struct FEnvironmentLighting
 {
-    FTexture marginal, conditional, specular;
+    FTexture marginal, conditional, panorama, specular;
     Array<float3, 9> sh{};
     float averageRadiance{1};
-    explicit FEnvironmentLighting(Allocator* alloc = GLOBAL_ALLOC) : marginal(alloc), conditional(alloc), specular(alloc) {}
+    explicit FEnvironmentLighting(Allocator* alloc = GLOBAL_ALLOC)
+        : marginal(alloc), conditional(alloc), panorama(alloc), specular(alloc)
+    {
+    }
 };
 void PrepareEnvironmentMap(FTexture const& source, FEnvironmentLighting& out, JobSystem* jobs, Allocator* alloc);

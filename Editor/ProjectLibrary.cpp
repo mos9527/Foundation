@@ -1290,7 +1290,8 @@ namespace Editor
                                         StringView name)
     {
         auto identity = ValidID(usage.revision) ? usage.revision : MeshKey(mesh);
-        auto key = Format("{}-{}{}.mesh", identity, int(usage.rigid), int(usage.skinned));
+        auto key = usage.lightmap ? Format("{}-{}{}-lm.mesh", identity, int(usage.rigid), int(usage.skinned))
+                                  : Format("{}-{}{}.mesh", identity, int(usage.rigid), int(usage.skinned));
         auto path = products / key.c_str();
         auto result = ActiveBakes<AssetBytes>::Run(path, [&]
         {
@@ -1361,12 +1362,13 @@ namespace Editor
     bool ProjectLibrary::Environment(FTexture const& image, FEnvironmentLighting& out, JobSystem* workers,
                                      String* cacheError)
     {
-        auto path = products / (std::string(ImageKey(image).c_str()) + ".rgb9e5.lighting");
+        auto path = products / (std::string(ImageKey(image).c_str()) + ".rgb9e5-cube.lighting");
         auto transfer = [](auto& codec, FEnvironmentLighting& lighting)
         {
             codec(lighting.sh, lighting.averageRadiance);
             Image(codec, lighting.marginal);
             Image(codec, lighting.conditional);
+            Image(codec, lighting.panorama);
             Image(codec, lighting.specular);
         };
         auto result = GetProduct<std::optional<FEnvironmentLighting>>(path, [&](Reader& reader)
@@ -1375,7 +1377,10 @@ namespace Editor
             FEnvironmentLighting lighting;
             transfer(reader, lighting);
             if (reader.Done() && lighting.marginal.IsValid() && lighting.conditional.IsValid() &&
-                lighting.specular.IsValid() && lighting.specular.GetFormat() == RHIResourceFormat::E5B9G9R9Ufloat)
+                lighting.panorama.IsValid() && lighting.panorama.GetFormat() == RHIResourceFormat::E5B9G9R9Ufloat &&
+                lighting.panorama.GetViewDimension() == RHITextureDimension::E2D &&
+                lighting.specular.IsValid() && lighting.specular.GetFormat() == RHIResourceFormat::E5B9G9R9Ufloat &&
+                lighting.specular.GetViewDimension() == RHITextureDimension::ECube)
                 return lighting;
             return {};
         }, [&](Writer& writer, String&)

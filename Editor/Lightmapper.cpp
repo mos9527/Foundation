@@ -14,16 +14,18 @@ namespace Editor
     {
         RHIDeviceScopedHandle<RHIBuffer> texels;
         SharedPtr<const LightmapResult> data;
+        size_t coverage{};
+        double seconds{};
     };
 
     struct LightmapPreview
     {
+        SharedPtr<const FLightmap> field;
         uint32_t size{}, samples{}, bounces{};
         size_t receivers{};
         SharedPtr<PreviewAtlas> atlas;
         RHIDeviceScopedHandle<RHIBuffer> bindings;
         uint64_t layout{};
-        uint64_t stamp{};
         size_t coverage{};
         double seconds{};
     };
@@ -91,6 +93,16 @@ namespace Editor
         if (mode == bakeMode || BakeModeLocked())
             return;
         bakeMode = mode;
+        if (scene && !game)
+        {
+            bool const enabled = mode != BakeMode::APV;
+            if (scene->lightmap.enabled != enabled)
+            {
+                FinishEdit();
+                scene->lightmap.enabled = enabled;
+                history.Commit(*scene, "Set Bake Mode", Fields(Section::Settings));
+            }
+        }
         if (showProbes || showLightmapper)
             OpenBakeSettings();
         auto& v = views.at(focused);
@@ -135,16 +147,17 @@ namespace Editor
     {
         if (!CanBakeLightmap() || !CheckBakeMipBudget("Lightmap bake"))
             return;
+        auto const& authored = scene->lightmap;
         lightmapJob = std::make_shared<LightmapJob>();
         auto& map = lightmapJob->work->result.map;
-        map.size = lightmapSize;
-        map.samples = lightmapSamples;
-        map.bounces = lightmapBounces;
-        lightmapJob->settings = lightmapSettings;
+        map.size = authored.size;
+        map.samples = authored.samples;
+        map.bounces = authored.bounces;
+        lightmapJob->settings = authored.settings;
         auto& settings = lightmapJob->settings;
-        if (!lightmapAdaptiveTraining)
+        if (!authored.adaptiveTraining)
             settings.targetCacheRSE = 0;
-        if (!lightmapAdaptiveGather)
+        if (!authored.adaptiveGather)
             settings.targetGatherRSE = 0;
         settings.minSamples = std::min(settings.minSamples, map.samples);
         completedTask = nullptr;
@@ -161,11 +174,16 @@ namespace Editor
         return lightmap ? lightmap->atlas->data : nullptr;
     }
 
-    void Workspace::ClearLightmap()
+    void Workspace::ClearLightmap(bool dropCache)
     {
         lightmapInspector.reset();
         lightmap.reset();
         lightmapStatus.clear();
+        if (dropCache)
+        {
+            lightmapAtlases.clear();
+            stagedLightmapData = {};
+        }
     }
 
     void Workspace::DrawLightmapper()
@@ -178,9 +196,11 @@ namespace Editor
             ImGui::End();
             return;
         }
+        auto& lm = scene->lightmap;
+        auto const before = lm;
         if ((!lightmap && !lightmapJob) || ImGui::CollapsingHeader("Bake settings"))
         {
-            ImGui::BeginDisabled(bool(lightmapJob));
+            ImGui::BeginDisabled(bool(lightmapJob) || bool(game));
             const auto& style = ImGui::GetStyle();
             const float width = ImGui::GetContentRegionAvail().x;
             const float half = (width - style.ItemSpacing.x) * .5f;
@@ -203,20 +223,22 @@ namespace Editor
                     value = percent / 100;
             };
             ImGui::PushItemWidth(column - ImGui::CalcTextSize("Atlas size").x - style.ItemInnerSpacing.x);
-            if (ImGui::BeginCombo("Atlas size", Format("{} x {}", lightmapSize, lightmapSize).c_str()))
+            if (ImGui::BeginCombo("Atlas size", Format("{} x {}", lm.size, lm.size).c_str()))
             {
-                for (int n : {128, 256, 512, 1024, 2048, 4096})
-                    if (ImGui::Selectable(Format("{} x {}", n, n).c_str(), lightmapSize == n))
-                        lightmapSize = n;
+                for (uint32_t n : {128u, 256u, 512u, 1024u, 2048u, 4096u})
+                    if (ImGui::Selectable(Format("{} x {}", n, n).c_str(), lm.size == n))
+                        lm.size = n;
                 ImGui::EndCombo();
             }
             if (paired)
                 ImGui::SameLine(right);
-            ImGui::SliderInt("Bounces", &lightmapBounces, 0, 16);
+            int bounces = int(lm.bounces);
+            if (ImGui::SliderInt("Bounces", &bounces, 0, 16))
+                lm.bounces = uint32_t(bounces);
             ImGui::PopItemWidth();
 
-            auto& settings = lightmapSettings;
-            ImGui::BeginDisabled(!lightmapBounces);
+            auto& settings = lm.settings;
+            ImGui::BeginDisabled(!lm.bounces);
             ImGui::Checkbox("Diffuse surface cache", &settings.surfaceCache);
             ImGui::SetItemTooltip(
                 "Share indirect diffuse paths across receivers. Coarse cells can blur or leak lighting.");
@@ -236,8 +258,8 @@ namespace Editor
                 ImGui::DragFloat("Cache cell size", &settings.cellSize, .001f, 0.f, 10000.f,
                                  settings.cellSize == 0 ? "Auto" : "%.4f", ImGuiSliderFlags_AlwaysClamp);
                 ImGui::SetItemTooltip("World units. Set to zero to fit the grid to the receiver bounds.");
-                ImGui::Checkbox("Adaptive training", &lightmapAdaptiveTraining);
-                if (lightmapAdaptiveTraining)
+                ImGui::Checkbox("Adaptive training", &lm.adaptiveTraining);
+                if (lm.adaptiveTraining)
                 {
                     if (paired)
                         ImGui::SameLine(right);
@@ -268,16 +290,16 @@ namespace Editor
                                           "Uses existing gather paths. No extra training rays.");
                 }
                 ImGui::TableNextColumn();
-                ImGui::Checkbox("Adaptive gather", &lightmapAdaptiveGather);
+                ImGui::Checkbox("Adaptive gather", &lm.adaptiveGather);
                 ImGui::EndTable();
             }
 
             const float cell = width / 3 - 2 * style.CellPadding.x;
             const bool stacked = cell < sampleWidth;
-            if (!lightmapAdaptiveGather)
+            if (!lm.adaptiveGather)
             {
                 ImGui::SetNextItemWidth(-ImGui::CalcTextSize("Samples per texel").x - style.ItemInnerSpacing.x);
-                samples("Samples per texel", lightmapSamples, 1 << 20);
+                samples("Samples per texel", lm.samples, 1 << 20);
             }
             else if (ImGui::BeginTable("##GatherSettings", stacked ? 2 : 3, tableFlags | ImGuiTableFlags_BordersInnerV))
             {
@@ -303,10 +325,10 @@ namespace Editor
                     ImGui::SetNextItemWidth(-FLT_MIN);
                 };
                 parameter(maximum);
-                samples("##Maximum", lightmapSamples, 1 << 20);
-                settings.minSamples = std::min(settings.minSamples, uint32_t(lightmapSamples));
+                samples("##Maximum", lm.samples, 1 << 20);
+                settings.minSamples = std::min(settings.minSamples, lm.samples);
                 parameter(minimum);
-                samples("##Minimum", settings.minSamples, lightmapSamples);
+                samples("##Minimum", settings.minSamples, int(lm.samples));
                 ImGui::SetItemTooltip("Minimum samples per texel. Checks start after four complete 64-path blocks.");
                 parameter("Gather target RSE");
                 target("##GatherTargetRSE", settings.targetGatherRSE);
@@ -318,6 +340,8 @@ namespace Editor
             ImGui::EndDisabled();
             ImGui::TextDisabled("One atlas for visible rigid GI contributors.");
         }
+        if (before != lm)
+            Edited("Edit Lightmapper", Fields(Section::Settings));
         ImGui::BeginDisabled(!CanBakeLightmap());
         if (ImGui::Button("Bake lightmap", {-FLT_MIN, 0}))
             RequestLightmap();
@@ -335,22 +359,35 @@ namespace Editor
                     UI::DrawLightmapProgress(*p.lightmap, width);
             }
         }
-        else if (lightmap)
+        else if (lm.field || lightmap)
         {
+            const bool canExport = lightmap && !lightmap->atlas->data->charts.empty() && !lightmapExport;
             UI::ButtonRow actions(2);
-            ImGui::BeginDisabled(bool(lightmapExport));
+            ImGui::BeginDisabled(!canExport);
             if (actions.Button(lightmapExport ? "Exporting..." : "Export..."))
                 ImGui::OpenPopup("Export lightmap");
             ImGui::EndDisabled();
+            ImGui::BeginDisabled(bool(game));
             if (actions.Button("Clear result"))
-                ClearLightmap();
+            {
+                FinishEdit();
+                ClearLightmap(false);
+                lm.field.reset();
+                lm.sceneHash = 0;
+                scene->lightmapIssue.clear();
+                history.Commit(*scene, "Clear Lightmap", Fields(Section::Settings));
+                for (auto& [id, v] : views)
+                    if (v.lightmap)
+                        v.rebuild = true;
+            }
+            ImGui::EndDisabled();
         }
         else if (!device->GetCapabilities().raytracingInline)
             ImGui::TextWrapped("Baking requires inline ray tracing.");
         else if (!CanBakeLightmap())
             ImGui::TextWrapped("Pause playback, finish other jobs and make a mesh visible to bake.");
         ImGui::Separator();
-        ImGui::BeginDisabled(bool(lightmapJob));
+        ImGui::BeginDisabled(bool(lightmapJob) || bool(game));
         if (ImGui::RadioButton("Lightmap", bakeMode == BakeMode::Lightmap))
             SetBakeMode(BakeMode::Lightmap);
         ImGui::SameLine();
@@ -368,6 +405,8 @@ namespace Editor
         ImGui::SetItemTooltip("Adds to camera exposure in the viewport. Also sets atlas and SDR export exposure. Right-click to reset.");
         if (ImGui::IsItemClicked(ImGuiMouseButton_Right))
             lightmapEV = 0;
+        if (!scene->lightmapIssue.empty())
+            ImGui::TextWrapped("%s", scene->lightmapIssue.c_str());
         if (lightmap)
         {
             auto& m = *lightmap;
@@ -375,8 +414,11 @@ namespace Editor
             auto& stats = debug.stats;
             if (lightmapJob)
                 ImGui::SeparatorText("Previous bake");
-            ImGui::Text("%u x %u    %.1f spp    %u bounces", m.size, m.size, double(stats.gatherPaths) / m.coverage,
-                        m.bounces);
+            if (stats.gatherPaths && m.coverage)
+                ImGui::Text("%u x %u    %.1f spp    %u bounces", m.size, m.size,
+                            double(stats.gatherPaths) / m.coverage, m.bounces);
+            else
+                ImGui::Text("%u x %u    %u spp    %u bounces", m.size, m.size, m.samples, m.bounces);
             if (stats.adaptive)
                 ImGui::Text("%u converged    %zu capped at %u", stats.converged, m.coverage - stats.converged,
                             m.samples);
@@ -391,14 +433,20 @@ namespace Editor
                                       (unsigned long long)stats.trainingPaths,
                                       (unsigned long long)stats.refinementPaths, stats.refinedCells);
             }
-            ImGui::Text("%zu receivers    %.1f%% coverage    %.2f s", m.receivers,
-                        100. * lightmap->coverage / (m.size * m.size), lightmap->seconds);
-            if (!lightmapJob)
+            if (m.seconds > 0)
+                ImGui::Text("%zu receivers    %.1f%% coverage    %.2f s", m.receivers,
+                            100. * m.coverage / (m.size * m.size), m.seconds);
+            else if (m.coverage)
+                ImGui::Text("%zu receivers    %.1f%% coverage", m.receivers, 100. * m.coverage / (m.size * m.size));
+            else
+                ImGui::Text("%zu receivers", m.receivers);
+            if (!lightmapJob && stats.gatherPaths)
             {
                 bool details = ImGui::CollapsingHeader("Bake diagnostics");
                 UI::DrawLightmapProgress(debug, ImGui::GetContentRegionAvail().x, details);
             }
-            DrawLightmapInspector(*this, LightmapData());
+            if (!m.atlas->data->charts.empty())
+                DrawLightmapInspector(*this, LightmapData());
         }
         else
             ImGui::TextDisabled("Base colors until the first bake.");
@@ -407,7 +455,7 @@ namespace Editor
         if (!lightmap)
             ImGui::TextWrapped("Lightmap keeps specular highlights and excluded lights live. "
                                "Turn off Contribute to baked GI on skinned meshes and curves. "
-                               "Play and still renders keep their original lighting.");
+                               "Still renders keep their original lighting.");
         ImGui::End();
     }
 
@@ -616,24 +664,16 @@ namespace Editor
                                          .size = bytes});
         }
 
-        SharedPtr<LightmapPreview> BindPreview(RHIDevice* device, Scene const& scene, LightmapPreview const& src)
+        SharedPtr<LightmapPreview> BindPreview(RHIDevice* device, Scene const& scene,
+                                               SharedPtr<const FLightmap> const& target,
+                                               SharedPtr<PreviewAtlas> const& atlas)
         {
-            auto result = std::make_shared<LightmapPreview>();
-            auto& field = *result;
-            field.atlas = src.atlas;
-            field.size = src.size;
-            field.samples = src.samples;
-            field.bounces = src.bounces;
-            field.receivers = src.receivers;
-            field.coverage = src.coverage;
-            field.seconds = src.seconds;
-            field.stamp = src.stamp;
-            field.layout = PreviewLayout(scene);
-            auto& data = *field.atlas->data;
-            field.bindings = BindingBuffer(device, scene.instanceNodes.size() * sizeof(GSLightmapBinding));
-            auto* table = field.bindings->Map<GSLightmapBinding>();
+            auto const& data = *atlas->data;
+            auto bindings =
+                BindingBuffer(device, std::max<size_t>(1, scene.instanceNodes.size()) * sizeof(GSLightmapBinding));
+            auto* table = bindings->Map<GSLightmapBinding>();
             size_t receiver = 0, liveID = 0;
-            for (auto& inst : scene.instances)
+            for (auto const& inst : scene.instances)
             {
                 if (!scene.nodes[inst.node].visible)
                     continue;
@@ -641,15 +681,40 @@ namespace Editor
                 row = {};
                 if (!inst.contributeGI)
                     continue;
-                auto& binding = data.map.bindings[receiver++];
-                auto& mesh = scene.lightmapMeshes.at(scene.meshes[inst.mesh].source);
-                CHECK(mesh.source == data.meshes[binding.primitive]);
+                auto const& mesh = scene.meshes[inst.mesh];
+                if (mesh.skin >= 0 || !mesh.source || mesh.source->curve)
+                    continue;
+                if (receiver >= data.map.bindings.size())
+                    return nullptr;
+                auto const& binding = data.map.bindings[receiver++];
+                GeometryHandle geometry = mesh.geometry;
+                if (auto it = scene.lightmapMeshes.find(mesh.source); it != scene.lightmapMeshes.end())
+                {
+                    if (!data.meshes.empty() &&
+                        (binding.primitive >= data.meshes.size() || it->second.source != data.meshes[binding.primitive]))
+                        return nullptr;
+                    geometry = it->second.geometry;
+                }
+                else if (data.map.meshLocal && !mesh.lightmapCooked)
+                    return nullptr;
                 row.scaleOffset = float4(binding.scale, binding.offset);
                 uint32_t type;
                 GSInstanceFlags flags;
-                scene.gpu->ResolveGeometry(mesh.geometry, row.primitiveOffset, type, flags);
+                scene.gpu->ResolveGeometry(geometry, row.primitiveOffset, type, flags);
             }
-            CHECK(liveID == scene.instanceNodes.size() && receiver == data.map.bindings.size());
+            if (liveID != scene.instanceNodes.size() || receiver != data.map.bindings.size())
+                return nullptr;
+            auto result = std::make_shared<LightmapPreview>();
+            result->field = target;
+            result->atlas = atlas;
+            result->bindings = std::move(bindings);
+            result->size = data.map.size;
+            result->samples = data.map.samples;
+            result->bounces = data.map.bounces;
+            result->receivers = data.map.bindings.size();
+            result->coverage = atlas->coverage;
+            result->seconds = atlas->seconds;
+            result->layout = PreviewLayout(scene);
             return result;
         }
 
@@ -674,6 +739,7 @@ namespace Editor
             batch.End();
             job.uploadValue = batch.CompletionValue();
             work.pixels = Vector<LightmapWork::Pixel>(GLOBAL_ALLOC);
+            field.atlas->coverage = work.coverage;
             field.size = work.result.map.size;
             field.samples = work.result.map.samples;
             field.bounces = work.result.map.bounces;
@@ -681,7 +747,160 @@ namespace Editor
             field.coverage = work.coverage;
             field.atlas->data = std::make_shared<LightmapResult>(std::move(work.result));
         }
+
+        SharedPtr<PreviewAtlas> CreatePreviewAtlas(RHIDevice* device, SharedPtr<const LightmapResult> data)
+        {
+            auto const& map = data->map;
+            Vector<LightmapWork::Pixel> pixels(map.texels.size(), GLOBAL_ALLOC);
+            for (size_t i = 0; i < map.texels.size(); ++i)
+            {
+                float3 unlit = i < data->unlit.size() ? float3(data->unlit[i]) : map.texels[i].Unpack().reference;
+                pixels[i] = {map.texels[i], quantizeRGB9E5(unlit)};
+            }
+            auto atlas = std::make_shared<PreviewAtlas>();
+            const size_t bytes = pixels.size() * sizeof(LightmapWork::Pixel);
+            atlas->texels = ImmediateCreateBuffer(
+                device, {.usage = RHIBufferUsageBits::DeviceAddress | RHIBufferUsageBits::TransferDestination, .size = bytes},
+                pixels.data(), bytes);
+            for (auto c : data->charts)
+                if (c && !(c & Asset::LightmapPadding))
+                    ++atlas->coverage;
+            atlas->data = std::move(data);
+            return atlas;
+        }
     } // namespace
+
+    void PrepareLoadedLightmap(AssetLoad& load, JobSystem* workers)
+    {
+        auto const& data = load.data;
+        auto const& map = *data.lightmap.field;
+        std::map<Asset::Mesh const*, uint32_t> remap;
+        Vector<Asset::Mesh const*> sources(GLOBAL_ALLOC);
+        bool allCookedOnMeshes = true;
+        for (auto const& inst : data.instances)
+        {
+            if (!inst.contributeGI || !data.nodes[inst.node].visible)
+                continue;
+            auto const& m = data.meshes[inst.mesh];
+            if (m.skin >= 0 || !m.source || m.source->curve || m.source->vertices.empty() || m.source->indices.empty())
+                continue;
+            if (!m.lightmapCooked)
+                allCookedOnMeshes = false;
+            if (!map.meshLocal || m.lightmapCooked)
+                continue;
+            auto [slot, inserted] = remap.try_emplace(m.source.get(), uint32_t(load.lightmapGeometry.size()));
+            if (!inserted)
+                continue;
+            auto& entry = load.lightmapGeometry.emplace_back();
+            entry.original = m.source;
+            if (auto cached = load.retainedLightmapMeshes.find(m.source); cached != load.retainedLightmapMeshes.end())
+            {
+                entry.cooked = cached->second.source;
+                entry.handle = cached->second.geometry;
+                entry.retained = true;
+                sources.push_back(nullptr);
+            }
+            else
+                sources.push_back(m.source.get());
+        }
+        if (!sources.empty())
+        {
+            auto pack = [&](size_t i, Asset::Mesh&& mesh)
+            {
+                auto packed = Asset::PackMesh(mesh);
+                auto upload = std::make_shared<CookedGeometry>();
+                upload->mesh = std::move(packed.first);
+                upload->backing = AssetBytes::FromOwned({packed.second.begin(), packed.second.end()});
+                load.lightmapGeometry[i].upload = std::move(upload);
+                load.lightmapGeometry[i].cooked = std::make_shared<Asset::Mesh>(std::move(mesh));
+            };
+            if (!Asset::CookLightmapBatch(sources, workers, load.error, &load.cancelled, pack))
+                return;
+        }
+        if (load.cancelled || allCookedOnMeshes)
+            return;
+
+        auto result = std::make_shared<LightmapResult>();
+        result->map = map;
+        auto& snap = result->snapshot;
+        snap.environment = data.environment;
+        snap.environmentPower = data.environmentPower;
+        auto addNode = [&](int index)
+        {
+            auto& n = snap.nodes.emplace_back(data.nodes[index]);
+            n.world = data.RestWorld(index);
+            n.parent = -1;
+            return int(snap.nodes.size() - 1);
+        };
+        for (auto const& l : data.lights)
+            if (l.contributeGI && data.nodes[l.node].visible)
+                snap.lights.emplace_back(l).node = addNode(l.node);
+
+        std::map<Asset::Mesh const*, uint32_t> meshSlots;
+        Vector<int> materials(data.materials.size(), -1, GLOBAL_ALLOC);
+        Vector<uint32_t> textures(data.textures.size(), UINT32_MAX, GLOBAL_ALLOC);
+        for (auto const& inst : data.instances)
+        {
+            if (!inst.contributeGI || !data.nodes[inst.node].visible)
+                continue;
+            auto const& m = data.meshes[inst.mesh];
+            if (m.skin >= 0 || !m.source || m.source->curve || m.source->vertices.empty() || m.source->indices.empty())
+                continue;
+            auto [slot, inserted] = meshSlots.try_emplace(m.source.get(), uint32_t(result->meshes.size()));
+            if (inserted)
+            {
+                if (map.meshLocal)
+                {
+                    auto it = remap.find(m.source.get());
+                    if (it == remap.end() || !load.lightmapGeometry[it->second].cooked)
+                        return;
+                    result->meshes.push_back(load.lightmapGeometry[it->second].cooked);
+                }
+                else
+                    result->meshes.push_back(m.source);
+            }
+            auto& material = materials[inst.material];
+            if (material < 0)
+            {
+                material = int(snap.materials.size());
+                auto& mat = snap.materials.emplace_back(data.materials[inst.material]);
+                Asset::RemapTextures(mat, [&](uint32_t id)
+                {
+                    if (textures[id] == UINT32_MAX)
+                    {
+                        textures[id] = uint32_t(snap.textures.size());
+                        snap.textures.push_back(data.textures[id]);
+                    }
+                    return textures[id];
+                });
+            }
+            snap.instances.push_back({addNode(inst.node), material, -1, slot->second});
+        }
+        Asset::FImportedScene expanded;
+        String diagnostic;
+        if (result->Expand(expanded, diagnostic, &load.cancelled) && !load.cancelled &&
+            Asset::MatchesLightmap(expanded, result->map))
+        {
+            FLightmap layout{.size = map.size, .samples = map.samples, .bounces = map.bounces,
+                             .indirectOnly = map.indirectOnly};
+            Vector<FLightmapSurface> surfaces(GLOBAL_ALLOC);
+            if (Asset::PrepareLightmap(expanded, map.meshLocal ? Asset::LightmapLayout::Unwrap : Asset::LightmapLayout::Auto,
+                                       layout, surfaces, diagnostic, &load.cancelled, &result->charts) &&
+                layout.bindings == map.bindings)
+            {
+                layout.texels.resize(result->charts.size());
+                Asset::PadLightmap(layout, surfaces, result->charts);
+            }
+            else
+                result->charts.clear();
+            if (!map.indirectOnly &&
+                !Asset::ResolveLightmap(expanded, result->map, Asset::LightmapOutput::Unlit, map.size, result->unlit,
+                                        diagnostic))
+                result->unlit.clear();
+        }
+        if (!load.cancelled)
+            load.lightmapData = std::move(result);
+    }
 
     UI::Progress Workspace::LightmapProgress() const
     {
@@ -725,23 +944,102 @@ namespace Editor
         lightmapStatus = "Lightmap bake cancelled.";
     }
 
+    void Workspace::PublishLightmap()
+    {
+        std::erase_if(lightmapAtlases, [](auto const& entry) { return entry.first.expired(); });
+        auto const& target = scene->lightmap.field;
+        if (stagedLightmapData.first && stagedLightmapData.first != target)
+            stagedLightmapData = {};
+        if (!target)
+        {
+            if (lightmap)
+            {
+                lightmapInspector.reset();
+                lightmap.reset();
+                for (auto& [id, v] : views)
+                    if (v.lightmap)
+                        v.rebuild = true;
+            }
+            return;
+        }
+        if (lightmap && lightmap->field == target)
+            return;
+
+        SharedPtr<PreviewAtlas> atlas;
+        for (auto const& entry : lightmapAtlases)
+            if (entry.first.lock() == target)
+            {
+                atlas = entry.second;
+                break;
+            }
+        if (!atlas)
+        {
+            SharedPtr<const LightmapResult> data;
+            if (stagedLightmapData.first == target)
+                data = std::move(stagedLightmapData.second);
+            else
+            {
+                auto fallback = std::make_shared<LightmapResult>();
+                fallback->map = *target;
+                data = std::move(fallback);
+            }
+            stagedLightmapData = {};
+            atlas = CreatePreviewAtlas(device.Get(), std::move(data));
+            lightmapAtlases.emplace_back(target, atlas);
+        }
+        auto bound = BindPreview(device.Get(), *scene, target, atlas);
+        if (bound != lightmap)
+        {
+            lightmapInspector.reset();
+            lightmap = std::move(bound);
+            for (auto& [id, v] : views)
+                if (v.LightmapView() || v.lightmap)
+                    v.rebuild = true;
+        }
+    }
+
     void Workspace::CheckLightmap()
     {
-        auto stamp = scene->BakeStamp(false);
-        if (lightmapJob && lightmapJob->step != LightmapJob::Waiting && lightmapJob->stamp != stamp)
+        if (!game && lightmapJob && lightmapJob->step != LightmapJob::Waiting &&
+            lightmapJob->stamp != scene->BakeStamp(false))
         {
             CancelLightmap();
             lightmapStatus = "Lightmap bake cancelled because lighting or geometry changed.";
         }
-        if (lightmap && lightmap->stamp == stamp && lightmap->layout != PreviewLayout(*scene))
-            lightmap = BindPreview(device.Get(), *scene, *lightmap);
-        if (lightmap && lightmap->stamp != stamp)
+        auto const& target = scene->lightmap.field;
+        if (!target)
         {
-            ClearLightmap();
-            lightmapStatus = "Scene lighting or geometry changed. Bake again to update the preview.";
+            if (lightmap)
+            {
+                lightmapInspector.reset();
+                lightmap.reset();
+                for (auto& [id, v] : views)
+                    if (v.lightmap)
+                        v.rebuild = true;
+            }
+            return;
+        }
+        if (lightmap && lightmap->field == target && lightmap->layout != PreviewLayout(*scene))
+        {
+            lightmap = BindPreview(device.Get(), *scene, target, lightmap->atlas);
             for (auto& [id, v] : views)
-                if (v.lightmap)
+                if (v.LightmapView() || v.lightmap)
                     v.rebuild = true;
+        }
+        else if (!lightmap && !game)
+        {
+            for (auto const& entry : lightmapAtlases)
+                if (entry.first.lock() == target)
+                {
+                    if (auto bound = BindPreview(device.Get(), *scene, target, entry.second))
+                    {
+                        lightmap = std::move(bound);
+                        for (auto& [id, v] : views)
+                            if (v.LightmapView())
+                                v.rebuild = true;
+                    }
+                    break;
+                }
         }
     }
 
@@ -851,10 +1149,12 @@ namespace Editor
         }
         if (!job.upload->WaitTimeline(job.uploadValue, 0))
             return;
-        auto result = BindPreview(device.Get(), *scene, job.preview);
-        result->stamp = job.stamp;
         jobTimer.Pause();
-        result->seconds = jobTimer.Elapsed();
+        job.preview.atlas->seconds = jobTimer.Elapsed();
+        auto field = std::make_shared<FLightmap>(job.preview.atlas->data->map);
+        auto result = BindPreview(device.Get(), *scene, field, job.preview.atlas);
+        if (!result)
+            return fail("Scene receivers changed before publishing the lightmap.");
         auto& debug = result->atlas->data->debug;
         auto& stats = debug.stats;
         LOG(Editor, LogInfo, "Baked lightmap {}x{}, {} receivers, {} texels, {:.1f} spp in {:.3f} s", result->size,
@@ -877,10 +1177,19 @@ namespace Editor
         if (stats.adaptive)
             LOG(Editor, LogInfo, "Lightmap gather: {} converged, {} capped at {} spp, {} paths", stats.converged,
                 result->coverage - stats.converged, result->samples, stats.gatherPaths);
+        FinishEdit();
+        scene->lightmap.enabled = true;
+        scene->lightmap.field = field;
+        scene->lightmap.sceneHash = scene->LightmapSourceHash(*field);
+        scene->lightmapIssue.clear();
+        if (bakeMode == BakeMode::APV)
+            bakeMode = BakeMode::Lightmap;
+        lightmapAtlases.emplace_back(field, result->atlas);
         lightmapInspector.reset();
         lightmap = std::move(result);
         completedTask = "Lightmap";
         lightmapJob.reset();
+        history.Commit(*scene, "Bake Lightmap", Fields(Section::Settings));
         for (auto& [id, v] : views)
             if (v.LightmapView())
                 v.rebuild = true;

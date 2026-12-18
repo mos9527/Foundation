@@ -43,7 +43,27 @@ struct GPUScene::Details
         }
     }
 
-    static bool IsTexture3DView(RHITextureDimension dimension) { return dimension == RHITextureDimension::E3D; }
+    static constexpr uint32_t kDynamicSlotPoolShift = 30u;
+    static constexpr uint32_t kDynamicSlotIndexMask = (1u << kDynamicSlotPoolShift) - 1u;
+    static uint32_t EncodeDynamicSlot(TexturePoolKind pool, uint32_t slot)
+    {
+        return (static_cast<uint32_t>(pool) << kDynamicSlotPoolShift) | (slot & kDynamicSlotIndexMask);
+    }
+    static TexturePoolKind DecodeDynamicPool(uint32_t encoded)
+    {
+        return static_cast<TexturePoolKind>(encoded >> kDynamicSlotPoolShift);
+    }
+    static uint32_t DecodeDynamicIndex(uint32_t encoded) { return encoded & kDynamicSlotIndexMask; }
+    static TexturePoolKind ClassifyTexturePool(RHITextureDimension dimension)
+    {
+        if (dimension == RHITextureDimension::E3D)
+            return TexturePoolKind::E3D;
+        if (dimension == RHITextureDimension::ECube)
+            return TexturePoolKind::ECube;
+        CHECK_MSG(dimension == RHITextureDimension::E2D || dimension == RHITextureDimension::E2DArray,
+                  "Unsupported bindless texture view dimension {}", static_cast<uint32_t>(dimension));
+        return TexturePoolKind::E2D;
+    }
 
     static uint32_t GetTextureUploadAlignment(FTextureHeader const& metadata);
 
@@ -237,6 +257,7 @@ struct GPUScene::Details
     /* Textures */
     BindlessPool mTexture2DPool;
     BindlessPool mTexture3DPool;
+    BindlessPool mTextureCubePool;
     struct Texture
     {
         uint32_t version{0};
@@ -247,6 +268,7 @@ struct GPUScene::Details
         bool isGpu{false};
         bool initialized{false};
         RHITextureDesc textureDesc{};
+        RHITextureScopedHandle<RHITextureView> storageView;
     };
     struct StreamTexture
     {
@@ -311,17 +333,32 @@ struct GPUScene::Details
     bool TickTextures(bool fixed, String& error);
     Vector<Texture> mTexture2DSlots;
     Vector<Texture> mTexture3DSlots;
-    [[nodiscard]] Vector<Texture>& TextureSlots(bool is3D) { return is3D ? mTexture3DSlots : mTexture2DSlots; }
-    [[nodiscard]] Vector<Texture> const& TextureSlots(bool is3D) const
+    Vector<Texture> mTextureCubeSlots;
+    [[nodiscard]] Vector<Texture>& TextureSlots(TexturePoolKind pool)
     {
-        return is3D ? mTexture3DSlots : mTexture2DSlots;
+        if (pool == TexturePoolKind::E3D) return mTexture3DSlots;
+        if (pool == TexturePoolKind::ECube) return mTextureCubeSlots;
+        return mTexture2DSlots;
     }
-    [[nodiscard]] BindlessPool& TexturePool(bool is3D) { return is3D ? mTexture3DPool : mTexture2DPool; }
-    [[nodiscard]] BindlessPool const& TexturePool(bool is3D) const
+    [[nodiscard]] Vector<Texture> const& TextureSlots(TexturePoolKind pool) const
     {
-        return is3D ? mTexture3DPool : mTexture2DPool;
+        if (pool == TexturePoolKind::E3D) return mTexture3DSlots;
+        if (pool == TexturePoolKind::ECube) return mTextureCubeSlots;
+        return mTexture2DSlots;
     }
-    void FreeTextureSlot(bool is3D, uint32_t slot);
+    [[nodiscard]] BindlessPool& TexturePool(TexturePoolKind pool)
+    {
+        if (pool == TexturePoolKind::E3D) return mTexture3DPool;
+        if (pool == TexturePoolKind::ECube) return mTextureCubePool;
+        return mTexture2DPool;
+    }
+    [[nodiscard]] BindlessPool const& TexturePool(TexturePoolKind pool) const
+    {
+        if (pool == TexturePoolKind::E3D) return mTexture3DPool;
+        if (pool == TexturePoolKind::ECube) return mTextureCubePool;
+        return mTexture2DPool;
+    }
+    void FreeTextureSlot(TexturePoolKind pool, uint32_t slot);
     [[nodiscard]] BindlessPool& SelectTexturePool(RHITextureDimension viewDimension);
     [[nodiscard]] BindlessPool const& SelectTexturePool(RHITextureDimension viewDimension) const;
 
@@ -384,7 +421,7 @@ struct GPUScene::Details
         Vector<UniquePtr<AllocatorStack>> scratchAllocators;
         Vector<GeometryHandle> blasHandles;
         Vector<uint32_t> geometryBLAS;
-        Vector<Pair<uint32_t, bool>> uploadedTextures;
+        Vector<Pair<uint32_t, TexturePoolKind>> uploadedTextures;
         RHIDeviceScopedHandle<RHIDeviceSemaphore> completionTimeline;
         RHIDeviceScopedHandle<RHIDeviceQueryPool> compactionQueries;
         RHIDeviceScopedHandle<RHIBuffer> uncompactedBLASBuffer;
@@ -504,8 +541,8 @@ struct GPUScene::Details
     void UploadDynamicGeometryCPU(RHICommandList* cmd);
     void CopyTextureUploads(RHICommandList* cmd, Vector<DynamicTextureUpload>& uploads);
     void UploadDynamicTexturesCPU(RHICommandList* cmd);
-    void BeginDynamicTextureGPU(RHICommandList* cmd, bool is3D, GPUScene::DynamicTextureGPUAccess access);
-    void EndDynamicTextureGPU(RHICommandList* cmd, bool is3D, GPUScene::DynamicTextureGPUAccess access);
+    void BeginDynamicTextureGPU(RHICommandList* cmd, TexturePoolKind pool, GPUScene::DynamicTextureGPUAccess access);
+    void EndDynamicTextureGPU(RHICommandList* cmd, TexturePoolKind pool, GPUScene::DynamicTextureGPUAccess access);
     [[nodiscard]] RHITexture* ResolveDynamicTextureGPU(TextureHandle handle, RHITextureUsage requiredUsage);
     void CompleteDynamicTextureGPU(TextureHandle handle, GPUScene::DynamicTextureGPUAccess access);
     void BuildBLAS(RHICommandList* cmd);

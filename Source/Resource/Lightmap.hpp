@@ -43,13 +43,13 @@ struct FLightmap
     bool indirectOnly{};
     Vector<FLightmapBinding> bindings{GLOBAL_ALLOC};
     bool meshLocal{}; // FLM3 references the UV1 stream of the cooked mesh by sourceHash.
-    // Legacy FLM2 files store a UV per source index in binding order.
-    Vector<float2> cornerUV{GLOBAL_ALLOC};
     Vector<FLightmapTexel> texels{GLOBAL_ALLOC};
 
     bool Valid() const;
     FLightmapSample Sample(float2 uv) const;
 };
 
+bool DecodeLightmap(Span<const uint8_t> bytes, FLightmap& result);
+bool EncodeLightmap(const FLightmap& map, Vector<uint8_t>& out);
 bool LoadLightmap(const char* path, FLightmap& result);
 bool SaveLightmap(const char* path, const FLightmap& map);

@@ -6,11 +6,7 @@
 
 BindlessPool& GPUScene::Details::SelectTexturePool(RHITextureDimension viewDimension)
 {
-    if (IsTexture3DView(viewDimension))
-        return mTexture3DPool;
-    CHECK_MSG(viewDimension != RHITextureDimension::E1D && viewDimension != RHITextureDimension::E1DArray,
-              "Unsupported bindless texture view dimension {}", static_cast<uint32_t>(viewDimension));
-    return mTexture2DPool;
+    return TexturePool(ClassifyTexturePool(viewDimension));
 }
 
 BindlessPool const& GPUScene::Details::SelectTexturePool(RHITextureDimension viewDimension) const
@@ -62,7 +58,7 @@ GPUScene::Result GPUScene::Details::Upload(FBlobDeserializer* blobs, FSerialized
     if (!source.IsValid())
         return Result::InvalidInput;
     FTextureHeader const& metadata = static_cast<FTextureHeader const&>(source);
-    bool const is3D = IsTexture3DView(metadata.GetViewDimension());
+    TexturePoolKind const poolKind = ClassifyTexturePool(metadata.GetViewDimension());
     auto desc = metadata.GetDesc();
     desc.resource.userData = kTextureAllocationTag;
     auto texture = mDevice->CreateTexture(desc);
@@ -76,8 +72,8 @@ GPUScene::Result GPUScene::Details::Upload(FBlobDeserializer* blobs, FSerialized
     PendingTextureUpload pending;
     {
         std::lock_guard<Mutex> lock(mUploadStateMutex);
-        BindlessPool& pool = TexturePool(is3D);
-        Vector<Texture>& slots = TextureSlots(is3D);
+        BindlessPool& pool = TexturePool(poolKind);
+        Vector<Texture>& slots = TextureSlots(poolKind);
         if (!outTextureIndex.IsValid())
         {
             uint32_t slot = pool.Allocate(std::move(texture), std::move(view));
@@ -86,16 +82,16 @@ GPUScene::Result GPUScene::Details::Upload(FBlobDeserializer* blobs, FSerialized
             slots[slot].live = true;
             slots[slot].pinned = pinned;
             slots[slot].resident = false;
-            outTextureIndex = {slot, slots[slot].version, is3D};
+            outTextureIndex = {slot, slots[slot].version, poolKind};
         }
         else
         {
-            CHECK_MSG(outTextureIndex.is3D == is3D && outTextureIndex.index < slots.size() &&
+            CHECK_MSG(outTextureIndex.pool == poolKind && outTextureIndex.index < slots.size() &&
                           slots[outTextureIndex.index].live &&
                           slots[outTextureIndex.index].version == outTextureIndex.version,
                       "Upload in-place update on a stale texture handle (slot {}, version {})", outTextureIndex.index,
                       outTextureIndex.version);
-            if (!is3D) DropStream(outTextureIndex.index);
+            if (poolKind == TexturePoolKind::E2D) DropStream(outTextureIndex.index);
             slots[outTextureIndex.index].pinned = pinned;
             slots[outTextureIndex.index].resident = false; // re-upload: not Ready until the drain completes
             pool.Update(outTextureIndex.index, std::move(texture), std::move(view));
@@ -124,7 +120,7 @@ GPUScene::Result GPUScene::Details::Upload(FTexture const& source, TextureHandle
 GPUScene::Result GPUScene::Details::Query(TextureHandle texture) const
 {
     std::lock_guard<Mutex> lock(mUploadStateMutex);
-    Vector<Texture> const& slots = TextureSlots(texture.is3D);
+    Vector<Texture> const& slots = TextureSlots(texture.pool);
     if (!texture.IsValid() || texture.index >= slots.size() || !slots[texture.index].live ||
         slots[texture.index].version != texture.version)
         return Result::InvalidHandle;
@@ -137,17 +133,21 @@ GPUScene::Result GPUScene::Details::Allocate(RHITextureDesc const& sourceDesc, c
         return Result::InvalidInput;
     if (sourceDesc.dimension == RHITextureDimension::E1D || sourceDesc.extent.x == 0 || sourceDesc.extent.y == 0 ||
         sourceDesc.extent.z == 0 || sourceDesc.mipLevels == 0 || sourceDesc.arrayLayers == 0 ||
+        (sourceDesc.dimension == RHITextureDimension::ECube &&
+         (sourceDesc.extent.x != sourceDesc.extent.y || sourceDesc.extent.z != 1 || sourceDesc.arrayLayers != 6)) ||
         (isGpu && sourceDesc.mipLevels != 1))
         return Result::InvalidInput;
     if (isGpu && !(sourceDesc.usage & (RHITextureUsageBits::StorageImage | RHITextureUsageBits::RenderTarget)))
         return Result::InvalidInput;
 
-    bool const is3D = IsTexture3DView(sourceDesc.dimension);
+    TexturePoolKind const poolKind = ClassifyTexturePool(sourceDesc.dimension);
     RHITextureDesc desc = sourceDesc;
     if (!desc.resource.userData)
         desc.resource.userData = kTextureAllocationTag;
     desc.resource.shared |= isGpu;
     desc.usage |= RHITextureUsageBits::SampledImage;
+    if (!isGpu)
+        desc.usage |= RHITextureUsageBits::TransferDestination;
     auto texture = mDevice->CreateTexture(desc);
     if (debugName)
         texture->DebugSetObjectName(debugName);
@@ -157,8 +157,8 @@ GPUScene::Result GPUScene::Details::Allocate(RHITextureDesc const& sourceDesc, c
          .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Color, 0, desc.mipLevels, 0,
                                                      desc.arrayLayers)});
 
-    BindlessPool& pool = TexturePool(is3D);
-    Vector<Texture>& slots = TextureSlots(is3D);
+    BindlessPool& pool = TexturePool(poolKind);
+    Vector<Texture>& slots = TextureSlots(poolKind);
     std::lock_guard<Mutex> lock(mUploadStateMutex);
     uint32_t const slot = pool.Allocate(std::move(texture), std::move(view));
     if (slot >= slots.size())
@@ -174,22 +174,35 @@ GPUScene::Result GPUScene::Details::Allocate(RHITextureDesc const& sourceDesc, c
     state.isGpu = isGpu;
     state.textureDesc = desc;
     if (isGpu && (desc.usage & RHITextureUsageBits::StorageImage))
-        pool.UpdateStorageView(slot, pool.GetView(slot));
-    mDynamicTextures.push_back(slot | (is3D ? 0x80000000u : 0u));
-    outHandle = {slot, version, is3D};
+    {
+        if (poolKind == TexturePoolKind::ECube)
+        {
+            state.storageView = pool.GetResource(slot)->CreateTextureView(
+                {.format = desc.format,
+                 .dimension = RHITextureDimension::E2DArray,
+                 .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Color, 0, desc.mipLevels, 0,
+                                                             desc.arrayLayers)});
+            pool.UpdateStorageView(slot, state.storageView.Get());
+        }
+        else
+            pool.UpdateStorageView(slot, pool.GetView(slot));
+    }
+    mDynamicTextures.push_back(EncodeDynamicSlot(poolKind, slot));
+    outHandle = {slot, version, poolKind};
     return Result::Ready;
 }
 
-void GPUScene::Details::FreeTextureSlot(bool is3D, uint32_t slot)
+void GPUScene::Details::FreeTextureSlot(TexturePoolKind poolKind, uint32_t slot)
 {
-    Vector<Texture>& slots = TextureSlots(is3D);
+    Vector<Texture>& slots = TextureSlots(poolKind);
     CHECK(slot < slots.size());
     Texture& s = slots[slot];
     if (!s.live)
         return;
-    if (!is3D) DropStream(slot);
-    TexturePool(is3D).Free(slot); // releases the bindless binding + owned resource
-    uint32_t const encoded = slot | (is3D ? 0x80000000u : 0u);
+    if (poolKind == TexturePoolKind::E2D) DropStream(slot);
+    s.storageView.Reset();
+    TexturePool(poolKind).Free(slot); // releases the bindless binding + owned resource
+    uint32_t const encoded = EncodeDynamicSlot(poolKind, slot);
     for (size_t i = 0; i < mDynamicTextures.size(); ++i)
     {
         if (mDynamicTextures[i] == encoded)
@@ -209,21 +222,23 @@ GPUScene::Result GPUScene::Details::UploadEnvironmentMap(FTexture const& source)
     PrepareEnvironmentMap(source, lighting, mJobs, mAllocator);
     const Pair<FTexture*, TextureHandle*> textures[] = {{&lighting.marginal, &owner.mEnvMapMarginalCDFIndex},
                                                         {&lighting.conditional, &owner.mEnvMapConditionalCDFIndex},
-                                                        {&lighting.specular, &owner.mEnvMapIndex}};
+                                                        {&lighting.panorama, &owner.mEnvMapIndex},
+                                                        {&lighting.specular, &owner.mEnvMapSpecularIndex}};
     for (auto [image, handle] : textures)
         if (auto result = Upload(*image, *handle, "Environment map", true); result != Result::Ready)
             return result;
     owner.SetEnvironmentLighting(owner.mEnvMapMarginalCDFIndex, owner.mEnvMapConditionalCDFIndex,
-                                 owner.mEnvMapIndex, lighting);
+                                 owner.mEnvMapIndex, owner.mEnvMapSpecularIndex, lighting);
     return Result::Ready;
 }
 
-void GPUScene::SetEnvironmentLighting(TextureHandle marginal, TextureHandle conditional, TextureHandle specular,
-                                      FEnvironmentLighting const& lighting)
+void GPUScene::SetEnvironmentLighting(TextureHandle marginal, TextureHandle conditional, TextureHandle panorama,
+                                      TextureHandle specular, FEnvironmentLighting const& lighting)
 {
     mEnvMapMarginalCDFIndex = marginal;
     mEnvMapConditionalCDFIndex = conditional;
-    mEnvMapIndex = specular;
+    mEnvMapIndex = panorama;
+    mEnvMapSpecularIndex = specular;
     mEnvMapPrefilteredMips = specular.IsValid() ? lighting.specular.GetNumMips() : 0u;
     mEnvMapAverageRadiance = lighting.averageRadiance;
     mEnvSHCoeffs = lighting.sh;

@@ -396,7 +396,11 @@ inline void ddsSetFormat(DDS_HEADER& header, DDS_HEADER_DXT10& header10, uint32_
 {
     header.ddspf = DDSPF_DX10;
     header10 = {};
-    header10.arraySize = dimension == Foundation::RHI::RHITextureDimension::E3D ? 1 : layerCount;
+    if (dimension == Foundation::RHI::RHITextureDimension::ECube ||
+        dimension == Foundation::RHI::RHITextureDimension::ECubeArray)
+        header10.arraySize = std::max(1u, layerCount / 6u);
+    else
+        header10.arraySize = dimension == Foundation::RHI::RHITextureDimension::E3D ? 1u : layerCount;
     switch (dimension)
     {
     case Foundation::RHI::RHITextureDimension::E1D:
