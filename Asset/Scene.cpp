@@ -63,11 +63,13 @@ namespace Asset
     void Node::AlignPose(Transform const& local)
     {
         auto shift = local.position - pose.position;
-        auto turn = normalize(local.rotation * inverse(pose.rotation));
-        rest.position += shift;
-        rest.rotation = normalize(turn * rest.rotation);
         // Apply the same edit to sampled poses so playback retains the camera's motion.
+        rest.position += shift;
         animationTranslationOffset += shift;
+        if (local.rotation == pose.rotation)
+            return;
+        auto turn = normalize(local.rotation * inverse(pose.rotation));
+        rest.rotation = normalize(turn * rest.rotation);
         animationRotationOffset = normalize(turn * animationRotationOffset);
     }
     float SceneLight::EffectivePower() const

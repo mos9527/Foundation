@@ -275,9 +275,19 @@ namespace Asset
                             }
                             if (covered[pixel] == 1)
                             {
-                                error = Format("Overlapping UV1 at ({}, {}) on instance {}. Supply unique UVs or use "
-                                               "--unwrap or --grid.",
-                                               x, y, binding.instance);
+                                auto const& name = scene.nodes[instance.node].name;
+                                auto object = name.empty() ? Format("instance {}", binding.instance)
+                                                           : Format("'{}' (instance {})", name, binding.instance);
+                                if (map.meshLocal)
+                                    error = Format("Generated UV1 overlaps on {} at texel ({}, {}). "
+                                                   "Check for overlapping faces or non-manifold edges. "
+                                                   "To exclude this mesh in the editor, turn off "
+                                                   "Baked lighting > Contribute to baked GI.",
+                                                   object, x, y);
+                                else
+                                    error = Format("Overlapping UV1 on {} at texel ({}, {}). "
+                                                   "Supply unique UVs or use --unwrap. Use --grid to separate instances.",
+                                                   object, x, y);
                                 return false;
                             }
                             covered[pixel] = 1;

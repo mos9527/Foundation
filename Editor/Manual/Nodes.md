@@ -35,6 +35,8 @@ Each node can have one player. Playback is non-spatial. Use short sound effects 
 
 Drop a GLB or glTF into the project. **Assets** shows the source and its parts. To create scene nodes, drag the model from Assets into the viewport or choose **Add to scene**. **File → Append scene** combines import and placement. A second placement gives you a second hierarchy with its own references.
 
+Choose **View → Move to View** to move the active object's pivot to the focused camera without changing rotation or scale. Other selected objects move with it. In **Object → Visibility**, enable **Keep rotation** to switch **Align Selected to View** to **Move to View**.
+
 For a glTF with external buffers or images, keep the referenced files in their relative locations. If a model appears in Assets but the viewport is empty, check Hierarchy for a placement first. If the placement exists, select it and press **F** to frame it.
 
 | Project entry | What it holds | What to keep |
@@ -66,7 +68,9 @@ The [animation guide](Animation.md) explains how to trace a pose from the player
 
 ## Bake a reflection probe
 
-Choose **Reflection Probe** in the hierarchy's add menu, or attach the component to an existing node. Fit **Box size** to the room and use **Capture offset** to put the origin where it can see the surfaces you want reflected. **Blend distance** feathers the reflection inside the box. In an overlap the smaller box takes priority.
+Choose **Reflection Probe** in the hierarchy's add menu, or attach the component to an existing node. The selected probe's box and capture point appear in both **APV** and **Lightmap** modes. In Lightmap mode, **View → Reflection probe bounds** also shows unselected probes.
+
+To fit a room, select its meshes or their parent, then Ctrl-click the probe last in the hierarchy and choose **Fit selection**. **Fit scene** includes all visible meshes. Both adjust **Box center** and **Box size** along the probe's axes, leaving room for **Blend distance** without moving the node or capture point. Use **Capture offset** to place the capture point in free space. In an overlap the smaller box takes priority.
 
 Pause playback and choose **Bake reflection** in the Object inspector. The bake uses the current lighting and static contributors. The default is 1,024 samples per texel. Lower it for placement previews or raise it for a polished surface in a dim interior. Save the document to keep the capture. Moving the capture origin requires a rebake. You can resize the box and adjust its blend distance after baking.
 

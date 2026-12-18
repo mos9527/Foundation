@@ -243,7 +243,8 @@ namespace Editor
                 }
             };
             float3 x = float3(n.world[0]), y = float3(n.world[1]), z = -normalize(float3(n.world[2]));
-            if (type == kGSLightTypeDirectional && SelectedProbe().field && !SelectedProbe().field->sun.empty() &&
+            if (view.bakeMode == BakeMode::APV && type == kGSLightTypeDirectional &&
+                SelectedProbe().field && !SelectedProbe().field->sun.empty() &&
                 !scene->gpu->ProbeSunUnavailable() && length(float3(n.world[2])) > 0 &&
                 (highlighted || showProbeBounds || showProbeSpheres || showProbeBricks))
                 sun = {entry.node, screen};
@@ -327,7 +328,7 @@ namespace Editor
             }
         };
         // Use the existing viewport selection path. ProbeGizmos draws the depth-tested lines.
-        if (showProbeBounds && hovered)
+        if (view.bakeMode == BakeMode::APV && showProbeBounds && hovered)
             for (auto& region : scene->probeRegions)
             {
                 if (region.node < 0 || !scene->ProbeVisible(region))

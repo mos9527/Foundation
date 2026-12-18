@@ -459,6 +459,56 @@ namespace
         CHECK(created.nodes[field.node].RestAtOrigin(float3(0)).position == (grid.lower + grid.upper) * .5f);
     }
 
+    void CheckReflectionFit()
+    {
+        auto scene = Fixture();
+        scene.nodes[0].rest.rotation = angleAxis(.6f, float3(0, 1, 0));
+        scene.nodes[0].rest.scale = {-2, 1, 4};
+        scene.nodes.push_back({.name = "Room", .parent = 0, .rest = {.position = {5, 3, 2}}});
+        scene.nodes.push_back({.name = "Wall", .parent = 2});
+        scene.nodes.push_back({.name = "Hidden", .parent = 2, .rest = {.position = {100, 0, 0}}, .visible = false});
+        scene.order = {0, 1, 2, 3, 4};
+        scene.instances.push_back({.node = 3, .motionID = 2});
+        scene.instances.push_back({.node = 4, .motionID = 3});
+        auto& owner = scene.nodes[1];
+        owner.documentID = 17;
+        owner.rest.position = {1, 1, 1};
+        owner.origin = {.5f, 0, -.25f};
+        scene.Evaluate(0);
+        auto& component = scene.components.emplace_back();
+        component.type = "ReflectionProbe";
+        component.owner = owner.documentID;
+        auto& probe = component.reflection;
+        probe.offset = {.5f, 1, 0};
+        probe.bakedOrigin = probe.Origin(owner.OriginWorld());
+        DocumentHistory history;
+        history.Reset(scene);
+        HierarchySelection selection;
+        selection.Replace({HierarchyRow::Node, 2});
+        selection.PickNode(1, PickMode::Toggle);
+        CHECK(!FitReflectionProbe(scene, owner, probe, &selection));
+        CHECK(distance(probe.boxCenter, float3(4, 2.5f, 1.25f)) < 1e-5f);
+        CHECK(distance(probe.halfSize, float3(.75f, 1, .125f)) < 1e-5f);
+        auto box = probe.BoxWorld(owner.OriginWorld());
+        CHECK(distance(float3(box[3]), float3(scene.nodes[3].world * float4(.5f, .5f, 0, 1))) < 1e-5f);
+        CHECK(probe.MatchesOrigin(owner.OriginWorld()) && probe.Valid());
+        CHECK(history.Commit(scene, "Fit Reflection Probe", Fields(Section::Components)));
+        CHECK(ApplyPropertyEdit(scene, *history.Step(false), false));
+        CHECK(probe.boxCenter == float3(0) && probe.halfSize == float3(2));
+
+        CHECK(!FitReflectionProbe(scene, owner, probe));
+        CHECK(distance(probe.boxCenter, float3(1.5f, 1, .25f)) < 1e-5f);
+        CHECK(distance(probe.halfSize, float3(3.25f, 2.5f, 1.125f)) < 1e-5f);
+        probe.blend = 0;
+        CHECK(!FitReflectionProbe(scene, owner, probe, &selection) && probe.halfSize.z > 0);
+        auto previous = probe;
+        selection.Replace({HierarchyRow::Node, 1});
+        CHECK(FitReflectionProbe(scene, owner, probe, &selection));
+        owner.world[0] = float4(0);
+        CHECK(FitReflectionProbe(scene, owner, probe));
+        CHECK(probe.boxCenter == previous.boxCenter && probe.halfSize == previous.halfSize);
+    }
+
     void CheckProbeSourceEdits()
     {
         auto scene = Fixture();
@@ -640,6 +690,46 @@ namespace
         CHECK(!history.Commit(scene, "Verify hierarchy", allFields));
     }
 
+    void CheckMoveToView()
+    {
+        auto scene = Fixture();
+        scene.nodes[0].parent = 2;
+        scene.nodes[0].rest.rotation = angleAxis(.7f, float3(1, 0, 0));
+        scene.nodes[0].rest.scale = {1, -2, 3};
+        scene.nodes[0].animationRotationOffset = angleAxis(.2f, float3(0, 0, 1));
+        scene.nodes[1].rest.position = {2, 1, 0};
+        scene.nodes[1].origin = {.5f, 1, -.5f};
+        scene.nodes.push_back({.name = "Parent", .rest = {.position = {5, 1, 3},
+                                                         .rotation = angleAxis(.5f, float3(0, 1, 0)),
+                                                         .scale = {-2, 3, 1}}});
+        scene.nodes.push_back({.name = "Other", .rest = {.position = {-1, 1, 3}}});
+        scene.order = {2, 0, 1, 3};
+        scene.Evaluate(.5f);
+        HierarchySelection selection;
+        selection.Replace({HierarchyRow::Node, 3});
+        selection.PickNode(0, PickMode::Toggle);
+        selection.PickNode(1, PickMode::Toggle);
+        auto before = scene.nodes;
+        Transform view{.position = {7, 3, -2}, .rotation = angleAxis(1.f, float3(0, 0, 1))};
+        auto delta = selection.Alignment(scene, selection.PrimaryNode(), view, true);
+        CHECK(mat3(delta) == mat3(1));
+        selection.ForTransformRoots(scene, [](int) { return false; }, [&](int i)
+        {
+            scene.nodes[i].AlignPose(selection.TransformRoot(scene, i, delta, false, false));
+        });
+        scene.Evaluate(.5f);
+        CHECK(distance(float3(scene.nodes[1].OriginWorld()[3]), view.position) < 1e-5f);
+        CHECK(scene.nodes[1].rest.position == before[1].rest.position);
+        CHECK(distance(float3(scene.nodes[3].world[3] - before[3].world[3]), float3(delta[3])) < 1e-5f);
+        for (int i : selection.Nodes())
+        {
+            CHECK(mat3(scene.nodes[i].world) == mat3(before[i].world));
+            CHECK(scene.nodes[i].rest.rotation == before[i].rest.rotation);
+            CHECK(scene.nodes[i].animationRotationOffset == before[i].animationRotationOffset);
+            CHECK(scene.nodes[i].rest.scale == before[i].rest.scale);
+        }
+    }
+
     void CheckBatchActions()
     {
         auto scene = Fixture();
@@ -751,6 +841,7 @@ namespace
         reflection.type = "ReflectionProbe";
         reflection.owner = scene.nodes[1].documentID;
         reflection.reflection.halfSize = {2, 3, 4};
+        reflection.reflection.boxCenter = {1, -.5f, 2};
         reflection.reflection.offset = {.25f, 0, .75f};
         // Cook reads the authored hierarchy before viewport world matrices exist.
         auto captureLocal = scene.nodes[1].origin + reflection.reflection.offset;
@@ -835,6 +926,7 @@ namespace
             auto c = std::ranges::find(data.components, "ReflectionProbe", &ScriptComponent::type);
             CHECK(c != data.components.end() && c->owner == data.nodes[1].documentID);
             CHECK(c->reflection.referenceSH[8] == -.25f && c->reflection.halfSize == float3(2, 3, 4));
+            CHECK(c->reflection.boxCenter == float3(1, -.5f, 2) && c->reflection.offset == float3(.25f, 0, .75f));
             CHECK(c->reflection.normalization == 2 && c->reflection.Valid() && c->reflection.capture);
             CHECK(c->reflection.capture->GetFormat() == RHIResourceFormat::E5B9G9R9Ufloat &&
                   c->reflection.capture->GetViewDimension() == RHITextureDimension::ECube &&
@@ -1085,10 +1177,12 @@ int main(int argc, char** argv)
         return 2;
     CheckHierarchySelection();
     CheckProbeNodes();
+    CheckReflectionFit();
     CheckProbeSourceEdits();
     CheckGIContributors();
     CheckBakeAssetHashes();
     CheckTransformHistory();
+    CheckMoveToView();
     CheckBatchActions();
     CheckInstanceTransforms();
     CheckViewportPlacement();

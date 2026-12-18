@@ -98,14 +98,7 @@ namespace Editor
         {
             if (!grid.ValidAxes())
                 return grid;
-            const mat4 toGrid(inverse(grid.axes));
-            auto box = FSerializedBounds::Empty();
-            for (auto const& instance : scene.instances)
-            {
-                auto const& node = scene.nodes[instance.node];
-                if (node.visible)
-                    box += scene.meshes[instance.mesh].Bounds(toGrid * node.world);
-            }
+            auto box = VisibleMeshBounds(scene, mat4(inverse(grid.axes)));
             if (!box.IsValid())
                 return {float3(-1), float3(1), grid.counts, grid.axes};
             float3 margin = std::max(.01f, length(box.max - box.min) * .01f) / grid.FaceDistances();
@@ -159,11 +152,32 @@ namespace Editor
         if (owner == scene->nodes.end())
             return;
         ImGui::BeginDisabled(game || playing || still || lightmapJob || probeBake.Active() || requestProbeBake);
+        ImGui::BeginDisabled(!loads.empty());
+        UI::ButtonRow fit(2, ImGui::CalcTextSize("Fit selection").x);
+        bool fitScene = fit.Button("Fit scene");
+        ImGui::SetItemTooltip("Fit all visible meshes plus the blend distance. Keep the capture point fixed.");
+        bool fitSelection = fit.Button("Fit selection");
+        ImGui::SetItemTooltip("Select meshes or their parents, then Ctrl-click this probe last.\n"
+                              "Fit visible meshes plus the blend distance without moving the capture point.");
+        if (fitScene || fitSelection)
+        {
+            FinishEdit();
+            if (auto issue = FitReflectionProbe(*scene, *owner, probe, fitSelection ? &selection : nullptr))
+                error = issue;
+            else
+            {
+                Edited("Fit Reflection Probe", Fields(Section::Components));
+                FinishEdit();
+            }
+        }
+        ImGui::EndDisabled();
         auto size = 2.f * probe.halfSize;
         UI::Property("Box size");
         bool edited = ImGui::DragFloat3("##box", &size.x, .05f, .002f, 1e5f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
         if (edited)
             probe.halfSize = .5f * size;
+        UI::Property("Box center");
+        edited |= ImGui::DragFloat3("##center", &probe.boxCenter.x, .02f);
         UI::Property("Capture offset");
         edited |= ImGui::DragFloat3("##capture", &probe.offset.x, .02f);
         UI::Property("Blend distance");
@@ -952,20 +966,7 @@ namespace Editor
         ImGui::BeginDisabled(selection.rows.empty() || !grid.ValidAxes());
         if (ImGui::Button("Fit selection"))
         {
-            auto box = FSerializedBounds::Empty();
-            const mat4 toGrid(inverse(grid.axes));
-            for (auto& instance : scene->instances)
-            {
-                auto& node = scene->nodes[instance.node];
-                if (!node.visible)
-                    continue;
-                for (int i = instance.node; i >= 0; i = scene->nodes[i].parent)
-                    if (selection.ContainsNode(i))
-                    {
-                        box += scene->meshes[instance.mesh].Bounds(toGrid * node.world);
-                        break;
-                    }
-            }
+            auto box = VisibleMeshBounds(*scene, mat4(inverse(grid.axes)), &selection);
             if (box.IsValid())
             {
                 // Keep receiving surfaces beyond the feathered band.

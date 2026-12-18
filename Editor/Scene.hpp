@@ -97,11 +97,15 @@ namespace Editor
     };
     struct ReflectionProbeSettings
     {
-        float3 halfSize{2}, offset{}, bakedOrigin{};
+        float3 halfSize{2}, boxCenter{}, offset{}, bakedOrigin{};
         float blend{.5f};
         uint32_t normalization{1}, width{128}, samples{1024};
         Array<float, 9> referenceSH{};
         SharedPtr<const FTexture> capture;
+        mat4 BoxWorld(mat4 const& pivotToWorld) const
+        {
+            return glm::scale(glm::translate(pivotToWorld, boxCenter), halfSize);
+        }
         float3 Origin(mat4 const& pivotToWorld) const { return float3(pivotToWorld * float4(offset, 1)); }
         bool MatchesOrigin(mat4 const& pivotToWorld) const { return distance(Origin(pivotToWorld), bakedOrigin) <= .001f; }
         bool Valid() const;

@@ -45,6 +45,32 @@ static void CheckLocalTopology()
     CHECK(packed.first.uv1.decodedSize == authored.uv1.size() * sizeof(uint32_t));
 }
 
+static void CheckOverlapDiagnostic()
+{
+    Asset::FImportedScene scene;
+    scene.nodes.resize(2);
+    scene.nodes[1].name = "Projector";
+    scene.instances = {{1, 0, -1, 0}};
+    auto& mesh = scene.meshes.emplace_back(Cube());
+    mesh.indices = {0, 2, 1, 4, 5, 6};
+    for (auto const& v : mesh.vertices)
+        mesh.lightmapUV.push_back(v.uv);
+    mesh.lightmapCharts = {0, 1};
+
+    FLightmap map{.size = 32};
+    Vector<FLightmapSurface> surfaces(GLOBAL_ALLOC);
+    String error;
+    CHECK(!Asset::PrepareLightmap(scene, Asset::LightmapLayout::Unwrap, map, surfaces, error));
+    CHECK(error.find("Projector") != String::npos && error.find("instance 0") != String::npos);
+    CHECK(error.find("non-manifold") != String::npos && error.find("Contribute to baked GI") != String::npos);
+    CHECK(error.find("--unwrap") == String::npos && error.find("--grid") == String::npos);
+
+    mesh.lightmapCharts.clear();
+    scene.nodes[1].name.clear();
+    CHECK(!Asset::PrepareLightmap(scene, Asset::LightmapLayout::Auto, map, surfaces, error));
+    CHECK(error.find("Overlapping UV1 on instance 0") != String::npos && error.find("--unwrap") != String::npos);
+}
+
 static void CheckAssetContentID()
 {
     uint8_t data[] = {1, 2, 3, 4};
@@ -135,6 +161,7 @@ int main(int argc, char** argv)
     if (argc != 2)
         return 2;
     CheckLocalTopology();
+    CheckOverlapDiagnostic();
     CheckAssetContentID();
     CheckParallelCook();
     Asset::FImportedScene scene;

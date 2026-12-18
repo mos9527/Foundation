@@ -13,7 +13,7 @@ namespace Editor
         constexpr char magic[] = "Foundation document";
         constexpr uint32_t templateVersion = 5;
         constexpr uint32_t projectVersion = 6;
-        constexpr uint32_t sceneMagic = fourCC("FSCN"), desktopProfile = fourCC("PCVK"), sceneVersion = 39;
+        constexpr uint32_t sceneMagic = fourCC("FSCN"), desktopProfile = fourCC("PCVK"), sceneVersion = 40;
 
         template <class T>
         struct ResourceTable

@@ -30,7 +30,7 @@ namespace Editor
         Vector<int> Nodes() const;
         FSerializedBounds FrameBounds(SceneData const& scene) const;
         bool SetOrigins(SceneData& scene, bool geometry) const;
-        static mat4 Alignment(SceneData const& scene, int primary, Transform view);
+        static mat4 Alignment(SceneData const& scene, int primary, Transform view, bool keepRotation = false);
         static Transform TransformRoot(SceneData const& scene, int i, mat4 const& delta, bool scale, bool body);
 
         // Descendants follow a selected ancestor. A simulated body starts its own world-space hierarchy.
@@ -170,4 +170,9 @@ namespace Editor
                 apply(row.index);
         }
     };
+
+    FSerializedBounds VisibleMeshBounds(SceneData const& scene, mat4 const& fromWorld,
+                                        HierarchySelection const* selection = nullptr);
+    const char* FitReflectionProbe(SceneData const& scene, Node const& owner, ReflectionProbeSettings& probe,
+                                   HierarchySelection const* selection = nullptr);
 } // namespace Editor

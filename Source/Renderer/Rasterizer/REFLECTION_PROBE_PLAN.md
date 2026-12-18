@@ -2,7 +2,7 @@
 
 The rasterizer uses one static radiance capture per manually placed reflection probe for off-screen glossy indirect light. Optional adaptive probe volume (APV) normalization adjusts its brightness as the sky and designated sun change. [Editor authoring guide](../../../Editor/Manual/Nodes.md#bake-a-reflection-probe)
 
-**Status** — Implemented with native `TextureCube` storage (`RGB9E5`), direct cube-face path tracing, shared seamless HDR cubemap GGX prefiltering for both local captures and imported HDRIs, Inspector 4 × 3 cross cubemap preview, and Radiance `.hdr` export. FSCN 39 carries cubemap reflection probes.
+**Status** — Implemented with native `TextureCube` storage (`RGB9E5`), direct cube-face path tracing, shared seamless HDR cubemap GGX prefiltering for both local captures and imported HDRIs, Inspector 4 × 3 cross cubemap preview, and Radiance `.hdr` export. FSCN 40 stores the box center separately from the capture offset.
 
 ## Placement and capture
 

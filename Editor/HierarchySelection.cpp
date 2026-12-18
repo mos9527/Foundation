@@ -11,9 +11,11 @@ namespace Editor
         return result;
     }
 
-    mat4 HierarchySelection::Alignment(SceneData const& scene, int primary, Transform view)
+    mat4 HierarchySelection::Alignment(SceneData const& scene, int primary, Transform view, bool keepRotation)
     {
         auto const& node = scene.nodes[primary];
+        if (keepRotation)
+            return glm::translate(mat4(1), view.position - float3(node.OriginWorld()[3]));
         auto from = Transform::FromMatrix(glm::scale(node.world, sign(node.pose.scale)));
         from.scale = view.scale = float3(1);
         return view.Matrix() * inverse(from.Matrix());
@@ -22,6 +24,13 @@ namespace Editor
     Transform HierarchySelection::TransformRoot(SceneData const& scene, int i, mat4 const& delta, bool scale, bool body)
     {
         auto const& node = scene.nodes[i];
+        if (!body && mat3(delta) == mat3(1))
+        {
+            auto pose = node.pose;
+            float3 shift(delta[3]);
+            pose.position += node.parent < 0 ? shift : inverse(mat3(scene.nodes[node.parent].world)) * shift;
+            return pose;
+        }
         mat4 target = delta * node.world;
         if (body)
             return Transform::FromMatrix(target);
@@ -32,6 +41,54 @@ namespace Editor
         auto pose = Transform::FromMatrix(glm::scale(target, signs));
         pose.scale = scale ? pose.scale * signs : node.pose.scale;
         return pose;
+    }
+
+    FSerializedBounds VisibleMeshBounds(SceneData const& scene, mat4 const& fromWorld,
+                                        HierarchySelection const* selection)
+    {
+        auto bounds = FSerializedBounds::Empty();
+        for (auto const& instance : scene.instances)
+        {
+            auto const& node = scene.nodes[instance.node];
+            if (!node.visible)
+                continue;
+            if (selection)
+            {
+                int i = instance.node;
+                while (i >= 0 && !selection->ContainsNode(i))
+                    i = scene.nodes[i].parent;
+                if (i < 0)
+                    continue;
+            }
+            bounds += scene.meshes[instance.mesh].Bounds(fromWorld * node.world);
+        }
+        return bounds;
+    }
+
+    const char* FitReflectionProbe(SceneData const& scene, Node const& owner, ReflectionProbeSettings& probe,
+                                   HierarchySelection const* selection)
+    {
+        auto pivot = owner.OriginWorld();
+        float det = determinant(mat3(pivot));
+        if (!std::isfinite(det) || det == 0)
+            return "Give the reflection probe and its parents nonzero scale.";
+        auto toProbe = inverse(pivot);
+        auto bounds = VisibleMeshBounds(scene, toProbe, selection);
+        if (!bounds.IsValid())
+            return selection ? "Select a visible mesh or its parent, then Ctrl-click the reflection probe."
+                             : "No visible meshes to fit.";
+
+        auto center = .5f * (bounds.min + bounds.max);
+        auto halfSize = .5f * (bounds.max - bounds.min);
+        // The blend band is measured perpendicular to each face in world metres.
+        auto normals = transpose(mat3(toProbe));
+        for (int i = 0; i < 3; ++i)
+            halfSize[i] = std::max(.001f, halfSize[i] + probe.blend * length(normals[i]));
+        if (!std::isfinite(length(center)) || !std::isfinite(length(halfSize)))
+            return "The mesh bounds exceed the reflection probe's coordinate range.";
+        probe.boxCenter = center;
+        probe.halfSize = halfSize;
+        return nullptr;
     }
 
     // Accumulate all primitives of each object in one pass. Meshless objects have a pivot

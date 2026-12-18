@@ -1655,7 +1655,7 @@ namespace Editor
                 sections.Show("Probe Volume",
                               "baked irradiance preview spacing bounds priority blend SH atlas visibility"))
                 w.DrawProbeComponent(selected);
-            if (sections.Show("Visibility", "visible frame selected align selected to view"))
+            if (sections.Show("Visibility", "visible frame selected align selected to view move to view keep rotation"))
             {
                 bool visible = n.visible;
                 bool mixed = false;
@@ -1668,13 +1668,15 @@ namespace Editor
                 if (ImGui::Button("Frame selected"))
                     w.FrameSelected();
                 ImGui::BeginDisabled(!w.CanAlignSelectedToView());
-                if (ImGui::Button("Align Selected to View"))
-                    w.AlignSelectedToView();
+                if (ImGui::Button(w.keepObjectRotation ? "Move to View" : "Align Selected to View"))
+                    w.AlignSelectedToView(w.keepObjectRotation);
                 ImGui::EndDisabled();
+                ImGui::Checkbox("Keep rotation", &w.keepObjectRotation);
+                ImGui::SetItemTooltip("Use Move to View to copy only the camera position.");
             }
             if (sections.Show("Components",
                               "armature root bone animator timeline physics collider rigid body lua behaviour script "
-                              "probe volume reflection probe capture preview GGX mip"))
+                              "probe volume reflection probe fit scene fit selection box center size capture preview GGX mip"))
                 w.DrawAttachments(n.documentID);
         }
     } // namespace

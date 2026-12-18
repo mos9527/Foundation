@@ -1275,8 +1275,9 @@ namespace Editor
     bool ReflectionProbeSettings::Valid() const
     {
         if (!std::isfinite(length(halfSize)) || any(lessThanEqual(halfSize, float3(0))) ||
-            !std::isfinite(length(offset)) || !std::isfinite(length(bakedOrigin)) || !std::isfinite(blend) ||
-            blend < 0 || normalization > 2 || width < 16 || width > 1024 || (width & (width - 1)) || !samples ||
+            !std::isfinite(length(boxCenter)) || !std::isfinite(length(offset)) || !std::isfinite(length(bakedOrigin)) ||
+            !std::isfinite(blend) || blend < 0 || normalization > 2 || width < 16 || width > 1024 ||
+            (width & (width - 1)) || !samples ||
             samples > 4096 || !std::ranges::all_of(referenceSH, [](float x) { return std::isfinite(x); }))
             return false;
         return !capture ||
@@ -1305,9 +1306,12 @@ namespace Editor
             auto const& probe = component.reflection;
             used.insert(probe.capture.get());
             auto owner = std::ranges::find(nodes, component.owner, &Node::documentID);
-            if (owner == nodes.end() || !owner->visible || !probe.MatchesOrigin(owner->OriginWorld()))
+            if (owner == nodes.end() || !owner->visible)
                 continue;
-            auto box = glm::scale(owner->OriginWorld(), probe.halfSize);
+            auto pivot = owner->OriginWorld();
+            if (!probe.MatchesOrigin(pivot))
+                continue;
+            auto box = probe.BoxWorld(pivot);
             float det = determinant(mat3(box));
             if (det == 0 || !std::isfinite(det))
                 continue;

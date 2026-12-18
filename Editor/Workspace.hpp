@@ -184,7 +184,7 @@ namespace Editor
         ImVec2 gizmoPress{};
         void BeginTransform(int i, char const* label, bool gizmo = false);
         bool CanTransformGroup(bool scale) const;
-        void TransformGroup(mat4 const& delta, bool gizmo);
+        void TransformGroup(mat4 const& delta, char const* label, bool gizmo = false);
         void CheckLoadTargets(SceneData const& destination);
         void Edited(char const* label, SectionMask fields, bool trackedTransform = false);
         void EditValue(bool changed, char const* label, Section section);
@@ -261,6 +261,7 @@ namespace Editor
         Optional<CameraFraming> syncedFraming;
         bool settleHistory{};
         HierarchySelection selection;
+        bool keepObjectRotation{};
         Vector<uint32_t> selectionMask{GLOBAL_ALLOC};
         int focused{1}, track{-1}, strip{-1}, clip{};
         float playhead{}, clipTime{};
@@ -434,7 +435,7 @@ namespace Editor
         void AdvanceImageRender();
         void FrameSelected(bool allViews = false);
         bool CanAlignSelectedToView() const;
-        void AlignSelectedToView();
+        void AlignSelectedToView(bool keepRotation = false);
         void Shutdown();
     };
 } // namespace Editor

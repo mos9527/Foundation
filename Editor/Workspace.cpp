@@ -56,13 +56,26 @@ namespace Editor
                 if (overlay.enabled == &Workspace::showVolumes)
                     ImGui::SetItemTooltip("Draw volume bounds and select volumes by clicking inside them");
             }
-            if (ImGui::BeginMenu("Diffuse probe gizmos"))
+            if (workspace.bakeMode == BakeMode::Lightmap)
+                ImGui::MenuItem("Reflection probe bounds", nullptr, &workspace.showProbeBounds);
+            else if (workspace.bakeMode == BakeMode::APV && ImGui::BeginMenu("Probe gizmos"))
             {
                 ImGui::MenuItem("Bake bounds", nullptr, &workspace.showProbeBounds);
+                ImGui::SetItemTooltip("Show diffuse probe volumes and reflection probe boxes.");
                 ImGui::MenuItem("Probe spheres", nullptr, &workspace.showProbeSpheres);
                 ImGui::MenuItem("Brick grid", nullptr, &workspace.showProbeBricks);
                 ImGui::EndMenu();
             }
+        }
+
+        void ViewPlacementMenu(Workspace& workspace)
+        {
+            bool enabled = workspace.CanAlignSelectedToView();
+            if (ImGui::MenuItem("Align Selected to View", nullptr, false, enabled))
+                workspace.AlignSelectedToView();
+            if (ImGui::MenuItem("Move to View", nullptr, false, enabled))
+                workspace.AlignSelectedToView(true);
+            ImGui::SetItemTooltip("Move the active pivot to the camera without rotating the selection.");
         }
 
         Transform LocalViewPose(SceneData const& scene, int id, Transform const& pose)
@@ -469,8 +482,7 @@ namespace Editor
         ImGui::Separator();
         if (ImGui::MenuItem("Frame Selected", "F"))
             FrameSelected();
-        if (ImGui::MenuItem("Align Selected to View", nullptr, false, CanAlignSelectedToView()))
-            AlignSelectedToView();
+        ViewPlacementMenu(*this);
         if (game)
             return;
         if (ImGui::BeginMenu("Set Origin"))
@@ -521,9 +533,8 @@ namespace Editor
         return true;
     }
 
-    void Workspace::TransformGroup(mat4 const& delta, bool gizmo)
+    void Workspace::TransformGroup(mat4 const& delta, char const* label, bool gizmo)
     {
-        static constexpr const char* labels[] = {"Move Selection", "Rotate Selection", "Scale Selection"};
         bool scale = gizmo && operation == 2;
         auto body = [&](int i) { return game && game->session.HasBody(i); };
         selection.ForTransformRoots(*scene, body, [&](int i)
@@ -540,7 +551,7 @@ namespace Editor
                     error = std::move(diagnostic);
                 return;
             }
-            BeginTransform(i, gizmo ? labels[operation] : "Align Selection", gizmo);
+            BeginTransform(i, label, gizmo);
             auto& node = scene->nodes[i];
             node.AlignPose(pose);
             if (scale)
@@ -562,16 +573,17 @@ namespace Editor
         int camera = (GameTab() ? game->view : views.at(focused)).sceneCamera;
         return camera < 0 || determinant(mat3(scene->nodes[scene->cameras[camera].node].world)) != 0;
     }
-    void Workspace::AlignSelectedToView()
+    void Workspace::AlignSelectedToView(bool keepRotation)
     {
         if (!CanAlignSelectedToView())
             return;
         Transform pose;
         View(ActiveView()).ResolveCamera(*scene, pose);
         int selected = selection.PrimaryNode();
-        if (selection.MultipleNodes())
+        if (keepRotation || selection.MultipleNodes())
         {
-            TransformGroup(selection.Alignment(*scene, selected, pose), false);
+            TransformGroup(selection.Alignment(*scene, selected, pose, keepRotation),
+                           keepRotation ? "Move to View" : "Align Selection");
             return;
         }
         if (game)
@@ -764,8 +776,7 @@ namespace Editor
                 OverlayMenu(*this);
                 if (ImGui::MenuItem("Frame selected", "F"))
                     FrameSelected();
-                if (ImGui::MenuItem("Align Selected to View", nullptr, false, CanAlignSelectedToView()))
-                    AlignSelectedToView();
+                ViewPlacementMenu(*this);
                 ImGui::EndMenu();
             }
             ImGui::Separator();
@@ -1504,7 +1515,7 @@ namespace Editor
             ImGui::SetCursorScreenPos(resume);
         }
         bool overSun = sun.node >= 0 && DrawSunArc(v, sun, hovered && !overGizmo);
-        bool overProbe = (mode == BakeMode::APV && DrawProbeGizmos(i, p, avail, hovered && !overGizmo && !overSun)) || overSun;
+        bool overProbe = DrawProbeGizmos(i, p, avail, hovered && !overGizmo && !overSun) || overSun;
         overGizmo |= overProbe;
         if (ImGui::IsMouseClicked(0))
         {
@@ -1537,7 +1548,10 @@ namespace Editor
                                      &world[0][0], nullptr, io.KeyCtrl ? snap[operation] : nullptr))
             {
                 if (selection.MultipleNodes())
-                    TransformGroup(world * inverse(node.OriginWorld()), true);
+                {
+                    static constexpr const char* labels[] = {"Move Selection", "Rotate Selection", "Scale Selection"};
+                    TransformGroup(world * inverse(node.OriginWorld()), labels[operation], true);
+                }
                 else if (game)
                 {
                     auto local = playBody || node.parent < 0 ? world : inverse(scene->nodes[node.parent].world) * world;
@@ -1820,6 +1834,7 @@ namespace Editor
             const char* group;
             bool enabled;
         };
+        const bool canAlign = CanAlignSelectedToView();
         const Command workspaceCommands[] = {
             {PSI_SITEMAP, "Split camera view", "Viewport", true},
             {PSI_LINK, "Inspect NLA strips", "Animation", true},
@@ -1829,7 +1844,8 @@ namespace Editor
             {PSI_FOLDER_OPEN_ALT, "Open project document", "File", true},
             {PSI_PLUS_SIGN, "Append scene", "File", true},
             {PSI_PICTURE, "Render image", "Rendering", CanRenderImage(ActiveView())},
-            {PSI_MOVE, "Align Selected to View", "Viewport", CanAlignSelectedToView()},
+            {PSI_MOVE, "Align Selected to View", "Viewport", canAlign},
+            {PSI_MOVE, "Move to View", "Viewport", canAlign},
             {PSI_TRASH, "Delete Selected", "Object", selection.PrimaryNode() >= 0}};
         Array<String, documentActions.size()> labels;
         Vector<Command> commands(std::begin(workspaceCommands), std::end(workspaceCommands), GLOBAL_ALLOC);
@@ -1909,6 +1925,9 @@ namespace Editor
                 AlignSelectedToView();
                 break;
             case 9:
+                AlignSelectedToView(true);
+                break;
+            case 10:
                 DeleteSelected();
                 break;
             default:
