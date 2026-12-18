@@ -601,6 +601,45 @@ namespace
         CHECK(scene.MatchesProbeSource(prt));
     }
 
+    void CheckTransformHistory()
+    {
+        auto scene = Fixture();
+        scene.nodes.push_back({.name = "Second"});
+        scene.order.push_back(2);
+        scene.nodes.push_back({.name = "Frozen", .world = glm::translate(mat4(1), float3(3, 2, 1))});
+        DocumentHistory history;
+        history.Reset(scene);
+        auto before = history.Current();
+        scene.nodes[0].AlignPose({.position = {2, 3, 4}, .rotation = angleAxis(.5f, float3(0, 1, 0))});
+        scene.nodes[2].rest.scale = scene.nodes[2].animationScaleFactor = {2, 3, 4};
+        scene.Evaluate(.5f);
+        const int targets[] = {0, 1, 2, 2};
+        CHECK(history.CommitTransforms(scene, "Transform Selection", targets));
+        auto* edit = history.Step(false);
+        CHECK(edit->changes.size() == 2 && edit->changes[0].index == 0 && edit->changes[1].index == 2);
+        CHECK(edit->changes[1].fields == Vector<StringView>({"rest.scale", "animationScaleFactor"}, GLOBAL_ALLOC));
+        CHECK(edit->NeedsProbeSourceCheck(scene) && !history.Commit(scene, "Verify snapshot", allFields));
+        CHECK(ApplyPropertyEdit(scene, *edit, false));
+        history.Accept(false);
+        CHECK(history.Current() == before && scene.nodes[0].animationTranslationOffset == float3(0) &&
+              scene.nodes[2].animationScaleFactor == float3(1));
+        CHECK(!history.CommitTransforms(scene, "No change", targets) && history.Step(true));
+        CHECK(ApplyPropertyEdit(scene, *history.Step(true), true));
+        history.Accept(true);
+        CHECK(scene.nodes[0].animationTranslationOffset == float3(2, 3, 4) &&
+              scene.nodes[2].animationScaleFactor == float3(2, 3, 4));
+
+        // A stale target must trigger a full capture before any earlier target is replaced.
+        before = history.Current();
+        scene.nodes[0].rest.position.x += 1;
+        scene.nodes[2].documentID = history.AllocateID();
+        CHECK(history.CommitTransforms(scene, "Replaced node", targets) && history.Destination(false) == before);
+        scene.nodes.emplace_back().name = "New";
+        scene.order.push_back(4);
+        CHECK(history.CommitTransforms(scene, "New node", targets));
+        CHECK(!history.Commit(scene, "Verify hierarchy", allFields));
+    }
+
     void CheckBatchActions()
     {
         auto scene = Fixture();
@@ -995,8 +1034,9 @@ namespace
               reopened.lightmap.field->texels[7].dc == field->texels[7].dc);
 
         // Stale checks reject cooking when a GI contributor moves or lighting changes, and recover when restored.
-        scene.nodes[0].rest.position.x += 1.f;
-        CHECK(history.Commit(scene, "Move Receiver", Fields(Section::Nodes)));
+        int receiver = scene.instances.front().node;
+        scene.nodes[receiver].rest.position.x += 1.f;
+        CHECK(history.CommitTransforms(scene, "Move Receiver", {&receiver, 1}));
         CHECK(history.Step(false)->NeedsProbeSourceCheck(scene));
         CHECK(!scene.MatchesLightmapSource(*scene.lightmap.field, scene.lightmap.sceneHash));
         CHECK(!CookDesktopScene(cookedPath.c_str(), history.Current(), error) && error.find("stale") != String::npos);
@@ -1048,6 +1088,7 @@ int main(int argc, char** argv)
     CheckProbeSourceEdits();
     CheckGIContributors();
     CheckBakeAssetHashes();
+    CheckTransformHistory();
     CheckBatchActions();
     CheckInstanceTransforms();
     CheckViewportPlacement();
@@ -1066,7 +1107,7 @@ int main(int argc, char** argv)
     for (int i = 0; i <= 10; ++i)
         s.nodes[1].rest.position.x = float(i);
     s.Evaluate(.5f);
-    CHECK(h.Commit(s, "Move Light", Fields(Section::Nodes)));
+    CHECK(h.CommitTransforms(s, "Move Light", {&s.lights[0].node, 1}));
     CHECK(h.Step(false)->changes.size() == 1 && h.Step(false)->changes.front().before->id == id);
     CHECK(!h.Commit(s, "No change", allFields));
     auto move = [&](bool redo)

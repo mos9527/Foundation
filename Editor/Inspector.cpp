@@ -1532,8 +1532,8 @@ namespace Editor
                         w.SetPlayTransform(selected, transform, parentOrigin);
                     else
                     {
+                        w.BeginTransform(selected, "Transform Object");
                         n.SetRestAtOrigin(transform, parentOrigin);
-                        w.Edited("Transform Object", Fields(Section::Nodes));
                     }
                 }
             }

@@ -71,6 +71,15 @@ namespace Editor
             return result;
         }
 
+        void RecordDiff(DocumentEdit& edit, Section section, size_t index, RowPtr const& before, RowPtr const& after)
+        {
+            if (before == after)
+                return;
+            auto& change = edit.changes.emplace_back(RecordChange{section, index, before, after});
+            if (before && after && before->id == after->id)
+                change.fields = ChangedFields(section, *before, *after);
+        }
+
         void Apply(DocumentImage& image, DocumentEdit const& edit, bool forward)
         {
             for (auto const& c : edit.changes)
@@ -431,6 +440,42 @@ namespace Editor
         }
     }
 
+    static void CaptureRow(SceneData& scene, DocumentImage& image, Section section, size_t i, uint64_t id,
+                           bool frozen = false)
+    {
+        auto& slot = image[size_t(section)][i];
+        DocumentRow row{.id = id};
+        if (section == Section::Nodes && slot)
+            row.values.reserve(slot->values.size());
+        Writer writer{row.values};
+        Transfer(writer, section, scene, i, frozen);
+        switch (section)
+        {
+        case Section::Settings:
+            row.image = scene.environmentMap;
+            row.probes = scene.probeRegions;
+            row.lightmap = scene.lightmap;
+            row.renderSettings = scene.renderSettings;
+            break;
+        case Section::Components:
+            row.image = scene.components[i].reflection.capture;
+            break;
+        case Section::Textures:
+            row.image = scene.textures[i].image;
+            break;
+        case Section::Volumes:
+            row.image = scene.volumes[i].density;
+            break;
+        case Section::Meshes:
+            row.mesh = scene.meshes[i].source;
+            break;
+        default:
+            break;
+        }
+        if (!slot || *slot != row)
+            slot = ConstructShared<DocumentRow>(GLOBAL_ALLOC, std::move(row));
+    }
+
     void CaptureDocument(SceneData& scene, uint64_t& nextID, DocumentImage& image, SectionMask fields)
     {
         // Imported or migrated components can already hold IDs above the history cursor.
@@ -450,43 +495,11 @@ namespace Editor
             for (int node : scene.order)
                 active[node] = true;
         }
-        auto record = [&](Section section, size_t i, uint64_t id)
-        {
-            DocumentRow row{.id = id};
-            Writer writer{row.values};
-            Transfer(writer, section, scene, i, section == Section::Nodes && !active[i]);
-            switch (section)
-            {
-            case Section::Settings:
-                row.image = scene.environmentMap;
-                row.probes = scene.probeRegions;
-                row.lightmap = scene.lightmap;
-                row.renderSettings = scene.renderSettings;
-                break;
-            case Section::Components:
-                row.image = scene.components[i].reflection.capture;
-                break;
-            case Section::Textures:
-                row.image = scene.textures[i].image;
-                break;
-            case Section::Volumes:
-                row.image = scene.volumes[i].density;
-                break;
-            case Section::Meshes:
-                row.mesh = scene.meshes[i].source;
-                break;
-            default:
-                break;
-            }
-            auto& slot = image[size_t(section)][i];
-            if (!slot || *slot != row)
-                slot = ConstructShared<DocumentRow>(GLOBAL_ALLOC, std::move(row));
-        };
         for (Section section : {Section::Settings, Section::Order})
             if (fields & Fields(section))
             {
                 image[size_t(section)].resize(1);
-                record(section, 0, 0);
+                CaptureRow(scene, image, section, 0, 0);
             }
         scene.materialIDs.resize(scene.materials.size());
         Collections(scene,
@@ -505,7 +518,7 @@ namespace Editor
                             if constexpr (std::is_same_v<decltype(item), Track&>)
                                 for (auto& strip : item.strips)
                                     identify(strip.documentID);
-                            record(section, i, Identity(item));
+                            CaptureRow(scene, image, section, i, Identity(item), section == Section::Nodes && !active[i]);
                         }
                     });
     }
@@ -707,18 +720,34 @@ namespace Editor
             auto& old = current[k];
             auto& fresh = after[k];
             for (size_t i = 0; i < std::max(old.size(), fresh.size()); ++i)
-            {
-                RowPtr a = i < old.size() ? old[i] : nullptr;
-                RowPtr b = i < fresh.size() ? fresh[i] : nullptr;
-                if (a != b)
-                {
-                    auto& change = edit.changes.emplace_back(RecordChange{Section(k), i, a, b});
-                    if (a && b && a->id == b->id)
-                        change.fields = ChangedFields(Section(k), *a, *b);
-                }
-            }
+                RecordDiff(edit, Section(k), i, i < old.size() ? old[i] : nullptr, i < fresh.size() ? fresh[i] : nullptr);
             old.swap(fresh);
         }
+        return Push(std::move(edit));
+    }
+
+    bool DocumentHistory::CommitTransforms(SceneData& scene, String label, Span<const int> nodes)
+    {
+        auto& rows = current[size_t(Section::Nodes)];
+        auto stale = [&](int i)
+        {
+            return size_t(i) >= rows.size() || !rows[i] || rows[i]->id != scene.nodes[i].documentID;
+        };
+        if (rows.size() != scene.nodes.size() || std::ranges::any_of(nodes, stale))
+            return Commit(scene, std::move(label), allFields);
+
+        DocumentEdit edit{.label = std::move(label)};
+        for (int i : nodes)
+        {
+            auto before = rows[i];
+            CaptureRow(scene, current, Section::Nodes, i, before->id);
+            RecordDiff(edit, Section::Nodes, i, before, rows[i]);
+        }
+        return Push(std::move(edit));
+    }
+
+    bool DocumentHistory::Push(DocumentEdit&& edit)
+    {
         if (edit.changes.empty())
             return false;
         entries.resize(cursor);

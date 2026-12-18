@@ -57,7 +57,7 @@ namespace Editor
         animationEdit = PanelMount::Window;
         documentPath = path;
         distanceDrag.reset();
-        gizmoStart.clear();
+        transformStarts.clear();
         timelineChanged = true;
         bakeMode = scene->lightmap.enabled ? BakeMode::Lightmap : BakeMode::APV;
         history.Reset(*scene);
@@ -178,7 +178,7 @@ namespace Editor
         SDL_SetWindowTitle(window, Format("{}{} - Foundation Editor", name, history.Modified() ? " *" : "").c_str());
     }
 
-    void Workspace::Edited(char const* label, SectionMask fields)
+    void Workspace::Edited(char const* label, SectionMask fields, bool trackedTransform)
     {
         if (game)
         {
@@ -187,6 +187,7 @@ namespace Editor
         }
         if (!editFields)
             editLabel = label;
+        transformsOnly = trackedTransform && (!editFields || transformsOnly);
         if (fields & (Fields(Section::Tracks) | Fields(Section::Components) | Fields(Section::Clips)))
             timelineChanged = true;
         editFields |= fields;
@@ -199,25 +200,45 @@ namespace Editor
             Edited(label, Fields(section));
     }
 
-    void Workspace::RememberGizmoPose(int i)
+    void Workspace::BeginTransform(int i, char const* label, bool gizmo)
     {
-        if (gizmoStart.empty())
+        Edited(label, Fields(Section::Nodes), true);
+        auto it = std::ranges::lower_bound(transformStarts, i, {}, &TransformStart::index);
+        if (it != transformStarts.end() && it->index == i)
+        {
+            it->gizmo &= gizmo;
+            return;
+        }
+        if (transformStarts.empty())
             gizmoPress = ImGui::GetIO().MouseClickedPos[ImGuiMouseButton_Left];
         auto const& n = scene->nodes[i];
-        gizmoStart.push_back({i, n.documentID, n.rest,
-                              {n.animationTranslationOffset, n.animationRotationOffset, n.animationScaleFactor}});
+        transformStarts.insert(it, {i, n.documentID, n.rest,
+                                    {n.animationTranslationOffset, n.animationRotationOffset, n.animationScaleFactor},
+                                    gizmo});
     }
 
     void Workspace::FinishEdit()
     {
-        if (!gizmoStart.empty())
+        bool sparse = transformsOnly && editFields == Fields(Section::Nodes);
+        Vector<int> nodes(GLOBAL_ALLOC);
+        if (!transformStarts.empty())
         {
+            if (sparse)
+                nodes.reserve(transformStarts.size());
             auto near = [](float3 a, float3 b) { return glm::all(glm::epsilonEqual(a, b, 1e-6f)); };
             auto pointer = ImGui::GetIO().MousePos;
             bool atOrigin = std::abs(pointer.x - gizmoPress.x) < .5f && std::abs(pointer.y - gizmoPress.y) < .5f;
-            for (auto const& start : gizmoStart)
+            for (auto const& start : transformStarts)
             {
                 if (size_t(start.index) >= scene->nodes.size() || scene->nodes[start.index].documentID != start.id)
+                {
+                    editFields = allFields;
+                    sparse = false;
+                    continue;
+                }
+                if (sparse)
+                    nodes.push_back(start.index);
+                if (!start.gizmo)
                     continue;
                 auto& node = scene->nodes[start.index];
                 auto& pose = node.rest;
@@ -232,9 +253,11 @@ namespace Editor
                     dirty = true;
                 }
             }
-            gizmoStart.clear();
+            transformStarts.clear();
         }
-        if (editFields)
+        if (sparse && !nodes.empty())
+            history.CommitTransforms(*scene, std::move(editLabel), nodes);
+        else if (editFields)
             history.Commit(*scene, std::move(editLabel), editFields);
         editFields = 0;
         scriptGesture = false;
@@ -249,7 +272,7 @@ namespace Editor
         editFields = 0;
         scriptGesture = false;
         animationEdit = PanelMount::Window;
-        gizmoStart.clear();
+        transformStarts.clear();
         distanceDrag.reset();
         RestoreDocument(history.Current(), 0);
         if (restoreRender)

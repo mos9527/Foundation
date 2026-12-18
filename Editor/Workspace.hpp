@@ -172,20 +172,21 @@ namespace Editor
         ScriptContext ScriptState();
         String documentPath, editLabel;
         SectionMask editFields{};
-        bool suppressDrag{};
-        struct GizmoStart
+        bool suppressDrag{}, transformsOnly{};
+        struct TransformStart
         {
             int index;
             uint64_t id;
             Transform rest, offsets;
+            bool gizmo;
         };
-        Vector<GizmoStart> gizmoStart{GLOBAL_ALLOC};
+        Vector<TransformStart> transformStarts{GLOBAL_ALLOC};
         ImVec2 gizmoPress{};
-        void RememberGizmoPose(int i);
+        void BeginTransform(int i, char const* label, bool gizmo = false);
         bool CanTransformGroup(bool scale) const;
         void TransformGroup(mat4 const& delta, bool gizmo);
         void CheckLoadTargets(SceneData const& destination);
-        void Edited(char const* label, SectionMask fields);
+        void Edited(char const* label, SectionMask fields, bool trackedTransform = false);
         void EditValue(bool changed, char const* label, Section section);
         void FinishEdit();
         void CancelEdit();

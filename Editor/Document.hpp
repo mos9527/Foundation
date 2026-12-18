@@ -110,6 +110,8 @@ namespace Editor
         void EmbedHistoricalAssets(ProjectLibrary const& library);
         void RemapForAppend(SceneData& incoming);
         bool Commit(SceneData& scene, String label, SectionMask fields);
+        // Only the listed live nodes were transformed; the hierarchy is unchanged.
+        bool CommitTransforms(SceneData& scene, String label, Span<const int> nodes);
         DocumentEdit const* Step(bool redo) const;
         DocumentImage Destination(bool redo) const;
         void Accept(bool redo);
@@ -120,6 +122,7 @@ namespace Editor
         std::function<void(DocumentEdit const&, ChangeOrigin)> changed;
 
     private:
+        bool Push(DocumentEdit&& edit);
         uint64_t Revision() const { return cursor ? entries[cursor - 1].revision : 0; }
         DocumentImage current;
         Vector<DocumentEdit> entries{GLOBAL_ALLOC};

@@ -140,10 +140,8 @@ namespace Editor
                 auto target = normalize(inverse(parent) * field.SunDirection(angle));
                 auto pose = node.pose;
                 pose.rotation = normalize(quat(sunDrag.rotation * axis, target) * sunDrag.rotation);
-                if (gizmoStart.empty())
-                    RememberGizmoPose(arc.node);
+                BeginTransform(arc.node, "Aim Sun Along Baked Arc", true);
                 node.AlignPose(pose);
-                Edited("Aim Sun Along Baked Arc", Fields(Section::Nodes));
             }
             if (cancel || !ImGui::IsMouseDown(0))
                 ImGui::ClearActiveID();

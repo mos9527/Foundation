@@ -502,8 +502,8 @@ namespace Editor
             }
             if (ImGui::MenuItem("Camera to Editor Orbit", nullptr, false, validPose))
             {
+                BeginTransform(selected, "Align Camera");
                 scene->nodes[selected].AlignPose(LocalViewPose(*scene, selected, view.OrbitPose()));
-                Edited("Align Camera", Fields(Section::Nodes));
             }
             ImGui::EndMenu();
         }
@@ -523,8 +523,8 @@ namespace Editor
 
     void Workspace::TransformGroup(mat4 const& delta, bool gizmo)
     {
+        static constexpr const char* labels[] = {"Move Selection", "Rotate Selection", "Scale Selection"};
         bool scale = gizmo && operation == 2;
-        bool remember = gizmo && !game && gizmoStart.empty();
         auto body = [&](int i) { return game && game->session.HasBody(i); };
         selection.ForTransformRoots(*scene, body, [&](int i)
         {
@@ -540,8 +540,7 @@ namespace Editor
                     error = std::move(diagnostic);
                 return;
             }
-            if (remember)
-                RememberGizmoPose(i);
+            BeginTransform(i, gizmo ? labels[operation] : "Align Selection", gizmo);
             auto& node = scene->nodes[i];
             node.AlignPose(pose);
             if (scale)
@@ -551,9 +550,6 @@ namespace Editor
                 node.animationScaleFactor *= factor;
             }
         });
-        static constexpr const char* labels[] = {"Move Selection", "Rotate Selection", "Scale Selection"};
-        if (!game)
-            Edited(gizmo ? labels[operation] : "Align Selection", Fields(Section::Nodes));
     }
 
     bool Workspace::CanAlignSelectedToView() const
@@ -588,8 +584,8 @@ namespace Editor
             if (!diagnostic.empty()) error = std::move(diagnostic);
             return;
         }
+        BeginTransform(selected, "Align Object");
         scene->nodes[selected].AlignPose(LocalViewPose(*scene, selected, pose));
-        Edited("Align Object", Fields(Section::Nodes));
     }
     void Workspace::FrameSelected(bool allViews)
     {
@@ -1550,14 +1546,12 @@ namespace Editor
                 else
                 {
                     auto local = node.parent < 0 ? world : inverse(scene->nodes[node.parent].world) * world;
-                    if (gizmoStart.empty())
-                        RememberGizmoPose(selected);
-                    node.SetRestAtOrigin(Transform::FromMatrix(local), float3(0));
                     bool light = std::any_of(scene->lights.begin(), scene->lights.end(),
                                              [&](auto const& l) { return l.node == selected; });
                     static constexpr const char* labels[][2] = {
                         {"Move Object", "Move Light"}, {"Rotate Object", "Rotate Light"}, {"Scale Object", "Scale Light"}};
-                    Edited(labels[operation][light], Fields(Section::Nodes));
+                    BeginTransform(selected, labels[operation][light], true);
+                    node.SetRestAtOrigin(Transform::FromMatrix(local), float3(0));
                 }
             }
             if (navigating)
