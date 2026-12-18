@@ -1425,7 +1425,7 @@ namespace Editor
         {
             auto ctx = w.ScriptState();
             const auto& node = ctx.scene.nodes[ctx.selected];
-            std::vector<PanelItem> items;
+            Vector<PanelItem> items(GLOBAL_ALLOC);
             ScriptPackage* owner = nullptr;
             int clicked = -1;
             for (auto& [id, package] : w.scripts.Packages())
@@ -1434,9 +1434,9 @@ namespace Editor
                 for (size_t i = 0; i < inspectors.size(); ++i)
                 {
                     const auto& inspector = inspectors[i];
-                    if (inspector.faulted || node.tag != inspector.tag.c_str())
+                    if (inspector.faulted || node.tag != inspector.tag)
                         continue;
-                    std::string diagnostic;
+                    String diagnostic;
                     if (!package->DescribeInspector(i, ctx, items, diagnostic))
                     {
                         LOG(Editor, LogError, "{}", diagnostic);

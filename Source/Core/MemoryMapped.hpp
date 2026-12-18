@@ -1,8 +1,8 @@
 #pragma once
+#include "Container.hpp"
 #include <Platform/Mmap.hpp>
 #include <cstdint>
 #include <limits>
-#include <memory>
 #include <istream>
 #include <utility>
 
@@ -53,7 +53,7 @@ public:
 // Immutable bytes with a shared lifetime. Slices keep the file generation (or generated buffer) alive.
 class AssetBytes
 {
-    std::shared_ptr<const void> owner;
+    SharedPtr<const void> owner;
     Span<const uint8_t> bytes;
 public:
     AssetBytes() = default;
@@ -66,7 +66,7 @@ public:
         bytes = std::exchange(other.bytes, {});
         return *this;
     }
-    AssetBytes(std::shared_ptr<const void> storage, Span<const uint8_t> view)
+    AssetBytes(SharedPtr<const void> storage, Span<const uint8_t> view)
         : owner(std::move(storage)), bytes(view) {}
     static AssetBytes Open(StringView path);
     static AssetBytes Open(std::u8string_view path) { return Open(StringView(reinterpret_cast<char const*>(path.data()), path.size())); }
@@ -74,7 +74,8 @@ public:
     // The caller owns the descriptor and can close it once the range has been mapped.
     static AssetBytes MapDescriptor(int fd, uint64_t offset, uint64_t length);
 #endif
-    static AssetBytes FromOwned(std::vector<uint8_t> data);
+    static AssetBytes FromOwned(Vector<uint8_t> data);
+    static AssetBytes FromOwned(Span<const uint8_t> data);
     AssetBytes Slice(size_t offset, size_t size) const;
     explicit operator bool() const { return bool(owner); }
     Span<const uint8_t> Bytes() const { return bytes; }

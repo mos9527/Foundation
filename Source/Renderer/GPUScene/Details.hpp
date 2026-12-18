@@ -6,8 +6,6 @@
 #include <Renderer/GPUScene.hpp>
 #include <Renderer/LightBVH.hpp>
 #include <thread>
-#include <map>
-#include <optional>
 #include "GPUSceneBuffer.hpp"
 
 template <typename T>
@@ -277,7 +275,7 @@ struct GPUScene::Details
         uint32_t generation, tail, first, physical, wanted;
         uint32_t lastPrimary{}, lastSecondary{}, secondaryHits{};
         size_t tailBytes{}, detailBytes{};
-        std::array<size_t, 32> allocationBytes{};
+        Array<size_t, 32> allocationBytes{};
         uint32_t retryFrame{}, primaryMip{}, secondaryMip{};
         bool tailVisible{};
     };
@@ -298,14 +296,14 @@ struct GPUScene::Details
         uint32_t serial{}, count{};
         bool feedback{};
     };
-    std::map<uint32_t, StreamTexture> streams;
+    Map<uint32_t, StreamTexture> streams;
     struct RetiredImage { uint32_t physical; size_t bytes, checkpoint; };
-    Vector<RetiredImage> retiredImages{GLOBAL_ALLOC};
-    std::optional<MipUpload> mipUpload;
+    Vector<RetiredImage> retiredImages;
+    Optional<MipUpload> mipUpload;
     UniquePtr<GPUSceneBuffers::Retirement> textureRetirement;
     UniquePtr<ImmediateUpload> mipStaging;
     struct RetiredStaging { UniquePtr<ImmediateUpload> staging; size_t checkpoint; };
-    Vector<RetiredStaging> retiredMipStaging{GLOBAL_ALLOC};
+    Vector<RetiredStaging> retiredMipStaging;
     TextureFrame textureFrames[4];
     int currentTextureFrame{-1};
     uint32_t textureSerial{}, feedbackCycle{};
@@ -318,7 +316,7 @@ struct GPUScene::Details
         uint32_t mip, budgetMiB;
         String message;
     };
-    std::optional<FixedTextureFailure> fixedTextureFailure;
+    Optional<FixedTextureFailure> fixedTextureFailure;
     TextureStreamingStats streamStats{};
     void DropStream(uint32_t id);
     void ReadFeedback(TextureFrame& frame);
@@ -368,8 +366,8 @@ struct GPUScene::Details
     {
         GeometryHandle handle{};
         FBlobDeserializer blobs{Span<const unsigned char>{}};
-        std::shared_ptr<const FSerializedMesh> mesh;
-        std::shared_ptr<const FSerializedCurve> curve;
+        SharedPtr<const FSerializedMesh> mesh;
+        SharedPtr<const FSerializedCurve> curve;
         bool buildBLAS{true};
         size_t footprint{0}; // staging bytes (primitive); 0/1 when direct-mapped.
     };

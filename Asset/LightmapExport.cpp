@@ -9,7 +9,7 @@
 namespace
 {
     using JSON = nlohmann::json;
-    using Bytes = std::vector<uint8_t>;
+    using Bytes = Vector<uint8_t>;
     namespace fs = std::filesystem;
 
     void Write(std::ostream& f, const void* data, size_t size) { f.write(static_cast<const char*>(data), size); }
@@ -68,7 +68,7 @@ namespace
         uint64_t offset = uint64_t(f.tellp()) + 8 * size;
         for (uint32_t y = 0; y < size; ++y, offset += 8 + stride)
             Write(f, &offset, 8);
-        std::vector<uint16_t> row(size * channels);
+        Vector<uint16_t> row(size * channels, GLOBAL_ALLOC);
         for (uint32_t y = 0; y < size; ++y)
         {
             Word(f, y);
@@ -89,7 +89,7 @@ namespace
 
     bool EncodePNG(Span<const float4> image, uint32_t size, float ev, Bytes& png)
     {
-        Bytes rgba(image.size() * 4);
+        Bytes rgba(image.size() * 4, GLOBAL_ALLOC);
         float gain = std::exp2(ev);
         for (size_t i = 0; i < image.size(); ++i)
             Asset::LightmapRGBA(image[i], gain, rgba.data() + 4 * i);
@@ -117,9 +117,9 @@ namespace
     bool WriteReceiverScene(fs::path const& path, Asset::FImportedScene const& scene, FLightmap const& map,
                             Bytes const* png = nullptr)
     {
-        std::vector<float3> positions, normals;
-        std::vector<float2> uv, materialUV;
-        std::vector<uint32_t> indices;
+        Vector<float3> positions(GLOBAL_ALLOC), normals(GLOBAL_ALLOC);
+        Vector<float2> uv(GLOBAL_ALLOC), materialUV(GLOBAL_ALLOC);
+        Vector<uint32_t> indices(GLOBAL_ALLOC);
         float3 lo(FLT_MAX), hi(-FLT_MAX);
         for (auto& b : map.bindings)
         {
@@ -267,7 +267,7 @@ bool Asset::ExportLightmapFile(const char* path, LightmapFile format, FImportedS
     bool ok;
     if (format == LightmapFile::UnlitGLB || format == LightmapFile::UnlitPNG)
     {
-        Bytes png;
+        Bytes png(GLOBAL_ALLOC);
         ok = EncodePNG(image, size, ev, png) &&
             (format == LightmapFile::UnlitGLB ? WriteReceiverScene(staging, scene, map, &png) : WritePNG(staging, png));
     }
@@ -302,7 +302,7 @@ bool Asset::ExportLightmapSet(const char* path, FImportedScene const& scene, FLi
                  {"samples", map.samples},
                  {"bounces", map.bounces},
                  {"lighting", map.indirectOnly ? "indirect" : "fullStaticDiffuse"},
-                 {"sourceHash", std::to_string(map.sourceHash)},
+                 {"sourceHash", Format("{}", map.sourceHash).c_str()},
                  {"irradiance", "Irradiance.exr"},
                  {"units", "linear E/pi"},
                  {"direction", "Direction.exr"},
@@ -354,7 +354,7 @@ bool Asset::ExportLightmapSet(const char* path, FImportedScene const& scene, FLi
     {
         if (!exr(Output::Unlit, "Unlit.exr", size))
             return false;
-        Bytes png;
+        Bytes png(GLOBAL_ALLOC);
         if (!EncodePNG(image, size, ev, png) || !WritePNG(dir / "Unlit.png", png) ||
             !WriteReceiverScene(dir / "Unlit.glb", scene, map, &png))
         {

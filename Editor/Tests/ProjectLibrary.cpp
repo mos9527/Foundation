@@ -53,7 +53,7 @@ static void CheckProjectStartup(fs::path const& root)
     CHECK(ResolveProject(directory.c_str(), document, error) == ProjectChoice::Ready);
     CHECK(fs::equivalent(fs::u8path(document.c_str()), folder / "New Project.fndoc"));
     SceneData scene;
-    std::shared_ptr<ProjectLibrary> library;
+    SharedPtr<ProjectLibrary> library;
     std::atomic_bool cancel{};
     CHECK_MSG(LoadEditorProject(document.c_str(), scene, error, library, nullptr, cancel), "{}", error);
     CHECK(library && scene.assetFolder == "Assets" && scene.nodes.empty());
@@ -134,8 +134,8 @@ static void CheckCatalog(ProjectLibrary& library, fs::path const& folder)
     auto path = folder / "Scenes.gltf";
     auto write = [&](bool reordered)
     {
-        std::string first = R"({"attributes":{"POSITION":0},"material":0})";
-        std::string second = R"({"attributes":{"POSITION":0},"material":1})";
+        String first = R"({"attributes":{"POSITION":0},"material":0})";
+        String second = R"({"attributes":{"POSITION":0},"material":1})";
         if (reordered)
             std::swap(first, second);
         std::ofstream file(path);
@@ -235,7 +235,7 @@ static void CheckClipBindings(ProjectLibrary& library, fs::path const& root, cha
     {
         float keys[]{0, revision == 1 ? 1.f : 2.f, 0, 0, 0, revision ? 8.f : 4.f, 0, 0};
         std::ofstream(folder / "keys.bin", std::ios::binary).write(reinterpret_cast<char const*>(keys), sizeof(keys));
-        auto take = [](std::string name)
+        auto take = [](String name)
         {
             return R"({"name":")" + name + R"(","samplers":[{"input":0,"output":1}],"channels":[
 {"sampler":0,"target":{"node":1,"path":"translation"}},{"sampler":0,"target":{"node":2,"path":"translation"}}]})";
@@ -289,7 +289,7 @@ static void CheckClipBindings(ProjectLibrary& library, fs::path const& root, cha
     CHECK(scene.skins[scene.meshes[0].skin].root == 1);
     CHECK_MSG(scene.BindArmature(scene.components[0], scene.nodes[5].documentID, error), "{}", error);
     scene.ResolveArmatures();
-    CHECK(scene.meshes.front().boundJoints == std::vector<int>{5});
+    CHECK(scene.meshes.front().boundJoints == Vector<int>({5}, GLOBAL_ALLOC));
     CHECK(scene.BindArmature(scene.components[0], scene.nodes[1].documentID, error));
     scene.ResolveArmatures();
     auto takes = model(asset);
@@ -358,7 +358,9 @@ static void CheckClipBindings(ProjectLibrary& library, fs::path const& root, cha
     auto strip = scene.tracks[1].strips[0].documentID;
     scene.components.push_back({.owner = b,
                                 .type = "test.anim",
-                                .fields = {{.name = "take", .type = ScriptFieldType::Clip, .target = second}}});
+                                .fields = Vector<ScriptField>(
+                                    {{.name = "take", .type = ScriptFieldType::Clip, .target = second}},
+                                    GLOBAL_ALLOC)});
     auto verify = [&](SceneData& data, float expected)
     {
         CHECK(data.AnimatorFor(1) == 0 && data.AnimatorFor(5) == 4);
@@ -404,7 +406,7 @@ static void CheckClipBindings(ProjectLibrary& library, fs::path const& root, cha
     SceneData broken;
     CHECK_MSG(LoadDocumentFile(file.c_str(), broken, error), "{}", error);
     CHECK(!broken.clips[1].issue.empty() && broken.clips[1].documentID == second);
-    for (auto [target, id] : {std::pair{a, first}, std::pair{b, second}})
+    for (auto [target, id] : {Pair{a, first}, Pair{b, second}})
         CHECK_MSG(ProjectLibrary::BindClip(broken, restored, part, target, id, error), "{}", error);
     CHECK(history.Commit(broken, "Relink takes", allFields));
     verify(broken, 2);
@@ -419,7 +421,7 @@ static void CheckClipBindings(ProjectLibrary& library, fs::path const& root, cha
     CHECK(process && SDL_WaitProcess(process, true, &code) && code == 0);
     SDL_DestroyProcess(process);
     SceneData batch;
-    std::shared_ptr<ProjectLibrary> reopened;
+    SharedPtr<ProjectLibrary> reopened;
     CHECK_MSG(LoadProjectDocument(file.c_str(), batch, error, reopened, nullptr, cancel), "{}", error);
     verify(batch, 2);
     fs::rename(folder, root / "Animation sources");
@@ -456,7 +458,7 @@ int main(int argc, char** argv)
     constexpr float points[] = {0, 0, 0, 1, 0, 0, 0, 1, 0};
     std::ofstream(source / "triangle.bin", std::ios::binary)
         .write(reinterpret_cast<char const*>(points), sizeof(points));
-    std::string json = R"({"asset":{"version":"2.0"},"buffers":[{"uri":"triangle.bin","byteLength":36}],
+    String json = R"({"asset":{"version":"2.0"},"buffers":[{"uri":"triangle.bin","byteLength":36}],
 "bufferViews":[{"buffer":0,"byteLength":36}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],
 "images":[{"uri":"color.png"}],"textures":[{"source":0}],"materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}],
 "meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}],"nodes":[{"mesh":0}],
@@ -464,7 +466,7 @@ int main(int argc, char** argv)
     std::ofstream(source / "model.gltf") << json;
     float environment[] = {1.f, .5f, .25f, 1.f};
     SaveHDR(environment, 1, 1, ProjectLibrary::Text(source / "light.hdr"));
-    std::vector<unsigned char> pixels(128 * 128 * 4, 255);
+    Vector<unsigned char> pixels(128 * 128 * 4, 255, GLOBAL_ALLOC);
     for (int y = 0; y < 128; ++y)
         for (int x = 0; x < 128; ++x)
         {
@@ -530,7 +532,8 @@ int main(int argc, char** argv)
     scene.components.push_back(
         {.owner = scene.nodes[0].documentID,
          .type = "test.material",
-         .fields = {{.name = "mesh", .type = ScriptFieldType::Mesh, .target = scene.meshes[0].documentID}}});
+         .fields = Vector<ScriptField>(
+             {{.name = "mesh", .type = ScriptFieldType::Mesh, .target = scene.meshes[0].documentID}}, GLOBAL_ALLOC)});
     DocumentHistory history;
     history.Reset(scene);
     CHECK(SaveDocumentFile(doc.c_str(), history.Current(), error, "Art"));
@@ -538,7 +541,10 @@ int main(int argc, char** argv)
     auto sourceImage = fs::u8path(library->Source(asset).c_str());
     auto moved = sourceImage.parent_path() / "renamed.png";
     fs::rename(sourceImage, moved);
-    fs::rename(sourceImage.string() + ".meta", moved.string() + ".meta");
+    auto sourceMeta = sourceImage, movedMeta = moved;
+    sourceMeta += ".meta";
+    movedMeta += ".meta";
+    fs::rename(sourceMeta, movedMeta);
     fs::copy_file(source / "color.png", sourceImage);
     pixels[0] = 42;
     SavePNG(pixels.data(), 128, 128, ProjectLibrary::Text(moved));
@@ -560,13 +566,13 @@ int main(int argc, char** argv)
     CHECK_MSG(CookDesktopScene(cooked.c_str(), history.Current(), error, library.get()), "{}", error);
     // Store the same texture inside a GLB BIN chunk, retaining the external triangle buffer.
     std::ifstream png(moved, std::ios::binary);
-    std::string bin{std::istreambuf_iterator<char>(png), {}};
+    String bin{std::istreambuf_iterator<char>(png), {}};
     png.close();
-    auto count = std::to_string(bin.size());
-    auto replace = [&](std::string_view field, std::string const& value)
+    auto count = Format("{}", bin.size());
+    auto replace = [&](StringView field, String const& value)
     {
         auto at = json.find(field);
-        CHECK(at != std::string::npos);
+        CHECK(at != String::npos);
         json.replace(at, field.size(), value);
     };
     replace("\"buffer\":0", "\"buffer\":1");

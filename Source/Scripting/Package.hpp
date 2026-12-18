@@ -1,8 +1,7 @@
 #pragma once
+#include <Core/Container.hpp>
 #include <filesystem>
 #include <lua.hpp>
-#include <string>
-#include <string_view>
 
 namespace Foundation::Scripting
 {
@@ -15,21 +14,21 @@ namespace Foundation::Scripting
         Package& operator=(const Package&) = delete;
         ~Package();
         // A null entry starts an anonymous VM with no package directory or entry script.
-        bool Open(const char* entry, lua_CFunction install, void* host, std::string& error);
+        bool Open(const char* entry, lua_CFunction install, void* host, Core::String& error);
         // Calls the function below its arguments, consumes it and leaves the stack balanced.
-        bool Call(int arguments, std::string& error, int results = 0);
+        bool Call(int arguments, Core::String& error, int results = 0);
         lua_State* State() const { return state; }
-        const std::string& Entry() const { return entryName; }
-        const std::string& Name() const { return name; }
+        const Core::String& Entry() const { return entryName; }
+        const Core::String& Name() const { return name; }
 
     private:
         static int Initialize(lua_State* L);
         static int Search(lua_State* L);
         bool Read(const std::filesystem::path& path);
-        bool ReadModule(std::string_view name);
+        bool ReadModule(Core::StringView name);
         lua_State* state{};
         std::filesystem::path root;
-        std::string entryName, chunkName, source, readError;
-        std::string name{"Anonymous"};
+        Core::String entryName, chunkName, source, readError;
+        Core::String name{"Anonymous"};
     };
 } // namespace Foundation::Scripting

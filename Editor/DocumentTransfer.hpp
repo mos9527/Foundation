@@ -278,7 +278,7 @@ namespace Editor::DocumentIO
                                        };
                                        if constexpr (A::loading)
                                        {
-                                           auto keys = std::make_shared<ChannelKeys>();
+                                           auto keys = ConstructShared<ChannelKeys>(GLOBAL_ALLOC);
                                            transferKeys(*keys);
                                            ch.keys = std::move(keys);
                                        }

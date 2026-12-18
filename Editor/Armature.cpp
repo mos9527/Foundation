@@ -1,6 +1,3 @@
-#include <map>
-#include <unordered_map>
-#include <unordered_set>
 #include "Scene.hpp"
 
 namespace Editor
@@ -26,7 +23,9 @@ namespace Editor
             return {};
         return {.owner = owner,
                 .type = "Armature",
-                .fields = {{.name = "root", .type = ScriptFieldType::Node, .target = nodes[skin->root].documentID}}};
+                .fields = Vector<ScriptField>(
+                    {{.name = "root", .type = ScriptFieldType::Node, .target = nodes[skin->root].documentID}},
+                    GLOBAL_ALLOC)};
     }
 
     bool SceneData::BindArmature(ScriptComponent& c, uint64_t root, String& error) const
@@ -43,7 +42,7 @@ namespace Editor
             error = "The selected root no longer exists.";
             return false;
         }
-        std::vector<BoneBinding> bones;
+        Vector<BoneBinding> bones(GLOBAL_ALLOC);
         if (root && *target != skin->root)
         {
             // Match only paths used by the skin. Extra bones in the destination are harmless.
@@ -54,10 +53,10 @@ namespace Editor
                 src.sourceKey == dst.sourceKey;
             auto key = [&](const Node& node) -> const String&
             { return sameSource && node.assetID == src.assetID ? node.sourceKey : BoneName(node); };
-            std::map<std::pair<int, String>, int> children;
+            Map<Pair<int, String>, int> children(GLOBAL_ALLOC);
             for (int i : order)
             {
-                auto [it, unique] = children.emplace(std::pair{nodes[i].parent, key(nodes[i])}, i);
+                auto [it, unique] = children.emplace(Pair{nodes[i].parent, key(nodes[i])}, i);
                 if (!unique)
                     it->second = -1;
             }
@@ -66,8 +65,8 @@ namespace Editor
                 error = Format("Expected a matching root for '{}'.", src.name);
                 return false;
             }
-            std::unordered_map<int, int> mapped{{skin->root, *target}};
-            std::vector<int> path;
+            HashMap<int, int> mapped({{skin->root, *target}}, GLOBAL_ALLOC);
+            Vector<int> path(GLOBAL_ALLOC);
             for (int joint : skin->joints)
             {
                 path.clear();
@@ -119,7 +118,7 @@ namespace Editor
     {
         animatorPose.clear();
         poseSlots.clear();
-        std::unordered_set<uint64_t> roots;
+        HashSet<uint64_t> roots(GLOBAL_ALLOC);
         for (auto& c : components)
             if (c.type == "Animator")
                 roots.insert(c.owner);
@@ -161,11 +160,11 @@ namespace Editor
         ResolveIK();
         if (skins.empty())
             return;
-        std::unordered_map<uint64_t, int> live;
+        HashMap<uint64_t, int> live(GLOBAL_ALLOC);
         for (int i : order)
             if (size_t(i) < nodes.size())
                 live.emplace(nodes[i].documentID, i);
-        std::unordered_map<uint64_t, ScriptComponent*> owners;
+        HashMap<uint64_t, ScriptComponent*> owners(GLOBAL_ALLOC);
         for (auto& c : components)
             if (c.type == "Armature")
             {
@@ -201,7 +200,7 @@ namespace Editor
                 continue;
             }
             bool original = target->second == skin.root;
-            std::unordered_map<uint64_t, int> mapped;
+            HashMap<uint64_t, int> mapped(GLOBAL_ALLOC);
             mapped.emplace(nodes[skin.root].documentID, target->second);
             for (auto& b : c.bones)
                 if (auto it = live.find(b.target); it != live.end())

@@ -66,7 +66,7 @@ namespace Editor
         } step{Waiting};
         uint64_t stamp{};
         double setupSeconds{};
-        SharedPtr<LightmapWork> work = std::make_shared<LightmapWork>();
+        SharedPtr<LightmapWork> work = ConstructShared<LightmapWork>(GLOBAL_ALLOC);
         JobHandle worker;
         UniquePtr<GPUScene> scene;
         LightmapBake bake;
@@ -148,7 +148,7 @@ namespace Editor
         if (!CanBakeLightmap() || !CheckBakeMipBudget("Lightmap bake"))
             return;
         auto const& authored = scene->lightmap;
-        lightmapJob = std::make_shared<LightmapJob>();
+        lightmapJob = ConstructShared<LightmapJob>(GLOBAL_ALLOC);
         auto& map = lightmapJob->work->result.map;
         map.size = authored.size;
         map.samples = authored.samples;
@@ -470,7 +470,7 @@ namespace Editor
             if (fmt != RHIResourceFormat::Bc7Srgb && fmt != RHIResourceFormat::Bc7Unorm)
                 return true;
             uint32_t w = src.GetWidth(), h = src.GetHeight();
-            auto result = std::make_shared<FTexture>(GLOBAL_ALLOC);
+            auto result = ConstructShared<FTexture>(GLOBAL_ALLOC, GLOBAL_ALLOC);
             result->Initialize(fmt == RHIResourceFormat::Bc7Srgb ? RHIResourceFormat::R8G8B8A8Srgb
                                                                  : RHIResourceFormat::R8G8B8A8Unorm,
                                RHITextureDimension::E2D, w, h);
@@ -505,7 +505,7 @@ namespace Editor
                 if (l.contributeGI && scene.nodes[l.node].visible)
                     source.lights.emplace_back(l).node = node(l.node);
 
-            std::map<const Asset::Mesh*, uint32_t> remap;
+            Map<const Asset::Mesh*, uint32_t> remap(GLOBAL_ALLOC);
             Vector<int> materials(scene.materials.size(), -1, GLOBAL_ALLOC);
             Vector<uint32_t> textures(scene.textures.size(), UINT32_MAX, GLOBAL_ALLOC);
             // Follow the dense bake table, independently of the viewport's live pick IDs.
@@ -596,8 +596,8 @@ namespace Editor
                 upload = ConstructUnique<CookedGeometry>(GLOBAL_ALLOC);
                 upload->mesh = std::move(packed.first);
                 // The upload queue can outlive cancellation of the worker or its owning job.
-                upload->backing = AssetBytes::FromOwned({packed.second.begin(), packed.second.end()});
-                work.result.meshes[i] = std::make_shared<Asset::Mesh>(std::move(mesh));
+                upload->backing = AssetBytes::FromOwned(std::move(packed.second));
+                work.result.meshes[i] = ConstructShared<Asset::Mesh>(GLOBAL_ALLOC, std::move(mesh));
             };
             if (!Asset::CookLightmapBatch(sources, workers, work.error, &work.cancelled, pack))
                 return;
@@ -704,7 +704,7 @@ namespace Editor
             }
             if (liveID != scene.instanceNodes.size() || receiver != data.map.bindings.size())
                 return nullptr;
-            auto result = std::make_shared<LightmapPreview>();
+            auto result = ConstructShared<LightmapPreview>(GLOBAL_ALLOC);
             result->field = target;
             result->atlas = atlas;
             result->bindings = std::move(bindings);
@@ -722,7 +722,7 @@ namespace Editor
         {
             auto& field = job.preview;
             auto& work = *job.work;
-            field.atlas = std::make_shared<PreviewAtlas>();
+            field.atlas = ConstructShared<PreviewAtlas>(GLOBAL_ALLOC);
             // The GBuffer samples four SH texels per fragment. Keep this immutable atlas in device memory.
             size_t bytes = work.pixels.size() * sizeof(LightmapWork::Pixel);
             field.atlas->texels = device->CreateBuffer(
@@ -745,7 +745,7 @@ namespace Editor
             field.bounces = work.result.map.bounces;
             field.receivers = work.result.map.bindings.size();
             field.coverage = work.coverage;
-            field.atlas->data = std::make_shared<LightmapResult>(std::move(work.result));
+            field.atlas->data = ConstructShared<LightmapResult>(GLOBAL_ALLOC, std::move(work.result));
         }
 
         SharedPtr<PreviewAtlas> CreatePreviewAtlas(RHIDevice* device, SharedPtr<const LightmapResult> data)
@@ -757,7 +757,7 @@ namespace Editor
                 float3 unlit = i < data->unlit.size() ? float3(data->unlit[i]) : map.texels[i].Unpack().reference;
                 pixels[i] = {map.texels[i], quantizeRGB9E5(unlit)};
             }
-            auto atlas = std::make_shared<PreviewAtlas>();
+            auto atlas = ConstructShared<PreviewAtlas>(GLOBAL_ALLOC);
             const size_t bytes = pixels.size() * sizeof(LightmapWork::Pixel);
             atlas->texels = ImmediateCreateBuffer(
                 device, {.usage = RHIBufferUsageBits::DeviceAddress | RHIBufferUsageBits::TransferDestination, .size = bytes},
@@ -774,7 +774,7 @@ namespace Editor
     {
         auto const& data = load.data;
         auto const& map = *data.lightmap.field;
-        std::map<Asset::Mesh const*, uint32_t> remap;
+        Map<Asset::Mesh const*, uint32_t> remap(GLOBAL_ALLOC);
         Vector<Asset::Mesh const*> sources(GLOBAL_ALLOC);
         bool allCookedOnMeshes = true;
         for (auto const& inst : data.instances)
@@ -808,11 +808,11 @@ namespace Editor
             auto pack = [&](size_t i, Asset::Mesh&& mesh)
             {
                 auto packed = Asset::PackMesh(mesh);
-                auto upload = std::make_shared<CookedGeometry>();
+                auto upload = ConstructShared<CookedGeometry>(GLOBAL_ALLOC);
                 upload->mesh = std::move(packed.first);
-                upload->backing = AssetBytes::FromOwned({packed.second.begin(), packed.second.end()});
+                upload->backing = AssetBytes::FromOwned(std::move(packed.second));
                 load.lightmapGeometry[i].upload = std::move(upload);
-                load.lightmapGeometry[i].cooked = std::make_shared<Asset::Mesh>(std::move(mesh));
+                load.lightmapGeometry[i].cooked = ConstructShared<Asset::Mesh>(GLOBAL_ALLOC, std::move(mesh));
             };
             if (!Asset::CookLightmapBatch(sources, workers, load.error, &load.cancelled, pack))
                 return;
@@ -820,7 +820,7 @@ namespace Editor
         if (load.cancelled || allCookedOnMeshes)
             return;
 
-        auto result = std::make_shared<LightmapResult>();
+        auto result = ConstructShared<LightmapResult>(GLOBAL_ALLOC);
         result->map = map;
         auto& snap = result->snapshot;
         snap.environment = data.environment;
@@ -836,7 +836,7 @@ namespace Editor
             if (l.contributeGI && data.nodes[l.node].visible)
                 snap.lights.emplace_back(l).node = addNode(l.node);
 
-        std::map<Asset::Mesh const*, uint32_t> meshSlots;
+        Map<Asset::Mesh const*, uint32_t> meshSlots(GLOBAL_ALLOC);
         Vector<int> materials(data.materials.size(), -1, GLOBAL_ALLOC);
         Vector<uint32_t> textures(data.textures.size(), UINT32_MAX, GLOBAL_ALLOC);
         for (auto const& inst : data.instances)
@@ -979,7 +979,7 @@ namespace Editor
                 data = std::move(stagedLightmapData.second);
             else
             {
-                auto fallback = std::make_shared<LightmapResult>();
+                auto fallback = ConstructShared<LightmapResult>(GLOBAL_ALLOC);
                 fallback->map = *target;
                 data = std::move(fallback);
             }
@@ -1151,7 +1151,7 @@ namespace Editor
             return;
         jobTimer.Pause();
         job.preview.atlas->seconds = jobTimer.Elapsed();
-        auto field = std::make_shared<FLightmap>(job.preview.atlas->data->map);
+        auto field = ConstructShared<FLightmap>(GLOBAL_ALLOC, job.preview.atlas->data->map);
         auto result = BindPreview(device.Get(), *scene, field, job.preview.atlas);
         if (!result)
             return fail("Scene receivers changed before publishing the lightmap.");

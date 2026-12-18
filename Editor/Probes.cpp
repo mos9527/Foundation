@@ -1,7 +1,6 @@
 #include "Style.hpp"
 #include <Core/UUID.hpp>
 #include <Resource/Precompute.hpp>
-#include <misc/cpp/imgui_stdlib.h>
 #include <Fonts/PlexSansIcon.h>
 #include <stb_image_write.h>
 #include "Workspace.hpp"
@@ -269,7 +268,7 @@ namespace Editor
         {
             if (!probeBake.Complete())
                 return;
-            auto capture = std::make_shared<FTexture>(GLOBAL_ALLOC);
+            auto capture = ConstructShared<FTexture>(GLOBAL_ALLOC, GLOBAL_ALLOC);
             Array<float, 9> reference{};
             if (probeBake.FinishReflection(*capture, reference, jobs.get(), error))
             {
@@ -811,9 +810,7 @@ namespace Editor
         }
         else
         {
-            std::string name(s.name.c_str());
-            if (ImGui::InputText("Name", &name))
-                s.name = name.c_str();
+            ImGui::InputText("Name", &s.name);
         }
         ImGui::DragInt("Priority", &s.priority, 1, -10000, 10000, "%d", ImGuiSliderFlags_AlwaysClamp);
         ImGui::SetItemTooltip("Higher priority wins. At equal priority the later volume wins.");
@@ -1233,7 +1230,7 @@ namespace Editor
 
         // Keep the committed table intact until every new field is resident.
         auto& gpu = *scene->gpu;
-        std::vector<PublishedProbe> next;
+        Vector<PublishedProbe> next(GLOBAL_ALLOC);
         for (size_t i = 0; i < regions.size(); ++i)
             if (auto& r = regions[i]; r.field && scene->ProbeVisible(r))
                 next.push_back({r.field, r.priority, r.blend, i});
@@ -1378,7 +1375,7 @@ namespace Editor
             if (!probeBake.Complete())
                 return;
             FProbeVolume result;
-            debug = std::make_shared<FProbeDebug>();
+            debug = ConstructShared<FProbeDebug>(GLOBAL_ALLOC);
             if (!probeBake.Finish(result, error, debug.get()))
                 return CancelProbeBake();
             probeBakeScene.reset();
@@ -1419,7 +1416,7 @@ namespace Editor
                     region.precomputeRadianceTransfer = false;
                     region.sunHalfArc = 0;
                 }
-                region.field = std::make_shared<FProbeVolume>(std::move(*pendingProbes));
+                region.field = ConstructShared<FProbeVolume>(GLOBAL_ALLOC, std::move(*pendingProbes));
                 if (debug)
                     probeDiagnostics.emplace_back(region.field, std::move(debug));
                 pendingProbes.reset();

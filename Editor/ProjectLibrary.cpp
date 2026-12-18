@@ -6,7 +6,6 @@
 #include <fstream>
 #include <iomanip>
 #include <lua.hpp>
-#include <set>
 #include <sstream>
 
 namespace Editor
@@ -15,6 +14,8 @@ namespace Editor
     using namespace DocumentIO;
     namespace
     {
+        using OStringStream =
+            std::basic_ostringstream<char, std::char_traits<char>, Foundation::Core::StlDefaultAllocator<char>>;
         String ID(FUUID uuid)
         {
             char text[40];
@@ -29,7 +30,7 @@ namespace Editor
                      std::function<bool()> const& validExisting = {}, String* diagnostic = nullptr)
         {
             auto tmp = path;
-            tmp += "." + std::string(ID(FUUID::Generate()).c_str()) + ".tmp";
+            tmp += Format(".{}.tmp", ID(FUUID::Generate())).c_str();
             auto tempName = ProjectLibrary::Text(tmp);
             auto name = ProjectLibrary::Text(path);
             String error;
@@ -89,9 +90,9 @@ namespace Editor
             auto rel = target.lexically_relative(base);
             return !rel.empty() && rel != "." && *rel.begin() != "..";
         }
-        std::optional<AssetType> Type(fs::path const& path)
+        Optional<AssetType> Type(fs::path const& path)
         {
-            auto ext = path.extension().string();
+            auto ext = ProjectLibrary::Text(path.extension());
             std::ranges::transform(ext, ext.begin(), [](unsigned char c) { return char(std::tolower(c)); });
             if (ext == ".gltf" || ext == ".glb")
                 return AssetType::Model;
@@ -105,7 +106,7 @@ namespace Editor
                 return AssetType::Texture;
             return {};
         }
-        bool ValidID(std::string_view id)
+        bool ValidID(StringView id)
         {
             if (id.size() != 36)
                 return false;
@@ -116,14 +117,15 @@ namespace Editor
             return true;
         }
         bool Meta(fs::path const& path, String const& id, bool mips, bool newOnly,
-                  std::map<String, String> const& deps = {}, ModelCatalog const* catalog = nullptr)
+                  Map<String, String> const& deps = Map<String, String>(GLOBAL_ALLOC),
+                  ModelCatalog const* catalog = nullptr)
         {
             auto text = Format("id {}\ngenerateMipmaps {}\n", id, int(mips));
             for (auto const& [uri, target] : deps)
             {
-                std::ostringstream line;
+                OStringStream line;
                 line << "dependency " << std::quoted(uri.c_str()) << ' ' << target.c_str() << '\n';
-                text += line.str().c_str();
+                text += line.str();
             }
             if (catalog)
                 text += "catalog " + catalog->Encode() + "\n";
@@ -135,7 +137,7 @@ namespace Editor
             a(t.magic, t.header, t.header10);
             a.array(t.bytes);
         }
-        bool Store(fs::path const& path, std::vector<uint8_t> const& bytes,
+        bool Store(fs::path const& path, Span<const uint8_t> bytes,
                    std::function<bool()> const& useExisting = {}, String* error = nullptr)
         {
             return Publish(path, bytes, false, useExisting, error);
@@ -159,7 +161,7 @@ namespace Editor
                 std::atomic<bool> ready{};
             };
             inline static std::mutex mutex;
-            inline static std::map<fs::path, std::shared_ptr<Entry>> active;
+            inline static Map<fs::path, SharedPtr<Entry>> active{GLOBAL_ALLOC};
 
             template <class Fn>
             static BakeResult<T> Run(fs::path const& path, Fn&& work)
@@ -167,7 +169,7 @@ namespace Editor
                 std::unique_lock lock(mutex);
                 auto [it, owner] = active.try_emplace(path);
                 if (owner)
-                    it->second = std::make_shared<Entry>();
+                    it->second = ConstructShared<Entry>(GLOBAL_ALLOC);
                 auto entry = it->second;
                 lock.unlock();
                 if (!owner)
@@ -211,7 +213,7 @@ namespace Editor
                         hit.error = Format("Cannot read product {}.", ProjectLibrary::Text(path));
                     return hit;
                 }
-                std::vector<uint8_t> bytes;
+                Vector<uint8_t> bytes(GLOBAL_ALLOC);
                 Writer writer{bytes};
                 BakeResult<T> result;
                 result.value = bake(writer, result.error);
@@ -236,7 +238,7 @@ namespace Editor
         {
             inline static std::mutex mutex;
             inline static std::condition_variable changed;
-            inline static std::set<fs::path> building;
+            inline static Set<fs::path> building{GLOBAL_ALLOC};
             fs::path path;
         public:
             explicit ModelBuildLock(fs::path file) : path(std::move(file))
@@ -257,13 +259,13 @@ namespace Editor
         };
         String ImageKey(FTexture const& image)
         {
-            std::vector<uint8_t> key;
+            Vector<uint8_t> key(GLOBAL_ALLOC);
             Writer{key}(image.header, image.header10, FUUID::FromBytes(image.bytes.data(), image.bytes.size()));
             return Hash(key);
         }
         String MeshKey(Asset::Mesh const& mesh)
         {
-            std::vector<uint8_t> bytes;
+            Vector<uint8_t> bytes(GLOBAL_ALLOC);
             Writer key{bytes};
             auto add = [&](auto const& values)
             { key(FUUID::FromBytes(values.data(), values.size() * sizeof(values[0]))); };
@@ -344,11 +346,11 @@ namespace Editor
         return ProjectChoice::Ready;
     }
 
-    std::shared_ptr<ProjectLibrary> ProjectLibrary::Open(char const* document, String const& folder, bool create,
-                                                         String& error)
+    SharedPtr<ProjectLibrary> ProjectLibrary::Open(char const* document, String const& folder, bool create,
+                                                   String& error)
     {
         std::error_code ec;
-        auto lib = std::make_shared<ProjectLibrary>();
+        auto lib = ConstructShared<ProjectLibrary>(GLOBAL_ALLOC);
         auto root = fs::absolute(fs::u8path(document), ec).parent_path();
         auto rel = fs::u8path(folder.c_str());
         lib->sources = Canonical(root / rel);
@@ -387,9 +389,9 @@ namespace Editor
     {
         std::lock_guard importing(importMutex);
         std::error_code ec;
-        std::map<String, ProjectAsset> ids;
-        std::map<String, String> paths;
-        std::map<String, String> states;
+        Map<String, ProjectAsset> ids(GLOBAL_ALLOC);
+        Map<String, String> paths(GLOBAL_ALLOC);
+        Map<String, String> states(GLOBAL_ALLOC);
         for (fs::recursive_directory_iterator it(sources, ec), end; !ec && it != end; it.increment(ec))
         {
             auto const& item = *it;
@@ -404,7 +406,7 @@ namespace Editor
             if (!fs::exists(meta, ec) && !Meta(meta, ID(FUUID::Generate()), *type == AssetType::Texture, true))
                 return Fail(error, Format("Could not create {}.", Text(meta)));
             MappedInputStream in(Text(meta));
-            std::string field, id, mipField;
+            String field, id, mipField;
             int mips{};
             if (!(in >> field >> id >> mipField >> mips) || field != "id" || !ValidID(id) ||
                 (mipField != "generateMipmaps" && mipField != "mipmaps") ||
@@ -414,22 +416,22 @@ namespace Editor
             // The old importer wrote "mipmaps 0" for every new texture. Only the current
             // setting records an explicit opt-out. Asset IDs and model dependencies remain authored data.
             bool generateMips = mipField == "generateMipmaps" ? bool(mips) : *type == AssetType::Texture;
-            ProjectAsset asset{id.c_str(), rel, *type, generateMips};
+            ProjectAsset asset{id, rel, *type, generateMips};
             while (in >> field)
             {
                 if (field == "catalog" && *type == AssetType::Model && !asset.catalog)
                 {
-                    std::string json;
+                    String json;
                     std::getline(in, json);
                     asset.catalog = ModelCatalog::Decode(json);
                     if (!asset.catalog)
                         return Fail(error, Format("Invalid model catalog in {}", Text(meta)));
                     continue;
                 }
-                std::string uri, target;
+                String uri, target;
                 if (field != "dependency" || !(in >> std::quoted(uri) >> target) || !ValidID(target))
                     return Fail(error, Format("Invalid dependency in {}", Text(meta)));
-                asset.dependencies.emplace(uri.c_str(), target.c_str());
+                asset.dependencies.emplace(std::move(uri), std::move(target));
             }
             if (*type == AssetType::Model && (!asset.catalog || !asset.catalog->hasNodeKeys))
             {
@@ -446,7 +448,7 @@ namespace Editor
             if (!ids.emplace(asset.id, asset).second)
                 return Fail(error, Format("Duplicate asset ID in {}", Text(meta)));
             paths.emplace(rel, asset.id);
-            auto receipt = Read(products / (id + ".state"));
+            auto receipt = Read(products / (id + ".state").c_str());
             if (!receipt.empty())
             {
                 Reader r{receipt};
@@ -475,7 +477,7 @@ namespace Editor
     }
     void ProjectLibrary::RefreshListing()
     {
-        auto sorted = std::make_shared<std::vector<ProjectAsset>>();
+        auto sorted = ConstructShared<Vector<ProjectAsset>>(GLOBAL_ALLOC, GLOBAL_ALLOC);
         sorted->reserve(byPath.size());
         for (auto const& [path, id] : byPath)
             sorted->push_back(byID.at(id));
@@ -486,7 +488,7 @@ namespace Editor
         std::lock_guard lock(mutex);
         return listing;
     }
-    std::optional<ProjectAsset> ProjectLibrary::Find(String const& id) const
+    Optional<ProjectAsset> ProjectLibrary::Find(String const& id) const
     {
         std::lock_guard lock(mutex);
         auto it = byID.find(id);
@@ -494,7 +496,7 @@ namespace Editor
             return {};
         return it->second;
     }
-    std::optional<ProjectAsset> ProjectLibrary::At(fs::path const& path) const
+    Optional<ProjectAsset> ProjectLibrary::At(fs::path const& path) const
     {
         auto rel = Text(Canonical(path).lexically_relative(sources));
         std::lock_guard lock(mutex);
@@ -522,8 +524,8 @@ namespace Editor
         {
             std::error_code ec;
             auto path = fs::u8path(Source(asset->second).c_str());
-            auto receipt = products / (std::string(id.c_str()) + ".state");
-            std::vector<uint8_t> bytes;
+            auto receipt = products / (id + ".state").c_str();
+            Vector<uint8_t> bytes(GLOBAL_ALLOC);
             Writer{bytes}(uint64_t(fs::file_size(path, ec)),
                           int64_t(fs::last_write_time(path, ec).time_since_epoch().count()), asset->second.mipmaps,
                           status);
@@ -556,11 +558,11 @@ namespace Editor
             return Fail(error, "Unsupported project asset type.");
         if (!Inside(sources, input))
         {
-            std::vector<String> dependencies;
+            Vector<String> dependencies(GLOBAL_ALLOC);
             if (*type == AssetType::Model && !Asset::GltfDependencies(source, dependencies, error))
                 return false;
             auto parent = input.parent_path();
-            std::vector<fs::path> files{input};
+            Vector<fs::path> files({input}, GLOBAL_ALLOC);
             for (auto& uri : dependencies)
             {
                 auto relative = fs::u8path(uri.c_str());
@@ -587,7 +589,7 @@ namespace Editor
                 if (fs::exists(to, ec) && !std::ranges::equal(Read(to), Read(f)))
                     return Fail(error, Format("A different source already exists at {}.", Text(to)));
             }
-            std::vector<fs::path> copied;
+            Vector<fs::path> copied(GLOBAL_ALLOC);
             for (auto const& f : files)
             {
                 auto to = destination(f);
@@ -701,7 +703,7 @@ namespace Editor
         return name;
     }
 
-    bool ProjectLibrary::ReadModules(std::vector<ScriptModule>& modules, String& error) const
+    bool ProjectLibrary::ReadModules(Vector<ScriptModule>& modules, String& error) const
     {
         auto assets = Entries();
         modules.clear();
@@ -790,7 +792,7 @@ namespace Editor
             return false;
         if (name.starts_with("Modules/") && ScriptModule{.path = name}.Name().empty())
             return Fail(error, Format("Invalid or reserved Lua module path '{}'.", name));
-        std::unique_ptr<lua_State, decltype(&lua_close)> lua(luaL_newstate(), lua_close);
+        UniquePtr<lua_State, decltype(&lua_close)> lua(luaL_newstate(), lua_close);
         if (!lua)
             return Fail(error, "Could not allocate Lua compiler.");
         if (luaL_loadbufferx(lua.get(), source.data(), source.size(), Format("@{}", name).c_str(), "t") != LUA_OK)
@@ -814,7 +816,7 @@ namespace Editor
                 SceneData model;
                 if (!Model(asset, model, nullptr, cancel, error, false, nullptr, true))
                     return false;
-                std::map<Asset::Mesh const*, MeshUsage> usages;
+                Map<Asset::Mesh const*, MeshUsage> usages(GLOBAL_ALLOC);
                 for (auto const& mesh : model.meshes)
                 {
                     auto& usage = usages[mesh.source.get()];
@@ -880,8 +882,8 @@ namespace Editor
         const auto time = int64_t(fs::last_write_time(file, ec).time_since_epoch().count());
         if (ec)
             return {};
-        std::string name(ID(FUUID::FromString(Text(file.lexically_relative(sources)))).c_str());
-        auto path = products / (name + ".stamp");
+        auto name = ID(FUUID::FromString(Text(file.lexically_relative(sources))));
+        auto path = products / (name + ".stamp").c_str();
         auto stamp = Read(path);
         uint64_t oldSize{};
         int64_t oldTime{};
@@ -902,7 +904,7 @@ namespace Editor
         auto next = FUUID::FromBytes(bytes.data(), bytes.size());
         if (!r.Done() || oldTime != time || oldSize != size || digest != next)
         {
-            std::vector<uint8_t> updated;
+            Vector<uint8_t> updated(GLOBAL_ALLOC);
             Writer{updated}(size, time, next);
             Store(path, updated);
         }
@@ -919,7 +921,7 @@ namespace Editor
             return Fail(error, "Model is missing from the asset index.");
         auto const& asset = *current;
         auto path = fs::u8path(Source(asset).c_str());
-        std::vector<uint8_t> key;
+        Vector<uint8_t> key(GLOBAL_ALLOC);
         Writer writer{key};
         auto digest = FileDigest(path, force);
         if (digest.IsNil())
@@ -932,16 +934,16 @@ namespace Editor
         writer(asset.id, digest, uint32_t(7));
         for (auto const& part : catalog->parts)
             writer(part.id);
-        auto index = products / (std::string(Hash(key).c_str()) + ".deps");
-        using Dependencies = std::optional<std::vector<String>>;
+        auto index = products / (Hash(key) + ".deps").c_str();
+        using Dependencies = Optional<Vector<String>>;
         auto manifest = GetProduct<Dependencies>(index, [](Reader& reader) -> Dependencies
         {
-            std::vector<String> dependencies;
+            Vector<String> dependencies(GLOBAL_ALLOC);
             reader.list(dependencies, [&](String& name) { reader(name); });
             return dependencies;
         }, [&](Writer& out, String& why) -> Dependencies
         {
-            std::vector<String> dependencies;
+            Vector<String> dependencies(GLOBAL_ALLOC);
             if (!Asset::GltfDependencies(Source(asset).c_str(), dependencies, why))
                 return {};
             out.list(dependencies, [&](String const& name) { out(name); });
@@ -949,7 +951,7 @@ namespace Editor
         });
         if (!manifest.value || (requireCache && !manifest.error.empty()))
             return Fail(error, std::move(manifest.error));
-        std::map<String, String> links;
+        Map<String, String> links(GLOBAL_ALLOC);
         for (auto const& rel : *manifest.value)
         {
             auto dep = path.parent_path() / fs::u8path(rel.c_str());
@@ -959,7 +961,7 @@ namespace Editor
                 return false;
             }
             auto old = asset.dependencies.find(rel);
-            auto item = old == asset.dependencies.end() ? std::nullopt : Find(old->second);
+            auto item = old == asset.dependencies.end() ? Optional<ProjectAsset>{} : Find(old->second);
             if (!item)
                 item = At(dep);
             if (item)
@@ -995,7 +997,7 @@ namespace Editor
         // reimport is queued before the first placement reaches the UI.
         auto finish = [&]() { return publish() && (!selection || Instantiate(*catalog, *selection, data, error)); };
         auto revision = Hash(key);
-        auto snapshotPath = products / (std::string(revision.c_str()) + ".fndoc");
+        auto snapshotPath = products / (revision + ".fndoc").c_str();
         ModelBuildLock modelLock(snapshotPath);
         if (cancel)
             return Fail(error, "Import cancelled");
@@ -1014,7 +1016,7 @@ namespace Editor
                 images.imageIDs.push_back(part.id);
             if (part.type == PartType::Mesh)
             {
-                auto& slots = images.primitiveIDs.emplace_back();
+                auto& slots = images.primitiveIDs.emplace_back(GLOBAL_ALLOC);
                 for (auto index : part.members)
                 {
                     if (index >= catalog->parts.size() || catalog->parts[index].type != PartType::Primitive)
@@ -1027,7 +1029,7 @@ namespace Editor
         {
             String diagnostic;
             auto dependency = links.find(row.sourceURI);
-            auto item = dependency == links.end() ? std::nullopt : Find(dependency->second);
+            auto item = dependency == links.end() ? Optional<ProjectAsset>{} : Find(dependency->second);
             if (!item || item->type != AssetType::Texture)
                 return false;
             row.assetID = dependency->second;
@@ -1042,7 +1044,7 @@ namespace Editor
         images.environment = [&](String const& uri, SharedPtr<FTexture>& image)
         {
             auto dependency = links.find(uri);
-            auto item = dependency == links.end() ? std::nullopt : Find(dependency->second);
+            auto item = dependency == links.end() ? Optional<ProjectAsset>{} : Find(dependency->second);
             if (!item || item->type != AssetType::Environment)
                 return false;
             String diagnostic;
@@ -1071,7 +1073,7 @@ namespace Editor
         {
             auto& node = data.nodes[i];
             node.assetID = asset.id;
-            node.sourceKey = catalog->nodeKeys[i].c_str();
+            node.sourceKey = catalog->nodeKeys[i];
         }
         for (size_t i = 0; i < data.clips.size(); ++i)
             if (auto* part = catalog->At(PartType::Clip, i))
@@ -1108,7 +1110,7 @@ namespace Editor
 
     bool ProjectLibrary::UpdateModel(SceneData& scene, SceneData const& model, String const& id)
     {
-        std::map<String, Mesh const*> parts;
+        Map<String, Mesh const*> parts(GLOBAL_ALLOC);
         for (auto const& m : model.meshes)
             parts.emplace(m.part, &m);
         bool changed = RefreshClips(scene, model, id);
@@ -1150,7 +1152,7 @@ namespace Editor
         auto key = ID(digest);
         if (!requireCache && row.image && row.sourceRevision == key)
             return true;
-        auto decoded = products / (std::string(key.c_str()) + (gamma ? "-srgb.image" : "-linear.image"));
+        auto decoded = products / (key + (gamma ? "-srgb.image" : "-linear.image")).c_str();
         struct Decoded
         {
             SharedPtr<FTexture> image;
@@ -1159,7 +1161,7 @@ namespace Editor
         };
         auto result = GetProduct<Decoded>(decoded, [](Reader& reader)
         {
-            Decoded value{std::make_shared<FTexture>(GLOBAL_ALLOC)};
+            Decoded value{ConstructShared<FTexture>(GLOBAL_ALLOC, GLOBAL_ALLOC)};
             reader(value.opaque);
             Image(reader, *value.image);
             return reader.Done() && value.image->IsValid() ? value : Decoded{};
@@ -1206,10 +1208,10 @@ namespace Editor
         auto identity = revision.empty() ? ImageKey(*source)
                                          : Hash({reinterpret_cast<const uint8_t*>(revision.data()), revision.size()});
         auto key = Format("{}-{}-{}", identity, uint32_t(fmt), mipmaps ? "mips-v2" : "base-v2");
-        auto file = products / (std::string(key.c_str()) + ".bc7");
+        auto file = products / (key + ".bc7").c_str();
         auto decode = [](Reader& reader) -> SharedPtr<FTexture>
         {
-            auto t = std::make_shared<FTexture>(GLOBAL_ALLOC);
+            auto t = ConstructShared<FTexture>(GLOBAL_ALLOC, GLOBAL_ALLOC);
             Image(reader, *t);
             return reader.Done() && t->IsValid() ? t : nullptr;
         };
@@ -1234,7 +1236,7 @@ namespace Editor
         {
             if (!mipmaps || image->GetNumMips() != 1)
                 return image;
-            auto mipped = std::make_shared<FTexture>(*image);
+            auto mipped = ConstructShared<FTexture>(GLOBAL_ALLOC, *image);
             mipped->GenerateMips();
             return mipped;
         };
@@ -1244,7 +1246,7 @@ namespace Editor
         {
             return GetProduct<SharedPtr<FTexture>>(file, decode, [&](Writer& writer, String&)
             {
-                auto t = std::make_shared<FTexture>(withMips(source)->EncodeBC7());
+                auto t = ConstructShared<FTexture>(GLOBAL_ALLOC, withMips(source)->EncodeBC7());
                 Image(writer, *t);
                 return t;
             });
@@ -1261,7 +1263,7 @@ namespace Editor
         }
         {
             std::lock_guard lock(mutex);
-            auto [it, inserted] = pending.try_emplace(key);
+            auto [it, inserted] = pending.try_emplace(key, GLOBAL_ALLOC);
             if (!id.empty() && std::ranges::find(it->second, id) == it->second.end())
                 it->second.push_back(id);
             if (!id.empty())
@@ -1274,7 +1276,7 @@ namespace Editor
                               {
                                   auto result = bake();
                                   String status = result.error.empty() ? "Cooked" : "Cache write failed";
-                                  std::vector<String> ids;
+                                  Vector<String> ids(GLOBAL_ALLOC);
                                   {
                                       std::lock_guard lock(self->mutex);
                                       ids = std::move(self->pending.at(key));
@@ -1304,7 +1306,7 @@ namespace Editor
                 return BakeResult<AssetBytes>{std::move(mapped)};
             }
             BakeResult<AssetBytes> baked;
-            std::vector<uint8_t> generated;
+            Vector<uint8_t> generated(GLOBAL_ALLOC);
             Writer writer{generated};
             if (!WriteCookedGeometry(writer, mesh, usage))
                 return BakeResult<AssetBytes>{{}, Format("Could not encode mesh {}.", key)};
@@ -1337,10 +1339,10 @@ namespace Editor
                 *cacheError = Format("Could not read {}.", asset.path);
             return {};
         }
-        auto path = products / (std::string(ID(digest).c_str()) + ".hdrimage");
+        auto path = products / (ID(digest) + ".hdrimage").c_str();
         auto result = GetProduct<SharedPtr<FTexture>>(path, [](Reader& reader)
         {
-            auto t = std::make_shared<FTexture>(GLOBAL_ALLOC);
+            auto t = ConstructShared<FTexture>(GLOBAL_ALLOC, GLOBAL_ALLOC);
             Image(reader, *t);
             return reader.Done() && t->IsValid() ? t : nullptr;
         }, [&](Writer& writer, String& why) -> SharedPtr<FTexture>
@@ -1362,7 +1364,7 @@ namespace Editor
     bool ProjectLibrary::Environment(FTexture const& image, FEnvironmentLighting& out, JobSystem* workers,
                                      String* cacheError)
     {
-        auto path = products / (std::string(ImageKey(image).c_str()) + ".rgb9e5-cube.lighting");
+        auto path = products / (ImageKey(image) + ".rgb9e5-cube.lighting").c_str();
         auto transfer = [](auto& codec, FEnvironmentLighting& lighting)
         {
             codec(lighting.sh, lighting.averageRadiance);
@@ -1371,8 +1373,8 @@ namespace Editor
             Image(codec, lighting.panorama);
             Image(codec, lighting.specular);
         };
-        auto result = GetProduct<std::optional<FEnvironmentLighting>>(path, [&](Reader& reader)
-            -> std::optional<FEnvironmentLighting>
+        auto result = GetProduct<Optional<FEnvironmentLighting>>(path, [&](Reader& reader)
+            -> Optional<FEnvironmentLighting>
         {
             FEnvironmentLighting lighting;
             transfer(reader, lighting);

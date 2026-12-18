@@ -6,9 +6,6 @@
 #include <cmath>
 #include <glm/gtx/matrix_decompose.hpp>
 #include <glm/gtx/quaternion.hpp>
-#include <set>
-#include <unordered_map>
-#include <unordered_set>
 
 namespace Editor
 {
@@ -28,7 +25,7 @@ namespace Editor
 
     uint32_t Scene::RequiredCubeBindings() const
     {
-        std::set<FTexture const*> pending;
+        Set<FTexture const*> pending(GLOBAL_ALLOC);
         for (auto const& component : components)
             if (component.type == "ReflectionProbe" && component.reflection.capture &&
                 !reflectionTextures.contains(component.reflection.capture))
@@ -213,7 +210,7 @@ namespace Editor
         ResolveArmatures();
         return true;
     }
-    Vector<int> SceneData::DeleteSubtrees(std::span<const int> roots, Vector<GeometryHandle>& geometry,
+    Vector<int> SceneData::DeleteSubtrees(Span<const int> roots, Vector<GeometryHandle>& geometry,
                                           Vector<TextureHandle>& density)
     {
         Vector<uint8_t> removed(nodes.size(), 0, GLOBAL_ALLOC);
@@ -229,7 +226,7 @@ namespace Editor
         auto removedNode = [&](auto const& item) { return removed[item.node]; };
         if (!components.empty())
         {
-            std::unordered_set<uint64_t> removedOwners;
+            HashSet<uint64_t> removedOwners(GLOBAL_ALLOC);
             for (size_t i = 0; i < removed.size(); ++i)
                 if (removed[i])
                     removedOwners.insert(nodes[i].documentID);
@@ -316,7 +313,7 @@ namespace Editor
         if (order.empty())
             return -1;
         auto bounds = FSerializedBounds::Empty();
-        std::vector<FSerializedBounds> local(meshes.size(), FSerializedBounds::Empty());
+        Vector<FSerializedBounds> local(meshes.size(), FSerializedBounds::Empty(), GLOBAL_ALLOC);
         for (auto const& instance : instances)
         {
             auto const& node = nodes[instance.node];
@@ -388,7 +385,7 @@ namespace Editor
         }
         return mix(left, right, u);
     }
-    void SceneData::Schedule(float seconds, int soloClip, std::vector<ClipSample>& samples) const
+    void SceneData::Schedule(float seconds, int soloClip, Vector<ClipSample>& samples) const
     {
         samples.clear();
         if (soloClip >= 0)
@@ -413,7 +410,7 @@ namespace Editor
         }
     }
 
-    void SceneData::SamplePose(std::span<const ClipSample> samples, std::span<const ClipSample> gameplay)
+    void SceneData::SamplePose(Span<const ClipSample> samples, Span<const ClipSample> gameplay)
     {
         for (auto& light : lights)
             light.sampledPower = -1.f;
@@ -534,7 +531,7 @@ namespace Editor
 
     void SceneData::Evaluate(float seconds, int soloClip)
     {
-        std::vector<ClipSample> samples;
+        Vector<ClipSample> samples(GLOBAL_ALLOC);
         Schedule(seconds, soloClip, samples);
         SamplePose(samples);
         PropagateTransforms();
@@ -581,7 +578,7 @@ namespace Editor
         if (mixer.tree.size() > 63 || mixer.layers.size() > 32)
             return "An Animator supports up to 32 leaves and 32 layers.";
         int pending = mixer.tree.empty() ? 0 : 1;
-        std::unordered_set<StringView> names;
+        HashSet<StringView> names(GLOBAL_ALLOC);
         for (auto& node : mixer.tree)
         {
             if (!pending || !unit(node.value))
@@ -608,7 +605,7 @@ namespace Editor
                 return "Give every layer a unique name.";
             if (!unit(layer.weight) || !playable(layer.clip))
                 return "Choose a playable layer clip and a weight between zero and one.";
-            std::unordered_set<uint64_t> bones;
+            HashSet<uint64_t> bones(GLOBAL_ALLOC);
             for (auto& entry : layer.mask)
             {
                 if (!entry.bone || entry.bone >= UINT64_MAX - 1 || !unit(entry.weight) ||
@@ -639,7 +636,7 @@ namespace Editor
         return nullptr;
     }
 
-    void SceneData::CompileMask(int clip, std::span<const BoneWeight> mask, std::vector<float>& weights) const
+    void SceneData::CompileMask(int clip, Span<const BoneWeight> mask, Vector<float>& weights) const
     {
         weights.clear();
         if (mask.empty())
@@ -722,7 +719,7 @@ namespace Editor
             if (player.type != "Timeline")
                 continue;
             auto& p = player.timeline;
-            std::vector<TimelineSlot> slots;
+            Vector<TimelineSlot> slots(GLOBAL_ALLOC);
             for (auto const& track : tracks)
             {
                 if (track.sequence != p.sequence)
@@ -1101,14 +1098,14 @@ namespace Editor
         auto mask = ProbeContributors();
         size_t cursor = 0;
         // Assign local IDs on first reference, independently of objects outside the bake.
-        std::unordered_map<uint32_t, uint32_t> meshIDs, materialIDs, textureIDs;
+        HashMap<uint32_t, uint32_t> meshIDs(GLOBAL_ALLOC), materialIDs(GLOBAL_ALLOC), textureIDs(GLOBAL_ALLOC);
         auto index = [&](auto& ids, uint32_t id)
         {
             return ids.try_emplace(id, uint32_t(ids.size())).first->second;
         };
         add(emissiveNEE);
-        std::unordered_set<Asset::Mesh const*> hashed;
-        std::unordered_set<uint32_t> images;
+        HashSet<Asset::Mesh const*> hashed(GLOBAL_ALLOC);
+        HashSet<uint32_t> images(GLOBAL_ALLOC);
         for (auto& instance : instances)
         {
             if (!nodes[instance.node].visible || !mask[cursor++])
@@ -1209,10 +1206,10 @@ namespace Editor
         else
             add(environment);
 
-        std::unordered_map<uint32_t, uint32_t> meshIDs, materialIDs, textureIDs;
+        HashMap<uint32_t, uint32_t> meshIDs(GLOBAL_ALLOC), materialIDs(GLOBAL_ALLOC), textureIDs(GLOBAL_ALLOC);
         auto index = [&](auto& ids, uint32_t id) { return ids.try_emplace(id, uint32_t(ids.size())).first->second; };
-        std::unordered_set<Asset::Mesh const*> hashed;
-        std::unordered_set<uint32_t> images;
+        HashSet<Asset::Mesh const*> hashed(GLOBAL_ALLOC);
+        HashSet<uint32_t> images(GLOBAL_ALLOC);
         for (auto& instance : instances)
         {
             if (!instance.contributeGI || !nodes[instance.node].visible)
@@ -1258,7 +1255,7 @@ namespace Editor
     {
         if (!map.Valid())
             return false;
-        std::unordered_map<Asset::Mesh const*, uint32_t> slots;
+        HashMap<Asset::Mesh const*, uint32_t> slots(GLOBAL_ALLOC);
         uint32_t receiver = 0;
         for (auto const& instance : instances)
         {
@@ -1309,7 +1306,7 @@ namespace Editor
     {
         Vector<GSReflectionProbe> rows(GLOBAL_ALLOC);
         gpu->GetTextureCubePool()->Reserve(RequiredCubeBindings());
-        std::set<FTexture const*> used;
+        Set<FTexture const*> used(GLOBAL_ALLOC);
         for (auto const& component : components)
         {
             if (component.type != "ReflectionProbe" || !component.reflection.capture)

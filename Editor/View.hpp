@@ -149,7 +149,7 @@ namespace Editor
             bool material{};
             float3 point{};
             // Capture the visible draw order at submission. A node can have several material slots.
-            std::vector<uint64_t> slots;
+            Vector<uint64_t> slots{GLOBAL_ALLOC};
             uint64_t slot{};
         };
         Optional<AssetDrop> assetDrop;
@@ -251,7 +251,7 @@ namespace Editor
         mat4 ProjectionMatrix(SceneCamera const& camera) const;
         void Matrices(SceneData const& scene, bool hasTLAS);
         int Render(Scene& scene, PhysicalLens const* editingLens = nullptr,
-                   std::span<const uint32_t> selectionMask = {}, bool repeatPlayPose = false);
+                   Span<const uint32_t> selectionMask = {}, bool repeatPlayPose = false);
     };
     inline constexpr char const* pipelineNames[] = {"Rasterizer", "Progressive PT", "Realtime PT"};
     struct OutputInfo

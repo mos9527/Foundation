@@ -44,7 +44,7 @@ namespace Editor
         if (k.axis)
             out->axis[(k.axis - 1) / 2] = k.axis % 2 ? 1.f : -1.f;
         // Compile a parent-first propagation list once, including sockets and non-joint descendants.
-        std::vector<bool> below(nodes.size());
+        Vector<bool> below(nodes.size(), false, GLOBAL_ALLOC);
         for (int i : order)
         {
             if (size_t(i) >= nodes.size())
@@ -155,7 +155,7 @@ namespace Editor
         }
     } // namespace
 
-    void SceneData::SolveIK(std::span<const uint8_t> simulated)
+    void SceneData::SolveIK(Span<const uint8_t> simulated)
     {
         auto fixed = [&](int i) { return size_t(i) < simulated.size() && simulated[i]; };
         auto pos = [&](int i) { return float3(nodes[i].world[3]); };

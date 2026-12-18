@@ -90,7 +90,7 @@ namespace Editor
                     return false;
                 bytes = source;
             }
-            auto decoded = std::make_shared<Wave>();
+            auto decoded = ConstructShared<Wave>(GLOBAL_ALLOC);
             if (!decoded->Decode(bytes, name, error))
                 return false;
             wave = std::move(decoded);
@@ -123,7 +123,7 @@ namespace Editor
         }
         else
             Stop(owner);
-        auto v = std::make_unique<Voice>();
+        auto v = ConstructUnique<Voice>(GLOBAL_ALLOC);
         v->clip = p.clip;
         v->loop = !oneShot && p.loop;
         v->stream.reset(SDL_CreateAudioStream(&p.clip->spec, nullptr));
@@ -241,7 +241,7 @@ namespace Editor
         auto id = *static_cast<uint64_t*>(luaL_checkudata(L, 1, audioType));
         if (!audio.Contains(id))
             return luaL_error(L, "Expired Audio Player");
-        std::string_view method(lua_tostring(L, lua_upvalueindex(2)));
+        StringView method(lua_tostring(L, lua_upvalueindex(2)));
         if (method == "is_playing")
         {
             lua_pushboolean(L, audio.Playing(id));

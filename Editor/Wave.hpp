@@ -7,7 +7,7 @@ namespace Editor
     struct Wave
     {
         SDL_AudioSpec spec{};
-        std::unique_ptr<Uint8, decltype(&SDL_free)> pcm{nullptr, SDL_free};
+        UniquePtr<Uint8, decltype(&SDL_free)> pcm{nullptr, SDL_free};
         int size{};
         bool Decode(Span<const uint8_t> bytes, String const& name, String& error);
     };

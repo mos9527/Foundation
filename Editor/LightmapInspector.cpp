@@ -173,7 +173,7 @@ namespace Editor
                 return;
             // Coalesce fast slider edits. A worker never touches ImGui, the live scene or GPU resources.
             pending = display;
-            pixels = std::make_shared<Vector<uint8_t>>(GLOBAL_ALLOC);
+            pixels = ConstructShared<Vector<uint8_t>>(GLOBAL_ALLOC, GLOBAL_ALLOC);
             worker = w.importJobs->CreateJob("Preview lightmap", [data, params = pending, dst = pixels]
                                              { RenderAtlas(*data, params, *dst); });
         }
@@ -352,7 +352,7 @@ namespace Editor
 
     struct LightmapExportJob
     {
-        std::weak_ptr<const LightmapResult> source;
+        WeakPtr<const LightmapResult> source;
         int option{};
         uint32_t size{};
         float ev{};
@@ -363,7 +363,8 @@ namespace Editor
         static void SDLCALL Selected(void* user, const char* const* files, int)
         {
             // SDL can invoke the callback on another thread, even after the workspace closed.
-            std::unique_ptr<SharedPtr<LightmapExportJob>> owner(static_cast<SharedPtr<LightmapExportJob>*>(user));
+            UniquePtr<SharedPtr<LightmapExportJob>> owner(static_cast<SharedPtr<LightmapExportJob>*>(user),
+                                                          StlDeleter<SharedPtr<LightmapExportJob>>{GLOBAL_ALLOC});
             auto& job = **owner;
             if (!files)
                 job.error = SDL_GetError();
@@ -436,7 +437,7 @@ namespace Editor
                 {
                     // The handle retains the callable until the last handle is released.
                     job->worker = importJobs->CreateJob("Export lightmap",
-                                                        [weak = std::weak_ptr(job), source]
+                                                        [weak = WeakPtr<LightmapExportJob>(job), source]
                                                         {
                                                             if (auto active = weak.lock())
                                                                 active->Write(*source);
@@ -463,7 +464,7 @@ namespace Editor
     void DrawLightmapInspector(Workspace& w, SharedPtr<const LightmapResult> const& result)
     {
         if (!w.lightmapInspector)
-            w.lightmapInspector = std::make_shared<LightmapInspector>();
+            w.lightmapInspector = ConstructShared<LightmapInspector>(GLOBAL_ALLOC);
         auto& ui = *w.lightmapInspector;
         if (ImGui::CollapsingHeader("Atlas preview", ImGuiTreeNodeFlags_DefaultOpen))
             ui.DrawAtlas(w, result);
@@ -510,12 +511,12 @@ namespace Editor
         if (ImGui::Button(choice.set ? "Choose folder..." : "Save as..."))
         {
             ImGui::CloseCurrentPopup();
-            auto job = w.lightmapExport = std::make_shared<LightmapExportJob>();
+            auto job = w.lightmapExport = ConstructShared<LightmapExportJob>(GLOBAL_ALLOC);
             job->source = result;
             job->option = ui.format;
             job->ev = w.lightmapEV;
             job->size = size;
-            auto* user = new SharedPtr<LightmapExportJob>(job);
+            auto* user = Construct<SharedPtr<LightmapExportJob>>(GLOBAL_ALLOC, job);
             if (choice.set)
                 SDL_ShowOpenFolderDialog(LightmapExportJob::Selected, user, w.window, nullptr, false);
             else

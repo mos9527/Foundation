@@ -1,5 +1,4 @@
 #pragma once
-#include <set>
 #include <RHIVulkan/Application.hpp>
 #include <RenderCore/Presenter.hpp>
 #include <SDL3/SDL.h>
@@ -60,17 +59,17 @@ namespace Editor
         UniquePtr<PipelineCache> pipelineCache;
         UniquePtr<JobSystem> jobs, importJobs, importWorkers;
         UniquePtr<JobSystem> libraryJobs;
-        std::shared_ptr<ProjectLibrary> library;
+        SharedPtr<ProjectLibrary> library;
         String selectedAsset, selectedPart;
-        std::array<char, 128> assetSearch{};
+        Array<char, 128> assetSearch{};
         ProjectLibrary::Listing shownAssets;
         struct AssetRow
         {
             size_t asset;
             ModelPart const* part;
         };
-        std::vector<AssetRow> filteredAssets;
-        std::set<String> expandedAssets;
+        Vector<AssetRow> filteredAssets{GLOBAL_ALLOC};
+        Set<String> expandedAssets{GLOBAL_ALLOC};
         int assetFilter{};
         void DrawAssets();
         void AddModel(ProjectAsset const& asset, String const& localID, Optional<float3> placement = {});
@@ -79,7 +78,7 @@ namespace Editor
         void FinishViewportDrop(CameraView& view);
         void DrawAssetProperties();
         bool choosingFolder{}, revealImport{};
-        std::vector<String> pendingImports;
+        Vector<String> pendingImports{GLOBAL_ALLOC};
         void ChooseProjectFolder();
         void DrawProjectChooser();
         void OpenProject(char const* path, bool interactive = true);
@@ -110,7 +109,7 @@ namespace Editor
         DocumentHistory history;
         ScriptHost scripts;
         ObjectPicker objectPicker;
-        std::unique_ptr<ScriptPackage> anonymousConsole;
+        UniquePtr<ScriptPackage> anonymousConsole;
         struct Game
         {
             // Keep the resident Scene and its GPU handles stable for every viewport.
@@ -128,15 +127,15 @@ namespace Editor
             CameraView view;
             GameGizmoFrame gizmos;
             bool showGizmos{true};
-            std::map<int, CameraSettings> savedViews;
+            Map<int, CameraSettings> savedViews{GLOBAL_ALLOC};
             GPUScene::TextureStreamingSettings savedStreaming;
             ViewportOverlays savedOverlays;
             bool savedAutoSync{};
-            std::vector<PlayInput> keys;
+            Vector<PlayInput> keys{GLOBAL_ALLOC};
             bool foreground{}, focusOnOpen{}, stepRequested{};
         };
-        std::unique_ptr<Game> game;
-        std::unique_ptr<AudioWorld> audioPreview;
+        UniquePtr<Game> game;
+        UniquePtr<AudioWorld> audioPreview;
         bool previewVisible{}, previewPaused{};
         bool CanStartPlay() const;
         bool StartPlay();
@@ -146,14 +145,14 @@ namespace Editor
         void DrawGame(double elapsed, bool visible);
         void StopPlay();
         void SetPlayTransform(int node, Transform const& pivotPose, float3 parentOrigin);
-        std::string consoleInput;
+        String consoleInput;
         Optional<PackageID> consolePackage;
         bool scriptGesture{};
         bool focusConsoleInput{};
-        std::vector<GizmoLine> scriptLines;
+        Vector<GizmoLine> scriptLines{GLOBAL_ALLOC};
         Optional<ScriptDistanceSlider> distanceDrag;
         uint32_t distanceDragID{};
-        void LoadScript(std::string entry, PackageID id = PackageID::Project);
+        void LoadScript(String entry, PackageID id = PackageID::Project);
         bool CanRunScript() const;
         void RunScript(ScriptPackage& package, size_t command);
         void DrawConsole();
@@ -162,7 +161,7 @@ namespace Editor
         void DrawScriptPanels();
         void DrawAttachments(uint64_t owner);
         void OpenScriptSource(ProjectAsset const& asset);
-        int DrawScriptItems(const ScriptPackage& package, std::span<const PanelItem> items);
+        int DrawScriptItems(const ScriptPackage& package, Span<const PanelItem> items);
         TimelinePlayers previewPlayers;
         uint64_t timelinePlayer{};
         bool timelinePinned{}, timelineChanged{true};
@@ -180,7 +179,7 @@ namespace Editor
             uint64_t id;
             Transform rest, offsets;
         };
-        std::vector<GizmoStart> gizmoStart;
+        Vector<GizmoStart> gizmoStart{GLOBAL_ALLOC};
         ImVec2 gizmoPress{};
         void RememberGizmoPose(int i);
         bool CanTransformGroup(bool scale) const;
@@ -205,7 +204,7 @@ namespace Editor
             char const *name, *menu, *shortcut, *macShortcut;
             ImGuiKeyChord chord, alternate;
         };
-        static constexpr std::array<DocumentAction, 5> documentActions{{
+        static constexpr Array<DocumentAction, 5> documentActions{{
             {DocumentCommand::Undo, "Undo", "Edit", "Ctrl+Z", "Cmd+Z", ImGuiMod_Ctrl | ImGuiKey_Z, 0},
             {DocumentCommand::Redo, "Redo", "Edit", "Ctrl+Shift+Z / Ctrl+Y", "Cmd+Shift+Z",
              ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z, ImGuiMod_Ctrl | ImGuiKey_Y},
@@ -261,7 +260,7 @@ namespace Editor
         Optional<CameraFraming> syncedFraming;
         bool settleHistory{};
         HierarchySelection selection;
-        std::vector<uint32_t> selectionMask;
+        Vector<uint32_t> selectionMask{GLOBAL_ALLOC};
         int focused{1}, track{-1}, strip{-1}, clip{};
         float playhead{}, clipTime{};
         bool solo{}, playing{}, loop{true}, dirty{true}, running{true}, resize{};
@@ -274,8 +273,8 @@ namespace Editor
         bool tracePreviewRequested{};
         BakeMode bakeMode{BakeMode::APV};
         SharedPtr<LightmapPreview> lightmap;
-        std::vector<std::pair<std::weak_ptr<const FLightmap>, SharedPtr<struct PreviewAtlas>>> lightmapAtlases;
-        std::pair<SharedPtr<const FLightmap>, SharedPtr<const struct LightmapResult>> stagedLightmapData;
+        Vector<Pair<WeakPtr<const FLightmap>, SharedPtr<struct PreviewAtlas>>> lightmapAtlases{GLOBAL_ALLOC};
+        Pair<SharedPtr<const FLightmap>, SharedPtr<const struct LightmapResult>> stagedLightmapData;
         SharedPtr<struct LightmapJob> lightmapJob;
         SharedPtr<struct LightmapInspector> lightmapInspector;
         SharedPtr<struct LightmapExportJob> lightmapExport;
@@ -323,7 +322,7 @@ namespace Editor
         bool retainProbeSurfaces{};
         int probeColor{};
         // Attach measurements to the actual bake, never to a reusable region index.
-        std::vector<std::pair<SharedPtr<const FProbeVolume>, SharedPtr<const FProbeDebug>>> probeDiagnostics;
+        Vector<Pair<SharedPtr<const FProbeVolume>, SharedPtr<const FProbeDebug>>> probeDiagnostics{GLOBAL_ALLOC};
         SharedPtr<const FProbeDebug> FindProbeDebug(const SharedPtr<const FProbeVolume>& field) const;
         ProbeRegion draftProbe;
         size_t selectedProbe{};
@@ -334,7 +333,7 @@ namespace Editor
             float blend;
             size_t index;
         };
-        std::vector<PublishedProbe> publishedProbes;
+        Vector<PublishedProbe> publishedProbes{GLOBAL_ALLOC};
         Optional<FProbeVolume> pendingProbes;
         Optional<ProbeRegion> bakingRegion;
         FProbeGrid bakingGrid{};
@@ -366,7 +365,7 @@ namespace Editor
         float uiScale{};
         String error;
         Vector<int> hierarchyAncestors{GLOBAL_ALLOC};
-        std::vector<HierarchyRow> hierarchyRows;
+        Vector<HierarchyRow> hierarchyRows{GLOBAL_ALLOC};
         Vector<uint32_t> hierarchyTypes{GLOBAL_ALLOC};
         void Initialize(Optional<Pipeline> initialPipeline);
         void Swapchain();

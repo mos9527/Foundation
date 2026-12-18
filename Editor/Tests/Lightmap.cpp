@@ -4,7 +4,6 @@
 #include <Core/JobSystem.hpp>
 #include <Core/UUID.hpp>
 #include <filesystem>
-#include <set>
 #include <stb_image.h>
 
 static Asset::Mesh Cube()
@@ -140,7 +139,7 @@ int main(int argc, char** argv)
     resized.size = 8;
     CHECK(!Asset::PrepareLightmap(scene, Asset::LightmapLayout::Unwrap, resized, second, error));
     error.clear();
-    std::set<uint32_t> distinct;
+    Set<uint32_t> distinct(GLOBAL_ALLOC);
     map.texels.resize(charts.size());
     float4 planes[] = {float4(1), float4(0, 0, 0, 1), float4(0, 0, .25f, 1), float4(0, 0, 0, 1)};
     for (auto& s : surfaces)

@@ -42,7 +42,7 @@ static void TestFrameInput()
     DocumentHistory history;
     history.Reset(scene);
     PlaySession game(world);
-    std::string error;
+    String error;
     CHECK_MSG(game.Start(history.Current(), {}, error), "{}", error);
     game.SetInput(0, true, true);
     game.AddPointerDelta(2, -2, 2);
@@ -111,7 +111,7 @@ static void TestPad()
     DocumentHistory history;
     history.Reset(scene);
     PlaySession game(world);
-    std::string error;
+    String error;
     CHECK_MSG(game.Start(history.Current(), {}, error), "{}", error);
     auto a = game.Actions();
     CHECK(a.size() == 3);
@@ -211,9 +211,9 @@ static void TestAudio(fs::path const& work, fs::path const& source)
         DocumentHistory history;
         history.Reset(scene);
         PlaySession game(world);
-        std::string error;
+        String error;
         CHECK_MSG(game.Start(history.Current(), {}, error), "{}", error);
-        CHECK(std::string_view(SDL_GetCurrentAudioDriver()) == "disk");
+        CHECK(StringView(SDL_GetCurrentAudioDriver()) == "disk");
         game.paused = true;
         CHECK(game.Advance(0, false, error));
         SDL_Delay(50);
@@ -223,7 +223,7 @@ static void TestAudio(fs::path const& work, fs::path const& source)
         CHECK_MSG(game.Advance(game.tickSeconds, false, error), "{}", error);
     }
     std::ifstream raw(capture, std::ios::binary);
-    std::vector<char> data{std::istreambuf_iterator<char>(raw), {}};
+    Vector<char> data(std::istreambuf_iterator<char>(raw), {}, GLOBAL_ALLOC);
     CHECK(data.size() > 4096 && std::ranges::any_of(data, [](char ch) { return ch != 0; }));
     raw.close();
     CHECK(fs::remove(capture));

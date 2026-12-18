@@ -42,7 +42,7 @@ namespace Editor
         phase = loop ? std::fmod(phase, 1.) : std::min(phase, 1.);
     }
 
-    void PlaySession::Motion::Sample(SceneData const& scene, double weight, std::vector<ClipSample>& samples) const
+    void PlaySession::Motion::Sample(SceneData const& scene, double weight, Vector<ClipSample>& samples) const
     {
         for (auto& part : parts)
         {
@@ -122,7 +122,7 @@ namespace Editor
         return it->second;
     }
 
-    bool PlaySession::StartAnimators(std::string& error)
+    bool PlaySession::StartAnimators(String& error)
     {
         for (size_t i = 0; i < world.clips.size(); ++i)
             clipIndices.emplace(world.clips[i].documentID, int(i));
@@ -140,8 +140,7 @@ namespace Editor
                     if (state.initial < 0)
                     {
                         error = Format("Animator on node #{} needs a playable clip bound to its hierarchy (clip #{}).",
-                                       component.owner, field.target)
-                                    .c_str();
+                                       component.owner, field.target);
                         return false;
                     }
                 }
@@ -346,7 +345,7 @@ namespace Editor
             luaL_argcheck(L, std::isfinite(norm) && norm > 1e-12f, 5, "expected a finite, nonzero quaternion");
             pose.rotation = normalize(pose.rotation);
         }
-        std::string error;
+        String error;
         if (!host.SetLocalPose(node->second, pose, error))
             return luaL_error(L, "%s", error.c_str());
         return 0;
@@ -359,7 +358,7 @@ namespace Editor
         PhysicsRayDesc ray{.origin = XYZ(L, 1), .direction = XYZ(L, 4), .maxDistance = float(Number(L, 7, 1e9))};
         luaL_argcheck(L, length(ray.direction) > 1e-6f, 4, "expected nonzero direction");
         luaL_argcheck(L, ray.maxDistance > 0, 7, "expected positive distance");
-        std::string_view group(luaL_optstring(L, 8, "all"));
+        StringView group(luaL_optstring(L, 8, "all"));
         if (group == "static")
             ray.layerMask = 1u << kPhysicsLayerNonMoving;
         else if (group == "moving")
@@ -390,7 +389,7 @@ namespace Editor
         if (i >= host.world.constraints.size())
             return luaL_error(L, "Expired IK constraint");
         auto& k = host.world.constraints[i];
-        std::string_view method(lua_tostring(L, lua_upvalueindex(2)));
+        StringView method(lua_tostring(L, lua_upvalueindex(2)));
         if (lua_gettop(L) > 1)
             host.RequireUpdate(L);
         if (method == "weight")
@@ -460,7 +459,7 @@ namespace Editor
                            lua_Integer(owner));
             return binding;
         };
-        std::string_view method(lua_tostring(L, lua_upvalueindex(2)));
+        StringView method(lua_tostring(L, lua_upvalueindex(2)));
         if (method != "ik" && method != "bone" && method != "playing" && method != "duration" && method != "time" &&
             !((method == "loop" || method == "speed" || method == "phase") && lua_isnone(L, 2)) &&
             !((method == "layer" || method == "parameter") && lua_isnone(L, 3)))

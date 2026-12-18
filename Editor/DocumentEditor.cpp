@@ -317,8 +317,8 @@ namespace Editor
         if (ec) { error = Format("Cannot resolve the project directory: {}", ec.message()); return; }
         if (newProject && !loads.empty()) { error = "Finish importing before switching projects."; return; }
         auto snapshot = history.Current();
-        std::vector<ScriptComponent> portableComponents;
-        std::shared_ptr<ProjectLibrary> target;
+        Vector<ScriptComponent> portableComponents(GLOBAL_ALLOC);
+        SharedPtr<ProjectLibrary> target;
         if (newProject)
         {
             SceneData detached;
@@ -473,7 +473,7 @@ namespace Editor
 
     void Workspace::InstallDocument(SceneData&& data)
     {
-        std::unordered_map<uint32_t, Mesh*> resident;
+        HashMap<uint32_t, Mesh*> resident(GLOBAL_ALLOC);
         for (auto& old : scene->meshes)
             resident.emplace(old.geometry.index, &old);
         for (auto& mesh : data.meshes)
@@ -505,7 +505,7 @@ namespace Editor
         }
         if (!selection.rows.empty())
         {
-            std::unordered_map<uint64_t, int> live;
+            HashMap<uint64_t, int> live(GLOBAL_ALLOC);
             for (int i : data.order)
                 live.emplace(data.nodes[i].documentID, i);
             selection.RemapNodes([&](int old)
@@ -549,7 +549,7 @@ namespace Editor
             auto load = ConstructUnique<AssetLoad>(GLOBAL_ALLOC, AssetLoad::Kind::Restore, "Document history");
             load->keepEnvironment = data.environmentMap == scene->environmentMap;
             load->geometry.resize(data.meshes.size());
-            std::unordered_map<uint64_t, Mesh const*> meshes;
+            HashMap<uint64_t, Mesh const*> meshes(GLOBAL_ALLOC);
             for (auto const& m : scene->meshes)
                 meshes.emplace(m.documentID, &m);
             for (size_t i = 0; i < data.meshes.size(); ++i)
@@ -563,12 +563,12 @@ namespace Editor
                     load->geometry[i].retained = true;
                 }
             }
-            std::unordered_map<uint64_t, std::pair<FTexture const*, TextureHandle>> images;
+            HashMap<uint64_t, Pair<FTexture const*, TextureHandle>> images(GLOBAL_ALLOC);
             for (size_t i = 0; i < scene->textures.size(); ++i)
                 images.emplace(scene->textures[i].documentID,
-                               std::pair{scene->textures[i].image.get(), scene->textureHandles[i]});
+                               Pair{scene->textures[i].image.get(), scene->textureHandles[i]});
             for (auto const& v : scene->volumes)
-                images.emplace(v.documentID, std::pair{v.density.get(), v.texture});
+                images.emplace(v.documentID, Pair{v.density.get(), v.texture});
             auto retain = [&](uint64_t id, FTexture const* image)
             {
                 auto it = images.find(id);

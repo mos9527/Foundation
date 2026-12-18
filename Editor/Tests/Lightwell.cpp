@@ -10,7 +10,7 @@ static void Walk(const DocumentImage& scene, ProjectLibrary* library)
 {
     SceneData world;
     PlaySession game(world);
-    std::string error;
+    String error;
     CHECK_MSG(game.Start(scene, {}, error, {}, library), "{}", error);
     CHECK(game.viewOptions.autoExposure == true && game.viewOptions.captureMouse && game.viewOptions.realtimePT);
     auto checkBinding = [&](const char* name, ImGuiKey keyboard, ImGuiKey pad)
@@ -177,7 +177,7 @@ void TestLightwell(const fs::path& source, const fs::path& work)
     auto doc = ProjectLibrary::Text(root / "Lightwell.fndoc");
     auto cooked = ProjectLibrary::Text(root / "Lightwell.fscn");
     String error;
-    std::shared_ptr<ProjectLibrary> library;
+    SharedPtr<ProjectLibrary> library;
     SceneData scene, packed;
     DocumentHistory history;
     CHECK_MSG(LoadProjectDocument(doc.c_str(), scene, error, library, nullptr, std::atomic_bool{}), "{}", error);
@@ -228,7 +228,7 @@ void TestLightwell(const fs::path& source, const fs::path& work)
     };
     CHECK_MSG(SaveDocumentFile(doc.c_str(), history.Current(), error, scene.assetFolder), "{}", error);
     SceneData reopened;
-    std::shared_ptr<ProjectLibrary> saved;
+    SharedPtr<ProjectLibrary> saved;
     CHECK_MSG(LoadProjectDocument(doc.c_str(), reopened, error, saved, nullptr, std::atomic_bool{}), "{}", error);
     checkExclusions(reopened);
     saved.reset();

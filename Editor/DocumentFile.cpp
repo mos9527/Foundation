@@ -1,7 +1,6 @@
 #include "Wave.hpp"
 #include <Core/Hash.hpp>
 #include <SDL3/SDL.h>
-#include <unordered_set>
 #include "CookedGeometry.hpp"
 #include "ProjectLibrary.hpp"
 #include "ProductCache.hpp"
@@ -19,8 +18,9 @@ namespace Editor
         template <class T>
         struct ResourceTable
         {
-            std::unordered_map<T const*, uint32_t> indices;
-            std::vector<T const*> values;
+            HashMap<T const*, uint32_t> indices;
+            Vector<T const*> values;
+            ResourceTable() : indices(GLOBAL_ALLOC), values(GLOBAL_ALLOC) {}
             uint32_t Index(SharedPtr<const T> const& p)
             {
                 if (!p)
@@ -51,7 +51,7 @@ namespace Editor
 
         bool ReferencesValid(SceneData const& s, bool resolving = false)
         {
-            std::vector<bool> live(s.nodes.size());
+            Vector<bool> live(s.nodes.size(), false, GLOBAL_ALLOC);
             for (int i : s.order)
             {
                 if (!In(i, s.nodes) || live[i])
@@ -148,12 +148,12 @@ namespace Editor
                 for (auto& m : data.markers)
                     if (m.name.empty() || !std::isfinite(m.time) || m.time < 0)
                         return false;
-                std::unordered_set<uint64_t> players;
+                HashSet<uint64_t> players(GLOBAL_ALLOC);
                 for (auto& b : data.bindings)
                     if (!b.player || !players.insert(b.player).second || b.player >= UINT64_MAX - 1 ||
                         b.target >= UINT64_MAX - 1)
                         return false;
-                std::unordered_set<StringView> names;
+                HashSet<StringView> names(GLOBAL_ALLOC);
                 for (auto& p : data.parameters)
                     if (p.name.empty() || !names.insert(p.name).second || !std::isfinite(p.value))
                         return false;
@@ -163,17 +163,18 @@ namespace Editor
                     if (!In(strip.clip, s.clips))
                         return false;
             }
-            std::unordered_set<StringView> modulePaths;
+            HashSet<StringView> modulePaths(GLOBAL_ALLOC);
             for (auto const& module : s.modules)
                 if (module.Name().empty() || !modulePaths.insert(module.path).second)
                     return false;
             if (s.components.empty())
                 return true;
-            std::unordered_map<uint64_t, std::unordered_set<StringView>> owners;
+            HashMap<uint64_t, HashSet<StringView>> owners(GLOBAL_ALLOC);
             for (const auto& c : s.components)
             {
                 if (c.type.empty() || c.type == "Light" || c.type.find('\0') != String::npos ||
-                    (!owners[c.owner].insert(c.type).second && c.type != "LuaBehaviour"))
+                    (!owners.try_emplace(c.owner, GLOBAL_ALLOC).first->second.insert(c.type).second &&
+                     c.type != "LuaBehaviour"))
                     return false;
                 if (c.type == "ReflectionProbe" && !c.reflection.Valid()) return false;
                 if (c.type == "AudioPlayer" && !AudioSettings{}.Read(c))
@@ -184,7 +185,7 @@ namespace Editor
                 {
                     if (c.fields.size() != 1 || c.fields[0].name != "root" || c.fields[0].type != ScriptFieldType::Node)
                         return false;
-                    std::unordered_set<uint64_t> sources, targets;
+                    HashSet<uint64_t> sources(GLOBAL_ALLOC), targets(GLOBAL_ALLOC);
                     for (auto& b : c.bones)
                         if (!b.source || !b.target || b.source >= UINT64_MAX - 1 || b.target >= UINT64_MAX - 1 ||
                             !sources.insert(b.source).second || !targets.insert(b.target).second)
@@ -196,13 +197,13 @@ namespace Editor
                     if (!p.sequence || p.sequence >= UINT64_MAX - 1 || !std::isfinite(p.speed) || p.speed <= 0 ||
                         !std::isfinite(p.offset) || p.offset < 0)
                         return false;
-                    std::unordered_set<uint64_t> sources;
+                    HashSet<uint64_t> sources(GLOBAL_ALLOC);
                     for (auto const& slot : p.slots)
                         if (!slot.source || slot.source >= UINT64_MAX - 1 || slot.target >= UINT64_MAX - 1 ||
                             !sources.insert(slot.source).second)
                             return false;
                 }
-                std::unordered_set<StringView> names;
+                HashSet<StringView> names(GLOBAL_ALLOC);
                 for (const auto& f : c.fields)
                     if (f.name.empty() || f.name.find('\0') != String::npos || f.text.find('\0') != String::npos ||
                         !names.insert(f.name).second || f.type > ScriptFieldType::Clip || !std::isfinite(f.number) ||
@@ -229,10 +230,10 @@ namespace Editor
     static bool WriteSceneFile(char const* path, DocumentImage const& image, bool cooked, String& error,
                                ProjectLibrary* library, bool cacheTemplate = false)
     {
-        std::unordered_map<Asset::Mesh const*, MeshUsage> usage;
-        std::unordered_map<FTexture const*, SharedPtr<const FTexture>> products;
+        HashMap<Asset::Mesh const*, MeshUsage> usage(GLOBAL_ALLOC);
+        HashMap<FTexture const*, SharedPtr<const FTexture>> products(GLOBAL_ALLOC);
         DocumentImage runtime;
-        std::vector<ProbeRegion> regions;
+        Vector<ProbeRegion> regions(GLOBAL_ALLOC);
         SharedPtr<const FLightmap> cookedLightmap;
         bool cookedLightmapEnabled{};
         if (cooked)
@@ -438,7 +439,7 @@ namespace Editor
         number(uint64_t(meshes.values.size()));
         for (auto* mesh : meshes.values)
         {
-            std::vector<uint8_t> payload;
+            Vector<uint8_t> payload(GLOBAL_ALLOC);
             Writer a{payload};
             if (cooked)
             {
@@ -544,7 +545,7 @@ namespace Editor
     }
 
     bool SaveJSONDocument(char const*, DocumentImage const&, String&, String const&);
-    bool DecodeJSONDocument(Span<const uint8_t>, std::vector<uint8_t>&, String&, std::vector<ProbeReference>&,
+    bool DecodeJSONDocument(Span<const uint8_t>, Vector<uint8_t>&, String&, Vector<ProbeReference>&,
                             LightmapReference&, RenderSettings&);
     bool SaveModelTemplate(char const* path, DocumentImage const& image, String& error, bool cacheProduct)
     {
@@ -564,7 +565,7 @@ namespace Editor
     enum class ProjectAccess { None, Existing, Editor };
 
     static bool ReadSceneFile(char const* path, SceneData& scene, bool cooked, String& error,
-                              std::shared_ptr<ProjectLibrary>& library, JobSystem* workers, std::atomic_bool const& cancel,
+                              SharedPtr<ProjectLibrary>& library, JobSystem* workers, std::atomic_bool const& cancel,
                               ProjectAccess access = ProjectAccess::Existing)
     {
         auto file = AssetBytes::Open(path);
@@ -577,8 +578,8 @@ namespace Editor
         error = cooked ? "Invalid or truncated cooked Foundation scene." : "Invalid or truncated Foundation document.";
         Reader r{file.Bytes()};
         r.backing = file;
-        std::vector<uint8_t> decodedJSON;
-        std::vector<ProbeReference> probeFiles;
+        Vector<uint8_t> decodedJSON(GLOBAL_ALLOC);
+        Vector<ProbeReference> probeFiles(GLOBAL_ALLOC);
         LightmapReference lightmapRef;
         RenderSettings renderSettings;
         auto first = std::ranges::find_if(r.bytes, [](uint8_t c) { return !std::isspace(c); });
@@ -636,12 +637,12 @@ namespace Editor
         }
         struct ResourceRef
         {
-            std::shared_ptr<DocumentRow> row;
+            SharedPtr<DocumentRow> row;
             uint32_t mesh, texture;
         };
-        std::vector<ResourceRef> refs;
-        std::vector<uint32_t> meshResources;
-        std::unordered_set<uint64_t> ids;
+        Vector<ResourceRef> refs(GLOBAL_ALLOC);
+        Vector<uint32_t> meshResources(GLOBAL_ALLOC);
+        HashSet<uint64_t> ids(GLOBAL_ALLOC);
         auto uniqueID = [&](uint64_t id) { return id && id < UINT64_MAX - 1 && ids.insert(id).second; };
         for (size_t k = 0; k < image.size(); ++k)
         {
@@ -651,7 +652,7 @@ namespace Editor
                 return false;
             for (uint64_t i = 0; i < count; ++i)
             {
-                ResourceRef ref{std::make_shared<DocumentRow>()};
+                ResourceRef ref{ConstructShared<DocumentRow>(GLOBAL_ALLOC)};
                 r(ref.row->id, ref.mesh, ref.texture);
                 r.array(ref.row->values);
                 if (!r.ok || (k >= size_t(Section::Nodes) && !uniqueID(ref.row->id)))
@@ -662,7 +663,7 @@ namespace Editor
                 refs.emplace_back(std::move(ref));
             }
         }
-        std::map<String, SceneData> models;
+        Map<String, SceneData> models(GLOBAL_ALLOC);
         auto resolveModel = [&](String const& id) -> SceneData*
         {
             if (!r.ok) return nullptr;
@@ -684,8 +685,8 @@ namespace Editor
             }
             return &model->second;
         };
-        std::vector<SharedPtr<const Asset::Mesh>> meshes;
-        std::vector<SharedPtr<const CookedGeometry>> geometry;
+        Vector<SharedPtr<const Asset::Mesh>> meshes(GLOBAL_ALLOC);
+        Vector<SharedPtr<const CookedGeometry>> geometry(GLOBAL_ALLOC);
         r.list(meshes,
                [&](auto& resource)
                {
@@ -704,7 +705,7 @@ namespace Editor
                        resource = found->source;
                        return;
                    }
-                   auto mesh = std::make_shared<Asset::Mesh>();
+                   auto mesh = ConstructShared<Asset::Mesh>(GLOBAL_ALLOC);
                    resource = mesh;
                    if (cooked)
                    {
@@ -719,7 +720,7 @@ namespace Editor
                    r(kind);
                    if (kind == MeshData::Curve)
                    {
-                       auto data = std::make_shared<Asset::Curve>();
+                       auto data = ConstructShared<Asset::Curve>(GLOBAL_ALLOC);
                        r(data->bounds);
                        r.array(data->leaves);
                        r.ok &= !data->leaves.empty();
@@ -740,8 +741,8 @@ namespace Editor
                        if (!In(index, mesh->vertices))
                            r.ok = false;
                });
-        std::vector<SharedPtr<const FTexture>> textures;
-        std::map<FTexture const*, SceneTexture> linkedTextures;
+        Vector<SharedPtr<const FTexture>> textures(GLOBAL_ALLOC);
+        Map<FTexture const*, SceneTexture> linkedTextures(GLOBAL_ALLOC);
         r.list(textures,
                [&](auto& resource)
                {
@@ -777,7 +778,7 @@ namespace Editor
                        linkedTextures.emplace(resource.get(), std::move(src));
                        return;
                    }
-                   auto t = std::make_shared<FTexture>(GLOBAL_ALLOC);
+                   auto t = ConstructShared<FTexture>(GLOBAL_ALLOC, GLOBAL_ALLOC);
                    resource = t;
                    r(t->magic, t->header, t->header10);
                    r.array(t->bytes);
@@ -798,7 +799,7 @@ namespace Editor
                 r(size);
                 if (!r.ok || !size || size > r.bytes.size() || !std::isfinite(a.blend) || a.blend < 0)
                     return false;
-                auto field = std::make_shared<FProbeVolume>();
+                auto field = ConstructShared<FProbeVolume>(GLOBAL_ALLOC);
                 auto payload = r.take(size_t(size));
                 if (!DecodeProbeVolume(payload.Bytes(), *field, payload))
                 {
@@ -818,7 +819,7 @@ namespace Editor
             lightmapRef.lightmap.enabled = lmEnabled != 0;
             if (lmSize)
             {
-                auto field = std::make_shared<FLightmap>();
+                auto field = ConstructShared<FLightmap>(GLOBAL_ALLOC);
                 auto payload = r.take(size_t(lmSize));
                 if (!DecodeLightmap(payload.Bytes(), *field))
                 {
@@ -949,7 +950,7 @@ namespace Editor
             if (!ref.file.empty())
             {
                 auto filename = ProjectLibrary::Text(std::filesystem::u8path(path).parent_path() / ref.file.c_str());
-                auto probes = std::make_shared<FProbeVolume>();
+                auto probes = ConstructShared<FProbeVolume>(GLOBAL_ALLOC);
                 String issue;
                 if (!LoadProbeVolume(filename.c_str(), *probes))
                     issue = Format("Could not load probe field {}. Rebake to replace it.", ref.file);
@@ -996,7 +997,7 @@ namespace Editor
             else if (!lightmapRef.file.empty())
             {
                 auto filename = ProjectLibrary::Text(std::filesystem::u8path(path).parent_path() / lightmapRef.file.c_str());
-                auto map = std::make_shared<FLightmap>();
+                auto map = ConstructShared<FLightmap>(GLOBAL_ALLOC);
                 String issue;
                 if (!LoadLightmap(filename.c_str(), *map))
                     issue = Format("Could not load lightmap {}. Rebake to replace it.", lightmapRef.file);
@@ -1028,18 +1029,18 @@ namespace Editor
 
     bool LoadDocumentFile(char const* path, SceneData& scene, String& error)
     {
-        std::shared_ptr<ProjectLibrary> project;
+        SharedPtr<ProjectLibrary> project;
         return LoadProjectDocument(path, scene, error, project, nullptr, std::atomic_bool{});
     }
     bool LoadModelTemplate(char const* path, SceneData& scene, String& error)
     {
-        std::shared_ptr<ProjectLibrary> unused;
+        SharedPtr<ProjectLibrary> unused;
         return ReadSceneFile(path, scene, false, error, unused, nullptr, std::atomic_bool{}, ProjectAccess::None);
     }
-    bool LoadEditorProject(char const* path, SceneData& scene, String& error, std::shared_ptr<ProjectLibrary>& library,
+    bool LoadEditorProject(char const* path, SceneData& scene, String& error, SharedPtr<ProjectLibrary>& library,
                            JobSystem* workers, std::atomic_bool const& cancel)
     {
-        std::shared_ptr<ProjectLibrary> opened;
+        SharedPtr<ProjectLibrary> opened;
         if (!ReadSceneFile(path, scene, false, error, opened, workers, cancel, ProjectAccess::Editor))
         {
             if (error.empty()) error = "Invalid or truncated Foundation document.";
@@ -1059,7 +1060,7 @@ namespace Editor
         return true;
     }
 
-    bool LoadProjectDocument(char const* path, SceneData& scene, String& error, std::shared_ptr<ProjectLibrary>& library,
+    bool LoadProjectDocument(char const* path, SceneData& scene, String& error, SharedPtr<ProjectLibrary>& library,
                              JobSystem* workers, std::atomic_bool const& cancel)
     {
         bool ok = ReadSceneFile(path, scene, false, error, library, workers, cancel);
@@ -1069,7 +1070,7 @@ namespace Editor
 
     bool LoadCookedScene(char const* path, SceneData& scene, String& error)
     {
-        std::shared_ptr<ProjectLibrary> unused;
+        SharedPtr<ProjectLibrary> unused;
         return ReadSceneFile(path, scene, true, error, unused, nullptr, std::atomic_bool{});
     }
 } // namespace Editor

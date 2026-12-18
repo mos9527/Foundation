@@ -406,7 +406,7 @@ namespace Editor
         if (objectPicker.Active())
         {
             // The ID buffer cannot hit empty transforms or joints inside a skinned mesh.
-            std::vector<bool> represented(scene->nodes.size());
+            Vector<bool> represented(scene->nodes.size(), false, GLOBAL_ALLOC);
             auto mark = [&](const auto& entries)
             {
                 for (const auto& entry : entries)

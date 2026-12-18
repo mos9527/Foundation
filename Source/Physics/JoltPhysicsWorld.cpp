@@ -15,7 +15,6 @@
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/RegisterTypes.h>
-#include <map>
 #include <mutex>
 
 #include <Core/Container.hpp>
@@ -168,7 +167,7 @@ namespace Foundation::Physics
 
         Core::Allocator* allocator{GLOBAL_ALLOC};
         JPH::TempAllocatorImpl tempAllocator;
-        std::unique_ptr<JPH::JobSystem> jobSystem;
+        Core::UniquePtr<JPH::JobSystem> jobSystem;
         BPLayerInterfaceImpl broadPhaseLayerInterface;
         ObjectVsBroadPhaseLayerFilterImpl objectVsBroadPhaseLayerFilter;
         ObjectLayerPairFilterImpl objectLayerPairFilter;
@@ -179,9 +178,11 @@ namespace Foundation::Physics
                 PhysicsContact event;
                 uint32_t count{};
             };
-            std::map<std::pair<uint32_t, uint32_t>, Pair> active;
+            Core::Map<Core::Pair<uint32_t, uint32_t>, Pair> active;
             std::mutex mutex;
-            std::vector<PhysicsContact> pending;
+            Core::Vector<PhysicsContact> pending;
+
+            explicit Contacts(Core::Allocator* alloc) : active(alloc), pending(alloc) {}
 
             void OnContactAdded(JPH::Body const& a, JPH::Body const& b, JPH::ContactManifold const& m,
                                 JPH::ContactSettings&) override
@@ -221,15 +222,18 @@ namespace Foundation::Physics
 
         Impl(Core::JobSystem* jobs, PhysicsWorldDesc const& desc) :
             tempAllocator(desc.tempAllocatorBytes),
+            contacts(allocator),
             shapes(allocator),
             bodies(allocator),
             freeShapes(allocator),
             freeBodies(allocator)
         {
             if (jobs)
-                jobSystem = std::make_unique<FoundationJoltJobSystem>(jobs, desc.maxJobs, desc.maxBarriers);
+                jobSystem = Core::ConstructUniqueBase<JPH::JobSystem, FoundationJoltJobSystem>(
+                    allocator, jobs, desc.maxJobs, desc.maxBarriers);
             else
-                jobSystem = std::make_unique<JPH::JobSystemSingleThreaded>(desc.maxJobs);
+                jobSystem =
+                    Core::ConstructUniqueBase<JPH::JobSystem, JPH::JobSystemSingleThreaded>(allocator, desc.maxJobs);
             physicsSystem.Init(desc.maxBodies, desc.numBodyMutexes, desc.maxBodyPairs, desc.maxContactConstraints,
                                broadPhaseLayerInterface, objectVsBroadPhaseLayerFilter, objectLayerPairFilter);
             physicsSystem.SetGravity(ToJolt(desc.gravity));
@@ -572,11 +576,11 @@ namespace Foundation::Physics
 
     void JoltPhysicsWorld::EnableContactEvents() { mImpl->physicsSystem.SetContactListener(&mImpl->contacts); }
 
-    std::vector<PhysicsContact> JoltPhysicsWorld::TakeContacts()
+    Core::Vector<PhysicsContact> JoltPhysicsWorld::TakeContacts()
     {
         auto& contacts = mImpl->contacts;
         std::lock_guard lock(contacts.mutex);
-        std::vector<PhysicsContact> result;
+        Core::Vector<PhysicsContact> result(mImpl->allocator);
         result.swap(contacts.pending);
         std::stable_sort(result.begin(), result.end(), [](auto& a, auto& b)
                          { return std::tie(a.first.index, a.second.index) < std::tie(b.first.index, b.second.index); });

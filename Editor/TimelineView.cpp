@@ -100,7 +100,7 @@ namespace Editor
         if (current)
             Integer(L, "player", current->documentID);
         int count = 0;
-        std::map<uint64_t, String> sequences;
+        Map<uint64_t, String> sequences(GLOBAL_ALLOC);
         lua_newtable(L);
         for (auto const& c : scene.components)
         {
@@ -295,7 +295,7 @@ namespace Editor
     int TimelineView::Select(lua_State* L, ScriptContext& ctx)
     {
         auto& v = *ctx.animation;
-        std::string_view mode(luaL_checkstring(L, 2));
+        StringView mode(luaL_checkstring(L, 2));
         if (mode == "pin")
         {
             luaL_checktype(L, 3, LUA_TBOOLEAN);
@@ -362,7 +362,7 @@ namespace Editor
         auto& v = *ctx.animation;
         if (ctx.readOnly || v.live || v.change != Change::None)
             return luaL_error(L, "animation edit unavailable");
-        std::string_view field(luaL_checkstring(L, 3));
+        StringView field(luaL_checkstring(L, 3));
         if (field == "cancel")
         {
             v.change = Change::Cancel;

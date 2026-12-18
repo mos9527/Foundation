@@ -1,7 +1,6 @@
 #define VMA_IMPLEMENTATION
 #include "Device.hpp"
 
-#include <queue>
 #include <type_traits>
 #include <vk_mem_alloc.h>
 #include "Surface.hpp"

@@ -114,7 +114,7 @@ std::error_code ReplaceFileGeneration(Core::StringView source, Core::StringView 
     auto name = to.make_preferred().native();
     // Keep a terminating wide NUL for the Win32 path conversion. FileNameLength excludes it.
     DWORD size = DWORD(offsetof(FILE_RENAME_INFO, FileName) + (name.size() + 1) * sizeof(wchar_t));
-    std::vector<uint8_t> storage(size, 0);
+    Core::Vector<uint8_t> storage(size, 0, GLOBAL_ALLOC);
     auto* info = reinterpret_cast<FILE_RENAME_INFO*>(storage.data());
     info->Flags = FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS;
     info->RootDirectory = nullptr;

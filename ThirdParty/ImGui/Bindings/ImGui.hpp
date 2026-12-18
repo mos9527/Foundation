@@ -1,8 +1,8 @@
 #pragma once
 #include <SDL3/SDL.h>
 #include <imgui.h>
-#include <vector>
 
+#include <Core/Container.hpp>
 #include <RHICore/Device.hpp>
 #include <RenderCore/Renderer.hpp>
 /**
@@ -15,7 +15,7 @@ enum ImGui_ImplFoundation_ImageSampler
 };
 
 /* -- Internals -- */
-using ImGui_ImplFoundation_FrameImages = std::vector<std::shared_ptr<void>>;
+using ImGui_ImplFoundation_FrameImages = Foundation::Core::Vector<Foundation::Core::SharedPtr<void>>;
 void ImGui_ImplFoundation_ImplUpdateTexture(ImTextureData* tex);
 void ImGui_ImplFoundation_ImplPassSetup(Foundation::RenderCore::PassHandle self,
                                         Foundation::RenderCore::Renderer* renderer,
@@ -123,13 +123,13 @@ Foundation::RenderCore::PassHandle ImGui_ImplFoundation_CreatePass(Foundation::R
             ImGui_ImplFoundation_ImplPassSetup(self, r, vtxBuffer, idxBuffer, linSampler, nearSampler);
             setup(self, r);
         },
-        [=, frames = std::vector<ImGui_ImplFoundation_FrameImages>{}]
+        [=, frames = Foundation::Core::Vector<ImGui_ImplFoundation_FrameImages>(GLOBAL_ALLOC)]
         (PassHandle self, Renderer* r, RHICommandList* cmd) mutable
         {
             // BeginExecute waited for the previous submission using this sync slot.
             auto sync = r->GetSync();
-            if (frames.size() <= sync)
-                frames.resize(sync + 1);
+            while (frames.size() <= sync)
+                frames.emplace_back(GLOBAL_ALLOC);
             auto& images = frames[sync];
             images.clear();
             recordPrologue(self, r, cmd);
@@ -150,4 +150,16 @@ Foundation::RenderCore::PassHandle ImGui_ImplFoundation_CreatePass(Foundation::R
  * @note Call this after @ref ImGui_ImplFoundation_Init if you don't want to set up your own styles.
  */
 void ImGui_ImplFoundation_SetupContextWithDefaultStyles();
+
+namespace ImGui
+{
+    bool InputText(const char* label, Foundation::Core::String* str, ImGuiInputTextFlags flags = 0,
+                   ImGuiInputTextCallback callback = nullptr, void* user_data = nullptr);
+    bool InputTextMultiline(const char* label, Foundation::Core::String* str, const ImVec2& size = ImVec2(0, 0),
+                            ImGuiInputTextFlags flags = 0, ImGuiInputTextCallback callback = nullptr,
+                            void* user_data = nullptr);
+    bool InputTextWithHint(const char* label, const char* hint, Foundation::Core::String* str,
+                           ImGuiInputTextFlags flags = 0, ImGuiInputTextCallback callback = nullptr,
+                           void* user_data = nullptr);
+} // namespace ImGui
 // ^^^ APIs

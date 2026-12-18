@@ -177,7 +177,7 @@ namespace Editor
     {
         if (!r.backing)
         {
-            auto storage = AssetBytes::FromOwned({r.bytes.begin(), r.bytes.end()});
+            auto storage = AssetBytes::FromOwned(r.bytes);
             DocumentIO::Reader reader{storage.Bytes(), r.ok, r.description, std::move(storage)};
             bool result = ReadCookedGeometry(reader, source, geometry, trustedLibrary);
             r.bytes = r.bytes.last(reader.bytes.size());
@@ -188,7 +188,7 @@ namespace Editor
         r(streams);
         if (streams == curveStream)
         {
-            auto curve = std::make_shared<Asset::Curve>();
+            auto curve = ConstructShared<Asset::Curve>(GLOBAL_ALLOC);
             r(curve->bounds);
             auto start = r.bytes;
             auto leaves = r.arrayBytes<FCurveLeaf>();
@@ -201,7 +201,7 @@ namespace Editor
                 for (size_t i = 0; i < count * 12; ++i)
                     if (PackedValue<uint32_t>(indices.data(), i) / 8 != i / 12)
                         return false;
-            auto g = std::make_shared<CookedGeometry>();
+            auto g = ConstructShared<CookedGeometry>(GLOBAL_ALLOC);
             g->backing = r.backing.Slice(size_t(start.data() - r.backing.data()), start.size() - r.bytes.size());
             g->curve.bounds = curve->bounds;
             g->curve.vertices = Blob(vertices, start.data(), sizeof(FCurveDOTSVertex));
@@ -231,7 +231,7 @@ namespace Editor
             auto vertices = r.arrayBytes<FQVertex>();
             auto indices = r.arrayBytes<uint32_t>();
             if (!r.ok || !bounds.IsValid() || vertices.empty() || indices.empty() || indices.size() % 12) return false;
-            auto g = std::make_shared<CookedGeometry>();
+            auto g = ConstructShared<CookedGeometry>(GLOBAL_ALLOC);
             auto& m = g->mesh;
             m.bounds = bounds;
             m.vertices = Blob(vertices, start.data(), sizeof(FQVertex));

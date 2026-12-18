@@ -51,7 +51,7 @@ static void CheckImageLifetime(SDL_Window* window, ExampleVulkanContext& ctx)
 
 int main(int argc, char** argv)
 {
-    const bool checkImages = std::find(argv + 1, argv + argc, std::string_view("--check-image-lifetime")) != argv + argc;
+    const bool checkImages = std::find(argv + 1, argv + argc, StringView("--check-image-lifetime")) != argv + argc;
     SDL_Window* window =
         SDL_CreateWindow(FOUNDATION_APPLICATION_TITLE("ImGui Example"), 800, 600,
                          Examples_SDLWindowFlagsVulkan | (checkImages ? SDL_WINDOW_HIDDEN : 0));

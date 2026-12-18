@@ -17,8 +17,8 @@ namespace Editor
 
         SceneData out;
         out.name = part->name;
-        std::vector<int> materials(model.materials.size(), -1);
-        std::vector<uint32_t> textures(model.textures.size(), UINT32_MAX);
+        Vector<int> materials(model.materials.size(), -1, GLOBAL_ALLOC);
+        Vector<uint32_t> textures(model.textures.size(), UINT32_MAX, GLOBAL_ALLOC);
         auto copyMaterial = [&](size_t index)
         {
             auto& material = materials[index];
@@ -54,9 +54,9 @@ namespace Editor
             return true;
         }
         const bool meshOnly = part->type == PartType::Mesh;
-        std::vector<int> nodes(model.nodes.size(), -1);
-        std::vector<int> skins(model.skins.size(), -1);
-        std::vector<bool> include(nodes.size());
+        Vector<int> nodes(model.nodes.size(), -1, GLOBAL_ALLOC);
+        Vector<int> skins(model.skins.size(), -1, GLOBAL_ALLOC);
+        Vector<bool> include(nodes.size(), false, GLOBAL_ALLOC);
         int meshNode = -1;
         if (meshOnly)
         {
@@ -143,7 +143,7 @@ namespace Editor
             if (!node.assetID.empty())
                 node.instanceRoot = anchor;
 
-        std::vector<int> meshes(model.meshes.size(), -1);
+        Vector<int> meshes(model.meshes.size(), -1, GLOBAL_ALLOC);
         for (auto instance : model.instances)
         {
             if (!visible[instance.node])
@@ -177,7 +177,7 @@ namespace Editor
             copyAttached(model.cameras, out.cameras);
             copyAttached(model.lights, out.lights);
             copyAttached(model.volumes, out.volumes);
-            std::vector<int> clips(model.clips.size(), -1);
+            Vector<int> clips(model.clips.size(), -1, GLOBAL_ALLOC);
             for (size_t i = 0; i < model.clips.size(); ++i)
             {
                 auto& clip = model.clips[i];
@@ -213,7 +213,7 @@ namespace Editor
         auto slot = std::ranges::find(scene.instances, slotID, &SceneMeshInstance::documentID);
         if (!slotID || slot == scene.instances.end() || material.materials.size() != 1)
             return false;
-        std::vector<uint32_t> textures;
+        Vector<uint32_t> textures(GLOBAL_ALLOC);
         for (auto& texture : material.textures)
         {
             auto match = std::ranges::find_if(scene.textures,

@@ -3,9 +3,6 @@
 #include <algorithm>
 #include <compare>
 #include <cstdint>
-#include <set>
-#include <span>
-#include <vector>
 
 namespace Editor
 {
@@ -20,7 +17,7 @@ namespace Editor
 
     struct HierarchySelection
     {
-        std::set<HierarchyRow> rows;
+        Set<HierarchyRow> rows{GLOBAL_ALLOC};
         HierarchyRow primary, anchor;
 
         int PrimaryNode() const { return primary.kind == HierarchyRow::Node ? primary.index : -1; }
@@ -30,7 +27,7 @@ namespace Editor
             // Node rows sort before workspace viewports.
             return rows.size() > 1 && std::next(rows.begin())->kind == HierarchyRow::Node;
         }
-        std::vector<int> Nodes() const;
+        Vector<int> Nodes() const;
         FSerializedBounds FrameBounds(SceneData const& scene) const;
         bool SetOrigins(SceneData& scene, bool geometry) const;
         static mat4 Alignment(SceneData const& scene, int primary, Transform view);
@@ -82,7 +79,7 @@ namespace Editor
                     row.index = resolve(row.index);
                 return row;
             };
-            std::set<HierarchyRow> live;
+            Set<HierarchyRow> live(GLOBAL_ALLOC);
             for (auto old : rows)
                 if (auto row = remap(old); row.index >= 0)
                     live.insert(row);
@@ -95,7 +92,7 @@ namespace Editor
                 anchor = primary;
         }
 
-        void Click(HierarchyRow row, std::span<const HierarchyRow> displayed, bool toggle, bool range)
+        void Click(HierarchyRow row, Span<const HierarchyRow> displayed, bool toggle, bool range)
         {
             if (range)
             {
@@ -143,7 +140,7 @@ namespace Editor
         }
 
         // The ID attachment indexes visible instances. A node can own several of them.
-        void BuildInstanceMask(std::span<const int> nodes, std::vector<uint32_t>& mask) const
+        void BuildInstanceMask(Span<const int> nodes, Vector<uint32_t>& mask) const
         {
             mask.clear();
             if (rows.empty() || rows.begin()->kind != HierarchyRow::Node)

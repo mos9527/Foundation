@@ -17,8 +17,9 @@ namespace Foundation::Core
             size_t count;
             Decode decode;
             std::once_flag once;
-            Vector<T> values{GLOBAL_ALLOC};
-            Deferred(AssetBytes bytes, size_t n, Decode fn) : input(std::move(bytes)), count(n), decode(fn) {}
+            Vector<T> values;
+            Deferred(Allocator* alloc, AssetBytes bytes, size_t n, Decode fn) :
+                input(std::move(bytes)), count(n), decode(fn), values(alloc) {}
             const T* Data()
             {
                 std::call_once(once,
@@ -30,7 +31,7 @@ namespace Foundation::Core
                 return values.data();
             }
         };
-        std::shared_ptr<Deferred> deferred;
+        SharedPtr<Deferred> deferred;
         Vector<T> owned;
         AssetBytes mapped;
 
@@ -71,7 +72,8 @@ namespace Foundation::Core
         void DecodeOnRead(AssetBytes source, size_t n, Decode fn)
         {
             clear();
-            deferred = std::make_shared<Deferred>(std::move(source), n, fn);
+            auto* alloc = owned.get_allocator().mResource;
+            deferred = ConstructShared<Deferred>(alloc, alloc, std::move(source), n, fn);
         }
         AssetBytes const& Backing() const { return mapped; }
         size_t size() const

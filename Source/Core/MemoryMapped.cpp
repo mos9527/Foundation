@@ -115,7 +115,7 @@ Span<unsigned char> MemoryMappedFile::MutableBytes()
 
 AssetBytes AssetBytes::Open(StringView path)
 {
-    auto file = std::make_shared<MemoryMappedFile>();
+    auto file = ConstructShared<MemoryMappedFile>(GLOBAL_ALLOC);
     if (!file->TryOpen(path, MemoryMappedAccess::ReadOnly)) return {};
     return {file, file->Bytes()};
 }
@@ -133,15 +133,20 @@ AssetBytes AssetBytes::MapDescriptor(int fd, uint64_t offset, uint64_t length)
     size_t size = delta + size_t(length);
     void* base = mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, off_t(offset - delta));
     if (base == MAP_FAILED) return {};
-    std::shared_ptr<void> owner(base, [size](void* address) { munmap(address, size); });
+    SharedPtr<void> owner(base, [size](void* address) { munmap(address, size); }, StlAllocator<uint8_t>{GLOBAL_ALLOC});
     return {std::move(owner), {static_cast<const uint8_t*>(base) + delta, size_t(length)}};
 }
 #endif
 
-AssetBytes AssetBytes::FromOwned(std::vector<uint8_t> data)
+AssetBytes AssetBytes::FromOwned(Vector<uint8_t> data)
 {
-    auto storage = std::make_shared<const std::vector<uint8_t>>(std::move(data));
+    auto storage = ConstructShared<const Vector<uint8_t>>(GLOBAL_ALLOC, std::move(data));
     return {storage, *storage};
+}
+
+AssetBytes AssetBytes::FromOwned(Span<const uint8_t> data)
+{
+    return FromOwned(Vector<uint8_t>(data.begin(), data.end(), GLOBAL_ALLOC));
 }
 
 AssetBytes AssetBytes::Slice(size_t offset, size_t size) const

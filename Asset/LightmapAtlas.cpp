@@ -1,7 +1,6 @@
 #include "Lightmap.hpp"
 #include "Importer/Parallel.hpp"
 #include <glm/gtc/packing.hpp>
-#include <optional>
 #include <xatlas.h>
 #define STBRP_STATIC
 #define STB_RECT_PACK_IMPLEMENTATION
@@ -70,8 +69,8 @@ namespace Asset
         for (auto& p : positions)
             p *= 8192.f / extent;
 
-        auto atlas = std::unique_ptr<xatlas::Atlas, decltype(&xatlas::Destroy)>(xatlas::Create(uint32_t(threads)),
-                                                                                xatlas::Destroy);
+        auto atlas = UniquePtr<xatlas::Atlas, decltype(&xatlas::Destroy)>(xatlas::Create(uint32_t(threads)),
+                                                                          xatlas::Destroy);
         if (!atlas)
         {
             error = "Could not create xatlas context.";
@@ -199,7 +198,7 @@ namespace Asset
         concurrency = std::min(concurrency, order.size());
 
         // The Editor supplies its import pool. Standalone cooks need helpers only on a cache miss.
-        std::optional<JobSystem> local;
+        Optional<JobSystem> local;
         if (!workers && concurrency > 1)
             workers = &local.emplace(JobSystemDesc{.workerCount = concurrency - 1, .allocator = GLOBAL_ALLOC,
                                                    .name = "Lightmap"});

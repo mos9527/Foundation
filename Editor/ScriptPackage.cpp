@@ -731,7 +731,7 @@ namespace Editor
             lua_pushvalue(L, 3);
             auto token = ++host.serial;
             Push(L, txType, token);
-            host.edits.push_back({label, {}, {}});
+            host.edits.push_back({.label = label});
             host.transaction = token;
             // Let Lua catch an edit error inside a command while discarding that edit's staged writes.
             int result = lua_pcall(L, 1, 0, 0);
@@ -748,7 +748,7 @@ namespace Editor
             auto& host = Active(L, uiType);
             size_t size;
             const char* text = luaL_checklstring(L, 2, &size);
-            host.drawing->push_back({std::string(text, size)});
+            host.drawing->push_back({String(text, size)});
             return 0;
         }
         static int CommandButton(lua_State* L)
@@ -837,7 +837,7 @@ namespace Editor
                 lua_pop(L, 1);
                 lua_pushinteger(L, node);
             }
-            std::vector<int> nodes;
+            Vector<int> nodes(GLOBAL_ALLOC);
             for (int i = base + 1; i <= lua_gettop(L); ++i)
             {
                 int node = int(lua_tointeger(L, i));
@@ -867,10 +867,10 @@ namespace Editor
             if (!host.registering)
                 return luaL_error(L, "declare components on package load");
             const char* type = Name(L, 1);
-            if (!std::strcmp(type, "Light") || std::string_view(type) == "Armature" ||
-                std::string_view(type) == "Animator" || IsCollider(type) || std::string_view(type) == "RigidBody" ||
-                std::string_view(type) == "LuaBehaviour" || std::string_view(type) == "AudioPlayer" ||
-                std::ranges::find(host.schemas, type, &ScriptComponent::type) != host.schemas.end())
+            StringView typeName(type);
+            if (typeName == "Light" || typeName == "Armature" || typeName == "Animator" || IsCollider(typeName) ||
+                typeName == "RigidBody" || typeName == "LuaBehaviour" || typeName == "AudioPlayer" ||
+                std::ranges::find(host.schemas, typeName, &ScriptComponent::type) != host.schemas.end())
                 return luaL_error(L, "duplicate component type '%s'", type);
             luaL_checktype(L, 2, LUA_TTABLE);
             // Validate before publishing a schema. A package may catch a declaration error.
@@ -898,19 +898,19 @@ namespace Editor
             auto& host = Active(L, txType);
             auto owner = ObjectID(L, 2);
             const char* type = Name(L, 3);
-            auto schema = std::ranges::find(host.schemas, type, &ScriptComponent::type);
-            bool behaviour = std::string_view(type) == "LuaBehaviour";
-            if (IsCollider(type) &&
+            StringView typeName(type);
+            auto schema = std::ranges::find(host.schemas, typeName, &ScriptComponent::type);
+            bool behaviour = typeName == "LuaBehaviour";
+            if (IsCollider(typeName) &&
                 (FindComponent(host, owner, "BoxCollider") || FindComponent(host, owner, "SphereCollider")))
                 return luaL_error(L, "object already has a collider");
             if (!behaviour && FindComponent(host, owner, type))
                 return luaL_error(L, "object already has component '%s'", type);
             if (behaviour && (!host.context->library || !lua_isstring(L, 4)))
                 return luaL_error(L, "LuaBehaviour requires a project script asset ID");
-            if (schema == host.schemas.end() && !behaviour && !IsCollider(type) &&
-                std::string_view(type) != "AudioPlayer" && std::string_view(type) != "RigidBody" &&
-                std::string_view(type) != "Timeline" && std::string_view(type) != "Armature" &&
-                std::string_view(type) != "Animator")
+            if (schema == host.schemas.end() && !behaviour && !IsCollider(typeName) &&
+                typeName != "AudioPlayer" && typeName != "RigidBody" &&
+                typeName != "Timeline" && typeName != "Armature" && typeName != "Animator")
                 return luaL_error(L, "undeclared component '%s'", type);
             bool ok = true;
             {
@@ -924,21 +924,21 @@ namespace Editor
                 }
                 else
                 {
-                    if (std::string_view(type) == "Armature")
+                    if (typeName == "Armature")
                     {
                         added = host.context->scene.DefaultArmature(owner);
                         ok = !added.type.empty();
                         if (!ok)
                             lua_pushliteral(L, "Armature requires a skinned mesh with a common root");
                     }
-                    else if (std::string_view(type) == "AudioPlayer")
+                    else if (typeName == "AudioPlayer")
                         added = AudioComponent();
-                    else if (std::string_view(type) == "Animator")
+                    else if (typeName == "Animator")
                         added = AnimatorComponent();
-                    else if (std::string_view(type) == "Timeline")
+                    else if (typeName == "Timeline")
                         added.type = type;
                     else
-                        added = schema == host.schemas.end() ? PhysicsComponent(type) : *schema;
+                        added = schema == host.schemas.end() ? PhysicsComponent(typeName) : *schema;
                 }
                 if (ok)
                     host.edits.back().added.push_back(std::move(added));
@@ -1118,8 +1118,8 @@ namespace Editor
                     if (!valid)
                         return luaL_error(L, "Expected a WAV asset ID");
                 }
-                if (c.type == "RigidBody" && std::string_view(text, size) != "static" &&
-                    std::string_view(text, size) != "dynamic" && std::string_view(text, size) != "kinematic")
+                if (c.type == "RigidBody" && StringView(text, size) != "static" &&
+                    StringView(text, size) != "dynamic" && StringView(text, size) != "kinematic")
                     return luaL_error(L, "unknown rigid body motion");
                 if (std::memchr(text, 0, size))
                     return luaL_error(L, "%s.%s contains a NUL character", c.type.c_str(), f.name.c_str());
@@ -1466,13 +1466,13 @@ namespace Editor
                     return write.power;
         return power;
     }
-    bool ScriptPackage::Load(std::unique_ptr<ScriptPackage>& active, const char* path, std::string& error,
+    bool ScriptPackage::Load(UniquePtr<ScriptPackage>& active, const char* path, String& error,
                              bool timeline)
     {
-        auto next = std::make_unique<ScriptPackage>();
+        auto next = ConstructUnique<ScriptPackage>(GLOBAL_ALLOC);
         if (timeline)
         {
-            next->timeline = std::make_unique<TimelineEvaluator>();
+            next->timeline = ConstructUnique<TimelineEvaluator>(GLOBAL_ALLOC);
             next->timeline->Discover(std::filesystem::u8path(path).parent_path().parent_path());
         }
         if (!next->vm.Open(path, Bindings::Install, next.get(), error))
@@ -1504,12 +1504,12 @@ namespace Editor
                     panel.open = old.open;
     }
 
-    bool ScriptPackage::Invoke(const ScriptAction& action, ScriptContext& ctx, std::string& error)
+    bool ScriptPackage::Invoke(const ScriptAction& action, ScriptContext& ctx, String& error)
     {
         lua_rawgeti(vm.State(), LUA_REGISTRYINDEX, action.callback);
         return Call(Bindings::Dispatch, action.id.c_str(), ctx, error);
     }
-    bool ScriptPackage::Call(lua_CFunction dispatch, const char* name, ScriptContext& ctx, std::string& error)
+    bool ScriptPackage::Call(lua_CFunction dispatch, const char* name, ScriptContext& ctx, String& error)
     {
         context = &ctx;
         invocation = ++serial;
@@ -1519,22 +1519,22 @@ namespace Editor
         context = nullptr;
         transaction = 0;
         if (!ok)
-            error = (Entry().empty() ? ScopeName() : Entry()) + " [" + name + "]\n" + error;
+            error = Format("{} [{}]\n{}", Entry().empty() ? ScopeName() : Entry(), name, error);
         return ok;
     }
-    bool ScriptPackage::Run(size_t command, ScriptContext& ctx, DocumentHistory& history, std::string& error,
+    bool ScriptPackage::Run(size_t command, ScriptContext& ctx, DocumentHistory& history, String& error,
                             int* createdRoot)
     {
         const auto& action = commands.at(command);
         lua_rawgeti(vm.State(), LUA_REGISTRYINDEX, action.callback);
         return RunChunk(Bindings::Dispatch, action.id.c_str(), ctx, history, error, createdRoot);
     }
-    bool ScriptPackage::Evaluate(std::string_view source, ScriptContext& ctx, DocumentHistory& history,
-                                 std::string& error, int* createdRoot)
+    bool ScriptPackage::Evaluate(StringView source, ScriptContext& ctx, DocumentHistory& history,
+                                 String& error, int* createdRoot)
     {
         // Supply ctx as a chunk local, leaving the package's globals available across submissions.
-        constexpr std::string_view prefix = "local ctx = ...; ", expression = "return ";
-        std::string chunk(prefix);
+        constexpr StringView prefix = "local ctx = ...; ", expression = "return ";
+        String chunk(prefix);
         chunk.append(expression).append(source);
         auto* L = vm.State();
         auto compile = [&] { return luaL_loadbufferx(L, chunk.data(), chunk.size(), "=Console", "t"); };
@@ -1556,7 +1556,7 @@ namespace Editor
         return RunChunk(Bindings::Console, "Console", ctx, history, error, createdRoot);
     }
     bool ScriptPackage::RunChunk(lua_CFunction dispatch, const char* name, ScriptContext& ctx, DocumentHistory& history,
-                                 std::string& error, int* createdRoot)
+                                 String& error, int* createdRoot)
     {
         if (createdRoot)
             *createdRoot = -1;
@@ -1618,14 +1618,14 @@ namespace Editor
             if (!edit.added.empty() || !edit.fields.empty() || !edit.mixers.empty())
                 fields |= Fields(Section::Components);
             if (fields)
-                history.Commit(ctx.scene, edit.label.c_str(), fields);
+                history.Commit(ctx.scene, edit.label, fields);
         }
         edits.clear();
         ctx.transport = staged.transport;
         ctx.animation = staged.animation;
         return true;
     }
-    bool ScriptPackage::DrawImmediate(size_t index, ScriptContext& ctx, DocumentHistory& history, std::string& error,
+    bool ScriptPackage::DrawImmediate(size_t index, ScriptContext& ctx, DocumentHistory& history, String& error,
                                       int* createdRoot)
     {
         auto& panel = panels.at(index);
@@ -1638,23 +1638,23 @@ namespace Editor
         return ok;
     }
 
-    bool ScriptPackage::Describe(size_t panel, ScriptContext ctx, std::vector<PanelItem>& items, std::string& error)
+    bool ScriptPackage::Describe(size_t panel, ScriptContext ctx, Vector<PanelItem>& items, String& error)
     {
         return DescribeUI(panels.at(panel), ctx, items, error);
     }
-    bool ScriptPackage::DescribeInspector(size_t index, ScriptContext ctx, std::vector<PanelItem>& items,
-                                          std::string& error)
+    bool ScriptPackage::DescribeInspector(size_t index, ScriptContext ctx, Vector<PanelItem>& items,
+                                          String& error)
     {
         auto& inspector = inspectors.at(index);
         items.clear();
         if (inspector.faulted || ctx.selected < 0 || size_t(ctx.selected) >= ctx.scene.nodes.size() ||
-            ctx.scene.nodes[ctx.selected].tag != inspector.tag.c_str())
+            ctx.scene.nodes[ctx.selected].tag != inspector.tag)
             return true;
         inspector.faulted = !DescribeUI(inspector, ctx, items, error);
         return !inspector.faulted;
     }
-    bool ScriptPackage::DescribeUI(const ScriptAction& action, ScriptContext& ctx, std::vector<PanelItem>& items,
-                                   std::string& error)
+    bool ScriptPackage::DescribeUI(const ScriptAction& action, ScriptContext& ctx, Vector<PanelItem>& items,
+                                   String& error)
     {
         items.clear();
         drawing = &items;
@@ -1664,7 +1664,7 @@ namespace Editor
             items.clear();
         return ok;
     }
-    bool ScriptPackage::BuildGizmos(ScriptContext ctx, std::vector<GizmoLine>& lines, std::string& error, bool append)
+    bool ScriptPackage::BuildGizmos(ScriptContext ctx, Vector<GizmoLine>& lines, String& error, bool append)
     {
         if (!append)
             lines.clear();
@@ -1675,7 +1675,7 @@ namespace Editor
             if (gizmo.faulted)
                 continue;
             auto start = lines.size();
-            std::string diagnostic;
+            String diagnostic;
             if (!Invoke(gizmo, ctx, diagnostic))
             {
                 lines.resize(start);
@@ -1689,7 +1689,7 @@ namespace Editor
         return error.empty();
     }
 
-    bool ScriptPackage::EvaluateTimeline(SceneData& scene, float time, int soloClip, std::string& error,
+    bool ScriptPackage::EvaluateTimeline(SceneData& scene, float time, int soloClip, String& error,
                                          TimelinePlayers* players, double dt)
     {
         if (!timeline || timelineFaulted)
@@ -1704,7 +1704,7 @@ namespace Editor
         return it == packages.end() ? nullptr : it->second.get();
     }
 
-    bool ScriptHost::Load(PackageID id, const char* entry, std::string& error)
+    bool ScriptHost::Load(PackageID id, const char* entry, String& error)
     {
         // Opening an installed entry explicitly reloads that package in place.
         if (id == PackageID::Project)
@@ -1718,7 +1718,7 @@ namespace Editor
                     break;
                 }
             }
-        std::unique_ptr<ScriptPackage> next;
+        UniquePtr<ScriptPackage> next;
         if (!ScriptPackage::Load(next, entry, error, id == PackageID::Timeline))
             return false;
         // Component types persist outside the VM and must have one unambiguous owner.
@@ -1728,8 +1728,7 @@ namespace Editor
                     if (std::ranges::find(package->Schemas(), schema.type, &ScriptComponent::type) !=
                         package->Schemas().end())
                     {
-                        error = "Component type '" + std::string(schema.type.c_str()) + "' already belongs to " +
-                            package->Entry();
+                        error = Format("Component type '{}' already belongs to {}", schema.type, package->Entry());
                         return false;
                     }
         next->RestorePanels(Find(id));
@@ -1742,7 +1741,7 @@ namespace Editor
         if (!scene.clips.empty() || !scene.tracks.empty())
         {
             auto* package = Find(PackageID::Timeline);
-            std::string error;
+            String error;
             if (package && package->EvaluateTimeline(scene, time, soloClip, error, players, dt))
             {
                 scene.SolveIK();

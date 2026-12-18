@@ -11,7 +11,7 @@ namespace Editor::DocumentIO
     {
     public:
         static constexpr bool loading = false;
-        std::vector<uint8_t>& bytes;
+        Vector<uint8_t>& bytes;
         void raw(void const* src, size_t size)
         {
             if (size)
@@ -64,8 +64,8 @@ namespace Editor::DocumentIO
         static constexpr bool loading = true;
         Span<const uint8_t> bytes;
         bool ok{true};
-        using FieldBytes = std::pair<StringView, Span<const uint8_t>>;
-        std::vector<FieldBytes>* description{};
+        using FieldBytes = Pair<StringView, Span<const uint8_t>>;
+        Vector<FieldBytes>* description{};
         AssetBytes backing;
         AssetBytes take(size_t count)
         {
@@ -73,7 +73,7 @@ namespace Editor::DocumentIO
             auto sub = bytes.first(count);
             bytes = bytes.subspan(count);
             if (backing) return backing.Slice(size_t(sub.data() - backing.data()), count);
-            return AssetBytes::FromOwned({sub.begin(), sub.end()});
+            return AssetBytes::FromOwned(sub);
         }
         template<class T>
         AssetBytes arrayBytes()

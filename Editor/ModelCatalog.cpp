@@ -1,6 +1,5 @@
 #include <Asset/Importer/GltfFiles.hpp>
 #include <nlohmann/json.hpp>
-#include <set>
 #include "ProjectLibrary.hpp"
 
 namespace Editor
@@ -8,6 +7,7 @@ namespace Editor
     namespace
     {
         using Json = nlohmann::json;
+        using JsonString = Json::string_t;
 
         String SourceKey(cgltf_data const& source, cgltf_extras const& extras, char const* name)
         {
@@ -18,15 +18,15 @@ namespace Editor
                     Json::parse(source.json + extras.start_offset, source.json + extras.end_offset, nullptr, false);
                 for (auto field : {"foundation_id", "uuid"})
                     if (fields.contains(field) && fields[field].is_string() &&
-                        !fields[field].get_ref<const std::string&>().empty())
-                        return Format("id:{}", fields[field].get_ref<const std::string&>());
+                        !fields[field].get_ref<const JsonString&>().empty())
+                        return Format("id:{}", fields[field].get_ref<const JsonString&>());
             }
             return Format("name:{}", name ? name : "");
         }
 
         // Anonymous resources can often be identified by the named objects that use them.
         // Sort the references so exporter ordering does not become part of the identity.
-        String UsageKey(std::vector<String>& uses)
+        String UsageKey(Vector<String>& uses)
         {
             if (uses.empty())
                 return "name:";
@@ -40,8 +40,8 @@ namespace Editor
         // A duplicate key has no safe correspondence across revisions. Never pick the first match.
         void AssignIDs(ModelCatalog& result, ModelCatalog const* old)
         {
-            using Key = std::pair<PartType, String>;
-            std::map<Key, String> prior;
+            using Key = Pair<PartType, String>;
+            Map<Key, String> prior(GLOBAL_ALLOC);
             if (old)
                 for (auto const& p : old->parts)
                 {
@@ -49,7 +49,7 @@ namespace Editor
                     if (!added)
                         it->second.clear();
                 }
-            std::map<Key, size_t> counts, labels;
+            Map<Key, size_t> counts(GLOBAL_ALLOC), labels(GLOBAL_ALLOC);
             for (auto const& p : result.parts)
             {
                 ++counts[{p.type, p.key}];
@@ -100,40 +100,62 @@ namespace Editor
                             {"detail", p.detail.c_str()},
                             {"members", p.members},
                             {"uri", p.uri.c_str()}});
-        Json doc{{"nodeKeys", nodeKeys},
+        Json keys = Json::array();
+        for (auto const& k : nodeKeys)
+            keys.push_back(k.c_str());
+        Json doc{{"nodeKeys", std::move(keys)},
                  {"revision", revision.c_str()},
                  {"defaultScene", defaultScene},
                  {"parts", std::move(rows)}};
         return doc.dump(-1, ' ', false, Json::error_handler_t::replace).c_str();
     }
 
-    std::shared_ptr<const ModelCatalog> ModelCatalog::Decode(std::string const& text)
+    SharedPtr<const ModelCatalog> ModelCatalog::Decode(StringView text)
     {
         try
         {
-            auto doc = Json::parse(text);
-            auto result = std::make_shared<ModelCatalog>();
-            result->revision = doc.at("revision").get<std::string>().c_str();
+            auto assign = [](String& dst, Json const& j)
+            {
+                auto const& s = j.get_ref<JsonString const&>();
+                dst.assign(s.data(), s.size());
+            };
+            auto doc = Json::parse(text.begin(), text.end());
+            auto result = ConstructShared<ModelCatalog>(GLOBAL_ALLOC);
+            assign(result->revision, doc.at("revision"));
             result->defaultScene = doc.at("defaultScene").get<size_t>();
             result->hasNodeKeys = doc.contains("nodeKeys");
-            if (result->hasNodeKeys) doc.at("nodeKeys").get_to(result->nodeKeys);
-            std::set<String> ids;
+            if (result->hasNodeKeys)
+            {
+                auto const& keys = doc.at("nodeKeys");
+                if (!keys.is_array())
+                    return {};
+                result->nodeKeys.reserve(keys.size());
+                for (auto const& k : keys)
+                    assign(result->nodeKeys.emplace_back(), k);
+            }
+            Set<String> ids(GLOBAL_ALLOC);
             for (auto const& row : doc.at("parts"))
             {
-                auto type = std::ranges::find(partNames, row.at("type").get<std::string>());
+                auto const& typeStr = row.at("type").get_ref<JsonString const&>();
+                auto type = std::ranges::find(partNames, StringView(typeStr.data(), typeStr.size()));
                 if (type == std::end(partNames))
                     return {};
                 auto& part = result->parts.emplace_back();
                 part.type = PartType(type - partNames);
-                part.id = row.at("id").get<std::string>().c_str();
+                assign(part.id, row.at("id"));
                 if (part.id.size() != 36 || !ids.insert(part.id).second)
                     return {};
-                part.key = row.at("key").get<std::string>().c_str();
-                part.name = row.at("name").get<std::string>().c_str();
-                part.detail = row.at("detail").get<std::string>().c_str();
-                part.uri = row.at("uri").get<std::string>().c_str();
+                assign(part.key, row.at("key"));
+                assign(part.name, row.at("name"));
+                assign(part.detail, row.at("detail"));
+                assign(part.uri, row.at("uri"));
                 part.index = row.at("index").get<size_t>();
-                row.at("members").get_to(part.members);
+                auto const& members = row.at("members");
+                if (!members.is_array())
+                    return {};
+                part.members.reserve(members.size());
+                for (auto const& m : members)
+                    part.members.push_back(m.get<size_t>());
             }
             return result;
         }
@@ -143,8 +165,8 @@ namespace Editor
         }
     }
 
-    std::shared_ptr<const ModelCatalog> ModelCatalog::Read(char const* path, String const& revision,
-                                                           ModelCatalog const* previous, String& error)
+    SharedPtr<const ModelCatalog> ModelCatalog::Read(char const* path, String const& revision,
+                                                     ModelCatalog const* previous, String& error)
     {
         cgltf_options options{};
         Asset::GltfFiles files(options);
@@ -154,9 +176,9 @@ namespace Editor
             error = Format("Cannot index glTF source {}.", path);
             return {};
         }
-        std::unique_ptr<cgltf_data, decltype(&cgltf_free)> file(raw, cgltf_free);
+        UniquePtr<cgltf_data, decltype(&cgltf_free)> file(raw, cgltf_free);
         auto const& d = *file;
-        auto result = std::make_shared<ModelCatalog>();
+        auto result = ConstructShared<ModelCatalog>(GLOBAL_ALLOC);
         result->revision = revision;
         result->defaultScene = d.scene ? size_t(d.scene - d.scenes) : 0;
         result->hasNodeKeys = true;
@@ -166,7 +188,7 @@ namespace Editor
             // A bare glTF index is only meaningful within this exact source revision.
             if (key == "name:")
                 key = Format("{}/{}", revision, i);
-            result->nodeKeys.emplace_back(key.c_str());
+            result->nodeKeys.push_back(std::move(key));
         }
         auto& parts = result->parts;
         auto add = [&](PartType type, size_t index, char const* name, cgltf_extras const& extras,
@@ -194,8 +216,10 @@ namespace Editor
                 if (!d.nodes[i].parent)
                     scene.members.push_back(i);
         }
-        std::vector<std::vector<String>> meshUses(d.meshes_count), materialUses(d.materials_count),
-            textureUses(d.textures_count), imageUses(d.images_count);
+        Vector<Vector<String>> meshUses(d.meshes_count, Vector<String>(GLOBAL_ALLOC), GLOBAL_ALLOC),
+            materialUses(d.materials_count, Vector<String>(GLOBAL_ALLOC), GLOBAL_ALLOC),
+            textureUses(d.textures_count, Vector<String>(GLOBAL_ALLOC), GLOBAL_ALLOC),
+            imageUses(d.images_count, Vector<String>(GLOBAL_ALLOC), GLOBAL_ALLOC);
         for (size_t i = 0; i < d.nodes_count; ++i)
         {
             auto& n = d.nodes[i];
@@ -316,7 +340,7 @@ namespace Editor
             auto& p = add(PartType::Clip, i, a.name, a.extras, {});
             float start = FLT_MAX, end = -FLT_MAX;
             bool timed = true;
-            std::set<size_t> targets;
+            Set<size_t> targets(GLOBAL_ALLOC);
             for (size_t j = 0; j < a.channels_count; ++j)
                 if (a.channels[j].target_node && a.channels[j].target_path != cgltf_animation_path_type_weights)
                 {

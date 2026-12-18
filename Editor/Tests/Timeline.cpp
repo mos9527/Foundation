@@ -29,7 +29,7 @@ namespace
         base.start = 2;
         base.end = 4;
         auto& move = base.channels.emplace_back();
-        auto moveKeys = std::make_shared<ChannelKeys>();
+        auto moveKeys = ConstructShared<ChannelKeys>(GLOBAL_ALLOC);
         moveKeys->times = {2, 4};
         moveKeys->values = {float4(4, 0, 0, 0), float4(12, 0, 0, 0)};
         move.keys = moveKeys;
@@ -38,7 +38,7 @@ namespace
         rotate.node = 1;
         rotate.path = ChannelPath::Rotation;
         rotate.interpolation = Interpolation::Linear;
-        auto rotateKeys = std::make_shared<ChannelKeys>();
+        auto rotateKeys = ConstructShared<ChannelKeys>(GLOBAL_ALLOC);
         rotateKeys->times = {2, 4};
         rotateKeys->values = {float4(0, 0, 0, 1), float4(0, 0, 1, 0)};
         rotate.keys = rotateKeys;
@@ -46,7 +46,7 @@ namespace
         scale.node = 1;
         scale.path = ChannelPath::Scale;
         scale.interpolation = Interpolation::Cubic;
-        auto scaleKeys = std::make_shared<ChannelKeys>();
+        auto scaleKeys = ConstructShared<ChannelKeys>(GLOBAL_ALLOC);
         scaleKeys->times = {2, 4};
         scaleKeys->values = {float4(0), float4(1), float4(1), float4(0), float4(3), float4(0)};
         scale.keys = scaleKeys;
@@ -54,7 +54,7 @@ namespace
         overlay.start = 1;
         overlay.end = 2;
         auto& step = overlay.channels.emplace_back();
-        auto stepKeys = std::make_shared<ChannelKeys>();
+        auto stepKeys = ConstructShared<ChannelKeys>(GLOBAL_ALLOC);
         stepKeys->times = {1, 1.5f, 2};
         stepKeys->values = {float4(9, 0, 0, 0), float4(19, 0, 0, 0), float4(29, 0, 0, 0)};
         step.keys = stepKeys;
@@ -87,7 +87,7 @@ namespace
     SceneData SharedSequence()
     {
         SceneData scene;
-        auto keys = std::make_shared<ChannelKeys>();
+        auto keys = ConstructShared<ChannelKeys>(GLOBAL_ALLOC);
         keys->times = {0, 2};
         keys->values = {float4(0), float4(12, 0, 0, 0)};
         for (int i = 0; i < 2; ++i)
@@ -131,7 +131,7 @@ namespace
             skin.joints.push_back(i + 2);
             skin.inverseBind.push_back(mat4(1));
             scene.clips[i].channels[0].node = i + 2;
-            scene.meshes.push_back({.source = std::make_shared<Asset::Mesh>(), .node = i, .skin = i});
+            scene.meshes.push_back({.source = ConstructShared<Asset::Mesh>(GLOBAL_ALLOC), .node = i, .skin = i});
         }
         auto& mixed = scene.clips.emplace_back();
         mixed.start = 0;
@@ -186,7 +186,7 @@ namespace
         cue.targetRoot = 1;
         cue.start = 1;
         cue.end = 3;
-        auto keys = std::make_shared<ChannelKeys>();
+        auto keys = ConstructShared<ChannelKeys>(GLOBAL_ALLOC);
         keys->times = {1, 3};
         keys->values = {float4(30, 0, 0, 0), float4(30, 0, 0, 0)};
         cue.channels.push_back({.node = 0, .interpolation = Interpolation::Linear, .keys = keys});
@@ -261,7 +261,7 @@ namespace
             f.target = f.name == "hand" ? 9 : f.name == "other" ? 2 : f.name == "pose" ? 8 : 3;
         DocumentHistory history;
         history.Reset(scene);
-        std::string error;
+        String error;
         auto run = [&](DocumentImage const& image)
         {
             SceneData world;
@@ -315,7 +315,8 @@ namespace
         scene.components[1].timeline.speed = 2;
         scene.components.push_back({.owner = 1,
                                     .type = "LuaBehaviour",
-                                    .fields = {{.name = "other", .type = ScriptFieldType::Node, .target = 2}},
+                                    .fields = Vector<ScriptField>(
+                                        {{.name = "other", .type = ScriptFieldType::Node, .target = 2}}, GLOBAL_ALLOC),
                                     .scriptName = "Players.lua",
                                     .scriptSource = R"(
                 local f = require("foundation")
@@ -343,7 +344,7 @@ namespace
             )"});
         DocumentHistory history;
         history.Reset(scene);
-        std::string error;
+        String error;
         auto run = [&](DocumentImage const& image)
         {
             SceneData world;
@@ -466,7 +467,7 @@ namespace
         events.data.markers = {{"end", 1}, {"start", 0}, {"a", .25f}, {"b", .25f}};
         DocumentHistory history;
         history.Reset(scene);
-        std::string error;
+        String error;
         TimelinePlayers players;
         players.Sync(scene, true);
         auto& a = players.clocks.at(5);
@@ -489,8 +490,8 @@ namespace
         b.Seek(.25);
         evaluate(2.25);
         CHECK(a.time == .25 && b.time == 1 && !b.playing);
-        CHECK(a.events == std::vector<size_t>({1, 2, 3, 0, 1, 2, 3, 0, 1, 2}));
-        CHECK(b.events == std::vector<size_t>({3}));
+        CHECK(a.events == Vector<size_t>({1, 2, 3, 0, 1, 2, 3, 0, 1, 2}, GLOBAL_ALLOC));
+        CHECK(b.events == Vector<size_t>({3}, GLOBAL_ALLOC));
         evaluate(.01);
         CHECK(a.events.empty() && b.events.empty());
         a.Seek(.75);
@@ -592,7 +593,7 @@ namespace
         ScriptContext ctx{scene, 19, 0};
         ObjectPicker picker;
         ctx.objectPicker = &picker;
-        std::string error;
+        String error;
         CHECK_MSG(editor.Evaluate(R"(
             local s = ctx.object:mixer(true)
             assert(#s.bones==4 and s.bones[3].upper=="Upper")
@@ -663,7 +664,7 @@ namespace
         CHECK(near(pos(scene, 3), {1, 1, 0}) && pos(scene, 2).z > .7f);
         CHECK(near(float3(scene.nodes[5].world[0]), {-1, 0, 0}));
         CHECK(near(pos(scene, 4), pos(scene, 3) + (pos(scene, 3) - pos(scene, 2)) * .25f));
-        std::vector<GizmoLine> lines;
+        Vector<GizmoLine> lines(GLOBAL_ALLOC);
         CHECK_MSG(editor.BuildGizmos(ctx, lines, error), "{}", error);
         CHECK(lines.size() >= 13 && near(lines[3].b, pos(scene, 3)));
         ctx.selected = 9;
@@ -815,7 +816,7 @@ namespace
         ScriptContext ctx{scene, 1, 0};
         ObjectPicker picker;
         ctx.objectPicker = &picker;
-        std::string error;
+        String error;
         auto eval = [&](const char* src) { return editor.Evaluate(src, ctx, history, error); };
         CHECK_MSG(eval(R"(
             local m = ctx.object:mixer()
@@ -1004,7 +1005,7 @@ namespace
         TimelineView view;
         ImVec2 add, remove, lastClip, markers, fade;
         DraggedAsset payload{};
-        std::string error;
+        String error;
         auto frame = [&]
         {
             ImGui::NewFrame();
@@ -1489,7 +1490,7 @@ namespace
         auto reference = Fixture();
         DocumentHistory history;
         history.Reset(scene);
-        std::string error;
+        String error;
         auto sample = [&](float time, int solo = -1)
         {
             reference.Evaluate(time, solo);
@@ -1553,7 +1554,7 @@ namespace
         history.Reset(importedScene);
         importedScene.MigrateTimeline();
         importedScene.MigrateArmatures(true);
-        std::string error;
+        String error;
         for (auto& c : importedScene.components)
         {
             if (c.type == "Animator")
@@ -1724,7 +1725,7 @@ namespace
 void TestTimeline(const fs::path& packages, const char* model)
 {
     ScriptHost host;
-    std::string error;
+    String error;
     auto load = [&](PackageID id, const fs::path& entry)
     {
         auto bytes = entry.u8string();

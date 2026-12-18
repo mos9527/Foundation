@@ -2,9 +2,9 @@
 
 namespace Editor
 {
-    std::vector<int> HierarchySelection::Nodes() const
+    Vector<int> HierarchySelection::Nodes() const
     {
-        std::vector<int> result;
+        Vector<int> result(GLOBAL_ALLOC);
         for (auto [kind, i] : rows)
             if (kind == HierarchyRow::Node)
                 result.push_back(i);
@@ -38,7 +38,7 @@ namespace Editor
     // for framing but no geometry center to assign.
     static auto ObjectBounds(SceneData const& scene, HierarchySelection const& selection, bool world)
     {
-        std::vector<FSerializedBounds> boxes(scene.nodes.size(), FSerializedBounds::Empty());
+        Vector<FSerializedBounds> boxes(scene.nodes.size(), FSerializedBounds::Empty(), GLOBAL_ALLOC);
         bool all = world && selection.PrimaryNode() < 0;
         auto space = [&](int i) { return world ? scene.nodes[i].world : mat4(1); };
         for (auto const& instance : scene.instances)
@@ -76,7 +76,7 @@ namespace Editor
 
     bool HierarchySelection::SetOrigins(SceneData& scene, bool geometry) const
     {
-        std::vector<FSerializedBounds> boxes;
+        Vector<FSerializedBounds> boxes(GLOBAL_ALLOC);
         if (geometry)
             boxes = ObjectBounds(scene, *this, false);
         bool changed = false;

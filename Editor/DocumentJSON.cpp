@@ -2,7 +2,6 @@
 #include <fstream>
 #include <Core/Hash.hpp>
 #include <nlohmann/json.hpp>
-#include <unordered_map>
 #include <utility>
 #include "CameraSettings.hpp"
 #include "DocumentTransfer.hpp"
@@ -14,12 +13,13 @@ namespace Editor
     namespace
     {
         using Json = nlohmann::ordered_json;
+        using JsonString = Json::string_t;
         constexpr char const* sections[] = {"settings", "order",  "nodes",     "skins",     "materials",
                                             "textures", "meshes", "instances", "volumes",   "cameras",
                                             "lights",   "clips",  "tracks",    "components"};
         static_assert(std::size(sections) == size_t(Section::Count));
 
-        std::string Hex(std::vector<uint8_t> const& bytes);
+        String Hex(Span<const uint8_t> bytes);
         void Unhex(Json const& j, Writer& w);
 
         template <bool reading>
@@ -29,7 +29,7 @@ namespace Editor
             Json* current;
             int sourceIndex{};
             template <class T, size_t N>
-            void value(Json& j, std::array<T, N>& v)
+            void value(Json& j, Array<T, N>& v)
             {
                 if constexpr (reading)
                 {
@@ -48,7 +48,7 @@ namespace Editor
                 {
                     if constexpr (reading)
                     {
-                        auto& str = j.get_ref<std::string const&>();
+                        auto& str = j.get_ref<JsonString const&>();
                         if (str.find('\0') != str.npos)
                             throw std::runtime_error("NUL in scene string");
                         v.assign(str.data(), str.size());
@@ -60,7 +60,8 @@ namespace Editor
                 {
                     if constexpr (reading)
                     {
-                        auto it = std::ranges::find(scriptFieldTypes, j.get<std::string>());
+                        auto const& str = j.get_ref<JsonString const&>();
+                        auto it = std::ranges::find(scriptFieldTypes, StringView(str.data(), str.size()));
                         if (it == std::end(scriptFieldTypes))
                             throw std::runtime_error("unknown component field type");
                         v = ScriptFieldType(it - scriptFieldTypes);
@@ -73,7 +74,8 @@ namespace Editor
                     constexpr const char* names[] = {"raster", "ppt", "rtpt"};
                     if constexpr (reading)
                     {
-                        auto it = std::ranges::find(names, j.get<std::string>());
+                        auto const& str = j.get_ref<JsonString const&>();
+                        auto it = std::ranges::find(names, StringView(str.data(), str.size()));
                         if (it == std::end(names))
                             throw std::runtime_error("expected renderer raster, ppt or rtpt");
                         v = Pipeline(it - names);
@@ -126,7 +128,7 @@ namespace Editor
                 value(*current, v);
             }
             // Keep embedded binary data compact, like mesh and image resources.
-            void array(std::vector<uint8_t>& bytes)
+            void array(Vector<uint8_t>& bytes)
             {
                 if constexpr (reading)
                 {
@@ -135,7 +137,7 @@ namespace Editor
                     Unhex(*current, w);
                 }
                 else
-                    *current = Hex(bytes);
+                    *current = Hex(bytes).c_str();
             }
             template <class T>
             void array(T& v)
@@ -174,7 +176,7 @@ namespace Editor
             void group(StringView key, F fn)
             {
                 auto* parent = current;
-                std::string name(key);
+                JsonString name(key);
                 if constexpr (reading)
                     if (!parent->contains(name))
                         return;
@@ -384,10 +386,10 @@ namespace Editor
                 v.grading.channelMixer[i] = glm::clamp(v.grading.channelMixer[i], -2.f, 2.f);
         }
 
-        std::string Hex(std::vector<uint8_t> const& bytes)
+        String Hex(Span<const uint8_t> bytes)
         {
             constexpr char digits[] = "0123456789abcdef";
-            std::string s(bytes.size() * 2, '0');
+            String s(bytes.size() * 2, '0');
             for (size_t i = 0; i < bytes.size(); ++i)
             {
                 s[2 * i] = digits[bytes[i] >> 4];
@@ -397,7 +399,7 @@ namespace Editor
         }
         void Unhex(Json const& j, Writer& w)
         {
-            auto const& s = j.get_ref<std::string const&>();
+            auto const& s = j.get_ref<JsonString const&>();
             if (s.size() % 2)
                 throw std::runtime_error("incomplete resource payload");
             auto digit = [](char c)
@@ -490,7 +492,7 @@ namespace Editor
         view.ubo.ptPrimaryLightVisibility = view.config.ptPrimaryLightVisibility;
     }
 
-    std::shared_ptr<ProjectLibrary> OpenBatchProject(char const* path, String& error)
+    SharedPtr<ProjectLibrary> OpenBatchProject(char const* path, String& error)
     {
         // Batch import needs only the source directory; a scene may reference assets being repaired.
         try
@@ -507,8 +509,12 @@ namespace Editor
                                    });
             if (doc.at("format") != "Foundation Scene" || doc.at("version") != 1)
                 throw std::runtime_error("unsupported Foundation Scene JSON format");
-            auto value = doc.value("assetFolder", std::string{});
-            String folder{value.data(), value.size()};
+            String folder;
+            if (doc.contains("assetFolder"))
+            {
+                auto const& value = doc.at("assetFolder").get_ref<JsonString const&>();
+                folder.assign(value.data(), value.size());
+            }
             if (folder.empty() || folder.find('\0') != String::npos)
                 throw std::runtime_error("project requires an assetFolder");
             return ProjectLibrary::Open(path, folder, false, error);
@@ -529,7 +535,7 @@ namespace Editor
                 throw std::runtime_error("invalid scene snapshot");
             if (folder.empty() && !scene.BakeTimelineSlots(error)) return false;
             // Linked project clips store the binding and channel IDs. Portable documents embed their keys.
-            auto empty = std::make_shared<ChannelKeys>();
+            auto empty = ConstructShared<ChannelKeys>(GLOBAL_ALLOC);
             for (auto& clip : scene.clips)
             {
                 if (clip.assetID.empty()) continue;
@@ -642,10 +648,10 @@ namespace Editor
             }
             if (!folder.empty())
                 doc["assetFolder"] = folder.c_str();
-            std::vector<bool> active(scene.nodes.size());
+            Vector<bool> active(scene.nodes.size(), false, GLOBAL_ALLOC);
             for (int i : scene.order)
                 active.at(i) = true;
-            std::unordered_map<void const*, size_t> meshIDs, imageIDs;
+            HashMap<void const*, size_t> meshIDs(GLOBAL_ALLOC), imageIDs(GLOBAL_ALLOC);
             auto resource = [&](Json& row, auto const& ptr, auto& ids, char const* key, auto encode)
             {
                 if (!ptr)
@@ -689,10 +695,10 @@ namespace Editor
                                  if (!folder.empty() && !m.assetID.empty())
                                      return {{"asset", m.assetID.c_str()}, {"part", m.part.c_str()}};
                                  auto& mesh = *record.mesh;
-                                 std::vector<uint8_t> bytes;
+                                 Vector<uint8_t> bytes(GLOBAL_ALLOC);
                                  Writer w{bytes};
                                  WriteMeshData(w, mesh);
-                                 return {{"data", Hex(bytes)}};
+                                 return {{"data", Hex(bytes).c_str()}};
                              });
                     resource(row, record.image, imageIDs, "imageResources",
                              [&]() -> Json
@@ -710,11 +716,11 @@ namespace Editor
                                          j["part"] = src.part.c_str();
                                      return j;
                                  }
-                                 std::vector<uint8_t> bytes;
+                                 Vector<uint8_t> bytes(GLOBAL_ALLOC);
                                  Writer w{bytes};
                                  w(t.magic, t.header, t.header10);
                                  w.array(t.bytes);
-                                 return {{"data", Hex(bytes)}};
+                                 return {{"data", Hex(bytes).c_str()}};
                              });
                     // ordered_json may relocate root members when a resource table is first inserted.
                     doc[sections[k]].push_back(std::move(row));
@@ -754,8 +760,8 @@ namespace Editor
         }
     }
 
-    bool DecodeJSONDocument(Span<const uint8_t> input, std::vector<uint8_t>& bytes, String& error,
-                            std::vector<ProbeReference>& probeFiles, LightmapReference& lightmapRef,
+    bool DecodeJSONDocument(Span<const uint8_t> input, Vector<uint8_t>& bytes, String& error,
+                            Vector<ProbeReference>& probeFiles, LightmapReference& lightmapRef,
                             RenderSettings& renderSettings)
     {
         try
@@ -763,7 +769,12 @@ namespace Editor
             Json doc = Json::parse(input.begin(), input.end());
             if (doc.at("format") != "Foundation Scene" || doc.at("version") != 1)
                 throw std::runtime_error("unsupported Foundation Scene JSON format");
-            String folder = doc.value("assetFolder", std::string{}).c_str();
+            String folder;
+            if (doc.contains("assetFolder"))
+            {
+                auto const& raw = doc.at("assetFolder").get_ref<JsonString const&>();
+                folder.assign(raw.data(), raw.size());
+            }
             if (doc.contains("render"))
             {
                 auto& render = doc.at("render");
@@ -860,11 +871,12 @@ namespace Editor
                     a.UpdateGrid();
                     if (!item.contains("file"))
                         continue;
-                    auto name = item.at("file").get<std::string>();
+                    auto const& rawName = item.at("file").get_ref<JsonString const&>();
+                    StringView name(rawName.data(), rawName.size());
                     if (name.size() != 28 || !name.starts_with("probes-") || !name.ends_with(".fapv") ||
-                        name.substr(7, 16).find_first_not_of("0123456789abcdef") != std::string::npos)
+                        name.substr(7, 16).find_first_not_of("0123456789abcdef") != StringView::npos)
                         throw std::runtime_error("invalid diffuse probe reference");
-                    ref.file = name.c_str();
+                    ref.file.assign(name.data(), name.size());
                 }
             }
             if (doc.contains("lightmap"))
@@ -895,11 +907,12 @@ namespace Editor
                     throw std::runtime_error("invalid lightmap settings");
                 if (item.contains("file"))
                 {
-                    auto name = item.at("file").get<std::string>();
+                    auto const& rawName = item.at("file").get_ref<JsonString const&>();
+                    StringView name(rawName.data(), rawName.size());
                     if (name.size() != 29 || !name.starts_with("lightmap-") || !name.ends_with(".flm") ||
-                        name.substr(9, 16).find_first_not_of("0123456789abcdef") != std::string::npos)
+                        name.substr(9, 16).find_first_not_of("0123456789abcdef") != StringView::npos)
                         throw std::runtime_error("invalid lightmap reference");
-                    lightmapRef.file = name.c_str();
+                    lightmapRef.file.assign(name.data(), name.size());
                 }
             }
             Writer w{bytes};
@@ -910,7 +923,7 @@ namespace Editor
                 w(folder);
             auto indices = [&](const char* name)
             {
-                std::unordered_map<uint64_t, size_t> result;
+                HashMap<uint64_t, size_t> result(GLOBAL_ALLOC);
                 if (doc.contains(name))
                     for (auto const& row : doc.at(name))
                         result.emplace(row.at("id").get<uint64_t>(), result.size());
@@ -952,7 +965,7 @@ namespace Editor
                     auto scratch = Scratch(section);
                     Archive<true> reader{&row};
                     Transfer(reader, section, scratch, 0);
-                    std::vector<uint8_t> data;
+                    Vector<uint8_t> data(GLOBAL_ALLOC);
                     Writer values{data};
                     Transfer(values, section, scratch, 0, row.value("frozen", false));
                     uint64_t id = 0;
@@ -984,11 +997,15 @@ namespace Editor
                     {
                         if (folder.empty())
                             throw std::runtime_error("asset reference needs assetFolder");
-                        w(String(r.at("asset").get_ref<std::string const&>().c_str()));
+                        auto const& asset = r.at("asset").get_ref<JsonString const&>();
+                        w(String(asset.data(), asset.size()));
                         if (!mesh)
                             w(r.value("srgb", false));
                         if (mesh || r.contains("part"))
-                            w(String(r.at("part").get_ref<std::string const&>().c_str()));
+                        {
+                            auto const& part = r.at("part").get_ref<JsonString const&>();
+                            w(String(part.data(), part.size()));
+                        }
                     }
                     else
                         Unhex(r.at("data"), w);

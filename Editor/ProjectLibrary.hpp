@@ -2,7 +2,6 @@
 #include <Core/UUID.hpp>
 #include <Resource/Precompute.hpp>
 #include <filesystem>
-#include <map>
 #include <mutex>
 #include "CookedGeometry.hpp"
 #include "ModelCatalog.hpp"
@@ -27,27 +26,27 @@ namespace Editor
         String id, path; // Stable sidecar ID and UTF-8 path relative to the source folder.
         AssetType type{};
         bool mipmaps{};
-        std::map<String, String> dependencies; // Original external URI to stable project asset ID.
-        std::shared_ptr<const ModelCatalog> catalog;
+        Map<String, String> dependencies{GLOBAL_ALLOC}; // Original external URI to stable project asset ID.
+        SharedPtr<const ModelCatalog> catalog;
     };
 
-    std::shared_ptr<ProjectLibrary> OpenBatchProject(char const* path, String& error);
+    SharedPtr<ProjectLibrary> OpenBatchProject(char const* path, String& error);
 
     // A folder selects its only document, or creates a project when it has none.
     enum class ProjectChoice { Ready, ChooseDocument, Failed };
     ProjectChoice ResolveProject(char const* input, String& document, String& error);
-    bool LoadEditorProject(char const* path, SceneData& scene, String& error, std::shared_ptr<ProjectLibrary>& library,
+    bool LoadEditorProject(char const* path, SceneData& scene, String& error, SharedPtr<ProjectLibrary>& library,
                            JobSystem* workers, std::atomic_bool const& cancel);
 
     class ProjectLibrary : public std::enable_shared_from_this<ProjectLibrary>
     {
     public:
-        static std::shared_ptr<ProjectLibrary> Open(char const* document, String const& folder, bool create,
-                                                    String& error);
+        static SharedPtr<ProjectLibrary> Open(char const* document, String const& folder, bool create,
+                                              String& error);
         bool InstallScript(String const& name, String const& source, ProjectAsset& asset, String& error,
                            bool preserveSource = false);
         bool ImportEmbeddedAssets(SceneData& scene, String& error);
-        bool ReadModules(std::vector<ScriptModule>& modules, String& error) const;
+        bool ReadModules(Vector<ScriptModule>& modules, String& error) const;
         bool ReadScript(String const& id, String& name, String& source, String& error) const;
         bool ReadAudio(String const& id, String& name, AssetBytes& bytes, String& error) const;
         bool ValidateAudio(String const& id, String& error) const;
@@ -56,10 +55,10 @@ namespace Editor
         bool Scan(String& error);
         bool Import(char const* source, ProjectAsset& asset, String& error);
         bool SetMipmaps(ProjectAsset asset, bool value, String& error);
-        using Listing = std::shared_ptr<const std::vector<ProjectAsset>>;
+        using Listing = SharedPtr<const Vector<ProjectAsset>>;
         Listing Entries() const;
-        std::optional<ProjectAsset> Find(String const& id) const;
-        std::optional<ProjectAsset> At(std::filesystem::path const& path) const;
+        Optional<ProjectAsset> Find(String const& id) const;
+        Optional<ProjectAsset> At(std::filesystem::path const& path) const;
         String Source(ProjectAsset const& asset) const;
         String Status(String const& id) const;
         void SetStatus(String const& id, String status);
@@ -97,9 +96,9 @@ namespace Editor
         FUUID FileDigest(std::filesystem::path const& file, bool force, AssetBytes* generation = nullptr);
         std::filesystem::path sources, products;
         mutable std::mutex mutex;
-        std::map<String, ProjectAsset> byID;
+        Map<String, ProjectAsset> byID{GLOBAL_ALLOC};
         Listing listing;
-        std::map<String, String> byPath, statuses;
-        std::map<String, std::vector<String>> pending;
+        Map<String, String> byPath{GLOBAL_ALLOC}, statuses{GLOBAL_ALLOC};
+        Map<String, Vector<String>> pending{GLOBAL_ALLOC};
     };
 } // namespace Editor

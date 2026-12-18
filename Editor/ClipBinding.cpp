@@ -1,5 +1,3 @@
-#include <map>
-#include <set>
 #include "ProjectLibrary.hpp"
 
 namespace Editor
@@ -10,15 +8,15 @@ namespace Editor
         // Compare actual bytes so two revisions of the same take can coexist during edits.
         auto bytes = [](auto const& values)
         {
-            return std::string_view(reinterpret_cast<char const*>(values.data()),
-                                    values.size() * sizeof(values.front()));
+            return StringView(reinterpret_cast<char const*>(values.data()),
+                              values.size() * sizeof(values.front()));
         };
-        std::map<std::pair<std::string_view, std::string_view>, SharedPtr<const ChannelKeys>> pool;
+        Map<Pair<StringView, StringView>, SharedPtr<const ChannelKeys>> pool(GLOBAL_ALLOC);
         for (auto& clip : clips)
             for (auto& ch : clip.channels)
                 if (ch.keys && !ch.keys->times.empty() && !ch.keys->values.empty())
                 {
-                    auto key = std::pair{bytes(ch.keys->times), bytes(ch.keys->values)};
+                    auto key = Pair{bytes(ch.keys->times), bytes(ch.keys->values)};
                     ch.keys = pool.try_emplace(key, ch.keys).first->second;
                 }
     }
@@ -26,10 +24,10 @@ namespace Editor
     namespace
     {
         // Match one segment at a time. Slashes in node names are ordinary characters.
-        using Children = std::map<std::pair<int, String>, int>;
+        using Children = Map<Pair<int, String>, int>;
         void Index(Children& children, int parent, String const& key, int node)
         {
-            auto [it, inserted] = children.emplace(std::pair{parent, key}, node);
+            auto [it, inserted] = children.emplace(Pair{parent, key}, node);
             if (!inserted)
                 it->second = -2;
         }
@@ -52,8 +50,8 @@ namespace Editor
             }
             auto const& root = scene.nodes[*anchor];
             const bool placement = root.instanceRoot == binding.targetRoot;
-            Children names, provenance, sourceNames;
-            std::vector<bool> included(scene.nodes.size());
+            Children names(GLOBAL_ALLOC), provenance(GLOBAL_ALLOC), sourceNames(GLOBAL_ALLOC);
+            Vector<bool> included(scene.nodes.size(), false, GLOBAL_ALLOC);
             for (int i : scene.order)
             {
                 auto const& node = scene.nodes[i];
@@ -74,12 +72,12 @@ namespace Editor
                 Index(sourceNames, node.parent, node.sourceName, i);
             }
             // The previously resolved node and property identify a channel across sampler reordering.
-            std::map<std::pair<int, ChannelPath>, uint64_t> previous;
+            Map<Pair<int, ChannelPath>, uint64_t> previous(GLOBAL_ALLOC);
             for (auto const& ch : binding.channels)
-                previous.emplace(std::pair{ch.node, ch.path}, ch.documentID);
+                previous.emplace(Pair{ch.node, ch.path}, ch.documentID);
             Vector<Channel> channels{GLOBAL_ALLOC};
-            std::set<std::pair<int, ChannelPath>> mapped;
-            std::vector<int> path;
+            Set<Pair<int, ChannelPath>> mapped(GLOBAL_ALLOC);
+            Vector<int> path(GLOBAL_ALLOC);
             for (auto const& ch : take->channels)
             {
                 path.clear();
@@ -118,7 +116,7 @@ namespace Editor
                 }
                 if (parent < 0)
                     continue;
-                auto key = std::pair{parent, ch.path};
+                auto key = Pair{parent, ch.path};
                 if (!mapped.insert(key).second)
                 {
                     error = Format("Multiple channels target the same property on '{}'.", scene.nodes[parent].name);

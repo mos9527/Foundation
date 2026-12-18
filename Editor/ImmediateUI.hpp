@@ -1,7 +1,7 @@
 #pragma once
+#include <Core/Container.hpp>
 #include <cstdint>
 #include <lua.hpp>
-#include <unordered_set>
 
 namespace Editor
 {
@@ -16,11 +16,11 @@ namespace Editor
         unsigned field{};
         int frame{-1}, cancelFrame{-1};
         bool restricted{}, rejected{};
-        std::unordered_set<uint64_t> candidates;
+        Foundation::Core::HashSet<uint64_t> candidates{GLOBAL_ALLOC};
         char search[128]{};
 
         uint64_t Draw(const ScriptContext& ctx, const char* label, uint64_t current, const char* none, float width = 0,
-                      const std::unordered_set<uint64_t>* choices = nullptr);
+                      const Foundation::Core::HashSet<uint64_t>* choices = nullptr);
 
         bool Active() const { return ticket && !result; }
         bool Allows(uint64_t id) const { return id && (!restricted || candidates.contains(id)); }
@@ -55,7 +55,7 @@ namespace Editor
         const ScriptContext* context{};
         uint64_t serial{}, epoch{}, canvas{}, generation{};
         unsigned activeID{}, focusedID{};
-        std::unordered_set<uint64_t> choices;
+        Foundation::Core::HashSet<uint64_t> choices{GLOBAL_ALLOC};
         uint64_t pickerTicket{};
         int button{};
         float scale{}, x{}, y{}, width{}, height{};

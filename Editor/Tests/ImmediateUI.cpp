@@ -173,7 +173,7 @@ static void TestGameGizmos()
     DocumentHistory history;
     history.Reset(source);
     PlaySession session(world);
-    std::string error;
+    String error;
     CHECK_MSG(session.Start(history.Current(), {}, error), "{}", error);
     GameGizmoFrame frame;
     frame.projection = infinitePerspectiveRHReverseZ(1.f, 16.f / 9, .1f);
@@ -221,8 +221,8 @@ void TestImmediateUI(const char* test, const char* example)
     history.Reset(scene);
     ScriptContext ctx{scene, 1, 0, TimelineTransport{0, 4, 0, false}};
     ctx.iconAtlas = 42;
-    std::string error;
-    std::unique_ptr<ScriptPackage> scripts;
+    String error;
+    UniquePtr<ScriptPackage> scripts;
     auto load = [&](const char* path)
     {
         CHECK_MSG(ScriptPackage::Load(scripts, path, error), "{}", error);
@@ -231,7 +231,7 @@ void TestImmediateUI(const char* test, const char* example)
     DraggedAsset payload{};
     auto frame = [&](const char* phase, bool success = true)
     {
-        CHECK_MSG(scripts->Evaluate(std::string("phase = '") + phase + "'", ctx, history, error), "{}", error);
+        CHECK_MSG(scripts->Evaluate(Format("phase = '{}'", phase), ctx, history, error), "{}", error);
         ImGui::NewFrame();
         if (payload.document)
         {

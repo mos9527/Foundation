@@ -89,7 +89,7 @@ namespace Editor
     void Workspace::DrawAnimationMount(PanelMount mount)
     {
         auto* package = scripts.Find(PackageID::Timeline);
-        auto panels = package ? package->Panels() : std::span<ScriptPanel>{};
+        auto panels = package ? package->Panels() : Span<ScriptPanel>{};
         auto it = std::ranges::find(panels, mount, &ScriptPanel::mount);
         if (it == panels.end() || it->faulted || package->TimelineFaulted())
         {
@@ -120,7 +120,7 @@ namespace Editor
                                      .status = !live || !live->contributing ? "Stopped"
                                          : live->playing                    ? "Playing"
                                                                             : "Paused"};
-        std::string diagnostic;
+        String diagnostic;
         ImGui::PushID(it->id.c_str());
         bool ok = package->DrawImmediate(size_t(it - panels.begin()), ctx, history, diagnostic);
         ImGui::PopID();

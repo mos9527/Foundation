@@ -130,7 +130,7 @@ namespace Editor
             }
             else
             {
-                std::shared_ptr<ProjectLibrary> opened;
+                SharedPtr<ProjectLibrary> opened;
                 if (!LoadProjectDocument(path.c_str(), data, error, opened, workers, cancelled)) return;
                 if (opened && !opened->ReadModules(data.modules, error)) return;
                 for (auto& c : data.components)
@@ -188,7 +188,7 @@ namespace Editor
             textures.push_back({std::move(name), &image, SerializedFromTexture(image)});
         };
         uploadImages.resize(data.textures.size());
-        std::vector<String> textureErrors(data.textures.size());
+        Vector<String> textureErrors(data.textures.size(), GLOBAL_ALLOC);
         Asset::ForEachImportItem(workers, "Prepare material textures", data.textures.size(), &cancelled, [&](size_t i)
         {
             auto& src = data.textures[i];
@@ -237,7 +237,7 @@ namespace Editor
         bool firstClip = !placement && data.AuditionOnOpen();
         data.Evaluate(firstClip ? data.clips.front().start : 0.f, firstClip ? 0 : -1);
         geometry.resize(data.meshes.size());
-        std::vector<String> failures(geometry.size());
+        Vector<String> failures(geometry.size(), GLOBAL_ALLOC);
         Asset::ForEachImportItem(workers, "Prepare scene geometry", geometry.size(), &cancelled, [&](size_t i)
         {
             auto& src = data.meshes[i];
@@ -284,7 +284,7 @@ namespace Editor
             {
                 LOG(Editor, LogInfo, "Preparing curve geometry {} '{}' ({} leaves)", i, name,
                     source.curve->leaves.size());
-                auto upload = std::make_shared<CookedGeometry>();
+                auto upload = ConstructShared<CookedGeometry>(GLOBAL_ALLOC);
                 if (!Asset::PackCurve(*source.curve, upload->curve, upload->bytes))
                     failures[i] = "Could not pack curve geometry.";
                 dst.upload = std::move(upload);
@@ -297,7 +297,7 @@ namespace Editor
             else if (meshShaders)
             {
                 auto packed = Asset::PackMesh(source);
-                auto upload = std::make_shared<CookedGeometry>();
+                auto upload = ConstructShared<CookedGeometry>(GLOBAL_ALLOC);
                 upload->mesh = std::move(packed.first);
                 upload->bytes = std::move(packed.second);
                 dst.upload = std::move(upload);
@@ -360,7 +360,7 @@ namespace Editor
         return Format("lightmap mesh {}", i - geometry.size());
     }
 
-    std::tuple<uint32_t, uint32_t, uint32_t> AssetLoad::DescriptorCounts(Scene& scene) const
+    Tuple<uint32_t, uint32_t, uint32_t> AssetLoad::DescriptorCounts(Scene& scene) const
     {
         auto& gpu = *scene.gpu;
         auto streaming = gpu.GetTextureStreamingStats();
@@ -947,7 +947,7 @@ namespace Editor
                     data.volumes[i].texture = load.textures[textureCount + i].handle;
                 if (restore)
                 {
-                    std::unordered_set<uint32_t> geometry, two, three;
+                    HashSet<uint32_t> geometry(GLOBAL_ALLOC), two(GLOBAL_ALLOC), three(GLOBAL_ALLOC);
                     for (auto& mesh : data.meshes)
                         geometry.insert(mesh.geometry.index);
                     for (size_t i = 0; i < textureCount; ++i)

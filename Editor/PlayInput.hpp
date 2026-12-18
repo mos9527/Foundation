@@ -7,12 +7,12 @@ namespace Editor
     // Resolve names once, keeping device and ImGui state outside the fixed-tick simulation.
     struct PlayInput
     {
-        std::vector<ImGuiKey> buttons;
+        Vector<ImGuiKey> buttons{GLOBAL_ALLOC};
         ImGuiKey negative{}, positive{}, low{}, high{};
 
         bool Resolve(PlaySession::Action const& action, String& error)
         {
-            auto resolve = [&](std::string const& name, ImGuiKey& result)
+            auto resolve = [&](String const& name, ImGuiKey& result)
             {
                 if (name.empty())
                     return true;

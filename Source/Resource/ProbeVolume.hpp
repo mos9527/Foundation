@@ -17,7 +17,6 @@
 #pragma once
 #include <Core/AssetArray.hpp>
 #include <Math/Math.hpp>
-#include <array>
 
 using namespace Foundation::Core;
 using namespace Foundation::Math;
@@ -38,7 +37,7 @@ struct FProbeGrid
     mat3 axes{1};
     [[nodiscard]] bool ValidAxes() const;
     [[nodiscard]] float3 FaceDistances() const; // Perpendicular metres per unit along each axis.
-    [[nodiscard]] std::array<float3, 8> Corners() const;
+    [[nodiscard]] Array<float3, 8> Corners() const;
     void ForEachEdge(auto&& edge) const
     {
         auto corners = Corners();
@@ -59,7 +58,7 @@ struct FProbeBrick
     uint32_t index[64]{};
 };
 // One corner mask per octant. Both octants and bits use x + 2*y + 4*z.
-using FProbeCellVisibility = std::array<uint8_t, 8>;
+using FProbeCellVisibility = Array<uint8_t, 8>;
 struct FProbeTransfer
 {
     uint16_t sky[9]{}; // Scalar L2 visibility, before cosine convolution.

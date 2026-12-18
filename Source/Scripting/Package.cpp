@@ -8,7 +8,7 @@ namespace Foundation::Scripting
     namespace fs = std::filesystem;
     namespace
     {
-        std::string UTF8(const fs::path& path)
+        Core::String UTF8(const fs::path& path)
         {
             auto bytes = path.generic_u8string();
             return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
@@ -27,7 +27,7 @@ namespace Foundation::Scripting
             lua_close(state);
     }
 
-    bool Package::Call(int arguments, std::string& error, int results)
+    bool Package::Call(int arguments, Core::String& error, int results)
     {
         int base = lua_gettop(state) - arguments;
         lua_pushcfunction(state, Traceback);
@@ -58,7 +58,7 @@ namespace Foundation::Scripting
         return false;
     }
 
-    bool Package::ReadModule(std::string_view name)
+    bool Package::ReadModule(Core::StringView name)
     {
         // Dot-separated identifiers resolve under the entry file's directory on every platform.
         bool afterDot = true;
@@ -79,14 +79,14 @@ namespace Foundation::Scripting
             readError = "Empty package module name";
             return false;
         }
-        std::string relative(name);
+        Core::String relative(name);
         std::replace(relative.begin(), relative.end(), '.', '/');
         std::error_code ec;
-        auto file = fs::canonical(root / (relative + ".lua"), ec);
+        auto file = fs::canonical(root / (relative + ".lua").c_str(), ec);
         auto within = file.lexically_relative(root);
         if (ec || within.empty() || *within.begin() == ".." || !fs::is_regular_file(file, ec))
         {
-            readError = "No package module '" + std::string(name) + "' in " + UTF8(root);
+            readError = Core::Format("No package module '{}' in {}", name, UTF8(root));
             return false;
         }
         return Read(file);
@@ -139,7 +139,7 @@ namespace Foundation::Scripting
         return 0;
     }
 
-    bool Package::Open(const char* entry, lua_CFunction install, void* host, std::string& error)
+    bool Package::Open(const char* entry, lua_CFunction install, void* host, Core::String& error)
     {
         if (state)
         {
@@ -153,7 +153,7 @@ namespace Foundation::Scripting
             path = fs::canonical(fs::u8path(entry), ec);
             if (ec || !fs::is_regular_file(path, ec))
             {
-                error = std::string("Could not open Lua package entry ") + entry;
+                error = Core::Format("Could not open Lua package entry {}", entry);
                 return false;
             }
             root = path.parent_path();

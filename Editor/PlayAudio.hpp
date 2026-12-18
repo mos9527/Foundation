@@ -1,6 +1,5 @@
 #pragma once
 #include <atomic>
-#include <map>
 #include "Wave.hpp"
 
 namespace Editor
@@ -9,23 +8,23 @@ namespace Editor
     {
         struct Voice
         {
-            std::shared_ptr<const Wave> clip;
+            SharedPtr<const Wave> clip;
             int cursor{}; // Only touched by the SDL stream callback.
             std::atomic_bool loop{}, finished{};
-            std::unique_ptr<SDL_AudioStream, decltype(&SDL_DestroyAudioStream)> stream{nullptr, SDL_DestroyAudioStream};
+            UniquePtr<SDL_AudioStream, decltype(&SDL_DestroyAudioStream)> stream{nullptr, SDL_DestroyAudioStream};
             static void SDLCALL Fill(void* user, SDL_AudioStream* stream, int additional, int total);
             bool Done() const { return finished && SDL_GetAudioStreamAvailable(stream.get()) <= 0; }
         };
         struct Player
         {
-            std::shared_ptr<const Wave> clip;
+            SharedPtr<const Wave> clip;
             float volume{1}, pitch{1};
             bool loop{}, paused{};
-            std::unique_ptr<Voice> primary;
+            UniquePtr<Voice> primary;
         };
-        std::map<uint64_t, Player> players;
-        std::vector<std::unique_ptr<Voice>> shots;
-        std::map<String, std::shared_ptr<Wave>> clips;
+        Map<uint64_t, Player> players{GLOBAL_ALLOC};
+        Vector<UniquePtr<Voice>> shots{GLOBAL_ALLOC};
+        Map<String, SharedPtr<Wave>> clips{GLOBAL_ALLOC};
         SDL_AudioDeviceID device{};
         bool initialized{}, attempted{}, suspended{};
         void Open();

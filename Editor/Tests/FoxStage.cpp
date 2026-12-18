@@ -5,11 +5,11 @@
 using namespace Editor;
 namespace fs = std::filesystem;
 
-static std::string PlayTrail(DocumentImage const& scene, fs::path const& packages, ProjectLibrary* library)
+static String PlayTrail(DocumentImage const& scene, fs::path const& packages, ProjectLibrary* library)
 {
     SceneData world;
     PlaySession game(world);
-    std::string error;
+    String error;
     CHECK_MSG(game.Start(scene, {}, error, packages, library), "{}", error);
     CHECK(world.volumes.size() == 1 && world.volumes.front().density);
     auto const& mist = world.volumes.front();
@@ -34,14 +34,14 @@ static std::string PlayTrail(DocumentImage const& scene, fs::path const& package
     hold("W");
     hold("E");
     tick(24);
-    CHECK(game.status.find("Walk") != std::string::npos && camera().z > start.z && aim.sampled && aim.weight > .5f);
+    CHECK(game.status.find("Walk") != String::npos && camera().z > start.z && aim.sampled && aim.weight > .5f);
     hold("R");
     tick(15);
-    CHECK(game.status.find("Run") != std::string::npos);
+    CHECK(game.status.find("Run") != String::npos);
     game.ClearInput();
     auto stopped = camera();
     tick(20);
-    CHECK(camera() == stopped && aim.weight == 0 && game.status.find("Survey") != std::string::npos);
+    CHECK(camera() == stopped && aim.weight == 0 && game.status.find("Survey") != String::npos);
 
     for (int i = 0; i < 3; ++i)
     {
@@ -58,9 +58,9 @@ static std::string PlayTrail(DocumentImage const& scene, fs::path const& package
             tick(1);
         hold("E");
         tick(1);
-        CHECK(game.status.find("Miss") != std::string::npos);
+        CHECK(game.status.find("Miss") != String::npos);
         tick(60);
-        CHECK(camera() == atRing && game.status.starts_with(std::to_string(i) + "/3"));
+        CHECK(camera() == atRing && game.status.starts_with(Format("{}/3", i)));
         game.ClearInput();
         for (int t = 0; t < 90 && offset() > .05f; ++t)
             tick(1);
@@ -68,21 +68,21 @@ static std::string PlayTrail(DocumentImage const& scene, fs::path const& package
         tick(1);
         game.ClearInput();
         tick(40);
-        CHECK(game.status.starts_with(std::to_string(i + 1) + "/3"));
+        CHECK(game.status.starts_with(Format("{}/3", i + 1)));
     }
     auto result = game.status;
-    CHECK(result.find("Best") != std::string::npos);
+    CHECK(result.find("Best") != String::npos);
     hold("Space");
     tick(1);
     CHECK(camera() == start && game.status.starts_with("0/3") && aim.weight == 0);
     return result;
 }
 
-static std::string PlayHollow(DocumentImage const& scene, fs::path const& packages, ProjectLibrary* library)
+static String PlayHollow(DocumentImage const& scene, fs::path const& packages, ProjectLibrary* library)
 {
     SceneData world;
     PlaySession game(world);
-    std::string error;
+    String error;
     CHECK_MSG(game.Start(scene, {}, error, packages, library), "{}", error);
     auto tick = [&](int count)
     {
@@ -140,7 +140,7 @@ static std::string PlayHollow(DocumentImage const& scene, fs::path const& packag
         auto distance = [&] { return std::hypot(fox().x - pad.x, fox().z - pad.z); };
         for (int i = 0; i < 300 && distance() > 1.34f; ++i)
             tick(1);
-        CHECK(distance() <= 1.34f && game.status.starts_with(std::to_string(count) + "/3"));
+        CHECK(distance() <= 1.34f && game.status.starts_with(Format("{}/3", count)));
         hold("Space");
         tick(23);
         CHECK_MSG(fox().y > 1 && distance() < .8f, "{}: height {}, distance {}", name, fox().y, distance());
@@ -156,11 +156,11 @@ static std::string PlayHollow(DocumentImage const& scene, fs::path const& packag
             game.ClearInput();
         }
         ++count;
-        CHECK_MSG(game.status.starts_with(std::to_string(count) + "/3"), "{}", game.status);
+        CHECK_MSG(game.status.starts_with(Format("{}/3", count)), "{}", game.status);
     }
     auto result = game.status;
     tick(60);
-    CHECK(game.status == result && result.find("Best") != std::string::npos);
+    CHECK(game.status == result && result.find("Best") != String::npos);
     hold("R");
     tick(1);
     CHECK(game.status.starts_with("0/3") && length(fox() - spawn) < .001f);
@@ -177,7 +177,7 @@ static void CheckProject(fs::path const& source, fs::path const& packages, fs::p
     auto doc = ProjectLibrary::Text(root / filename);
     auto cooked = ProjectLibrary::Text(root / "FoxStage.fscn");
     String error;
-    std::shared_ptr<ProjectLibrary> library;
+    SharedPtr<ProjectLibrary> library;
     SceneData scene, packed;
     DocumentHistory history;
     CHECK_MSG(LoadProjectDocument(doc.c_str(), scene, error, library, nullptr, std::atomic_bool{}), "{}", error);

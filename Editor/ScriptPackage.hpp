@@ -1,7 +1,6 @@
 #pragma once
 #include <Scripting/Package.hpp>
 #include <algorithm>
-#include <map>
 #include "TimelineEvaluator.hpp"
 #include "Document.hpp"
 #include "ScriptScene.hpp"
@@ -12,7 +11,7 @@ namespace Editor
 {
     struct ScriptAction
     {
-        std::string id, title;
+        String id, title;
         int callback{};
     };
     struct ScriptPanel : ScriptAction
@@ -24,7 +23,7 @@ namespace Editor
     };
     struct ScriptCommand : ScriptAction
     {
-        std::string addMenuLabel;
+        String addMenuLabel;
     };
     struct ScriptGizmo : ScriptAction
     {
@@ -32,7 +31,7 @@ namespace Editor
     };
     struct ScriptInspector : ScriptAction
     {
-        std::string tag;
+        String tag;
         bool faulted{};
     };
     struct ScriptLightRef
@@ -44,7 +43,7 @@ namespace Editor
     struct ScriptLightGroup
     {
         enum Property { IntensityScale, Type, Size } property;
-        std::vector<ScriptLightRef> targets;
+        Vector<ScriptLightRef> targets{GLOBAL_ALLOC};
         struct Value
         {
             float first{};
@@ -55,7 +54,7 @@ namespace Editor
     };
     struct PanelItem
     {
-        std::string text;
+        String text;
         int command{-1};
         ScriptLightRef power{};
         uint64_t component{};
@@ -92,27 +91,27 @@ namespace Editor
     class ScriptPackage
     {
     public:
-        static bool Load(std::unique_ptr<ScriptPackage>& active, const char* path, std::string& error,
+        static bool Load(UniquePtr<ScriptPackage>& active, const char* path, String& error,
                          bool timeline = false);
         bool TimelineFaulted() const { return timelineFaulted; }
-        bool EvaluateTimeline(SceneData& scene, float time, int soloClip, std::string& error,
+        bool EvaluateTimeline(SceneData& scene, float time, int soloClip, String& error,
                               TimelinePlayers* players = nullptr, double dt = 0);
-        const std::string& Entry() const { return vm.Entry(); }
-        const std::string& ScopeName() const { return vm.Name(); }
-        std::span<const ScriptCommand> Commands() const { return commands; }
-        std::span<const ScriptComponent> Schemas() const { return schemas; }
-        std::span<ScriptPanel> Panels() { return panels; }
-        std::span<const ScriptInspector> Inspectors() const { return inspectors; }
-        bool Run(size_t command, ScriptContext& context, DocumentHistory& history, std::string& error,
+        const String& Entry() const { return vm.Entry(); }
+        const String& ScopeName() const { return vm.Name(); }
+        Span<const ScriptCommand> Commands() const { return commands; }
+        Span<const ScriptComponent> Schemas() const { return schemas; }
+        Span<ScriptPanel> Panels() { return panels; }
+        Span<const ScriptInspector> Inspectors() const { return inspectors; }
+        bool Run(size_t command, ScriptContext& context, DocumentHistory& history, String& error,
                  int* createdRoot = nullptr);
-        bool Evaluate(std::string_view source, ScriptContext& context, DocumentHistory& history, std::string& error,
+        bool Evaluate(StringView source, ScriptContext& context, DocumentHistory& history, String& error,
                       int* createdRoot = nullptr);
-        bool DrawImmediate(size_t panel, ScriptContext& context, DocumentHistory& history, std::string& error,
+        bool DrawImmediate(size_t panel, ScriptContext& context, DocumentHistory& history, String& error,
                            int* createdRoot = nullptr);
-        bool Describe(size_t panel, ScriptContext context, std::vector<PanelItem>& items, std::string& error);
-        bool DescribeInspector(size_t inspector, ScriptContext context, std::vector<PanelItem>& items,
-                               std::string& error);
-        bool BuildGizmos(ScriptContext context, std::vector<GizmoLine>& lines, std::string& error, bool append = false);
+        bool Describe(size_t panel, ScriptContext context, Vector<PanelItem>& items, String& error);
+        bool DescribeInspector(size_t inspector, ScriptContext context, Vector<PanelItem>& items,
+                               String& error);
+        bool BuildGizmos(ScriptContext context, Vector<GizmoLine>& lines, String& error, bool append = false);
 
     private:
         struct Write
@@ -122,51 +121,51 @@ namespace Editor
         };
         struct Edit
         {
-            std::string label;
-            std::vector<Write> writes;
-            std::vector<ScriptNode> nodes;
-            std::vector<ScriptComponent> added;
+            String label;
+            Vector<Write> writes{GLOBAL_ALLOC};
+            Vector<ScriptNode> nodes{GLOBAL_ALLOC};
+            Vector<ScriptComponent> added{GLOBAL_ALLOC};
             struct FieldWrite
             {
                 uint64_t component;
                 ScriptField field;
-                std::vector<BoneBinding> bones;
+                Vector<BoneBinding> bones{GLOBAL_ALLOC};
             };
-            std::vector<FieldWrite> fields;
+            Vector<FieldWrite> fields{GLOBAL_ALLOC};
             struct MixerWrite
             {
                 uint64_t component;
                 AnimatorSettings settings;
             };
-            std::vector<MixerWrite> mixers;
+            Vector<MixerWrite> mixers{GLOBAL_ALLOC};
         };
         friend class ScriptHost;
         void RestorePanels(const ScriptPackage* previous);
         struct Bindings;
-        bool DescribeUI(const ScriptAction& action, ScriptContext& context, std::vector<PanelItem>& items,
-                        std::string& error);
+        bool DescribeUI(const ScriptAction& action, ScriptContext& context, Vector<PanelItem>& items,
+                        String& error);
         float ReadPower(uint64_t id, float power) const;
-        bool Invoke(const ScriptAction& action, ScriptContext& ctx, std::string& error);
+        bool Invoke(const ScriptAction& action, ScriptContext& ctx, String& error);
         // Both consume the Lua function at the top of the VM stack.
-        bool Call(lua_CFunction dispatch, const char* name, ScriptContext& ctx, std::string& error);
+        bool Call(lua_CFunction dispatch, const char* name, ScriptContext& ctx, String& error);
         bool RunChunk(lua_CFunction dispatch, const char* name, ScriptContext& ctx, DocumentHistory& history,
-                      std::string& error, int* createdRoot);
-        std::vector<ScriptCommand> commands;
-        std::vector<ScriptPanel> panels;
-        std::vector<ScriptGizmo> gizmos;
-        std::vector<ScriptInspector> inspectors;
-        std::vector<Edit> edits;
+                      String& error, int* createdRoot);
+        Vector<ScriptCommand> commands{GLOBAL_ALLOC};
+        Vector<ScriptPanel> panels{GLOBAL_ALLOC};
+        Vector<ScriptGizmo> gizmos{GLOBAL_ALLOC};
+        Vector<ScriptInspector> inspectors{GLOBAL_ALLOC};
+        Vector<Edit> edits{GLOBAL_ALLOC};
         AnimatorSettings mixerScratch; // Never commit a partially decoded Lua table.
-        std::vector<ScriptComponent> schemas;
+        Vector<ScriptComponent> schemas{GLOBAL_ALLOC};
         DocumentHistory* history{};
-        std::vector<PanelItem>* drawing{};
+        Vector<PanelItem>* drawing{};
         ImmediateUI* immediate{};
-        std::vector<GizmoLine>* overlay{};
-        std::vector<float3> points;
+        Vector<GizmoLine>* overlay{};
+        Vector<float3> points{GLOBAL_ALLOC};
         ScriptContext* context{};
         uint64_t serial{}, invocation{}, transaction{};
         bool registering{true};
-        std::unique_ptr<TimelineEvaluator> timeline;
+        UniquePtr<TimelineEvaluator> timeline;
         bool timelineFaulted{};
         Foundation::Scripting::Package vm;
     };
@@ -182,12 +181,12 @@ namespace Editor
     class ScriptHost
     {
     public:
-        bool Load(PackageID id, const char* entry, std::string& error);
+        bool Load(PackageID id, const char* entry, String& error);
         ScriptPackage* Find(PackageID id) const;
         const auto& Packages() const { return packages; }
         bool Evaluate(SceneData& scene, float time, int soloClip, TimelinePlayers* players = nullptr, double dt = 0);
 
     private:
-        std::map<PackageID, std::unique_ptr<ScriptPackage>> packages;
+        Map<PackageID, UniquePtr<ScriptPackage>> packages{GLOBAL_ALLOC};
     };
 } // namespace Editor

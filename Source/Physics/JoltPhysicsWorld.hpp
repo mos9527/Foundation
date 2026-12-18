@@ -2,7 +2,6 @@
 #include <Core/JobSystem.hpp>
 #include <Math/Math.hpp>
 #include <cstdint>
-#include <vector>
 
 namespace Foundation::Physics
 {
@@ -149,7 +148,7 @@ namespace Foundation::Physics
         [[nodiscard]] PhysicsStatus RayCast(PhysicsRayDesc const& ray, PhysicsRayHit& outHit) const;
 
         void EnableContactEvents();
-        std::vector<PhysicsContact> TakeContacts();
+        Core::Vector<PhysicsContact> TakeContacts();
         [[nodiscard]] PhysicsStatus Step(float deltaSeconds, int collisionSteps = 1);
         void OptimizeBroadPhase();
 

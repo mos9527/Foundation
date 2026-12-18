@@ -1,7 +1,5 @@
 #include "ImGui.hpp"
-#include <bitset>
 #include <filesystem>
-#include <unordered_map>
 #include "Fonts/PlexSansIcon.h"
 #include "tracy/Tracy.hpp"
 
@@ -34,8 +32,8 @@ struct RegisteredImage
     ~RegisteredImage() { pool->Free(slot); }
 };
 static ImTextureID gNextImageID = 0;
-static std::unordered_map<ImTextureID, SharedPtr<RegisteredImage>> gImages;
-static std::vector<ImTextureID> gRemovedImages;
+static HashMap<ImTextureID, SharedPtr<RegisteredImage>> gImages{GLOBAL_ALLOC};
+static Vector<ImTextureID> gRemovedImages{GLOBAL_ALLOC};
 
 static ImTextureID RegisterImage(uint32_t slot, ImGui_ImplFoundation_ImageSampler sampler, SharedPtr<void> sampledView = {},
                                  RHIColorSpace colorSpace = RHIColorSpace::SrgbNonLinear)
@@ -341,7 +339,7 @@ void ImGui_ImplFoundation_ImplPassRecord(PassHandle self, Renderer* r, bool clea
     ImVec2 clip_off = draw_data->DisplayPos; // (0,0) unless using multi-viewports
     ImVec2 clip_scale = draw_data->FramebufferScale; // (1,1) unless using retina display which are often (2,2)
     int global_vtx_offset = 0, global_idx_offset = 0;
-    std::bitset<kMaxTextures> usedImages;
+    Bitset<kMaxTextures> usedImages;
     for (const ImDrawList* draw_list : draw_data->CmdLists)
     {
         for (int cmd_i = 0; cmd_i < draw_list->CmdBuffer.Size; cmd_i++)
@@ -504,4 +502,59 @@ void ImGui_ImplFoundation_SetupContextWithDefaultStyles()
         colors[ImGuiCol_SeparatorActive] = accent(1.0f, 1.0f);
     colors[ImGuiCol_ButtonHovered] = colors[ImGuiCol_HeaderHovered] = colors[ImGuiCol_SeparatorHovered] =
         accent(1.0f, 0.75f);
+}
+
+namespace
+{
+    struct InputTextStringCallbackData
+    {
+        String* str;
+        ImGuiInputTextCallback chainCallback;
+        void* chainUserData;
+    };
+
+    int InputTextStringCallback(ImGuiInputTextCallbackData* data)
+    {
+        auto* userData = static_cast<InputTextStringCallbackData*>(data->UserData);
+        if (data->EventFlag == ImGuiInputTextFlags_CallbackResize)
+        {
+            String* str = userData->str;
+            IM_ASSERT(data->Buf == str->c_str());
+            str->resize(data->BufTextLen);
+            data->Buf = str->data();
+        }
+        else if (userData->chainCallback)
+        {
+            data->UserData = userData->chainUserData;
+            return userData->chainCallback(data);
+        }
+        return 0;
+    }
+} // namespace
+
+bool ImGui::InputText(const char* label, String* str, ImGuiInputTextFlags flags, ImGuiInputTextCallback callback,
+                      void* user_data)
+{
+    IM_ASSERT((flags & ImGuiInputTextFlags_CallbackResize) == 0);
+    flags |= ImGuiInputTextFlags_CallbackResize;
+    InputTextStringCallbackData cbData{str, callback, user_data};
+    return InputText(label, str->data(), str->capacity() + 1, flags, InputTextStringCallback, &cbData);
+}
+
+bool ImGui::InputTextMultiline(const char* label, String* str, const ImVec2& size, ImGuiInputTextFlags flags,
+                               ImGuiInputTextCallback callback, void* user_data)
+{
+    IM_ASSERT((flags & ImGuiInputTextFlags_CallbackResize) == 0);
+    flags |= ImGuiInputTextFlags_CallbackResize;
+    InputTextStringCallbackData cbData{str, callback, user_data};
+    return InputTextMultiline(label, str->data(), str->capacity() + 1, size, flags, InputTextStringCallback, &cbData);
+}
+
+bool ImGui::InputTextWithHint(const char* label, const char* hint, String* str, ImGuiInputTextFlags flags,
+                              ImGuiInputTextCallback callback, void* user_data)
+{
+    IM_ASSERT((flags & ImGuiInputTextFlags_CallbackResize) == 0);
+    flags |= ImGuiInputTextFlags_CallbackResize;
+    InputTextStringCallbackData cbData{str, callback, user_data};
+    return InputTextWithHint(label, hint, str->data(), str->capacity() + 1, flags, InputTextStringCallback, &cbData);
 }

@@ -1,6 +1,4 @@
 #include <imgui_internal.h>
-#include <misc/cpp/imgui_stdlib.h>
-#include <set>
 #include "Behaviour.hpp"
 #include "AssetDrag.hpp"
 #include "Style.hpp"
@@ -47,13 +45,7 @@ namespace Editor
                     return true;
                 }
             case ScriptFieldType::String:
-                {
-                    std::string text(field.text.data(), field.text.size());
-                    if (!ImGui::InputText("##value", &text))
-                        return false;
-                    field.text.assign(text.data(), text.size());
-                    return true;
-                }
+                return ImGui::InputText("##value", &field.text);
             default:
                 {
                     auto selected = field.target;
@@ -208,7 +200,7 @@ namespace Editor
             return changed;
         }
     } // namespace
-    void Workspace::LoadScript(std::string entry, PackageID id)
+    void Workspace::LoadScript(String entry, PackageID id)
     {
         if (scriptGesture || distanceDrag)
         {
@@ -217,13 +209,13 @@ namespace Editor
             distanceDrag.reset();
             CancelEdit();
         }
-        std::string diagnostic;
+        String diagnostic;
         for (auto& [key, package] : scripts.Packages())
             for (auto& panel : package->Panels())
                 if (panel.immediate)
                     panel.ui.Cancel();
         auto* previous = consolePackage ? scripts.Find(*consolePackage) : nullptr;
-        auto oldEntry = previous ? previous->Entry() : std::string{};
+        auto oldEntry = previous ? previous->Entry() : String{};
         if (scripts.Load(id, entry.c_str(), diagnostic))
         {
             objectPicker.Cancel();
@@ -235,7 +227,7 @@ namespace Editor
         else
         {
             LOG(Editor, LogError, "Could not load Lua package {}: {}", entry, diagnostic);
-            error = diagnostic.c_str();
+            error = std::move(diagnostic);
         }
     }
 
@@ -324,7 +316,7 @@ namespace Editor
                     ImGui::BeginDisabled(!clip || (clip->text.empty() && c.audioBytes.empty()));
                     if (ImGui::Button("Play"))
                     {
-                        audioPreview = std::make_unique<AudioWorld>();
+                        audioPreview = ConstructUnique<AudioWorld>(GLOBAL_ALLOC);
                         previewPaused = false;
                         if (!audioPreview->Add(c, library.get(), error, true))
                             audioPreview.reset();
@@ -358,7 +350,7 @@ namespace Editor
                 };
                 if (c.type == "Timeline")
                 {
-                    std::set<int> outputs, seen;
+                    Set<int> outputs(GLOBAL_ALLOC), seen(GLOBAL_ALLOC);
                     for (auto& lane : scene->tracks)
                         if (lane.sequence == c.timeline.sequence)
                             for (auto& strip : lane.strips)
@@ -532,13 +524,13 @@ namespace Editor
     {
         if (!CanRunScript())
             return;
-        std::string diagnostic;
+        String diagnostic;
         int root;
         auto ctx = ScriptState();
         if (!package.Run(command, ctx, history, diagnostic, &root))
         {
             LOG(Editor, LogError, "{}", diagnostic);
-            error = diagnostic.c_str();
+            error = std::move(diagnostic);
         }
         else
             ApplyScriptResult(ctx, root);
@@ -608,9 +600,9 @@ namespace Editor
         if (!available || !submit)
             return;
         focusConsoleInput = true;
-        if (consoleInput.find_first_not_of(" \t\r\n") == std::string::npos)
+        if (consoleInput.find_first_not_of(" \t\r\n") == String::npos)
             return;
-        std::string diagnostic;
+        String diagnostic;
         auto* scope = consolePackage ? scripts.Find(*consolePackage) : nullptr;
         if (!scope)
         {
@@ -635,7 +627,7 @@ namespace Editor
         }
     }
 
-    int Workspace::DrawScriptItems(const ScriptPackage& package, std::span<const PanelItem> items)
+    int Workspace::DrawScriptItems(const ScriptPackage& package, Span<const PanelItem> items)
     {
         bool editing = editFields != 0;
         int clicked = -1;
@@ -722,7 +714,7 @@ namespace Editor
 
     void Workspace::DrawScriptPanels()
     {
-        std::vector<PanelItem> items;
+        Vector<PanelItem> items(GLOBAL_ALLOC);
         for (auto& [id, package] : scripts.Packages())
         {
             auto panels = package->Panels();
@@ -745,7 +737,7 @@ namespace Editor
                 int clicked = -1;
                 if (ImGui::Begin(title.c_str(), &panel.open, panel.menuBar ? ImGuiWindowFlags_MenuBar : 0))
                 {
-                    std::string diagnostic;
+                    String diagnostic;
                     bool ok;
                     if (panel.immediate)
                     {

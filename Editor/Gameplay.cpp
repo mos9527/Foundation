@@ -1,22 +1,21 @@
-#include <map>
 #include "Behaviour.hpp"
 #include "PlaySession.hpp"
 
 namespace Editor
 {
     using namespace Foundation::Physics;
-    bool PlaySession::StartBehaviours(ProjectLibrary* library, std::string& error)
+    bool PlaySession::StartBehaviours(ProjectLibrary* library, String& error)
     {
-        std::unordered_map<uint64_t, std::vector<size_t>> byOwner;
+        HashMap<uint64_t, Vector<size_t>> byOwner(GLOBAL_ALLOC);
         for (size_t i = 0; i < world.components.size(); ++i)
-            byOwner[world.components[i].owner].push_back(i);
+            byOwner.try_emplace(world.components[i].owner, GLOBAL_ALLOC).first->second.push_back(i);
         struct Prototype
         {
             int ref;
             String path, type;
         };
-        std::map<std::pair<String, String>, Prototype> prototypes;
-        nodeBehaviours.resize(world.nodes.size());
+        Map<Pair<String, String>, Prototype> prototypes(GLOBAL_ALLOC);
+        nodeBehaviours.resize(world.nodes.size(), Vector<size_t>(GLOBAL_ALLOC));
         for (int node : world.order)
         {
             auto id = world.nodes[node].documentID;
@@ -34,7 +33,7 @@ namespace Editor
                 {
                     if (collider)
                     {
-                        error = "Multiple colliders on " + std::string(world.nodes[node].name.c_str());
+                        error = "Multiple colliders on " + world.nodes[node].name;
                         return false;
                     }
                     collider = &c;
@@ -62,7 +61,7 @@ namespace Editor
             }
             if (rigid && !collider)
             {
-                error = std::string(world.nodes[node].name.c_str()) + " needs a collider for its RigidBody";
+                error = world.nodes[node].name + " needs a collider for its RigidBody";
                 return false;
             }
             if (!collider)
@@ -79,7 +78,7 @@ namespace Editor
                 if (f.type != ScriptFieldType::Number ||
                     !(f.number > 0 && f.number <= std::numeric_limits<float>::max() / 2))
                 {
-                    error = "Invalid collider size on " + std::string(world.nodes[node].name.c_str());
+                    error = "Invalid collider size on " + world.nodes[node].name;
                     return false;
                 }
                 if (sphere && f.name == "radius")
@@ -99,31 +98,27 @@ namespace Editor
         if (!gameplay.Open(nullptr, Install, this, error))
             return false;
         auto* L = gameplay.State();
-        String diagnostic;
-        if (library && !library->ReadModules(world.modules, diagnostic))
-        {
-            error = diagnostic.c_str();
+        if (library && !library->ReadModules(world.modules, error))
             return false;
-        }
         if (!InstallModules(L, world.modules, error))
             return false;
         for (auto& instance : instances)
         {
             auto& c = world.components[instance.component];
             auto key =
-                c.scriptAsset.empty() ? std::pair{c.scriptName, c.scriptSource} : std::pair{c.scriptAsset, String{}};
+                c.scriptAsset.empty() ? Pair{c.scriptName, c.scriptSource} : Pair{c.scriptAsset, String{}};
             auto [proto, added] = prototypes.try_emplace(std::move(key));
             if (added)
             {
                 String source = c.scriptSource, name = c.scriptName, why;
                 if (!c.scriptAsset.empty() && (!library || !library->ReadScript(c.scriptAsset, name, source, why)))
                 {
-                    error = Format("{}: missing {} ({})", world.nodes[instance.node].name, c.scriptAsset, why).c_str();
+                    error = Format("{}: missing {} ({})", world.nodes[instance.node].name, c.scriptAsset, why);
                     return false;
                 }
                 if (!LoadPrototype(gameplay, name, source, error))
                 {
-                    error = std::string(world.nodes[instance.node].name.c_str()) + ": " + error;
+                    error = Format("{}: {}", world.nodes[instance.node].name, error);
                     return false;
                 }
                 proto->second.ref = luaL_ref(L, LUA_REGISTRYINDEX);
@@ -188,7 +183,7 @@ namespace Editor
             return luaL_error(L, "Query behaviours in start or a later callback");
         bool global = query == ComponentQuery::AllInScene;
         bool first = query == ComponentQuery::FirstOnNode;
-        std::span<const size_t> local;
+        Span<const size_t> local;
         if (!global)
         {
             auto owner = host.nodeIndices.find(uint64_t(luaL_checkinteger(L, 1)));
@@ -249,7 +244,7 @@ namespace Editor
             luaL_error(L, "Game gizmos are draw-only");
     }
 
-    bool PlaySession::DrawGizmos(GameGizmoFrame& frame, float x, float y, float width, float height, std::string& error)
+    bool PlaySession::DrawGizmos(GameGizmoFrame& frame, float x, float y, float width, float height, String& error)
     {
         frame.lines.clear();
         gizmos.x = x;
@@ -272,7 +267,7 @@ namespace Editor
         return true;
     }
 
-    bool PlaySession::Callback(Instance const& instance, char const* method, std::string& error, double dt,
+    bool PlaySession::Callback(Instance const& instance, char const* method, String& error, double dt,
                                PhysicsContact const* contact, int other, bool reverse)
     {
         auto* L = gameplay.State();
@@ -323,13 +318,11 @@ namespace Editor
         if (gameplay.Call(args, error))
             return true;
         auto const& c = world.components[instance.component];
-        error =
-            Format("{} / {} #{} ({}): {}", world.nodes[instance.node].name, c.scriptName, c.documentID, method, error)
-                .c_str();
+        error = Format("{} / {} #{} ({}): {}", world.nodes[instance.node].name, c.scriptName, c.documentID, method, error);
         return false;
     }
 
-    bool PlaySession::DeliverContacts(std::string& error)
+    bool PlaySession::DeliverContacts(String& error)
     {
         if (instances.empty())
             return true;

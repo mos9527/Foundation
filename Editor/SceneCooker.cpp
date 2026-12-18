@@ -13,7 +13,7 @@ int main(int argc, char** argv)
     }
     SceneData scene;
     String error;
-    std::shared_ptr<ProjectLibrary> library;
+    SharedPtr<ProjectLibrary> library;
     if (!LoadProjectDocument(argv[1], scene, error, library, nullptr, std::atomic_bool{}))
     {
         std::fprintf(stderr, "%s: %s\n", argv[1], error.c_str());

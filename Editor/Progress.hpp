@@ -45,7 +45,7 @@ namespace Editor::UI
 
         float targetGatherRSE{};
         uint32_t gatherConverged{}, gatherTotal{}, gatherLimited{};
-        std::span<const uint32_t> convergedPerTile{};
+        Foundation::Core::Span<const uint32_t> convergedPerTile{};
         uint32_t probesPerTile{};
 
         const LightmapBakeDebug* lightmap{};

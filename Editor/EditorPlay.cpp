@@ -17,9 +17,9 @@ namespace Editor
             return false;
         audioPreview.reset();
         FinishEdit();
-        auto next = std::make_unique<Game>(*scene);
-        std::string diagnostic;
-        std::vector<std::filesystem::path> entries;
+        auto next = ConstructUnique<Game>(GLOBAL_ALLOC, *scene);
+        String diagnostic;
+        Vector<std::filesystem::path> entries(GLOBAL_ALLOC);
         for (auto& [id, package] : scripts.Packages())
         {
             auto path = std::filesystem::u8path(package->Entry()).parent_path() / "runtime.lua";
@@ -27,13 +27,13 @@ namespace Editor
             if (std::filesystem::exists(path, ec))
                 entries.push_back(std::move(path));
             if (ec)
-                diagnostic = "Could not locate runtime.lua: " + ec.message();
+                diagnostic = Format("Could not locate runtime.lua: {}", ec.message());
         }
         auto packages = std::filesystem::u8path(app->ResolveRelativePathBase("Data/Editor/Packages").c_str());
         if (!diagnostic.empty() ||
             !next->session.Start(history.Current(), entries, diagnostic, packages, library.get()))
         {
-            error = diagnostic.c_str();
+            error = diagnostic;
             LOG(Editor, LogError, "Play startup: {}", diagnostic);
             return false;
         }
@@ -83,12 +83,12 @@ namespace Editor
     {
         auto& session = game->session;
         auto pose = scene->nodes[index].FromOrigin(pivotPose, parentOrigin);
-        std::string diagnostic;
+        String diagnostic;
         if (session.HasBody(index))
             session.SetBodyPose(index, {pose.position, pose.rotation}, diagnostic);
         else
             session.SetLocalPose(index, pose, diagnostic);
-        if (!diagnostic.empty()) error = diagnostic.c_str();
+        if (!diagnostic.empty()) error = std::move(diagnostic);
     }
 
     void Workspace::ShowGameTab(bool show)
@@ -232,12 +232,12 @@ namespace Editor
         else
             session.ClearInput();
 
-        std::string diagnostic;
+        String diagnostic;
         // Accumulate every sample of a still against the same simulation tick.
         bool step = std::exchange(game->stepRequested, false);
         if (!still && !session.Advance(elapsed, step, diagnostic))
         {
-            error = diagnostic.c_str();
+            error = diagnostic;
             LOG(Editor, LogError, "Play stopped: {}", diagnostic);
             StopPlay();
         }
@@ -266,7 +266,7 @@ namespace Editor
                 if (!ok)
                 {
                     game->showGizmos = false;
-                    error = diagnostic.c_str();
+                    error = diagnostic;
                     LOG(Editor, LogError, "Game gizmos disabled: {}", diagnostic);
                 }
                 v.gizmoLineWidth = UI::Pixels(1) * v.displayExtent.y / avail.y;

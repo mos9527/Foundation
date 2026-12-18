@@ -531,13 +531,13 @@ namespace Editor
             auto pose = selection.TransformRoot(*scene, i, delta, scale, body(i));
             if (game)
             {
-                std::string diagnostic;
+                String diagnostic;
                 if (body(i))
                     game->session.SetBodyPose(i, {pose.position, pose.rotation}, diagnostic);
                 else
                     game->session.SetLocalPose(i, pose, diagnostic);
                 if (!diagnostic.empty())
-                    error = diagnostic.c_str();
+                    error = std::move(diagnostic);
                 return;
             }
             if (remember)
@@ -580,12 +580,12 @@ namespace Editor
         }
         if (game)
         {
-            std::string diagnostic;
+            String diagnostic;
             if (game->session.HasBody(selected))
                 game->session.SetBodyPose(selected, {pose.position, pose.rotation}, diagnostic);
             else
                 game->session.SetLocalPose(selected, LocalViewPose(*scene, selected, pose), diagnostic);
-            if (!diagnostic.empty()) error = diagnostic.c_str();
+            if (!diagnostic.empty()) error = std::move(diagnostic);
             return;
         }
         scene->nodes[selected].AlignPose(LocalViewPose(*scene, selected, pose));
@@ -1837,8 +1837,8 @@ namespace Editor
             {PSI_PICTURE, "Render image", "Rendering", CanRenderImage(ActiveView())},
             {PSI_MOVE, "Align Selected to View", "Viewport", CanAlignSelectedToView()},
             {PSI_TRASH, "Delete Selected", "Object", selection.PrimaryNode() >= 0}};
-        std::array<String, documentActions.size()> labels;
-        std::vector<Command> commands(std::begin(workspaceCommands), std::end(workspaceCommands));
+        Array<String, documentActions.size()> labels;
+        Vector<Command> commands(std::begin(workspaceCommands), std::end(workspaceCommands), GLOBAL_ALLOC);
         for (size_t i = 0; i < documentActions.size(); ++i)
         {
             auto const& action = documentActions[i];
@@ -1846,7 +1846,7 @@ namespace Editor
             commands.push_back({PSI_FILE_ALT, labels[i].c_str(), action.menu, CanExecute(action.command)});
         }
         const int scriptStart = int(commands.size());
-        std::vector<std::pair<ScriptPackage*, size_t>> scriptCommands;
+        Vector<Pair<ScriptPackage*, size_t>> scriptCommands(GLOBAL_ALLOC);
         for (auto& [id, package] : scripts.Packages())
             for (size_t i = 0; i < package->Commands().size(); ++i)
             {
@@ -1854,7 +1854,7 @@ namespace Editor
                     {PSI_FILE_ALT, package->Commands()[i].title.c_str(), package->ScopeName().c_str(), CanRunScript()});
                 scriptCommands.emplace_back(package.get(), i);
             }
-        std::vector<int> matches;
+        Vector<int> matches(GLOBAL_ALLOC);
         for (int i = 0; i < int(commands.size()); i++)
             if (commands[i].enabled &&
                 (!search[0] || ImStristr(commands[i].title, nullptr, search, nullptr) ||

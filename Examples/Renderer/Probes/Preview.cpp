@@ -137,7 +137,7 @@ namespace ProbeExample
         bool reference = args["reference"];
         auto capture = args.params().find("capture");
         RendererDesc rendererDesc{.asyncCompute = !args["no-async"], .aliasTemporal = !args["exclusive-history"]};
-        std::string memory;
+        String memory;
         args("memory", "auto") >> memory;
         if (memory == "independent")
             rendererDesc.transientMemory = TransientMemoryMode::Independent;

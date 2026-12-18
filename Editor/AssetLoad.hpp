@@ -55,9 +55,9 @@ namespace Editor
         std::atomic<char const*> stage{"Reading asset"};
         String error;
         SceneData data;
-        std::shared_ptr<ProjectLibrary> library;
+        SharedPtr<ProjectLibrary> library;
         JobSystem* libraryJobs{};
-        std::optional<ProjectAsset> projectAsset;
+        Optional<ProjectAsset> projectAsset;
         String modelPart;
         bool bindClip{};
         ClipDrop drop;
@@ -65,7 +65,7 @@ namespace Editor
         Optional<float3> placement;
         int placementRoot{-1};
         bool copySource{};
-        std::vector<SharedPtr<const FTexture>> uploadImages;
+        Vector<SharedPtr<const FTexture>> uploadImages{GLOBAL_ALLOC};
 
         struct Texture
         {
@@ -87,7 +87,7 @@ namespace Editor
             GeometryHandle handle{};
             bool retained{};
         };
-        std::map<std::weak_ptr<const Asset::Mesh>, Scene::LightmapMesh, std::owner_less<>> retainedLightmapMeshes;
+        Map<WeakPtr<const Asset::Mesh>, Scene::LightmapMesh, std::owner_less<>> retainedLightmapMeshes{GLOBAL_ALLOC};
         Vector<Texture> textures{GLOBAL_ALLOC};
         Vector<Geometry> geometry{GLOBAL_ALLOC};
         Vector<LightmapMeshUpload> lightmapGeometry{GLOBAL_ALLOC};
@@ -100,7 +100,7 @@ namespace Editor
         String ResourceName(size_t index) const;
         void GeneratePrimitive();
         void Prepare(bool meshShaders, JobSystem* workers);
-        std::tuple<uint32_t, uint32_t, uint32_t> DescriptorCounts(Scene& scene) const;
+        Tuple<uint32_t, uint32_t, uint32_t> DescriptorCounts(Scene& scene) const;
         bool NeedsMoreDescriptors(Scene& scene) const;
         bool Submit(Scene& scene);
         void Discard(GPUScene& gpu);

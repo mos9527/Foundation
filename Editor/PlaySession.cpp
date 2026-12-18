@@ -1,7 +1,6 @@
 #include "PlaySession.hpp"
 #include "LuaLog.hpp"
 #include <cmath>
-#include <unordered_set>
 
 namespace Editor
 {
@@ -154,7 +153,7 @@ namespace Editor
         auto* player = host.world.Player(id);
         if (!clock || !player)
             return luaL_error(L, "Expired Timeline player");
-        std::string_view method(lua_tostring(L, lua_upvalueindex(2)));
+        StringView method(lua_tostring(L, lua_upvalueindex(2)));
         if (method != "time" && method != "playing" && method != "duration")
             host.RequireUpdate(L);
         if (method == "next_marker")
@@ -387,7 +386,7 @@ namespace Editor
         auto const& world = Host(L).world;
         lua_newtable(L);
         int count = 0;
-        std::unordered_set<uint64_t> seen;
+        HashSet<uint64_t> seen(GLOBAL_ALLOC);
         for (auto const& component : world.components)
         {
             if (component.type != type)
@@ -412,7 +411,7 @@ namespace Editor
     int PlaySession::GetPower(lua_State* L)
     {
         size_t i = LightIndex(L);
-        if (std::string_view(luaL_checkstring(L, 2)) != "power")
+        if (StringView(luaL_checkstring(L, 2)) != "power")
             return luaL_error(L, "Expected a Light power property");
         auto& light = Host(L).world.lights[i];
         lua_pushnumber(L, light.sampledPower >= 0 ? light.sampledPower : light.light.power);
@@ -424,7 +423,7 @@ namespace Editor
         Host(L).RequireUpdate(L);
         auto& host = Host(L);
         size_t i = LightIndex(L);
-        if (std::string_view(luaL_checkstring(L, 2)) != "power")
+        if (StringView(luaL_checkstring(L, 2)) != "power")
             return luaL_error(L, "Expected a Light power property");
         double power = luaL_checknumber(L, 3);
         if (!std::isfinite(power) || power < 0 || power > std::numeric_limits<float>::max())
@@ -435,7 +434,7 @@ namespace Editor
         return 0;
     }
 
-    bool PlaySession::SetLocalPose(int index, Transform const& pose, std::string& error)
+    bool PlaySession::SetLocalPose(int index, Transform const& pose, String& error)
     {
         if (size_t(index) >= world.nodes.size() || HasBody(index))
         {
@@ -462,7 +461,7 @@ namespace Editor
         return PublishTransforms(error);
     }
 
-    bool PlaySession::Evaluate(std::string& error, double dt)
+    bool PlaySession::Evaluate(String& error, double dt)
     {
         float time = std::min(clipStart + float(ticks * tickSeconds), clipEnd);
         if (animators.empty() && players.clocks.empty() && ticks && lastSample == time)
@@ -480,8 +479,8 @@ namespace Editor
         return true;
     }
 
-    bool PlaySession::Start(DocumentImage const& snapshot, const std::vector<std::filesystem::path>& runtimeEntries,
-                            std::string& error, std::filesystem::path const& packageRoot, ProjectLibrary* library)
+    bool PlaySession::Start(DocumentImage const& snapshot, Span<const std::filesystem::path> runtimeEntries,
+                            String& error, std::filesystem::path const& packageRoot, ProjectLibrary* library)
     {
         if (started || !runtimes.empty())
         {
@@ -494,15 +493,8 @@ namespace Editor
             return false;
         }
         for (auto const& c : world.components)
-            if (c.type == "AudioPlayer")
-            {
-                String why;
-                if (!audio.Add(c, library, why))
-                {
-                    error = why.c_str();
-                    return false;
-                }
-            }
+            if (c.type == "AudioPlayer" && !audio.Add(c, library, error))
+                return false;
         world.MigrateTimeline();
         players.Sync(world, false);
         if (!StartAnimators(error))
@@ -535,7 +527,7 @@ namespace Editor
         }
         if (!Evaluate(error))
             return false;
-        std::vector<std::filesystem::path> entries;
+        Vector<std::filesystem::path> entries(GLOBAL_ALLOC);
         auto addEntry = [&](std::filesystem::path path)
         {
             path = path.lexically_normal();
@@ -547,18 +539,18 @@ namespace Editor
             if (std::none_of(entries.begin(), entries.end(), sameEntry))
                 entries.push_back(std::move(path));
         };
-        for (auto& path : runtimeEntries)
+        for (auto const& path : runtimeEntries)
             addEntry(path);
         for (int i : world.order)
         {
-            std::string_view tag(world.nodes[i].tag.c_str());
+            StringView tag(world.nodes[i].tag);
             if (!tag.starts_with("runtime:"))
                 continue;
             auto name = tag.substr(8);
             if (packageRoot.empty() || name.empty() ||
                 name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") != name.npos)
             {
-                error = "Invalid installed runtime package '" + std::string(name) + "'";
+                error = Format("Invalid installed runtime package '{}'", name);
                 return false;
             }
             addEntry(packageRoot / name / "runtime.lua");
@@ -566,7 +558,7 @@ namespace Editor
         for (auto const& path : entries)
         {
             auto utf8 = path.u8string();
-            auto& rt = runtimes.emplace_back(std::make_unique<Runtime>());
+            auto& rt = runtimes.emplace_back(ConstructUnique<Runtime>(GLOBAL_ALLOC));
             loadingRuntime = rt.get();
             bool loaded = rt->vm.Open(reinterpret_cast<const char*>(utf8.c_str()), Install, this, error);
             loadingRuntime = nullptr;
@@ -588,7 +580,7 @@ namespace Editor
         return true;
     }
 
-    bool PlaySession::Advance(double elapsed, bool step, std::string& error)
+    bool PlaySession::Advance(double elapsed, bool step, String& error)
     {
         if (!started)
         {

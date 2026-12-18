@@ -7,7 +7,7 @@ namespace Asset
     // cgltf retains the GLB container and external buffers until cgltf_free.
     struct GltfFiles
     {
-        std::vector<Foundation::Core::AssetBytes> mappings;
+        Foundation::Core::Vector<Foundation::Core::AssetBytes> mappings{GLOBAL_ALLOC};
         explicit GltfFiles(cgltf_options& options)
         {
             options.file.user_data = this;

@@ -1,7 +1,6 @@
 #include <SDL3/SDL_main.h>
 #include <cstdlib>
 #include <cstring>
-#include <string_view>
 #include <imgui_impl_sdl3.h>
 #include <Asset/Importer/Parallel.hpp>
 #include "Style.hpp"
@@ -460,7 +459,7 @@ namespace Editor
         if (showScriptGizmos && !loadingOnly &&
             std::any_of(views.begin(), views.end(), [](const auto& entry) { return entry.second.visible; }))
         {
-            std::string diagnostic;
+            String diagnostic;
             auto context = ScriptState();
             for (auto& [id, package] : scripts.Packages())
                 if (!package->BuildGizmos(context, scriptLines, diagnostic, true))
@@ -573,14 +572,14 @@ int main(int argc, char** argv)
     int frames = -1;
     Optional<Editor::Pipeline> initialPipeline;
     char const* project = nullptr;
-    std::vector<String> imports;
+    Vector<String> imports(GLOBAL_ALLOC);
     for (int i = 1; i < argc; ++i)
     {
-        const std::string_view arg = argv[i];
-        constexpr std::string_view rendererPrefix = "--renderer=";
+        const StringView arg = argv[i];
+        constexpr StringView rendererPrefix = "--renderer=";
         if (arg == "--renderer" || arg.starts_with(rendererPrefix))
         {
-            std::string_view value;
+            StringView value;
             if (arg.starts_with(rendererPrefix))
                 value = arg.substr(rendererPrefix.size());
             else
@@ -755,7 +754,7 @@ int main(int argc, char** argv)
         editor.AdvanceLoads();
         if (editor.DocumentReady() && !editor.pendingImports.empty())
         {
-            auto pending = std::exchange(editor.pendingImports, {});
+            auto pending = std::exchange(editor.pendingImports, Vector<String>(GLOBAL_ALLOC));
             for (auto const& path : pending)
                 editor.ImportPath(path.c_str());
         }

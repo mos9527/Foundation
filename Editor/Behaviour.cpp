@@ -19,7 +19,7 @@ namespace Editor
         return c;
     }
 
-    static bool LoadChunk(lua_State* L, String const& name, String const& source, std::string& error)
+    static bool LoadChunk(lua_State* L, String const& name, String const& source, String& error)
     {
         if (luaL_loadbufferx(L, source.data(), source.size(), Format("@{}", name).c_str(), "t") != LUA_OK)
         {
@@ -37,7 +37,7 @@ namespace Editor
         return true;
     }
 
-    bool InstallModules(lua_State* L, std::span<const ScriptModule> modules, std::string& error)
+    bool InstallModules(lua_State* L, Span<const ScriptModule> modules, String& error)
     {
         // Native require handles lazy execution and caching. Never search the host filesystem.
         luaL_getsubtable(L, LUA_REGISTRYINDEX, LUA_PRELOAD_TABLE);
@@ -49,7 +49,7 @@ namespace Editor
             lua_pop(L, 1);
             if (name.empty() || duplicate)
             {
-                error = Format("Invalid or duplicate Lua module '{}'.", module.path).c_str();
+                error = Format("Invalid or duplicate Lua module '{}'.", module.path);
                 lua_pop(L, 1);
                 return false;
             }
@@ -64,7 +64,7 @@ namespace Editor
         return true;
     }
 
-    bool LoadPrototype(Foundation::Scripting::Package& vm, String const& name, String const& source, std::string& error)
+    bool LoadPrototype(Foundation::Scripting::Package& vm, String const& name, String const& source, String& error)
     {
         auto* L = vm.State();
         if (!LoadChunk(L, name, source, error))
@@ -74,14 +74,14 @@ namespace Editor
         if (lua_istable(L, -1))
             return true;
         lua_pop(L, 1);
-        error = std::string(name.c_str()) + " must return a behaviour table";
+        error = Format("{} must return a behaviour table", name);
         return false;
     }
 
     bool MakeBehaviour(ProjectLibrary& library, String const& id, ScriptComponent& component, String& error)
     {
         String source, name;
-        std::vector<ScriptModule> modules;
+        Vector<ScriptModule> modules(GLOBAL_ALLOC);
         if (!library.ReadScript(id, name, source, error) || !library.ReadModules(modules, error))
             return false;
         if (name.starts_with("Modules/"))
@@ -96,10 +96,9 @@ namespace Editor
     }
 
     bool DescribeBehaviour(String const& name, String const& source, ScriptComponent& component, String& error,
-                           std::span<const ScriptModule> modules)
+                           Span<const ScriptModule> modules)
     {
         Foundation::Scripting::Package vm;
-        std::string diagnostic;
         auto install = [](lua_State* L)
         {
             luaL_getsubtable(L, LUA_REGISTRYINDEX, LUA_LOADED_TABLE);
@@ -107,12 +106,9 @@ namespace Editor
             lua_setfield(L, -2, "foundation");
             return 0;
         };
-        if (!vm.Open(nullptr, install, nullptr, diagnostic) || !InstallModules(vm.State(), modules, diagnostic) ||
-            !LoadPrototype(vm, name, source, diagnostic))
-        {
-            error = diagnostic.c_str();
+        if (!vm.Open(nullptr, install, nullptr, error) || !InstallModules(vm.State(), modules, error) ||
+            !LoadPrototype(vm, name, source, error))
             return false;
-        }
         ScriptComponent result{.type = "LuaBehaviour", .scriptName = name};
         auto* L = vm.State();
         lua_pushliteral(L, "fields");
@@ -177,9 +173,9 @@ namespace Editor
                 case LUA_TTABLE:
                     lua_pushliteral(L, "type");
                     lua_rawget(L, -2);
-                    if (lua_type(L, -1) == LUA_TSTRING && std::string_view(lua_tostring(L, -1)) == "Clip")
+                    if (lua_type(L, -1) == LUA_TSTRING && StringView(lua_tostring(L, -1)) == "Clip")
                         f.type = ScriptFieldType::Clip;
-                    else if (lua_type(L, -1) == LUA_TSTRING && std::string_view(lua_tostring(L, -1)) == "Node")
+                    else if (lua_type(L, -1) == LUA_TSTRING && StringView(lua_tostring(L, -1)) == "Node")
                         f.type = ScriptFieldType::Node;
                     else
                     {

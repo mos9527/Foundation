@@ -2,7 +2,6 @@
 #include "TimelineEvaluator.hpp"
 #include <cmath>
 #include <fstream>
-#include <set>
 
 namespace Editor
 {
@@ -37,10 +36,10 @@ namespace Editor
     void TimelinePlayers::Sync(SceneData const& scene, bool preview)
     {
         order.clear();
-        std::map<uint64_t, std::vector<size_t>> tracks;
+        Map<uint64_t, Vector<size_t>> tracks(GLOBAL_ALLOC);
         for (size_t i = 0; i < scene.tracks.size(); ++i)
-            tracks[scene.tracks[i].sequence].push_back(i);
-        std::set<uint64_t> live;
+            tracks.try_emplace(scene.tracks[i].sequence, GLOBAL_ALLOC).first->second.push_back(i);
+        Set<uint64_t> live(GLOBAL_ALLOC);
         for (size_t i = 0; i < scene.components.size(); ++i)
         {
             auto const& c = scene.components[i];
@@ -55,29 +54,30 @@ namespace Editor
             state.custom.clear();
             state.markers.clear();
             state.gameplay = !preview;
-            for (auto index : tracks[p.sequence])
-            {
-                auto const& row = scene.tracks[index];
-                state.duration = std::max(state.duration, row.Duration());
-                if (row.mute)
-                    continue;
-                if (row.data.type == "markers")
-                    state.markers.insert(state.markers.end(), row.data.markers.begin(), row.data.markers.end());
-                else if (!row.data.type.empty())
+            if (auto found = tracks.find(p.sequence); found != tracks.end())
+                for (auto index : found->second)
                 {
-                    auto id = row.data.Target(c.documentID);
-                    auto light = std::ranges::find(scene.lights, id, &SceneLight::documentID);
-                    if (id && light != scene.lights.end())
-                        state.custom.push_back({index, size_t(light - scene.lights.begin())});
+                    auto const& row = scene.tracks[index];
+                    state.duration = std::max(state.duration, row.Duration());
+                    if (row.mute)
+                        continue;
+                    if (row.data.type == "markers")
+                        state.markers.insert(state.markers.end(), row.data.markers.begin(), row.data.markers.end());
+                    else if (!row.data.type.empty())
+                    {
+                        auto id = row.data.Target(c.documentID);
+                        auto light = std::ranges::find(scene.lights, id, &SceneLight::documentID);
+                        if (id && light != scene.lights.end())
+                            state.custom.push_back({index, size_t(light - scene.lights.begin())});
+                    }
+                    for (size_t j = 0; j < row.strips.size(); ++j)
+                    {
+                        auto const& s = row.strips[j];
+                        int clip = scene.BoundClip(c, s.clip);
+                        if (clip >= 0 && scene.clips[clip].issue.empty())
+                            state.strips.push_back({index, j, clip});
+                    }
                 }
-                for (size_t j = 0; j < row.strips.size(); ++j)
-                {
-                    auto const& s = row.strips[j];
-                    int clip = scene.BoundClip(c, s.clip);
-                    if (clip >= 0 && scene.clips[clip].issue.empty())
-                        state.strips.push_back({index, j, clip});
-                }
-            }
             if (state.sequence != p.sequence)
             {
                 state.sequence = p.sequence;
@@ -124,8 +124,8 @@ namespace Editor
             auto file = AssetBytes::Open(entry.generic_u8string());
             auto name = entry.generic_u8string();
             if (file)
-                extensions.emplace(std::string(name.begin(), name.end()),
-                                   std::string(file.begin(), file.end()));
+                extensions.emplace(String(reinterpret_cast<char const*>(name.data()), name.size()),
+                                   String(reinterpret_cast<char const*>(file.data()), file.size()));
         }
     }
 
@@ -278,8 +278,8 @@ namespace Editor
     }
 
     bool TimelineEvaluator::Evaluate(Foundation::Scripting::Package& vm, SceneData& scene, float time, int soloClip,
-                                     std::string& error, TimelinePlayers* players, double dt,
-                                     std::span<const ClipSample> gameplay)
+                                     String& error, TimelinePlayers* players, double dt,
+                                     Span<const ClipSample> gameplay)
     {
         samples.clear();
         powers.clear();

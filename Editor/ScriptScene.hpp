@@ -30,17 +30,17 @@ namespace Editor
         float minimum{}, maximum{}, distance{};
         uint64_t pivotID{};
         const char* disabled{};
-        std::vector<Target> targets;
-        void Measure(const SceneData& scene, int pivot, std::span<const int> nodes);
+        Vector<Target> targets{GLOBAL_ALLOC};
+        void Measure(const SceneData& scene, int pivot, Span<const int> nodes);
         bool Apply(SceneData& scene, float value) const;
     };
 
     namespace ScriptScene
     {
         // Read a declarative subtree in preorder. Parent indices refer to the staged edit.
-        void ReadTree(lua_State* L, int spec, std::vector<ScriptNode>& nodes);
+        void ReadTree(lua_State* L, int spec, Vector<ScriptNode>& nodes);
         void PushPosition(lua_State* L, float3 position);
         void PushNode(lua_State* L, const Node& node);
-        void ReadPolyline(lua_State* L, std::vector<float3>& points, std::vector<GizmoLine>& lines);
+        void ReadPolyline(lua_State* L, Vector<float3>& points, Vector<GizmoLine>& lines);
     } // namespace ScriptScene
 } // namespace Editor

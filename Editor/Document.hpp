@@ -40,16 +40,32 @@ namespace Editor
     struct DocumentRow
     {
         uint64_t id{};
-        std::vector<uint8_t> values;
+        Vector<uint8_t> values{GLOBAL_ALLOC};
         SharedPtr<const Asset::Mesh> mesh;
         SharedPtr<const FTexture> image;
-        std::vector<ProbeRegion> probes;
+        Vector<ProbeRegion> probes{GLOBAL_ALLOC};
         SceneLightmap lightmap;
         RenderSettings renderSettings;
         bool operator==(DocumentRow const&) const = default;
     };
     using RowPtr = SharedPtr<const DocumentRow>;
-    using DocumentImage = std::array<std::vector<RowPtr>, size_t(Section::Count)>;
+    struct DocumentImage
+    {
+        static constexpr size_t count = size_t(Section::Count);
+        Array<Vector<RowPtr>, count> sections = []<size_t... I>(std::index_sequence<I...>)
+        {
+            return Array<Vector<RowPtr>, count>{((void)I, Vector<RowPtr>(GLOBAL_ALLOC))...};
+        }(std::make_index_sequence<count>{});
+
+        Vector<RowPtr>& operator[](size_t i) { return sections[i]; }
+        Vector<RowPtr> const& operator[](size_t i) const { return sections[i]; }
+        auto begin() { return sections.begin(); }
+        auto end() { return sections.end(); }
+        auto begin() const { return sections.begin(); }
+        auto end() const { return sections.end(); }
+        constexpr size_t size() const { return count; }
+        bool operator==(DocumentImage const&) const = default;
+    };
     void CaptureDocument(SceneData& scene, uint64_t& nextID, DocumentImage& image, SectionMask fields);
     bool DecodeDocument(DocumentImage const& image, SceneData& scene);
     bool SaveDocumentFile(char const* path, DocumentImage const& image, String& error, String const& assetFolder = {});
@@ -58,7 +74,7 @@ namespace Editor
     bool LoadModelTemplate(char const* path, SceneData& scene, String& error);
     bool IsDocumentPath(char const* path);
     class ProjectLibrary;
-    bool LoadProjectDocument(char const* path, SceneData& scene, String& error, std::shared_ptr<ProjectLibrary>& library,
+    bool LoadProjectDocument(char const* path, SceneData& scene, String& error, SharedPtr<ProjectLibrary>& library,
                              JobSystem* workers, std::atomic_bool const& cancel);
     bool CookDesktopScene(char const* path, DocumentImage const& image, String& error, ProjectLibrary* library = nullptr);
     bool LoadCookedScene(char const* path, SceneData& scene, String& error);
@@ -70,7 +86,7 @@ namespace Editor
         size_t index;
         RowPtr before, after;
         // Empty for insertion/removal of an entire record.
-        std::vector<StringView> fields;
+        Vector<StringView> fields{GLOBAL_ALLOC};
     };
     enum class ChangeOrigin
     {
@@ -81,7 +97,7 @@ namespace Editor
     struct DocumentEdit
     {
         String label;
-        std::vector<RecordChange> changes;
+        Vector<RecordChange> changes{GLOBAL_ALLOC};
         uint64_t revision{};
         bool NeedsProbeSourceCheck(SceneData const& scene) const;
     };
@@ -106,7 +122,7 @@ namespace Editor
     private:
         uint64_t Revision() const { return cursor ? entries[cursor - 1].revision : 0; }
         DocumentImage current;
-        std::vector<DocumentEdit> entries;
+        Vector<DocumentEdit> entries{GLOBAL_ALLOC};
         size_t cursor{};
         uint64_t nextID{1}, nextRevision{1}, saved{};
     };

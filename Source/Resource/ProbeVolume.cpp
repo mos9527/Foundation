@@ -61,9 +61,9 @@ float3 FProbeGrid::FaceDistances() const
     return 1.f / float3(length(normals[0]), length(normals[1]), length(normals[2]));
 }
 
-std::array<float3, 8> FProbeGrid::Corners() const
+Array<float3, 8> FProbeGrid::Corners() const
 {
-    std::array<float3, 8> corners;
+    Array<float3, 8> corners;
     for (int i = 0; i < 8; ++i)
         corners[i] = axes * float3(i & 1 ? upper.x : lower.x, i & 2 ? upper.y : lower.y, i & 4 ? upper.z : lower.z);
     return corners;

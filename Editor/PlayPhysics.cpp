@@ -56,7 +56,7 @@ namespace Editor
     }
 
     bool PlaySession::AddBody(int i, bool sphere, PhysicsMotionType motion, bool sensor, float3 size,
-                              std::string& error)
+                              String& error)
     {
         if (bodies.empty())
             bodies.resize(world.nodes.size());
@@ -64,19 +64,19 @@ namespace Editor
         Transform t;
         if (bodies[i] || !ColliderTransform(node.world, sphere, t))
         {
-            error = std::string(node.name.c_str()) +
+            error = node.name +
                 (bodies[i]    ? " already has a body"
                      : sphere ? " needs a uniformly scaled sphere without shear or reflection"
                               : " needs a finite box with nonzero extents and no shear or reflection");
             return false;
         }
         if (!physics)
-            physics = std::make_unique<JoltPhysicsWorld>();
+            physics = ConstructUnique<JoltPhysicsWorld>(GLOBAL_ALLOC);
         Body b{.spawn = {t.position, t.rotation}, .scale = t.scale, .dynamic = motion == PhysicsMotionType::Dynamic};
         auto extents = .5f * t.scale * size;
         if (!std::isfinite(extents.x) || !std::isfinite(extents.y) || !std::isfinite(extents.z))
         {
-            error = "Invalid collider dimensions on " + std::string(node.name.c_str());
+            error = "Invalid collider dimensions on " + node.name;
             return false;
         }
         PhysicsShapeDesc shape{.type = sphere ? PhysicsShapeType::Sphere : PhysicsShapeType::Box,
@@ -104,16 +104,16 @@ namespace Editor
             }
             (void)physics->DestroyShape(b.shape);
         }
-        error = "Could not create collider for " + std::string(node.name.c_str());
+        error = "Could not create collider for " + node.name;
         return false;
     }
 
-    bool PlaySession::AddBodies(std::string_view tag, bool sphere, bool dynamic, std::string& error)
+    bool PlaySession::AddBodies(StringView tag, bool sphere, bool dynamic, String& error)
     {
-        std::vector<int> added;
+        Vector<int> added(GLOBAL_ALLOC);
         for (int i : world.order)
         {
-            if (world.nodes[i].tag.c_str() != tag)
+            if (world.nodes[i].tag != tag)
                 continue;
             if (!AddBody(i, sphere, dynamic ? PhysicsMotionType::Dynamic : PhysicsMotionType::Static, false, float3(1),
                          error))
@@ -157,7 +157,7 @@ namespace Editor
             return luaL_error(L, "Create tagged bodies at startup");
         bool ok;
         {
-            std::string error;
+            String error;
             ok = host.AddBodies(tag, sphere, dynamic, error);
             if (!ok)
                 lua_pushstring(L, error.c_str());
@@ -233,7 +233,7 @@ namespace Editor
         return 0;
     }
 
-    bool PlaySession::SetBodyPose(int node, PhysicsBodyPose const& pose, std::string& error)
+    bool PlaySession::SetBodyPose(int node, PhysicsBodyPose const& pose, String& error)
     {
         if (!HasBody(node) || !std::isfinite(dot(pose.position, pose.position)) ||
             !std::isfinite(dot(pose.rotation, pose.rotation)) || dot(pose.rotation, pose.rotation) < 1e-12f)
@@ -250,7 +250,7 @@ namespace Editor
         return PublishTransforms(error);
     }
 
-    bool PlaySession::PublishTransforms(std::string& error)
+    bool PlaySession::PublishTransforms(String& error)
     {
         for (int i : world.order)
         {
@@ -262,7 +262,7 @@ namespace Editor
                 PhysicsBodyPose pose;
                 if (physics->GetBodyPose(b->handle, pose) != PhysicsStatus::Ok)
                 {
-                    error = "Could not read the simulated pose for " + std::string(node.name.c_str());
+                    error = "Could not read the simulated pose for " + node.name;
                     return false;
                 }
                 transform = Transform{pose.position, pose.rotation, b->scale}.Matrix();

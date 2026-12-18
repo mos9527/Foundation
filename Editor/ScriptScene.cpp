@@ -78,7 +78,7 @@ namespace Editor::ScriptScene
                 luaL_error(L, "negative light power");
             return item.light;
         }
-        void ReadNode(lua_State* L, int spec, std::vector<ScriptNode>& nodes, int parent, int depth)
+        void ReadNode(lua_State* L, int spec, Vector<ScriptNode>& nodes, int parent, int depth)
         {
             luaL_checkstack(L, 10, "node tree");
             luaL_checktype(L, spec, LUA_TTABLE);
@@ -140,7 +140,7 @@ namespace Editor::ScriptScene
         lua_setfield(L, -2, "pivot");
     }
 
-    void ReadTree(lua_State* L, int spec, std::vector<ScriptNode>& nodes) { ReadNode(L, spec, nodes, -1, 0); }
+    void ReadTree(lua_State* L, int spec, Vector<ScriptNode>& nodes) { ReadNode(L, spec, nodes, -1, 0); }
 
     void PushPosition(lua_State* L, float3 position)
     {
@@ -151,7 +151,7 @@ namespace Editor::ScriptScene
             lua_rawseti(L, -2, i + 1);
         }
     }
-    void ReadPolyline(lua_State* L, std::vector<float3>& points, std::vector<GizmoLine>& lines)
+    void ReadPolyline(lua_State* L, Vector<float3>& points, Vector<GizmoLine>& lines)
     {
         luaL_checktype(L, 2, LUA_TTABLE);
         size_t count = lua_rawlen(L, 2);
@@ -175,7 +175,7 @@ namespace Editor::ScriptScene
 
 namespace Editor
 {
-    void ScriptDistanceSlider::Measure(const SceneData& scene, int pivot, std::span<const int> nodes)
+    void ScriptDistanceSlider::Measure(const SceneData& scene, int pivot, Span<const int> nodes)
     {
         pivotID = scene.nodes[pivot].documentID;
         targets.clear();

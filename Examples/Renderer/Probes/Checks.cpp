@@ -819,7 +819,7 @@ namespace ProbeExample
                            .direction = normalize(float3(-1, 0, -1)), .params = {.6f, .6f, .4f, 0},
                            .dpdu = {1, 0, 0}, .dpdv = {0, -1, 0}};
             gpu.EndScene(t);
-            for (auto [period, bilinear] : {std::pair{0u, false}, std::pair{1u, false}, std::pair{1u, true}})
+            for (auto [period, bilinear] : {Pair{0u, false}, Pair{1u, false}, Pair{1u, true}})
             {
                 auto* r = ctx.renderer.get();
                 RendererConfig cfg{.viewFlags = ViewFlagsBits::EnableRasterRTShadows | ViewFlagsBits::ForceRasterHardShadows,
@@ -1081,7 +1081,7 @@ namespace ProbeExample
         char uuid[40];
         auto path = Format("{}{}.pixels", folder.get(), FUUID::Generate().Format(uuid, sizeof(uuid)));
         auto next = path + ".tmp";
-        std::array<uint8_t, 80> pixels{}; // RGBA8 levels 4x4 and 2x2.
+        Array<uint8_t, 80> pixels{}; // RGBA8 levels 4x4 and 2x2.
         pixels.fill(37);
         CHECK(SDL_SaveFile(path.c_str(), pixels.data(), pixels.size()));
         TextureHandle handle;
@@ -1106,7 +1106,7 @@ namespace ProbeExample
     {
         FTexture source(GLOBAL_ALLOC);
         source.Initialize(RHIResourceFormat::R8G8B8A8Unorm, RHITextureDimension::E2D, 513, 515, 1, 10);
-        std::vector<uint8_t> bytes(source.GetSize());
+        Vector<uint8_t> bytes(source.GetSize(), GLOBAL_ALLOC);
         size_t offset = 0;
         for (uint32_t mip = 0; mip < source.GetNumMips(); ++mip)
         {
@@ -1150,7 +1150,7 @@ namespace ProbeExample
         Vector<Renderer::DebugGraphNode> nodes(GLOBAL_ALLOC);
         Vector<Renderer::DebugGraphEdge> edges(GLOBAL_ALLOC);
         r->DbgGetGraph(nodes, edges);
-        std::vector<double>* profile = nullptr;
+        Vector<double>* profile = nullptr;
         auto draw = [&]
         {
             gpu.BeginTextureFrame();
@@ -1210,7 +1210,7 @@ namespace ProbeExample
         {
             gpu.textureStreaming.feedback = enabled;
             for (int i = 0; i < 8; ++i) draw();
-            std::vector<double> times;
+            Vector<double> times(GLOBAL_ALLOC);
             profile = &times;
             for (int i = 0; i < 40; ++i) draw();
             profile = nullptr;
@@ -1262,12 +1262,12 @@ namespace ProbeExample
             Examples_NewFrame(r);
             r->WaitForFrame();
             auto pixel = r->DerefResource(overlay).Get<RHIBuffer*>()->Map<uint8_t>() + 4 * (32 * 64 + 32);
-            return std::array<int, 3>{pixel[0], pixel[1], pixel[2]};
+            return Array<int, 3>{pixel[0], pixel[1], pixel[2]};
         };
         CHECK(mipColor(0, 3)[2] >= 127);
         CHECK(mipColor(1, 3)[1] == 255);
         CHECK(mipColor(2, 3)[0] == 255);
-        CHECK((mipColor(2, 0) == std::array<int, 3>{0, 0, 0}));
+        CHECK((mipColor(2, 0) == Array<int, 3>{0, 0, 0}));
         Examples_ResetRenderer(ctx);
         cfg.viewFlags = ViewFlagsBits::BaseColor;
         // Compare the same image, sampler and camera through both path-tracing material paths.
@@ -1437,7 +1437,7 @@ namespace ProbeExample
         FTexture color(GLOBAL_ALLOC);
         color.Initialize(RHIResourceFormat::R8G8B8A8Unorm, RHITextureDimension::E2D, 4, 4);
         color.bytes.resize(color.GetSize());
-        std::vector<uint8_t> blocks(compressed.GetSize());
+        Vector<uint8_t> blocks(compressed.GetSize(), GLOBAL_ALLOC);
         size_t blockOffset = 0;
         for (uint32_t level = 0; level < compressed.GetNumMips(); ++level)
         {
@@ -1837,9 +1837,9 @@ namespace ProbeExample
                         }
                     });
             };
-            auto split = roundTrip(Graphics, kInvalidHandle, std::array{first}, 0);
-            auto join = roundTrip(Compute, split, std::array{left, right}, 1);
-            roundTrip(Graphics, join, std::array{joined}, 3);
+            auto split = roundTrip(Graphics, kInvalidHandle, Array<ResourceHandle, 1>{first}, 0);
+            auto join = roundTrip(Compute, split, Array<ResourceHandle, 2>{left, right}, 1);
+            roundTrip(Graphics, join, Array<ResourceHandle, 1>{joined}, 3);
             r->EndSetup();
 
             auto const& stats = r->GetTransientMemoryStats();
@@ -2547,8 +2547,8 @@ namespace ProbeExample
         bool training = false, gathering = false;
         while (!job.Complete())
         {
-            training |= std::string_view(job.StageName()) == "Training";
-            gathering |= std::string_view(job.StageName()) == "Gathering";
+            training |= StringView(job.StageName()) == "Training";
+            gathering |= StringView(job.StageName()) == "Gathering";
             CHECK(job.Advance(gpu, error));
         }
         CHECK(training && gathering && job.Finish(field, error, &debug));
@@ -2658,7 +2658,7 @@ namespace ProbeExample
         for (int step = 0; !job.Complete(); ++step)
         {
             CHECK(step < 512);
-            if (!refined && std::string_view(job.StageName()) == "Refining cache")
+            if (!refined && StringView(job.StageName()) == "Refining cache")
             {
                 refined = true;
                 initialError = job.CacheRSE();
@@ -2710,7 +2710,7 @@ namespace ProbeExample
                 CHECK(step < 512);
                 CHECK(job.TracedPaths() >= previousPaths);
                 previousPaths = job.TracedPaths();
-                if (std::string_view(job.StageName()) == "Gathering")
+                if (StringView(job.StageName()) == "Gathering")
                     CHECK(job.Progress() >= 0 && job.Progress() <= 1);
                 CHECK(job.Advance(gpu, error));
             }
@@ -2776,7 +2776,7 @@ namespace ProbeExample
         cached.samples = 65;
         cached.trainingSamples = 137;
         CHECK(job.Begin(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, cached, error));
-        while (std::string_view(job.StageName()) == "Training")
+        while (StringView(job.StageName()) == "Training")
             CHECK(job.Advance(gpu, error));
         CHECK(std::abs(job.Progress() - 137.f / 202.f) < 1e-5f);
         while (!job.Complete())

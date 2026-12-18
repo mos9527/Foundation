@@ -1,11 +1,11 @@
 #pragma once
+#include <Core/Container.hpp>
 #include <Core/Logging.hpp>
 #include <lua.hpp>
-#include <string_view>
 
 namespace Editor
 {
-    inline int PrintLua(lua_State* L, std::string_view scope)
+    inline int PrintLua(lua_State* L, Foundation::Core::StringView scope)
     {
         int arguments = lua_gettop(L);
         luaL_Buffer buffer;
@@ -20,7 +20,7 @@ namespace Editor
         luaL_pushresult(&buffer);
         size_t length;
         const char* message = lua_tolstring(L, -1, &length);
-        LOG(Editor, LogInfo, "[Lua {}] {}", scope, std::string_view(message, length));
+        LOG(Editor, LogInfo, "[Lua {}] {}", scope, Foundation::Core::StringView(message, length));
         return 0;
     }
 }

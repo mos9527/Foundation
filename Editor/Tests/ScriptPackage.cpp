@@ -19,11 +19,11 @@ static void TestArmature(ScriptPackage& scripts)
     skin.root = 1;
     skin.joints.push_back(1);
     skin.inverseBind.push_back(mat4(1));
-    scene.meshes.push_back({.source = std::make_shared<Asset::Mesh>(), .node = 0, .skin = 0});
+    scene.meshes.push_back({.source = ConstructShared<Asset::Mesh>(GLOBAL_ALLOC), .node = 0, .skin = 0});
     DocumentHistory history;
     history.Reset(scene);
     ScriptContext ctx{scene, 1, 0};
-    std::string error;
+    String error;
     auto eval = [&](const char* code) { return scripts.Evaluate(code, ctx, history, error); };
     CHECK(scene.meshes.front().detached);
     CHECK_MSG(eval(R"(
@@ -35,7 +35,7 @@ static void TestArmature(ScriptPackage& scripts)
         end)
     )"),
               "{}", error);
-    CHECK(scene.meshes.front().boundJoints == std::vector<int>{2});
+    CHECK(scene.meshes.front().boundJoints == Vector<int>({2}, GLOBAL_ALLOC));
     CHECK(!eval(R"(
         ctx.document:edit("Discard", function(tx)
             tx:set(ctx.selection:component("Armature"), "root", nil)
@@ -52,7 +52,7 @@ static void TestArmature(ScriptPackage& scripts)
     CHECK(scene.meshes.front().detached);
 }
 
-static void TestConsole(std::unique_ptr<ScriptPackage>& scripts, const char* entry)
+static void TestConsole(UniquePtr<ScriptPackage>& scripts, const char* entry)
 {
     SceneData scene;
     scene.nodes.emplace_back();
@@ -61,12 +61,12 @@ static void TestConsole(std::unique_ptr<ScriptPackage>& scripts, const char* ent
     DocumentHistory history;
     history.Reset(scene);
     ScriptContext ctx{scene, 1, 0, TimelineTransport{0, 5, 0, false}};
-    std::vector<std::string> output;
+    Vector<String> output(GLOBAL_ALLOC);
     Foundation_SetLogSink([](void* sink, LogLevel, const char*, double, const char* message)
-                          { static_cast<std::vector<std::string>*>(sink)->emplace_back(message); }, &output);
-    std::string error;
+                          { static_cast<Vector<String>*>(sink)->emplace_back(message); }, &output);
+    String error;
     int root = -1;
-    auto eval = [&](std::string_view code)
+    auto eval = [&](StringView code)
     {
         output.clear();
         error.clear();
@@ -76,9 +76,9 @@ static void TestConsole(std::unique_ptr<ScriptPackage>& scripts, const char* ent
     CHECK(eval("local t = {}; for i=1,256 do t[i]=i end; return table.unpack(t)") && output.size() == 1 &&
           output[0].ends_with("255\t256"));
     CHECK(eval("value = require('settings').offset\nfunction triple(n) return n * 3 end") && output.empty());
-    std::unique_ptr<ScriptPackage> scratch;
+    UniquePtr<ScriptPackage> scratch;
     CHECK_MSG(ScriptPackage::Load(scratch, nullptr, error), "{}", error);
-    auto scratchEval = [&](std::string_view code)
+    auto scratchEval = [&](StringView code)
     {
         output.clear();
         return scratch->Evaluate(code, ctx, history, error, &root);
@@ -124,14 +124,14 @@ static void TestComponentFields(ScriptPackage& scripts, const fs::path& folder)
     scene.order.push_back(0);
     scene.lights.push_back({0, {.flags = kGSLightTypePoint}});
     scene.clips.emplace_back().name = "Walk";
-    auto mesh = std::make_shared<Asset::Mesh>();
+    auto mesh = ConstructShared<Asset::Mesh>(GLOBAL_ALLOC);
     mesh->vertices.resize(3);
     mesh->indices = {0, 1, 2};
     scene.meshes.push_back({.source = mesh, .node = 0});
     DocumentHistory history;
     history.Reset(scene);
     ScriptContext ctx{scene, 1, 0};
-    std::string error;
+    String error;
     auto eval = [&](const char* source) { return scripts.Evaluate(source, ctx, history, error); };
     CHECK_MSG(eval(R"(
         ctx.document:edit("Attach", function(tx)
@@ -156,14 +156,14 @@ static void TestComponentFields(ScriptPackage& scripts, const fs::path& folder)
     )"),
               "{}", error);
     String diagnostic;
-    auto path = (folder / "fields.fndoc").string();
+    auto path = ProjectLibrary::Text(folder / "fields.fndoc");
     CHECK(SaveDocumentFile(path.c_str(), history.Current(), diagnostic));
     CHECK(LoadDocumentFile(path.c_str(), scene, diagnostic));
     CHECK(scene.components.back().type == "Timeline" && scene.components.back().timeline.sequence != 0);
     history.Reset(scene);
     ++ctx.generation;
     CHECK(!eval("saved:get('amount')") && error.find("no longer") != error.npos);
-    std::unique_ptr<ScriptPackage> anonymous;
+    UniquePtr<ScriptPackage> anonymous;
     CHECK(ScriptPackage::Load(anonymous, nullptr, error));
     CHECK_MSG(anonymous->Evaluate(R"(
         local c = ctx.object:component("test.fields")
@@ -186,14 +186,14 @@ static void TestComponentFields(ScriptPackage& scripts, const fs::path& folder)
                "assert(not pcall(function() held:index() end))"));
     scene.clips[0].issue.clear();
     CHECK(eval("assert(held:index() == 1)"));
-    CHECK(fs::remove(path));
+    CHECK(fs::remove(fs::u8path(path)));
 }
 
 static void TestPlay(DocumentImage const& rig, const char* editorEntry, fs::path const& folder)
 {
     SceneData authored;
     CHECK(DecodeDocument(rig, authored));
-    auto mesh = std::make_shared<Asset::Mesh>();
+    auto mesh = ConstructShared<Asset::Mesh>(GLOBAL_ALLOC);
     authored.meshes.emplace_back().source = mesh;
     DocumentHistory history;
     history.Reset(authored);
@@ -210,12 +210,12 @@ static void TestPlay(DocumentImage const& rig, const char* editorEntry, fs::path
     history.Accept(false);
     auto undo = history.Step(false), redo = history.Step(true);
     const auto entry = fs::u8path(editorEntry).parent_path() / "runtime.lua";
-    std::string error;
+    String error;
     for (int run = 0; run < 2; ++run)
     {
         SceneData world;
         PlaySession play(world);
-        CHECK_MSG(play.Start(history.Current(), {entry}, error), "{}", error);
+        CHECK_MSG(play.Start(history.Current(), {&entry, 1}, error), "{}", error);
         CHECK(play.world.meshes.front().source == mesh && play.world.lights[1].light.power == 120.f);
         CHECK(play.Actions().size() == 1 && play.Actions()[0].key == "Space" && play.ticks == 0);
         play.SetInput(0, true, true);
@@ -233,7 +233,7 @@ static void TestPlay(DocumentImage const& rig, const char* editorEntry, fs::path
                          "f.on_tick(function() lamp:set('power', 0); error('broken cue') end)";
     SceneData failingWorld;
     PlaySession failing(failingWorld);
-    CHECK(failing.Start(history.Current(), {bad}, error));
+    CHECK(failing.Start(history.Current(), {&bad, 1}, error));
     CHECK(!failing.Advance(PlaySession::tickSeconds, false, error) && error.find("broken cue") != error.npos);
     CHECK(authored.lights[1].light.power == 120.f && fs::remove(bad));
 }
@@ -306,7 +306,7 @@ static void TestProjectModules(fs::path const& root)
         history.Reset(data);
         SceneData world;
         PlaySession game(world);
-        std::string error;
+        String error;
         CHECK_MSG(game.Start(history.Current(), {}, error, {}, project), "{}", error);
         CHECK_MSG(game.Advance(game.tickSeconds, false, error), "{}", error);
         CHECK(game.status == "shared");
@@ -341,7 +341,7 @@ static void TestProjectBehaviours(fs::path const& root, ScriptPackage& scripts)
 {
     auto path = ProjectLibrary::Text(root / "Marble.fndoc");
     String diagnostic;
-    std::shared_ptr<ProjectLibrary> library;
+    SharedPtr<ProjectLibrary> library;
     SceneData scene, second;
     CHECK_MSG(LoadProjectDocument(path.c_str(), scene, diagnostic, library, nullptr, std::atomic_bool{}), "{}", diagnostic);
     DocumentHistory history;
@@ -369,7 +369,7 @@ return {
     on_trigger_exit=function(self,other) game.set_status("left "..self.node) end
 })";
     CHECK(library->InstallScript("Probe.lua", source, probe, diagnostic));
-    std::string error;
+    String error;
     for (int selected : {int(pad), int(pad), int(offset + pad)})
     {
         ScriptContext context{scene, 1, selected};
@@ -417,7 +417,7 @@ return {
             snapshot.Reset(packed);
         }
         PlaySession game(world);
-        std::string error;
+        String error;
         CHECK_MSG(game.Start(cooked ? snapshot.Current() : saved.Current(), {}, error, {},
                              cooked ? nullptr : library.get()),
                   "{}", error);
@@ -454,7 +454,9 @@ return {
     CHECK_MSG(undoPlay.Start(history.Destination(false), {}, error), "{}", error);
     auto file = fs::u8path(library->Source(probe).c_str());
     fs::rename(file, file.parent_path() / "Renamed.lua");
-    fs::rename(file.string() + ".meta", file.parent_path() / "Renamed.lua.meta");
+    auto metaFile = file;
+    metaFile += ".meta";
+    fs::rename(metaFile, file.parent_path() / "Renamed.lua.meta");
     CHECK(library->Scan(diagnostic));
     std::ofstream(file.parent_path() / "Renamed.lua") << "return {start=function(self) error('edited source') end}";
     SceneData world;
@@ -464,7 +466,7 @@ return {
     fs::remove_all(root);
 }
 
-static void TestTriLight(const char* entry, const fs::path& folder, std::unique_ptr<ScriptPackage>& scripts)
+static void TestTriLight(const char* entry, const fs::path& folder, UniquePtr<ScriptPackage>& scripts)
 {
     SceneData scene;
     scene.nodes.push_back({.name = "Subject parent", .rest = {.position = {4, 5, 6}, .scale = {2, 2, 2}}});
@@ -474,11 +476,11 @@ static void TestTriLight(const char* entry, const fs::path& folder, std::unique_
     DocumentHistory history;
     history.Reset(scene);
     ScriptContext ctx{scene, 1, 1};
-    std::string error;
+    String error;
     CHECK_MSG(ScriptPackage::Load(scripts, entry, error), "{}", error);
     CHECK(scripts->Panels().size() == 1 && !scripts->Panels()[0].open);
     CHECK(scripts->Commands()[0].addMenuLabel == "Tri-Light Rig" && scripts->Commands()[1].addMenuLabel.empty());
-    std::vector<PanelItem> items;
+    Vector<PanelItem> items(GLOBAL_ALLOC);
     CHECK(scripts->Describe(0, ctx, items, error) && items.size() == 1 && items[0].command == 0);
     int root;
     CHECK_MSG(scripts->Run(0, ctx, history, error, &root), "{}", error);
@@ -512,7 +514,7 @@ static void TestTriLight(const char* entry, const fs::path& folder, std::unique_
     scene.Evaluate(0);
     auto pivot = float3(scene.nodes[1].OriginWorld()[3]);
     CHECK(pivot == float3(6, 11, 8) && scene.nodes[root].rest.position == pivot);
-    std::vector<GizmoLine> lines;
+    Vector<GizmoLine> lines(GLOBAL_ALLOC);
     auto guides = [&](size_t count)
     {
         CHECK_MSG(scripts->BuildGizmos(ctx, lines, error), "{}", error);
@@ -575,7 +577,7 @@ static void TestTriLight(const char* entry, const fs::path& folder, std::unique_
     restore(true);
     inspect(root, 11);
     CHECK(std::abs(items[3].distance->distance - 2 * initialDistance) < 1e-5f);
-    auto path = (folder / "rig.fndoc").string();
+    auto path = ProjectLibrary::Text(folder / "rig.fndoc");
     String diagnostic;
     CHECK_MSG(SaveDocumentFile(path.c_str(), history.Current(), diagnostic), "{}", diagnostic);
     SceneData reopened;
@@ -749,7 +751,7 @@ void TestPlayDevices(fs::path const& work, fs::path const& source);
 
 int main(int argc, char** argv)
 {
-    if (argc == 5 && std::string_view(argv[1]) == "--project-behaviours")
+    if (argc == 5 && StringView(argv[1]) == "--project-behaviours")
     {
         auto source = fs::u8path(argv[2]), packages = fs::u8path(argv[3]);
         char uuid[40];
@@ -757,35 +759,35 @@ int main(int argc, char** argv)
         CHECK(fs::create_directory(folder));
         fs::copy(source / "Assets", folder / "Assets", fs::copy_options::recursive);
         CHECK(fs::copy_file(source / "Marble.fndoc", folder / "Marble.fndoc"));
-        std::unique_ptr<ScriptPackage> scripts;
-        std::string error;
+        UniquePtr<ScriptPackage> scripts;
+        String error;
         auto entry = ProjectLibrary::Text(packages / "TriLight/editor.lua");
         CHECK_MSG(ScriptPackage::Load(scripts, entry.c_str(), error), "{}", error);
         TestProjectModules(folder / "Modules");
         TestProjectBehaviours(folder, *scripts);
         return 0;
     }
-    if (argc == 4 && std::string_view(argv[1]) == "--lightwell")
+    if (argc == 4 && StringView(argv[1]) == "--lightwell")
     {
         TestLightwell(fs::u8path(argv[2]), fs::u8path(argv[3]));
         return 0;
     }
-    if (argc == 4 && std::string_view(argv[1]) == "--devices")
+    if (argc == 4 && StringView(argv[1]) == "--devices")
     {
         TestPlayDevices(fs::u8path(argv[2]), fs::u8path(argv[3]));
         return 0;
     }
-    if (argc == 5 && std::string_view(argv[1]) == "--fox-stage")
+    if (argc == 5 && StringView(argv[1]) == "--fox-stage")
     {
         TestFoxStage(fs::u8path(argv[2]), fs::u8path(argv[3]), fs::u8path(argv[4]));
         return 0;
     }
-    if (argc == 4 && std::string_view(argv[1]) == "--ui")
+    if (argc == 4 && StringView(argv[1]) == "--ui")
     {
         TestImmediateUI(argv[2], argv[3]);
         return 0;
     }
-    if ((argc == 3 || argc == 4) && std::string_view(argv[1]) == "--timeline")
+    if ((argc == 3 || argc == 4) && StringView(argv[1]) == "--timeline")
     {
         TestTimeline(fs::u8path(argv[2]), argc == 4 ? argv[3] : nullptr);
         return 0;
@@ -807,8 +809,8 @@ int main(int argc, char** argv)
     DocumentHistory history;
     history.Reset(scene);
     ScriptContext ctx{scene, 1, 0};
-    std::unique_ptr<ScriptPackage> scripts;
-    std::string error;
+    UniquePtr<ScriptPackage> scripts;
+    String error;
     CHECK_MSG(ScriptPackage::Load(scripts, path, error), "{}", error);
     CHECK(scripts->Commands().size() == 7 && scripts->Panels().size() == 1);
     CHECK_MSG(scripts->Run(0, ctx, history, error), "{}", error);
@@ -826,20 +828,20 @@ int main(int argc, char** argv)
     CHECK(scripts->Run(5, ctx, history, error) && ctx.transport->time == 2 && !ctx.transport->playing);
     CHECK(!scripts->Run(6, ctx, history, error) && error.find("failed cue") != error.npos);
     CHECK(ctx.transport->time == 2 && !ctx.transport->playing && history.Step(true) == redo);
-    std::vector<PanelItem> inspectorItems;
+    Vector<PanelItem> inspectorItems(GLOBAL_ALLOC);
     scene.nodes[0].tag = "test";
     CHECK(!scripts->DescribeInspector(0, ctx, inspectorItems, error) && error.find("from a command") != error.npos);
     CHECK(inspectorItems.empty() && ctx.transport->time == 2 && !ctx.transport->playing);
     CHECK(scripts->DescribeInspector(0, ctx, inspectorItems, error) && inspectorItems.empty());
     scene.nodes[0].tag.clear();
-    std::vector<GizmoLine> lines;
+    Vector<GizmoLine> lines(GLOBAL_ALLOC);
     CHECK(!scripts->BuildGizmos(ctx, lines, error) && error.find("bad_guide") != error.npos);
     CHECK(lines.size() == 2 && lines.front().a == float3(0) && lines.back().b == float3(1, 1, 0));
     CHECK(scripts->BuildGizmos(ctx, lines, error) && error.empty() && lines.size() == 2 && history.Step(true) == redo);
     CHECK(!scripts->Run(2, ctx, history, error) && error.find("expired") != error.npos);
     ++ctx.generation;
     CHECK(!scripts->Run(3, ctx, history, error) && error.find("no longer") != error.npos);
-    std::vector<PanelItem> items;
+    Vector<PanelItem> items(GLOBAL_ALLOC);
     CHECK(!scripts->Describe(0, ctx, items, error) && items.empty() && history.Step(true) == redo);
     scripts->Panels()[0].open = true;
     auto* old = scripts.get();

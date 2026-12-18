@@ -822,7 +822,7 @@ namespace Editor
     } // namespace
 
     uint64_t ObjectPicker::Draw(const ScriptContext& ctx, const char* label, uint64_t current, const char* none,
-                                float width, const std::unordered_set<uint64_t>* choices)
+                                float width, const HashSet<uint64_t>* choices)
     {
         auto& scene = ctx.scene;
         uint64_t value = current;
@@ -887,7 +887,7 @@ namespace Editor
             bool enter = ImGui::InputTextWithHint("##search", "Search by name", search, sizeof(search),
                                                   ImGuiInputTextFlags_EnterReturnsTrue);
             bool resetScroll = ImGui::IsItemEdited() || ImGui::IsWindowAppearing();
-            std::vector<int> rows;
+            Vector<int> rows(GLOBAL_ALLOC);
             for (int i : scene.order)
             {
                 auto& node = scene.nodes[i];

@@ -1,5 +1,4 @@
 #include <Renderer/Rasterizer/ProbeLighting.hpp>
-#include <bitset>
 #include <utility>
 #include "Style.hpp"
 #include "Workspace.hpp"
@@ -288,7 +287,8 @@ namespace Editor
             ImGui::Text("Cell (%u, %u, %u)", cell.x, cell.y, cell.z);
             if (pc.octants == 2)
                 ImGui::Text("Octant %u", octant);
-            ImGui::Text("0x%02X    %s   (bits 7 to 0)", mask, std::bitset<8>(mask).to_string().c_str());
+            ImGui::Text("0x%02X    %s   (bits 7 to 0)", mask,
+                        Bitset<8>(mask).to_string<char, std::char_traits<char>, StlDefaultAllocator<char>>().c_str());
             ImGui::TextUnformatted("Corner bit = x + 2y + 4z");
             ImGui::EndTooltip();
         }

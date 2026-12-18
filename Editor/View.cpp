@@ -838,7 +838,7 @@ namespace Editor
         focusGuide.halfUp = float4(pose.rotation * float3(0, halfHeight, 0), 0);
     }
 
-    int CameraView::Render(Scene& scene, PhysicalLens const* editingLens, std::span<const uint32_t> selectionMask,
+    int CameraView::Render(Scene& scene, PhysicalLens const* editingLens, Span<const uint32_t> selectionMask,
                            bool repeatPlayPose)
     {
         motionBlur.frameSeconds = ImGui::GetIO().DeltaTime;

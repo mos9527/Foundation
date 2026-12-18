@@ -280,9 +280,9 @@ namespace Asset
                     void* p = nullptr;
                     if (cgltf_load_buffer_base64(&options, size, start, &p) != cgltf_result_success)
                         return {};
-                    std::shared_ptr<void> buffer(p, [memory = options.memory](void* ptr) {
-                        memory.free_func(memory.user_data, ptr);
-                    });
+                    SharedPtr<void> buffer(
+                        p, [memory = options.memory](void* ptr) { memory.free_func(memory.user_data, ptr); },
+                        StlAllocator<uint8_t>{GLOBAL_ALLOC});
                     storage = AssetBytes(std::move(buffer), {static_cast<const uint8_t*>(p), size});
                 }
                 else
@@ -355,7 +355,7 @@ namespace Asset
         return tex;
     }
 
-    bool GltfDependencies(char const* path, std::vector<String>& paths, String& error)
+    bool GltfDependencies(char const* path, Vector<String>& paths, String& error)
     {
         cgltf_options options{};
         GltfFiles files(options);
@@ -746,7 +746,7 @@ namespace Asset
             {
                 auto& p = src.mesh->primitives[j];
                 auto jointCount = src.skin ? src.skin->joints_count : 0;
-                auto key = std::make_tuple(size_t(src.mesh - d.meshes), j, jointCount);
+                auto key = Tuple{size_t(src.mesh - d.meshes), j, size_t(jointCount)};
                 auto radius = CurveRadius(p);
                 MeshInstance instance{.node = i,
                                       .material = p.material ? int(p.material - d.materials) + 1 : 0,
@@ -809,7 +809,7 @@ namespace Asset
                 ch.interpolation = s.interpolation == cgltf_interpolation_type_cubic_spline ? Interpolation::Cubic
                     : s.interpolation == cgltf_interpolation_type_step                      ? Interpolation::Step
                                                                                             : Interpolation::Linear;
-                auto keys = std::make_shared<ChannelKeys>();
+                auto keys = ConstructShared<ChannelKeys>(GLOBAL_ALLOC);
                 keys->times = Values(s.input);
                 auto vv = Values(s.output);
                 size_t stride = ch.path == ChannelPath::Rotation ? 4 : 3;

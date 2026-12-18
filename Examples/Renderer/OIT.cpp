@@ -354,7 +354,7 @@ int main(int argc, char** argv)
 {
     argh::parser args(argc, argv);
     Settings s;
-    std::string shape, order, mode;
+    String shape, order, mode;
     args("scene", "panes") >> shape;
     args("order", "forward") >> order;
     args("mode", "raster") >> mode;

@@ -1,5 +1,4 @@
 #include "Wave.hpp"
-#include <unordered_set>
 #include "DocumentTransfer.hpp"
 #include "ProjectLibrary.hpp"
 
@@ -31,7 +30,7 @@ namespace Editor
         }
         uint64_t& Identity(uint64_t& id) { return id; }
 
-        std::vector<StringView> ChangedFields(Section section, DocumentRow const& before, DocumentRow const& after)
+        Vector<StringView> ChangedFields(Section section, DocumentRow const& before, DocumentRow const& after)
         {
             auto describe = [&](DocumentRow const& row)
             {
@@ -47,12 +46,12 @@ namespace Editor
                     one.materialNames.resize(1);
                     one.materials.resize(1);
                 }
-                std::vector<Reader::FieldBytes> fields;
+                Vector<Reader::FieldBytes> fields(GLOBAL_ALLOC);
                 Reader reader{.bytes = row.values, .description = &fields};
                 Transfer(reader, section, one, 0);
                 return fields;
             };
-            std::vector<StringView> result;
+            Vector<StringView> result(GLOBAL_ALLOC);
             if (before.values != after.values)
             {
                 auto old = describe(before), fresh = describe(after);
@@ -90,8 +89,8 @@ namespace Editor
     void DocumentHistory::EmbedHistoricalAssets(ProjectLibrary const& library)
     {
         // A portable Save As releases its project catalog. Undo may still restore earlier attachments.
-        std::unordered_map<RowPtr, RowPtr> converted;
-        std::map<String, std::pair<String, String>> sources;
+        HashMap<RowPtr, RowPtr> converted(GLOBAL_ALLOC);
+        Map<String, Pair<String, String>> sources(GLOBAL_ALLOC);
         auto embed = [&](RowPtr& row)
         {
             if (!row)
@@ -127,7 +126,7 @@ namespace Editor
                 }
                 if (embedded)
                 {
-                    auto local = std::make_shared<DocumentRow>();
+                    auto local = ConstructShared<DocumentRow>(GLOBAL_ALLOC);
                     local->id = row->id;
                     Writer w{local->values};
                     Transfer(w, Section::Components, scratch, 0);
@@ -241,7 +240,7 @@ namespace Editor
         if (skins.empty())
             return;
         uint64_t next = NextSceneID(*this);
-        std::vector<bool> upgrade(skins.size());
+        Vector<bool> upgrade(skins.size(), false, GLOBAL_ALLOC);
         for (size_t i = 0; i < skins.size(); ++i)
         {
             auto& skin = skins[i];
@@ -276,7 +275,7 @@ namespace Editor
             }
             upgrade[i] = skin.root >= 0;
         }
-        std::unordered_set<uint64_t> owners;
+        HashSet<uint64_t> owners(GLOBAL_ALLOC);
         for (auto& c : components)
             if (c.type == "Armature")
                 owners.insert(c.owner);
@@ -301,30 +300,32 @@ namespace Editor
     ScriptComponent AnimatorComponent()
     {
         return {.type = "Animator",
-                .fields = {{.name = "clip", .type = ScriptFieldType::Clip},
-                           {.name = "autoplay", .type = ScriptFieldType::Boolean, .boolean = true},
-                           {.name = "loop", .type = ScriptFieldType::Boolean, .boolean = true},
-                           {.name = "speed", .type = ScriptFieldType::Number, .number = 1}}};
+                .fields = Vector<ScriptField>(
+                    {{.name = "clip", .type = ScriptFieldType::Clip},
+                     {.name = "autoplay", .type = ScriptFieldType::Boolean, .boolean = true},
+                     {.name = "loop", .type = ScriptFieldType::Boolean, .boolean = true},
+                     {.name = "speed", .type = ScriptFieldType::Number, .number = 1}},
+                    GLOBAL_ALLOC)};
     }
 
     void SceneData::MigrateAnimators()
     {
         if (skins.empty() || clips.empty())
             return;
-        std::vector<bool> keyed(nodes.size()), live(nodes.size());
+        Vector<bool> keyed(nodes.size(), false, GLOBAL_ALLOC), live(nodes.size(), false, GLOBAL_ALLOC);
         for (auto& clip : clips)
             for (auto& channel : clip.channels)
                 keyed[channel.node] = true;
         for (int i : order)
             live[i] = true;
-        std::unordered_set<uint64_t> owners;
+        HashSet<uint64_t> owners(GLOBAL_ALLOC);
         for (auto& c : components)
             if (c.type == "Animator")
                 owners.insert(c.owner);
 
         // Prefer the character container above the skeleton. Sibling rigs under a common
         // scene node keep separate clocks. Several skins may share the same skeleton.
-        std::unordered_map<int, int> branches;
+        HashMap<int, int> branches(GLOBAL_ALLOC);
         for (auto& skin : skins)
             if (skin.root >= 0)
             {
@@ -362,7 +363,7 @@ namespace Editor
 
     void DocumentHistory::RemapForAppend(SceneData& scene)
     {
-        std::unordered_map<uint64_t, uint64_t> ids;
+        HashMap<uint64_t, uint64_t> ids(GLOBAL_ALLOC);
         auto remap = [&](uint64_t& id)
         {
             if (!id)
@@ -442,10 +443,10 @@ namespace Editor
             else
                 nextID = std::max(nextID, id + 1);
         };
-        std::vector<bool> active;
+        Vector<bool> active(GLOBAL_ALLOC);
         if (fields & Fields(Section::Nodes))
         {
-            active.resize(scene.nodes.size());
+            active.resize(scene.nodes.size(), false);
             for (int node : scene.order)
                 active[node] = true;
         }
@@ -479,7 +480,7 @@ namespace Editor
             }
             auto& slot = image[size_t(section)][i];
             if (!slot || *slot != row)
-                slot = std::make_shared<DocumentRow>(std::move(row));
+                slot = ConstructShared<DocumentRow>(GLOBAL_ALLOC, std::move(row));
         };
         for (Section section : {Section::Settings, Section::Order})
             if (fields & Fields(section))
@@ -635,7 +636,7 @@ namespace Editor
 
     bool DocumentEdit::NeedsProbeSourceCheck(SceneData const& scene) const
     {
-        std::vector<bool> changedNodes;
+        Vector<bool> changedNodes(GLOBAL_ALLOC);
         for (auto const& change : changes)
         {
             switch (change.section)
@@ -653,7 +654,7 @@ namespace Editor
             case Section::Nodes:
                 if (!change.before || !change.after || change.index >= scene.nodes.size())
                     return true;
-                changedNodes.resize(scene.nodes.size());
+                changedNodes.resize(scene.nodes.size(), false);
                 changedNodes[change.index] = true;
                 break;
             case Section::Cameras:

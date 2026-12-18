@@ -2,8 +2,6 @@
 #include <Asset/Scene.hpp>
 #include <Renderer/Rasterizer/LightmapBake.hpp>
 #include <Renderer/Rasterizer/ProbeBake.hpp>
-#include <map>
-#include <span>
 
 namespace Editor
 {
@@ -46,7 +44,7 @@ namespace Editor
         bool autoplay{true}, loop{}, bindOwner{};
         float offset{}, speed{1};
         int priority{};
-        std::vector<TimelineSlot> slots;
+        Vector<TimelineSlot> slots{GLOBAL_ALLOC};
     };
     struct BoneBinding
     {
@@ -71,7 +69,7 @@ namespace Editor
         uint64_t clip{};
         float weight{1};
         bool additive{}, firstFrame{};
-        std::vector<BoneWeight> mask;
+        Vector<BoneWeight> mask{GLOBAL_ALLOC};
     };
     struct IKSettings
     {
@@ -89,13 +87,13 @@ namespace Editor
         float weight{1};
         bool enabled{}, usePole{}, sampled{}, reachable{};
         float3 start{}, beforeMid{}, beforeEnd{}, afterMid{}, afterEnd{};
-        std::vector<int> affected;
+        Vector<int> affected{GLOBAL_ALLOC};
     };
     struct AnimatorSettings
     {
-        std::vector<BlendNode> tree;
-        std::vector<AnimationLayer> layers;
-        std::vector<IKSettings> constraints;
+        Vector<BlendNode> tree{GLOBAL_ALLOC};
+        Vector<AnimationLayer> layers{GLOBAL_ALLOC};
+        Vector<IKSettings> constraints{GLOBAL_ALLOC};
     };
     struct ReflectionProbeSettings
     {
@@ -113,15 +111,15 @@ namespace Editor
     {
         uint64_t documentID{}, owner{};
         String type;
-        std::vector<ScriptField> fields;
+        Vector<ScriptField> fields{GLOBAL_ALLOC};
         String scriptAsset, scriptName, scriptSource;
         // Loose documents and cooked scenes carry the WAV instead of a project clip ID.
         String audioName;
-        std::vector<uint8_t> audioBytes;
+        Vector<uint8_t> audioBytes{GLOBAL_ALLOC};
         TimelineSettings timeline;
         AnimatorSettings mixer;
         ReflectionProbeSettings reflection;
-        std::vector<BoneBinding> bones; // Armature overrides, including intermediate transforms.
+        Vector<BoneBinding> bones{GLOBAL_ALLOC}; // Armature overrides, including intermediate transforms.
         String armatureIssue; // Derived on document changes.
         int armatureAnimator{-1}; // Resolved from the bound root, including remapped skeletons.
     };
@@ -149,7 +147,7 @@ namespace Editor
         bool PackSkin(Skin const& binding, Vector<Node> const& nodes);
         // Compiled per mesh so two meshes sharing a source skin can follow different rigs.
         bool detached{};
-        std::vector<int> boundJoints;
+        Vector<int> boundJoints{GLOBAL_ALLOC};
         Vector<mat4> palette{GLOBAL_ALLOC};
         Vector<FQVertex> packed{GLOBAL_ALLOC};
         SharedPtr<const CookedGeometry> cooked; // Held until the asynchronous upload completes.
@@ -191,7 +189,7 @@ namespace Editor
             Additive,
             FromFirst
         } mode{Mode::Base};
-        std::span<const float> mask{}; // Compiled per clip channel. Empty means full coverage.
+        Span<const float> mask{}; // Compiled per clip channel. Empty means full coverage.
     };
 
     struct ProbeRegion;
@@ -266,7 +264,7 @@ namespace Editor
         bool operator==(RenderSettings const&) const = default;
 
     private:
-        std::vector<uint8_t> values;
+        Vector<uint8_t> values{GLOBAL_ALLOC};
     };
 
     struct SceneLightmap
@@ -287,9 +285,9 @@ namespace Editor
     {
         String assetFolder; // Relative to the project document. Empty for portable loose documents.
         String environmentAsset;
-        std::vector<ScriptModule> modules; // Embedded once per portable or cooked scene.
+        Vector<ScriptModule> modules{GLOBAL_ALLOC}; // Embedded once per portable or cooked scene.
         RenderSettings renderSettings;
-        std::vector<ProbeRegion> probeRegions;
+        Vector<ProbeRegion> probeRegions{GLOBAL_ALLOC};
         String probeIssue;
         SceneLightmap lightmap;
         String lightmapIssue;
@@ -307,8 +305,8 @@ namespace Editor
         bool MatchesLightmapSource(FLightmap const& map, uint64_t sceneHash = 0) const;
         Vector<uint32_t> ProbeContributors() const;
         uint64_t BakeStamp(bool probes) const;
-        void Schedule(float seconds, int soloClip, std::vector<ClipSample>& samples) const;
-        void SamplePose(std::span<const ClipSample> samples, std::span<const ClipSample> gameplay = {});
+        void Schedule(float seconds, int soloClip, Vector<ClipSample>& samples) const;
+        void SamplePose(Span<const ClipSample> samples, Span<const ClipSample> gameplay = {});
         // Each Animator owns a disjoint set of local transforms, including any non-joint intermediates.
         struct AnimatorPose
         {
@@ -316,21 +314,21 @@ namespace Editor
             Transform local;
             float3 weights;
         };
-        std::vector<AnimatorPose> animatorPose;
+        Vector<AnimatorPose> animatorPose{GLOBAL_ALLOC};
         static constexpr int missingAnimator = -2;
-        std::vector<int> poseSlots; // Node to pose entry, -1 for scene transforms or missingAnimator.
+        Vector<int> poseSlots{GLOBAL_ALLOC}; // Node to pose entry, -1 for scene transforms or missingAnimator.
         int AnimatorFor(int node) const;
         void ResolveAnimators();
-        std::vector<IKConstraint> constraints; // Play or preview instance, never serialized.
+        Vector<IKConstraint> constraints{GLOBAL_ALLOC}; // Play or preview instance, never serialized.
         const char* BindIK(uint64_t owner, const IKSettings& source, IKConstraint* out) const;
         void ResolveIK();
-        void SolveIK(std::span<const uint8_t> simulated = {});
+        void SolveIK(Span<const uint8_t> simulated = {});
         void MigrateAnimators();
         int ClipForRoot(uint64_t root, int source) const;
         int AnimatorClip(uint64_t owner, int source) const;
         // Pass owner zero while opening a document so missing asset references can be repaired.
         const char* MixerError(uint64_t owner, const AnimatorSettings& mixer) const;
-        void CompileMask(int clip, std::span<const BoneWeight> mask, std::vector<float>& weights) const;
+        void CompileMask(int clip, Span<const BoneWeight> mask, Vector<float>& weights) const;
         void PropagateTransforms();
         // Native reference path, also used for initial poses on import workers.
         void Evaluate(float seconds, int soloClip = -1);
@@ -351,7 +349,7 @@ namespace Editor
         bool Append(SceneData&& incoming, int parent = -1);
         const char* ReparentError(int node, int parent, Transform* basis = nullptr) const;
         bool Reparent(int node, int parent);
-        Vector<int> DeleteSubtrees(std::span<const int> roots, Vector<GeometryHandle>& geometry,
+        Vector<int> DeleteSubtrees(Span<const int> roots, Vector<GeometryHandle>& geometry,
                                    Vector<TextureHandle>& density);
         Vector<int> DeleteSubtree(int root, Vector<GeometryHandle>& geometry, Vector<TextureHandle>& density)
         {
@@ -364,7 +362,7 @@ namespace Editor
         Vector<uint64_t> materialIDs{GLOBAL_ALLOC};
         Vector<SceneVolume> volumes{GLOBAL_ALLOC};
         Vector<int> instanceNodes{GLOBAL_ALLOC};
-        std::vector<ScriptComponent> components;
+        Vector<ScriptComponent> components{GLOBAL_ALLOC};
         int sdrViewLUT{-1};
         bool useEnvironmentMap{true}, emissiveNEE{true};
     };
@@ -385,7 +383,7 @@ namespace Editor
             SharedPtr<const Asset::Mesh> source;
             GeometryHandle geometry;
         };
-        std::map<std::weak_ptr<const Asset::Mesh>, LightmapMesh, std::owner_less<>> lightmapMeshes;
+        Map<WeakPtr<const Asset::Mesh>, LightmapMesh, std::owner_less<>> lightmapMeshes{GLOBAL_ALLOC};
         Vector<ProbeVolumeHandle> probeHandles{GLOBAL_ALLOC};
         Vector<float> probeBlends{GLOBAL_ALLOC};
         Map<int, TextureHandle> matcaps{GLOBAL_ALLOC};
@@ -396,7 +394,7 @@ namespace Editor
         uint64_t revision{};
 
     private:
-        std::map<SharedPtr<const FTexture>, TextureHandle> reflectionTextures;
+        Map<SharedPtr<const FTexture>, TextureHandle> reflectionTextures{GLOBAL_ALLOC};
         Vector<GSReflectionProbe> ReflectionRows();
         Vector<GSLight> bakeLights{GLOBAL_ALLOC};
         bool supportsMeshShaders;

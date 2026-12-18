@@ -6,7 +6,6 @@
 #include <limits>
 #include <nanovdb/io/IO.h>
 #include <nanovdb/math/SampleFromVoxels.h>
-#include <string>
 
 namespace fs = std::filesystem;
 namespace
@@ -23,7 +22,7 @@ namespace
     auto ReadDensity(fs::path const& path, char const* name)
     {
         GridInput stream(path);
-        auto handle = name ? nanovdb::io::readGrid(stream, std::string(name), nanovdb::HostBuffer{})
+        auto handle = name ? nanovdb::io::readGrid(stream, name, nanovdb::HostBuffer{})
                            : nanovdb::io::readGrid(stream, 0, nanovdb::HostBuffer{});
         auto const* grid = handle.grid<float>();
         if (!grid || grid->isLevelSet() || grid->tree().root().background() != 0)

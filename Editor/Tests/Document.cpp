@@ -20,12 +20,12 @@ namespace
         s.clips.emplace_back().channels.emplace_back();
         auto& ch = s.clips[0].channels[0];
         ch.node = 0;
-        auto chKeys = std::make_shared<ChannelKeys>();
+        auto chKeys = ConstructShared<ChannelKeys>(GLOBAL_ALLOC);
         chKeys->times = {0, 1};
         chKeys->values = {float4(0), float4(1)};
         ch.keys = chKeys;
         s.tracks.emplace_back().strips.push_back({.clip = 0, .end = 1, .clipEnd = 1});
-        auto cpu = std::make_shared<Asset::Mesh>();
+        auto cpu = ConstructShared<Asset::Mesh>(GLOBAL_ALLOC);
         cpu->vertices.resize(3);
         cpu->vertices[1].position.x = 1;
         cpu->vertices[2].position.y = 1;
@@ -164,7 +164,7 @@ namespace
         scene.nodes.push_back({.name = "Hips", .joint = true});
         scene.nodes.push_back({.name = "Key", .parent = 4, .rest = {.position = {3, 0, 0}}, .joint = true});
         scene.order = {0, 1, 2, 3, 4, 5};
-        auto geometry = std::make_shared<Asset::Mesh>(*scene.meshes.front().source);
+        auto geometry = ConstructShared<Asset::Mesh>(GLOBAL_ALLOC, *scene.meshes.front().source);
         geometry->joints.resize(3, glm::uvec4(0));
         geometry->weights.resize(3, float4(1, 0, 0, 0));
         scene.meshes.clear();
@@ -206,7 +206,7 @@ namespace
                 mesh.PackSkin(data.skins[mesh.skin], data.nodes);
             }
             CHECK(data.meshes[0].palette[0][3].x == 0 && data.meshes[1].palette[0][3].x == 3);
-            CHECK(data.meshes[1].boundJoints == std::vector<int>({5, 4}));
+            CHECK(data.meshes[1].boundJoints == Vector<int>({5, 4}, GLOBAL_ALLOC));
         };
         check(scene);
         CHECK(ApplyPropertyEdit(scene, *history.Step(false), false));
@@ -234,7 +234,7 @@ namespace
             CHECK(loaded.components[1].bones.front().target == loaded.nodes[5].documentID);
             SceneData base = Fixture();
             CHECK(base.Append(std::move(loaded)));
-            CHECK(base.meshes.back().boundJoints == std::vector<int>({7, 6}));
+            CHECK(base.meshes.back().boundJoints == Vector<int>({7, 6}, GLOBAL_ALLOC));
         }
         Vector<GeometryHandle> geometryHandles{GLOBAL_ALLOC};
         Vector<TextureHandle> textures{GLOBAL_ALLOC};
@@ -313,7 +313,7 @@ namespace
         HierarchySelection selection;
         auto expect = [&](Row primary, Row anchor, std::initializer_list<Row> items)
         {
-            CHECK(selection.rows == std::set<Row>(items));
+            CHECK(selection.rows == Set<Row>(items, GLOBAL_ALLOC));
             CHECK(selection.primary == primary && selection.anchor == anchor);
         };
         selection.Click(c, displayed, false, false);
@@ -337,10 +337,10 @@ namespace
         selection.PickNode(b.index, PickMode::ContextMenu);
         expect(c, c, {b, c});
         // All visible instances of both nodes are outlined, including IDs spanning two words.
-        std::vector<int> instances(34, a.index);
+        Vector<int> instances(34, a.index, GLOBAL_ALLOC);
         instances[0] = instances[32] = b.index;
         instances[31] = c.index;
-        std::vector<uint32_t> mask;
+        Vector<uint32_t> mask(GLOBAL_ALLOC);
         selection.BuildInstanceMask(instances, mask);
         CHECK(mask.size() == 2 && mask[0] == 0x80000001u && mask[1] == 1);
         selection.PickNode(b.index, PickMode::Toggle);
@@ -382,7 +382,7 @@ namespace
         selection.Click(d, displayed, true, false);
         selection.Click(view, displayed, true, false);
         CHECK(selection.PrimaryNode() == -1);
-        std::vector<int> cameras;
+        Vector<int> cameras(GLOBAL_ALLOC);
         selection.ForVisibilityTargets(view, [&](int i) { cameras.push_back(i); });
         CHECK(cameras.size() == 1 && cameras.front() == view.index && !history.Modified());
         selection.ForVisibilityTargets(d, [&](int i) { scene.nodes[i].visible = false; });
@@ -411,7 +411,7 @@ namespace
         auto grid = scene.ProbeWorldGrid(region);
         CHECK(grid.lower == float3(5, -2, 0) && grid.upper == float3(9, 6, 6) && grid.counts == uint3(5, 9, 7));
         CHECK(grid.Step() == float3(1));
-        auto baked = std::make_shared<FProbeVolume>();
+        auto baked = ConstructShared<FProbeVolume>(GLOBAL_ALLOC);
         baked->grid = grid;
         region.field = baked;
         CHECK(scene.ProbeGridMatches(region));
@@ -468,7 +468,7 @@ namespace
         auto& baked = scene.probeRegions.back();
         baked.name = "Baked";
         scene.CreateProbeOwner(baked);
-        baked.field = std::make_shared<FProbeVolume>();
+        baked.field = ConstructShared<FProbeVolume>(GLOBAL_ALLOC);
         DocumentHistory history;
         history.Reset(scene);
         auto commit = [&](Section section, bool needsCheck)
@@ -516,8 +516,8 @@ namespace
         scene.clips.clear();
         scene.tracks.clear();
         scene.nodes.push_back({.name = "Excluded"});
-        scene.meshes.insert(scene.meshes.begin(), {.source = std::make_shared<Asset::Mesh>(*scene.meshes[0].source),
-                                                  .node = 2});
+        scene.meshes.insert(scene.meshes.begin(),
+                            {.source = ConstructShared<Asset::Mesh>(GLOBAL_ALLOC, *scene.meshes[0].source), .node = 2});
         scene.instances.front().mesh = 1;
         scene.instances.insert(scene.instances.begin(), {.node = 2, .mesh = 0, .motionID = 2, .contributeGI = false});
         auto mask = scene.ProbeContributors();
@@ -561,7 +561,7 @@ namespace
         selection.PickNode(1, PickMode::Toggle);
         selection.PickNode(0, PickMode::ContextMenu);
         CHECK(selection.MultipleNodes() && selection.PrimaryNode() == 1);
-        CHECK(selection.Nodes() == std::vector<int>({0, 1, 2}));
+        CHECK(selection.Nodes() == Vector<int>({0, 1, 2}, GLOBAL_ALLOC));
         auto bounds = selection.FrameBounds(scene);
         CHECK(bounds.max.x == 5 && bounds.max.y > 3 && bounds.min.x < 0);
 
@@ -576,13 +576,13 @@ namespace
 
         // The primary child aligns with the view through its parent. Its local pose stays intact.
         auto delta = selection.Alignment(scene, selection.PrimaryNode(), {.position = {6, 5, 1}});
-        std::vector<int> roots;
+        Vector<int> roots(GLOBAL_ALLOC);
         selection.ForTransformRoots(scene, [](int) { return false; }, [&](int i)
         {
             roots.push_back(i);
             scene.nodes[i].AlignPose(selection.TransformRoot(scene, i, delta, false, false));
         });
-        CHECK(roots == std::vector<int>({0, 2}));
+        CHECK(roots == Vector<int>({0, 2}, GLOBAL_ALLOC));
         scene.Evaluate(0);
         CHECK(float3(scene.nodes[1].world[3]) == float3(6, 5, 1));
         CHECK(float3(scene.nodes[2].world[3]) == float3(10, 2, 1));
@@ -599,7 +599,7 @@ namespace
         CHECK(local.position == float3(4, -3, 0) && local.scale == float3(2));
         roots.clear();
         selection.ForTransformRoots(scene, [](int i) { return i == 1; }, [&](int i) { roots.push_back(i); });
-        CHECK(roots == std::vector<int>({0, 1, 2}));
+        CHECK(roots == Vector<int>({0, 1, 2}, GLOBAL_ALLOC));
 
         h.Reset(scene);
         Vector<GeometryHandle> geometry(GLOBAL_ALLOC);
@@ -619,26 +619,26 @@ namespace
     void CheckDesktopCook(char const* folder)
     {
         auto scene = Fixture();
-        auto receiver = std::make_shared<Asset::Mesh>(*scene.meshes[0].source);
+        auto receiver = ConstructShared<Asset::Mesh>(GLOBAL_ALLOC, *scene.meshes[0].source);
         receiver->lightmapUV = {float2(0), float2(1, 0), float2(0, 1)};
         scene.meshes[0].source = receiver;
-        auto color = std::make_shared<FTexture>(GLOBAL_ALLOC);
+        auto color = ConstructShared<FTexture>(GLOBAL_ALLOC, GLOBAL_ALLOC);
         color->Initialize(RHIResourceFormat::R8G8B8A8Srgb, RHITextureDimension::E2D, 7, 5);
         color->bytes.resize(color->GetSize(), 189);
         color->GenerateMips();
         scene.textures.push_back({.image = color, .name = "Color"});
         scene.textures.push_back({.image = color, .name = "Color alias"});
-        auto skinned = std::make_shared<Asset::Mesh>(*scene.meshes[0].source);
+        auto skinned = ConstructShared<Asset::Mesh>(GLOBAL_ALLOC, *scene.meshes[0].source);
         skinned->joints.resize(3, glm::uvec4(0));
         skinned->weights.resize(3, float4(1, 0, 0, 0));
         auto& skin = scene.skins.emplace_back();
         skin.joints.push_back(1);
         skin.inverseBind.push_back(mat4(1));
         scene.meshes.push_back({.source = skinned, .node = 1, .skin = 0});
-        auto curve = std::make_shared<Asset::Curve>();
+        auto curve = ConstructShared<Asset::Curve>(GLOBAL_ALLOC);
         curve->leaves.push_back({{0, 0, 0}, .1f, {0, 1, 0}, .1f});
         curve->bounds = {float3(-.1f), float3(1.1f)};
-        auto hair = std::make_shared<Asset::Mesh>();
+        auto hair = ConstructShared<Asset::Mesh>(GLOBAL_ALLOC);
         hair->curve = curve;
         scene.meshes.push_back({.source = hair, .node = 1});
         scene.nodes[1].tag = "test.rig";
@@ -658,11 +658,11 @@ namespace
                                                    float4(captureLocal, 1));
         reflection.reflection.referenceSH[8] = -.25f;
         reflection.reflection.normalization = 2;
-        auto capture = std::make_shared<FTexture>(GLOBAL_ALLOC);
+        auto capture = ConstructShared<FTexture>(GLOBAL_ALLOC, GLOBAL_ALLOC);
         capture->Initialize(RHIResourceFormat::E5B9G9R9Ufloat, RHITextureDimension::ECube, 16, 16, 1, 5, 6);
         capture->bytes.resize(capture->GetSize(), 61);
         reflection.reflection.capture = capture;
-        auto probes = std::make_shared<FProbeVolume>();
+        auto probes = ConstructShared<FProbeVolume>(GLOBAL_ALLOC);
         probes->grid = {{-1, -1, -1}, {1, 1, 1}, {2, 2, 2}};
         probes->probes.resize(8);
         probes->probes[3].rgb[0] = 0x3800;
@@ -705,7 +705,7 @@ namespace
         CHECK(scene.SetProbeWorldGrid(detail, probes->grid) && scene.ProbeGridMatches(detail));
         scene.nodes[detail.node].rest.rotation = angleAxis(.61f, float3(0, 1, 0));
         scene.nodes[detail.node].rest.position = {130, 205, -75};
-        auto rotated = std::make_shared<FProbeVolume>(*probes);
+        auto rotated = ConstructShared<FProbeVolume>(GLOBAL_ALLOC, *probes);
         rotated->grid = scene.ProbeWorldGrid(detail);
         rotated->sourceHash = scene.ProbeSourceHash(*rotated);
         detail.field = rotated;
@@ -786,7 +786,9 @@ namespace
         scene.components.push_back(
             {.owner = scene.nodes[1].documentID,
              .type = "test.cue",
-             .fields = {{.name = "lamp", .type = ScriptFieldType::Light, .target = scene.lights[0].documentID}}});
+             .fields = Vector<ScriptField>(
+                 {{.name = "lamp", .type = ScriptFieldType::Light, .target = scene.lights[0].documentID}},
+                 GLOBAL_ALLOC)});
         CHECK(history.Commit(scene, "Bind cue", Fields(Section::Components)));
         auto checkpoint = history.Step(false);
         CHECK_MSG(CookDesktopScene(path.c_str(), history.Current(), error), "{}", error);
@@ -826,7 +828,7 @@ namespace
         auto deferred = image->BlobReader();
         auto mip = std::as_const(*image).GetSubresource(1);
         CHECK(deferred.StoredBytes(mipRef).data() == mip.data());
-        std::vector<uint8_t> expected(mip.begin(), mip.end());
+        Vector<uint8_t> expected(mip.begin(), mip.end(), GLOBAL_ALLOC);
         FTexture edited = *image;
         edited.GetSubresource(1)[0] ^= 255;
         CHECK(edited.GetSubresource(1)[0] != mip.front() && !edited.bytes.Backing());
@@ -847,7 +849,7 @@ namespace
         image.reset();
         loaded = {};
         CHECK(SDL_RemovePath(path.c_str()));
-        std::vector<uint8_t> delayed(expected.size());
+        Vector<uint8_t> delayed(expected.size(), GLOBAL_ALLOC);
         CHECK(deferred.ReadBytes(mipRef, delayed.data(), delayed.size(), GLOBAL_ALLOC) && delayed == expected);
     }
 
@@ -855,7 +857,7 @@ namespace
     {
         auto scene = Fixture();
         // Use a non-UV1 mesh so cooking exercises automatic mesh-local UV1 unwrap.
-        auto quad = std::make_shared<Asset::Mesh>();
+        auto quad = ConstructShared<Asset::Mesh>(GLOBAL_ALLOC);
         quad->vertices = {
             {{-1, -1, 0}, {0, 0, 1}, {1, 0, 0}, 1, {0, 0}},
             {{1, -1, 0}, {0, 0, 1}, {1, 0, 0}, 1, {1, 0}},
@@ -865,7 +867,7 @@ namespace
         quad->indices = {0, 1, 2, 0, 2, 3};
         scene.meshes[0].source = quad;
 
-        auto field = std::make_shared<FLightmap>();
+        auto field = ConstructShared<FLightmap>(GLOBAL_ALLOC);
         field->size = 16;
         field->samples = 512;
         field->bounces = 2;
@@ -964,7 +966,7 @@ namespace
         SceneData broken;
         CHECK(!LoadDocumentFile(docPath.c_str(), broken, error));
         SceneData editable;
-        std::shared_ptr<ProjectLibrary> openedLib;
+        SharedPtr<ProjectLibrary> openedLib;
         CHECK_MSG(LoadEditorProject(docPath.c_str(), editable, error, openedLib, nullptr, std::atomic_bool{}), "{}", error);
         CHECK(editable.lightmap.enabled && !editable.lightmap.field && !editable.lightmapIssue.empty());
         openedLib.reset();
@@ -996,7 +998,7 @@ int main(int argc, char** argv)
     h.Reset(s);
     auto id = s.nodes[1].documentID;
     auto stripID = s.tracks[0].strips[0].documentID;
-    std::vector<ChangeOrigin> events;
+    Vector<ChangeOrigin> events(GLOBAL_ALLOC);
     h.changed = [&](DocumentEdit const&, ChangeOrigin origin) { events.push_back(origin); };
     // An arbitrary number of previews produces one saved edit. Evaluated poses are not authored fields.
     for (int i = 0; i <= 10; ++i)
@@ -1064,7 +1066,7 @@ int main(int argc, char** argv)
     CHECK(s.meshes[0].source->indices.size() == 3 && s.tracks[0].strips[0].documentID == stripID);
     s.lights[0].light.power = 99;
     CHECK(h.Commit(s, "Edit Light", Fields(Section::Lights)) && !h.Step(true));
-    CHECK(h.Step(false)->changes.front().fields == std::vector<StringView>{"power"});
+    CHECK(h.Step(false)->changes.front().fields == Vector<StringView>({"power"}, GLOBAL_ALLOC));
     CHECK(!SaveDocumentFile(Format("{}/no-such-folder/scene.fndoc", path).c_str(), h.Current(), error));
     SceneData disk;
     CHECK_MSG(LoadDocumentFile(path.c_str(), disk, error), "{}", error);
