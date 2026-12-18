@@ -120,7 +120,7 @@ float4 Slice(GSProbeVolume v, uint2 pixel)
     uint mask;
     if (pc.octants == 2)
     {
-        uint i = v.visibility + 2 * cell;
+        uint i = v.visibility + kProbeVisibilityWords * cell;
         mask = MaskByte(uint2(Word(i), Word(i+1)), a & 1);
     }
     else mask = (Word(v.validityBits + cell / 4) >> (8 * (cell % 4))) & 255;

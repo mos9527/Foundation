@@ -200,16 +200,80 @@ namespace ProbeExample
         v.cellVisibility[1].fill(0xaa); // Neighbor sees only its far face.
         check(float3(0));
         v.cellVisibility[1].fill(255);
-        v.cellVisibility[0].fill(0x55); // Never replace a nonempty local mask.
+        v.cellVisibility[0].fill(0x55); // The shared face includes probes behind the receiver.
         check(float3(8 * .28209479f));
+        v.cellVisibility[1] = {0, 0, 0, 0, 0x50, 0, 0x50, 0};
+        check(float3(.28209479f)); // The mirrored octant sees only the shared +Z probes.
+        v.grid.lower.x = -.8f;
+        v.grid.upper.x = 1.2f;
+        check(float3(8 * .28209479f)); // Insufficient weight advantage.
         v.grid.lower.x = -1.1f;
         v.grid.upper.x = .9f;
         v.cellVisibility[0].fill(255);
         v.cellVisibility[1].fill(0);
         check(float3(.28209479f)); // Same shared probes going the other way.
+        v.cellVisibility[0].fill(0xa0);
+        v.cellVisibility[1].fill(0xaa);
+        check(float3(.28209479f));
         v.grid.lower.x = -1.5f;
         v.grid.upper.x = .5f;
+        v.cellVisibility[1].fill(0);
         check(float3(0)); // Too far from the face.
+
+        // Classroom wall below a ceiling. The lower neighbor's 0xf0 maps to 0x30 here.
+        v.grid = {{-.5f, -1.1f, -.08f}, {.5f, .9f, .92f}, {2, 3, 2}};
+        for (uint32_t i = 0; i < 12; ++i)
+            std::fill_n(v.probes[i].rgb, 3, packHalf1x16(i == 8 || i == 9 ? 1.f : 8.f));
+        v.cellVisibility[0] = {0xa0, 0xf0, 0x20, 0x30, 0xf0, 0xf0, 0xf0, 0xf0};
+        v.cellVisibility[1].fill(0xcc);
+        check(float3(.28209479f));
+        v.cellVisibility[1][0] = 0; // Empty-octant cells retain the empty-footprint fallback only.
+        check(float3(8 * .28209479f));
+        v.cellVisibility[1].fill(0x0c); // Only the far edge survives at a finer level.
+        check(float3(.28209479f));
+        v.cellVisibility[1][0] = 0xcc; // A partial face needs agreement from every octant.
+        check(float3(8 * .28209479f));
+        v.cellVisibility[1].fill(0x03); // Local visibility already reaches the near face.
+        check(float3(8 * .28209479f));
+
+        // The same wall in a grid with local +Y pointing out of the receiver.
+        v.grid = {{-.5f, -.08f, -1.1f}, {.5f, .92f, .9f}, {2, 2, 3},
+                  mat3(float3(1, 0, 0), float3(0, 0, 1), float3(0, -1, 0))};
+        for (uint32_t i = 0; i < 12; ++i)
+            std::fill_n(v.probes[i].rgb, 3, packHalf1x16(i == 6 || i == 7 ? 1.f : 8.f));
+        v.cellVisibility[0].fill(0xcc);
+        v.cellVisibility[1].fill(0xf0);
+        check(float3(.28209479f));
+        v.cellVisibility[1].fill(0);
+        check(float3(.28209479f));
+
+        // A blind -Y face at an inside corner. Only the +X/-Y diagonal sees the shared front probe.
+        v.grid = {{-.9f, -1.1f, -.08f}, {1.1f, .9f, .92f}, {3, 3, 2}};
+        v.probes.resize(18);
+        v.validity = {(1u << 18) - 1};
+        v.cells.resize(4, ~0u);
+        v.cellVisibility.assign(4, FProbeCellVisibility{});
+        for (uint32_t i = 0; i < 18; ++i)
+            std::fill_n(v.probes[i].rgb, 3, packHalf1x16(i == 13 ? 1.f : 8.f));
+        v.cellVisibility[2].fill(0xcc);
+        v.cellVisibility[1][6] = 0x40;
+        check(float3(.28209479f));
+        v.cellVisibility[1][6] = 0x44; // A rear probe on the edge vetoes the replacement.
+        check(float3(8 * .28209479f));
+        v.cellVisibility[1][6] = 0x40;
+        v.cellVisibility[0][7] = 0x33; // Seeing only non-shared probes is not a blind center.
+        check(float3(8 * .28209479f));
+
+        // Crossing +Z puts the entire new shared face in front, even on thin trim.
+        v.grid = {{-.5f, -1.1f, -.34f}, {.5f, .9f, 1.66f}, {2, 3, 3}};
+        for (uint32_t i = 0; i < 18; ++i)
+            std::fill_n(v.probes[i].rgb, 3, packHalf1x16(i == 8 || i == 9 ? 1.f : 8.f));
+        v.cellVisibility[3].fill(0xcc);
+        v.cellVisibility[2].fill(255);
+        v.cellVisibility[0].fill(255);
+        check(float3(8 * .28209479f));
+        v.cellVisibility[0].fill(0);
+        check(float3(.28209479f));
 
         // Cross from child 4 into child 13. If it is missing, use the parent.
         v = {};
@@ -236,6 +300,31 @@ namespace ProbeExample
         v.cellVisibility.resize(1 + 2 * 27);
         check(float3(.28209479f));
         CHECK(v.brickNeighbors[1] & (1u << 22));
+
+        // A shared +X face across two different L2 parents.
+        v = {};
+        v.grid = {{-2.97f, -1.5f, -1}, {3.03f, 1.5f, 2}, {3, 2, 2}};
+        v.bakeOptions = FProbeVolume::AdaptiveLayout | FProbeVolume::SecondLevel;
+        v.cells = {0, 1};
+        v.children.resize(54, ~0u);
+        v.children[14] = 2;
+        v.children[27 + 12] = 3;
+        v.probes.resize(12);
+        v.validity = {0xfffu};
+        std::fill_n(v.probes[0].rgb, 3, packHalf1x16(8.f));
+        std::fill_n(v.probes[1].rgb, 3, packHalf1x16(1.f));
+        v.bricks.resize(4);
+        for (uint32_t i = 0; i < 16; ++i)
+            v.bricks[2].index[4 * i + 3] = v.bricks[3].index[4 * i] = 1;
+        v.cellVisibility.resize(2 + 4 * 27);
+        v.cellVisibility[2 + 14].fill(255);
+        v.cellVisibility[2 + 2 * 27 + 14].fill(0x55);
+        v.cellVisibility[2 + 3 * 27 + 12].fill(0x50);
+        check(float3(.28209479f));
+        v.children[27 + 12] = ~0u;
+        v.bricks.resize(3);
+        v.cellVisibility.resize(2 + 3 * 27);
+        check(float3(8 * .28209479f));
     }
 
     // Each of 16 x 16 non-overlapping cells carries one mask. First check the
@@ -986,6 +1075,61 @@ namespace ProbeExample
                 CHECK(refined >= 4);
             }
         }
+    }
+
+    // All eight octant centers are above the ceiling. The beam hides between the four lower probes.
+    static void CheckBeamPlacement(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
+    {
+        auto t = gpu.BeginScene(2, 1, 1, false);
+        t.lights[0] = {.flags = kGSLightTypeEnvironment, .power = 0};
+        t.materials[0] = {.baseColorFactor = float4(1), .roughnessFactor = 1};
+        t.instances[0] = {.transform = {.5f, .17f, .5f}, .scale = {12, .04f, 12}, .resourceIndex = box.index};
+        t.instances[1] = {.transform = {.5f, -.05f, .5f}, .scale = {1.6f, .4f, .7f}, .resourceIndex = box.index};
+        gpu.EndScene(t);
+
+        ProbeBakeSettings cfg{.grid = {{-2, -1, -1}, {4, 2, 2}, {3, 2, 2}},
+                              .samples = 64, .bounces = 0, .adaptive = true,
+                              .precomputeRadianceTransfer = false, .surfaceCache = false, .subdivisionLevels = 2};
+        FProbeVolume field;
+        String error;
+        auto bake = [&](uint32_t cap)
+        {
+            cfg.maxProbes = cap;
+            CHECK_MSG(BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, cfg, field, error), "{}", error);
+            CHECK(field.Valid() && field.probes.size() == cap);
+        };
+        for (uint32_t width : {2u, 3u})
+        {
+            // Two parents, then exactly one corner neighborhood or the union of all four.
+            uint32_t fine = 3 * width + 1, coarse = width + 1;
+            bake(7 * 4 * 4 + fine * 7 * fine - coarse * 3 * coarse);
+            CHECK(field.children.size() == 54 && field.bricks.size() == 2 + width * 2 * width);
+            auto cell = [&](uint32_t x, uint32_t y, uint32_t z)
+            {
+                return 27 * field.cells[x / 3] + x % 3 + 3 * y + 9 * z;
+            };
+            auto& masks = field.cellVisibility[2 + cell(2, 1, 1)];
+            CHECK(std::ranges::all_of(masks, [](uint8_t mask) { return mask == 0xcc; }));
+            for (uint32_t z = 0; z < width; ++z)
+                for (uint32_t y = 0; y < 2; ++y)
+                    for (uint32_t x = 1; x <= width; ++x)
+                        CHECK(field.children[cell(x, y, z)] != ~0u);
+            if (width == 3)
+            {
+                auto& left = field.bricks[field.children[cell(2, 1, 1)]];
+                auto& right = field.bricks[field.children[cell(3, 1, 1)]];
+                for (uint32_t i = 0; i < 16; ++i)
+                    CHECK(left.index[4 * i + 3] == right.index[4 * i]);
+            }
+        }
+
+        // At the outer X/Y edge the smallest neighborhood is two cells along Z.
+        cfg.grid = {{0, 0, -1}, {2, 1, 2}, {3, 2, 4}};
+        cfg.subdivisionLevels = 1;
+        bake(cfg.grid.Size() + 4 * 4 * 7 - 2 * 2 * 3);
+        CHECK(field.bricks.size() == 2 && field.cells[0] != ~0u && field.cells[2] != ~0u);
+        bake(cfg.grid.Size() + 56);
+        CHECK(field.bricks.size() == 1);
     }
 
     // Isolate fixed directional, point and emissive bounce in R, G and B.
@@ -2910,6 +3054,7 @@ namespace ProbeExample
         CHECK(!b.Valid());
         CheckEmissivePlacement(ctx, gpu, box);
         CheckSkyLipPlacement(ctx, gpu, box);
+        CheckBeamPlacement(ctx, gpu, box);
         CheckLightSelection(ctx, gpu, box);
         CheckBakeViewLights(ctx, gpu, box);
         CHECK(gpu.Upload(a, handle) == GPUScene::Result::Ready);

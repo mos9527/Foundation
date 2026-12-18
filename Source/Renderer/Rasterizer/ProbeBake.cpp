@@ -1,5 +1,7 @@
 #include "BakeScene.hpp"
 #include "ProbeBake.hpp"
+#include "../GPUScene/ProbeVisibility.hpp"
+#include <bit>
 #include <glm/gtc/packing.hpp>
 
 namespace
@@ -214,7 +216,7 @@ struct ProbeBake::State
                         .nx = g.counts.x, .ny = g.counts.y, .nz = g.counts.z,
                         .children = upload(asset.children), .cells = upload(asset.cells),
                         .bricks = upload(asset.bricks), .brickNeighbors = upload(asset.brickNeighbors),
-                        .visibility = upload(asset.cellVisibility), .validityBits = upload(asset.cellValidity)};
+                        .visibility = upload(PackProbeVisibility(asset)), .validityBits = upload(asset.cellValidity)};
         const mat3 dual = transpose(inverse(g.axes));
         for (int a = 0; a < 3; ++a)
         {
@@ -331,34 +333,24 @@ struct ProbeBake::State
         }
     }
 
-    // Greger et al., The Irradiance Volume (1998), Fig. 4, illustrates nested grids.
-    // https://www.sci.utah.edu/~bigler/images/msthesis/The%20irradiance%20volume.pdf#page=5
-    // https://ieeexplore.ieee.org/document/656788/
-    void Subdivide(bool nested)
+    struct Candidate
     {
-        auto n = asset.grid.counts, dims = n - 1u;
-        struct Candidate
-        {
-            float score;
-            uint32_t cell;
-        };
+        float score;
+        uint32_t cell;
+        uint32_t junctions{}; // Corner mask, or zero for the cell alone.
+    };
+
+    Vector<Candidate> RankCells(bool nested) const
+    {
         Vector<Candidate> candidates(GLOBAL_ALLOC);
-        // Child cells are sparse. Map each parent brick back to the global lattice
-        // so adjacent parents also share the probes on their common face.
-        Vector<uint3> parents(GLOBAL_ALLOC);
-        auto& cells = nested ? asset.children : asset.cells;
-        if (nested)
-        {
-            parents.resize(asset.bricks.size());
-            for (uint32_t i = 0; i < asset.cells.size(); ++i)
-                if (asset.cells[i] != ~0u)
-                    parents[asset.cells[i]] = Coord(i, dims);
-            cells.assign(parents.size() * 27, ~0u);
-        }
         const uint32_t scale = nested ? 3 : 1;
-        for (uint32_t i = 0; i < cells.size(); i++)
+        const size_t levelStart = asset.cellVisibility.size() - cellScores.size();
+        for (uint32_t i = 0; i < cellScores.size(); i++)
         {
             float lo = 1, hi = 0, score = 0;
+            uint32_t seen = 0, junctions = 0;
+            for (auto mask : asset.cellVisibility[levelStart + i])
+                seen |= mask;
             // Oat, Irradiance Volumes for Games (GDC 2005), slides 32-39, discusses where to refine.
             // https://www.chrisoat.com/papers/Oat_GDC2005_IrradianceVolumesForGames.pdf#page=32
             float3 predicted(0), uncertainty(0);
@@ -383,12 +375,18 @@ struct ProbeBake::State
                     continue;
                 }
                 // Intersections on edges and occlusion changes are independent of noisy irradiance.
+                uint32_t blocked = 0;
                 for (int a = 0; a < 3; a++)
                 {
                     float3 axis(0);
                     axis[a] = corner[a] ? -1.f : 1.f;
-                    score = std::max(score, 1 - Distance(v, asset.grid.axes * axis) * scale / step[a]);
+                    float d = Distance(v, asset.grid.axes * axis) * scale / step[a];
+                    score = std::max(score, 1 - d);
+                    blocked += d < .25f;
                 }
+                // A junction can hide a valid corner from even the nearest octant center.
+                if (blocked >= 2 && !(seen & (1u << k)))
+                    junctions |= 1u << k;
             }
             // Compare a held-out center estimate to trilinear reconstruction. Subtract
             // two standard errors so isolated bright paths do not spend the brick budget.
@@ -406,28 +404,54 @@ struct ProbeBake::State
             float2 receivers = 2.f * hits / (4.f + hits);
             float disagreement = std::min(1.f, float(cellScores[i]) / 8.f);
             if (disagreement > 0 || score > .12f || hi - lo > .18f || residual > .12f || std::max(receivers.x, receivers.y) > .12f)
-                candidates.push_back({disagreement + score + hi - lo + residual + receivers[Emissive] + receivers[SkyEdge], i});
+            {
+                float priority = disagreement + score + hi - lo + residual + receivers[Emissive] + receivers[SkyEdge];
+                candidates.push_back({priority, i});
+                // Require more than a single edge. Keep the ordinary rank if no neighborhood fits.
+                int corners = std::popcount(junctions);
+                if (corners >= 3)
+                    candidates.push_back({priority + std::min(1.f, .25f * corners), i, junctions});
+            }
         }
         std::sort(candidates.begin(), candidates.end(),
                   [](auto a, auto b) { return a.score == b.score ? a.cell < b.cell : a.score > b.score; });
+        return candidates;
+    }
+
+    // Greger et al., The Irradiance Volume (1998), Fig. 4, illustrates nested grids.
+    // https://www.sci.utah.edu/~bigler/images/msthesis/The%20irradiance%20volume.pdf#page=5
+    // https://ieeexplore.ieee.org/document/656788/
+    void Subdivide(bool nested)
+    {
+        const uint3 dims = asset.grid.counts - 1u;
+        const uint32_t scale = nested ? 3 : 1;
+        // Child cells are sparse. Map each parent brick back to the global lattice
+        // so adjacent parents also share the probes on their common face.
+        Vector<uint3> parents(GLOBAL_ALLOC);
+        auto& cells = nested ? asset.children : asset.cells;
+        if (nested)
+        {
+            parents.resize(asset.bricks.size());
+            for (uint32_t i = 0; i < asset.cells.size(); ++i)
+                if (asset.cells[i] != ~0u)
+                    parents[asset.cells[i]] = Coord(i, dims);
+            cells.assign(parents.size() * 27, ~0u);
+        }
         HashMap<uint32_t, uint32_t> shared(GLOBAL_ALLOC);
-        uint3 fine = dims * (scale * 3u) + 1u;
+        const uint3 fine = dims * (scale * 3u) + 1u;
         // Leave room for local detail after the first visibility pass.
         uint32_t cap = budget;
         if (!nested && (asset.bakeOptions & FProbeVolume::SecondLevel) && budget >= asset.grid.Size() + 112)
             cap -= (budget - asset.grid.Size()) / 2;
-        for (auto c : candidates)
+        auto addBrick = [&](uint32_t cell, uint3 p)
         {
-            if (positions.size() + 56 > cap)
-                break;
-            uint3 p = nested ? parents[c.cell / 27] * 3u + Coord(c.cell % 27, uint3(3)) : Coord(c.cell, dims);
-            cells[c.cell] = uint32_t(asset.bricks.size());
+            cells[cell] = uint32_t(asset.bricks.size());
             auto& b = asset.bricks.emplace_back();
             for (uint32_t j = 0; j < 64; j++)
             {
                 uint3 q = p * 3u + Coord(j, uint3(4));
                 if (q % 3u == uint3(0))
-                    b.index[j] = CornerID(nested, c.cell, Coord(j, uint3(4)) / 3u);
+                    b.index[j] = CornerID(nested, cell, Coord(j, uint3(4)) / 3u);
                 else
                 {
                     auto [it, added] = shared.emplace(Index(q, fine), uint32_t(positions.size()));
@@ -435,6 +459,58 @@ struct ProbeBake::State
                         positions.push_back(WorldPosition(float3(q) / (3.f * scale)));
                     b.index[j] = it->second;
                 }
+            }
+        };
+        auto refineBlock = [&](uint3 lower, uint3 extent)
+        {
+            Array<Pair<uint32_t, uint3>, 8> missing;
+            uint32_t count = 0;
+            for (uint32_t j = 0; j < extent.x * extent.y * extent.z; ++j)
+            {
+                uint3 p = lower + Coord(j, extent);
+                uint32_t cell = Index(p / scale, dims);
+                if (nested)
+                {
+                    uint32_t parent = asset.cells[cell];
+                    if (parent == ~0u) return;
+                    cell = 27 * parent + Index(p % 3u, uint3(3));
+                }
+                if (cells[cell] == ~0u)
+                    missing[count++] = {cell, p};
+            }
+            // Each new brick owns eight interior probes. Count the shared lattice only near the cap.
+            uint32_t remaining = cap - uint32_t(positions.size());
+            if (remaining < 8 * count) return;
+            if (remaining < 56 * count)
+            {
+                uint3 size = 3u * extent + 1u;
+                uint32_t cost = 0;
+                for (uint32_t j = 0; j < size.x * size.y * size.z; ++j)
+                {
+                    uint3 q = 3u * lower + Coord(j, size);
+                    if (q % 3u == uint3(0) || shared.contains(Index(q, fine))) continue;
+                    if (++cost > remaining) return;
+                }
+            }
+            for (uint32_t j = 0; j < count; ++j)
+                addBrick(missing[j].first, missing[j].second);
+        };
+        for (auto c : RankCells(nested))
+        {
+            if (positions.size() + 8 > cap) break;
+            uint3 p = nested ? parents[c.cell / 27] * 3u + Coord(c.cell % 27, uint3(3)) : Coord(c.cell, dims);
+            if (!c.junctions)
+            {
+                refineBlock(p, uint3(1));
+                continue;
+            }
+            // BrickBlend needs every cell touching the corner, including diagonals across parents.
+            for (uint32_t k = 0; k < 8; ++k)
+            {
+                if (!(c.junctions & (1u << k))) continue;
+                uint3 vertex = p + Coord(k, uint3(2));
+                uint3 lower = max(vertex, uint3(1)) - 1u;
+                refineBlock(lower, min(vertex + 1u, dims * scale) - lower);
             }
         }
         visibility.resize(positions.size());
@@ -1283,11 +1359,10 @@ void ProbeBake::BuildGraph(RHIApplicationHandle<RHIDevice> device, PipelineCache
     const bool receiver = settings.guide == ProbeGuide::Receiver;
     if (receiver)
     {
-        // Each brick adds at least its eight unique interior probes. Bound the
-        // topology before adaptive subdivision has selected the final bricks.
+        // Half-open 3^3 brick lattices are disjoint. Only the lower corner is inherited.
         uint32_t base = settings.grid.Size();
-        uint32_t bricks = (s.budget - base) / 8;
-        uint32_t words = 3 * base + (27 + 64 + 1 + 2 * 27) * bricks;
+        uint32_t bricks = (s.budget - base) / 26;
+        uint32_t words = base + (27 + 64 + 1) * bricks + kProbeVisibilityWords * (base + 27 * bricks);
         RHIBufferDesc upload{.resource = {.heap = RHIDeviceHeapType::Upload,
                                           .hostAccess = RHIResourceHostAccess::WriteOnly, .coherent = true},
                              .usage = RHIBufferUsageBits::StorageBuffer, .size = words * sizeof(uint32_t)};

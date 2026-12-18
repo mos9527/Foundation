@@ -175,11 +175,15 @@ uint MaskByte(uint2 masks, uint3 tap)
     return ((tap.z ? masks.y : masks.x) >> (8 * tap.x + 16 * tap.y)) & 255u;
 }
 
+bool HasEmptyOctant(uint2 masks)
+{
+    return any(((masks - 0x01010101u) & ~masks & 0x80808080u) != 0);
+}
+
 // A single nonempty mask blended with empty taps still has binary relative
 // weights. Return ~0u only when different nonempty masks contribute.
-CornerVisibility FilterProbeMasks(uint index, uint3 octant, float3 f, float3 halfStep, float cutoff, out uint mask)
+CornerVisibility FilterProbeMasks(uint2 masks, uint3 octant, float3 f, float3 halfStep, float cutoff, out uint mask)
 {
-    uint2 masks = uint2(Word(index), Word(index + 1));
     mask = masks.x & 255u;
     if (masks.x == masks.y && masks.x == mask * 0x01010101u)
         return UnpackProbeMask(mask);
@@ -255,48 +259,82 @@ uint BrickAt(GSProbeVolume v, uint3 dims, uint3 p, bool nested)
 }
 
 #ifndef PROBE_EXACT
-// Along a wall the nearest octant center can be inside the blocker even
-// though the receiver lies in the open strip between it and the cell face.
-// Only borrow visibility for probes shared with the cell across that face.
-uint SharedFaceMask(GSProbeVolume v, uint3 dims, uint3 current, uint scale, uint3 octant,
-                    float3 f, float3 halfStep, float cutoff)
+float4 ProbeYZWeights(float3 f)
 {
-    // Search only the outer quarter where filtering clamps to a single
-    // center on this axis. The reflected center is one half-step away.
-    float nearest = .25;
-    float center = dot(float3(octant), halfStep);
-    uint result = 0;
-    [loop] for (uint axis = 0; axis < 3; ++axis)
+    return float4(1-f.y, f.y, 1-f.y, f.y) * float4(1-f.z, 1-f.z, f.z, f.z);
+}
+
+bool PreferSharedFace(uint mask, uint shared, float3 f, float3 halfStep, float cutoff)
+{
+    CornerVisibility candidate = UnpackProbeMask(shared);
+    // A front-facing octant center does not guarantee its probes are in front of the receiver.
+    float4 side = 2 * float4(0, halfStep.y, halfStep.z, halfStep.y + halfStep.z)
+                - dot(float3(.5), halfStep) - cutoff;
+    if (any((candidate.lowX > 0) & (side < 0)) ||
+        any((candidate.highX > 0) & (side + 2 * halfStep.x < 0))) return false;
+
+    CornerVisibility local = UnpackProbeMask(mask);
+    float4 yz = ProbeYZWeights(f);
+    float weight = dot(lerp(local.lowX, local.highX, f.x), yz);
+    float replacement = dot(lerp(candidate.lowX, candidate.highX, f.x), yz);
+    return replacement > 3 * weight;
+}
+
+// Expand the nearest of the three cached four-probe faces into local corner bits.
+uint SharedFaceMask(uint faces, uint3 octant, float3 distance, float3 side)
+{
+    bool3 eligible = (distance < .25) & (side >= 0) & ((faces & uint3(0xf,0xf0,0xf00)) != 0);
+    if (!any(eligible)) return 0;
+    float3 d = select(eligible, distance, float3(1));
+    uint a = d.x <= min(d.y,d.z) ? 0 : d.y <= d.z ? 1 : 2;
+    uint bits = (faces >> (4 * a)) & 15u;
+    if (a < 2) bits = (bits | bits << 2) & 0x33;
+    if (a == 0) bits = (bits | bits << 1) & 0x55;
+    return bits << (octant[a] << a);
+}
+
+// All octant centers can miss an open strip along a wall and see only the opposite face.
+uint RecoverProbeMask(uint index, uint mask, uint3 octant, float3 f, float3 halfStep,
+                      float cutoff, float3 step, uint crossed)
+{
+    float3 distance = select(octant != 0, 1-f, f);
+    float3 advance = select(octant != 0, halfStep, -halfStep);
+    float3 side = dot(float3(octant), halfStep) + advance - cutoff;
+    uint o = octant.x + 2 * octant.y + 4 * octant.z;
+    uint shared = (Word(index + 2 + octant.z) >> (8 * (o & 3))) & 255u;
+    uint edges = (Word(index + 4) >> (4 * o)) & 15u;
+    if (!(shared | edges)) return 0;
+    bool3 tangent = (distance < .25) & (abs(halfStep) <= .05 * step);
+    if (countbits(mask) < 4)
     {
-        bool high = octant[axis] != 0;
-        float distance = high ? 1 - f[axis] : f[axis];
-        if (distance >= nearest) continue;
-        int direction = high ? 1 : -1;
-        if (center + direction * halfStep[axis] < cutoff) continue;
-        uint3 neighbor = current;
-        neighbor[axis] += direction;
-        if (neighbor[axis] >= dims[axis] * scale) continue;
-        uint brick = ~0u;
-        if (scale != 1)
-        {
-            brick = BrickAt(v, dims, neighbor / 3, scale == 9);
-            if (brick == ~0u) continue;
-        }
-        uint index = v.visibility + 2 * ProbeCellIndex(dims, neighbor, brick, neighbor % 3);
-        uint3 tap = octant;
-        tap[axis] ^= 1u;
-        uint mask = MaskByte(uint2(Word(index), Word(index + 1)), tap);
-        // Mirror only the touching face into this cell's corner numbering.
-        uint shift = 1u << axis;
-        uint lowFace = uint3(0x55, 0x33, 0x0f)[axis];
-        uint shared = high ? (mask & lowFace) << shift : (mask >> shift) & lowFace;
+        if (mask && crossed) return 0;
+        if (mask) distance = select(tangent, distance, float3(1));
+        shared = SharedFaceMask(shared | (edges << 8), octant, distance, side);
+        if (!mask || !shared) return shared;
+    }
+    else
+    {
+        uint axis = (mask == 0x55 || mask == 0xaa) ? 0 : (mask == 0x33 || mask == 0xcc) ? 1 : 2;
+        if (!tangent[axis] || side[axis] < 0) return 0;
         if (shared)
         {
-            nearest = distance;
-            result = shared;
+            // After a forward crossing, require a blind face in the original cell.
+            if (crossed && (!(crossed & edges) || countbits(crossed) != 1)) return 0;
+        }
+        else
+        {
+            // At a blind corner the diagonal shares just the two probes on the edge.
+            if (crossed) return 0;
+            tangent[axis] = false;
+            if (!any(tangent)) return 0;
+            uint other = tangent.x ? 0 : tangent.y ? 1 : 2;
+            if (side[axis] + advance[other] < 0) return 0;
+            uint pair = edges >> (2 * (other - uint(other > axis)));
+            uint fixed = (1u << axis) | (1u << other);
+            shared = ((pair & 1) << (o & fixed)) | (((pair >> 1) & 1) << (o | (7u ^ fixed)));
         }
     }
-    return result;
+    return PreferSharedFace(mask, shared, f, halfStep, cutoff) ? shared : 0;
 }
 #endif
 
@@ -341,6 +379,7 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
     float cutoff = dot(f - .25, plane.xyz) - plane.w * scale;
     float behind = cutoff - dot(float3(octant), halfStep);
     uint3 current = fine ? cell * scale + 3 * subCell + local : cell;
+    uint crossed = 0;
     if (behind > 1e-5 * scale)
     {
         int3 o = ForwardOctant(current, (size-1) * scale, octant, plane.xyz, behind);
@@ -358,7 +397,7 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
                 if (brick == ~0u) return (Field)0;
             }
             local = moved % 3;
-            current = moved;
+            crossed = dot(uint3(abs(shift)), uint3(1,2,4));
             // Move the plane into the destination cell before clamping the SH position.
             cutoff -= dot(float3(shift), plane.xyz);
             f = saturate(f - float3(shift));
@@ -378,11 +417,17 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
         // Forward correction may have crossed into a different cell or brick.
         cellIndex = ProbeCellIndex(size - 1, cell, brick, local);
         cutoff -= 1e-5 * scale;
-        visibility = FilterProbeMasks(volume.visibility + 2 * cellIndex, octant, f, halfStep, cutoff, mask);
-        if (!mask)
+        uint index = volume.visibility + kProbeVisibilityWords * cellIndex;
+        uint2 masks = uint2(Word(index), Word(index + 1));
+        visibility = FilterProbeMasks(masks, octant, f, halfStep, cutoff, mask);
+        if (!mask || (mask < 255u && mask == MaskByte(masks, octant) && !HasEmptyOctant(masks)))
         {
-            mask = SharedFaceMask(volume, size - 1, current, scale, octant, f, halfStep, cutoff);
-            visibility = UnpackProbeMask(mask);
+            uint shared = RecoverProbeMask(index, mask, octant, f, halfStep, cutoff, step, crossed);
+            if (shared)
+            {
+                mask = shared;
+                visibility = UnpackProbeMask(mask);
+            }
         }
     }
     else
@@ -393,7 +438,7 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
     }
 #endif
 #if !defined(PROBE_METRICS) && !defined(PROBE_EXACT) && !defined(PROBE_RECEIVER)
-    float4 yz = float4(1-f.y, f.y, 1-f.y, f.y) * float4(1-f.z, 1-f.z, f.z, f.z);
+    float4 yz = ProbeYZWeights(f);
     float4 low = visibility.lowX * (yz * (1-f.x));
     float4 high = visibility.highX * (yz * f.x);
     float total = dot(low + high, float4(1));

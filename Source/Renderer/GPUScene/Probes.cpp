@@ -22,6 +22,7 @@
 #include <cstring>
 #include <glm/gtc/packing.hpp>
 #include "Details.hpp"
+#include "ProbeVisibility.hpp"
 
 static_assert(sizeof(GSProbeVolume) == 224);
 
@@ -314,6 +315,117 @@ namespace
                 std::copy_n(value.rgb + 3 + 4 * plane, 4, bands + (plane * stride + texel) * 4);
         }
     }
+
+    uint32_t ProbeOctantAt(FProbeVolume const& v, uint3 p, uint32_t scale, uint32_t tap)
+    {
+        const uint3 dims = v.grid.counts - 1u;
+        if (any(greaterThanEqual(p, dims * scale))) return ~0u;
+        uint32_t cell = Linear(p / scale, dims);
+        if (scale != 1)
+        {
+            uint32_t brick = v.cells[cell];
+            if (scale == 9 && brick != ~0u)
+                brick = v.children[27 * brick + Linear(p / 3u % 3u, uint3(3))];
+            if (brick == ~0u) return ~0u;
+            cell = uint32_t(v.cells.size()) + 27 * brick + Linear(p % 3u, uint3(3));
+        }
+        return v.cellVisibility[cell][tap];
+    }
+
+    // An empty or partial mask gets three four-bit faces. A full opposite face gets one mask and four edge bits.
+    uint32_t ProbeRecovery(FProbeVolume const& v, uint3 p, uint32_t scale, uint32_t o, uint32_t mask)
+    {
+        constexpr uint32_t low[] = {0x55, 0x33, 0x0f};
+        uint32_t faces = 0;
+        for (uint32_t a = 0; a < 3; ++a)
+        {
+            uint32_t bit = 1u << a;
+            bool high = (o & bit) != 0;
+            if (mask & (high ? low[a] ^ 255u : low[a])) continue;
+            auto q = p;
+            q[a] = high ? p[a] + 1 : p[a] - 1;
+            uint32_t neighbor = ProbeOctantAt(v, q, scale, o ^ bit);
+            if (neighbor == ~0u) continue;
+            uint32_t face = (high ? neighbor : neighbor >> bit) & low[a];
+            if (std::popcount(mask) < 4)
+            {
+                if (a == 0) face = (face | (face >> 1)) & 0x33;
+                if (a < 2) face = (face | (face >> 2)) & 0x0f;
+                faces |= face << (4 * a);
+                continue;
+            }
+            uint32_t shared = high ? face << bit : face;
+            uint32_t edges = 0;
+            for (uint32_t b = 0; b < 3; ++b)
+            {
+                if (a == b) continue;
+                uint32_t other = 1u << b;
+                auto diagonal = q;
+                diagonal[b] = (o & other) ? q[b] + 1 : q[b] - 1;
+                uint32_t d = ProbeOctantAt(v, diagonal, scale, o ^ bit ^ other);
+                if (d == ~0u) continue;
+                if (shared)
+                {
+                    // A projected lookup may turn the corner only from a blind face.
+                    if (!d) edges |= other;
+                }
+                else if (!neighbor)
+                {
+                    // Two possible diagonals, two probes on each common edge.
+                    uint32_t first = ~o & (bit | other), last = first | (7u ^ bit ^ other);
+                    uint32_t pair = ((d >> first) & 1u) | (((d >> last) & 1u) << 1);
+                    edges |= pair << (2 * (b - uint32_t(b > a)));
+                }
+            }
+            return shared | (edges << 8);
+        }
+        return faces;
+    }
+}
+
+Vector<uint32_t> PackProbeVisibility(FProbeVolume const& v)
+{
+    Vector<uint32_t> words(v.cellVisibility.size() * kProbeVisibilityWords, 0u, GLOBAL_ALLOC);
+    if (words.empty()) return words;
+    auto pack = [&](uint32_t cell, uint3 p, uint32_t scale)
+    {
+        auto const& masks = v.cellVisibility[cell];
+        auto dst = words.data() + kProbeVisibilityWords * cell;
+        std::memcpy(dst, masks.data(), sizeof(masks));
+        uint64_t packed = std::bit_cast<uint64_t>(masks);
+        if (packed == UINT64_MAX) return;
+        // A forward-corrected tap can be outside the filter footprint. Match HasEmptyOctant.
+        bool canBeEmpty = std::ranges::find(masks, 0) != masks.end();
+        bool uniform = packed == masks[0] * kOctantBytes;
+        for (uint32_t o = 0; o < 8; ++o)
+        {
+            uint32_t mask = canBeEmpty ? 0 : masks[o];
+            if (!canBeEmpty && !uniform && std::popcount(mask) < 4) continue;
+            uint32_t recovery = ProbeRecovery(v, p, scale, o, mask);
+            dst[2 + o / 4] |= (recovery & 255u) << (8 * (o % 4));
+            dst[4] |= (recovery >> 8) << (4 * o);
+        }
+    };
+    const uint3 dims = v.grid.counts - 1u;
+    const uint32_t base = uint32_t(v.cells.size());
+    for (uint32_t i = 0; i < base; ++i)
+    {
+        auto p = Unflatten(i, dims);
+        pack(i, p, 1);
+        uint32_t brick = v.cells[i];
+        if (brick == ~0u) continue;
+        for (uint32_t j = 0; j < 27; ++j)
+        {
+            auto q = 3u * p + Unflatten(j, uint3(3));
+            pack(base + 27 * brick + j, q, 3);
+            if (v.children.empty()) continue;
+            uint32_t child = v.children[27 * brick + j];
+            if (child == ~0u) continue;
+            for (uint32_t k = 0; k < 27; ++k)
+                pack(base + 27 * child + k, 3u * q + Unflatten(k, uint3(3)), 9);
+        }
+    }
+    return words;
 }
 
 bool GPUScene::Details::PrepareProbes(GPUSceneTables const& tables, UpdateResult& res, ProbeAtlasPacking& atlas)
@@ -539,7 +651,7 @@ void GPUScene::Details::CommitProbes(GPUSceneTables const& tables, UpdateResult&
                    .atlasBase = base, .atlasWidth = atlas.extent.x / 4u,
                    .atlasInvExtent = 1.f / float3(atlas.extent), .children = upload(v.children),
                    .cells = upload(v.cells), .bricks = upload(v.bricks),
-                   .brickNeighbors = upload(v.brickNeighbors), .visibility = upload(v.cellVisibility),
+                   .brickNeighbors = upload(v.brickNeighbors), .visibility = upload(PackProbeVisibility(v)),
                    .validityBits = upload(v.cellVisibility.empty() ? v.cellValidity : v.validity),
                    .partitionLUT = partitionLUT, .cellPartitions = ~0u,
                    .skyTextures = {~0u, ~0u, ~0u}};
