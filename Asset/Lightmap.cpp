@@ -51,16 +51,11 @@ namespace Asset
     {
         auto h = kFNV1a64OffsetBasis;
         auto value = [&](auto const& v) { h = FNV1a64CombineBytes(h, &v, sizeof(v)); };
-        auto array = [&](auto const& a)
-        {
-            value(uint64_t(a.size()));
-            h = FNV1a64CombineBytes(h, a.data(), a.size() * sizeof(*a.data()));
-        };
         for (auto& m : scene.meshes)
         {
-            array(m.vertices);
-            array(m.indices);
-            array(m.lightmapUV);
+            value(m.vertices.ContentID());
+            value(m.indices.ContentID());
+            value(m.lightmapUV.ContentID());
         }
         for (auto& i : scene.instances)
         {
@@ -69,13 +64,15 @@ namespace Asset
             value(i.material);
             value(scene.nodes[i.node].world);
         }
-        array(scene.materials);
+        value(uint64_t(scene.materials.size()));
+        for (auto& material : scene.materials)
+            value(material);
         for (auto& t : scene.textures)
         {
             value(t.image->GetWidth());
             value(t.image->GetHeight());
             value(t.image->GetFormat());
-            array(t.image->bytes);
+            value(t.image->bytes.ContentID());
         }
         value(scene.environment);
         value(scene.environmentPower);

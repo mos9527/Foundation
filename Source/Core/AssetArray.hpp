@@ -1,7 +1,9 @@
 #pragma once
+#include <atomic>
 #include <cstring>
 #include <mutex>
 #include "MemoryMapped.hpp"
+#include "UUID.hpp"
 
 namespace Foundation::Core
 {
@@ -35,8 +37,39 @@ namespace Foundation::Core
         Vector<T> owned;
         AssetBytes mapped;
 
+        struct Digest
+        {
+            enum State : uint8_t { Empty, Computing, Ready };
+            std::atomic<State> state{Empty};
+            FUUID value;
+
+            Digest() = default;
+            Digest(Digest const& other) noexcept
+            {
+                if (other.state.load(std::memory_order_acquire) == Ready)
+                {
+                    value = other.value;
+                    state.store(Ready, std::memory_order_relaxed);
+                }
+            }
+            Digest(Digest&& other) noexcept : Digest(other) { other.Reset(); }
+            Digest& operator=(Digest other) noexcept
+            {
+                value = other.value;
+                state.store(other.state.load(std::memory_order_relaxed), std::memory_order_relaxed);
+                return *this;
+            }
+            void Reset() noexcept
+            {
+                if (state.load(std::memory_order_relaxed) != Empty)
+                    state.store(Empty, std::memory_order_relaxed);
+            }
+        };
+        mutable Digest digest;
+
         Vector<T>& Write()
         {
+            digest.Reset();
             if (deferred)
             {
                 auto p = deferred->Data();
@@ -76,6 +109,23 @@ namespace Foundation::Core
             deferred = ConstructShared<Deferred>(alloc, alloc, std::move(source), n, fn);
         }
         AssetBytes const& Backing() const { return mapped; }
+        // Cached until writable access. Finish writes through outstanding pointers before hashing.
+        [[nodiscard]] FUUID ContentID() const
+        {
+            if (digest.state.load(std::memory_order_acquire) == Digest::Ready)
+                return digest.value;
+            auto* values = data();
+            auto expected = Digest::Empty;
+            if (digest.state.compare_exchange_strong(expected, Digest::Computing))
+            {
+                digest.value = FUUID::FromBytes(values, size() * sizeof(T));
+                digest.state.store(Digest::Ready, std::memory_order_release);
+                digest.state.notify_all();
+            }
+            else
+                digest.state.wait(Digest::Computing, std::memory_order_acquire);
+            return digest.value;
+        }
         size_t size() const
         {
             if (deferred)
@@ -100,6 +150,7 @@ namespace Foundation::Core
         T& back() { return Write().back(); }
         void clear()
         {
+            digest.Reset();
             deferred.reset();
             mapped = {};
             owned.clear();
@@ -120,8 +171,9 @@ namespace Foundation::Core
         void reserve(size_t n) { Write().reserve(n); }
         void insert(T* position, std::initializer_list<T> values)
         {
-            size_t offset = empty() ? 0 : size_t(position - data());
-            owned.insert(owned.begin() + offset, values);
+            auto& dst = Write();
+            size_t offset = dst.empty() ? 0 : size_t(position - dst.data());
+            dst.insert(dst.begin() + offset, values);
         }
         void push_back(T const& v) { Write().push_back(v); }
         AssetArray& operator=(std::initializer_list<T> init)

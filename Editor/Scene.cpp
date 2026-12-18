@@ -1055,16 +1055,11 @@ namespace Editor
         uint64_t h =
             FNV1a64(FProbeVolume::FormatVersion, volume.paths, volume.bounces, volume.bakeOptions, volume.transfer.empty(), volume.sun.empty());
         auto add = [&](auto const& v) { h = FNV1a64CombineBytes(h, &v, sizeof(v)); };
-        auto array = [&](auto const& a)
-        {
-            h = FNV1a64Combine(h, uint64_t(a.size()));
-            h = FNV1a64CombineBytes(h, a.data(), a.size() * sizeof(a[0]));
-        };
         auto texture = [&](FTexture const& t)
         {
             add(t.header);
             add(t.header10);
-            array(t.bytes);
+            add(t.bytes.ContentID());
         };
         auto pose = [&](int index)
         {
@@ -1116,8 +1111,8 @@ namespace Editor
             add(index(materialIDs, instance.material));
             if (hashed.insert(m.source.get()).second)
             {
-                array(m.source->vertices);
-                array(m.source->indices);
+                add(m.source->vertices.ContentID());
+                add(m.source->indices.ContentID());
             }
             if (uint32_t(instance.material) < materials.size())
             {
@@ -1171,16 +1166,11 @@ namespace Editor
     {
         uint64_t h = FNV1a64(FLightmap::FormatVersion, map.size, map.bounces, map.indirectOnly, map.meshLocal);
         auto add = [&](auto const& v) { h = FNV1a64CombineBytes(h, &v, sizeof(v)); };
-        auto array = [&](auto const& a)
-        {
-            h = FNV1a64Combine(h, uint64_t(a.size()));
-            h = FNV1a64CombineBytes(h, a.data(), a.size() * sizeof(a[0]));
-        };
         auto texture = [&](FTexture const& t)
         {
             add(t.header);
             add(t.header10);
-            array(t.bytes);
+            add(t.bytes.ContentID());
         };
         auto pose = [&](int index)
         {
@@ -1222,10 +1212,10 @@ namespace Editor
             add(index(materialIDs, instance.material));
             if (hashed.insert(m.source.get()).second)
             {
-                array(m.source->vertices);
-                array(m.source->indices);
+                add(m.source->vertices.ContentID());
+                add(m.source->indices.ContentID());
                 if (!map.meshLocal)
-                    array(m.source->lightmapUV);
+                    add(m.source->lightmapUV.ContentID());
             }
             if (uint32_t(instance.material) < materials.size())
             {
@@ -1253,7 +1243,8 @@ namespace Editor
 
     bool SceneData::MatchesLightmapSource(FLightmap const& map, uint64_t sceneHash) const
     {
-        if (!map.Valid())
+        // Bake and load already validated the immutable texels.
+        if (!map.ValidLayout())
             return false;
         HashMap<Asset::Mesh const*, uint32_t> slots(GLOBAL_ALLOC);
         uint32_t receiver = 0;

@@ -260,26 +260,19 @@ namespace Editor
         String ImageKey(FTexture const& image)
         {
             Vector<uint8_t> key(GLOBAL_ALLOC);
-            Writer{key}(image.header, image.header10, FUUID::FromBytes(image.bytes.data(), image.bytes.size()));
+            Writer{key}(image.header, image.header10, image.bytes.ContentID());
             return Hash(key);
         }
         String MeshKey(Asset::Mesh const& mesh)
         {
             Vector<uint8_t> bytes(GLOBAL_ALLOC);
             Writer key{bytes};
-            auto add = [&](auto const& values)
-            { key(FUUID::FromBytes(values.data(), values.size() * sizeof(values[0]))); };
-            add(mesh.vertices);
-            add(mesh.indices);
+            key(mesh.vertices.ContentID(), mesh.indices.ContentID());
             if (!mesh.lightmapUV.empty())
-                add(mesh.lightmapUV);
-            add(mesh.weights);
-            add(mesh.joints);
+                key(mesh.lightmapUV.ContentID());
+            key(mesh.weights.ContentID(), mesh.joints.ContentID());
             if (mesh.curve)
-            {
-                key(mesh.curve->bounds);
-                add(mesh.curve->leaves);
-            }
+                key(mesh.curve->bounds, mesh.curve->leaves.ContentID());
             return Hash(bytes);
         }
     } // namespace

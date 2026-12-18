@@ -45,6 +45,31 @@ static void CheckLocalTopology()
     CHECK(packed.first.uv1.decodedSize == authored.uv1.size() * sizeof(uint32_t));
 }
 
+static void CheckAssetContentID()
+{
+    uint8_t data[] = {1, 2, 3, 4};
+    auto bytes = AssetBytes::FromOwned(Span<const uint8_t>(data));
+    auto id = FUUID::FromBytes(data, sizeof(data));
+    AssetArray<uint8_t> values;
+    values.Borrow(bytes);
+    CHECK(values.ContentID() == id && values.Backing());
+    auto copy = values;
+    copy[0] = 0;
+    CHECK(!copy.Backing() && copy.ContentID() != id && values.ContentID() == id);
+    copy.DecodeOnRead(bytes, bytes.size(), [](Span<const uint8_t> input, Span<uint8_t> output)
+                      { std::reverse_copy(input.begin(), input.end(), output.begin()); });
+    uint8_t decoded[] = {4, 3, 2, 1};
+    auto reversed = FUUID::FromBytes(decoded, sizeof(decoded));
+    CHECK(copy.ContentID() == reversed);
+    values = std::move(copy);
+    auto empty = FUUID::FromBytes(nullptr, 0);
+    CHECK(values.ContentID() == reversed && copy.ContentID() == empty);
+    values.clear();
+    CHECK(values.ContentID() == empty);
+    values.insert(nullptr, {1, 2, 3, 4});
+    CHECK(values.ContentID() == id);
+}
+
 static void CheckParallelCook()
 {
     auto cube = Cube(), face = Cube();
@@ -52,6 +77,11 @@ static void CheckParallelCook()
     Asset::Mesh const* sources[] = {&face, nullptr, &cube, &face};
     Asset::Mesh results[4];
     JobSystem workers({.workerCount = 2, .allocator = GLOBAL_ALLOC});
+    auto const& vertices = cube.vertices;
+    auto id = FUUID::FromBytes(vertices.data(), vertices.size() * sizeof(FVertex));
+    for (int i = 0; i < 8; ++i)
+        workers.CreateJob("Read mesh content ID", [&] { CHECK(vertices.ContentID() == id); });
+    workers.Join();
     String error;
     std::atomic_bool cancelled{};
     auto pack = [&](size_t i, Asset::Mesh&& mesh)
@@ -105,6 +135,7 @@ int main(int argc, char** argv)
     if (argc != 2)
         return 2;
     CheckLocalTopology();
+    CheckAssetContentID();
     CheckParallelCook();
     Asset::FImportedScene scene;
     scene.nodes.resize(2);
@@ -178,6 +209,15 @@ int main(int argc, char** argv)
     FLightmap loaded;
     CHECK(LoadLightmap(native.c_str(), loaded) && Asset::MatchesLightmap(scene, loaded));
     CHECK(loaded.meshLocal && loaded.bindings == map.bindings);
+    auto original = std::as_const(mesh).lightmapUV[0];
+    mesh.lightmapUV[0].x += .25f;
+    CHECK(!Asset::MatchesLightmap(scene, loaded));
+    mesh.lightmapUV[0] = original;
+    CHECK(Asset::MatchesLightmap(scene, loaded));
+    loaded.texels[0].bands[0][0] = 0x7c00;
+    CHECK(loaded.ValidLayout() && !loaded.Valid());
+    loaded.bindings[0].scale.x = 0;
+    CHECK(!loaded.ValidLayout());
     {
         auto texture = AssetBytes::Open(png.c_str());
         auto model = AssetBytes::Open(glb.c_str());

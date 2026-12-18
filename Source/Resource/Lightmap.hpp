@@ -46,6 +46,7 @@ struct FLightmap
     bool meshLocal{};
     Vector<FLightmapTexel> texels{GLOBAL_ALLOC};
 
+    bool ValidLayout() const;
     bool Valid() const;
     FLightmapSample Sample(float2 uv) const;
 };

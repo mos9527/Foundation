@@ -80,7 +80,7 @@ FLightmapSample FLightmap::Sample(float2 uv) const
     return result;
 }
 
-bool FLightmap::Valid() const
+bool FLightmap::ValidLayout() const
 {
     if (!size || size > MaxSize || texels.size() != size_t(size) * size || !samples || samples > (1u << 20) ||
         bounces > 16 || bindings.empty() || bindings.size() > (1u << 20))
@@ -94,6 +94,13 @@ bool FLightmap::Valid() const
             if (!(b.scale[j] > 0 && b.offset[j] >= 0 && b.scale[j] + b.offset[j] <= 1.000001f))
                 return false;
     }
+    return true;
+}
+
+bool FLightmap::Valid() const
+{
+    if (!ValidLayout())
+        return false;
     for (auto& t : texels)
         for (auto& band : t.bands)
         {

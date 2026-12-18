@@ -540,6 +540,67 @@ namespace
         CHECK(!scene.ProbeContributors()[0]);
     }
 
+    void CheckBakeAssetHashes()
+    {
+        auto scene = Fixture();
+        scene.clips.clear();
+        scene.tracks.clear();
+        auto mesh = ConstructShared<Asset::Mesh>(GLOBAL_ALLOC, *scene.meshes[0].source);
+        mesh->lightmapUV = {{0, 0}, {1, 0}, {0, 1}};
+        scene.meshes[0].source = mesh;
+        auto image = ConstructShared<FTexture>(GLOBAL_ALLOC, GLOBAL_ALLOC);
+        image->Initialize(RHIResourceFormat::R8G8B8A8Srgb, RHITextureDimension::E2D, 1);
+        image->bytes = scene.textures[1].image->bytes;
+        scene.textures[1].image = image;
+        scene.materials[0].normalTexture = 0;
+        scene.environmentMap = ConstructShared<FTexture>(GLOBAL_ALLOC, *image);
+
+        FLightmap authored, unwrapped{.meshLocal = true};
+        FProbeVolume probes, prt;
+        prt.transfer.resize(1);
+        auto uv1 = scene.LightmapSourceHash(authored);
+        auto lm = scene.LightmapSourceHash(unwrapped);
+        probes.sourceHash = scene.ProbeSourceHash(probes);
+        prt.sourceHash = scene.ProbeSourceHash(prt);
+        auto check = [&](bool lmMatches, bool probeMatches)
+        {
+            CHECK((scene.LightmapSourceHash(unwrapped) == lm) == lmMatches);
+            CHECK(scene.MatchesProbeSource(probes) == probeMatches);
+        };
+
+        auto replacement = ConstructShared<Asset::Mesh>(GLOBAL_ALLOC, *mesh);
+        scene.meshes[0].source = replacement;
+        auto pixels = ConstructShared<FTexture>(GLOBAL_ALLOC, *image);
+        scene.textures[1].image = pixels;
+        check(true, true);
+        replacement->lightmapUV[0].x = .25f;
+        CHECK(scene.LightmapSourceHash(authored) != uv1);
+        check(true, true);
+        replacement->vertices[1].position.x = 2;
+        check(false, false);
+        replacement->vertices[1].position.x = 1;
+        std::swap(replacement->indices[1], replacement->indices[2]);
+        check(false, false);
+        scene.meshes[0].source = mesh;
+        check(true, true);
+
+        pixels->bytes[0] ^= 1;
+        check(false, false);
+        pixels->Initialize(RHIResourceFormat::R8G8B8A8Unorm, RHITextureDimension::E2D, 1);
+        pixels->bytes = image->bytes;
+        check(false, false);
+        scene.textures[1].image = image;
+        auto normal = ConstructShared<FTexture>(GLOBAL_ALLOC, *scene.textures[0].image);
+        scene.textures[0].image = normal;
+        check(true, true);
+        normal->bytes[0] ^= 1;
+        check(false, true);
+        normal->bytes[0] ^= 1;
+        scene.environmentMap->bytes[0] ^= 1;
+        check(false, false);
+        CHECK(scene.MatchesProbeSource(prt));
+    }
+
     void CheckBatchActions()
     {
         auto scene = Fixture();
@@ -986,6 +1047,7 @@ int main(int argc, char** argv)
     CheckProbeNodes();
     CheckProbeSourceEdits();
     CheckGIContributors();
+    CheckBakeAssetHashes();
     CheckBatchActions();
     CheckInstanceTransforms();
     CheckViewportPlacement();
