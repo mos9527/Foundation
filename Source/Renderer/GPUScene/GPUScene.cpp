@@ -95,7 +95,7 @@ GPUScene::Details::Details(GPUScene& owner, RHIDevice* device, JobSystem* jobs, 
     mBLASFreelist(allocator), mCurveBLASes(allocator), mCurveBLASBuffers(allocator), mCurveBLASFreelist(allocator),
     mGeometry(allocator), mGeometryFreelist(allocator), mDynamicUploadRegions(allocator),
     mDynamicTextureUploads(allocator), mDynamicTextureGPUUpdates(allocator), mDynamicTextures(allocator),
-    mHistoryDraws(allocator), mDynamicGeometries(allocator),
+    mHistoryDraws(allocator), mBlendDraws(allocator), mDynamicGeometries(allocator),
     mUploadGeometryQueue(std::bit_ceil(static_cast<size_t>(desc.geometryReserve) + 1), allocator),
     mUploadTextureQueue(std::bit_ceil(static_cast<size_t>(desc.texturesBudget) + 1), allocator),
     mUploadBufferQueue(std::bit_ceil(static_cast<size_t>(kGPUSceneBufferQueueCapacity)), allocator),
@@ -714,6 +714,7 @@ void GPUScene::Details::Reset()
         mDynamicPrimitive->Clear();
     mDynamicGeometries.clear();
     mHistoryDraws.clear();
+    mBlendDraws.clear();
     owner.mEnvMapPrefilteredMips = 0u;
     for (auto& c : owner.mEnvSHCoeffs)
         c = float3(0.0f);

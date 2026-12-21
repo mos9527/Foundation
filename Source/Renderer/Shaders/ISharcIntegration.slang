@@ -39,3 +39,14 @@ SharcParameters MakeSharcParameters()
     parameters.radianceScale = globalParams.sharcRadianceScale;
     return parameters;
 }
+
+// Cache writers and readers (including the volume gather) must agree on this factor.
+float3 SharcMaterialFactor(float3 base, float metallic, float3 specularF0, bool diffuseOnly)
+{
+    float3 diffuseAlbedo = base * (1.0f - metallic);
+    float3 specularFAvg = specularF0 + (1.0f - specularF0) * (1.0f / 21.0f);
+    return diffuseOnly
+        ? max(diffuseAlbedo, float3(0.05f))
+        : max(diffuseAlbedo, float3(0.05f)) +
+          max(specularF0, float3(0.02f)) * dot(specularFAvg, float3(0.2126f, 0.7152f, 0.0722f));
+}

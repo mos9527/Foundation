@@ -34,6 +34,28 @@ foreach(SlangFile IN LISTS SLANG_FILES)
     set(PathtracerDefines)
     set(ShaderIncludes)
     set(ShaderDefines)
+    if (ShaderName STREQUAL "ETransparency")
+        slangc_compile("Shader_ETransparency_Splat"
+            SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "ETransparency_Splat"
+            DEFINES OIT_SPLAT=1 OIT_FOG=0 OIT_GRID=0 OIT_RT=0)
+        add_dependencies(Foundation_Shaders "Shader_ETransparency_Splat")
+        foreach(grid 0 1)
+            foreach(fog 0 1)
+                foreach(rt 0 1)
+                    set(variant "ETransparency_${grid}${fog}${rt}")
+                    slangc_compile("Shader_${variant}"
+                        SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${variant}"
+                        CAPABILITIES ${ShaderCapabilities} DEFINES OIT_SPLAT=0 OIT_GRID=${grid} OIT_FOG=${fog} OIT_RT=${rt})
+                    add_dependencies(Foundation_Shaders "Shader_${variant}")
+                    slangc_compile("Shader_${variant}_Capture"
+                        SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${variant}_Capture"
+                        CAPABILITIES ${ShaderCapabilities} DEFINES OIT_SPLAT=0 OIT_GRID=${grid} OIT_FOG=${fog} OIT_RT=${rt} OIT_CAPTURE=1)
+                    add_dependencies(Foundation_Shaders "Shader_${variant}_Capture")
+                endforeach()
+            endforeach()
+        endforeach()
+        continue()
+    endif()
     if (ShaderName STREQUAL "ECSProbeTrace")
         list(APPEND ShaderDefines PROBE_STAGE_GATHER=1 PROBE_GATHER_ONLY=1)
         slangc_compile("Shader_${ShaderName}_Setup"
@@ -77,18 +99,30 @@ foreach(SlangFile IN LISTS SLANG_FILES)
             CAPABILITIES ${ShaderCapabilities} DEFINES RASTER_LIGHT_BVH=1)
         add_dependencies(Foundation_Shaders "Shader_${ShaderName}_BVH")
     endif()
-    if (ShaderName STREQUAL "ECSFogVolume")
+    if (ShaderName STREQUAL "ECSFroxelLight")
+        slangc_compile("Shader_ECSFroxelLight_APV"
+            SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "ECSFroxelLight_APV"
+            CAPABILITIES ${ShaderCapabilities} DEFINES FOG_RT_SHADOWS=1 FOG_PROBES=1)
+        slangc_compile("Shader_ECSFroxelLight_APV_NoRT"
+            SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "ECSFroxelLight_APV_NoRT"
+            DEFINES FOG_RT_SHADOWS=0 FOG_PROBES=1)
+        add_dependencies(Foundation_Shaders Shader_ECSFroxelLight_APV Shader_ECSFroxelLight_APV_NoRT)
+    endif()
+    if (ShaderName STREQUAL "ECSFogVolume" OR ShaderName STREQUAL "ECSFroxelLight")
         list(APPEND ShaderDefines FOG_RT_SHADOWS=1)
         slangc_compile("Shader_${ShaderName}_NoRT"
             SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_NoRT"
             DEFINES FOG_RT_SHADOWS=0)
+        add_dependencies(Foundation_Shaders "Shader_${ShaderName}_NoRT")
+    endif()
+    if (ShaderName STREQUAL "ECSFogVolume")
         slangc_compile("Shader_${ShaderName}_Scaled"
             SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_Scaled"
             CAPABILITIES ${ShaderCapabilities} DEFINES FOG_RT_SHADOWS=1 FOG_SCALED=1)
         slangc_compile("Shader_${ShaderName}_NoRT_Scaled"
             SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_NoRT_Scaled"
             DEFINES FOG_RT_SHADOWS=0 FOG_SCALED=1)
-        add_dependencies(Foundation_Shaders "Shader_${ShaderName}_NoRT" "Shader_${ShaderName}_Scaled" "Shader_${ShaderName}_NoRT_Scaled")
+        add_dependencies(Foundation_Shaders "Shader_${ShaderName}_Scaled" "Shader_${ShaderName}_NoRT_Scaled")
     endif()
     if (ShaderName MATCHES "^ECSRasterScreen(Resolve|Compose)$")
         slangc_compile("Shader_${ShaderName}_Scaled"

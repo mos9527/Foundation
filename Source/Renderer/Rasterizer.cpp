@@ -1,15 +1,16 @@
 #include "Rasterizer.hpp"
-#include "Shaders/RasterParams.h"
-#include "FogVolume.hpp"
-#include "Rasterizer/GTAO.hpp"
-#include "Rasterizer/ProbeLighting.hpp"
-#include "Rasterizer/RTScreenLighting.hpp"
-#include "Rasterizer/TAA.hpp"
 #include <RenderUtils/CSClearBuffer.hpp>
 #include <RenderUtils/CSMipGeneration.hpp>
 #include <RenderUtils/PSFullscreen.hpp>
 #include <algorithm>
+#include "FogVolume.hpp"
 #include "GPUScene.hpp"
+#include "Rasterizer/GTAO.hpp"
+#include "Rasterizer/ProbeLighting.hpp"
+#include "Rasterizer/RTScreenLighting.hpp"
+#include "Rasterizer/TAA.hpp"
+#include "Rasterizer/Transparency.hpp"
+#include "Shaders/RasterParams.h"
 using namespace Foundation;
 using namespace RenderUtils;
 
@@ -70,6 +71,10 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
     CHECK(globals);
     globals->textureAnisotropy = cfg.textureAnisoEnable ? cfg.textureAnisoLevel : 1.0f;
     CHECK(gpu.scene);
+    bool const disableRT =
+        (cfg.viewFlags & kDisableRTBuildFlags) || (cfg.probeDebug && gpu.probeVolumeBuffer != kInvalidHandle);
+    bool const forward = cfg.transparency != RasterTransparency::Stochastic && !disableRT &&
+        !(cfg.froxel.display && gpu.volumeBuffer != kInvalidHandle);
     bool const hasMeshShaders = renderer->GetDevice()->GetCapabilities().meshShaders;
     bool const temporalCoverage = cfg.temporalReconstruction || std::any_of(features.begin(), features.end(), [](RasterFeature const& feature)
     {
@@ -192,13 +197,13 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
             view.reflectionNormalization = normalizeReflections;
             view.rasterCoverageFrame = temporalCoverage ? view.frameNumber : 0u;
             view.rasterPackedHDR = packedHDR;
+            view.rasterTransparency = forward ? uint32_t(cfg.transparency) : 0u;
             gpu.scene->PrepareViewMotionHistory(view, lastSample);
             cmd->UpdateBuffer(ubo, 0, AsBytes(AsSpan(view)));
             for (auto buffer : cullInitBuffers)
                 if (buffer != kInvalidHandle)
                     cmd->FillBuffer(r->DerefResource(buffer).Get<RHIBuffer*>(), 0u);
         });
-    bool disableRT = (cfg.viewFlags & kDisableRTBuildFlags) || (cfg.probeDebug && gpu.probeVolumeBuffer != kInvalidHandle);
     bool const hasInlineRT = hasTLAS && renderer->GetDevice()->GetCapabilities().raytracingInline;
     bool useRTShadows = (cfg.viewFlags & ViewFlagsBits::EnableRasterRTShadows) && !disableRT && hasInlineRT;
     bool useScreenReflections = (cfg.viewFlags & ViewFlagsBits::EnableRasterRTScreenReflections) && !disableRT &&
@@ -955,20 +960,26 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
             if (screenLighting)
             {
                 // Fog and AfterLighting extensions may modify the AOVs, including in place.
-                const bool combine = sceneColor && !fog && std::ranges::none_of(features, [](RasterFeature const& f)
-                {
-                    return f.injectionPoint == RasterInjectionPoint::AfterLighting && f.callback &&
-                           f.SupportsRenderer(RendererKind::Raster);
-                });
+                const bool combine = sceneColor && !fog && !forward &&
+                    std::ranges::none_of(features,
+                                         [](RasterFeature const& f)
+                                         {
+                                             return f.injectionPoint == RasterInjectionPoint::AfterLighting &&
+                                                 f.callback && f.SupportsRenderer(RendererKind::Raster);
+                                         });
                 BuildRasterScreenLighting(effectCtx, environmentSpecular, direct, useScreenIndirect, useScreenReflections,
                                           useRelax ? out.motionVectors : kInvalidHandle, LUTSampler,
                                           combine ? sceneColor : nullptr);
             }
-            if (fog)
+            if (fog || forward)
             {
                 out.diffuse = effectCtx.diffuse;
                 out.specular = effectCtx.specular;
-                BuildFogVolumePass(renderer, gpu, cfg, useRTShadows, out);
+                Froxel::Field field{};
+                if (fog)
+                    BuildFogVolumePass(renderer, gpu, cfg, useRTShadows, out, forward ? &field : nullptr);
+                if (forward)
+                    BuildTransparency(renderer, globals, gpu, cfg, useRTShadows, field, out);
                 effectCtx.diffuse = out.diffuse;
                 effectCtx.specular = out.specular;
             }

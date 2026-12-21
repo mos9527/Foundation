@@ -319,6 +319,13 @@ public:
     [[nodiscard]] uint64_t GetReprojectionHistoryKey() const;
     struct HistoryDraw { uint32_t instanceIndex, indexCount; };
     [[nodiscard]] Span<const HistoryDraw> GetGeometryHistoryDraws() const;
+    struct BlendDraw
+    {
+        uint32_t instanceIndex, indexCount;
+        float3 center, extent; // Local-space bounds.
+        uint64_t stableID;
+    };
+    [[nodiscard]] Span<const BlendDraw> GetBlendDraws() const;
 
     void BeginDynamicUpdate();
     /**

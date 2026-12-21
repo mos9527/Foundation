@@ -62,6 +62,7 @@ namespace
         GPUScene::TextureStreamingSettings streaming;
         scene.renderSettings.Apply(view, streaming);
         CHECK(view.pipeline == Pipeline::Realtime && view.resolutionPreset == 0 && view.taa.sampleCount == 2);
+        CHECK(!view.config.froxel.enabled && view.config.transparency == RasterTransparency::Stochastic);
         CHECK(view.enableBloom && view.sdrViewLUT == 1 && view.hdrViewLUT == kDefaultViewLUTHdr);
         CHECK(!read(R"({"format":"Foundation Scene","version":1,"render":{"renderer":"bad"}})"));
         CHECK(!read(R"({"format":"Foundation Scene","version":1,"render":{"rtpt":{"ptLightingSampling":10}}})"));
@@ -92,6 +93,13 @@ namespace
         view.config.rasterGIScalePercent = 71;
         view.config.rasterShadowScalePercent = 25;
         view.config.fogRenderScalePercent = 33;
+        view.config.froxel.enabled = true;
+        view.config.froxel.probeLighting = false;
+        view.config.froxel.lighting = 2;
+        view.config.froxel.slices = 79;
+        view.config.transparency = RasterTransparency::AVBOIT;
+        view.config.oitAdaptive = false;
+        view.config.oitSlices = 91;
         view.config.viewFlags = ViewFlagsBits::EnableRasterRTShadows | ViewFlagsBits::ForceRasterHardShadows;
         view.config.cullFlags = CullFlagsBits::Backface;
         view.gtao.radiusWorld = 3.5f;
@@ -144,6 +152,10 @@ namespace
             CHECK(restored.pipeline == pipeline && restored.pendingScale == 73 && restored.pendingGIScale == 71 &&
                   restored.pendingShadowScale == 25 && restored.pendingFogScale == 33);
             CHECK(restored.ubo.ptSamplesPerPixel == 7 && !restored.config.ptSharc && restored.taa.sampleCount == 16);
+            CHECK(restored.config.froxel.enabled && restored.config.froxel.lighting == 2 &&
+                  !restored.config.froxel.probeLighting &&
+                  restored.config.froxel.slices == 79 && restored.config.transparency == RasterTransparency::AVBOIT &&
+                  !restored.config.oitAdaptive && restored.config.oitSlices == 91);
             CHECK(restored.meter.autoExposure && restored.enableBloom && restored.bloom.intensity == .42f &&
                   restored.grading.channelMixer == view.grading.channelMixer && restored.lens == view.lens);
             CHECK(!restored.paused && restored.display == Display::Rendered && !restored.ubo.accumulatedFrames &&
@@ -175,7 +187,7 @@ namespace
         for (uint32_t i = 0; i < 2; ++i)
         {
             scene.meshes.push_back({.source = geometry, .node = int(i + 2), .skin = 0});
-            scene.instances.push_back({.node = int(i + 2), .mesh = i, .motionID = i + 1});
+            scene.instances.push_back({.node = int(i + 2), .mesh = i, .motionID = i + 1, .alphaBlend = i == 1});
         }
         DocumentHistory history;
         history.Reset(scene);
@@ -229,6 +241,7 @@ namespace
                       "{}", error);
             CHECK(SDL_RemovePath(file.c_str()));
             check(loaded);
+            CHECK(!loaded.instances[0].alphaBlend && loaded.instances[1].alphaBlend);
             history.RemapForAppend(loaded);
             CHECK(loaded.components[1].fields.front().target == loaded.nodes[4].documentID);
             CHECK(loaded.components[1].bones.front().target == loaded.nodes[5].documentID);

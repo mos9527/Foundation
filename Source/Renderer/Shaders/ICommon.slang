@@ -49,6 +49,10 @@ public bool LightmapReceiver(uint flags, GSInstance i)
     return (flags & uint(ViewFlagsBits.RasterLightmap)) && (i.type & uint(GSInstanceFlagsBits.LightmapReceiver));
 }
 public bool GSInstanceTransmits(GSInstance i) { return (i.type & uint(GSInstanceFlagsBits.Transmissive)) != 0; }
+public bool GSForwardBlend(UBO view, GSInstance i)
+{
+    return view.rasterTransparency != 0 && (i.type & uint(GSInstanceFlagsBits.Blend)) != 0;
+}
 public struct FCurveDOTSVertex
 {
     public half3 position;

@@ -1,6 +1,6 @@
 # Froxel lighting and adaptive voxel-based transparency
 
-**Status — proposed.** Ship four independently testable changes. Keep the current volume march and stochastic coverage as defaults while collecting measurements. The grid can bound the number of lighting samples per frame. It cannot guarantee a constant GPU time.
+**Status — opt-in prototype.** All four paths are available in the [examples](../../Examples/README.md#forward-transparency-and-avboit) and Editor. Renderer defaults remain the volume march and stochastic coverage. The [Cornell example](../../Examples/README.md#froxel-fog) enables the grid and selects RealtimePT gather or Raster with an automatic APV bake. The sampled grid bounds direct draws and gather rays per frame. It cannot guarantee a constant GPU time. The checklist below describes the full rollout. A box stays open when only some of its requirements have been tested.
 
 | Stage | Depends on | First result to demonstrate |
 |---|---|---|
@@ -11,7 +11,67 @@
 
 Develop C independently of B. D can run with no fog, no SHaRC and no ray tracing. Only the mixed fog and transparency case requires the fog prefix from B. Keep [ProgressivePT](Shaders/EPathTracingProgressive.slang) as an independent transport reference.
 
-## Current paths
+## Prototype results
+
+**2026-12-21, Vulkan Release, Radeon RX 9070 XT, Windows driver 32.0.32015.12012.** These are smoke tests on one machine. Run [Volume](../../Examples/Renderer/Volume.cpp) with `--scene=plumes --profile --width=1920 --height=1080 --samples=64 --capture=frame.png` on the original two plumes. The table sums the fog passes' GPU timestamps over 56 frames after eight warm-up frames. Times exclude the surface renderer, tonemapping, readback and the SHaRC update shared with the surface tracer. The march uses 25% scale and 48 steps. The grid uses 16 px and 64 slices. The images differ in spatial detail, especially near thin plumes. These timings do not establish equal-quality speedups.
+
+| Renderer | Analytic lights | Fog path | Median ms | p95 ms |
+|---|---:|---|---:|---:|
+| Raster, no ray shadows | 1 | March | 0.3110 | 0.3542 |
+| Raster, no ray shadows | 1 | Grid, exhaustive | 0.0750 | 0.0832 |
+| Raster, no ray shadows | 8 | March | 1.0137 | 1.1656 |
+| Raster, no ray shadows | 8 | Grid, exhaustive | 0.1285 | 0.1388 |
+| Raster, no ray shadows | 64 | March | 7.0458 | 7.1482 |
+| Raster, no ray shadows | 64 | Grid, exhaustive | 0.2872 | 0.3000 |
+| RealtimePT | 8 | March | 1.0444 | 1.0651 |
+| RealtimePT | 8 | Grid, exhaustive | 0.1767 | 0.1909 |
+| RealtimePT | 8 | Sampled direct + ambient | 0.1737 | 0.1767 |
+| RealtimePT | 8 | Sampled direct + gather | 0.1884 | 0.1926 |
+| RealtimePT | 8 | Sampled direct + interleaved gather | 0.1820 | 0.1974 |
+
+Use `--mode=raster --no-ray-shadows` or `--mode=realtime`. One sun plus `--lamps=0|7|63` gives the light counts above. Add `--froxel` for exhaustive grid lighting or `--fog-lighting=1|2|3` for the sampled modes. Separate readback with `--metrics` found **1,467 active cells out of 522,240** at 1080p. The two RGBA16F fields occupy 8,355,840 bytes before allocation padding and history. This sparse scene explains why the incremental cost of gathering is small. In a 720 × 480 full-update capture at frame 64, 294 active cells produced 112 SHaRC hits, 19 fallback estimates and 163 environment misses. Interleaving updated 71 cells on that frame. Invalid history forces a refresh, so a cut can still refresh all active cells.
+
+The jittered analytic slab test at 64 slices measured maximum absolute errors of 0.00122 in perspective and 0.00094 in orthographic projection. Every stored transmittance was finite and nonincreasing. The original plumes Raster march and single-frame stochastic OIT captures were byte-identical to the pre-change PNGs. The SHaRC update now applies the existing infinite-light MIS weights on BSDF misses. This also changes the shared surface cache when froxel fog is off.
+
+**Cornell showcase.** The Raster grid samples the same visibility-filtered APV as the opaque surfaces. The [fog evaluator](Shaders/ProbeLighting.h) replaces the three diffuse SH band factors with the corresponding Henyey–Greenstein factors. Analytic direct light stays live. At 720 × 480, `--test-cornell` found 4,199 occupied cells in the wall-bounce preset. The isolated direct term was zero. The left plume was predominantly red and the right green. Disabling only fog's probe contribution brought the total source to zero. The same check passed with a saved field and `--no-ray-shadows`.
+
+For a separate 1080p run of the mixed Cornell preset on the same GPU, use `--profile --width=1920 --height=1080 --samples=96 --capture=frame.png`. The 256-cell axis limit coarsens the requested 6 px tiles to 12 px, yielding 160 × 90 × 144 cells. The table reports the fog chain over 88 frames with live ray shadows. Raster uses the high APV preset, full-resolution tiled direct shadows and no SSR, SSGI, GTAO or RELAX. Bake time is excluded. With a warm pipeline cache, the static bake took 1.91 s for the wall bounce, 2.61 s for the mesh emitter and 2.87 s for mixed lighting. The legacy march has no indirect light in this room. These comparisons include differences in lighting and resolution.
+
+| Renderer | Additional switches | Median ms | p95 ms |
+|---|---|---:|---:|
+| Raster | `--march` | 0.1932 | 0.1961 |
+| Raster | `--no-fog-apv` | 0.1456 | 0.1627 |
+| Raster | Grid with APV (default for Cornell Raster) | 0.1576 | 0.1636 |
+| RealtimePT | `--march` | 0.1973 | 0.2004 |
+| RealtimePT | `--fog-lighting=1` | 0.2567 | 0.3070 |
+| RealtimePT | `--fog-lighting=2` | 0.2650 | 0.5295 |
+
+The [OIT reference](../../Examples/Renderer/OIT.cpp) captures the shaded fragments before blending. With nine layers at alpha 0.24 and 321 × 181, the table reports scene-linear RGB RMSE against CPU per-pixel sorting in FP64 over the entire frame. Shading and fog are identical inputs to the reference and the tested compositor.
+
+| Scene | Forward | Adaptive AVBOIT |
+|---|---:|---:|
+| Separated panes | 0.000087 | 0.001808 |
+| Crossing ribbons | 0.039447 | 0.009802 |
+| Nested shells | 0.042032 | 0.011140 |
+| Panes and two fog banks | 0.000098 | 0.001540 |
+
+Fixed-grid ribbons measured 0.010199. Reversing or shuffling the adaptive ribbon draws changed the tonemapped RGB channels by at most one 8-bit code value. FP16 addition still depends on order. The low-resolution splat can miss silhouettes and cannot order fragments in one cell. The grid uses a Q16 optical-depth cap of 32, an exclusive prefix, a weight floor of 1e-6 and full-resolution background attenuation. Transparent shadows use the existing stochastic geometry query when enabled.
+
+A second 1080p run used `--uniform` to place the camera inside a constant medium. The grid covered 48 m along the camera axis, while the march ran to the surface or box exit. All 522,240 cells were active at density 0.05. At density zero none were active. Neither case reported invalid cells. With 8 analytic lights in RealtimePT, the fog chain measured as follows.
+
+| Uniform medium | Median ms | p95 ms |
+|---|---:|---:|
+| March | 1.4610 | 1.4688 |
+| Grid, exhaustive | 0.3295 | 0.3383 |
+| Grid, sampled direct + ambient | 0.3114 | 0.3177 |
+| Grid, sampled direct + gather | 0.4356 | 0.4765 |
+| Grid, sampled direct + interleaved gather | 0.4152 | 0.4350 |
+
+At high extinction (`--uniform --density=20`, Raster, one sun, no ray shadows), early termination narrowed the median gap to 0.1004 ms for the march versus 0.0814 ms for the grid. At 3840 × 2160 the default plumes with the same Raster settings occupied 5,813 of 2,073,600 cells. The grid took 0.1832 ms median over 32 warm frames. A fixed tile size still scales with resolution.
+
+**Remaining checks.** Test animated lighting and media, camera cuts, multiple views, hardware without mesh shaders or ray queries, saturation and matched-error 4K measurements. The current history key rejects whole-scene shading and volume edits. This favors correctness over reuse during animation. The fallback at a gather hit is diffuse. The gather traces triangle geometry, and the sky baseline uses L0. There is no multiple scattering or feedback from the fog into surface GI. Ray and density-tap counters, a strict refresh quota and finer history rejection remain open.
+
+## Baseline paths
 
 - [Raster](Rasterizer.cpp) calls [BuildFogVolumePass](FogVolume.cpp) after screen lighting. [RealtimePT](RealtimePathtracer.cpp) calls it after surface denoising, with inline shadows enabled. [MarchFog](Shaders/ECSFogVolume.slang) marches from the nearest volume entry to the farthest exit before the first surface. At each occupied step it loops over contributing media and analytic lights. The ambient term is uniform sky or environment L0. The [scaled path](Shaders/ECSFogVolumeCompose.slang) stores one final radiance and transmittance pair per low-resolution pixel.
 - [Raster coverage](Shaders/EPSGBuffer.slang) uses [a stochastic test](Shaders/IScreenSpace.slang) before writing depth and the G-buffer. Only the winning fragment reaches deferred lighting. A forward pass needs the other fragments and the opaque depth behind them. Adding a resolve to the existing G-buffer cannot recover either.
@@ -31,15 +91,15 @@ Add a view-local grid descriptor and graph builders under `Source/Renderer/Froxe
 
 These sizes are starting points for experiments. Give each field its own extent, depth range, format and lifetime. A room full of fog must leave the transparency occupancy unchanged. Share the coordinate code and tests even if the fastest scan kernels differ.
 
-- [ ] **A1. Mapping.** Use render extent before upscaling. Round XY up and clip the last tile. Define positive view distance along the camera axis, independent of reversed device Z. Use explicit slice edges, logarithmic spacing for perspective and linear for orthographic. Store the inverse mapping. Handle sky depth zero, a camera inside fog, the eye-to-near interval, finite fog range and out-of-range samples. Use the [camera transforms](Renderer.hpp) consistently for jittered depth reads and unjittered grid coordinates. Compute optical path length along the ray from reconstructed endpoints, including off-axis rays.
-- [ ] **A2. Prefix queries.** Return identity before the first interval and the completed prefix after the last. Store the prefix at a defined edge and evaluate the fractional final interval at the requested depth. Never integrate through the opaque surface. For a constant source per metre `j` and extinction `sigma_t`, use the following front-to-back convention. Accumulate in FP32 and validate storage precision separately.
+- [x] **A1. Mapping.** Use render extent before upscaling. Round XY up and distribute the view uniformly over the resulting cells. Define positive view distance along the camera axis, independent of reversed device Z. Use explicit slice edges, logarithmic spacing for perspective and linear for orthographic. Store the inverse mapping. Handle sky depth zero, a camera inside fog, the eye-to-near interval, finite fog range and out-of-range samples. Use the [camera transforms](Renderer.hpp) consistently for jittered depth reads and unjittered grid coordinates. Compute optical path length along the ray from reconstructed endpoints, including off-axis rays.
+- [x] **A2. Prefix queries.** Return identity before the first interval and the completed prefix after the last. Store the prefix at a defined edge and evaluate the fractional final interval at the requested depth. Never integrate through the opaque surface. For a constant source per metre `j` and extinction `sigma_t`, use the following front-to-back convention. Accumulate in FP32 and validate storage precision separately.
 
       Tseg = exp(-sigma_t * ds)
       Lseg = j * (1 - Tseg) / sigma_t       (limit j * ds at zero)
       (L, T) <- (L + T * Lseg, T * Tseg)    starting at (0, 1)
 
   Composition is associative and order sensitive. Start with one thread per column. Compare a parallel scan only after measuring it. D needs only an additive scan of optical depths. A surface contributes a discrete step, so it needs a different within-slice rule from continuous fog.
-- [ ] **A3. Resources and diagnostics.** Allocate per view only for an active consumer or a requested test view. Declare clears, writes, reads and history dependencies in the render graph. Rebuild on layout or mode changes. Check dimensions, allocation overflow and device limits. Add a field selector, XY slice, XZ cross-section, slice index and thickness, occupancy, optical depth, cumulative T and radiance to the examples and [Editor view](../../Editor/View.cpp). Show active and allocated cell counts, bytes and invalid values. B and D extend the same viewer.
+- [x] **A3. Resources and diagnostics.** Allocate per view only for an active consumer or a requested test view. Declare clears, writes, reads and history dependencies in the render graph. Rebuild on layout or mode changes. Cap field dimensions and cell counts before allocating. Add an XY slice, XZ cross-section, slice index and thickness, occupancy, optical depth, cumulative T and radiance to the examples and [Editor inspector](../../Editor/Inspector.cpp). Show active and allocated cell counts, bytes and invalid values with `--metrics`. B adds lighting views. D uses a separate transparency selector.
 
 **Exit tests.** Compare CPU and GPU round trips at tile and slice edges, odd extents, wide FOV, orthographic views and jitter. Check vacuum, a uniform emitting slab, two disjoint slabs and a surface inside a slice against analytic values. T starts at one, stays in [0,1] and never increases. Test resize, two cameras, empty ↔ populated transitions and Vulkan validation. With both consumers off there must be no grid passes, allocations or change in output.
 
@@ -51,18 +111,18 @@ Expose an opt-in fog backend in [RendererConfig](Renderer.hpp). Keep [the curren
 
 - [ ] Mark conservative volume bounds, then sample live density in active cells. Reuse [volume transforms, clipping and frame interpolation](Shaders/IFogVolume.slang). Build candidate lists or use the existing bounds queries, count overflow and fall back to a complete candidate traversal. Keep empty cells at identity. A foreground depth in one pixel must not truncate fog visible through its neighbors.
 - [ ] For medium i set `sigma_i = densityScale_i * density_i`. Accumulate `sigma_t = sum(sigma_i)` and `j = sum(sigma_i * (emission_i + albedo_i * incident_i))`. Each incident term includes its own Henyey–Greenstein (HG) phase and self-shadow policy. Share light draws and geometry visibility across media in a cell. For a medium with self-shadowing off, subtract only its own optical depth from the total on the light segment. Never drop a medium just to meet a sample budget.
-- [ ] First reproduce all analytic lights plus sky L0, with temporal filtering off. Integrate and sample at full-resolution surface depth. Compare with the old march using the same light and shadow settings. Inspect thin smoke, animation and light leaks before adding stochastic lighting. Keep the march for small or poorly resolved volumes.
+- [x] First reproduce all analytic lights plus sky L0, with temporal filtering off. Integrate and sample at full-resolution surface depth. Compare with the old march using the same light and shadow settings. Inspect thin smoke, animation and light leaks before adding stochastic lighting. Keep the march for small or poorly resolved volumes.
 
 ### B2. Budget direct light sampling
 
-- [ ] Keep an exhaustive reference. For the sampled variant, start with one directional and one finite analytic draw per occupied cell when those groups exist. Evaluate a lone sun deterministically. For multiple suns sample the directional set with a known probability. Exclude environment slot zero and emissive clusters from both groups.
+- [x] Keep an exhaustive reference. For the sampled variant, start with one directional and one finite analytic draw per occupied cell when those groups exist. Evaluate a lone sun deterministically. For multiple suns sample the directional set with a known probability. Exclude environment slot zero and emissive clusters from both groups.
 - [ ] Use [the finite analytic subtree](Shaders/ILightBVH.slang) with the current refit and a full-sphere `LightSampleContext(p, 0, false)`. Support uniform selection when BVH sampling is disabled or unavailable. Check proposal support against exhaustive lighting. Surface tile lists can miss lights that only reach the medium.
 - [ ] For each group average `Li * HG * visibility * Tlight / (selectionPMF * light.pdf)` over its draws, using [the analytic sampler](Shaders/IAnalyticLight.slang). Preserve hard-shadow overrides, per-light shadow flags, other volumes' extinction and the existing self-shadow option. Track selection, shadow rays and density taps separately. A fixed shadow-step count applies per intersected medium.
 
 ### B3. Gather sky and indirect light
 
-- [ ] Choose one scattering medium i with probability `p_i` proportional to the luminance of `sigma_i * albedo_i`. Skip a zero total. Sample its direction with [SampleFogPhase](Shaders/IFogVolume.slang) and trace geometry from the cell. The HG factor cancels against its PDF. Add `sigma_i * albedo_i * Tsegment * Li / p_i` directly to the source `j` without multiplying by density or albedo again. Evaluate transmittance to the first hit or escape with the selected medium's exclusion policy. Keep this estimator separate from B2.
-- [ ] **Miss.** Evaluate the environment alone. The [PT infinite miss helper](Shaders/IPathTracing.slang) also adds directional lights. B2 already owns them. Replace the old ambient term when the gather is active.
+- [x] Choose one scattering medium i with probability `p_i` proportional to the luminance of `sigma_i * albedo_i`. Skip a zero total. Sample its direction with [SampleFogPhase](Shaders/IFogVolume.slang) and trace geometry from the cell. The HG factor cancels against its PDF. Add `sigma_i * albedo_i * Tsegment * Li / p_i` directly to the source `j` without multiplying by density or albedo again. Evaluate transmittance to the first hit or escape with the selected medium's exclusion policy. Keep this estimator separate from B2.
+- [x] **Miss.** Evaluate the environment alone. The [PT infinite miss helper](Shaders/IPathTracing.slang) also adds directional lights. B2 already owns them. Replace the old ambient term when the gather is active.
 - [ ] **Hit.** Reuse [RealtimePT hit decoding and material demodulation](Shaders/EPathTracingRealtime.slang). Query [SHaRC](Shaders/ISharc.slang) at the hit position with its geometric normal. Add local mesh emission exactly once. On a cold, invalid or disabled cache, estimate reflected direct light at the hit with one explicit light sample and a visibility test. Use the full estimator weight when there is no competing BSDF continuation. Count these extra rays. A blocked cache miss must never turn into unoccluded sky.
 
 This remains single scattering in the medium. Surface bounce light can illuminate fog. The cache still approximates surface radiance and omits fog on earlier path segments. Multiple volume events, fog feedback into surface GI and fog along refracted or reflected camera paths remain outside this change.
@@ -76,10 +136,10 @@ This remains single scattering in the medium. Surface bounce light can illuminat
 
 Introduce a Raster transparency mode with `Stochastic` as the default, `ForwardReference` in C and `AVBOIT` in D. Keep PT alpha handling unchanged. C owns the shared transparent draw and shading code. It must run without a froxel allocation in scenes without fog.
 
-- [ ] **C1. Route geometry once.** [GSMaterial](../Resource/MaterialData.h) has opacity and transmission inputs but no explicit blend mode. Start with an explicit blend classification for the example's transparent meshes. Propagate that choice through scene submission for authored materials. Preserve cutouts, ordinary opaque geometry and existing stochastic behavior for unclassified content. Do not infer blending from the presence of a base color texture or treat transmission as scalar opacity. Cover mesh shader culling and [indirect draw generation](Shaders/ECSIndirectDraw.slang) for dynamic meshes and devices without mesh shaders. Use the same visible primitives, transforms, sidedness and alpha evaluation in D's two draws.
-- [ ] **C2. Forward shade.** Exclude selected blend geometry from opaque depth, G-buffer and Hi-Z writes. Depth test it against opaque geometry with depth writes off. Share material texture sampling, normals, emission, BRDF and light evaluation between C and D. Start with the example's analytic lights and sky, then check local lights and optional RT shadows. Never cull forward lights using only [opaque receiver bounds](Shaders/IRasterLights.slang). Freeze stochastic shading in order tests.
-- [ ] **C3. Blend.** For separable layers sort draws back to front with stable IDs. Preserve that order through GPU submission. Use premultiplied linear color with `One, OneMinusSrcAlpha`. Resolve after opaque lighting and before `AfterLighting` features, TAA and upscaling. Guard the [fused scene color path](Rasterizer.cpp) against bypassing transparency. Keep depth and picking tied to opaque geometry initially. Preserve split AOVs, use separate coverage/reactive data where needed and test FP16 and packed HDR.
-- [ ] **C4. Establish ground truth.** Draw sorting breaks down for intersecting ribbons, self-overlap and nested shells. In small offscreen tests capture every visible forward fragment with positive view depth, stable primitive ID, opacity and linear color. Sort per pixel on the CPU and compose in FP64. Report list overflow as a failed reference capture. Reuse this reference for D. Keep material and lighting errors separate from ordering error.
+- [x] **C1. Route geometry once.** [GSMaterial](../Resource/MaterialData.h) has opacity and transmission inputs but no explicit blend mode. Start with an explicit blend classification for the example's transparent meshes. Propagate that choice through scene submission for authored materials. Preserve cutouts, ordinary opaque geometry and existing stochastic behavior for unclassified content. Do not infer blending from the presence of a base color texture or treat transmission as scalar opacity. Cover mesh shader culling and [indirect draw generation](Shaders/ECSIndirectDraw.slang) for dynamic meshes and devices without mesh shaders. Use the same visible primitives, transforms, sidedness and alpha evaluation in D's two draws.
+- [x] **C2. Forward shade.** Exclude selected blend geometry from opaque depth, G-buffer and Hi-Z writes. Depth test it against opaque geometry with depth writes off. Share material texture sampling, normals, emission, BRDF and light evaluation between C and D. Start with the example's analytic lights and sky, then check local lights and optional RT shadows. Never cull forward lights using only [opaque receiver bounds](Shaders/IRasterLights.slang). Freeze stochastic shading in order tests.
+- [x] **C3. Blend.** For separable layers sort draws back to front with stable IDs. Preserve that order through GPU submission. Use premultiplied linear color with `One, OneMinusSrcAlpha`. Resolve after opaque lighting and before `AfterLighting` features, TAA and upscaling. Guard the [fused scene color path](Rasterizer.cpp) against bypassing transparency. Keep depth and picking tied to opaque geometry initially. Preserve split AOVs, use separate coverage/reactive data where needed and test FP16 and packed HDR.
+- [x] **C4. Establish ground truth.** Draw sorting breaks down for intersecting ribbons, self-overlap and nested shells. In small offscreen tests capture every visible forward fragment with positive view depth, stable primitive ID, opacity and linear color. Sort per pixel on the CPU and compose in FP64. Report list overflow as a failed reference capture. Reuse this reference for D. Keep material and lighting errors separate from ordering error.
 
 **Exit tests.** Extend [OIT](../../Examples/Renderer/OIT.cpp) with a transparency selector independent of its existing `--mode` and `--order`. Compare forward, reverse and shuffled submission with TAA off. Verify zero and unit opacity, one layer, the opaque sphere inside the stack and `T = (1 - alpha)^n` for identical panes. Sorted panes must match the per-pixel result within target precision. Record the draw-sort failure on ribbons. Rerun the [stochastic captures](../../Examples/README.md#stochastic-order-independent-transparency) unchanged.
 
@@ -128,7 +188,7 @@ Fixed pixel tiles still scale with resolution. A hard cap on physical dimensions
 
 ### Measurement and rollout
 
-- [ ] Build `Foundation_Shaders`, `ExampleRenderer_OIT` and, when [volume baking is enabled](../../Examples/Renderer/CMakeLists.txt), `ExampleRenderer_Volume`. Add deterministic headless tests, scene-linear readback and selectable render extent. Today's volume capture uses 720 × 480. Document new switches in [Examples](../../Examples/README.md) as they land. Expose mode choices in the Editor and round-trip settings with old-document defaults.
+- [x] Build `Foundation_Shaders`, `ExampleRenderer_OIT` and, when [volume baking is enabled](../../Examples/Renderer/CMakeLists.txt), `ExampleRenderer_Volume`. Add deterministic headless tests, scene-linear readback and selectable render extent. The default volume capture uses 720 × 480. Document new switches in [Examples](../../Examples/README.md) as they land. Expose mode choices in the Editor and round-trip settings with old-document defaults.
 - [ ] At 1080p and 4K capture empty, small plume, separated banks, full-screen, overlapping and animated scenes. Sweep 1, 8 and 64 lights, shadows and self-shadowing. Compare legacy march, B1, B2 and B2 + B3/B4 separately. Keep camera, light placement, exposure, denoising, sampling seeds and animation fixed. Compare equal quality as well as equal time. Run C and D with fog off and on.
 - [ ] Use [GPU pass timestamps](../../Examples/Renderer/Probes/Checks.cpp) over repeated runs after warm-up. Report GPU, driver, build, median and p95 milliseconds for setup, injection, lighting, history, integration, composition and the whole frame. Record peak transient and persistent bytes, foreground coverage, active cells, rays, density taps and fallback counts. Separate cold frames and camera cuts from steady state. Collect instrumentation overhead separately.
 - [ ] Publish linear RGB and T RMSE, edge crops and temporal sequences alongside timings. Compare the median and p95 of the complete fog pass chain at matched error against the same high-step reference. Report the incremental cost and improvement of indirect lighting separately. Keep explicit backend selection until data identifies where each wins. Any automatic selection needs hysteresis and a history reset on transition.

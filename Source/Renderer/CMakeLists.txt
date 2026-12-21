@@ -59,6 +59,7 @@ add_library(Foundation_GPUScene STATIC
     GPUScene/AccelerationStructures.cpp
     GeometryMotion.cpp
     FogVolume.cpp
+    Froxel/Grid.cpp
     LightBVH.cpp
     Postprocess.cpp
     PostprocessStack.cpp
@@ -82,6 +83,7 @@ target_include_directories(Foundation_GPUScene PUBLIC
 )
 add_library(Foundation_Rasterizer STATIC
     Rasterizer.cpp
+    Rasterizer/Transparency.cpp
     Rasterizer/GTAO.cpp
     Rasterizer/ProbeBake.cpp
     Rasterizer/LightmapBake.cpp

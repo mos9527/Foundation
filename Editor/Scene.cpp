@@ -1434,6 +1434,8 @@ namespace Editor
                                           .resourceIndex = mesh.geometry.index};
             if (instance.contributeGI && mesh.skin < 0 && !mesh.source->curve)
                 t.instances[idx].type |= to_integer(GSInstanceFlagsBits::LightmapReceiver);
+            if (instance.alphaBlend && !mesh.source->curve)
+                t.instances[idx].type |= to_integer(GSInstanceFlagsBits::Blend);
             if (uint32_t(instance.material) < materials.size())
             {
                 auto const& material = materials[instance.material];

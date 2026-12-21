@@ -18,6 +18,69 @@ To capture a repeatable comparison, run from the executable directory. Captures 
 .\ExampleRenderer_OIT.exe --scene=panes --mode=progressive --frames=256 --capture=panes.png
 ```
 
+## Forward transparency and AVBOIT
+
+In [OIT](Renderer/OIT.cpp), use the Raster transparency button or `--transparency=stochastic|forward|avboit`. The default remains stochastic. The other modes share the same explicit blend list, read-only opaque depth, vertex pulling, analytic lights and ambient sky. Forward sorts mesh centers back to front. AVBOIT estimates front visibility from a reduced optical-depth grid and computes background transmittance at full resolution. Both keep depth and picking on the opaque surface. PT keeps its own alpha handling.
+
+In the Editor, enable **Alpha blend** on individual meshes, then select the method in the Raster view's **Transparency** section. In code set `GSInstanceFlagsBits::Blend` before `EndScene`. Curves and transmissive materials keep the existing coverage path. When a volume is present, Forward and AVBOIT use the fog grid to evaluate scattering and transmittance separately at each surface.
+
+```powershell
+.\ExampleRenderer_OIT.exe --single --transparency=forward --fog --capture=glass.png
+.\ExampleRenderer_OIT.exe --single --transparency=avboit --scene=ribbons --order=shuffle --capture=ribbons.png
+.\ExampleRenderer_OIT.exe --test-oit --transparency=forward --scene=ribbons
+.\ExampleRenderer_OIT.exe --test-oit --transparency=avboit --scene=ribbons --order=reverse
+.\ExampleRenderer_OIT.exe --test-oit --transparency=avboit --scene=shells --fixed
+.\ExampleRenderer_OIT.exe --test-oit --transparency=avboit --layers=1 --fog --ray-shadows
+```
+
+- `--oit-tile=8 --oit-slices=128 --oit-range=128` control the independent transparency grid. Its default depth mapping compacts a 512-bin occupancy mask built from mesh bounds. `--fixed` disables compaction. Surfaces past the range share the last slice. `--oit-view=1..4` shows original versus compacted depth, estimated visibility, saturated cells and the minimum-weight guard.
+- `--fog` adds two uniform fog banks. `--ray-shadows` requests inline shadows on supported hardware. Compare shuffled draws with shadows and TAA disabled to isolate order variance.
+- `--test-oit` reads back all visible nonzero-opacity fragments and the opaque background. It sorts by pixel, depth, layer ID and triangle, then reports scene-linear RGB RMSE against FP64 source-over and the largest absolute transmittance error. This tests compositing with the same shading inputs. The default is a 321 × 181 single frame, Forward and no file output. The 2,097,152-fragment limit fails the test on overflow. Use `--width`, `--height` and `--capture` to override these choices. Forward is an accurate reference for separated panes. Intersections and nested shells require the per-pixel check.
+
+## Froxel fog
+
+[Volume](Renderer/Volume.cpp) opens a [Cornell box](Renderer/VolumeCornell.cpp) with two smoke plumes, black sky and a stationary camera. With inline ray tracing it starts in RealtimePT with sampled direct lighting and a phase-sampled gather. Select Raster to bake an adaptive probe volume (APV) and light the fog and opaque surfaces from the same field. ProgressivePT runs the independent path tracer.
+
+| Key | Preset | What to look for |
+|---|---|---|
+| 1 | `--preset=mixed` | A ceiling emitter and a spotlight. Add `--lamps=7` to compare exhaustive and sampled direct light. |
+| 2 | `--preset=bounce` | Two spots aim along the side walls. Both plumes are outside their cones. Look for red smoke on the left and green on the right. |
+| 3 | `--preset=emitter` | Only the ceiling mesh emits. The gather or baked field is the only source of light in the smoke. |
+| 4 | `--preset=glow` | The smoke itself emits. Use ProgressivePT to see the light transported back onto the room. |
+
+Use **M** for the legacy march (`--march`), **I** for indirect light at the selected slice, **V** to cycle grid views, **P** to toggle Raster fog's probe contribution while keeping surface lighting, **Space** to play the clip, **R** to reset the camera and **H** to hide or restore controls. In Raster, **Panes** cycles through forward blending, AVBOIT, stochastic coverage and off. Forward and AVBOIT use the fog prefix at each pane's depth. Switching to march selects stochastic coverage. The AVBOIT controls toggle adaptive depth and cycle diagnostics. Raster accumulates pane coverage and shadows with TAA in the composite view.
+
+```powershell
+.\ExampleRenderer_Volume.exe --mode=raster --preset=bounce --apv-save=bounce.fapv --capture=with-fog-apv.png
+.\ExampleRenderer_Volume.exe --mode=raster --preset=bounce --apv-load=bounce.fapv --no-fog-apv --capture=surfaces-only.png
+.\ExampleRenderer_Volume.exe --transparency=avboit --oit-view=0 --capture=panes.png
+.\ExampleRenderer_Volume.exe --mode=realtime --fog-lighting=3 --grid-view=12 --metrics --samples=64 --capture=cache.png
+.\ExampleRenderer_Volume.exe --mode=progressive --preset=glow --spp=8 --samples=512 --capture=reference.png
+.\ExampleRenderer_Volume.exe --test-cornell
+.\ExampleRenderer_Volume.exe --test-froxel --slices=37 --tile=8
+.\ExampleRenderer_Volume.exe --scene=plumes --mode=realtime --froxel --profile --width=1920 --height=1080 --samples=64 --capture=timing.png
+```
+
+### Cornell Raster lighting
+
+The Cornell example keeps SSR, SSGI, GTAO and RELAX off in Raster so the probe field supplies the indirect diffuse lighting. Direct shadows use full-resolution ray queries with tiled light evaluation. Use `--no-ray-shadows` to disable live ray shadows independently. To isolate the field, run `--mode=raster --preset=emitter` for mesh lighting alone or `--mode=raster --preset=bounce` and press **P** to compare the two plumes.
+
+| Bake quality | Base grid | Adaptive levels | Probe limit | Paths per probe | Bounces |
+|---|---:|---:|---:|---:|---:|
+| `--apv-quality=high` (default) | 19³ | 2 | 20,480 | 32,768 | 6 |
+| `--apv-quality=fast` | 10³ | 1 | 2,400 | 4,096 | 4 |
+
+Use `--apv-samples=N` to override the path count. Raster bakes the static room once per lighting preset and blocker state in the current run. Smoke animation, camera motion and panes reuse the field. Glow and `--no-lights` skip the bake. Use `--no-apv` to disable all probes. A fresh bake needs inline ray tracing. A matching `--apv-load` file takes precedence over bake settings, including on devices without inline ray tracing. Preset, blocker and mixed light count must match. The HUD shows the active field's probe count and path count.
+
+### Froxel controls and tests
+
+- **Transport**. The preview integrates single scattering. For Raster, the fog shader uses the first three SH bands of the phase function with the baked field and uses sky ambient outside it. Analytic lights are evaluated separately. The field omits smoke and panes. The march uses direct light and sky. `--test-cornell` checks that the bounce preset has zero direct light in the plumes, the expected left/right colors, and zero source when only fog's APV is switched off.
+- **Grid**. Cornell uses `--tile=6 --slices=144 --range=16` for nominal pixel width, slice count and axial range in metres. `--scene=plumes` keeps the original outdoor demo and its 16/64/48 grid defaults. Select `--froxel` to enable its grid. Custom density files, `--uniform` and `--slab` default to that scene. The grid coarsens XY to fit 256 per axis and 8,388,608 cells. `--slab` substitutes two homogeneous emitting slabs. `--test-froxel` checks perspective and orthographic sweeps with jitter, fractional intervals and FP16 storage.
+- **Lighting**. `--fog-lighting=0` shades all analytic lights. RealtimePT mode 1 samples one directional and one finite light plus ambient sky. Mode 2 replaces ambient with a phase-sampled ray to the environment or a surface, using SHaRC and a diffuse direct-light fallback. Mode 3 interleaves rays across four groups and immediately refreshes invalid history. `--no-sharc` and `--no-denoise` disable the respective systems. `--lamps=N` adds N finite lights with fixed total power.
+- **Views**. `--grid-view=0` composites fog. Views 1–9 show XY source, XZ extinction, occupancy, optical depth, cumulative transmittance, accumulated scattering, slice index, slice thickness and invalid values. Use `--slice` to choose Z. Views 10 and 11 isolate direct and indirect plus sky. Sampled lighting adds gather outcome (12, red fallback, green cache hit, blue sky) and history (13, red rejection, green accumulated samples).
+- **Transparency**. `--transparency=none|forward|avboit|stochastic` selects panes. AVBOIT has a separate grid with `--oit-tile=8 --oit-slices=128`, optional `--fixed` and `--oit-view=0..4` for composite, depth remap, visibility, saturation or weight floor.
+- **Measurements**. `--uniform` places the camera inside a constant-density box outdoors or fills the room with `--scene=cornell`. Use `--density=0` for vacuum or `--density=20` for early termination. The uniform default is 0.05. `--metrics` reads both fields, reports the occupied cells' RGB sum and checks finite values and nonincreasing transmittance. View 12 also counts gather outcomes. `--profile` sums fog pass GPU timestamps after eight warm-up frames. Measure these separately. Use `--width` and `--height` for offscreen dimensions.
+
 ## Static SH lightmaps
 
 Build [ExampleRenderer_Gltf](Renderer/Gltf.cpp) for desktop. The headless baker needs Vulkan inline ray tracing. Use a static glTF or GLB with material UVs in `TEXCOORD_0`. When no instance has `TEXCOORD_1`, Foundation unwraps each distinct mesh with xatlas and packs one rectangle per instance. The examples below run from the executable directory.

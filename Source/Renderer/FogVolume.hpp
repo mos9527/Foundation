@@ -9,7 +9,10 @@
 #pragma once
 #include "Renderer.hpp"
 
+void AllocateFogOutputs(Renderer* renderer, RendererOutputs& outputs);
+
 // Composite single scattering over linear surface AOVs. The original inputs may be retained
 // by the surface denoiser or reused while tracing is paused, so publish new output handles.
+namespace Froxel { struct Field; }
 void BuildFogVolumePass(Renderer* renderer, RendererResources const& scene, RendererConfig const& config,
-                        bool traceShadows, RendererOutputs& outputs);
+                        bool traceShadows, RendererOutputs& outputs, Froxel::Field* surfaceFog = nullptr);

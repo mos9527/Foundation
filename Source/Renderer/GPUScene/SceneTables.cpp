@@ -120,6 +120,7 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
     // Resolve instance resources and build the draw list for optional deformation motion.
     mInstanceHistoryHash = kFNV1a64OffsetBasis;
     mHistoryDraws.clear();
+    mBlendDraws.clear();
     for (uint32_t i = 0; i < tables.instances.size(); ++i)
     {
         GSInstance& inst = tables.instances[i];
@@ -129,6 +130,7 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
         GSInstanceFlags const flags = g->dynamic ? GSInstanceFlagsBits::Dynamic : GSInstanceFlagsBits{};
         uint32_t const type = g->type | static_cast<uint32_t>(flags);
         uint32_t const opaque = inst.type & to_integer(GSInstanceFlagsBits::Opaque);
+        bool const blend = (inst.type & to_integer(GSInstanceFlagsBits::Blend)) && g->type == kGSInstanceTypeMesh;
         inst.resourceOffset = resourceOffset;
         inst.type = type | (inst.type & to_integer(GSInstanceFlagsBits::LightmapReceiver));
         if (inst.materialIndex < tables.materials.size())
@@ -137,6 +139,14 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
             bool const canTransmit = material.metallicFactor < 1.0f || material.metallicRoughnessTexture != UINT32_MAX;
             if (material.transmissionFactor > 0.0f && canTransmit)
                 inst.type |= to_integer(GSInstanceFlagsBits::Transmissive);
+            else if (blend)
+            {
+                inst.type |= to_integer(GSInstanceFlagsBits::Blend);
+                uint64_t id = tables.instanceMotionIDs.empty() ? UINT64_MAX : tables.instanceMotionIDs[i];
+                if (id == UINT64_MAX)
+                    id = (uint64_t(inst.resourceIndex) << 32) | inst.materialIndex;
+                mBlendDraws.push_back({i, g->mesh.indices.count, g->mesh.boundsCenter, g->mesh.boundsExtent, id});
+            }
             else
                 inst.type |= opaque;
         }
@@ -388,6 +398,11 @@ uint64_t GPUScene::UpdateAssetGlobals(RendererUBO& globals) const
     for (size_t i = 0; i < 9; ++i)
         globals.envSHCoeffs[i] = mEnvSHCoeffs[i];
     return mImpl->textureResidencyRevision;
+}
+
+Span<const GPUScene::BlendDraw> GPUScene::GetBlendDraws() const
+{
+    return {mImpl->mBlendDraws.data(), mImpl->mBlendDraws.size()};
 }
 
 Span<const GPUScene::HistoryDraw> GPUScene::GetGeometryHistoryDraws() const

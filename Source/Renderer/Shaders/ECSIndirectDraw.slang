@@ -18,7 +18,8 @@ void main(uint tid : SV_DispatchThreadID)
     uint iid = globalParams.instances.offset + tid;
     GSInstance inst = GSLoad<GSInstance>(instances, iid);
     bool dynamic = GSInstanceIsDynamic(inst);
-    if (GSInstanceType(inst) != filter.curve || (filter.curve == 0 && !dynamic && !filter.includeStaticMeshes))
+    if (GSForwardBlend(globalParams, inst) || GSInstanceType(inst) != filter.curve ||
+        (filter.curve == 0 && !dynamic && !filter.includeStaticMeshes))
         return;
     uint count;
     if (filter.curve)

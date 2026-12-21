@@ -617,16 +617,91 @@ namespace Editor
                 ImGui::EndDisabled();
             }
             bool raster = v.pipeline == Pipeline::Raster, progressive = v.pipeline == Pipeline::Progressive;
-            if (!w.scene->volumes.empty() && sections.Show("Volumes", progressive ? "fog shadow samples" :
-                    "fog marching quality view steps shadow steps render scale resolution"))
+            if (raster && sections.Show("Transparency", "alpha blend stochastic forward reference AVBOIT"))
+            {
+                UI::Property("Transparency");
+                int method = int(cfg.transparency);
+                if (ImGui::Combo("##rasterTransparency", &method, kRasterTransparencyNames, 3))
+                {
+                    cfg.transparency = RasterTransparency(method);
+                    v.rebuild = true;
+                }
+                ImGui::SetItemTooltip(
+                    "Forward and AVBOIT draw meshes marked Alpha blend. Fog uses a separate froxel grid.");
+                if (cfg.transparency == RasterTransparency::AVBOIT)
+                {
+                    v.rebuild |= UIntProperty("OIT tile (px)", cfg.oitTileSize, 4, 128);
+                    v.rebuild |= UIntProperty("OIT slices", cfg.oitSlices, 1, 256);
+                    v.rebuild |=
+                        FloatProperty("OIT range (m)", cfg.oitRange, .01f, 1e5f, "%.2f", ImGuiSliderFlags_Logarithmic);
+                    v.rebuild |= ImGui::Checkbox("Adaptive depth", &cfg.oitAdaptive);
+                    UI::Property("OIT view");
+                    int index = int(cfg.oitView);
+                    const char* views[]{"Composite", "Depth remap", "Visibility", "Saturation", "Weight floor"};
+                    if (ImGui::Combo("##oitView", &index, views, 5))
+                    {
+                        cfg.oitView = uint32_t(index);
+                        v.rebuild = true;
+                    }
+                }
+            }
+            if (!w.scene->volumes.empty() &&
+                sections.Show("Volumes",
+                              progressive
+                                  ? "fog shadow samples"
+                                  : "froxel grid fog marching quality view steps shadow steps render scale resolution"))
             {
                 if (progressive)
                     v.reset |= UIntProperty("Shadow samples", ubo.ptFogShadowSamples, 1, 16);
                 else
                 {
-                    RenderScale(v, "Fog render scale", v.pendingFogScale, cfg.fogRenderScalePercent);
-                    ImGui::SetItemTooltip("At 25%%, march one fog ray per 4x4 render pixels. Surface lighting is unchanged.");
-                    v.reset |= UIntProperty("View steps", ubo.fogViewSteps, 1, 256);
+                    auto& grid = cfg.froxel;
+                    bool const mixed = raster && cfg.transparency != RasterTransparency::Stochastic;
+                    if (mixed)
+                        ImGui::TextUnformatted("Froxel fog for transparent layers");
+                    else
+                        v.rebuild |= ImGui::Checkbox("Froxel fog", &grid.enabled);
+                    if (grid.enabled || mixed)
+                    {
+                        v.rebuild |= UIntProperty("Tile width (px)", grid.tileSize, 4, 128);
+                        v.rebuild |= UIntProperty("Depth slices", grid.slices, 1, 256);
+                        v.rebuild |= FloatProperty("Fog range (m)", grid.range, .01f, 1e5f, "%.2f",
+                                                   ImGuiSliderFlags_Logarithmic);
+                        UI::Property("Grid view");
+                        int count = grid.slab ? 10 : !raster && grid.lighting ? int(std::size(kFroxelViews)) : 12;
+                        if (grid.display >= uint32_t(count))
+                            grid.display = 0;
+                        int index = int(grid.display);
+                        if (ImGui::Combo("##froxelView", &index, kFroxelViews, count))
+                        {
+                            grid.display = uint32_t(index);
+                            v.rebuild = true;
+                        }
+                        if (raster)
+                            v.rebuild |= ImGui::Checkbox("APV fog lighting", &grid.probeLighting);
+                        else
+                        {
+                            UI::Property("Fog lighting");
+                            int method = int(grid.lighting);
+                            if (ImGui::Combo("##fogLighting", &method, kFroxelLighting,
+                                             int(std::size(kFroxelLighting))))
+                            {
+                                grid.lighting = uint32_t(method);
+                                v.rebuild = true;
+                            }
+                        }
+                        grid.slice = std::min(grid.slice, grid.slices - 1);
+                        if (grid.display && grid.slices > 1)
+                            v.rebuild |= UIntProperty("Slice", grid.slice, 0, grid.slices - 1);
+                        v.rebuild |= ImGui::Checkbox("Analytic slabs", &grid.slab);
+                    }
+                    else
+                    {
+                        RenderScale(v, "Fog render scale", v.pendingFogScale, cfg.fogRenderScalePercent);
+                        ImGui::SetItemTooltip(
+                            "At 25%%, march one fog ray per 4x4 render pixels. Surface lighting is unchanged.");
+                        v.reset |= UIntProperty("View steps", ubo.fogViewSteps, 1, 256);
+                    }
                     v.reset |= UIntProperty("Shadow steps", ubo.fogShadowSteps, 1, 64);
                     ImGui::SetItemTooltip("Density samples per volume along each light ray. One is enough for uniform density.");
                 }
@@ -1541,6 +1616,22 @@ namespace Editor
                 if (volume.node == selected)
                     VolumeProperties(w, volume, sections);
             const auto count = std::ranges::count(w.scene->instances, selected, &SceneMeshInstance::node);
+            if (count && sections.Show("Transparency", "alpha blend forward AVBOIT mesh"))
+            {
+                int slot = 0;
+                for (auto& mesh : w.scene->instances)
+                {
+                    if (mesh.node != selected)
+                        continue;
+                    ImGui::PushID(slot++);
+                    auto label = Format("Alpha blend / {}", w.scene->materialNames[mesh.material]);
+                    w.EditValue(ImGui::Checkbox(label.c_str(), &mesh.alphaBlend), "Set Alpha Blend",
+                                Section::Instances);
+                    ImGui::SetItemTooltip("Route scalar opacity to the view's transparency mode. Transmission and "
+                                          "curves keep stochastic coverage.");
+                    ImGui::PopID();
+                }
+            }
             if (count && sections.Show("Baked lighting", "contribute baked GI probes lightmap mesh"))
             {
                 const auto enabled = std::ranges::count_if(w.scene->instances, [&](auto& mesh)

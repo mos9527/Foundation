@@ -160,13 +160,7 @@ IMaterial MakeMaterial(uint channel, HitPayload payload, inout HitState hit, flo
 
 #if SHARC_QUERY || SHARC_UPDATE
     sharcRoughness = pbrMetalRough.y;
-    float3 diffuseAlbedo = baseColor4.xyz * (1.0f - pbrMetalRough.z);
-    float3 specularF0 = guide.specularF0;
-    float3 specularFAvg = specularF0 + (1.0f - specularF0) * (1.0f / 21.0f);
-    sharcMaterialDemodulation = diffuseOnly
-        ? max(diffuseAlbedo, float3(0.05f))
-        : max(diffuseAlbedo, float3(0.05f)) +
-          max(specularF0, float3(0.02f)) * dot(specularFAvg, float3(0.2126f, 0.7152f, 0.0722f));
+    sharcMaterialDemodulation = SharcMaterialFactor(baseColor4.xyz, pbrMetalRough.z, guide.specularF0, diffuseOnly);
 #else
     sharcRoughness = 0.0f;
     sharcMaterialDemodulation = float3(0.0f);
@@ -380,8 +374,11 @@ void PathTrace<S : ISampler>(uint2 pix, inout S rng)
         if (hit.kind == HitKind::None)
         {
 #if SHARC_UPDATE
-            InfiniteLight env = MakeEnvironmentLight(LoadSceneLight(0u));
-            SharcUpdateMiss(sharcParameters, sharcState, EvaluateInfiniteMissRadiance(-view, env));
+            // The previous cache vertex used NEE. Weight the competing BSDF
+            // sample just as in the query path, especially for a small sun.
+            PathRadiance miss = PathRadiance();
+            AddInfiniteMiss(view, float3(1), bounce, firstBounceCategory, lastSamplePDF, lastLightCtx, miss);
+            SharcUpdateMiss(sharcParameters, sharcState, miss.diffuse + miss.specular);
 #else
             if (!hasAnyDebugView)
                 AddInfiniteMiss(view, beta, bounce, firstBounceCategory, lastSamplePDF, lastLightCtx, radiance);

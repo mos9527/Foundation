@@ -77,7 +77,7 @@ void emitTasks(uint iid, GSMesh mesh, bool clearVisibility)
 bool loadInstanceMesh(uint iid, out GSInstance inst, out GSMesh mesh)
 {
     inst = GSLoad<GSInstance>(instances, iid);
-    if (GSInstanceType(inst) != 0u || GSInstanceIsDynamic(inst))
+    if (GSInstanceType(inst) != 0u || GSInstanceIsDynamic(inst) || GSForwardBlend(globalParams, inst))
         return false;
     mesh = GSLoadPrimitive<GSMesh>(primitive, RasterMeshBinding(globalParams, inst, iid).primitiveOffset);
 

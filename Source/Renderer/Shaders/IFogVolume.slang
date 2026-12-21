@@ -86,6 +86,37 @@ float FogDensity(GSFogVolume v, float3 position)
     return lerp(density, next, v.frameBlend);
 }
 
+// Average extinction over the *whole* cell. Sample at the clipped midpoint,
+// so that a thin volume crossing only part of an interval still contributes.
+float FogCellExtinction(GSFogVolume v, float3 origin, float3 axis, float a, float b, out float3 p)
+{
+    p = origin;
+    float begin = a, end = b;
+    if (b <= a || !FogInterval(v, origin, axis, begin, end)) return 0;
+    p += axis * (.5f * (begin + end));
+    return v.densityScale * FogDensity(v, p) * saturate((end - begin) / (b - a));
+}
+
+// Deterministic midpoint attenuation shared by the two realtime integrators.
+float MarchFogTransmittance(float3 p, float3 wi, float distance, uint skipVolume)
+{
+    float opticalDepth = 0;
+    uint steps = max(1u, globalParams.fogShadowSteps);
+    FogCandidates candidates = FogShadowCandidates(p, wi, distance, skipVolume);
+    uint i;
+    while (candidates.next(i))
+    {
+        if (i == skipVolume) continue;
+        GSFogVolume v = LoadFog(i);
+        float begin = 0, end = distance;
+        if (!FogInterval(v, p, wi, begin, end)) continue;
+        float ds = (end - begin) / steps;
+        for (uint k = 0; k < steps; ++k)
+            opticalDepth += v.densityScale * ds * FogDensity(v, p + (begin + (k + 0.5f)*ds)*wi);
+    }
+    return exp(-opticalDepth);
+}
+
 // PBRT 4e, sec. 14.2. Use delta tracking to sample collisions and ratio tracking for transmittance.
 // https://pbr-book.org/4ed/Light_Transport_II_Volume_Rendering/Volume_Scattering_Integrators
 // A separate PCG stream keeps variable-length null tracking out of the Sobol dimension budget.

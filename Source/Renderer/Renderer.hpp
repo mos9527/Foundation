@@ -4,6 +4,7 @@
 #include "GPUScene.hpp"
 #include "RenderFeature.hpp"
 #include "Shaders/Flags.h"
+#include "Shaders/Froxel.h"
 using namespace Foundation;
 using namespace Foundation::Math;
 using namespace Foundation::RenderCore;
@@ -42,6 +43,9 @@ inline constexpr auto kRasterRTFeatures = ViewFlagsBits::EnableRasterRTShadows |
 inline constexpr const char* kPTLightingSamplingNames[]{"Full resolution", "Checkerboard", "Checkerboard, half height",
                                                         "Quarter resolution"};
 
+enum class RasterTransparency : uint32_t { Stochastic, ForwardReference, AVBOIT };
+inline constexpr char const* kRasterTransparencyNames[]{"Stochastic", "Forward reference", "AVBOIT"};
+
 struct RendererConfig
 {
     ViewFlags viewFlags{kRasterRTFeatures};
@@ -52,6 +56,13 @@ struct RendererConfig
     bool probeExactVisibility{}; // Diagnostic ray queries.
     bool temporalReconstruction{}; // Use projection jitter and animated coverage for temporal reconstruction.
     uint32_t fogRenderScalePercent{25}; // Per axis, relative to renderExtent (1-100, raster and realtime PT).
+    FroxelSettings froxel{};
+    RasterTransparency transparency{};
+    uint32_t oitTileSize{8}, oitSlices{128};
+    float oitRange{128};
+    bool oitAdaptive{true};
+    uint32_t oitView{};
+    struct RasterTransparencyCapture* oitCapture{}; // Optional test readback, populated at graph setup.
     RHIExtent2D renderExtent{0u, 0u};
     PTSampler ptSampler{PTSampler::Sobol};
     LightSampler lightSamplerMode{LightSampler::BVH};
@@ -337,6 +348,9 @@ struct RendererOutputs
     ResourceHandle globalUBO{kInvalidHandle}; // Camera and scene parameters used by this view.
     ResourceHandle motionVectors{kInvalidHandle}; // Optional RG16F scene motion, shared with postprocessing.
     ResourceHandle reactiveMask{kInvalidHandle}; // Optional R8 UNORM reactivity at the visibility resolution.
+    // Optional 3D source/extinction and far-edge radiance/transmittance for diagnostics.
+    ResourceHandle fogCells{kInvalidHandle}, fogIntegral{kInvalidHandle};
+    FroxelGrid fogGrid{};
     RendererKind kind{RendererKind::Raster};
 };
 

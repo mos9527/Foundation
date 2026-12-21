@@ -36,6 +36,8 @@ struct ProbeDisplay { uint mode; uint row; uint count; float scale; };
 #elif defined(RASTER_PROBES)
 [[SpecializationConstant]] uint probeOptions;
 static const bool kNormalizeReflections = (probeOptions & kProbeNormalize) != 0;
+#elif defined(FOG_PROBES)
+static const bool kNormalizeReflections = false;
 #else
 struct ProbeDisplay { uint mode; };
 [[vk::push_constant]] ProbeDisplay display;
@@ -44,7 +46,7 @@ static const bool kNormalizeReflections = false;
 
 uint ProbeMode()
 {
-#ifdef RASTER_PROBES
+#if defined(RASTER_PROBES) || defined(FOG_PROBES)
     return 0;
 #else
     return display.mode;
@@ -56,6 +58,8 @@ bool ProbeOcclusion()
 {
 #ifdef RASTER_PROBES
     return (probeOptions & kProbeSkyOcclusion) != 0;
+#elif defined(FOG_PROBES)
+    return false;
 #else
     return display.mode == 6;
 #endif
@@ -140,7 +144,7 @@ uint ProbeCellIndex(uint3 dims, uint3 cell, uint brick, uint3 local)
 uint ProbeValidityMask(GSProbeVolume volume, uint3 size, uint3 cell, uint brick, uint3 local)
 {
     if (volume.validityBits == ~0u) return 255u;
-#if defined(PROBE_EXACT) || (!defined(RASTER_PROBES) && !defined(PROBE_METRICS))
+#if defined(PROBE_EXACT) || (!defined(RASTER_PROBES) && !defined(PROBE_METRICS) && !defined(FOG_PROBES))
     // Exact rays and the Validity view ignore baked octant occlusion.
     if (volume.visibility != ~0u)
     {
@@ -642,18 +646,10 @@ void BlendVolume(inout VolumeBlend blend, float4 local, float support, float wei
 }
 
 // Positive alpha selects the uncovered sky, negative alpha attenuates sky reflections.
-float4 EvaluateProbeSurface(float3 p, float3 n, float3 mirrorDirection, float4 material,
-                            float metallic, float visibility, out float2 irradiance)
+float4 EvaluateProbeField(float3 p, float3 n, ProbeBasis basis, float4 material,
+                          float metallic, float visibility, out float2 irradiance)
 {
     irradiance = 0;
-    ProbeBasis basis = {};
-    SHEvalBasis9(n, basis.diffuse);
-    if (kNormalizeReflections || ProbeOcclusion())
-    {
-        SHEvalBasis9(mirrorDirection, basis.mirror);
-        if (ProbeOcclusion())
-            basis.skyBands = SkyBandWeights(material.a);
-    }
     // Front-to-back priority. Feather only where a lower-priority field
     // covers the same point. Outside overlaps preserve the full local signal.
     VolumeBlend diffuse = {}, mirror = {};
@@ -710,4 +706,35 @@ float4 EvaluateProbeSurface(float3 p, float3 n, float3 mirrorDirection, float4 m
     }
     return ProbeMode() == 6 ? float4(1) : float4(0, 0, 0, visibility);
 }
+
+#ifdef FOG_PROBES
+float3 EvaluateProbeFog(float3 p, float3 cameraRay, float g, float3 sky)
+{
+    ProbeBasis basis = {};
+    SHEvalBasis9(cameraRay, basis.diffuse);
+    // ProbeBake stores the cosine/pi convolution (1, 2/3, 1/4).
+    // Replace it with the first three HG bands (1, g, g^2).
+    [unroll] for (uint k = 1; k < 9; ++k)
+        basis.diffuse[k] *= k < 4 ? 1.5f*g : 4.f*g*g;
+    // A volume has no receiver plane or normal bias. Covered probes already
+    // include the sky, mesh emission and surface bounces. Analytic NEE stays separate.
+    float2 unused;
+    float4 value = EvaluateProbeField(p, float3(0), basis, float4(0), 0, 1, unused);
+    return value.a > 0 ? sky : value.rgb;
+}
+#else
+float4 EvaluateProbeSurface(float3 p, float3 n, float3 mirrorDirection, float4 material,
+                            float metallic, float visibility, out float2 irradiance)
+{
+    ProbeBasis basis = {};
+    SHEvalBasis9(n, basis.diffuse);
+    if (kNormalizeReflections || ProbeOcclusion())
+    {
+        SHEvalBasis9(mirrorDirection, basis.mirror);
+        if (ProbeOcclusion())
+            basis.skyBands = SkyBandWeights(material.a);
+    }
+    return EvaluateProbeField(p, n, basis, material, metallic, visibility, irradiance);
+}
+#endif
 #endif

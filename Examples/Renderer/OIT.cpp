@@ -1,9 +1,13 @@
-// Explore stochastic transparency with overlapping panes, interwoven ribbons and nested shells.
+// Compare --transparency=stochastic|forward|avboit on panes, interwoven ribbons and nested shells.
 
 #include <Renderer/Rasterizer/TAA.hpp>
+#include <Renderer/Rasterizer/Transparency.hpp>
+#include <Resource/Texture.hpp>
 #include <algorithm>
 #include <argh.h>
 #include <cmath>
+#include <cstring>
+#include <glm/gtc/packing.hpp>
 #include <numeric>
 #include <random>
 #include <stb_image_write.h>
@@ -104,10 +108,20 @@ namespace
     {
         GeometryHandle pane, ribbon, sphere;
         std::minstd_rand random{9527};
+        TextureHandle density{};
 
         void Submit(GPUScene& gpu, Settings const& s, bool shadows)
         {
-            auto scene = gpu.BeginScene(s.layers + 1, s.layers + 1, 3, true);
+            auto scene = gpu.BeginScene(s.layers + 1, s.layers + 1, 3, true, density.IsValid() ? 2u : 0u);
+            if (density.IsValid())
+            {
+                for (uint32_t i = 0; i < 2; ++i)
+                {
+                    float z = i ? .65f : -1.35f;
+                    scene.volumes[i] = {{-4, -4, z}, .38f, {4, 4, z + .7f}, 1, {.61f, .76f, 1}, 0};
+                    scene.volumes[i].densityTexture = density.index;
+                }
+            }
             Array<uint32_t, kMaxLayers> order;
             auto end = order.begin() + s.layers;
             std::iota(order.begin(), end, 0u);
@@ -123,6 +137,7 @@ namespace
                 uint32_t id = order[row];
                 float t = s.layers == 1 ? .5f : float(id) / (s.layers - 1);
                 GSInstance layer{.materialIndex = id};
+                layer.type |= to_integer(GSInstanceFlagsBits::Blend);
                 switch (s.shape)
                 {
                 case Shape::Panes:
@@ -247,13 +262,18 @@ namespace
                 return reset;
 
             // Leave the upper left free for external performance overlays.
-            Examples_BeginControls(input, 16, std::max(16, height - 16 - 10 * 18));
+            Examples_BeginControls(input, 16, std::max(16, height - 16 - 11 * 18));
             Examples_PushScale(input, 1);
             Examples_PushColor(input, 104, 244, 203);
             Examples_Text(
                 input,
-                Format("Stochastic OIT  |  {} {}  |  {:.0f} FPS", s.layers, s.layers == 1 ? "layer" : "layers", rate));
+                Format("Transparency  |  {} {}  |  {:.0f} FPS", s.layers, s.layers == 1 ? "layer" : "layers", rate));
             Examples_PopColor(input);
+            if (IsRaster(s.mode) && Examples_Button(input, kRasterTransparencyNames[uint32_t(cfg.transparency)]))
+            {
+                cfg.transparency = RasterTransparency((uint32_t(cfg.transparency) + 1) % 3);
+                input.wantResizeOrRebuild = true;
+            }
             Examples_Text(input, "Scene");
             reset |= Choice(input, s.shape, Shape::Panes, "Panes");
             reset |= Choice(input, s.shape, Shape::Ribbons, "Ribbons");
@@ -308,11 +328,120 @@ namespace
         }
     };
 
+    struct Reference
+    {
+        RasterTransparencyCapture capture{2u * 1024 * 1024};
+        ResourceHandle list{}, bgD{}, bgS{}, outD{}, outS{}, attenuation{};
+
+        void Read(Renderer* r, RendererOutputs const& out)
+        {
+            CHECK(out.aovFormat == RHIResourceFormat::R16G16B16A16SignedFloat);
+            bgD = Examples_ReadbackColor(r, capture.backgroundDiffuse, out.extent, 8);
+            bgS = Examples_ReadbackColor(r, capture.backgroundSpecular, out.extent, 8);
+            outD = Examples_ReadbackColor(r, out.diffuse, out.extent, 8);
+            outS = Examples_ReadbackColor(r, out.specular, out.extent, 8);
+            attenuation = Examples_ReadbackColor(r, capture.attenuation, out.extent, 8);
+            auto bytes = capture.Bytes();
+            auto src = capture.fragments;
+            auto dst = list =
+                r->CreateResource("OIT reference",
+                                  RHIBufferDesc{.resource = {.heap = RHIDeviceHeapType::Readback,
+                                                             .hostAccess = RHIResourceHostAccess::ReadWrite,
+                                                             .coherent = true},
+                                                .usage = RHIBufferUsageBits::TransferDestination,
+                                                .size = bytes});
+            r->CreatePass(
+                "Capture OIT reference", RHIDeviceQueueType::Graphics, 0u,
+                [=](PassHandle p, Renderer* g)
+                {
+                    g->MakePassUncullable(p);
+                    g->BindBufferCopySrc(p, src);
+                    g->BindBufferCopyDst(p, dst);
+                },
+                [=](PassHandle, Renderer* g, RHICommandList* cmd)
+                {
+                    cmd->CopyBuffer(g->DerefResource(src).Get<RHIBuffer*>(), g->DerefResource(dst).Get<RHIBuffer*>(),
+                                    {{{.size = bytes}}});
+                });
+        }
+
+        void Check(Renderer* r, RendererConfig const& cfg, Settings const& settings) const
+        {
+            struct Fragment
+            {
+                uint32_t pixel;
+                float depth;
+                uint32_t layer, triangle;
+                float4 rgba;
+            };
+            static_assert(sizeof(Fragment) == 32);
+            auto* words = r->DerefResource(list).Get<RHIBuffer*>()->Map<uint32_t>();
+            uint32_t count = words[0];
+            CHECK_MSG(count <= capture.capacity, "OIT reference overflow: {} fragments", count);
+            CHECK(settings.alpha == 0 ? count == 0 : count > 0);
+            Vector<Fragment> sorted(GLOBAL_ALLOC);
+            sorted.resize(count);
+            if (count)
+                std::memcpy(sorted.data(), words + 4, count * sizeof(Fragment));
+            uint32_t pixels = cfg.renderExtent.x * cfg.renderExtent.y;
+            for (auto const& f : sorted)
+                CHECK(f.pixel < pixels && f.depth > 0 && std::isfinite(f.depth) && f.layer < settings.layers);
+            std::sort(sorted.begin(), sorted.end(),
+                      [](Fragment const& a, Fragment const& b)
+                      {
+                          if (a.pixel != b.pixel)
+                              return a.pixel < b.pixel;
+                          if (a.depth != b.depth)
+                              return a.depth > b.depth;
+                          if (a.layer != b.layer)
+                              return a.layer < b.layer;
+                          return a.triangle < b.triangle;
+                      });
+            auto map = [&](ResourceHandle h) { return r->DerefResource(h).Get<RHIBuffer*>()->Map<uint16_t>(); };
+            auto* bd = map(bgD);
+            auto* bs = map(bgS);
+            auto* od = map(outD);
+            auto* os = map(outS);
+            auto* att = map(attenuation);
+            bool av = cfg.transparency == RasterTransparency::AVBOIT;
+            double squared = 0, maxT = 0;
+            size_t cursor = 0;
+            for (uint32_t pixel = 0; pixel < pixels; ++pixel)
+            {
+                auto rgb = [pixel](uint16_t const* data)
+                {
+                    auto p = data + 4 * pixel;
+                    return glm::dvec3(glm::unpackHalf1x16(p[0]), glm::unpackHalf1x16(p[1]), glm::unpackHalf1x16(p[2]));
+                };
+                glm::dvec3 ref = rgb(bd) + rgb(bs);
+                double tr = 1;
+                while (cursor < count && sorted[cursor].pixel == pixel)
+                {
+                    float4 rgba = sorted[cursor++].rgba;
+                    ref = double(rgba.w) * glm::dvec3(rgba) + (1. - rgba.w) * ref;
+                    tr *= 1. - rgba.w;
+                }
+                auto err = ref - rgb(od) - rgb(os);
+                squared += glm::dot(err, err);
+                double a = glm::unpackHalf1x16(att[4 * pixel + 3]);
+                double actual = av ? std::exp(-a) : 1. - a;
+                CHECK(std::isfinite(actual));
+                maxT = std::max(maxT, std::abs(actual - tr));
+            }
+            double rmse = std::sqrt(squared / (3. * pixels));
+            Println("OIT reference {} fragments, linear RGB RMSE {}, max T error {}", count, rmse, maxT);
+            CHECK(std::isfinite(rmse) && maxT < .015);
+            if (settings.shape == Shape::Panes && (!av || settings.layers == 1))
+                CHECK(rmse < .005);
+        }
+    };
+
     ResourceHandle Setup(Renderer* r, GPUScene& gpu, Settings const& s, RendererConfig& cfg, RendererUBO& ubo,
-                         TAAConfig const& taa, ExampleInputState const& input, bool capture)
+                         TAAConfig const& taa, ExampleInputState const& input, bool capture, Reference& reference)
     {
         r->BeginSetup();
-        cfg.renderExtent = capture ? RHIExtent2D{1280, 720} : Examples_RenderExtent(r->GetSwapchainExtent());
+        if (!capture)
+            cfg.renderExtent = Examples_RenderExtent(r->GetSwapchainExtent());
         auto resources = CreateGPUSceneRendererResources(r, &gpu);
         RendererOutputs out;
         if (IsRaster(s.mode))
@@ -339,6 +468,8 @@ namespace
                 out.specular = resolve.specular;
             }
         }
+        if (cfg.oitCapture)
+            reference.Read(r, out);
         auto image = Examples_BuildTonemappingPass(r, &ubo, out, !capture);
         ResourceHandle readback = kInvalidHandle;
         if (capture)
@@ -360,7 +491,8 @@ int main(int argc, char** argv)
     args("mode", "raster") >> mode;
     args("layers", s.layers) >> s.layers;
     args("alpha", s.alpha) >> s.alpha;
-    s.accumulate = !args["single"];
+    bool test = args["test-oit"];
+    s.accumulate = !test && !args["single"];
     s.playing = args["play"];
     if (shape == "ribbons")
         s.shape = Shape::Ribbons;
@@ -383,13 +515,13 @@ int main(int argc, char** argv)
     CHECK(s.layers >= 1 && s.layers <= kMaxLayers && s.alpha >= 0 && s.alpha <= 1);
 
     auto path = args.params().find("capture");
-    bool capture = path != args.params().end();
+    bool capture = test || path != args.params().end();
     uint32_t frames{};
     args("frames", capture ? (s.accumulate ? 96 : 1) : 0) >> frames;
     CHECK(!capture || frames > 0);
     SDL_Window* window = capture
         ? nullptr
-        : SDL_CreateWindow(FOUNDATION_APPLICATION_TITLE("Stochastic OIT"), 1280, 720, Examples_SDLWindowFlagsVulkan);
+        : SDL_CreateWindow(FOUNDATION_APPLICATION_TITLE("Transparency"), 1280, 720, Examples_SDLWindowFlagsVulkan);
     CHECK(capture || window);
     auto ctx = Examples_InitVulkan(window, argc, argv);
     bool hasRT = ctx.device->GetCapabilities().raytracingInline;
@@ -397,9 +529,48 @@ int main(int argc, char** argv)
     GPUScene gpu(ctx.device.Get(), ctx.jobs.get(), GLOBAL_ALLOC, {});
     Sculpture sculpture{Upload(gpu, MakeStrip(false)), Upload(gpu, MakeStrip(true)),
                         Upload(gpu, Examples_MakeSphereMesh(1, 80, 40))};
+    FTexture density(GLOBAL_ALLOC);
+    if (args["fog"])
+    {
+        density.Initialize(RHIResourceFormat::R8Unorm, RHITextureDimension::E3D, 2, 2, 2);
+        density.bytes.resize(density.GetSize());
+        std::memset(density.bytes.data(), 255, density.bytes.size());
+        auto* pool = gpu.GetTexture3DPool();
+        pool->Reserve(uint32_t(pool->GetStats().activeBindings + 1));
+        CHECK(gpu.Upload(density, sculpture.density, "Uniform density", true) == GPUScene::Result::Ready);
+    }
     gpu.Join();
 
     RendererConfig cfg{.viewFlags = {}, .cullFlags = CullFlagsBits::Frustum};
+    String transparency;
+    Reference reference;
+    args("transparency", test ? "forward" : "stochastic") >> transparency;
+    if (transparency == "forward")
+        cfg.transparency = RasterTransparency::ForwardReference;
+    else if (transparency == "avboit")
+        cfg.transparency = RasterTransparency::AVBOIT;
+    else
+        CHECK(transparency == "stochastic");
+    args("width", test ? 321u : 1280u) >> cfg.renderExtent.x;
+    args("height", test ? 181u : 720u) >> cfg.renderExtent.y;
+    CHECK(cfg.renderExtent.x >= 16 && cfg.renderExtent.y >= 16 && cfg.renderExtent.x <= 8192 &&
+          cfg.renderExtent.y <= 8192);
+    args("oit-tile", 8u) >> cfg.oitTileSize;
+    args("oit-slices", 128u) >> cfg.oitSlices;
+    args("oit-range", 128.f) >> cfg.oitRange;
+    args("oit-view", 0u) >> cfg.oitView;
+    cfg.oitAdaptive = !args["fixed"];
+    if (test)
+    {
+        CHECK(IsRaster(s.mode) && cfg.transparency != RasterTransparency::Stochastic && cfg.oitView == 0);
+        cfg.temporalReconstruction = true; // FP16 AOVs without TAA
+        cfg.oitCapture = &reference.capture;
+    }
+    cfg.froxel.enabled = args["fog"];
+    cfg.froxel.range = 18;
+    cfg.froxel.slices = 128;
+    if (hasRT && args["ray-shadows"])
+        cfg.viewFlags |= ViewFlagsBits::EnableRasterRTShadows;
     // Use one full-resolution lighting sample per pixel to isolate coverage noise.
     cfg.ptSharc = false;
     cfg.ptDenoise = false;
@@ -447,7 +618,7 @@ int main(int argc, char** argv)
         {
             if (window)
                 Examples_ResetRenderer(ctx);
-            readback = Setup(ctx.renderer.get(), gpu, s, cfg, ubo, taa, input, capture);
+            readback = Setup(ctx.renderer.get(), gpu, s, cfg, ubo, taa, input, capture, reference);
             input.wantResizeOrRebuild = false;
             reset = true;
         }
@@ -470,6 +641,10 @@ int main(int argc, char** argv)
             if (capture)
             {
                 r->WaitForFrame();
+                if (test)
+                    reference.Check(r, cfg, s);
+                if (path == args.params().end())
+                    break;
                 auto* pixels = r->DerefResource(readback).Get<RHIBuffer*>()->Map<unsigned char>();
                 CHECK(stbi_write_png(path->second.c_str(), cfg.renderExtent.x, cfg.renderExtent.y, 4, pixels, 0));
             }

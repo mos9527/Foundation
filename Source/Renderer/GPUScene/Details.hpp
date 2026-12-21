@@ -148,6 +148,7 @@ struct GPUScene::Details
     Vector<DynamicTextureGPUUpdate> mDynamicTextureGPUUpdates;
     Vector<uint32_t> mDynamicTextures;
     Vector<GPUScene::HistoryDraw> mHistoryDraws;
+    Vector<GPUScene::BlendDraw> mBlendDraws;
     Vector<uint32_t> mDynamicGeometries; // index into mGeometry
     uint32_t mLastRefitCount{0};
     uint32_t mLastRebuildCount{0};

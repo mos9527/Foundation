@@ -1,4 +1,7 @@
-// Explore volumetric fog using baked density frames and animated 3D textures.
+// The Cornell room opens with froxel fog. --scene=plumes retains the original outdoor test.
+// --preset=mixed|bounce|emitter|glow, --march, --transparency=none|stochastic|forward|avboit
+// Raster bakes APV on demand. --apv-quality=high|fast, --apv-samples=N, --apv-load=file, --apv-save=file.
+// --no-apv disables the field. --no-fog-apv keeps it on opaque surfaces.
 
 // --source=static|dynamic|mixed, --frame=0.5, --fps=4. --density-dds accepts a 3D DDS or
 // a directory of lexically ordered frames. Captures hold the requested frame while accumulating.
@@ -6,18 +9,23 @@
 // --capture=image.png renders offscreen. --mode=progressive|realtime|raster,
 // --samples is the capture target. Preview: --fog-scale=25 (1-100 percent), --view-steps, --shadow-steps.
 // --self-shadowing attenuates direct light inside each volume in all three modes.
+// --froxel [--tile=16 --slices=64 --range=48 --grid-view=0 --slice=0 --slab], --test-froxel, --test-cornell.
 // Raster: --no-ray-shadows.
 // Progressive: --spp (per frame), --bounces, --fog-shadow-samples.
 // --emission scales a warm glow. --no-lights turns off the sun and environment. --albedo scales scattering (0..1).
-#include <Renderer/GPUScene.hpp>
-#include <Resource/Texture.hpp>
 #include <Asset/Importer/Volume.hpp>
+#include <Renderer/Froxel/Grid.hpp>
+#include <Renderer/GPUScene.hpp>
+#include <Renderer/Rasterizer/TAA.hpp>
+#include <Resource/Texture.hpp>
 #include <argh.h>
 #include <cstring>
 #include <filesystem>
 #include <glm/gtc/noise.hpp>
+#include <glm/gtc/packing.hpp>
 #include <stb_image_write.h>
 #include "Examples.hpp"
+#include "VolumeCornell.hpp"
 
 namespace
 {
@@ -226,9 +234,10 @@ namespace
     }
 
     void SubmitScene(GPUScene& gpu, GeometryHandle floor, GeometryHandle box, bool blocker, bool sceneLights,
-                     Span<const GSVolume> volumes)
+                     Span<const GSVolume> volumes, uint32_t lamps)
     {
-        auto tables = gpu.BeginScene(blocker ? 2u : 1u, 2u, sceneLights ? 2u : 1u, false, uint32_t(volumes.size()));
+        auto tables =
+            gpu.BeginScene(blocker ? 2u : 1u, 2u, sceneLights ? 2u + lamps : 1u, false, uint32_t(volumes.size()));
         std::copy(volumes.begin(), volumes.end(), tables.volumes.begin());
         tables.instances[0] = GSInstance{.resourceIndex = floor.index};
         if (blocker)
@@ -246,25 +255,264 @@ namespace
                                        .power = 4.0f,
                                        .direction = normalize(float3(1.0f, -0.65f, 0.3f)),
                                        .params = {0.045f, 0, 0, 0}};
+        for (uint32_t i = 0; sceneLights && i < lamps; ++i)
+        {
+            float angle = two_pi<float>() * i / lamps;
+            tables.lights[i + 2] = {.flags = kGSLightTypePoint | to_integer(GSLightFlagsBits::UseShadow),
+                                    .color = i % 2 ? float3(.1f, .35f, 1) : float3(1, .3f, .08f),
+                                    .power = 32.f / lamps,
+                                    .position = {2.f * cos(angle), 2.8f, 2.f * sin(angle)}};
+        }
         gpu.EndScene(tables);
     }
 
     bool QualitySlider(ExampleInputState& input, StringView label, uint32_t& value, uint32_t minimum, uint32_t maximum)
     {
         float v = float(value);
-        if (!Examples_Slider(input, label, v, float(minimum), float(maximum), 1.0f, ""))
+        if (!Examples_Slider(input, label, v, float(minimum), float(maximum), 1.0f, "", true, 0))
             return false;
         value = uint32_t(v);
         return true;
     }
 
+    uint32_t ViewCount(FroxelSettings const& grid, ExampleRenderer mode)
+    {
+        if (grid.slab)
+            return 10;
+        return IsRealtimePT(mode) && grid.lighting ? uint32_t(std::size(kFroxelViews)) : 12u;
+    }
+
+    void PreviewControls(ExampleInputState& input, bool hud, ExampleRenderer mode, RendererConfig& cfg,
+                         RendererUBO& ubo, VolumeExample::Cornell const& room)
+    {
+        auto& grid = cfg.froxel;
+        if ((hud && Examples_Button(input, grid.enabled ? "[M] Froxel fog" : "[M] Ray march")) ||
+            input.KeyPressed(SDLK_M))
+        {
+            grid.enabled = !grid.enabled;
+            grid.display = cfg.oitView = 0;
+            if (!grid.enabled)
+                cfg.transparency = RasterTransparency::Stochastic;
+            input.wantResizeOrRebuild = true;
+        }
+        if (grid.enabled)
+        {
+            if (hud && IsRealtimePT(mode) && !grid.slab)
+            {
+                if (Examples_Button(input, kFroxelLighting[grid.lighting]))
+                {
+                    grid.lighting = (grid.lighting + 1) % std::size(kFroxelLighting);
+                    input.wantResizeOrRebuild = true;
+                }
+                if (Examples_Button(input, cfg.ptSharc ? "SHaRC on" : "SHaRC off"))
+                {
+                    cfg.ptSharc = !cfg.ptSharc;
+                    input.wantResizeOrRebuild = true;
+                }
+                Examples_SameLine(input);
+                if (Examples_Button(input, cfg.ptDenoise ? "Denoise on" : "Denoise off"))
+                {
+                    cfg.ptDenoise = !cfg.ptDenoise;
+                    input.wantResizeOrRebuild = true;
+                }
+            }
+            if (IsRaster(mode) && room.HasField() && !grid.slab &&
+                ((hud &&
+                  Examples_Button(input, grid.probeLighting ? "[P] APV surfaces + fog" : "[P] APV surfaces only")) ||
+                 input.KeyPressed(SDLK_P)))
+            {
+                grid.probeLighting = !grid.probeLighting;
+                input.wantResizeOrRebuild = true;
+            }
+            if (grid.display >= ViewCount(grid, mode))
+                grid.display = 0;
+            if ((hud && Examples_Button(input, Format("[V] View   {}", kFroxelViews[grid.display]))) ||
+                input.KeyPressed(SDLK_V))
+            {
+                grid.display = (grid.display + 1) % ViewCount(grid, mode);
+                cfg.oitView = 0;
+                input.wantResizeOrRebuild = true;
+            }
+            if (!grid.slab && input.KeyPressed(SDLK_I))
+            {
+                grid.display = grid.display == 11 ? 0 : 11;
+                cfg.oitView = 0;
+                input.wantResizeOrRebuild = true;
+            }
+            if (hud)
+            {
+                if (!grid.slab)
+                    Examples_Text(input, "[I] Indirect / composite");
+                input.wantResizeOrRebuild |= QualitySlider(input, "Tile px", grid.tileSize, 4, 128);
+                auto previousSlices = grid.slices;
+                if (QualitySlider(input, "Slices", grid.slices, 1, 256))
+                {
+                    grid.slice = std::min(grid.slice * grid.slices / previousSlices, grid.slices - 1);
+                    input.wantResizeOrRebuild = true;
+                }
+                input.wantResizeOrRebuild |=
+                    Examples_Slider(input, "Range", grid.range, .01f, std::max(64.f, grid.range), .25f, "m", true, 2);
+                if (cfg.renderExtent.x && cfg.renderExtent.y)
+                {
+                    auto shape = Froxel::MakeGrid(cfg.renderExtent, grid.tileSize, grid.slices, grid.range);
+                    Examples_Text(input, Format("Grid    {} x {} x {}", shape.width, shape.height, shape.slices));
+                }
+                if (grid.display && grid.slices > 1)
+                    input.wantResizeOrRebuild |= QualitySlider(input, "Slice", grid.slice, 0, grid.slices - 1);
+            }
+        }
+        else if (hud)
+        {
+            input.wantResizeOrRebuild |= QualitySlider(input, "Scale %", cfg.fogRenderScalePercent, 1, 100);
+            QualitySlider(input, "View steps", ubo.fogViewSteps, 1, 256);
+        }
+        if (hud)
+            QualitySlider(input, "Shadow steps", ubo.fogShadowSteps, 1, 64);
+    }
+
+    struct GridReadback
+    {
+        ResourceHandle cells{}, integral{};
+        FroxelGrid grid{};
+
+        void Read(Renderer* r, RendererOutputs const& out)
+        {
+            grid = out.fogGrid;
+            CHECK(grid.width && grid.height && grid.slices);
+            const RHIExtent3D extent{grid.width, grid.height, grid.slices};
+            auto copy = [=](ResourceHandle image)
+            {
+                auto buffer =
+                    r->CreateResource("Grid readback",
+                                      RHIBufferDesc{.resource = {.heap = RHIDeviceHeapType::Readback,
+                                                                 .hostAccess = RHIResourceHostAccess::ReadWrite,
+                                                                 .coherent = true},
+                                                    .usage = RHIBufferUsageBits::TransferDestination,
+                                                    .size = size_t(extent.x) * extent.y * extent.z * 8});
+                r->CreatePass(
+                    "Read grid", RHIDeviceQueueType::Graphics, 0,
+                    [=](PassHandle p, Renderer* g)
+                    {
+                        g->MakePassUncullable(p);
+                        g->BindTextureCopySrc(p, image, RHITextureSubresourceRange::Create());
+                        g->BindBufferCopyDst(p, buffer);
+                    },
+                    [=](PassHandle, Renderer* g, RHICommandList* cmd)
+                    {
+                        cmd->CopyImageToBuffer(
+                            g->DerefResource(image).Get<RHITexture*>(), RHITextureLayout::TransferSrc,
+                            g->DerefResource(buffer).Get<RHIBuffer*>(),
+                            {{{.srcLayer = {.aspect = RHITextureAspectFlagBits::Color, .layerCount = 1},
+                               .extent = extent}}});
+                    });
+                return buffer;
+            };
+            cells = copy(out.fogCells);
+            integral = copy(out.fogIntegral);
+        }
+
+        Array<glm::dvec3, 2> Check(Renderer* r, bool history, uint32_t display) const
+        {
+            auto* source = r->DerefResource(cells).Get<RHIBuffer*>()->Map<uint16_t>();
+            auto* prefix = r->DerefResource(integral).Get<RHIBuffer*>()->Map<uint16_t>();
+            uint32_t plane = grid.width * grid.height, count = plane * grid.slices;
+            uint32_t active = 0, invalid = 0, fallback = 0, cached = 0, sky = 0;
+            Array<glm::dvec3, 2> halves{glm::dvec3(0), glm::dvec3(0)};
+            for (uint32_t i = 0; i < count; ++i)
+            {
+                auto j = 4 * i;
+                float tr = glm::unpackHalf1x16(prefix[j + 3]);
+                float sigma = glm::unpackHalf1x16(source[j + 3]);
+                float last = i < plane ? 1.f : glm::unpackHalf1x16(prefix[j + 3 - 4 * plane]);
+                bool valid = sigma >= 0 && tr >= 0 && tr <= last;
+                for (uint32_t c = 0; c < 4; ++c)
+                    valid &= std::isfinite(glm::unpackHalf1x16(source[j + c])) &&
+                        std::isfinite(glm::unpackHalf1x16(prefix[j + c]));
+                invalid += !valid;
+                active += sigma > 0;
+                if (sigma > 0)
+                    for (uint32_t c = 0; c < 3; ++c)
+                        halves[i % grid.width >= grid.width / 2][c] += glm::unpackHalf1x16(source[j + c]);
+                if (display == 12)
+                {
+                    fallback += glm::unpackHalf1x16(source[j]) > 0;
+                    cached += glm::unpackHalf1x16(source[j + 1]) > 0;
+                    sky += glm::unpackHalf1x16(source[j + 2]) > 0;
+                }
+            }
+            Println("Froxel metrics {}x{}x{} active {} / {}, field bytes {}, invalid {}", grid.width, grid.height,
+                    grid.slices, active, count, count * 16u, invalid);
+            auto sum = halves[0] + halves[1];
+            Println("Froxel metrics source sum RGB {:.5f} {:.5f} {:.5f}", sum.x, sum.y, sum.z);
+            if (history)
+                Println("Froxel metrics history bytes per pair {}", count * 16u);
+            if (display == 12)
+                Println("Froxel metrics gather fallback {}, SHaRC {}, sky {}", fallback, cached, sky);
+            CHECK(invalid == 0);
+            return halves;
+        }
+    };
+
+    // Independent Beer-Lambert reference with XY interpolation at cell centers.
+    void CheckSlabs(const uint16_t* rgba, RHIExtent2D size, FroxelGrid grid, RendererUBO const& camera, bool ortho)
+    {
+        auto edge = [&](int i)
+        {
+            double t = double(i) / grid.slices;
+            return ortho ? grid.range * t : std::expm1(t * std::log1p(double(grid.range)));
+        };
+        auto lengthThrough = [&](double z)
+        {
+            return std::max(0., std::min(z, edge(grid.slices / 2)) - edge(grid.slices / 4)) +
+                std::max(0., z - edge(3 * grid.slices / 4));
+        };
+        auto scale = [&](double u, double v)
+        {
+            auto x = (2 * u - 1) / camera.proj[0][0], y = (2 * v - 1) / camera.proj[1][1];
+            return ortho ? 1. : std::sqrt(1 + x * x + y * y);
+        };
+        double worst = 0;
+        for (uint32_t y = 0; y < size.y; ++y)
+            for (uint32_t x = 0; x < size.x; ++x)
+            {
+                double u = (x + .5) / size.x - .5 * camera.rasterJitterNDC.x;
+                double v = (y + .5) / size.y + .5 * camera.rasterJitterNDC.y;
+                double q = double(x) / (size.x - 1) * grid.slices;
+                int i = std::min(int(q), int(grid.slices) - 1);
+                double prior = lengthThrough(edge(i));
+                double z = std::lerp(edge(i), edge(i + 1), q - i);
+                double a = std::clamp(u * grid.width - .5, 0., double(grid.width - 1));
+                double b = std::clamp(v * grid.height - .5, 0., double(grid.height - 1));
+                double tr = 0;
+                for (int dy = 0; dy < 2; ++dy)
+                    for (int dx = 0; dx < 2; ++dx)
+                    {
+                        double xx = std::floor(a) + dx, yy = std::floor(b) + dy;
+                        tr += (1 - std::abs(xx - a)) * (1 - std::abs(yy - b)) *
+                            std::exp(-.25 * prior * scale((xx + .5) / grid.width, (yy + .5) / grid.height));
+                    }
+                tr *= std::exp(-.25 * (lengthThrough(z) - prior) * scale(u, v));
+                double ref[] = {.25 * (1 - tr), .5 * (1 - tr), 1 - tr, tr};
+                for (int c = 0; c < 4; ++c)
+                {
+                    float value = glm::unpackHalf1x16(rgba[(y * size.x + x) * 4 + c]);
+                    CHECK(std::isfinite(value));
+                    worst = std::max(worst, std::abs(value - ref[c]));
+                }
+            }
+        Println("Froxel {} maximum error {}", ortho ? "orthographic" : "perspective", worst);
+        CHECK(worst < .002);
+    }
 } // namespace
 
 int main(int argc, char** argv)
 {
+    using namespace VolumeExample;
     argh::parser args(argc, argv, argh::parser::PREFER_PARAM_FOR_UNREG_OPTION);
     auto capture = args.params().find("capture");
-    bool offscreen = capture != args.params().end();
+    bool test = args["test-froxel"];
+    const bool testCornell = args["test-cornell"];
+    bool offscreen = test || testCornell || capture != args.params().end();
     BakedClip clip;
     std::filesystem::path ddsSource;
     if (auto file = args.params().find("density-dds"); file != args.params().end())
@@ -272,7 +520,46 @@ int main(int argc, char** argv)
     auto nvdb = args.params().find("nvdb");
     bool importedGrid = nvdb != args.params().end();
     float3 importedSize{1};
-    if (importedGrid)
+    const bool uniform = args["uniform"];
+    String sceneName, preset, transparency;
+    args("scene", (test || importedGrid || !ddsSource.empty() || uniform || args["slab"]) ? "plumes" : "cornell") >>
+        sceneName;
+    bool const cornell = sceneName == "cornell";
+    CHECK(cornell || sceneName == "plumes");
+    Cornell room;
+    args("preset", testCornell ? "bounce" : "mixed") >> preset;
+    uint32_t presetIndex = 0;
+    while (presetIndex < std::size(kPresetArgs) && preset != kPresetArgs[presetIndex])
+        ++presetIndex;
+    CHECK(presetIndex < std::size(kPresetArgs));
+    room.preset = Preset(presetIndex);
+    room.bake = !args["no-apv"];
+    auto bakeQuality = args.params().find("apv-quality");
+    if (bakeQuality != args.params().end())
+    {
+        if (!cornell || (bakeQuality->second != "high" && bakeQuality->second != "fast"))
+        {
+            std::fprintf(stderr, "--apv-quality requires the Cornell scene and either high or fast\n");
+            return 1;
+        }
+        room.quality = bakeQuality->second == "fast" ? kFastBake : kHighBake;
+    }
+    if (auto file = args.params().find("apv-load"); file != args.params().end())
+        room.load = file->second.c_str();
+    if (auto file = args.params().find("apv-save"); file != args.params().end())
+        room.save = file->second.c_str();
+    args("transparency", "none") >> transparency;
+    CHECK(cornell || (transparency == "none" && preset == "mixed" && room.load.empty() && room.save.empty()));
+    if (uniform)
+    {
+        CHECK(!importedGrid && ddsSource.empty());
+        FTexture density(GLOBAL_ALLOC);
+        density.Initialize(RHIResourceFormat::R8Unorm, RHITextureDimension::E3D, 2, 2, 2);
+        density.bytes.resize(density.GetSize());
+        std::memset(density.bytes.data(), 255, density.bytes.size());
+        AppendFrame(clip, std::move(density), 1.f);
+    }
+    else if (importedGrid)
     {
         if (!ddsSource.empty())
         {
@@ -304,12 +591,20 @@ int main(int argc, char** argv)
         LoadClip(clip, ddsSource);
     SDL_Window* window = offscreen
         ? nullptr
-        : SDL_CreateWindow(FOUNDATION_APPLICATION_TITLE("Volume Scattering"), 960, 640, Examples_SDLWindowFlagsVulkan);
+        : SDL_CreateWindow(FOUNDATION_APPLICATION_TITLE("Volume Scattering"), cornell ? 1536 : 1280,
+                           cornell ? 768 : 800, Examples_SDLWindowFlagsVulkan);
     CHECK(offscreen || window);
-    auto ctx = Examples_InitVulkan(window, argc, argv);
+    bool profile = offscreen && args["profile"];
+    auto ctx = Examples_InitVulkan(window, argc, argv, {.profilePasses = profile});
+    Vector<Renderer::DebugGraphNode> nodes(GLOBAL_ALLOC);
+    Vector<Renderer::DebugGraphEdge> edges(GLOBAL_ALLOC);
+    Vector<double> times(GLOBAL_ALLOC);
     GPUScene gpu(ctx.device.Get(), ctx.jobs.get(), GLOBAL_ALLOC, GPUSceneDesc{});
-    auto floor = UploadMesh(gpu, Examples_MakePlaneMesh(24));
+    auto floor = UploadMesh(gpu, Examples_MakePlaneMesh(cornell ? 1 : 24));
     auto box = UploadMesh(gpu, Examples_MakeBoxMesh(1));
+    room.box = box;
+    room.pane = floor;
+    gpu.Join();
     Source source = Source::Static;
     if (auto s = args.params().find("source"); s != args.params().end())
     {
@@ -326,11 +621,11 @@ int main(int argc, char** argv)
     float clipFPS = 4.0f;
     CHECK(args("fps", clipFPS) >> clipFPS);
     CHECK(std::isfinite(clipFPS) && clipFPS > 0);
-    bool playing = !offscreen && !args.params().contains("frame");
-    bool blocker = !importedGrid && !args["no-blocker"];
+    bool playing = !offscreen && (!cornell || args["play"]) && !args.params().contains("frame");
+    bool blocker = (cornell || !importedGrid) && !args["no-blocker"];
     bool sceneLights = !args["no-lights"];
     float emission = 0, albedoScale = 1;
-    CHECK(args("emission", 0.0f) >> emission);
+    CHECK(args("emission", room.preset == Preset::Glow ? 2.5f : 0.f) >> emission);
     CHECK(std::isfinite(emission) && emission >= 0);
     const float maxEmission = std::max(8.0f, emission);
     CHECK(args("albedo", 1.0f) >> albedoScale);
@@ -339,11 +634,25 @@ int main(int argc, char** argv)
         {{-1.7f, 0.05f, -1.25f}, 2.0f, {0.9f, 4.4f, 1.1f}, 1, {0.96f, 0.97f, 0.99f}, 0.35f},
         {{1.0f, 0.05f, -0.85f}, 2.0f, {2.5f, 2.4f, 0.55f}, 1, {0.80f, 0.90f, 0.98f}, 0.35f},
     };
-    if (importedGrid)
+    if (cornell)
+    {
+        volumes[0].boundsMin = {-2.12f, .012f, .02f};
+        volumes[0].boundsMax = {.25f, 4.35f, 2.29f};
+        volumes[1].boundsMin = {.37f, 1.47f, .26f};
+        volumes[1].boundsMax = {1.95f, 3.95f, 1.78f};
+        volumes[0].anisotropy = .12f;
+        volumes[0].albedo = volumes[1].albedo = float3(.95f);
+    }
+    else if (importedGrid)
     {
         float3 size = importedSize * (4.2f / std::max({importedSize.x, importedSize.y, importedSize.z}));
         volumes[0].boundsMin = {-0.5f * size.x, 0.05f, -0.5f * size.z};
         volumes[0].boundsMax = volumes[0].boundsMin + size;
+    }
+    if (uniform)
+    {
+        volumes[0].boundsMin = cornell ? float3(-2.8f, 0, -2.8f) : float3(-64);
+        volumes[0].boundsMax = cornell ? float3(2.8f, 5.6f, 2.8f) : float3(64);
     }
     auto const placements = std::to_array(volumes);
     auto submitted = placements;
@@ -358,15 +667,62 @@ int main(int argc, char** argv)
         return uint32_t(value);
     };
     uint32_t samplesPerFrame = quality("spp", 1, 1, 16);
+    uint32_t lamps = quality("lamps", 0, 0, 1024);
+    room.lamps = lamps;
+    room.quality.samples = quality("apv-samples", room.quality.samples, 1, 65536);
     ubo.ptMaxBounces = quality("bounces", 5, 0, 32);
     ubo.ptFogShadowSamples = quality("fog-shadow-samples", ubo.ptFogShadowSamples, 1, 16);
     ubo.fogViewSteps = quality("view-steps", ubo.fogViewSteps, 1, 256);
     ubo.fogShadowSteps = quality("shadow-steps", ubo.fogShadowSteps, 1, 64);
     RendererConfig cfg{};
+    room.panes = transparency != "none";
+    if (transparency == "forward")
+        cfg.transparency = RasterTransparency::ForwardReference;
+    else if (transparency == "avboit")
+        cfg.transparency = RasterTransparency::AVBOIT;
+    else
+        CHECK(!room.panes || transparency == "stochastic");
+    cfg.oitAdaptive = !args["fixed"];
+    cfg.oitRange = 16;
+    cfg.oitSlices = quality("oit-slices", 128, 1, 256);
+    cfg.oitTileSize = quality("oit-tile", 8, 4, 128);
+    cfg.oitView = quality("oit-view", 0, 0, 4);
+    auto& grid = cfg.froxel;
+    grid.probeLighting = !args["no-fog-apv"];
+    grid.lighting = quality("fog-lighting", 0, 0, 3);
+    bool metrics = test || testCornell || (offscreen && args["metrics"]);
+    GridReadback fields;
+    grid.enabled =
+        args["froxel"] || args["slab"] || grid.lighting != 0 || metrics || args.params().contains("grid-view");
+    cfg.ptSharc = !args["no-sharc"];
+    cfg.ptDenoise = !args["no-denoise"];
+    grid.tileSize = quality("tile", cornell ? 6 : 16, 4, 128);
+    grid.slices = quality("slices", cornell ? 144 : 64, 1, 256);
+    grid.display = quality("grid-view", 0, 0, uint32_t(std::size(kFroxelViews)) - 1);
+    grid.slab = args["slab"] || test;
+    CHECK(args("range", cornell ? 16.f : 48.f) >> grid.range);
+    CHECK(std::isfinite(grid.range) && grid.range >= .01f && grid.range <= 1e5f);
+    uint32_t plumeSlice =
+        std::min(grid.slices - 1, uint32_t(grid.slices * std::log1p(cornell ? 9.32f : 8.8f) / std::log1p(grid.range)));
+    grid.slice = quality("slice", plumeSlice, 0, grid.slices - 1);
+    RHIExtent2D captureSize{quality("width", 720, 16, 8192), quality("height", 480, 16, 8192)};
+    bool ortho = false;
+    if (test)
+    {
+        grid.display = ~0u;
+        grid.range = 12;
+        cfg.temporalReconstruction = true; // FP16 AOVs for readback
+        captureSize = {4 * std::max(4u, grid.slices) + 1, 97};
+    }
     cfg.fogRenderScalePercent = quality("fog-scale", cfg.fogRenderScalePercent, 1, 100);
     cfg.ptShaderExecutionReordering = !args["no-ser"];
     bool const hasRT = ctx.device->GetCapabilities().raytracingInline;
-    ExampleRenderer mode = hasRT ? ExampleRenderer::ProgressivePT : ExampleRenderer::Raster;
+    const bool rasterOptions = room.panes || !room.load.empty() || !room.save.empty() || !room.bake ||
+        !grid.probeLighting || bakeQuality != args.params().end() || args.params().contains("apv-samples") ||
+        testCornell;
+    ExampleRenderer mode = !hasRT || rasterOptions ? ExampleRenderer::Raster
+        : grid.enabled || cornell || args["march"] ? ExampleRenderer::RealtimePT
+                                                   : ExampleRenderer::ProgressivePT;
     if (auto m = args.params().find("mode"); m != args.params().end())
     {
         if (m->second == "raster")
@@ -379,19 +735,54 @@ int main(int argc, char** argv)
             mode = ExampleRenderer::ProgressivePT;
         }
     }
+    if (test)
+        mode = ExampleRenderer::Raster;
+    CHECK(!args["march"] ||
+          (!grid.enabled && !IsProgressivePT(mode) && cfg.transparency == RasterTransparency::Stochastic));
+    CHECK((room.load.empty() && room.save.empty()) ||
+          (room.bake && IsRaster(mode) && sceneLights && room.preset != Preset::Glow));
+    CHECK(!grid.enabled || !IsProgressivePT(mode));
+    CHECK(!grid.lighting || IsRealtimePT(mode));
     CHECK(hasRT || IsRaster(mode));
+    if (testCornell)
+    {
+        CHECK(cornell && room.preset == Preset::Bounce && IsRaster(mode) && !room.panes && room.bake && sceneLights &&
+              !grid.slab);
+        grid.display = 10;
+        grid.probeLighting = true;
+    }
+    // Retain both preview settings across interactive renderer switches.
+    // ProgressivePT ignores the grid and only RealtimePT uses the sampled lighting modes.
+    if (cornell && !args["march"])
+        grid.enabled = true;
+    if (cornell && !args.params().contains("fog-lighting"))
+        grid.lighting = 2;
+    CHECK(test || grid.display < ViewCount(grid, mode));
     volumes[0].selfShadowing = args["self-shadowing"];
-    args("density", importedGrid ? 9.0f : 2.0f) >> volumes[0].densityScale;
+    args("density", uniform ? .05f : importedGrid ? 9.0f : 2.0f) >> volumes[0].densityScale;
     CHECK(volumes[0].densityScale >= 0 && std::isfinite(volumes[0].densityScale));
     uint32_t captureSamples = 64;
     args("samples", 64u) >> captureSamples;
     captureSamples = std::max(1u, captureSamples);
     ResourceHandle readback = kInvalidHandle;
-    cfg.viewFlags = hasRT && !args["no-ray-shadows"] ? ViewFlagsBits::EnableRasterRTShadows : ViewFlagsBits{};
+    // Keep SSR and SSGI out of the volume comparison. RT shadows are independent.
+    cfg.viewFlags = hasRT && !test && !args["no-ray-shadows"] ? ViewFlagsBits::EnableRasterRTShadows : ViewFlagsBits{};
+    if (cornell)
+    {
+        // Resolve the small room's punctual lights per pixel so direct lighting needs no RELAX.
+        cfg.rasterLocalLightPeriod = 0;
+        cfg.rasterShadowScalePercent = 100;
+        cfg.rasterDenoise = false;
+    }
     FExampleOrbitCamera camera{.center = {0, 1.85f, 0},
                                .radius = 8.8f,
                                .rot = angleAxis(radians(-10.0f), float3(1, 0, 0)),
                                .fovY = radians(40.0f)};
+    if (cornell)
+        camera = {.center = {0, 2.78f, 0}, .radius = 10.4f, .rot = quat(0, 0, 0, 1), .fovY = radians(42.f)};
+    const auto home = camera;
+    bool hud = !offscreen;
+    TAAConfig taa{.historyWeight = .99f, .neighborhoodClamp = false};
     ExampleInputState input;
     uint64_t previousTick = SDL_GetTicksNS();
     while (true)
@@ -403,72 +794,148 @@ int main(int argc, char** argv)
         float dt = float(now - previousTick) * 1e-9f;
         bool reset = camera.Update(input, dt);
         previousTick = now;
-        Examples_BeginControls(input);
-        Examples_PushScale(input, 1);
-        Examples_Text(input,
-                      IsProgressivePT(mode) ? Format("Volume scattering | {} spp", ubo.accumulatedFrames)
-                                            : String("Volume scattering | single scattering"));
-        char const* sourceName = source == Source::Static ? "Static textures"
-            : source == Source::Dynamic                   ? "Dynamic textures"
-                                                          : "Mixed";
-        if (frameSubmitted && Examples_Button(input, Format("Density source: {}", sourceName)))
+        if (input.KeyPressed(SDLK_H))
+            hud = !hud;
+        if (input.KeyPressed(SDLK_R))
         {
-            source = source == Source::Static ? Source::Dynamic
-                : source == Source::Dynamic   ? Source::Mixed
-                                              : Source::Static;
-            input.wantResizeOrRebuild = true;
+            camera = home;
+            reset = true;
         }
         if (clip.frames.size() > 1 && frameSubmitted)
         {
-            if (Examples_Button(input, playing ? "Pause bake" : "Play bake"))
+            if (input.KeyPressed(SDLK_SPACE))
                 playing = !playing;
             if (playing)
             {
                 clipFrame = float(std::fmod(clipFrame + double(dt) * clipFPS, double(clip.frames.size())));
                 reset = true;
             }
-            if (Examples_Slider(input, "Baked frame", clipFrame, 0, float(clip.frames.size()), 0.05f, ""))
+        }
+        auto header = [&](StringView label)
+        {
+            Examples_PushColor(input, 104, 244, 203);
+            Examples_Text(input, label);
+            Examples_PopColor(input);
+        };
+        Examples_PushScale(input, 1);
+        if (hud)
+        {
+            header(cornell ? "CORNELL BOX    /    VOLUME SCATTERING" : "VOLUME SCATTERING");
+            if (hasRT && Examples_RendererSwitchButton(input, mode))
             {
-                playing = false;
-                reset = true;
+                grid.display = cfg.oitView = 0;
+                input.wantResizeOrRebuild = true;
             }
         }
-        if (hasRT && Examples_RendererSwitchButton(input, mode))
-            input.wantResizeOrRebuild = true;
-        reset |= Examples_Slider(input, "Extinction", volumes[0].densityScale, 0, importedGrid ? 16 : 5, 0.05f);
-        reset |= Examples_Slider(input, "Emission", emission, 0, maxEmission, 0.05f);
-        bool lightsChanged = Examples_Button(input, sceneLights ? "Turn scene lights off" : "Turn scene lights on");
-        if (lightsChanged)
-            sceneLights = !sceneLights;
-        if (Examples_Button(input, volumes[0].selfShadowing ? "Disable self shadowing" : "Enable self shadowing"))
-            volumes[0].selfShadowing = !volumes[0].selfShadowing;
-        reset |= Examples_Slider(input, "Phase g", volumes[0].anisotropy, -0.9f, 0.9f, 0.05f, "");
+        if (cornell)
+        {
+            auto selection = uint32_t(room.preset);
+            if (hud && Examples_Button(input, Format("[1-4]   {}", kPresets[selection])))
+                selection = (selection + 1) % std::size(kPresets);
+            for (uint32_t i = 0; i < std::size(kPresets); ++i)
+                if (input.KeyPressed(SDLK_1 + i))
+                    selection = i;
+            if (room.preset != Preset(selection))
+            {
+                room.preset = Preset(selection);
+                emission = room.preset == Preset::Glow ? 2.5f : 0.f;
+                sceneLights = true;
+                input.wantResizeOrRebuild = true;
+            }
+        }
+        bool lightsChanged = false;
+        if (hud)
+        {
+            if (cornell && IsRaster(mode))
+            {
+                room.TransparencyControls(input, cfg);
+                if (room.HasField())
+                    Examples_Text(input, room.FieldLabel());
+                else if (sceneLights && room.preset != Preset::Glow)
+                    Examples_Text(input, room.bake && hasRT ? "APV     Baking room" : "APV     No field");
+            }
+            lightsChanged = Examples_Button(input, sceneLights ? "Lights on" : "Lights off");
+            if (lightsChanged)
+            {
+                sceneLights = !sceneLights;
+                input.wantResizeOrRebuild |= cornell;
+            }
+            Examples_SameLine(input);
+            if (Examples_Button(input, blocker ? "Blocker on" : "Blocker off"))
+            {
+                blocker = !blocker;
+                input.wantResizeOrRebuild = true;
+            }
+            header("MEDIUM");
+            char const* sourceName = source == Source::Static ? "Static"
+                : source == Source::Dynamic                   ? "Dynamic"
+                                                              : "Mixed";
+            if (frameSubmitted && Examples_Button(input, Format("Density   {}", sourceName)))
+            {
+                source = source == Source::Static ? Source::Dynamic
+                    : source == Source::Dynamic   ? Source::Mixed
+                                                  : Source::Static;
+                input.wantResizeOrRebuild = true;
+            }
+            if (clip.frames.size() > 1 && frameSubmitted)
+            {
+                Examples_SameLine(input);
+                if (Examples_Button(input, playing ? "[Space] Pause" : "[Space] Play"))
+                    playing = !playing;
+                if (Examples_Slider(input, "Frame", clipFrame, 0, float(clip.frames.size()), 0.05f, "", true, 2))
+                {
+                    playing = false;
+                    reset = true;
+                }
+            }
+            reset |= Examples_Slider(input, "Extinction", volumes[0].densityScale, 0, importedGrid ? 16 : 5, 0.05f, "",
+                                     true, 2);
+            reset |= Examples_Slider(input, "Emission", emission, 0, maxEmission, 0.05f, "", true, 2);
+            reset |= Examples_Slider(input, "Phase g", volumes[0].anisotropy, -0.9f, 0.9f, 0.05f, "", true, 2);
+            if (Examples_Button(input, volumes[0].selfShadowing ? "Self shadow on" : "Self shadow off"))
+                volumes[0].selfShadowing = !volumes[0].selfShadowing;
+            header("INTEGRATION");
+        }
         if (IsProgressivePT(mode))
         {
-            reset |= QualitySlider(input, "Samples per frame", samplesPerFrame, 1, 16);
-            reset |= QualitySlider(input, "Path bounces", ubo.ptMaxBounces, 0, 32);
-            reset |= QualitySlider(input, "Fog shadow samples", ubo.ptFogShadowSamples, 1, 16);
+            if (hud)
+            {
+                Examples_Text(input, Format("Path tracing   {} spp", ubo.accumulatedFrames));
+                reset |= QualitySlider(input, "SPP/frame", samplesPerFrame, 1, 16);
+                reset |= QualitySlider(input, "Bounces", ubo.ptMaxBounces, 0, 32);
+                reset |= QualitySlider(input, "Shadow spp", ubo.ptFogShadowSamples, 1, 16);
+            }
         }
-        else
+        else if (!offscreen)
+            PreviewControls(input, hud, mode, cfg, ubo, room);
+        if (hud)
         {
-            input.wantResizeOrRebuild |= QualitySlider(input, "Fog render scale (%)", cfg.fogRenderScalePercent, 1, 100);
-            QualitySlider(input, "View march steps", ubo.fogViewSteps, 1, 256);
-            QualitySlider(input, "Shadow march steps", ubo.fogShadowSteps, 1, 64);
+            header("CAMERA");
+            Examples_Text(input, "Drag orbit  /  RMB pan  /  Wheel zoom");
+            Examples_Text(input, "WASD move   /  R reset  /  H hide HUD");
         }
+        Examples_PopScale(input);
         volumes[1].densityScale = volumes[0].densityScale;
         volumes[1].anisotropy = volumes[0].anisotropy;
         volumes[1].selfShadowing = volumes[0].selfShadowing;
-        if (Examples_Button(input, blocker ? "Remove shadow blocker" : "Add shadow blocker"))
-        {
-            blocker = !blocker;
-            input.wantResizeOrRebuild = true;
-        }
-        Examples_Text(input, FExampleOrbitCamera::kControlsText);
-        Examples_PopScale(input);
         if (input.wantResizeOrRebuild)
         {
             Examples_ResetRenderer(ctx);
             PrepareTextures(gpu, clip, source);
+            if (cornell)
+            {
+                room.blocker = blocker;
+                room.lights = sceneLights;
+                String error = room.Prepare(ctx, gpu, IsRaster(mode));
+                if (testCornell && error.empty() && !room.HasField())
+                    error = "--test-cornell needs inline ray tracing or a matching --apv-load file.";
+                if (!error.empty())
+                {
+                    std::fprintf(stderr, "%s\n", error.c_str());
+                    Examples_DestroyVulkan(window, ctx);
+                    return 1;
+                }
+            }
         }
         clipFrame = std::fmod(clipFrame, float(clip.frames.size()));
         auto index = size_t(clipFrame);
@@ -491,8 +958,8 @@ int main(int argc, char** argv)
             volume.boundsMin = placements[i].boundsMin + size * clip.domainMin;
             volume.boundsMax = placements[i].boundsMin + size * clip.domainMax;
         }
-        uint32_t volumeCount = importedGrid && source != Source::Mixed ? 1u : 2u;
-        if (importedGrid && source == Source::Mixed)
+        uint32_t volumeCount = uniform || (!cornell && importedGrid && source != Source::Mixed) ? 1u : 2u;
+        if (!cornell && importedGrid && source == Source::Mixed)
         {
             const float3 size = 0.62f * (placements[0].boundsMax - placements[0].boundsMin);
             for (uint32_t i = 0; i < volumeCount; ++i)
@@ -502,9 +969,12 @@ int main(int argc, char** argv)
             }
         }
         if (std::memcmp(volumes, submitted.data(), sizeof(volumes)) != 0 || blocker != previousBlocker ||
-            lightsChanged || gpu.GetVolumeCount() != volumeCount)
+            lightsChanged || gpu.GetVolumeCount() != volumeCount || (cornell && input.wantResizeOrRebuild))
         {
-            SubmitScene(gpu, floor, box, blocker, sceneLights, {volumes, volumeCount});
+            if (cornell)
+                room.Submit(gpu, {volumes, volumeCount});
+            else
+                SubmitScene(gpu, floor, box, blocker, sceneLights, {volumes, volumeCount}, lamps);
             submitted = std::to_array(volumes);
             previousBlocker = blocker;
             reset = true;
@@ -513,17 +983,37 @@ int main(int argc, char** argv)
         {
             auto* r = ctx.renderer.get();
             r->BeginSetup();
-            cfg.renderExtent = offscreen ? RHIExtent2D{720, 480} : Examples_RenderExtent(r->GetSwapchainExtent());
+            cfg.renderExtent = offscreen ? captureSize : Examples_RenderExtent(r->GetSwapchainExtent());
             auto scene = CreateGPUSceneRendererResources(r, &gpu);
             BuildGPUSceneUpdatePass(r, scene);
             RendererOutputs out;
-            Example_BuildExampleRenderer(mode, r, &ubo, scene, cfg, out);
-            auto image = Examples_BuildTonemappingPass(r, &ubo, out, !offscreen);
-            if (offscreen)
-                readback = Examples_ReadbackRGBA8(r, image, cfg.renderExtent);
+            if (cornell && IsRaster(mode))
+            {
+                // No GTAO multiplier on the baked field. Only panes need temporal alpha coverage.
+                RasterFeature features[] = {TAAFeature(&taa)};
+                const bool accumulate = room.panes && !grid.display && !cfg.oitView;
+                BuildRasterRenderGraph(r, &ubo, scene, cfg, out, {features, accumulate ? 1u : 0u});
+            }
             else
-                RenderUtils::createCSDebugTextPassBackBuffer(r, "Controls", Examples_HudLines(input));
+                Example_BuildExampleRenderer(mode, r, &ubo, scene, cfg, out);
+            if (metrics)
+                fields.Read(r, out);
+            if (test)
+            {
+                CHECK(out.aovFormat == RHIResourceFormat::R16G16B16A16SignedFloat);
+                readback = Examples_ReadbackColor(r, out.diffuse, cfg.renderExtent, 8);
+            }
+            else if (!testCornell)
+            {
+                auto image = Examples_BuildTonemappingPass(r, &ubo, out, !offscreen);
+                if (offscreen)
+                    readback = Examples_ReadbackRGBA8(r, image, cfg.renderExtent);
+                else
+                    RenderUtils::createCSDebugTextPassBackBuffer(r, "Controls", Examples_HudLines(input));
+            }
             r->EndSetup();
+            if (profile)
+                r->DbgGetGraph(nodes, edges);
             input.wantResizeOrRebuild = false;
             reset = true;
         }
@@ -534,21 +1024,99 @@ int main(int argc, char** argv)
             ubo.ptSamplesPerPixel = std::min(ubo.ptSamplesPerPixel, captureSamples - ubo.accumulatedFrames);
         gpu.UpdateUBO(ubo);
         Examples_UpdateCameraUBO(ubo, ctx.renderer.get(), camera, cfg);
+        if (test)
+        {
+            ubo.cameraProjection = uint32_t(ortho ? CameraProjection::Orthographic : CameraProjection::Perspective);
+            auto proj = ortho ? glm::orthoRH_ZO(-5.f, 5.f, -3.f, 3.f, 100.f, camera.zNear) : camera.proj;
+            UpdateRendererCameraUBO(ubo, ctx.renderer->GetFrame(), camera.view, proj,
+                                    {.5f / captureSize.x, -.75f / captureSize.y});
+        }
         auto frame = ctx.renderer->GetFrame();
-        if (offscreen)
+        if (profile)
+        {
+            auto* r = ctx.renderer.get();
+            r->BeginExecute();
+            float ns = 0;
+            auto stamps = r->DbgProfilePassTiming(r->GetSync(), ns);
+            double ms = 0;
+            for (auto& node : nodes)
+            {
+                if (frame < 8 || !node.used || 2u * node.handle + 1 >= stamps.size() ||
+                    !(node.name.starts_with("Froxel ") || node.name.starts_with("Volume single scattering") ||
+                      node.name == "Volume upsample and composite"))
+                    continue;
+                auto a = stamps[node.handle * 2], b = stamps[node.handle * 2 + 1];
+                if (b > a)
+                    ms += (b - a) * double(ns) * 1e-6;
+            }
+            if (ms > 0)
+                times.push_back(ms);
+            r->ExecuteFrame();
+            r->EndExecute();
+        }
+        else if (offscreen)
             Examples_NewFrame(ctx.renderer.get());
         else
             Examples_NewFrame(window, ctx);
         frameSubmitted = ctx.renderer->GetFrame() != frame;
         if (frameSubmitted)
             ubo.accumulatedFrames += ubo.ptSamplesPerPixel;
-        if (offscreen && ubo.accumulatedFrames >= captureSamples)
+        if (test && frameSubmitted)
+        {
+            ctx.renderer->WaitForFrame();
+            fields.Check(ctx.renderer.get(), false, grid.display);
+            CheckSlabs(ctx.renderer->DerefResource(readback).Get<RHIBuffer*>()->Map<uint16_t>(), captureSize,
+                       Froxel::MakeGrid(captureSize, grid.tileSize, grid.slices, grid.range), ubo, ortho);
+            if (ortho)
+                break;
+            ortho = true;
+            ubo.accumulatedFrames = 0;
+        }
+        else if (testCornell && frameSubmitted)
+        {
+            // Both spots face the walls. Check direct isolation, the two colors,
+            // then toggle only fog's APV contribution without changing the room.
+            ctx.device->WaitIdle();
+            auto [left, right] = fields.Check(ctx.renderer.get(), false, grid.display);
+            if (grid.display == 10 || !grid.probeLighting)
+            {
+                CHECK(left == glm::dvec3(0) && right == glm::dvec3(0));
+            }
+            else
+            {
+                CHECK(left.x > left.y && right.y > right.x);
+            }
+            if (grid.display == 10)
+                grid.display = 11;
+            else if (grid.display == 11)
+            {
+                grid.display = 0;
+                grid.probeLighting = false;
+            }
+            else if (!grid.probeLighting)
+                grid.probeLighting = true;
+            else
+            {
+                Println("Cornell APV direct isolation, wall colors and fog toggle passed.");
+                break;
+            }
+            input.wantResizeOrRebuild = true;
+        }
+        else if (!test && offscreen && ubo.accumulatedFrames >= captureSamples)
         {
             ctx.device->WaitIdle();
+            if (metrics)
+                fields.Check(ctx.renderer.get(), IsRealtimePT(mode) && grid.lighting && !grid.slab, grid.display);
             auto* pixels = ctx.renderer->DerefResource(readback).Get<RHIBuffer*>()->Map<unsigned char>();
             CHECK(stbi_write_png(capture->second.c_str(), cfg.renderExtent.x, cfg.renderExtent.y, 4, pixels, 0));
             break;
         }
+    }
+    if (!times.empty())
+    {
+        std::sort(times.begin(), times.end());
+        std::fprintf(stderr, "Fog gpu ms median %.4f p95 %.4f (%zu frames)\n", times[times.size() / 2],
+                     times[(times.size() * 95 - 1) / 100], times.size());
     }
     Examples_DestroyVulkan(window, ctx);
     return 0;

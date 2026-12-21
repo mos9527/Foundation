@@ -243,8 +243,14 @@ namespace Editor
             VALUES(v.resolutionPreset, v.resolutionPercent, v.enableFSR);
             a.named("materialFlags", c.materialFlags.value);
             group("fog", [&] { VALUES(c.fogRenderScalePercent, u.fogViewSteps, u.fogShadowSteps, u.ptFogShadowSamples); });
+            group("froxel", [&]
+            {
+                VALUES(c.froxel.enabled, c.froxel.tileSize, c.froxel.slices, c.froxel.range, c.froxel.lighting,
+                       c.froxel.probeLighting);
+            });
             group("raster", [&]
             {
+                VALUES(c.transparency, c.oitTileSize, c.oitSlices, c.oitRange, c.oitAdaptive);
                 a.named("viewFlags,cullFlags", c.viewFlags.value, c.cullFlags.value);
                 VALUES(c.probeSpecularOcclusion, c.probeExactVisibility, u.lodThreshold, u.rasterRTShadowBias,
                        c.rasterMinLightTileIncidentEnergy, c.rasterShadowScalePercent, c.rasterLocalLightPeriod,
@@ -322,6 +328,15 @@ namespace Editor
             auto limit = []<class T>(T& value, T low, T high) { value = std::clamp(value, low, high); };
             limit(v.resolutionPercent, 25, 100);
             limit(c.fogRenderScalePercent, 1u, 100u);
+            limit(c.froxel.tileSize, 4u, 128u);
+            limit(c.froxel.slices, 1u, 256u);
+            limit(c.froxel.lighting, 0u, 3u);
+            limit(c.froxel.range, .01f, 1e5f);
+            if (c.transparency > RasterTransparency::AVBOIT)
+                c.transparency = RasterTransparency::Stochastic;
+            limit(c.oitTileSize, 4u, 128u);
+            limit(c.oitSlices, 1u, 256u);
+            limit(c.oitRange, .01f, 1e5f);
             limit(u.fogViewSteps, 1u, 256u);
             limit(u.fogShadowSteps, 1u, 64u);
             limit(u.ptFogShadowSamples, 1u, 16u);

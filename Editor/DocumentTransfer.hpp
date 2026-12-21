@@ -231,6 +231,12 @@ namespace Editor::DocumentIO
                 auto& v = s.instances[i];
                 DOC_VALUES(v.node, v.mesh, v.material, v.motionID);
                 Contribution(a, v.contributeGI);
+                if constexpr (A::loading)
+                    v.alphaBlend = false;
+                if constexpr (std::is_same_v<A, Writer> || std::is_same_v<A, Reader>)
+                    DOC_VALUES(v.alphaBlend);
+                else if (A::loading || v.alphaBlend)
+                    a.group("alphaBlend", [&] { a(v.alphaBlend); });
                 break;
             }
         case Section::Volumes:

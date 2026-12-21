@@ -38,6 +38,7 @@ add_dependencies(ExampleRenderer_OIT Foundation_Shaders Shader_PostprocessBasic)
 
 if(TARGET Foundation_VolumeDensityBake)
     add_example(ExampleRenderer_Volume "Volume.cpp")
+    target_sources(ExampleRenderer_Volume PRIVATE VolumeCornell.cpp)
     target_link_libraries(ExampleRenderer_Volume PRIVATE Example_Renderer Foundation_VolumeDensityBake)
     add_dependencies(ExampleRenderer_Volume Foundation_Shaders Shader_PostprocessBasic)
     if(NOT CMAKE_CROSSCOMPILING)
