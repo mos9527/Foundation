@@ -88,7 +88,7 @@ namespace Editor
                          .gtao = false, .fsr = false, .denoise = false, .hardShadows = false},
              .bilinearUpsampling = true},
             {.name = "Low",
-             .quality = {.shadows = 100, .ssr = 0, .ssgi = 0, .lightBVHSampleRate = 1, .diffuseSamples = 0,
+             .quality = {.shadows = 100, .ssr = 0, .ssgi = 0, .lightBVHSampleRate = 0, .diffuseSamples = 0,
                          .gtao = false, .fsr = false, .denoise = false, .hardShadows = true},
              .bilinearUpsampling = true},
             {.name = "Balanced",

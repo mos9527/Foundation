@@ -8,6 +8,8 @@ Foundation includes three bespoke renderers:
 - The Continuous LOD Meshlet (Nanite-like) Rasterizer `RASTER`
 - And the Real-time Pathtracer `RTPT` providing dynamic path-traced global illumination in real-time.
 
+The [rendering pipeline guide (中文)](Source/Renderer/PIPELINE.zh-CN.md) traces all three paths through the frame graph and compares probe relighting methods on the Rooms scene.
+
 Please note that the Path Tracer is not a faithful recreation of PBRT - however heavily referenced against, with outputs extensively verified against results from [Blender Cycles](https://projects.blender.org/blender/cycles/) et al. `PT` outputs can be considered reference in this context.
 
 Sample scene and resources can be found at https://github.com/mos9527/Foundation-Resources
@@ -273,7 +275,7 @@ Unfortunately not the favourite child. Maybe one day.
     - GTAO uses current-frame normals and linear Hi-Z. The depth-aware upsample reads the same frame's depth. The occlusion culler retains its separate history.
 - [x] Screen reflections and screen diffuse GI default on. RT shadows also default on when inline ray queries are available. Each effect has its own toggle.
   - **RT Shadow Resolution** sets the per-axis scale of ray-traced direct lighting. **RTGI Resolution** controls screen reflections and screen diffuse GI. Both range from 1% to 100%.
-  - In **Raster lighting → Lighting Quality**, **Basic** uses bilinear reconstruction and disables GTAO, RT shadows, SSR and SSGI. **Low** uses hard RT shadows at 100% of render resolution with one local light sample per shadow texel. GTAO, RELAX, SSR and SSGI stay off. Low and higher presets use FSR when available.
+  - In **Raster lighting → Lighting Quality**, **Basic** uses bilinear reconstruction and disables GTAO, RT shadows, SSR and SSGI. **Low** uses hard RT shadows at 100% of render resolution with **Tiled reference** local light sampling. GTAO, RELAX, SSR and SSGI stay off. Low and higher presets use FSR when available.
   - **Balanced** and higher presets restore GTAO, RELAX (when available) and the scene's light sizes. Balanced runs shadows and SSR at 50% per axis. **High** and **Extreme** share the same settings and add 50% SSGI. **Ultra** runs all three effects at 100% and uses tiled light sampling.
   - **Force hard shadows** (`ViewFlagsBits::ForceRasterHardShadows`) traces toward light centers or the central direction of a distant light. Disk and rectangular lights use their projected area to approximate intensity. Each light's shadow toggle still applies. The override affects raster surfaces and fog without editing the scene.
   - RELAX runs once at the higher active resolution. When the grids differ, the resolve reconstructs the lower-resolution signal using instance IDs, depth and normals. Thin surfaces can lose lighting at low scales. The G-buffer and final composition stay at render resolution.

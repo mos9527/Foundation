@@ -23,7 +23,7 @@ static_assert(sizeof(FroxelPush) == 32);
 
 struct FroxelSettings
 {
-    bool enabled{};
+    bool enabled{true};
     uint32_t tileSize{16}, slices{64};
     float range{48};
     uint32_t display{}, slice{};

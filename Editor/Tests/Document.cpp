@@ -62,7 +62,7 @@ namespace
         GPUScene::TextureStreamingSettings streaming;
         scene.renderSettings.Apply(view, streaming);
         CHECK(view.pipeline == Pipeline::Realtime && view.resolutionPreset == 0 && view.taa.sampleCount == 2);
-        CHECK(!view.config.froxel.enabled && view.config.transparency == RasterTransparency::Stochastic);
+        CHECK(view.config.froxel.enabled && view.config.transparency == RasterTransparency::Stochastic);
         CHECK(view.enableBloom && view.sdrViewLUT == 1 && view.hdrViewLUT == kDefaultViewLUTHdr);
         CHECK(!read(R"({"format":"Foundation Scene","version":1,"render":{"renderer":"bad"}})"));
         CHECK(!read(R"({"format":"Foundation Scene","version":1,"render":{"rtpt":{"ptLightingSampling":10}}})"));
@@ -93,7 +93,7 @@ namespace
         view.config.rasterGIScalePercent = 71;
         view.config.rasterShadowScalePercent = 25;
         view.config.fogRenderScalePercent = 33;
-        view.config.froxel.enabled = true;
+        view.config.froxel.enabled = false;
         view.config.froxel.probeLighting = false;
         view.config.froxel.lighting = 2;
         view.config.froxel.slices = 79;
@@ -152,7 +152,7 @@ namespace
             CHECK(restored.pipeline == pipeline && restored.pendingScale == 73 && restored.pendingGIScale == 71 &&
                   restored.pendingShadowScale == 25 && restored.pendingFogScale == 33);
             CHECK(restored.ubo.ptSamplesPerPixel == 7 && !restored.config.ptSharc && restored.taa.sampleCount == 16);
-            CHECK(restored.config.froxel.enabled && restored.config.froxel.lighting == 2 &&
+            CHECK(!restored.config.froxel.enabled && restored.config.froxel.lighting == 2 &&
                   !restored.config.froxel.probeLighting &&
                   restored.config.froxel.slices == 79 && restored.config.transparency == RasterTransparency::AVBOIT &&
                   !restored.config.oitAdaptive && restored.config.oitSlices == 91);
