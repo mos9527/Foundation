@@ -1,0 +1,4 @@
+interface:
+  display_name: "Foundation Scene Authoring"
+  short_description: "Build, playtest, and bake Foundation scenes"
+  default_prompt: "Use $foundation-scene to build a playable Foundation scene and verify it with a recorded input sequence."

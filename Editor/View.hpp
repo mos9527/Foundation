@@ -118,7 +118,7 @@ namespace Editor
             SceneCamera camera;
             Transform pose;
             RenderedPixels pixels;
-            bool capture{};
+            bool capture{}, offline{};
         };
         Optional<StillImage> stillImage;
         bool TracesPaths() const { return pipeline == Pipeline::Progressive || pipeline == Pipeline::Realtime; }
@@ -284,5 +284,7 @@ namespace Editor
     void ResolutionCombo(CameraView& view);
     bool SceneCameraCombo(CameraView& view, SceneData const& scene);
 
+    UniquePtr<Renderer> BuildScenePreparation(RHIApplicationScopedHandle<RHIDevice> const& device, PipelineCache& cache,
+                                             JobSystem* jobs, GPUScene& gpu);
     void SubmitEditorGraph(Renderer& graph);
 } // namespace Editor

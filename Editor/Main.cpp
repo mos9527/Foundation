@@ -3,6 +3,7 @@
 #include <cstring>
 #include <imgui_impl_sdl3.h>
 #include <Asset/Importer/Parallel.hpp>
+#include "SceneJob.hpp"
 #include "Style.hpp"
 #include "Workspace.hpp"
 
@@ -189,6 +190,31 @@ namespace Editor
         ++documentGeneration;
         LOG(Editor, LogInfo, "Released outgoing scene and viewport GPU resources");
     }
+    UniquePtr<Renderer> BuildScenePreparation(RHIApplicationScopedHandle<RHIDevice> const& device, PipelineCache& cache,
+                                              JobSystem* jobs, GPUScene& gpu)
+    {
+        RendererDesc desc{.asyncCompute = false, .threadCount = 0, .sharedPipelineCache = &cache};
+        auto prepare =
+            ConstructUnique<Renderer>(GLOBAL_ALLOC, desc, device, RHIDeviceHandle<RHISwapchain>{}, jobs, GLOBAL_ALLOC);
+        prepare->BeginSetup();
+        auto resources = CreateGPUSceneRendererResources(prepare.get(), &gpu);
+        BuildGPUSceneUpdatePass(prepare.get(), resources);
+        if (resources.tlas != kInvalidHandle)
+            BuildGPUSceneAccelerationStructureUpdatePass(prepare.get(), resources);
+        else
+            prepare->CreatePass(
+                "Publish scene", RHIDeviceQueueType::Graphics, 0,
+                [=](PassHandle p, Renderer* g)
+                {
+                    if (resources.hasDynamicGeometry)
+                        g->BindBufferShaderRead(p, resources.dynamicPrimitiveBuffer,
+                                                RHIPipelineStageBits::VertexShader);
+                },
+                FRecordDefault{});
+        prepare->EndSetup();
+        return prepare;
+    }
+
     void Workspace::ConfigureViews(bool append)
     {
         EndImageRender(viewCheckpoint != 0);
@@ -216,25 +242,7 @@ namespace Editor
         if (rebuild)
         {
             if (prepare && viewCheckpoint) prepare->ReleaseAfterGPUCompletion();
-            RendererDesc desc{.asyncCompute = false, .threadCount = 0, .sharedPipelineCache = pipelineCache.get()};
-            prepare = ConstructUnique<Renderer>(GLOBAL_ALLOC, desc, device, RHIDeviceHandle<RHISwapchain>{}, jobs.get(),
-                                                GLOBAL_ALLOC);
-            prepare->BeginSetup();
-            auto resources = CreateGPUSceneRendererResources(prepare.get(), scene->gpu.get());
-            BuildGPUSceneUpdatePass(prepare.get(), resources);
-            if (resources.tlas != kInvalidHandle)
-                BuildGPUSceneAccelerationStructureUpdatePass(prepare.get(), resources);
-            else
-                prepare->CreatePass(
-                    "Publish scene", RHIDeviceQueueType::Graphics, 0,
-                    [=](PassHandle p, Renderer* g)
-                    {
-                        if (resources.hasDynamicGeometry)
-                            g->BindBufferShaderRead(p, resources.dynamicPrimitiveBuffer,
-                                                    RHIPipelineStageBits::VertexShader);
-                    },
-                    FRecordDefault{});
-            prepare->EndSetup();
+            prepare = BuildScenePreparation(device, *pipelineCache, jobs.get(), *scene->gpu);
         }
         // Publish initial geometry before any input can schedule the next CPU deformation.
         prepare->BeginExecute();
@@ -551,6 +559,15 @@ namespace Editor
 int main(int argc, char** argv)
 {
     Editor::ConsoleLog console;
+    if (argc >= 2 && std::strcmp(argv[1], "--job") == 0)
+    {
+        if (argc != 4 || !Editor::IsDocumentPath(argv[2]))
+        {
+            std::fprintf(stderr, "Usage: Editor --job project.fndoc job.json\n");
+            return 2;
+        }
+        return Editor::RunSceneJob(argv[2], argv[3]);
+    }
     if (argc >= 2 && (std::strcmp(argv[1], "--batchmode") == 0 || std::strcmp(argv[1], "-batchmode") == 0))
     {
         if (argc != 3 || !Editor::IsDocumentPath(argv[2]))

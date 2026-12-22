@@ -353,9 +353,12 @@ namespace Editor
         auto publishImage = [&]
         {
             r->EndSetup();
-            imageView = r->DerefResource(final).Get<RHITexture*>()->CreateTextureView({.format = format, .range = range});
-            image = ImGui_ImplFoundation_AddImage(imageView.Get(), ImGuiImplFoundationImageSamplerLinear,
-                hdrOutput ? RHIColorSpace::Hdr10St2084 : RHIColorSpace::SrgbNonLinear);
+            if (!stillImage || !stillImage->offline)
+            {
+                imageView = r->DerefResource(final).Get<RHITexture*>()->CreateTextureView({.format = format, .range = range});
+                image = ImGui_ImplFoundation_AddImage(imageView.Get(), ImGuiImplFoundationImageSamplerLinear,
+                    hdrOutput ? RHIColorSpace::Hdr10St2084 : RHIColorSpace::SrgbNonLinear);
+            }
             Matrices(scene, scene.gpu->GetTLAS() != nullptr);
         };
         if (stillImage)
@@ -841,7 +844,7 @@ namespace Editor
     int CameraView::Render(Scene& scene, PhysicalLens const* editingLens, Span<const uint32_t> selectionMask,
                            bool repeatPlayPose)
     {
-        motionBlur.frameSeconds = ImGui::GetIO().DeltaTime;
+        motionBlur.frameSeconds = stillImage && stillImage->offline ? 1.f / 60.f : ImGui::GetIO().DeltaTime;
         scene.gpu->UpdateUBO(ubo);
         // Keep accumulated samples and denoiser history through residency changes.
         // Only switching the sampling policy or explicitly selecting a fixed mip invalidates them.

@@ -3,6 +3,7 @@
 #include <stb_image_write.h>
 #include "Style.hpp"
 #include "Workspace.hpp"
+#include "SceneJob.hpp"
 
 namespace Editor
 {
@@ -47,6 +48,37 @@ namespace Editor
             return false;
         }
     } // namespace
+
+    bool RenderOffline(Scene& scene, RHIApplicationScopedHandle<RHIDevice> const& device, PipelineCache& cache,
+                       JobSystem* jobs, SceneCapture const& capture, String& error)
+    {
+        CameraView view;
+        if (!scene.renderSettings.Empty())
+            scene.renderSettings.Apply(view, scene.gpu->textureStreaming);
+        view.BindCamera(capture.camera);
+        view.SetPipeline(Pipeline::Progressive);
+        view.SetDisplay(Display::Rendered);
+        view.sampleLimit = 0;
+        view.paused = false;
+        auto& still = view.stillImage.emplace();
+        still.offline = true;
+        still.camera = view.ResolveCamera(scene, still.pose);
+        view.Build(device, cache, jobs, scene, capture.size);
+        for (auto remaining = capture.samples; remaining;)
+        {
+            view.ubo.ptSamplesPerPixel = std::min(remaining, std::max(1u, view.ubo.ptSamplesPerPixel));
+            remaining -= view.ubo.ptSamplesPerPixel;
+            still.capture = remaining == 0;
+            view.Render(scene);
+        }
+        device->WaitIdle();
+        const bool written = WriteImage(still.pixels, capture.path.c_str(), capture.path.ends_with(".hdr"));
+        view.graph->ReleaseAfterGPUCompletion();
+        view.Destroy();
+        if (!written)
+            error = Format("Cannot write capture to {}.", capture.path);
+        return written;
+    }
 
     void Workspace::StartImageRender(int view)
     {

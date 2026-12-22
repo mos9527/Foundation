@@ -103,6 +103,7 @@ namespace Editor
         Tuple<uint32_t, uint32_t, uint32_t> DescriptorCounts(Scene& scene) const;
         bool NeedsMoreDescriptors(Scene& scene) const;
         bool Submit(Scene& scene);
+        void CheckUploads(GPUScene& gpu);
         void Discard(GPUScene& gpu);
     };
 } // namespace Editor

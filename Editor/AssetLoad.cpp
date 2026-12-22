@@ -475,6 +475,26 @@ namespace Editor
         return true;
     }
 
+    void AssetLoad::CheckUploads(GPUScene& gpu)
+    {
+        // The previous bounded batch has retired. Query the actual resource results before publishing.
+        while (ready < submitted)
+        {
+            size_t i = ready;
+            auto status = i < textures.size() ? gpu.Query(textures[i].handle)
+                : i < textures.size() + geometry.size()
+                ? gpu.Query(data.meshes[i - textures.size()].geometry)
+                : gpu.Query(lightmapGeometry[i - textures.size() - geometry.size()].handle);
+            if (status != Result::Ready)
+            {
+                error = Format("Loading {} from {} failed (GPUScene result {}).", ResourceName(i), path, int(status));
+                break;
+            }
+            ++ready;
+            LOG(Editor, LogInfo, "GPUScene ready for {} ({}/{})", ResourceName(i), ready, Total());
+        }
+    }
+
     void AssetLoad::Discard(GPUScene& gpu)
     {
         Vector<GeometryHandle> geometryHandles(GLOBAL_ALLOC);
@@ -691,24 +711,7 @@ namespace Editor
         if (!scene)
             CreateEmptyScene();
         auto& gpu = *scene->gpu;
-        // The previous bounded batch has retired. Query the actual resource results before publishing.
-        while (load.ready < load.submitted)
-        {
-            size_t i = load.ready;
-            auto status = i < load.textures.size()
-                ? gpu.Query(load.textures[i].handle)
-                : i < load.textures.size() + load.geometry.size()
-                    ? gpu.Query(load.data.meshes[i - load.textures.size()].geometry)
-                    : gpu.Query(load.lightmapGeometry[i - load.textures.size() - load.geometry.size()].handle);
-            if (status != Result::Ready)
-            {
-                load.error = Format("Loading {} from {} failed (GPUScene result {}).", load.ResourceName(i), load.path,
-                                    int(status));
-                break;
-            }
-            ++load.ready;
-            LOG(Editor, LogInfo, "GPUScene ready for {} ({}/{})", load.ResourceName(i), load.ready, load.Total());
-        }
+        load.CheckUploads(gpu);
         if (load.document != documentGeneration && load.kind != Kind::Open)
             load.cancelled = true;
         if (load.cancelled || !load.error.empty())

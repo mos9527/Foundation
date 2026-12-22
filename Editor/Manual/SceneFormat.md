@@ -1,6 +1,6 @@
 # Authoring Foundation scenes in JSON
 
-[Editor manual](Guide.md) · [Batch mode and scene cooking](BatchMode.md) · [Nodes and components](Nodes.md)
+[Editor manual](Guide.md) · [Scene jobs](SceneJobs.md) · [Batch mode and scene cooking](BatchMode.md) · [Nodes and components](Nodes.md)
 
 A `.fndoc` file is an editable scene. A script or coding agent can create one with a JSON writer, import its source assets with `Editor --batchmode` and check that the scene loads with `SceneCooker`. Neither command needs a viewport.
 

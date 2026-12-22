@@ -75,7 +75,7 @@ namespace Editor
     bool IsDocumentPath(char const* path);
     class ProjectLibrary;
     bool LoadProjectDocument(char const* path, SceneData& scene, String& error, SharedPtr<ProjectLibrary>& library,
-                             JobSystem* workers, std::atomic_bool const& cancel);
+                             JobSystem* workers, std::atomic_bool const& cancel, bool allowStaleLighting = false);
     bool CookDesktopScene(char const* path, DocumentImage const& image, String& error, ProjectLibrary* library = nullptr);
     bool LoadCookedScene(char const* path, SceneData& scene, String& error);
     bool IsCookedScenePath(char const* path);

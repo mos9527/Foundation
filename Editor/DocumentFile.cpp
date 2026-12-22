@@ -562,7 +562,7 @@ namespace Editor
         return WriteSceneFile(path, image, true, error, library);
     }
 
-    enum class ProjectAccess { None, Existing, Editor };
+    enum class ProjectAccess { None, Existing, Editor, Rebake };
 
     static bool ReadSceneFile(char const* path, SceneData& scene, bool cooked, String& error,
                               SharedPtr<ProjectLibrary>& library, JobSystem* workers, std::atomic_bool const& cancel,
@@ -958,7 +958,7 @@ namespace Editor
                     issue = Format("Probe volume '{}' is stale. Rebake after scene changes.", region.name);
                 if (!issue.empty())
                 {
-                    if (access != ProjectAccess::Editor)
+                    if (access != ProjectAccess::Editor && access != ProjectAccess::Rebake)
                     {
                         error = issue;
                         return false;
@@ -1005,7 +1005,7 @@ namespace Editor
                     issue = "Lightmap is stale. Rebake after scene changes.";
                 if (!issue.empty())
                 {
-                    if (access != ProjectAccess::Editor)
+                    if (access != ProjectAccess::Editor && access != ProjectAccess::Rebake)
                     {
                         error = issue;
                         return false;
@@ -1061,9 +1061,10 @@ namespace Editor
     }
 
     bool LoadProjectDocument(char const* path, SceneData& scene, String& error, SharedPtr<ProjectLibrary>& library,
-                             JobSystem* workers, std::atomic_bool const& cancel)
+                             JobSystem* workers, std::atomic_bool const& cancel, bool allowStaleLighting)
     {
-        bool ok = ReadSceneFile(path, scene, false, error, library, workers, cancel);
+        bool ok = ReadSceneFile(path, scene, false, error, library, workers, cancel,
+                                allowStaleLighting ? ProjectAccess::Rebake : ProjectAccess::Existing);
         if (!ok && error.empty()) error = "Invalid or truncated Foundation document.";
         return ok;
     }

@@ -23,6 +23,7 @@ Why is the controller on the board? Its `marble` field points to a different nod
 | Put an imported model in the scene, find a component or fix a missing reference | [Nodes, components and assets](Nodes.md) |
 | Write or modify a scene directly as a `.fndoc` file | [JSON scene format](SceneFormat.md) |
 | Import assets, generate a project with Python and check it without a viewport | [Batch import and scene cooking](BatchMode.md) |
+| Place Blender models, attach Lua, replay input, render a still or bake lighting from a terminal | [Scene jobs and Sun Run](SceneJobs.md) |
 | Write a script that responds when the marble starts moving | [Your first Lua behaviour](Behaviours.md) |
 | Share a power circuit across behaviours and dispatch a freight cart | [Night Shift](Examples/NightShift/README.md) |
 | Walk through a dynamic GI scene, operate a skylight and draw a HUD | [Lightwell](Examples/Lightwell/README.md) |

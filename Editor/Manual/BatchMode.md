@@ -1,6 +1,6 @@
 # Batch import and scene cooking
 
-[Editor manual](Guide.md) · [JSON scene format](SceneFormat.md) · [Lua behaviours](Behaviours.md)
+[Editor manual](Guide.md) · [Scene jobs](SceneJobs.md) · [JSON scene format](SceneFormat.md) · [Lua behaviours](Behaviours.md)
 
 Use two commands when producing a scene without the interactive Editor. **Batch mode imports the project's assets. SceneCooker loads the document and writes a desktop scene.** A successful import alone can leave a broken hierarchy undetected.
 
@@ -25,7 +25,7 @@ Expect two source assets, `Diamond.gltf` and `Watch.lua`. A successful scene coo
 | `SceneCooker input.fndoc output.fscn` | Saved scene records, references and required source assets | A desktop FSCN file, including attached project behaviour sources and assigned WAV clips | The scene loaded and passed the cooker's structural and binding checks |
 | Editor Play | The editable scene and runtime scripts | A temporary session | Callbacks, simulation and animation can be exercised at runtime |
 
-Neither command presses Play, executes gameplay callbacks or renders a screenshot.
+Use [`Editor --job`](SceneJobs.md) to place imported models, attach behaviours, exercise callbacks, capture a camera or bake lighting before cooking.
 
 For [project modules](Lua.md#project-modules-and-behaviour-queries), the cooker embeds the entire
 `Modules/` directory of indexed Lua sources once per scene. This includes modules selected dynamically

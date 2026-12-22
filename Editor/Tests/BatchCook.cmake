@@ -31,6 +31,74 @@ endif()
 if(NOT EXISTS "${project}/Art/Impact.wav.meta")
     message(FATAL_ERROR "Missing WAV asset sidecar")
 endif()
+
+# No video driver or GPU is needed to author, fit and simulate the project.
+function(job expected json)
+    file(WRITE "${project}/job.json" "${json}")
+    execute_process(COMMAND "${EDITOR}" --job Test.fndoc job.json WORKING_DIRECTORY "${project}"
+        RESULT_VARIABLE code OUTPUT_VARIABLE output ERROR_VARIABLE errors TIMEOUT 60)
+    if(NOT "${code}" STREQUAL "${expected}")
+        message(FATAL_ERROR "Scene job returned ${code}, expected ${expected}\n${output}\n${errors}")
+    endif()
+    string(JSON ok GET "${output}" ok)
+    if((ok AND expected) OR (NOT ok AND NOT expected))
+        message(FATAL_ERROR "Unexpected scene job report: ${output}")
+    endif()
+    set(report "${output}" PARENT_SCOPE)
+endfunction()
+file(WRITE "${project}/Art/Controller.lua" [=[
+local game = require("foundation")
+return {
+    fields = { speed = 5, target = {type="Node"} },
+    start = function(self) game.bind_action("go", {"G"}, "Go") end,
+    fixed_update = function(self, dt)
+        if game.down("go") then game.set_local_pose(self.target, self.speed, 0, 0) end
+    end
+}
+]=])
+job(0 [=[{
+    "place":[{"asset":"Triangle.gltf","at":[0,0,0],"name":"Marker"}],
+    "attach":[{"node":"Marker","script":"Controller.lua","fields":{"target":"Marker","speed":7}}],
+    "fitProbes":{"spacing":0.5},"play":[{"ticks":2,"input":{"go":1},"watch":["Marker"]}],"save":true
+}]=])
+string(JSON x GET "${report}" play 0 nodes 0 position 0)
+string(JSON probes GET "${report}" probes 0 base)
+if(NOT x EQUAL 7 OR probes LESS 8)
+    message(FATAL_ERROR "Unexpected Play or probe state: ${report}")
+endif()
+file(SHA256 "${project}/Test.fndoc" saved)
+job(0 [=[{"attach":[{"node":"Marker","script":"Controller.lua"}],
+          "play":[{"ticks":0,"watch":["Marker"]},{"ticks":1,"input":{"go":1},"watch":["Marker"]}]}]=])
+string(JSON start GET "${report}" play 0 nodes 0 position 0)
+string(JSON x GET "${report}" play 1 nodes 0 position 0)
+string(JSON components LENGTH "${report}" components)
+if(start EQUAL 7 OR NOT x EQUAL 7 OR NOT components EQUAL 1)
+    message(FATAL_ERROR "Play pose leaked into Edit or refreshed binding changed: ${report}")
+endif()
+file(COPY_FILE "${CMAKE_CURRENT_LIST_DIR}/../Manual/Examples/FoxStage/Assets/Fox.glb" "${project}/Art/Fox.glb")
+job(0 [=[{"place":[{"asset":"Fox.glb","at":[1,0,1]}],"fitProbes":{"spacing":2}}]=])
+string(JSON count GET "${report}" instances)
+if(count LESS 2)
+    message(FATAL_ERROR "Expected skinned geometry alongside the original marker")
+endif()
+job(1 [=[{"save":true,"play":[{"ticks":1,"input":{"typo":1}}]}]=])
+job(1 [=[{"save":true,"attach":[{"node":"Marker","script":"Controller.lua","fields":{"bad":1}}]}]=])
+job(1 [=[{"save":true,"fitProbes":{"spacing":0}}]=])
+job(1 [=[{"save":true,"bake":["unknown"]}]=])
+job(1 [=[{"save":true,"place":[{"asset":"Triangle.gltf","at":[0,0,0],"name":"Marker"}],
+          "play":[{"ticks":1,"watch":["Marker"]}]}]=])
+file(WRITE "${project}/Art/Controller.lua" [=[
+return {fields={speed=5, target={type="Node"}}, update=function() error("callback failed") end}
+]=])
+job(1 [=[{"save":true,"play":[{"ticks":1}]}]=])
+string(JSON reason GET "${report}" error)
+if(NOT reason MATCHES "callback failed")
+    message(FATAL_ERROR "Missing Lua runtime diagnostic: ${reason}")
+endif()
+file(SHA256 "${project}/Test.fndoc" after)
+if(NOT saved STREQUAL after)
+    message(FATAL_ERROR "Read-only or failed job changed the authored scene")
+endif()
 file(WRITE "${project}/Art/Impact.wav" "bad WAV")
 run(1 Test.fndoc)
 file(COPY_FILE "${CMAKE_CURRENT_LIST_DIR}/../Manual/Examples/Marble/Assets/Audio/Impact.wav" "${project}/Art/Impact.wav")

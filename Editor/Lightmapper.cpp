@@ -7,6 +7,7 @@
 #include <bc7decomp.h>
 #include "Style.hpp"
 #include "Workspace.hpp"
+#include "SceneJob.hpp"
 
 namespace Editor
 {
@@ -143,23 +144,26 @@ namespace Editor
             !scene->instanceNodes.empty() && device->GetCapabilities().raytracingInline;
     }
 
-    void Workspace::RequestLightmap()
+    static LightmapBakeSettings ConfigureBake(SceneLightmap const& authored, FLightmap& map)
     {
-        if (!CanBakeLightmap() || !CheckBakeMipBudget("Lightmap bake"))
-            return;
-        auto const& authored = scene->lightmap;
-        lightmapJob = ConstructShared<LightmapJob>(GLOBAL_ALLOC);
-        auto& map = lightmapJob->work->result.map;
         map.size = authored.size;
         map.samples = authored.samples;
         map.bounces = authored.bounces;
-        lightmapJob->settings = authored.settings;
-        auto& settings = lightmapJob->settings;
+        auto settings = authored.settings;
         if (!authored.adaptiveTraining)
             settings.targetCacheRSE = 0;
         if (!authored.adaptiveGather)
             settings.targetGatherRSE = 0;
         settings.minSamples = std::min(settings.minSamples, map.samples);
+        return settings;
+    }
+
+    void Workspace::RequestLightmap()
+    {
+        if (!CanBakeLightmap() || !CheckBakeMipBudget("Lightmap bake"))
+            return;
+        lightmapJob = ConstructShared<LightmapJob>(GLOBAL_ALLOC);
+        lightmapJob->settings = ConfigureBake(scene->lightmap, lightmapJob->work->result.map);
         completedTask = nullptr;
         completedPaths = 0;
         jobTimer.Start();
@@ -581,7 +585,7 @@ namespace Editor
 
     namespace
     {
-        void Prepare(LightmapWork& work, JobSystem* workers)
+        void Prepare(LightmapWork& work, JobSystem* workers, bool preview = true)
         {
             work.stage = "Cooking lightmap geometry";
             work.uploads.resize(work.originals.size());
@@ -591,12 +595,15 @@ namespace Editor
                     sources[i] = work.originals[i].get();
             auto pack = [&](size_t i, Asset::Mesh&& mesh)
             {
-                auto packed = Asset::PackMesh(mesh);
-                auto& upload = work.uploads[i];
-                upload = ConstructUnique<CookedGeometry>(GLOBAL_ALLOC);
-                upload->mesh = std::move(packed.first);
-                // The upload queue can outlive cancellation of the worker or its owning job.
-                upload->backing = AssetBytes::FromOwned(std::move(packed.second));
+                if (preview)
+                {
+                    auto packed = Asset::PackMesh(mesh);
+                    auto& upload = work.uploads[i];
+                    upload = ConstructUnique<CookedGeometry>(GLOBAL_ALLOC);
+                    upload->mesh = std::move(packed.first);
+                    // The upload queue can outlive cancellation of the worker or its owning job.
+                    upload->backing = AssetBytes::FromOwned(std::move(packed.second));
+                }
                 work.result.meshes[i] = ConstructShared<Asset::Mesh>(GLOBAL_ALLOC, std::move(mesh));
             };
             if (!Asset::CookLightmapBatch(sources, workers, work.error, &work.cancelled, pack))
@@ -769,6 +776,35 @@ namespace Editor
             return atlas;
         }
     } // namespace
+
+    bool BakeOfflineLightmap(Scene& scene, RHIApplicationHandle<RHIDevice> device, PipelineCache& cache,
+                             JobSystem* jobs, String& error)
+    {
+        LightmapWork work;
+        auto& map = work.result.map;
+        auto settings = ConfigureBake(scene.lightmap, map);
+        if (!Snapshot(scene, work, error))
+            return false;
+        Prepare(work, jobs, false);
+        if (!work.error.empty())
+        {
+            error = std::move(work.error);
+            return false;
+        }
+        auto receivers = scene.CreateBakeScene(false);
+        if (!receivers || receivers->GetInstanceCount() != work.source.instances.size())
+        {
+            error = "Could not prepare lightmap receivers.";
+            return false;
+        }
+        if (!BakeLightmap(device, cache, jobs, *receivers, work.surfaces, map, error, settings))
+            return false;
+        Asset::PadLightmap(map, work.surfaces, work.result.charts);
+        scene.lightmap.enabled = true;
+        scene.lightmap.sceneHash = scene.LightmapSourceHash(map);
+        scene.lightmap.field = ConstructShared<FLightmap>(GLOBAL_ALLOC, std::move(map));
+        return true;
+    }
 
     void PrepareLoadedLightmap(AssetLoad& load, JobSystem* workers)
     {

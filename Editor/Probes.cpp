@@ -4,6 +4,7 @@
 #include <Fonts/PlexSansIcon.h>
 #include <stb_image_write.h>
 #include "Workspace.hpp"
+#include "SceneJob.hpp"
 
 namespace Editor
 {
@@ -93,18 +94,45 @@ namespace Editor
             presets[selected].Apply(region);
             return true;
         }
-
-        FProbeGrid FitGrid(Scene const& scene, FProbeGrid grid)
-        {
-            if (!grid.ValidAxes())
-                return grid;
-            auto box = VisibleMeshBounds(scene, mat4(inverse(grid.axes)));
-            if (!box.IsValid())
-                return {float3(-1), float3(1), grid.counts, grid.axes};
-            float3 margin = std::max(.01f, length(box.max - box.min) * .01f) / grid.FaceDistances();
-            return {box.min - margin, box.max + margin, grid.counts, grid.axes};
-        }
     } // namespace
+
+    FProbeGrid FitProbeBounds(SceneData const& scene, FProbeGrid grid)
+    {
+        if (!grid.ValidAxes())
+            return grid;
+        auto box = VisibleMeshBounds(scene, mat4(inverse(grid.axes)));
+        if (!box.IsValid())
+            return {float3(-1), float3(1), grid.counts, grid.axes};
+        float3 margin = std::max(.01f, length(box.max - box.min) * .01f) / grid.FaceDistances();
+        return {box.min - margin, box.max + margin, grid.counts, grid.axes};
+    }
+
+    ProbeBakeSettings ProbeSettings(ProbeRegion const& region, FProbeGrid grid)
+    {
+        return {.grid = grid,
+                .samples = region.samples,
+                .targetGatherRSE = region.adaptiveGather ? region.targetGatherRSE : 0.f,
+                .maxGatherSamples = region.maxGatherSamples,
+                .guide = region.guide,
+                .trainingSamples = region.trainingSamples,
+                .adaptiveTraining = region.adaptiveTraining,
+                .stopAtCacheRSE = region.stopAtCacheRSE,
+                .requiredConvergence = region.perProbeRSE ? region.requiredConvergence : 0u,
+                .initialTrainingSamples = region.initialTrainingSamples,
+                .maxCellSamples = region.maxCellSamples,
+                .targetCacheRSE = region.targetCacheRSE,
+                .absoluteTrainingTolerance = region.absoluteTrainingTolerance,
+                .bounces = region.bounces,
+                .visibility = region.visibility,
+                .adaptive = region.Depth() > 0,
+                .adaptiveSampling = region.adaptiveSampling,
+                .precomputeRadianceTransfer = region.precomputeRadianceTransfer,
+                .surfaceCache = region.surfaceCache,
+                .lightSamplerMode = region.lightSamplerMode,
+                .subdivisionLevels = uint32_t(region.Depth()),
+                .maxProbes = region.maxProbes,
+                .sunHalfArc = region.sunHalfArc};
+    }
 
     ProbeRegion& Workspace::SelectedProbe()
     {
@@ -483,7 +511,7 @@ namespace Editor
     void Workspace::FitProbeGrid()
     {
         auto& region = SelectedProbe();
-        if (!scene->SetProbeWorldGrid(region, FitGrid(*scene, scene->ProbeWorldGrid(region))))
+        if (!scene->SetProbeWorldGrid(region, FitProbeBounds(*scene, scene->ProbeWorldGrid(region))))
             error = "Give the probe volume and its parents nonzero scale.";
     }
 
@@ -961,7 +989,7 @@ namespace Editor
         ImGui::TextWrapped("Bakes visible rigid meshes, lights and sky. Glass uses approximate coverage. "
                            "Specular and volume bounces are omitted.");
         if (ImGui::Button("Fit scene"))
-            grid = FitGrid(*scene, grid);
+            grid = FitProbeBounds(*scene, grid);
         ImGui::SameLine();
         ImGui::BeginDisabled(selection.rows.empty() || !grid.ValidAxes());
         if (ImGui::Button("Fit selection"))
@@ -1339,31 +1367,9 @@ namespace Editor
             requestProbeBake = false;
             if (!PrepareProbeScene())
                 return;
-            ProbeBakeSettings settings{.grid = bakingGrid,
-                                       .samples = region.samples,
-                                       .targetGatherRSE = region.adaptiveGather ? region.targetGatherRSE : 0.f,
-                                       .maxGatherSamples = region.maxGatherSamples,
-                                       .guide = region.guide,
-                                       .trainingSamples = region.trainingSamples,
-                                       .adaptiveTraining = region.adaptiveTraining,
-                                       .stopAtCacheRSE = region.stopAtCacheRSE,
-                                       .requiredConvergence = region.perProbeRSE ? region.requiredConvergence : 0u,
-                                       .initialTrainingSamples = region.initialTrainingSamples,
-                                       .maxCellSamples = region.maxCellSamples,
-                                       .targetCacheRSE = region.targetCacheRSE,
-                                       .absoluteTrainingTolerance = region.absoluteTrainingTolerance,
-                                       .bounces = region.bounces,
-                                       .visibility = region.visibility,
-                                       .adaptive = region.Depth() > 0,
-                                       .adaptiveSampling = region.adaptiveSampling,
-                                       .precomputeRadianceTransfer = region.precomputeRadianceTransfer,
-                                       .surfaceCache = region.surfaceCache,
-                                       .lightSamplerMode = region.lightSamplerMode,
-                                       .subdivisionLevels = uint32_t(region.Depth()),
-                                       .maxProbes = region.maxProbes,
-                                       .collectDebug = true,
-                                       .retainSurfaces = retainProbeSurfaces,
-                                       .sunHalfArc = region.sunHalfArc};
+            auto settings = ProbeSettings(region, bakingGrid);
+            settings.collectDebug = true;
+            settings.retainSurfaces = retainProbeSurfaces;
             if (!probeBake.Begin(device, *pipelineCache, jobs.get(), *probeBakeScene, settings, error))
                 return CancelProbeBake();
         }

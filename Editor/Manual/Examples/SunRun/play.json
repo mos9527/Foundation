@@ -1,0 +1,10 @@
+{
+  "play": [
+    {"ticks": 150, "input": {"interact": 1}, "watch": ["Sliding roof", "Hall"]},
+    {"ticks": 44, "input": {"walk": -1}, "watch": ["Eye"]},
+    {"ticks": 66, "input": {"walk": -1, "strafe": -0.67}, "watch": ["Eye"]},
+    {"ticks": 30, "input": {"walk": -1}, "watch": ["Eye"]},
+    {"ticks": 59, "input": {"walk": -1, "strafe": -0.8}, "watch": ["Eye"]},
+    {"ticks": 5, "input": {"reset": 1}, "watch": ["Eye", "Hall"]}
+  ]
+}
