@@ -4,6 +4,7 @@ import IGPUScene;
 uniform UBO globalParams;
 
 ByteAddressBuffer instances;
+ByteAddressBuffer materials;
 ByteAddressBuffer primitive;
 ByteAddressBuffer dynamicPrimitives;
 StructuredBuffer<uint> inMeshletCounter;
@@ -15,8 +16,14 @@ struct MSGroup {
     uint vertexCount, triangleCount;
     float4 lightmapST;
     uint meshletID, instanceID;
+    GSCullMode cullMode;
 }
+struct PrimitiveOutput {
+    bool culled : SV_CullPrimitive;
+};
 groupshared MSGroup group;
+groupshared float3 clipXYW[kImplicitMeshletIndices];
+
 // Each WG of mesh shader processes one meshlet
 // Each thread in the WG processes zero, or more vertices/triangles
 [outputtopology("triangle")]
@@ -25,6 +32,7 @@ void main(
     uint2 gid: SV_GroupID,
     in uint tid: SV_GroupIndex,
     OutputVertices<V2F, kImplicitMeshletIndices> verts,
+    OutputPrimitives<PrimitiveOutput, 96> primitives,
     OutputIndices<uint3, 96> triangles
 ) {
     uint drawID = dot(gid, uint2(kMeshIndirectPerDrawMeshlets, 1));
@@ -33,6 +41,11 @@ void main(
         uint2 indices = inMeshletIndices[drawID];
         group.instanceID = indices.y;
         group.instance = GSLoad<GSInstance>(instances, indices.y);
+        group.cullMode = GSCullMode::None;
+        if (globalParams.rasterFaceCulling != 0) {
+            uint material = globalParams.materials.offset + group.instance.materialIndex;
+            group.cullMode = GSLoad<GSMaterial>(materials, material).cullMode;
+        }
         GSLightmapBinding binding = RasterMeshBinding(globalParams, group.instance, indices.y);
         group.lightmapST = binding.scaleOffset;
         bool dynamic = GSInstanceIsDynamic(group.instance);
@@ -88,14 +101,26 @@ void main(
         v2f.materialIndex = group.instance.materialIndex;
         v2f.coverageOffset = CoverageVertexOffset(ind);
         v2f.instanceID = group.instanceID;
+        if (group.cullMode != GSCullMode::None)
+            clipXYW[i] = v2f.pos.xyw;
         verts[i] = v2f;
     }
+    GroupMemoryBarrierWithGroupSync();
     for (uint i = tid; i < group.triangleCount; i += kMeshWorkGroupSize) {
         uint3 corners = i * 3 + uint3(0, 1, 2);
         if (!dynamic) {
             MIndex tri = GSLoadPrimitive<MIndex>(primitive, group.triangleBase + i * sizeof(MIndex));
             corners = uint3(tri.v0, tri.v1, tri.v2);
         }
+        bool culled = false;
+        if (group.cullMode != GSCullMode::None) {
+            // CCW with a flipped Vulkan viewport. The homogeneous determinant avoids
+            // dividing by w, including for triangles crossing the eye plane.
+            float area = dot(clipXYW[corners.x], cross(clipXYW[corners.y], clipXYW[corners.z]));
+            bool front = area > 0.0f;
+            culled = group.cullMode == GSCullMode::Front ? front : !front;
+        }
+        primitives[i].culled = culled;
         triangles[i] = corners;
     }
 }

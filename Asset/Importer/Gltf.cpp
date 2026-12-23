@@ -466,6 +466,7 @@ namespace Asset
             auto const& src = d.materials[i];
             auto label = Label(src.name, "Material", i);
             auto m = materials.front();
+            m.cullMode = src.double_sided ? GSCullMode::None : GSCullMode::Back;
             auto& p = src.pbr_metallic_roughness;
             m.baseColorFactor = glm::make_vec4(p.base_color_factor);
             m.roughnessFactor = p.roughness_factor;

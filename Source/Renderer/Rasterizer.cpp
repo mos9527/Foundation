@@ -193,6 +193,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
             view.rasterCoverageFrame = temporalCoverage ? view.frameNumber : 0u;
             view.rasterPackedHDR = packedHDR;
             view.rasterTransparency = forward ? uint32_t(cfg.transparency) : 0u;
+            view.rasterFaceCulling = (cfg.cullFlags & CullFlagsBits::Backface) ? 1u : 0u;
             gpu.scene->PrepareViewMotionHistory(view, lastSample);
             cmd->UpdateBuffer(ubo, 0, AsBytes(AsSpan(view)));
             for (auto buffer : cullInitBuffers)
@@ -305,7 +306,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
     auto GBufferRT1 = renderer->CreateResource(
         "GBuffer 1",
         RHITextureDesc{.usage = RHITextureUsageBits::RenderTarget | RHITextureUsageBits::StorageImage |
-                           RHITextureUsageBits::SampledImage,
+                           RHITextureUsageBits::TransferSource | RHITextureUsageBits::SampledImage,
                        .extent = {w, h, 1},
                        .format = kGBufferNormalFormat});
     auto GBufferRT2 = renderer->CreateResource("GBuffer 2",
@@ -350,16 +351,6 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
     }
     /* Main Pass */
     {
-        auto SetRasterFlagsCommon = [=](PassHandle self, Renderer* r)
-        {
-            RHIPipelineState::PipelineStateDesc::Rasterizer rastDesc{};
-            RHIPipelineState::PipelineStateDesc::DepthStencil dsDesc{};
-            if (cfg.cullFlags & CullFlagsBits::Backface)
-                rastDesc.cullMode = RHIPipelineState::PipelineStateDesc::Rasterizer::CullBack;
-            else
-                rastDesc.cullMode = RHIPipelineState::PipelineStateDesc::Rasterizer::CullNone;
-            r->PassSetRasterizerFlags(self, rastDesc, dsDesc);
-        };
         auto AddMeshletStage = [=](bool early)
         {
             const auto draw = early ? earlyDraw : lateDraw;
@@ -447,7 +438,9 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                     r->BindBufferIndirectRead(self, draw.dispatch);
                     r->BindTextureSampler(self, TexSampler, "textureSampler");
                     r->BindDescriptorSetRead(self, "gTextures2D", gpu.textures2D->GetDescriptorSetLayout());
-                    SetRasterFlagsCommon(self, r);
+                    // EMSBasic applies the material's cull mode per triangle in the shared draw.
+                    r->PassSetRasterizerFlags(
+                        self, {.cullMode = RHIPipelineState::PipelineStateDesc::Rasterizer::CullNone}, {});
                 },
                 [=](PassHandle self, Renderer* r, RHICommandList* cmd)
                 {

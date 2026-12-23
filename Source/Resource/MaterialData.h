@@ -28,6 +28,14 @@ FND_GPU_PUBLIC struct GSUVTransform
 #endif
 };
 
+// Raster G-buffer triangle culling. Zero preserves the default for existing materials.
+FND_GPU_PUBLIC enum class GSCullMode : uint32_t
+{
+    Back = 0,
+    None = 1,
+    Front = 2
+};
+
 FND_GPU_PUBLIC struct GSMaterial
 {
     FND_GPU_PUBLIC uint32_t baseColorTexture FND_GPU_DEFAULT(UINT32_MAX);
@@ -77,6 +85,7 @@ FND_GPU_PUBLIC struct GSMaterial
     FND_GPU_PUBLIC GSUVTransform sheenRoughnessUV;
     FND_GPU_PUBLIC GSUVTransform clearcoatUV;
     FND_GPU_PUBLIC GSUVTransform clearcoatRoughnessUV;
+    FND_GPU_PUBLIC GSCullMode cullMode FND_GPU_DEFAULT(GSCullMode::Back);
 };
 
 FND_GPU_PUBLIC struct GSLight
@@ -95,6 +104,6 @@ FND_GPU_PUBLIC struct GSLight
 #ifdef __cplusplus
 #pragma pack(pop)
 static_assert(sizeof(GSUVTransform) == 20);
-static_assert(sizeof(GSMaterial) == 432);
+static_assert(sizeof(GSMaterial) == 436);
 static_assert(sizeof(GSLight) == 84);
 #endif

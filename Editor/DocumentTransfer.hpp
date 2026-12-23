@@ -217,6 +217,13 @@ namespace Editor::DocumentIO
                 uv("sheenRoughnessUV", m.sheenRoughnessUV);
                 uv("clearcoatUV", m.clearcoatUV);
                 uv("clearcoatRoughnessUV", m.clearcoatRoughnessUV);
+                if constexpr (A::loading)
+                    m.cullMode = GSCullMode::Back;
+                // Older cooked material rows end after the texture transforms.
+                if constexpr (std::is_same_v<A, Reader>)
+                    if (a.bytes.empty())
+                        break;
+                OptionalGroup(a, "cullMode", m.cullMode != GSCullMode::Back, [&] { a(m.cullMode); });
                 break;
             }
         case Section::Textures:

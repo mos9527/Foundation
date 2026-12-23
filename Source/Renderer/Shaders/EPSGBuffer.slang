@@ -20,7 +20,7 @@ struct Fragment
 Fragment drawMeshlet(V2F input)
 {
     Fragment output;
-    uint32_t hashed = hash(input.meshlet);
+    uint32_t hashed = hash(input.meshlet == ~0u ? 0u : input.meshlet);
     output.RT0 = float4(unpackUnorm4x8(hashed).xyz, 1.0);
     output.RT1 = float4(0);
     output.RT2 = float3(0);
@@ -92,7 +92,7 @@ float3 SampleLightmap(float2 uv, float3 n)
     return max(0, lerp(a, b, f.y));
 }
 
-Fragment drawGBuffer(V2F input, float2 fragCoord){
+Fragment drawGBuffer(V2F input, float2 fragCoord, bool frontFace){
     Fragment output;
     uint channel = MaterialFeedbackChannel(globalParams, uint2(fragCoord), true);
     int materialFlags = globalParams.dbgMaterialFlags;
@@ -132,6 +132,9 @@ Fragment drawGBuffer(V2F input, float2 fragCoord){
         emissive *= SampleMaterialTexture(material.emissiveTexture, material.emissiveUV, input.uv, channel);
     // -- GBuffer Packing
     float3 normal = normalize(input.tangent * normalTBN.x + input.bitangent * normalTBN.y + input.normal * normalTBN.z);
+    // Orient explicit two-sided materials after normal mapping, including baked lighting.
+    if (!frontFace && input.meshlet != ~0u && material.cullMode == GSCullMode::None)
+        normal = -normal;
     float2 normalOct = packUnitOctahedralSnorm(normal) * 0.5f + 0.5f;
     output.RT0 = float4(baseColor.xyz, pbrMetalRough.y); // BaseColor, Roughness
     // Use the spare two alpha bits for a moderate reactive mask at fractional coverage.
@@ -153,14 +156,14 @@ Fragment drawGBuffer(V2F input, float2 fragCoord){
 
 import glsl; // https://github.com/shader-slang/slang/issues/4120
 [shader("fragment")]
-Fragment main(V2F input, float2 fragCoord : SV_Position /* pixel space */)
+Fragment main(V2F input, float2 fragCoord : SV_Position, bool frontFace : SV_IsFrontFace)
 {
     Fragment output;
     if ((flags & uint32_t(ViewFlagsBits.Meshlet)) != 0)
         output = drawMeshlet(input);
     else
     {
-        output = drawGBuffer(input, fragCoord);
+        output = drawGBuffer(input, fragCoord, frontFace);
         if ((flags & uint32_t(ViewFlagsBits.TextureLOD)) != 0)
             output = drawTextureLOD(input);
     }

@@ -766,6 +766,8 @@ namespace Editor
                     v.rebuild |= Flag("Frustum culling", cfg.cullFlags, CullFlagsBits::Frustum);
                     v.rebuild |= Flag("Occlusion culling", cfg.cullFlags, CullFlagsBits::Occlusion);
                     v.rebuild |= Flag("Backface culling", cfg.cullFlags, CullFlagsBits::Backface);
+                    ImGui::SetItemTooltip("Use each material's Face culling mode for G-buffer triangles. "
+                                          "Turn off to show both sides of all triangles.");
                 }
                 if (sections.Show("Raster lighting", "force hard shadows reflections indirect lighting quality presets "
                                                      "probes render scale resolution GI screen traces upsampling bilateral bilinear"))
@@ -1331,6 +1333,14 @@ namespace Editor
                 m.shaderBlockID = uint32_t(shader);
                 w.Edited("Edit Material", Fields(Section::Materials));
             }
+            int cull = int(m.cullMode);
+            UI::Property("Face culling");
+            if (ImGui::Combo("##cull", &cull, "Back\0None (double-sided)\0Front\0"))
+            {
+                m.cullMode = GSCullMode(cull);
+                w.Edited("Edit Material", Fields(Section::Materials));
+            }
+            ImGui::SetItemTooltip("Applies to Rasterizer G-buffer triangles when Backface culling is enabled.");
             w.EditValue(ColorProperty("Base color", m.baseColorFactor), "Edit Material", Section::Materials);
             w.EditValue(HDRColorProperty("Emission", m.emissiveFactor), "Edit Material", Section::Materials);
             w.EditValue(FloatProperty("Normal scale", m.normalScale, -8, 8), "Edit Material", Section::Materials);
@@ -1443,8 +1453,9 @@ namespace Editor
                 (!sceneMaterials && std::find(slots.begin(), slots.end(), w.activeMaterial) == slots.end()))
                 w.activeMaterial = slots.empty() ? 0 : slots.front();
             if (sections.Show("Material", "surface base color metallic roughness emissive emission HDR exposure normal "
-                                          "shader transmission ior specular sheen clearcoat subsurface anisotropy hair "
-                                          "Chiang beta alpha cuticle tilt textures UV transform offset scale rotation"))
+                                          "shader face culling double-sided transmission ior specular sheen clearcoat "
+                                          "subsurface anisotropy hair Chiang beta alpha cuticle tilt textures UV "
+                                          "transform offset scale rotation"))
                 MaterialControls(w, {slots.data(), slots.size()}, sceneMaterials);
             bool hair = w.scene->materials[w.activeMaterial].shaderBlockID == 1;
             if (sections.Show("Material presets", hair ? "hair color swatches blond brown black auburn red gray white"

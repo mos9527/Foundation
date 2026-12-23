@@ -92,7 +92,7 @@ namespace Editor
                     return false;
             for (auto m : s.materials)
             {
-                bool valid = true;
+                bool valid = m.cullMode <= GSCullMode::Front;
                 RemapTextures(m,
                               [&](uint32_t id)
                               {

@@ -53,6 +53,82 @@ namespace ProbeExample
         Examples_ResetRenderer(ctx);
     }
 
+    static void CheckMaterialCulling(ExampleVulkanContext& ctx)
+    {
+        GPUScene gpu(ctx.device.Get(), ctx.jobs.get(), GLOBAL_ALLOC, {});
+        // Each meshlet contains a front-facing and a back-facing triangle.
+        FImportedMesh pair(GLOBAL_ALLOC);
+        for (float x : {-.16f, .16f})
+        {
+            float3 n(0, 0, x < 0 ? 1.f : -1.f);
+            for (float2 p : {float2(-.14f, -.16f), float2(.14f, -.16f), float2(0, .16f)})
+                pair.vertices.push_back({.position = {x + p.x, p.y, 0}, .normal = n,
+                                         .tangent = {1, 0, 0}, .bitangentSign = 1});
+        }
+        auto& indices = pair.lods.emplace_back(GLOBAL_ALLOC).indices;
+        indices = {0, 1, 2, 3, 5, 4};
+        Array<FQVertex, 6> packed;
+        for (size_t i = 0; i < packed.size(); ++i)
+            packed[i] = FQVertex::Pack(pair.vertices[i]);
+        GeometryHandle dynamic;
+        CHECK(gpu.Allocate(6, 6, dynamic) == GPUScene::Result::Ready);
+        gpu.BeginDynamicUpdate();
+        gpu.UpdateDynamicMeshCPU(dynamic, packed, indices);
+        gpu.EndDynamicUpdate();
+        auto rigid = Upload(gpu, std::move(pair));
+        gpu.Join();
+
+        auto t = gpu.BeginScene(6, 3, 1, false);
+        constexpr GSCullMode modes[] = {GSCullMode::Back, GSCullMode::None, GSCullMode::Front};
+        for (uint32_t i = 0; i < 3; ++i)
+        {
+            t.materials[i] = {.baseColorFactor = {1, 0, 0, 1}, .cullMode = modes[i]};
+            for (uint32_t j = 0; j < 2; ++j)
+                t.instances[i * 2 + j] = {.transform = {j ? .4f : -.4f, .5f - .5f * i, 0},
+                                          .materialIndex = i, .resourceIndex = j ? dynamic.index : rigid.index};
+        }
+        t.lights[0] = {.flags = kGSLightTypeEnvironment};
+        gpu.EndScene(t);
+        for (bool enabled : {true, false})
+        {
+            auto* r = ctx.renderer.get();
+            RendererConfig cfg{.viewFlags = ViewFlagsBits::BaseColor, .renderExtent = {64, 64}};
+            if (!enabled)
+                cfg.cullFlags = CullFlagsBits::Frustum;
+            RendererUBO ubo{};
+            FExampleOrbitCamera camera{.radius = 2, .rot = quat(0, 0, 0, 1)};
+            RendererOutputs out;
+            r->BeginSetup();
+            auto resources = CreateGPUSceneRendererResources(r, &gpu);
+            BuildGPUSceneUpdatePass(r, resources);
+            BuildRasterRenderGraph(r, &ubo, resources, cfg, out, {});
+            auto colors = Examples_ReadbackRGBA8(r, out.baseColorRoughness, cfg.renderExtent);
+            auto normals = Examples_ReadbackColor(r, out.normalMetallic, cfg.renderExtent, 4);
+            r->EndSetup();
+            gpu.UpdateUBO(ubo);
+            Examples_UpdateCameraUBO(ubo, r, camera, cfg);
+            Examples_NewFrame(r);
+            r->WaitForFrame();
+            auto* rgb = r->DerefResource(colors).Get<RHIBuffer*>()->Map<uint8_t>();
+            auto* oct = r->DerefResource(normals).Get<RHIBuffer*>()->Map<uint32_t>();
+            for (int center : {16, 47})
+            {
+                for (int x : {center - 6, center + 6})
+                {
+                    bool front = x < center;
+                    CHECK(rgb[4 * (13 * 64 + x)] == ((!enabled || front) ? 255 : 0));
+                    CHECK(rgb[4 * (32 * 64 + x)] == 255);
+                    CHECK(rgb[4 * (51 * 64 + x)] == ((!enabled || !front) ? 255 : 0));
+                    // Both sides of the double-sided row should shade toward +Z.
+                    uint32_t n = oct[32 * 64 + x];
+                    CHECK(std::abs(int(n & 1023) - 512) <= 2 && std::abs(int((n >> 10) & 1023) - 512) <= 2);
+                }
+            }
+            Examples_ResetRenderer(ctx);
+        }
+        std::fprintf(stderr, "Material face culling checks passed\n");
+    }
+
     static void CheckImplicitMeshlets(ExampleVulkanContext& ctx)
     {
         GPUScene gpu(ctx.device.Get(), ctx.jobs.get(), GLOBAL_ALLOC, {});
@@ -2376,6 +2452,7 @@ namespace ProbeExample
     void CheckProbes(ExampleVulkanContext& ctx)
     {
         CheckImplicitMeshlets(ctx);
+        CheckMaterialCulling(ctx);
         CheckAllocationUserData(ctx.device.Get());
         CheckFrameGraphLifetimes(ctx);
         CheckFrameGraphSynchronization(ctx);

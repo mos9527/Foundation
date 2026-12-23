@@ -463,7 +463,7 @@ int main(int argc, char** argv)
 {"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},
 {"bufferView":0,"byteOffset":12,"componentType":5126,"count":3,"type":"VEC2"}],
 "images":[{"uri":"color.png"}],"textures":[{"source":0}],
-"materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0,"texCoord":1,
+"materials":[{"doubleSided":true,"pbrMetallicRoughness":{"baseColorTexture":{"index":0,"texCoord":1,
 "extensions":{"KHR_texture_transform":{"texCoord":0,"offset":[0.25,-0.5],"scale":[-2,3],"rotation":1.25}}}},
 "emissiveTexture":{"index":0,"extensions":{"KHR_texture_transform":{"offset":[0.5,0]}}}}],
 "meshes":[{"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":1,"TEXCOORD_1":1},"material":0}]}],"nodes":[{"mesh":0}],
@@ -507,6 +507,8 @@ int main(int argc, char** argv)
     SceneData scene;
     CHECK_MSG(library->Model(entry, scene, nullptr, cancel, error), "{}", error);
     CHECK(scene.meshes.size() == 1 && scene.textures.size() == 1);
+    CHECK(scene.materials[0].cullMode == GSCullMode::Back);
+    CHECK(scene.materials[1].cullMode == GSCullMode::None);
     checkUVs(scene.materials[1]);
     CHECK(scene.meshes[0].source->vertices[1].uv == float2(1, 0));
     CHECK(scene.meshes[0].source->lightmapUV[1] == float2(1, 0));
@@ -545,6 +547,7 @@ int main(int argc, char** argv)
             CHECK(pixel.a == 255);
     }
     scene.materials[1].roughnessFactor = .37f;
+    scene.materials[1].cullMode = GSCullMode::Front;
     scene.components.push_back(
         {.owner = scene.nodes[0].documentID,
          .type = "test.material",
@@ -576,6 +579,8 @@ int main(int argc, char** argv)
     CHECK(recovered.textures[0].image->bytes[0] == 42 && recovered.textures[0].assetID == asset.id);
     CHECK(recovered.materials[1].roughnessFactor == .37f &&
           recovered.components[0].fields[0].target == recovered.meshes[0].documentID);
+    CHECK(recovered.materials[0].cullMode == GSCullMode::Back);
+    CHECK(recovered.materials[1].cullMode == GSCullMode::Front);
     checkUVs(recovered.materials[1]);
     CHECK(std::ranges::equal(library->Geometry(*recovered.meshes[0].source, {.rigid = true}), geometry));
     history.Reset(recovered);
@@ -656,6 +661,7 @@ int main(int argc, char** argv)
     CHECK(LoadCookedScene(cooked.c_str(), player, error) && player.meshes[0].assetID.empty() &&
           player.textures[0].image->GetFormat() == RHIResourceFormat::Bc7Srgb &&
           player.textures[0].image->GetNumMips() == 8);
+    CHECK(player.materials[1].cullMode == GSCullMode::Front);
     checkUVs(player.materials[1]);
     auto placed = ProjectLibrary::Text(root / "Placed.fscn");
     SceneData standalone;
