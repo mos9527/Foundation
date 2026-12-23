@@ -2,6 +2,16 @@
 #include <Core/JobSystem.hpp>
 #include <Math/Math.hpp>
 #include <cstdint>
+#include "PhysicsConstraints.hpp"
+
+namespace JPH
+{
+    class PhysicsSystem;
+    class BodyID;
+    class TwoBodyConstraint;
+    class TwoBodyConstraintSettings;
+    class Shape;
+} // namespace JPH
 
 namespace Foundation::Physics
 {
@@ -83,6 +93,18 @@ namespace Foundation::Physics
         quat rotation{0.0f, 0.0f, 0.0f, 1.0f};
     };
 
+    struct PhysicsBodyProperties
+    {
+        // Zero mass or all-zero local diagonal inertia requests automatic calculation from the shape.
+        float mass{};
+        float3 inertia{};
+        float friction{0.2f}, restitution{};
+        float linearDamping{0.05f}, angularDamping{0.05f};
+        float gravityFactor{1};
+        bool continuous{}; // Jolt linear cast CCD
+        bool allowSleeping{true};
+    };
+
     struct PhysicsBodyDesc
     {
         PhysicsShapeHandle shape{};
@@ -93,6 +115,7 @@ namespace Foundation::Physics
         float3 linearVelocity{0.0f, 0.0f, 0.0f};
         float3 angularVelocity{0.0f, 0.0f, 0.0f};
         bool sensor{};
+        PhysicsBodyProperties properties{};
     };
 
     struct PhysicsContact
@@ -145,6 +168,57 @@ namespace Foundation::Physics
         [[nodiscard]] PhysicsStatus GetLinearVelocity(PhysicsBodyHandle handle, float3& outVelocity) const;
         [[nodiscard]] PhysicsStatus AddForce(PhysicsBodyHandle handle, float3 const& force);
         [[nodiscard]] PhysicsStatus AddImpulse(PhysicsBodyHandle handle, float3 const& impulse);
+        [[nodiscard]] PhysicsStatus SetAngularVelocity(PhysicsBodyHandle handle, float3 const& velocity);
+        [[nodiscard]] PhysicsStatus GetAngularVelocity(PhysicsBodyHandle handle, float3& outVelocity) const;
+        [[nodiscard]] PhysicsStatus AddForce(PhysicsBodyHandle handle, float3 const& force, float3 const& worldPoint);
+        [[nodiscard]] PhysicsStatus AddImpulse(PhysicsBodyHandle handle, float3 const& impulse,
+                                               float3 const& worldPoint);
+        [[nodiscard]] PhysicsStatus AddTorque(PhysicsBodyHandle handle, float3 const& torque);
+        [[nodiscard]] PhysicsStatus AddAngularImpulse(PhysicsBodyHandle handle, float3 const& impulse);
+        [[nodiscard]] PhysicsStatus GetBodyProperties(PhysicsBodyHandle handle,
+                                                      PhysicsBodyProperties& outProperties) const;
+        [[nodiscard]] PhysicsStatus SetBodyProperties(PhysicsBodyHandle handle,
+                                                      PhysicsBodyProperties const& properties);
+        // Motion changes select the corresponding moving or non-moving collision layer.
+        [[nodiscard]] PhysicsStatus SetMotionType(PhysicsBodyHandle handle, PhysicsMotionType motion);
+        [[nodiscard]] PhysicsStatus GetMotionType(PhysicsBodyHandle handle, PhysicsMotionType& outMotion) const;
+        [[nodiscard]] PhysicsStatus MoveKinematic(PhysicsBodyHandle handle, PhysicsBodyPose const& target,
+                                                  float deltaSeconds);
+        [[nodiscard]] PhysicsStatus SetBodyActive(PhysicsBodyHandle handle, bool active);
+        [[nodiscard]] PhysicsStatus IsBodyActive(PhysicsBodyHandle handle, bool& outActive) const;
+
+        // An empty endpoint anchors to the world. Destroying a body removes its managed constraints.
+        [[nodiscard]] PhysicsStatus CreateConstraint(PhysicsBodyHandle first, PhysicsBodyHandle second,
+                                                     PhysicsConstraintDesc const& desc,
+                                                     PhysicsConstraintHandle& outHandle);
+        [[nodiscard]] PhysicsStatus DestroyConstraint(PhysicsConstraintHandle handle);
+        [[nodiscard]] bool IsConstraintValid(PhysicsConstraintHandle handle) const;
+        [[nodiscard]] uint32_t GetConstraintCount() const;
+        [[nodiscard]] PhysicsStatus SetConstraintEnabled(PhysicsConstraintHandle handle, bool enabled);
+        [[nodiscard]] PhysicsStatus IsConstraintEnabled(PhysicsConstraintHandle handle, bool& outEnabled) const;
+        // Hinge, slider and path. Path position is a segment fraction.
+        [[nodiscard]] PhysicsStatus SetConstraintMotor(PhysicsConstraintHandle handle, PhysicsMotor const& motor);
+
+        [[nodiscard]] PhysicsStatus SetSwingTwistMotors(PhysicsConstraintHandle handle,
+                                                        PhysicsSwingTwistMotors const& motors);
+        [[nodiscard]] PhysicsStatus SetSixDOFMotors(PhysicsConstraintHandle handle, PhysicsSixDOFMotors const& motors);
+
+        // Link Foundation_PhysicsNative and include the relevant Jolt headers for native access.
+        // Borrowed references. Use between steps. Leave managed lifetimes to this world.
+        // Use kPhysicsLayerMoving or kPhysicsLayerNonMoving for native bodies.
+        // Remove native-only objects before their endpoints and the world are destroyed.
+        [[nodiscard]] JPH::PhysicsSystem& Impl();
+        [[nodiscard]] JPH::PhysicsSystem const& Impl() const;
+        [[nodiscard]] JPH::BodyID GetBodyID(PhysicsBodyHandle handle) const;
+        [[nodiscard]] PhysicsBodyHandle GetBodyHandle(JPH::BodyID const& id) const;
+        [[nodiscard]] JPH::Shape const* GetShape(PhysicsShapeHandle handle) const;
+        [[nodiscard]] JPH::TwoBodyConstraint* GetConstraint(PhysicsConstraintHandle handle);
+        [[nodiscard]] JPH::TwoBodyConstraint const* GetConstraint(PhysicsConstraintHandle handle) const;
+        [[nodiscard]] PhysicsStatus CreateConstraint(PhysicsBodyHandle first, PhysicsBodyHandle second,
+                                                     JPH::TwoBodyConstraintSettings const& settings,
+                                                     PhysicsConstraintHandle& outHandle);
+
+        // Handle-based queries and events only include Foundation-managed bodies.
         [[nodiscard]] PhysicsStatus RayCast(PhysicsRayDesc const& ray, PhysicsRayHit& outHit) const;
 
         void EnableContactEvents();
@@ -156,8 +230,8 @@ namespace Foundation::Physics
         [[nodiscard]] uint32_t GetMaxBodies() const { return mDesc.maxBodies; }
 
     private:
-        struct Impl;
-        Impl* mImpl{};
+        struct State;
+        State* mImpl{};
         PhysicsWorldDesc mDesc{};
         uint32_t mBodyCount{0};
     };

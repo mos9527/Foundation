@@ -1,5 +1,9 @@
 #include "JoltPhysicsWorld.hpp"
 #include "JoltCommon.hpp"
+#include "JoltConversions.hpp"
+
+#include <Jolt/Physics/Body/BodyFilter.h>
+#include <Jolt/Physics/Constraints/TwoBodyConstraint.h>
 
 #include <Jolt/Core/Factory.h>
 #include <Jolt/Core/JobSystemSingleThreaded.h>
@@ -24,6 +28,7 @@ JPH_SUPPRESS_WARNINGS
 
 namespace Foundation::Physics
 {
+    using namespace Detail;
     namespace
     {
         namespace Layers
@@ -31,14 +36,14 @@ namespace Foundation::Physics
             static constexpr JPH::ObjectLayer NON_MOVING = 0;
             static constexpr JPH::ObjectLayer MOVING = 1;
             static constexpr JPH::ObjectLayer NUM_LAYERS = 2;
-        }
+        } // namespace Layers
 
         namespace BroadPhaseLayers
         {
             static constexpr JPH::BroadPhaseLayer NON_MOVING(0);
             static constexpr JPH::BroadPhaseLayer MOVING(1);
             static constexpr JPH::uint NUM_LAYERS(2);
-        }
+        } // namespace BroadPhaseLayers
 
         class ObjectLayerPairFilterImpl final : public JPH::ObjectLayerPairFilter
         {
@@ -119,27 +124,6 @@ namespace Foundation::Physics
             uint32_t mMask;
         };
 
-        JPH::Vec3 ToJolt(float3 const& v) { return JPH::Vec3(v.x, v.y, v.z); }
-        JPH::RVec3 ToJoltR(float3 const& v) { return JPH::RVec3(v.x, v.y, v.z); }
-        JPH::Quat ToJolt(quat const& q) { return JPH::Quat(q.x, q.y, q.z, q.w); }
-        float3 FromJolt(JPH::Vec3Arg v) { return float3(v.GetX(), v.GetY(), v.GetZ()); }
-        float3 FromJoltR(JPH::RVec3Arg v) { return float3(v.GetX(), v.GetY(), v.GetZ()); }
-        quat FromJolt(JPH::QuatArg q) { return quat(q.GetX(), q.GetY(), q.GetZ(), q.GetW()); }
-
-        JPH::EMotionType ToJolt(PhysicsMotionType motion)
-        {
-            switch (motion)
-            {
-            case PhysicsMotionType::Static:
-                return JPH::EMotionType::Static;
-            case PhysicsMotionType::Kinematic:
-                return JPH::EMotionType::Kinematic;
-            case PhysicsMotionType::Dynamic:
-                return JPH::EMotionType::Dynamic;
-            }
-            return JPH::EMotionType::Dynamic;
-        }
-
         JPH::EActivation ToJolt(PhysicsActivation activation)
         {
             return activation == PhysicsActivation::Activate ? JPH::EActivation::Activate
@@ -147,7 +131,7 @@ namespace Foundation::Physics
         }
     } // namespace
 
-    struct JoltPhysicsWorld::Impl
+    struct JoltPhysicsWorld::State
     {
         struct ShapeSlot
         {
@@ -165,13 +149,19 @@ namespace Foundation::Physics
             JPH::BodyID bodyId{};
         };
 
+        struct ConstraintSlot
+        {
+            uint32_t generation{1};
+            JPH::Ref<JPH::TwoBodyConstraint> constraint;
+        };
+
         Core::Allocator* allocator{GLOBAL_ALLOC};
         JPH::TempAllocatorImpl tempAllocator;
         Core::UniquePtr<JPH::JobSystem> jobSystem;
         BPLayerInterfaceImpl broadPhaseLayerInterface;
         ObjectVsBroadPhaseLayerFilterImpl objectVsBroadPhaseLayerFilter;
         ObjectLayerPairFilterImpl objectLayerPairFilter;
-        struct Contacts final : JPH::ContactListener
+        struct Contacts final : JPH::ContactListener, JPH::BodyFilter
         {
             struct Pair
             {
@@ -182,18 +172,27 @@ namespace Foundation::Physics
             std::mutex mutex;
             Core::Vector<PhysicsContact> pending;
 
-            explicit Contacts(Core::Allocator* alloc) : active(alloc), pending(alloc) {}
+            JoltPhysicsWorld const& world;
+            Contacts(Core::Allocator* alloc, JoltPhysicsWorld const& owner) :
+                active(alloc), pending(alloc), world(owner)
+            {
+            }
+
+            bool ShouldCollide(JPH::BodyID const& id) const override { return world.GetBodyHandle(id).IsValid(); }
 
             void OnContactAdded(JPH::Body const& a, JPH::Body const& b, JPH::ContactManifold const& m,
                                 JPH::ContactSettings&) override
             {
-                auto handle = [](uint64_t data) { return PhysicsBodyHandle{uint32_t(data), uint32_t(data >> 32)}; };
+                auto first = world.GetBodyHandle(a.GetID());
+                auto second = world.GetBodyHandle(b.GetID());
+                if (!first.IsValid() || !second.IsValid())
+                    return;
                 std::lock_guard lock(mutex);
                 auto& pair = active[{a.GetID().GetIndexAndSequenceNumber(), b.GetID().GetIndexAndSequenceNumber()}];
                 if (pair.count++ == 0)
                 {
-                    pair.event = {handle(a.GetUserData()),
-                                  handle(b.GetUserData()),
+                    pair.event = {first,
+                                  second,
                                   FromJoltR(m.GetWorldSpaceContactPointOn1(0)),
                                   FromJolt(m.mWorldSpaceNormal),
                                   a.IsSensor() || b.IsSensor(),
@@ -219,14 +218,14 @@ namespace Foundation::Physics
         Core::Vector<BodySlot> bodies;
         Core::Vector<uint32_t> freeShapes;
         Core::Vector<uint32_t> freeBodies;
+        Core::Vector<PhysicsBodyHandle> handlesByID;
+        Core::Vector<ConstraintSlot> constraints;
+        Core::Vector<uint32_t> freeConstraints;
 
-        Impl(Core::JobSystem* jobs, PhysicsWorldDesc const& desc) :
-            tempAllocator(desc.tempAllocatorBytes),
-            contacts(allocator),
-            shapes(allocator),
-            bodies(allocator),
-            freeShapes(allocator),
-            freeBodies(allocator)
+        State(JoltPhysicsWorld const& world, Core::JobSystem* jobs, PhysicsWorldDesc const& desc) :
+            tempAllocator(desc.tempAllocatorBytes), contacts(allocator, world), shapes(allocator), bodies(allocator),
+            freeShapes(allocator), freeBodies(allocator), handlesByID(allocator), constraints(allocator),
+            freeConstraints(allocator)
         {
             if (jobs)
                 jobSystem = Core::ConstructUniqueBase<JPH::JobSystem, FoundationJoltJobSystem>(
@@ -241,6 +240,7 @@ namespace Foundation::Physics
             bodies.reserve(desc.maxBodies);
             freeShapes.reserve(desc.maxBodies);
             freeBodies.reserve(desc.maxBodies);
+            handlesByID.resize(desc.maxBodies);
         }
 
         [[nodiscard]] ShapeSlot* ResolveShape(PhysicsShapeHandle handle)
@@ -255,7 +255,7 @@ namespace Foundation::Physics
 
         [[nodiscard]] ShapeSlot const* ResolveShape(PhysicsShapeHandle handle) const
         {
-            return const_cast<Impl*>(this)->ResolveShape(handle);
+            return const_cast<State*>(this)->ResolveShape(handle);
         }
 
         [[nodiscard]] BodySlot* ResolveBody(PhysicsBodyHandle handle)
@@ -270,12 +270,23 @@ namespace Foundation::Physics
 
         [[nodiscard]] BodySlot const* ResolveBody(PhysicsBodyHandle handle) const
         {
-            return const_cast<Impl*>(this)->ResolveBody(handle);
+            return const_cast<State*>(this)->ResolveBody(handle);
+        }
+
+        void RemoveConstraint(uint32_t index)
+        {
+            auto& slot = constraints[index];
+            physicsSystem.RemoveConstraint(slot.constraint);
+            physicsSystem.GetBodyInterface().ActivateConstraint(slot.constraint);
+            slot.constraint = nullptr;
+            ++slot.generation;
+            freeConstraints.push_back(index);
         }
 
         void DestroyBodySlot(BodySlot& slot)
         {
             JPH::BodyInterface& bodyInterface = physicsSystem.GetBodyInterface();
+            handlesByID[slot.bodyId.GetIndex()] = {};
             bodyInterface.RemoveBody(slot.bodyId);
             bodyInterface.DestroyBody(slot.bodyId);
             if (ShapeSlot* shape = ResolveShape(slot.shape))
@@ -311,7 +322,7 @@ namespace Foundation::Physics
             }
         };
         static Types types;
-        mImpl = new Impl(jobs, desc);
+        mImpl = new State(*this, jobs, desc);
     }
 
     JoltPhysicsWorld::~JoltPhysicsWorld()
@@ -319,7 +330,12 @@ namespace Foundation::Physics
         if (!mImpl)
             return;
 
-        for (Impl::BodySlot& slot : mImpl->bodies)
+        for (auto& slot : mImpl->constraints)
+            if (slot.constraint)
+                Impl().RemoveConstraint(slot.constraint);
+        mImpl->constraints.clear();
+
+        for (State::BodySlot& slot : mImpl->bodies)
         {
             if (slot.live)
                 mImpl->DestroyBodySlot(slot);
@@ -330,6 +346,114 @@ namespace Foundation::Physics
         delete mImpl;
     }
 
+    JPH::PhysicsSystem& JoltPhysicsWorld::Impl() { return mImpl->physicsSystem; }
+    JPH::PhysicsSystem const& JoltPhysicsWorld::Impl() const { return mImpl->physicsSystem; }
+
+    JPH::BodyID JoltPhysicsWorld::GetBodyID(PhysicsBodyHandle handle) const
+    {
+        auto* slot = mImpl->ResolveBody(handle);
+        return slot ? slot->bodyId : JPH::BodyID{};
+    }
+
+    PhysicsBodyHandle JoltPhysicsWorld::GetBodyHandle(JPH::BodyID const& id) const
+    {
+        if (id.IsInvalid() || id.GetIndex() >= mImpl->handlesByID.size())
+            return {};
+        auto handle = mImpl->handlesByID[id.GetIndex()];
+        return GetBodyID(handle) == id ? handle : PhysicsBodyHandle{};
+    }
+
+    JPH::Shape const* JoltPhysicsWorld::GetShape(PhysicsShapeHandle handle) const
+    {
+        auto* slot = mImpl->ResolveShape(handle);
+        return slot ? slot->shape.GetPtr() : nullptr;
+    }
+
+    PhysicsStatus JoltPhysicsWorld::CreateConstraint(PhysicsBodyHandle first, PhysicsBodyHandle second,
+                                                     JPH::TwoBodyConstraintSettings const& settings,
+                                                     PhysicsConstraintHandle& outHandle)
+    {
+        outHandle = {};
+        auto a = GetBodyID(first), b = GetBodyID(second);
+        if ((a.IsInvalid() && first != PhysicsBodyHandle{}) || (b.IsInvalid() && second != PhysicsBodyHandle{}))
+            return PhysicsStatus::InvalidHandle;
+        if (a == b)
+            return PhysicsStatus::InvalidArgument;
+
+        auto& bodies = Impl().GetBodyInterface();
+        JPH::Ref<JPH::TwoBodyConstraint> joint = bodies.CreateConstraint(&settings, a, b);
+        if (!joint)
+            return PhysicsStatus::JoltFailure;
+        uint32_t index;
+        if (mImpl->freeConstraints.empty())
+        {
+            index = static_cast<uint32_t>(mImpl->constraints.size());
+            mImpl->constraints.emplace_back();
+        }
+        else
+        {
+            index = mImpl->freeConstraints.back();
+            mImpl->freeConstraints.pop_back();
+        }
+        auto& slot = mImpl->constraints[index];
+        slot.constraint = joint;
+        Impl().AddConstraint(joint);
+        if (joint->GetEnabled())
+            bodies.ActivateConstraint(joint);
+        outHandle = {index, slot.generation};
+        return PhysicsStatus::Ok;
+    }
+
+    JPH::TwoBodyConstraint const* JoltPhysicsWorld::GetConstraint(PhysicsConstraintHandle handle) const
+    {
+        if (handle.index >= mImpl->constraints.size())
+            return nullptr;
+        auto const& slot = mImpl->constraints[handle.index];
+        return handle.generation == slot.generation ? slot.constraint.GetPtr() : nullptr;
+    }
+
+    JPH::TwoBodyConstraint* JoltPhysicsWorld::GetConstraint(PhysicsConstraintHandle handle)
+    {
+        return const_cast<JPH::TwoBodyConstraint*>(std::as_const(*this).GetConstraint(handle));
+    }
+
+    bool JoltPhysicsWorld::IsConstraintValid(PhysicsConstraintHandle handle) const
+    {
+        return GetConstraint(handle) != nullptr;
+    }
+
+    uint32_t JoltPhysicsWorld::GetConstraintCount() const
+    {
+        return uint32_t(mImpl->constraints.size() - mImpl->freeConstraints.size());
+    }
+
+    PhysicsStatus JoltPhysicsWorld::DestroyConstraint(PhysicsConstraintHandle handle)
+    {
+        if (!IsConstraintValid(handle))
+            return PhysicsStatus::InvalidHandle;
+        mImpl->RemoveConstraint(handle.index);
+        return PhysicsStatus::Ok;
+    }
+
+    PhysicsStatus JoltPhysicsWorld::SetConstraintEnabled(PhysicsConstraintHandle handle, bool enabled)
+    {
+        auto* c = GetConstraint(handle);
+        if (!c)
+            return PhysicsStatus::InvalidHandle;
+        c->SetEnabled(enabled);
+        Impl().GetBodyInterface().ActivateConstraint(c);
+        return PhysicsStatus::Ok;
+    }
+
+    PhysicsStatus JoltPhysicsWorld::IsConstraintEnabled(PhysicsConstraintHandle handle, bool& outEnabled) const
+    {
+        auto* c = GetConstraint(handle);
+        if (!c)
+            return PhysicsStatus::InvalidHandle;
+        outEnabled = c->GetEnabled();
+        return PhysicsStatus::Ok;
+    }
+
     PhysicsStatus JoltPhysicsWorld::CreateShape(PhysicsShapeDesc const& desc, PhysicsShapeHandle& outHandle)
     {
         outHandle = {};
@@ -337,32 +461,34 @@ namespace Foundation::Physics
         switch (desc.type)
         {
         case PhysicsShapeType::Box:
-        {
-            if (!(desc.halfExtent.x > 0.0f && desc.halfExtent.y > 0.0f && desc.halfExtent.z > 0.0f))
-                return PhysicsStatus::InvalidArgument;
-            JPH::BoxShapeSettings settings(ToJolt(desc.halfExtent));
-            settings.SetEmbedded();
-            result = settings.Create();
-            break;
-        }
+            {
+                if (!Finite(desc.halfExtent) ||
+                    !(desc.halfExtent.x > 0.0f && desc.halfExtent.y > 0.0f && desc.halfExtent.z > 0.0f))
+                    return PhysicsStatus::InvalidArgument;
+                JPH::BoxShapeSettings settings(ToJolt(desc.halfExtent));
+                settings.SetEmbedded();
+                result = settings.Create();
+                break;
+            }
         case PhysicsShapeType::Sphere:
-        {
-            if (!(desc.radius > 0.0f))
-                return PhysicsStatus::InvalidArgument;
-            JPH::SphereShapeSettings settings(desc.radius);
-            settings.SetEmbedded();
-            result = settings.Create();
-            break;
-        }
+            {
+                if (!std::isfinite(desc.radius) || !(desc.radius > 0.0f))
+                    return PhysicsStatus::InvalidArgument;
+                JPH::SphereShapeSettings settings(desc.radius);
+                settings.SetEmbedded();
+                result = settings.Create();
+                break;
+            }
         case PhysicsShapeType::Capsule:
-        {
-            if (!(desc.radius > 0.0f && desc.halfHeight > 0.0f))
-                return PhysicsStatus::InvalidArgument;
-            JPH::CapsuleShapeSettings settings(desc.halfHeight, desc.radius);
-            settings.SetEmbedded();
-            result = settings.Create();
-            break;
-        }
+            {
+                if (!std::isfinite(desc.radius) || !std::isfinite(desc.halfHeight) ||
+                    !(desc.radius > 0.0f && desc.halfHeight > 0.0f))
+                    return PhysicsStatus::InvalidArgument;
+                JPH::CapsuleShapeSettings settings(desc.halfHeight, desc.radius);
+                settings.SetEmbedded();
+                result = settings.Create();
+                break;
+            }
         default:
             return PhysicsStatus::InvalidArgument;
         }
@@ -382,7 +508,7 @@ namespace Foundation::Physics
             mImpl->shapes.push_back({});
         }
 
-        Impl::ShapeSlot& slot = mImpl->shapes[index];
+        State::ShapeSlot& slot = mImpl->shapes[index];
         slot.live = true;
         slot.refCount = 0;
         slot.shape = result.Get();
@@ -392,7 +518,7 @@ namespace Foundation::Physics
 
     PhysicsStatus JoltPhysicsWorld::DestroyShape(PhysicsShapeHandle handle)
     {
-        Impl::ShapeSlot* slot = mImpl->ResolveShape(handle);
+        State::ShapeSlot* slot = mImpl->ResolveShape(handle);
         if (!slot)
             return PhysicsStatus::InvalidHandle;
         if (slot->refCount != 0)
@@ -408,19 +534,35 @@ namespace Foundation::Physics
     PhysicsStatus JoltPhysicsWorld::CreateBody(PhysicsBodyDesc const& desc, PhysicsBodyHandle& outHandle)
     {
         outHandle = {};
-        if (mBodyCount >= mDesc.maxBodies)
+        if (Impl().GetNumBodies() >= mDesc.maxBodies)
             return PhysicsStatus::CapacityExceeded;
-        if (desc.layer != kPhysicsLayerNonMoving && desc.layer != kPhysicsLayerMoving)
+        if ((desc.layer != kPhysicsLayerNonMoving && desc.layer != kPhysicsLayerMoving) ||
+            desc.motion > PhysicsMotionType::Dynamic || desc.activation > PhysicsActivation::DontActivate ||
+            !ValidProperties(desc.properties) || !ValidPose(desc.pose) || !Finite(desc.linearVelocity) ||
+            !Finite(desc.angularVelocity) ||
+            (desc.motion == PhysicsMotionType::Static &&
+             (desc.linearVelocity != float3(0) || desc.angularVelocity != float3(0))))
             return PhysicsStatus::InvalidArgument;
 
-        Impl::ShapeSlot* shape = mImpl->ResolveShape(desc.shape);
+        State::ShapeSlot* shape = mImpl->ResolveShape(desc.shape);
         if (!shape)
             return PhysicsStatus::InvalidHandle;
 
         JPH::BodyCreationSettings settings(shape->shape, ToJoltR(desc.pose.position), ToJolt(desc.pose.rotation),
                                            ToJolt(desc.motion), static_cast<JPH::ObjectLayer>(desc.layer));
-        JPH::BodyInterface& bodyInterface = mImpl->physicsSystem.GetBodyInterface();
+        JPH::BodyInterface& bodyInterface = Impl().GetBodyInterface();
         settings.mIsSensor = desc.sensor;
+        settings.mAllowDynamicOrKinematic = true;
+        auto const& props = desc.properties;
+        settings.mFriction = props.friction;
+        settings.mRestitution = props.restitution;
+        settings.mLinearDamping = props.linearDamping;
+        settings.mAngularDamping = props.angularDamping;
+        settings.mGravityFactor = props.gravityFactor;
+        settings.mAllowSleeping = props.allowSleeping;
+        settings.mMotionQuality = MotionQuality(props);
+        settings.mOverrideMassProperties = JPH::EOverrideMassProperties::MassAndInertiaProvided;
+        settings.mMassPropertiesOverride = MassProperties(*shape->shape, props);
         JPH::BodyID bodyId = bodyInterface.CreateAndAddBody(settings, ToJolt(desc.activation));
         if (bodyId.IsInvalid())
             return PhysicsStatus::JoltFailure;
@@ -443,11 +585,12 @@ namespace Foundation::Physics
             mImpl->bodies.push_back({});
         }
 
-        Impl::BodySlot& slot = mImpl->bodies[index];
+        State::BodySlot& slot = mImpl->bodies[index];
         slot.live = true;
         slot.shape = desc.shape;
         slot.bodyId = bodyId;
         bodyInterface.SetUserData(bodyId, (static_cast<uint64_t>(slot.generation) << 32u) | index);
+        mImpl->handlesByID[bodyId.GetIndex()] = {index, slot.generation};
         ++shape->refCount;
         ++mBodyCount;
         outHandle = PhysicsBodyHandle{.index = index, .generation = slot.generation};
@@ -456,39 +599,44 @@ namespace Foundation::Physics
 
     PhysicsStatus JoltPhysicsWorld::DestroyBody(PhysicsBodyHandle handle)
     {
-        Impl::BodySlot* slot = mImpl->ResolveBody(handle);
+        State::BodySlot* slot = mImpl->ResolveBody(handle);
         if (!slot)
             return PhysicsStatus::InvalidHandle;
 
+        for (uint32_t i = 0; i < mImpl->constraints.size(); ++i)
+        {
+            auto const& c = mImpl->constraints[i].constraint;
+            if (c && (c->GetBody1()->GetID() == slot->bodyId || c->GetBody2()->GetID() == slot->bodyId))
+                mImpl->RemoveConstraint(i);
+        }
         mImpl->DestroyBodySlot(*slot);
         mImpl->freeBodies.push_back(handle.index);
         --mBodyCount;
         return PhysicsStatus::Ok;
     }
 
-    bool JoltPhysicsWorld::IsBodyValid(PhysicsBodyHandle handle) const
-    {
-        return mImpl->ResolveBody(handle) != nullptr;
-    }
+    bool JoltPhysicsWorld::IsBodyValid(PhysicsBodyHandle handle) const { return mImpl->ResolveBody(handle) != nullptr; }
 
     PhysicsStatus JoltPhysicsWorld::SetBodyPose(PhysicsBodyHandle handle, PhysicsBodyPose const& pose,
                                                 PhysicsActivation activation)
     {
-        Impl::BodySlot* slot = mImpl->ResolveBody(handle);
+        State::BodySlot* slot = mImpl->ResolveBody(handle);
         if (!slot)
             return PhysicsStatus::InvalidHandle;
-        mImpl->physicsSystem.GetBodyInterface().SetPositionAndRotation(slot->bodyId, ToJoltR(pose.position),
-                                                                       ToJolt(pose.rotation), ToJolt(activation));
+        if (!ValidPose(pose) || activation > PhysicsActivation::DontActivate)
+            return PhysicsStatus::InvalidArgument;
+        Impl().GetBodyInterface().SetPositionAndRotation(slot->bodyId, ToJoltR(pose.position), ToJolt(pose.rotation),
+                                                         ToJolt(activation));
         return PhysicsStatus::Ok;
     }
 
     PhysicsStatus JoltPhysicsWorld::GetBodyPose(PhysicsBodyHandle handle, PhysicsBodyPose& outPose) const
     {
-        Impl::BodySlot const* slot = mImpl->ResolveBody(handle);
+        State::BodySlot const* slot = mImpl->ResolveBody(handle);
         if (!slot)
             return PhysicsStatus::InvalidHandle;
 
-        JPH::BodyInterface const& bodyInterface = mImpl->physicsSystem.GetBodyInterface();
+        JPH::BodyInterface const& bodyInterface = Impl().GetBodyInterface();
         outPose.position = FromJoltR(bodyInterface.GetPosition(slot->bodyId));
         outPose.rotation = FromJolt(bodyInterface.GetRotation(slot->bodyId));
         return PhysicsStatus::Ok;
@@ -496,10 +644,12 @@ namespace Foundation::Physics
 
     PhysicsStatus JoltPhysicsWorld::SetLinearVelocity(PhysicsBodyHandle handle, float3 const& velocity)
     {
-        Impl::BodySlot* slot = mImpl->ResolveBody(handle);
+        State::BodySlot* slot = mImpl->ResolveBody(handle);
         if (!slot)
             return PhysicsStatus::InvalidHandle;
-        mImpl->physicsSystem.GetBodyInterface().SetLinearVelocity(slot->bodyId, ToJolt(velocity));
+        if (!Finite(velocity) || Impl().GetBodyInterface().GetMotionType(slot->bodyId) == JPH::EMotionType::Static)
+            return PhysicsStatus::InvalidArgument;
+        Impl().GetBodyInterface().SetLinearVelocity(slot->bodyId, ToJolt(velocity));
         return PhysicsStatus::Ok;
     }
 
@@ -507,35 +657,39 @@ namespace Foundation::Physics
     {
         auto status = SetBodyPose(handle, pose);
         if (status == PhysicsStatus::Ok)
-            mImpl->physicsSystem.GetBodyInterface().SetLinearAndAngularVelocity(
-                mImpl->ResolveBody(handle)->bodyId, JPH::Vec3::sZero(), JPH::Vec3::sZero());
+            Impl().GetBodyInterface().SetLinearAndAngularVelocity(mImpl->ResolveBody(handle)->bodyId,
+                                                                  JPH::Vec3::sZero(), JPH::Vec3::sZero());
         return status;
     }
 
     PhysicsStatus JoltPhysicsWorld::GetLinearVelocity(PhysicsBodyHandle handle, float3& outVelocity) const
     {
-        Impl::BodySlot const* slot = mImpl->ResolveBody(handle);
+        State::BodySlot const* slot = mImpl->ResolveBody(handle);
         if (!slot)
             return PhysicsStatus::InvalidHandle;
-        outVelocity = FromJolt(mImpl->physicsSystem.GetBodyInterface().GetLinearVelocity(slot->bodyId));
+        outVelocity = FromJolt(Impl().GetBodyInterface().GetLinearVelocity(slot->bodyId));
         return PhysicsStatus::Ok;
     }
 
     PhysicsStatus JoltPhysicsWorld::AddForce(PhysicsBodyHandle handle, float3 const& force)
     {
-        Impl::BodySlot* slot = mImpl->ResolveBody(handle);
+        State::BodySlot* slot = mImpl->ResolveBody(handle);
         if (!slot)
             return PhysicsStatus::InvalidHandle;
-        mImpl->physicsSystem.GetBodyInterface().AddForce(slot->bodyId, ToJolt(force));
+        if (!Finite(force) || Impl().GetBodyInterface().GetMotionType(slot->bodyId) != JPH::EMotionType::Dynamic)
+            return PhysicsStatus::InvalidArgument;
+        Impl().GetBodyInterface().AddForce(slot->bodyId, ToJolt(force));
         return PhysicsStatus::Ok;
     }
 
     PhysicsStatus JoltPhysicsWorld::AddImpulse(PhysicsBodyHandle handle, float3 const& impulse)
     {
-        Impl::BodySlot* slot = mImpl->ResolveBody(handle);
+        State::BodySlot* slot = mImpl->ResolveBody(handle);
         if (!slot)
             return PhysicsStatus::InvalidHandle;
-        mImpl->physicsSystem.GetBodyInterface().AddImpulse(slot->bodyId, ToJolt(impulse));
+        if (!Finite(impulse) || Impl().GetBodyInterface().GetMotionType(slot->bodyId) != JPH::EMotionType::Dynamic)
+            return PhysicsStatus::InvalidArgument;
+        Impl().GetBodyInterface().AddImpulse(slot->bodyId, ToJolt(impulse));
         return PhysicsStatus::Ok;
     }
 
@@ -543,25 +697,18 @@ namespace Foundation::Physics
     {
         outHit = {};
         float const directionLength = length(ray.direction);
-        if (!(directionLength > 1e-6f) || !(ray.maxDistance > 0.0f))
+        if (!Finite(ray.origin) || !std::isfinite(directionLength) || !(directionLength > 1e-6f) ||
+            !std::isfinite(ray.maxDistance) || !(ray.maxDistance > 0.0f))
             return PhysicsStatus::InvalidArgument;
 
         JPH::RRayCast const cast(ToJoltR(ray.origin), ToJolt(ray.direction / directionLength * ray.maxDistance));
         JPH::RayCastResult hit;
         QueryLayerFilter const layerFilter(ray.layerMask);
-        if (!mImpl->physicsSystem.GetNarrowPhaseQuery().CastRay(cast, hit, {}, layerFilter))
+        if (!Impl().GetNarrowPhaseQuery().CastRay(cast, hit, {}, layerFilter, mImpl->contacts))
             return PhysicsStatus::NoHit;
 
-        JPH::BodyInterface const& bodyInterface = mImpl->physicsSystem.GetBodyInterface();
-        uint64_t const userData = bodyInterface.GetUserData(hit.mBodyID);
-        PhysicsBodyHandle const body{
-            .index = static_cast<uint32_t>(userData),
-            .generation = static_cast<uint32_t>(userData >> 32u),
-        };
-        Impl::BodySlot const* slot = mImpl->ResolveBody(body);
-        if (!slot || slot->bodyId != hit.mBodyID)
-            return PhysicsStatus::InvalidHandle;
-
+        JPH::BodyInterface const& bodyInterface = Impl().GetBodyInterface();
+        auto body = GetBodyHandle(hit.mBodyID);
         JPH::RVec3 const position = cast.GetPointOnRay(hit.mFraction);
         JPH::Vec3 const normal =
             bodyInterface.GetTransformedShape(hit.mBodyID).GetWorldSpaceSurfaceNormal(hit.mSubShapeID2, position);
@@ -589,9 +736,10 @@ namespace Foundation::Physics
 
     PhysicsStatus JoltPhysicsWorld::Step(float deltaSeconds, int collisionSteps)
     {
-        if (!(deltaSeconds >= 0.0f) || collisionSteps < 1)
+        if (!NonNegative(deltaSeconds) || collisionSteps < 1)
             return PhysicsStatus::InvalidArgument;
-        auto result = mImpl->physicsSystem.Update(deltaSeconds, collisionSteps, &mImpl->tempAllocator, mImpl->jobSystem.get());
+        auto result =
+            mImpl->physicsSystem.Update(deltaSeconds, collisionSteps, &mImpl->tempAllocator, mImpl->jobSystem.get());
         return result == JPH::EPhysicsUpdateError::None ? PhysicsStatus::Ok : PhysicsStatus::CapacityExceeded;
     }
 
