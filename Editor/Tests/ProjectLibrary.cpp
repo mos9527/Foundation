@@ -455,14 +455,27 @@ int main(int argc, char** argv)
     fs::create_directory(source);
     auto doc = ProjectLibrary::Text(root / "Scene.fndoc");
     auto model = ProjectLibrary::Text(source / "model.gltf");
-    constexpr float points[] = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    constexpr float points[][5] = {{0, 0, 0, 0, 0}, {1, 0, 0, 1, 0}, {0, 1, 0, 0, 1}};
     std::ofstream(source / "triangle.bin", std::ios::binary)
         .write(reinterpret_cast<char const*>(points), sizeof(points));
-    String json = R"({"asset":{"version":"2.0"},"buffers":[{"uri":"triangle.bin","byteLength":36}],
-"bufferViews":[{"buffer":0,"byteLength":36}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],
-"images":[{"uri":"color.png"}],"textures":[{"source":0}],"materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}],
-"meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}],"nodes":[{"mesh":0}],
+    String json = R"({"asset":{"version":"2.0"},"extensionsUsed":["KHR_texture_transform","EXT_foundation_environment"],
+"buffers":[{"uri":"triangle.bin","byteLength":60}],"bufferViews":[{"buffer":0,"byteLength":60,"byteStride":20}],"accessors":[
+{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},
+{"bufferView":0,"byteOffset":12,"componentType":5126,"count":3,"type":"VEC2"}],
+"images":[{"uri":"color.png"}],"textures":[{"source":0}],
+"materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0,"texCoord":1,
+"extensions":{"KHR_texture_transform":{"texCoord":0,"offset":[0.25,-0.5],"scale":[-2,3],"rotation":1.25}}}},
+"emissiveTexture":{"index":0,"extensions":{"KHR_texture_transform":{"offset":[0.5,0]}}}}],
+"meshes":[{"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":1,"TEXCOORD_1":1},"material":0}]}],"nodes":[{"mesh":0}],
 "scenes":[{"nodes":[0],"extensions":{"EXT_foundation_environment":{"type":"hdri","uri":"light.hdr"}}}],"scene":0})";
+    auto checkUVs = [](GSMaterial const& m)
+    {
+        CHECK(m.baseColorTexture == 0 && m.emissiveTexture == 0);
+        CHECK(m.baseColorUV.offset == float2(.25f, -.5f) && m.baseColorUV.scale == float2(-2, 3));
+        CHECK(m.baseColorUV.rotation == 1.25f);
+        CHECK(m.emissiveUV.offset == float2(.5f, 0) && m.emissiveUV.scale == float2(1) && m.emissiveUV.rotation == 0);
+        CHECK(m.normalUV == GSUVTransform{});
+    };
     std::ofstream(source / "model.gltf") << json;
     float environment[] = {1.f, .5f, .25f, 1.f};
     SaveHDR(environment, 1, 1, ProjectLibrary::Text(source / "light.hdr"));
@@ -494,6 +507,9 @@ int main(int argc, char** argv)
     SceneData scene;
     CHECK_MSG(library->Model(entry, scene, nullptr, cancel, error), "{}", error);
     CHECK(scene.meshes.size() == 1 && scene.textures.size() == 1);
+    checkUVs(scene.materials[1]);
+    CHECK(scene.meshes[0].source->vertices[1].uv == float2(1, 0));
+    CHECK(scene.meshes[0].source->lightmapUV[1] == float2(1, 0));
     CHECK(scene.environmentMap && !scene.environmentAsset.empty());
     auto asset = *library->Find(scene.textures[0].assetID);
     CHECK(asset.mipmaps); // New external textures generate mips by default.
@@ -560,6 +576,7 @@ int main(int argc, char** argv)
     CHECK(recovered.textures[0].image->bytes[0] == 42 && recovered.textures[0].assetID == asset.id);
     CHECK(recovered.materials[1].roughnessFactor == .37f &&
           recovered.components[0].fields[0].target == recovered.meshes[0].documentID);
+    checkUVs(recovered.materials[1]);
     CHECK(std::ranges::equal(library->Geometry(*recovered.meshes[0].source, {.rigid = true}), geometry));
     history.Reset(recovered);
     auto cooked = ProjectLibrary::Text(root / "standalone.fscn");
@@ -617,7 +634,7 @@ int main(int argc, char** argv)
         SceneData linked;
         CHECK_MSG(LoadDocumentFile(placement.c_str(), linked, error), "{}", error);
         CHECK(linked.textures.front().part == packed.textures.front().part);
-        CHECK(linked.materials[linked.instances[2].material].baseColorTexture == 0);
+        checkUVs(linked.materials[linked.instances[2].material]);
         auto result = ProjectLibrary::Text(root / "Placed.fscn");
         CHECK_MSG(CookDesktopScene(result.c_str(), assignments.Current(), error, library.get()), "{}", error);
     }
@@ -639,6 +656,7 @@ int main(int argc, char** argv)
     CHECK(LoadCookedScene(cooked.c_str(), player, error) && player.meshes[0].assetID.empty() &&
           player.textures[0].image->GetFormat() == RHIResourceFormat::Bc7Srgb &&
           player.textures[0].image->GetNumMips() == 8);
+    checkUVs(player.materials[1]);
     auto placed = ProjectLibrary::Text(root / "Placed.fscn");
     SceneData standalone;
     CHECK_MSG(LoadCookedScene(placed.c_str(), standalone, error), "{}", error);

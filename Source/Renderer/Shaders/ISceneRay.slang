@@ -89,7 +89,7 @@ public bool SceneCandidateCovered(UBO globals, ByteAddressBuffer instances, Byte
     else
         uv = SceneTriangleUV(staticPages, dynamicPages, instance, primitive, bary, readUV, coverageOffset);
     if (readAlpha)
-        opacity *= MaterialSampleLevel(globals, material.baseColorTexture, materialSampler, uv, 0).a;
+        opacity *= MaterialSampleLevel(globals, material.baseColorTexture, material.baseColorUV, materialSampler, uv, 0).a;
     if (readTransmission)
         opacity = RasterCoverageOpacity(opacity, SampleMaterialTransmission(globals, material, uv, materialSampler));
     if (opacity >= 1.0f)

@@ -5,6 +5,8 @@
 
 namespace Editor::DocumentIO
 {
+    inline constexpr uint32_t templateVersion = 7, projectVersion = 8;
+
     // The desktop format uses little-endian fixed-width scalars and explicitly ordered fields.
     static_assert(std::endian::native == std::endian::little && sizeof(int) == 4);
     class Writer

@@ -28,6 +28,13 @@ namespace Editor
             static constexpr bool loading = reading;
             Json* current;
             int sourceIndex{};
+            void value(Json& j, GSUVTransform& uv)
+            {
+                if (reading && !j.is_object())
+                    throw std::runtime_error("expected UV transform object");
+                Archive fields{&j};
+                fields.named("offset,scale,rotation", uv.offset, uv.scale, uv.rotation);
+            }
             template <class T, size_t N>
             void value(Json& j, Array<T, N>& v)
             {
@@ -933,7 +940,7 @@ namespace Editor
             Writer w{bytes};
             constexpr char magic[] = "Foundation document";
             w.raw(magic, sizeof(magic));
-            w(uint32_t(folder.empty() ? 5 : 6));
+            w(folder.empty() ? templateVersion : projectVersion);
             if (!folder.empty())
                 w(folder);
             auto indices = [&](const char* name)

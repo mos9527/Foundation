@@ -48,8 +48,19 @@ void ReportFeedback(UBO g, uint id, float2 uv, uint channel, float mip)
     InterlockedMin(table[(3 + channel) * g.textureCount + id], uint(max(0.0, floor(mip))));
 }
 
-public float4 MaterialSampleLevel(UBO g, uint id, SamplerState s, float2 uv, float level, uint channel = 3)
+float2x2 MaterialUVLinear(GSUVTransform mapping)
 {
+    float c = 1, s = 0;
+    if (mapping.rotation != 0)
+        sincos(mapping.rotation, s, c);
+    return float2x2(c * mapping.scale.x, -s * mapping.scale.y,
+                    s * mapping.scale.x,  c * mapping.scale.y);
+}
+
+public float4 MaterialSampleLevel(UBO g, uint id, GSUVTransform mapping, SamplerState s,
+                                  float2 uv, float level, uint channel = 3)
+{
+    uv = mul(MaterialUVLinear(mapping), uv) + mapping.offset;
     let t = ResolveMaterialTexture(g, id);
     if (g.ptMaterialMip >= 0) level = float(g.ptMaterialMip);
     if (t.width != 0) ReportFeedback(g, id, uv, channel, level);
@@ -69,24 +80,33 @@ float RequestedMip(UBO g, float2 dx, float2 dy, uint width, uint height)
     return 0.5 * log2(max(1.0, max(minor2, major2 / (aniso * aniso))));
 }
 
-public float4 MaterialSampleGrad(UBO g, uint id, SamplerState s, float2 uv, float2 dx, float2 dy, uint channel = 3)
+public float4 MaterialSampleGrad(UBO g, uint id, GSUVTransform mapping, SamplerState s,
+                                 float2 uv, float2 dx, float2 dy, uint channel = 3)
 {
-    if (g.ptMaterialMip >= 0) return MaterialSampleLevel(g, id, s, uv, g.ptMaterialMip, channel);
+    if (g.ptMaterialMip >= 0) return MaterialSampleLevel(g, id, mapping, s, uv, g.ptMaterialMip, channel);
+    let linear = MaterialUVLinear(mapping);
+    uv = mul(linear, uv) + mapping.offset;
+    dx = mul(linear, dx);
+    dy = mul(linear, dy);
     let t = ResolveMaterialTexture(g, id);
     if (t.width != 0 && channel != 0 && g.textureFeedback != 0)
         ReportFeedback(g, id, uv, channel, RequestedMip(g, dx, dy, t.width, t.height));
     return gTextures2D[NonUniformResourceIndex(t.physical)].SampleGrad(s, uv, dx, dy);
 }
-public float4 MaterialSample(UBO g, uint id, SamplerState s, float2 uv, uint channel = 3)
+public float4 MaterialSample(UBO g, uint id, GSUVTransform mapping, SamplerState s, float2 uv, uint channel = 3)
 {
+    uv = mul(MaterialUVLinear(mapping), uv) + mapping.offset;
     let t = ResolveMaterialTexture(g, id);
     float2 dx = ddx(uv), dy = ddy(uv);
     if (t.width != 0 && channel != 0 && g.textureFeedback != 0)
         ReportFeedback(g, id, uv, channel, RequestedMip(g, dx, dy, t.width, t.height));
     return gTextures2D[NonUniformResourceIndex(t.physical)].Sample(s, uv);
 }
-public float3 MaterialMipColor(UBO g, uint id, float2 dx, float2 dy, bool forceLevelZero)
+public float3 MaterialMipColor(UBO g, uint id, GSUVTransform mapping, float2 dx, float2 dy, bool forceLevelZero)
 {
+    let linear = MaterialUVLinear(mapping);
+    dx = mul(linear, dx);
+    dy = mul(linear, dy);
     let t = ResolveMaterialTexture(g, id);
     uint width = t.width, height = t.height, last = t.last;
     if (width == 0)

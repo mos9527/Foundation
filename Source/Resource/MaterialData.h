@@ -3,6 +3,7 @@
 #ifdef __cplusplus
 #include <Math/Math.hpp>
 #include <cstdint>
+using Foundation::Math::float2;
 using Foundation::Math::float3;
 using Foundation::Math::float4;
 #pragma pack(push, 1)
@@ -15,6 +16,17 @@ FND_GPU_CONST uint32_t kGSLightTypePoint = 2u;
 FND_GPU_CONST uint32_t kGSLightTypeSpot = 3u;
 FND_GPU_CONST uint32_t kGSLightTypeDisk = 4u;
 FND_GPU_CONST uint32_t kGSLightTypeRect = 5u;
+
+// KHR_texture_transform: offset + R(rotation in radians) * (scale * uv).
+FND_GPU_PUBLIC struct GSUVTransform
+{
+    FND_GPU_PUBLIC float2 offset FND_GPU_DEFAULT(0);
+    FND_GPU_PUBLIC float2 scale FND_GPU_DEFAULT(1);
+    FND_GPU_PUBLIC float rotation FND_GPU_DEFAULT(0.0f);
+#ifdef __cplusplus
+    bool operator==(GSUVTransform const&) const = default;
+#endif
+};
 
 FND_GPU_PUBLIC struct GSMaterial
 {
@@ -53,6 +65,18 @@ FND_GPU_PUBLIC struct GSMaterial
     FND_GPU_PUBLIC float hairBetaM FND_GPU_DEFAULT(0.25f);
     FND_GPU_PUBLIC float hairBetaN FND_GPU_DEFAULT(0.5f);
     FND_GPU_PUBLIC float hairAlpha FND_GPU_DEFAULT(2.0f); // Cuticle tilt in degrees.
+    FND_GPU_PUBLIC GSUVTransform baseColorUV;
+    FND_GPU_PUBLIC GSUVTransform emissiveUV;
+    FND_GPU_PUBLIC GSUVTransform metallicRoughnessUV;
+    FND_GPU_PUBLIC GSUVTransform normalUV;
+    FND_GPU_PUBLIC GSUVTransform transmissionUV;
+    FND_GPU_PUBLIC GSUVTransform specularUV;
+    FND_GPU_PUBLIC GSUVTransform specularColorUV;
+    FND_GPU_PUBLIC GSUVTransform anisotropyUV;
+    FND_GPU_PUBLIC GSUVTransform sheenColorUV;
+    FND_GPU_PUBLIC GSUVTransform sheenRoughnessUV;
+    FND_GPU_PUBLIC GSUVTransform clearcoatUV;
+    FND_GPU_PUBLIC GSUVTransform clearcoatRoughnessUV;
 };
 
 FND_GPU_PUBLIC struct GSLight
@@ -70,6 +94,7 @@ FND_GPU_PUBLIC struct GSLight
 };
 #ifdef __cplusplus
 #pragma pack(pop)
-static_assert(sizeof(GSMaterial) == 192);
+static_assert(sizeof(GSUVTransform) == 20);
+static_assert(sizeof(GSMaterial) == 432);
 static_assert(sizeof(GSLight) == 84);
 #endif

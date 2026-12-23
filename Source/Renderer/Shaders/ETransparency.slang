@@ -65,7 +65,7 @@ Vertex vertMain(uint vertexID : SV_VertexID)
     return v;
 }
 
-float4 ReadMap(uint index, float2 uv)
+float4 ReadMap(uint index, GSUVTransform mapping, float2 uv)
 {
     if (index == ~0u) return 1;
     // Match the alpha mip at both resolutions. The low-res draw sees larger derivatives.
@@ -74,8 +74,8 @@ float4 ReadMap(uint index, float2 uv)
     scale = float2(pc.grid.width,pc.grid.height) / float2(globalParams.fbWidth,globalParams.fbHeight);
 #endif
     if (globalParams.dbgViewFlags & uint(ViewFlagsBits.ForceTextureLOD0))
-        return MaterialSampleLevel(globalParams,index,materialSampler,uv,0);
-    return MaterialSampleGrad(globalParams,index,materialSampler,uv,ddx(uv)*scale.x,ddy(uv)*scale.y);
+        return MaterialSampleLevel(globalParams, index, mapping, materialSampler, uv, 0);
+    return MaterialSampleGrad(globalParams, index, mapping, materialSampler, uv, ddx(uv)*scale.x, ddy(uv)*scale.y);
 }
 
 float OpticalDepth(float alpha)
@@ -105,7 +105,7 @@ RWStructuredBuffer<uint> opticalDepth;
 float fragMain(Vertex v) : SV_Target0
 {
     GSMaterial m = GSLoad<GSMaterial>(materials,globalParams.materials.offset+v.material);
-    float alpha = saturate(m.baseColorFactor.a * ReadMap(m.baseColorTexture,v.uv).a);
+    float alpha = saturate(m.baseColorFactor.a * ReadMap(m.baseColorTexture, m.baseColorUV, v.uv).a);
     if (alpha == 0) discard;
     uint2 tile = uint2(v.pos.xy);
     float2 tileSize = float2(globalParams.fbWidth,globalParams.fbHeight) / float2(pc.grid.width,pc.grid.height);
@@ -156,10 +156,11 @@ Layers fragMain(Vertex v)
     float tileDepth = v.pos.z + dot(dz,(tile+.5f)*tileSize-v.pos.xy);
 #endif
     GSMaterial m = GSLoad<GSMaterial>(materials,globalParams.materials.offset+v.material);
-    float4 base = m.baseColorFactor * ReadMap(m.baseColorTexture,v.uv);
+    float4 base = m.baseColorFactor * ReadMap(m.baseColorTexture, m.baseColorUV, v.uv);
     float alpha = saturate(base.a);
     if (alpha == 0) discard;
-    float2 mr = float2(m.roughnessFactor,m.metallicFactor) * ReadMap(m.metallicRoughnessTexture,v.uv).gb;
+    float2 mr = float2(m.roughnessFactor,m.metallicFactor) *
+                ReadMap(m.metallicRoughnessTexture, m.metallicRoughnessUV, v.uv).gb;
     bool diffuseOnly = (globalParams.dbgMaterialFlags & uint(MaterialFlagsBits.DbgDiffuseOnly)) != 0;
     if (globalParams.dbgMaterialFlags & uint(MaterialFlagsBits.DbgWhiteBaseColor)) base.rgb = 1;
     if (diffuseOnly) mr = float2(1,0);
@@ -167,12 +168,12 @@ Layers fragMain(Vertex v)
     float3 n = normalize(v.normal);
     if (m.normalTexture != ~0u)
     {
-        float2 xy = (ReadMap(m.normalTexture,v.uv).xy*2-1)*m.normalScale;
+        float2 xy = (ReadMap(m.normalTexture, m.normalUV, v.uv).xy*2-1)*m.normalScale;
         float3 t = normalize(v.tangent.xyz - n * dot(n,v.tangent.xyz));
         n = normalize(xy.x*t + xy.y*cross(n,t)*v.tangent.w + n*sqrt(saturate(1-dot(xy,xy))));
     }
     if (dot(view,n)<0) n = -n;
-    float3 d = m.emissiveFactor * ReadMap(m.emissiveTexture,v.uv).rgb, s = 0;
+    float3 d = m.emissiveFactor * ReadMap(m.emissiveTexture, m.emissiveUV, v.uv).rgb, s = 0;
     BasicPBRBSDF bsdf = BasicPBRBSDF(base.rgb,mr.y,mr.x,0,diffuseOnly);
     quat toLocal = quatRotateToZ(n);
     float3 wo = toLocal.rotate(view);

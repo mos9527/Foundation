@@ -1264,6 +1264,14 @@ int main(int argc, char** argv)
     CHECK(s.materials[0].roughnessFactor == 0 && s.materials[0].metallicFactor == 0);
     move(true);
     CHECK(s.materials[0].roughnessFactor == .25f && s.materials[0].metallicFactor == .75f);
+    GSUVTransform mapping{.offset = {-.5f, .5f}, .scale = {8, 4}, .rotation = .75f};
+    s.materials[0].baseColorUV = mapping;
+    CHECK(h.Commit(s, "Edit UV Transform", Fields(Section::Materials)));
+    CHECK(h.Step(false)->changes.front().fields == Vector<StringView>({"baseColorUV"}, GLOBAL_ALLOC));
+    move(false);
+    CHECK(s.materials[0].baseColorUV == GSUVTransform{});
+    move(true);
+    CHECK(s.materials[0].baseColorUV == mapping);
     h.MarkSaved();
     String path = Format("{}/history-{}.fndoc", argv[1], SDL_GetTicksNS()), error;
     CHECK_MSG(SaveDocumentFile(path.c_str(), h.Current(), error), "{}", error);
@@ -1284,6 +1292,7 @@ int main(int argc, char** argv)
     CHECK(disk.meshes[0].source->indices == s.meshes[0].source->indices && disk.cameras[0].projection == 4);
     CHECK(disk.textures[0].documentID != disk.textures[1].documentID);
     CHECK(disk.materials[0].baseColorTexture == 1 && disk.textures[0].image == disk.textures[1].image);
+    CHECK(disk.materials[0].baseColorUV == mapping && disk.materials[0].normalUV == GSUVTransform{});
     CHECK(disk.textures[0].image->bytes == s.textures[0].image->bytes);
     h.Reset(disk);
     CHECK(!h.Modified() && !h.Step(false) && !h.Step(true));
@@ -1299,7 +1308,9 @@ int main(int argc, char** argv)
     CHECK_MSG(LoadDocumentFile(path.c_str(), disk, error), "{}", error);
     CHECK(disk.nodes.size() == 1 && disk.nodes[0].documentID == 7 && disk.nodes[0].rest.position == float3(1, 2, 3));
     for (const char* malformed :
-         {"{", "{}", R"({"format":"Foundation Scene","version":1,"nodes":[{"id":7,"scale":[1]}]})"})
+         {"{", "{}", R"({"format":"Foundation Scene","version":1,"nodes":[{"id":7,"scale":[1]}]})",
+          R"({"format":"Foundation Scene","version":1,"materials":[{"id":8,"normalUV":[1,2]}]})",
+          R"({"format":"Foundation Scene","version":1,"materials":[{"id":8,"baseColorUV":{"scale":[2]}}]})"})
     {
         CHECK(SDL_SaveFile(path.c_str(), malformed, std::strlen(malformed)));
         CHECK(!LoadDocumentFile(path.c_str(), disk, error) && !error.empty() && disk.nodes.size() == 1);

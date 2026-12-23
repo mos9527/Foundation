@@ -339,13 +339,19 @@ namespace Asset
 
         // ImportGltf supplies uncompressed RGBA8 material textures. Decode sRGB
         // before bilinear filtering, with the renderer's repeat address mode.
-        float4 Texture(FImportedScene const& scene, uint32_t index, float2 uv)
+        float4 Texture(FImportedScene const& scene, uint32_t index, GSUVTransform const& t, float2 uv)
         {
             if (index == UINT32_MAX)
                 return float4(1);
+            uv *= t.scale;
+            if (t.rotation != 0)
+            {
+                float c = std::cos(t.rotation), s = std::sin(t.rotation);
+                uv = {c * uv.x - s * uv.y, s * uv.x + c * uv.y};
+            }
             auto& tex = *scene.textures[index].image;
             int w = tex.GetWidth(), h = tex.GetHeight();
-            float2 p = fract(uv) * float2(w, h) - .5f;
+            float2 p = fract(uv + t.offset) * float2(w, h) - .5f;
             auto start = glm::ivec2(floor(p));
             auto sample = [&](int dx, int dy)
             {
@@ -477,18 +483,21 @@ namespace Asset
                           else
                           {
                               auto& m = scene.materials[r.material];
-                              auto base = m.baseColorFactor * Texture(scene, m.baseColorTexture, r.uv);
-                              float metal = m.metallicFactor * Texture(scene, m.metallicRoughnessTexture, r.uv).z;
+                              auto base = m.baseColorFactor * Texture(scene, m.baseColorTexture, m.baseColorUV, r.uv);
+                              float metal = m.metallicFactor *
+                                  Texture(scene, m.metallicRoughnessTexture, m.metallicRoughnessUV, r.uv).z;
                               float3 lighting = sh.reference;
                               if (m.normalTexture != UINT32_MAX)
                               {
-                                  auto xy = (float2(Texture(scene, m.normalTexture, r.uv)) * 2.f - 1.f) * m.normalScale;
+                                  auto normal = Texture(scene, m.normalTexture, m.normalUV, r.uv);
+                                  auto xy = (float2(normal) * 2.f - 1.f) * m.normalScale;
                                   auto mapped = r.tangent * xy.x + r.bitangent * xy.y +
                                       n * std::sqrt(std::max(0.f, 1 - dot(xy, xy)));
                                   if (dot(mapped, mapped) > 1.e-16f)
                                       lighting = sh.Evaluate(normalize(mapped));
                               }
-                              float3 emission = m.emissiveFactor * float3(Texture(scene, m.emissiveTexture, r.uv));
+                              float3 emission = m.emissiveFactor *
+                                  float3(Texture(scene, m.emissiveTexture, m.emissiveUV, r.uv));
                               pixel = float4(float3(base) * (1 - clamp(metal, 0.f, 1.f)) * lighting + emission, base.w);
                           }
                       });

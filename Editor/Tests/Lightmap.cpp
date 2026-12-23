@@ -71,6 +71,44 @@ static void CheckOverlapDiagnostic()
     CHECK(error.find("Overlapping UV1 on instance 0") != String::npos && error.find("--unwrap") != String::npos);
 }
 
+static void CheckMaterialUVs()
+{
+    Asset::FImportedScene scene;
+    scene.nodes.resize(1);
+    scene.instances = {{0, 0, -1, 0}};
+    auto& mesh = scene.meshes.emplace_back();
+    mesh.indices = {0, 1, 2};
+    mesh.lightmapUV = {{0, 0}, {1, 0}, {0, 1}};
+    for (auto p : mesh.lightmapUV)
+        mesh.vertices.push_back({float3(p, 0), {0, 0, 1}, {1, 0, 0}, 1, {.125f, .25f}});
+    auto image = ConstructShared<FTexture>(GLOBAL_ALLOC, GLOBAL_ALLOC);
+    image->Initialize(RHIResourceFormat::R8G8B8A8Unorm, RHITextureDimension::E2D, 2, 2);
+    image->bytes = {255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 0, 0, 0, 255};
+    scene.textures.push_back({.image = image});
+    auto& m = scene.materials.emplace_back();
+    m.baseColorTexture = m.emissiveTexture = 0;
+    m.baseColorFactor = float4(1);
+    m.emissiveFactor = float3(.5f);
+    // The same UV0 must land on blue for albedo and green for emission.
+    m.baseColorUV = {.offset = {.5f, .5f}, .scale = {2, 1}, .rotation = radians(90.f)};
+    m.emissiveUV.offset = {.625f, 0};
+
+    FLightmap map{.size = 8, .samples = 1};
+    String error;
+    Vector<FLightmapSurface> surfaces(GLOBAL_ALLOC);
+    CHECK(Asset::PrepareLightmap(scene, Asset::LightmapLayout::Auto, map, surfaces, error) && !surfaces.empty());
+    map.texels.resize(map.size * map.size);
+    float4 planes[] = {float4(1), float4(1), float4(1), float4(1)};
+    for (auto& s : surfaces)
+        CHECK(map.texels[s.pixel].Pack(planes));
+    Vector<float4> pixels(GLOBAL_ALLOC);
+    CHECK(Asset::ResolveLightmap(scene, map, Asset::LightmapOutput::Unlit, map.size, pixels, error));
+    for (auto& s : surfaces)
+        CHECK(length(pixels[s.pixel] - float4(0, .5f, 1, 1)) < 1e-5f);
+    m.baseColorUV.rotation = 0;
+    CHECK(!Asset::MatchesLightmap(scene, map));
+}
+
 static void CheckAssetContentID()
 {
     uint8_t data[] = {1, 2, 3, 4};
@@ -162,6 +200,7 @@ int main(int argc, char** argv)
         return 2;
     CheckLocalTopology();
     CheckOverlapDiagnostic();
+    CheckMaterialUVs();
     CheckAssetContentID();
     CheckParallelCook();
     Asset::FImportedScene scene;

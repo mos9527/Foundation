@@ -294,10 +294,19 @@ namespace Asset
                 return storage.Bytes();
             }
             cgltf_options options{};
-            uint32_t Texture(cgltf_texture_view const& view, bool gamma)
+            uint32_t Texture(cgltf_texture_view const& view, bool gamma, GSUVTransform& uv)
             {
+                uv = {};
                 if (!view.texture || !view.texture->image)
                     return UINT32_MAX;
+                auto const& t = view.transform;
+                int coord = view.has_transform && t.has_texcoord ? t.texcoord : view.texcoord;
+                if (coord != 0)
+                {
+                    LOG(Asset, LogWarn, "Unsupported material TEXCOORD_{}; using untransformed TEXCOORD_0.", coord);
+                }
+                else if (view.has_transform)
+                    uv = {glm::make_vec2(t.offset), glm::make_vec2(t.scale), t.rotation};
                 auto key = Pair<size_t, bool>{size_t(view.texture->image - data.images), gamma};
                 auto [it, inserted] = cache.emplace(key, uint32_t(requests.size()));
                 if (inserted)
@@ -461,8 +470,8 @@ namespace Asset
             m.baseColorFactor = glm::make_vec4(p.base_color_factor);
             m.roughnessFactor = p.roughness_factor;
             m.metallicFactor = p.metallic_factor;
-            m.baseColorTexture = images.Texture(p.base_color_texture, true);
-            m.metallicRoughnessTexture = images.Texture(p.metallic_roughness_texture, false);
+            m.baseColorTexture = images.Texture(p.base_color_texture, true, m.baseColorUV);
+            m.metallicRoughnessTexture = images.Texture(p.metallic_roughness_texture, false, m.metallicRoughnessUV);
             if (src.has_pbr_specular_glossiness)
             {
                 auto const& sg = src.pbr_specular_glossiness;
@@ -472,32 +481,32 @@ namespace Asset
                 constexpr float dielectricF0 = .04f;
                 m.metallicFactor = std::clamp((specular - dielectricF0) / (1.f - dielectricF0), 0.f, 1.f);
                 if (sg.diffuse_texture.texture)
-                    m.baseColorTexture = images.Texture(sg.diffuse_texture, true);
+                    m.baseColorTexture = images.Texture(sg.diffuse_texture, true, m.baseColorUV);
             }
-            m.normalTexture = images.Texture(src.normal_texture, false);
+            m.normalTexture = images.Texture(src.normal_texture, false, m.normalUV);
             if (src.normal_texture.texture)
                 m.normalScale = src.normal_texture.scale;
             m.emissiveFactor = glm::make_vec3(src.emissive_factor) *
                 (src.has_emissive_strength ? src.emissive_strength.emissive_strength : 1.f);
-            m.emissiveTexture = images.Texture(src.emissive_texture, true);
+            m.emissiveTexture = images.Texture(src.emissive_texture, true, m.emissiveUV);
             if (src.has_transmission)
             {
                 m.transmissionFactor = src.transmission.transmission_factor;
-                m.transmissionTexture = images.Texture(src.transmission.transmission_texture, false);
+                m.transmissionTexture = images.Texture(src.transmission.transmission_texture, false, m.transmissionUV);
             }
             if (src.has_ior)
                 m.ior = src.ior.ior;
             if (src.has_specular)
             {
-                m.specularTexture = images.Texture(src.specular.specular_texture, false);
-                m.specularColorTexture = images.Texture(src.specular.specular_color_texture, true);
+                m.specularTexture = images.Texture(src.specular.specular_texture, false, m.specularUV);
+                m.specularColorTexture = images.Texture(src.specular.specular_color_texture, true, m.specularColorUV);
                 m.specularFactor = src.specular.specular_factor;
                 m.specularColorFactor = glm::make_vec3(src.specular.specular_color_factor);
             }
             if (src.has_sheen)
             {
-                m.sheenColorTexture = images.Texture(src.sheen.sheen_color_texture, true);
-                m.sheenRoughnessTexture = images.Texture(src.sheen.sheen_roughness_texture, false);
+                m.sheenColorTexture = images.Texture(src.sheen.sheen_color_texture, true, m.sheenColorUV);
+                m.sheenRoughnessTexture = images.Texture(src.sheen.sheen_roughness_texture, false, m.sheenRoughnessUV);
                 m.sheenColorFactor = glm::make_vec3(src.sheen.sheen_color_factor);
                 m.sheenRoughnessFactor = std::clamp(src.sheen.sheen_roughness_factor, 0.f, 1.f);
             }
@@ -506,12 +515,13 @@ namespace Asset
                 auto const& a = src.anisotropy;
                 m.anisotropyStrength = std::clamp(a.anisotropy_strength, 0.f, 1.f);
                 m.anisotropyRotation = a.anisotropy_rotation;
-                m.anisotropyTexture = images.Texture(a.anisotropy_texture, false);
+                m.anisotropyTexture = images.Texture(a.anisotropy_texture, false, m.anisotropyUV);
             }
             if (src.has_clearcoat)
             {
-                m.clearcoatTexture = images.Texture(src.clearcoat.clearcoat_texture, false);
-                m.clearcoatRoughnessTexture = images.Texture(src.clearcoat.clearcoat_roughness_texture, false);
+                m.clearcoatTexture = images.Texture(src.clearcoat.clearcoat_texture, false, m.clearcoatUV);
+                m.clearcoatRoughnessTexture =
+                    images.Texture(src.clearcoat.clearcoat_roughness_texture, false, m.clearcoatRoughnessUV);
                 m.clearcoatFactor = std::clamp(src.clearcoat.clearcoat_factor, 0.f, 1.f);
                 m.clearcoatRoughnessFactor = std::clamp(src.clearcoat.clearcoat_roughness_factor, 0.f, 1.f);
             }

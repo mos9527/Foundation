@@ -1371,7 +1371,7 @@ namespace Editor
             }
             if (!w.scene->textures.empty() && ImGui::TreeNode("Texture slots"))
             {
-                auto texture = [&](const char* label, uint32_t& index)
+                auto texture = [&](const char* label, uint32_t& index, GSUVTransform& uv)
                 {
                     UI::Property(label);
                     ImGui::PushID(label);
@@ -1391,20 +1391,38 @@ namespace Editor
                             }
                         ImGui::EndCombo();
                     }
+                    if (index != UINT32_MAX && ImGui::TreeNode("UV transform"))
+                    {
+                        UI::Property("Scale");
+                        w.EditValue(ImGui::DragFloat2("##scale", &uv.scale.x, .01f), "Edit UV Transform",
+                                    Section::Materials);
+                        UI::Property("Rotation");
+                        w.EditValue(ImGui::DragFloat("##angle", &uv.rotation, .01f, 0, 0, "%.3f rad"),
+                                    "Edit UV Transform", Section::Materials);
+                        UI::Property("Offset");
+                        w.EditValue(ImGui::DragFloat2("##offset", &uv.offset.x, .01f), "Edit UV Transform",
+                                    Section::Materials);
+                        if (ImGui::SmallButton("Reset UV transform"))
+                        {
+                            uv = {};
+                            w.Edited("Reset UV Transform", Fields(Section::Materials));
+                        }
+                        ImGui::TreePop();
+                    }
                     ImGui::PopID();
                 };
-                texture("Base color", m.baseColorTexture);
-                texture("Emission", m.emissiveTexture);
-                texture("Normal", m.normalTexture);
-                texture("Metal / roughness", m.metallicRoughnessTexture);
-                texture("Transmission", m.transmissionTexture);
-                texture("Specular", m.specularTexture);
-                texture("Specular tint", m.specularColorTexture);
-                texture("Anisotropy", m.anisotropyTexture);
-                texture("Sheen", m.sheenColorTexture);
-                texture("Sheen roughness", m.sheenRoughnessTexture);
-                texture("Clearcoat", m.clearcoatTexture);
-                texture("Coat roughness", m.clearcoatRoughnessTexture);
+                texture("Base color", m.baseColorTexture, m.baseColorUV);
+                texture("Emission", m.emissiveTexture, m.emissiveUV);
+                texture("Normal", m.normalTexture, m.normalUV);
+                texture("Metal / roughness", m.metallicRoughnessTexture, m.metallicRoughnessUV);
+                texture("Transmission", m.transmissionTexture, m.transmissionUV);
+                texture("Specular", m.specularTexture, m.specularUV);
+                texture("Specular tint", m.specularColorTexture, m.specularColorUV);
+                texture("Anisotropy", m.anisotropyTexture, m.anisotropyUV);
+                texture("Sheen", m.sheenColorTexture, m.sheenColorUV);
+                texture("Sheen roughness", m.sheenRoughnessTexture, m.sheenRoughnessUV);
+                texture("Clearcoat", m.clearcoatTexture, m.clearcoatUV);
+                texture("Coat roughness", m.clearcoatRoughnessTexture, m.clearcoatRoughnessUV);
                 ImGui::TreePop();
             }
             ImGui::PopID();
@@ -1424,7 +1442,7 @@ namespace Editor
                 w.activeMaterial = slots.empty() ? 0 : slots.front();
             if (sections.Show("Material", "surface base color metallic roughness emissive emission HDR exposure normal "
                                           "shader transmission ior specular sheen clearcoat subsurface anisotropy hair "
-                                          "Chiang beta alpha cuticle tilt textures"))
+                                          "Chiang beta alpha cuticle tilt textures UV transform offset scale rotation"))
                 MaterialControls(w, {slots.data(), slots.size()}, sceneMaterials);
             bool hair = w.scene->materials[w.activeMaterial].shaderBlockID == 1;
             if (sections.Show("Material presets", hair ? "hair color swatches blond brown black auburn red gray white"

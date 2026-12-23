@@ -110,7 +110,8 @@ bool SeparableBSSRDF_SampleSp<S : ISampler>(
                 float opacity = 1.0f;
                 if (material.baseColorTexture != ~0u) {
                     float2 uv = GetHitUV(inst.resourceOffset, primitive, bary, inst);
-                    float4 baseColor = material.baseColorFactor * MaterialSampleLevel(globalParams, material.baseColorTexture, gTexSampler, uv, 0);
+                    float4 baseColor = material.baseColorFactor * MaterialSampleLevel(globalParams,
+                        material.baseColorTexture, material.baseColorUV, gTexSampler, uv, 0);
                     opacity = baseColor.a;
                 } else {
                     opacity = material.baseColorFactor.a;
@@ -185,7 +186,7 @@ void ComputeMain(uint3 tid : SV_DispatchThreadID)
 }
 #endif
 
-void SampleMaterials(uint channel, GSMaterial material, float2 uv, float2 uvDX, float2 uvDY,
+void SampleMaterials(uint channel, GSMaterial material, HitState hit,
     out float4 baseColor, out float4 normalTBN, out float4 pbrMetalRough, out float4 emissive,
     out float transmission, out float specularFactor, out float3 specularColorFactor,
     out float anisotropyStrength, out float2 anisotropyDirection,
@@ -195,33 +196,34 @@ void SampleMaterials(uint channel, GSMaterial material, float2 uv, float2 uvDX, 
     int materialFlags = globalParams.dbgMaterialFlags;
     baseColor = material.baseColorFactor;
     if (material.baseColorTexture != ~0u)
-        baseColor *= SampleMaterialTexture(material.baseColorTexture, uv, uvDX, uvDY, channel);
+        baseColor *= SampleMaterialTexture(hit, channel, material.baseColorTexture, material.baseColorUV);
     if ((materialFlags & uint32_t(MaterialFlagsBits.DbgWhiteBaseColor)) != 0u)
         baseColor = float4(1.0f, 1.0f, 1.0f, baseColor.a);
     normalTBN = float4(0, 0, 1, 0);
     if (material.normalTexture != ~0u)
     {
-        float2 xy = (SampleMaterialTexture(material.normalTexture, uv, uvDX, uvDY, channel).xy * 2 - 1) * material.normalScale;
+        float2 xy = (SampleMaterialTexture(hit, channel, material.normalTexture, material.normalUV).xy * 2 - 1)
+                  * material.normalScale;
         normalTBN.xyz = float3(xy, sqrt(saturate(1.0 - dot(xy, xy))));
     }
     pbrMetalRough = float4(1, material.roughnessFactor, material.metallicFactor, 1);
     if (material.metallicRoughnessTexture != ~0u)
-        pbrMetalRough *= SampleMaterialTexture(material.metallicRoughnessTexture, uv, uvDX, uvDY, channel);
+        pbrMetalRough *= SampleMaterialTexture(hit, channel, material.metallicRoughnessTexture, material.metallicRoughnessUV);
     emissive = float4(material.emissiveFactor, 0);
     if (material.emissiveTexture != ~0u)
-        emissive *= SampleMaterialTexture(material.emissiveTexture, uv, uvDX, uvDY, channel);
+        emissive *= SampleMaterialTexture(hit, channel, material.emissiveTexture, material.emissiveUV);
 
     transmission = material.transmissionFactor;
     if (transmission > EPS && material.transmissionTexture != ~0u)
-        transmission *= SampleMaterialTexture(material.transmissionTexture, uv, uvDX, uvDY, channel).r;
+        transmission *= SampleMaterialTexture(hit, channel, material.transmissionTexture, material.transmissionUV).r;
 
     specularFactor = material.specularFactor;
     if (specularFactor > EPS && material.specularTexture != ~0u)
-        specularFactor *= SampleMaterialTexture(material.specularTexture, uv, uvDX, uvDY, channel).a;
+        specularFactor *= SampleMaterialTexture(hit, channel, material.specularTexture, material.specularUV).a;
 
     specularColorFactor = material.specularColorFactor;
     if (MaxComponent(specularColorFactor) > EPS && material.specularColorTexture != ~0u)
-        specularColorFactor *= SampleMaterialTexture(material.specularColorTexture, uv, uvDX, uvDY, channel).rgb;
+        specularColorFactor *= SampleMaterialTexture(hit, channel, material.specularColorTexture, material.specularColorUV).rgb;
 
     float c = cos(material.anisotropyRotation);
     float s = sin(material.anisotropyRotation);
@@ -229,7 +231,7 @@ void SampleMaterials(uint channel, GSMaterial material, float2 uv, float2 uvDX, 
     anisotropyDirection = float2(c, s);
     if (anisotropyStrength > EPS && material.anisotropyTexture != ~0u)
     {
-        float3 anisotropyTex = SampleMaterialTexture(material.anisotropyTexture, uv, uvDX, uvDY, channel).rgb;
+        float3 anisotropyTex = SampleMaterialTexture(hit, channel, material.anisotropyTexture, material.anisotropyUV).rgb;
         float2 texDirection = anisotropyTex.rg * 2.0f - float2(1.0f);
         texDirection = LengthSquared(texDirection) > 1e-8f ? normalize(texDirection) : float2(1.0f, 0.0f);
         anisotropyDirection = float2(c * texDirection.x - s * texDirection.y,
@@ -239,24 +241,25 @@ void SampleMaterials(uint channel, GSMaterial material, float2 uv, float2 uvDX, 
 
     float3 sheenColor = material.sheenColorFactor;
     if (MaxComponent(sheenColor) > EPS && material.sheenColorTexture != ~0u)
-        sheenColor *= SampleMaterialTexture(material.sheenColorTexture, uv, uvDX, uvDY, channel).rgb;
+        sheenColor *= SampleMaterialTexture(hit, channel, material.sheenColorTexture, material.sheenColorUV).rgb;
 
     sheenWeight = saturate(MaxComponent(sheenColor));
     sheenTint = sheenWeight > EPS ? saturate(sheenColor / sheenWeight) : float3(1.0f);
 
     sheenRoughness = material.sheenRoughnessFactor;
     if (sheenWeight > EPS && material.sheenRoughnessTexture != ~0u)
-        sheenRoughness *= SampleMaterialTexture(material.sheenRoughnessTexture, uv, uvDX, uvDY, channel).a;
+        sheenRoughness *= SampleMaterialTexture(hit, channel, material.sheenRoughnessTexture, material.sheenRoughnessUV).a;
     sheenRoughness = saturate(sheenRoughness);
 
     clearcoatFactor = material.clearcoatFactor;
     if (clearcoatFactor > EPS && material.clearcoatTexture != ~0u)
-        clearcoatFactor *= SampleMaterialTexture(material.clearcoatTexture, uv, uvDX, uvDY, channel).r;
+        clearcoatFactor *= SampleMaterialTexture(hit, channel, material.clearcoatTexture, material.clearcoatUV).r;
     clearcoatFactor = saturate(clearcoatFactor);
 
     clearcoatRoughness = material.clearcoatRoughnessFactor;
     if (clearcoatFactor > EPS && material.clearcoatRoughnessTexture != ~0u)
-        clearcoatRoughness *= SampleMaterialTexture(material.clearcoatRoughnessTexture, uv, uvDX, uvDY, channel).g;
+        clearcoatRoughness *= SampleMaterialTexture(hit, channel, material.clearcoatRoughnessTexture,
+                                                   material.clearcoatRoughnessUV).g;
     clearcoatRoughness = saturate(clearcoatRoughness);
 }
 
@@ -274,7 +277,7 @@ IMaterial MakeMaterial(uint channel, HitPayload payload, inout HitState hit, flo
     float3 sheenTint;
     float clearcoatFactor, clearcoatRoughness;
 
-    SampleMaterials(channel, material, hit.uv, hit.uvDX, hit.uvDY,
+    SampleMaterials(channel, material, hit,
                     baseColor4, normalTBN, pbrMetalRough, emissive4,
                     transmission, specularFactor, specularColorFactor,
                     anisotropyStrength, anisotropyDirection,
@@ -317,7 +320,7 @@ float3 VisualizeTextureLOD(HitPayload payload, float2 uvDX, float2 uvDY)
     if (material.baseColorTexture == ~0u)
         return float3(0.0f);
 
-    return MaterialMipColor(globalParams, material.baseColorTexture, uvDX, uvDY,
+    return MaterialMipColor(globalParams, material.baseColorTexture, material.baseColorUV, uvDX, uvDY,
                             (kCompileOptions & uint32_t(PTCompileOptionsBits.ForceTextureLOD0)) != 0);
 }
 

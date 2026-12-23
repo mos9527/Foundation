@@ -199,6 +199,24 @@ namespace Editor::DocumentIO
                            m.clearcoatFactor, m.clearcoatRoughnessFactor, m.subsurfaceFactor, m.subsurfaceScale,
                            m.subsurfaceColor, m.subsurfaceRadius, m.shaderBlockID, m.hairBetaM, m.hairBetaN,
                            m.hairAlpha);
+                auto uv = [&](StringView name, GSUVTransform& t)
+                {
+                    if constexpr (A::loading)
+                        t = {};
+                    OptionalGroup(a, name, t != GSUVTransform{}, [&] { a(t); });
+                };
+                uv("baseColorUV", m.baseColorUV);
+                uv("emissiveUV", m.emissiveUV);
+                uv("metallicRoughnessUV", m.metallicRoughnessUV);
+                uv("normalUV", m.normalUV);
+                uv("transmissionUV", m.transmissionUV);
+                uv("specularUV", m.specularUV);
+                uv("specularColorUV", m.specularColorUV);
+                uv("anisotropyUV", m.anisotropyUV);
+                uv("sheenColorUV", m.sheenColorUV);
+                uv("sheenRoughnessUV", m.sheenRoughnessUV);
+                uv("clearcoatUV", m.clearcoatUV);
+                uv("clearcoatRoughnessUV", m.clearcoatRoughnessUV);
                 break;
             }
         case Section::Textures:

@@ -85,10 +85,11 @@ float3 Gather(float3 p, float3 dir, float g, uint skip, uint2 pixel, inout PCG r
     GSMaterial m = LoadMaterial(inst.materialIndex);
     float3 base = m.baseColorFactor.rgb;
     if (m.baseColorTexture != ~0u)
-        base *= MaterialSampleLevel(globalParams, m.baseColorTexture, gTexSampler, h.uv, 0).rgb;
+        base *= MaterialSampleLevel(globalParams, m.baseColorTexture, m.baseColorUV, gTexSampler, h.uv, 0).rgb;
     float metallic = m.metallicFactor;
     if (m.metallicRoughnessTexture != ~0u)
-        metallic *= MaterialSampleLevel(globalParams, m.metallicRoughnessTexture, gTexSampler, h.uv, 0).b;
+        metallic *= MaterialSampleLevel(globalParams, m.metallicRoughnessTexture, m.metallicRoughnessUV,
+                                        gTexSampler, h.uv, 0).b;
     bool diffuseOnly = (globalParams.dbgMaterialFlags & uint(MaterialFlagsBits.DbgDiffuseOnly)) != 0;
     if (globalParams.dbgMaterialFlags & uint(MaterialFlagsBits.DbgWhiteBaseColor)) base = 1;
     if (diffuseOnly) metallic = 0;

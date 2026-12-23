@@ -23,7 +23,7 @@ bool ProbeTraceRay(float3 p, float3 d, float limit, inout PCG rng, out HitPayloa
         {
             float2 uv = GetHitUV(inst.resourceOffset, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), inst);
             if (m.baseColorTexture != ~0u)
-                alpha *= MaterialSampleLevel(globalParams, m.baseColorTexture, gTexSampler, uv, 0).a;
+                alpha *= MaterialSampleLevel(globalParams, m.baseColorTexture, m.baseColorUV, gTexSampler, uv, 0).a;
             alpha = RasterCoverageOpacity(alpha, SampleMaterialTransmission(globalParams, m, uv, gTexSampler));
         }
         if (alpha >= 1 || rng.sample() < alpha)
@@ -117,10 +117,10 @@ float3 ProbeDiffuseAlbedo(GSMaterial m, float2 uv)
 {
     float3 albedo = m.baseColorFactor.rgb;
     if (m.baseColorTexture != ~0u)
-        albedo *= MaterialSampleLevel(globalParams, m.baseColorTexture, gTexSampler, uv, 0).rgb;
+        albedo *= MaterialSampleLevel(globalParams, m.baseColorTexture, m.baseColorUV, gTexSampler, uv, 0).rgb;
     float metal = m.metallicFactor;
     if (m.metallicRoughnessTexture != ~0u)
-        metal *= MaterialSampleLevel(globalParams, m.metallicRoughnessTexture, gTexSampler, uv, 0).b;
+        metal *= MaterialSampleLevel(globalParams, m.metallicRoughnessTexture, m.metallicRoughnessUV, gTexSampler, uv, 0).b;
     return saturate(albedo) * (1 - saturate(metal));
 }
 

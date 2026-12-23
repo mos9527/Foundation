@@ -35,7 +35,7 @@ Fragment drawTextureLOD(V2F input)
     float3 color = float3(0.0f);
     if (material.baseColorTexture != ~0u)
     {
-        color = MaterialMipColor(globalParams, material.baseColorTexture, ddx(input.uv), ddy(input.uv),
+        color = MaterialMipColor(globalParams, material.baseColorTexture, material.baseColorUV, ddx(input.uv), ddy(input.uv),
                                  (flags & uint32_t(ViewFlagsBits.ForceTextureLOD0)) != 0);
     }
     output.RT0 = float4(color, 1.0f);
@@ -45,11 +45,11 @@ Fragment drawTextureLOD(V2F input)
     return output;
 }
 
-float4 SampleMaterialTexture(uint textureIndex, float2 uv, uint channel)
+float4 SampleMaterialTexture(uint textureIndex, GSUVTransform mapping, float2 uv, uint channel)
 {
     if ((flags & uint32_t(ViewFlagsBits.ForceTextureLOD0)) != 0)
-        return MaterialSampleLevel(globalParams, textureIndex, textureSampler, uv, 0, channel);
-    return MaterialSample(globalParams, textureIndex, textureSampler, uv, channel);
+        return MaterialSampleLevel(globalParams, textureIndex, mapping, textureSampler, uv, 0, channel);
+    return MaterialSample(globalParams, textureIndex, mapping, textureSampler, uv, channel);
 }
 
 // FLM RGB9E5 DC + signed half L1 bands, followed by the resolved linear unlit color.
@@ -99,16 +99,17 @@ Fragment drawGBuffer(V2F input, float2 fragCoord){
     GSMaterial material = GSLoad<GSMaterial>(materials, globalParams.materials.offset + input.materialIndex);
     float4 baseColor = material.baseColorFactor;
     if (material.baseColorTexture != ~0u)
-        baseColor *= SampleMaterialTexture(material.baseColorTexture, input.uv, channel);
+        baseColor *= SampleMaterialTexture(material.baseColorTexture, material.baseColorUV, input.uv, channel);
     if ((materialFlags & uint32_t(MaterialFlagsBits.DbgWhiteBaseColor)) != 0u)
         baseColor = float4(1.0f, 1.0f, 1.0f, baseColor.a);
     bool diffuseOnly = (materialFlags & uint32_t(MaterialFlagsBits.DbgDiffuseOnly)) != 0u;
     float4 pbrMetalRough = float4(1, material.roughnessFactor, material.metallicFactor, 1);
     if (material.metallicRoughnessTexture != ~0u)
-        pbrMetalRough *= SampleMaterialTexture(material.metallicRoughnessTexture, input.uv, channel);
+        pbrMetalRough *= SampleMaterialTexture(material.metallicRoughnessTexture, material.metallicRoughnessUV,
+                                              input.uv, channel);
     float transmission = diffuseOnly ? 0.0f : material.transmissionFactor * (1.0f - saturate(pbrMetalRough.z));
     if (transmission > 0.0f && material.transmissionTexture != ~0u)
-        transmission *= SampleMaterialTexture(material.transmissionTexture, input.uv, channel).r;
+        transmission *= SampleMaterialTexture(material.transmissionTexture, material.transmissionUV, input.uv, channel).r;
     uint instance = input.instanceID - globalParams.instances.offset;
     float coverage = RasterCoverageOpacity(baseColor.a, transmission);
     if (!RasterSurfaceCovered(globalParams, coverage,
@@ -117,7 +118,8 @@ Fragment drawGBuffer(V2F input, float2 fragCoord){
     float4 normalTBN = float4(0,0,1,0);
     if (material.normalTexture != ~0u)
     {
-        float2 xy = (SampleMaterialTexture(material.normalTexture, input.uv, channel).xy * 2 - 1) * material.normalScale;
+        float2 xy = (SampleMaterialTexture(material.normalTexture, material.normalUV, input.uv, channel).xy * 2 - 1)
+                  * material.normalScale;
         normalTBN.xyz = float3(xy, sqrt(saturate(1.0 - dot(xy, xy))));
     }
     if (diffuseOnly)
@@ -127,7 +129,7 @@ Fragment drawGBuffer(V2F input, float2 fragCoord){
     }
     float4 emissive = float4(material.emissiveFactor,0);
     if (material.emissiveTexture != ~0u)
-        emissive *= SampleMaterialTexture(material.emissiveTexture, input.uv, channel);
+        emissive *= SampleMaterialTexture(material.emissiveTexture, material.emissiveUV, input.uv, channel);
     // -- GBuffer Packing
     float3 normal = normalize(input.tangent * normalTBN.x + input.bitangent * normalTBN.y + input.normal * normalTBN.z);
     float2 normalOct = packUnitOctahedralSnorm(normal) * 0.5f + 0.5f;

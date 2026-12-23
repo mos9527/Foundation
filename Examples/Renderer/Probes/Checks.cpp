@@ -1262,6 +1262,11 @@ namespace ProbeExample
                 bytes[offset + 3] = mip == 5 ? 0 : 255;
             }
         }
+        // Only the transformed face centre lands on the green patch at (0.25, 0.75).
+        GSUVTransform rotated{.offset = {.5f, .25f}, .scale = {1, .5f}, .rotation = radians(90.f)};
+        for (uint32_t y = 320; y < 448; ++y)
+            for (uint32_t x = 64; x < 192; ++x)
+                bytes[4 * (y * source.GetWidth() + x) + 1] = 255;
         source.bytes.Borrow(AssetBytes::FromOwned(std::move(bytes)));
         auto descriptor = SerializedFromTexture(source);
         auto blobs = source.BlobReader();
@@ -1269,12 +1274,13 @@ namespace ProbeExample
         CHECK(gpu.UploadMaterialTexture(blobs, descriptor, streamed) == GPUScene::Result::InProgress);
         CHECK(gpu.Upload(&blobs, descriptor, ordinary) == GPUScene::Result::InProgress);
         gpu.Join();
-        auto commit = [&](TextureHandle handle)
+        auto commit = [&](TextureHandle handle, GSUVTransform uv = {})
         {
             auto t = gpu.BeginScene(1, 1, 1, false);
             t.lights[0] = {.flags = kGSLightTypeEnvironment, .power = 0};
             t.instances[0] = {.resourceIndex = box.index};
-            t.materials[0] = {.baseColorTexture = handle.index, .baseColorFactor = {1, 1, 1, 1}, .roughnessFactor = 1};
+            t.materials[0] = {.baseColorTexture = handle.index, .baseColorFactor = {1, 1, 1, 1},
+                              .roughnessFactor = 1, .baseColorUV = uv};
             gpu.EndScene(t);
         };
         commit(streamed);
@@ -1296,7 +1302,7 @@ namespace ProbeExample
         Vector<Renderer::DebugGraphEdge> edges(GLOBAL_ALLOC);
         r->DbgGetGraph(nodes, edges);
         Vector<double>* profile = nullptr;
-        auto draw = [&]
+        auto draw = [&](int channel = 0)
         {
             gpu.BeginTextureFrame();
             gpu.UpdateUBO(ubo);
@@ -1323,7 +1329,7 @@ namespace ProbeExample
             peak = std::max(peak, stats.resident + stats.pending + stats.retiring);
             CHECK(stats.uploaded <= (1u << 20));
             size_t center = (cfg.renderExtent.y / 2) * cfg.renderExtent.x + cfg.renderExtent.x / 2;
-            return int(r->DerefResource(readback).Get<RHIBuffer*>()->Map<uint8_t>()[4 * center]);
+            return int(r->DerefResource(readback).Get<RHIBuffer*>()->Map<uint8_t>()[4 * center + channel]);
         };
         auto settle = [&](int expected)
         {
@@ -1381,7 +1387,9 @@ namespace ProbeExample
         settle(16);
         int reference = draw();
         commit(ordinary);
-        CHECK(draw() == reference);
+        CHECK(draw() == reference && draw(1) == 0);
+        commit(ordinary, rotated);
+        CHECK(draw(1) == 255);
         std::fprintf(stderr, "Material streaming peak %zu bytes, maximum upload %zu bytes/frame\n", peak, maxUpload);
         Examples_ResetRenderer(ctx);
         // Inspect the raw overlay colors. A fixed coarse chain and a level-zero request have
@@ -1430,7 +1438,7 @@ namespace ProbeExample
             auto image = Examples_BuildTonemappingPass(r, &ubo, trace, false);
             auto result = Examples_ReadbackRGBA8(r, image, cfg.renderExtent);
             r->EndSetup();
-            auto sample = [&]
+            auto sample = [&](int channel = 0)
             {
                 ubo.ptMaterialMip = gpu.textureStreaming.PathTracingMip();
                 gpu.BeginTextureFrame(ubo.ptMaterialMip >= 0);
@@ -1439,11 +1447,19 @@ namespace ProbeExample
                 ubo.accumulatedFrames = 0;
                 Examples_NewFrame(r);
                 r->WaitForFrame();
-                return r->DerefResource(result).Get<RHIBuffer*>()->Map<uint8_t>()[4 * (32 * 64 + 32)];
+                return r->DerefResource(result).Get<RHIBuffer*>()->Map<uint8_t>()[4 * (32 * 64 + 32) + channel];
             };
             auto fullMip = sample();
             commit(ordinary);
             CHECK(fullMip == sample() && fullMip != 0);
+            commit(ordinary, rotated);
+            CHECK(sample(1) > 127);
+            gpu.textureStreaming.fixed = false;
+            commit(ordinary, {.scale = {0, 0}});
+            CHECK(sample() == fullMip);
+            commit(ordinary, {.scale = {128, 128}});
+            CHECK(sample() > fullMip);
+            gpu.textureStreaming.fixed = true;
             commit(streamed);
             gpu.textureStreaming.fixedMip = 4;
             for (int i = 0; i < 32 && !gpu.FixedTextureMipReady(); ++i) sample();
