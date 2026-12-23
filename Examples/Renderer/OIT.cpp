@@ -1,3 +1,4 @@
+// --oit-grid-shading shades AVBOIT at the visibility grid resolution.
 // Compare --transparency=stochastic|forward|avboit on panes, interwoven ribbons and nested shells.
 
 #include <Renderer/Rasterizer/TAA.hpp>
@@ -560,8 +561,10 @@ int main(int argc, char** argv)
     args("oit-range", 128.f) >> cfg.oitRange;
     args("oit-view", 0u) >> cfg.oitView;
     cfg.oitAdaptive = !args["fixed"];
+    cfg.oitGridShading = args["oit-grid-shading"];
     if (test)
     {
+        CHECK_MSG(!cfg.oitGridShading, "--test-oit requires full-resolution fragment capture");
         CHECK(IsRaster(s.mode) && cfg.transparency != RasterTransparency::Stochastic && cfg.oitView == 0);
         cfg.temporalReconstruction = true; // FP16 AOVs without TAA
         cfg.oitCapture = &reference.capture;

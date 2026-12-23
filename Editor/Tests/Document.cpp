@@ -99,6 +99,7 @@ namespace
         view.config.froxel.slices = 79;
         view.config.transparency = RasterTransparency::AVBOIT;
         view.config.oitAdaptive = false;
+        view.config.oitGridShading = true;
         view.config.oitSlices = 91;
         view.config.viewFlags = ViewFlagsBits::EnableRasterRTShadows | ViewFlagsBits::ForceRasterHardShadows;
         view.config.cullFlags = CullFlagsBits::Backface;
@@ -155,7 +156,7 @@ namespace
             CHECK(!restored.config.froxel.enabled && restored.config.froxel.lighting == 2 &&
                   !restored.config.froxel.probeLighting &&
                   restored.config.froxel.slices == 79 && restored.config.transparency == RasterTransparency::AVBOIT &&
-                  !restored.config.oitAdaptive && restored.config.oitSlices == 91);
+                  !restored.config.oitAdaptive && restored.config.oitGridShading && restored.config.oitSlices == 91);
             CHECK(restored.meter.autoExposure && restored.enableBloom && restored.bloom.intensity == .42f &&
                   restored.grading.channelMixer == view.grading.channelMixer && restored.lens == view.lens);
             CHECK(!restored.paused && restored.display == Display::Rendered && !restored.ubo.accumulatedFrames &&

@@ -67,7 +67,6 @@ namespace Froxel
 
     void BindField(Renderer* r, PassHandle p, Field field, RHIPipelineStage stage)
     {
-        r->BindTextureSRV(p, field.cells, "fogCells", stage, View());
         r->BindTextureSRV(p, field.integral, "fogIntegral", stage, View());
         r->BindTextureSampler(p, field.sampler, "gridSampler");
     }
@@ -84,6 +83,7 @@ namespace Froxel
                 r->BindShader(p, kCS, "main",
                               r->GetApplication()->ResolveRelativePathBase("Data/Shaders/ECSFroxelComposite.spv"));
                 BindField(r, p, field, kCompute);
+                r->BindTextureSRV(p, field.cells, "fogCells", kCompute, View());
                 r->BindBufferUniform(p, input.globalUBO, kCompute, "globalParams");
                 r->BindTextureSRV(p, input.depth, "sceneDepth", kCompute,
                                   {.format = RHIResourceFormat::D32SignedFloat,

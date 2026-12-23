@@ -33,7 +33,7 @@ float4 MarchFog(uint2 pixel, float2 size)
     uint nextIndex = globalParams.volumes.count;
     FogCandidates candidates = FogCandidates(origin, dir, 0, surfaceT);
     uint index;
-    while (candidates.next(index))
+    while (candidates.next(index, true))
     {
         float a = 0, b = surfaceT;
         if (!FogInterval(LoadFog(index), origin, dir, a, b)) continue;
@@ -61,7 +61,7 @@ float4 MarchFog(uint2 pixel, float2 size)
         contributors.mask = candidateMask;
         contributors.nextBase = nextIndex;
         uint i;
-        while (contributors.next(i))
+        while (contributors.next(i, true))
         {
             GSFogVolume v = LoadFog(i);
             float extinction = v.densityScale * FogDensity(v, p);

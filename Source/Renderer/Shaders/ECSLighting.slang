@@ -60,6 +60,23 @@ void StoreDiffuse(uint2 pixel, float3 diffuse)
 #endif
 }
 
+#ifdef RASTER_FOG
+#include "IFroxelGrid.slang"
+#include "IFroxelFog.slang"
+[[vk::push_constant]] FroxelGrid fogGrid;
+#endif
+
+void StoreLighting(uint2 pixel, float depthValue, float3 diffuse, float3 specular)
+{
+#ifdef RASTER_FOG
+    float4 fog = FogAtDepth(fogGrid, FroxelUV(pixel + .5f), FroxelViewDepth(depthValue));
+    diffuse = fog.rgb + fog.a * diffuse;
+    specular *= fog.a;
+#endif
+    StoreDiffuse(pixel, diffuse);
+    specularOutput[pixel] = float4(LimitRasterColor(specular, globalParams.rasterPackedHDR), 1);
+}
+
 float EnvLightAzimuth()
 {
     return GSLoad<GSLight>(lights, globalParams.lights.offset).params.x / 180.0f * Pi;
@@ -127,7 +144,6 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
 #endif
     float3 baseColor = color0.xyz;
     if (ndcDepth <= EPS) {
-        StoreDiffuse(tid, 0);
         float3 envLight = EnvLightTint();
         if (globalParams.hasEnvMap != 0u &&
             GSLightHasFlag(GSLoad<GSLight>(lights, globalParams.lights.offset), uint32_t(GSLightFlagsBits.EnvironmentMap))) {
@@ -140,7 +156,7 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
                            .SampleLevel(gLutSampler, EnvMapDirToUV(dir, azimuth), 0).xyz;
             envLight = Le * EnvLightTint();
         }
-        specularOutput[tid] = float4(LimitRasterColor(envLight, globalParams.rasterPackedHDR), 1.0f);
+        StoreLighting(tid, ndcDepth, 0, envLight);
         return;
     }
 
@@ -249,7 +265,6 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
 #endif
         Ld += emissive;
 
-        StoreDiffuse(tid, Ld);
-        specularOutput[tid] = float4(LimitRasterColor(Ls, globalParams.rasterPackedHDR), 1.0f);
+        StoreLighting(tid, ndcDepth, Ld, Ls);
     }
 }

@@ -1,4 +1,4 @@
-// The reduced optical-depth splat and both full-resolution draws share
+// The optical-depth splat and both shading paths share
 // geometry, material opacity and sidedness. Only explicit Blend meshes enter.
 import ICommon;
 import IFlags;
@@ -24,7 +24,7 @@ Texture2D<float> sceneDepth;
 #if OIT_FOG
 #include "IFroxelFog.slang"
 #endif
-struct Draw { FroxelGrid grid, fog; uint instance, display, capacity; };
+struct Draw { FroxelGrid grid, fog; uint instance, display, capacity, gridShading; };
 [[vk::push_constant]] Draw pc;
 
 struct Vertex
@@ -70,7 +70,7 @@ float4 ReadMap(uint index, GSUVTransform mapping, float2 uv)
     if (index == ~0u) return 1;
     // Match the alpha mip at both resolutions. The low-res draw sees larger derivatives.
     float2 scale = 1;
-#if OIT_SPLAT
+#if OIT_SPLAT || defined(OIT_REDUCED)
     scale = float2(pc.grid.width,pc.grid.height) / float2(globalParams.fbWidth,globalParams.fbHeight);
 #endif
     if (globalParams.dbgViewFlags & uint(ViewFlagsBits.ForceTextureLOD0))
@@ -109,16 +109,24 @@ float fragMain(Vertex v) : SV_Target0
     if (alpha == 0) discard;
     uint2 tile = uint2(v.pos.xy);
     float2 tileSize = float2(globalParams.fbWidth,globalParams.fbHeight) / float2(pc.grid.width,pc.grid.height);
-    uint2 start = uint2(tile * tileSize);
-    uint2 end = min(uint2(ceil((tile+1)*tileSize)),uint2(globalParams.fbWidth,globalParams.fbHeight));
-    // A center depth would punch holes at foreground silhouettes. Reject
-    // only when the entire tile is closer than the nearest possible fragment.
-    float nearDepth = v.pos.z + .5f * (abs(ddx(v.pos.z)) + abs(ddy(v.pos.z)));
-    bool visible = false;
-    for (uint y = start.y; !visible && y < end.y; ++y)
-        for (uint x = start.x; x < end.x; ++x)
-            if (nearDepth >= sceneDepth[uint2(x,y)]) { visible = true; break; }
-    if (!visible) discard;
+    if (pc.gridShading)
+    {
+        // Match the manual depth test in the grid-resolution shading pass.
+        if (v.pos.z < sceneDepth[uint2(v.pos.xy * tileSize)]) discard;
+    }
+    else
+    {
+        uint2 start = uint2(tile * tileSize);
+        uint2 end = min(uint2(ceil((tile+1)*tileSize)),uint2(globalParams.fbWidth,globalParams.fbHeight));
+        // A center depth would punch holes at foreground silhouettes. Reject
+        // only when the entire tile is closer than the nearest possible fragment.
+        float nearDepth = v.pos.z + .5f * (abs(ddx(v.pos.z)) + abs(ddy(v.pos.z)));
+        bool visible = false;
+        for (uint y = start.y; !visible && y < end.y; ++y)
+            for (uint x = start.x; x < end.x; ++x)
+                if (nearDepth >= sceneDepth[uint2(x,y)]) { visible = true; break; }
+        if (!visible) discard;
+    }
     uint layer; float t;
     uint index = Cell(tile, FroxelViewDepth(v.pos.z), layer, t);
     uint delta = max(1u, uint(round(OpticalDepth(alpha) * 65536.f)));
@@ -146,15 +154,23 @@ RWStructuredBuffer<uint4> fragments;
 [earlydepthstencil]
 Layers fragMain(Vertex v)
 {
-    uint2 pixel = uint2(v.pos.xy);
+    float2 screen = v.pos.xy;
 #if OIT_GRID
     float2 tileSize = float2(globalParams.fbWidth,globalParams.fbHeight)/float2(pc.grid.width,pc.grid.height);
+#ifdef OIT_REDUCED
+    uint2 tile = uint2(v.pos.xy);
+    screen *= tileSize;
+    float tileDepth = v.pos.z;
+    if (tileDepth < sceneDepth[uint2(screen)]) discard;
+#else
     uint2 tile = min(uint2(v.pos.xy/tileSize),uint2(pc.grid.width,pc.grid.height)-1);
     // Device depth is affine across the triangle. Query the same point as
     // the low-res splat to avoid attenuating a sloping pane by itself.
     float2 dz = float2(ddx(v.pos.z),ddy(v.pos.z));
     float tileDepth = v.pos.z + dot(dz,(tile+.5f)*tileSize-v.pos.xy);
 #endif
+#endif
+    uint2 pixel = uint2(screen);
     GSMaterial m = GSLoad<GSMaterial>(materials,globalParams.materials.offset+v.material);
     float4 base = m.baseColorFactor * ReadMap(m.baseColorTexture, m.baseColorUV, v.uv);
     float alpha = saturate(base.a);
@@ -211,7 +227,7 @@ Layers fragMain(Vertex v)
     }
     float z = FroxelViewDepth(v.pos.z);
 #if OIT_FOG
-    float4 fog = FogAtDepth(pc.fog,FroxelUV(v.pos.xy),z);
+    float4 fog = FogAtDepth(pc.fog,FroxelUV(screen),z);
     d = fog.rgb + fog.a*d;
     s *= fog.a;
 #endif

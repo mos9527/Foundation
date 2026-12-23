@@ -27,7 +27,7 @@ struct FogCandidates
         base = mask = nextBase = 0;
     }
 
-    [mutating] bool next(out uint volume)
+    [mutating] bool next(out uint volume, bool cameraRay = false)
     {
         while (mask == 0 && nextBase < globalParams.volumes.count)
         {
@@ -42,12 +42,17 @@ struct FogCandidates
                 if (q.CandidateType() != CANDIDATE_PROCEDURAL_PRIMITIVE) continue;
                 uint id = q.CandidateInstanceID();
                 if (id < base) continue;
+                if (cameraRay && id < 128)
+                {
+                    if (!(globalParams.fogViewMask[id / 32] & (1u << (id % 32)))) continue;
+                }
                 if (id - base < 32) mask |= 1u << (id - base);
                 else nextBase = min(nextBase, id);
             }
 #else
-            uint count = min(32u, globalParams.volumes.count - base);
+            uint count = min(32u - base % 32, globalParams.volumes.count - base);
             mask = ~0u >> (32u - count);
+            if (cameraRay && base < 128) mask &= globalParams.fogViewMask[base / 32] >> (base % 32);
             nextBase = base + count;
 #endif
         }

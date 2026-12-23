@@ -194,6 +194,8 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
             view.rasterPackedHDR = packedHDR;
             view.rasterTransparency = forward ? uint32_t(cfg.transparency) : 0u;
             view.rasterFaceCulling = (cfg.cullFlags & CullFlagsBits::Backface) ? 1u : 0u;
+            if (gpu.volumeBuffer != kInvalidHandle)
+                CullFogVolumes(view, *gpu.scene, cfg.froxel.enabled || forward ? cfg.froxel.range : 0.f);
             gpu.scene->PrepareViewMotionHistory(view, lastSample);
             cmd->UpdateBuffer(ubo, 0, AsBytes(AsSpan(view)));
             for (auto buffer : cullInitBuffers)
@@ -811,6 +813,12 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                 effectCtx.probeGI = renderer->CreateResource("Screen probe GI",
                     RHITextureDesc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage,
                                    .extent = {w, h, 1}, .format = RHIResourceFormat::R32Uint, .arrayLayers = giLayers});
+            const bool fog = !disableRT && gpu.volumeBuffer != kInvalidHandle;
+            // Only the final lighting writer can apply extinction and in-scattering.
+            const bool fuseFog = fog && !screenLighting && !cfg.froxel.display && (cfg.froxel.enabled || forward);
+            Froxel::Field field{};
+            if (fuseFog)
+                BuildFogVolumePass(renderer, gpu, cfg, false, out, &field, FogComposite::Lighting);
             renderer->CreatePass(
                 "Lighting", RHIDeviceQueueType::Graphics, 0u,
                 [=](PassHandle self, Renderer* r)
@@ -820,8 +828,9 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                     String shader;
                     if (probeLighting)
                     {
-                        shader = Format("Data/Shaders/ECSLighting_Probes{}{}{}.spv", giLayers ? "GI" : "",
-                                        separateEnvironment ? "Reflections" : "", exactProbes ? "Exact" : "");
+                        shader = Format("Data/Shaders/ECSLighting_Probes{}{}{}{}.spv", giLayers ? "GI" : "",
+                                        separateEnvironment ? "Reflections" : "", exactProbes ? "Exact" : "",
+                                        fuseFog ? "Fog" : "");
                         lightingFlags = BindProbeAO(effectCtx, self, r) |
                             (normalizeReflections ? kProbeNormalize : 0u) |
                             (cfg.probeSpecularOcclusion ? kProbeSkyOcclusion : 0u) |
@@ -838,7 +847,8 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                                                "Data/Shaders/ECSLighting_Base.spv";
                     else
                     {
-                        shader = separateEnvironment ? "Data/Shaders/ECSLighting_Reflections.spv" :
+                        shader = fuseFog ? "Data/Shaders/ECSLighting_Fog.spv" :
+                                 separateEnvironment ? "Data/Shaders/ECSLighting_Reflections.spv" :
                                                         "Data/Shaders/ECSLighting.spv";
                         r->BindBufferStorageRead(self, InstanceBuffer, RHIPipelineStageBits::ComputeShader, "instances");
                         r->BindTextureSRV(self, InstanceIDBuffer, "instanceID", RHIPipelineStageBits::ComputeShader, idView);
@@ -851,6 +861,11 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                     }
                     r->BindShader(self, RHIShaderStageBits::Compute, "main",
                                   r->GetApplication()->ResolveRelativePathBase(shader), AsBytes(AsSpan(lightingFlags)));
+                    if (fuseFog)
+                    {
+                        Froxel::BindField(r, self, field, RHIPipelineStageBits::ComputeShader);
+                        r->BindPushConstant(self, RHIShaderStageBits::Compute, 0, sizeof(FroxelGrid));
+                    }
                     if (separateEnvironment)
                         r->BindTextureUAV(self, environmentSpecular, "environmentSpecularOutput",
                                           RHIPipelineStageBits::ComputeShader,
@@ -894,11 +909,12 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                         r->CmdSetPipeline(self, cmd);
                     r->CmdBindDescriptorSet(self, cmd, "gTextures2D", gpu.textures2D->GetDescriptorSet());
                     r->CmdBindDescriptorSet(self, cmd, "gTexturesCube", gpu.texturesCube->GetDescriptorSet());
+                    if (fuseFog)
+                        r->CmdSetPushConstant(self, cmd, RHIShaderStageBits::Compute, 0, field.params.grid);
                     r->CmdDispatch(self, cmd, {w, h, 1});
                 });
             if (useRelax)
                 out.motionVectors = BuildGeometryMotionVectors(renderer, gpu, out);
-            const bool fog = !disableRT && gpu.volumeBuffer != kInvalidHandle;
             if (screenLighting)
             {
                 // Fog and AfterLighting extensions may modify the AOVs, including in place.
@@ -917,8 +933,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
             {
                 out.diffuse = effectCtx.diffuse;
                 out.specular = effectCtx.specular;
-                Froxel::Field field{};
-                if (fog)
+                if (fog && !fuseFog)
                     BuildFogVolumePass(renderer, gpu, cfg, useRTShadows, out, forward ? &field : nullptr);
                 if (forward)
                     BuildTransparency(renderer, globals, gpu, cfg, useRTShadows, field, LUTSampler, out);

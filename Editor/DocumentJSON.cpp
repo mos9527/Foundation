@@ -257,7 +257,7 @@ namespace Editor
             });
             group("raster", [&]
             {
-                VALUES(c.transparency, c.oitTileSize, c.oitSlices, c.oitRange, c.oitAdaptive);
+                VALUES(c.transparency, c.oitTileSize, c.oitSlices, c.oitRange, c.oitAdaptive, c.oitGridShading);
                 a.named("viewFlags,cullFlags", c.viewFlags.value, c.cullFlags.value);
                 VALUES(c.probeSpecularOcclusion, c.probeExactVisibility, u.lodThreshold, u.rasterRTShadowBias,
                        c.rasterMinLightTileIncidentEnergy, c.rasterShadowScalePercent, c.rasterLocalLightPeriod,

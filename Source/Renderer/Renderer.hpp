@@ -61,6 +61,7 @@ struct RendererConfig
     uint32_t oitTileSize{8}, oitSlices{128};
     float oitRange{128};
     bool oitAdaptive{true};
+    bool oitGridShading{}; // Shade AVBOIT at visibility resolution and upsample the layers.
     uint32_t oitView{};
     struct RasterTransparencyCapture* oitCapture{}; // Optional test readback, populated at graph setup.
     RHIExtent2D renderExtent{0u, 0u};

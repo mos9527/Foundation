@@ -34,6 +34,12 @@ foreach(SlangFile IN LISTS SLANG_FILES)
     set(PathtracerDefines)
     set(ShaderIncludes)
     set(ShaderDefines)
+    if (ShaderName STREQUAL "ECSOITResolve")
+        slangc_compile("Shader_ECSOITResolve_Reduced"
+            SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "ECSOITResolve_Reduced"
+            DEFINES OIT_REDUCED=1)
+        add_dependencies(Foundation_Shaders Shader_ECSOITResolve_Reduced)
+    endif()
     if (ShaderName STREQUAL "ETransparency")
         slangc_compile("Shader_ETransparency_Splat"
             SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "ETransparency_Splat"
@@ -51,6 +57,12 @@ foreach(SlangFile IN LISTS SLANG_FILES)
                         SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${variant}_Capture"
                         CAPABILITIES ${ShaderCapabilities} DEFINES OIT_SPLAT=0 OIT_GRID=${grid} OIT_FOG=${fog} OIT_RT=${rt} OIT_CAPTURE=1)
                     add_dependencies(Foundation_Shaders "Shader_${variant}_Capture")
+                    if (grid)
+                        slangc_compile("Shader_${variant}_Reduced"
+                            SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${variant}_Reduced"
+                            CAPABILITIES ${ShaderCapabilities} DEFINES OIT_SPLAT=0 OIT_GRID=1 OIT_FOG=${fog} OIT_RT=${rt} OIT_REDUCED=1)
+                        add_dependencies(Foundation_Shaders "Shader_${variant}_Reduced")
+                    endif()
                 endforeach()
             endforeach()
         endforeach()
@@ -177,12 +189,15 @@ foreach(SlangFile IN LISTS SLANG_FILES)
     )
     # Optional descriptors must be compiled out: shader reflection runs before Vulkan specialization.
     if (ShaderName STREQUAL "ECSLighting")
-        foreach(variant IN ITEMS Reflections Base Specular
+        foreach(variant IN ITEMS Reflections Base Specular Fog ProbesFog ProbesExactFog
                 Probes ProbesGI ProbesGIReflections
                 ProbesExact ProbesGIExact ProbesGIReflectionsExact)
             set(lightingDefines)
             if (variant MATCHES "^Probes")
                 list(APPEND lightingDefines RASTER_PROBES=1)
+            endif()
+            if (variant MATCHES "Fog$")
+                list(APPEND lightingDefines RASTER_FOG=1)
             endif()
             if (variant MATCHES "GI")
                 list(APPEND lightingDefines RASTER_PROBE_GI=1)

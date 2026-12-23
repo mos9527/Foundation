@@ -4,6 +4,7 @@ uniform UBO globalParams;
 #include "IFroxelFog.slang"
 #include "IFogComposite.slang"
 [[vk::push_constant]] FroxelPush pc;
+Texture3D<float4> fogCells; // Diagnostic slices only.
 Texture2D<float> sceneDepth;
 
 float3 InspectGrid(float2 uv, float z)

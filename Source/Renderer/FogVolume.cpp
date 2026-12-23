@@ -2,6 +2,33 @@
 #include <algorithm>
 #include "Froxel/Grid.hpp"
 
+// Support points of the transformed unit box against the view planes. Include both
+// jittered and stable rays, and keep perspective fog between the eye and zNear.
+void CullFogVolumes(RendererUBO& view, GPUScene const& scene, float range)
+{
+    auto outside = [](float4 plane)
+    {
+        return plane.w + std::max(plane.x, 0.f) + std::max(plane.y, 0.f) + std::max(plane.z, 0.f) < -1e-5f;
+    };
+    if (range > 0)
+        range = std::clamp(range, .01f, 1e5f);
+    const float start = view.cameraProjection == uint32_t(CameraProjection::Orthographic) ? view.zNear : 0.f;
+    std::fill_n(view.fogViewMask, std::size(view.fogViewMask), 0u);
+    auto const count = std::min(scene.GetVolumeCount(), uint32_t(std::size(view.fogViewMask)) * 32u);
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        auto const box = view.view * scene.GetVolume(i).TextureToWorld();
+        auto const z = -glm::transpose(box)[2];
+        if (outside(z - float4(0, 0, 0, start)) || (range > 0 && outside(float4(0, 0, 0, start + range) - z)))
+            continue;
+        auto const clip = glm::transpose(view.proj * box);
+        auto x = clip[3] * (1.f + std::abs(view.rasterJitterNDC.x));
+        auto y = clip[3] * (1.f + std::abs(view.rasterJitterNDC.y));
+        if (!outside(x + clip[0]) && !outside(x - clip[0]) && !outside(y + clip[1]) && !outside(y - clip[1]))
+            view.fogViewMask[i / 32] |= 1u << (i % 32);
+    }
+}
+
 void AllocateFogOutputs(Renderer* renderer, RendererOutputs& outputs)
 {
     RHITextureDesc desc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage |
@@ -13,10 +40,13 @@ void AllocateFogOutputs(Renderer* renderer, RendererOutputs& outputs)
 }
 
 void BuildFogVolumePass(Renderer* renderer, RendererResources const& scene, RendererConfig const& config,
-                        bool traceShadows, RendererOutputs& outputs, Froxel::Field* surfaceFog)
+                        bool traceShadows, RendererOutputs& outputs, Froxel::Field* surfaceFog, FogComposite composite)
 {
     auto input = outputs;
-    AllocateFogOutputs(renderer, outputs);
+    if (composite == FogComposite::Standalone)
+        AllocateFogOutputs(renderer, outputs);
+    else
+        CHECK(surfaceFog);
     const auto scale = std::clamp(config.fogRenderScalePercent, 1u, 100u);
     const auto scaledSize = [scale](uint32_t size) { return (size * scale + 99u) / 100u; };
     const RHIExtent2D traceExtent{scaledSize(input.extent.x), scaledSize(input.extent.y)};
@@ -109,6 +139,8 @@ void BuildFogVolumePass(Renderer* renderer, RendererResources const& scene, Rend
         },
         [=](PassHandle p, Renderer* r, RHICommandList* cmd)
         {
+            if (probes && !scene.updatePassScheduled && !scene.accelerationStructuresPrepared)
+                scene.scene->UploadProbeAtlas(cmd);
             r->CmdSetPipeline(p, cmd);
             r->CmdBindDescriptorSet(p, cmd, "gTextures3D", scene.textures3D->GetDescriptorSet());
             if (traceShadows)
@@ -125,7 +157,14 @@ void BuildFogVolumePass(Renderer* renderer, RendererResources const& scene, Rend
     if (grid)
     {
         Froxel::Integrate(renderer, input.globalUBO, field);
-        Froxel::Composite(renderer, input, outputs, field);
+        if (composite == FogComposite::Standalone)
+            Froxel::Composite(renderer, input, outputs, field);
+        else
+        {
+            outputs.fogGrid = field.params.grid;
+            outputs.fogCells = field.cells;
+            outputs.fogIntegral = field.integral;
+        }
     }
     if (scaled)
         renderer->CreatePass(

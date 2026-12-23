@@ -37,7 +37,7 @@ void main(uint3 id : SV_DispatchThreadID)
     float3 diagnostic = 0;
     FogCandidates contributors = FogCandidates(ray.origin, ray.axis, a, b);
     uint i;
-    while (contributors.next(i))
+    while (contributors.next(i, true))
     {
         GSFogVolume v = LoadFog(i);
         float3 p;

@@ -155,7 +155,7 @@ void main(uint3 id : SV_DispatchThreadID)
     uint skip = ~0u;
     FogCandidates candidates = FogCandidates(ray.origin,ray.axis,a,b);
     uint i;
-    while (candidates.next(i))
+    while (candidates.next(i, true))
     {
         GSFogVolume v = LoadFog(i);
         float3 samplePosition;

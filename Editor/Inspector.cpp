@@ -637,6 +637,7 @@ namespace Editor
                     v.rebuild |=
                         FloatProperty("OIT range (m)", cfg.oitRange, .01f, 1e5f, "%.2f", ImGuiSliderFlags_Logarithmic);
                     v.rebuild |= ImGui::Checkbox("Adaptive depth", &cfg.oitAdaptive);
+                    v.rebuild |= ImGui::Checkbox("Shade at visibility resolution", &cfg.oitGridShading);
                     UI::Property("OIT view");
                     int index = int(cfg.oitView);
                     const char* views[]{"Composite", "Depth remap", "Visibility", "Saturation", "Weight floor"};

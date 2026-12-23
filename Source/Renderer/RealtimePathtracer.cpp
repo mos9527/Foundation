@@ -62,6 +62,8 @@ void BuildRealtimePathTracerRenderGraph(Renderer* renderer, RendererUBO* globals
             auto* ubo = r->DerefResource(GlobalUBO).Get<RHIBuffer*>();
             RendererUBO view = *globals;
             view.rasterCoverageFrame = view.frameNumber; // The fog pass shares raster's geometry shadow query.
+            if (gpu.volumeBuffer != kInvalidHandle)
+                CullFogVolumes(view, *gpu.scene, cfg.froxel.enabled ? cfg.froxel.range : 0.f);
             gpu.scene->PrepareViewMotionHistory(view, lastSample);
             cmd->UpdateBuffer(ubo, 0, AsBytes(AsSpan(view)));
         });

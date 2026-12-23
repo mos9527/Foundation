@@ -10,10 +10,11 @@
 // --samples is the capture target. Preview: --fog-scale=25 (1-100 percent), --view-steps, --shadow-steps.
 // --self-shadowing attenuates direct light inside each volume in all three modes.
 // --froxel [--tile=16 --slices=64 --range=48 --grid-view=0 --slice=0 --slab], --test-froxel, --test-cornell.
-// Raster: --no-ray-shadows.
+// Raster supports --no-ray-shadows and --oit-grid-shading with AVBOIT.
 // Progressive: --spp (per frame), --bounces, --fog-shadow-samples.
 // --emission scales a warm glow. --no-lights turns off the sun and environment. --albedo scales scattering (0..1).
 #include <Asset/Importer/Volume.hpp>
+#include <Renderer/FogVolume.hpp>
 #include <Renderer/Froxel/Grid.hpp>
 #include <Renderer/GPUScene.hpp>
 #include <Renderer/Rasterizer/TAA.hpp>
@@ -453,7 +454,26 @@ namespace
         }
     };
 
-    // Independent Beer-Lambert reference with XY interpolation at cell centers.
+    void CheckFogCulling(RendererUBO view, GPUScene const& scene)
+    {
+        // Put the first volume into a known unit box in view space, then move
+        // it relative to the camera without changing the committed scene.
+        auto box = glm::inverse(scene.GetVolume(0).TextureToWorld());
+        auto visible = [&](float3 origin, float range)
+        {
+            view.view = glm::translate(glm::mat4(1), origin) * box;
+            CullFogVolumes(view, scene, range);
+            return (view.fogViewMask[0] & 1u) != 0;
+        };
+        CHECK(visible({-.5f, -.5f, -2}, 12));
+        CHECK(!visible({100, 0, -2}, 12));
+        CHECK(!visible({0, 0, 2}, 12));
+        CHECK(!visible({0, 0, -15}, 12));
+        CHECK(visible({-.5f, -.5f, -15}, 0));
+        CHECK(visible({-.5f, -.5f, -.5f}, 12));
+    }
+
+    // Independent Beer-Lambert edge integrals, trilinearly sampled in grid space.
     void CheckSlabs(const uint16_t* rgba, RHIExtent2D size, FroxelGrid grid, RendererUBO const& camera, bool ortho)
     {
         auto edge = [&](int i)
@@ -479,8 +499,9 @@ namespace
                 double v = (y + .5) / size.y + .5 * camera.rasterJitterNDC.y;
                 double q = double(x) / (size.x - 1) * grid.slices;
                 int i = std::min(int(q), int(grid.slices) - 1);
-                double prior = lengthThrough(edge(i));
+                double prior = lengthThrough(edge(i)), next = lengthThrough(edge(i + 1));
                 double z = std::lerp(edge(i), edge(i + 1), q - i);
+                double t = ortho ? q - i : grid.slices * std::log1p(z) / std::log1p(double(grid.range)) - i;
                 double a = std::clamp(u * grid.width - .5, 0., double(grid.width - 1));
                 double b = std::clamp(v * grid.height - .5, 0., double(grid.height - 1));
                 double tr = 0;
@@ -488,10 +509,10 @@ namespace
                     for (int dx = 0; dx < 2; ++dx)
                     {
                         double xx = std::floor(a) + dx, yy = std::floor(b) + dy;
+                        double k = -.25 * scale((xx + .5) / grid.width, (yy + .5) / grid.height);
                         tr += (1 - std::abs(xx - a)) * (1 - std::abs(yy - b)) *
-                            std::exp(-.25 * prior * scale((xx + .5) / grid.width, (yy + .5) / grid.height));
+                            std::lerp(std::exp(k * prior), std::exp(k * next), t);
                     }
-                tr *= std::exp(-.25 * (lengthThrough(z) - prior) * scale(u, v));
                 double ref[] = {.25 * (1 - tr), .5 * (1 - tr), 1 - tr, tr};
                 for (int c = 0; c < 4; ++c)
                 {
@@ -683,6 +704,7 @@ int main(int argc, char** argv)
     else
         CHECK(!room.panes || transparency == "stochastic");
     cfg.oitAdaptive = !args["fixed"];
+    cfg.oitGridShading = args["oit-grid-shading"];
     cfg.oitRange = 16;
     cfg.oitSlices = quality("oit-slices", 128, 1, 256);
     cfg.oitTileSize = quality("oit-tile", 8, 4, 128);
@@ -692,6 +714,7 @@ int main(int argc, char** argv)
     grid.lighting = quality("fog-lighting", 0, 0, 3);
     bool metrics = test || testCornell || (offscreen && args["metrics"]);
     GridReadback fields;
+    bool fusedFog = false;
     grid.enabled =
         args["froxel"] || args["slab"] || grid.lighting != 0 || metrics || args.params().contains("grid-view");
     cfg.ptSharc = !args["no-sharc"];
@@ -1013,7 +1036,11 @@ int main(int argc, char** argv)
             }
             r->EndSetup();
             if (profile)
+            {
                 r->DbgGetGraph(nodes, edges);
+                fusedFog = out.fogGrid.width && std::ranges::none_of(nodes, [](auto const& node)
+                    { return node.used && node.name == "Froxel composite"; });
+            }
             input.wantResizeOrRebuild = false;
             reset = true;
         }
@@ -1030,6 +1057,7 @@ int main(int argc, char** argv)
             auto proj = ortho ? glm::orthoRH_ZO(-5.f, 5.f, -3.f, 3.f, 100.f, camera.zNear) : camera.proj;
             UpdateRendererCameraUBO(ubo, ctx.renderer->GetFrame(), camera.view, proj,
                                     {.5f / captureSize.x, -.75f / captureSize.y});
+            CheckFogCulling(ubo, gpu);
         }
         auto frame = ctx.renderer->GetFrame();
         if (profile)
@@ -1115,8 +1143,9 @@ int main(int argc, char** argv)
     if (!times.empty())
     {
         std::sort(times.begin(), times.end());
-        std::fprintf(stderr, "Fog gpu ms median %.4f p95 %.4f (%zu frames)\n", times[times.size() / 2],
-                     times[(times.size() * 95 - 1) / 100], times.size());
+        std::fprintf(stderr, "Fog gpu ms median %.4f p95 %.4f (%zu frames)%s\n", times[times.size() / 2],
+                     times[(times.size() * 95 - 1) / 100], times.size(),
+                     fusedFog ? " excluding composition in Lighting" : "");
     }
     Examples_DestroyVulkan(window, ctx);
     return 0;
