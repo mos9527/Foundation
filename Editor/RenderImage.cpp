@@ -101,6 +101,7 @@ namespace Editor
         still->name = source.name;
         still->SetDisplay(Display::Rendered);
         auto& capture = still->stillImage.emplace();
+        PlaySession::RenderPose renderPose(game ? &game->session : nullptr);
         capture.camera = source.ResolveCamera(*scene, capture.pose);
         still->paused = false;
         still->sampleLimit = 0;

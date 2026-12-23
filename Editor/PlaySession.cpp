@@ -458,7 +458,8 @@ namespace Editor
                 node.rest.scale[axis] = pose.scale[axis];
         }
         node.pose = pose;
-        return PublishTransforms(error);
+        PublishTransforms();
+        return true;
     }
 
     bool PlaySession::Evaluate(String& error, double dt)
@@ -572,8 +573,8 @@ namespace Editor
         if (physics)
         {
             physics->OptimizeBroadPhase();
-            if (!PublishTransforms(error))
-                return false;
+            BuildRenderNodes();
+            PublishTransforms();
         }
         world.SolveIK(simulated);
         started = true;
@@ -588,6 +589,8 @@ namespace Editor
             return false;
         }
         audio.Update(paused);
+        if (paused)
+            SnapInterpolation();
         if (paused && !step)
         {
             pointerDelta = framePointerDelta = float3(0);
@@ -596,6 +599,12 @@ namespace Editor
         double dt = paused ? tickSeconds : std::clamp(elapsed, 0.0, 0.1);
         if (dt <= 0)
             return true;
+        if (!paused)
+        {
+            // A frame with no tick can still advance the displayed pose.
+            needsPublish |= interpolating;
+            remainder += dt;
+        }
         inFrameUpdate = true;
         for (auto& instance : instances)
             if (!Callback(instance, "update", error, dt))
@@ -608,8 +617,6 @@ namespace Editor
         for (auto& action : actions)
             action.framePressed = false;
 
-        if (!paused)
-            remainder += dt;
         while (paused ? step : remainder >= tickSeconds)
         {
             if (!paused)
@@ -633,16 +640,8 @@ namespace Editor
             if ((!world.clips.empty() || !world.tracks.empty() || !world.constraints.empty()) &&
                 !Evaluate(error, tickSeconds))
                 return false;
-            if (physics)
-            {
-                if (physics->Step(float(tickSeconds)) != Foundation::Physics::PhysicsStatus::Ok)
-                {
-                    error = "Jolt could not complete the physics step";
-                    return false;
-                }
-                if (!PublishTransforms(error) || !DeliverContacts(error))
-                    return false;
-            }
+            if (physics && (!StepPhysics(error) || !DeliverContacts(error)))
+                return false;
             // Constraint targets can now observe the sampled animation and the latest physics step.
             for (auto& instance : instances)
                 if (!Callback(instance, "late_update", error, tickSeconds))

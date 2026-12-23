@@ -1,5 +1,6 @@
 #include <fstream>
 #include <imgui_impl_sdl3.h>
+#include "../Behaviour.hpp"
 #include "../PlayInput.hpp"
 
 using namespace Editor;
@@ -59,6 +60,105 @@ static void TestFrameInput()
     CHECK(game.Advance(.1, false, error) && game.status == "step 2");
     CHECK_MSG(game.Advance(0, true, error), "{}", error);
     CHECK(game.status == "step 3" && game.ticks == 3);
+}
+
+static void TestPhysicsInterpolation()
+{
+    SceneData scene, world;
+    scene.nodes.push_back({.name = "Ball", .documentID = 1});
+    scene.nodes.push_back({.name = "Child", .parent = 0, .rest = {.position = {0, 2, 0}}, .documentID = 2});
+    scene.nodes.push_back({.name = "Eye", .documentID = 3});
+    scene.order = {0, 1, 2};
+    for (auto type : {"SphereCollider", "RigidBody"})
+    {
+        scene.components.push_back(PhysicsComponent(type));
+        scene.components.back().owner = 1;
+    }
+    scene.components.push_back({.owner = 3, .type = "LuaBehaviour", .scriptName = "Follow.lua", .scriptSource = R"(
+        local g = require("foundation")
+        return {
+            start = function(self)
+                self.body = assert(g.body(1))
+                g.interpolate_position(self.node, self.body)
+                assert(not pcall(g.interpolate_position, 1, self.body))
+                g.bind_action("reset", "R")
+            end,
+            update = function(self)
+                local dx = g.pointer_delta()
+                if dx ~= 0 then
+                    local x,y,z = self.body:position()
+                    g.set_local_pose(self.node,x,y+1,z,0,1,0,0)
+                end
+                if g.pressed("reset") then
+                    self.body:reset()
+                    assert(self.body:render_position() == 0 and g.position(1) == 0)
+                end
+            end,
+            fixed_update = function(self)
+                self.body:set_velocity(6,0,0)
+            end,
+            late_update = function(self)
+                local x,y,z = self.body:position()
+                assert(g.position(1) == x)
+                g.set_local_pose(self.node,x,y+1,z)
+                g.set_status(tostring(self.body:render_position()))
+            end
+        }
+    )"});
+    DocumentHistory history;
+    history.Reset(scene);
+    PlaySession game(world);
+    String error;
+    CHECK_MSG(game.Start(history.Current(), {}, error), "{}", error);
+    auto advance = [&](double ticks)
+    {
+        CHECK_MSG(game.Advance(ticks * game.tickSeconds, false, error), "{}", error);
+    };
+    auto x = [&](int node) { return world.nodes[node].world[3].x; };
+    auto check = [&](float expected)
+    {
+        auto body = world.nodes[0].world;
+        auto eye = world.nodes[2].world;
+        {
+            PlaySession::RenderPose pose(&game);
+            for (int i = 0; i < 3; ++i)
+                CHECK(std::abs(x(i) - expected) < .00001f);
+            CHECK(std::abs(world.nodes[1].world[3].y - world.nodes[0].world[3].y - 2) < .00001f);
+            CHECK(world.nodes[2].world[2] == eye[2]);
+        }
+        CHECK(world.nodes[0].world == body && world.nodes[2].world == eye);
+    };
+    advance(1);
+    float stride = x(0);
+    CHECK(stride > .09f);
+    check(0);
+    game.needsPublish = false;
+    advance(.25);
+    CHECK(game.needsPublish && game.ticks == 1);
+    check(.25f * stride);
+    game.AddPointerDelta(1, 0, 0);
+    advance(.25);
+    CHECK(game.ticks == 1 && world.nodes[2].world[2].z < -.99f);
+    check(.5f * stride);
+    advance(3);
+    CHECK(game.ticks == 4);
+    check(3.5f * stride);
+    CHECK(std::abs(std::atof(game.status.c_str()) - 3.5f * stride) < .00001);
+    game.paused = true;
+    advance(0);
+    check(x(0));
+    CHECK_MSG(game.Advance(0, true, error), "{}", error);
+    check(x(0));
+    game.paused = false;
+    advance(.25);
+    check(x(0));
+    CHECK(game.SetBodyPose(0, {{20, 0, 0}, quat(float3(0))}, error));
+    advance(.5);
+    check(20 + .25f * stride);
+    game.SetInput(0, true, true);
+    advance(.25);
+    PlaySession::RenderPose pose(&game);
+    CHECK(x(0) == 0 && x(1) == 0);
 }
 
 static void TestPad()
@@ -254,6 +354,7 @@ void TestPlayDevices(fs::path const& work, fs::path const& source)
     CHECK(SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1"));
     CHECK(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD));
     TestFrameInput();
+    TestPhysicsInterpolation();
     TestPad();
     TestAudio(work, source);
     SDL_Quit();

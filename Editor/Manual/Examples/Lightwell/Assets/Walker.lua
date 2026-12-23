@@ -35,6 +35,7 @@ function walker:start()
     game.bind_action("reset", {"R", "GamepadBack"}, "Reset (View)")
     game.bind_action("guides", {"G", "GamepadDpadUp"}, "Show lightwell guides")
     self.body = assert(game.body(self.player))
+    game.interpolate_position(self.node, self.body)
     self.light = assert(game.light(self.torch))
     self.blocks = {
         [self.block1] = assert(game.body(self.block1)),
@@ -174,7 +175,7 @@ function walker:on_draw_gizmos(g)
             g:text_centered(px,py,string.format("Roof  %.0f%% open",100*self.travel*self.travel*(3-2*self.travel)),amber)
         end
         for _, block in pairs(self.blocks) do
-            local bx, by, bz = block:position()
+            local bx, by, bz = block:render_position()
             g:sphere3d(bx,by+.9,bz,.07,amber)
         end
     end

@@ -426,7 +426,17 @@ return {
         auto right = std::ranges::find(actions, "D", &PlaySession::Action::positive);
         CHECK(right != actions.end());
         game.SetAxis(size_t(right - actions.begin()), .75f);
-        for (int i = 0; i < 24; ++i)
+        // The course camera stays fixed. The marble itself interpolates without a script binding.
+        auto start = float3(world.nodes[ball].world[3]);
+        CHECK_MSG(game.Advance(1.5 * game.tickSeconds, false, error), "{}", error);
+        auto moved = float3(world.nodes[ball].world[3]);
+        CHECK(moved.x > start.x);
+        {
+            PlaySession::RenderPose pose(&game);
+            CHECK(length(float3(world.nodes[ball].world[3]) - mix(start, moved, .5f)) < .0001f);
+        }
+        CHECK_MSG(game.Advance(.5 * game.tickSeconds, false, error), "{}", error);
+        for (int i = 2; i < 24; ++i)
             CHECK_MSG(game.Advance(game.tickSeconds, false, error), "{}", error);
         CHECK(world.nodes[ball].world[3].x + 20 > world.nodes[offset + ball].world[3].x + .4f);
         game.ClearInput();

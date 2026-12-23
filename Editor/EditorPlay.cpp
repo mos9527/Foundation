@@ -252,6 +252,7 @@ namespace Editor
             if (game->showGizmos && !still)
             {
                 // Project against this frame's pose before Render builds its jittered UBO.
+                PlaySession::RenderPose renderPose(&session);
                 auto& frame = game->gizmos;
                 Transform pose;
                 auto camera = v.ResolveCamera(*scene, pose);

@@ -43,9 +43,11 @@ namespace Editor
             lua_setfield(L, -2, name);
         };
         bind("create_bodies", CreateBodies);
+        bind("interpolate_position", InterpolatePosition);
         luaL_newmetatable(L, bodyType);
         lua_newtable(L);
         bind("position", Position);
+        bind("render_position", RenderPosition);
         bind("velocity", Velocity);
         bind("set_velocity", SetVelocity);
         bind("reset", ResetBody);
@@ -73,6 +75,7 @@ namespace Editor
         if (!physics)
             physics = ConstructUnique<JoltPhysicsWorld>(GLOBAL_ALLOC);
         Body b{.spawn = {t.position, t.rotation}, .scale = t.scale, .dynamic = motion == PhysicsMotionType::Dynamic};
+        b.previous = b.current = b.spawn;
         auto extents = .5f * t.scale * size;
         if (!std::isfinite(extents.x) || !std::isfinite(extents.y) || !std::isfinite(extents.z))
         {
@@ -188,11 +191,35 @@ namespace Editor
     int PlaySession::Position(lua_State* L)
     {
         auto& host = Host(L);
+        return PushXYZ(L, host.CheckBody(L).current.position);
+    }
+
+    float PlaySession::RenderAlpha() const
+    {
+        // Before a pending tick we can only sample as far as the latest completed step.
+        return paused ? 1.f : float(std::min(remainder / tickSeconds, 1.0));
+    }
+
+    int PlaySession::RenderPosition(lua_State* L)
+    {
+        auto& host = Host(L);
         auto& b = host.CheckBody(L);
-        PhysicsBodyPose pose;
-        if (host.physics->GetBodyPose(b.handle, pose) != PhysicsStatus::Ok)
-            return luaL_error(L, "Could not read body position");
-        return PushXYZ(L, pose.position);
+        return PushXYZ(L, b.RenderPosition(host.RenderAlpha()));
+    }
+
+    int PlaySession::InterpolatePosition(lua_State* L)
+    {
+        auto& host = Host(L);
+        if (!host.startingBehaviours)
+            return luaL_error(L, "Register position interpolation in start");
+        auto node = host.nodeIndices.find(uint64_t(luaL_checkinteger(L, 1)));
+        if (node == host.nodeIndices.end() || host.HasBody(node->second))
+            return luaL_error(L, "Expected a live node without a physics body");
+        int source = *static_cast<int*>(luaL_checkudata(L, 2, bodyType));
+        if (!host.bodies[source]->dynamic)
+            return luaL_error(L, "Expected a dynamic body");
+        host.positionSources[node->second] = source;
+        return 0;
     }
 
     int PlaySession::Velocity(lua_State* L)
@@ -230,6 +257,8 @@ namespace Editor
         auto& b = host.CheckBody(L, true);
         if (host.physics->ResetBody(b.handle, b.spawn) != PhysicsStatus::Ok)
             return luaL_error(L, "Could not reset body");
+        b.previous = b.current = b.spawn;
+        host.PublishTransforms();
         return 0;
     }
 
@@ -241,16 +270,48 @@ namespace Editor
             error = "Expected a live collider and a finite Play pose.";
             return false;
         }
-        auto activation = bodies[node]->dynamic ? PhysicsActivation::Activate : PhysicsActivation::DontActivate;
-        if (physics->SetBodyPose(bodies[node]->handle, {pose.position, normalize(pose.rotation)}, activation) != PhysicsStatus::Ok)
+        auto& b = *bodies[node];
+        auto activation = b.dynamic ? PhysicsActivation::Activate : PhysicsActivation::DontActivate;
+        PhysicsBodyPose target{pose.position, normalize(pose.rotation)};
+        if (physics->SetBodyPose(b.handle, target, activation) != PhysicsStatus::Ok)
         {
             error = "Could not move the Play collider.";
             return false;
         }
-        return PublishTransforms(error);
+        b.previous = b.current = target;
+        PublishTransforms();
+        return true;
     }
 
-    bool PlaySession::PublishTransforms(String& error)
+    bool PlaySession::StepPhysics(String& error)
+    {
+        if (physics->Step(float(tickSeconds)) != PhysicsStatus::Ok)
+        {
+            error = "Jolt could not complete the physics step";
+            return false;
+        }
+        // Script pose writes can republish many times in a tick. Only Jolt advances history.
+        interpolating = false;
+        for (int i : bodyNodes)
+        {
+            if (i < 0 || !bodies[i]->dynamic)
+                continue;
+            auto& b = *bodies[i];
+            b.previous = b.current;
+            if (physics->GetBodyPose(b.handle, b.current) != PhysicsStatus::Ok)
+            {
+                error = "Could not read the simulated pose for " + world.nodes[i].name;
+                return false;
+            }
+            if (paused)
+                b.previous = b.current;
+            interpolating |= b.previous.position != b.current.position || b.previous.rotation != b.current.rotation;
+        }
+        PublishTransforms();
+        return true;
+    }
+
+    void PlaySession::PublishTransforms()
     {
         for (int i : world.order)
         {
@@ -258,20 +319,84 @@ namespace Editor
             mat4 transform;
             if (HasBody(i))
             {
-                auto const& b = bodies[i];
-                PhysicsBodyPose pose;
-                if (physics->GetBodyPose(b->handle, pose) != PhysicsStatus::Ok)
-                {
-                    error = "Could not read the simulated pose for " + node.name;
-                    return false;
-                }
-                transform = Transform{pose.position, pose.rotation, b->scale}.Matrix();
+                auto const& b = *bodies[i];
+                transform = Transform{b.current.position, b.current.rotation, b.scale}.Matrix();
             }
             else
                 transform = node.parent < 0 ? node.pose.Matrix() : world.nodes[node.parent].world * node.pose.Matrix();
             needsPublish |= transform != node.world;
             node.world = transform;
         }
-        return true;
+    }
+
+    void PlaySession::BuildRenderNodes()
+    {
+        // Body ownership and parentage are fixed for the duration of Play.
+        Vector<uint8_t> affected(GLOBAL_ALLOC);
+        affected.resize(world.nodes.size());
+        for (int i : world.order)
+        {
+            int source = -1;
+            if (HasBody(i))
+            {
+                if (!bodies[i]->dynamic)
+                    continue;
+                source = i;
+            }
+            else if (auto it = positionSources.find(i); it != positionSources.end())
+                source = it->second;
+            else if (int parent = world.nodes[i].parent; parent < 0 || !affected[parent])
+                continue;
+            affected[i] = 1;
+            renderNodes.push_back({i, source, mat4(1)});
+        }
+    }
+
+    void PlaySession::SnapInterpolation()
+    {
+        if (!interpolating)
+            return;
+        for (int i : bodyNodes)
+            if (i >= 0 && bodies[i]->dynamic)
+                bodies[i]->previous = bodies[i]->current;
+        interpolating = false;
+        needsPublish = true;
+    }
+
+    PlaySession::RenderPose::RenderPose(PlaySession* play)
+        : session(play && play->interpolating && !play->paused ? play : nullptr)
+    {
+        if (!session)
+            return;
+        float alpha = session->RenderAlpha();
+        auto& nodes = session->world.nodes;
+        for (auto& entry : session->renderNodes)
+        {
+            auto& node = nodes[entry.node];
+            entry.saved = node.world;
+            if (entry.source < 0)
+                node.world = nodes[node.parent].world * node.pose.Matrix();
+            else
+            {
+                auto& b = *session->bodies[entry.source];
+                auto position = b.RenderPosition(alpha);
+                if (entry.source == entry.node)
+                {
+                    auto rotation = b.current.rotation;
+                    if (b.previous.rotation != rotation)
+                        rotation = normalize(slerp(b.previous.rotation, rotation, alpha));
+                    node.world = Transform{position, rotation, b.scale}.Matrix();
+                }
+                else
+                    node.world[3] += float4(position - b.current.position, 0);
+            }
+        }
+    }
+
+    PlaySession::RenderPose::~RenderPose()
+    {
+        if (session)
+            for (auto& entry : session->renderNodes)
+                session->world.nodes[entry.node].world = entry.saved;
     }
 } // namespace Editor

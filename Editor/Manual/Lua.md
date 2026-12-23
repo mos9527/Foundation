@@ -94,6 +94,8 @@ for a working circuit, hoist and gate.
 | `game.set_local_pose(node, x, y, z [, qx, qy, qz, qw])` | Move a node relative to its parent in Play. The optional quaternion is normalized. Omit it to preserve rotation. Scale is preserved. Like the Play inspector, this offsets animation and updates world transforms immediately. Use a node without a physics body. |
 | `game.body(node)` | Body handle if present. Check the result before calling methods. |
 | `body:position()`, `body:velocity()` | Three numbers for world position or linear velocity |
+| `body:render_position()` | World `x, y, z` interpolated between the latest two completed physics steps. Use in `on_draw_gizmos` for the final displayed position. |
+| `game.interpolate_position(node, body)` | In `start`, register an independent node that already follows a dynamic body. At render time, apply the body's world-space translation correction to the node while preserving its rotation. |
 | `body:set_velocity(x, y, z)` | Replace a dynamic body's linear velocity. Preserve the current Y component when steering horizontally under gravity. |
 | `body:reset()` | Restore a dynamic body's spawn state |
 | `game.raycast(x, y, z, dx, dy, dz, distance [, group])` | Use a nonzero direction and positive distance. Group is `"all"`, `"static"` or `"moving"`. Returns `hitX, hitY, hitZ, nx, ny, nz, node, distance` or `nil` on a miss. |
@@ -101,6 +103,45 @@ for a working circuit, hoist and gate.
 `update` sees this frame's presses and pointer deltas. Fixed callbacks independently receive presses and accumulated motion since the previous tick. Every behaviour in the same phase sees the same input. If several ticks run in one frame, only the first sees those presses and deltas. Handle each toggle or mouse movement in one phase to avoid applying it twice.
 
 The focused Game view reads the first connected SDL gamepad. Losing focus clears pending input. Stick axes are `GamepadLeftX`, `GamepadLeftY`, `GamepadRightX` and `GamepadRightY`. Positive values point right or down. `GamepadL2` and `GamepadR2` range from 0 to 1. Buttons use ImGui names such as `GamepadFaceDown`, `GamepadDpadUp`, `GamepadBack` and `GamepadStart`.
+
+### Following a physics body
+
+Play interpolates dynamic body positions and rotations automatically. Child nodes inherit that motion.
+Displayed physics motion trails simulation time by one fixed step (about 16.7 ms). Gameplay queries and
+raycasts still use the simulated pose. Pause and single-step show the exact pose. Resetting or teleporting
+a body clears its history immediately.
+
+For a camera that follows a rolling ball without rolling with it, keep the camera as a separate root.
+Place it at the simulated eye position and register it once for the same translation correction as the ball.
+The following methods assume a `player` node field and mouse capture.
+
+```lua
+function walker:start()
+    self.body = assert(game.body(self.player))
+    game.interpolate_position(self.node, self.body)
+    self.yaw = 0
+    self:place_eye()
+end
+
+function walker:place_eye()
+    local x, y, z = self.body:position()
+    game.set_local_pose(self.node, x, y + 1.23, z, 0, math.sin(self.yaw/2), 0, math.cos(self.yaw/2))
+end
+
+function walker:update(dt)
+    local dx = game.pointer_delta()
+    self.yaw = self.yaw - dx * .0023
+    if dx ~= 0 then self:place_eye() end
+end
+
+function walker:late_update()
+    self:place_eye()
+end
+```
+
+This lets the camera turn on frames with no physics tick. `update` runs before any pending steps, so
+`body:render_position()` there can sample only up to the last completed step. The registered correction
+runs after all steps. Use `body:position()` for the camera placement above to avoid applying it twice.
 
 ## Game gizmos
 

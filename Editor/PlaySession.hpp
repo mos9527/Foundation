@@ -68,6 +68,19 @@ namespace Editor
         bool SetLocalPose(int node, Transform const& pose, String& error);
         bool SetBodyPose(int node, Foundation::Physics::PhysicsBodyPose const& pose, String& error);
 
+        // Temporarily expose the presentation matrices to existing scene consumers.
+        class RenderPose
+        {
+        public:
+            explicit RenderPose(PlaySession* session);
+            ~RenderPose();
+            RenderPose(RenderPose const&) = delete;
+            RenderPose& operator=(RenderPose const&) = delete;
+
+        private:
+            PlaySession* session;
+        };
+
     private:
         AudioWorld audio;
         static void InstallAudio(lua_State* L);
@@ -81,13 +94,29 @@ namespace Editor
         {
             Foundation::Physics::PhysicsBodyHandle handle;
             Foundation::Physics::PhysicsShapeHandle shape;
-            Foundation::Physics::PhysicsBodyPose spawn;
+            Foundation::Physics::PhysicsBodyPose spawn, previous, current;
             float3 scale;
             bool dynamic;
+            float3 RenderPosition(float alpha) const
+            {
+                return previous.position == current.position ? current.position
+                                                             : mix(previous.position, current.position, alpha);
+            }
         };
         UniquePtr<Foundation::Physics::JoltPhysicsWorld> physics;
         // Indexed by scene node. Empty slots inherit the evaluated hierarchy.
         Vector<Optional<Body>> bodies{GLOBAL_ALLOC};
+        struct RenderNode
+        {
+            int node, source; // Self for a body, another body for translation only, -1 for a child.
+            mat4 saved;
+        };
+        Vector<RenderNode> renderNodes{GLOBAL_ALLOC};
+        HashMap<int, int> positionSources{GLOBAL_ALLOC};
+        bool interpolating{};
+        void BuildRenderNodes();
+        void SnapInterpolation();
+        float RenderAlpha() const;
         int soloClip{-1};
         float clipStart{}, clipEnd{}, lastSample{-1};
         double remainder{};
@@ -116,6 +145,8 @@ namespace Editor
         static void InstallPhysics(lua_State* L);
         static int CreateBodies(lua_State* L);
         static int Position(lua_State* L);
+        static int RenderPosition(lua_State* L);
+        static int InterpolatePosition(lua_State* L);
         static int Velocity(lua_State* L);
         static int SetVelocity(lua_State* L);
         static int ResetBody(lua_State* L);
@@ -197,7 +228,8 @@ namespace Editor
                       bool reverse = false);
         bool DeliverContacts(String& error);
         bool AddBodies(StringView tag, bool sphere, bool dynamic, String& error);
-        bool PublishTransforms(String& error);
+        bool StepPhysics(String& error);
+        void PublishTransforms();
         TimelineEvaluator timeline;
         Foundation::Scripting::Package timelineVM;
         bool Evaluate(String& error, double dt = 0);

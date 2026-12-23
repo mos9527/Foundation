@@ -422,6 +422,7 @@ namespace Editor
                     PublishLightmap();
             }
         }
+        PlaySession::RenderPose renderPose(game && !loadingOnly ? &game->session : nullptr);
         bool changedPose = !loadingOnly && (game ? game->session.needsPublish : dirty);
         if (changedPose)
         {

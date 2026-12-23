@@ -1,4 +1,3 @@
-#include <SDL3/SDL.h>
 #include <cmath>
 #include "../PlayInput.hpp"
 #include "../ProjectLibrary.hpp"
@@ -78,7 +77,24 @@ static void Walk(const DocumentImage& scene, ProjectLibrary* library)
     CHECK(length(position("Sliding roof") - closed) < .001f);
     game.ClearInput();
     input("jump");
-    tick(20);
+    auto takeoff = position("Eye");
+    tick(1);
+    auto airborne = position("Eye");
+    auto lightOffset = position("Hand light") - airborne;
+    CHECK(airborne.y > takeoff.y + .05f);
+    // At 240 Hz the camera and its flashlight should rise between physics steps.
+    for (int frame = 1; frame < 4; ++frame)
+    {
+        CHECK_MSG(game.Advance(1. / 240, false, error), "{}", error);
+        CHECK(position("Eye") == airborne);
+        PlaySession::RenderPose pose(&game);
+        auto eye = position("Eye");
+        CHECK(length(eye - mix(takeoff, airborne, frame * .25f)) < .0001f);
+        CHECK(length(eye - position("Walker") - float3(0, 1.23f, 0)) < .0001f);
+        CHECK(length(position("Hand light") - eye - lightOffset) < .0001f);
+    }
+    CHECK_MSG(game.Advance(1. / 240, false, error), "{}", error);
+    tick(18);
     CHECK(position("Eye").y > start.y + .65f);
     game.ClearInput();
     tick(60);
@@ -170,7 +186,8 @@ static void Walk(const DocumentImage& scene, ProjectLibrary* library)
 
 void TestLightwell(const fs::path& source, const fs::path& work)
 {
-    auto root = work / Format("lightwell-{}", SDL_GetTicksNS()).c_str();
+    char uuid[40];
+    auto root = work / Format("lightwell-{}", FUUID::Generate().Format(uuid, sizeof(uuid))).c_str();
     CHECK(fs::create_directory(root));
     fs::copy(source / "Assets", root / "Assets", fs::copy_options::recursive);
     CHECK(fs::copy_file(source / "Lightwell.fndoc", root / "Lightwell.fndoc"));

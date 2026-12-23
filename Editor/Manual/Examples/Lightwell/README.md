@@ -25,7 +25,9 @@ Walk through the doorway on your left into the blue gallery. Turn left again for
 
 ## How it works
 
-[Walker.lua](Assets/Walker.lua) runs on **Eye**. The camera follows a rolling Jolt sphere with an independent yaw and pitch. The floor and walls use static box colliders. The three dynamic blocks share one mesh. The shutter moves above the walking area, so it only needs a visual transform. The flashlight is a spot light parented to the camera.
+[Walker.lua](Assets/Walker.lua) runs on **Eye**. The camera [follows the interpolated position](../../Lua.md#following-a-physics-body) of a rolling Jolt sphere. Mouse look controls yaw and pitch every frame. The flashlight is a spot light parented to the camera, so it follows the same motion.
+
+The floor and walls use static box colliders. The three dynamic blocks share one mesh. Their guide markers use `body:render_position()` to stay aligned between physics ticks. Grabbing and carrying use the simulated positions. The shutter moves above the walking area, so it only needs a visual transform.
 
 The HUD and guides use [Game gizmos](../../Lua.md#game-gizmos). The shutter outline shows through the ceiling. The small spheres above the movable blocks disappear behind walls. All drawing is optional and gameplay continues with the overlay hidden.
 
