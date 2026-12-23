@@ -104,6 +104,14 @@ namespace Editor
             }
         };
         UniquePtr<Foundation::Physics::JoltPhysicsWorld> physics;
+        // Native bodies must leave the simulation before the owning world is released.
+        struct Cape;
+        Vector<SharedPtr<Cape>> capes{GLOBAL_ALLOC};
+        static int CreateCape(lua_State* L);
+        static int CapeWind(lua_State* L);
+        static int ResetCape(lua_State* L);
+        bool AddCape(int node, int columns, String& error);
+        bool UpdateCapes(bool beforeStep, String& error);
         // Indexed by scene node. Empty slots inherit the evaluated hierarchy.
         Vector<Optional<Body>> bodies{GLOBAL_ALLOC};
         struct RenderNode

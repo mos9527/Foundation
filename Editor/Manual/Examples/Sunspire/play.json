@@ -1,0 +1,11 @@
+{
+  "play": [
+    {"ticks": 60, "watch": ["Courier", "Chase", "Thread 05-00", "Thread 05-14"]},
+    {"ticks": 90, "input": {"walk": -1}, "watch": ["Courier", "footL", "footR", "Thread 05-14"]},
+    {"ticks": 55, "input": {"walk": -1, "run": 1}, "watch": ["Courier", "Thread 05-14"]},
+    {"ticks": 19, "input": {"walk": -1, "run": 1, "jump": 1}, "watch": ["Courier", "Thread 05-14"]},
+    {"ticks": 45, "input": {"strafe": 1}, "watch": ["Courier", "Thread 05-00", "Thread 05-14"]},
+    {"ticks": 70, "input": {"gust": 1}, "pointer": [-180, 8, 0], "watch": ["Courier", "Chase", "Thread 05-14"]},
+    {"ticks": 1, "input": {"reset": 1}, "watch": ["Courier", "Chase", "Thread 05-14"]}
+  ]
+}

@@ -27,7 +27,7 @@ add_executable(Editor WIN32
 FetchContent_GetProperties(bc7enc SOURCE_DIR bc7enc_dir)
 target_sources(Editor PRIVATE "${bc7enc_dir}/bc7decomp.cpp")
 target_include_directories(Editor PRIVATE "${imguizmo_SOURCE_DIR}" "${bc7enc_dir}")
-target_link_libraries(Editor PRIVATE nlohmann_json::nlohmann_json ThirdParty_ImGui ThirdParty_STB Foundation_LightmapExport Foundation_Scripting Foundation_Physics Foundation_SceneDocument Foundation_Rasterizer Foundation_RealtimePathtracer
+target_link_libraries(Editor PRIVATE nlohmann_json::nlohmann_json ThirdParty_ImGui ThirdParty_STB Foundation_LightmapExport Foundation_Scripting Foundation_PhysicsNative Foundation_SceneDocument Foundation_Rasterizer Foundation_RealtimePathtracer
     Foundation_ProgressivePathtracer Foundation_RenderUtils)
 if(TARGET Foundation_VolumeDensityBake)
     target_link_libraries(Editor PRIVATE Foundation_VolumeDensityBake)
@@ -41,7 +41,7 @@ add_custom_target(EditorData
     COMMENT "Copying Editor assets"
     VERBATIM)
 add_dependencies(Editor EditorData)
-target_sources(Editor PRIVATE PlayPhysics.cpp)
+target_sources(Editor PRIVATE PlayPhysics.cpp PlayCape.cpp)
 include(slangc_compile)
 foreach(shader IN ITEMS EditorDisplay EditorPickObject EditorLightGizmo EditorProbeGizmo EditorProbeMetrics EditorProbePreview EditorLightBVH EditorFocusGuide EditorCaptureStill)
     slangc_compile(Shader_${shader} SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/${shader}.slang" OUTPUT_DIR "${SHADER_BUILD_DIR}"
@@ -73,8 +73,8 @@ if(FOUNDATION_WITH_TESTS)
     add_test(NAME EditorDocumentHistory COMMAND EditorDocumentTests "${CMAKE_CURRENT_BINARY_DIR}")
     add_executable(EditorScriptTests Tests/ScriptPackage.cpp Animator.cpp Behaviour.cpp Gameplay.cpp PlayAudio.cpp PlaySession.cpp ScriptPackage.cpp ImmediateUI.cpp TimelineView.cpp TimelineEvaluator.cpp ScriptScene.cpp)
     add_dependencies(EditorScriptTests EditorData)
-    target_sources(EditorScriptTests PRIVATE PlayPhysics.cpp Progress.cpp Tests/Timeline.cpp Tests/ImmediateUI.cpp Tests/FoxStage.cpp Tests/Lightwell.cpp Tests/PlayDevices.cpp)
-    target_link_libraries(EditorScriptTests PRIVATE ThirdParty_ImGui Foundation_Scripting Foundation_Physics Foundation_SceneDocument)
+    target_sources(EditorScriptTests PRIVATE PlayPhysics.cpp PlayCape.cpp Progress.cpp Tests/Timeline.cpp Tests/ImmediateUI.cpp Tests/FoxStage.cpp Tests/Lightwell.cpp Tests/Sunspire.cpp Tests/PlayDevices.cpp)
+    target_link_libraries(EditorScriptTests PRIVATE ThirdParty_ImGui Foundation_Scripting Foundation_PhysicsNative Foundation_SceneDocument)
     add_test(NAME EditorImmediateUI COMMAND EditorScriptTests --ui
         "${CMAKE_CURRENT_SOURCE_DIR}/Tests/Scripts/immediate.lua"
         "${DERIVED_DATA_DIR}/Editor/Packages/Canvas/editor.lua")
@@ -82,6 +82,8 @@ if(FOUNDATION_WITH_TESTS)
     add_test(NAME EditorFoxStage COMMAND EditorScriptTests --fox-stage
         "${CMAKE_CURRENT_SOURCE_DIR}/Manual/Examples/FoxStage" "${DERIVED_DATA_DIR}/Editor/Packages"
         "${CMAKE_CURRENT_BINARY_DIR}")
+    add_test(NAME EditorSunspire COMMAND EditorScriptTests --sunspire
+        "${CMAKE_CURRENT_SOURCE_DIR}/Manual/Examples/Sunspire" "${CMAKE_CURRENT_BINARY_DIR}")
     add_test(NAME EditorLightwell COMMAND EditorScriptTests --lightwell
         "${CMAKE_CURRENT_SOURCE_DIR}/Manual/Examples/Lightwell" "${CMAKE_CURRENT_BINARY_DIR}")
     set(marble_example "${CMAKE_CURRENT_SOURCE_DIR}/Manual/Examples/Marble")

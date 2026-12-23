@@ -225,6 +225,7 @@ namespace ProbeExample
                 if (i < 4) sh.rgb[3 + c] = packHalf1x16(32.f); // Bright outer layer in tile zero.
             }
         }
+        TextureHandle normalMap;
         auto check = [&](float3 light, bool exact = false, float ev = 0, uint32_t mode = 4)
         {
             ProbeVolumeHandle h;
@@ -233,7 +234,7 @@ namespace ProbeExample
             auto t = gpu.BeginScene(1, 1, 1, false, 0, 1);
             t.probeVolumes[0] = h;
             t.instances[0] = {.resourceIndex = box.index};
-            t.materials[0] = {.baseColorFactor = float4(1)};
+            t.materials[0] = {.normalTexture = normalMap.index, .baseColorFactor = float4(1)};
             t.lights[0] = {.flags = kGSLightTypeEnvironment, .power = 0};
             gpu.EndScene(t);
             light *= std::exp2(ev);
@@ -337,6 +338,41 @@ namespace ProbeExample
         v.cellVisibility.resize(4);
         v.cellVisibility[3] = {255, 255, 255, 255, 0, 0, 0, 0};
         check(float3(4 * .28209479f));
+
+        // The mapped normal (.6, 0, .8) keeps the center in front but puts all local probes behind.
+        FTexture tilted(GLOBAL_ALLOC);
+        tilted.Initialize(RHIResourceFormat::R8G8B8A8Unorm, RHITextureDimension::E2D, 1, 1);
+        tilted.bytes = {204, 128, 230, 255};
+        CHECK(gpu.Upload(tilted, normalMap) == GPUScene::Result::Ready);
+        CHECK(gpu.BeginTextureFrame());
+        v.cellVisibility[2].fill(0x0f);
+        for (uint32_t i = 12; i < 16; ++i)
+            v.probes[i].rgb[10] = packHalf1x16(1.f); // Green +X lobe.
+        check(float3(0)); // The full shared face straddles the receiver plane.
+        v.cellVisibility[3].fill(0x02);
+        check(float3(0)); // One front corner has insufficient weight.
+        v.cellVisibility[3].fill(0x0a); // Both +X corners are in front.
+        float3 mappedLight = float3(4 * .28209479f) + float3(0, .6f * .48860251f, 0);
+        check(mappedLight);
+        v.cellVisibility[2].fill(0x0c);
+        check(mappedLight); // Partial opposite face.
+        v.grid.upper.x = 1.5f;
+        check(float3(0)); // One local probe now contributes from in front.
+
+        // A closer +Z face straddles the plane; the tangential -Y recovery must still work.
+        v = {};
+        v.grid = {{-1, -1.2f, -.34f}, {1, .8f, 1.66f}, {2, 3, 3}};
+        v.cells.resize(4, ~0u);
+        v.validity = {(1u << 18) - 1};
+        v.probes.resize(18);
+        std::fill_n(v.probes[9].rgb, 3, packHalf1x16(4.f));
+        v.cellVisibility.resize(4);
+        v.cellVisibility[0].fill(0x80);
+        v.cellVisibility[1].fill(0x0c);
+        v.cellVisibility[3].fill(0x0f);
+        check(float3(4 * .28209479f));
+        gpu.Retire(Vector<GeometryHandle>(GLOBAL_ALLOC), Vector<TextureHandle>({normalMap}, GLOBAL_ALLOC));
+        normalMap = {};
 
         // A floor beside a wall can have an empty footprint on one side of a
         // cell face. Only the shared X layer is dim. Both far layers are bright.

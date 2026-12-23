@@ -756,6 +756,7 @@ void TestImmediateUI(const char* test, const char* example);
 void TestTimeline(fs::path const& packages, const char* model);
 void TestFoxStage(fs::path const& source, fs::path const& packages, fs::path const& work);
 
+void TestSunspire(fs::path const& source, fs::path const& work);
 void TestLightwell(fs::path const& source, fs::path const& work);
 void TestPlayDevices(fs::path const& work, fs::path const& source);
 
@@ -775,6 +776,11 @@ int main(int argc, char** argv)
         CHECK_MSG(ScriptPackage::Load(scripts, entry.c_str(), error), "{}", error);
         TestProjectModules(folder / "Modules");
         TestProjectBehaviours(folder, *scripts);
+        return 0;
+    }
+    if (argc == 4 && StringView(argv[1]) == "--sunspire")
+    {
+        TestSunspire(fs::u8path(argv[2]), fs::u8path(argv[3]));
         return 0;
     }
     if (argc == 4 && StringView(argv[1]) == "--lightwell")

@@ -42,6 +42,15 @@ namespace Editor
             lua_pushcclosure(L, fn, 1);
             lua_setfield(L, -2, name);
         };
+        bind("cape", CreateCape);
+        luaL_newmetatable(L, "Foundation.Play.Cape");
+        lua_newtable(L);
+        bind("set_wind", CapeWind);
+        bind("reset", ResetCape);
+        lua_setfield(L, -2, "__index");
+        lua_pushstring(L, "Foundation.Play.Cape");
+        lua_setfield(L, -2, "__metatable");
+        lua_pop(L, 1);
         bind("create_bodies", CreateBodies);
         bind("interpolate_position", InterpolatePosition);
         luaL_newmetatable(L, bodyType);
@@ -285,6 +294,8 @@ namespace Editor
 
     bool PlaySession::StepPhysics(String& error)
     {
+        if (!capes.empty() && !UpdateCapes(true, error))
+            return false;
         if (physics->Step(float(tickSeconds)) != PhysicsStatus::Ok)
         {
             error = "Jolt could not complete the physics step";
@@ -307,6 +318,8 @@ namespace Editor
                 b.previous = b.current;
             interpolating |= b.previous.position != b.current.position || b.previous.rotation != b.current.rotation;
         }
+        if (!capes.empty() && !UpdateCapes(false, error))
+            return false;
         PublishTransforms();
         return true;
     }

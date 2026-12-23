@@ -104,6 +104,12 @@ for a working circuit, hoist and gate.
 
 The focused Game view reads the first connected SDL gamepad. Losing focus clears pending input. Stick axes are `GamepadLeftX`, `GamepadLeftY`, `GamepadRightX` and `GamepadRightY`. Positive values point right or down. `GamepadL2` and `GamepadR2` range from 0 to 1. Buttons use ImGui names such as `GamepadFaceDown`, `GamepadDpadUp`, `GamepadBack` and `GamepadStart`.
 
+### A skinned cape
+
+In `start`, call `self.cape = game.cape(self.silk, 11)` with a skinned mesh node and its column count. See [Sunspire](Examples/Sunspire/README.md). The returned handle lives for this Play session. Call `self.cape:set_wind(x, y, z)` with a world-space air velocity in m/s up to 50 m/s. Call `self.cape:reset()` to restore the initial local lattice and clear velocity on the next physics tick.
+
+Author the skin joints as siblings under one rigid, unscaled anchor. List them in skin order from left to right (+X) and collar to hem (−Y), with +Z pointing away from the wearer's back. Use 2–64 columns, at least two rows and at most 4096 joints. The first row follows the anchor. The remaining rows bend and move under gravity and wind. The anchor's XY plane limits motion through the back. Animate the anchor and leave the grid joints to the simulation.
+
 ### Following a physics body
 
 Play interpolates dynamic body positions and rotations automatically. Child nodes inherit that motion.

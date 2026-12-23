@@ -29,6 +29,7 @@ Why is the controller on the board? Its `marble` field points to a different nod
 | Walk through a dynamic GI scene, operate a skylight and draw a HUD | [Lightwell](Examples/Lightwell/README.md) |
 | Inspect a baked atlas or export a self-contained GLB | [Bake and export a lightmap](#bake-and-export-a-lightmap) |
 | Play a fox, follow a firefly and light three lanterns with timed input | [Fox Stage — Lantern Trail](Examples/FoxStage/README.md) |
+| Walk, run and jump with a simulated cape | [Sunspire](Examples/Sunspire/README.md) |
 | Drive a third-person camera and jump between lanterns | [Firefly Hollow](Examples/FoxStage/README.md#firefly-hollow) |
 | Bind a take, blend clips, place an IK target or cue a sequence | [Animation and IK](Animation.md) |
 | Find which passes use a resource or reuse its memory | [Inspect the render graph](#inspect-the-render-graph) |

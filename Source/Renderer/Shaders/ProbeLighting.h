@@ -234,6 +234,15 @@ CornerVisibility FilterProbeMasks(uint2 masks, uint3 octant, float3 f, float3 ha
     return sum;
 }
 
+// Projection onto a shared face or edge can zero out otherwise visible corners.
+uint ContributingProbeMask(uint mask, float3 f)
+{
+    mask &= f.x == 0 ? 0x55u : f.x == 1 ? 0xaau : 0xffu;
+    mask &= f.y == 0 ? 0x33u : f.y == 1 ? 0xccu : 0xffu;
+    mask &= f.z == 0 ? 0x0fu : f.z == 1 ? 0xf0u : 0xffu;
+    return mask;
+}
+
 // Unity APV QualityLeakReduction groups one binary mask for trilinear sampling.
 // Filtered weights here can also select a partition precomputed across all eight octants.
 // https://github.com/Unity-Technologies/Graphics/blob/09e812d2cbd497aa507fe67c07319cd9e384388c/Packages/com.unity.render-pipelines.core/Runtime/Lighting/ProbeVolume/ProbeVolume.hlsl#L576-L615
@@ -246,11 +255,7 @@ uint ProbeGroups(GSProbeVolume volume, uint index, uint mask, float3 f)
         uint id = (packed >> (4 * (index & 7))) & 15u;
         return Word(volume.partitionLUT + 256 + id);
     }
-    // A correction onto a shared face or edge can reduce the binary mask.
-    mask &= f.x == 0 ? 0x55u : f.x == 1 ? 0xaau : 0xffu;
-    mask &= f.y == 0 ? 0x33u : f.y == 1 ? 0xccu : 0xffu;
-    mask &= f.z == 0 ? 0x0fu : f.z == 1 ? 0xf0u : 0xffu;
-    return Word(volume.partitionLUT + mask);
+    return Word(volume.partitionLUT + ContributingProbeMask(mask, f));
 }
 #endif
 
@@ -268,15 +273,19 @@ float4 ProbeYZWeights(float3 f)
     return float4(1-f.y, f.y, 1-f.y, f.y) * float4(1-f.z, 1-f.z, f.z, f.z);
 }
 
-bool PreferSharedFace(uint mask, uint shared, float3 f, float3 halfStep, float cutoff)
+// A front-facing octant center does not guarantee its probes are in front of the receiver.
+uint FrontProbeMask(float3 halfStep, float cutoff)
 {
-    CornerVisibility candidate = UnpackProbeMask(shared);
-    // A front-facing octant center does not guarantee its probes are in front of the receiver.
     float4 side = 2 * float4(0, halfStep.y, halfStep.z, halfStep.y + halfStep.z)
                 - dot(float3(.5), halfStep) - cutoff;
-    if (any((candidate.lowX > 0) & (side < 0)) ||
-        any((candidate.highX > 0) & (side + 2 * halfStep.x < 0))) return false;
+    uint4 pairs = uint4(side >= 0) | (uint4(side + 2 * halfStep.x >= 0) << 1);
+    return dot(pairs, uint4(1, 4, 16, 64));
+}
 
+bool PreferSharedFace(uint mask, uint shared, float3 f, uint front)
+{
+    if (!shared || (shared & ~front)) return false;
+    CornerVisibility candidate = UnpackProbeMask(shared);
     CornerVisibility local = UnpackProbeMask(mask);
     float4 yz = ProbeYZWeights(f);
     float weight = dot(lerp(local.lowX, local.highX, f.x), yz);
@@ -284,11 +293,12 @@ bool PreferSharedFace(uint mask, uint shared, float3 f, float3 halfStep, float c
     return replacement > 3 * weight;
 }
 
-// Expand the nearest of the three cached four-probe faces into local corner bits.
-uint SharedFaceMask(uint faces, uint3 octant, float3 distance, float3 side)
+// Prefer the original tangential candidates before considering a closer oblique face.
+uint SharedFaceMask(uint faces, uint3 octant, float3 distance, float3 side, bool3 tangent = bool3(false))
 {
     bool3 eligible = (distance < .25) & (side >= 0) & ((faces & uint3(0xf,0xf0,0xf00)) != 0);
     if (!any(eligible)) return 0;
+    if (any(eligible & tangent)) eligible &= tangent;
     float3 d = select(eligible, distance, float3(1));
     uint a = d.x <= min(d.y,d.z) ? 0 : d.y <= d.z ? 1 : 2;
     uint bits = (faces >> (4 * a)) & 15u;
@@ -308,27 +318,33 @@ uint RecoverProbeMask(uint index, uint mask, uint3 octant, float3 f, float3 half
     uint shared = (Word(index + 2 + octant.z) >> (8 * (o & 3))) & 255u;
     uint edges = (Word(index + 4) >> (4 * o)) & 15u;
     if (!(shared | edges)) return 0;
+    if (!mask) return SharedFaceMask(shared | (edges << 8), octant, distance, side);
+
+    // A mapped normal can admit an octant with support entirely behind the surface.
+    uint front = FrontProbeMask(halfStep, cutoff);
+    uint contributing = ContributingProbeMask(mask, f);
+    bool allBehind = contributing != 0 && !(contributing & front);
     bool3 tangent = (distance < .25) & (abs(halfStep) <= .05 * step);
     if (countbits(mask) < 4)
     {
-        if (mask && crossed) return 0;
-        if (mask) distance = select(tangent, distance, float3(1));
-        shared = SharedFaceMask(shared | (edges << 8), octant, distance, side);
-        if (!mask || !shared) return shared;
+        if (crossed) return 0;
+        if (!allBehind) distance = select(tangent, distance, float3(1));
+        shared = SharedFaceMask(shared | (edges << 8), octant, distance, side, tangent);
     }
     else
     {
         uint axis = (mask == 0x55 || mask == 0xaa) ? 0 : (mask == 0x33 || mask == 0xcc) ? 1 : 2;
-        if (!tangent[axis] || side[axis] < 0) return 0;
+        if (distance[axis] >= .25 || side[axis] < 0) return 0;
         if (shared)
         {
+            if (!tangent[axis] && !allBehind) return 0;
             // After a forward crossing, require a blind face in the original cell.
             if (crossed && (!(crossed & edges) || countbits(crossed) != 1)) return 0;
         }
         else
         {
             // At a blind corner the diagonal shares just the two probes on the edge.
-            if (crossed) return 0;
+            if (crossed || !tangent[axis]) return 0;
             tangent[axis] = false;
             if (!any(tangent)) return 0;
             uint other = tangent.x ? 0 : tangent.y ? 1 : 2;
@@ -338,7 +354,7 @@ uint RecoverProbeMask(uint index, uint mask, uint3 octant, float3 f, float3 half
             shared = ((pair & 1) << (o & fixed)) | (((pair >> 1) & 1) << (o | (7u ^ fixed)));
         }
     }
-    return PreferSharedFace(mask, shared, f, halfStep, cutoff) ? shared : 0;
+    return PreferSharedFace(mask, shared, f, front) ? shared : 0;
 }
 #endif
 
