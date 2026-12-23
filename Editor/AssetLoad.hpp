@@ -99,7 +99,7 @@ namespace Editor
         size_t Total() const { return textures.size() + geometry.size() + lightmapGeometry.size(); }
         String ResourceName(size_t index) const;
         void GeneratePrimitive();
-        void Prepare(bool meshShaders, JobSystem* workers);
+        void Prepare(JobSystem* workers);
         Tuple<uint32_t, uint32_t, uint32_t> DescriptorCounts(Scene& scene) const;
         bool NeedsMoreDescriptors(Scene& scene) const;
         bool Submit(Scene& scene);

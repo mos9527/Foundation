@@ -53,6 +53,83 @@ namespace ProbeExample
         Examples_ResetRenderer(ctx);
     }
 
+    static void CheckImplicitMeshlets(ExampleVulkanContext& ctx)
+    {
+        GPUScene gpu(ctx.device.Get(), ctx.jobs.get(), GLOBAL_ALLOC, {});
+        auto box = Upload(gpu, Examples_MakeBoxMesh(1));
+        gpu.Join();
+        // The last triangle in a full group needs lanes to emit a second vertex. The tail
+        // triangle is the only primitive in the next 64-meshlet task. All other indices degenerate.
+        Array<uint32_t, 64 * 96 + 3> indices{};
+        Array<FQVertex, 6> vertices;
+        auto vertex = [](float x, float y)
+        {
+            return FQVertex::Pack({.position = {x, y, 0}, .normal = {0, 0, 1}, .tangent = {1, 0, 0}, .bitangentSign = 1});
+        };
+        for (uint32_t i = 0; i < 2; ++i)
+        {
+            float x = i ? .5f : -.5f;
+            vertices[3 * i] = vertex(x + .2f, -.3f);
+            vertices[3 * i + 1] = vertex(x - .2f, -.3f);
+            vertices[3 * i + 2] = vertex(x, .3f);
+            for (uint32_t j = 0; j < 3; ++j)
+                indices[(i ? 64 * 96 : 93) + j] = 3 * i + j;
+        }
+        GeometryHandle mesh;
+        CHECK(gpu.Allocate(vertices.size(), indices.size(), mesh) == GPUScene::Result::Ready);
+        gpu.BeginDynamicUpdate();
+        gpu.UpdateDynamicMeshCPU(mesh, vertices, indices);
+        gpu.EndDynamicUpdate();
+        auto t = gpu.BeginScene(2, 2, 1, false);
+        t.instances[0] = {.scale = float3(.25f), .resourceIndex = box.index};
+        t.instances[1] = {.materialIndex = 1, .resourceIndex = mesh.index};
+        t.materials[0] = {.baseColorFactor = {0, 1, 0, 1}};
+        t.materials[1] = {.baseColorFactor = {1, 0, 0, 1}};
+        t.lights[0] = {.flags = kGSLightTypeEnvironment};
+        gpu.EndScene(t);
+
+        auto* r = ctx.renderer.get();
+        RendererConfig cfg{.viewFlags = ViewFlagsBits::BaseColor, .renderExtent = {64, 64}};
+        RendererUBO ubo{};
+        FExampleOrbitCamera camera{.radius = 2};
+        RendererOutputs out;
+        r->BeginSetup();
+        auto resources = CreateGPUSceneRendererResources(r, &gpu);
+        BuildGPUSceneUpdatePass(r, resources);
+        BuildRasterRenderGraph(r, &ubo, resources, cfg, out, {});
+        auto readback = Examples_ReadbackRGBA8(r, out.baseColorRoughness, cfg.renderExtent);
+        r->EndSetup();
+        for (int frame = 0; frame < 3; ++frame)
+        {
+            if (frame == 1)
+            {
+                // Change only the IB, then only the VB on the next frame.
+                indices[95] = 0;
+                gpu.BeginDynamicUpdate();
+                gpu.UpdateDynamicMeshCPU(mesh, {}, indices);
+                gpu.EndDynamicUpdate();
+            }
+            if (frame == 2)
+            {
+                vertices[5] = vertices[3];
+                gpu.BeginDynamicUpdate();
+                gpu.UpdateDynamicMeshCPU(mesh, vertices);
+                gpu.EndDynamicUpdate();
+            }
+            gpu.UpdateUBO(ubo);
+            Examples_UpdateCameraUBO(ubo, r, camera, cfg);
+            Examples_NewFrame(r);
+            r->WaitForFrame();
+            auto* pixels = r->DerefResource(readback).Get<RHIBuffer*>()->Map<uint8_t>();
+            auto pixel = [&](int x, int c) { return pixels[4 * (32 * 64 + x) + c]; };
+            CHECK(pixel(32, 1) == 255);
+            CHECK(pixel(13, 0) == (frame == 0 ? 255 : 0));
+            CHECK(pixel(51, 0) == (frame < 2 ? 255 : 0));
+        }
+        Examples_ResetRenderer(ctx);
+        std::fprintf(stderr, "Static DAG and dynamic implicit meshlet checks passed\n");
+    }
+
     static void CheckProbeAtlas(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
     {
         // The cube face is halfway between Z layers 3 and 4, inside the second
@@ -2298,6 +2375,7 @@ namespace ProbeExample
 
     void CheckProbes(ExampleVulkanContext& ctx)
     {
+        CheckImplicitMeshlets(ctx);
         CheckAllocationUserData(ctx.device.Get());
         CheckFrameGraphLifetimes(ctx);
         CheckFrameGraphSynchronization(ctx);

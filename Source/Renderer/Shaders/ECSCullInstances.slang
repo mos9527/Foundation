@@ -11,6 +11,7 @@ RWStructuredBuffer<Atomic<uint>> outTasksCounter;
 RWStructuredBuffer<MeshletTaskWork> outTasks;
 ByteAddressBuffer instances;
 ByteAddressBuffer primitive;
+ByteAddressBuffer dynamicPrimitives;
 RWStructuredBuffer<MeshletTaskDispatch> outTasksDispatch;
 
 RWStructuredBuffer<Atomic<uint>> occludedInstancesCounter;
@@ -49,14 +50,15 @@ bool projectAABB(GSMesh mesh, GSInstance inst, float4x4 viewProj, out float4 aab
     return true;
 }
 
-void emitTasks(uint iid, GSMesh mesh, bool clearVisibility)
+void emitTasks(uint iid, uint meshletCount, bool clearVisibility)
 {
-    uint groups = alignUp(mesh.meshlets.count, kMeshWorkGroupSize) / kMeshWorkGroupSize;
+    uint groups = alignUp(meshletCount, kMeshWorkGroupSize) / kMeshWorkGroupSize;
     uint taskIndex = outTasksCounter[0].add(groups);
+    groups = min(groups, kMaxMeshletTaskWorkCount - min(taskIndex, kMaxMeshletTaskWorkCount));
     for (uint group = 0; group < groups; group++) {
         MeshletTaskWork task;
         task.instanceID = iid;
-        task.numMeshlets = min(mesh.meshlets.count - group * kMeshWorkGroupSize, kMeshWorkGroupSize);
+        task.numMeshlets = min(meshletCount - group * kMeshWorkGroupSize, kMeshWorkGroupSize);
         task.firstMeshlet = group * kMeshWorkGroupSize;
         outTasks[taskIndex + group] = task;
         if (clearVisibility) {
@@ -64,7 +66,7 @@ void emitTasks(uint iid, GSMesh mesh, bool clearVisibility)
             visibility[(taskIndex + group) * 2 + 1] = 0u;
         }
     }
-    uint groupIndex = WaveActiveMax(taskIndex + groups);
+    uint groupIndex = min(WaveActiveMax(taskIndex + groups), kMaxMeshletTaskWorkCount);
     if (WaveIsFirstLane()) {
         uint groupX = (groupIndex + kMeshWorkGroupSize - 1) / kMeshWorkGroupSize;
         uint groupY = min(groupIndex, kMeshWorkGroupSize);
@@ -77,9 +79,15 @@ void emitTasks(uint iid, GSMesh mesh, bool clearVisibility)
 bool loadInstanceMesh(uint iid, out GSInstance inst, out GSMesh mesh)
 {
     inst = GSLoad<GSInstance>(instances, iid);
-    if (GSInstanceType(inst) != 0u || GSInstanceIsDynamic(inst) || GSForwardBlend(globalParams, inst))
+    if (GSInstanceType(inst) != kGSInstanceTypeMesh || GSForwardBlend(globalParams, inst))
         return false;
-    mesh = GSLoadPrimitive<GSMesh>(primitive, RasterMeshBinding(globalParams, inst, iid).primitiveOffset);
+    GSLightmapBinding binding = RasterMeshBinding(globalParams, inst, iid);
+    bool dynamic = GSInstanceIsDynamic(inst);
+    mesh = GSLoadPrimitive<GSMesh>(primitive, dynamicPrimitives, dynamic && binding.scaleOffset.x == 0,
+                                   binding.primitiveOffset);
+    // Dynamic streams have no conservative deformation bounds.
+    if (dynamic)
+        return true;
 
     float3 worldCenter = pointToWorld(mesh.boundsCenter, inst);
     float3 viewCenter = mul(globalParams.view, float4(worldCenter, 1.0f)).xyz;
@@ -114,6 +122,11 @@ void main(uint tid: SV_DispatchThreadID)
     if (!loadInstanceMesh(iid, inst, mesh))
         return;
 
+    if (GSInstanceIsDynamic(inst)) {
+        emitTasks(iid, (mesh.indices.count + kImplicitMeshletIndices - 1) / kImplicitMeshletIndices, false);
+        return;
+    }
+
     if ((cullFlags & uint32_t(CullFlagsBits.Occlusion)) != 0 && globalParams.frameNumber > 0 &&
         isOccluded(mesh, inst, globalParams.previousViewProj)) {
         uint offset = occludedInstancesCounter[0].add(1);
@@ -128,7 +141,7 @@ void main(uint tid: SV_DispatchThreadID)
         return;
     }
 
-    emitTasks(iid, mesh, false);
+    emitTasks(iid, mesh.meshlets.count, false);
 }
 
 [shader("compute")]
@@ -146,5 +159,5 @@ void post(uint tid: SV_DispatchThreadID)
     float4x4 viewProj = mul(globalParams.proj, globalParams.view);
     if ((cullFlags & uint32_t(CullFlagsBits.Occlusion)) != 0 && isOccluded(mesh, inst, viewProj))
         return;
-    emitTasks(iid, mesh, true);
+    emitTasks(iid, mesh.meshlets.count, true);
 }

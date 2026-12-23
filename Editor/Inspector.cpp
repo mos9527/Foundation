@@ -31,21 +31,23 @@ namespace Editor
         return true;
     }
 
-    bool PipelineCombo(CameraView& v, bool rayQueries)
+    bool PipelineCombo(CameraView& v, RHIDeviceCapabilities const& caps)
     {
         bool changed = false;
         if (ImGui::BeginCombo("##engine", pipelineNames[int(v.pipeline)]))
         {
             for (int i = 0; i < IM_ARRAYSIZE(pipelineNames); ++i)
             {
-                ImGui::BeginDisabled(i != 0 && !rayQueries);
+                bool raster = Pipeline(i) == Pipeline::Raster;
+                bool enabled = raster ? caps.meshShaders : caps.raytracingInline;
+                ImGui::BeginDisabled(!enabled);
                 if (ImGui::Selectable(pipelineNames[i], int(v.pipeline) == i) && int(v.pipeline) != i)
                 {
                     v.SetPipeline(Pipeline(i));
                     changed = v.rebuild = true;
                 }
-                if (i != 0 && !rayQueries)
-                    ImGui::SetItemTooltip("Requires hardware ray queries");
+                if (!enabled)
+                    ImGui::SetItemTooltip("%s", raster ? "Requires mesh shaders" : "Requires hardware ray queries");
                 ImGui::EndDisabled();
             }
             ImGui::EndCombo();
@@ -605,7 +607,7 @@ namespace Editor
             {
                 sections.found = true;
                 UI::Property("Render engine");
-                if (PipelineCombo(v, caps.raytracingInline))
+                if (PipelineCombo(v, caps))
                     w.selectedPass = -1;
             }
             if (sections.Matches("Render image", "export still png hdr"))

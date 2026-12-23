@@ -183,7 +183,7 @@ Framework
 We use Vulkan exclusively, so portability wise:
 - [x] Desktop (Windows & Linux) is probably the only platform we truly care about
   - RT & Mesh Shader usage practically means anything DirectX 12 Ultimate Certified will Just Work(tm)
-  - [ ] TODO Fallback path for Raster to invoke MDI when running without Mesh Shader support?
+  - Raster requires mesh shaders for triangle G-buffer draws. Static meshes use a meshlet DAG and dynamic meshes use implicit groups of up to 32 triangles.
 - [-] Android 
   - Inline Ray Tracing is surprisingly solid & widely supported on mobile Androids *nowadays*
   - As ridiculous as it sounds - GPUScene Examples can run on those devices. Turns out you *can* do HW accelerated Path Tracing on mobile...

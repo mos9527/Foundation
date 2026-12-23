@@ -278,8 +278,8 @@ namespace Editor
                                          {"RT shadow visibility", ViewFlagsBits::EnableRasterRTShadows},
                                          {"Motion vectors", ViewFlagsBits::BaseColor}};
     static_assert(std::size(outputs) == size_t(Display::Count));
-    bool ShadingRow(CameraView& view, bool engines, bool rayQueries, float reserveWidth = 0);
-    bool PipelineCombo(CameraView& view, bool rayQueries);
+    bool ShadingRow(CameraView& view, bool engines, RHIDeviceCapabilities const& caps, float reserveWidth = 0);
+    bool PipelineCombo(CameraView& view, RHIDeviceCapabilities const& caps);
     bool DisplayCombo(CameraView& view);
     void ResolutionCombo(CameraView& view);
     bool SceneCameraCombo(CameraView& view, SceneData const& scene);

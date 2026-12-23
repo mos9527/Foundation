@@ -68,8 +68,34 @@ bool projSphereAABB(float3 c /* view */, float r /* scaled */, float P00, float 
 	return true;
 }
 
-// Each WG of task shader processes up to kMaxTaskShaderWork meshlets from the same Instance,
-// and each thread in the WG processes one meshlet.
+void submitMeshlet(bool draw, uint meshletID, uint instanceID)
+{
+    uint waveDrawCount = WaveActiveCountBits(draw);
+    if (waveDrawCount > 0){
+        uint waveMeshletOffset = 0;
+        if (WaveIsFirstLane())
+            waveMeshletOffset = outMeshletCounter[0].add(waveDrawCount);
+        waveMeshletOffset = WaveActiveMax(waveMeshletOffset);
+        // EMSBasic flattens the rows of this indirect dispatch.
+        uint waveMeshletCount = min(waveMeshletOffset + waveDrawCount, kMaxMeshletCount);
+        if (WaveIsFirstLane()){
+            uint groupCountX = (waveMeshletCount + kMeshIndirectPerDrawMeshlets - 1) / kMeshIndirectPerDrawMeshlets;
+            uint groupCountY = min(waveMeshletCount, kMeshIndirectPerDrawMeshlets);
+            InterlockedMax(outMeshletDispatches[0].groupCountX, groupCountX);
+            InterlockedMax(outMeshletDispatches[0].groupCountY, groupCountY);
+            outMeshletDispatches[0].groupCountZ = 1;
+        }
+        if (draw) {
+            // Output the visible meshlet
+            uint pos = WavePrefixCountBits(draw);
+            uint outPos = waveMeshletOffset + pos;
+            if (outPos < kMaxMeshletCount)
+                outMeshletIndices[outPos] = uint2(meshletID, instanceID);
+        }
+    }
+}
+
+// One compute group per task, one lane per meshlet of the same instance.
 [shader("compute")]
 [numthreads(kMeshWorkGroupSize, 1, 1)]
 void main(uint groupIndex: SV_GroupIndex, uint2 groupID: SV_GroupID) {
@@ -78,7 +104,7 @@ void main(uint groupIndex: SV_GroupIndex, uint2 groupID: SV_GroupID) {
     const bool cullFrustum = (cullFlags & uint32_t(CullFlagsBits.Frustum)) != 0;
     const bool cullOcclusion = (cullFlags & uint32_t(CullFlagsBits.Occlusion)) != 0;
     // -- Global Load --
-    uint count = inTasksCounter[0];
+    uint count = min(inTasksCounter[0], kMaxMeshletTaskWorkCount);
     uint dispatchIndex = dot(groupID, uint2(kMeshWorkGroupSize, 1)); // ID of this group, flattened    
     if (dispatchIndex >= count)
         return; // Group inactive. Should NOT happen.
@@ -89,8 +115,14 @@ void main(uint groupIndex: SV_GroupIndex, uint2 groupID: SV_GroupID) {
     if (groupIndex >= work.numMeshlets)
         return; // Inactive
     GSInstance inst = GSLoad<GSInstance>(instances, work.instanceID);
-    GSMesh mesh = GSLoadPrimitive<GSMesh>(primitive, RasterMeshBinding(globalParams, inst, work.instanceID).primitiveOffset);
     uint32_t meshletID = work.firstMeshlet + groupIndex;
+    // The late dispatch replays early tasks. Implicit meshlets are always emitted exactly once.
+    if (GSInstanceIsDynamic(inst)) {
+        if (early)
+            submitMeshlet(true, meshletID, work.instanceID);
+        return;
+    }
+    GSMesh mesh = GSLoadPrimitive<GSMesh>(primitive, RasterMeshBinding(globalParams, inst, work.instanceID).primitiveOffset);
     float scale = max(max(abs(inst.scale.x), abs(inst.scale.y)), abs(inst.scale.z));
     // -- LOD selection --
     // Always runs - and deterministic regardless of cullFlags
@@ -167,32 +199,5 @@ void main(uint groupIndex: SV_GroupIndex, uint2 groupID: SV_GroupID) {
         else
             InterlockedAnd(visibility[meshletGlobalID / 32], ~(1u << (meshletGlobalID % 32)));
     }
-    // Submit
-    uint waveDrawCount = WaveActiveCountBits(draw);
-    if (waveDrawCount > 0){
-        uint waveMeshletOffset = 0;
-        if (WaveIsFirstLane())
-            waveMeshletOffset = outMeshletCounter[0].add(waveDrawCount);
-        // Boardcast
-        waveMeshletOffset = WaveActiveMax(waveMeshletOffset);
-        // Spill the big indices list into multiple dispatches
-        // of kMaxMeshletsPerDispatch each.
-        uint waveMeshletCount = waveMeshletOffset + waveDrawCount;
-        if (WaveIsFirstLane()){
-            uint groupCountX = (waveMeshletCount + kMeshIndirectPerDrawMeshlets - 1) / kMeshIndirectPerDrawMeshlets;
-            uint groupCountY = min(waveMeshletCount, kMeshIndirectPerDrawMeshlets);
-            uint groupCountZ = 1;
-            InterlockedMax(outMeshletDispatches[0].groupCountX, groupCountX);
-            InterlockedMax(outMeshletDispatches[0].groupCountY, groupCountY);
-            outMeshletDispatches[0].groupCountZ = 1;
-        }
-        if (draw) {
-            // Output the visible meshlet
-            uint pos = WavePrefixCountBits(draw);
-            uint outPos = waveMeshletOffset + pos;
-            outMeshletIndices[outPos] = uint2(meshletID, work.instanceID);
-        }
-    }
-    // If this was a Task Shader (which it was): DispatchMesh(shared.meshletCount,1,1,shared);
-    // See also https://themaister.net/blog/2024/01/17/modernizing-granites-mesh-rendering/ on "Task Shader Woes".
+    submitMeshlet(draw, meshletID, work.instanceID);
 }

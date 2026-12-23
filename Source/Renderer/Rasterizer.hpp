@@ -69,7 +69,7 @@ using RasterFeature = RenderFeature<RasterFeatureContext, RasterInjectionPoint::
 using RasterEffectCallback = RasterFeature::Callback;
 
 /**
- * @brief Builds the RenderGraph for the Raster renderer.
+ * @brief Builds the RenderGraph for the Raster renderer. Requires mesh shader support.
  * @param sceneColor Optional request for the final diffuse + specular sum. Returns
  * kInvalidHandle when a later lighting pass requires composing the sum separately.
  * @note AS updates through (@ref BuildGPUSceneAccelerationStructureUpdatePass) is already conditionally built by this

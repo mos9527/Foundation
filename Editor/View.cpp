@@ -133,6 +133,13 @@ namespace Editor
                            Scene& scene, RHIExtent2D size, RHIExtent2D presentation)
     {
         Destroy();
+        // A saved scene or a bake preview can request raster even when the device only supports PT.
+        if (pipeline == Pipeline::Raster && !device->GetCapabilities().meshShaders)
+        {
+            LOG(Editor, LogWarn, "Rasterizer requires mesh shaders. Using Progressive PT.");
+            SetPipeline(Pipeline::Progressive);
+            documentPipeline = Pipeline::Raster;
+        }
         builtFSR = UsesFSR(scene);
         displayExtent = builtFSR && presentation.x ? presentation : size;
         if (metered.camera != sceneCamera)

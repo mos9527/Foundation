@@ -5,6 +5,12 @@
 #pragma pack(push, 1)
 #endif
 
+// A partial final task can cost one extra workgroup per instance.
+FND_GPU_CONST uint32_t kMeshWorkGroupSize = 64;
+FND_GPU_CONST uint32_t kMaxInstanceCount = 65536;
+FND_GPU_CONST uint32_t kMaxMeshletCount = 1000000;
+FND_GPU_CONST uint32_t kMaxMeshletTaskWorkCount = kMaxMeshletCount / kMeshWorkGroupSize + kMaxInstanceCount;
+
 // Indirect draw and mesh-task dispatch records are also consumed by Vulkan.
 FND_GPU_PUBLIC struct MeshletTaskDispatch // VkDrawMeshTasksIndirectCommandEXT
 {

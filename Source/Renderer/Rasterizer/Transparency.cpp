@@ -65,7 +65,8 @@ namespace
 } // namespace
 
 void BuildTransparency(Renderer* renderer, RendererUBO* globals, RendererResources const& gpu,
-                       RendererConfig const& cfg, bool shadows, Froxel::Field fog, RendererOutputs& out)
+                       RendererConfig const& cfg, bool shadows, Froxel::Field fog, ResourceHandle lutSampler,
+                       RendererOutputs& out)
 {
     auto const input = out;
     bool const av = cfg.transparency == RasterTransparency::AVBOIT;
@@ -169,6 +170,7 @@ void BuildTransparency(Renderer* renderer, RendererUBO* globals, RendererResourc
                 }
                 else
                 {
+                    r->BindTextureSampler(p, lutSampler, "gLutSampler");
                     r->BindTextureDSV(p, input.depth, depth, true);
                     if (capacity)
                         r->BindBufferUnordered(p, fragments, kPixel, "fragments");

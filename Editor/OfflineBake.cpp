@@ -11,13 +11,13 @@ namespace Editor
     {
         // Use the editor's restore path on an unpublished copy. Only bake products
         // go back into the document, never handles owned by this temporary device.
-        bool Upload(Scene& scene, SceneData const& source, SharedPtr<ProjectLibrary> const& library, RHIDevice* device,
+        bool Upload(Scene& scene, SceneData const& source, SharedPtr<ProjectLibrary> const& library,
                     JobSystem* jobs, String& error)
         {
             AssetLoad load(AssetLoad::Kind::Restore, source.name.c_str());
             load.library = library;
             load.data = source;
-            load.Prepare(device->GetCapabilities().meshShaders, jobs);
+            load.Prepare(jobs);
             auto& gpu = *scene.gpu;
             while (load.error.empty() && load.submitted < load.Total())
             {
@@ -72,7 +72,7 @@ namespace Editor
                         .allocator = GLOBAL_ALLOC,
                         .name = "Scene bake"});
         Scene scene(device.Get(), &jobs);
-        if (!Upload(scene, data, library, device.Get(), &jobs, error))
+        if (!Upload(scene, data, library, &jobs, error))
             return false;
         auto publish = [&]()
         {

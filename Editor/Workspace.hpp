@@ -369,7 +369,7 @@ namespace Editor
         Vector<int> hierarchyAncestors{GLOBAL_ALLOC};
         Vector<HierarchyRow> hierarchyRows{GLOBAL_ALLOC};
         Vector<uint32_t> hierarchyTypes{GLOBAL_ALLOC};
-        void Initialize(Optional<Pipeline> initialPipeline);
+        bool Initialize(Optional<Pipeline> initialPipeline);
         void Swapchain();
         void Open(char const* path, FileEvent event = openSceneEvent);
         void RebakeVolume(SceneVolume& volume);

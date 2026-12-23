@@ -11,4 +11,5 @@ struct RasterTransparencyCapture
 };
 
 void BuildTransparency(Renderer* renderer, RendererUBO* globals, RendererResources const& gpu,
-                       RendererConfig const& cfg, bool shadows, Froxel::Field fog, RendererOutputs& out);
+                       RendererConfig const& cfg, bool shadows, Froxel::Field fog, ResourceHandle lutSampler,
+                       RendererOutputs& out);

@@ -396,8 +396,7 @@ public:
         return mCommittedInstances[index];
     }
     [[nodiscard]] uint32_t GetInstanceCount() const { return static_cast<uint32_t>(mCommittedInstances.size()); }
-    // A filtered view already encodes authoring eligibility. Rigid meshes can
-    // use dynamic storage on devices without mesh shaders.
+    // A filtered bake view already encodes authoring eligibility.
     [[nodiscard]] bool BakeContributor(uint32_t i) const
     {
         auto type = GetInstance(i).type;

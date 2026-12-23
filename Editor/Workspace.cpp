@@ -1177,7 +1177,7 @@ namespace Editor
                                                : (compactProbes ? side : probeWidth) + gap;
         const float toolbarTail = mipWidth + gap + renderTools;
         const float compactWidth = minWidth + toolbarTail;
-        bool rayQueries = device->GetCapabilities().raytracingInline;
+        const auto caps = device->GetCapabilities();
         const bool renderPreview = still && renderCamera == i;
         if (renderPreview)
         {
@@ -1194,7 +1194,7 @@ namespace Editor
                 UI::Property("Camera");
                 SceneCameraCombo(v, *scene);
                 UI::Property("Renderer");
-                if (PipelineCombo(v, rayQueries))
+                if (PipelineCombo(v, caps))
                     selectedPass = -1;
                 UI::Property("Debug view");
                 if (DisplayCombo(v))
@@ -1225,7 +1225,7 @@ namespace Editor
             if (SceneCameraCombo(v, *scene))
                 Focus(i);
             ImGui::SameLine();
-            const bool changedEngine = ShadingRow(v, true, rayQueries, side + gap + toolbarTail);
+            const bool changedEngine = ShadingRow(v, true, caps, side + gap + toolbarTail);
             bool changed = changedEngine;
             ImGui::SameLine();
             auto divider = ImGui::GetCursorScreenPos();
@@ -1233,7 +1233,7 @@ namespace Editor
             ImGui::GetWindowDrawList()->AddLine({divider.x, divider.y + UI::Pixels(2)},
                                                 {divider.x, divider.y + side - UI::Pixels(2)},
                                                 ImGui::GetColorU32(ImGuiCol_Separator));
-            changed |= ShadingRow(v, false, rayQueries, toolbarTail);
+            changed |= ShadingRow(v, false, caps, toolbarTail);
             ImGui::SameLine();
             changed |= MipViewButtons(v);
             if (changed)

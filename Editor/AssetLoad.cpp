@@ -27,7 +27,7 @@ namespace Editor
             StartLoad(std::move(load));
     }
 
-    void AssetLoad::Prepare(bool meshShaders, JobSystem* workers)
+    void AssetLoad::Prepare(JobSystem* workers)
     {
         if (cancelled)
             return;
@@ -246,7 +246,7 @@ namespace Editor
                 return;
             auto const& name = data.nodes[src.node].name;
             auto const& source = *src.source;
-            if (library && !src.cooked && src.skin < 0 && (meshShaders || source.curve || catalog))
+            if (library && !src.cooked && src.skin < 0)
             {
                 String diagnostic;
                 auto bytes = library->Geometry(source, {.rigid = true, .revision = src.geometryRevision}, &diagnostic, name);
@@ -264,21 +264,10 @@ namespace Editor
                     return;
                 }
             }
-            if (src.cooked)
+            if (src.cooked && src.skin < 0)
             {
-                if (source.curve || meshShaders)
-                    dst.upload = std::move(src.cooked);
-                else if (source.joints.empty())
-                {
-                    auto reader = src.cooked->BlobReader();
-                    if (!reader.ReadArray(src.cooked->mesh.vertices, src.packed, GLOBAL_ALLOC))
-                        failures[i] = "Could not read packed vertices.";
-                    src.cooked.reset();
-                }
-                else
-                    src.cooked.reset(); // A shared skin keeps its original vertex order for indexed draws.
-                if (dst.upload || !failures[i].empty() || !src.packed.empty())
-                    return;
+                dst.upload = std::move(src.cooked);
+                return;
             }
             if (source.curve)
             {
@@ -294,19 +283,13 @@ namespace Editor
                 i, name, source.vertices.size(), source.indices.size());
             if (src.skin >= 0)
                 src.PackSkin(data.skins[src.skin], data.nodes);
-            else if (meshShaders)
+            else
             {
                 auto packed = Asset::PackMesh(source);
                 auto upload = ConstructShared<CookedGeometry>(GLOBAL_ALLOC);
                 upload->mesh = std::move(packed.first);
                 upload->bytes = std::move(packed.second);
                 dst.upload = std::move(upload);
-            }
-            else
-            {
-                src.packed.resize(source.vertices.size());
-                for (size_t v = 0; v < source.vertices.size(); ++v)
-                    src.packed[v] = FQVertex::Pack(source.vertices[v]);
             }
         });
         if (cancelled)
@@ -447,9 +430,7 @@ namespace Editor
                 }
                 else
                     result = gpu.Allocate(uint32_t(mesh.source->vertices.size()), uint32_t(mesh.source->indices.size()),
-                                          mesh.geometry, false,
-                                          mesh.skin < 0 ? GPUScene::GeometryHistory::None
-                                                        : GPUScene::GeometryHistory::KeepPositionHistory);
+                                          mesh.geometry, false, GPUScene::GeometryHistory::KeepPositionHistory);
                 bytes += mesh.packed.size() * sizeof(FQVertex);
             }
             else
@@ -544,7 +525,6 @@ namespace Editor
 
     void Workspace::ScheduleImports(bool frontSceneUnloaded)
     {
-        bool meshShaders = device->GetCapabilities().meshShaders;
         for (auto& queued : loads)
         {
             if (queued->cancelled || queued->job.IsValid())
@@ -557,7 +537,7 @@ namespace Editor
             auto* incoming = queued.get();
             incoming->stage = "Reading asset";
             incoming->job = importJobs->CreateJob("Editor asset import",
-                [incoming, meshShaders, workers = importWorkers.get()] { incoming->Prepare(meshShaders, workers); });
+                [incoming, workers = importWorkers.get()] { incoming->Prepare(workers); });
         }
     }
 

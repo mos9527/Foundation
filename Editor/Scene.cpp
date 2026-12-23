@@ -10,8 +10,7 @@
 namespace Editor
 {
     Scene::Scene(RHIDevice* device, JobSystem* jobs) :
-        gpu(ConstructUnique<GPUScene>(GLOBAL_ALLOC, device, jobs, GLOBAL_ALLOC, GPUSceneDesc{})),
-        supportsMeshShaders(device->GetCapabilities().meshShaders)
+        gpu(ConstructUnique<GPUScene>(GLOBAL_ALLOC, device, jobs, GLOBAL_ALLOC, GPUSceneDesc{}))
     {
         gpu->GetTexture3DPool()->ReserveAfterGPUCompletion(Required3DBindings());
     }
@@ -1378,9 +1377,9 @@ namespace Editor
         gpu->BeginDynamicUpdate();
         for (auto& m : meshes)
         {
-            if (m.source->curve || UsesMeshlets(m) || (!m.initialUpload && m.skin < 0))
+            if (m.source->curve || m.skin < 0)
                 continue;
-            if (m.skin >= 0 && !m.PackSkin(skins[m.skin], nodes) && !m.initialUpload)
+            if (!m.PackSkin(skins[m.skin], nodes) && !m.initialUpload)
                 continue;
             gpu->UpdateDynamicMeshCPU(m.geometry, m.packed,
                                       m.initialUpload ? Span<const uint32_t>(m.source->indices) : Span<const uint32_t>{});

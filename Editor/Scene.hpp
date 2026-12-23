@@ -402,7 +402,5 @@ namespace Editor
         Map<SharedPtr<const FTexture>, TextureHandle> reflectionTextures{GLOBAL_ALLOC};
         Vector<GSReflectionProbe> ReflectionRows();
         Vector<GSLight> bakeLights{GLOBAL_ALLOC};
-        bool supportsMeshShaders;
-        bool UsesMeshlets(Mesh const& mesh) const { return supportsMeshShaders && mesh.skin < 0; }
     };
 } // namespace Editor

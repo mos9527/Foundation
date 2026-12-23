@@ -1,7 +1,7 @@
 import IMath;
 import IFlags;
-public static const uint kMeshWorkGroupSize = 64;
-public static const uint kMeshIndirectPerDrawMeshlets = 65536;
+public static const uint kMeshIndirectPerDrawMeshlets = 32768; // Keep groupCountY below 65536.
+public static const uint kImplicitMeshletIndices = 32 * 3;
 public static const uint kMaterialShaderBlockPrincipled = 0;
 public static const uint kMaterialShaderBlockHair = 1;
 #include "../../Resource/GeometryData.h"
@@ -129,7 +129,6 @@ public struct V2F
     public float3 normal : NORMAL;
     public float3 tangent : TANGENT;
     public float3 bitangent : BITANGENT;
-    public float bitangentSign : BITSIGN;
     public float2 uv : TEXCOORD0;
     public float2 lightmapUV : TEXCOORD1;
     public uint32_t meshlet : ID;

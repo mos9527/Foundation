@@ -126,7 +126,7 @@ namespace Editor
             dl->AddCircle(c, r, ink, 24, r * .13f);
         }
     } // namespace
-    bool ShadingRow(CameraView& v, bool engines, bool rayQueries, float reserveWidth)
+    bool ShadingRow(CameraView& v, bool engines, RHIDeviceCapabilities const& caps, float reserveWidth)
     {
         constexpr Pipeline engineOrder[] = {Pipeline::Progressive, Pipeline::Realtime, Pipeline::Raster};
         constexpr Glyph engineGlyphs[] = {Glyph::Gloss, Glyph::Stripes, Glyph::Grid};
@@ -162,7 +162,7 @@ namespace Editor
             Pipeline engine = engines ? engineOrder[i] : v.pipeline;
             const char* label = engines ? pipelineNames[int(engine)] : outputs[i].name;
             bool active = engines ? v.pipeline == engine : v.display == Display(i);
-            bool enabled = !engines || engine == Pipeline::Raster || rayQueries;
+            bool enabled = !engines || (engine == Pipeline::Raster ? caps.meshShaders : caps.raytracingInline);
             ImGui::BeginDisabled(!enabled);
             bool clicked;
             if (menu)
@@ -185,7 +185,10 @@ namespace Editor
                     draw->AddLine({min.x + 1, min.y + side - 1}, {min.x + side - 1, min.y + side - 1},
                                   ImGui::GetColorU32(ImGuiCol_TabSelectedOverline), UI::Pixels(2));
                 if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                    ImGui::SetTooltip("%s%s", label, enabled ? "" : " (requires ray queries)");
+                {
+                    const char* requirement = engine == Pipeline::Raster ? " (requires mesh shaders)" : " (requires ray queries)";
+                    ImGui::SetTooltip("%s%s", label, enabled ? "" : requirement);
+                }
             }
             ImGui::EndDisabled();
             if (clicked && !active)

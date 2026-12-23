@@ -88,7 +88,7 @@ namespace Editor
         }
         resize = refreshDisplay = false;
     }
-    void Workspace::Initialize(Optional<Pipeline> initialPipeline)
+    bool Workspace::Initialize(Optional<Pipeline> initialPipeline)
     {
         app = ConstructUnique<VulkanApplication>(GLOBAL_ALLOC, GLOBAL_ALLOC, false, "Foundation Editor");
         auto adapters = app->EnumerateDevices();
@@ -101,6 +101,12 @@ namespace Editor
                 break;
             }
         device = app->CreateDevice({.id = id});
+        auto caps = device->GetCapabilities();
+        if (!caps.meshShaders && !caps.raytracingInline)
+        {
+            LOG(Editor, LogError, "Editor requires mesh shaders or hardware ray queries.");
+            return false;
+        }
         pipelineCache = ConstructUnique<PipelineCache>(GLOBAL_ALLOC, *device.Get(), GLOBAL_ALLOC);
         jobs = ConstructUnique<JobSystem>(
             GLOBAL_ALLOC,
@@ -135,6 +141,7 @@ namespace Editor
         LoadScript(app->ResolveRelativePathBase("Data/Editor/Packages/Animator/editor.lua").c_str(),
                    PackageID::Animator);
         LoadScript(app->ResolveRelativePathBase("Data/Editor/Packages/TriLight/editor.lua").c_str(), PackageID::TriLight);
+        return true;
     }
     void Workspace::CreateEmptyScene()
     {
@@ -663,7 +670,12 @@ int main(int argc, char** argv)
         SDL_Quit();
         return 1;
     }
-    editor.Initialize(initialPipeline);
+    if (!editor.Initialize(initialPipeline))
+    {
+        SDL_DestroyWindow(editor.window);
+        SDL_Quit();
+        return 1;
+    }
     editor.pendingImports = std::move(imports);
     if (project)
         editor.OpenProject(project, frames < 0);
