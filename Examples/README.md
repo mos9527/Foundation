@@ -81,6 +81,23 @@ Use `--apv-samples=N` to override the path count. Raster bakes the static room o
 - **Transparency**. `--transparency=none|forward|avboit|stochastic` selects panes. AVBOIT has a separate grid with `--oit-tile=8 --oit-slices=128`, optional `--fixed` and `--oit-view=0..4` for composite, depth remap, visibility, saturation or weight floor.
 - **Measurements**. `--uniform` places the camera inside a constant-density box outdoors or fills the room with `--scene=cornell`. Use `--density=0` for vacuum or `--density=20` for early termination. The uniform default is 0.05. `--metrics` reads both fields, reports the occupied cells' RGB sum and checks finite values and nonincreasing transmittance. View 12 also counts gather outcomes. `--profile` sums fog pass GPU timestamps after eight warm-up frames. Measure these separately. Use `--width` and `--height` for offscreen dimensions.
 
+## Adaptive probe volumes for glTF
+
+The desktop [glTF viewer](Renderer/Gltf.cpp) can bake a static glTF or GLB without a lightmap UV set. Baking runs without a window and requires Vulkan inline ray tracing. Use rigid triangles, glTF lights, emissive materials and a constant sky. HDR environments, curves and skinned meshes are unsupported.
+
+```powershell
+.\ExampleRenderer_Gltf.exe scene.glb --bake-apv=scene.fapv
+.\ExampleRenderer_Gltf.exe scene.glb --load-apv=scene.fapv
+```
+
+The second command checks that the field matches the imported scene, then opens the orbit viewer with the scene's lights and baked diffuse GI instead of screen-space GI. Add `--frames=0` for a CPU-only check. Rebuild the field after changing geometry, transforms, materials, textures or lighting.
+
+- The grid covers the world bounds plus 1% of the diagonal on each side (at least 1 cm). By default the longest side spans 12 base cells. Use `--spacing=2` to limit base spacing to two metres instead.
+- `--levels=0|1|2` sets the subdivision depth (default 1). `--budget=N` caps total probes and must fit the base grid. Zero uses up to four times the base count.
+- Defaults are `--samples=4096 --bounces=4` with sky transfer and a diffuse surface cache. Use `--no-prt` for static SH or `--no-surface-cache` to skip cache training.
+
+Run `python Examples/Renderer/TestGltfAPV.py out/build/x64-Release/bin/ExampleRenderer_Gltf.exe` from the repository root. Append `--viewer` to exercise the raster preview too.
+
 ## Static SH lightmaps
 
 Build [ExampleRenderer_Gltf](Renderer/Gltf.cpp) for desktop. The headless baker needs Vulkan inline ray tracing. Use a static glTF or GLB with material UVs in `TEXCOORD_0`. When no instance has `TEXCOORD_1`, Foundation unwraps each distinct mesh with xatlas and packs one rectangle per instance. The examples below run from the executable directory.
