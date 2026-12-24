@@ -8,6 +8,7 @@
 
 // Progressive Path Tracer
 // Reference tracer implementing all material models.
+#define PT_LIGHT_FEEDBACK 1
 #include "IPathTracing.slang"
 // Sobol sampler
 StructuredBuffer<uint> gSobolMatrices;
@@ -153,6 +154,8 @@ void RayGenerationImpl(uint2 pix)
     if (pix.x >= uint(globalParams.fbWidth) || pix.y >= uint(globalParams.fbHeight))
         return;
 
+    uint slot = ~0u;
+    if (useGuide) slot = BeginFeedback(pix);
     for (uint subSample = 0; subSample < globalParams.ptSamplesPerPixel; subSample++)
     {
         uint sampleIndex = globalParams.accumulatedFrames + subSample;
@@ -161,12 +164,12 @@ void RayGenerationImpl(uint2 pix)
         if ((kCompileOptions & uint32_t(PTCompileOptionsBits.SamplerPCG)) != 0)
         {
             PCG rng = PCG(pix, sampleIndex);
-            PathTrace(pix, subSample, rng);
+            PathTrace(pix, subSample, rng, subSample == 0 ? slot : ~0u);
         }
         else
         {
             Sobol rng = Sobol(pix, sampleIndex, gSobolMatrices);
-            PathTrace(pix, subSample, rng);
+            PathTrace(pix, subSample, rng, subSample == 0 ? slot : ~0u);
         }
     }
 }
@@ -336,7 +339,7 @@ void AddFogDirectLighting<S : ISampler>(LightSampleContext ctx, float3 forward, 
 }
 #endif
 
-void PathTrace<S : ISampler>(uint2 pix, uint subSample, inout S rng)
+void PathTrace<S : ISampler>(uint2 pix, uint subSample, inout S rng, uint slot)
 {
     float3 beta = float3(1);
     float etaScale = 1.0f;
@@ -597,10 +600,11 @@ void PathTrace<S : ISampler>(uint2 pix, uint subSample, inout S rng)
                                            bounce, firstBounceCategory, lastSamplePDF,
                                            previousLightCtx, radiance))
             AddSurfaceEmissive(material, wo, localBeta, bounce, firstBounceCategory, radiance);
+        if (useGuide && bounce == 0) currentLightCtx.guideTile = ReprojectGuide(hitState.position);
         lastLightCtx = currentLightCtx;
         if (!bsdf.IsDirac())
             AddLocalDirectLighting(hitState, bsdf, wo, localBeta,
-                                   bounce, firstBounceCategory, rng, currentLightCtx, radiance);
+                                   bounce, firstBounceCategory, rng, currentLightCtx, radiance, slot);
 
         if (bounce == globalParams.ptMaxBounces)
             break;

@@ -7,6 +7,7 @@ struct RasterDirectSamples
     ResourceHandle specular{kInvalidHandle};
     RHIExtent2D extent{};
     PassHandle trace{kInvalidHandle};
+    TemporalResourceHandle neeATFeedback;
 };
 
 RasterDirectSamples BuildRasterDirect(RasterFeatureContext const& ctx, RendererResources const& gpu, ResourceHandle lutSampler);

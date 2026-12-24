@@ -784,6 +784,7 @@ LightBVHBuild BuildLightBVH(Span<GSLight const> lights, Span<GSEmissiveCluster c
         finalizeNodeIndices(bvh);
     }
 
+    bvh.analyticLightIndexCount = analyticCount;
     bvh.finiteLightIndexCount = static_cast<uint32_t>(bvh.lightIndices.size());
     if (!distantData.lightsData.empty())
     {
@@ -864,7 +865,7 @@ bool ValidateLightBVH(LightBVHBuild const& bvh, Span<GSLight const> lights,
         return Fail("mixed finite root has no children");
     uint32_t const firstClusterNode = mixed ? LightBVHNodeRightChild(bvh.nodes[0]) :
                                       (expectedAnalytic == 0 ? 0u : UINT32_MAX);
-    if (bvh.finiteLightIndexCount != expectedFinite ||
+    if (bvh.analyticLightIndexCount != expectedAnalytic || bvh.finiteLightIndexCount != expectedFinite ||
         bvh.lightIndices.size() != static_cast<size_t>(expectedFinite + expectedDistant))
         return Fail("BVH light membership mismatch");
     if (bvh.gpuNodes.size() != bvh.nodes.size())

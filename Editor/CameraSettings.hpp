@@ -18,7 +18,9 @@ namespace Editor
         TextureLOD,
         Diffuse,
         Specular,
-        SampleCount,
+        NEEATCoverage,
+        NEEATLight,
+        NEEATShare,
         Meshlet,
         Overdraw,
         LightTiles,
@@ -31,6 +33,10 @@ namespace Editor
         MotionVectors,
         Count
     };
+    inline bool IsNEEATDisplay(Display mode)
+    {
+        return mode == Display::NEEATCoverage || mode == Display::NEEATLight || mode == Display::NEEATShare;
+    }
     struct ViewportResolution
     {
         const char* label;

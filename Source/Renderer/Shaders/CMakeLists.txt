@@ -14,7 +14,7 @@ foreach(SlangFile IN LISTS SLANG_FILES)
     get_filename_component(ShaderName ${SlangFile} NAME_WE)
     # Skipping files starting with 'I' because apparently those are includes now
     # .slangi sounds even worse. I'll keep it this way then.
-    if(ShaderName MATCHES "^I" OR (ShaderName MATCHES "^ECSPT(Remodulate|LightingInputs)$" AND NOT FOUNDATION_WITH_NRD))
+    if(ShaderName MATCHES "^I" OR ShaderName STREQUAL "NEE-AT" OR (ShaderName MATCHES "^ECSPT(Remodulate|LightingInputs)$" AND NOT FOUNDATION_WITH_NRD))
         continue()
     endif()
     set(ShaderCapabilities

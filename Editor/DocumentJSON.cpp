@@ -257,6 +257,7 @@ namespace Editor
             });
             group("raster", [&]
             {
+                VALUES(c.rasterLightSampler, c.rasterNEEAT);
                 VALUES(c.transparency, c.oitTileSize, c.oitSlices, c.oitRange, c.oitAdaptive, c.oitGridShading);
                 a.named("viewFlags,cullFlags", c.viewFlags.value, c.cullFlags.value);
                 VALUES(c.probeSpecularOcclusion, c.probeExactVisibility, u.lodThreshold, u.rasterRTShadowBias,
@@ -276,9 +277,10 @@ namespace Editor
                     VALUES(v.enableTAA, v.taa.historyWeight, v.taa.jitterSpread, v.taa.sampleCount, v.taa.neighborhoodClamp);
                 });
             });
+            group("neeAT", [&] { VALUES(u.neeATHistoryShare, u.neeATMinSamples, u.neeATWeightExponent); });
             group("pathTracing", [&]
             {
-                VALUES(c.ptSampler, c.lightSamplerMode, c.energyCompensation, c.ptPrimaryLightVisibility,
+                VALUES(c.ptSampler, c.lightSamplerMode, c.ptNEEAT, c.energyCompensation, c.ptPrimaryLightVisibility,
                        c.ptShaderExecutionReordering, u.ptMaxBounces, u.ptFireflyClamp);
             });
             group("ppt", [&] { VALUES(u.ptSamplesPerPixel, v.sampleLimit, v.renderSamples, v.renderSeconds); });
@@ -321,7 +323,7 @@ namespace Editor
             auto& c = v.config;
             auto& u = v.ubo;
             if (c.ptSampler > PTSampler::Sobol || c.lightSamplerMode > LightSampler::Uniform ||
-                c.ptLightingSampling > PTLightingSampling::Quarter || c.rasterLocalLightPeriod == 3 ||
+                c.rasterLightSampler > LightSampler::Uniform || c.ptLightingSampling > PTLightingSampling::Quarter || c.rasterLocalLightPeriod == 3 ||
                 c.rasterLocalLightPeriod > 4)
                 throw std::runtime_error("invalid render sampling mode");
             c.viewFlags &= kRasterRTFeatures | ViewFlagsBits::ForceRasterHardShadows;
@@ -373,6 +375,9 @@ namespace Editor
             limit(v.taa.historyWeight, 0.f, .99f);
             limit(v.taa.jitterSpread, 0.f, 2.f);
             limit(v.taa.sampleCount, 2u, 32u);
+            limit(u.neeATHistoryShare, 0.f, .95f);
+            limit(u.neeATMinSamples, 1u, 8u);
+            limit(u.neeATWeightExponent, 0.f, 2.f);
             limit(u.ptMaxBounces, 0u, 100u);
             limit(u.ptFireflyClamp, 1.f, 100.f);
             limit(u.ptSamplesPerPixel, 1u, 64u);

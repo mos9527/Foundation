@@ -14,6 +14,7 @@ public Texture3D<float4> gTextures3D[];
 Texture2D<float4> diffuse;
 Texture2D<float4> specular;
 Texture2D<float4> processedColor, processedSpecular, bloom;
+StructuredBuffer<uint2> neeCurrent, neePrevious;
 #endif
 Texture2D<uint> ids;
 [[vk::push_constant]] DisplayPush pc;
@@ -75,6 +76,61 @@ bool IsSelected(uint instance)
     return (Ptr<uint, Access.Read, AddressSpace.Device>(pc.selectionAddress)[word] & (1u << (instance & 31))) != 0;
 }
 
+#ifndef EDITOR_MATCAP
+float3 GuideRamp(float t)
+{
+    float3 blue = float3(.025, .095, .66), cyan = float3(0, .63, .55), yellow = float3(1, .86, .06);
+    return t < .5 ? lerp(blue, cyan, 2 * t) : lerp(cyan, yellow, 2 * t - 1);
+}
+
+// Inspect the newly trained distribution, before next frame's reprojection.
+// Read the actual feedback records, including on a paused progressive frame.
+float3 ShowFeedback(float2 uv)
+{
+    uint2 extent = uint2(pc.neeATExtent & 0xffffu, pc.neeATExtent >> 16);
+    uint2 tile = uint2(uv * extent) / 8;
+    uint2 grid = extent / 8;
+    if (any(tile >= grid)) return 0;
+    uint base = (tile.y * grid.x + tile.x) * 8;
+    uint2 entries[8];
+    uint count = 0;
+    float total = 0;
+    [unroll] for (uint i = 0; i < 8; ++i)
+    {
+        entries[i] = pc.diagnostic != 0 ? neePrevious[base + i] : neeCurrent[base + i];
+        float weight = asfloat(entries[i].y);
+        if (weight > 0) ++count;
+        total += weight;
+    }
+    if (!count) return 0;
+    bool usable = count >= clamp(globalParams.neeATMinSamples, 1u, 8u);
+    if (pc.colorSource == EDITOR_NEE_COVERAGE)
+        return usable ? GuideRamp(float(count - 1) / 7) : float3(.95, .04, .02);
+    if (!usable) return 0;
+
+    // Repeated IDs contribute their combined mass to the proposal.
+    uint best = ~0u;
+    float peak = 0;
+    [unroll] for (uint i = 0; i < 8; ++i)
+    {
+        uint id = entries[i].x;
+        float sum = 0;
+        [unroll] for (uint j = 0; j < 8; ++j)
+            if (entries[j].x == id) sum += asfloat(entries[j].y);
+        if (sum > peak || (sum == peak && id < best))
+        {
+            best = id;
+            peak = sum;
+        }
+    }
+    if (pc.colorSource == EDITOR_NEE_SHARE) return GuideRamp(saturate(peak / total));
+    uint hash = best * 0x9e3779b9u + 0x7f4a7c15u;
+    hash = (hash ^ (hash >> 16)) * 0x85ebca6bu;
+    float hue = float(hash >> 8) * (1.0f / 16777216.0f);
+    return .04 + .92 * saturate(abs(frac(hue + float3(0, 2.0/3, 1.0/3)) * 6 - 3) - 1);
+}
+#endif
+
 [shader("fragment")]
 float4 fragMain(float2 uv : TEXCOORD0) : SV_Target
 {
@@ -96,7 +152,10 @@ float4 fragMain(float2 uv : TEXCOORD0) : SV_Target
 #else
     uint mode = pc.diagnostic;
     float3 rgb;
-    if (pc.colorSource == EDITOR_PROBES)
+    bool guideView = pc.colorSource >= EDITOR_NEE_COVERAGE && pc.colorSource <= EDITOR_NEE_SHARE;
+    if (guideView)
+        rgb = ShowFeedback(uv);
+    else if (pc.colorSource == EDITOR_PROBES)
         rgb = diffuse[p].rgb;
     else if (pc.colorSource == EDITOR_NO_TRACE)
         rgb = 0;
@@ -126,13 +185,8 @@ float4 fragMain(float2 uv : TEXCOORD0) : SV_Target
             rgb += pc.bloomIntensity * bloom.SampleLevel(displaySampler, uv, 0).rgb;
     }
     else if (mode == uint(ViewFlagsBits.AOVSpecular)) rgb = specular[p].rgb;
-    else if (mode == uint(ViewFlagsBits.AOVSampleCount))
-    {
-        float ratio = saturate(diffuse[p].a / max(1.0, float(globalParams.accumulatedFrames + globalParams.ptSamplesPerPixel)));
-        rgb = saturate(float3(2 * ratio - 1, 1 - abs(2 * ratio - 1), 1 - 2 * ratio));
-    }
     else rgb = diffuse[p].rgb;
-    if (pc.colorSource == EDITOR_MOTION || pc.colorSource == EDITOR_VISIBILITY || pc.colorSource == EDITOR_PROBES)
+    if (guideView || pc.colorSource == EDITOR_MOTION || pc.colorSource == EDITOR_VISIBILITY || pc.colorSource == EDITOR_PROBES)
         rgb = DisplaySRGB(saturate(rgb));
     else if (mode == 0)
         rgb = UberPostprocess(rgb, uv, pc.settings, gTextures3D[NonUniformResourceIndex(pc.displayTexture)], displaySampler);

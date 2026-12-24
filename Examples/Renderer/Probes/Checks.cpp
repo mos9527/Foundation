@@ -1132,6 +1132,99 @@ namespace ProbeExample
         }
     }
 
+    // Two equally bright lights, but only the left one reaches the center.
+    // The feedback should learn this without changing the mean or tracing extra shadows.
+    static void CheckLightFeedback(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
+    {
+        auto t = gpu.BeginScene(2, 1, 3, false);
+        t.instances[0] = {.scale = {2, 2, 1}, .resourceIndex = box.index};
+        t.instances[1] = {.transform = {.5f, 0, 1}, .scale = {.34f, 2, .025f}, .resourceIndex = box.index};
+        t.materials[0] = {.baseColorFactor = float4(1), .metallicFactor = 0, .roughnessFactor = 1};
+        t.lights[0] = {.flags = kGSLightTypeEnvironment, .power = 0};
+        for (int i = 1; i <= 2; ++i)
+            t.lights[i] = {.flags = kGSLightTypePoint | to_integer(GSLightFlagsBits::UseShadow),
+                           .color = float3(1), .power = 2, .position = {i == 1 ? -1.f : 1.f, 0, 1.5f},
+                           .params = {.1f, 0, 0, 0}};
+        gpu.EndScene(t);
+        for (auto kind : {ExampleRenderer::Raster, ExampleRenderer::ProgressivePT, ExampleRenderer::RealtimePT})
+        for (auto spatial : {LightSampler::Uniform, LightSampler::BVH})
+        {
+            double mean[3]{}, variance[3]{};
+            for (int guided = 0; guided <= 2; ++guided)
+            {
+                auto* r = ctx.renderer.get();
+                RendererConfig cfg{.viewFlags = ViewFlagsBits::EnableRasterRTShadows, .renderExtent = {65, 65}};
+                if (kind == ExampleRenderer::RealtimePT) cfg.ptSampler = PTSampler::PCG;
+                cfg.lightSamplerMode = cfg.rasterLightSampler = spatial;
+                cfg.ptNEEAT = cfg.rasterNEEAT = guided != 0;
+                cfg.ptShaderExecutionReordering = spatial == LightSampler::BVH;
+                cfg.ptSharc = cfg.ptDenoise = cfg.rasterDenoise = false;
+                cfg.rasterShadowScalePercent = 100;
+                cfg.rasterLocalLightPeriod = 1;
+                RendererUBO ubo{};
+                if (guided == 2)
+                {
+                    ubo.neeATHistoryShare = .75f;
+                    ubo.neeATMinSamples = 2;
+                    ubo.neeATWeightExponent = .5f;
+                }
+                // Exercise both terminal NEE and the complementary light-hit MIS path.
+                ubo.ptMaxBounces = spatial == LightSampler::BVH ? 1 : 0;
+                ubo.ptSamplesPerPixel = 1;
+                RendererOutputs out;
+                r->BeginSetup();
+                auto resources = CreateGPUSceneRendererResources(r, &gpu);
+                Example_BuildExampleRenderer(kind, r, &ubo, resources, cfg, out);
+                CHECK(out.neeATFeedback.IsValid() == (guided != 0));
+                if (guided) CHECK(out.neeATExtent.x == 65 && out.neeATExtent.y == 65);
+                auto pixels = Examples_ReadbackColor(r, IsRaster(kind) ? out.directDiffuse : out.diffuse,
+                                                      cfg.renderExtent, IsProgressivePT(kind) ? 16 : 8);
+                r->EndSetup();
+                FExampleOrbitCamera camera{.radius = 2, .rot = quat(0, 0, 0, 1)};
+                double prior[256]{}, pixelMean[256]{};
+                for (int frame = 0; frame < 33; ++frame)
+                {
+                    gpu.UpdateUBO(ubo);
+                    Examples_UpdateCameraUBO(ubo, r, camera, cfg);
+                    Examples_NewFrame(r);
+                    r->WaitForFrame();
+                    auto* buffer = r->DerefResource(pixels).Get<RHIBuffer*>();
+                    auto* bytes = buffer->Map<uint8_t>();
+                    for (int i = 0; i < 256; ++i)
+                    {
+                        int idx = (24 + i / 16) * 65 + 24 + i % 16;
+                        double sample = IsProgressivePT(kind) ? reinterpret_cast<float*>(bytes)[4 * idx] :
+                            glm::unpackHalf1x16(reinterpret_cast<uint16_t*>(bytes)[4 * idx]);
+                        if (IsProgressivePT(kind))
+                        {
+                            double sum = sample * (frame + 1);
+                            sample = sum - prior[i];
+                            prior[i] = sum;
+                        }
+                        if (frame == 0) continue;
+                        pixelMean[i] += sample / 32;
+                        variance[guided] += sample * sample / (32 * 256);
+                    }
+                    ++ubo.accumulatedFrames;
+                }
+                // Remove each pixel's own DC term so gradients do not count as noise.
+                for (double value : pixelMean)
+                {
+                    mean[guided] += value / 256;
+                    variance[guided] -= value * value / 256;
+                }
+                Examples_ResetRenderer(ctx);
+            }
+            std::fprintf(stderr, "NEE-AT %s %s (off/default/tuned) mean %.5f / %.5f / %.5f, variance %.5f / %.5f / %.5f\n",
+                         IsRaster(kind) ? "Raster" : IsProgressivePT(kind) ? "Progressive" : "Realtime",
+                         spatial == LightSampler::Uniform ? "Uniform" : "LightBVH",
+                         mean[0], mean[1], mean[2], variance[0], variance[1], variance[2]);
+            CHECK(mean[0] > 0 && std::abs(mean[0] - mean[1]) < .07 * mean[0]);
+            CHECK(std::abs(mean[0] - mean[2]) < .07 * mean[0]);
+            CHECK(variance[1] < .8 * variance[0] && variance[2] < .8 * variance[1]);
+        }
+    }
+
     static void CheckPackedTAA(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
     {
         if (!ctx.device->GetCapabilities().packedHDRStorage)
@@ -2532,7 +2625,10 @@ namespace ProbeExample
         CheckLocalReflections(ctx, gpu, box);
         CheckProbeLighting(ctx, gpu, box);
         if (ctx.device->GetCapabilities().raytracingInline)
+        {
             CheckRasterHardShadows(ctx, gpu, box);
+            CheckLightFeedback(ctx, gpu, box);
+        }
         CheckPackedTAA(ctx, gpu, box);
         FProbeVolume a;
         a.grid = {{-1, -1, -1}, {1, 1, 1}, {2, 2, 2}};

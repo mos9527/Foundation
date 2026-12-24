@@ -302,6 +302,7 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
         UpdateResult::LightBVH& lightBVH = res.lightBVH;
         lightBVH.valid = bvh.valid;
         lightBVH.analyticRoot = bvh.analyticRootNode;
+        lightBVH.analyticCount = bvh.analyticLightIndexCount;
         mLightBVHRefitLevels = bvh.refitLevels;
 
         // Empty tables still replace/retire the previous snapshot.

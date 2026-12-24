@@ -1,3 +1,4 @@
+#include "NEE-AT.hpp"
 #include "ProgressivePathtracer.hpp"
 #include <RenderUtils/CSClearBuffer.hpp>
 #include <RenderUtils/CSMipGeneration.hpp>
@@ -109,6 +110,12 @@ void BuildProgressivePathTracerRenderGraph(Renderer* renderer, RendererUBO* glob
                                                }});
     const bool shaderExecutionReordering =
         cfg.ptShaderExecutionReordering && renderer->GetDevice()->GetCapabilities().shaderExecutionReordering;
+    LightFeedback feedback(renderer, {w, h}, cfg.ptNEEAT);
+    if (cfg.ptNEEAT)
+    {
+        out.neeATFeedback = feedback.samples;
+        out.neeATExtent = feedback.size;
+    }
     String tracePassName = Format("Trace {}", shaderExecutionReordering ? "SER" : "Compute");
     renderer->CreatePass(
         tracePassName.c_str(), RHIDeviceQueueType::Graphics, 0u,
@@ -116,10 +123,12 @@ void BuildProgressivePathTracerRenderGraph(Renderer* renderer, RendererUBO* glob
         {
             const auto pipelineStage = shaderExecutionReordering ? RHIPipelineStageBits::RayTracingShader
                                                                  : RHIPipelineStageBits::ComputeShader;
+            feedback.Bind(r, self, shaderExecutionReordering);
             r->BindBufferUniform(self, GlobalUBO, pipelineStage, "globalParams");
             r->BindAccelerationStructureSRV(self, TLAS, pipelineStage, "TLAS");
             const uint kCompileOptions =
-                PackCompileOptions(cfg.ptSampler, cfg.forceTextureLOD0, cfg.lightSamplerMode, cfg.energyCompensation);
+                PackCompileOptions(cfg.ptSampler, cfg.forceTextureLOD0, cfg.lightSamplerMode, cfg.energyCompensation) |
+                (cfg.ptNEEAT ? to_integer(PTCompileOptionsBits::NEEAT) : 0u);
             const auto shader = r->GetApplication()->ResolveRelativePathBase(Format(
                 "Data/Shaders/EPathTracingProgressive{}{}.spv", hasVolumes ? "_Volume" : "",
                 shaderExecutionReordering ? "_SER" : ""));
@@ -170,7 +179,7 @@ void BuildProgressivePathTracerRenderGraph(Renderer* renderer, RendererUBO* glob
             r->BindDescriptorSetRead(self, "gTextures2D", gpu.textures2D->GetDescriptorSetLayout());
             r->BindDescriptorSetRead(self, "gTextures3D", gpu.textures3D->GetDescriptorSetLayout());
         },
-        [=](PassHandle self, Renderer* r, RHICommandList* cmd)
+        [=](PassHandle self, Renderer* r, RHICommandList* cmd) mutable
         {
             r->CmdSetPipeline(self, cmd);
             r->CmdBindDescriptorSet(self, cmd, "gTextures2D", gpu.textures2D->GetDescriptorSet());
@@ -178,6 +187,7 @@ void BuildProgressivePathTracerRenderGraph(Renderer* renderer, RendererUBO* glob
             bool canTrace = (!cfg.ptRenderPaused || !*cfg.ptRenderPaused);
             if (canTrace)
             {
+                feedback.Begin(r, self, cmd, shaderExecutionReordering, *globals, 0);
                 if (shaderExecutionReordering)
                     cmd->TraceRays(w, h, 1);
                 else

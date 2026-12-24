@@ -16,6 +16,9 @@ import IPTCamera;
 #ifndef SHARC_UPDATE
 #define SHARC_UPDATE 0
 #endif
+#ifndef PT_LIGHT_FEEDBACK
+#define PT_LIGHT_FEEDBACK 0
+#endif
 #ifndef PT_VOLUMES
 #define PT_VOLUMES 0
 #endif
@@ -47,6 +50,19 @@ ByteAddressBuffer gMaterials;
 ByteAddressBuffer gLights;
 ByteAddressBuffer gEmissiveClusters;
 #include "ILightBVH.slang"
+#if PT_LIGHT_FEEDBACK
+static const bool useGuide = (kCompileOptions & uint(PTCompileOptionsBits.NEEAT)) != 0u;
+#include "NEE-AT.slang"
+#endif
+
+float PathLightPMF(LightSampleContext ctx, uint id, bool uniformLights)
+{
+#if PT_LIGHT_FEEDBACK
+    return GuidedPMF(ctx, id, uniformLights);
+#else
+    return EvalLightSelectionPMF(ctx, id, uniformLights);
+#endif
+}
 SamplerState gTexSampler;
 
 #if !SHARC_UPDATE
@@ -865,11 +881,15 @@ LightLiSample SampleEmissiveCluster(uint clusterIndex, LightSampleContext ctx, f
     return Li;
 }
 
-LightLiSample SampleSceneLight(LightSampleContext ctx, float uc, float aliasU, float2 u)
+LightLiSample SampleSceneLight(LightSampleContext ctx, float uc, float aliasU, float2 u, out uint lightIndex)
 {
-    uint lightIndex;
     float selectionPMF;
-    if (!SampleLightSelection(ctx, uc, lightIndex, selectionPMF, (kCompileOptions & uint32_t(PTCompileOptionsBits.LightSamplerUniform)) != 0u))
+    bool uniformLights = (kCompileOptions & uint32_t(PTCompileOptionsBits.LightSamplerUniform)) != 0u;
+#if PT_LIGHT_FEEDBACK
+    if (!SampleGuided(ctx, uc, uniformLights, lightIndex, selectionPMF))
+#else
+    if (!SampleLightSelection(ctx, uc, lightIndex, selectionPMF, uniformLights))
+#endif
         return LightLiSample();
 
     bool isCluster = IsClusterSelection(lightIndex);
@@ -906,9 +926,10 @@ bool SampleVisibleSceneLight<S : ISampler>(
     LightSampleContext ctx,
     inout S rng,
     out LightLiSample Li,
-    uint skipVolume = ~0u)
+    out uint lightID,
+    uint skipVolume)
 {
-    Li = SampleSceneLight(ctx, rng.sample(), rng.sample(), rng.sample2D());
+    Li = SampleSceneLight(ctx, rng.sample(), rng.sample(), rng.sample2D(), lightID);
     if (Li.pdf <= EPS)
         return false;
 
@@ -931,6 +952,13 @@ bool SampleVisibleSceneLight<S : ISampler>(
 #endif
 
     return Li.pdf > EPS;
+}
+
+bool SampleVisibleSceneLight<S : ISampler>(float3 position, float3 geometryNormal, LightSampleContext ctx,
+                                           inout S rng, out LightLiSample Li, uint skipVolume = ~0u)
+{
+    uint unused;
+    return SampleVisibleSceneLight(position, geometryNormal, ctx, rng, Li, unused, skipVolume);
 }
 
 void BSDF_f(IBSDF bsdf, float3 wo, float3 wi, TransportMode mode,
@@ -1025,15 +1053,18 @@ float AddLocalDirectLighting<S : ISampler>(
     AOVCategory firstBounceCategory,
     inout S rng,
     LightSampleContext ctx,
-    inout PathRadiance radiance)
+    inout PathRadiance radiance,
+    uint slot = ~0u)
 {
     LightLiSample Li;
-    if (!SampleVisibleSceneLight(hit.position, hit.geometryNormal, ctx, rng, Li))
+    uint lightID;
+    if (!SampleVisibleSceneLight(hit.position, hit.geometryNormal, ctx, rng, Li, lightID, ~0u))
         return 0.0f;
 
     float3 wi = WorldToShadingLocal(hit, Li.wi);
     float bsdfPdf = BSDF_PDF(bsdf, wo, wi, TransportMode::Radiance, BxDFReflTransFlags::All);
-    float mis = Li.isDelta ? 1.0f : PowerHeuristic(1, Li.pdf, 1, bsdfPdf);
+    // The last vertex has no continuation ray competing with the NEE sample.
+    float mis = Li.isDelta || bounce == globalParams.ptMaxBounces ? 1.0f : PowerHeuristic(1, Li.pdf, 1, bsdfPdf);
 
     if (bounce == 0)
     {
@@ -1042,6 +1073,9 @@ float AddLocalDirectLighting<S : ISampler>(
         float3 scale = beta * AbsCosTheta(wi) * Li.Li * mis;
         AddRadiance(radiance.diffuse, fD * scale, true);
         AddRadiance(radiance.specular, fS * scale, true);
+#if PT_LIGHT_FEEDBACK
+        if (useGuide) RecordFeedback(slot, lightID, (fD + fS) * scale);
+#endif
     }
     else
     {
@@ -1069,7 +1103,7 @@ void AddDiffuseDirectLighting<S : ISampler>(
 
     float3 wi = WorldToShadingLocal(hit, Li.wi);
     float diffusePdf = CosineHemispherePDF(AbsCosTheta(wi));
-    float mis = Li.isDelta ? 1.0f : PowerHeuristic(1, Li.pdf, 1, diffusePdf);
+    float mis = Li.isDelta || bounce == globalParams.ptMaxBounces ? 1.0f : PowerHeuristic(1, Li.pdf, 1, diffusePdf);
     float3 contrib = beta * f * AbsCosTheta(wi) * Li.Li * mis;
     AddRadianceByCategory(radiance, contrib, bounce, firstBounceCategory, currentCategory, true);
 }
@@ -1130,7 +1164,7 @@ bool AddEmissiveClusterHitEmission(
     float2 uv0, uv1, uv2;
     LoadEmissiveClusterTriangle(cluster, localTriangle, p0, p1, p2, uv0, uv1, uv2);
     TriangleLight light = TriangleLight(float3(1.0f), p0, p1 - p0, p2 - p0, true);
-    float lightPDF = EvalLightSelectionPMF(
+    float lightPDF = PathLightPMF(
         lastLightCtx, kLightSelectionClusterBit | clusterIndex,
         (kCompileOptions & uint32_t(PTCompileOptionsBits.LightSamplerUniform)) != 0u);
     lightPDF *= trianglePMF * light.PDF_Li(lastLightCtx, rayDirection, true);
@@ -1214,14 +1248,11 @@ bool AddAnalyticLightHitEmission(
         float mis = 1.0f;
         if (needsMIS)
         {
-            float pLightSelection = EvalLightSelectionPMF(
+            float pLightSelection = PathLightPMF(
                 lastLightCtx, hit.lightIndex,
                 (kCompileOptions & uint32_t(PTCompileOptionsBits.LightSamplerUniform)) != 0u);
-            mis = BalanceHeuristic(1, lastSamplePDF, 1, pLightSelection * pdfLi);
-#if PT_VOLUMES
-            if (all(lastLightCtx.ns == 0.0f))
-                mis = PowerHeuristic(1, lastSamplePDF, 1, pLightSelection * pdfLi);
-#endif
+            // Match the power heuristic on the NEE side for every proposal.
+            mis = PowerHeuristic(1, lastSamplePDF, 1, pLightSelection * pdfLi);
         }
         float3 contrib = beta * Le * mis;
         bool direct = bounce == 0;
@@ -1265,7 +1296,7 @@ void AddInfiniteMiss(
         float mis = 1.0f;
         if (needsMIS)
         {
-            float pdf = EvalLightSelectionPMF(
+            float pdf = PathLightPMF(
                 lastLightCtx, 0u,
                 (kCompileOptions & uint32_t(PTCompileOptionsBits.LightSamplerUniform)) != 0u) *
                 env.PDF_Li(lastLightCtx, wi, true);
@@ -1291,7 +1322,7 @@ void AddInfiniteMiss(
         float mis = 1.0f;
         if (needsMIS)
         {
-            float pdf = EvalLightSelectionPMF(
+            float pdf = PathLightPMF(
                 lastLightCtx, lightIndex,
                 (kCompileOptions & uint32_t(PTCompileOptionsBits.LightSamplerUniform)) != 0u) *
                 light.PDF_Li(lastLightCtx, wi, true);

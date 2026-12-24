@@ -14,6 +14,7 @@
 // TODO:
 //  [] ReSTIR DI
 //  [] Object motion vectors for animated scenes
+#define PT_LIGHT_FEEDBACK (!SHARC_UPDATE)
 #include "IPathTracing.slang"
 #ifndef PT_WITH_NRD
 #define PT_WITH_NRD 0
@@ -81,7 +82,15 @@ void RayGenerationImpl(uint2 launchPixel)
     }
 #endif
     PCG rng = PCG(pix, globalParams.frameNumber);
-    PathTrace(pix, rng);
+    uint slot = ~0u;
+#if PT_LIGHT_FEEDBACK
+    if (useGuide)
+    {
+        PTLightingSampling rate = PTLightingSampling(kCompileOptions >> kPTLightingSamplingShift);
+        slot = BeginFeedback(pix, uint2(PTLightingStepX(rate), PTLightingStepY(rate)));
+    }
+#endif
+    PathTrace(pix, rng, slot);
 }
 
 #ifdef USE_SER
@@ -194,7 +203,7 @@ SharcHitData MakeSharcHitData(HitState hit, float3 materialDemodulation)
 }
 #endif
 
-void PathTrace<S : ISampler>(uint2 pix, inout S rng)
+void PathTrace<S : ISampler>(uint2 pix, inout S rng, uint slot)
 {
 #if !SHARC_UPDATE
     const bool reconstruct = (kCompileOptions & uint32_t(PTCompileOptionsBits.TemporalReconstruction)) != 0u;
@@ -536,6 +545,9 @@ void PathTrace<S : ISampler>(uint2 pix, inout S rng)
 
         LightSampleContext currentLightCtx =
             LightSampleContext(hitState.position, hitState.normal, !bsdf.HasTransmission());
+#if PT_LIGHT_FEEDBACK
+        if (useGuide && bounce == 0) currentLightCtx.guideTile = ReprojectGuide(hitState.position);
+#endif
         lastLightCtx = currentLightCtx;
 #if SHARC_UPDATE
         PathRadiance localRadiance = PathRadiance();
@@ -553,7 +565,7 @@ void PathTrace<S : ISampler>(uint2 pix, inout S rng)
         if (!bsdf.IsDirac())
         {
             float lightDistance = AddLocalDirectLighting(hitState, bsdf, wo, localBeta, bounce,
-                                                        firstBounceCategory, rng, currentLightCtx, radiance);
+                                                        firstBounceCategory, rng, currentLightCtx, radiance, slot);
 #if PT_WITH_NRD
             if (bounce == 0u)
                 hitDistance = float2(lightDistance);

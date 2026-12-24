@@ -1,3 +1,4 @@
+#include "NEE-AT.hpp"
 #include "RealtimePathtracer.hpp"
 #include <RenderUtils/PSFullscreen.hpp>
 #include <algorithm>
@@ -14,10 +15,9 @@ namespace
     constexpr uint32_t kSharcMinimumEntries = 16u;
 } // namespace
 
-uint32_t PackCompileOptions(PTSampler sampler, bool forceTextureLOD0, LightSampler lightSamplerMode)
+static uint32_t PackCompileOptions(bool forceTextureLOD0, LightSampler lightSamplerMode)
 {
     uint32_t options = 0u;
-    options |= sampler == PTSampler::PCG;
     options |= forceTextureLOD0 ? to_integer(PTCompileOptionsBits::ForceTextureLOD0) : 0u;
     options |= lightSamplerMode == LightSampler::Uniform ? to_integer(PTCompileOptionsBits::LightSamplerUniform) : 0u;
     return options;
@@ -164,7 +164,8 @@ void BuildRealtimePathTracerRenderGraph(Renderer* renderer, RendererUBO* globals
                                                }});
     const bool shaderExecutionReordering =
         cfg.ptShaderExecutionReordering && renderer->GetDevice()->GetCapabilities().shaderExecutionReordering;
-    uint32_t compileOptions = PackCompileOptions(cfg.ptSampler, cfg.forceTextureLOD0, cfg.lightSamplerMode);
+    uint32_t compileOptions = PackCompileOptions(cfg.forceTextureLOD0, cfg.lightSamplerMode);
+    if (cfg.ptNEEAT) compileOptions |= to_integer(PTCompileOptionsBits::NEEAT);
     if (cfg.temporalReconstruction)
         compileOptions |= to_integer(PTCompileOptionsBits::TemporalReconstruction);
     if (FOUNDATION_WITH_NRD && cfg.ptDenoise)
@@ -252,6 +253,12 @@ void BuildRealtimePathTracerRenderGraph(Renderer* renderer, RendererUBO* globals
             });
     }
     // Trace writes depth (including misses) for every pixel. Preserve it when tracing is paused.
+    LightFeedback feedback(renderer, {w, h}, cfg.ptNEEAT);
+    if (cfg.ptNEEAT)
+    {
+        out.neeATFeedback = feedback.samples;
+        out.neeATExtent = feedback.size;
+    }
     String tracePassName =
         Format("{} {}", sharcEnabled ? "SHaRC Query" : "Trace", shaderExecutionReordering ? "SER" : "Compute");
     renderer->CreatePass(
@@ -260,6 +267,7 @@ void BuildRealtimePathTracerRenderGraph(Renderer* renderer, RendererUBO* globals
         {
             const auto pipelineStage = shaderExecutionReordering ? RHIPipelineStageBits::RayTracingShader
                                                                  : RHIPipelineStageBits::ComputeShader;
+            feedback.Bind(r, self, shaderExecutionReordering);
             r->BindBufferUniform(self, GlobalUBO, pipelineStage, "globalParams");
             r->BindAccelerationStructureSRV(self, TLAS, pipelineStage, "TLAS");
             const char* shaderPath;
@@ -336,6 +344,7 @@ void BuildRealtimePathTracerRenderGraph(Renderer* renderer, RendererUBO* globals
             {
                 r->CmdSetPipeline(self, cmd);
                 r->CmdBindDescriptorSet(self, cmd, "gTextures2D", gpu.textures2D->GetDescriptorSet());
+                feedback.Begin(r, self, cmd, shaderExecutionReordering, *globals, 0);
                 if (shaderExecutionReordering)
                     cmd->TraceRays(w, h, 1);
                 else

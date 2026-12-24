@@ -765,6 +765,8 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                 direct = BuildRasterDirect(effectCtx, gpu, LUTSampler);
                 out.directDiffuse = direct.diffuse;
                 out.directSpecular = direct.specular;
+                out.neeATFeedback = direct.neeATFeedback;
+                out.neeATExtent = direct.extent;
             }
             bool const useGTAO = std::any_of(features.begin(), features.end(), [](RasterFeature const& feature)
             {

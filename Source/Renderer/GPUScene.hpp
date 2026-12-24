@@ -225,6 +225,7 @@ public:
         {
             uint32_t valid{0u};
             uint32_t analyticRoot{UINT32_MAX};
+            uint32_t analyticCount{};
             GSOffsetCount nodes;
             GSOffsetCount nodeIndices;
             GSOffsetCount distantNodes;
@@ -413,6 +414,7 @@ public:
                   mCommittedLights.size());
         return mCommittedLights[index];
     }
+    [[nodiscard]] uint32_t GetLocalLightCount() const { return mLastUpdateResult.lightBVH.analyticCount; }
     [[nodiscard]] uint32_t GetLightCount() const { return static_cast<uint32_t>(mCommittedLights.size()); }
     [[nodiscard]] GSMaterial GetMaterial(uint32_t index) const
     {

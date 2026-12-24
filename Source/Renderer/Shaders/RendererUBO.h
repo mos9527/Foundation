@@ -145,6 +145,11 @@ public struct UBO
     RENDERER_UBO_MEMBER uint32_t rasterTransparency RENDERER_UBO_DEFAULT(0u);
     RENDERER_UBO_MEMBER uint32_t fogViewMask[4] RENDERER_UBO_DEFAULT(); // Camera rays only. Higher IDs stay visible.
     RENDERER_UBO_MEMBER uint32_t rasterFaceCulling RENDERER_UBO_DEFAULT(1u);
+
+    // Live controls shared by raster and primary-surface path tracing.
+    RENDERER_UBO_MEMBER float neeATHistoryShare RENDERER_UBO_DEFAULT(0.5f);
+    RENDERER_UBO_MEMBER uint32_t neeATMinSamples RENDERER_UBO_DEFAULT(1u);
+    RENDERER_UBO_MEMBER float neeATWeightExponent RENDERER_UBO_DEFAULT(1.0f);
 };
 
 // Here fbWidth/fbHeight are display dimensions; renderWidth/renderHeight address the internal targets.

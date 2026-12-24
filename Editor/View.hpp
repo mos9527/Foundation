@@ -53,6 +53,7 @@ namespace Editor
         }
         ViewportDrag drag{ViewportDrag::None};
         bool tracePaused{};
+        uint64_t lastTraceFrame{};
         UI::ProgressTimer traceTimer;
         bool AtSampleLimit() const { return sampleLimit > 0 && ubo.accumulatedFrames >= uint32_t(sampleLimit); }
         Optional<float3> orbitPivot;
@@ -258,6 +259,7 @@ namespace Editor
     {
         const char* name;
         ViewFlags flag;
+        const char* hint{};
     };
     inline const OutputInfo outputs[] = {{"Rendered", 0u},
                                          {"Normals", ViewFlagsBits::Normal},
@@ -266,7 +268,9 @@ namespace Editor
                                          {"Texture LOD", ViewFlagsBits::TextureLOD},
                                          {"Diffuse", ViewFlagsBits::AOVDiffuse},
                                          {"Specular", ViewFlagsBits::AOVSpecular},
-                                         {"Sample count", ViewFlagsBits::AOVSampleCount},
+                                         {"NEE-AT coverage", 0u, "Valid samples per tile. Black = 0, red = below threshold, blue to yellow = 1 to 8."},
+                                         {"NEE-AT dominant light", 0u, "Color identifies the light with the largest combined weight. Black = no usable feedback."},
+                                         {"NEE-AT concentration", 0u, "Dominant light's share of tile weight. Blue to yellow = 0 to 100%. Black = no usable feedback."},
                                          {"Meshlets", ViewFlagsBits::Meshlet},
                                          {"Overdraw", ViewFlagsBits::Overdraw},
                                          {"Light tiles", ViewFlagsBits::LightTiles},

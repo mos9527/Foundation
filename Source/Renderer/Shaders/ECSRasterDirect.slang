@@ -37,9 +37,13 @@ SamplerState materialSampler;
 #define LIGHT_BVH_ANALYTIC_ONLY
 #include "ILightBVH.slang"
 #undef gLights
-[[SpecializationConstant]] uint localPeriod = 2;
+[[SpecializationConstant]] uint localOptions = 2;
+static const uint localPeriod = localOptions & 7u;
+static const bool uniformLights = (localOptions & 8u) != 0;
+static const bool useGuide = (localOptions & 16u) != 0;
+#include "NEE-AT.slang"
 
-DirectLighting SampleDirect(bool sampleLocal, uint2 pixel, float3 p, float3 n, float3 v,
+DirectLighting SampleDirect(uint slot, bool sampleLocal, uint2 pixel, float3 p, float3 n, float3 v,
                             float3 albedo, float metallic, float roughness, bool diffuseOnly, bool fullReceiver)
 {
     DirectLighting result = {};
@@ -64,7 +68,8 @@ DirectLighting SampleDirect(bool sampleLocal, uint2 pixel, float3 p, float3 n, f
     {
         float pmf;
         uint index;
-        if (SampleFiniteLightSelection(globalParams.lightBVHAnalyticRoot, ctx, rng.sample(), index, pmf))
+        if (useGuide) ctx.guideTile = ReprojectGuide(p);
+        if (SampleGuided(ctx, rng.sample(), uniformLights, index, pmf))
         {
             GSLight light = GetLight(index);
             uint type = GSLightType(light);
@@ -78,8 +83,12 @@ DirectLighting SampleDirect(bool sampleLocal, uint2 pixel, float3 p, float3 n, f
             if (pointOrSpot && (sample.isDelta ? MaxComponent(sample.Li) < cutoff :
                 MaxComponent(light.color * light.power) < cutoff * LengthSquared(light.position - p)))
                 sample.pdf = 0;
+            float3 diffuse = 0, specular = 0;
             AccumulateEmitter(pixel, ctx, light, sample, float(localPeriod) / pmf, toLocal, wo, bsdf, fullReceiver,
-                              result.diffuse, result.specular, result.distance, visible, rays);
+                              diffuse, specular, result.distance, visible, rays);
+            result.diffuse += diffuse;
+            result.specular += specular;
+            if (useGuide) RecordFeedback(slot, index, diffuse * albedo + specular);
         }
     }
     result.visibility = rays > 0 ? visible / rays : 1;
@@ -115,6 +124,10 @@ void main(uint2 tap : SV_DispatchThreadID, uint groupIndex : SV_GroupIndex)
     CullLights(groupIndex, z > EPS, p);
 #endif
     if (!valid) return;
+#if RASTER_LIGHT_BVH
+    uint slot = ~0u;
+    if (useGuide) slot = BeginFeedback(tap);
+#endif
     if (z <= EPS)
     {
         diffuseOutput[tap] = 0;
@@ -141,7 +154,7 @@ void main(uint2 tap : SV_DispatchThreadID, uint groupIndex : SV_GroupIndex)
     if ((flags & uint(ViewFlagsBits.RasterLightmap)) && !(flags & uint(ViewFlagsBits.LightmapIndirectOnly)))
         fullReceiver = LightmapReceiver(flags, GSLoad<GSInstance>(instances, globalParams.instances.offset + instanceID[pixel]));
 #if RASTER_LIGHT_BVH
-    DirectLighting light = SampleDirect(sampleLocal, pixel, p, n, SurfaceToCamera(globalParams, p),
+    DirectLighting light = SampleDirect(slot, sampleLocal, pixel, p, n, SurfaceToCamera(globalParams, p),
 #else
     DirectLighting light = EvaluateDirect(pixel, p, n, SurfaceToCamera(globalParams, p),
 #endif

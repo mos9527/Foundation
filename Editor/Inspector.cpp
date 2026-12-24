@@ -195,6 +195,8 @@ namespace Editor
                 }
             ImGui::EndCombo();
         }
+        if (auto hint = outputs[int(v.display)].hint)
+            ImGui::SetItemTooltip("%s", hint);
         return changed;
     }
 
@@ -293,6 +295,42 @@ namespace Editor
             bool changed = UIntSlider("##value", value, lo, hi);
             ImGui::PopID();
             return changed;
+        }
+
+        static void LightProposals(CameraView& view, LightSampler& spatial, bool& temporal)
+        {
+            UI::Property("Spatial proposal");
+            int sampler = int(spatial);
+            if (ImGui::Combo("##spatialProposal", &sampler, "Light BVH\0Uniform\0"))
+            {
+                spatial = LightSampler(sampler);
+                view.rebuild = true;
+            }
+            UI::Property("Temporal proposal");
+            int mode = int(temporal);
+            if (ImGui::Combo("##temporalProposal", &mode, "Uniform\0NEE-AT\0"))
+            {
+                temporal = mode != 0;
+                view.rebuild = true;
+            }
+            ImGui::SetItemTooltip("Uniform leaves the spatial proposal unchanged. Experimental NEE-AT mixes in "
+                                  "previous-frame light contributions at the primary surface.");
+            if (!temporal) return;
+
+            auto& u = view.ubo;
+            float percent = 100.f * u.neeATHistoryShare;
+            if (FloatProperty("History share", percent, 0.f, 95.f, "%.0f%%"))
+            {
+                u.neeATHistoryShare = percent * .01f;
+                view.reset = true;
+            }
+            ImGui::SetItemTooltip("Chance of selecting a light from valid feedback. At least 5%% stays spatial. "
+                                  "These controls are shared by raster and both path tracers.");
+            view.reset |= UIntProperty("Min valid samples", u.neeATMinSamples, 1, 8);
+            ImGui::SetItemTooltip("Use only the spatial proposal when fewer than this many of the tile's 8 samples contributed.");
+            view.reset |= FloatProperty("Weight exponent", u.neeATWeightExponent, 0.f, 2.f);
+            ImGui::SetItemTooltip("Raise each positive contribution to this power. 0 counts occurrences, "
+                                  "1 uses luminance, higher values favor bright samples.");
         }
 
         bool PresetStepper(const char* name, uint32_t& value, Span<const uint32_t> presets, const char* format)
@@ -770,7 +808,7 @@ namespace Editor
                     ImGui::SetItemTooltip("Use each material's Face culling mode for G-buffer triangles. "
                                           "Turn off to show both sides of all triangles.");
                 }
-                if (sections.Show("Raster lighting", "force hard shadows reflections indirect lighting quality presets "
+                if (sections.Show("Raster lighting", "force hard shadows reflections indirect lighting quality presets proposal light BVH NEE-AT "
                                                      "probes render scale resolution GI screen traces upsampling bilateral bilinear"))
                 {
                     if (bakedOnly)
@@ -784,7 +822,7 @@ namespace Editor
                         ImGui::TextDisabled("Hardware ray queries unavailable");
                     else if (rawShadows)
                         ImGui::TextDisabled("Raw trace before filtering and composition");
-                    else if (v.display != Display::Rendered)
+                    else if (v.display != Display::Rendered && !IsNEEATDisplay(v.display))
                         ImGui::TextDisabled("Used by the Rendered output");
                     ImGui::BeginDisabled(!caps.raytracingInline);
                     v.rebuild |= Flag("Ray-traced shadows", cfg.viewFlags, ViewFlagsBits::EnableRasterRTShadows);
@@ -800,12 +838,15 @@ namespace Editor
                     for (int i = 0; i < IM_ARRAYSIZE(periods); ++i)
                         if (cfg.rasterLocalLightPeriod == periods[i]) mode = i;
                     if (ImGui::Combo("##localLightSampling", &mode,
-                                     "Light BVH (0.5 spp)\0Light BVH (0.25 spp)\0Light BVH (1 spp)\0Tiled reference\0"))
+                                     "0.5 spp\0" "0.25 spp\0" "1 spp\0Tiled reference\0"))
                     {
                         cfg.rasterLocalLightPeriod = periods[mode];
                         v.rebuild = true;
                     }
                     ImGui::SetItemTooltip("Local samples per shadow texel per frame. Directional lights are evaluated separately.");
+                    ImGui::BeginDisabled(!traceShadows || !cfg.rasterLocalLightPeriod);
+                    LightProposals(v, cfg.rasterLightSampler, cfg.rasterNEEAT);
+                    ImGui::EndDisabled();
                     v.reset |= FloatProperty("Shadow bias", ubo.rasterRTShadowBias, 0.f, .1f, "%.4f");
                     ImGui::EndDisabled();
                     v.rebuild |=
@@ -908,8 +949,8 @@ namespace Editor
             {
                 if (sections.Show("Sampling",
                                   progressive
-                                      ? "sequence sampler Sobol PCG samples per frame render samples time limit viewport sample limit"
-                                      : "sequence sampler Sobol PCG"))
+                                      ? "sequence sampler Sobol PCG proposal light BVH NEE-AT samples per frame render samples time limit viewport sample limit"
+                                      : "sequence sampler Sobol PCG proposal light BVH NEE-AT"))
                 {
                     UI::Property("Sequence");
                     int sampler = int(cfg.ptSampler);
@@ -918,13 +959,7 @@ namespace Editor
                         cfg.ptSampler = PTSampler(sampler);
                         v.rebuild = true;
                     }
-                    UI::Property("Light sampler");
-                    int lightSampler = int(cfg.lightSamplerMode);
-                    if (ImGui::Combo("##lightSampler", &lightSampler, "Light BVH\0Uniform (reference)\0"))
-                    {
-                        cfg.lightSamplerMode = LightSampler(lightSampler);
-                        v.rebuild = true;
-                    }
+                    LightProposals(v, cfg.lightSamplerMode, cfg.ptNEEAT);
                     w.EditValue(ImGui::Checkbox("Emissive triangles in scene BVH", &w.scene->emissiveNEE),
                                 "Edit Emissive Sampling", Section::Settings);
                     ImGui::SetItemTooltip("Shared by all cameras using this scene.");

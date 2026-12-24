@@ -1,5 +1,6 @@
 #include "RTScreenLighting.hpp"
 #include "ProbeLighting.hpp"
+#include "../NEE-AT.hpp"
 #include <algorithm>
 #include "../Relax.hpp"
 #include "../Shaders/RasterParams.h"
@@ -66,10 +67,15 @@ RasterDirectSamples BuildRasterDirect(RasterFeatureContext const& ctx, RendererR
     auto extent = RasterLightingExtent(ctx.extent, ctx.cfg->rasterShadowScalePercent);
     auto period = ctx.cfg->rasterLocalLightPeriod;
     if (period > 2) period = 4;
-    RHITextureDesc desc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage,
+    RHITextureDesc desc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage |
+                                RHITextureUsageBits::TransferSource,
                         .extent = {extent.x, extent.y, 1}, .format = kRasterSignalFormat};
     RasterDirectSamples direct{r->CreateResource("RT direct diffuse and distance", desc),
                                r->CreateResource("RT direct specular and visibility", desc), extent};
+    LightFeedback feedback = period ? LightFeedback(r, extent, ctx.cfg->rasterNEEAT) : LightFeedback{};
+    if (feedback.enabled) direct.neeATFeedback = feedback.samples;
+    const uint32_t options = period | (ctx.cfg->rasterLightSampler == LightSampler::Uniform ? 8u : 0u)
+                                    | (ctx.cfg->rasterNEEAT ? 16u : 0u);
     direct.trace = r->CreatePass("Raster RT direct lighting", RHIDeviceQueueType::Compute, 0,
         [=](PassHandle pass, Renderer* renderer)
         {
@@ -77,7 +83,9 @@ RasterDirectSamples BuildRasterDirect(RasterFeatureContext const& ctx, RendererR
             {
                 renderer->BindShader(pass, RHIShaderStageBits::Compute, "main",
                     renderer->GetApplication()->ResolveRelativePathBase("Data/Shaders/ECSRasterDirect_BVH.spv"),
-                    AsBytes(AsSpan(period)));
+                    AsBytes(AsSpan(options)));
+                feedback.Bind(renderer, pass, false);
+                renderer->BindBufferStorageRead(pass, gpu.lightBVHBitmaskBuffer, kCompute, "lightBVHBitmasks");
                 renderer->BindBufferStorageRead(pass, gpu.lightBVHNodeBuffer, kCompute, "lightBVHNodes");
                 renderer->BindBufferStorageRead(pass, gpu.lightBVHLightIndexBuffer, kCompute, "lightBVHLightIndices");
             }
@@ -94,9 +102,10 @@ RasterDirectSamples BuildRasterDirect(RasterFeatureContext const& ctx, RendererR
             renderer->BindTextureUAV(pass, direct.diffuse, "diffuseOutput", kCompute, color);
             renderer->BindTextureUAV(pass, direct.specular, "specularOutput", kCompute, color);
         },
-        [=](PassHandle pass, Renderer* renderer, RHICommandList* cmd)
+        [=](PassHandle pass, Renderer* renderer, RHICommandList* cmd) mutable
         {
             renderer->CmdSetPipeline(pass, cmd);
+            if (period) feedback.Begin(renderer, pass, cmd, false, *ctx.globals, gpu.scene->GetLocalLightCount());
             renderer->CmdBindDescriptorSet(pass, cmd, "gTextures2D", textures->GetDescriptorSet());
             renderer->CmdDispatch(pass, cmd, {extent.x, extent.y, 1});
         });

@@ -18,10 +18,12 @@ public struct LightSampleContext {
     public float3 pi; // Surface interaction point
     public float3 ns; // Shading normal at pi
     public bool upperHemisphere;
+    public uint guideTile; // Previous-frame NEE-AT distribution used by both NEE and hit MIS.
     public __init(float3 pi, float3 ns, bool upperHemisphere = true) {
         this.pi = pi;
         this.ns = ns;
         this.upperHemisphere = upperHemisphere;
+        this.guideTile = ~0u;
     }
     public float3 p() { return pi; }
 };

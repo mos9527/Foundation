@@ -18,6 +18,9 @@ import IPostprocess;
 #define EDITOR_VISIBILITY 5u
 #define EDITOR_NO_TRACE 6u
 #define EDITOR_PROBES 7u
+#define EDITOR_NEE_COVERAGE 8u
+#define EDITOR_NEE_LIGHT 9u
+#define EDITOR_NEE_SHARE 10u
 
 struct DisplayPush
 {
@@ -27,6 +30,7 @@ struct DisplayPush
     float bloomIntensity;
     UberSettings settings;
     float matcapBrightness;
+    uint32_t neeATExtent; // Packed 16-bit width and height of the feedback grid.
     uint64_t selectionAddress;
 };
 

@@ -124,6 +124,7 @@ SHARED_BITMASK_ENUM_BEGIN(CullFlags, uint32_t)
 SHARED_BITMASK_ENUM_END()
 
 SHARED_BITMASK_ENUM_BEGIN(PTCompileOptions, uint32_t)
+    NEEAT = 1u << 0,
     SamplerSobol = 1u << 1,
     SamplerPCG = 1u << 2,
     ForceTextureLOD0 = 1u << 3,

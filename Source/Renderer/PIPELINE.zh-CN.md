@@ -52,7 +52,21 @@ flowchart TD
 
 **光栅路径有两套 Hi-Z。** [导入器](../../Asset/Importer/Mesh.cpp) 构建并量化几何。[ECSCullMeshlets](Shaders/ECSCullMeshlets.slang) 按投影误差选择层级。开启遮挡剔除时，上一帧深度帮助筛出第一批可见几何，早期深度金字塔用于第二轮复测，最终深度金字塔留给下一帧。[线性深度金字塔](Shaders/ECSScreenHiZ.slang) 则来自当前帧，供 GTAO 和屏幕空间追踪使用。
 
-**光栅路径的 RT 开关含义不同。** [RT 直接光](Shaders/ECSRasterDirect.slang) 使用场景求交，可按 Light BVH 抽取局部光源。[SSR 与 SSGI](Shaders/ECSRasterScreenTrace.slang) 在屏幕深度上求交，即使开关名带 RT，也不依赖 TLAS。[基础光照](Shaders/ECSLighting.slang) 先算局部环境，[Resolve](Shaders/ECSRasterScreenResolve.slang) 按命中置信度混合，[Compose](Shaders/ECSRasterScreenCompose.slang) 扣掉已被替换的环境份额。漏掉这一步会重复计光。可选 RELAX 在合成前处理光照信号。
+**光栅路径的 RT 开关含义不同。** [RT 直接光](Shaders/ECSRasterDirect.slang) 使用场景求交，可均匀抽取局部光源，也可按 Light BVH 抽样。[SSR 与 SSGI](Shaders/ECSRasterScreenTrace.slang) 在屏幕深度上求交，即使开关名带 RT，也不依赖 TLAS。[基础光照](Shaders/ECSLighting.slang) 先算局部环境，[Resolve](Shaders/ECSRasterScreenResolve.slang) 按命中置信度混合，[Compose](Shaders/ECSRasterScreenCompose.slang) 扣掉已被替换的环境份额。漏掉这一步会重复计光。可选 RELAX 在合成前处理光照信号。
+
+**直接光选灯可以分两步调试。** Spatial proposal 选择 Uniform 或 Light BVH，Temporal proposal 默认 Uniform，沿用空间分布。开启实验性的 [NEE-AT](Shaders/NEE-AT.slang) 后，每个完整的 8×8 区域按 4×2 分层，[跨帧保存](NEE-AT.hpp) 8 组光源 ID 和可见贡献权重。用上一帧的相机矩阵重投影，合并同一光源的权重并归一化。历史有效且有效记录数达到阈值时，按 History share 混合空间分布与历史分布。估计贡献和 PT 命中时的 MIS 都用混合后的选灯概率。当前帧重新采样光源表面并检查遮挡。
+
+在 PT 的 Sampling 或光栅的 Raster lighting 中选择 NEE-AT 后，可以调节以下参数。同一视口的三条渲染路径共用这些数值，光栅与 PT 分别保存是否开启引导。
+
+| 控件 | 默认值 | 含义 |
+|---|---|---|
+| History share | 50% | 从历史分布抽样的概率。范围 0% 到 95%，为新光源保留空间采样机会 |
+| Min valid samples | 1 | 每个 tile 至少需要多少条正贡献记录。范围 1 到 8，数量不足时只用空间分布 |
+| Weight exponent | 1 | 对每条正贡献亮度取幂后再合并同一光源。0 按出现次数，1 按亮度，最高 2。降低指数可减弱单个极亮样本的影响 |
+
+**调试视图显示最近一次追踪写出的反馈。** 这些记录供下一帧重投影使用。NEE-AT coverage 用蓝到黄表示 1 到 8 条有效记录，红色表示有贡献但未达到阈值。NEE-AT dominant light 用颜色区分合计权重最大的光源 ID。NEE-AT concentration 用蓝到黄表示该光源占历史分布的比例从 0 到 100%。后两种视图中，低于阈值的区域显示黑色。没有反馈或边缘不完整的 tile 在三种视图中均为黑色。切换这三种视图可保留渐进 PT 的样本和暂停状态。
+
+光栅只引导 RT 直接光的随机局部光源，方向光和 Tiled reference 保持原行为。两种 PT 只引导首个表面的常规 NEE，渐进 PT 每帧用第一个样本写历史。重投影未补偿物体运动，也未做深度拒绝。遮挡改变时，失效的引导可能增加方差。可运行 ExampleRenderer_Probes --test 查看双灯遮挡场景的原始漫反射均值和逐像素时间方差。
 
 **合流点是 [RendererOutputs](Renderer.hpp)。** 颜色分量、深度和 ID 供各路径共用，运动矢量、响应掩码及调试输出按需产生。[视口后处理](PostprocessStack.cpp) 按注入点执行，依次可做测光、运动模糊、景深、FSR 重建、Bloom 准备和最终显示变换。Editor 在启用 FSR 时跳过原生 TAA，渐进 PT 用镜头采样处理景深。
 

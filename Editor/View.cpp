@@ -21,8 +21,13 @@ namespace Editor
         case Display::RTDirect:
         case Display::RTVisibility:
             return pipeline == Pipeline::Raster && (!graph || graph->GetDevice()->GetCapabilities().raytracingInline);
-        case Display::SampleCount:
-            return pipeline == Pipeline::Progressive;
+        case Display::NEEATCoverage:
+        case Display::NEEATLight:
+        case Display::NEEATShare:
+            if (pipeline != Pipeline::Raster) return config.ptNEEAT;
+            return config.rasterNEEAT && config.rasterLocalLightPeriod &&
+                   (config.viewFlags & ViewFlagsBits::EnableRasterRTShadows) &&
+                   (!graph || graph->GetDevice()->GetCapabilities().raytracingInline);
         case Display::Meshlet:
         case Display::Overdraw:
         case Display::LightTiles:
@@ -49,7 +54,7 @@ namespace Editor
     static bool UsesLighting(Display mode)
     {
         return mode == Display::Rendered || mode == Display::Diffuse || mode == Display::Specular ||
-            mode == Display::SampleCount;
+            IsNEEATDisplay(mode);
     }
     void CameraView::SetDisplay(Display next)
     {
@@ -58,7 +63,7 @@ namespace Editor
         const bool lightingChanged = UsesLighting(display) != UsesLighting(next);
         rebuild |= pipeline == Pipeline::Raster || next == Display::MotionVectors ||
             display == Display::MotionVectors || (pipeline == Pipeline::Realtime && config.ptDenoise && lightingChanged);
-        // Diffuse, specular and sample count inspect the same trace. Preserve its accumulation.
+        // Lighting diagnostics inspect the same trace. Preserve progressive accumulation.
         reset |= lightingChanged || !UsesLighting(next);
         display = next;
         if (pipeline != Pipeline::Raster)
@@ -140,6 +145,7 @@ namespace Editor
             SetPipeline(Pipeline::Progressive);
             documentPipeline = Pipeline::Raster;
         }
+        if (IsNEEATDisplay(display) && !Supports(display)) display = Display::Rendered;
         builtFSR = UsesFSR(scene);
         displayExtent = builtFSR && presentation.x ? presentation : size;
         if (metered.camera != sceneCamera)
@@ -310,6 +316,13 @@ namespace Editor
                 }
                 else
                 {
+                    // The display shader can switch views without rebuilding the trace graph.
+                    // Reuse existing storage bindings for the inactive shader branch.
+                    auto grid = out.neeATFeedback;
+                    g->BindBufferStorageRead(p, grid.IsValid() ? grid.Current() : res.instanceBuffer,
+                                             RHIPipelineStageBits::FragmentShader, "neeCurrent");
+                    g->BindBufferStorageRead(p, grid.IsValid() ? grid.Previous() : res.lightBuffer,
+                                             RHIPipelineStageBits::FragmentShader, "neePrevious");
                     const bool debug = out.debugOutput != kInvalidHandle;
                     auto bindColor = [&](ResourceHandle handle, const char* name)
                     {
@@ -343,14 +356,24 @@ namespace Editor
                 g->BindDescriptorSetRead(p, displaySet, displayPool->GetDescriptorSetLayout());
                 g->BindPushConstant(p, RHIShaderStageBits::Fragment, 0, sizeof(DisplayPush));
             },
-            [this, displayPool, displaySet, displayTexture, colorSource, glow, probeLitPreview]
+            [this, displayPool, displaySet, displayTexture, colorSource, glow, probeLitPreview,
+             gridSize = out.neeATExtent, hasGrid = out.neeATFeedback.IsValid()]
             (PassHandle p, Renderer* g, RHICommandList* cmd)
             {
                 g->CmdBindDescriptorSet(p, cmd, displaySet, displayPool->GetDescriptorSet());
                 DisplayPush pc{outlineColor, gridColor, selectionWordCount, uint32_t(outputs[int(display)].flag),
                                displayTexture, encodeDebugSrgb, bypassPost && colorSource < EDITOR_MOTION ? 0u : colorSource,
                                !bypassPost && glow != kInvalidHandle ? bloom.intensity : 0.f,
-                               DisplaySettings(), matcapBrightness, selectionAddress};
+                               DisplaySettings(), matcapBrightness, 0, selectionAddress};
+                if (IsNEEATDisplay(display))
+                {
+                    pc.colorSource = !hasGrid ? EDITOR_NO_TRACE :
+                        display == Display::NEEATCoverage ? EDITOR_NEE_COVERAGE :
+                        display == Display::NEEATLight ? EDITOR_NEE_LIGHT : EDITOR_NEE_SHARE;
+                    // The history buffers keep rotating while progressive tracing is paused.
+                    pc.diagnostic = uint32_t((g->GetFrame() - lastTraceFrame) & 1u);
+                    pc.neeATExtent = gridSize.x | (gridSize.y << 16);
+                }
                 if (probeLitPreview)
                     pc.settings.Exposure += probeLitEV;
                 if (builtLightmap)
@@ -886,6 +909,7 @@ namespace Editor
         UpdateFocusGuide(scene, editingLens);
         tracePaused = pipeline == Pipeline::Progressive && ubo.accumulatedFrames > 0 &&
             (repeatPlayPose || paused || AtSampleLimit());
+        if (!tracePaused) lastTraceFrame = graph->GetFrame();
         if (pipeline == Pipeline::Progressive && !stillImage)
         {
             if (!ubo.accumulatedFrames)

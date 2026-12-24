@@ -292,12 +292,15 @@ float EvalLeafLightPdf(uint leafNodeIndex, uint lightIndex)
     return total > 0.0f ? selected / total : 0.0f;
 }
 
-float EvalFiniteTraversalPdf(float3 posW, float3 normalW, bool upperHemisphere, uint lightIndex, out uint leafNodeIndex)
+float EvalFiniteTraversalPdf(uint root, float3 posW, float3 normalW, bool upperHemisphere, uint lightIndex, out uint leafNodeIndex)
 {
     uint2 bits2 = GSLoad<uint2>(lightBVHBitmasks, GetUBO().firstLightBVHBitmask + SelectionEntitySlot(lightIndex));
     uint64_t bitmask = ((uint64_t)bits2.y << 32) | bits2.x;
     float pdf = 1.0f;
-    leafNodeIndex = GetUBO().lightBVHNodes.offset;
+    // Raster can enter the finite tree at its analytic child. The path mask
+    // still starts at the shared analytic/emissive root (LSB first).
+    if (root != 0u) bitmask >>= 1;
+    leafNodeIndex = GetUBO().lightBVHNodes.offset + root;
     uint header = LightBVHNodeHeader(GSLoad<GSLightBVHNode>(lightBVHNodes, leafNodeIndex));
     while ((header & kLightBVHLeafBit) == 0u)
     {
@@ -390,7 +393,7 @@ public float EvalLightSelectionPMF(LightSampleContext ctx, uint lightIndex, bool
         return 0.0f;
 
     uint leafNodeIndex;
-    float traversalPdf = EvalFiniteTraversalPdf(posW, normalW, upperHemisphere, lightIndex, leafNodeIndex);
+    float traversalPdf = EvalFiniteTraversalPdf(0u, posW, normalW, upperHemisphere, lightIndex, leafNodeIndex);
     if (traversalPdf <= 0.0f)
         return 0.0f;
     float leafPdf = EvalLeafLightPdf(leafNodeIndex, lightIndex);

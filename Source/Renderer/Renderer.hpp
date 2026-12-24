@@ -67,6 +67,7 @@ struct RendererConfig
     RHIExtent2D renderExtent{0u, 0u};
     PTSampler ptSampler{PTSampler::Sobol};
     LightSampler lightSamplerMode{LightSampler::BVH};
+    bool ptNEEAT{}; // Guide primary surface NEE with previous-frame contributions.
     bool const* ptRenderPaused{nullptr};
     bool ptShaderExecutionReordering{true};
     bool forceTextureLOD0{false};
@@ -101,7 +102,9 @@ struct RendererConfig
     bool rasterDenoiseTemporal{true};
     bool rasterBilinearUpsampling{false}; // Final lighting composition only. Default to edge-aware bilateral filtering.
     uint32_t rasterShadowScalePercent{50}; // Per-axis resolution of RT direct lighting.
-    uint32_t rasterLocalLightPeriod{2}; // One BVH sample per 1, 2 or 4 shadow texels. Zero selects the tiled reference.
+    uint32_t rasterLocalLightPeriod{2}; // One local sample per 1, 2 or 4 shadow texels. Zero selects the tiled reference.
+    LightSampler rasterLightSampler{LightSampler::BVH};
+    bool rasterNEEAT{};
     uint32_t rasterGIScalePercent{50}; // Shared by screen-space reflections and diffuse GI.
     uint32_t rasterIndirectSamples{2u}; // Independent single-bounce samples per traced pixel
     float rasterIndirectStrength{1.0f};
@@ -345,6 +348,9 @@ struct RendererOutputs
     ResourceHandle normalMetallic{kInvalidHandle};
     // Raw raster trace grid. Diffuse alpha stores distance, specular alpha stores shadow visibility.
     ResourceHandle directDiffuse{kInvalidHandle}, directSpecular{kInvalidHandle};
+    // Last two NEE-AT feedback grids. The raster grid follows the shadow resolution.
+    TemporalResourceHandle neeATFeedback;
+    RHIExtent2D neeATExtent{};
     ResourceHandle debugOutput{kInvalidHandle};
     ResourceHandle globalUBO{kInvalidHandle}; // Camera and scene parameters used by this view.
     ResourceHandle motionVectors{kInvalidHandle}; // Optional RG16F scene motion, shared with postprocessing.

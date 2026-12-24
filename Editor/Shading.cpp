@@ -30,6 +30,7 @@ namespace Editor
         };
         constexpr Glyph outputGlyphs[] = {Glyph::Gloss,  Glyph::Half,      Glyph::Solid,    Glyph::Target,
                                           Glyph::Rings,  Glyph::Diffuse,   Glyph::Specular, Glyph::Dots,
+                                          Glyph::Sun,    Glyph::Target,
                                           Glyph::Facets, Glyph::Layers,    Glyph::Tiles,    Glyph::Cap,
                                           Glyph::Cells,  Glyph::Occupancy, Glyph::Energy,
                                           Glyph::Sun,    Glyph::Shadow,    Glyph::Vector};
@@ -187,7 +188,10 @@ namespace Editor
                 if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                 {
                     const char* requirement = engine == Pipeline::Raster ? " (requires mesh shaders)" : " (requires ray queries)";
-                    ImGui::SetTooltip("%s%s", label, enabled ? "" : requirement);
+                    if (!engines && outputs[i].hint)
+                        ImGui::SetTooltip("%s\n%s", label, outputs[i].hint);
+                    else
+                        ImGui::SetTooltip("%s%s", label, enabled ? "" : requirement);
                 }
             }
             ImGui::EndDisabled();

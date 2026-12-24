@@ -87,6 +87,11 @@ namespace
         view.ubo.ptMaxBounces = 24;
         view.ubo.ptFireflyClamp = 3.25f;
         view.config.ptSampler = PTSampler::PCG;
+        view.config.rasterLightSampler = LightSampler::Uniform;
+        view.config.rasterNEEAT = view.config.ptNEEAT = true;
+        view.ubo.neeATHistoryShare = .75f;
+        view.ubo.neeATMinSamples = 3;
+        view.ubo.neeATWeightExponent = .5f;
         view.config.ptSharc = false;
         view.config.ptLightingSampling = PTLightingSampling::Quarter;
         view.config.ptDenoiseDiffuseHistory = 43;
@@ -152,6 +157,9 @@ namespace
             reopened.renderSettings.Apply(restored, textures);
             CHECK(restored.pipeline == pipeline && restored.pendingScale == 73 && restored.pendingGIScale == 71 &&
                   restored.pendingShadowScale == 25 && restored.pendingFogScale == 33);
+            CHECK(restored.config.rasterLightSampler == LightSampler::Uniform && restored.config.rasterNEEAT && restored.config.ptNEEAT);
+            CHECK(restored.ubo.neeATHistoryShare == .75f && restored.ubo.neeATMinSamples == 3 &&
+                  restored.ubo.neeATWeightExponent == .5f);
             CHECK(restored.ubo.ptSamplesPerPixel == 7 && !restored.config.ptSharc && restored.taa.sampleCount == 16);
             CHECK(!restored.config.froxel.enabled && restored.config.froxel.lighting == 2 &&
                   !restored.config.froxel.probeLighting &&
