@@ -1,0 +1,1490 @@
+{
+  "format": "Foundation Scene",
+  "version": 1,
+  "assetFolder": "Assets",
+  "settings": {
+    "name": "God Rays | Meridian",
+    "environment": [0.005, 0.011, 0.018],
+    "exposure": 0.63,
+    "environmentUseShadow": true,
+    "emissiveNEE": true,
+    "useEnvironmentMap": false,
+    "sdrViewLUT": 6
+  },
+  "render": {
+    "renderer": "rtpt",
+    "resolutionPreset": 1,
+    "enableFSR": false,
+    "froxel": {"enabled": false, "tileSize": 4, "slices": 166, "range": 30, "lighting": 1},
+    "fog": {"fogRenderScalePercent": 43, "fogViewSteps": 164, "fogShadowSteps": 6, "ptFogShadowSamples": 2},
+    "rtpt": {"ptLightingSampling": 0},
+    "pathTracing": {"ptMaxBounces": 3, "ptFireflyClamp": 1.5},
+    "ppt": {"ptSamplesPerPixel": 4, "renderSamples": 4096},
+    "postprocess": {
+      "autoExposure": false,
+      "sdrViewLUT": 6,
+      "bloom": {"enableBloom": true, "threshold": 0.75, "intensity": 0.23},
+      "vignette": {"enableVignette": true, "vignetteIntensity": 0.2, "vignetteSmoothness": 0.65}
+    }
+  },
+  "volumes": [
+    {
+      "id": 22,
+      "node": 1,
+      "bakedGrid": "Dust",
+      "boundsMin": [-0.5, -0.5, -0.5],
+      "boundsMax": [0.5, 0.5, 0.5],
+      "maxDensity": 1.0,
+      "densityScale": 0.13,
+      "albedo": [0.87, 0.91, 0.96],
+      "anisotropy": 0.31,
+      "selfShadowing": true,
+      "resource": 3,
+      "emissionColor": [0, 0, 0]
+    }
+  ],
+  "lights": [
+    {
+      "id": 23,
+      "node": 3,
+      "flags": 513,
+      "color": [1, 0.574, 0.194],
+      "power": 102,
+      "params": [0.012, 0, 0, 0],
+      "contributeGI": false
+    },
+    {
+      "id": 24,
+      "node": 4,
+      "flags": 516,
+      "color": [0.276, 0.58, 1],
+      "power": 1675,
+      "normalizePower": true,
+      "params": [5.5, 5.5, 0, 0]
+    },
+    {
+      "id": 25,
+      "node": 5,
+      "flags": 517,
+      "color": [0.136, 0.581, 1],
+      "power": 4790,
+      "normalizePower": true,
+      "params": [12.5, 1, 0, 0]
+    }
+  ],
+  "cameras": [{"id": 21, "node": 0, "fov": 0.6457718, "nearClip": 0.04, "farClip": 80, "projection": 0}],
+  "nodes": [
+    {
+      "id": 1,
+      "name": "The reflecting pool",
+      "position": [0, 2.01, 14.85],
+      "rotation": [0.050978729, 0, 0, 0.998699739]
+    },
+    {"id": 2, "name": "Suspended dust", "position": [-0.125, 6.1, -3.25], "scale": [37.5, 23.2, 20.5]},
+    {"id": 3, "name": "Sun sweep", "position": [0, 0, 0]},
+    {
+      "id": 4,
+      "name": "Morning sun",
+      "position": [-10.4, 15, -9],
+      "parent": 2,
+      "rotation": [-0.128359118, -0.860697209, -0.266701396, 0.414239805]
+    },
+    {
+      "id": 5,
+      "name": "Sky bounce",
+      "position": [-2.15, 6.1, 16.85],
+      "rotation": [-0.097633175, -0.115072287, -0.011365782, 0.988482145]
+    },
+    {
+      "id": 6,
+      "name": "Apse skylight",
+      "position": [0, 17.75, -14.15],
+      "rotation": [-0.674671142, 0, 0, 0.738118452]
+    },
+    {
+      "id": 36,
+      "name": "Meridian Hall",
+      "position": [0, 0.35, 0],
+      "originAsset": {
+        "assetID": "a337524a-40e8-4833-8845-888757394fa5",
+        "sourceName": "Meridian Hall",
+        "sourceKey": "83b52251-0ba1-882e-ba34-98d50861dfce/0",
+        "instanceRoot": 36
+      }
+    },
+    {
+      "id": 37,
+      "name": "Mirror pool",
+      "parent": 6,
+      "originAsset": {
+        "assetID": "a337524a-40e8-4833-8845-888757394fa5",
+        "sourceName": "Mirror pool",
+        "sourceKey": "83b52251-0ba1-882e-ba34-98d50861dfce/1",
+        "instanceRoot": 36
+      }
+    },
+    {
+      "id": 38,
+      "name": "Clerestory",
+      "parent": 6,
+      "originAsset": {
+        "assetID": "a337524a-40e8-4833-8845-888757394fa5",
+        "sourceName": "Clerestory",
+        "sourceKey": "83b52251-0ba1-882e-ba34-98d50861dfce/2",
+        "instanceRoot": 36
+      }
+    },
+    {
+      "id": 39,
+      "name": "Roof shutters",
+      "parent": 8,
+      "position": [-9.7, 11.46, -8.975],
+      "originAsset": {
+        "assetID": "a337524a-40e8-4833-8845-888757394fa5",
+        "sourceName": "Roof shutters",
+        "sourceKey": "83b52251-0ba1-882e-ba34-98d50861dfce/3",
+        "instanceRoot": 36
+      }
+    },
+    {
+      "id": 40,
+      "name": "Gallery steps",
+      "parent": 6,
+      "originAsset": {
+        "assetID": "a337524a-40e8-4833-8845-888757394fa5",
+        "sourceName": "Gallery steps",
+        "sourceKey": "83b52251-0ba1-882e-ba34-98d50861dfce/4",
+        "instanceRoot": 36
+      }
+    },
+    {
+      "id": 41,
+      "name": "Arcades",
+      "parent": 6,
+      "originAsset": {
+        "assetID": "a337524a-40e8-4833-8845-888757394fa5",
+        "sourceName": "Arcades",
+        "sourceKey": "83b52251-0ba1-882e-ba34-98d50861dfce/5",
+        "instanceRoot": 36
+      }
+    },
+    {
+      "id": 42,
+      "name": "Pier 01",
+      "parent": 11,
+      "position": [-12.55, 0.72, -11.8],
+      "originAsset": {
+        "assetID": "a337524a-40e8-4833-8845-888757394fa5",
+        "sourceName": "Pier 01",
+        "sourceKey": "83b52251-0ba1-882e-ba34-98d50861dfce/6",
+        "instanceRoot": 36
+      }
+    },
+    {
+      "id": 43,
+      "name": "Pier 02",
+      "parent": 11,
+      "position": [-7.3, 0.72, -11.8],
+      "originAsset": {
+        "assetID": "a337524a-40e8-4833-8845-888757394fa5",
+        "sourceName": "Pier 02",
+        "sourceKey": "83b52251-0ba1-882e-ba34-98d50861dfce/7",
+        "instanceRoot": 36
+      }
+    },
+    {
+      "id": 44,
+      "name": "Pier 03",
+      "parent": 11,
+      "position": [-3.58, 0.72, -11.8],
+      "originAsset": {
+        "assetID": "a337524a-40e8-4833-8845-888757394fa5",
+        "sourceName": "Pier 03",
+        "sourceKey": "83b52251-0ba1-882e-ba34-98d50861dfce/8",
+        "instanceRoot": 36
+      }
+    },
+    {
+      "id": 45,
+      "name": "Pier 04",
+      "parent": 11,
+      "position": [0.15, 0.72, -11.8],
+      "originAsset": {
+        "assetID": "a337524a-40e8-4833-8845-888757394fa5",
+        "sourceName": "Pier 04",
+        "sourceKey": "83b52251-0ba1-882e-ba34-98d50861dfce/9",
+        "instanceRoot": 36
+      }
+    },
+    {
+      "id": 46,
+      "name": "Pier 05",
+      "parent": 11,
+      "position": [7.1, 0.72, -11.8],
+      "originAsset": {
+        "assetID": "a337524a-40e8-4833-8845-888757394fa5",
+        "sourceName": "Pier 05",
+        "sourceKey": "83b52251-0ba1-882e-ba34-98d50861dfce/10",
+        "instanceRoot": 36
+      }
+    },
+    {
+      "id": 47,
+      "name": "Pier 06",
+      "parent": 11,
+      "position": [11.6, 0.72, -11.8],
+      "originAsset": {
+        "assetID": "a337524a-40e8-4833-8845-888757394fa5",
+        "sourceName": "Pier 06",
+        "sourceKey": "83b52251-0ba1-882e-ba34-98d50861dfce/11",
+        "instanceRoot": 36
+      }
+    },
+    {
+      "id": 48,
+      "name": "Pier 07",
+      "parent": 11,
+      "position": [-7.3, 0.72, -6.8],
+      "originAsset": {
+        "assetID": "a337524a-40e8-4833-8845-888757394fa5",
+        "sourceName": "Pier 07",
+        "sourceKey": "83b52251-0ba1-882e-ba34-98d50861dfce/12",
+        "instanceRoot": 36
+      }
+    },
+    {
+      "id": 49,
+      "name": "Pier 08",
+      "parent": 11,
+      "position": [-7.3, 0.72, -1.8],
+      "originAsset": {
+        "assetID": "a337524a-40e8-4833-8845-888757394fa5",
+        "sourceName": "Pier 08",
+        "sourceKey": "83b52251-0ba1-882e-ba34-98d50861dfce/13",
+        "instanceRoot": 36
+      }
+    },
+    {
+      "id": 50,
+      "name": "Pier 09",
+      "parent": 11,
+      "position": [-7.3, 0.72, 3.2],
+      "originAsset": {
+        "assetID": "a337524a-40e8-4833-8845-888757394fa5",
+        "sourceName": "Pier 09",
+        "sourceKey": "83b52251-0ba1-882e-ba34-98d50861dfce/14",
+        "instanceRoot": 36
+      }
+    },
+    {
+      "id": 51,
+      "name": "Pier 10",
+      "parent": 11,
+      "position": [-7.3, 0.72, 8.2],
+      "originAsset": {
+        "assetID": "a337524a-40e8-4833-8845-888757394fa5",
+        "sourceName": "Pier 10",
+        "sourceKey": "83b52251-0ba1-882e-ba34-98d50861dfce/15",
+        "instanceRoot": 36
+      }
+    },
+    {
+      "id": 52,
+      "name": "Pier 11",
+      "parent": 11,
+      "position": [7.1, 0.72, -6.8],
+      "originAsset": {
+        "assetID": "a337524a-40e8-4833-8845-888757394fa5",
+        "sourceName": "Pier 11",
+        "sourceKey": "83b52251-0ba1-882e-ba34-98d50861dfce/16",
+        "instanceRoot": 36
+      }
+    },
+    {
+      "id": 53,
+      "name": "Pier 12",
+      "parent": 11,
+      "position": [7.1, 0.72, -1.8],
+      "originAsset": {
+        "assetID": "a337524a-40e8-4833-8845-888757394fa5",
+        "sourceName": "Pier 12",
+        "sourceKey": "83b52251-0ba1-882e-ba34-98d50861dfce/17",
+        "instanceRoot": 36
+      }
+    },
+    {
+      "id": 54,
+      "name": "Pier 13",
+      "parent": 11,
+      "position": [7.1, 0.72, 3.2],
+      "originAsset": {
+        "assetID": "a337524a-40e8-4833-8845-888757394fa5",
+        "sourceName": "Pier 13",
+        "sourceKey": "83b52251-0ba1-882e-ba34-98d50861dfce/18",
+        "instanceRoot": 36
+      }
+    },
+    {
+      "id": 55,
+      "name": "Pier 14",
+      "parent": 11,
+      "position": [7.1, 0.72, 8.2],
+      "originAsset": {
+        "assetID": "a337524a-40e8-4833-8845-888757394fa5",
+        "sourceName": "Pier 14",
+        "sourceKey": "83b52251-0ba1-882e-ba34-98d50861dfce/19",
+        "instanceRoot": 36
+      }
+    },
+    {
+      "id": 56,
+      "name": "Lantern 01",
+      "parent": 11,
+      "position": [7.1, 4.04, 0.7],
+      "originAsset": {
+        "assetID": "a337524a-40e8-4833-8845-888757394fa5",
+        "sourceName": "Lantern 01",
+        "sourceKey": "83b52251-0ba1-882e-ba34-98d50861dfce/21",
+        "instanceRoot": 36
+      }
+    },
+    {
+      "id": 57,
+      "name": "Lantern 02",
+      "parent": 11,
+      "position": [-7.3, 3.86, 0.7],
+      "originAsset": {
+        "assetID": "a337524a-40e8-4833-8845-888757394fa5",
+        "sourceName": "Lantern 02",
+        "sourceKey": "83b52251-0ba1-882e-ba34-98d50861dfce/22",
+        "instanceRoot": 36
+      }
+    },
+    {
+      "id": 58,
+      "name": "Lantern 03",
+      "parent": 11,
+      "position": [7.1, 3.5, -4.3],
+      "originAsset": {
+        "assetID": "a337524a-40e8-4833-8845-888757394fa5",
+        "sourceName": "Lantern 03",
+        "sourceKey": "83b52251-0ba1-882e-ba34-98d50861dfce/23",
+        "instanceRoot": 36
+      }
+    },
+    {
+      "id": 59,
+      "name": "Lantern 04",
+      "parent": 11,
+      "position": [-7.3, 3.66, -4.3],
+      "originAsset": {
+        "assetID": "a337524a-40e8-4833-8845-888757394fa5",
+        "sourceName": "Lantern 04",
+        "sourceKey": "83b52251-0ba1-882e-ba34-98d50861dfce/24",
+        "instanceRoot": 36
+      }
+    },
+    {
+      "id": 60,
+      "name": "Lantern 05",
+      "parent": 11,
+      "position": [-5.44, 4.28, -11.8],
+      "originAsset": {
+        "assetID": "a337524a-40e8-4833-8845-888757394fa5",
+        "sourceName": "Lantern 05",
+        "sourceKey": "83b52251-0ba1-882e-ba34-98d50861dfce/25",
+        "instanceRoot": 36
+      }
+    },
+    {
+      "id": 61,
+      "name": "Lantern 06",
+      "parent": 11,
+      "position": [-1.715, 4.55, -11.8],
+      "originAsset": {
+        "assetID": "a337524a-40e8-4833-8845-888757394fa5",
+        "sourceName": "Lantern 06",
+        "sourceKey": "83b52251-0ba1-882e-ba34-98d50861dfce/26",
+        "instanceRoot": 36
+      }
+    },
+    {
+      "id": 62,
+      "name": "Apse screens",
+      "parent": 6,
+      "originAsset": {
+        "assetID": "a337524a-40e8-4833-8845-888757394fa5",
+        "sourceName": "Apse screens",
+        "sourceKey": "83b52251-0ba1-882e-ba34-98d50861dfce/20",
+        "instanceRoot": 36
+      }
+    },
+    {
+      "id": 63,
+      "name": "Meridian steps",
+      "parent": 6,
+      "position": [2.18, 0, 0.43],
+      "originAsset": {
+        "assetID": "a337524a-40e8-4833-8845-888757394fa5",
+        "sourceName": "Meridian steps",
+        "sourceKey": "83b52251-0ba1-882e-ba34-98d50861dfce/27",
+        "instanceRoot": 36
+      }
+    },
+    {
+      "id": 64,
+      "name": "Pedestal",
+      "parent": 33,
+      "originAsset": {
+        "assetID": "a337524a-40e8-4833-8845-888757394fa5",
+        "sourceName": "Pedestal",
+        "sourceKey": "83b52251-0ba1-882e-ba34-98d50861dfce/28",
+        "instanceRoot": 36
+      }
+    },
+    {
+      "id": 65,
+      "name": "Armillary",
+      "parent": 33,
+      "position": [0, 2.965, 0],
+      "originAsset": {
+        "assetID": "a337524a-40e8-4833-8845-888757394fa5",
+        "sourceName": "Armillary",
+        "sourceKey": "83b52251-0ba1-882e-ba34-98d50861dfce/29",
+        "instanceRoot": 36
+      }
+    },
+    {
+      "id": 66,
+      "name": "Hanging ivy",
+      "parent": 6,
+      "originAsset": {
+        "assetID": "a337524a-40e8-4833-8845-888757394fa5",
+        "sourceName": "Hanging ivy",
+        "sourceKey": "83b52251-0ba1-882e-ba34-98d50861dfce/30",
+        "instanceRoot": 36
+      }
+    },
+    {
+      "id": 67,
+      "name": "Marsh garden",
+      "parent": 6,
+      "originAsset": {
+        "assetID": "a337524a-40e8-4833-8845-888757394fa5",
+        "sourceName": "Marsh garden",
+        "sourceKey": "83b52251-0ba1-882e-ba34-98d50861dfce/31",
+        "instanceRoot": 36
+      }
+    },
+    {
+      "id": 68,
+      "name": "Water lilies",
+      "parent": 6,
+      "originAsset": {
+        "assetID": "a337524a-40e8-4833-8845-888757394fa5",
+        "sourceName": "Water lilies",
+        "sourceKey": "83b52251-0ba1-882e-ba34-98d50861dfce/32",
+        "instanceRoot": 36
+      }
+    }
+  ],
+  "clips": [
+    {
+      "id": 31,
+      "name": "Morning arc",
+      "start": 0,
+      "end": 24,
+      "channels": [
+        {
+          "documentID": 32,
+          "nodeID": 3,
+          "path": 1,
+          "interpolation": 2,
+          "times": [0, 6, 12, 18, 24],
+          "values": [
+            [0, 0.01713473, 0, 0],
+            [0, 0, 0, 1],
+            [0, 0.01713473, 0, 0],
+            [0, 0, 0, 0],
+            [0, 0.06540313, 0, 0.99785892],
+            [0, 0, 0, 0],
+            [0, -0.01713473, 0, 0],
+            [0, 0, 0, 1],
+            [0, -0.01713473, 0, 0],
+            [0, 0, 0, 0],
+            [0, -0.06540313, 0, 0.99785892],
+            [0, 0, 0, 0],
+            [0, 0.01713473, 0, 0],
+            [0, 0, 0, 1],
+            [0, 0.01713473, 0, 0]
+          ]
+        }
+      ]
+    }
+  ],
+  "tracks": [
+    {
+      "id": 33,
+      "name": "Sun azimuth",
+      "sequence": 30,
+      "strips": [
+        {
+          "documentID": 34,
+          "clipID": 31,
+          "start": 0,
+          "end": 24,
+          "clipStart": 0,
+          "clipEnd": 24,
+          "rate": 1,
+          "influence": 1
+        }
+      ]
+    }
+  ],
+  "components": [
+    {
+      "id": 35,
+      "owner": 3,
+      "type": "Timeline",
+      "player": {"sequence": 30, "autoplay": true, "loop": true, "speed": 1}
+    }
+  ],
+  "materials": [
+    {
+      "id": 69,
+      "name": "Basalt",
+      "baseColorFactor": [0.038, 0.052, 0.063, 1],
+      "metallicFactor": 0,
+      "roughnessFactor": 0.75,
+      "ior": 1.5,
+      "specularFactor": 1,
+      "specularColorFactor": [1, 1, 1],
+      "baseColorTexture": 0,
+      "normalTexture": 1
+    },
+    {
+      "id": 70,
+      "name": "Bluestone",
+      "baseColorFactor": [0.156, 0.181, 0.209, 1],
+      "metallicFactor": 0,
+      "roughnessFactor": 0.48,
+      "ior": 1.5,
+      "specularFactor": 1,
+      "specularColorFactor": [1, 1, 1],
+      "baseColorTexture": 0,
+      "normalTexture": 1
+    },
+    {
+      "id": 71,
+      "name": "Water",
+      "baseColorFactor": [0.044, 0.141, 0.157, 1],
+      "metallicFactor": 0.56,
+      "roughnessFactor": 0.065,
+      "ior": 1.5,
+      "specularFactor": 1,
+      "specularColorFactor": [1, 1, 1],
+      "normalTexture": 2
+    },
+    {
+      "id": 72,
+      "name": "Weathered bronze",
+      "baseColorFactor": [0.34, 0.139, 0.045, 1],
+      "metallicFactor": 0.55,
+      "roughnessFactor": 0.43,
+      "ior": 1.5,
+      "specularFactor": 1,
+      "specularColorFactor": [1, 1, 1]
+    },
+    {
+      "id": 73,
+      "name": "Limestone",
+      "baseColorFactor": [0.43, 0.41, 0.335, 1],
+      "metallicFactor": 0,
+      "roughnessFactor": 0.75,
+      "ior": 1.5,
+      "specularFactor": 1,
+      "specularColorFactor": [1, 1, 1],
+      "baseColorTexture": 0,
+      "normalTexture": 1
+    },
+    {
+      "id": 74,
+      "name": "Sandstone",
+      "baseColorFactor": [0.5, 0.39, 0.26, 1],
+      "metallicFactor": 0,
+      "roughnessFactor": 0.75,
+      "ior": 1.5,
+      "specularFactor": 1,
+      "specularColorFactor": [1, 1, 1],
+      "baseColorTexture": 0,
+      "normalTexture": 1
+    },
+    {
+      "id": 75,
+      "name": "Brass",
+      "baseColorFactor": [0.93, 0.467, 0.106, 1],
+      "metallicFactor": 0.72,
+      "roughnessFactor": 0.29,
+      "ior": 1.5,
+      "specularFactor": 1,
+      "specularColorFactor": [1, 1, 1]
+    },
+    {
+      "id": 76,
+      "name": "Lamp flame",
+      "baseColorFactor": [1, 0.48, 0.06, 1],
+      "metallicFactor": 0,
+      "roughnessFactor": 0.37,
+      "ior": 1.5,
+      "specularFactor": 1,
+      "specularColorFactor": [1, 1, 1],
+      "emissiveFactor": [16, 4.6, 0.53]
+    },
+    {
+      "id": 77,
+      "name": "Leaf gold",
+      "baseColorFactor": [0.96, 0.65, 0.235, 1],
+      "metallicFactor": 0.77,
+      "roughnessFactor": 0.22,
+      "ior": 1.5,
+      "specularFactor": 1,
+      "specularColorFactor": [1, 1, 1]
+    },
+    {
+      "id": 78,
+      "name": "Celestial blue",
+      "baseColorFactor": [0.025, 0.152, 0.19, 1],
+      "metallicFactor": 0.32,
+      "roughnessFactor": 0.23,
+      "ior": 1.5,
+      "specularFactor": 1,
+      "specularColorFactor": [1, 1, 1]
+    },
+    {
+      "id": 79,
+      "name": "Sunstone",
+      "baseColorFactor": [0.91, 0.39, 0.13, 1],
+      "metallicFactor": 0.3,
+      "roughnessFactor": 0.19,
+      "ior": 1.5,
+      "specularFactor": 1,
+      "specularColorFactor": [1, 1, 1],
+      "emissiveFactor": [5.3, 1.8, 0.22]
+    },
+    {
+      "id": 80,
+      "name": "Myrtle",
+      "baseColorFactor": [0.029, 0.125, 0.058, 1],
+      "metallicFactor": 0,
+      "roughnessFactor": 0.75,
+      "ior": 1.5,
+      "specularFactor": 1,
+      "specularColorFactor": [1, 1, 1],
+      "cullMode": 1
+    },
+    {
+      "id": 81,
+      "name": "New leaves",
+      "baseColorFactor": [0.34, 0.49, 0.085, 1],
+      "metallicFactor": 0,
+      "roughnessFactor": 0.75,
+      "ior": 1.5,
+      "specularFactor": 1,
+      "specularColorFactor": [1, 1, 1],
+      "cullMode": 1
+    },
+    {
+      "id": 82,
+      "name": "Fern",
+      "baseColorFactor": [0.114, 0.284, 0.067, 1],
+      "metallicFactor": 0,
+      "roughnessFactor": 0.75,
+      "ior": 1.5,
+      "specularFactor": 1,
+      "specularColorFactor": [1, 1, 1],
+      "cullMode": 1
+    },
+    {
+      "id": 83,
+      "name": "Alabaster",
+      "baseColorFactor": [0.72, 0.66, 0.5, 1],
+      "metallicFactor": 0,
+      "roughnessFactor": 0.42,
+      "ior": 1.5,
+      "specularFactor": 1,
+      "specularColorFactor": [1, 1, 1],
+      "cullMode": 1
+    }
+  ],
+  "textures": [
+    {
+      "id": 84,
+      "name": "Mineral",
+      "opaqueAlpha": true,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "revision": "b16d42f1-82de-855f-9c71-cf7205e19597-44f0d16f-e48a-4302-b54d-9035b2de3a80/srgb",
+      "part": "44f0d16f-e48a-4302-b54d-9035b2de3a80/srgb",
+      "resource": 0
+    },
+    {
+      "id": 85,
+      "name": "Pitting",
+      "opaqueAlpha": true,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "revision": "b16d42f1-82de-855f-9c71-cf7205e19597-81c9b33a-56a0-469b-b141-dcb6a4a52404/linear",
+      "part": "81c9b33a-56a0-469b-b141-dcb6a4a52404/linear",
+      "resource": 1
+    },
+    {
+      "id": 86,
+      "name": "Ripples",
+      "opaqueAlpha": true,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "revision": "b16d42f1-82de-855f-9c71-cf7205e19597-b3f8077b-6114-41a1-aa6d-e09a81b20d39/linear",
+      "part": "b3f8077b-6114-41a1-aa6d-e09a81b20d39/linear",
+      "resource": 2
+    }
+  ],
+  "meshes": [
+    {
+      "id": 87,
+      "node": 6,
+      "skin": -1,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "217adf5d-e109-48ff-8abf-7f434d8d6c4a/88656dd9-269a-44bf-a16a-ed648bb2ca19/0",
+      "revision": "7f541a7c-0ce8-88b7-8350-f0bb8e45d229",
+      "resource": 0
+    },
+    {
+      "id": 88,
+      "node": 6,
+      "skin": -1,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "217adf5d-e109-48ff-8abf-7f434d8d6c4a/961d512c-297a-4510-a769-63a58a964349/0",
+      "revision": "a24ed557-12c8-81fe-a43a-67d459a772f0",
+      "resource": 1
+    },
+    {
+      "id": 89,
+      "node": 7,
+      "skin": -1,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "04c1d801-b8ae-41f8-b2f6-1069a751c6f6/4e1eb260-fb77-4599-a286-801de48f2db5/0",
+      "revision": "9e7287c9-8c99-8bbd-bccc-90a5c36f0a07",
+      "resource": 2
+    },
+    {
+      "id": 90,
+      "node": 8,
+      "skin": -1,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "a88d405c-3865-410d-aa7a-7d43ea21f681/914c4002-5814-4d21-875c-bb7d746b0113/0",
+      "revision": "2008e094-d442-8317-abda-afad4f54cb4d",
+      "resource": 3
+    },
+    {
+      "id": 91,
+      "node": 9,
+      "skin": -1,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "c51195a8-6f7a-4b9a-bc78-7f7aaabfad0a/cfc76665-9ed4-4059-ada2-a8138057e909/0",
+      "revision": "a13fcd45-2c5b-8602-975f-3f7c4c95ef1c",
+      "resource": 4
+    },
+    {
+      "id": 92,
+      "node": 10,
+      "skin": -1,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "6457c7a2-bfca-4482-9b2b-e2ad3fbed98c/6f2b4f11-eb06-404a-97f1-94d1acc44382/0",
+      "revision": "e902ca67-ea0f-8574-a31e-37e4d938ba46",
+      "resource": 5
+    },
+    {
+      "id": 93,
+      "node": 10,
+      "skin": -1,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "6457c7a2-bfca-4482-9b2b-e2ad3fbed98c/8d4126a1-285a-4c2c-89bb-82d29535c212/0",
+      "revision": "b1557b44-91f0-8c9e-83e4-3dba38fe2aee",
+      "resource": 6
+    },
+    {
+      "id": 94,
+      "node": 11,
+      "skin": -1,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "e34b0ce2-a11c-4da7-8250-13d3a76bb0c1/074b8878-0af8-430e-b39d-c47365a06bdb/0",
+      "revision": "d05611b8-c1d6-8e31-895a-480c3bd24f3f",
+      "resource": 7
+    },
+    {
+      "id": 95,
+      "node": 11,
+      "skin": -1,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "e34b0ce2-a11c-4da7-8250-13d3a76bb0c1/480aeff3-731b-435d-8a86-a6943cf2d847/0",
+      "revision": "db40b5b6-8598-8169-8f05-2279c318e58f",
+      "resource": 8
+    },
+    {
+      "id": 96,
+      "node": 11,
+      "skin": -1,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "e34b0ce2-a11c-4da7-8250-13d3a76bb0c1/51d5e7a3-0a8d-4c54-8c76-0c988ee1906d/0",
+      "revision": "a257163a-b7e1-8b67-848b-f142d01a7367",
+      "resource": 9
+    },
+    {
+      "id": 97,
+      "node": 11,
+      "skin": -1,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "e34b0ce2-a11c-4da7-8250-13d3a76bb0c1/531c0409-88df-4be7-ac91-bb1ed1c46a5b/0",
+      "revision": "a7bb07d2-41c5-8ed4-b0da-18cd2f754ef2",
+      "resource": 10
+    },
+    {
+      "id": 98,
+      "node": 12,
+      "skin": -1,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "7cdd186c-71b6-446e-a751-5959ebed0189/23a1167f-da04-4b94-b699-a966b8d5c794/0",
+      "revision": "441415de-c8cb-8ebb-8df0-f3264d3fb583",
+      "resource": 11
+    },
+    {
+      "id": 99,
+      "node": 12,
+      "skin": -1,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "7cdd186c-71b6-446e-a751-5959ebed0189/2213da2f-adad-4194-8fa5-d3fd538aace1/0",
+      "revision": "396ed952-d87f-8147-b39b-68e2e5e3601d",
+      "resource": 12
+    },
+    {
+      "id": 100,
+      "node": 12,
+      "skin": -1,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "7cdd186c-71b6-446e-a751-5959ebed0189/249c284e-be55-45ef-9f35-62e18da3ecd6/0",
+      "revision": "6ab91b64-260c-89ed-a44e-aac5579c432d",
+      "resource": 13
+    },
+    {
+      "id": 101,
+      "node": 12,
+      "skin": -1,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "7cdd186c-71b6-446e-a751-5959ebed0189/598374de-b7f3-4618-a504-d22eff699da9/0",
+      "revision": "b6fc7251-5e3a-86e6-9996-32d61db2180a",
+      "resource": 14
+    },
+    {
+      "id": 102,
+      "node": 26,
+      "skin": -1,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "ef259e97-1201-4b67-95ec-9724c2ae4df7/d7cffe42-a180-4837-a66b-003bdf398805/0",
+      "revision": "34582283-3632-80ee-b397-0ea044e7323a",
+      "resource": 15
+    },
+    {
+      "id": 103,
+      "node": 26,
+      "skin": -1,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "ef259e97-1201-4b67-95ec-9724c2ae4df7/d78b2179-1e26-406c-94dd-0bf81c3e32d4/0",
+      "revision": "8ed87213-299d-874c-a993-63c29d037f82",
+      "resource": 16
+    },
+    {
+      "id": 104,
+      "node": 26,
+      "skin": -1,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "ef259e97-1201-4b67-95ec-9724c2ae4df7/a8656d97-1b37-46ae-941b-314942c02f8e/0",
+      "revision": "42c9befa-73d4-8ef4-a304-a896efbde3b0",
+      "resource": 17
+    },
+    {
+      "id": 105,
+      "node": 26,
+      "skin": -1,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "ef259e97-1201-4b67-95ec-9724c2ae4df7/fc8eed6f-cc8e-46b1-829a-46e2c049b685/0",
+      "revision": "d93d1489-2bf9-8dfa-9d7d-1b880775f0c8",
+      "resource": 18
+    },
+    {
+      "id": 106,
+      "node": 32,
+      "skin": -1,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "0cf3a778-cfcb-47d2-84b8-6c723aa1a5bb/769701d8-8fc7-4ed4-afdf-38c947a6eb7f/0",
+      "revision": "fdbf1c7c-4aec-8d76-8aba-8c86ea0c29f8",
+      "resource": 19
+    },
+    {
+      "id": 107,
+      "node": 32,
+      "skin": -1,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "0cf3a778-cfcb-47d2-84b8-6c723aa1a5bb/be869455-33df-418e-b91a-a5df71eeb633/0",
+      "revision": "2e3be7ad-ffee-8185-8d5a-7e9500071cb1",
+      "resource": 20
+    },
+    {
+      "id": 108,
+      "node": 32,
+      "skin": -1,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "0cf3a778-cfcb-47d2-84b8-6c723aa1a5bb/374de69f-3255-47b4-a182-8bf00a0b8f92/0",
+      "revision": "99d0de57-fd6e-82dc-9b03-062fa6987c28",
+      "resource": 21
+    },
+    {
+      "id": 109,
+      "node": 32,
+      "skin": -1,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "0cf3a778-cfcb-47d2-84b8-6c723aa1a5bb/6b2c8e36-5c6a-4ccc-8734-e95d99f7765c/0",
+      "revision": "fab7388f-6f24-8009-86da-e71b5944ba5f",
+      "resource": 22
+    },
+    {
+      "id": 110,
+      "node": 32,
+      "skin": -1,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "0cf3a778-cfcb-47d2-84b8-6c723aa1a5bb/37fb7595-d0fe-4399-8e57-27dd2bdb4bb7/0",
+      "revision": "ecf14a6d-bab4-8c2b-b102-836aaf131419",
+      "resource": 23
+    },
+    {
+      "id": 111,
+      "node": 32,
+      "skin": -1,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "0cf3a778-cfcb-47d2-84b8-6c723aa1a5bb/1f1587a9-972a-4af1-aa3d-52e0d1fed099/0",
+      "revision": "22a8939a-3eac-841c-b205-ff5c9105d1e4",
+      "resource": 24
+    },
+    {
+      "id": 112,
+      "node": 33,
+      "skin": -1,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "9287a184-76af-432b-ae69-69f3ef7fd76b/dde61039-f9b5-49d0-bc4e-0f5859d6820f/0",
+      "revision": "9088e39a-13e1-86f1-9899-59c1954421ff",
+      "resource": 25
+    },
+    {
+      "id": 113,
+      "node": 33,
+      "skin": -1,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "9287a184-76af-432b-ae69-69f3ef7fd76b/936a0162-a183-4485-b669-c371787abb51/0",
+      "revision": "b56c006f-8b9c-807a-87c2-f198c9b39c1e",
+      "resource": 26
+    },
+    {
+      "id": 114,
+      "node": 33,
+      "skin": -1,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "9287a184-76af-432b-ae69-69f3ef7fd76b/d439e839-564e-43b8-acb3-c8447444ba13/0",
+      "revision": "555a3781-9b5b-8e4d-8cf5-14e5c0ab642d",
+      "resource": 27
+    },
+    {
+      "id": 115,
+      "node": 33,
+      "skin": -1,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "9287a184-76af-432b-ae69-69f3ef7fd76b/5be36d97-e13a-4697-979b-9fb0f7a33645/0",
+      "revision": "df2e425e-c68f-8faf-b52b-011e09f45027",
+      "resource": 28
+    },
+    {
+      "id": 116,
+      "node": 33,
+      "skin": -1,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "9287a184-76af-432b-ae69-69f3ef7fd76b/6c7c909e-a5f4-4442-a7d1-e304d4182fa7/0",
+      "revision": "3b76ddc7-1e2a-8e6c-ad97-85a7d73fde1a",
+      "resource": 29
+    },
+    {
+      "id": 117,
+      "node": 34,
+      "skin": -1,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "bcb2ad57-450d-455f-8ef1-a0cca7627bcf/86813cc6-202f-4d85-ae60-2077b6c7eb30/0",
+      "revision": "450fe9f7-70e0-8e3f-9b25-f715c7221fb3",
+      "resource": 30
+    },
+    {
+      "id": 118,
+      "node": 34,
+      "skin": -1,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "bcb2ad57-450d-455f-8ef1-a0cca7627bcf/8791fad3-e1c2-476a-84e5-d8139d90249e/0",
+      "revision": "6bf0821a-ff50-8fea-939c-f8f20eef4d56",
+      "resource": 31
+    },
+    {
+      "id": 119,
+      "node": 35,
+      "skin": -1,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "8b0db245-bb0b-41dc-a4c1-5d784554a3e6/2c8e7b58-45f4-4591-8681-1f7269378d65/0",
+      "revision": "99657418-cd52-89c3-a3c6-0971ce76ad17",
+      "resource": 32
+    },
+    {
+      "id": 120,
+      "node": 35,
+      "skin": -1,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "8b0db245-bb0b-41dc-a4c1-5d784554a3e6/e0f81fa0-3338-449e-8efc-b67282671a8c/0",
+      "revision": "858c2bfa-5f92-88a3-9de2-f366634ae89b",
+      "resource": 33
+    },
+    {
+      "id": 121,
+      "node": 35,
+      "skin": -1,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "8b0db245-bb0b-41dc-a4c1-5d784554a3e6/91f74263-8193-4f3c-9f83-a6ea875676ce/0",
+      "revision": "600dd322-fd7c-80cb-8279-fea5a2d45d37",
+      "resource": 34
+    },
+    {
+      "id": 122,
+      "node": 35,
+      "skin": -1,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "8b0db245-bb0b-41dc-a4c1-5d784554a3e6/bfa6ae3d-3f62-4e8e-94c2-d48a31ac6094/0",
+      "revision": "63f4c5c7-f95c-8d18-b1ff-ec2ab7e2a830",
+      "resource": 35
+    },
+    {
+      "id": 123,
+      "node": 35,
+      "skin": -1,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "8b0db245-bb0b-41dc-a4c1-5d784554a3e6/bf0d7c23-1a49-4382-bd3b-2de05119d603/0",
+      "revision": "d6ab26b1-c170-8c5f-b2d1-677ea34c44cf",
+      "resource": 36
+    },
+    {
+      "id": 124,
+      "node": 36,
+      "skin": -1,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "01108a2a-62b3-4aa4-8c0c-602c6f094523/07620735-508f-4d6d-979f-fa697d192467/0",
+      "revision": "dad4e333-9b23-874e-b39a-8a3d4c7907ae",
+      "resource": 37
+    },
+    {
+      "id": 125,
+      "node": 36,
+      "skin": -1,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "01108a2a-62b3-4aa4-8c0c-602c6f094523/d25b687c-404f-47aa-bdb9-7c605c45d2dd/0",
+      "revision": "0e4b74aa-9d34-8af5-a340-f4095af0a961",
+      "resource": 38
+    },
+    {
+      "id": 126,
+      "node": 36,
+      "skin": -1,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "01108a2a-62b3-4aa4-8c0c-602c6f094523/2af58dcb-ed02-48bd-8211-75a56935e366/0",
+      "revision": "9c137d0f-73c4-816f-9b67-6369d7798f85",
+      "resource": 39
+    },
+    {
+      "id": 127,
+      "node": 37,
+      "skin": -1,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "8b00f713-00ca-4b9d-bdac-c28fee89c263/fbb1844b-2de7-485f-b204-798f37863056/0",
+      "revision": "ef7b04ad-e3d5-88b3-90c0-cc09e20b5529",
+      "resource": 40
+    },
+    {
+      "id": 128,
+      "node": 37,
+      "skin": -1,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "8b00f713-00ca-4b9d-bdac-c28fee89c263/7e30b0b5-ff73-4398-a593-ba35b25f1ccf/0",
+      "revision": "266cbb7f-e363-80a5-9159-feb6bff076c3",
+      "resource": 41
+    },
+    {
+      "id": 129,
+      "node": 38,
+      "skin": -1,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "3820803f-d3ee-4ea7-809a-d28b2e1a0971/e3d2ed06-6000-49d0-b5ca-740c380fd520/0",
+      "revision": "2bcbdad6-e49a-8a2e-9cc1-287838f29538",
+      "resource": 42
+    },
+    {
+      "id": 130,
+      "node": 38,
+      "skin": -1,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "3820803f-d3ee-4ea7-809a-d28b2e1a0971/6d837164-1488-4b3e-9fcf-a921971d7682/0",
+      "revision": "40cfcc66-d1d0-8c39-81f1-4feead5e8605",
+      "resource": 43
+    },
+    {
+      "id": 131,
+      "node": 38,
+      "skin": -1,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "3820803f-d3ee-4ea7-809a-d28b2e1a0971/83b43324-e38a-48d4-a190-006e803b9b41/0",
+      "revision": "62f811cc-6362-81b1-8545-afc21eb84be1",
+      "resource": 44
+    },
+    {
+      "id": 132,
+      "node": 38,
+      "skin": -1,
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "3820803f-d3ee-4ea7-809a-d28b2e1a0971/555e6084-e01e-4cdf-b392-15f6a6eea329/0",
+      "revision": "605804f3-43ac-8c43-b535-7537bb8d2c23",
+      "resource": 45
+    }
+  ],
+  "instances": [
+    {"id": 133, "node": 6, "mesh": 0, "material": 0, "motionID": 0},
+    {"id": 134, "node": 6, "mesh": 1, "material": 1, "motionID": 1},
+    {"id": 135, "node": 7, "mesh": 2, "material": 2, "motionID": 2},
+    {"id": 136, "node": 8, "mesh": 3, "material": 0, "motionID": 3},
+    {"id": 137, "node": 9, "mesh": 4, "material": 3, "motionID": 4},
+    {"id": 138, "node": 10, "mesh": 5, "material": 4, "motionID": 5},
+    {"id": 139, "node": 10, "mesh": 6, "material": 3, "motionID": 6},
+    {"id": 140, "node": 11, "mesh": 7, "material": 5, "motionID": 7},
+    {"id": 141, "node": 11, "mesh": 8, "material": 4, "motionID": 8},
+    {"id": 142, "node": 11, "mesh": 9, "material": 1, "motionID": 9},
+    {"id": 143, "node": 11, "mesh": 10, "material": 3, "motionID": 10},
+    {"id": 144, "node": 12, "mesh": 11, "material": 1, "motionID": 11},
+    {"id": 145, "node": 12, "mesh": 12, "material": 4, "motionID": 12},
+    {"id": 146, "node": 12, "mesh": 13, "material": 3, "motionID": 13},
+    {"id": 147, "node": 12, "mesh": 14, "material": 6, "motionID": 14},
+    {"id": 148, "node": 13, "mesh": 11, "material": 1, "motionID": 15},
+    {"id": 149, "node": 13, "mesh": 12, "material": 4, "motionID": 16},
+    {"id": 150, "node": 13, "mesh": 13, "material": 3, "motionID": 17},
+    {"id": 151, "node": 13, "mesh": 14, "material": 6, "motionID": 18},
+    {"id": 152, "node": 14, "mesh": 11, "material": 1, "motionID": 19},
+    {"id": 153, "node": 14, "mesh": 12, "material": 4, "motionID": 20},
+    {"id": 154, "node": 14, "mesh": 13, "material": 3, "motionID": 21},
+    {"id": 155, "node": 14, "mesh": 14, "material": 6, "motionID": 22},
+    {"id": 156, "node": 15, "mesh": 11, "material": 1, "motionID": 23},
+    {"id": 157, "node": 15, "mesh": 12, "material": 4, "motionID": 24},
+    {"id": 158, "node": 15, "mesh": 13, "material": 3, "motionID": 25},
+    {"id": 159, "node": 15, "mesh": 14, "material": 6, "motionID": 26},
+    {"id": 160, "node": 16, "mesh": 11, "material": 1, "motionID": 27},
+    {"id": 161, "node": 16, "mesh": 12, "material": 4, "motionID": 28},
+    {"id": 162, "node": 16, "mesh": 13, "material": 3, "motionID": 29},
+    {"id": 163, "node": 16, "mesh": 14, "material": 6, "motionID": 30},
+    {"id": 164, "node": 17, "mesh": 11, "material": 1, "motionID": 31},
+    {"id": 165, "node": 17, "mesh": 12, "material": 4, "motionID": 32},
+    {"id": 166, "node": 17, "mesh": 13, "material": 3, "motionID": 33},
+    {"id": 167, "node": 17, "mesh": 14, "material": 6, "motionID": 34},
+    {"id": 168, "node": 18, "mesh": 11, "material": 1, "motionID": 35},
+    {"id": 169, "node": 18, "mesh": 12, "material": 4, "motionID": 36},
+    {"id": 170, "node": 18, "mesh": 13, "material": 3, "motionID": 37},
+    {"id": 171, "node": 18, "mesh": 14, "material": 6, "motionID": 38},
+    {"id": 172, "node": 19, "mesh": 11, "material": 1, "motionID": 39},
+    {"id": 173, "node": 19, "mesh": 12, "material": 4, "motionID": 40},
+    {"id": 174, "node": 19, "mesh": 13, "material": 3, "motionID": 41},
+    {"id": 175, "node": 19, "mesh": 14, "material": 6, "motionID": 42},
+    {"id": 176, "node": 20, "mesh": 11, "material": 1, "motionID": 43},
+    {"id": 177, "node": 20, "mesh": 12, "material": 4, "motionID": 44},
+    {"id": 178, "node": 20, "mesh": 13, "material": 3, "motionID": 45},
+    {"id": 179, "node": 20, "mesh": 14, "material": 6, "motionID": 46},
+    {"id": 180, "node": 21, "mesh": 11, "material": 1, "motionID": 47},
+    {"id": 181, "node": 21, "mesh": 12, "material": 4, "motionID": 48},
+    {"id": 182, "node": 21, "mesh": 13, "material": 3, "motionID": 49},
+    {"id": 183, "node": 21, "mesh": 14, "material": 6, "motionID": 50},
+    {"id": 184, "node": 22, "mesh": 11, "material": 1, "motionID": 51},
+    {"id": 185, "node": 22, "mesh": 12, "material": 4, "motionID": 52},
+    {"id": 186, "node": 22, "mesh": 13, "material": 3, "motionID": 53},
+    {"id": 187, "node": 22, "mesh": 14, "material": 6, "motionID": 54},
+    {"id": 188, "node": 23, "mesh": 11, "material": 1, "motionID": 55},
+    {"id": 189, "node": 23, "mesh": 12, "material": 4, "motionID": 56},
+    {"id": 190, "node": 23, "mesh": 13, "material": 3, "motionID": 57},
+    {"id": 191, "node": 23, "mesh": 14, "material": 6, "motionID": 58},
+    {"id": 192, "node": 24, "mesh": 11, "material": 1, "motionID": 59},
+    {"id": 193, "node": 24, "mesh": 12, "material": 4, "motionID": 60},
+    {"id": 194, "node": 24, "mesh": 13, "material": 3, "motionID": 61},
+    {"id": 195, "node": 24, "mesh": 14, "material": 6, "motionID": 62},
+    {"id": 196, "node": 25, "mesh": 11, "material": 1, "motionID": 63},
+    {"id": 197, "node": 25, "mesh": 12, "material": 4, "motionID": 64},
+    {"id": 198, "node": 25, "mesh": 13, "material": 3, "motionID": 65},
+    {"id": 199, "node": 25, "mesh": 14, "material": 6, "motionID": 66},
+    {"id": 200, "node": 26, "mesh": 15, "material": 6, "motionID": 67},
+    {"id": 201, "node": 26, "mesh": 16, "material": 3, "motionID": 68},
+    {"id": 202, "node": 26, "mesh": 17, "material": 7, "motionID": 69},
+    {"id": 203, "node": 26, "mesh": 18, "material": 8, "motionID": 70},
+    {"id": 204, "node": 27, "mesh": 15, "material": 6, "motionID": 71},
+    {"id": 205, "node": 27, "mesh": 16, "material": 3, "motionID": 72},
+    {"id": 206, "node": 27, "mesh": 17, "material": 7, "motionID": 73},
+    {"id": 207, "node": 27, "mesh": 18, "material": 8, "motionID": 74},
+    {"id": 208, "node": 28, "mesh": 15, "material": 6, "motionID": 75},
+    {"id": 209, "node": 28, "mesh": 16, "material": 3, "motionID": 76},
+    {"id": 210, "node": 28, "mesh": 17, "material": 7, "motionID": 77},
+    {"id": 211, "node": 28, "mesh": 18, "material": 8, "motionID": 78},
+    {"id": 212, "node": 29, "mesh": 15, "material": 6, "motionID": 79},
+    {"id": 213, "node": 29, "mesh": 16, "material": 3, "motionID": 80},
+    {"id": 214, "node": 29, "mesh": 17, "material": 7, "motionID": 81},
+    {"id": 215, "node": 29, "mesh": 18, "material": 8, "motionID": 82},
+    {"id": 216, "node": 30, "mesh": 15, "material": 6, "motionID": 83},
+    {"id": 217, "node": 30, "mesh": 16, "material": 3, "motionID": 84},
+    {"id": 218, "node": 30, "mesh": 17, "material": 7, "motionID": 85},
+    {"id": 219, "node": 30, "mesh": 18, "material": 8, "motionID": 86},
+    {"id": 220, "node": 31, "mesh": 15, "material": 6, "motionID": 87},
+    {"id": 221, "node": 31, "mesh": 16, "material": 3, "motionID": 88},
+    {"id": 222, "node": 31, "mesh": 17, "material": 7, "motionID": 89},
+    {"id": 223, "node": 31, "mesh": 18, "material": 8, "motionID": 90},
+    {"id": 224, "node": 32, "mesh": 19, "material": 0, "motionID": 91},
+    {"id": 225, "node": 32, "mesh": 20, "material": 1, "motionID": 92},
+    {"id": 226, "node": 32, "mesh": 21, "material": 3, "motionID": 93},
+    {"id": 227, "node": 32, "mesh": 22, "material": 5, "motionID": 94},
+    {"id": 228, "node": 32, "mesh": 23, "material": 4, "motionID": 95},
+    {"id": 229, "node": 32, "mesh": 24, "material": 6, "motionID": 96},
+    {"id": 230, "node": 33, "mesh": 25, "material": 1, "motionID": 97},
+    {"id": 231, "node": 33, "mesh": 26, "material": 3, "motionID": 98},
+    {"id": 232, "node": 33, "mesh": 27, "material": 5, "motionID": 99},
+    {"id": 233, "node": 33, "mesh": 28, "material": 4, "motionID": 100},
+    {"id": 234, "node": 33, "mesh": 29, "material": 6, "motionID": 101},
+    {"id": 235, "node": 34, "mesh": 30, "material": 1, "motionID": 102},
+    {"id": 236, "node": 34, "mesh": 31, "material": 6, "motionID": 103},
+    {"id": 237, "node": 35, "mesh": 32, "material": 3, "motionID": 104},
+    {"id": 238, "node": 35, "mesh": 33, "material": 6, "motionID": 105},
+    {"id": 239, "node": 35, "mesh": 34, "material": 8, "motionID": 106},
+    {"id": 240, "node": 35, "mesh": 35, "material": 9, "motionID": 107},
+    {"id": 241, "node": 35, "mesh": 36, "material": 10, "motionID": 108},
+    {"id": 242, "node": 36, "mesh": 37, "material": 11, "motionID": 109},
+    {"id": 243, "node": 36, "mesh": 38, "material": 12, "motionID": 110},
+    {"id": 244, "node": 36, "mesh": 39, "material": 13, "motionID": 111},
+    {"id": 245, "node": 37, "mesh": 40, "material": 13, "motionID": 112},
+    {"id": 246, "node": 37, "mesh": 41, "material": 11, "motionID": 113},
+    {"id": 247, "node": 38, "mesh": 42, "material": 11, "motionID": 114},
+    {"id": 248, "node": 38, "mesh": 43, "material": 13, "motionID": 115},
+    {"id": 249, "node": 38, "mesh": 44, "material": 14, "motionID": 116},
+    {"id": 250, "node": 38, "mesh": 45, "material": 8, "motionID": 117}
+  ],
+  "meshResources": [
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "217adf5d-e109-48ff-8abf-7f434d8d6c4a/88656dd9-269a-44bf-a16a-ed648bb2ca19/0"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "217adf5d-e109-48ff-8abf-7f434d8d6c4a/961d512c-297a-4510-a769-63a58a964349/0"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "04c1d801-b8ae-41f8-b2f6-1069a751c6f6/4e1eb260-fb77-4599-a286-801de48f2db5/0"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "a88d405c-3865-410d-aa7a-7d43ea21f681/914c4002-5814-4d21-875c-bb7d746b0113/0"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "c51195a8-6f7a-4b9a-bc78-7f7aaabfad0a/cfc76665-9ed4-4059-ada2-a8138057e909/0"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "6457c7a2-bfca-4482-9b2b-e2ad3fbed98c/6f2b4f11-eb06-404a-97f1-94d1acc44382/0"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "6457c7a2-bfca-4482-9b2b-e2ad3fbed98c/8d4126a1-285a-4c2c-89bb-82d29535c212/0"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "e34b0ce2-a11c-4da7-8250-13d3a76bb0c1/074b8878-0af8-430e-b39d-c47365a06bdb/0"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "e34b0ce2-a11c-4da7-8250-13d3a76bb0c1/480aeff3-731b-435d-8a86-a6943cf2d847/0"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "e34b0ce2-a11c-4da7-8250-13d3a76bb0c1/51d5e7a3-0a8d-4c54-8c76-0c988ee1906d/0"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "e34b0ce2-a11c-4da7-8250-13d3a76bb0c1/531c0409-88df-4be7-ac91-bb1ed1c46a5b/0"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "7cdd186c-71b6-446e-a751-5959ebed0189/23a1167f-da04-4b94-b699-a966b8d5c794/0"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "7cdd186c-71b6-446e-a751-5959ebed0189/2213da2f-adad-4194-8fa5-d3fd538aace1/0"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "7cdd186c-71b6-446e-a751-5959ebed0189/249c284e-be55-45ef-9f35-62e18da3ecd6/0"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "7cdd186c-71b6-446e-a751-5959ebed0189/598374de-b7f3-4618-a504-d22eff699da9/0"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "ef259e97-1201-4b67-95ec-9724c2ae4df7/d7cffe42-a180-4837-a66b-003bdf398805/0"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "ef259e97-1201-4b67-95ec-9724c2ae4df7/d78b2179-1e26-406c-94dd-0bf81c3e32d4/0"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "ef259e97-1201-4b67-95ec-9724c2ae4df7/a8656d97-1b37-46ae-941b-314942c02f8e/0"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "ef259e97-1201-4b67-95ec-9724c2ae4df7/fc8eed6f-cc8e-46b1-829a-46e2c049b685/0"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "0cf3a778-cfcb-47d2-84b8-6c723aa1a5bb/769701d8-8fc7-4ed4-afdf-38c947a6eb7f/0"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "0cf3a778-cfcb-47d2-84b8-6c723aa1a5bb/be869455-33df-418e-b91a-a5df71eeb633/0"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "0cf3a778-cfcb-47d2-84b8-6c723aa1a5bb/374de69f-3255-47b4-a182-8bf00a0b8f92/0"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "0cf3a778-cfcb-47d2-84b8-6c723aa1a5bb/6b2c8e36-5c6a-4ccc-8734-e95d99f7765c/0"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "0cf3a778-cfcb-47d2-84b8-6c723aa1a5bb/37fb7595-d0fe-4399-8e57-27dd2bdb4bb7/0"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "0cf3a778-cfcb-47d2-84b8-6c723aa1a5bb/1f1587a9-972a-4af1-aa3d-52e0d1fed099/0"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "9287a184-76af-432b-ae69-69f3ef7fd76b/dde61039-f9b5-49d0-bc4e-0f5859d6820f/0"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "9287a184-76af-432b-ae69-69f3ef7fd76b/936a0162-a183-4485-b669-c371787abb51/0"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "9287a184-76af-432b-ae69-69f3ef7fd76b/d439e839-564e-43b8-acb3-c8447444ba13/0"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "9287a184-76af-432b-ae69-69f3ef7fd76b/5be36d97-e13a-4697-979b-9fb0f7a33645/0"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "9287a184-76af-432b-ae69-69f3ef7fd76b/6c7c909e-a5f4-4442-a7d1-e304d4182fa7/0"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "bcb2ad57-450d-455f-8ef1-a0cca7627bcf/86813cc6-202f-4d85-ae60-2077b6c7eb30/0"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "bcb2ad57-450d-455f-8ef1-a0cca7627bcf/8791fad3-e1c2-476a-84e5-d8139d90249e/0"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "8b0db245-bb0b-41dc-a4c1-5d784554a3e6/2c8e7b58-45f4-4591-8681-1f7269378d65/0"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "8b0db245-bb0b-41dc-a4c1-5d784554a3e6/e0f81fa0-3338-449e-8efc-b67282671a8c/0"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "8b0db245-bb0b-41dc-a4c1-5d784554a3e6/91f74263-8193-4f3c-9f83-a6ea875676ce/0"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "8b0db245-bb0b-41dc-a4c1-5d784554a3e6/bfa6ae3d-3f62-4e8e-94c2-d48a31ac6094/0"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "8b0db245-bb0b-41dc-a4c1-5d784554a3e6/bf0d7c23-1a49-4382-bd3b-2de05119d603/0"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "01108a2a-62b3-4aa4-8c0c-602c6f094523/07620735-508f-4d6d-979f-fa697d192467/0"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "01108a2a-62b3-4aa4-8c0c-602c6f094523/d25b687c-404f-47aa-bdb9-7c605c45d2dd/0"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "01108a2a-62b3-4aa4-8c0c-602c6f094523/2af58dcb-ed02-48bd-8211-75a56935e366/0"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "8b00f713-00ca-4b9d-bdac-c28fee89c263/fbb1844b-2de7-485f-b204-798f37863056/0"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "8b00f713-00ca-4b9d-bdac-c28fee89c263/7e30b0b5-ff73-4398-a593-ba35b25f1ccf/0"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "3820803f-d3ee-4ea7-809a-d28b2e1a0971/e3d2ed06-6000-49d0-b5ca-740c380fd520/0"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "3820803f-d3ee-4ea7-809a-d28b2e1a0971/6d837164-1488-4b3e-9fcf-a921971d7682/0"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "3820803f-d3ee-4ea7-809a-d28b2e1a0971/83b43324-e38a-48d4-a190-006e803b9b41/0"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "part": "3820803f-d3ee-4ea7-809a-d28b2e1a0971/555e6084-e01e-4cdf-b392-15f6a6eea329/0"
+    }
+  ],
+  "imageResources": [
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "srgb": true,
+      "part": "44f0d16f-e48a-4302-b54d-9035b2de3a80/srgb"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "srgb": false,
+      "part": "81c9b33a-56a0-469b-b141-dcb6a4a52404/linear"
+    },
+    {
+      "asset": "a337524a-40e8-4833-8845-888757394fa5",
+      "srgb": false,
+      "part": "b3f8077b-6114-41a1-aa6d-e09a81b20d39/linear"
+    },
+    {
+      "data": "444453207c000000071080002000000014000000000000000c000000010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000200000000400000044583130000000000000000000000000000000000000000000100000000020000000000000000000000000003d00000004000000000000000100000000000000001e000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000006050505050405050505060404040404000000000505040304050605040505060405050600000000050405060606040404050605040504040000000005050505050605040605050404060605000000000504050605060405060505050507060500000000050507060706030507050506060705050000000007060605040605060706060505060405000000000507070506050807070405060605050600000000080806050609090607050907060805050000000008080709080807070909080706070909000000000a0609090a0a08080b080a0807080c0b000000000809080d0e0b09090c0b0b0b0d0a090a000000000b0b0e0c0c0a080b0e0d0a0b0d0d0c0d000000000c0c110c090c12120f0b0e100c100a0d000000000b110f0d0f111512090d1210100c0b0e00000000121511140f14141414151619120f0d1700000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000042332c35323b2b3a39362c2c2e1d2733000000003b232a1e31323532282735282527393c00000000221e31382e39251d353238263634382f000000003734343a2a32252a34402a2b31262d2a00000000242c302924343d2e2f34242437362d3100000000363c363c343e3f35342834383d3e3036000000002c3834383a3a392f352c343438232b3c000000003d3e352329424a423338393d2d2b403c000000003a302e3647553e2f3542524d3b405345000000005834434555454549435c53503d39573b0000000062405a5954584e556a563949535c5961000000003b615c5c6f486d695a57445d6b795e53000000004c63716249636c63726771615d664951000000009c9b88594760a3796554898d856a576900000000a28a69638cbbba855c609896a381897f00000000bdbe86b5bcd89e5fa0b4ccb5a17bbdcf000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000352f3d322f3d2e392b384731332a34330000000044282c283334283a3e3231252438464500000000293127323639352d353c2c2a3241332b00000000273a36492c292b38373e302a373d2930000000003b33493a2c3036383430282c45402d42000000002c3e2e292e4d453a37282c494b382a4500000000443f4b46464d493e3b43423e43353540000000005748462c384137383a3d52333739585e00000000432b333e534f5140414d3b404962654b00000000585246665c5935525e4f504647565b39000000004c4c5e5062554959805a5060646149450000000064686f5b496b808d7153555a887e5f5500000000567885747f5f946053697f768b665d6200000000b4a893918e84b0a0927b8b84697d9cb900000000b7b491a7cbbcaf7975b7caaab1beaea60000000099bc95c3d1afa79edeead1a3bfdce89a000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000312b2f4a45312e2e3a3d45323841442d000000002f3533303a2c373f35452e20273e383400000000262836422c302f41322e1f2843403f25000000003341493e2830303b3d2b3e4438402b20000000003c4c3a2a353140353e2a2f343f353741000000003e4340233c53463f282d4437413631440000000041492d40514f2f3d3936453f482c394d0000000050363e3c40412c48564d3b3729474f43000000004b364a404e3744505d49452f4d564b390000000047565b4d494955604f543f656d4b443800000000637a604947396c5f6a504656676140650000000067684f5651658b82586655776f695e6d00000000907f6d5d7b9d7c665252707c7c866e7e00000000b17580a4aa727b5a9fbf8d9a5792a4a000000000c78296b0c7ae8b7c99a5bf9d7fbbbab5000000007aa8d9f0bfdebabfe4aaa1b2afedc4cf000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000382a3d3d36332b2a3d3b422b40403a2f00000000373e3c4231303338342e34322e2e282b000000002c4231302f2c47413325202838433031000000003f2f39372c304741362c2c4d41353634000000003d4230382e38352c30343f443d253c4b000000003c46252e3f443f37303e493e25453f44000000002e36394b563b3c28334a4c3d4052403400000000413f4f58412a3139554d34463f4e364800000000533d4751434c4d4e4b4f3c425161474d00000000415d4b4f5c59516b3a3254685c6157540000000052656d59444a7366654b7a575f46555b00000000717376534e598b7c7578856668687b800000000064675d7f857683674d6a695e657e999100000000947fa096a46a85706ead9a9c656c9383000000009393a1b39d7d8dd0d79aa5928e9bccae00000000abcadcb8db9ac2f3dbafb0b4cde5998c000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000222c3e393334403c343d27343a3f2d29000000002b33343622222e342e382e423d2531340000000036402c2d2f2d3f2f39373031292f362f00000000373d323336423d272931363d352a4040000000003e352a3b3c4535363e42423f2b383542000000004e3a312f4a3f3a3d4f3b3c243c443c42000000003a33323c5144493d3a40312a4e503f3d000000003650464e4a2a3e4c423f323d57454326000000005061475341315150455053484147424e0000000043453d3d475c645c543a514a6154495a000000005b5750464f545348356d786f4c56555b00000000745b5d5d7f5872576463614843575a7000000000926c527b6a736e678c6f66576b9d7872000000006e5b84b7829380817b926a90aba571710000000095c4d8b36f868baf9bc8b2a28c7f96740000000093daeab797a3feffb4969ba8bec3b19e0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002f3444283042473c3e37344648473c32000000003d313630282f323c33363e3d3536272b0000000036443631373430333339453227252d4900000000342b22293f3c3e3b3a3f37333b373842000000003825364d4b4037393632352b3a47413a000000003641413a3035344b4449303d42323b2b0000000042304e332e3a423d504231415157493c00000000494f3d4134464b4a37313c55564b2f2a000000004362413e333f4e3c46384e423c33435200000000515e363f4e5c5551373b4f5e3f3b5b6900000000554a5e5e5f695a4c5d5b63684e5f6c4a000000005e6c71637256696784837a674a4d7d7900000000767e7a6069705c728a9173467181746000000000637a867d8b6f7fac778a6f97bb899b520000000074aaaabda86ebb9182aa86b2978c8f9400000000e9c3b6b0b8c1ebccd2be97d5a3959cc50000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000004241292f3a473a3737292c3139383a4300000000342f2e293f443a311d2b3532382c383600000000362d293b412f38372f47462a333938380000000030273a2d463c3e3e3a372c283247493e0000000038222e433c2a3441402c33313f3c4325000000002c3751373a292c4d4c3545414843312b000000003f3835303d3848433a3a3c424a3a384800000000423e434a33514d3f392e43563c473a35000000004b523f3b4b3f4e3a344c4f62443c4e43000000007048523a505c574f445f564334476b4f000000005636426c7f524646595d58476a736e5a0000000066656a817961575c627871555f7a5a6b0000000082827b6767475fa681797b537a956575000000008783786a8f9b8d8d66527a89b9877076000000008ed78a98bd9c8cb5659cc2ae889763ba00000000c5cd8b9c92c1e7c7d0b5e997b575e5de0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000003c3723273335453d2b3d342b32382e3a000000002d30302e3c3b352d283b2f343039302a000000002f3239313c36232d3a3c40342f2e3a2b0000000030393b2d2527353f4139211e324036320000000027302c3f3e2f383b42302335453f2f3100000000273b3b372d3141453334453f4234242600000000404e3c3628454038373b3a3d2e2b2b43000000004f372f354f413c382e45493836324b54000000003b433a57444f443e4d495a3a4b324f4b000000005f3e534a5a3c495255554a4d4b515e47000000005b384f56535a53585c4b354a5b755755000000003b666e865266617256665d687c575557000000006e8e875264767c9476687e7c704e5c80000000009a7b8581868ba79c5667767b708a818c00000000ba877279a697bb625f9e9bb8a79aa28100000000dc93a4d4d08f8194ccafb297b27abab50000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002d1f1d181e201f23232e281a171c2b2600000000211f1a1f1c2223241e22191424212527000000001315212d251d192420251f20261f2319000000001e1f2d281f1d2522261c22251c1d221e00000000202320251c28272b1920251d25292621000000002221211b1d2b29291d1a253221241920000000002e2b23271c2825201c23292927182a2e000000002a291c272f2e27242d29281c26312d26000000002626322c2d372e2127312a202a3a392e00000000373a3c3332273239384230342f34322a00000000303f463323314443423e252c46413d2a00000000304d4a433d494d424239434950343c38000000005157563e4b52434f4a415c645647344800000000664b57414e4b5d66624d6444485b565f0000000077664657746757565c776f54725f69660000000056738383955763739172706a5a8981650000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000b0a0c0f0c0d070d0e0d0e0c08090c0b00000000090b090d0a0a0b0c0e0a070a0c0e0d090000000009080a0b080c0c090c090a0c0d0e0c07000000000d0b0e0d070a0b090c0b0d0a0a0b070c000000000c0c0b09080f0e0c0b0a0c0e0b0b0a0c000000000d0c080a0e0d0b08070d100b0b0e0b0a000000000f0b0c100c0f0c090e10120e0d0c0d0c000000000e0e0e0d0c0f0a0c13100a0d090f0f11000000000b0f12140e0e120f0d0f0a0a100f0e0b000000000b0e1310130f0d15111110120f0f0f0a00000000141a17100e0f13171412141310120f170000000016180f13181b1e160e1612171617121200000000181919181a1f1b19181c201a161a1c18000000001b1a1418191f16172423181e1d1c272400000000241b1927231c1c232a28261c20232c27000000001920322933271b232c2629282f271d220000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+    }
+  ]
+}

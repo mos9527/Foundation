@@ -27,6 +27,7 @@ Why is the controller on the board? Its `marble` field points to a different nod
 | Write a script that responds when the marble starts moving | [Your first Lua behaviour](Behaviours.md) |
 | Share a power circuit across behaviours and dispatch a freight cart | [Night Shift](Examples/NightShift/README.md) |
 | Walk through a dynamic GI scene, operate a skylight and draw a HUD | [Lightwell](Examples/Lightwell/README.md) |
+| Watch sunlight scatter through dust and adjust the light shafts | [God Rays — Meridian](Examples/GodRays/README.md) |
 | Inspect a baked atlas or export a self-contained GLB | [Bake and export a lightmap](#bake-and-export-a-lightmap) |
 | Play a fox, follow a firefly and light three lanterns with timed input | [Fox Stage — Lantern Trail](Examples/FoxStage/README.md) |
 | Walk, run and jump with a simulated cape | [Sunspire](Examples/Sunspire/README.md) |
