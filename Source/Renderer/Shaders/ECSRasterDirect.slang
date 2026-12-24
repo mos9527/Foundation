@@ -142,7 +142,8 @@ void main(uint2 tap : SV_DispatchThreadID, uint groupIndex : SV_GroupIndex)
     float3 p = z > EPS ? ReconstructScreenPosition(pixel, z, float2(extent), globalParams.inverseViewProj) : 0;
 #if !RASTER_LIGHT_BVH
     // Partial tiles must participate in every group barrier.
-    CullLights(groupIndex, z > EPS, p);
+    if (UseLightTiles())
+        CullLights(groupIndex, z > EPS, p);
 #endif
     if (!valid) return;
 #if RASTER_LIGHT_BVH

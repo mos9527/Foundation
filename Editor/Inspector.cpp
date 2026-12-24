@@ -80,7 +80,7 @@ namespace Editor
             // A zero resolution disables that effect. SSR and SSGI share their trace grid.
             uint32_t shadows{}, ssr{}, ssgi{}, lightBVHSampleRate{}, diffuseSamples{};
             bool gtao{true}, fsr{FOUNDATION_WITH_FSR != 0}, denoise{FOUNDATION_WITH_NRD != 0};
-            bool hardShadows{};
+            bool hardShadows{}, sunOnly{};
             bool operator==(Quality const&) const = default;
         };
         struct Preset { const char* name; Quality quality; bool bilinearUpsampling{}; };
@@ -91,7 +91,7 @@ namespace Editor
              .bilinearUpsampling = true},
             {.name = "Low",
              .quality = {.shadows = 100, .ssr = 0, .ssgi = 0, .lightBVHSampleRate = 0, .diffuseSamples = 0,
-                         .gtao = false, .fsr = false, .denoise = false, .hardShadows = true},
+                         .gtao = false, .fsr = false, .denoise = false, .hardShadows = true, .sunOnly = true},
              .bilinearUpsampling = true},
             {.name = "Balanced",
              .quality = {.shadows = 50, .ssr = 50, .ssgi = 0, .lightBVHSampleRate = 2, .diffuseSamples = 0,
@@ -120,9 +120,9 @@ namespace Editor
         const bool ssgi = cfg.viewFlags & EnableRasterRTScreenIndirect;
         Quality active{rt ? cfg.rasterShadowScalePercent : 0, ssr ? cfg.rasterGIScalePercent : 0,
                        ssgi ? cfg.rasterGIScalePercent : 0,
-                       rt ? cfg.rasterLocalLightPeriod : 0, ssgi ? cfg.rasterIndirectSamples : 0,
+                       rt ? cfg.EffectiveRasterLocalLightPeriod() : 0, ssgi ? cfg.rasterIndirectSamples : 0,
                        view.enableGTAO, view.enableFSR, FOUNDATION_WITH_NRD && (rt || ssr || ssgi) && cfg.rasterDenoise,
-                       rt && (cfg.viewFlags & ForceRasterHardShadows)};
+                       rt && (cfg.viewFlags & ForceRasterHardShadows), rt && (cfg.viewFlags & RasterSunOnlyShadows)};
         const auto scale = std::max({active.shadows, active.ssr, active.ssgi});
         const bool upsampling = scale > 0 && scale < 100;
         const Preset* current = nullptr;
@@ -146,7 +146,7 @@ namespace Editor
                     auto const& q = preset.quality;
                     view.lastLightingPreset = preset.name;
                     if (current && current->quality == q) continue;
-                    cfg.viewFlags &= ~(kRasterRTFeatures | ForceRasterHardShadows);
+                    cfg.viewFlags &= ~(kRasterRTFeatures | kRasterShadowModifiers);
                     cfg.probeExactVisibility = false;
                     cfg.rasterBilinearUpsampling = preset.bilinearUpsampling;
                     view.enableGTAO = q.gtao;
@@ -158,7 +158,8 @@ namespace Editor
                         cfg.viewFlags |= shadows;
                         if (q.hardShadows) cfg.viewFlags |= ForceRasterHardShadows;
                         cfg.rasterShadowScalePercent = q.shadows;
-                        cfg.rasterLocalLightPeriod = q.lightBVHSampleRate;
+                        if (q.sunOnly) cfg.viewFlags |= RasterSunOnlyShadows;
+                        else cfg.rasterLocalLightPeriod = q.lightBVHSampleRate;
                     }
                     if (q.ssr)
                     {
@@ -827,7 +828,8 @@ namespace Editor
                     ImGui::SetItemTooltip("Use each material's Face culling mode for G-buffer triangles. "
                                           "Turn off to show both sides of all triangles.");
                 }
-                if (sections.Show("Raster lighting", "force hard shadows reflections indirect lighting quality presets proposal light BVH NEE-AT "
+                if (sections.Show("Raster lighting", "force hard shadows shadow preset sun only first directional local light sampling "
+                                                     "reflections indirect lighting quality presets proposal light BVH NEE-AT "
                                                      "probes render scale resolution GI screen traces upsampling bilateral bilinear"))
                 {
                     if (bakedOnly)
@@ -847,26 +849,39 @@ namespace Editor
                     v.rebuild |= Flag("Ray-traced shadows", cfg.viewFlags, ViewFlagsBits::EnableRasterRTShadows);
                     const bool traceShadows = rawShadows || (cfg.viewFlags & ViewFlagsBits::EnableRasterRTShadows);
                     ImGui::BeginDisabled(!traceShadows);
+                    UI::Property("Shadow preset");
+                    int shadowPreset = (cfg.viewFlags & ViewFlagsBits::RasterSunOnlyShadows) ? 1 : 0;
+                    if (ImGui::Combo("##shadowPreset", &shadowPreset, "All lights\0Sun Only (first directional)\0"))
+                    {
+                        if (shadowPreset) cfg.viewFlags |= ViewFlagsBits::RasterSunOnlyShadows;
+                        else cfg.viewFlags &= ~ViewFlagsBits::RasterSunOnlyShadows;
+                        v.rebuild = true;
+                    }
+                    ImGui::SetItemTooltip("Sun Only uses the first visible directional light's Cast shadows setting. "
+                                          "Other lights use unshadowed center samples. Skips Light BVH and NEE-AT.");
                     v.rebuild |= Flag("Force hard shadows", cfg.viewFlags, ViewFlagsBits::ForceRasterHardShadows);
                     ImGui::SetItemTooltip("Trace toward light centers or the central direction of a distant light. "
                                           "Scene light sizes are unchanged.");
-                    ImGui::EndDisabled();
-                    UI::Property("Local light sampling");
-                    constexpr uint32_t periods[] = {2, 4, 1, 0};
-                    int mode = 0;
-                    for (int i = 0; i < IM_ARRAYSIZE(periods); ++i)
-                        if (cfg.rasterLocalLightPeriod == periods[i]) mode = i;
-                    if (ImGui::Combo("##localLightSampling", &mode,
-                                     "0.5 spp\0" "0.25 spp\0" "1 spp\0Tiled reference\0"))
+                    if (!shadowPreset)
                     {
-                        cfg.rasterLocalLightPeriod = periods[mode];
-                        v.rebuild = true;
+                        UI::Property("Local light sampling");
+                        constexpr uint32_t periods[] = {2, 4, 1, 0};
+                        int mode = 0;
+                        for (int i = 0; i < IM_ARRAYSIZE(periods); ++i)
+                            if (cfg.rasterLocalLightPeriod == periods[i]) mode = i;
+                        if (ImGui::Combo("##localLightSampling", &mode,
+                                         "0.5 spp\0" "0.25 spp\0" "1 spp\0Tiled reference\0"))
+                        {
+                            cfg.rasterLocalLightPeriod = periods[mode];
+                            v.rebuild = true;
+                        }
+                        ImGui::SetItemTooltip("Local samples per shadow texel per frame. Directional lights are evaluated separately.");
+                        ImGui::BeginDisabled(!cfg.rasterLocalLightPeriod);
+                        LightProposals(v, cfg.rasterLightSampler, cfg.rasterNEEAT);
+                        ImGui::EndDisabled();
                     }
-                    ImGui::SetItemTooltip("Local samples per shadow texel per frame. Directional lights are evaluated separately.");
-                    ImGui::BeginDisabled(!traceShadows || !cfg.rasterLocalLightPeriod);
-                    LightProposals(v, cfg.rasterLightSampler, cfg.rasterNEEAT);
-                    ImGui::EndDisabled();
                     v.reset |= FloatProperty("Shadow bias", ubo.rasterRTShadowBias, 0.f, .1f, "%.4f");
+                    ImGui::EndDisabled();
                     ImGui::EndDisabled();
                     v.rebuild |=
                         Flag("Screen-space reflections", cfg.viewFlags, ViewFlagsBits::EnableRasterRTScreenReflections);

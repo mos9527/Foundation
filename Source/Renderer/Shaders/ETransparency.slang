@@ -205,8 +205,12 @@ Layers fragMain(Vertex v)
             d += sky * base.rgb * (1-mr.y);
             continue;
         }
+#if OIT_RT
+        emitter = RasterLightForView(emitter, i, v.world, globalParams.dbgViewFlags);
+#else
         if (globalParams.dbgViewFlags & uint(ViewFlagsBits.ForceRasterHardShadows))
             emitter = PunctualLight(emitter,v.world);
+#endif
         // Stable sample per emitter, independent of submission order.
         LightLiSample sample = SampleAnalyticLight(emitter,ctx,frac(i*float2(.75487767f,.5698403f)));
         float3 wi = toLocal.rotate(sample.wi);

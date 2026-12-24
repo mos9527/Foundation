@@ -54,6 +54,8 @@ flowchart TD
 
 **光栅路径的 RT 开关含义不同。** [RT 直接光](Shaders/ECSRasterDirect.slang) 使用场景求交，可均匀抽取局部光源，也可按 Light BVH 抽样。[SSR 与 SSGI](Shaders/ECSRasterScreenTrace.slang) 在屏幕深度上求交，即使开关名带 RT，也不依赖 TLAS。[基础光照](Shaders/ECSLighting.slang) 先算局部环境，[Resolve](Shaders/ECSRasterScreenResolve.slang) 按命中置信度混合，[Compose](Shaders/ECSRasterScreenCompose.slang) 扣掉已被替换的环境份额。漏掉这一步会重复计光。可选 RELAX 在合成前处理光照信号。
 
+**Low 默认使用全分辨率的太阳硬阴影。** 也可单独选择 Raster lighting → Shadow preset → Sun Only (first directional)。只对场景顺序中的第一盏可见方向光追踪阴影；如果没有方向光，或该灯关闭了 Cast shadows，就不追踪阴影。其他灯按中心采样，保留对表面和雾的照明。此视口跳过 Light BVH 的 refit 和选灯，也不生成 NEE-AT 反馈。切回 All lights 会恢复原有的局部光采样设置。
+
 **直接光选灯可以分两步调试。** Spatial proposal 默认 Light BVH，Temporal proposal 默认 [NEE-AT](Shaders/NEE-AT.slang)。将 Temporal proposal 切换到 Uniform 可单独使用空间分布。启用 NEE-AT 时，每个 8×8 区域按 4×2 分层，[跨帧保存](NEE-AT.hpp) 8 组光源 ID 和可见贡献权重。用上一帧的相机矩阵重投影，合并同一光源的权重并归一化。历史有效且有效记录数达到阈值时，按 History share 混合空间分布与历史分布。估计贡献和 PT 命中时的 MIS 都用混合后的选灯概率。当前帧重新采样光源表面并检查遮挡。
 
 在 PT 的 Sampling 或光栅的 Raster lighting 中可以调节以下参数。光栅仅在启用 RT 阴影和局部光源采样时使用 NEE-AT。同一视口的三条渲染路径共用这些数值，光栅与 PT 分别保存是否开启引导。

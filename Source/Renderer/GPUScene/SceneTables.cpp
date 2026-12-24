@@ -100,8 +100,9 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
 {
     UpdateResult res{};
     CHECK_MSG(!tables.lights.empty(), "Scene must contain an environment light");
-    std::sort(tables.lights.begin(), tables.lights.end(), [&](GSLight const& a, GSLight const& b)
-              { return (a.flags & kGSLightTypeMask) < (b.flags & kGSLightTypeMask); });
+    // Sun Only uses the first submitted directional, immediately after the environment.
+    std::stable_sort(tables.lights.begin(), tables.lights.end(), [](GSLight const& a, GSLight const& b)
+                     { return GSLightTypeCPU(a) < GSLightTypeCPU(b); });
     GSLight& environment = tables.lights.front();
     CHECK_MSG(GSLightTypeCPU(environment) == kGSLightTypeEnvironment,
               "First light must be an environment light, got {}", GSLightTypeCPU(environment));

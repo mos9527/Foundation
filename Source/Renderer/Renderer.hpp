@@ -39,6 +39,7 @@ inline void UpdateRendererCameraUBO(RendererUBO& ubo, uint32_t frameNumber, floa
 
 inline constexpr auto kRasterRTFeatures = ViewFlagsBits::EnableRasterRTShadows |
     ViewFlagsBits::EnableRasterRTScreenReflections | ViewFlagsBits::EnableRasterRTScreenIndirect;
+inline constexpr auto kRasterShadowModifiers = ViewFlagsBits::ForceRasterHardShadows | ViewFlagsBits::RasterSunOnlyShadows;
 
 inline constexpr const char* kPTLightingSamplingNames[]{"Full resolution", "Checkerboard", "Checkerboard, half height",
                                                         "Quarter resolution"};
@@ -116,6 +117,12 @@ struct RendererConfig
     float textureAnisoLevel{16.0f};
     bool textureTrilinear{true};
     bool isRendering{false};
+
+    [[nodiscard]] uint32_t EffectiveRasterLocalLightPeriod() const
+    {
+        if (viewFlags & ViewFlagsBits::RasterSunOnlyShadows) return 0;
+        return rasterLocalLightPeriod > 2 ? 4 : rasterLocalLightPeriod;
+    }
 };
 
 inline RHIDeviceSampler::SamplerDesc MakeTextureSamplerDesc(RendererConfig const& cfg)

@@ -25,7 +25,7 @@ namespace Editor
         case Display::NEEATLight:
         case Display::NEEATShare:
             if (pipeline != Pipeline::Raster) return config.ptNEEAT;
-            return config.rasterNEEAT && config.rasterLocalLightPeriod &&
+            return config.rasterNEEAT && config.EffectiveRasterLocalLightPeriod() &&
                    (config.viewFlags & ViewFlagsBits::EnableRasterRTShadows) &&
                    (!graph || graph->GetDevice()->GetCapabilities().raytracingInline);
         case Display::Meshlet:
@@ -172,7 +172,7 @@ namespace Editor
         if (!lighting)
         {
             // The raw RT outputs should trace the same shadow rays as the rendered view.
-            cfg.viewFlags &= directView ? to_integer(ViewFlagsBits::ForceRasterHardShadows) : 0u;
+            cfg.viewFlags &= directView ? to_integer(kRasterShadowModifiers) : 0u;
             cfg.ptDenoise = cfg.rasterDenoise = false;
         }
         cfg.ptRenderPaused = &tracePaused;

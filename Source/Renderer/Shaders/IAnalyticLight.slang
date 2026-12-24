@@ -25,6 +25,18 @@ public GSLight PunctualLight(GSLight light, float3 p)
     return light;
 }
 
+public GSLight RasterLightForView(GSLight light, uint index, float3 p, uint viewFlags)
+{
+    // Reserve the finite-emitter sample for the sun; other lights contribute at their centers.
+    bool unshadowed = (viewFlags & uint(ViewFlagsBits.RasterSunOnlyShadows)) != 0 &&
+                      (index != 1u || GSLightType(light) != kGSLightTypeDirectional);
+    if (unshadowed)
+        light.flags &= ~uint(GSLightFlagsBits.UseShadow);
+    if (unshadowed || (viewFlags & uint(ViewFlagsBits.ForceRasterHardShadows)) != 0)
+        light = PunctualLight(light, p);
+    return light;
+}
+
 public LightLiSample SampleAnalyticLight(GSLight gl, LightSampleContext ctx, float2 u)
 {
     SampledSpectrum Lemit = SampledSpectrum(gl.color * gl.power);

@@ -330,7 +330,7 @@ namespace Editor
                 c.rasterLightSampler > LightSampler::Uniform || c.ptLightingSampling > PTLightingSampling::Quarter || c.rasterLocalLightPeriod == 3 ||
                 c.rasterLocalLightPeriod > 4)
                 throw std::runtime_error("invalid render sampling mode");
-            c.viewFlags &= kRasterRTFeatures | ViewFlagsBits::ForceRasterHardShadows;
+            c.viewFlags &= kRasterRTFeatures | kRasterShadowModifiers;
             c.cullFlags &= CullFlagsBits::Frustum | CullFlagsBits::Occlusion | CullFlagsBits::Backface;
             c.materialFlags &= MaterialFlagsBits::DbgWhiteBaseColor | MaterialFlagsBits::DbgDiffuseOnly;
             if (size_t(v.resolutionPreset) >= std::size(viewportResolutions)) v.resolutionPreset = 0;

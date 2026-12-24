@@ -6,7 +6,14 @@ static const uint kTileWidth = 8;
 bool UseLightTiles() { return globalParams.lights.count > 4; }
 #else
 static const uint kTileWidth = 16;
-bool UseLightTiles() { return true; }
+bool UseLightTiles()
+{
+#if RASTER_RT_SHADOWS
+    if (globalParams.dbgViewFlags & uint(ViewFlagsBits.RasterSunOnlyShadows))
+        return globalParams.lights.count > 4;
+#endif
+    return true;
+}
 #endif
 static const uint kTileThreadCount = kTileWidth * kTileWidth;
 static const uint kTileLightCapacity = 256;
@@ -205,8 +212,7 @@ DirectLighting EvaluateDirect(uint2 tid, float3 p, float3 normalWS, float3 v,
             continue;
 #if RASTER_RT_SHADOWS
         // Keep the original type for the point/spot energy cutoff below.
-        if (ForceHardShadows())
-            gl = PunctualLight(gl, p);
+        gl = RasterLightForView(gl, lightIndex, p, globalParams.dbgViewFlags);
 #endif
         float3 lightColor = gl.color * gl.power;
         if (!any(lightColor > 0.0f)) continue;

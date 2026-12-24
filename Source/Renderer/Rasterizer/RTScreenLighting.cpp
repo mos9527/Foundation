@@ -65,8 +65,7 @@ RasterDirectSamples BuildRasterDirect(RasterFeatureContext const& ctx, RendererR
     auto* textures = ctx.gpu->GetTexture2DPool();
     auto materialSampler = r->CreateSampler(MakeTextureSamplerDesc(*ctx.cfg));
     auto extent = RasterLightingExtent(ctx.extent, ctx.cfg->rasterShadowScalePercent);
-    auto period = ctx.cfg->rasterLocalLightPeriod;
-    if (period > 2) period = 4;
+    const auto period = ctx.cfg->EffectiveRasterLocalLightPeriod();
     RHITextureDesc desc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage |
                                 RHITextureUsageBits::TransferSource,
                         .extent = {extent.x, extent.y, 1}, .format = kRasterSignalFormat};

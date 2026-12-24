@@ -1132,6 +1132,69 @@ namespace ProbeExample
         }
     }
 
+    static void CheckRasterSunOnlyShadows(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
+    {
+        // All lights sit behind the blocker. Only the first (red) directional should go dark.
+        struct Case { uint32_t points{1}; bool suns{true}, cast{true}, hard{true}; };
+        constexpr Case cases[] = {{}, {.points = 40, .hard = false}, {.cast = false}, {.suns = false}};
+        for (auto [points, suns, cast, hard] : cases)
+        {
+            constexpr uint32_t shadow = to_integer(GSLightFlagsBits::UseShadow);
+            auto t = gpu.BeginScene(2, 1, 1 + points + (suns ? 2 : 0));
+            t.instances[0] = {.scale = {2, 2, 1}, .resourceIndex = box.index};
+            t.instances[1] = {.transform = {.5f, 0, 1}, .scale = {.18f, 2, .025f}, .resourceIndex = box.index};
+            t.materials[0] = {.baseColorFactor = float4(1), .metallicFactor = 0, .roughnessFactor = 1};
+            t.lights[0] = {.flags = kGSLightTypeEnvironment, .power = 0};
+            for (uint32_t i = 1; i <= points; ++i)
+                t.lights[i] = {.flags = kGSLightTypePoint | shadow, .color = {0, 0, 1}, .power = 2.f / points,
+                               .position = {1, 0, 1.5f}, .params = {.1f, 0, 0, 0}};
+            if (suns)
+            {
+                auto& sun = t.lights[points + 1];
+                sun = {.flags = kGSLightTypeDirectional | (cast ? shadow : 0u), .color = {1, 0, 0}, .power = 2,
+                       .direction = normalize(float3(-1, 0, -1)), .params = {.02f, 0, 0, 0}};
+                auto& fill = t.lights[points + 2];
+                fill = sun;
+                fill.flags |= shadow;
+                fill.color = {0, 1, 0};
+            }
+            gpu.EndScene(t);
+
+            RendererConfig cfg{.viewFlags = ViewFlagsBits::EnableRasterRTShadows | ViewFlagsBits::RasterSunOnlyShadows,
+                               .renderExtent = {65, 65}, .rasterDenoise = false, .rasterShadowScalePercent = 100};
+            if (hard) cfg.viewFlags |= ViewFlagsBits::ForceRasterHardShadows;
+            RendererUBO ubo{};
+            RendererOutputs out;
+            auto* r = ctx.renderer.get();
+            r->BeginSetup();
+            auto resources = CreateGPUSceneRendererResources(r, &gpu);
+            BuildRasterRenderGraph(r, &ubo, resources, cfg, out, {});
+            CHECK(!out.neeATFeedback.IsValid() && !out.neeATExtent.x && !out.neeATExtent.y);
+            auto diffuse = Examples_ReadbackColor(r, out.directDiffuse, cfg.renderExtent, 8);
+            auto specular = Examples_ReadbackColor(r, out.directSpecular, cfg.renderExtent, 8);
+            r->EndSetup();
+            for (auto handle : {resources.lightBVHNodeBuffer, resources.lightBVHLightIndexBuffer,
+                                resources.lightBVHBitmaskBuffer, resources.lightBVHNodeIndexBuffer})
+            {
+                auto const& resource = r->GetTrackedResources()[handle];
+                CHECK(!resource.hasComputeUsage && !resource.hasGraphicsUsage);
+            }
+            FExampleOrbitCamera camera{.radius = 2, .rot = quat(0, 0, 0, 1)};
+            gpu.UpdateUBO(ubo);
+            Examples_UpdateCameraUBO(ubo, r, camera, cfg);
+            Examples_NewFrame(r);
+            r->WaitForFrame();
+            constexpr int center = 4 * (32 * 65 + 32);
+            auto* rgb = r->DerefResource(diffuse).Get<RHIBuffer*>()->Map<uint16_t>() + center;
+            auto* spec = r->DerefResource(specular).Get<RHIBuffer*>()->Map<uint16_t>() + center;
+            CHECK(unpackHalf1x16(spec[3]) == (suns && cast ? 0.f : 1.f));
+            CHECK((unpackHalf1x16(rgb[0]) > .1f) == (suns && !cast));
+            CHECK((unpackHalf1x16(rgb[1]) > .1f) == suns && unpackHalf1x16(rgb[2]) > .1f);
+            if (suns) CHECK(unpackHalf1x16(rgb[4 * 16]) > .1f && unpackHalf1x16(spec[4 * 16 + 3]) == 1);
+            Examples_ResetRenderer(ctx);
+        }
+    }
+
     static void CheckSkySampling(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
     {
         auto countLit = [&](uint32_t suns, bool enclosed, bool castShadows)
@@ -2697,6 +2760,7 @@ namespace ProbeExample
         if (ctx.device->GetCapabilities().raytracingInline)
         {
             CheckRasterHardShadows(ctx, gpu, box);
+            CheckRasterSunOnlyShadows(ctx, gpu, box);
             CheckLightFeedback(ctx, gpu, box);
         }
         CheckPackedTAA(ctx, gpu, box);

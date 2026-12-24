@@ -115,7 +115,9 @@ namespace
         view.config.oitAdaptive = false;
         view.config.oitGridShading = true;
         view.config.oitSlices = 91;
-        view.config.viewFlags = ViewFlagsBits::EnableRasterRTShadows | ViewFlagsBits::ForceRasterHardShadows;
+        view.config.viewFlags = ViewFlagsBits::EnableRasterRTShadows | ViewFlagsBits::ForceRasterHardShadows |
+                                ViewFlagsBits::RasterSunOnlyShadows;
+        view.config.rasterLocalLightPeriod = 4;
         view.config.cullFlags = CullFlagsBits::Backface;
         view.gtao.radiusWorld = 3.5f;
         view.taa.sampleCount = 16;
@@ -166,6 +168,9 @@ namespace
             reopened.renderSettings.Apply(restored, textures);
             CHECK(restored.pipeline == pipeline && restored.pendingScale == 73 && restored.pendingGIScale == 71 &&
                   restored.pendingShadowScale == 25 && restored.pendingFogScale == 33);
+            CHECK(restored.config.viewFlags == view.config.viewFlags && !restored.config.EffectiveRasterLocalLightPeriod());
+            restored.config.viewFlags &= ~ViewFlagsBits::RasterSunOnlyShadows;
+            CHECK(restored.config.EffectiveRasterLocalLightPeriod() == 4);
             CHECK(restored.config.rasterLightSampler == LightSampler::Uniform && !restored.config.rasterNEEAT && !restored.config.ptNEEAT);
             CHECK(restored.ubo.neeATHistoryShare == .75f && restored.ubo.neeATMinSamples == 3 &&
                   restored.ubo.neeATWeightExponent == 1.f);
