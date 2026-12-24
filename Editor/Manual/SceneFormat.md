@@ -76,7 +76,13 @@ The object is optional in version 1. For example, this document starts in Realti
 }
 ```
 
-Choose `ppt`, `rtpt` or `raster` for `renderer`. The path tracers share `pathTracing` settings such as bounce count. The `ppt`, `rtpt` and `raster` groups retain their own options even while inactive. The other groups are `fog`, `textures` and `postprocess`. The orbit lens belongs to `postprocess.orbitLens`. Scene camera lenses stay on the camera records. Cooking omits the Editor's `render` object.
+Choose `ppt`, `rtpt` or `raster` for `renderer`. The path tracers share `pathTracing` settings such as bounce count. The `ppt`, `rtpt` and `raster` groups retain their own options even while inactive. The other groups are `fog`, `froxel`, `textures` and `postprocess`. The orbit lens belongs to `postprocess.orbitLens`. Scene camera lenses stay on the camera records. Cooking omits the Editor's `render` object.
+
+In **Render → Volumes**, `froxel.startDistance` (default `0`) and `range` are the near and far distances in metres along the view axis. Raising the start clips near fog and redistributes slices without moving the far boundary. Smaller `depthDistributionScale` values (default `32`) concentrate perspective slices near the start; orthographic views stay linear.
+
+`budgetMiB` (default `384`) limits each view's fog textures, including both history slots. Hover **Effective grid** to see the actual tile width, Z scale, number of 3D fields and memory before aliasing. `depthCull` skips lighting hidden behind opaque geometry without reducing the allocation.
+
+`depthCull`, `temporal` and `cubic` default to true. `historyWeight` caps the previous frame's contribution (default `0.9`). `historyMissSamples` sets lighting samples per cell on a miss (1–4, default 4); lower it to limit the cost of camera cuts.
 
 ## Components and Lua
 

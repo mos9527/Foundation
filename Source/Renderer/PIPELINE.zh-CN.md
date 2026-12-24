@@ -50,7 +50,9 @@ flowchart TD
 
 **Rasterizer 的三角形 G-buffer 需要 Mesh Shader。** 静态网格使用 DAG Meshlet。动态网格按连续的 96 个索引划分为最多 32 个三角形的隐式 Meshlet，直接读取当前顶点和索引流。动态几何没有可靠的变形包围盒，因此只在第一阶段提交一次，跳过静态 LOD、视锥与遮挡测试。两类网格共用 [EMSBasic](Shaders/EMSBasic.slang) 和间接绘制列表。曲线和前向透明仍走各自的顶点着色器。
 
-**光栅路径有两套 Hi-Z。** [导入器](../../Asset/Importer/Mesh.cpp) 构建并量化几何。[ECSCullMeshlets](Shaders/ECSCullMeshlets.slang) 按投影误差选择层级。开启遮挡剔除时，上一帧深度帮助筛出第一批可见几何，早期深度金字塔用于第二轮复测，最终深度金字塔留给下一帧。[线性深度金字塔](Shaders/ECSScreenHiZ.slang) 则来自当前帧，供 GTAO 和屏幕空间追踪使用。
+**光栅路径有两套 Hi-Z。** [导入器](../../Asset/Importer/Mesh.cpp) 构建并量化几何。[ECSCullMeshlets](Shaders/ECSCullMeshlets.slang) 按投影误差选择层级。开启遮挡剔除时，上一帧深度帮助筛出第一批可见几何，早期深度金字塔用于第二轮复测。[最终深度金字塔](../RenderUtils/Shaders/CSHiZ.slang) 保留最远深度，供本帧体积雾和下一帧几何剔除使用。它按原始像素归约，用填充对齐到二次幂。[线性深度金字塔](Shaders/ECSScreenHiZ.slang) 则保留最近深度，供 GTAO 和屏幕空间追踪使用。
+
+**Froxel 雾场按视口分配。** [深度剔除](Shaders/ECSFroxelDepth.slang) 为每列计算可见切片数，覆盖线性或三次重建需要的邻域。Realtime PT 和未开启几何遮挡剔除的 Raster 直接归约主表面深度。开启时域重投影后，Raster 和 Realtime PT 的环境光模式共用散射场作为历史，连同积分场需要三份 RGBA16F 体纹理。APV 只提供入射光。Realtime PT 的 gather 模式分开保存直接光与间接光历史，需要六份。关闭时域重投影后均只需两份全尺寸体纹理。
 
 **光栅路径的 RT 开关含义不同。** [RT 直接光](Shaders/ECSRasterDirect.slang) 使用场景求交，可均匀抽取局部光源，也可按 Light BVH 抽样。[SSR 与 SSGI](Shaders/ECSRasterScreenTrace.slang) 在屏幕深度上求交，即使开关名带 RT，也不依赖 TLAS。[基础光照](Shaders/ECSLighting.slang) 先算局部环境，[Resolve](Shaders/ECSRasterScreenResolve.slang) 按命中置信度混合，[Compose](Shaders/ECSRasterScreenCompose.slang) 扣掉已被替换的环境份额。漏掉这一步会重复计光。可选 RELAX 在合成前处理光照信号。
 

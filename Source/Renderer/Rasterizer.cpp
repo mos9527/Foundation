@@ -3,6 +3,7 @@
 #include <RenderUtils/CSMipGeneration.hpp>
 #include <RenderUtils/PSFullscreen.hpp>
 #include <algorithm>
+#include <bit>
 #include "FogVolume.hpp"
 #include "GPUScene.hpp"
 #include "Rasterizer/GTAO.hpp"
@@ -87,6 +88,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
     RHIExtent2D renderExtent = cfg.renderExtent;
     if (renderExtent.x == 0u || renderExtent.y == 0u)
         renderExtent = renderer->GetSwapchainExtent();
+    renderExtent = glm::max(renderExtent, RHIExtent2D(16u));
     globals->fbWidth = static_cast<float>(renderExtent.x);
     globals->fbHeight = static_cast<float>(renderExtent.y);
     globals->rasterMinLightTileIncidentEnergy = std::max(cfg.rasterMinLightTileIncidentEnergy, 0.0f);
@@ -195,7 +197,8 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
             view.rasterTransparency = forward ? uint32_t(cfg.transparency) : 0u;
             view.rasterFaceCulling = (cfg.cullFlags & CullFlagsBits::Backface) ? 1u : 0u;
             if (gpu.volumeBuffer != kInvalidHandle)
-                CullFogVolumes(view, *gpu.scene, cfg.froxel.enabled || forward ? cfg.froxel.range : 0.f);
+                CullFogVolumes(view, *gpu.scene, cfg.froxel.enabled || forward ? cfg.froxel.range : 0.f,
+                               cfg.froxel.startDistance);
             gpu.scene->PrepareViewMotionHistory(view, lastSample);
             cmd->UpdateBuffer(ubo, 0, AsBytes(AsSpan(view)));
             for (auto buffer : cullInitBuffers)
@@ -220,26 +223,17 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
         gbufferViewFlags |= ViewFlagsBits::ForceTextureLOD0;
     uint32_t gbufferFlags = gbufferViewFlags;
     /* Meshlet Drawing */
-    uint32_t w = std::max(renderExtent.x, 16u);
-    uint32_t h = std::max(renderExtent.y, 16u);
+    uint32_t w = renderExtent.x, h = renderExtent.y;
     auto Depth = renderer->CreateResource(
         "Depth",
-        RHITextureDesc{.usage = RHITextureUsageBits::DepthStencil | RHITextureUsageBits::SampledImage,
+        RHITextureDesc{.usage = RHITextureUsageBits::DepthStencil | RHITextureUsageBits::SampledImage |
+                           RHITextureUsageBits::TransferSource,
                        .extent = {w, h, 1},
                        .format = RHIResourceFormat::D32SignedFloat});
-    // Half-res as we start downsampling from mip 1
-    uint32_t HIZWidth = 1u << glm::log2(w / 2), HIZHeight = 1u << glm::log2(h / 2);
-    if (HIZWidth * 2 < w)
-        HIZWidth *= 2;
-    if (HIZHeight * 2 < h)
-        HIZHeight *= 2;
-    HIZWidth /= 2, HIZHeight /= 2;
-    const uint32_t HIZMips = std::min(glm::log2(std::max(HIZWidth, HIZHeight)) + 1u, 12u);
-    const uint32_t HIZMaxDimension = 1u << (HIZMips - 1);
-    while (HIZWidth > HIZMaxDimension)
-        HIZWidth >>= 1;
-    while (HIZHeight > HIZMaxDimension)
-        HIZHeight >>= 1;
+    // Beyond 4096 source pixels CSHiZ widens the first reduction to fit SPD's twelve levels.
+    const uint32_t HIZWidth = cullOcclusion ? std::min(std::bit_ceil(w) / 2, 2048u) : 1u;
+    const uint32_t HIZHeight = cullOcclusion ? std::min(std::bit_ceil(h) / 2, 2048u) : 1u;
+    const uint32_t HIZMips = std::bit_width(std::max(HIZWidth, HIZHeight));
     globals->hizWidth = HIZWidth, globals->hizHeight = HIZHeight, globals->hizLevels = HIZMips;
     RHIDeviceSampler::SamplerDesc HIZSamplerDesc{
         .addressMode = {.u = RHIDeviceSampler::SamplerDesc::AddressMode::ClampToEdge,
@@ -255,6 +249,13 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                        .extent = {HIZWidth, HIZHeight, 1},
                        .format = RHIResourceFormat::R32SignedFloat,
                        .mipLevels = HIZMips});
+    auto buildHiZ = [=](StringView label)
+    {
+        createCSMipGenerationSinglePass(renderer, label, RHIDeviceQueueType::Graphics, Depth, HIZ.Current(),
+                                        RHIResourceFormat::D32SignedFloat, RHIResourceFormat::R32SignedFloat,
+                                        RHITextureAspectFlagBits::Depth, RHITextureAspectFlagBits::Color,
+                                        HIZSampler, HIZMips, 1, HIZSamplerDesc.reduction, true);
+    };
     {
         renderer->CreatePass(
             "Indirect Meshlet Cull Generation", RHIDeviceQueueType::Graphics, 0u,
@@ -469,22 +470,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                     cmd->EndGraphics();
                 });
             if (early && cullOcclusion)
-            {
-                // TODO: Single pass currently present higher register pressure than expected (72 VGPRs?)
-                //       Figure out where I messed up.
-                if (true)
-                    createCSMipGenerationSinglePass(renderer, "Early HiZ Mip Gen", RHIDeviceQueueType::Graphics,
-                                                    Depth, HIZ.Current(), RHIResourceFormat::D32SignedFloat,
-                                                    RHIResourceFormat::R32SignedFloat, RHITextureAspectFlagBits::Depth,
-                                                    RHITextureAspectFlagBits::Color, HIZSampler, HIZMips, 1,
-                                                    HIZSamplerDesc.reduction);
-                else
-                    createCSMipGenerationPasses(renderer, "Early HiZ Mip Gen", RHIDeviceQueueType::Graphics,
-                                                Depth, HIZ.Current(),
-                                                RHIResourceFormat::D32SignedFloat, RHIResourceFormat::R32SignedFloat,
-                                                RHITextureAspectFlagBits::Depth, RHITextureAspectFlagBits::Color,
-                                                HIZSampler, HIZMips);
-            }
+                buildHiZ("Early HiZ Mip Gen");
         };
         auto AddInstancePostPass = [=]()
         {
@@ -626,11 +612,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                 });
         }
         if (cullOcclusion)
-            createCSMipGenerationSinglePass(renderer, "Final HiZ Mip Gen", RHIDeviceQueueType::Graphics,
-                                            Depth, HIZ.Current(), RHIResourceFormat::D32SignedFloat,
-                                            RHIResourceFormat::R32SignedFloat,
-                                            RHITextureAspectFlagBits::Depth, RHITextureAspectFlagBits::Color,
-                                            HIZSampler, HIZMips, 1, HIZSamplerDesc.reduction);
+            buildHiZ("Final HiZ Mip Gen");
         if (cfg.viewFlags & ViewFlagsBits::Overdraw)
         {
             renderer->CreatePass(
@@ -822,8 +804,9 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
             // Only the final lighting writer can apply extinction and in-scattering.
             const bool fuseFog = fog && !screenLighting && !cfg.froxel.display && (cfg.froxel.enabled || forward);
             Froxel::Field field{};
+            auto fogDepth = cullOcclusion ? Froxel::DepthPyramid{HIZ.Current(), HIZSampler, HIZMips} : Froxel::DepthPyramid{};
             if (fuseFog)
-                BuildFogVolumePass(renderer, gpu, cfg, false, out, &field, FogComposite::Lighting);
+                BuildFogVolumePass(renderer, globals, gpu, cfg, false, out, fogDepth, &field, FogComposite::Lighting);
             renderer->CreatePass(
                 "Lighting", RHIDeviceQueueType::Graphics, 0u,
                 [=](PassHandle self, Renderer* r)
@@ -939,7 +922,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                 out.diffuse = effectCtx.diffuse;
                 out.specular = effectCtx.specular;
                 if (fog && !fuseFog)
-                    BuildFogVolumePass(renderer, gpu, cfg, useRTShadows, out, forward ? &field : nullptr);
+                    BuildFogVolumePass(renderer, globals, gpu, cfg, useRTShadows, out, fogDepth, forward ? &field : nullptr);
                 if (forward)
                     BuildTransparency(renderer, globals, gpu, cfg, useRTShadows, field, LUTSampler, out);
                 effectCtx.diffuse = out.diffuse;

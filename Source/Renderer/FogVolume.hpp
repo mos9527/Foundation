@@ -7,15 +7,15 @@
  */
 
 #pragma once
-#include "Renderer.hpp"
+#include "Froxel/Grid.hpp"
 
-void CullFogVolumes(RendererUBO& view, GPUScene const& scene, float range);
+void CullFogVolumes(RendererUBO& view, GPUScene const& scene, float range, float startDistance = 0.f);
 void AllocateFogOutputs(Renderer* renderer, RendererOutputs& outputs);
 
 // Composite single scattering over linear surface AOVs. The original inputs may be retained
 // by the surface denoiser or reused while tracing is paused, so publish new output handles.
-namespace Froxel { struct Field; }
 enum class FogComposite { Standalone, Lighting };
-void BuildFogVolumePass(Renderer* renderer, RendererResources const& scene, RendererConfig const& config,
-                        bool traceShadows, RendererOutputs& outputs, Froxel::Field* surfaceFog = nullptr,
+void BuildFogVolumePass(Renderer* renderer, RendererUBO const* globals, RendererResources const& scene,
+                        RendererConfig const& config, bool traceShadows, RendererOutputs& outputs,
+                        Froxel::DepthPyramid hiz = {}, Froxel::Field* surfaceFog = nullptr,
                         FogComposite composite = FogComposite::Standalone);

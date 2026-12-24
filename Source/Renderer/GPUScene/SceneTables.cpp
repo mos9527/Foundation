@@ -268,9 +268,10 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
     res.lightsHash = FNV1a64(tables.lights);
     // Moving local lights should not restart RELAX and FSR across the entire image.
     // Keep the full lightsHash for uploads, TLAS and light BVH updates.
-    mLightHistoryHash = kFNV1a64OffsetBasis;
-    for (auto light : tables.lights)
+    mLightHistoryHash = mFroxelLightHistoryHash = kFNV1a64OffsetBasis;
+    for (size_t i = 0; i < tables.lights.size(); ++i)
     {
+        auto light = tables.lights[i];
         auto type = GSLightTypeCPU(light);
         if (type == kGSLightTypePoint || type == kGSLightTypeSpot ||
             type == kGSLightTypeDisk || type == kGSLightTypeRect)
@@ -279,6 +280,13 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
             light.position = light.direction = light.dpdu = light.dpdv = float3(0);
         }
         mLightHistoryHash = FNV1a64CombineBytes(mLightHistoryHash, &light, sizeof(light));
+        if (!tables.volumes.empty())
+        {
+            // Froxel history weights the primary sun's angular motion per view.
+            if (i == 1 && type == kGSLightTypeDirectional)
+                light.position = light.direction = float3(0);
+            mFroxelLightHistoryHash = FNV1a64CombineBytes(mFroxelLightHistoryHash, &light, sizeof(light));
+        }
     }
     res.instances = UploadTable(mInstanceBuffer, tables.instances, res.instancesHash,
                                 owner.mLastUpdateResult.instances, owner.mLastUpdateResult.instancesHash);
@@ -419,9 +427,10 @@ void GPUScene::InvalidateGeometryHistory(GeometryHandle handle)
     g->historyDiscontinuous = true;
 }
 
-uint64_t GPUScene::GetReprojectionHistoryKey() const
+uint64_t GPUScene::GetReprojectionHistoryKey(HistoryDomain domain) const
 {
-    return FNV1a64(mImpl->mInstanceHistoryHash, mLastUpdateResult.materialsHash, mImpl->mLightHistoryHash,
+    auto lights = domain == HistoryDomain::Froxel ? mImpl->mFroxelLightHistoryHash : mImpl->mLightHistoryHash;
+    return FNV1a64(mImpl->mInstanceHistoryHash, mLastUpdateResult.materialsHash, lights,
                    mLastUpdateResult.volumesHash, mLastUpdateResult.probeHash, mLastUpdateResult.reflectionHash,
                    mImpl->mDynamicHistoryRevision);
 }

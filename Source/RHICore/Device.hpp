@@ -209,6 +209,7 @@ namespace Foundation::RHI
         // https://asawicki.info/news_1740_vulkan_memory_types_on_pc_and_how_to_use_them
         size_t deviceLocalHostVisibleHeapSize;
         size_t maxStorageBufferRange;
+        uint32_t maxImageDimension3D;
     };
     struct RHIAllocationGroup
     {

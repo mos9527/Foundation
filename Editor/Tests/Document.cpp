@@ -55,14 +55,26 @@ namespace
         };
         CHECK(read(R"({"format":"Foundation Scene","version":1,"settings":{"sdrViewLUT":1}})"));
         CHECK(scene.renderSettings.Empty() && scene.sdrViewLUT == 1);
+        CameraSettings view;
+        GPUScene::TextureStreamingSettings streaming;
+        CHECK(read(R"({"format":"Foundation Scene","version":1,"render":{"froxel":{
+            "range":12,"startDistance":42,"historyWeight":1.5,"historyMissSamples":0,
+            "depthDistributionScale":0,"budgetMiB":1,"slices":0}}})"));
+        scene.renderSettings.Apply(view, streaming);
+        CHECK(view.config.froxel.startDistance == FroxelSettings::MaxStart(12) &&
+              view.config.froxel.historyWeight == .98f && view.config.froxel.historyMissSamples == 1);
+        CHECK(view.config.froxel.depthDistributionScale == 1 && view.config.froxel.budgetMiB == 16 &&
+              view.config.froxel.slices == 1);
         CHECK(read(R"({"format":"Foundation Scene","version":1,"settings":{"sdrViewLUT":1},
             "render":{"renderer":"rtpt","resolutionPreset":99,"raster":{"taa":{"sampleCount":0}},
                       "postprocess":{"hdrViewLUT":-1,"bloom":{"enableBloom":true}}}})"));
-        CameraSettings view;
-        GPUScene::TextureStreamingSettings streaming;
         scene.renderSettings.Apply(view, streaming);
         CHECK(view.pipeline == Pipeline::Realtime && view.resolutionPreset == 0 && view.taa.sampleCount == 2);
         CHECK(view.config.froxel.enabled && view.config.transparency == RasterTransparency::Stochastic);
+        CHECK(view.config.froxel.temporal && view.config.froxel.cubic && view.config.froxel.startDistance == 0 &&
+              view.config.froxel.historyWeight == .9f && view.config.froxel.historyMissSamples == 4);
+        CHECK(view.config.froxel.depthCull && view.config.froxel.depthDistributionScale == 32 &&
+              view.config.froxel.budgetMiB == 384);
         CHECK(view.enableBloom && view.sdrViewLUT == 1 && view.hdrViewLUT == kDefaultViewLUTHdr);
         CHECK(!read(R"({"format":"Foundation Scene","version":1,"render":{"renderer":"bad"}})"));
         CHECK(!read(R"({"format":"Foundation Scene","version":1,"render":{"rtpt":{"ptLightingSampling":10}}})"));
@@ -110,7 +122,14 @@ namespace
         view.config.froxel.enabled = false;
         view.config.froxel.probeLighting = false;
         view.config.froxel.lighting = 2;
-        view.config.froxel.slices = 79;
+        view.config.froxel.slices = 320;
+        view.config.froxel.budgetMiB = 160;
+        view.config.froxel.depthDistributionScale = 43.5f;
+        view.config.froxel.depthCull = false;
+        view.config.froxel.startDistance = 7.5f;
+        view.config.froxel.temporal = view.config.froxel.cubic = false;
+        view.config.froxel.historyWeight = .82f;
+        view.config.froxel.historyMissSamples = 2;
         view.config.transparency = RasterTransparency::AVBOIT;
         view.config.oitAdaptive = false;
         view.config.oitGridShading = true;
@@ -180,7 +199,12 @@ namespace
             CHECK(restored.ubo.ptSamplesPerPixel == 7 && !restored.config.ptSharc && restored.taa.sampleCount == 16);
             CHECK(!restored.config.froxel.enabled && restored.config.froxel.lighting == 2 &&
                   !restored.config.froxel.probeLighting &&
-                  restored.config.froxel.slices == 79 && restored.config.transparency == RasterTransparency::AVBOIT &&
+                  !restored.config.froxel.temporal && !restored.config.froxel.cubic &&
+                  restored.config.froxel.startDistance == 7.5f && restored.config.froxel.historyWeight == .82f &&
+                  restored.config.froxel.historyMissSamples == 2 &&
+                  restored.config.froxel.slices == 320 && !restored.config.froxel.depthCull &&
+                  restored.config.froxel.budgetMiB == 160 && restored.config.froxel.depthDistributionScale == 43.5f &&
+                  restored.config.transparency == RasterTransparency::AVBOIT &&
                   !restored.config.oitAdaptive && restored.config.oitGridShading && restored.config.oitSlices == 91);
             CHECK(restored.meter.autoExposure && restored.enableBloom && restored.bloom.intensity == .42f &&
                   restored.grading.channelMixer == view.grading.channelMixer && restored.lens == view.lens);

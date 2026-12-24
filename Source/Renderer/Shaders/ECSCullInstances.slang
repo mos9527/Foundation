@@ -105,6 +105,7 @@ bool isOccluded(GSMesh mesh, GSInstance inst, float4x4 viewProj)
     if (!projectAABB(mesh, inst, viewProj, aabb, nearestDepth))
         return false;
     float hizDepth = SampleHiZConservative(hiz, hizSampler, aabb,
+                                           uint2(globalParams.fbWidth, globalParams.fbHeight),
                                            uint2(globalParams.hizWidth, globalParams.hizHeight),
                                            globalParams.hizLevels);
     return nearestDepth < hizDepth;

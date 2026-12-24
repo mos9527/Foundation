@@ -10,6 +10,8 @@
 // --samples is the capture target. Preview: --fog-scale=25 (1-100 percent), --view-steps, --shadow-steps.
 // --self-shadowing attenuates direct light inside each volume in all three modes.
 // --froxel [--tile=16 --slices=64 --range=48 --grid-view=0 --slice=0 --slab], --test-froxel, --test-cornell.
+// --fog-start=0 --no-fog-temporal --fog-miss-samples=4 --linear-fog --test-froxel-history.
+// --fog-budget=384 (MiB) --depth-scale=32 --no-fog-cull --no-occlusion --test-froxel-depth.
 // Raster supports --no-ray-shadows and --oit-grid-shading with AVBOIT.
 // Progressive: --spp (per frame), --bounces, --fog-shadow-samples.
 // --emission scales a warm glow. --no-lights turns off the sun and environment. --albedo scales scattering (0..1).
@@ -235,7 +237,7 @@ namespace
     }
 
     void SubmitScene(GPUScene& gpu, GeometryHandle floor, GeometryHandle box, bool blocker, bool sceneLights,
-                     Span<const GSVolume> volumes, uint32_t lamps)
+                     Span<const GSVolume> volumes, uint32_t lamps, float sunOffset = 0, float slit = 0)
     {
         auto tables =
             gpu.BeginScene(blocker ? 2u : 1u, 2u, sceneLights ? 2u + lamps : 1u, false, uint32_t(volumes.size()));
@@ -246,6 +248,10 @@ namespace
                                              .scale = {0.35f, 2.7f, 1.2f},
                                              .materialIndex = 1,
                                              .resourceIndex = box.index};
+        if (slit > 0)
+            for (int i = 0; i < 2; ++i)
+                tables.instances[i] = GSInstance{.transform = {(i ? 1.f : -1.f) * (20.f + slit), 1.85f, 4.f},
+                                                 .scale = {40.f, 20.f, .01f}, .resourceIndex = box.index};
         tables.materials[0] = GSMaterial{.baseColorFactor = {0.37f, 0.39f, 0.43f, 1}, .roughnessFactor = 0.9f};
         tables.materials[1] = GSMaterial{.baseColorFactor = {0.18f, 0.22f, 0.29f, 1}, .roughnessFactor = 0.7f};
         tables.lights[0] = GSLight{
@@ -254,7 +260,7 @@ namespace
             tables.lights[1] = GSLight{.flags = kGSLightTypeDirectional | to_integer(GSLightFlagsBits::UseShadow),
                                        .color = {1.0f, 0.84f, 0.65f},
                                        .power = 4.0f,
-                                       .direction = normalize(float3(1.0f, -0.65f, 0.3f)),
+                                       .direction = normalize(float3(1.0f, -0.65f, 0.3f + sunOffset)),
                                        .params = {0.045f, 0, 0, 0}};
         for (uint32_t i = 0; sceneLights && i < lamps; ++i)
         {
@@ -276,15 +282,8 @@ namespace
         return true;
     }
 
-    uint32_t ViewCount(FroxelSettings const& grid, ExampleRenderer mode)
-    {
-        if (grid.slab)
-            return 10;
-        return IsRealtimePT(mode) && grid.lighting ? uint32_t(std::size(kFroxelViews)) : 12u;
-    }
-
     void PreviewControls(ExampleInputState& input, bool hud, ExampleRenderer mode, RendererConfig& cfg,
-                         RendererUBO& ubo, VolumeExample::Cornell const& room)
+                         RendererUBO& ubo, VolumeExample::Cornell const& room, RHIDevice const& device)
     {
         auto& grid = cfg.froxel;
         if ((hud && Examples_Button(input, grid.enabled ? "[M] Froxel fog" : "[M] Ray march")) ||
@@ -325,12 +324,14 @@ namespace
                 grid.probeLighting = !grid.probeLighting;
                 input.wantResizeOrRebuild = true;
             }
-            if (grid.display >= ViewCount(grid, mode))
+            if (!FroxelViewAvailable(grid, IsRealtimePT(mode), grid.display))
                 grid.display = 0;
             if ((hud && Examples_Button(input, Format("[V] View   {}", kFroxelViews[grid.display]))) ||
                 input.KeyPressed(SDLK_V))
             {
-                grid.display = (grid.display + 1) % ViewCount(grid, mode);
+                do
+                    grid.display = (grid.display + 1) % std::size(kFroxelViews);
+                while (!FroxelViewAvailable(grid, IsRealtimePT(mode), grid.display));
                 cfg.oitView = 0;
                 input.wantResizeOrRebuild = true;
             }
@@ -346,17 +347,39 @@ namespace
                     Examples_Text(input, "[I] Indirect / composite");
                 input.wantResizeOrRebuild |= QualitySlider(input, "Tile px", grid.tileSize, 4, 128);
                 auto previousSlices = grid.slices;
-                if (QualitySlider(input, "Slices", grid.slices, 1, 256))
+                if (QualitySlider(input, "Slices", grid.slices, 1, std::min(1024u, device.GetCapabilities().maxImageDimension3D)))
                 {
                     grid.slice = std::min(grid.slice * grid.slices / previousSlices, grid.slices - 1);
                     input.wantResizeOrRebuild = true;
                 }
                 input.wantResizeOrRebuild |=
                     Examples_Slider(input, "Range", grid.range, .01f, std::max(64.f, grid.range), .25f, "m", true, 2);
+                input.wantResizeOrRebuild |= Examples_Slider(input, "Z scale", grid.depthDistributionScale,
+                                                            1, std::max(128.f, grid.depthDistributionScale), 1, "", true, 1);
+                if (!grid.slab && Examples_Button(input, grid.depthCull ? "Fog depth cull on" : "Fog depth cull off"))
+                {
+                    grid.depthCull = !grid.depthCull;
+                    input.wantResizeOrRebuild = true;
+                }
+                grid.startDistance = std::min(grid.startDistance, FroxelSettings::MaxStart(grid.range));
+                if (grid.range > .01f)
+                    input.wantResizeOrRebuild |= Examples_Slider(input, "Fog start", grid.startDistance, 0,
+                        FroxelSettings::MaxStart(grid.range), .05f, "m", true, 2);
+                if (!grid.slab && Examples_Button(input, grid.temporal ? "Fog history on" : "Fog history off"))
+                {
+                    grid.temporal = !grid.temporal;
+                    input.wantResizeOrRebuild = true;
+                }
+                if (Examples_Button(input, grid.cubic ? "Cubic resolve" : "Linear resolve"))
+                {
+                    grid.cubic = !grid.cubic;
+                    input.wantResizeOrRebuild = true;
+                }
                 if (cfg.renderExtent.x && cfg.renderExtent.y)
                 {
-                    auto shape = Froxel::MakeGrid(cfg.renderExtent, grid.tileSize, grid.slices, grid.range);
-                    Examples_Text(input, Format("Grid    {} x {} x {}", shape.width, shape.height, shape.slices));
+                    auto [shape, tile, bytes] = Froxel::FogLayout(device, cfg.renderExtent, grid, IsRealtimePT(mode));
+                    Examples_Text(input, Format("{}x{}x{}   {}px   {:.1f} MiB", shape.width, shape.height, shape.slices,
+                                                tile, double(bytes) / (1u << 20)));
                 }
                 if (grid.display && grid.slices > 1)
                     input.wantResizeOrRebuild |= QualitySlider(input, "Slice", grid.slice, 0, grid.slices - 1);
@@ -373,15 +396,20 @@ namespace
 
     struct GridReadback
     {
-        ResourceHandle cells{}, integral{};
+        ResourceHandle cells{}, integral{}, depth{};
         FroxelGrid grid{};
+        uint32_t historyFields{};
 
-        void Read(Renderer* r, RendererOutputs const& out)
+        void Read(Renderer* r, RendererOutputs const& out, FroxelSettings const& settings, bool readDepth)
         {
             grid = out.fogGrid;
+            bool realtime = out.kind == RendererKind::Realtime;
+            historyFields = settings.FieldCount(realtime) - 2;
+            auto layout = Froxel::FogLayout(*r->GetDevice(), out.extent, settings, realtime);
+            Println("Froxel tile {}px, Z scale {:.2f}, {} fields, {:.2f} MiB before aliasing", layout.tileSize,
+                    grid.depthScale, settings.FieldCount(realtime), double(layout.bytes) / (1u << 20));
             CHECK(grid.width && grid.height && grid.slices);
-            const RHIExtent3D extent{grid.width, grid.height, grid.slices};
-            auto copy = [=](ResourceHandle image)
+            auto copy = [=](ResourceHandle image, RHIExtent3D extent, RHITextureAspectFlagBits aspect)
             {
                 auto buffer =
                     r->CreateResource("Grid readback",
@@ -389,13 +417,14 @@ namespace
                                                                  .hostAccess = RHIResourceHostAccess::ReadWrite,
                                                                  .coherent = true},
                                                     .usage = RHIBufferUsageBits::TransferDestination,
-                                                    .size = size_t(extent.x) * extent.y * extent.z * 8});
+                                                    .size = size_t(extent.x) * extent.y * extent.z *
+                                                        (aspect == RHITextureAspectFlagBits::Depth ? 4 : 8)});
                 r->CreatePass(
                     "Read grid", RHIDeviceQueueType::Graphics, 0,
                     [=](PassHandle p, Renderer* g)
                     {
                         g->MakePassUncullable(p);
-                        g->BindTextureCopySrc(p, image, RHITextureSubresourceRange::Create());
+                        g->BindTextureCopySrc(p, image, RHITextureSubresourceRange::Create(aspect));
                         g->BindBufferCopyDst(p, buffer);
                     },
                     [=](PassHandle, Renderer* g, RHICommandList* cmd)
@@ -403,16 +432,59 @@ namespace
                         cmd->CopyImageToBuffer(
                             g->DerefResource(image).Get<RHITexture*>(), RHITextureLayout::TransferSrc,
                             g->DerefResource(buffer).Get<RHIBuffer*>(),
-                            {{{.srcLayer = {.aspect = RHITextureAspectFlagBits::Color, .layerCount = 1},
-                               .extent = extent}}});
+                            {{{.srcLayer = {.aspect = aspect, .layerCount = 1}, .extent = extent}}});
                     });
                 return buffer;
             };
-            cells = copy(out.fogCells);
-            integral = copy(out.fogIntegral);
+            const RHIExtent3D extent{grid.width, grid.height, grid.slices};
+            cells = copy(out.fogCells, extent, RHITextureAspectFlagBits::Color);
+            integral = copy(out.fogIntegral, extent, RHITextureAspectFlagBits::Color);
+            if (readDepth)
+                depth = copy(out.depth, {out.extent.x, out.extent.y, 1}, RHITextureAspectFlagBits::Depth);
         }
 
-        Array<glm::dvec3, 2> Check(Renderer* r, bool history, uint32_t display) const
+        void CheckDepth(Renderer* r, RendererUBO const& view, bool ortho) const
+        {
+            auto* z = r->DerefResource(depth).Get<RHIBuffer*>()->Map<float>();
+            auto* source = r->DerefResource(cells).Get<RHIBuffer*>()->Map<uint16_t>();
+            uint32_t plane = grid.width * grid.height;
+            Vector<uint32_t> required(plane, 0u, GLOBAL_ALLOC);
+            uint32_t sky = 0, skipped = 0;
+            auto const& p = view.proj;
+            for (uint32_t y = 0; y < view.fbHeight; ++y)
+                for (uint32_t x = 0; x < view.fbWidth; ++x)
+                {
+                    double deviceZ = z[y * uint32_t(view.fbWidth) + x];
+                    sky += deviceZ == 0;
+                    double d = deviceZ == 0 ? grid.range + view.zNear :
+                        (p[3][2] - deviceZ * p[3][3]) / (p[2][2] - deviceZ * p[2][3]);
+                    double offset = std::max(0., d - grid.startDistance - (ortho ? view.zNear : 0));
+                    double layer = ortho ? grid.slices * offset / (grid.range - grid.startDistance) :
+                        grid.depthScale * std::log2(1 + offset * grid.depthFactor);
+                    auto count = uint32_t(std::ceil(std::min(layer, double(grid.slices))));
+                    double u = ((x + .5) / view.fbWidth - .5 * view.rasterJitterNDC.x) * grid.width - .5;
+                    double v = ((y + .5) / view.fbHeight + .5 * view.rasterJitterNDC.y) * grid.height - .5;
+                    int radius = grid.cubic ? 2 : 1;
+                    for (int j = int(std::floor(v)) + 1 - radius; j <= int(std::floor(v)) + radius; ++j)
+                        for (int i = int(std::floor(u)) + 1 - radius; i <= int(std::floor(u)) + radius; ++i)
+                        {
+                            if (std::abs(i - u) >= radius || std::abs(j - v) >= radius) continue;
+                            auto& n = required[std::clamp(j, 0, int(grid.height) - 1) * grid.width +
+                                               std::clamp(i, 0, int(grid.width) - 1)];
+                            n = std::max(n, count);
+                        }
+                }
+            for (uint32_t i = 0; i < plane * grid.slices; ++i)
+                if (source[4 * i + 3] == 0)
+                {
+                    ++skipped;
+                    CHECK_MSG(i / plane >= required[i % plane], "Visible fog culled: column {} slice {}", i % plane, i / plane);
+                }
+            CHECK(sky && sky < view.fbWidth * view.fbHeight && skipped > 0);
+            Println("Froxel depth: {} sky pixels, {} culled cells, all visible taps retained.", sky, skipped);
+        }
+
+        Array<glm::dvec3, 2> Check(Renderer* r, uint32_t display) const
         {
             auto* source = r->DerefResource(cells).Get<RHIBuffer*>()->Map<uint16_t>();
             auto* prefix = r->DerefResource(integral).Get<RHIBuffer*>()->Map<uint16_t>();
@@ -445,8 +517,8 @@ namespace
                     grid.slices, active, count, count * 16u, invalid);
             auto sum = halves[0] + halves[1];
             Println("Froxel metrics source sum RGB {:.5f} {:.5f} {:.5f}", sum.x, sum.y, sum.z);
-            if (history)
-                Println("Froxel metrics history bytes per pair {}", count * 16u);
+            if (historyFields)
+                Println("Froxel metrics additional history bytes {}", count * 8u * historyFields);
             if (display == 12)
                 Println("Froxel metrics gather fallback {}, SHaRC {}, sky {}", fallback, cached, sky);
             CHECK(invalid == 0);
@@ -459,13 +531,15 @@ namespace
         // Put the first volume into a known unit box in view space, then move
         // it relative to the camera without changing the committed scene.
         auto box = glm::inverse(scene.GetVolume(0).TextureToWorld());
-        auto visible = [&](float3 origin, float range)
+        auto visible = [&](float3 origin, float range, float start = 0)
         {
             view.view = glm::translate(glm::mat4(1), origin) * box;
-            CullFogVolumes(view, scene, range);
+            CullFogVolumes(view, scene, range, start);
             return (view.fogViewMask[0] & 1u) != 0;
         };
         CHECK(visible({-.5f, -.5f, -2}, 12));
+        CHECK(!visible({-.5f, -.5f, -2}, 12, 3));
+        CHECK(visible({-.5f, -.5f, -2}, 12, 1.5f));
         CHECK(!visible({100, 0, -2}, 12));
         CHECK(!visible({0, 0, 2}, 12));
         CHECK(!visible({0, 0, -15}, 12));
@@ -473,13 +547,15 @@ namespace
         CHECK(visible({-.5f, -.5f, -.5f}, 12));
     }
 
-    // Independent Beer-Lambert edge integrals, trilinearly sampled in grid space.
+    // Independent Beer-Lambert integrals with explicit 2x2 or 4x4 XY weights.
     void CheckSlabs(const uint16_t* rgba, RHIExtent2D size, FroxelGrid grid, RendererUBO const& camera, bool ortho)
     {
+        double start = grid.startDistance, range = grid.range;
+        double denom = std::exp2(double(grid.slices) / grid.depthScale) - 1;
         auto edge = [&](int i)
         {
-            double t = double(i) / grid.slices;
-            return ortho ? grid.range * t : std::expm1(t * std::log1p(double(grid.range)));
+            double t = ortho ? double(i) / grid.slices : (std::exp2(i / double(grid.depthScale)) - 1) / denom;
+            return std::lerp(start, range, t);
         };
         auto lengthThrough = [&](double z)
         {
@@ -491,6 +567,12 @@ namespace
             auto x = (2 * u - 1) / camera.proj[0][0], y = (2 * v - 1) / camera.proj[1][1];
             return ortho ? 1. : std::sqrt(1 + x * x + y * y);
         };
+        auto weight = [&](double d)
+        {
+            d = std::abs(d);
+            if (!grid.cubic) return 1 - d;
+            return d < 1 ? 2. / 3 - d*d + .5*d*d*d : (2-d)*(2-d)*(2-d) / 6;
+        };
         double worst = 0;
         for (uint32_t y = 0; y < size.y; ++y)
             for (uint32_t x = 0; x < size.x; ++x)
@@ -501,17 +583,18 @@ namespace
                 int i = std::min(int(q), int(grid.slices) - 1);
                 double prior = lengthThrough(edge(i)), next = lengthThrough(edge(i + 1));
                 double z = std::lerp(edge(i), edge(i + 1), q - i);
-                double t = ortho ? q - i : grid.slices * std::log1p(z) / std::log1p(double(grid.range)) - i;
-                double a = std::clamp(u * grid.width - .5, 0., double(grid.width - 1));
-                double b = std::clamp(v * grid.height - .5, 0., double(grid.height - 1));
+                double t = ortho ? q - i : grid.depthScale * std::log2(1 + (z - start) / (range - start) * denom) - i;
+                double a = u * grid.width - .5, b = v * grid.height - .5;
                 double tr = 0;
-                for (int dy = 0; dy < 2; ++dy)
-                    for (int dx = 0; dx < 2; ++dx)
+                int extra = grid.cubic ? 1 : 0;
+                for (int dy = -extra; dy < 2 + extra; ++dy)
+                    for (int dx = -extra; dx < 2 + extra; ++dx)
                     {
                         double xx = std::floor(a) + dx, yy = std::floor(b) + dy;
-                        double k = -.25 * scale((xx + .5) / grid.width, (yy + .5) / grid.height);
-                        tr += (1 - std::abs(xx - a)) * (1 - std::abs(yy - b)) *
-                            std::lerp(std::exp(k * prior), std::exp(k * next), t);
+                        double sx = std::clamp(xx, 0., double(grid.width - 1));
+                        double sy = std::clamp(yy, 0., double(grid.height - 1));
+                        double k = -.25 * scale((sx + .5) / grid.width, (sy + .5) / grid.height);
+                        tr += weight(xx - a) * weight(yy - b) * std::lerp(std::exp(k * prior), std::exp(k * next), t);
                     }
                 double ref[] = {.25 * (1 - tr), .5 * (1 - tr), 1 - tr, tr};
                 for (int c = 0; c < 4; ++c)
@@ -532,8 +615,10 @@ int main(int argc, char** argv)
     argh::parser args(argc, argv, argh::parser::PREFER_PARAM_FOR_UNREG_OPTION);
     auto capture = args.params().find("capture");
     bool test = args["test-froxel"];
+    const bool testHistory = args["test-froxel-history"];
+    const bool testDepth = args["test-froxel-depth"];
     const bool testCornell = args["test-cornell"];
-    bool offscreen = test || testCornell || capture != args.params().end();
+    bool offscreen = test || testHistory || testDepth || testCornell || capture != args.params().end();
     BakedClip clip;
     std::filesystem::path ddsSource;
     if (auto file = args.params().find("density-dds"); file != args.params().end())
@@ -541,7 +626,7 @@ int main(int argc, char** argv)
     auto nvdb = args.params().find("nvdb");
     bool importedGrid = nvdb != args.params().end();
     float3 importedSize{1};
-    const bool uniform = args["uniform"];
+    const bool uniform = args["uniform"] || testHistory || testDepth;
     String sceneName, preset, transparency;
     args("scene", (test || importedGrid || !ddsSource.empty() || uniform || args["slab"]) ? "plumes" : "cornell") >>
         sceneName;
@@ -696,6 +781,7 @@ int main(int argc, char** argv)
     ubo.fogViewSteps = quality("view-steps", ubo.fogViewSteps, 1, 256);
     ubo.fogShadowSteps = quality("shadow-steps", ubo.fogShadowSteps, 1, 64);
     RendererConfig cfg{};
+    if (args["no-occlusion"]) cfg.cullFlags &= ~CullFlagsBits::Occlusion;
     room.panes = transparency != "none";
     if (transparency == "forward")
         cfg.transparency = RasterTransparency::ForwardReference;
@@ -712,30 +798,68 @@ int main(int argc, char** argv)
     auto& grid = cfg.froxel;
     grid.probeLighting = !args["no-fog-apv"];
     grid.lighting = quality("fog-lighting", 0, 0, 3);
-    bool metrics = test || testCornell || (offscreen && args["metrics"]);
+    grid.depthCull = !args["no-fog-cull"] && !testHistory;
+    grid.budgetMiB = quality("fog-budget", grid.budgetMiB, 16, 2048);
+    CHECK(args("depth-scale", 32.f) >> grid.depthDistributionScale);
+    CHECK(grid.depthDistributionScale >= 1 && grid.depthDistributionScale <= 1024);
+    grid.cubic = !args["linear-fog"];
+    grid.temporal = !args["no-fog-temporal"];
+    grid.historyMissSamples = quality("fog-miss-samples", 4, 1, 4);
+    CHECK(args("fog-history-weight", .9f) >> grid.historyWeight);
+    CHECK(grid.historyWeight >= 0 && grid.historyWeight <= .98f);
+    bool metrics = test || testHistory || testDepth || testCornell || (offscreen && args["metrics"]);
     GridReadback fields;
     bool fusedFog = false;
     grid.enabled =
         args["froxel"] || args["slab"] || grid.lighting != 0 || metrics || args.params().contains("grid-view");
     cfg.ptSharc = !args["no-sharc"];
     cfg.ptDenoise = !args["no-denoise"];
-    grid.tileSize = quality("tile", cornell ? 6 : 16, 4, 128);
-    grid.slices = quality("slices", cornell ? 144 : 64, 1, 256);
+    grid.tileSize = quality("tile", cornell ? 6 : testDepth ? 8 : 16, 4, 128);
+    grid.slices = quality("slices", cornell ? 144 : 64, 1, ctx.device->GetCapabilities().maxImageDimension3D);
     grid.display = quality("grid-view", 0, 0, uint32_t(std::size(kFroxelViews)) - 1);
     grid.slab = args["slab"] || test;
     CHECK(args("range", cornell ? 16.f : 48.f) >> grid.range);
+    if (test || testHistory || testDepth) grid.range = 12;
     CHECK(std::isfinite(grid.range) && grid.range >= .01f && grid.range <= 1e5f);
-    uint32_t plumeSlice =
-        std::min(grid.slices - 1, uint32_t(grid.slices * std::log1p(cornell ? 9.32f : 8.8f) / std::log1p(grid.range)));
+    CHECK(args("fog-start", testHistory ? 1.f : 0.f) >> grid.startDistance);
+    CHECK(grid.startDistance >= 0 && grid.startDistance <= FroxelSettings::MaxStart(grid.range));
+    float scale = std::max(grid.depthDistributionScale, FroxelSettings::MinDepthScale(grid.slices));
+    float t = std::clamp(((cornell ? 9.32f : 8.8f) - grid.startDistance) / (grid.range - grid.startDistance), 0.f, 1.f);
+    uint32_t plumeSlice = std::min(grid.slices - 1, uint32_t(scale * std::log2(1 + t * (std::exp2(grid.slices / scale) - 1))));
     grid.slice = quality("slice", plumeSlice, 0, grid.slices - 1);
-    RHIExtent2D captureSize{quality("width", 720, 16, 8192), quality("height", 480, 16, 8192)};
+    RHIExtent2D captureSize{quality("width", testDepth ? 321 : 720, 16, 8192),
+                            quality("height", testDepth ? 181 : 480, 16, 8192)};
     bool ortho = false;
     if (test)
     {
+        FroxelSettings sizing{.tileSize = 8, .slices = 128, .lighting = 1};
+        auto ambient = Froxel::FogLayout(*ctx.device.Get(), {2547, 1321}, sizing, true);
+        if (ctx.device->GetCapabilities().maxImageDimension3D >= 319)
+        {
+            CHECK(ambient.grid.width == 319 && ambient.grid.height == 166);
+        }
+        CHECK(sizing.FieldCount(true) == 3);
+        sizing.lighting = 2;
+        CHECK(sizing.FieldCount(true) == 6 && sizing.FieldCount(false) == 3);
+        sizing.budgetMiB = 32;
+        auto budget = Froxel::FogLayout(*ctx.device.Get(), {2547, 1321}, sizing, true);
+        CHECK(budget.tileSize > ambient.tileSize && budget.bytes <= (32u << 20));
+        sizing.temporal = false;
+        CHECK(sizing.FieldCount(true) == 2);
         grid.display = ~0u;
-        grid.range = 12;
         cfg.temporalReconstruction = true; // FP16 AOVs for readback
-        captureSize = {4 * std::max(4u, grid.slices) + 1, 97};
+        captureSize = {4 * std::clamp(grid.slices, 4u, 1023u) + 1, 97};
+    }
+    if (testHistory)
+    {
+        CHECK(!cornell && !grid.slab && sceneLights && !testCornell);
+        grid.display = 13;
+        captureSize = {321, 181};
+    }
+    if (testDepth)
+    {
+        CHECK(!cornell && grid.UseDepthCull() && blocker && !testCornell);
+        grid.display = 13;
     }
     cfg.fogRenderScalePercent = quality("fog-scale", cfg.fogRenderScalePercent, 1, 100);
     cfg.ptShaderExecutionReordering = !args["no-ser"];
@@ -780,7 +904,7 @@ int main(int argc, char** argv)
         grid.enabled = true;
     if (cornell && !args.params().contains("fog-lighting"))
         grid.lighting = 2;
-    CHECK(test || grid.display < ViewCount(grid, mode));
+    CHECK(test || FroxelViewAvailable(grid, IsRealtimePT(mode), grid.display));
     volumes[0].selfShadowing = args["self-shadowing"];
     args("density", uniform ? .05f : importedGrid ? 9.0f : 2.0f) >> volumes[0].densityScale;
     CHECK(volumes[0].densityScale >= 0 && std::isfinite(volumes[0].densityScale));
@@ -803,6 +927,7 @@ int main(int argc, char** argv)
                                .fovY = radians(40.0f)};
     if (cornell)
         camera = {.center = {0, 2.78f, 0}, .radius = 10.4f, .rot = quat(0, 0, 0, 1), .fovY = radians(42.f)};
+    if (testDepth) camera.rot = angleAxis(0.f, float3(1, 0, 0));
     const auto home = camera;
     bool hud = !offscreen;
     TAAConfig taa{.historyWeight = .99f, .neighborhoodClamp = false};
@@ -930,7 +1055,7 @@ int main(int argc, char** argv)
             }
         }
         else if (!offscreen)
-            PreviewControls(input, hud, mode, cfg, ubo, room);
+            PreviewControls(input, hud, mode, cfg, ubo, room, *ctx.device.Get());
         if (hud)
         {
             header("CAMERA");
@@ -997,7 +1122,8 @@ int main(int argc, char** argv)
             if (cornell)
                 room.Submit(gpu, {volumes, volumeCount});
             else
-                SubmitScene(gpu, floor, box, blocker, sceneLights, {volumes, volumeCount}, lamps);
+                SubmitScene(gpu, floor, box, blocker, sceneLights, {volumes, volumeCount}, lamps, 0,
+                            testDepth ? 3.5f / captureSize.y : 0.f);
             submitted = std::to_array(volumes);
             previousBlocker = blocker;
             reset = true;
@@ -1020,13 +1146,13 @@ int main(int argc, char** argv)
             else
                 Example_BuildExampleRenderer(mode, r, &ubo, scene, cfg, out);
             if (metrics)
-                fields.Read(r, out);
+                fields.Read(r, out, grid, testDepth);
             if (test)
             {
                 CHECK(out.aovFormat == RHIResourceFormat::R16G16B16A16SignedFloat);
                 readback = Examples_ReadbackColor(r, out.diffuse, cfg.renderExtent, 8);
             }
-            else if (!testCornell)
+            else if (!testCornell && !testHistory && !testDepth)
             {
                 auto image = Examples_BuildTonemappingPass(r, &ubo, out, !offscreen);
                 if (offscreen)
@@ -1049,17 +1175,36 @@ int main(int argc, char** argv)
         ubo.ptSamplesPerPixel = IsProgressivePT(mode) ? samplesPerFrame : 1u;
         if (offscreen)
             ubo.ptSamplesPerPixel = std::min(ubo.ptSamplesPerPixel, captureSamples - ubo.accumulatedFrames);
+        auto frame = ctx.renderer->GetFrame();
+        if (testHistory)
+        {
+            if (frame == 2) camera.center.x += .4f;
+            if (frame == 3) ++ubo.ptDenoiseHistoryEpoch;
+            if (frame == 4 || frame == 5)
+            {
+                auto surface = gpu.GetReprojectionHistoryKey();
+                auto fog = gpu.GetReprojectionHistoryKey(GPUScene::HistoryDomain::Froxel);
+                SubmitScene(gpu, floor, box, blocker, sceneLights, {volumes, volumeCount}, lamps, frame == 4 ? .0005f : .1f);
+                CHECK(gpu.GetReprojectionHistoryKey() != surface);
+                CHECK(gpu.GetReprojectionHistoryKey(GPUScene::HistoryDomain::Froxel) == fog);
+            }
+            ortho = frame >= 6;
+        }
+        if (testDepth)
+        {
+            if (frame == 2) camera.center.x += .85f;
+            ortho = frame >= 3;
+        }
         gpu.UpdateUBO(ubo);
         Examples_UpdateCameraUBO(ubo, ctx.renderer.get(), camera, cfg);
-        if (test)
+        if (test || testHistory || testDepth)
         {
             ubo.cameraProjection = uint32_t(ortho ? CameraProjection::Orthographic : CameraProjection::Perspective);
             auto proj = ortho ? glm::orthoRH_ZO(-5.f, 5.f, -3.f, 3.f, 100.f, camera.zNear) : camera.proj;
-            UpdateRendererCameraUBO(ubo, ctx.renderer->GetFrame(), camera.view, proj,
-                                    {.5f / captureSize.x, -.75f / captureSize.y});
-            CheckFogCulling(ubo, gpu);
+            float sign = frame & 1 ? -1.f : 1.f;
+            UpdateRendererCameraUBO(ubo, frame, camera.view, proj, {sign * .5f / captureSize.x, -sign * .75f / captureSize.y});
+            if (test) CheckFogCulling(ubo, gpu);
         }
-        auto frame = ctx.renderer->GetFrame();
         if (profile)
         {
             auto* r = ctx.renderer.get();
@@ -1092,20 +1237,51 @@ int main(int argc, char** argv)
         if (test && frameSubmitted)
         {
             ctx.renderer->WaitForFrame();
-            fields.Check(ctx.renderer.get(), false, grid.display);
+            fields.Check(ctx.renderer.get(), grid.display);
             CheckSlabs(ctx.renderer->DerefResource(readback).Get<RHIBuffer*>()->Map<uint16_t>(), captureSize,
-                       Froxel::MakeGrid(captureSize, grid.tileSize, grid.slices, grid.range), ubo, ortho);
+                       fields.grid, ubo, ortho);
             if (ortho)
                 break;
             ortho = true;
             ubo.accumulatedFrames = 0;
+        }
+        else if (testDepth && frameSubmitted)
+        {
+            ctx.renderer->WaitForFrame();
+            fields.Check(ctx.renderer.get(), grid.display);
+            fields.CheckDepth(ctx.renderer.get(), ubo, ortho);
+            if (frame == 4) break;
+        }
+        else if (testHistory && frameSubmitted)
+        {
+            ctx.renderer->WaitForFrame();
+            auto [left, right] = fields.Check(ctx.renderer.get(), grid.display);
+            auto rejected = left.x + right.x;
+            auto cells = fields.grid.width * fields.grid.height * fields.grid.slices;
+            if (!grid.UseHistory() || frame == 0 || frame == 3 || frame == 5 || frame == 6)
+            {
+                CHECK(rejected == cells);
+            }
+            else if (frame == 2)
+            {
+                CHECK(rejected > 0 && rejected < cells);
+            }
+            else
+            {
+                CHECK(rejected == 0 && left.y + right.y > 0);
+            }
+            if (frame == 7)
+            {
+                Println("Froxel history: jitter, camera motion, cut, slow/fast sun and projection change passed.");
+                break;
+            }
         }
         else if (testCornell && frameSubmitted)
         {
             // Both spots face the walls. Check direct isolation, the two colors,
             // then toggle only fog's APV contribution without changing the room.
             ctx.device->WaitIdle();
-            auto [left, right] = fields.Check(ctx.renderer.get(), false, grid.display);
+            auto [left, right] = fields.Check(ctx.renderer.get(), grid.display);
             if (grid.display == 10 || !grid.probeLighting)
             {
                 CHECK(left == glm::dvec3(0) && right == glm::dvec3(0));
@@ -1130,11 +1306,11 @@ int main(int argc, char** argv)
             }
             input.wantResizeOrRebuild = true;
         }
-        else if (!test && offscreen && ubo.accumulatedFrames >= captureSamples)
+        else if (offscreen && frameSubmitted && ubo.accumulatedFrames >= captureSamples)
         {
             ctx.device->WaitIdle();
             if (metrics)
-                fields.Check(ctx.renderer.get(), IsRealtimePT(mode) && grid.lighting && !grid.slab, grid.display);
+                fields.Check(ctx.renderer.get(), grid.display);
             auto* pixels = ctx.renderer->DerefResource(readback).Get<RHIBuffer*>()->Map<unsigned char>();
             CHECK(stbi_write_png(capture->second.c_str(), cfg.renderExtent.x, cfg.renderExtent.y, 4, pixels, 0));
             break;

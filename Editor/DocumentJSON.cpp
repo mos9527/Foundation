@@ -252,8 +252,10 @@ namespace Editor
             group("fog", [&] { VALUES(c.fogRenderScalePercent, u.fogViewSteps, u.fogShadowSteps, u.ptFogShadowSamples); });
             group("froxel", [&]
             {
-                VALUES(c.froxel.enabled, c.froxel.tileSize, c.froxel.slices, c.froxel.range, c.froxel.lighting,
-                       c.froxel.probeLighting);
+                VALUES(c.froxel.enabled, c.froxel.tileSize, c.froxel.slices, c.froxel.range, c.froxel.startDistance,
+                       c.froxel.budgetMiB, c.froxel.depthDistributionScale, c.froxel.depthCull,
+                       c.froxel.temporal, c.froxel.historyWeight, c.froxel.historyMissSamples, c.froxel.cubic,
+                       c.froxel.lighting, c.froxel.probeLighting);
             });
             group("raster", [&]
             {
@@ -342,9 +344,14 @@ namespace Editor
             limit(v.resolutionPercent, 25, 100);
             limit(c.fogRenderScalePercent, 1u, 100u);
             limit(c.froxel.tileSize, 4u, 128u);
-            limit(c.froxel.slices, 1u, 256u);
+            c.froxel.slices = std::max(c.froxel.slices, 1u);
+            limit(c.froxel.budgetMiB, 16u, 2048u);
+            limit(c.froxel.depthDistributionScale, 1.f, 1024.f);
             limit(c.froxel.lighting, 0u, 3u);
             limit(c.froxel.range, .01f, 1e5f);
+            limit(c.froxel.startDistance, 0.f, FroxelSettings::MaxStart(c.froxel.range));
+            limit(c.froxel.historyWeight, 0.f, .98f);
+            limit(c.froxel.historyMissSamples, 1u, 4u);
             if (c.transparency > RasterTransparency::AVBOIT)
                 c.transparency = RasterTransparency::Stochastic;
             limit(c.oitTileSize, 4u, 128u);

@@ -7,17 +7,19 @@ bool FroxelOrtho()
     return globalParams.cameraProjection == uint(CameraProjection::Orthographic);
 }
 
-// Log(1+z) covers the interval between the eye and the near plane too.
-float FroxelEdge(FroxelGrid grid, uint edge)
+float FroxelEdge(FroxelGrid grid, float edge)
 {
-    float t = float(edge) / grid.slices;
-    return FroxelOrtho() ? globalParams.zNear + grid.range * t : exp2(t * log2(1 + grid.range)) - 1;
+    if (FroxelOrtho()) return globalParams.zNear + lerp(grid.startDistance, grid.range, edge / grid.slices);
+    if (edge >= grid.slices) return grid.range;
+    return grid.startDistance + (exp2(edge / grid.depthScale) - 1) / grid.depthFactor;
 }
 
 float FroxelLayer(FroxelGrid grid, float z)
 {
-    float t = FroxelOrtho() ? (z - globalParams.zNear) / grid.range : log2(1 + max(0, z)) / log2(1 + grid.range);
-    return saturate(t) * grid.slices;
+    if (FroxelOrtho())
+        return saturate((z - globalParams.zNear - grid.startDistance) / (grid.range - grid.startDistance)) * grid.slices;
+    float d = clamp(z, grid.startDistance, grid.range) - grid.startDistance;
+    return z >= grid.range ? grid.slices : grid.depthScale * log2(1 + d * grid.depthFactor);
 }
 
 float FroxelViewDepth(float depth)

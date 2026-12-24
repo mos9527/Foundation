@@ -1,10 +1,10 @@
 #include "FogVolume.hpp"
 #include <algorithm>
-#include "Froxel/Grid.hpp"
+#include <cmath>
 
 // Support points of the transformed unit box against the view planes. Include both
 // jittered and stable rays, and keep perspective fog between the eye and zNear.
-void CullFogVolumes(RendererUBO& view, GPUScene const& scene, float range)
+void CullFogVolumes(RendererUBO& view, GPUScene const& scene, float range, float startDistance)
 {
     auto outside = [](float4 plane)
     {
@@ -12,14 +12,16 @@ void CullFogVolumes(RendererUBO& view, GPUScene const& scene, float range)
     };
     if (range > 0)
         range = std::clamp(range, .01f, 1e5f);
-    const float start = view.cameraProjection == uint32_t(CameraProjection::Orthographic) ? view.zNear : 0.f;
+    const float origin = view.cameraProjection == uint32_t(CameraProjection::Orthographic) ? view.zNear : 0.f;
+    const float start = origin + (range > 0 && std::isfinite(startDistance)
+        ? std::clamp(startDistance, 0.f, FroxelSettings::MaxStart(range)) : 0.f);
     std::fill_n(view.fogViewMask, std::size(view.fogViewMask), 0u);
     auto const count = std::min(scene.GetVolumeCount(), uint32_t(std::size(view.fogViewMask)) * 32u);
     for (uint32_t i = 0; i < count; ++i)
     {
         auto const box = view.view * scene.GetVolume(i).TextureToWorld();
         auto const z = -glm::transpose(box)[2];
-        if (outside(z - float4(0, 0, 0, start)) || (range > 0 && outside(float4(0, 0, 0, start + range) - z)))
+        if (outside(z - float4(0, 0, 0, start)) || (range > 0 && outside(float4(0, 0, 0, origin + range) - z)))
             continue;
         auto const clip = glm::transpose(view.proj * box);
         auto x = clip[3] * (1.f + std::abs(view.rasterJitterNDC.x));
@@ -39,8 +41,9 @@ void AllocateFogOutputs(Renderer* renderer, RendererOutputs& outputs)
     outputs.specular = renderer->CreateResource("Fogged specular", desc);
 }
 
-void BuildFogVolumePass(Renderer* renderer, RendererResources const& scene, RendererConfig const& config,
-                        bool traceShadows, RendererOutputs& outputs, Froxel::Field* surfaceFog, FogComposite composite)
+void BuildFogVolumePass(Renderer* renderer, RendererUBO const* globals, RendererResources const& scene,
+                        RendererConfig const& config, bool traceShadows, RendererOutputs& outputs,
+                        Froxel::DepthPyramid hiz, Froxel::Field* surfaceFog, FogComposite composite)
 {
     auto input = outputs;
     if (composite == FogComposite::Standalone)
@@ -53,7 +56,7 @@ void BuildFogVolumePass(Renderer* renderer, RendererResources const& scene, Rend
     const bool grid = config.froxel.enabled || surfaceFog;
     const bool probes = grid && config.froxel.probeLighting && !config.froxel.slab &&
         input.kind == RendererKind::Raster && scene.probeVolumeBuffer != kInvalidHandle;
-    const auto field = grid ? Froxel::Allocate(renderer, input.extent, config.froxel) : Froxel::Field{};
+    const auto field = grid ? Froxel::Allocate(renderer, input, config.froxel, hiz) : Froxel::Field{};
     if (surfaceFog)
         *surfaceFog = field;
     const bool scaled = !grid && (traceExtent.x != input.extent.x || traceExtent.y != input.extent.y);
@@ -123,8 +126,7 @@ void BuildFogVolumePass(Renderer* renderer, RendererResources const& scene, Rend
             if (grid)
             {
                 r->BindBufferUniform(p, input.globalUBO, stage, "globalParams");
-                r->BindTextureUAV(p, field.cells, "fogCells", stage, Froxel::View());
-                r->BindPushConstant(p, RHIShaderStageBits::Compute, 0, sizeof(FroxelPush));
+                Froxel::BindLighting(r, p, field);
             }
             else
                 bindView(p, r);
@@ -137,7 +139,7 @@ void BuildFogVolumePass(Renderer* renderer, RendererResources const& scene, Rend
             else if (!grid)
                 bindComposite(p, r);
         },
-        [=](PassHandle p, Renderer* r, RHICommandList* cmd)
+        [=, history = Froxel::History{}](PassHandle p, Renderer* r, RHICommandList* cmd) mutable
         {
             if (probes && !scene.updatePassScheduled && !scene.accelerationStructuresPrepared)
                 scene.scene->UploadProbeAtlas(cmd);
@@ -148,7 +150,8 @@ void BuildFogVolumePass(Renderer* renderer, RendererResources const& scene, Rend
             if (grid)
             {
                 auto const& g = field.params.grid;
-                r->CmdSetPushConstant(p, cmd, RHIShaderStageBits::Compute, 0, field.params);
+                auto push = history.Advance(*r, field, config, *globals, *scene.scene);
+                r->CmdSetPushConstant(p, cmd, RHIShaderStageBits::Compute, 0, push);
                 r->CmdDispatch(p, cmd, {g.width, g.height, g.slices});
             }
             else

@@ -1,4 +1,5 @@
 #include <Fonts/PlexSansIcon.h>
+#include <Renderer/Froxel/Grid.hpp>
 #include <glm/gtc/color_space.hpp>
 #include <imgui_internal.h>
 #include "Style.hpp"
@@ -710,7 +711,8 @@ namespace Editor
                 sections.Show("Volumes",
                               progressive
                                   ? "fog shadow samples"
-                                  : "froxel grid fog marching quality view steps shadow steps render scale resolution"))
+                                  : "froxel grid fog start range depth distribution budget culling Hi-Z temporal "
+                                    "reprojection history cubic resolve marching quality view steps shadow steps render scale resolution"))
             {
                 if (progressive)
                     v.reset |= UIntProperty("Shadow samples", ubo.ptFogShadowSamples, 1, 16);
@@ -725,18 +727,62 @@ namespace Editor
                     if (grid.enabled || mixed)
                     {
                         v.rebuild |= UIntProperty("Tile width (px)", grid.tileSize, 4, 128);
-                        v.rebuild |= UIntProperty("Depth slices", grid.slices, 1, 256);
+                        uint32_t minSlices = 1;
+                        UI::Property("Depth slices");
+                        v.rebuild |= ImGui::DragScalar("##fogSlices", ImGuiDataType_U32, &grid.slices, 1.f, &minSlices,
+                                                       &caps.maxImageDimension3D, "%u", ImGuiSliderFlags_AlwaysClamp);
+                        v.rebuild |= UIntProperty("Fog budget (MiB)", grid.budgetMiB, 16, 2048);
+                        ImGui::SetItemTooltip("Per view, including both history slots. Tiles grow to stay within budget.");
+                        v.rebuild |= FloatProperty("Depth distribution scale", grid.depthDistributionScale, 1, 1024,
+                                                   "%.1f", ImGuiSliderFlags_Logarithmic);
+                        ImGui::SetItemTooltip("Smaller values concentrate slices near the camera. Orthographic views stay linear.");
                         v.rebuild |= FloatProperty("Fog range (m)", grid.range, .01f, 1e5f, "%.2f",
                                                    ImGuiSliderFlags_Logarithmic);
-                        UI::Property("Grid view");
-                        int count = grid.slab ? 10 : !raster && grid.lighting ? int(std::size(kFroxelViews)) : 12;
-                        if (grid.display >= uint32_t(count))
-                            grid.display = 0;
-                        int index = int(grid.display);
-                        if (ImGui::Combo("##froxelView", &index, kFroxelViews, count))
+                        float maxStart = FroxelSettings::MaxStart(grid.range);
+                        grid.startDistance = std::min(grid.startDistance, maxStart);
+                        v.rebuild |= FloatProperty("Fog start (m)", grid.startDistance, 0, maxStart);
+                        ImGui::SetItemTooltip("Skip near fog and distribute all slices between start and range.");
+                        if (v.extent.x && v.extent.y)
                         {
-                            grid.display = uint32_t(index);
+                            auto layout = Froxel::FogLayout(*w.device.Get(), v.extent, grid, !raster);
+                            auto shape = layout.grid;
+                            UI::Property("Effective grid");
+                            ImGui::Text("%u x %u x %u", shape.width, shape.height, shape.slices);
+                            ImGui::SetItemTooltip("%u px tile, Z scale %.2f, %u RGBA16F fields, %.1f MiB before aliasing.",
+                                layout.tileSize, shape.depthScale, grid.FieldCount(!raster), double(layout.bytes) / (1u << 20));
+                        }
+                        v.rebuild |= ImGui::Checkbox("Cubic fog resolve", &grid.cubic);
+                        ImGui::SetItemTooltip("Smooth XY with four trilinear samples at each pixel's depth.");
+                        if (!grid.slab)
+                        {
+                            v.rebuild |= ImGui::Checkbox("Cull occluded fog", &grid.depthCull);
+                            ImGui::SetItemTooltip("Skip lighting behind the farthest surface in the resolve footprint.");
+                            v.rebuild |= ImGui::Checkbox("Fog temporal reprojection", &grid.temporal);
+                            if (grid.temporal)
+                            {
+                                v.rebuild |= FloatProperty("Fog history weight", grid.historyWeight, 0, .98f);
+                                v.rebuild |= UIntProperty("History miss samples", grid.historyMissSamples, 1, 4);
+                                ImGui::SetItemTooltip("Lighting samples per occupied cell when history is unavailable.");
+                            }
+                        }
+                        UI::Property("Grid view");
+                        if (!FroxelViewAvailable(grid, !raster, grid.display))
+                        {
+                            grid.display = 0;
                             v.rebuild = true;
+                        }
+                        if (ImGui::BeginCombo("##froxelView", kFroxelViews[grid.display]))
+                        {
+                            for (uint32_t i = 0; i < std::size(kFroxelViews); ++i)
+                            {
+                                if (!FroxelViewAvailable(grid, !raster, i)) continue;
+                                if (ImGui::Selectable(kFroxelViews[i], grid.display == i))
+                                {
+                                    grid.display = i;
+                                    v.rebuild = true;
+                                }
+                            }
+                            ImGui::EndCombo();
                         }
                         if (raster)
                             v.rebuild |= ImGui::Checkbox("APV fog lighting", &grid.probeLighting);
@@ -751,9 +797,10 @@ namespace Editor
                                 v.rebuild = true;
                             }
                         }
-                        grid.slice = std::min(grid.slice, grid.slices - 1);
-                        if (grid.display && grid.slices > 1)
-                            v.rebuild |= UIntProperty("Slice", grid.slice, 0, grid.slices - 1);
+                        uint32_t sliceCount = std::min(grid.slices, caps.maxImageDimension3D);
+                        grid.slice = std::min(grid.slice, sliceCount - 1);
+                        if (grid.display && sliceCount > 1)
+                            v.rebuild |= UIntProperty("Slice", grid.slice, 0, sliceCount - 1);
                         v.rebuild |= ImGui::Checkbox("Analytic slabs", &grid.slab);
                     }
                     else

@@ -111,6 +111,12 @@ foreach(SlangFile IN LISTS SLANG_FILES)
             CAPABILITIES ${ShaderCapabilities} DEFINES RASTER_LIGHT_BVH=1)
         add_dependencies(Foundation_Shaders "Shader_${ShaderName}_BVH")
     endif()
+    if (ShaderName STREQUAL "ECSFroxelPT")
+        slangc_compile("Shader_ECSFroxelPT_Ambient"
+            SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "ECSFroxelPT_Ambient"
+            CAPABILITIES ${ShaderCapabilities} DEFINES FOG_AMBIENT=1)
+        add_dependencies(Foundation_Shaders Shader_ECSFroxelPT_Ambient)
+    endif()
     if (ShaderName STREQUAL "ECSFroxelLight")
         slangc_compile("Shader_ECSFroxelLight_APV"
             SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "ECSFroxelLight_APV"

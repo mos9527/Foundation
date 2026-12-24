@@ -360,6 +360,7 @@ VulkanDevice::VulkanDevice(VulkanApplication const& app, vk::raii::PhysicalDevic
         .deviceLocalHostVisibleBuffers = deviceLocalHostVisibleBuffers,
         .deviceLocalHostVisibleHeapSize = deviceLocalHostVisibleHeapSize,
         .maxStorageBufferRange = properties.limits.maxStorageBufferRange,
+        .maxImageDimension3D = properties.limits.maxImageDimension3D,
     };
 }
 

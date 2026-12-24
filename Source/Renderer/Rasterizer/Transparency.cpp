@@ -17,7 +17,7 @@ namespace
         FroxelGrid grid, fog;
         uint32_t instance, display, capacity, gridShading;
     };
-    static_assert(sizeof(Draw) == 48);
+    static_assert(sizeof(Draw) == 80);
 
     float Depth(RendererUBO const& camera, GSInstance const& i, GPUScene::BlendDraw const& draw)
     {
@@ -71,7 +71,7 @@ void BuildTransparency(Renderer* renderer, RendererUBO* globals, RendererResourc
     auto const input = out;
     bool const av = cfg.transparency == RasterTransparency::AVBOIT;
     bool const hasFog = fog.params.grid.width != 0;
-    FroxelGrid grid = av ? Froxel::MakeGrid(input.extent, cfg.oitTileSize, cfg.oitSlices, cfg.oitRange) : FroxelGrid{};
+    FroxelGrid grid = av ? Froxel::MakeVisibilityGrid(input.extent, cfg.oitTileSize, cfg.oitSlices, cfg.oitRange) : FroxelGrid{};
     // Reference capture records individual full-resolution fragments.
     bool const reduced = av && cfg.oitGridShading && !cfg.oitCapture;
     const RHIExtent2D gridExtent{grid.width, grid.height};

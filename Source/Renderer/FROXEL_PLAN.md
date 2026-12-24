@@ -1,6 +1,6 @@
 # Froxel lighting and adaptive voxel-based transparency
 
-**Status — opt-in prototype.** All four paths are available in the [examples](../../Examples/README.md#forward-transparency-and-avboit) and Editor. Renderer defaults remain the volume march and stochastic coverage. The [Cornell example](../../Examples/README.md#froxel-fog) enables the grid and selects RealtimePT gather or Raster with an automatic APV bake. The sampled grid bounds direct draws and gather rays per frame. It cannot guarantee a constant GPU time. The checklist below describes the full rollout. A box stays open when only some of its requirements have been tested.
+**Status — prototype.** All four paths are available in the [examples](../../Examples/README.md#forward-transparency-and-avboit) and Editor. Renderer defaults are froxel fog and stochastic coverage. The [Cornell example](../../Examples/README.md#froxel-fog) enables the grid and selects RealtimePT gather or Raster with an automatic APV bake. The sampled grid bounds direct draws and gather rays per frame. It cannot guarantee a constant GPU time. The checklist below describes the full rollout. A box stays open when only some of its requirements have been tested.
 
 | Stage | Depends on | First result to demonstrate |
 |---|---|---|
@@ -12,6 +12,8 @@
 Develop C independently of B. D can run with no fog, no SHaRC and no ray tracing. Only the mixed fog and transparency case requires the fog prefix from B. Keep [ProgressivePT](Shaders/EPathTracingProgressive.slang) as an independent transport reference.
 
 ## Prototype results
+
+These measurements predate the per-view memory budget, adjustable slice distribution, depth culling, temporal lighting and cubic resolve. The old doubling rule can give a different grid at the same requested tile width.
 
 **2026-12-21, Vulkan Release, Radeon RX 9070 XT, Windows driver 32.0.32015.12012.** These are smoke tests on one machine. Run [Volume](../../Examples/Renderer/Volume.cpp) with `--scene=plumes --profile --width=1920 --height=1080 --samples=64 --capture=frame.png` on the original two plumes. The table sums the fog passes' GPU timestamps over 56 frames after eight warm-up frames. Times exclude the surface renderer, tonemapping, readback and the SHaRC update shared with the surface tracer. The march uses 25% scale and 48 steps. The grid uses 16 px and 64 slices. The images differ in spatial detail, especially near thin plumes. These timings do not establish equal-quality speedups.
 
@@ -92,8 +94,12 @@ Add a view-local grid descriptor and graph builders under `Source/Renderer/Froxe
 
 These sizes are starting points for experiments. Give each field its own extent, depth range, format and lifetime. A room full of fog must leave the transparency occupancy unchanged. Share the coordinate code and tests even if the fastest scan kernels differ.
 
+[FogLayout](Froxel/Grid.cpp) fits the 3D image limit and a per-view budget using device memory requirements before aliasing. With temporal filtering, Raster and RealtimePT ambient lighting reuse the source as history (three RGBA16F fields including integration). Full and interleaved gathers track direct and indirect separately (six fields). Disabling history leaves two full-size fields. The two 2D slice-limit images also count toward the budget. The AVBOIT buffer has its own limits.
+
+Perspective edge `i` is `start + (range - start) * (2^(i/S) - 1) / (2^(slices/S) - 1)`. The scale `S` defaults to 32 and is bounded below by `slices/16` for numerical stability. Orthographic edges stay linear. The first edge is exactly the requested start, including zero.
+
 - [x] **A1. Mapping.** Use render extent before upscaling. Round XY up and distribute the view uniformly over the resulting cells. Define positive view distance along the camera axis, independent of reversed device Z. Use explicit slice edges, logarithmic spacing for perspective and linear for orthographic. Store the inverse mapping. Handle sky depth zero, a camera inside fog, the eye-to-near interval, finite fog range and out-of-range samples. Use the [camera transforms](Renderer.hpp) consistently for jittered depth reads and unjittered grid coordinates. Compute optical path length along the ray from reconstructed endpoints, including off-axis rays.
-- [x] **A2. Prefix queries.** Return identity before the first interval and the completed prefix after the last. [FogAtDepth](Shaders/IFroxelFog.slang) samples far-edge integrals once with trilinear filtering. The first interval blends from identity. Interpolation in slice space approximates partial Beer-Lambert integration, especially for thick slices. For a constant source per metre `j` and extinction `sigma_t`, use the following front-to-back convention. Accumulate in FP32 and validate storage precision separately.
+- [x] **A2. Prefix queries.** Return identity before the first interval and the completed prefix after the last. [FogAtDepth](Shaders/IFroxelFog.slang) samples far-edge integrals at the pixel's depth. Cubic XY uses four trilinear taps for a positive 4×4 B-spline kernel; linear uses one. The first interval blends from identity. Interpolation in slice space approximates partial Beer-Lambert integration, especially for thick slices. For a constant source per metre `j` and extinction `sigma_t`, use the following front-to-back convention. Accumulate in FP32 and validate storage precision separately.
 
       Tseg = exp(-sigma_t * ds)
       Lseg = j * (1 - Tseg) / sigma_t       (limit j * ds at zero)
@@ -130,7 +136,12 @@ This remains single scattering in the medium. Surface bounce light can illuminat
 
 ### B4. Stabilize and verify
 
-- [ ] Start with full updates. Then compare updating one of four cell groups per frame for the indirect term. Reproject lighting at the cell's world position with the previous camera and depth mapping. Keep current density, extinction and emission live. Store the scattering source divided by current extinction in occupied cells, then remultiply by current extinction on use. Reject history on disocclusion, changes in medium mixture or phase, large direction or lighting changes, cuts, resets and layout changes. Budget refreshes of invalid cells explicitly. Store validity and age. Never reuse surface NRD motion vectors for a column of fog.
+[Froxel lighting](Shaders/IFroxelTemporal.slang) uses Halton (2, 3, 5) offsets for light visibility within the clipped medium, but samples density at the stable clipped midpoint. The previous camera projects the unjittered cell center into the previous 3D lighting field. Filtering the extinction-weighted source before normalizing it avoids darkening at empty neighbours. Invalid history costs up to four lighting samples per occupied cell. A slow primary sun rotation lowers the fog history weight without changing surface history policy.
+
+[Depth culling](Shaders/ECSFroxelDepth.slang) takes the farthest surface over the full linear or cubic support, including projection jitter. Raster uses the final reversed-Z Hi-Z; views without it reduce primary depth directly. Sky keeps the whole column. Hidden cells clear their source and history, and reprojection checks the previous frame's limit. `--test-froxel-depth` checks all required taps against the original depth buffer through a narrow opening.
+
+- [x] Reproject in both lighting shaders. Use `--test-froxel-history` to check jitter, motion, cuts, primary sun rotation and projection changes. Recompute extinction without temporal filtering. Keep the sampled gather independent so one in four cell groups can refresh each frame.
+- [ ] Bound the total refresh cost and refine rejection for overlapping media, moving blockers and moving local lights.
 - [ ] Add direct, indirect, sky, cache hit/miss, history age and rejection views. In [Volume](../../Examples/Renderer/Volume.cpp) test an enclosed black room under a bright sky, a colored wall with a moving lamp, a mesh emitter, a moving blocker, overlapping media with different anisotropy and self-shadow flags, and a camera cut. Disable SHaRC and NRD independently. Check static means against exhaustive direct lighting, and use ProgressivePT for controlled comparisons with matching transport. Record bias separately where paths differ.
 
 ## C. Raster forward reference
@@ -172,13 +183,14 @@ Follow [Drobot, SIGGRAPH 2025, basic steps](https://advances.realtimerendering.c
 
     P = ceil(W*s) * ceil(H*s)                 current fog rays
     G = ceil(W/b) * ceil(H/b) * Z             allocated froxels
-    A <= G                                    active froxels
-    direct draws <= A * (Kdirectional + Kfinite)
-    indirect rays <= updated cells * Kgather
+    A <= G                                    occupied, unculled froxels
+    M <= A                                    history misses; K samples per miss
+    direct draws <= (A + M*(K-1)) * (Kdirectional + Kfinite)
+    indirect rays <= (updated cells + M*(K-1)) * Kgather
 
 For 1920 × 1080 at the current [25% scale](Renderer.hpp) and [48 steps](Shaders/RendererUBO.h), P × N is 6,220,800 potential sample positions. With 16 × 16 pixel tiles and 64 slices, G is 120 × 68 × 64 = 522,240 cells. In a full-screen, fully occupied, single-medium example the dense grid has **8.4% of the march's potential positions**. One directional and one finite sample per active cell allow up to 1,044,480 direct draws. Updating one quarter of the dense grid with one gather each costs 130,560 gather rays before cache fallback. Actual quality and GPU time require measurement.
 
-For a strict sample budget, cap physical dimensions, direct draws and total gather updates including invalidations. With at most one fallback shadow ray per gather, the example above issues at most 1,305,600 fog geometry rays per frame. This excludes volume candidate queries, density taps and the main surface tracer. Refresh invalid cells first and show the age of deferred cells. Compare against full refresh after cuts to expose the quality cost.
+For a strict sample budget, cap physical dimensions, direct draws and total gather updates including invalidations. With valid history and at most one fallback shadow ray per gather, the example above issues at most 1,305,600 fog geometry rays per frame. A cut can instead trigger four samples on every active cell. This excludes volume candidate queries, density taps and the main surface tracer.
 
 | Work | What controls it |
 |---|---|

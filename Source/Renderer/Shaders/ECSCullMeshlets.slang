@@ -175,6 +175,7 @@ void main(uint groupIndex: SV_GroupIndex, uint2 groupID: SV_GroupID) {
         if (projSphereAABB(viewCenter, radius, globalParams.proj[0][0], globalParams.proj[1][1], globalParams.zNear, aabb)) {
             // ^^^ Lets anything clipping the near plane pass
             float dMax = SampleHiZConservative(hiz, hizSampler, aabb,
+                                               uint2(globalParams.fbWidth, globalParams.fbHeight),
                                                uint2(globalParams.hizWidth, globalParams.hizHeight),
                                                globalParams.hizLevels);
             // View space depth *decreases* with distance

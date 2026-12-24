@@ -6,13 +6,13 @@
 #define FOG_USE_TLAS 1
 #include "IFogVolume.slang"
 #include "IFroxelGrid.slang"
+#include "IFroxelTemporal.slang"
 import ISceneRay;
 
-struct TracePush { FroxelPush field; uint historyValid; };
-[[vk::push_constant]] TracePush pc;
-RWTexture3D<float4> fogCells;
-Texture3D<float4> previousDirect, previousGather;
+#ifndef FOG_AMBIENT
+Texture3D<float4> previousGather;
 RWTexture3D<float4> currentDirect, currentGather;
+#endif
 
 float3 FogLight(uint index, float pmf, float3 p, float3 dir, float g, uint skip, inout PCG rng)
 {
@@ -62,6 +62,7 @@ float3 Direct(float3 p, float3 dir, float g, uint skip, inout PCG rng)
     return L;
 }
 
+#ifndef FOG_AMBIENT
 float3 Gather(float3 p, float3 dir, float g, uint skip, uint2 pixel, inout PCG rng, out float3 diagnostic)
 {
     float3 wi = SampleFogPhase(dir, g, rng.sample2D());
@@ -121,19 +122,14 @@ float3 Gather(float3 p, float3 dir, float g, uint skip, uint2 pixel, inout PCG r
         Le += base * (1-metallic) * light.Li * (saturate(dot(light.wi,n)) / Pi);
     return tr * Le;
 }
+#endif
 
-bool Reproject(float3 p, float3 dir, uint3 extent, out uint3 previous)
+void ClearLighting(uint3 id, float3 emission, float sigma)
 {
-    previous = 0;
-    if (!pc.historyValid) return false;
-    float4 clip = mul(globalParams.previousViewProj, float4(p,1));
-    if (clip.w <= 0) return false;
-    float2 uv = (clip.xy / clip.w - globalParams.previousRasterJitterNDC) * float2(.5f,-.5f) + .5f;
-    float z = FroxelOrtho() ? FroxelViewDepth(clip.z) : clip.w;
-    if (!FroxelOrtho() && dot(dir,normalize(p-globalParams.sharcPreviousCameraPosition.xyz)) < .97f) return false;
-    if (any(uv < 0) || any(uv >= 1) || z < FroxelEdge(pc.field.grid,0)) return false;
-    previous = uint3(uv * extent.xy, FroxelLayer(pc.field.grid,z));
-    return all(previous < extent);
+#ifndef FOG_AMBIENT
+    if (pc.missSamples != 0) currentDirect[id] = currentGather[id] = 0;
+#endif
+    fogCells[id] = float4(pc.field.display >= 10 ? float3(0) : emission, sigma);
 }
 
 [shader("compute")]
@@ -143,16 +139,18 @@ void main(uint3 id : SV_DispatchThreadID)
     FroxelGrid grid = pc.field.grid;
     uint3 extent = uint3(grid.width, grid.height, grid.slices);
     if (any(id >= extent)) return;
-    float2 uv = (id.xy+.5f) / extent.xy;
-    FroxelRay ray = GridRay(uv);
+    if (FroxelOccluded(id))
+    {
+        ClearLighting(id, 0, 0);
+        return;
+    }
+    FroxelRay ray = GridRay((id.xy + .5f) / extent.xy);
     float a = FroxelEdge(grid,id.z), b = FroxelEdge(grid,id.z+1);
-    float3 p = ray.origin + ray.axis * (.5f * (a+b));
-    float3 scatter = p;
-    float3 dir = normalize(ray.axis);
+    float3 scatter = 0;
     PCG rng = PCG(id.xy,globalParams.frameNumber,id.z);
-    float sigma = 0, total = 0, g = 0;
-    float3 emission = 0, factor = 0;
-    uint skip = ~0u;
+    float sigma = 0, total = 0;
+    float3 emission = 0, factor = 0, scattering = 0;
+    uint selected = 0;
     FogCandidates candidates = FogCandidates(ray.origin,ray.axis,a,b);
     uint i;
     while (candidates.next(i, true))
@@ -165,60 +163,81 @@ void main(uint3 id : SV_DispatchThreadID)
         // Select one medium for both direct and indirect estimates. All media
         // still contribute to extinction and emission, even at zero albedo.
         float3 c = s * v.albedo;
+        scattering += c;
         float weight = dot(c,float3(.2126f,.7152f,.0722f));
         total += weight;
         if (weight > 0 && rng.sample()*total < weight)
         {
             factor = c/weight;
             scatter = samplePosition;
-            g = v.anisotropy;
-            skip = v.selfShadowing != 0 ? ~0u : i;
+            selected = i;
         }
     }
     if (total <= 0)
     {
-        currentDirect[id] = currentGather[id] = 0;
-        // Direct, indirect and history diagnostics exclude self-emission,
-        // including in a purely emissive medium with zero scattering albedo.
-        fogCells[id] = float4(pc.field.display >= 10 ? float3(0) : emission, sigma);
+        ClearLighting(id, emission, sigma);
         return;
     }
-    factor *= total/sigma;
-    uint3 prior;
-    bool valid = Reproject(p,dir,extent,prior);
-    float4 last = valid ? previousDirect[prior] : float4(0);
-    valid = valid && last.a > 0 && abs(last.a-sigma) < .25f*sigma;
-    float4 history = valid ? previousGather[prior] : float4(0);
-    float age = min(history.a, 15.f);
-    bool frozen = valid && pc.historyValid == 2u;
-    float3 direct = frozen ? last.rgb : factor * Direct(scatter,dir,g,skip,rng);
-    direct = lerp(direct,last.rgb,min(age,7.f)/(min(age,7.f)+1));
-    float3 diagnostic = 0;
-    float3 indirect = history.rgb;
-    if (frozen)
-        age = history.a;
-    else if (pc.field.lighting == 1)
+    float3 uvw;
+    float4 last;
+    bool valid = ReprojectFroxel(ray, id.z, sigma, uvw, last);
+    bool update = pc.field.lighting != 3 || !valid ||
+                  ((id.x + 2*id.y + id.z + globalParams.frameNumber) & 3) == 0;
+    uint count = valid ? 1u : max(1u, pc.missSamples);
+    float3 freshDirect = 0, freshIndirect = 0, diagnostic = 0;
+    if (!valid || pc.historyWeight < 1)
     {
-        GSLight env = LoadSceneLight(0);
-        float3 sky = env.color * env.power;
-        if (globalParams.hasEnvMap && GSLightHasFlag(env,uint(GSLightFlagsBits.EnvironmentMap)))
-            sky *= max(0, globalParams.envSHCoeffs[0] * .28209479f);
-        indirect = sky * factor;
-        age++;
+        GSFogVolume medium = LoadFog(selected);
+        uint skip = medium.selfShadowing != 0 ? ~0u : selected;
+        for (uint k = 0; k < count; ++k)
+        {
+            FroxelLightSample sample = LightSampleInFroxel(id.xy, k);
+            float3 p = sample.Position(medium, a, b, scatter);
+            freshDirect += Direct(p, sample.direction, medium.anisotropy, skip, rng);
+#ifndef FOG_AMBIENT
+            if (update)
+                freshIndirect += Gather(p, sample.direction, medium.anisotropy, skip, sample.pixel, rng, diagnostic);
+#endif
+        }
     }
-    else if (pc.field.lighting == 2 || !valid || ((id.x + 2*id.y + id.z + globalParams.frameNumber) & 3) == 0)
+    factor *= total / count;
+#ifdef FOG_AMBIENT
+    GSLight env = LoadSceneLight(0);
+    float3 sky = env.color * env.power;
+    if (globalParams.hasEnvMap && GSLightHasFlag(env,uint(GSLightFlagsBits.EnvironmentMap)))
+        sky *= max(0, globalParams.envSHCoeffs[0] * .28209479f);
+    float3 direct = factor * freshDirect, indirect = scattering * sky;
+    float3 source = emission + direct + indirect;
+    if (pc.field.display == 10) source = direct;
+    if (pc.field.display == 11) source = indirect;
+    fogCells[id] = ResolveFroxelSource(float4(source, sigma), valid, last);
+#else
+    float4 history = 0;
+    if (valid) history = previousGather.SampleLevel(fogSampler, uvw, 0);
+    float age = history.a;
+    float3 direct = valid ? last.rgb / last.a : float3(0);
+    float3 indirect = valid ? history.rgb / last.a : float3(0);
+    if (!valid || pc.historyWeight < 1)
     {
-        uint2 pixel = uint2(uv * float2(globalParams.fbWidth,globalParams.fbHeight));
-        float3 fresh = factor * Gather(scatter,dir,g,skip,pixel,rng,diagnostic);
-        indirect = lerp(fresh, history.rgb, age / (age+1));
-        age++;
+        factor /= sigma;
+        float weight = min(pc.historyWeight, age / (age + 1));
+        direct = lerp(factor * freshDirect, direct, weight);
+        if (update)
+        {
+            indirect = lerp(factor * freshIndirect, indirect, weight);
+            age = min(64.f, age + count);
+        }
     }
-    currentDirect[id] = min(float4(direct,sigma), 65504.f);
-    currentGather[id] = min(float4(indirect,age), 65504.f);
+    if (pc.missSamples != 0)
+    {
+        currentDirect[id] = min(float4(sigma * direct, sigma), 65504.f);
+        currentGather[id] = min(float4(sigma * indirect, age), 65504.f);
+    }
     float3 source = emission + sigma*(direct+indirect);
     if (pc.field.display == 10) source = direct;
     if (pc.field.display == 11) source = indirect;
     if (pc.field.display == 12) source = diagnostic;
-    if (pc.field.display == 13) source = float3(!valid ? 1.f : 0.f,age/16,0);
+    if (pc.field.display == 13) source = valid ? float3(0, saturate(age / 16), 0) : float3(1, 0, 0);
     fogCells[id] = min(float4(source,sigma), 65504.f);
+#endif
 }

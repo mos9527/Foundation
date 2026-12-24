@@ -63,7 +63,7 @@ void BuildRealtimePathTracerRenderGraph(Renderer* renderer, RendererUBO* globals
             RendererUBO view = *globals;
             view.rasterCoverageFrame = view.frameNumber; // The fog pass shares raster's geometry shadow query.
             if (gpu.volumeBuffer != kInvalidHandle)
-                CullFogVolumes(view, *gpu.scene, cfg.froxel.enabled ? cfg.froxel.range : 0.f);
+                CullFogVolumes(view, *gpu.scene, cfg.froxel.enabled ? cfg.froxel.range : 0.f, cfg.froxel.startDistance);
             gpu.scene->PrepareViewMotionHistory(view, lastSample);
             cmd->UpdateBuffer(ubo, 0, AsBytes(AsSpan(view)));
         });
@@ -120,7 +120,8 @@ void BuildRealtimePathTracerRenderGraph(Renderer* renderer, RendererUBO* globals
                        .format = RHIResourceFormat::R32SignedFloat});
     auto Depth = renderer->CreateResource(
         "Depth",
-        RHITextureDesc{.usage = RHITextureUsageBits::DepthStencil | RHITextureUsageBits::SampledImage,
+        RHITextureDesc{.usage = RHITextureUsageBits::DepthStencil | RHITextureUsageBits::SampledImage |
+                           RHITextureUsageBits::TransferSource,
                        .extent = {w, h, 1},
                        .format = RHIResourceFormat::D32SignedFloat});
     const RHIExtent2D maskExtent = cfg.temporalReconstruction ? RHIExtent2D{w, h} : RHIExtent2D{1u, 1u};
@@ -371,30 +372,20 @@ void BuildRealtimePathTracerRenderGraph(Renderer* renderer, RendererUBO* globals
         return;
     if (!cfg.froxel.enabled || !cfg.froxel.lighting || cfg.froxel.slab)
     {
-        BuildFogVolumePass(renderer, gpu, cfg, true, out);
+        BuildFogVolumePass(renderer, globals, gpu, cfg, true, out);
         return;
     }
 
-    const auto field = Froxel::Allocate(renderer, out.extent, cfg.froxel);
+    const auto field = Froxel::Allocate(renderer, out, cfg.froxel);
     const auto grid = field.params.grid;
-    RHITextureDesc historyDesc{.dimension = RHITextureDimension::E3D,
-                               .usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage,
-                               .extent = {grid.width, grid.height, grid.slices},
-                               .format = Froxel::View().format};
-    const auto direct = renderer->CreateTemporalResource("Froxel direct history", historyDesc);
-    const auto gather = renderer->CreateTemporalResource("Froxel gather history", historyDesc);
-    struct TracePush
-    {
-        FroxelPush field;
-        uint32_t historyValid;
-    };
+    const bool gather = field.gather.IsValid();
     renderer->CreatePass(
         "Froxel sampled lighting", RHIDeviceQueueType::Graphics, 0u,
         [=](PassHandle p, Renderer* r)
         {
             constexpr auto stage = RHIPipelineStageBits::ComputeShader;
-            r->BindShader(p, RHIShaderStageBits::Compute, "main",
-                          r->GetApplication()->ResolveRelativePathBase("Data/Shaders/ECSFroxelPT.spv"),
+            auto shader = gather ? "Data/Shaders/ECSFroxelPT.spv" : "Data/Shaders/ECSFroxelPT_Ambient.spv";
+            r->BindShader(p, RHIShaderStageBits::Compute, "main", r->GetApplication()->ResolveRelativePathBase(shader),
                           AsBytes(AsSpan(compileOptions)));
             r->BindBufferUniform(p, GlobalUBO, stage, "globalParams");
             r->BindAccelerationStructureSRV(p, TLAS, stage, "TLAS");
@@ -406,39 +397,30 @@ void BuildRealtimePathTracerRenderGraph(Renderer* renderer, RendererUBO* globals
             r->BindBufferStorageRead(p, EmissiveClusterBuffer, stage, "gEmissiveClusters");
             r->BindBufferStorageRead(p, LightBVHNodeBuffer, stage, "lightBVHNodes");
             r->BindBufferStorageRead(p, LightBVHLightIndexBuffer, stage, "lightBVHLightIndices");
-            r->BindBufferStorageRead(p, SharcHashEntries, stage, "sharcHashEntries");
-            r->BindBufferStorageRead(p, SharcResolved, stage, "sharcResolved");
             r->BindBufferStorageRead(p, gpu.volumeBuffer, stage, "fogInstances");
             r->BindTextureSampler(p, TexSampler, "gTexSampler");
-            r->BindTextureSampler(p, EnvMapSampler, "gEnvMapSampler");
-            r->BindTextureSampler(p, LUTSampler, "gLutSampler");
             r->BindTextureSampler(p, field.sampler, "fogSampler");
             r->BindDescriptorSetRead(p, "gTextures2D", gpu.textures2D->GetDescriptorSetLayout());
             r->BindDescriptorSetRead(p, "gTextures3D", gpu.textures3D->GetDescriptorSetLayout());
-            r->BindTextureSRV(p, direct.Previous(), "previousDirect", stage, Froxel::View());
-            r->BindTextureSRV(p, gather.Previous(), "previousGather", stage, Froxel::View());
-            r->BindTextureUAV(p, direct.Current(), "currentDirect", stage, Froxel::View());
-            r->BindTextureUAV(p, gather.Current(), "currentGather", stage, Froxel::View());
-            r->BindTextureUAV(p, field.cells, "fogCells", stage, Froxel::View());
-            r->BindPushConstant(p, RHIShaderStageBits::Compute, 0, sizeof(TracePush));
+            Froxel::BindLighting(r, p, field);
+            if (gather)
+            {
+                r->BindBufferStorageRead(p, SharcHashEntries, stage, "sharcHashEntries");
+                r->BindBufferStorageRead(p, SharcResolved, stage, "sharcResolved");
+                r->BindTextureSampler(p, EnvMapSampler, "gEnvMapSampler");
+                r->BindTextureSampler(p, LUTSampler, "gLutSampler");
+                r->BindTextureSRV(p, field.gather.Previous(), "previousGather", stage, Froxel::View());
+                r->BindTextureUAV(p, field.lighting.Current(), "currentDirect", stage, Froxel::View());
+                r->BindTextureUAV(p, field.gather.Current(), "currentGather", stage, Froxel::View());
+            }
         },
-        [=, lastKey = uint64_t{}, lastFrame = UINT32_MAX, epoch = UINT32_MAX,
-         projection = UINT32_MAX](PassHandle p, Renderer* r, RHICommandList* cmd) mutable
+        [=, history = Froxel::History{}](PassHandle p, Renderer* r, RHICommandList* cmd) mutable
         {
-            const auto key = gpu.scene->GetReprojectionHistoryKey();
-            bool valid = r->IsPreviousValid(direct) && r->IsPreviousValid(gather) && key == lastKey &&
-                globals->frameNumber == lastFrame + 1 && globals->ptDenoiseHistoryEpoch == epoch &&
-                globals->cameraProjection == projection;
-            lastKey = key;
-            lastFrame = globals->frameNumber;
-            projection = globals->cameraProjection;
-            epoch = globals->ptDenoiseHistoryEpoch;
+            auto push = history.Advance(*r, field, cfg, *globals, *gpu.scene);
             r->CmdSetPipeline(p, cmd);
             r->CmdBindDescriptorSet(p, cmd, "gTextures2D", gpu.textures2D->GetDescriptorSet());
             r->CmdBindDescriptorSet(p, cmd, "gTextures3D", gpu.textures3D->GetDescriptorSet());
-            bool paused = cfg.ptRenderPaused && *cfg.ptRenderPaused;
-            r->CmdSetPushConstant(p, cmd, RHIShaderStageBits::Compute, 0,
-                                  TracePush{field.params, valid ? (paused ? 2u : 1u) : 0u});
+            r->CmdSetPushConstant(p, cmd, RHIShaderStageBits::Compute, 0, push);
             r->CmdDispatch(p, cmd, {grid.width, grid.height, grid.slices});
         });
     auto input = out;

@@ -62,14 +62,15 @@ namespace Foundation::RenderUtils
      * @brief Generates a mip-chain with one SPD compute dispatch (up to 12 generated mips, 6 layers).
      * @note numMips is the destination mip count, including mip 0. In place, mip 0 is left untouched.
      *       When src != dst, the first generated mip is written to dst mip 0; the source is sampled
-     *       on a virtual grid twice the destination extent (e.g. power-of-two Hi-Z resampling).
+     *       on a virtual grid twice the destination extent. Padded Hi-Z uses a min sampler and integer source footprints.
      *       SPD uses fixed 2x2 reductions, not area-weighted filtering of odd-sized mips.
      */
     inline void createCSMipGenerationSinglePass(
         Renderer* renderer, StringView name, RHIDeviceQueueType queue, ResourceHandle src, ResourceHandle dst,
         RHIResourceFormat srcFormat, RHIResourceFormat dstFormat, RHITextureAspectFlag srcAspect,
         RHITextureAspectFlag dstAspect, ResourceHandle srcSampler, uint32_t numMips, uint32_t numLayer = 1,
-        RHIDeviceSampler::SamplerDesc::Reduction reduction = RHIDeviceSampler::SamplerDesc::Reduction::WeightedAverage)
+        RHIDeviceSampler::SamplerDesc::Reduction reduction = RHIDeviceSampler::SamplerDesc::Reduction::WeightedAverage,
+        bool paddedHiZ = false)
     {
         using namespace Math;
         CHECK_MSG(numMips > 0, "SPD requires at least one destination mip.");
@@ -116,8 +117,16 @@ namespace Foundation::RenderUtils
                     reductionMode = 2;
                     break;
                 }
-                r->BindShader(self, RHIShaderStageBits::Compute, "csMain", r->GetApplication()->ResolveRelativePathBase("Data/Shaders/CSMipGenerationSinglePass.spv"),
-                              AsBytes(AsSpan(reductionMode)));
+                if (paddedHiZ)
+                {
+                    CHECK(src != dst && reduction == RHIDeviceSampler::SamplerDesc::Reduction::Min);
+                    r->BindShader(self, RHIShaderStageBits::Compute, "csMain",
+                                  r->GetApplication()->ResolveRelativePathBase("Data/Shaders/CSHiZ.spv"));
+                }
+                else
+                    r->BindShader(self, RHIShaderStageBits::Compute, "csMain",
+                                  r->GetApplication()->ResolveRelativePathBase("Data/Shaders/CSMipGenerationSinglePass.spv"),
+                                  AsBytes(AsSpan(reductionMode)));
                 r->BindPushConstant(self, RHIShaderStageBits::Compute, 0, sizeof(CSMipGenerationPush));
                 r->BindTextureSampler(self, srcSampler, "srcSampler");
                 r->BindBufferUnordered(self, SpdCounter, RHIPipelineStageBits::ComputeShader, "spdGlobalAtomic");
