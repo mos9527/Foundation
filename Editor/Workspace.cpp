@@ -356,10 +356,9 @@ namespace Editor
         mat4 world = pose.Matrix();
         world[3] -= world[2] * std::max(.5f, v.distance);
         int node = AddNode(Format("{} light", lightNames[type]), &world);
-        SceneLight light{node,
-                         {.flags = to_integer(GSLightFlagsBits::UseShadow),
-                          .color = {1, .92f, .78f},
-                          .power = type == kGSLightTypeDirectional ? 1.f : 10.f}};
+        SceneLight light{.node = node};
+        light.light.color = {1, .92f, .78f};
+        light.light.power = type == kGSLightTypeDirectional ? 1.f : 10.f;
         light.SetType(type);
         scene->lights.push_back(light);
         editLabel = "Add Light";

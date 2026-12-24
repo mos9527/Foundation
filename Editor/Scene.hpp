@@ -369,7 +369,7 @@ namespace Editor
         Vector<int> instanceNodes{GLOBAL_ALLOC};
         Vector<ScriptComponent> components{GLOBAL_ALLOC};
         int sdrViewLUT{-1};
-        bool useEnvironmentMap{true}, emissiveNEE{true};
+        bool useEnvironmentMap{true}, environmentUseShadow{true}, emissiveNEE{true};
     };
     class Scene : public SceneData
     {

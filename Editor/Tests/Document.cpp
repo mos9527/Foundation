@@ -1293,6 +1293,19 @@ int main(int argc, char** argv)
     CHECK(s.materials[0].baseColorUV == GSUVTransform{});
     move(true);
     CHECK(s.materials[0].baseColorUV == mapping);
+    CHECK(s.environmentUseShadow);
+    SceneLight newLight{};
+    for (uint32_t type = kGSLightTypeDirectional; type <= kGSLightTypeRect; ++type)
+    {
+        newLight.SetType(type);
+        CHECK(newLight.light.flags & to_integer(GSLightFlagsBits::UseShadow));
+    }
+    s.environmentUseShadow = false;
+    CHECK(h.Commit(s, "Disable sky shadows", Fields(Section::Settings)));
+    move(false);
+    CHECK(s.environmentUseShadow);
+    move(true);
+    CHECK(!s.environmentUseShadow);
     h.MarkSaved();
     String path = Format("{}/history-{}.fndoc", argv[1], SDL_GetTicksNS()), error;
     CHECK_MSG(SaveDocumentFile(path.c_str(), h.Current(), error), "{}", error);
@@ -1310,6 +1323,7 @@ int main(int argc, char** argv)
     SceneData disk;
     CHECK_MSG(LoadDocumentFile(path.c_str(), disk, error), "{}", error);
     CHECK(disk.nodes[1].documentID == id && disk.lights[0].light.power == 20);
+    CHECK(!disk.environmentUseShadow && !(disk.lights[0].light.flags & to_integer(GSLightFlagsBits::UseShadow)));
     CHECK(disk.meshes[0].source->indices == s.meshes[0].source->indices && disk.cameras[0].projection == 4);
     CHECK(disk.textures[0].documentID != disk.textures[1].documentID);
     CHECK(disk.materials[0].baseColorTexture == 1 && disk.textures[0].image == disk.textures[1].image);
@@ -1328,6 +1342,7 @@ int main(int argc, char** argv)
     CHECK(SDL_SaveFile(path.c_str(), handAuthored, sizeof(handAuthored) - 1));
     CHECK_MSG(LoadDocumentFile(path.c_str(), disk, error), "{}", error);
     CHECK(disk.nodes.size() == 1 && disk.nodes[0].documentID == 7 && disk.nodes[0].rest.position == float3(1, 2, 3));
+    CHECK(disk.environmentUseShadow);
     for (const char* malformed :
          {"{", "{}", R"({"format":"Foundation Scene","version":1,"nodes":[{"id":7,"scale":[1]}]})",
           R"({"format":"Foundation Scene","version":1,"materials":[{"id":8,"normalUV":[1,2]}]})",

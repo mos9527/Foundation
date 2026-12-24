@@ -61,6 +61,14 @@ namespace Editor::DocumentIO
             OptionalGroup(
                 a, "modules", !s.modules.empty(),
                 [&] { a.list(s.modules, [&](ScriptModule& module) { DOC_VALUES(module.path, module.source); }); });
+            // Older binary settings rows ended after modules.
+            if constexpr (std::is_same_v<A, Reader>)
+                if (a.Done())
+                {
+                    s.environmentUseShadow = true;
+                    break;
+                }
+            DOC_VALUES(s.environmentUseShadow);
             break;
         case Section::Order:
             a.group("order", [&] { a.array(s.order); });

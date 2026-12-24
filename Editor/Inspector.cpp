@@ -1315,7 +1315,7 @@ namespace Editor
         void EnvironmentProperties(Workspace& w, Sections& sections)
         {
             if (!sections.Show("Environment light",
-                               "source solid color tint strength power HDRI map azimuth rotation prefiltered sky preview mip"))
+                               "source solid color tint strength power HDRI map azimuth rotation cast shadows prefiltered sky preview mip"))
                 return;
             auto& scene = *w.scene;
             bool mapped = scene.environmentMap && scene.useEnvironmentMap;
@@ -1348,6 +1348,9 @@ namespace Editor
             w.EditValue(ImGui::DragFloat("##strength", &scene.environmentPower, .05f, 0.f, FLT_MAX, "%.3f",
                                          ImGuiSliderFlags_AlwaysClamp),
                         "Edit Environment", Section::Settings);
+            w.EditValue(ImGui::Checkbox("Cast shadows", &scene.environmentUseShadow), "Edit Environment",
+                        Section::Settings);
+            ImGui::SetItemTooltip("Test visibility when the path tracer samples the environment directly.");
             if (mapped)
             {
                 w.EditValue(FloatProperty("Azimuth", scene.environmentAzimuth, -360.f, 360.f, "%.1f deg"),

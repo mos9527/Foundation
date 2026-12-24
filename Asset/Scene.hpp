@@ -2,6 +2,7 @@
 #include <Resource/Curve.hpp>
 #include <Resource/Material.hpp>
 #include <Resource/Mesh.hpp>
+#include <Resource/SceneFlags.h>
 
 namespace Asset
 {
@@ -176,7 +177,7 @@ namespace Asset
     struct SceneLight
     {
         int node;
-        GSLight light;
+        GSLight light{.flags = to_integer(GSLightFlagsBits::UseShadow)};
         bool normalizePower{true};
         uint64_t documentID{};
         float intensityScale{1.f};

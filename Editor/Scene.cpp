@@ -1447,7 +1447,8 @@ namespace Editor
         }
         bool mapped = useEnvironmentMap && gpu->HasEnvironmentMap();
         t.lights[0] =
-            GSLight{.flags = kGSLightTypeEnvironment | (mapped ? to_integer(GSLightFlagsBits::EnvironmentMap) : 0u),
+            GSLight{.flags = kGSLightTypeEnvironment | (mapped ? to_integer(GSLightFlagsBits::EnvironmentMap) : 0u) |
+                             (environmentUseShadow ? to_integer(GSLightFlagsBits::UseShadow) : 0u),
                     .color = mapped ? environmentTint : environment,
                     .power = environmentPower,
                     .params = {environmentAzimuth, 0, 0, 0}};

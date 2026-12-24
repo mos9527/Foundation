@@ -67,7 +67,6 @@ namespace Editor::ScriptScene
             if (it == std::end(types))
                 luaL_error(L, "unknown light type '%s'", type);
             SceneLight item{};
-            item.light.flags = to_integer(GSLightFlagsBits::UseShadow);
             item.SetType(uint32_t(kGSLightTypeDirectional + (it - std::begin(types))));
             item.light.color = VectorField(L, table, "color", float3(1));
             if (glm::any(glm::lessThan(item.light.color, float3(0))))
