@@ -1,3 +1,8 @@
+// R2 tile jitter and neighborhood top-up follow NVIDIA RTXPT's NEE-AT local sampling pass.
+// Here each 8x8 tile stores eight weighted light IDs, one per 4x2 stratum.
+// https://github.com/NVIDIA-RTX/RTXPT/blob/f08d1c739071e0faad0c7c274d861124c511abab/Rtxpt/Lighting/LightsBaker.cpp#L943-L961
+// https://github.com/NVIDIA-RTX/RTXPT/blob/f08d1c739071e0faad0c7c274d861124c511abab/Rtxpt/Lighting/LightsBaker.hlsl#L1534-L1586
+// https://github.com/NVIDIA-RTX/RTXPT/blob/f08d1c739071e0faad0c7c274d861124c511abab/Rtxpt/Shaders/PathTracer/Lighting/LightingConfig.h#L25-L43
 import IMath;
 
 StructuredBuffer<uint2> observations;

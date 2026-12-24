@@ -1,5 +1,8 @@
-// Screen-space contribution feedback shared by raster and primary surface NEE.
-// Only the discrete light ID is reused. Resample the emitter and visibility.
+// Screen-space feedback inspired by NVIDIA RTXPT's NEE-AT light sampler and per-pixel reservoir.
+// Raster and primary surface NEE share a mixture of the spatial proposal and the previous tile's
+// weighted light IDs. We resample the emitter and test visibility for the selected candidate.
+// https://github.com/NVIDIA-RTX/RTXPT/blob/f08d1c739071e0faad0c7c274d861124c511abab/Rtxpt/Shaders/PathTracer/Lighting/LightSampler.hlsli#L184-L198
+// https://github.com/NVIDIA-RTX/RTXPT/blob/f08d1c739071e0faad0c7c274d861124c511abab/Rtxpt/Shaders/PathTracer/Lighting/LightingTypes.hlsli#L184
 StructuredBuffer<uint2> previousLights;
 RWStructuredBuffer<uint2> feedbackLights;
 struct GuideParams
