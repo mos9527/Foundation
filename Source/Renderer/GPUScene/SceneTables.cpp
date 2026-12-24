@@ -326,9 +326,8 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
         }
         lightBVH.lightIndices = UploadTable(mLightBVHLightIndexBuffer, Span<uint32_t>(bvh.lightIndices));
         uint32_t first = bvh.finiteLightIndexCount, end = lightBVH.lightIndices.count;
-        // Slot zero is the sky. Omit it from the raster range when it is at either end of the distant tree.
+        // The sky, when active, is always the first distant leaf. This range counts directionals only.
         if (first < end && bvh.lightIndices[first] == 0u) ++first;
-        if (first < end && bvh.lightIndices[end - 1] == 0u) --end;
         lightBVH.distantLightIndices = {lightBVH.lightIndices.offset + first, end - first};
         lightBVH.globalLightIndices = UploadTable(mLightBVHGlobalIndexBuffer, Span<uint32_t>(bvh.globalLightIndices));
     }

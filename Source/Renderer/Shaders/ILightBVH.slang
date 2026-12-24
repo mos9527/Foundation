@@ -126,9 +126,9 @@ float ComputeFiniteRootImportance(float3 posW, float3 normalW, bool upperHemisph
     return ComputeNodeImportance(posW, normalW, upperHemisphere, root);
 }
 
-float ComputeDistantNodeImportance(float3 posW, float3 normalW, bool upperHemisphere,
-                                   LightBVHNodeAttributes node)
+float ComputeDistantNodeImportance(uint nodeIndex, float3 normalW, bool upperHemisphere)
 {
+    LightBVHNodeAttributes node = UnpackLightBVHNode(GSLoad<GSLightBVHNode>(lightBVHNodes, nodeIndex));
     float flux = node.flux;
     float NdotL = 1.0f;
     float cosThetaCone = node.cosConeAngle;
@@ -147,19 +147,29 @@ float ComputeDistantNodeImportance(float3 posW, float3 normalW, bool upperHemisp
     return flux * NdotL;
 }
 
-float ComputeDistantRootImportance(float3 posW, float3 normalW, bool upperHemisphere)
+float ComputeDistantRootImportance(float3 normalW, bool upperHemisphere)
 {
-    if (GetUBO().lightBVHDistantNodes.count == 0u)
+    GSOffsetCount tree = GetUBO().lightBVHDistantNodes;
+    if (tree.count == 0u)
         return 0.0f;
-    return ComputeDistantNodeImportance(posW, normalW, upperHemisphere,
-        UnpackLightBVHNode(GSLoad<GSLightBVHNode>(lightBVHNodes, GetUBO().lightBVHDistantNodes.offset)));
+
+    // One leaf per light: D directionals use 2D-1 nodes, or 2D+1 with a sky.
+    // The mixed root's full-sphere cone would give even a back-facing sun its entire flux.
+    uint directionals = GetUBO().lightBVHDistantIndices.count;
+    if (directionals > 0u && tree.count == 2u * directionals + 1u)
+    {
+        float sky = ComputeDistantNodeImportance(tree.offset + 1u, normalW, upperHemisphere);
+        float sun = ComputeDistantNodeImportance(tree.offset + 2u, normalW, upperHemisphere);
+        return sky + sun;
+    }
+    return ComputeDistantNodeImportance(tree.offset, normalW, upperHemisphere);
 }
 
 float EvalMixtureTotal(float3 posW, float3 normalW, bool upperHemisphere, out float finiteWeight,
                        out float distantWeight)
 {
     finiteWeight = ComputeFiniteRootImportance(posW, normalW, upperHemisphere);
-    distantWeight = ComputeDistantRootImportance(posW, normalW, upperHemisphere);
+    distantWeight = ComputeDistantRootImportance(normalW, upperHemisphere);
     return finiteWeight + distantWeight;
 }
 
@@ -199,7 +209,7 @@ bool TraverseLightBVH(uint root, float3 posW, float3 normalW, bool upperHemisphe
     return true;
 }
 
-bool TraverseDistantLightBVH(float3 posW, float3 normalW, bool upperHemisphere, inout float u, out float pdf, out uint leafNodeIndex)
+bool TraverseDistantLightBVH(float3 normalW, bool upperHemisphere, inout float u, out float pdf, out uint leafNodeIndex)
 {
     pdf = 1.0f;
     leafNodeIndex = GetUBO().lightBVHDistantNodes.offset;
@@ -208,10 +218,8 @@ bool TraverseDistantLightBVH(float3 posW, float3 normalW, bool upperHemisphere, 
     {
         uint leftIndex = leafNodeIndex + 1u;
         uint rightIndex = GetUBO().lightBVHNodes.offset + header;
-        float leftImp = ComputeDistantNodeImportance(
-            posW, normalW, upperHemisphere, UnpackLightBVHNode(GSLoad<GSLightBVHNode>(lightBVHNodes, leftIndex)));
-        float rightImp = ComputeDistantNodeImportance(
-            posW, normalW, upperHemisphere, UnpackLightBVHNode(GSLoad<GSLightBVHNode>(lightBVHNodes, rightIndex)));
+        float leftImp = ComputeDistantNodeImportance(leftIndex, normalW, upperHemisphere);
+        float rightImp = ComputeDistantNodeImportance(rightIndex, normalW, upperHemisphere);
         float sum = leftImp + rightImp;
         if (sum <= 0.0f)
             return false;
@@ -331,7 +339,7 @@ float EvalFiniteTraversalPdf(uint root, float3 posW, float3 normalW, bool upperH
     return pdf;
 }
 
-float EvalDistantTraversalPdf(float3 posW, float3 normalW, bool upperHemisphere, uint lightIndex, out uint leafNodeIndex)
+float EvalDistantTraversalPdf(float3 normalW, bool upperHemisphere, uint lightIndex, out uint leafNodeIndex)
 {
     uint2 bits2 = GSLoad<uint2>(lightBVHBitmasks, GetUBO().firstLightBVHBitmask + lightIndex);
     uint64_t bitmask = ((uint64_t)bits2.y << 32) | bits2.x;
@@ -342,10 +350,8 @@ float EvalDistantTraversalPdf(float3 posW, float3 normalW, bool upperHemisphere,
     {
         uint leftIndex = leafNodeIndex + 1u;
         uint rightIndex = GetUBO().lightBVHNodes.offset + header;
-        float leftImp = ComputeDistantNodeImportance(
-            posW, normalW, upperHemisphere, UnpackLightBVHNode(GSLoad<GSLightBVHNode>(lightBVHNodes, leftIndex)));
-        float rightImp = ComputeDistantNodeImportance(
-            posW, normalW, upperHemisphere, UnpackLightBVHNode(GSLoad<GSLightBVHNode>(lightBVHNodes, rightIndex)));
+        float leftImp = ComputeDistantNodeImportance(leftIndex, normalW, upperHemisphere);
+        float rightImp = ComputeDistantNodeImportance(rightIndex, normalW, upperHemisphere);
         float sum = leftImp + rightImp;
         if (sum <= 0.0f)
             return 0.0f;
@@ -385,7 +391,7 @@ public float EvalLightSelectionPMF(LightSampleContext ctx, uint lightIndex, bool
         if (distantWeight <= 0.0f || GetUBO().lightBVHDistantNodes.count == 0u)
             return 0.0f;
         uint leafNodeIndex;
-        float traversalPdf = EvalDistantTraversalPdf(posW, normalW, upperHemisphere, index, leafNodeIndex);
+        float traversalPdf = EvalDistantTraversalPdf(normalW, upperHemisphere, index, leafNodeIndex);
         return (distantWeight / total) * traversalPdf * EvalLeafLightPdf(leafNodeIndex, lightIndex);
     }
 
@@ -447,7 +453,7 @@ public bool SampleLightSelection(LightSampleContext ctx, float u, out uint light
         float uDistant = saturate(uScaled / distantWeight);
         float traversalPdf;
         uint leafNodeIndex;
-        if (!TraverseDistantLightBVH(posW, normalW, upperHemisphere, uDistant, traversalPdf, leafNodeIndex))
+        if (!TraverseDistantLightBVH(normalW, upperHemisphere, uDistant, traversalPdf, leafNodeIndex))
             return false;
         float pickPdf;
         if (!PickLeafLight(leafNodeIndex, uDistant, pickPdf, lightIndex))

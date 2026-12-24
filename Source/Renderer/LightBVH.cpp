@@ -710,6 +710,7 @@ LightBVHBuild BuildLightBVH(Span<GSLight const> lights, Span<GSEmissiveCluster c
     distantData.lightsData.reserve(lights.size());
     distantData.lightIndices.reserve(lights.size());
     distantData.lightBitmasks = bvh.lightBitmasks;
+    bool hasSky = false;
 
     for (uint32_t i = 0; i < lights.size(); ++i)
     {
@@ -731,6 +732,12 @@ LightBVHBuild BuildLightBVH(Span<GSLight const> lights, Span<GSEmissiveCluster c
                 sort.lightIndex = i;
                 sort.entitySlot = i;
                 distantData.lightsData.push_back(sort);
+                if (type == kGSLightTypeEnvironment)
+                {
+                    hasSky = true;
+                    if (distantData.lightsData.size() > 1)
+                        std::swap(distantData.lightsData.front(), distantData.lightsData.back());
+                }
             }
             continue;
         }
@@ -789,8 +796,10 @@ LightBVHBuild BuildLightBVH(Span<GSLight const> lights, Span<GSEmissiveCluster c
     if (!distantData.lightsData.empty())
     {
         distantNodes.reserve(2u * distantData.lightsData.size());
-        buildInternal(options, splitFn, 0ull, 0u,
-                      Range{0u, static_cast<uint32_t>(distantData.lightsData.size())}, distantData);
+        // Isolate the full-sphere sky so the directional subtree keeps its cone, even for a dim HDRI.
+        // In preorder a mixed root is followed by the sky leaf and then the directional root.
+        uint32_t const count = static_cast<uint32_t>(distantData.lightsData.size());
+        buildInternal(options, splitFn, 0ull, 0u, Range{0u, count}, distantData, hasSky && count > 1 ? 1u : 0u);
         float unusedCos = kLightBVHInvalidCosConeAngle;
         computeLightingConesInternal(0u, distantData, unusedCos);
 
@@ -987,6 +996,9 @@ bool ValidateLightBVH(LightBVHBuild const& bvh, Span<GSLight const> lights,
 
     if (expectedDistant != 0)
     {
+        if (bvh.distantNodeCount != 2u * expectedDistant - 1u ||
+            bvh.distantRootNode + bvh.distantNodeCount != bvh.nodes.size())
+            return Fail("invalid distant tree size");
         stack.push({bvh.distantRootNode, 0u});
         while (!stack.empty())
         {
@@ -1009,6 +1021,10 @@ bool ValidateLightBVH(LightBVHBuild const& bvh, Span<GSLight const> lights,
                     if (lightIndex >= lights.size() ||
                         !IsDistantLightType(GSLightTypeCPU(lights[lightIndex])) || covered[lightIndex])
                         return Fail("invalid or duplicate distant light");
+                    if (GSLightTypeCPU(lights[lightIndex]) == kGSLightTypeEnvironment && expectedDistant > 1 &&
+                        (nodeIndex != bvh.distantRootNode + 1 || depth != 1 || count != 1 ||
+                         LightBVHNodeRightChild(bvh.nodes[bvh.distantRootNode]) != bvh.distantRootNode + 2))
+                        return Fail("sky must be the first child of the distant root");
                     covered[lightIndex] = 1u;
 
                     uint32_t replay = bvh.distantRootNode;

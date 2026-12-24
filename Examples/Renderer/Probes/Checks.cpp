@@ -1132,6 +1132,67 @@ namespace ProbeExample
         }
     }
 
+    static void CheckSkySampling(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
+    {
+        auto countLit = [&](uint32_t suns, bool enclosed, bool castShadows)
+        {
+            auto t = gpu.BeginScene(enclosed ? 2 : 1, 1, suns ? suns + 2 : 1, false);
+            t.instances[0] = {.scale = {2, 2, 1}, .resourceIndex = box.index};
+            if (enclosed)
+                t.instances[1] = {.scale = {10, 10, 10}, .resourceIndex = box.index};
+            t.materials[0] = {.baseColorFactor = float4(1), .metallicFactor = 0, .roughnessFactor = 1};
+            t.lights[0] = {.flags = kGSLightTypeEnvironment | to_integer(GSLightFlagsBits::EnvironmentMap) |
+                                    (castShadows ? to_integer(GSLightFlagsBits::UseShadow) : 0u),
+                           .color = float3(1), .power = suns ? 1.e-6f : 1.f};
+            for (uint32_t i = 0; i < suns; ++i)
+                t.lights[1 + i] = {.flags = kGSLightTypeDirectional, .color = float3(1), .power = 10000,
+                                   .direction = normalize(float3(i ? -.1f : .1f, 0, 1))};
+            if (suns)
+                t.lights[1 + suns] = {.flags = kGSLightTypePoint, .color = float3(1), .power = 2,
+                                      .position = {0, 0, 1.5f}};
+            auto tables = gpu.EndScene(t);
+            CHECK(tables.lightBVH.distantLightIndices.count == suns);
+            CHECK(tables.lightBVH.distantNodes.count == 2 * suns + 1);
+
+            RendererConfig cfg{.renderExtent = {32, 32}};
+            cfg.lightSamplerMode = LightSampler::BVH;
+            cfg.ptNEEAT = false;
+            RendererUBO ubo{};
+            ubo.ptMaxBounces = 0;
+            ubo.ptSamplesPerPixel = 1;
+            auto* r = ctx.renderer.get();
+            r->BeginSetup();
+            auto resources = CreateGPUSceneRendererResources(r, &gpu);
+            RendererOutputs out;
+            Example_BuildExampleRenderer(ExampleRenderer::ProgressivePT, r, &ubo, resources, cfg, out);
+            auto pixels = Examples_ReadbackColor(r, out.diffuse, cfg.renderExtent, sizeof(float4));
+            r->EndSetup();
+            FExampleOrbitCamera camera{.radius = 2, .rot = quat(0, 0, 0, 1)};
+            gpu.UpdateUBO(ubo);
+            Examples_UpdateCameraUBO(ubo, r, camera, cfg);
+            Examples_NewFrame(r);
+            r->WaitForFrame();
+            auto* color = r->DerefResource(pixels).Get<RHIBuffer*>()->Map<float4>();
+            int lit = 0;
+            for (int y = 8; y < 24; ++y)
+                for (int x = 8; x < 24; ++x)
+                    lit += color[y * 32 + x].x > .05f;
+            Examples_ResetRenderer(ctx);
+            return lit;
+        };
+
+        // Direct sky samples respect the same shadow switch as the other lights.
+        CHECK(countLit(0, false, true) > 16);
+        CHECK(countLit(0, true, true) == 0);
+        CHECK(countLit(0, true, false) > 16);
+        // A dim sky must not make a bright sun behind the surface steal local NEE samples.
+        for (uint32_t suns : {1u, 2u})
+        {
+            int lit = countLit(suns, false, true);
+            CHECK_MSG(lit >= 250, "Dim HDRI with {} back-facing suns: only {} of 256 samples lit", suns, lit);
+        }
+    }
+
     // Two equally bright lights, but only the left one reaches the center.
     // The feedback should learn this without changing the mean or tracing extra shadows.
     static void CheckLightFeedback(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
@@ -2963,6 +3024,7 @@ namespace ProbeExample
             reinterpret_cast<float4*>(map.bytes.data())[i] = float4(float3(i % 64 < 32 ? .2f : 1.8f), 1.f);
         CHECK(gpu.UploadEnvironmentMap(map) == GPUScene::Result::Ready);
         gpu.Join();
+        CheckSkySampling(ctx, gpu, box);
         transport.sun.clear();
         commit(false, 1, 0, true);
         b = transport;
