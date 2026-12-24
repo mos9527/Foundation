@@ -565,7 +565,7 @@ void PathTrace<S : ISampler>(uint2 pix, inout S rng, uint slot)
         if (!bsdf.IsDirac())
         {
             float lightDistance = AddLocalDirectLighting(hitState, bsdf, wo, localBeta, bounce,
-                                                        firstBounceCategory, rng, currentLightCtx, radiance, slot);
+                                                        firstBounceCategory, rng, currentLightCtx, radiance, slot, pix, globalParams.frameNumber);
 #if PT_WITH_NRD
             if (bounce == 0u)
                 hitDistance = float2(lightDistance);

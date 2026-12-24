@@ -109,6 +109,7 @@ RasterDirectSamples BuildRasterDirect(RasterFeatureContext const& ctx, RendererR
             renderer->CmdBindDescriptorSet(pass, cmd, "gTextures2D", textures->GetDescriptorSet());
             renderer->CmdDispatch(pass, cmd, {extent.x, extent.y, 1});
         });
+    feedback.Reduce(r, ctx.globals, RHIDeviceQueueType::Compute);
     return direct;
 }
 

@@ -92,6 +92,10 @@ namespace
         view.ubo.neeATHistoryShare = .75f;
         view.ubo.neeATMinSamples = 3;
         view.ubo.neeATWeightExponent = .5f;
+        view.ubo.neeATJitter = 0;
+        view.ubo.neeATTopUp = view.ubo.neeATDenseFeedback = 1;
+        view.ubo.neeATIndependentRNG = 1;
+        view.ubo.neeATCandidates = 4;
         view.config.ptSharc = false;
         view.config.ptLightingSampling = PTLightingSampling::Quarter;
         view.config.ptDenoiseDiffuseHistory = 43;
@@ -160,6 +164,9 @@ namespace
             CHECK(restored.config.rasterLightSampler == LightSampler::Uniform && restored.config.rasterNEEAT && restored.config.ptNEEAT);
             CHECK(restored.ubo.neeATHistoryShare == .75f && restored.ubo.neeATMinSamples == 3 &&
                   restored.ubo.neeATWeightExponent == .5f);
+            CHECK(restored.ubo.neeATJitter == 0 && restored.ubo.neeATTopUp == 1 &&
+                  restored.ubo.neeATIndependentRNG == 1 && restored.ubo.neeATDenseFeedback == 1 &&
+                  restored.ubo.neeATCandidates == 4);
             CHECK(restored.ubo.ptSamplesPerPixel == 7 && !restored.config.ptSharc && restored.taa.sampleCount == 16);
             CHECK(!restored.config.froxel.enabled && restored.config.froxel.lighting == 2 &&
                   !restored.config.froxel.probeLighting &&

@@ -160,16 +160,17 @@ void RayGenerationImpl(uint2 pix)
     {
         uint sampleIndex = globalParams.accumulatedFrames + subSample;
 
+        if (subSample > 0 && globalParams.neeATDenseFeedback == 0) slot = ~0u;
         // PCG or Sobol
         if ((kCompileOptions & uint32_t(PTCompileOptionsBits.SamplerPCG)) != 0)
         {
             PCG rng = PCG(pix, sampleIndex);
-            PathTrace(pix, subSample, rng, subSample == 0 ? slot : ~0u);
+            PathTrace(pix, subSample, rng, slot);
         }
         else
         {
             Sobol rng = Sobol(pix, sampleIndex, gSobolMatrices);
-            PathTrace(pix, subSample, rng, subSample == 0 ? slot : ~0u);
+            PathTrace(pix, subSample, rng, slot);
         }
     }
 }
@@ -604,7 +605,8 @@ void PathTrace<S : ISampler>(uint2 pix, uint subSample, inout S rng, uint slot)
         lastLightCtx = currentLightCtx;
         if (!bsdf.IsDirac())
             AddLocalDirectLighting(hitState, bsdf, wo, localBeta,
-                                   bounce, firstBounceCategory, rng, currentLightCtx, radiance, slot);
+                                   bounce, firstBounceCategory, rng, currentLightCtx, radiance, slot, pix,
+                                   globalParams.accumulatedFrames + subSample, subSample);
 
         if (bounce == globalParams.ptMaxBounces)
             break;

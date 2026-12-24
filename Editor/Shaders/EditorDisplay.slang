@@ -88,10 +88,11 @@ float3 GuideRamp(float t)
 float3 ShowFeedback(float2 uv)
 {
     uint2 extent = uint2(pc.neeATExtent & 0xffffu, pc.neeATExtent >> 16);
-    uint2 tile = uint2(uv * extent) / 8;
-    uint2 grid = extent / 8;
-    if (any(tile >= grid)) return 0;
-    uint base = (tile.y * grid.x + tile.x) * 8;
+    uint2 pixel = uint2(uv * extent);
+    if (any(pixel >= extent)) return 0;
+    uint2 shift = pc.diagnostic != 0 ? neePrevious[0] : neeCurrent[0];
+    uint2 tile = (pixel + shift) / 8;
+    uint base = 1 + (tile.y * ((extent.x + 14) / 8) + tile.x) * 8;
     uint2 entries[8];
     uint count = 0;
     float total = 0;

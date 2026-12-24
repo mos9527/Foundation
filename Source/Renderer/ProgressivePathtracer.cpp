@@ -179,14 +179,15 @@ void BuildProgressivePathTracerRenderGraph(Renderer* renderer, RendererUBO* glob
             r->BindDescriptorSetRead(self, "gTextures2D", gpu.textures2D->GetDescriptorSetLayout());
             r->BindDescriptorSetRead(self, "gTextures3D", gpu.textures3D->GetDescriptorSetLayout());
         },
-        [=](PassHandle self, Renderer* r, RHICommandList* cmd) mutable
+        [=, initialized = false](PassHandle self, Renderer* r, RHICommandList* cmd) mutable
         {
             r->CmdSetPipeline(self, cmd);
             r->CmdBindDescriptorSet(self, cmd, "gTextures2D", gpu.textures2D->GetDescriptorSet());
             r->CmdBindDescriptorSet(self, cmd, "gTextures3D", gpu.textures3D->GetDescriptorSet());
-            bool canTrace = (!cfg.ptRenderPaused || !*cfg.ptRenderPaused);
+            bool canTrace = !initialized || !cfg.ptRenderPaused || !*cfg.ptRenderPaused;
             if (canTrace)
             {
+                initialized = true;
                 feedback.Begin(r, self, cmd, shaderExecutionReordering, *globals, 0);
                 if (shaderExecutionReordering)
                     cmd->TraceRays(w, h, 1);
@@ -195,6 +196,7 @@ void BuildProgressivePathTracerRenderGraph(Renderer* renderer, RendererUBO* glob
             }
         });
 
+    feedback.Reduce(renderer, globals, RHIDeviceQueueType::Graphics, cfg.ptRenderPaused);
     RenderUtils::createPSDepthCopyPass(renderer, "Copy Depth UAV to DSV", DepthUAV, Depth, {w, h});
 
     out.extent = {w, h};

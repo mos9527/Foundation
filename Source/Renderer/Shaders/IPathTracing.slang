@@ -927,9 +927,37 @@ bool SampleVisibleSceneLight<S : ISampler>(
     inout S rng,
     out LightLiSample Li,
     out uint lightID,
-    uint skipVolume)
+    uint skipVolume,
+    bool primary = false,
+    uint2 pixel = uint2(0),
+    uint sampleIndex = 0)
 {
+#if PT_LIGHT_FEEDBACK
+    bool guided = useGuide && primary;
+    uint count = guided ? clamp(globalParams.neeATCandidates, 1u, 8u) : 1u;
+    PCG nee = PCG(pixel, sampleIndex, 0x62ae71u);
+    // Always advance the path sampler by four dimensions, even in split mode.
+    float4 xi = float4(rng.sample(), rng.sample(), rng.sample2D());
+    NEEReservoir reservoir = {};
+    Li = LightLiSample();
+    lightID = ~0u;
+    [loop] for (uint i = 0; i < count; ++i)
+    {
+        if (i > 0 || (guided && globalParams.neeATIndependentRNG != 0))
+            xi = float4(nee.sample(), nee.sample(), nee.sample2D());
+        uint id;
+        LightLiSample candidate = SampleSceneLight(ctx, xi.x, xi.y, xi.zw, id);
+        if (candidate.pdf <= EPS) continue;
+        if (count == 1 || reservoir.Consider(candidate.Li, dot(ctx.ns, candidate.wi), nee.sample()))
+        {
+            Li = candidate;
+            lightID = id;
+        }
+    }
+    if (count > 1 && reservoir.selected > 0) Li.Li *= reservoir.Correction(count);
+#else
     Li = SampleSceneLight(ctx, rng.sample(), rng.sample(), rng.sample2D(), lightID);
+#endif
     if (Li.pdf <= EPS)
         return false;
 
@@ -1054,11 +1082,15 @@ float AddLocalDirectLighting<S : ISampler>(
     inout S rng,
     LightSampleContext ctx,
     inout PathRadiance radiance,
-    uint slot = ~0u)
+    uint slot = ~0u,
+    uint2 pixel = uint2(0),
+    uint sampleIndex = 0,
+    uint subSample = 0)
 {
     LightLiSample Li;
     uint lightID;
-    if (!SampleVisibleSceneLight(hit.position, hit.geometryNormal, ctx, rng, Li, lightID, ~0u))
+    if (!SampleVisibleSceneLight(hit.position, hit.geometryNormal, ctx, rng, Li, lightID, ~0u, bounce == 0,
+                                 pixel, sampleIndex))
         return 0.0f;
 
     float3 wi = WorldToShadingLocal(hit, Li.wi);
@@ -1074,7 +1106,7 @@ float AddLocalDirectLighting<S : ISampler>(
         AddRadiance(radiance.diffuse, fD * scale, true);
         AddRadiance(radiance.specular, fS * scale, true);
 #if PT_LIGHT_FEEDBACK
-        if (useGuide) RecordFeedback(slot, lightID, (fD + fS) * scale);
+        if (useGuide) RecordFeedback(slot, lightID, (fD + fS) * scale, subSample);
 #endif
     }
     else

@@ -66,11 +66,20 @@ DirectLighting SampleDirect(uint slot, bool sampleLocal, uint2 pixel, float3 p, 
 
     if (sampleLocal)
     {
-        float pmf;
-        uint index;
         if (useGuide) ctx.guideTile = ReprojectGuide(p);
-        if (SampleGuided(ctx, rng.sample(), uniformLights, index, pmf))
+        uint count = useGuide ? clamp(globalParams.neeATCandidates, 1u, 8u) : 1u;
+        PCG nee = PCG(pixel, globalParams.frameNumber, 0x62ae71u);
+        NEEReservoir reservoir = {};
+        uint chosenID = ~0u;
+        LightLiSample chosen = LightLiSample();
+        float chosenPMF = 0;
+        [loop] for (uint i = 0; i < count; ++i)
         {
+            bool split = i > 0 || (useGuide && globalParams.neeATIndependentRNG != 0);
+            float u = split ? nee.sample() : rng.sample();
+            uint index;
+            float pmf;
+            if (!SampleGuided(ctx, u, uniformLights, index, pmf)) continue;
             GSLight light = GetLight(index);
             uint type = GSLightType(light);
             bool pointOrSpot = type == kGSLightTypePoint || type == kGSLightTypeSpot;
@@ -78,17 +87,29 @@ DirectLighting SampleDirect(uint slot, bool sampleLocal, uint2 pixel, float3 p, 
                 light = PunctualLight(light, p);
             else if (pointOrSpot && !HasSampleableExtent(light, p))
                 light.params.x = 0;
-            LightLiSample sample = SampleAnalyticLight(light, ctx, rng.sample2D());
+            LightLiSample sample = SampleAnalyticLight(light, ctx, split ? nee.sample2D() : rng.sample2D());
             float cutoff = globalParams.rasterMinLightTileIncidentEnergy;
             if (pointOrSpot && (sample.isDelta ? MaxComponent(sample.Li) < cutoff :
                 MaxComponent(light.color * light.power) < cutoff * LengthSquared(light.position - p)))
-                sample.pdf = 0;
+                continue;
+            if (sample.pdf <= 0) continue;
+            if (count == 1 || reservoir.Consider(sample.Li / (sample.pdf * pmf), dot(n, sample.wi), nee.sample()))
+            {
+                chosenID = index;
+                chosen = sample;
+                chosenPMF = pmf;
+            }
+        }
+        if (chosenID != ~0u)
+        {
+            float weight = float(localPeriod) / chosenPMF;
+            if (count > 1) weight *= reservoir.Correction(count);
             float3 diffuse = 0, specular = 0;
-            AccumulateEmitter(pixel, ctx, light, sample, float(localPeriod) / pmf, toLocal, wo, bsdf, fullReceiver,
+            AccumulateEmitter(pixel, ctx, GetLight(chosenID), chosen, weight, toLocal, wo, bsdf, fullReceiver,
                               diffuse, specular, result.distance, visible, rays);
             result.diffuse += diffuse;
             result.specular += specular;
-            if (useGuide) RecordFeedback(slot, index, diffuse * albedo + specular);
+            if (useGuide) RecordFeedback(slot, chosenID, diffuse * albedo + specular);
         }
     }
     result.visibility = rays > 0 ? visible / rays : 1;

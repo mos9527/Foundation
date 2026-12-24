@@ -277,7 +277,11 @@ namespace Editor
                     VALUES(v.enableTAA, v.taa.historyWeight, v.taa.jitterSpread, v.taa.sampleCount, v.taa.neighborhoodClamp);
                 });
             });
-            group("neeAT", [&] { VALUES(u.neeATHistoryShare, u.neeATMinSamples, u.neeATWeightExponent); });
+            group("neeAT", [&]
+            {
+                VALUES(u.neeATHistoryShare, u.neeATMinSamples, u.neeATWeightExponent);
+                VALUES(u.neeATJitter, u.neeATTopUp, u.neeATIndependentRNG, u.neeATDenseFeedback, u.neeATCandidates);
+            });
             group("pathTracing", [&]
             {
                 VALUES(c.ptSampler, c.lightSamplerMode, c.ptNEEAT, c.energyCompensation, c.ptPrimaryLightVisibility,
@@ -378,6 +382,11 @@ namespace Editor
             limit(u.neeATHistoryShare, 0.f, .95f);
             limit(u.neeATMinSamples, 1u, 8u);
             limit(u.neeATWeightExponent, 0.f, 2.f);
+            limit(u.neeATJitter, 0u, 1u);
+            limit(u.neeATTopUp, 0u, 1u);
+            limit(u.neeATIndependentRNG, 0u, 1u);
+            limit(u.neeATDenseFeedback, 0u, 1u);
+            limit(u.neeATCandidates, 1u, 8u);
             limit(u.ptMaxBounces, 0u, 100u);
             limit(u.ptFireflyClamp, 1.f, 100.f);
             limit(u.ptSamplesPerPixel, 1u, 64u);

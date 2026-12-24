@@ -331,6 +331,25 @@ namespace Editor
             view.reset |= FloatProperty("Weight exponent", u.neeATWeightExponent, 0.f, 2.f);
             ImGui::SetItemTooltip("Raise each positive contribution to this power. 0 counts occurrences, "
                                   "1 uses luminance, higher values favor bright samples.");
+            auto toggle = [&](const char* label, uint32_t& value, const char* hint)
+            {
+                bool enabled = value != 0;
+                if (ImGui::Checkbox(label, &enabled))
+                {
+                    value = enabled;
+                    view.reset = true;
+                }
+                ImGui::SetItemTooltip("%s", hint);
+            };
+            toggle("Temporal tile jitter", u.neeATJitter, "Shift the 8x8 feedback grid each frame with an R2 sequence.");
+            toggle("Neighbor top-up", u.neeATTopUp, "Add 64 random observations from a 32x32 neighborhood per tile.");
+            toggle("Independent NEE RNG", u.neeATIndependentRNG,
+                   "Use a separate PCG stream for primary light selection and emitter sampling.");
+            toggle("Per-pixel feedback", u.neeATDenseFeedback,
+                   "Use all shaded pixels and progressive subsamples instead of one observation per 4x2 stratum.");
+            view.reset |= UIntProperty("NEE candidates", u.neeATCandidates, 1, 8);
+            ImGui::SetItemTooltip("Resample by estimated incident light before testing visibility once. "
+                                  "More candidates cost additional light sampling work.");
         }
 
         bool PresetStepper(const char* name, uint32_t& value, Span<const uint32_t> presets, const char* format)

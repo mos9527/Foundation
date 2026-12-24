@@ -352,6 +352,7 @@ void BuildRealtimePathTracerRenderGraph(Renderer* renderer, RendererUBO* globals
                 initialized = true;
             }
         });
+    feedback.Reduce(renderer, globals, RHIDeviceQueueType::Graphics, cfg.ptRenderPaused);
     RenderUtils::createPSDepthCopyPass(renderer, "Copy Depth UAV to DSV", DepthUAV, Depth, {w, h});
     out.extent = {w, h};
     out.globalUBO = GlobalUBO;

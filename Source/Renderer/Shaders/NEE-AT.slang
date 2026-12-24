@@ -12,29 +12,28 @@ struct GuideParams
 
 uint GuideTile(uint2 pixel)
 {
-    uint2 tile = pixel / 8u;
-    uint2 size = guideParams.extent / 8u;
-    return all(tile < size) ? (tile.y * size.x + tile.x) * 8u : ~0u;
+    if (any(pixel >= guideParams.extent)) return ~0u;
+    uint2 tile = (pixel + previousLights[0]) / 8u;
+    return 1u + (tile.y * ((guideParams.extent.x + 14u) / 8u) + tile.x) * 8u;
 }
 
-// One writer per 4x2 stratum. Match the rotating local-light phase even at
+// Sparse mode uses one writer per 4x2 stratum. Match the rotating local-light phase even at
 // quarter rate, and clear misses before any early return in the trace.
 uint BeginFeedback(uint2 pixel, uint2 lightingStep = uint2(1, 1))
 {
+    uint slot = pixel.y * guideParams.extent.x + pixel.x;
+    feedbackLights[slot] = 0;
+    if (globalParams.neeATDenseFeedback != 0) return slot;
     uint phase = (0u - globalParams.frameNumber) & 3u;
     uint row = phase >> 1;
     uint col = ((phase & 1u) ^ row) | ((globalParams.frameNumber >> 1) & 2u);
     // Realtime PT only shades the top-left pixel of a reduced-rate cell.
     uint2 writer = uint2(col, row) & ~(lightingStep - 1u);
     if (any((pixel & uint2(3, 1)) != writer)) return ~0u;
-    uint base = GuideTile(pixel);
-    if (base == ~0u) return ~0u;
-    uint slot = base + (pixel.y & 6u) + ((pixel.x >> 2) & 1u);
-    feedbackLights[slot] = 0;
     return slot;
 }
 
-void RecordFeedback(uint slot, uint id, float3 contribution)
+void RecordFeedback(uint slot, uint id, float3 contribution, uint subSample = 0)
 {
     if (slot == ~0u) return;
     float w = dot(max(contribution, 0.0f), float3(0.2126f, 0.7152f, 0.0722f));
@@ -43,9 +42,38 @@ void RecordFeedback(uint slot, uint id, float3 contribution)
         float exponent = clamp(globalParams.neeATWeightExponent, 0.0f, 2.0f);
         w = min(w, 1e12f);
         if (exponent != 1.0f) w = exponent == 0.0f ? 1.0f : pow(w, exponent);
+        // Progressive PT can have multiple primary samples per invocation.
+        if (subSample > 0)
+        {
+            uint2 prior = feedbackLights[slot];
+            float sum = asfloat(prior.y) + w;
+            PCG rng = PCG(uint2(slot, subSample), globalParams.frameNumber, 0x513fcdu);
+            if (rng.sample() * sum >= w) id = prior.x;
+            w = sum;
+        }
         feedbackLights[slot] = uint2(id, asuint(w));
     }
 }
+
+// Resample candidates from the same mixture before tracing visibility.
+// Keep the original mixture PDF for MIS and correct only the chosen estimate.
+struct NEEReservoir
+{
+    float total;
+    float selected;
+
+    [mutating] bool Consider(float3 estimate, float cosine, float u)
+    {
+        float w = dot(max(estimate, 0.0f), float3(0.2126f, 0.7152f, 0.0722f)) * max(0.05f, abs(cosine));
+        if (!(w > 0) || !isfinite(w)) return false;
+        total += w;
+        if (u * total >= w) return false;
+        selected = w;
+        return true;
+    }
+
+    float Correction(uint count) { return (total / selected) / float(count); }
+};
 
 uint ReprojectGuide(float3 world)
 {

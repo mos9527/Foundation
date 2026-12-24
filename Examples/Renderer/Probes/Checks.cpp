@@ -1210,8 +1210,11 @@ namespace ProbeExample
         for (auto kind : {ExampleRenderer::Raster, ExampleRenderer::ProgressivePT, ExampleRenderer::RealtimePT})
         for (auto spatial : {LightSampler::Uniform, LightSampler::BVH})
         {
-            double mean[3]{}, variance[3]{};
-            for (int guided = 0; guided <= 2; ++guided)
+            // Sweep the individual additions on progressive BVH. Also check the
+            // old fixed grid and the combined path on every backend.
+            bool sweep = IsProgressivePT(kind) && spatial == LightSampler::BVH;
+            double mean[8]{}, variance[8]{};
+            for (int guided = 0; guided <= 7; ++guided)
             {
                 auto* r = ctx.renderer.get();
                 RendererConfig cfg{.viewFlags = ViewFlagsBits::EnableRasterRTShadows, .renderExtent = {65, 65}};
@@ -1223,8 +1226,14 @@ namespace ProbeExample
                 cfg.rasterShadowScalePercent = 100;
                 cfg.rasterLocalLightPeriod = 1;
                 RendererUBO ubo{};
-                if (guided == 2)
+                if (!sweep && guided > 2 && guided < 7) continue;
+                if (guided >= 2)
                 {
+                    ubo.neeATJitter = guided >= 3;
+                    ubo.neeATTopUp = guided >= 4;
+                    ubo.neeATDenseFeedback = guided >= 5;
+                    ubo.neeATIndependentRNG = guided >= 6;
+                    ubo.neeATCandidates = guided >= 7 ? 4 : 1;
                     ubo.neeATHistoryShare = .75f;
                     ubo.neeATMinSamples = 2;
                     ubo.neeATWeightExponent = .5f;
@@ -1274,14 +1283,14 @@ namespace ProbeExample
                     mean[guided] += value / 256;
                     variance[guided] -= value * value / 256;
                 }
+                constexpr const char* modes[] = {"off", "default", "fixed", "+jitter", "+top-up", "+dense", "+PCG", "+WRS4"};
+                std::fprintf(stderr, "NEE-AT %s %s %s mean %.5f variance %.5f\n",
+                             IsRaster(kind) ? "Raster" : IsProgressivePT(kind) ? "Progressive" : "Realtime",
+                             spatial == LightSampler::Uniform ? "Uniform" : "LightBVH", modes[guided],
+                             mean[guided], variance[guided]);
+                CHECK(mean[0] > 0 && std::abs(mean[0] - mean[guided]) < .07 * mean[0]);
                 Examples_ResetRenderer(ctx);
             }
-            std::fprintf(stderr, "NEE-AT %s %s (off/default/tuned) mean %.5f / %.5f / %.5f, variance %.5f / %.5f / %.5f\n",
-                         IsRaster(kind) ? "Raster" : IsProgressivePT(kind) ? "Progressive" : "Realtime",
-                         spatial == LightSampler::Uniform ? "Uniform" : "LightBVH",
-                         mean[0], mean[1], mean[2], variance[0], variance[1], variance[2]);
-            CHECK(mean[0] > 0 && std::abs(mean[0] - mean[1]) < .07 * mean[0]);
-            CHECK(std::abs(mean[0] - mean[2]) < .07 * mean[0]);
             CHECK(variance[1] < .8 * variance[0] && variance[2] < .8 * variance[1]);
         }
     }
