@@ -199,6 +199,11 @@ namespace Editor
         }
         if (auto hint = outputs[int(v.display)].hint)
             ImGui::SetItemTooltip("%s", hint);
+        if (v.pipeline == Pipeline::Raster)
+        {
+            UI::Property("Debug queues");
+            changed |= DebugQueueFilter(v, false);
+        }
         return changed;
     }
 
@@ -678,17 +683,18 @@ namespace Editor
                 ImGui::EndDisabled();
             }
             bool raster = v.pipeline == Pipeline::Raster, progressive = v.pipeline == Pipeline::Progressive;
-            if (raster && sections.Show("Transparency", "alpha blend stochastic forward reference AVBOIT"))
+            if (raster && sections.Show("Transparency", "alpha opacity transmission stochastic forward reference AVBOIT"))
             {
-                UI::Property("Transparency");
-                int method = int(cfg.transparency);
-                if (ImGui::Combo("##rasterTransparency", &method, kRasterTransparencyNames, 3))
+                UI::Property("Blended alpha");
+                int method = int(cfg.transparency) - 1;
+                if (ImGui::Combo("##rasterTransparency", &method, kRasterTransparencyNames,
+                                 int(std::size(kRasterTransparencyNames))))
                 {
-                    cfg.transparency = RasterTransparency(method);
+                    cfg.transparency = RasterTransparency(method + 1);
                     v.rebuild = true;
                 }
-                ImGui::SetItemTooltip(
-                    "Forward and AVBOIT draw meshes marked Alpha blend. Fog uses a separate froxel grid.");
+                ImGui::SetItemTooltip("Applies only to materials with Alpha Mode set to Blended. "
+                                      "Transmission uses a separate screen-space pass.");
                 if (cfg.transparency == RasterTransparency::AVBOIT)
                 {
                     v.rebuild |= UIntProperty("OIT tile (px)", cfg.oitTileSize, 4, 128);
@@ -719,7 +725,7 @@ namespace Editor
                 else
                 {
                     auto& grid = cfg.froxel;
-                    bool const mixed = raster && cfg.transparency != RasterTransparency::Stochastic;
+                    bool const mixed = raster && (w.scene->gpu->GetRasterQueueMask() & ~RasterQueueBit(RasterQueue::Opaque));
                     if (mixed)
                         ImGui::TextUnformatted("Froxel fog for transparent layers");
                     else
@@ -814,8 +820,8 @@ namespace Editor
                     ImGui::SetItemTooltip("Density samples per volume along each light ray. One is enough for uniform density.");
                 }
             }
-            if (sections.Show("Viewport", "debug views display output sRGB gamma encoding resolution render scale extent "
-                                          "matcap brightness reconstruction upscaling FSR"))
+            if (sections.Show("Viewport", "debug views queues opaque transparency transmission display output sRGB "
+                                          "gamma encoding resolution render scale extent matcap brightness reconstruction upscaling FSR"))
             {
                 UI::Property("Display");
                 DisplayCombo(v);
@@ -872,7 +878,7 @@ namespace Editor
                     v.rebuild |= Flag("Frustum culling", cfg.cullFlags, CullFlagsBits::Frustum);
                     v.rebuild |= Flag("Occlusion culling", cfg.cullFlags, CullFlagsBits::Occlusion);
                     v.rebuild |= Flag("Backface culling", cfg.cullFlags, CullFlagsBits::Backface);
-                    ImGui::SetItemTooltip("Use each material's Face culling mode for G-buffer triangles. "
+                    ImGui::SetItemTooltip("Use each material's Face culling mode for rasterized meshes. "
                                           "Turn off to show both sides of all triangles.");
                 }
                 if (sections.Show("Raster lighting", "force hard shadows shadow preset sun only first directional local light sampling "
@@ -1460,8 +1466,17 @@ namespace Editor
                 m.cullMode = GSCullMode(cull);
                 w.Edited("Edit Material", Fields(Section::Materials));
             }
-            ImGui::SetItemTooltip("Applies to Rasterizer G-buffer triangles when Backface culling is enabled.");
+            ImGui::SetItemTooltip("Applies to rasterized meshes when Backface culling is enabled.");
             w.EditValue(ColorProperty("Base color", m.baseColorFactor), "Edit Material", Section::Materials);
+            UI::Property("Alpha Mode");
+            int alphaMode = int(m.alphaMode);
+            if (ImGui::Combo("##alphaMode", &alphaMode, "Stochastic\0Blended\0"))
+            {
+                m.alphaMode = GSAlphaMode(alphaMode);
+                w.Edited("Set Alpha Mode", Fields(Section::Materials));
+            }
+            ImGui::SetItemTooltip("Applies when base color or its texture has transparency. Stochastic writes depth; "
+                                  "Blended uses the view's transparency method. Transmission takes priority.");
             w.EditValue(HDRColorProperty("Emission", m.emissiveFactor), "Edit Material", Section::Materials);
             w.EditValue(FloatProperty("Normal scale", m.normalScale, -8, 8), "Edit Material", Section::Materials);
             w.EditValue(FloatProperty("IOR", m.ior, 1, 3), "Edit Material", Section::Materials);
@@ -1574,7 +1589,7 @@ namespace Editor
                 w.activeMaterial = slots.empty() ? 0 : slots.front();
             if (sections.Show("Material", "surface base color metallic roughness emissive emission HDR exposure normal "
                                           "shader face culling double-sided transmission ior specular sheen clearcoat "
-                                          "subsurface anisotropy hair Chiang beta alpha cuticle tilt textures UV "
+                                          "subsurface anisotropy hair Chiang beta alpha mode stochastic blended cuticle tilt textures UV "
                                           "transform offset scale rotation"))
                 MaterialControls(w, {slots.data(), slots.size()}, sceneMaterials);
             bool hair = w.scene->materials[w.activeMaterial].shaderBlockID == 1;
@@ -1767,22 +1782,6 @@ namespace Editor
                 if (volume.node == selected)
                     VolumeProperties(w, volume, sections);
             const auto count = std::ranges::count(w.scene->instances, selected, &SceneMeshInstance::node);
-            if (count && sections.Show("Transparency", "alpha blend forward AVBOIT mesh"))
-            {
-                int slot = 0;
-                for (auto& mesh : w.scene->instances)
-                {
-                    if (mesh.node != selected)
-                        continue;
-                    ImGui::PushID(slot++);
-                    auto label = Format("Alpha blend / {}", w.scene->materialNames[mesh.material]);
-                    w.EditValue(ImGui::Checkbox(label.c_str(), &mesh.alphaBlend), "Set Alpha Blend",
-                                Section::Instances);
-                    ImGui::SetItemTooltip("Route scalar opacity to the view's transparency mode. Transmission and "
-                                          "curves keep stochastic coverage.");
-                    ImGui::PopID();
-                }
-            }
             if (count && sections.Show("Baked lighting", "contribute baked GI probes lightmap mesh"))
             {
                 const auto enabled = std::ranges::count_if(w.scene->instances, [&](auto& mesh)

@@ -34,6 +34,18 @@ foreach(SlangFile IN LISTS SLANG_FILES)
     set(PathtracerDefines)
     set(ShaderIncludes)
     set(ShaderDefines)
+    if (ShaderName MATCHES "^(ECSCullInstances|ECSCullMeshlets|EMSBasic)$")
+        slangc_compile("Shader_${ShaderName}_Queue"
+            SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_Queue"
+            CAPABILITIES ${ShaderCapabilities} DEFINES RASTER_QUEUE=1)
+        add_dependencies(Foundation_Shaders "Shader_${ShaderName}_Queue")
+    endif()
+    if (ShaderName STREQUAL "ECSQueueOrder")
+        slangc_compile(Shader_ECSQueueCompact
+            SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "ECSQueueCompact"
+            CAPABILITIES ${ShaderCapabilities} DEFINES QUEUE_COMPACT=1)
+        add_dependencies(Foundation_Shaders Shader_ECSQueueCompact)
+    endif()
     if (ShaderName STREQUAL "ECSOITResolve")
         slangc_compile("Shader_ECSOITResolve_Reduced"
             SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "ECSOITResolve_Reduced"
@@ -45,24 +57,42 @@ foreach(SlangFile IN LISTS SLANG_FILES)
             SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "ETransparency_Splat"
             DEFINES OIT_SPLAT=1 OIT_FOG=0 OIT_GRID=0 OIT_RT=0)
         add_dependencies(Foundation_Shaders "Shader_ETransparency_Splat")
-        foreach(grid 0 1)
+        slangc_compile(Shader_ETransparency_Pick
+            SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "ETransparency_Pick"
+            DEFINES OIT_PICK=1 OIT_SPLAT=0 OIT_FOG=0 OIT_GRID=0 OIT_RT=0)
+        add_dependencies(Foundation_Shaders Shader_ETransparency_Pick)
+        foreach(mode IN ITEMS Forward AVBOIT Transmission)
+            set(variants Normal Capture)
+            set(layerDefines OIT_SPLAT=0)
+            if (mode STREQUAL "AVBOIT")
+                list(APPEND variants Reduced)
+                list(APPEND layerDefines OIT_GRID=1)
+            else()
+                list(APPEND layerDefines OIT_GRID=0)
+            endif()
+            if (mode STREQUAL "Transmission")
+                list(APPEND layerDefines TRANSMISSION=1)
+            endif()
             foreach(fog 0 1)
                 foreach(rt 0 1)
-                    set(variant "ETransparency_${grid}${fog}${rt}")
-                    slangc_compile("Shader_${variant}"
-                        SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${variant}"
-                        CAPABILITIES ${ShaderCapabilities} DEFINES OIT_SPLAT=0 OIT_GRID=${grid} OIT_FOG=${fog} OIT_RT=${rt})
-                    add_dependencies(Foundation_Shaders "Shader_${variant}")
-                    slangc_compile("Shader_${variant}_Capture"
-                        SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${variant}_Capture"
-                        CAPABILITIES ${ShaderCapabilities} DEFINES OIT_SPLAT=0 OIT_GRID=${grid} OIT_FOG=${fog} OIT_RT=${rt} OIT_CAPTURE=1)
-                    add_dependencies(Foundation_Shaders "Shader_${variant}_Capture")
-                    if (grid)
-                        slangc_compile("Shader_${variant}_Reduced"
-                            SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${variant}_Reduced"
-                            CAPABILITIES ${ShaderCapabilities} DEFINES OIT_SPLAT=0 OIT_GRID=1 OIT_FOG=${fog} OIT_RT=${rt} OIT_REDUCED=1)
-                        add_dependencies(Foundation_Shaders "Shader_${variant}_Reduced")
-                    endif()
+                    foreach(probes 0 1)
+                        foreach(kind IN LISTS variants)
+                            set(variant "ETransparency_${mode}_${fog}${rt}${probes}_${kind}")
+                            set(defines ${layerDefines} OIT_FOG=${fog} OIT_RT=${rt})
+                            if (probes)
+                                list(APPEND defines RASTER_PROBES=1)
+                            endif()
+                            if (kind STREQUAL "Reduced")
+                                list(APPEND defines OIT_REDUCED=1)
+                            elseif (kind STREQUAL "Capture")
+                                list(APPEND defines OIT_CAPTURE=1)
+                            endif()
+                            slangc_compile("Shader_${variant}"
+                                SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${variant}"
+                                CAPABILITIES ${ShaderCapabilities} DEFINES ${defines})
+                            add_dependencies(Foundation_Shaders "Shader_${variant}")
+                        endforeach()
+                    endforeach()
                 endforeach()
             endforeach()
         endforeach()

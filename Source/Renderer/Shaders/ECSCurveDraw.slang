@@ -15,7 +15,7 @@ void main(uint tid : SV_DispatchThreadID)
         return;
     uint iid = globalParams.instances.offset + tid;
     GSInstance inst = GSLoad<GSInstance>(instances, iid);
-    if (GSInstanceType(inst) != kGSInstanceTypeCurve)
+    if (GSInstanceType(inst) != kGSInstanceTypeCurve || ActiveRasterQueue(globalParams, inst) != RasterQueue::Opaque)
         return;
     uint count = GSLoadPrimitive<GSCurveSet>(primitive, dynamicPrimitives, GSInstanceIsDynamic(inst),
                                              inst.resourceOffset).indices.count;

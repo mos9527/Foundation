@@ -352,8 +352,8 @@ namespace Editor
             limit(c.froxel.startDistance, 0.f, FroxelSettings::MaxStart(c.froxel.range));
             limit(c.froxel.historyWeight, 0.f, .98f);
             limit(c.froxel.historyMissSamples, 1u, 4u);
-            if (c.transparency > RasterTransparency::AVBOIT)
-                c.transparency = RasterTransparency::Stochastic;
+            if (c.transparency < RasterTransparency::ForwardReference || c.transparency > RasterTransparency::AVBOIT)
+                c.transparency = RasterTransparency::ForwardReference;
             limit(c.oitTileSize, 4u, 128u);
             limit(c.oitSlices, 1u, 256u);
             limit(c.oitRange, .01f, 1e5f);

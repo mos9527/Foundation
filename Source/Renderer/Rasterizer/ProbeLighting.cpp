@@ -8,9 +8,8 @@ RHITextureViewDesc ProbeGIView(uint32_t layers)
 }
 
 void BindProbeField(Renderer* r, PassHandle pass, RendererResources const& gpu,
-                    ResourceHandle sampler, bool exactVisibility)
+                    ResourceHandle sampler, bool exactVisibility, RHIPipelineStage stage)
 {
-    constexpr auto stage = RHIPipelineStageBits::ComputeShader;
     if (exactVisibility)
         r->BindAccelerationStructureSRV(pass, gpu.tlas, stage, "probeTLAS");
     r->BindBufferStorageRead(pass, gpu.probeSpatial, stage, "spatial");

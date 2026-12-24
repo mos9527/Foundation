@@ -121,35 +121,43 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
     // Resolve instance resources and build the draw list for optional deformation motion.
     mInstanceHistoryHash = kFNV1a64OffsetBasis;
     mHistoryDraws.clear();
-    mBlendDraws.clear();
+    res.rasterQueueMask = RasterQueueBit(RasterQueue::Opaque);
     for (uint32_t i = 0; i < tables.instances.size(); ++i)
     {
         GSInstance& inst = tables.instances[i];
         Geometry* g = assets.ResolveGeometry({inst.resourceIndex, 0u});
         CHECK_MSG(g, "Instance isn't assigned with a valid resourceIndex");
-        uint32_t const resourceOffset = g->offset;
-        GSInstanceFlags const flags = g->dynamic ? GSInstanceFlagsBits::Dynamic : GSInstanceFlagsBits{};
-        uint32_t const type = g->type | static_cast<uint32_t>(flags);
-        uint32_t const opaque = inst.type & to_integer(GSInstanceFlagsBits::Opaque);
-        bool const blend = (inst.type & to_integer(GSInstanceFlagsBits::Blend)) && g->type == kGSInstanceTypeMesh;
-        inst.resourceOffset = resourceOffset;
-        inst.type = type | (inst.type & to_integer(GSInstanceFlagsBits::LightmapReceiver));
+        inst.resourceOffset = g->offset;
+        inst.type = g->type | (inst.type & to_integer(GSInstanceFlagsBits::LightmapReceiver));
+        inst.rasterQueue = RasterQueue::Opaque;
+        inst.sortID = 0;
+        if (g->dynamic)
+            inst.type |= to_integer(GSInstanceFlagsBits::Dynamic);
         if (inst.materialIndex < tables.materials.size())
         {
             auto const& material = tables.materials[inst.materialIndex];
-            bool const canTransmit = material.metallicFactor < 1.0f || material.metallicRoughnessTexture != UINT32_MAX;
-            if (material.transmissionFactor > 0.0f && canTransmit)
-                inst.type |= to_integer(GSInstanceFlagsBits::Transmissive);
-            else if (blend)
+            uint32_t const texture = material.baseColorTexture;
+            bool const opaqueTexture = texture < assets.mTexture2DSlots.size() && assets.mTexture2DSlots[texture].opaqueAlpha;
+            if (material.HasAlpha(opaqueTexture))
             {
-                inst.type |= to_integer(GSInstanceFlagsBits::Blend);
-                uint64_t id = tables.instanceMotionIDs.empty() ? UINT64_MAX : tables.instanceMotionIDs[i];
-                if (id == UINT64_MAX)
-                    id = (uint64_t(inst.resourceIndex) << 32) | inst.materialIndex;
-                mBlendDraws.push_back({i, g->mesh.indices.count, g->mesh.boundsCenter, g->mesh.boundsExtent, id});
+                inst.type |= to_integer(GSInstanceFlagsBits::Alpha);
+                if (material.alphaMode == GSAlphaMode::Blended)
+                    inst.rasterQueue = RasterQueue::Transparency;
             }
-            else
-                inst.type |= opaque;
+            if (material.CanTransmit())
+            {
+                inst.type |= to_integer(GSInstanceFlagsBits::Transmissive);
+                inst.rasterQueue = RasterQueue::Transmission;
+            }
+            if (!(inst.type & kGSInstanceTransparencyMask))
+                inst.type |= to_integer(GSInstanceFlagsBits::Opaque);
+        }
+        if (inst.rasterQueue != RasterQueue::Opaque)
+        {
+            res.rasterQueueMask |= RasterQueueBit(inst.rasterQueue);
+            inst.sortID = tables.instanceMotionIDs.empty() ? UINT64_MAX : tables.instanceMotionIDs[i];
+            if (inst.sortID == UINT64_MAX)
+                inst.sortID = (uint64_t(inst.resourceIndex) << 32) | inst.materialIndex;
         }
         inst.emissiveClusterOffset = UINT32_MAX;
         if (tables.instanceMotionIDs.empty() || tables.instanceMotionIDs[i] == UINT64_MAX)
@@ -407,11 +415,6 @@ uint64_t GPUScene::UpdateAssetGlobals(RendererUBO& globals) const
     for (size_t i = 0; i < 9; ++i)
         globals.envSHCoeffs[i] = mEnvSHCoeffs[i];
     return mImpl->textureResidencyRevision;
-}
-
-Span<const GPUScene::BlendDraw> GPUScene::GetBlendDraws() const
-{
-    return {mImpl->mBlendDraws.data(), mImpl->mBlendDraws.size()};
 }
 
 Span<const GPUScene::HistoryDraw> GPUScene::GetGeometryHistoryDraws() const

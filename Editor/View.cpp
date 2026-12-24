@@ -146,6 +146,7 @@ namespace Editor
             documentPipeline = Pipeline::Raster;
         }
         if (IsNEEATDisplay(display) && !Supports(display)) display = Display::Rendered;
+        builtRasterQueues = scene.gpu->GetRasterQueueMask();
         builtFSR = UsesFSR(scene);
         displayExtent = builtFSR && presentation.x ? presentation : size;
         if (metered.camera != sceneCamera)
@@ -223,6 +224,12 @@ namespace Editor
         {
         case Pipeline::Raster:
             {
+                if (!stillImage)
+                {
+                    cfg.rasterPickActive = &pickLayers;
+                    if (display != Display::Rendered || (cfg.probeDebug && res.probeVolumeBuffer != kInvalidHandle))
+                        cfg.rasterDebugQueues = debugQueues;
+                }
                 if (LightmapView())
                 {
                     res.probeVolumeBuffer = kInvalidHandle;
@@ -298,6 +305,8 @@ namespace Editor
                                                       .extent = {size.x, size.y, 1},
                                                       .format = format});
         auto range = RHITextureSubresourceRange::Create();
+        const auto selectionIDs = out.pickInstanceID != kInvalidHandle ? out.pickInstanceID : out.instanceID;
+        const auto selectionDepth = out.pickDepth != kInvalidHandle ? out.pickDepth : out.depth;
         auto* displayPool = matcap ? res.textures2D : res.textures3D;
         const char* displaySet = matcap ? "matcaps" : "gTextures3D";
         RenderUtils::createPSFullscreenPassRTV(
@@ -346,7 +355,7 @@ namespace Editor
                     bindColor(filtered.specular, "processedSpecular");
                     bindColor(glow != kInvalidHandle ? glow : out.diffuse, "bloom");
                 }
-                g->BindTextureSRV(p, out.instanceID, "ids", RHIPipelineStageBits::FragmentShader,
+                g->BindTextureSRV(p, selectionIDs, "ids", RHIPipelineStageBits::FragmentShader,
                                   {.format = RHIResourceFormat::R32Uint, .range = range});
                 g->BindBufferUniform(p, out.globalUBO, RHIPipelineStageBits::FragmentShader, "globalParams");
                 g->BindTextureSRV(p, out.depth, "depth", RHIPipelineStageBits::FragmentShader,
@@ -518,9 +527,9 @@ namespace Editor
                 g->MakePassUncullable(p);
                 g->BindShader(p, RHIShaderStageBits::Compute, "main",
                               g->GetApplication()->ResolveRelativePathBase("Data/Shaders/EditorPickObject.spv"));
-                g->BindTextureSRV(p, out.instanceID, "ids", RHIPipelineStageBits::ComputeShader,
+                g->BindTextureSRV(p, selectionIDs, "ids", RHIPipelineStageBits::ComputeShader,
                                   {.format = RHIResourceFormat::R32Uint, .range = range});
-                g->BindTextureSRV(p, out.depth, "sceneDepth", RHIPipelineStageBits::ComputeShader,
+                g->BindTextureSRV(p, selectionDepth, "sceneDepth", RHIPipelineStageBits::ComputeShader,
                                   {.format = RHIResourceFormat::D32SignedFloat,
                                    .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)});
                 g->BindBufferUniform(p, out.globalUBO, RHIPipelineStageBits::ComputeShader, "globalParams");
@@ -890,6 +899,7 @@ namespace Editor
         }
         graph->BeginExecute();
         selectionWordCount = uint32_t(selectionMask.size());
+        pickLayers = pickX >= 0 || selectionWordCount != 0;
         if (!selectionMask.empty())
         {
             // BeginExecute has retired this frame slot. Other submissions retain their own mask.

@@ -283,7 +283,7 @@ namespace
     }
 
     void PreviewControls(ExampleInputState& input, bool hud, ExampleRenderer mode, RendererConfig& cfg,
-                         RendererUBO& ubo, VolumeExample::Cornell const& room, RHIDevice const& device)
+                         RendererUBO& ubo, VolumeExample::Cornell& room, RHIDevice const& device)
     {
         auto& grid = cfg.froxel;
         if ((hud && Examples_Button(input, grid.enabled ? "[M] Froxel fog" : "[M] Ray march")) ||
@@ -292,7 +292,7 @@ namespace
             grid.enabled = !grid.enabled;
             grid.display = cfg.oitView = 0;
             if (!grid.enabled)
-                cfg.transparency = RasterTransparency::Stochastic;
+                room.alphaMode = GSAlphaMode::Stochastic;
             input.wantResizeOrRebuild = true;
         }
         if (grid.enabled)
@@ -783,6 +783,7 @@ int main(int argc, char** argv)
     RendererConfig cfg{};
     if (args["no-occlusion"]) cfg.cullFlags &= ~CullFlagsBits::Occlusion;
     room.panes = transparency != "none";
+    room.alphaMode = room.panes && transparency != "stochastic" ? GSAlphaMode::Blended : GSAlphaMode::Stochastic;
     if (transparency == "forward")
         cfg.transparency = RasterTransparency::ForwardReference;
     else if (transparency == "avboit")
@@ -885,7 +886,7 @@ int main(int argc, char** argv)
     if (test)
         mode = ExampleRenderer::Raster;
     CHECK(!args["march"] ||
-          (!grid.enabled && !IsProgressivePT(mode) && cfg.transparency == RasterTransparency::Stochastic));
+          (!grid.enabled && !IsProgressivePT(mode) && room.alphaMode == GSAlphaMode::Stochastic));
     CHECK((room.load.empty() && room.save.empty()) ||
           (room.bake && IsRaster(mode) && sceneLights && room.preset != Preset::Glow));
     CHECK(!grid.enabled || !IsProgressivePT(mode));

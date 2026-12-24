@@ -12,6 +12,8 @@ using Foundation::Math::quat;
 FND_GPU_CONST uint32_t kGSInstanceTypeMesh = 0u;
 FND_GPU_CONST uint32_t kGSInstanceTypeCurve = 1u;
 FND_GPU_CONST uint32_t kGSInstanceTypeMask = 0xFFu;
+FND_GPU_CONST uint32_t kGSInstanceTransparencyMask =
+    uint32_t(GSInstanceFlagsBits::Alpha) | uint32_t(GSInstanceFlagsBits::Transmissive);
 FND_GPU_CONST uint32_t kLightSelectionClusterBit = 1u << 31u;
 FND_GPU_CONST uint32_t kLightSelectionIndexMask = ~kLightSelectionClusterBit;
 FND_GPU_CONST uint32_t kProbeVisibilityWords = 5u; // Eight baked masks plus 12 recovery bits per octant.
@@ -84,6 +86,25 @@ FND_GPU_PUBLIC struct GSMesh
     FND_GPU_PUBLIC uint32_t uv1Offset FND_GPU_DEFAULT(UINT32_MAX); // Optional UNORM16x2 per vertex.
 };
 
+FND_GPU_PUBLIC enum class RasterQueue : uint32_t
+{
+    Opaque,
+    Transparency,
+    Transmission,
+    Count
+};
+
+#ifdef __cplusplus
+inline constexpr
+#else
+public
+#endif
+uint32_t RasterQueueBit(RasterQueue queue)
+{
+    return 1u << uint32_t(queue);
+}
+FND_GPU_CONST uint32_t kAllRasterQueues = (1u << uint32_t(RasterQueue::Count)) - 1u;
+
 FND_GPU_PUBLIC struct GSInstance
 {
     // T * R * S in glTF order.
@@ -93,9 +114,11 @@ FND_GPU_PUBLIC struct GSInstance
     FND_GPU_PUBLIC uint32_t resourceOffset FND_GPU_DEFAULT(UINT32_MAX); // Virtual mesh/curve header byte offset.
     FND_GPU_PUBLIC uint32_t materialIndex FND_GPU_DEFAULT(0u);
     FND_GPU_PUBLIC uint32_t resourceIndex FND_GPU_DEFAULT(UINT32_MAX); // CPU-side geometry index for diagnostics.
-    // Geometry kind in the low byte. EndScene clears Opaque for transmissive materials.
+    // Geometry kind in the low byte. EndScene derives Alpha and Transmissive independently, or Opaque if neither.
     FND_GPU_PUBLIC uint32_t type FND_GPU_DEFAULT(kGSInstanceTypeMesh);
     FND_GPU_PUBLIC uint32_t emissiveClusterOffset FND_GPU_DEFAULT(UINT32_MAX);
+    FND_GPU_PUBLIC RasterQueue rasterQueue FND_GPU_DEFAULT(RasterQueue::Opaque);
+    FND_GPU_PUBLIC uint64_t sortID FND_GPU_DEFAULT(0u);
 };
 
 FND_GPU_PUBLIC struct GSInstancePose
@@ -123,6 +146,8 @@ FND_GPU_PUBLIC struct GSCurveSet
     FND_GPU_PUBLIC GSOffsetCount indices; // uint32_t, 12 indices per leaf
     FND_GPU_PUBLIC GSOffsetCount leaves; // FCurveLeaf
     FND_GPU_PUBLIC uint32_t historyOffset FND_GPU_DEFAULT(UINT32_MAX);
+    FND_GPU_PUBLIC float3 boundsCenter FND_GPU_DEFAULT(0);
+    FND_GPU_PUBLIC float3 boundsExtent FND_GPU_DEFAULT(0);
 };
 #ifdef __cplusplus
 #pragma pack(pop)
@@ -148,9 +173,9 @@ static_assert(sizeof(LightBVHRefitPush) == 8);
 static_assert(sizeof(GSOffsetCount) == 8);
 static_assert(sizeof(GSLightmapBinding) == 20);
 static_assert(sizeof(GSMesh) == 100);
-static_assert(sizeof(GSInstance) == 60);
+static_assert(sizeof(GSInstance) == 72);
 static_assert(sizeof(GSInstancePose) == 44);
 static_assert(sizeof(GSEmissiveCluster) == 44);
-static_assert(sizeof(GSCurveSet) == 28);
+static_assert(sizeof(GSCurveSet) == 52);
 static_assert(sizeof(GSHistoryCapture) == 28);
 #endif

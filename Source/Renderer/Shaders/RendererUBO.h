@@ -142,7 +142,8 @@ public struct UBO
     RENDERER_UBO_MEMBER uint32_t dbgMaterialFlags RENDERER_UBO_DEFAULT(0u);
     // Nonnegative values select one source mip for all path-traced material reads.
     RENDERER_UBO_MEMBER int ptMaterialMip RENDERER_UBO_DEFAULT(-1);
-    RENDERER_UBO_MEMBER uint32_t rasterTransparency RENDERER_UBO_DEFAULT(0u);
+    RENDERER_UBO_MEMBER uint32_t rasterQueueMask RENDERER_UBO_DEFAULT(0u);
+    RENDERER_UBO_MEMBER uint32_t rasterDebugQueues RENDERER_UBO_DEFAULT(0u);
     RENDERER_UBO_MEMBER uint32_t fogViewMask[4] RENDERER_UBO_DEFAULT(); // Camera rays only. Higher IDs stay visible.
     RENDERER_UBO_MEMBER uint32_t rasterFaceCulling RENDERER_UBO_DEFAULT(1u);
 

@@ -20,14 +20,17 @@ To capture a repeatable comparison, run from the executable directory. Captures 
 
 ## Forward transparency and AVBOIT
 
-In [OIT](Renderer/OIT.cpp), use the Raster transparency button or `--transparency=stochastic|forward|avboit`. The default remains stochastic. The other modes share the same explicit blend list, read-only opaque depth, vertex pulling, analytic lights and ambient sky. Forward sorts mesh centers back to front. AVBOIT estimates front visibility from a reduced optical-depth grid and computes background transmittance at full resolution. Both keep depth and picking on the opaque surface. PT keeps its own alpha handling.
+In [OIT](Renderer/OIT.cpp), use the Raster transparency button or `--transparency=stochastic|forward|avboit`. The default is stochastic. Forward sorts instance centers back to front. AVBOIT estimates front visibility from a reduced optical-depth grid and computes background transmittance at full resolution. Both keep the opaque depth for lighting and postprocessing. Editor picking resolves the nearest nonzero-alpha layer at full resolution. PT keeps its own alpha and transmission handling.
 
-In the Editor, enable **Alpha blend** on individual meshes, then select the method in the Raster view's **Transparency** section. In code set `GSInstanceFlagsBits::Blend` before `EndScene`. Curves and transmissive materials keep the existing coverage path. When a volume is present, Forward and AVBOIT use the fog grid to evaluate scattering and transmittance separately at each surface.
+Set `GSMaterial::alphaMode` to `GSAlphaMode::Blended` to use the Raster view's Forward reference or AVBOIT method for non-opaque alpha. The default `Stochastic` mode uses the opaque queue. `EndScene` assigns mixed materials to the transmission queue once. Set `opaqueAlpha` on `UploadMaterialTexture` when the source texture is known to have fully opaque alpha. Rebuild the graph when the active queue mask changes.
+
+Use `--alpha=1 --transmission=0.3` for transmission alone. Screen-space transmission reads the opaque lighting buffers before Blended alpha is composited. Offscreen and foreground refraction taps fall back to the original pixel. When a volume is present, each layer evaluates fog at its own depth.
 
 ```powershell
 .\ExampleRenderer_OIT.exe --single --transparency=forward --fog --capture=glass.png
 .\ExampleRenderer_OIT.exe --single --transparency=avboit --scene=ribbons --order=shuffle --capture=ribbons.png
 .\ExampleRenderer_OIT.exe --test-oit --transparency=forward --scene=ribbons
+.\ExampleRenderer_OIT.exe --test-oit --transparency=forward --alpha=1 --transmission=0.3
 .\ExampleRenderer_OIT.exe --test-oit --transparency=avboit --scene=ribbons --order=reverse
 .\ExampleRenderer_OIT.exe --test-oit --transparency=avboit --scene=shells --fixed
 .\ExampleRenderer_OIT.exe --test-oit --transparency=avboit --layers=1 --fog --ray-shadows
@@ -35,7 +38,7 @@ In the Editor, enable **Alpha blend** on individual meshes, then select the meth
 
 - `--oit-tile=8 --oit-slices=128 --oit-range=128` control the independent transparency grid. Its default depth mapping compacts a 512-bin occupancy mask built from mesh bounds. `--fixed` disables compaction. Surfaces past the range share the last slice. `--oit-view=1..4` shows original versus compacted depth, estimated visibility, saturated cells and the minimum-weight guard.
 - `--fog` adds two uniform fog banks. `--ray-shadows` requests inline shadows on supported hardware. Compare shuffled draws with shadows and TAA disabled to isolate order variance.
-- `--test-oit` reads back all visible nonzero-opacity fragments and the opaque background. It sorts by pixel, depth, layer ID and triangle, then reports scene-linear RGB RMSE against FP64 source-over and the largest absolute transmittance error. This tests compositing with the same shading inputs. The default is a 321 × 181 single frame, Forward and no file output. The 2,097,152-fragment limit fails the test on overflow. Use `--width`, `--height` and `--capture` to override these choices. Forward is an accurate reference for separated panes. Intersections and nested shells require the per-pixel check.
+- `--test-oit` checks material routing, debug filtering, picking, APV lighting and shadow visibility, then reads back the selected scene's transparent fragments and background. It sorts by pixel, depth, layer ID and triangle, then reports scene-linear RGB RMSE against FP64 source-over and the largest absolute transmittance error. The default is a 321 × 181 single frame, Forward and no file output. The 2,097,152-fragment limit fails the test on overflow. Use `--width`, `--height` and `--capture` to override these choices. Forward is an accurate reference for separated panes. Intersections and nested shells require the per-pixel check.
 
 ## Froxel fog
 

@@ -631,7 +631,7 @@ Field SampleVolume(GSProbeVolume volume, float3 gridPosition, float3 p, float3 n
 }
 
 #if !defined(PROBE_METRICS) && !defined(PROBE_RECEIVER)
-#ifdef RASTER_PROBES
+#if defined(RASTER_PROBES) && !defined(RASTER_LAYER)
 import IGTAOUpsample;
 Texture2D<float> ao;
 

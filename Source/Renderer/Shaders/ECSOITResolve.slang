@@ -1,4 +1,5 @@
 import ICommon;
+[[SpecializationConstant]] uint grid;
 uniform UBO globalParams;
 #include "IFogComposite.slang"
 Texture2D<float4> layerDiffuse, layerSpecular;
@@ -22,7 +23,6 @@ void main(uint2 pixel : SV_DispatchThreadID)
     float4 d = inputDiffuse[pixel], s = inputSpecular[pixel];
     if (ld.a > 0)
     {
-        bool grid = globalParams.rasterTransparency == 2;
         float tr = grid ? (ls.a >= 32.f ? 0.f : exp(-ls.a)) : saturate(1-ld.a);
         float scale = grid ? (1-tr)/ld.a : 1;
         d.rgb = LimitRasterColor(ld.rgb * scale + tr*d.rgb,globalParams.rasterPackedHDR);

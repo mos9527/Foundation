@@ -148,7 +148,6 @@ struct GPUScene::Details
     Vector<DynamicTextureGPUUpdate> mDynamicTextureGPUUpdates;
     Vector<uint32_t> mDynamicTextures;
     Vector<GPUScene::HistoryDraw> mHistoryDraws;
-    Vector<GPUScene::BlendDraw> mBlendDraws;
     Vector<uint32_t> mDynamicGeometries; // index into mGeometry
     uint32_t mLastRefitCount{0};
     uint32_t mLastRebuildCount{0};
@@ -264,6 +263,7 @@ struct GPUScene::Details
         bool live{false};
         bool pinned{false}; // do not recycle. used for LUTs, defaults, and env map.
         bool resident{false}; // readable by device
+        bool opaqueAlpha{};
         bool dynamicTexture{false};
         bool isGpu{false};
         bool initialized{false};
@@ -493,7 +493,7 @@ struct GPUScene::Details
     Result Upload(FBlobDeserializer* blobs, FSerializedCurve const& source, GeometryHandle& outHandle);
     /* Texture */
     Result Upload(FBlobDeserializer* blobs, FSerializedTexture const& source, TextureHandle& outTexture,
-                  const char* debugName = nullptr, bool pinned = false);
+                  const char* debugName = nullptr, bool pinned = false, bool opaqueAlpha = false);
     Result Upload(FTexture const& source, TextureHandle& outTexture, const char* debugName = nullptr,
                   bool pinned = false);
     Result UploadEnvironmentMap(FTexture const& source);

@@ -166,7 +166,6 @@ namespace Editor
         uint64_t motionID{};
         uint64_t documentID{};
         bool contributeGI{true};
-        bool alphaBlend{};
     };
     struct SceneVolume
     {

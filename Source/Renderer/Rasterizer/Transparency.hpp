@@ -7,9 +7,11 @@ struct RasterTransparencyCapture
 {
     uint32_t capacity{};
     ResourceHandle fragments{}, backgroundDiffuse{}, backgroundSpecular{}, attenuation{};
+    bool grid{};
     size_t Bytes() const { return 16u + size_t(capacity) * 32; }
 };
 
-void BuildTransparency(Renderer* renderer, RendererUBO* globals, RendererResources const& gpu,
-                       RendererConfig const& cfg, bool shadows, Froxel::Field fog, ResourceHandle lutSampler,
+void BuildRasterLayers(Renderer* renderer, RendererUBO* globals, RendererResources const& gpu,
+                       RendererConfig const& cfg, uint32_t queues, bool shadows, Froxel::Field fog,
+                       ResourceHandle lutSampler, ResourceHandle reflectionSampler, Froxel::DepthPyramid hiz,
                        RendererOutputs& out);

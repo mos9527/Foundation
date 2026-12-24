@@ -49,9 +49,12 @@ public bool LightmapReceiver(uint flags, GSInstance i)
     return (flags & uint(ViewFlagsBits.RasterLightmap)) && (i.type & uint(GSInstanceFlagsBits.LightmapReceiver));
 }
 public bool GSInstanceTransmits(GSInstance i) { return (i.type & uint(GSInstanceFlagsBits.Transmissive)) != 0; }
-public bool GSForwardBlend(UBO view, GSInstance i)
+public RasterQueue ActiveRasterQueue(UBO view, GSInstance i)
 {
-    return view.rasterTransparency != 0 && (i.type & uint(GSInstanceFlagsBits.Blend)) != 0;
+    uint source = RasterQueueBit(i.rasterQueue);
+    if (view.rasterDebugQueues != 0)
+        return (view.rasterDebugQueues & source) != 0 ? RasterQueue::Opaque : RasterQueue::Count;
+    return (view.rasterQueueMask & source) != 0 ? i.rasterQueue : RasterQueue::Opaque;
 }
 public struct FCurveDOTSVertex
 {

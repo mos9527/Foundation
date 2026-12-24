@@ -6,6 +6,7 @@
 #include <bit>
 #include "FogVolume.hpp"
 #include "GPUScene.hpp"
+#include "Rasterizer/DrawQueue.hpp"
 #include "Rasterizer/GTAO.hpp"
 #include "Rasterizer/ProbeLighting.hpp"
 #include "Rasterizer/RTScreenLighting.hpp"
@@ -70,8 +71,12 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
     CHECK(gpu.scene);
     bool const disableRT =
         (cfg.viewFlags & kDisableRTBuildFlags) || (cfg.probeDebug && gpu.probeVolumeBuffer != kInvalidHandle);
-    bool const forward = cfg.transparency != RasterTransparency::Stochastic && !disableRT &&
-        !(cfg.froxel.display && gpu.volumeBuffer != kInvalidHandle);
+    uint32_t queues = gpu.scene->GetRasterQueueMask();
+    if (cfg.oitCapture && !(queues & RasterQueueBit(RasterQueue::Transmission)))
+        queues |= RasterQueueBit(RasterQueue::Transparency);
+    if (disableRT || cfg.rasterDebugQueues || (cfg.froxel.display && gpu.volumeBuffer != kInvalidHandle))
+        queues = RasterQueueBit(RasterQueue::Opaque);
+    bool const layered = (queues & ~RasterQueueBit(RasterQueue::Opaque)) != 0;
     CHECK_MSG(renderer->GetDevice()->GetCapabilities().meshShaders, "Rasterizer requires mesh shader support");
     bool const temporalCoverage = cfg.temporalReconstruction || std::any_of(features.begin(), features.end(), [](RasterFeature const& feature)
     {
@@ -108,56 +113,15 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
     /* Indirect Task Buffers (mesh-shader path) */
     using enum RHIBufferUsageBits;
     const bool cullOcclusion = cfg.cullFlags & CullFlagsBits::Occlusion;
-    struct MeshletDrawArgs
-    {
-        ResourceHandle counter = kInvalidHandle;
-        ResourceHandle dispatch = kInvalidHandle;
-    };
-    ResourceHandle IndirectTasks = kInvalidHandle;
-    ResourceHandle IndirectTaskCounter = kInvalidHandle;
-    ResourceHandle IndirectTaskDispatch = kInvalidHandle;
-    ResourceHandle IndirectMeshlets = kInvalidHandle;
-    MeshletDrawArgs earlyDraw, lateDraw;
-    ResourceHandle Visibility = kInvalidHandle;
+    const auto opaque = RasterCullWork::Create(renderer, "Opaque");
+    const auto earlyDraw = RasterDrawQueue::Create(renderer, RasterQueue::Opaque, "Opaque early");
+    const auto lateDraw = cullOcclusion
+        ? RasterDrawQueue::Create(renderer, RasterQueue::Opaque, "Opaque late", earlyDraw.indices)
+        : RasterDrawQueue{};
     ResourceHandle OccludedInstances = kInvalidHandle;
     ResourceHandle OccludedInstanceCounter = kInvalidHandle;
     ResourceHandle OccludedInstanceDispatch = kInvalidHandle;
     {
-        IndirectTasks =
-            renderer->CreateResource("Indirect Meshlet Cull CS Buffer", // Instance IDs -> Task Work
-                                     RHIBufferDesc{.usage = IndirectBuffer | StorageBuffer,
-                                                   .size = sizeof(MeshletTaskWork) * kMaxMeshletTaskWorkCount});
-        IndirectTaskCounter = renderer->CreateResource(
-            "Indirect Meshlet Cull CS Counter",
-            RHIBufferDesc{.usage = IndirectBuffer | StorageBuffer | TransferDestination, .size = sizeof(int)});
-        // vvv Used to launch the actual culling CS
-        IndirectTaskDispatch =
-            renderer->CreateResource("Indirect Meshlet Cull CS Dispatch",
-                                     RHIBufferDesc{.usage = IndirectBuffer | StorageBuffer | TransferDestination,
-                                                   .size = sizeof(MeshletTaskDispatch)});
-        IndirectMeshlets = renderer->CreateResource(
-            "Indirect Draw MS Buffer", // Task Work -> UINT2 Meshlet IDs [x: Meshlet, y: Instance]
-            RHIBufferDesc{.usage = IndirectBuffer | StorageBuffer | TransferDestination,
-                          .size = 2 * sizeof(int) * kMaxMeshletCount});
-        // Separate arguments let us reset both stages up front while reusing the meshlet list.
-        auto createDrawArgs = [=](uint32_t stage)
-        {
-            return MeshletDrawArgs{
-                .counter = renderer->CreateResource(
-                    Format("Indirect Draw MS Counter [Stage {}]", stage),
-                    RHIBufferDesc{.usage = StorageBuffer | TransferDestination, .size = sizeof(uint32_t)}),
-                .dispatch = renderer->CreateResource(
-                    Format("Indirect Draw MS Dispatch [Stage {}]", stage),
-                    RHIBufferDesc{.usage = IndirectBuffer | StorageBuffer | TransferDestination,
-                                  .size = sizeof(MeshletTaskDispatch)})};
-        };
-        earlyDraw = createDrawArgs(1);
-        if (cullOcclusion)
-            lateDraw = createDrawArgs(2);
-        // We pack meshlet visibility in uint32 bitmaps
-        Visibility = renderer->CreateResource("Visibility Buffer",
-                                              RHIBufferDesc{.usage = StorageBuffer | TransferDestination,
-                                                            .size = kMaxMeshletTaskWorkCount * 2 * sizeof(uint32_t)});
         OccludedInstances = renderer->CreateResource(
             "Occluded Instances", RHIBufferDesc{.usage = StorageBuffer, .size = sizeof(uint32_t) * kMaxInstanceCount});
         OccludedInstanceCounter = renderer->CreateResource(
@@ -170,8 +134,10 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
     }
 
     const ResourceHandle cullInitBuffers[] = {
-        IndirectTaskCounter, IndirectTaskDispatch, OccludedInstanceCounter, OccludedInstanceDispatch,
+        opaque.counter, opaque.dispatch, OccludedInstanceCounter, OccludedInstanceDispatch,
         earlyDraw.counter, earlyDraw.dispatch, lateDraw.counter, lateDraw.dispatch};
+    uint32_t const gbufferFlags = cfg.viewFlags |
+        (cfg.forceTextureLOD0 ? ViewFlagsBits::ForceTextureLOD0 : ViewFlagsBits{});
     const bool normalizeReflections = gpu.probeVolumeBuffer != kInvalidHandle && !cfg.probeDebug && gpu.scene->HasNormalizedReflections();
     // NOTE: Lambda captures
     // NONE of the handle values outlive the renderer. Therefore, ALWAYS capture by value.
@@ -188,16 +154,17 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
         {
             auto* ubo = r->DerefResource(GlobalUBO).Get<RHIBuffer*>();
             RendererUBO view = *globals;
-            view.dbgViewFlags = cfg.viewFlags;
+            view.dbgViewFlags = gbufferFlags;
             if (gpu.probeVolumeBuffer == kInvalidHandle)
                 view.probeVolumes = {};
             view.reflectionNormalization = normalizeReflections;
             view.rasterCoverageFrame = temporalCoverage ? view.frameNumber : 0u;
             view.rasterPackedHDR = packedHDR;
-            view.rasterTransparency = forward ? uint32_t(cfg.transparency) : 0u;
+            view.rasterQueueMask = queues;
+            view.rasterDebugQueues = cfg.rasterDebugQueues;
             view.rasterFaceCulling = (cfg.cullFlags & CullFlagsBits::Backface) ? 1u : 0u;
             if (gpu.volumeBuffer != kInvalidHandle)
-                CullFogVolumes(view, *gpu.scene, cfg.froxel.enabled || forward ? cfg.froxel.range : 0.f,
+                CullFogVolumes(view, *gpu.scene, cfg.froxel.enabled || layered ? cfg.froxel.range : 0.f,
                                cfg.froxel.startDistance);
             gpu.scene->PrepareViewMotionHistory(view, lastSample);
             cmd->UpdateBuffer(ubo, 0, AsBytes(AsSpan(view)));
@@ -218,10 +185,6 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
         lightingViewFlags &= ~to_integer(ViewFlagsBits::EnableRasterRTShadows);
     if (!useScreenReflections)
         lightingViewFlags &= ~to_integer(ViewFlagsBits::EnableRasterRTScreenReflections);
-    ViewFlags gbufferViewFlags = cfg.viewFlags;
-    if (cfg.forceTextureLOD0)
-        gbufferViewFlags |= ViewFlagsBits::ForceTextureLOD0;
-    uint32_t gbufferFlags = gbufferViewFlags;
     /* Meshlet Drawing */
     uint32_t w = renderExtent.x, h = renderExtent.y;
     auto Depth = renderer->CreateResource(
@@ -256,34 +219,20 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                                         RHITextureAspectFlagBits::Depth, RHITextureAspectFlagBits::Color,
                                         HIZSampler, HIZMips, 1, HIZSamplerDesc.reduction, true);
     };
+    Froxel::DepthPyramid const previousHiZ{HIZ.Previous(), HIZSampler, HIZMips};
+    Froxel::DepthPyramid const currentHiZ{HIZ.Current(), HIZSampler, HIZMips};
     {
         renderer->CreatePass(
             "Indirect Meshlet Cull Generation", RHIDeviceQueueType::Graphics, 0u,
             [=](PassHandle self, Renderer* r)
             {
-                uint32_t flags = cfg.cullFlags;
-                r->BindShader(self, RHIShaderStageBits::Compute, "main",
-                              r->GetApplication()->ResolveRelativePathBase("Data/Shaders/ECSCullInstances.spv"),
-                              AsBytes(AsSpan(flags)));
-                r->BindBufferUniform(self, GlobalUBO, RHIPipelineStageBits::ComputeShader, "globalParams");
-                r->BindBufferStorageRead(self, InstanceBuffer, RHIPipelineStageBits::ComputeShader, "instances");
-                r->BindBufferStorageRead(self, PrimitiveBuffer, RHIPipelineStageBits::ComputeShader, "primitive");
-                r->BindBufferStorageRead(self, DynamicPrimitiveBuffer, RHIPipelineStageBits::ComputeShader, "dynamicPrimitives");
-                r->BindBufferUnordered(self, IndirectTasks, RHIPipelineStageBits::ComputeShader, "outTasks");
-                r->BindBufferUnordered(self, IndirectTaskCounter, RHIPipelineStageBits::ComputeShader, "outTasksCounter");
-                r->BindBufferUnordered(self, IndirectTaskDispatch, RHIPipelineStageBits::ComputeShader, "outTasksDispatch");
+                opaque.BindInstances(r, self, gpu, GlobalUBO, cfg.cullFlags, previousHiZ, RasterQueue::Opaque);
                 r->BindBufferUnordered(self, OccludedInstanceCounter, RHIPipelineStageBits::ComputeShader,
                                        "occludedInstancesCounter");
                 r->BindBufferUnordered(self, OccludedInstances, RHIPipelineStageBits::ComputeShader,
                                        "occludedInstances");
                 r->BindBufferUnordered(self, OccludedInstanceDispatch, RHIPipelineStageBits::ComputeShader,
                                        "occludedInstancesDispatch");
-                r->BindBufferUnordered(self, Visibility, RHIPipelineStageBits::ComputeShader, "visibility");
-                r->BindTextureSampler(self, HIZSampler, "hizSampler");
-                r->BindTextureSRV(self, HIZ.Previous(), "hiz", RHIPipelineStageBits::ComputeShader,
-                                  RHITextureViewDesc{.format = RHIResourceFormat::R32SignedFloat,
-                                                     .range = RHITextureSubresourceRange::Create(
-                                                         RHITextureAspectFlagBits::Color, 0, HIZMips)});
             },
             [=](PassHandle self, Renderer* r, RHICommandList* cmd)
             {
@@ -322,7 +271,8 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
     // ~0u means "no object" (cleared each frame).
     auto InstanceIDBuffer = renderer->CreateResource(
         "Instance ID Buffer",
-        RHITextureDesc{.usage = RHITextureUsageBits::RenderTarget | RHITextureUsageBits::SampledImage,
+        RHITextureDesc{.usage = RHITextureUsageBits::RenderTarget | RHITextureUsageBits::SampledImage |
+                           RHITextureUsageBits::TransferSource,
                        .extent = {w, h, 1},
                        .format = RHIResourceFormat::R32Uint});
     auto ReduceBuffer = renderer->CreateResource(
@@ -357,69 +307,17 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
         auto AddMeshletStage = [=](bool early)
         {
             const auto draw = early ? earlyDraw : lateDraw;
-            // Instance -> Meshlet Tasks
-            // Note that we don't actually use Task Shaders - for inexplicable reasons described
-            // in ECSCullMeshlets.
-            renderer->CreatePass(
-                early ? "Indirect Meshlet Cull Dispatch [Stage 1]" : "Indirect Meshlet Cull Dispatch [Stage 2]",
-                RHIDeviceQueueType::Graphics, 0u,
-                [=](PassHandle self, Renderer* r)
-                {
-                    uint32_t flags = cfg.cullFlags;
-                    if (early)
-                        flags |= to_integer(CullFlagsBits::StageEarly);
-                    else
-                        flags |= to_integer(CullFlagsBits::StageLate);
-                    r->BindShader(self, RHIShaderStageBits::Compute, "main",
-                                  r->GetApplication()->ResolveRelativePathBase("Data/Shaders/ECSCullMeshlets.spv"), AsBytes(AsSpan(flags)));
-                    r->BindBufferUniform(self, GlobalUBO, RHIPipelineStageBits::ComputeShader, "globalParams");
-                    r->BindBufferIndirectRead(self, IndirectTaskDispatch);
-                    r->BindBufferStorageRead(self, InstanceBuffer, RHIPipelineStageBits::ComputeShader, "instances");
-                    r->BindBufferStorageRead(self, PrimitiveBuffer, RHIPipelineStageBits::ComputeShader, "primitive");
-                    r->BindBufferUnordered(self, Visibility, RHIPipelineStageBits::ComputeShader, "visibility");
-                    r->BindBufferUnordered(self, IndirectTaskCounter, RHIPipelineStageBits::ComputeShader,
-                                           "inTasksCounter");
-                    r->BindBufferUnordered(self, IndirectTasks, RHIPipelineStageBits::ComputeShader, "inTasks");
-                    r->BindBufferUnordered(self, draw.counter, RHIPipelineStageBits::ComputeShader,
-                                           "outMeshletCounter");
-                    r->BindBufferUnordered(self, IndirectMeshlets, RHIPipelineStageBits::ComputeShader,
-                                           "outMeshletIndices");
-                    r->BindBufferUnordered(self, draw.dispatch, RHIPipelineStageBits::ComputeShader,
-                                           "outMeshletDispatches");
-                    r->BindTextureSampler(self, HIZSampler, "hizSampler");
-                    r->BindTextureSRV(self, early ? HIZ.Previous() : HIZ.Current(), "hiz",
-                                      RHIPipelineStageBits::ComputeShader,
-                                      RHITextureViewDesc{.format = RHIResourceFormat::R32SignedFloat,
-                                                         .range = RHITextureSubresourceRange::Create(
-                                                             RHITextureAspectFlagBits::Color, 0, HIZMips)});
-                },
-                [=](PassHandle self, Renderer* r, RHICommandList* cmd)
-                {
-                    r->CmdSetPipeline(self, cmd);
-                    auto* dispatchBuffer = r->DerefResource(IndirectTaskDispatch).Get<RHIBuffer*>();
-                    cmd->DispatchIndirect(dispatchBuffer, 0);
-                });
+            uint32_t flags = cfg.cullFlags | (early ? CullFlagsBits::StageEarly : CullFlagsBits::StageLate);
+            opaque.CullMeshlets(renderer, early ? "Indirect Meshlet Cull Dispatch [Stage 1]" :
+                                                  "Indirect Meshlet Cull Dispatch [Stage 2]",
+                                 gpu, GlobalUBO, flags, early ? previousHiZ : currentHiZ, draw);
             renderer->CreatePass(
                 early ? "Main [Stage 1]" : "Main [Stage 2]", RHIDeviceQueueType::Graphics, 0u,
                 [=](PassHandle self, Renderer* r)
                 {
-                    // This is what we could've had instead of a separate culling dispatch.
-                    // It should. But it doesn't.
-                    // r->BindShader(self, RHIShaderStageBits::Task, "main",
-                    // r->GetApplication()->ResolveRelativePathBase("Data/Shaders/ETSMeshletCull.spv"), AsBytes(AsSpan(TSFlags)));
-                    r->BindShader(self, RHIShaderStageBits::Mesh, "main", r->GetApplication()->ResolveRelativePathBase("Data/Shaders/EMSBasic.spv"));
+                    draw.Bind(r, self, gpu, GlobalUBO);
                     r->BindShader(self, RHIShaderStageBits::Fragment, "main",
                                   r->GetApplication()->ResolveRelativePathBase("Data/Shaders/EPSGBuffer.spv"), AsBytes(AsSpan(gbufferFlags)));
-                    r->BindBufferUniform(self, GlobalUBO, RHIPipelineStageBits::AllGraphics, "globalParams");
-                    r->BindBufferStorageRead(self, PrimitiveBuffer, RHIPipelineStageBits::AllGraphics, "primitive");
-                    r->BindBufferStorageRead(self, InstanceBuffer, RHIPipelineStageBits::AllGraphics, "instances");
-                    r->BindBufferStorageRead(self, MaterialBuffer, RHIPipelineStageBits::AllGraphics, "materials");
-                    r->BindBufferStorageRead(self, DynamicPrimitiveBuffer, RHIPipelineStageBits::AllGraphics,
-                                             "dynamicPrimitives");
-                    r->BindBufferStorageRead(self, draw.counter, RHIPipelineStageBits::AllGraphics,
-                                             "inMeshletCounter");
-                    r->BindBufferStorageRead(self, IndirectMeshlets, RHIPipelineStageBits::AllGraphics,
-                                             "inMeshletIndices");
                     r->BindTextureRTV(self, GBufferRT0,
                                       {.format = RHIResourceFormat::R8G8B8A8Unorm,
                                        .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Color)});
@@ -438,7 +336,6 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                     r->BindTextureDSV(self, Depth,
                                       {.format = RHIResourceFormat::D32SignedFloat,
                                        .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)});
-                    r->BindBufferIndirectRead(self, draw.dispatch);
                     r->BindTextureSampler(self, TexSampler, "textureSampler");
                     r->BindDescriptorSetRead(self, "gTextures2D", gpu.textures2D->GetDescriptorSetLayout());
                     // EMSBasic applies the material's cull mode per triangle in the shared draw.
@@ -465,8 +362,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                     r->CmdSetPipeline(self, cmd);
                     cmd->SetViewport(0, 0, w, h, 0, 1, true).SetScissor(0, 0, w, h);
                     r->CmdBindDescriptorSet(self, cmd, "gTextures2D", gpu.textures2D->GetDescriptorSet());
-                    auto* dispatchBuffer = r->DerefResource(draw.dispatch).Get<RHIBuffer*>();
-                    cmd->DrawMeshTasksIndirect(dispatchBuffer, 0, 1, sizeof(MeshletTaskDispatch));
+                    draw.Draw(r, cmd);
                     cmd->EndGraphics();
                 });
             if (early && cullOcclusion)
@@ -478,34 +374,14 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                 "Indirect Meshlet Cull Generation [Stage 2]", RHIDeviceQueueType::Graphics, 0u,
                 [=](PassHandle self, Renderer* r)
                 {
-                    uint32_t flags = cfg.cullFlags;
-                    r->BindShader(self, RHIShaderStageBits::Compute, "post",
-                                  r->GetApplication()->ResolveRelativePathBase(
-                                      "Data/Shaders/ECSCullInstances.spv"),
-                                  AsBytes(AsSpan(flags)));
-                    r->BindBufferUniform(self, GlobalUBO, RHIPipelineStageBits::ComputeShader, "globalParams");
-                    r->BindBufferStorageRead(self, InstanceBuffer, RHIPipelineStageBits::ComputeShader, "instances");
-                    r->BindBufferStorageRead(self, PrimitiveBuffer, RHIPipelineStageBits::ComputeShader, "primitive");
-                    r->BindBufferStorageRead(self, DynamicPrimitiveBuffer, RHIPipelineStageBits::ComputeShader,
-                                             "dynamicPrimitives");
-                    r->BindBufferUnordered(self, IndirectTasks, RHIPipelineStageBits::ComputeShader, "outTasks");
-                    r->BindBufferUnordered(self, IndirectTaskCounter, RHIPipelineStageBits::ComputeShader,
-                                           "outTasksCounter");
-                    r->BindBufferUnordered(self, IndirectTaskDispatch, RHIPipelineStageBits::ComputeShader,
-                                           "outTasksDispatch");
+                    opaque.BindInstances(r, self, gpu, GlobalUBO, cfg.cullFlags, currentHiZ, RasterQueue::Opaque, true);
                     r->BindBufferUnordered(self, OccludedInstanceCounter, RHIPipelineStageBits::ComputeShader,
                                            "occludedInstancesCounter");
                     r->BindBufferUnordered(self, OccludedInstances, RHIPipelineStageBits::ComputeShader,
                                            "occludedInstances");
                     r->BindBufferUnordered(self, OccludedInstanceDispatch, RHIPipelineStageBits::ComputeShader,
                                            "occludedInstancesDispatch");
-                    r->BindBufferUnordered(self, Visibility, RHIPipelineStageBits::ComputeShader, "visibility");
                     r->BindBufferIndirectRead(self, OccludedInstanceDispatch);
-                    r->BindTextureSampler(self, HIZSampler, "hizSampler");
-                    r->BindTextureSRV(self, HIZ.Current(), "hiz", RHIPipelineStageBits::ComputeShader,
-                                      RHITextureViewDesc{.format = RHIResourceFormat::R32SignedFloat,
-                                                         .range = RHITextureSubresourceRange::Create(
-                                                             RHITextureAspectFlagBits::Color, 0, HIZMips)});
                 },
                 [=](PassHandle self, Renderer* r, RHICommandList* cmd)
                 {
@@ -740,10 +616,10 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
             if (useRTShadows || exactProbes)
                 BuildGPUSceneAccelerationStructureUpdatePass(renderer, gpu);
             RasterDirectSamples direct;
+            if (layered || (useRTShadows && cfg.EffectiveRasterLocalLightPeriod()))
+                BuildGPUSceneLightBVHRefitPasses(renderer, gpu, GlobalUBO);
             if (useRTShadows)
             {
-                if (cfg.EffectiveRasterLocalLightPeriod())
-                    BuildGPUSceneLightBVHRefitPasses(renderer, gpu, GlobalUBO);
                 direct = BuildRasterDirect(effectCtx, gpu, LUTSampler);
                 out.directDiffuse = direct.diffuse;
                 out.directSpecular = direct.specular;
@@ -802,7 +678,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                                    .extent = {w, h, 1}, .format = RHIResourceFormat::R32Uint, .arrayLayers = giLayers});
             const bool fog = !disableRT && gpu.volumeBuffer != kInvalidHandle;
             // Only the final lighting writer can apply extinction and in-scattering.
-            const bool fuseFog = fog && !screenLighting && !cfg.froxel.display && (cfg.froxel.enabled || forward);
+            const bool fuseFog = fog && !screenLighting && !cfg.froxel.display && (cfg.froxel.enabled || layered);
             Froxel::Field field{};
             auto fogDepth = cullOcclusion ? Froxel::DepthPyramid{HIZ.Current(), HIZSampler, HIZMips} : Froxel::DepthPyramid{};
             if (fuseFog)
@@ -906,7 +782,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
             if (screenLighting)
             {
                 // Fog and AfterLighting extensions may modify the AOVs, including in place.
-                const bool combine = sceneColor && !fog && !forward &&
+                const bool combine = sceneColor && !fog && !layered &&
                     std::ranges::none_of(features,
                                          [](RasterFeature const& f)
                                          {
@@ -917,14 +793,15 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                                           useRelax ? out.motionVectors : kInvalidHandle, LUTSampler,
                                           combine ? sceneColor : nullptr);
             }
-            if (fog || forward)
+            if (fog || layered)
             {
                 out.diffuse = effectCtx.diffuse;
                 out.specular = effectCtx.specular;
                 if (fog && !fuseFog)
-                    BuildFogVolumePass(renderer, globals, gpu, cfg, useRTShadows, out, fogDepth, forward ? &field : nullptr);
-                if (forward)
-                    BuildTransparency(renderer, globals, gpu, cfg, useRTShadows, field, LUTSampler, out);
+                    BuildFogVolumePass(renderer, globals, gpu, cfg, useRTShadows, out, fogDepth, layered ? &field : nullptr);
+                if (layered)
+                    BuildRasterLayers(renderer, globals, gpu, cfg, queues, useRTShadows, field, LUTSampler,
+                                      reflectionSampler, cullOcclusion ? currentHiZ : previousHiZ, out);
                 effectCtx.diffuse = out.diffuse;
                 effectCtx.specular = out.specular;
             }

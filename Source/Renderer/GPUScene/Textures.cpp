@@ -52,7 +52,8 @@ size_t GPUScene::Details::StageTextureSubresource(ImmediateUpload::UploadBatch* 
 }
 
 GPUScene::Result GPUScene::Details::Upload(FBlobDeserializer* blobs, FSerializedTexture const& source,
-                                      TextureHandle& outTextureIndex, const char* debugName, bool pinned)
+                                          TextureHandle& outTextureIndex, const char* debugName, bool pinned,
+                                          bool opaqueAlpha)
 {
     CHECK(blobs != nullptr);
     if (!source.IsValid())
@@ -80,8 +81,6 @@ GPUScene::Result GPUScene::Details::Upload(FBlobDeserializer* blobs, FSerialized
             if (slot >= slots.size())
                 slots.resize(slot + 1);
             slots[slot].live = true;
-            slots[slot].pinned = pinned;
-            slots[slot].resident = false;
             outTextureIndex = {slot, slots[slot].version, poolKind};
         }
         else
@@ -92,10 +91,12 @@ GPUScene::Result GPUScene::Details::Upload(FBlobDeserializer* blobs, FSerialized
                       "Upload in-place update on a stale texture handle (slot {}, version {})", outTextureIndex.index,
                       outTextureIndex.version);
             if (poolKind == TexturePoolKind::E2D) DropStream(outTextureIndex.index);
-            slots[outTextureIndex.index].pinned = pinned;
-            slots[outTextureIndex.index].resident = false; // re-upload: not Ready until the drain completes
             pool.Update(outTextureIndex.index, std::move(texture), std::move(view));
         }
+        auto& state = slots[outTextureIndex.index];
+        state.pinned = pinned;
+        state.resident = false;
+        state.opaqueAlpha = opaqueAlpha;
         pending = {.index = outTextureIndex.index, .blobs = *blobs, .source = source};
     }
     EnqueueUpload(mUploadTextureQueue, std::move(pending));

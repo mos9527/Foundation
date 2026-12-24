@@ -141,8 +141,9 @@ public:
                   const char* debugName = nullptr, bool pinned = false);
     static constexpr uint32_t kMaterialMipTailExtent = 64;
     // Register an owned, randomly readable material mip chain. Other textures use ordinary upload.
+    // Set opaqueAlpha only when the source alpha is known to be one throughout.
     Result UploadMaterialTexture(FBlobDeserializer& blobs, FSerializedTexture const& source,
-                                 TextureHandle& handle, const char* name = nullptr);
+                                 TextureHandle& handle, const char* name = nullptr, bool opaqueAlpha = false);
     struct TextureStreamingSettings
     {
         uint32_t budgetMiB{1024}, uploadMiB{8}, fixedMip{};
@@ -209,6 +210,7 @@ public:
     struct UpdateResult
     {
         GSOffsetCount instances;
+        uint32_t rasterQueueMask{};
         GSOffsetCount volumes;
         GSOffsetCount reflectionProbes;
         uint64_t reflectionHash{};
@@ -321,13 +323,8 @@ public:
     [[nodiscard]] uint64_t GetReprojectionHistoryKey(HistoryDomain domain = HistoryDomain::Surface) const;
     struct HistoryDraw { uint32_t instanceIndex, indexCount; };
     [[nodiscard]] Span<const HistoryDraw> GetGeometryHistoryDraws() const;
-    struct BlendDraw
-    {
-        uint32_t instanceIndex, indexCount;
-        float3 center, extent; // Local-space bounds.
-        uint64_t stableID;
-    };
-    [[nodiscard]] Span<const BlendDraw> GetBlendDraws() const;
+    // Rebuild raster graphs when a new post-opaque queue becomes active.
+    [[nodiscard]] uint32_t GetRasterQueueMask() const { return mLastUpdateResult.rasterQueueMask; }
 
     void BeginDynamicUpdate();
     /**

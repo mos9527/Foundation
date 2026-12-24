@@ -10,16 +10,17 @@ SamplerState materialSampler;
 
 float LightTransmittance(float3 p, LightLiSample light, bool geometryShadows, uint2 pixel, uint skipVolume)
 {
+    float visibility = 1;
 #if FOG_RT_SHADOWS
     if (geometryShadows && light.dist > 2 * EPS_TMin)
     {
         RayDesc ray = {p, EPS_TMin, light.wi, light.dist - EPS_TMin};
-        if (TraceSceneClosest(TLAS, ray, globalParams, instances, materials, staticPrimitives,
-                              dynamicPrimitives, materialSampler, pixel).valid)
-            return 0;
+        visibility = RasterShadowVisibility(TLAS, globalParams, instances, materials, staticPrimitives,
+                                            dynamicPrimitives, materialSampler, pixel, ray);
+        if (visibility == 0) return 0;
     }
 #endif
-    return MarchFogTransmittance(p, light.wi, light.dist, skipVolume);
+    return visibility * MarchFogTransmittance(p, light.wi, light.dist, skipVolume);
 }
 
 float3 IncidentLighting(float3 p, float3 dir, float g, float3 ambient, uint stepIndex, uint2 pixel,

@@ -226,12 +226,15 @@ namespace Editor::DocumentIO
                 uv("clearcoatUV", m.clearcoatUV);
                 uv("clearcoatRoughnessUV", m.clearcoatRoughnessUV);
                 if constexpr (A::loading)
+                {
                     m.cullMode = GSCullMode::Back;
-                // Older cooked material rows end after the texture transforms.
-                if constexpr (std::is_same_v<A, Reader>)
-                    if (a.bytes.empty())
-                        break;
+                    m.alphaMode = GSAlphaMode::Stochastic;
+                }
                 OptionalGroup(a, "cullMode", m.cullMode != GSCullMode::Back, [&] { a(m.cullMode); });
+                if constexpr (std::is_same_v<A, Writer> || std::is_same_v<A, Reader>)
+                    DOC_VALUES(m.alphaMode);
+                else if (A::loading || m.alphaMode != GSAlphaMode::Stochastic)
+                    a.group("alphaMode", [&] { a(m.alphaMode); });
                 break;
             }
         case Section::Textures:
@@ -264,12 +267,6 @@ namespace Editor::DocumentIO
                 auto& v = s.instances[i];
                 DOC_VALUES(v.node, v.mesh, v.material, v.motionID);
                 Contribution(a, v.contributeGI);
-                if constexpr (A::loading)
-                    v.alphaBlend = false;
-                if constexpr (std::is_same_v<A, Writer> || std::is_same_v<A, Reader>)
-                    DOC_VALUES(v.alphaBlend);
-                else if (A::loading || v.alphaBlend)
-                    a.group("alphaBlend", [&] { a(v.alphaBlend); });
                 break;
             }
         case Section::Volumes:

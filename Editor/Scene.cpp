@@ -1019,7 +1019,7 @@ namespace Editor
                 add(textures[id].image.get());
                 return 0u;
             });
-            add(material);
+            h = FNV1a64CombineBytes(h, &material, kMaterialBakeBytes);
         }
         add(emissiveNEE);
         add(environmentPower);
@@ -1118,7 +1118,7 @@ namespace Editor
                 auto material = materials[instance.material];
                 auto normalized = material;
                 RemapTextures(normalized, [&](uint32_t id) { return index(textureIDs, id); });
-                add(normalized);
+                h = FNV1a64CombineBytes(h, &normalized, kMaterialBakeBytes);
                 for (auto id : {material.baseColorTexture, material.metallicRoughnessTexture, material.emissiveTexture,
                                 material.transmissionTexture})
                     if (id < textures.size() && textures[id].image && images.insert(id).second)
@@ -1221,7 +1221,7 @@ namespace Editor
                 auto material = materials[instance.material];
                 auto normalized = material;
                 RemapTextures(normalized, [&](uint32_t id) { return index(textureIDs, id); });
-                add(normalized);
+                h = FNV1a64CombineBytes(h, &normalized, kMaterialBakeBytes);
                 for (auto id : {material.baseColorTexture, material.metallicRoughnessTexture, material.normalTexture,
                                 material.emissiveTexture, material.transmissionTexture})
                     if (id < textures.size() && textures[id].image && images.insert(id).second)
@@ -1433,16 +1433,6 @@ namespace Editor
                                           .resourceIndex = mesh.geometry.index};
             if (instance.contributeGI && mesh.skin < 0 && !mesh.source->curve)
                 t.instances[idx].type |= to_integer(GSInstanceFlagsBits::LightmapReceiver);
-            if (instance.alphaBlend && !mesh.source->curve)
-                t.instances[idx].type |= to_integer(GSInstanceFlagsBits::Blend);
-            if (uint32_t(instance.material) < materials.size())
-            {
-                auto const& material = materials[instance.material];
-                uint32_t const texture = material.baseColorTexture;
-                bool const opaqueAlpha = texture == UINT32_MAX || textures[texture].opaqueAlpha;
-                if (mesh.source->curve || (material.baseColorFactor.w >= 1.0f && opaqueAlpha))
-                    t.instances[idx].type |= to_integer(GSInstanceFlagsBits::Opaque);
-            }
             t.instanceMotionIDs[idx++] = instance.motionID;
         }
         bool mapped = useEnvironmentMap && gpu->HasEnvironmentMap();

@@ -1,6 +1,7 @@
 import IGPUScene;
 import ICommon;
 import IFlags;
+import IMath;
 
 // The page allocator keeps each allocation physically contiguous. A typed stream can
 // resolve its first element once and use scalar-layout indexing across logical pages.
@@ -66,6 +67,38 @@ public GSGPUCurveView GSGPUCurveOpen(ByteAddressBuffer pages, uint curveOffset)
     view.leaves = OpenStream<FCurveLeaf>(pages, curve.leaves);
     view.historyOffset = curve.historyOffset;
     return view;
+}
+
+// DOTS leaves use two crossed quads. Both raster paths reconstruct the same radial frame and strand UV.
+public uint GSLoadCurveVertex(ByteAddressBuffer staticPages, ByteAddressBuffer dynamicPages, GSInstance inst,
+                              uint vertexID, out float3 p, out float3 n, out float3 t, out float3 b, out float2 uv)
+{
+    GSGPUCurveView curve;
+    if (GSInstanceIsDynamic(inst))
+        curve = GSGPUCurveOpen(dynamicPages, inst.resourceOffset);
+    else
+        curve = GSGPUCurveOpen(staticPages, inst.resourceOffset);
+    uint index = GSGPUMeshRead(curve.indices, vertexID);
+    p = float3(GSGPUMeshRead(curve.vertices, index).position);
+    FCurveLeaf leaf = GSGPUMeshRead(curve.leaves, index / 8u);
+    float3 axis = leaf.p1 - leaf.p0;
+    float len2 = dot(axis, axis);
+    t = len2 > 1e-12f ? normalize(axis) : float3(0, 1, 0);
+    float u = len2 > 1e-12f ? saturate(dot(p - leaf.p0, axis) / len2) : 0;
+    float3 radial = p - lerp(leaf.p0, leaf.p1, u);
+    if (dot(radial, radial) > 1e-12f)
+    {
+        n = normalize(radial);
+        b = cross(n, t);
+        if (dot(b, b) > 1e-12f)
+            b = normalize(b);
+        else
+            CoordinateSystem(t, n, b);
+    }
+    else
+        CoordinateSystem(t, n, b);
+    uv = float2(lerp(leaf.u0, leaf.u1, u), (index & 2u) == 0 ? 1.0f : 0.0f);
+    return index;
 }
 
 // History layout: state (0 invalid, 1 unchanged, 2 captured), half4 positions,

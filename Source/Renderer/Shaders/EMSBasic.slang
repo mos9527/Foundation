@@ -1,5 +1,9 @@
 import IGPUScene;
-#include "ICommon.slang"
+import ICommon;
+import IFlags;
+#ifdef RASTER_QUEUE
+import IGPUMesh;
+#endif
 
 uniform UBO globalParams;
 
@@ -20,6 +24,9 @@ struct MSGroup {
 }
 struct PrimitiveOutput {
     bool culled : SV_CullPrimitive;
+#ifdef RASTER_QUEUE
+    uint id : SV_PrimitiveID;
+#endif
 };
 groupshared MSGroup group;
 groupshared float3 clipXYW[kImplicitMeshletIndices];
@@ -35,7 +42,7 @@ void main(
     OutputPrimitives<PrimitiveOutput, 96> primitives,
     OutputIndices<uint3, 96> triangles
 ) {
-    uint drawID = dot(gid, uint2(kMeshIndirectPerDrawMeshlets, 1));
+    uint drawID = dot(gid, uint2(1, kMeshIndirectPerDrawMeshlets));
     if (drawID >= min(inMeshletCounter[0], kMaxMeshletCount)) return;
     if (tid == 0) {
         uint2 indices = inMeshletIndices[drawID];
@@ -49,12 +56,25 @@ void main(
         GSLightmapBinding binding = RasterMeshBinding(globalParams, group.instance, indices.y);
         group.lightmapST = binding.scaleOffset;
         bool dynamic = GSInstanceIsDynamic(group.instance);
-        GSMesh mesh = GSLoadPrimitive<GSMesh>(primitive, dynamicPrimitives, dynamic && binding.scaleOffset.x == 0,
-                                               binding.primitiveOffset);
+        GSMesh mesh;
+        bool implicitMeshlets = dynamic;
+#ifdef RASTER_QUEUE
+        if (GSInstanceType(group.instance) == kGSInstanceTypeCurve) {
+            GSCurveSet curve = GSLoadPrimitive<GSCurveSet>(primitive, dynamicPrimitives, dynamic,
+                                                          group.instance.resourceOffset);
+            group.cullMode = GSCullMode::None;
+            group.lightmapST = 0;
+            implicitMeshlets = true;
+            mesh = {};
+            mesh.indices.count = curve.indices.count;
+        } else
+#endif
+            mesh = GSLoadPrimitive<GSMesh>(primitive, dynamicPrimitives, dynamic && binding.scaleOffset.x == 0,
+                                          binding.primitiveOffset);
         group.vertexBase = mesh.vertices.offset;
         group.uv1Offset = mesh.uv1Offset;
         group.meshletID = mesh.meshletGlobalIndex + indices.x;
-        if (dynamic) {
+        if (implicitMeshlets) {
             // One output vertex per index. The last group may contain fewer than 32 triangles.
             uint first = indices.x * kImplicitMeshletIndices;
             group.indexBase = mesh.indices.offset + first * sizeof(uint);
@@ -71,16 +91,28 @@ void main(
     }
     GroupMemoryBarrierWithGroupSync();
     bool dynamic = GSInstanceIsDynamic(group.instance);
+    bool curve = GSInstanceType(group.instance) == kGSInstanceTypeCurve;
     bool dynamicPages = dynamic && group.lightmapST.x == 0;
     SetMeshOutputCounts(group.vertexCount, group.triangleCount);
     for (uint i = tid; i < group.vertexCount; i += kMeshWorkGroupSize) {
-        uint ind = GSLoadPrimitive<uint>(primitive, dynamicPrimitives, dynamicPages, group.indexBase + i * sizeof(uint));
-        FQVertex fq = GSLoadPrimitive<FQVertex>(primitive, dynamicPrimitives, dynamicPages,
-                                               group.vertexBase + ind * sizeof(FQVertex));
+        uint ind;
         float3 position, normal, tangent;
         float2 uv;
         float bitangentSign;
-        FQDecode(fq, position, normal, tangent, bitangentSign, uv);
+#ifdef RASTER_QUEUE
+        if (curve) {
+            float3 b;
+            ind = GSLoadCurveVertex(primitive, dynamicPrimitives, group.instance,
+                                    group.meshletID * kImplicitMeshletIndices + i, position, normal, tangent, b, uv);
+            bitangentSign = sign(dot(cross(normal, tangent), b));
+        } else
+#endif
+        {
+            ind = GSLoadPrimitive<uint>(primitive, dynamicPrimitives, dynamicPages, group.indexBase + i * sizeof(uint));
+            FQVertex fq = GSLoadPrimitive<FQVertex>(primitive, dynamicPrimitives, dynamicPages,
+                                                   group.vertexBase + ind * sizeof(FQVertex));
+            FQDecode(fq, position, normal, tangent, bitangentSign, uv);
+        }
         position = group.instance.rotation.rotate(position * group.instance.scale) + group.instance.transform;
         normal = normalize(group.instance.rotation.rotate(normal / group.instance.scale));
         tangent = normalize(group.instance.rotation.rotate(tangent * group.instance.scale));
@@ -108,7 +140,7 @@ void main(
     GroupMemoryBarrierWithGroupSync();
     for (uint i = tid; i < group.triangleCount; i += kMeshWorkGroupSize) {
         uint3 corners = i * 3 + uint3(0, 1, 2);
-        if (!dynamic) {
+        if (!dynamic && !curve) {
             MIndex tri = GSLoadPrimitive<MIndex>(primitive, group.triangleBase + i * sizeof(MIndex));
             corners = uint3(tri.v0, tri.v1, tri.v2);
         }
@@ -121,6 +153,9 @@ void main(
             culled = group.cullMode == GSCullMode::Front ? front : !front;
         }
         primitives[i].culled = culled;
+#ifdef RASTER_QUEUE
+        primitives[i].id = 96 * group.meshletID + i;
+#endif
         triangles[i] = corners;
     }
 }

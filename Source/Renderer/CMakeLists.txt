@@ -83,6 +83,7 @@ target_include_directories(Foundation_GPUScene PUBLIC
 )
 add_library(Foundation_Rasterizer STATIC
     Rasterizer.cpp
+    Rasterizer/DrawQueue.cpp
     Rasterizer/Transparency.cpp
     Rasterizer/GTAO.cpp
     Rasterizer/ProbeBake.cpp

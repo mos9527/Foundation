@@ -28,6 +28,7 @@ namespace VolumeExample
         uint32_t lamps{};
         BakeQuality quality{kHighBake};
         bool blocker{true}, lights{true}, bake{true}, panes{};
+        GSAlphaMode alphaMode{GSAlphaMode::Stochastic};
         String load, save;
 
         // Only the static room is baked. Animated density and the optional

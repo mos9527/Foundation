@@ -65,35 +65,10 @@ bool HasSampleableExtent(GSLight light, float3 p)
     return light.params.x * light.params.x > 1e-6f * LengthSquared(light.position - p);
 }
 
-bool Shadowed(uint2 pixel, float3 p, float3 n, float3 wi, float distance)
+float ShadowVisibility(uint2 pixel, float3 p, float3 n, float3 wi, float distance)
 {
-    float3 facing = dot(n, wi) >= 0 ? n : -n;
-    RayDesc ray;
-    ray.Origin = OffsetRay(p + facing * globalParams.rasterRTShadowBias, facing);
-    ray.Direction = wi;
-    ray.TMin = EPS_TMin;
-    ray.TMax = distance;
-    if (distance < INF)
-    {
-        // Aim from the biased origin to the actual emitter sample.
-        float3 toEmitter = (p - ray.Origin) + distance * wi;
-        float lengthToEmitter = length(toEmitter);
-        if (lengthToEmitter <= 2 * EPS_TMin)
-            return false;
-        ray.Direction = toEmitter / lengthToEmitter;
-        ray.TMax = lengthToEmitter - EPS_TMin;
-    }
-    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
-    q.TraceRayInline(scene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, uint(GSRayMask::Geometry), ray);
-    while (q.Proceed())
-    {
-        if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
-            SceneCandidateCovered(globalParams, instances, materials, staticPrimitives, dynamicPrimitives,
-                materialSampler, q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(),
-                ray.Origin + ray.Direction * q.CandidateTriangleRayT(), pixel))
-            q.CommitNonOpaqueTriangleHit();
-    }
-    return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+    return RasterShadowVisibility(scene, globalParams, instances, materials, staticPrimitives, dynamicPrimitives,
+                                  materialSampler, pixel, p, n, wi, distance);
 }
 #endif
 
@@ -171,9 +146,9 @@ void AccumulateEmitter(uint2 pixel, LightSampleContext ctx, GSLight light, Light
     float3 weighted = sample.Li * (AbsCosTheta(wi) * invSelectionPMF / sample.pdf);
     if (GSLightHasFlag(light, uint32_t(GSLightFlagsBits.UseShadow)))
     {
-        bool blocked = Shadowed(pixel, ctx.p(), ctx.ns, sample.wi, sample.dist);
-        if (blocked) weighted = 0;
-        visible += blocked ? 0 : 1;
+        float vis = ShadowVisibility(pixel, ctx.p(), ctx.ns, sample.wi, sample.dist);
+        weighted *= vis;
+        visible += vis;
         rays += 1;
     }
     distance = min(sample.dist, 65504.0f);
@@ -273,7 +248,7 @@ DirectLighting EvaluateDirect(uint2 tid, float3 p, float3 normalWS, float3 v,
         float vis = 1.0f;
 #if RASTER_RT_SHADOWS
         if (GSLightHasFlag(gl, uint32_t(GSLightFlagsBits.UseShadow))) {
-            vis = Shadowed(tid, p, normalWS, l, lightDist) ? 0.0f : 1.0f;
+            vis = ShadowVisibility(tid, p, normalWS, l, lightDist);
             visible += vis;
             rays += 1;
             hitDistance = min(lightDist, hitDistance > 0 ? hitDistance : 65504.0f);

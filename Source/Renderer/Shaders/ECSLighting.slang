@@ -88,8 +88,7 @@ float3 EnvLightTint()
     return gl.color * gl.power;
 }
 
-#include "ReflectionProbe.h"
-SamplerState reflectionSampler;
+#include "RasterEnvironment.h"
 
 [shader("compute")]
 [numthreads(kTileWidth, kTileWidth, 1)]
@@ -209,15 +208,12 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
         float4 local = EvaluateProbeSurface(p, normalWS, R, color0, metallic, aoValue, live);
         skyVisibility = 1 + min(local.a, 0);
 #endif
-        float3 envTint = EnvLightTint();
-        bool envHasEnvMap = globalParams.hasEnvMap != 0u &&
-            GSLightHasFlag(GSLoad<GSLight>(lights, globalParams.lights.offset), uint32_t(GSLightFlagsBits.EnvironmentMap));
+        GSLight env = GSLoad<GSLight>(lights, globalParams.lights.offset);
 #ifndef RASTER_BASE_ONLY
-        float3 sky = envTint;
 #ifdef RASTER_PROBES
-        if (local.a > 0 && envHasEnvMap)
-            sky *= SHIrradiance(globalParams.envSHCoeffs, normalWS, EnvLightAzimuth());
-        float3 ambient = local.rgb + max(local.a, 0) * sky;
+        float3 ambient = local.rgb;
+        if (local.a > 0)
+            ambient += local.a * RasterSkyIrradiance(env, normalWS);
 #ifdef RASTER_PROBE_GI
         bool writeDiffuse = (probeOptions & kProbeScreenDiffuse) != 0;
         if (writeDiffuse)
@@ -226,9 +222,7 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
             probeGI[uint3(tid, uint(writeDiffuse))] = PackScreenReflection(live, skyVisibility);
 #endif
 #else
-        if (envHasEnvMap)
-            sky *= SHIrradiance(globalParams.envSHCoeffs, normalWS, EnvLightAzimuth());
-        float3 ambient = receiver ? 0 : ambientOcclusion.Load(uint3(tid, 0)) * sky;
+        float3 ambient = receiver ? 0 : ambientOcclusion.Load(uint3(tid, 0)) * RasterSkyIrradiance(env, normalWS);
 #endif
         Ld += baseColor * (1.0f - metallic) * ambient;
 #endif
@@ -238,17 +232,8 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
             float3 F0 = lerp(float3(F0FromIor(1.5f)), baseColor, metallic);
             float2 lutE = SampleGGXLutE(globalParams.ggxLutEIndex, NoV, roughness);
             float3 F = F0 * lutE.x + (1.0f - F0) * lutE.y;
-            if (envHasEnvMap) {
-                float mip = ReflectionMipFromRoughness(roughness, globalParams.envMapPrefilteredMips);
-                float azimuth = EnvLightAzimuth();
-                float3 prefiltered = gTexturesCube[NonUniformResourceIndex(globalParams.envMapSpecularIndex)]
-                                         .SampleLevel(reflectionSampler, EnvRotateDirection(R, azimuth), mip).xyz;
-                environmentSpecular = prefiltered * envTint;
-            } else
-                environmentSpecular = envTint;
             // Composition subtracts this same attenuated term when replacing it with a glossy trace.
-            environmentSpecular *= skyVisibility;
-            environmentSpecular = LocalReflection(live, p, R, R, roughness, false, reflectionSampler, environmentSpecular) * F;
+            environmentSpecular = RasterReflection(env, p, R, roughness, live, skyVisibility) * F;
             Ls += environmentSpecular;
         }
 

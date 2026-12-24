@@ -110,11 +110,16 @@ Fragment drawGBuffer(V2F input, float2 fragCoord, bool frontFace){
     float transmission = diffuseOnly ? 0.0f : material.transmissionFactor * (1.0f - saturate(pbrMetalRough.z));
     if (transmission > 0.0f && material.transmissionTexture != ~0u)
         transmission *= SampleMaterialTexture(material.transmissionTexture, material.transmissionUV, input.uv, channel).r;
-    uint instance = input.instanceID - globalParams.instances.offset;
-    float coverage = RasterCoverageOpacity(baseColor.a, transmission);
-    if (!RasterSurfaceCovered(globalParams, coverage,
-                              uint2(fragCoord), instance, input.coverageOffset))
-        discard;
+    // Diagnostic views draw post-opaque geometry in the G-buffer without dithering its silhouette.
+    float coverage = 1;
+    if (baseColor.a <= 0) discard;
+    if (material.alphaMode == GSAlphaMode::Stochastic && transmission <= 0)
+    {
+        coverage = saturate(baseColor.a);
+        uint instance = input.instanceID - globalParams.instances.offset;
+        if (!RasterSurfaceCovered(globalParams, coverage, uint2(fragCoord), instance, input.coverageOffset))
+            discard;
+    }
     float4 normalTBN = float4(0,0,1,0);
     if (material.normalTexture != ~0u)
     {

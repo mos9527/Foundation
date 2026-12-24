@@ -150,6 +150,11 @@ GPUScene::Result GPUScene::Details::ReserveCurve(FSerializedCurve const& src, GS
     outOffset = static_cast<uint32_t>(base);
 
     outData = GSCurveSet{};
+    if (src.bounds.IsValid())
+    {
+        outData.boundsCenter = (src.bounds.min + src.bounds.max) * .5f;
+        outData.boundsExtent = (src.bounds.max - src.bounds.min) * .5f;
+    }
     uint32_t cursor = 0;
     auto Skip = [&](size_t bytes)
     {

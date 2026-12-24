@@ -506,6 +506,8 @@ RHI::vkAccelerationBuildGeoInfoFromRHI(RHIAccelerationStructureBuildDesc const& 
             {
                 CHECK(src.triangleData.indexCount && src.triangleData.indexCount % 3 == 0);
                 geo.geometryType = vk::GeometryTypeKHR::eTriangles;
+                // Fractional shadow visibility must attenuate at most once per triangle.
+                geo.flags = vk::GeometryFlagBitsKHR::eNoDuplicateAnyHitInvocation;
                 // vvv Unions don't initialize these themselves.
                 geo.geometry.triangles.sType = vk::StructureType::eAccelerationStructureGeometryTrianglesDataKHR;
                 geo.geometry.triangles = vkAccelerationTriangleDataFromRHI(src.triangleData);

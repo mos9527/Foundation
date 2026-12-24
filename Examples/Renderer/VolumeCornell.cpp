@@ -24,8 +24,7 @@ namespace VolumeExample
                                    .rotation = angleAxis(radians(yaw), float3(0, 1, 0)),
                                    .scale = size,
                                    .materialIndex = material,
-                                   .resourceIndex = box.index,
-                                   .type = to_integer(GSInstanceFlagsBits::Opaque)};
+                                   .resourceIndex = box.index};
         };
         // A 5.6 m open-front room. No sky light, including through the camera opening.
         block(0, {0, -.06f, 0}, {5.84f, .12f, 5.6f});
@@ -52,12 +51,12 @@ namespace VolumeExample
                                                   angleAxis(radians(54.f), float3(1, 0, 0)),
                                               .scale = {2.92f, 1, 3.55f},
                                               .materialIndex = 4 + i,
-                                              .resourceIndex = pane.index,
-                                              .type = to_integer(GSInstanceFlagsBits::Blend)};
+                                              .resourceIndex = pane.index};
                 scene.materials[4 + i] = {.baseColorFactor =
                                               i ? float4(.12f, .63f, .98f, .36f) : float4(.98f, .44f, .09f, .36f),
                                           .roughnessFactor = .38f,
-                                          .ior = 1.5f};
+                                          .ior = 1.5f,
+                                          .alphaMode = alphaMode};
             }
         }
 
@@ -103,25 +102,28 @@ namespace VolumeExample
     void Cornell::TransparencyControls(ExampleInputState& input, RendererConfig& cfg)
     {
         auto& method = cfg.transparency;
-        if (Examples_Button(input, Format("Panes   {}", panes ? kRasterTransparencyNames[uint32_t(method)] : "Off")))
+        const char* label = !panes ? "Off" : alphaMode == GSAlphaMode::Stochastic ? "Stochastic" :
+                            kRasterTransparencyNames[uint32_t(method) - 1];
+        if (Examples_Button(input, Format("Panes   {}", label)))
         {
             if (!panes)
             {
                 panes = true;
+                alphaMode = GSAlphaMode::Blended;
                 method = RasterTransparency::ForwardReference;
             }
+            else if (alphaMode == GSAlphaMode::Stochastic)
+                panes = false;
             else if (method == RasterTransparency::ForwardReference)
                 method = RasterTransparency::AVBOIT;
-            else if (method == RasterTransparency::AVBOIT)
-                method = RasterTransparency::Stochastic;
             else
-                panes = false;
-            if (method != RasterTransparency::Stochastic)
+                alphaMode = GSAlphaMode::Stochastic;
+            if (alphaMode == GSAlphaMode::Blended)
                 cfg.froxel.enabled = true;
             cfg.oitView = cfg.froxel.display = 0;
             input.wantResizeOrRebuild = true;
         }
-        if (method == RasterTransparency::AVBOIT)
+        if (panes && alphaMode == GSAlphaMode::Blended && method == RasterTransparency::AVBOIT)
         {
             Examples_SameLine(input);
             if (Examples_Button(input, cfg.oitAdaptive ? "Adaptive Z" : "Fixed Z"))

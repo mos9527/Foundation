@@ -1174,7 +1174,8 @@ namespace Editor
         const bool compactProbes = width < minWidth + mipWidth + probeWidth + 2 * gap;
         const float renderTools = gameViewport ? pickerWidth + renderWidth + 2 * gap
                                                : (compactProbes ? side : probeWidth) + gap;
-        const float toolbarTail = mipWidth + gap + renderTools;
+        const float queueWidth = v.pipeline == Pipeline::Raster ? side + gap : 0.f;
+        const float toolbarTail = mipWidth + gap + renderTools + queueWidth;
         const float compactWidth = minWidth + toolbarTail;
         const auto caps = device->GetCapabilities();
         const bool renderPreview = still && renderCamera == i;
@@ -1233,6 +1234,11 @@ namespace Editor
                                                 {divider.x, divider.y + side - UI::Pixels(2)},
                                                 ImGui::GetColorU32(ImGuiCol_Separator));
             changed |= ShadingRow(v, false, caps, toolbarTail);
+            if (v.pipeline == Pipeline::Raster)
+            {
+                ImGui::SameLine();
+                changed |= DebugQueueFilter(v, true);
+            }
             ImGui::SameLine();
             changed |= MipViewButtons(v);
             if (changed)
@@ -1360,6 +1366,7 @@ namespace Editor
             presentation = glm::max(size, base);
         }
         v.rebuild |= presentation.x != v.displayExtent.x || presentation.y != v.displayExtent.y ||
+                     (v.pipeline == Pipeline::Raster && v.builtRasterQueues != scene->gpu->GetRasterQueueMask()) ||
                      v.builtFSR != useFSR || v.hdrOutput != HDROutput();
         v.hdrOutput = HDROutput();
         const bool lightBVH = !gameViewport && showLightBVH;

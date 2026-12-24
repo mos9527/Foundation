@@ -14,10 +14,16 @@ ByteAddressBuffer primitive;
 ByteAddressBuffer dynamicPrimitives;
 RWStructuredBuffer<MeshletTaskDispatch> outTasksDispatch;
 
+#ifdef RASTER_QUEUE
+[[vk::push_constant]] RasterQueueCull pc;
+RWStructuredBuffer<RasterQueueItem> queueItems;
+RWStructuredBuffer<int> depthEvents;
+#else
 RWStructuredBuffer<Atomic<uint>> occludedInstancesCounter;
 RWStructuredBuffer<uint> occludedInstances;
 RWStructuredBuffer<MeshletTaskDispatch> occludedInstancesDispatch;
 RWStructuredBuffer<uint> visibility;
+#endif
 
 SamplerState hizSampler;
 Texture2D<float> hiz;
@@ -50,7 +56,17 @@ bool projectAABB(GSMesh mesh, GSInstance inst, float4x4 viewProj, out float4 aab
     return true;
 }
 
-void emitTasks(uint iid, uint meshletCount, bool clearVisibility)
+void growDispatch(uint slot, uint end)
+{
+    uint count = WaveActiveMax(end);
+    if (WaveIsFirstLane()) {
+        InterlockedMax(outTasksDispatch[slot].groupCountX, (count + kMeshWorkGroupSize - 1) / kMeshWorkGroupSize);
+        InterlockedMax(outTasksDispatch[slot].groupCountY, min(count, kMeshWorkGroupSize));
+        outTasksDispatch[slot].groupCountZ = 1;
+    }
+}
+
+uint2 emitTasks(uint iid, uint meshletCount, bool clearVisibility)
 {
     uint groups = alignUp(meshletCount, kMeshWorkGroupSize) / kMeshWorkGroupSize;
     uint taskIndex = outTasksCounter[0].add(groups);
@@ -61,32 +77,44 @@ void emitTasks(uint iid, uint meshletCount, bool clearVisibility)
         task.numMeshlets = min(meshletCount - group * kMeshWorkGroupSize, kMeshWorkGroupSize);
         task.firstMeshlet = group * kMeshWorkGroupSize;
         outTasks[taskIndex + group] = task;
+#ifndef RASTER_QUEUE
         if (clearVisibility) {
             visibility[(taskIndex + group) * 2] = 0u;
             visibility[(taskIndex + group) * 2 + 1] = 0u;
         }
+#endif
     }
-    uint groupIndex = min(WaveActiveMax(taskIndex + groups), kMaxMeshletTaskWorkCount);
-    if (WaveIsFirstLane()) {
-        uint groupX = (groupIndex + kMeshWorkGroupSize - 1) / kMeshWorkGroupSize;
-        uint groupY = min(groupIndex, kMeshWorkGroupSize);
-        InterlockedMax(outTasksDispatch[0].groupCountX, groupX);
-        InterlockedMax(outTasksDispatch[0].groupCountY, groupY);
-        outTasksDispatch[0].groupCountZ = 1;
-    }
+    growDispatch(0, min(taskIndex + groups, kMaxMeshletTaskWorkCount));
+    return uint2(taskIndex, groups);
 }
 
 bool loadInstanceMesh(uint iid, out GSInstance inst, out GSMesh mesh)
 {
     inst = GSLoad<GSInstance>(instances, iid);
-    if (GSInstanceType(inst) != kGSInstanceTypeMesh || GSForwardBlend(globalParams, inst))
-        return false;
-    GSLightmapBinding binding = RasterMeshBinding(globalParams, inst, iid);
     bool dynamic = GSInstanceIsDynamic(inst);
-    mesh = GSLoadPrimitive<GSMesh>(primitive, dynamicPrimitives, dynamic && binding.scaleOffset.x == 0,
-                                   binding.primitiveOffset);
+#ifdef RASTER_QUEUE
+    if (uint(ActiveRasterQueue(globalParams, inst)) != pc.queueIndex)
+        return false;
+    if (GSInstanceType(inst) == kGSInstanceTypeCurve)
+    {
+        GSCurveSet curve = GSLoadPrimitive<GSCurveSet>(primitive, dynamicPrimitives, dynamic, inst.resourceOffset);
+        mesh = {};
+        mesh.indices = curve.indices;
+        mesh.boundsCenter = curve.boundsCenter;
+        mesh.boundsExtent = curve.boundsExtent;
+    }
+    else
+#else
+    if (GSInstanceType(inst) != kGSInstanceTypeMesh || ActiveRasterQueue(globalParams, inst) != RasterQueue::Opaque)
+        return false;
+#endif
+    {
+        GSLightmapBinding binding = RasterMeshBinding(globalParams, inst, iid);
+        mesh = GSLoadPrimitive<GSMesh>(primitive, dynamicPrimitives, dynamic && binding.scaleOffset.x == 0,
+                                       binding.primitiveOffset);
+    }
     // Dynamic streams have no conservative deformation bounds.
-    if (dynamic)
+    if (dynamic || !any(mesh.boundsExtent > 0))
         return true;
 
     float3 worldCenter = pointToWorld(mesh.boundsCenter, inst);
@@ -111,6 +139,43 @@ bool isOccluded(GSMesh mesh, GSInstance inst, float4x4 viewProj)
     return nearestDepth < hizDepth;
 }
 
+#ifdef RASTER_QUEUE
+uint depthBin(float z)
+{
+    float u = globalParams.cameraProjection == uint(CameraProjection::Orthographic)
+        ? (z - globalParams.zNear) / pc.adaptiveRange : log(1 + max(z, 0)) / log(1 + pc.adaptiveRange);
+    return min(kOITDepthBins - 1, uint(kOITDepthBins * saturate(u)));
+}
+
+void queueInstance(uint iid, GSInstance inst, GSMesh mesh)
+{
+    bool bounded = !GSInstanceIsDynamic(inst) && any(mesh.boundsExtent > 0);
+    if (bounded && (cullFlags & uint(CullFlagsBits.Occlusion)) &&
+        isOccluded(mesh, inst, mul(globalParams.proj, globalParams.view)))
+        return;
+    bool implicitMeshlets = GSInstanceIsDynamic(inst) || GSInstanceType(inst) == kGSInstanceTypeCurve;
+    uint count = implicitMeshlets ? (mesh.indices.count + kImplicitMeshletIndices - 1) / kImplicitMeshletIndices
+                                  : mesh.meshlets.count;
+    uint2 range = emitTasks(iid, count, false);
+    if (range.y == 0) return;
+    float depth = -mul(globalParams.view, float4(pointToWorld(mesh.boundsCenter, inst), 1)).z;
+    uint slot = outTasksCounter[1].add(1);
+    RasterQueueItem item = {iid, range.x, range.y, depth, uint(inst.sortID >> 32), uint(inst.sortID), 0, 0};
+    queueItems[slot] = item;
+    growDispatch(1, slot + 1);
+
+    if (pc.adaptiveRange > 0)
+    {
+        float3 axis = globalParams.view[2].xyz;
+        float extent = dot(abs(inst.rotation.conjugate().rotate(axis) * inst.scale), mesh.boundsExtent);
+        float start = globalParams.cameraProjection == uint(CameraProjection::Orthographic) ? globalParams.zNear : 0;
+        if (bounded && (depth + extent < start || depth - extent > start + pc.adaptiveRange)) return;
+        InterlockedAdd(depthEvents[bounded ? depthBin(depth - extent) : 0], 1);
+        InterlockedAdd(depthEvents[bounded ? depthBin(depth + extent) + 1 : kOITDepthBins], -1);
+    }
+}
+#endif
+
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void main(uint tid: SV_DispatchThreadID)
@@ -123,6 +188,9 @@ void main(uint tid: SV_DispatchThreadID)
     if (!loadInstanceMesh(iid, inst, mesh))
         return;
 
+#ifdef RASTER_QUEUE
+    queueInstance(iid, inst, mesh);
+#else
     if (GSInstanceIsDynamic(inst)) {
         emitTasks(iid, (mesh.indices.count + kImplicitMeshletIndices - 1) / kImplicitMeshletIndices, false);
         return;
@@ -143,8 +211,10 @@ void main(uint tid: SV_DispatchThreadID)
     }
 
     emitTasks(iid, mesh.meshlets.count, false);
+#endif
 }
 
+#ifndef RASTER_QUEUE
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void post(uint tid: SV_DispatchThreadID)
@@ -162,3 +232,4 @@ void post(uint tid: SV_DispatchThreadID)
         return;
     emitTasks(iid, mesh.meshlets.count, true);
 }
+#endif

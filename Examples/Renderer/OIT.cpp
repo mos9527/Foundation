@@ -1,6 +1,7 @@
 // --oit-grid-shading shades AVBOIT at the visibility grid resolution.
 // Compare --transparency=stochastic|forward|avboit on panes, interwoven ribbons and nested shells.
 
+#include <Asset/Importer/Curve.hpp>
 #include <Renderer/Rasterizer/TAA.hpp>
 #include <Renderer/Rasterizer/Transparency.hpp>
 #include <Resource/Texture.hpp>
@@ -36,8 +37,9 @@ namespace
         Shape shape{Shape::Panes};
         Order order{Order::Forward};
         ExampleRenderer mode{ExampleRenderer::Raster};
+        GSAlphaMode alphaMode{GSAlphaMode::Stochastic};
         uint32_t layers{9};
-        float alpha{.24f}, speed{18.f}, angle{};
+        float alpha{.24f}, transmission{}, speed{18.f}, angle{};
         bool playing{}, accumulate{true};
     };
 
@@ -96,6 +98,255 @@ namespace
         return handle;
     }
 
+    void CheckBlendedProbes(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle plane)
+    {
+        FProbeVolume field;
+        field.grid = {{-2, -2, -2}, {2, 2, 2}, {3, 3, 3}};
+        field.probes.resize(field.grid.Size());
+        for (auto& probe : field.probes) probe.rgb[0] = glm::packHalf1x16(1.f);
+        ProbeVolumeHandle volume;
+        CHECK(gpu.Upload(field, volume) == GPUScene::Result::Ready);
+        auto scene = gpu.BeginScene(3, 3, 5, false, 0, 1);
+        scene.probeVolumes[0] = volume;
+        // Red comes only from APV; green exercises unfiltered analytic lighting.
+        scene.lights[0] = {.flags = kGSLightTypeEnvironment};
+        scene.lights[1] = {.flags = kGSLightTypeDirectional | to_integer(GSLightFlagsBits::UseShadow),
+                           .color = kY, .power = 1, .direction = -kZ};
+        for (uint32_t i = 0; i < 3; ++i)
+        {
+            scene.lights[2 + i] = {.flags = kGSLightTypePoint, .color = kY, .power = float(i + 1),
+                                   .position = {float(i) - 1, 0, 1}};
+            scene.instances[i] = {.transform = {0, 0, i == 0 ? -.5f : i == 1 ? 0.f : -.25f},
+                                  .rotation = angleAxis(half_pi<float>(), kX), .materialIndex = i,
+                                  .resourceIndex = plane.index};
+        }
+        scene.materials[0] = {.baseColorFactor = {0, 0, 0, 1}, .roughnessFactor = 1};
+        scene.materials[1] = {.baseColorFactor = {1, 1, 1, .247f}, .roughnessFactor = 1,
+                              .alphaMode = GSAlphaMode::Blended};
+        scene.materials[2] = scene.materials[1];
+        scene.materials[2].baseColorFactor.w = .5f;
+        gpu.EndScene(scene, 0u);
+        constexpr float visibility = (1 - .247f) * .5f;
+        auto check = [&](RasterTransparency mode, bool debug)
+        {
+            bool pick = false;
+            RendererConfig cfg{.viewFlags = {}, .probeDebug = debug ? 5u : 0u, .temporalReconstruction = true,
+                               .transparency = mode,
+                               .rasterDebugQueues = debug ? kAllRasterQueues : 0u, .rasterPickActive = &pick,
+                               .renderExtent = {64, 64}};
+            const bool shadows = !debug && ctx.device->GetCapabilities().raytracingInline;
+            if (shadows) cfg.viewFlags |= ViewFlagsBits::EnableRasterRTShadows;
+            cfg.rasterShadowScalePercent = 100;
+            cfg.rasterLocalLightPeriod = 1;
+            cfg.rasterDenoise = cfg.rasterNEEAT = false;
+            RendererUBO ubo{};
+            RendererOutputs out;
+            auto* r = ctx.renderer.get();
+            r->BeginSetup();
+            auto resources = CreateGPUSceneRendererResources(r, &gpu);
+            BuildGPUSceneUpdatePass(r, resources);
+            BuildRasterRenderGraph(r, &ubo, resources, cfg, out, {});
+            auto ids = Examples_ReadbackRGBA8(r, debug ? out.instanceID : out.pickInstanceID, cfg.renderExtent);
+            auto rgb = Examples_ReadbackColor(r, debug ? out.debugOutput : out.diffuse, cfg.renderExtent, debug ? 4 : 8);
+            auto shadow = shadows ? Examples_ReadbackColor(r, out.directSpecular, cfg.renderExtent, 8) : kInvalidHandle;
+            r->EndSetup();
+            FExampleOrbitCamera camera{.radius = 2, .rot = quat(0, 0, 0, 1)};
+            Array<uint16_t, 64 * 64> previous{};
+            bool lightingChanged = false;
+            for (int frame = 0; frame < 2; ++frame)
+            {
+                pick = frame == 1;
+                gpu.UpdateUBO(ubo);
+                Examples_UpdateCameraUBO(ubo, r, camera, cfg);
+                Examples_NewFrame(r);
+                r->WaitForFrame();
+                auto* hit = r->DerefResource(ids).Get<RHIBuffer*>()->Map<uint32_t>();
+                auto* color = r->DerefResource(rgb).Get<RHIBuffer*>()->Map<uint16_t>();
+                auto* signal = shadows ? r->DerefResource(shadow).Get<RHIBuffer*>()->Map<uint16_t>() : nullptr;
+                for (int y = 16; y < 48; ++y)
+                    for (int x = 16; x < 48; ++x)
+                    {
+                        int i = 64 * y + x;
+                        if (debug || pick) CHECK(hit[i] == 1);
+                        if (debug) continue;
+                        float red = glm::unpackHalf1x16(color[4 * i]);
+                        CHECK_MSG(std::abs(red - .28209479f * (1 - visibility)) < .003f, "APV blend: {}", red);
+                        if (frame) lightingChanged |= previous[i] != color[4 * i + 1];
+                        previous[i] = color[4 * i + 1];
+                        if (signal) CHECK(std::abs(glm::unpackHalf1x16(signal[4 * i + 3]) - visibility) < .002f);
+                    }
+            }
+            CHECK(debug || lightingChanged);
+            Examples_ResetRenderer(ctx);
+        };
+        check(RasterTransparency::ForwardReference, false);
+        check(RasterTransparency::AVBOIT, false);
+        check(RasterTransparency::ForwardReference, true);
+        Println("APV blended surface and shadow checks passed");
+    }
+
+    void CheckMaterialRouting(ExampleVulkanContext& ctx)
+    {
+        GPUScene gpu(ctx.device.Get(), ctx.jobs.get(), GLOBAL_ALLOC, {});
+        auto texture = [&](uint8_t alpha)
+        {
+            FTexture image(GLOBAL_ALLOC);
+            image.Initialize(RHIResourceFormat::R8G8B8A8Unorm, RHITextureDimension::E2D, 1, 1);
+            image.bytes = {85, 255, 102, alpha};
+            auto blobs = image.BlobReader();
+            TextureHandle handle;
+            CHECK(gpu.UploadMaterialTexture(blobs, SerializedFromTexture(image), handle, "Swatch", alpha == 255) ==
+                  GPUScene::Result::InProgress);
+            gpu.Join();
+            return handle.index;
+        };
+        auto opaque = texture(255), mask = texture(102), hole = texture(0);
+        auto mesh = Examples_MakePlaneMesh(1.5f);
+        Array<FQVertex, 4> vertices;
+        for (size_t i = 0; i < vertices.size(); ++i)
+            vertices[i] = FQVertex::Pack(mesh.vertices[i]);
+        GeometryHandle dynamic;
+        CHECK(gpu.Allocate(4, 6, dynamic) == GPUScene::Result::Ready);
+        gpu.BeginDynamicUpdate();
+        gpu.UpdateDynamicMeshCPU(dynamic, vertices, mesh.lods[0].indices);
+        gpu.EndDynamicUpdate();
+        auto plane = Upload(gpu, std::move(mesh));
+        Asset::Curve strand;
+        strand.leaves.push_back({{0, -.7f, 0}, .5f, {0, .7f, 0}, .5f, 0, 1});
+        strand.bounds = {{-.6f, -.7f, -.6f}, {.6f, .7f, .6f}};
+        FSerializedCurve packed;
+        Vector<unsigned char> bytes(GLOBAL_ALLOC);
+        CHECK(Asset::PackCurve(strand, packed, bytes));
+        FBlobDeserializer blobs(bytes);
+        GeometryHandle curve;
+        CHECK(gpu.Upload(&blobs, packed, curve) == GPUScene::Result::InProgress);
+        gpu.Join();
+
+        // A dim opaque backdrop makes transmission distinguishable from both opacity and emission.
+        auto scene = gpu.BeginScene(10, 9, 1);
+        scene.lights[0] = {.flags = kGSLightTypeEnvironment};
+        for (uint32_t i = 0; i < 8; ++i)
+        {
+            scene.instances[i] = {.transform = {2.f * i - 6, 0, 0}, .rotation = angleAxis(half_pi<float>(), kX),
+                                  .materialIndex = i, .resourceIndex = plane.index};
+            scene.materials[i] = {.baseColorFactor = float4(1), .emissiveFactor = kX, .roughnessFactor = .5f};
+        }
+        auto m = scene.materials;
+        m[0].baseColorTexture = opaque;
+        m[0].alphaMode = GSAlphaMode::Blended;
+        m[1].baseColorFactor.w = .25f;
+        m[2].baseColorTexture = mask;
+        m[2].alphaMode = GSAlphaMode::Blended;
+        m[2].cullMode = GSCullMode::Front;
+        scene.instances[2].rotation = angleAxis(-half_pi<float>(), kX);
+        scene.instances[3] = {.materialIndex = 3, .resourceIndex = curve.index};
+        m[3].transmissionFactor = m[3].ior = 1;
+        m[3].baseColorFactor.x = .5f;
+        m[3].emissiveFactor = float3(0);
+        m[4].transmissionFactor = m[4].metallicFactor = 1;
+        m[4].metallicRoughnessTexture = m[4].transmissionTexture = opaque;
+        m[4].emissiveFactor = float3(0);
+        scene.instances[5].resourceIndex = dynamic.index;
+        m[5] = m[3];
+        m[5].baseColorFactor.w = .8f;
+        m[5].alphaMode = GSAlphaMode::Blended;
+        m[6].metallicFactor = m[6].transmissionFactor = 1;
+        scene.instances[7].transform = {0, 0, -.5f};
+        scene.instances[7].scale = {16, 1, 2};
+        m[7].emissiveFactor = .25f * kX;
+        // A zero-alpha texel in front and a blended pane behind the opaque backdrop.
+        scene.instances[8] = {.transform = {-1.8f, 0, .2f}, .rotation = angleAxis(half_pi<float>(), kX),
+                              .materialIndex = 8, .resourceIndex = plane.index};
+        m[8] = {.baseColorTexture = hole, .baseColorFactor = float4(1), .alphaMode = GSAlphaMode::Blended};
+        scene.instances[9] = scene.instances[2];
+        scene.instances[9].transform = {0, 0, -.9f};
+        gpu.EndScene(scene, 0u);
+
+        using enum GSInstanceFlagsBits;
+        constexpr GSInstanceFlagsBits flags[]{Opaque, Alpha, Alpha, Transmissive, Transmissive,
+                                              Dynamic | Alpha | Transmissive, Opaque, Opaque, Alpha, Alpha};
+        using Q = RasterQueue;
+        constexpr Q queues[]{Q::Opaque, Q::Opaque, Q::Transparency, Q::Transmission, Q::Transmission,
+                             Q::Transmission, Q::Opaque, Q::Opaque, Q::Transparency, Q::Transparency};
+        for (uint32_t i = 0; i < std::size(flags); ++i)
+        {
+            uint32_t kind = i == 3 ? kGSInstanceTypeCurve : kGSInstanceTypeMesh;
+            CHECK(gpu.GetInstance(i).type == (to_integer(flags[i]) | kind));
+            CHECK(gpu.GetInstance(i).rasterQueue == queues[i]);
+        }
+        CHECK(gpu.GetRasterQueueMask() == (RasterQueueBit(Q::Opaque) | RasterQueueBit(Q::Transparency) |
+                                            RasterQueueBit(Q::Transmission)));
+
+        auto check = [&](RasterTransparency mode, bool reduced = false, uint32_t filter = 0)
+        {
+            auto* r = ctx.renderer.get();
+            bool picking = true;
+            RendererConfig cfg{.viewFlags = {}, .temporalReconstruction = true, .transparency = mode,
+                               .oitGridShading = reduced, .rasterDebugQueues = filter, .rasterPickActive = &picking,
+                               .renderExtent = {7 * 64, 64}};
+            if (filter) cfg.viewFlags = ViewFlagsBits::Meshlet;
+            RendererUBO ubo{};
+            RendererOutputs out;
+            r->BeginSetup();
+            auto resources = CreateGPUSceneRendererResources(r, &gpu);
+            BuildGPUSceneUpdatePass(r, resources);
+            BuildRasterRenderGraph(r, &ubo, resources, cfg, out, {});
+            auto result = Examples_ReadbackColor(r, out.diffuse, cfg.renderExtent, 8);
+            auto original = Examples_ReadbackRGBA8(r, out.instanceID, cfg.renderExtent);
+            auto selection = filter ? original : Examples_ReadbackRGBA8(r, out.pickInstanceID, cfg.renderExtent);
+            r->EndSetup();
+            FExampleOrbitCamera camera{.radius = 2, .rot = quat(0, 0, 0, 1), .fovY = 2 * std::atan(.5f)};
+            gpu.UpdateUBO(ubo);
+            Examples_UpdateCameraUBO(ubo, r, camera, cfg);
+            Examples_NewFrame(r);
+            r->WaitForFrame();
+            auto* ids = r->DerefResource(original).Get<RHIBuffer*>()->Map<uint32_t>();
+            auto* picked = r->DerefResource(selection).Get<RHIBuffer*>()->Map<uint32_t>();
+            auto center = [&](int column) { return 32 * cfg.renderExtent.x + 64 * column + 32; };
+            if (filter)
+            {
+                CHECK(out.pickInstanceID == kInvalidHandle);
+                bool alpha = filter & RasterQueueBit(Q::Transparency);
+                bool glass = filter & RasterQueueBit(Q::Transmission);
+                CHECK((ids[center(2)] == 8) == alpha);
+                CHECK((ids[center(3)] == 3) == glass);
+                CHECK((ids[center(5)] == 5) == glass);
+                if (filter == RasterQueueBit(Q::Opaque)) CHECK(ids[center(2)] == 7 && ids[center(3)] == 7);
+                if (filter == RasterQueueBit(Q::Transparency)) CHECK(ids[center(3)] == 9);
+                Examples_ResetRenderer(ctx);
+                return;
+            }
+            for (int i : {2, 3, 4, 5})
+            {
+                CHECK(ids[center(i)] == 7);
+                CHECK_MSG(picked[center(i)] == i, "Expected to pick {}, got {}", i, picked[center(i)]);
+            }
+            CHECK(picked[center(6)] == 6);
+            auto* pixels = r->DerefResource(result).Get<RHIBuffer*>()->Map<uint16_t>();
+            constexpr float expected[]{1, .4375f, .55f, .125f, .03f, .15f, 1};
+            for (uint32_t i = 0; i < std::size(expected); ++i)
+            {
+                float red = 0;
+                for (uint32_t y = 20; y < 44; ++y)
+                    for (uint32_t x = 20; x < 44; ++x)
+                        red += glm::unpackHalf1x16(pixels[4 * (y * cfg.renderExtent.x + 64 * i + x)]);
+                red /= 24 * 24;
+                float tolerance = i == 1 ? .08f : i == 4 ? .015f : .002f;
+                CHECK_MSG(std::abs(red - expected[i]) < tolerance,
+                          "{} swatch {}: {} vs {}", kRasterTransparencyNames[uint32_t(mode) - 1], i, red, expected[i]);
+            }
+            Examples_ResetRenderer(ctx);
+        };
+        check(RasterTransparency::ForwardReference);
+        check(RasterTransparency::AVBOIT);
+        check(RasterTransparency::AVBOIT, true);
+        for (auto filter : {RasterQueueBit(Q::Opaque), RasterQueueBit(Q::Transparency),
+                            RasterQueueBit(Q::Transmission), RasterQueueBit(Q::Transparency) | RasterQueueBit(Q::Transmission)})
+            check(RasterTransparency::ForwardReference, false, filter);
+        Println("Raster queue filtering, picking and coverage checks passed");
+        CheckBlendedProbes(ctx, gpu, plane);
+    }
+
     float3 Spectrum(float t)
     {
         constexpr float3 colors[] = {{.06f, 1.f, .58f},  {.008f, .53f, 1.f}, {.12f, .055f, 1.f},
@@ -138,7 +389,6 @@ namespace
                 uint32_t id = order[row];
                 float t = s.layers == 1 ? .5f : float(id) / (s.layers - 1);
                 GSInstance layer{.materialIndex = id};
-                layer.type |= to_integer(GSInstanceFlagsBits::Blend);
                 switch (s.shape)
                 {
                 case Shape::Panes:
@@ -162,9 +412,11 @@ namespace
                 float3 color = Spectrum(s.shape == Shape::Shells ? std::sqrt(t) : t);
                 scene.materials[id] = {.baseColorFactor = float4(color, s.alpha),
                                        .roughnessFactor = .46f,
+                                       .transmissionFactor = s.transmission,
                                        .ior = 1.5f,
                                        .specularFactor = 1,
-                                       .specularColorFactor = float3(1)};
+                                       .specularColorFactor = float3(1),
+                                       .alphaMode = s.alphaMode};
             }
 
             // A solid reference through the stack makes the attenuation easy to see.
@@ -270,9 +522,20 @@ namespace
                 input,
                 Format("Transparency  |  {} {}  |  {:.0f} FPS", s.layers, s.layers == 1 ? "layer" : "layers", rate));
             Examples_PopColor(input);
-            if (IsRaster(s.mode) && Examples_Button(input, kRasterTransparencyNames[uint32_t(cfg.transparency)]))
+            if (IsRaster(s.mode) && s.transmission > 0)
+                Examples_Text(input, "Screen-space transmission");
+            else if (IsRaster(s.mode) && Examples_Button(input, s.alphaMode == GSAlphaMode::Stochastic ?
+                         "Stochastic" : kRasterTransparencyNames[uint32_t(cfg.transparency) - 1]))
             {
-                cfg.transparency = RasterTransparency((uint32_t(cfg.transparency) + 1) % 3);
+                if (s.alphaMode == GSAlphaMode::Stochastic)
+                {
+                    s.alphaMode = GSAlphaMode::Blended;
+                    cfg.transparency = RasterTransparency::ForwardReference;
+                }
+                else if (cfg.transparency == RasterTransparency::ForwardReference)
+                    cfg.transparency = RasterTransparency::AVBOIT;
+                else
+                    s.alphaMode = GSAlphaMode::Stochastic;
                 input.wantResizeOrRebuild = true;
             }
             Examples_Text(input, "Scene");
@@ -379,14 +642,19 @@ namespace
             auto* words = r->DerefResource(list).Get<RHIBuffer*>()->Map<uint32_t>();
             uint32_t count = words[0];
             CHECK_MSG(count <= capture.capacity, "OIT reference overflow: {} fragments", count);
-            CHECK(settings.alpha == 0 ? count == 0 : count > 0);
+            bool const blended = settings.alpha < 1 || settings.transmission > 0;
+            CHECK((count > 0) == (blended && settings.alpha > 0));
+            float const opacity = settings.alpha;
             Vector<Fragment> sorted(GLOBAL_ALLOC);
             sorted.resize(count);
             if (count)
                 std::memcpy(sorted.data(), words + 4, count * sizeof(Fragment));
             uint32_t pixels = cfg.renderExtent.x * cfg.renderExtent.y;
             for (auto const& f : sorted)
+            {
                 CHECK(f.pixel < pixels && f.depth > 0 && std::isfinite(f.depth) && f.layer < settings.layers);
+                CHECK(std::abs(f.rgba.w - opacity) < 1e-6f);
+            }
             std::sort(sorted.begin(), sorted.end(),
                       [](Fragment const& a, Fragment const& b)
                       {
@@ -404,7 +672,7 @@ namespace
             auto* od = map(outD);
             auto* os = map(outS);
             auto* att = map(attenuation);
-            bool av = cfg.transparency == RasterTransparency::AVBOIT;
+            bool av = capture.grid;
             double squared = 0, maxT = 0;
             size_t cursor = 0;
             for (uint32_t pixel = 0; pixel < pixels; ++pixel)
@@ -492,6 +760,7 @@ int main(int argc, char** argv)
     args("mode", "raster") >> mode;
     args("layers", s.layers) >> s.layers;
     args("alpha", s.alpha) >> s.alpha;
+    args("transmission", s.transmission) >> s.transmission;
     bool test = args["test-oit"];
     s.accumulate = !test && !args["single"];
     s.playing = args["play"];
@@ -514,6 +783,7 @@ int main(int argc, char** argv)
     else
         CHECK(mode == "raster");
     CHECK(s.layers >= 1 && s.layers <= kMaxLayers && s.alpha >= 0 && s.alpha <= 1);
+    CHECK(s.transmission >= 0 && s.transmission <= 1);
 
     auto path = args.params().find("capture");
     bool capture = test || path != args.params().end();
@@ -527,6 +797,8 @@ int main(int argc, char** argv)
     auto ctx = Examples_InitVulkan(window, argc, argv);
     bool hasRT = ctx.device->GetCapabilities().raytracingInline;
     CHECK(hasRT || IsRaster(s.mode));
+    if (test)
+        CheckMaterialRouting(ctx);
     GPUScene gpu(ctx.device.Get(), ctx.jobs.get(), GLOBAL_ALLOC, {});
     Sculpture sculpture{Upload(gpu, MakeStrip(false)), Upload(gpu, MakeStrip(true)),
                         Upload(gpu, Examples_MakeSphereMesh(1, 80, 40))};
@@ -546,6 +818,7 @@ int main(int argc, char** argv)
     String transparency;
     Reference reference;
     args("transparency", test ? "forward" : "stochastic") >> transparency;
+    s.alphaMode = transparency == "stochastic" ? GSAlphaMode::Stochastic : GSAlphaMode::Blended;
     if (transparency == "forward")
         cfg.transparency = RasterTransparency::ForwardReference;
     else if (transparency == "avboit")
@@ -565,7 +838,7 @@ int main(int argc, char** argv)
     if (test)
     {
         CHECK_MSG(!cfg.oitGridShading, "--test-oit requires full-resolution fragment capture");
-        CHECK(IsRaster(s.mode) && cfg.transparency != RasterTransparency::Stochastic && cfg.oitView == 0);
+        CHECK(IsRaster(s.mode) && (s.alphaMode == GSAlphaMode::Blended || s.transmission > 0) && cfg.oitView == 0);
         cfg.temporalReconstruction = true; // FP16 AOVs without TAA
         cfg.oitCapture = &reference.capture;
     }
@@ -614,7 +887,11 @@ int main(int argc, char** argv)
         reset |= wasMoving != moving || (moving && IsProgressivePT(s.mode));
         wasMoving = moving;
         if (reset || input.wantResizeOrRebuild || turn > 0 || s.order == Order::Shuffle)
+        {
+            auto queues = gpu.GetRasterQueueMask();
             sculpture.Submit(gpu, s, cfg.viewFlags & ViewFlagsBits::EnableRasterRTShadows);
+            input.wantResizeOrRebuild |= queues != gpu.GetRasterQueueMask();
+        }
         if (window)
             hud.DrawOrder(input, gpu, int(ctx.renderer->GetSwapchainExtent().x));
         if (input.wantResizeOrRebuild)

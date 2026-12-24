@@ -166,7 +166,7 @@ namespace Editor
         uint64_t selectionAddress{};
         uint32_t selectionWordCount{};
         bool shown{true}; // Workspace eye in the hierarchy. 'visible' records submission this frame.
-        bool visible{}, pickSubmitted{}, pickVolumeBounds{}, rebuild{true}, reset{true};
+        bool visible{}, pickSubmitted{}, pickVolumeBounds{}, pickLayers{}, rebuild{true}, reset{true};
         bool builtPostDepthOfField{};
         uint64_t lastRevision{};
         Vector<Renderer::DebugGraphNode> passes{GLOBAL_ALLOC};
@@ -244,6 +244,8 @@ namespace Editor
         Vector<Renderer::MemoryStat> memory{GLOBAL_ALLOC};
         Vector<double> times{GLOBAL_ALLOC};
         RHIExtent2D displayExtent{};
+        uint32_t builtRasterQueues{};
+        uint32_t debugQueues{kAllRasterQueues};
         bool builtFSR{}, hdrOutput{}; // Still renders use the SDR transform for PNG readback.
         bool UsesFSR(Scene const& scene) const;
         void Destroy();
@@ -283,6 +285,7 @@ namespace Editor
                                          {"Motion vectors", ViewFlagsBits::BaseColor}};
     static_assert(std::size(outputs) == size_t(Display::Count));
     bool ShadingRow(CameraView& view, bool engines, RHIDeviceCapabilities const& caps, float reserveWidth = 0);
+    bool DebugQueueFilter(CameraView& view, bool toolbar);
     bool PipelineCombo(CameraView& view, RHIDeviceCapabilities const& caps);
     bool DisplayCombo(CameraView& view);
     void ResolutionCombo(CameraView& view);

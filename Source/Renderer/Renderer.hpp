@@ -44,8 +44,8 @@ inline constexpr auto kRasterShadowModifiers = ViewFlagsBits::ForceRasterHardSha
 inline constexpr const char* kPTLightingSamplingNames[]{"Full resolution", "Checkerboard", "Checkerboard, half height",
                                                         "Quarter resolution"};
 
-enum class RasterTransparency : uint32_t { Stochastic, ForwardReference, AVBOIT };
-inline constexpr char const* kRasterTransparencyNames[]{"Stochastic", "Forward reference", "AVBOIT"};
+enum class RasterTransparency : uint32_t { ForwardReference = 1, AVBOIT = 2 };
+inline constexpr char const* kRasterTransparencyNames[]{"Forward reference", "AVBOIT"};
 
 struct RendererConfig
 {
@@ -58,13 +58,15 @@ struct RendererConfig
     bool temporalReconstruction{}; // Use projection jitter and animated coverage for temporal reconstruction.
     uint32_t fogRenderScalePercent{25}; // Per axis, relative to renderExtent (1-100, raster and realtime PT).
     FroxelSettings froxel{};
-    RasterTransparency transparency{};
+    RasterTransparency transparency{RasterTransparency::ForwardReference};
     uint32_t oitTileSize{8}, oitSlices{128};
     float oitRange{128};
     bool oitAdaptive{true};
     bool oitGridShading{}; // Shade AVBOIT at visibility resolution and upsample the layers.
     uint32_t oitView{};
     struct RasterTransparencyCapture* oitCapture{}; // Optional test readback, populated at graph setup.
+    uint32_t rasterDebugQueues{}; // Nonzero: inspect these source queues together in the G-buffer.
+    bool const* rasterPickActive{}; // Optional per-frame request for full-resolution layer picking.
     RHIExtent2D renderExtent{0u, 0u};
     PTSampler ptSampler{PTSampler::Sobol};
     LightSampler lightSamplerMode{LightSampler::BVH};
@@ -350,6 +352,8 @@ struct RendererOutputs
     ResourceHandle specular{kInvalidHandle};
     ResourceHandle depth{kInvalidHandle};
     ResourceHandle instanceID{kInvalidHandle};
+    // Nearest visible surface including post-opaque queues, only valid on requested frames.
+    ResourceHandle pickDepth{kInvalidHandle}, pickInstanceID{kInvalidHandle};
     // Raster G-buffer for postprocessing. Normals use octahedral world-space XY in [0, 1].
     ResourceHandle baseColorRoughness{kInvalidHandle};
     ResourceHandle normalMetallic{kInvalidHandle};

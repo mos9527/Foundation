@@ -2,6 +2,7 @@
 #include "../Core/ShaderInterop.h"
 #ifdef __cplusplus
 #include <Math/Math.hpp>
+#include <cstddef>
 #include <cstdint>
 using Foundation::Math::float2;
 using Foundation::Math::float3;
@@ -28,12 +29,18 @@ FND_GPU_PUBLIC struct GSUVTransform
 #endif
 };
 
-// Raster G-buffer triangle culling. Zero preserves the default for existing materials.
+// Mesh face culling in both the G-buffer and transparency passes.
 FND_GPU_PUBLIC enum class GSCullMode : uint32_t
 {
     Back = 0,
     None = 1,
     Front = 2
+};
+
+FND_GPU_PUBLIC enum class GSAlphaMode : uint32_t
+{
+    Stochastic = 0,
+    Blended = 1
 };
 
 FND_GPU_PUBLIC struct GSMaterial
@@ -86,6 +93,17 @@ FND_GPU_PUBLIC struct GSMaterial
     FND_GPU_PUBLIC GSUVTransform clearcoatUV;
     FND_GPU_PUBLIC GSUVTransform clearcoatRoughnessUV;
     FND_GPU_PUBLIC GSCullMode cullMode FND_GPU_DEFAULT(GSCullMode::Back);
+    FND_GPU_PUBLIC GSAlphaMode alphaMode FND_GPU_DEFAULT(GSAlphaMode::Stochastic);
+#ifdef __cplusplus
+    bool HasAlpha(bool opaqueTexture) const
+    {
+        return baseColorFactor.w < 1.f || (baseColorTexture != UINT32_MAX && !opaqueTexture);
+    }
+    bool CanTransmit() const
+    {
+        return transmissionFactor > 0.f && (metallicFactor < 1.f || metallicRoughnessTexture != UINT32_MAX);
+    }
+#endif
 };
 
 FND_GPU_PUBLIC struct GSLight
@@ -104,6 +122,7 @@ FND_GPU_PUBLIC struct GSLight
 #ifdef __cplusplus
 #pragma pack(pop)
 static_assert(sizeof(GSUVTransform) == 20);
-static_assert(sizeof(GSMaterial) == 436);
+static_assert(sizeof(GSMaterial) == 440);
+inline constexpr size_t kMaterialBakeBytes = offsetof(GSMaterial, alphaMode); // Raster routing does not affect GI.
 static_assert(sizeof(GSLight) == 84);
 #endif

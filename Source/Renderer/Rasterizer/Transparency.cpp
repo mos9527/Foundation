@@ -1,79 +1,107 @@
 #include "Transparency.hpp"
-#include <algorithm>
-#include <cmath>
-#include <numeric>
+#include "DrawQueue.hpp"
+#include "ProbeLighting.hpp"
+#include "../Shaders/RasterParams.h"
 
 namespace
 {
     constexpr auto kCS = RHIShaderStageBits::Compute;
     constexpr auto kCompute = RHIPipelineStageBits::ComputeShader;
-    constexpr auto kGraphics = RHIShaderStageBits::Vertex | RHIShaderStageBits::Fragment;
+    constexpr auto kPS = RHIShaderStageBits::Fragment;
     constexpr auto kPixel = RHIPipelineStageBits::FragmentShader;
     constexpr auto kLayerFormat = RHIResourceFormat::R16G16B16A16SignedFloat;
-    constexpr uint32_t kBins = 512;
-    using Warp = Array<uint32_t, kBins + 1>;
     struct Draw
     {
         FroxelGrid grid, fog;
-        uint32_t instance, display, capacity, gridShading;
+        uint32_t localLights, display, capacity, gridShading;
     };
     static_assert(sizeof(Draw) == 80);
 
-    float Depth(RendererUBO const& camera, GSInstance const& i, GPUScene::BlendDraw const& draw)
+    // Keep temporal reconstruction, lighting and Hi-Z on the original opaque surface.
+    void SeedPicking(Renderer* renderer, bool const* active, RendererOutputs& out)
     {
-        float3 center = i.transform + i.rotation * (i.scale * draw.center);
-        return -(camera.view * float4(center, 1)).z;
+        using enum RHITextureUsageBits;
+        auto usage = TransferDestination | SampledImage | TransferSource;
+        RHIExtent3D size{out.extent.x, out.extent.y, 1};
+        out.pickInstanceID = renderer->CreateResource("Pick IDs",
+            RHITextureDesc{.usage = usage | RenderTarget, .extent = size, .format = RHIResourceFormat::R32Uint});
+        out.pickDepth = renderer->CreateResource("Pick depth",
+            RHITextureDesc{.usage = usage | DepthStencil, .extent = size, .format = RHIResourceFormat::D32SignedFloat});
+        auto color = RHITextureSubresourceRange::Create();
+        auto depth = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth);
+        renderer->CreatePass("Seed picking", RHIDeviceQueueType::Graphics, 0u,
+            [=](PassHandle p, Renderer* r)
+            {
+                r->BindTextureCopySrc(p, out.instanceID, color);
+                r->BindTextureCopySrc(p, out.depth, depth);
+                r->BindTextureCopyDst(p, out.pickInstanceID, color);
+                r->BindTextureCopyDst(p, out.pickDepth, depth);
+            },
+            [=](PassHandle, Renderer* r, RHICommandList* cmd)
+            {
+                if (!*active) return;
+                auto copy = [&](ResourceHandle src, ResourceHandle dst, RHITextureSubresourceLayer layer)
+                {
+                    cmd->CopyImage(r->DerefResource(src).Get<RHITexture*>(), RHITextureLayout::TransferSrc,
+                                   r->DerefResource(dst).Get<RHITexture*>(), RHITextureLayout::TransferDst,
+                                   {{{.srcLayer = layer, .dstLayer = layer, .extent = size}}});
+                };
+                copy(out.instanceID, out.pickInstanceID, color.layer);
+                copy(out.depth, out.pickDepth, depth.layer);
+            });
     }
 
-    // Conservative projection of the oriented bounds onto the view axis.
-    // Count each covered interval once even where transparent objects overlap.
-    Warp MakeWarp(GPUScene const& scene, RendererUBO const& camera, FroxelGrid grid, bool adaptive)
+    void PickLayer(Renderer* renderer, RendererResources const& gpu, RendererOutputs const& out,
+                   RasterDrawQueue queue, ResourceHandle sampler, bool const* active)
     {
-        Warp prefix{};
-        if (adaptive)
-        {
-            const bool ortho = camera.cameraProjection == uint32_t(CameraProjection::Orthographic);
-            const float start = ortho ? camera.zNear : 0.f;
-            auto bin = [&](float z)
+        renderer->CreatePass(queue.id == RasterQueue::Transmission ? "Pick transmission" : "Pick blended alpha",
+            RHIDeviceQueueType::Graphics, 0u,
+            [=](PassHandle p, Renderer* r)
             {
-                float u = ortho ? (z - start) / grid.range : std::log1p(std::max(z, 0.f)) / std::log1p(grid.range);
-                return std::min(kBins - 1, uint32_t(kBins * std::clamp(u, 0.f, 1.f)));
-            };
-            Array<int, kBins + 1> change{};
-            const float3 axis{camera.view[0].z, camera.view[1].z, camera.view[2].z};
-            for (auto const& draw : scene.GetBlendDraws())
+                queue.Bind(r, p, gpu, out.globalUBO);
+                r->BindShader(p, kPS, "fragMain", r->GetApplication()->ResolveRelativePathBase("Data/Shaders/ETransparency_Pick.spv"));
+                r->BindTextureSampler(p, sampler, "materialSampler");
+                r->BindDescriptorSetRead(p, "gTextures2D", gpu.textures2D->GetDescriptorSetLayout());
+                r->BindTextureRTV(p, out.pickInstanceID,
+                    {.format = RHIResourceFormat::R32Uint, .range = RHITextureSubresourceRange::Create()});
+                r->BindTextureDSV(p, out.pickDepth, {.format = RHIResourceFormat::D32SignedFloat,
+                    .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)});
+                r->PassSetRasterizerFlags(p, {.cullMode = RHIPipelineState::PipelineStateDesc::Rasterizer::CullNone}, {});
+            },
+            [=](PassHandle p, Renderer* r, RHICommandList* cmd)
             {
-                auto i = scene.GetInstance(draw.instanceIndex);
-                float center = Depth(camera, i, draw);
-                float extent = dot(abs((inverse(i.rotation) * axis) * i.scale), draw.extent);
-                if (center + extent < start || center - extent > start + grid.range)
-                    continue;
-                ++change[bin(center - extent)];
-                --change[bin(center + extent) + 1];
-            }
-            int count = 0;
-            for (uint32_t j = 0; j < kBins; ++j)
-            {
-                count += change[j];
-                prefix[j + 1] = prefix[j] + uint32_t(count > 0);
-            }
-        }
-        if (prefix.back() == 0)
-            std::iota(prefix.begin(), prefix.end(), 0u);
-        return prefix;
+                if (!*active) return;
+                r->CmdBeginGraphics(p, cmd, out.extent, {{{RHIAttachmentLoadOp::Load}}}, {RHIAttachmentLoadOp::Load});
+                r->CmdSetPipeline(p, cmd);
+                r->CmdBindDescriptorSet(p, cmd, "gTextures2D", gpu.textures2D->GetDescriptorSet());
+                cmd->SetViewport(0, 0, out.extent.x, out.extent.y, 0, 1, true)
+                    .SetScissor(0, 0, out.extent.x, out.extent.y);
+                queue.Draw(r, cmd);
+                cmd->EndGraphics();
+            });
     }
 } // namespace
 
-void BuildTransparency(Renderer* renderer, RendererUBO* globals, RendererResources const& gpu,
-                       RendererConfig const& cfg, bool shadows, Froxel::Field fog, ResourceHandle lutSampler,
-                       RendererOutputs& out)
+static void BuildLayer(Renderer* renderer, RendererUBO* globals, RendererResources const& gpu,
+                       RendererConfig const& cfg, RasterQueue id, bool shadows, Froxel::Field fog,
+                       ResourceHandle lutSampler, ResourceHandle reflectionSampler, Froxel::DepthPyramid hiz,
+                       RasterTransparencyCapture* capture, RendererOutputs& out)
 {
     auto const input = out;
-    bool const av = cfg.transparency == RasterTransparency::AVBOIT;
+    bool const transmission = id == RasterQueue::Transmission;
+    bool const av = !transmission && cfg.transparency == RasterTransparency::AVBOIT;
     bool const hasFog = fog.params.grid.width != 0;
+    bool const probes = gpu.probeVolumeBuffer != kInvalidHandle;
+    auto const label = transmission ? "Transmission" : "Transparency";
     FroxelGrid grid = av ? Froxel::MakeVisibilityGrid(input.extent, cfg.oitTileSize, cfg.oitSlices, cfg.oitRange) : FroxelGrid{};
+    constexpr auto warpBytes = sizeof(uint32_t) * (kOITDepthBins + 1);
+    auto events = renderer->CreateResource(Format("{} depth intervals", label),
+        RHIBufferDesc{.usage = RHIBufferUsageBits::StorageBuffer | RHIBufferUsageBits::TransferDestination,
+                      .size = av ? warpBytes : sizeof(uint32_t)});
+    auto queue = BuildRasterQueue(renderer, globals, gpu, input.globalUBO, cfg.cullFlags, hiz,
+                                  {id, label, !av, av && cfg.oitAdaptive ? grid.range : 0.f}, events);
     // Reference capture records individual full-resolution fragments.
-    bool const reduced = av && cfg.oitGridShading && !cfg.oitCapture;
+    bool const reduced = av && cfg.oitGridShading && !capture;
     const RHIExtent2D gridExtent{grid.width, grid.height};
     const auto shadingExtent = reduced ? gridExtent : input.extent;
     auto sampler = renderer->CreateSampler(MakeTextureSamplerDesc(cfg));
@@ -84,14 +112,15 @@ void BuildTransparency(Renderer* renderer, RendererUBO* globals, RendererResourc
     RHITextureDesc target{.usage = RHITextureUsageBits::RenderTarget | RHITextureUsageBits::SampledImage,
                           .extent = {shadingExtent.x, shadingExtent.y, 1},
                           .format = kLayerFormat};
-    auto d = renderer->CreateResource("Transparent diffuse and weight", target);
-    if (cfg.oitCapture)
+    auto d = renderer->CreateResource(Format("{} diffuse and weight", label), target);
+    if (capture)
         target.usage |= RHITextureUsageBits::TransferSource;
-    auto s = renderer->CreateResource("Transparent specular and attenuation", target);
+    auto s = renderer->CreateResource(Format("{} specular and attenuation", label), target);
     uint32_t capacity = 0;
     ResourceHandle fragments = kInvalidHandle;
-    if (auto* capture = cfg.oitCapture)
+    if (capture)
     {
+        capture->grid = av;
         capacity = capture->capacity;
         CHECK(capacity && capacity < 4u * 1024 * 1024);
         fragments = renderer->CreateResource("Transparent fragment list",
@@ -119,7 +148,7 @@ void BuildTransparency(Renderer* renderer, RendererUBO* globals, RendererResourc
         optical = renderer->CreateResource(
             "AVBOIT optical depth",
             RHIBufferDesc{.usage = usage, .size = sizeof(uint32_t) * grid.width * grid.height * grid.slices});
-        warp = renderer->CreateResource("AVBOIT depth mapping", RHIBufferDesc{.usage = usage, .size = sizeof(Warp)});
+        warp = renderer->CreateResource("AVBOIT depth mapping", RHIBufferDesc{.usage = usage, .size = warpBytes});
         splatTarget = renderer->CreateResource("AVBOIT splat attachment",
                                                RHITextureDesc{.usage = RHITextureUsageBits::RenderTarget,
                                                               .extent = {grid.width, grid.height, 1},
@@ -129,44 +158,48 @@ void BuildTransparency(Renderer* renderer, RendererUBO* globals, RendererResourc
             [=](PassHandle p, Renderer* r)
             {
                 r->BindBufferCopyDst(p, optical);
-                r->BindBufferCopyDst(p, warp);
+                r->BindShader(p, kCS, "main", r->GetApplication()->ResolveRelativePathBase("Data/Shaders/ECSOITRemap.spv"));
+                r->BindBufferStorageRead(p, events, kCompute, "depthEvents");
+                r->BindBufferUnordered(p, warp, kCompute, "depthWarp");
             },
-            [=](PassHandle, Renderer* r, RHICommandList* cmd)
+            [=](PassHandle p, Renderer* r, RHICommandList* cmd)
             {
-                auto data = MakeWarp(*gpu.scene, *globals, grid, cfg.oitAdaptive);
-                cmd->UpdateBuffer(r->DerefResource(warp).Get<RHIBuffer*>(), 0, AsBytes(AsSpan(data)));
                 cmd->FillBuffer(r->DerefResource(optical).Get<RHIBuffer*>(), 0u);
+                r->CmdSetPipeline(p, cmd);
+                cmd->Dispatch(1, 1, 1);
             });
     }
 
     auto drawPass = [=](bool splat)
     {
         const RHIExtent2D extent = splat ? gridExtent : shadingExtent;
+        bool const sampleDepth = splat || reduced || transmission;
         renderer->CreatePass(
-            splat    ? "AVBOIT splat"
-                : av ? "AVBOIT shading"
-                     : "Forward transparency",
+            splat ? "AVBOIT splat" : av ? "AVBOIT shading" : transmission ? "Screen-space transmission" : "Forward transparency",
             RHIDeviceQueueType::Graphics, 0u,
             [=](PassHandle p, Renderer* r)
             {
+                queue.Bind(r, p, gpu, input.globalUBO);
                 auto shader = r->GetApplication()->ResolveRelativePathBase(
                     splat ? String("Data/Shaders/ETransparency_Splat.spv")
-                          : Format("Data/Shaders/ETransparency_{}{}{}{}.spv", int(av), int(hasFog), int(shadows),
-                                   capacity ? "_Capture" : reduced ? "_Reduced" : ""));
-                r->BindShader(p, RHIShaderStageBits::Vertex, "vertMain", shader);
-                r->BindShader(p, RHIShaderStageBits::Fragment, "fragMain", shader);
-                r->BindBufferUniform(p, input.globalUBO, RHIPipelineStageBits::AllGraphics, "globalParams");
-                auto vertex =
-                    shadows && !splat ? RHIPipelineStageBits::AllGraphics : RHIPipelineStageBits::VertexShader;
-                r->BindBufferStorageRead(p, gpu.instanceBuffer, vertex, "instances");
-                r->BindBufferStorageRead(p, gpu.primitiveBuffer, vertex, "staticPrimitives");
-                r->BindBufferStorageRead(p, gpu.dynamicPrimitiveBuffer, vertex, "dynamicPrimitives");
-                r->BindBufferStorageRead(p, gpu.materialBuffer, kPixel, "materials");
+                          : Format("Data/Shaders/ETransparency_{}_{}{}{}_{}.spv",
+                                   transmission ? "Transmission" : av ? "AVBOIT" : "Forward",
+                                   int(hasFog), int(shadows), int(probes),
+                                   capacity ? "Capture" : reduced ? "Reduced" : "Normal"));
+                if (probes && !splat)
+                {
+                    uint32_t options = (gpu.scene->HasNormalizedReflections() ? kProbeNormalize : 0u) |
+                                       (cfg.probeSpecularOcclusion ? kProbeSkyOcclusion : 0u);
+                    r->BindShader(p, kPS, "fragMain", shader, AsBytes(AsSpan(options)));
+                    BindProbeField(r, p, gpu, lutSampler, false, kPixel);
+                }
+                else
+                    r->BindShader(p, kPS, "fragMain", shader);
                 r->BindTextureSampler(p, sampler, "materialSampler");
                 r->BindDescriptorSetRead(p, "gTextures2D", gpu.textures2D->GetDescriptorSetLayout());
                 if (av)
                     r->BindBufferStorageRead(p, warp, kPixel, "depthWarp");
-                if (splat || reduced)
+                if (sampleDepth)
                     r->BindTextureSRV(p, input.depth, "sceneDepth", kPixel, depth);
                 if (splat)
                 {
@@ -176,11 +209,22 @@ void BuildTransparency(Renderer* renderer, RendererUBO* globals, RendererResourc
                 else
                 {
                     r->BindTextureSampler(p, lutSampler, "gLutSampler");
-                    if (!reduced)
+                    r->BindTextureSampler(p, reflectionSampler, "reflectionSampler");
+                    r->BindDescriptorSetRead(p, "gTexturesCube", gpu.texturesCube->GetDescriptorSetLayout());
+                    r->BindBufferStorageRead(p, gpu.reflectionProbeBuffer, kPixel, "reflectionProbes");
+                    if (!sampleDepth)
                         r->BindTextureDSV(p, input.depth, depth, true);
+                    if (transmission)
+                    {
+                        RHITextureViewDesc hdr{.format = input.aovFormat, .range = color};
+                        r->BindTextureSRV(p, input.diffuse, "opaqueDiffuse", kPixel, hdr);
+                        r->BindTextureSRV(p, input.specular, "opaqueSpecular", kPixel, hdr);
+                    }
                     if (capacity)
                         r->BindBufferUnordered(p, fragments, kPixel, "fragments");
                     r->BindBufferStorageRead(p, gpu.lightBuffer, kPixel, "lights");
+                    r->BindBufferStorageRead(p, gpu.lightBVHNodeBuffer, kPixel, "lightBVHNodes");
+                    r->BindBufferStorageRead(p, gpu.lightBVHLightIndexBuffer, kPixel, "lightBVHLightIndices");
                     if (shadows)
                         r->BindAccelerationStructureSRV(p, gpu.tlas, kPixel, "scene");
                     if (av)
@@ -193,11 +237,9 @@ void BuildTransparency(Renderer* renderer, RendererUBO* globals, RendererResourc
                     r->BindTextureRTV(p, d, layer, blend);
                     r->BindTextureRTV(p, s, layer, blend);
                 }
-                r->BindPushConstant(p, kGraphics, 0, sizeof(Draw));
+                r->BindPushConstant(p, kPS, 0, sizeof(Draw));
                 using Raster = RHIPipelineState::PipelineStateDesc::Rasterizer;
-                r->PassSetRasterizerFlags(
-                    p, {.cullMode = (cfg.cullFlags & CullFlagsBits::Backface) ? Raster::CullBack : Raster::CullNone},
-                    {.depthTest = !splat && !reduced, .depthWrite = false});
+                r->PassSetRasterizerFlags(p, {.cullMode = Raster::CullNone}, {.depthTest = !sampleDepth, .depthWrite = false});
             },
             [=](PassHandle p, Renderer* r, RHICommandList* cmd)
             {
@@ -208,36 +250,17 @@ void BuildTransparency(Renderer* renderer, RendererUBO* globals, RendererResourc
                                         {{{RHIAttachmentLoadOp::Clear, {}}, {RHIAttachmentLoadOp::Clear, {}}}});
                 r->CmdSetPipeline(p, cmd);
                 r->CmdBindDescriptorSet(p, cmd, "gTextures2D", gpu.textures2D->GetDescriptorSet());
+                if (!splat)
+                {
+                    r->CmdBindDescriptorSet(p, cmd, "gTexturesCube", gpu.texturesCube->GetDescriptorSet());
+                    if (probes)
+                        r->CmdBindDescriptorSet(p, cmd, "gTextures3D", gpu.textures3D->GetDescriptorSet());
+                }
                 cmd->SetViewport(0, 0, extent.x, extent.y, 0, 1, true).SetScissor(0, 0, extent.x, extent.y);
-                auto issue = [&](GPUScene::BlendDraw const& item)
-                {
-                    r->CmdSetPushConstant(p, cmd, kGraphics, 0,
-                                          Draw{grid, fog.params.grid, item.instanceIndex, cfg.oitView, capacity, reduced});
-                    cmd->Draw(item.indexCount);
-                };
-                auto draws = gpu.scene->GetBlendDraws();
-                if (av)
-                {
-                    for (auto const& item : draws)
-                        issue(item);
-                }
-                else
-                {
-                    struct Key
-                    {
-                        float depth;
-                        GPUScene::BlendDraw const* draw;
-                    };
-                    Vector<Key> keys(GLOBAL_ALLOC);
-                    keys.reserve(draws.size());
-                    for (auto const& item : draws)
-                        keys.push_back({Depth(*globals, gpu.scene->GetInstance(item.instanceIndex), item), &item});
-                    std::stable_sort(
-                        keys.begin(), keys.end(), [](Key a, Key b)
-                        { return a.depth == b.depth ? a.draw->stableID < b.draw->stableID : a.depth > b.depth; });
-                    for (auto key : keys)
-                        issue(*key.draw);
-                }
+                r->CmdSetPushConstant(p, cmd, kPS, 0,
+                                      Draw{grid, fog.params.grid, gpu.scene->GetLocalLightCount(), cfg.oitView,
+                                           capacity, reduced});
+                queue.Draw(r, cmd);
                 cmd->EndGraphics();
             });
     };
@@ -261,20 +284,23 @@ void BuildTransparency(Renderer* renderer, RendererUBO* globals, RendererResourc
             });
     }
     drawPass(false);
+    if (cfg.rasterPickActive)
+        PickLayer(renderer, gpu, out, queue, sampler, cfg.rasterPickActive);
 
     constexpr auto clamp = RHIDeviceSampler::SamplerDesc::AddressMode::ClampToEdge;
     auto upsample = reduced ? renderer->CreateSampler({.addressMode = {.u = clamp, .v = clamp}}) : kInvalidHandle;
     target.extent = {input.extent.x, input.extent.y, 1};
     target.format = out.aovFormat;
     target.usage |= RHITextureUsageBits::StorageImage | RHITextureUsageBits::TransferSource;
-    out.diffuse = renderer->CreateResource("Composite diffuse", target);
-    out.specular = renderer->CreateResource("Composite specular", target);
+    out.diffuse = renderer->CreateResource(Format("{} composite diffuse", label), target);
+    out.specular = renderer->CreateResource(Format("{} composite specular", label), target);
     renderer->CreatePass(
-        "Transparency resolve", RHIDeviceQueueType::Graphics, 0u,
+        Format("{} resolve", label), RHIDeviceQueueType::Graphics, 0u,
         [=](PassHandle p, Renderer* r)
         {
             auto path = reduced ? "Data/Shaders/ECSOITResolve_Reduced.spv" : "Data/Shaders/ECSOITResolve.spv";
-            r->BindShader(p, kCS, "main", r->GetApplication()->ResolveRelativePathBase(path));
+            uint32_t gridResolve = av;
+            r->BindShader(p, kCS, "main", r->GetApplication()->ResolveRelativePathBase(path), AsBytes(AsSpan(gridResolve)));
             if (reduced)
                 r->BindTextureSampler(p, upsample, "layerSampler");
             r->BindBufferUniform(p, input.globalUBO, kCompute, "globalParams");
@@ -291,4 +317,20 @@ void BuildTransparency(Renderer* renderer, RendererUBO* globals, RendererResourc
             r->CmdSetPipeline(p, cmd);
             r->CmdDispatch(p, cmd, {input.extent.x, input.extent.y, 1});
         });
+}
+
+void BuildRasterLayers(Renderer* renderer, RendererUBO* globals, RendererResources const& gpu,
+                       RendererConfig const& cfg, uint32_t queues, bool shadows, Froxel::Field fog,
+                       ResourceHandle lutSampler, ResourceHandle reflectionSampler, Froxel::DepthPyramid hiz,
+                       RendererOutputs& out)
+{
+    bool const blended = queues & RasterQueueBit(RasterQueue::Transparency);
+    if (cfg.rasterPickActive)
+        SeedPicking(renderer, cfg.rasterPickActive, out);
+    if (queues & RasterQueueBit(RasterQueue::Transmission))
+        BuildLayer(renderer, globals, gpu, cfg, RasterQueue::Transmission, shadows, fog, lutSampler,
+                   reflectionSampler, hiz, blended ? nullptr : cfg.oitCapture, out);
+    if (blended)
+        BuildLayer(renderer, globals, gpu, cfg, RasterQueue::Transparency, shadows, fog, lutSampler,
+                   reflectionSampler, hiz, cfg.oitCapture, out);
 }

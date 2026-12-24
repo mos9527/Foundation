@@ -1,5 +1,6 @@
 #include "Style.hpp"
 #include "View.hpp"
+#include <Fonts/PlexSansIcon.h>
 
 namespace Editor
 {
@@ -127,6 +128,48 @@ namespace Editor
             dl->AddCircle(c, r, ink, 24, r * .13f);
         }
     } // namespace
+
+    bool DebugQueueFilter(CameraView& v, bool toolbar)
+    {
+        constexpr const char* names[]{"Opaque", "Transparency", "Transmission"};
+        static_assert(std::size(names) == uint32_t(RasterQueue::Count));
+        auto mask = v.debugQueues;
+        const char* preview = mask == kAllRasterQueues ? "All queues" : "Multiple queues";
+        for (uint32_t i = 0; i < std::size(names); ++i)
+            if (mask == RasterQueueBit(RasterQueue(i))) preview = names[i];
+        if (toolbar)
+        {
+            float side = ImGui::GetFrameHeight();
+            if (UI::ToolbarTab(PSI_FILTER "##queueFilter", mask != kAllRasterQueues, {side, side}))
+                ImGui::OpenPopup("Debug queues");
+            ImGui::SetItemTooltip("Debug views: %s\nDoes not filter the rendered view.", preview);
+        }
+        if (toolbar ? ImGui::BeginPopup("Debug queues") : ImGui::BeginCombo("##debugQueues", preview))
+        {
+            if (ImGui::Selectable("All queues", mask == kAllRasterQueues))
+                mask = kAllRasterQueues;
+            ImGui::Separator();
+            bool combine = ImGui::GetIO().KeyCtrl;
+            for (uint32_t i = 0; i < std::size(names); ++i)
+            {
+                uint32_t bit = RasterQueueBit(RasterQueue(i));
+                if (ImGui::Selectable(names[i], mask != kAllRasterQueues && (mask & bit),
+                                      combine ? ImGuiSelectableFlags_NoAutoClosePopups : 0))
+                {
+                    mask = combine && mask != kAllRasterQueues ? mask ^ bit : bit;
+                    if (!mask) mask = kAllRasterQueues;
+                }
+            }
+            ImGui::TextDisabled("Ctrl-click to combine queues");
+            if (toolbar) ImGui::EndPopup();
+            else ImGui::EndCombo();
+        }
+        if (mask == v.debugQueues) return false;
+        v.debugQueues = mask;
+        v.rebuild |= v.display != Display::Rendered || v.config.probeDebug != 0;
+        return true;
+    }
+
     bool ShadingRow(CameraView& v, bool engines, RHIDeviceCapabilities const& caps, float reserveWidth)
     {
         constexpr Pipeline engineOrder[] = {Pipeline::Progressive, Pipeline::Realtime, Pipeline::Raster};

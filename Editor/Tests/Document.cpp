@@ -70,7 +70,7 @@ namespace
                       "postprocess":{"hdrViewLUT":-1,"bloom":{"enableBloom":true}}}})"));
         scene.renderSettings.Apply(view, streaming);
         CHECK(view.pipeline == Pipeline::Realtime && view.resolutionPreset == 0 && view.taa.sampleCount == 2);
-        CHECK(view.config.froxel.enabled && view.config.transparency == RasterTransparency::Stochastic);
+        CHECK(view.config.froxel.enabled && view.config.transparency == RasterTransparency::ForwardReference);
         CHECK(view.config.froxel.temporal && view.config.froxel.cubic && view.config.froxel.startDistance == 0 &&
               view.config.froxel.historyWeight == .9f && view.config.froxel.historyMissSamples == 4);
         CHECK(view.config.froxel.depthCull && view.config.froxel.depthDistributionScale == 32 &&
@@ -237,7 +237,7 @@ namespace
         for (uint32_t i = 0; i < 2; ++i)
         {
             scene.meshes.push_back({.source = geometry, .node = int(i + 2), .skin = 0});
-            scene.instances.push_back({.node = int(i + 2), .mesh = i, .motionID = i + 1, .alphaBlend = i == 1});
+            scene.instances.push_back({.node = int(i + 2), .mesh = i, .motionID = i + 1});
         }
         DocumentHistory history;
         history.Reset(scene);
@@ -291,7 +291,6 @@ namespace
                       "{}", error);
             CHECK(SDL_RemovePath(file.c_str()));
             check(loaded);
-            CHECK(!loaded.instances[0].alphaBlend && loaded.instances[1].alphaBlend);
             history.RemapForAppend(loaded);
             CHECK(loaded.components[1].fields.front().target == loaded.nodes[4].documentID);
             CHECK(loaded.components[1].bones.front().target == loaded.nodes[5].documentID);
@@ -872,6 +871,13 @@ namespace
     void CheckDesktopCook(char const* folder)
     {
         auto scene = Fixture();
+        scene.materials[0].baseColorFactor = float4(1, 1, 1, .75f);
+        scene.materials[0].transmissionFactor = .4f;
+        scene.textures[1].opaqueAlpha = true;
+        CHECK(scene.materials[0].alphaMode == GSAlphaMode::Stochastic);
+        auto stamp = scene.BakeStamp(true);
+        scene.materials[0].alphaMode = GSAlphaMode::Blended;
+        CHECK(scene.BakeStamp(true) == stamp);
         auto receiver = ConstructShared<Asset::Mesh>(GLOBAL_ALLOC, *scene.meshes[0].source);
         receiver->lightmapUV = {float2(0), float2(1, 0), float2(0, 1)};
         scene.meshes[0].source = receiver;
@@ -984,6 +990,8 @@ namespace
         CHECK_MSG(SaveDocumentFile(authored.c_str(), history.Current(), error), "{}", error);
         SceneData reopened;
         CHECK_MSG(LoadDocumentFile(authored.c_str(), reopened, error), "{}", error);
+        CHECK(reopened.materials[0].baseColorFactor.w == .75f && reopened.materials[0].transmissionFactor == .4f &&
+              reopened.materials[0].alphaMode == GSAlphaMode::Blended && reopened.textures[1].opaqueAlpha);
         auto checkReflection = [&](SceneData const& data)
         {
             auto c = std::ranges::find(data.components, "ReflectionProbe", &ScriptComponent::type);
@@ -1049,6 +1057,8 @@ namespace
         CHECK_MSG(CookDesktopScene(path.c_str(), history.Current(), error), "{}", error);
         SceneData loaded;
         CHECK_MSG(LoadCookedScene(path.c_str(), loaded, error), "{}", error);
+        CHECK(loaded.materials[0].baseColorFactor.w == .75f && loaded.materials[0].transmissionFactor == .4f &&
+              loaded.materials[0].alphaMode == GSAlphaMode::Blended && loaded.textures[1].opaqueAlpha);
         CHECK(loaded.probeRegions.size() == 2 && loaded.probeRegions[0].field &&
               loaded.probeRegions[0].field->probes[3].rgb[0] == 0x3800 &&
               loaded.probeRegions[0].field->validity[0] == 0xbfu && loaded.probeRegions[1].priority == 7 &&
@@ -1096,7 +1106,12 @@ namespace
         auto original = loaded.meshes[0].source;
         CHECK(SDL_SaveFile(path.c_str(), first.get(), size - 1));
         CHECK(!LoadCookedScene(path.c_str(), loaded, error) && loaded.meshes[0].source == original);
-        static_cast<uint8_t*>(first.get())[8] ^= 1;
+        auto* header = static_cast<uint8_t*>(first.get());
+        --header[4];
+        CHECK(SDL_SaveFile(path.c_str(), first.get(), size));
+        CHECK(!LoadCookedScene(path.c_str(), loaded, error) && error.find("version") != String::npos);
+        ++header[4];
+        header[8] ^= 1;
         CHECK(SDL_SaveFile(path.c_str(), first.get(), size));
         CHECK(!LoadCookedScene(path.c_str(), loaded, error) && error.find("profile") != String::npos);
         CHECK(deferred.backing);

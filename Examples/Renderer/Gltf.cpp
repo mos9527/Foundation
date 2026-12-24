@@ -131,10 +131,12 @@ namespace
         gpu.GetTexture2DPool()->Reserve(uint32_t(gpu.GetTexture2DPool()->GetStats().activeBindings + handles.size()));
         for (size_t i = 0; i < handles.size(); ++i)
         {
-            auto const& image = *scene.textures[i].image;
+            auto const& texture = scene.textures[i];
+            auto const& image = *texture.image;
             textures.push_back(SerializedFromTexture(image));
             auto blobs = image.BlobReader();
-            if (gpu.Upload(&blobs, textures.back(), handles[i]) != GPUScene::Result::InProgress)
+            if (gpu.UploadMaterialTexture(blobs, textures.back(), handles[i], texture.name.c_str(),
+                                          texture.opaqueAlpha) != GPUScene::Result::InProgress)
                 return false;
         }
         for (size_t i = 0; i < geometry.size(); ++i)

@@ -11,8 +11,8 @@ ByteAddressBuffer instances;
 
 RWStructuredBuffer<uint> visibility;
 
-RWStructuredBuffer<uint> inTasksCounter;
-RWStructuredBuffer<MeshletTaskWork> inTasks;
+StructuredBuffer<uint> inTasksCounter;
+StructuredBuffer<MeshletTaskWork> inTasks;
 
 // vvv Cleared before dispatch
 RWStructuredBuffer<Atomic<uint>> outMeshletCounter;
@@ -79,8 +79,8 @@ void submitMeshlet(bool draw, uint meshletID, uint instanceID)
         // EMSBasic flattens the rows of this indirect dispatch.
         uint waveMeshletCount = min(waveMeshletOffset + waveDrawCount, kMaxMeshletCount);
         if (WaveIsFirstLane()){
-            uint groupCountX = (waveMeshletCount + kMeshIndirectPerDrawMeshlets - 1) / kMeshIndirectPerDrawMeshlets;
-            uint groupCountY = min(waveMeshletCount, kMeshIndirectPerDrawMeshlets);
+            uint groupCountX = min(waveMeshletCount, kMeshIndirectPerDrawMeshlets);
+            uint groupCountY = (waveMeshletCount + kMeshIndirectPerDrawMeshlets - 1) / kMeshIndirectPerDrawMeshlets;
             InterlockedMax(outMeshletDispatches[0].groupCountX, groupCountX);
             InterlockedMax(outMeshletDispatches[0].groupCountY, groupCountY);
             outMeshletDispatches[0].groupCountZ = 1;
@@ -95,33 +95,14 @@ void submitMeshlet(bool draw, uint meshletID, uint instanceID)
     }
 }
 
-// One compute group per task, one lane per meshlet of the same instance.
-[shader("compute")]
-[numthreads(kMeshWorkGroupSize, 1, 1)]
-void main(uint groupIndex: SV_GroupIndex, uint2 groupID: SV_GroupID) {
+bool meshletVisible(MeshletTaskWork work, uint meshletID, uint meshletGlobalID) {
     const bool early = (cullFlags & uint32_t(CullFlagsBits.StageEarly)) != 0;
     const bool late = (cullFlags & uint32_t(CullFlagsBits.StageLate)) != 0;
     const bool cullFrustum = (cullFlags & uint32_t(CullFlagsBits.Frustum)) != 0;
     const bool cullOcclusion = (cullFlags & uint32_t(CullFlagsBits.Occlusion)) != 0;
-    // -- Global Load --
-    uint count = min(inTasksCounter[0], kMaxMeshletTaskWorkCount);
-    uint dispatchIndex = dot(groupID, uint2(kMeshWorkGroupSize, 1)); // ID of this group, flattened    
-    if (dispatchIndex >= count)
-        return; // Group inactive. Should NOT happen.
-    if (!cullOcclusion && late)
-        return; // Misuse. If so Phase 2 should not be run at all.
-    // -- Load --
-    MeshletTaskWork work = inTasks[dispatchIndex];
-    if (groupIndex >= work.numMeshlets)
-        return; // Inactive
     GSInstance inst = GSLoad<GSInstance>(instances, work.instanceID);
-    uint32_t meshletID = work.firstMeshlet + groupIndex;
-    // The late dispatch replays early tasks. Implicit meshlets are always emitted exactly once.
-    if (GSInstanceIsDynamic(inst)) {
-        if (early)
-            submitMeshlet(true, meshletID, work.instanceID);
-        return;
-    }
+    if (GSInstanceIsDynamic(inst) || GSInstanceType(inst) == kGSInstanceTypeCurve)
+        return !late;
     GSMesh mesh = GSLoadPrimitive<GSMesh>(primitive, RasterMeshBinding(globalParams, inst, work.instanceID).primitiveOffset);
     float scale = max(max(abs(inst.scale.x), abs(inst.scale.y)), abs(inst.scale.z));
     // -- LOD selection --
@@ -160,15 +141,7 @@ void main(uint groupIndex: SV_GroupIndex, uint2 groupID: SV_GroupID) {
     if (cullFrustum && draw) {
         draw &= SphereInView(globalParams, viewCenter, radius);
     }
-    // -- Two-phase --
-    // vvv Wrong if instanced
-    // uint32_t meshletGlobalID = mesh.meshletGlobalIndex + meshletID;
-    // Stable across WGs
-    uint32_t meshletGlobalID = dispatchIndex * kMeshWorkGroupSize + groupIndex;
-    // -- Occlusion Cull --
-    // Kill when:
-    //  Early: occluded by last frame?
-    //  Late:  visible or occluded by early?
+    // The opaque stages use previous/early Hi-Z. Post-opaque queues use final Hi-Z once.
     if (cullOcclusion && draw && (!early || globalParams.frameNumber != 0)) {
         float4 aabb; // x1, y1, x2, y2 in UV
         bool occluded = false;
@@ -184,21 +157,43 @@ void main(uint groupIndex: SV_GroupIndex, uint2 groupID: SV_GroupID) {
             float d = clip.z / clip.w;
             occluded = d < dMax;
         }
-         if (early)
-             if (occluded) draw = false;
-             else draw = true;
-         if (late) {
-             bool earlyVis = (visibility[meshletGlobalID / 32] & (1u << (meshletGlobalID % 32))) != 0u;
-             if (!earlyVis && !occluded) draw = true;
-             else draw = false;
-         }
+        draw = !occluded;
+        if (late)
+            draw &= (visibility[meshletGlobalID / 32] & (1u << (meshletGlobalID % 32))) == 0;
     }
+    return draw;
+}
+
+#ifdef RASTER_QUEUE
+groupshared uint mask[2];
+#endif
+
+[shader("compute")]
+[numthreads(kMeshWorkGroupSize, 1, 1)]
+void main(uint groupIndex: SV_GroupIndex, uint2 groupID: SV_GroupID)
+{
+    uint dispatchIndex = dot(groupID, uint2(kMeshWorkGroupSize, 1));
+    if (dispatchIndex >= min(inTasksCounter[0], kMaxMeshletTaskWorkCount)) return;
+    MeshletTaskWork work = inTasks[dispatchIndex];
+    uint meshletID = work.firstMeshlet + groupIndex;
+    uint meshletGlobalID = dispatchIndex * kMeshWorkGroupSize + groupIndex;
+#ifdef RASTER_QUEUE
+    if (groupIndex < 2) mask[groupIndex] = 0;
+    GroupMemoryBarrierWithGroupSync();
+    if (groupIndex < work.numMeshlets && meshletVisible(work, meshletID, meshletGlobalID))
+        InterlockedOr(mask[groupIndex / 32], 1u << (groupIndex % 32));
+    GroupMemoryBarrierWithGroupSync();
+    if (groupIndex < 2) visibility[dispatchIndex * 2 + groupIndex] = mask[groupIndex];
+#else
+    if (groupIndex >= work.numMeshlets) return;
+    bool draw = meshletVisible(work, meshletID, meshletGlobalID);
     // Commit to visibility buffer for the late
-    if (cullOcclusion && early) {
+    if ((cullFlags & uint(CullFlagsBits.Occlusion)) && (cullFlags & uint(CullFlagsBits.StageEarly))) {
         if (draw)
             InterlockedOr(visibility[meshletGlobalID / 32], 1u << (meshletGlobalID % 32));
         else
             InterlockedAnd(visibility[meshletGlobalID / 32], ~(1u << (meshletGlobalID % 32)));
     }
     submitMeshlet(draw, meshletID, work.instanceID);
+#endif
 }

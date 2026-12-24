@@ -11,7 +11,7 @@ namespace Editor
     {
         using namespace DocumentIO;
         constexpr char magic[] = "Foundation document";
-        constexpr uint32_t sceneMagic = fourCC("FSCN"), desktopProfile = fourCC("PCVK"), sceneVersion = 41;
+        constexpr uint32_t sceneMagic = fourCC("FSCN"), desktopProfile = fourCC("PCVK"), sceneVersion = 43;
 
         template <class T>
         struct ResourceTable
@@ -92,7 +92,7 @@ namespace Editor
                     return false;
             for (auto m : s.materials)
             {
-                bool valid = m.cullMode <= GSCullMode::Front;
+                bool valid = m.cullMode <= GSCullMode::Front && m.alphaMode <= GSAlphaMode::Blended;
                 RemapTextures(m,
                               [&](uint32_t id)
                               {

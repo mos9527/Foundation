@@ -64,26 +64,27 @@ float2 SceneCurveUV(ByteAddressBuffer staticPages, ByteAddressBuffer dynamicPage
     return uv;
 }
 
-// Projected hits use the G-buffer mask. Offscreen hits use the originating pixel.
-public bool SceneCandidateCovered(UBO globals, ByteAddressBuffer instances, ByteAddressBuffer materials,
-                           ByteAddressBuffer staticPages, ByteAddressBuffer dynamicPages,
-                           SamplerState materialSampler, uint instanceIndex, uint primitive,
-                           float2 bary, float3 position, uint2 sourcePixel)
+float CandidateOcclusion(UBO globals, ByteAddressBuffer instances, ByteAddressBuffer materials,
+                         ByteAddressBuffer staticPages, ByteAddressBuffer dynamicPages,
+                         SamplerState materialSampler, uint instanceIndex, uint primitive,
+                         float2 bary, float3 position, uint2 sourcePixel, bool shadow)
 {
     if (instanceIndex >= globals.instances.count)
-        return false;
+        return 0;
     GSInstance instance = GSLoad<GSInstance>(instances, globals.instances.offset + instanceIndex);
-    bool curve = GSInstanceType(instance) == 1u;
+    bool curve = GSInstanceType(instance) == kGSInstanceTypeCurve;
     GSMaterial material = GSLoad<GSMaterial>(materials, globals.materials.offset + instance.materialIndex);
     bool readTransmission = GSInstanceTransmits(instance)
         && (globals.dbgMaterialFlags & uint(MaterialFlagsBits.DbgDiffuseOnly)) == 0;
     float opacity = material.baseColorFactor.a;
     bool readAlpha = material.baseColorTexture != ~0u;
-    if (opacity <= 0.0f) return false;
-    if (opacity >= 1.0f && !readAlpha && !readTransmission) return true;
+    if (opacity <= 0.0f) return 0;
+    if (opacity >= 1.0f && !readAlpha && !readTransmission) return 1;
     bool readUV = readAlpha || (readTransmission && (material.transmissionTexture != ~0u || material.metallicRoughnessTexture != ~0u));
-    float2 coverageOffset;
-    float2 uv;
+    bool continuous = shadow && instance.rasterQueue != RasterQueue::Opaque;
+    if (continuous && !readUV && !readTransmission) return saturate(opacity);
+    float2 coverageOffset = 0;
+    float2 uv = 0;
     if (curve)
         uv = SceneCurveUV(staticPages, dynamicPages, instance, primitive, bary, coverageOffset);
     else
@@ -92,8 +93,8 @@ public bool SceneCandidateCovered(UBO globals, ByteAddressBuffer instances, Byte
         opacity *= MaterialSampleLevel(globals, material.baseColorTexture, material.baseColorUV, materialSampler, uv, 0).a;
     if (readTransmission)
         opacity = RasterCoverageOpacity(opacity, SampleMaterialTransmission(globals, material, uv, materialSampler));
-    if (opacity >= 1.0f)
-        return true;
+    if (continuous || opacity >= 1.0f) return saturate(opacity);
+    // Only stochastic visibility needs to match the projected G-buffer sample.
     float2 screenUV;
     float clipW;
     uint2 pixel = sourcePixel;
@@ -101,7 +102,50 @@ public bool SceneCandidateCovered(UBO globals, ByteAddressBuffer instances, Byte
     {
         pixel = uint2(screenUV * float2(globals.fbWidth, globals.fbHeight));
     }
-    return RasterSurfaceCovered(globals, opacity, pixel, instanceIndex, coverageOffset);
+    return RasterSurfaceCovered(globals, opacity, pixel, instanceIndex, coverageOffset) ? 1 : 0;
+}
+
+public float RasterShadowVisibility(RaytracingAccelerationStructure scene, UBO globals,
+                                    ByteAddressBuffer instances, ByteAddressBuffer materials,
+                                    ByteAddressBuffer staticPages, ByteAddressBuffer dynamicPages, SamplerState sampler,
+                                    uint2 pixel, RayDesc ray)
+{
+    float visibility = 1;
+    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
+    q.TraceRayInline(scene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, uint(GSRayMask::Geometry), ray);
+    while (q.Proceed())
+    {
+        if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE) continue;
+        visibility *= 1 - CandidateOcclusion(globals, instances, materials, staticPages, dynamicPages,
+            sampler, q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(),
+            ray.Origin + ray.Direction * q.CandidateTriangleRayT(), pixel, true);
+        if (visibility <= 1e-4f) q.CommitNonOpaqueTriangleHit();
+    }
+    return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? 0 : visibility;
+}
+
+public float RasterShadowVisibility(RaytracingAccelerationStructure scene, UBO globals,
+                                    ByteAddressBuffer instances, ByteAddressBuffer materials,
+                                    ByteAddressBuffer staticPages, ByteAddressBuffer dynamicPages, SamplerState sampler,
+                                    uint2 pixel, float3 p, float3 n, float3 wi, float distance)
+{
+    float3 facing = dot(n, wi) >= 0 ? n : -n;
+    RayDesc ray;
+    ray.Origin = OffsetRay(p + facing * globals.rasterRTShadowBias, facing);
+    ray.Direction = wi;
+    ray.TMin = EPS_TMin;
+    ray.TMax = distance;
+    if (distance < INF)
+    {
+        // Aim from the biased origin to the actual emitter sample.
+        float3 toEmitter = (p - ray.Origin) + distance * wi;
+        float lengthToEmitter = length(toEmitter);
+        if (lengthToEmitter <= 2 * EPS_TMin)
+            return 1;
+        ray.Direction = toEmitter / lengthToEmitter;
+        ray.TMax = lengthToEmitter - EPS_TMin;
+    }
+    return RasterShadowVisibility(scene, globals, instances, materials, staticPages, dynamicPages, sampler, pixel, ray);
 }
 
 public SceneRayHit TraceSceneClosest(RaytracingAccelerationStructure scene, RayDesc ray, UBO globals,
@@ -122,10 +166,10 @@ public SceneRayHit TraceSceneClosest(RaytracingAccelerationStructure scene, RayD
     while (query.Proceed())
     {
         if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
-            SceneCandidateCovered(globals, instances, materials, staticPages, dynamicPages,
+            CandidateOcclusion(globals, instances, materials, staticPages, dynamicPages,
                                   materialSampler, query.CandidateInstanceID(), query.CandidatePrimitiveIndex(),
                                   query.CandidateTriangleBarycentrics(),
-                                  ray.Origin + ray.Direction * query.CandidateTriangleRayT(), sourcePixel))
+                                  ray.Origin + ray.Direction * query.CandidateTriangleRayT(), sourcePixel, false) > 0)
             query.CommitNonOpaqueTriangleHit();
     }
     if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT)

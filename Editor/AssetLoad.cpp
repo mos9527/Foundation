@@ -409,7 +409,8 @@ namespace Editor
                 else
                 {
                     result = submitted < data.textures.size()
-                        ? gpu.UploadMaterialTexture(reader, t.descriptor, t.handle, t.name.c_str())
+                        ? gpu.UploadMaterialTexture(reader, t.descriptor, t.handle, t.name.c_str(),
+                                                    data.textures[submitted].opaqueAlpha)
                         : gpu.Upload(&reader, t.descriptor, t.handle, t.name.c_str());
                     bytes += t.image->bytes.size();
                 }

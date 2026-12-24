@@ -10,6 +10,8 @@ FND_GPU_CONST uint32_t kMeshWorkGroupSize = 64;
 FND_GPU_CONST uint32_t kMaxInstanceCount = 65536;
 FND_GPU_CONST uint32_t kMaxMeshletCount = 1000000;
 FND_GPU_CONST uint32_t kMaxMeshletTaskWorkCount = kMaxMeshletCount / kMeshWorkGroupSize + kMaxInstanceCount;
+FND_GPU_CONST uint32_t kQueueOrderTile = 256;
+FND_GPU_CONST uint32_t kOITDepthBins = 512;
 
 // Indirect draw and mesh-task dispatch records are also consumed by Vulkan.
 FND_GPU_PUBLIC struct MeshletTaskDispatch // VkDrawMeshTasksIndirectCommandEXT
@@ -25,6 +27,20 @@ FND_GPU_PUBLIC struct MeshletTaskWork
     FND_GPU_PUBLIC uint32_t instanceID; // Absolute instance index.
     FND_GPU_PUBLIC uint32_t firstMeshlet;
     FND_GPU_PUBLIC uint32_t numMeshlets;
+};
+
+FND_GPU_PUBLIC struct RasterQueueItem
+{
+    FND_GPU_PUBLIC uint32_t instanceID, firstTask, taskCount;
+    FND_GPU_PUBLIC float depth;
+    FND_GPU_PUBLIC uint32_t idHi, idLo;
+    FND_GPU_PUBLIC uint32_t offset, count; // Visible meshlets within this sorted tile.
+};
+
+FND_GPU_PUBLIC struct RasterQueueCull
+{
+    FND_GPU_PUBLIC uint32_t queueIndex;
+    FND_GPU_PUBLIC float adaptiveRange;
 };
 #ifdef __cplusplus
 #pragma pack(pop)
@@ -75,6 +91,8 @@ FND_GPU_PUBLIC struct RasterScreenSettings
 static_assert(sizeof(MeshletTaskDispatch) == 12);
 static_assert(sizeof(DrawIndirectCommand) == 16);
 static_assert(sizeof(MeshletTaskWork) == 12);
+static_assert(sizeof(RasterQueueItem) == 32);
+static_assert(sizeof(RasterQueueCull) == 8);
 static_assert(sizeof(GTAOPushConstants) == 24);
 static_assert(sizeof(TAAPushConstants) == 16);
 static_assert(sizeof(RasterDiffuseSettings) == 24);

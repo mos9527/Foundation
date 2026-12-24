@@ -59,7 +59,7 @@ void ChangeLayout(RHICommandList* cmd, RHITexture* image, RHIPipelineStage shade
 }
 
 GPUScene::Result GPUScene::UploadMaterialTexture(FBlobDeserializer& blobs, FSerializedTexture const& source,
-                                                TextureHandle& handle, const char* name)
+                                                TextureHandle& handle, const char* name, bool opaqueAlpha)
 {
     if (!source.IsValid()) return Result::InvalidInput;
     uint32_t tail = 0;
@@ -69,7 +69,7 @@ GPUScene::Result GPUScene::UploadMaterialTexture(FBlobDeserializer& blobs, FSeri
     if (!tail || !blobs.backing || handle.IsValid() || source.GetViewDimension() != RHITextureDimension::E2D ||
         source.GetNumLayers() != 1 || std::any_of(source.subresources.begin(), source.subresources.end(),
             [](FBlobRef const& ref) { return ref.codec != FBlobCodec::None; }))
-        return Upload(&blobs, source, handle, name);
+        return mImpl->Upload(&blobs, source, handle, name, false, opaqueAlpha);
 
     FSerializedTexture coarse = source;
     auto extent = source.GetMipExtent(tail);
@@ -77,7 +77,7 @@ GPUScene::Result GPUScene::UploadMaterialTexture(FBlobDeserializer& blobs, FSeri
     coarse.header.height = extent.y;
     coarse.header.mipMapCount = source.GetNumMips() - tail;
     coarse.subresources.assign(source.subresources.begin() + tail, source.subresources.end());
-    auto result = Upload(&blobs, coarse, handle, name);
+    auto result = mImpl->Upload(&blobs, coarse, handle, name, false, opaqueAlpha);
     if (result == Result::InProgress)
     {
         std::lock_guard<Mutex> lock(mImpl->mUploadStateMutex);

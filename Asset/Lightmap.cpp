@@ -66,7 +66,7 @@ namespace Asset
         }
         value(uint64_t(scene.materials.size()));
         for (auto& material : scene.materials)
-            value(material);
+            h = FNV1a64CombineBytes(h, &material, kMaterialBakeBytes);
         for (auto& t : scene.textures)
         {
             value(t.image->GetWidth());
