@@ -88,12 +88,17 @@ namespace
         view.ubo.ptFireflyClamp = 3.25f;
         view.config.ptSampler = PTSampler::PCG;
         view.config.rasterLightSampler = LightSampler::Uniform;
-        view.config.rasterNEEAT = view.config.ptNEEAT = true;
+        CHECK(view.config.rasterNEEAT && view.config.ptNEEAT);
+        CHECK(view.ubo.neeATHistoryShare == .5f && view.ubo.neeATMinSamples == 2 &&
+              view.ubo.neeATWeightExponent == .5f && view.ubo.neeATJitter == 1 &&
+              view.ubo.neeATTopUp == 1 && view.ubo.neeATDenseFeedback == 1 &&
+              view.ubo.neeATIndependentRNG == 0 && view.ubo.neeATCandidates == 1);
+        view.config.rasterNEEAT = view.config.ptNEEAT = false;
         view.ubo.neeATHistoryShare = .75f;
         view.ubo.neeATMinSamples = 3;
-        view.ubo.neeATWeightExponent = .5f;
+        view.ubo.neeATWeightExponent = 1.f;
         view.ubo.neeATJitter = 0;
-        view.ubo.neeATTopUp = view.ubo.neeATDenseFeedback = 1;
+        view.ubo.neeATTopUp = view.ubo.neeATDenseFeedback = 0;
         view.ubo.neeATIndependentRNG = 1;
         view.ubo.neeATCandidates = 4;
         view.config.ptSharc = false;
@@ -161,11 +166,11 @@ namespace
             reopened.renderSettings.Apply(restored, textures);
             CHECK(restored.pipeline == pipeline && restored.pendingScale == 73 && restored.pendingGIScale == 71 &&
                   restored.pendingShadowScale == 25 && restored.pendingFogScale == 33);
-            CHECK(restored.config.rasterLightSampler == LightSampler::Uniform && restored.config.rasterNEEAT && restored.config.ptNEEAT);
+            CHECK(restored.config.rasterLightSampler == LightSampler::Uniform && !restored.config.rasterNEEAT && !restored.config.ptNEEAT);
             CHECK(restored.ubo.neeATHistoryShare == .75f && restored.ubo.neeATMinSamples == 3 &&
-                  restored.ubo.neeATWeightExponent == .5f);
-            CHECK(restored.ubo.neeATJitter == 0 && restored.ubo.neeATTopUp == 1 &&
-                  restored.ubo.neeATIndependentRNG == 1 && restored.ubo.neeATDenseFeedback == 1 &&
+                  restored.ubo.neeATWeightExponent == 1.f);
+            CHECK(restored.ubo.neeATJitter == 0 && restored.ubo.neeATTopUp == 0 &&
+                  restored.ubo.neeATIndependentRNG == 1 && restored.ubo.neeATDenseFeedback == 0 &&
                   restored.ubo.neeATCandidates == 4);
             CHECK(restored.ubo.ptSamplesPerPixel == 7 && !restored.config.ptSharc && restored.taa.sampleCount == 16);
             CHECK(!restored.config.froxel.enabled && restored.config.froxel.lighting == 2 &&

@@ -148,12 +148,12 @@ public struct UBO
 
     // Live controls shared by raster and primary-surface path tracing.
     RENDERER_UBO_MEMBER float neeATHistoryShare RENDERER_UBO_DEFAULT(0.5f);
-    RENDERER_UBO_MEMBER uint32_t neeATMinSamples RENDERER_UBO_DEFAULT(1u);
-    RENDERER_UBO_MEMBER float neeATWeightExponent RENDERER_UBO_DEFAULT(1.0f);
+    RENDERER_UBO_MEMBER uint32_t neeATMinSamples RENDERER_UBO_DEFAULT(2u);
+    RENDERER_UBO_MEMBER float neeATWeightExponent RENDERER_UBO_DEFAULT(0.5f);
     RENDERER_UBO_MEMBER uint32_t neeATJitter RENDERER_UBO_DEFAULT(1u);
-    RENDERER_UBO_MEMBER uint32_t neeATTopUp RENDERER_UBO_DEFAULT(0u);
+    RENDERER_UBO_MEMBER uint32_t neeATTopUp RENDERER_UBO_DEFAULT(1u);
     RENDERER_UBO_MEMBER uint32_t neeATIndependentRNG RENDERER_UBO_DEFAULT(0u);
-    RENDERER_UBO_MEMBER uint32_t neeATDenseFeedback RENDERER_UBO_DEFAULT(0u);
+    RENDERER_UBO_MEMBER uint32_t neeATDenseFeedback RENDERER_UBO_DEFAULT(1u);
     RENDERER_UBO_MEMBER uint32_t neeATCandidates RENDERER_UBO_DEFAULT(1u);
 };
 

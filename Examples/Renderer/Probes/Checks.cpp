@@ -1220,7 +1220,7 @@ namespace ProbeExample
                 RendererConfig cfg{.viewFlags = ViewFlagsBits::EnableRasterRTShadows, .renderExtent = {65, 65}};
                 if (kind == ExampleRenderer::RealtimePT) cfg.ptSampler = PTSampler::PCG;
                 cfg.lightSamplerMode = cfg.rasterLightSampler = spatial;
-                cfg.ptNEEAT = cfg.rasterNEEAT = guided != 0;
+                if (!guided) cfg.ptNEEAT = cfg.rasterNEEAT = false;
                 cfg.ptShaderExecutionReordering = spatial == LightSampler::BVH;
                 cfg.ptSharc = cfg.ptDenoise = cfg.rasterDenoise = false;
                 cfg.rasterShadowScalePercent = 100;

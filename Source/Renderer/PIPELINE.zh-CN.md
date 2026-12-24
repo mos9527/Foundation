@@ -54,19 +54,19 @@ flowchart TD
 
 **光栅路径的 RT 开关含义不同。** [RT 直接光](Shaders/ECSRasterDirect.slang) 使用场景求交，可均匀抽取局部光源，也可按 Light BVH 抽样。[SSR 与 SSGI](Shaders/ECSRasterScreenTrace.slang) 在屏幕深度上求交，即使开关名带 RT，也不依赖 TLAS。[基础光照](Shaders/ECSLighting.slang) 先算局部环境，[Resolve](Shaders/ECSRasterScreenResolve.slang) 按命中置信度混合，[Compose](Shaders/ECSRasterScreenCompose.slang) 扣掉已被替换的环境份额。漏掉这一步会重复计光。可选 RELAX 在合成前处理光照信号。
 
-**直接光选灯可以分两步调试。** Spatial proposal 选择 Uniform 或 Light BVH，Temporal proposal 默认 Uniform，沿用空间分布。开启实验性的 [NEE-AT](Shaders/NEE-AT.slang) 后，每个完整的 8×8 区域按 4×2 分层，[跨帧保存](NEE-AT.hpp) 8 组光源 ID 和可见贡献权重。用上一帧的相机矩阵重投影，合并同一光源的权重并归一化。历史有效且有效记录数达到阈值时，按 History share 混合空间分布与历史分布。估计贡献和 PT 命中时的 MIS 都用混合后的选灯概率。当前帧重新采样光源表面并检查遮挡。
+**直接光选灯可以分两步调试。** Spatial proposal 默认 Light BVH，Temporal proposal 默认 [NEE-AT](Shaders/NEE-AT.slang)。将 Temporal proposal 切换到 Uniform 可单独使用空间分布。启用 NEE-AT 时，每个 8×8 区域按 4×2 分层，[跨帧保存](NEE-AT.hpp) 8 组光源 ID 和可见贡献权重。用上一帧的相机矩阵重投影，合并同一光源的权重并归一化。历史有效且有效记录数达到阈值时，按 History share 混合空间分布与历史分布。估计贡献和 PT 命中时的 MIS 都用混合后的选灯概率。当前帧重新采样光源表面并检查遮挡。
 
-在 PT 的 Sampling 或光栅的 Raster lighting 中选择 NEE-AT 后，可以调节以下参数。同一视口的三条渲染路径共用这些数值，光栅与 PT 分别保存是否开启引导。
+在 PT 的 Sampling 或光栅的 Raster lighting 中可以调节以下参数。光栅仅在启用 RT 阴影和局部光源采样时使用 NEE-AT。同一视口的三条渲染路径共用这些数值，光栅与 PT 分别保存是否开启引导。
 
 | 控件 | 默认值 | 含义 |
 |---|---|---|
 | History share | 50% | 从历史分布抽样的概率。范围 0% 到 95%，为新光源保留空间采样机会 |
-| Min valid samples | 1 | 每个 tile 至少需要多少条正贡献记录。范围 1 到 8，数量不足时只用空间分布 |
-| Weight exponent | 1 | 对每条正贡献亮度取幂后再合并同一光源。0 按出现次数，1 按亮度，最高 2。降低指数可减弱单个极亮样本的影响 |
+| Min valid samples | 2 | 每个 tile 至少需要多少条正贡献记录。范围 1 到 8，数量不足时只用空间分布 |
+| Weight exponent | 0.5 | 对每条正贡献亮度取幂后再合并同一光源。0 按出现次数，1 按亮度，最高 2。降低指数可减弱单个极亮样本的影响 |
 | Temporal tile jitter | 开 | 用 R2 序列每帧平移 8×8 网格，历史缓冲头部保存生成时的整数偏移 |
-| Neighbor top-up | 关 | 每个 tile 在中心附近 32×32 范围额外随机读取 64 个像素，越界跳过 |
+| Neighbor top-up | 开 | 每个 tile 在中心附近 32×32 范围额外随机读取 64 个像素，越界跳过 |
 | Independent NEE RNG | 关 | 用独立的 PCG 序列选灯和采样发光面。PT 仍消耗原有的四个随机维度，保持后续采样维度不变 |
-| Per-pixel feedback | 关 | 关闭时每个 4×2 分层轮换一个写入者。开启后收集所有着色像素，渐进 PT 同帧的多个样本通过加权蓄水池合成一条记录 |
+| Per-pixel feedback | 开 | 关闭时每个 4×2 分层轮换一个写入者。开启后收集所有着色像素，渐进 PT 同帧的多个样本通过加权蓄水池合成一条记录 |
 | NEE candidates | 1 | 主表面从同一混合分布生成 1 到 8 个候选，按估算的入射贡献做加权蓄水池采样（WRS），只对选中的候选测试可见性 |
 
 启用 NEE-AT 会使用每像素 8 字节的临时缓冲（光栅使用阴影采样分辨率）。[归约 pass](Shaders/ECSNEEAT.slang) 将每个分层及其邻域补样压缩为一个光源 ID 和总权重。Min valid samples 统计归约后非空的槽位数，重复 ID 也计数。邻域补样不检查几何边界，可能引入无关的光源。WRS 将选中的贡献乘以总权重除以候选数和选中权重的乘积，PT 命中时的 MIS 仍使用最初的混合概率。关掉四个开关并将候选数设为 1 可对照固定网格，边缘保留有效像素。

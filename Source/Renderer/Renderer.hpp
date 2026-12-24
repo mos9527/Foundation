@@ -67,7 +67,7 @@ struct RendererConfig
     RHIExtent2D renderExtent{0u, 0u};
     PTSampler ptSampler{PTSampler::Sobol};
     LightSampler lightSamplerMode{LightSampler::BVH};
-    bool ptNEEAT{}; // Guide primary surface NEE with previous-frame contributions.
+    bool ptNEEAT{true}; // Guide primary surface NEE with previous-frame contributions.
     bool const* ptRenderPaused{nullptr};
     bool ptShaderExecutionReordering{true};
     bool forceTextureLOD0{false};
@@ -104,7 +104,7 @@ struct RendererConfig
     uint32_t rasterShadowScalePercent{50}; // Per-axis resolution of RT direct lighting.
     uint32_t rasterLocalLightPeriod{2}; // One local sample per 1, 2 or 4 shadow texels. Zero selects the tiled reference.
     LightSampler rasterLightSampler{LightSampler::BVH};
-    bool rasterNEEAT{};
+    bool rasterNEEAT{true};
     uint32_t rasterGIScalePercent{50}; // Shared by screen-space reflections and diffuse GI.
     uint32_t rasterIndirectSamples{2u}; // Independent single-bounce samples per traced pixel
     float rasterIndirectStrength{1.0f};

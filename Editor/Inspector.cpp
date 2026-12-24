@@ -313,7 +313,7 @@ namespace Editor
                 temporal = mode != 0;
                 view.rebuild = true;
             }
-            ImGui::SetItemTooltip("Uniform leaves the spatial proposal unchanged. Experimental NEE-AT mixes in "
+            ImGui::SetItemTooltip("Uniform leaves the spatial proposal unchanged. NEE-AT mixes in "
                                   "previous-frame light contributions at the primary surface.");
             if (!temporal) return;
 
