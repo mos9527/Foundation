@@ -1,4 +1,4 @@
-"""Compare Rooms sun reconstruction on held-out angles. See Source/Renderer/PIPELINE.zh-CN.md."""
+"""Compare Rooms sun reconstruction on held-out angles.""
 
 import argparse
 from itertools import combinations

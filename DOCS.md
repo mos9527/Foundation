@@ -8,8 +8,6 @@ Foundation includes three bespoke renderers:
 - The Continuous LOD Meshlet (Nanite-like) Rasterizer `RASTER`
 - And the Real-time Pathtracer `RTPT` providing dynamic path-traced global illumination in real-time.
 
-The [rendering pipeline guide (中文)](Source/Renderer/PIPELINE.zh-CN.md) traces all three paths through the frame graph and compares probe relighting methods on the Rooms scene.
-
 Please note that the Path Tracer is not a faithful recreation of PBRT - however heavily referenced against, with outputs extensively verified against results from [Blender Cycles](https://projects.blender.org/blender/cycles/) et al. `PT` outputs can be considered reference in this context.
 
 Sample scene and resources can be found at https://github.com/mos9527/Foundation-Resources
