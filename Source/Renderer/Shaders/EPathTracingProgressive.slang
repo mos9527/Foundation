@@ -470,7 +470,6 @@ void PathTrace<S : ISampler>(uint2 pix, uint subSample, inout S rng, uint slot)
             }
         }
 #endif
-        ray.TMin = EPS_TMin;
 
         float3 hitPoint;
         if (!hasAnyDebugView && AddAnalyticLightHitEmission(hit, ray.Direction, view, beta, bounce, firstBounceCategory,
@@ -480,10 +479,10 @@ void PathTrace<S : ISampler>(uint2 pix, uint subSample, inout S rng, uint slot)
             if (++analyticPasses > 64u)
                 break;
             ray.Origin = hitPoint + ray.Direction * EPS_TMin;
+            ray.TMin = 0.0f;
             ray.TMax = max(EPS_TMin, ray.TMax - hit.raw.hitT - EPS_TMin);
             continue;
         }
-        ray.TMax = INF;
         analyticPasses = 0u;
 
         if (!hasAnyDebugView && hit.kind == HitKind::None)
@@ -583,11 +582,7 @@ void PathTrace<S : ISampler>(uint2 pix, uint subSample, inout S rng, uint slot)
             if (!ContinueAfterRussianRoulette(beta, etaScale, bounce, rng))
                 break;
 
-            ray.Direction = normalize(ShadingLocalToWorld(exitSurface, exitWi));
-            float3 rayNormalFF = dot(ray.Direction, exitSurface.geometryNormal) < 0.0f
-                ? -exitSurface.geometryNormal
-                : exitSurface.geometryNormal;
-            ray.Origin = OffsetRay(exitSurface.position, rayNormalFF);
+            ray = SpawnSurfaceRay(exitSurface, exitWi);
             ++bounce;
             continue;
         }
@@ -628,11 +623,7 @@ void PathTrace<S : ISampler>(uint2 pix, uint subSample, inout S rng, uint slot)
         if (!ContinueAfterRussianRoulette(beta, etaScale, bounce, rng))
             break;
 
-        ray.Direction = normalize(ShadingLocalToWorld(hitState, sample.wi));
-        float3 rayNormalFF = dot(ray.Direction, hitState.geometryNormal) < 0.0f
-            ? -hitState.geometryNormal
-            : hitState.geometryNormal;
-        ray.Origin = OffsetRay(hitState.position, rayNormalFF);
+        ray = SpawnSurfaceRay(hitState, sample.wi);
         ++bounce;
     }
     WritePrimaryInstanceID(pix, primaryInstance);

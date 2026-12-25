@@ -344,7 +344,6 @@ void PathTrace<S : ISampler>(uint2 pix, inout S rng, uint slot)
         // Outgoing direction
         float3 view = -ray.Direction;
         HitRecord hit = MakeHitRecord(payload, ray);
-        ray.TMin = EPS_TMin;
 
 #if !SHARC_UPDATE && PT_WITH_NRD
         // Measure the sampled lobe's first secondary segment, including cache hits and misses.
@@ -373,10 +372,10 @@ void PathTrace<S : ISampler>(uint2 pix, inout S rng, uint slot)
             if (++analyticPasses > 64u)
                 break;
             ray.Origin = hitPoint + ray.Direction * EPS_TMin;
+            ray.TMin = 0.0f;
             ray.TMax = max(EPS_TMin, ray.TMax - hit.raw.hitT - EPS_TMin);
             continue;
         }
-        ray.TMax = INF;
         analyticPasses = 0u;
 
         if (hit.kind == HitKind::None)
@@ -609,11 +608,7 @@ void PathTrace<S : ISampler>(uint2 pix, inout S rng, uint slot)
 #if SHARC_QUERY
         sharcPathRoughness += IsDiffuse(sample.flags) ? 1.0f : sharcRoughness;
 #endif
-        ray.Direction = normalize(ShadingLocalToWorld(hitState, sample.wi));
-        float3 rayNormalFF = dot(ray.Direction, hitState.geometryNormal) < 0.0f
-            ? -hitState.geometryNormal
-            : hitState.geometryNormal;
-        ray.Origin = OffsetRay(hitState.position, rayNormalFF);
+        ray = SpawnSurfaceRay(hitState, sample.wi);
         ++bounce;
     }
 #if !SHARC_UPDATE

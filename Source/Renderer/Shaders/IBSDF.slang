@@ -290,10 +290,7 @@ public struct GlassBSDF : IBxDF {
         if (!Refract(wo, float3(0.0f, 0.0f, 1.0f), eta, wt, etap)) return float3(0.0f);
         float cosWi = AbsCosTheta(wi);
         if (!IsSpecularDirection(wi, wt) || cosWi < EPS) return float3(0.0f);
-        float3 ft = baseColor * (T / cosWi);
-        if (mode == TransportMode::Radiance)
-            ft *= Sqr(etap);
-        return ft;
+        return baseColor * SpecularDielectricBTDF(T, cosWi, etap, mode);
     }
 
     float SpecularPDF(float3 wo, float3 wi, BxDFReflTransFlags flags) {
@@ -362,7 +359,8 @@ public struct GlassBSDF : IBxDF {
 
         float3 ft = baseColor * T * scale * mfDistrib.D(wm) * mfDistrib.G(wo, wi) *
             abs(dot(wi, wm) * dot(wo, wm) / denom);
-        if (mode == TransportMode::Radiance)
+        // The squared half-vector denominator already includes etap² for radiance.
+        if (mode == TransportMode::Importance)
             ft *= Sqr(etap);
         return ft;
     }
@@ -392,9 +390,7 @@ public struct GlassBSDF : IBxDF {
             if (!Refract(wo, float3(0.0f, 0.0f, 1.0f), eta, wi, etap)) return BSDFSample();
             float cosWi = AbsCosTheta(wi);
             if (cosWi < EPS) return BSDFSample();
-            float3 ft = baseColor * (T / cosWi);
-            if (mode == TransportMode::Radiance)
-                ft *= Sqr(etap);
+            float3 ft = baseColor * SpecularDielectricBTDF(T, cosWi, etap, mode);
             return BSDFSample(ft, wi, pt / pSum, BxDFFlags::SpecularTransmission, etap);
         }
 

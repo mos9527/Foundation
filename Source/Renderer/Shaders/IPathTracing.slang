@@ -110,6 +110,15 @@ float3 ShadingLocalToWorld(HitState hit, float3 v)
     return v.x * hit.tangent + v.y * hit.bitangent + v.z * hit.normal;
 }
 
+RayDesc SpawnSurfaceRay(HitState hit, float3 wi)
+{
+    float3 direction = normalize(ShadingLocalToWorld(hit, wi));
+    float3 origin = OffsetRay(hit.position, FaceForward(hit.geometryNormal, direction));
+    // OffsetRay already separates the ray from the surface. A second bias can skip thin walls.
+    RayDesc ray = {origin, 0.0f, direction, INF};
+    return ray;
+}
+
 void SetHitShadingNormal(inout HitState hit, float3 normal)
 {
     float bitangentSign = dot(cross(hit.normal, hit.tangent), hit.bitangent) >= 0.0f ? 1.0f : -1.0f;
@@ -751,13 +760,9 @@ uint BuildSERCoherenceHint(HitPayload payload, uint bounce)
 }
 
 // -- Light Sampling
-bool TraceShadowRay<S : ISampler>(float3 origin, float3 direction, float tMax, inout S rng)
+bool TraceShadowRay<S : ISampler>(float3 origin, float3 direction, float tMax, inout S rng, float tMin = EPS_TMin)
 {
-    RayDesc ray;
-    ray.Origin = origin;
-    ray.Direction = direction;
-    ray.TMin = EPS_TMin;
-    ray.TMax = tMax;
+    RayDesc ray = {origin, tMin, direction, tMax};
 
     RayQuery<RAY_FLAG_SKIP_CLOSEST_HIT_SHADER | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
     q.TraceRayInline(TLAS, RAY_FLAG_SKIP_CLOSEST_HIT_SHADER | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, uint(GSRayMask::Geometry), ray);
@@ -961,14 +966,12 @@ bool SampleVisibleSceneLight<S : ISampler>(
     if (Li.pdf <= EPS)
         return false;
 
-    float3 shadowNormalFF = dot(Li.wi, geometryNormal) < 0.0f ? -geometryNormal : geometryNormal;
-    float3 shadowOrigin = position;
-    if (any(geometryNormal != 0.0f))
-        shadowOrigin = OffsetRay(position, shadowNormalFF);
+    bool surface = any(geometryNormal != 0.0f);
+    float3 shadowOrigin = surface ? OffsetRay(position, FaceForward(geometryNormal, Li.wi)) : position;
     float shadowDistance = Li.dist;
     if (shadowDistance < INF)
         shadowDistance = max(EPS_TMin, shadowDistance - max(EPS_TMin, shadowDistance * 1e-4f));
-    if (Li.useShadow && TraceShadowRay(shadowOrigin, Li.wi, shadowDistance, rng))
+    if (Li.useShadow && TraceShadowRay(shadowOrigin, Li.wi, shadowDistance, rng, surface ? 0.0f : EPS_TMin))
         return false;
 #if PT_VOLUMES
     PCG tracking = PCG(float4(shadowOrigin, rng.sample()));

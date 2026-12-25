@@ -572,6 +572,12 @@ public struct ConductorBxDF : IBxDF {
                             (4 * cosTheta_i * cosTheta_o);
    }
 };
+// etap = eta_t / eta_i, as returned by Refract.
+public float SpecularDielectricBTDF(float T, float absCosWi, float etap, TransportMode mode) {
+    float ft = T / absCosWi;
+    return mode == TransportMode::Radiance ? ft / Sqr(etap) : ft;
+}
+
 // https://www.pbr-book.org/4ed/Reflection_Models/Dielectric_BSDF
 public struct DielectricBxDF : IBxDF {
     float eta; // Interior IOR relative to exterior
@@ -652,11 +658,7 @@ public struct DielectricBxDF : IBxDF {
                 bool tir = !Refract(wo, float3(0, 0, 1), eta, wi, etap);
                 if (tir)
                     return BSDFSample();
-                SampledSpectrum ft = float3(T) / AbsCosTheta(wi);
-                // Adjust for non-symmetric transport
-                // https://www.pbr-book.org/4ed/Reflection_Models/Dielectric_BSDF#Non-SymmetricScatteringandRefraction
-                if (transport == TransportMode::Radiance)
-                    ft /= Sqr(etap);
+                SampledSpectrum ft = float3(SpecularDielectricBTDF(T, AbsCosTheta(wi), etap, transport));
                 return BSDFSample(ft, wi, pt / (pr + pt), BxDFFlags::SpecularTransmission, etap);
             }
         } else {
