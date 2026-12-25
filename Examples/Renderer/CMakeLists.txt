@@ -28,6 +28,14 @@ target_sources(ExampleRenderer_Probes PRIVATE Probes/Rooms.cpp Probes/Preview.cp
 target_link_libraries(ExampleRenderer_Probes PRIVATE Example_Renderer)
 add_dependencies(ExampleRenderer_Probes Foundation_Shaders Shader_PostprocessBasic)
 
+slangc_compile(Shader_ProbeStressCompare
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/ProbeStressCompare.slang"
+    OUTPUT_DIR "${SHADER_BUILD_DIR}"
+)
+add_example(ExampleRenderer_ProbeStressTest "ProbeStressTest.cpp")
+target_link_libraries(ExampleRenderer_ProbeStressTest PRIVATE Example_Renderer)
+add_dependencies(ExampleRenderer_ProbeStressTest Foundation_Shaders Shader_PostprocessBasic Shader_ProbeStressCompare)
+
 add_example(ExampleRenderer_Dynamic "Dynamic.cpp")
 target_link_libraries(ExampleRenderer_Dynamic PUBLIC Example_Common Example_Renderer)
 add_dependencies(ExampleRenderer_Dynamic Foundation_Shaders Shader_PostprocessBasic Shader_DynamicFoliage)
