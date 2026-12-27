@@ -8,7 +8,7 @@ Dynamic triangle meshes always use a 20-byte `FDynamicVertex` with object-space 
 
 [Dynamic.cpp](Renderer/Dynamic.cpp) updates tree branches on the CPU and leaves in a compute shader. Run `ExampleRenderer_Dynamic --test` to check visibility and motion vectors for both streams offscreen.
 
-Rebuild shaders and recook older desktop scenes for FSCN v44. The editor gives SNORM geometry a separate cache key.
+Rebuild shaders and recook older desktop scenes for FSCN v45. The editor regenerates rigid mesh products with APV topology data. Rebake older probe volumes to update placement.
 
 ## Stochastic order-independent transparency
 

@@ -30,6 +30,8 @@ GPUScene::Result GPUScene::Details::ReserveMesh(FSerializedMesh const& src, GSMe
         (src.uv1.decodedSize && src.uv1.decodedSize != uint64_t(src.vertexCount) * sizeof(uint32_t)))
         return Result::InvalidInput;
     auto const& lod0 = src.lods[0];
+    if (src.topology && src.topology->words.size() != (lod0.indexCount / 3 + 15) / 16)
+        return Result::InvalidInput;
     const size_t size = GPUScene::CalculateMeshPrimitiveSize(src);
     constexpr size_t kAlign = 16; // BLAS transform at the start of GSMesh.
     uint64_t base = mPrimitive->Allocate(size, kAlign);
@@ -221,6 +223,7 @@ GPUScene::Result GPUScene::Details::Upload(FBlobDeserializer* blobs, FSerialized
         g.blas = UINT32_MAX;
         g.offset = offset;
         g.mesh = header;
+        g.topology = source.topology;
         CHECK_MSG(blobs->ReadArray(source.emissiveMeshlets, g.emissiveMeshlets, mAllocator),
                   "Failed to decode emissive meshlet metadata");
         uint64_t expectedAliasOffset = 0u;
@@ -306,6 +309,14 @@ GPUScene::Result GPUScene::Details::Upload(FImportedMesh const& source, Geometry
         return r;
     Join();
     return Result::Ready;
+}
+
+SharedPtr<const FMeshTopology> GPUScene::MeshTopology(GeometryHandle handle) const
+{
+    auto& assets = *Assets().mImpl;
+    std::lock_guard<Mutex> lock(assets.mUploadStateMutex);
+    auto* g = assets.ResolveGeometry(handle);
+    return g ? g->topology : nullptr;
 }
 
 GPUScene::Result GPUScene::Details::Query(GeometryHandle handle) const
@@ -511,6 +522,7 @@ void GPUScene::Details::FreeGeometry(uint32_t slot)
         }
     }
     g.live = false;
+    g.topology.reset();
     g.dynamic = false;
     g.state = ResourceState::Queued;
     ++g.version;

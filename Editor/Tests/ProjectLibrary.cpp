@@ -537,6 +537,15 @@ int main(int argc, char** argv)
     auto oldRevision = scene.textures[0].sourceRevision;
     auto geometry = library->Geometry(*scene.meshes[0].source, {.rigid = true});
     CHECK(!geometry.empty());
+    {
+        DocumentIO::Reader reader{geometry.Bytes()};
+        reader.backing = geometry;
+        SharedPtr<const CookedGeometry> decoded;
+        Asset::Mesh decodedMesh;
+        CHECK(ReadCookedGeometry(reader, decodedMesh, decoded, true) && reader.Done());
+        CHECK(decoded && decoded->mesh.topology && decoded->mesh.topology->Count(MeshShell::Open) == 1);
+        CHECK(decoded->mesh.topology->Shell(0) == MeshShell::Open);
+    }
     auto tex = library->Texture(scene.textures[0].image, true, nullptr);
     CHECK(tex->GetNumMips() == 8 && tex->GetFormat() == RHIResourceFormat::Bc7Srgb);
     for (size_t offset = 0; offset < tex->bytes.size(); offset += 16)

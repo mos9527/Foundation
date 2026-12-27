@@ -45,6 +45,37 @@ uint StatsCount() { return max(batch.debug, uint(batch.origins != 0)) + 2 * batc
 
 bool BakePRT() { return batch.prt != 0; }
 
+#if defined(PROBE_STAGE_SETUP) || defined(PROBE_STAGE_RECEIVER)
+#include "../../Resource/MeshTopology.h"
+
+// Orient the receiver and return its inside vote. Only a full vote is a
+// possible solid exit. GetHitState already accounts for mirrored instances.
+float ProbeReceiverSide(HitPayload hit, GSInstance inst, float3 d, inout HitState h)
+{
+    uint offset = contributors[hit.instance];
+    MeshShell shell = MeshShell::Closed; // Preserve the original test for uncooked geometry.
+    if (offset != ~0u)
+    {
+        uint word = contributors[offset + hit.primitive / 16];
+        shell = MeshShell((word >> (2 * (hit.primitive % 16))) & 3);
+    }
+    bool solid = shell == MeshShell::Closed || shell == MeshShell::Inverted;
+    bool flip = shell == MeshShell::Inverted;
+    if (!solid)
+    {
+        bool twoSided = (inst.type & uint(GSInstanceFlagsBits.DoubleSided)) != 0;
+        flip = twoSided ? dot(h.geometryNormal, d) > 0 : (inst.type & uint(GSInstanceFlagsBits.CullFront)) != 0;
+    }
+    if (flip)
+    {
+        h.geometryNormal = -h.geometryNormal;
+        h.normal = -h.normal;
+    }
+    // Open one-sided backs alone cannot exceed the strict majority threshold.
+    return dot(h.geometryNormal, d) > 0 ? (solid ? 1.f : .5f) : 0.f;
+}
+#endif
+
 #if defined(PROBE_STAGE_SETUP)
 #include "ProbeSegment.h"
 
@@ -85,6 +116,7 @@ bool IsLipReceiver(float3 point, float3 normal, float maxDistance, HitPayload hi
     if (hit.hitT > maxDistance) return false;
     GSInstance inst = LoadSceneInstance(hit.instance);
     HitState h = GetHitState(inst.resourceOffset, hit.primitive, hit.bary, inst, point, -normal, hit.hitT);
+    ProbeReceiverSide(hit, inst, -normal, h);
     return dot(h.geometryNormal, normal) > .85;
 }
 
@@ -162,16 +194,16 @@ float4 ProbeGeometry(float3 p, uint lane, inout PCG rng, float placementRange,
         {
             GSInstance inst = LoadSceneInstance(hit.instance);
             HitState h = GetHitState(inst.resourceOffset, hit.primitive, hit.bary, inst, p, d, hit.hitT);
-            bool back = dot(h.geometryNormal, d) > 0;
-            if (i == 0 && !back && hit.hitT < placementRange)
+            float vote = ProbeReceiverSide(hit, inst, d, h);
+            if (i == 0 && vote == 0 && hit.hitT < placementRange)
             {
                 if (batch.skyLips)
                     FindSkyLips(h, placementRange, lane, rng, nearLip, farLip);
                 if (batch.emissiveReceivers)
                     emissive = PlacementReceiver(LoadMaterial(inst.materialIndex), h, placementRange, rng);
             }
-            if (back) backfaces += .25;
-            if (hit.hitT < abs(nearest)) nearest = back ? -hit.hitT : hit.hitT;
+            backfaces += .25 * vote;
+            if (hit.hitT < abs(nearest)) nearest = vote == 1 ? -hit.hitT : hit.hitT;
             dist = saturate(hit.hitT / batch.halfArc);
         }
         moments += float2(dist, dist*dist) * .25;

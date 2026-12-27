@@ -2,6 +2,7 @@
 #include <Core/Container.hpp>
 #include <Math/Math.hpp>
 #include "GeometryData.h"
+#include "MeshTopology.h"
 #include "Metadata.hpp"
 #include "Precompute.hpp"
 #include "Serialization.hpp"
@@ -46,6 +47,21 @@ static_assert(sizeof(FDynamicVertex) == 20 && offsetof(FDynamicVertex, tbn32) ==
 #pragma pack(pop)
 
 
+// CPU metadata shared by instances. Only probe bakes upload the packed table.
+struct FMeshTopology
+{
+    uint32_t components[4]{};
+    uint32_t boundaryEdges{}, nonManifoldEdges{}, windingConflicts{}, degenerateTriangles{};
+    Vector<uint32_t> words{GLOBAL_ALLOC};
+
+    uint32_t Count(MeshShell kind) const { return components[uint32_t(kind)]; }
+    MeshShell Shell(uint32_t triangle) const
+    {
+        return MeshShell((words[triangle / 16] >> (2 * (triangle % 16))) & 3);
+    }
+};
+SharedPtr<const FMeshTopology> AnalyzeMeshTopology(Span<const FQVertex> vertices, Span<const uint32_t> indices);
+
 struct FSerializedMeshLOD
 {
     FBlobRef indices;
@@ -67,6 +83,7 @@ struct FSerializedMesh
     FBlobRef emissiveMeshlets;
     FBlobRef emissiveAliases;
     FBlobRef emissivePrimitiveMap;
+    SharedPtr<const FMeshTopology> topology;
 
     explicit FSerializedMesh(Allocator* alloc = GLOBAL_ALLOC)
         : lods(alloc)

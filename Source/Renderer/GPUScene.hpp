@@ -198,6 +198,7 @@ public:
     Result Upload(RHIBuffer* dst, Span<const unsigned char> data, uint32_t dstOffset = 0);
     
     [[nodiscard]] Result Query(GeometryHandle handle) const;
+    [[nodiscard]] SharedPtr<const FMeshTopology> MeshTopology(GeometryHandle handle) const;
     [[nodiscard]] Result Query(TextureHandle texture) const;
 
     void Join();

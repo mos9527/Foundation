@@ -40,6 +40,10 @@ namespace Editor
             a.array(dag.emissiveMeshlets);
             a.array(dag.emissiveAliases);
             a.array(dag.emissivePrimitiveMap);
+            auto topology = AnalyzeMeshTopology(mesh.verticesQuantized, mesh.lods.front().indices);
+            a(topology->components, topology->boundaryEdges, topology->nonManifoldEdges,
+              topology->windingConflicts, topology->degenerateTriangles);
+            a.array(topology->words);
             if (!mesh.uv1.empty())
                 a.array(mesh.uv1);
         }
@@ -259,6 +263,12 @@ namespace Editor
             read.operator()<FEmissiveMeshlet>(m.emissiveMeshlets);
             read.operator()<GSAlias>(m.emissiveAliases);
             read.operator()<uint32_t>(m.emissivePrimitiveMap);
+            auto topology = ConstructShared<FMeshTopology>(GLOBAL_ALLOC);
+            r(topology->components, topology->boundaryEdges, topology->nonManifoldEdges,
+              topology->windingConflicts, topology->degenerateTriangles);
+            r.array(topology->words);
+            if (!r.ok || topology->words.size() != (lod.indexCount / 3 + 15) / 16) return false;
+            m.topology = std::move(topology);
             if (streams & uv1Stream)
             {
                 auto uv = r.arrayBytes<uint32_t>();

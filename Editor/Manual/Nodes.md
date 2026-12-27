@@ -80,6 +80,12 @@ Expand **Capture preview** to see all six directions before box projection, blen
 
 ## Inspect baked diffuse lighting
 
+Select a mesh object and expand **Baked lighting → APV mesh topology**. The inspector shows component counts per mesh and material slot, even after reopening the project. These are the current LOD 0 mesh properties. Rebake after changing geometry or face culling to update probe placement.
+
+APV welds coincident mesh positions across UV and normal seams. **Closed** shells contribute to the inside test. **Inverted** shells use reversed orientation during placement and receiver guiding. **Open** and **Ambiguous** components still block rays. With two-sided materials they receive lighting from either side and cast no inside votes. With one-sided materials their backfaces cast half votes. Only closed shells can supply an exit direction for a probe inside a solid.
+
+Boundary edges indicate openings. Inconsistent winding, edges shared by more than two triangles, zero-volume closed shells and collapsed triangles indicate ambiguous geometry. Analysis runs separately for each rigid mesh resource. Parts split across different resources can therefore appear open. The editor excludes deformable meshes and curves from APV baking.
+
 Open **APV** at the bottom right of a raster viewport to adjust the current preview. **Lit**, **Irradiance** and **Bake Only** each keep their own exposure in that viewport. **Lit preview** adds an offset after camera metering. The other two views use their own exposure independently of the camera.
 
 Enable **Probe spheres** in **Diffuse probes** and choose **Irradiance** for **Sphere color**. Use **Sphere exposure** to brighten the spheres across all viewports. The surface, diagnostic colors and outlines stay unchanged. The **Diffuse probes** panel also shows the active viewport's exposure control.

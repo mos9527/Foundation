@@ -33,6 +33,7 @@ float4 SurveyReceiver(ProbeTask task, uint lane)
     if (!ProbeTraceRay(task.position, d, INF, rng, hit)) return 0;
     GSInstance inst = LoadSceneInstance(hit.instance);
     HitState h = GetHitState(inst.resourceOffset, hit.primitive, hit.bary, inst, task.position, d, hit.hitT);
+    ProbeReceiverSide(hit, inst, d, h);
     float cosine = -dot(h.geometryNormal, d);
     if (cosine <= 0 || !all(isfinite(h.normal))) return 0;
     GSProbeVolume volume = receiverVolume[0];

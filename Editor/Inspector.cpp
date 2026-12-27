@@ -1778,6 +1778,43 @@ namespace Editor
                 w.RunScript(*owner, size_t(clicked));
         }
 
+        void ProbeMeshProperties(Scene const& scene, SceneMeshInstance const& instance)
+        {
+            auto const& mesh = scene.meshes[instance.mesh];
+            if (mesh.source->curve || mesh.Deformable())
+            {
+                ImGui::TextDisabled("%s", mesh.source->curve ? "Curves are excluded from APV." :
+                                    "Deformable meshes are excluded from APV.");
+                return;
+            }
+            auto info = scene.gpu ? scene.gpu->MeshTopology(mesh.geometry) : nullptr;
+            if (!info)
+            {
+                ImGui::TextDisabled("Topology unavailable");
+                return;
+            }
+            if (!instance.contributeGI) ImGui::TextDisabled("Excluded from baked GI");
+            auto cull = scene.materials[instance.material].cullMode;
+            ImGui::TextDisabled("LOD 0 components   /   %s", cull == GSCullMode::None ? "Two-sided" :
+                                cull == GSCullMode::Front ? "Cull front" : "Cull back");
+            if (auto n = info->Count(MeshShell::Closed))
+                ImGui::TextWrapped("Closed  %u   Backfaces count as solid exits.", n);
+            if (auto n = info->Count(MeshShell::Inverted))
+                ImGui::TextWrapped("Inverted  %u   APV reverses the shell for placement and guiding.", n);
+            if (auto n = info->Count(MeshShell::Open))
+                ImGui::Text("Open  %u", n);
+            if (auto n = info->Count(MeshShell::Ambiguous))
+                ImGui::Text("Ambiguous  %u", n);
+            if (info->Count(MeshShell::Open) || info->Count(MeshShell::Ambiguous))
+                ImGui::TextWrapped("%s", cull == GSCullMode::None ?
+                    "Open and ambiguous surfaces block rays on both sides without marking probes inside." :
+                    "Open and ambiguous backfaces count at half weight and cannot serve as solid exits.");
+            if (info->boundaryEdges) ImGui::Text("Boundary edges  %u", info->boundaryEdges);
+            if (info->nonManifoldEdges) ImGui::Text("Non-manifold edges  %u", info->nonManifoldEdges);
+            if (info->windingConflicts) ImGui::Text("Winding conflicts  %u", info->windingConflicts);
+            if (info->degenerateTriangles) ImGui::Text("Degenerate triangles  %u", info->degenerateTriangles);
+        }
+
         void ObjectProperties(Workspace& w, Sections& sections)
         {
             const int selected = w.selection.PrimaryNode();
@@ -1850,7 +1887,7 @@ namespace Editor
                 if (volume.node == selected)
                     VolumeProperties(w, volume, sections);
             const auto count = std::ranges::count(w.scene->instances, selected, &SceneMeshInstance::node);
-            if (count && sections.Show("Baked lighting", "contribute baked GI probes lightmap mesh"))
+            if (count && sections.Show("Baked lighting", "contribute baked GI probes lightmap mesh APV topology shell winding"))
             {
                 const auto enabled = std::ranges::count_if(w.scene->instances, [&](auto& mesh)
                     { return mesh.node == selected && mesh.contributeGI; });
@@ -1867,6 +1904,21 @@ namespace Editor
                 ImGui::PopItemFlag();
                 ImGui::SetItemTooltip("Include this object's meshes in baked shadows, emission and bounce lighting. "
                                       "Disabled meshes also skip lightmap packing. Realtime visibility is unchanged.");
+                if (ImGui::TreeNode("APV mesh topology"))
+                {
+                    int slot = 0;
+                    for (auto const& mesh : w.scene->instances)
+                    {
+                        if (mesh.node != selected) continue;
+                        if (count > 1)
+                        {
+                            ImGui::Separator();
+                            ImGui::Text("%d  /  %s", ++slot, w.scene->materialNames[mesh.material].c_str());
+                        }
+                        ProbeMeshProperties(*w.scene, mesh);
+                    }
+                    ImGui::TreePop();
+                }
                 if (count > 1 && ImGui::TreeNode("Individual meshes"))
                 {
                     int slot = 0;

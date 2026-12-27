@@ -1132,7 +1132,8 @@ namespace Editor
     uint64_t SceneData::ProbeSourceHash(FProbeVolume const& volume) const
     {
         uint64_t h =
-            FNV1a64(FProbeVolume::FormatVersion, volume.paths, volume.bounces, volume.bakeOptions, volume.transfer.empty(), volume.sun.empty());
+            FNV1a64(FProbeVolume::FormatVersion, 2u /* topology-aware placement */, volume.paths, volume.bounces,
+                    volume.bakeOptions, volume.transfer.empty(), volume.sun.empty());
         auto add = [&](auto const& v) { h = FNV1a64CombineBytes(h, &v, sizeof(v)); };
         auto texture = [&](FTexture const& t)
         {

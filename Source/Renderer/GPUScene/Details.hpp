@@ -88,6 +88,7 @@ struct GPUScene::Details
         ResourceState state{ResourceState::Queued};
         /* --- */
         GSMesh mesh{};
+        SharedPtr<const FMeshTopology> topology;
         GSCurveSet curve{};
         Vector<FEmissiveMeshlet> emissiveMeshlets{GLOBAL_ALLOC};
         bool dynamic{false};

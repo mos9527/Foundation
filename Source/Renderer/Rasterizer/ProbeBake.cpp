@@ -1339,12 +1339,33 @@ void ProbeBake::BuildGraph(RHIApplicationHandle<RHIDevice> device, PipelineCache
         });
     if (lightBVH)
         BuildGPUSceneLightBVHRefitPasses(r, gpu, ubo);
+    // The prefix remains a nonzero contributor mask for all bake kernels.
+    // Placement and receiver guiding also use it to locate shared LOD0 shell tables.
+    Vector<uint32_t> contributorData(count, 0u, GLOBAL_ALLOC);
+    HashMap<uint32_t, uint32_t> offsets(GLOBAL_ALLOC);
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        if (!Contributes(contributors, i, scene)) continue;
+        auto slot = scene.GetInstance(i).resourceIndex;
+        auto [entry, inserted] = offsets.try_emplace(slot, ~0u);
+        if (inserted && s.batch.mode != Batch::Reflection)
+        {
+            if (auto topology = scene.MeshTopology({slot, 0u}))
+            {
+                auto& words = topology->words;
+                CHECK(contributorData.size() + words.size() < UINT32_MAX);
+                entry->second = uint32_t(contributorData.size());
+                contributorData.insert(contributorData.end(), words.begin(), words.end());
+            }
+        }
+        contributorData[i] = entry->second;
+    }
     auto mask = r->CreateResource("Probe contributors",
                                   RHIBufferDesc{.resource = {.heap = RHIDeviceHeapType::Upload,
                                                              .hostAccess = RHIResourceHostAccess::WriteOnly,
                                                              .coherent = true},
                                                 .usage = RHIBufferUsageBits::StorageBuffer,
-                                                .size = count * sizeof(uint32_t)});
+                                                .size = contributorData.size() * sizeof(uint32_t)});
     auto capacity = s.batch.origins ? chunk : std::min(chunk, s.budget);
     // Cells address eight corners per group. Each cache dispatch has its own task range.
     s.taskStride = capacity * std::max(settings.adaptive ? 8u : 1u, settings.surfaceCache ? kDispatches : 1u);
@@ -1589,8 +1610,7 @@ void ProbeBake::BuildGraph(RHIApplicationHandle<RHIDevice> device, PipelineCache
     s.jobs = jobs;
     s.setup = r->EndSetup(!async || !jobs->GetWorkerCount());
     auto* enabled = r->DerefResource(mask).Get<RHIBuffer*>()->Map<uint32_t>();
-    for (uint32_t i = 0; i < count; ++i)
-        enabled[i] = Contributes(contributors, i, scene);
+    std::copy(contributorData.begin(), contributorData.end(), enabled);
 }
 
 bool ProbeBake::Advance(GPUScene& scene, String& error)

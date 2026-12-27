@@ -1,5 +1,6 @@
 #include <Math/Quantize.hpp>
 #include "Mesh.hpp"
+#include <algorithm>
 #include <cmath>
 
 // -- quantize
@@ -159,6 +160,116 @@ FVertex FQVertex::Unpack(FQVertex const& vertex, FPositionFrame const& frame)
     return result;
 }
 
+SharedPtr<const FMeshTopology> AnalyzeMeshTopology(Span<const FQVertex> vertices, Span<const uint32_t> indices)
+{
+    CHECK(indices.size() % 3 == 0);
+    auto result = ConstructShared<FMeshTopology>(GLOBAL_ALLOC);
+    const uint32_t count = uint32_t(indices.size() / 3);
+    result->words.resize((count + 15) / 16);
+    // Weld in the same position domain as the BLAS. UV seams and split normals
+    // do not create holes. The positive diagonal decode preserves volume sign.
+    Vector<uint32_t> weld(GLOBAL_ALLOC);
+    weld.reserve(vertices.size());
+    {
+        HashMap<uint64_t, uint32_t> positions(GLOBAL_ALLOC);
+        positions.reserve(vertices.size());
+        for (auto const& vertex : vertices)
+        {
+            auto p = vertex.position;
+            uint64_t key = uint16_t(p[0]) | (uint64_t(uint16_t(p[1])) << 16) | (uint64_t(uint16_t(p[2])) << 32);
+            weld.push_back(positions.try_emplace(key, uint32_t(weld.size())).first->second);
+        }
+    }
+    struct Component
+    {
+        uint32_t parent;
+        bool open{}, ambiguous{};
+        double volume{};
+    };
+    struct Edge
+    {
+        uint32_t lo, hi, triangle;
+        bool reverse;
+    };
+    Vector<Component> parts(GLOBAL_ALLOC);
+    Vector<Edge> edges(GLOBAL_ALLOC);
+    parts.reserve(count);
+    edges.reserve(indices.size());
+    auto point = [&](uint32_t i) {
+        auto p = vertices[i].position;
+        return glm::dvec3(p[0], p[1], p[2]);
+    };
+    for (uint32_t t = 0; t < count; ++t)
+    {
+        uint32_t v[3];
+        for (uint32_t j = 0; j < 3; ++j)
+        {
+            CHECK(indices[t * 3 + j] < weld.size());
+            v[j] = weld[indices[t * 3 + j]];
+        }
+        auto a = point(v[0]), b = point(v[1]), c = point(v[2]);
+        auto normal = glm::cross(b - a, c - a);
+        auto& part = parts.emplace_back(Component{t});
+        if (normal == glm::dvec3(0))
+        {
+            part.ambiguous = true;
+            ++result->degenerateTriangles;
+            continue; // A collapsed face must not join otherwise separate shells.
+        }
+        part.volume = glm::dot(a, normal);
+        for (uint32_t j = 0; j < 3; ++j)
+        {
+            uint32_t x = v[j], y = v[(j + 1) % 3];
+            edges.push_back({std::min(x, y), std::max(x, y), t, x > y});
+        }
+    }
+    std::sort(edges.begin(), edges.end(), [](Edge a, Edge b) {
+        return a.lo != b.lo ? a.lo < b.lo : a.hi < b.hi;
+    });
+    auto root = [&](uint32_t t) {
+        while (parts[t].parent != t)
+            t = parts[t].parent = parts[parts[t].parent].parent;
+        return t;
+    };
+    for (size_t i = 0; i < edges.size();)
+    {
+        auto first = edges[i];
+        size_t end = i + 1;
+        uint32_t owner = root(first.triangle);
+        while (end < edges.size() && edges[end].lo == first.lo && edges[end].hi == first.hi)
+        {
+            uint32_t other = root(edges[end++].triangle);
+            if (owner == other) continue;
+            if (other < owner) std::swap(owner, other);
+            parts[other].parent = owner;
+            parts[owner].open |= parts[other].open;
+            parts[owner].ambiguous |= parts[other].ambiguous;
+            parts[owner].volume += parts[other].volume;
+        }
+        if (end == i + 1)
+        {
+            ++result->boundaryEdges;
+            parts[owner].open = true;
+        }
+        else if (end > i + 2 || first.reverse == edges[i + 1].reverse)
+        {
+            if (end > i + 2) ++result->nonManifoldEdges;
+            else ++result->windingConflicts;
+            parts[owner].ambiguous = true;
+        }
+        i = end;
+    }
+    for (uint32_t t = 0; t < count; ++t)
+    {
+        auto const& part = parts[root(t)];
+        auto kind = part.ambiguous || (!part.open && part.volume == 0) ? MeshShell::Ambiguous :
+                    part.open ? MeshShell::Open : part.volume < 0 ? MeshShell::Inverted : MeshShell::Closed;
+        if (part.parent == t) ++result->components[uint32_t(kind)];
+        result->words[t / 16] |= uint32_t(kind) << (2 * (t % 16));
+    }
+    return result;
+}
+
 Pair<FSerializedMesh, Vector<unsigned char>> SerializedFromMesh(FImportedMesh const& mesh, Allocator* alloc)
 {
     CHECK_MSG(mesh.IsQuantized(), "Mesh input is not quantized");
@@ -166,6 +277,8 @@ Pair<FSerializedMesh, Vector<unsigned char>> SerializedFromMesh(FImportedMesh co
     FSerializedMesh desc(alloc);
     desc.bounds = mesh.positionBounds;
     desc.vertexCount = static_cast<uint32_t>(mesh.verticesQuantized.size());
+    if (!mesh.lods.empty())
+        desc.topology = AnalyzeMeshTopology(mesh.verticesQuantized, mesh.lods.front().indices);
 
     Vector<unsigned char> payload(alloc);
     MemoryBlobSerializer serializer(payload);

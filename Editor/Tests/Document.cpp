@@ -552,6 +552,48 @@ namespace
         selection.ForVisibilityTargets(d, [&](int i) { scene.nodes[i].visible = true; });
         CHECK(selection.PrimaryNode() == b.index && !scene.nodes[0].visible && scene.nodes[1].visible);
     }
+    void CheckProbeTopology()
+    {
+        Vector<FQVertex> vertices(GLOBAL_ALLOC);
+        Vector<uint32_t> indices(GLOBAL_ALLOC);
+        // Split every triangle corner, as at UV seams. Pack several kinds in
+        // the same mesh and cross the 16-triangle word boundary.
+        auto triangle = [&](int x, int a, int b, int c) {
+            for (int i : {a, b, c})
+            {
+                indices.push_back(uint32_t(vertices.size()));
+                FQVertex v{};
+                v.position[0] = int16_t(x + (i == 1));
+                v.position[1] = int16_t(i == 2);
+                v.position[2] = int16_t(i == 3);
+                vertices.push_back(v);
+            }
+        };
+        for (int x : {0, 4, 8})
+        {
+            triangle(x, 0, 2, 1);
+            triangle(x, 0, 1, 3);
+            triangle(x, 0, 3, 2);
+            triangle(x, 1, 2, 3);
+        }
+        for (int i = 12; i < 24; i += 3) std::swap(indices[i], indices[i + 1]);
+        std::swap(indices[24], indices[25]);
+        triangle(12, 0, 1, 2);
+        triangle(16, 0, 1, 2);
+        triangle(16, 0, 3, 1);
+        triangle(16, 0, 1, 3);
+        triangle(20, 0, 1, 2);
+        triangle(24, 0, 0, 1);
+        auto info = AnalyzeMeshTopology(vertices, indices);
+        CHECK(info->Count(MeshShell::Closed) == 1 && info->Count(MeshShell::Inverted) == 1);
+        CHECK(info->Count(MeshShell::Open) == 2 && info->Count(MeshShell::Ambiguous) == 3);
+        CHECK(info->windingConflicts == 3 && info->nonManifoldEdges == 1 && info->degenerateTriangles == 1);
+        CHECK(info->Shell(0) == MeshShell::Closed && info->Shell(7) == MeshShell::Inverted);
+        CHECK(info->Shell(11) == MeshShell::Ambiguous && info->Shell(12) == MeshShell::Open);
+        CHECK(info->Shell(15) == MeshShell::Ambiguous && info->Shell(16) == MeshShell::Open);
+        CHECK(info->Shell(17) == MeshShell::Ambiguous);
+    }
+
     void CheckProbeNodes()
     {
         SceneData scene;
@@ -1174,6 +1216,8 @@ namespace
         CHECK(image->GetNumMips() == color->GetNumMips() && image->bytes.size() == 96);
         checkReflection(loaded);
         auto& g = *loaded.meshes[0].cooked;
+        CHECK(g.mesh.topology && g.mesh.topology->Count(MeshShell::Open) == 1 &&
+              g.mesh.topology->boundaryEdges == 3 && g.mesh.topology->Shell(0) == MeshShell::Open);
         CHECK(g.mesh.uv1.count == g.mesh.vertexCount && g.mesh.uv1.stride == sizeof(uint32_t));
         auto& rigid = *loaded.meshes[0].source;
         CHECK(rigid.lightmapUV.size() == 3);
@@ -1350,6 +1394,7 @@ int main(int argc, char** argv)
     if (argc != 2)
         return 2;
     CheckHierarchySelection();
+    CheckProbeTopology();
     CheckProbeNodes();
     CheckReflectionFit();
     CheckProbeSourceEdits();
