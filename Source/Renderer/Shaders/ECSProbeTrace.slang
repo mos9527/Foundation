@@ -46,6 +46,7 @@ uint StatsCount() { return max(batch.debug, uint(batch.origins != 0)) + 2 * batc
 bool BakePRT() { return batch.prt != 0; }
 
 #if defined(PROBE_STAGE_SETUP)
+#include "ProbeSegment.h"
 
 // Measure nearby emission at a receiving surface. The cosine sample also works
 // when emissive meshes are not registered for explicit light sampling.
@@ -191,15 +192,13 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         ProbeTask target = tasks[batch.taskBase + group.x * 8 + corner];
         ProbeTask center = tasks[batch.taskBase + group.x * 8 + (lane >> 3)];
         float3 origin = asfloat(uint3(center.first, center.count, center.origins));
-        float3 ray = target.position - origin;
-        float dist = length(ray);
         bool visible = target.placementScale != 0;
-        const float epsilon = 1e-6f;
-        if (visible && dist > 2 * epsilon)
+        RayDesc ray;
+        if (visible && ProbeVisibilitySegment(origin, target.position, ray))
         {
             PCG rng = PCG(uint2(target.id, center.id), lane);
             HitPayload hit;
-            visible = !ProbeTraceRay(origin, ray / dist, dist - epsilon, rng, hit, true, epsilon);
+            visible = !ProbeTraceRay(ray.Origin, ray.Direction, ray.TMax, rng, hit, true, ray.TMin);
         }
         cellMasks[lane] = visible ? 1u << corner : 0;
         GroupMemoryBarrierWithGroupSync();

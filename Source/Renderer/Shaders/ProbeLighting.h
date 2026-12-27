@@ -80,16 +80,12 @@ float3 ProbeGridPosition(GSProbeVolume v, float3 world)
 }
 
 #ifdef PROBE_EXACT
-bool VisibleCorner(float3 origin, float3 p)
+#include "ProbeSegment.h"
+
+bool VisibleCorner(float3 receiver, float3 target)
 {
-    float3 ray = p - origin;
-    float dist = length(ray);
-    if (dist < 1e-5f) return true;
     RayDesc r;
-    r.Origin = origin;
-    r.Direction = ray / dist;
-    r.TMin = 1e-6f;
-    r.TMax = dist;
+    if (!ProbeVisibilitySegment(receiver, target, r)) return true;
     RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
     q.TraceRayInline(probeTLAS, RAY_FLAG_NONE, uint(GSRayMask::Mesh), r);
     while(q.Proceed()) {}
@@ -141,6 +137,12 @@ uint ProbeCellIndex(uint3 dims, uint3 cell, uint brick, uint3 local)
     return brick == ~0u ? Linear(cell, dims) : dims.x * dims.y * dims.z + brick * 27 + Linear(local, uint3(3));
 }
 
+uint ProbeCornerID(GSProbeVolume volume, uint3 size, uint3 cell, uint brick, uint3 local, uint3 corner)
+{
+    return brick == ~0u ? Linear(cell + corner, size) :
+        Word(volume.bricks + brick * 64 + Linear(local + corner, uint3(4)));
+}
+
 uint ProbeValidityMask(GSProbeVolume volume, uint3 size, uint3 cell, uint brick, uint3 local)
 {
     if (volume.validityBits == ~0u) return 255u;
@@ -152,8 +154,7 @@ uint ProbeValidityMask(GSProbeVolume volume, uint3 size, uint3 cell, uint brick,
         [unroll] for (uint i = 0; i < 8; ++i)
         {
             uint3 corner = uint3(i, i >> 1, i >> 2) & 1;
-            uint id = brick == ~0u ? Linear(cell + corner, size) :
-                Word(volume.bricks + brick * 64 + Linear(local + corner, uint3(4)));
+            uint id = ProbeCornerID(volume, size, cell, brick, local, corner);
             mask |= ((Word(volume.validityBits + id / 32) >> (id & 31)) & 1u) << i;
         }
         return mask;
@@ -493,7 +494,7 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
         if (weight <= 0) continue;
         result.valid += weight;
 #if defined(PROBE_METRICS) || defined(PROBE_RECEIVER)
-        uint index = fine ? Word(volume.bricks + brick*64 + Linear(local+corner,uint3(4))) : Linear(cell+corner,size);
+        uint index = ProbeCornerID(volume, size, cell, brick, local, corner);
 #ifdef PROBE_RECEIVER
         // All corners enter the denominator. AddLevel merges duplicate IDs
         // across grid levels before the guide squares their combined weight.
@@ -513,10 +514,20 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
         result.lighting.x += metric * weight;
 #endif
 #else
-        float3 q = float3(cell) + (fine ? float3(subCell)/3 + float3(local+corner)/scale : float3(corner));
-        float3 pos = q * step;
-        float3 target = volume.origin + pos.x*volume.axes[0] + pos.y*volume.axes[1] + pos.z*volume.axes[2];
-        if (!VisibleCorner(target, p)) continue;
+        float3 target;
+        if (volume.samplePositions != ~0u)
+        {
+            uint id = ProbeCornerID(volume, size, cell, brick, local, corner);
+            uint address = volume.samplePositions + 3 * id;
+            target = asfloat(uint3(Word(address), Word(address + 1), Word(address + 2)));
+        }
+        else
+        {
+            // Unclassified grids have no bricks or relocation.
+            float3 pos = float3(cell + corner) * step;
+            target = volume.origin + pos.x*volume.axes[0] + pos.y*volume.axes[1] + pos.z*volume.axes[2];
+        }
+        if (!VisibleCorner(p, target)) continue;
         AddProbeLight(result, volume, tile, float3(local + corner), weight, basis);
 #endif
         result.total += weight;

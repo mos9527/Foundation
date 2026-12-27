@@ -917,7 +917,8 @@ namespace Editor
             {
                 if (ImGui::Checkbox("Exact visibility (RT)", &view.config.probeExactVisibility))
                     view.rebuild = true;
-                ImGui::SetItemTooltip("Bypass baked octant masks and trace from each valid lattice corner to the surface.");
+                ImGui::SetItemTooltip("Trace from the biased surface to each valid probe's final bake position. "
+                                      "All live mesh triangles block these rays.");
             }
         }
         else

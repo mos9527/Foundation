@@ -188,6 +188,7 @@ struct ProbeBake::State
     {
         if (!visibility.empty())
         {
+            asset.samplePositions.assign(positions.begin(), positions.end());
             asset.validity.resize((asset.probes.size() + 31) / 32, 0u);
             for (uint32_t i = 0; i < asset.probes.size(); ++i)
                 if (visibility[i].range > 0) asset.validity[i / 32] |= 1u << (i % 32);

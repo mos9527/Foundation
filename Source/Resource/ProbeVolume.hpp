@@ -70,7 +70,7 @@ struct FProbeSun
 };
 struct FProbeVolume
 {
-    static constexpr uint32_t FormatVersion = 10;
+    static constexpr uint32_t FormatVersion = 11;
     enum BakeOption : uint32_t
     {
         AdaptiveLayout = 1u << 0,
@@ -89,6 +89,8 @@ struct FProbeVolume
     // Missing same-level neighbors inside the grid. Bit (dx+1) + 3*(dy+1) + 9*(dz+1).
     AssetArray<uint32_t> brickNeighbors{GLOBAL_ALLOC};
     AssetArray<uint32_t> validity{GLOBAL_ALLOC}; // One bit per unique probe. Uniform fields omit the array.
+    // Final world-space gather locations for exact visibility, one per classified probe.
+    AssetArray<float3> samplePositions{GLOBAL_ALLOC};
     // Two little-endian words per cell, with invalid corners removed. Base cells then 27 per brick.
     AssetArray<FProbeCellVisibility> cellVisibility{GLOBAL_ALLOC};
     // Classified fields without octant tests use just one corner mask per cell, four per word.

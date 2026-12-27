@@ -24,7 +24,7 @@
 #include "Details.hpp"
 #include "ProbeVisibility.hpp"
 
-static_assert(sizeof(GSProbeVolume) == 224);
+static_assert(sizeof(GSProbeVolume) == 228 && sizeof(float3) == 12);
 
 GPUScene::Result GPUScene::Upload(FProbeVolume const& source, ProbeVolumeHandle& handle)
 {
@@ -654,7 +654,8 @@ void GPUScene::Details::CommitProbes(GPUSceneTables const& tables, UpdateResult&
                    .brickNeighbors = upload(v.brickNeighbors), .visibility = upload(PackProbeVisibility(v)),
                    .validityBits = upload(v.cellVisibility.empty() ? v.cellValidity : v.validity),
                    .partitionLUT = partitionLUT, .cellPartitions = ~0u,
-                   .skyTextures = {~0u, ~0u, ~0u}};
+                   .skyTextures = {~0u, ~0u, ~0u},
+                   .samplePositions = mDevice->GetCapabilities().raytracingInline ? upload(v.samplePositions) : ~0u};
             if (!v.cellVisibility.empty())
             {
                 uint32_t cells = uint32_t(v.cellVisibility.size());

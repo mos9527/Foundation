@@ -122,7 +122,7 @@ size_t FProbeVolume::StorageBytes() const
     return probes.size() * sizeof(FProbeSH) + (cells.size() + children.size()) * 4 +
         bricks.size() * sizeof(FProbeBrick) + (brickNeighbors.size() + validity.size()) * sizeof(uint32_t) +
         cellVisibility.size() * sizeof(FProbeCellVisibility) + cellValidity.size() * sizeof(uint32_t) +
-        transfer.size() * sizeof(FProbeTransfer) + sun.size() * sizeof(FProbeSun);
+        samplePositions.size() * sizeof(float3) + transfer.size() * sizeof(FProbeTransfer) + sun.size() * sizeof(FProbeSun);
 }
 
 bool FProbeVolume::FinalizeSampling()
@@ -202,6 +202,10 @@ bool FProbeVolume::Valid() const
         return false;
     if (brickNeighbors.size() != bricks.size() || cellValidity.size() != CellValidityWords(*this))
         return false;
+    if (samplePositions.size() != (validity.empty() ? 0 : n))
+        return false;
+    for (auto p : samplePositions)
+        if (!Finite(p)) return false;
     for (auto mask : brickNeighbors)
         if (mask >> 27 || (mask & (1u << 13)))
             return false;
@@ -295,6 +299,7 @@ bool EncodeProbeVolume(FProbeVolume const& v, Vector<unsigned char>& bytes)
     put(v.validity);
     put(v.cellVisibility);
     put(v.cellValidity);
+    put(v.samplePositions);
     put(v.transfer);
     put(v.sun);
     std::memcpy(bytes.data(), &h, sizeof(h));
@@ -347,6 +352,7 @@ bool DecodeProbeVolume(Span<const unsigned char> bytes, FProbeVolume& volume, As
         !take(v.validity, (h.flags & HasValidity) ? (h.probeCount + 31) / 32 : 0) ||
         !take(v.cellVisibility, (h.flags & HasCellVisibility) ? CellCount(h.grid) + size_t(h.brickCount) * 27 : 0) ||
         !take(v.cellValidity, CellValidityWords(v)) ||
+        !take(v.samplePositions, (h.flags & HasValidity) ? h.probeCount : 0) ||
         !take(v.transfer, (h.flags & HasTransfer) ? h.probeCount : 0) ||
         !take(v.sun, (h.flags & HasSun) ? h.probeCount : 0) || offset != bytes.size() || !v.Valid())
         return false;

@@ -927,6 +927,9 @@ namespace
         probes->probes.resize(8);
         probes->probes[3].rgb[0] = 0x3800;
         probes->validity = {0xbfu};
+        auto positions = probes->grid.Corners();
+        probes->samplePositions.assign(positions.begin(), positions.end());
+        probes->samplePositions[3].x += .1f;
         probes->cells.push_back(~0u);
         probes->cellVisibility.push_back({0x15, 0xaa, 0x15, 0xaa, 0x15, 0xaa, 0x15, 0xaa});
         probes->sourceHash = scene.ProbeSourceHash(*probes);
@@ -1063,6 +1066,7 @@ namespace
               loaded.probeRegions[0].field->probes[3].rgb[0] == 0x3800 &&
               loaded.probeRegions[0].field->validity[0] == 0xbfu && loaded.probeRegions[1].priority == 7 &&
               loaded.probeRegions[0].field->cellVisibility == probes->cellVisibility &&
+              loaded.probeRegions[0].field->samplePositions == probes->samplePositions &&
               loaded.probeRegions[1].blend == .25f && loaded.probeRegions[1].name == "Detail" &&
               loaded.probeRegions[1].node == probeNode && loaded.ProbeGridMatches(loaded.probeRegions[1]));
         CHECK(history.Modified() && history.Step(false) == checkpoint &&

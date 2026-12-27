@@ -10,6 +10,7 @@
 #include <glm/gtc/packing.hpp>
 #include "Example.hpp"
 #include <chrono>
+#include <limits>
 #include <thread>
 
 namespace ProbeExample
@@ -233,6 +234,8 @@ namespace ProbeExample
         auto check = [&](float3 light, bool exact = false, float ev = 0, uint32_t mode = 4)
         {
             ProbeVolumeHandle h;
+            if (!v.validity.empty())
+                v.samplePositions.resize(v.probes.size(), float3(0, 0, 1));
             CHECK(v.FinalizeSampling());
             CHECK(gpu.Upload(v, h) == GPUScene::Result::Ready);
             auto t = gpu.BeginScene(1, 1, 1, false, 0, 1);
@@ -289,6 +292,14 @@ namespace ProbeExample
         CHECK(v.brickNeighbors[1] == ((1u << 27) - 1u - (1u << 13))); // All 26 neighbors are missing.
         v.cellVisibility[1 + 27 + 13].fill(0);
         check(float3(0));
+        if (ctx.device->GetCapabilities().raytracingInline)
+        {
+            // All child corners share probe 8. Moving only its ray endpoint into
+            // the cube must block the entire child, even with empty baked masks.
+            check(.28209479f * float3(1, 2, 4), true);
+            v.samplePositions[8] = float3(0);
+            check(float3(0), true);
+        }
 
         // The normal bias takes the face to the upper Z bound. Only the last layer has weight.
         v = {};
@@ -301,6 +312,14 @@ namespace ProbeExample
         check(float3(0));
         v.validity[0] = 0xf0u;
         check(float3(4 * .28209479f));
+        if (ctx.device->GetCapabilities().raytracingInline)
+        {
+            // Classified grids without octants use the same final endpoints.
+            std::fill_n(v.samplePositions.begin() + 4, 4, float3(0));
+            check(float3(0), true);
+            check(float3(4 * .28209479f));
+            std::fill_n(v.samplePositions.begin() + 4, 4, float3(0, 0, 1));
+        }
         v.cellVisibility.resize(1);
         v.cellVisibility[0].fill(0);
         check(float3(0));
@@ -539,6 +558,7 @@ namespace ProbeExample
         v.grid = {lower, lower + float3(31,31,1) * spacing, {32,32,2}};
         v.probes.resize(v.grid.Size());
         v.validity.resize(v.grid.Size() / 32);
+        v.samplePositions.resize(v.probes.size());
         v.cells.resize(31 * 31, ~0u);
         Vector<ExpectedPixel> expected(GLOBAL_ALLOC);
         auto expect = [&](int x, int y, float3 dc)
@@ -711,6 +731,13 @@ namespace ProbeExample
         FProbeVolume decoded;
         CHECK(EncodeProbeVolume(v, bytes) && DecodeProbeVolume(bytes, decoded));
         CHECK(decoded.cellVisibility == v.cellVisibility);
+        CHECK(decoded.samplePositions.size() == v.probes.size() && decoded.samplePositions == v.samplePositions);
+        CHECK(!DecodeProbeVolume({bytes.data(), bytes.size() - 1}, decoded));
+        decoded.samplePositions[0].x = std::numeric_limits<float>::infinity();
+        CHECK(!decoded.Valid());
+        decoded.samplePositions.clear();
+        CHECK(!decoded.Valid());
+        decoded.samplePositions = v.samplePositions;
         CHECK(decoded.brickNeighbors == v.brickNeighbors && decoded.brickNeighbors.size() == 1);
         decoded.brickNeighbors[0] = 1u << 13;
         CHECK(!decoded.Valid());
@@ -724,6 +751,7 @@ namespace ProbeExample
         pair.grid = {{0, 0, 0}, {2, 1, 1}, {3, 2, 2}};
         pair.probes.resize(pair.grid.Size());
         pair.validity = {0xffeu};
+        pair.samplePositions.resize(pair.probes.size());
         pair.cells = {0, 1};
         pair.bakeOptions = FProbeVolume::AdaptiveLayout | FProbeVolume::SecondLevel;
         pair.children.resize(54, ~0u);
@@ -2869,6 +2897,7 @@ namespace ProbeExample
         directional.grid.upper.x = .82f;
         directional.cells = {~0u};
         directional.validity = {255u};
+        directional.samplePositions.resize(directional.probes.size());
         directional.cellVisibility.push_back({0x55, 0xaa, 0x55, 0xaa, 0x55, 0xaa, 0x55, 0xaa});
         gpu.Retire(handle);
         CHECK(gpu.Upload(directional, handle) == GPUScene::Result::Ready);
@@ -2890,6 +2919,7 @@ namespace ProbeExample
         corner.probes.resize(baseCount + 1);
         corner.transfer.resize(baseCount + 1);
         corner.validity = {(1u << (baseCount + 1)) - 1};
+        corner.samplePositions.resize(corner.probes.size());
         for (uint32_t i = 0; i < baseCount; ++i)
             corner.transfer[i].sky[0] = packHalf1x16(sqrt(4 * pi<float>()));
         corner.cells = {~0u, 0, 1, 2};
