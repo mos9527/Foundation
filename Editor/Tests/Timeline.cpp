@@ -1701,7 +1701,7 @@ namespace
                     a.PackSkin(reference.skins[a.skin], reference.nodes);
                     b.PackSkin(scene.skins[b.skin], scene.nodes);
                     CHECK(!a.packed.empty() && a.packed.size() == b.packed.size());
-                    CHECK(!std::memcmp(a.packed.data(), b.packed.data(), a.packed.size() * sizeof(FQVertex)));
+                    CHECK(!std::memcmp(a.packed.data(), b.packed.data(), a.packed.size() * sizeof(FDynamicVertex)));
                     ++comparisons;
                     if (animate)
                     {
@@ -1709,7 +1709,7 @@ namespace
                         animated.PackSkin(world.skins[animated.skin], world.nodes);
                         CHECK(animated.packed.size() == a.packed.size());
                         CHECK(
-                            !std::memcmp(a.packed.data(), animated.packed.data(), a.packed.size() * sizeof(FQVertex)));
+                            !std::memcmp(a.packed.data(), animated.packed.data(), a.packed.size() * sizeof(FDynamicVertex)));
                         ++animatorComparisons;
                     }
                 }

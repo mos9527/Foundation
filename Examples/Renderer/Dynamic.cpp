@@ -3,6 +3,8 @@
 #include "Shaders/DynamicFoliage.h"
 #include <Renderer/GPUScene.hpp>
 #include <algorithm>
+#include <argh.h>
+#include <glm/gtc/packing.hpp>
 #include <cmath>
 #include <random>
 
@@ -32,7 +34,7 @@ namespace
     {
         Vector<Array<Ring, kSpans + 1>> limbs{GLOBAL_ALLOC};
         Vector<Shoot> shoots{GLOBAL_ALLOC};
-        Vector<FQVertex> bark{GLOBAL_ALLOC};
+        Vector<FDynamicVertex> bark{GLOBAL_ALLOC};
         Vector<uint32_t> indices{GLOBAL_ALLOC};
 
         Tree()
@@ -88,7 +90,7 @@ namespace
                     {
                         float3 outward = frame * radial[side];
                         bark[(limb * (kSpans + 1) + i) * kSides + side] =
-                            FQVertex::Pack({.position = centers[i] + outward * rings[i].radius,
+                            FDynamicVertex::Pack({.position = centers[i] + outward * rings[i].radius,
                                             .normal = normalize(outward + taper * axis),
                                             .tangent = cross(outward, axis),
                                             .bitangentSign = -1.0f,
@@ -164,6 +166,17 @@ namespace
         bool writeIndices{true};
         bool dirty{};
     };
+
+    void UpdateTree(GPUScene& gpu, Tree& tree, GeometryHandle bark, FoliageUpdate const& foliage)
+    {
+        tree.Pose(foliage.time, foliage.strength);
+        gpu.BeginDynamicUpdate();
+        gpu.UpdateDynamicMeshCPU(bark, tree.bark,
+                                 foliage.writeIndices ? Span<const uint32_t>(tree.indices)
+                                                      : Span<const uint32_t>{});
+        gpu.UpdateDynamicMeshGPU(foliage.mesh, true, foliage.writeIndices);
+        gpu.EndDynamicUpdate();
+    }
 
     void BuildFoliagePass(Renderer* renderer, RendererResources const& resources, FoliageUpdate const& foliage)
     {
@@ -248,8 +261,10 @@ namespace
 
 int main(int argc, char** argv)
 {
-    SDL_Window* window = SDL_CreateWindow(FOUNDATION_APPLICATION_TITLE("Dynamic Geometry - Wind Tree"), 1280, 720,
-                                          Examples_SDLWindowFlagsVulkan);
+    bool const test = argh::parser(argc, argv)["test"];
+    SDL_Window* window = test ? nullptr
+                              : SDL_CreateWindow(FOUNDATION_APPLICATION_TITLE("Dynamic Geometry - Wind Tree"),
+                                                 1280, 720, Examples_SDLWindowFlagsVulkan);
     auto ctx = Examples_InitVulkan(window, argc, argv, RendererDesc{});
 
     GPUSceneDesc desc{};
@@ -286,6 +301,54 @@ int main(int argc, char** argv)
                                .rot = angleAxis(radians(-10.0f), float3(1, 0, 0)),
                                .zNear = 0.02f,
                                .fovY = radians(42.0f)};
+    if (test)
+    {
+        // Re-upload an unchanged pose, then deform both streams. Check the history
+        // snapshot and the current GPU-authored leaf and CPU-authored bark geometry.
+        auto* r = ctx.renderer.get();
+        cfg.renderExtent = {320, 256};
+        ResourceHandle ids, motion;
+        for (int step = 0; step < 3; ++step)
+        {
+            foliage.dirty = true;
+            foliage.writeIndices = step == 0;
+            foliage.time = step == 2 ? .1f : 0.f;
+            UpdateTree(gpu, tree, bark, foliage);
+            CommitTree(gpu, tree, ground, bark, foliage.mesh, ubo, false);
+            if (!step)
+            {
+                r->BeginSetup();
+                auto resources = CreateGPUSceneRendererResources(r, &gpu);
+                BuildGPUSceneUpdatePass(r, resources);
+                BuildFoliagePass(r, resources, foliage);
+                RendererOutputs out;
+                Example_BuildExampleRenderer(renderer, r, &ubo, resources, cfg, out);
+                ids = Examples_ReadbackColor(r, out.instanceID, cfg.renderExtent, 4);
+                motion = Examples_ReadbackColor(r, BuildGeometryMotionVectors(r, resources, out), cfg.renderExtent, 4);
+                r->EndSetup();
+            }
+            Examples_UpdateCameraUBO(ubo, r, camera, cfg);
+            Examples_NewFrame(r);
+            r->WaitForFrame();
+            auto* instance = r->DerefResource(ids).Get<RHIBuffer*>()->Map<uint32_t>();
+            auto* velocity = r->DerefResource(motion).Get<RHIBuffer*>()->Map<uint32_t>();
+            uint32_t visible[2]{}, moving[2]{};
+            for (uint32_t i = 0; i < cfg.renderExtent.x * cfg.renderExtent.y; ++i)
+            {
+                if (!instance[i] || instance[i] >= tree.shoots.size() + 2) continue;
+                int kind = instance[i] == 1 ? 0 : 1;
+                float speed = length(glm::unpackHalf2x16(velocity[i]));
+                CHECK(std::isfinite(speed) && speed < 1.f);
+                ++visible[kind];
+                moving[kind] += speed > 1e-5f;
+            }
+            for (int k = 0; k < 2; ++k)
+                CHECK_MSG(visible[k] && (moving[k] > 0) == (step == 2),
+                          "Frame {}, stream {}: {} of {} pixels moving", step, k, moving[k], visible[k]);
+        }
+        Examples_DestroyVulkan(nullptr, ctx);
+        return 0;
+    }
     ExampleInputState input{};
     ExampleFpsCounter fps;
     ExampleMotionBlur blur{.shutterMs = 25.0f};
@@ -339,13 +402,7 @@ int main(int argc, char** argv)
             }
             if (foliage.dirty)
             {
-                tree.Pose(foliage.time, foliage.strength);
-                gpu.BeginDynamicUpdate();
-                gpu.UpdateDynamicMeshCPU(bark, tree.bark,
-                                         foliage.writeIndices ? Span<const uint32_t>(tree.indices)
-                                                              : Span<const uint32_t>{});
-                gpu.UpdateDynamicMeshGPU(foliage.mesh, true, foliage.writeIndices);
-                gpu.EndDynamicUpdate();
+                UpdateTree(gpu, tree, bark, foliage);
             }
         }
 

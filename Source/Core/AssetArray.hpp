@@ -2,6 +2,7 @@
 #include <atomic>
 #include <cstring>
 #include <mutex>
+#include <functional>
 #include "MemoryMapped.hpp"
 #include "UUID.hpp"
 
@@ -12,7 +13,7 @@ namespace Foundation::Core
     class AssetArray
     {
         static_assert(std::is_trivially_copyable_v<T>);
-        using Decode = void (*)(Span<const uint8_t>, Span<T>);
+        using Decode = std::function<void(Span<const uint8_t>, Span<T>)>;
         struct Deferred
         {
             AssetBytes input;
@@ -21,7 +22,7 @@ namespace Foundation::Core
             std::once_flag once;
             Vector<T> values;
             Deferred(Allocator* alloc, AssetBytes bytes, size_t n, Decode fn) :
-                input(std::move(bytes)), count(n), decode(fn), values(alloc) {}
+                input(std::move(bytes)), count(n), decode(std::move(fn)), values(alloc) {}
             const T* Data()
             {
                 std::call_once(once,
@@ -106,7 +107,7 @@ namespace Foundation::Core
         {
             clear();
             auto* alloc = owned.get_allocator().mResource;
-            deferred = ConstructShared<Deferred>(alloc, alloc, std::move(source), n, fn);
+            deferred = ConstructShared<Deferred>(alloc, alloc, std::move(source), n, std::move(fn));
         }
         AssetBytes const& Backing() const { return mapped; }
         // Cached until writable access. Finish writes through outstanding pointers before hashing.

@@ -517,6 +517,7 @@ struct GPUScene::Details
     void Reset();
     // Dynamic updates
     [[nodiscard]] uint32_t AllocateDynamicStaging(uint32_t size, uint32_t alignment);
+    RHIAccelerationStructureGeometryInfo BLASGeometry(Geometry const& g);
     void AllocateDynamicBLAS(Geometry& g);
     [[nodiscard]] bool HasDynamicGeometry() const { return !mDynamicGeometries.empty(); }
     [[nodiscard]] bool HasDynamicTextures() const { return !mDynamicTextures.empty(); }
@@ -532,7 +533,7 @@ struct GPUScene::Details
     void BeginDynamicUpdate();
     void UpdateDynamicMeshGPU(GeometryHandle handle, bool updateVertices, bool updateIndices);
     void UpdateDynamicCurveGPU(GeometryHandle handle, bool updateVertices, bool updateIndices, bool updateLeaves);
-    void UpdateDynamicMeshCPU(GeometryHandle handle, Span<const FQVertex> vertices, Span<const uint32_t> indices);
+    void UpdateDynamicMeshCPU(GeometryHandle handle, Span<const FDynamicVertex> vertices, Span<const uint32_t> indices);
     void UpdateDynamicCurveCPU(GeometryHandle handle, Span<const FCurveDOTSVertex> vertices,
                                Span<const uint32_t> indices, Span<const FCurveLeaf> leaves);
     void UpdateDynamicTextureCPU(TextureHandle handle, FTexture const& source);

@@ -328,12 +328,12 @@ public:
 
     void BeginDynamicUpdate();
     /**
-	 * @brief Host-mapped copy. Requires isGpu = false with @ref Allocate.
+	 * @brief Host-mapped copy of FP32 positions and packed attributes. Requires isGpu = false.
 	 */
-    void UpdateDynamicMeshCPU(GeometryHandle handle, Span<const FQVertex> vertices = {},
+    void UpdateDynamicMeshCPU(GeometryHandle handle, Span<const FDynamicVertex> vertices = {},
                               Span<const uint32_t> indices = {});
     /**
-     * @brief Device local writes. Requires isGpu = true with @ref Allocate.
+     * @brief Device-local FDynamicVertex writes. Requires isGpu = true with @ref Allocate.
      * @note  This in effect only marks the geometry dirty, and is thread-safe to commit.
      */
     void UpdateDynamicMeshGPU(GeometryHandle handle, bool updateVertices, bool updateIndices);

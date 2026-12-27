@@ -63,7 +63,7 @@ void GPUScene::Details::UpdateDynamicCurveGPU(GeometryHandle handle, bool update
     g->dynamicIndicesDirty |= updateIndices;
 }
 
-void GPUScene::Details::UpdateDynamicMeshCPU(GeometryHandle handle, Span<const FQVertex> vertices,
+void GPUScene::Details::UpdateDynamicMeshCPU(GeometryHandle handle, Span<const FDynamicVertex> vertices,
                                         Span<const uint32_t> indices)
 {
     CHECK_MSG(mDynamicIsUpdate,
@@ -82,7 +82,7 @@ void GPUScene::Details::UpdateDynamicMeshCPU(GeometryHandle handle, Span<const F
     if (!vertices.empty())
     {
         uint32_t const size = static_cast<uint32_t>(vertices.size_bytes());
-        uint32_t const srcOffset = AllocateDynamicStaging(size, alignof(FQVertex));
+        uint32_t const srcOffset = AllocateDynamicStaging(size, alignof(FDynamicVertex));
         std::memcpy(mDynamicStaging.Mapped(srcOffset), vertices.data(), size);
         mDynamicUploadRegions.push_back({.srcOffset = srcOffset, .dstOffset = g->mesh.vertices.offset, .size = size});
     }

@@ -257,9 +257,9 @@ namespace
         };
         auto opaque = texture(255), mask = texture(102), hole = texture(0);
         auto mesh = Examples_MakePlaneMesh(1.5f);
-        Array<FQVertex, 4> vertices;
+        Array<FDynamicVertex, 4> vertices;
         for (size_t i = 0; i < vertices.size(); ++i)
-            vertices[i] = FQVertex::Pack(mesh.vertices[i]);
+            vertices[i] = FDynamicVertex::Pack(mesh.vertices[i]);
         GeometryHandle dynamic;
         CHECK(gpu.Allocate(4, 6, dynamic) == GPUScene::Result::Ready);
         gpu.BeginDynamicUpdate();

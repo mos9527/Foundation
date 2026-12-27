@@ -481,7 +481,7 @@ void GPUScene::PrepareGeometryHistory(Vector<HistoryCapture>& captures)
                 ? GSGeometryHistoryState::Captured : GSGeometryHistoryState::Unchanged;
         if (state == GSGeometryHistoryState::Captured || to_integer(state) != g.lastHistoryState)
         {
-            uint32_t const stride = curve ? sizeof(FCurveDOTSVertex) : sizeof(FQVertex);
+            uint32_t const stride = curve ? sizeof(FCurveDOTSVertex) : sizeof(FDynamicVertex);
             captures.push_back({vertices.offset, vertices.count, stride, g.curve.leaves.offset,
                                 g.curve.leaves.count, destination, state});
         }

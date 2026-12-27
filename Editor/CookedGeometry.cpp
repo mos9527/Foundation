@@ -105,13 +105,13 @@ namespace Editor
             return aliases == mesh.emissiveAliases.count;
         }
 
-        void DecodeVertices(Span<const uint8_t> bytes, Span<FVertex> out)
+        void DecodeVertices(Span<const uint8_t> bytes, Span<FVertex> out, FPositionFrame const& frame)
         {
             for (auto& vertex : out)
             {
                 FQVertex q;
                 std::memcpy(&q, bytes.data(), sizeof(q));
-                vertex = FQVertex::Unpack(q);
+                vertex = FQVertex::Unpack(q, frame);
                 bytes = bytes.subspan(sizeof(q));
             }
         }
@@ -160,13 +160,9 @@ namespace Editor
         if (usage.rigid)
         {
             auto mesh = Asset::CookRigidMesh(*rigidSource);
-            FSerializedBounds bounds = FSerializedBounds::Empty();
-            for (auto const& v : mesh.verticesQuantized)
-                bounds += float3(dequantizeFP16(v.position[0]), dequantizeFP16(v.position[1]),
-                                 dequantizeFP16(v.position[2]));
-            if (!bounds.IsValid())
+            if (!mesh.positionBounds.IsValid())
                 return false;
-            a(bounds);
+            a(mesh.positionBounds);
             RigidFields(a, mesh);
         }
         return true;
@@ -269,7 +265,9 @@ namespace Editor
                 return false;
             if (!(streams & skinStream))
             {
-                source.vertices.DecodeOnRead(std::move(vertices), m.vertexCount, DecodeVertices);
+                source.vertices.DecodeOnRead(std::move(vertices), m.vertexCount,
+                    [frame = PositionFrame(bounds)](Span<const uint8_t> bytes, Span<FVertex> out)
+                    { DecodeVertices(bytes, out, frame); });
                 source.indices.Borrow(std::move(indices));
             }
             geometry = std::move(g);

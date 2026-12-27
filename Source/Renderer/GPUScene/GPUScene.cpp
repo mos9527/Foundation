@@ -820,7 +820,7 @@ void GPUScene::UpdateDynamicCurveGPU(GeometryHandle handle, bool updateVertices,
 {
     mImpl->UpdateDynamicCurveGPU(handle, updateVertices, updateIndices, updateLeaves);
 }
-void GPUScene::UpdateDynamicMeshCPU(GeometryHandle handle, Span<const FQVertex> vertices,
+void GPUScene::UpdateDynamicMeshCPU(GeometryHandle handle, Span<const FDynamicVertex> vertices,
                                     Span<const uint32_t> indices)
 {
     mImpl->UpdateDynamicMeshCPU(handle, vertices, indices);

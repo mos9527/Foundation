@@ -289,6 +289,9 @@ namespace Foundation::RHI
         RHIBuffer* indexBuffer;
         uint32_t indexOffset; // Bytes
         uint32_t indexCount;
+        // Optional row-major 3x4 vertex-to-BLAS transform, aligned to 16 bytes.
+        RHIBuffer* transformBuffer{nullptr};
+        uint32_t transformByteOffset{0};
     };
     struct RHIAccelerationStructureAABB
     {

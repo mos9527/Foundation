@@ -153,7 +153,7 @@ namespace Editor
         bool detached{};
         Vector<int> boundJoints{GLOBAL_ALLOC};
         Vector<mat4> palette{GLOBAL_ALLOC};
-        Vector<FQVertex> packed{GLOBAL_ALLOC};
+        Vector<FDynamicVertex> packed{GLOBAL_ALLOC};
         SharedPtr<const CookedGeometry> cooked; // Held until the asynchronous upload completes.
         bool lightmapCooked{};
         String assetID, part, geometryRevision;

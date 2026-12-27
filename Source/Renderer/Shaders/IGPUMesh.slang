@@ -31,9 +31,26 @@ public void GSGPUMeshWrite<T>(GSMeshStream<T> stream, uint index, T value)
     Ptr<T, Access.ReadWrite, AddressSpace.Device>(stream.address)[index] = value;
 }
 
+// Dispatch on the storage pool. A lightmap override can put a dynamic instance's
+// raster geometry in the static pool.
+public FDynamicVertex GSLoadMeshVertex(ByteAddressBuffer pages, bool dynamic, uint base, uint index, FPositionFrame frame)
+{
+    if (dynamic)
+        return GSLoadPrimitive<FDynamicVertex>(pages, base + index * sizeof(FDynamicVertex));
+    return ExpandStaticVertex(frame, GSLoadPrimitive<FQVertex>(pages, base + index * sizeof(FQVertex)));
+}
+
+public float2 GSLoadMeshUV(ByteAddressBuffer pages, bool dynamic, uint base, uint index)
+{
+    if (dynamic)
+        return float2(GSLoadPrimitive<FDynamicVertex>(pages, base + index * sizeof(FDynamicVertex)).uv);
+    return float2(GSLoadPrimitive<FQVertex>(pages, base + index * sizeof(FQVertex)).uv);
+}
+
+// Writable mesh views are always dynamic.
 public struct GSGPUMeshView
 {
-    public GSMeshStream<FQVertex> vertices;
+    public GSMeshStream<FDynamicVertex> vertices;
     public GSMeshStream<uint> indices;
     public uint historyOffset;
     public uint uv1Offset;
@@ -43,7 +60,7 @@ public GSGPUMeshView GSGPUMeshOpen(ByteAddressBuffer pages, uint meshOffset)
 {
     GSMesh mesh = GSLoadPrimitive<GSMesh>(pages, meshOffset);
     GSGPUMeshView view;
-    view.vertices = OpenStream<FQVertex>(pages, mesh.vertices);
+    view.vertices = OpenStream<FDynamicVertex>(pages, mesh.vertices);
     view.indices = OpenStream<uint>(pages, mesh.indices);
     view.historyOffset = mesh.historyOffset;
     view.uv1Offset = mesh.uv1Offset;
@@ -101,8 +118,8 @@ public uint GSLoadCurveVertex(ByteAddressBuffer staticPages, ByteAddressBuffer d
     return index;
 }
 
-// History layout: state (0 invalid, 1 unchanged, 2 captured), half4 positions,
-// then FCurveLeaf records for curves. Untracked geometry has no allocation.
+// History starts with state, then either float3 mesh positions
+// or half4 curve positions and FCurveLeaf records.
 uint HistoryState(ByteAddressBuffer pages, uint offset)
 {
     if (offset == ~0u)
@@ -111,12 +128,18 @@ uint HistoryState(ByteAddressBuffer pages, uint offset)
 }
 
 public bool GSPreviousPosition(ByteAddressBuffer pages, uint historyOffset, uint vertexIndex,
-                               float3 current, out float3 previous)
+                               bool curve, float3 current, out float3 previous)
 {
     uint state = HistoryState(pages, historyOffset);
     previous = current;
     if (state == uint(GSGeometryHistoryState.Captured))
-        previous = float3(GSLoadPrimitive<half4>(pages, historyOffset + 4u + vertexIndex * 8u).xyz);
+    {
+        uint base = historyOffset + 4u;
+        if (curve)
+            previous = float3(GSLoadPrimitive<half4>(pages, base + vertexIndex * 8u).xyz);
+        else
+            previous = GSLoadPrimitive<float3>(pages, base + vertexIndex * sizeof(float3));
+    }
     return state != uint(GSGeometryHistoryState.Invalid);
 }
 

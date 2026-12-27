@@ -1,5 +1,15 @@
 Examples
 ---
+## Mesh position packing
+
+Static meshes use a 16-byte `FQVertex`. The cook fits SNORM16 positions to the mesh bounds. Store `positionBounds` with the packed bytes. Vulkan reads the normalized-to-object transform directly from the mesh header when building the BLAS.
+
+Dynamic triangle meshes always use a 20-byte `FDynamicVertex` with object-space FP32 positions. Both formats use the same 32-bit tangent frame and FP16×2 UVs. CPU producers call `FDynamicVertex::Pack` and `UpdateDynamicMeshCPU`. GPU producers call `UpdateDynamicMeshGPU` and write `PackDynamicVertex(...)` through `GSGPUMeshOpen`. Neither path requires deformation bounds. With `KeepPositionHistory`, each previous mesh position takes 12 bytes.
+
+[Dynamic.cpp](Renderer/Dynamic.cpp) updates tree branches on the CPU and leaves in a compute shader. Run `ExampleRenderer_Dynamic --test` to check visibility and motion vectors for both streams offscreen.
+
+Rebuild shaders and recook older desktop scenes for FSCN v44. The editor gives SNORM geometry a separate cache key.
+
 ## Stochastic order-independent transparency
 
 Build and run [ExampleRenderer_OIT](Renderer/OIT.cpp). The example generates its own geometry and uses the renderer's existing alpha coverage tests. Each sample sees the nearest surface that passes its test. For independent tests, a layer with opacity `a` behind `n` equally opaque surfaces contributes with probability `a * (1 - a)^n`. The order along the view ray matters. The order of the instance table should only affect the sample pattern.

@@ -432,7 +432,7 @@ namespace Editor
                 else
                     result = gpu.Allocate(uint32_t(mesh.source->vertices.size()), uint32_t(mesh.source->indices.size()),
                                           mesh.geometry, false, GPUScene::GeometryHistory::KeepPositionHistory);
-                bytes += mesh.packed.size() * sizeof(FQVertex);
+                bytes += mesh.packed.size() * sizeof(FDynamicVertex);
             }
             else
             {

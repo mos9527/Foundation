@@ -230,6 +230,7 @@ uint32_t FTextureHeader::GetBpp() const
         return 32;
     case R32G32SignedFloat:
         return 64;
+    case R16G16B16A16Snorm:
     case R16G16B16A16SignedFloat:
         return 64;
     case R32G32B32A32SignedFloat:

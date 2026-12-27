@@ -466,13 +466,20 @@ RHI::vkAccelerationTriangleDataFromRHI(RHIAccelerationStructureGeometryTriangleD
     auto vbuf = static_cast<VulkanBuffer*>(src.vertexBuffer)->GetBufferAddress() + src.vertexOffset;
     auto ibuf = static_cast<VulkanBuffer*>(src.indexBuffer)->GetBufferAddress() + src.indexOffset;
     CHECK(src.indexFormat == RHIResourceFormat::R32Uint || src.indexFormat == RHIResourceFormat::R16Uint);
+    vk::DeviceAddress transform = 0;
+    if (src.transformBuffer)
+    {
+        transform = static_cast<VulkanBuffer*>(src.transformBuffer)->GetBufferAddress() + src.transformByteOffset;
+        CHECK((transform & 15u) == 0);
+    }
     return vk::AccelerationStructureGeometryTrianglesDataKHR{
         .vertexFormat = vkFormatFromRHIFormat(src.vertexFormat),
         .vertexData = vk::DeviceOrHostAddressConstKHR{.deviceAddress = vbuf},
         .vertexStride = src.vertexStride,
-        .maxVertex = src.vertexCount,
+        .maxVertex = src.vertexCount - 1,
         .indexType = src.indexFormat == RHIResourceFormat::R32Uint ? vk::IndexType::eUint32 : vk::IndexType::eUint16,
         .indexData = vk::DeviceOrHostAddressConstKHR{.deviceAddress = ibuf},
+        .transformData = vk::DeviceOrHostAddressConstKHR{.deviceAddress = transform},
     };
 }
 

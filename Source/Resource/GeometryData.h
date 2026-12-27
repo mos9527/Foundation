@@ -9,6 +9,22 @@ using Foundation::Math::float4;
 #pragma pack(push, 4)
 #endif
 
+// Row-major 3x4 SNORM-to-object transform, also consumed directly by BLAS builds.
+// Only the diagonal and translation are used.
+FND_GPU_PUBLIC struct FPositionFrame
+{
+    FND_GPU_PUBLIC float4 x;
+    FND_GPU_PUBLIC float4 y;
+    FND_GPU_PUBLIC float4 z;
+#ifdef __cplusplus
+    float3 Center() const { return {x.w, y.w, z.w}; }
+    float3 Extent() const { return {x.x, y.y, z.z}; }
+#else
+    public float3 Center() { return float3(x.w, y.w, z.w); }
+    public float3 Extent() { return float3(x.x, y.y, z.z); }
+#endif
+};
+
 FND_GPU_PUBLIC struct FVertex
 {
     FND_GPU_PUBLIC float3 position;

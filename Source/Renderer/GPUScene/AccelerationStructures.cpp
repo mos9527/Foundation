@@ -16,6 +16,41 @@ static bool IsSunDiskLight(GSLight const& light)
     return GSLightTypeCPU(light) == kGSLightTypeDirectional && light.params.x > 0.0f;
 }
 
+// Size queries, builds and refits must agree on both vertex format and transform presence.
+RHIAccelerationStructureGeometryInfo GPUScene::Details::BLASGeometry(Geometry const& g)
+{
+    auto& pages = g.dynamic ? *mDynamicPrimitive : *mPrimitive;
+    bool const curve = g.type == kGSInstanceTypeCurve;
+    auto const vb = curve ? g.curve.vertices : g.mesh.vertices;
+    auto const ib = curve ? g.curve.indices : g.mesh.indices;
+    bool const quantized = !curve && !g.dynamic;
+    uint32_t const stride = curve ? sizeof(FCurveDOTSVertex) : quantized ? sizeof(FQVertex) : sizeof(FDynamicVertex);
+    auto const format = curve ? RHIResourceFormat::R16G16B16A16SignedFloat
+                      : quantized ? RHIResourceFormat::R16G16B16A16Snorm : RHIResourceFormat::R32G32B32SignedFloat;
+    auto vertices = pages.Resolve(vb.offset, uint64_t(vb.count) * stride);
+    auto indices = pages.Resolve(ib.offset, uint64_t(ib.count) * sizeof(uint32_t));
+    RHIAccelerationStructureGeometryInfo geometry{
+        .type = RHIAccelerationGeometryType::Triangles,
+        .triangleData = {
+            .vertexFormat = format,
+            .vertexBuffer = vertices.buffer,
+            .vertexOffset = static_cast<uint32_t>(vertices.offset),
+            .vertexCount = vb.count,
+            .vertexStride = stride,
+            .indexFormat = RHIResourceFormat::R32Uint,
+            .indexBuffer = indices.buffer,
+            .indexOffset = static_cast<uint32_t>(indices.offset),
+            .indexCount = ib.count,
+        }};
+    if (quantized)
+    {
+        auto header = pages.Resolve(g.offset);
+        geometry.triangleData.transformBuffer = header.buffer;
+        geometry.triangleData.transformByteOffset = static_cast<uint32_t>(header.offset);
+    }
+    return geometry;
+}
+
 void GPUScene::Details::SubmitBLAS(UploadBatchState& state, ImmediateSubmitDesc const& submitDesc)
 {
     size_t const count = state.blasHandles.size();
@@ -39,44 +74,8 @@ void GPUScene::Details::SubmitBLAS(UploadBatchState& state, ImmediateSubmitDesc 
         CHECK(geometry != nullptr);
         bool const curve = geometry->type == kGSInstanceTypeCurve;
         curves[i] = curve;
-        RHIAccelerationStructureGeometryInfo& info = geometries[i];
-        info.type = RHIAccelerationGeometryType::Triangles;
-        if (curve)
-        {
-            GSCurveSet const& source = geometry->curve;
-            auto vertices = mPrimitive->Resolve(source.vertices.offset, uint64_t(source.vertices.count) * sizeof(FCurveDOTSVertex));
-            auto indices = mPrimitive->Resolve(source.indices.offset, uint64_t(source.indices.count) * sizeof(uint32_t));
-            info.triangleData = {
-                .vertexFormat = RHIResourceFormat::R16G16B16A16SignedFloat,
-                .vertexBuffer = vertices.buffer,
-                .vertexOffset = static_cast<uint32_t>(vertices.offset),
-                .vertexCount = source.vertices.count,
-                .vertexStride = sizeof(FCurveDOTSVertex),
-                .indexFormat = RHIResourceFormat::R32Uint,
-                .indexBuffer = indices.buffer,
-                .indexOffset = static_cast<uint32_t>(indices.offset),
-                .indexCount = source.indices.count,
-            };
-            ranges[i] = {.primitiveCount = source.indices.count / 3};
-        }
-        else
-        {
-            GSMesh const& source = geometry->mesh;
-            auto vertices = mPrimitive->Resolve(source.vertices.offset, uint64_t(source.vertices.count) * sizeof(FQVertex));
-            auto indices = mPrimitive->Resolve(source.indices.offset, uint64_t(source.indices.count) * sizeof(uint32_t));
-            info.triangleData = {
-                .vertexFormat = RHIResourceFormat::R16G16B16A16SignedFloat,
-                .vertexBuffer = vertices.buffer,
-                .vertexOffset = static_cast<uint32_t>(vertices.offset),
-                .vertexCount = source.vertices.count,
-                .vertexStride = sizeof(FQVertex),
-                .indexFormat = RHIResourceFormat::R32Uint,
-                .indexBuffer = indices.buffer,
-                .indexOffset = static_cast<uint32_t>(indices.offset),
-                .indexCount = source.indices.count,
-            };
-            ranges[i] = {.primitiveCount = source.indices.count / 3};
-        }
+        geometries[i] = BLASGeometry(*geometry);
+        ranges[i] = {.primitiveCount = geometries[i].triangleData.indexCount / 3};
         RHIAccelerationStructureBuildFlags const flags = curve
             ? RHIAccelerationStructureBuildFlagsBits::PreferFastTrace
             : RHIAccelerationStructureBuildFlagsBits::PreferFastTrace |
@@ -244,28 +243,8 @@ void GPUScene::Details::SubmitBLASCompaction(UploadBatchState& state)
 
 void GPUScene::Details::AllocateDynamicBLAS(Geometry& g)
 {
-    bool const curve = g.type == kGSInstanceTypeCurve;
-    uint32_t const vertexOffset = curve ? g.curve.vertices.offset : g.mesh.vertices.offset;
-    uint32_t const vertexCount = curve ? g.curve.vertices.count : g.mesh.vertices.count;
-    uint32_t const indexOffset = curve ? g.curve.indices.offset : g.mesh.indices.offset;
-    uint32_t const indexCount = curve ? g.curve.indices.count : g.mesh.indices.count;
-    uint32_t const vertexStride = curve ? sizeof(FCurveDOTSVertex) : sizeof(FQVertex);
-    auto vertices = mDynamicPrimitive->Resolve(vertexOffset, uint64_t(vertexCount) * vertexStride);
-    auto indices = mDynamicPrimitive->Resolve(indexOffset, uint64_t(indexCount) * sizeof(uint32_t));
-    RHIAccelerationStructureGeometryInfo geo{
-        .type = RHIAccelerationGeometryType::Triangles,
-        .triangleData = {
-            .vertexFormat = RHIResourceFormat::R16G16B16A16SignedFloat,
-            .vertexBuffer = vertices.buffer,
-            .vertexOffset = static_cast<uint32_t>(vertices.offset),
-            .vertexCount = vertexCount,
-            .vertexStride = vertexStride,
-            .indexFormat = RHIResourceFormat::R32Uint,
-            .indexBuffer = indices.buffer,
-            .indexOffset = static_cast<uint32_t>(indices.offset),
-            .indexCount = indexCount,
-        }};
-    RHIAccelerationStructureBuildRangeInfo range{.primitiveCount = indexCount / 3};
+    auto geo = BLASGeometry(g);
+    RHIAccelerationStructureBuildRangeInfo range{.primitiveCount = geo.triangleData.indexCount / 3};
     RHIAccelerationStructureBuildFlags const flags =
         RHIAccelerationStructureBuildFlagsBits::PreferFastBuild | RHIAccelerationStructureBuildFlagsBits::AllowUpdate;
     RHIAccelerationStructureBuildDesc desc{.type = RHIAccelerationStructureType::BottomLevel,
@@ -321,28 +300,8 @@ void GPUScene::Details::BuildBLAS(RHICommandList* cmd)
             ++g.dynamicLastRebuildFrame;
         ++mLastRefitCount;
         mLastRebuildCount += rebuild ? 1u : 0u;
-        bool const curve = g.type == kGSInstanceTypeCurve;
-        uint32_t const vertexOffset = curve ? g.curve.vertices.offset : g.mesh.vertices.offset;
-        uint32_t const vertexCount = curve ? g.curve.vertices.count : g.mesh.vertices.count;
-        uint32_t const indexOffset = curve ? g.curve.indices.offset : g.mesh.indices.offset;
-        uint32_t const indexCount = curve ? g.curve.indices.count : g.mesh.indices.count;
-        uint32_t const vertexStride = curve ? sizeof(FCurveDOTSVertex) : sizeof(FQVertex);
-        auto vertices = mDynamicPrimitive->Resolve(vertexOffset, uint64_t(vertexCount) * vertexStride);
-        auto indices = mDynamicPrimitive->Resolve(indexOffset, uint64_t(indexCount) * sizeof(uint32_t));
-        RHIAccelerationStructureGeometryInfo geo{
-            .type = RHIAccelerationGeometryType::Triangles,
-            .triangleData = {
-                .vertexFormat = RHIResourceFormat::R16G16B16A16SignedFloat,
-                .vertexBuffer = vertices.buffer,
-                .vertexOffset = static_cast<uint32_t>(vertices.offset),
-                .vertexCount = vertexCount,
-                .vertexStride = vertexStride,
-                .indexFormat = RHIResourceFormat::R32Uint,
-                .indexBuffer = indices.buffer,
-                .indexOffset = static_cast<uint32_t>(indices.offset),
-                .indexCount = indexCount,
-            }};
-        RHIAccelerationStructureBuildRangeInfo range{.primitiveCount = indexCount / 3};
+        auto geo = BLASGeometry(g);
+        RHIAccelerationStructureBuildRangeInfo range{.primitiveCount = geo.triangleData.indexCount / 3};
         RHIAccelerationStructureBuildDesc desc{.type = RHIAccelerationStructureType::BottomLevel,
                                                .flags = RHIAccelerationStructureBuildFlagsBits::PreferFastBuild |
                                                    RHIAccelerationStructureBuildFlagsBits::AllowUpdate,

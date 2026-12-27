@@ -1,9 +1,7 @@
 import IGPUScene;
 import ICommon;
 import IFlags;
-#ifdef RASTER_QUEUE
 import IGPUMesh;
-#endif
 
 uniform UBO globalParams;
 
@@ -16,6 +14,7 @@ StructuredBuffer<uint2> inMeshletIndices; // (x: Meshlet ID, y: Instance ID)
 
 struct MSGroup {
     GSInstance instance;
+    FPositionFrame frame;
     uint vertexBase, indexBase, triangleBase, uv1Offset;
     uint vertexCount, triangleCount;
     float4 lightmapST;
@@ -71,6 +70,7 @@ void main(
 #endif
             mesh = GSLoadPrimitive<GSMesh>(primitive, dynamicPrimitives, dynamic && binding.scaleOffset.x == 0,
                                           binding.primitiveOffset);
+        group.frame = mesh.frame;
         group.vertexBase = mesh.vertices.offset;
         group.uv1Offset = mesh.uv1Offset;
         group.meshletID = mesh.meshletGlobalIndex + indices.x;
@@ -109,9 +109,12 @@ void main(
 #endif
         {
             ind = GSLoadPrimitive<uint>(primitive, dynamicPrimitives, dynamicPages, group.indexBase + i * sizeof(uint));
-            FQVertex fq = GSLoadPrimitive<FQVertex>(primitive, dynamicPrimitives, dynamicPages,
-                                                   group.vertexBase + ind * sizeof(FQVertex));
-            FQDecode(fq, position, normal, tangent, bitangentSign, uv);
+            FDynamicVertex v;
+            if (dynamicPages)
+                v = GSLoadMeshVertex(dynamicPrimitives, true, group.vertexBase, ind, group.frame);
+            else
+                v = GSLoadMeshVertex(primitive, false, group.vertexBase, ind, group.frame);
+            DecodeMeshVertex(v, position, normal, tangent, bitangentSign, uv);
         }
         position = group.instance.rotation.rotate(position * group.instance.scale) + group.instance.transform;
         normal = normalize(group.instance.rotation.rotate(normal / group.instance.scale));

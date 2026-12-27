@@ -42,7 +42,7 @@ bool projectAABB(GSMesh mesh, GSInstance inst, float4x4 viewProj, out float4 aab
         float3 sign = float3((corner & 1) ? 1.0f : -1.0f,
                              (corner & 2) ? 1.0f : -1.0f,
                              (corner & 4) ? 1.0f : -1.0f);
-        float3 world = pointToWorld(mesh.boundsCenter + sign * mesh.boundsExtent, inst);
+        float3 world = pointToWorld(mesh.frame.Center() + sign * mesh.frame.Extent(), inst);
         float4 clip = mul(viewProj, float4(world, 1.0f));
         if (clip.w <= 0.0f || clip.z > clip.w)
             return false;
@@ -100,8 +100,9 @@ bool loadInstanceMesh(uint iid, out GSInstance inst, out GSMesh mesh)
         GSCurveSet curve = GSLoadPrimitive<GSCurveSet>(primitive, dynamicPrimitives, dynamic, inst.resourceOffset);
         mesh = {};
         mesh.indices = curve.indices;
-        mesh.boundsCenter = curve.boundsCenter;
-        mesh.boundsExtent = curve.boundsExtent;
+        mesh.frame.x = float4(curve.boundsExtent.x, 0, 0, curve.boundsCenter.x);
+        mesh.frame.y = float4(0, curve.boundsExtent.y, 0, curve.boundsCenter.y);
+        mesh.frame.z = float4(0, 0, curve.boundsExtent.z, curve.boundsCenter.z);
     }
     else
 #else
@@ -114,12 +115,12 @@ bool loadInstanceMesh(uint iid, out GSInstance inst, out GSMesh mesh)
                                        binding.primitiveOffset);
     }
     // Dynamic streams have no conservative deformation bounds.
-    if (dynamic || !any(mesh.boundsExtent > 0))
+    if (dynamic || !any(mesh.frame.Extent() > 0))
         return true;
 
-    float3 worldCenter = pointToWorld(mesh.boundsCenter, inst);
+    float3 worldCenter = pointToWorld(mesh.frame.Center(), inst);
     float3 viewCenter = mul(globalParams.view, float4(worldCenter, 1.0f)).xyz;
-    float radius = length(mesh.boundsExtent) * max(max(abs(inst.scale.x), abs(inst.scale.y)), abs(inst.scale.z));
+    float radius = length(mesh.frame.Extent()) * max(max(abs(inst.scale.x), abs(inst.scale.y)), abs(inst.scale.z));
     if ((cullFlags & uint32_t(CullFlagsBits.Frustum)) != 0 &&
         !SphereInView(globalParams, viewCenter, radius))
         return false;
@@ -149,7 +150,7 @@ uint depthBin(float z)
 
 void queueInstance(uint iid, GSInstance inst, GSMesh mesh)
 {
-    bool bounded = !GSInstanceIsDynamic(inst) && any(mesh.boundsExtent > 0);
+    bool bounded = !GSInstanceIsDynamic(inst) && any(mesh.frame.Extent() > 0);
     if (bounded && (cullFlags & uint(CullFlagsBits.Occlusion)) &&
         isOccluded(mesh, inst, mul(globalParams.proj, globalParams.view)))
         return;
@@ -158,7 +159,7 @@ void queueInstance(uint iid, GSInstance inst, GSMesh mesh)
                                   : mesh.meshlets.count;
     uint2 range = emitTasks(iid, count, false);
     if (range.y == 0) return;
-    float depth = -mul(globalParams.view, float4(pointToWorld(mesh.boundsCenter, inst), 1)).z;
+    float depth = -mul(globalParams.view, float4(pointToWorld(mesh.frame.Center(), inst), 1)).z;
     uint slot = outTasksCounter[1].add(1);
     RasterQueueItem item = {iid, range.x, range.y, depth, uint(inst.sortID >> 32), uint(inst.sortID), 0, 0};
     queueItems[slot] = item;
@@ -167,7 +168,7 @@ void queueInstance(uint iid, GSInstance inst, GSMesh mesh)
     if (pc.adaptiveRange > 0)
     {
         float3 axis = globalParams.view[2].xyz;
-        float extent = dot(abs(inst.rotation.conjugate().rotate(axis) * inst.scale), mesh.boundsExtent);
+        float extent = dot(abs(inst.rotation.conjugate().rotate(axis) * inst.scale), mesh.frame.Extent());
         float start = globalParams.cameraProjection == uint(CameraProjection::Orthographic) ? globalParams.zNear : 0;
         if (bounded && (depth + extent < start || depth - extent > start + pc.adaptiveRange)) return;
         InterlockedAdd(depthEvents[bounded ? depthBin(depth - extent) : 0], 1);

@@ -15,10 +15,19 @@ void main(uint id : SV_DispatchThreadID)
         return;
     uint positions = pc.destination + 4u;
     const uint stride = 65535u * 64u;
+    if (pc.leafCount == 0u)
+    {
+        for (uint i = id; i < pc.vertexCount; i += stride)
+        {
+            float3 p = GSLoadPrimitive<float3>(dynamicPrimitives, pc.vertices + i * pc.vertexStride);
+            GSStorePrimitive<float3>(dynamicPrimitives, positions + i * sizeof(float3), p);
+        }
+        return;
+    }
     for (uint i = id; i < pc.vertexCount; i += stride)
     {
-        half4 p = GSLoadPrimitive<half4>(dynamicPrimitives, pc.vertices + i * pc.vertexStride);
-        GSStorePrimitive<half4>(dynamicPrimitives, positions + i * 8u, p);
+        uint2 p = GSLoadPrimitive<uint2>(dynamicPrimitives, pc.vertices + i * pc.vertexStride);
+        GSStorePrimitive<uint2>(dynamicPrimitives, positions + i * 8u, p);
     }
     uint leaves = positions + pc.vertexCount * 8u;
     for (uint i = id; i < pc.leafCount; i += stride)

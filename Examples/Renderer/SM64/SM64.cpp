@@ -229,7 +229,7 @@ namespace
     }
 
     // Preprocess vertices
-    static void PackVertices(Vector<FQVertex>& verts, const SM64MarioGeometryBuffers& geo,
+    static void PackVertices(Vector<FDynamicVertex>& verts, const SM64MarioGeometryBuffers& geo,
                              const Vector<float>& posBuf, const Vector<float>& norBuf, const Vector<float>& uvBuf,
                              const Vector<float>& colBuf, const Vector<float3>& paletteColors)
     {
@@ -258,7 +258,7 @@ namespace
                 v.uv = float2((static_cast<float>(pi) + 0.5f) / static_cast<float>(SM64_TEXTURE_WIDTH),
                               0.5f / static_cast<float>(SM64_TEXTURE_HEIGHT));
             }
-            verts[i] = FQVertex::Pack(v);
+            verts[i] = FDynamicVertex::Pack(v);
         }
         // Degenerate leftover triangles (zero-area) so they don't rasterize. The BLAS just refits.
         for (uint32_t i = used; i < kMaxVerts; ++i)
@@ -267,7 +267,7 @@ namespace
             v.position = float3(0, 0, 0);
             v.normal = float3(0, 0, 1);
             v.uv = float2(0, 0);
-            verts[i] = FQVertex::Pack(v);
+            verts[i] = FDynamicVertex::Pack(v);
         }
     }
 
@@ -531,7 +531,7 @@ int main(int argc, char** argv)
     // See @ref PreprocessMarioTexture.
     Vector<float3> paletteColors{GLOBAL_ALLOC};
     BuildPalette(paletteColors, geo);
-    Vector<FQVertex> verts(kMaxVerts, GLOBAL_ALLOC);
+    Vector<FDynamicVertex> verts(kMaxVerts, GLOBAL_ALLOC);
     Vector<uint32_t> indices(kMaxIdx, GLOBAL_ALLOC);
     for (uint32_t i = 0; i < kMaxIdx; ++i)
         indices[i] = i;
@@ -619,7 +619,7 @@ int main(int argc, char** argv)
         PackVertices(verts, geo, posBuf, norBuf, uvBuf, colBuf, paletteColors);
 
         gpu.BeginDynamicUpdate();
-        gpu.UpdateDynamicMeshCPU(mario, Span<const FQVertex>{verts.data(), verts.size()},
+        gpu.UpdateDynamicMeshCPU(mario, Span<const FDynamicVertex>{verts.data(), verts.size()},
                                      ticks == 0
                                          ? /* needs a rebuild */ Span<const uint32_t>{indices.data(), indices.size()}
                                          : /* no topo change (indices) thus we can refit */ Span<const uint32_t>{});

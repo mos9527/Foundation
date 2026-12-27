@@ -3,6 +3,7 @@ import ICommon;
 import IFlags;
 import IMath;
 import IGPUScene;
+import IGPUMesh;
 import IBindless;
 import IScreenSpace;
 import ITransmission;
@@ -32,9 +33,10 @@ float2 SceneTriangleUV(ByteAddressBuffer staticPages, ByteAddressBuffer dynamicP
         coverageOffset += CoverageVertexOffset(index) * weights[corner];
         if (readUV)
         {
-            FQVertex vertex = GSLoadPrimitive<FQVertex>(staticPages, dynamicPages, dynamic,
-                mesh.vertices.offset + index * uint(sizeof(FQVertex)));
-            uv += float2(vertex.uv) * weights[corner];
+            if (dynamic)
+                uv += GSLoadMeshUV(dynamicPages, true, mesh.vertices.offset, index) * weights[corner];
+            else
+                uv += GSLoadMeshUV(staticPages, false, mesh.vertices.offset, index) * weights[corner];
         }
     }
     return uv;

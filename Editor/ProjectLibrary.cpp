@@ -1285,8 +1285,8 @@ namespace Editor
                                         StringView name)
     {
         auto identity = ValidID(usage.revision) ? usage.revision : MeshKey(mesh);
-        auto key = usage.lightmap ? Format("{}-{}{}-lm.mesh", identity, int(usage.rigid), int(usage.skinned))
-                                  : Format("{}-{}{}.mesh", identity, int(usage.rigid), int(usage.skinned));
+        auto key = usage.lightmap ? Format("{}-{}{}-sn16-lm.mesh", identity, int(usage.rigid), int(usage.skinned))
+                                  : Format("{}-{}{}-sn16.mesh", identity, int(usage.rigid), int(usage.skinned));
         auto path = products / key.c_str();
         auto result = ActiveBakes<AssetBytes>::Run(path, [&]
         {

@@ -1,7 +1,6 @@
 #include "Scene.hpp"
 #include "ViewLUTs.hpp"
 #include <Core/Hash.hpp>
-#include <Math/Quantize.hpp>
 #include <algorithm>
 #include <cmath>
 #include <glm/gtx/matrix_decompose.hpp>
@@ -298,10 +297,7 @@ namespace Editor
         {
             auto pos = source->vertices[i].position;
             if (skin >= 0)
-            {
-                auto const& p = packed[i].position;
-                pos = {dequantizeFP16(p[0]), dequantizeFP16(p[1]), dequantizeFP16(p[2])};
-            }
+                pos = packed[i].position;
             bounds += float3(transform * float4(pos, 1));
         }
         return bounds;
@@ -792,7 +788,7 @@ namespace Editor
             palette.clear();
             packed.resize(source->vertices.size());
             for (size_t i = 0; i < packed.size(); ++i)
-                packed[i] = FQVertex::Pack(source->vertices[i]);
+                packed[i] = FDynamicVertex::Pack(source->vertices[i]);
             return true;
         }
         bool changed = palette.size() != binding.joints.size();
@@ -821,7 +817,7 @@ namespace Editor
                 v.normal = normalize(transpose(inverse(linear)) * v.normal);
                 v.tangent = normalize(linear * v.tangent);
             }
-            packed[i] = FQVertex::Pack(v);
+            packed[i] = FDynamicVertex::Pack(v);
         }
         return true;
     }

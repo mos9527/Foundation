@@ -9,25 +9,38 @@ public static const uint kMaterialShaderBlockHair = 1;
 #include "GPUSceneData.h"
 #include "RasterParams.h"
 
-// CPU storage is uint16_t; shaders read the same FP16 bits as vectors.
+// Matches FQVertex on the CPU and R16G16B16A16_SNORM in the BLAS.
 public struct FQVertex {
-    public half4 position;
+    public vector<int16_t, 4> position;
     public uint32_t tbn32;
     public half2 uv;
 };
-public FQVertex FQPack(float3 position, float3 normal, float3 tangent, float bitangentSign, float2 uv) {
-    FQVertex v;
-    v.position = half4((half3)position, (half)0.0);
+// Dynamic meshes retain the object-space position, including in the BLAS.
+public struct FDynamicVertex {
+    public float3 position;
+    public uint32_t tbn32;
+    public half2 uv;
+};
+public FDynamicVertex PackDynamicVertex(float3 position, float3 normal, float3 tangent, float bitangentSign, float2 uv)
+{
+    FDynamicVertex v;
+    v.position = position;
     v.tbn32 = packTBN(normal, tangent, bitangentSign);
     v.uv = (half2)uv;
     return v;
 }
-public void FQDecode(in FQVertex v, out float3 position, out float3 normal, out float3 tangent, out float bitangentSign, out float2 uv) {
-    position = float3(v.position.xyz);
-    unpackTBN(v.tbn32, normal, tangent, bitangentSign);
-    uv = float2(v.uv);
+public FDynamicVertex ExpandStaticVertex(FPositionFrame frame, FQVertex v)
+{
+    FDynamicVertex result;
+    result.position = (float3(v.position.xyz) / 32767.0f) * frame.Extent() + frame.Center();
+    result.tbn32 = v.tbn32;
+    result.uv = v.uv;
+    return result;
 }
-public void FQDecode(in FQVertex v, out float3 normal, out float3 tangent, out float bitangentSign, out float2 uv) {
+public void DecodeMeshVertex(FDynamicVertex v, out float3 position, out float3 normal, out float3 tangent,
+                             out float bitangentSign, out float2 uv)
+{
+    position = v.position;
     unpackTBN(v.tbn32, normal, tangent, bitangentSign);
     uv = float2(v.uv);
 }

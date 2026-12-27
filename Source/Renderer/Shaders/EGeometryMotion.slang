@@ -27,7 +27,8 @@ Varying vertMain(uint vertexID : SV_VertexID)
     GSInstance inst = GSLoad<GSInstance>(instances, globalParams.instances.offset + pc.instanceIndex);
     float3 current, previous;
     uint historyOffset, index;
-    if (GSInstanceType(inst) == 1u)
+    bool isCurve = GSInstanceType(inst) == kGSInstanceTypeCurve;
+    if (isCurve)
     {
         let curve = GSGPUCurveOpen(dynamicPrimitives, inst.resourceOffset);
         index = GSGPUMeshRead(curve.indices, vertexID);
@@ -38,10 +39,10 @@ Varying vertMain(uint vertexID : SV_VertexID)
     {
         let mesh = GSGPUMeshOpen(dynamicPrimitives, inst.resourceOffset);
         index = GSGPUMeshRead(mesh.indices, vertexID);
-        current = float3(GSGPUMeshRead(mesh.vertices, index).position.xyz);
+        current = GSGPUMeshRead(mesh.vertices, index).position;
         historyOffset = mesh.historyOffset;
     }
-    bool valid = GSPreviousPosition(dynamicPrimitives, historyOffset, index, current, previous);
+    bool valid = GSPreviousPosition(dynamicPrimitives, historyOffset, index, isCurve, current, previous);
     current = inst.rotation.rotate(current * inst.scale) + inst.transform;
     let pose = GSPreviousInstancePose(previousPoses, globalParams.previousPoses, pc.instanceIndex);
     valid = valid && pose.state != GSInstanceMotionState.NewInstance;

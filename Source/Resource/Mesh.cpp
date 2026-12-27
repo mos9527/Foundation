@@ -104,38 +104,59 @@ void FQVertex::UnpackTBN(uint32_t packed, float3& outNormal, float3& outTangent,
     outTangent = octXY.x * b1 + octXY.y * b2;
     outBitangentSign = bS == 1 ? 1.0f : -1.0f;
 }
-FQVertex FQVertex::Pack(FVertex const& vertex)
+FSerializedBounds VertexBounds(Span<const FVertex> vertices)
 {
-    FQVertex result;
-    result.position[0] = quantizeFP16(vertex.position[0]);
-    result.position[1] = quantizeFP16(vertex.position[1]);
-    result.position[2] = quantizeFP16(vertex.position[2]);
-    result.tbn32 = PackTBN(vertex.normal, vertex.tangent, vertex.bitangentSign);
-    result.uv[0] = quantizeFP16(vertex.uv[0]);
-    result.uv[1] = quantizeFP16(vertex.uv[1]);
+    auto bounds = FSerializedBounds::Empty();
+    for (auto const& vertex : vertices)
+        bounds += vertex.position;
+    return bounds;
+}
+
+FPositionFrame PositionFrame(FSerializedBounds const& bounds)
+{
+    CHECK(bounds.IsValid());
+    float3 center = bounds.min * .5f + bounds.max * .5f;
+    // Keep the BLAS transform invertible for planar meshes. Constant axes encode as zero.
+    float3 extent = max(max(bounds.max - center, center - bounds.min), float3(1e-8f));
+    return {{extent.x, 0, 0, center.x}, {0, extent.y, 0, center.y}, {0, 0, extent.z, center.z}};
+}
+
+void FQVertex::PackPosition(float3 p, FPositionFrame const& frame)
+{
+    float3 q = round(clamp((p - frame.Center()) / frame.Extent(), -1.f, 1.f) * 32767.f);
+    for (int i = 0; i < 3; ++i)
+        position[i] = static_cast<int16_t>(q[i]);
+    position[3] = 0;
+}
+
+float3 FQVertex::Position(FPositionFrame const& frame) const
+{
+    float3 q(position[0], position[1], position[2]);
+    return (q / 32767.f) * frame.Extent() + frame.Center();
+}
+
+FDynamicVertex FDynamicVertex::Pack(FVertex const& vertex)
+{
+    return {vertex.position, FQVertex::PackTBN(vertex.normal, vertex.tangent, vertex.bitangentSign),
+            {quantizeFP16(vertex.uv[0]), quantizeFP16(vertex.uv[1])}};
+}
+
+FQVertex FQVertex::Pack(FVertex const& vertex, FPositionFrame const& frame)
+{
+    auto v = FDynamicVertex::Pack(vertex);
+    FQVertex result{{}, v.tbn32, {v.uv[0], v.uv[1]}};
+    result.PackPosition(vertex.position, frame);
     return result;
 }
-FVertex FQVertex::Unpack(FQVertex const& vertex)
+
+FVertex FQVertex::Unpack(FQVertex const& vertex, FPositionFrame const& frame)
 {
     FVertex result;
-    result.position[0] = dequantizeFP16(vertex.position[0]);
-    result.position[1] = dequantizeFP16(vertex.position[1]);
-    result.position[2] = dequantizeFP16(vertex.position[2]);
+    result.position = vertex.Position(frame);
     UnpackTBN(vertex.tbn32, result.normal, result.tangent, result.bitangentSign);
     result.uv[0] = dequantizeFP16(vertex.uv[0]);
     result.uv[1] = dequantizeFP16(vertex.uv[1]);
     return result;
-}
-
-static FSerializedBounds BuildMeshBounds(FImportedMesh const& mesh)
-{
-    if (mesh.vertices.empty())
-        return {};
-
-    FSerializedBounds bounds = FSerializedBounds::Empty();
-    for (FVertex const& vertex : mesh.vertices)
-        bounds += vertex.position;
-    return bounds;
 }
 
 Pair<FSerializedMesh, Vector<unsigned char>> SerializedFromMesh(FImportedMesh const& mesh, Allocator* alloc)
@@ -143,7 +164,7 @@ Pair<FSerializedMesh, Vector<unsigned char>> SerializedFromMesh(FImportedMesh co
     CHECK_MSG(mesh.IsQuantized(), "Mesh input is not quantized");
 
     FSerializedMesh desc(alloc);
-    desc.bounds = BuildMeshBounds(mesh);
+    desc.bounds = mesh.positionBounds;
     desc.vertexCount = static_cast<uint32_t>(mesh.verticesQuantized.size());
 
     Vector<unsigned char> payload(alloc);
@@ -183,14 +204,21 @@ FImportedMesh::FImportedMesh(Allocator* alloc) :
 void FImportedMesh::Quantize()
 {
     verticesQuantized.resize(vertices.size());
+    positionBounds = VertexBounds(vertices);
+    if (vertices.empty())
+        return;
+    auto frame = PositionFrame(positionBounds);
     for (size_t i = 0; i < vertices.size(); i++)
-        verticesQuantized[i] = FQVertex::Pack(vertices[i]);
+        verticesQuantized[i] = FQVertex::Pack(vertices[i], frame);
 }
 void FImportedMesh::Dequantize()
 {
     vertices.resize(verticesQuantized.size());
+    if (vertices.empty())
+        return;
+    auto frame = PositionFrame(positionBounds);
     for (size_t i = 0; i < verticesQuantized.size(); i++)
-        vertices[i] = FQVertex::Unpack(verticesQuantized[i]);
+        vertices[i] = FQVertex::Unpack(verticesQuantized[i], frame);
 }
 // -- optimize
 size_t FImportedMesh::CalculateQuantizedBound(bool incLod, bool incDag) const

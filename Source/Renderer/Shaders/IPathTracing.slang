@@ -1,5 +1,6 @@
 import IMaterialTexture;
 import IGPUScene;
+import IGPUMesh;
 import IBindless;
 import ITables;
 import IFlags;
@@ -264,17 +265,18 @@ HitState GetHitState(ByteAddressBuffer prims, uint meshOffset, uint primitive, f
     uint i2 = GSLoadPrimitive<uint32_t>(prims, mesh.indices.offset + (primitive * 3 + 2) * sizeof(uint32_t));
 
     // Fetch and decode vertices
-    FQVertex vq0 = GSLoadPrimitive<FQVertex>(prims, mesh.vertices.offset + i0 * sizeof(FQVertex));
-    FQVertex vq1 = GSLoadPrimitive<FQVertex>(prims, mesh.vertices.offset + i1 * sizeof(FQVertex));
-    FQVertex vq2 = GSLoadPrimitive<FQVertex>(prims, mesh.vertices.offset + i2 * sizeof(FQVertex));
+    bool dynamic = GSInstanceIsDynamic(inst);
+    FDynamicVertex vq0 = GSLoadMeshVertex(prims, dynamic, mesh.vertices.offset, i0, mesh.frame);
+    FDynamicVertex vq1 = GSLoadMeshVertex(prims, dynamic, mesh.vertices.offset, i1, mesh.frame);
+    FDynamicVertex vq2 = GSLoadMeshVertex(prims, dynamic, mesh.vertices.offset, i2, mesh.frame);
     float3 p0, p1, p2;
     float3 n0, n1, n2;
     float3 t0, t1, t2;
     float bi0, bi1, bi2;
     float2 u0, u1, u2;
-    FQDecode(vq0, p0, n0, t0, bi0, u0);
-    FQDecode(vq1, p1, n1, t1, bi1, u1);
-    FQDecode(vq2, p2, n2, t2, bi2, u2);
+    DecodeMeshVertex(vq0, p0, n0, t0, bi0, u0);
+    DecodeMeshVertex(vq1, p1, n1, t1, bi1, u1);
+    DecodeMeshVertex(vq2, p2, n2, t2, bi2, u2);
 
     // Reconstruct on the BLAS triangle, adding the base vertex and translation last.
     precise float3 edge01 = p1 - p0;
@@ -322,7 +324,7 @@ HitState GetHitState(uint meshOffset, uint primitive, float2 bary, GSInstance in
     return GetHitState(meshOffset, primitive, bary, inst, rayOrigin, rayDirection, hitT, 0.0f);
 }
 
-float2 GetHitUV(ByteAddressBuffer prims, uint meshOffset, uint primitive, float2 bary)
+float2 GetHitUV(ByteAddressBuffer prims, bool dynamic, uint meshOffset, uint primitive, float2 bary)
 {
     const float3 barycentrics = float3(1.0 - bary.x - bary.y, bary.x, bary.y);
     GSMesh mesh = GSLoadPrimitive<GSMesh>(prims, meshOffset);
@@ -330,9 +332,9 @@ float2 GetHitUV(ByteAddressBuffer prims, uint meshOffset, uint primitive, float2
     uint i1 = GSLoadPrimitive<uint32_t>(prims, mesh.indices.offset + (primitive * 3 + 1) * sizeof(uint32_t));
     uint i2 = GSLoadPrimitive<uint32_t>(prims, mesh.indices.offset + (primitive * 3 + 2) * sizeof(uint32_t));
 
-    float2 u0 = float2(GSLoadPrimitive<FQVertex>(prims, mesh.vertices.offset + i0 * sizeof(FQVertex)).uv);
-    float2 u1 = float2(GSLoadPrimitive<FQVertex>(prims, mesh.vertices.offset + i1 * sizeof(FQVertex)).uv);
-    float2 u2 = float2(GSLoadPrimitive<FQVertex>(prims, mesh.vertices.offset + i2 * sizeof(FQVertex)).uv);
+    float2 u0 = GSLoadMeshUV(prims, dynamic, mesh.vertices.offset, i0);
+    float2 u1 = GSLoadMeshUV(prims, dynamic, mesh.vertices.offset, i1);
+    float2 u2 = GSLoadMeshUV(prims, dynamic, mesh.vertices.offset, i2);
     
     return u0 * barycentrics.x + u1 * barycentrics.y + u2 * barycentrics.z;
 }
@@ -340,8 +342,8 @@ float2 GetHitUV(ByteAddressBuffer prims, uint meshOffset, uint primitive, float2
 float2 GetHitUV(uint meshOffset, uint primitive, float2 bary, GSInstance inst)
 {
     if (GSInstanceIsDynamic(inst))
-        return GetHitUV(gDynamicPrimBuffer, meshOffset, primitive, bary);
-    return GetHitUV(gPrimBuffer, meshOffset, primitive, bary);
+        return GetHitUV(gDynamicPrimBuffer, true, meshOffset, primitive, bary);
+    return GetHitUV(gPrimBuffer, false, meshOffset, primitive, bary);
 }
 
 // Infinite tapered-cone intersector (Inigo Quilez, MIT) with origin re-centering
@@ -835,9 +837,9 @@ void LoadEmissiveClusterTriangle(GSEmissiveCluster cluster, uint triangleIndex,
     uint i2 = GSLoadPrimitive<uint32_t>(gPrimBuffer, vtxBase + uint(tri.v2) * sizeof(uint32_t));
     float3 n, t;
     float sign;
-    FQDecode(GSLoadPrimitive<FQVertex>(gPrimBuffer, mesh.vertices.offset + i0 * sizeof(FQVertex)), p0, n, t, sign, uv0);
-    FQDecode(GSLoadPrimitive<FQVertex>(gPrimBuffer, mesh.vertices.offset + i1 * sizeof(FQVertex)), p1, n, t, sign, uv1);
-    FQDecode(GSLoadPrimitive<FQVertex>(gPrimBuffer, mesh.vertices.offset + i2 * sizeof(FQVertex)), p2, n, t, sign, uv2);
+    DecodeMeshVertex(GSLoadMeshVertex(gPrimBuffer, false, mesh.vertices.offset, i0, mesh.frame), p0, n, t, sign, uv0);
+    DecodeMeshVertex(GSLoadMeshVertex(gPrimBuffer, false, mesh.vertices.offset, i1, mesh.frame), p1, n, t, sign, uv1);
+    DecodeMeshVertex(GSLoadMeshVertex(gPrimBuffer, false, mesh.vertices.offset, i2, mesh.frame), p2, n, t, sign, uv2);
     p0 = inst.rotation.rotate(p0 * inst.scale) + inst.transform;
     p1 = inst.rotation.rotate(p1 * inst.scale) + inst.transform;
     p2 = inst.rotation.rotate(p2 * inst.scale) + inst.transform;

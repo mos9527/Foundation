@@ -19,6 +19,38 @@ static Asset::Mesh Cube()
     return cube;
 }
 
+static void CheckPositionPacking()
+{
+    // A thin strip near eye height. All three heights would round to the same FP16 value.
+    FImportedMesh mesh(GLOBAL_ALLOC);
+    for (float3 p : {float3(-.07f, 1.44995f, .05f), float3(.02f, 1.45001f, .05f), float3(.06f, 1.45014f, .05f)})
+        mesh.vertices.push_back({p, {0, 0, 1}, {1, 0, 0}, 1, {.25f, .5f}});
+    mesh.Quantize();
+    auto frame = PositionFrame(mesh.positionBounds);
+    CHECK(frame.Extent().z > 0);
+    CHECK(mesh.verticesQuantized.front().position[0] == -32767);
+    CHECK(mesh.verticesQuantized.back().position[0] == 32767);
+    auto original = mesh.vertices;
+    mesh.vertices.clear();
+    CHECK(mesh.EnsureRaw());
+    for (size_t i = 0; i < original.size(); ++i)
+    {
+        auto const& packed = mesh.verticesQuantized[i];
+        CHECK(packed.position[2] == 0 && packed.position[3] == 0);
+        CHECK(mesh.vertices[i].position.z == .05f && mesh.vertices[i].uv == original[i].uv);
+        CHECK(length(mesh.vertices[i].position - original[i].position) < 1.1e-6f);
+        if (i)
+            CHECK(mesh.vertices[i].position.y > mesh.vertices[i - 1].position.y);
+    }
+    // Dynamic positions retain the input bits even outside the FP16 range.
+    auto moving = original[1];
+    moving.position.x = 70000.125f;
+    auto dynamic = FDynamicVertex::Pack(moving);
+    CHECK(dynamic.position == moving.position);
+    CHECK(dynamic.tbn32 == mesh.verticesQuantized[1].tbn32);
+    CHECK(dynamic.uv[0] == mesh.verticesQuantized[1].uv[0] && dynamic.uv[1] == mesh.verticesQuantized[1].uv[1]);
+}
+
 static void CheckLocalTopology()
 {
     auto cube = Cube();
@@ -198,6 +230,7 @@ int main(int argc, char** argv)
 {
     if (argc != 2)
         return 2;
+    CheckPositionPacking();
     CheckLocalTopology();
     CheckOverlapDiagnostic();
     CheckMaterialUVs();

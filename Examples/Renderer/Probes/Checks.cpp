@@ -67,9 +67,9 @@ namespace ProbeExample
         }
         auto& indices = pair.lods.emplace_back(GLOBAL_ALLOC).indices;
         indices = {0, 1, 2, 3, 5, 4};
-        Array<FQVertex, 6> packed;
+        Array<FDynamicVertex, 6> packed;
         for (size_t i = 0; i < packed.size(); ++i)
-            packed[i] = FQVertex::Pack(pair.vertices[i]);
+            packed[i] = FDynamicVertex::Pack(pair.vertices[i]);
         GeometryHandle dynamic;
         CHECK(gpu.Allocate(6, 6, dynamic) == GPUScene::Result::Ready);
         gpu.BeginDynamicUpdate();
@@ -137,10 +137,10 @@ namespace ProbeExample
         // The last triangle in a full group needs lanes to emit a second vertex. The tail
         // triangle is the only primitive in the next 64-meshlet task. All other indices degenerate.
         Array<uint32_t, 64 * 96 + 3> indices{};
-        Array<FQVertex, 6> vertices;
+        Array<FDynamicVertex, 6> vertices;
         auto vertex = [](float x, float y)
         {
-            return FQVertex::Pack({.position = {x, y, 0}, .normal = {0, 0, 1}, .tangent = {1, 0, 0}, .bitangentSign = 1});
+            return FDynamicVertex::Pack({.position = {x, y, 0}, .normal = {0, 0, 1}, .tangent = {1, 0, 0}, .bitangentSign = 1});
         };
         for (uint32_t i = 0; i < 2; ++i)
         {
@@ -151,6 +151,10 @@ namespace ProbeExample
             for (uint32_t j = 0; j < 3; ++j)
                 indices[(i ? 64 * 96 : 93) + j] = 3 * i + j;
         }
+        // Object-space values outside FP16 must survive the dynamic upload and vertex fetch.
+        constexpr float offset = 70000.f;
+        for (auto& v : vertices)
+            v.position.x += offset;
         GeometryHandle mesh;
         CHECK(gpu.Allocate(vertices.size(), indices.size(), mesh) == GPUScene::Result::Ready);
         gpu.BeginDynamicUpdate();
@@ -158,7 +162,7 @@ namespace ProbeExample
         gpu.EndDynamicUpdate();
         auto t = gpu.BeginScene(2, 2, 1, false);
         t.instances[0] = {.scale = float3(.25f), .resourceIndex = box.index};
-        t.instances[1] = {.materialIndex = 1, .resourceIndex = mesh.index};
+        t.instances[1] = {.transform = {-offset, 0, 0}, .materialIndex = 1, .resourceIndex = mesh.index};
         t.materials[0] = {.baseColorFactor = {0, 1, 0, 1}};
         t.materials[1] = {.baseColorFactor = {1, 0, 0, 1}};
         t.lights[0] = {.flags = kGSLightTypeEnvironment};
@@ -1199,10 +1203,14 @@ namespace ProbeExample
     {
         auto countLit = [&](uint32_t suns, bool enclosed, bool castShadows)
         {
-            auto t = gpu.BeginScene(enclosed ? 2 : 1, 1, suns ? suns + 2 : 1, false);
+            auto t = gpu.BeginScene(enclosed ? 2 : 1, enclosed ? 2 : 1, suns ? suns + 2 : 1, false);
             t.instances[0] = {.scale = {2, 2, 1}, .resourceIndex = box.index};
             if (enclosed)
-                t.instances[1] = {.scale = {10, 10, 10}, .resourceIndex = box.index};
+            {
+                // Shadow rays reach the enclosure from inside its outward-facing triangles.
+                t.instances[1] = {.scale = {10, 10, 10}, .materialIndex = 1, .resourceIndex = box.index};
+                t.materials[1] = {.baseColorFactor = float4(1), .cullMode = GSCullMode::None};
+            }
             t.materials[0] = {.baseColorFactor = float4(1), .metallicFactor = 0, .roughnessFactor = 1};
             t.lights[0] = {.flags = kGSLightTypeEnvironment | to_integer(GSLightFlagsBits::EnvironmentMap) |
                                     (castShadows ? to_integer(GSLightFlagsBits::UseShadow) : 0u),
@@ -1246,7 +1254,8 @@ namespace ProbeExample
 
         // Direct sky samples respect the same shadow switch as the other lights.
         CHECK(countLit(0, false, true) > 16);
-        CHECK(countLit(0, true, true) == 0);
+        int enclosedLit = countLit(0, true, true);
+        CHECK_MSG(enclosedLit == 0, "Enclosed HDRI: {} of 256 samples lit", enclosedLit);
         CHECK(countLit(0, true, false) > 16);
         // A dim sky must not make a bright sun behind the surface steal local NEE samples.
         for (uint32_t suns : {1u, 2u})

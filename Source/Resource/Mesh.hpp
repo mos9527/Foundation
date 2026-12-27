@@ -12,20 +12,37 @@ using namespace Math;
 constexpr uint32_t kMeshletMaxVertices = 64; // max vertices per meshlet
 constexpr uint32_t kMeshletMaxTriangles = 96; // max triangles per meshlet (indices=3*triangles)
 
+FSerializedBounds VertexBounds(Span<const FVertex> vertices);
+FPositionFrame PositionFrame(FSerializedBounds const& bounds);
+
 #pragma pack(push,4)
 struct FQVertex
 {
-    uint16_t position[4]; // quantized FP16 [xyz] padding [w]
+    int16_t position[4]; // SNORM16 xyz in the mesh position frame, zero w
     uint32_t tbn32; // packed tangent frame
     uint16_t uv[2]; // quantized FP16 [uv]
 
     static uint32_t PackTBN(const float3& normal, const float3& tangent, float bitangentSign);
     static void UnpackTBN(uint32_t packed, float3& outNormal, float3& outTangent, float& outBitangentSign);
 
-    static FQVertex Pack(FVertex const& vertex);
-    static FVertex Unpack(FQVertex const& vertex);
+    void PackPosition(float3 p, FPositionFrame const& frame);
+    float3 Position(FPositionFrame const& frame) const;
+    static FQVertex Pack(FVertex const& vertex, FPositionFrame const& frame);
+    static FVertex Unpack(FQVertex const& vertex, FPositionFrame const& frame);
 };
 static_assert(sizeof(FQVertex) == 16);
+
+// CPU and GPU dynamic meshes always store object-space FP32 positions.
+struct FDynamicVertex
+{
+    float3 position;
+    uint32_t tbn32;
+    uint16_t uv[2];
+
+    static FDynamicVertex Pack(FVertex const& vertex);
+};
+static_assert(sizeof(FDynamicVertex) == 20 && offsetof(FDynamicVertex, tbn32) == 12 &&
+              offsetof(FDynamicVertex, uv) == 16);
 #pragma pack(pop)
 
 
@@ -60,6 +77,7 @@ struct FSerializedMesh
 struct FImportedMesh
 {
     Vector<FVertex> vertices; // Full precision, raw vertices. Used by importers.
+    FSerializedBounds positionBounds{}; // Retain the exact quantization domain across decode/serialize.
     Vector<FQVertex> verticesQuantized; // Quantized vertex data for GPU upload.
     Vector<uint32_t> uv1; // Optional packed secondary UV channel.
     struct LOD

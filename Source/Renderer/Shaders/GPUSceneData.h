@@ -2,6 +2,7 @@
 #include "../../Core/ShaderInterop.h"
 #ifdef __cplusplus
 #include "Flags.h"
+#include "../../Resource/GeometryData.h"
 #include <Math/Math.hpp>
 #include <cstdint>
 using Foundation::Math::float3;
@@ -70,7 +71,8 @@ FND_GPU_PUBLIC struct GSLightmapBinding
 
 FND_GPU_PUBLIC struct GSMesh
 {
-    FND_GPU_PUBLIC GSOffsetCount vertices; // Absolute byte offset + count in primitive pages (FVertex / FQVertex).
+    FND_GPU_PUBLIC FPositionFrame frame; // Static BLAS transformData. Unused on dynamic meshes.
+    FND_GPU_PUBLIC GSOffsetCount vertices; // Absolute byte offset + count in primitive pages (static FQVertex or dynamic FDynamicVertex).
     FND_GPU_PUBLIC GSOffsetCount indices; // LOD0 uint32_t indices.
     FND_GPU_PUBLIC GSOffsetCount groups; // FLODGroup
     FND_GPU_PUBLIC GSOffsetCount meshlets; // FMeshlet
@@ -80,8 +82,6 @@ FND_GPU_PUBLIC struct GSMesh
     FND_GPU_PUBLIC GSOffsetCount emissiveMeshlets;
     FND_GPU_PUBLIC GSOffsetCount emissiveAliases;
     FND_GPU_PUBLIC GSOffsetCount emissivePrimitiveMap;
-    FND_GPU_PUBLIC float3 boundsCenter;
-    FND_GPU_PUBLIC float3 boundsExtent;
     FND_GPU_PUBLIC uint32_t historyOffset FND_GPU_DEFAULT(UINT32_MAX);
     FND_GPU_PUBLIC uint32_t uv1Offset FND_GPU_DEFAULT(UINT32_MAX); // Optional UNORM16x2 per vertex.
 };
@@ -172,7 +172,8 @@ FND_GPU_PUBLIC struct LightBVHRefitPush
 static_assert(sizeof(LightBVHRefitPush) == 8);
 static_assert(sizeof(GSOffsetCount) == 8);
 static_assert(sizeof(GSLightmapBinding) == 20);
-static_assert(sizeof(GSMesh) == 100);
+static_assert(sizeof(FPositionFrame) == 48 && offsetof(GSMesh, frame) == 0);
+static_assert(sizeof(GSMesh) == 124);
 static_assert(sizeof(GSInstance) == 72);
 static_assert(sizeof(GSInstancePose) == 44);
 static_assert(sizeof(GSEmissiveCluster) == 44);

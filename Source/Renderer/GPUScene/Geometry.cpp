@@ -31,7 +31,7 @@ GPUScene::Result GPUScene::Details::ReserveMesh(FSerializedMesh const& src, GSMe
         return Result::InvalidInput;
     auto const& lod0 = src.lods[0];
     const size_t size = GPUScene::CalculateMeshPrimitiveSize(src);
-    constexpr size_t kAlign = 4;
+    constexpr size_t kAlign = 16; // BLAS transform at the start of GSMesh.
     uint64_t base = mPrimitive->Allocate(size, kAlign);
     if (base == UINT32_MAX)
     {
@@ -73,8 +73,7 @@ GPUScene::Result GPUScene::Details::ReserveMesh(FSerializedMesh const& src, GSMe
     outData.emissivePrimitiveMap.offset =
         outOffset + Skip(static_cast<size_t>(src.emissivePrimitiveMap.decodedSize));
     outData.meshletTriOffset = outOffset + Skip(static_cast<size_t>(src.dagMeshletTri.decodedSize));
-    outData.boundsCenter = (src.bounds.min + src.bounds.max) * 0.5f;
-    outData.boundsExtent = (src.bounds.max - src.bounds.min) * 0.5f;
+    outData.frame = PositionFrame(src.bounds);
     CHECK_MSG(cursor == size, "Mesh layout mismatch: expected {} got {}", size, cursor);
     return Result::InProgress;
 }
@@ -331,11 +330,11 @@ GPUScene::Result GPUScene::Details::Allocate(uint32_t vertexCount, uint32_t inde
     if (vertexCount == 0 || indexCount == 0 || (indexCount % 3u) != 0u)
         return Result::InvalidInput;
 
-    uint64_t const vtxBytes64 = static_cast<uint64_t>(vertexCount) * sizeof(FQVertex);
+    uint64_t const vtxBytes64 = static_cast<uint64_t>(vertexCount) * sizeof(FDynamicVertex);
     uint64_t const idxBytes64 = static_cast<uint64_t>(indexCount) * sizeof(uint32_t);
     uint64_t const footprint64 = sizeof(GSMesh) + vtxBytes64 + idxBytes64;
     bool const tracked = history == GPUScene::GeometryHistory::KeepPositionHistory;
-    uint64_t const historyBytes = tracked ? sizeof(uint32_t) + uint64_t(vertexCount) * 8u : 0;
+    uint64_t const historyBytes = tracked ? sizeof(uint32_t) + uint64_t(vertexCount) * sizeof(float3) : 0;
     uint64_t const stride64 = AlignUp(footprint64 + historyBytes, 16ull);
     if (vtxBytes64 > UINT32_MAX || idxBytes64 > UINT32_MAX || stride64 > UINT32_MAX)
         return Result::InvalidInput;

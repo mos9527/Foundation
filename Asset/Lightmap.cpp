@@ -177,6 +177,7 @@ namespace Asset
                     return false;
                 }
                 auto normalMatrix = transpose(inverse(mat3(world)));
+                auto frame = PositionFrame(VertexBounds({mesh.vertices.data(), mesh.vertices.size()}));
                 size_t written = 0;
                 for (size_t first = 0; first < mesh.indices.size(); first += 3)
                 {
@@ -196,8 +197,10 @@ namespace Asset
                         p[i] = glm::dvec2(uv * binding.scale + binding.offset) * double(size);
                         vertex[i] = mesh.vertices[index];
                         original[i] = float3(world * float4(vertex[i].position, 1));
-                        // Match the FP16 positions used to build the acceleration structure.
-                        auto pos = FQVertex::Unpack(FQVertex::Pack(vertex[i])).position;
+                        // Match the SNORM positions used to build the acceleration structure.
+                        FQVertex q{};
+                        q.PackPosition(vertex[i].position, frame);
+                        auto pos = q.Position(frame);
                         vertex[i].position = float3(world * float4(pos, 1));
                     }
                     double area = Edge(p[0], p[1]).Eval(p[2]);

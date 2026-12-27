@@ -46,10 +46,10 @@ void main(uint face : SV_DispatchThreadID)
 
     let mesh = GSGPUMeshOpen(dynamicPrimitives, pc.meshOffset);
     uint v = face * kVerticesPerFace;
-    GSGPUMeshWrite(mesh.vertices, v,     FQPack(root,                 normal, tangent, -1.0, float2(0.5, 0.0)));
-    GSGPUMeshWrite(mesh.vertices, v + 1, FQPack(shoulder + right,     normal, tangent, -1.0, float2(0.0, 0.43)));
-    GSGPUMeshWrite(mesh.vertices, v + 2, FQPack(shoulder + left,      normal, tangent, -1.0, float2(1.0, 0.43)));
-    GSGPUMeshWrite(mesh.vertices, v + 3, FQPack(root + axis * length, normal, tangent, -1.0, float2(0.5, 1.0)));
+    GSGPUMeshWrite(mesh.vertices, v,     PackDynamicVertex(root,                 normal, tangent, -1.0, float2(0.5, 0.0)));
+    GSGPUMeshWrite(mesh.vertices, v + 1, PackDynamicVertex(shoulder + right,     normal, tangent, -1.0, float2(0.0, 0.43)));
+    GSGPUMeshWrite(mesh.vertices, v + 2, PackDynamicVertex(shoulder + left,      normal, tangent, -1.0, float2(1.0, 0.43)));
+    GSGPUMeshWrite(mesh.vertices, v + 3, PackDynamicVertex(root + axis * length, normal, tangent, -1.0, float2(0.5, 1.0)));
     if (pc.writeIndices != 0)
     {
         uint first = face * kIndicesPerFace;
