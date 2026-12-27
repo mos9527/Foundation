@@ -134,7 +134,9 @@ GPUScene::Details::Details(GPUScene& owner, RHIDevice* device, JobSystem* jobs, 
                      .shared = true,
                      .userData = kBufferAllocationTag},
         .usage = RHIBufferUsageBits::TransferDestination | RHIBufferUsageBits::StorageBuffer |
-            RHIBufferUsageBits::DeviceAddress | RHIBufferUsageBits::AccelerationStructureBuildReadOnly};
+            RHIBufferUsageBits::DeviceAddress | RHIBufferUsageBits::AccelerationStructureBuildReadOnly,
+        // BLAS transforms need both the page base and the GSMesh offset aligned to 16 bytes.
+        .alignment = 16};
     mPrimitive = ConstructUnique<PrimitivePageBuffer>(allocator, device, allocator, desc.primitivePageSize,
                                                     geometryDesc, "Static Geometry");
     geometryDesc.resource.hostAccess = RHIResourceHostAccess::Invisible;
