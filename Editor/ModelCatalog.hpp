@@ -32,7 +32,7 @@ namespace Editor
         String revision;
         size_t defaultScene{};
         Vector<String> nodeKeys{GLOBAL_ALLOC};
-        bool hasNodeKeys{};
+        bool hasNodeKeys{}, hasWeightChannels{};
         Vector<ModelPart> parts{GLOBAL_ALLOC};
         ModelPart const* Find(String const& id) const;
         ModelPart const* At(PartType type, size_t index) const;

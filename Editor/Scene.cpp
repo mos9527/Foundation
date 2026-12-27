@@ -296,7 +296,7 @@ namespace Editor
         for (size_t i = 0; i < source->vertices.size(); ++i)
         {
             auto pos = source->vertices[i].position;
-            if (skin >= 0)
+            if (Deformable() && i < packed.size())
                 pos = packed[i].position;
             bounds += float3(transform * float4(pos, 1));
         }
@@ -356,22 +356,23 @@ namespace Editor
                 bounds += volume.Bounds(mat4(1));
         return (bounds.min + bounds.max) * .5f;
     }
-    static float4 Sample(Channel const& c, float time)
+    static float4 Sample(Channel const& c, float time, size_t block = 0, size_t stride = 1)
     {
         auto const& keys = *c.keys;
         auto b = std::upper_bound(keys.times.begin(), keys.times.end(), time);
         size_t a = b == keys.times.begin() ? 0 : size_t(b - keys.times.begin() - 1);
         bool cubic = c.interpolation == Interpolation::Cubic;
-        float4 left = keys.values[cubic ? 3 * a + 1 : a];
+        auto value = [&](size_t i) { return keys.values[i * stride + block]; };
+        float4 left = value(cubic ? 3 * a + 1 : a);
         if (time <= keys.times.front() || a + 1 == keys.times.size() || c.interpolation == Interpolation::Step)
             return left;
         float dt = keys.times[a + 1] - keys.times[a], u = (time - keys.times[a]) / dt;
-        float4 right = keys.values[cubic ? 3 * (a + 1) + 1 : a + 1];
+        float4 right = value(cubic ? 3 * (a + 1) + 1 : a + 1);
         if (cubic)
         {
             float u2 = u * u, u3 = u2 * u;
-            return left * (2 * u3 - 3 * u2 + 1) + keys.values[3 * a + 2] * (dt * (u3 - 2 * u2 + u)) +
-                right * (-2 * u3 + 3 * u2) + keys.values[3 * (a + 1)] * (dt * (u3 - u2));
+            return left * (2 * u3 - 3 * u2 + 1) + value(3 * a + 2) * (dt * (u3 - 2 * u2 + u)) +
+                right * (-2 * u3 + 3 * u2) + value(3 * (a + 1)) * (dt * (u3 - u2));
         }
         if (c.path == ChannelPath::Rotation)
         {
@@ -410,11 +411,16 @@ namespace Editor
         for (auto& light : lights)
             light.sampledPower = -1.f;
         for (int i : order)
+        {
             nodes[i].pose = nodes[i].rest;
+            for (auto& key : nodes[i].shapeKeys)
+                key.pose = key.weight;
+        }
         for (auto& pose : animatorPose)
         {
             pose.local = nodes[pose.node].rest;
             pose.weights = float3(0);
+            pose.shapeInfluence = 0;
         }
         auto apply = [&](const ClipSample& sample, bool blend)
         {
@@ -434,6 +440,32 @@ namespace Editor
                     influence *= sample.mask[&c - clip.channels.data()];
                 if (influence <= 0)
                     continue;
+                if (c.path == ChannelPath::Weights)
+                {
+                    if (blend)
+                    {
+                        auto& total = animatorPose[slot].shapeInfluence;
+                        total += influence;
+                        influence /= total;
+                    }
+                    auto& keys = node.shapeKeys;
+                    size_t blocks = (keys.size() + 3) / 4;
+                    for (size_t b = 0; b < blocks; ++b)
+                    {
+                        auto v = Sample(c, sample.time, b, blocks);
+                        bool first = sample.mode == ClipSample::Mode::FromFirst;
+                        auto ref = first ? Sample(c, clip.start, b, blocks) : float4(0);
+                        for (size_t j = 0; j < 4 && b * 4 + j < keys.size(); ++j)
+                        {
+                            auto& key = keys[b * 4 + j];
+                            if (first || sample.mode == ClipSample::Mode::Additive)
+                                key.pose += (v[j] - (first ? ref[j] : key.weight)) * influence;
+                            else
+                                key.pose = mix(key.pose, v[j], influence);
+                        }
+                    }
+                    continue;
+                }
                 if (blend)
                 {
                     auto& total = animatorPose[slot].weights[int(c.path)];
@@ -494,6 +526,9 @@ namespace Editor
             for (auto& pose : animatorPose)
             {
                 auto& rest = nodes[pose.node].rest;
+                if (pose.shapeInfluence > 0 && pose.shapeInfluence < 1)
+                    for (auto& key : nodes[pose.node].shapeKeys)
+                        key.pose = mix(key.weight, key.pose, pose.shapeInfluence);
                 auto w = pose.weights;
                 if (w.x > 0 && w.x < 1)
                     pose.local.position = mix(rest.position, pose.local.position, w.x);
@@ -779,43 +814,92 @@ namespace Editor
                 end = std::max(end, tr.Duration());
         return end;
     }
-    bool Mesh::PackSkin(Skin const& binding, Vector<Node> const& nodes)
+    static void Morph(Asset::Mesh const& mesh, Vector<float> const& weights, Vector<FVertex>& out)
     {
-        if (detached)
+        out.clear();
+        bool rebuild = false;
+        for (size_t t = 0; t < weights.size(); ++t)
         {
-            if (palette.empty() && packed.size() == source->vertices.size())
-                return false;
-            palette.clear();
-            packed.resize(source->vertices.size());
-            for (size_t i = 0; i < packed.size(); ++i)
-                packed[i] = FDynamicVertex::Pack(source->vertices[i]);
-            return true;
+            float w = weights[t];
+            if (w == 0)
+                continue;
+            if (out.empty())
+                out.assign(mesh.vertices.begin(), mesh.vertices.end());
+            auto const& target = mesh.targets[t];
+            rebuild |= !target.positions.empty() && target.normals.empty();
+            auto add = [&](auto const& deltas, auto field)
+            {
+                for (size_t i = 0; i < deltas.size(); ++i)
+                    out[i].*field += w * deltas[i];
+            };
+            add(target.positions, &FVertex::position);
+            add(target.normals, &FVertex::normal);
+            add(target.tangents, &FVertex::tangent);
         }
-        bool changed = palette.size() != binding.joints.size();
-        palette.resize(binding.joints.size());
-        mat4 invMesh = inverse(nodes[node].world);
-        for (size_t i = 0; i < palette.size(); ++i)
+        if (rebuild)
+            RecomputeNormals(out, mesh.indices);
+        for (size_t i = 0; i < out.size(); ++i)
         {
-            int joint = boundJoints.empty() ? binding.joints[i] : boundJoints[i];
-            mat4 matrix = invMesh * nodes[joint].world * binding.inverseBind[i];
-            changed = changed || matrix != palette[i];
-            palette[i] = matrix;
+            auto& v = out[i];
+            v.normal = dot(v.normal, v.normal) > 1e-12f ? normalize(v.normal) : mesh.vertices[i].normal;
+            v.tangent -= v.normal * dot(v.normal, v.tangent);
+            if (dot(v.tangent, v.tangent) < 1e-12f)
+                v.tangent = cross(v.normal, std::abs(v.normal.y) < .9f ? float3(0, 1, 0) : float3(1, 0, 0));
+            v.tangent = normalize(v.tangent);
+        }
+    }
+
+    bool Mesh::PackDeformed(Vector<Skin> const& skins, Vector<Node> const& nodes)
+    {
+        auto* binding = skin >= 0 ? &skins[skin] : nullptr;
+        // Cache the pre-skin surface independently of the skeleton's motion.
+        bool changed = cachedWeights.size() != source->targets.size();
+        cachedWeights.resize(source->targets.size());
+        for (size_t t = 0; t < cachedWeights.size(); ++t)
+        {
+            float weight = nodes[node].shapeKeys[t].Value();
+            changed |= cachedWeights[t] != weight;
+            cachedWeights[t] = weight;
+        }
+        if (changed)
+            Morph(*source, cachedWeights, morphed);
+        changed |= packed.size() != source->vertices.size();
+        if (detached || !binding)
+        {
+            changed |= !palette.empty();
+            palette.clear();
+        }
+        else
+        {
+            changed |= palette.size() != binding->joints.size();
+            palette.resize(binding->joints.size());
+            mat4 invMesh = inverse(nodes[node].world);
+            for (size_t i = 0; i < palette.size(); ++i)
+            {
+                int joint = boundJoints.empty() ? binding->joints[i] : boundJoints[i];
+                mat4 matrix = invMesh * nodes[joint].world * binding->inverseBind[i];
+                changed = changed || matrix != palette[i];
+                palette[i] = matrix;
+            }
         }
         if (!changed)
             return false;
         packed.resize(source->vertices.size());
-        for (size_t i = 0; i < source->vertices.size(); ++i)
+        for (size_t i = 0; i < packed.size(); ++i)
         {
-            auto v = source->vertices[i];
-            auto j = source->joints[i];
-            auto w = source->weights[i];
-            mat4 d = palette[j.x] * w.x + palette[j.y] * w.y + palette[j.z] * w.z + palette[j.w] * w.w;
-            v.position = float3(d * float4(v.position, 1));
-            mat3 linear(d);
-            if (std::abs(determinant(linear)) > 1e-8f)
+            auto v = morphed.empty() ? source->vertices[i] : morphed[i];
+            if (!palette.empty())
             {
-                v.normal = normalize(transpose(inverse(linear)) * v.normal);
-                v.tangent = normalize(linear * v.tangent);
+                auto j = source->joints[i];
+                auto w = source->weights[i];
+                mat4 d = palette[j.x] * w.x + palette[j.y] * w.y + palette[j.z] * w.z + palette[j.w] * w.w;
+                v.position = float3(d * float4(v.position, 1));
+                mat3 linear(d);
+                if (std::abs(determinant(linear)) > 1e-8f)
+                {
+                    v.normal = normalize(transpose(inverse(linear)) * v.normal);
+                    v.tangent = normalize(linear * v.tangent);
+                }
             }
             packed[i] = FDynamicVertex::Pack(v);
         }
@@ -985,7 +1069,7 @@ namespace Editor
             if (!nodes[instance.node].visible)
                 continue;
             auto const& mesh = meshes[instance.mesh];
-            bool fixed = instance.contributeGI && mesh.skin < 0 && !mesh.source->curve;
+            bool fixed = instance.contributeGI && !mesh.Deformable() && !mesh.source->curve;
             for (int i = instance.node; i >= 0 && fixed; i = nodes[i].parent)
                 fixed = !animated[i];
             mask.push_back(fixed);
@@ -1200,7 +1284,7 @@ namespace Editor
             if (!instance.contributeGI || !nodes[instance.node].visible)
                 continue;
             auto& m = meshes[instance.mesh];
-            if (m.skin >= 0 || !m.source || m.source->curve)
+            if (m.Deformable() || !m.source || m.source->curve)
                 continue;
             pose(instance.node);
             add(index(meshIDs, instance.mesh));
@@ -1250,7 +1334,7 @@ namespace Editor
             if (uint32_t(instance.mesh) >= meshes.size())
                 return false;
             auto const& m = meshes[instance.mesh];
-            if (m.skin >= 0 || !m.source || m.source->curve || m.source->vertices.empty() || m.source->indices.empty())
+            if (m.Deformable() || !m.source || m.source->curve || m.source->vertices.empty() || m.source->indices.empty())
                 return false;
             if (!map.meshLocal && m.source->lightmapUV.size() != m.source->vertices.size())
                 return false;
@@ -1373,9 +1457,9 @@ namespace Editor
         gpu->BeginDynamicUpdate();
         for (auto& m : meshes)
         {
-            if (m.source->curve || m.skin < 0)
+            if (!m.Deformable())
                 continue;
-            if (!m.PackSkin(skins[m.skin], nodes) && !m.initialUpload)
+            if (!m.PackDeformed(skins, nodes) && !m.initialUpload)
                 continue;
             gpu->UpdateDynamicMeshCPU(m.geometry, m.packed,
                                       m.initialUpload ? Span<const uint32_t>(m.source->indices) : Span<const uint32_t>{});
@@ -1427,7 +1511,7 @@ namespace Editor
                                           .scale = tr.scale,
                                           .materialIndex = uint32_t(instance.material),
                                           .resourceIndex = mesh.geometry.index};
-            if (instance.contributeGI && mesh.skin < 0 && !mesh.source->curve)
+            if (instance.contributeGI && !mesh.Deformable() && !mesh.source->curve)
                 t.instances[idx].type |= to_integer(GSInstanceFlagsBits::LightmapReceiver);
             t.instanceMotionIDs[idx++] = instance.motionID;
         }

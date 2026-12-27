@@ -14,7 +14,8 @@ namespace Editor
             rigidStream = 1,
             skinStream = 2,
             curveStream = 4,
-            uv1Stream = 8
+            uv1Stream = 8,
+            morphStream = 16
         };
 
         template <class A, class M>
@@ -133,6 +134,12 @@ namespace Editor
         uint32_t streams = usage.rigid ? rigidStream : 0;
         if (usage.skinned)
             streams |= skinStream;
+        if (!source.targets.empty())
+        {
+            if (streams != skinStream)
+                return false;
+            streams |= morphStream;
+        }
         if (usage.lightmap && !usage.rigid)
             return false;
         if (!streams || source.indices.empty() || source.indices.size() % 3 ||
@@ -157,6 +164,8 @@ namespace Editor
         a(streams);
         if (streams & skinStream)
             SkinFields(a, source);
+        if (streams & morphStream)
+            DocumentIO::MorphFields(a, source);
         if (usage.rigid)
         {
             auto mesh = Asset::CookRigidMesh(*rigidSource);
@@ -208,14 +217,18 @@ namespace Editor
             geometry = std::move(g);
             return true;
         }
-        if (!streams || (streams & ~(rigidStream | skinStream | uv1Stream)) ||
+        if (!streams || (streams & ~(rigidStream | skinStream | uv1Stream | morphStream)) ||
+            ((streams & morphStream) && streams != (skinStream | morphStream)) ||
             ((streams & uv1Stream) && !(streams & rigidStream)))
             return false;
         if (streams & skinStream)
         {
             SkinFields(r, source);
+            if (streams & morphStream)
+                DocumentIO::MorphFields(r, source);
+            bool hasSkin = !(streams & morphStream) || !source.joints.empty() || !source.weights.empty();
             if (!r.ok || source.indices.empty() || source.indices.size() % 3 ||
-                source.joints.size() != source.vertices.size() || source.weights.size() != source.vertices.size() ||
+                (hasSkin && (source.joints.size() != source.vertices.size() || source.weights.size() != source.vertices.size())) ||
                 std::ranges::any_of(std::as_const(source.indices), [&](uint32_t i) { return i >= source.vertices.size(); }))
                 return false;
         }

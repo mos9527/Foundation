@@ -99,6 +99,29 @@ file(SHA256 "${project}/Test.fndoc" after)
 if(NOT saved STREQUAL after)
     message(FATAL_ERROR "Read-only or failed job changed the authored scene")
 endif()
+# One sparse POSITION delta lifts the second vertex by two units. A shared mesh
+# has two different starting expressions and a clip with only a weights channel.
+file(WRITE "${project}/Art/Lift.gltf" [=[
+{"asset":{"version":"2.0"},"buffers":[{"byteLength":68,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAQAAAAAAAAAAAAAAAAAAQAAAAAAAAIA/AAAAAAAAgD8="}],
+"bufferViews":[{"buffer":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":1},
+{"buffer":0,"byteOffset":40,"byteLength":12},{"buffer":0,"byteOffset":52,"byteLength":8},{"buffer":0,"byteOffset":60,"byteLength":8}],
+"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},
+{"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[0,0,2],
+"sparse":{"count":1,"indices":{"bufferView":1,"componentType":5121},"values":{"bufferView":2}}},
+{"bufferView":3,"componentType":5126,"count":2,"type":"SCALAR","min":[0],"max":[1]},
+{"bufferView":4,"componentType":5126,"count":2,"type":"SCALAR"}],
+"meshes":[{"weights":[0.25],"extras":{"targetNames":["Lift"]},"primitives":[{"attributes":{"POSITION":0},"targets":[{"POSITION":1}]}]}],
+"nodes":[{"name":"First","mesh":0},{"name":"Second","mesh":0,"weights":[0.75]}],"scenes":[{"nodes":[0,1]}],"scene":0,
+"animations":[{"name":"Raise","channels":[{"sampler":0,"target":{"node":0,"path":"weights"}}],"samplers":[{"input":2,"output":3}]}]}
+]=])
+job(0 [=[{"place":[{"asset":"Lift.gltf"}],"play":[{"ticks":0,"watch":["First","Second"]}]}]=])
+string(JSON first GET "${report}" play 0 nodes 0 shapeKeys Lift)
+string(JSON second GET "${report}" play 0 nodes 1 shapeKeys Lift)
+string(JSON height GET "${report}" bounds upper 2)
+file(READ "${project}/Art/Lift.gltf.meta" catalog)
+if(NOT first EQUAL 0.25 OR NOT second EQUAL 0.75 OR NOT height EQUAL 1.5 OR NOT catalog MATCHES "Raise")
+    message(FATAL_ERROR "Incorrect sparse morph import or instance weights: ${report}")
+endif()
 file(WRITE "${project}/Art/Impact.wav" "bad WAV")
 run(1 Test.fndoc)
 file(COPY_FILE "${CMAKE_CURRENT_LIST_DIR}/../Manual/Examples/Marble/Assets/Audio/Impact.wav" "${project}/Art/Impact.wav")

@@ -458,7 +458,7 @@ namespace Editor
             ImGui::TextWrapped("%s", lightmapStatus.c_str());
         if (!lightmap)
             ImGui::TextWrapped("Lightmap keeps specular highlights and excluded lights live. "
-                               "Turn off Contribute to baked GI on skinned meshes and curves. "
+                               "Turn off Contribute to baked GI on deformable meshes and curves. "
                                "Still renders keep their original lighting.");
         ImGui::End();
     }
@@ -518,11 +518,11 @@ namespace Editor
                 if (!inst.contributeGI || !scene.nodes[inst.node].visible)
                     continue;
                 auto& mesh = scene.meshes[inst.mesh];
-                if (!mesh.source || mesh.source->curve || mesh.skin >= 0 || mesh.source->vertices.empty() ||
+                if (!mesh.source || mesh.source->curve || mesh.Deformable() || mesh.source->vertices.empty() ||
                     mesh.source->indices.empty())
                 {
                     error =
-                        Format("Disable Contribute to baked GI on skinned, curve or unavailable geometry. Check '{}'.",
+                        Format("Disable Contribute to baked GI on deformable, curve or unavailable geometry. Check '{}'.",
                                scene.nodes[inst.node].name);
                     return false;
                 }
@@ -689,7 +689,7 @@ namespace Editor
                 if (!inst.contributeGI)
                     continue;
                 auto const& mesh = scene.meshes[inst.mesh];
-                if (mesh.skin >= 0 || !mesh.source || mesh.source->curve)
+                if (mesh.Deformable() || !mesh.source || mesh.source->curve)
                     continue;
                 if (receiver >= data.map.bindings.size())
                     return nullptr;
@@ -818,7 +818,7 @@ namespace Editor
             if (!inst.contributeGI || !data.nodes[inst.node].visible)
                 continue;
             auto const& m = data.meshes[inst.mesh];
-            if (m.skin >= 0 || !m.source || m.source->curve || m.source->vertices.empty() || m.source->indices.empty())
+            if (m.Deformable() || !m.source || m.source->curve || m.source->vertices.empty() || m.source->indices.empty())
                 continue;
             if (!m.lightmapCooked)
                 allCookedOnMeshes = false;
@@ -880,7 +880,7 @@ namespace Editor
             if (!inst.contributeGI || !data.nodes[inst.node].visible)
                 continue;
             auto const& m = data.meshes[inst.mesh];
-            if (m.skin >= 0 || !m.source || m.source->curve || m.source->vertices.empty() || m.source->indices.empty())
+            if (m.Deformable() || !m.source || m.source->curve || m.source->vertices.empty() || m.source->indices.empty())
                 continue;
             auto [slot, inserted] = meshSlots.try_emplace(m.source.get(), uint32_t(result->meshes.size()));
             if (inserted)

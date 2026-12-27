@@ -95,8 +95,8 @@ namespace Editor
             bool solo = scene.AuditionOnOpen();
             scene.Evaluate(solo ? scene.clips.front().start : 0.f, solo ? 0 : -1);
             for (auto& mesh : scene.meshes)
-                if (mesh.skin >= 0)
-                    mesh.PackSkin(scene.skins[mesh.skin], scene.nodes);
+                if (mesh.Deformable())
+                    mesh.PackDeformed(scene.skins, scene.nodes);
         }
 
         void Place(SceneData& scene, ProjectLibrary& library, DocumentHistory& history, Json const& item)
@@ -202,7 +202,10 @@ namespace Editor
 
         Json NodeState(Node const& node)
         {
-            return {{"id", node.documentID}, {"name", node.name.c_str()}, {"position", XYZ(node.world[3])}};
+            Json state = {{"id", node.documentID}, {"name", node.name.c_str()}, {"position", XYZ(node.world[3])}};
+            for (auto const& key : node.shapeKeys)
+                state["shapeKeys"][key.name.c_str()] = key.Value();
+            return state;
         }
 
         void Play(DocumentImage const& image, ProjectLibrary& library, Json const& job, SceneData& world, Json& result)

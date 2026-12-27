@@ -2,7 +2,19 @@
 
 [Editor manual](Guide.md) · [Nodes and components](Nodes.md) · [Lua reference](Lua.md)
 
-Use a glTF or GLB with a skinned mesh, a skeleton and at least one animation that keys its joints. To try blending, use two takes bound to the same rig. To try inverse kinematics (IK), use a limb with three consecutive joints such as upper arm, forearm and hand.
+For skeletal animation, use a glTF or GLB with a skinned mesh, a skeleton and at least one animation that keys its joints. To try blending, use two takes bound to the same rig. To try inverse kinematics (IK), use a limb with three consecutive joints such as upper arm, forearm and hand.
+
+## Edit shape keys
+
+Open [Orbit](Examples/Orbit/README.md), select **Face** and expand **Properties → Object → Shape Keys**. Drag **Smile** or Ctrl-click its slider to enter a number. The slider covers 0 to 1 and numeric entry allows values outside that range. Type part of a name in the filter. **Reset** restores the imported default for one key and **Reset all** restores every key, including hidden rows. Edits support Undo and Redo.
+
+**Weight** is the saved starting value. **Live** shows the evaluated result. A clip can animate the entire set of weights, so mute its strip or exit clip preview to see the starting expression. During Play the slider overrides one key until **Release**, a [Lua write](Lua.md#shape-keys) or the end of the session. Switch to Edit while Play runs to inspect the live values.
+
+Import triangle meshes with glTF morph targets. The Editor reads target names from `extras.targetNames` and uses numbered names if absent. Each node starts with its own weights or the mesh defaults. Multiple materials on the same node share one set of controls. Two nodes using the same geometry can have different expressions.
+
+Weight channels support step, linear and cubic interpolation. Preview or schedule them like transform channels. A mesh without a skeleton can use Timeline directly. For Animator playback, put an Animator on the mesh or its parent. Binding an external clip requires the same key names in the same order. Additive layers use the authored weights or the clip’s first frame as their reference.
+
+The CPU applies position, normal and tangent deltas before skinning. For position-only targets it rebuilds normals from the surface. Deformable meshes use dynamic geometry and are excluded from baked lighting by default. Create targets and keyframes in your modeling tool and re-export the GLB to change them.
 
 ## Trace a pose through the scene
 

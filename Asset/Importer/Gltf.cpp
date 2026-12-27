@@ -215,6 +215,28 @@ namespace Asset
                 v.tangent =
                     tangents.empty() ? Tangent(v.normal) : Unit(glm::make_vec3(&tangents[4 * i]), Tangent(v.normal));
             }
+            for (size_t t = 0; t < p.targets_count; ++t)
+            {
+                auto& target = m.targets.emplace_back();
+                auto& src = p.targets[t];
+                for (size_t k = 0; k < src.attributes_count; ++k)
+                {
+                    auto& a = src.attributes[k];
+                    auto* dst = a.type == cgltf_attribute_type_position ? &target.positions
+                        : a.type == cgltf_attribute_type_normal         ? &target.normals
+                        : a.type == cgltf_attribute_type_tangent        ? &target.tangents : nullptr;
+                    if (!dst)
+                        continue;
+                    if (!dst->empty() || !a.data || a.data->type != cgltf_type_vec3 || a.data->count != n)
+                        return false;
+                    auto delta = Values(a.data);
+                    if (delta.size() != n * 3 || !std::ranges::all_of(delta, [](float f) { return std::isfinite(f); }))
+                        return false;
+                    dst->resize(n);
+                    for (size_t v = 0; v < n; ++v)
+                        (*dst)[v] = glm::make_vec3(&delta[3 * v]);
+                }
+            }
             if (jointCount)
             {
                 auto joints = Values(attr(cgltf_attribute_type_joints)),
@@ -754,6 +776,23 @@ namespace Asset
             }
             if (!src.mesh)
                 continue;
+            auto count = src.mesh->primitives_count ? src.mesh->primitives[0].targets_count : 0;
+            auto weights = src.weights ? src.weights : src.mesh->weights;
+            Set<String> names(GLOBAL_ALLOC);
+            for (size_t t = 0; t < count; ++t)
+            {
+                auto label = Label(t < src.mesh->target_names_count ? src.mesh->target_names[t] : nullptr, "Key", t);
+                auto unique = label;
+                for (size_t suffix = 2; !names.insert(unique).second; ++suffix)
+                    unique = Format("{} ({})", label, suffix);
+                float w = weights ? weights[t] : 0;
+                if (!std::isfinite(w))
+                {
+                    error = "Invalid shape key weight.";
+                    return false;
+                }
+                nodes[i].shapeKeys.push_back({std::move(unique), w, w, w});
+            }
             for (size_t j = 0; j < src.mesh->primitives_count; j++)
             {
                 auto& p = src.mesh->primitives[j];
@@ -811,11 +850,12 @@ namespace Asset
             for (size_t j = 0; j < a.channels_count; j++)
             {
                 auto& src = a.channels[j];
-                if (!src.target_node || src.target_path == cgltf_animation_path_type_weights)
+                if (!src.target_node)
                     continue;
                 auto& s = *src.sampler;
                 Channel ch{.node = int(src.target_node - d.nodes)};
-                ch.path = src.target_path == cgltf_animation_path_type_rotation ? ChannelPath::Rotation
+                ch.path = src.target_path == cgltf_animation_path_type_weights ? ChannelPath::Weights
+                    : src.target_path == cgltf_animation_path_type_rotation ? ChannelPath::Rotation
                     : src.target_path == cgltf_animation_path_type_scale        ? ChannelPath::Scale
                                                                                 : ChannelPath::Translation;
                 ch.interpolation = s.interpolation == cgltf_interpolation_type_cubic_spline ? Interpolation::Cubic
@@ -824,16 +864,22 @@ namespace Asset
                 auto keys = ConstructShared<ChannelKeys>(GLOBAL_ALLOC);
                 keys->times = Values(s.input);
                 auto vv = Values(s.output);
-                size_t stride = ch.path == ChannelPath::Rotation ? 4 : 3;
+                size_t stride = ch.path == ChannelPath::Weights ? nodes[ch.node].shapeKeys.size()
+                    : ch.path == ChannelPath::Rotation ? 4 : 3;
+                if (!stride && ch.path == ChannelPath::Weights)
+                    continue; // Node outside the imported scene.
                 auto count = keys->times.size() * (ch.interpolation == Interpolation::Cubic ? 3 : 1);
-                if (keys->times.empty() || vv.size() != count * stride)
+                if (keys->times.empty() || vv.size() % stride || vv.size() / stride != count ||
+                    !std::ranges::all_of(vv, [](float v) { return std::isfinite(v); }))
                 {
                     error = Format("Invalid channel data in {}.", c.name);
                     return false;
                 }
-                for (size_t k = 0; k < count; k++)
-                    keys->values.emplace_back(vv[k * stride], vv[k * stride + 1], vv[k * stride + 2],
-                                           stride == 4 ? vv[k * stride + 3] : 0);
+                size_t blocks = (stride + 3) / 4;
+                keys->values.resize(count * blocks, float4(0));
+                for (size_t k = 0; k < count; ++k)
+                    for (size_t v = 0; v < stride; ++v)
+                        keys->values[k * blocks + v / 4][v % 4] = vv[k * stride + v];
                 c.start = std::min(c.start, keys->times.front());
                 c.end = std::max(c.end, keys->times.back());
                 ch.keys = std::move(keys);

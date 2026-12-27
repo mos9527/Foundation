@@ -116,6 +116,13 @@ namespace Editor
                 }
                 if (parent < 0)
                     continue;
+                if (ch.path == ChannelPath::Weights &&
+                    !std::ranges::equal(model.nodes[ch.node].shapeKeys, scene.nodes[parent].shapeKeys,
+                                        {}, &ShapeKey::name, &ShapeKey::name))
+                {
+                    error = Format("Incompatible shape keys on '{}' for take '{}'.", scene.nodes[parent].name, take->name);
+                    return false;
+                }
                 auto key = Pair{parent, ch.path};
                 if (!mapped.insert(key).second)
                 {

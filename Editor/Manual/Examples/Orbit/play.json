@@ -1,0 +1,59 @@
+{
+  "play": [
+    {
+      "ticks": 24,
+      "input": {},
+      "watch": [
+        "Face",
+        "Head",
+        "Morning star",
+        "Evening star"
+      ]
+    },
+    {
+      "ticks": 38,
+      "input": {
+        "wink": 1,
+        "smile": 1
+      },
+      "watch": [
+        "Face",
+        "Head",
+        "Morning star",
+        "Evening star"
+      ]
+    },
+    {
+      "ticks": 23,
+      "input": {},
+      "watch": [
+        "Face",
+        "Head",
+        "Morning star",
+        "Evening star"
+      ]
+    },
+    {
+      "ticks": 61,
+      "input": {
+        "surprise": 1
+      },
+      "watch": [
+        "Face",
+        "Head",
+        "Morning star",
+        "Evening star"
+      ]
+    },
+    {
+      "ticks": 94,
+      "input": {},
+      "watch": [
+        "Face",
+        "Head",
+        "Morning star",
+        "Evening star"
+      ]
+    }
+  ]
+}

@@ -246,7 +246,7 @@ namespace Editor
                 return;
             auto const& name = data.nodes[src.node].name;
             auto const& source = *src.source;
-            if (library && !src.cooked && src.skin < 0)
+            if (library && !src.cooked && !src.Deformable())
             {
                 String diagnostic;
                 auto bytes = library->Geometry(source, {.rigid = true, .revision = src.geometryRevision}, &diagnostic, name);
@@ -264,7 +264,7 @@ namespace Editor
                     return;
                 }
             }
-            if (src.cooked && src.skin < 0)
+            if (src.cooked && !src.Deformable())
             {
                 dst.upload = std::move(src.cooked);
                 return;
@@ -279,10 +279,10 @@ namespace Editor
                 dst.upload = std::move(upload);
                 return;
             }
-            LOG(Editor, LogInfo, "Preparing {}mesh {} '{}' ({} vertices, {} indices)", src.skin >= 0 ? "skinned " : "",
+            LOG(Editor, LogInfo, "Preparing {}mesh {} '{}' ({} vertices, {} indices)", src.Deformable() ? "deformable " : "",
                 i, name, source.vertices.size(), source.indices.size());
-            if (src.skin >= 0)
-                src.PackSkin(data.skins[src.skin], data.nodes);
+            if (src.Deformable())
+                src.PackDeformed(data.skins, data.nodes);
             else
             {
                 auto packed = Asset::PackMesh(source);

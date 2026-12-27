@@ -127,7 +127,7 @@ namespace Editor
             if (node.parent >= 0)
                 node.parent = nodes[node.parent];
             if (meshOnly && out.skins.empty())
-                node = Node{.name = part->name};
+                node = Node{.name = part->name, .shapeKeys = std::move(node.shapeKeys)};
         }
         for (auto& skin : out.skins)
         {
@@ -265,10 +265,10 @@ namespace Editor
             {
                 mesh = uint32_t(meshes.size());
                 meshes.push_back({.source = sources[instance.mesh], .node = instance.node, .skin = instance.skin});
-                if (instance.skin < 0)
+                if (!meshes.back().Deformable())
                     rigidMeshes[instance.mesh] = mesh;
             }
-            instances.push_back({instance.node, instance.material, mesh, nextMotionID++});
+            instances.push_back({instance.node, instance.material, mesh, nextMotionID++, 0, !meshes[mesh].Deformable()});
         }
         for (auto const& src : imported.volumes)
         {

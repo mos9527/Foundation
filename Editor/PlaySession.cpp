@@ -120,6 +120,9 @@ namespace Editor
         ImmediateUI::InstallGameGizmos(L);
         bind("body", NodeBody);
         bind("position", NodePosition);
+        bind("shape_keys", [](lua_State* state) { return ShapeWeights(state, true, false); });
+        bind("shape_key", [](lua_State* state) { return ShapeWeights(state, false, false); });
+        bind("set_shape_key", [](lua_State* state) { return ShapeWeights(state, false, true); });
         bind("set_local_pose", SetNodePose);
         bind("raycast", RayCast);
         bind("timeline", NodeTimeline);

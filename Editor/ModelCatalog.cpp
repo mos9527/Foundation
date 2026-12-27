@@ -103,7 +103,7 @@ namespace Editor
         Json keys = Json::array();
         for (auto const& k : nodeKeys)
             keys.push_back(k.c_str());
-        Json doc{{"nodeKeys", std::move(keys)},
+        Json doc{{"nodeKeys", std::move(keys)}, {"weightChannels", true},
                  {"revision", revision.c_str()},
                  {"defaultScene", defaultScene},
                  {"parts", std::move(rows)}};
@@ -124,6 +124,7 @@ namespace Editor
             assign(result->revision, doc.at("revision"));
             result->defaultScene = doc.at("defaultScene").get<size_t>();
             result->hasNodeKeys = doc.contains("nodeKeys");
+            result->hasWeightChannels = doc.value("weightChannels", false);
             if (result->hasNodeKeys)
             {
                 auto const& keys = doc.at("nodeKeys");
@@ -182,6 +183,7 @@ namespace Editor
         result->revision = revision;
         result->defaultScene = d.scene ? size_t(d.scene - d.scenes) : 0;
         result->hasNodeKeys = true;
+        result->hasWeightChannels = true;
         for (size_t i = 0; i < d.nodes_count; ++i)
         {
             auto key = SourceKey(d, d.nodes[i].extras, nullptr);
@@ -342,7 +344,7 @@ namespace Editor
             bool timed = true;
             Set<size_t> targets(GLOBAL_ALLOC);
             for (size_t j = 0; j < a.channels_count; ++j)
-                if (a.channels[j].target_node && a.channels[j].target_path != cgltf_animation_path_type_weights)
+                if (a.channels[j].target_node)
                 {
                     p.members.push_back(a.channels[j].target_node - d.nodes);
                     targets.insert(p.members.back());
@@ -361,7 +363,7 @@ namespace Editor
                 parts.pop_back();
                 continue;
             }
-            p.detail = Format("{} transform channels", p.members.size());
+            p.detail = Format("{} animation channels", p.members.size());
             if (timed && end >= start)
                 p.detail += Format(" · {:.3f} s ({:.3f} to {:.3f})", end - start, start, end);
             for (size_t index : targets)

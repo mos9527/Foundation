@@ -1696,17 +1696,17 @@ namespace
                 {
                     auto& a = reference.meshes[i];
                     auto& b = scene.meshes[i];
-                    if (a.skin < 0)
+                    if (!a.Deformable())
                         continue;
-                    a.PackSkin(reference.skins[a.skin], reference.nodes);
-                    b.PackSkin(scene.skins[b.skin], scene.nodes);
+                    a.PackDeformed(reference.skins, reference.nodes);
+                    b.PackDeformed(scene.skins, scene.nodes);
                     CHECK(!a.packed.empty() && a.packed.size() == b.packed.size());
                     CHECK(!std::memcmp(a.packed.data(), b.packed.data(), a.packed.size() * sizeof(FDynamicVertex)));
                     ++comparisons;
                     if (animate)
                     {
                         auto& animated = world.meshes[i];
-                        animated.PackSkin(world.skins[animated.skin], world.nodes);
+                        animated.PackDeformed(world.skins, world.nodes);
                         CHECK(animated.packed.size() == a.packed.size());
                         CHECK(
                             !std::memcmp(a.packed.data(), animated.packed.data(), a.packed.size() * sizeof(FDynamicVertex)));

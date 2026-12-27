@@ -181,7 +181,23 @@ namespace Editor::DocumentIO
         }
     };
 
-    enum class MeshData : uint8_t { Triangles, Curve, TrianglesUV1 };
+    enum class MeshData : uint8_t { Triangles, Curve, TrianglesUV1, Morph };
+
+    template<class A, class M>
+    void MorphFields(A& a, M& mesh)
+    {
+        a.list(mesh.targets, [&](auto& target)
+        {
+            a.array(target.positions);
+            a.array(target.normals);
+            a.array(target.tangents);
+            if constexpr (A::loading)
+                for (auto size : {target.positions.size(), target.normals.size(), target.tangents.size()})
+                    a.ok &= !size || size == mesh.vertices.size();
+        });
+        if constexpr (A::loading)
+            a.ok &= !mesh.targets.empty();
+    }
 
     inline void WriteMeshData(Writer& w, Asset::Mesh const& mesh)
     {
@@ -189,6 +205,13 @@ namespace Editor::DocumentIO
         w.array(mesh.indices);
         w.array(mesh.joints);
         w.array(mesh.weights);
+        if (!mesh.targets.empty())
+        {
+            w(MeshData::Morph);
+            w.array(mesh.lightmapUV);
+            MorphFields(w, mesh);
+            return;
+        }
         w(mesh.curve ? MeshData::Curve : mesh.lightmapUV.empty() ? MeshData::Triangles : MeshData::TrianglesUV1);
         if (mesh.curve)
         {

@@ -274,7 +274,8 @@ namespace Editor
             Text(L, "name", node.name.c_str());
             Integer(L, "node", node.documentID);
             Text(L, "path",
-                 ch.path == ChannelPath::Rotation    ? "Rotation"
+                 ch.path == ChannelPath::Weights ? "Shape Keys"
+                     : ch.path == ChannelPath::Rotation    ? "Rotation"
                      : ch.path == ChannelPath::Scale ? "Scale"
                                                      : "Position");
             auto begin = std::lower_bound(ch.keys->times.begin(), ch.keys->times.end(), lo);

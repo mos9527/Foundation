@@ -89,6 +89,21 @@ namespace Editor::DocumentIO
                 DOC_VALUES(n.tag);
                 OptionalGroup(a, "originAsset", !n.assetID.empty(),
                               [&] { DOC_VALUES(n.assetID, n.sourceName, n.sourceKey, n.instanceRoot); });
+                if constexpr (A::loading)
+                    n.shapeKeys.clear();
+                if constexpr (std::is_same_v<A, Reader>)
+                    if (a.Done())
+                        break; // Older rows and nodes without morph targets.
+                if (A::loading || !n.shapeKeys.empty())
+                    a.group("shapeKeys", [&]
+                    {
+                        a.list(n.shapeKeys, [&](ShapeKey& key)
+                        {
+                            DOC_VALUES(key.name, key.initial, key.weight);
+                            if constexpr (A::loading)
+                                key.pose = key.weight;
+                        });
+                    });
                 break;
             }
         case Section::Components:

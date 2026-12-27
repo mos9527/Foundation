@@ -139,10 +139,10 @@ namespace Editor
         syncedFraming.reset();
         game.reset();
         CancelPicks();
-        // Play used the same GPU skin buffers. Upload the restored preview pose even when paused.
+        // Play used the same dynamic geometry buffers. Upload the restored preview pose even when paused.
         for (auto& mesh : scene->meshes)
-            if (mesh.skin >= 0)
-                mesh.palette.clear();
+            if (mesh.Deformable())
+                mesh.initialUpload = true;
         dirty = true;
     }
 

@@ -127,7 +127,9 @@ In Beacon, component `92` runs `Watch.lua` on **Director**. The behaviour finds 
 | Track `82` | `sequence: 90` groups the track with its player. Strip `documentID: 83` refers to `clipID: 80`. Its `start` and `end` locate it on the sequence. `clipStart` and `clipEnd` select the source interval. |
 | Timeline component `91` | The `player` object names sequence `90`, enables `autoplay` and `loop`, and uses positive `speed: 1`. The owner is Director. The clip animates Beacon. |
 
-For inline channels, `path` is translation (0), quaternion rotation (1) or scale (2). `interpolation` is step (0), linear (1) or cubic (2). Supply sorted, nonempty `times` and one four-number value per time for step or linear. Cubic needs three values per time in incoming tangent, value, outgoing tangent order.
+For inline channels, `path` is translation (0), quaternion rotation (1), scale (2) or shape weights (3). `interpolation` is step (0), linear (1) or cubic (2). Supply sorted, nonempty `times` and one four-number value per time for step or linear. Cubic needs three values per time in incoming tangent, value, outgoing tangent order.
+
+A node's optional `shapeKeys` list stores a `name`, imported `initial` value and authored `weight` per target in mesh order. For a weight channel, each value or tangent uses one four-number array per group of four consecutive keys. Pad the final group with zeroes. For example, a five-key linear clip uses two arrays per time and a five-key cubic clip uses six. Live weights and Play overrides are transient.
 
 The reader accepts `nodeID` or a zero-based `node` on a channel and `clipID` or a zero-based `clip` on a strip. Supply just one form. Saving can convert inline channels to `node` indices. Linked takes can store `binding` metadata and `nodeID` without inline keys. Keep the project's asset catalog with those takes.
 

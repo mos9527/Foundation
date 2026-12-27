@@ -73,7 +73,7 @@ if(FOUNDATION_WITH_TESTS)
     add_test(NAME EditorDocumentHistory COMMAND EditorDocumentTests "${CMAKE_CURRENT_BINARY_DIR}")
     add_executable(EditorScriptTests Tests/ScriptPackage.cpp Animator.cpp Behaviour.cpp Gameplay.cpp PlayAudio.cpp PlaySession.cpp ScriptPackage.cpp ImmediateUI.cpp TimelineView.cpp TimelineEvaluator.cpp ScriptScene.cpp)
     add_dependencies(EditorScriptTests EditorData)
-    target_sources(EditorScriptTests PRIVATE PlayPhysics.cpp PlayCape.cpp Progress.cpp Tests/Timeline.cpp Tests/ImmediateUI.cpp Tests/FoxStage.cpp Tests/Lightwell.cpp Tests/Sunspire.cpp Tests/PlayDevices.cpp)
+    target_sources(EditorScriptTests PRIVATE PlayPhysics.cpp PlayCape.cpp Progress.cpp Tests/Timeline.cpp Tests/ImmediateUI.cpp Tests/FoxStage.cpp Tests/Lightwell.cpp Tests/Sunspire.cpp Tests/Orbit.cpp Tests/PlayDevices.cpp)
     target_link_libraries(EditorScriptTests PRIVATE ThirdParty_ImGui Foundation_Scripting Foundation_PhysicsNative Foundation_SceneDocument)
     add_test(NAME EditorImmediateUI COMMAND EditorScriptTests --ui
         "${CMAKE_CURRENT_SOURCE_DIR}/Tests/Scripts/immediate.lua"
@@ -81,6 +81,9 @@ if(FOUNDATION_WITH_TESTS)
     add_test(NAME EditorTimeline COMMAND EditorScriptTests --timeline "${DERIVED_DATA_DIR}/Editor/Packages")
     add_test(NAME EditorFoxStage COMMAND EditorScriptTests --fox-stage
         "${CMAKE_CURRENT_SOURCE_DIR}/Manual/Examples/FoxStage" "${DERIVED_DATA_DIR}/Editor/Packages"
+        "${CMAKE_CURRENT_BINARY_DIR}")
+    add_test(NAME EditorOrbit COMMAND EditorScriptTests --orbit
+        "${CMAKE_CURRENT_SOURCE_DIR}/Manual/Examples/Orbit" "${DERIVED_DATA_DIR}/Editor/Packages"
         "${CMAKE_CURRENT_BINARY_DIR}")
     add_test(NAME EditorSunspire COMMAND EditorScriptTests --sunspire
         "${CMAKE_CURRENT_SOURCE_DIR}/Manual/Examples/Sunspire" "${CMAKE_CURRENT_BINARY_DIR}")

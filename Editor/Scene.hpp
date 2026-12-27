@@ -144,11 +144,14 @@ namespace Editor
     struct Mesh
     {
         SharedPtr<const Asset::Mesh> source;
-        int node{}, skin{-1}; // First referencing node for diagnostics, or the node driving skinning.
+        int node{}, skin{-1}; // First referencing node for diagnostics, or the node driving deformation.
         GeometryHandle geometry{};
         bool initialUpload{true};
         uint64_t documentID{};
-        bool PackSkin(Skin const& binding, Vector<Node> const& nodes);
+        bool Deformable() const { return skin >= 0 || (source && !source->targets.empty()); }
+        bool PackDeformed(Vector<Skin> const& skins, Vector<Node> const& nodes);
+        Vector<float> cachedWeights{GLOBAL_ALLOC};
+        Vector<FVertex> morphed{GLOBAL_ALLOC};
         // Compiled per mesh so two meshes sharing a source skin can follow different rigs.
         bool detached{};
         Vector<int> boundJoints{GLOBAL_ALLOC};
@@ -317,6 +320,7 @@ namespace Editor
             int root, node;
             Transform local;
             float3 weights;
+            float shapeInfluence{};
         };
         Vector<AnimatorPose> animatorPose{GLOBAL_ALLOC};
         static constexpr int missingAnimator = -2;

@@ -271,6 +271,8 @@ namespace Editor
             if (!mesh.lightmapUV.empty())
                 key(mesh.lightmapUV.ContentID());
             key(mesh.weights.ContentID(), mesh.joints.ContentID());
+            for (auto const& target : mesh.targets)
+                key(target.positions.ContentID(), target.normals.ContentID(), target.tangents.ContentID());
             if (mesh.curve)
                 key(mesh.curve->bounds, mesh.curve->leaves.ContentID());
             return Hash(bytes);
@@ -426,7 +428,7 @@ namespace Editor
                     return Fail(error, Format("Invalid dependency in {}", Text(meta)));
                 asset.dependencies.emplace(std::move(uri), std::move(target));
             }
-            if (*type == AssetType::Model && (!asset.catalog || !asset.catalog->hasNodeKeys))
+            if (*type == AssetType::Model && (!asset.catalog || !asset.catalog->hasNodeKeys || !asset.catalog->hasWeightChannels))
             {
                 String why;
                 auto digest = FileDigest(path, false);
@@ -814,7 +816,7 @@ namespace Editor
                 {
                     auto& usage = usages[mesh.source.get()];
                     usage.revision = mesh.geometryRevision;
-                    if (mesh.skin < 0)
+                    if (!mesh.Deformable())
                         usage.rigid = true;
                     else
                         usage.skinned = true;
@@ -920,11 +922,11 @@ namespace Editor
         if (digest.IsNil())
             return Fail(error, Format("Could not read {}.", asset.path));
         auto catalog = asset.catalog;
-        if (!catalog || !catalog->hasNodeKeys || catalog->revision != ID(digest))
+        if (!catalog || !catalog->hasNodeKeys || !catalog->hasWeightChannels || catalog->revision != ID(digest))
             catalog = ModelCatalog::Read(Source(asset).c_str(), ID(digest), catalog.get(), error);
         if (!catalog)
             return false;
-        writer(asset.id, digest, uint32_t(8), templateVersion);
+        writer(asset.id, digest, uint32_t(9), templateVersion);
         for (auto const& part : catalog->parts)
             writer(part.id);
         auto index = products / (Hash(key) + ".deps").c_str();
@@ -1106,7 +1108,7 @@ namespace Editor
         Map<String, Mesh const*> parts(GLOBAL_ALLOC);
         for (auto const& m : model.meshes)
             parts.emplace(m.part, &m);
-        bool changed = RefreshClips(scene, model, id);
+        bool changed = false;
         for (auto& m : scene.meshes)
         {
             if (m.assetID != id)
@@ -1127,7 +1129,49 @@ namespace Editor
                 changed = true;
             }
         }
-        return changed;
+        // Older documents shared a rigid row between placements of a morph mesh.
+        // Give each node a dynamic buffer, keeping the immutable deltas shared.
+        Map<String, Node const*> originals(GLOBAL_ALLOC);
+        for (auto const& node : model.nodes)
+            if (!node.shapeKeys.empty())
+                originals.emplace(node.sourceKey, &node);
+        Set<int> updated(GLOBAL_ALLOC);
+        for (auto& instance : scene.instances)
+        {
+            auto& m = scene.meshes[instance.mesh];
+            if (m.assetID != id)
+                continue;
+            auto& node = scene.nodes[instance.node];
+            if (m.source->targets.empty() && node.shapeKeys.empty())
+                continue;
+            if (updated.insert(instance.node).second)
+            {
+                auto it = originals.find(node.sourceKey);
+                auto const& src = it == originals.end() ? model.nodes[parts.at(m.part)->node] : *it->second;
+                auto keys = src.shapeKeys;
+                for (auto& key : keys)
+                {
+                    auto previous = std::ranges::find(node.shapeKeys, key.name, &ShapeKey::name);
+                    if (previous != node.shapeKeys.end() && previous->weight != previous->initial)
+                        key.pose = key.weight = previous->weight;
+                }
+                if (!std::ranges::equal(keys, node.shapeKeys, [](auto& a, auto& b)
+                    { return a.name == b.name && a.initial == b.initial; }))
+                {
+                    node.shapeKeys = std::move(keys);
+                    changed = true;
+                }
+            }
+            if (m.Deformable() && m.node != instance.node)
+            {
+                Mesh copy{.source = m.source, .node = instance.node, .skin = m.skin,
+                          .assetID = m.assetID, .part = m.part, .geometryRevision = m.geometryRevision};
+                instance.mesh = uint32_t(scene.meshes.size());
+                scene.meshes.push_back(std::move(copy));
+                changed = true;
+            }
+        }
+        return RefreshClips(scene, model, id) || changed;
     }
 
     bool ProjectLibrary::RefreshTexture(SceneTexture& row, bool gamma, String& error, bool force, bool requireCache)

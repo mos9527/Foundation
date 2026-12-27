@@ -206,6 +206,7 @@ namespace Editor
         static int ControlAnimator(lua_State* L);
         static int ControlIK(lua_State* L);
         static int NodePosition(lua_State* L);
+        static int ShapeWeights(lua_State* L, bool list, bool write);
         static int SetNodePose(lua_State* L);
         static int RayCast(lua_State* L);
         Vector<uint8_t> simulated{GLOBAL_ALLOC};

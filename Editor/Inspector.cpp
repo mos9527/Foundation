@@ -7,6 +7,72 @@
 
 namespace Editor
 {
+    static void ShapeKeyControls(Workspace& w, Node& node)
+    {
+        ImGui::PushID("shapeKeys");
+        static ImGuiTextFilter filter;
+        auto reset = [&](ShapeKey& key)
+        {
+            if (w.game)
+                key.overrideWeight.reset();
+            else
+                key.weight = key.initial;
+        };
+        if (ImGui::Button(w.game ? "Release all" : "Reset all"))
+        {
+            for (auto& key : node.shapeKeys)
+                reset(key);
+            w.Edited("Reset Shape Keys", Fields(Section::Nodes));
+        }
+        ImGui::SameLine();
+        filter.Draw("##filter", -1);
+        ImGui::SetItemTooltip("Filter shape keys by name");
+        if (ImGui::BeginTable("weights", 4, ImGuiTableFlags_SizingStretchProp))
+        {
+            ImGui::TableSetupColumn("Shape", ImGuiTableColumnFlags_WidthStretch, 1.f);
+            ImGui::TableSetupColumn(w.game ? "Override" : "Weight", ImGuiTableColumnFlags_WidthStretch, 1.4f);
+            ImGui::TableSetupColumn("Live", ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize("-0.000").x);
+            ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed,
+                                    ImGui::CalcTextSize(w.game ? "Release" : "Reset").x + ImGui::GetStyle().FramePadding.x * 2);
+            ImGui::TableHeadersRow();
+            for (auto& key : node.shapeKeys)
+            {
+                if (!filter.PassFilter(key.name.c_str()))
+                    continue;
+                ImGui::PushID(&key);
+                ImGui::TableNextColumn();
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted(key.name.c_str());
+                ImGui::SetItemTooltip("%s  (default %.3f)", key.name.c_str(), key.initial);
+                ImGui::TableNextColumn();
+                ImGui::SetNextItemWidth(-1);
+                float weight = w.game ? key.Value() : key.weight;
+                if (ImGui::SliderFloat("##weight", &weight, 0.f, 1.f) && std::isfinite(weight))
+                {
+                    if (w.game)
+                        key.overrideWeight = weight;
+                    else
+                        key.weight = weight;
+                    w.Edited("Edit Shape Key", Fields(Section::Nodes));
+                }
+                ImGui::SetItemTooltip("Ctrl-click for numeric entry, including values outside 0 to 1");
+                ImGui::TableNextColumn();
+                ImGui::Text("%.3f", key.Value());
+                ImGui::TableNextColumn();
+                ImGui::BeginDisabled(w.game ? !key.overrideWeight.has_value() : key.weight == key.initial);
+                if (ImGui::SmallButton(w.game ? "Release" : "Reset"))
+                {
+                    reset(key);
+                    w.Edited("Reset Shape Key", Fields(Section::Nodes));
+                }
+                ImGui::EndDisabled();
+                ImGui::PopID();
+            }
+            ImGui::EndTable();
+        }
+        ImGui::PopID();
+    }
+
     bool SceneCameraCombo(CameraView& view, SceneData const& scene)
     {
         const char* preview =
@@ -1778,6 +1844,8 @@ namespace Editor
                     }
                 }
             }
+            if (!n.shapeKeys.empty() && sections.Show("Shape Keys", "morph blend shapes weights expression"))
+                ShapeKeyControls(w, n);
             for (auto& volume : w.scene->volumes)
                 if (volume.node == selected)
                     VolumeProperties(w, volume, sections);

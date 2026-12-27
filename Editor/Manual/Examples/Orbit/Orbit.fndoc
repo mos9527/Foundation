@@ -1,0 +1,2362 @@
+{
+  "format": "Foundation Scene",
+  "version": 1,
+  "assetFolder": "Assets",
+  "settings": {
+    "name": "Orbit",
+    "environment": [
+      0.2199999988079071,
+      0.30000001192092896,
+      0.41999998688697815
+    ],
+    "environmentTint": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "environmentPower": 1.0,
+    "environmentAzimuth": 0.0,
+    "exposure": 0.0,
+    "sdrView": "",
+    "sdrViewLUT": -1,
+    "useEnvironmentMap": true,
+    "emissiveNEE": true,
+    "environmentUseShadow": true
+  },
+  "order": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13
+  ],
+  "nodes": [
+    {
+      "id": 1,
+      "name": "Evening star",
+      "parent": -1,
+      "position": [
+        2.0399999618530273,
+        2.5199999809265137,
+        -0.3199999928474426
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        0.7300000190734863,
+        0.7300000190734863,
+        0.7300000190734863
+      ],
+      "origin": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "animationTranslationOffset": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "animationRotationOffset": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "animationScaleFactor": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "joint": false,
+      "visible": true,
+      "frozen": false,
+      "world": null,
+      "tag": "",
+      "originAsset": {
+        "assetID": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+        "sourceName": "Evening star",
+        "sourceKey": "9ef689c1-baca-800b-a4ba-93fb391c15b3/0",
+        "instanceRoot": 1
+      },
+      "shapeKeys": [
+        {
+          "name": "Twinkle",
+          "initial": 1.0,
+          "weight": 0.14000000059604645
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "Fill",
+      "parent": -1,
+      "position": [
+        3.0,
+        3.5999999046325684,
+        2.0
+      ],
+      "rotation": [
+        -0.7071068286895752,
+        0.0,
+        0.0,
+        0.7071068286895752
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "origin": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "animationTranslationOffset": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "animationRotationOffset": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "animationScaleFactor": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "joint": false,
+      "visible": true,
+      "frozen": false,
+      "world": null,
+      "tag": "",
+      "originAsset": {
+        "assetID": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+        "sourceName": "Fill",
+        "sourceKey": "9ef689c1-baca-800b-a4ba-93fb391c15b3/1",
+        "instanceRoot": 1
+      }
+    },
+    {
+      "id": 3,
+      "name": "Kicker",
+      "parent": -1,
+      "position": [
+        1.600000023841858,
+        4.099999904632568,
+        -1.600000023841858
+      ],
+      "rotation": [
+        -0.7071068286895752,
+        0.0,
+        0.0,
+        0.7071068286895752
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "origin": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "animationTranslationOffset": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "animationRotationOffset": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "animationScaleFactor": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "joint": false,
+      "visible": true,
+      "frozen": false,
+      "world": null,
+      "tag": "",
+      "originAsset": {
+        "assetID": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+        "sourceName": "Kicker",
+        "sourceKey": "9ef689c1-baca-800b-a4ba-93fb391c15b3/2",
+        "instanceRoot": 1
+      }
+    },
+    {
+      "id": 4,
+      "name": "Morning star",
+      "parent": -1,
+      "position": [
+        -1.753999948501587,
+        2.3299999237060547,
+        -0.10000000149011612
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "origin": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "animationTranslationOffset": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "animationRotationOffset": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "animationScaleFactor": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "joint": false,
+      "visible": true,
+      "frozen": false,
+      "world": null,
+      "tag": "",
+      "originAsset": {
+        "assetID": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+        "sourceName": "Morning star",
+        "sourceKey": "9ef689c1-baca-800b-a4ba-93fb391c15b3/3",
+        "instanceRoot": 1
+      },
+      "shapeKeys": [
+        {
+          "name": "Twinkle",
+          "initial": 1.0,
+          "weight": 1.0
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "name": "Observatory",
+      "parent": -1,
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "origin": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "animationTranslationOffset": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "animationRotationOffset": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "animationScaleFactor": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "joint": false,
+      "visible": true,
+      "frozen": false,
+      "world": null,
+      "tag": "",
+      "originAsset": {
+        "assetID": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+        "sourceName": "Observatory",
+        "sourceKey": "9ef689c1-baca-800b-a4ba-93fb391c15b3/4",
+        "instanceRoot": 1
+      }
+    },
+    {
+      "id": 6,
+      "name": "Orbit",
+      "parent": -1,
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "origin": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "animationTranslationOffset": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "animationRotationOffset": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "animationScaleFactor": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "joint": false,
+      "visible": true,
+      "frozen": false,
+      "world": null,
+      "tag": "",
+      "originAsset": {
+        "assetID": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+        "sourceName": "Orbit",
+        "sourceKey": "9ef689c1-baca-800b-a4ba-93fb391c15b3/11",
+        "instanceRoot": 1
+      }
+    },
+    {
+      "id": 7,
+      "name": "Face",
+      "parent": 5,
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "origin": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "animationTranslationOffset": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "animationRotationOffset": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "animationScaleFactor": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "joint": false,
+      "visible": true,
+      "frozen": false,
+      "world": null,
+      "tag": "",
+      "originAsset": {
+        "assetID": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+        "sourceName": "Face",
+        "sourceKey": "9ef689c1-baca-800b-a4ba-93fb391c15b3/9",
+        "instanceRoot": 1
+      },
+      "shapeKeys": [
+        {
+          "name": "Blink.L",
+          "initial": 0.0,
+          "weight": 0.0
+        },
+        {
+          "name": "Blink.R",
+          "initial": 0.0,
+          "weight": 0.0
+        },
+        {
+          "name": "Smile",
+          "initial": 0.3400000035762787,
+          "weight": 0.3400000035762787
+        },
+        {
+          "name": "JawOpen",
+          "initial": 0.0,
+          "weight": 0.0
+        },
+        {
+          "name": "Blush",
+          "initial": 0.23999999463558197,
+          "weight": 0.23999999463558197
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "name": "Suit",
+      "parent": 5,
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "origin": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "animationTranslationOffset": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "animationRotationOffset": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "animationScaleFactor": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "joint": false,
+      "visible": true,
+      "frozen": false,
+      "world": null,
+      "tag": "",
+      "originAsset": {
+        "assetID": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+        "sourceName": "Suit",
+        "sourceKey": "9ef689c1-baca-800b-a4ba-93fb391c15b3/10",
+        "instanceRoot": 1
+      }
+    },
+    {
+      "id": 9,
+      "name": "Body",
+      "parent": 5,
+      "position": [
+        0.0,
+        0.6100000143051147,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "origin": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "animationTranslationOffset": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "animationRotationOffset": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "animationScaleFactor": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "joint": true,
+      "visible": true,
+      "frozen": false,
+      "world": null,
+      "tag": "",
+      "originAsset": {
+        "assetID": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+        "sourceName": "Body",
+        "sourceKey": "9ef689c1-baca-800b-a4ba-93fb391c15b3/8",
+        "instanceRoot": 1
+      }
+    },
+    {
+      "id": 10,
+      "name": "Head",
+      "parent": 8,
+      "position": [
+        0.0,
+        0.9399999380111694,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "origin": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "animationTranslationOffset": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "animationRotationOffset": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "animationScaleFactor": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "joint": true,
+      "visible": true,
+      "frozen": false,
+      "world": null,
+      "tag": "",
+      "originAsset": {
+        "assetID": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+        "sourceName": "Head",
+        "sourceKey": "9ef689c1-baca-800b-a4ba-93fb391c15b3/6",
+        "instanceRoot": 1
+      }
+    },
+    {
+      "id": 11,
+      "name": "Aerial",
+      "parent": 9,
+      "position": [
+        0.0,
+        1.1700000762939453,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "origin": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "animationTranslationOffset": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "animationRotationOffset": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "animationScaleFactor": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "joint": true,
+      "visible": true,
+      "frozen": false,
+      "world": null,
+      "tag": "",
+      "originAsset": {
+        "assetID": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+        "sourceName": "Aerial",
+        "sourceKey": "9ef689c1-baca-800b-a4ba-93fb391c15b3/5",
+        "instanceRoot": 1
+      }
+    },
+    {
+      "id": 12,
+      "name": "Wrist",
+      "parent": 8,
+      "position": [
+        1.190000057220459,
+        0.6699999570846558,
+        0.07000000029802322
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "origin": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "animationTranslationOffset": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "animationRotationOffset": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "animationScaleFactor": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "joint": true,
+      "visible": true,
+      "frozen": false,
+      "world": null,
+      "tag": "",
+      "originAsset": {
+        "assetID": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+        "sourceName": "Wrist",
+        "sourceKey": "9ef689c1-baca-800b-a4ba-93fb391c15b3/7",
+        "instanceRoot": 1
+      }
+    },
+    {
+      "id": 13,
+      "name": "Portrait",
+      "parent": -1,
+      "position": [
+        0.1899999976158142,
+        1.9600000381469727,
+        6.820000171661377
+      ],
+      "rotation": [
+        -0.02490333840250969,
+        0.001465815817937255,
+        3.6514953535515815e-05,
+        0.9996888041496277
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "origin": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "animationTranslationOffset": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "animationRotationOffset": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "animationScaleFactor": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "joint": false,
+      "visible": true,
+      "frozen": false,
+      "world": null,
+      "tag": "",
+      "originAsset": {
+        "assetID": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+        "sourceName": "Portrait",
+        "sourceKey": "9ef689c1-baca-800b-a4ba-93fb391c15b3/12",
+        "instanceRoot": 1
+      }
+    },
+    {
+      "id": 14,
+      "name": "Softbox",
+      "parent": -1,
+      "position": [
+        -3.0,
+        5.400000095367432,
+        4.0
+      ],
+      "rotation": [
+        -0.7071068286895752,
+        0.0,
+        0.0,
+        0.7071068286895752
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "origin": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "animationTranslationOffset": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "animationRotationOffset": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "animationScaleFactor": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "joint": false,
+      "visible": true,
+      "frozen": false,
+      "world": null,
+      "tag": "",
+      "originAsset": {
+        "assetID": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+        "sourceName": "Softbox",
+        "sourceKey": "9ef689c1-baca-800b-a4ba-93fb391c15b3/13",
+        "instanceRoot": 1
+      }
+    }
+  ],
+  "skins": [
+    {
+      "id": 15,
+      "joints": [
+        8,
+        9,
+        10,
+        11
+      ],
+      "inverseBind": [
+        [
+          [
+            1.0,
+            -0.0,
+            0.0,
+            -0.0
+          ],
+          [
+            -0.0,
+            1.0,
+            -0.0,
+            0.0
+          ],
+          [
+            0.0,
+            -0.0,
+            1.0,
+            -0.0
+          ],
+          [
+            -0.0,
+            -0.6100000143051147,
+            -0.0,
+            1.0
+          ]
+        ],
+        [
+          [
+            1.0,
+            -0.0,
+            0.0,
+            -0.0
+          ],
+          [
+            -0.0,
+            1.0,
+            -0.0,
+            0.0
+          ],
+          [
+            0.0,
+            -0.0,
+            1.0,
+            -0.0
+          ],
+          [
+            -0.0,
+            -1.5499999523162842,
+            -0.0,
+            1.0
+          ]
+        ],
+        [
+          [
+            1.0,
+            -0.0,
+            0.0,
+            -0.0
+          ],
+          [
+            -0.0,
+            1.0,
+            -0.0,
+            0.0
+          ],
+          [
+            0.0,
+            -0.0,
+            1.0,
+            -0.0
+          ],
+          [
+            -0.0,
+            -2.7200000286102295,
+            -0.0,
+            1.0
+          ]
+        ],
+        [
+          [
+            1.0,
+            -0.0,
+            0.0,
+            -0.0
+          ],
+          [
+            -0.0,
+            1.0,
+            -0.0,
+            0.0
+          ],
+          [
+            0.0,
+            -0.0,
+            1.0,
+            -0.0
+          ],
+          [
+            -1.190000057220459,
+            -1.2799999713897705,
+            -0.07000000029802322,
+            1.0
+          ]
+        ]
+      ],
+      "root": 8,
+      "animatorRoot": 5
+    }
+  ],
+  "materials": [
+    {
+      "id": 16,
+      "name": "Starlight",
+      "baseColorTexture": 4294967295,
+      "emissiveTexture": 4294967295,
+      "metallicRoughnessTexture": 4294967295,
+      "normalTexture": 4294967295,
+      "normalScale": 1.0,
+      "transmissionTexture": 4294967295,
+      "specularTexture": 4294967295,
+      "specularColorTexture": 4294967295,
+      "anisotropyTexture": 4294967295,
+      "sheenColorTexture": 4294967295,
+      "sheenRoughnessTexture": 4294967295,
+      "clearcoatTexture": 4294967295,
+      "clearcoatRoughnessTexture": 4294967295,
+      "baseColorFactor": [
+        1.0,
+        0.5699999928474426,
+        0.09000000357627869,
+        1.0
+      ],
+      "emissiveFactor": [
+        0.8999999761581421,
+        0.512999951839447,
+        0.08100000023841858
+      ],
+      "metallicFactor": 0.12999999523162842,
+      "roughnessFactor": 0.3499999940395355,
+      "transmissionFactor": 0.0,
+      "ior": 1.5,
+      "specularFactor": 1.0,
+      "specularColorFactor": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "anisotropyStrength": 0.0,
+      "anisotropyRotation": 0.0,
+      "sheenColorFactor": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "sheenRoughnessFactor": 0.0,
+      "clearcoatFactor": 0.0,
+      "clearcoatRoughnessFactor": 0.0,
+      "subsurfaceFactor": 0.0,
+      "subsurfaceScale": 0.05000000074505806,
+      "subsurfaceColor": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "subsurfaceRadius": [
+        1.0,
+        0.20000000298023224,
+        0.10000000149011612
+      ],
+      "shaderBlockID": 0,
+      "hairBetaM": 0.25,
+      "hairBetaN": 0.5,
+      "hairAlpha": 2.0,
+      "cullMode": 1
+    },
+    {
+      "id": 17,
+      "name": "Slate",
+      "baseColorTexture": 4294967295,
+      "emissiveTexture": 4294967295,
+      "metallicRoughnessTexture": 4294967295,
+      "normalTexture": 4294967295,
+      "normalScale": 1.0,
+      "transmissionTexture": 4294967295,
+      "specularTexture": 4294967295,
+      "specularColorTexture": 4294967295,
+      "anisotropyTexture": 4294967295,
+      "sheenColorTexture": 4294967295,
+      "sheenRoughnessTexture": 4294967295,
+      "clearcoatTexture": 4294967295,
+      "clearcoatRoughnessTexture": 4294967295,
+      "baseColorFactor": [
+        0.017999999225139618,
+        0.05999999865889549,
+        0.10000000149011612,
+        1.0
+      ],
+      "emissiveFactor": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "metallicFactor": 0.0,
+      "roughnessFactor": 0.3400000035762787,
+      "transmissionFactor": 0.0,
+      "ior": 1.5,
+      "specularFactor": 1.0,
+      "specularColorFactor": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "anisotropyStrength": 0.0,
+      "anisotropyRotation": 0.0,
+      "sheenColorFactor": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "sheenRoughnessFactor": 0.0,
+      "clearcoatFactor": 0.0,
+      "clearcoatRoughnessFactor": 0.0,
+      "subsurfaceFactor": 0.0,
+      "subsurfaceScale": 0.05000000074505806,
+      "subsurfaceColor": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "subsurfaceRadius": [
+        1.0,
+        0.20000000298023224,
+        0.10000000149011612
+      ],
+      "shaderBlockID": 0,
+      "hairBetaM": 0.25,
+      "hairBetaN": 0.5,
+      "hairAlpha": 2.0,
+      "cullMode": 1
+    },
+    {
+      "id": 18,
+      "name": "Backdrop",
+      "baseColorTexture": 4294967295,
+      "emissiveTexture": 4294967295,
+      "metallicRoughnessTexture": 4294967295,
+      "normalTexture": 4294967295,
+      "normalScale": 1.0,
+      "transmissionTexture": 4294967295,
+      "specularTexture": 4294967295,
+      "specularColorTexture": 4294967295,
+      "anisotropyTexture": 4294967295,
+      "sheenColorTexture": 4294967295,
+      "sheenRoughnessTexture": 4294967295,
+      "clearcoatTexture": 4294967295,
+      "clearcoatRoughnessTexture": 4294967295,
+      "baseColorFactor": [
+        0.012000000104308128,
+        0.03999999910593033,
+        0.10999999940395355,
+        1.0
+      ],
+      "emissiveFactor": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "metallicFactor": 0.0,
+      "roughnessFactor": 0.7799999713897705,
+      "transmissionFactor": 0.0,
+      "ior": 1.5,
+      "specularFactor": 1.0,
+      "specularColorFactor": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "anisotropyStrength": 0.0,
+      "anisotropyRotation": 0.0,
+      "sheenColorFactor": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "sheenRoughnessFactor": 0.0,
+      "clearcoatFactor": 0.0,
+      "clearcoatRoughnessFactor": 0.0,
+      "subsurfaceFactor": 0.0,
+      "subsurfaceScale": 0.05000000074505806,
+      "subsurfaceColor": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "subsurfaceRadius": [
+        1.0,
+        0.20000000298023224,
+        0.10000000149011612
+      ],
+      "shaderBlockID": 0,
+      "hairBetaM": 0.25,
+      "hairBetaN": 0.5,
+      "hairAlpha": 2.0,
+      "cullMode": 1
+    },
+    {
+      "id": 19,
+      "name": "Halo",
+      "baseColorTexture": 4294967295,
+      "emissiveTexture": 4294967295,
+      "metallicRoughnessTexture": 4294967295,
+      "normalTexture": 4294967295,
+      "normalScale": 1.0,
+      "transmissionTexture": 4294967295,
+      "specularTexture": 4294967295,
+      "specularColorTexture": 4294967295,
+      "anisotropyTexture": 4294967295,
+      "sheenColorTexture": 4294967295,
+      "sheenRoughnessTexture": 4294967295,
+      "clearcoatTexture": 4294967295,
+      "clearcoatRoughnessTexture": 4294967295,
+      "baseColorFactor": [
+        0.017999999225139618,
+        0.12999999523162842,
+        0.23000000417232513,
+        1.0
+      ],
+      "emissiveFactor": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "metallicFactor": 0.0,
+      "roughnessFactor": 0.6800000071525574,
+      "transmissionFactor": 0.0,
+      "ior": 1.5,
+      "specularFactor": 1.0,
+      "specularColorFactor": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "anisotropyStrength": 0.0,
+      "anisotropyRotation": 0.0,
+      "sheenColorFactor": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "sheenRoughnessFactor": 0.0,
+      "clearcoatFactor": 0.0,
+      "clearcoatRoughnessFactor": 0.0,
+      "subsurfaceFactor": 0.0,
+      "subsurfaceScale": 0.05000000074505806,
+      "subsurfaceColor": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "subsurfaceRadius": [
+        1.0,
+        0.20000000298023224,
+        0.10000000149011612
+      ],
+      "shaderBlockID": 0,
+      "hairBetaM": 0.25,
+      "hairBetaN": 0.5,
+      "hairAlpha": 2.0,
+      "cullMode": 1
+    },
+    {
+      "id": 20,
+      "name": "Gunmetal",
+      "baseColorTexture": 4294967295,
+      "emissiveTexture": 4294967295,
+      "metallicRoughnessTexture": 4294967295,
+      "normalTexture": 4294967295,
+      "normalScale": 1.0,
+      "transmissionTexture": 4294967295,
+      "specularTexture": 4294967295,
+      "specularColorTexture": 4294967295,
+      "anisotropyTexture": 4294967295,
+      "sheenColorTexture": 4294967295,
+      "sheenRoughnessTexture": 4294967295,
+      "clearcoatTexture": 4294967295,
+      "clearcoatRoughnessTexture": 4294967295,
+      "baseColorFactor": [
+        0.04500000178813934,
+        0.0949999988079071,
+        0.1599999964237213,
+        1.0
+      ],
+      "emissiveFactor": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "metallicFactor": 0.6499999761581421,
+      "roughnessFactor": 0.3199999928474426,
+      "transmissionFactor": 0.0,
+      "ior": 1.5,
+      "specularFactor": 1.0,
+      "specularColorFactor": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "anisotropyStrength": 0.0,
+      "anisotropyRotation": 0.0,
+      "sheenColorFactor": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "sheenRoughnessFactor": 0.0,
+      "clearcoatFactor": 0.0,
+      "clearcoatRoughnessFactor": 0.0,
+      "subsurfaceFactor": 0.0,
+      "subsurfaceScale": 0.05000000074505806,
+      "subsurfaceColor": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "subsurfaceRadius": [
+        1.0,
+        0.20000000298023224,
+        0.10000000149011612
+      ],
+      "shaderBlockID": 0,
+      "hairBetaM": 0.25,
+      "hairBetaN": 0.5,
+      "hairAlpha": 2.0,
+      "cullMode": 1
+    },
+    {
+      "id": 21,
+      "name": "Phosphor",
+      "baseColorTexture": 4294967295,
+      "emissiveTexture": 4294967295,
+      "metallicRoughnessTexture": 4294967295,
+      "normalTexture": 4294967295,
+      "normalScale": 1.0,
+      "transmissionTexture": 4294967295,
+      "specularTexture": 4294967295,
+      "specularColorTexture": 4294967295,
+      "anisotropyTexture": 4294967295,
+      "sheenColorTexture": 4294967295,
+      "sheenRoughnessTexture": 4294967295,
+      "clearcoatTexture": 4294967295,
+      "clearcoatRoughnessTexture": 4294967295,
+      "baseColorFactor": [
+        0.3799999952316284,
+        1.0,
+        0.8600000143051147,
+        1.0
+      ],
+      "emissiveFactor": [
+        0.6079999804496765,
+        1.600000023841858,
+        1.3760000467300415
+      ],
+      "metallicFactor": 0.0,
+      "roughnessFactor": 0.3199999928474426,
+      "transmissionFactor": 0.0,
+      "ior": 1.5,
+      "specularFactor": 1.0,
+      "specularColorFactor": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "anisotropyStrength": 0.0,
+      "anisotropyRotation": 0.0,
+      "sheenColorFactor": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "sheenRoughnessFactor": 0.0,
+      "clearcoatFactor": 0.0,
+      "clearcoatRoughnessFactor": 0.0,
+      "subsurfaceFactor": 0.0,
+      "subsurfaceScale": 0.05000000074505806,
+      "subsurfaceColor": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "subsurfaceRadius": [
+        1.0,
+        0.20000000298023224,
+        0.10000000149011612
+      ],
+      "shaderBlockID": 0,
+      "hairBetaM": 0.25,
+      "hairBetaN": 0.5,
+      "hairAlpha": 2.0,
+      "cullMode": 1
+    },
+    {
+      "id": 22,
+      "name": "Lagoon",
+      "baseColorTexture": 4294967295,
+      "emissiveTexture": 4294967295,
+      "metallicRoughnessTexture": 4294967295,
+      "normalTexture": 4294967295,
+      "normalScale": 1.0,
+      "transmissionTexture": 4294967295,
+      "specularTexture": 4294967295,
+      "specularColorTexture": 4294967295,
+      "anisotropyTexture": 4294967295,
+      "sheenColorTexture": 4294967295,
+      "sheenRoughnessTexture": 4294967295,
+      "clearcoatTexture": 4294967295,
+      "clearcoatRoughnessTexture": 4294967295,
+      "baseColorFactor": [
+        0.023000000044703484,
+        0.5699999928474426,
+        0.5199999809265137,
+        1.0
+      ],
+      "emissiveFactor": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "metallicFactor": 0.23999999463558197,
+      "roughnessFactor": 0.28999999165534973,
+      "transmissionFactor": 0.0,
+      "ior": 1.5,
+      "specularFactor": 1.0,
+      "specularColorFactor": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "anisotropyStrength": 0.0,
+      "anisotropyRotation": 0.0,
+      "sheenColorFactor": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "sheenRoughnessFactor": 0.0,
+      "clearcoatFactor": 0.0,
+      "clearcoatRoughnessFactor": 0.0,
+      "subsurfaceFactor": 0.0,
+      "subsurfaceScale": 0.05000000074505806,
+      "subsurfaceColor": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "subsurfaceRadius": [
+        1.0,
+        0.20000000298023224,
+        0.10000000149011612
+      ],
+      "shaderBlockID": 0,
+      "hairBetaM": 0.25,
+      "hairBetaN": 0.5,
+      "hairAlpha": 2.0,
+      "cullMode": 1
+    },
+    {
+      "id": 23,
+      "name": "Rose diode",
+      "baseColorTexture": 4294967295,
+      "emissiveTexture": 4294967295,
+      "metallicRoughnessTexture": 4294967295,
+      "normalTexture": 4294967295,
+      "normalScale": 1.0,
+      "transmissionTexture": 4294967295,
+      "specularTexture": 4294967295,
+      "specularColorTexture": 4294967295,
+      "anisotropyTexture": 4294967295,
+      "sheenColorTexture": 4294967295,
+      "sheenRoughnessTexture": 4294967295,
+      "clearcoatTexture": 4294967295,
+      "clearcoatRoughnessTexture": 4294967295,
+      "baseColorFactor": [
+        1.0,
+        0.12600000202655792,
+        0.11500000208616257,
+        1.0
+      ],
+      "emissiveFactor": [
+        0.8500000238418579,
+        0.1071000024676323,
+        0.09775000810623169
+      ],
+      "metallicFactor": 0.0,
+      "roughnessFactor": 0.38999998569488525,
+      "transmissionFactor": 0.0,
+      "ior": 1.5,
+      "specularFactor": 1.0,
+      "specularColorFactor": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "anisotropyStrength": 0.0,
+      "anisotropyRotation": 0.0,
+      "sheenColorFactor": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "sheenRoughnessFactor": 0.0,
+      "clearcoatFactor": 0.0,
+      "clearcoatRoughnessFactor": 0.0,
+      "subsurfaceFactor": 0.0,
+      "subsurfaceScale": 0.05000000074505806,
+      "subsurfaceColor": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "subsurfaceRadius": [
+        1.0,
+        0.20000000298023224,
+        0.10000000149011612
+      ],
+      "shaderBlockID": 0,
+      "hairBetaM": 0.25,
+      "hairBetaN": 0.5,
+      "hairAlpha": 2.0,
+      "cullMode": 1
+    },
+    {
+      "id": 24,
+      "name": "Porcelain",
+      "baseColorTexture": 4294967295,
+      "emissiveTexture": 4294967295,
+      "metallicRoughnessTexture": 4294967295,
+      "normalTexture": 4294967295,
+      "normalScale": 1.0,
+      "transmissionTexture": 4294967295,
+      "specularTexture": 4294967295,
+      "specularColorTexture": 4294967295,
+      "anisotropyTexture": 4294967295,
+      "sheenColorTexture": 4294967295,
+      "sheenRoughnessTexture": 4294967295,
+      "clearcoatTexture": 4294967295,
+      "clearcoatRoughnessTexture": 4294967295,
+      "baseColorFactor": [
+        0.9399999976158142,
+        0.8799999952316284,
+        0.699999988079071,
+        1.0
+      ],
+      "emissiveFactor": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "metallicFactor": 0.07999999821186066,
+      "roughnessFactor": 0.25999999046325684,
+      "transmissionFactor": 0.0,
+      "ior": 1.5,
+      "specularFactor": 1.0,
+      "specularColorFactor": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "anisotropyStrength": 0.0,
+      "anisotropyRotation": 0.0,
+      "sheenColorFactor": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "sheenRoughnessFactor": 0.0,
+      "clearcoatFactor": 0.0,
+      "clearcoatRoughnessFactor": 0.0,
+      "subsurfaceFactor": 0.0,
+      "subsurfaceScale": 0.05000000074505806,
+      "subsurfaceColor": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "subsurfaceRadius": [
+        1.0,
+        0.20000000298023224,
+        0.10000000149011612
+      ],
+      "shaderBlockID": 0,
+      "hairBetaM": 0.25,
+      "hairBetaN": 0.5,
+      "hairAlpha": 2.0,
+      "cullMode": 1
+    },
+    {
+      "id": 25,
+      "name": "Night glass",
+      "baseColorTexture": 4294967295,
+      "emissiveTexture": 4294967295,
+      "metallicRoughnessTexture": 4294967295,
+      "normalTexture": 4294967295,
+      "normalScale": 1.0,
+      "transmissionTexture": 4294967295,
+      "specularTexture": 4294967295,
+      "specularColorTexture": 4294967295,
+      "anisotropyTexture": 4294967295,
+      "sheenColorTexture": 4294967295,
+      "sheenRoughnessTexture": 4294967295,
+      "clearcoatTexture": 4294967295,
+      "clearcoatRoughnessTexture": 4294967295,
+      "baseColorFactor": [
+        0.006000000052154064,
+        0.013000000268220901,
+        0.03099999949336052,
+        1.0
+      ],
+      "emissiveFactor": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "metallicFactor": 0.2800000011920929,
+      "roughnessFactor": 0.23000000417232513,
+      "transmissionFactor": 0.0,
+      "ior": 1.5,
+      "specularFactor": 1.0,
+      "specularColorFactor": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "anisotropyStrength": 0.0,
+      "anisotropyRotation": 0.0,
+      "sheenColorFactor": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "sheenRoughnessFactor": 0.0,
+      "clearcoatFactor": 0.0,
+      "clearcoatRoughnessFactor": 0.0,
+      "subsurfaceFactor": 0.0,
+      "subsurfaceScale": 0.05000000074505806,
+      "subsurfaceColor": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "subsurfaceRadius": [
+        1.0,
+        0.20000000298023224,
+        0.10000000149011612
+      ],
+      "shaderBlockID": 0,
+      "hairBetaM": 0.25,
+      "hairBetaN": 0.5,
+      "hairAlpha": 2.0,
+      "cullMode": 1
+    },
+    {
+      "id": 26,
+      "name": "Saffron",
+      "baseColorTexture": 4294967295,
+      "emissiveTexture": 4294967295,
+      "metallicRoughnessTexture": 4294967295,
+      "normalTexture": 4294967295,
+      "normalScale": 1.0,
+      "transmissionTexture": 4294967295,
+      "specularTexture": 4294967295,
+      "specularColorTexture": 4294967295,
+      "anisotropyTexture": 4294967295,
+      "sheenColorTexture": 4294967295,
+      "sheenRoughnessTexture": 4294967295,
+      "clearcoatTexture": 4294967295,
+      "clearcoatRoughnessTexture": 4294967295,
+      "baseColorFactor": [
+        1.0,
+        0.3799999952316284,
+        0.035999998450279236,
+        1.0
+      ],
+      "emissiveFactor": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "metallicFactor": 0.23000000417232513,
+      "roughnessFactor": 0.2800000011920929,
+      "transmissionFactor": 0.0,
+      "ior": 1.5,
+      "specularFactor": 1.0,
+      "specularColorFactor": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "anisotropyStrength": 0.0,
+      "anisotropyRotation": 0.0,
+      "sheenColorFactor": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "sheenRoughnessFactor": 0.0,
+      "clearcoatFactor": 0.0,
+      "clearcoatRoughnessFactor": 0.0,
+      "subsurfaceFactor": 0.0,
+      "subsurfaceScale": 0.05000000074505806,
+      "subsurfaceColor": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "subsurfaceRadius": [
+        1.0,
+        0.20000000298023224,
+        0.10000000149011612
+      ],
+      "shaderBlockID": 0,
+      "hairBetaM": 0.25,
+      "hairBetaN": 0.5,
+      "hairAlpha": 2.0,
+      "cullMode": 1
+    }
+  ],
+  "textures": [],
+  "meshes": [
+    {
+      "id": 27,
+      "node": 0,
+      "skin": -1,
+      "asset": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+      "part": "94875787-6441-4e94-9571-a5f3b922dd9e/98a17128-9a81-4664-bbf3-c76ff1d75f77/0",
+      "revision": "67f700fd-a211-8b5b-b70b-00b4678c683b",
+      "resource": 0
+    },
+    {
+      "id": 28,
+      "node": 3,
+      "skin": -1,
+      "asset": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+      "part": "94875787-6441-4e94-9571-a5f3b922dd9e/98a17128-9a81-4664-bbf3-c76ff1d75f77/0",
+      "revision": "67f700fd-a211-8b5b-b70b-00b4678c683b",
+      "resource": 0
+    },
+    {
+      "id": 29,
+      "node": 4,
+      "skin": -1,
+      "asset": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+      "part": "d5669fd8-4162-4a57-8da0-e37607f8f1c8/de1bf70b-71b2-45f5-bb36-9c91a5348053/0",
+      "revision": "d2bd1edc-2aa4-80e7-9bb1-d4f09863f0cd",
+      "resource": 1
+    },
+    {
+      "id": 30,
+      "node": 4,
+      "skin": -1,
+      "asset": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+      "part": "d5669fd8-4162-4a57-8da0-e37607f8f1c8/da4f5e79-f447-4600-90be-ad2a963e5ff1/0",
+      "revision": "37d17e25-1219-8bbf-9d10-2402f457c863",
+      "resource": 2
+    },
+    {
+      "id": 31,
+      "node": 4,
+      "skin": -1,
+      "asset": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+      "part": "d5669fd8-4162-4a57-8da0-e37607f8f1c8/911cb017-25e6-4d4e-9e41-619d0ad3d7b9/0",
+      "revision": "6302e478-b4c7-88b7-a890-aaebec6a7b0d",
+      "resource": 3
+    },
+    {
+      "id": 32,
+      "node": 4,
+      "skin": -1,
+      "asset": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+      "part": "d5669fd8-4162-4a57-8da0-e37607f8f1c8/be5d4f1f-345e-4745-9bef-76b6621857e8/0",
+      "revision": "92a792ff-51b0-8349-8a89-7c3843fb16d5",
+      "resource": 4
+    },
+    {
+      "id": 33,
+      "node": 4,
+      "skin": -1,
+      "asset": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+      "part": "d5669fd8-4162-4a57-8da0-e37607f8f1c8/af07f8fa-a1d7-4a88-ba5f-29580132df14/0",
+      "revision": "26dadcd0-ea2f-830e-8106-f1f3db6d31fc",
+      "resource": 5
+    },
+    {
+      "id": 34,
+      "node": 4,
+      "skin": -1,
+      "asset": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+      "part": "d5669fd8-4162-4a57-8da0-e37607f8f1c8/ee2ead18-98bc-44f8-8ed4-2fbe4b189710/0",
+      "revision": "c1d9fb08-c3de-84b1-9d9c-235308bbce09",
+      "resource": 6
+    },
+    {
+      "id": 35,
+      "node": 6,
+      "skin": 0,
+      "asset": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+      "part": "de84cbbd-24f2-4741-9dd2-2cd57bd8f6b4/060f10db-9a20-46c3-a949-642111147280/4",
+      "revision": "28447b8e-20c5-8aa2-ab02-a9a600df1a7a",
+      "resource": 7
+    },
+    {
+      "id": 36,
+      "node": 6,
+      "skin": 0,
+      "asset": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+      "part": "de84cbbd-24f2-4741-9dd2-2cd57bd8f6b4/116882b0-14eb-470c-9dd0-b311b36c4e73/4",
+      "revision": "d7ac70ac-1d28-8d6b-a3c8-31bc8ba1bf39",
+      "resource": 8
+    },
+    {
+      "id": 37,
+      "node": 7,
+      "skin": 0,
+      "asset": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+      "part": "6327f56d-3007-4073-81ed-fdccd5981481/94c59ae4-323d-4a29-8c15-fec8daaf85cb/4",
+      "revision": "c33aada9-15d1-8b16-9c90-03910259dff8",
+      "resource": 9
+    },
+    {
+      "id": 38,
+      "node": 7,
+      "skin": 0,
+      "asset": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+      "part": "6327f56d-3007-4073-81ed-fdccd5981481/50c5ef3b-8278-4235-be68-7dd84ab612e7/4",
+      "revision": "73a44f16-9eb9-8a25-9e92-87469580e8a3",
+      "resource": 10
+    },
+    {
+      "id": 39,
+      "node": 7,
+      "skin": 0,
+      "asset": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+      "part": "6327f56d-3007-4073-81ed-fdccd5981481/46c2cbdb-ecbd-451a-a582-98a60ee1d49b/4",
+      "revision": "f881a345-4ed0-890c-93db-87373db4cc0e",
+      "resource": 11
+    },
+    {
+      "id": 40,
+      "node": 7,
+      "skin": 0,
+      "asset": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+      "part": "6327f56d-3007-4073-81ed-fdccd5981481/9a410b0d-35dc-4698-a77a-217763663bee/4",
+      "revision": "4a1f64d9-205a-8d22-a1cd-1f9e94cccb04",
+      "resource": 12
+    },
+    {
+      "id": 41,
+      "node": 7,
+      "skin": 0,
+      "asset": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+      "part": "6327f56d-3007-4073-81ed-fdccd5981481/77b6ad32-9a5e-47bd-8600-4cbd9ebdfd61/4",
+      "revision": "a2cfec01-6972-88f1-aad4-fd36779b8531",
+      "resource": 13
+    },
+    {
+      "id": 42,
+      "node": 7,
+      "skin": 0,
+      "asset": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+      "part": "6327f56d-3007-4073-81ed-fdccd5981481/148b27bc-e593-4078-a20c-cedbbf8f1e6f/4",
+      "revision": "cde1edcc-1d36-86e2-9304-87fd4a7e175c",
+      "resource": 14
+    },
+    {
+      "id": 43,
+      "node": 7,
+      "skin": 0,
+      "asset": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+      "part": "6327f56d-3007-4073-81ed-fdccd5981481/20113443-ab5a-452c-a4f0-f5a9b4f5d3d3/4",
+      "revision": "140fdb02-08b8-8efa-b6eb-a2ff7ab6b656",
+      "resource": 15
+    },
+    {
+      "id": 44,
+      "node": 7,
+      "skin": 0,
+      "asset": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+      "part": "6327f56d-3007-4073-81ed-fdccd5981481/e90b9767-442e-4585-adf5-e372d679b709/4",
+      "revision": "a0f0d500-60a5-82a1-be67-dc7e7509be49",
+      "resource": 16
+    }
+  ],
+  "meshResources": [
+    {
+      "asset": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+      "part": "94875787-6441-4e94-9571-a5f3b922dd9e/98a17128-9a81-4664-bbf3-c76ff1d75f77/0"
+    },
+    {
+      "asset": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+      "part": "d5669fd8-4162-4a57-8da0-e37607f8f1c8/de1bf70b-71b2-45f5-bb36-9c91a5348053/0"
+    },
+    {
+      "asset": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+      "part": "d5669fd8-4162-4a57-8da0-e37607f8f1c8/da4f5e79-f447-4600-90be-ad2a963e5ff1/0"
+    },
+    {
+      "asset": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+      "part": "d5669fd8-4162-4a57-8da0-e37607f8f1c8/911cb017-25e6-4d4e-9e41-619d0ad3d7b9/0"
+    },
+    {
+      "asset": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+      "part": "d5669fd8-4162-4a57-8da0-e37607f8f1c8/be5d4f1f-345e-4745-9bef-76b6621857e8/0"
+    },
+    {
+      "asset": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+      "part": "d5669fd8-4162-4a57-8da0-e37607f8f1c8/af07f8fa-a1d7-4a88-ba5f-29580132df14/0"
+    },
+    {
+      "asset": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+      "part": "d5669fd8-4162-4a57-8da0-e37607f8f1c8/ee2ead18-98bc-44f8-8ed4-2fbe4b189710/0"
+    },
+    {
+      "asset": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+      "part": "de84cbbd-24f2-4741-9dd2-2cd57bd8f6b4/060f10db-9a20-46c3-a949-642111147280/4"
+    },
+    {
+      "asset": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+      "part": "de84cbbd-24f2-4741-9dd2-2cd57bd8f6b4/116882b0-14eb-470c-9dd0-b311b36c4e73/4"
+    },
+    {
+      "asset": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+      "part": "6327f56d-3007-4073-81ed-fdccd5981481/94c59ae4-323d-4a29-8c15-fec8daaf85cb/4"
+    },
+    {
+      "asset": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+      "part": "6327f56d-3007-4073-81ed-fdccd5981481/50c5ef3b-8278-4235-be68-7dd84ab612e7/4"
+    },
+    {
+      "asset": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+      "part": "6327f56d-3007-4073-81ed-fdccd5981481/46c2cbdb-ecbd-451a-a582-98a60ee1d49b/4"
+    },
+    {
+      "asset": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+      "part": "6327f56d-3007-4073-81ed-fdccd5981481/9a410b0d-35dc-4698-a77a-217763663bee/4"
+    },
+    {
+      "asset": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+      "part": "6327f56d-3007-4073-81ed-fdccd5981481/77b6ad32-9a5e-47bd-8600-4cbd9ebdfd61/4"
+    },
+    {
+      "asset": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+      "part": "6327f56d-3007-4073-81ed-fdccd5981481/148b27bc-e593-4078-a20c-cedbbf8f1e6f/4"
+    },
+    {
+      "asset": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+      "part": "6327f56d-3007-4073-81ed-fdccd5981481/20113443-ab5a-452c-a4f0-f5a9b4f5d3d3/4"
+    },
+    {
+      "asset": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+      "part": "6327f56d-3007-4073-81ed-fdccd5981481/e90b9767-442e-4585-adf5-e372d679b709/4"
+    }
+  ],
+  "instances": [
+    {
+      "id": 45,
+      "node": 0,
+      "mesh": 0,
+      "material": 0,
+      "motionID": 0,
+      "contributeGI": false
+    },
+    {
+      "id": 46,
+      "node": 3,
+      "mesh": 1,
+      "material": 0,
+      "motionID": 1,
+      "contributeGI": false
+    },
+    {
+      "id": 47,
+      "node": 4,
+      "mesh": 2,
+      "material": 1,
+      "motionID": 2,
+      "contributeGI": false
+    },
+    {
+      "id": 48,
+      "node": 4,
+      "mesh": 3,
+      "material": 2,
+      "motionID": 3,
+      "contributeGI": false
+    },
+    {
+      "id": 49,
+      "node": 4,
+      "mesh": 4,
+      "material": 3,
+      "motionID": 4,
+      "contributeGI": false
+    },
+    {
+      "id": 50,
+      "node": 4,
+      "mesh": 5,
+      "material": 4,
+      "motionID": 5,
+      "contributeGI": false
+    },
+    {
+      "id": 51,
+      "node": 4,
+      "mesh": 6,
+      "material": 5,
+      "motionID": 6,
+      "contributeGI": false
+    },
+    {
+      "id": 52,
+      "node": 4,
+      "mesh": 7,
+      "material": 6,
+      "motionID": 7,
+      "contributeGI": false
+    },
+    {
+      "id": 53,
+      "node": 6,
+      "mesh": 8,
+      "material": 5,
+      "motionID": 8,
+      "contributeGI": false
+    },
+    {
+      "id": 54,
+      "node": 6,
+      "mesh": 9,
+      "material": 7,
+      "motionID": 9,
+      "contributeGI": false
+    },
+    {
+      "id": 55,
+      "node": 7,
+      "mesh": 10,
+      "material": 8,
+      "motionID": 10,
+      "contributeGI": false
+    },
+    {
+      "id": 56,
+      "node": 7,
+      "mesh": 11,
+      "material": 4,
+      "motionID": 11,
+      "contributeGI": false
+    },
+    {
+      "id": 57,
+      "node": 7,
+      "mesh": 12,
+      "material": 9,
+      "motionID": 12,
+      "contributeGI": false
+    },
+    {
+      "id": 58,
+      "node": 7,
+      "mesh": 13,
+      "material": 10,
+      "motionID": 13,
+      "contributeGI": false
+    },
+    {
+      "id": 59,
+      "node": 7,
+      "mesh": 14,
+      "material": 6,
+      "motionID": 14,
+      "contributeGI": false
+    },
+    {
+      "id": 60,
+      "node": 7,
+      "mesh": 15,
+      "material": 0,
+      "motionID": 15,
+      "contributeGI": false
+    },
+    {
+      "id": 61,
+      "node": 7,
+      "mesh": 16,
+      "material": 5,
+      "motionID": 16,
+      "contributeGI": false
+    },
+    {
+      "id": 62,
+      "node": 7,
+      "mesh": 17,
+      "material": 7,
+      "motionID": 17,
+      "contributeGI": false
+    }
+  ],
+  "volumes": [],
+  "cameras": [
+    {
+      "id": 63,
+      "node": 12,
+      "fov": 0.5342189073562622,
+      "nearClip": 0.10000000149011612,
+      "projection": 0,
+      "orthoHalfSize": [
+        0.0,
+        0.0
+      ],
+      "farClip": 0.0,
+      "dof": false,
+      "sensor": 36.0,
+      "fstop": 2.799999952316284,
+      "focus": 10.0,
+      "blades": 0,
+      "bladeRotation": 0.0,
+      "apertureRatio": 1.0
+    }
+  ],
+  "lights": [
+    {
+      "id": 64,
+      "node": 1,
+      "flags": 514,
+      "color": [
+        0.5299999713897705,
+        0.8399999737739563,
+        1.0
+      ],
+      "power": 19.735212326049805,
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "direction": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "params": [
+        0.3799999952316284,
+        1.0,
+        0.7071067690849304,
+        0.0
+      ],
+      "dpdu": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "dpdv": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "normalizePower": true,
+      "intensityScale": 1.0,
+      "contributeGI": false
+    },
+    {
+      "id": 65,
+      "node": 2,
+      "flags": 514,
+      "color": [
+        0.3799999952316284,
+        0.75,
+        1.0
+      ],
+      "power": 44.563385009765625,
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "direction": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "params": [
+        0.3799999952316284,
+        1.0,
+        0.7071067690849304,
+        0.0
+      ],
+      "dpdu": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "dpdv": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "normalizePower": true,
+      "intensityScale": 1.0,
+      "contributeGI": false
+    },
+    {
+      "id": 66,
+      "node": 13,
+      "flags": 514,
+      "color": [
+        1.0,
+        0.8299999833106995,
+        0.6800000071525574
+      ],
+      "power": 44.961273193359375,
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "direction": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "params": [
+        0.3799999952316284,
+        1.0,
+        0.7071067690849304,
+        0.0
+      ],
+      "dpdu": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "dpdv": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "normalizePower": true,
+      "intensityScale": 1.0,
+      "contributeGI": false
+    }
+  ],
+  "clips": [
+    {
+      "id": 67,
+      "name": "Hello",
+      "start": 0.03333333507180214,
+      "end": 4.0333333015441895,
+      "channels": [
+        {
+          "documentID": 71,
+          "path": 0,
+          "interpolation": 1,
+          "nodeID": 9
+        },
+        {
+          "documentID": 72,
+          "path": 1,
+          "interpolation": 0,
+          "nodeID": 9
+        },
+        {
+          "documentID": 73,
+          "path": 2,
+          "interpolation": 0,
+          "nodeID": 9
+        },
+        {
+          "documentID": 74,
+          "path": 0,
+          "interpolation": 0,
+          "nodeID": 10
+        },
+        {
+          "documentID": 75,
+          "path": 1,
+          "interpolation": 1,
+          "nodeID": 10
+        },
+        {
+          "documentID": 76,
+          "path": 2,
+          "interpolation": 0,
+          "nodeID": 10
+        },
+        {
+          "documentID": 77,
+          "path": 0,
+          "interpolation": 0,
+          "nodeID": 11
+        },
+        {
+          "documentID": 78,
+          "path": 1,
+          "interpolation": 1,
+          "nodeID": 11
+        },
+        {
+          "documentID": 79,
+          "path": 2,
+          "interpolation": 0,
+          "nodeID": 11
+        },
+        {
+          "documentID": 80,
+          "path": 0,
+          "interpolation": 0,
+          "nodeID": 12
+        },
+        {
+          "documentID": 81,
+          "path": 1,
+          "interpolation": 1,
+          "nodeID": 12
+        },
+        {
+          "documentID": 82,
+          "path": 2,
+          "interpolation": 0,
+          "nodeID": 12
+        },
+        {
+          "documentID": 83,
+          "path": 3,
+          "interpolation": 1,
+          "nodeID": 7
+        }
+      ],
+      "binding": {
+        "assetID": "1c924bf7-e69d-4083-8b07-eb96798ad8e9",
+        "part": "45935e47-2a35-46fb-bd21-f7c1ec644aaa",
+        "targetRoot": 1,
+        "issue": "",
+        "filtered": false
+      }
+    }
+  ],
+  "tracks": [],
+  "components": [
+    {
+      "id": 68,
+      "owner": 7,
+      "type": "Armature",
+      "fields": [
+        {
+          "name": "root",
+          "type": "Node",
+          "value": 9
+        }
+      ]
+    },
+    {
+      "id": 69,
+      "owner": 8,
+      "type": "Armature",
+      "fields": [
+        {
+          "name": "root",
+          "type": "Node",
+          "value": 9
+        }
+      ]
+    },
+    {
+      "id": 70,
+      "owner": 6,
+      "type": "Animator",
+      "fields": [
+        {
+          "name": "clip",
+          "type": "Clip",
+          "value": 67
+        },
+        {
+          "name": "autoplay",
+          "type": "boolean",
+          "value": true
+        },
+        {
+          "name": "loop",
+          "type": "boolean",
+          "value": true
+        },
+        {
+          "name": "speed",
+          "type": "number",
+          "value": 1.0
+        }
+      ]
+    },
+    {
+      "id": 84,
+      "owner": 6,
+      "type": "LuaBehaviour",
+      "fields": [
+        {
+          "name": "evening",
+          "type": "Node",
+          "value": 1
+        },
+        {
+          "name": "face",
+          "type": "Node",
+          "value": 7
+        },
+        {
+          "name": "morning",
+          "type": "Node",
+          "value": 4
+        }
+      ],
+      "scriptAsset": "6725cffe-6c54-40f4-adb3-a1cde1f307ed",
+      "scriptName": "Expression.lua",
+      "scriptSource": ""
+    }
+  ]
+}

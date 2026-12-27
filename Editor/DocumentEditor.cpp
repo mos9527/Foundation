@@ -509,6 +509,8 @@ namespace Editor
             mesh.lightmapCooked = old.lightmapCooked;
             mesh.packed = std::move(old.packed);
             mesh.palette = std::move(old.palette);
+            mesh.cachedWeights = std::move(old.cachedWeights);
+            mesh.morphed = std::move(old.morphed);
         }
         // Resolve workspace selections against the incoming IDs before replacing the authoring arrays.
         auto remap = [](auto const& old, auto const& fresh, int index)

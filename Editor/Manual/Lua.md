@@ -104,6 +104,28 @@ for a working circuit, hoist and gate.
 
 The focused Game view reads the first connected SDL gamepad. Losing focus clears pending input. Stick axes are `GamepadLeftX`, `GamepadLeftY`, `GamepadRightX` and `GamepadRightY`. Positive values point right or down. `GamepadL2` and `GamepadR2` range from 0 to 1. Buttons use ImGui names such as `GamepadFaceDown`, `GamepadDpadUp`, `GamepadBack` and `GamepadStart`.
 
+### Shape keys
+
+| Call | Effect |
+| --- | --- |
+| `game.shape_keys(node)` | Returns an ordered array of names, empty for a node with no shape keys. |
+| `game.shape_key(node, name)` | Reads the current weight, including animation and any Play override. |
+| `game.set_shape_key(node, name, weight)` | Overrides one key with a finite number until changed or released. |
+| `game.set_shape_key(node, name, nil)` | Releases the override and immediately reveals the sampled value. |
+
+Use the mesh node ID and the exact case-sensitive name shown in the Inspector. An invalid node, unknown key or non-finite weight raises a Lua error. Overrides belong to the Play session. Use `late_update` to read this tick's animation. [Orbit](Examples/Orbit/Assets/Expression.lua) demonstrates a temporary wink.
+
+```lua
+function face:late_update(dt)
+    if game.down("wink") then
+        game.set_shape_key(self.node, "Blink.L", 1)
+    elseif self.winking then
+        game.set_shape_key(self.node, "Blink.L", nil)
+    end
+    self.winking = game.down("wink")
+end
+```
+
 ### A skinned cape
 
 In `start`, call `self.cape = game.cape(self.silk, 11)` with a skinned mesh node and its column count. See [Sunspire](Examples/Sunspire/README.md). The returned handle lives for this Play session. Call `self.cape:set_wind(x, y, z)` with a world-space air velocity in m/s up to 50 m/s. Call `self.cape:reset()` to restore the initial local lattice and clear velocity on the next physics tick.

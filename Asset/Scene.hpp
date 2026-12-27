@@ -1,4 +1,5 @@
 #pragma once
+#include <optional>
 #include <Resource/Curve.hpp>
 #include <Resource/Material.hpp>
 #include <Resource/Mesh.hpp>
@@ -13,6 +14,13 @@ namespace Asset
         float3 scale{1};
         mat4 Matrix() const;
         static Transform FromMatrix(mat4 const& value);
+    };
+    struct ShapeKey
+    {
+        String name;
+        float initial{}, weight{}, pose{}; // Imported default, authored value and sampled animation.
+        std::optional<float> overrideWeight; // Play only, survives animation sampling until released.
+        float Value() const { return overrideWeight.value_or(pose); }
     };
     struct Node
     {
@@ -32,6 +40,7 @@ namespace Asset
         // All nodes of a placement share the document ID of its anchor, including sibling roots.
         String assetID, sourceName, sourceKey;
         uint64_t instanceRoot{};
+        Vector<ShapeKey> shapeKeys{GLOBAL_ALLOC};
         mat4 OriginWorld() const { return glm::translate(world, origin); }
         Transform AtOrigin(Transform local, float3 parentOrigin) const;
         Transform FromOrigin(Transform pivot, float3 parentOrigin) const;
@@ -52,6 +61,10 @@ namespace Asset
         AssetArray<FCurveLeaf> leaves{GLOBAL_ALLOC};
         FSerializedBounds bounds{FSerializedBounds::Empty()};
     };
+    struct MorphTarget
+    {
+        AssetArray<float3> positions{GLOBAL_ALLOC}, normals{GLOBAL_ALLOC}, tangents{GLOBAL_ALLOC};
+    };
     struct Mesh
     {
         AssetArray<FVertex> vertices{GLOBAL_ALLOC};
@@ -64,12 +77,14 @@ namespace Asset
         AssetArray<float4> weights{GLOBAL_ALLOC};
         SharedPtr<const Curve> curve;
         String importPart;
+        Vector<MorphTarget> targets{GLOBAL_ALLOC};
     };
     enum class ChannelPath
     {
         Translation,
         Rotation,
-        Scale
+        Scale,
+        Weights
     };
     enum class Interpolation
     {
@@ -80,6 +95,7 @@ namespace Asset
     struct ChannelKeys
     {
         Vector<float> times{GLOBAL_ALLOC};
+        // Weight samples span ceil(target count / 4) float4s, including cubic tangents.
         Vector<float4> values{GLOBAL_ALLOC};
     };
     struct Channel

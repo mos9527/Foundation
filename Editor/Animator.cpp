@@ -328,6 +328,44 @@ namespace Editor
         return PushPoint(L, float3(host.world.nodes[node->second].world[3]));
     }
 
+    int PlaySession::ShapeWeights(lua_State* L, bool list, bool write)
+    {
+        auto& host = Host(L);
+        auto node = host.nodeIndices.find(uint64_t(luaL_checkinteger(L, 1)));
+        if (node == host.nodeIndices.end())
+            return luaL_error(L, "Expected a live Node");
+        auto& keys = host.world.nodes[node->second].shapeKeys;
+        if (list)
+        {
+            lua_createtable(L, int(keys.size()), 0);
+            for (size_t i = 0; i < keys.size(); ++i)
+            {
+                lua_pushstring(L, keys[i].name.c_str());
+                lua_rawseti(L, -2, i + 1);
+            }
+            return 1;
+        }
+        auto it = std::ranges::find(keys, StringView(luaL_checkstring(L, 2)), &ShapeKey::name);
+        if (it == keys.end())
+            return luaL_argerror(L, 2, "unknown shape key on this node");
+        if (!write)
+        {
+            lua_pushnumber(L, it->Value());
+            return 1;
+        }
+        host.RequireUpdate(L);
+        if (lua_isnil(L, 3))
+            it->overrideWeight.reset();
+        else
+        {
+            float weight = float(luaL_checknumber(L, 3));
+            luaL_argcheck(L, std::isfinite(weight), 3, "expected a finite weight or nil");
+            it->overrideWeight = weight;
+        }
+        host.needsPublish = true;
+        return 0;
+    }
+
     int PlaySession::SetNodePose(lua_State* L)
     {
         Host(L).RequireUpdate(L);

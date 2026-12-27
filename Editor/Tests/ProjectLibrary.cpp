@@ -121,7 +121,7 @@ static void CheckSkin(ProjectLibrary& library, fs::path const& folder)
     CHECK(model.components[0].owner == model.nodes[model.meshes[0].node].documentID);
     CHECK(model.components[0].fields.front().target == model.nodes[model.skins[0].joints.front()].documentID);
     model.Evaluate(0, -1);
-    CHECK(model.meshes[0].PackSkin(model.skins[0], model.nodes));
+    CHECK(model.meshes[0].PackDeformed(model.skins, model.nodes));
     CHECK(model.PlaceAt({2, 3, 4}) == model.order.front());
     model.Evaluate(0, -1);
     auto const& mesh = model.meshes.front();

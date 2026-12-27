@@ -214,6 +214,98 @@ namespace
         CHECK(SDL_RemovePath(path.c_str()));
     }
 
+    void CheckShapeKeys(const char* folder)
+    {
+        auto scene = Fixture();
+        scene.tracks.clear();
+        auto mesh = ConstructShared<Asset::Mesh>(GLOBAL_ALLOC, *scene.meshes[0].source);
+        for (auto& v : mesh->vertices)
+        {
+            v.normal = {0, 0, 1};
+            v.tangent = {1, 0, 0};
+        }
+        mesh->targets.resize(5);
+        mesh->targets[4].positions.resize(3, float3(0));
+        mesh->targets[4].positions[1].z = 2;
+        scene.meshes[0].source = mesh;
+        scene.instances[0].contributeGI = false;
+        auto& node = scene.nodes[0];
+        for (int i = 0; i < 5; ++i)
+            node.shapeKeys.push_back({Format("Key {}", i), .1f, .25f, .25f});
+        auto& clip = scene.clips.front();
+        clip.end = 1;
+        auto& channel = clip.channels.front();
+        channel.path = ChannelPath::Weights;
+        channel.interpolation = Interpolation::Cubic;
+        auto keys = ConstructShared<ChannelKeys>(GLOBAL_ALLOC);
+        keys->times = {0, 1};
+        keys->values.resize(12, float4(0));
+        keys->values[5].x = 1; // Outgoing tangent for key 5 at time zero.
+        keys->values[9].x = 1;
+        channel.keys = keys;
+        auto& row = scene.meshes.front();
+        scene.Evaluate(.5f, 0);
+        CHECK(row.PackDeformed(scene.skins, scene.nodes));
+        CHECK(row.packed[1].position.z == 1.25f && row.morphed[1].normal.x < 0);
+        CHECK(!row.PackDeformed(scene.skins, scene.nodes));
+        scene.Evaluate(0, -1);
+        CHECK(row.PackDeformed(scene.skins, scene.nodes) && row.packed[1].position.z == .5f);
+        DocumentHistory history;
+        history.Reset(scene);
+        node.shapeKeys[4].weight = -.2f;
+        CHECK(history.Commit(scene, "Edit Shape Key", Fields(Section::Nodes)));
+        CHECK(ApplyPropertyEdit(scene, *history.Step(false), false));
+        history.Accept(false);
+        CHECK(node.shapeKeys.size() == 5 && node.shapeKeys[4].weight == .25f);
+        CHECK(ApplyPropertyEdit(scene, *history.Step(true), true));
+        history.Accept(true);
+        CHECK(node.shapeKeys[4].weight == -.2f);
+        String error;
+        for (bool cooked : {false, true})
+        {
+            auto file = Format("{}/morph-{}.{}", folder, SDL_GetTicksNS(), cooked ? "fscn" : "fndoc");
+            CHECK_MSG(cooked ? CookDesktopScene(file.c_str(), history.Current(), error)
+                             : SaveDocumentFile(file.c_str(), history.Current(), error), "{}", error);
+            SceneData loaded;
+            CHECK_MSG(cooked ? LoadCookedScene(file.c_str(), loaded, error)
+                             : LoadDocumentFile(file.c_str(), loaded, error), "{}", error);
+            CHECK(SDL_RemovePath(file.c_str()));
+            CHECK(loaded.nodes[0].shapeKeys[4].weight == -.2f && !loaded.meshes[0].cooked);
+            loaded.Evaluate(.5f, 0);
+            CHECK(loaded.meshes[0].PackDeformed(loaded.skins, loaded.nodes));
+            CHECK(loaded.meshes[0].packed[1].position.z == 1.25f);
+        }
+
+        auto& animator = scene.components.emplace_back(AnimatorComponent());
+        animator.owner = node.documentID;
+        scene.ResolveAnimators();
+        auto& key = node.shapeKeys[4];
+        key.weight = .25f;
+        ClipSample base{0, 1, .5f};
+        ClipSample layer{0, .5f, .5f, ClipSample::Mode::Additive};
+        scene.SamplePose({&layer, 1}, {&base, 1});
+        CHECK(key.pose == .8125f);
+        layer.mode = ClipSample::Mode::FromFirst;
+        scene.SamplePose({&layer, 1});
+        CHECK(key.pose == .5625f);
+        layer.mode = ClipSample::Mode::Override;
+        scene.SamplePose({&layer, 1});
+        CHECK(key.pose == .4375f);
+        key.overrideWeight = 1.f;
+        scene.SamplePose({});
+        CHECK(key.Value() == 1 && key.pose == .25f);
+        mesh->joints.resize(3, glm::uvec4(0));
+        mesh->weights.resize(3, float4(1, 0, 0, 0));
+        auto& skin = scene.skins.emplace_back();
+        skin.joints = {1};
+        skin.inverseBind = {mat4(1)};
+        scene.nodes[1].world = glm::scale(mat4(1), float3(1, 1, 3));
+        row.skin = 0;
+        CHECK(row.PackDeformed(scene.skins, scene.nodes) && row.packed[1].position.z == 6);
+        row.detached = true;
+        CHECK(row.PackDeformed(scene.skins, scene.nodes) && row.packed[1].position.z == 2);
+    }
+
     void CheckArmatures(const char* folder)
     {
         auto scene = Fixture();
@@ -265,7 +357,7 @@ namespace
             for (auto& mesh : data.meshes)
             {
                 CHECK(!mesh.detached);
-                mesh.PackSkin(data.skins[mesh.skin], data.nodes);
+                mesh.PackDeformed(data.skins, data.nodes);
             }
             CHECK(data.meshes[0].palette[0][3].x == 0 && data.meshes[1].palette[0][3].x == 3);
             CHECK(data.meshes[1].boundJoints == Vector<int>({5, 4}, GLOBAL_ALLOC));
@@ -302,7 +394,7 @@ namespace
         Vector<TextureHandle> textures{GLOBAL_ALLOC};
         scene.DeleteSubtree(4, geometryHandles, textures);
         CHECK(scene.meshes[1].detached && !coat.armatureIssue.empty());
-        CHECK(scene.meshes[1].PackSkin(skin, scene.nodes) && scene.meshes[1].palette.empty());
+        CHECK(scene.meshes[1].PackDeformed(scene.skins, scene.nodes) && scene.meshes[1].palette.empty());
         CHECK(scene.BindArmature(coat, scene.nodes[0].documentID, error));
         scene.ResolveArmatures();
         CHECK(!scene.meshes[1].detached);
@@ -1272,6 +1364,7 @@ int main(int argc, char** argv)
     CheckLightmapPersistence(argv[1]);
     CheckRenderSettings(argv[1]);
     CheckArmatures(argv[1]);
+    CheckShapeKeys(argv[1]);
     auto s = Fixture();
     DocumentHistory h;
     h.Reset(s);

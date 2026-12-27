@@ -43,12 +43,12 @@ static void WalkSunspire(const DocumentImage& snapshot, ProjectLibrary* library)
     tick(60);
     auto rest = hem.pose.position;
     auto cloth = std::ranges::find_if(world.meshes, [](auto const& m) { return m.skin >= 0; });
-    CHECK(cloth != world.meshes.end() && cloth->PackSkin(world.skins[cloth->skin], world.nodes));
+    CHECK(cloth != world.meshes.end() && cloth->PackDeformed(world.skins, world.nodes));
     input("walk", -1);
     tick(90);
     CHECK(hero.world[3].z < start.z - 2 && camera.world[3].z < eye.z - 2);
     CHECK(std::abs(node("footL").world[3].y - node("footR").world[3].y) > .05f);
-    CHECK(hem.pose.position.z > rest.z + .08f && cloth->PackSkin(world.skins[cloth->skin], world.nodes));
+    CHECK(hem.pose.position.z > rest.z + .08f && cloth->PackDeformed(world.skins, world.nodes));
     input("run");
     tick(55);
     CHECK(hero.world[3].z < start.z - 5);

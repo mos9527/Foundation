@@ -75,6 +75,8 @@ namespace Editor
                 if (!active(mesh.node))
                     return false;
                 auto& m = *mesh.source;
+                if (!resolving && !m.targets.empty() && s.nodes[mesh.node].shapeKeys.size() != m.targets.size())
+                    return false;
                 if (mesh.skin != -1)
                 {
                     if (!In(mesh.skin, s.skins) || m.joints.size() != m.vertices.size() ||
@@ -88,7 +90,8 @@ namespace Editor
             }
             for (auto const& v : s.instances)
                 if (!active(v.node) || !In(v.mesh, s.meshes) || !In(v.material, s.materials) ||
-                    v.motionID == UINT64_MAX)
+                    v.motionID == UINT64_MAX ||
+                    (!resolving && s.meshes[v.mesh].Deformable() && s.meshes[v.mesh].node != v.node))
                     return false;
             for (auto m : s.materials)
             {
@@ -132,10 +135,12 @@ namespace Editor
                         continue;
                     else if (!active(ch.node) || !ch.keys || ch.keys->times.empty() ||
                              !std::is_sorted(ch.keys->times.begin(), ch.keys->times.end()) ||
-                             unsigned(ch.path) > unsigned(ChannelPath::Scale) ||
+                             unsigned(ch.path) > unsigned(ChannelPath::Weights) ||
+                             (ch.path == ChannelPath::Weights && s.nodes[ch.node].shapeKeys.empty()) ||
                              unsigned(ch.interpolation) > unsigned(Interpolation::Cubic) ||
                              ch.keys->values.size() !=
-                                 ch.keys->times.size() * (ch.interpolation == Interpolation::Cubic ? 3 : 1))
+                                 ch.keys->times.size() * (ch.interpolation == Interpolation::Cubic ? 3 : 1) *
+                                 (ch.path == ChannelPath::Weights ? (s.nodes[ch.node].shapeKeys.size() + 3) / 4 : 1))
                         return false;
             for (auto const& t : s.tracks)
             {
@@ -329,7 +334,7 @@ namespace Editor
             {
                 auto& streams = usage[mesh.source.get()];
                 streams.revision = mesh.geometryRevision;
-                if (mesh.skin < 0)
+                if (!mesh.Deformable())
                     streams.rigid = true;
                 else
                     streams.skinned = true;
@@ -726,7 +731,13 @@ namespace Editor
                    }
                    else
                    {
-                       if (kind == MeshData::TrianglesUV1)
+                       if (kind == MeshData::Morph)
+                       {
+                           r.array(mesh->lightmapUV);
+                           r.ok &= mesh->lightmapUV.empty() || mesh->lightmapUV.size() == mesh->vertices.size();
+                           MorphFields(r, *mesh);
+                       }
+                       else if (kind == MeshData::TrianglesUV1)
                        {
                            r.array(mesh->lightmapUV);
                            r.ok &= mesh->lightmapUV.size() == mesh->vertices.size();
@@ -910,7 +921,7 @@ namespace Editor
             for (size_t i = 0; i < decoded.meshes.size(); ++i)
             {
                 auto& m = decoded.meshes[i];
-                if (m.skin < 0)
+                if (!m.Deformable())
                 {
                     m.cooked = geometry[meshResources[i]];
                     if (!m.cooked)
