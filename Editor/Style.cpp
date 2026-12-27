@@ -1,4 +1,5 @@
 #include "Style.hpp"
+#include "Fonts/SystemFonts.hpp"
 #include <Fonts/PlexSansIcon.h>
 #include <ImGuizmo.h>
 #include <imgui_internal.h>
@@ -19,11 +20,16 @@ namespace Editor::UI
         auto& s = ImGui::GetStyle();
         // Body copy and icon glyphs share the same atlas at every monitor DPI.
         io.Fonts->Clear();
-        io.Fonts->AddFontFromFileTTF(fontPath, 13.f);
+        ImFontConfig base;
+        base.Flags = ImFontFlags_NoLoadError;
+        auto* body = io.Fonts->AddFontFromFileTTF(fontPath, 13.f, &base);
+        if (!body)
+            body = io.Fonts->AddFontDefault();
         static constexpr ImWchar icons[] = {0xf000, 0xf2ff, 0};
         ImFontConfig merge;
         merge.MergeMode = true;
         io.Fonts->AddFontFromMemoryCompressedBase85TTF(kEmbedFontPlexSansIcon, 13.f, &merge, icons);
+        SystemFonts::AddFallbacks(*body, icons);
         s.FontSizeBase = 13.f;
         s.WindowPadding = {10, 8};
         s.FramePadding = {6, 4};

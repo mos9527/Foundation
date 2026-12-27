@@ -20,12 +20,28 @@ target_link_libraries(SceneCooker PRIVATE Foundation_SceneDocument)
 add_executable(Editor WIN32
     SceneJob.cpp OfflineBake.cpp
     Main.cpp Animator.cpp Behaviour.cpp Gameplay.cpp PlayAudio.cpp DocumentEditor.cpp PlaySession.cpp EditorPlay.cpp ScriptPackage.cpp ImmediateUI.cpp TimelineView.cpp TimelineEvaluator.cpp ScriptScene.cpp ScriptUI.cpp AssetLoad.cpp AssetsPanel.cpp View.cpp Workspace.cpp Hierarchy.cpp Timeline.cpp Inspector.cpp Analysis.cpp
-    Style.cpp Shading.cpp Console.cpp Diagnostics.cpp Profiler.cpp SceneIcons.cpp LightGizmos.cpp ProbeGizmos.cpp Navigation.cpp RenderImage.cpp Probes.cpp
+    Style.cpp Fonts/SystemFonts.cpp Shading.cpp Console.cpp Diagnostics.cpp Profiler.cpp SceneIcons.cpp LightGizmos.cpp ProbeGizmos.cpp Navigation.cpp RenderImage.cpp Probes.cpp
     MaterialPresets.cpp Primitives.cpp Progress.cpp ProbePreview.cpp Lightmapper.cpp LightmapInspector.cpp
     "${imguizmo_SOURCE_DIR}/ImGuizmo.cpp"
 )
 FetchContent_GetProperties(bc7enc SOURCE_DIR bc7enc_dir)
 target_sources(Editor PRIVATE "${bc7enc_dir}/bc7decomp.cpp")
+if(WIN32)
+    target_sources(Editor PRIVATE Fonts/Windows.cpp)
+    target_link_libraries(Editor PRIVATE dwrite)
+elseif(APPLE)
+    target_sources(Editor PRIVATE Fonts/MacOS.cpp)
+    target_link_libraries(Editor PRIVATE "-framework CoreFoundation" "-framework CoreText")
+else()
+    find_package(Fontconfig QUIET)
+    target_sources(Editor PRIVATE Fonts/Linux.cpp)
+    if(Fontconfig_FOUND)
+        target_link_libraries(Editor PRIVATE Fontconfig::Fontconfig)
+        target_compile_definitions(Editor PRIVATE EDITOR_HAS_FONTCONFIG=1)
+    else()
+        message(STATUS "Fontconfig unavailable, Editor will use bundled fonts only")
+    endif()
+endif()
 target_include_directories(Editor PRIVATE "${imguizmo_SOURCE_DIR}" "${bc7enc_dir}")
 target_link_libraries(Editor PRIVATE nlohmann_json::nlohmann_json ThirdParty_ImGui ThirdParty_STB Foundation_LightmapExport Foundation_Scripting Foundation_PhysicsNative Foundation_SceneDocument Foundation_Rasterizer Foundation_RealtimePathtracer
     Foundation_ProgressivePathtracer Foundation_RenderUtils)
