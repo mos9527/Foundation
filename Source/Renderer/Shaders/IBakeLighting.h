@@ -85,7 +85,7 @@ float3 SampleBakeLight(float3 origin, float3 normal, inout PCG rng, float emissi
     {
         uint cluster = SelectionIndex(selection);
         if (!contributors[GetEmissiveCluster(cluster).instanceIndex]) return 0;
-        s = SampleEmissiveCluster(cluster, ctx, rng.sample(), rng.sample2D());
+        s = SampleEmissiveCluster(cluster, ctx, rng.sample(), rng.sample2D(), false);
     }
     else
         s = SampleAnalyticLight(LoadSceneLight(selection), ctx, rng.sample2D());

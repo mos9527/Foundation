@@ -764,8 +764,9 @@ bool TraceShadowRay<S : ISampler>(float3 origin, float3 direction, float tMax, i
 {
     RayDesc ray = {origin, tMin, direction, tMax};
 
-    RayQuery<RAY_FLAG_SKIP_CLOSEST_HIT_SHADER | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
-    q.TraceRayInline(TLAS, RAY_FLAG_SKIP_CLOSEST_HIT_SHADER | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, uint(GSRayMask::Geometry), ray);
+    RayQuery<RAY_FLAG_SKIP_CLOSEST_HIT_SHADER | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH |
+             RAY_FLAG_CULL_BACK_FACING_TRIANGLES> q;
+    q.TraceRayInline(TLAS, RAY_FLAG_NONE, uint(GSRayMask::Geometry), ray);
 
     while (q.Proceed())
     {
@@ -861,7 +862,7 @@ float3 EvaluateClusterEmission(uint instanceIndex, float2 uv, float3 wo)
                                  globalParams.energyCompensation != 0u);
 }
 
-LightLiSample SampleEmissiveCluster(uint clusterIndex, LightSampleContext ctx, float aliasU, float2 u)
+LightLiSample SampleEmissiveCluster(uint clusterIndex, LightSampleContext ctx, float aliasU, float2 u, bool cullFaces)
 {
     GSEmissiveCluster cluster = GetEmissiveCluster(clusterIndex);
     if (cluster.triCount == 0u)
@@ -881,6 +882,14 @@ LightLiSample SampleEmissiveCluster(uint clusterIndex, LightSampleContext ctx, f
     TriangleLight light = TriangleLight(float3(1.0f), p0, p1 - p0, p2 - p0, true);
     LightLiSample Li = light.Sample_Li(ctx, u);
     float3 wo = float3(0.0f, 0.0f, dot(light.normal, -Li.wi));
+    // Direct light samples bypass traversal. The transformed edges already include mirrored scales.
+    if (cullFaces)
+    {
+        uint flags = LoadSceneInstance(cluster.instanceIndex).type;
+        if (!(flags & uint(GSInstanceFlagsBits.DoubleSided)) &&
+            (wo.z > 0) == ((flags & uint(GSInstanceFlagsBits.CullFront)) != 0))
+            return LightLiSample();
+    }
     Li.Li = EvaluateClusterEmission(cluster.instanceIndex, uv, wo);
     Li.pdf *= trianglePMF;
     return Li;
@@ -902,7 +911,7 @@ LightLiSample SampleSceneLight(LightSampleContext ctx, float uc, float aliasU, f
     bool useShadow;
     if (isCluster)
     {
-        Li = SampleEmissiveCluster(SelectionIndex(lightIndex), ctx, aliasU, u);
+        Li = SampleEmissiveCluster(SelectionIndex(lightIndex), ctx, aliasU, u, true);
         useShadow = true;
     }
     else

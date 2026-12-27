@@ -84,6 +84,7 @@ bool SeparableBSSRDF_SampleSp<S : ISampler>(
     queryRay.TMax = segment.tMax;
 
     WeightedReservoir<BSSRDFSurfaceCandidate> reservoir = WeightedReservoir<BSSRDFSurfaceCandidate>();
+    // This segment samples both sides of the same object, independent of viewing direction.
     RayQuery<RAY_FLAG_FORCE_NON_OPAQUE> q;
     q.TraceRayInline(TLAS, RAY_FLAG_FORCE_NON_OPAQUE, uint(GSRayMask::Mesh), queryRay);
 
@@ -362,7 +363,7 @@ void PathTrace<S : ISampler>(uint2 pix, uint subSample, inout S rng, uint slot)
     {
         HitPayload payload;
 
-        RayQuery<RAY_FLAG_NONE> q;
+        RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES> q;
         q.TraceRayInline(TLAS, RAY_FLAG_NONE, uint(GSRayMask::SurfacesAndLights), ray);
         float2 bestProceduralBary = float2(0.0f);
         while (q.Proceed())

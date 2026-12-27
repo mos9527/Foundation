@@ -160,7 +160,7 @@ public SceneRayHit TraceSceneClosest(RaytracingAccelerationStructure scene, RayD
     hit.barycentrics = float2(0.0f);
     hit.distance = ray.TMax;
     hit.position = float3(0.0f);
-    RayQuery<RAY_FLAG_NONE> query;
+    RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES> query;
     // Geometry only: analytic-light AABBs (mask 0x02) must not become reflection surfaces.
     query.TraceRayInline(scene, RAY_FLAG_NONE, uint(GSRayMask::Geometry), ray);
     while (query.Proceed())

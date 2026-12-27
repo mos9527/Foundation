@@ -185,6 +185,61 @@ namespace
         Println("APV blended surface and shadow checks passed");
     }
 
+    void CheckPathTracerCulling(ExampleVulkanContext& ctx)
+    {
+        GPUScene gpu(ctx.device.Get(), ctx.jobs.get(), GLOBAL_ALLOC, {});
+        auto plane = Upload(gpu, Examples_MakePlaneMesh(1.5f));
+        // Share one BLAS across opaque and transmissive instances. Only the material changes between frames.
+        auto submit = [&](GSCullMode mode)
+        {
+            auto scene = gpu.BeginScene(4, 2, 1);
+            scene.lights[0] = {.flags = kGSLightTypeEnvironment};
+            scene.materials[0] = {.baseColorFactor = float4(1), .roughnessFactor = .5f, .ior = 1.5f, .cullMode = mode};
+            scene.materials[1] = scene.materials[0];
+            scene.materials[1].transmissionFactor = 1;
+            for (uint32_t i = 0; i < 4; ++i)
+                scene.instances[i] = {.transform = {2.f * i - 3, 0, 0}, .rotation = angleAxis(half_pi<float>(), kX),
+                                      .scale = {i & 1 ? -1.f : 1.f, 1, 1}, .materialIndex = i / 2,
+                                      .resourceIndex = plane.index};
+            gpu.EndScene(scene, 0u);
+        };
+        for (auto tracer : {ExampleRenderer::ProgressivePT, ExampleRenderer::RealtimePT})
+        {
+            submit(GSCullMode::Back);
+            auto* r = ctx.renderer.get();
+            RendererConfig cfg{.viewFlags = ViewFlagsBits::BaseColor, .renderExtent = {128, 32},
+                               .ptNEEAT = false, .ptSharc = false, .ptDenoise = false};
+            RendererUBO ubo{};
+            RendererOutputs out;
+            r->BeginSetup();
+            auto resources = CreateGPUSceneRendererResources(r, &gpu);
+            Example_BuildExampleRenderer(tracer, r, &ubo, resources, cfg, out);
+            auto result = Examples_ReadbackColor(r, out.diffuse, cfg.renderExtent, IsRealtimePT(tracer) ? 8 : 16);
+            r->EndSetup();
+            FExampleOrbitCamera camera{.radius = 2, .rot = quat(0, 0, 0, 1), .fovY = 2 * std::atan(.5f)};
+            for (auto mode : {GSCullMode::Back, GSCullMode::Front, GSCullMode::None})
+            {
+                if (mode != GSCullMode::Back) submit(mode);
+                gpu.UpdateUBO(ubo);
+                Examples_UpdateCameraUBO(ubo, r, camera, cfg);
+                Examples_NewFrame(r);
+                r->WaitForFrame();
+                auto* buffer = r->DerefResource(result).Get<RHIBuffer*>();
+                for (int i = 0; i < 4; ++i)
+                {
+                    int channel = 4 * (16 * 128 + i * 32 + 16);
+                    float red = IsRealtimePT(tracer) ? glm::unpackHalf1x16(buffer->Map<uint16_t>()[channel])
+                                                     : buffer->Map<float>()[channel];
+                    bool visible = mode == GSCullMode::None || (mode == GSCullMode::Front) == bool(i & 1);
+                    CHECK_MSG((red > .5f) == visible, "Tracer {}, cull mode {}, plane {}, red {}",
+                              int(tracer), int(mode), i, red);
+                }
+            }
+            Examples_ResetRenderer(ctx);
+        }
+        Println("Progressive and realtime path tracer face culling checks passed");
+    }
+
     void CheckMaterialRouting(ExampleVulkanContext& ctx)
     {
         GPUScene gpu(ctx.device.Get(), ctx.jobs.get(), GLOBAL_ALLOC, {});
@@ -263,8 +318,8 @@ namespace
         gpu.EndScene(scene, 0u);
 
         using enum GSInstanceFlagsBits;
-        constexpr GSInstanceFlagsBits flags[]{Opaque, Alpha, Alpha, Transmissive, Transmissive,
-                                              Dynamic | Alpha | Transmissive, Opaque, Opaque, Alpha, Alpha};
+        constexpr GSInstanceFlagsBits flags[]{Opaque, Alpha, Alpha | CullFront, Transmissive, Transmissive,
+                                              Dynamic | Alpha | Transmissive, Opaque, Opaque, Alpha, Alpha | CullFront};
         using Q = RasterQueue;
         constexpr Q queues[]{Q::Opaque, Q::Opaque, Q::Transparency, Q::Transmission, Q::Transmission,
                              Q::Transmission, Q::Opaque, Q::Opaque, Q::Transparency, Q::Transparency};
@@ -799,6 +854,8 @@ int main(int argc, char** argv)
     CHECK(hasRT || IsRaster(s.mode));
     if (test)
         CheckMaterialRouting(ctx);
+    if (test && hasRT)
+        CheckPathTracerCulling(ctx);
     GPUScene gpu(ctx.device.Get(), ctx.jobs.get(), GLOBAL_ALLOC, {});
     Sculpture sculpture{Upload(gpu, MakeStrip(false)), Upload(gpu, MakeStrip(true)),
                         Upload(gpu, Examples_MakeSphereMesh(1, 80, 40))};

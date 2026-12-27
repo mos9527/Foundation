@@ -483,6 +483,16 @@ GPUScene::TLASBuildResult GPUScene::Details::BuildTLAS(RHICommandList* cmd, bool
         else
         {
             res.mask = to_integer(GSRayMask::Mesh);
+            // Ray queries cull back faces in object space. Match raster's world-space winding.
+            if (src.type & to_integer(GSInstanceFlagsBits::DoubleSided))
+                res.flags = RHIAccelerationGeometryInstanceFlagsBits::TriangleCullDisable;
+            else
+            {
+                bool const mirrored = (src.scale.x < 0) ^ (src.scale.y < 0) ^ (src.scale.z < 0);
+                bool const cullFront = (src.type & to_integer(GSInstanceFlagsBits::CullFront)) != 0;
+                if (mirrored != cullFront)
+                    res.flags = RHIAccelerationGeometryInstanceFlagsBits::TriangleFlipFacing;
+            }
         }
         if (src.type & to_integer(GSInstanceFlagsBits::Opaque))
             res.flags |= RHIAccelerationGeometryInstanceFlagsBits::ForceOpaque;

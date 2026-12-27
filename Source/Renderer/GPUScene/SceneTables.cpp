@@ -136,6 +136,14 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
         if (inst.materialIndex < tables.materials.size())
         {
             auto const& material = tables.materials[inst.materialIndex];
+            // Include mesh sidedness in the instance hash so editing only cullMode updates the TLAS.
+            if (g->type == kGSInstanceTypeMesh)
+            {
+                if (material.cullMode == GSCullMode::None)
+                    inst.type |= to_integer(GSInstanceFlagsBits::DoubleSided);
+                else if (material.cullMode == GSCullMode::Front)
+                    inst.type |= to_integer(GSInstanceFlagsBits::CullFront);
+            }
             uint32_t const texture = material.baseColorTexture;
             bool const opaqueTexture = texture < assets.mTexture2DSlots.size() && assets.mTexture2DSlots[texture].opaqueAlpha;
             if (material.HasAlpha(opaqueTexture))

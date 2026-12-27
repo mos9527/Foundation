@@ -280,7 +280,7 @@ void PathTrace<S : ISampler>(uint2 pix, inout S rng, uint slot)
     {
         HitPayload payload;
 
-        RayQuery<RAY_FLAG_NONE> q;
+        RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES> q;
         q.TraceRayInline(TLAS, RAY_FLAG_NONE, uint(GSRayMask::SurfacesAndLights), ray);
         float2 bestProceduralBary = float2(0.0f);
         while (q.Proceed())

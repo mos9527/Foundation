@@ -160,7 +160,9 @@ SHARED_BITMASK_ENUM_BEGIN(GSInstanceFlags, uint32_t)
     Transmissive = 0x200u,
     Opaque = 0x800u,
     LightmapReceiver = 0x1000u,
-    Alpha = 0x2000u
+    Alpha = 0x2000u,
+    DoubleSided = 0x4000u,
+    CullFront = 0x8000u
 SHARED_BITMASK_ENUM_END()
 
 SHARED_BITMASK_ENUM_BEGIN(GSLightFlags, uint32_t)

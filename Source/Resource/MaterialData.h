@@ -29,7 +29,7 @@ FND_GPU_PUBLIC struct GSUVTransform
 #endif
 };
 
-// Mesh face culling in both the G-buffer and transparency passes.
+// Mesh face culling for rasterization and path tracing.
 FND_GPU_PUBLIC enum class GSCullMode : uint32_t
 {
     Back = 0,

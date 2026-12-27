@@ -1466,7 +1466,7 @@ namespace Editor
                 m.cullMode = GSCullMode(cull);
                 w.Edited("Edit Material", Fields(Section::Materials));
             }
-            ImGui::SetItemTooltip("Applies to rasterized meshes when Backface culling is enabled.");
+            ImGui::SetItemTooltip("Applies to path-traced meshes and to rasterized meshes when Backface culling is enabled.");
             w.EditValue(ColorProperty("Base color", m.baseColorFactor), "Edit Material", Section::Materials);
             UI::Property("Alpha Mode");
             int alphaMode = int(m.alphaMode);
