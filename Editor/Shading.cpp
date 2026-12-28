@@ -27,14 +27,15 @@ namespace Editor
             Energy,
             Sun,
             Shadow,
-            Vector
+            Vector,
+            Triangle
         };
         constexpr Glyph outputGlyphs[] = {Glyph::Gloss,  Glyph::Half,      Glyph::Solid,    Glyph::Target,
                                           Glyph::Rings,  Glyph::Diffuse,   Glyph::Specular, Glyph::Dots,
                                           Glyph::Sun,    Glyph::Target,
                                           Glyph::Facets, Glyph::Layers,    Glyph::Tiles,    Glyph::Cap,
                                           Glyph::Cells,  Glyph::Occupancy, Glyph::Energy,
-                                          Glyph::Sun,    Glyph::Shadow,    Glyph::Vector};
+                                          Glyph::Sun,    Glyph::Shadow,    Glyph::Vector, Glyph::Triangle};
         static_assert(std::size(outputGlyphs) == std::size(outputs));
         void Sphere(ImDrawList* dl, ImVec2 c, float r, Glyph glyph)
         {
@@ -105,6 +106,10 @@ namespace Editor
                     for (int j = -1; j <= 1; ++j)
                         dl->AddCircleFilled(point(.51f * i, .51f * j), r * (glyph == Glyph::Dots ? .1f : .19f), ink, 8);
                 break;
+            case Glyph::Triangle:
+                dl->AddTriangleFilled(point(0, -.82f), point(.74f, .45f), point(-.74f, .45f), ink);
+                dl->AddCircleFilled(point(0, 0), r * .18f, shade);
+                break;
             case Glyph::Facets:
                 line(-.82f, .44f, 0, -.87f);
                 line(0, -.87f, .82f, .44f);
@@ -129,11 +134,29 @@ namespace Editor
         }
     } // namespace
 
+    bool VisibilityMenu(CameraView& v)
+    {
+        bool changed = false;
+        for (uint32_t i = 0; i < std::size(visibilityViews); ++i)
+        {
+            const bool selected = v.display == Display::VisibilityBuffer && v.ubo.visibilityDebug == i;
+            if (ImGui::MenuItem(visibilityViews[i].name, nullptr, selected) && !selected)
+            {
+                v.SetDisplay(Display::VisibilityBuffer);
+                v.ubo.visibilityDebug = i;
+                v.reset = true;
+                changed = true;
+            }
+            ImGui::SetItemTooltip("%s", visibilityViews[i].hint);
+        }
+        return changed;
+    }
+
     bool DebugQueueFilter(CameraView& v, bool toolbar)
     {
         constexpr const char* names[]{"Opaque", "Transparency", "Transmission"};
         static_assert(std::size(names) == uint32_t(RasterQueue::Count));
-        auto mask = v.debugQueues;
+        auto mask = v.DebugQueues();
         const char* preview = mask == kAllRasterQueues ? "All queues" : "Multiple queues";
         for (uint32_t i = 0; i < std::size(names); ++i)
             if (mask == RasterQueueBit(RasterQueue(i))) preview = names[i];
@@ -164,8 +187,8 @@ namespace Editor
             if (toolbar) ImGui::EndPopup();
             else ImGui::EndCombo();
         }
-        if (mask == v.debugQueues) return false;
-        v.debugQueues = mask;
+        if (mask == v.DebugQueues()) return false;
+        v.DebugQueues() = mask;
         v.rebuild |= v.display != Display::Rendered || v.config.probeDebug != 0;
         return true;
     }
@@ -206,6 +229,17 @@ namespace Editor
             Pipeline engine = engines ? engineOrder[i] : v.pipeline;
             const char* label = engines ? pipelineNames[int(engine)] : outputs[i].name;
             bool active = engines ? v.pipeline == engine : v.display == Display(i);
+            const bool visibility = !engines && Display(i) == Display::VisibilityBuffer;
+            if (menu && visibility)
+            {
+                if (ImGui::BeginMenu(label))
+                {
+                    changed |= VisibilityMenu(v);
+                    ImGui::EndMenu();
+                }
+                ++visible;
+                continue;
+            }
             bool enabled = !engines || (engine == Pipeline::Raster ? caps.meshShaders : caps.raytracingInline);
             ImGui::BeginDisabled(!enabled);
             bool clicked;
@@ -238,7 +272,16 @@ namespace Editor
                 }
             }
             ImGui::EndDisabled();
-            if (clicked && !active)
+            if (visibility)
+            {
+                if (clicked) ImGui::OpenPopup(label);
+                if (ImGui::BeginPopup(label))
+                {
+                    changed |= VisibilityMenu(v);
+                    ImGui::EndPopup();
+                }
+            }
+            else if (clicked && !active)
             {
                 if (engines)
                     v.SetPipeline(engine);

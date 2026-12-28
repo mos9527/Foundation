@@ -160,7 +160,6 @@ struct RendererResources
     BindlessPool* texturesCube{nullptr};
     bool hasDynamicGeometry{false};
     bool hasDynamicTextures{false};
-    bool hasCurveGeometry{false};
     bool updatePassScheduled{false};
     // A separate, synchronized scene graph may prepare the TLAS for several cameras.
     bool accelerationStructuresPrepared{false};

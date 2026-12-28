@@ -87,17 +87,9 @@ public GSGPUCurveView GSGPUCurveOpen(ByteAddressBuffer pages, uint curveOffset)
 }
 
 // DOTS leaves use two crossed quads. Both raster paths reconstruct the same radial frame and strand UV.
-public uint GSLoadCurveVertex(ByteAddressBuffer staticPages, ByteAddressBuffer dynamicPages, GSInstance inst,
-                              uint vertexID, out float3 p, out float3 n, out float3 t, out float3 b, out float2 uv)
+public void GSDecodeCurveVertex(uint index, float3 p, FCurveLeaf leaf, out float3 n, out float3 t,
+                                out float3 b, out float2 uv)
 {
-    GSGPUCurveView curve;
-    if (GSInstanceIsDynamic(inst))
-        curve = GSGPUCurveOpen(dynamicPages, inst.resourceOffset);
-    else
-        curve = GSGPUCurveOpen(staticPages, inst.resourceOffset);
-    uint index = GSGPUMeshRead(curve.indices, vertexID);
-    p = float3(GSGPUMeshRead(curve.vertices, index).position);
-    FCurveLeaf leaf = GSGPUMeshRead(curve.leaves, index / 8u);
     float3 axis = leaf.p1 - leaf.p0;
     float len2 = dot(axis, axis);
     t = len2 > 1e-12f ? normalize(axis) : float3(0, 1, 0);
@@ -115,7 +107,6 @@ public uint GSLoadCurveVertex(ByteAddressBuffer staticPages, ByteAddressBuffer d
     else
         CoordinateSystem(t, n, b);
     uv = float2(lerp(leaf.u0, leaf.u1, u), (index & 2u) == 0 ? 1.0f : 0.0f);
-    return index;
 }
 
 // History starts with state, then either float3 mesh positions

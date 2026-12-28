@@ -108,7 +108,8 @@ SHARED_BITMASK_ENUM_BEGIN(ViewFlags, uint32_t)
     LightmapUnlit = 1u << 23,
     ForceTextureLOD0 = 1u << 24,
     LightmapLightingOnly = 1u << 25,
-    RasterSunOnlyShadows = 1u << 26
+    RasterSunOnlyShadows = 1u << 26,
+    VisibilityBuffer = 1u << 27
 SHARED_BITMASK_ENUM_END()
 
 SHARED_BITMASK_ENUM_BEGIN(MaterialFlags, uint32_t)

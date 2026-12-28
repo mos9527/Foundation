@@ -181,7 +181,7 @@ Framework
 We use Vulkan exclusively, so portability wise:
 - [x] Desktop (Windows & Linux) is probably the only platform we truly care about
   - RT & Mesh Shader usage practically means anything DirectX 12 Ultimate Certified will Just Work(tm)
-  - Raster requires mesh shaders for triangle G-buffer draws. Static meshes use a meshlet DAG and dynamic meshes use implicit groups of up to 32 triangles.
+  - Raster uses mesh shaders and fragment primitive IDs for [visibility and material resolve](Source/Renderer/RASTERIZER_LIGHTING_PLAN.md#visibility-buffer-and-material-resolve). The current Vulkan shaders require the `geometryShader` feature for fragment primitive IDs. Static meshes use a meshlet DAG. Dynamic meshes and curves use implicit groups of up to 32 triangles.
 - [-] Android 
   - Inline Ray Tracing is surprisingly solid & widely supported on mobile Androids *nowadays*
   - As ridiculous as it sounds - GPUScene Examples can run on those devices. Turns out you *can* do HW accelerated Path Tracing on mobile...
@@ -286,6 +286,7 @@ Unfortunately not the favourite child. Maybe one day.
   - **Raster lighting → Lighting upsampling** controls the final step from the combined lighting grid to render resolution. **Low** selects **Bilinear**, which uses hardware filtering and can blend light across silhouettes. **Balanced** and higher select **Bilateral** to preserve edges using instance IDs, depth and normals. The filter has no effect at full lighting resolution, on raw RT views or on viewport reconstruction.
   - With RT shadows alone, **Lighting** can overlap the RT direct and linear Hi-Z passes. **Pack raster direct lighting** demodulates the samples. **Raster screen lighting compose** upsamples them, restores the material response and adds them to the base lighting.
   - **RT direct lighting** shows the raw shaded trace before filtering. **RT shadow visibility** shows the fraction of shadow rays that reach their lights. White means clear or no ray required. Blocked samples and the sky are black.
+  - **Visibility Buffer** is available in Raster under **Viewport → Display** and in the viewport debug toolbar. Choose **Triangle ID**, **Instance ID**, **Barycentrics**, **Facing** or **Reactive Mask**. RGB represents the three corner weights. Teal faces the camera and orange faces away. The default queue includes opaque and masked geometry. Use **Debug queues** to inspect other layers as depth-tested surfaces. Turn off **sRGB for debug views** to see raw values.
   - **Motion vectors** in Raster and Realtime PT visualize previous minus current screen position. Hue shows direction and brightness shows speed in render pixels per frame. Stationary pixels are black.
 - [ ] _Really_ Speed up meshlet continuous LOD selection.
   - We're O(N). Nanite does it O (log N) via BVH

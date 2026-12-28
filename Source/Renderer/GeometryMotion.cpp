@@ -11,7 +11,8 @@ ResourceHandle BuildGeometryMotionVectors(Renderer* renderer, RendererResources 
     RHITextureViewDesc const depthView{.format = RHIResourceFormat::D32SignedFloat,
                                        .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)};
     auto motion = renderer->CreateResource("Screen motion vectors",
-        RHITextureDesc{.usage = RHITextureUsageBits::RenderTarget | RHITextureUsageBits::SampledImage,
+        RHITextureDesc{.usage = RHITextureUsageBits::RenderTarget | RHITextureUsageBits::SampledImage |
+                                RHITextureUsageBits::TransferSource,
                        .extent = {extent.x, extent.y, 1}, .format = motionView.format});
     Foundation::RenderUtils::createPSFullscreenPassRTV(renderer, "Camera and instance motion vectors", motion, motionView, extent,
         [=](PassHandle pass, Renderer* r)

@@ -1,5 +1,9 @@
 #include "DrawQueue.hpp"
 #include "../Shaders/RasterParams.h"
+#include <Resource/GeometryData.h>
+
+// Every possible task lane (including per-instance tail padding) fits below the facing bit.
+static_assert(uint64_t(kMaxMeshletTaskWorkCount) * kMeshWorkGroupSize * kMeshletMaxTriangles < kVisibilityBackFace);
 
 namespace
 {
@@ -24,31 +28,40 @@ namespace
 RasterDrawQueue RasterDrawQueue::Create(Renderer* r, RasterQueue id, StringView label, ResourceHandle reuse)
 {
     using enum RHIBufferUsageBits;
+    // Opaque draws use two uint ranges (solid then masked). Ordered queues store one uint2 per meshlet.
+    uint32_t ranges = id == RasterQueue::Opaque ? 2 : 1;
     return {id,
             reuse != kInvalidHandle ? reuse : Buffer(r, Format("{} visible meshlets", label), sizeof(uint2) * kMaxMeshletCount),
-            Buffer(r, Format("{} meshlet count", label), sizeof(uint32_t), StorageBuffer | TransferDestination),
-            Buffer(r, Format("{} draw arguments", label), sizeof(MeshletTaskDispatch),
+            Buffer(r, Format("{} meshlet count", label), sizeof(uint32_t) * ranges, StorageBuffer | TransferDestination),
+            Buffer(r, Format("{} draw arguments", label), sizeof(MeshletTaskDispatch) * ranges,
                    StorageBuffer | TransferDestination | IndirectBuffer)};
 }
 
-void RasterDrawQueue::Bind(Renderer* r, PassHandle p, RendererResources const& gpu, ResourceHandle globals) const
+void RasterDrawQueue::Bind(Renderer* r, PassHandle p, RendererResources const& gpu, ResourceHandle globals,
+                           ResourceHandle tasks, bool masked) const
 {
-    auto shader = id == RasterQueue::Opaque ? "Data/Shaders/EMSBasic.spv" : "Data/Shaders/EMSBasic_Queue.spv";
+    CHECK((id == RasterQueue::Opaque) == (tasks != kInvalidHandle));
+    auto shader = id != RasterQueue::Opaque ? "Data/Shaders/EMSBasic_Queue.spv" :
+                  masked ? "Data/Shaders/EMSBasic_Masked.spv" : "Data/Shaders/EMSBasic.spv";
     r->BindShader(p, RHIShaderStageBits::Mesh, "main", r->GetApplication()->ResolveRelativePathBase(shader));
     constexpr auto stage = RHIPipelineStageBits::AllGraphics;
     r->BindBufferUniform(p, globals, stage, "globalParams");
     r->BindBufferStorageRead(p, gpu.primitiveBuffer, stage, "primitive");
     r->BindBufferStorageRead(p, gpu.dynamicPrimitiveBuffer, stage, "dynamicPrimitives");
     r->BindBufferStorageRead(p, gpu.instanceBuffer, stage, "instances");
-    r->BindBufferStorageRead(p, gpu.materialBuffer, stage, "materials");
+    if (tasks != kInvalidHandle)
+        r->BindBufferStorageRead(p, tasks, stage, "inTasks");
+    if (id != RasterQueue::Opaque || masked)
+        r->BindBufferStorageRead(p, gpu.materialBuffer, stage, "materials");
     r->BindBufferStorageRead(p, counter, stage, "inMeshletCounter");
     r->BindBufferStorageRead(p, indices, stage, "inMeshletIndices");
     r->BindBufferIndirectRead(p, dispatch);
 }
 
-void RasterDrawQueue::Draw(Renderer* r, RHICommandList* cmd) const
+void RasterDrawQueue::Draw(Renderer* r, RHICommandList* cmd, bool masked) const
 {
-    cmd->DrawMeshTasksIndirect(r->DerefResource(dispatch).Get<RHIBuffer*>(), 0, 1, sizeof(MeshletTaskDispatch));
+    cmd->DrawMeshTasksIndirect(r->DerefResource(dispatch).Get<RHIBuffer*>(),
+                               masked ? sizeof(MeshletTaskDispatch) : 0, 1, sizeof(MeshletTaskDispatch));
 }
 
 RasterCullWork RasterCullWork::Create(Renderer* r, StringView label)

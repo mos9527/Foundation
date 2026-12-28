@@ -34,6 +34,12 @@ foreach(SlangFile IN LISTS SLANG_FILES)
     set(PathtracerDefines)
     set(ShaderIncludes)
     set(ShaderDefines)
+    if (ShaderName MATCHES "^(EMSBasic|EPSVisibility)$")
+        slangc_compile("Shader_${ShaderName}_Masked"
+            SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_Masked"
+            CAPABILITIES ${ShaderCapabilities} DEFINES RASTER_MASKED=1)
+        add_dependencies(Foundation_Shaders "Shader_${ShaderName}_Masked")
+    endif()
     if (ShaderName MATCHES "^(ECSCullInstances|ECSCullMeshlets|EMSBasic)$")
         slangc_compile("Shader_${ShaderName}_Queue"
             SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_Queue"

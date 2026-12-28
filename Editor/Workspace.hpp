@@ -100,7 +100,7 @@ namespace Editor
         UniquePtr<GPUSceneBuffers::Retirement> viewRetirement;
         struct GraphFeatures
         {
-            bool dynamicMeshes{}, dynamicTextures{}, curves{}, volumes{}, probes{}, normalizedReflections{};
+            bool dynamicMeshes{}, dynamicTextures{}, volumes{}, probes{}, normalizedReflections{};
             RHIAccelerationStructure* tlas{};
             uint32_t textures2D{}, textures3D{}, texturesCube{};
             bool operator==(GraphFeatures const&) const = default;

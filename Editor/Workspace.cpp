@@ -1700,6 +1700,8 @@ namespace Editor
         const bool compact = tracing && samples && width < UI::Pixels(265);
         if (!compact && v.display == Display::TextureLOD && v.ubo.textureMipDebug < std::size(mipViews))
             ImGui::TextDisabled("  Texture LOD / %s     %u x %u", mipViews[v.ubo.textureMipDebug].name, size.x, size.y);
+        else if (v.display == Display::VisibilityBuffer)
+            ImGui::TextDisabled("  VBuffer / %s     %u x %u", visibilityViews[v.ubo.visibilityDebug].name, size.x, size.y);
         else if (!compact)
             ImGui::TextDisabled("  %s     %u x %u",
                                 v.pipeline == Pipeline::Raster && v.display == Display::Normals

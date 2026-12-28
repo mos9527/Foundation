@@ -18,7 +18,7 @@ using namespace RenderUtils;
 
 const ViewFlags kDisableRTBuildFlags = ViewFlagsBits::Overdraw | ViewFlagsBits::Meshlet | ViewFlagsBits::BaseColor |
     ViewFlagsBits::Normal | ViewFlagsBits::Position | ViewFlagsBits::LightTiles | ViewFlagsBits::TextureLOD |
-    ViewFlagsBits::LightmapUnlit | ViewFlagsBits::LightmapLightingOnly;
+    ViewFlagsBits::LightmapUnlit | ViewFlagsBits::LightmapLightingOnly | ViewFlagsBits::VisibilityBuffer;
 const RHIResourceFormat kGBufferNormalFormat = RHIResourceFormat::A2B10G10R10Unorm;
 
 static ResourceHandle BuildScreenHiZ(Renderer* renderer, RHIExtent2D extent,
@@ -69,23 +69,28 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
     CHECK(globals);
     globals->textureAnisotropy = cfg.textureAnisoEnable ? cfg.textureAnisoLevel : 1.0f;
     CHECK(gpu.scene);
+    const bool inspectVisibility = cfg.viewFlags & ViewFlagsBits::VisibilityBuffer;
+    // Inspect the real opaque/masked winners unless a diagnostic explicitly requests another queue.
+    const uint32_t debugQueues = inspectVisibility && !cfg.rasterDebugQueues
+        ? RasterQueueBit(RasterQueue::Opaque) : cfg.rasterDebugQueues;
     bool const disableRT =
         (cfg.viewFlags & kDisableRTBuildFlags) || (cfg.probeDebug && gpu.probeVolumeBuffer != kInvalidHandle);
     uint32_t queues = gpu.scene->GetRasterQueueMask();
     if (cfg.oitCapture && !(queues & RasterQueueBit(RasterQueue::Transmission)))
         queues |= RasterQueueBit(RasterQueue::Transparency);
-    if (disableRT || cfg.rasterDebugQueues || (cfg.froxel.display && gpu.volumeBuffer != kInvalidHandle))
+    if (disableRT || debugQueues || (cfg.froxel.display && gpu.volumeBuffer != kInvalidHandle))
         queues = RasterQueueBit(RasterQueue::Opaque);
     bool const layered = (queues & ~RasterQueueBit(RasterQueue::Opaque)) != 0;
-    CHECK_MSG(renderer->GetDevice()->GetCapabilities().meshShaders, "Rasterizer requires mesh shader support");
+    CHECK_MSG(renderer->GetDevice()->GetCapabilities().meshShaders,
+              "Rasterizer requires mesh shaders and fragment primitive IDs");
     bool const temporalCoverage = cfg.temporalReconstruction || std::any_of(features.begin(), features.end(), [](RasterFeature const& feature)
     {
         return feature.callback == TAAFeatureCallback && feature.SupportsRenderer(RendererKind::Raster);
     });
     out = {};
     // FSR's external surfaces require FP16, and world positions can be negative.
-    const bool packedHDR = renderer->GetDevice()->GetCapabilities().packedHDRStorage &&
-                           !cfg.temporalReconstruction && !(cfg.viewFlags & ViewFlagsBits::Position);
+    const bool packedStorage = renderer->GetDevice()->GetCapabilities().packedHDRStorage;
+    const bool packedHDR = packedStorage && !cfg.temporalReconstruction && !(cfg.viewFlags & ViewFlagsBits::Position);
     if (packedHDR)
         out.aovFormat = RHIResourceFormat::B10G11R11Ufloat;
     if (sceneColor)
@@ -138,6 +143,10 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
         earlyDraw.counter, earlyDraw.dispatch, lateDraw.counter, lateDraw.dispatch};
     uint32_t const gbufferFlags = cfg.viewFlags |
         (cfg.forceTextureLOD0 ? ViewFlagsBits::ForceTextureLOD0 : ViewFlagsBits{});
+    // Keep lighting and reconstruction options out of the visibility and surface PSOs.
+    constexpr auto materialBits = ViewFlagsBits::Meshlet | ViewFlagsBits::ForceTextureLOD0;
+    uint32_t const resolveFlags = gbufferFlags & to_integer(materialBits | ViewFlagsBits::TextureLOD |
+        ViewFlagsBits::RasterLightmap | ViewFlagsBits::LightmapUnlit | ViewFlagsBits::LightmapLightingOnly);
     const bool normalizeReflections = gpu.probeVolumeBuffer != kInvalidHandle && !cfg.probeDebug && gpu.scene->HasNormalizedReflections();
     // NOTE: Lambda captures
     // NONE of the handle values outlive the renderer. Therefore, ALWAYS capture by value.
@@ -161,7 +170,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
             view.rasterCoverageFrame = temporalCoverage ? view.frameNumber : 0u;
             view.rasterPackedHDR = packedHDR;
             view.rasterQueueMask = queues;
-            view.rasterDebugQueues = cfg.rasterDebugQueues;
+            view.rasterDebugQueues = debugQueues;
             view.rasterFaceCulling = (cfg.cullFlags & CullFlagsBits::Backface) ? 1u : 0u;
             if (gpu.volumeBuffer != kInvalidHandle)
                 CullFogVolumes(view, *gpu.scene, cfg.froxel.enabled || layered ? cfg.froxel.range : 0.f,
@@ -242,42 +251,30 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                 r->CmdDispatch(self, cmd, {globals->instances.count, 1, 1});
             });
     }
+    const RHITextureViewDesc idView{.format = RHIResourceFormat::R32Uint, .range = RHITextureSubresourceRange::Create()};
+    auto visibility = renderer->CreateResource("Visibility",
+        RHITextureDesc{.usage = RHITextureUsageBits::RenderTarget | RHITextureUsageBits::SampledImage,
+                       .extent = {w, h, 1}, .format = RHIResourceFormat::R32Uint});
+    const bool overdraw = cfg.viewFlags & ViewFlagsBits::Overdraw;
     auto OverdrawBuffer = renderer->CreateResource("Overdraw Buffer",
-                                                   RHITextureDesc{.usage = RHITextureUsageBits::RenderTarget |
-                                                                      RHITextureUsageBits::StorageImage |
-                                                                      RHITextureUsageBits::SampledImage,
-                                                                  .extent = {w, h, 1},
-                                                                  .format = RHIResourceFormat::R32Uint});
-    auto GBufferRT0 = renderer->CreateResource("GBuffer 0",
-                                               RHITextureDesc{.usage = RHITextureUsageBits::RenderTarget |
-                                                                  RHITextureUsageBits::TransferSource |
-                                                                  RHITextureUsageBits::StorageImage |
-                                                                  RHITextureUsageBits::SampledImage,
-                                                              .extent = {w, h, 1},
-                                                              .format = RHIResourceFormat::R8G8B8A8Unorm});
-    auto GBufferRT1 = renderer->CreateResource(
-        "GBuffer 1",
-        RHITextureDesc{.usage = RHITextureUsageBits::RenderTarget | RHITextureUsageBits::StorageImage |
-                           RHITextureUsageBits::TransferSource | RHITextureUsageBits::SampledImage,
-                       .extent = {w, h, 1},
-                       .format = kGBufferNormalFormat});
-    auto GBufferRT2 = renderer->CreateResource("GBuffer 2",
-                                               RHITextureDesc{.usage = RHITextureUsageBits::RenderTarget |
-                                                                  RHITextureUsageBits::StorageImage |
-                                                                  RHITextureUsageBits::SampledImage,
-                                                              .extent = {w, h, 1},
-                                                              .format = RHIResourceFormat::B10G11R11Ufloat});
-    // Instance ID map: R32_UINT, one uint per pixel storing the absolute instance index.
-    // ~0u means "no object" (cleared each frame).
-    auto InstanceIDBuffer = renderer->CreateResource(
-        "Instance ID Buffer",
-        RHITextureDesc{.usage = RHITextureUsageBits::RenderTarget | RHITextureUsageBits::SampledImage |
-                           RHITextureUsageBits::TransferSource,
-                       .extent = {w, h, 1},
-                       .format = RHIResourceFormat::R32Uint});
+        RHITextureDesc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage,
+                       .extent = {overdraw ? w : 1u, overdraw ? h : 1u, 1}, .format = RHIResourceFormat::R32Uint});
+    auto surface = [=](const char* name, RHIResourceFormat format)
+    {
+        return renderer->CreateResource(name,
+            RHITextureDesc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::TransferSource |
+                                   RHITextureUsageBits::SampledImage,
+                           .extent = {w, h, 1}, .format = format});
+    };
+    const auto emissionFormat = packedStorage ? RHIResourceFormat::B10G11R11Ufloat :
+                                               RHIResourceFormat::R16G16B16A16SignedFloat;
+    auto GBufferRT0 = surface(inspectVisibility ? "Visibility debug output" : "GBuffer 0", RHIResourceFormat::R8G8B8A8Unorm);
+    auto GBufferRT1 = inspectVisibility ? kInvalidHandle : surface("GBuffer 1", kGBufferNormalFormat);
+    auto GBufferRT2 = inspectVisibility ? kInvalidHandle : surface("GBuffer 2", emissionFormat);
+    auto InstanceIDBuffer = surface("Instance ID Buffer", RHIResourceFormat::R32Uint);
     auto ReduceBuffer = renderer->CreateResource(
         "Reduced Values", RHIBufferDesc{.usage = StorageBuffer | TransferDestination, .size = sizeof(uint32_t) * 256});
-    if (cfg.viewFlags & ViewFlagsBits::Overdraw)
+    if (overdraw)
     {
         renderer->CreatePass(
             "Clear Overdraw+Reduce Buffer", RHIDeviceQueueType::Compute, 0u,
@@ -311,60 +308,44 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
             opaque.CullMeshlets(renderer, early ? "Indirect Meshlet Cull Dispatch [Stage 1]" :
                                                   "Indirect Meshlet Cull Dispatch [Stage 2]",
                                  gpu, GlobalUBO, flags, early ? previousHiZ : currentHiZ, draw);
-            renderer->CreatePass(
-                early ? "Main [Stage 1]" : "Main [Stage 2]", RHIDeviceQueueType::Graphics, 0u,
-                [=](PassHandle self, Renderer* r)
-                {
-                    draw.Bind(r, self, gpu, GlobalUBO);
-                    r->BindShader(self, RHIShaderStageBits::Fragment, "main",
-                                  r->GetApplication()->ResolveRelativePathBase("Data/Shaders/EPSGBuffer.spv"), AsBytes(AsSpan(gbufferFlags)));
-                    r->BindTextureRTV(self, GBufferRT0,
-                                      {.format = RHIResourceFormat::R8G8B8A8Unorm,
-                                       .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Color)});
-                    r->BindTextureRTV(self, GBufferRT1,
-                                      {.format = kGBufferNormalFormat,
-                                       .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Color)});
-                    r->BindTextureRTV(self, GBufferRT2,
-                                      {.format = RHIResourceFormat::B10G11R11Ufloat,
-                                       .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Color)});
-                    r->BindTextureRTV(self, InstanceIDBuffer,
-                                      {.format = RHIResourceFormat::R32Uint,
-                                       .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Color)});
-                    r->BindTextureUAV(self, OverdrawBuffer, "overdraw", RHIPipelineStageBits::FragmentShader,
-                                      {.format = RHIResourceFormat::R32Uint,
-                                       .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Color)});
-                    r->BindTextureDSV(self, Depth,
-                                      {.format = RHIResourceFormat::D32SignedFloat,
-                                       .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)});
-                    r->BindTextureSampler(self, TexSampler, "textureSampler");
-                    r->BindDescriptorSetRead(self, "gTextures2D", gpu.textures2D->GetDescriptorSetLayout());
-                    // EMSBasic applies the material's cull mode per triangle in the shared draw.
-                    r->PassSetRasterizerFlags(
-                        self, {.cullMode = RHIPipelineState::PipelineStateDesc::Rasterizer::CullNone}, {});
-                },
-                [=](PassHandle self, Renderer* r, RHICommandList* cmd)
-                {
-                    RHIExtent2D wh{w, h};
-                    if (early)
-                        r->CmdBeginGraphics(self, cmd, wh,
-                                            {{{RHIAttachmentLoadOp::Clear},
-                                              {RHIAttachmentLoadOp::Clear},
-                                              {RHIAttachmentLoadOp::Clear},
-                                              {RHIAttachmentLoadOp::Clear}}},
-                                            {RHIAttachmentLoadOp::Clear, {0.0f, 0}});
-                    else // Don't clear depth in stage 2.
-                        r->CmdBeginGraphics(self, cmd, wh,
-                                            {{{RHIAttachmentLoadOp::Load},
-                                              {RHIAttachmentLoadOp::Load},
-                                              {RHIAttachmentLoadOp::Load},
-                                              {RHIAttachmentLoadOp::Load}}},
-                                            {RHIAttachmentLoadOp::Load});
-                    r->CmdSetPipeline(self, cmd);
-                    cmd->SetViewport(0, 0, w, h, 0, 1, true).SetScissor(0, 0, w, h);
-                    r->CmdBindDescriptorSet(self, cmd, "gTextures2D", gpu.textures2D->GetDescriptorSet());
-                    draw.Draw(r, cmd);
-                    cmd->EndGraphics();
-                });
+            for (bool masked : {false, true})
+            {
+                auto label = Format("Visibility {} [Stage {}]", masked ? "masked" : "solid", early ? 1 : 2);
+                renderer->CreatePass(
+                    label, RHIDeviceQueueType::Graphics, 0u,
+                    [=](PassHandle p, Renderer* r)
+                    {
+                        draw.Bind(r, p, gpu, GlobalUBO, opaque.tasks, masked);
+                        auto shader = masked ? "Data/Shaders/EPSVisibility_Masked.spv" : "Data/Shaders/EPSVisibility.spv";
+                        uint32_t const coverageFlags = gbufferFlags & to_integer(ViewFlagsBits::Overdraw |
+                            (masked ? materialBits : ViewFlagsBits{}));
+                        r->BindShader(p, RHIShaderStageBits::Fragment, "main",
+                                      r->GetApplication()->ResolveRelativePathBase(shader), AsBytes(AsSpan(coverageFlags)));
+                        r->BindTextureRTV(p, visibility, idView);
+                        r->BindTextureUAV(p, OverdrawBuffer, "overdraw", RHIPipelineStageBits::FragmentShader, idView);
+                        r->BindTextureDSV(p, Depth,
+                            {.format = RHIResourceFormat::D32SignedFloat,
+                             .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)});
+                        if (masked)
+                        {
+                            r->BindTextureSampler(p, TexSampler, "textureSampler");
+                            r->BindDescriptorSetRead(p, "gTextures2D", gpu.textures2D->GetDescriptorSetLayout());
+                        }
+                        r->PassSetRasterizerFlags(
+                            p, {.cullMode = RHIPipelineState::PipelineStateDesc::Rasterizer::CullNone}, {});
+                    },
+                    [=](PassHandle p, Renderer* r, RHICommandList* cmd)
+                    {
+                        auto op = early && !masked ? RHIAttachmentLoadOp::Clear : RHIAttachmentLoadOp::Load;
+                        r->CmdBeginGraphics(p, cmd, {w, h}, {{{op}}}, {op, {0.f, 0}});
+                        r->CmdSetPipeline(p, cmd);
+                        cmd->SetViewport(0, 0, w, h, 0, 1, true).SetScissor(0, 0, w, h);
+                        if (masked)
+                            r->CmdBindDescriptorSet(p, cmd, "gTextures2D", gpu.textures2D->GetDescriptorSet());
+                        draw.Draw(r, cmd, masked);
+                        cmd->EndGraphics();
+                    });
+            }
             if (early && cullOcclusion)
                 buildHiZ("Early HiZ Mip Gen");
         };
@@ -394,102 +375,43 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
         {
             AddInstancePostPass();
             AddMeshletStage(false);
-        }
-        auto const colorRange = RHITextureSubresourceRange::Create();
-        RHITextureViewDesc const idView{.format = RHIResourceFormat::R32Uint, .range = colorRange};
-        if (gpu.hasCurveGeometry)
-        {
-            RHITextureViewDesc const depthView{.format = RHIResourceFormat::D32SignedFloat,
-                                               .range =
-                                                   RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)};
-            constexpr auto label = "GBuffer Curves";
-            constexpr uint32_t capacity = kMaxInstanceCount;
-            auto commands = renderer->CreateResource(
-                Format("{} Commands", label),
-                RHIBufferDesc{.usage = IndirectBuffer | StorageBuffer, .size = capacity * sizeof(DrawIndirectCommand)});
-            auto count = renderer->CreateResource(
-                Format("{} Count", label),
-                RHIBufferDesc{.usage = IndirectBuffer | StorageBuffer | TransferDestination, .size = sizeof(uint32_t)});
-            auto ids =
-                renderer->CreateResource(Format("{} Instances", label),
-                                         RHIBufferDesc{.usage = StorageBuffer, .size = capacity * sizeof(uint32_t)});
-            renderer->CreatePass(
-                Format("{} Clear", label), RHIDeviceQueueType::Graphics, 0u, [=](PassHandle p, Renderer* r)
-                { r->BindBufferCopyDst(p, count); }, [=](PassHandle, Renderer* r, RHICommandList* cmd)
-                { cmd->FillBuffer(r->DerefResource(count).Get<RHIBuffer*>(), 0u); });
-            renderer->CreatePass(
-                Format("{} Draw Gen", label), RHIDeviceQueueType::Graphics, 0u,
-                [=](PassHandle p, Renderer* r)
-                {
-                    auto stage = RHIPipelineStageBits::ComputeShader;
-                    r->BindShader(p, RHIShaderStageBits::Compute, "main",
-                                  r->GetApplication()->ResolveRelativePathBase("Data/Shaders/ECSCurveDraw.spv"));
-                    r->BindBufferUniform(p, GlobalUBO, stage, "globalParams");
-                    r->BindBufferStorageRead(p, InstanceBuffer, stage, "instances");
-                    r->BindBufferStorageRead(p, PrimitiveBuffer, stage, "primitive");
-                    r->BindBufferStorageRead(p, DynamicPrimitiveBuffer, stage, "dynamicPrimitives");
-                    r->BindBufferUnordered(p, commands, stage, "outDrawCmds");
-                    r->BindBufferUnordered(p, ids, stage, "outDrawInstanceIDs");
-                    r->BindBufferUnordered(p, count, stage, "outDrawCount");
-                },
-                [=](PassHandle p, Renderer* r, RHICommandList* cmd)
-                {
-                    CHECK_MSG(globals->instances.count <= capacity, "Indirect draw capacity exceeded");
-                    r->CmdSetPipeline(p, cmd);
-                    if (globals->instances.count)
-                        r->CmdDispatch(p, cmd, {globals->instances.count, 1, 1});
-                });
-            renderer->CreatePass(
-                label, RHIDeviceQueueType::Graphics, 0u,
-                [=](PassHandle p, Renderer* r)
-                {
-                    auto stage = RHIPipelineStageBits::AllGraphics;
-                    auto shader = [&](const char* path) { return r->GetApplication()->ResolveRelativePathBase(path); };
-                    r->BindShader(p, RHIShaderStageBits::Vertex, "main", shader("Data/Shaders/EVSCurveDraw.spv"));
-                    r->BindShader(p, RHIShaderStageBits::Fragment, "main",
-                                  shader("Data/Shaders/EPSGBuffer.spv"),
-                                  AsBytes(AsSpan(gbufferFlags)));
-                    r->BindBufferUniform(p, GlobalUBO, stage, "globalParams");
-                    r->BindBufferStorageRead(p, InstanceBuffer, stage, "instances");
-                    r->BindBufferStorageRead(p, PrimitiveBuffer, stage, "primitive");
-                    r->BindBufferStorageRead(p, DynamicPrimitiveBuffer, stage, "dynamicPrimitives");
-                    r->BindBufferStorageRead(p, ids, stage, "drawInstanceIDs");
-                    r->BindBufferStorageRead(p, MaterialBuffer, stage, "materials");
-                    r->BindBufferIndirectRead(p, commands);
-                    r->BindBufferIndirectRead(p, count);
-                    r->BindTextureSampler(p, TexSampler, "textureSampler");
-                    r->BindDescriptorSetRead(p, "gTextures2D", gpu.textures2D->GetDescriptorSetLayout());
-                    r->BindTextureRTV(p, GBufferRT0,
-                                      {.format = RHIResourceFormat::R8G8B8A8Unorm, .range = colorRange});
-                    r->BindTextureRTV(p, GBufferRT1,
-                                      {.format = kGBufferNormalFormat, .range = colorRange});
-                    r->BindTextureRTV(p, GBufferRT2,
-                                      {.format = RHIResourceFormat::B10G11R11Ufloat, .range = colorRange});
-                    r->BindTextureRTV(p, InstanceIDBuffer, idView);
-                    r->BindTextureUAV(p, OverdrawBuffer, "overdraw", RHIPipelineStageBits::FragmentShader, idView);
-                    r->BindTextureDSV(p, Depth, depthView);
-                    r->PassSetRasterizerFlags(
-                        p, {.cullMode = RHIPipelineState::PipelineStateDesc::Rasterizer::CullNone}, {});
-                },
-                [=](PassHandle p, Renderer* r, RHICommandList* cmd)
-                {
-                    RHIColorAttachmentLoad loads[4]{{RHIAttachmentLoadOp::Load},
-                                                    {RHIAttachmentLoadOp::Load},
-                                                    {RHIAttachmentLoadOp::Load},
-                                                    {RHIAttachmentLoadOp::Load}};
-                    r->CmdBeginGraphics(p, cmd, {w, h}, loads, {RHIAttachmentLoadOp::Load});
-                    r->CmdSetPipeline(p, cmd);
-                    cmd->SetViewport(0, 0, w, h, 0, 1, true).SetScissor(0, 0, w, h);
-                    r->CmdBindDescriptorSet(p, cmd, "gTextures2D", gpu.textures2D->GetDescriptorSet());
-                    cmd->DrawIndirectCount(r->DerefResource(commands).Get<RHIBuffer*>(), 0,
-                                           r->DerefResource(count).Get<RHIBuffer*>(), 0, capacity,
-                                           sizeof(DrawIndirectCommand));
-                    cmd->EndGraphics();
-                });
-        }
-        if (cullOcclusion)
             buildHiZ("Final HiZ Mip Gen");
-        if (cfg.viewFlags & ViewFlagsBits::Overdraw)
+        }
+        // Both stages append tasks. Only their transient compacted draw indices are recycled.
+        renderer->CreatePass(
+            inspectVisibility ? "Visibility debug" : "Material resolve", RHIDeviceQueueType::Graphics, 0u,
+            [=](PassHandle p, Renderer* r)
+            {
+                constexpr auto stage = RHIPipelineStageBits::ComputeShader;
+                auto shader = inspectVisibility ? "Data/Shaders/ECSVisibilityDebug.spv" : "Data/Shaders/ECSMaterialResolve.spv";
+                r->BindShader(p, RHIShaderStageBits::Compute, "main", r->GetApplication()->ResolveRelativePathBase(shader),
+                              inspectVisibility ? Span<const char>{} : AsBytes(AsSpan(resolveFlags)));
+                r->BindTextureSRV(p, visibility, "visibility", stage, idView);
+                r->BindBufferUniform(p, GlobalUBO, stage, "globalParams");
+                r->BindBufferStorageRead(p, opaque.tasks, stage, "inTasks");
+                r->BindBufferStorageRead(p, InstanceBuffer, stage, "instances");
+                r->BindBufferStorageRead(p, PrimitiveBuffer, stage, "primitive");
+                r->BindBufferStorageRead(p, DynamicPrimitiveBuffer, stage, "dynamicPrimitives");
+                r->BindTextureUAV(p, InstanceIDBuffer, "instanceID", stage, idView);
+                r->BindTextureUAV(p, GBufferRT0, inspectVisibility ? "debugOutput" : "baseColorRoughness", stage,
+                    {.format = RHIResourceFormat::R8G8B8A8Unorm, .range = RHITextureSubresourceRange::Create()});
+                if (inspectVisibility) return;
+                r->BindBufferStorageRead(p, MaterialBuffer, stage, "materials");
+                r->BindTextureSampler(p, TexSampler, "textureSampler");
+                r->BindDescriptorSetRead(p, "gTextures2D", gpu.textures2D->GetDescriptorSetLayout());
+                r->BindTextureUAV(p, GBufferRT1, "normalMetallic", stage,
+                    {.format = kGBufferNormalFormat, .range = RHITextureSubresourceRange::Create()});
+                r->BindTextureUAV(p, GBufferRT2, "emission", stage,
+                    {.format = emissionFormat, .range = RHITextureSubresourceRange::Create()});
+            },
+            [=](PassHandle p, Renderer* r, RHICommandList* cmd)
+            {
+                r->CmdSetPipeline(p, cmd);
+                if (!inspectVisibility)
+                    r->CmdBindDescriptorSet(p, cmd, "gTextures2D", gpu.textures2D->GetDescriptorSet());
+                r->CmdDispatch(p, cmd, {w, h, 1});
+            });
+        if (overdraw)
         {
             renderer->CreatePass(
                 "Overdraw CS Reduce", RHIDeviceQueueType::Compute, 0u,
@@ -514,14 +436,19 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
         out.extent = {w, h};
         out.globalUBO = GlobalUBO;
         out.depth = Depth;
+        out.instanceID = InstanceIDBuffer;
+        if (inspectVisibility)
+        {
+            out.debugOutput = GBufferRT0;
+            return;
+        }
         out.baseColorRoughness = GBufferRT0;
         out.normalMetallic = GBufferRT1;
-        out.instanceID = InstanceIDBuffer;
         if (cfg.probeDebug >= 7) // The Editor supplies a separate bake diagnostic pass over the G-buffer.
             return;
         ResourceHandle DebugOutput = kInvalidHandle;
         // Debug views
-        if (cfg.viewFlags & ViewFlagsBits::Overdraw)
+        if (overdraw)
         {
             DebugOutput = renderer->CreateResource("Overdraw Debug Output",
                                                    RHITextureDesc{.usage = RHITextureUsageBits::RenderTarget |
@@ -744,7 +671,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                                                          .range = RHITextureSubresourceRange::Create()});
                     if (!useEmissive)
                         r->BindTextureSRV(self, GBufferRT2, "RT2", RHIPipelineStageBits::ComputeShader,
-                                          {.format = RHIResourceFormat::B10G11R11Ufloat,
+                                          {.format = emissionFormat,
                                            .range = RHITextureSubresourceRange::Create()});
                     r->BindTextureSRV(self, Depth, "depth", RHIPipelineStageBits::ComputeShader,
                                       RHITextureViewDesc{.format = RHIResourceFormat::D32SignedFloat,

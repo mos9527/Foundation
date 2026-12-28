@@ -1,5 +1,7 @@
 #define SDL_MAIN_HANDLED
 #define FOUNDATION_EXAMPLES_IMPLEMENTATION
+#include <Math/Quantize.hpp>
+#include <RenderCore/ImmediateContext.hpp>
 #include <Renderer/Rasterizer.hpp>
 #include <Renderer/Rasterizer/LightmapBake.hpp>
 #include <Renderer/Rasterizer/ProbeBake.hpp>
@@ -128,6 +130,225 @@ namespace ProbeExample
             Examples_ResetRenderer(ctx);
         }
         std::fprintf(stderr, "Material face culling checks passed\n");
+    }
+
+    static void CheckVisibilityResolve(ExampleVulkanContext& ctx)
+    {
+        GPUScene gpu(ctx.device.Get(), ctx.jobs.get(), GLOBAL_ALLOC, {});
+        auto plane = Upload(gpu, Examples_MakePlaneMesh(1));
+        gpu.Join();
+        auto commit = [&](int frame)
+        {
+            auto scene = gpu.BeginScene(5, 5, 1, false);
+            scene.lights[0] = {.flags = kGSLightTypeEnvironment};
+            auto panel = [&](uint32_t i, float x, float z, float size, float4 color)
+            {
+                scene.instances[i] = {.transform = {x, 0, z}, .rotation = angleAxis(half_pi<float>(), float3(1, 0, 0)),
+                                      .scale = float3(size), .materialIndex = i, .resourceIndex = plane.index};
+                scene.materials[i] = {.baseColorFactor = color};
+            };
+            // Frame zero fills previous Hi-Z. On frame one only the left pair passes early culling.
+            // Both right-hand draws then overwrite slot zero in their respective compacted ranges.
+            panel(0, -.4f, .8f, .4f, {1, 0, 0, 1});
+            panel(1, -.4f, .85f, .4f, {0, 0, 1, frame == 2 ? 0.f : .5f});
+            panel(2, .66f, 0, .66f, {0, 1, 0, 1});
+            panel(3, .66f, .05f, .66f, {0, 0, 1, frame == 2 ? 1.f : .5f});
+            for (auto i : {2, 3})
+            {
+                scene.instances[i].scale.x *= -1;
+                scene.materials[i].cullMode = GSCullMode::None;
+            }
+            panel(4, frame ? 10.f : 0.f, .45f, 5, {1, 1, 1, 1});
+            if (frame == 3)
+            {
+                // Forward layers do not belong to the default visibility inspection.
+                panel(4, 0, 1.25f, 5, {1, 1, 1, .5f});
+                scene.materials[4].alphaMode = GSAlphaMode::Blended;
+            }
+            gpu.EndScene(scene);
+        };
+        commit(0);
+        auto* r = ctx.renderer.get();
+        RendererConfig cfg{.viewFlags = ViewFlagsBits::BaseColor, .renderExtent = {129, 97}};
+        RendererUBO ubo{};
+        FExampleOrbitCamera camera{.radius = 2, .rot = quat(0, 0, 0, 1), .fovY = 2 * std::atan(.5f)};
+        RendererOutputs out;
+        r->BeginSetup();
+        auto resources = CreateGPUSceneRendererResources(r, &gpu);
+        BuildGPUSceneUpdatePass(r, resources);
+        BuildRasterRenderGraph(r, &ubo, resources, cfg, out, {});
+        auto colors = Examples_ReadbackRGBA8(r, out.baseColorRoughness, cfg.renderExtent);
+        auto normals = Examples_ReadbackColor(r, out.normalMetallic, cfg.renderExtent, 4);
+        auto ids = Examples_ReadbackColor(r, out.instanceID, cfg.renderExtent, 4);
+        r->EndSetup();
+        Vector<uint32_t> winners(129 * 97, GLOBAL_ALLOC);
+        for (int frame = 0; frame < 3; ++frame)
+        {
+            if (frame) commit(frame);
+            gpu.UpdateUBO(ubo);
+            Examples_UpdateCameraUBO(ubo, r, camera, cfg);
+            Examples_NewFrame(r);
+            r->WaitForFrame();
+            auto* id = r->DerefResource(ids).Get<RHIBuffer*>()->Map<uint32_t>();
+            auto* rgb = r->DerefResource(colors).Get<RHIBuffer*>()->Map<uint8_t>();
+            auto* packed = r->DerefResource(normals).Get<RHIBuffer*>()->Map<uint32_t>();
+            CHECK(id[96 * 129 + 128] == (frame ? UINT32_MAX : 4u));
+            if (!frame) continue;
+            if (frame == 1) std::copy_n(id, winners.size(), winners.data());
+            for (uint32_t side : {0u, 1u})
+            {
+                uint32_t covered = 0;
+                for (int y = 40; y < 56; ++y)
+                    for (int x = 24; x < 40; ++x)
+                    {
+                        auto pixel = y * 129 + x + 64 * side;
+                        CHECK(id[pixel] / 2 == side);
+                        bool front = id[pixel] & 1;
+                        CHECK(rgb[4 * pixel + (front ? 2 : side)] == 255);
+                        CHECK((packed[pixel] >> 30) == (front && frame == 1 ? 2u : 0u));
+                        covered += front;
+                    }
+                CHECK(frame == 1 ? covered > 64 && covered < 192 : covered == 256 * side);
+            }
+        }
+        Examples_ResetRenderer(ctx);
+        std::fprintf(stderr, "Visibility resolve: early/late IDs, masked coverage and reactive bits passed\n");
+
+        commit(3);
+        r = ctx.renderer.get();
+        cfg.viewFlags = ViewFlagsBits::VisibilityBuffer;
+        r->BeginSetup();
+        auto debugResources = CreateGPUSceneRendererResources(r, &gpu);
+        BuildGPUSceneUpdatePass(r, debugResources);
+        BuildRasterRenderGraph(r, &ubo, debugResources, cfg, out, {});
+        CHECK(out.debugOutput != kInvalidHandle && out.normalMetallic == kInvalidHandle);
+        colors = Examples_ReadbackRGBA8(r, out.debugOutput, cfg.renderExtent);
+        ids = Examples_ReadbackColor(r, out.instanceID, cfg.renderExtent, 4);
+        r->EndSetup();
+        // Switch channels without rebuilding. The two triangles of each panel must have
+        // distinct triangle colors but a single instance color, even through masked holes.
+        for (uint32_t mode = 0; mode < 5; ++mode)
+        {
+            ubo.visibilityDebug = mode;
+            gpu.UpdateUBO(ubo);
+            Examples_UpdateCameraUBO(ubo, r, camera, cfg);
+            Examples_NewFrame(r);
+            r->WaitForFrame();
+            auto* id = r->DerefResource(ids).Get<RHIBuffer*>()->Map<uint32_t>();
+            auto* rgba = r->DerefResource(colors).Get<RHIBuffer*>()->Map<uint32_t>();
+            uint32_t first[4]{}, second[4]{};
+            for (size_t p = 0; p < winners.size(); ++p)
+            {
+                uint32_t i = id[p], rgb = rgba[p] & 0xffffff;
+                CHECK(i == winners[p]);
+                if (i == UINT32_MAX) { CHECK(rgb == 0); continue; }
+                CHECK(i < 4);
+                uint32_t red = rgb & 255, green = (rgb >> 8) & 255, blue = rgb >> 16;
+                if (mode <= 1)
+                {
+                    CHECK(rgb != 0);
+                    if (!first[i]) first[i] = rgb;
+                    if (first[i] != rgb && !second[i]) second[i] = rgb;
+                    CHECK(rgb == first[i] || rgb == second[i]);
+                }
+                else if (mode == 2)
+                {
+                    CHECK(red + green + blue >= 254 && red + green + blue <= 256);
+                }
+                else if (mode == 3)
+                {
+                    CHECK(i < 2 ? green > red : red > green);
+                }
+                else
+                {
+                    CHECK(rgb == (i % 2 ? 0xaaaaaau : 0u));
+                }
+            }
+            if (mode <= 1)
+                for (int i = 0; i < 4; ++i)
+                    CHECK(first[i] && first[i] != first[(i + 1) % 4] && bool(second[i]) == (mode == 0));
+        }
+        Examples_ResetRenderer(ctx);
+        std::fprintf(stderr, "VBuffer debug channels, coverage and picking checks passed\n");
+    }
+
+    static void CheckVisibilityLightmap(ExampleVulkanContext& ctx)
+    {
+        GPUScene gpu(ctx.device.Get(), ctx.jobs.get(), GLOBAL_ALLOC, {});
+        auto original = Upload(gpu, Examples_MakeBoxMesh(.25f));
+        auto mesh = Examples_MakePlaneMesh(1);
+        for (auto& v : mesh.vertices)
+            mesh.uv1.push_back(glm::packUnorm2x16(v.uv));
+        auto variant = Upload(gpu, std::move(mesh));
+        gpu.Join();
+        GSLightmapBinding rows[2]{};
+        uint32_t type;
+        GSInstanceFlags flags;
+        gpu.ResolveGeometry(variant, rows[0].primitiveOffset, type, flags);
+        rows[1].primitiveOffset = rows[0].primitiveOffset;
+        auto scene = gpu.BeginScene(2, 1, 1, false);
+        scene.lights[0] = {.flags = kGSLightTypeEnvironment};
+        scene.materials[0] = {.baseColorFactor = float4(1), .cullMode = GSCullMode::None};
+        for (uint32_t i = 0; i < 2; ++i)
+        {
+            rows[i].scaleOffset = {.5f, .5f, .5f * i, 0};
+            scene.instances[i] = {.transform = {i ? .5f : -.5f, 0, 0},
+                                  .rotation = angleAxis(half_pi<float>(), float3(1, 0, 0)),
+                                  .scale = {i ? -1.f : 1.f, 1, 1}, .resourceIndex = original.index,
+                                  .type = to_integer(GSInstanceFlagsBits::LightmapReceiver)};
+        }
+        gpu.EndScene(scene);
+        // Distinct colors in a shared 2x2 atlas. Each panel center must sample exactly its own texel.
+        struct Pixel { FLightmapTexel sh; uint32_t unlit; };
+        Pixel atlas[4]{};
+        atlas[0].unlit = quantizeRGB9E5({1, 0, 0});
+        atlas[1].unlit = quantizeRGB9E5({0, 1, 0});
+        auto upload = [&](auto& data)
+        {
+            return ImmediateCreateBuffer(ctx.device.Get(),
+                {.usage = RHIBufferUsageBits::DeviceAddress | RHIBufferUsageBits::TransferDestination, .size = sizeof(data)},
+                data, sizeof(data));
+        };
+        auto bindings = upload(rows), pixels = upload(atlas);
+        RendererConfig cfg{.viewFlags = ViewFlagsBits::RasterLightmap | ViewFlagsBits::LightmapUnlit,
+                           .temporalReconstruction = true, .renderExtent = {128, 128}};
+        RendererUBO ubo{};
+        ubo.lightmapSize = 2;
+        ubo.lightmapBindingsLo = uint32_t(bindings->GetBufferAddress());
+        ubo.lightmapBindingsHi = uint32_t(bindings->GetBufferAddress() >> 32);
+        ubo.lightmapTexelsLo = uint32_t(pixels->GetBufferAddress());
+        ubo.lightmapTexelsHi = uint32_t(pixels->GetBufferAddress() >> 32);
+        FExampleOrbitCamera camera{.radius = 2, .rot = quat(0, 0, 0, 1), .fovY = 2 * std::atan(.5f)};
+        RendererOutputs out;
+        auto* r = ctx.renderer.get();
+        r->BeginSetup();
+        auto resources = CreateGPUSceneRendererResources(r, &gpu);
+        BuildRasterRenderGraph(r, &ubo, resources, cfg, out, {});
+        auto color = Examples_ReadbackColor(r, out.diffuse, cfg.renderExtent, 8);
+        auto normals = Examples_ReadbackColor(r, out.normalMetallic, cfg.renderExtent, 4);
+        r->EndSetup();
+        gpu.UpdateUBO(ubo);
+        Examples_UpdateCameraUBO(ubo, r, camera, cfg);
+        Examples_NewFrame(r);
+        r->WaitForFrame();
+        auto* rgb = r->DerefResource(color).Get<RHIBuffer*>()->Map<uint16_t>();
+        auto* oct = r->DerefResource(normals).Get<RHIBuffer*>()->Map<uint32_t>();
+        for (int i : {0, 1})
+        {
+            auto center = 64 * 128 + 32 + i * 64;
+            CHECK(glm::unpackHalf1x16(rgb[4 * center + i]) > .95f);
+            CHECK(glm::unpackHalf1x16(rgb[4 * center + 1 - i]) < .03f);
+            // Mirroring X reverses winding but leaves the interpolated +Z normal unchanged.
+            // The back face of this two-sided panel therefore encodes -Z (an octahedron corner).
+            for (int shift : {0, 10})
+            {
+                int channel = (oct[center] >> shift) & 1023;
+                CHECK_MSG(i ? std::abs(channel - 512) >= 509 : std::abs(channel - 512) <= 2,
+                          "Panel {} octahedral normal channel {} = {}", i, shift / 10, channel);
+            }
+        }
+        Examples_ResetRenderer(ctx);
+        std::fprintf(stderr, "Visibility lightmap variant, UV1 and mirrored facing checks passed\n");
     }
 
     static void CheckImplicitMeshlets(ExampleVulkanContext& ctx)
@@ -1875,10 +2096,33 @@ namespace ProbeExample
         CHECK((mipColor(2, 0) == Array<int, 3>{0, 0, 0}));
         Examples_ResetRenderer(ctx);
         cfg.viewFlags = ViewFlagsBits::BaseColor;
+        cfg.forceTextureLOD0 = false;
+        // The front face spans 32 pixels, so a 513x515 texture should select mip 4.
+        // Scaling both UV axes by 1/4 must shrink the reconstructed footprint to mip 2.
+        {
+            auto saved = camera;
+            camera.radius = 2.5f;
+            camera.fovY = 2 * std::atan(.5f);
+            commit(ordinary);
+            r = ctx.renderer.get();
+            r->BeginSetup();
+            auto scene = CreateGPUSceneRendererResources(r, &gpu);
+            auto raster = cfg;
+            raster.textureAnisoEnable = false;
+            BuildRasterRenderGraph(r, &ubo, scene, raster, out, {});
+            readback = Examples_ReadbackRGBA8(r, out.baseColorRoughness, cfg.renderExtent);
+            r->EndSetup();
+            int unscaled = draw();
+            commit(ordinary, {.scale = {.25f, .25f}});
+            int scaled = draw();
+            CHECK_MSG(std::abs(unscaled - 96) <= 2 && std::abs(scaled - 56) <= 2,
+                      "Visibility resolve expected mip 4 and 2, got red {} and {}", unscaled, scaled);
+            camera = saved;
+            Examples_ResetRenderer(ctx);
+        }
         // Compare the same image, sampler and camera through both path-tracing material paths.
         cfg.renderExtent = {64, 64};
         cfg.ptSharc = false;
-        cfg.forceTextureLOD0 = false;
         for (auto kind : {ExampleRenderer::RealtimePT, ExampleRenderer::ProgressivePT})
         {
             r = ctx.renderer.get();
@@ -2752,6 +2996,8 @@ namespace ProbeExample
     {
         CheckImplicitMeshlets(ctx);
         CheckMaterialCulling(ctx);
+        CheckVisibilityResolve(ctx);
+        CheckVisibilityLightmap(ctx);
         CheckAllocationUserData(ctx.device.Get());
         CheckFrameGraphLifetimes(ctx);
         CheckFrameGraphSynchronization(ctx);
@@ -3562,22 +3808,39 @@ namespace ProbeExample
         Vector<Renderer::DebugGraphEdge> edges(GLOBAL_ALLOC);
         r->DbgGetGraph(nodes, edges);
         Vector<double> times(GLOBAL_ALLOC);
+        Vector<double> frames(GLOBAL_ALLOC), resolve(GLOBAL_ALLOC);
         for (int frame = 0; frame < 48; frame++)
         {
             r->BeginExecute();
             float ns = 0;
             auto stamps = r->DbgProfilePassTiming(r->GetSync(), ns);
+            uint64_t first = UINT64_MAX, last = 0;
             for (auto& node : nodes)
             {
-                if (frame < 8 || !node.used || 2u * node.handle + 1 >= stamps.size() ||
-                    (node.name != "Lighting" && node.name != "Probe debug"))
+                if (frame < 8 || !node.used || 2u * node.handle + 1 >= stamps.size())
                     continue;
                 auto a = stamps[node.handle * 2], b = stamps[node.handle * 2 + 1];
-                if (b > a)
+                if (!a || b <= a)
+                    continue;
+                first = std::min(first, a);
+                last = std::max(last, b);
+                if (node.name == "Lighting" || node.name == "Probe debug")
                     times.push_back((b - a) * double(ns) * 1e-6);
+                if (node.name == "Material resolve")
+                    resolve.push_back((b - a) * double(ns) * 1e-6);
             }
+            if (last > first)
+                frames.push_back((last - first) * double(ns) * 1e-6);
             r->ExecuteFrame();
             r->EndExecute();
+        }
+        for (auto* samples : {&frames, &resolve})
+        {
+            if (samples->empty()) continue;
+            std::sort(samples->begin(), samples->end());
+            std::fprintf(stderr, "Probe profile %s GPU median %.4f ms p95 %.4f ms (%zu frames)\n",
+                         samples == &frames ? "graph" : "material resolve", (*samples)[samples->size() / 2],
+                         (*samples)[(samples->size() - 1) * 95 / 100], samples->size());
         }
         if (!times.empty())
         {

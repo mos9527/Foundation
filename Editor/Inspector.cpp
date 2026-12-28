@@ -265,6 +265,17 @@ namespace Editor
         }
         if (auto hint = outputs[int(v.display)].hint)
             ImGui::SetItemTooltip("%s", hint);
+        if (v.display == Display::VisibilityBuffer)
+        {
+            UI::Property("VBuffer channel");
+            const auto& channel = visibilityViews[v.ubo.visibilityDebug];
+            if (ImGui::BeginCombo("##visibilityChannel", channel.name))
+            {
+                changed |= VisibilityMenu(v);
+                ImGui::EndCombo();
+            }
+            ImGui::SetItemTooltip("%s", channel.hint);
+        }
         if (v.pipeline == Pipeline::Raster)
         {
             UI::Property("Debug queues");
@@ -887,6 +898,7 @@ namespace Editor
                 }
             }
             if (sections.Show("Viewport", "debug views queues opaque transparency transmission display output sRGB "
+                                          "visibility buffer vbuffer triangle instance id barycentrics facing reactive mask "
                                           "gamma encoding resolution render scale extent matcap brightness reconstruction upscaling FSR"))
             {
                 UI::Property("Display");

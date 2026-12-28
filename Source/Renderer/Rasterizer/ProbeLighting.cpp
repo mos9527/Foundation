@@ -51,7 +51,8 @@ ResourceHandle BuildProbeDebug(RasterFeatureContext const& ctx, RendererResource
     constexpr auto format = RHIResourceFormat::R8G8B8A8Unorm;
     uint32_t mode = ctx.cfg->probeDebug;
     auto output = ctx.renderer->CreateResource("Probe debug",
-        RHITextureDesc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage,
+        RHITextureDesc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage |
+                               RHITextureUsageBits::TransferSource,
                        .extent = {full.x, full.y, 1}, .format = format});
     constexpr auto clamp = RHIDeviceSampler::SamplerDesc::AddressMode::ClampToEdge;
     auto sampler = ctx.renderer->CreateSampler({.addressMode = {.u = clamp, .v = clamp, .w = clamp}});

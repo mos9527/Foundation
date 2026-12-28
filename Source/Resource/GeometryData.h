@@ -9,6 +9,8 @@ using Foundation::Math::float4;
 #pragma pack(push, 4)
 #endif
 
+FND_GPU_CONST uint32_t kMeshletMaxTriangles = 96; // Shared by the mesh cooker, rasterizer and visibility encoding.
+
 // Row-major 3x4 SNORM-to-object transform, also consumed directly by BLAS builds.
 // Only the diagonal and translation are used.
 FND_GPU_PUBLIC struct FPositionFrame

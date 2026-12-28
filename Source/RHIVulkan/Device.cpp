@@ -257,6 +257,8 @@ VulkanDevice::VulkanDevice(VulkanApplication const& app, vk::raii::PhysicalDevic
 
     // Optional Extension Features
     if (hasMeshShader) {
+        // Slang emits OpCapability Geometry for fragment SV_PrimitiveID even with a mesh producer.
+        REQUEST_BASE_FEATURE(geometryShader)
         REQUEST_FEATURE(vk::PhysicalDeviceMeshShaderFeaturesEXT, meshShader)
         REQUEST_FEATURE(vk::PhysicalDeviceMeshShaderFeaturesEXT, taskShader)
     }
@@ -336,8 +338,7 @@ VulkanDevice::VulkanDevice(VulkanApplication const& app, vk::raii::PhysicalDevic
     const bool timestampQueries = properties.limits.timestampPeriod != 0.0f &&
         families[graphics.first].timestampValidBits != 0 &&
         families[compute.first].timestampValidBits != 0;
-    // The emissive attachment only requires color writes. Raster lighting also writes
-    // the packed format from compute and samples it with linear filtering in post.
+    // Material resolve and lighting write the packed format from compute. Post needs linear filtering.
     vk::StructureChain<vk::FormatProperties2, vk::FormatProperties3> packed;
     (*mPhysicalDevice).getFormatProperties2(vk::Format::eB10G11R11UfloatPack32, &packed.get<vk::FormatProperties2>());
     using F = vk::FormatFeatureFlagBits2;
@@ -349,7 +350,8 @@ VulkanDevice::VulkanDevice(VulkanApplication const& app, vk::raii::PhysicalDevic
         .dedicatedTransfer = mQueues->graphics != mQueues->transfer,
         // NOTE: Compute & Graphics are base requirements for even VK 1.0
         .shaderExecutionReordering = shaderExecutionReordering,
-        .meshShaders = hasMeshShader,
+        .meshShaders = hasMeshShader && featureChain.get<vk::PhysicalDeviceMeshShaderFeaturesEXT>().meshShader &&
+                       featureChain.get<vk::PhysicalDeviceFeatures2>().features.geometryShader,
         .raytracingInline = hasRayQuery,
         .raytracingPipeline = hasRayTracingPipeline,
         .timestampQueries = timestampQueries,

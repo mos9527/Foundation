@@ -11,7 +11,6 @@ using namespace Core;
 using namespace Math;
 
 constexpr uint32_t kMeshletMaxVertices = 64; // max vertices per meshlet
-constexpr uint32_t kMeshletMaxTriangles = 96; // max triangles per meshlet (indices=3*triangles)
 
 FSerializedBounds VertexBounds(Span<const FVertex> vertices);
 FPositionFrame PositionFrame(FSerializedBounds const& bounds);

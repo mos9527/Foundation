@@ -226,7 +226,7 @@ namespace Editor
     {
         EndImageRender(viewCheckpoint != 0);
         auto& gpu = *scene->gpu;
-        GraphFeatures features{gpu.HasDynamicGeometry(), gpu.HasDynamicTextures(), gpu.HasCurveGeometry(),
+        GraphFeatures features{gpu.HasDynamicGeometry(), gpu.HasDynamicTextures(),
                                !scene->volumes.empty(), gpu.GetProbeVolumeCount() != 0, gpu.HasNormalizedReflections(),
                                gpu.GetTLAS(), gpu.GetTexture2DPool()->GetStats().capacity,
                                gpu.GetTexture3DPool()->GetStats().capacity,

@@ -29,6 +29,7 @@ namespace Editor
                    (config.viewFlags & ViewFlagsBits::EnableRasterRTShadows) &&
                    (!graph || graph->GetDevice()->GetCapabilities().raytracingInline);
         case Display::Meshlet:
+        case Display::VisibilityBuffer:
         case Display::Overdraw:
         case Display::LightTiles:
         case Display::Matcap:
@@ -228,9 +229,9 @@ namespace Editor
                 {
                     cfg.rasterPickActive = &pickLayers;
                     if (display != Display::Rendered || (cfg.probeDebug && res.probeVolumeBuffer != kInvalidHandle))
-                        cfg.rasterDebugQueues = debugQueues;
+                        cfg.rasterDebugQueues = DebugQueues();
                 }
-                if (LightmapView())
+                if (LightmapView() || (display == Display::VisibilityBuffer && bakeMode != BakeMode::APV && lightmap))
                 {
                     res.probeVolumeBuffer = kInvalidHandle;
                     if (lightmap)

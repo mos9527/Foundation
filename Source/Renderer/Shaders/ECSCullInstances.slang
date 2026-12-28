@@ -94,6 +94,9 @@ bool loadInstanceMesh(uint iid, out GSInstance inst, out GSMesh mesh)
     bool dynamic = GSInstanceIsDynamic(inst);
 #ifdef RASTER_QUEUE
     if (uint(ActiveRasterQueue(globalParams, inst)) != pc.queueIndex)
+#else
+    if (ActiveRasterQueue(globalParams, inst) != RasterQueue::Opaque)
+#endif
         return false;
     if (GSInstanceType(inst) == kGSInstanceTypeCurve)
     {
@@ -105,10 +108,6 @@ bool loadInstanceMesh(uint iid, out GSInstance inst, out GSMesh mesh)
         mesh.frame.z = float4(0, 0, curve.boundsExtent.z, curve.boundsCenter.z);
     }
     else
-#else
-    if (GSInstanceType(inst) != kGSInstanceTypeMesh || ActiveRasterQueue(globalParams, inst) != RasterQueue::Opaque)
-        return false;
-#endif
     {
         GSLightmapBinding binding = RasterMeshBinding(globalParams, inst, iid);
         mesh = GSLoadPrimitive<GSMesh>(primitive, dynamicPrimitives, dynamic && binding.scaleOffset.x == 0,
@@ -192,7 +191,7 @@ void main(uint tid: SV_DispatchThreadID)
 #ifdef RASTER_QUEUE
     queueInstance(iid, inst, mesh);
 #else
-    if (GSInstanceIsDynamic(inst)) {
+    if (GSInstanceIsDynamic(inst) || GSInstanceType(inst) == kGSInstanceTypeCurve) {
         emitTasks(iid, (mesh.indices.count + kImplicitMeshletIndices - 1) / kImplicitMeshletIndices, false);
         return;
     }

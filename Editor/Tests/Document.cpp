@@ -171,6 +171,10 @@ namespace
         view.lens = {};
         scene.renderSettings.Capture(view, streaming);
         CHECK(!history.Commit(scene, "Preview", allFields));
+        view.display = Display::VisibilityBuffer;
+        view.ubo.visibilityDebug = 4;
+        scene.renderSettings.Capture(view, streaming);
+        CHECK(!history.Commit(scene, "Visibility preview", allFields));
         view.lens = *view.documentOrbitLens;
         view.documentOrbitLens.reset();
         for (auto pipeline : {Pipeline::Realtime, Pipeline::Progressive, Pipeline::Raster})
@@ -208,7 +212,8 @@ namespace
                   !restored.config.oitAdaptive && restored.config.oitGridShading && restored.config.oitSlices == 91);
             CHECK(restored.meter.autoExposure && restored.enableBloom && restored.bloom.intensity == .42f &&
                   restored.grading.channelMixer == view.grading.channelMixer && restored.lens == view.lens);
-            CHECK(!restored.paused && restored.display == Display::Rendered && !restored.ubo.accumulatedFrames &&
+            CHECK(!restored.paused && restored.display == Display::Rendered && !restored.ubo.visibilityDebug &&
+                  !restored.ubo.accumulatedFrames &&
                   !restored.metered.exposure && textures.PathTracingMip() == 3);
         }
         CHECK(SDL_RemovePath(path.c_str()));

@@ -10,6 +10,9 @@ FND_GPU_CONST uint32_t kMeshWorkGroupSize = 64;
 FND_GPU_CONST uint32_t kMaxInstanceCount = 65536;
 FND_GPU_CONST uint32_t kMaxMeshletCount = 1000000;
 FND_GPU_CONST uint32_t kMaxMeshletTaskWorkCount = kMaxMeshletCount / kMeshWorkGroupSize + kMaxInstanceCount;
+// VBuffer: one-based triangle in the append-only task table, back face, two reactive bits.
+FND_GPU_CONST uint32_t kVisibilityBackFace = 1u << 29;
+FND_GPU_CONST uint32_t kVisibilityReactiveShift = 30;
 FND_GPU_CONST uint32_t kQueueOrderTile = 256;
 FND_GPU_CONST uint32_t kOITDepthBins = 512;
 
@@ -17,10 +20,6 @@ FND_GPU_CONST uint32_t kOITDepthBins = 512;
 FND_GPU_PUBLIC struct MeshletTaskDispatch // VkDrawMeshTasksIndirectCommandEXT
 {
     FND_GPU_PUBLIC uint32_t groupCountX, groupCountY, groupCountZ;
-};
-FND_GPU_PUBLIC struct DrawIndirectCommand // VkDrawIndirectCommand
-{
-    FND_GPU_PUBLIC uint32_t vertexCount, instanceCount, firstVertex, firstInstance;
 };
 FND_GPU_PUBLIC struct MeshletTaskWork
 {
@@ -89,7 +88,6 @@ FND_GPU_PUBLIC struct RasterScreenSettings
 };
 #ifdef __cplusplus
 static_assert(sizeof(MeshletTaskDispatch) == 12);
-static_assert(sizeof(DrawIndirectCommand) == 16);
 static_assert(sizeof(MeshletTaskWork) == 12);
 static_assert(sizeof(RasterQueueItem) == 32);
 static_assert(sizeof(RasterQueueCull) == 8);

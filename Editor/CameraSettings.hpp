@@ -31,6 +31,7 @@ namespace Editor
         RTDirect,
         RTVisibility,
         MotionVectors,
+        VisibilityBuffer,
         Count
     };
     inline bool IsNEEATDisplay(Display mode)

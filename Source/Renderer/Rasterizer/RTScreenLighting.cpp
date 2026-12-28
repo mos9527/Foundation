@@ -164,7 +164,7 @@ void BuildRasterScreenLighting(RasterFeatureContext& ctx, ResourceHandle environ
         // The grid merge reads resolved GI signals in place of the base lighting.
         auto const& baseView = baseSpecular == ctx.specular ? color : signal;
         auto diffuseView = baseView;
-        if (baseDiffuse == ctx.gbuffer2)
+        if (baseDiffuse == ctx.gbuffer2 && renderer->GetDevice()->GetCapabilities().packedHDRStorage)
             diffuseView.format = RHIResourceFormat::B10G11R11Ufloat;
         renderer->BindTextureSRV(pass, baseDiffuse, "baseDiffuse", kCompute, diffuseView);
         renderer->BindTextureSampler(pass, lutSampler, "gLutSampler");

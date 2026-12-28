@@ -16,7 +16,7 @@ StructuredBuffer<MeshletTaskWork> inTasks;
 
 // vvv Cleared before dispatch
 RWStructuredBuffer<Atomic<uint>> outMeshletCounter;
-RWStructuredBuffer<uint2> outMeshletIndices; // (x: Meshlet ID, y: Instance ID)
+RWStructuredBuffer<uint> outMeshletIndices; // Task lane, one range each for solid and masked draws.
 // vvv Cleared before dispatch
 RWStructuredBuffer<MeshletTaskDispatch> outMeshletDispatches;
 
@@ -68,39 +68,38 @@ bool projSphereAABB(float3 c /* view */, float r /* scaled */, float P00, float 
 	return true;
 }
 
-void submitMeshlet(bool draw, uint meshletID, uint instanceID)
+void submitMeshlet(bool draw, uint taskLane, uint bucket)
 {
     uint waveDrawCount = WaveActiveCountBits(draw);
     if (waveDrawCount > 0){
         uint waveMeshletOffset = 0;
         if (WaveIsFirstLane())
-            waveMeshletOffset = outMeshletCounter[0].add(waveDrawCount);
+            waveMeshletOffset = outMeshletCounter[bucket].add(waveDrawCount);
         waveMeshletOffset = WaveActiveMax(waveMeshletOffset);
         // EMSBasic flattens the rows of this indirect dispatch.
         uint waveMeshletCount = min(waveMeshletOffset + waveDrawCount, kMaxMeshletCount);
         if (WaveIsFirstLane()){
             uint groupCountX = min(waveMeshletCount, kMeshIndirectPerDrawMeshlets);
             uint groupCountY = (waveMeshletCount + kMeshIndirectPerDrawMeshlets - 1) / kMeshIndirectPerDrawMeshlets;
-            InterlockedMax(outMeshletDispatches[0].groupCountX, groupCountX);
-            InterlockedMax(outMeshletDispatches[0].groupCountY, groupCountY);
-            outMeshletDispatches[0].groupCountZ = 1;
+            InterlockedMax(outMeshletDispatches[bucket].groupCountX, groupCountX);
+            InterlockedMax(outMeshletDispatches[bucket].groupCountY, groupCountY);
+            outMeshletDispatches[bucket].groupCountZ = 1;
         }
         if (draw) {
             // Output the visible meshlet
             uint pos = WavePrefixCountBits(draw);
             uint outPos = waveMeshletOffset + pos;
             if (outPos < kMaxMeshletCount)
-                outMeshletIndices[outPos] = uint2(meshletID, instanceID);
+                outMeshletIndices[bucket * kMaxMeshletCount + outPos] = taskLane;
         }
     }
 }
 
-bool meshletVisible(MeshletTaskWork work, uint meshletID, uint meshletGlobalID) {
+bool meshletVisible(GSInstance inst, MeshletTaskWork work, uint meshletID, uint meshletGlobalID) {
     const bool early = (cullFlags & uint32_t(CullFlagsBits.StageEarly)) != 0;
     const bool late = (cullFlags & uint32_t(CullFlagsBits.StageLate)) != 0;
     const bool cullFrustum = (cullFlags & uint32_t(CullFlagsBits.Frustum)) != 0;
     const bool cullOcclusion = (cullFlags & uint32_t(CullFlagsBits.Occlusion)) != 0;
-    GSInstance inst = GSLoad<GSInstance>(instances, work.instanceID);
     if (GSInstanceIsDynamic(inst) || GSInstanceType(inst) == kGSInstanceTypeCurve)
         return !late;
     GSMesh mesh = GSLoadPrimitive<GSMesh>(primitive, RasterMeshBinding(globalParams, inst, work.instanceID).primitiveOffset);
@@ -175,18 +174,19 @@ void main(uint groupIndex: SV_GroupIndex, uint2 groupID: SV_GroupID)
     uint dispatchIndex = dot(groupID, uint2(kMeshWorkGroupSize, 1));
     if (dispatchIndex >= min(inTasksCounter[0], kMaxMeshletTaskWorkCount)) return;
     MeshletTaskWork work = inTasks[dispatchIndex];
+    GSInstance inst = GSLoad<GSInstance>(instances, work.instanceID);
     uint meshletID = work.firstMeshlet + groupIndex;
     uint meshletGlobalID = dispatchIndex * kMeshWorkGroupSize + groupIndex;
 #ifdef RASTER_QUEUE
     if (groupIndex < 2) mask[groupIndex] = 0;
     GroupMemoryBarrierWithGroupSync();
-    if (groupIndex < work.numMeshlets && meshletVisible(work, meshletID, meshletGlobalID))
+    if (groupIndex < work.numMeshlets && meshletVisible(inst, work, meshletID, meshletGlobalID))
         InterlockedOr(mask[groupIndex / 32], 1u << (groupIndex % 32));
     GroupMemoryBarrierWithGroupSync();
     if (groupIndex < 2) visibility[dispatchIndex * 2 + groupIndex] = mask[groupIndex];
 #else
     if (groupIndex >= work.numMeshlets) return;
-    bool draw = meshletVisible(work, meshletID, meshletGlobalID);
+    bool draw = meshletVisible(inst, work, meshletID, meshletGlobalID);
     // Commit to visibility buffer for the late
     if ((cullFlags & uint(CullFlagsBits.Occlusion)) && (cullFlags & uint(CullFlagsBits.StageEarly))) {
         if (draw)
@@ -194,6 +194,8 @@ void main(uint groupIndex: SV_GroupIndex, uint2 groupID: SV_GroupID)
         else
             InterlockedAnd(visibility[meshletGlobalID / 32], ~(1u << (meshletGlobalID % 32)));
     }
-    submitMeshlet(draw, meshletID, work.instanceID);
+    // One instance per task, so the whole wave appends to the same range.
+    uint bucket = (inst.type & uint(GSInstanceFlagsBits.Alpha)) != 0 ? 1u : 0u;
+    submitMeshlet(draw, meshletGlobalID, bucket);
 #endif
 }

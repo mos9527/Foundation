@@ -7,8 +7,9 @@ struct RasterDrawQueue
     ResourceHandle indices{kInvalidHandle}, counter{kInvalidHandle}, dispatch{kInvalidHandle};
 
     static RasterDrawQueue Create(Renderer* r, RasterQueue id, StringView label, ResourceHandle reuse = kInvalidHandle);
-    void Bind(Renderer* r, PassHandle p, RendererResources const& gpu, ResourceHandle globals) const;
-    void Draw(Renderer* r, RHICommandList* cmd) const;
+    void Bind(Renderer* r, PassHandle p, RendererResources const& gpu, ResourceHandle globals,
+              ResourceHandle tasks = kInvalidHandle, bool masked = false) const;
+    void Draw(Renderer* r, RHICommandList* cmd, bool masked = false) const;
 };
 
 struct RasterCullWork

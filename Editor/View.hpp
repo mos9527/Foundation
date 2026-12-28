@@ -246,6 +246,8 @@ namespace Editor
         RHIExtent2D displayExtent{};
         uint32_t builtRasterQueues{};
         uint32_t debugQueues{kAllRasterQueues};
+        uint32_t visibilityQueues{RasterQueueBit(RasterQueue::Opaque)};
+        uint32_t& DebugQueues() { return display == Display::VisibilityBuffer ? visibilityQueues : debugQueues; }
         bool builtFSR{}, hdrOutput{}; // Still renders use the SDR transform for PNG readback.
         bool UsesFSR(Scene const& scene) const;
         void Destroy();
@@ -282,8 +284,18 @@ namespace Editor
                                          {"SHARC radiance", ViewFlagsBits::SHARCRadiance},
                                          {"RT direct lighting", ViewFlagsBits::EnableRasterRTShadows},
                                          {"RT shadow visibility", ViewFlagsBits::EnableRasterRTShadows},
-                                         {"Motion vectors", ViewFlagsBits::BaseColor}};
+                                         {"Motion vectors", ViewFlagsBits::BaseColor},
+                                         {"Visibility Buffer", ViewFlagsBits::VisibilityBuffer,
+                                          "Inspect the winning triangle after depth and coverage tests."}};
     static_assert(std::size(outputs) == size_t(Display::Count));
+    inline constexpr struct { const char* name; const char* hint; } visibilityViews[] = {
+        {"Triangle ID", "One color per triangle and instance, independent of draw order."},
+        {"Instance ID", "One color per pickable instance. Black is background."},
+        {"Barycentrics", "Red, green and blue show the perspective-correct weights of the three corners."},
+        {"Facing", "Teal marks front faces, orange marks back faces. Culled faces are absent."},
+        {"Reactive Mask", "Brighter pixels have a stronger two-bit reactive mask after coverage testing."},
+    };
+    bool VisibilityMenu(CameraView& view);
     bool ShadingRow(CameraView& view, bool engines, RHIDeviceCapabilities const& caps, float reserveWidth = 0);
     bool DebugQueueFilter(CameraView& view, bool toolbar);
     bool PipelineCombo(CameraView& view, RHIDeviceCapabilities const& caps);

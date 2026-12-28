@@ -146,11 +146,8 @@ public struct V2F
     public float3 tangent : TANGENT;
     public float3 bitangent : BITANGENT;
     public float2 uv : TEXCOORD0;
-    public float2 lightmapUV : TEXCOORD1;
-    public uint32_t meshlet : ID;
     public uint32_t materialIndex : MATID;
     public uint32_t instanceID : INSTID;
-    public float2 coverageOffset : COVERAGE;
 };
 
 // Shared vertex numbers give raster and ray queries the same phase on a surface,
