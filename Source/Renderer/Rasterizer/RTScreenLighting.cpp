@@ -65,7 +65,7 @@ RasterDirectSamples BuildRasterDirect(RasterFeatureContext const& ctx, RendererR
     auto* textures = ctx.gpu->GetTexture2DPool();
     auto materialSampler = r->CreateSampler(MakeTextureSamplerDesc(*ctx.cfg));
     auto extent = RasterLightingExtent(ctx.extent, ctx.cfg->rasterShadowScalePercent);
-    const auto period = ctx.cfg->EffectiveRasterLocalLightPeriod();
+    const auto localSamples = ctx.cfg->EffectiveRasterLocalLightSamples();
     RHITextureDesc desc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage |
                                 RHITextureUsageBits::TransferSource,
                         .extent = {extent.x, extent.y, 1}, .format = kRasterSignalFormat};
@@ -74,19 +74,18 @@ RasterDirectSamples BuildRasterDirect(RasterFeatureContext const& ctx, RendererR
     const bool native = ctx.cfg->rasterDenoise && ctx.cfg->rasterNativeDirect;
     if (native)
     {
-        direct.streams = period > 1 ? 2u : 1u;
-        desc.arrayLayers = direct.streams;
         direct.observedDiffuse = r->CreateResource("Direct diffuse observations", desc);
         direct.observedSpecular = r->CreateResource("Direct specular observations", desc);
     }
-    LightFeedback feedback = period ? LightFeedback(r, extent, ctx.cfg->rasterNEEAT) : LightFeedback{};
+    LightFeedback feedback = localSamples ? LightFeedback(r, extent, ctx.cfg->rasterNEEAT) : LightFeedback{};
     if (feedback.enabled) direct.neeATFeedback = feedback.samples;
-    const uint32_t options = period | (ctx.cfg->rasterLightSampler == LightSampler::Uniform ? 8u : 0u)
-                                    | (ctx.cfg->rasterNEEAT ? 16u : 0u);
+    const uint32_t options = localSamples | (ctx.cfg->rasterLightSampler == LightSampler::Uniform ? 8u : 0u)
+                                    | (ctx.cfg->rasterNEEAT ? 16u : 0u)
+                                    | (ctx.cfg->rasterLightSTBN ? 32u : 0u);
     direct.trace = r->CreatePass("Raster RT direct lighting", RHIDeviceQueueType::Compute, 0,
         [=](PassHandle pass, Renderer* renderer)
         {
-            if (period)
+            if (localSamples)
             {
                 renderer->BindShader(pass, RHIShaderStageBits::Compute, "main",
                     renderer->GetApplication()->ResolveRelativePathBase(native ? "Data/Shaders/ECSRasterDirect_BVH_Native.spv" :
@@ -101,12 +100,11 @@ RasterDirectSamples BuildRasterDirect(RasterFeatureContext const& ctx, RendererR
                 renderer->BindShader(pass, RHIShaderStageBits::Compute, "main",
                     renderer->GetApplication()->ResolveRelativePathBase(native ? "Data/Shaders/ECSRasterDirect_Native.spv" :
                                                                                 "Data/Shaders/ECSRasterDirect.spv"));
+            RHITextureViewDesc color{.format = kRasterSignalFormat, .range = RHITextureSubresourceRange::Create()};
             if (native)
             {
-                RHITextureViewDesc view{.format = kRasterSignalFormat, .dimension = RHITextureDimension::E2DArray,
-                    .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Color, 0, 1, 0, direct.streams)};
-                renderer->BindTextureUAV(pass, direct.observedDiffuse, "observedDiffuse", kCompute, view);
-                renderer->BindTextureUAV(pass, direct.observedSpecular, "observedSpecular", kCompute, view);
+                renderer->BindTextureUAV(pass, direct.observedDiffuse, "observedDiffuse", kCompute, color);
+                renderer->BindTextureUAV(pass, direct.observedSpecular, "observedSpecular", kCompute, color);
             }
             BindSurface(ctx, pass, renderer);
             renderer->BindTextureSRV(pass, ctx.instanceID, "instanceID", kCompute,
@@ -114,14 +112,13 @@ RasterDirectSamples BuildRasterDirect(RasterFeatureContext const& ctx, RendererR
             BindRayScene(ctx, pass, renderer, materialSampler);
             renderer->BindTextureSampler(pass, lutSampler, "gLutSampler");
             renderer->BindDescriptorSetRead(pass, "gTextures2D", textures->GetDescriptorSetLayout());
-            RHITextureViewDesc color{.format = kRasterSignalFormat, .range = RHITextureSubresourceRange::Create()};
             renderer->BindTextureUAV(pass, direct.diffuse, "diffuseOutput", kCompute, color);
             renderer->BindTextureUAV(pass, direct.specular, "specularOutput", kCompute, color);
         },
         [=](PassHandle pass, Renderer* renderer, RHICommandList* cmd) mutable
         {
             renderer->CmdSetPipeline(pass, cmd);
-            if (period) feedback.Begin(renderer, pass, cmd, false, *ctx.globals, gpu.scene->GetLocalLightCount());
+            if (localSamples) feedback.Begin(renderer, pass, cmd, false, *ctx.globals, gpu.scene->GetLocalLightCount());
             renderer->CmdBindDescriptorSet(pass, cmd, "gTextures2D", textures->GetDescriptorSet());
             renderer->CmdDispatch(pass, cmd, {extent.x, extent.y, 1});
         });

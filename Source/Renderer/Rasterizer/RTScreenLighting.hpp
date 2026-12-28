@@ -9,7 +9,6 @@ struct RasterDirectSamples
     PassHandle trace{kInvalidHandle};
     TemporalResourceHandle neeATFeedback;
     ResourceHandle observedDiffuse{kInvalidHandle}, observedSpecular{kInvalidHandle};
-    uint32_t streams{1}; // At sparse rates, local and directional lights advance independently.
 };
 
 RasterDirectSamples BuildRasterDirect(RasterFeatureContext const& ctx, RendererResources const& gpu, ResourceHandle lutSampler);

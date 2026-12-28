@@ -180,16 +180,7 @@ bool GltfViewer::Draw(FExampleOrbitCamera& camera, RHIDeviceCapabilities const& 
     if (display == Display::VisibilityBuffer)
         rebuild |= Menu("Channel", ubo.visibilityDebug, Editor::visibilityViews);
     if (display == Display::DirectDenoiser)
-    {
-        auto channel = directChannel & 255u;
-        Menu("Channel", channel, Editor::directViews);
-        uint32_t stream = directChannel >> 8;
-        if (config.EffectiveRasterLocalLightPeriod() > 1 && channel >= 4 && channel != 6)
-            Combo("Stream", stream, {"Local lights", "Directional lights"}, .28f);
-        else
-            stream = 0;
-        directChannel = channel | (stream << 8);
-    }
+        Menu("Channel", directChannel, Editor::directViews);
     if (display == Display::TextureLOD)
         reset |= Combo("Mip", ubo.textureMipDebug, {"Requested", "Resident", "Missing detail"}, .28f);
     if (display == Display::Matcap)
@@ -465,18 +456,21 @@ void GltfViewer::Lighting(bool rayQueries, bool hasProbes)
         rebuild |= Flag("Force hard shadows", c.viewFlags, ForceRasterHardShadows);
         reset |= Slider("Shadow bias", ubo.rasterRTShadowBias, 0, .1f, "%.4f");
         ImGui::BeginDisabled(c.viewFlags & RasterSunOnlyShadows);
-        int period = c.rasterLocalLightPeriod == 4 ? 3 : int(c.rasterLocalLightPeriod);
-        if (Combo("Local lights", period, {"Tiled reference", "Every pixel", "1 in 2 pixels", "1 in 4 pixels"}))
         {
-            c.rasterLocalLightPeriod = period == 3 ? 4u : uint32_t(period);
-            rebuild = true;
+            Property row("Local lights");
+            rebuild |= Editor::RasterLocalLightSamples(c.rasterLocalLightSamples);
         }
         ImGui::EndDisabled();
         ImGui::EndDisabled();
     }
     if (Section("Light sampling", true))
     {
-        ImGui::BeginDisabled(raster && (!rayQueries || !c.EffectiveRasterLocalLightPeriod()));
+        ImGui::BeginDisabled(raster && (!rayQueries || !c.EffectiveRasterLocalLightSamples()));
+        if (raster)
+        {
+            Property row("Light sequence");
+            rebuild |= Editor::RasterLightSequence(c.rasterLightSTBN);
+        }
         auto& sampler = raster ? c.rasterLightSampler : c.lightSamplerMode;
         auto& guide = raster ? c.rasterNEEAT : c.ptNEEAT;
         rebuild |= Combo("Spatial proposal", sampler, {"Light BVH", "Uniform"});
@@ -669,7 +663,7 @@ void GltfViewer::Preview(bool probes)
     if (display == Display::VisibilityBuffer)
         Hint(Editor::visibilityViews[ubo.visibilityDebug].hint);
     else if (display == Display::DirectDenoiser)
-        Hint(Editor::directViews[directChannel & 255u].hint);
+        Hint(Editor::directViews[directChannel].hint);
     else if (display == Display::TextureLOD)
         Hint("Missing detail shows a one-level mip gap in yellow and four or more in red.");
     else if (display == Display::MotionVectors)

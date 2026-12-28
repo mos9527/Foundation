@@ -202,7 +202,7 @@ Run the GPU integration test from the repository root with `python Examples/Rend
 
 ## Direct lighting reconstruction
 
-Run `ExampleRenderer_Probes --test-direct` for a headless Vulkan check on a GPU with inline ray tracing. It exercises sparse and full-rate direct lighting, history reset, moving colored lights, the native debug channels and composition with screen-space GI. A 16-light fixture reports the mean and temporal variance of pre-tonemap RGB with each filter. RELAX participates when built with NRD. See [native direct diagnostics](../Source/Renderer/RASTERIZER_LIGHTING_PLAN.md#native-direct-diagnostics) for the Editor controls.
+Run `ExampleRenderer_Probes --test-direct` for a headless Vulkan check on a GPU with inline ray tracing. It checks 1/2/4 spp and tiled lighting, history reset, moving colored lights, the native debug channels and composition with screen-space GI. A pair of coincident red and blue lights tests stratification and the eight-frame error of STBN and PCG. A 16-light fixture reports mean pre-tonemap RGB, temporal variance and variance of eight-frame averages across sampling and filter modes. RELAX participates when built with NRD. See [native direct diagnostics](../Source/Renderer/RASTERIZER_LIGHTING_PLAN.md#native-direct-diagnostics) for the Editor controls.
 
 ## Baked diffuse probes
 

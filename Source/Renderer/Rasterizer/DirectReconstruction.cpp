@@ -24,12 +24,11 @@ namespace
                 .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Color, 0, 1, 0, layers)};
     }
 
-    void Dispatch(Renderer* r, PassHandle pass, RHICommandList* cmd, RasterDirectSettings settings, RHIExtent2D size,
-                  uint32_t layers = 1)
+    void Dispatch(Renderer* r, PassHandle pass, RHICommandList* cmd, RasterDirectSettings settings, RHIExtent2D size)
     {
         r->CmdSetPipeline(pass, cmd);
         r->CmdSetPushConstant(pass, cmd, kShader, 0, settings);
-        r->CmdDispatch(pass, cmd, {size.x, size.y, layers});
+        r->CmdDispatch(pass, cmd, {size.x, size.y, 1});
     }
 } // namespace
 
@@ -40,14 +39,10 @@ RasterDirectRadiance ReconstructRasterDirect(RasterFeatureContext const& ctx, Re
     auto* textures = ctx.gpu->GetTexture2DPool();
     auto const& cfg = *ctx.cfg;
     const auto grid = samples.extent;
-    const auto streams = samples.streams;
     const auto size = ctx.extent;
     const bool temporal = cfg.rasterDenoiseTemporal;
     const auto* channel = cfg.rasterDirectDebug;
-    const uint32_t bypassScale = !temporal && !cfg.rasterDirectSpatial && streams > 1
-        ? cfg.EffectiveRasterLocalLightPeriod() : 1;
-    RasterDirectSettings settings{grid.x, grid.y, streams, bypassScale, 0,
-                                  cfg.rasterDirectSpatial, cfg.rasterDirectConfidence, 0};
+    RasterDirectSettings settings{grid.x, grid.y, 0, cfg.rasterDirectSpatial, cfg.rasterDirectConfidence, 0};
 
     auto bind = [=](PassHandle pass, Renderer* renderer, const char* shader)
     {
@@ -62,13 +57,13 @@ RasterDirectRadiance ReconstructRasterDirect(RasterFeatureContext const& ctx, Re
         renderer->BindTextureSRV(pass, ctx.gbuffer1, "RT1", kCompute, View(RHIResourceFormat::A2B10G10R10Unorm));
     };
 
-    auto desc = Texture(grid, kRasterSignalFormat, streams);
+    auto desc = Texture(grid);
     auto d = r->CreateTemporalResource("Direct temporal diffuse and age", desc);
     auto s = r->CreateTemporalResource("Direct temporal specular and age", desc);
     auto moments = r->CreateTemporalResource("Direct raw luminance moments", desc);
     auto surface = r->CreateTemporalResource("Direct receiver history", Texture(grid, kUint, 3));
-    auto confidence = r->CreateResource("Direct shading and history confidence", Texture(grid, kConfidence, streams));
-    auto signal = View(kRasterSignalFormat, streams);
+    auto confidence = r->CreateResource("Direct shading and history confidence", Texture(grid, kConfidence));
+    auto signal = View();
     r->CreatePass("Direct temporal reconstruction", kQueue, 0,
         [=](PassHandle p, Renderer* g)
         {
@@ -86,7 +81,7 @@ RasterDirectRadiance ReconstructRasterDirect(RasterFeatureContext const& ctx, Re
             g->BindTextureUAV(p, s.Current(), "nextSpecular", kCompute, signal);
             g->BindTextureUAV(p, moments.Current(), "nextMoments", kCompute, signal);
             g->BindTextureUAV(p, surface.Current(), "nextSurface", kCompute, View(kUint, 3));
-            g->BindTextureUAV(p, confidence, "confidenceOut", kCompute, View(kConfidence, streams));
+            g->BindTextureUAV(p, confidence, "confidenceOut", kCompute, View(kConfidence));
         },
         [=, frame = UINT64_MAX, previous = UINT32_MAX, key = uint64_t{}](PassHandle p, Renderer* g, RHICommandList* cmd) mutable
         {
@@ -100,7 +95,7 @@ RasterDirectRadiance ReconstructRasterDirect(RasterFeatureContext const& ctx, Re
             frame = g->GetFrame();
             previous = u.frameNumber;
             key = next;
-            Dispatch(g, p, cmd, settings, grid, streams);
+            Dispatch(g, p, cmd, settings, grid);
         });
 
     auto bindTemporal = [=](PassHandle p, Renderer* g)
@@ -108,7 +103,7 @@ RasterDirectRadiance ReconstructRasterDirect(RasterFeatureContext const& ctx, Re
         g->BindTextureSRV(p, d.Current(), "temporalD", kCompute, signal);
         g->BindTextureSRV(p, s.Current(), "temporalS", kCompute, signal);
         g->BindTextureSRV(p, moments.Current(), "moments", kCompute, signal);
-        g->BindTextureSRV(p, confidence, "confidence", kCompute, View(kConfidence, streams));
+        g->BindTextureSRV(p, confidence, "confidence", kCompute, View(kConfidence));
     };
     auto diff = r->CreateResource("Direct filtered diffuse", desc);
     auto spec = r->CreateResource("Direct filtered specular", desc);

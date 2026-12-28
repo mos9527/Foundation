@@ -158,27 +158,14 @@ namespace Editor
     bool DirectMenu(CameraView& v)
     {
         bool changed = false;
-        if (v.config.EffectiveRasterLocalLightPeriod() > 1)
-        {
-            if (ImGui::MenuItem("Directional history", nullptr, (v.directChannel & 256u) != 0))
-            {
-                v.directChannel ^= 256u;
-                v.SetDisplay(Display::DirectDenoiser);
-                auto index = v.directChannel & 255u;
-                if (index < 4 || index == 6) v.directChannel = (v.directChannel & 256u) | 4u;
-                changed = true;
-            }
-            ImGui::SetItemTooltip("Inspect the directional stream in temporal and confidence views. Off selects local lights.");
-            ImGui::Separator();
-        }
         for (uint32_t i = 0; i < std::size(directViews); ++i)
         {
             if (i == 4 || i == 7) ImGui::Separator();
-            bool selected = v.display == Display::DirectDenoiser && (v.directChannel & 255u) == i;
+            bool selected = v.display == Display::DirectDenoiser && v.directChannel == i;
             if (ImGui::MenuItem(directViews[i].name, nullptr, selected) && !selected)
             {
                 v.SetDisplay(Display::DirectDenoiser);
-                v.directChannel = (v.directChannel & 256u) | i;
+                v.directChannel = i;
                 changed = true;
             }
             ImGui::SetItemTooltip("%s", directViews[i].hint);

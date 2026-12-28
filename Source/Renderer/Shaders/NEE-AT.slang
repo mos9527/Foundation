@@ -20,8 +20,7 @@ uint GuideTile(uint2 pixel)
     return 1u + (tile.y * ((guideParams.extent.x + 14u) / 8u) + tile.x) * 8u;
 }
 
-// Sparse mode uses one writer per 4x2 stratum. Match the rotating local-light phase even at
-// quarter rate, and clear misses before any early return in the trace.
+// Sparse feedback rotates one writer per 4x2 stratum. Clear misses before any early return.
 uint BeginFeedback(uint2 pixel, uint2 lightingStep = uint2(1, 1))
 {
     uint slot = pixel.y * guideParams.extent.x + pixel.x;
@@ -45,7 +44,7 @@ void RecordFeedback(uint slot, uint id, float3 contribution, uint subSample = 0)
         float exponent = clamp(globalParams.neeATWeightExponent, 0.0f, 2.0f);
         w = min(w, 1e12f);
         if (exponent != 1.0f) w = exponent == 0.0f ? 1.0f : pow(w, exponent);
-        // Progressive PT can have multiple primary samples per invocation.
+        // Reservoir-sample one ID across raster visibility draws or progressive PT subsamples.
         if (subSample > 0)
         {
             uint2 prior = feedbackLights[slot];
@@ -181,9 +180,8 @@ float GuidedPMF(LightSampleContext ctx, uint id, bool uniformLights)
 }
 
 // Split one random dimension to preserve the original sequence and ray budget.
-bool SampleGuided(LightSampleContext ctx, float u, bool uniformLights, out uint id, out float pmf)
+bool SampleGuided(LightGuide guide, LightSampleContext ctx, float u, bool uniformLights, out uint id, out float pmf)
 {
-    LightGuide guide = LoadGuide(ctx.guideTile);
     float share = guide.HistoryShare();
     if (u < share)
     {
@@ -204,4 +202,9 @@ bool SampleGuided(LightSampleContext ctx, float u, bool uniformLights, out uint 
         return false;
     if (share > 0) pmf = (1 - share) * pmf + share * guide.Probability(id);
     return pmf > 0;
+}
+
+bool SampleGuided(LightSampleContext ctx, float u, bool uniformLights, out uint id, out float pmf)
+{
+    return SampleGuided(LoadGuide(ctx.guideTile), ctx, u, uniformLights, id, pmf);
 }

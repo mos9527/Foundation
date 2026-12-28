@@ -46,24 +46,28 @@ public float LoadBlueNoise(uint textureIndex, uint2 pixel, uint frame = 0u)
     return LoadBlueNoiseTexel(textureIndex, pixel, frame, size, atlasHeight);
 }
 
+// Translate a whole slice for each dimension and each trip through the atlas.
+// Jitter within each R8 rank so intervals narrower than 1/256 remain reachable.
+public float SampleBlueNoise(uint textureIndex, uint2 pixel, uint sampleIndex, uint dimension, float withinBin)
+{
+    uint size, atlasHeight;
+    gTextures2D[textureIndex].GetDimensions(size, atlasHeight);
+    uint cycle = sampleIndex >> (firstbithigh(atlasHeight) - firstbithigh(size));
+    uint offset = hash(uint2(dimension, cycle));
+    uint2 xy = pixel + uint2(offset, offset >> 16u);
+    float rank = LoadBlueNoiseTexel(textureIndex, xy, sampleIndex + (offset >> 8u), size, atlasHeight);
+    return min(rank + (withinBin - 0.5f) / 256.0f, asfloat(0x3f7fffffu));
+}
+
 // Enderton et al., Stochastic Transparency. The random decision represents coverage,
 // which glTF treats separately from transmission. See also Wyman and McGuire, Hashed Alpha Testing.
 // https://research.nvidia.com/publication/2011-08_stochastic-transparency
 // https://github.com/KhronosGroup/glTF/tree/main/extensions/2.0/Khronos/KHR_materials_transmission#interaction-with-alpha-coverage
 // https://research.nvidia.com/labs/rtr/publication/wyman2017hashed/
-// Translate an entire mask per layer. Each trip through the atlas starts at a new
-// spatial offset so long accumulations don't repeat the same few ranks per pixel.
 public bool BlueNoiseCovered(float opacity, uint textureIndex, uint2 pixel, uint sampleIndex, uint layer)
 {
     if (opacity >= 1.0f) return true;
     if (opacity <= 0.0f) return false;
-    uint size, atlasHeight;
-    gTextures2D[textureIndex].GetDimensions(size, atlasHeight);
-    uint cycle = sampleIndex >> (firstbithigh(atlasHeight) - firstbithigh(size));
-    uint offset = hash(uint2(layer, cycle));
-    uint2 xy = pixel + uint2(offset, offset >> 16u);
-    float rank = LoadBlueNoiseTexel(textureIndex, xy, sampleIndex + (offset >> 8u), size, atlasHeight);
-    // Jitter inside the R8 bin so even sub-bin opacities have their intended probability.
     float withinBin = uintToFloat(hash(uint4(pixel, layer, sampleIndex)));
-    return rank + (withinBin - 0.5f) / 256.0f < opacity;
+    return SampleBlueNoise(textureIndex, pixel, sampleIndex, layer, withinBin) < opacity;
 }

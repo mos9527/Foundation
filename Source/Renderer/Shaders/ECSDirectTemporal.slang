@@ -1,15 +1,15 @@
 #include "IRasterReconstruction.slang"
 import IGPUMotion;
 
-Texture2DArray<float4> observedDiffuse, observedSpecular;
-Texture2DArray<float4> prevDiffuse, prevSpecular, prevMoments;
+Texture2D<float4> observedDiffuse, observedSpecular;
+Texture2D<float4> prevDiffuse, prevSpecular, prevMoments;
 Texture2DArray<uint> prevSurface;
 Texture2D<float2> motion;
 ByteAddressBuffer instances, previousPoses;
 
-RWTexture2DArray<float4> nextDiffuse, nextSpecular, nextMoments;
+RWTexture2D<float4> nextDiffuse, nextSpecular, nextMoments;
 RWTexture2DArray<uint> nextSurface;
-[[vk::image_format("rgba8")]] RWTexture2DArray<float4> confidenceOut;
+[[vk::image_format("rgba8")]] RWTexture2D<float4> confidenceOut;
 
 float3 ToYCoCg(float3 c)
 {
@@ -23,8 +23,8 @@ struct History
 };
 
 // The high four bits of the receiver record carry the furthest geometry test
-// reached by any tap. The two lighting streams share this geometry decision.
-History Reproject(uint3 at, uint2 pixel, uint id, float3 normal, float roughness, float z, out uint reason)
+// reached by any tap.
+History Reproject(uint2 pixel, uint id, float3 normal, float roughness, float z, out uint reason)
 {
     History h = {};
     reason = 1; // Reset or disabled.
@@ -76,13 +76,12 @@ History Reproject(uint3 at, uint2 pixel, uint id, float3 normal, float roughness
         if (dot(normal, prevNormal) < .92f) continue;
         reason = max(reason, 7u);
         if (abs(roughness - float((packed >> 20) & 255) / 255) > .1f) continue;
-        reason = 8; // Geometry accepted. A particular stream may still lack samples.
-        uint3 t = uint3(tap, at.z);
-        float4 d = prevDiffuse[t];
+        reason = 8; // Geometry accepted.
+        float4 d = prevDiffuse[tap];
         if (d.a <= 0) continue;
         h.d += w * d;
-        h.s += w * prevSpecular[t];
-        float4 m = prevMoments[t];
+        h.s += w * prevSpecular[tap];
+        float4 m = prevMoments[tap];
         m.yw *= m.yw;
         h.moments += w * m;
         total += w;
@@ -132,19 +131,19 @@ groupshared uint tileID[144];
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
-void main(uint3 at : SV_DispatchThreadID, uint3 lane : SV_GroupThreadID, uint index : SV_GroupIndex)
+void main(uint2 at : SV_DispatchThreadID, uint2 lane : SV_GroupThreadID, uint index : SV_GroupIndex)
 {
     for (uint i = index; i < 144; i += 64)
     {
-        int2 pos = int2(at.xy - lane.xy) + int2(i % 12, i / 12) - 2;
-        uint3 t = uint3(clamp(pos, 0, int2(GridSize()) - 1), at.z);
+        int2 pos = int2(at - lane) + int2(i % 12, i / 12) - 2;
+        uint2 t = uint2(clamp(pos, 0, int2(GridSize()) - 1));
         tileD[i] = observedDiffuse[t];
         tileS[i] = observedSpecular[t];
-        tileID[i] = instanceID[Receiver(t.xy)];
+        tileID[i] = instanceID[Receiver(t)];
     }
     GroupMemoryBarrierWithGroupSync();
-    if (any(at.xy >= GridSize())) return;
-    uint2 pixel = Receiver(at.xy);
+    if (any(at >= GridSize())) return;
+    uint2 pixel = Receiver(at);
     uint center = (lane.y + 2) * 12 + lane.x + 2;
     float4 d = tileD[center], s = tileS[center];
     float z = depth[pixel];
@@ -157,60 +156,50 @@ void main(uint3 at : SV_DispatchThreadID, uint3 lane : SV_GroupThreadID, uint in
     float2 shading = 0, agreement = 0;
     if (surface)
     {
-        h = Reproject(at, pixel, id, unpackUnitOctahedralSnorm(packed.xy * 2 - 1), roughness, z, reason);
+        h = Reproject(pixel, id, unpackUnitOctahedralSnorm(packed.xy * 2 - 1), roughness, z, reason);
         bool valid = h.d.a > 0;
         float2 oldAge = float2(h.d.a, h.s.a);
         float2 observed = ObservedConfidence(h.moments);
-        // The prior is a heuristic. Estimate variance from earlier, unfiltered observations.
+        // Compare the observed variance of a frame mean with a per-draw prior.
+        // Approximate Var(draw) by N * Var(mean), leaving the actual moments intact.
+        // This is conservative for noisy directionals mixed with local lights.
+        observed /= lerp(s.a, 1.f, observed);
         float2 reliability = saturate((oldAge - 1) / 7);
-        float2 prior = max(d.a, 0);
+        float2 prior = d.a;
         shading = settings.confidence == 1 ? prior :
                   settings.confidence == 2 ? (valid ? observed : 0) : lerp(prior, observed, reliability);
-        if (d.a >= 0)
+        if (valid)
         {
-            if (valid)
+            Bounds db = {}, sb = {};
+            float count = 0;
+            [unroll] for (int y = -2; y <= 2; ++y)
+            [unroll] for (int x = -2; x <= 2; ++x)
             {
-                Bounds db = {}, sb = {};
-                float count = 0;
-                [unroll] for (int y = -2; y <= 2; ++y)
-                [unroll] for (int x = -2; x <= 2; ++x)
-                {
-                    int j = int(center) + y * 12 + x;
-                    if (tileD[j].a < 0 || tileID[j] != id) continue;
-                    db.Add(tileD[j].rgb);
-                    sb.Add(tileS[j].rgb);
-                    ++count;
-                }
-                agreement.x = db.Clip(count, d.rgb, h.d.rgb, shading.x);
-                agreement.y = sb.Clip(count, s.rgb, h.s.rgb, shading.y);
+                int j = int(center) + y * 12 + x;
+                if (tileD[j].a < 0 || tileID[j] != id) continue;
+                db.Add(tileD[j].rgb);
+                sb.Add(tileS[j].rgb);
+                ++count;
             }
-            // Count actual observations independently of the EMA time constant. Even a
-            // dominant proposal must eventually yield to observed area-light variance.
-            float2 age = min(oldAge + 1, 32);
-            float2 horizon = lerp(4.f, 12.f, agreement) * (1 - .8f * shading);
-            float2 blend = 1 / min(age, max(horizon, 2));
-            h.d = float4(lerp(h.d.rgb, d.rgb, blend.x), age.x);
-            h.s = float4(lerp(h.s.rgb, s.rgb, blend.y), age.y);
-            float2 energy = float2(Energy(d.rgb), Energy(s.rgb));
-            float2 t = 1 / min(age, 12);
-            h.moments.xz = lerp(h.moments.xz, energy, t);
-            h.moments.yw = sqrt(lerp(h.moments.yw * h.moments.yw, energy * energy, t));
+            agreement.x = db.Clip(count, d.rgb, h.d.rgb, shading.x);
+            agreement.y = sb.Clip(count, s.rgb, h.s.rgb, shading.y);
         }
-        // A skipped phase retains the reprojected signal, age and moments verbatim.
-        else if (valid)
-        {
-            // The sampling-only prior remains zero on a skip. The observed-only
-            // mode can still use the reprojected moments without a new sample.
-            agreement = 1;
-        }
+        // Count one sample mean per frame, independent of the EMA time constant. A
+        // dominant proposal must eventually yield to observed area-light variance.
+        float2 age = min(oldAge + 1, 32);
+        float2 horizon = lerp(4.f, 12.f, agreement) * (1 - .8f * shading);
+        float2 blend = 1 / min(age, max(horizon, 2));
+        h.d = float4(lerp(h.d.rgb, d.rgb, blend.x), age.x);
+        h.s = float4(lerp(h.s.rgb, s.rgb, blend.y), age.y);
+        float2 energy = float2(Energy(d.rgb), Energy(s.rgb));
+        float2 t = 1 / min(age, 12);
+        h.moments.xz = lerp(h.moments.xz, energy, t);
+        h.moments.yw = sqrt(lerp(h.moments.yw * h.moments.yw, energy * energy, t));
     }
-    if (at.z == 0)
-    {
-        uint2 oct = uint2(round(packed.xy * 1023));
-        nextSurface[uint3(at.xy, 0)] = id;
-        nextSurface[uint3(at.xy, 1)] = asuint(z);
-        nextSurface[uint3(at.xy, 2)] = oct.x | (oct.y << 10) | (uint(round(roughness * 255)) << 20) | (reason << 28);
-    }
+    uint2 oct = uint2(round(packed.xy * 1023));
+    nextSurface[uint3(at, 0)] = id;
+    nextSurface[uint3(at, 1)] = asuint(z);
+    nextSurface[uint3(at, 2)] = oct.x | (oct.y << 10) | (uint(round(roughness * 255)) << 20) | (reason << 28);
     nextDiffuse[at] = clamp(h.d, 0, 65504);
     nextSpecular[at] = clamp(h.s, 0, 65504);
     nextMoments[at] = min(h.moments, 65504);

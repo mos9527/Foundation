@@ -84,6 +84,8 @@ The object is optional in version 1. For example, this document starts in Realti
 
 Choose `ppt`, `rtpt` or `raster` for `renderer`. The path tracers share `pathTracing` settings such as bounce count. The `ppt`, `rtpt` and `raster` groups retain their own options even while inactive. The other groups are `fog`, `froxel`, `textures` and `postprocess`. The orbit lens belongs to `postprocess.orbitLens`. Scene camera lenses stay on the camera records. Cooking omits the Editor's `render` object.
 
+In `render.raster`, `rasterLocalLightSamples` selects 1, 2 (default) or 4 samples per shadow texel, or 0 for tiled lighting. `rasterLightSTBN` selects STBN (true by default) or PCG. Older `rasterLocalLightPeriod` values 1, 2 and 4 load as 1 spp. A period of 0 retains tiled lighting. If both fields are present, the sample count takes precedence.
+
 In **Render → Volumes**, `froxel.startDistance` (default `0`) and `range` are the near and far distances in metres along the view axis. Raising the start clips near fog and redistributes slices without moving the far boundary. Smaller `depthDistributionScale` values (default `32`) concentrate perspective slices near the start; orthographic views stay linear.
 
 `budgetMiB` (default `384`) limits each view's fog textures, including both history slots. Hover **Effective grid** to see the actual tile width, Z scale, number of 3D fields and memory before aliasing. `depthCull` skips lighting hidden behind opaque geometry without reducing the allocation.

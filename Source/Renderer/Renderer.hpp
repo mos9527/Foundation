@@ -110,7 +110,8 @@ struct RendererConfig
     uint32_t const* rasterDirectDebug{}; // Optional live diagnostic channel. Lifetime matches the graph.
     bool rasterBilinearUpsampling{false}; // Final lighting composition only. Default to edge-aware bilateral filtering.
     uint32_t rasterShadowScalePercent{50}; // Per-axis resolution of RT direct lighting.
-    uint32_t rasterLocalLightPeriod{2}; // One local sample per 1, 2 or 4 shadow texels. Zero selects the tiled reference.
+    uint32_t rasterLocalLightSamples{2}; // Local visibility samples per shadow texel (1, 2, 4). Zero selects tiled lighting.
+    bool rasterLightSTBN{true};
     LightSampler rasterLightSampler{LightSampler::BVH};
     bool rasterNEEAT{true};
     uint32_t rasterGIScalePercent{50}; // Shared by screen-space reflections and diffuse GI.
@@ -125,10 +126,10 @@ struct RendererConfig
     bool textureTrilinear{true};
     bool isRendering{false};
 
-    [[nodiscard]] uint32_t EffectiveRasterLocalLightPeriod() const
+    [[nodiscard]] uint32_t EffectiveRasterLocalLightSamples() const
     {
         if (viewFlags & ViewFlagsBits::RasterSunOnlyShadows) return 0;
-        return rasterLocalLightPeriod > 2 ? 4 : rasterLocalLightPeriod;
+        return rasterLocalLightSamples >= 4 ? 4 : std::min(rasterLocalLightSamples, 2u);
     }
 };
 

@@ -1702,12 +1702,7 @@ namespace Editor
         if (!compact && v.display == Display::TextureLOD && v.ubo.textureMipDebug < std::size(mipViews))
             ImGui::TextDisabled("  Texture LOD / %s     %u x %u", mipViews[v.ubo.textureMipDebug].name, size.x, size.y);
         else if (v.display == Display::DirectDenoiser)
-        {
-            auto channel = v.directChannel & 255u;
-            bool split = v.config.EffectiveRasterLocalLightPeriod() > 1 && channel >= 4 && channel != 6;
-            const char* stream = !split ? "" : (v.directChannel & 256u) ? "Directional / " : "Local / ";
-            ImGui::TextDisabled("  Direct denoiser / %s%s     %u x %u", stream, directViews[channel].name, size.x, size.y);
-        }
+            ImGui::TextDisabled("  Direct denoiser / %s     %u x %u", directViews[v.directChannel].name, size.x, size.y);
         else if (v.display == Display::VisibilityBuffer)
             ImGui::TextDisabled("  VBuffer / %s     %u x %u", visibilityViews[v.ubo.visibilityDebug].name, size.x, size.y);
         else if (!compact)

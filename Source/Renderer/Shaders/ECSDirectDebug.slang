@@ -3,7 +3,7 @@ import IBxDF;
 import ITables;
 #include "IRasterDirectFactor.slang"
 
-Texture2DArray<float4> temporalD, temporalS, moments, confidence, observedDiffuse;
+Texture2D<float4> temporalD, temporalS, moments, confidence, observedDiffuse;
 Texture2DArray<uint> receiver;
 Texture2D<float4> radianceD, radianceS, rawD, rawS;
 RWTexture2D<float4> diagnostic;
@@ -36,9 +36,7 @@ void main(uint2 pixel : SV_DispatchThreadID)
     if (depth[pixel] > EPS && !RasterUnlit(packed))
     {
         uint2 tap = ((pixel * 2 + 1) * GridSize()) / (2 * RenderSize());
-        uint stream = min(settings.channel >> 8, settings.streams - 1);
-        uint mode = settings.channel & 255;
-        uint3 at = uint3(tap, stream);
+        uint mode = settings.channel;
         float4 d = radianceD[pixel], s = radianceS[pixel];
         bool match = instanceID[Receiver(tap)] == instanceID[pixel];
         if (mode == 0) result = float4(d.rgb + s.rgb, 1);
@@ -56,20 +54,19 @@ void main(uint2 pixel : SV_DispatchThreadID)
             float3 n = unpackUnitOctahedralSnorm(packed.xy * 2 - 1);
             float3 F0 = lerp(float3(F0FromIor(1.5f)), material.rgb, packed.z);
             float3 factor = SpecularMaterialFactor(n, SurfaceToCamera(globalParams, p), F0, material.a);
-            result = float4(temporalD[at].rgb * ScreenDiffuseAlbedo(material, packed) + temporalS[at].rgb * factor, 1);
+            result = float4(temporalD[tap].rgb * ScreenDiffuseAlbedo(material, packed) + temporalS[tap].rgb * factor, 1);
         }
         else if (mode >= 5)
         {
-            float prior = observedDiffuse[at].a;
-            float4 c = confidence[at];
-            float age = temporalD[at].a;
-            float4 m = moments[at];
+            float prior = observedDiffuse[tap].a;
+            float4 c = confidence[tap];
+            float age = temporalD[tap].a;
+            float4 m = moments[tap];
             if (mode == 5)
-                result.rgb = !match ? float3(1, 0, 1) : prior >= 0 ? float3(.1f, 1, .25f) :
-                             age > 0 ? float3(.05f, .35f, 1) : float3(1, .1f, 0);
+                result.rgb = !match ? float3(1, 0, 1) : prior >= 0 ? float3(.1f, 1, .25f) : float3(1, .1f, 0);
             else if (mode == 6) result.rgb = !match ? 1 : 1 - Pair(float2(d.a, s.a));
             else if (mode == 13)
-                result.rgb = HistoryStatus(match ? receiver[uint3(tap, 2)] >> 28 : 4u, age > (prior < 0 ? 0 : 1));
+                result.rgb = HistoryStatus(match ? receiver[uint3(tap, 2)] >> 28 : 4u, age > 1);
             else if (match && age > 0)
             {
                 if (mode == 7) result.rgb = max(prior, 0);

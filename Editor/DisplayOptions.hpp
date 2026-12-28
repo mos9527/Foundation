@@ -76,20 +76,20 @@ namespace Editor
         {"Surface Program", "Blue is Standard, orange is Unlit. Shows the program that resolved each pixel."},
         {"Resolve Writes", "Green = one write. Red = missing, magenta = unexpected or duplicate, black = background."},
     };
-    // Same channel order as ECSDirectDebug. The first four views show both lighting streams.
+    // Same channel order as ECSDirectDebug.
     inline constexpr struct { const char* name; const char* hint; } directViews[] = {
         {"Reconstructed", "Full-resolution direct lighting after reconstruction and material response."},
         {"Diffuse", "Reconstructed diffuse direct radiance at the receiver."},
         {"Specular", "Reconstructed specular direct radiance at the receiver."},
-        {"Raw", "Unfiltered direct radiance, including sparse sampling compensation."},
-        {"Temporal", "Selected stream before spatial filtering and upsampling."},
-        {"Sample status", "Green = observed, including black. Blue = history retained. Red = missing. Magenta = receiver mismatch."},
+        {"Raw", "Direct radiance averaged over the current frame before filtering."},
+        {"Temporal", "Direct lighting before spatial filtering and upsampling."},
+        {"Sample status", "Green = observed, including black. Red = missing. Magenta = receiver mismatch."},
         {"Coverage gaps", "Missing or partial coverage after spatial filtering and upsampling. Red = diffuse, cyan = specular."},
-        {"Sampling confidence", "Prior from the selected local light probability, visibility and guide support. Black on skipped phases."},
-        {"Observed confidence", "Squared mean over mean square of raw luminance. Red = diffuse, cyan = specular."},
+        {"Sampling confidence", "Mean local light selection probability weighted by visibility and guide support. Zero for resampled candidates."},
+        {"Observed confidence", "Squared mean over mean square of per-frame luminance. Red = diffuse, cyan = specular."},
         {"Shading confidence", "Confidence used to adjust temporal and spatial filtering. Red = diffuse, cyan = specular."},
         {"History confidence", "Reprojected history agreement with the current neighborhood. Red = diffuse, cyan = specular."},
-        {"History length", "Valid observations since history reset, from black to white at 32 samples."},
+        {"History length", "Frames accumulated since history reset, from black to white at 32 frames."},
         {"Relative noise", "Standard deviation over mean luminance. Red = diffuse, cyan = specular. White at 100% for both."},
         {"History rejection", "Green = accepted, gray = reset, violet = motion, blue = offscreen, magenta = ID, red = depth, orange = normal, yellow = roughness, black = no history."},
         {"Luminance variance", "Logarithmic variance of raw direct lighting. Red = diffuse, cyan = specular. White at 255 for both."},
@@ -112,7 +112,7 @@ namespace Editor
         case Display::NEEATLight:
         case Display::NEEATShare:
             if (pipeline != Pipeline::Raster) return config.ptNEEAT;
-            return config.rasterNEEAT && config.EffectiveRasterLocalLightPeriod() &&
+            return config.rasterNEEAT && config.EffectiveRasterLocalLightSamples() &&
                    (config.viewFlags & ViewFlagsBits::EnableRasterRTShadows) &&
                    rayQueries;
         case Display::Meshlet:

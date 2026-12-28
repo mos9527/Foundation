@@ -57,6 +57,13 @@ namespace
         CHECK(scene.renderSettings.Empty() && scene.sdrViewLUT == 1);
         CameraSettings view;
         GPUScene::TextureStreamingSettings streaming;
+        CHECK(read(R"({"format":"Foundation Scene","version":1,"render":{"raster":{"rasterLocalLightPeriod":0}}})"));
+        scene.renderSettings.Apply(view, streaming);
+        CHECK(view.config.rasterLocalLightSamples == 0);
+        CHECK(read(R"({"format":"Foundation Scene","version":1,"render":{"raster":{"rasterLocalLightPeriod":4}}})"));
+        scene.renderSettings.Apply(view, streaming);
+        CHECK(view.config.rasterLocalLightSamples == 1);
+        CHECK(!read(R"({"format":"Foundation Scene","version":1,"render":{"raster":{"rasterLocalLightSamples":3}}})"));
         CHECK(read(R"({"format":"Foundation Scene","version":1,"render":{"froxel":{
             "range":12,"startDistance":42,"historyWeight":1.5,"historyMissSamples":0,
             "depthDistributionScale":0,"budgetMiB":1,"slices":0}}})"));
@@ -136,7 +143,9 @@ namespace
         view.config.oitSlices = 91;
         view.config.viewFlags = ViewFlagsBits::EnableRasterRTShadows | ViewFlagsBits::ForceRasterHardShadows |
                                 ViewFlagsBits::RasterSunOnlyShadows;
-        view.config.rasterLocalLightPeriod = 4;
+        CHECK(view.config.rasterLocalLightSamples == 2 && view.config.rasterLightSTBN);
+        view.config.rasterLocalLightSamples = 4;
+        view.config.rasterLightSTBN = false;
         view.config.rasterNativeDirect = true;
         view.config.rasterDirectSpatial = false;
         view.config.rasterDirectConfidence = 2;
@@ -194,9 +203,9 @@ namespace
             reopened.renderSettings.Apply(restored, textures);
             CHECK(restored.pipeline == pipeline && restored.pendingScale == 73 && restored.pendingGIScale == 71 &&
                   restored.pendingShadowScale == 25 && restored.pendingFogScale == 33);
-            CHECK(restored.config.viewFlags == view.config.viewFlags && !restored.config.EffectiveRasterLocalLightPeriod());
+            CHECK(restored.config.viewFlags == view.config.viewFlags && !restored.config.EffectiveRasterLocalLightSamples());
             restored.config.viewFlags &= ~ViewFlagsBits::RasterSunOnlyShadows;
-            CHECK(restored.config.EffectiveRasterLocalLightPeriod() == 4);
+            CHECK(restored.config.EffectiveRasterLocalLightSamples() == 4 && !restored.config.rasterLightSTBN);
             CHECK(restored.config.rasterNativeDirect && !restored.config.rasterDirectSpatial &&
                   restored.config.rasterDirectConfidence == 2 && !restored.config.rasterDirectDebug);
             CHECK(restored.config.rasterLightSampler == LightSampler::Uniform && !restored.config.rasterNEEAT && !restored.config.ptNEEAT);

@@ -143,7 +143,6 @@ namespace
             const bool shadows = !debug && ctx.device->GetCapabilities().raytracingInline;
             if (shadows) cfg.viewFlags |= ViewFlagsBits::EnableRasterRTShadows;
             cfg.rasterShadowScalePercent = 100;
-            cfg.rasterLocalLightPeriod = 1;
             cfg.rasterDenoise = cfg.rasterNEEAT = false;
             RendererUBO ubo{};
             RendererOutputs out;

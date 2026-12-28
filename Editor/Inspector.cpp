@@ -157,23 +157,13 @@ namespace Editor
         if (v.display == Display::DirectDenoiser)
         {
             UI::Property("Direct channel");
-            auto index = v.directChannel & 255u;
+            auto index = v.directChannel;
             if (ImGui::BeginCombo("##directChannel", directViews[index].name))
             {
                 changed |= DirectMenu(v);
                 ImGui::EndCombo();
             }
             ImGui::SetItemTooltip("%s", directViews[index].hint);
-            if (v.config.EffectiveRasterLocalLightPeriod() > 1 && index >= 4 && index != 6)
-            {
-                UI::Property("Lighting stream");
-                int stream = int(v.directChannel >> 8);
-                if (ImGui::Combo("##directStream", &stream, "Local lights\0Directional lights\0"))
-                {
-                    v.directChannel = index | (uint32_t(stream) << 8);
-                    changed = true;
-                }
-            }
         }
         if (v.display == Display::VisibilityBuffer)
         {
@@ -338,11 +328,11 @@ namespace Editor
             toggle("Temporal tile jitter", u.neeATJitter, "Shift the 8x8 feedback grid each frame with an R2 sequence.");
             toggle("Neighbor top-up", u.neeATTopUp, "Add 64 random observations from a 32x32 neighborhood per tile.");
             toggle("Independent NEE RNG", u.neeATIndependentRNG,
-                   "Use a separate PCG stream for primary light selection and emitter sampling.");
+                   "Use a separate PCG stream for primary light samples, including jitter within STBN ranks.");
             toggle("Per-pixel feedback", u.neeATDenseFeedback,
                    "Use all shaded pixels and progressive subsamples instead of one observation per 4x2 stratum.");
             view.reset |= UIntProperty("NEE candidates", u.neeATCandidates, 1, 8);
-            ImGui::SetItemTooltip("Resample by estimated incident light before testing visibility once. "
+            ImGui::SetItemTooltip("Resample candidates for each visibility sample. "
                                   "More candidates cost additional light sampling work.");
         }
 
@@ -909,18 +899,10 @@ namespace Editor
                     if (!shadowPreset)
                     {
                         UI::Property("Local light sampling");
-                        constexpr uint32_t periods[] = {2, 4, 1, 0};
-                        int mode = 0;
-                        for (int i = 0; i < IM_ARRAYSIZE(periods); ++i)
-                            if (cfg.rasterLocalLightPeriod == periods[i]) mode = i;
-                        if (ImGui::Combo("##localLightSampling", &mode,
-                                         "0.5 spp\0" "0.25 spp\0" "1 spp\0Tiled reference\0"))
-                        {
-                            cfg.rasterLocalLightPeriod = periods[mode];
-                            v.rebuild = true;
-                        }
-                        ImGui::SetItemTooltip("Local samples per shadow texel per frame. Directional lights are evaluated separately.");
-                        ImGui::BeginDisabled(!cfg.rasterLocalLightPeriod);
+                        v.rebuild |= RasterLocalLightSamples(cfg.rasterLocalLightSamples);
+                        ImGui::BeginDisabled(!cfg.rasterLocalLightSamples);
+                        UI::Property("Light sequence");
+                        v.rebuild |= RasterLightSequence(cfg.rasterLightSTBN);
                         LightProposals(v, cfg.rasterLightSampler, cfg.rasterNEEAT);
                         ImGui::EndDisabled();
                     }
@@ -1145,7 +1127,7 @@ namespace Editor
                             cfg.rasterDirectConfidence = uint32_t(source);
                             v.rebuild = true;
                         }
-                        ImGui::SetItemTooltip("Hybrid shifts from the sampling prior to per-lobe luminance statistics over eight observations.");
+                        ImGui::SetItemTooltip("Hybrid shifts from the sampling prior to per-lobe confidence over eight frames. Confidence estimates noise per visibility sample.");
                     }
                     ImGui::EndDisabled();
                 }

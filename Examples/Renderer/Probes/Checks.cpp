@@ -1369,20 +1369,20 @@ namespace ProbeExample
                            .direction = normalize(float3(-1, 0, -1)), .params = {.6f, .6f, .4f, 0},
                            .dpdu = {1, 0, 0}, .dpdv = {0, -1, 0}};
             gpu.EndScene(t);
-            for (auto [period, bilinear] : modes)
+            for (auto [spp, bilinear] : modes)
             {
                 auto* r = ctx.renderer.get();
                 RendererConfig cfg{.viewFlags = ViewFlagsBits::EnableRasterRTShadows | ViewFlagsBits::ForceRasterHardShadows,
                                    .renderExtent = {64, 64}, .rasterDenoise = false,
                                    .rasterBilinearUpsampling = bilinear,
-                                   .rasterShadowScalePercent = 25, .rasterLocalLightPeriod = period};
+                                   .rasterShadowScalePercent = 25, .rasterLocalLightSamples = spp};
                 RendererUBO ubo{};
                 RendererOutputs out;
                 r->BeginSetup();
                 auto resources = CreateGPUSceneRendererResources(r, &gpu);
                 ResourceHandle sceneColor = kInvalidHandle;
-                BuildRasterRenderGraph(r, &ubo, resources, cfg, out, {}, period ? &sceneColor : nullptr);
-                CHECK((sceneColor != kInvalidHandle) == (period != 0));
+                BuildRasterRenderGraph(r, &ubo, resources, cfg, out, {}, spp ? &sceneColor : nullptr);
+                CHECK((sceneColor != kInvalidHandle) == (spp != 0));
                 auto image = Examples_BuildTonemappingPass(r, &ubo, out, false);
                 auto readback = Examples_ReadbackRGBA8(r, image, cfg.renderExtent);
                 r->EndSetup();
@@ -1395,7 +1395,7 @@ namespace ProbeExample
                     r->WaitForFrame();
                     auto* row = r->DerefResource(readback).Get<RHIBuffer*>()->Map<uint8_t>() + 4 * 32 * 64;
                     CHECK_MSG(row[4 * 12] > 20 && row[4 * 32] < 4 && row[4 * 52] > 20,
-                              "Hard shadow type {} period {} bilinear {} frame {}: {} {} {}", type, period, bilinear, frame,
+                              "Hard shadow type {} spp {} bilinear {} frame {}: {} {} {}", type, spp, bilinear, frame,
                               row[4 * 12], row[4 * 32], row[4 * 52]);
                 }
                 Examples_ResetRenderer(ctx);
@@ -1532,8 +1532,7 @@ namespace ProbeExample
         }
     }
 
-    // Two equally bright lights, but only the left one reaches the center.
-    // The feedback should learn this without changing the mean or tracing extra shadows.
+    // A red sun and a blue point light must retain their energy at every sample count.
     static void CheckDirectReconstruction(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
     {
         constexpr uint32_t w = 65, h = 63;
@@ -1549,9 +1548,9 @@ namespace ProbeExample
                            .position = {0, 0, 2}};
         gpu.EndScene(scene);
         float3 reference{};
-        struct Case { uint32_t period, scale; bool gi{}, bypass{}; };
+        struct Case { uint32_t spp, scale; bool gi{}, bypass{}; };
         constexpr Case cases[] = {{1, 100, false, true}, {1, 100}, {2, 50}, {4, 25}, {0, 100}, {2, 50, true}};
-        for (auto [period, scale, gi, bypass] : cases)
+        for (auto [spp, scale, gi, bypass] : cases)
         {
             auto* r = ctx.renderer.get();
             uint32_t channel = 0;
@@ -1561,7 +1560,7 @@ namespace ProbeExample
             cfg.rasterNativeDirect = true;
             cfg.rasterDenoiseTemporal = cfg.rasterDirectSpatial = !bypass;
             cfg.rasterShadowScalePercent = scale;
-            cfg.rasterLocalLightPeriod = period;
+            cfg.rasterLocalLightSamples = spp;
             cfg.rasterDirectDebug = &channel;
             if (gi)
             {
@@ -1569,12 +1568,13 @@ namespace ProbeExample
                 cfg.rasterGIScalePercent = 75;
             }
             RendererUBO ubo{};
+            ubo.neeATCandidates = spp == 4 ? 3u : 1u;
             RendererOutputs out;
             r->BeginSetup();
             auto resources = CreateGPUSceneRendererResources(r, &gpu);
             BuildRasterRenderGraph(r, &ubo, resources, cfg, out, {});
             CHECK(out.directDebug != kInvalidHandle && out.motionVectors != kInvalidHandle);
-            CHECK(out.neeATFeedback.IsValid() == (period > 0));
+            CHECK(out.neeATFeedback.IsValid() == (spp > 0));
             auto debug = Examples_ReadbackColor(r, out.directDebug, cfg.renderExtent, 8);
             auto diffuse = Examples_ReadbackColor(r, out.diffuse, cfg.renderExtent, 8);
             auto specular = Examples_ReadbackColor(r, out.specular, cfg.renderExtent, 8);
@@ -1607,25 +1607,20 @@ namespace ProbeExample
                 float3 composed = read(diffuse) + read(specular);
                 if (frame >= 4)
                 {
-                    CHECK_MSG(length(value - reference) < .012f, "Direct period {} scale {} frame {} expected {} {} got {} {}",
-                              period, scale, frame, reference.x, reference.z, value.x, value.z);
-                    CHECK_MSG(length(composed - value) < .005f, "Direct compose period {} GI {} got {} {} expected {} {}",
-                              period, gi, composed.x, composed.z, value.x, value.z);
+                    CHECK_MSG(length(value - reference) < .012f, "Direct spp {} scale {} frame {} expected {} {} got {} {}",
+                              spp, scale, frame, reference.x, reference.z, value.x, value.z);
+                    CHECK_MSG(length(composed - value) < .005f, "Direct compose spp {} GI {} got {} {} expected {} {}",
+                              spp, gi, composed.x, composed.z, value.x, value.z);
                 }
             }
             if (!bypass)
             {
                 auto age = render(11);
-                CHECK_MSG(age.x >= 1.9f/32 && age.x <= 9.1f/32, "History age {} at period {}", age.x * 32, period);
-                if (period > 1)
-                {
-                    auto sun = render(256 + 11);
-                    CHECK(std::abs(sun.x * 32 - 10) < .1f);
-                    CHECK(std::abs(age.x * 32 - 9.f / period) <= 1);
-                }
+                CHECK_MSG(std::abs(age.x * 32 - 9.f) < .1f, "History age {} at {} spp", age.x * 32, spp);
                 for (uint32_t mode = 1; mode <= 14; ++mode)
                 {
                     float3 value = render(mode);
+                    if (mode == 5) CHECK(value.y > .99f);
                     if (mode == 6) CHECK(length(value) < .01f);
                     if (mode == 13) CHECK(value.y > .7f && value.x < .2f);
                     if (mode >= 7) CHECK(all(lessThanEqual(value, float3(1))));
@@ -1635,7 +1630,7 @@ namespace ProbeExample
                 ++ubo.ptDenoiseHistoryEpoch;
                 CHECK(length(render(13) - float3(.35f)) < .002f);
             }
-            std::fprintf(stderr, "Direct period %u scale %u GI %d bypass %d passed\n", period, scale, gi, bypass);
+            std::fprintf(stderr, "Direct spp %u scale %u GI %d bypass %d passed\n", spp, scale, gi, bypass);
             Examples_ResetRenderer(ctx);
         }
     }
@@ -1661,7 +1656,7 @@ namespace ProbeExample
         uint32_t channel = 0;
         RendererConfig cfg{.viewFlags = ViewFlagsBits::EnableRasterRTShadows | ViewFlagsBits::ForceRasterHardShadows,
                            .renderExtent = {65, 65}, .rasterNativeDirect = true, .rasterDirectDebug = &channel,
-                           .rasterShadowScalePercent = 100, .rasterLocalLightPeriod = 0};
+                           .rasterShadowScalePercent = 100, .rasterLocalLightSamples = 0};
         RendererUBO ubo{};
         RendererOutputs out;
         r->BeginSetup();
@@ -1693,6 +1688,83 @@ namespace ProbeExample
         Examples_ResetRenderer(ctx);
     }
 
+    // For two coincident red and blue lights, uniform stratification at 2/4 spp
+    // must reproduce the tiled sum on every frame. At 1 spp measure the error
+    // of an eight-frame average against the known 50/50 split.
+    static void CheckDirectSampling(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
+    {
+        constexpr uint32_t width = 64, frames = 64, window = 8;
+        auto scene = gpu.BeginScene(1, 1, 3, false);
+        scene.instances[0] = {.scale = {2, 2, 1}, .resourceIndex = box.index};
+        scene.materials[0] = {.baseColorFactor = float4(1), .metallicFactor = 0, .roughnessFactor = 1};
+        scene.lights[0] = {.flags = kGSLightTypeEnvironment, .power = 0};
+        for (int i = 0; i < 2; ++i)
+            scene.lights[1 + i] = {.flags = kGSLightTypePoint | to_integer(GSLightFlagsBits::UseShadow),
+                                   .color = i ? float3(1, 0, 0) : float3(0, 0, 1), .power = 1, .position = {0, 0, 2}};
+        gpu.EndScene(scene);
+        FExampleOrbitCamera camera{.radius = 2, .rot = quat(0, 0, 0, 1)};
+        float reference[width * width]{};
+        double error[2]{};
+        for (bool stbn : {false, true})
+        for (uint32_t spp : {0u, 1u, 2u, 4u})
+        {
+            if (stbn && !spp) continue;
+            auto* r = ctx.renderer.get();
+            RendererConfig cfg{.viewFlags = ViewFlagsBits::EnableRasterRTShadows, .renderExtent = {width, width}};
+            cfg.temporalReconstruction = true;
+            cfg.rasterDenoise = false;
+            cfg.rasterShadowScalePercent = 100;
+            cfg.rasterLightSampler = LightSampler::Uniform;
+            cfg.rasterNEEAT = false;
+            cfg.rasterLocalLightSamples = spp;
+            cfg.rasterLightSTBN = stbn;
+            RendererUBO ubo{};
+            RendererOutputs out;
+            r->BeginSetup();
+            auto resources = CreateGPUSceneRendererResources(r, &gpu);
+            BuildRasterRenderGraph(r, &ubo, resources, cfg, out, {});
+            auto pixels = Examples_ReadbackColor(r, out.directDiffuse, cfg.renderExtent, 8);
+            r->EndSetup();
+            float block[width * width]{};
+            double mean = 0;
+            for (uint32_t frame = 0; frame < (spp == 1 ? frames : 2); ++frame)
+            {
+                gpu.UpdateUBO(ubo);
+                Examples_UpdateCameraUBO(ubo, r, camera, cfg);
+                Examples_NewFrame(r);
+                r->WaitForFrame();
+                auto* data = r->DerefResource(pixels).Get<RHIBuffer*>()->Map<uint16_t>();
+                for (uint32_t i = 0; i < width * width; ++i)
+                {
+                    float red = unpackHalf1x16(data[4 * i]), blue = unpackHalf1x16(data[4 * i + 2]);
+                    if (!spp) reference[i] = red;
+                    CHECK(red + blue > 0 && std::abs(red + blue - 2 * reference[i]) < .001f);
+                    if (spp != 1)
+                    {
+                        CHECK(std::abs(red - blue) < .001f);
+                        continue;
+                    }
+                    float fraction = red / (red + blue);
+                    mean += fraction / (width * width * frames);
+                    block[i] += (fraction - .5f) / window;
+                    if ((frame + 1) % window == 0)
+                    {
+                        error[stbn] += block[i] * block[i] / (width * width * (frames / window));
+                        block[i] = 0;
+                    }
+                }
+            }
+            if (spp == 1)
+            {
+                std::fprintf(stderr, "Direct uniform %-4s red fraction %.6f RMSE8 %.6f\n",
+                             stbn ? "STBN" : "PCG", mean, std::sqrt(error[stbn]));
+                CHECK(std::abs(mean - .5) < .01);
+            }
+            Examples_ResetRenderer(ctx);
+        }
+        CHECK(error[1] < error[0]);
+    }
+
     // A blocker hides half the colored local lights. Compare the same pixels, frames,
     // sample sequence and guide with each filter. Remove each pixel's own DC term.
     static void CheckDirectNoise(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
@@ -1708,8 +1780,16 @@ namespace ProbeExample
                 .position = {i < 8 ? -1.f : 1.f, (float(i % 8) - 3.5f) * .17f, 1.5f}, .params = {.08f, 0, 0, 0}};
         gpu.EndScene(scene);
         constexpr const char* modes[]{"Raw", "RELAX", "Temporal", "Hybrid", "Sampling", "Observed"};
-        double rawMean = 0, rawVariance = 0;
-        for (unsigned mode = 0; mode < std::size(modes); ++mode)
+        struct Case { unsigned mode, spp; bool stbn; unsigned candidates{1}; };
+        constexpr Case cases[] = {
+            {0, 1, true}, {1, 1, true}, {2, 1, true}, {3, 1, true}, {4, 1, true}, {5, 1, true},
+            {0, 1, false}, {3, 1, false}, {0, 2, false}, {3, 2, false}, {0, 4, false}, {3, 4, false},
+            {0, 2, true}, {3, 2, true}, {0, 4, true}, {3, 4, true},
+            {1, 1, false}, {1, 2, false}, {1, 4, false}, {1, 2, true}, {1, 4, true},
+            {0, 4, true, 4},
+        };
+        double reference = 0, rawVariance = 0, unitVariance[2]{}, hybridVariance[2]{};
+        for (auto [mode, spp, stbn, candidates] : cases)
         {
             if (mode == 1 && !FOUNDATION_WITH_NRD) continue;
             auto* r = ctx.renderer.get();
@@ -1720,8 +1800,10 @@ namespace ProbeExample
             cfg.rasterDirectSpatial = mode >= 3;
             cfg.rasterDirectConfidence = mode >= 3 ? mode - 3 : 0;
             cfg.rasterShadowScalePercent = 100;
-            cfg.rasterLocalLightPeriod = 1;
+            cfg.rasterLocalLightSamples = spp;
+            cfg.rasterLightSTBN = stbn;
             RendererUBO ubo{};
+            ubo.neeATCandidates = candidates;
             RendererOutputs out;
             r->BeginSetup();
             auto resources = CreateGPUSceneRendererResources(r, &gpu);
@@ -1731,8 +1813,9 @@ namespace ProbeExample
             auto s = Examples_ReadbackColor(r, out.specular, cfg.renderExtent, 8);
             r->EndSetup();
             FExampleOrbitCamera camera{.radius = 2, .rot = quat(0, 0, 0, 1)};
-            constexpr int frames = 48, count = 16 * 16 * 3;
-            double means[count]{}, mean = 0, variance = 0;
+            // The variance of eight-frame averages also measures temporal correlation.
+            constexpr int frames = 64, window = 8, count = 16 * 16 * 3;
+            double means[count]{}, block[count]{}, mean = 0, variance = 0, blockVariance = 0;
             for (int frame = -12; frame < frames; ++frame)
             {
                 gpu.UpdateUBO(ubo);
@@ -1749,24 +1832,36 @@ namespace ProbeExample
                     double sample = unpackHalf1x16(diffuse[k]) + unpackHalf1x16(specular[k]);
                     means[i] += sample / frames;
                     variance += (sample * sample) / (frames * count);
+                    block[i] += sample / window;
+                    if ((frame + 1) % window == 0)
+                    {
+                        blockVariance += block[i] * block[i] / (frames / window * count);
+                        block[i] = 0;
+                    }
                 }
             }
             for (auto v : means)
             {
                 mean += v / count;
                 variance -= v * v / count;
+                blockVariance -= v * v / count;
             }
-            std::fprintf(stderr, "Direct 16 lights %-9s mean %.6f variance %.8f\n", modes[mode], mean, variance);
-            CHECK(std::isfinite(variance) && mean > 0);
-            if (!mode)
+            std::fprintf(stderr, "Direct 16 lights %-9s %u spp %-4s M=%u mean %.6f variance %.8f variance8 %.8f\n",
+                         modes[mode], spp, stbn ? "STBN" : "PCG", candidates, mean, variance, blockVariance);
+            CHECK(std::isfinite(variance) && std::isfinite(blockVariance) && mean > 0);
+            if (!reference) reference = mean;
+            if (mode != 1) CHECK(std::abs(mean - reference) < .1 * reference);
+            if (mode == 0)
             {
-                rawMean = mean;
                 rawVariance = variance;
+                if (spp == 1) unitVariance[stbn] = variance;
+                else CHECK(variance < .8 * unitVariance[stbn]);
             }
-            if (mode >= 2)
+            if (mode >= 2) CHECK(variance < .6 * rawVariance);
+            if (mode == 3)
             {
-                CHECK(std::abs(mean - rawMean) < .1 * rawMean);
-                CHECK(variance < .6 * rawVariance);
+                if (spp == 1) hybridVariance[stbn] = variance;
+                else CHECK(variance < .85 * hybridVariance[stbn]);
             }
             Examples_ResetRenderer(ctx);
         }
@@ -1779,6 +1874,7 @@ namespace ProbeExample
         gpu.Join();
         CheckDirectReconstruction(ctx, gpu, box);
         CheckDirectOcclusion(ctx, gpu, box);
+        CheckDirectSampling(ctx, gpu, box);
         CheckDirectNoise(ctx, gpu, box);
     }
 
@@ -1811,7 +1907,7 @@ namespace ProbeExample
                 cfg.ptShaderExecutionReordering = spatial == LightSampler::BVH;
                 cfg.ptSharc = cfg.ptDenoise = cfg.rasterDenoise = false;
                 cfg.rasterShadowScalePercent = 100;
-                cfg.rasterLocalLightPeriod = 1;
+                cfg.rasterLocalLightSamples = 1;
                 RendererUBO ubo{};
                 if (!sweep && guided > 2 && guided < 7) continue;
                 if (guided >= 2)

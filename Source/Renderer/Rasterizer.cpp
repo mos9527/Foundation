@@ -525,7 +525,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
             if (useRTShadows || exactProbes)
                 BuildGPUSceneAccelerationStructureUpdatePass(renderer, gpu);
             RasterDirectSamples direct;
-            if (layered || (useRTShadows && cfg.EffectiveRasterLocalLightPeriod()))
+            if (layered || (useRTShadows && cfg.EffectiveRasterLocalLightSamples()))
                 BuildGPUSceneLightBVHRefitPasses(renderer, gpu, GlobalUBO);
             if (useRTShadows)
             {

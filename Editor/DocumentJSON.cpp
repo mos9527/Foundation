@@ -259,12 +259,23 @@ namespace Editor
             });
             group("raster", [&]
             {
-                VALUES(c.rasterLightSampler, c.rasterNEEAT);
+                // Old files used a sampling period. Keep tiled (0) and upgrade all rotating schedules to full rate.
+                if constexpr (std::is_same_v<A, Archive<true>>)
+                {
+                    if (!a.current->contains("rasterLocalLightSamples") && a.current->contains("rasterLocalLightPeriod"))
+                    {
+                        uint32_t period{};
+                        a.named("rasterLocalLightPeriod", period);
+                        if (period == 3 || period > 4) throw std::runtime_error("invalid local light period");
+                        c.rasterLocalLightSamples = period ? 1u : 0u;
+                    }
+                }
+                VALUES(c.rasterLightSampler, c.rasterNEEAT, c.rasterLightSTBN);
                 VALUES(c.rasterNativeDirect, c.rasterDirectSpatial, c.rasterDirectConfidence);
                 VALUES(c.transparency, c.oitTileSize, c.oitSlices, c.oitRange, c.oitAdaptive, c.oitGridShading);
                 a.named("viewFlags,cullFlags", c.viewFlags.value, c.cullFlags.value);
                 VALUES(c.probeSpecularOcclusion, c.probeExactVisibility, u.lodThreshold, u.rasterRTShadowBias,
-                       c.rasterMinLightTileIncidentEnergy, c.rasterShadowScalePercent, c.rasterLocalLightPeriod,
+                       c.rasterMinLightTileIncidentEnergy, c.rasterShadowScalePercent, c.rasterLocalLightSamples,
                        c.rasterGIScalePercent, c.rasterBilinearUpsampling, c.rasterDenoise, c.rasterDenoiseTemporal,
                        c.rasterReflectionStrength, c.rasterReflectionMaxRoughness, c.rasterReflectionMaxDistance,
                        c.rasterReflectionOriginBias, c.rasterReflectionDepthTolerance, c.rasterReflectionScreenFade,
@@ -330,8 +341,8 @@ namespace Editor
             auto& c = v.config;
             auto& u = v.ubo;
             if (c.ptSampler > PTSampler::Sobol || c.lightSamplerMode > LightSampler::Uniform ||
-                c.rasterLightSampler > LightSampler::Uniform || c.ptLightingSampling > PTLightingSampling::Quarter || c.rasterLocalLightPeriod == 3 ||
-                c.rasterLocalLightPeriod > 4 || c.rasterDirectConfidence > 2)
+                c.rasterLightSampler > LightSampler::Uniform || c.ptLightingSampling > PTLightingSampling::Quarter ||
+                c.rasterLocalLightSamples == 3 || c.rasterLocalLightSamples > 4 || c.rasterDirectConfidence > 2)
                 throw std::runtime_error("invalid render sampling mode");
             c.viewFlags &= kRasterRTFeatures | kRasterShadowModifiers;
             c.cullFlags &= CullFlagsBits::Frustum | CullFlagsBits::Occlusion | CullFlagsBits::Backface;

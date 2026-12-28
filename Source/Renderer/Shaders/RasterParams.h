@@ -84,7 +84,7 @@ FND_GPU_PUBLIC struct RasterDiffuseSettings
 };
 FND_GPU_PUBLIC struct RasterDirectSettings
 {
-    FND_GPU_PUBLIC uint32_t width, height, streams, bypassScale;
+    FND_GPU_PUBLIC uint32_t width, height;
     FND_GPU_PUBLIC uint32_t history, spatial, confidence, channel;
 };
 FND_GPU_PUBLIC struct RasterScreenSettings
@@ -102,6 +102,6 @@ static_assert(sizeof(RasterQueueCull) == 8);
 static_assert(sizeof(GTAOPushConstants) == 24);
 static_assert(sizeof(TAAPushConstants) == 16);
 static_assert(sizeof(RasterDiffuseSettings) == 24);
-static_assert(sizeof(RasterDirectSettings) == 32);
+static_assert(sizeof(RasterDirectSettings) == 24);
 static_assert(sizeof(RasterScreenSettings) == 64);
 #endif

@@ -918,7 +918,7 @@ int main(int argc, char** argv)
     if (cornell)
     {
         // Resolve the small room's punctual lights per pixel so direct lighting needs no RELAX.
-        cfg.rasterLocalLightPeriod = 0;
+        cfg.rasterLocalLightSamples = 0;
         cfg.rasterShadowScalePercent = 100;
         cfg.rasterDenoise = false;
     }
