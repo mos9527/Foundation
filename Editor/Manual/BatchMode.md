@@ -34,6 +34,8 @@ missing module names and errors that only occur when a module executes.
 
 ### Run the graphical Editor
 
+Run `Editor Projects/Forest` to open a project or create it along with any missing parent folders. For a new folder with a file extension, use `Editor --project Projects/Forest.v2` to distinguish it from an asset to import. A `.fndoc` path must point to an existing document.
+
 The Editor opens the [renderer saved in the document](SceneFormat.md#editor-render-settings). Use `--renderer` to override the initial viewport pipeline. Choose `0` for progressive path tracing (PPT), `1` for realtime path tracing (RTPT), or `2` for rasterization. Documents without a renderer default to PPT on devices with ray queries. Devices without ray queries use rasterization. Saving preserves the document's choice until you change the renderer in the Editor. A missing or invalid command-line value returns exit code 2.
 
 ```powershell

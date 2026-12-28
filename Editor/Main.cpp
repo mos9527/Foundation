@@ -628,15 +628,20 @@ int main(int argc, char** argv)
             frames = std::atoi(argv[++i]);
             continue;
         }
-        bool explicitProject = std::strcmp(argv[i], "--project") == 0;
-        if (explicitProject && ++i == argc)
+        const bool explicitProject = arg == "--project";
+        if (explicitProject && (++i == argc || !*argv[i] || StringView(argv[i]).starts_with("--")))
         {
             LOG(Editor, LogError, "Expected a project directory or .fndoc after --project.");
             return 2;
         }
+        namespace fs = std::filesystem;
         std::error_code ec;
-        if (explicitProject || Editor::IsDocumentPath(argv[i]) ||
-            std::filesystem::is_directory(std::filesystem::u8path(argv[i]), ec))
+        const auto path = fs::u8path(argv[i]);
+        const auto status = fs::status(path, ec);
+        // Leave missing asset filenames for import. Use --project for new folders with extensions.
+        const bool newFolder = status.type() == fs::file_type::not_found && !path.has_extension() &&
+                               !arg.empty() && !arg.starts_with('-');
+        if (explicitProject || Editor::IsDocumentPath(argv[i]) || fs::is_directory(status) || newFolder)
         {
             if (project)
             {

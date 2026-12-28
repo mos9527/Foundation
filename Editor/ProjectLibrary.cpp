@@ -290,7 +290,18 @@ namespace Editor
         error.clear();
         document.clear();
         std::error_code ec;
-        auto root = fs::canonical(fs::u8path(input), ec);
+        const auto requested = fs::u8path(input);
+        auto root = fs::canonical(requested, ec);
+        if (ec == std::errc::no_such_file_or_directory && !IsDocumentPath(input))
+        {
+            fs::create_directories(requested, ec);
+            if (ec)
+            {
+                error = Format("Cannot create project folder {}. {}", input, ec.message());
+                return ProjectChoice::Failed;
+            }
+            root = fs::canonical(requested, ec);
+        }
         if (!ec && fs::is_regular_file(root, ec) && IsDocumentPath(input))
         {
             document = ProjectLibrary::Text(root);
@@ -298,7 +309,7 @@ namespace Editor
         }
         if (ec || !fs::is_directory(root, ec))
         {
-            error = Format("Choose an existing project folder or .fndoc file. Could not open {}.", input);
+            error = Format("Could not open {} as a project folder or .fndoc file.", input);
             return ProjectChoice::Failed;
         }
         for (fs::directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec))

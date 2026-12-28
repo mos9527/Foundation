@@ -47,10 +47,12 @@ static void CheckEnvironmentFormat(ProjectLibrary& library, JobSystem& jobs)
 static void CheckProjectStartup(fs::path const& root)
 {
     String error, document;
-    auto folder = root / "New Project";
-    CHECK(fs::create_directory(folder));
+    auto folder = root / "Projects" / "New Project";
+    auto missing = ProjectLibrary::Text(folder / "Missing.fndoc");
+    CHECK(ResolveProject(missing.c_str(), document, error) == ProjectChoice::Failed);
+    CHECK(!fs::exists(folder.parent_path()));
     auto directory = ProjectLibrary::Text(folder);
-    CHECK(ResolveProject(directory.c_str(), document, error) == ProjectChoice::Ready);
+    CHECK_MSG(ResolveProject(directory.c_str(), document, error) == ProjectChoice::Ready, "{}", error);
     CHECK(fs::equivalent(fs::u8path(document.c_str()), folder / "New Project.fndoc"));
     SceneData scene;
     SharedPtr<ProjectLibrary> library;
