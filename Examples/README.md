@@ -80,11 +80,14 @@ Set `GSMaterial::alphaMode` to `GSAlphaMode::Blended` or `GSAlphaMode::Additive`
 
 Use `--additive` for every pane or `--mixed-additive` for alternating Additive and Blended layers, starting with Additive. Both default to Forward. Add `--unlit` to see the layer colors without lighting. The reference capture uses negative alpha to identify additive fragments and compares against the sum of the two lighting buffers.
 
+Use `--front-capture` for full-resolution front guides or `--front-match` to count matches in the actual forward draws. Green is one match, black is empty, red is a missing or unexpected match and magenta is a duplicate. Lighting stays unchanged. When enabled, rebuild on changes to `GetRasterFrontQueues()` as well. Run `--test-oit` separately for the automated checks and fragment-list reference.
+
 Use `--alpha=1 --transmission=0.3` for transmission alone. Screen-space transmission reads the opaque lighting buffers before Blended alpha is composited. Offscreen and foreground refraction taps fall back to the original pixel. When a volume is present, each layer evaluates fog at its own depth.
 
 ```powershell
 .\ExampleRenderer_OIT.exe --single --transparency=forward --fog --capture=glass.png
 .\ExampleRenderer_OIT.exe --single --transparency=avboit --scene=ribbons --order=shuffle --capture=ribbons.png
+.\ExampleRenderer_OIT.exe --single --transparency=avboit --scene=shells --front-match --capture=matches.png
 .\ExampleRenderer_OIT.exe --test-oit --transparency=forward --scene=ribbons
 .\ExampleRenderer_OIT.exe --test-oit --transparency=forward --alpha=1 --transmission=0.3
 .\ExampleRenderer_OIT.exe --test-oit --transparency=avboit --scene=ribbons --order=reverse

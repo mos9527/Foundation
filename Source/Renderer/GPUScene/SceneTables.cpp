@@ -160,6 +160,10 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
                 inst.type |= to_integer(GSInstanceFlagsBits::Transmissive);
                 inst.rasterQueue = RasterQueue::Transmission;
             }
+            // Textured holes are tested per fragment. A zero factor can still pass a zero cutoff.
+            if (inst.rasterQueue != RasterQueue::Opaque && !material.unlit &&
+                (material.baseColorFactor.w > 0 || (material.alphaMode == GSAlphaMode::Discard && material.alphaCutoff <= 0)))
+                res.rasterFrontQueues |= RasterQueueBit(inst.rasterQueue);
             if (!(inst.type & kGSInstanceTransparencyMask))
                 inst.type |= to_integer(GSInstanceFlagsBits::Opaque);
         }

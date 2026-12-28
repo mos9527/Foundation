@@ -219,6 +219,7 @@ public:
         GSOffsetCount instances;
         uint32_t rasterQueueMask{};
         bool rasterAdditive{};
+        uint32_t rasterFrontQueues{};
         GSOffsetCount volumes;
         GSOffsetCount reflectionProbes;
         uint64_t reflectionHash{};
@@ -335,6 +336,7 @@ public:
     // Rebuild raster graphs when a new post-opaque queue becomes active.
     [[nodiscard]] uint32_t GetRasterQueueMask() const { return mLastUpdateResult.rasterQueueMask; }
     [[nodiscard]] uint64_t GetRasterMaterialAddress() const { return mLastUpdateResult.rasterMaterialAddress; }
+    [[nodiscard]] uint32_t GetRasterFrontQueues() const { return mLastUpdateResult.rasterFrontQueues; }
     [[nodiscard]] bool HasRasterAdditive() const { return mLastUpdateResult.rasterAdditive; }
 
     void BeginDynamicUpdate();

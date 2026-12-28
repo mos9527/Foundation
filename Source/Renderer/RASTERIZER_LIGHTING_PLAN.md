@@ -260,11 +260,28 @@ Opaque direct samples, shadow results, motion and lighting history belong to the
 
 ### V6. Capture and replay
 
-Start with evaluated front guides as the reference. Compare a private front VBuffer that stores only the winning ID, facing and depth, then resolves built-in interface parameters on occupied tiles. Reuse geometry decoding and the receiver contract. Preserve transmission and IOR even though the custom opaque surface has neither field. Measure the extra capture and replay cost against the forward work saved.
+The [reference implementation](Rasterizer/FrontLayer.cpp) captures one eligible surface per pixel. In the Editor use **Transparency → Front layer**. **Off** is the default. **Capture** measures the extra pass and 8×8 tile mask with ordinary forward lighting. **Replay match** counts matching fragments in the real forward draws using frame-local instance, primitive and a two-ULP device-depth tolerance. Black means no receiver, green means exactly one match, red means a missing or unexpected match and magenta means multiple matches. Both queues continue to shade every visible layer. Reduced AVBOIT and the independent fragment-list reference bypass this diagnostic.
+
+The private D32, two R32U IDs, two RGBA16F targets and RG16F IOR/coverage total 32 bytes per pixel before aliasing. Only the match diagnostic needs a further R32U counter and RGBA8 view. A zero instance tag is empty. An occupied pixel stores instance index plus one and the original primitive ID. The normal uses signed octahedral coordinates.
+
+The visibility rule follows the first layer of [Cass Everitt, *Interactive Order-Independent Transparency* (NVIDIA, 2001)](https://www.eng.utah.edu/~cs5610/handouts/order_independent_transparency.pdf). We stop after the nearest eligible layer and replay all surfaces for compositing. [Daniel Wright, Krzysztof Narkowicz and Patrick Kelly, *Lumen: Real-time Global Illumination in Unreal Engine 5* (SIGGRAPH 2022), slides 189–190](https://www.realtimerendering.com/advances/s2022/SIGGRAPH2022-Advances-Lumen-Wright%20et%20al.pdf#page=189) describe a front-layer G-buffer for translucent reflections. Here the guides will feed direct lighting in V7.
+
+Compare a private front VBuffer that stores only the winning ID, facing and depth, then resolves built-in interface parameters on occupied tiles. Reuse geometry decoding and the receiver contract. Preserve transmission and IOR even though the custom opaque surface has neither field. Measure the extra capture and replay cost against the forward work saved.
 
 1. Split queue preparation from `BuildLayer()` in [Transparency.cpp](Rasterizer/Transparency.cpp). Reuse the same [compacted lists](Rasterizer/DrawQueue.cpp), LOD, deformation, face culling, jitter, alpha texture gradients and discard rules for front capture and final drawing. Preserve AVBOIT's depth events. Do not re-cull or re-sort for lighting.
 2. Seed a private reverse-Z depth target from opaque depth. Clear the front ID to invalid. Only lit materials requesting sampled direct lighting compete. Discard zero coverage **before depth writes**. Record the winner's instance, primitive, facing-correct normal, base color, roughness, metallic, transmission and IOR or equivalent evaluated data. Mark occupied tiles after visibility. The [picking passes](Rasterizer/Transparency.cpp) illustrate depth seeding, but picking is on demand and must also see ineligible layers.
 3. Replay both queues against opaque depth. Verify ownership with an ID match view before changing any lighting. Keep opaque Hi-Z, screen-trace depth, picking and postprocess motion intact.
+
+#### V6 Classroom check
+
+RX 9070 XT, Vulkan Release Editor, 3840×2160 at 100%, FSR, APV, 50% shadow scale. Two runs per mode in opposite order, 72 warmup frames then 256 measured frames each. Values show the range of run medians and p95s for camera GPU time. Match counts came from separate diagnostic runs of 38 frames per scene. The second scene restores Blended on material 139 in a copy to exercise AVBOIT alongside transmission.
+
+| Scene | Off median / p95 (ms) | Capture median / p95 (ms) | Median occupied pixels / tiles |
+|---|---|---|---|
+| Classroom | 19.73–20.05 / 20.25–20.50 | 19.80–19.92 / 20.15–20.17 | 1.78% / 2.24% |
+| Classroom + Blended | 21.40–21.44 / 21.77–21.77 | 21.85–21.87 / 22.14–22.17 | 8.63% / 9.37% |
+
+Both scenes had zero missing or duplicate matches. The original scene's frame delta changed sign across runs. The two-queue case added 0.40–0.47 ms. The original transmission pass still cost about 3.35 ms with capture enabled. V7 must measure how much of that work a front match can actually skip. Capture alone reserves up to 253.1 MiB of full-resolution guide payload at 4K before tile flags, alignment or aliasing.
 
 ### V7. Front direct reconstruction
 
@@ -295,10 +312,11 @@ Keep lighting fixed for V3–V5 and the resolved G-buffer fixed for opaque recon
 - [ ] **A validation.** Extend the native checks to fractional blockers, soft Sun Only, skinned receiver motion, and per-lobe comparisons against a converged reference.
 - [x] **B. Local sampling and indirect prototype.** Compare 1/2/4 spp with PCG and STBN, keep tiled reference, and publish native direct radiance to SSR/SSGI. The odd-extent checks sample 25/50/100% shadow resolution and a mismatched GI grid.
 - [ ] **B validation.** Compare signed mean error per lobe over complete STBN cycles. Exercise all direct/SSR/SSGI combinations with mismatched grids, APV, sky misses and full versus indirect-only lightmaps where supported. Check direct-only changes do not add energy twice. Measure any extra lag from filtering a hit lit by filtered direct.
-- [ ] **V6. Queue replay and front capture.** Extend [OIT](../../Examples/Renderer/OIT.cpp) with overlapping lit panes, near-coplanar layers, two sides of one shell, holes, a foreground opaque blocker and a crossing transmission surface. Reverse and shuffle submission. Require one owner at distinct depths, no opaque depth/ID change and unchanged picking. Test moving glass against a static background, camera cuts and a rear layer becoming the front.
+- [x] **V6. Queue replay and front capture.** [OIT](../../Examples/Renderer/OIT.cpp) checks overlapping panes, near-coplanar layers, a double-sided shell, holes, an unlit foreground, an opaque blocker and moving glass crossing a pane. It checks tile occupancy and one match per owner, including after a camera cut. Forward and AVBOIT preserve opaque depth/ID, pick depth/ID and both composite buffers byte for byte under normal, reversed and shuffled submission.
 - [ ] **V7. Front lighting.** Count matched fragments, fallback fragments and rays separately. Full matches issue zero forward direct queries. With lighting and geometry fixed, change only the opaque background color. The refracted result should change while front direct radiance stays fixed. Compare each lobe against a frozen-pose multisample reference. Use the [FP64 source-over check](../../Examples/README.md#forward-transparency-and-avboit) separately for composition. It reuses shaded fragments and cannot validate lighting. Check debug queue filters, disabled RT and NRD-off builds. Compare evaluated front guides and the optional front VBuffer at identical coverage and ray budgets.
 - [x] **Opaque controls.** Native reconstruction and confidence modes in the [Inspector](../../Editor/Inspector.cpp), [document round trips](../../Editor/Tests/Document.cpp), raw direct/visibility and native diagnostics.
-- [ ] **Front controls.** Add front modes and a front match view. Rebuild on active program, queue or eligibility changes, including changes that leave the queue mask unchanged.
+- [x] **V6 front controls.** Off, Capture and Replay match rebuild on queue or eligibility changes, including changes that leave the queue mask unchanged.
+- [ ] **V7 front controls.** Add the direct-lighting modes and invalidate history on program changes.
 
 ### Performance gate
 

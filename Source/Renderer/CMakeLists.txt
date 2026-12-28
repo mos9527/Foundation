@@ -87,6 +87,7 @@ add_library(Foundation_Rasterizer STATIC
     Rasterizer/DrawQueue.cpp
     Rasterizer/MaterialBins.cpp
     Rasterizer/Transparency.cpp
+    Rasterizer/FrontLayer.cpp
     Rasterizer/GTAO.cpp
     Rasterizer/ProbeBake.cpp
     Rasterizer/LightmapBake.cpp

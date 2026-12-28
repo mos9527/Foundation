@@ -1367,7 +1367,9 @@ namespace Editor
         }
         v.rebuild |= presentation.x != v.displayExtent.x || presentation.y != v.displayExtent.y ||
                      (v.pipeline == Pipeline::Raster && (v.builtRasterQueues != scene->gpu->GetRasterQueueMask() ||
-                         v.builtRasterAdditive != scene->gpu->HasRasterAdditive())) ||
+                         v.builtRasterAdditive != scene->gpu->HasRasterAdditive() ||
+                         (v.config.frontLayer != RasterFrontLayer::Off &&
+                          v.builtRasterFrontQueues != scene->gpu->GetRasterFrontQueues()))) ||
                      v.builtFSR != useFSR || v.hdrOutput != HDROutput();
         v.hdrOutput = HDROutput();
         const bool lightBVH = !gameViewport && showLightBVH;

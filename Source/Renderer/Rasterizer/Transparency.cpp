@@ -1,10 +1,11 @@
 #include "Transparency.hpp"
-#include "DrawQueue.hpp"
+#include "FrontLayer.hpp"
 #include "ProbeLighting.hpp"
 #include "../Shaders/RasterParams.h"
 
 namespace
 {
+    constexpr auto warpBytes = sizeof(uint32_t) * (kOITDepthBins + 1);
     constexpr auto kCS = RHIShaderStageBits::Compute;
     constexpr auto kCompute = RHIPipelineStageBits::ComputeShader;
     constexpr auto kPS = RHIShaderStageBits::Fragment;
@@ -80,32 +81,50 @@ namespace
                 cmd->EndGraphics();
             });
     }
+
+    struct PreparedLayer
+    {
+        RasterDrawQueue queue;
+        FroxelGrid grid;
+        ResourceHandle events;
+    };
+
+    PreparedLayer PrepareLayer(Renderer* renderer, RendererUBO* globals, RendererResources const& gpu,
+                               RendererConfig const& cfg, RasterQueue id, Froxel::DepthPyramid hiz,
+                               RendererOutputs const& input)
+    {
+        bool const transmission = id == RasterQueue::Transmission;
+        bool const av = !transmission && cfg.transparency == RasterTransparency::AVBOIT;
+        auto const label = transmission ? "Transmission" : "Transparency";
+        FroxelGrid grid = av ? Froxel::MakeVisibilityGrid(input.extent, cfg.oitTileSize, cfg.oitSlices, cfg.oitRange)
+                             : FroxelGrid{};
+        auto events = renderer->CreateResource(Format("{} depth intervals", label),
+            RHIBufferDesc{.usage = RHIBufferUsageBits::StorageBuffer | RHIBufferUsageBits::TransferDestination,
+                          .size = av ? warpBytes : sizeof(uint32_t)});
+        auto queue = BuildRasterQueue(renderer, globals, gpu, input.globalUBO, cfg.cullFlags, hiz,
+                                      {id, label, !av, av && cfg.oitAdaptive ? grid.range : 0.f}, events);
+        return {queue, grid, events};
+    }
 } // namespace
 
-static void BuildLayer(Renderer* renderer, RendererUBO* globals, RendererResources const& gpu,
-                       RendererConfig const& cfg, RasterQueue id, bool shadows, Froxel::Field fog,
-                       ResourceHandle lutSampler, ResourceHandle reflectionSampler, Froxel::DepthPyramid hiz,
+static void BuildLayer(Renderer* renderer, RendererResources const& gpu, RendererConfig const& cfg,
+                       PreparedLayer prepared, PassHandle frontReady, bool shadows, Froxel::Field fog, ResourceHandle sampler,
+                       ResourceHandle lutSampler, ResourceHandle reflectionSampler,
                        RasterTransparencyCapture* capture, RendererOutputs& out)
 {
     auto const input = out;
-    bool const transmission = id == RasterQueue::Transmission;
+    auto const [queue, grid, events] = prepared;
+    bool const transmission = queue.id == RasterQueue::Transmission;
     bool const av = !transmission && cfg.transparency == RasterTransparency::AVBOIT;
     bool const additive = av && gpu.scene->HasRasterAdditive();
     bool const hasFog = fog.params.grid.width != 0;
     bool const probes = gpu.probeVolumeBuffer != kInvalidHandle;
+    bool const match = input.front.matches != kInvalidHandle;
     auto const label = transmission ? "Transmission" : "Transparency";
-    FroxelGrid grid = av ? Froxel::MakeVisibilityGrid(input.extent, cfg.oitTileSize, cfg.oitSlices, cfg.oitRange) : FroxelGrid{};
-    constexpr auto warpBytes = sizeof(uint32_t) * (kOITDepthBins + 1);
-    auto events = renderer->CreateResource(Format("{} depth intervals", label),
-        RHIBufferDesc{.usage = RHIBufferUsageBits::StorageBuffer | RHIBufferUsageBits::TransferDestination,
-                      .size = av ? warpBytes : sizeof(uint32_t)});
-    auto queue = BuildRasterQueue(renderer, globals, gpu, input.globalUBO, cfg.cullFlags, hiz,
-                                  {id, label, !av, av && cfg.oitAdaptive ? grid.range : 0.f}, events);
     // Reference capture records individual full-resolution fragments.
     bool const reduced = av && cfg.oitGridShading && !capture;
     const RHIExtent2D gridExtent{grid.width, grid.height};
     const auto shadingExtent = reduced ? gridExtent : input.extent;
-    auto sampler = renderer->CreateSampler(MakeTextureSamplerDesc(cfg));
     auto color = RHITextureSubresourceRange::Create();
     RHITextureViewDesc layer{.format = kLayerFormat, .range = color};
     RHITextureViewDesc depth{.format = RHIResourceFormat::D32SignedFloat,
@@ -181,13 +200,16 @@ static void BuildLayer(Renderer* renderer, RendererUBO* globals, RendererResourc
             RHIDeviceQueueType::Graphics, 0u,
             [=](PassHandle p, Renderer* r)
             {
+                // Until V7 consumes the guides, capture alone would otherwise sink to the end of the frame.
+                if (!splat && frontReady != kInvalidHandle)
+                    r->BindPass(p, frontReady);
                 queue.Bind(r, p, gpu, input.globalUBO);
                 auto shader = r->GetApplication()->ResolveRelativePathBase(
                     splat ? String("Data/Shaders/ETransparency_Splat.spv")
                           : Format("Data/Shaders/ETransparency_{}_{}{}{}_{}.spv",
                                    transmission ? "Transmission" : additive ? "AVBOITAdd" : av ? "AVBOIT" : "Forward",
                                    int(hasFog), int(shadows), int(probes),
-                                   capacity ? "Capture" : reduced ? "Reduced" : "Normal"));
+                                   match ? "Match" : capacity ? "Capture" : reduced ? "Reduced" : "Normal"));
                 if (probes && !splat)
                 {
                     uint32_t options = (gpu.scene->HasNormalizedReflections() ? kProbeNormalize : 0u) |
@@ -221,6 +243,14 @@ static void BuildLayer(Renderer* renderer, RendererUBO* globals, RendererResourc
                         RHITextureViewDesc hdr{.format = input.aovFormat, .range = color};
                         r->BindTextureSRV(p, input.diffuse, "opaqueDiffuse", kPixel, hdr);
                         r->BindTextureSRV(p, input.specular, "opaqueSpecular", kPixel, hdr);
+                    }
+                    if (match)
+                    {
+                        RHITextureViewDesc id{.format = RHIResourceFormat::R32Uint, .range = color};
+                        r->BindTextureSRV(p, input.front.instance, "frontInstance", kPixel, id);
+                        r->BindTextureSRV(p, input.front.primitive, "frontPrimitive", kPixel, id);
+                        r->BindTextureSRV(p, input.front.depth, "frontDepth", kPixel, depth);
+                        r->BindBufferUnordered(p, input.front.matches, kPixel, "frontMatches");
                     }
                     if (capacity)
                         r->BindBufferUnordered(p, fragments, kPixel, "fragments");
@@ -335,13 +365,31 @@ void BuildRasterLayers(Renderer* renderer, RendererUBO* globals, RendererResourc
                        ResourceHandle lutSampler, ResourceHandle reflectionSampler, Froxel::DepthPyramid hiz,
                        RendererOutputs& out)
 {
-    bool const blended = queues & RasterQueueBit(RasterQueue::Transparency);
     if (cfg.rasterPickActive)
         SeedPicking(renderer, cfg.rasterPickActive, out);
-    if (queues & RasterQueueBit(RasterQueue::Transmission))
-        BuildLayer(renderer, globals, gpu, cfg, RasterQueue::Transmission, shadows, fog, lutSampler,
-                   reflectionSampler, hiz, blended ? nullptr : cfg.oitCapture, out);
-    if (blended)
-        BuildLayer(renderer, globals, gpu, cfg, RasterQueue::Transparency, shadows, fog, lutSampler,
-                   reflectionSampler, hiz, cfg.oitCapture, out);
+
+    auto sampler = renderer->CreateSampler(MakeTextureSamplerDesc(cfg));
+    PreparedLayer layers[2]{};
+    RasterDrawQueue front[2]{};
+    uint32_t count = 0, eligible = 0;
+    for (auto id : {RasterQueue::Transmission, RasterQueue::Transparency})
+    {
+        if (!(queues & RasterQueueBit(id))) continue;
+        auto& layer = layers[count++];
+        layer = PrepareLayer(renderer, globals, gpu, cfg, id, hiz, out);
+        if (gpu.scene->GetRasterFrontQueues() & RasterQueueBit(id))
+            front[eligible++] = layer.queue;
+    }
+
+    // Keep the reduced grid and the independent fragment-list reference on their original paths.
+    bool reduced = cfg.transparency == RasterTransparency::AVBOIT && cfg.oitGridShading;
+    PassHandle frontReady = kInvalidHandle;
+    if (cfg.frontLayer != RasterFrontLayer::Off && eligible && !reduced && !cfg.oitCapture)
+        frontReady = CaptureFrontLayer(renderer, gpu, out, sampler, {front, eligible},
+                                       cfg.frontLayer == RasterFrontLayer::Match);
+    for (uint32_t i = 0; i < count; ++i)
+        BuildLayer(renderer, gpu, cfg, layers[i], frontReady, shadows, fog, sampler, lutSampler, reflectionSampler,
+                   i + 1 == count ? cfg.oitCapture : nullptr, out);
+    if (out.front.matches != kInvalidHandle)
+        VisualizeFrontMatches(renderer, out);
 }

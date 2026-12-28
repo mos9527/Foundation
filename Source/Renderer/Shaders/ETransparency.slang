@@ -68,7 +68,70 @@ uint Cell(uint2 tile, float z, out uint layer, out float t)
 }
 #endif
 
-#ifdef OIT_PICK
+void ReadInterface(V2F v, GSMaterial m, float2 screen, uint channel, bool needSurface, inout float4 base,
+                   out bool diffuseOnly, out float2 mr, out float3 p, out float3 view, out float3 n,
+                   out float transmission, out float ior)
+{
+    diffuseOnly = (globalParams.dbgMaterialFlags & uint(MaterialFlagsBits.DbgDiffuseOnly)) != 0;
+    if (globalParams.dbgMaterialFlags & uint(MaterialFlagsBits.DbgWhiteBaseColor)) base.rgb = 1;
+    mr = float2(1, 0);
+    p = view = n = 0;
+    if (needSurface)
+    {
+        if (!diffuseOnly)
+            mr = saturate(float2(m.roughnessFactor, m.metallicFactor) *
+                          ReadMap(m.metallicRoughnessTexture, m.metallicRoughnessUV, v.uv, channel).gb);
+        float2 uv = screen / float2(globalParams.fbWidth, globalParams.fbHeight);
+        float4 world = mul(globalParams.inverseViewProj, float4(uv * float2(2,-2) + float2(-1,1), v.pos.z, 1));
+        p = world.xyz / world.w;
+        view = SurfaceToCamera(globalParams, p);
+        n = normalize(v.normal);
+        if (m.normalTexture != ~0u)
+        {
+            float2 xy = (ReadMap(m.normalTexture, m.normalUV, v.uv, channel).xy * 2 - 1) * m.normalScale;
+            n = normalize(xy.x*v.tangent + xy.y*v.bitangent + n*sqrt(saturate(1-dot(xy,xy))));
+        }
+        if (dot(view,n) < 0) n = -n;
+    }
+    transmission = 0;
+#ifdef TRANSMISSION
+    if (!diffuseOnly)
+        transmission = saturate(m.transmissionFactor * ReadMap(m.transmissionTexture, m.transmissionUV, v.uv, channel).r);
+#endif
+    ior = m.ior >= 1 ? m.ior : 1.5f;
+}
+
+#ifdef OIT_FRONT
+struct FrontGuides
+{
+    uint instance : SV_Target0;
+    uint primitiveID : SV_Target1;
+    float4 baseRoughness : SV_Target2;
+    float4 normalMetallicTransmission : SV_Target3;
+    float2 iorCoverage : SV_Target4;
+};
+
+// No earlydepthstencil here. Ineligible fragments and holes must leave the private D32 untouched.
+[shader("fragment")]
+FrontGuides fragMain(V2F v, uint triangle : SV_PrimitiveID)
+{
+    GSMaterial m = GSLoad<GSMaterial>(materials, globalParams.materials.offset + v.materialIndex);
+    if (m.unlit) discard;
+    float4 base = ReadBase(m, v.uv, 0);
+    bool diffuseOnly;
+    float2 mr;
+    float3 p, view, n;
+    float transmission, ior;
+    ReadInterface(v, m, v.pos.xy, 0, true, base, diffuseOnly, mr, p, view, n, transmission, ior);
+    FrontGuides result;
+    result.instance = v.instanceID - globalParams.instances.offset + 1;
+    result.primitiveID = triangle;
+    result.baseRoughness = float4(base.rgb, mr.x);
+    result.normalMetallicTransmission = float4(packUnitOctahedralSnorm(n), mr.y, transmission);
+    result.iorCoverage = float2(ior, saturate(base.a));
+    return result;
+}
+#elif defined(OIT_PICK)
 [shader("fragment")]
 uint fragMain(V2F v) : SV_Target0
 {
@@ -183,6 +246,11 @@ struct Layers
     float4 additive : SV_Target2;
 #endif
 };
+#ifdef OIT_MATCH
+Texture2D<uint> frontInstance, frontPrimitive;
+Texture2D<float> frontDepth;
+RWStructuredBuffer<uint> frontMatches;
+#endif
 #ifdef OIT_CAPTURE
 RWStructuredBuffer<uint4> fragments;
 #endif
@@ -222,33 +290,16 @@ Layers fragMain(V2F v, uint triangle : SV_PrimitiveID)
     bool additive = m.alphaMode == GSAlphaMode::Additive;
     bool needSurface = !m.unlit;
 #endif
-    bool diffuseOnly = (globalParams.dbgMaterialFlags & uint(MaterialFlagsBits.DbgDiffuseOnly)) != 0;
-    if (globalParams.dbgMaterialFlags & uint(MaterialFlagsBits.DbgWhiteBaseColor)) base.rgb = 1;
-    float2 mr = float2(1, 0);
-    float3 p = 0, view = 0, n = 0;
-    if (needSurface)
-    {
-        if (!diffuseOnly)
-            mr = saturate(float2(m.roughnessFactor, m.metallicFactor) *
-                          ReadMap(m.metallicRoughnessTexture, m.metallicRoughnessUV, v.uv, channel).gb);
-        float2 uv = screen / float2(globalParams.fbWidth, globalParams.fbHeight);
-        float4 world = mul(globalParams.inverseViewProj, float4(uv * float2(2,-2) + float2(-1,1), v.pos.z, 1));
-        p = world.xyz / world.w;
-        view = SurfaceToCamera(globalParams, p);
-        n = normalize(v.normal);
-        if (m.normalTexture != ~0u)
-        {
-            float2 xy = (ReadMap(m.normalTexture, m.normalUV, v.uv, channel).xy * 2 - 1) * m.normalScale;
-            n = normalize(xy.x*v.tangent + xy.y*v.bitangent + n*sqrt(saturate(1-dot(xy,xy))));
-        }
-        if (dot(view,n) < 0) n = -n;
-    }
-    float transmission = 0;
-#ifdef TRANSMISSION
-    if (!diffuseOnly)
-        transmission = saturate(m.transmissionFactor * ReadMap(m.transmissionTexture, m.transmissionUV, v.uv, channel).r);
+    bool diffuseOnly;
+    float2 mr;
+    float3 p, view, n;
+    float transmission, ior;
+    ReadInterface(v, m, screen, channel, needSurface, base, diffuseOnly, mr, p, view, n, transmission, ior);
+#ifdef OIT_MATCH
+    if (!m.unlit && frontInstance[pixel] == v.instanceID - globalParams.instances.offset + 1 &&
+        frontPrimitive[pixel] == triangle && abs(asint(frontDepth[pixel]) - asint(v.pos.z)) <= 2)
+        InterlockedAdd(frontMatches[pixel.y * uint(globalParams.fbWidth) + pixel.x], 1u);
 #endif
-    float ior = m.ior >= 1 ? m.ior : 1.5f;
     float3 d = m.emissiveFactor * ReadMap(m.emissiveTexture, m.emissiveUV, v.uv, channel).rgb, s = 0;
     float3 fresnel = 0;
     if (m.unlit)

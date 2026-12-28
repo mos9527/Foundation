@@ -288,7 +288,7 @@ namespace
             auto* r = ctx.renderer.get();
             bool pick = true;
             RendererConfig cfg{.viewFlags = {}, .temporalReconstruction = true, .transparency = mode,
-                               .oitGridShading = reduced, .rasterPickActive = &pick, .renderExtent = {9 * 64, 64}};
+                               .oitGridShading = reduced, .frontLayer = RasterFrontLayer::Capture, .rasterPickActive = &pick, .renderExtent = {9 * 64, 64}};
             if (shadows) cfg.viewFlags |= ViewFlagsBits::EnableRasterRTShadows;
             cfg.rasterShadowScalePercent = 100;
             cfg.rasterDenoise = cfg.rasterNEEAT = false;
@@ -298,6 +298,7 @@ namespace
             auto resources = CreateGPUSceneRendererResources(r, &gpu);
             BuildGPUSceneUpdatePass(r, resources);
             BuildRasterRenderGraph(r, &ubo, resources, cfg, out, {});
+            CHECK(!gpu.GetRasterFrontQueues() && out.front.depth == kInvalidHandle);
             auto rgb = Examples_ReadbackColor(r, out.diffuse, cfg.renderExtent, 8);
             auto ids = Examples_ReadbackRGBA8(r, out.instanceID, cfg.renderExtent);
             auto picked = Examples_ReadbackRGBA8(r, out.pickInstanceID, cfg.renderExtent);
@@ -336,6 +337,183 @@ namespace
         check(RasterTransparency::AVBOIT, false, ctx.device->GetCapabilities().raytracingInline);
         check(RasterTransparency::AVBOIT, true, false);
         Println("Discard, unlit, additive, transmission and picking checks passed");
+    }
+
+    ResourceHandle ReadOITBuffer(Renderer* r, ResourceHandle src, size_t bytes)
+    {
+        auto dst =
+            r->CreateResource("OIT reference",
+                              RHIBufferDesc{.resource = {.heap = RHIDeviceHeapType::Readback,
+                                                         .hostAccess = RHIResourceHostAccess::ReadWrite,
+                                                         .coherent = true},
+                                            .usage = RHIBufferUsageBits::TransferDestination,
+                                            .size = bytes});
+        r->CreatePass(
+            "Capture OIT reference", RHIDeviceQueueType::Graphics, 0u,
+            [=](PassHandle p, Renderer* g)
+            {
+                g->MakePassUncullable(p);
+                g->BindBufferCopySrc(p, src);
+                g->BindBufferCopyDst(p, dst);
+            },
+            [=](PassHandle, Renderer* g, RHICommandList* cmd)
+            {
+                cmd->CopyBuffer(g->DerefResource(src).Get<RHIBuffer*>(), g->DerefResource(dst).Get<RHIBuffer*>(),
+                                {{{.size = bytes}}});
+            });
+        return dst;
+    }
+
+    void CheckFrontLayer(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle plane, uint32_t hole)
+    {
+        auto shell = Upload(gpu, Examples_MakeBoxMesh(1.25f));
+        gpu.Join();
+        constexpr RHIExtent2D size{325, 65}; // Partial tiles at both edges.
+        constexpr uint32_t pixels = size.x * size.y, tileWidth = (size.x + 7) / 8;
+        constexpr uint32_t tileCount = tileWidth * ((size.y + 7) / 8);
+        enum { Wall, Blocker, Blocked, Far, Near, Pane, Glass, Shell, Rear, Hole, Zero, Unlit, Count };
+        Array<uint32_t, Count> index;
+        std::iota(index.begin(), index.end(), 0u);
+        auto update = [&](int frame)
+        {
+            auto scene = gpu.BeginScene(Count, Count, 1);
+            scene.lights[0] = {.flags = kGSLightTypeEnvironment, .color = kY, .power = 1};
+            auto pane = [&](int id, float x, float z)
+            {
+                scene.instances[index[id]] = {.transform = {x * (1 - z / 2), 0, z},
+                    .rotation = angleAxis(half_pi<float>(), kX), .materialIndex = uint32_t(id), .resourceIndex = plane.index};
+                scene.materials[id] = {.baseColorFactor = {.25f, .5f, .75f, .5f}, .emissiveFactor = .03f * float(id) * kX,
+                    .metallicFactor = .25f, .roughnessFactor = .375f, .ior = 1.375f,
+                    .cullMode = GSCullMode::None, .alphaMode = GSAlphaMode::Blended};
+            };
+            pane(Wall, 0, -1);
+            scene.instances[index[Wall]].scale = {15, 1, 3};
+            pane(Blocker, -4, .25f);
+            scene.materials[Wall].baseColorFactor.w = scene.materials[Blocker].baseColorFactor.w = 1;
+            pane(Blocked, -4, 0);
+            pane(Far, -2, 0);
+            pane(Near, -2, .0001f);
+            scene.instances[index[Near]].rotation = angleAxis(-half_pi<float>(), kX);
+            pane(Pane, 0, 0);
+            pane(Glass, 0, frame == 1 ? -.45f : 0);
+            scene.instances[index[Glass]].rotation = angleAxis(.4f, kY) * angleAxis(half_pi<float>(), kX);
+            scene.materials[Glass].transmissionFactor = .625f;
+            pane(Shell, 2, 0);
+            scene.instances[index[Shell]] = {.transform = {2, 0, 0}, .scale = {1, 1, .15f},
+                                              .materialIndex = Shell, .resourceIndex = shell.index};
+            pane(Rear, 4, 0);
+            pane(Hole, 4, .1f);
+            scene.materials[Hole].baseColorTexture = hole;
+            scene.materials[Hole].transmissionFactor = .5f;
+            scene.materials[Hole].alphaMode = GSAlphaMode::Discard;
+            pane(Zero, 4, .2f);
+            scene.materials[Zero].baseColorFactor.w = 0;
+            pane(Unlit, 4, .3f);
+            scene.materials[Unlit].unlit = 1;
+            gpu.EndScene(scene, 0u);
+        };
+
+        for (int order = 0; order < 3; ++order)
+        {
+            if (order == 1) std::reverse(index.begin(), index.end());
+            if (order == 2) std::shuffle(index.begin(), index.end(), std::mt19937(42));
+            for (auto mode : {RasterTransparency::ForwardReference, RasterTransparency::AVBOIT})
+            {
+                Vector<uint32_t> reference(GLOBAL_ALLOC);
+                for (auto front : {RasterFrontLayer::Off, RasterFrontLayer::Match})
+                {
+                    update(0);
+                    auto* r = ctx.renderer.get();
+                    bool pick = true;
+                    RendererConfig cfg{.viewFlags = {}, .temporalReconstruction = true, .transparency = mode,
+                                       .frontLayer = front, .rasterPickActive = &pick, .renderExtent = size};
+                    RendererUBO ubo{};
+                    RendererOutputs out;
+                    r->BeginSetup();
+                    auto resources = CreateGPUSceneRendererResources(r, &gpu);
+                    BuildGPUSceneUpdatePass(r, resources);
+                    BuildRasterRenderGraph(r, &ubo, resources, cfg, out, {});
+                    auto id = Examples_ReadbackRGBA8(r, out.instanceID, size);
+                    auto depth = Examples_ReadbackColor(r, out.depth, size, 4, RHITextureAspectFlagBits::Depth);
+                    auto pickID = Examples_ReadbackRGBA8(r, out.pickInstanceID, size);
+                    auto pickDepth = Examples_ReadbackColor(r, out.pickDepth, size, 4, RHITextureAspectFlagBits::Depth);
+                    auto diffuse = Examples_ReadbackColor(r, out.diffuse, size, 8);
+                    auto specular = Examples_ReadbackColor(r, out.specular, size, 8);
+                    ResourceHandle owners{}, depths{}, debug{}, tiles{}, base{}, normal{}, ior{};
+                    if (front == RasterFrontLayer::Off)
+                    {
+                        CHECK(out.front.depth == kInvalidHandle && out.front.tiles == kInvalidHandle);
+                    }
+                    else
+                    {
+                        owners = Examples_ReadbackRGBA8(r, out.front.instance, size);
+                        depths = Examples_ReadbackColor(r, out.front.depth, size, 4, RHITextureAspectFlagBits::Depth);
+                        debug = Examples_ReadbackRGBA8(r, out.debugOutput, size);
+                        tiles = ReadOITBuffer(r, out.front.tiles, tileCount * sizeof(uint32_t));
+                        base = Examples_ReadbackColor(r, out.front.baseRoughness, size, 8);
+                        normal = Examples_ReadbackColor(r, out.front.normalMetallicTransmission, size, 8);
+                        ior = Examples_ReadbackColor(r, out.front.iorCoverage, size, 4);
+                    }
+                    r->EndSetup();
+                    FExampleOrbitCamera camera{.radius = 2, .rot = quat(0, 0, 0, 1), .fovY = 2 * std::atan(.5f)};
+                    size_t offset = 0;
+                    for (int frame = 0; frame < 3; ++frame)
+                    {
+                        if (frame) update(frame);
+                        if (frame == 2)
+                        {
+                            camera.center.x = .125f;
+                            ++ubo.ptDenoiseHistoryEpoch;
+                        }
+                        gpu.UpdateUBO(ubo);
+                        Examples_UpdateCameraUBO(ubo, r, camera, cfg);
+                        Examples_NewFrame(r);
+                        r->WaitForFrame();
+                        auto data = [&](ResourceHandle h) { return r->DerefResource(h).Get<RHIBuffer*>()->Map<uint32_t>(); };
+                        for (auto h : {id, depth, pickID, pickDepth, diffuse, specular})
+                        {
+                            size_t n = pixels * (h == diffuse || h == specular ? 2 : 1);
+                            if (front == RasterFrontLayer::Off)
+                                reference.insert(reference.end(), data(h), data(h) + n);
+                            else
+                                CHECK_MSG(!std::memcmp(reference.data() + offset, data(h), n * 4),
+                                          "Front replay changed output at word {}, frame {}, order {}", offset, frame, order);
+                            offset += n;
+                        }
+                        if (front == RasterFrontLayer::Off) continue;
+                        auto owner = data(owners), match = data(debug), z = data(depths), opaque = data(depth);
+                        Array<uint32_t, tileCount> occupied{};
+                        for (uint32_t p = 0; p < pixels; ++p)
+                        {
+                            CHECK_MSG(match[p] == (owner[p] ? 0xff00ff00u : 0xff000000u),
+                                      "Front replay pixel {} owner {} color {}", p, owner[p], match[p]);
+                            CHECK(owner[p] ? z[p] > opaque[p] : z[p] == opaque[p]);
+                            occupied[(p / size.x / 8) * tileWidth + p % size.x / 8] |= uint32_t(owner[p] != 0);
+                        }
+                        CHECK(std::equal(occupied.begin(), occupied.end(), data(tiles)));
+                        auto center = 32 * size.x + 162;
+                        CHECK(!owner[center - 130] && data(pickID)[center - 130] == index[Blocker]);
+                        CHECK(owner[center - 65] == index[Near] + 1);
+                        CHECK(owner[center - 10] == index[frame == 1 ? Pane : Glass] + 1);
+                        CHECK(owner[center + 10] == index[Pane] + 1);
+                        CHECK(owner[center + 65] == index[Shell] + 1 && z[center + 65] == data(pickDepth)[center + 65]);
+                        CHECK(owner[center + 130] == index[Rear] + 1 && data(pickID)[center + 130] == index[Unlit]);
+                        auto value = [&](ResourceHandle h, uint32_t i)
+                        {
+                            return glm::unpackHalf1x16(r->DerefResource(h).Get<RHIBuffer*>()->Map<uint16_t>()[i]);
+                        };
+                        auto p = center - 10;
+                        CHECK(value(base, 4*p) == .25f && value(base, 4*p+3) == .375f);
+                        CHECK(value(normal, 4*p+2) == .25f && value(normal, 4*p+3) == (frame == 1 ? 0 : .625f));
+                        CHECK(value(ior, 2*p) == 1.375f && value(ior, 2*p+1) == .5f);
+                        CHECK(std::abs(value(normal, 4*(center-65))) < .001f &&
+                              std::abs(value(normal, 4*(center-65)+1)) < .001f);
+                    }
+                    Examples_ResetRenderer(ctx);
+                }
+            }
+        }
+        Println("Front capture, tile occupancy, exact replay, motion and picking checks passed");
     }
 
     void CheckMaterialRouting(ExampleVulkanContext& ctx)
@@ -435,7 +613,8 @@ namespace
             auto* r = ctx.renderer.get();
             bool picking = true;
             RendererConfig cfg{.viewFlags = {}, .temporalReconstruction = true, .transparency = mode,
-                               .oitGridShading = reduced, .rasterDebugQueues = filter, .rasterPickActive = &picking,
+                               .oitGridShading = reduced, .frontLayer = RasterFrontLayer::Capture,
+                               .rasterDebugQueues = filter, .rasterPickActive = &picking,
                                .renderExtent = {7 * 64, 64}};
             if (filter) cfg.viewFlags = ViewFlagsBits::Meshlet;
             RendererUBO ubo{};
@@ -445,6 +624,8 @@ namespace
             BuildGPUSceneUpdatePass(r, resources);
             BuildRasterRenderGraph(r, &ubo, resources, cfg, out, {});
             auto result = Examples_ReadbackColor(r, out.diffuse, cfg.renderExtent, 8);
+            CHECK((out.front.depth == kInvalidHandle) == bool(reduced || filter));
+            CHECK(out.front.matches == kInvalidHandle);
             auto original = Examples_ReadbackRGBA8(r, out.instanceID, cfg.renderExtent);
             auto selection = filter ? original : Examples_ReadbackRGBA8(r, out.pickInstanceID, cfg.renderExtent);
             r->EndSetup();
@@ -498,6 +679,7 @@ namespace
             check(RasterTransparency::ForwardReference, false, filter);
         Println("Raster queue filtering, picking and coverage checks passed");
         CheckAlphaModes(ctx, gpu, plane, opaque, mask);
+        CheckFrontLayer(ctx, gpu, plane, hole);
         CheckBlendedProbes(ctx, gpu, plane);
     }
 
@@ -760,28 +942,7 @@ namespace
             outD = Examples_ReadbackColor(r, out.diffuse, out.extent, 8);
             outS = Examples_ReadbackColor(r, out.specular, out.extent, 8);
             attenuation = Examples_ReadbackColor(r, capture.attenuation, out.extent, 8);
-            auto bytes = capture.Bytes();
-            auto src = capture.fragments;
-            auto dst = list =
-                r->CreateResource("OIT reference",
-                                  RHIBufferDesc{.resource = {.heap = RHIDeviceHeapType::Readback,
-                                                             .hostAccess = RHIResourceHostAccess::ReadWrite,
-                                                             .coherent = true},
-                                                .usage = RHIBufferUsageBits::TransferDestination,
-                                                .size = bytes});
-            r->CreatePass(
-                "Capture OIT reference", RHIDeviceQueueType::Graphics, 0u,
-                [=](PassHandle p, Renderer* g)
-                {
-                    g->MakePassUncullable(p);
-                    g->BindBufferCopySrc(p, src);
-                    g->BindBufferCopyDst(p, dst);
-                },
-                [=](PassHandle, Renderer* g, RHICommandList* cmd)
-                {
-                    cmd->CopyBuffer(g->DerefResource(src).Get<RHIBuffer*>(), g->DerefResource(dst).Get<RHIBuffer*>(),
-                                    {{{.size = bytes}}});
-                });
+            list = ReadOITBuffer(r, capture.fragments, capture.Bytes());
         }
 
         void Check(Renderer* r, RendererConfig const& cfg, Settings const& settings) const
@@ -1004,6 +1165,12 @@ int main(int argc, char** argv)
     args("oit-slices", 128u) >> cfg.oitSlices;
     args("oit-range", 128.f) >> cfg.oitRange;
     args("oit-view", 0u) >> cfg.oitView;
+    if (args["front-match"] || args["front-capture"])
+    {
+        CHECK_MSG(!test && IsRaster(s.mode) && !args["oit-grid-shading"],
+                  "Front diagnostics require full-resolution raster without the fragment-list reference");
+        cfg.frontLayer = args["front-match"] ? RasterFrontLayer::Match : RasterFrontLayer::Capture;
+    }
     cfg.oitAdaptive = !args["fixed"];
     cfg.oitGridShading = args["oit-grid-shading"];
     if (test)
@@ -1060,9 +1227,11 @@ int main(int argc, char** argv)
         if (reset || input.wantResizeOrRebuild || turn > 0 || s.order == Order::Shuffle)
         {
             auto queues = gpu.GetRasterQueueMask();
+            auto eligible = gpu.GetRasterFrontQueues();
             bool additive = gpu.HasRasterAdditive();
             sculpture.Submit(gpu, s, cfg.viewFlags & ViewFlagsBits::EnableRasterRTShadows);
-            input.wantResizeOrRebuild |= queues != gpu.GetRasterQueueMask() || additive != gpu.HasRasterAdditive();
+            input.wantResizeOrRebuild |= queues != gpu.GetRasterQueueMask() || additive != gpu.HasRasterAdditive() ||
+                                         (cfg.frontLayer != RasterFrontLayer::Off && eligible != gpu.GetRasterFrontQueues());
         }
         if (window)
             hud.DrawOrder(input, gpu, int(ctx.renderer->GetSwapchainExtent().x));

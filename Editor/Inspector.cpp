@@ -660,7 +660,7 @@ namespace Editor
                 ImGui::EndDisabled();
             }
             bool raster = v.pipeline == Pipeline::Raster, progressive = v.pipeline == Pipeline::Progressive;
-            if (raster && sections.Show("Transparency", "alpha opacity blended additive transmission stochastic forward reference AVBOIT"))
+            if (raster && sections.Show("Transparency", "alpha opacity blended additive transmission stochastic forward reference AVBOIT front layer replay match"))
             {
                 UI::Property("Blend method");
                 int method = int(cfg.transparency) - 1;
@@ -689,6 +689,18 @@ namespace Editor
                         v.rebuild = true;
                     }
                 }
+                UI::Property("Front layer");
+                int front = int(cfg.frontLayer);
+                const char* modes[]{"Off", "Capture", "Replay match"};
+                ImGui::BeginDisabled(cfg.transparency == RasterTransparency::AVBOIT && cfg.oitGridShading);
+                if (ImGui::Combo("##frontLayer", &front, modes, 3))
+                {
+                    cfg.frontLayer = RasterFrontLayer(front);
+                    v.rebuild = true;
+                }
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                    ImGui::SetTooltip("Full resolution only. Green = one match, red = missing, magenta = multiple.");
+                ImGui::EndDisabled();
             }
             if (!w.scene->volumes.empty() &&
                 sections.Show("Volumes",

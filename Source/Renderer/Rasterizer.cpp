@@ -78,6 +78,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
         ? RasterQueueBit(RasterQueue::Opaque) : cfg.rasterDebugQueues;
     bool const disableRT =
         (cfg.viewFlags & kDisableRTBuildFlags) || (cfg.probeDebug && gpu.probeVolumeBuffer != kInvalidHandle);
+    out.front = {};
     uint32_t queues = gpu.scene->GetRasterQueueMask();
     if (cfg.oitCapture && !(queues & RasterQueueBit(RasterQueue::Transmission)))
         queues |= RasterQueueBit(RasterQueue::Transparency);
@@ -734,6 +735,6 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
             out.diffuse = effectCtx.diffuse;
             out.specular = effectCtx.specular;
         }
-        out.debugOutput = DebugOutput;
+        out.debugOutput = out.front.debug != kInvalidHandle ? out.front.debug : DebugOutput;
     }
 }

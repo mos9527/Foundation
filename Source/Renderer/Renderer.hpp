@@ -44,6 +44,7 @@ inline constexpr auto kRasterShadowModifiers = ViewFlagsBits::ForceRasterHardSha
 inline constexpr const char* kPTLightingSamplingNames[]{"Full resolution", "Checkerboard", "Checkerboard, half height",
                                                         "Quarter resolution"};
 
+enum class RasterFrontLayer : uint32_t { Off, Capture, Match };
 enum class RasterTransparency : uint32_t { ForwardReference = 1, AVBOIT = 2 };
 inline constexpr char const* kRasterTransparencyNames[]{"Forward reference", "AVBOIT"};
 
@@ -64,6 +65,7 @@ struct RendererConfig
     bool oitAdaptive{true};
     bool oitGridShading{}; // Shade AVBOIT at visibility resolution and upsample the layers.
     uint32_t oitView{};
+    RasterFrontLayer frontLayer{};
     struct RasterTransparencyCapture* oitCapture{}; // Optional test readback, populated at graph setup.
     struct RasterMaterialCapture* materialCapture{}; // Optional bin lists and per-pixel resolve counters.
     uint32_t rasterDebugQueues{}; // Nonzero: inspect these source queues together in the G-buffer.
@@ -348,8 +350,17 @@ PassHandle BuildGPUSceneRenderToTexturePass(Renderer* renderer, StringView name,
         { resources.scene->CompleteDynamicTextureGPU(target, GPUScene::DynamicTextureGPUAccess::RTV); });
 }
 
+struct RasterFrontGuides
+{
+    // Zero is empty. Other values are the frame-local instance index plus one.
+    ResourceHandle instance{kInvalidHandle}, primitive{kInvalidHandle}, depth{kInvalidHandle};
+    ResourceHandle baseRoughness{kInvalidHandle}, normalMetallicTransmission{kInvalidHandle}, iorCoverage{kInvalidHandle};
+    ResourceHandle tiles{kInvalidHandle}, matches{kInvalidHandle}, debug{kInvalidHandle};
+};
+
 struct RendererOutputs
 {
+    RasterFrontGuides front;
     RHIExtent2D extent{0u, 0u};
     RHIResourceFormat aovFormat{RHIResourceFormat::R16G16B16A16SignedFloat};
     // Unified pre-postprocess outputs.

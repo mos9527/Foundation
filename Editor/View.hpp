@@ -251,6 +251,7 @@ namespace Editor
         RHIExtent2D displayExtent{};
         uint32_t builtRasterQueues{};
         bool builtRasterAdditive{};
+        uint32_t builtRasterFrontQueues{};
         uint32_t debugQueues{kAllRasterQueues};
         uint32_t visibilityQueues{RasterQueueBit(RasterQueue::Opaque)};
         uint32_t& DebugQueues() { return display == Display::VisibilityBuffer ? visibilityQueues : debugQueues; }

@@ -451,7 +451,8 @@ void Example_BuildExampleRenderer(ExampleRenderer renderer, Renderer* r, Rendere
     }
 }
 
-ResourceHandle Examples_ReadbackColor(Renderer* r, ResourceHandle image, RHIExtent2D size, size_t bytesPerPixel)
+ResourceHandle Examples_ReadbackColor(Renderer* r, ResourceHandle image, RHIExtent2D size, size_t bytesPerPixel,
+                                      RHITextureAspectFlag aspect)
 {
     auto buffer = r->CreateResource("Capture",
                                     RHIBufferDesc{.resource = {.heap = RHIDeviceHeapType::Readback,
@@ -464,14 +465,14 @@ ResourceHandle Examples_ReadbackColor(Renderer* r, ResourceHandle image, RHIExte
         [=](PassHandle p, Renderer* g)
         {
             g->MakePassUncullable(p);
-            g->BindTextureCopySrc(p, image, RHITextureSubresourceRange::Create());
+            g->BindTextureCopySrc(p, image, RHITextureSubresourceRange::Create(aspect));
             g->BindBufferCopyDst(p, buffer);
         },
         [=](PassHandle, Renderer* g, RHICommandList* cmd)
         {
             cmd->CopyImageToBuffer(g->DerefResource(image).Get<RHITexture*>(), RHITextureLayout::TransferSrc,
                                    g->DerefResource(buffer).Get<RHIBuffer*>(),
-                                   {{{.srcLayer = {.aspect = RHITextureAspectFlagBits::Color, .layerCount = 1},
+                                   {{{.srcLayer = {.aspect = aspect, .layerCount = 1},
                                       .extent = {size.x, size.y, 1}}}});
         });
     return buffer;

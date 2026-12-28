@@ -115,6 +115,7 @@ namespace Editor
         if (IsNEEATDisplay(display) && !Supports(display)) display = Display::Rendered;
         builtRasterQueues = scene.gpu->GetRasterQueueMask();
         builtRasterAdditive = scene.gpu->HasRasterAdditive();
+        builtRasterFrontQueues = scene.gpu->GetRasterFrontQueues();
         builtFSR = UsesFSR(scene);
         displayExtent = builtFSR && presentation.x ? presentation : size;
         if (metered.camera != sceneCamera)
