@@ -1,15 +1,16 @@
 # Rasterizer visibility, custom surfaces and direct lighting
 
-**Status.** Raster now uses a visibility buffer (VBuffer) and a compute material resolve for opaque and masked geometry. This prototype replaces the fragment G-buffer path. Custom surfaces, direct reconstruction and front lighting remain proposals. The diagram shows the intended graph.
+**Status.** V1 and V2 landed together in `307c6ef4`. V3 implements Discard, Additive and Unlit. Raster writes a visibility buffer (VBuffer) for opaque and masked geometry, then resolves Standard and Unlit into the existing G-buffer in one compute dispatch. **Next up is V4**, splitting that dispatch by surface program. The diagram includes the planned V4–V7 passes.
 
-- **Visibility and materials.** The standard PBR surface writes the existing G-buffer. A future Slang surface could evaluate a procedural marble, layered paint or detail normal and use the same lighting.
-- **Lighting.** Prove direct-only reconstruction on existing opaque receivers first. Reuse it with independent inputs and history for the nearest eligible transparent interface.
+- **Visibility and materials.** Decide coverage before depth commit. Bin surviving pixels by surface program, including views with only one program. Authors supply a precompiled compute entry point and generated property metadata.
+- **Lighting.** Prove direct-only reconstruction on opaque receivers first. Reuse the algorithm with independent samples, inputs and history for the nearest eligible transparent interface at each pixel.
 
-**Customization stops at the surface.** The engine owns geometry, coverage, depth, BRDFs, light selection, shadows, reconstruction and composition. Custom vertex, coverage, lighting and forward pipelines are out of scope. Transmission and blended alpha keep the built-in forward shaders. Leave the path tracers and baking unchanged.
+**Customization stops at the surface.** The engine owns geometry, coverage, depth, BRDFs, light selection, shadows, reconstruction and composition. Custom programs initially apply to opaque and masked surfaces. Transmission, blended alpha and additive effects keep the built-in GPU-driven forward shaders. Leave the path tracers and baking unchanged.
 
 ```mermaid
 flowchart TD
-    V[Opaque and Masked visibility] --> S[Surface resolve]
+    V[Solid and masked visibility] --> M[Classify 8x8 tiles by surface program]
+    M --> S[Indirect material resolve]
     S --> O[Opaque receiver]
     O --> D[Reconstruct direct lighting]
     O --> B[Base lighting and screen traces]
@@ -21,11 +22,13 @@ flowchart TD
     V --> Z[Depth and Hi-Z]
     Z --> Q[Prepare Transmission and Transparency]
     Q --> F[Capture nearest eligible interface]
-    F --> R[FrontLayer receiver]
-    R --> L[Reconstruct front direct lighting]
-    C --> T[Transmission]
-    L --> T
-    L --> A[Blended alpha]
+    F --> R[Resolve front receiver]
+    R --> L[Trace and reconstruct front direct lighting]
+    Q --> T[Replay transmission]
+    Q --> A[Replay blended alpha and additive]
+    C -->|Refracted background| T
+    L -->|Matching fragment| T
+    L -->|Matching fragment| A
     T --> A
 ```
 
@@ -44,25 +47,36 @@ Hold Light BVH, NEE-AT, candidate selection, light shapes and ray budgets fixed 
 
 Separate **draw order**, **coverage**, **surface evaluation** and **lighting source**. Use two kinds of buckets. A graphics PSO groups draws with compatible geometry, coverage and pipeline state. A compute PSO groups visible pixels that run the same surface program. Changing a material parameter or texture should create neither a new graphics PSO nor a new compute PSO.
 
-| Logical draw queue | Visibility work | Surface and lighting |
+### V3. Material routing
+
+[`GSAlphaMode`](../Resource/MaterialData.h) supports `Stochastic = 0` (default), `Blended = 1`, `Additive = 2` and `Discard = 3`. The [Inspector](../../Editor/Inspector.cpp) exposes the cutoff for Discard and an independent Raster unlit switch. Old documents default to `alphaCutoff = 0.5` and `unlit = 0`. The [glTF importer](../../Asset/Importer/Gltf.cpp) maps MASK, BLEND and KHR_materials_unlit to these settings. Raster-only fields stay outside the bake hash.
+
+| Draw list | Coverage or composition | Surface and lighting |
 | --- | --- | --- |
-| Opaque | Depth and ID only for guaranteed full coverage | Built-in or custom surface, opaque receiver |
-| Masked | Engine alpha sampling and stochastic coverage before depth commit | Same resolve and receiver as Opaque |
-| Transmission | Optional front capture, ordered interface draw | Built-in forward, eligible for front direct |
-| Transparency | Optional front capture, sorted or AVBOIT draws | Built-in forward, eligible for front direct when lit |
+| Solid | Guaranteed full coverage, depth and ID only | Built-in or custom opaque resolve |
+| Masked | Discard below cutoff or stochastic coverage before committing depth and ID | Same compute programs as Solid |
+| Transmission | Preserve ordered refraction and the opaque background tap. Respect cutout holes. | Built-in forward, eligible for front direct when lit |
+| Transparency | Blended or Additive, sorted forward or AVBOIT | Built-in forward, eligible for front direct when lit |
 
-Opaque and Masked are two GPU draw lists under the existing `RasterQueue::Opaque` domain. [SceneTables](GPUScene/SceneTables.cpp) already identifies alpha and transmission. [Meshlet culling](Shaders/ECSCullMeshlets.slang) routes possible alpha to Masked conservatively, preserving [debug queue routing](Shaders/ICommon.slang). Texture opacity metadata can change this classification without a new serialized alpha mode. [Ray coverage](Shaders/ISceneRay.slang) stays stochastic for masked surfaces.
+Solid and Masked share `RasterQueue::Opaque`. [SceneTables](GPUScene/SceneTables.cpp) routes Additive to Transparency even at unit alpha. Transmission takes priority whenever `CanTransmit()` is true. [Meshlet culling](Shaders/ECSCullMeshlets.slang) conservatively routes possible holes to Masked and preserves [debug queue routing](Shaders/ICommon.slang). A texture known to be opaque can skip coverage work when the factor also guarantees a pass.
 
-[Rasterizer](Rasterizer.cpp) draws solid first, then masked against the same depth and visibility targets. With occlusion culling enabled it builds early Hi-Z after both lists, repeats for late survivors and builds final Hi-Z. A single material resolve follows the last visibility pass. The proposed front capture will replay eligible draws from the two layered queues in compositing order.
+[Rasterizer](Rasterizer.cpp) draws Solid then Masked against shared targets in each Hi-Z stage. Evaluate `alpha = factor.a * texture.a` before visibility commits. For Discard, keep `alpha >= alphaCutoff` at full coverage. A rejection must expose the surface behind the hole, which would be lost if the resolve tried to discard. Apply the same cutoff in [raster shadow queries](Shaders/ISceneRay.slang), picking, front capture and forward replay. Keep stochastic coverage and its reactive mask for Stochastic. The final visibility winner owns opaque depth, ID, motion and screen-space hits.
 
-- **Opaque and Masked** — the winning surface owns the opaque depth, ID, Hi-Z, motion and screen-space hits. Reject history when a coverage change replaces the receiver.
-- **Transmission** — retain the dedicated forward pass and opaque background tap. Transmission wins over blended alpha for a mixed material. Reconstruct only the interface's direct response; never filter the refracted background into its direct history.
-- **Transparency** — keep back-to-front `ForwardReference` and `AVBOIT` as alternative compositors for blended alpha. Both can consume front lighting. Preserve the existing transmission-then-blended order; selecting the closest receiver does not solve interleaved refraction or correct sorting within a mesh.
-- **Built-in unlit effects** — a separate follow-up. Skip BRDF, probe reads, light selection, shadow queries and front capture. Keep depth testing and optional fog. Do not infer unlit from emission, alpha or additive blending. Shadow casting is a separate policy.
+**Unlit** uses base color plus emission, bypassing BRDFs, probe lighting, light selection and incoming shadows. Depth testing and fog still apply. Unlit transmission keeps the refracted background tap. Additive light casts no raster shadow. Other unlit surfaces still cast shadows according to coverage and transmission. Keep Unlit out of front capture in V6.
 
-For sorted blending, use one ordered stream for mixed lit and unlit draws. With premultiplied `One, OneMinusSrcAlpha`, ordinary alpha outputs `(alpha * C, alpha)` and pure additive outputs `(intensity * emission, 0)`. Apply fog transmittance to additive emission without adding fog scattering again. Nearer alpha layers still attenuate it. Sorting each PSO bucket independently can break that order. Share a compatible shader or issue ordered runs; specialize an all-unlit pass without lighting bindings or a light BVH refit solely for that queue.
+[Material resolve](Shaders/ECSMaterialResolve.slang) stores opaque unlit radiance in RT2 so the RT direct path can still alias RT2 as base diffuse. [Packing](Shaders/IRasterMaterial.slang) reserves code 1 of the 10-bit metallic channel for Unlit. Lit values that would round to that code become zero. This keeps both metallic endpoints, octahedral normals and the two reactive bits intact without another render target.
 
-For AVBOIT, pure additive contributes no optical depth or normalization weight. Accumulate its radiance weighted by visibility **in front of** the event and add it outside the alpha normalization. [OIT resolve](Shaders/ECSOITResolve.slang) currently skips zero-weight pixels. Test pure additive and mixed stacks before exposing this mode.
+`ForwardReference` uses one back-to-front stream across lit, unlit, blended and additive draws. With premultiplied `One, OneMinusSrcAlpha`, ordinary alpha outputs `(alpha * C, alpha)` and Additive outputs `(alpha * C, 0)`. Nearer blended layers still attenuate additive light. Fog attenuates additive light without adding scattering again. The shared shader still binds lighting resources for all-unlit queues.
+
+For [AVBOIT](FROXEL_PLAN.md#d-raster-avboit), Additive skips the optical-depth splat and contributes zero normalization weight. When `HasRasterAdditive()` is true, [Transparency](Rasterizer/Transparency.cpp) allocates an extra RGBA16F target at shading resolution for `V * alpha * (diffuse + specular)`. At 3840×2160 this target holds 63.3 MiB at full resolution or 0.99 MiB at 8 px grid shading, before allocation alignment and aliasing. [OIT resolve](Shaders/ECSOITResolve.slang) adds it to diffuse after blended-color normalization, including pixels with zero blended weight. Rebuild the graph when the queue mask or additive presence changes.
+
+**Same-slice limitation.** The [exclusive scan](Shaders/ECSOITScan.slang) gives fragments in one XY tile and Z slice the same visibility `V` from nearer slices. [Shading](Shaders/ETransparency.slang) accumulates blended fragments with `max(alpha * V, 1e-6)` and sums their optical depths. Resolve normalizes color over the whole pixel. There is no depth ordering within the cell. Adaptive depth can reduce collisions. Neither adaptive mapping nor front lighting recovers the order of colliding fragments. Include collisions between blended and additive fragments in the tests.
+
+**Blended baseline.** Run [OIT](../../Examples/Renderer/OIT.cpp) with `--test-oit --transparency=avboit --scene=panes --layers=3 --alpha=0.5 --width=321 --height=181 --oit-tile=8 --fixed`. With the V2 renderer, `--oit-slices=1` gave a linear RGB RMSE of 0.00905 against per-pixel sorted source-over. Reversing submission produced an identical PNG. At 128 slices the RMSE fell to 0.00295. Maximum background transmittance error was 0.000138 in both cases. This isolates sensitivity to slice count. The remaining error also includes coarse XY visibility and finite precision.
+
+**V3 mixed layers.** Adding `--mixed-additive --unlit` puts a blended pane between two additive panes. Against the sorted reference, linear RGB RMSE was 0.000063 for Forward, 0.025526 for AVBOIT at one fixed slice and 0.009734 at 128. Maximum background transmittance error was zero for Forward and 0.000138 for AVBOIT. Reversing submission produced byte-identical PNGs for each AVBOIT setting. The blended-only baseline above reproduced at both slice counts.
+
+**Deferred · low priority — AVBOIT silhouette errors.** On the same three blended panes, the tile-center splat misses the nearer pane along cutout edges. With 128 fixed slices the linear RGB RMSE for 8, 4, 2 and 1 px tiles was 0.002950, 0.001723, 0.001317 and 0.000114 respectively. The last two sizes required a test-only override of the [grid limits](Froxel/Grid.cpp). Doubling Z to 256 at 8 px gave an identical PNG. Keep the current grid for now. Revisit local refinement at coverage boundaries later, measuring memory and splat cost as well as error.
 
 ## Visibility buffer and material resolve
 
@@ -72,41 +86,72 @@ For AVBOIT, pure additive contributes no optical depth or normalization weight. 
 
 [Visibility](Shaders/EPSVisibility.slang) writes one `R32_UINT` per pixel. Zero means background. Bits 0-28 store `1 + (task * 64 + lane) * 96 + triangle`, bit 29 marks a back face and bits 30-31 preserve the winning reactive value for the packed normal target. The [compile-time bound](Rasterizer/DrawQueue.cpp) is 81,161 tasks times 64 lanes times 96 triangles, or 498,653,184 possible triangle IDs including tail padding. Each solid or masked draw range still caps at 1,000,000 meshlets. Curves share these limits.
 
-A single compute dispatch uses 8x8 thread groups over the render extent. It reconstructs perspective-correct UVs and their derivatives from the winning clip-space triangle, samples textures with explicit gradients and applies directional lightmaps after normal mapping. Background pixels get zero G-buffer values and instance ID `~0u`. Picking and motion receive the original view-relative instance ID. The transient visibility word stays local to this frame.
+The V2 compute dispatch uses 8×8 thread groups over the render extent. It reconstructs perspective-correct UVs and their derivatives from the winning clip-space triangle, samples textures with explicit gradients and applies directional lightmaps after normal mapping. Background pixels get zero G-buffer values and instance ID `~0u`. Picking and motion receive the original view-relative instance ID. The transient visibility word stays local to this frame.
 
 ### Inspecting visibility
 
 The Editor's [Visibility Buffer](Shaders/ECSVisibilityDebug.slang) view replaces material resolve with a debug dispatch. It writes color and the same instance IDs used for picking. Triangle colors use instance, meshlet and local triangle indices, so task allocation order does not affect them. Barycentrics use the same clip-space calculation as material resolve. Facing and reactive mask read the packed bits directly. The default queue preserves opaque and masked coverage. Selecting additional debug queues routes those layers through visibility for diagnosis.
 
-### Proposed surface shader contract
+### V4. GPU material binning
 
-Use a Slang module specialized into an engine-owned compute entry point. This is the proposed author boundary, with the concrete binding layout left open.
+Use the same classify → indirect dispatch → resolve sequence for every material view, including Standard alone. Keep the raw visibility debug dispatch independent. A parallel `GSRasterMaterial` table indexed by `GSInstance.materialIndex` maps each material to a runtime `programID` and a dense `parameterIndex` within that program. Start with Standard and Unlit. Leave the shared [`GSMaterial`](../Resource/MaterialData.h) PBR data and the path tracer's `shaderBlockID` independent of raster program selection.
+
+1. After the final visibility pass, visit each 8×8 tile. Resolve each valid ID through the task and instance tables. Emit one tile entry per distinct visible `programID`. Many materials sharing a program need only one entry in that tile.
+2. Generate indirect arguments on the GPU. Bind one resolve PSO per active program. Empty bins dispatch no work. Cover mixed tiles without dropping entries on overflow. Size the dispatch grid for 4K and larger views, including devices that require multiple rows of workgroups.
+3. Evaluate each pixel exactly once in its owning program. Check edges, background and program membership before reading parameters. Initialize background G-buffer values and picking IDs even for empty tiles. Keep lightmap, mip feedback, motion and picking behavior identical to V2.
+
+At 3840×2160 the classifier visits 129,600 tiles. Reading one visibility word per pixel accounts for 31.6 MiB before task and material lookups. Measure classification, argument generation, duplicate tile visits, active lanes and whole-frame cost against V2. If a single-program optimization becomes worthwhile, an implicit tile sequence can use the same resolve entry point.
+
+Use the [Materials example](../../Examples/README.md#raster-material-gallery) to record the shared-dispatch baseline before splitting the resolve. `--scene=grid --program=standard|unlit|mixed --single --profile` keeps eight material indices and all geometry fixed. `--test-materials` checks the mixed output against both single-program renders at 513×289. Its tile counts come from the visible instance IDs. Compare them with the GPU lists once classification lands.
+
+**V3 baseline.** Windows x64 Release, RTX 5060, Vulkan, 3840×2160, 32×18 spheres, no TAA. These are GPU medians in ms over 120 frames per run after eight warm-up frames, using the command in the example above. The graph includes the final blit and excludes readback. All three runs use the shared resolve. Repeat them on the same device when measuring V4.
+
+| Program mix | Material resolve | Lighting | Graph |
+| --- | ---: | ---: | ---: |
+| Standard | 0.987 | 1.205 | 2.869 |
+| Unlit | 0.988 | 0.501 | 2.108 |
+| Checkerboard | 0.988 | 0.784 | 2.463 |
+
+### V5. Precompiled surface programs
+
+The author writes a typed parameter struct and a surface function in Slang. The offline build combines them with the engine's resolve wrapper. It emits a **complete compute entry point** that the renderer can dispatch directly. Neither the Editor nor the runtime needs a shader compiler or linker.
 
 ```slang
-struct SurfaceData
+struct PaintParams
 {
-    float3 baseColor;  // linear RGB
-    float3 normalTS;   // tangent space
-    float roughness;
-    float metallic;
-    float3 emission;   // scene-linear RGB
+    [Color("Coat tint", 1.0, 0.25, 0.1)] float3 tint;
+    [Slider("Coat mix", 0.6, 0.0, 1.0)] float amount;
+    [Map2D("Blend mask", "white", "linear")] uint mask;
 };
 
-interface ISurfaceShader
+SurfaceData PaintSurface(SurfaceInput input, GSMaterial m, PaintParams p)
 {
-    SurfaceData evaluate(SurfaceInput input);
+    SurfaceData s = StandardSurface(input, m);
+    float mask = p.mask == ~0u ? 1.0 : SampleMaterialTexture(input, p.mask, m.baseColorUV).r;
+    s.baseColor = lerp(s.baseColor, p.tint, saturate(p.amount * mask));
+    return s;
 }
 ```
 
 - **Engine inputs.** Supply world position, tangent frame, UVs, explicit UV gradients, material parameters and texture handles. Use [material sampling helpers](Shaders/IMaterialTexture.slang) for resident mips, anisotropy and feedback. Compute perspective-correct barycentrics and gradients from the winning triangle. Neighboring lanes can belong to different primitives or materials. Handle clipped and degenerate projections without NaNs.
-- **Author output.** Return the five PBR fields above. Coverage has already been decided. The shader cannot discard, change depth, write arbitrary targets or select a lighting model. The engine transforms and orients the normal, packs the reactive mask, applies lightmap policy and publishes the [existing G-buffer layout](Shaders/ECSMaterialResolve.slang). Keep standard lighting, APV, SSR/SSGI, motion, picking and postprocessing unchanged.
-- **Binding.** Distinguish a surface program ID from an instance's parameter and texture bindings. Start with an example-owned registry and a built-in standard implementation. Keep the path tracer's `shaderBlockID` independent. Report missing or incompatible programs and use a visible diagnostic fallback with the same coverage. Existing documents default to the standard surface. Raster-only overrides do not change baked emission or path-traced appearance.
+- **Author output.** Return linear base color, tangent-space normal, roughness, metallic and scene-linear emission. The wrapper owns the winning pixel, normal orientation, reactive bits, lightmap policy and [G-buffer packing](Shaders/ECSMaterialResolve.slang). Custom code must preserve coverage, depth and the engine lighting model.
+- **Parameters.** Bind `StructuredBuffer<PaintParams> surfaceParams` once for Paint. The wrapper reads `surfaceParams[parameterIndex]` alongside the standard material. Resolve texture asset references to bindless slots on upload. Changing a tint or texture updates records without recompiling the program or creating a PSO.
 
-### GPU classification
+#### Offline reflection and runtime assets
 
-Resolve a standard-only view directly without binning. For mixed views try 8×8 tiles. For each tile, enumerate distinct visible program IDs, append the tile once per program and generate indirect dispatch arguments. Bind one compute PSO per registered active program without reading counts back to the CPU. Each dispatch checks bounds, validity and program ID before evaluating a pixel. Many material instances can share the same dispatch.
+Declare `Color`, `Slider` and `Map2D` as shared Slang field attributes. [Compile offline](../slangc_compile.cmake) with scalar layout and `-reflection-json`. Extract the parameter fields and `userAttribs` from that build, then check member offsets and array stride against the emitted SPIR-V. The Slang declaration is the single source for all artifacts.
 
-Require exactly one write per valid pixel and initialized background values. Size lists for mixed tiles or provide an overflow path that preserves every program. Measure active lanes and duplicate tile visits before considering pixel compaction. Require explicit diagnostics for unsupported combinations. Compare like-for-like custom output with a direct evaluation of the same surface function.
+| Artifact | Consumer | Contract |
+| --- | --- | --- |
+| `Paint.spv` | Renderer | Complete resolve entry point. Preserve resource names for [RenderCore binding relocation](../RenderCore/Renderer.cpp). |
+| `Paint.surface.json` | Loader and Editor | Generated manifest containing ABI version, program key, bytecode digest, entry point, group size, stride, property IDs, types, offsets, defaults, UI hints and texture semantics. Load once per program. |
+| `Paint.generated.hpp` | Native C++ (optional) | Typed upload record, defaults and layout assertions generated from the same reflection data. |
+
+Use [RenderCore reflection](../RenderCore/Shader.hpp) to check entry point, workgroup size and named resource types against the wrapper before building a pipeline. Reject incompatible ABI versions, stale manifest/bytecode pairs and invalid layouts. Keep the original visibility and show a diagnostic material on failure. The first version accepts trusted, precompiled programs conforming to this interface.
+
+Build [Inspector](../../Editor/Inspector.cpp) controls from the manifest. Persist the program asset reference and overrides keyed by stable property IDs in [documents](../../Editor/DocumentTransfer.hpp). Store texture asset references. Runtime IDs, byte offsets and descriptor slots are transient. Use defaults for missing overrides and Standard for existing documents. Keep raster overrides independent of PT and bake hashes.
+
+**Offline check.** A Paint experiment with Slang 2026.8 exported all three field attributes. The SPIR-V and generated C++ agreed on offsets 0, 12 and 16 and a 20-byte stride. This checked the fullscreen wrapper and native layout. Binned dispatch, dynamic material editing and document round trips remain V5 tests.
 
 ## Direct radiance contract
 
@@ -149,36 +194,55 @@ Start at 100% shadow resolution and one local sample per texel. For periods `P =
 
 ## Front layer
 
-**One winner per pixel across both post-opaque queues.** A pane in sunlight at 2 m must never fetch the shadowed wall's direct light at 10 m. A second pane at 3 m must not fetch the first pane's light either.
+**Front lighting caches the nearest eligible transparent surface's own direct radiance.** Capture one owner per render pixel across Transmission and Transparency. A single mesh can own some pixels and be a deeper layer at others. Every layer, including the winner, stays in the GPU-driven forward stream for composition.
 
-Start with evaluated front guides as the reference. Once opaque visibility decoding is verified, compare a private front VBuffer that stores only the winning ID, facing and depth, then resolves built-in interface parameters on occupied tiles. Reuse geometry decoding and the receiver contract. Preserve transmission and IOR even though the custom opaque surface has neither field. Measure the extra capture and replay cost against the forward work saved. A successful match initially replaces only direct lighting.
+Consider sunlit glass at 2 m, a second pane at 3 m and a wall in shadow at 10 m. At a covered pixel `p`, the first pane owns the front record. The second pane evaluates its own forward lighting. At a hole in the first pane, the second can own the record.
+
+| Data | Use at the first pane |
+| --- | --- |
+| Opaque depth and Hi-Z | Cull hidden geometry and seed the private depth test. |
+| Scene lights, light BVH, TLAS and reconstruction code | Reuse scene data and algorithms. Evaluate light selection, visibility and the glass BSDF at the glass surface. |
+| Front `Ld[p]` and `Ls[p]` | Supply only the matching fragment's direct diffuse and specular response during replay. |
+| Opaque color at `q = TransmissionTap(...)` | Sample the lit wall for the refracted background, attenuated by `through` in [forward shading](Shaders/ETransparency.slang). This term stays out of front direct history. |
+
+Opaque direct samples, shadow results, motion and lighting history belong to the wall. Even when `q == p`, the glass needs its own lighting. AVBOIT separately estimates camera transmittance for blending. A front match changes the fragment's lighting, leaving its compositing weight and the visibility of deeper layers unchanged.
+
+### V6. Capture and replay
+
+Start with evaluated front guides as the reference. Compare a private front VBuffer that stores only the winning ID, facing and depth, then resolves built-in interface parameters on occupied tiles. Reuse geometry decoding and the receiver contract. Preserve transmission and IOR even though the custom opaque surface has neither field. Measure the extra capture and replay cost against the forward work saved.
 
 1. Split queue preparation from `BuildLayer()` in [Transparency.cpp](Rasterizer/Transparency.cpp). Reuse the same [compacted lists](Rasterizer/DrawQueue.cpp), LOD, deformation, face culling, jitter, alpha texture gradients and discard rules for front capture and final drawing. Preserve AVBOIT's depth events. Do not re-cull or re-sort for lighting.
 2. Seed a private reverse-Z depth target from opaque depth. Clear the front ID to invalid. Only lit materials requesting sampled direct lighting compete. Discard zero coverage **before depth writes**. Record the winner's instance, primitive, facing-correct normal, base color, roughness, metallic, transmission and IOR or equivalent evaluated data. Mark occupied tiles after visibility. The [picking passes](Rasterizer/Transparency.cpp) illustrate depth seeding, but picking is on demand and must also see ineligible layers.
-3. Run the direct producer on occupied tiles with front inputs, separate motion/history and separate proposal feedback if guiding is enabled. Start at full resolution with the forward reference's light set and shadow flags. Advance lighting samples independently of `rasterCoverageFrame`, which can freeze without TAA/FSR. For camera-only reprojection reject moving front surfaces until their own motion is available. Never shade from opaque depth, motion, light tile bounds or history. Do not overwrite opaque Hi-Z, screen-trace depth, picking or postprocess motion.
-4. In the forward shader, point-load the front record at the same render pixel. Require eligibility, validity, matching instance and [primitive](Shaders/EMSBasic.slang), and a tight device-depth tolerance. These IDs identify a draw within a frame; use tracked identity or reject across table changes for temporal reuse. On a match, replace the corresponding `LayerLight()` terms. Keep emission, probe/sky, Fresnel transmission, `TransmissionTap`, fog and alpha compositing in the forward pass. Never light or blend the winner twice.
-5. **Unmatched lit fragments** (deeper layers, unsupported materials or failed reconstruction) use the existing per-fragment forward lighting as the initial reference. This can still be noisy and still costs rays per layer. Do not reject deeper fragments against front depth. Keep reduced-resolution `oitGridShading` on the reference path until it has a verified mapping to full-resolution winners.
+3. Replay both queues against opaque depth. Verify ownership with an ID match view before changing any lighting. Keep opaque Hi-Z, screen-trace depth, picking and postprocess motion intact.
+
+### V7. Front direct reconstruction
+
+1. Run the direct producer on occupied tiles with front inputs, light tile bounds, motion, history and separate proposal feedback if guiding is enabled. Start at full resolution with the forward reference's light set and shadow flags. Advance lighting samples independently of `rasterCoverageFrame`, which can freeze without TAA/FSR. For camera-only reprojection reject moving front surfaces until their own motion is available.
+2. In the forward shader, point-load the front record at the same render pixel. Require eligibility, validity, matching instance and [primitive](Shaders/EMSBasic.slang), and a tight device-depth tolerance. These IDs identify a draw within a frame. Use tracked identity or reject across table changes for temporal reuse. On a match, replace the corresponding `LayerLight()` terms. Keep emission, probe/sky, Fresnel transmission, `TransmissionTap`, fog and compositing in the forward pass. Never light or blend the winner twice.
+3. **Unmatched lit fragments** (deeper layers, unsupported materials or failed reconstruction) use the existing per-fragment forward lighting. This can still be noisy and still costs rays per layer. Do not reject deeper fragments against front depth. Keep reduced-resolution `oitGridShading` on the reference path until it has a verified mapping to full-resolution winners.
 
 Start with **Off** and **Full** (both lobes). Try **Specular only** once a cheap diffuse fallback exists; computing the original stochastic loop just for diffuse saves no shadow rays. A later experiment can share shadow samples with fog and reconstruct a directional lighting volume for deeper layers. Keep that field independent of [AVBOIT's camera transmittance](FROXEL_PLAN.md#d-raster-avboit). Measure lost contact shadows, thin blockers and popping when the winning layer changes.
 
 ## Implementation and exit tests
 
-V1 and V2 are implemented together. Keep lighting fixed for surface comparisons and the resolved G-buffer fixed for A and B. C can start with the current forward reference. D needs validated direct reconstruction and front ownership.
+Keep lighting fixed for V3–V5 and the resolved G-buffer fixed for opaque reconstruction tests A and B. V6 can start with the current forward reference. V7 needs both validated direct reconstruction and V6 ownership.
 
 ### Visibility and surface shaders
 
 - [x] **V1. Split coverage.** Both Hi-Z stages use solid and masked lists. [Probes checks](../../Examples/Renderer/Probes/Checks.cpp) switch opacity on overlapping panels and read back the winning instance, material and reactive bits.
 - [x] **V2. Standard surface prototype.** Resolve static meshes, dynamic meshes, curves and lightmap variants into the existing G-buffer. Tests exercise reused draw slots across stages, odd extents, background IDs, UV transforms, mip choice and mirrored lightmap receivers.
 - [ ] **V2 validation.** Stress the list limits. Check UV seams and normal maps at grazing angles and count coverage invocations on dense foliage. Compare whole-frame cost with fixed captures from the prior revision.
-- [ ] **V3. Custom surface proof.** Render standard PBR and a custom two-texture paint blend in one opaque visibility draw. Vary paint parameters across instances without adding buckets. Compare with a reference shader at fixed inputs. Test mixed tiles, repeated program IDs, odd extents, empty dispatches, overflow and missing programs. Visualize program ID, selected mip and per-pixel write count. Verify that editing an instance changes only its pixels and invalidates incompatible lighting history.
+- [x] **V3. Discard, Additive and Unlit.** [Probes](../../Examples/Renderer/Probes/Checks.cpp) checks alpha below, at and above the cutoff in both Hi-Z stages. [OIT](../../Examples/Renderer/OIT.cpp) checks picking, shadows, perforated glass, unit-alpha additive textures and both layer orders in Forward and AVBOIT, including reduced shading. The [V3 measurements](#v3-material-routing) cover one and 128 fixed slices. Additional runs cover lit effects, fog and transmission.
+- [ ] **V4. Unified binning.** Verify Standard alone and mixed Standard/Unlit tiles, repeated program IDs, odd extents, empty dispatches, overflow and background initialization. Visualize program ID, selected mip and per-pixel write count. Check exactly one resolve per visible pixel and unchanged picking.
+- [ ] **V5. Precompiled Paint.** Mix Standard and Paint in one visibility draw. Compare with direct evaluation at fixed inputs. Test native and Inspector edits, texture rebinding, undo, save/reload and old documents. Validate missing programs, layout mismatches and stale manifests. Changing parameters should affect only the intended material and its histories, without adding a program bin.
 
 ### Direct reconstruction and front lighting
 
 - [ ] **A. Opaque direct only.** Split the direct producer from [screen lighting](Rasterizer/RTScreenLighting.cpp). Register native reconstruction in [Rasterizer](CMakeLists.txt) and [Slang](Shaders/CMakeLists.txt) without requiring NRD. Compare raw, existing RELAX, native bypass, temporal only and temporal + spatial. At full rate, bypass must reproduce raw remodulated direct within storage precision. Test Sun Only hard/soft, two unequal colored lights swapping occlusion, fractional blockers, glossy metal and moving lights.
 - [ ] **B. Sparse and indirect consumers.** Extend [probe checks](../../Examples/Renderer/Probes/Checks.cpp) for periods 1/2/4, tiled reference, 25/50/100% and odd extents. Compare signed mean error per lobe over complete phase cycles. Exercise all direct/SSR/SSGI combinations with mismatched grids, APV, sky misses and full versus indirect-only lightmaps where supported. Check direct-only changes do not add energy twice. Measure any extra lag from filtering a hit lit by filtered direct.
-- [ ] **C. Queue replay and front capture.** First visualize ownership without changing shading. Extend [OIT](../../Examples/Renderer/OIT.cpp) with overlapping lit panes, near-coplanar layers, two sides of one shell, holes, a foreground opaque blocker and a crossing transmission surface. Reverse and shuffle submission. Require one owner at distinct depths, no opaque depth/ID change and unchanged picking. Test moving glass against a static background, camera cuts and a rear layer becoming the front.
-- [ ] **D. Front lighting.** Count matched fragments, fallback fragments and rays separately. Full matches issue zero forward direct queries. Compare each lobe against a frozen-pose multisample reference. Use the [FP64 source-over check](../../Examples/README.md#forward-transparency-and-avboit) separately for composition. It reuses shaded fragments and cannot validate lighting. Check debug queue filters, disabled RT and NRD-off builds. Compare evaluated front guides and the optional front VBuffer at identical coverage and ray budgets.
-- [ ] **E. Controls and rollout.** Expose per-view reconstruction and front modes in the [Inspector](../../Editor/Inspector.cpp). Rebuild on active program, queue or eligibility changes, including changes that leave the queue mask unchanged. Preserve raw direct/visibility views and add filtered D/S, valid sample count, variance, rejection reason and front match views. Cover [document round trips](../../Editor/Tests/Document.cpp). No scene format change is required for the first experiments.
+- [ ] **V6. Queue replay and front capture.** Extend [OIT](../../Examples/Renderer/OIT.cpp) with overlapping lit panes, near-coplanar layers, two sides of one shell, holes, a foreground opaque blocker and a crossing transmission surface. Reverse and shuffle submission. Require one owner at distinct depths, no opaque depth/ID change and unchanged picking. Test moving glass against a static background, camera cuts and a rear layer becoming the front.
+- [ ] **V7. Front lighting.** Count matched fragments, fallback fragments and rays separately. Full matches issue zero forward direct queries. With lighting and geometry fixed, change only the opaque background color. The refracted result should change while front direct radiance stays fixed. Compare each lobe against a frozen-pose multisample reference. Use the [FP64 source-over check](../../Examples/README.md#forward-transparency-and-avboit) separately for composition. It reuses shaded fragments and cannot validate lighting. Check debug queue filters, disabled RT and NRD-off builds. Compare evaluated front guides and the optional front VBuffer at identical coverage and ray budgets.
+- [ ] **Controls and rollout.** Expose per-view reconstruction and front modes in the [Inspector](../../Editor/Inspector.cpp). Rebuild on active program, queue or eligibility changes, including changes that leave the queue mask unchanged. Preserve raw direct/visibility views and add filtered D/S, valid sample count, variance, rejection reason and front match views. Cover [document round trips](../../Editor/Tests/Document.cpp).
 
 ### Performance gate
 
@@ -190,8 +254,7 @@ V1 and V2 are implemented together. Keep lighting fixed for surface comparisons 
 ## Decisions for the next review
 
 1. How much overdraw and material complexity justify fetching the visible triangle again in compute?
-2. Which parameter and texture binding layout should the example expose before committing to a persistent surface asset format?
-3. For mixed surfaces, how sparse must tile occupancy become before pixel compaction pays for its extra storage and dispatches?
+2. For mixed surfaces, how sparse must tile occupancy become before pixel compaction pays for its extra storage and dispatches?
 
 ## References
 

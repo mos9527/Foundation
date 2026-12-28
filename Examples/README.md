@@ -10,6 +10,43 @@ Dynamic triangle meshes always use a 20-byte `FDynamicVertex` with object-space 
 
 Rebuild shaders and recook older desktop scenes for FSCN v45. The editor regenerates rigid mesh products with APV topology data. Rebake older probe volumes to update placement.
 
+## Raster material gallery
+
+Build and run [ExampleRenderer_Materials](Renderer/Materials.cpp) on a Vulkan device with mesh shaders. The [scene](Renderer/Materials/Scene.cpp) generates all geometry, textures, labels and lighting locally.
+
+| Keys | What to compare |
+| --- | --- |
+| **1** and **2** | Standard and Unlit share a striped texture. Turn **Light** down to zero to remove the directional lights. |
+| **3** and **4** | Stochastic and Discard share graded holes. Try **T** for single-frame coverage and move **Cutoff** to change the hard mask. |
+| **5** and **6** | Blended and unlit Additive surround opaque cores. Move **Alpha** and switch between Forward and AVBOIT with **B**. |
+| **7** and **8** | Transmission and Cutout Glass refract the same striped chart. **Cutoff** also controls the holes in the glass. |
+
+Click a number or press its key to isolate a sample. **R** or **0** restores the camera and stops rotation. **Space** toggles rotation, **H** hides the controls and **V** cycles through lit, base color, triangle IDs, instance IDs, barycentrics, facing and reactive coverage. The last five views show the opaque and masked visibility winners before forward layers. Drag to orbit, right-drag to pan and scroll to zoom.
+
+**G** switches to a grid of 32×18 spheres. **P** cycles through mixed, Standard and Unlit shading. All three use the same geometry, eight material indices, base colors and lights. Adjust density with `--columns=2..128`. Use `--help` for all options.
+
+Run headlessly from the build's `bin` directory. A lit capture accumulates 48 frames by default. Debug views and `--single` default to one frame. Set `--frames=N` to override either default.
+
+```powershell
+.\ExampleRenderer_Materials.exe --capture=gallery.png
+.\ExampleRenderer_Materials.exe --focus=8 --cutoff=0.75 --angle=30 --capture=glass.png
+.\ExampleRenderer_Materials.exe --view=reactive --capture=reactive.png
+.\ExampleRenderer_Materials.exe --test-materials
+```
+
+The [GPU checks](Renderer/Materials/Checks.cpp) read back opaque IDs, picking, reactive coverage and linear HDR results for both transparency methods. They check the effects of cutoff, zero alpha and lighting changes. At 513×289 the grid check compares mixed diffuse and specular pixels against the two single-program renders, checks the background and reports 8×8 tile occupancy from visible IDs. A failed check exits with an error.
+
+For a GPU timing comparison, keep the camera still and disable TAA. The following PowerShell command writes one CSV per shading mode.
+
+```powershell
+foreach ($program in 'standard', 'unlit', 'mixed') {
+    .\ExampleRenderer_Materials.exe --profile --scene=grid --program=$program --single --width=3840 --height=2160 --frames=120 |
+        Where-Object { $_ -like 'Materials,*' } | Set-Content "$program.csv"
+}
+```
+
+`--profile` skips eight warm-up frames and reports the number of valid GPU samples, median and p95 in milliseconds for each pass. The `graph` row measures the span from the first pass through the final blit, excluding readback. Use `Material resolve` to isolate surface evaluation and `Lighting` to see the effects of Unlit.
+
 ## Stochastic order-independent transparency
 
 Build and run [ExampleRenderer_OIT](Renderer/OIT.cpp). The example generates its own geometry and uses the renderer's existing alpha coverage tests. Each sample sees the nearest surface that passes its test. For independent tests, a layer with opacity `a` behind `n` equally opaque surfaces contributes with probability `a * (1 - a)^n`. The order along the view ray matters. The order of the instance table should only affect the sample pattern.
@@ -32,7 +69,9 @@ To capture a repeatable comparison, run from the executable directory. Captures 
 
 In [OIT](Renderer/OIT.cpp), use the Raster transparency button or `--transparency=stochastic|forward|avboit`. The default is stochastic. Forward sorts instance centers back to front. AVBOIT estimates front visibility from a reduced optical-depth grid and computes background transmittance at full resolution. Both keep the opaque depth for lighting and postprocessing. Editor picking resolves the nearest nonzero-alpha layer at full resolution. PT keeps its own alpha and transmission handling.
 
-Set `GSMaterial::alphaMode` to `GSAlphaMode::Blended` to use the Raster view's Forward reference or AVBOIT method for non-opaque alpha. The default `Stochastic` mode uses the opaque queue. `EndScene` assigns mixed materials to the transmission queue once. Set `opaqueAlpha` on `UploadMaterialTexture` when the source texture is known to have fully opaque alpha. Rebuild the graph when the active queue mask changes.
+Set `GSMaterial::alphaMode` to `GSAlphaMode::Blended` or `GSAlphaMode::Additive` to use the Raster view's Forward reference or AVBOIT method. Additive stays transparent at unit alpha. The default `Stochastic` mode and `Discard` use the opaque queue. Discard rejects samples below `alphaCutoff` (default 0.5). `EndScene` gives transmission priority. Set `opaqueAlpha` on `UploadMaterialTexture` when the source texture is known to have fully opaque alpha. Rebuild the graph when the active queue mask or `HasRasterAdditive()` changes.
+
+Use `--additive` for every pane or `--mixed-additive` for alternating Additive and Blended layers, starting with Additive. Both default to Forward. Add `--unlit` to see the layer colors without lighting. The reference capture uses negative alpha to identify additive fragments and compares against the sum of the two lighting buffers.
 
 Use `--alpha=1 --transmission=0.3` for transmission alone. Screen-space transmission reads the opaque lighting buffers before Blended alpha is composited. Offscreen and foreground refraction taps fall back to the original pixel. When a volume is present, each layer evaluates fog at its own depth.
 
@@ -44,6 +83,8 @@ Use `--alpha=1 --transmission=0.3` for transmission alone. Screen-space transmis
 .\ExampleRenderer_OIT.exe --test-oit --transparency=avboit --scene=ribbons --order=reverse
 .\ExampleRenderer_OIT.exe --test-oit --transparency=avboit --scene=shells --fixed
 .\ExampleRenderer_OIT.exe --test-oit --transparency=avboit --layers=1 --fog --ray-shadows
+.\ExampleRenderer_OIT.exe --test-oit --transparency=forward --layers=1 --alpha=1 --additive --unlit
+.\ExampleRenderer_OIT.exe --test-oit --transparency=avboit --layers=3 --alpha=0.5 --mixed-additive --unlit --fixed --oit-slices=1
 ```
 
 - `--oit-tile=8 --oit-slices=128 --oit-range=128` control the independent transparency grid. Its default depth mapping compacts a 512-bin occupancy mask built from mesh bounds. `--fixed` disables compaction. Surfaces past the range share the last slice. `--oit-view=1..4` shows original versus compacted depth, estimated visibility, saturated cells and the minimum-weight guard.

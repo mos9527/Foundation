@@ -489,6 +489,14 @@ namespace Asset
             auto label = Label(src.name, "Material", i);
             auto m = materials.front();
             m.cullMode = src.double_sided ? GSCullMode::None : GSCullMode::Back;
+            m.unlit = src.unlit != 0;
+            if (src.alpha_mode == cgltf_alpha_mode_mask)
+            {
+                m.alphaMode = GSAlphaMode::Discard;
+                m.alphaCutoff = std::clamp(src.alpha_cutoff, 0.f, 1.f);
+            }
+            else if (src.alpha_mode == cgltf_alpha_mode_blend)
+                m.alphaMode = GSAlphaMode::Blended;
             auto& p = src.pbr_metallic_roughness;
             m.baseColorFactor = glm::make_vec4(p.base_color_factor);
             m.roughnessFactor = p.roughness_factor;

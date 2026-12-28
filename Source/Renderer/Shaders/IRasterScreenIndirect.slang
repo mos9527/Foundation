@@ -1,4 +1,5 @@
 import ICommon;
+import IRasterMaterial;
 import IGPUScene;
 import IBindless;
 import IFlags;
@@ -81,6 +82,7 @@ public float3 SurfaceDiffuse(int3 tap, Texture2D<float4> directDiffuse, bool sep
     if (separateDirect)
     {
         float4 packed = RT1.Load(tap);
+        if (RasterUnlit(packed)) return diffuse;
         // With APV, baseDiffuse already includes the full-resolution ambient term.
         float3 lighting = 0;
         if (!BaseIncludesAmbient())

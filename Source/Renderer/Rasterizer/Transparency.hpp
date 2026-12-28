@@ -3,6 +3,7 @@
 
 // Offscreen reference only. The list starts with a uint4 counter, followed by
 // pairs of uint4(pixel, view depth bits, material, triangle) and float4(RGB, alpha).
+// Negative alpha denotes additive light with coverage abs(alpha).
 struct RasterTransparencyCapture
 {
     uint32_t capacity{};

@@ -1013,9 +1013,12 @@ namespace
         scene.materials[0].baseColorFactor = float4(1, 1, 1, .75f);
         scene.materials[0].transmissionFactor = .4f;
         scene.textures[1].opaqueAlpha = true;
-        CHECK(scene.materials[0].alphaMode == GSAlphaMode::Stochastic);
+        CHECK(scene.materials[0].alphaMode == GSAlphaMode::Stochastic &&
+              scene.materials[0].alphaCutoff == .5f && !scene.materials[0].unlit);
         auto stamp = scene.BakeStamp(true);
-        scene.materials[0].alphaMode = GSAlphaMode::Blended;
+        scene.materials[0].alphaMode = GSAlphaMode::Discard;
+        scene.materials[0].alphaCutoff = .625f;
+        scene.materials[0].unlit = 1;
         CHECK(scene.BakeStamp(true) == stamp);
         auto receiver = ConstructShared<Asset::Mesh>(GLOBAL_ALLOC, *scene.meshes[0].source);
         receiver->lightmapUV = {float2(0), float2(1, 0), float2(0, 1)};
@@ -1133,7 +1136,8 @@ namespace
         SceneData reopened;
         CHECK_MSG(LoadDocumentFile(authored.c_str(), reopened, error), "{}", error);
         CHECK(reopened.materials[0].baseColorFactor.w == .75f && reopened.materials[0].transmissionFactor == .4f &&
-              reopened.materials[0].alphaMode == GSAlphaMode::Blended && reopened.textures[1].opaqueAlpha);
+              reopened.materials[0].alphaMode == GSAlphaMode::Discard && reopened.textures[1].opaqueAlpha &&
+              reopened.materials[0].alphaCutoff == .625f && reopened.materials[0].unlit == 1);
         auto checkReflection = [&](SceneData const& data)
         {
             auto c = std::ranges::find(data.components, "ReflectionProbe", &ScriptComponent::type);
@@ -1200,7 +1204,8 @@ namespace
         SceneData loaded;
         CHECK_MSG(LoadCookedScene(path.c_str(), loaded, error), "{}", error);
         CHECK(loaded.materials[0].baseColorFactor.w == .75f && loaded.materials[0].transmissionFactor == .4f &&
-              loaded.materials[0].alphaMode == GSAlphaMode::Blended && loaded.textures[1].opaqueAlpha);
+              loaded.materials[0].alphaMode == GSAlphaMode::Discard && loaded.textures[1].opaqueAlpha &&
+              loaded.materials[0].alphaCutoff == .625f && loaded.materials[0].unlit == 1);
         CHECK(loaded.probeRegions.size() == 2 && loaded.probeRegions[0].field &&
               loaded.probeRegions[0].field->probes[3].rgb[0] == 0x3800 &&
               loaded.probeRegions[0].field->validity[0] == 0xbfu && loaded.probeRegions[1].priority == 7 &&
@@ -1484,6 +1489,25 @@ int main(int argc, char** argv)
     CHECK(s.materials[0].baseColorUV == GSUVTransform{});
     move(true);
     CHECK(s.materials[0].baseColorUV == mapping);
+    {
+        // Older binary material rows ended before the two optional field presence bytes.
+        auto legacy = h.Current();
+        auto& row = legacy[size_t(Section::Materials)].front();
+        auto old = ConstructShared<DocumentRow>(GLOBAL_ALLOC, *row);
+        old->values.resize(old->values.size() - 2);
+        row = old;
+        SceneData restored;
+        CHECK(DecodeDocument(legacy, restored));
+        CHECK(restored.materials[0].baseColorUV == mapping && restored.materials[0].alphaCutoff == .5f &&
+              restored.materials[0].unlit == 0);
+    }
+    s.materials[0].alphaMode = GSAlphaMode::Additive;
+    s.materials[0].unlit = 1;
+    CHECK(h.Commit(s, "Edit additive material", Fields(Section::Materials)));
+    move(false);
+    CHECK(s.materials[0].alphaMode == GSAlphaMode::Stochastic && !s.materials[0].unlit);
+    move(true);
+    CHECK(s.materials[0].alphaMode == GSAlphaMode::Additive && s.materials[0].unlit);
     CHECK(s.environmentUseShadow);
     SceneLight newLight{};
     for (uint32_t type = kGSLightTypeDirectional; type <= kGSLightTypeRect; ++type)
@@ -1519,6 +1543,7 @@ int main(int argc, char** argv)
     CHECK(disk.textures[0].documentID != disk.textures[1].documentID);
     CHECK(disk.materials[0].baseColorTexture == 1 && disk.textures[0].image == disk.textures[1].image);
     CHECK(disk.materials[0].baseColorUV == mapping && disk.materials[0].normalUV == GSUVTransform{});
+    CHECK(disk.materials[0].alphaMode == GSAlphaMode::Additive && disk.materials[0].unlit);
     CHECK(disk.textures[0].image->bytes == s.textures[0].image->bytes);
     h.Reset(disk);
     CHECK(!h.Modified() && !h.Step(false) && !h.Step(true));

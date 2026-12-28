@@ -3,6 +3,7 @@ import IFlags;
 import IMath;
 import IGPUScene;
 import IMaterialTexture;
+import IRasterMaterial;
 import IScreenSpace;
 import IBindless;
 import ITables;
@@ -42,6 +43,7 @@ float4 ReadMap(uint index, GSUVTransform mapping, float2 uv, uint channel)
 float4 ReadBase(GSMaterial m, float2 uv, uint channel)
 {
     float4 base = m.baseColorFactor * ReadMap(m.baseColorTexture, m.baseColorUV, uv, channel);
+    base.a = RasterAlpha(m, base.a);
     if (base.a <= 0) discard;
     return base;
 }
@@ -81,6 +83,7 @@ RWStructuredBuffer<uint> opticalDepth;
 float fragMain(V2F v) : SV_Target0
 {
     GSMaterial m = GSLoad<GSMaterial>(materials, globalParams.materials.offset + v.materialIndex);
+    if (m.alphaMode == GSAlphaMode::Additive) discard;
     float alpha = saturate(ReadBase(m, v.uv, 0).a);
     uint2 tile = uint2(v.pos.xy);
     float2 tileSize = float2(globalParams.fbWidth,globalParams.fbHeight) / float2(pc.grid.width,pc.grid.height);
@@ -172,7 +175,14 @@ void LayerLight(uint id, float weight, float2 u, uint2 pixel, LightSampleContext
 #if OIT_GRID
 StructuredBuffer<uint> visibility;
 #endif
-struct Layers { float4 diffuse : SV_Target0; float4 specular : SV_Target1; };
+struct Layers
+{
+    float4 diffuse : SV_Target0;
+    float4 specular : SV_Target1;
+#ifdef OIT_ADDITIVE
+    float4 additive : SV_Target2;
+#endif
+};
 #ifdef OIT_CAPTURE
 RWStructuredBuffer<uint4> fragments;
 #endif
@@ -205,22 +215,34 @@ Layers fragMain(V2F v, uint triangle : SV_PrimitiveID)
     GSMaterial m = GSLoad<GSMaterial>(materials, globalParams.materials.offset + v.materialIndex);
     float4 base = ReadBase(m, v.uv, channel);
     float alpha = saturate(base.a);
-    float2 mr = saturate(float2(m.roughnessFactor, m.metallicFactor) *
-                         ReadMap(m.metallicRoughnessTexture, m.metallicRoughnessUV, v.uv, channel).gb);
+#ifdef TRANSMISSION
+    bool additive = false;
+    bool needSurface = true; // Refraction still needs the normal and metallic even when unlit.
+#else
+    bool additive = m.alphaMode == GSAlphaMode::Additive;
+    bool needSurface = !m.unlit;
+#endif
     bool diffuseOnly = (globalParams.dbgMaterialFlags & uint(MaterialFlagsBits.DbgDiffuseOnly)) != 0;
     if (globalParams.dbgMaterialFlags & uint(MaterialFlagsBits.DbgWhiteBaseColor)) base.rgb = 1;
-    if (diffuseOnly) mr = float2(1,0);
-    float2 uv = screen / float2(globalParams.fbWidth, globalParams.fbHeight);
-    float4 world = mul(globalParams.inverseViewProj, float4(uv * float2(2,-2) + float2(-1,1), v.pos.z, 1));
-    float3 p = world.xyz / world.w;
-    float3 view = SurfaceToCamera(globalParams, p);
-    float3 n = normalize(v.normal);
-    if (m.normalTexture != ~0u)
+    float2 mr = float2(1, 0);
+    float3 p = 0, view = 0, n = 0;
+    if (needSurface)
     {
-        float2 xy = (ReadMap(m.normalTexture, m.normalUV, v.uv, channel).xy * 2 - 1) * m.normalScale;
-        n = normalize(xy.x*v.tangent + xy.y*v.bitangent + n*sqrt(saturate(1-dot(xy,xy))));
+        if (!diffuseOnly)
+            mr = saturate(float2(m.roughnessFactor, m.metallicFactor) *
+                          ReadMap(m.metallicRoughnessTexture, m.metallicRoughnessUV, v.uv, channel).gb);
+        float2 uv = screen / float2(globalParams.fbWidth, globalParams.fbHeight);
+        float4 world = mul(globalParams.inverseViewProj, float4(uv * float2(2,-2) + float2(-1,1), v.pos.z, 1));
+        p = world.xyz / world.w;
+        view = SurfaceToCamera(globalParams, p);
+        n = normalize(v.normal);
+        if (m.normalTexture != ~0u)
+        {
+            float2 xy = (ReadMap(m.normalTexture, m.normalUV, v.uv, channel).xy * 2 - 1) * m.normalScale;
+            n = normalize(xy.x*v.tangent + xy.y*v.bitangent + n*sqrt(saturate(1-dot(xy,xy))));
+        }
+        if (dot(view,n) < 0) n = -n;
     }
-    if (dot(view,n) < 0) n = -n;
     float transmission = 0;
 #ifdef TRANSMISSION
     if (!diffuseOnly)
@@ -228,55 +250,62 @@ Layers fragMain(V2F v, uint triangle : SV_PrimitiveID)
 #endif
     float ior = m.ior >= 1 ? m.ior : 1.5f;
     float3 d = m.emissiveFactor * ReadMap(m.emissiveTexture, m.emissiveUV, v.uv, channel).rgb, s = 0;
-    float3 mirror = reflect(-view, n);
-    float4 local = float4(0, 0, 0, 1);
-    float2 live = 0;
-#ifdef RASTER_PROBES
-    local = EvaluateProbeSurface(p, n, mirror, float4(base.rgb, mr.x), mr.y, 1, live);
-#endif
-    GSLight env = GetLight(0);
-    float3 ambient = local.rgb;
-    if (local.a > 0) ambient += local.a * RasterSkyIrradiance(env, n);
-    d += base.rgb * (1 - mr.y) * (1 - transmission) * ambient;
     float3 fresnel = 0;
-    if (!diffuseOnly)
+    if (m.unlit)
     {
-        float3 f0 = lerp(float3(F0FromIor(ior)), base.rgb, mr.y);
-        float2 lut = SampleGGXLutE(globalParams.ggxLutEIndex, saturate(dot(n,view)), mr.x);
-        fresnel = saturate(f0 * lut.x + lut.y);
-        if (ior == 1 && mr.y == 0) fresnel = 0;
-        s = RasterReflection(env, p, mirror, mr.x, live, 1 + min(local.a, 0)) * fresnel;
-    }
-    BasicPBRBSDF bsdf = BasicPBRBSDF(base.rgb, mr.y, mr.x, transmission, diffuseOnly, ior);
-    quat toLocal = quatRotateToZ(n);
-    float3 wo = toLocal.rotate(view);
-    LightSampleContext ctx = LightSampleContext(p, n);
-    PCG rng = PCG(pixel, globalParams.rasterCoverageFrame, v.materialIndex);
-    for (uint j = 0; j < globalParams.lightBVHDistantIndices.count; ++j)
-    {
-        uint id = GSLoad<uint>(lightBVHLightIndices, globalParams.lightBVHDistantIndices.offset + j);
-        LayerLight(id, 1, rng.sample2D(), pixel, ctx, bsdf, toLocal, wo, d, s);
-    }
-    if (pc.localLights <= 2)
-    {
-        for (uint j = 0; j < pc.localLights; ++j)
-        {
-            uint id = GSLoad<uint>(lightBVHLightIndices, globalParams.lightBVHLightIndices.offset + j);
-            LayerLight(id, 1, rng.sample2D(), pixel, ctx, bsdf, toLocal, wo, d, s);
-        }
+        d += base.rgb * (1 - transmission * (1 - mr.y));
     }
     else
     {
-        uint id;
-        float pmf;
-        if (SampleFiniteLightSelection(globalParams.lightBVHAnalyticRoot, ctx, rng.sample(), id, pmf))
-            LayerLight(id, 1.0f / pmf, rng.sample2D(), pixel, ctx, bsdf, toLocal, wo, d, s);
+        float3 mirror = reflect(-view, n);
+        float4 local = float4(0, 0, 0, 1);
+        float2 live = 0;
+#ifdef RASTER_PROBES
+        local = EvaluateProbeSurface(p, n, mirror, float4(base.rgb, mr.x), mr.y, 1, live);
+#endif
+        GSLight env = GetLight(0);
+        float3 ambient = local.rgb;
+        if (local.a > 0) ambient += local.a * RasterSkyIrradiance(env, n);
+        d += base.rgb * (1 - mr.y) * (1 - transmission) * ambient;
+        if (!diffuseOnly)
+        {
+            float3 f0 = lerp(float3(F0FromIor(ior)), base.rgb, mr.y);
+            float2 lut = SampleGGXLutE(globalParams.ggxLutEIndex, saturate(dot(n,view)), mr.x);
+            fresnel = saturate(f0 * lut.x + lut.y);
+            if (ior == 1 && mr.y == 0) fresnel = 0;
+            s = RasterReflection(env, p, mirror, mr.x, live, 1 + min(local.a, 0)) * fresnel;
+        }
+        BasicPBRBSDF bsdf = BasicPBRBSDF(base.rgb, mr.y, mr.x, transmission, diffuseOnly, ior);
+        quat toLocal = quatRotateToZ(n);
+        float3 wo = toLocal.rotate(view);
+        LightSampleContext ctx = LightSampleContext(p, n);
+        PCG rng = PCG(pixel, globalParams.rasterCoverageFrame, v.materialIndex);
+        for (uint j = 0; j < globalParams.lightBVHDistantIndices.count; ++j)
+        {
+            uint id = GSLoad<uint>(lightBVHLightIndices, globalParams.lightBVHDistantIndices.offset + j);
+            LayerLight(id, 1, rng.sample2D(), pixel, ctx, bsdf, toLocal, wo, d, s);
+        }
+        if (pc.localLights <= 2)
+        {
+            for (uint j = 0; j < pc.localLights; ++j)
+            {
+                uint id = GSLoad<uint>(lightBVHLightIndices, globalParams.lightBVHLightIndices.offset + j);
+                LayerLight(id, 1, rng.sample2D(), pixel, ctx, bsdf, toLocal, wo, d, s);
+            }
+        }
+        else
+        {
+            uint id;
+            float pmf;
+            if (SampleFiniteLightSelection(globalParams.lightBVHAnalyticRoot, ctx, rng.sample(), id, pmf))
+                LayerLight(id, 1.0f / pmf, rng.sample2D(), pixel, ctx, bsdf, toLocal, wo, d, s);
+        }
     }
     float z = FroxelViewDepth(v.pos.z);
     float3 through = transmission * (1 - mr.y) * (1 - fresnel) * saturate(base.rgb);
 #if OIT_FOG
     float4 fog = FogAtDepth(pc.fog,FroxelUV(screen),z);
-    d = (1 - through) * fog.rgb + fog.a*d;
+    d = (additive ? 0 : (1 - through) * fog.rgb) + fog.a*d;
     s *= fog.a;
 #endif
 #ifdef TRANSMISSION
@@ -290,16 +319,14 @@ Layers fragMain(V2F v, uint triangle : SV_PrimitiveID)
     if (slot < pc.capacity)
     {
         fragments[1+2*slot] = uint4(pixel.y*uint(globalParams.fbWidth)+pixel.x,asuint(z),v.materialIndex,triangle);
-        fragments[2+2*slot] = asuint(float4(d+s,alpha));
+        fragments[2+2*slot] = asuint(float4(d+s,additive ? -alpha : alpha));
     }
 #endif
-    float w = alpha, tau = alpha;
+    Layers output;
 #if OIT_GRID
     uint layer; float t;
     uint prefix = visibility[Cell(tile,tileDepth > 0 ? FroxelViewDepth(tileDepth) : z,layer,t)];
     float V = exp(-float(prefix & 0x7fffffffu) / 65536.f);
-    w = max(alpha * V, 1e-6f);
-    tau = OpticalDepth(alpha);
     if (pc.display)
     {
         s = 0;
@@ -308,10 +335,20 @@ Layers fragMain(V2F v, uint triangle : SV_PrimitiveID)
         if (pc.display == 3) d = (prefix >> 31) ? float3(1,0,0) : 0;
         if (pc.display == 4) d = alpha * V < 1e-6f ? float3(1,0,1) : 0;
     }
+    float w = max(alpha * V, 1e-6f);
+    float tau = OpticalDepth(alpha);
+#ifdef OIT_ADDITIVE
+    // The exclusive scan attenuates additive light, but it must not change normalization.
+    output.additive = float4(additive ? alpha * V * (d+s) : 0, 0);
+    if (additive) w = tau = 0;
 #endif
-    Layers output;
     output.diffuse = float4(w*d,w);
     output.specular = float4(w*s,tau);
+#else
+    // One back-to-front stream. Only ordinary alpha attenuates earlier draws.
+    output.diffuse = float4(alpha*d, additive ? 0 : alpha);
+    output.specular = float4(alpha*s, additive ? 0 : alpha);
+#endif
     return output;
 }
 #endif

@@ -4,6 +4,7 @@ import ICommon;
 import IFlags;
 import IMath;
 import IRasterMeshlet;
+import IRasterMaterial;
 import glsl;
 
 [[SpecializationConstant]] uint flags;
@@ -44,7 +45,7 @@ SurfaceData StandardSurface(SurfaceInput input, GSMaterial m)
     if (m.baseColorTexture != ~0u)
         s.baseColor *= SampleMaterialTexture(input, m.baseColorTexture, m.baseColorUV).rgb;
     float2 rm = float2(m.roughnessFactor, m.metallicFactor);
-    if (m.metallicRoughnessTexture != ~0u)
+    if (!m.unlit && m.metallicRoughnessTexture != ~0u)
         rm *= SampleMaterialTexture(input, m.metallicRoughnessTexture, m.metallicRoughnessUV).gb;
     s.roughness = rm.x;
     s.metallic = rm.y;
@@ -175,7 +176,10 @@ void main(uint2 pixel : SV_DispatchThreadID)
     normal = dot(normal, normal) > 1e-20f ? normalize(normal) : a.normal;
     if ((id & kVisibilityBackFace) && !curve && m.cullMode == GSCullMode::None)
         normal = -normal;
-    if ((flags & uint(ViewFlagsBits.RasterLightmap)) && mesh.lightmapST.x > 0)
+    // The RT direct path can alias RT2 as base diffuse, so store the complete unlit color here.
+    if (m.unlit)
+        s.emission += s.baseColor;
+    else if ((flags & uint(ViewFlagsBits.RasterLightmap)) && mesh.lightmapST.x > 0)
     {
         float2 uv = a.lightmapUV * t.x + b.lightmapUV * t.y + c.lightmapUV * t.z;
         float3 baked = SampleLightmap(uv, normal);
@@ -185,7 +189,7 @@ void main(uint2 pixel : SV_DispatchThreadID)
             s.emission += baked * s.baseColor * (1 - saturate(s.metallic));
     }
     baseColorRoughness[pixel] = float4(s.baseColor, s.roughness);
-    normalMetallic[pixel] = float4(packUnitOctahedralSnorm(normal) * 0.5f + 0.5f, s.metallic,
+    normalMetallic[pixel] = float4(packUnitOctahedralSnorm(normal) * 0.5f + 0.5f, PackRasterMetallic(s.metallic, m.unlit != 0),
                                     float(id >> kVisibilityReactiveShift) / 3.0f);
     emission[pixel] = float4(s.emission, 0);
 }

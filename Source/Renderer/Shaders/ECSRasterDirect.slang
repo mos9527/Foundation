@@ -9,6 +9,7 @@ import IScreenSpace;
 import ILight;
 import IAnalyticLight;
 import ISceneRay;
+import IRasterMaterial;
 import ITables;
 uniform UBO globalParams;
 ByteAddressBuffer lights;
@@ -139,18 +140,20 @@ void main(uint2 tap : SV_DispatchThreadID, uint groupIndex : SV_GroupIndex)
     uint2 pixel = RasterSamplePixel(min(tap, size - 1u), extent, size);
     bool valid = all(tap < size);
     float z = valid ? depth[pixel] : 0;
-    float3 p = z > EPS ? ReconstructScreenPosition(pixel, z, float2(extent), globalParams.inverseViewProj) : 0;
+    float4 packed = z > EPS ? RT1[pixel] : 0;
+    bool surface = z > EPS && !RasterUnlit(packed);
+    float3 p = surface ? ReconstructScreenPosition(pixel, z, float2(extent), globalParams.inverseViewProj) : 0;
 #if !RASTER_LIGHT_BVH
     // Partial tiles must participate in every group barrier.
     if (UseLightTiles())
-        CullLights(groupIndex, z > EPS, p);
+        CullLights(groupIndex, surface, p);
 #endif
     if (!valid) return;
 #if RASTER_LIGHT_BVH
     uint slot = ~0u;
     if (useGuide) slot = BeginFeedback(tap);
 #endif
-    if (z <= EPS)
+    if (!surface)
     {
         diffuseOutput[tap] = 0;
         specularOutput[tap] = 0;
@@ -168,7 +171,7 @@ void main(uint2 tap : SV_DispatchThreadID, uint groupIndex : SV_GroupIndex)
         return;
     }
 #endif
-    float4 material = RT0[pixel], packed = RT1[pixel];
+    float4 material = RT0[pixel];
     float3 n = unpackUnitOctahedralSnorm(packed.xy * 2 - 1);
     bool diffuseOnly = (globalParams.dbgMaterialFlags & uint(MaterialFlagsBits.DbgDiffuseOnly)) != 0;
     bool fullReceiver = false;

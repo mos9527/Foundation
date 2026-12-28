@@ -937,7 +937,7 @@ namespace Editor
             catalog = ModelCatalog::Read(Source(asset).c_str(), ID(digest), catalog.get(), error);
         if (!catalog)
             return false;
-        writer(asset.id, digest, uint32_t(9), templateVersion);
+        writer(asset.id, digest, uint32_t(10), templateVersion);
         for (auto const& part : catalog->parts)
             writer(part.id);
         auto index = products / (Hash(key) + ".deps").c_str();

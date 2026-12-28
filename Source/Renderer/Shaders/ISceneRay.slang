@@ -7,6 +7,7 @@ import IGPUMesh;
 import IBindless;
 import IScreenSpace;
 import ITransmission;
+import IRasterMaterial;
 
 public struct SceneRayHit
 {
@@ -76,15 +77,20 @@ float CandidateOcclusion(UBO globals, ByteAddressBuffer instances, ByteAddressBu
     GSInstance instance = GSLoad<GSInstance>(instances, globals.instances.offset + instanceIndex);
     bool curve = GSInstanceType(instance) == kGSInstanceTypeCurve;
     GSMaterial material = GSLoad<GSMaterial>(materials, globals.materials.offset + instance.materialIndex);
+    if (instance.rasterQueue == RasterQueue::Transparency && material.alphaMode == GSAlphaMode::Additive)
+        return 0;
     bool readTransmission = GSInstanceTransmits(instance)
         && (globals.dbgMaterialFlags & uint(MaterialFlagsBits.DbgDiffuseOnly)) == 0;
     float opacity = material.baseColorFactor.a;
     bool readAlpha = material.baseColorTexture != ~0u;
-    if (opacity <= 0.0f) return 0;
-    if (opacity >= 1.0f && !readAlpha && !readTransmission) return 1;
-    bool readUV = readAlpha || (readTransmission && (material.transmissionTexture != ~0u || material.metallicRoughnessTexture != ~0u));
     bool continuous = shadow && instance.rasterQueue != RasterQueue::Opaque;
-    if (continuous && !readUV && !readTransmission) return saturate(opacity);
+    if (!readAlpha)
+    {
+        opacity = RasterAlpha(material, opacity);
+        if (opacity <= 0) return 0;
+        if (!readTransmission && (continuous || opacity >= 1)) return saturate(opacity);
+    }
+    bool readUV = readAlpha || (readTransmission && (material.transmissionTexture != ~0u || material.metallicRoughnessTexture != ~0u));
     float2 coverageOffset = 0;
     float2 uv = 0;
     if (curve)
@@ -92,7 +98,10 @@ float CandidateOcclusion(UBO globals, ByteAddressBuffer instances, ByteAddressBu
     else
         uv = SceneTriangleUV(staticPages, dynamicPages, instance, primitive, bary, readUV, coverageOffset);
     if (readAlpha)
-        opacity *= MaterialSampleLevel(globals, material.baseColorTexture, material.baseColorUV, materialSampler, uv, 0).a;
+    {
+        float a = MaterialSampleLevel(globals, material.baseColorTexture, material.baseColorUV, materialSampler, uv, 0).a;
+        opacity = RasterAlpha(material, opacity * a);
+    }
     if (readTransmission)
         opacity = RasterCoverageOpacity(opacity, SampleMaterialTransmission(globals, material, uv, materialSampler));
     if (continuous || opacity >= 1.0f) return saturate(opacity);

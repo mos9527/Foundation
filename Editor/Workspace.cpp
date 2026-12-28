@@ -1366,7 +1366,8 @@ namespace Editor
             presentation = glm::max(size, base);
         }
         v.rebuild |= presentation.x != v.displayExtent.x || presentation.y != v.displayExtent.y ||
-                     (v.pipeline == Pipeline::Raster && v.builtRasterQueues != scene->gpu->GetRasterQueueMask()) ||
+                     (v.pipeline == Pipeline::Raster && (v.builtRasterQueues != scene->gpu->GetRasterQueueMask() ||
+                         v.builtRasterAdditive != scene->gpu->HasRasterAdditive())) ||
                      v.builtFSR != useFSR || v.hdrOutput != HDROutput();
         v.hdrOutput = HDROutput();
         const bool lightBVH = !gameViewport && showLightBVH;

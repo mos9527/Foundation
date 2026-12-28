@@ -212,6 +212,7 @@ public:
     {
         GSOffsetCount instances;
         uint32_t rasterQueueMask{};
+        bool rasterAdditive{};
         GSOffsetCount volumes;
         GSOffsetCount reflectionProbes;
         uint64_t reflectionHash{};
@@ -326,6 +327,7 @@ public:
     [[nodiscard]] Span<const HistoryDraw> GetGeometryHistoryDraws() const;
     // Rebuild raster graphs when a new post-opaque queue becomes active.
     [[nodiscard]] uint32_t GetRasterQueueMask() const { return mLastUpdateResult.rasterQueueMask; }
+    [[nodiscard]] bool HasRasterAdditive() const { return mLastUpdateResult.rasterAdditive; }
 
     void BeginDynamicUpdate();
     /**

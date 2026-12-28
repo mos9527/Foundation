@@ -106,7 +106,7 @@ void main(uint2 tap : SV_DispatchThreadID)
     float3 v = SurfaceToCamera(globalParams, p);
     float4 material = RT0[pixel], packed = RT1[pixel];
     float3 n = unpackUnitOctahedralSnorm(packed.xy * 2 - 1);
-    bool surface = z > EPS && viewZ > 0 && viewZ < kPTDenoisingRange && dot(n, v) > 0;
+    bool surface = z > EPS && !RasterUnlit(packed) && viewZ > 0 && viewZ < kPTDenoisingRange && dot(n, v) > 0;
     uint diffuseCount = pc.diffuseEnabled != 0 ? pc.diffuse.samples : 0;
     PCG rng = PCG(pixel, globalParams.frameNumber, 0u);
     for (uint i = 0; i < diffuseCount; ++i)

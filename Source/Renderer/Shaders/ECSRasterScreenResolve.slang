@@ -124,7 +124,7 @@ void main(uint2 tracePixel : SV_DispatchThreadID)
     float3 n = unpackUnitOctahedralSnorm(packed.xy * 2 - 1);
     float3 p = z > EPS ? ReconstructScreenPosition(pixel, z, float2(extent), globalParams.inverseViewProj) : 0;
     float viewZ = screenHiZ.Load(int3(pixel, 0));
-    bool surface = z > EPS && viewZ > 0 && viewZ < kPTDenoisingRange;
+    bool surface = z > EPS && !RasterUnlit(packed) && viewZ > 0 && viewZ < kPTDenoisingRange;
 #ifdef RASTER_RELAX_GUIDES
     linearDepth[tracePixel] = surface ? viewZ : kPTDenoisingRange * 2;
     normalRoughness[tracePixel] = NRD_FrontEnd_PackNormalAndRoughness(n, material.a, 0);

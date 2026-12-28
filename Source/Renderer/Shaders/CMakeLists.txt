@@ -57,6 +57,13 @@ foreach(SlangFile IN LISTS SLANG_FILES)
             SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "ECSOITResolve_Reduced"
             DEFINES OIT_REDUCED=1)
         add_dependencies(Foundation_Shaders Shader_ECSOITResolve_Reduced)
+        slangc_compile(Shader_ECSOITResolve_Add
+            SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "ECSOITResolve_Add"
+            DEFINES OIT_ADDITIVE=1)
+        slangc_compile(Shader_ECSOITResolve_AddReduced
+            SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "ECSOITResolve_AddReduced"
+            DEFINES OIT_ADDITIVE=1 OIT_REDUCED=1)
+        add_dependencies(Foundation_Shaders Shader_ECSOITResolve_Add Shader_ECSOITResolve_AddReduced)
     endif()
     if (ShaderName STREQUAL "ETransparency")
         slangc_compile("Shader_ETransparency_Splat"
@@ -67,12 +74,15 @@ foreach(SlangFile IN LISTS SLANG_FILES)
             SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "ETransparency_Pick"
             DEFINES OIT_PICK=1 OIT_SPLAT=0 OIT_FOG=0 OIT_GRID=0 OIT_RT=0)
         add_dependencies(Foundation_Shaders Shader_ETransparency_Pick)
-        foreach(mode IN ITEMS Forward AVBOIT Transmission)
+        foreach(mode IN ITEMS Forward AVBOIT AVBOITAdd Transmission)
             set(variants Normal Capture)
             set(layerDefines OIT_SPLAT=0)
-            if (mode STREQUAL "AVBOIT")
+            if (mode MATCHES "^AVBOIT")
                 list(APPEND variants Reduced)
                 list(APPEND layerDefines OIT_GRID=1)
+                if (mode STREQUAL "AVBOITAdd")
+                    list(APPEND layerDefines OIT_ADDITIVE=1)
+                endif()
             else()
                 list(APPEND layerDefines OIT_GRID=0)
             endif()

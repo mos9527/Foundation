@@ -244,12 +244,20 @@ namespace Editor::DocumentIO
                 {
                     m.cullMode = GSCullMode::Back;
                     m.alphaMode = GSAlphaMode::Stochastic;
+                    m.alphaCutoff = 0.5f;
+                    m.unlit = 0;
                 }
                 OptionalGroup(a, "cullMode", m.cullMode != GSCullMode::Back, [&] { a(m.cullMode); });
                 if constexpr (std::is_same_v<A, Writer> || std::is_same_v<A, Reader>)
                     DOC_VALUES(m.alphaMode);
                 else if (A::loading || m.alphaMode != GSAlphaMode::Stochastic)
                     a.group("alphaMode", [&] { a(m.alphaMode); });
+                // Earlier binary material rows ended after alphaMode.
+                if constexpr (std::is_same_v<A, Reader>)
+                    if (a.Done())
+                        break;
+                OptionalGroup(a, "alphaCutoff", m.alphaCutoff != 0.5f, [&] { a(m.alphaCutoff); });
+                OptionalGroup(a, "unlit", m.unlit != 0, [&] { a(m.unlit); });
                 break;
             }
         case Section::Textures:

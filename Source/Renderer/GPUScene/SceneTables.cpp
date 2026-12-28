@@ -122,6 +122,7 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
     mInstanceHistoryHash = kFNV1a64OffsetBasis;
     mHistoryDraws.clear();
     res.rasterQueueMask = RasterQueueBit(RasterQueue::Opaque);
+    res.rasterAdditive = false;
     for (uint32_t i = 0; i < tables.instances.size(); ++i)
     {
         GSInstance& inst = tables.instances[i];
@@ -146,11 +147,13 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
             }
             uint32_t const texture = material.baseColorTexture;
             bool const opaqueTexture = texture < assets.mTexture2DSlots.size() && assets.mTexture2DSlots[texture].opaqueAlpha;
-            if (material.HasAlpha(opaqueTexture))
+            bool const additive = material.alphaMode == GSAlphaMode::Additive && !material.CanTransmit();
+            if (additive || material.HasAlpha(opaqueTexture))
             {
                 inst.type |= to_integer(GSInstanceFlagsBits::Alpha);
-                if (material.alphaMode == GSAlphaMode::Blended)
+                if (additive || material.alphaMode == GSAlphaMode::Blended)
                     inst.rasterQueue = RasterQueue::Transparency;
+                res.rasterAdditive |= additive;
             }
             if (material.CanTransmit())
             {

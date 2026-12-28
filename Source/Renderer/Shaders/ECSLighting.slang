@@ -9,6 +9,7 @@ import IScreenSpace;
 import ILight;
 import IAnalyticLight;
 import ISceneRay;
+import IRasterMaterial;
 import ITables;
 #include "RasterAmbient.h"
 #include "RasterColor.h"
@@ -122,7 +123,7 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
     const uint bakedOnly = uint(ViewFlagsBits.LightmapUnlit) | uint(ViewFlagsBits.LightmapLightingOnly);
     bool evaluateDirect = !kDeferredDirect && !(flags & bakedOnly) && globalParams.lights.count > 1u;
     if (showLightTiles || (evaluateDirect && UseLightTiles() && (flags & bypassLightingFlags) == 0))
-        CullLights(groupIndex, hasSurface, p);
+        CullLights(groupIndex, hasSurface && !RasterUnlit(color1), p);
     if (!validPixel) return;
     if (showLightTiles) {
         float load = saturate(log2(float(tileLightCount) + 1.0f) / log2(float(kTileLightCapacity) + 1.0f));
@@ -164,6 +165,15 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
     float metallic = color1.z;
     float roughness = color0.w;
     float3 emissive = color2.xyz;
+    if (RasterUnlit(color1) && !(flags & (uint(ViewFlagsBits.BaseColor) | uint(ViewFlagsBits.Normal) |
+                                         uint(ViewFlagsBits.Position))))
+    {
+#ifdef RASTER_REFLECTIONS
+        environmentSpecularOutput[tid] = 0;
+#endif
+        StoreLighting(tid, ndcDepth, emissive, 0);
+        return;
+    }
     bool receiver = false, fullReceiver = false;
 #if !defined(RASTER_BASE_ONLY) && !defined(RASTER_PROBES)
     if (flags & uint(ViewFlagsBits.RasterLightmap))

@@ -90,6 +90,7 @@ static void BuildLayer(Renderer* renderer, RendererUBO* globals, RendererResourc
     auto const input = out;
     bool const transmission = id == RasterQueue::Transmission;
     bool const av = !transmission && cfg.transparency == RasterTransparency::AVBOIT;
+    bool const additive = av && gpu.scene->HasRasterAdditive();
     bool const hasFog = fog.params.grid.width != 0;
     bool const probes = gpu.probeVolumeBuffer != kInvalidHandle;
     auto const label = transmission ? "Transmission" : "Transparency";
@@ -113,6 +114,7 @@ static void BuildLayer(Renderer* renderer, RendererUBO* globals, RendererResourc
                           .extent = {shadingExtent.x, shadingExtent.y, 1},
                           .format = kLayerFormat};
     auto d = renderer->CreateResource(Format("{} diffuse and weight", label), target);
+    auto add = additive ? renderer->CreateResource("AVBOIT additive", target) : kInvalidHandle;
     if (capture)
         target.usage |= RHITextureUsageBits::TransferSource;
     auto s = renderer->CreateResource(Format("{} specular and attenuation", label), target);
@@ -183,7 +185,7 @@ static void BuildLayer(Renderer* renderer, RendererUBO* globals, RendererResourc
                 auto shader = r->GetApplication()->ResolveRelativePathBase(
                     splat ? String("Data/Shaders/ETransparency_Splat.spv")
                           : Format("Data/Shaders/ETransparency_{}_{}{}{}_{}.spv",
-                                   transmission ? "Transmission" : av ? "AVBOIT" : "Forward",
+                                   transmission ? "Transmission" : additive ? "AVBOITAdd" : av ? "AVBOIT" : "Forward",
                                    int(hasFog), int(shadows), int(probes),
                                    capacity ? "Capture" : reduced ? "Reduced" : "Normal"));
                 if (probes && !splat)
@@ -236,6 +238,8 @@ static void BuildLayer(Renderer* renderer, RendererUBO* globals, RendererResourc
                     blend.srcColorBlendFactor = Blend::One;
                     r->BindTextureRTV(p, d, layer, blend);
                     r->BindTextureRTV(p, s, layer, blend);
+                    if (additive)
+                        r->BindTextureRTV(p, add, layer, blend);
                 }
                 r->BindPushConstant(p, kPS, 0, sizeof(Draw));
                 using Raster = RHIPipelineState::PipelineStateDesc::Rasterizer;
@@ -245,6 +249,10 @@ static void BuildLayer(Renderer* renderer, RendererUBO* globals, RendererResourc
             {
                 if (splat)
                     r->CmdBeginGraphics(p, cmd, extent, {{{RHIAttachmentLoadOp::DontCare}}});
+                else if (additive)
+                    r->CmdBeginGraphics(p, cmd, extent, {{{RHIAttachmentLoadOp::Clear, {}},
+                                                         {RHIAttachmentLoadOp::Clear, {}},
+                                                         {RHIAttachmentLoadOp::Clear, {}}}});
                 else
                     r->CmdBeginGraphics(p, cmd, extent,
                                         {{{RHIAttachmentLoadOp::Clear, {}}, {RHIAttachmentLoadOp::Clear, {}}}});
@@ -298,7 +306,8 @@ static void BuildLayer(Renderer* renderer, RendererUBO* globals, RendererResourc
         Format("{} resolve", label), RHIDeviceQueueType::Graphics, 0u,
         [=](PassHandle p, Renderer* r)
         {
-            auto path = reduced ? "Data/Shaders/ECSOITResolve_Reduced.spv" : "Data/Shaders/ECSOITResolve.spv";
+            auto path = additive ? (reduced ? "Data/Shaders/ECSOITResolve_AddReduced.spv" : "Data/Shaders/ECSOITResolve_Add.spv")
+                                 : (reduced ? "Data/Shaders/ECSOITResolve_Reduced.spv" : "Data/Shaders/ECSOITResolve.spv");
             uint32_t gridResolve = av;
             r->BindShader(p, kCS, "main", r->GetApplication()->ResolveRelativePathBase(path), AsBytes(AsSpan(gridResolve)));
             if (reduced)
@@ -309,6 +318,8 @@ static void BuildLayer(Renderer* renderer, RendererUBO* globals, RendererResourc
             r->BindTextureSRV(p, input.specular, "inputSpecular", kCompute, hdr);
             r->BindTextureSRV(p, d, "layerDiffuse", kCompute, layer);
             r->BindTextureSRV(p, s, "layerSpecular", kCompute, layer);
+            if (additive)
+                r->BindTextureSRV(p, add, "layerAdditive", kCompute, layer);
             r->BindTextureUAV(p, out.diffuse, "diffuse", kCompute, hdr);
             r->BindTextureUAV(p, out.specular, "specular", kCompute, hdr);
         },

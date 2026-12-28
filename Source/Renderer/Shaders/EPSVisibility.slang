@@ -8,6 +8,7 @@ RWTexture2D<uint> overdraw;
 #ifdef RASTER_MASKED
 import IGPUScene;
 import IMaterialTexture;
+import IRasterMaterial;
 import IRasterMeshlet;
 import IScreenSpace;
 
@@ -30,7 +31,7 @@ float Coverage(MaskedVertex v, uint2 pixel)
     float a = m.baseColorFactor.a;
     if (m.baseColorTexture != ~0u)
         a *= SampleCoverage(m.baseColorTexture, m.baseColorUV, v.uv, channel).a;
-    if (a <= 0) discard;
+    if (RasterAlpha(m, a) <= 0) discard;
     // Debug views can route the two post-opaque queues through visibility.
     if (m.alphaMode != GSAlphaMode::Stochastic) return 1;
     if (m.transmissionFactor > 0 && !(globalParams.dbgMaterialFlags & uint(MaterialFlagsBits.DbgDiffuseOnly)))

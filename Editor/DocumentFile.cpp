@@ -95,7 +95,8 @@ namespace Editor
                     return false;
             for (auto m : s.materials)
             {
-                bool valid = m.cullMode <= GSCullMode::Front && m.alphaMode <= GSAlphaMode::Blended;
+                bool valid = m.cullMode <= GSCullMode::Front && m.alphaMode <= GSAlphaMode::Discard &&
+                             m.alphaCutoff >= 0.f && m.alphaCutoff <= 1.f && m.unlit <= 1u;
                 RemapTextures(m,
                               [&](uint32_t id)
                               {

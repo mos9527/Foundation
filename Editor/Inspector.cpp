@@ -760,9 +760,9 @@ namespace Editor
                 ImGui::EndDisabled();
             }
             bool raster = v.pipeline == Pipeline::Raster, progressive = v.pipeline == Pipeline::Progressive;
-            if (raster && sections.Show("Transparency", "alpha opacity transmission stochastic forward reference AVBOIT"))
+            if (raster && sections.Show("Transparency", "alpha opacity blended additive transmission stochastic forward reference AVBOIT"))
             {
-                UI::Property("Blended alpha");
+                UI::Property("Blend method");
                 int method = int(cfg.transparency) - 1;
                 if (ImGui::Combo("##rasterTransparency", &method, kRasterTransparencyNames,
                                  int(std::size(kRasterTransparencyNames))))
@@ -770,7 +770,7 @@ namespace Editor
                     cfg.transparency = RasterTransparency(method + 1);
                     v.rebuild = true;
                 }
-                ImGui::SetItemTooltip("Applies only to materials with Alpha Mode set to Blended. "
+                ImGui::SetItemTooltip("Applies to Blended and Additive materials. "
                                       "Transmission uses a separate screen-space pass.");
                 if (cfg.transparency == RasterTransparency::AVBOIT)
                 {
@@ -1548,13 +1548,23 @@ namespace Editor
             w.EditValue(ColorProperty("Base color", m.baseColorFactor), "Edit Material", Section::Materials);
             UI::Property("Alpha Mode");
             int alphaMode = int(m.alphaMode);
-            if (ImGui::Combo("##alphaMode", &alphaMode, "Stochastic\0Blended\0"))
+            if (ImGui::Combo("##alphaMode", &alphaMode, "Stochastic\0Blended\0Additive\0Discard\0"))
             {
                 m.alphaMode = GSAlphaMode(alphaMode);
                 w.Edited("Set Alpha Mode", Fields(Section::Materials));
             }
-            ImGui::SetItemTooltip("Applies when base color or its texture has transparency. Stochastic writes depth; "
-                                  "Blended uses the view's transparency method. Transmission takes priority.");
+            ImGui::SetItemTooltip("Stochastic samples coverage. Blended attenuates the background. Additive uses alpha "
+                                  "as intensity. Discard cuts holes below the threshold. Transmission takes priority.");
+            if (m.alphaMode == GSAlphaMode::Discard)
+                w.EditValue(FloatProperty("Alpha cutoff", m.alphaCutoff, 0, 1), "Edit Material", Section::Materials);
+            UI::Property("Raster unlit");
+            bool unlit = m.unlit != 0;
+            if (ImGui::Checkbox("##unlit", &unlit))
+            {
+                m.unlit = unlit;
+                w.Edited("Set Raster Unlit", Fields(Section::Materials));
+            }
+            ImGui::SetItemTooltip("Use base color plus emission without surface lighting. Fog still applies.");
             w.EditValue(HDRColorProperty("Emission", m.emissiveFactor), "Edit Material", Section::Materials);
             w.EditValue(FloatProperty("Normal scale", m.normalScale, -8, 8), "Edit Material", Section::Materials);
             w.EditValue(FloatProperty("IOR", m.ior, 1, 3), "Edit Material", Section::Materials);
@@ -1667,7 +1677,8 @@ namespace Editor
                 w.activeMaterial = slots.empty() ? 0 : slots.front();
             if (sections.Show("Material", "surface base color metallic roughness emissive emission HDR exposure normal "
                                           "shader face culling double-sided transmission ior specular sheen clearcoat "
-                                          "subsurface anisotropy hair Chiang beta alpha mode stochastic blended cuticle tilt textures UV "
+                                          "subsurface anisotropy hair Chiang beta alpha mode stochastic blended additive discard "
+                                          "cutoff unlit cuticle tilt textures UV "
                                           "transform offset scale rotation"))
                 MaterialControls(w, {slots.data(), slots.size()}, sceneMaterials);
             bool hair = w.scene->materials[w.activeMaterial].shaderBlockID == 1;

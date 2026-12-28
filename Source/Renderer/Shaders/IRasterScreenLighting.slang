@@ -3,6 +3,7 @@ import IFlags;
 import IMath;
 import IBxDF;
 import IRasterScreenIndirect;
+import IRasterMaterial;
 import IScreenSpace;
 import ITables;
 

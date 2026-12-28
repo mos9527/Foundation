@@ -40,7 +40,9 @@ FND_GPU_PUBLIC enum class GSCullMode : uint32_t
 FND_GPU_PUBLIC enum class GSAlphaMode : uint32_t
 {
     Stochastic = 0,
-    Blended = 1
+    Blended = 1,
+    Additive = 2,
+    Discard = 3
 };
 
 FND_GPU_PUBLIC struct GSMaterial
@@ -94,6 +96,8 @@ FND_GPU_PUBLIC struct GSMaterial
     FND_GPU_PUBLIC GSUVTransform clearcoatRoughnessUV;
     FND_GPU_PUBLIC GSCullMode cullMode FND_GPU_DEFAULT(GSCullMode::Back);
     FND_GPU_PUBLIC GSAlphaMode alphaMode FND_GPU_DEFAULT(GSAlphaMode::Stochastic);
+    FND_GPU_PUBLIC float alphaCutoff FND_GPU_DEFAULT(0.5f);
+    FND_GPU_PUBLIC uint32_t unlit FND_GPU_DEFAULT(0u);
 #ifdef __cplusplus
     bool HasAlpha(bool opaqueTexture) const
     {
@@ -122,7 +126,7 @@ FND_GPU_PUBLIC struct GSLight
 #ifdef __cplusplus
 #pragma pack(pop)
 static_assert(sizeof(GSUVTransform) == 20);
-static_assert(sizeof(GSMaterial) == 440);
+static_assert(sizeof(GSMaterial) == 448);
 inline constexpr size_t kMaterialBakeBytes = offsetof(GSMaterial, alphaMode); // Raster routing does not affect GI.
 static_assert(sizeof(GSLight) == 84);
 #endif

@@ -45,10 +45,10 @@ void main(uint2 pixel : SV_DispatchThreadID)
     float z = depth.Load(tap);
     float3 diffuse = pc.baseIsEmissive && z <= EPS ? 0 : baseDiffuse.Load(tap).rgb;
     float3 specular = baseSpecular.Load(tap).rgb;
-    if (z > EPS)
+    float4 packed = RT1.Load(tap);
+    if (z > EPS && !RasterUnlit(packed))
     {
         float4 material = RT0.Load(tap);
-        float4 packed = RT1.Load(tap);
         float3 n = unpackUnitOctahedralSnorm(packed.xy * 2 - 1);
         float3 p = ReconstructScreenPosition(pixel, z, float2(extent), globalParams.inverseViewProj);
         float3 v = SurfaceToCamera(globalParams, p);

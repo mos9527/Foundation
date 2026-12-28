@@ -54,6 +54,7 @@ public class MainActivity extends Activity {
             new Example("ExampleRenderer_Dynamic", "Dynamic", "Demonstrates CPU branch bending, GPU leaf flutter and instanced foliage with an adjustable shutter."),
             new Example("ExampleRenderer_Gltf", "Gltf", "Explore a glTF scene in its rest pose with an orbit camera."),
             new Example("ExampleRenderer_Probes", "Probes", "Explore baked diffuse lighting in a series of rooms with a moving sphere."),
+            new Example("ExampleRenderer_Materials", "Materials", "Explore raster material coverage, shading and transmission in a procedural gallery and a dense sphere grid."),
             new Example("ExampleRenderer_OIT", "OIT", "Explore stochastic transparency with overlapping panes, interwoven ribbons and nested shells."),
             new Example("ExampleRenderer_Volume", "Volume", "Explore volumetric fog using baked density frames and animated 3D textures."),
             new Example("Example_BindlessSimple", "BindlessSimple", "Demonstrates bindless texture sampling with a pool of procedurally generated textures. The fullscreen shader cycles through many sampled images without rebinding descriptors."),

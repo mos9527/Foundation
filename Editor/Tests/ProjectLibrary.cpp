@@ -460,12 +460,13 @@ int main(int argc, char** argv)
     constexpr float points[][5] = {{0, 0, 0, 0, 0}, {1, 0, 0, 1, 0}, {0, 1, 0, 0, 1}};
     std::ofstream(source / "triangle.bin", std::ios::binary)
         .write(reinterpret_cast<char const*>(points), sizeof(points));
-    String json = R"({"asset":{"version":"2.0"},"extensionsUsed":["KHR_texture_transform","EXT_foundation_environment"],
+    String json = R"({"asset":{"version":"2.0"},"extensionsUsed":["KHR_texture_transform","KHR_materials_unlit","EXT_foundation_environment"],
 "buffers":[{"uri":"triangle.bin","byteLength":60}],"bufferViews":[{"buffer":0,"byteLength":60,"byteStride":20}],"accessors":[
 {"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},
 {"bufferView":0,"byteOffset":12,"componentType":5126,"count":3,"type":"VEC2"}],
 "images":[{"uri":"color.png"}],"textures":[{"source":0}],
-"materials":[{"doubleSided":true,"pbrMetallicRoughness":{"baseColorTexture":{"index":0,"texCoord":1,
+"materials":[{"doubleSided":true,"alphaMode":"MASK","alphaCutoff":0.625,"extensions":{"KHR_materials_unlit":{}},
+"pbrMetallicRoughness":{"baseColorTexture":{"index":0,"texCoord":1,
 "extensions":{"KHR_texture_transform":{"texCoord":0,"offset":[0.25,-0.5],"scale":[-2,3],"rotation":1.25}}}},
 "emissiveTexture":{"index":0,"extensions":{"KHR_texture_transform":{"offset":[0.5,0]}}}}],
 "meshes":[{"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":1,"TEXCOORD_1":1},"material":0}]}],"nodes":[{"mesh":0}],
@@ -511,6 +512,8 @@ int main(int argc, char** argv)
     CHECK(scene.meshes.size() == 1 && scene.textures.size() == 1);
     CHECK(scene.materials[0].cullMode == GSCullMode::Back);
     CHECK(scene.materials[1].cullMode == GSCullMode::None);
+    CHECK(scene.materials[1].alphaMode == GSAlphaMode::Discard && scene.materials[1].alphaCutoff == .625f &&
+          scene.materials[1].unlit == 1);
     checkUVs(scene.materials[1]);
     CHECK(scene.meshes[0].source->vertices[1].uv == float2(1, 0));
     CHECK(scene.meshes[0].source->lightmapUV[1] == float2(1, 0));
@@ -609,6 +612,7 @@ int main(int argc, char** argv)
         json.replace(at, field.size(), value);
     };
     replace("\"buffer\":0", "\"buffer\":1");
+    replace("\"alphaMode\":\"MASK\"", "\"alphaMode\":\"BLEND\"");
     replace("\"buffers\":[", "\"buffers\":[{\"byteLength\":" + count + "},");
     replace("],\"accessors\"", ",{\"buffer\":0,\"byteLength\":" + count + "}],\"accessors\"");
     replace("\"uri\":\"color.png\"", "\"bufferView\":1,\"mimeType\":\"image/png\"");
@@ -631,6 +635,7 @@ int main(int argc, char** argv)
     CHECK_MSG(library->Import(ProjectLibrary::Text(glbPath).c_str(), entry, error), "{}", error);
     SceneData packed;
     CHECK_MSG(library->Model(entry, packed, nullptr, cancel, error), "{}", error);
+    CHECK(packed.materials[1].alphaMode == GSAlphaMode::Blended && packed.materials[1].unlit == 1);
     CHECK(packed.textures.size() == 1 && packed.textures[0].assetID == entry.id && !packed.textures[0].part.empty());
     {
         auto placement = ProjectLibrary::Text(root / "Placed.fndoc");

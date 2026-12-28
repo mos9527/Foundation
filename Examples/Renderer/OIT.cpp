@@ -41,6 +41,12 @@ namespace
         uint32_t layers{9};
         float alpha{.24f}, transmission{}, speed{18.f}, angle{};
         bool playing{}, accumulate{true};
+        bool additive{}, mixedAdditive{}, unlit{};
+
+        bool Additive(uint32_t id) const
+        {
+            return alphaMode == GSAlphaMode::Blended && (additive || (mixedAdditive && !(id & 1)));
+        }
     };
 
     FExampleOrbitCamera Home()
@@ -240,6 +246,99 @@ namespace
         Println("Progressive and realtime path tracer face culling checks passed");
     }
 
+    void CheckAlphaModes(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle plane, uint32_t opaque, uint32_t mask)
+    {
+        // Nine columns over a red backdrop. The two pairs on the right exchange the order
+        // of a half-intensity additive light and a 50% black pane.
+        auto scene = gpu.BeginScene(12, 12, 2);
+        scene.lights[0] = {.flags = kGSLightTypeEnvironment, .color = kY, .power = 1};
+        scene.lights[1] = {.flags = kGSLightTypeDirectional | to_integer(GSLightFlagsBits::UseShadow),
+                           .color = kY, .power = 1, .direction = -kZ};
+        auto m = scene.materials;
+        for (uint32_t i = 0; i < 12; ++i)
+        {
+            float z = i == 11 ? -.5f : i >= 9 ? -.25f : 0;
+            float x = i == 11 ? 0 : (2.f * (i >= 9 ? i - 3 : i) - 8) * (1 - z / 2);
+            scene.instances[i] = {.transform = {x, 0, z}, .rotation = angleAxis(half_pi<float>(), kX),
+                                  .materialIndex = i, .resourceIndex = plane.index};
+            m[i] = {.baseColorFactor = {.5f, .5f, 0, .5f}, .emissiveFactor = .125f * kX,
+                    .roughnessFactor = 1, .alphaMode = GSAlphaMode::Discard, .unlit = 1};
+        }
+        m[0].baseColorFactor.w = .499f;
+        m[2].baseColorFactor.w = .501f;
+        for (uint32_t i : {3u, 5u})
+        {
+            m[i] = {.baseColorTexture = mask, .baseColorFactor = {0, 1, 1, .5f}, .emissiveFactor = .5f * kX,
+                    .transmissionFactor = .5f, .ior = 1, .alphaMode = GSAlphaMode::Discard,
+                    .alphaCutoff = i == 3 ? .25f : .15f, .unlit = 1};
+        }
+        m[4] = {.baseColorTexture = opaque, .baseColorFactor = float4(1), .alphaMode = GSAlphaMode::Additive, .unlit = 1};
+        m[6] = m[10] = {.baseColorFactor = {0, 0, 0, .5f}, .alphaMode = GSAlphaMode::Blended, .unlit = 1};
+        m[7] = m[9] = {.baseColorFactor = {1, 0, 0, .5f}, .alphaMode = GSAlphaMode::Additive, .unlit = 1};
+        m[8].baseColorFactor.w = m[8].alphaCutoff = 0;
+        scene.instances[11].scale = {20, 1, 2};
+        // A lit metallic value rounding to the unlit code must still receive shadows.
+        m[11] = {.baseColorFactor = {0, 0, 0, 1}, .emissiveFactor = .25f * kX,
+                 .metallicFactor = 1.f / 1023, .roughnessFactor = 1};
+        gpu.EndScene(scene, 0u);
+        CHECK(gpu.HasRasterAdditive() && gpu.GetInstance(4).rasterQueue == RasterQueue::Transparency);
+        CHECK(gpu.GetInstance(1).rasterQueue == RasterQueue::Opaque && gpu.GetInstance(5).rasterQueue == RasterQueue::Transmission);
+
+        auto check = [&](RasterTransparency mode, bool reduced, bool shadows)
+        {
+            auto* r = ctx.renderer.get();
+            bool pick = true;
+            RendererConfig cfg{.viewFlags = {}, .temporalReconstruction = true, .transparency = mode,
+                               .oitGridShading = reduced, .rasterPickActive = &pick, .renderExtent = {9 * 64, 64}};
+            if (shadows) cfg.viewFlags |= ViewFlagsBits::EnableRasterRTShadows;
+            cfg.rasterShadowScalePercent = 100;
+            cfg.rasterDenoise = cfg.rasterNEEAT = false;
+            RendererUBO ubo{};
+            RendererOutputs out;
+            r->BeginSetup();
+            auto resources = CreateGPUSceneRendererResources(r, &gpu);
+            BuildGPUSceneUpdatePass(r, resources);
+            BuildRasterRenderGraph(r, &ubo, resources, cfg, out, {});
+            auto rgb = Examples_ReadbackColor(r, out.diffuse, cfg.renderExtent, 8);
+            auto ids = Examples_ReadbackRGBA8(r, out.instanceID, cfg.renderExtent);
+            auto picked = Examples_ReadbackRGBA8(r, out.pickInstanceID, cfg.renderExtent);
+            auto signal = shadows ? Examples_ReadbackColor(r, out.directSpecular, cfg.renderExtent, 8) : kInvalidHandle;
+            r->EndSetup();
+            FExampleOrbitCamera camera{.radius = 2, .rot = quat(0, 0, 0, 1), .fovY = 2 * std::atan(.5f)};
+            constexpr float expected[]{.25f, .625f, .625f, .25f, .25f + 1.f / 3, .5f, .375f, .625f, .625f};
+            for (int frame = 0; frame < 2; ++frame)
+            {
+                gpu.UpdateUBO(ubo);
+                Examples_UpdateCameraUBO(ubo, r, camera, cfg);
+                Examples_NewFrame(r);
+                r->WaitForFrame();
+                auto pixels = r->DerefResource(rgb).Get<RHIBuffer*>()->Map<uint16_t>();
+                auto winners = r->DerefResource(ids).Get<RHIBuffer*>()->Map<uint32_t>();
+                auto selection = r->DerefResource(picked).Get<RHIBuffer*>()->Map<uint32_t>();
+                for (uint32_t i = 0; i < std::size(expected); ++i)
+                {
+                    uint32_t p = 32 * cfg.renderExtent.x + 64 * i + 32;
+                    CHECK(winners[p] == (i == 1 || i == 2 || i == 8 ? i : 11u));
+                    CHECK(selection[p] == (i == 0 || i == 3 ? 11u : i));
+                    float red = glm::unpackHalf1x16(pixels[4 * p]);
+                    CHECK_MSG(std::abs(red - expected[i]) < .002f, "Alpha mode {} column {}: {} vs {}",
+                              uint32_t(mode), i, red, expected[i]);
+                    if (shadows && i >= 3 && i <= 5)
+                    {
+                        auto direct = r->DerefResource(signal).Get<RHIBuffer*>()->Map<uint16_t>();
+                        float visibility = glm::unpackHalf1x16(direct[4 * p + 3]);
+                        CHECK_MSG(std::abs(visibility - (i == 5 ? .5f : 1.f)) < .002f, "Shadow {}: {}", i, visibility);
+                    }
+                }
+            }
+            Examples_ResetRenderer(ctx);
+        };
+        check(RasterTransparency::ForwardReference, false, false);
+        check(RasterTransparency::AVBOIT, false, ctx.device->GetCapabilities().raytracingInline);
+        check(RasterTransparency::AVBOIT, true, false);
+        Println("Discard, unlit, additive, transmission and picking checks passed");
+    }
+
     void CheckMaterialRouting(ExampleVulkanContext& ctx)
     {
         GPUScene gpu(ctx.device.Get(), ctx.jobs.get(), GLOBAL_ALLOC, {});
@@ -399,6 +498,7 @@ namespace
                             RasterQueueBit(Q::Transmission), RasterQueueBit(Q::Transparency) | RasterQueueBit(Q::Transmission)})
             check(RasterTransparency::ForwardReference, false, filter);
         Println("Raster queue filtering, picking and coverage checks passed");
+        CheckAlphaModes(ctx, gpu, plane, opaque, mask);
         CheckBlendedProbes(ctx, gpu, plane);
     }
 
@@ -471,7 +571,8 @@ namespace
                                        .ior = 1.5f,
                                        .specularFactor = 1,
                                        .specularColorFactor = float3(1),
-                                       .alphaMode = s.alphaMode};
+                                       .alphaMode = s.Additive(id) ? GSAlphaMode::Additive : s.alphaMode,
+                                       .unlit = s.unlit};
             }
 
             // A solid reference through the stack makes the attenuation easy to see.
@@ -697,7 +798,7 @@ namespace
             auto* words = r->DerefResource(list).Get<RHIBuffer*>()->Map<uint32_t>();
             uint32_t count = words[0];
             CHECK_MSG(count <= capture.capacity, "OIT reference overflow: {} fragments", count);
-            bool const blended = settings.alpha < 1 || settings.transmission > 0;
+            bool const blended = settings.alpha < 1 || settings.transmission > 0 || settings.Additive(0);
             CHECK((count > 0) == (blended && settings.alpha > 0));
             float const opacity = settings.alpha;
             Vector<Fragment> sorted(GLOBAL_ALLOC);
@@ -708,7 +809,16 @@ namespace
             for (auto const& f : sorted)
             {
                 CHECK(f.pixel < pixels && f.depth > 0 && std::isfinite(f.depth) && f.layer < settings.layers);
-                CHECK(std::abs(f.rgba.w - opacity) < 1e-6f);
+                bool add = settings.transmission == 0 && settings.Additive(f.layer);
+                CHECK(std::abs(f.rgba.w - (add ? -opacity : opacity)) < 1e-6f);
+                if (settings.unlit && !settings.transmission && (!cfg.froxel.enabled || add))
+                {
+                    float t = settings.layers == 1 ? .5f : float(f.layer) / (settings.layers - 1);
+                    float3 base = Spectrum(settings.shape == Shape::Shells ? std::sqrt(t) : t);
+                    // Fog can attenuate additive light, but must not add in-scattering again.
+                    float tr = cfg.froxel.enabled ? dot(float3(f.rgba), base) / dot(base, base) : 1.f;
+                    CHECK(tr >= 0 && tr <= 1.00001f && length(float3(f.rgba) - tr * base) < 1e-5f);
+                }
             }
             std::sort(sorted.begin(), sorted.end(),
                       [](Fragment const& a, Fragment const& b)
@@ -742,8 +852,9 @@ namespace
                 while (cursor < count && sorted[cursor].pixel == pixel)
                 {
                     float4 rgba = sorted[cursor++].rgba;
-                    ref = double(rgba.w) * glm::dvec3(rgba) + (1. - rgba.w) * ref;
-                    tr *= 1. - rgba.w;
+                    double visibility = 1. - std::max(0.f, rgba.w);
+                    ref = std::abs(double(rgba.w)) * glm::dvec3(rgba) + visibility * ref;
+                    tr *= visibility;
                 }
                 auto err = ref - rgb(od) - rgb(os);
                 squared += glm::dot(err, err);
@@ -816,6 +927,10 @@ int main(int argc, char** argv)
     args("layers", s.layers) >> s.layers;
     args("alpha", s.alpha) >> s.alpha;
     args("transmission", s.transmission) >> s.transmission;
+    s.additive = args["additive"];
+    s.mixedAdditive = args["mixed-additive"];
+    s.unlit = args["unlit"];
+    CHECK(!(s.additive && s.mixedAdditive));
     bool test = args["test-oit"];
     s.accumulate = !test && !args["single"];
     s.playing = args["play"];
@@ -874,7 +989,7 @@ int main(int argc, char** argv)
     RendererConfig cfg{.viewFlags = {}, .cullFlags = CullFlagsBits::Frustum};
     String transparency;
     Reference reference;
-    args("transparency", test ? "forward" : "stochastic") >> transparency;
+    args("transparency", test || s.additive || s.mixedAdditive ? "forward" : "stochastic") >> transparency;
     s.alphaMode = transparency == "stochastic" ? GSAlphaMode::Stochastic : GSAlphaMode::Blended;
     if (transparency == "forward")
         cfg.transparency = RasterTransparency::ForwardReference;
@@ -946,8 +1061,9 @@ int main(int argc, char** argv)
         if (reset || input.wantResizeOrRebuild || turn > 0 || s.order == Order::Shuffle)
         {
             auto queues = gpu.GetRasterQueueMask();
+            bool additive = gpu.HasRasterAdditive();
             sculpture.Submit(gpu, s, cfg.viewFlags & ViewFlagsBits::EnableRasterRTShadows);
-            input.wantResizeOrRebuild |= queues != gpu.GetRasterQueueMask();
+            input.wantResizeOrRebuild |= queues != gpu.GetRasterQueueMask() || additive != gpu.HasRasterAdditive();
         }
         if (window)
             hud.DrawOrder(input, gpu, int(ctx.renderer->GetSwapchainExtent().x));

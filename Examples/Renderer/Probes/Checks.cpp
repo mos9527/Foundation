@@ -137,7 +137,7 @@ namespace ProbeExample
         GPUScene gpu(ctx.device.Get(), ctx.jobs.get(), GLOBAL_ALLOC, {});
         auto plane = Upload(gpu, Examples_MakePlaneMesh(1));
         gpu.Join();
-        auto commit = [&](int frame)
+        auto commit = [&](int frame, float discardAlpha = -1.f)
         {
             auto scene = gpu.BeginScene(5, 5, 1, false);
             scene.lights[0] = {.flags = kGSLightTypeEnvironment};
@@ -153,6 +153,13 @@ namespace ProbeExample
             panel(1, -.4f, .85f, .4f, {0, 0, 1, frame == 2 ? 0.f : .5f});
             panel(2, .66f, 0, .66f, {0, 1, 0, 1});
             panel(3, .66f, .05f, .66f, {0, 0, 1, frame == 2 ? 1.f : .5f});
+            if (discardAlpha >= 0)
+                for (auto i : {1, 3})
+                {
+                    scene.materials[i].alphaMode = GSAlphaMode::Discard;
+                    scene.materials[i].baseColorFactor.w = discardAlpha;
+                    scene.materials[i].unlit = 1;
+                }
             for (auto i : {2, 3})
             {
                 scene.instances[i].scale.x *= -1;
@@ -182,9 +189,13 @@ namespace ProbeExample
         auto ids = Examples_ReadbackColor(r, out.instanceID, cfg.renderExtent, 4);
         r->EndSetup();
         Vector<uint32_t> winners(129 * 97, GLOBAL_ALLOC);
-        for (int frame = 0; frame < 3; ++frame)
+        // Refill Hi-Z before each cutoff check to exercise the early and late masked lists.
+        struct Step { int frame; float discardAlpha{-1.f}; };
+        constexpr Step steps[]{{0}, {1}, {2}, {0}, {1, .499f}, {0}, {1, .5f}, {0}, {1, .501f}};
+        for (uint32_t step = 0; step < std::size(steps); ++step)
         {
-            if (frame) commit(frame);
+            auto [frame, alpha] = steps[step];
+            if (step) commit(frame, alpha);
             gpu.UpdateUBO(ubo);
             Examples_UpdateCameraUBO(ubo, r, camera, cfg);
             Examples_NewFrame(r);
@@ -194,7 +205,7 @@ namespace ProbeExample
             auto* packed = r->DerefResource(normals).Get<RHIBuffer*>()->Map<uint32_t>();
             CHECK(id[96 * 129 + 128] == (frame ? UINT32_MAX : 4u));
             if (!frame) continue;
-            if (frame == 1) std::copy_n(id, winners.size(), winners.data());
+            if (step == 1) std::copy_n(id, winners.size(), winners.data());
             for (uint32_t side : {0u, 1u})
             {
                 uint32_t covered = 0;
@@ -205,14 +216,21 @@ namespace ProbeExample
                         CHECK(id[pixel] / 2 == side);
                         bool front = id[pixel] & 1;
                         CHECK(rgb[4 * pixel + (front ? 2 : side)] == 255);
-                        CHECK((packed[pixel] >> 30) == (front && frame == 1 ? 2u : 0u));
+                        CHECK((packed[pixel] >> 30) == (front && step == 1 ? 2u : 0u));
                         covered += front;
                     }
-                CHECK(frame == 1 ? covered > 64 && covered < 192 : covered == 256 * side);
+                if (alpha >= 0)
+                {
+                    CHECK(covered == (alpha >= .5f ? 256u : 0u));
+                }
+                else
+                {
+                    CHECK(frame == 1 ? covered > 64 && covered < 192 : covered == 256 * side);
+                }
             }
         }
         Examples_ResetRenderer(ctx);
-        std::fprintf(stderr, "Visibility resolve: early/late IDs, masked coverage and reactive bits passed\n");
+        std::fprintf(stderr, "Visibility resolve: early/late IDs, stochastic and discard coverage and reactive bits passed\n");
 
         commit(3);
         r = ctx.renderer.get();
