@@ -3833,6 +3833,7 @@ namespace ProbeExample
             float ns = 0;
             auto stamps = r->DbgProfilePassTiming(r->GetSync(), ns);
             uint64_t first = UINT64_MAX, last = 0;
+            ExampleMaterialTiming material;
             for (auto& node : nodes)
             {
                 if (frame < 8 || !node.used || 2u * node.handle + 1 >= stamps.size())
@@ -3844,9 +3845,10 @@ namespace ProbeExample
                 last = std::max(last, b);
                 if (node.name == "Lighting" || node.name == "Probe debug")
                     times.push_back((b - a) * double(ns) * 1e-6);
-                if (node.name == "Material resolve")
-                    resolve.push_back((b - a) * double(ns) * 1e-6);
+                material.Add(node.name, a, b);
             }
+            if (material.last > material.first)
+                resolve.push_back((material.last - material.first) * double(ns) * 1e-6);
             if (last > first)
                 frames.push_back((last - first) * double(ns) * 1e-6);
             r->ExecuteFrame();
@@ -3857,7 +3859,7 @@ namespace ProbeExample
             if (samples->empty()) continue;
             std::sort(samples->begin(), samples->end());
             std::fprintf(stderr, "Probe profile %s GPU median %.4f ms p95 %.4f ms (%zu frames)\n",
-                         samples == &frames ? "graph" : "material resolve", (*samples)[samples->size() / 2],
+                         samples == &frames ? "graph" : "material total", (*samples)[samples->size() / 2],
                          (*samples)[(samples->size() - 1) * 95 / 100], samples->size());
         }
         if (!times.empty())

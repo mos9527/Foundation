@@ -68,6 +68,13 @@ struct RasterFeatureContext
 using RasterFeature = RenderFeature<RasterFeatureContext, RasterInjectionPoint::BeforeLighting>;
 using RasterEffectCallback = RasterFeature::Callback;
 
+// Diagnostic resources belong to the current render graph. Request before graph setup.
+struct RasterMaterialCapture
+{
+    ResourceHandle counts{kInvalidHandle}, commands{kInvalidHandle}, tiles{kInvalidHandle};
+    ResourceHandle writes{kInvalidHandle}, visibility{kInvalidHandle};
+};
+
 /**
  * @brief Builds the RenderGraph for the Raster renderer. Requires mesh shader support.
  * @param sceneColor Optional request for the final diffuse + specular sum. Returns

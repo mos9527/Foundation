@@ -33,4 +33,6 @@ namespace Materials
     };
 
     void CheckMaterials(ExampleVulkanContext& ctx, GPUScene& gpu, Scene const& scene);
+    void InspectBins(ExampleVulkanContext& ctx, GPUScene& gpu, Scene const& scene, Settings const& s, RHIExtent2D size,
+                     bool stress = false);
 } // namespace Materials

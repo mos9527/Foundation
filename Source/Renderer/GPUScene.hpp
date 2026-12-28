@@ -223,6 +223,7 @@ public:
         bool probeSunUnavailable{}; // Sun transfer requires one valid directional light.
         GSOffsetCount previousPoses;
         GSOffsetCount materials;
+        uint64_t rasterMaterialAddress{}; // GSRasterMaterial[materials.count] in the same snapshot.
         GSOffsetCount lights;
         GSOffsetCount emissiveClusters;
         struct LightBVH
@@ -327,6 +328,7 @@ public:
     [[nodiscard]] Span<const HistoryDraw> GetGeometryHistoryDraws() const;
     // Rebuild raster graphs when a new post-opaque queue becomes active.
     [[nodiscard]] uint32_t GetRasterQueueMask() const { return mLastUpdateResult.rasterQueueMask; }
+    [[nodiscard]] uint64_t GetRasterMaterialAddress() const { return mLastUpdateResult.rasterMaterialAddress; }
     [[nodiscard]] bool HasRasterAdditive() const { return mLastUpdateResult.rasterAdditive; }
 
     void BeginDynamicUpdate();

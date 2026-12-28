@@ -311,6 +311,26 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
                                 owner.mLastUpdateResult.instances, owner.mLastUpdateResult.instancesHash);
     res.materials = UploadTable(mMaterialBuffer, tables.materials, res.materialsHash,
                                 owner.mLastUpdateResult.materials, owner.mLastUpdateResult.materialsHash);
+    // The binding table is one contiguous snapshot. Pass its device address at recording time so
+    // live material edits do not invalidate other views' graphs or require another paged lookup.
+    auto const& previous = owner.mLastUpdateResult;
+    if (previous.materialsHash == res.materialsHash && previous.materials.count == res.materials.count)
+        res.rasterMaterialAddress = previous.rasterMaterialAddress;
+    else
+    {
+        auto [bindings, offset] = mRasterMaterialBuffer.Allocate(res.materials.count);
+        uint32_t next[kRasterProgramCount]{};
+        for (uint32_t i = 0; i < res.materials.count; ++i)
+        {
+            uint32_t program = tables.materials[i].unlit ? kRasterUnlit : kRasterStandard;
+            bindings[i] = {program, next[program]++};
+        }
+        if (bindings)
+        {
+            auto range = mRasterMaterialBuffer.Resolve(offset, res.materials.count);
+            res.rasterMaterialAddress = range.buffer->GetBufferAddress() + range.offset;
+        }
+    }
     res.lights = UploadTable(mLightBuffer, tables.lights, res.lightsHash, owner.mLastUpdateResult.lights,
                              owner.mLastUpdateResult.lightsHash);
     // Light BVH update

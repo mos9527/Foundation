@@ -1511,6 +1511,66 @@ namespace Editor
             }
         }
 
+        void MaterialShaderControls(Workspace& w, GSMaterial& m)
+        {
+            // Unlit uses the Principled block for path tracing. Commit both fields as one shader choice.
+            struct Shader
+            {
+                const char* name;
+                uint32_t shaderBlockID, unlit;
+            };
+            static constexpr Shader shaders[] = {{"Principled", 0, 0}, {"Hair", 1, 0}, {"Unlit", 0, 1}};
+            static constexpr const char* alphaModes[] = {"Stochastic", "Blended", "Additive", "Discard"};
+            auto current = std::ranges::find_if(shaders, [&](const Shader& shader)
+            { return m.shaderBlockID == shader.shaderBlockID && m.unlit == shader.unlit; });
+            int alphaMode = int(m.alphaMode);
+            UI::Property("Shader");
+            if (ImGui::BeginCombo("##shader", current == std::end(shaders) ? "Custom" : current->name,
+                                  ImGuiComboFlags_HeightLarge))
+            {
+                for (auto const& shader : shaders)
+                {
+                    bool selected = current == &shader;
+                    if (ImGui::Selectable(shader.name, selected) && !selected)
+                    {
+                        m.shaderBlockID = shader.shaderBlockID;
+                        m.unlit = shader.unlit;
+                        w.Edited("Set Material Shader", Fields(Section::Materials));
+                    }
+                    if (selected)
+                        ImGui::SetItemDefaultFocus();
+                    if (shader.unlit)
+                        ImGui::SetItemTooltip("Raster uses base color plus emission. Fog still applies. "
+                                              "Path tracing uses Principled.");
+                }
+                ImGui::SeparatorText("Alpha Mode");
+                for (int i = 0; i < IM_ARRAYSIZE(alphaModes); ++i)
+                    if (ImGui::Selectable(alphaModes[i], alphaMode == i))
+                        alphaMode = i;
+                ImGui::EndCombo();
+            }
+
+            int cull = int(m.cullMode);
+            UI::Property("Face culling");
+            if (ImGui::Combo("##cull", &cull, "Back\0None (double-sided)\0Front\0"))
+            {
+                m.cullMode = GSCullMode(cull);
+                w.Edited("Edit Material", Fields(Section::Materials));
+            }
+            ImGui::SetItemTooltip("Applies to path-traced meshes and to rasterized meshes when Backface culling is enabled.");
+            UI::Property("Alpha Mode");
+            ImGui::Combo("##alphaMode", &alphaMode, alphaModes, IM_ARRAYSIZE(alphaModes));
+            if (alphaMode != int(m.alphaMode))
+            {
+                m.alphaMode = GSAlphaMode(alphaMode);
+                w.Edited("Set Alpha Mode", Fields(Section::Materials));
+            }
+            ImGui::SetItemTooltip("Stochastic samples coverage. Blended attenuates the background. Additive uses alpha "
+                                  "as intensity. Discard cuts holes below the threshold. Transmission takes priority.");
+            if (m.alphaMode == GSAlphaMode::Discard)
+                w.EditValue(FloatProperty("Alpha cutoff", m.alphaCutoff, 0, 1), "Edit Material", Section::Materials);
+        }
+
         void MaterialControls(Workspace& w, Span<const int> slots, bool sceneMaterials)
         {
             int& material = w.activeMaterial;
@@ -1530,45 +1590,13 @@ namespace Editor
             }
             ImGui::PushID(material);
             auto& m = w.scene->materials[material];
-            int shader = int(m.shaderBlockID);
-            UI::Property("Shader");
-            if (ImGui::Combo("##shader", &shader, "Principled\0Hair\0"))
-            {
-                m.shaderBlockID = uint32_t(shader);
-                w.Edited("Edit Material", Fields(Section::Materials));
-            }
-            int cull = int(m.cullMode);
-            UI::Property("Face culling");
-            if (ImGui::Combo("##cull", &cull, "Back\0None (double-sided)\0Front\0"))
-            {
-                m.cullMode = GSCullMode(cull);
-                w.Edited("Edit Material", Fields(Section::Materials));
-            }
-            ImGui::SetItemTooltip("Applies to path-traced meshes and to rasterized meshes when Backface culling is enabled.");
+            MaterialShaderControls(w, m);
+            ImGui::Separator();
             w.EditValue(ColorProperty("Base color", m.baseColorFactor), "Edit Material", Section::Materials);
-            UI::Property("Alpha Mode");
-            int alphaMode = int(m.alphaMode);
-            if (ImGui::Combo("##alphaMode", &alphaMode, "Stochastic\0Blended\0Additive\0Discard\0"))
-            {
-                m.alphaMode = GSAlphaMode(alphaMode);
-                w.Edited("Set Alpha Mode", Fields(Section::Materials));
-            }
-            ImGui::SetItemTooltip("Stochastic samples coverage. Blended attenuates the background. Additive uses alpha "
-                                  "as intensity. Discard cuts holes below the threshold. Transmission takes priority.");
-            if (m.alphaMode == GSAlphaMode::Discard)
-                w.EditValue(FloatProperty("Alpha cutoff", m.alphaCutoff, 0, 1), "Edit Material", Section::Materials);
-            UI::Property("Raster unlit");
-            bool unlit = m.unlit != 0;
-            if (ImGui::Checkbox("##unlit", &unlit))
-            {
-                m.unlit = unlit;
-                w.Edited("Set Raster Unlit", Fields(Section::Materials));
-            }
-            ImGui::SetItemTooltip("Use base color plus emission without surface lighting. Fog still applies.");
             w.EditValue(HDRColorProperty("Emission", m.emissiveFactor), "Edit Material", Section::Materials);
             w.EditValue(FloatProperty("Normal scale", m.normalScale, -8, 8), "Edit Material", Section::Materials);
             w.EditValue(FloatProperty("IOR", m.ior, 1, 3), "Edit Material", Section::Materials);
-            if (!shader)
+            if (m.shaderBlockID != 1)
             {
                 w.EditValue(FloatProperty("Metallic", m.metallicFactor, 0, 1), "Edit Material", Section::Materials);
                 w.EditValue(FloatProperty("Roughness", m.roughnessFactor, 0, 1), "Edit Material", Section::Materials);
@@ -1676,7 +1704,7 @@ namespace Editor
                 (!sceneMaterials && std::find(slots.begin(), slots.end(), w.activeMaterial) == slots.end()))
                 w.activeMaterial = slots.empty() ? 0 : slots.front();
             if (sections.Show("Material", "surface base color metallic roughness emissive emission HDR exposure normal "
-                                          "shader face culling double-sided transmission ior specular sheen clearcoat "
+                                          "shader principled face culling double-sided transmission ior specular sheen clearcoat "
                                           "subsurface anisotropy hair Chiang beta alpha mode stochastic blended additive discard "
                                           "cutoff unlit cuticle tilt textures UV "
                                           "transform offset scale rotation"))

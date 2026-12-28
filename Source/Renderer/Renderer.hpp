@@ -65,6 +65,7 @@ struct RendererConfig
     bool oitGridShading{}; // Shade AVBOIT at visibility resolution and upsample the layers.
     uint32_t oitView{};
     struct RasterTransparencyCapture* oitCapture{}; // Optional test readback, populated at graph setup.
+    struct RasterMaterialCapture* materialCapture{}; // Optional bin lists and per-pixel resolve counters.
     uint32_t rasterDebugQueues{}; // Nonzero: inspect these source queues together in the G-buffer.
     bool const* rasterPickActive{}; // Optional per-frame request for full-resolution layer picking.
     RHIExtent2D renderExtent{0u, 0u};

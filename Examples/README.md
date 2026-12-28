@@ -21,7 +21,9 @@ Build and run [ExampleRenderer_Materials](Renderer/Materials.cpp) on a Vulkan de
 | **5** and **6** | Blended and unlit Additive surround opaque cores. Move **Alpha** and switch between Forward and AVBOIT with **B**. |
 | **7** and **8** | Transmission and Cutout Glass refract the same striped chart. **Cutoff** also controls the holes in the glass. |
 
-Click a number or press its key to isolate a sample. **R** or **0** restores the camera and stops rotation. **Space** toggles rotation, **H** hides the controls and **V** cycles through lit, base color, triangle IDs, instance IDs, barycentrics, facing and reactive coverage. The last five views show the opaque and masked visibility winners before forward layers. Drag to orbit, right-drag to pan and scroll to zoom.
+Click a number or press its key to isolate a sample. **R** or **0** restores the camera and stops rotation. **Space** toggles rotation, **H** hides the controls and **V** cycles through lit, base color, texture mip, five raw visibility channels and two material diagnostics. Drag to orbit, right-drag to pan and scroll to zoom.
+
+The raw views show triangle IDs, instance IDs, barycentrics, facing and reactive coverage before forward layers. **Program** shows the actual resolve writer in blue for Standard and orange for Unlit. **Writes** shows one write in green, missing writes in red, unexpected or duplicate writes in magenta and background in black. These two diagnostics run the binned shaders with a per-pixel counter. The gallery has a full-screen backplate, so use the grid to inspect background pixels.
 
 **G** switches to a grid of 32×18 spheres. **P** cycles through mixed, Standard and Unlit shading. All three use the same geometry, eight material indices, base colors and lights. Adjust density with `--columns=2..128`. Use `--help` for all options.
 
@@ -31,10 +33,15 @@ Run headlessly from the build's `bin` directory. A lit capture accumulates 48 fr
 .\ExampleRenderer_Materials.exe --capture=gallery.png
 .\ExampleRenderer_Materials.exe --focus=8 --cutoff=0.75 --angle=30 --capture=glass.png
 .\ExampleRenderer_Materials.exe --view=reactive --capture=reactive.png
+.\ExampleRenderer_Materials.exe --scene=grid --view=program --capture=program.png
+.\ExampleRenderer_Materials.exe --scene=grid --view=writes --capture=writes.png
+.\ExampleRenderer_Materials.exe --scene=grid --bins --width=3840 --height=2160
 .\ExampleRenderer_Materials.exe --test-materials
 ```
 
-The [GPU checks](Renderer/Materials/Checks.cpp) read back opaque IDs, picking, reactive coverage and linear HDR results for both transparency methods. They check the effects of cutoff, zero alpha and lighting changes. At 513×289 the grid check compares mixed diffuse and specular pixels against the two single-program renders, checks the background and reports 8×8 tile occupancy from visible IDs. A failed check exits with an error.
+The [GPU checks](Renderer/Materials/Checks.cpp) read back opaque IDs, picking, reactive coverage and linear HDR results for both transparency methods. They check the effects of cutoff, zero alpha and lighting changes. At 513×289 the grid check compares mixed diffuse and specular pixels against the two single-program renders. A 2056×2048 stress case fills both lists, exercises multi-row dispatch and then clears the scene on the same graph. A failed check exits with an error.
+
+`--bins` runs a separate diagnostic frame for the selected scene and resolution. It checks coverage, per-pixel ownership, both indirect commands and all tile masks. `extra_visits` counts additional program entries beyond the number of occupied tiles. `active` is the fraction of covered pixels among the 64 lanes per listed tile, excluding dispatch padding. You can combine this check with `--profile` to measure the uninstrumented path separately.
 
 For a GPU timing comparison, keep the camera still and disable TAA. The following PowerShell command writes one CSV per shading mode.
 
@@ -45,7 +52,7 @@ foreach ($program in 'standard', 'unlit', 'mixed') {
 }
 ```
 
-`--profile` skips eight warm-up frames and reports the number of valid GPU samples, median and p95 in milliseconds for each pass. The `graph` row measures the span from the first pass through the final blit, excluding readback. Use `Material resolve` to isolate surface evaluation and `Lighting` to see the effects of Unlit.
+`--profile` skips eight warm-up frames and reports the number of valid GPU samples, median and p95 in milliseconds for each pass. The `graph` row measures the span from the first pass through the final blit, excluding readback. `Material total` spans classification through the last indirect resolve. The individual rows separate classification, dispatch setup, Standard and Unlit. Use `Lighting` to see the downstream effects of Unlit.
 
 ## Stochastic order-independent transparency
 

@@ -1,6 +1,6 @@
 # Rasterizer visibility, custom surfaces and direct lighting
 
-**Status.** V1 and V2 landed together in `307c6ef4`. V3 implements Discard, Additive and Unlit. Raster writes a visibility buffer (VBuffer) for opaque and masked geometry, then resolves Standard and Unlit into the existing G-buffer in one compute dispatch. **Next up is V4**, splitting that dispatch by surface program. The diagram includes the planned V4–V7 passes.
+**Status.** V1 and V2 landed together in `307c6ef4`. V3 added Discard, Additive and Unlit in `3897c0d2`. V4 bins opaque and masked visibility winners into indirect Standard and Unlit resolves. **V5 is on hold.** Direct reconstruction and V6–V7 can proceed independently of custom surface support.
 
 - **Visibility and materials.** Decide coverage before depth commit. Bin surviving pixels by surface program, including views with only one program. Authors supply a precompiled compute entry point and generated property metadata.
 - **Lighting.** Prove direct-only reconstruction on opaque receivers first. Reuse the algorithm with independent samples, inputs and history for the nearest eligible transparent interface at each pixel.
@@ -49,7 +49,7 @@ Separate **draw order**, **coverage**, **surface evaluation** and **lighting sou
 
 ### V3. Material routing
 
-[`GSAlphaMode`](../Resource/MaterialData.h) supports `Stochastic = 0` (default), `Blended = 1`, `Additive = 2` and `Discard = 3`. The [Inspector](../../Editor/Inspector.cpp) exposes the cutoff for Discard and an independent Raster unlit switch. Old documents default to `alphaCutoff = 0.5` and `unlit = 0`. The [glTF importer](../../Asset/Importer/Gltf.cpp) maps MASK, BLEND and KHR_materials_unlit to these settings. Raster-only fields stay outside the bake hash.
+[`GSAlphaMode`](../Resource/MaterialData.h) supports `Stochastic = 0` (default), `Blended = 1`, `Additive = 2` and `Discard = 3`. The [Inspector](../../Editor/Inspector.cpp) offers Principled, Hair and Unlit as mutually exclusive Shader choices. Unlit uses the Principled path-tracing block. Alpha mode is independent of shader choice, with a cutoff for Discard. Old documents default to `alphaCutoff = 0.5` and `unlit = 0`. The [glTF importer](../../Asset/Importer/Gltf.cpp) maps MASK, BLEND and KHR_materials_unlit to these settings. Raster-only fields stay outside the bake hash.
 
 | Draw list | Coverage or composition | Surface and lighting |
 | --- | --- | --- |
@@ -63,6 +63,8 @@ Solid and Masked share `RasterQueue::Opaque`. [SceneTables](GPUScene/SceneTables
 [Rasterizer](Rasterizer.cpp) draws Solid then Masked against shared targets in each Hi-Z stage. Evaluate `alpha = factor.a * texture.a` before visibility commits. For Discard, keep `alpha >= alphaCutoff` at full coverage. A rejection must expose the surface behind the hole, which would be lost if the resolve tried to discard. Apply the same cutoff in [raster shadow queries](Shaders/ISceneRay.slang), picking, front capture and forward replay. Keep stochastic coverage and its reactive mask for Stochastic. The final visibility winner owns opaque depth, ID, motion and screen-space hits.
 
 **Unlit** uses base color plus emission, bypassing BRDFs, probe lighting, light selection and incoming shadows. Depth testing and fog still apply. Unlit transmission keeps the refracted background tap. Additive light casts no raster shadow. Other unlit surfaces still cast shadows according to coverage and transmission. Keep Unlit out of front capture in V6.
+
+**Additive and lighting.** Use `Additive` with `unlit = 1` for glow, sparks and other self-lit effects, as in the [Materials gallery](../../Examples/Renderer/Materials/Scene.cpp). Alpha scales the added radiance. With the default `unlit = 0`, [Forward and AVBOIT](Shaders/ETransparency.slang) still evaluate surface lighting for each surviving fragment, including shadow queries when enabled. Keep these controls independent for effects that should respond to scene lights.
 
 [Material resolve](Shaders/ECSMaterialResolve.slang) stores opaque unlit radiance in RT2 so the RT direct path can still alias RT2 as base diffuse. [Packing](Shaders/IRasterMaterial.slang) reserves code 1 of the 10-bit metallic channel for Unlit. Lit values that would round to that code become zero. This keeps both metallic endpoints, octahedral normals and the two reactive bits intact without another render target.
 
@@ -86,25 +88,27 @@ For [AVBOIT](FROXEL_PLAN.md#d-raster-avboit), Additive skips the optical-depth s
 
 [Visibility](Shaders/EPSVisibility.slang) writes one `R32_UINT` per pixel. Zero means background. Bits 0-28 store `1 + (task * 64 + lane) * 96 + triangle`, bit 29 marks a back face and bits 30-31 preserve the winning reactive value for the packed normal target. The [compile-time bound](Rasterizer/DrawQueue.cpp) is 81,161 tasks times 64 lanes times 96 triangles, or 498,653,184 possible triangle IDs including tail padding. Each solid or masked draw range still caps at 1,000,000 meshlets. Curves share these limits.
 
-The V2 compute dispatch uses 8×8 thread groups over the render extent. It reconstructs perspective-correct UVs and their derivatives from the winning clip-space triangle, samples textures with explicit gradients and applies directional lightmaps after normal mapping. Background pixels get zero G-buffer values and instance ID `~0u`. Picking and motion receive the original view-relative instance ID. The transient visibility word stays local to this frame.
+The resolve reconstructs perspective-correct UVs and their derivatives from the winning clip-space triangle, samples textures with explicit gradients and applies directional lightmaps after normal mapping. Background pixels get zero G-buffer values and instance ID `~0u`. Picking and motion receive the original view-relative instance ID. The transient visibility word stays local to this frame.
 
 ### Inspecting visibility
 
 The Editor's [Visibility Buffer](Shaders/ECSVisibilityDebug.slang) view replaces material resolve with a debug dispatch. It writes color and the same instance IDs used for picking. Triangle colors use instance, meshlet and local triangle indices, so task allocation order does not affect them. Barycentrics use the same clip-space calculation as material resolve. Facing and reactive mask read the packed bits directly. The default queue preserves opaque and masked coverage. Selecting additional debug queues routes those layers through visibility for diagnosis.
 
+Two additional [diagnostics](Shaders/ECSMaterialDebug.slang) run the real bins with write tracking. Select **Surface Program** to distinguish Standard (blue) and Unlit (orange), or **Resolve Writes** for one write (green), missing (red), duplicate or unexpected (magenta) and background (black). The Editor rebuilds the graph only when crossing between raw and instrumented visibility channels. Use the existing **Texture LOD** view for the mip selected using the resolved gradients.
+
 ### V4. GPU material binning
 
-Use the same classify → indirect dispatch → resolve sequence for every material view, including Standard alone. Keep the raw visibility debug dispatch independent. A parallel `GSRasterMaterial` table indexed by `GSInstance.materialIndex` maps each material to a runtime `programID` and a dense `parameterIndex` within that program. Start with Standard and Unlit. Leave the shared [`GSMaterial`](../Resource/MaterialData.h) PBR data and the path tracer's `shaderBlockID` independent of raster program selection.
+[GPUScene](GPUScene/SceneTables.cpp) publishes a parallel [`GSRasterMaterial`](Shaders/MaterialBins.h) table indexed by `GSInstance.materialIndex`. Each entry has a runtime `programID` and a dense `parameterIndex` within that program. Standard and Unlit still read the shared [`GSMaterial`](../Resource/MaterialData.h) PBR data directly. V5 will use the parameter index for packed overrides. The path tracer retains its independent `shaderBlockID`.
 
-1. After the final visibility pass, visit each 8×8 tile. Resolve each valid ID through the task and instance tables. Emit one tile entry per distinct visible `programID`. Many materials sharing a program need only one entry in that tile.
-2. Generate indirect arguments on the GPU. Bind one resolve PSO per active program. Empty bins dispatch no work. Cover mixed tiles without dropping entries on overflow. Size the dispatch grid for 4K and larger views, including devices that require multiple rows of workgroups.
-3. Evaluate each pixel exactly once in its owning program. Check edges, background and program membership before reading parameters. Initialize background G-buffer values and picking IDs even for empty tiles. Keep lightmap, mip feedback, motion and picking behavior identical to V2.
+1. [Classify](Shaders/ECSMaterialClassify.slang) visits each 8×8 tile after both Hi-Z stages. Each visible lane follows the task, instance and program binding. One 12-byte entry per distinct program holds the tile coordinates and a 64-bit pixel mask. Background lanes clear the G-buffer and picking ID. The classifier emits nothing for empty tiles.
+2. [Dispatch setup](Shaders/ECSMaterialArgs.slang) produces a command per program, including `(0,1,1)` for empty bins. Counts above 65,535 use rows of 1,024 groups. The final row bounds check precedes tile reads.
+3. [Rasterizer](Rasterizer/MaterialBins.cpp) registers both built-in resolve PSOs even for a Standard-only scene. Changing the material mix can activate an empty bin without rebuilding the graph. Each [resolve](Shaders/ECSMaterialResolve.slang) checks the lane mask before geometry and texture fetches. Missing material indices go to Standard, which preserves picking and shows a magenta diagnostic. The normal path allocates no per-pixel counter and issues no readback.
 
-At 3840×2160 the classifier visits 129,600 tiles. Reading one visibility word per pixel accounts for 31.6 MiB before task and material lookups. Measure classification, argument generation, duplicate tile visits, active lanes and whole-frame cost against V2. If a single-program optimization becomes worthwhile, an implicit tile sequence can use the same resolve entry point.
+**Capacity.** Each bin reserves one entry per viewport tile. One thread group owns the tile and appends at most once per program, so both lists can fill together without an overflow path. At 3840×2160 this is 129,600 tiles per program, 2.97 MiB total for both lists and 31.6 MiB of visibility reads in classification. This allocation scales linearly with registered programs. Revisit the list layout before enabling many V5 programs.
 
-Use the [Materials example](../../Examples/README.md#raster-material-gallery) to record the shared-dispatch baseline before splitting the resolve. `--scene=grid --program=standard|unlit|mixed --single --profile` keeps eight material indices and all geometry fixed. `--test-materials` checks the mixed output against both single-program renders at 513×289. Its tile counts come from the visible instance IDs. Compare them with the GPU lists once classification lands.
+Use the [Materials example](../../Examples/README.md#raster-material-gallery) with `--scene=grid --program=standard|unlit|mixed --single --profile` to keep eight material indices and all geometry fixed. Use `--bins` for a separate instrumented frame. The [checks](../../Examples/Renderer/Materials/Checks.cpp) reconstruct masks from coverage, resolved IDs and CPU material assignments and compare every GPU entry independently of append order.
 
-**V3 baseline.** Windows x64 Release, RTX 5060, Vulkan, 3840×2160, 32×18 spheres, no TAA. These are GPU medians in ms over 120 frames per run after eight warm-up frames, using the command in the example above. The graph includes the final blit and excludes readback. All three runs use the shared resolve. Repeat them on the same device when measuring V4.
+**V3 baseline.** Windows x64 Release, RTX 5060, Vulkan, 3840×2160, 32×18 spheres, no TAA. These are GPU medians in ms over 120 frames per run after eight warm-up frames, using the command in the example above. The graph includes the final blit and excludes readback. All three runs use the shared resolve.
 
 | Program mix | Material resolve | Lighting | Graph |
 | --- | ---: | ---: | ---: |
@@ -112,7 +116,19 @@ Use the [Materials example](../../Examples/README.md#raster-material-gallery) to
 | Unlit | 0.988 | 0.501 | 2.108 |
 | Checkerboard | 0.988 | 0.784 | 2.463 |
 
+**V4 measurement.** Same device, scene and sampling procedure. Material total measures the span from the start of classification through the end of the last resolve in each frame. This includes barriers. The median of that span can differ from the sum of individual medians.
+
+| Program mix | Classify | Args | Standard | Unlit | Material total | Graph |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Standard | 0.201 | 0.003 | 0.980 | 0.002 | 1.196 | 3.027 |
+| Unlit | 0.196 | 0.003 | 0.002 | 0.921 | 1.131 | 2.256 |
+| Checkerboard | 0.193 | 0.003 | 0.494 | 0.459 | 1.161 | 2.724 |
+
+In this workload, V4 added 0.14–0.21 ms to the material stage. A separate 4K checkerboard readback found 48,592 entries per program, 32,740 empty tiles, 324 tiles visited by both programs and 85.29% active lanes across listed tiles. At 513×289 the same geometry produced 1,380 shared tiles and 41.31% active lanes. Profile textured scenes separately before extrapolating these costs.
+
 ### V5. Precompiled surface programs
+
+**Deferred.** Retain the [key/value API](#native-and-editor-api) and offline reflection design for a future custom material. The transparency work uses the built-in shaders.
 
 The author writes a typed parameter struct and a surface function in Slang. The offline build combines them with the engine's resolve wrapper. It emits a **complete compute entry point** that the renderer can dispatch directly. Neither the Editor nor the runtime needs a shader compiler or linker.
 
@@ -135,7 +151,24 @@ SurfaceData PaintSurface(SurfaceInput input, GSMaterial m, PaintParams p)
 
 - **Engine inputs.** Supply world position, tangent frame, UVs, explicit UV gradients, material parameters and texture handles. Use [material sampling helpers](Shaders/IMaterialTexture.slang) for resident mips, anisotropy and feedback. Compute perspective-correct barycentrics and gradients from the winning triangle. Neighboring lanes can belong to different primitives or materials. Handle clipped and degenerate projections without NaNs.
 - **Author output.** Return linear base color, tangent-space normal, roughness, metallic and scene-linear emission. The wrapper owns the winning pixel, normal orientation, reactive bits, lightmap policy and [G-buffer packing](Shaders/ECSMaterialResolve.slang). Custom code must preserve coverage, depth and the engine lighting model.
-- **Parameters.** Bind `StructuredBuffer<PaintParams> surfaceParams` once for Paint. The wrapper reads `surfaceParams[parameterIndex]` alongside the standard material. Resolve texture asset references to bindless slots on upload. Changing a tint or texture updates records without recompiling the program or creating a PSO.
+- **Parameters.** The typed `PaintParams` declaration belongs to Slang alone. Bind `StructuredBuffer<PaintParams> surfaceParams` once for Paint. The wrapper reads `surfaceParams[parameterIndex]` alongside the standard material. All Paint instances share a bin and a PSO.
+
+#### Native and Editor API
+
+Use a single sparse key/value map of overrides as the only authorable CPU representation of custom properties. Native code, Inspector edits and document transfer share this representation. Native callers need no generated header, per-program C++ type or knowledge of layout. A proposed call looks like this.
+
+```cpp
+auto paint = surfaces.Load("Paint.surface.json");
+scene.SetSurface(materialIndex, paint, {
+    {"tint", float3{1.f, .25f, .1f}},
+    {"amount", .6f},
+    {"mask", texture},
+});
+```
+
+- **Resource and Editor** own the program asset reference and overrides. Resolve property names to stable IDs using the manifest. Values carry their type (scalars, vectors or texture references). Report unknown keys and type mismatches. Resetting a property removes the override so it follows the manifest default again. Store asset references for textures in documents.
+- **GPUScene** publishes the material-to-program table and packed parameter buffers. On a changed binding, layout, override or texture slot, fill the record from defaults, apply the overrides at reflected offsets, and resolve texture references to bindless slots. Packed bytes are a derived upload cache. No property lookup runs per pixel.
+- **Rasterizer** registers programs per device, verifies the shader interface, owns the PSOs and dispatches the bins. The scene passes opaque program handles. Parameter edits invalidate affected histories and update data without creating a new bin or pipeline.
 
 #### Offline reflection and runtime assets
 
@@ -145,13 +178,12 @@ Declare `Color`, `Slider` and `Map2D` as shared Slang field attributes. [Compile
 | --- | --- | --- |
 | `Paint.spv` | Renderer | Complete resolve entry point. Preserve resource names for [RenderCore binding relocation](../RenderCore/Renderer.cpp). |
 | `Paint.surface.json` | Loader and Editor | Generated manifest containing ABI version, program key, bytecode digest, entry point, group size, stride, property IDs, types, offsets, defaults, UI hints and texture semantics. Load once per program. |
-| `Paint.generated.hpp` | Native C++ (optional) | Typed upload record, defaults and layout assertions generated from the same reflection data. |
 
 Use [RenderCore reflection](../RenderCore/Shader.hpp) to check entry point, workgroup size and named resource types against the wrapper before building a pipeline. Reject incompatible ABI versions, stale manifest/bytecode pairs and invalid layouts. Keep the original visibility and show a diagnostic material on failure. The first version accepts trusted, precompiled programs conforming to this interface.
 
 Build [Inspector](../../Editor/Inspector.cpp) controls from the manifest. Persist the program asset reference and overrides keyed by stable property IDs in [documents](../../Editor/DocumentTransfer.hpp). Store texture asset references. Runtime IDs, byte offsets and descriptor slots are transient. Use defaults for missing overrides and Standard for existing documents. Keep raster overrides independent of PT and bake hashes.
 
-**Offline check.** A Paint experiment with Slang 2026.8 exported all three field attributes. The SPIR-V and generated C++ agreed on offsets 0, 12 and 16 and a 20-byte stride. This checked the fullscreen wrapper and native layout. Binned dispatch, dynamic material editing and document round trips remain V5 tests.
+**Offline check.** A Paint experiment with Slang 2026.8 exported all three field attributes. The SPIR-V and a one-off C++ layout check agreed on offsets 0, 12 and 16 and a 20-byte stride. Use those values as a fixture for the V5 key/value packer. Custom dispatch, dynamic material editing and document round trips remain V5 tests.
 
 ## Direct radiance contract
 
@@ -227,14 +259,16 @@ Start with **Off** and **Full** (both lobes). Try **Specular only** once a cheap
 
 Keep lighting fixed for V3–V5 and the resolved G-buffer fixed for opaque reconstruction tests A and B. V6 can start with the current forward reference. V7 needs both validated direct reconstruction and V6 ownership.
 
+**Deferred optimization.** A pure additive queue has zero optical depth and unit visibility. If revisited, compare lit and unlit [OIT panes](../../Examples/Renderer/OIT.cpp) at fixed resolution, coverage, layer count and shadow settings before adding a dedicated path. Mixed stacks still need attenuation by nearer blended layers.
+
 ### Visibility and surface shaders
 
 - [x] **V1. Split coverage.** Both Hi-Z stages use solid and masked lists. [Probes checks](../../Examples/Renderer/Probes/Checks.cpp) switch opacity on overlapping panels and read back the winning instance, material and reactive bits.
 - [x] **V2. Standard surface prototype.** Resolve static meshes, dynamic meshes, curves and lightmap variants into the existing G-buffer. Tests exercise reused draw slots across stages, odd extents, background IDs, UV transforms, mip choice and mirrored lightmap receivers.
 - [ ] **V2 validation.** Stress the list limits. Check UV seams and normal maps at grazing angles and count coverage invocations on dense foliage. Compare whole-frame cost with fixed captures from the prior revision.
 - [x] **V3. Discard, Additive and Unlit.** [Probes](../../Examples/Renderer/Probes/Checks.cpp) checks alpha below, at and above the cutoff in both Hi-Z stages. [OIT](../../Examples/Renderer/OIT.cpp) checks picking, shadows, perforated glass, unit-alpha additive textures and both layer orders in Forward and AVBOIT, including reduced shading. The [V3 measurements](#v3-material-routing) cover one and 128 fixed slices. Additional runs cover lit effects, fog and transmission.
-- [ ] **V4. Unified binning.** Verify Standard alone and mixed Standard/Unlit tiles, repeated program IDs, odd extents, empty dispatches, overflow and background initialization. Visualize program ID, selected mip and per-pixel write count. Check exactly one resolve per visible pixel and unchanged picking.
-- [ ] **V5. Precompiled Paint.** Mix Standard and Paint in one visibility draw. Compare with direct evaluation at fixed inputs. Test native and Inspector edits, texture rebinding, undo, save/reload and old documents. Validate missing programs, layout mismatches and stale manifests. Changing parameters should affect only the intended material and its histories, without adding a program bin.
+- [x] **V4. Unified binning.** [Materials](../../Examples/Renderer/Materials/Checks.cpp) verifies Standard, Unlit and mixed tiles, shared programs, odd extents, picking, background, one writer per visible pixel and identical mixed HDR output against single-program references. A 2056×2048 masked foreground over a solid rear plate fills both lists to 65,792 entries, including multi-row dispatch padding. An empty scene on the same graph then produces two zero-width dispatches. Twelve fixed captures matched V3 byte for byte, including the five raw visibility channels, gallery, grid, AVBOIT, single frame and TAA.
+- [ ] **V5. Precompiled Paint (deferred).** Mix Standard and Paint in one visibility draw. Compare with direct evaluation at fixed inputs. Test native and Inspector edits, texture rebinding, undo, save/reload and old documents. Validate missing programs, layout mismatches and stale manifests. Changing parameters should affect only the intended material and its histories, without adding a program bin.
 
 ### Direct reconstruction and front lighting
 

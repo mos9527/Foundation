@@ -8,6 +8,7 @@
 #include "GPUScene.hpp"
 #include "Rasterizer/DrawQueue.hpp"
 #include "Rasterizer/GTAO.hpp"
+#include "Rasterizer/MaterialBins.hpp"
 #include "Rasterizer/ProbeLighting.hpp"
 #include "Rasterizer/RTScreenLighting.hpp"
 #include "Rasterizer/TAA.hpp"
@@ -19,7 +20,6 @@ using namespace RenderUtils;
 const ViewFlags kDisableRTBuildFlags = ViewFlagsBits::Overdraw | ViewFlagsBits::Meshlet | ViewFlagsBits::BaseColor |
     ViewFlagsBits::Normal | ViewFlagsBits::Position | ViewFlagsBits::LightTiles | ViewFlagsBits::TextureLOD |
     ViewFlagsBits::LightmapUnlit | ViewFlagsBits::LightmapLightingOnly | ViewFlagsBits::VisibilityBuffer;
-const RHIResourceFormat kGBufferNormalFormat = RHIResourceFormat::A2B10G10R10Unorm;
 
 static ResourceHandle BuildScreenHiZ(Renderer* renderer, RHIExtent2D extent,
                                      ResourceHandle depth, ResourceHandle globals, bool screenTrace, PassHandle directTrace)
@@ -70,6 +70,9 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
     globals->textureAnisotropy = cfg.textureAnisoEnable ? cfg.textureAnisoLevel : 1.0f;
     CHECK(gpu.scene);
     const bool inspectVisibility = cfg.viewFlags & ViewFlagsBits::VisibilityBuffer;
+    const bool inspectMaterials = inspectVisibility && globals->visibilityDebug >= kMaterialProgramView;
+    const bool rawVisibility = inspectVisibility && !inspectMaterials;
+    if (cfg.materialCapture) *cfg.materialCapture = {};
     // Inspect the real opaque/masked winners unless a diagnostic explicitly requests another queue.
     const uint32_t debugQueues = inspectVisibility && !cfg.rasterDebugQueues
         ? RasterQueueBit(RasterQueue::Opaque) : cfg.rasterDebugQueues;
@@ -138,7 +141,11 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                                                    .size = sizeof(MeshletTaskDispatch)});
     }
 
+    auto materialCounts = rawVisibility ? kInvalidHandle : renderer->CreateResource("Material tile counts",
+        RHIBufferDesc{.usage = StorageBuffer | TransferDestination | TransferSource,
+                      .size = kRasterProgramCount * sizeof(uint32_t)});
     const ResourceHandle cullInitBuffers[] = {
+        materialCounts,
         opaque.counter, opaque.dispatch, OccludedInstanceCounter, OccludedInstanceDispatch,
         earlyDraw.counter, earlyDraw.dispatch, lateDraw.counter, lateDraw.dispatch};
     uint32_t const gbufferFlags = cfg.viewFlags |
@@ -253,7 +260,8 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
     }
     const RHITextureViewDesc idView{.format = RHIResourceFormat::R32Uint, .range = RHITextureSubresourceRange::Create()};
     auto visibility = renderer->CreateResource("Visibility",
-        RHITextureDesc{.usage = RHITextureUsageBits::RenderTarget | RHITextureUsageBits::SampledImage,
+        RHITextureDesc{.usage = RHITextureUsageBits::RenderTarget | RHITextureUsageBits::SampledImage |
+                                RHITextureUsageBits::TransferSource,
                        .extent = {w, h, 1}, .format = RHIResourceFormat::R32Uint});
     const bool overdraw = cfg.viewFlags & ViewFlagsBits::Overdraw;
     auto OverdrawBuffer = renderer->CreateResource("Overdraw Buffer",
@@ -269,8 +277,8 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
     const auto emissionFormat = packedStorage ? RHIResourceFormat::B10G11R11Ufloat :
                                                RHIResourceFormat::R16G16B16A16SignedFloat;
     auto GBufferRT0 = surface(inspectVisibility ? "Visibility debug output" : "GBuffer 0", RHIResourceFormat::R8G8B8A8Unorm);
-    auto GBufferRT1 = inspectVisibility ? kInvalidHandle : surface("GBuffer 1", kGBufferNormalFormat);
-    auto GBufferRT2 = inspectVisibility ? kInvalidHandle : surface("GBuffer 2", emissionFormat);
+    auto GBufferRT1 = rawVisibility ? kInvalidHandle : surface("GBuffer 1", kGBufferNormalFormat);
+    auto GBufferRT2 = rawVisibility ? kInvalidHandle : surface("GBuffer 2", emissionFormat);
     auto InstanceIDBuffer = surface("Instance ID Buffer", RHIResourceFormat::R32Uint);
     auto ReduceBuffer = renderer->CreateResource(
         "Reduced Values", RHIBufferDesc{.usage = StorageBuffer | TransferDestination, .size = sizeof(uint32_t) * 256});
@@ -378,39 +386,11 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
             buildHiZ("Final HiZ Mip Gen");
         }
         // Both stages append tasks. Only their transient compacted draw indices are recycled.
-        renderer->CreatePass(
-            inspectVisibility ? "Visibility debug" : "Material resolve", RHIDeviceQueueType::Graphics, 0u,
-            [=](PassHandle p, Renderer* r)
-            {
-                constexpr auto stage = RHIPipelineStageBits::ComputeShader;
-                auto shader = inspectVisibility ? "Data/Shaders/ECSVisibilityDebug.spv" : "Data/Shaders/ECSMaterialResolve.spv";
-                r->BindShader(p, RHIShaderStageBits::Compute, "main", r->GetApplication()->ResolveRelativePathBase(shader),
-                              inspectVisibility ? Span<const char>{} : AsBytes(AsSpan(resolveFlags)));
-                r->BindTextureSRV(p, visibility, "visibility", stage, idView);
-                r->BindBufferUniform(p, GlobalUBO, stage, "globalParams");
-                r->BindBufferStorageRead(p, opaque.tasks, stage, "inTasks");
-                r->BindBufferStorageRead(p, InstanceBuffer, stage, "instances");
-                r->BindBufferStorageRead(p, PrimitiveBuffer, stage, "primitive");
-                r->BindBufferStorageRead(p, DynamicPrimitiveBuffer, stage, "dynamicPrimitives");
-                r->BindTextureUAV(p, InstanceIDBuffer, "instanceID", stage, idView);
-                r->BindTextureUAV(p, GBufferRT0, inspectVisibility ? "debugOutput" : "baseColorRoughness", stage,
-                    {.format = RHIResourceFormat::R8G8B8A8Unorm, .range = RHITextureSubresourceRange::Create()});
-                if (inspectVisibility) return;
-                r->BindBufferStorageRead(p, MaterialBuffer, stage, "materials");
-                r->BindTextureSampler(p, TexSampler, "textureSampler");
-                r->BindDescriptorSetRead(p, "gTextures2D", gpu.textures2D->GetDescriptorSetLayout());
-                r->BindTextureUAV(p, GBufferRT1, "normalMetallic", stage,
-                    {.format = kGBufferNormalFormat, .range = RHITextureSubresourceRange::Create()});
-                r->BindTextureUAV(p, GBufferRT2, "emission", stage,
-                    {.format = emissionFormat, .range = RHITextureSubresourceRange::Create()});
-            },
-            [=](PassHandle p, Renderer* r, RHICommandList* cmd)
-            {
-                r->CmdSetPipeline(p, cmd);
-                if (!inspectVisibility)
-                    r->CmdBindDescriptorSet(p, cmd, "gTextures2D", gpu.textures2D->GetDescriptorSet());
-                r->CmdDispatch(p, cmd, {w, h, 1});
-            });
+        BuildMaterialPasses(renderer, gpu,
+            {.extent = renderExtent, .globals = GlobalUBO, .visibility = visibility, .tasks = opaque.tasks,
+             .sampler = TexSampler, .base = GBufferRT0, .normal = GBufferRT1, .emission = GBufferRT2,
+             .instanceID = InstanceIDBuffer, .emissionFormat = emissionFormat, .counts = materialCounts,
+             .flags = resolveFlags, .debug = inspectMaterials}, cfg.materialCapture);
         if (overdraw)
         {
             renderer->CreatePass(

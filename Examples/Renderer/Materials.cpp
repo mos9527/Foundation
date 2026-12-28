@@ -10,8 +10,10 @@
 namespace
 {
     using namespace Materials;
-    // The last five entries match RendererUBO::visibilityDebug.
-    constexpr char const* kViews[]{"lit", "base", "triangles", "instances", "barycentrics", "facing", "reactive"};
+    // Entries starting at triangles match RendererUBO::visibilityDebug.
+    constexpr uint32_t kVisibilityFirst = 3;
+    constexpr char const* kViews[]{"lit",          "base",   "mip",      "triangles", "instances",
+                                   "barycentrics", "facing", "reactive", "program",   "writes"};
 
     struct Preview
     {
@@ -28,7 +30,9 @@ namespace
                                .renderExtent = size};
             if (view == 1)
                 cfg.viewFlags = ViewFlagsBits::BaseColor;
-            if (view >= 2)
+            if (view == 2)
+                cfg.viewFlags = ViewFlagsBits::TextureLOD;
+            if (view >= kVisibilityFirst)
                 cfg.viewFlags = ViewFlagsBits::VisibilityBuffer;
             return cfg;
         }
@@ -182,6 +186,7 @@ namespace
             Vector<Renderer::DebugGraphEdge> edges(GLOBAL_ALLOC);
             r->DbgGetGraph(nodes, edges);
             passes.push_back({"graph", kInvalidHandle});
+            passes.push_back({"Material total", kInvalidHandle});
             for (auto const& node : nodes)
                 if (node.used && !node.epilogue && node.name != "Capture color")
                     passes.push_back({node.name, node.handle});
@@ -197,7 +202,8 @@ namespace
                 float ns{};
                 auto stamps = r->DbgProfilePassTiming(r->GetSync(), ns);
                 uint64_t first = UINT64_MAX, last = 0;
-                for (size_t i = 1; i < passes.size(); ++i)
+                ExampleMaterialTiming material;
+                for (size_t i = 2; i < passes.size(); ++i)
                 {
                     auto& pass = passes[i];
                     auto j = pass.handle * 2;
@@ -205,10 +211,13 @@ namespace
                         continue;
                     first = std::min(first, stamps[j]);
                     last = std::max(last, stamps[j + 1]);
+                    material.Add(pass.name, stamps[j], stamps[j + 1]);
                     pass.ms.push_back((stamps[j + 1] - stamps[j]) * double(ns) * 1e-6);
                 }
                 CHECK_MSG(last > first, "No GPU pass timings available");
                 passes.front().ms.push_back((last - first) * double(ns) * 1e-6);
+                if (material.last > material.first)
+                    passes[1].ms.push_back((material.last - material.first) * double(ns) * 1e-6);
             }
             r->ExecuteFrame();
             r->EndExecute();
@@ -251,9 +260,9 @@ int main(int argc, char** argv)
     {
         Println("ExampleRenderer_Materials [--scene=gallery|grid] [--focus=1..8] [--columns=2..128]\n"
                 "  --program=mixed|standard|unlit  --transparency=forward|avboit  --single  --play\n"
-                "  --view=lit|base|triangles|instances|barycentrics|facing|reactive\n"
+                "  --view=lit|base|mip|triangles|instances|barycentrics|facing|reactive|program|writes\n"
                 "  --alpha=0..1  --cutoff=0..1  --roughness=0.06..1  --light=0..2  --angle=degrees\n"
-                "  --width=1280  --height=720  --frames=N  --capture=out.png  --test-materials  --profile\n"
+                "  --width=1280  --height=720  --frames=N  --capture=out.png  --test-materials  --bins  --profile\n"
                 "  --list-gpus  --gpu=ID");
         return 0;
     }
@@ -287,8 +296,9 @@ int main(int argc, char** argv)
     auto capture = args.params().find("capture");
     bool test = args["test-materials"] || args["test"];
     bool profile = args["profile"];
+    bool bins = args["bins"];
     bool output = capture != args.params().end();
-    bool headless = output || test || profile;
+    bool headless = output || test || profile || bins;
     RHIExtent2D size;
     args("width", 1280u) >> size.x;
     args("height", 720u) >> size.y;
@@ -305,6 +315,8 @@ int main(int argc, char** argv)
     Materials::Scene samples(gpu);
     if (test)
         Materials::CheckMaterials(ctx, gpu, samples);
+    if (bins)
+        Materials::InspectBins(ctx, gpu, samples, s, size);
     Profile timings;
     RendererUBO ubo{};
     RendererConfig cfg;
@@ -313,7 +325,7 @@ int main(int argc, char** argv)
     ResourceHandle readback = kInvalidHandle;
     uint64_t last = SDL_GetTicksNS();
     bool home = true;
-    while (!test || output || profile)
+    while (window || output || profile)
     {
         auto now = SDL_GetTicksNS();
         float dt = headless ? 1.f / 60 : std::min(.05f, float(now - last) * 1e-9f);
@@ -346,6 +358,7 @@ int main(int argc, char** argv)
             auto extent = window ? Examples_RenderExtent(size) : size;
             home |= cfg.renderExtent != extent;
             cfg = preview.Config(extent);
+            ubo.visibilityDebug = preview.view >= kVisibilityFirst ? preview.view - kVisibilityFirst : 0;
             readback = Setup(ctx.renderer.get(), gpu, ubo, cfg, preview, input, headless, output);
             if (profile)
             {
@@ -366,7 +379,6 @@ int main(int argc, char** argv)
         preview.taa.neighborhoodClamp = moving;
         auto* r = ctx.renderer.get();
         gpu.UpdateUBO(ubo);
-        ubo.visibilityDebug = preview.view >= 2 ? preview.view - 2 : 0;
         Examples_UpdateCameraUBO(ubo, r, camera, cfg);
         auto frame = r->GetFrame();
         if (window)

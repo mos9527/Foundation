@@ -34,6 +34,21 @@ foreach(SlangFile IN LISTS SLANG_FILES)
     set(PathtracerDefines)
     set(ShaderIncludes)
     set(ShaderDefines)
+    if (ShaderName MATCHES "^ECSMaterial(Classify|Resolve)$")
+        slangc_compile("Shader_${ShaderName}_Check"
+            SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_Check"
+            CAPABILITIES ${ShaderCapabilities} DEFINES MATERIAL_CHECK=1)
+        add_dependencies(Foundation_Shaders "Shader_${ShaderName}_Check")
+    endif()
+    if (ShaderName STREQUAL "ECSMaterialResolve")
+        slangc_compile(Shader_ECSMaterialResolve_Unlit
+            SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "ECSMaterialResolve_Unlit"
+            CAPABILITIES ${ShaderCapabilities} DEFINES MATERIAL_UNLIT=1)
+        slangc_compile(Shader_ECSMaterialResolve_UnlitCheck
+            SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "ECSMaterialResolve_UnlitCheck"
+            CAPABILITIES ${ShaderCapabilities} DEFINES MATERIAL_UNLIT=1 MATERIAL_CHECK=1)
+        add_dependencies(Foundation_Shaders Shader_ECSMaterialResolve_Unlit Shader_ECSMaterialResolve_UnlitCheck)
+    endif()
     if (ShaderName MATCHES "^(EMSBasic|EPSVisibility)$")
         slangc_compile("Shader_${ShaderName}_Masked"
             SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_Masked"

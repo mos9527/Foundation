@@ -93,6 +93,22 @@ FImportedMesh Examples_MakeSphereMesh(float radius, uint32_t segments = 32, uint
                                       Allocator* alloc = GLOBAL_ALLOC);
 
 ResourceHandle Examples_ReadbackColor(Renderer* r, ResourceHandle image, RHIExtent2D size, size_t bytesPerPixel);
+
+// The old fullscreen resolve is now a sequence of passes. Measure its whole span per frame
+// so the reported median includes argument generation, indirect dispatch and synchronization.
+struct ExampleMaterialTiming
+{
+    uint64_t first{UINT64_MAX}, last{};
+    void Add(StringView label, uint64_t start, uint64_t end)
+    {
+        if (label == "Material classify" || label == "Material dispatch setup" ||
+            label.starts_with("Material resolve ["))
+        {
+            first = std::min(first, start);
+            last = std::max(last, end);
+        }
+    }
+};
 inline ResourceHandle Examples_ReadbackRGBA8(Renderer* r, ResourceHandle image, RHIExtent2D size)
 {
     return Examples_ReadbackColor(r, image, size, 4);

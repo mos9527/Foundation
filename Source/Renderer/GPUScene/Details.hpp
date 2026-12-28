@@ -5,6 +5,7 @@
 #include <Core/Thread.hpp>
 #include <Renderer/GPUScene.hpp>
 #include <Renderer/LightBVH.hpp>
+#include <Renderer/Shaders/MaterialBins.h>
 #include <thread>
 #include "GPUSceneBuffer.hpp"
 
@@ -173,6 +174,7 @@ struct GPUScene::Details
     UploadGPUPagedBuffer<GSInstancePose> mPreviousPoseBuffer;
     UploadGPUPagedBuffer<GSInstance> mInstanceBuffer;
     UploadGPUPagedBuffer<GSMaterial> mMaterialBuffer;
+    UploadGPUPagedBuffer<GSRasterMaterial> mRasterMaterialBuffer;
 
     // Light BVH
     bool mLightBVHNeedsRefit{false};

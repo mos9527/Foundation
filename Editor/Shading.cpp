@@ -1,6 +1,7 @@
 #include "Style.hpp"
 #include "View.hpp"
 #include <Fonts/PlexSansIcon.h>
+#include <Renderer/Shaders/MaterialBins.h>
 
 namespace Editor
 {
@@ -136,6 +137,7 @@ namespace Editor
 
     bool VisibilityMenu(CameraView& v)
     {
+        static_assert(std::size(visibilityViews) == kMaterialWritesView + 1);
         bool changed = false;
         for (uint32_t i = 0; i < std::size(visibilityViews); ++i)
         {
@@ -143,6 +145,7 @@ namespace Editor
             if (ImGui::MenuItem(visibilityViews[i].name, nullptr, selected) && !selected)
             {
                 v.SetDisplay(Display::VisibilityBuffer);
+                v.rebuild |= (v.ubo.visibilityDebug >= kMaterialProgramView) != (i >= kMaterialProgramView);
                 v.ubo.visibilityDebug = i;
                 v.reset = true;
                 changed = true;

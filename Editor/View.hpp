@@ -295,6 +295,8 @@ namespace Editor
         {"Barycentrics", "Red, green and blue show the perspective-correct weights of the three corners."},
         {"Facing", "Teal marks front faces, orange marks back faces. Culled faces are absent."},
         {"Reactive Mask", "Brighter pixels have a stronger two-bit reactive mask after coverage testing."},
+        {"Surface Program", "Blue is Standard, orange is Unlit. Shows the program that resolved each pixel."},
+        {"Resolve Writes", "Green = one write. Red = missing, magenta = unexpected or duplicate, black = background."},
     };
     bool VisibilityMenu(CameraView& view);
     bool ShadingRow(CameraView& view, bool engines, RHIDeviceCapabilities const& caps, float reserveWidth = 0);

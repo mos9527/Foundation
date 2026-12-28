@@ -76,6 +76,7 @@ GPUScene::Details::Details(GPUScene& owner, RHIDevice* device, JobSystem* jobs, 
     mPreviousPoseBuffer(device, allocator, mUploadRetirement, desc.uploadPageSize, "Previous Instance Poses"),
     mInstanceBuffer(device, allocator, mUploadRetirement, desc.uploadPageSize, "Instances"),
     mMaterialBuffer(device, allocator, mUploadRetirement, desc.uploadPageSize, "Materials"),
+    mRasterMaterialBuffer(device, allocator, mUploadRetirement, desc.uploadPageSize, "Raster material bindings"),
     mLightBuffer(device, allocator, mUploadRetirement, desc.uploadPageSize, "Lights"),
     mVolumeBuffer(device, allocator, mUploadRetirement, desc.uploadPageSize, "Volumes"),
     mReflectionProbeBuffer(device, allocator, mUploadRetirement, desc.uploadPageSize, "Reflection probes"),
@@ -450,6 +451,7 @@ void GPUScene::Details::DbgGetMemoryStatistics(Vector<MemoryStat>& outStats, Vec
     AddPages(mInstanceBuffer);
     AddPages(mPreviousPoseBuffer);
     AddPages(mMaterialBuffer);
+    AddPages(mRasterMaterialBuffer);
     AddPages(mLightBuffer);
     AddPages(mVolumeBuffer);
     AddPages(mReflectionProbeBuffer);
@@ -671,6 +673,7 @@ void GPUScene::Details::Reset()
     owner.mCommittedReflectionProbes.clear();
     owner.mCommittedMaterials.clear();
     mMaterialBuffer.Reset();
+    mRasterMaterialBuffer.Reset();
     mInstanceBuffer.Reset();
     mPreviousPoseBuffer.Reset();
     mRenderedPoses.clear();
