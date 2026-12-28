@@ -785,7 +785,7 @@ void Renderer::CullPasses(PassHandle epilogue) const
     }
 
     // 3. Cull and topsort
-    PriorityQueue<Pair<int, PassHandle>> pq(mAllocator); // (pri, node)
+    PriorityQueue<Pair<size_t, PassHandle>> pq(mAllocator); // (pri, node)
     auto& exec = mSetup->execution;
     Vector<int> dis(mSetup->trackedPasses.size(), 0, mAllocator);
 
@@ -832,6 +832,8 @@ void Renderer::CullPasses(PassHandle epilogue) const
                      auto const& pb = mSetup->trackedPasses[b];
                      if (pa.queue != pb.queue)
                          return pa.queue == RHIDeviceQueueType::Graphics;
+                     if (pa.priority != pb.priority)
+                         return pa.priority > pb.priority;
                      return a < b;
                  });
 

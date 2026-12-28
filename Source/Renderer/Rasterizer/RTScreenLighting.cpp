@@ -82,7 +82,7 @@ RasterDirectSamples BuildRasterDirect(RasterFeatureContext const& ctx, RendererR
     const uint32_t options = localSamples | (ctx.cfg->rasterLightSampler == LightSampler::Uniform ? 8u : 0u)
                                     | (ctx.cfg->rasterNEEAT ? 16u : 0u)
                                     | (ctx.cfg->rasterLightSTBN ? 32u : 0u);
-    direct.trace = r->CreatePass("Raster RT direct lighting", RHIDeviceQueueType::Compute, 0,
+    direct.trace = r->CreatePass("Raster RT direct lighting", RHIDeviceQueueType::Compute, 1,
         [=](PassHandle pass, Renderer* renderer)
         {
             if (localSamples)
@@ -239,8 +239,6 @@ void BuildRasterScreenLighting(RasterFeatureContext& ctx, ResourceHandle environ
         r->CreatePass("SSR and SSGI Hi-Z trace", RHIDeviceQueueType::Graphics, 0,
             [=](PassHandle pass, Renderer* renderer)
             {
-                if (direct.trace != kInvalidHandle && renderer->IsAsyncComputeEnabled())
-                    renderer->OrderPassSubmission(pass, direct.trace);
                 renderer->BindShader(pass, RHIShaderStageBits::Compute, "main",
                     renderer->GetApplication()->ResolveRelativePathBase("Data/Shaders/ECSRasterScreenTrace.spv"));
                 BindGBuffer(ctx, pass, renderer);

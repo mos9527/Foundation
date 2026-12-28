@@ -13,7 +13,7 @@ static ResourceHandle AccumulateGTAO(RasterFeatureContext const& ctx, GTAOConfig
     desc.format = RHIResourceFormat::R32Uint;
     desc.arrayLayers = 2;
     auto surface = renderer->CreateTemporalResource("GTAO receiver history", desc);
-    renderer->CreatePass("GTAO temporal reconstruction", RHIDeviceQueueType::Compute, 0,
+    renderer->CreatePass("GTAO temporal reconstruction", ctx.gtaoQueue, 0,
         [=](PassHandle p, Renderer* r)
         {
             constexpr auto stage = RHIPipelineStageBits::ComputeShader;
@@ -79,7 +79,7 @@ void GTAOFeatureCallback(RasterFeatureContext& ctx, void const* configPtr)
                        .format = kAOFormat});
 
     renderer->CreatePass(
-        "GTAO", RHIDeviceQueueType::Compute, 0u,
+        "GTAO", ctx.gtaoQueue, 0u,
         [=](PassHandle self, Renderer* r)
         {
             r->BindShader(self, RHIShaderStageBits::Compute, "main",
@@ -114,7 +114,7 @@ void GTAOFeatureCallback(RasterFeatureContext& ctx, void const* configPtr)
     // Both the standalone upsample and the fused APV lookup consume the same filtered grid.
     auto halfAO = ctx.motionVectors != kInvalidHandle ? AccumulateGTAO(ctx, config, raw, halfDesc) : raw;
     ctx.gtaoUpsample = renderer->CreatePass(
-        "GTAO Upsample", RHIDeviceQueueType::Compute, 0u,
+        "GTAO Upsample", ctx.gtaoQueue, 0u,
         [=](PassHandle self, Renderer* r)
         {
             r->BindShader(self, RHIShaderStageBits::Compute, "main",

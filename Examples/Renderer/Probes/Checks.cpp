@@ -1449,6 +1449,43 @@ namespace ProbeExample
         double standalone = measure(true, true, false);
         CHECK(raw > 0 && std::abs(spatial - raw) < 1e-5);
         CHECK(fused < .6 * raw && std::abs(fused - standalone) < 1e-5);
+        // Submit direct first, but keep the graphics branch independent until the hit resolve.
+        if (auto* r = ctx.renderer.get(); r->IsAsyncComputeEnabled())
+        {
+            RendererConfig cfg{.viewFlags = ViewFlagsBits::EnableRasterRTShadows |
+                                            ViewFlagsBits::EnableRasterRTScreenReflections,
+                               .renderExtent = {w, h}};
+            cfg.temporalReconstruction = true;
+            cfg.rasterNativeDirect = false;
+            GTAOConfig ao{};
+            RasterFeature features[] = {GTAOFeature(&ao)};
+            RendererUBO ubo{};
+            RendererOutputs out;
+            r->BeginSetup();
+            auto resources = CreateGPUSceneRendererResources(r, &gpu);
+            BuildRasterRenderGraph(r, &ubo, resources, cfg, out, features);
+            Examples_ReadbackColor(r, out.diffuse, cfg.renderExtent, 8);
+            r->EndSetup();
+            Vector<Renderer::DebugGraphNode> nodes(GLOBAL_ALLOC);
+            Vector<Renderer::DebugGraphEdge> edges(GLOBAL_ALLOC);
+            r->DbgGetGraph(nodes, edges);
+            auto pass = [&](StringView name) -> Renderer::DebugGraphNode const&
+            {
+                auto it = std::ranges::find_if(nodes, [&](auto const& n) { return n.used && n.name == name; });
+                CHECK(it != nodes.end());
+                return *it;
+            };
+            auto const& direct = pass("Raster RT direct lighting");
+            auto const& resolve = pass("Raster screen hit lighting resolve");
+            CHECK(direct.queue == RHIDeviceQueueType::Compute && resolve.waitOrdinal >= direct.signalOrdinal);
+            for (auto name : {"Screen-space linear Hi-Z SPD", "GTAO", "Lighting", "SSR and SSGI Hi-Z trace"})
+            {
+                auto const& node = pass(name);
+                CHECK(node.queue == RHIDeviceQueueType::Graphics && node.ord > direct.ord);
+                CHECK(node.waitOrdinal < direct.signalOrdinal);
+            }
+            Examples_ResetRenderer(ctx);
+        }
         gpu.Retire(handle);
     }
 
@@ -2906,6 +2943,28 @@ namespace ProbeExample
         }
     }
 
+    static void CheckFrameGraphPriority(ExampleVulkanContext& ctx)
+    {
+        using enum RHIDeviceQueueType;
+        Examples_ResetRenderer(ctx);
+        auto* r = ctx.renderer.get();
+        r->BeginSetup();
+        const auto first = r->CreatePass("First", Compute, 0, FSetupDefault{}, FRecordDefault{});
+        const auto high = r->CreatePass("High priority", Compute, 1, FSetupDefault{}, FRecordDefault{});
+        const auto last = r->CreatePass("Last", Compute, 0, FSetupDefault{}, FRecordDefault{});
+        const auto join = r->CreatePass(
+            "Join", Compute, 2,
+            [=](PassHandle p, Renderer* g)
+            {
+                for (auto input : {first, high, last})
+                    g->BindPass(p, input);
+            },
+            FRecordDefault{});
+        r->EndSetup();
+        auto order = [&](PassHandle p) { return r->GetTrackedPass(p).ord; };
+        CHECK(order(high) < order(first) && order(first) < order(last) && order(last) < order(join));
+    }
+
     // Read back actual transfer results as well as checking the compiled wait edges.
     static void CheckFrameGraphSynchronization(ExampleVulkanContext& ctx)
     {
@@ -3594,6 +3653,7 @@ namespace ProbeExample
         CheckVisibilityLightmap(ctx);
         CheckAllocationUserData(ctx.device.Get());
         CheckFrameGraphLifetimes(ctx);
+        CheckFrameGraphPriority(ctx);
         CheckFrameGraphSynchronization(ctx);
         CheckTransientMemory(ctx);
         CheckTemporalExclusions(ctx);

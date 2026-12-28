@@ -22,7 +22,7 @@ const ViewFlags kDisableRTBuildFlags = ViewFlagsBits::Overdraw | ViewFlagsBits::
     ViewFlagsBits::LightmapUnlit | ViewFlagsBits::LightmapLightingOnly | ViewFlagsBits::VisibilityBuffer;
 
 static ResourceHandle BuildScreenHiZ(Renderer* renderer, RHIExtent2D extent,
-                                     ResourceHandle depth, ResourceHandle globals, bool screenTrace, PassHandle directTrace)
+                                     ResourceHandle depth, ResourceHandle globals, bool screenLighting, PassHandle directTrace)
 {
     // One SPD workgroup covers 64x64 source pixels and produces six reduced levels.
     // Align the allocation so the final partial tile survives every native texture mip.
@@ -34,12 +34,12 @@ static ResourceHandle BuildScreenHiZ(Renderer* renderer, RHIExtent2D extent,
                        .extent = {groups.x * tileSize, groups.y * tileSize, 1},
                        .format = RHIResourceFormat::R32SignedFloat, .mipLevels = mipLevels});
     renderer->CreatePass("Screen-space linear Hi-Z SPD",
-        screenTrace ? RHIDeviceQueueType::Graphics : RHIDeviceQueueType::Compute, 0u,
+        screenLighting ? RHIDeviceQueueType::Graphics : RHIDeviceQueueType::Compute, 0u,
         [=](PassHandle pass, Renderer* r)
         {
-            // Without screen traces, issue direct lighting first on the shared compute queue.
-            if (!screenTrace && directTrace != kInvalidHandle && r->IsAsyncComputeEnabled())
-                r->BindPass(pass, directTrace);
+            // Launch direct before the independent Hi-Z, AO and screen trace chain without a device wait.
+            if (directTrace != kInvalidHandle && r->IsAsyncComputeEnabled())
+                r->OrderPassSubmission(pass, directTrace);
             constexpr auto stage = RHIPipelineStageBits::ComputeShader;
             r->BindShader(pass, RHIShaderStageBits::Compute, "main",
                           r->GetApplication()->ResolveRelativePathBase("Data/Shaders/ECSScreenHiZ.spv"));
@@ -530,6 +530,8 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
             if (useRTShadows)
             {
                 direct = BuildRasterDirect(effectCtx, gpu, LUTSampler);
+                // Lighting needs AO before the hit resolve joins the two queues.
+                effectCtx.gtaoQueue = RHIDeviceQueueType::Graphics;
                 out.directDiffuse = direct.diffuse;
                 out.directSpecular = direct.specular;
                 if (direct.neeATFeedback.IsValid())
@@ -543,8 +545,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                 return feature.callback == GTAOFeatureCallback && feature.SupportsRenderer(RendererKind::Raster);
             });
             if (useGTAO || screenLighting)
-                effectCtx.screenHiZ = BuildScreenHiZ(renderer, {w, h}, Depth, GlobalUBO,
-                                                      useScreenIndirect || useScreenReflections, direct.trace);
+                effectCtx.screenHiZ = BuildScreenHiZ(renderer, {w, h}, Depth, GlobalUBO, screenLighting, direct.trace);
             // AO needs the same geometry motion as direct reconstruction and RELAX, before lighting.
             const bool temporalAO = useGTAO && !disableRT && cfg.rasterDenoise && cfg.rasterDenoiseTemporal &&
                                     (cfg.rasterNativeDirect || FOUNDATION_WITH_NRD);

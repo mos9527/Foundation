@@ -366,7 +366,7 @@ namespace Foundation::RenderCore
     {
         String name;
         PassHandle handle; // Index to tracked passes
-        int priority{0}; // Higher priority passes are scheduled earlier
+        size_t priority{0}; // Descending within each depth and queue, then creation order.
         // The queue to run this pass on
         RHIDeviceQueueType queue;
         bool used{false}; // Culled?
@@ -740,7 +740,7 @@ namespace Foundation::RenderCore
          * @tparam T Type of @ref RenderPass to create.
          * @param queue Queue to prefer running this pass in - this is a hint, and might be ignored if async compute is
          * disabled.
-         * @param priority Priority of this pass. Higher priority passes are scheduled earlier.
+         * @param priority Higher values run earlier at the same graph depth on the same queue.
          */
         template <typename T, typename... Args>
             requires std::is_base_of_v<RenderPass, T>
@@ -770,7 +770,7 @@ namespace Foundation::RenderCore
          *
          * @param queue Queue to prefer running this pass in - this is a hint, and might be ignored if async compute is
          * disabled.
-         * @param priority Priority of this pass. Higher priority passes are scheduled earlier.
+         * @param priority Higher values run earlier at the same graph depth on the same queue.
          * @param setup Lambda of type `void(PassHandle self, Renderer*)` called at Setup time.
          * @param record Lambda of type `void(PassHandle self, Renderer*, RHICommandList*)` called at Record time.
          */

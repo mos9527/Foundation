@@ -65,6 +65,7 @@ struct RasterFeatureContext
     RHIResourceFormat ambientFormat{RHIResourceFormat::R16Unorm};
     ResourceHandle gtaoHalf{kInvalidHandle};
     PassHandle gtaoUpsample{kInvalidHandle};
+    RHIDeviceQueueType gtaoQueue{RHIDeviceQueueType::Compute};
 };
 
 using RasterFeature = RenderFeature<RasterFeatureContext, RasterInjectionPoint::BeforeLighting>;
