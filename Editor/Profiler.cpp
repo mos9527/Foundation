@@ -146,15 +146,44 @@ namespace Editor
             ImGui::EndTooltip();
         }
 
+        auto TimedPasses(CameraView const& view)
+        {
+            return view.profileLayout.order |
+                std::views::filter([&view](PassHandle h)
+                                   { return h < view.profile.size() && view.profile[h].end > view.profile[h].start; });
+        }
+
+        String TimingCSV(CameraView const& view)
+        {
+            String csv = "Order,Pass,GPU time (ms),Frame share (%),Queue,Start (ms),End (ms),"
+                         "CPU frame (ms),Camera GPU (ms)\r\n";
+            for (auto h : TimedPasses(view))
+            {
+                auto const& pass = view.passes[h];
+                auto const& p = view.profile[h];
+                const float duration = p.end - p.start;
+                const char* queue = pass.queue == RHIDeviceQueueType::Graphics ? "Graphics" : "Async compute";
+                fmt::format_to(std::back_inserter(csv), "{},\"", pass.ord);
+                for (char c : pass.name)
+                {
+                    if (c == '"')
+                        csv += '"';
+                    csv += c;
+                }
+                fmt::format_to(std::back_inserter(csv), "\",{:.6f},{:.4f},{},{:.6f},{:.6f},{:.6f},{:.6f}\r\n", duration,
+                               duration / view.frameGPU * 100, queue, p.start, p.end, view.frameCPU, view.frameGPU);
+            }
+            return csv;
+        }
+
         void DrawTimings(CameraView const& view)
         {
             const float frameGPU = view.frameGPU;
             auto const& profile = view.profile;
             auto const& passes = view.passes;
             Vector<PassHandle> ordered(GLOBAL_ALLOC);
-            for (auto const& p : passes)
-                if (p.used && p.handle < profile.size() && profile[p.handle].end > profile[p.handle].start)
-                    ordered.push_back(p.handle);
+            for (auto h : TimedPasses(view))
+                ordered.push_back(h);
             std::sort(ordered.begin(), ordered.end(), [&](auto a, auto b)
                       { return profile[a].start == profile[b].start ? a < b : profile[a].start < profile[b].start; });
             float width = std::max(1.f, ImGui::GetContentRegionAvail().x), row = ImGui::GetFrameHeight();
@@ -207,10 +236,8 @@ namespace Editor
                 ImGui::TableSetupColumn("GPU time");
                 ImGui::TableSetupColumn("Frame share");
                 ImGui::TableHeadersRow();
-                for (auto h : view.profileLayout.order)
+                for (auto h : TimedPasses(view))
                 {
-                    if (h >= profile.size() || profile[h].end <= profile[h].start)
-                        continue;
                     auto const& p = profile[h];
                     ImGui::TableNextRow();
                     ImGui::TableNextColumn();
@@ -626,14 +653,24 @@ namespace Editor
         ImGui::SameLine();
         if (UI::ToolbarTab("GPU time", profileMode == Timing))
             profileMode = Timing;
-        if (width > UI::Pixels(610))
+        if (width > UI::Pixels(profileMode == Timing ? 700 : 610))
             ImGui::SameLine();
         if (ImGui::Button(profilePaused ? "Resume" : "Pause"))
             profilePaused = !profilePaused;
         ImGui::SameLine();
         if (ImGui::Button("Clear history"))
             historyCount = historyIndex = 0;
-        if (width > UI::Pixels(420))
+        if (profileMode == Timing)
+        {
+            if (width > UI::Pixels(240))
+                ImGui::SameLine();
+            ImGui::BeginDisabled(!graph || frameGPU <= 0 || TimedPasses(*this).empty());
+            if (ImGui::Button("Copy Timing"))
+                ImGui::SetClipboardText(TimingCSV(*this).c_str());
+            ImGui::SetItemTooltip("Copy the displayed frame's pass timings as CSV");
+            ImGui::EndDisabled();
+        }
+        if (width > UI::Pixels(profileMode == Timing ? 510 : 420))
             ImGui::SameLine();
         if (frameGPU > 0)
             ImGui::Text("CPU frame %.2f ms    Camera GPU %.2f ms", frameCPU, frameGPU);
