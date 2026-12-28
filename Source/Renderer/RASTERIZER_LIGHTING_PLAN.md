@@ -260,7 +260,7 @@ Opaque direct samples, shadow results, motion and lighting history belong to the
 
 ### V6. Capture and replay
 
-The [reference implementation](Rasterizer/FrontLayer.cpp) captures one eligible surface per pixel. In the Editor use **Transparency → Front layer**. **Off** is the default. **Capture** measures the extra pass and 8×8 tile mask with ordinary forward lighting. **Replay match** counts matching fragments in the real forward draws using frame-local instance, primitive and a two-ULP device-depth tolerance. Black means no receiver, green means exactly one match, red means a missing or unexpected match and magenta means multiple matches. Both queues continue to shade every visible layer. Reduced AVBOIT and the independent fragment-list reference bypass this diagnostic.
+The [reference implementation](Rasterizer/FrontLayer.cpp) captures one eligible surface per pixel. In **Transparency → Diagnostics → Front diagnostic**, **Capture guides** records the nearest lit surface and occupied 8×8 tiles for GPU timing. **Replay matches** counts matching fragments in the forward draws using frame-local instance, primitive and a two-ULP device-depth tolerance. Black means no receiver, green means exactly one match, red means a missing or unexpected match and magenta means multiple matches. Both diagnostics temporarily use forward lighting on all visible layers. Choose **Off** to restore the authored front and back settings. These overrides stay local to the viewport. Reduced AVBOIT and the independent fragment-list reference bypass the diagnostics.
 
 The private D32, two R32U IDs, two RGBA16F targets and RG16F IOR/coverage total 32 bytes per pixel before aliasing. Only the match diagnostic needs a further R32U counter and RGBA8 view. A zero instance tag is empty. An occupied pixel stores instance index plus one and the original primitive ID. The normal uses signed octahedral coordinates.
 
@@ -285,7 +285,7 @@ Both scenes had zero missing or duplicate matches. The original scene's frame de
 
 ### V7. Front direct reconstruction
 
-**Full direct lighting** is opt-in under **Transparency → Front layer**. The document stores `raster.frontDirect`. Off remains the default. Capture and Replay match remain temporary diagnostics. Reduced AVBOIT and the independent fragment-list test retain the forward reference.
+Under **Transparency → Layer lighting → Front layer**, **Forward** is the default. Choose **Temporal direct** to reconstruct front lighting. The document stores `raster.frontDirect`. Older benchmark tables call these modes Off and Full. Reduced AVBOIT and the independent fragment-list test retain the forward reference.
 
 1. [Front direct](Shaders/ECSFrontDirect.slang) launches one group per 8×8 tile. Empty groups exit before reading guides. Each valid pixel evaluates the [shared forward light loop](Shaders/ILayerDirect.slang) at the front world position with its own normal, base color, roughness, metallic, transmission and IOR. The producer uses the same distant lights, small local lists or analytic BVH sampler and shadow flags as forward. It tests incident energy at the front receiver. It does not use opaque tile bounds, NEE-AT feedback or opaque motion. The sample index advances with the graph frame even when `rasterCoverageFrame` is fixed.
 2. [History](Rasterizer/FrontLayer.cpp) retains the previous instance tag, primitive, depth and normal, plus two RGBA16F direct signals with ages. The cleared instance tag guards reads from unwritten pixels. Reproject a static receiver into the previous jittered camera. Reject moving, new and deforming surfaces, mismatched IDs, depth or normal discontinuities, camera resets, scene key changes and frame gaps. Diffuse history caps at eight samples. Specular history caps at one to eight depending on roughness. This first version uses a single temporal tap and no spatial filter.
@@ -305,6 +305,75 @@ The queue schedule also changed. On the original camera the median overlap of op
 In separate 38-frame diagnostic samples, the produced and matched counts agreed every frame. Classroom had about 148k matches, 180k fallback fragments, 301k front and 458k fallback shadow queries per frame (medians). The Blended variant had about 715k matches, 290k fallbacks, 1.44M front and 679k fallback queries. AVBOIT shading fell from 1.07 to 0.60 ms, but the full frame got slower in both scenes. Full moves the winner's shadow work to compute and still pays for the deeper layers.
 
 At 4K the current guides, previous receiver data and double-buffered signals total 84 bytes per pixel or 664.5 MiB of nominal payload before tile flags, alignment and aliasing. This is not a peak allocation measurement. Investigate compact storage and cheaper deeper-layer lighting before promoting the mode. A specular-only experiment needs a diffuse alternative that avoids the shadow loop.
+
+### V8. Back-layer lighting experiments
+
+**Transparency → Layer lighting → Back layers** controls only lit fragments strictly behind the nearest eligible surface. Depth ties within two ULPs keep full lighting. Missing V7 ownership data and failed front reconstruction fall back to forward lighting. Authored unlit materials still bypass lighting. AVBOIT coverage, ordered transmission, fog, emission, picking and composition stay on their original paths.
+
+| Back layer lighting | Direct light | Sky, probes and Fresnel | Transmission |
+|---|---|---|---|
+| Forward (default) | Forward reference | Yes | Original |
+| Indirect only | Skipped | Yes | Original |
+| Unlit | Skipped | No | Unlit transmission with base color and emission |
+
+With **Front layer → Forward**, choosing either cheaper mode captures only D32 depth, about 31.6 MiB at 4K before alignment. The winner uses the original forward light loop. No evaluated guides, occupied tiles, direct buffers or temporal history are needed. **Temporal direct** uses the V7 winner and the same cheaper back-layer options. Reduced AVBOIT, fragment-list capture and front diagnostics bypass these options. The document stores `raster.backLayer`. When building a custom graph, check changes to `GetRasterFrontQueues()` whenever `UsesFrontLayer()` is true.
+
+**Transmission receives RT shadows** defaults to off, including in older documents without `raster.transmissionShadows`. The forward draw uses the existing non-RT shader. Temporal direct tests the receiver queue in mixed scenes and uses the non-RT shader when only transmission is eligible. Direct illumination and refraction remain active on lit surfaces. Enabling this option also requires **Raster lighting → Ray-traced shadows**. Blended receivers and shadow casting keep their own rules. The V7–V8 timing tables below predate this change and used shadowed transmission when RT shadows were enabled.
+
+- [ ] **Deferred.** Reuse directional incident lighting or per-light visibility in occupied froxels. See [the shared lighting proposal](FROXEL_PLAN.md#shared-lighting-for-deeper-transparent-surfaces).
+
+#### V8 Classroom check
+
+Same hardware, document, camera and settings as V7. Each cell gives camera GPU median / p95 in ms over 256 frames after 72 warmup frames. Timings exclude counter atomics and readback. The first three rows keep the nearest lit surface in forward.
+
+| Front | Back | Classroom | Classroom + Blended |
+|---|---|---:|---:|
+| Off | Full forward | 19.89 / 20.12 | 21.40 / 21.65 |
+| Off | Indirect only | 18.87 / 19.17 | 20.03 / 20.30 |
+| Off | Unlit | 18.86 / 19.86 | 20.02 / 20.28 |
+| V7 Full | Full forward | 20.72 / 20.92 | 22.17 / 22.45 |
+| V7 Full | Indirect only | 19.68 / 19.88 | 21.09 / 21.25 |
+| V7 Full | Unlit | 19.61 / 19.89 | 21.02 / 21.20 |
+
+With front lighting off, **Indirect only** saved 1.02 ms and 1.37 ms. Reversing the order of the three runs reproduced the savings at 1.02 ms and 1.38 ms. Screen-space transmission fell from 3.35 to 2.21 ms in Classroom and from 3.32 to 2.19 ms in the Blended variant. The latter also reduced AVBOIT shading from 1.07 to 0.86 ms. The depth copy took 0.05–0.06 ms and each depth draw took about 0.03 ms. These pass intervals can overlap.
+
+In separate 38-frame diagnostics both cheaper modes reported zero deeper shadow queries in every frame with front lighting off. The two scenes had about 180k and 290k deeper fragments per frame. The [OIT regression](../../Examples/Renderer/OIT.cpp) crosses a blended pane and a transmissive pane, checks direct queries, and isolates direct, ambient and unlit contributions in separate RGB channels.
+
+On frame 40, the share of pixels with any display RGB channel differing from the forward reference by more than 8/255 was 0.30% / 0.28% for Indirect only and 1.09% / 1.65% for Unlit (original / Blended). Repeating the reference gave about 0.02% in either scene. Check the right windows, where Unlit brightens the glass. These are single-frame output differences with postprocessing. Motion and other scenes still need review.
+
+Prefer **Off + Indirect only** for further testing. Unlit saved an additional 0.005–0.144 ms across both orders and scenes. Keep the default unchanged until the quality tradeoff is better understood.
+
+### V9. G-buffer direct shadow casters
+
+**Raster lighting → Direct shadow casters** changes the inline shadow queries of [Raster RT direct lighting](Rasterizer/RTScreenLighting.cpp) only. Forward transparent shading, front-layer lighting, fog, probe baking and path tracing keep their own visibility rules. The document stores `raster.rasterShadowCasters` and defaults to Full. The two diagnostics save as Full.
+
+| Policy | How the query handles geometry |
+|---|---|
+| Full | Existing alpha, stochastic coverage and continuous transmittance |
+| Cutout only | Keep opaque, discard-tested and stochastic coverage. Ignore Blended, Additive and Transmission queues inside the candidate loop. |
+| Opaque only | Cull non-opaque intersections. This drops foliage and character alpha cards too. |
+| Force opaque (debug) | Treat every triangle as solid, including windows and transparent holes. |
+| Skip traversal (debug) | Return unit visibility while still evaluating direct lighting. |
+
+[ShadowVisibility](Shaders/IRasterLights.slang) uses separate compiled variants for both light samplers and both direct reconstruction paths. Opaque only and Force opaque keep the biased ray and first-hit query. They remove candidate confirmation, material records, geometry pages and the material sampler. Receiver flags can still read the instance table. Light selection, STBN, BSDF evaluation, signal writes and NEE-AT feedback can still run. Skip traversal also removes the TLAS binding. The [OIT tests](../../Examples/Renderer/OIT.cpp) check receiver visibility behind glass and additive panes for each policy with camera colors and picking held fixed.
+
+#### Classroom measurements
+
+Desktop Classroom, camera 1, 5366 nodes, 6098 instances, two APV volumes. RX 9070 XT, Vulkan Release, 3840×2160, 1920×1080 shadow grid, two local draws, BVH + NEE-AT, front lighting off, unlit back layers. The benchmark used a project copy and two logical CPUs. Each run warmed up for 72 frames and measured 256. Direct columns report median Commands time in ms. The last two columns cover the complete Rendered camera GPU interval. Readback and counters ran separately.
+
+| Casters | RT direct view | Rendered direct | Camera median / p95 | Reverse-order camera median |
+|---|---:|---:|---:|---:|
+| Full | 4.068 | 7.787 | 20.746 / 21.263 | 20.628 |
+| Cutout only | 3.945 | 7.630 | 20.608 / 21.118 | 20.568 |
+| Opaque only | 2.853 | 6.270 | 19.385 / 19.929 | 19.126 |
+| Force opaque | 3.311 | 6.826 | 19.785 / 20.479 | 19.867 |
+| Skip traversal | 0.898 | 4.260 | 17.230 / 17.785 | 17.449 |
+
+The async Rendered interval spans graphics work including GTAO, Lighting and screen tracing. With a single queue the Rendered direct medians were 4.690, 3.058 and 0.879 ms for Full, Opaque only and Skip traversal. Corresponding camera medians were 21.184, 19.614 and 17.380 ms. These experiments change both traversal and the visibility-dependent NEE-AT feedback. Pass differences cannot isolate the cost of divergence.
+
+Four instrumented Full frames in Rendered showed about 4.18M shadow queries per frame. About 845k queries encountered at least one non-opaque triangle. Of 933k candidate evaluations, about 201k were material 98 (fir twigs). A separate Wave64 diagnostic counted whether each shaded lane encountered any candidate across all lights. About 25.4% of shaded lanes did. About 71.4% of waves with shaded lanes contained both cases. This measures uneven coverage across a wave, not instruction-level utilization.
+
+On frame 64, the share of Rendered pixels with a display RGB channel changing by more than 8/255 from Full was 3.80% for Cutout only and 6.64% for Opaque only. A second Full capture differed by 0.009% at that threshold. Inspect the character and the right windows. Keep Full as the reference. Opaque only is a speed/quality choice. Before promoting Cutout only, test filtering the blended and transmissive queues with a dedicated TLAS mask to avoid entering their candidate code.
 
 ## Implementation and exit tests
 
@@ -331,8 +400,8 @@ Keep lighting fixed for V3–V5 and the resolved G-buffer fixed for opaque recon
 - [x] **V7. Front lighting.** [OIT](../../Examples/Renderer/OIT.cpp) checks single and stacked panes, fallback and front shadow query counts, history reuse, a changed winner and a camera cut. A black backdrop isolates the red channel of each lobe under a finite sun. Over 32 frozen-pose frames the mean diffuse and specular values differed from forward by 0.13% and 0.17% respectively. Both the default AVBOIT run and the Forward run built without NRD passed, including the stacked checks with ray shadows disabled and enabled. With a hard sun, changing only the opaque backdrop changed the refracted composite while both center-pixel direct values stayed fixed.
 - [ ] **V7 validation.** Compare the optional front VBuffer at equal coverage and ray budgets, measure per-pixel error and variance against converged references, and profile moving occluders and full-screen stacks.
 - [x] **Opaque controls.** Native reconstruction and confidence modes in the [Inspector](../../Editor/Inspector.cpp), [document round trips](../../Editor/Tests/Document.cpp), raw direct/visibility and native diagnostics.
-- [x] **V6 front controls.** Off, Capture and Replay match rebuild on queue or eligibility changes, including changes that leave the queue mask unchanged.
-- [x] **V7 front controls.** Full direct lighting rebuilds the graph on mode changes. The document history and save/open tests cover persistence.
+- [x] **V6 front controls.** Capture guides and Replay matches rebuild on queue or eligibility changes, including changes that leave the queue mask unchanged.
+- [x] **V7 front controls.** Temporal direct rebuilds the graph on mode changes. The document history and save/open tests cover persistence.
 
 ### Performance gate
 

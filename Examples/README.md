@@ -80,14 +80,20 @@ Set `GSMaterial::alphaMode` to `GSAlphaMode::Blended` or `GSAlphaMode::Additive`
 
 Use `--additive` for every pane or `--mixed-additive` for alternating Additive and Blended layers, starting with Additive. Both default to Forward. Add `--unlit` to see the layer colors without lighting. The reference capture uses negative alpha to identify additive fragments and compares against the sum of the two lighting buffers.
 
+Use `--back-lighting=forward|indirect|unlit` to select shading behind the nearest eligible lit surface. The default `forward` keeps all layers fully lit. With `indirect` or `unlit`, the default front path captures only depth and shades the winner in forward. `indirect` skips the direct light loop while keeping sky, probes, Fresnel, emission, fog and refraction. `unlit` uses the material's unlit response, including base color, emission and transmission without Fresnel. Both modes work with `--front-full`. Use full-resolution shading without the capture diagnostics.
+
 Use `--front-full` to reconstruct direct diffuse and specular lighting for the nearest lit layer. Use `--front-capture` to measure capture alone or `--front-match` to count matches without replacing lighting. Green is one match, black is empty, red is a missing or unexpected match and magenta is a duplicate. These modes require full-resolution shading. When enabled, rebuild on changes to `GetRasterFrontQueues()` as well. Run `--test-oit` separately for the automated checks and fragment-list reference.
 
 Use `--alpha=1 --transmission=0.3` for transmission alone. Screen-space transmission reads the opaque lighting buffers before Blended alpha is composited. Offscreen and foreground refraction taps fall back to the original pixel. When a volume is present, each layer evaluates fog at its own depth.
+
+Transmissive surfaces receive direct light without shadow rays by default. Use `--ray-shadows --transmission-shadows` to enable shadow reception in both forward and reconstructed front lighting. Blended surfaces still follow `--ray-shadows` alone. Shadow casting is independent of this setting.
 
 ```powershell
 .\ExampleRenderer_OIT.exe --single --transparency=forward --fog --capture=glass.png
 .\ExampleRenderer_OIT.exe --single --transparency=avboit --scene=ribbons --order=shuffle --capture=ribbons.png
 .\ExampleRenderer_OIT.exe --transparency=avboit --scene=shells --front-full --ray-shadows --frames=32 --capture=front.png
+.\ExampleRenderer_OIT.exe --transparency=avboit --scene=shells --back-lighting=indirect --ray-shadows --frames=32 --capture=indirect.png
+.\ExampleRenderer_OIT.exe --transparency=forward --scene=panes --back-lighting=unlit --transmission=0.4 --single --capture=unlit.png
 .\ExampleRenderer_OIT.exe --single --transparency=avboit --scene=shells --front-match --capture=matches.png
 .\ExampleRenderer_OIT.exe --test-oit --transparency=forward --scene=ribbons
 .\ExampleRenderer_OIT.exe --test-oit --transparency=forward --alpha=1 --transmission=0.3

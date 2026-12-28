@@ -283,7 +283,8 @@ namespace
         CHECK(gpu.HasRasterAdditive() && gpu.GetInstance(4).rasterQueue == RasterQueue::Transparency);
         CHECK(gpu.GetInstance(1).rasterQueue == RasterQueue::Opaque && gpu.GetInstance(5).rasterQueue == RasterQueue::Transmission);
 
-        auto check = [&](RasterTransparency mode, bool reduced, bool shadows)
+        auto check = [&](RasterTransparency mode, bool reduced, bool shadows,
+                         RasterShadowCasters policy = RasterShadowCasters::Full)
         {
             auto* r = ctx.renderer.get();
             bool pick = true;
@@ -291,6 +292,7 @@ namespace
                                .oitGridShading = reduced, .frontLayer = RasterFrontLayer::Capture, .rasterPickActive = &pick, .renderExtent = {9 * 64, 64}};
             if (shadows) cfg.viewFlags |= ViewFlagsBits::EnableRasterRTShadows;
             cfg.rasterShadowScalePercent = 100;
+            cfg.rasterShadowCasters = policy;
             cfg.rasterDenoise = cfg.rasterNEEAT = false;
             RendererUBO ubo{};
             RendererOutputs out;
@@ -327,7 +329,12 @@ namespace
                     {
                         auto direct = r->DerefResource(signal).Get<RHIBuffer*>()->Map<uint16_t>();
                         float visibility = glm::unpackHalf1x16(direct[4 * p + 3]);
-                        CHECK_MSG(std::abs(visibility - (i == 5 ? .5f : 1.f)) < .002f, "Shadow {}: {}", i, visibility);
+                        // These three panes are cut-out glass, additive and half-transmitting glass.
+                        // Changing the caster policy must leave camera coverage and picking intact.
+                        float target = policy == RasterShadowCasters::ForceOpaque ? 0.f :
+                                       policy == RasterShadowCasters::Full && i == 5 ? .5f : 1.f;
+                        CHECK_MSG(std::abs(visibility - target) < .002f, "Caster policy {} column {}: {} vs {}",
+                                  uint32_t(policy), i, visibility, target);
                     }
                 }
             }
@@ -335,6 +342,10 @@ namespace
         };
         check(RasterTransparency::ForwardReference, false, false);
         check(RasterTransparency::AVBOIT, false, ctx.device->GetCapabilities().raytracingInline);
+        if (ctx.device->GetCapabilities().raytracingInline)
+            for (auto policy : {RasterShadowCasters::CutoutOnly, RasterShadowCasters::OpaqueOnly,
+                                RasterShadowCasters::ForceOpaque, RasterShadowCasters::SkipTraversal})
+                check(RasterTransparency::AVBOIT, false, true, policy);
         check(RasterTransparency::AVBOIT, true, false);
         Println("Discard, unlit, additive, transmission and picking checks passed");
     }
@@ -524,9 +535,10 @@ namespace
         auto update = [&](int frame, bool stacked)
         {
             auto scene = gpu.BeginScene(stacked ? 3 : 2, stacked ? 3 : 2, 2);
-            scene.lights[0] = {.flags = kGSLightTypeEnvironment};
+            // The stacked test isolates direct (red), ambient (green) and unlit base color (blue).
+            scene.lights[0] = {.flags = kGSLightTypeEnvironment, .color = kY, .power = stacked ? 1.f : 0.f};
             scene.lights[1] = {.flags = kGSLightTypeDirectional | to_integer(GSLightFlagsBits::UseShadow),
-                               .color = float3(1), .power = 1, .direction = -kZ,
+                               .color = stacked ? kX : float3(1), .power = 1, .direction = -kZ,
                                .params = {frame < samples ? .25f : 0.f, 0, 0, 0}};
             auto add = [&](uint32_t i, float z)
             {
@@ -548,13 +560,16 @@ namespace
             gpu.EndScene(scene, 0u);
         };
         double reference[2]{}, reconstructed[2]{};
-        auto run = [&](bool full, bool stacked, bool rt)
+        auto run = [&](bool full, bool stacked, bool rt, RasterBackLayer back = RasterBackLayer::FullForward,
+                       RasterTransparency mode = RasterTransparency::AVBOIT, bool transmissionShadows = false)
         {
+            bool const cheap = back != RasterBackLayer::FullForward;
             update(0, stacked);
             auto* r = ctx.renderer.get();
-            RendererConfig cfg{.viewFlags = {}, .temporalReconstruction = !stacked,
-                               .transparency = RasterTransparency::AVBOIT,
+            RendererConfig cfg{.viewFlags = {}, .temporalReconstruction = !stacked || cheap,
+                               .transparency = mode,
                                .frontLayer = full ? RasterFrontLayer::Full : RasterFrontLayer::Off,
+                               .backLayer = back, .transmissionShadows = transmissionShadows,
                                .frontStatistics = true, .renderExtent = size};
             if (rt) cfg.viewFlags |= ViewFlagsBits::EnableRasterRTShadows;
             cfg.rasterDenoise = false;
@@ -565,13 +580,22 @@ namespace
             BuildGPUSceneUpdatePass(r, resources);
             BuildRasterRenderGraph(r, &ubo, resources, cfg, out, {});
             ResourceHandle stats{}, direct[2]{}, final[2]{};
+            if (full || cheap)
+                stats = ReadOITBuffer(r, out.front.statistics, sizeof(RasterFrontStatistics));
+            if (cheap && !full)
+            {
+                CHECK(out.front.depth != kInvalidHandle && out.front.instance == kInvalidHandle &&
+                      out.front.primitive == kInvalidHandle);
+                CHECK(out.front.tiles == kInvalidHandle && out.front.baseRoughness == kInvalidHandle &&
+                      out.front.normalMetallicTransmission == kInvalidHandle && out.front.iorCoverage == kInvalidHandle &&
+                      out.front.directDiffuse == kInvalidHandle && out.front.directSpecular == kInvalidHandle);
+            }
             if (full)
             {
-                stats = ReadOITBuffer(r, out.front.statistics, sizeof(RasterFrontStatistics));
                 direct[0] = Examples_ReadbackColor(r, out.front.directDiffuse, size, 8);
                 direct[1] = Examples_ReadbackColor(r, out.front.directSpecular, size, 8);
             }
-            if (!stacked)
+            if (!stacked || cheap)
             {
                 final[0] = Examples_ReadbackColor(r, out.diffuse, size, 8);
                 final[1] = Examples_ReadbackColor(r, out.specular, size, 8);
@@ -593,15 +617,29 @@ namespace
                 Examples_UpdateCameraUBO(ubo, r, camera, cfg);
                 Examples_NewFrame(r);
                 r->WaitForFrame();
-                if (full)
+                if (full || cheap)
                 {
                     auto c = *r->DerefResource(stats).Get<RHIBuffer*>()->Map<RasterFrontStatistics>();
-                    CHECK_MSG(c.produced == count && c.matched == count && c.fallback == (stacked ? count : 0u),
+                    CHECK_MSG(c.produced == (full ? count : 0u) && c.matched == count && c.fallback == (stacked ? count : 0u),
                               "Front {} matched {} fallback {} produced {}", frame, c.matched, c.fallback, c.produced);
-                    CHECK_MSG(c.frontQueries == (rt ? count : 0u) && c.fallbackQueries == (rt && stacked ? count : 0u),
+                    // Glass starts in front. From frame 2 the blended pane receives the front shadow.
+                    bool glassFront = !stacked || frame < 2;
+                    bool frontRT = rt && (!glassFront || transmissionShadows);
+                    bool backRT = rt && stacked && !cheap && (glassFront || transmissionShadows);
+                    CHECK_MSG(c.frontQueries == (frontRT ? count : 0u) && c.fallbackQueries == (backRT ? count : 0u),
                               "Front {} queries {} forward {}", frame, c.frontQueries, c.fallbackQueries);
                     if (!frame || frame >= samples || (stacked && frame >= 2)) CHECK(c.historyAccepted == 0);
-                    if (frame == 1) CHECK(c.historyAccepted == count);
+                    if (frame == 1) CHECK(c.historyAccepted == (full ? count : 0u));
+                }
+                if (cheap)
+                {
+                    auto color = r->DerefResource(final[0]).Get<RHIBuffer*>()->Map<uint16_t>() + 4 * (count / 2);
+                    CHECK(glm::unpackHalf1x16(color[0]) > 0 && glm::unpackHalf1x16(color[1]) > 0);
+                    // The blended pane crosses the glass at frame 2. Both queues can be the rear surface.
+                    float expected = back == RasterBackLayer::Unlit ? (frame < 2 ? .25f : .0625f) : 0;
+                    CHECK_MSG(std::abs(glm::unpackHalf1x16(color[2]) - expected) < .002f,
+                              "Back mode {} frame {} blue {} expected {}", uint32_t(back), frame,
+                              glm::unpackHalf1x16(color[2]), expected);
                 }
                 if (stacked) continue;
                 for (int lobe = 0; lobe < 2; ++lobe)
@@ -647,7 +685,19 @@ namespace
         run(false, false, rt);
         run(true, false, rt);
         run(true, true, false);
-        if (rt) run(true, true, true);
+        if (rt)
+        {
+            run(true, true, true);
+            run(true, true, true, RasterBackLayer::FullForward, RasterTransparency::AVBOIT, true);
+            run(false, true, true, RasterBackLayer::Unlit, RasterTransparency::ForwardReference, true);
+        }
+        for (auto back : {RasterBackLayer::IndirectOnly, RasterBackLayer::Unlit})
+        {
+            run(false, true, rt, back);
+            run(false, true, false, back, RasterTransparency::ForwardReference);
+            run(true, true, rt, back);
+        }
+        Println("Back lighting, depth-only capture and rear shadow bypass checks passed");
         for (int lobe = 0; lobe < 2; ++lobe)
         {
             CHECK(reference[lobe] > 0 && std::abs(reconstructed[lobe] / reference[lobe] - 1) < .02);
@@ -1307,6 +1357,16 @@ int main(int argc, char** argv)
     args("oit-slices", 128u) >> cfg.oitSlices;
     args("oit-range", 128.f) >> cfg.oitRange;
     args("oit-view", 0u) >> cfg.oitView;
+    String back;
+    args("back-lighting", "forward") >> back;
+    if (back == "indirect") cfg.backLayer = RasterBackLayer::IndirectOnly;
+    else if (back == "unlit") cfg.backLayer = RasterBackLayer::Unlit;
+    else CHECK_MSG(back == "forward", "--back-lighting expects forward, indirect or unlit");
+    if (cfg.backLayer != RasterBackLayer::FullForward)
+    {
+        CHECK_MSG(!test && IsRaster(s.mode) && !args["oit-grid-shading"] && !args["front-match"] && !args["front-capture"],
+                  "Back lighting requires full-resolution raster without capture diagnostics");
+    }
     if (args["front-full"] || args["front-match"] || args["front-capture"])
     {
         CHECK_MSG(!test && IsRaster(s.mode) && !args["oit-grid-shading"],
@@ -1328,6 +1388,7 @@ int main(int argc, char** argv)
     cfg.froxel.slices = 128;
     if (hasRT && args["ray-shadows"])
         cfg.viewFlags |= ViewFlagsBits::EnableRasterRTShadows;
+    cfg.transmissionShadows = args["transmission-shadows"];
     // Use one full-resolution lighting sample per pixel to isolate coverage noise.
     cfg.ptSharc = false;
     cfg.ptDenoise = false;
@@ -1374,7 +1435,7 @@ int main(int argc, char** argv)
             bool additive = gpu.HasRasterAdditive();
             sculpture.Submit(gpu, s, cfg.viewFlags & ViewFlagsBits::EnableRasterRTShadows);
             input.wantResizeOrRebuild |= queues != gpu.GetRasterQueueMask() || additive != gpu.HasRasterAdditive() ||
-                                         (cfg.frontLayer != RasterFrontLayer::Off && eligible != gpu.GetRasterFrontQueues());
+                                         (cfg.UsesFrontLayer() && eligible != gpu.GetRasterFrontQueues());
         }
         if (window)
             hud.DrawOrder(input, gpu, int(ctx.renderer->GetSwapchainExtent().x));

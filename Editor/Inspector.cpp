@@ -638,6 +638,77 @@ namespace Editor
             ImGui::SetItemTooltip("Rebuild this view from the compiled SPIR-V files and restart its accumulation.");
         }
 
+        void LayerLightingProperties(CameraView& v, bool inlineRT, const Sections& sections)
+        {
+            auto& cfg = v.config;
+            const bool av = cfg.transparency == RasterTransparency::AVBOIT;
+            const bool reduced = av && cfg.oitGridShading;
+            const bool diagnosing = v.frontDiagnostic != RasterFrontLayer::Off;
+            ImGui::SeparatorText("Layer lighting");
+            if (reduced)
+                ImGui::TextWrapped("Turn off Shade at visibility resolution to separate front and back layers.");
+            else if (diagnosing)
+                ImGui::TextWrapped("Front diagnostics use forward lighting on all layers.");
+            ImGui::BeginDisabled(reduced || diagnosing);
+            UI::Property("Front layer");
+            int front = cfg.frontLayer == RasterFrontLayer::Full ? 1 : 0;
+            if (ImGui::Combo("##frontLayer", &front, "Forward\0Temporal direct\0"))
+            {
+                cfg.frontLayer = front ? RasterFrontLayer::Full : RasterFrontLayer::Off;
+                v.rebuild = true;
+            }
+            ImGui::SetItemTooltip("Forward shades the nearest lit surface in the material pass.\n"
+                                  "Temporal direct computes its direct light separately and reuses previous frames.");
+            UI::Property("Back layers");
+            int back = int(cfg.backLayer);
+            const char* lighting[]{"Forward", "Indirect only", "Unlit"};
+            if (ImGui::Combo("##backLayer", &back, lighting, int(std::size(lighting))))
+            {
+                cfg.backLayer = RasterBackLayer(back);
+                v.rebuild = true;
+            }
+            ImGui::SetItemTooltip("Applies behind the nearest lit surface across both transparent queues.\n"
+                                  "Indirect only keeps sky and probes. Unlit keeps base color, emission and refraction.");
+            ImGui::EndDisabled();
+
+            bool canTrace = inlineRT && (cfg.viewFlags & ViewFlagsBits::EnableRasterRTShadows);
+            ImGui::BeginDisabled(!canTrace);
+            v.rebuild |= ImGui::Checkbox("Transmission receives RT shadows", &cfg.transmissionShadows);
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("Requires Ray-traced shadows under Raster lighting.\n"
+                                  "Off keeps direct light and refraction. Casting and blended surfaces are unaffected.");
+
+            if (*sections.query && sections.Matches("Diagnostics", "capture guides replay match OIT view"))
+                ImGui::SetNextItemOpen(true);
+            if (!ImGui::CollapsingHeader("Diagnostics##transparency")) return;
+            if (av)
+            {
+                UI::Property("OIT view");
+                int index = int(cfg.oitView);
+                const char* views[]{"Composite", "Depth remap", "Visibility", "Saturation", "Weight floor"};
+                if (ImGui::Combo("##oitView", &index, views, int(std::size(views))))
+                {
+                    cfg.oitView = uint32_t(index);
+                    v.rebuild = true;
+                }
+            }
+            ImGui::BeginDisabled(reduced);
+            UI::Property("Front diagnostic");
+            int debug = int(v.frontDiagnostic);
+            if (ImGui::Combo("##frontDiagnostic", &debug, "Off\0Capture guides\0Replay matches\0"))
+            {
+                v.frontDiagnostic = RasterFrontLayer(debug);
+                v.rebuild = true;
+            }
+            ImGui::SetItemTooltip("Temporary viewport checks. Choose Off to restore layer lighting.");
+            if (v.frontDiagnostic == RasterFrontLayer::Capture)
+                ImGui::TextWrapped("Records the nearest lit surface and occupied tiles for GPU timing. Check the profiler.");
+            if (v.frontDiagnostic == RasterFrontLayer::Match)
+                ImGui::TextWrapped("Green means one match, red means a mismatch, magenta means duplicates. Black is empty.");
+            ImGui::EndDisabled();
+        }
+
         void RenderProperties(Workspace& w, int view, Sections& sections)
         {
             auto& v = w.View(view);
@@ -660,7 +731,9 @@ namespace Editor
                 ImGui::EndDisabled();
             }
             bool raster = v.pipeline == Pipeline::Raster, progressive = v.pipeline == Pipeline::Progressive;
-            if (raster && sections.Show("Transparency", "alpha opacity blended additive transmission stochastic forward reference AVBOIT front layer replay match"))
+            if (raster && sections.Show("Transparency", "alpha opacity blended additive transmission receives RT shadows "
+                "stochastic forward reference AVBOIT front layer temporal direct back layers lighting indirect unlit "
+                "diagnostics capture guides replay matches OIT view"))
             {
                 UI::Property("Blend method");
                 int method = int(cfg.transparency) - 1;
@@ -680,28 +753,8 @@ namespace Editor
                         FloatProperty("OIT range (m)", cfg.oitRange, .01f, 1e5f, "%.2f", ImGuiSliderFlags_Logarithmic);
                     v.rebuild |= ImGui::Checkbox("Adaptive depth", &cfg.oitAdaptive);
                     v.rebuild |= ImGui::Checkbox("Shade at visibility resolution", &cfg.oitGridShading);
-                    UI::Property("OIT view");
-                    int index = int(cfg.oitView);
-                    const char* views[]{"Composite", "Depth remap", "Visibility", "Saturation", "Weight floor"};
-                    if (ImGui::Combo("##oitView", &index, views, 5))
-                    {
-                        cfg.oitView = uint32_t(index);
-                        v.rebuild = true;
-                    }
                 }
-                UI::Property("Front layer");
-                int front = int(cfg.frontLayer);
-                const char* modes[]{"Off", "Capture", "Replay match", "Full direct lighting"};
-                ImGui::BeginDisabled(cfg.transparency == RasterTransparency::AVBOIT && cfg.oitGridShading);
-                if (ImGui::Combo("##frontLayer", &front, modes, int(std::size(modes))))
-                {
-                    cfg.frontLayer = RasterFrontLayer(front);
-                    v.rebuild = true;
-                }
-                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                    ImGui::SetTooltip("Full resolution only. Full reuses direct lighting on the nearest lit surface.\n"
-                                      "Replay match shows green for one match, red for missing and magenta for multiple.");
-                ImGui::EndDisabled();
+                LayerLightingProperties(v, caps.raytracingInline, sections);
             }
             if (!w.scene->volumes.empty() &&
                 sections.Show("Volumes",
@@ -906,6 +959,17 @@ namespace Editor
                     }
                     ImGui::SetItemTooltip("Sun Only uses the first visible directional light's Cast shadows setting. "
                                           "Other lights use unshadowed center samples. Skips Light BVH and NEE-AT.");
+                    UI::Property("Direct shadow casters");
+                    int casters = int(cfg.rasterShadowCasters);
+                    const char* policies[]{"Full", "Cutout only", "Opaque only", "Force opaque (debug)", "Skip traversal (debug)"};
+                    if (ImGui::Combo("##shadowCasters", &casters, policies, int(std::size(policies))))
+                    {
+                        cfg.rasterShadowCasters = RasterShadowCasters(casters);
+                        v.rebuild = true;
+                    }
+                    ImGui::SetItemTooltip("G-buffer direct lighting only. Cutout keeps masked and stochastic shadows.\n"
+                                          "Opaque skips those too, including foliage cards. Both ignore blended and transmissive casters.\n"
+                                          "Debug options treat all geometry as solid or skip all shadow rays. Both save as Full.");
                     v.rebuild |= Flag("Force hard shadows", cfg.viewFlags, ViewFlagsBits::ForceRasterHardShadows);
                     ImGui::SetItemTooltip("Trace toward light centers or the central direction of a distant light. "
                                           "Scene light sizes are unchanged.");

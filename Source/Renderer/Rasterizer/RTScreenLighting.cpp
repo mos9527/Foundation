@@ -39,11 +39,14 @@ namespace
         renderer->BindBufferStorageRead(pass, ctx.lightBuffer, kCompute, "lights");
     }
 
-    void BindRayScene(RasterFeatureContext const& ctx, PassHandle pass, Renderer* renderer,
-                      ResourceHandle materialSampler)
+    void BindDirectCasters(RasterFeatureContext const& ctx, PassHandle pass, Renderer* renderer,
+                           ResourceHandle materialSampler)
     {
-        renderer->BindAccelerationStructureSRV(pass, ctx.tlas, kCompute, "scene");
+        // Receiver lightmap flags still use instances even when traversal is disabled.
         renderer->BindBufferStorageRead(pass, ctx.instanceBuffer, kCompute, "instances");
+        if (ctx.cfg->rasterShadowCasters == RasterShadowCasters::SkipTraversal) return;
+        renderer->BindAccelerationStructureSRV(pass, ctx.tlas, kCompute, "scene");
+        if (materialSampler == kInvalidHandle) return;
         renderer->BindBufferStorageRead(pass, ctx.materialBuffer, kCompute, "materials");
         renderer->BindBufferStorageRead(pass, ctx.primitiveBuffer, kCompute, "staticPrimitives");
         renderer->BindBufferStorageRead(pass, ctx.dynamicPrimitiveBuffer, kCompute, "dynamicPrimitives");
@@ -63,7 +66,9 @@ RasterDirectSamples BuildRasterDirect(RasterFeatureContext const& ctx, RendererR
 {
     auto* r = ctx.renderer;
     auto* textures = ctx.gpu->GetTexture2DPool();
-    auto materialSampler = r->CreateSampler(MakeTextureSamplerDesc(*ctx.cfg));
+    const auto casters = ctx.cfg->rasterShadowCasters;
+    const bool readOpacity = casters == RasterShadowCasters::Full || casters == RasterShadowCasters::CutoutOnly;
+    auto materialSampler = readOpacity ? r->CreateSampler(MakeTextureSamplerDesc(*ctx.cfg)) : kInvalidHandle;
     auto extent = RasterLightingExtent(ctx.extent, ctx.cfg->rasterShadowScalePercent);
     const auto localSamples = ctx.cfg->EffectiveRasterLocalLightSamples();
     RHITextureDesc desc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage |
@@ -72,6 +77,8 @@ RasterDirectSamples BuildRasterDirect(RasterFeatureContext const& ctx, RendererR
     RasterDirectSamples direct{r->CreateResource("RT direct diffuse and distance", desc),
                                r->CreateResource("RT direct specular and visibility", desc), extent};
     const bool native = ctx.cfg->rasterDenoise && ctx.cfg->rasterNativeDirect;
+    // STBN and native specular demodulation use the texture table independently of opacity.
+    const bool bindTextures = readOpacity || localSamples || native;
     if (native)
     {
         direct.observedDiffuse = r->CreateResource("Direct diffuse observations", desc);
@@ -85,21 +92,20 @@ RasterDirectSamples BuildRasterDirect(RasterFeatureContext const& ctx, RendererR
     direct.trace = r->CreatePass("Raster RT direct lighting", RHIDeviceQueueType::Compute, 1,
         [=](PassHandle pass, Renderer* renderer)
         {
+            constexpr const char* suffix[]{"", "_Cutout", "_Opaque", "_Force", "_Skip"};
+            auto shader = renderer->GetApplication()->ResolveRelativePathBase(
+                Format("Data/Shaders/ECSRasterDirect{}{}{}.spv", localSamples ? "_BVH" : "",
+                       native ? "_Native" : "", suffix[uint32_t(casters)]));
             if (localSamples)
             {
-                renderer->BindShader(pass, RHIShaderStageBits::Compute, "main",
-                    renderer->GetApplication()->ResolveRelativePathBase(native ? "Data/Shaders/ECSRasterDirect_BVH_Native.spv" :
-                                                                                "Data/Shaders/ECSRasterDirect_BVH.spv"),
-                    AsBytes(AsSpan(options)));
+                renderer->BindShader(pass, RHIShaderStageBits::Compute, "main", shader, AsBytes(AsSpan(options)));
                 feedback.Bind(renderer, pass, false);
                 renderer->BindBufferStorageRead(pass, gpu.lightBVHBitmaskBuffer, kCompute, "lightBVHBitmasks");
                 renderer->BindBufferStorageRead(pass, gpu.lightBVHNodeBuffer, kCompute, "lightBVHNodes");
                 renderer->BindBufferStorageRead(pass, gpu.lightBVHLightIndexBuffer, kCompute, "lightBVHLightIndices");
             }
             else
-                renderer->BindShader(pass, RHIShaderStageBits::Compute, "main",
-                    renderer->GetApplication()->ResolveRelativePathBase(native ? "Data/Shaders/ECSRasterDirect_Native.spv" :
-                                                                                "Data/Shaders/ECSRasterDirect.spv"));
+                renderer->BindShader(pass, RHIShaderStageBits::Compute, "main", shader);
             RHITextureViewDesc color{.format = kRasterSignalFormat, .range = RHITextureSubresourceRange::Create()};
             if (native)
             {
@@ -109,9 +115,9 @@ RasterDirectSamples BuildRasterDirect(RasterFeatureContext const& ctx, RendererR
             BindSurface(ctx, pass, renderer);
             renderer->BindTextureSRV(pass, ctx.instanceID, "instanceID", kCompute,
                                      {.format = RHIResourceFormat::R32Uint, .range = RHITextureSubresourceRange::Create()});
-            BindRayScene(ctx, pass, renderer, materialSampler);
-            renderer->BindTextureSampler(pass, lutSampler, "gLutSampler");
-            renderer->BindDescriptorSetRead(pass, "gTextures2D", textures->GetDescriptorSetLayout());
+            BindDirectCasters(ctx, pass, renderer, materialSampler);
+            if (native) renderer->BindTextureSampler(pass, lutSampler, "gLutSampler");
+            if (bindTextures) renderer->BindDescriptorSetRead(pass, "gTextures2D", textures->GetDescriptorSetLayout());
             renderer->BindTextureUAV(pass, direct.diffuse, "diffuseOutput", kCompute, color);
             renderer->BindTextureUAV(pass, direct.specular, "specularOutput", kCompute, color);
         },
@@ -119,7 +125,7 @@ RasterDirectSamples BuildRasterDirect(RasterFeatureContext const& ctx, RendererR
         {
             renderer->CmdSetPipeline(pass, cmd);
             if (localSamples) feedback.Begin(renderer, pass, cmd, false, *ctx.globals, gpu.scene->GetLocalLightCount());
-            renderer->CmdBindDescriptorSet(pass, cmd, "gTextures2D", textures->GetDescriptorSet());
+            if (bindTextures) renderer->CmdBindDescriptorSet(pass, cmd, "gTextures2D", textures->GetDescriptorSet());
             renderer->CmdDispatch(pass, cmd, {extent.x, extent.y, 1});
         });
     feedback.Reduce(r, ctx.globals, RHIDeviceQueueType::Compute);

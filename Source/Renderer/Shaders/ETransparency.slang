@@ -24,7 +24,7 @@ Texture2D<float> sceneDepth;
 #if OIT_FOG
 #include "IFroxelFog.slang"
 #endif
-struct Draw { FroxelGrid grid, fog; uint localLights, display, capacity, gridShading, stats; };
+struct Draw { FroxelGrid grid, fog; uint localLights, display, capacity, gridShading, stats, backLayer; };
 [[vk::push_constant]] Draw pc;
 
 float4 ReadMap(uint index, GSUVTransform mapping, float2 uv, uint channel)
@@ -101,7 +101,16 @@ void ReadInterface(V2F v, GSMaterial m, float2 screen, uint channel, bool needSu
     ior = m.ior >= 1 ? m.ior : 1.5f;
 }
 
-#ifdef OIT_FRONT
+#ifdef OIT_DEPTH_ONLY
+// No light is shared in this mode. Depth alone distinguishes the deeper layers.
+[shader("fragment")]
+void fragMain(V2F v)
+{
+    GSMaterial m = GSLoad<GSMaterial>(materials, globalParams.materials.offset + v.materialIndex);
+    if (m.unlit) discard;
+    ReadBase(m, v.uv, 0);
+}
+#elif defined(OIT_FRONT)
 struct FrontGuides
 {
     uint instance : SV_Target0;
@@ -218,9 +227,11 @@ struct Layers
     float4 additive : SV_Target2;
 #endif
 };
+#if defined(OIT_MATCH) || defined(OIT_FULL) || defined(OIT_BACK)
+Texture2D<float> frontDepth;
+#endif
 #if defined(OIT_MATCH) || defined(OIT_FULL)
 Texture2D<uint> frontInstance, frontPrimitive;
-Texture2D<float> frontDepth;
 
 bool FrontMatch(V2F v, uint2 pixel, uint triangle)
 {
@@ -229,7 +240,7 @@ bool FrontMatch(V2F v, uint2 pixel, uint triangle)
 }
 #ifdef OIT_FULL
 Texture2D<float4> frontDiffuse, frontSpecular;
-#else
+#elif defined(OIT_MATCH)
 RWStructuredBuffer<uint> frontMatches;
 #endif
 #endif
@@ -265,12 +276,27 @@ Layers fragMain(V2F v, uint triangle : SV_PrimitiveID)
     GSMaterial m = GSLoad<GSMaterial>(materials, globalParams.materials.offset + v.materialIndex);
     float4 base = ReadBase(m, v.uv, channel);
     float alpha = saturate(base.a);
+    bool unlit = m.unlit != 0;
+    bool cheap = false;
+#if defined(OIT_BACK) || defined(OIT_FULL)
+    // Reversed Z. Treat near ties as front to tolerate the same two ULPs as FrontMatch.
+    int behind = asint(frontDepth[pixel]) - asint(v.pos.z);
+#ifdef OIT_FULL
+    bool owner = !unlit && FrontMatch(v, pixel, triangle);
+    cheap = pc.backLayer != 0 && !unlit && frontInstance[pixel] != 0 && behind > 2;
+#else
+    bool owner = abs(behind) <= 2;
+    cheap = !unlit && behind > 2;
+#endif
+    if (cheap && pc.stats) InterlockedAdd(frontStats[1], 1u);
+    unlit = unlit || (cheap && pc.backLayer == 2);
+#endif
 #ifdef TRANSMISSION
     bool additive = false;
     bool needSurface = true; // Refraction still needs the normal and metallic even when unlit.
 #else
     bool additive = m.alphaMode == GSAlphaMode::Additive;
-    bool needSurface = !m.unlit;
+    bool needSurface = !unlit;
 #endif
     bool diffuseOnly;
     float2 mr;
@@ -283,7 +309,7 @@ Layers fragMain(V2F v, uint triangle : SV_PrimitiveID)
 #endif
     float3 d = m.emissiveFactor * ReadMap(m.emissiveTexture, m.emissiveUV, v.uv, channel).rgb, s = 0;
     float3 fresnel = 0;
-    if (m.unlit)
+    if (unlit)
     {
         d += base.rgb * (1 - transmission * (1 - mr.y));
     }
@@ -308,7 +334,7 @@ Layers fragMain(V2F v, uint triangle : SV_PrimitiveID)
             s = RasterReflection(env, p, mirror, mr.x, live, 1 + min(local.a, 0)) * fresnel;
         }
 #ifdef OIT_FULL
-        bool useFront = FrontMatch(v, pixel, triangle);
+        bool useFront = owner;
         if (useFront)
         {
             float4 fd = frontDiffuse[pixel];
@@ -321,16 +347,23 @@ Layers fragMain(V2F v, uint triangle : SV_PrimitiveID)
                 if (pc.stats) InterlockedAdd(frontStats[0], 1u);
             }
         }
-        [branch] if (!useFront)
+        [branch] if (!useFront && !cheap)
+#elif defined(OIT_BACK)
+        [branch] if (!cheap)
 #endif
         {
             uint queries = LayerDirect(pixel, globalParams.rasterCoverageFrame, v.materialIndex, pc.localLights,
                                        p, view, n, base.rgb, mr, transmission, diffuseOnly, ior, d, s);
-#ifdef OIT_FULL
+#if defined(OIT_FULL) || defined(OIT_BACK)
             if (pc.stats)
             {
-                InterlockedAdd(frontStats[1], 1u);
-                InterlockedAdd(frontStats[3], queries);
+#ifdef OIT_BACK
+                uint slot = owner ? 0 : 1;
+#else
+                uint slot = 1; // A failed reconstruction used the forward fallback.
+#endif
+                InterlockedAdd(frontStats[slot], 1u);
+                InterlockedAdd(frontStats[2 + slot], queries);
             }
 #endif
         }

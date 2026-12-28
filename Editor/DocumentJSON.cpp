@@ -277,6 +277,12 @@ namespace Editor
                 // Capture and Replay match are transient diagnostics.
                 bool frontDirect = c.frontLayer == RasterFrontLayer::Full;
                 a.named("frontDirect", frontDirect);
+                VALUES(c.backLayer, c.transmissionShadows);
+                auto casters = c.rasterShadowCasters;
+                if (casters > RasterShadowCasters::OpaqueOnly) casters = RasterShadowCasters::Full;
+                a.named("rasterShadowCasters", casters);
+                if constexpr (A::loading)
+                    c.rasterShadowCasters = casters <= RasterShadowCasters::OpaqueOnly ? casters : RasterShadowCasters::Full;
                 if constexpr (A::loading)
                     c.frontLayer = frontDirect ? RasterFrontLayer::Full : RasterFrontLayer::Off;
                 a.named("viewFlags,cullFlags", c.viewFlags.value, c.cullFlags.value);
@@ -370,6 +376,7 @@ namespace Editor
             limit(c.froxel.startDistance, 0.f, FroxelSettings::MaxStart(c.froxel.range));
             limit(c.froxel.historyWeight, 0.f, .98f);
             limit(c.froxel.historyMissSamples, 1u, 4u);
+            if (c.backLayer > RasterBackLayer::Unlit) c.backLayer = RasterBackLayer::FullForward;
             if (c.transparency < RasterTransparency::ForwardReference || c.transparency > RasterTransparency::AVBOIT)
                 c.transparency = RasterTransparency::ForwardReference;
             limit(c.oitTileSize, 4u, 128u);

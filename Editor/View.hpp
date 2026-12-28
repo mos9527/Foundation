@@ -252,6 +252,7 @@ namespace Editor
         uint32_t builtRasterQueues{};
         bool builtRasterAdditive{};
         uint32_t builtRasterFrontQueues{};
+        RasterFrontLayer frontDiagnostic{}; // Temporary viewport override. Keep the authored lighting mode intact.
         uint32_t debugQueues{kAllRasterQueues};
         uint32_t visibilityQueues{RasterQueueBit(RasterQueue::Opaque)};
         uint32_t& DebugQueues() { return display == Display::VisibilityBuffer ? visibilityQueues : debugQueues; }

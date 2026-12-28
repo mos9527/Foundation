@@ -44,6 +44,9 @@ inline constexpr auto kRasterShadowModifiers = ViewFlagsBits::ForceRasterHardSha
 inline constexpr const char* kPTLightingSamplingNames[]{"Full resolution", "Checkerboard", "Checkerboard, half height",
                                                         "Quarter resolution"};
 
+// Caster policy for the G-buffer direct pass. ForceOpaque and SkipTraversal are diagnostics.
+enum class RasterShadowCasters : uint32_t { Full, CutoutOnly, OpaqueOnly, ForceOpaque, SkipTraversal };
+enum class RasterBackLayer : uint32_t { FullForward, IndirectOnly, Unlit };
 enum class RasterFrontLayer : uint32_t { Off, Capture, Match, Full };
 enum class RasterTransparency : uint32_t { ForwardReference = 1, AVBOIT = 2 };
 inline constexpr char const* kRasterTransparencyNames[]{"Forward reference", "AVBOIT"};
@@ -66,6 +69,8 @@ struct RendererConfig
     bool oitGridShading{}; // Shade AVBOIT at visibility resolution and upsample the layers.
     uint32_t oitView{};
     RasterFrontLayer frontLayer{};
+    RasterBackLayer backLayer{};
+    bool transmissionShadows{}; // Receive RT shadows on transmissive surfaces. Casting is independent.
     bool frontStatistics{}; // Optional validation counters. Avoid atomics in timing runs.
     struct RasterTransparencyCapture* oitCapture{}; // Optional test readback, populated at graph setup.
     struct RasterMaterialCapture* materialCapture{}; // Optional bin lists and per-pixel resolve counters.
@@ -112,6 +117,7 @@ struct RendererConfig
     uint32_t rasterDirectConfidence{0}; // 0 hybrid, 1 sampling prior, 2 observed moments.
     uint32_t const* rasterDirectDebug{}; // Optional live diagnostic channel. Lifetime matches the graph.
     bool rasterBilinearUpsampling{false}; // Final lighting composition only. Default to edge-aware bilateral filtering.
+    RasterShadowCasters rasterShadowCasters{};
     uint32_t rasterShadowScalePercent{50}; // Per-axis resolution of RT direct lighting.
     uint32_t rasterLocalLightSamples{2}; // Local visibility samples per shadow texel (1, 2, 4). Zero selects tiled lighting.
     bool rasterLightSTBN{true};
@@ -128,6 +134,12 @@ struct RendererConfig
     float textureAnisoLevel{16.0f};
     bool textureTrilinear{true};
     bool isRendering{false};
+
+    [[nodiscard]] bool UsesFrontLayer() const
+    {
+        return (frontLayer != RasterFrontLayer::Off || backLayer != RasterBackLayer::FullForward) &&
+               !(transparency == RasterTransparency::AVBOIT && oitGridShading) && !oitCapture;
+    }
 
     [[nodiscard]] uint32_t EffectiveRasterLocalLightSamples() const
     {
@@ -353,6 +365,7 @@ PassHandle BuildGPUSceneRenderToTexturePass(Renderer* renderer, StringView name,
 
 struct RasterFrontStatistics
 {
+    // Fallback counts include cheaper back-layer fragments. Produced counts compute receivers only.
     uint32_t matched, fallback, frontQueries, fallbackQueries, historyAccepted, produced;
 };
 

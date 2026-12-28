@@ -67,8 +67,32 @@ bool HasSampleableExtent(GSLight light, float3 p)
 
 float ShadowVisibility(uint2 pixel, float3 p, float3 n, float3 wi, float distance)
 {
+#if defined(SHADOW_SKIP)
+    return 1;
+#else
+    RayDesc ray;
+    if (!MakeRasterShadowRay(globalParams, p, n, wi, distance, ray)) return 1;
+#if defined(SHADOW_OPAQUE) || defined(SHADOW_FORCE)
+    // Only triangle geometry is in this mask. Neither mode needs a candidate shader.
+#ifdef SHADOW_OPAQUE
+    static const uint flags = RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_NON_OPAQUE;
+#else
+    static const uint flags = RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE;
+#endif
+    RayQuery<flags> q;
+    q.TraceRayInline(scene, RAY_FLAG_NONE, uint(GSRayMask::Geometry), ray);
+    while (q.Proceed()) {}
+    return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? 0 : 1;
+#else
+#ifdef SHADOW_CUTOUT
+    static const bool cutoutOnly = true;
+#else
+    static const bool cutoutOnly = false;
+#endif
     return RasterShadowVisibility(scene, globalParams, instances, materials, staticPrimitives, dynamicPrimitives,
-                                  materialSampler, pixel, p, n, wi, distance);
+                                  materialSampler, pixel, ray, cutoutOnly);
+#endif
+#endif
 }
 #endif
 

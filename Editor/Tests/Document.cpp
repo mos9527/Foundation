@@ -148,6 +148,10 @@ namespace
         view.config.rasterLocalLightSamples = 4;
         view.config.rasterLightSTBN = false;
         view.config.frontLayer = RasterFrontLayer::Full;
+        view.config.backLayer = RasterBackLayer::IndirectOnly;
+        CHECK(!view.config.transmissionShadows);
+        view.config.transmissionShadows = true;
+        view.config.rasterShadowCasters = RasterShadowCasters::CutoutOnly;
         view.config.rasterNativeDirect = true;
         view.config.rasterDirectSpatial = false;
         view.config.rasterDirectConfidence = 2;
@@ -210,6 +214,9 @@ namespace
             restored.config.viewFlags &= ~ViewFlagsBits::RasterSunOnlyShadows;
             CHECK(restored.config.EffectiveRasterLocalLightSamples() == 4 && !restored.config.rasterLightSTBN);
             CHECK(restored.config.frontLayer == RasterFrontLayer::Full);
+            CHECK(restored.config.backLayer == RasterBackLayer::IndirectOnly);
+            CHECK(restored.config.transmissionShadows);
+            CHECK(restored.config.rasterShadowCasters == RasterShadowCasters::CutoutOnly);
             CHECK(restored.config.rasterNativeDirect && !restored.config.rasterDirectSpatial &&
                   restored.config.rasterDirectConfidence == 2 && !restored.config.rasterDirectDebug);
             CHECK(restored.config.rasterLightSampler == LightSampler::Uniform && !restored.config.rasterNEEAT && !restored.config.ptNEEAT);

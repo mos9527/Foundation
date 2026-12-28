@@ -5,7 +5,7 @@
 #undef gLights
 
 void LayerLight(uint id, float weight, float2 u, uint2 pixel, LightSampleContext ctx, BasicPBRBSDF bsdf,
-                quat toLocal, float3 wo, inout float3 d, inout float3 s, inout uint queries)
+                quat toLocal, float3 wo, inout float3 d, inout float3 s, inout uint queries, bool receiveShadows)
 {
     GSLight light = RasterLightForView(GetLight(id), id, ctx.p(), globalParams.dbgViewFlags);
     uint type = GSLightType(light);
@@ -17,7 +17,7 @@ void LayerLight(uint id, float weight, float2 u, uint2 pixel, LightSampleContext
     float3 wi = toLocal.rotate(sample.wi);
     if (sample.pdf <= 0 || wi.z <= 0) return;
 #if OIT_RT
-    if (GSLightHasFlag(light, uint(GSLightFlagsBits.UseShadow)))
+    if (receiveShadows && GSLightHasFlag(light, uint(GSLightFlagsBits.UseShadow)))
     {
         ++queries;
         weight *= RasterShadowVisibility(scene, globalParams, instances, materials, primitive, dynamicPrimitives,
@@ -34,7 +34,7 @@ void LayerLight(uint id, float weight, float2 u, uint2 pixel, LightSampleContext
 
 uint LayerDirect(uint2 pixel, uint frame, uint materialIndex, uint localLights,
                  float3 p, float3 view, float3 n, float3 base, float2 mr, float transmission,
-                 bool diffuseOnly, float ior, inout float3 d, inout float3 s)
+                 bool diffuseOnly, float ior, inout float3 d, inout float3 s, bool receiveShadows = true)
 {
     uint queries = 0;
     BasicPBRBSDF bsdf = BasicPBRBSDF(base, mr.y, mr.x, transmission, diffuseOnly, ior);
@@ -45,14 +45,14 @@ uint LayerDirect(uint2 pixel, uint frame, uint materialIndex, uint localLights,
     for (uint j = 0; j < globalParams.lightBVHDistantIndices.count; ++j)
     {
         uint id = GSLoad<uint>(lightBVHLightIndices, globalParams.lightBVHDistantIndices.offset + j);
-        LayerLight(id, 1, rng.sample2D(), pixel, ctx, bsdf, toLocal, wo, d, s, queries);
+        LayerLight(id, 1, rng.sample2D(), pixel, ctx, bsdf, toLocal, wo, d, s, queries, receiveShadows);
     }
     if (localLights <= 2)
     {
         for (uint j = 0; j < localLights; ++j)
         {
             uint id = GSLoad<uint>(lightBVHLightIndices, globalParams.lightBVHLightIndices.offset + j);
-            LayerLight(id, 1, rng.sample2D(), pixel, ctx, bsdf, toLocal, wo, d, s, queries);
+            LayerLight(id, 1, rng.sample2D(), pixel, ctx, bsdf, toLocal, wo, d, s, queries, receiveShadows);
         }
     }
     else
@@ -60,11 +60,11 @@ uint LayerDirect(uint2 pixel, uint frame, uint materialIndex, uint localLights,
         uint id;
         float pmf;
         if (SampleFiniteLightSelection(globalParams.lightBVHAnalyticRoot, ctx, rng.sample(), id, pmf))
-            LayerLight(id, 1.0f / pmf, rng.sample2D(), pixel, ctx, bsdf, toLocal, wo, d, s, queries);
+            LayerLight(id, 1.0f / pmf, rng.sample2D(), pixel, ctx, bsdf, toLocal, wo, d, s, queries, receiveShadows);
     }
     return queries;
 }
 
-#if defined(OIT_FULL)
+#if defined(OIT_FULL) || defined(OIT_BACK)
 RWStructuredBuffer<uint> frontStats;
 #endif

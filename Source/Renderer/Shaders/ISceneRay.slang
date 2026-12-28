@@ -70,16 +70,17 @@ float2 SceneCurveUV(ByteAddressBuffer staticPages, ByteAddressBuffer dynamicPage
 float CandidateOcclusion(UBO globals, ByteAddressBuffer instances, ByteAddressBuffer materials,
                          ByteAddressBuffer staticPages, ByteAddressBuffer dynamicPages,
                          SamplerState materialSampler, uint instanceIndex, uint primitive,
-                         float2 bary, float3 position, uint2 sourcePixel, bool shadow)
+                         float2 bary, float3 position, uint2 sourcePixel, bool shadow, bool cutoutOnly = false)
 {
     if (instanceIndex >= globals.instances.count)
         return 0;
     GSInstance instance = GSLoad<GSInstance>(instances, globals.instances.offset + instanceIndex);
+    if (cutoutOnly && instance.rasterQueue != RasterQueue::Opaque) return 0;
     bool curve = GSInstanceType(instance) == kGSInstanceTypeCurve;
     GSMaterial material = GSLoad<GSMaterial>(materials, globals.materials.offset + instance.materialIndex);
     if (instance.rasterQueue == RasterQueue::Transparency && material.alphaMode == GSAlphaMode::Additive)
         return 0;
-    bool readTransmission = GSInstanceTransmits(instance)
+    bool readTransmission = !cutoutOnly && GSInstanceTransmits(instance)
         && (globals.dbgMaterialFlags & uint(MaterialFlagsBits.DbgDiffuseOnly)) == 0;
     float opacity = material.baseColorFactor.a;
     bool readAlpha = material.baseColorTexture != ~0u;
@@ -119,7 +120,7 @@ float CandidateOcclusion(UBO globals, ByteAddressBuffer instances, ByteAddressBu
 public float RasterShadowVisibility(RaytracingAccelerationStructure scene, UBO globals,
                                     ByteAddressBuffer instances, ByteAddressBuffer materials,
                                     ByteAddressBuffer staticPages, ByteAddressBuffer dynamicPages, SamplerState sampler,
-                                    uint2 pixel, RayDesc ray)
+                                    uint2 pixel, RayDesc ray, bool cutoutOnly = false)
 {
     float visibility = 1;
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
@@ -129,19 +130,15 @@ public float RasterShadowVisibility(RaytracingAccelerationStructure scene, UBO g
         if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE) continue;
         visibility *= 1 - CandidateOcclusion(globals, instances, materials, staticPages, dynamicPages,
             sampler, q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(),
-            ray.Origin + ray.Direction * q.CandidateTriangleRayT(), pixel, true);
+            ray.Origin + ray.Direction * q.CandidateTriangleRayT(), pixel, true, cutoutOnly);
         if (visibility <= 1e-4f) q.CommitNonOpaqueTriangleHit();
     }
     return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? 0 : visibility;
 }
 
-public float RasterShadowVisibility(RaytracingAccelerationStructure scene, UBO globals,
-                                    ByteAddressBuffer instances, ByteAddressBuffer materials,
-                                    ByteAddressBuffer staticPages, ByteAddressBuffer dynamicPages, SamplerState sampler,
-                                    uint2 pixel, float3 p, float3 n, float3 wi, float distance)
+public bool MakeRasterShadowRay(UBO globals, float3 p, float3 n, float3 wi, float distance, out RayDesc ray)
 {
     float3 facing = dot(n, wi) >= 0 ? n : -n;
-    RayDesc ray;
     ray.Origin = OffsetRay(p + facing * globals.rasterRTShadowBias, facing);
     ray.Direction = wi;
     ray.TMin = EPS_TMin;
@@ -152,10 +149,20 @@ public float RasterShadowVisibility(RaytracingAccelerationStructure scene, UBO g
         float3 toEmitter = (p - ray.Origin) + distance * wi;
         float lengthToEmitter = length(toEmitter);
         if (lengthToEmitter <= 2 * EPS_TMin)
-            return 1;
+            return false;
         ray.Direction = toEmitter / lengthToEmitter;
         ray.TMax = lengthToEmitter - EPS_TMin;
     }
+    return true;
+}
+
+public float RasterShadowVisibility(RaytracingAccelerationStructure scene, UBO globals,
+                                    ByteAddressBuffer instances, ByteAddressBuffer materials,
+                                    ByteAddressBuffer staticPages, ByteAddressBuffer dynamicPages, SamplerState sampler,
+                                    uint2 pixel, float3 p, float3 n, float3 wi, float distance)
+{
+    RayDesc ray;
+    if (!MakeRasterShadowRay(globals, p, n, wi, distance, ray)) return 1;
     return RasterShadowVisibility(scene, globals, instances, materials, staticPages, dynamicPages, sampler, pixel, ray);
 }
 

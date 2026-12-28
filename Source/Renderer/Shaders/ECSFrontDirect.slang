@@ -22,7 +22,7 @@ SamplerState materialSampler;
 import IGPUMotion;
 #include "ILayerDirect.slang"
 
-struct FrontParams { uint localLights, frame, history, stats; };
+struct FrontParams { uint localLights, frame, history, stats, transmissionShadows; };
 [[vk::push_constant]] FrontParams pc;
 StructuredBuffer<uint> frontTiles;
 ByteAddressBuffer previousPoses;
@@ -79,7 +79,8 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 tile : SV_GroupID)
     float3 d = 0, s = 0;
     uint queries = LayerDirect(pixel, pc.frame, inst.materialIndex, pc.localLights,
                                p, SurfaceToCamera(globalParams, p), n, base.rgb, float2(base.w, surface.z),
-                               surface.w, diffuseOnly, frontInterface[pixel].x, d, s);
+                               surface.w, diffuseOnly, frontInterface[pixel].x, d, s,
+                               pc.transmissionShadows != 0 || inst.rasterQueue != RasterQueue::Transmission);
     if (pc.stats)
     {
         InterlockedAdd(frontStats[2], queries);

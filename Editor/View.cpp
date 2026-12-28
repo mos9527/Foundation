@@ -131,6 +131,8 @@ namespace Editor
         selectionUploads.resize(r->GetFrameSwaps());
         r->BeginSetup();
         RendererConfig cfg = config;
+        if (!stillImage && frontDiagnostic != RasterFrontLayer::Off)
+            cfg.frontLayer = frontDiagnostic;
         if (display != Display::Rendered || stillImage || bakeMode != BakeMode::APV ||
             (cfg.probeDebug >= 7 && (!probeMetrics || !scene.gpu->GetProbeVolumeCount())))
             cfg.probeDebug = 0;

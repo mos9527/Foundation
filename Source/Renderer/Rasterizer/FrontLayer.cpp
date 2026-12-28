@@ -23,20 +23,10 @@ namespace
         }
     };
 
-    struct FrontParams { uint32_t localLights, frame, history, stats; };
+    struct FrontParams { uint32_t localLights, frame, history, stats, transmissionShadows; };
 
-    PassHandle LightFront(Renderer* renderer, RendererUBO const* globals, RendererResources const& gpu,
-                          RendererOutputs& out, ResourceHandle sampler, History history, bool shadows, bool stats)
+    void CreateCounters(Renderer* renderer, RasterFrontGuides& front, bool stats)
     {
-        auto& front = out.front;
-        RHIExtent3D size{out.extent.x, out.extent.y, 1};
-        RHITextureDesc signal{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage |
-                                      RHITextureUsageBits::TransferSource,
-                              .extent = size, .format = R16G16B16A16SignedFloat};
-        history.diffuse = renderer->CreateTemporalResource("Front direct diffuse and age", signal);
-        history.specular = renderer->CreateTemporalResource("Front direct specular and age", signal);
-        front.directDiffuse = history.diffuse.Current();
-        front.directSpecular = history.specular.Current();
         front.statistics = renderer->CreateResource("Front direct counters",
             RHIBufferDesc{.usage = RHIBufferUsageBits::StorageBuffer | RHIBufferUsageBits::TransferDestination |
                                    RHIBufferUsageBits::TransferSource, .size = sizeof(RasterFrontStatistics)});
@@ -47,7 +37,21 @@ namespace
                 {
                     cmd->FillBuffer(r->DerefResource(front.statistics).Get<RHIBuffer*>(), 0u);
                 });
+    }
 
+    PassHandle LightFront(Renderer* renderer, RendererUBO const* globals, RendererResources const& gpu,
+                          RendererOutputs& out, ResourceHandle sampler, History history, bool shadows, bool stats,
+                          bool transmissionShadows)
+    {
+        auto& front = out.front;
+        RHIExtent3D size{out.extent.x, out.extent.y, 1};
+        RHITextureDesc signal{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage |
+                                      RHITextureUsageBits::TransferSource,
+                              .extent = size, .format = R16G16B16A16SignedFloat};
+        history.diffuse = renderer->CreateTemporalResource("Front direct diffuse and age", signal);
+        history.specular = renderer->CreateTemporalResource("Front direct specular and age", signal);
+        front.directDiffuse = history.diffuse.Current();
+        front.directSpecular = history.specular.Current();
         auto camera = out.globalUBO;
         return renderer->CreatePass("Front direct lighting", kGraphics, 0u,
             [=](PassHandle p, Renderer* r)
@@ -106,7 +110,8 @@ namespace
                 r->CmdSetPipeline(p, cmd);
                 if (shadows) r->CmdBindDescriptorSet(p, cmd, "gTextures2D", gpu.textures2D->GetDescriptorSet());
                 r->CmdSetPushConstant(p, cmd, RHIShaderStageBits::Compute, 0,
-                                      FrontParams{gpu.scene->GetLocalLightCount(), uint32_t(frame), valid, stats});
+                                      FrontParams{gpu.scene->GetLocalLightCount(), uint32_t(frame), valid, stats,
+                                                  transmissionShadows});
                 r->CmdDispatch(p, cmd, size);
             });
     }
@@ -125,6 +130,9 @@ PassHandle CaptureFrontLayer(Renderer* renderer, RendererUBO const* globals, Ren
     auto depth = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth);
     auto opaque = out.depth;
     bool full = cfg.frontLayer == RasterFrontLayer::Full;
+    // Off + cheaper back layers keeps the winning fragment in forward. Only its depth is needed.
+    bool depthOnly = cfg.frontLayer == RasterFrontLayer::Off;
+    if (full || depthOnly) CreateCounters(renderer, front, cfg.frontStatistics);
     History history;
     auto guide = [&](const char* label, RHIResourceFormat format, TemporalResourceHandle* temporal = nullptr)
     {
@@ -151,35 +159,46 @@ PassHandle CaptureFrontLayer(Renderer* renderer, RendererUBO const* globals, Ren
                            {{{.srcLayer = depth.layer, .dstLayer = depth.layer, .extent = size}}});
         });
 
-    front.instance = guide("Front instance + 1", R32Uint, &history.instance);
-    front.primitive = guide("Front primitive", R32Uint, &history.primitive);
-    front.baseRoughness = guide("Front base and roughness", R16G16B16A16SignedFloat);
-    front.normalMetallicTransmission = guide("Front normal, metallic and transmission", R16G16B16A16SignedFloat, &history.normal);
-    front.iorCoverage = guide("Front IOR and coverage", R16G16SignedFloat);
+    if (!depthOnly)
+    {
+        front.instance = guide("Front instance + 1", R32Uint, &history.instance);
+        front.primitive = guide("Front primitive", R32Uint, &history.primitive);
+        front.baseRoughness = guide("Front base and roughness", R16G16B16A16SignedFloat);
+        front.normalMetallicTransmission = guide("Front normal, metallic and transmission", R16G16B16A16SignedFloat, &history.normal);
+        front.iorCoverage = guide("Front IOR and coverage", R16G16SignedFloat);
+    }
+    PassHandle captured = kInvalidHandle;
     auto load = RHIAttachmentLoadOp::Clear;
     for (auto queue : queues)
     {
         bool tx = queue.id == RasterQueue::Transmission;
-        renderer->CreatePass(tx ? "Front transmission" : "Front transparency", kGraphics, 0u,
+        captured = renderer->CreatePass(tx ? "Front transmission" : "Front transparency", kGraphics, 0u,
             [=](PassHandle p, Renderer* r)
             {
                 queue.Bind(r, p, gpu, out.globalUBO);
                 r->BindShader(p, RHIShaderStageBits::Fragment, "fragMain", r->GetApplication()->ResolveRelativePathBase(
+                    depthOnly ? "Data/Shaders/ETransparency_Depth.spv" :
                     tx ? "Data/Shaders/ETransparency_Front_Transmission.spv" : "Data/Shaders/ETransparency_Front_Transparency.spv"));
                 r->BindTextureSampler(p, sampler, "materialSampler");
                 r->BindDescriptorSetRead(p, "gTextures2D", gpu.textures2D->GetDescriptorSetLayout());
-                r->BindTextureRTV(p, front.instance, Color(R32Uint));
-                r->BindTextureRTV(p, front.primitive, Color(R32Uint));
-                r->BindTextureRTV(p, front.baseRoughness, Color(R16G16B16A16SignedFloat));
-                r->BindTextureRTV(p, front.normalMetallicTransmission, Color(R16G16B16A16SignedFloat));
-                r->BindTextureRTV(p, front.iorCoverage, Color(R16G16SignedFloat));
+                if (!depthOnly)
+                {
+                    r->BindTextureRTV(p, front.instance, Color(R32Uint));
+                    r->BindTextureRTV(p, front.primitive, Color(R32Uint));
+                    r->BindTextureRTV(p, front.baseRoughness, Color(R16G16B16A16SignedFloat));
+                    r->BindTextureRTV(p, front.normalMetallicTransmission, Color(R16G16B16A16SignedFloat));
+                    r->BindTextureRTV(p, front.iorCoverage, Color(R16G16SignedFloat));
+                }
                 r->BindTextureDSV(p, front.depth, {.format = D32SignedFloat, .range = depth});
                 r->PassSetRasterizerFlags(p, {.cullMode = RHIPipelineState::PipelineStateDesc::Rasterizer::CullNone}, {});
             },
             [=](PassHandle p, Renderer* r, RHICommandList* cmd)
             {
-                r->CmdBeginGraphics(p, cmd, extent, {{{load, {}}, {load, {}}, {load, {}}, {load, {}}, {load, {}}}},
-                                    {RHIAttachmentLoadOp::Load});
+                if (depthOnly)
+                    r->CmdBeginGraphics(p, cmd, extent, {}, {RHIAttachmentLoadOp::Load});
+                else
+                    r->CmdBeginGraphics(p, cmd, extent, {{{load, {}}, {load, {}}, {load, {}}, {load, {}}, {load, {}}}},
+                                        {RHIAttachmentLoadOp::Load});
                 r->CmdSetPipeline(p, cmd);
                 r->CmdBindDescriptorSet(p, cmd, "gTextures2D", gpu.textures2D->GetDescriptorSet());
                 cmd->SetViewport(0, 0, extent.x, extent.y, 0, 1, true).SetScissor(0, 0, extent.x, extent.y);
@@ -188,6 +207,8 @@ PassHandle CaptureFrontLayer(Renderer* renderer, RendererUBO const* globals, Ren
             });
         load = RHIAttachmentLoadOp::Load;
     }
+
+    if (depthOnly) return captured;
 
     // Scan final IDs so overdraw and rejected fragments cannot mark empty tiles.
     front.tiles = renderer->CreateResource("Front occupied tiles",
@@ -208,7 +229,15 @@ PassHandle CaptureFrontLayer(Renderer* renderer, RendererUBO const* globals, Ren
         });
 
     if (full)
-        return LightFront(renderer, globals, gpu, out, sampler, history, shadows, cfg.frontStatistics);
+    {
+        // A mixed peel still needs the RT shader for blended receivers.
+        bool trace = shadows && (cfg.transmissionShadows || std::ranges::any_of(queues, [](auto const& q)
+        {
+            return q.id == RasterQueue::Transparency;
+        }));
+        return LightFront(renderer, globals, gpu, out, sampler, history, trace, cfg.frontStatistics,
+                          cfg.transmissionShadows);
+    }
     if (cfg.frontLayer != RasterFrontLayer::Match) return ready;
     front.matches = renderer->CreateResource("Front replay counts",
         RHIBufferDesc{.usage = RHIBufferUsageBits::StorageBuffer | RHIBufferUsageBits::TransferDestination,
