@@ -14,9 +14,9 @@ namespace
     struct Draw
     {
         FroxelGrid grid, fog;
-        uint32_t localLights, display, capacity, gridShading;
+        uint32_t localLights, display, capacity, gridShading, stats;
     };
-    static_assert(sizeof(Draw) == 80);
+    static_assert(sizeof(Draw) == 84);
 
     // Keep temporal reconstruction, lighting and Hi-Z on the original opaque surface.
     void SeedPicking(Renderer* renderer, bool const* active, RendererOutputs& out)
@@ -120,6 +120,8 @@ static void BuildLayer(Renderer* renderer, RendererResources const& gpu, Rendere
     bool const hasFog = fog.params.grid.width != 0;
     bool const probes = gpu.probeVolumeBuffer != kInvalidHandle;
     bool const match = input.front.matches != kInvalidHandle;
+    bool const full = input.front.directDiffuse != kInvalidHandle &&
+                      (gpu.scene->GetRasterFrontQueues() & RasterQueueBit(queue.id));
     auto const label = transmission ? "Transmission" : "Transparency";
     // Reference capture records individual full-resolution fragments.
     bool const reduced = av && cfg.oitGridShading && !capture;
@@ -200,7 +202,7 @@ static void BuildLayer(Renderer* renderer, RendererResources const& gpu, Rendere
             RHIDeviceQueueType::Graphics, 0u,
             [=](PassHandle p, Renderer* r)
             {
-                // Until V7 consumes the guides, capture alone would otherwise sink to the end of the frame.
+                // Keep capture-only diagnostics in the same order as the lighting path.
                 if (!splat && frontReady != kInvalidHandle)
                     r->BindPass(p, frontReady);
                 queue.Bind(r, p, gpu, input.globalUBO);
@@ -209,7 +211,7 @@ static void BuildLayer(Renderer* renderer, RendererResources const& gpu, Rendere
                           : Format("Data/Shaders/ETransparency_{}_{}{}{}_{}.spv",
                                    transmission ? "Transmission" : additive ? "AVBOITAdd" : av ? "AVBOIT" : "Forward",
                                    int(hasFog), int(shadows), int(probes),
-                                   match ? "Match" : capacity ? "Capture" : reduced ? "Reduced" : "Normal"));
+                                   full ? "Full" : match ? "Match" : capacity ? "Capture" : reduced ? "Reduced" : "Normal"));
                 if (probes && !splat)
                 {
                     uint32_t options = (gpu.scene->HasNormalizedReflections() ? kProbeNormalize : 0u) |
@@ -244,13 +246,20 @@ static void BuildLayer(Renderer* renderer, RendererResources const& gpu, Rendere
                         r->BindTextureSRV(p, input.diffuse, "opaqueDiffuse", kPixel, hdr);
                         r->BindTextureSRV(p, input.specular, "opaqueSpecular", kPixel, hdr);
                     }
-                    if (match)
+                    if (match || full)
                     {
                         RHITextureViewDesc id{.format = RHIResourceFormat::R32Uint, .range = color};
                         r->BindTextureSRV(p, input.front.instance, "frontInstance", kPixel, id);
                         r->BindTextureSRV(p, input.front.primitive, "frontPrimitive", kPixel, id);
                         r->BindTextureSRV(p, input.front.depth, "frontDepth", kPixel, depth);
-                        r->BindBufferUnordered(p, input.front.matches, kPixel, "frontMatches");
+                        if (full)
+                        {
+                            r->BindTextureSRV(p, input.front.directDiffuse, "frontDiffuse", kPixel, layer);
+                            r->BindTextureSRV(p, input.front.directSpecular, "frontSpecular", kPixel, layer);
+                            r->BindBufferUnordered(p, input.front.statistics, kPixel, "frontStats");
+                        }
+                        else
+                            r->BindBufferUnordered(p, input.front.matches, kPixel, "frontMatches");
                     }
                     if (capacity)
                         r->BindBufferUnordered(p, fragments, kPixel, "fragments");
@@ -297,7 +306,7 @@ static void BuildLayer(Renderer* renderer, RendererResources const& gpu, Rendere
                 cmd->SetViewport(0, 0, extent.x, extent.y, 0, 1, true).SetScissor(0, 0, extent.x, extent.y);
                 r->CmdSetPushConstant(p, cmd, kPS, 0,
                                       Draw{grid, fog.params.grid, gpu.scene->GetLocalLightCount(), cfg.oitView,
-                                           capacity, reduced});
+                                           capacity, reduced, cfg.frontStatistics});
                 queue.Draw(r, cmd);
                 cmd->EndGraphics();
             });
@@ -385,8 +394,7 @@ void BuildRasterLayers(Renderer* renderer, RendererUBO* globals, RendererResourc
     bool reduced = cfg.transparency == RasterTransparency::AVBOIT && cfg.oitGridShading;
     PassHandle frontReady = kInvalidHandle;
     if (cfg.frontLayer != RasterFrontLayer::Off && eligible && !reduced && !cfg.oitCapture)
-        frontReady = CaptureFrontLayer(renderer, gpu, out, sampler, {front, eligible},
-                                       cfg.frontLayer == RasterFrontLayer::Match);
+        frontReady = CaptureFrontLayer(renderer, globals, gpu, cfg, out, sampler, {front, eligible}, shadows);
     for (uint32_t i = 0; i < count; ++i)
         BuildLayer(renderer, gpu, cfg, layers[i], frontReady, shadows, fog, sampler, lutSampler, reflectionSampler,
                    i + 1 == count ? cfg.oitCapture : nullptr, out);

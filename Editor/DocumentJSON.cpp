@@ -274,6 +274,11 @@ namespace Editor
                 VALUES(c.rasterLightSampler, c.rasterNEEAT, c.rasterLightSTBN);
                 VALUES(c.rasterNativeDirect, c.rasterDirectSpatial, c.rasterDirectConfidence);
                 VALUES(c.transparency, c.oitTileSize, c.oitSlices, c.oitRange, c.oitAdaptive, c.oitGridShading);
+                // Capture and Replay match are transient diagnostics.
+                bool frontDirect = c.frontLayer == RasterFrontLayer::Full;
+                a.named("frontDirect", frontDirect);
+                if constexpr (A::loading)
+                    c.frontLayer = frontDirect ? RasterFrontLayer::Full : RasterFrontLayer::Off;
                 a.named("viewFlags,cullFlags", c.viewFlags.value, c.cullFlags.value);
                 VALUES(c.probeSpecularOcclusion, c.probeExactVisibility, u.lodThreshold, u.rasterRTShadowBias,
                        c.rasterMinLightTileIncidentEnergy, c.rasterShadowScalePercent, c.rasterLocalLightSamples,

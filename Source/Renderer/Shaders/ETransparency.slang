@@ -24,7 +24,7 @@ Texture2D<float> sceneDepth;
 #if OIT_FOG
 #include "IFroxelFog.slang"
 #endif
-struct Draw { FroxelGrid grid, fog; uint localLights, display, capacity, gridShading; };
+struct Draw { FroxelGrid grid, fog; uint localLights, display, capacity, gridShading, stats; };
 [[vk::push_constant]] Draw pc;
 
 float4 ReadMap(uint index, GSUVTransform mapping, float2 uv, uint channel)
@@ -188,10 +188,7 @@ float fragMain(V2F v) : SV_Target0
 #include "ProbeLighting.h"
 #endif
 #include "RasterEnvironment.h"
-#define gLights lights
-#define LIGHT_BVH_ANALYTIC_ONLY
-#include "ILightBVH.slang"
-#undef gLights
+#include "ILayerDirect.slang"
 
 #ifdef TRANSMISSION
 Texture2D<float4> opaqueDiffuse, opaqueSpecular;
@@ -210,31 +207,6 @@ uint2 TransmissionTap(uint2 pixel, float3 p, float3 view, float3 n, float ior, f
 }
 #endif
 
-void LayerLight(uint id, float weight, float2 u, uint2 pixel, LightSampleContext ctx, BasicPBRBSDF bsdf,
-                quat toLocal, float3 wo, inout float3 d, inout float3 s)
-{
-    GSLight light = RasterLightForView(GetLight(id), id, ctx.p(), globalParams.dbgViewFlags);
-    uint type = GSLightType(light);
-    if ((type == kGSLightTypePoint || type == kGSLightTypeSpot) &&
-        MaxComponent(light.color * light.power) < globalParams.rasterMinLightTileIncidentEnergy *
-                                                  LengthSquared(light.position - ctx.p()))
-        return;
-    LightLiSample sample = SampleAnalyticLight(light, ctx, u);
-    float3 wi = toLocal.rotate(sample.wi);
-    if (sample.pdf <= 0 || wi.z <= 0) return;
-#if OIT_RT
-    if (GSLightHasFlag(light, uint(GSLightFlagsBits.UseShadow)))
-        weight *= RasterShadowVisibility(scene, globalParams, instances, materials, primitive, dynamicPrimitives,
-                                         materialSampler, pixel, ctx.p(), ctx.ns, sample.wi, sample.dist);
-    if (weight <= 0) return;
-#endif
-    float3 fd, fs;
-    bsdf.f(wo, wi, TransportMode.Radiance, fd, fs);
-    float3 irradiance = sample.Li * (wi.z * weight / sample.pdf);
-    d += fd * irradiance;
-    s += fs * irradiance;
-}
-
 #if OIT_GRID
 StructuredBuffer<uint> visibility;
 #endif
@@ -246,10 +218,20 @@ struct Layers
     float4 additive : SV_Target2;
 #endif
 };
-#ifdef OIT_MATCH
+#if defined(OIT_MATCH) || defined(OIT_FULL)
 Texture2D<uint> frontInstance, frontPrimitive;
 Texture2D<float> frontDepth;
+
+bool FrontMatch(V2F v, uint2 pixel, uint triangle)
+{
+    return frontInstance[pixel] == v.instanceID - globalParams.instances.offset + 1 &&
+           frontPrimitive[pixel] == triangle && abs(asint(frontDepth[pixel]) - asint(v.pos.z)) <= 2;
+}
+#ifdef OIT_FULL
+Texture2D<float4> frontDiffuse, frontSpecular;
+#else
 RWStructuredBuffer<uint> frontMatches;
+#endif
 #endif
 #ifdef OIT_CAPTURE
 RWStructuredBuffer<uint4> fragments;
@@ -296,8 +278,7 @@ Layers fragMain(V2F v, uint triangle : SV_PrimitiveID)
     float transmission, ior;
     ReadInterface(v, m, screen, channel, needSurface, base, diffuseOnly, mr, p, view, n, transmission, ior);
 #ifdef OIT_MATCH
-    if (!m.unlit && frontInstance[pixel] == v.instanceID - globalParams.instances.offset + 1 &&
-        frontPrimitive[pixel] == triangle && abs(asint(frontDepth[pixel]) - asint(v.pos.z)) <= 2)
+    if (!m.unlit && FrontMatch(v, pixel, triangle))
         InterlockedAdd(frontMatches[pixel.y * uint(globalParams.fbWidth) + pixel.x], 1u);
 #endif
     float3 d = m.emissiveFactor * ReadMap(m.emissiveTexture, m.emissiveUV, v.uv, channel).rgb, s = 0;
@@ -326,30 +307,32 @@ Layers fragMain(V2F v, uint triangle : SV_PrimitiveID)
             if (ior == 1 && mr.y == 0) fresnel = 0;
             s = RasterReflection(env, p, mirror, mr.x, live, 1 + min(local.a, 0)) * fresnel;
         }
-        BasicPBRBSDF bsdf = BasicPBRBSDF(base.rgb, mr.y, mr.x, transmission, diffuseOnly, ior);
-        quat toLocal = quatRotateToZ(n);
-        float3 wo = toLocal.rotate(view);
-        LightSampleContext ctx = LightSampleContext(p, n);
-        PCG rng = PCG(pixel, globalParams.rasterCoverageFrame, v.materialIndex);
-        for (uint j = 0; j < globalParams.lightBVHDistantIndices.count; ++j)
+#ifdef OIT_FULL
+        bool useFront = FrontMatch(v, pixel, triangle);
+        if (useFront)
         {
-            uint id = GSLoad<uint>(lightBVHLightIndices, globalParams.lightBVHDistantIndices.offset + j);
-            LayerLight(id, 1, rng.sample2D(), pixel, ctx, bsdf, toLocal, wo, d, s);
-        }
-        if (pc.localLights <= 2)
-        {
-            for (uint j = 0; j < pc.localLights; ++j)
+            float4 fd = frontDiffuse[pixel];
+            float4 fs = frontSpecular[pixel];
+            useFront = fd.a > 0 && fs.a > 0;
+            if (useFront)
             {
-                uint id = GSLoad<uint>(lightBVHLightIndices, globalParams.lightBVHLightIndices.offset + j);
-                LayerLight(id, 1, rng.sample2D(), pixel, ctx, bsdf, toLocal, wo, d, s);
+                d += fd.rgb;
+                s += fs.rgb;
+                if (pc.stats) InterlockedAdd(frontStats[0], 1u);
             }
         }
-        else
+        [branch] if (!useFront)
+#endif
         {
-            uint id;
-            float pmf;
-            if (SampleFiniteLightSelection(globalParams.lightBVHAnalyticRoot, ctx, rng.sample(), id, pmf))
-                LayerLight(id, 1.0f / pmf, rng.sample2D(), pixel, ctx, bsdf, toLocal, wo, d, s);
+            uint queries = LayerDirect(pixel, globalParams.rasterCoverageFrame, v.materialIndex, pc.localLights,
+                                       p, view, n, base.rgb, mr, transmission, diffuseOnly, ior, d, s);
+#ifdef OIT_FULL
+            if (pc.stats)
+            {
+                InterlockedAdd(frontStats[1], 1u);
+                InterlockedAdd(frontStats[3], queries);
+            }
+#endif
         }
     }
     float z = FroxelViewDepth(v.pos.z);

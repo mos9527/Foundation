@@ -516,6 +516,147 @@ namespace
         Println("Front capture, tile occupancy, exact replay, motion and picking checks passed");
     }
 
+    void CheckFrontLighting(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle plane)
+    {
+        constexpr RHIExtent2D size{33, 33};
+        constexpr uint32_t count = size.x * size.y;
+        constexpr int samples = 32;
+        auto update = [&](int frame, bool stacked)
+        {
+            auto scene = gpu.BeginScene(stacked ? 3 : 2, stacked ? 3 : 2, 2);
+            scene.lights[0] = {.flags = kGSLightTypeEnvironment};
+            scene.lights[1] = {.flags = kGSLightTypeDirectional | to_integer(GSLightFlagsBits::UseShadow),
+                               .color = float3(1), .power = 1, .direction = -kZ,
+                               .params = {frame < samples ? .25f : 0.f, 0, 0, 0}};
+            auto add = [&](uint32_t i, float z)
+            {
+                scene.instances[i] = {.transform = {0, 0, z}, .rotation = angleAxis(half_pi<float>(), kX),
+                                      .scale = {3, 1, 3}, .materialIndex = i, .resourceIndex = plane.index};
+            };
+            add(0, -.75f);
+            add(1, 0);
+            scene.materials[0] = {.baseColorFactor = {0, 0, 0, 1}, .emissiveFactor = frame > samples ? kX : float3(0),
+                                  .unlit = 1};
+            scene.materials[1] = {.baseColorFactor = float4(.75f, .5f, .25f, 1), .roughnessFactor = .5f,
+                                  .transmissionFactor = .5f, .ior = 1.5f};
+            if (stacked)
+            {
+                add(2, frame == 2 ? .25f : -.25f);
+                scene.materials[2] = {.baseColorFactor = float4(.5f), .roughnessFactor = .75f,
+                                      .ior = 1.5f, .alphaMode = GSAlphaMode::Blended};
+            }
+            gpu.EndScene(scene, 0u);
+        };
+        double reference[2]{}, reconstructed[2]{};
+        auto run = [&](bool full, bool stacked, bool rt)
+        {
+            update(0, stacked);
+            auto* r = ctx.renderer.get();
+            RendererConfig cfg{.viewFlags = {}, .temporalReconstruction = !stacked,
+                               .transparency = RasterTransparency::AVBOIT,
+                               .frontLayer = full ? RasterFrontLayer::Full : RasterFrontLayer::Off,
+                               .frontStatistics = true, .renderExtent = size};
+            if (rt) cfg.viewFlags |= ViewFlagsBits::EnableRasterRTShadows;
+            cfg.rasterDenoise = false;
+            RendererUBO ubo{};
+            RendererOutputs out;
+            r->BeginSetup();
+            auto resources = CreateGPUSceneRendererResources(r, &gpu);
+            BuildGPUSceneUpdatePass(r, resources);
+            BuildRasterRenderGraph(r, &ubo, resources, cfg, out, {});
+            ResourceHandle stats{}, direct[2]{}, final[2]{};
+            if (full)
+            {
+                stats = ReadOITBuffer(r, out.front.statistics, sizeof(RasterFrontStatistics));
+                direct[0] = Examples_ReadbackColor(r, out.front.directDiffuse, size, 8);
+                direct[1] = Examples_ReadbackColor(r, out.front.directSpecular, size, 8);
+            }
+            if (!stacked)
+            {
+                final[0] = Examples_ReadbackColor(r, out.diffuse, size, 8);
+                final[1] = Examples_ReadbackColor(r, out.specular, size, 8);
+            }
+            else
+            {
+                // Keep both composites live even when the harness reads only the counters.
+                Examples_ReadbackColor(r, out.diffuse, size, out.aovFormat == RHIResourceFormat::R16G16B16A16SignedFloat ? 8 : 4);
+            }
+            r->EndSetup();
+            FExampleOrbitCamera camera{.radius = 2, .rot = quat(0, 0, 0, 1), .fovY = 2 * std::atan(.5f)};
+            float blackDirect[2]{}, blackComposite{};
+            for (int frame = 0; frame < (stacked ? 4 : samples + 2); ++frame)
+            {
+                if (stacked && frame == 2) update(frame, true);
+                if (stacked && frame == 3) ++ubo.ptDenoiseHistoryEpoch;
+                if (frame >= samples) update(frame, false);
+                gpu.UpdateUBO(ubo);
+                Examples_UpdateCameraUBO(ubo, r, camera, cfg);
+                Examples_NewFrame(r);
+                r->WaitForFrame();
+                if (full)
+                {
+                    auto c = *r->DerefResource(stats).Get<RHIBuffer*>()->Map<RasterFrontStatistics>();
+                    CHECK_MSG(c.produced == count && c.matched == count && c.fallback == (stacked ? count : 0u),
+                              "Front {} matched {} fallback {} produced {}", frame, c.matched, c.fallback, c.produced);
+                    CHECK_MSG(c.frontQueries == (rt ? count : 0u) && c.fallbackQueries == (rt && stacked ? count : 0u),
+                              "Front {} queries {} forward {}", frame, c.frontQueries, c.fallbackQueries);
+                    if (!frame || frame >= samples || (stacked && frame >= 2)) CHECK(c.historyAccepted == 0);
+                    if (frame == 1) CHECK(c.historyAccepted == count);
+                }
+                if (stacked) continue;
+                for (int lobe = 0; lobe < 2; ++lobe)
+                {
+                    auto output = r->DerefResource(final[lobe]).Get<RHIBuffer*>()->Map<uint16_t>();
+                    auto signal = full ? r->DerefResource(direct[lobe]).Get<RHIBuffer*>()->Map<uint16_t>() : output;
+                    if (frame < samples)
+                    {
+                        // A black background, unit coverage and no ambient isolate each direct lobe.
+                        for (uint32_t i = 0; i < count; ++i)
+                        {
+                            float x = glm::unpackHalf1x16(signal[4*i]);
+                            CHECK(std::isfinite(x) && x >= 0);
+                            (full ? reconstructed : reference)[lobe] += x;
+                            if (full)
+                            {
+                                float y = glm::unpackHalf1x16(output[4*i]);
+                                CHECK_MSG(std::abs(x - y) < .002f, "Front lobe {} frame {} pixel {} direct {} output {}",
+                                          lobe, frame, i, x, y);
+                            }
+                        }
+                    }
+                    else if (full)
+                    {
+                        float x = glm::unpackHalf1x16(signal[4*(count/2)]);
+                        float y = glm::unpackHalf1x16(output[4*(count/2)]);
+                        if (frame == samples)
+                        {
+                            blackDirect[lobe] = x;
+                            if (!lobe) blackComposite = y;
+                        }
+                        else
+                        {
+                            CHECK(x > 0 && x == blackDirect[lobe]);
+                            if (!lobe) CHECK(y > blackComposite + .2f);
+                        }
+                    }
+                }
+            }
+            Examples_ResetRenderer(ctx);
+        };
+        bool rt = ctx.device->GetCapabilities().raytracingInline;
+        run(false, false, rt);
+        run(true, false, rt);
+        run(true, true, false);
+        if (rt) run(true, true, true);
+        for (int lobe = 0; lobe < 2; ++lobe)
+        {
+            CHECK(reference[lobe] > 0 && std::abs(reconstructed[lobe] / reference[lobe] - 1) < .02);
+            Println("Front lobe {} reference {} reconstructed {}", lobe, reference[lobe] / (samples * count),
+                    reconstructed[lobe] / (samples * count));
+        }
+        Println("Front direct queries, fallback, history, refraction and lobe checks passed");
+    }
+
     void CheckMaterialRouting(ExampleVulkanContext& ctx)
     {
         GPUScene gpu(ctx.device.Get(), ctx.jobs.get(), GLOBAL_ALLOC, {});
@@ -680,6 +821,7 @@ namespace
         Println("Raster queue filtering, picking and coverage checks passed");
         CheckAlphaModes(ctx, gpu, plane, opaque, mask);
         CheckFrontLayer(ctx, gpu, plane, hole);
+        CheckFrontLighting(ctx, gpu, plane);
         CheckBlendedProbes(ctx, gpu, plane);
     }
 
@@ -1165,11 +1307,12 @@ int main(int argc, char** argv)
     args("oit-slices", 128u) >> cfg.oitSlices;
     args("oit-range", 128.f) >> cfg.oitRange;
     args("oit-view", 0u) >> cfg.oitView;
-    if (args["front-match"] || args["front-capture"])
+    if (args["front-full"] || args["front-match"] || args["front-capture"])
     {
         CHECK_MSG(!test && IsRaster(s.mode) && !args["oit-grid-shading"],
-                  "Front diagnostics require full-resolution raster without the fragment-list reference");
-        cfg.frontLayer = args["front-match"] ? RasterFrontLayer::Match : RasterFrontLayer::Capture;
+                  "Front layers require full-resolution raster without the fragment-list reference");
+        cfg.frontLayer = args["front-full"] ? RasterFrontLayer::Full :
+                         args["front-match"] ? RasterFrontLayer::Match : RasterFrontLayer::Capture;
     }
     cfg.oitAdaptive = !args["fixed"];
     cfg.oitGridShading = args["oit-grid-shading"];

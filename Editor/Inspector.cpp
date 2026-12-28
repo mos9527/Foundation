@@ -691,15 +691,16 @@ namespace Editor
                 }
                 UI::Property("Front layer");
                 int front = int(cfg.frontLayer);
-                const char* modes[]{"Off", "Capture", "Replay match"};
+                const char* modes[]{"Off", "Capture", "Replay match", "Full direct lighting"};
                 ImGui::BeginDisabled(cfg.transparency == RasterTransparency::AVBOIT && cfg.oitGridShading);
-                if (ImGui::Combo("##frontLayer", &front, modes, 3))
+                if (ImGui::Combo("##frontLayer", &front, modes, int(std::size(modes))))
                 {
                     cfg.frontLayer = RasterFrontLayer(front);
                     v.rebuild = true;
                 }
                 if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                    ImGui::SetTooltip("Full resolution only. Green = one match, red = missing, magenta = multiple.");
+                    ImGui::SetTooltip("Full resolution only. Full reuses direct lighting on the nearest lit surface.\n"
+                                      "Replay match shows green for one match, red for missing and magenta for multiple.");
                 ImGui::EndDisabled();
             }
             if (!w.scene->volumes.empty() &&
