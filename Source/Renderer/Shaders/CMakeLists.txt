@@ -170,7 +170,13 @@ foreach(SlangFile IN LISTS SLANG_FILES)
         slangc_compile("Shader_${ShaderName}_BVH"
             SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_BVH"
             CAPABILITIES ${ShaderCapabilities} DEFINES RASTER_LIGHT_BVH=1)
-        add_dependencies(Foundation_Shaders "Shader_${ShaderName}_BVH")
+        slangc_compile("Shader_${ShaderName}_Native"
+            SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_Native"
+            CAPABILITIES ${ShaderCapabilities} DEFINES RASTER_OBSERVATIONS=1)
+        slangc_compile("Shader_${ShaderName}_BVH_Native"
+            SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${ShaderName}_BVH_Native"
+            CAPABILITIES ${ShaderCapabilities} DEFINES RASTER_LIGHT_BVH=1 RASTER_OBSERVATIONS=1)
+        add_dependencies(Foundation_Shaders "Shader_${ShaderName}_BVH" "Shader_${ShaderName}_Native" "Shader_${ShaderName}_BVH_Native")
     endif()
     if (ShaderName STREQUAL "ECSFroxelPT")
         slangc_compile("Shader_ECSFroxelPT_Ambient"

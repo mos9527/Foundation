@@ -18,6 +18,7 @@ namespace Editor
             return pipeline != Pipeline::Raster;
         case Display::MotionVectors:
             return pipeline != Pipeline::Progressive;
+        case Display::DirectDenoiser:
         case Display::RTDirect:
         case Display::RTVisibility:
             return pipeline == Pipeline::Raster && (!graph || graph->GetDevice()->GetCapabilities().raytracingInline);
@@ -171,12 +172,19 @@ namespace Editor
         if (pipeline != Pipeline::Raster)
             cfg.viewFlags = 0u;
         const bool lighting = UsesLighting(display);
+        const bool denoiserView = display == Display::DirectDenoiser;
         const bool directView = display == Display::RTDirect || display == Display::RTVisibility;
         if (!lighting)
         {
             // The raw RT outputs should trace the same shadow rays as the rendered view.
-            cfg.viewFlags &= directView ? to_integer(kRasterShadowModifiers) : 0u;
-            cfg.ptDenoise = cfg.rasterDenoise = false;
+            cfg.viewFlags &= directView || denoiserView ? to_integer(kRasterShadowModifiers) : 0u;
+            cfg.ptDenoise = false;
+            cfg.rasterDenoise = denoiserView;
+            if (denoiserView)
+            {
+                cfg.rasterNativeDirect = true;
+                cfg.rasterDirectDebug = &directChannel;
+            }
         }
         cfg.ptRenderPaused = &tracePaused;
         cfg.viewFlags |= outputs[int(display)].flag;
@@ -293,6 +301,7 @@ namespace Editor
         const bool probeLitPreview = pipeline == Pipeline::Raster && display == Display::Rendered && !stillImage &&
                                      !LightmapView() && !cfg.probeDebug && res.probeVolumeBuffer != kInvalidHandle;
         const uint32_t colorSource = probeDiagnostic ? EDITOR_PROBES : motionView ? EDITOR_MOTION :
+            denoiserView ? (out.directDebug != kInvalidHandle ? EDITOR_DENOISER : EDITOR_NO_TRACE) :
             directView && out.directDiffuse == kInvalidHandle ? EDITOR_NO_TRACE :
             directView ? (display == Display::RTDirect ? EDITOR_DIRECT : EDITOR_VISIBILITY) :
             sceneColor != kInvalidHandle ? 2u :
@@ -342,6 +351,11 @@ namespace Editor
                         {
                             format = RHIResourceFormat::R16G16SignedFloat;
                             handle = out.motionVectors;
+                        }
+                        else if (denoiserView && out.directDebug != kInvalidHandle)
+                        {
+                            format = kRasterSignalFormat;
+                            handle = out.directDebug;
                         }
                         else if (directView && out.directDiffuse != kInvalidHandle)
                         {

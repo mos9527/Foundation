@@ -1534,6 +1534,254 @@ namespace ProbeExample
 
     // Two equally bright lights, but only the left one reaches the center.
     // The feedback should learn this without changing the mean or tracing extra shadows.
+    static void CheckDirectReconstruction(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
+    {
+        constexpr uint32_t w = 65, h = 63;
+        constexpr auto shadows = to_integer(GSLightFlagsBits::UseShadow);
+        FExampleOrbitCamera camera{.radius = 2, .rot = quat(0, 0, 0, 1)};
+        auto scene = gpu.BeginScene(1, 1, 3, false);
+        scene.instances[0] = {.scale = {2, 2, 1}, .resourceIndex = box.index};
+        scene.materials[0] = {.baseColorFactor = float4(.55f, .35f, .75f, 1), .metallicFactor = .2f, .roughnessFactor = .55f};
+        scene.lights[0] = {.flags = kGSLightTypeEnvironment, .power = 0};
+        scene.lights[1] = {.flags = kGSLightTypeDirectional | shadows, .color = {1, 0, 0}, .power = 1,
+                           .direction = {0, 0, -1}};
+        scene.lights[2] = {.flags = kGSLightTypePoint | shadows, .color = {0, 0, 1}, .power = 1,
+                           .position = {0, 0, 2}};
+        gpu.EndScene(scene);
+        float3 reference{};
+        struct Case { uint32_t period, scale; bool gi{}, bypass{}; };
+        constexpr Case cases[] = {{1, 100, false, true}, {1, 100}, {2, 50}, {4, 25}, {0, 100}, {2, 50, true}};
+        for (auto [period, scale, gi, bypass] : cases)
+        {
+            auto* r = ctx.renderer.get();
+            uint32_t channel = 0;
+            RendererConfig cfg{.viewFlags = ViewFlagsBits::EnableRasterRTShadows | ViewFlagsBits::ForceRasterHardShadows,
+                               .renderExtent = {w, h}};
+            cfg.temporalReconstruction = true; // Read the composed HDR AOVs in FP16.
+            cfg.rasterNativeDirect = true;
+            cfg.rasterDenoiseTemporal = cfg.rasterDirectSpatial = !bypass;
+            cfg.rasterShadowScalePercent = scale;
+            cfg.rasterLocalLightPeriod = period;
+            cfg.rasterDirectDebug = &channel;
+            if (gi)
+            {
+                cfg.viewFlags |= ViewFlagsBits::EnableRasterRTScreenReflections | ViewFlagsBits::EnableRasterRTScreenIndirect;
+                cfg.rasterGIScalePercent = 75;
+            }
+            RendererUBO ubo{};
+            RendererOutputs out;
+            r->BeginSetup();
+            auto resources = CreateGPUSceneRendererResources(r, &gpu);
+            BuildRasterRenderGraph(r, &ubo, resources, cfg, out, {});
+            CHECK(out.directDebug != kInvalidHandle && out.motionVectors != kInvalidHandle);
+            CHECK(out.neeATFeedback.IsValid() == (period > 0));
+            auto debug = Examples_ReadbackColor(r, out.directDebug, cfg.renderExtent, 8);
+            auto diffuse = Examples_ReadbackColor(r, out.diffuse, cfg.renderExtent, 8);
+            auto specular = Examples_ReadbackColor(r, out.specular, cfg.renderExtent, 8);
+            r->EndSetup();
+            auto read = [&](ResourceHandle buffer)
+            {
+                constexpr uint32_t pixel = (h / 2) * w + w / 2;
+                auto* p = r->DerefResource(buffer).Get<RHIBuffer*>()->Map<uint16_t>() + 4 * pixel;
+                return float3(unpackHalf1x16(p[0]), unpackHalf1x16(p[1]), unpackHalf1x16(p[2]));
+            };
+            auto render = [&](uint32_t mode)
+            {
+                channel = mode;
+                gpu.UpdateUBO(ubo);
+                Examples_UpdateCameraUBO(ubo, r, camera, cfg);
+                Examples_NewFrame(r);
+                r->WaitForFrame();
+                float3 value = read(debug);
+                CHECK(std::isfinite(value.x + value.y + value.z));
+                return value;
+            };
+            if (bypass)
+            {
+                reference = render(3);
+                CHECK(reference.x > .1f && reference.z > .02f);
+            }
+            for (uint32_t frame = 0; frame < 8; ++frame)
+            {
+                float3 value = render(0);
+                float3 composed = read(diffuse) + read(specular);
+                if (frame >= 4)
+                {
+                    CHECK_MSG(length(value - reference) < .012f, "Direct period {} scale {} frame {} expected {} {} got {} {}",
+                              period, scale, frame, reference.x, reference.z, value.x, value.z);
+                    CHECK_MSG(length(composed - value) < .005f, "Direct compose period {} GI {} got {} {} expected {} {}",
+                              period, gi, composed.x, composed.z, value.x, value.z);
+                }
+            }
+            if (!bypass)
+            {
+                auto age = render(11);
+                CHECK_MSG(age.x >= 1.9f/32 && age.x <= 9.1f/32, "History age {} at period {}", age.x * 32, period);
+                if (period > 1)
+                {
+                    auto sun = render(256 + 11);
+                    CHECK(std::abs(sun.x * 32 - 10) < .1f);
+                    CHECK(std::abs(age.x * 32 - 9.f / period) <= 1);
+                }
+                for (uint32_t mode = 1; mode <= 14; ++mode)
+                {
+                    float3 value = render(mode);
+                    if (mode == 6) CHECK(length(value) < .01f);
+                    if (mode == 13) CHECK(value.y > .7f && value.x < .2f);
+                    if (mode >= 7) CHECK(all(lessThanEqual(value, float3(1))));
+                }
+                ++ubo.ptDenoiseHistoryEpoch;
+                CHECK(render(11).x <= 1.01f / 32);
+                ++ubo.ptDenoiseHistoryEpoch;
+                CHECK(length(render(13) - float3(.35f)) < .002f);
+            }
+            std::fprintf(stderr, "Direct period %u scale %u GI %d bypass %d passed\n", period, scale, gi, bypass);
+            Examples_ResetRenderer(ctx);
+        }
+    }
+
+    static void CheckDirectOcclusion(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
+    {
+        // Move two point lights behind a fixed blocker without invalidating geometry history.
+        auto setLights = [&](float red, float blue)
+        {
+            auto t = gpu.BeginScene(2, 1, 3, false);
+            t.instances[0] = {.scale = {2, 2, 1}, .resourceIndex = box.index};
+            t.instances[1] = {.transform = {.5f, 0, 1}, .scale = {.28f, 2, .025f}, .resourceIndex = box.index};
+            t.materials[0] = {.baseColorFactor = float4(1), .metallicFactor = .8f, .roughnessFactor = .42f};
+            t.lights[0] = {.flags = kGSLightTypeEnvironment, .power = 0};
+            for (int i = 0; i < 2; ++i)
+                t.lights[i+1] = {.flags = kGSLightTypePoint | to_integer(GSLightFlagsBits::UseShadow),
+                                 .color = i ? float3(0, 0, 1) : float3(1, 0, 0), .power = i ? 2.f : 4.f,
+                                 .position = {i ? blue : red, 0, 1.5f}};
+            gpu.EndScene(t);
+        };
+        setLights(-1, 1);
+        auto* r = ctx.renderer.get();
+        uint32_t channel = 0;
+        RendererConfig cfg{.viewFlags = ViewFlagsBits::EnableRasterRTShadows | ViewFlagsBits::ForceRasterHardShadows,
+                           .renderExtent = {65, 65}, .rasterNativeDirect = true, .rasterDirectDebug = &channel,
+                           .rasterShadowScalePercent = 100, .rasterLocalLightPeriod = 0};
+        RendererUBO ubo{};
+        RendererOutputs out;
+        r->BeginSetup();
+        auto resources = CreateGPUSceneRendererResources(r, &gpu);
+        BuildRasterRenderGraph(r, &ubo, resources, cfg, out, {});
+        auto debug = Examples_ReadbackColor(r, out.directDebug, cfg.renderExtent, 8);
+        r->EndSetup();
+        FExampleOrbitCamera camera{.radius = 2, .rot = quat(0, 0, 0, 1)};
+        auto render = [&](uint32_t mode)
+        {
+            channel = mode;
+            gpu.UpdateUBO(ubo);
+            Examples_UpdateCameraUBO(ubo, r, camera, cfg);
+            Examples_NewFrame(r);
+            r->WaitForFrame();
+            auto* p = r->DerefResource(debug).Get<RHIBuffer*>()->Map<uint16_t>() + 4 * (32 * 65 + 32);
+            return float3(unpackHalf1x16(p[0]), unpackHalf1x16(p[1]), unpackHalf1x16(p[2]));
+        };
+        for (int i = 0; i < 10; ++i) CHECK(render(0).x > .03f);
+        setLights(1, -1);
+        auto swapped = render(0);
+        CHECK_MSG(swapped.x < .01f && swapped.z > .015f, "Moving lights red {} blue {}", swapped.x, swapped.z);
+        CHECK(render(11).x * 32 > 10);
+        setLights(1, 1);
+        CHECK(length(render(0)) < .01f);
+        CHECK(render(5).y > .99f); // Observed black, never interpreted as a hole.
+        CHECK(render(11).x * 32 > 13);
+        std::fprintf(stderr, "Direct moving lights, valid black and retained geometry history passed\n");
+        Examples_ResetRenderer(ctx);
+    }
+
+    // A blocker hides half the colored local lights. Compare the same pixels, frames,
+    // sample sequence and guide with each filter. Remove each pixel's own DC term.
+    static void CheckDirectNoise(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
+    {
+        auto scene = gpu.BeginScene(2, 1, 17, false);
+        scene.instances[0] = {.scale = {2, 2, 1}, .resourceIndex = box.index};
+        scene.instances[1] = {.transform = {.5f, 0, 1}, .scale = {.32f, 2, .025f}, .resourceIndex = box.index};
+        scene.materials[0] = {.baseColorFactor = float4(.7f, .5f, .85f, 1), .metallicFactor = .2f, .roughnessFactor = .55f};
+        scene.lights[0] = {.flags = kGSLightTypeEnvironment, .power = 0};
+        for (int i = 0; i < 16; ++i)
+            scene.lights[1 + i] = {.flags = kGSLightTypePoint | to_integer(GSLightFlagsBits::UseShadow),
+                .color = i & 1 ? float3(.1f, .3f, 1) : float3(1, .35f, .05f), .power = .5f,
+                .position = {i < 8 ? -1.f : 1.f, (float(i % 8) - 3.5f) * .17f, 1.5f}, .params = {.08f, 0, 0, 0}};
+        gpu.EndScene(scene);
+        constexpr const char* modes[]{"Raw", "RELAX", "Temporal", "Hybrid", "Sampling", "Observed"};
+        double rawMean = 0, rawVariance = 0;
+        for (unsigned mode = 0; mode < std::size(modes); ++mode)
+        {
+            if (mode == 1 && !FOUNDATION_WITH_NRD) continue;
+            auto* r = ctx.renderer.get();
+            RendererConfig cfg{.viewFlags = ViewFlagsBits::EnableRasterRTShadows, .renderExtent = {65, 65}};
+            cfg.temporalReconstruction = true;
+            cfg.rasterDenoise = mode > 0;
+            cfg.rasterNativeDirect = mode >= 2;
+            cfg.rasterDirectSpatial = mode >= 3;
+            cfg.rasterDirectConfidence = mode >= 3 ? mode - 3 : 0;
+            cfg.rasterShadowScalePercent = 100;
+            cfg.rasterLocalLightPeriod = 1;
+            RendererUBO ubo{};
+            RendererOutputs out;
+            r->BeginSetup();
+            auto resources = CreateGPUSceneRendererResources(r, &gpu);
+            BuildRasterRenderGraph(r, &ubo, resources, cfg, out, {});
+            CHECK(out.directDebug == kInvalidHandle && out.neeATFeedback.IsValid());
+            auto d = Examples_ReadbackColor(r, out.diffuse, cfg.renderExtent, 8);
+            auto s = Examples_ReadbackColor(r, out.specular, cfg.renderExtent, 8);
+            r->EndSetup();
+            FExampleOrbitCamera camera{.radius = 2, .rot = quat(0, 0, 0, 1)};
+            constexpr int frames = 48, count = 16 * 16 * 3;
+            double means[count]{}, mean = 0, variance = 0;
+            for (int frame = -12; frame < frames; ++frame)
+            {
+                gpu.UpdateUBO(ubo);
+                Examples_UpdateCameraUBO(ubo, r, camera, cfg);
+                Examples_NewFrame(r);
+                r->WaitForFrame();
+                if (frame < 0) continue;
+                auto* diffuse = r->DerefResource(d).Get<RHIBuffer*>()->Map<uint16_t>();
+                auto* specular = r->DerefResource(s).Get<RHIBuffer*>()->Map<uint16_t>();
+                for (int i = 0; i < count; ++i)
+                {
+                    int pixel = (24 + i / 48) * 65 + 24 + i / 3 % 16;
+                    int k = pixel * 4 + i % 3;
+                    double sample = unpackHalf1x16(diffuse[k]) + unpackHalf1x16(specular[k]);
+                    means[i] += sample / frames;
+                    variance += (sample * sample) / (frames * count);
+                }
+            }
+            for (auto v : means)
+            {
+                mean += v / count;
+                variance -= v * v / count;
+            }
+            std::fprintf(stderr, "Direct 16 lights %-9s mean %.6f variance %.8f\n", modes[mode], mean, variance);
+            CHECK(std::isfinite(variance) && mean > 0);
+            if (!mode)
+            {
+                rawMean = mean;
+                rawVariance = variance;
+            }
+            if (mode >= 2)
+            {
+                CHECK(std::abs(mean - rawMean) < .1 * rawMean);
+                CHECK(variance < .6 * rawVariance);
+            }
+            Examples_ResetRenderer(ctx);
+        }
+    }
+
+    void CheckDirect(ExampleVulkanContext& ctx)
+    {
+        GPUScene gpu(ctx.device.Get(), ctx.jobs.get(), GLOBAL_ALLOC, {});
+        auto box = Upload(gpu, Examples_MakeBoxMesh(1));
+        gpu.Join();
+        CheckDirectReconstruction(ctx, gpu, box);
+        CheckDirectOcclusion(ctx, gpu, box);
+        CheckDirectNoise(ctx, gpu, box);
+    }
+
     static void CheckLightFeedback(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
     {
         auto t = gpu.BeginScene(2, 1, 3, false);
@@ -3062,6 +3310,7 @@ namespace ProbeExample
         {
             CheckRasterHardShadows(ctx, gpu, box);
             CheckRasterSunOnlyShadows(ctx, gpu, box);
+            CheckDirectReconstruction(ctx, gpu, box);
             CheckLightFeedback(ctx, gpu, box);
         }
         CheckPackedTAA(ctx, gpu, box);

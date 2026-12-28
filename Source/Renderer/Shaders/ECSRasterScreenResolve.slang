@@ -65,7 +65,7 @@ float4 ResolveDiffuse(uint2 tap, float3 p, float3 ambient)
         bool includeBase;
         float3 incident = ambient;
         if (ReadHit(tap, i, p, pc.diffuse.screenFade, pixel, confidence, distance, includeBase))
-            incident = lerp(ambient, SurfaceDiffuse(int3(pixel, 0), sampledDirectDiffuse, pc.directEnabled != 0,
+            incident = lerp(ambient, SurfaceDiffuse(int3(pixel, 0), sampledDirectDiffuse, pc.directMode,
                                                    includeBase), confidence);
         signal += float4(incident, distance);
     }
@@ -90,10 +90,12 @@ float4 ResolveGlossy(uint2 tap, uint2 pixel, float3 p, float3 n, float3 v, float
     uint layer = pc.diffuseEnabled != 0 ? pc.diffuse.samples : 0;
     if (ReadHit(tap, layer, p, pc.screenFade, hit, confidence, distance, includeBase))
     {
-        float3 diffuse = SurfaceDiffuse(int3(hit, 0), sampledDirectDiffuse, pc.directEnabled != 0, includeBase);
+        float3 diffuse = SurfaceDiffuse(int3(hit, 0), sampledDirectDiffuse, pc.directMode, includeBase);
         float3 specular = baseSpecular[hit].rgb;
         uint2 directTap;
-        if (pc.directEnabled != 0 && DirectTap(hit, sampledDirectSpecular, directTap))
+        if (pc.directMode == kRasterDirectNative)
+            specular += sampledDirectSpecular[hit].rgb;
+        else if (pc.directMode != 0 && DirectTap(hit, sampledDirectSpecular, directTap))
             specular += sampledDirectSpecular[directTap].rgb;
         incoming = lerp(incoming, diffuse + specular, confidence);
     }
@@ -169,7 +171,7 @@ void main(uint2 tracePixel : SV_DispatchThreadID)
                 spec.rgb *= ReflectionBlend(material.a);
             }
         }
-        bool combineDirect = pc.directEnabled != 0 && resolveMode != kRasterResolveIndirect;
+        bool combineDirect = pc.directMode == kRasterDirectRaw && resolveMode != kRasterResolveIndirect;
         if (combineDirect)
         {
             float4 directD, directS;

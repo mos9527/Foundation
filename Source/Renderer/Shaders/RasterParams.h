@@ -46,6 +46,9 @@ FND_GPU_PUBLIC struct RasterQueueCull
 #endif
 
 FND_GPU_CONST uint32_t kScreenHiZMipLevels = 7; // Full resolution plus the six SPD reductions.
+// The raw path packs direct into screen lighting. Native publishes receiver radiance separately.
+FND_GPU_CONST uint32_t kRasterDirectRaw = 1;
+FND_GPU_CONST uint32_t kRasterDirectNative = 2;
 FND_GPU_CONST uint32_t kRasterResolveCombined = 0;
 FND_GPU_CONST uint32_t kRasterResolveIndirect = 1;
 FND_GPU_CONST uint32_t kRasterResolveMerge = 2;
@@ -79,9 +82,14 @@ FND_GPU_PUBLIC struct RasterDiffuseSettings
     FND_GPU_PUBLIC uint32_t samples;
     FND_GPU_PUBLIC float maxDistance, originBias, depthTolerance, screenFade, strength;
 };
+FND_GPU_PUBLIC struct RasterDirectSettings
+{
+    FND_GPU_PUBLIC uint32_t width, height, streams, bypassScale;
+    FND_GPU_PUBLIC uint32_t history, spatial, confidence, channel;
+};
 FND_GPU_PUBLIC struct RasterScreenSettings
 {
-    FND_GPU_PUBLIC uint32_t diffuseEnabled, specularEnabled, directEnabled, baseIsEmissive;
+    FND_GPU_PUBLIC uint32_t diffuseEnabled, specularEnabled, directMode, baseIsEmissive;
     FND_GPU_PUBLIC float specularStrength;
     FND_GPU_PUBLIC float maxRoughness, maxDistance, originBias, depthTolerance, screenFade;
     FND_GPU_PUBLIC RasterDiffuseSettings diffuse;
@@ -94,5 +102,6 @@ static_assert(sizeof(RasterQueueCull) == 8);
 static_assert(sizeof(GTAOPushConstants) == 24);
 static_assert(sizeof(TAAPushConstants) == 16);
 static_assert(sizeof(RasterDiffuseSettings) == 24);
+static_assert(sizeof(RasterDirectSettings) == 32);
 static_assert(sizeof(RasterScreenSettings) == 64);
 #endif

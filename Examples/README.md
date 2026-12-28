@@ -192,6 +192,10 @@ The second command runs on the CPU. It verifies the scene against the saved fiel
 
 Run the GPU integration test from the repository root with `python Examples/Renderer/TestLightmap.py out/build/x64-Release/bin/ExampleRenderer_Gltf.exe`.
 
+## Direct lighting reconstruction
+
+Run `ExampleRenderer_Probes --test-direct` for a headless Vulkan check on a GPU with inline ray tracing. It exercises sparse and full-rate direct lighting, history reset, moving colored lights, the native debug channels and composition with screen-space GI. A 16-light fixture reports the mean and temporal variance of pre-tonemap RGB with each filter. RELAX participates when built with NRD. See [native direct diagnostics](../Source/Renderer/RASTERIZER_LIGHTING_PLAN.md#native-direct-diagnostics) for the Editor controls.
+
 ## Baked diffuse probes
 
 Start in [Probes.cpp](Renderer/Probes.cpp) for the bake or load decision, optional save, and GPUScene upload and publication. The [preview and HUD](Renderer/Probes/Preview.cpp), [room geometry](Renderer/Probes/Rooms.cpp) and [regression checks and profiling](Renderer/Probes/Checks.cpp) live separately.

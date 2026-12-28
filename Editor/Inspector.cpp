@@ -188,7 +188,8 @@ namespace Editor
         Quality active{rt ? cfg.rasterShadowScalePercent : 0, ssr ? cfg.rasterGIScalePercent : 0,
                        ssgi ? cfg.rasterGIScalePercent : 0,
                        rt ? cfg.EffectiveRasterLocalLightPeriod() : 0, ssgi ? cfg.rasterIndirectSamples : 0,
-                       view.enableGTAO, view.enableFSR, FOUNDATION_WITH_NRD && (rt || ssr || ssgi) && cfg.rasterDenoise,
+                       view.enableGTAO, view.enableFSR,
+                       ((FOUNDATION_WITH_NRD && (rt || ssr || ssgi)) || (rt && cfg.rasterNativeDirect)) && cfg.rasterDenoise,
                        rt && (cfg.viewFlags & ForceRasterHardShadows), rt && (cfg.viewFlags & RasterSunOnlyShadows)};
         const auto scale = std::max({active.shadows, active.ssr, active.ssgi});
         const bool upsampling = scale > 0 && scale < 100;
@@ -265,6 +266,27 @@ namespace Editor
         }
         if (auto hint = outputs[int(v.display)].hint)
             ImGui::SetItemTooltip("%s", hint);
+        if (v.display == Display::DirectDenoiser)
+        {
+            UI::Property("Direct channel");
+            auto index = v.directChannel & 255u;
+            if (ImGui::BeginCombo("##directChannel", directViews[index].name))
+            {
+                changed |= DirectMenu(v);
+                ImGui::EndCombo();
+            }
+            ImGui::SetItemTooltip("%s", directViews[index].hint);
+            if (v.config.EffectiveRasterLocalLightPeriod() > 1 && index >= 4 && index != 6)
+            {
+                UI::Property("Lighting stream");
+                int stream = int(v.directChannel >> 8);
+                if (ImGui::Combo("##directStream", &stream, "Local lights\0Directional lights\0"))
+                {
+                    v.directChannel = index | (uint32_t(stream) << 8);
+                    changed = true;
+                }
+            }
+        }
         if (v.display == Display::VisibilityBuffer)
         {
             UI::Property("VBuffer channel");
@@ -972,13 +994,15 @@ namespace Editor
                     const bool rawShadows = v.display == Display::RTDirect || v.display == Display::RTVisibility;
                     if (!caps.raytracingInline)
                         ImGui::TextDisabled("Hardware ray queries unavailable");
+                    else if (v.display == Display::DirectDenoiser)
+                        ImGui::TextDisabled("Native direct reconstruction preview");
                     else if (rawShadows)
                         ImGui::TextDisabled("Raw trace before filtering and composition");
                     else if (v.display != Display::Rendered && !IsNEEATDisplay(v.display))
                         ImGui::TextDisabled("Used by the Rendered output");
                     ImGui::BeginDisabled(!caps.raytracingInline);
                     v.rebuild |= Flag("Ray-traced shadows", cfg.viewFlags, ViewFlagsBits::EnableRasterRTShadows);
-                    const bool traceShadows = rawShadows || (cfg.viewFlags & ViewFlagsBits::EnableRasterRTShadows);
+                    const bool traceShadows = rawShadows || v.display == Display::DirectDenoiser || (cfg.viewFlags & ViewFlagsBits::EnableRasterRTShadows);
                     ImGui::BeginDisabled(!traceShadows);
                     UI::Property("Shadow preset");
                     int shadowPreset = (cfg.viewFlags & ViewFlagsBits::RasterSunOnlyShadows) ? 1 : 0;
@@ -1034,10 +1058,11 @@ namespace Editor
                     const bool screenGI =
                         ((cfg.viewFlags & ViewFlagsBits::EnableRasterRTScreenReflections) && cfg.rasterReflectionStrength > 0) ||
                         (screenDiffuse && cfg.rasterIndirectStrength > 0);
-                    const auto signalScale = std::max(caps.raytracingInline && traceShadows ? cfg.rasterShadowScalePercent : 0u,
+                    const bool separateDirect = cfg.rasterNativeDirect && cfg.rasterDenoise;
+                    const auto signalScale = std::max(!separateDirect && caps.raytracingInline && traceShadows ? cfg.rasterShadowScalePercent : 0u,
                                                       screenGI ? cfg.rasterGIScalePercent : 0u);
-                    ImGui::BeginDisabled(rawShadows || signalScale == 0 || signalScale >= 100);
-                    UI::Property("Lighting upsampling");
+                    ImGui::BeginDisabled(rawShadows || v.display == Display::DirectDenoiser || signalScale == 0 || signalScale >= 100);
+                    UI::Property(separateDirect ? "GI upsampling" : "Lighting upsampling");
                     int filter = cfg.rasterBilinearUpsampling ? 1 : 0;
                     if (ImGui::Combo("##lightingUpsampling", &filter, "Bilateral\0Bilinear\0"))
                     {
@@ -1193,16 +1218,54 @@ namespace Editor
             if (!progressive &&
                 sections.Show("Denoising",
                               "NVIDIA NRD RELAX denoiser temporal diffuse specular history checkerboard lighting "
-                              "sampling resolution"))
+                              "sampling resolution native direct reconstruction confidence spatial"))
             {
-#if FOUNDATION_WITH_NRD
-                bool& denoise = raster ? cfg.rasterDenoise : cfg.ptDenoise;
-                bool& temporal = raster ? cfg.rasterDenoiseTemporal : cfg.ptDenoiseTemporal;
-                v.rebuild |= ImGui::Checkbox("Enable RELAX", &denoise);
-                ImGui::BeginDisabled(!denoise);
-                v.rebuild |= ImGui::Checkbox("Temporal accumulation", &temporal);
-                if (!raster)
+                if (raster)
                 {
+                    bool preview = v.display == Display::DirectDenoiser;
+                    int mode = !cfg.rasterDenoise ? 0 : cfg.rasterNativeDirect ? 2 : FOUNDATION_WITH_NRD ? 1 : 0;
+                    UI::Property("Rendered lighting");
+                    constexpr const char* modes[]{"Raw", "RELAX", "Native direct"};
+                    if (ImGui::BeginCombo("##rasterDenoiser", modes[mode]))
+                    {
+                        for (int i = 0; i < 3; ++i)
+                        {
+                            if (i == 1 && !FOUNDATION_WITH_NRD) continue;
+                            if (ImGui::Selectable(modes[i], mode == i))
+                            {
+                                cfg.rasterDenoise = i != 0;
+                                cfg.rasterNativeDirect = i == 2;
+                                mode = i;
+                                v.rebuild = true;
+                            }
+                        }
+                        ImGui::EndCombo();
+                    }
+                    if (preview) ImGui::TextDisabled("Preview always uses native direct.");
+                    if (mode == 2 && FOUNDATION_WITH_NRD)
+                        ImGui::TextDisabled("SSR and SSGI use RELAX separately.");
+                    ImGui::BeginDisabled(!preview && !mode);
+                    v.rebuild |= ImGui::Checkbox("Temporal accumulation", &cfg.rasterDenoiseTemporal);
+                    if (preview || mode == 2)
+                    {
+                        v.rebuild |= ImGui::Checkbox("Direct spatial filter", &cfg.rasterDirectSpatial);
+                        UI::Property("Shading confidence");
+                        int source = int(cfg.rasterDirectConfidence);
+                        if (ImGui::Combo("##directConfidence", &source, "Hybrid\0Sampling prior\0Observed moments\0"))
+                        {
+                            cfg.rasterDirectConfidence = uint32_t(source);
+                            v.rebuild = true;
+                        }
+                        ImGui::SetItemTooltip("Hybrid shifts from the sampling prior to per-lobe luminance statistics over eight observations.");
+                    }
+                    ImGui::EndDisabled();
+                }
+                else
+                {
+#if FOUNDATION_WITH_NRD
+                    v.rebuild |= ImGui::Checkbox("Enable RELAX", &cfg.ptDenoise);
+                    ImGui::BeginDisabled(!cfg.ptDenoise);
+                    v.rebuild |= ImGui::Checkbox("Temporal accumulation", &cfg.ptDenoiseTemporal);
                     UI::Property("Lighting samples");
                     int sampling = int(cfg.ptLightingSampling);
                     if (ImGui::Combo("##lightingSamples", &sampling, kPTLightingSamplingNames,
@@ -1213,15 +1276,15 @@ namespace Editor
                     }
                     ImGui::SetItemTooltip("Checkerboard alternates diffuse and specular samples each frame. "
                                           "Half height and quarter resolution also reduce the RELAX workload.");
-                    ImGui::BeginDisabled(!temporal);
+                    ImGui::BeginDisabled(!cfg.ptDenoiseTemporal);
                     v.rebuild |= UIntProperty("Diffuse history", cfg.ptDenoiseDiffuseHistory, 1, 64);
                     v.rebuild |= UIntProperty("Specular history", cfg.ptDenoiseSpecularHistory, 1, 64);
                     ImGui::EndDisabled();
-                }
-                ImGui::EndDisabled();
+                    ImGui::EndDisabled();
 #else
-                ImGui::TextWrapped("RELAX requires a build with FOUNDATION_WITH_NRD enabled.");
+                    ImGui::TextWrapped("RELAX requires a build with FOUNDATION_WITH_NRD enabled.");
 #endif
+                }
             }
             if (sections.Show("Textures", "PT mip streaming path tracing resident budget preset upload feedback detail bias fixed residency bake mip level "
                                           "mip filtering anisotropy trilinear force mip zero LOD", false))

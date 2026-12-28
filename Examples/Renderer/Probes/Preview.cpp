@@ -288,12 +288,19 @@ int main(int argc, char** argv)
 {
     using namespace ProbeExample;
     argh::parser args(argc, argv);
-    bool headless = args.params().count("capture") || args["test"] || args["profile"];
+    bool headless = args.params().count("capture") || args["test"] || args["test-direct"] || args["profile"];
     SDL_Window* window = headless ? nullptr
                                   : SDL_CreateWindow(FOUNDATION_APPLICATION_TITLE("Baked diffuse probes"), 1120, 640,
                                                      Examples_SDLWindowFlagsVulkan);
     CHECK(headless || window);
     auto ctx = Examples_InitVulkan(window, argc, argv);
+    if (args["test-direct"])
+    {
+        CHECK(ctx.device->GetCapabilities().raytracingInline);
+        CheckDirect(ctx);
+        Examples_DestroyVulkan(window, ctx);
+        return 0;
+    }
     if (args["test"])
         CheckProbes(ctx);
     GPUScene gpu(ctx.device.Get(), ctx.jobs.get(), GLOBAL_ALLOC, {});

@@ -1,6 +1,6 @@
 # Rasterizer visibility, custom surfaces and direct lighting
 
-**Status.** V1 and V2 landed together in `307c6ef4`. V3 added Discard, Additive and Unlit in `3897c0d2`. V4 bins opaque and masked visibility winners into indirect Standard and Unlit resolves. **V5 is on hold.** Direct reconstruction and V6–V7 can proceed independently of custom surface support.
+**Status.** V1 and V2 landed together in `307c6ef4`. V3 added Discard, Additive and Unlit in `3897c0d2`. V4 bins opaque and masked visibility winners into indirect Standard and Unlit resolves. **V5 is on hold.** Native opaque direct reconstruction is available for comparison with raw lighting and combined RELAX. V6–V7 remain separate from custom surface support.
 
 - **Visibility and materials.** Decide coverage before depth commit. Bin surviving pixels by surface program, including views with only one program. Authors supply a precompiled compute entry point and generated property metadata.
 - **Lighting.** Prove direct-only reconstruction on opaque receivers first. Reuse the algorithm with independent samples, inputs and history for the nearest eligible transparent interface at each pixel.
@@ -187,7 +187,7 @@ Build [Inspector](../../Editor/Inspector.cpp) controls from the manifest. Persis
 
 ## Direct radiance contract
 
-Use view-local graph resources in `Foundation_Rasterizer`. Extend [RasterDirectSamples](Rasterizer/RTScreenLighting.hpp) and introduce two types so a consumer cannot accidentally bind raw samples in place of reconstructed radiance.
+[The opaque implementation](Rasterizer/DirectReconstruction.cpp) uses view-local resources in `Foundation_Rasterizer`. [RasterDirectSamples and RasterDirectRadiance](Rasterizer/RTScreenLighting.hpp) separate the trace grid from published receiver radiance. The front-layer work will need its own receiver inputs.
 
 - `RasterReceiver` — domain (`Opaque` or `FrontLayer`), render extent, depth, receiver ID, normal, roughness, material response, validity and motion. Each domain supplies its own guides.
 - `RasterDirectSamples` — noisy trace-grid estimates, sampling phase/validity and diagnostics. Preserve the raw debug views and [NEE-AT feedback](NEE-AT.hpp). Never feed filtered radiance back into light selection.
@@ -195,7 +195,7 @@ Use view-local graph resources in `Foundation_Rasterizer`. Extend [RasterDirectS
 
 Keep emission, APV, lightmaps, environment reflections, SSR, SSGI and transmitted background out of both direct textures. The values are outgoing radiance for this material and view, not a general incident-light cache. A consumer adds each covered lobe once, without another BRDF, albedo, shadow or PDF factor.
 
-In [BuildRasterRenderGraph](Rasterizer.cpp), select raw, combined RELAX or native reconstruction explicitly. Stop using the presence of motion vectors as the mode switch. Without inline RT or with RT direct disabled, keep the existing base and forward lighting paths. A direct-only view must not require SSR/SSGI, and an indirect-only view must not allocate direct history.
+[BuildRasterRenderGraph](Rasterizer.cpp) selects raw, combined RELAX or native reconstruction explicitly. Native direct works with NRD disabled. When NRD is present, the native path runs RELAX only for active screen-space GI signals. Without inline RT or with RT direct disabled, keep the existing base and forward lighting paths. A direct-only view must not require SSR/SSGI, and an indirect-only view must not allocate direct history.
 
 ### Filter representation
 
@@ -210,6 +210,16 @@ Start at 100% shadow resolution and one local sample per texel. For periods `P =
 - Separate directional and local contributions **before** summing when their schedules differ. Preserve the compensated sum for raw output and the existing proposal feedback. For reconstruction, accumulate `local` without `P` only on scheduled texels; directionals update every shadow texel. Never divide the combined signal by `P`.
 - A scheduled draw that contributes zero, including a blocked sample, counts. A skipped phase does not advance local moments or sample count. A receiver with no local lights must lose stale local energy. Keep the tiled path (`P = 0`) separate from this arithmetic.
 - Maintain separate statistics for streams with different schedules, then sum by lobe. A single constant local light should converge to `L`, not alternate between `0` and `2L` or converge to `2L`. Test with a simultaneous steady sun.
+
+### Native direct diagnostics
+
+In the Editor, select **Denoising → Rendered lighting → Native direct**. Existing projects retain their previous behavior. Turn temporal accumulation and the direct spatial filter on or off independently. **Viewport → Display → Direct denoiser** runs an isolated native preview even when Rendered uses another mode. Its channel selector changes the [debug pass](Shaders/ECSDirectDebug.slang) without invalidating history. At sparse rates inspect the local and directional streams separately. Red and cyan show diffuse and specular in the paired views. The channel tooltips give the other color keys.
+
+- [Trace](Shaders/ECSRasterDirect.slang) records the local light's mixture PMF times its visibility when the active guide supports the selected ID. Without an active guide it uses the spatial PMF. A multi-candidate reservoir has a different winner distribution, so it gets a conservative zero prior. Neither branch uses the post-compensation NEE-AT feedback brightness as confidence.
+- [Temporal](Shaders/ECSDirectTemporal.slang) stores mean and root mean square luminance for each lobe. Hybrid confidence interpolates from the sampling prior to squared mean divided by mean square across the first eight valid observations. The filter uses previous raw statistics to set the current blend. History confidence measures agreement with the current YCoCg neighborhood separately. A high shading confidence shortens accumulation. A low history confidence clips stale lighting and shortens accumulation even when the receiver reprojects.
+- [Spatial](Shaders/ECSDirectSpatial.slang) uses four rotated taps, eight for young histories and the immediate neighborhood for missing samples. [Publication](Shaders/ECSDirectPublish.slang) normalizes local and directional support separately and restores material response once. A missing local tap must never darken or amplify the directional contribution. A debug output exists only for a view that requests it.
+
+Run `ExampleRenderer_Probes --test-direct` on an inline ray tracing device. The static 16-light comparison measures temporal variance independently per pixel and RGB channel over a 16×16 patch, after twelve warm-up frames. It also reports mean RGB. A lower variance alone can hide bias or loss of detail. Keep combined RELAX as the default while the motion and performance gates remain open.
 
 ## Reconstruction and frame dependencies
 
@@ -272,11 +282,14 @@ Keep lighting fixed for V3–V5 and the resolved G-buffer fixed for opaque recon
 
 ### Direct reconstruction and front lighting
 
-- [ ] **A. Opaque direct only.** Split the direct producer from [screen lighting](Rasterizer/RTScreenLighting.cpp). Register native reconstruction in [Rasterizer](CMakeLists.txt) and [Slang](Shaders/CMakeLists.txt) without requiring NRD. Compare raw, existing RELAX, native bypass, temporal only and temporal + spatial. At full rate, bypass must reproduce raw remodulated direct within storage precision. Test Sun Only hard/soft, two unequal colored lights swapping occlusion, fractional blockers, glossy metal and moving lights.
-- [ ] **B. Sparse and indirect consumers.** Extend [probe checks](../../Examples/Renderer/Probes/Checks.cpp) for periods 1/2/4, tiled reference, 25/50/100% and odd extents. Compare signed mean error per lobe over complete phase cycles. Exercise all direct/SSR/SSGI combinations with mismatched grids, APV, sky misses and full versus indirect-only lightmaps where supported. Check direct-only changes do not add energy twice. Measure any extra lag from filtering a hit lit by filtered direct.
+- [x] **A. Opaque direct prototype.** Separate the direct producer from [screen lighting](Rasterizer/RTScreenLighting.cpp). Compare raw, existing RELAX, full-rate native bypass, temporal only and temporal + spatial in [Probes](../../Examples/Renderer/Probes/Checks.cpp).
+- [ ] **A validation.** Extend the native checks to fractional blockers, soft Sun Only, skinned receiver motion, and per-lobe comparisons against a converged reference.
+- [x] **B. Sparse and indirect prototype.** Separate local history at periods 2 and 4, keep the tiled reference and period 1, and publish native direct radiance to SSR/SSGI. The odd-extent checks sample 25/50/100% shadow resolution and a mismatched GI grid.
+- [ ] **B validation.** Compare signed mean error per lobe over complete phase cycles. Exercise all direct/SSR/SSGI combinations with mismatched grids, APV, sky misses and full versus indirect-only lightmaps where supported. Check direct-only changes do not add energy twice. Measure any extra lag from filtering a hit lit by filtered direct.
 - [ ] **V6. Queue replay and front capture.** Extend [OIT](../../Examples/Renderer/OIT.cpp) with overlapping lit panes, near-coplanar layers, two sides of one shell, holes, a foreground opaque blocker and a crossing transmission surface. Reverse and shuffle submission. Require one owner at distinct depths, no opaque depth/ID change and unchanged picking. Test moving glass against a static background, camera cuts and a rear layer becoming the front.
 - [ ] **V7. Front lighting.** Count matched fragments, fallback fragments and rays separately. Full matches issue zero forward direct queries. With lighting and geometry fixed, change only the opaque background color. The refracted result should change while front direct radiance stays fixed. Compare each lobe against a frozen-pose multisample reference. Use the [FP64 source-over check](../../Examples/README.md#forward-transparency-and-avboit) separately for composition. It reuses shaded fragments and cannot validate lighting. Check debug queue filters, disabled RT and NRD-off builds. Compare evaluated front guides and the optional front VBuffer at identical coverage and ray budgets.
-- [ ] **Controls and rollout.** Expose per-view reconstruction and front modes in the [Inspector](../../Editor/Inspector.cpp). Rebuild on active program, queue or eligibility changes, including changes that leave the queue mask unchanged. Preserve raw direct/visibility views and add filtered D/S, valid sample count, variance, rejection reason and front match views. Cover [document round trips](../../Editor/Tests/Document.cpp).
+- [x] **Opaque controls.** Native reconstruction and confidence modes in the [Inspector](../../Editor/Inspector.cpp), [document round trips](../../Editor/Tests/Document.cpp), raw direct/visibility and native diagnostics.
+- [ ] **Front controls.** Add front modes and a front match view. Rebuild on active program, queue or eligibility changes, including changes that leave the queue mask unchanged.
 
 ### Performance gate
 

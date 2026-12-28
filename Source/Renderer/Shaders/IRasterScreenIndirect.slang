@@ -76,7 +76,7 @@ public bool DirectTap(uint2 pixel, Texture2D<float4> direct, out uint2 tap)
            abs(screenHiZ[source] - screenHiZ[pixel]) <= .1f * screenHiZ[pixel];
 }
 
-public float3 SurfaceDiffuse(int3 tap, Texture2D<float4> directDiffuse, bool separateDirect, bool includeBase)
+public float3 SurfaceDiffuse(int3 tap, Texture2D<float4> directDiffuse, uint separateDirect, bool includeBase)
 {
     float3 diffuse = includeBase ? baseDiffuse.Load(tap).rgb : 0;
     if (separateDirect)
@@ -88,7 +88,9 @@ public float3 SurfaceDiffuse(int3 tap, Texture2D<float4> directDiffuse, bool sep
         if (!BaseIncludesAmbient())
             lighting = RasterDiffuseAmbient(tap.xy, unpackUnitOctahedralSnorm(packed.xy * 2 - 1));
         uint2 sample;
-        if (DirectTap(tap.xy, directDiffuse, sample))
+        if (separateDirect == kRasterDirectNative)
+            diffuse += directDiffuse[tap.xy].rgb;
+        else if (DirectTap(tap.xy, directDiffuse, sample))
             lighting += directDiffuse[sample].rgb;
         diffuse += ScreenDiffuseAlbedo(RT0.Load(tap), packed) * lighting;
     }

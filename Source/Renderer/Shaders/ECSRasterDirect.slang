@@ -30,6 +30,20 @@ SamplerState materialSampler;
 #include "IRasterLights.slang"
 #include "IRasterGrid.slang"
 
+#if RASTER_OBSERVATIONS
+#include "IRasterDirectFactor.slang"
+RWTexture2DArray<float4> observedDiffuse;
+RWTexture2DArray<float4> observedSpecular;
+
+void Observe(uint2 tap, uint stream, float3 d, float3 s, float3 factor, float prior)
+{
+    // A negative prior means no observation. A traced, blocked emitter still counts.
+    uint3 at = uint3(tap, stream);
+    observedDiffuse[at] = float4(all(isfinite(d)) ? clamp(d, 0, 65504) : 0, prior);
+    observedSpecular[at] = float4(all(isfinite(s)) ? clamp(s / factor, 0, 65504) : 0, 0);
+}
+#endif
+
 #ifndef RASTER_LIGHT_BVH
 #define RASTER_LIGHT_BVH 0
 #endif
@@ -45,7 +59,8 @@ static const bool useGuide = (localOptions & 16u) != 0;
 #include "NEE-AT.slang"
 
 DirectLighting SampleDirect(uint slot, bool sampleLocal, uint2 pixel, float3 p, float3 n, float3 v,
-                            float3 albedo, float metallic, float roughness, bool diffuseOnly, bool fullReceiver)
+                            float3 albedo, float metallic, float roughness, bool diffuseOnly, bool fullReceiver,
+                            out DirectLighting distant, out DirectLighting local, out float prior)
 {
     DirectLighting result = {};
     float visible = 0, rays = 0;
@@ -65,6 +80,9 @@ DirectLighting SampleDirect(uint slot, bool sampleLocal, uint2 pixel, float3 p, 
                           toLocal, wo, bsdf, fullReceiver, result.diffuse, result.specular, result.distance, visible, rays);
     }
 
+    distant = result;
+    local = {};
+    prior = 0;
     if (sampleLocal)
     {
         if (useGuide) ctx.guideTile = ReprojectGuide(p);
@@ -106,8 +124,24 @@ DirectLighting SampleDirect(uint slot, bool sampleLocal, uint2 pixel, float3 p, 
             float weight = float(localPeriod) / chosenPMF;
             if (count > 1) weight *= reservoir.Correction(count);
             float3 diffuse = 0, specular = 0;
+            float previousVisible = visible, previousRays = rays;
             AccumulateEmitter(pixel, ctx, GetLight(chosenID), chosen, weight, toLocal, wo, bsdf, fullReceiver,
                               diffuse, specular, result.distance, visible, rays);
+            // Feedback and the raw AOV retain phase compensation. Reconstruction advances
+            // local history only on active phases, so its estimator must omit that factor.
+            local.diffuse = diffuse / float(localPeriod);
+            local.specular = specular / float(localPeriod);
+#if RASTER_OBSERVATIONS
+            // The mixture PMF is the draw probability only before reservoir resampling.
+            // Do not turn a bright RIS winner into a high-confidence measurement.
+            if (count == 1)
+            {
+                LightGuide guide = LoadGuide(ctx.guideTile);
+                bool supported = guide.HistoryShare() <= 0 || guide.Probability(chosenID) > 0;
+                float vis = rays > previousRays ? saturate(visible - previousVisible) : 1;
+                prior = supported && any(diffuse + specular > 0) ? saturate(chosenPMF) * vis : 0;
+            }
+#endif
             result.diffuse += diffuse;
             result.specular += specular;
             if (useGuide) RecordFeedback(slot, chosenID, diffuse * albedo + specular);
@@ -157,6 +191,12 @@ void main(uint2 tap : SV_DispatchThreadID, uint groupIndex : SV_GroupIndex)
     {
         diffuseOutput[tap] = 0;
         specularOutput[tap] = 0;
+#if RASTER_OBSERVATIONS
+        Observe(tap, 0, 0, 0, 1, -1);
+#if RASTER_LIGHT_BVH
+        if (localPeriod > 1) Observe(tap, 1, 0, 0, 1, -1);
+#endif
+#endif
         return;
     }
 #if RASTER_LIGHT_BVH
@@ -164,12 +204,14 @@ void main(uint2 tap : SV_DispatchThreadID, uint groupIndex : SV_GroupIndex)
     uint phase = ((tap.x ^ tap.y) & 1u) | ((tap.y & 1u) << 1);
     bool sampleLocal = globalParams.lightBVHAnalyticRoot != ~0u &&
                        ((phase + globalParams.frameNumber) & (localPeriod - 1u)) == 0;
+#if !RASTER_OBSERVATIONS
     if (!sampleLocal && globalParams.lightBVHDistantIndices.count == 0)
     {
         diffuseOutput[tap] = 0;
         specularOutput[tap] = float4(0, 0, 0, 1);
         return;
     }
+#endif
 #endif
     float4 material = RT0[pixel];
     float3 n = unpackUnitOctahedralSnorm(packed.xy * 2 - 1);
@@ -179,11 +221,29 @@ void main(uint2 tap : SV_DispatchThreadID, uint groupIndex : SV_GroupIndex)
     if ((flags & uint(ViewFlagsBits.RasterLightmap)) && !(flags & uint(ViewFlagsBits.LightmapIndirectOnly)))
         fullReceiver = LightmapReceiver(flags, GSLoad<GSInstance>(instances, globalParams.instances.offset + instanceID[pixel]));
 #if RASTER_LIGHT_BVH
+    DirectLighting distant, local;
+    float prior;
     DirectLighting light = SampleDirect(slot, sampleLocal, pixel, p, n, SurfaceToCamera(globalParams, p),
+                                        material.rgb, packed.z, material.a, diffuseOnly, fullReceiver, distant, local, prior);
 #else
     DirectLighting light = EvaluateDirect(pixel, p, n, SurfaceToCamera(globalParams, p),
-#endif
                                           material.rgb, packed.z, material.a, diffuseOnly, fullReceiver);
+    float prior = 0;
+#endif
+#if RASTER_OBSERVATIONS
+    float3 F0 = lerp(float3(F0FromIor(1.5f)), material.rgb, packed.z);
+    float3 factor = SpecularMaterialFactor(n, SurfaceToCamera(globalParams, p), F0, material.a);
+#if RASTER_LIGHT_BVH
+    if (localPeriod > 1)
+    {
+        bool hasLocal = globalParams.lightBVHAnalyticRoot != ~0u;
+        Observe(tap, 0, local.diffuse, local.specular, factor, !hasLocal ? 1 : sampleLocal ? prior : -1);
+        Observe(tap, 1, distant.diffuse, distant.specular, factor, ForceHardShadows() ? 1 : 0);
+    }
+    else
+#endif
+        Observe(tap, 0, light.diffuse, light.specular, factor, prior);
+#endif
     // Keep diffuse lighting independent of the shadow texel's albedo until the receiver is known.
     diffuseOutput[tap] = float4(clamp(light.diffuse, 0, 65504), light.distance);
     specularOutput[tap] = float4(clamp(light.specular, 0, 65504), light.visibility);

@@ -24,6 +24,7 @@ namespace ProbeExample
     };
 
     void CheckProbes(ExampleVulkanContext& ctx);
+    void CheckDirect(ExampleVulkanContext& ctx);
     void ProfileRelighting(Rooms& rooms);
     void ProfileLookup(Renderer* r);
 } // namespace ProbeExample

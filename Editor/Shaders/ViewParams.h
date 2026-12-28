@@ -21,6 +21,7 @@ import IPostprocess;
 #define EDITOR_NEE_COVERAGE 8u
 #define EDITOR_NEE_LIGHT 9u
 #define EDITOR_NEE_SHARE 10u
+#define EDITOR_DENOISER 11u
 
 struct DisplayPush
 {

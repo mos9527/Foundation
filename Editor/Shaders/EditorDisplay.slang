@@ -154,7 +154,10 @@ float4 fragMain(float2 uv : TEXCOORD0) : SV_Target
     uint mode = pc.diagnostic;
     float3 rgb;
     bool guideView = pc.colorSource >= EDITOR_NEE_COVERAGE && pc.colorSource <= EDITOR_NEE_SHARE;
-    if (guideView)
+    bool denoiser = pc.colorSource == EDITOR_DENOISER;
+    if (denoiser)
+        rgb = diffuse[p].rgb;
+    else if (guideView)
         rgb = ShowFeedback(uv);
     else if (pc.colorSource == EDITOR_PROBES)
         rgb = diffuse[p].rgb;
@@ -187,11 +190,11 @@ float4 fragMain(float2 uv : TEXCOORD0) : SV_Target
     }
     else if (mode == uint(ViewFlagsBits.AOVSpecular)) rgb = specular[p].rgb;
     else rgb = diffuse[p].rgb;
-    if (guideView || pc.colorSource == EDITOR_MOTION || pc.colorSource == EDITOR_VISIBILITY || pc.colorSource == EDITOR_PROBES)
+    if ((denoiser && diffuse[p].a == 0) || guideView || pc.colorSource == EDITOR_MOTION || pc.colorSource == EDITOR_VISIBILITY || pc.colorSource == EDITOR_PROBES)
         rgb = DisplaySRGB(saturate(rgb));
     else if (mode == 0)
         rgb = UberPostprocess(rgb, uv, pc.settings, gTextures3D[NonUniformResourceIndex(pc.displayTexture)], displaySampler);
-    else if (pc.colorSource == EDITOR_DIRECT || mode == uint(ViewFlagsBits.AOVDiffuse) || mode == uint(ViewFlagsBits.AOVSpecular) || mode == uint(ViewFlagsBits.SHARCRadiance))
+    else if (denoiser || pc.colorSource == EDITOR_DIRECT || mode == uint(ViewFlagsBits.AOVDiffuse) || mode == uint(ViewFlagsBits.AOVSpecular) || mode == uint(ViewFlagsBits.SHARCRadiance))
     {
         PostprocessInfo pp; pp.Exposure = globalParams.camEV;
         rgb = Postprocess(rgb, pp, gTextures3D[NonUniformResourceIndex(pc.displayTexture)], displaySampler);

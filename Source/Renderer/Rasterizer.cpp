@@ -475,7 +475,9 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                                    RHITextureUsageBits::TransferSource | RHITextureUsageBits::RenderTarget,
                                .extent = {w, h, 1},
                                .format = aovFormat});
-            bool const useRelax = FOUNDATION_WITH_NRD && cfg.rasterDenoise && (useRTShadows || useScreenIndirect || useScreenReflections);
+            const bool nativeDirect = useRTShadows && cfg.rasterDenoise && cfg.rasterNativeDirect;
+            const bool useRelax = FOUNDATION_WITH_NRD && cfg.rasterDenoise &&
+                ((useRTShadows && !nativeDirect) || useScreenIndirect || useScreenReflections);
             const bool screenLighting = useScreenIndirect || useScreenReflections || useRTShadows;
             // With RT direct lighting, base specular contains only the environment term.
             ResourceHandle environmentSpecular = SpecularBuffer;
@@ -684,7 +686,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                         r->CmdSetPushConstant(self, cmd, RHIShaderStageBits::Compute, 0, field.params.grid);
                     r->CmdDispatch(self, cmd, {w, h, 1});
                 });
-            if (useRelax)
+            if (useRelax || nativeDirect)
                 out.motionVectors = BuildGeometryMotionVectors(renderer, gpu, out);
             if (screenLighting)
             {
@@ -696,8 +698,14 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                                              return f.injectionPoint == RasterInjectionPoint::AfterLighting &&
                                                  f.callback && f.SupportsRenderer(RendererKind::Raster);
                                          });
-                BuildRasterScreenLighting(effectCtx, environmentSpecular, direct, useScreenIndirect, useScreenReflections,
-                                          useRelax ? out.motionVectors : kInvalidHandle, LUTSampler,
+                RasterDirectRadiance radiance;
+                if (nativeDirect)
+                {
+                    radiance = ReconstructRasterDirect(effectCtx, gpu, direct, out.motionVectors, LUTSampler);
+                    out.directDebug = radiance.debug;
+                }
+                BuildRasterScreenLighting(effectCtx, environmentSpecular, direct, radiance,
+                                          useScreenIndirect, useScreenReflections, useRelax, out.motionVectors, LUTSampler,
                                           combine ? sceneColor : nullptr);
             }
             if (fog || layered)

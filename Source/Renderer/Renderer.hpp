@@ -101,9 +101,13 @@ struct RendererConfig
     float rasterReflectionMaxRoughness{0.8f};
     float rasterReflectionScreenFade{0.05f}; // UV border confidence fade
     float rasterReflectionStrength{1.0f}; // Blend with existing environment specular
-    // Denoise direct and screen-space lighting together.
+    // RELAX filters the combined signals unless native direct reconstruction is selected.
     bool rasterDenoise{true};
     bool rasterDenoiseTemporal{true};
+    bool rasterNativeDirect{false};
+    bool rasterDirectSpatial{true};
+    uint32_t rasterDirectConfidence{0}; // 0 hybrid, 1 sampling prior, 2 observed moments.
+    uint32_t const* rasterDirectDebug{}; // Optional live diagnostic channel. Lifetime matches the graph.
     bool rasterBilinearUpsampling{false}; // Final lighting composition only. Default to edge-aware bilateral filtering.
     uint32_t rasterShadowScalePercent{50}; // Per-axis resolution of RT direct lighting.
     uint32_t rasterLocalLightPeriod{2}; // One local sample per 1, 2 or 4 shadow texels. Zero selects the tiled reference.
@@ -359,6 +363,7 @@ struct RendererOutputs
     ResourceHandle normalMetallic{kInvalidHandle};
     // Raw raster trace grid. Diffuse alpha stores distance, specular alpha stores shadow visibility.
     ResourceHandle directDiffuse{kInvalidHandle}, directSpecular{kInvalidHandle};
+    ResourceHandle directDebug{kInvalidHandle}; // Full-resolution native direct diagnostic.
     // Last two NEE-AT feedback grids. The raster grid follows the shadow resolution.
     TemporalResourceHandle neeATFeedback;
     RHIExtent2D neeATExtent{};

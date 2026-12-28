@@ -287,7 +287,9 @@ namespace Editor
                                          {"RT shadow visibility", ViewFlagsBits::EnableRasterRTShadows},
                                          {"Motion vectors", ViewFlagsBits::BaseColor},
                                          {"Visibility Buffer", ViewFlagsBits::VisibilityBuffer,
-                                          "Inspect the winning triangle after depth and coverage tests."}};
+                                          "Inspect the winning triangle after depth and coverage tests."},
+                                         {"Direct denoiser", ViewFlagsBits::EnableRasterRTShadows,
+                                          "Inspect native direct reconstruction without changing the Rendered output."}};
     static_assert(std::size(outputs) == size_t(Display::Count));
     inline constexpr struct { const char* name; const char* hint; } visibilityViews[] = {
         {"Triangle ID", "One color per triangle and instance, independent of draw order."},
@@ -299,6 +301,25 @@ namespace Editor
         {"Resolve Writes", "Green = one write. Red = missing, magenta = unexpected or duplicate, black = background."},
     };
     bool VisibilityMenu(CameraView& view);
+    // Same channel order as ECSDirectDebug. The first four views show both lighting streams.
+    inline constexpr struct { const char* name; const char* hint; } directViews[] = {
+        {"Reconstructed", "Full-resolution direct lighting after reconstruction and material response."},
+        {"Diffuse", "Reconstructed diffuse direct radiance at the receiver."},
+        {"Specular", "Reconstructed specular direct radiance at the receiver."},
+        {"Raw", "Unfiltered direct radiance, including sparse sampling compensation."},
+        {"Temporal", "Selected stream before spatial filtering and upsampling."},
+        {"Sample status", "Green = observed, including black. Blue = history retained. Red = missing. Magenta = receiver mismatch."},
+        {"Coverage gaps", "Missing or partial coverage after spatial filtering and upsampling. Red = diffuse, cyan = specular."},
+        {"Sampling confidence", "Prior from the selected local light probability, visibility and guide support. Black on skipped phases."},
+        {"Observed confidence", "Squared mean over mean square of raw luminance. Red = diffuse, cyan = specular."},
+        {"Shading confidence", "Confidence used to adjust temporal and spatial filtering. Red = diffuse, cyan = specular."},
+        {"History confidence", "Reprojected history agreement with the current neighborhood. Red = diffuse, cyan = specular."},
+        {"History length", "Valid observations since history reset, from black to white at 32 samples."},
+        {"Relative noise", "Standard deviation over mean luminance. Red = diffuse, cyan = specular. White at 100% for both."},
+        {"History rejection", "Green = accepted, gray = reset, violet = motion, blue = offscreen, magenta = ID, red = depth, orange = normal, yellow = roughness, black = no history."},
+        {"Luminance variance", "Logarithmic variance of raw direct lighting. Red = diffuse, cyan = specular. White at 255 for both."},
+    };
+    bool DirectMenu(CameraView& view);
     bool ShadingRow(CameraView& view, bool engines, RHIDeviceCapabilities const& caps, float reserveWidth = 0);
     bool DebugQueueFilter(CameraView& view, bool toolbar);
     bool PipelineCombo(CameraView& view, RHIDeviceCapabilities const& caps);

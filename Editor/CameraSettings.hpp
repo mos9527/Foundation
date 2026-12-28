@@ -32,6 +32,7 @@ namespace Editor
         RTVisibility,
         MotionVectors,
         VisibilityBuffer,
+        DirectDenoiser,
         Count
     };
     inline bool IsNEEATDisplay(Display mode)
@@ -67,6 +68,7 @@ namespace Editor
         // Leaving a scene camera borrows its optics until the orbit lens is edited.
         Optional<PhysicalLens> documentOrbitLens;
         Display display{Display::Rendered};
+        uint32_t directChannel{}; // Low byte selects the view, bit 8 inspects sparse directional history.
         bool encodeDebugSrgb{true};
         Array<Display, 3> engineOutputs{};
         float moveSpeed{2};

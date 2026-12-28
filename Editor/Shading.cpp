@@ -36,7 +36,7 @@ namespace Editor
                                           Glyph::Sun,    Glyph::Target,
                                           Glyph::Facets, Glyph::Layers,    Glyph::Tiles,    Glyph::Cap,
                                           Glyph::Cells,  Glyph::Occupancy, Glyph::Energy,
-                                          Glyph::Sun,    Glyph::Shadow,    Glyph::Vector, Glyph::Triangle};
+                                          Glyph::Sun,    Glyph::Shadow,    Glyph::Vector, Glyph::Triangle, Glyph::Rings};
         static_assert(std::size(outputGlyphs) == std::size(outputs));
         void Sphere(ImDrawList* dl, ImVec2 c, float r, Glyph glyph)
         {
@@ -155,6 +155,37 @@ namespace Editor
         return changed;
     }
 
+    bool DirectMenu(CameraView& v)
+    {
+        bool changed = false;
+        if (v.config.EffectiveRasterLocalLightPeriod() > 1)
+        {
+            if (ImGui::MenuItem("Directional history", nullptr, (v.directChannel & 256u) != 0))
+            {
+                v.directChannel ^= 256u;
+                v.SetDisplay(Display::DirectDenoiser);
+                auto index = v.directChannel & 255u;
+                if (index < 4 || index == 6) v.directChannel = (v.directChannel & 256u) | 4u;
+                changed = true;
+            }
+            ImGui::SetItemTooltip("Inspect the directional stream in temporal and confidence views. Off selects local lights.");
+            ImGui::Separator();
+        }
+        for (uint32_t i = 0; i < std::size(directViews); ++i)
+        {
+            if (i == 4 || i == 7) ImGui::Separator();
+            bool selected = v.display == Display::DirectDenoiser && (v.directChannel & 255u) == i;
+            if (ImGui::MenuItem(directViews[i].name, nullptr, selected) && !selected)
+            {
+                v.SetDisplay(Display::DirectDenoiser);
+                v.directChannel = (v.directChannel & 256u) | i;
+                changed = true;
+            }
+            ImGui::SetItemTooltip("%s", directViews[i].hint);
+        }
+        return changed;
+    }
+
     bool DebugQueueFilter(CameraView& v, bool toolbar)
     {
         constexpr const char* names[]{"Opaque", "Transparency", "Transmission"};
@@ -233,11 +264,12 @@ namespace Editor
             const char* label = engines ? pipelineNames[int(engine)] : outputs[i].name;
             bool active = engines ? v.pipeline == engine : v.display == Display(i);
             const bool visibility = !engines && Display(i) == Display::VisibilityBuffer;
-            if (menu && visibility)
+            const bool denoiser = !engines && Display(i) == Display::DirectDenoiser;
+            if (menu && (visibility || denoiser))
             {
                 if (ImGui::BeginMenu(label))
                 {
-                    changed |= VisibilityMenu(v);
+                    changed |= visibility ? VisibilityMenu(v) : DirectMenu(v);
                     ImGui::EndMenu();
                 }
                 ++visible;
@@ -275,12 +307,12 @@ namespace Editor
                 }
             }
             ImGui::EndDisabled();
-            if (visibility)
+            if (visibility || denoiser)
             {
                 if (clicked) ImGui::OpenPopup(label);
                 if (ImGui::BeginPopup(label))
                 {
-                    changed |= VisibilityMenu(v);
+                    changed |= visibility ? VisibilityMenu(v) : DirectMenu(v);
                     ImGui::EndPopup();
                 }
             }

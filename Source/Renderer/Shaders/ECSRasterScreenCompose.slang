@@ -55,8 +55,15 @@ void main(uint2 pixel : SV_DispatchThreadID)
         float viewZ = -mul(globalParams.view, float4(p, 1)).z;
         bool usable = viewZ > 0 && viewZ < kPTDenoisingRange && dot(n, v) > 0;
         float3 albedo = ScreenDiffuseAlbedo(material, packed);
-        if (pc.directEnabled != 0 && !BaseIncludesAmbient())
+        if (pc.directMode != 0 && !BaseIncludesAmbient())
             diffuse += albedo * RasterDiffuseAmbient(pixel, n);
+        // Native direct is already remodulated at this receiver. GI retains its own filtering grid.
+        if (pc.directMode == kRasterDirectNative)
+        {
+            diffuse += sampledDirectDiffuse[pixel].rgb;
+            specular += sampledDirectSpecular[pixel].rgb;
+            usable = usable && (pc.diffuseEnabled || pc.specularEnabled);
+        }
         float4 diff = 0, spec = 0;
 #ifdef RASTER_SCALED
         if (usable && upsampling == kRasterUpsampleBilinear)
@@ -78,20 +85,20 @@ void main(uint2 pixel : SV_DispatchThreadID)
         if (usable)
         {
             float3 F0 = lerp(float3(F0FromIor(1.5f)), material.rgb, packed.z);
-            if (pc.directEnabled != 0 || pc.diffuseEnabled != 0)
+            if (pc.directMode == kRasterDirectRaw || pc.diffuseEnabled != 0)
                 diffuse += diff.rgb * albedo;
             if (pc.diffuseEnabled != 0)
                 diffuse -= pc.diffuse.strength * albedo * RasterDiffuseAmbient(pixel, n);
             bool glossy = pc.specularEnabled != 0 && ReflectionBlend(material.a) > 0;
             if ((globalParams.dbgMaterialFlags & uint(MaterialFlagsBits.DbgDiffuseOnly)) == 0)
             {
-                if (pc.directEnabled != 0 || glossy)
+                if (pc.directMode == kRasterDirectRaw || glossy)
                     specular += spec.rgb * SpecularMaterialFactor(n, v, F0, material.a);
                 if (glossy)
                     specular -= ReflectionBlend(material.a) * environmentSpecular.Load(tap).rgb;
             }
         }
-        else if (pc.directEnabled != 0)
+        else if (pc.directMode == kRasterDirectRaw)
         {
             uint2 directTap;
             if (DirectTap(pixel, sampledDirectDiffuse, directTap))

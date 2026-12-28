@@ -260,6 +260,7 @@ namespace Editor
             group("raster", [&]
             {
                 VALUES(c.rasterLightSampler, c.rasterNEEAT);
+                VALUES(c.rasterNativeDirect, c.rasterDirectSpatial, c.rasterDirectConfidence);
                 VALUES(c.transparency, c.oitTileSize, c.oitSlices, c.oitRange, c.oitAdaptive, c.oitGridShading);
                 a.named("viewFlags,cullFlags", c.viewFlags.value, c.cullFlags.value);
                 VALUES(c.probeSpecularOcclusion, c.probeExactVisibility, u.lodThreshold, u.rasterRTShadowBias,
@@ -330,7 +331,7 @@ namespace Editor
             auto& u = v.ubo;
             if (c.ptSampler > PTSampler::Sobol || c.lightSamplerMode > LightSampler::Uniform ||
                 c.rasterLightSampler > LightSampler::Uniform || c.ptLightingSampling > PTLightingSampling::Quarter || c.rasterLocalLightPeriod == 3 ||
-                c.rasterLocalLightPeriod > 4)
+                c.rasterLocalLightPeriod > 4 || c.rasterDirectConfidence > 2)
                 throw std::runtime_error("invalid render sampling mode");
             c.viewFlags &= kRasterRTFeatures | kRasterShadowModifiers;
             c.cullFlags &= CullFlagsBits::Frustum | CullFlagsBits::Occlusion | CullFlagsBits::Backface;

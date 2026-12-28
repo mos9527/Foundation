@@ -91,6 +91,7 @@ add_library(Foundation_Rasterizer STATIC
     Rasterizer/LightmapBake.cpp
     Rasterizer/ProbeLighting.cpp
     Rasterizer/RTScreenLighting.cpp
+    Rasterizer/DirectReconstruction.cpp
     Rasterizer/TAA.cpp
 )
 target_link_libraries(Foundation_Rasterizer PUBLIC
