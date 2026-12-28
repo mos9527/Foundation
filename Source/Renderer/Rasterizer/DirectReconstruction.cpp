@@ -64,7 +64,8 @@ RasterDirectRadiance ReconstructRasterDirect(RasterFeatureContext const& ctx, Re
     auto surface = r->CreateTemporalResource("Direct receiver history", Texture(grid, kUint, 3));
     auto confidence = r->CreateResource("Direct shading and history confidence", Texture(grid, kConfidence));
     auto signal = View();
-    r->CreatePass("Direct temporal reconstruction", kQueue, 0,
+    // Keep temporal on the RT direct queue to avoid competing with async Hi-Z and GTAO.
+    r->CreatePass("Direct temporal reconstruction", RHIDeviceQueueType::Compute, 0,
         [=](PassHandle p, Renderer* g)
         {
             bind(p, g, "Data/Shaders/ECSDirectTemporal.spv");
