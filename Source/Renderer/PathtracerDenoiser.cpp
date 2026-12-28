@@ -277,7 +277,11 @@ namespace
 
         void Setup(PassHandle pass, Renderer* r) override
         {
-            nrd::DenoiserDesc const denoiser{kRelax, nrd::Denoiser::RELAX_DIFFUSE_SPECULAR};
+            const bool diffuse = inputs.diffuse != kInvalidHandle;
+            const bool specular = inputs.specular != kInvalidHandle;
+            const auto type = !diffuse ? nrd::Denoiser::RELAX_SPECULAR :
+                              !specular ? nrd::Denoiser::RELAX_DIFFUSE : nrd::Denoiser::RELAX_DIFFUSE_SPECULAR;
+            nrd::DenoiserDesc const denoiser{kRelax, type};
             CHECK(nrd::CreateInstance({.denoisers = &denoiser, .denoisersNum = 1}, instance) == nrd::Result::SUCCESS);
             desc = nrd::GetInstanceDesc(*instance);
             offsets = nrd::GetLibraryDesc()->spirvBindingOffsets;
@@ -289,13 +293,19 @@ namespace
                     pass, handle, kCompute, {.format = format, .range = RHITextureSubresourceRange::Create()}, write);
                 return {view, write ? RHITextureLayout::General : RHITextureLayout::ShaderReadOnly};
             };
-            external[size_t(Resource::IN_DIFF_RADIANCE_HITDIST)] = bind(inputs.diffuse, inputs.aovFormat);
-            external[size_t(Resource::IN_SPEC_RADIANCE_HITDIST)] = bind(inputs.specular, inputs.aovFormat);
+            if (diffuse)
+            {
+                external[size_t(Resource::IN_DIFF_RADIANCE_HITDIST)] = bind(inputs.diffuse, inputs.aovFormat);
+                external[size_t(Resource::OUT_DIFF_RADIANCE_HITDIST)] = bind(diffuseOutput, inputs.aovFormat, true);
+            }
+            if (specular)
+            {
+                external[size_t(Resource::IN_SPEC_RADIANCE_HITDIST)] = bind(inputs.specular, inputs.aovFormat);
+                external[size_t(Resource::OUT_SPEC_RADIANCE_HITDIST)] = bind(specularOutput, inputs.aovFormat, true);
+            }
             external[size_t(Resource::IN_NORMAL_ROUGHNESS)] = bind(guides.normalRoughness, kRelaxNormalFormat);
             external[size_t(Resource::IN_MV)] = bind(inputs.motionVectors, RHIResourceFormat::R16G16SignedFloat);
             external[size_t(Resource::IN_VIEWZ)] = bind(guides.linearDepth, kRelaxDepthFormat);
-            external[size_t(Resource::OUT_DIFF_RADIANCE_HITDIST)] = bind(diffuseOutput, inputs.aovFormat, true);
-            external[size_t(Resource::OUT_SPEC_RADIANCE_HITDIST)] = bind(specularOutput, inputs.aovFormat, true);
 
             auto allocatePool = [&](auto& pool, Span<const nrd::TextureDesc> textures, char const* name,
                                     bool persistent)
@@ -526,10 +536,15 @@ void BuildRelaxPass(Renderer* renderer, GPUScene const& scene, RendererUBO const
                     RelaxGuides const& guides, RendererOutputs& signals, RelaxCamera camera)
 {
     auto const input = signals;
-    signals.diffuse = CreateTexture(renderer, "RELAX Diffuse", input.extent, input.aovFormat);
-    signals.specular = CreateTexture(renderer, "RELAX Specular", input.extent, input.aovFormat);
-    renderer->CreatePassImpl<RelaxPass>("NRD RELAX", RHIDeviceQueueType::Graphics, 0, renderer->GetAllocator(), scene, globals, cfg, guides, input,
-                                        signals.diffuse, signals.specular, camera);
+    CHECK(input.diffuse != kInvalidHandle || input.specular != kInvalidHandle);
+    if (input.diffuse != kInvalidHandle)
+        signals.diffuse = CreateTexture(renderer, "RELAX Diffuse", input.extent, input.aovFormat);
+    if (input.specular != kInvalidHandle)
+        signals.specular = CreateTexture(renderer, "RELAX Specular", input.extent, input.aovFormat);
+    const char* name = input.diffuse == kInvalidHandle ? "NRD RELAX [Specular]" :
+                       input.specular == kInvalidHandle ? "NRD RELAX [Diffuse]" : "NRD RELAX";
+    renderer->CreatePassImpl<RelaxPass>(name, RHIDeviceQueueType::Graphics, 0, renderer->GetAllocator(), scene,
+                                        globals, cfg, guides, input, signals.diffuse, signals.specular, camera);
 }
 
 void BuildPTDenoisePasses(Renderer* renderer, RendererResources const& gpu, RendererUBO const* globals,

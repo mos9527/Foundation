@@ -14,6 +14,7 @@ struct RelaxGuides
 enum class RelaxCamera { Pathtracer, Raster };
 
 // Filters nonnegative, demodulated incident radiance with world-space hit distance in alpha.
+// An absent diffuse or specular handle selects single-signal RELAX and stays absent on output.
 // signals.motionVectors supplies previous-minus-current UVs. Callers composite the filtered radiance.
 void BuildRelaxPass(Renderer* renderer, GPUScene const& scene, RendererUBO const* globals, RendererConfig const& cfg,
                     RelaxGuides const& guides, RendererOutputs& signals, RelaxCamera camera);

@@ -17,8 +17,11 @@ float3 ScreenEnvironmentRadiance(float3 direction)
     return gTexturesCube[NonUniformResourceIndex(globalParams.envMapSpecularIndex)]
         .SampleLevel(environmentSampler, EnvRotateDirection(direction, azimuth), 0.0f).rgb * tint;
 }
-RWTexture2D<float4> rawDiffuse;
+// The first output carries diffuse for a pair, or the sole active indirect signal.
+RWTexture2D<float4> rawSignal;
+#ifndef RASTER_SINGLE_SIGNAL
 RWTexture2D<float4> rawSpecular;
+#endif
 #ifdef RASTER_RELAX_GUIDES
 #include "NRD.hlsli"
 [[vk::image_format("rgb10_a2")]] RWTexture2D<float4> normalRoughness;
@@ -109,7 +112,7 @@ void main(uint2 tracePixel : SV_DispatchThreadID)
     uint2 extent = uint2(globalParams.fbWidth, globalParams.fbHeight);
 #ifdef RASTER_SCALED
     uint2 size;
-    rawDiffuse.GetDimensions(size.x, size.y);
+    rawSignal.GetDimensions(size.x, size.y);
     if (any(tracePixel >= size)) return;
     uint2 pixel = RasterSamplePixel(tracePixel, extent, size);
 #else
@@ -195,6 +198,10 @@ void main(uint2 tracePixel : SV_DispatchThreadID)
         if (traceGlossy || combineDirect)
             spec.rgb /= SpecularMaterialFactor(n, v, F0, material.a);
     }
-    rawDiffuse[tracePixel] = PackSignal(diff);
+#ifdef RASTER_SINGLE_SIGNAL
+    rawSignal[tracePixel] = PackSignal(pc.diffuseEnabled != 0 ? diff : spec);
+#else
+    rawSignal[tracePixel] = PackSignal(diff);
     rawSpecular[tracePixel] = PackSignal(spec);
+#endif
 }

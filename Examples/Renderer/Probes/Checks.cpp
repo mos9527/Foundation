@@ -1548,13 +1548,17 @@ namespace ProbeExample
                            .position = {0, 0, 2}};
         gpu.EndScene(scene);
         float3 reference{};
-        struct Case { uint32_t spp, scale; bool gi{}, bypass{}; };
-        constexpr Case cases[] = {{1, 100, false, true}, {1, 100}, {2, 50}, {4, 25}, {0, 100}, {2, 50, true}};
-        for (auto [spp, scale, gi, bypass] : cases)
+        constexpr auto ssr = ViewFlagsBits::EnableRasterRTScreenReflections;
+        constexpr auto ssgi = ViewFlagsBits::EnableRasterRTScreenIndirect;
+        struct Case { uint32_t spp, scale; ViewFlags screen{}; uint32_t giScale{75}; bool bypass{}; };
+        const Case cases[] = {
+            {1, 100, {}, 75, true}, {1, 100}, {2, 50}, {4, 25}, {0, 100},
+            {2, 50, ssr | ssgi}, {2, 50, ssr}, {2, 50, ssgi}, {2, 50, ssr, 100}, {2, 50, ssgi, 100}};
+        for (auto [spp, scale, screen, giScale, bypass] : cases)
         {
             auto* r = ctx.renderer.get();
             uint32_t channel = 0;
-            RendererConfig cfg{.viewFlags = ViewFlagsBits::EnableRasterRTShadows | ViewFlagsBits::ForceRasterHardShadows,
+            RendererConfig cfg{.viewFlags = ViewFlagsBits::EnableRasterRTShadows | ViewFlagsBits::ForceRasterHardShadows | screen,
                                .renderExtent = {w, h}};
             cfg.temporalReconstruction = true; // Read the composed HDR AOVs in FP16.
             cfg.rasterNativeDirect = true;
@@ -1562,11 +1566,7 @@ namespace ProbeExample
             cfg.rasterShadowScalePercent = scale;
             cfg.rasterLocalLightSamples = spp;
             cfg.rasterDirectDebug = &channel;
-            if (gi)
-            {
-                cfg.viewFlags |= ViewFlagsBits::EnableRasterRTScreenReflections | ViewFlagsBits::EnableRasterRTScreenIndirect;
-                cfg.rasterGIScalePercent = 75;
-            }
+            cfg.rasterGIScalePercent = giScale;
             RendererUBO ubo{};
             ubo.neeATCandidates = spp == 4 ? 3u : 1u;
             RendererOutputs out;
@@ -1579,6 +1579,19 @@ namespace ProbeExample
             auto diffuse = Examples_ReadbackColor(r, out.diffuse, cfg.renderExtent, 8);
             auto specular = Examples_ReadbackColor(r, out.specular, cfg.renderExtent, 8);
             r->EndSetup();
+            const bool reflections = screen & ssr, indirect = screen & ssgi;
+            bool filteredD = false, filteredS = false, rawD = false, rawS = false;
+            for (auto const& resource : r->GetTrackedResources())
+            {
+                filteredD |= resource.name == "RELAX Diffuse";
+                filteredS |= resource.name == "RELAX Specular";
+                rawD |= resource.name == "Raster diffuse radiance and hit distance";
+                rawS |= resource.name == "Raster glossy radiance and hit distance";
+            }
+            CHECK(filteredD == (FOUNDATION_WITH_NRD && indirect));
+            CHECK(filteredS == (FOUNDATION_WITH_NRD && reflections));
+            CHECK(rawD == (indirect || (!FOUNDATION_WITH_NRD && reflections)));
+            CHECK(rawS == (reflections || (!FOUNDATION_WITH_NRD && indirect)));
             auto read = [&](ResourceHandle buffer)
             {
                 constexpr uint32_t pixel = (h / 2) * w + w / 2;
@@ -1609,8 +1622,8 @@ namespace ProbeExample
                 {
                     CHECK_MSG(length(value - reference) < .012f, "Direct spp {} scale {} frame {} expected {} {} got {} {}",
                               spp, scale, frame, reference.x, reference.z, value.x, value.z);
-                    CHECK_MSG(length(composed - value) < .005f, "Direct compose spp {} GI {} got {} {} expected {} {}",
-                              spp, gi, composed.x, composed.z, value.x, value.z);
+                    CHECK_MSG(length(composed - value) < .005f, "Direct compose spp {} SSR {} SSGI {} got {} {} expected {} {}",
+                              spp, reflections, indirect, composed.x, composed.z, value.x, value.z);
                 }
             }
             if (!bypass)
@@ -1630,7 +1643,8 @@ namespace ProbeExample
                 ++ubo.ptDenoiseHistoryEpoch;
                 CHECK(length(render(13) - float3(.35f)) < .002f);
             }
-            std::fprintf(stderr, "Direct spp %u scale %u GI %d bypass %d passed\n", spp, scale, gi, bypass);
+            std::fprintf(stderr, "Direct spp %u scale %u SSR %d SSGI %d GI scale %u bypass %d passed\n",
+                         spp, scale, reflections, indirect, giScale, bypass);
             Examples_ResetRenderer(ctx);
         }
     }

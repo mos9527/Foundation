@@ -135,6 +135,8 @@ void BuildRasterScreenLighting(RasterFeatureContext& ctx, ResourceHandle environ
     auto* textures = ctx.gpu->GetTexture2DPool();
     const bool hasGI = diffuseEnabled || specularEnabled;
     const bool native = radiance.diffuse != kInvalidHandle;
+    // Only native direct has already resolved both direct lobes outside RELAX.
+    const bool singleSignal = native && denoise && (diffuseEnabled != specularEnabled);
     const auto giExtent = hasGI ? RasterLightingExtent(ctx.extent, ctx.cfg->rasterGIScalePercent) :
                           native ? ctx.extent : direct.extent;
     const RHIExtent2D signalExtent = native ? giExtent :
@@ -169,8 +171,10 @@ void BuildRasterScreenLighting(RasterFeatureContext& ctx, ResourceHandle environ
     }
     else
     {
-        signals.diffuse = create("Raster diffuse radiance and hit distance", kRasterSignalFormat, signalExtent);
-        signals.specular = create("Raster glossy radiance and hit distance", kRasterSignalFormat, signalExtent);
+        if (!singleSignal || diffuseEnabled)
+            signals.diffuse = create("Raster diffuse radiance and hit distance", kRasterSignalFormat, signalExtent);
+        if (!singleSignal || specularEnabled)
+            signals.specular = create("Raster glossy radiance and hit distance", kRasterSignalFormat, signalExtent);
     }
     using Address = RHIDeviceSampler::SamplerDesc::AddressMode;
     auto environmentSampler =
@@ -262,7 +266,10 @@ void BuildRasterScreenLighting(RasterFeatureContext& ctx, ResourceHandle environ
             {
                 auto shader =
                     reduced ? "Data/Shaders/ECSRasterScreenResolve_Scaled.spv" : "Data/Shaders/ECSRasterScreenResolve.spv";
-                if (writeGuides)
+                if (singleSignal)
+                    shader = reduced ? "Data/Shaders/ECSRasterScreenResolve_Guides_Single_Scaled.spv"
+                                     : "Data/Shaders/ECSRasterScreenResolve_Guides_Single.spv";
+                else if (writeGuides)
                     shader = reduced ? "Data/Shaders/ECSRasterScreenResolve_Guides_Scaled.spv"
                                      : "Data/Shaders/ECSRasterScreenResolve_Guides.spv";
                 renderer->BindShader(pass, RHIShaderStageBits::Compute, "main",
@@ -280,8 +287,10 @@ void BuildRasterScreenLighting(RasterFeatureContext& ctx, ResourceHandle environ
                     renderer->BindTextureUAV(pass, signals.motionVectors, "reducedMotion", kCompute, motionView);
                 }
                 renderer->BindTextureSampler(pass, environmentSampler, "environmentSampler");
-                renderer->BindTextureUAV(pass, output.diffuse, "rawDiffuse", kCompute, signal);
-                renderer->BindTextureUAV(pass, output.specular, "rawSpecular", kCompute, signal);
+                auto first = output.diffuse != kInvalidHandle ? output.diffuse : output.specular;
+                renderer->BindTextureUAV(pass, first, "rawSignal", kCompute, signal);
+                if (!singleSignal)
+                    renderer->BindTextureUAV(pass, output.specular, "rawSpecular", kCompute, signal);
                 if (writeGuides)
                 {
                     renderer->BindTextureUAV(pass, guides.normalRoughness, "normalRoughness", kCompute,
@@ -321,6 +330,12 @@ void BuildRasterScreenLighting(RasterFeatureContext& ctx, ResourceHandle environ
     if (denoise)
         BuildRelaxPass(r, *ctx.gpu, ctx.globals, *ctx.cfg, guides, signals, RelaxCamera::Raster);
 #endif
+    // Compose needs both SRVs for its common upsampler. Only enabled lobes contribute to the result.
+    if (singleSignal)
+    {
+        if (diffuseEnabled) signals.specular = signals.diffuse;
+        else signals.diffuse = signals.specular;
+    }
     constexpr auto aovUsage = RHITextureUsageBits::TransferSource | RHITextureUsageBits::RenderTarget;
     auto diffuse = create("Raster composed diffuse lighting", ctx.aovFormat, ctx.extent, aovUsage);
     auto specular = create("Raster composed specular lighting", ctx.aovFormat, ctx.extent, aovUsage);

@@ -40,7 +40,7 @@ Hold Light BVH, NEE-AT, candidate selection, light shapes and ray budgets fixed 
 
 - [GPUScene](GPUScene/SceneTables.cpp) assigns each instance one [RasterQueue](Shaders/GPUSceneData.h). [DrawQueue](Rasterizer/DrawQueue.cpp) culls and compacts meshlets and optionally [sorts instances](Shaders/ECSQueueOrder.slang). [Transparency](Rasterizer/Transparency.cpp) currently builds and consumes one queue at a time.
 - [RT direct](Shaders/ECSRasterDirect.slang) produces diffuse per unit diffuse albedo and material-weighted specular. The alpha channels carry a distance and mean shadow-ray visibility. Neither is a sample-validity flag. `RendererOutputs::directDiffuse/directSpecular` expose these **raw** buffers.
-- [Screen resolve](Shaders/ECSRasterScreenResolve.slang) reads raw direct light at SSR/SSGI hits, then adds the receiver's direct light to the indirect signals. [RTScreenLighting](Rasterizer/RTScreenLighting.cpp) runs one optional combined RELAX at the larger active grid size. There is no separately readable, filtered direct result.
+- In combined mode, [screen resolve](Shaders/ECSRasterScreenResolve.slang) reads raw direct light at SSR/SSGI hits, then adds the receiver's direct light to the indirect signals. [RTScreenLighting](Rasterizer/RTScreenLighting.cpp) runs one paired RELAX pass at the larger active grid size. Native direct publishes filtered direct radiance before resolving hits and filters indirect light on the GI grid.
 - [Forward shading](Shaders/ETransparency.slang) runs **after** that filter. It evaluates directionals and up to two local lights individually, otherwise samples one local light via the BVH. Each layer can issue shadow queries. Neither Forward nor AVBOIT reconstructs that noise before blending.
 
 ## GPU render queues and PSO buckets
@@ -197,7 +197,11 @@ Keep emission, APV, lightmaps, environment reflections, SSR, SSGI and transmitte
 
 [BuildRasterRenderGraph](Rasterizer.cpp) selects raw, combined RELAX or native reconstruction explicitly. Native direct works with NRD disabled. When NRD is present, the native path runs RELAX only for active screen-space GI signals. Without inline RT or with RT direct disabled, keep the existing base and forward lighting paths. A direct-only view must not require SSR/SSGI, and an indirect-only view must not allocate direct history.
 
+With native direct, [screen lighting](Rasterizer/RTScreenLighting.cpp) selects `NRD RELAX [Specular]` for SSR alone, `NRD RELAX [Diffuse]` for SSGI alone and one paired `NRD RELAX` pass when both are active. The single-signal resolve writes only the active lobe. Combined direct and path tracing still filter both lobes.
+
 ### Filter representation
+
+Native direct shares reprojection and neighborhood gathers across its two lobes, but retains separate radiance, moments and weights. SSGI reads only diffuse at the hit, while SSR also needs specular.
 
 Filter in demodulated space, restore the material **once**, at the destination receiver after edge-aware upsampling. For opaque receivers use `D = rawDiffuse.rgb` and `S = rawSpecular.rgb / Fs`, then publish `Ld = D_filtered * diffuseAlbedo` and `Ls = S_filtered * Fs`. Reuse the bounded [specular factor](Shaders/IRasterScreenLighting.slang) and [diffuse convention](Shaders/IRasterScreenIndirect.slang). Preserve [baked diffuse ownership](Shaders/IRasterLights.slang); participating lights still supply live specular.
 

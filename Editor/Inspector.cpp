@@ -1114,7 +1114,7 @@ namespace Editor
                     }
                     if (preview) ImGui::TextDisabled("Preview always uses native direct.");
                     if (mode == 2 && FOUNDATION_WITH_NRD)
-                        ImGui::TextDisabled("SSR and SSGI use RELAX separately.");
+                        ImGui::TextDisabled("RELAX filters only active SSR and SSGI signals.");
                     ImGui::BeginDisabled(!preview && !mode);
                     v.rebuild |= ImGui::Checkbox("Temporal accumulation", &cfg.rasterDenoiseTemporal);
                     if (preview || mode == 2)
