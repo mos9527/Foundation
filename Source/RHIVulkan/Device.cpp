@@ -1045,7 +1045,7 @@ VulkanDeviceQueryPool::VulkanDeviceQueryPool(const VulkanDevice& device, QueryPo
         createInfo.queryType = vk::QueryType::eAccelerationStructureCompactedSizeKHR;
         break;
     }
-    mResults.resize(desc.count);
+    mResults.resize(desc.type == QueryPoolDesc::Timestamp ? 2 * size_t(desc.count) : desc.count);
     mQueryPool = VkExpect(mDevice.GetVkDevice().createQueryPool(createInfo, mDevice.GetVkAllocationCallbacks()));
     CHECK_MSG(*mQueryPool, "failed to create Vulkan query pool");
 }
@@ -1056,28 +1056,18 @@ Span<const uint64_t> VulkanDeviceQueryPool::GetResults(bool wait)
 {
     std::fill(mResults.begin(), mResults.end(), 0ull);
 
-    // VK_QUERY_RESULT_PARTIAL_BIT is illegal for VK_QUERY_TYPE_TIMESTAMP pools
-    // (VUID-vkGetQueryPoolResults-queryType-09439). For timestamps of culled passes the
-    // query is never written, so we also cannot use VK_QUERY_RESULT_WAIT_BIT (the GPU would
-    // hang forever waiting for a query that never completes). To safely read available
-    // timestamps while leaving culled (unavailable) slots as 0, query each slot individually:
-    // available slots return their value, unavailable slots report VK_NOT_READY and are left 0.
     if (mDesc.type == QueryPoolDesc::Timestamp)
     {
-        for (uint32_t i = 0; i < mDesc.count; ++i)
-        {
-            const VkResult res = vkGetQueryPoolResults(
-                *mDevice.GetVkDevice(), *mQueryPool, i, 1, sizeof(uint64_t), &mResults[i], sizeof(uint64_t),
-                (wait ? VK_QUERY_RESULT_WAIT_BIT : 0u) | VK_QUERY_RESULT_64_BIT);
-            if (res == VK_NOT_READY)
-            {
-                if (wait)
-                    CHECK_MSG(false, "Timestamp query {} not ready after wait", i);
-                continue; // Culled pass: leave as 0
-            }
-            CHECK(res == VK_SUCCESS);
-        }
-        return mResults;
+        // Culled passes leave holes. Read (tick, availability) in one call and compact in place.
+        // Timestamp queries do not support PARTIAL_BIT. The graph never waits on unissued queries.
+        constexpr auto flags = VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT;
+        const VkResult res = vkGetQueryPoolResults(
+            *mDevice.GetVkDevice(), *mQueryPool, 0, mDesc.count, mResults.size() * sizeof(uint64_t), mResults.data(),
+            2 * sizeof(uint64_t), flags | (wait ? VK_QUERY_RESULT_WAIT_BIT : 0u));
+        CHECK(res == VK_SUCCESS || (!wait && res == VK_NOT_READY));
+        for (size_t i = 0; i < mDesc.count; ++i)
+            mResults[i] = mResults[2 * i + 1] ? mResults[2 * i] : 0;
+        return {mResults.data(), mDesc.count};
     }
 
     // Non-timestamp pools may use PARTIAL_BIT so unwritten queries simply return 0 or remain

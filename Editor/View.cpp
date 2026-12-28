@@ -79,7 +79,6 @@ namespace Editor
         passes.clear();
         edges.clear();
         memory.clear();
-        times.clear();
     }
     bool CameraView::UsesFSR(Scene const& scene) const
     {
@@ -123,7 +122,8 @@ namespace Editor
         extent = size;
         reset = true;
         rebuild = false;
-        RendererDesc desc{.asyncCompute = true, .threadCount = 0, .sharedPipelineCache = &cache};
+        RendererDesc desc{.asyncCompute = !profileSingleQueue, .threadCount = 0,
+                          .profilePassSetup = !stillImage, .sharedPipelineCache = &cache};
         graph = ConstructUnique<Renderer>(GLOBAL_ALLOC, desc, device, RHIDeviceHandle<RHISwapchain>{}, jobs,
                                           GLOBAL_ALLOC);
         auto* r = graph.get();
@@ -805,36 +805,8 @@ namespace Editor
                     assetDrop->slot = assetDrop->slots[id];
             }
         }
-        float ns = 0;
-        auto stamps = graph->DbgProfilePassTiming(graph->GetSync(), ns);
-        times.resize(stamps.size() / 2);
-        for (size_t i = 0; i < times.size(); i++)
-            times[i] = stamps[2 * i + 1] >= stamps[2 * i] ? double(stamps[2 * i + 1] - stamps[2 * i]) * ns * 1e-6 : 0;
-        if (!profilePaused && !stillImage && !stamps.empty())
-        {
-            uint64_t first = UINT64_MAX, last = 0;
-            for (auto const& p : passes)
-                if (p.used && p.handle < times.size() && stamps[p.handle * 2 + 1] > stamps[p.handle * 2])
-                {
-                    first = std::min(first, stamps[p.handle * 2]);
-                    last = std::max(last, stamps[p.handle * 2 + 1]);
-                }
-            if (last > first)
-            {
-                profile.resize(times.size());
-                frameGPU = float(double(last - first) * ns * 1e-6);
-                frameCPU = ImGui::GetIO().DeltaTime * 1000.f;
-                for (size_t i = 0; i < profile.size(); ++i)
-                {
-                    auto& p = profile[i];
-                    p.start = times[i] > 0 ? float(double(stamps[2 * i] - first) * ns * 1e-6) : 0;
-                    p.end = p.start + float(times[i]);
-                    p.history[historyIndex] = float(times[i]);
-                }
-                historyIndex = (historyIndex + 1) % int(profile.front().history.size());
-                historyCount = std::min(historyCount + 1, int(profile.front().history.size()));
-            }
-        }
+        if (!profilePaused && !stillImage)
+            UpdateProfile();
         if (pickX >= 0)
         {
             pickNodes = scene.instanceNodes;

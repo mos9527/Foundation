@@ -2004,7 +2004,7 @@ void Renderer::BeginExecute(uint32_t swapImageIndex, RHIDeviceSemaphore* imageAc
         for (auto& cmds : mExecutePerSwapCmds[mCurrentSync])
             cmds->Reset();
     }
-    if (mDesc.profilePasses)
+    if (mDesc.profilePasses && !mSetup->trackedPasses.empty())
     {
         ZoneScopedN("Reset Query Pools");
         // Query pool. Lazily initialized here
@@ -2013,7 +2013,7 @@ void Renderer::BeginExecute(uint32_t swapImageIndex, RHIDeviceSemaphore* imageAc
         {
             queryPool = mDevice->CreateQueryPool({
                 .type = RHIDeviceQueryPool::QueryPoolDesc::Timestamp,
-                .count = static_cast<uint32_t>(mSetup->trackedPasses.size()) * 2 // Top, Bottom per pass
+                .count = uint32_t(mSetup->trackedPasses.size()) * (mDesc.profilePassSetup ? 3u : 2u)
             });
             queryPool->Reset();
         }
@@ -2157,6 +2157,11 @@ void Renderer::ExecuteFrame()
                     if (dependency.dst)
                         (*cmd)->AliasMemory(dependency.crossQueue ? RHIPipelineStage{} : dependency.src, dependency.dst);
                     r->RecordTransitions(*cmd, group.QueueIndex(), r->mSetup->passTransitions[pass->handle]);
+                    // Keep the original entry/exit pairs contiguous. A second top-of-pipe timestamp
+                    // could run ahead of the transitions. Sample both command boundaries at the same stage.
+                    if (queryPool && r->mDesc.profilePassSetup)
+                        (*cmd)->WriteTimestamp(queryPool, RHIPipelineStageBits::BottomOfPipe,
+                                               uint32_t(r->mSetup->trackedPasses.size()) * 2 + pass->handle);
                     (*cmd)->DebugBegin(pass->name.c_str());
                     pass->pass->Record(pass->handle, r, *cmd);
                     (*cmd)->DebugEnd();
@@ -2476,12 +2481,21 @@ String Renderer::DbgDumpExecutionGroups() const
     return out;
 }
 
-Span<const uint64_t> Renderer::DbgProfilePassTiming(uint64_t sync, float& resolutionNS) const
+Span<const uint64_t> Renderer::DbgProfilePassTiming(uint64_t sync, float& resolutionNS,
+                                                    Span<const uint64_t>* commandStarts) const
 {
-    if (mDesc.profilePasses)
-    {
-        resolutionNS = mSwaps[sync].dbgQueryPool->GetTimestampResolution();
-        return mSwaps[sync].dbgQueryPassTimestampsResults;
-    }
-    return {};
+    resolutionNS = 0;
+    if (commandStarts)
+        *commandStarts = {};
+    if (!mDesc.profilePasses || sync >= mSwaps.size() || !mSwaps[sync].dbgQueryPool)
+        return {};
+    auto const& slot = mSwaps[sync];
+    resolutionNS = slot.dbgQueryPool->GetTimestampResolution();
+    Span<const uint64_t> ticks = slot.dbgQueryPassTimestampsResults;
+    if (!mDesc.profilePassSetup || ticks.empty())
+        return ticks;
+    const size_t pairs = mSetup->trackedPasses.size() * 2;
+    if (commandStarts)
+        *commandStarts = ticks.subspan(pairs);
+    return ticks.first(pairs);
 }

@@ -98,12 +98,14 @@ namespace Foundation::RenderCore
          * @brief Enable or disable GPU profiling for the frame graph execution.
          *
          * @note When enabled, each pass will be wrapped in GPU timestamp queries,
-         *       and the results can be retrieved via @ref DbgGetPassProfiles().
+         *       and the results can be retrieved via @ref DbgProfilePassTiming().
          *
          * @note This may introduce some overhead, especially with a large number of passes.
          *       And may not be supported by all platforms.
          */
         bool profilePasses{true};
+        /// Add a timestamp after graph transitions when profiling. No extra ordering barriers are inserted.
+        bool profilePassSetup{false};
         /// Share live PSOs across renderers on the same device. The cache must outlive the renderer.
         /// When omitted, the renderer owns a local cache and can use pipelineCache as its driver backing.
         PipelineCache* sharedPipelineCache{nullptr};
@@ -1525,9 +1527,13 @@ namespace Foundation::RenderCore
          *        The values are refreshed upon @ref BeginExecute() call.
          * @note  The values are laid out as follows:
          *        [pass 0 start tick] [pass 0 end tick] [pass 1 start tick] [pass 1 end tick] ...
-         * @note  A span of size 0 is ALWAYS returned if no timing information is available.
+         *        Starts include graph barriers. With profilePassSetup, commandStarts receives one tick per
+         *        pass handle after graph transitions, before Record(). This is a pipeline marker, not a
+         *        measurement of isolated shader time. Queue stalls and concurrent work can affect either interval.
+         * @note  Empty spans indicate unavailable timing data. Unwritten query slots are zero.
          */
-        Span<const uint64_t> DbgProfilePassTiming(uint64_t sync, float& resolutionNS) const;
+        Span<const uint64_t> DbgProfilePassTiming(uint64_t sync, float& resolutionNS,
+                                                  Span<const uint64_t>* commandStarts = nullptr) const;
 
 #pragma endregion
     };

@@ -107,12 +107,18 @@ namespace Editor
         float profileZoom{1};
         struct PassTiming
         {
-            float start{}, end{};
+            float start{}, commandStart{-1}, end{}, queueGap{-1};
             Array<float, 256> history{};
+            bool Timed() const { return end > start; }
+            bool Split() const { return Timed() && commandStart >= start && commandStart <= end; }
+            float SetupMS() const { return commandStart - start; }
+            float CommandsMS() const { return end - commandStart; }
+            float TotalMS() const { return end - start; }
         };
         Vector<PassTiming> profile{GLOBAL_ALLOC};
         int historyCount{}, historyIndex{};
-        bool profilePaused{}, drawLightBVH{};
+        bool profilePaused{}, profileSingleQueue{}, drawLightBVH{};
+        void UpdateProfile();
         float frameGPU{}, frameCPU{};
         struct StillImage
         {
@@ -242,7 +248,6 @@ namespace Editor
                                             PhysicalLens const* editing = nullptr) const;
         void UpdateFocusGuide(SceneData const& scene, PhysicalLens const* editing);
         Vector<Renderer::MemoryStat> memory{GLOBAL_ALLOC};
-        Vector<double> times{GLOBAL_ALLOC};
         RHIExtent2D displayExtent{};
         uint32_t builtRasterQueues{};
         bool builtRasterAdditive{};

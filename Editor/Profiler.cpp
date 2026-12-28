@@ -96,11 +96,90 @@ namespace Editor
         Ranges::sort(unshared, bySize);
     }
 
+    void CameraView::UpdateProfile()
+    {
+        float ns{};
+        Span<const uint64_t> starts;
+        const auto ticks = graph->DbgProfilePassTiming(graph->GetSync(), ns, &starts);
+        if (ticks.empty())
+            return;
+
+        // Keep the camera and timeline anchored to the original outer timestamps.
+        uint64_t first = UINT64_MAX, last = 0;
+        for (auto h : profileLayout.order)
+        {
+            const uint64_t a = ticks[2 * h], b = ticks[2 * h + 1];
+            if (a && b > a)
+            {
+                first = std::min(first, a);
+                last = std::max(last, b);
+            }
+        }
+        if (last <= first)
+            return;
+
+        auto ms = [&](uint64_t tick) { return float(double(tick - first) * ns * 1e-6); };
+        frameGPU = ms(last);
+        frameCPU = ImGui::GetIO().DeltaTime * 1000.f;
+        profile.resize(passes.size());
+        float queueEnd[2]{-1, -1};
+        for (auto h : profileLayout.order)
+        {
+            auto& p = profile[h];
+            const uint64_t a = ticks[2 * h], b = ticks[2 * h + 1];
+            p.start = p.end = 0;
+            p.commandStart = p.queueGap = -1;
+            if (a && b > a)
+            {
+                p.start = ms(a);
+                p.end = ms(b);
+                // Semaphore waits can also delay the entry marker. Keep this gap outside the pass.
+                auto& tail = queueEnd[passes[h].queue == RHIDeviceQueueType::Compute];
+                if (tail >= 0)
+                    p.queueGap = std::max(0.f, p.start - tail);
+                tail = std::max(tail, p.end);
+                if (h < starts.size() && a <= starts[h] && starts[h] <= b)
+                    p.commandStart = ms(starts[h]);
+            }
+            // A missing marker is not a zero-cost sample.
+            p.history[historyIndex] = p.Split() ? p.CommandsMS() : -1;
+        }
+        const int capacity = int(profile.front().history.size());
+        historyIndex = (historyIndex + 1) % capacity;
+        historyCount = std::min(historyCount + 1, capacity);
+    }
+
     namespace
     {
         ImU32 QueueColor(RHIDeviceQueueType queue)
         {
             return queue == RHIDeviceQueueType::Graphics ? IM_COL32(141, 88, 43, 255) : IM_COL32(39, 111, 113, 255);
+        }
+
+        constexpr ImU32 setupColor = IM_COL32(83, 91, 106, 255);
+
+        // Report one observed overlap, never sum intervals or subtract them from the pass.
+        struct Overlap
+        {
+            PassHandle other{kInvalidHandle};
+            float ms{};
+        };
+
+        Overlap LargestOverlap(CameraView const& view, PassHandle h)
+        {
+            Overlap result;
+            auto const& p = view.profile[h];
+            if (view.profileLayout.hasCompute && p.Split())
+                for (auto k : view.profileLayout.order)
+                {
+                    auto const& other = view.profile[k];
+                    if (view.passes[k].queue == view.passes[h].queue || !other.Split())
+                        continue;
+                    float duration = std::min(p.end, other.end) - std::max(p.commandStart, other.commandStart);
+                    if (duration > result.ms)
+                        result = {k, duration};
+                }
+            return result;
         }
 
         void PassTooltip(CameraView const& view, PassHandle h)
@@ -112,19 +191,34 @@ namespace Editor
             ImGui::TextDisabled("%s   /   Group %d   /   Signal %llu", graphics ? "Graphics" : "Async compute",
                                 node.groupIndex, node.signalOrdinal);
             if (node.waitOrdinal)
-                ImGui::TextDisabled("Waits for %s signal %llu", graphics ? "compute" : "graphics", node.waitOrdinal);
-            if (h >= view.profile.size() || view.profile[h].end <= view.profile[h].start)
+                ImGui::TextDisabled("Group waits for %s signal %llu", graphics ? "compute" : "graphics", node.waitOrdinal);
+            if (h >= view.profile.size() || !view.profile[h].Timed())
             {
                 ImGui::TextDisabled("No GPU timestamp");
                 ImGui::EndTooltip();
                 return;
             }
             auto const& p = view.profile[h];
-            ImGui::Text("%.3f ms    (%.3f - %.3f ms)", p.end - p.start, p.start, p.end);
-            if (const int historyCount = view.historyCount)
+            if (p.queueGap >= 0)
+                ImGui::TextDisabled("Gap since previous pass on this queue   %.3f ms", p.queueGap);
+            ImGui::Text("Total   %.3f ms    (%.3f - %.3f ms)", p.TotalMS(), p.start, p.end);
+            if (!p.Split())
             {
-                auto hist = p.history;
-                std::sort(hist.begin(), hist.begin() + historyCount);
+                ImGui::TextDisabled("No post-transition timestamp");
+                ImGui::EndTooltip();
+                return;
+            }
+            ImGui::Text("Setup   %.3f ms    Commands   %.3f ms", p.SetupMS(), p.CommandsMS());
+            if (auto overlap = LargestOverlap(view, h); overlap.other != kInvalidHandle)
+            {
+                auto const& other = view.passes[overlap.other];
+                ImGui::Text("Largest overlap   %.3f ms with #%zu %s", overlap.ms, other.ord, other.name.data());
+            }
+            auto hist = p.history;
+            const auto end = std::remove(hist.begin(), hist.begin() + view.historyCount, -1.f);
+            if (const int historyCount = int(end - hist.begin()))
+            {
+                std::sort(hist.begin(), end);
                 float mean = 0, variance = 0;
                 constexpr int binCount = 64;
                 Array<float, binCount> bins{};
@@ -137,8 +231,9 @@ namespace Editor
                 }
                 for (int i = 0; i < historyCount; ++i)
                     variance += (hist[i] - mean) * (hist[i] - mean) / historyCount;
-                ImGui::Text("%d frames    mean %.3f    median %.3f    SD %.3f ms", historyCount, mean,
-                            hist[historyCount / 2], std::sqrt(variance));
+                const float median = .5f * (hist[(historyCount - 1) / 2] + hist[historyCount / 2]);
+                ImGui::Text("Commands   %d frames    mean %.3f    median %.3f    SD %.3f ms",
+                            historyCount, mean, median, std::sqrt(variance));
                 ImGui::PlotHistogram("##distribution", bins.data(), int(bins.size()), 0, nullptr, 0, FLT_MAX,
                                      {UI::Pixels(260), UI::Pixels(68)});
                 ImGui::Text("%.3f - %.3f ms", lo, hi);
@@ -150,18 +245,20 @@ namespace Editor
         {
             return view.profileLayout.order |
                 std::views::filter([&view](PassHandle h)
-                                   { return h < view.profile.size() && view.profile[h].end > view.profile[h].start; });
+                                   { return h < view.profile.size() && view.profile[h].Timed(); });
         }
 
         String TimingCSV(CameraView const& view)
         {
             String csv = "Order,Pass,GPU time (ms),Frame share (%),Queue,Start (ms),End (ms),"
-                         "CPU frame (ms),Camera GPU (ms)\r\n";
+                         "CPU frame (ms),Camera GPU (ms),Setup (ms),Command start (ms),Commands (ms),"
+                         "Largest overlap (ms),Overlapping order,Group,Signal,Group wait signal,Queue gap (ms),"
+                         "Commands / frame (%)\r\n";
             for (auto h : TimedPasses(view))
             {
                 auto const& pass = view.passes[h];
                 auto const& p = view.profile[h];
-                const float duration = p.end - p.start;
+                const float duration = p.TotalMS();
                 const char* queue = pass.queue == RHIDeviceQueueType::Graphics ? "Graphics" : "Async compute";
                 fmt::format_to(std::back_inserter(csv), "{},\"", pass.ord);
                 for (char c : pass.name)
@@ -170,8 +267,27 @@ namespace Editor
                         csv += '"';
                     csv += c;
                 }
-                fmt::format_to(std::back_inserter(csv), "\",{:.6f},{:.4f},{},{:.6f},{:.6f},{:.6f},{:.6f}\r\n", duration,
+                // The original columns continue to describe the full interval.
+                fmt::format_to(std::back_inserter(csv), "\",{:.6f},{:.4f},{},{:.6f},{:.6f},{:.6f},{:.6f},", duration,
                                duration / view.frameGPU * 100, queue, p.start, p.end, view.frameCPU, view.frameGPU);
+                if (p.Split())
+                {
+                    const auto overlap = LargestOverlap(view, h);
+                    fmt::format_to(std::back_inserter(csv), "{:.6f},{:.6f},{:.6f},{:.6f},", p.SetupMS(),
+                                   p.commandStart, p.CommandsMS(), overlap.ms);
+                    if (overlap.other != kInvalidHandle)
+                        fmt::format_to(std::back_inserter(csv), "{}", view.passes[overlap.other].ord);
+                }
+                else
+                    csv += ",,,,";
+                fmt::format_to(std::back_inserter(csv), ",{},{},{},", pass.groupIndex, pass.signalOrdinal,
+                               pass.waitOrdinal);
+                if (p.queueGap >= 0)
+                    fmt::format_to(std::back_inserter(csv), "{:.6f}", p.queueGap);
+                csv += ',';
+                if (p.Split())
+                    fmt::format_to(std::back_inserter(csv), "{:.4f}", p.CommandsMS() / view.frameGPU * 100);
+                csv += "\r\n";
             }
             return csv;
         }
@@ -189,7 +305,28 @@ namespace Editor
             float width = std::max(1.f, ImGui::GetContentRegionAvail().x), row = ImGui::GetFrameHeight();
             ImGui::TextDisabled("0 ms");
             ImGui::SameLine();
-            bool expanded = ImGui::TreeNodeEx("Overlap lanes", ImGuiTreeNodeFlags_NoTreePushOnOpen);
+            bool expanded = ImGui::TreeNodeEx("Queue lanes", ImGuiTreeNodeFlags_NoTreePushOnOpen |
+                                                               ImGuiTreeNodeFlags_DefaultOpen);
+            auto legend = [](ImU32 color, const char* label, const char* tip)
+            {
+                ImGui::SameLine();
+                auto pos = ImGui::GetCursorScreenPos();
+                const float side = UI::Pixels(9);
+                pos.y += (ImGui::GetTextLineHeight() - side) * .5f;
+                ImGui::GetWindowDrawList()->AddRectFilled(pos, {pos.x + side, pos.y + side}, color);
+                ImGui::Dummy({side, side});
+                ImGui::SameLine(0, UI::Pixels(4));
+                ImGui::TextDisabled("%s", label);
+                ImGui::SetItemTooltip("%s", tip);
+            };
+            if (width > UI::Pixels(420))
+            {
+                legend(setupColor, "Setup",
+                       "Entry to the post-transition marker. Can include barriers, waits and earlier work.");
+                legend(QueueColor(RHIDeviceQueueType::Graphics), "Graphics", "Graphics queue commands");
+                if (view.profileLayout.hasCompute)
+                    legend(QueueColor(RHIDeviceQueueType::Compute), "Compute", "Async compute queue commands");
+            }
             ImGui::SameLine();
             auto endLabel = Format("{:.2f} ms", frameGPU);
             ImGui::SetCursorPosX(
@@ -199,25 +336,26 @@ namespace Editor
 
             auto origin = ImGui::GetCursorScreenPos();
             auto* draw = ImGui::GetWindowDrawList();
-            Vector<float> laneEnd(GLOBAL_ALLOC);
-            laneEnd.push_back(0.f);
+            const bool twoQueues = expanded && view.profileLayout.hasCompute;
+            float laneEnd[2]{};
             PassHandle hoveredPass = kInvalidHandle;
             for (PassHandle h : ordered)
             {
                 auto const& p = profile[h];
-                size_t lane = 0;
-                while (expanded && lane < laneEnd.size() && laneEnd[lane] > p.start)
-                    ++lane;
-                if (lane == laneEnd.size())
-                    laneEnd.push_back(0.f);
-                // In the single-row overview, draw only the part of the pass still uncovered.
+                const int lane = twoQueues && passes[h].queue == RHIDeviceQueueType::Compute;
+                // A subsequent pass can enter the pipeline before its predecessor finishes.
                 float start = std::max(p.start, laneEnd[lane]);
                 if (start >= p.end)
                     continue;
                 laneEnd[lane] = p.end;
                 ImVec2 a{origin.x + width * start / frameGPU, origin.y + lane * row};
                 ImVec2 b{std::max(a.x + 1, origin.x + width * p.end / frameGPU), a.y + row - 1};
-                draw->AddRectFilled(a, b, QueueColor(passes[h].queue));
+                const float boundary = p.Split() ? origin.x + width * p.commandStart / frameGPU : b.x;
+                const float split = std::clamp(boundary, a.x, b.x);
+                if (split > a.x)
+                    draw->AddRectFilled(a, {split, b.y}, setupColor);
+                if (split < b.x)
+                    draw->AddRectFilled({split, a.y}, b, QueueColor(passes[h].queue));
                 if (b.x - a.x >= UI::Pixels(18))
                 {
                     draw->PushClipRect(a, b, true);
@@ -227,15 +365,34 @@ namespace Editor
                 if (ImGui::IsMouseHoveringRect(a, b))
                     hoveredPass = h;
             }
-            ImGui::Dummy({width, laneEnd.size() * row});
+            ImGui::Dummy({width, twoQueues ? row * 2 : row});
             if (hoveredPass != kInvalidHandle && ImGui::IsItemHovered())
                 PassTooltip(view, hoveredPass);
-            if (ImGui::BeginTable("Pass timings", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable))
+            constexpr auto flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable | ImGuiTableFlags_ScrollY |
+                                   ImGuiTableFlags_ScrollX | ImGuiTableFlags_SizingStretchProp;
+            const float inner = std::max(width - ImGui::GetStyle().ScrollbarSize, UI::Pixels(910));
+            if (ImGui::BeginTable("Pass timings", 6, flags, {0, 0}, inner))
             {
-                ImGui::TableSetupColumn("Pass");
-                ImGui::TableSetupColumn("GPU time");
-                ImGui::TableSetupColumn("Frame share");
-                ImGui::TableHeadersRow();
+                ImGui::TableSetupScrollFreeze(1, 1);
+                ImGui::TableSetupColumn("Pass", ImGuiTableColumnFlags_WidthStretch, 3);
+                ImGui::TableSetupColumn("Commands", ImGuiTableColumnFlags_WidthFixed, UI::Pixels(94));
+                ImGui::TableSetupColumn("Setup", ImGuiTableColumnFlags_WidthFixed, UI::Pixels(80));
+                ImGui::TableSetupColumn("Total", ImGuiTableColumnFlags_WidthFixed, UI::Pixels(80));
+                ImGui::TableSetupColumn("Largest overlap", ImGuiTableColumnFlags_WidthFixed, UI::Pixels(138));
+                ImGui::TableSetupColumn("Commands / frame", ImGuiTableColumnFlags_WidthStretch, 2);
+                ImGui::TableNextRow(ImGuiTableRowFlags_Headers);
+                auto header = [](const char* tip)
+                {
+                    ImGui::TableNextColumn();
+                    ImGui::TableHeader(ImGui::TableGetColumnName());
+                    ImGui::SetItemTooltip("%s", tip);
+                };
+                header("Pass number and name in submission order");
+                header("Post-transition marker to pass end. Includes any remaining stalls and contention.");
+                header("Entry to the post-transition marker. Can include graph barriers, waits and earlier work.");
+                header("Full interval from pass entry to end. Intervals may overlap.");
+                header("Longest overlap with one other-queue command interval. Overlap does not measure wait time.");
+                header("Command duration divided by camera GPU time. Shares may overlap.");
                 for (auto h : TimedPasses(view))
                 {
                     auto const& p = profile[h];
@@ -245,9 +402,32 @@ namespace Editor
                     if (ImGui::IsItemHovered())
                         PassTooltip(view, h);
                     ImGui::TableNextColumn();
-                    ImGui::Text("%.3f ms", p.end - p.start);
+                    if (p.Split())
+                        ImGui::Text("%.3f ms", p.CommandsMS());
+                    else
+                        ImGui::TextDisabled("-");
+                    if (ImGui::IsItemHovered())
+                        PassTooltip(view, h);
                     ImGui::TableNextColumn();
-                    ImGui::ProgressBar((p.end - p.start) / frameGPU, {-1, 0});
+                    if (p.Split())
+                        ImGui::TextDisabled("%.3f ms", p.SetupMS());
+                    else
+                        ImGui::TextDisabled("-");
+                    ImGui::TableNextColumn();
+                    ImGui::Text("%.3f ms", p.TotalMS());
+                    if (ImGui::TableNextColumn())
+                    {
+                        if (auto overlap = LargestOverlap(view, h); overlap.ms >= .0005f)
+                        {
+                            auto const& other = passes[overlap.other];
+                            ImGui::Text("%.3f ms  #%zu", overlap.ms, other.ord);
+                            ImGui::SetItemTooltip("%s", other.name.data());
+                        }
+                        else
+                            ImGui::TextDisabled("-");
+                    }
+                    if (ImGui::TableNextColumn() && p.Split())
+                        ImGui::ProgressBar(p.CommandsMS() / frameGPU, {-1, 0});
                 }
                 ImGui::EndTable();
             }
@@ -653,7 +833,7 @@ namespace Editor
         ImGui::SameLine();
         if (UI::ToolbarTab("GPU time", profileMode == Timing))
             profileMode = Timing;
-        if (width > UI::Pixels(profileMode == Timing ? 700 : 610))
+        if (width > UI::Pixels(profileMode == Timing ? 868 : 610))
             ImGui::SameLine();
         if (ImGui::Button(profilePaused ? "Resume" : "Pause"))
             profilePaused = !profilePaused;
@@ -669,8 +849,18 @@ namespace Editor
                 ImGui::SetClipboardText(TimingCSV(*this).c_str());
             ImGui::SetItemTooltip("Copy the displayed frame's pass timings as CSV");
             ImGui::EndDisabled();
+            if (width > UI::Pixels(425))
+                ImGui::SameLine();
+            ImGui::BeginDisabled(!profileSingleQueue && (!graph || !graph->IsAsyncComputeEnabled()));
+            if (ImGui::Checkbox("Single queue", &profileSingleQueue))
+            {
+                profilePaused = false;
+                rebuild = true;
+            }
+            ImGui::SetItemTooltip("Disable async compute for this view only. Switching rebuilds the graph and resets history.");
+            ImGui::EndDisabled();
         }
-        if (width > UI::Pixels(profileMode == Timing ? 510 : 420))
+        if (width > UI::Pixels(profileMode == Timing ? 645 : 420))
             ImGui::SameLine();
         if (frameGPU > 0)
             ImGui::Text("CPU frame %.2f ms    Camera GPU %.2f ms", frameCPU, frameGPU);

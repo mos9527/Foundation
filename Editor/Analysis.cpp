@@ -220,7 +220,8 @@ namespace Editor
             draw->AddText({p.x + UI::Pixels(10), p.y + UI::Pixels(9)}, ImGui::GetColorU32(ImGuiCol_Text),
                           pass.name.data(), pass.name.data() + pass.name.size());
             const char* queue = pass.queue == RHIDeviceQueueType::Compute ? "Compute" : "Graphics";
-            auto info = handle < v.times.size() ? Format("{}     {:.3f} ms", queue, v.times[handle]) : String(queue);
+            auto info = handle < v.profile.size() && v.profile[handle].Split()
+                ? Format("{}     {:.3f} ms", queue, v.profile[handle].CommandsMS()) : String(queue);
             draw->AddText({p.x + UI::Pixels(10), p.y + UI::Pixels(34)}, ImGui::GetColorU32(ImGuiCol_PlotLines),
                           info.c_str());
             draw->PopClipRect();

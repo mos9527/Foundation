@@ -2798,7 +2798,10 @@ namespace ProbeExample
         for (bool async : {false, true})
             for (uint32_t workers : {0u, 4u})
             {
-                Examples_ResetRenderer(ctx, {.asyncCompute = async, .threadCount = workers});
+                const bool profile = async || workers != 0;
+                const bool split = workers != 0;
+                Examples_ResetRenderer(ctx, {.asyncCompute = async, .threadCount = workers,
+                                             .profilePasses = profile, .profilePassSetup = split});
                 auto* r = ctx.renderer.get();
                 r->BeginSetup();
                 const RHIBufferDesc word{
@@ -2828,6 +2831,8 @@ namespace ProbeExample
                                                     .usage = RHIBufferUsageBits::TransferDestination,
                                                     .size = 16});
                 const auto noop = [](PassHandle, Renderer*, RHICommandList*) {};
+                // Leave a hole in the query pool before the first live timestamps.
+                const auto unused = r->CreatePass("Culled", Graphics, 0, [](PassHandle, Renderer*) {}, noop);
                 const auto first = r->CreatePass(
                     "Delayed producer", Compute, 0,
                     [=](PassHandle p, Renderer* g)
@@ -2946,6 +2951,27 @@ namespace ProbeExample
                     CHECK(r->IsPreviousValid(history) == (frame != 0 && frame != 2));
                     Examples_NewFrame(r);
                     r->WaitForFrame();
+                    float ns{};
+                    Span<const uint64_t> starts;
+                    const auto ticks = r->DbgProfilePassTiming(r->GetSync(), ns, &starts);
+                    if (!profile || !r->GetDevice()->GetCapabilities().timestampQueries || !frame)
+                    {
+                        CHECK(ticks.empty() && starts.empty());
+                    }
+                    else
+                    {
+                        CHECK(ns > 0 && ticks.size() == 2 * nodes.size());
+                        CHECK(starts.size() == (split ? nodes.size() : 0));
+                        CHECK(!nodes[unused].used && !ticks[2 * unused] && !ticks[2 * unused + 1]);
+                        if (split)
+                            CHECK(!starts[unused]);
+                        for (auto h : {first, independent, second, join, overwrite, last})
+                        {
+                            CHECK(ticks[2 * h] && ticks[2 * h] <= ticks[2 * h + 1]);
+                            if (split)
+                                CHECK(ticks[2 * h] <= starts[h] && starts[h] <= ticks[2 * h + 1]);
+                        }
+                    }
                     auto* values = r->DerefResource(output).Get<RHIBuffer*>()->Map<uint32_t>();
                     CHECK(values[0] == 17 && values[1] == 100 + frame && values[3] == 23);
                     auto* rgba = r->DerefResource(pixel).Get<RHIBuffer*>()->Map<uint8_t>();
