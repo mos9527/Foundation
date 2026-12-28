@@ -2,43 +2,13 @@
 #include <Renderer/Postprocess.hpp>
 #include <Renderer/Rasterizer/GTAO.hpp>
 #include <Renderer/Rasterizer/TAA.hpp>
+#include "DisplayOptions.hpp"
 #include "Tables/Matcaps.hpp"
 #include "ViewLUTs.hpp"
 #include "Scene.hpp"
 
 namespace Editor
 {
-    using Pipeline = RendererKind;
-    enum class Display
-    {
-        Rendered,
-        Normals,
-        BaseColor,
-        Position,
-        TextureLOD,
-        Diffuse,
-        Specular,
-        NEEATCoverage,
-        NEEATLight,
-        NEEATShare,
-        Meshlet,
-        Overdraw,
-        LightTiles,
-        Matcap,
-        SHARCGrid,
-        SHARCOccupancy,
-        SHARCRadiance,
-        RTDirect,
-        RTVisibility,
-        MotionVectors,
-        VisibilityBuffer,
-        DirectDenoiser,
-        Count
-    };
-    inline bool IsNEEATDisplay(Display mode)
-    {
-        return mode == Display::NEEATCoverage || mode == Display::NEEATLight || mode == Display::NEEATShare;
-    }
     struct ViewportResolution
     {
         const char* label;

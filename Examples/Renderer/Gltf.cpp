@@ -1,15 +1,18 @@
 // Explore a glTF scene in its rest pose with an orbit camera.
 
-// Usage: ExampleRenderer_Gltf model.glb [--frames=N] [--bake-apv=file.fapv | --load-apv=file.fapv]
+// Usage: ExampleRenderer_Gltf [model.glb] [--frames=N] [--bake-apv=file.fapv | --load-apv=file.fapv]
 #include <Asset/Importer/Curve.hpp>
 #include <Asset/Importer/Gltf.hpp>
 #include <Asset/Importer/Mesh.hpp>
+#include <Bindings/ImGui.hpp>
 #include <argh.h>
-#include "Examples.hpp"
+#include <imgui_impl_sdl3.h>
+#include "GltfViewer.hpp"
 #ifndef __ANDROID__
 #include <Renderer/Rasterizer/ProbeBake.hpp>
 #include <charconv>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include "Lightmap.hpp"
 #endif
@@ -120,6 +123,30 @@ namespace
     }
 #endif
 
+    bool FinishSetup(SDL_Window* window, ExampleVulkanContext& ctx, const char* engine, const String& title)
+    {
+        // A cold path tracing pipeline can take seconds. Pump window messages but defer
+        // swapchain changes until the renderer's compilation jobs have finished.
+        auto setup = ctx.renderer->EndSetup(ctx.jobs->GetWorkerCount() == 0);
+        if (!setup.IsEmpty())
+        {
+            SDL_SetWindowTitle(window, Format("Preparing {} - {}", engine, title).c_str());
+            while (!setup.IsEmpty())
+            {
+                SDL_PumpEvents();
+                if (SDL_HasEvent(SDL_EVENT_QUIT) || SDL_HasEvent(SDL_EVENT_WINDOW_CLOSE_REQUESTED))
+                {
+                    SDL_HideWindow(window);
+                    ctx.jobs->Wait(setup);
+                    return false;
+                }
+                SDL_Delay(1);
+            }
+            SDL_SetWindowTitle(window, title.c_str());
+        }
+        return true;
+    }
+
     bool Show(Asset::FImportedScene& scene, SDL_Window* window, ExampleVulkanContext& ctx, int frames,
               argh::parser const& args, String& error, FProbeVolume const* field = nullptr)
     {
@@ -181,46 +208,54 @@ namespace
             error = "Could not upload the APV.";
             return false;
         }
-        const bool sceneLights = !window || field;
-        auto tables = gpu.BeginScene(uint32_t(scene.instances.size()), uint32_t(scene.materials.size()),
-                                     sceneLights ? uint32_t(scene.lights.size() + 1) : 2, false, 0, field ? 1 : 0);
-        if (field)
-            tables.probeVolumes[0] = probes;
-        for (size_t i = 0; i < scene.materials.size(); ++i)
+        GltfViewer panel;
+        panel.sceneLights = !window || field;
+        panel.sceneLightCount = uint32_t(scene.lights.size());
+        auto publishScene = [&]
         {
-            tables.materials[i] = scene.materials[i];
-            Asset::RemapTextures(tables.materials[i], [&](uint32_t index) { return handles[index].index; });
-        }
-        auto bounds = FSerializedBounds::Empty();
-        for (size_t i = 0; i < scene.instances.size(); ++i)
-        {
-            auto const& instance = scene.instances[i];
-            auto world = scene.nodes[instance.node].world;
-            auto t = Asset::Transform::FromMatrix(world);
-            auto const& mesh = scene.meshes[instance.mesh];
-            tables.instances[i] = {.transform = t.position,
-                                   .rotation = t.rotation,
-                                   .scale = t.scale,
-                                   .materialIndex = uint32_t(instance.material),
-                                   .resourceIndex = geometry[instance.mesh].handle.index,
-                                   .type = mesh.curve ? kGSInstanceTypeCurve : kGSInstanceTypeMesh};
-            auto box = mesh.curve ? mesh.curve->bounds : geometry[instance.mesh].mesh.bounds;
-            for (int mask = 0; mask < 8; ++mask)
-                bounds += float3(world *
-                                 float4(mask & 1 ? box.max.x : box.min.x, mask & 2 ? box.max.y : box.min.y,
-                                        mask & 4 ? box.max.z : box.min.z, 1));
-        }
-        if (sceneLights)
-            SetSceneLights(scene, tables.lights);
-        else
-        {
-            tables.lights[0] = {.flags = kGSLightTypeEnvironment, .color = float3(.5f), .power = 1};
-            tables.lights[1] = {.flags = kGSLightTypeDirectional,
-                                .color = float3(1),
-                                .power = 3,
-                                .direction = normalize(float3(1, -2, -1))};
-        }
-        gpu.EndScene(tables);
+            auto tables = gpu.BeginScene(uint32_t(scene.instances.size()), uint32_t(scene.materials.size()),
+                                         panel.sceneLights ? uint32_t(scene.lights.size() + 1) : 2, false, 0, field ? 1 : 0);
+            if (field)
+                tables.probeVolumes[0] = probes;
+            for (size_t i = 0; i < scene.materials.size(); ++i)
+            {
+                tables.materials[i] = scene.materials[i];
+                Asset::RemapTextures(tables.materials[i], [&](uint32_t index) { return handles[index].index; });
+            }
+            auto bounds = FSerializedBounds::Empty();
+            for (size_t i = 0; i < scene.instances.size(); ++i)
+            {
+                auto const& instance = scene.instances[i];
+                auto world = scene.nodes[instance.node].world;
+                auto t = Asset::Transform::FromMatrix(world);
+                auto const& mesh = scene.meshes[instance.mesh];
+                tables.instances[i] = {.transform = t.position,
+                                       .rotation = t.rotation,
+                                       .scale = t.scale,
+                                       .materialIndex = uint32_t(instance.material),
+                                       .resourceIndex = geometry[instance.mesh].handle.index,
+                                       .type = mesh.curve ? kGSInstanceTypeCurve : kGSInstanceTypeMesh};
+                auto box = mesh.curve ? mesh.curve->bounds : geometry[instance.mesh].mesh.bounds;
+                for (int mask = 0; mask < 8; ++mask)
+                    bounds += float3(world *
+                                     float4(mask & 1 ? box.max.x : box.min.x, mask & 2 ? box.max.y : box.min.y,
+                                            mask & 4 ? box.max.z : box.min.z, 1));
+            }
+            if (panel.sceneLights)
+                SetSceneLights(scene, tables.lights);
+            else
+            {
+                tables.lights[0] = {.flags = kGSLightTypeEnvironment, .color = float3(.5f), .power = panel.skyStrength};
+                const float3 dir = panel.sunDirection;
+                tables.lights[1] = {.flags = kGSLightTypeDirectional,
+                                    .color = float3(1),
+                                    .power = panel.sunStrength,
+                                    .direction = dot(dir, dir) > 1e-8f ? normalize(dir) : float3(0, -1, 0)};
+            }
+            gpu.EndScene(tables, panel.config.ptLightBVHIncludeEmissiveClusters ? to_integer(kDefaultGPUSceneUpdateFlags) : 0u);
+            return bounds;
+        };
+        auto bounds = publishScene();
 #ifndef __ANDROID__
         if (!window)
         {
@@ -229,47 +264,114 @@ namespace
             return BakeGltfLightmap(scene, gpu, ctx, args, error);
         }
 #endif
-        FExampleOrbitCamera camera{.center = (bounds.min + bounds.max) * .5f,
-                                   .radius = std::max(.1f, length(bounds.max - bounds.min) * 1.4f)};
-        RendererUBO ubo{};
-        RendererConfig cfg{};
+        auto const caps = ctx.device->GetCapabilities();
+        if (!caps.meshShaders && !caps.raytracingInline)
+        {
+            error = "The viewer requires mesh shaders or hardware ray queries.";
+            return false;
+        }
+        const FExampleOrbitCamera home{.center = (bounds.min + bounds.max) * .5f,
+                                       .radius = std::max(.1f, length(bounds.max - bounds.min) * 1.4f),
+                                       .rot = quat(0, 0, 0, 1)};
+        auto camera = home;
+        if (!caps.meshShaders)
+            panel.pipeline = RendererKind::Realtime;
+        if (!caps.raytracingInline)
+            panel.config.viewFlags &= ~ViewFlagsBits::EnableRasterRTShadows;
         if (field)
-            cfg.viewFlags &= ~to_integer(ViewFlagsBits::EnableRasterRTScreenIndirect);
+            panel.config.viewFlags &= ~ViewFlagsBits::EnableRasterRTScreenIndirect;
+        panel.ubo.focalDistance = home.radius;
+        const auto title = Format("{} - {}", FOUNDATION_APPLICATION_TITLE("glTF viewer"), scene.name);
+        SDL_SetWindowTitle(window, title.c_str());
+        ImGui_ImplFoundation_SetupContextWithDefaultStyles();
+        auto& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.ConfigDpiScaleFonts = false;
+        auto& style = ImGui::GetStyle();
+        style.FramePadding = {6, 4};
+        style.ItemSpacing = {6, 5};
+        style.Colors[ImGuiCol_TextDisabled] = {.65f, .68f, .72f, 1};
+        auto& colors = style.Colors;
+        colors[ImGuiCol_CheckMark] = colors[ImGuiCol_TabSelectedOverline] = {1, .7f, .38f, 1};
+        colors[ImGuiCol_TabSelected] = colors[ImGuiCol_TabDimmedSelected] = {.40f, .28f, .19f, 1};
+        colors[ImGuiCol_TabHovered] = colors[ImGuiCol_HeaderHovered] = {.50f, .33f, .20f, 1};
+        colors[ImGuiCol_SliderGrab] = {.60f, .40f, .23f, 1};
+        colors[ImGuiCol_SliderGrabActive] = {.80f, .51f, .25f, 1};
+        ImGui_ImplFoundation_Init(ctx.device.Get(), window);
         uint64_t previous = SDL_GetTicksNS();
         while (frames != 0)
         {
             Examples_BeginFrameInput(input);
-            if (Examples_PollEvents(window, ctx, input))
+            if (Examples_PollEvents(window, ctx, input, nullptr, ImGui_ImplFoundation_ProcessEvent))
                 break;
+            ImGui_ImplFoundation_NewFrame();
+            // Limit the panel to about a third of a small high-DPI viewport.
+            style.FontScaleDpi = std::clamp(SDL_GetDisplayContentScale(SDL_GetDisplayForWindow(window)),
+                                            1.f, std::max(1.f, io.DisplaySize.x / 1060.f));
+            ImGui::NewFrame();
+            if (io.WantCaptureMouse)
+            {
+                input.orbitDelta = input.panDelta = {};
+                input.zoomDelta = 0;
+            }
+            if (io.WantCaptureKeyboard)
+                input.move = {};
+            else if (input.KeyPressed(SDLK_H))
+                panel.visible = !panel.visible;
+            bool resetCamera = panel.Draw(camera, caps, gpu);
+            resetCamera |= !io.WantCaptureKeyboard && input.KeyPressed(SDLK_R);
+            ImGui::EndFrame();
+            if (resetCamera)
+                camera = home;
+            const auto extent = Examples_RenderExtent(ctx.renderer->GetSwapchainExtent(), panel.scale * .01f);
+            panel.rebuild |= panel.updateLights || input.wantResizeOrRebuild || panel.config.renderExtent != extent;
+            panel.config.renderExtent = extent;
             uint64_t now = SDL_GetTicksNS();
-            camera.Update(input, float(now - previous) * 1e-9f);
+            camera.aspect = float(extent.x) / extent.y;
+            const bool moved = camera.Update(input, float(now - previous) * 1e-9f);
             previous = now;
-            if (input.wantResizeOrRebuild)
+            panel.reset |= resetCamera || panel.rebuild;
+            if (moved || panel.reset)
+                panel.ubo.accumulatedFrames = 0;
+            if (panel.reset)
+                ++panel.ubo.ptDenoiseHistoryEpoch;
+            panel.reset = false;
+            if (panel.rebuild)
             {
                 Examples_ResetRenderer(ctx);
+                if (panel.updateLights)
+                {
+                    publishScene();
+                    panel.updateLights = false;
+                }
                 auto* r = ctx.renderer.get();
                 r->BeginSetup();
-                cfg.renderExtent = Examples_RenderExtent(r->GetSwapchainExtent());
-                auto resources = CreateGPUSceneRendererResources(r, &gpu);
-                BuildGPUSceneUpdatePass(r, resources);
-                RendererOutputs out;
-                Example_BuildExampleRenderer(ExampleRenderer::Raster, r, &ubo, resources, cfg, out);
-                Examples_BuildTonemappingPass(r, &ubo, out, true);
-                r->EndSetup();
-                input.wantResizeOrRebuild = false;
+                panel.Build(r, gpu);
+                ImGui_ImplFoundation_CreatePass(r, "ImGui", false, FSetupDefault{});
+                if (!FinishSetup(window, ctx, panel.EngineName(), title))
+                    break;
+                previous = SDL_GetTicksNS();
+                input.wantResizeOrRebuild = panel.rebuild = false;
             }
-            gpu.UpdateUBO(ubo);
-            Examples_UpdateCameraUBO(ubo, ctx.renderer.get(), camera, cfg);
+            panel.Update(ctx.renderer.get(), gpu, camera);
+            auto frame = ctx.renderer->GetFrame();
             Examples_NewFrame(window, ctx);
+            if (ctx.renderer->GetFrame() == frame)
+                continue;
+            panel.FrameSubmitted();
             if (frames > 0)
                 --frames;
         }
+        ctx.renderer.reset();
+        ImGui_ImplFoundation_Shutdown();
+        ImGui_ImplSDL3_Shutdown();
+        ImGui::DestroyContext();
         return true;
     }
 
     SDL_Window* OpenViewer()
     {
-        auto* window = SDL_CreateWindow(FOUNDATION_APPLICATION_TITLE("glTF viewer"), 960, 640,
+        auto* window = SDL_CreateWindow(FOUNDATION_APPLICATION_TITLE("glTF viewer"), 1280, 800,
                                         Examples_SDLWindowFlagsVulkan);
         CHECK(window);
         return window;
@@ -278,7 +380,9 @@ namespace
 
 int main(int argc, char** argv)
 {
-    argh::parser args(argc, argv);
+    argh::parser args{"g", "gpu", "frames"};
+    args.parse(argc, argv);
+    String model = args[1];
     int frames = -1;
     args("frames", -1) >> frames;
 #ifndef __ANDROID__
@@ -288,14 +392,16 @@ int main(int argc, char** argv)
     const bool bakeAPV = args.params().contains("bake-apv");
     const bool loadAPV = args.params().contains("load-apv");
     const int commands = bakeLightmap + loadLightmap + bakeAPV + loadAPV;
-    if (argc < 2 || help || commands > 1 ||
+    if (help || commands > 1 || (commands && model.empty()) ||
         (args.params().contains("export") && !(loadLightmap || bakeLightmap)) ||
         args[{"bake-lightmap", "load-lightmap", "bake-apv", "load-apv", "export"}])
     {
         auto* out = help ? stdout : stderr;
         std::fprintf(
             out,
-            "Usage: ExampleRenderer_Gltf model.gltf [--gpu=N] [--frames=N] [one lighting command]\n"
+            "Usage: ExampleRenderer_Gltf [model.gltf|model.glb] [--gpu=N] [--frames=N] [one lighting command]\n"
+            "  Omit the model to open a file picker. Lighting commands require a model path.\n"
+            "  H toggles the renderer panel. R resets the view.\n"
             "  --bake-apv=file.fapv [--spacing=metres] [--levels=0..2] [--budget=N] [--samples=N] [--bounces=N]\n"
             "                       [--no-prt] [--no-surface-cache]\n"
             "  --load-apv=file.fapv  (use --frames=0 to verify without opening the viewer)\n"
@@ -315,7 +421,7 @@ int main(int argc, char** argv)
         namespace fs = std::filesystem;
         auto path = args({"bake-lightmap", "load-lightmap", "bake-apv", "load-apv"}).str();
         std::error_code ec;
-        auto input = fs::u8path(argv[1]);
+        auto input = fs::u8path(model);
         auto field = fs::u8path(path);
         if (path.empty() || fs::equivalent(input, field, ec))
         {
@@ -336,7 +442,7 @@ int main(int argc, char** argv)
         }
         Asset::FImportedScene scene;
         String error;
-        if (!Asset::ImportGltf(argv[1], scene, error) || scene.instances.empty() || scene.environmentMap)
+        if (!Asset::ImportGltf(model.c_str(), scene, error) || scene.instances.empty() || scene.environmentMap)
         {
             std::fprintf(stderr, "Baked lighting needs a triangle scene with a constant sky. %s\n", error.c_str());
             return 1;
@@ -392,20 +498,46 @@ int main(int argc, char** argv)
                          error.empty() ? "Check geometry and GPU uploads." : error.c_str());
         return ok ? 0 : 1;
     }
+    if (model.empty())
+    {
+        if (args[{"l", "list-gpus"}])
+        {
+            Examples_InitVulkan(nullptr, argc, argv);
+            return 0;
+        }
+        if (!SDL_Init(SDL_INIT_VIDEO))
+        {
+            std::fprintf(stderr, "Could not initialize the file picker. %s\n", SDL_GetError());
+            return 1;
+        }
+        std::atexit(SDL_Quit);
+        model = Examples_PromptForFile({"glTF models", "gltf;glb"});
+        if (model.empty())
+            return 0;
+    }
 #endif
     auto* window = OpenViewer();
     auto ctx = Examples_InitVulkan(window, argc, argv);
-    String path = argc > 1 ? String(argv[1]) : ctx.app->ResolveRelativePathBase("Data/Assets/Course.glb");
+#ifdef __ANDROID__
+    if (model.empty())
+        model = ctx.app->ResolveRelativePathBase("Data/Assets/Course.glb");
+#endif
     Asset::FImportedScene scene;
     String error;
-    bool ok = Asset::ImportGltf(path.c_str(), scene, error) && !scene.instances.empty();
+    bool ok = Asset::ImportGltf(model.c_str(), scene, error) && !scene.instances.empty();
     if (ok)
     {
         UpdateWorld(scene);
         ok = Show(scene, window, ctx, frames, args, error);
     }
-    else
-        std::fprintf(stderr, "Could not load geometry from %s. %s\n", path.c_str(), error.c_str());
+    if (!ok)
+    {
+        if (error.empty())
+            error = scene.instances.empty() ? "The scene contains no geometry." : "Could not upload scene data.";
+        std::fprintf(stderr, "Could not display %s. %s\n", model.c_str(), error.c_str());
+        if (args[1].empty())
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Could not open glTF", error.c_str(), window);
+    }
     Examples_DestroyVulkan(window, ctx);
     return ok ? 0 : 1;
 }

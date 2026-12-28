@@ -1,5 +1,6 @@
 #include <Asset/Importer/Texture.hpp>
 #include "View.hpp"
+#include "DisplayPass.hpp"
 #include <RenderUtils/PSFullscreen.hpp>
 #include <Renderer/FSR.hpp>
 #include <Renderer/ProgressivePathtracer.hpp>
@@ -11,37 +12,7 @@ namespace Editor
 
     bool CameraView::Supports(Display mode) const
     {
-        switch (mode)
-        {
-        case Display::Diffuse:
-        case Display::Specular:
-            return pipeline != Pipeline::Raster;
-        case Display::MotionVectors:
-            return pipeline != Pipeline::Progressive;
-        case Display::DirectDenoiser:
-        case Display::RTDirect:
-        case Display::RTVisibility:
-            return pipeline == Pipeline::Raster && (!graph || graph->GetDevice()->GetCapabilities().raytracingInline);
-        case Display::NEEATCoverage:
-        case Display::NEEATLight:
-        case Display::NEEATShare:
-            if (pipeline != Pipeline::Raster) return config.ptNEEAT;
-            return config.rasterNEEAT && config.EffectiveRasterLocalLightPeriod() &&
-                   (config.viewFlags & ViewFlagsBits::EnableRasterRTShadows) &&
-                   (!graph || graph->GetDevice()->GetCapabilities().raytracingInline);
-        case Display::Meshlet:
-        case Display::VisibilityBuffer:
-        case Display::Overdraw:
-        case Display::LightTiles:
-        case Display::Matcap:
-            return pipeline == Pipeline::Raster;
-        case Display::SHARCGrid:
-        case Display::SHARCOccupancy:
-        case Display::SHARCRadiance:
-            return pipeline == Pipeline::Realtime && config.ptSharc;
-        default:
-            return true;
-        }
+        return SupportsDisplay(pipeline, config, mode, !graph || graph->GetDevice()->GetCapabilities().raytracingInline);
     }
     void CameraView::SetPipeline(Pipeline next)
     {
@@ -52,11 +23,6 @@ namespace Editor
         documentPipeline.reset();
         display = Supports(engineOutputs[int(next)]) ? engineOutputs[int(next)] : Display::Rendered;
         rebuild = true;
-    }
-    static bool UsesLighting(Display mode)
-    {
-        return mode == Display::Rendered || mode == Display::Diffuse || mode == Display::Specular ||
-            IsNEEATDisplay(mode);
     }
     void CameraView::SetDisplay(Display next)
     {
@@ -169,29 +135,9 @@ namespace Editor
             cfg.probeDebug = 0;
         cfg.renderExtent = extent;
         cfg.temporalReconstruction = builtFSR;
-        if (pipeline != Pipeline::Raster)
-            cfg.viewFlags = 0u;
+        ConfigureDisplay(cfg, ubo, pipeline, display, directChannel, tracePaused);
         const bool lighting = UsesLighting(display);
-        const bool denoiserView = display == Display::DirectDenoiser;
         const bool directView = display == Display::RTDirect || display == Display::RTVisibility;
-        if (!lighting)
-        {
-            // The raw RT outputs should trace the same shadow rays as the rendered view.
-            cfg.viewFlags &= directView || denoiserView ? to_integer(kRasterShadowModifiers) : 0u;
-            cfg.ptDenoise = false;
-            cfg.rasterDenoise = denoiserView;
-            if (denoiserView)
-            {
-                cfg.rasterNativeDirect = true;
-                cfg.rasterDirectDebug = &directChannel;
-            }
-        }
-        cfg.ptRenderPaused = &tracePaused;
-        cfg.viewFlags |= outputs[int(display)].flag;
-        ubo.energyCompensation = cfg.energyCompensation;
-        ubo.dbgMaterialFlags = cfg.materialFlags;
-        ubo.ptPrimaryLightVisibility = cfg.ptPrimaryLightVisibility;
-        ubo.cameraHistoryFrame = UINT32_MAX;
         const bool matcap = display == Display::Matcap;
         uint32_t displayTexture;
         if (matcap)
@@ -217,7 +163,6 @@ namespace Editor
             }
             displayTexture = lut.index;
         }
-        ubo.dbgViewFlags = cfg.viewFlags;
         auto sampler =
             r->CreateSampler({.addressMode = {.u = RHIDeviceSampler::SamplerDesc::AddressMode::ClampToEdge,
                                               .v = RHIDeviceSampler::SamplerDesc::AddressMode::ClampToEdge,
@@ -295,19 +240,10 @@ namespace Editor
             Postprocess::BuildStack(stack, {features, count});
         }
         meterReadback = stack.cameraMeter;
-        const auto sceneColor = stack.color;
-        const auto glow = stack.bloom;
         const bool probeDiagnostic = cfg.probeDebug && out.debugOutput != kInvalidHandle;
         const bool probeLitPreview = pipeline == Pipeline::Raster && display == Display::Rendered && !stillImage &&
                                      !LightmapView() && !cfg.probeDebug && res.probeVolumeBuffer != kInvalidHandle;
-        const uint32_t colorSource = probeDiagnostic ? EDITOR_PROBES : motionView ? EDITOR_MOTION :
-            denoiserView ? (out.directDebug != kInvalidHandle ? EDITOR_DENOISER : EDITOR_NO_TRACE) :
-            directView && out.directDiffuse == kInvalidHandle ? EDITOR_NO_TRACE :
-            directView ? (display == Display::RTDirect ? EDITOR_DIRECT : EDITOR_VISIBILITY) :
-            sceneColor != kInvalidHandle ? 2u :
-            (filtered.diffuse != out.diffuse || filtered.specular != out.specular ? 1u : 0u);
         const auto format = Postprocess::GetPostprocessOutputFormat(hdrOutput);
-        const uint32_t outputPQ = hdrOutput;
         size = displayExtent;
         auto final = r->CreatePersistentResource("Viewport color",
                                        RHITextureDesc{.usage = RHITextureUsageBits::RenderTarget |
@@ -318,93 +254,19 @@ namespace Editor
         auto range = RHITextureSubresourceRange::Create();
         const auto selectionIDs = out.pickInstanceID != kInvalidHandle ? out.pickInstanceID : out.instanceID;
         const auto selectionDepth = out.pickDepth != kInvalidHandle ? out.pickDepth : out.depth;
-        auto* displayPool = matcap ? res.textures2D : res.textures3D;
-        const char* displaySet = matcap ? "matcaps" : "gTextures3D";
-        RenderUtils::createPSFullscreenPassRTV(
-            r, "Viewport display", final, {.format = format, .range = range}, size,
-            [=](PassHandle p, Renderer* g)
+        AddDisplayPass(stack, out, display, lastTraceFrame, sampler, probeDiagnostic,
+            [this, displayTexture, probeLitPreview](uint32_t colorSource, bool hasBloom)
             {
-                const char* shader = matcap ? "Data/Shaders/EditorMatcap.spv" : "Data/Shaders/EditorDisplay.spv";
-                g->BindShader(p, RHIShaderStageBits::Fragment, "fragMain",
-                              g->GetApplication()->ResolveRelativePathBase(shader), AsBytes(AsSpan(outputPQ)));
-                if (matcap)
-                {
-                    g->BindTextureSRV(p, out.normalMetallic, "normalMetallic", RHIPipelineStageBits::FragmentShader,
-                                      {.format = RHIResourceFormat::A2B10G10R10Unorm, .range = range});
-                    g->BindTextureSRV(p, out.baseColorRoughness, "baseColorRoughness", RHIPipelineStageBits::FragmentShader,
-                                      {.format = RHIResourceFormat::R8G8B8A8Unorm, .range = range});
-                }
-                else
-                {
-                    // The display shader can switch views without rebuilding the trace graph.
-                    // Reuse existing storage bindings for the inactive shader branch.
-                    auto grid = out.neeATFeedback;
-                    g->BindBufferStorageRead(p, grid.IsValid() ? grid.Current() : res.instanceBuffer,
-                                             RHIPipelineStageBits::FragmentShader, "neeCurrent");
-                    g->BindBufferStorageRead(p, grid.IsValid() ? grid.Previous() : res.lightBuffer,
-                                             RHIPipelineStageBits::FragmentShader, "neePrevious");
-                    const bool debug = out.debugOutput != kInvalidHandle;
-                    auto bindColor = [&](ResourceHandle handle, const char* name)
-                    {
-                        auto format = debug ? RHIResourceFormat::R8G8B8A8Unorm : out.aovFormat;
-                        if (motionView)
-                        {
-                            format = RHIResourceFormat::R16G16SignedFloat;
-                            handle = out.motionVectors;
-                        }
-                        else if (denoiserView && out.directDebug != kInvalidHandle)
-                        {
-                            format = kRasterSignalFormat;
-                            handle = out.directDebug;
-                        }
-                        else if (directView && out.directDiffuse != kInvalidHandle)
-                        {
-                            format = kRasterSignalFormat;
-                            handle = handle == out.specular ? out.directSpecular : out.directDiffuse;
-                        }
-                        g->BindTextureSRV(p, debug ? out.debugOutput : handle, name, RHIPipelineStageBits::FragmentShader,
-                                          {.format = format, .range = range});
-                    };
-                    bindColor(out.diffuse, "diffuse");
-                    bindColor(out.specular, "specular");
-                    bindColor(sceneColor != kInvalidHandle ? sceneColor : filtered.diffuse, "processedColor");
-                    bindColor(filtered.specular, "processedSpecular");
-                    bindColor(glow != kInvalidHandle ? glow : out.diffuse, "bloom");
-                }
-                g->BindTextureSRV(p, selectionIDs, "ids", RHIPipelineStageBits::FragmentShader,
-                                  {.format = RHIResourceFormat::R32Uint, .range = range});
-                g->BindBufferUniform(p, out.globalUBO, RHIPipelineStageBits::FragmentShader, "globalParams");
-                g->BindTextureSRV(p, out.depth, "depth", RHIPipelineStageBits::FragmentShader,
-                                  {.format = RHIResourceFormat::D32SignedFloat,
-                                   .range = RHITextureSubresourceRange::Create(RHITextureAspectFlagBits::Depth)});
-                g->BindTextureSampler(p, sampler, "displaySampler");
-                g->BindDescriptorSetRead(p, displaySet, displayPool->GetDescriptorSetLayout());
-                g->BindPushConstant(p, RHIShaderStageBits::Fragment, 0, sizeof(DisplayPush));
-            },
-            [this, displayPool, displaySet, displayTexture, colorSource, glow, probeLitPreview,
-             gridSize = out.neeATExtent, hasGrid = out.neeATFeedback.IsValid()]
-            (PassHandle p, Renderer* g, RHICommandList* cmd)
-            {
-                g->CmdBindDescriptorSet(p, cmd, displaySet, displayPool->GetDescriptorSet());
                 DisplayPush pc{outlineColor, gridColor, selectionWordCount, uint32_t(outputs[int(display)].flag),
                                displayTexture, encodeDebugSrgb, bypassPost && colorSource < EDITOR_MOTION ? 0u : colorSource,
-                               !bypassPost && glow != kInvalidHandle ? bloom.intensity : 0.f,
+                               !bypassPost && hasBloom ? bloom.intensity : 0.f,
                                DisplaySettings(), matcapBrightness, 0, selectionAddress};
-                if (IsNEEATDisplay(display))
-                {
-                    pc.colorSource = !hasGrid ? EDITOR_NO_TRACE :
-                        display == Display::NEEATCoverage ? EDITOR_NEE_COVERAGE :
-                        display == Display::NEEATLight ? EDITOR_NEE_LIGHT : EDITOR_NEE_SHARE;
-                    // The history buffers keep rotating while progressive tracing is paused.
-                    pc.diagnostic = uint32_t((g->GetFrame() - lastTraceFrame) & 1u);
-                    pc.neeATExtent = gridSize.x | (gridSize.y << 16);
-                }
                 if (probeLitPreview)
                     pc.settings.Exposure += probeLitEV;
                 if (builtLightmap)
                     pc.settings.Exposure += lightmapEV;
-                g->CmdSetPushConstant(p, cmd, RHIShaderStageBits::Fragment, 0, pc);
-            });
+                return pc;
+            }, hdrOutput, final, size);
         auto publishImage = [&]
         {
             r->EndSetup();
@@ -820,26 +682,8 @@ namespace Editor
             (stillImage || LightmapView() || !config.probeDebug ||
              std::ranges::none_of(scene.probeRegions, [](auto& region) { return bool(region.field); })))
         {
-            auto halton = [](uint32_t n, uint32_t base)
-            {
-                float v = 0, weight = 1;
-                for (; n; n /= base)
-                {
-                    weight /= float(base);
-                    v += float(n % base) * weight;
-                }
-                return v;
-            };
-            uint32_t index = ubo.accumulatedFrames % taa.sampleCount + 1;
-            float2 sampleOffset = (float2(halton(index, 2), halton(index, 3)) - .5f) * taa.jitterSpread;
-            // RELAX accepts samples within half a pixel of the center on each axis.
-            bool screenTrace = (config.viewFlags & ViewFlagsBits::EnableRasterRTScreenReflections) ||
-                               (config.viewFlags & ViewFlagsBits::EnableRasterRTScreenIndirect);
-            bool rtShadows = (config.viewFlags & ViewFlagsBits::EnableRasterRTShadows) && hasTLAS &&
-                             graph->GetDevice()->GetCapabilities().raytracingInline;
-            if (FOUNDATION_WITH_NRD && config.rasterDenoise && (screenTrace || rtShadows))
-                sampleOffset = glm::clamp(sampleOffset, -.5f, .5f);
-            jitter = sampleOffset * 2.f / float2(extent.x, extent.y);
+            jitter = RasterJitter(ubo.accumulatedFrames, extent, taa, config,
+                                  hasTLAS && graph->GetDevice()->GetCapabilities().raytracingInline);
         }
         UpdateRendererCameraUBO(ubo, uint32_t(graph->GetFrame()), viewMatrixRHReverseZ(pos, rot), proj, jitter);
         ubo.camPosition = float4(pos, 0);

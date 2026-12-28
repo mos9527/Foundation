@@ -149,6 +149,14 @@ Use `--apv-samples=N` to override the path count. Raster bakes the static room o
 - **Transparency**. `--transparency=none|forward|avboit|stochastic` selects panes. AVBOIT has a separate grid with `--oit-tile=8 --oit-slices=128`, optional `--fixed` and `--oit-view=0..4` for composite, depth remap, visibility, saturation or weight floor.
 - **Measurements**. `--uniform` places the camera inside a constant-density box outdoors or fills the room with `--scene=cornell`. Use `--density=0` for vacuum or `--density=20` for early termination. The uniform default is 0.05. `--metrics` reads both fields, reports the occupied cells' RGB sum and checks finite values and nonincreasing transmittance. View 12 also counts gather outcomes. `--profile` sums fog pass GPU timestamps after eight warm-up frames. Measure these separately. Use `--width` and `--height` for offscreen dimensions.
 
+## glTF viewer
+
+Run [ExampleRenderer_Gltf](Renderer/Gltf.cpp) without arguments on desktop to choose a `.gltf` or `.glb` file. Cancelling closes the example. Pass a model path to open it directly. Android still opens the bundled Course scene by default.
+
+The **Renderer** panel lets you switch between Rasterizer, Realtime PT and Progressive PT. Rasterization requires mesh shaders. Path tracing and ray-traced shadows require hardware ray queries. Use **Output** to inspect normals, base color or texture LOD. Rasterizer also offers meshlets and overdraw, and the path tracers can isolate diffuse or specular lighting.
+
+Drag to orbit, right-drag to pan, scroll to zoom and use **WASD** to move. Press **R** to reset the camera and **H** to toggle the panel. Progressive PT restarts accumulation when the camera or render settings change.
+
 ## Adaptive probe volumes for glTF
 
 The desktop [glTF viewer](Renderer/Gltf.cpp) can bake a static glTF or GLB without a lightmap UV set. Baking runs without a window and requires Vulkan inline ray tracing. Use rigid triangles, glTF lights, emissive materials and a constant sky. HDR environments, curves and skinned meshes are unsupported.

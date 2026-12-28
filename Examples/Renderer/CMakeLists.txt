@@ -12,12 +12,21 @@ target_link_libraries(Example_Renderer PUBLIC Example_Common Foundation_AssetImp
 target_include_directories(Example_Renderer PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
 add_example(ExampleRenderer_Gltf "Gltf.cpp")
+target_sources(ExampleRenderer_Gltf PRIVATE GltfViewer.cpp GltfPanel.cpp)
+include("${FOUNDATION_ROOT_DIR}/Editor/Display.cmake")
+# The example also builds without the Editor target, including on Android.
+set(viewer_data "${FOUNDATION_ROOT_DIR}/Editor/Data")
+file(GLOB viewer_presets RELATIVE "${viewer_data}" CONFIGURE_DEPENDS
+    "${viewer_data}/Matcaps/*.png" "${viewer_data}/ViewLUTs/view_lut_sdr_*.dds")
+foreach(preset IN LISTS viewer_presets)
+    configure_file("${viewer_data}/${preset}" "${DERIVED_DATA_DIR}/Editor/${preset}" COPYONLY)
+endforeach()
 if(NOT ANDROID)
     target_sources(ExampleRenderer_Gltf PRIVATE Lightmap.cpp LightmapExport.cpp)
     target_link_libraries(ExampleRenderer_Gltf PRIVATE Foundation_LightmapExport)
 endif()
-target_link_libraries(ExampleRenderer_Gltf PRIVATE Example_Renderer)
-add_dependencies(ExampleRenderer_Gltf Foundation_Shaders Shader_PostprocessBasic)
+target_link_libraries(ExampleRenderer_Gltf PRIVATE Example_Renderer ThirdParty_ImGui)
+add_dependencies(ExampleRenderer_Gltf Foundation_Shaders Shader_EditorDisplay Shader_EditorMatcap)
 if(ANDROID)
     configure_file("${FOUNDATION_ROOT_DIR}/Editor/Manual/Examples/Marble/Assets/Course.glb"
                    "${ASSET_BUILD_DIR}/Course.glb" COPYONLY)
