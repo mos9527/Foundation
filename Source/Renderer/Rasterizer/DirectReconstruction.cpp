@@ -134,7 +134,7 @@ RasterDirectRadiance ReconstructRasterDirect(RasterFeatureContext const& ctx, Re
         g->CmdSetPushConstant(p, cmd, kShader, 0, params);
         g->CmdDispatch(p, cmd, {size.x, size.y, 1});
     };
-    r->CreatePass("Publish direct radiance", kQueue, 0,
+    r->CreatePass("Direct Upsample", kQueue, 0,
         [=](PassHandle p, Renderer* g)
         {
             bind(p, g, "Data/Shaders/ECSDirectPublish.spv");
