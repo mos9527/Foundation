@@ -199,6 +199,8 @@ Keep emission, APV, lightmaps, environment reflections, SSR, SSGI and transmitte
 
 With native direct, [screen lighting](Rasterizer/RTScreenLighting.cpp) selects `NRD RELAX [Specular]` for SSR alone, `NRD RELAX [Diffuse]` for SSGI alone and one paired `NRD RELAX` pass when both are active. The single-signal resolve writes only the active lobe. Combined direct and path tracing still filter both lobes.
 
+[GTAO](Rasterizer/GTAO.cpp) filters scalar visibility before lighting. With **Temporal accumulation** enabled, both Native direct and RELAX use [shared geometry reprojection](Shaders/IRasterReprojection.slang) and a separate [half-resolution AO history](Shaders/ECSGTAOTemporal.slang) capped at eight frames. Raw mode and disabling temporal accumulation skip that history. The standalone pass and APV lighting use the same [depth- and normal-aware upsample](Shaders/IGTAOUpsample.slang). AO does not add a radiance channel to either denoiser.
+
 ### Filter representation
 
 Native direct shares reprojection and neighborhood gathers across its two lobes, but retains separate radiance, moments and weights. SSGI reads only diffuse at the hit, while SSR also needs specular.

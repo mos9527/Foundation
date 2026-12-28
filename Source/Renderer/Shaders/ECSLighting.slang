@@ -31,6 +31,23 @@ RWTexture2D<float4> diffuseOutput;
 Texture2D<float> depth;
 #ifdef RASTER_PROBES
 #include "ProbeLighting.h"
+import IGTAOUpsample;
+Texture2D<float> ao;
+
+float ProbeAmbientVisibility(uint2 pixel, uint2 extent, float z, float3 normal)
+{
+    uint aoMode = probeOptions & kProbeAOMask;
+    if (aoMode == kProbeAOFull)
+        return ao[pixel];
+    if (aoMode == kProbeAOHalf)
+    {
+        // Match the R16_UNORM rounding of the standalone upsample.
+        float visibility = UpsampleGTAO(ao, depth, RT1, pixel, extent, z, normal, globalParams.proj);
+        return round(visibility * 65535.0f) / 65535.0f;
+    }
+    return 1;
+}
+
 static const bool kDeferredDirect = (probeOptions & kProbeDeferredDirect) != 0;
 #ifdef RASTER_PROBE_GI
 RWTexture2DArray<uint> probeGI;
@@ -214,7 +231,7 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
         float skyVisibility = 1;
         bool diffuseOnly = (globalParams.dbgMaterialFlags & uint32_t(MaterialFlagsBits.DbgDiffuseOnly)) != 0u;
 #ifdef RASTER_PROBES
-        float aoValue = ProbeAmbientVisibility(tid, uint2(globalParams.fbWidth, globalParams.fbHeight), ndcDepth);
+        float aoValue = ProbeAmbientVisibility(tid, uint2(globalParams.fbWidth, globalParams.fbHeight), ndcDepth, normalWS);
         float4 local = EvaluateProbeSurface(p, normalWS, R, color0, metallic, aoValue, live);
         skyVisibility = 1 + min(local.a, 0);
 #endif

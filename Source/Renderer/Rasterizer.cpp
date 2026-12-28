@@ -545,6 +545,15 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
             if (useGTAO || screenLighting)
                 effectCtx.screenHiZ = BuildScreenHiZ(renderer, {w, h}, Depth, GlobalUBO,
                                                       useScreenIndirect || useScreenReflections, direct.trace);
+            // AO needs the same geometry motion as direct reconstruction and RELAX, before lighting.
+            const bool temporalAO = useGTAO && !disableRT && cfg.rasterDenoise && cfg.rasterDenoiseTemporal &&
+                                    (cfg.rasterNativeDirect || FOUNDATION_WITH_NRD);
+            if (temporalAO)
+            {
+                out.motionVectors = BuildGeometryMotionVectors(renderer, gpu, out);
+                effectCtx.motionVectors = out.motionVectors;
+                effectCtx.previousPoseBuffer = gpu.previousPoseBuffer;
+            }
             BuildRenderFeatures(effectCtx, RasterInjectionPoint::AfterGBuffer, features);
             BuildRenderFeatures(effectCtx, RasterInjectionPoint::BeforeLighting, features);
             bool hasAmbientOcclusion = effectCtx.ambientOcclusion != kInvalidHandle;
@@ -686,7 +695,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                         r->CmdSetPushConstant(self, cmd, RHIShaderStageBits::Compute, 0, field.params.grid);
                     r->CmdDispatch(self, cmd, {w, h, 1});
                 });
-            if (useRelax || nativeDirect)
+            if ((useRelax || nativeDirect) && out.motionVectors == kInvalidHandle)
                 out.motionVectors = BuildGeometryMotionVectors(renderer, gpu, out);
             if (screenLighting)
             {

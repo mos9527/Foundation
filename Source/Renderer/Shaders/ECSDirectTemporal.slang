@@ -1,11 +1,9 @@
 #include "IRasterReconstruction.slang"
-import IGPUMotion;
+#include "IRasterReprojection.slang"
 
 Texture2D<float4> observedDiffuse, observedSpecular;
 Texture2D<float4> prevDiffuse, prevSpecular, prevMoments;
 Texture2DArray<uint> prevSurface;
-Texture2D<float2> motion;
-ByteAddressBuffer instances, previousPoses;
 
 RWTexture2D<float4> nextDiffuse, nextSpecular, nextMoments;
 RWTexture2DArray<uint> nextSurface;
@@ -29,35 +27,13 @@ History Reproject(uint2 pixel, uint id, float3 normal, float roughness, float z,
     History h = {};
     reason = 1; // Reset or disabled.
     if (!settings.history || globalParams.frameNumber == 0) return h;
-    float2 size = RenderSize();
-    float3 world = ReconstructScreenPosition(pixel, z, size, globalParams.inverseViewProj);
-    reason = 2; // New or invalid pose.
-    let pose = GSPreviousInstancePose(previousPoses, globalParams.previousPoses, id);
-    if (pose.state == GSInstanceMotionState.NewInstance) return h;
-    if (pose.state == GSInstanceMotionState.Moving)
-    {
-        let inst = GSLoad<GSInstance>(instances, globalParams.instances.offset + id);
-        if (any(abs(inst.scale) <= 1e-8f)) return h;
-        float3 local = inst.rotation.conjugate().rotate(world - inst.transform) / inst.scale;
-        world = GSTransformPreviousPoint(pose, local);
-    }
-    reason = 3; // Outside the previous view.
-    float4 clip = mul(globalParams.previousViewProj, float4(world, 1));
-    if (clip.w <= 0 || clip.z <= 0 || clip.z > clip.w) return h;
-    // Geometry motion cancels projection jitter. Restore the history grid's exact offset once.
-    float2 jitter = (globalParams.previousRasterJitterNDC - globalParams.rasterJitterNDC) * float2(.5f, -.5f);
-    float2 uv = (pixel + .5f) / size + motion[pixel] + jitter;
-    if (any(uv < 0) || any(uv >= 1) || !all(isfinite(uv))) return h;
-    reason = 2;
-    if (pose.state == GSInstanceMotionState.Untracked &&
-        any(abs(uv - (clip.xy / clip.w * float2(.5f, -.5f) + .5f)) * size > .75f)) return h;
-
-    float2 center = uv * size - .5f;
+    float2 center;
+    float expected;
+    if (!PreviousRasterReceiver(pixel, id, z, center, expected, reason)) return h;
     uint2 lo, hi, p0, p1;
     float2 f;
     RasterFilterFootprint(uint2(max(center, 0)), RenderSize(), GridSize(), lo, hi, p0, p1, f);
     f = saturate((center - float2(p0)) / max(float2(p1 - p0), 1));
-    float expected = clip.z / clip.w;
     reason = 4; // Receiver ID.
     float total = 0;
     [unroll] for (uint i = 0; i < 4; ++i)

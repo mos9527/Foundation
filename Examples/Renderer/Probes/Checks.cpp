@@ -3,6 +3,7 @@
 #include <Math/Quantize.hpp>
 #include <RenderCore/ImmediateContext.hpp>
 #include <Renderer/Rasterizer.hpp>
+#include <Renderer/Rasterizer/GTAO.hpp>
 #include <Renderer/Rasterizer/LightmapBake.hpp>
 #include <Renderer/Rasterizer/ProbeBake.hpp>
 #include <Renderer/Rasterizer/TAA.hpp>
@@ -1352,6 +1353,105 @@ namespace ProbeExample
         gpu.Retire(handle);
     }
 
+    // Two folds in front of a white wall. Constant probe lighting isolates visibility in the diffuse AOV.
+    static void CheckGTAO(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
+    {
+        constexpr uint32_t w = 97, h = 81, pan = 24;
+        FProbeVolume field;
+        field.grid = {{-4, -4, -4}, {4, 4, 4}, {2, 2, 2}};
+        field.probes.resize(8);
+        for (auto& probe : field.probes)
+            probe.rgb[0] = packHalf1x16(1.f);
+        ProbeVolumeHandle handle;
+        CHECK(gpu.Upload(field, handle) == GPUScene::Result::Ready);
+        auto scene = gpu.BeginScene(3, 1, 1, false, 0, 1);
+        scene.instances[0] = {.scale = {6, 5, .1f}, .resourceIndex = box.index};
+        for (int i = 0; i < 2; ++i)
+            scene.instances[1 + i] = {.transform = {i ? .24f : -.24f, 0, .4f},
+                                      .scale = {.4f, 4, .1f}, .resourceIndex = box.index};
+        scene.materials[0] = {.baseColorFactor = float4(1), .metallicFactor = 0, .roughnessFactor = 1};
+        scene.lights[0] = {.flags = kGSLightTypeEnvironment, .power = 0};
+        scene.probeVolumes[0] = handle;
+        gpu.EndScene(scene);
+
+        Array<float, w * h> rawCut{};
+        Array<float, h> revealed{};
+        auto measure = [&](bool denoise, bool temporal, bool fused)
+        {
+            auto* r = ctx.renderer.get();
+            RendererConfig cfg{.viewFlags = {}, .renderExtent = {w, h}};
+            cfg.temporalReconstruction = true; // Read FP16 before TAA.
+            cfg.rasterNativeDirect = fused || !FOUNDATION_WITH_NRD;
+            cfg.rasterDenoise = denoise;
+            cfg.rasterDenoiseTemporal = temporal;
+            GTAOConfig ao{.radiusPixels = 18};
+            RasterFeature features[] = {GTAOFeature(&ao), {.order = 1, .callback = [](RasterFeatureContext& c, void const*)
+            {
+                // Force the standalone path while keeping the exact same probe lighting.
+                c.gtaoUpsample = kInvalidHandle;
+            }}};
+            RendererUBO ubo{};
+            RendererOutputs out;
+            r->BeginSetup();
+            auto resources = CreateGPUSceneRendererResources(r, &gpu);
+            BuildRasterRenderGraph(r, &ubo, resources, cfg, out, {features, fused ? 1u : 2u});
+            CHECK((out.motionVectors != kInvalidHandle) == (denoise && temporal));
+            auto readback = Examples_ReadbackColor(r, out.diffuse, cfg.renderExtent, 8);
+            r->EndSetup();
+            FExampleOrbitCamera camera{.radius = 3, .rot = quat(0, 0, 0, 1)};
+            Array<float, w * h> previous{};
+            double diff = 0, contact = 0;
+            for (uint32_t frame = 0; frame <= pan + 2; ++frame)
+            {
+                // The back wall at x=26 reprojects behind the left fold. Reveal it without a reset.
+                camera.center.x = frame == pan ? .6f : 0.f;
+                if (frame == pan + 1) ++ubo.ptDenoiseHistoryEpoch;
+                if (frame == pan + 2) ao.intensity = 0;
+                gpu.UpdateUBO(ubo);
+                Examples_UpdateCameraUBO(ubo, r, camera, cfg);
+                Examples_NewFrame(r);
+                r->WaitForFrame();
+                auto* p = r->DerefResource(readback).Get<RHIBuffer*>()->Map<uint16_t>();
+                for (uint32_t i = 0; i < w * h; ++i)
+                {
+                    float value = unpackHalf1x16(p[4 * i]);
+                    CHECK(std::isfinite(value));
+                    if (frame >= 8 && frame < pan)
+                    {
+                        diff += (value - previous[i]) * (value - previous[i]);
+                        if (i % w == w / 2) contact += value;
+                    }
+                    if (frame == pan && i % w == 26)
+                    {
+                        if (!denoise) revealed[i / w] = value;
+                        else CHECK(std::abs(value - revealed[i / w]) < .001f);
+                    }
+                    if (frame == pan + 1)
+                    {
+                        if (!denoise) rawCut[i] = value;
+                        else CHECK(std::abs(value - rawCut[i]) < .001f);
+                    }
+                    previous[i] = value;
+                }
+            }
+            double noise = std::sqrt(diff / ((pan - 8) * w * h));
+            contact /= (pan - 8) * h;
+            float clear = previous[(h / 2) * w + w / 2];
+            std::fprintf(stderr, "GTAO denoise %d temporal %d fused %d: frame RMS %.6f, slit %.4f, clear %.4f\n",
+                         denoise, temporal, fused, noise, contact, clear);
+            CHECK(clear > .1f && contact < clear * .95f);
+            Examples_ResetRenderer(ctx);
+            return noise;
+        };
+        double raw = measure(false, true, true);
+        double spatial = measure(true, false, true);
+        double fused = measure(true, true, true);
+        double standalone = measure(true, true, false);
+        CHECK(raw > 0 && std::abs(spatial - raw) < 1e-5);
+        CHECK(fused < .6 * raw && std::abs(fused - standalone) < 1e-5);
+        gpu.Retire(handle);
+    }
+
     static void CheckRasterHardShadows(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
     {
         constexpr Pair<unsigned, bool> modes[] = {{0u, false}, {1u, false}, {1u, true}};
@@ -1886,6 +1986,7 @@ namespace ProbeExample
         GPUScene gpu(ctx.device.Get(), ctx.jobs.get(), GLOBAL_ALLOC, {});
         auto box = Upload(gpu, Examples_MakeBoxMesh(1));
         gpu.Join();
+        CheckGTAO(ctx, gpu, box);
         CheckDirectReconstruction(ctx, gpu, box);
         CheckDirectOcclusion(ctx, gpu, box);
         CheckDirectSampling(ctx, gpu, box);
@@ -3442,6 +3543,7 @@ namespace ProbeExample
         CheckCellVisibility(ctx, gpu, box);
         CheckLocalReflections(ctx, gpu, box);
         CheckProbeLighting(ctx, gpu, box);
+        CheckGTAO(ctx, gpu, box);
         if (ctx.device->GetCapabilities().raytracingInline)
         {
             CheckRasterHardShadows(ctx, gpu, box);

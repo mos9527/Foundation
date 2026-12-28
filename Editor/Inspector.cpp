@@ -984,6 +984,8 @@ namespace Editor
                 if (sections.Show("Ambient occlusion", "GTAO radius intensity bias directions steps", false))
                 {
                     v.rebuild |= ImGui::Checkbox("Enable GTAO", &v.enableGTAO);
+                    ImGui::SetItemTooltip("For steadier ambient occlusion, enable Temporal accumulation under Denoising "
+                                          "with RELAX or Native direct.");
                     ImGui::BeginDisabled(!v.enableGTAO);
                     v.reset |= FloatProperty("Radius (pixels)", v.gtao.radiusPixels, 4, 96);
                     v.reset |= FloatProperty("Radius (world)", v.gtao.radiusWorld, .1f, 8);
@@ -1117,6 +1119,7 @@ namespace Editor
                         ImGui::TextDisabled("RELAX filters only active SSR and SSGI signals.");
                     ImGui::BeginDisabled(!preview && !mode);
                     v.rebuild |= ImGui::Checkbox("Temporal accumulation", &cfg.rasterDenoiseTemporal);
+                    ImGui::SetItemTooltip("Accumulate lighting over time. Also stabilizes GTAO before lighting when enabled.");
                     if (preview || mode == 2)
                     {
                         v.rebuild |= ImGui::Checkbox("Direct spatial filter", &cfg.rasterDirectSpatial);

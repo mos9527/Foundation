@@ -46,7 +46,6 @@ void main(uint2 pixel : SV_DispatchThreadID)
 #else
 // Only SampleVolume and its dependencies are live. No camera, material, AO or sky fallback.
 uniform UBO globalParams;
-Texture2D<float> depth;
 #define RASTER_PROBES
 #include "ProbeLighting.h"
 

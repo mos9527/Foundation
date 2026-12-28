@@ -642,23 +642,6 @@ Field SampleVolume(GSProbeVolume volume, float3 gridPosition, float3 p, float3 n
 }
 
 #if !defined(PROBE_METRICS) && !defined(PROBE_RECEIVER)
-#if defined(RASTER_PROBES) && !defined(RASTER_LAYER)
-import IGTAOUpsample;
-Texture2D<float> ao;
-
-float ProbeAmbientVisibility(uint2 pixel, uint2 extent, float z)
-{
-    uint aoMode = probeOptions & kProbeAOMask;
-    if (aoMode == kProbeAOFull)
-        return ao[pixel];
-    if (aoMode == kProbeAOHalf)
-    {
-        // Match the R16_UNORM rounding of the standalone upsample.
-        return round(UpsampleGTAO(ao, depth, pixel, extent, z) * 65535.0f) / 65535.0f;
-    }
-    return 1;
-}
-#endif
 
 // Restore the feathered light in proportion to the coverage still missing
 // from lower priorities. Local lighting already includes support.

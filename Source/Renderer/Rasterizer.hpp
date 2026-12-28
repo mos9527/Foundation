@@ -50,6 +50,8 @@ struct RasterFeatureContext
     ResourceHandle gbuffer2{kInvalidHandle};
     ResourceHandle depth{kInvalidHandle};
     ResourceHandle instanceID{kInvalidHandle};
+    ResourceHandle motionVectors{kInvalidHandle};
+    ResourceHandle previousPoseBuffer{kInvalidHandle};
     TemporalResourceHandle hiz{};
     ResourceHandle hizSampler{kInvalidHandle};
     // Positive view-space distance. Mip 0 uses framebuffer pixel coordinates; each higher
