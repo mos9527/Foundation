@@ -709,5 +709,5 @@ uint64_t GPUScene::GetBakeSourceKey() const
 {
     auto const& s = mLastUpdateResult;
     return FNV1a64(s.instancesHash, s.materialsHash, s.lightsHash, s.emissiveClustersHash, mEnvMapIndex.index,
-                   mEnvMapIndex.version, mImpl->mDynamicHistoryRevision);
+                   mEnvMapIndex.version, mImpl->mDynamicHistoryRevision, StaticMeshLODRevision());
 }

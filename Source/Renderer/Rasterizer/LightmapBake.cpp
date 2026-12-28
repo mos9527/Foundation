@@ -120,6 +120,7 @@ bool LightmapBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& 
                          Span<const FLightmapSurface> surfaces, FLightmap const& map, String& error,
                          LightmapBakeSettings settings, LightmapBakeDebug* debug)
 {
+    CheckBakeMeshLOD(scene);
     Cancel();
     error.clear();
     if (!device.Get()->GetCapabilities().raytracingInline || !scene.GetTLAS() || !scene.FixedTextureMipReady() ||

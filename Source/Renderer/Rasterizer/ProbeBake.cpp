@@ -1061,6 +1061,7 @@ ProbeBake::~ProbeBake() { Cancel(); }
 bool ProbeBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& cache, JobSystem* jobs, GPUScene& scene,
                       ProbeBakeSettings const& input, String& error)
 {
+    CheckBakeMeshLOD(scene);
     Cancel();
     error.clear();
     if (!scene.FixedTextureMipReady())
@@ -1256,6 +1257,7 @@ bool ProbeBake::BeginReflection(RHIApplicationHandle<RHIDevice> device, Pipeline
                                 GPUScene& scene, float3 origin, uint32_t width, uint32_t samples,
                                 Span<const uint32_t> contributors, String& error)
 {
+    CheckBakeMeshLOD(scene);
     Cancel();
     error.clear();
     if (!device.Get()->GetCapabilities().raytracingInline || !scene.GetTLAS() || !scene.GetInstanceCount() ||

@@ -123,6 +123,7 @@ namespace
         view.config.ptSharc = false;
         view.config.ptLightingSampling = PTLightingSampling::Quarter;
         view.config.ptDenoiseDiffuseHistory = 43;
+        view.blasLODError = .0125f;
         view.config.rasterGIScalePercent = 71;
         view.config.rasterShadowScalePercent = 25;
         view.config.fogRenderScalePercent = 33;
@@ -201,6 +202,7 @@ namespace
             CameraSettings restored;
             GPUScene::TextureStreamingSettings textures;
             reopened.renderSettings.Apply(restored, textures);
+            CHECK(restored.blasLODError == view.blasLODError);
             CHECK(restored.pipeline == pipeline && restored.pendingScale == 73 && restored.pendingGIScale == 71 &&
                   restored.pendingShadowScale == 25 && restored.pendingFogScale == 33);
             CHECK(restored.config.viewFlags == view.config.viewFlags && !restored.config.EffectiveRasterLocalLightSamples());

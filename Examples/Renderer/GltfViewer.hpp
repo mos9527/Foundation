@@ -38,6 +38,8 @@ struct GltfViewer
     Postprocess::MotionBlurConfig motionBlur{};
     Postprocess::BloomConfig bloom{};
     float aperture{.01f};
+    float blasLODError{};
+    uint64_t blasLODRevision{};
     float temperature{6500}, tint{};
     Postprocess::UberSettings look{};
     mat3 channelMixer{1};

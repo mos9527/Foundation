@@ -201,6 +201,12 @@ public:
     [[nodiscard]] SharedPtr<const FMeshTopology> MeshTopology(GeometryHandle handle) const;
     [[nodiscard]] Result Query(TextureHandle texture) const;
 
+    // One object-space DAG error for all static ray geometry. Zero preserves the original IB and primitive IDs.
+    // Drive with Poll/Join between frames. Query returns the published error even while a new cut is in flight.
+    [[nodiscard]] Result SetStaticMeshLOD(float error);
+    [[nodiscard]] Result QueryStaticMeshLOD(float& outError) const;
+    [[nodiscard]] uint64_t StaticMeshLODRevision() const;
+
     void Join();
     [[nodiscard]] Result Poll(size_t timeout);
 

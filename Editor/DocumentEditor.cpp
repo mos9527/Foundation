@@ -155,6 +155,8 @@ namespace Editor
             overridePipeline = v.pipeline;
         scene->renderSettings.Apply(v, scene->gpu->textureStreaming, device->GetCapabilities().raytracingInline,
                                     overridePipeline);
+        for (auto& [id, other] : views)
+            other.blasLODError = v.blasLODError;
         // Undoing an unrelated effect should keep the optics borrowed during navigation.
         if (documentLens && *documentLens == v.lens)
         {

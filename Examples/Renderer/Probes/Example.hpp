@@ -23,6 +23,7 @@ namespace ProbeExample
         void Commit() const { Commit(angle); }
     };
 
+    void CheckStaticMeshLOD(ExampleVulkanContext& ctx);
     void CheckProbes(ExampleVulkanContext& ctx);
     void CheckDirect(ExampleVulkanContext& ctx);
     void ProfileRelighting(Rooms& rooms);

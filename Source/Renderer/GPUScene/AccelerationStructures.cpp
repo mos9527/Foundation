@@ -17,12 +17,12 @@ static bool IsSunDiskLight(GSLight const& light)
 }
 
 // Size queries, builds and refits must agree on both vertex format and transform presence.
-RHIAccelerationStructureGeometryInfo GPUScene::Details::BLASGeometry(Geometry const& g)
+RHIAccelerationStructureGeometryInfo GPUScene::Details::BLASGeometry(Geometry const& g, GSMesh const* cut)
 {
     auto& pages = g.dynamic ? *mDynamicPrimitive : *mPrimitive;
     bool const curve = g.type == kGSInstanceTypeCurve;
     auto const vb = curve ? g.curve.vertices : g.mesh.vertices;
-    auto const ib = curve ? g.curve.indices : g.mesh.indices;
+    auto const ib = curve ? g.curve.indices : cut ? cut->indices : g.mesh.indices;
     bool const quantized = !curve && !g.dynamic;
     uint32_t const stride = curve ? sizeof(FCurveDOTSVertex) : quantized ? sizeof(FQVertex) : sizeof(FDynamicVertex);
     auto const format = curve ? RHIResourceFormat::R16G16B16A16SignedFloat
@@ -74,7 +74,8 @@ void GPUScene::Details::SubmitBLAS(UploadBatchState& state, ImmediateSubmitDesc 
         CHECK(geometry != nullptr);
         bool const curve = geometry->type == kGSInstanceTypeCurve;
         curves[i] = curve;
-        geometries[i] = BLASGeometry(*geometry);
+        auto* cut = state.lodChanges.empty() ? nullptr : state.lodChanges[i].cut.get();
+        geometries[i] = BLASGeometry(*geometry, cut ? &cut->header : nullptr);
         ranges[i] = {.primitiveCount = geometries[i].triangleData.indexCount / 3};
         RHIAccelerationStructureBuildFlags const flags = curve
             ? RHIAccelerationStructureBuildFlagsBits::PreferFastTrace
@@ -215,8 +216,7 @@ void GPUScene::Details::SubmitBLASCompaction(UploadBatchState& state)
     cmd->Begin();
     {
         std::lock_guard<Mutex> lock(mUploadStateMutex);
-        mBLASBuffers.push_back(std::move(compactBuffer));
-        RHIBuffer* storage = mBLASBuffers.back().Get();
+        auto storage = ConstructShared<RHIDeviceScopedHandle<RHIBuffer>>(mAllocator, std::move(compactBuffer));
         for (size_t i = 0; i < state.meshGeometryIndices.size(); ++i)
         {
             size_t const geometryIndex = state.meshGeometryIndices[i];
@@ -224,11 +224,14 @@ void GPUScene::Details::SubmitBLASCompaction(UploadBatchState& state)
                 .type = RHIAccelerationStructureType::BottomLevel,
                 .flags = RHIAccelerationStructureBuildFlagsBits::PreferFastTrace |
                     RHIAccelerationStructureBuildFlagsBits::AllowCompaction,
-                .buffer = storage,
+                .buffer = storage->Get(),
                 .offset = offsets[i],
                 .size = static_cast<uint32_t>(compactSizes[i]),
             };
             uint32_t const slot = FreelistPop(mBLASes, mBLASFreelist);
+            if (mBLASBuffers.size() <= slot)
+                mBLASBuffers.resize(slot + 1);
+            mBLASBuffers[slot] = storage;
             state.geometryBLAS[geometryIndex] = slot;
             mBLASes[slot] = mDevice->CreateAccelerationStructure(desc);
             cmd->CopyAccelerationStructure(state.uncompactedBLAS[i].Get(), mBLASes[slot].Get(), true);

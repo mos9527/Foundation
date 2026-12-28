@@ -79,6 +79,23 @@ struct GPUScene::Details
         Ready,
         Failed
     };
+    // The upload source can disappear after Join. Keep the compact DAG streams needed to cut it again.
+    struct LODSource
+    {
+        Vector<FLODGroup> groups{GLOBAL_ALLOC};
+        Vector<float> thresholds{GLOBAL_ALLOC};
+        Vector<FMeshlet> meshlets{GLOBAL_ALLOC};
+        Vector<uint32_t> vertices{GLOBAL_ALLOC};
+        Vector<uint8_t> triangles{GLOBAL_ALLOC};
+        struct Position { int16_t xyz[3]; };
+        Vector<Position> positions{GLOBAL_ALLOC};
+    };
+    struct MeshCut
+    {
+        uint32_t level{}, offset{UINT32_MAX};
+        GSMesh header{};
+        Vector<FEmissiveMeshlet> emitters{GLOBAL_ALLOC};
+    };
     /* Geometry */
     struct Geometry
     {
@@ -92,6 +109,9 @@ struct GPUScene::Details
         SharedPtr<const FMeshTopology> topology;
         GSCurveSet curve{};
         Vector<FEmissiveMeshlet> emissiveMeshlets{GLOBAL_ALLOC};
+        SharedPtr<const LODSource> lodSource;
+        UniquePtr<MeshCut> cut;
+        uint32_t ActiveOffset() const { return cut ? cut->offset : offset; }
         bool dynamic{false};
         bool isGpu{false};
         bool dynamicIsBuilt{false};
@@ -228,7 +248,35 @@ struct GPUScene::Details
 
     // BLAS
     Vector<RHIDeviceScopedHandle<RHIAccelerationStructure>> mBLASes;
-    Vector<RHIDeviceScopedHandle<RHIBuffer>> mBLASBuffers;
+    // Compaction batches share storage. A slot keeps the batch alive through its last retired BLAS.
+    using BLASStorage = SharedPtr<RHIDeviceScopedHandle<RHIBuffer>>;
+    Vector<BLASStorage> mBLASBuffers;
+    struct LODChange
+    {
+        GeometryHandle handle;
+        uint32_t level{};
+        UniquePtr<MeshCut> cut;
+        uint32_t blas{UINT32_MAX};
+    };
+    struct RetiredCut
+    {
+        size_t checkpoint;
+        uint32_t blas, offset;
+    };
+    Vector<RetiredCut> mRetiredCuts{mAllocator};
+    Vector<LODChange> mLODPending{mAllocator};
+    size_t mLODNext{};
+    uint64_t mLODRevision{};
+    float mLODRequested{}, mLODActive{};
+    Result mLODResult{Result::Ready};
+    bool mLODRestart{}, mIncludeEmitters{};
+    uint32_t mBakeViews{};
+    void RequestLODRebuild();
+    void ReleaseCut(uint32_t blas, uint32_t offset);
+    void PublishCuts();
+    void UpdateRayTables(GPUSceneTables const& tables, UpdateResult& res);
+    Result PollLOD();
+
     Vector<uint32_t> mBLASFreelist;
     Vector<RHIDeviceScopedHandle<RHIAccelerationStructure>> mCurveBLASes;
     Vector<RHIDeviceScopedHandle<RHIBuffer>> mCurveBLASBuffers;
@@ -438,6 +486,8 @@ struct GPUScene::Details
         RHIDeviceSemaphore* nextSemaphoreTimeline{};
         size_t nextSemaphoreTimelineValue{};
         size_t itemCount{};
+        Span<LODChange> lodChanges{};
+        Result lodResult{Result::Ready};
         Atomic<bool> submitted{false};
         bool needsCompaction{false};
         bool gpuComplete{false};
@@ -455,6 +505,9 @@ struct GPUScene::Details
     mutable Mutex mUploadStateMutex;
     template <typename T>
     void EnqueueUpload(MPMCQueue<T>& queue, T&& item);
+    static SharedPtr<const LODSource> ReadLODSource(PendingGeometryUpload const& pending);
+    void BuildLODBatch(UploadBatchState& state, float error);
+    void EnsureUploadCapacity(size_t stagingBudget);
     bool UploadBatchBegin();
     bool UploadBatchMoveNext(size_t timeout);
     void PrepareUploads(UploadBatchState& state);
@@ -520,7 +573,7 @@ struct GPUScene::Details
     void Reset();
     // Dynamic updates
     [[nodiscard]] uint32_t AllocateDynamicStaging(uint32_t size, uint32_t alignment);
-    RHIAccelerationStructureGeometryInfo BLASGeometry(Geometry const& g);
+    RHIAccelerationStructureGeometryInfo BLASGeometry(Geometry const& g, GSMesh const* cut = nullptr);
     void AllocateDynamicBLAS(Geometry& g);
     [[nodiscard]] bool HasDynamicGeometry() const { return !mDynamicGeometries.empty(); }
     [[nodiscard]] bool HasDynamicTextures() const { return !mDynamicTextures.empty(); }

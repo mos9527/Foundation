@@ -102,6 +102,14 @@ void GltfViewer::Build(Renderer* r, GPUScene& gpu)
 
 void GltfViewer::Update(Renderer* r, GPUScene& gpu, FExampleOrbitCamera const& camera)
 {
+    (void)gpu.Poll(0);
+    auto revision = gpu.StaticMeshLODRevision();
+    if (revision != blasLODRevision)
+    {
+        blasLODRevision = revision;
+        ubo.accumulatedFrames = 0;
+        ++ubo.ptDenoiseHistoryEpoch;
+    }
     const int mip = pipeline == Raster ? -1 : gpu.textureStreaming.PathTracingMip();
     const bool ready = gpu.BeginTextureFrame(mip >= 0, &textureError);
     gpu.UpdateUBO(ubo);

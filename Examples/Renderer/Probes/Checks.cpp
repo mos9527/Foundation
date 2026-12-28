@@ -3495,6 +3495,97 @@ namespace ProbeExample
     }
 #endif
 
+    void CheckStaticMeshLOD(ExampleVulkanContext& ctx)
+    {
+        using Result = GPUScene::Result;
+        GPUScene gpu(ctx.device.Get(), ctx.jobs.get(), GLOBAL_ALLOC, {});
+        auto box = Upload(gpu, Examples_MakeBoxMesh(1));
+        auto sphere = Upload(gpu, Examples_MakeSphereMesh(.23f, 64, 32));
+        auto commit = [&](bool nee) {
+            auto t = gpu.BeginScene(3, 2, 1, false);
+            t.instances[0] = {.scale = {2, 2, 1}, .resourceIndex = box.index};
+            for (uint32_t i = 1; i <= 2; ++i)
+                t.instances[i] = {.transform = {i == 1 ? -.6f : .6f, 0, 1.f},
+                                  .materialIndex = 1, .resourceIndex = sphere.index};
+            t.materials[0] = {.baseColorFactor = float4(1), .metallicFactor = 0, .roughnessFactor = 1};
+            t.materials[1] = {.baseColorFactor = float4(1), .emissiveFactor = float3(10), .roughnessFactor = 1};
+            t.lights[0] = {.flags = kGSLightTypeEnvironment, .power = 0};
+            gpu.EndScene(t, nee ? to_integer(kDefaultGPUSceneUpdateFlags) : 0u);
+        };
+        commit(true);
+        auto* r = ctx.renderer.get();
+        RendererConfig cfg{.renderExtent = {64, 64}};
+        cfg.ptNEEAT = false;
+        cfg.lightSamplerMode = LightSampler::BVH;
+        RendererUBO ubo{};
+        ubo.ptMaxBounces = 1;
+        ubo.ptSamplesPerPixel = 4;
+        RendererOutputs out;
+        r->BeginSetup();
+        auto resources = CreateGPUSceneRendererResources(r, &gpu);
+        Example_BuildExampleRenderer(ExampleRenderer::ProgressivePT, r, &ubo, resources, cfg, out);
+        auto pixels = Examples_ReadbackColor(r, out.diffuse, cfg.renderExtent, sizeof(float4));
+        r->EndSetup();
+        auto render = [&]() {
+            gpu.UpdateUBO(ubo);
+            CHECK(ubo.emissiveClusters.count == 2 * gpu.GetInstance(2).emissiveClusterOffset);
+            CHECK(gpu.GetInstance(1).emissiveClusterOffset == 0);
+            CHECK(gpu.GetInstance(1).resourceOffset == gpu.GetInstance(2).resourceOffset);
+            ubo.accumulatedFrames = 0;
+            FExampleOrbitCamera camera{.radius = 2, .rot = quat(0, 0, 0, 1)};
+            Examples_UpdateCameraUBO(ubo, r, camera, cfg);
+            Examples_NewFrame(r);
+            r->WaitForFrame();
+            auto* color = r->DerefResource(pixels).Get<RHIBuffer*>()->Map<float4>();
+            double sum = 0;
+            for (int y = 24; y < 40; ++y)
+                for (int x = 24; x < 40; ++x)
+                    sum += color[y * 64 + x].x;
+            CHECK(std::isfinite(sum) && sum > 0);
+            return ubo.emissiveClusters.count;
+        };
+        float active = -1;
+        CHECK(gpu.QueryStaticMeshLOD(active) == Result::Ready && active == 0);
+        CHECK(gpu.SetStaticMeshLOD(-1) == Result::InvalidInput);
+        CHECK(gpu.SetStaticMeshLOD(std::numeric_limits<float>::quiet_NaN()) == Result::InvalidInput);
+        CHECK(gpu.SetStaticMeshLOD(std::numeric_limits<float>::infinity()) == Result::InvalidInput);
+        auto full = render();
+        auto original = gpu.GetInstance(1).resourceOffset;
+        auto revision = gpu.StaticMeshLODRevision();
+        CHECK(gpu.SetStaticMeshLOD(.01f) == Result::InProgress);
+        CHECK(gpu.Poll(0) == Result::InProgress);
+        CHECK(gpu.SetStaticMeshLOD(.1f) == Result::InProgress);
+        CHECK(gpu.QueryStaticMeshLOD(active) == Result::InProgress && active == 0);
+        CHECK(render() == full); // A superseded batch cannot publish over the active scene.
+        gpu.Join();
+        CHECK(gpu.QueryStaticMeshLOD(active) == Result::Ready && active == .1f);
+        CHECK(gpu.SetStaticMeshLOD(.1f) == Result::Ready);
+        CHECK(gpu.StaticMeshLODRevision() == revision + 1 && gpu.GetInstance(1).resourceOffset != original);
+        auto coarse = render();
+        CHECK(coarse > 0 && coarse < full);
+        commit(false);
+        gpu.UpdateUBO(ubo);
+        CHECK(!ubo.emissiveClusters.count && gpu.GetInstance(1).emissiveClusterOffset == UINT32_MAX);
+        commit(true);
+        CHECK(render() == coarse);
+        CHECK(gpu.SetStaticMeshLOD(0) == Result::InProgress);
+        gpu.Join();
+        CHECK(gpu.QueryStaticMeshLOD(active) == Result::Ready && active == 0);
+        CHECK(gpu.GetInstance(1).resourceOffset == original && render() == full);
+        {
+            uint32_t mask[] = {1, 1, 1};
+            auto sky = gpu.GetLight(0);
+            GPUScene bake(gpu, mask, {&sky, 1}, kDefaultGPUSceneUpdateFlags);
+            CHECK(gpu.SetStaticMeshLOD(.1f) == Result::InvalidInput);
+            CHECK(bake.QueryStaticMeshLOD(active) == Result::Ready && active == 0);
+        }
+        CHECK(gpu.SetStaticMeshLOD(.1f) == Result::InProgress);
+        gpu.Join();
+        CHECK(render() == coarse);
+        Examples_ResetRenderer(ctx);
+        std::fprintf(stderr, "Static BLAS LOD checks passed, emissive clusters %u -> %u -> %u\n", full, coarse, full);
+    }
+
     void CheckProbes(ExampleVulkanContext& ctx)
     {
         CheckImplicitMeshlets(ctx);
@@ -3546,6 +3637,7 @@ namespace ProbeExample
         CheckGTAO(ctx, gpu, box);
         if (ctx.device->GetCapabilities().raytracingInline)
         {
+            CheckStaticMeshLOD(ctx);
             CheckRasterHardShadows(ctx, gpu, box);
             CheckRasterSunOnlyShadows(ctx, gpu, box);
             CheckDirectReconstruction(ctx, gpu, box);

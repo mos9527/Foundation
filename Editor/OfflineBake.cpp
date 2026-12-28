@@ -146,6 +146,22 @@ namespace Editor
         }
         if (!capture.path.empty())
         {
+            CameraSettings settings;
+            if (!scene.renderSettings.Empty())
+                scene.renderSettings.Apply(settings, scene.gpu->textureStreaming);
+            if (settings.blasLODError > 0)
+            {
+                (void)scene.gpu->SetStaticMeshLOD(settings.blasLODError);
+                scene.gpu->Join();
+                float active;
+                if (scene.gpu->QueryStaticMeshLOD(active) != GPUScene::Result::Ready || active != settings.blasLODError)
+                {
+                    error = "Could not prepare the requested BLAS LOD for capture.";
+                    return false;
+                }
+                if (!capture.play && !publish())
+                    return false;
+            }
             if (capture.play)
             {
                 // Play uses the same resource table as the authored snapshot. Keep

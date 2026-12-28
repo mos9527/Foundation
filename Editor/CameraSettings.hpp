@@ -42,6 +42,7 @@ namespace Editor
         bool encodeDebugSrgb{true};
         Array<Display, 3> engineOutputs{};
         float moveSpeed{2};
+        float blasLODError{}; // Shared across viewports, persisted with the scene render settings.
         SceneCamera ResolveCamera(SceneData const& scene, Transform& pose) const;
         int EffectiveProjection(int requested) const;
         RHIExtent2D extent{};

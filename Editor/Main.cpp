@@ -385,6 +385,38 @@ namespace Editor
         if (!library && loads.empty())
             DrawProjectChooser();
         DrawLoading();
+        // AdvanceLoads drives GPUScene::Poll between frames. A bake pins the original primitive order
+        // until its borrowed BLASes are released, including cancellation and reflection captures.
+        bool const baking = BakeModeLocked();
+        bool geometryReady = true;
+        if (!loadingOnly && device->GetCapabilities().raytracingInline)
+        {
+            auto& gpu = *scene->gpu;
+            float active;
+            auto status = gpu.QueryStaticMeshLOD(active);
+            if (status != GPUScene::Result::Ready && status != GPUScene::Result::InProgress)
+            {
+                error = "Could not build the requested BLAS LOD. Keeping the previous geometry.";
+                for (auto& [id, v] : views)
+                    v.blasLODError = active;
+                CancelLightmap();
+                CancelProbeBake();
+                requestProbeBake = false;
+                reflectionBakeTarget = 0;
+            }
+            float requested = BakeModeLocked() ? 0.f : views.at(focused).blasLODError;
+            geometryReady = gpu.SetStaticMeshLOD(requested) == GPUScene::Result::Ready;
+            auto revision = gpu.StaticMeshLODRevision();
+            if (blasLODRevision != revision)
+            {
+                blasLODRevision = revision;
+                settleHistory = true;
+                for (auto& [id, v] : views)
+                    v.reset = true;
+                if (game) game->view.reset = true;
+                if (still) still->reset = true;
+            }
+        }
         const bool fixedPT = !loadingOnly && scene->gpu->textureStreaming.PathTracingMip() >= 0;
         const bool fixedPreview = fixedPT && tracePreviewRequested;
         const bool fixedStill = still && (!still->TracesPaths() || fixedPT);
@@ -411,7 +443,7 @@ namespace Editor
         }
         if (lightmapJob && (loadingOnly || game || still || playing || !loads.empty() || viewCheckpoint))
             CancelLightmap();
-        if (texturesReady)
+        if (texturesReady && (!baking || geometryReady))
         {
             AdvanceProbes();
             if (!dirty)

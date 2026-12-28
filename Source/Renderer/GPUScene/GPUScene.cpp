@@ -31,6 +31,11 @@ GPUScene::GPUScene(GPUScene& source, Span<const uint32_t> contributors, Span<con
 {
     CHECK(!source.mBakeSource && contributors.size() == source.GetInstanceCount() && !lights.empty());
     auto& assets = *source.mImpl;
+    {
+        std::lock_guard<Mutex> lock(assets.mUploadStateMutex);
+        CHECK(assets.mLODResult == Result::Ready && assets.mLODActive == 0.f);
+        ++assets.mBakeViews;
+    }
     auto* allocator = assets.mAllocator;
     GPUSceneDesc desc{.geometryReserve = 1};
     desc.tlasBudget = uint32_t(assets.mTLASBuffer->mDesc.size);
@@ -384,7 +389,12 @@ GPUScene::~GPUScene()
 {
     // The owning bake job has already joined its pipeline setup and submission fences.
     if (mBakeSource)
+    {
+        auto& assets = *mBakeSource->mImpl;
+        std::lock_guard<Mutex> lock(assets.mUploadStateMutex);
+        --assets.mBakeViews;
         return;
+    }
     // The public AS/default resources are destroyed before mImpl, so synchronize here.
     mImpl->Join();
     mImpl->mDevice->WaitIdle();
@@ -469,7 +479,11 @@ void GPUScene::Details::DbgGetMemoryStatistics(Vector<MemoryStat>& outStats, Vec
     auto texture2DStats = mTexture2DPool.GetStats();
     auto texture3DStats = mTexture3DPool.GetStats();
     auto textureCubeStats = mTextureCubePool.GetStats();
-    size_t blasBytes = SumBuffers(mBLASBuffers);
+    size_t blasBytes = 0;
+    HashSet<RHIBuffer*> seen(mAllocator);
+    for (auto const& storage : mBLASBuffers)
+        if (storage && seen.insert(storage->Get()).second)
+            blasBytes += AddBufferSize(*storage);
     size_t curveBLASBytes = SumBuffers(mCurveBLASBuffers);
     size_t tlasBytes = AddBufferSize(mTLASBuffer);
     size_t tlasScratchBytes = AddBufferSize(mScratchBufferTLAS);
@@ -640,6 +654,13 @@ void GPUScene::Details::Reset()
     mDevice->WaitIdle();
     mActiveUpload.reset();
     mRetiredResources.clear();
+    mRetiredCuts.clear();
+    mLODPending.clear();
+    mLODNext = 0;
+    mLODRequested = mLODActive = 0;
+    mLODResult = Result::Ready;
+    mLODRestart = mIncludeEmitters = false;
+    ++mLODRevision;
     PendingGeometryUpload g;
     while (mUploadGeometryQueue.Pop(g))
     {

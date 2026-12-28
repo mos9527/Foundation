@@ -248,6 +248,7 @@ namespace Editor
                 a.named("renderer", pipeline);
             }
             VALUES(v.resolutionPreset, v.resolutionPercent, v.enableFSR);
+            VALUES(v.blasLODError);
             a.named("materialFlags", c.materialFlags.value);
             group("fog", [&] { VALUES(c.fogRenderScalePercent, u.fogViewSteps, u.fogShadowSteps, u.ptFogShadowSamples); });
             group("froxel", [&]
@@ -372,6 +373,7 @@ namespace Editor
             limit(u.fogViewSteps, 1u, 256u);
             limit(u.fogShadowSteps, 1u, 64u);
             limit(u.ptFogShadowSamples, 1u, 16u);
+            limit(v.blasLODError, 0.f, 100.f);
             limit(u.lodThreshold, 1e-8f, 1.f);
             limit(u.rasterRTShadowBias, 0.f, .1f);
             limit(c.rasterMinLightTileIncidentEnergy, 0.f, 10.f);

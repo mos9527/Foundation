@@ -128,7 +128,7 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
         GSInstance& inst = tables.instances[i];
         Geometry* g = assets.ResolveGeometry({inst.resourceIndex, 0u});
         CHECK_MSG(g, "Instance isn't assigned with a valid resourceIndex");
-        inst.resourceOffset = g->offset;
+        inst.resourceOffset = g->ActiveOffset();
         inst.type = g->type | (inst.type & to_integer(GSInstanceFlagsBits::LightmapReceiver));
         inst.rasterQueue = RasterQueue::Opaque;
         inst.sortID = 0;
@@ -186,51 +186,6 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
     }
     mHoldMotionHistory = bool(flag & GPUSceneUpdateFlagsBits::HoldMotionHistory);
     ResolveInstanceHistory(tables, res);
-    Vector<GSEmissiveCluster> emissiveClusters(mAllocator);
-    // Emissive Triangles in NEE
-    if (flag & GPUSceneUpdateFlagsBits::LBVH_IncludeEmissiveClusters)
-    {
-        for (uint32_t instanceIndex = 0; instanceIndex < tables.instances.size(); ++instanceIndex)
-        {
-            GSInstance& inst = tables.instances[instanceIndex];
-            if ((inst.type & kGSInstanceTypeMask) != kGSInstanceTypeMesh ||
-                (inst.type & to_integer(GSInstanceFlagsBits::Dynamic)) != 0u ||
-                inst.materialIndex >= tables.materials.size())
-                continue;
-            GSMaterial const& material = tables.materials[inst.materialIndex];
-            float emissionWeight = (std::abs(material.emissiveFactor.x) + std::abs(material.emissiveFactor.y) +
-                                    std::abs(material.emissiveFactor.z)) /
-                3.0f;
-            if (emissionWeight <= 0.0f)
-                continue;
-            Geometry* geometry = assets.ResolveGeometry({inst.resourceIndex, 0u});
-            if (!geometry || geometry->emissiveMeshlets.empty())
-                continue;
-
-            inst.emissiveClusterOffset = static_cast<uint32_t>(emissiveClusters.size());
-            float3 scaleAbs = abs(inst.scale);
-            float areaScale =
-                std::max(scaleAbs.x * scaleAbs.y, std::max(scaleAbs.y * scaleAbs.z, scaleAbs.z * scaleAbs.x));
-            // Use row lengths so we can take non uniform scale into account
-            mat3 basisRows = transpose(mat3_cast(inst.rotation) * mat3(scale(inst.scale)));
-            float3 extentScale{length(basisRows[0]), length(basisRows[1]), length(basisRows[2])};
-            for (FEmissiveMeshlet const& emitter : geometry->emissiveMeshlets)
-            {
-                GSEmissiveCluster& cluster = emissiveClusters.emplace_back();
-                cluster.instanceIndex = instanceIndex;
-                cluster.meshletIndex = emitter.meshletIndex;
-                cluster.aliasOffset = geometry->mesh.emissiveAliases.offset + emitter.aliasOffset * sizeof(GSAlias);
-                cluster.triCount = emitter.triCount;
-                cluster.flux = emissionWeight * emitter.area * areaScale * (2.0f * std::numbers::pi_v<float>);
-                cluster.origin = inst.rotation * (emitter.center * inst.scale) + inst.transform;
-                cluster.extent = emitter.radius * extentScale;
-            }
-        }
-    }
-    res.emissiveClustersHash = FNV1a64(Span<GSEmissiveCluster const>(emissiveClusters));
-    res.emissiveClusters = UploadTable(mEmissiveClusterBuffer, Span<GSEmissiveCluster>(emissiveClusters),
-                                       res.emissiveClustersHash, owner.mLastUpdateResult.emissiveClusters,
-                                       owner.mLastUpdateResult.emissiveClustersHash);
     uint64_t boundsHash = FNV1a64(kFNV1a64OffsetBasis, tables.volumes.size());
     for (auto const& volume : tables.volumes)
     {
@@ -280,9 +235,6 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
                        v.emissionColor, v.selfShadowing};
         }
     }
-    res.instancesHash = FNV1a64(tables.instances);
-    if (tables.instanceMotionIDs.empty())
-        mInstanceHistoryHash = FNV1a64Combine(mInstanceHistoryHash, res.instancesHash);
     res.materialsHash = FNV1a64(tables.materials);
     res.lightsHash = FNV1a64(tables.lights);
     // Moving local lights should not restart RELAX and FSR across the entire image.
@@ -307,8 +259,6 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
             mFroxelLightHistoryHash = FNV1a64CombineBytes(mFroxelLightHistoryHash, &light, sizeof(light));
         }
     }
-    res.instances = UploadTable(mInstanceBuffer, tables.instances, res.instancesHash,
-                                owner.mLastUpdateResult.instances, owner.mLastUpdateResult.instancesHash);
     res.materials = UploadTable(mMaterialBuffer, tables.materials, res.materialsHash,
                                 owner.mLastUpdateResult.materials, owner.mLastUpdateResult.materialsHash);
     // The binding table is one contiguous snapshot. Pass its device address at recording time so
@@ -333,6 +283,71 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
     }
     res.lights = UploadTable(mLightBuffer, tables.lights, res.lightsHash, owner.mLastUpdateResult.lights,
                              owner.mLastUpdateResult.lightsHash);
+    mIncludeEmitters = flag & GPUSceneUpdateFlagsBits::LBVH_IncludeEmissiveClusters;
+    UpdateRayTables(tables, res);
+    if (tables.instanceMotionIDs.empty())
+        mInstanceHistoryHash = FNV1a64Combine(mInstanceHistoryHash, res.instancesHash);
+    mTLASDirty |= res.instancesHash != owner.mLastUpdateResult.instancesHash ||
+        res.lightsHash != owner.mLastUpdateResult.lightsHash || boundsHash != mVolumeBoundsHash;
+    mVolumeBoundsHash = boundsHash;
+    owner.mLastUpdateResult = res;
+    return res;
+}
+
+// Re-publish only the tables that depend on the active primitive order. Preserve pose and probe history.
+void GPUScene::Details::UpdateRayTables(GPUSceneTables const& tables, UpdateResult& res)
+{
+    auto& assets = *owner.Assets().mImpl;
+    Vector<GSEmissiveCluster> emissiveClusters(mAllocator);
+    // Emissive Triangles in NEE
+    if (mIncludeEmitters)
+    {
+        for (uint32_t instanceIndex = 0; instanceIndex < tables.instances.size(); ++instanceIndex)
+        {
+            GSInstance& inst = tables.instances[instanceIndex];
+            if ((inst.type & kGSInstanceTypeMask) != kGSInstanceTypeMesh ||
+                (inst.type & to_integer(GSInstanceFlagsBits::Dynamic)) != 0u ||
+                inst.materialIndex >= tables.materials.size())
+                continue;
+            GSMaterial const& material = tables.materials[inst.materialIndex];
+            float emissionWeight = (std::abs(material.emissiveFactor.x) + std::abs(material.emissiveFactor.y) +
+                                    std::abs(material.emissiveFactor.z)) /
+                3.0f;
+            if (emissionWeight <= 0.0f)
+                continue;
+            Geometry* geometry = assets.ResolveGeometry({inst.resourceIndex, 0u});
+            auto const& emitters = geometry->cut ? geometry->cut->emitters : geometry->emissiveMeshlets;
+            auto const& mesh = geometry->cut ? geometry->cut->header : geometry->mesh;
+            if (emitters.empty())
+                continue;
+
+            inst.emissiveClusterOffset = static_cast<uint32_t>(emissiveClusters.size());
+            float3 scaleAbs = abs(inst.scale);
+            float areaScale =
+                std::max(scaleAbs.x * scaleAbs.y, std::max(scaleAbs.y * scaleAbs.z, scaleAbs.z * scaleAbs.x));
+            // Use row lengths so we can take non uniform scale into account
+            mat3 basisRows = transpose(mat3_cast(inst.rotation) * mat3(scale(inst.scale)));
+            float3 extentScale{length(basisRows[0]), length(basisRows[1]), length(basisRows[2])};
+            for (FEmissiveMeshlet const& emitter : emitters)
+            {
+                GSEmissiveCluster& cluster = emissiveClusters.emplace_back();
+                cluster.instanceIndex = instanceIndex;
+                cluster.meshletIndex = emitter.meshletIndex;
+                cluster.aliasOffset = mesh.emissiveAliases.offset + emitter.aliasOffset * sizeof(GSAlias);
+                cluster.triCount = emitter.triCount;
+                cluster.flux = emissionWeight * emitter.area * areaScale * (2.0f * std::numbers::pi_v<float>);
+                cluster.origin = inst.rotation * (emitter.center * inst.scale) + inst.transform;
+                cluster.extent = emitter.radius * extentScale;
+            }
+        }
+    }
+    res.emissiveClustersHash = FNV1a64(Span<GSEmissiveCluster const>(emissiveClusters));
+    res.emissiveClusters = UploadTable(mEmissiveClusterBuffer, Span<GSEmissiveCluster>(emissiveClusters),
+                                       res.emissiveClustersHash, owner.mLastUpdateResult.emissiveClusters,
+                                       owner.mLastUpdateResult.emissiveClustersHash);
+    res.instancesHash = FNV1a64(tables.instances);
+    res.instances = UploadTable(mInstanceBuffer, tables.instances, res.instancesHash,
+                                owner.mLastUpdateResult.instances, owner.mLastUpdateResult.instancesHash);
     // Light BVH update
     if (owner.mLastUpdateResult.lightsHash == res.lightsHash &&
         owner.mLastUpdateResult.emissiveClustersHash == res.emissiveClustersHash)
@@ -348,6 +363,7 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
                   "Light BVH validation failed: {}", validationError);
 #endif
         UpdateResult::LightBVH& lightBVH = res.lightBVH;
+        lightBVH = {};
         lightBVH.valid = bvh.valid;
         lightBVH.analyticRoot = bvh.analyticRootNode;
         lightBVH.analyticCount = bvh.analyticLightIndexCount;
@@ -380,11 +396,6 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
         lightBVH.globalLightIndices = UploadTable(mLightBVHGlobalIndexBuffer, Span<uint32_t>(bvh.globalLightIndices));
     }
 
-    mTLASDirty |= res.instancesHash != owner.mLastUpdateResult.instancesHash ||
-        res.lightsHash != owner.mLastUpdateResult.lightsHash || boundsHash != mVolumeBoundsHash;
-    mVolumeBoundsHash = boundsHash;
-    owner.mLastUpdateResult = res;
-    return res;
 }
 
 uint64_t GPUScene::UpdateUBO(RendererUBO& globals) const
@@ -466,7 +477,7 @@ uint64_t GPUScene::GetReprojectionHistoryKey(HistoryDomain domain) const
     auto lights = domain == HistoryDomain::Froxel ? mImpl->mFroxelLightHistoryHash : mImpl->mLightHistoryHash;
     return FNV1a64(mImpl->mInstanceHistoryHash, mLastUpdateResult.materialsHash, lights,
                    mLastUpdateResult.volumesHash, mLastUpdateResult.probeHash, mLastUpdateResult.reflectionHash,
-                   mImpl->mDynamicHistoryRevision);
+                   mImpl->mDynamicHistoryRevision, mImpl->mLODRevision);
 }
 
 void GPUScene::PrepareViewMotionHistory(RendererUBO& view, uint64_t& lastSample)

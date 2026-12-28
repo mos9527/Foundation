@@ -74,7 +74,7 @@ FND_GPU_PUBLIC struct GSMesh
 {
     FND_GPU_PUBLIC FPositionFrame frame; // Static BLAS transformData. Unused on dynamic meshes.
     FND_GPU_PUBLIC GSOffsetCount vertices; // Absolute byte offset + count in primitive pages (static FQVertex or dynamic FDynamicVertex).
-    FND_GPU_PUBLIC GSOffsetCount indices; // LOD0 uint32_t indices.
+    FND_GPU_PUBLIC GSOffsetCount indices; // Current BLAS triangle order for static meshes, original IB at zero error.
     FND_GPU_PUBLIC GSOffsetCount groups; // FLODGroup
     FND_GPU_PUBLIC GSOffsetCount meshlets; // FMeshlet
     FND_GPU_PUBLIC uint32_t meshletVtxOffset;

@@ -515,10 +515,11 @@ void GPUScene::Details::FreeGeometry(uint32_t slot)
                 FreelistPush(mCurveBLASFreelist, g.blas);
             }
         }
-        else if (g.blas < mBLASes.size())
+        else
         {
-            mBLASes[g.blas].Reset();
-            FreelistPush(mBLASFreelist, g.blas);
+            ReleaseCut(g.blas, g.cut ? g.cut->offset : UINT32_MAX);
+            g.cut.reset();
+            g.lodSource.reset();
         }
     }
     g.live = false;

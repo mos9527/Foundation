@@ -260,6 +260,7 @@ namespace Editor
         bool autoSyncCameras{};
         Optional<CameraFraming> syncedFraming;
         bool settleHistory{};
+        uint64_t blasLODRevision{};
         HierarchySelection selection;
         bool keepObjectRotation{};
         Vector<uint32_t> selectionMask{GLOBAL_ALLOC};

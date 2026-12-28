@@ -218,6 +218,18 @@ bool GltfViewer::Draw(FExampleOrbitCamera& camera, RHIDeviceCapabilities const& 
                 ImGui::EndDisabled();
             }
 #endif
+            if (caps.raytracingInline)
+            {
+                if (Slider("BLAS LOD error", blasLODError, 0.f, 100.f, "%.6f", true))
+                    (void)gpu.SetStaticMeshLOD(blasLODError);
+                ImGui::SetItemTooltip("Static ray geometry in object space. Zero keeps the original triangles.");
+                float active;
+                auto status = gpu.QueryStaticMeshLOD(active);
+                if (status == GPUScene::Result::InProgress)
+                    ImGui::TextDisabled("Building BLAS... Active error %.6g", active);
+                else if (status != GPUScene::Result::Ready)
+                    ImGui::Text("BLAS build failed. Active error %.6g", active);
+            }
             if (pipeline == Raster)
                 RasterSettings(caps.raytracingInline, probes);
             else

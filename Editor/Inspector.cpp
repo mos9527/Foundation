@@ -1160,6 +1160,21 @@ namespace Editor
 #endif
                 }
             }
+            if (caps.raytracingInline && sections.Show("Ray tracing geometry", "BLAS LOD error mesh detail", false))
+            {
+                bool const baking = w.BakeModeLocked();
+                ImGui::BeginDisabled(baking || w.still || w.game);
+                if (FloatProperty("BLAS LOD error", v.blasLODError, 0.f, 100.f, "%.6f", ImGuiSliderFlags_Logarithmic))
+                    for (auto& [id, other] : w.views)
+                        other.blasLODError = v.blasLODError;
+                ImGui::SetItemTooltip("Object-space simplification error for static ray geometry in all views. "
+                                      "Zero keeps the original triangles. Bakes always use zero.");
+                ImGui::EndDisabled();
+                float active;
+                auto status = w.scene->gpu->QueryStaticMeshLOD(active);
+                ImGui::TextDisabled("Active error %.6g%s", active, status == GPUScene::Result::InProgress ?
+                                    "   Building..." : baking ? "   Baking at LOD 0" : "");
+            }
             if (sections.Show("Textures", "PT mip streaming path tracing resident budget preset upload feedback detail bias fixed residency bake mip level "
                                           "mip filtering anisotropy trilinear force mip zero LOD", false))
             {

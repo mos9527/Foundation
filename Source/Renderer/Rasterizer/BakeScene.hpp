@@ -1,6 +1,13 @@
 #pragma once
 #include "../Renderer.hpp"
 
+inline void CheckBakeMeshLOD(GPUScene const& scene)
+{
+    float error;
+    CHECK(scene.QueryStaticMeshLOD(error) == GPUScene::Result::Ready);
+    CHECK(error == 0.f);
+}
+
 // Bindings used by IBakeLighting.h for both probes and lightmaps.
 inline void BindBakeScene(Renderer* r, PassHandle pass, RendererResources const& gpu, ResourceHandle ubo)
 {

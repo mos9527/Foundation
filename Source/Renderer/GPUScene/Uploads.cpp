@@ -51,6 +51,25 @@ GPUScene::Result GPUScene::Details::Upload(RHIBuffer* dst, Span<const unsigned c
     return Result::InProgress;
 }
 
+void GPUScene::Details::EnsureUploadCapacity(size_t stagingBudget)
+{
+    stagingBudget = std::max<size_t>(stagingBudget, 1u);
+    CHECK_MSG(stagingBudget <= UINT32_MAX - (kUploadStagingAlignment - 1u),
+              "GPUScene upload staging exceeds uint32 copy offset limit: {} bytes", stagingBudget);
+    size_t const requiredCapacity = AlignUp(stagingBudget, kUploadStagingAlignment);
+
+    if (!mImmediateUpload || mImmediateUploadCapacity < requiredCapacity)
+    {
+        if (mImmediateUpload)
+            mImmediateUpload->WaitIdle();
+        mImmediateUploadCapacity = requiredCapacity;
+        // NOTE: BLAS builds happen on their own cmdlists on Graphics queue.
+        mImmediateUpload = ConstructUnique<ImmediateUpload>(mAllocator, mDevice, mImmediateUploadCapacity,
+                                                            RHIDeviceQueueType::Transfer, kUploadStagingBuffers,
+                                                            kBufferAllocationTag);
+    }
+}
+
 bool GPUScene::Details::UploadBatchBegin()
 {
     CHECK(!mActiveUpload);
@@ -84,21 +103,7 @@ bool GPUScene::Details::UploadBatchBegin()
     }
     for (PendingBufferUpload const& pending : state->buffers)
         GPUSceneAccumulateUploadBudget(stagingBudget, pending.data.size());
-    stagingBudget = std::max<size_t>(stagingBudget, 1u);
-    CHECK_MSG(stagingBudget <= UINT32_MAX - (kUploadStagingAlignment - 1u),
-              "GPUScene upload staging exceeds uint32 copy offset limit: {} bytes", stagingBudget);
-    size_t const requiredCapacity = AlignUp(stagingBudget, kUploadStagingAlignment);
-
-    if (!mImmediateUpload || mImmediateUploadCapacity < requiredCapacity)
-    {
-        if (mImmediateUpload)
-            mImmediateUpload->WaitIdle();
-        mImmediateUploadCapacity = requiredCapacity;
-        // NOTE: BLAS builds happen on their own cmdlists on Graphics queue.
-        mImmediateUpload = ConstructUnique<ImmediateUpload>(mAllocator, mDevice, mImmediateUploadCapacity,
-                                                            RHIDeviceQueueType::Transfer, kUploadStagingBuffers,
-                                                            kBufferAllocationTag);
-    }
+    EnsureUploadCapacity(stagingBudget);
     size_t taskCount = 0;
     for (PendingGeometryUpload const& pending : state->geometry)
     {
@@ -192,11 +197,20 @@ void GPUScene::Retire(Vector<GeometryHandle> geometry, Vector<TextureHandle> tex
 GPUScene::Result GPUScene::Details::Poll(size_t timeout)
 {
     std::lock_guard<Mutex> drive(mUploadDriveMutex);
+    if (mActiveUpload && !mActiveUpload->lodChanges.empty())
+    {
+        if (!UploadBatchMoveNext(timeout))
+            return Result::InProgress;
+        mActiveUpload.reset();
+    }
     if (mUploadPending.load(std::memory_order_acquire) == 0)
     {
         if (mActiveUpload)
             mActiveUpload.reset();
         std::lock_guard<Mutex> lock(mUploadStateMutex);
+        // Finish or discard a whole generation before recycling any of its geometry handles.
+        if (PollLOD() == Result::InProgress)
+            return Result::InProgress;
         if (!mRetiredResources.empty())
         {
             std::erase_if(mRetiredResources, [&](RetiredResources const& batch)
@@ -291,10 +305,12 @@ void GPUScene::Details::PrepareUploads(UploadBatchState& state)
               [&](size_t a, size_t b) { return state.geometry[a].footprint > state.geometry[b].footprint; });
     for (size_t index : order)
     {
-        std::lock_guard<Mutex> lock(mUploadStateMutex);
         PendingGeometryUpload& pending = state.geometry[index];
+        auto lod = ReadLODSource(pending);
+        std::lock_guard<Mutex> lock(mUploadStateMutex);
         Geometry* geometry = ResolveGeometry(pending.handle);
         CHECK_MSG(geometry, "Pending geometry references a freed slot");
+        geometry->lodSource = std::move(lod);
         size_t const firstWrite = state.writes.size();
         size_t const staged = pending.mesh
             ? StageMesh(&state.batch, *pending.mesh, geometry->mesh, geometry->offset, state.writes)
@@ -398,6 +414,20 @@ void GPUScene::Details::SubmitUploads(UploadBatchState& state)
 void GPUScene::Details::UploadBatchEnd(UploadBatchState& state)
 {
     std::lock_guard<Mutex> lock(mUploadStateMutex);
+    if (!state.lodChanges.empty())
+    {
+        if (state.lodResult != Result::Ready)
+        {
+            if (!mLODRestart)
+                mLODResult = state.lodResult;
+            mLODRestart = true;
+            return;
+        }
+        CHECK(state.lodChanges.size() == state.geometryBLAS.size());
+        for (size_t i = 0; i < state.lodChanges.size(); ++i)
+            state.lodChanges[i].blas = state.geometryBLAS[i];
+        return;
+    }
     CHECK(state.blasHandles.size() == state.geometryBLAS.size());
     for (size_t i = 0; i < state.blasHandles.size(); ++i)
     {
@@ -405,6 +435,8 @@ void GPUScene::Details::UploadBatchEnd(UploadBatchState& state)
         {
             mTLASDirty = true;
             geometry->blas = state.geometryBLAS[i];
+            if (geometry->lodSource && mLODRequested > 0)
+                RequestLODRebuild();
         }
     }
     // Raster-only meshes finish with the same transfer fence, without a BLAS slot.
