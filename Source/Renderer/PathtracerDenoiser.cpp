@@ -104,6 +104,8 @@ namespace
         size_t constantStride{};
         RendererUBO previous{};
         uint64_t previousSceneHistoryKey{};
+        float3 previousSun{};
+        uint32_t historyLimit{};
         uint32_t sampleNumber{};
         bool initialized{};
 
@@ -323,6 +325,12 @@ namespace
             allocatePool(permanent, {desc->permanentPool, desc->permanentPoolSize}, "History", true);
             allocatePool(transient, {desc->transientPool, desc->transientPoolSize}, "Scratch", false);
             CreateBindings(r);
+            ConfigureHistory(UINT32_MAX);
+        }
+
+        void ConfigureHistory(uint32_t limit)
+        {
+            historyLimit = limit;
             nrd::RelaxSettings settings{};
             settings.minMaterialForDiffuse = 0.0f;
             settings.minMaterialForSpecular = 0.0f;
@@ -336,7 +344,12 @@ namespace
                     std::clamp(config.ptDenoiseSpecularHistory, 1u, nrd::RELAX_MAX_HISTORY_FRAME_NUM);
             }
             else
+            {
                 settings.enableAntiFirefly = true;
+                settings.diffuseMaxAccumulatedFrameNum = std::min(settings.diffuseMaxAccumulatedFrameNum, limit);
+                settings.specularMaxAccumulatedFrameNum = std::min(settings.specularMaxAccumulatedFrameNum, limit);
+                settings.historyFixFrameNum = std::min(settings.historyFixFrameNum, limit - 1);
+            }
             settings.diffuseMaxFastAccumulatedFrameNum =
                 std::min(settings.diffuseMaxFastAccumulatedFrameNum, settings.diffuseMaxAccumulatedFrameNum);
             settings.specularMaxFastAccumulatedFrameNum =
@@ -351,11 +364,15 @@ namespace
             bool const raster = camera == RelaxCamera::Raster;
             if (!raster && initialized && config.ptRenderPaused && *config.ptRenderPaused)
                 return;
-            uint64_t const sceneHistoryKey = scene.GetReprojectionHistoryKey();
-            bool reset = !initialized || !(raster ? config.rasterDenoiseTemporal : config.ptDenoiseTemporal) ||
+            auto domain = raster ? GPUScene::HistoryDomain::RasterLighting : GPUScene::HistoryDomain::Surface;
+            uint64_t const sceneHistoryKey = scene.GetReprojectionHistoryKey(domain);
+            auto limit = raster ? scene.UpdateSunHistoryLimit(previousSun) : UINT32_MAX;
+            bool reset = !initialized || !limit || !(raster ? config.rasterDenoiseTemporal : config.ptDenoiseTemporal) ||
                 sceneHistoryKey != previousSceneHistoryKey || globals->frameNumber != previous.frameNumber + 1u ||
                 HistoryChanged(*globals, previous, camera) ||
                 (!raster && IsTraceDebugView(previous.dbgViewFlags, config.ptSharc));
+            if (reset) limit = UINT32_MAX;
+            if (limit != historyLimit) ConfigureHistory(limit);
             previousSceneHistoryKey = sceneHistoryKey;
             initialized = true;
             if (!raster && IsTraceDebugView(globals->dbgViewFlags, config.ptSharc))

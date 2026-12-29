@@ -1849,15 +1849,20 @@ namespace ProbeExample
         constexpr uint32_t w = 65, h = 63;
         constexpr auto shadows = to_integer(GSLightFlagsBits::UseShadow);
         FExampleOrbitCamera camera{.radius = 2, .rot = quat(0, 0, 0, 1)};
-        auto scene = gpu.BeginScene(1, 1, 3, false);
-        scene.instances[0] = {.scale = {2, 2, 1}, .resourceIndex = box.index};
-        scene.materials[0] = {.baseColorFactor = float4(.55f, .35f, .75f, 1), .metallicFactor = .2f, .roughnessFactor = .55f};
-        scene.lights[0] = {.flags = kGSLightTypeEnvironment, .power = 0};
-        scene.lights[1] = {.flags = kGSLightTypeDirectional | shadows, .color = {1, 0, 0}, .power = 1,
-                           .direction = {0, 0, -1}};
-        scene.lights[2] = {.flags = kGSLightTypePoint | shadows, .color = {0, 0, 1}, .power = 1,
-                           .position = {0, 0, 2}};
-        gpu.EndScene(scene);
+        auto setSun = [&](float angle, float power = 1.f, ProbeVolumeHandle field = {})
+        {
+            auto scene = gpu.BeginScene(1, 1, 3, false);
+            scene.instances[0] = {.scale = {2, 2, 1}, .resourceIndex = box.index};
+            scene.materials[0] = {.baseColorFactor = float4(.55f, .35f, .75f, 1), .metallicFactor = .2f, .roughnessFactor = .55f};
+            scene.lights[0] = {.flags = kGSLightTypeEnvironment, .power = 0};
+            scene.lights[1] = {.flags = kGSLightTypeDirectional | shadows, .color = {1, 0, 0}, .power = power,
+                               .direction = {sin(angle), 0, -cos(angle)}};
+            scene.lights[2] = {.flags = kGSLightTypePoint | shadows, .color = {0, 0, 1}, .power = 1,
+                               .position = {0, 0, 2}};
+            scene.probeField = field;
+            return gpu.EndScene(scene).probeHash;
+        };
+        setSun(0);
         CheckDirectComposition(ctx, gpu, camera);
         float3 reference{};
         constexpr auto ssr = ViewFlagsBits::EnableRasterRTScreenReflections;
@@ -1968,6 +1973,24 @@ namespace ProbeExample
                     if (mode == 13) CHECK(value.y > .7f && value.x < .2f);
                     if (mode >= 7) CHECK(all(lessThanEqual(value, float3(1))));
                 }
+                if (reflections && indirect)
+                {
+                    // This graph runs DIRECT and raster RELAX together in NRD builds.
+                    auto strict = gpu.GetReprojectionHistoryKey();
+                    setSun(.0001f);
+                    CHECK(gpu.GetReprojectionHistoryKey() != strict);
+                    CHECK(render(11).x * 32 == 32);
+                    setSun(.0021f);
+                    CHECK(render(11).x * 32 == 5);
+                    CHECK(render(11).x * 32 == 6);
+                    setSun(.02f);
+                    CHECK(render(11).x * 32 == 1);
+                    CHECK(render(11).x * 32 == 2);
+                    setSun(.02f, 2);
+                    CHECK(render(11).x * 32 == 1);
+                    setSun(0);
+                    std::fprintf(stderr, "Direct sun motion, stationary recovery, cut and power edit passed\n");
+                }
                 ++ubo.ptDenoiseHistoryEpoch;
                 CHECK(render(11).x <= 1.01f / 32);
                 ++ubo.ptDenoiseHistoryEpoch;
@@ -1977,6 +2000,59 @@ namespace ProbeExample
                          spp, scale, reflections, indirect, giScale, bypass);
             Examples_ResetRenderer(ctx);
         }
+
+        // Sun transfer must still refresh the probe atlas on sub-threshold motion.
+        FProbeVolume field;
+        field.grid = {{-2, -2, -2}, {2, 2, 2}, {2, 2, 2}};
+        field.probes.resize(8);
+        field.transfer.resize(8);
+        field.sun.resize(8);
+        field.sunCenter = {0, 0, -1};
+        field.sunTangent = {1, 0, 0};
+        field.sunHalfArc = 1;
+        ProbeVolumeHandle handle;
+        CHECK(gpu.Upload(field, handle) == GPUScene::Result::Ready);
+        auto atlas = setSun(0, 1, handle);
+        auto key = gpu.GetReprojectionHistoryKey(GPUScene::HistoryDomain::RasterLighting);
+        CHECK(setSun(.001f, 1, handle) != atlas);
+        CHECK(gpu.GetReprojectionHistoryKey(GPUScene::HistoryDomain::RasterLighting) == key);
+        setSun(0);
+        gpu.Retire(handle);
+        std::fprintf(stderr, "Direct sun transfer history passed\n");
+    }
+
+    static void CheckAreaLightHistory(GPUScene& gpu, GeometryHandle box)
+    {
+        for (auto type : {kGSLightTypeRect, kGSLightTypeDisk})
+        {
+            auto submit = [&](float width, float power, bool rotated)
+            {
+                auto t = gpu.BeginScene(1, 1, 2);
+                t.instances[0] = {.scale = float3(1), .resourceIndex = box.index};
+                t.materials[0] = {.baseColorFactor = float4(1)};
+                t.lights[0] = {.flags = kGSLightTypeEnvironment};
+                auto u = rotated ? float3(0, 1, 0) : float3(1, 0, 0);
+                t.lights[1] = {.flags = type, .color = float3(1), .power = power, .position = {0, 0, 3},
+                               .direction = {0, 0, -1}, .params = {width, 1, 0, 0},
+                               .dpdu = type == kGSLightTypeRect ? u * width : u,
+                               .dpdv = cross(float3(0, 0, -1), u)};
+                return gpu.EndScene(t).lightsHash;
+            };
+            auto original = submit(1, 1, false);
+            auto key = gpu.GetReprojectionHistoryKey();
+            auto rotated = submit(1, 1, true);
+            CHECK(rotated != original && gpu.GetReprojectionHistoryKey() == key);
+            // One ULP of basis-length error also affects area-normalized power.
+            float width = std::nextafter(1.f, 2.f);
+            CHECK(submit(width, 1 / width, true) != rotated);
+            CHECK(gpu.GetLight(1).params.x == width && gpu.GetReprojectionHistoryKey() == key);
+            submit(1.25f, 1, true);
+            CHECK(gpu.GetReprojectionHistoryKey() != key);
+            key = gpu.GetReprojectionHistoryKey();
+            submit(1.25f, 2, true);
+            CHECK(gpu.GetReprojectionHistoryKey() != key);
+        }
+        std::fprintf(stderr, "Direct area light rotation, size and power history passed\n");
     }
 
     static void CheckDirectOcclusion(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
@@ -2219,6 +2295,7 @@ namespace ProbeExample
         CheckProbeLighting(ctx, gpu, box);
         CheckGTAO(ctx, gpu, box);
         CheckDirectReconstruction(ctx, gpu, box);
+        CheckAreaLightHistory(gpu, box);
         CheckDirectOcclusion(ctx, gpu, box);
         CheckDirectSampling(ctx, gpu, box);
         CheckDirectNoise(ctx, gpu, box);

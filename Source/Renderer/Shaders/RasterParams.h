@@ -85,7 +85,7 @@ FND_GPU_PUBLIC struct RasterDiffuseSettings
 FND_GPU_PUBLIC struct RasterDirectSettings
 {
     FND_GPU_PUBLIC uint32_t width, height;
-    FND_GPU_PUBLIC uint32_t history, spatial, confidence, channel;
+    FND_GPU_PUBLIC uint32_t historyLimit, spatial, confidence, channel;
 };
 FND_GPU_PUBLIC struct RasterScreenSettings
 {

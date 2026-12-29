@@ -193,8 +193,10 @@ struct GPUScene::Details
     Vector<GSInstancePose> mPreviousPoseRows;
     uint64_t mSceneSample{0};
     uint64_t mInstanceHistoryHash{kFNV1a64OffsetBasis};
+    Vector<float3> mAreaLightHistory{mAllocator}; // Last hashed width, height and power in sorted area-light order.
     uint64_t mLightHistoryHash{kFNV1a64OffsetBasis};
-    uint64_t mFroxelLightHistoryHash{kFNV1a64OffsetBasis};
+    uint64_t mSunMotionLightHash{kFNV1a64OffsetBasis};
+    uint64_t mSunMotionProbeHash{};
     uint64_t mDynamicHistoryRevision{0};
     bool mPosesPending{false}, mHoldMotionHistory{false};
     void ResolveInstanceHistory(GPUSceneTables const& tables, UpdateResult& result);

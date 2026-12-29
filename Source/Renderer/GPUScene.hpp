@@ -371,8 +371,11 @@ public:
     void PrepareViewMotionHistory(RendererUBO& view, uint64_t& lastSample);
     // Stable across reprojectable motion. Changes on instance identity, shading edits or
     // dynamic writes without valid history. Temporal consumers compare it per rendered view.
-    enum class HistoryDomain { Surface, Froxel };
+    enum class HistoryDomain { Surface, Froxel, RasterLighting };
     [[nodiscard]] uint64_t GetReprojectionHistoryKey(HistoryDomain domain = HistoryDomain::Surface) const;
+    // Froxel and RasterLighting exclude the primary sun's transform. Track its motion per pass and view.
+    [[nodiscard]] float UpdateSunConfidence(float3& previousSun) const;
+    [[nodiscard]] uint32_t UpdateSunHistoryLimit(float3& previousSun) const;
     struct HistoryDraw { uint32_t instanceIndex, indexCount; };
     [[nodiscard]] Span<const HistoryDraw> GetGeometryHistoryDraws() const;
     // Rebuild raster graphs when a new post-opaque queue becomes active.

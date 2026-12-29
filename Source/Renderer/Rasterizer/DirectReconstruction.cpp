@@ -85,15 +85,19 @@ RasterDirectOutput ReconstructRasterDirect(RasterFeatureContext const& ctx, Rend
             g->BindTextureUAV(p, surface.Current(), "nextSurface", kCompute, View(kUint, 3));
             g->BindTextureUAV(p, confidence, "confidenceOut", kCompute, View(kConfidence));
         },
-        [=, frame = UINT64_MAX, previous = UINT32_MAX, key = uint64_t{}](PassHandle p, Renderer* g, RHICommandList* cmd) mutable
+        [=, frame = UINT64_MAX, previous = UINT32_MAX, key = uint64_t{}, sun = float3(0)]
+        (PassHandle p, Renderer* g, RHICommandList* cmd) mutable
         {
             auto const& u = *ctx.globals;
-            auto next = Core::FNV1a64(ctx.gpu->GetReprojectionHistoryKey(), u.ptDenoiseHistoryEpoch,
+            auto sceneKey = ctx.gpu->GetReprojectionHistoryKey(GPUScene::HistoryDomain::RasterLighting);
+            auto next = Core::FNV1a64(sceneKey, u.ptDenoiseHistoryEpoch,
                 u.cameraProjection, u.zNear, u.cameraTanHalfFov.x, u.cameraTanHalfFov.y, u.proj[2][2], u.proj[3][2],
                 u.dbgMaterialFlags, u.rasterRTShadowBias, u.neeATCandidates);
-            settings.history = temporal && frame != UINT64_MAX && frame + 1 == g->GetFrame() &&
+            bool valid = temporal && frame != UINT64_MAX && frame + 1 == g->GetFrame() &&
                 previous + 1 == u.frameNumber && next == key && g->IsPreviousValid(surface) &&
                 g->IsPreviousValid(d) && g->IsPreviousValid(s) && g->IsPreviousValid(moments);
+            auto limit = ctx.gpu->UpdateSunHistoryLimit(sun);
+            settings.historyLimit = valid ? limit : 0;
             frame = g->GetFrame();
             previous = u.frameNumber;
             key = next;

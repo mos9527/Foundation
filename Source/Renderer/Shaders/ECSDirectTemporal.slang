@@ -26,7 +26,7 @@ History Reproject(uint2 pixel, uint id, float3 normal, float roughness, float z,
 {
     History h = {};
     reason = 1; // Reset or disabled.
-    if (!settings.history || globalParams.frameNumber == 0) return h;
+    if (!settings.historyLimit || globalParams.frameNumber == 0) return h;
     float2 center;
     float expected;
     if (!PreviousRasterReceiver(pixel, id, z, center, expected, reason)) return h;
@@ -134,7 +134,7 @@ void main(uint2 at : SV_DispatchThreadID, uint2 lane : SV_GroupThreadID, uint in
     {
         h = Reproject(pixel, id, unpackUnitOctahedralSnorm(packed.xy * 2 - 1), roughness, z, reason);
         bool valid = h.d.a > 0;
-        float2 oldAge = float2(h.d.a, h.s.a);
+        float2 oldAge = min(float2(h.d.a, h.s.a), float(settings.historyLimit));
         float2 observed = ObservedConfidence(h.moments);
         // Compare the observed variance of a frame mean with a per-draw prior.
         // Approximate Var(draw) by N * Var(mean), leaving the actual moments intact.

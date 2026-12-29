@@ -224,6 +224,8 @@ Each valid opaque shadow texel receives one measurement every frame. [Trace](Sha
 
 ### DIRECT diagnostics
 
+**Moving lights.** DIRECT and raster RELAX track the first directional light per view. Changes below about 0.57° per rendered frame can reuse history. Both filters [limit the number of previous frames](GPUScene/SceneTables.cpp) as the angle increases. At 0.002 radians, DIRECT's **History length** shows up to five frames including the current one. At a direction-vector distance of 0.01 or more, both filters restart. The probe atlas still updates for every sun movement. Other directional lights, power edits and camera cuts retain their existing reset behavior. Local light transforms preserve history, with a relative tolerance of 0.001% on area-light dimensions and power to absorb rotation roundoff.
+
 In the Editor, select **Denoising → Rendered lighting → DIRECT**. Turn temporal accumulation and the direct spatial filter on or off independently. **Viewport → Display → DIRECT denoiser** runs an isolated DIRECT preview even when Rendered uses another mode. Its channel selector changes the [debug pass](Shaders/ECSDirectDebug.slang) without invalidating history. Red and cyan show diffuse and specular in the paired views. The channel tooltips give the other color keys.
 
 - [Trace](Shaders/ECSRasterDirect.slang) averages the light selection PMF weighted by visibility over all draws. A draw contributes zero to this prior if it produces no light or an active guide lacks its ID. A multi-candidate reservoir has a different winner distribution, so it gets a conservative zero prior.

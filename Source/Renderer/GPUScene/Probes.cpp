@@ -405,21 +405,32 @@ bool GPUScene::Details::PrepareProbes(GPUSceneTables const& tables, UpdateResult
     Span<const GSLight> lights = tables.probeLights.empty() ? Span<const GSLight>(tables.lights) : tables.probeLights;
     auto const& previous = owner.mLastUpdateResult;
     auto h = tables.probeField;
+    mSunMotionProbeHash = 0;
     if (!h.IsValid())
         return previous.probeVolumes.count != 0;
     CHECK_MSG(owner.Query(h) == Result::Ready, "Invalid probe field handle");
     auto const& v = mProbeSlots[h.index].volume;
     bool dynamic = !v.transfer.empty();
-    res.probeHash = FNV1a64(h.index, h.version);
+    mSunMotionProbeHash = res.probeHash = FNV1a64(h.index, h.version);
     if (dynamic)
     {
         res.probeHash = FNV1a64CombineBytes(res.probeHash, &lights[0], sizeof(GSLight));
         res.probeHash = FNV1a64CombineBytes(res.probeHash, owner.mEnvSHCoeffs.data(), sizeof(owner.mEnvSHCoeffs));
         res.probeHash = FNV1a64Combine(res.probeHash, owner.HasEnvironmentMap());
+        mSunMotionProbeHash = res.probeHash;
         if (!v.sun.empty())
             for (auto& l : lights)
                 if (GSLightTypeCPU(l) == kGSLightTypeDirectional)
+                {
+                    // Always relight the atlas. Only suppress the tracked sun's transform in the
+                    // denoiser key, since the filtered probe light list can omit the primary sun.
                     res.probeHash = FNV1a64CombineBytes(res.probeHash, &l, sizeof(l));
+                    auto light = l;
+                    if (tables.lights.size() > 1 && GSLightTypeCPU(tables.lights[1]) == kGSLightTypeDirectional &&
+                        light.direction == tables.lights[1].direction)
+                        light.position = light.direction = float3(0);
+                    mSunMotionProbeHash = FNV1a64CombineBytes(mSunMotionProbeHash, &light, sizeof(light));
+                }
     }
     if (res.probeHash == previous.probeHash && previous.probeVolumes.count)
     {

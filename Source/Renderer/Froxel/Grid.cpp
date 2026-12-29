@@ -183,15 +183,7 @@ namespace Froxel
             (!field.params.depthCull || renderer.IsPreviousValid(field.visibleSlices)) &&
             nextKey == key && view.frameNumber == frame + 1 &&
             (view.cameraProjection != uint32_t(CameraProjection::Orthographic) || dot(direction, cameraDirection) > .97f);
-        float3 nextSun{};
-        if (scene.GetLightCount() > 1)
-        {
-            auto light = scene.GetLight(1);
-            if ((light.flags & kGSLightTypeMask) == kGSLightTypeDirectional)
-                nextSun = light.direction;
-        }
-        // Fade history over a 0.01 radian sun movement instead of resetting on every animation tick.
-        float confidence = std::max(0.f, 1 - 100 * length(nextSun - sun));
+        float confidence = scene.UpdateSunConfidence(sun);
         if (valid && confidence > 0)
         {
             bool paused = config.ptRenderPaused && *config.ptRenderPaused;
@@ -202,7 +194,6 @@ namespace Froxel
             samples = push.historyWeight > 0 ? std::min(64u, samples + 1) : push.missSamples;
         frame = view.frameNumber;
         key = nextKey;
-        sun = nextSun;
         cameraDirection = direction;
         return push;
     }

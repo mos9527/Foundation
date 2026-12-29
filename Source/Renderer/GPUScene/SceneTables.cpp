@@ -306,9 +306,10 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
     }
     res.materialsHash = FNV1a64(tables.materials);
     res.lightsHash = FNV1a64(tables.lights);
-    // Moving local lights should not restart RELAX and FSR across the entire image.
+    // Moving local lights should not restart temporal reconstruction across the entire image.
     // Keep the full lightsHash for uploads, TLAS and light BVH updates.
-    mLightHistoryHash = mFroxelLightHistoryHash = kFNV1a64OffsetBasis;
+    mSunMotionLightHash = kFNV1a64OffsetBasis;
+    size_t areaIndex = 0;
     for (size_t i = 0; i < tables.lights.size(); ++i)
     {
         auto light = tables.lights[i];
@@ -316,18 +317,31 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
         if (type == kGSLightTypePoint || type == kGSLightTypeSpot ||
             type == kGSLightTypeDisk || type == kGSLightTypeRect)
         {
-            // Shape and size are in params, independent of the transformed basis.
             light.position = light.direction = light.dpdu = light.dpdv = float3(0);
         }
-        mLightHistoryHash = FNV1a64CombineBytes(mLightHistoryHash, &light, sizeof(light));
-        if (!tables.volumes.empty())
+        if (type == kGSLightTypeDisk || type == kGSLightTypeRect)
         {
-            // Froxel history weights the primary sun's angular motion per view.
-            if (i == 1 && type == kGSLightTypeDirectional)
-                light.position = light.direction = float3(0);
-            mFroxelLightHistoryHash = FNV1a64CombineBytes(mFroxelLightHistoryHash, &light, sizeof(light));
+            // Basis lengths and area-normalized power can drift by a few ULPs during rotation.
+            // Compare against the last hashed values so slow, deliberate edits still accumulate.
+            float3 current(light.params.x, light.params.y, light.power);
+            if (areaIndex == mAreaLightHistory.size())
+                mAreaLightHistory.push_back(current);
+            auto& reference = mAreaLightHistory[areaIndex++];
+            if (any(greaterThan(abs(current - reference), 1e-5f * abs(reference))))
+                reference = current;
+            light.params.x = reference.x;
+            light.params.y = reference.y;
+            light.power = reference.z;
         }
+        if (i == 1 && type == kGSLightTypeDirectional)
+            light.position = light.direction = float3(0);
+        mSunMotionLightHash = FNV1a64CombineBytes(mSunMotionLightHash, &light, sizeof(light));
     }
+    mAreaLightHistory.resize(areaIndex);
+    // Strict consumers still invalidate on any sun transform change.
+    mLightHistoryHash = mSunMotionLightHash;
+    if (tables.lights.size() > 1 && GSLightTypeCPU(tables.lights[1]) == kGSLightTypeDirectional)
+        mLightHistoryHash = FNV1a64CombineBytes(mLightHistoryHash, &tables.lights[1], sizeof(GSLight));
     res.materials = UploadTable(mMaterialBuffer, tables.materials, res.materialsHash,
                                 owner.mLastUpdateResult.materials, owner.mLastUpdateResult.materialsHash);
     // The binding table is one contiguous snapshot. Pass its device address at recording time so
@@ -543,10 +557,31 @@ void GPUScene::InvalidateGeometryHistory(GeometryHandle handle)
 
 uint64_t GPUScene::GetReprojectionHistoryKey(HistoryDomain domain) const
 {
-    auto lights = domain == HistoryDomain::Froxel ? mImpl->mFroxelLightHistoryHash : mImpl->mLightHistoryHash;
+    auto lights = domain == HistoryDomain::Surface ? mImpl->mLightHistoryHash : mImpl->mSunMotionLightHash;
+    auto probes = domain == HistoryDomain::RasterLighting ? mImpl->mSunMotionProbeHash : mLastUpdateResult.probeHash;
     return FNV1a64(mImpl->mInstanceHistoryHash, mLastUpdateResult.materialsHash, lights,
-                   mLastUpdateResult.volumesHash, mLastUpdateResult.probeHash, mLastUpdateResult.reflectionHash,
+                   mLastUpdateResult.volumesHash, probes, mLastUpdateResult.reflectionHash,
                    mImpl->mDynamicHistoryRevision, mImpl->mLODRevision);
+}
+
+float GPUScene::UpdateSunConfidence(float3& previousSun) const
+{
+    float3 sun(0);
+    if (GetLightCount() > 1 && GSLightTypeCPU(mCommittedLights[1]) == kGSLightTypeDirectional)
+        sun = mCommittedLights[1].direction;
+    // For small rotations the chord between unit directions approximates radians.
+    float confidence = std::max(0.f, 1 - 100 * length(sun - previousSun));
+    previousSun = sun;
+    return confidence;
+}
+
+uint32_t GPUScene::UpdateSunHistoryLimit(float3& previousSun) const
+{
+    // N prior frames contribute N/(N+1) of a running mean. Limit that weight during motion.
+    float c = UpdateSunConfidence(previousSun);
+    if (c <= 0) return 0;
+    if (c >= 1) return UINT32_MAX;
+    return std::max(1u, uint32_t(std::round(c / (1 - c))));
 }
 
 void GPUScene::PrepareViewMotionHistory(RendererUBO& view, uint64_t& lastSample)
