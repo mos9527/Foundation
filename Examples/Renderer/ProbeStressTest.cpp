@@ -172,7 +172,7 @@ namespace
         float shift{};
         args("shift", 0.f) >> shift;
         float3 lower = float3(-1.91f, -.91f, -.93f) + shift;
-        ProbeBakeSettings settings{.grid = {lower, lower + float3(kPitch * Count, 5.4f, 5.4f), {2 * Count + 1, 4, 4}},
+        ProbeBakeSettings settings{.grid = {lower, lower + float3(kPitch * float(Count), 5.4f, 5.4f), {2 * Count + 1, 4, 4}},
                                    .bounces = 2, .visibility = true, .adaptive = true,
                                    .precomputeRadianceTransfer = false, .surfaceCache = false};
         args("samples", 512) >> settings.samples;
@@ -186,6 +186,16 @@ namespace
             return error;
         if (field.cellVisibility.empty())
             return "Bake produced no octant visibility.";
+        if (args["test"] && args["shared-faces"])
+        {
+            CHECK(debug.blockedQuadrants <= debug.disputedQuadrants);
+            CHECK(field.sharedFaces.empty() == (debug.faceCornerRays == 0));
+            Vector<unsigned char> bytes(GLOBAL_ALLOC);
+            FProbeVolume decoded;
+            CHECK(EncodeProbeVolume(field, bytes) && DecodeProbeVolume(bytes, decoded));
+            CHECK(decoded.sharedFaces == field.sharedFaces);
+            field = std::move(decoded);
+        }
         ProbeVolumeHandle handle;
         if (gpu.Upload(field, handle) != GPUScene::Result::Ready)
             return "Could not upload the probe field.";
@@ -200,12 +210,13 @@ namespace
     constexpr const char* kViews[] = {
         "Compare", "Octants", "Exact RT", "PT", "Bricks", "Validity", "Weights", "Irradiance"};
 
-    void CompareLighting(Renderer* r, RendererOutputs& out, RendererOutputs const& exact)
+    void CompareLighting(Renderer* r, RendererOutputs& out, RendererOutputs const& exact, ResourceHandle baseline)
     {
         auto size = out.extent;
         auto src = out.diffuse;
         CHECK(out.aovFormat == RHIResourceFormat::R16G16B16A16SignedFloat && out.aovFormat == exact.aovFormat);
-        out.extent.x *= 3;
+        const bool faces = baseline != kInvalidHandle;
+        out.extent.x *= faces ? 5 : 3;
         out.diffuse = r->CreateResource("APV comparison",
             RHITextureDesc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage |
                                     RHITextureUsageBits::TransferSource,
@@ -213,11 +224,12 @@ namespace
         r->CreatePass("Compare APV visibility", RHIDeviceQueueType::Graphics, 0,
             [=](PassHandle pass, Renderer* r)
             {
-                r->BindShader(pass, RHIShaderStageBits::Compute, "main",
-                              r->GetApplication()->ResolveRelativePathBase("Data/Shaders/ProbeStressCompare.spv"));
+                auto file = faces ? "Data/Shaders/ProbeStressCompareFaces.spv" : "Data/Shaders/ProbeStressCompare.spv";
+                r->BindShader(pass, RHIShaderStageBits::Compute, "main", r->GetApplication()->ResolveRelativePathBase(file));
                 RHITextureViewDesc view{.format = out.aovFormat, .range = RHITextureSubresourceRange::Create()};
                 constexpr auto cs = RHIPipelineStageBits::ComputeShader;
                 r->BindTextureSRV(pass, src, "octants", cs, view);
+                if (faces) r->BindTextureSRV(pass, baseline, "original", cs, view);
                 r->BindTextureSRV(pass, exact.diffuse, "exactRT", cs, view);
                 r->BindTextureUAV(pass, out.diffuse, "panels", cs, view);
             },
@@ -239,6 +251,8 @@ namespace
         RendererUBO ubo{};
         ExampleInputState input;
         bool hud{true};
+        bool useFaces{};
+        uint32_t Columns() const { return view == Compare ? (useFaces ? 5 : 3) : 1; }
         ResourceHandle linear{kInvalidHandle}, png{kInvalidHandle};
         RHIExtent2D output{};
 
@@ -247,6 +261,7 @@ namespace
             cfg.renderExtent = extent;
             cfg.probeDebug = view >= Bricks ? view - Bricks + 1 : 0;
             cfg.probeExactVisibility = view == Exact;
+            cfg.probeSharedVisibility = useFaces;
             r->BeginSetup();
             auto resources = CreateGPUSceneRendererResources(r, &gpu);
             BuildGPUSceneUpdatePass(r, resources);
@@ -255,6 +270,15 @@ namespace
                 Example_BuildExampleProgressivePathTracerRenderGraph(r, &ubo, resources, cfg, out);
             else
             {
+                ResourceHandle baseline = kInvalidHandle;
+                if (view == Compare && useFaces)
+                {
+                    auto stock = cfg;
+                    stock.probeSharedVisibility = false;
+                    RendererOutputs original;
+                    BuildRasterRenderGraph(r, &ubo, resources, stock, original, {});
+                    baseline = original.diffuse;
+                }
                 BuildRasterRenderGraph(r, &ubo, resources, cfg, out, {});
                 if (view == Compare)
                 {
@@ -262,7 +286,7 @@ namespace
                     rt.probeExactVisibility = true;
                     RendererOutputs exact;
                     BuildRasterRenderGraph(r, &ubo, resources, rt, exact, {});
-                    CompareLighting(r, out, exact);
+                    CompareLighting(r, out, exact, baseline);
                 }
             }
             output = out.extent;
@@ -284,6 +308,8 @@ namespace
         void Controls(RHIExtent2D size, StringView stats, float dt)
         {
             auto before = view;
+            bool wasFaces = useFaces;
+            if (input.KeyPressed(SDLK_F)) useFaces = !useFaces;
             bool reset = input.KeyPressed(SDLK_R);
             if (input.KeyPressed(SDLK_H)) hud = !hud;
             if (input.KeyPressed(SDLK_SPACE)) view = view == Octants ? Exact : Octants;
@@ -311,24 +337,29 @@ namespace
                 for (uint32_t i = 0; i < std::size(kViews); ++i)
                     if (button(kViews[i], i == view))
                         view = View(i);
+                if (button("Shared faces [F]", useFaces)) useFaces = !useFaces;
                 Examples_Text(input, Format("{} | {}", kShots[index].subject, stats));
                 if (view == Compare)
                 {
-                    Examples_Text(input, "Octants");
-                    input.uiX = int(size.x / 3) + 16;
-                    input.uiY = input.uiLastItemY;
-                    Examples_Text(input, "Exact RT");
-                    input.uiX = int(2 * size.x / 3) + 16;
-                    input.uiY = input.uiLastItemY;
-                    Examples_Text(input, "Orange: extra red | Cyan: missing blue");
+                    constexpr const char* normal[] = {"Octants", "Exact RT", "Orange: extra red | Cyan: missing blue"};
+                    constexpr const char* shared[] = {"Octants", "Shared faces", "Exact RT", "Octants error",
+                                                      "Faces error"};
+                    for (uint32_t col = 0; col < Columns(); ++col)
+                    {
+                        input.uiX = int(col * size.x / Columns()) + 16;
+                        if (col)
+                            input.uiY = input.uiLastItemY;
+                        Examples_Text(input, useFaces ? shared[col] : normal[col]);
+                    }
                 }
                 input.uiY = std::max(input.uiY, int(size.y) - 52);
                 Examples_Text(input, "Space: Octants / Exact RT | C: compare | P: PT | R: reset | H: hide");
                 Examples_Text(input, FExampleOrbitCamera::kControlsText);
             }
             Examples_PopScale(input);
-            input.wantResizeOrRebuild |= before != view;
-            if (reset) camera = Home(index);
+            input.wantResizeOrRebuild |= before != view || wasFaces != useFaces;
+            if (reset)
+                camera = Home(index);
             if (camera.Update(input, dt) || reset)
                 ubo.accumulatedFrames = 0;
         }
@@ -337,33 +368,48 @@ namespace
         {
             auto* pixels = r->DerefResource(linear).Get<RHIBuffer*>()->Map<uint16_t>();
             uint32_t w = cfg.renderExtent.x, h = cfg.renderExtent.y;
-            uint32_t leaks = 0, drops = 0;
-            float peak = 0, signal = 0;
-            double excess = 0;
-            for (uint32_t y = 0; y < h; ++y)
-                for (uint32_t x = 0; x < w; ++x)
-                {
-                    auto* a = pixels + 4 * (output.x * y + x);
-                    auto* b = a + 4 * w;
-                    float red = unpackHalf1x16(a[0]) - unpackHalf1x16(b[0]);
-                    float blue = unpackHalf1x16(b[2]) - unpackHalf1x16(a[2]);
-                    if (!std::isfinite(red) || !std::isfinite(blue)) return false;
-                    leaks += red > .02f;
-                    drops += blue > .02f;
-                    peak = std::max(red, peak);
-                    excess += std::max(0.f, red);
-                    signal = std::max(signal, unpackHalf1x16(b[2]));
-                }
-            double count = double(w) * h;
-            Println("{:8}  red+ >.02: {:6.2f}%  mean+ {:.5f}  peak+ {:.4f}  blue- >.02: {:6.2f}%",
-                    kShots[index].name, 100 * leaks / count, excess / count, peak, 100 * drops / count);
-            return signal > 0;
+            uint32_t variants = useFaces ? 2 : 1;
+            for (uint32_t i = 0; i < variants; ++i)
+            {
+                uint32_t leaks = 0, drops = 0;
+                float peak = 0, signal = 0;
+                double excess = 0, loss = 0;
+                for (uint32_t y = 0; y < h; ++y)
+                    for (uint32_t x = 0; x < w; ++x)
+                    {
+                        auto* row = pixels + 4 * (output.x * y + x);
+                        auto* a = row + 4 * w * i;
+                        auto* b = row + 4 * w * variants;
+                        float red = unpackHalf1x16(a[0]) - unpackHalf1x16(b[0]);
+                        float blue = unpackHalf1x16(b[2]) - unpackHalf1x16(a[2]);
+                        if (!std::isfinite(red) || !std::isfinite(blue))
+                            return false;
+                        leaks += red > .02f;
+                        drops += blue > .02f;
+                        peak = std::max(red, peak);
+                        excess += std::max(0.f, red);
+                        loss += std::max(0.f, blue);
+                        signal = std::max(signal, unpackHalf1x16(b[2]));
+                    }
+                double count = double(w) * h;
+                if (useFaces)
+                    Println("{} {:8}  red+ >.02: {:6.2f}%  mean+ {:.6f}  peak+ {:.4f}  blue- >.02: {:6.2f}%  mean- {:.6f}",
+                            i ? "faces" : "stock", kShots[index].name, 100 * leaks / count, excess / count, peak,
+                            100 * drops / count, loss / count);
+                else
+                    Println("{:8}  red+ >.02: {:6.2f}%  mean+ {:.5f}  peak+ {:.4f}  blue- >.02: {:6.2f}%",
+                            kShots[index].name, 100 * leaks / count, excess / count, peak, 100 * drops / count);
+                if (signal <= 0)
+                    return false;
+            }
+            return true;
         }
     };
 
     String Run(ExampleVulkanContext& ctx, SDL_Window* window, GPUScene& gpu, argh::parser const& args)
     {
         Preview p;
+        p.useFaces = args["shared-faces"];
         auto shot = args.params().find("case");
         if (shot != args.params().end())
         {
@@ -408,7 +454,7 @@ namespace
                 if (p.input.wantResizeOrRebuild)
                 {
                     Examples_ResetRenderer(ctx);
-                    if (p.view == Compare) size.x /= 3;
+                    size.x /= p.Columns();
                     p.Setup(ctx.renderer.get(), gpu, max(Examples_RenderExtent(size), RHIExtent2D(16)), false, false);
                     p.input.wantResizeOrRebuild = false;
                 }
@@ -425,6 +471,7 @@ namespace
         args("width", test ? 384 : 640) >> size.x;
         args("height", test ? 240 : 480) >> size.y;
         if (size.x < 16 || size.y < 16 || size.x > 4096 || size.y > 4096) return "Invalid capture size.";
+        if (size.x * p.Columns() > 16384) return "Comparison width exceeds 16384 pixels.";
         auto* r = ctx.renderer.get();
         p.Setup(r, gpu, size, test, capture);
         uint32_t rows = test && shot == args.params().end() ? Count : 1;

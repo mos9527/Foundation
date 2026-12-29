@@ -11,6 +11,7 @@ static const uint ProbePlacementMode = 8;
 static const uint ProbeReflectionMode = 9;
 static const uint ProbeCellsMode = 10;
 static const uint ProbePilotMode = 11;
+static const uint ProbeFacesMode = 12;
 
 struct ProbeBatch
 {
@@ -221,10 +222,46 @@ float4 ProbeGeometry(float3 p, uint lane, inout PCG rng, float placementRange,
 groupshared uint cellMasks[64];
 groupshared uint octantMasks[8];
 
+bool ProbeSegmentClear(float3 from, float3 to, inout PCG rng)
+{
+    RayDesc ray;
+    if (!ProbeVisibilitySegment(from, to, ray)) return true;
+    HitPayload hit;
+    return !ProbeTraceRay(ray.Origin, ray.Direction, ray.TMax, rng, hit, true, ray.TMin);
+}
+
+// Six tasks per disputed quadrant: face center, half-span and four shared
+// corners. Use the same contributors and alpha handling as the octant bake.
+void TraceFace(uint index)
+{
+    if (index >= batch.batchSize) return;
+    uint base = batch.taskBase + index * 6;
+    ProbeTask center = tasks[base];
+    ProbeTask span = tasks[base + 1];
+    PCG rng = PCG(uint2(span.id, batch.seed), center.first);
+    uint result = 16; // Geometry between the octant centers vetoes sharing.
+    if (ProbeSegmentClear(center.position - span.position, center.position + span.position, rng))
+    {
+        result = 0;
+        for (uint bits = center.id; bits; bits &= bits - 1)
+        {
+            uint k = firstbitlow(bits);
+            if (ProbeSegmentClear(center.position, tasks[base + 2 + k].position, rng))
+                result |= 1u << k;
+        }
+    }
+    probeSums[batch.resultBase + index] = float4(float(result), 0, 0, 0);
+}
+
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 {
+    if (batch.mode == ProbeFacesMode)
+    {
+        TraceFace(group.x * 64 + lane);
+        return;
+    }
     if (batch.mode == ProbeCellsMode)
     {
         uint corner = lane & 7;
@@ -232,12 +269,10 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         ProbeTask center = tasks[batch.taskBase + group.x * 8 + (lane >> 3)];
         float3 origin = asfloat(uint3(center.first, center.count, center.origins));
         bool visible = target.placementScale != 0;
-        RayDesc ray;
-        if (visible && ProbeVisibilitySegment(origin, target.position, ray))
+        if (visible)
         {
             PCG rng = PCG(uint2(target.id, center.id), lane);
-            HitPayload hit;
-            visible = !ProbeTraceRay(ray.Origin, ray.Direction, ray.TMax, rng, hit, true, ray.TMin);
+            visible = ProbeSegmentClear(origin, target.position, rng);
         }
         cellMasks[lane] = visible ? 1u << corner : 0;
         GroupMemoryBarrierWithGroupSync();

@@ -6,6 +6,7 @@
 #include <Renderer/Rasterizer/GTAO.hpp>
 #include <Renderer/Rasterizer/LightmapBake.hpp>
 #include <Renderer/Rasterizer/ProbeBake.hpp>
+#include <Renderer/Rasterizer/ProbeFaces.hpp>
 #include <Renderer/Rasterizer/TAA.hpp>
 #if FOUNDATION_WITH_FSR
 #include <Renderer/FSR.hpp>
@@ -923,6 +924,74 @@ namespace ProbeExample
         }
         // RGB now isolates corners 5, 6 and 7. One centroid gave 8%, 48%, 12%.
         filtered({.5f,.5f,.8f}, blind, 3.f * float3(0,.4f,.2f));
+    }
+
+    static void CheckSharedFaces()
+    {
+        for (uint32_t axis = 0; axis < 3; ++axis)
+        {
+            FProbeVolume v;
+            v.grid.counts = uint3(2);
+            ++v.grid.counts[axis];
+            v.grid.upper = float3(v.grid.counts - 1u);
+            v.probes.resize(v.grid.Size());
+            v.samplePositions.resize(v.grid.Size());
+            v.validity = {0xfffu};
+            v.cells.assign(2, ~0u);
+            v.cellVisibility.resize(2);
+            v.cellVisibility[0][7] = 128;
+            CHECK(v.FinalizeSampling());
+            auto tasks = ProbeVisibility::FindDisputes(v);
+            float3 center(.75f);
+            center[axis] = 1;
+            CHECK(tasks.size() == 1 && tasks[0].disputed == 8 && tasks[0].center == center);
+            uint32_t tap = 7 ^ (1u << axis);
+            Vector<ProbeVisibility::FaceMasks> masks(2, ProbeVisibility::FaceMasks{}, GLOBAL_ALLOC);
+            ProbeVisibility::ResolveFace(v, tasks[0], 16, masks);
+            ProbeVisibility::PackFaces(v, masks);
+            CHECK(v.sharedFaces.empty());
+            ProbeVisibility::ResolveFace(v, tasks[0], 8, masks);
+            CHECK(masks[1][axis * 2] == 1ull << (9 * tap));
+            ProbeVisibility::ResolveFace(v, tasks[0], 0, masks);
+            CHECK(masks[0][axis * 2 + 1] == 1ull << 63);
+            ProbeVisibility::PackFaces(v, masks);
+            Vector<unsigned char> bytes(GLOBAL_ALLOC);
+            FProbeVolume decoded;
+            CHECK(EncodeProbeVolume(v, bytes) && DecodeProbeVolume(bytes, decoded));
+            CHECK(decoded.sharedFaces == v.sharedFaces && decoded.sharedFaces.size() == 6);
+            decoded.sharedFaces[0] += 64;
+            CHECK(!decoded.Valid());
+            decoded.sharedFaces = v.sharedFaces;
+            decoded.sharedFaces[2] |= 1;
+            CHECK(!decoded.Valid());
+            CHECK(!DecodeProbeVolume({bytes.data(), bytes.size() - 4}, decoded));
+            v.validity[0] = 0;
+            CHECK(ProbeVisibility::FindDisputes(v).empty());
+            v.validity[0] = 0xfffu;
+            v.cellVisibility[1][tap] = uint8_t(1u << tap);
+            CHECK(ProbeVisibility::FindDisputes(v).empty());
+        }
+        // X = 1 crosses two L1 bricks and their L2 children. Coincident sites
+        // with different physical probe IDs must not share a result.
+        FProbeVolume split;
+        split.grid = {{0, 0, 0}, {2, 1, 1}, {3, 2, 2}};
+        split.cells = {0, 1};
+        split.children.assign(54, ~0u);
+        split.children[2] = 2;
+        split.children[27] = 3;
+        split.bricks.resize(4);
+        split.cellVisibility.resize(2 + 4 * 27);
+        for (uint32_t b : {0u, 2u})
+        {
+            split.bricks[b].index[3] = 12 + b;
+            split.cellVisibility[2 + 27 * b + 2][1] = 2;
+        }
+        CHECK(ProbeVisibility::FindDisputes(split).empty());
+        split.bricks[1].index[0] = 12;
+        split.bricks[3].index[0] = 14;
+        auto tasks = ProbeVisibility::FindDisputes(split);
+        CHECK(tasks.size() == 2 && tasks[0].right == 2 + 27 && tasks[1].right == 2 + 3 * 27);
+        std::fprintf(stderr, "Shared face mapping and codec checks passed\n");
     }
 
     static void CheckCellVisibility(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
@@ -3691,6 +3760,7 @@ namespace ProbeExample
         CheckMaterialStreaming(ctx, gpu, box);
         CheckProbeAtlas(ctx, gpu, box);
         CheckProbeMasks(ctx, gpu, box);
+        CheckSharedFaces();
         CheckCellVisibility(ctx, gpu, box);
         CheckLocalReflections(ctx, gpu, box);
         CheckProbeLighting(ctx, gpu, box);

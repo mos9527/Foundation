@@ -88,6 +88,12 @@ Boundary edges indicate openings. Inconsistent winding, edges shared by more tha
 
 Open **APV** at the bottom right of a raster viewport to adjust the current preview. **Lit**, **Irradiance** and **Bake Only** each keep their own exposure in that viewport. **Lit preview** adds an offset after camera metering. The other two views use their own exposure independently of the camera.
 
+The Editor requires FAPV v12. Rebake older fields before use.
+
+Adaptive bakes store extra visibility tests where neighboring cells disagree. **Shared face visibility** is on by default. Switch it off in the **APV** menu to compare the same field using its original octants. **Exact visibility (RT)** bypasses the baked masks.
+
+In **Diffuse probes**, **APV noise radius** controls how far opaque **Lit** samples may move along the surface. It starts at zero. Try 0.02 m with TAA or FSR for a visible seam. Without temporal reconstruction the pattern stays fixed. Large radii can soften real occlusion edges. Exact RT and diagnostic views keep their original sample positions.
+
 Enable **Probe spheres** in **Diffuse probes** and choose **Irradiance** for **Sphere color**. Use **Sphere exposure** to brighten the spheres across all viewports. The surface, diagnostic colors and outlines stay unchanged. The **Diffuse probes** panel also shows the active viewport's exposure control.
 
 Preview sliders range from -12 to +12 EV. Ctrl-click to enter a value or right-click to reset to 0 EV. These adjustments leave the bake, camera settings, Play and still renders unchanged.

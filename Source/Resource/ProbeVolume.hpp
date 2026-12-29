@@ -70,7 +70,8 @@ struct FProbeSun
 };
 struct FProbeVolume
 {
-    static constexpr uint32_t FormatVersion = 11;
+    static constexpr uint32_t FormatVersion = 12;
+    static constexpr uint32_t MaxFaceWordsPerCell = 1 + 2 * 6;
     enum BakeOption : uint32_t
     {
         AdaptiveLayout = 1u << 0,
@@ -93,6 +94,9 @@ struct FProbeVolume
     AssetArray<float3> samplePositions{GLOBAL_ALLOC};
     // Two little-endian words per cell, with invalid corners removed. Base cells then 27 per brick.
     AssetArray<FProbeCellVisibility> cellVisibility{GLOBAL_ALLOC};
+    // One header per cell (relative word offset << 6 | side bits), then
+    // two XOR words per changed side in -X,+X,-Y,+Y,-Z,+Z order.
+    AssetArray<uint32_t> sharedFaces{GLOBAL_ALLOC};
     // Classified fields without octant tests use just one corner mask per cell, four per word.
     AssetArray<uint32_t> cellValidity{GLOBAL_ALLOC};
     // Call after baking the topology, raw octant visibility and final probe validity.

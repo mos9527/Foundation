@@ -14,7 +14,7 @@ namespace ProbeExample
         bool visible{true}, moving{true}, enableTAA{}, enableGTAO{};
         float phase{}, skyMax{}, sunMax{};
 
-        bool Update(ExampleInputState& input, RendererConfig& cfg, FProbeVolume const& field, bool rayQueries,
+        bool Update(ExampleInputState& input, RendererConfig& cfg, RendererUBO& ubo, FProbeVolume const& field, bool rayQueries,
                     DemoScene& demo, BrickOverlay& wires, float dt)
         {
             bool resetCamera = input.KeyPressed(SDLK_R);
@@ -70,6 +70,15 @@ namespace ProbeExample
                 rebuild |= ImGui::Checkbox("Exact visibility (RT)", &cfg.probeExactVisibility);
                 ImGui::SetItemTooltip("Trace to the final probe positions instead of using baked visibility masks.");
             }
+            if (!field.cellVisibility.empty())
+            {
+                ImGui::BeginDisabled(field.sharedFaces.empty() || (rayQueries && cfg.probeExactVisibility));
+                rebuild |= ImGui::Checkbox("Shared face visibility", &cfg.probeSharedVisibility);
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                    ImGui::SetTooltip("%s", field.sharedFaces.empty() ? "No shared face corrections in this bake." :
+                                      "Blend disputed corners near cell faces. Exact RT bypasses this.");
+                ImGui::EndDisabled();
+            }
             if (!field.transfer.empty())
                 rebuild |= ImGui::Checkbox("Specular sky occlusion", &cfg.probeSpecularOcclusion);
             ImGui::BeginDisabled(cfg.probeDebug != 0);
@@ -78,6 +87,11 @@ namespace ProbeExample
             ImGui::EndDisabled();
             ImGui::SameLine();
             rebuild |= ImGui::Checkbox("GTAO", &enableGTAO);
+            ImGui::BeginDisabled(cfg.probeDebug != 0 || (rayQueries && cfg.probeExactVisibility));
+            if (ImGui::SliderFloat("Noise", &ubo.probeNoiseRadius, 0.f, .05f, "%.3f m", ImGuiSliderFlags_AlwaysClamp))
+                ubo.accumulatedFrames = 0;
+            ImGui::SetItemTooltip("APV sample radius along the surface. Zero disables noise. TAA averages a moving pattern.");
+            ImGui::EndDisabled();
 
             ImGui::SeparatorText("Placement");
             wires.Controls(input);
@@ -202,9 +216,12 @@ namespace ProbeExample
         const GTAOConfig gtao{};
         const TAAConfig taa{};
         panel.enableGTAO = args["gtao"];
-        panel.enableTAA = args["taa"];
+        panel.enableTAA = (args["taa"] || (demo.rotunda && window)) && !args["no-taa"];
+        args("noise", demo.rotunda ? .02f : 0.f) >> ubo.probeNoiseRadius;
+        ubo.probeNoiseRadius = std::clamp(ubo.probeNoiseRadius, 0.f, .05f);
         args("debug", 0) >> cfg.probeDebug;
         cfg.probeExactVisibility = args["exact"];
+        cfg.probeSharedVisibility = !args["no-shared-faces"];
         cfg.probeSpecularOcclusion = !args["no-specular-occlusion"];
         ResourceHandle readback = kInvalidHandle;
         if (window)
@@ -220,7 +237,7 @@ namespace ProbeExample
                 float dt = float(now - previous) * 1e-9f;
                 previous = now;
                 const auto sky = demo.sky, angle = demo.angle;
-                const bool reset = panel.Update(input, cfg, volume, ctx.device->GetCapabilities().raytracingInline,
+                const bool reset = panel.Update(input, cfg, ubo, volume, ctx.device->GetCapabilities().raytracingInline,
                                                 demo, wires, dt);
                 ImGui::EndFrame();
                 if (reset)

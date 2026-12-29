@@ -24,7 +24,7 @@
 #include "Details.hpp"
 #include "ProbeVisibility.hpp"
 
-static_assert(sizeof(GSProbeVolume) == 228 && sizeof(float3) == 12);
+static_assert(sizeof(GSProbeVolume) == 232 && sizeof(float3) == 12);
 
 GPUScene::Result GPUScene::Upload(FProbeVolume const& source, ProbeVolumeHandle& handle)
 {
@@ -268,8 +268,8 @@ namespace
     // just like the adaptive bricks, so no linear footprint can cross an atlas seam.
     uint3 CoarseTiles(FProbeVolume const& v) { return (v.grid.counts + 1u) / 3u; }
     uint32_t Product(uint3 n) { return n.x * n.y * n.z; }
-    uint32_t Linear(uint3 p, uint3 n) { return p.x + n.x * (p.y + n.y * p.z); }
-    uint3 Unflatten(uint32_t i, uint3 n) { return {i % n.x, i / n.x % n.y, i / (n.x * n.y)}; }
+    using ProbeVisibility::Linear;
+    using ProbeVisibility::Unflatten;
 
     FProbeBrick TileIndices(FProbeVolume const& v, uint32_t tile)
     {
@@ -318,18 +318,8 @@ namespace
 
     uint32_t ProbeOctantAt(FProbeVolume const& v, uint3 p, uint32_t scale, uint32_t tap)
     {
-        const uint3 dims = v.grid.counts - 1u;
-        if (any(greaterThanEqual(p, dims * scale))) return ~0u;
-        uint32_t cell = Linear(p / scale, dims);
-        if (scale != 1)
-        {
-            uint32_t brick = v.cells[cell];
-            if (scale == 9 && brick != ~0u)
-                brick = v.children[27 * brick + Linear(p / 3u % 3u, uint3(3))];
-            if (brick == ~0u) return ~0u;
-            cell = uint32_t(v.cells.size()) + 27 * brick + Linear(p % 3u, uint3(3));
-        }
-        return v.cellVisibility[cell][tap];
+        uint32_t cell = ProbeVisibility::CellAt(v, p, scale);
+        return cell == ~0u ? ~0u : v.cellVisibility[cell][tap];
     }
 
     // An empty or partial mask gets three four-bit faces. A full opposite face gets one mask and four edge bits.
@@ -406,25 +396,7 @@ Vector<uint32_t> PackProbeVisibility(FProbeVolume const& v)
             dst[4] |= (recovery >> 8) << (4 * o);
         }
     };
-    const uint3 dims = v.grid.counts - 1u;
-    const uint32_t base = uint32_t(v.cells.size());
-    for (uint32_t i = 0; i < base; ++i)
-    {
-        auto p = Unflatten(i, dims);
-        pack(i, p, 1);
-        uint32_t brick = v.cells[i];
-        if (brick == ~0u) continue;
-        for (uint32_t j = 0; j < 27; ++j)
-        {
-            auto q = 3u * p + Unflatten(j, uint3(3));
-            pack(base + 27 * brick + j, q, 3);
-            if (v.children.empty()) continue;
-            uint32_t child = v.children[27 * brick + j];
-            if (child == ~0u) continue;
-            for (uint32_t k = 0; k < 27; ++k)
-                pack(base + 27 * child + k, 3u * q + Unflatten(k, uint3(3)), 9);
-        }
-    }
+    ProbeVisibility::ForEachCell(v, pack);
     return words;
 }
 
@@ -655,7 +627,8 @@ void GPUScene::Details::CommitProbes(GPUSceneTables const& tables, UpdateResult&
                    .validityBits = upload(v.cellVisibility.empty() ? v.cellValidity : v.validity),
                    .partitionLUT = partitionLUT, .cellPartitions = ~0u,
                    .skyTextures = {~0u, ~0u, ~0u},
-                   .samplePositions = mDevice->GetCapabilities().raytracingInline ? upload(v.samplePositions) : ~0u};
+                   .samplePositions = mDevice->GetCapabilities().raytracingInline ? upload(v.samplePositions) : ~0u,
+                   .sharedFaces = upload(v.sharedFaces)};
             if (!v.cellVisibility.empty())
             {
                 uint32_t cells = uint32_t(v.cellVisibility.size());

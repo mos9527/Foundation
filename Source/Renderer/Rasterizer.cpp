@@ -175,6 +175,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
             if (gpu.probeVolumeBuffer == kInvalidHandle)
                 view.probeVolumes = {};
             view.reflectionNormalization = normalizeReflections;
+            view.probeSharedVisibility = cfg.probeSharedVisibility;
             view.rasterCoverageFrame = temporalCoverage ? view.frameNumber : 0u;
             view.rasterPackedHDR = packedHDR;
             view.rasterQueueMask = queues;

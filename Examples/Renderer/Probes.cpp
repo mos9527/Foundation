@@ -38,7 +38,7 @@ String DemoScene::PrepareProbes(ExampleVulkanContext& ctx, argh::parser const& a
         settings.lightSamplerMode = args["uniform-lights"] ? LightSampler::Uniform : LightSampler::BVH;
         settings.sunHalfArc = settings.precomputeRadianceTransfer && sun ? 60.f : 0.f;
         settings.adaptiveSampling = !args["fixed"];
-        args("samples", rotunda ? 512 : 4096) >> settings.samples;
+        args("samples", rotunda ? 1024 : 4096) >> settings.samples;
         args("target-gather-rse", 0.f) >> settings.targetGatherRSE;
         args("max-gather-samples", std::max(settings.samples, settings.maxGatherSamples)) >> settings.maxGatherSamples;
         args("training-samples", 0) >> settings.trainingSamples;
@@ -61,7 +61,7 @@ String DemoScene::PrepareProbes(ExampleVulkanContext& ctx, argh::parser const& a
         args("absolute-training-tolerance", ProbeBakeSettings::DefaultAbsoluteTrainingTolerance) >> settings.absoluteTrainingTolerance;
         args("seed", 0) >> settings.seed;
         args("levels", rotunda ? 2 : 1) >> settings.subdivisionLevels;
-        args("budget", rotunda ? 20480 : 0) >> settings.maxProbes;
+        args("budget", rotunda ? 40960 : 0) >> settings.maxProbes;
 
         // Center the baked arc at noon, then preview at the requested sun angle.
         Commit(settings.sunHalfArc ? 0.f : angle);

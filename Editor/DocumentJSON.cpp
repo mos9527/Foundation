@@ -286,13 +286,16 @@ namespace Editor
                 if constexpr (A::loading)
                     c.frontLayer = frontDirect ? RasterFrontLayer::Full : RasterFrontLayer::Off;
                 a.named("viewFlags,cullFlags", c.viewFlags.value, c.cullFlags.value);
-                VALUES(c.probeSpecularOcclusion, c.probeExactVisibility, u.lodThreshold, u.rasterRTShadowBias,
+                VALUES(c.probeSpecularOcclusion, c.probeExactVisibility, c.probeSharedVisibility, u.probeNoiseRadius,
+                       u.lodThreshold, u.rasterRTShadowBias,
                        c.rasterMinLightTileIncidentEnergy, c.rasterShadowScalePercent, c.rasterLocalLightSamples,
                        c.rasterGIScalePercent, c.rasterBilinearUpsampling, c.rasterDenoise, c.rasterDenoiseTemporal,
                        c.rasterReflectionStrength, c.rasterReflectionMaxRoughness, c.rasterReflectionMaxDistance,
                        c.rasterReflectionOriginBias, c.rasterReflectionDepthTolerance, c.rasterReflectionScreenFade,
                        c.rasterIndirectStrength, c.rasterIndirectSamples, c.rasterIndirectMaxDistance,
                        c.rasterIndirectOriginBias, c.rasterIndirectDepthTolerance, c.rasterIndirectScreenFade);
+                if constexpr (A::loading)
+                    u.probeNoiseRadius = std::clamp(u.probeNoiseRadius, 0.f, .05f);
                 group("gtao", [&]
                 {
                     VALUES(v.enableGTAO, v.gtao.radiusPixels, v.gtao.radiusWorld, v.gtao.intensity, v.gtao.bias,

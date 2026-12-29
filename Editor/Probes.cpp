@@ -697,6 +697,11 @@ namespace Editor
                                   hasSky ? "Use baked sky visibility for environment reflections in Lit."
                                          : "Enable Precompute Radiance Transfer and rebake to store sky visibility.");
             ImGui::EndDisabled();
+            bool hasFaces = std::ranges::any_of(publishedProbes, [](auto& p) { return !p.field->sharedFaces.empty(); });
+            ImGui::BeginDisabled(!hasFaces || (device->GetCapabilities().raytracingInline && view.config.probeExactVisibility));
+            if (ImGui::MenuItem("Shared face visibility", nullptr, &view.config.probeSharedVisibility))
+                view.rebuild = true;
+            ImGui::EndDisabled();
             ImGui::Separator();
             auto& region = SelectedProbe();
             auto debug = FindProbeDebug(region.field);
@@ -867,12 +872,17 @@ namespace Editor
                         activeProbes->cellVisibility.empty() ? "" : ", octant visibility");
             ImGui::Text("%zu probes, %zu bricks, %.2f MiB", activeProbes->probes.size(), activeProbes->bricks.size(),
                         double(activeProbes->StorageBytes()) / 1048576.);
+            if (!activeProbes->sharedFaces.empty())
+                ImGui::TextDisabled("Shared face visibility    %.1f KiB", activeProbes->sharedFaces.size() / 256.);
             if (auto debug = FindProbeDebug(activeProbes); debug && debug->leafCells)
             {
                 ImGui::TextDisabled("Visibility varies in %u / %u leaf cells (%.1f%%), %u uncovered",
                                     debug->disagreeingCells, debug->leafCells,
                                     100.f * debug->disagreeingCells / debug->leafCells, debug->uncoveredCells);
                 ImGui::SetItemTooltip("Eight subcell centers tested against the eight corner probes at bake time.");
+                if (debug->disputedQuadrants)
+                    ImGui::TextDisabled("Shared faces    %u disputed quadrants, %u blocked, %u corner rays",
+                                        debug->disputedQuadrants, debug->blockedQuadrants, debug->faceCornerRays);
             }
             if (auto debug = FindProbeDebug(activeProbes); debug && (debug->trainingPaths || debug->targetCacheRSE > 0 || debug->targetGatherRSE > 0))
             {
@@ -913,6 +923,19 @@ namespace Editor
             }
             else
                 ImGui::TextDisabled("Static probes have no specular sky occlusion.");
+            const bool exact = device->GetCapabilities().raytracingInline && view.config.probeExactVisibility;
+            const bool hasFaces = std::ranges::any_of(publishedProbes, [](auto& p) { return !p.field->sharedFaces.empty(); });
+            ImGui::BeginDisabled(!hasFaces || exact);
+            if (ImGui::Checkbox("Shared face visibility", &view.config.probeSharedVisibility))
+                view.rebuild = true;
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("Blend visibility near cell faces for adaptive bakes in this viewport. Exact RT bypasses it.");
+            ImGui::EndDisabled();
+            ImGui::BeginDisabled(exact || view.config.probeDebug != 0);
+            if (ImGui::SliderFloat("APV noise radius", &view.ubo.probeNoiseRadius, 0.f, .05f, "%.3f m", ImGuiSliderFlags_AlwaysClamp))
+                view.ubo.accumulatedFrames = 0;
+            ImGui::SetItemTooltip("Jitter opaque Lit lookups along the surface. Zero disables noise. TAA or FSR averages samples.");
+            ImGui::EndDisabled();
             if (device->GetCapabilities().raytracingInline)
             {
                 if (ImGui::Checkbox("Exact visibility (RT)", &view.config.probeExactVisibility))

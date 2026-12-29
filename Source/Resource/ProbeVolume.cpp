@@ -12,7 +12,7 @@ namespace
 {
     constexpr uint32_t maxProbes = 1u << 20;
     constexpr uint32_t magic = 0x56504146; // FAPV
-    enum : uint32_t { HasValidity = 1, HasTransfer = 2, HasSun = 4, HasCellVisibility = 8 };
+    enum : uint32_t { HasValidity = 1, HasTransfer = 2, HasSun = 4, HasCellVisibility = 8, HasSharedFaces = 16 };
     struct Header
     {
         uint32_t tag, version;
@@ -121,7 +121,7 @@ size_t FProbeVolume::StorageBytes() const
 {
     return probes.size() * sizeof(FProbeSH) + (cells.size() + children.size()) * 4 +
         bricks.size() * sizeof(FProbeBrick) + (brickNeighbors.size() + validity.size()) * sizeof(uint32_t) +
-        cellVisibility.size() * sizeof(FProbeCellVisibility) + cellValidity.size() * sizeof(uint32_t) +
+        cellVisibility.size() * sizeof(FProbeCellVisibility) + (cellValidity.size() + sharedFaces.size()) * sizeof(uint32_t) +
         samplePositions.size() * sizeof(float3) + transfer.size() * sizeof(FProbeTransfer) + sun.size() * sizeof(FProbeSun);
 }
 
@@ -245,6 +245,34 @@ bool FProbeVolume::Valid() const
         if (n % 32 && (validity.back() >> (n % 32)))
             return false;
     }
+    if (!sharedFaces.empty())
+    {
+        // The shader walks the side bits in ascending order. Validate every
+        // address and disallow a flip outside the four facing taps/corners.
+        size_t next = cellVisibility.size();
+        if (!next || sharedFaces.size() < next) return false;
+        for (size_t i = 0; i < cellVisibility.size(); ++i)
+        {
+            uint32_t header = sharedFaces[i];
+            if (!header) continue;
+            if ((header >> 6) != next || !(header & 63u)) return false;
+            for (uint32_t sides = header & 63u; sides; sides &= sides - 1)
+            {
+                if (next + 2 > sharedFaces.size()) return false;
+                uint32_t side = std::countr_zero(sides);
+                constexpr uint8_t faces[] = {0x55, 0xaa, 0x33, 0xcc, 0x0f, 0xf0};
+                uint64_t mask = sharedFaces[next] | (uint64_t(sharedFaces[next + 1]) << 32);
+                if (!mask) return false;
+                for (uint32_t tap = 0; tap < 8; ++tap)
+                {
+                    uint32_t allowed = (faces[side] & (1u << tap)) ? faces[side] : 0u;
+                    if (uint8_t(mask >> (8 * tap)) & ~allowed) return false;
+                }
+                next += 2;
+            }
+        }
+        if (next != sharedFaces.size()) return false;
+    }
     for (auto& p : probes)
         if (p.rgb[27] || !ValidHalves(p.rgb))
             return false;
@@ -277,7 +305,8 @@ bool EncodeProbeVolume(FProbeVolume const& v, Vector<unsigned char>& bytes)
     if (!v.Valid())
         return false;
     uint32_t flags = (v.validity.empty() ? 0u : HasValidity) | (v.transfer.empty() ? 0u : HasTransfer) |
-        (v.sun.empty() ? 0u : HasSun) | (v.cellVisibility.empty() ? 0u : HasCellVisibility);
+        (v.sun.empty() ? 0u : HasSun) | (v.cellVisibility.empty() ? 0u : HasCellVisibility) |
+        (v.sharedFaces.empty() ? 0u : HasSharedFaces);
     Header h{magic, FProbeVolume::FormatVersion, v.sourceHash, v.grid, uint32_t(v.probes.size()), uint32_t(v.bricks.size()),
              uint32_t(v.children.size()), flags, v.paths, v.bounces, v.bakeOptions, v.sunCenter, v.sunTangent,
              v.sunHalfArc};
@@ -302,6 +331,7 @@ bool EncodeProbeVolume(FProbeVolume const& v, Vector<unsigned char>& bytes)
     put(v.samplePositions);
     put(v.transfer);
     put(v.sun);
+    put(v.sharedFaces);
     std::memcpy(bytes.data(), &h, sizeof(h));
     return true;
 }
@@ -316,7 +346,8 @@ bool DecodeProbeVolume(Span<const unsigned char> bytes, FProbeVolume& volume, As
         return false;
     const uint32_t base = h.grid.Size();
     if (!base || h.probeCount < base || h.probeCount > maxProbes ||
-        (h.flags & ~(HasValidity | HasTransfer | HasSun | HasCellVisibility)) ||
+        (h.flags & ~(HasValidity | HasTransfer | HasSun | HasCellVisibility | HasSharedFaces)) ||
+        ((h.flags & HasSharedFaces) && !(h.flags & HasCellVisibility)) ||
         ((h.flags & HasCellVisibility) && !(h.flags & HasValidity)) || h.childCount > 27u * CellCount(h.grid) ||
         h.brickCount > CellCount(h.grid) + h.childCount)
         return false;
@@ -354,7 +385,16 @@ bool DecodeProbeVolume(Span<const unsigned char> bytes, FProbeVolume& volume, As
         !take(v.cellValidity, CellValidityWords(v)) ||
         !take(v.samplePositions, (h.flags & HasValidity) ? h.probeCount : 0) ||
         !take(v.transfer, (h.flags & HasTransfer) ? h.probeCount : 0) ||
-        !take(v.sun, (h.flags & HasSun) ? h.probeCount : 0) || offset != bytes.size() || !v.Valid())
+        !take(v.sun, (h.flags & HasSun) ? h.probeCount : 0))
+        return false;
+    if (h.flags & HasSharedFaces)
+    {
+        size_t count = (bytes.size() - offset) / sizeof(uint32_t);
+        if (count < v.cellVisibility.size() || count > v.cellVisibility.size() * FProbeVolume::MaxFaceWordsPerCell ||
+            !take(v.sharedFaces, count))
+            return false;
+    }
+    if (offset != bytes.size() || !v.Valid())
         return false;
     volume = std::move(v);
     return true;

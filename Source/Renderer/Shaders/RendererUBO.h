@@ -157,6 +157,8 @@ public struct UBO
     RENDERER_UBO_MEMBER uint32_t neeATIndependentRNG RENDERER_UBO_DEFAULT(0u);
     RENDERER_UBO_MEMBER uint32_t neeATDenseFeedback RENDERER_UBO_DEFAULT(1u);
     RENDERER_UBO_MEMBER uint32_t neeATCandidates RENDERER_UBO_DEFAULT(1u);
+    RENDERER_UBO_MEMBER uint32_t probeSharedVisibility RENDERER_UBO_DEFAULT(1u);
+    RENDERER_UBO_MEMBER float probeNoiseRadius RENDERER_UBO_DEFAULT(0.f); // Lit surface tangent disk in metres.
 };
 
 // Here fbWidth/fbHeight are display dimensions; renderWidth/renderHeight address the internal targets.

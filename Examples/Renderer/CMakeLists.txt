@@ -47,9 +47,15 @@ slangc_compile(Shader_ProbeStressCompare
     SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/ProbeStressCompare.slang"
     OUTPUT_DIR "${SHADER_BUILD_DIR}"
 )
+slangc_compile(Shader_ProbeStressCompareFaces
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/ProbeStressCompare.slang"
+    OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME ProbeStressCompareFaces
+    DEFINES PROBE_FACES=1
+)
 add_example(ExampleRenderer_ProbeStressTest "ProbeStressTest.cpp")
 target_link_libraries(ExampleRenderer_ProbeStressTest PRIVATE Example_Renderer)
-add_dependencies(ExampleRenderer_ProbeStressTest Foundation_Shaders Shader_PostprocessBasic Shader_ProbeStressCompare)
+add_dependencies(ExampleRenderer_ProbeStressTest Foundation_Shaders Shader_PostprocessBasic Shader_ProbeStressCompare
+                 Shader_ProbeStressCompareFaces)
 
 add_example(ExampleRenderer_Dynamic "Dynamic.cpp")
 target_link_libraries(ExampleRenderer_Dynamic PUBLIC Example_Common Example_Renderer)

@@ -1,6 +1,6 @@
 #include "BakeScene.hpp"
 #include "ProbeBake.hpp"
-#include "../GPUScene/ProbeVisibility.hpp"
+#include "ProbeFaces.hpp"
 #include <bit>
 #include <glm/gtc/packing.hpp>
 
@@ -30,7 +30,8 @@ namespace
             Placement,
             Reflection,
             Cells,
-            Pilot
+            Pilot,
+            Faces
         };
         uint32_t firstSample{}, batchSize{}, totalSamples{}, bounces{};
         uint32_t seed{}, mode{}, stride{}, prt{};
@@ -119,6 +120,7 @@ struct ProbeBake::State
         Pilot,
         Fine,
         MoveFine,
+        Faces,
         TrainCache,
         RefineCache,
         Lighting,
@@ -181,21 +183,26 @@ struct ProbeBake::State
     float range{}, clearance{};
     Vector<float3> positions{GLOBAL_ALLOC};
     Vector<uint32_t> work{GLOBAL_ALLOC}, moved{GLOBAL_ALLOC};
+    Vector<ProbeVisibility::FaceQuery> faces{GLOBAL_ALLOC};
+    Vector<ProbeVisibility::FaceMasks> flips{GLOBAL_ALLOC};
 
     float3 WorldPosition(float3 lattice) const
     {
         return asset.grid.axes * (asset.grid.lower + lattice * step);
     }
 
+    void FinalizePositions()
+    {
+        if (visibility.empty() || !asset.validity.empty()) return;
+        asset.samplePositions.assign(positions.begin(), positions.end());
+        asset.validity.resize((positions.size() + 31) / 32, 0u);
+        for (uint32_t i = 0; i < positions.size(); ++i)
+            if (visibility[i].range > 0) asset.validity[i / 32] |= 1u << (i % 32);
+    }
+
     bool FinalizeLayout()
     {
-        if (!visibility.empty())
-        {
-            asset.samplePositions.assign(positions.begin(), positions.end());
-            asset.validity.resize((asset.probes.size() + 31) / 32, 0u);
-            for (uint32_t i = 0; i < asset.probes.size(); ++i)
-                if (visibility[i].range > 0) asset.validity[i / 32] |= 1u << (i % 32);
-        }
+        FinalizePositions();
         return asset.FinalizeSampling();
     }
 
@@ -220,7 +227,8 @@ struct ProbeBake::State
                         .nx = g.counts.x, .ny = g.counts.y, .nz = g.counts.z,
                         .children = upload(asset.children), .cells = upload(asset.cells),
                         .bricks = upload(asset.bricks), .brickNeighbors = upload(asset.brickNeighbors),
-                        .visibility = upload(PackProbeVisibility(asset)), .validityBits = upload(asset.cellValidity)};
+                        .visibility = upload(PackProbeVisibility(asset)), .validityBits = upload(asset.cellValidity),
+                        .sharedFaces = upload(asset.sharedFaces)};
         const mat3 dual = transpose(inverse(g.axes));
         for (int a = 0; a < 3; ++a)
         {
@@ -338,6 +346,41 @@ struct ProbeBake::State
                 list[i * 8 + j] = {positions[id], id, center.x, center.y, center.z, visibility[id].range > 0};
             }
         }
+    }
+
+    void FaceTasks(Task* list, uint32_t first, uint32_t count) const
+    {
+        // Reuse six of the eight placement task slots. Each GPU lane gets
+        // one guard segment and up to four disputed corner segments.
+        for (uint32_t i = 0; i < count; ++i, list += 6)
+        {
+            auto const& q = faces[first + i];
+            list[0] = {q.center, q.disputed, uint32_t(q.axis) * 8 + q.tap};
+            list[1] = {asset.grid.axes[q.axis] * (.25f * step[q.axis] / q.scale), q.left};
+            for (uint32_t k = 0; k < 4; ++k)
+            {
+                if (!(q.disputed & (1u << k))) continue;
+                auto id = ProbeVisibility::Corner(asset, q.right, ProbeVisibility::LowSide(q.axis, k));
+                list[2 + k] = {positions[id], id};
+            }
+        }
+    }
+
+    void FinishFaces(float4 const* results, uint32_t count)
+    {
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            auto const& q = faces[cursor++];
+            uint32_t answer = uint32_t(results[i].x);
+            if (answer == 16) ++debug.blockedQuadrants;
+            else debug.faceCornerRays += std::popcount(q.disputed);
+            ProbeVisibility::ResolveFace(asset, q, answer, flips);
+        }
+        if (cursor != faces.size()) return;
+        ProbeVisibility::PackFaces(asset, flips);
+        faces = Vector<ProbeVisibility::FaceQuery>(GLOBAL_ALLOC);
+        flips = Vector<ProbeVisibility::FaceMasks>(GLOBAL_ALLOC);
+        StartLighting();
     }
 
     struct Candidate
@@ -1011,7 +1054,19 @@ struct ProbeBake::State
             return;
         }
         cellScores = Vector<uint8_t>(GLOBAL_ALLOC);
-        StartLighting();
+        // All levels and relocations are final. Resolve disagreements before
+        // the receiver guide asks for the exact same weights as shading.
+        FinalizePositions();
+        faces = ProbeVisibility::FindDisputes(asset);
+        debug.disputedQuadrants = uint32_t(faces.size());
+        if (faces.empty())
+        {
+            StartLighting();
+            return;
+        }
+        flips.resize(asset.cellVisibility.size(), ProbeVisibility::FaceMasks{});
+        stage = Faces;
+        batch.mode = Batch::Faces;
     }
 
     // A probe writes its SH and summary exactly once at retirement. Addresses
@@ -1392,7 +1447,8 @@ void ProbeBake::BuildGraph(RHIApplicationHandle<RHIDevice> device, PipelineCache
         // Half-open 3^3 brick lattices are disjoint. Only the lower corner is inherited.
         uint32_t base = settings.grid.Size();
         uint32_t bricks = (s.budget - base) / 26;
-        uint32_t words = base + (27 + 64 + 1) * bricks + kProbeVisibilityWords * (base + 27 * bricks);
+        uint32_t wordsPerCell = kProbeVisibilityWords + (settings.adaptive ? FProbeVolume::MaxFaceWordsPerCell : 0u);
+        uint32_t words = base + (27 + 64 + 1) * bricks + wordsPerCell * (base + 27 * bricks);
         RHIBufferDesc upload{.resource = {.heap = RHIDeviceHeapType::Upload,
                                           .hostAccess = RHIResourceHostAccess::WriteOnly, .coherent = true},
                              .usage = RHIBufferUsageBits::StorageBuffer, .size = words * sizeof(uint32_t)};
@@ -1520,7 +1576,7 @@ void ProbeBake::BuildGraph(RHIApplicationHandle<RHIDevice> device, PipelineCache
                     if (!state->dispatchCount)
                         return;
                     auto m = state->dispatches[0].params.mode;
-                    if (m == Batch::Geometry || m == Batch::Placement || m == Batch::Cells)
+                    if (m == Batch::Geometry || m == Batch::Placement || m == Batch::Cells || m == Batch::Faces)
                         runRange(pass, r, cmd, 0, state->dispatchCount);
                 });
         }
@@ -1708,7 +1764,8 @@ bool ProbeBake::Submit(Submission& slot, uint32_t index)
         // cursor counts retired groups. Include the one earlier range that may
         // still be queued when recording the other half of the ring.
         uint32_t first = s.cursor + (s.pending ? s.submissions[s.head].groups : 0);
-        uint32_t total = uint32_t(b.mode == Batch::Cells ? s.cellScores.size() : s.work.size());
+        uint32_t total = uint32_t(b.mode == Batch::Cells ? s.cellScores.size() :
+                                  b.mode == Batch::Faces ? s.faces.size() : s.work.size());
         slot.groups = std::min({chunk, s.budget, total - first});
         slot.resultBase = index * s.resultStride;
         slot.checkpoint = first + slot.groups == total;
@@ -1716,6 +1773,14 @@ bool ProbeBake::Submit(Submission& slot, uint32_t index)
             b.batchSize = std::min(settings.batchSize, 64u - b.firstSample % 64);
         if (b.mode == Batch::Cells)
             s.CellTasks(list, first, slot.groups);
+        else if (b.mode == Batch::Faces)
+        {
+            s.FaceTasks(list, first, slot.groups);
+            // Retirement counts quadrants, dispatch counts 64-lane groups.
+            auto params = b;
+            params.batchSize = slot.groups;
+            s.dispatches[s.dispatchCount++] = {params, (slot.groups + 63) / 64};
+        }
         else
             for (uint32_t i = 0; i < slot.groups; ++i)
             {
@@ -1759,6 +1824,11 @@ void ProbeBake::Consume(Submission const& slot)
         return;
     }
     auto results = [&] { return graph->DerefResource(readback).Get<RHIBuffer*>()->Map<float4>() + slot.resultBase; };
+    if (slot.mode == Batch::Faces)
+    {
+        s.FinishFaces(results(), slot.groups);
+        return;
+    }
     if (b.mode == Batch::Cells)
     {
         auto* scores = results();
@@ -1896,6 +1966,8 @@ const char* ProbeBake::StageName() const
         return "Estimating lighting";
     case State::Fine:
         return "Refining";
+    case State::Faces:
+        return "Testing shared probe faces";
     case State::TrainCache:
         return state->batch.mode == Batch::Survey ? "Mapping probes" : "Training";
     case State::RefineCache:
@@ -1934,11 +2006,13 @@ float ProbeBake::Progress() const
         return -1.f;
     if (s.stage < State::TrainCache)
     {
+        if (s.stage == State::Faces)
+            return .099f + .001f * float(s.cursor) / s.faces.size();
         if (s.batch.mode == Batch::Cells)
         {
             float fraction = float(s.cursor) / s.cellScores.size();
             float start = s.asset.bricks.empty() ? .05f : (s.firstBrick ? .095f : .075f);
-            return start + (s.asset.bricks.empty() ? .01f : .005f) * fraction;
+            return start + (s.asset.bricks.empty() ? .01f : s.firstBrick ? .004f : .005f) * fraction;
         }
         float stageFraction = float(s.cursor) / s.work.size();
         if (s.stage == State::Pilot)
@@ -1996,8 +2070,12 @@ bool ProbeBake::Finish(FProbeVolume& result, String& error, FProbeDebug* debug)
     LOG(ProbeBake, LogInfo, "{} paths across {} probes (maximum {} per probe)", state->traced, state->positions.size(),
         state->asset.paths);
     if (auto& d = state->debug; d.leafCells)
+    {
         LOG(ProbeBake, LogInfo, "Cell visibility: {}/{} leaves disagree ({:.2f}%), {} uncovered",
             d.disagreeingCells, d.leafCells, 100.f * d.disagreeingCells / d.leafCells, d.uncoveredCells);
+        LOG(ProbeBake, LogInfo, "Shared faces: {} disputed quadrants, {} blocked, {} corner rays, {} bytes",
+            d.disputedQuadrants, d.blockedQuadrants, d.faceCornerRays, state->asset.sharedFaces.size() * sizeof(uint32_t));
+    }
     if (state->debug.targetGatherRSE > 0)
         LOG(ProbeBake, LogInfo, "Gather target {:.2f}%: {}/{} probes converged, {} at the path limit",
             100 * state->debug.targetGatherRSE, state->debug.gatherConverged, state->debug.gatherTotal, state->debug.gatherLimited);

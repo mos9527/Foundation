@@ -34,6 +34,26 @@ Texture2D<float> depth;
 import IGTAOUpsample;
 Texture2D<float> ao;
 
+float3 ProbeSampleOffset(uint2 pixel, float3 normal)
+{
+#ifndef PROBE_EXACT
+    if (globalParams.probeNoiseRadius > 0)
+    {
+        // Interleaved gradient noise on a tangent disk. Keep the pattern
+        // fixed without temporal reconstruction, cycle it with TAA / FSR.
+        float2 p = float2(pixel);
+        float2 u = frac(52.9829189 * frac(float2(dot(p, float2(.06711056, .00583715)),
+                                                  dot(p, float2(-.00583715, .06711056)))));
+        u = frac(u + (globalParams.rasterCoverageFrame & 255u) * float2(.754877666, .569840291));
+        float2 disk = SampleUniformDiskPolar(u);
+        float3 t, b;
+        CoordinateSystem(normal, t, b);
+        return globalParams.probeNoiseRadius * (t * disk.x + b * disk.y);
+    }
+#endif
+    return 0;
+}
+
 float ProbeAmbientVisibility(uint2 pixel, uint2 extent, float z, float3 normal)
 {
     uint aoMode = probeOptions & kProbeAOMask;
@@ -232,7 +252,8 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
         bool diffuseOnly = (globalParams.dbgMaterialFlags & uint32_t(MaterialFlagsBits.DbgDiffuseOnly)) != 0u;
 #ifdef RASTER_PROBES
         float aoValue = ProbeAmbientVisibility(tid, uint2(globalParams.fbWidth, globalParams.fbHeight), ndcDepth, normalWS);
-        float4 local = EvaluateProbeSurface(p, normalWS, R, color0, metallic, aoValue, live);
+        float4 local = EvaluateProbeSurface(p, normalWS, R, color0, metallic, aoValue, live,
+                                           ProbeSampleOffset(tid, normalWS));
         skyVisibility = 1 + min(local.a, 0);
 #endif
         GSLight env = GSLoad<GSLight>(lights, globalParams.lights.offset);

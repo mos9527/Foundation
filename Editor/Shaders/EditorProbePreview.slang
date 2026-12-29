@@ -47,6 +47,7 @@ void main(uint2 pixel : SV_DispatchThreadID)
 // Only SampleVolume and its dependencies are live. No camera, material, AO or sky fallback.
 uniform UBO globalParams;
 #define RASTER_PROBES
+#define PROBE_PREVIEW
 #include "ProbeLighting.h"
 
 float4 ProbeCross(GSProbeVolume v, uint2 pixel)

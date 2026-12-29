@@ -61,6 +61,7 @@ FND_GPU_PUBLIC struct GSProbeVolume
     FND_GPU_PUBLIC float3 axes[3]; // Grid-to-world columns.
     FND_GPU_PUBLIC float4 dual[3]; // World-to-grid rows, with perpendicular face distance per metre in w.
     FND_GPU_PUBLIC uint32_t samplePositions FND_GPU_DEFAULT(~0u); // Three FP32 words per probe, ~0u for lattice positions.
+    FND_GPU_PUBLIC uint32_t sharedFaces FND_GPU_DEFAULT(~0u); // Sparse changes to the cell octant masks.
 };
 
 // Dense live instance order. Only receivers have an alternate raster geometry offset.

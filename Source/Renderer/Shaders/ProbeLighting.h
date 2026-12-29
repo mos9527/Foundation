@@ -382,6 +382,10 @@ int3 ForwardOctant(uint3 cell, uint3 bounds, uint3 octant, float3 projection, fl
     return behind > 0 ? int3(octant) : int3(octant) + offset;
 }
 
+#ifndef PROBE_EXACT
+#include "ProbeFaceFilter.h"
+#endif
+
 Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, float4 plane,
                     uint3 cell, float3 f, uint brick, uint3 subCell, uint scale, ProbeBasis basis)
 {
@@ -433,6 +437,7 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
 #else
     CornerVisibility visibility;
     uint mask, cellIndex = 0;
+    bool faceAdjusted = false;
     if (volume.visibility != ~0u && ProbeMode() != 2)
     {
         // Forward correction may have crossed into a different cell or brick.
@@ -441,15 +446,17 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
         uint index = volume.visibility + kProbeVisibilityWords * cellIndex;
         uint2 masks = uint2(Word(index), Word(index + 1));
         visibility = FilterProbeMasks(masks, octant, f, halfStep, cutoff, mask);
+        uint shared = 0;
         if (!mask || (mask < 255u && mask == MaskByte(masks, octant) && !HasEmptyOctant(masks)))
+            shared = RecoverProbeMask(index, mask, octant, f, halfStep, cutoff, step, crossed);
+        if (shared)
         {
-            uint shared = RecoverProbeMask(index, mask, octant, f, halfStep, cutoff, step, crossed);
-            if (shared)
-            {
-                mask = shared;
-                visibility = UnpackProbeMask(mask);
-            }
+            mask = shared;
+            visibility = UnpackProbeMask(mask);
         }
+        else if (!crossed && mask)
+            faceAdjusted = FilterSharedFaces(volume.sharedFaces, cellIndex, masks, octant, f, halfStep,
+                                             cutoff, step, visibility);
     }
     else
     {
@@ -467,7 +474,8 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
     result.total = total;
     // Each group is separable, so its centroid reproduces the individual
     // corner weights. Combine the groups before clamping SH or sky visibility.
-    uint groups = ProbeGroups(volume, cellIndex, mask, f);
+    // Baked partitions assume the original masks. An X pair is always separable.
+    uint groups = faceAdjusted ? 0xc0300c03u : ProbeGroups(volume, cellIndex, mask, f);
     [loop] for (; groups; groups >>= 8)
     {
         CornerVisibility group = UnpackProbeMask(groups);
@@ -657,7 +665,7 @@ void BlendVolume(inout VolumeBlend blend, float4 local, float support, float wei
 
 // Positive alpha selects the uncovered sky, negative alpha attenuates sky reflections.
 float4 EvaluateProbeField(float3 p, float3 n, ProbeBasis basis, float4 material,
-                          float metallic, float visibility, out float2 irradiance)
+                          float metallic, float visibility, out float2 irradiance, float3 offset = float3(0))
 {
     irradiance = 0;
     // Front-to-back priority. Feather only where a lower-priority field
@@ -674,7 +682,8 @@ float4 EvaluateProbeField(float3 p, float3 n, ProbeBasis basis, float4 material,
         float3 edge = min(gridPosition,v.extent-gridPosition);
         if (any(edge < 0)) continue;
         float support;
-        Field local = SampleVolume(v,gridPosition,p,n,basis,support);
+        // Keep volume selection and feathering at the real receiver.
+        Field local = SampleVolume(v,ProbeGridPosition(v,p + offset),p + offset,n,basis,support);
         if (support <= 0 && !diagnostic) continue;
         covered = true;
         float weight = 1;
@@ -734,7 +743,7 @@ float3 EvaluateProbeFog(float3 p, float3 cameraRay, float g, float3 sky)
 }
 #else
 float4 EvaluateProbeSurface(float3 p, float3 n, float3 mirrorDirection, float4 material,
-                            float metallic, float visibility, out float2 irradiance)
+                            float metallic, float visibility, out float2 irradiance, float3 offset = float3(0))
 {
     ProbeBasis basis = {};
     SHEvalBasis9(n, basis.diffuse);
@@ -744,7 +753,7 @@ float4 EvaluateProbeSurface(float3 p, float3 n, float3 mirrorDirection, float4 m
         if (ProbeOcclusion())
             basis.skyBands = SkyBandWeights(material.a);
     }
-    return EvaluateProbeField(p, n, basis, material, metallic, visibility, irradiance);
+    return EvaluateProbeField(p, n, basis, material, metallic, visibility, irradiance, offset);
 }
 #endif
 #endif

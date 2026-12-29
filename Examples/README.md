@@ -216,7 +216,7 @@ Run `ExampleRenderer_Probes --test-direct` for a headless Vulkan check on a GPU 
 
 ## Baked diffuse probes
 
-Build `ExampleRenderer_Probes` and launch it without arguments to explore the [rotunda](Renderer/Probes/Rotunda.cpp). Its stepped base, open colonnade and hollow roof surround a moving receiver. The default rotunda bake uses a 13 × 10 × 13 grid, two refinement levels, 512 gather paths per probe and a cap of 20,480 probes. The sun starts at −30°. For scripted runs, specify `--scene=rotunda` on both bake and load. Commands with arguments default to [the original rooms](Renderer/Probes/Rooms.cpp) for compatibility.
+Build `ExampleRenderer_Probes` and launch it without arguments to explore the [rotunda](Renderer/Probes/Rotunda.cpp). Its stepped base, open colonnade and hollow roof surround a moving receiver. The default rotunda bake uses a 13 × 10 × 13 grid, two refinement levels, 1,024 gather paths per probe and a cap of 40,960 probes. The sun starts at −30°. For scripted runs, specify `--scene=rotunda` on both bake and load. Commands with arguments default to [the original rooms](Renderer/Probes/Rooms.cpp) for compatibility.
 
 ### Inspecting brick placement
 
@@ -247,7 +247,9 @@ The preview defaults to the Editor’s **Basic** lighting preset. **Lit** keeps 
 
 The ImGui panel shows FPS, field size, bake or load time and placement statistics. Select a diagnostic in **View** or toggle **Exact visibility (RT)** to compare baked visibility with live ray queries when available. Drag **Sphere X** to position and pause the receiver. Press **Space** to resume or pause motion, **R** to reset the camera and **H** to hide or restore the panel. Relightable fields expose sky intensity and, with a baked arc and `--sun`, sun angle. Captures omit the panel.
 
-Enable **TAA** in **Lit** for the same subpixel camera jitter as the glTF viewer. For a static comparison, pause the sphere or capture with `--taa --frames=8`. Camera and lighting edits reset the history. The resolve uses same-pixel history and neighborhood clamping, so an animated sphere can still trail. Diagnostic views bypass TAA. **GTAO** (`--gtao`) is independent. Both features default to off.
+**Shared face visibility** defaults to on for fields with corrections. Toggle it in the panel or use `--no-shared-faces` to compare the original octants. **Noise** moves the opaque Lit APV lookup within a tangent disk. Rotunda starts at `--noise=0.02` metres, Rooms at zero. Set `--noise=0` to isolate the shared-face correction. Exact RT and diagnostic views skip noise.
+
+The interactive Rotunda starts with **TAA** enabled. Use `--no-taa` for a fixed noise pattern. Rooms and headless captures require `--taa` to accumulate samples. TAA combines the glTF viewer's subpixel camera jitter with a new APV noise sample each frame. For a static comparison, pause the sphere or capture with `--taa --frames=8`. Camera and lighting edits reset the history. The resolve uses same-pixel history and neighborhood clamping, so an animated sphere can still trail. Diagnostic views bypass TAA. **GTAO** (`--gtao`) is independent and defaults to off.
 
 ### Comparing quality and cost
 
@@ -263,6 +265,19 @@ Enable **TAA** in **Lit** for the same subpixel camera jitter as the glTF viewer
 - Use `--debug=1` for the **Surface LOD** view (blue for coarse cells, orange for L1 and green for L2), `2` for validity, `3` for the weight sum, `4` for irradiance, `5` for **Bake Only** with diffuse material color and `6` for **Specular Sky Visibility**. Use `--no-specular-occlusion` to compare Lit captures of a relightable field. `--exact` traces from the biased receiver to final probe positions saved at bake time. All live mesh triangles in the current TLAS block these rays, including moving receivers.
 - Run `--profile` for GPU timings over 40 frames after eight warm-up frames. It reports median and p95 for the graph span and material resolve, plus the median for Lighting or the selected probe debug pass. A relightable field also reports CPU scene commit time with a changing sky. Run `--test` for offscreen codec, GPUScene, brick layout, virtual offset, visibility, sky and sun checks. The visibility tests cover early and late winners, masked coverage, reactive bits, mip selection and lightmap UVs.
 - Run `--reference --capture=pt.png --samples=512` for a Progressive PT comparison. Here the sample count is per pixel.
+
+### Testing shared-face visibility
+
+Build `ExampleRenderer_ProbeStressTest` for the seven opaque test scenes. It needs inline ray tracing. The default three panels show baked octants, pointwise RT and their error. Add `--shared-faces` for five columns comparing the production renderer with its shared-face filter off and on. The three-column baseline always uses uncorrected octants.
+
+```powershell
+.\ExampleRenderer_ProbeStressTest.exe --shared-faces --case=oblique --shift=0.01
+.\ExampleRenderer_ProbeStressTest.exe --shared-faces --test --capture=faces.png
+```
+
+Read the five columns from left to right as **octants**, **shared faces**, **pointwise RT**, **octant error** and **shared-face error**. Orange shows excess exterior red and cyan shows missing interior blue. Both comparisons reuse the same baked lighting. In the window, **F** toggles the correction without rebaking, **C** returns to comparison and **Space** switches between the selected octant method and RT. Use **1–7** for window, beam, corner, blinds, oblique, relief and solid respectively.
+
+`--test --shared-faces` round-trips the baked field through the FAPV codec before rendering. It prints linear FP16 error before tonemapping for each case. `--case=beam` selects one row. `--shift=-0.07` translates the grid along all three axes in metres. See the [Classroom2 and gallery measurements](../Source/Renderer/Rasterizer/APV_PLAN.md#shared-face-visibility).
 
 ### Changing the sky and sun
 
@@ -280,7 +295,7 @@ Choose **Hierarchy → Add → Probe Volume** to place a box at the view pivot o
 
 Use **Move (G)**, **Rotate (R)** and **Scale (Q)** to place the box. Its bounds and probe lattice follow the owner and its parents. The **Probe Volume** section also gives you a precise offset, size and spacing. Hiding the owner turns off its field. After changing the transform, rebake to update the lighting.
 
-Probe assets use FAPV v11. Rebake fields from earlier versions and recook scenes that embed them.
+The reader and writer support only FAPV v12. Rebake older fields and recook any scenes that embed them.
 
 Adaptive bakes store eight visibility masks per cell. Each mask records which corner probes the center of that octant can see. If the octant center is behind the surface, the lookup steps toward the front using the surface normal. Within the selected cell, diffuse lighting and sky occlusion share smoothly blended corner weights from centers on the receiver side. **Validity** shows probe classification. **Weights** shows the surviving interpolation weight. **Exact visibility (RT)** bypasses baked occlusion and tests valid probes at their final gather positions against the live scene. Thin or moving blockers and transitions between cells can still give different results.
 
