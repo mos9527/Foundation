@@ -46,15 +46,15 @@ namespace Editor
              .bilinearUpsampling = true},
             {.name = "Low",
              .quality = {.shadows = 100, .ssr = 0, .ssgi = 0, .localLightSamples = 0, .diffuseSamples = 0,
-                         .gtao = false, .fsr = false, .denoise = false, .hardShadows = true, .sunOnly = true},
+                         .gtao = true, .fsr = false, .denoise = false, .hardShadows = true, .sunOnly = true},
              .bilinearUpsampling = true},
             {.name = "Balanced",
-             .quality = {.shadows = 50, .ssr = 50, .ssgi = 0, .localLightSamples = 2, .diffuseSamples = 0,
+             .quality = {.shadows = 50, .ssr = 0, .ssgi = 0, .localLightSamples = 2, .diffuseSamples = 0,
                          .gtao = true, .fsr = FOUNDATION_WITH_FSR != 0, .denoise = FOUNDATION_WITH_NRD != 0,
                          .hardShadows = false},
              .bilinearUpsampling = false},
             {.name = "High",
-             .quality = {.shadows = 50, .ssr = 50, .ssgi = 50, .localLightSamples = 2, .diffuseSamples = 2,
+             .quality = {.shadows = 50, .ssr = 50, .ssgi = 0, .localLightSamples = 2, .diffuseSamples = 0,
                          .gtao = true, .fsr = FOUNDATION_WITH_FSR != 0, .denoise = FOUNDATION_WITH_NRD != 0,
                          .hardShadows = false},
              .bilinearUpsampling = false},
@@ -88,9 +88,8 @@ namespace Editor
             for (auto const& preset : presets)
                 if (active == preset.quality && (!upsampling || cfg.rasterBilinearUpsampling == preset.bilinearUpsampling))
                 {
-                    // High and Extreme share settings. Prefer the user's choice, defaulting to Extreme.
                     current = &preset;
-                    if (view.lastLightingPreset == preset.name) break;
+                    break;
                 }
         if (ImGui::BeginCombo("##lightingQuality", current ? current->name : "Custom"))
         {
@@ -100,8 +99,6 @@ namespace Editor
                 if (ImGui::Selectable(preset.name, selected) && !selected)
                 {
                     auto const& q = preset.quality;
-                    view.lastLightingPreset = preset.name;
-                    if (current && current->quality == q) continue;
                     cfg.viewFlags &= ~(kRasterRTFeatures | kRasterShadowModifiers);
                     cfg.probeExactVisibility = false;
                     cfg.rasterBilinearUpsampling = preset.bilinearUpsampling;

@@ -217,7 +217,7 @@ namespace ProbeExample
         const TAAConfig taa{};
         panel.enableGTAO = args["gtao"];
         panel.enableTAA = (args["taa"] || (demo.rotunda && window)) && !args["no-taa"];
-        args("noise", demo.rotunda ? .02f : 0.f) >> ubo.probeNoiseRadius;
+        args("noise", ubo.probeNoiseRadius) >> ubo.probeNoiseRadius;
         ubo.probeNoiseRadius = std::clamp(ubo.probeNoiseRadius, 0.f, .05f);
         args("debug", 0) >> cfg.probeDebug;
         cfg.probeExactVisibility = args["exact"];

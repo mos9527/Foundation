@@ -92,7 +92,7 @@ The Editor requires FAPV v12. Rebake older fields before use.
 
 Adaptive bakes store extra visibility tests where neighboring cells disagree. **Shared face visibility** is on by default. Switch it off in the **APV** menu to compare the same field using its original octants. **Exact visibility (RT)** bypasses the baked masks.
 
-In **Diffuse probes**, **APV noise radius** controls how far opaque **Lit** samples may move along the surface. It starts at zero. Try 0.02 m with TAA or FSR for a visible seam. Without temporal reconstruction the pattern stays fixed. Large radii can soften real occlusion edges. Exact RT and diagnostic views keep their original sample positions.
+In **Diffuse probes**, **APV noise radius** controls how far opaque **Lit** samples may move along the surface. The default is 0.04 m. Set it to zero to disable noise. TAA or FSR averages samples over time. Without temporal reconstruction the pattern stays fixed. Reduce the radius if occlusion edges look too soft. Exact RT and diagnostic views keep their original sample positions.
 
 Enable **Probe spheres** in **Diffuse probes** and choose **Irradiance** for **Sphere color**. Use **Sphere exposure** to brighten the spheres across all viewports. The surface, diagnostic colors and outlines stay unchanged. The **Diffuse probes** panel also shows the active viewport's exposure control.
 

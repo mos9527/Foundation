@@ -18,7 +18,6 @@ struct GltfViewer
     uint32_t sceneLightCount{};
     float skyStrength{1}, sunStrength{3};
     float3 sunDirection{1, -2, -1};
-    StringView lastLightingPreset{};
     uint32_t projection{};
     int scale{100}, pendingScale{100};
     uint32_t debugQueues{kAllRasterQueues}, visibilityQueues{RasterQueueBit(RasterQueue::Opaque)};

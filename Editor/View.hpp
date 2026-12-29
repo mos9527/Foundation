@@ -45,7 +45,6 @@ namespace Editor
     struct CameraView : CameraSettings
     {
         String name;
-        StringView lastLightingPreset{};
         RHIExtent2D viewportExtent{1, 1};
         RHIExtent2D BaseExtent() const
         {
