@@ -36,6 +36,8 @@ static const uint32_t kLightInstanceBit = 1u << 23;
 
 
 [[SpecializationConstant]] uint kCompileOptions;
+static const bool traceCurves = (kCompileOptions & uint(PTCompileOptionsBits.NoCurves)) == 0u;
+static const bool traceSubsurface = (kCompileOptions & uint(PTCompileOptionsBits.NoSubsurface)) == 0u;
 
 uniform UBO globalParams;
 // Scene
@@ -53,6 +55,7 @@ ByteAddressBuffer gEmissiveClusters;
 #include "ILightBVH.slang"
 #if PT_LIGHT_FEEDBACK
 static const bool useGuide = (kCompileOptions & uint(PTCompileOptionsBits.NEEAT)) != 0u;
+static const bool resampleNEE = (kCompileOptions & uint(PTCompileOptionsBits.ResampleNEE)) != 0u;
 #include "NEE-AT.slang"
 #endif
 
@@ -180,6 +183,8 @@ GSInstance LoadSceneInstance(uint localInstanceIndex)
 
 bool IsCurveInstance(uint instance)
 {
+    if (!traceCurves)
+        return false;
     return GSInstanceType(LoadSceneInstance(instance)) == kGSInstanceTypeCurve;
 }
 
@@ -533,7 +538,7 @@ bool IsAnalyticLightHit(HitKind kind)
 
 bool IsMaterialSurfaceHit(HitKind kind)
 {
-    return kind == HitKind::Triangle || kind == HitKind::Curve;
+    return kind == HitKind::Triangle || (traceCurves && kind == HitKind::Curve);
 }
 
 HitRecord MakeHitRecord(HitPayload payload, RayDesc ray)
@@ -677,7 +682,7 @@ uint GetSERMaterialFamily(GSMaterial material, bool isCurve)
     if (material.shaderBlockID == kMaterialShaderBlockHair)
         return 4u;
 
-    if (!isCurve &&
+    if (traceSubsurface && !isCurve &&
         material.subsurfaceFactor > EPS &&
         material.subsurfaceScale > EPS &&
         MaxComponent(material.subsurfaceRadius) > EPS)
@@ -950,7 +955,7 @@ bool SampleVisibleSceneLight<S : ISampler>(
 {
 #if PT_LIGHT_FEEDBACK
     bool guided = useGuide && primary;
-    uint count = guided ? clamp(globalParams.neeATCandidates, 1u, 8u) : 1u;
+    uint count = NEECandidateCount(guided);
     PCG nee = PCG(pixel, sampleIndex, 0x62ae71u);
     // Always advance the path sampler by four dimensions, even in split mode.
     float4 xi = float4(rng.sample(), rng.sample(), rng.sample2D());

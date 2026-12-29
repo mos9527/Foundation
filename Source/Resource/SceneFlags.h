@@ -125,6 +125,15 @@ SHARED_BITMASK_ENUM_BEGIN(CullFlags, uint32_t)
     StageLate = 1u << 17
 SHARED_BITMASK_ENUM_END()
 
+SHARED_BITMASK_ENUM_BEGIN(RasterDirectOptions, uint32_t)
+    SampleMask = 7u,
+    Uniform = 1u << 3,
+    NEEAT = 1u << 4,
+    STBN = 1u << 5,
+    ResampleNEE = 1u << 6,
+    HardShadows = 1u << 7
+SHARED_BITMASK_ENUM_END()
+
 SHARED_BITMASK_ENUM_BEGIN(PTCompileOptions, uint32_t)
     NEEAT = 1u << 0,
     SamplerSobol = 1u << 1,
@@ -133,14 +142,17 @@ SHARED_BITMASK_ENUM_BEGIN(PTCompileOptions, uint32_t)
     LightSamplerUniform = 1u << 4,
     EnergyCompensation = 1u << 5,
     DenoiserGuides = 1u << 6,
-    TemporalReconstruction = 1u << 7
+    TemporalReconstruction = 1u << 7,
+    ResampleNEE = 1u << 8,
+    NoSubsurface = 1u << 9,
+    NoCurves = 1u << 10
 SHARED_BITMASK_ENUM_END()
 
 // The upper bits of the trace specialization constant carry PTLightingSampling.
 #ifdef __cplusplus
-inline constexpr uint32_t kPTLightingSamplingShift = 8;
+inline constexpr uint32_t kPTLightingSamplingShift = 11;
 #else
-public static const uint32_t kPTLightingSamplingShift = 8;
+public static const uint32_t kPTLightingSamplingShift = 11;
 #endif
 
 SHARED_ENUM_BEGIN(GSInstanceMotionState, uint32_t)

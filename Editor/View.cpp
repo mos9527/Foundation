@@ -217,6 +217,7 @@ namespace Editor
             BuildRealtimePathTracerRenderGraph(r, &ubo, res, cfg, out);
             break;
         }
+        builtPTScene = out.ptScene;
         const bool motionView = display == Display::MotionVectors;
         if (motionView)
             out.motionVectors = BuildGeometryMotionVectors(r, res, out);
@@ -746,6 +747,14 @@ namespace Editor
     int CameraView::Render(Scene& scene, PhysicalLens const* editingLens, Span<const uint32_t> selectionMask,
                            bool repeatPlayPose)
     {
+        // Scene edits can be committed after DrawViewport built the graph. Never submit
+        // a trace with an incompatible specialization, even for that first edited frame.
+        if (builtPTScene.RequiresRebuild(*scene.gpu, pipeline))
+        {
+            rebuild = true;
+            traceTimer.Pause();
+            return -2;
+        }
         motionBlur.frameSeconds = stillImage && stillImage->offline ? 1.f / 60.f : ImGui::GetIO().DeltaTime;
         scene.gpu->UpdateUBO(ubo);
         // Keep accumulated samples and denoiser history through residency changes.

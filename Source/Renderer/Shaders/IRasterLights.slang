@@ -47,11 +47,6 @@ bool PointSpotIntersectsAABB(GSLight light, TileBounds bounds)
 }
 
 #if RASTER_RT_SHADOWS
-bool ForceHardShadows()
-{
-    return (globalParams.dbgViewFlags & uint(ViewFlagsBits.ForceRasterHardShadows)) != 0;
-}
-
 bool HasSampleableExtent(GSLight light, float3 p)
 {
     uint type = GSLightType(light);

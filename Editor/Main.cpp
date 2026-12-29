@@ -522,7 +522,11 @@ namespace Editor
             (texturesReady || !fixedPT || !game->view.TracesPaths()))
             game->view.Render(*scene, nullptr, {}, repeatPlayPose);
         if (!GameTab() && !loadingOnly)
+        {
             selection.BuildInstanceMask(scene->instanceNodes, selectionMask);
+            if (showSceneStatistics)
+                statistics.Update(*scene->gpu, selectionMask);
+        }
         for (auto& [id, v] : views)
         {
             if (!v.visible || v.rebuild || (!texturesReady && fixedPT && v.TracesPaths()))

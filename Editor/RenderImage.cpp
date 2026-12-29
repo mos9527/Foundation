@@ -219,6 +219,13 @@ namespace Editor
     {
         if (!still)
             return;
+        // A still started from the UI may precede this frame's scene commit.
+        // Rebuild before counting a batch or requesting its final readback.
+        if (still->builtPTScene.RequiresRebuild(*scene->gpu, still->pipeline))
+        {
+            device->WaitIdle();
+            still->Build(device, *pipelineCache, jobs.get(), *scene, still->extent);
+        }
         const bool progressive = still->pipeline == Pipeline::Progressive;
         const uint32_t previous = still->reset || still->lastRevision != scene->revision ? 0 : still->ubo.accumulatedFrames;
         const uint32_t target = uint32_t(still->renderSamples);

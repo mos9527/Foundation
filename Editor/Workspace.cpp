@@ -1,6 +1,7 @@
 #include "Workspace.hpp"
 #include <Fonts/PlexSansIcon.h>
 #include <ImGuizmo.h>
+#include <bit>
 #include <cmath>
 #include <imgui_internal.h>
 #include "Style.hpp"
@@ -19,7 +20,8 @@ namespace Editor
             {"Transform gizmos", PSI_MOVE, &Workspace::gizmos},       {"Skeleton overlay", PSI_LINK, &Workspace::bones},
             {"Light gizmos", PSI_SUN, &Workspace::showLights},        {"Camera gizmos", PSI_CAMERA, &Workspace::showCameras},
             {"Volume bounds", PSI_CLOUD, &Workspace::showVolumes},    {"Light BVH bounds", PSI_SITEMAP, &Workspace::showLightBVH},
-            {"Lua gizmos", PSI_MOVE, &Workspace::showScriptGizmos},   {"Floor grid", PSI_617, &Workspace::showGrid}};
+            {"Lua gizmos", PSI_MOVE, &Workspace::showScriptGizmos},   {"Floor grid", PSI_617, &Workspace::showGrid},
+            {"Scene statistics", PSI_LIST_ALT, &Workspace::showSceneStatistics}};
 
         constexpr struct { const char* name; const char* button; } mipViews[] = {
             {"Requested mip", PSI_DOWNLOAD_ALT "##requestedMip"},
@@ -1088,6 +1090,124 @@ namespace Editor
         size[axis] = second;
         DrawPanes(*pane.children[1], origin, size);
     }
+    void Workspace::ViewportStatistics::Update(GPUScene const& scene, Span<const uint32_t> mask)
+    {
+        selected = {};
+        selectedMaterials = selectedHair = selectedSubsurface = 0;
+        auto const geometryStatus = scene.QuerySceneGeometryStats(geometry);
+        auto const materialStatus = scene.QuerySceneMaterialStats(materials);
+        if (geometryStatus != GPUScene::Result::Ready || materialStatus != GPUScene::Result::Ready || mask.empty())
+            return;
+
+        // Reuse the outline mask once per frame across all views. Count placements in
+        // the primitive totals, but only count shared resources and materials once.
+        materialSeen.assign(materials.materialCount, 0);
+        geometrySeen.clear();
+        for (uint32_t word = 0; word < mask.size(); ++word)
+        {
+            for (uint32_t bits = mask[word]; bits; bits &= bits - 1)
+            {
+                uint32_t i = word * 32u + std::countr_zero(bits);
+                auto inst = scene.GetInstance(i);
+                ++selected.instanceCount;
+                selected.AddPrimitives(scene.GetInstancePrimitiveCounts(i));
+                if (inst.resourceIndex >= geometrySeen.size())
+                    geometrySeen.resize(size_t(inst.resourceIndex) + 1);
+                if (!geometrySeen[inst.resourceIndex])
+                {
+                    geometrySeen[inst.resourceIndex] = 1;
+                    if ((inst.type & kGSInstanceTypeMask) == kGSInstanceTypeCurve)
+                        ++selected.curveCount;
+                    else
+                        ++selected.meshCount;
+                }
+                if (inst.materialIndex < materialSeen.size() && !materialSeen[inst.materialIndex])
+                {
+                    materialSeen[inst.materialIndex] = 1;
+                    ++selectedMaterials;
+                    auto material = scene.GetMaterial(inst.materialIndex);
+                    selectedHair += material.shaderBlockID == kMaterialShaderBlockHair;
+                    selectedSubsurface += material.CanScatterSubsurface();
+                }
+            }
+        }
+    }
+
+    void Workspace::ViewportStatistics::Draw(ImDrawList* dl, ImVec2 origin, ImVec2 size) const
+    {
+        struct Row
+        {
+            const char* label;
+            uint64_t selection, total;
+            bool optional{};
+            String selectionText{}, totalText{};
+        };
+        Row rows[] = {
+            {"Instances", selected.instanceCount, geometry.instanceCount},
+            {"Meshes", selected.meshCount, geometry.meshCount},
+            {"Vertices", selected.vertexCount, geometry.vertexCount},
+            {"Triangles", selected.triangleCount, geometry.triangleCount},
+            {"Curve sets", selected.curveCount, geometry.curveCount, true},
+            {"Segments", selected.curveSegmentCount, geometry.curveSegmentCount, true},
+            {"Endpoints", selected.curveEndpointCount, geometry.curveEndpointCount, true},
+            {"Materials", selectedMaterials, materials.referencedMaterialCount},
+            {"Hair", selectedHair, materials.shaderBlockCounts[kMaterialShaderBlockHair], true},
+            {"Subsurface", selectedSubsurface, materials.subsurfaceCount, true},
+        };
+        const float line = ImGui::GetTextLineHeight() + UI::Pixels(2);
+        const float gap = UI::Pixels(9);
+        const float x = origin.x + UI::Pixels(46);
+        float y = origin.y + UI::Pixels(11);
+        const float right = origin.x + size.x - gap;
+        const float bottom = origin.y + size.y - gap;
+        auto width = [](const char* text) { return ImGui::CalcTextSize(text).x; };
+        float labels = 0, leftWidth = width("Selected"), rightWidth = width("Total");
+        for (auto& row : rows)
+        {
+            if (row.optional && !row.total)
+                continue;
+            row.selectionText = Format("{}", fmt::group_digits(row.selection));
+            row.totalText = Format("{}", fmt::group_digits(row.total));
+            labels = std::max(labels, width(row.label));
+            leftWidth = std::max(leftWidth, width(row.selectionText.c_str()));
+            rightWidth = std::max(rightWidth, width(row.totalText.c_str()));
+        }
+        // Leave room for the tool strip on the left and the orientation widget on the right.
+        const float left = x + labels + gap + leftWidth;
+        const float slash = left + gap;
+        const float end = slash + width("/") + gap + rightWidth;
+        bool const both = end + UI::Pixels(85) <= right;
+        const float last = both ? end : x + labels + gap + rightWidth;
+        if (last + UI::Pixels(85) > right || y + line * 2 > bottom)
+            return;
+        auto text = [&](float at, const char* value)
+        {
+            const float shadow = UI::Pixels(1);
+            dl->AddText({at + shadow, y + shadow}, IM_COL32(0, 0, 0, 240), value);
+            dl->AddText({at, y}, IM_COL32(255, 255, 255, 255), value);
+        };
+        auto values = [&](const char* a, const char* b)
+        {
+            if (both)
+            {
+                text(left - width(a), a);
+                text(slash, "/");
+            }
+            text(last - width(b), b);
+            y += line;
+        };
+        values("Selected", "Total");
+        for (auto const& row : rows)
+        {
+            if (row.totalText.empty())
+                continue;
+            if (y + line > bottom)
+                break;
+            text(x, row.label);
+            values(row.selectionText.c_str(), row.totalText.c_str());
+        }
+    }
+
     static void DrawLuminanceHistogram(ImDrawList* dl, ImVec2 origin, ImVec2 size,
                                        Postprocess::CameraMeterReading const& reading)
     {
@@ -1366,6 +1486,7 @@ namespace Editor
             presentation = glm::max(size, base);
         }
         v.rebuild |= presentation.x != v.displayExtent.x || presentation.y != v.displayExtent.y ||
+                     v.builtPTScene.RequiresRebuild(*scene->gpu, v.pipeline) ||
                      (v.pipeline == Pipeline::Raster && (v.builtRasterQueues != scene->gpu->GetRasterQueueMask() ||
                          v.builtRasterAdditive != scene->gpu->HasRasterAdditive() ||
                          ((v.config.UsesFrontLayer() || v.frontDiagnostic != RasterFrontLayer::Off) &&
@@ -1583,6 +1704,8 @@ namespace Editor
                 overGizmo |= ImGuizmo::IsOver() || ImGuizmo::IsUsing();
         }
         layers.Merge(dl);
+        if (showSceneStatistics)
+            statistics.Draw(dl, p, avail);
         if (autoFocus)
         {
             dl->AddCircle(focusPoint, UI::Pixels(5), IM_COL32(0, 0, 0, 200), 16, UI::Pixels(3));

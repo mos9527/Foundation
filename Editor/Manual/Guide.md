@@ -68,6 +68,14 @@ Choose **All files + UV manifest** to create a new folder with the GLB, PNG, lin
 
 A project behaviour and an Editor package can both call `require("foundation")`. Each host supplies its own module. A gameplay body handle belongs to a Play session. An Editor object handle belongs to one callback.
 
+## Check scene statistics
+
+Turn on **View → Scene statistics** in Edit. Select one or more objects to compare the selection with the submitted scene. Narrow views show totals only. Hidden objects are excluded. Moving the camera does not change the totals.
+
+**Instances** counts placements of mesh parts and curve sets. **Meshes**, **Curve sets** and **Materials** each count shared resources once. **Vertices** and **Triangles** include every placement at the original mesh detail level. Curve segments have two stored endpoints each, so adjacent segments can count the same position twice. Their proxy triangles are excluded.
+
+**Hair** counts materials using the hair shader. **Subsurface** counts materials that can request subsurface scattering. These rows appear when the scene uses them. The overlay stays out of Game and saved renders.
+
 ## Inspect the render graph
 
 Focus a camera view and open **Window → Profiler**.

@@ -85,7 +85,7 @@ namespace Editor
         {"Temporal", "Direct lighting before spatial filtering and upsampling."},
         {"Sample status", "Green = observed, including black. Red = missing. Magenta = receiver mismatch."},
         {"Coverage gaps", "Missing or partial coverage after spatial filtering and upsampling. Red = diffuse, cyan = specular."},
-        {"Sampling confidence", "Mean local light selection probability weighted by visibility and guide support. Zero for resampled candidates."},
+        {"Sampling confidence", "Mean light selection probability weighted by visibility and guide support. Zero for resampled candidates."},
         {"Observed confidence", "Squared mean over mean square of per-frame luminance. Red = diffuse, cyan = specular."},
         {"Shading confidence", "Confidence used to adjust temporal and spatial filtering. Red = diffuse, cyan = specular."},
         {"History confidence", "Reprojected history agreement with the current neighborhood. Red = diffuse, cyan = specular."},

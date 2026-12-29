@@ -31,14 +31,6 @@ uint SelectionIndex(uint selection)
     return selection & kLightSelectionIndexMask;
 }
 
-float ComputeSelectionProposalWeight(uint selection)
-{
-#ifndef LIGHT_BVH_ANALYTIC_ONLY
-    if (IsClusterSelection(selection)) return GetEmissiveCluster(SelectionIndex(selection)).flux;
-#endif
-    return ComputeLightProposalWeight(GetLight(selection));
-}
-
 uint SelectionEntitySlot(uint selection)
 {
     return IsClusterSelection(selection) ? GetUBO().lights.count + SelectionIndex(selection) : selection;
@@ -118,11 +110,24 @@ float ComputeNodeImportance(float3 posW, float3 normalW, bool upperHemisphere, L
     return (flux * NdotL) * orientationWeight / (distance * distance);
 }
 
+// Raster enters the analytic child of a mixed finite tree. PT and baking
+// start at the shared root, which also includes emissive clusters.
+uint FiniteSelectionRoot()
+{
+#ifdef LIGHT_BVH_ANALYTIC_ONLY
+    return GetUBO().lightBVHAnalyticRoot;
+#else
+    return 0u;
+#endif
+}
+
 float ComputeFiniteRootImportance(float3 posW, float3 normalW, bool upperHemisphere)
 {
-    if (GetUBO().lightBVHValid == 0u || GetUBO().lightBVHNodes.count == 0u)
+    uint index = FiniteSelectionRoot();
+    if (index == ~0u || GetUBO().lightBVHValid == 0u || GetUBO().lightBVHNodes.count == 0u)
         return 0.0f;
-    LightBVHNodeAttributes root = UnpackLightBVHNode(GSLoad<GSLightBVHNode>(lightBVHNodes, GetUBO().lightBVHNodes.offset));
+    LightBVHNodeAttributes root = UnpackLightBVHNode(
+        GSLoad<GSLightBVHNode>(lightBVHNodes, GetUBO().lightBVHNodes.offset + index));
     return ComputeNodeImportance(posW, normalW, upperHemisphere, root);
 }
 
@@ -147,27 +152,57 @@ float ComputeDistantNodeImportance(uint nodeIndex, float3 normalW, bool upperHem
     return flux * NdotL;
 }
 
+bool MixedDistantTree()
+{
+    // One leaf per light. D directionals use 2D-1 nodes, or 2D+1 with a sky.
+    uint directionals = GetUBO().lightBVHDistantIndices.count;
+    return directionals > 0u && GetUBO().lightBVHDistantNodes.count == 2u * directionals + 1u;
+}
+
+uint DistantSelectionRoot()
+{
+    uint root = GetUBO().lightBVHDistantNodes.offset;
+#ifdef LIGHT_BVH_ANALYTIC_ONLY
+    // BuildLightBVH emits the mixed root, sky leaf, then the directional subtree.
+    if (MixedDistantTree()) root += 2u;
+#endif
+    return root;
+}
+
 float ComputeDistantRootImportance(float3 normalW, bool upperHemisphere)
 {
     GSOffsetCount tree = GetUBO().lightBVHDistantNodes;
     if (tree.count == 0u)
         return 0.0f;
 
-    // One leaf per light: D directionals use 2D-1 nodes, or 2D+1 with a sky.
+#ifdef LIGHT_BVH_ANALYTIC_ONLY
+    if (GetUBO().lightBVHDistantIndices.count == 0u) return 0.0f;
+#else
     // The mixed root's full-sphere cone would give even a back-facing sun its entire flux.
-    uint directionals = GetUBO().lightBVHDistantIndices.count;
-    if (directionals > 0u && tree.count == 2u * directionals + 1u)
+    if (MixedDistantTree())
     {
         float sky = ComputeDistantNodeImportance(tree.offset + 1u, normalW, upperHemisphere);
         float sun = ComputeDistantNodeImportance(tree.offset + 2u, normalW, upperHemisphere);
         return sky + sun;
     }
-    return ComputeDistantNodeImportance(tree.offset, normalW, upperHemisphere);
+#endif
+    return ComputeDistantNodeImportance(DistantSelectionRoot(), normalW, upperHemisphere);
 }
 
 float EvalMixtureTotal(float3 posW, float3 normalW, bool upperHemisphere, out float finiteWeight,
                        out float distantWeight)
 {
+#ifdef LIGHT_BVH_ANALYTIC_ONLY
+    // Preserve the conditional sampler when only one analytic subtree exists.
+    bool hasFinite = FiniteSelectionRoot() != ~0u;
+    bool hasDistant = GetUBO().lightBVHDistantIndices.count > 0u;
+    if (!hasFinite || !hasDistant)
+    {
+        finiteWeight = hasFinite ? 1.0f : 0.0f;
+        distantWeight = hasDistant ? 1.0f : 0.0f;
+        return finiteWeight + distantWeight;
+    }
+#endif
     finiteWeight = ComputeFiniteRootImportance(posW, normalW, upperHemisphere);
     distantWeight = ComputeDistantRootImportance(normalW, upperHemisphere);
     return finiteWeight + distantWeight;
@@ -212,7 +247,7 @@ bool TraverseLightBVH(uint root, float3 posW, float3 normalW, bool upperHemisphe
 bool TraverseDistantLightBVH(float3 normalW, bool upperHemisphere, inout float u, out float pdf, out uint leafNodeIndex)
 {
     pdf = 1.0f;
-    leafNodeIndex = GetUBO().lightBVHDistantNodes.offset;
+    leafNodeIndex = DistantSelectionRoot();
     uint header = LightBVHNodeHeader(GSLoad<GSLightBVHNode>(lightBVHNodes, leafNodeIndex));
     while ((header & kLightBVHLeafBit) == 0u)
     {
@@ -242,62 +277,13 @@ bool TraverseDistantLightBVH(float3 normalW, bool upperHemisphere, inout float u
     return true;
 }
 
-bool PickLeafLight(uint leafNodeIndex, float u, out float pdf, out uint lightIndex)
+// BuildLightBVH splits to one light or emissive cluster per leaf. Its entire
+// probability is the traversal probability, including when replaying a path.
+uint LeafSelection(uint leafNodeIndex)
 {
     GSLightBVHNode node = GSLoad<GSLightBVHNode>(lightBVHNodes, leafNodeIndex);
-    uint count = LightBVHNodeLightCount(node);
-    uint offset = LightBVHNodeLightOffset(node);
-    if (count == 0u)
-        return false;
-    if (count == 1u)
-    {
-        lightIndex = GSLoad<uint>(lightBVHLightIndices, GetUBO().lightBVHLightIndices.offset + offset);
-        pdf = 1.0f;
-        return true;
-    }
-
-    float total = UnpackLightBVHNode(node).flux;
-    if (total <= 0.0f)
-        return false;
-
-    float uScaled = u * total;
-    float cdf = 0.0f;
-    for (uint i = 0; i < count; ++i)
-    {
-        uint idx = GSLoad<uint>(lightBVHLightIndices, GetUBO().lightBVHLightIndices.offset + offset + i);
-        float weight = ComputeSelectionProposalWeight(idx);
-        cdf += weight;
-        if (uScaled < cdf || i + 1u == count)
-        {
-            lightIndex = idx;
-            pdf = weight / total;
-            return pdf > 0.0f;
-        }
-    }
-    return true;
-}
-
-float EvalLeafLightPdf(uint leafNodeIndex, uint lightIndex)
-{
-    GSLightBVHNode node = GSLoad<GSLightBVHNode>(lightBVHNodes, leafNodeIndex);
-    uint count = LightBVHNodeLightCount(node);
-    uint offset = LightBVHNodeLightOffset(node);
-    if (count == 1u)
-    {
-        uint idx = GSLoad<uint>(lightBVHLightIndices, GetUBO().lightBVHLightIndices.offset + offset);
-        return idx == lightIndex ? 1.0f : 0.0f;
-    }
-    float total = 0.0f;
-    float selected = 0.0f;
-    for (uint i = 0; i < count; ++i)
-    {
-        uint idx = GSLoad<uint>(lightBVHLightIndices, GetUBO().lightBVHLightIndices.offset + offset + i);
-        float weight = ComputeSelectionProposalWeight(idx);
-        total += weight;
-        if (idx == lightIndex)
-            selected = weight;
-    }
-    return total > 0.0f ? selected / total : 0.0f;
+    uint offset = GetUBO().lightBVHLightIndices.offset + LightBVHNodeLightOffset(node);
+    return GSLoad<uint>(lightBVHLightIndices, offset);
 }
 
 float EvalFiniteTraversalPdf(uint root, float3 posW, float3 normalW, bool upperHemisphere, uint lightIndex, out uint leafNodeIndex)
@@ -344,7 +330,9 @@ float EvalDistantTraversalPdf(float3 normalW, bool upperHemisphere, uint lightIn
     uint2 bits2 = GSLoad<uint2>(lightBVHBitmasks, GetUBO().firstLightBVHBitmask + lightIndex);
     uint64_t bitmask = ((uint64_t)bits2.y << 32) | bits2.x;
     float pdf = 1.0f;
-    leafNodeIndex = GetUBO().lightBVHDistantNodes.offset;
+    leafNodeIndex = DistantSelectionRoot();
+    // Skip the sky/directional decision when replay starts at the directional child.
+    if (leafNodeIndex != GetUBO().lightBVHDistantNodes.offset) bitmask >>= 1;
     uint header = LightBVHNodeHeader(GSLoad<GSLightBVHNode>(lightBVHNodes, leafNodeIndex));
     while ((header & kLightBVHLeafBit) == 0u)
     {
@@ -365,7 +353,16 @@ float EvalDistantTraversalPdf(float3 normalW, bool upperHemisphere, uint lightIn
     return pdf;
 }
 
-public float EvalLightSelectionPMF(LightSampleContext ctx, uint lightIndex, bool useUniform)
+uint UniformLightCount(uint localCount)
+{
+#ifdef LIGHT_BVH_ANALYTIC_ONLY
+    return localCount + GetUBO().lightBVHDistantIndices.count;
+#else
+    return GetUBO().lights.count + GetUBO().emissiveClusters.count;
+#endif
+}
+
+public float EvalLightSelectionPMF(LightSampleContext ctx, uint lightIndex, bool useUniform, uint localCount = 0u)
 {
     uint index = SelectionIndex(lightIndex);
     bool isCluster = IsClusterSelection(lightIndex);
@@ -374,7 +371,10 @@ public float EvalLightSelectionPMF(LightSampleContext ctx, uint lightIndex, bool
         return 0.0f;
 
     if (useUniform)
-        return 1.0f / float(GetUBO().lights.count + GetUBO().emissiveClusters.count);
+    {
+        uint n = UniformLightCount(localCount);
+        return n > 0u ? 1.0f / float(n) : 0.0f;
+    }
 
     float3 posW = ctx.p();
     float3 normalW = ctx.ns;
@@ -392,18 +392,19 @@ public float EvalLightSelectionPMF(LightSampleContext ctx, uint lightIndex, bool
             return 0.0f;
         uint leafNodeIndex;
         float traversalPdf = EvalDistantTraversalPdf(normalW, upperHemisphere, index, leafNodeIndex);
-        return (distantWeight / total) * traversalPdf * EvalLeafLightPdf(leafNodeIndex, lightIndex);
+        if (traversalPdf <= 0.0f) return 0.0f;
+        return LeafSelection(leafNodeIndex) == lightIndex ? (distantWeight / total) * traversalPdf : 0.0f;
     }
 
     if (finiteWeight <= 0.0f || GetUBO().lightBVHValid == 0u)
         return 0.0f;
 
     uint leafNodeIndex;
-    float traversalPdf = EvalFiniteTraversalPdf(0u, posW, normalW, upperHemisphere, lightIndex, leafNodeIndex);
+    float traversalPdf = EvalFiniteTraversalPdf(FiniteSelectionRoot(), posW, normalW, upperHemisphere,
+                                               lightIndex, leafNodeIndex);
     if (traversalPdf <= 0.0f)
         return 0.0f;
-    float leafPdf = EvalLeafLightPdf(leafNodeIndex, lightIndex);
-    return (finiteWeight / total) * traversalPdf * leafPdf;
+    return LeafSelection(leafNodeIndex) == lightIndex ? (finiteWeight / total) * traversalPdf : 0.0f;
 }
 
 // The selection probability is conditional on the chosen subtree.
@@ -411,16 +412,15 @@ bool SampleFiniteLightSelection(uint root, LightSampleContext ctx, float u, out 
 {
     lightIndex = ~0u;
     selectionPMF = 0.0f;
-    float branchPMF, leafPMF;
     uint leaf;
-    if (root == ~0u || !TraverseLightBVH(root, ctx.p(), ctx.ns, ctx.upperHemisphere, u, branchPMF, leaf) ||
-        !PickLeafLight(leaf, u, leafPMF, lightIndex))
+    if (root == ~0u || !TraverseLightBVH(root, ctx.p(), ctx.ns, ctx.upperHemisphere, u, selectionPMF, leaf))
         return false;
-    selectionPMF = branchPMF * leafPMF;
+    lightIndex = LeafSelection(leaf);
     return selectionPMF > 0.0f;
 }
 
-public bool SampleLightSelection(LightSampleContext ctx, float u, out uint lightIndex, out float selectionPMF, bool useUniform)
+public bool SampleLightSelection(LightSampleContext ctx, float u, out uint lightIndex, out float selectionPMF,
+                                 bool useUniform, uint localCount = 0u)
 {
     lightIndex = ~0u;
     selectionPMF = 0.0f;
@@ -429,10 +429,18 @@ public bool SampleLightSelection(LightSampleContext ctx, float u, out uint light
 
     if (useUniform)
     {
-        uint analyticCount = GetUBO().lights.count;
-        uint n = analyticCount + GetUBO().emissiveClusters.count;
+        uint n = UniformLightCount(localCount);
+        if (!n) return false;
         uint entitySlot = min(uint(u * float(n)), n - 1u);
+#ifdef LIGHT_BVH_ANALYTIC_ONLY
+        // These ranges exclude any emissive clusters and sky between them.
+        uint offset = entitySlot < localCount ? GetUBO().lightBVHLightIndices.offset + entitySlot :
+                                               GetUBO().lightBVHDistantIndices.offset + (entitySlot - localCount);
+        lightIndex = GSLoad<uint>(lightBVHLightIndices, offset);
+#else
+        uint analyticCount = GetUBO().lights.count;
         lightIndex = entitySlot < analyticCount ? entitySlot : kLightSelectionClusterBit | (entitySlot - analyticCount);
+#endif
         selectionPMF = 1.0f / float(n);
         return true;
     }
@@ -455,10 +463,8 @@ public bool SampleLightSelection(LightSampleContext ctx, float u, out uint light
         uint leafNodeIndex;
         if (!TraverseDistantLightBVH(normalW, upperHemisphere, uDistant, traversalPdf, leafNodeIndex))
             return false;
-        float pickPdf;
-        if (!PickLeafLight(leafNodeIndex, uDistant, pickPdf, lightIndex))
-            return false;
-        selectionPMF = (distantWeight / total) * traversalPdf * pickPdf;
+        lightIndex = LeafSelection(leafNodeIndex);
+        selectionPMF = (distantWeight / total) * traversalPdf;
         return selectionPMF > 0.0f;
     }
 
@@ -467,7 +473,7 @@ public bool SampleLightSelection(LightSampleContext ctx, float u, out uint light
         return false;
 
     float uFinite = saturate((uScaled - distantWeight) / finiteWeight);
-    if (!SampleFiniteLightSelection(0u, ctx, uFinite, lightIndex, selectionPMF))
+    if (!SampleFiniteLightSelection(FiniteSelectionRoot(), ctx, uFinite, lightIndex, selectionPMF))
         return false;
     selectionPMF *= finiteWeight / total;
     return selectionPMF > 0.0f;

@@ -18,6 +18,10 @@ FND_GPU_CONST uint32_t kGSLightTypeSpot = 3u;
 FND_GPU_CONST uint32_t kGSLightTypeDisk = 4u;
 FND_GPU_CONST uint32_t kGSLightTypeRect = 5u;
 
+FND_GPU_CONST uint32_t kMaterialShaderBlockPrincipled = 0u;
+FND_GPU_CONST uint32_t kMaterialShaderBlockHair = 1u;
+FND_GPU_CONST uint32_t kMaterialShaderBlockCount = 2u;
+
 // KHR_texture_transform: offset + R(rotation in radians) * (scale * uv).
 FND_GPU_PUBLIC struct GSUVTransform
 {
@@ -106,6 +110,11 @@ FND_GPU_PUBLIC struct GSMaterial
     bool CanTransmit() const
     {
         return transmissionFactor > 0.f && (metallicFactor < 1.f || metallicRoughnessTexture != UINT32_MAX);
+    }
+    bool CanScatterSubsurface() const
+    {
+        // The hair block replaces the principled closure. Profile validity can depend on sampled textures.
+        return shaderBlockID != kMaterialShaderBlockHair && subsurfaceFactor > 0.f;
     }
 #endif
 };

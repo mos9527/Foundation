@@ -120,7 +120,7 @@ struct RendererConfig
     bool rasterBilinearUpsampling{false}; // Final lighting composition only. Default to edge-aware bilateral filtering.
     RasterShadowCasters rasterShadowCasters{};
     uint32_t rasterShadowScalePercent{50}; // Per-axis resolution of RT direct lighting.
-    uint32_t rasterLocalLightSamples{2}; // Local visibility samples per shadow texel (1, 2, 4). Zero selects tiled lighting.
+    uint32_t rasterLocalLightSamples{1}; // Shared directional and local shadow budget (1, 2, 4). Zero selects tiled lighting.
     bool rasterLightSTBN{true};
     LightSampler rasterLightSampler{LightSampler::BVH};
     bool rasterNEEAT{true};
@@ -379,8 +379,35 @@ struct RasterFrontGuides
     ResourceHandle directDiffuse{kInvalidHandle}, directSpecular{kInvalidHandle}, statistics{kInvalidHandle};
 };
 
+// Only omit code when a published scene proves it unnecessary. If the scene changes,
+// a graph with extra capabilities remains valid until its next rebuild.
+struct PTSceneSpecialization
+{
+    uint32_t options{};
+
+    static PTSceneSpecialization For(GPUScene const& scene, RendererKind kind)
+    {
+        PTSceneSpecialization result;
+        GSGeometryStats geometry;
+        if (kind != RendererKind::Raster && scene.QuerySceneGeometryStats(geometry) == GPUScene::Result::Ready &&
+            !geometry.curveInstanceCount)
+            result.options |= to_integer(PTCompileOptionsBits::NoCurves);
+        GSMaterialStats materials;
+        if (kind == RendererKind::Progressive && scene.QuerySceneMaterialStats(materials) == GPUScene::Result::Ready &&
+            !materials.subsurfaceCount)
+            result.options |= to_integer(PTCompileOptionsBits::NoSubsurface);
+        return result;
+    }
+
+    [[nodiscard]] bool RequiresRebuild(GPUScene const& scene, RendererKind kind) const
+    {
+        return options && (options & ~For(scene, kind).options) != 0u;
+    }
+};
+
 struct RendererOutputs
 {
+    PTSceneSpecialization ptScene;
     RasterFrontGuides front;
     RHIExtent2D extent{0u, 0u};
     RHIResourceFormat aovFormat{RHIResourceFormat::R16G16B16A16SignedFloat};

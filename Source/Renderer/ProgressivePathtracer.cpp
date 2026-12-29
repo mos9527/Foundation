@@ -29,6 +29,7 @@ void BuildProgressivePathTracerRenderGraph(Renderer* renderer, RendererUBO* glob
     CHECK_MSG(renderer->GetDevice()->GetCapabilities().raytracingInline, "Pathtracer requires Ray Query support");
     out = {};
     out.kind = RendererKind::Progressive;
+    out.ptScene = PTSceneSpecialization::For(*gpu.scene, out.kind);
     globals->accumulatedFrames = 0u;
     RHIExtent2D renderExtent = cfg.renderExtent;
     if (renderExtent.x == 0u || renderExtent.y == 0u)
@@ -117,6 +118,9 @@ void BuildProgressivePathTracerRenderGraph(Renderer* renderer, RendererUBO* glob
         out.neeATExtent = feedback.size;
     }
     String tracePassName = Format("Trace {}", shaderExecutionReordering ? "SER" : "Compute");
+    const uint32_t compileOptions =
+        PackCompileOptions(cfg.ptSampler, cfg.forceTextureLOD0, cfg.lightSamplerMode, cfg.energyCompensation) |
+        feedback.PathTraceOptions(*globals) | out.ptScene.options;
     renderer->CreatePass(
         tracePassName.c_str(), RHIDeviceQueueType::Graphics, 0u,
         [=](PassHandle self, Renderer* r)
@@ -126,9 +130,6 @@ void BuildProgressivePathTracerRenderGraph(Renderer* renderer, RendererUBO* glob
             feedback.Bind(r, self, shaderExecutionReordering);
             r->BindBufferUniform(self, GlobalUBO, pipelineStage, "globalParams");
             r->BindAccelerationStructureSRV(self, TLAS, pipelineStage, "TLAS");
-            const uint kCompileOptions =
-                PackCompileOptions(cfg.ptSampler, cfg.forceTextureLOD0, cfg.lightSamplerMode, cfg.energyCompensation) |
-                (cfg.ptNEEAT ? to_integer(PTCompileOptionsBits::NEEAT) : 0u);
             const auto shader = r->GetApplication()->ResolveRelativePathBase(Format(
                 "Data/Shaders/EPathTracingProgressive{}{}.spv", hasVolumes ? "_Volume" : "",
                 shaderExecutionReordering ? "_SER" : ""));
@@ -140,12 +141,12 @@ void BuildProgressivePathTracerRenderGraph(Renderer* renderer, RendererUBO* glob
             if (shaderExecutionReordering)
             {
                 r->BindShader(self, RHIShaderStageBits::RayGeneration, "RayGeneration", shader,
-                              AsBytes(AsSpan(kCompileOptions)));
+                              AsBytes(AsSpan(compileOptions)));
             }
             else
             {
                 r->BindShader(self, RHIShaderStageBits::Compute, "ComputeMain", shader,
-                              AsBytes(AsSpan(kCompileOptions)));
+                              AsBytes(AsSpan(compileOptions)));
             }
 
             r->BindBufferStorageRead(self, PrimitiveBuffer, pipelineStage, "gPrimBuffer");

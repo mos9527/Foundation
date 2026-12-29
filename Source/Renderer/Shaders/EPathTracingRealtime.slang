@@ -399,7 +399,7 @@ void PathTrace<S : ISampler>(uint2 pix, inout S rng, uint slot)
         currentRayCone.width += currentRayCone.spreadSlope * hit.raw.hitT;
 
         HitState hitState;
-        if (hit.kind == HitKind::Curve)
+        if (traceCurves && hit.kind == HitKind::Curve)
         {
             GSInstance inst = LoadSceneInstance(hit.raw.instance);
             hitState = GetCurveHitState(inst.resourceOffset, hit.raw.primitive, hit.raw.bary, inst,

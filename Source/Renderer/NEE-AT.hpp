@@ -14,6 +14,15 @@ struct LightFeedback
     uint64_t lastFrame{UINT64_MAX};
     uint32_t lastLights{}, lastClusters{};
 
+    // Keep the common one-candidate shader free of the candidate reservoir.
+    // All counts above one share the same pipeline and read the live count.
+    uint32_t PathTraceOptions(RendererUBO const& view) const
+    {
+        if (!enabled) return 0u;
+        return to_integer(PTCompileOptionsBits::NEEAT) |
+               (view.neeATCandidates > 1u ? to_integer(PTCompileOptionsBits::ResampleNEE) : 0u);
+    }
+
     LightFeedback(Renderer* r, RHIExtent2D extent, bool active) : size(extent), enabled(active)
     {
         uint64_t tiles = active ? uint64_t((size.x + 14) / 8) * ((size.y + 14) / 8) : 0;

@@ -331,7 +331,12 @@ namespace Editor
                    "Use a separate PCG stream for primary light samples, including jitter within STBN ranks.");
             toggle("Per-pixel feedback", u.neeATDenseFeedback,
                    "Use all shaded pixels and progressive subsamples instead of one observation per 4x2 stratum.");
-            view.reset |= UIntProperty("NEE candidates", u.neeATCandidates, 1, 8);
+            const bool resampling = u.neeATCandidates > 1;
+            if (UIntProperty("NEE candidates", u.neeATCandidates, 1, 8))
+            {
+                view.rebuild |= resampling != (u.neeATCandidates > 1);
+                view.reset = true;
+            }
             ImGui::SetItemTooltip("Resample candidates for each visibility sample. "
                                   "More candidates cost additional light sampling work.");
         }
@@ -925,7 +930,7 @@ namespace Editor
                     ImGui::SetItemTooltip("Use each material's Face culling mode for rasterized meshes. "
                                           "Turn off to show both sides of all triangles.");
                 }
-                if (sections.Show("Raster lighting", "force hard shadows shadow preset sun only first directional local light sampling "
+                if (sections.Show("Raster lighting", "force hard shadows shadow preset sun only first directional local direct light sampling "
                                                      "reflections indirect lighting quality presets proposal light BVH NEE-AT "
                                                      "probes render scale resolution GI screen traces upsampling bilateral bilinear"))
                 {
@@ -975,7 +980,7 @@ namespace Editor
                                           "Scene light sizes are unchanged.");
                     if (!shadowPreset)
                     {
-                        UI::Property("Local light sampling");
+                        UI::Property("Direct light sampling");
                         v.rebuild |= RasterLocalLightSamples(cfg.rasterLocalLightSamples);
                         ImGui::BeginDisabled(!cfg.rasterLocalLightSamples);
                         UI::Property("Light sequence");
@@ -1398,10 +1403,12 @@ namespace Editor
                 ImGui::TextWrapped("Left-drag to orbit the selection. Hold Alt to orbit over a transform handle. "
                                    "Middle-drag to pan. Scroll to zoom.");
             }
-            if (sections.Show("Workspace overlays", "floor grid transform gizmos skeleton light camera volume BVH bounds"))
+            if (sections.Show("Workspace overlays", "floor grid transform gizmos skeleton light camera volume BVH bounds "
+                                                     "scene statistics meshes vertices triangles curves materials"))
             {
                 ImGui::Checkbox("Transform gizmos", &w.gizmos);
                 ImGui::Checkbox("Floor grid", &w.showGrid);
+                ImGui::Checkbox("Scene statistics", &w.showSceneStatistics);
                 ImGui::Checkbox("Light gizmos", &w.showLights);
                 ImGui::Checkbox("Camera gizmos", &w.showCameras);
                 ImGui::Checkbox("Volume bounds", &w.showVolumes);

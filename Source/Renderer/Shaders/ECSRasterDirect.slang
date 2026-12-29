@@ -47,11 +47,13 @@ RWTexture2D<float4> observedSpecular;
 #define LIGHT_BVH_ANALYTIC_ONLY
 #include "ILightBVH.slang"
 #undef gLights
-[[SpecializationConstant]] uint localOptions = 1;
-static const uint localSamples = localOptions & 7u;
-static const bool useSTBN = (localOptions & 32u) != 0;
-static const bool uniformLights = (localOptions & 8u) != 0;
-static const bool useGuide = (localOptions & 16u) != 0;
+[[SpecializationConstant]] uint directOptions = 1;
+static const uint directSamples = directOptions & uint(RasterDirectOptionsBits.SampleMask);
+static const bool useSTBN = (directOptions & uint(RasterDirectOptionsBits.STBN)) != 0;
+static const bool uniformLights = (directOptions & uint(RasterDirectOptionsBits.Uniform)) != 0;
+static const bool useGuide = (directOptions & uint(RasterDirectOptionsBits.NEEAT)) != 0;
+static const bool resampleNEE = (directOptions & uint(RasterDirectOptionsBits.ResampleNEE)) != 0;
+static const bool hardShadows = (directOptions & uint(RasterDirectOptionsBits.HardShadows)) != 0;
 #include "NEE-AT.slang"
 
 // Keep the spatial pattern on the trace grid even at reduced resolutions.
@@ -69,7 +71,7 @@ float2 EmitterUV(uint2 tap, uint dimension, float2 pcg)
 
 DirectLighting SampleDirect(uint slot, uint2 tap, uint2 pixel, float3 p, float3 n, float3 v,
                             float3 albedo, float metallic, float roughness, bool diffuseOnly, bool fullReceiver,
-                            out float prior)
+                            out float prior, out float draws)
 {
     DirectLighting result = {};
     float visible = 0, rays = 0;
@@ -78,30 +80,32 @@ DirectLighting SampleDirect(uint slot, uint2 tap, uint2 pixel, float3 p, float3 
     LightSampleContext ctx = LightSampleContext(p, dot(n, v) >= 0 ? n : -n);
     BasicPBRBSDF bsdf = BasicPBRBSDF(albedo, metallic, roughness, 0.0f, diffuseOnly);
     PCG rng = PCG(pixel, globalParams.frameNumber, 2u);
-    GSOffsetCount distantIndices = globalParams.lightBVHDistantIndices;
-    for (uint i = 0; i < distantIndices.count; ++i)
-    {
-        uint index = GSLoad<uint>(lightBVHLightIndices, distantIndices.offset + i);
-        GSLight light = GetLight(index);
-        if (GSLightType(light) != kGSLightTypeDirectional) continue;
-        if (ForceHardShadows() || !HasSampleableExtent(light, p)) light.params.x = 0;
-        float2 uv = rng.sample2D();
-        if (light.params.x > 0) uv = EmitterUV(tap, 0xd0000000u + 2 * i, uv);
-        AccumulateEmitter(pixel, ctx, light, SampleAnalyticLight(light, ctx, uv), 1.0f,
-                          toLocal, wo, bsdf, fullReceiver, result.diffuse, result.specular, result.distance, visible, rays);
-    }
-
     prior = 0;
-    if (globalParams.lightBVHAnalyticRoot != ~0u)
+    draws = 1;
+    GSOffsetCount suns = globalParams.lightBVHDistantIndices;
+    bool hasLocals = globalParams.lightBVHAnalyticRoot != ~0u;
+    if (hasLocals || suns.count > 0u)
     {
-        if (useGuide) ctx.guideTile = ReprojectGuide(p);
+        // With one sun and no local emitters the light ID is certain. A disk
+        // still benefits from multiple angular samples. A delta sun needs one.
+        bool singleSun = !hasLocals && suns.count == 1u;
+        uint sunID = ~0u;
+        bool deltaSun = false;
+        if (singleSun)
+        {
+            sunID = GSLoad<uint>(lightBVHLightIndices, suns.offset);
+            deltaSun = hardShadows || !HasSampleableExtent(GetLight(sunID), p);
+        }
+        else if (useGuide) ctx.guideTile = ReprojectGuide(p);
         LightGuide guide = LoadGuide(ctx.guideTile);
-        uint count = useGuide ? clamp(globalParams.neeATCandidates, 1u, 8u) : 1u;
+        uint count = NEECandidateCount(useGuide && !deltaSun);
+        uint samples = deltaSun ? 1u : directSamples;
+        draws = float(samples);
         PCG nee = PCG(pixel, globalParams.frameNumber, 0x62ae71u);
         float distanceSum = 0, distanceCount = 0;
         // Each stratum gets its own reservoir and at most one shadow ray. A null
         // draw or occlusion contributes zero to the fixed-size mean.
-        [loop] for (uint j = 0; j < localSamples; ++j)
+        [loop] for (uint j = 0; j < samples; ++j)
         {
             NEEReservoir reservoir = {};
             uint chosenID = ~0u;
@@ -111,18 +115,21 @@ DirectLighting SampleDirect(uint slot, uint2 tap, uint2 pixel, float3 p, float3 
             {
                 bool split = i > 0 || (useGuide && globalParams.neeATIndependentRNG != 0);
                 uint dimension = 0x10000000u + 3 * (j * 8 + i);
-                float jitter = LightRandom(tap, dimension, split ? nee.sample() : rng.sample());
-                float u = min((j + jitter) / float(localSamples), asfloat(0x3f7fffffu));
-                uint index;
-                float pmf;
-                if (!SampleGuided(guide, ctx, u, uniformLights, index, pmf)) continue;
+                uint index = sunID;
+                float pmf = 1.0f;
+                if (!singleSun)
+                {
+                    float jitter = LightRandom(tap, dimension, split ? nee.sample() : rng.sample());
+                    float u = min((j + jitter) / float(samples), asfloat(0x3f7fffffu));
+                    if (!SampleGuided(guide, ctx, u, uniformLights, index, pmf)) continue;
+                }
                 GSLight light = GetLight(index);
                 uint type = GSLightType(light);
                 bool pointOrSpot = type == kGSLightTypePoint || type == kGSLightTypeSpot;
-                bool finite = !ForceHardShadows() && HasSampleableExtent(light, p);
-                if (ForceHardShadows())
+                bool finite = !hardShadows && HasSampleableExtent(light, p);
+                if (hardShadows)
                     light = PunctualLight(light, p);
-                else if (pointOrSpot && !finite)
+                else if ((pointOrSpot || type == kGSLightTypeDirectional) && !finite)
                     light.params.x = 0;
                 float2 uv = split ? nee.sample2D() : rng.sample2D();
                 if (finite) uv = EmitterUV(tap, dimension + 1, uv);
@@ -140,7 +147,7 @@ DirectLighting SampleDirect(uint slot, uint2 tap, uint2 pixel, float3 p, float3 
                 }
             }
             if (chosenID == ~0u) continue;
-            float weight = 1.0f / (chosenPMF * localSamples);
+            float weight = 1.0f / (chosenPMF * samples);
             if (count > 1) weight *= reservoir.Correction(count);
             float3 diffuse = 0, specular = 0;
             float distance = 0;
@@ -155,7 +162,7 @@ DirectLighting SampleDirect(uint slot, uint2 tap, uint2 pixel, float3 p, float3 
             {
                 bool supported = guide.HistoryShare() <= 0 || guide.Probability(chosenID) > 0;
                 float vis = rays > previousRays ? saturate(visible - previousVisible) : 1;
-                if (supported && any(diffuse + specular > 0)) prior += saturate(chosenPMF) * vis / localSamples;
+                if (supported && any(diffuse + specular > 0)) prior += saturate(chosenPMF) * vis / samples;
             }
 #endif
             result.diffuse += diffuse;
@@ -210,10 +217,9 @@ void main(uint2 tap : SV_DispatchThreadID, uint groupIndex : SV_GroupIndex)
     if ((flags & uint(ViewFlagsBits.RasterLightmap)) && !(flags & uint(ViewFlagsBits.LightmapIndirectOnly)))
         fullReceiver = LightmapReceiver(flags, GSLoad<GSInstance>(instances, globalParams.instances.offset + instanceID[pixel]));
 #if RASTER_LIGHT_BVH
-    float prior;
-    float draws = globalParams.lightBVHAnalyticRoot != ~0u ? localSamples : 1;
+    float prior, draws;
     DirectLighting light = SampleDirect(slot, tap, pixel, p, n, SurfaceToCamera(globalParams, p),
-                                        material.rgb, packed.z, material.a, diffuseOnly, fullReceiver, prior);
+                                        material.rgb, packed.z, material.a, diffuseOnly, fullReceiver, prior, draws);
 #else
     DirectLighting light = EvaluateDirect(pixel, p, n, SurfaceToCamera(globalParams, p),
                                           material.rgb, packed.z, material.a, diffuseOnly, fullReceiver);

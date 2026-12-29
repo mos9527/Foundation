@@ -159,6 +159,12 @@ Use `--apv-samples=N` to override the path count. Raster bakes the static room o
 - **Transparency**. `--transparency=none|forward|avboit|stochastic` selects panes. AVBOIT has a separate grid with `--oit-tile=8 --oit-slices=128`, optional `--fixed` and `--oit-view=0..4` for composite, depth remap, visibility, saturation or weight floor.
 - **Measurements**. `--uniform` places the camera inside a constant-density box outdoors or fills the room with `--scene=cornell`. Use `--density=0` for vacuum or `--density=20` for early termination. The uniform default is 0.05. `--metrics` reads both fields, reports the occupied cells' RGB sum and checks finite values and nonincreasing transmittance. View 12 also counts gather outcomes. `--profile` sums fog pass GPU timestamps after eight warm-up frames. Measure these separately. Use `--width` and `--height` for offscreen dimensions.
 
+## Scene statistics and path tracing
+
+After `GPUScene::EndScene`, `QuerySceneGeometryStats` and `QuerySceneMaterialStats` copy cached CPU counts. Both return `InProgress` before the first publication and after reset. An empty published scene returns `Ready`. Geometry counts distinguish shared resources from placements. Primitive totals use the original mesh detail level and count each placement. Shader block and feature counts exclude unused material slots.
+
+Progressive PT can omit subsurface scattering. Both path tracers can omit curve handling. If a graph survives edits, check `out.ptScene.RequiresRebuild(gpu, out.kind)` after publishing the new scene and rebuild before submitting an incompatible trace. Removing a feature can wait for the next graph build. Run `ExampleRenderer_OIT --test-oit` to exercise the counts and transitions.
+
 ## glTF viewer
 
 Run [ExampleRenderer_Gltf](Renderer/Gltf.cpp) without arguments on desktop to choose a `.gltf` or `.glb` file. Cancelling closes the example. Pass a model path to open it directly. Android still opens the bundled Course scene by default.

@@ -96,6 +96,40 @@ void GPUScene::Details::ResolveInstanceHistory(GPUSceneTables const& tables, Upd
                                         owner.mLastUpdateResult.previousPoses, owner.mLastUpdateResult.previousPosesHash);
 }
 
+GPUScene::Result GPUScene::QuerySceneMaterialStats(GSMaterialStats& outStats) const
+{
+    outStats = mLastUpdateResult.materialStats;
+    // Every published scene, including an empty one, has an environment row.
+    return mLastUpdateResult.lights.count ? Result::Ready : Result::InProgress;
+}
+
+GPUScene::Result GPUScene::QuerySceneGeometryStats(GSGeometryStats& outStats) const
+{
+    outStats = mLastUpdateResult.geometryStats;
+    return mLastUpdateResult.lights.count ? Result::Ready : Result::InProgress;
+}
+
+GSPrimitiveCounts GPUScene::GetInstancePrimitiveCounts(uint32_t index) const
+{
+    CHECK(index < mLastUpdateResult.geometryStats.instanceCount);
+    return mImpl->mGeometryStats[mCommittedInstances[index].resourceIndex].counts;
+}
+
+static void CountMaterial(GSMaterialStats& stats, GSMaterial const& material, bool alpha, bool additive)
+{
+    ++stats.referencedMaterialCount;
+    if (material.shaderBlockID < kMaterialShaderBlockCount)
+        ++stats.shaderBlockCounts[material.shaderBlockID];
+    else
+        ++stats.unknownShaderBlockCount;
+    stats.subsurfaceCount += material.CanScatterSubsurface();
+    stats.transmissiveCount += material.CanTransmit();
+    stats.emissiveCount += any(greaterThan(material.emissiveFactor, float3(0.f)));
+    bool const blended = additive || material.alphaMode == GSAlphaMode::Blended;
+    stats.blendedCount += alpha && blended;
+    stats.alphaTestedCount += alpha && !blended;
+}
+
 GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSceneUpdateFlags flag)
 {
     UpdateResult res{};
@@ -123,11 +157,38 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
     mHistoryDraws.clear();
     res.rasterQueueMask = RasterQueueBit(RasterQueue::Opaque);
     res.rasterAdditive = false;
+    auto& geometry = res.geometryStats;
+    geometry.instanceCount = uint32_t(tables.instances.size());
+    res.materialStats.materialCount = uint32_t(tables.materials.size());
+    mGeometryStats.assign(assets.mGeometry.size(), GeometryStatsEntry{});
+    mReferencedMaterials.assign(tables.materials.size(), 0);
     for (uint32_t i = 0; i < tables.instances.size(); ++i)
     {
         GSInstance& inst = tables.instances[i];
         Geometry* g = assets.ResolveGeometry({inst.resourceIndex, 0u});
         CHECK_MSG(g, "Instance isn't assigned with a valid resourceIndex");
+        auto& entry = mGeometryStats[inst.resourceIndex];
+        bool const curve = g->type == kGSInstanceTypeCurve;
+        if (!entry.referenced)
+        {
+            entry.referenced = true;
+            if (curve)
+            {
+                ++geometry.curveCount;
+                geometry.dynamicCurveCount += g->dynamic;
+                entry.counts.curveSegmentCount = g->curve.leaves.count;
+            }
+            else
+            {
+                ++geometry.meshCount;
+                geometry.dynamicMeshCount += g->dynamic;
+                entry.counts.vertexCount = g->mesh.vertices.count;
+                entry.counts.triangleCount = g->mesh.indices.count / 3u;
+            }
+        }
+        geometry.curveInstanceCount += curve;
+        geometry.meshInstanceCount += !curve;
+        geometry.AddPrimitives(entry.counts);
         inst.resourceOffset = g->ActiveOffset();
         inst.type = g->type | (inst.type & to_integer(GSInstanceFlagsBits::LightmapReceiver));
         inst.rasterQueue = RasterQueue::Opaque;
@@ -148,7 +209,13 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
             uint32_t const texture = material.baseColorTexture;
             bool const opaqueTexture = texture < assets.mTexture2DSlots.size() && assets.mTexture2DSlots[texture].opaqueAlpha;
             bool const additive = material.alphaMode == GSAlphaMode::Additive && !material.CanTransmit();
-            if (additive || material.HasAlpha(opaqueTexture))
+            bool const alpha = additive || material.HasAlpha(opaqueTexture);
+            if (!mReferencedMaterials[inst.materialIndex])
+            {
+                mReferencedMaterials[inst.materialIndex] = 1;
+                CountMaterial(res.materialStats, material, alpha, additive);
+            }
+            if (alpha)
             {
                 inst.type |= to_integer(GSInstanceFlagsBits::Alpha);
                 if (additive || material.alphaMode == GSAlphaMode::Blended)

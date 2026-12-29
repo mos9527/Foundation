@@ -306,7 +306,7 @@ IMaterial MakeMaterial(uint channel, HitPayload payload, inout HitState hit, flo
             emissive4.xyz);
     }
 
-    float subsurface = foldSubsurfaceToDiffuse ? 0.0f : material.subsurfaceFactor;
+    float subsurface = traceSubsurface && !foldSubsurfaceToDiffuse ? material.subsurfaceFactor : 0.0f;
     return PrincipledMaterial(
         baseColor4.xyz, pbrMetalRough.z, pbrMetalRough.y,
         material.ior, specularFactor, transmission,
@@ -497,7 +497,8 @@ void PathTrace<S : ISampler>(uint2 pix, uint subSample, inout S rng, uint slot)
         currentRayCone.width += currentRayCone.spreadSlope * hit.raw.hitT;
 
         HitState hitState;
-        if (hit.kind == HitKind::Curve)
+        bool isCurve = traceCurves && hit.kind == HitKind::Curve;
+        if (isCurve)
         {
             GSInstance inst = LoadSceneInstance(hit.raw.instance);
             hitState = GetCurveHitState(inst.resourceOffset, hit.raw.primitive, hit.raw.bary, inst,
@@ -512,7 +513,8 @@ void PathTrace<S : ISampler>(uint2 pix, uint subSample, inout S rng, uint slot)
         float3 wo;
         bool foldSubsurfaceToDiffuse = bounce > 0;
         float3 baseColorOut;
-        IMaterial material = MakeMaterial(MaterialFeedbackChannel(globalParams, pix, bounce == 0), hit.raw, hitState, view, wo, baseColorOut, hit.kind == HitKind::Curve, foldSubsurfaceToDiffuse);
+        IMaterial material = MakeMaterial(MaterialFeedbackChannel(globalParams, pix, bounce == 0), hit.raw, hitState,
+                                          view, wo, baseColorOut, isCurve, foldSubsurfaceToDiffuse);
 
         if (hasAnyDebugView && bounce == 0)
         {
@@ -542,11 +544,11 @@ void PathTrace<S : ISampler>(uint2 pix, uint subSample, inout S rng, uint slot)
         // Local frame setup
         // Subsurface events are non-local. The closure picks the event
         // the integrator performs the scene query.
-        float pSampleSubsurface = material.ProbSampleSubsurface();
-        float pSampleSurface = material.ProbSampleSurface();
-        pSampleSurface = max(pSampleSurface, EPS);
+        float pSampleSubsurface = traceSubsurface ? material.ProbSampleSubsurface() : 0.0f;
+        float pSampleSurface = traceSubsurface ? max(material.ProbSampleSurface(), EPS) : 1.0f;
+        // Reserve the same sampler dimension even when the non-local event is compiled out.
         bool sampleSubsurface = rng.sample() < pSampleSubsurface;
-        if (sampleSubsurface)
+        if (traceSubsurface && sampleSubsurface)
         {
             BSSRDFSurfaceSample sample;
             IBSSRDF bssrdf = material.GetSubsurface();

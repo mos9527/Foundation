@@ -45,7 +45,7 @@ namespace Editor
     };
     struct ViewportOverlays
     {
-        bool gizmos{true}, bones{}, showGrid{true};
+        bool gizmos{true}, bones{}, showGrid{true}, showSceneStatistics{};
         bool showLights{true}, showCameras{true}, showVolumes{true}, showLightBVH{}, showScriptGizmos{true};
         bool showProbeBounds{}, showProbeSpheres{}, showProbeBricks{};
         int operation{};
@@ -264,6 +264,15 @@ namespace Editor
         HierarchySelection selection;
         bool keepObjectRotation{};
         Vector<uint32_t> selectionMask{GLOBAL_ALLOC};
+        struct ViewportStatistics
+        {
+            GSGeometryStats geometry, selected;
+            GSMaterialStats materials;
+            uint32_t selectedMaterials{}, selectedHair{}, selectedSubsurface{};
+            Vector<uint8_t> materialSeen{GLOBAL_ALLOC}, geometrySeen{GLOBAL_ALLOC};
+            void Update(GPUScene const& scene, Span<const uint32_t> mask);
+            void Draw(ImDrawList* dl, ImVec2 origin, ImVec2 size) const;
+        } statistics;
         int focused{1}, track{-1}, strip{-1}, clip{};
         float playhead{}, clipTime{};
         bool solo{}, playing{}, loop{true}, dirty{true}, running{true}, resize{};

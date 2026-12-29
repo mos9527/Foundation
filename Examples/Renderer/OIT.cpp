@@ -133,7 +133,7 @@ namespace
         scene.materials[2].baseColorFactor.w = .5f;
         gpu.EndScene(scene, 0u);
         constexpr float visibility = (1 - .247f) * .5f;
-        auto check = [&](RasterTransparency mode, bool debug)
+        auto check = [&](RasterTransparency mode, bool debug, uint32_t samples = 1)
         {
             bool pick = false;
             RendererConfig cfg{.viewFlags = {}, .probeDebug = debug ? 5u : 0u, .temporalReconstruction = true,
@@ -143,6 +143,7 @@ namespace
             const bool shadows = !debug && ctx.device->GetCapabilities().raytracingInline;
             if (shadows) cfg.viewFlags |= ViewFlagsBits::EnableRasterRTShadows;
             cfg.rasterShadowScalePercent = 100;
+            cfg.rasterLocalLightSamples = samples;
             cfg.rasterDenoise = cfg.rasterNEEAT = false;
             RendererUBO ubo{};
             RendererOutputs out;
@@ -158,6 +159,7 @@ namespace
             FExampleOrbitCamera camera{.radius = 2, .rot = quat(0, 0, 0, 1)};
             Array<uint16_t, 64 * 64> previous{};
             bool lightingChanged = false;
+            bool sawSun = false, sawLocal = false;
             for (int frame = 0; frame < 2; ++frame)
             {
                 pick = frame == 1;
@@ -178,14 +180,24 @@ namespace
                         CHECK_MSG(std::abs(red - .28209479f * (1 - visibility)) < .003f, "APV blend: {}", red);
                         if (frame) lightingChanged |= previous[i] != color[4 * i + 1];
                         previous[i] = color[4 * i + 1];
-                        if (signal) CHECK(std::abs(glm::unpackHalf1x16(signal[4 * i + 3]) - visibility) < .002f);
+                        if (signal)
+                        {
+                            // At 1 spp a point-light draw casts no ray. The tiled case always traces the sun.
+                            float value = glm::unpackHalf1x16(signal[4 * i + 3]);
+                            bool sun = std::abs(value - visibility) < .002f;
+                            CHECK_MSG(sun || (samples == 1 && value == 1.f), "Unexpected shadow visibility {}", value);
+                            sawSun |= sun;
+                            sawLocal |= !sun;
+                        }
                     }
             }
-            CHECK(debug || lightingChanged);
+            CHECK(!shadows || (sawSun && sawLocal == (samples == 1)));
+            CHECK(debug || !samples || lightingChanged);
             Examples_ResetRenderer(ctx);
         };
         check(RasterTransparency::ForwardReference, false);
         check(RasterTransparency::AVBOIT, false);
+        check(RasterTransparency::ForwardReference, false, 0);
         check(RasterTransparency::ForwardReference, true);
         Println("APV blended surface and shadow checks passed");
     }
@@ -710,6 +722,11 @@ namespace
     void CheckMaterialRouting(ExampleVulkanContext& ctx)
     {
         GPUScene gpu(ctx.device.Get(), ctx.jobs.get(), GLOBAL_ALLOC, {});
+        GSMaterialStats materials;
+        GSGeometryStats geometry;
+        CHECK(gpu.QuerySceneMaterialStats(materials) == GPUScene::Result::InProgress);
+        CHECK(gpu.QuerySceneGeometryStats(geometry) == GPUScene::Result::InProgress);
+        CHECK(PTSceneSpecialization::For(gpu, RendererKind::Progressive).options == 0);
         auto texture = [&](uint8_t alpha)
         {
             FTexture image(GLOBAL_ALLOC);
@@ -783,6 +800,21 @@ namespace
         scene.instances[9] = scene.instances[2];
         scene.instances[9].transform = {0, 0, -.9f};
         gpu.EndScene(scene, 0u);
+
+        CHECK(gpu.QuerySceneMaterialStats(materials) == GPUScene::Result::Ready);
+        CHECK(materials.materialCount == 9 && materials.referencedMaterialCount == 9);
+        CHECK(materials.shaderBlockCounts[kMaterialShaderBlockPrincipled] == 9 && !materials.subsurfaceCount);
+        CHECK(materials.transmissiveCount == 3 && materials.alphaTestedCount == 1 && materials.blendedCount == 3);
+        CHECK(gpu.QuerySceneGeometryStats(geometry) == GPUScene::Result::Ready);
+        CHECK(geometry.meshCount == 2 && geometry.dynamicMeshCount == 1 && geometry.curveCount == 1);
+        CHECK(geometry.instanceCount == 10 && geometry.meshInstanceCount == 9 && geometry.curveInstanceCount == 1);
+        CHECK(geometry.vertexCount == 36 && geometry.triangleCount == 18);
+        CHECK(geometry.curveSegmentCount == 1 && geometry.curveEndpointCount == 2);
+        auto strandCounts = gpu.GetInstancePrimitiveCounts(3);
+        CHECK(strandCounts.curveSegmentCount == 1 && !strandCounts.triangleCount);
+        CHECK(PTSceneSpecialization::For(gpu, RendererKind::Progressive).options ==
+              to_integer(PTCompileOptionsBits::NoSubsurface));
+        CHECK(PTSceneSpecialization::For(gpu, RendererKind::Realtime).options == 0);
 
         using enum GSInstanceFlagsBits;
         constexpr GSInstanceFlagsBits flags[]{Opaque, Alpha, Alpha | CullFront, Transmissive, Transmissive,
@@ -873,6 +905,39 @@ namespace
         CheckFrontLayer(ctx, gpu, plane, hole);
         CheckFrontLighting(ctx, gpu, plane);
         CheckBlendedProbes(ctx, gpu, plane);
+
+        // Uploaded curves and unused material rows must not pin the full shader.
+        auto publish = [&](GeometryHandle handle, uint32_t slot)
+        {
+            auto t = gpu.BeginScene(1, 2, 1);
+            t.lights[0] = {.flags = kGSLightTypeEnvironment};
+            t.materials[0] = {.baseColorFactor = float4(1), .subsurfaceFactor = 1,
+                              .shaderBlockID = kMaterialShaderBlockHair};
+            t.materials[1] = {.baseColorFactor = float4(1), .subsurfaceFactor = 1};
+            t.instances[0] = {.materialIndex = slot, .resourceIndex = handle.index};
+            gpu.EndScene(t, 0u);
+        };
+        publish(plane, 0);
+        CHECK(gpu.QuerySceneMaterialStats(materials) == GPUScene::Result::Ready);
+        CHECK(materials.materialCount == 2 && materials.referencedMaterialCount == 1 && !materials.subsurfaceCount);
+        CHECK(materials.shaderBlockCounts[kMaterialShaderBlockHair] == 1);
+        auto progressive = PTSceneSpecialization::For(gpu, RendererKind::Progressive);
+        auto realtime = PTSceneSpecialization::For(gpu, RendererKind::Realtime);
+        publish(plane, 1);
+        CHECK(progressive.RequiresRebuild(gpu, RendererKind::Progressive));
+        CHECK(!realtime.RequiresRebuild(gpu, RendererKind::Realtime));
+        publish(curve, 0);
+        CHECK(progressive.RequiresRebuild(gpu, RendererKind::Progressive));
+        CHECK(realtime.RequiresRebuild(gpu, RendererKind::Realtime));
+        auto empty = gpu.BeginScene(0, 0, 1);
+        CHECK(gpu.QuerySceneGeometryStats(geometry) == GPUScene::Result::Ready && geometry.curveCount == 1);
+        empty.lights[0] = {.flags = kGSLightTypeEnvironment};
+        gpu.EndScene(empty, 0u);
+        CHECK(gpu.QuerySceneGeometryStats(geometry) == GPUScene::Result::Ready && !geometry.instanceCount);
+        CHECK(gpu.QuerySceneMaterialStats(materials) == GPUScene::Result::Ready && !materials.materialCount);
+        CHECK(!progressive.RequiresRebuild(gpu, RendererKind::Progressive));
+        CHECK(!realtime.RequiresRebuild(gpu, RendererKind::Realtime));
+        Println("GPUScene statistics and path tracing specialization checks passed");
     }
 
     float3 Spectrum(float t)

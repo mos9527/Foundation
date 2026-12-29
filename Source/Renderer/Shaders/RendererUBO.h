@@ -156,6 +156,7 @@ public struct UBO
     RENDERER_UBO_MEMBER uint32_t neeATTopUp RENDERER_UBO_DEFAULT(1u);
     RENDERER_UBO_MEMBER uint32_t neeATIndependentRNG RENDERER_UBO_DEFAULT(0u);
     RENDERER_UBO_MEMBER uint32_t neeATDenseFeedback RENDERER_UBO_DEFAULT(1u);
+    // With NEE-AT enabled, rebuild the graph when crossing between one and multiple candidates.
     RENDERER_UBO_MEMBER uint32_t neeATCandidates RENDERER_UBO_DEFAULT(1u);
     RENDERER_UBO_MEMBER uint32_t probeSharedVisibility RENDERER_UBO_DEFAULT(1u);
     RENDERER_UBO_MEMBER float probeNoiseRadius RENDERER_UBO_DEFAULT(.04f); // Lit surface tangent disk in metres.

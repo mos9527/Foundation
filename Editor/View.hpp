@@ -249,6 +249,7 @@ namespace Editor
         Vector<Renderer::MemoryStat> memory{GLOBAL_ALLOC};
         RHIExtent2D displayExtent{};
         uint32_t builtRasterQueues{};
+        PTSceneSpecialization builtPTScene;
         bool builtRasterAdditive{};
         uint32_t builtRasterFrontQueues{};
         RasterFrontLayer frontDiagnostic{}; // Temporary viewport override. Keep the authored lighting mode intact.

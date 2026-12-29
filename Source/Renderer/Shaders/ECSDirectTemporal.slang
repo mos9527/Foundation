@@ -138,7 +138,7 @@ void main(uint2 at : SV_DispatchThreadID, uint2 lane : SV_GroupThreadID, uint in
         float2 observed = ObservedConfidence(h.moments);
         // Compare the observed variance of a frame mean with a per-draw prior.
         // Approximate Var(draw) by N * Var(mean), leaving the actual moments intact.
-        // This is conservative for noisy directionals mixed with local lights.
+        // Stratification can correlate the draws.
         observed /= lerp(s.a, 1.f, observed);
         float2 reliability = saturate((oldAge - 1) / 7);
         float2 prior = d.a;

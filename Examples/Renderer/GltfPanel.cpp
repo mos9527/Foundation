@@ -469,7 +469,7 @@ void GltfViewer::Lighting(bool rayQueries, bool hasProbes)
         reset |= Slider("Shadow bias", ubo.rasterRTShadowBias, 0, .1f, "%.4f");
         ImGui::BeginDisabled(c.viewFlags & RasterSunOnlyShadows);
         {
-            Property row("Local lights");
+            Property row("Direct light sampling");
             rebuild |= Editor::RasterLocalLightSamples(c.rasterLocalLightSamples);
         }
         ImGui::EndDisabled();
@@ -491,7 +491,12 @@ void GltfViewer::Lighting(bool rayQueries, bool hasProbes)
         reset |= Slider("History share", ubo.neeATHistoryShare, 0, .95f);
         reset |= Slider("Min. samples", ubo.neeATMinSamples, 1, 8);
         reset |= Slider("Weight exponent", ubo.neeATWeightExponent, 0, 2);
-        reset |= Slider("NEE candidates", ubo.neeATCandidates, 1, 8);
+        const bool resampling = ubo.neeATCandidates > 1;
+        if (Slider("NEE candidates", ubo.neeATCandidates, 1, 8))
+        {
+            rebuild |= resampling != (ubo.neeATCandidates > 1);
+            reset = true;
+        }
         reset |= ImGui::CheckboxFlags("Temporal tile jitter", &ubo.neeATJitter, 1u);
         reset |= ImGui::CheckboxFlags("Neighbor top-up", &ubo.neeATTopUp, 1u);
         reset |= ImGui::CheckboxFlags("Independent NEE RNG", &ubo.neeATIndependentRNG, 1u);
@@ -686,8 +691,6 @@ void GltfViewer::Preview(bool probes)
         Hint(hint);
     else
         Hint("Choose Output above to inspect the current renderer.");
-    if (Editor::IsNEEATDisplay(display) && pipeline == Raster && !sceneLights)
-        Hint("Studio lighting has no local lights. Select glTF scene in Light to inspect local light feedback.");
     if (probes && (config.probeDebug == 4 || config.probeDebug == 5))
         Slider("Probe exposure", ubo.dbgProbeEV, -16, 16, "%.2f EV");
     if (pipeline == Raster && Section("Debug queues", true))

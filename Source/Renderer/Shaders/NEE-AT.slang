@@ -57,6 +57,11 @@ void RecordFeedback(uint slot, uint id, float3 contribution, uint subSample = 0)
     }
 }
 
+uint NEECandidateCount(bool guided)
+{
+    return resampleNEE && guided ? clamp(globalParams.neeATCandidates, 1u, 8u) : 1u;
+}
+
 // Resample candidates from the same mixture before tracing visibility.
 // Keep the original mixture PDF for MIS and correct only the chosen estimate.
 struct NEEReservoir
@@ -140,34 +145,9 @@ LightGuide LoadGuide(uint tile)
     return guide;
 }
 
-bool SampleSpatial(LightSampleContext ctx, float u, bool uniformLights, out uint id, out float pmf)
-{
-#ifdef LIGHT_BVH_ANALYTIC_ONLY
-    if (uniformLights)
-    {
-        uint n = guideParams.localCount;
-        if (!n) { id = ~0u; pmf = 0; return false; }
-        id = GSLoad<uint>(lightBVHLightIndices, globalParams.lightBVHLightIndices.offset + min(uint(u * n), n - 1));
-        pmf = 1.0f / float(n);
-        return true;
-    }
-    return SampleFiniteLightSelection(globalParams.lightBVHAnalyticRoot, ctx, u, id, pmf);
-#else
-    return SampleLightSelection(ctx, u, id, pmf, uniformLights);
-#endif
-}
-
 float SpatialPMF(LightSampleContext ctx, uint id, bool uniformLights)
 {
-#ifdef LIGHT_BVH_ANALYTIC_ONLY
-    if (uniformLights) return 1.0f / float(guideParams.localCount);
-    uint leaf;
-    float branch = EvalFiniteTraversalPdf(globalParams.lightBVHAnalyticRoot, ctx.p(), ctx.ns,
-                                          ctx.upperHemisphere, id, leaf);
-    return branch > 0 ? branch * EvalLeafLightPdf(leaf, id) : 0;
-#else
-    return EvalLightSelectionPMF(ctx, id, uniformLights);
-#endif
+    return EvalLightSelectionPMF(ctx, id, uniformLights, guideParams.localCount);
 }
 
 float GuidedPMF(LightSampleContext ctx, uint id, bool uniformLights)
@@ -187,18 +167,14 @@ bool SampleGuided(LightGuide guide, LightSampleContext ctx, float u, bool unifor
     {
         id = guide.Pick(u / share);
 #ifdef LIGHT_BVH_ANALYTIC_ONLY
-        // A light can become distant or inactive without changing the table size.
-        GSLight light = GetLight(id);
-        uint type = GSLightType(light);
-        if (type == kGSLightTypeEnvironment || type == kGSLightTypeDirectional || ComputeLightProposalWeight(light) <= 0)
-        {
-            pmf = 0;
-            return false;
-        }
+        // The same ID may now refer to an inactive light. ID zero is the sky.
+        pmf = 0;
+        if (id == 0u || id >= globalParams.lights.count) return false;
+        if (ComputeLightProposalWeight(GetLight(id)) <= 0) return false;
 #endif
         pmf = SpatialPMF(ctx, id, uniformLights);
     }
-    else if (!SampleSpatial(ctx, (u - share) / (1 - share), uniformLights, id, pmf))
+    else if (!SampleLightSelection(ctx, (u - share) / (1 - share), id, pmf, uniformLights, guideParams.localCount))
         return false;
     if (share > 0) pmf = (1 - share) * pmf + share * guide.Probability(id);
     return pmf > 0;

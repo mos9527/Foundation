@@ -70,7 +70,7 @@ RasterDirectSamples BuildRasterDirect(RasterFeatureContext const& ctx, RendererR
     const bool readOpacity = casters == RasterShadowCasters::Full || casters == RasterShadowCasters::CutoutOnly;
     auto materialSampler = readOpacity ? r->CreateSampler(MakeTextureSamplerDesc(*ctx.cfg)) : kInvalidHandle;
     auto extent = RasterLightingExtent(ctx.extent, ctx.cfg->rasterShadowScalePercent);
-    const auto localSamples = ctx.cfg->EffectiveRasterLocalLightSamples();
+    const auto directSamples = ctx.cfg->EffectiveRasterLocalLightSamples();
     RHITextureDesc desc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage |
                                 RHITextureUsageBits::TransferSource,
                         .extent = {extent.x, extent.y, 1}, .format = kRasterSignalFormat};
@@ -78,25 +78,32 @@ RasterDirectSamples BuildRasterDirect(RasterFeatureContext const& ctx, RendererR
                                r->CreateResource("RT direct specular and visibility", desc), extent};
     const bool native = ctx.cfg->rasterDenoise && ctx.cfg->rasterNativeDirect;
     // STBN and native specular demodulation use the texture table independently of opacity.
-    const bool bindTextures = readOpacity || localSamples || native;
+    const bool bindTextures = readOpacity || directSamples || native;
     if (native)
     {
         direct.observedDiffuse = r->CreateResource("Direct diffuse observations", desc);
         direct.observedSpecular = r->CreateResource("Direct specular observations", desc);
     }
-    LightFeedback feedback = localSamples ? LightFeedback(r, extent, ctx.cfg->rasterNEEAT) : LightFeedback{};
+    LightFeedback feedback = directSamples ? LightFeedback(r, extent, ctx.cfg->rasterNEEAT) : LightFeedback{};
     if (feedback.enabled) direct.neeATFeedback = feedback.samples;
-    const uint32_t options = localSamples | (ctx.cfg->rasterLightSampler == LightSampler::Uniform ? 8u : 0u)
-                                    | (ctx.cfg->rasterNEEAT ? 16u : 0u)
-                                    | (ctx.cfg->rasterLightSTBN ? 32u : 0u);
+    using Option = RasterDirectOptionsBits;
+    uint32_t options = directSamples;
+    if (ctx.cfg->rasterLightSampler == LightSampler::Uniform) options |= to_integer(Option::Uniform);
+    if (ctx.cfg->rasterLightSTBN) options |= to_integer(Option::STBN);
+    if (ctx.cfg->viewFlags & ViewFlagsBits::ForceRasterHardShadows) options |= to_integer(Option::HardShadows);
+    if (feedback.enabled)
+    {
+        options |= to_integer(Option::NEEAT);
+        if (ctx.globals->neeATCandidates > 1u) options |= to_integer(Option::ResampleNEE);
+    }
     direct.trace = r->CreatePass("Raster RT direct lighting", RHIDeviceQueueType::Compute, 1,
         [=](PassHandle pass, Renderer* renderer)
         {
             constexpr const char* suffix[]{"", "_Cutout", "_Opaque", "_Force", "_Skip"};
             auto shader = renderer->GetApplication()->ResolveRelativePathBase(
-                Format("Data/Shaders/ECSRasterDirect{}{}{}.spv", localSamples ? "_BVH" : "",
+                Format("Data/Shaders/ECSRasterDirect{}{}{}.spv", directSamples ? "_BVH" : "",
                        native ? "_Native" : "", suffix[uint32_t(casters)]));
-            if (localSamples)
+            if (directSamples)
             {
                 renderer->BindShader(pass, RHIShaderStageBits::Compute, "main", shader, AsBytes(AsSpan(options)));
                 feedback.Bind(renderer, pass, false);
@@ -124,7 +131,7 @@ RasterDirectSamples BuildRasterDirect(RasterFeatureContext const& ctx, RendererR
         [=](PassHandle pass, Renderer* renderer, RHICommandList* cmd) mutable
         {
             renderer->CmdSetPipeline(pass, cmd);
-            if (localSamples) feedback.Begin(renderer, pass, cmd, false, *ctx.globals, gpu.scene->GetLocalLightCount());
+            if (directSamples) feedback.Begin(renderer, pass, cmd, false, *ctx.globals, gpu.scene->GetLocalLightCount());
             if (bindTextures) renderer->CmdBindDescriptorSet(pass, cmd, "gTextures2D", textures->GetDescriptorSet());
             renderer->CmdDispatch(pass, cmd, {extent.x, extent.y, 1});
         });

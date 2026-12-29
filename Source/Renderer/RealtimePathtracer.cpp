@@ -33,6 +33,7 @@ void BuildRealtimePathTracerRenderGraph(Renderer* renderer, RendererUBO* globals
     CHECK_MSG(renderer->GetDevice()->GetCapabilities().raytracingInline, "Pathtracer requires Ray Query support");
     out = {};
     out.kind = RendererKind::Realtime;
+    out.ptScene = PTSceneSpecialization::For(*gpu.scene, out.kind);
     globals->accumulatedFrames = 0u;
     RHIExtent2D renderExtent = cfg.renderExtent;
     if (renderExtent.x == 0u || renderExtent.y == 0u)
@@ -165,8 +166,7 @@ void BuildRealtimePathTracerRenderGraph(Renderer* renderer, RendererUBO* globals
                                                }});
     const bool shaderExecutionReordering =
         cfg.ptShaderExecutionReordering && renderer->GetDevice()->GetCapabilities().shaderExecutionReordering;
-    uint32_t compileOptions = PackCompileOptions(cfg.forceTextureLOD0, cfg.lightSamplerMode);
-    if (cfg.ptNEEAT) compileOptions |= to_integer(PTCompileOptionsBits::NEEAT);
+    uint32_t compileOptions = PackCompileOptions(cfg.forceTextureLOD0, cfg.lightSamplerMode) | out.ptScene.options;
     if (cfg.temporalReconstruction)
         compileOptions |= to_integer(PTCompileOptionsBits::TemporalReconstruction);
     if (FOUNDATION_WITH_NRD && cfg.ptDenoise)
@@ -255,6 +255,7 @@ void BuildRealtimePathTracerRenderGraph(Renderer* renderer, RendererUBO* globals
     }
     // Trace writes depth (including misses) for every pixel. Preserve it when tracing is paused.
     LightFeedback feedback(renderer, {w, h}, cfg.ptNEEAT);
+    const uint32_t traceOptions = compileOptions | feedback.PathTraceOptions(*globals);
     if (cfg.ptNEEAT)
     {
         out.neeATFeedback = feedback.samples;
@@ -282,12 +283,12 @@ void BuildRealtimePathTracerRenderGraph(Renderer* renderer, RendererUBO* globals
             if (shaderExecutionReordering)
             {
                 r->BindShader(self, RHIShaderStageBits::RayGeneration, "RayGeneration", shader,
-                              AsBytes(AsSpan(compileOptions)));
+                              AsBytes(AsSpan(traceOptions)));
             }
             else
             {
                 r->BindShader(self, RHIShaderStageBits::Compute, "ComputeMain", shader,
-                              AsBytes(AsSpan(compileOptions)));
+                              AsBytes(AsSpan(traceOptions)));
             }
 
             r->BindBufferStorageRead(self, PrimitiveBuffer, pipelineStage, "gPrimBuffer");
@@ -394,7 +395,6 @@ void BuildRealtimePathTracerRenderGraph(Renderer* renderer, RendererUBO* globals
             r->BindBufferStorageRead(p, InstanceBuffer, stage, "gInstances");
             r->BindBufferStorageRead(p, MaterialBuffer, stage, "gMaterials");
             r->BindBufferStorageRead(p, LightBuffer, stage, "gLights");
-            r->BindBufferStorageRead(p, EmissiveClusterBuffer, stage, "gEmissiveClusters");
             r->BindBufferStorageRead(p, LightBVHNodeBuffer, stage, "lightBVHNodes");
             r->BindBufferStorageRead(p, LightBVHLightIndexBuffer, stage, "lightBVHLightIndices");
             r->BindBufferStorageRead(p, gpu.volumeBuffer, stage, "fogInstances");

@@ -85,6 +85,40 @@ BITMASK_ENUM_END()
 constexpr GPUSceneUpdateFlagsBits kDefaultGPUSceneUpdateFlags =
             GPUSceneUpdateFlagsBits::LBVH_IncludeEmissiveClusters;
 
+// The table includes unused slots. All other counters count distinct referenced slots.
+// Feature counts may overlap and conservatively include potentially active textured materials.
+struct GSMaterialStats
+{
+    uint32_t materialCount{}, referencedMaterialCount{};
+    uint32_t shaderBlockCounts[kMaterialShaderBlockCount]{};
+    uint32_t unknownShaderBlockCount{};
+    uint32_t subsurfaceCount{}, transmissiveCount{}, emissiveCount{};
+    uint32_t alphaTestedCount{}, blendedCount{};
+};
+
+// Original LOD0 mesh data and cooked curve leaves. Excludes curve proxy triangles.
+struct GSPrimitiveCounts
+{
+    uint32_t vertexCount{}, triangleCount{}, curveSegmentCount{};
+};
+
+struct GSGeometryStats
+{
+    // Resource counts are distinct across the submitted instances. Dynamic counts are subsets.
+    uint32_t meshCount{}, curveCount{}, dynamicMeshCount{}, dynamicCurveCount{};
+    uint32_t instanceCount{}, meshInstanceCount{}, curveInstanceCount{};
+    // Primitive totals include each placement. Adjacent leaves can share an endpoint position.
+    uint64_t vertexCount{}, triangleCount{}, curveSegmentCount{}, curveEndpointCount{};
+
+    void AddPrimitives(GSPrimitiveCounts counts)
+    {
+        vertexCount += counts.vertexCount;
+        triangleCount += counts.triangleCount;
+        curveSegmentCount += counts.curveSegmentCount;
+        curveEndpointCount += 2ull * counts.curveSegmentCount;
+    }
+};
+
 class GPUScene
 {
 public:
@@ -217,6 +251,8 @@ public:
     struct UpdateResult
     {
         GSOffsetCount instances;
+        GSMaterialStats materialStats;
+        GSGeometryStats geometryStats;
         uint32_t rasterQueueMask{};
         bool rasterAdditive{};
         uint32_t rasterFrontQueues{};
@@ -279,6 +315,13 @@ public:
     void ResolveGeometry(GeometryHandle handle, uint32_t& outPrimitiveOffset, uint32_t& outPrimitiveType,
                          GSInstanceFlags& outPrimitiveFlags) const;
     UpdateResult EndScene(GPUSceneTables& tables, GPUSceneUpdateFlags flag = kDefaultGPUSceneUpdateFlags);
+
+    // O(1) CPU snapshots from the last EndScene. Before publication or after reset,
+    // return InProgress and zero the output, even if assets have already been uploaded.
+    [[nodiscard]] Result QuerySceneMaterialStats(GSMaterialStats& outStats) const;
+    [[nodiscard]] Result QuerySceneGeometryStats(GSGeometryStats& outStats) const;
+    // For selection breakdowns. Uses the same committed indices and lifetime as GetInstance.
+    [[nodiscard]] GSPrimitiveCounts GetInstancePrimitiveCounts(uint32_t index) const;
 
     // Stable addresses used as RHIResourceDesc::userData for scene-owned allocations.
     static constexpr char kTextureAllocationTag[] = "GPUScene Textures";

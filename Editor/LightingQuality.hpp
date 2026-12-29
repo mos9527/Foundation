@@ -12,7 +12,8 @@ namespace Editor
             if (counts[i] == samples) mode = i;
         bool changed = ImGui::Combo("##localLightSamples", &mode, "1 spp\0" "2 spp\0" "4 spp\0Tiled reference\0");
         if (changed) samples = counts[mode];
-        ImGui::SetItemTooltip("Local visibility samples per shadow texel. Each directional light is evaluated once.");
+        ImGui::SetItemTooltip("Directional and local lights share this many visibility samples per shadow texel. "
+                              "Tiled reference evaluates punctual lights and samples one extended emitter.");
         return changed;
     }
 
@@ -49,17 +50,17 @@ namespace Editor
                          .gtao = true, .fsr = false, .denoise = false, .hardShadows = true, .sunOnly = true},
              .bilinearUpsampling = true},
             {.name = "Balanced",
-             .quality = {.shadows = 50, .ssr = 0, .ssgi = 0, .localLightSamples = 2, .diffuseSamples = 0,
+             .quality = {.shadows = 50, .ssr = 0, .ssgi = 0, .localLightSamples = 1, .diffuseSamples = 0,
                          .gtao = true, .fsr = FOUNDATION_WITH_FSR != 0, .denoise = FOUNDATION_WITH_NRD != 0,
                          .hardShadows = false},
              .bilinearUpsampling = false},
             {.name = "High",
-             .quality = {.shadows = 50, .ssr = 50, .ssgi = 0, .localLightSamples = 2, .diffuseSamples = 0,
+             .quality = {.shadows = 50, .ssr = 50, .ssgi = 0, .localLightSamples = 1, .diffuseSamples = 0,
                          .gtao = true, .fsr = FOUNDATION_WITH_FSR != 0, .denoise = FOUNDATION_WITH_NRD != 0,
                          .hardShadows = false},
              .bilinearUpsampling = false},
             {.name = "Extreme",
-             .quality = {.shadows = 50, .ssr = 50, .ssgi = 50, .localLightSamples = 2, .diffuseSamples = 2,
+             .quality = {.shadows = 50, .ssr = 50, .ssgi = 50, .localLightSamples = 1, .diffuseSamples = 2,
                          .gtao = true, .fsr = FOUNDATION_WITH_FSR != 0, .denoise = FOUNDATION_WITH_NRD != 0,
                          .hardShadows = false},
              .bilinearUpsampling = false},

@@ -495,6 +495,7 @@ uint32_t buildInternal(LightBVHOptions const& options, SplitFn splitHeuristic, u
         return nodeIndex;
     }
 
+    // Shader selection and PMF replay both rely on exactly one entity per leaf.
     CHECK(lightRange.length() == 1u);
     uint32_t nodeIndex = static_cast<uint32_t>(data.nodes.size());
     data.nodes.push_back({});
@@ -918,7 +919,7 @@ bool ValidateLightBVH(LightBVHBuild const& bvh, Span<GSLight const> lights,
         {
             uint32_t count = LightBVHNodeLightCount(node);
             uint32_t offset = LightBVHNodeLightOffset(node);
-            if (count == 0 || offset + count > bvh.lightIndices.size())
+            if (count != 1u || offset + count > bvh.lightIndices.size())
                 return Fail("leaf light range out of bounds");
 
             AABB leafBounds;
@@ -1012,7 +1013,7 @@ bool ValidateLightBVH(LightBVHBuild const& bvh, Span<GSLight const> lights,
             {
                 uint32_t count = LightBVHNodeLightCount(node);
                 uint32_t offset = LightBVHNodeLightOffset(node);
-                if (count == 0 || offset < bvh.finiteLightIndexCount ||
+                if (count != 1u || offset < bvh.finiteLightIndexCount ||
                     offset + count > bvh.lightIndices.size())
                     return Fail("distant leaf light range out of bounds");
                 for (uint32_t i = 0; i < count; ++i)

@@ -2,8 +2,6 @@ import IMath;
 import IFlags;
 public static const uint kMeshIndirectPerDrawMeshlets = 32768; // Keep groupCountY below 65536.
 public static const uint kImplicitMeshletIndices = 32 * 3;
-public static const uint kMaterialShaderBlockPrincipled = 0;
-public static const uint kMaterialShaderBlockHair = 1;
 #include "../../Resource/GeometryData.h"
 #include "../../Resource/MaterialData.h"
 #include "GPUSceneData.h"
