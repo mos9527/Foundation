@@ -6,7 +6,7 @@ Use [Contribute to baked GI](GI_CONTRIBUTORS_PLAN.md) to control which lights an
 
 ## Current implementation
 
-The [two-room example](../../../Examples/Renderer/Probes.cpp) and **Render → Diffuse probes…** use the same [Rasterizer bake job](ProbeBake.hpp). See [run instructions](../../../Examples/README.md#baked-diffuse-probes) for comparisons, profiling and Editor controls.
+The [probe example](../../../Examples/Renderer/Probes.cpp) and **Render → Diffuse probes…** use the same [Rasterizer bake job](ProbeBake.hpp). See [run instructions](../../../Examples/README.md#baked-diffuse-probes) for the rotunda, two rooms, profiling and Editor controls.
 
 ### API and storage
 
@@ -20,7 +20,7 @@ The [two-room example](../../../Examples/Renderer/Probes.cpp) and **Render → D
 
 The base lattice is vertex-centered. Each axis has `ceil(extent / spacing) + 1` probes, with a minimum of two. Explicit resolutions also count vertices. With `step = extent / (counts - 1)`, nominal probe positions run from `lower` to `upper`. Boundary cells can subdivide all the way to each face. At the upper bound the shader uses the last cell with interpolation fraction one. The half-texel offset in the atlas still addresses texel centers.
 
-Each selected cell becomes a 4 × 4 × 4 brick with three fine intervals per axis. Up to two 3× subdivisions give 9× linear resolution. For two levels the first pass reserves half the additional probe budget for child cells when possible. Each level tests subcell visibility after relocating its new probes. Adjacent bricks share indices. The shader fades back to the coarse reconstruction across one fine interval at mixed boundaries. The example keeps one level and a 4× cap. New Editor volumes default to 2 m nominal spacing, a 0.22 m refinement target, two levels and a 32,768 probe cap. Nominal spacing determines which 3× steps qualify. Actual spacing depends on the bounds.
+Each selected cell becomes a 4 × 4 × 4 brick with three fine intervals per axis. Up to two 3× subdivisions give 9× linear resolution. For two levels the first pass reserves half the additional probe budget for child cells when possible. Each level tests subcell visibility after relocating its new probes. Adjacent bricks share indices. The shader fades back to the coarse reconstruction across one fine interval at mixed boundaries. The rooms use one level and a 4× cap. The rotunda uses two levels and a cap of 20,480 probes. New Editor volumes default to 2 m nominal spacing, a 0.22 m refinement target, two levels and a 32,768 probe cap. Nominal spacing determines which 3× steps qualify. Actual spacing depends on the bounds.
 
 [GPUScene](../GPUScene/Probes.cpp) packs the resolved field into seven filterable 3D textures shared by all active volumes. Each 4 × 4 × 4 tile holds one brick. The coarse grid uses the same tiling, repeating the last probe to pad partial tiles. Neighbors duplicate their common face so each cell fits in a single tile. L0 uses RGB9E5. Six RGBA16F textures store the 24 signed L1 and L2 components in RGB order. GPUScene copies the resolved FP16 values directly, so shared probes have identical coefficients on both sides of a tile boundary even when one tile contains a much brighter probe. Each tile costs 3,328 bytes for SH (52 bytes per texel), excluding alignment, sky transfer, spatial tables and upload buffers. Existing FAPV files already store the signed coefficients in FP16.
 
@@ -30,7 +30,9 @@ The baker removes invalid corners from all eight octant masks. The two little-en
 
 The full-resolution [Lighting shader](../Shaders/ECSLighting.slang) calls the shared [APV lookup](../Shaders/ProbeLighting.h). The lookup applies a bounded normal bias. If the selected octant center lies behind the receiver plane, the lookup steps toward the front. Each contributing level filters up to eight masks within the selected cell. Near a cell boundary, empty or far-face-only footprints can recover visibility from same-level neighbors. Only shared probes participate. The shader partitions the surviving corner weights into separable groups. Diffuse lighting and reflection normalization share one to four trilinear samples per SH plane per level. Zero surviving weight falls back to the parent, then the next volume or the sky.
 
-The geometry pass traces four rays per octahedral texel. Full-length rays classify backfaces. Normalized first and second distance moments have a finite local range and remain in bake scratch during placement. Each location gets at most one bounded relocation and retrace. Unresolved interior probes are invalid. The optional exact diagnostic traces from the biased receiver to the final gather position of each valid contributing probe. Both the diagnostic and the cell tests [trim each endpoint by 1 µm](../Shaders/ProbeSegment.h). The diagnostic treats all live mesh triangles as opaque. Moving objects, excluded contributors and partial material coverage can still cause differences.
+The geometry pass traces four rays per octahedral texel. Full-length rays classify backfaces. Normalized first and second distance moments have a finite local range and remain in bake scratch during placement. [ProbeGeometry](../Shaders/ECSProbeTrace.slang) also returns the signed nearest distance, the count of half-votes and the two-bit index of the ray that hit. [Classify](ProbeBake.cpp) reconstructs that ray for both solid exits and front-face clearance. Each location gets at most one bounded relocation and retrace. Unresolved interior probes are invalid. The FAPV layout is unchanged. Rebake to update the gather positions.
+
+The optional exact diagnostic traces from the biased receiver to the final gather position of each valid contributing probe. Both the diagnostic and the cell tests [trim each endpoint by 1 µm](../Shaders/ProbeSegment.h). The diagnostic treats all live mesh triangles as opaque. Moving objects, excluded contributors and partial material coverage can still cause differences.
 
 Both subdivision levels rank subcell visibility disagreement, obstructed edges, changes in openness and diffuse surfaces lit by nearby emissive geometry. Relightable fields and static fields with sky or directional lighting also refine around sky openings. From a front-facing hit, the baker steps along the surface looking for a ray that escapes to the sky. It gives one vote to the brick at the near lip and one to the brick at the far lip if it finds a reachable, similarly oriented surface across the opening. The search distance scales with probe spacing. Emissive receivers contribute a separate bounded score using visible mesh-light samples and local cosine rays.
 
@@ -320,6 +322,81 @@ The [Inspector](../../../Editor/ProbePreview.cpp) creates separate 2D targets on
 - **Visibility** displays the number of contributing corners per octant or classified cell. Hover to read the unfiltered byte and its eight corner bits.
 - **Reflection capture** shows a [six-face cube cross](REFLECTION_PROBE_PLAN.md#inspector-preview) with mip selection and exposure. The same display can inspect the prefiltered environment.
 - **Checks.** Verify first and last slices on a nonsymmetric test volume, adjacent volumes, partial tiles and invalid corners. Test rebake, clear, undo and hidden or stale probes. A collapsed Inspector must add no per-frame pass or full-volume readback.
+
+## Lessons from Unity's Enemies
+
+Francesco Cifariello Ciardi's probe lighting section in *Probe-based Lighting, Strand-based Hair System, and Physical Hair Shading in Unity’s ‘Enemies’* (SIGGRAPH 2022, slides 5–57 and speaker notes) describes the 2022 implementation. The following comparisons use Foundation's FAPV v11.
+
+The [rotunda wireframe](../../../Examples/Renderer/Probes/Bricks.cpp) follows the brick convention on slides 11–14. One box encloses 4³ nominal probe positions. Its side spans three probe intervals, including at the base level where [GPUScene](../GPUScene/Probes.cpp) duplicates shared faces and pads the last tile. A Unity *cell* on slides 13–24 groups many bricks for streaming. A Foundation `cells[i]` entry addresses a single base interpolation cell and can name its first refinement. The terms describe different scales.
+
+The [default rotunda bake](../../../Examples/README.md#inspecting-brick-placement) on an RTX 5060 with seed 0 used 20,460 probes, 48 base tiles, 238 first-level bricks and 243 second-level bricks. Grouping the finest bricks by center height puts 95 at the steps and column bases (below 1 m), 26 along the shafts (1–3 m), 110 at the capitals and cornice (3–4.1 m) and 12 near the oculus (above 4.1 m). This gives a concrete case for testing local density control. The counts describe placement alone and say nothing about error at the moving receiver.
+
+The [runtime lookup](../Shaders/ProbeLighting.h) groups surviving corner weights into separable samples. The 2022 talk describes warping one lookup per texture (slides 43–48). Unity SRP Core 17.7.0 offers both a warp and a grouped quality path. The [reflection controls](../../../Editor/Probes.cpp) already provide the attenuation-only option from slide 54.
+
+### Placement and lighting experiments
+
+1. **Give hard-to-sample surfaces a local budget** (slides 12–14). Unity uses an SDF to refine near surfaces and lets an artist request density locally. First instrument [RankCells](ProbeBake.cpp) to expose the winning score components and candidates dropped at the cap. Then try a bounded priority boost within an authored region around a doorway or the moving sphere's path. Keep sharing and neighborhood allocation intact. At equal probe caps compare coverage, leakage and light loss inside **and outside** the region. Measure against the existing geometry, visibility and lighting scores before paying for a separate distance field.
+2. **Restrict thin-wall corrections to the affected side** (slides 49–53). A shared corner can be useful above a ceiling and leak below it. In [ProbeStressTest](../../../Examples/Renderer/ProbeStressTest.cpp), experiment with removing only the crossing corner bits from affected octants before finalizing sampling. Preserve physical validity and the unblocked side. Check shared-face recovery and empty support after the change. Compare both excess light and lost light with exact visibility across grid shifts. The notes on slide 49 say the manual invalidation feature went unused in *Enemies* itself.
+3. **Reuse placement for different local lights** (slides 55–56). PRT already handles sky and sun motion. For a lamp switching between two states, lock the grid, brick indices, final positions and visibility first. Re-running placement can move bricks because the pilot and emissive scores depend on lighting. Blend two fixed SH arrays for matching probe IDs before atlas packing. Compare to a fresh bake and time the repack. If updates become expensive, measure dirty tiles before introducing the streamable pages from slides 18–24.
+
+### Classroom2 floor discontinuities
+
+**Test shared visibility before adding more bricks.** For this floor the largest recurring steps were between cells at the same spatial level. The red [Editor markers](../../../Editor/Shaders/EditorProbeGizmo.slang) include occluded invalid probes. They can appear over a surface that samples an entirely different set of corners.
+
+#### What changed since the talk
+
+The following observations use the installed Unity 6000.7.0a4 package `com.unity.render-pipelines.core` 17.7.0. Paths are relative to its `Editor/Lighting/ProbeVolume` and `Runtime/Lighting/ProbeVolume` directories.
+
+- **Subdivision seams, slides 30–32.** The talk describes animated interleaved gradient noise in the tangent plane. In the package, `ProbeGIBaking.cs::FixSeams` also finds probes shared across levels and reconstructs their SH and occlusion from the largest adjacent brick. It filters by validity and rendering layers, interpolates in the encoded SH representation, then updates validity if it has support. Larger Unity subdivision indices mean larger bricks. At runtime `ProbeVolume.hlsl::AddNoiseToSamplingPosition` perturbs the view direction using camera right and up before lookup. `ProbeReferenceVolume.Binding.cs` supplies a TAA frame index when animation is enabled. Foundation's [BrickBlend](../Shaders/ProbeLighting.h) already fades the finer reconstruction over one fine interval, including edges and corners.
+- **Dilation, slides 34–35.** In *Enemies* the team applied it to failures after virtual offset (slide 37 notes). The package defaults in `ProbeVolumeBakingProcessSettings.cs` enable offset and disable dilation. `ProbeGIBaking.Dilate.cs` selects targets by invalidity. `ProbeVolumeCellDilation.compute` gathers nearby data with inverse distance or inverse squared distance, without tracing through the intervening geometry. Defaults are one iteration over a 1 m radius with inverse squared distance and an invalidity threshold of 0.25. The SH path skips near-black L0. Foundation must preserve valid black probes. [FinalizeSampling](../../Resource/ProbeVolume.cpp) removes invalid corners from octant masks, so filling coefficients alone cannot restore their sampling weights.
+- **Virtual offset, slides 36–39.** `ProbeGIBaking.VirtualOffset.cs` scales the search by local spacing. `VirtualOffset/TraceVirtualOffset.urtshader` tests 26 directions, prefers a nearby backface exit and breaks near ties using the face normal. The default search spans 0.2 of the local spacing. The selected ray advances 1.05 times the hit distance plus 1 cm when backface evidence exceeds the threshold. Foundation already [classifies and retraces](ProbeBake.cpp) using [256 rays and mesh shell information](../Shaders/ECSProbeTrace.slang). The nominal lattice stays fixed. The bake and the exact visibility check use final gather positions.
+
+#### Floor scan on RTX 5060
+
+The FAPV v11 bake had 32,762 probes, 260 L1 and 581 L2 bricks, a 14 × 13 × 8 base lattice, 8,192 paths and sky transfer. A standalone compute pass sampled `SampleVolume` at Y = 7.752037 m with an upward normal and 1 cm pitch. The desk region spanned X from −3.7 to 5.4 m and Z from −1.4 to 6.1 m. This scan includes hidden locations. It isolates indirect diffuse lighting from direct light, materials, AO and camera filtering.
+
+A jump is an axis-adjacent pair with an absolute difference over 0.25 EV using `log2(max(linear luminance, 0.01))`. A long edge is a run of at least 20 consecutive parallel jumps along one grid line. Of 1,363,340 pairs, 5,705 jumped. For 4,863 of these, neither point had an L2 child. All 182 L1 interpolation cells under this region had eight valid corners. Of 3,435 jumping pairs crossing an L1 cell face without L2, 3,409 disagreed on visibility for a shared corner after remapping the raw masks to common IDs. In 2,695 of those pairs all disputed probes were unmoved.
+
+At X = −0.525 m, Z = 0.905 and 0.915 m, the two cells share probes 5754–5757. The receiving octants have masks `0xc8` and `0xc4`. On the shared face one side accepts 5756 and 5757, the other only 5756. The weight sum drops from 0.524 to 0.079 and normalized luminance rises from 0.341 to 1.046. Pointwise visibility gives 0.341 and 0.335. The ray test itself changes sharply at Z ≈ 0.94 m, so smoothing every discontinuity would erase some real occlusion transitions.
+
+| Isolated experiment | Jumps | Long edges | Mean absolute error | Mean excess | Mean loss |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Saved field, standard lookup | 5,705 | 128 | 0.12164 | 0.06665 | 0.05499 |
+| Skip L2, keep receiver bias | 5,626 | 126 | 0.12811 | 0.07314 | 0.05497 |
+| Fill invalid SH and PRT, keep masks | 5,705 | 128 | 0.12164 | 0.06665 | 0.05499 |
+| Validity alone, bypass octant visibility | 0 | 0 | 1.43976 | 1.43470 | 0.00506 |
+| Tangent noise, 2 cm, one sample | 29,082 | 1 | 0.12499 | 0.06829 | 0.05670 |
+| Same noise, mean of eight samples | 7,297 | 15 | 0.12166 | 0.06661 | 0.05506 |
+| Up to four X-pair samples, unchanged visibility | 5,681 | 128 | 0.12156 | 0.06661 | 0.05495 |
+| Average shared corner visibility near the face | 2,528 | 21 | 0.11351 | 0.06404 | 0.04948 |
+| Trace disputed corners from face quadrants | 3,690 | 27 | 0.11065 | 0.06153 | 0.04912 |
+| Face rays plus 2 cm noise, mean of eight samples | 2,767 | 3 | 0.11090 | 0.06170 | 0.04921 |
+
+The reference uses the same SH with per-point rays to valid gather positions against reconstructed opaque local glTF triangles. It measures visibility differences only. Errors are linear luminance differences over the 675,265 of 682,500 points with full reference support. Excess and loss average positive and negative differences separately over that same set. The noise test uses interleaved gradient noise to sample a tangent disk. The eight-sample result is a static average. Moving cameras, actual TAA history, normal maps and frame cost remain untested.
+
+In the noise test the long edges became much shorter, while single-frame variation increased. The two face experiments modify only shared-corner weights in the outer quarter of L1 cells along X and Z. The ray variant samples the matching face quadrants at the upper or lower octant height and interpolates along the other tangent axis. Both use up to four X-pair samples to avoid reusing a partition built for different weights. The ray variant corrected the 5757 example but introduced 2,178 new jumps elsewhere. At 1,102 points excess light grew by more than 0.1. These are diagnostic variants.
+
+#### Virtual offset check
+
+The old tile center differed from the ray that measured the hit by 4.3°–15.1°. The [GPU regression](../../../Examples/Renderer/Probes/Checks.cpp) places a probe 2 cm inside and then 2 cm outside a unit cube. It checks the displacement along the actual nearest ray and the final sample position. Both paths retain 0.12 times the local spacing as clearance and 0.42 times the spacing as the displacement limit.
+
+Three fresh Editor bakes used the same saved Classroom2 settings. The control reproduced the original grid, positions, validity and visibility masks exactly. Its SH and PRT differed from the saved field, so use the fresh control for the comparison below. Each row compares its own lighting with its own pointwise visibility reference. The scan measures only agreement with exact visibility.
+
+| Placement | Probes | Invalid | Invalid after moving | Uncovered leaf cells | Jumps | Long edges | Mean absolute error |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Tile center, control | 32,762 | 1,557 | 227 | 1,368 | 5,681 | 126 | 0.12157 |
+| Nearest ray, one move | 32,766 | 1,561 | 229 | 1,361 | 5,617 | 125 | 0.12290 |
+| Nearest ray, second exit trial | 32,766 | 1,514 | 188 | 1,355 | 5,615 | 129 | 0.12271 |
+
+The one-move fix recovered two probes and lost none at the 32,322 nominal positions shared with the control. Refinement changed elsewhere. The Z = 0.905–0.915 m step persisted. The extra exit trial retraced only probes still inside after moving and bounded the combined path length by the same cap. It recovered 41 probes at matching positions but increased the area with loss above 0.02 in the corner (8.60% to 10.19%) and blinds (19.61% to 21.27%) stress views. Keep one move. There is no consistent improvement in visibility error from changing placement alone.
+
+#### Next visibility trial
+
+1. **Compare shared IDs.** For each pair of adjacent same-level cells, align the four shared corner IDs and compare the two facing octants for each face quadrant. In the 5757 example only that disputed corner needs a new test. The other shared corners keep their existing weights.
+2. **Trace once per disagreement at bake time.** Trace a segment from the quadrant center to the disputed probe's final gather position. Share the result between both cells. Four quadrants × four corners would need at most 16 visibility bits per face plus indexing and any flags. Reuse the baked SH. Reject transfers across a thin blocker separating the two sides.
+3. **Evaluate both sides consistently.** In the outer quarter of the cell blend the disputed corner's visibility toward the shared result before normalizing weights. Leave the other corners and levels alone. Treat intersecting faces symmetrically. Measure new jumps, excess light, lost light and partition cost on thin walls, chair legs, grid shifts and grazing normals in [ProbeStressTest](../../../Examples/Renderer/ProbeStressTest.cpp) before choosing a storage layout. This cache is a proposal. The isolated scan traced the segments directly.
+
+**Noise and dilation.** The probe preview now offers the glTF viewer's subpixel TAA jitter in Lit mode. Diagnostic views stay deterministic. TAA can soften a step within a pixel footprint but cannot repair a missing corner. Keep the APV lookup deterministic. Revisit extra tangent jitter only after evaluating shared visibility with moving cameras. A single fill from up to eight valid neighbors within 1 m, weighted by inverse squared distance, changed all 1,557 invalid payloads and left the entire original scan byte-identical. Every scanned desk-region point had full support after fallback. Revisit dilation only for persistent holes after parent and volume fallback, with same-side donors and a separate flag for synthetic data.
 
 ## Planned experiments: selective APV visibility
 

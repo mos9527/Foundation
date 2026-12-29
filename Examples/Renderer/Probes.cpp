@@ -1,6 +1,4 @@
-// Explore baked diffuse lighting in a series of rooms with a moving sphere.
-
-// Bake with --save=rooms.fapv, then run with --load=rooms.fapv.
+// Explore baked diffuse lighting with a moving receiver. Try --scene=rotunda --bricks.
 #define SDL_MAIN_HANDLED
 #define FOUNDATION_EXAMPLES_IMPLEMENTATION
 #include <Renderer/Rasterizer/ProbeBake.hpp>
@@ -8,17 +6,8 @@
 
 using namespace ProbeExample;
 
-// Publish the volume alongside the geometry and lights on every scene update.
-void Rooms::Commit(float sunAngle) const
-{
-    auto scene = gpu.BeginScene(9, 4, sun ? 3 : 2, false, 0, probes.IsValid() ? 1 : 0);
-    Fill(scene, sunAngle);
-    if (probes.IsValid())
-        scene.probeVolumes[0] = probes;
-    gpu.EndScene(scene);
-}
-
-String Rooms::PrepareProbes(ExampleVulkanContext& ctx, argh::parser const& args, FProbeVolume& volume, double& seconds)
+String DemoScene::PrepareProbes(ExampleVulkanContext& ctx, argh::parser const& args, FProbeVolume& volume,
+                                double& seconds)
 {
     auto started = SDL_GetTicksNS();
     if (auto load = args.params().find("load"); load != args.params().end())
@@ -28,9 +17,9 @@ String Rooms::PrepareProbes(ExampleVulkanContext& ctx, argh::parser const& args,
     }
     else
     {
-        // Bake the eight static surfaces. The moving sphere only receives light.
-        ProbeBakeSettings settings{.grid = {{-4.01f, -.01f, -2.01f}, {4.01f, 3.01f, 2.01f}, {16, 7, 10}}};
-        uint32_t contributors[9] = {1, 1, 1, 1, 1, 1, 1, 1, 0};
+        ProbeBakeSettings settings{.grid = grid};
+        Vector<uint32_t> contributors(instances.size(), 1u, GLOBAL_ALLOC);
+        contributors.back() = 0;
         settings.contributors = contributors;
         settings.visibility = !args["uniform"];
         settings.adaptive = settings.visibility && !args["visibility-only"];
@@ -49,7 +38,7 @@ String Rooms::PrepareProbes(ExampleVulkanContext& ctx, argh::parser const& args,
         settings.lightSamplerMode = args["uniform-lights"] ? LightSampler::Uniform : LightSampler::BVH;
         settings.sunHalfArc = settings.precomputeRadianceTransfer && sun ? 60.f : 0.f;
         settings.adaptiveSampling = !args["fixed"];
-        args("samples", 4096) >> settings.samples;
+        args("samples", rotunda ? 512 : 4096) >> settings.samples;
         args("target-gather-rse", 0.f) >> settings.targetGatherRSE;
         args("max-gather-samples", std::max(settings.samples, settings.maxGatherSamples)) >> settings.maxGatherSamples;
         args("training-samples", 0) >> settings.trainingSamples;
@@ -71,7 +60,8 @@ String Rooms::PrepareProbes(ExampleVulkanContext& ctx, argh::parser const& args,
         args("target-cache-rse", .1f) >> settings.targetCacheRSE;
         args("absolute-training-tolerance", ProbeBakeSettings::DefaultAbsoluteTrainingTolerance) >> settings.absoluteTrainingTolerance;
         args("seed", 0) >> settings.seed;
-        args("budget", 0) >> settings.maxProbes;
+        args("levels", rotunda ? 2 : 1) >> settings.subdivisionLevels;
+        args("budget", rotunda ? 20480 : 0) >> settings.maxProbes;
 
         // Center the baked arc at noon, then preview at the requested sun angle.
         Commit(settings.sunHalfArc ? 0.f : angle);

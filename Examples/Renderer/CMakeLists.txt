@@ -32,10 +32,16 @@ if(ANDROID)
                    "${ASSET_BUILD_DIR}/Course.glb" COPYONLY)
 endif()
 
+slangc_compile(Shader_ProbeBricks
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/ProbeBricks.slang"
+    OUTPUT_DIR "${SHADER_BUILD_DIR}"
+    INCLUDE_DIRS "${FOUNDATION_ROOT_DIR}/Source/Renderer/Shaders"
+)
 add_example(ExampleRenderer_Probes "Probes.cpp")
-target_sources(ExampleRenderer_Probes PRIVATE Probes/Rooms.cpp Probes/Preview.cpp Probes/Checks.cpp)
-target_link_libraries(ExampleRenderer_Probes PRIVATE Example_Renderer)
-add_dependencies(ExampleRenderer_Probes Foundation_Shaders Shader_PostprocessBasic)
+target_sources(ExampleRenderer_Probes PRIVATE Probes/Rooms.cpp Probes/Rotunda.cpp Probes/Preview.cpp
+    Probes/Bricks.cpp Probes/Checks.cpp)
+target_link_libraries(ExampleRenderer_Probes PRIVATE Example_Renderer ThirdParty_ImGui)
+add_dependencies(ExampleRenderer_Probes Foundation_Shaders Shader_PostprocessBasic Shader_ProbeBricks)
 
 slangc_compile(Shader_ProbeStressCompare
     SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/ProbeStressCompare.slang"

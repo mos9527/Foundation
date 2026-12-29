@@ -1143,8 +1143,7 @@ public struct BasicPBRBSDF : IBSDF {
     bool hasBottom, hasSpecular, isDiffuseOnly;
 
     public __init(float3 baseColor, float metallic, float roughness, float transmission = 0.0f,
-                  bool diffuseOnly = false, float ior = 1.5f, float3 wo = float3(0, 0, 1),
-                  uint32_t ggxLutEIndex = ~0u) {
+                  bool diffuseOnly = false, float ior = 1.5f) {
         baseColor = max(baseColor, float3(0.0f));
         metallic = diffuseOnly ? 0.0f : saturate(metallic);
         transmission = diffuseOnly ? 0.0f : saturate(transmission);
@@ -1167,14 +1166,27 @@ public struct BasicPBRBSDF : IBSDF {
         float specularWeight = opaqueWeight * MaxComponent(F0);
         this.hasBottom = bottomWeight > EPS;
         this.hasSpecular = specularWeight > EPS;
+        SetProbabilities(bottomWeight, specularWeight);
+    }
+
+    // Keep the GGX sampling LUT out of evaluation-only raster shaders. Slang
+    // can retain its sampler binding even with a constant invalid index.
+    public __init(float3 baseColor, float metallic, float roughness, float transmission,
+                  bool diffuseOnly, float ior, float3 wo, uint32_t ggxLutEIndex = ~0u) {
+        this = BasicPBRBSDF(baseColor, metallic, roughness, transmission, diffuseOnly, ior);
         if (ggxLutEIndex != ~0u && hasSpecular && (hasBottom || glassWeight > 0.0f)) {
             // Sample glossy reflections by the energy visible from this direction. F0 alone
             // undersamples grazing dielectrics and the firefly clamp clips the rare bright paths.
             float2 lutE = GGXDirectionalAlbedoLut(ggxLutEIndex, wo, roughness, mfDistrib);
             float3 reflected = saturate(reflectance(F0, float3(1.0f), lutE));
-            bottomWeight = MaxComponent(diffuseColor * max(1.0f - reflected, EPS));
-            specularWeight = opaqueWeight * max(MaxComponent(reflected), EPS);
+            float bottomWeight = MaxComponent(diffuseColor * max(1.0f - reflected, EPS));
+            float specularWeight = (1.0f - glassWeight) * max(MaxComponent(reflected), EPS);
+            SetProbabilities(bottomWeight, specularWeight);
         }
+    }
+
+    [mutating]
+    void SetProbabilities(float bottomWeight, float specularWeight) {
         float weightSum = max(bottomWeight + specularWeight + glassWeight, EPS);
         this.pBottom = bottomWeight / weightSum;
         this.pSpecular = specularWeight / weightSum;

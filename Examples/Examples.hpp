@@ -161,7 +161,7 @@ struct FExampleOrbitCamera
 };
 
 void Examples_UpdateCameraUBO(RendererUBO& ubo, Renderer* renderer, FExampleOrbitCamera& camera,
-                              RendererConfig const& config);
+                              RendererConfig const& config, float2 jitterNDC = {});
 
 // Largest render scale allowed for the given present extent. Mobile is capped at 480p on the short axis.
 float Examples_MaxRenderScale(RHIExtent2D presentExtent);

@@ -1,112 +1,116 @@
+#include <Editor/DisplayPass.hpp>
 #include <Renderer/Rasterizer.hpp>
 #include <Renderer/Rasterizer/GTAO.hpp>
 #include <Renderer/Rasterizer/TAA.hpp>
 #include <stb_image_write.h>
+#include "../ExampleImGui.hpp"
 #include "Example.hpp"
 
 namespace ProbeExample
 {
-    struct ProbeHUD
+    struct ProbePanel
     {
-        ExampleFpsCounter fps;
         String stats;
-        bool visible{true}, moving{true};
+        bool visible{true}, moving{true}, enableTAA{}, enableGTAO{};
         float phase{}, skyMax{}, sunMax{};
 
-        void Update(ExampleInputState& input, RendererConfig& cfg, FProbeVolume const& field, bool rayQueries,
-                    Rooms& rooms, float dt, int height)
+        bool Update(ExampleInputState& input, RendererConfig& cfg, FProbeVolume const& field, bool rayQueries,
+                    DemoScene& demo, BrickOverlay& wires, float dt)
         {
-            auto& receiver = rooms.receiver;
-            float rate = fps.Update();
+            bool resetCamera = input.KeyPressed(SDLK_R);
             if (input.KeyPressed(SDLK_H))
                 visible = !visible;
+            if (input.KeyPressed(SDLK_B))
+            {
+                wires.visible = !wires.visible;
+                input.wantResizeOrRebuild = true;
+            }
             if (input.KeyPressed(SDLK_SPACE))
                 moving = !moving;
             if (moving)
             {
                 phase = std::fmod(phase + dt, two_pi<float>());
-                receiver = 3.f * std::sin(phase);
+                demo.receiver = 3.f * std::sin(phase);
             }
             if (!visible)
-                return;
+                return resetCamera;
 
-            Examples_BeginControls(input);
-            Examples_PushScale(input, 1);
-            Examples_PushColor(input, 104, 244, 203);
-            Examples_Text(input,
-                          Format("{} probes | {:.0f} FPS | {} probes | {} bricks | {:.2f} MiB",
-                                 field.transfer.empty() ? "Static" : "PRT", rate, field.probes.size(),
-                                 field.bricks.size(), double(field.StorageBytes()) / 1048576.));
-            Examples_PopColor(input);
-            Examples_Text(input, stats);
-
-            // The shader mode numbers are also the public --debug values.
-            constexpr const char* modes[] = {
-                "Lit", "Bricks", "Validity", "Weights", "Irradiance", "Bake Only", "Specular Sky Visibility"};
-            for (uint32_t mode : {0u, 5u, 4u, 6u, 1u, 2u, 3u})
+            auto& io = ImGui::GetIO();
+            const float em = ImGui::GetFontSize();
+            const float width = std::min(18.f * em, std::max(160.f, io.DisplaySize.x - 24));
+            ImGui::SetNextWindowPos({io.DisplaySize.x - 12, 12}, ImGuiCond_Once, {1, 0});
+            ImGui::SetNextWindowSizeConstraints({width, 0}, {width, std::max(120.f, io.DisplaySize.y - 24)});
+            if (!ImGui::Begin(demo.rotunda ? "APV  /  Rotunda" : "APV  /  Rooms", nullptr,
+                              ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoDocking))
             {
-                if (mode)
-                    Examples_SameLine(input, 5);
-                bool selected = cfg.probeDebug == mode;
-                if (selected)
-                    Examples_PushColor(input, 104, 244, 203);
-                if (Examples_Button(input, modes[mode]) && !selected)
-                {
-                    cfg.probeDebug = mode;
-                    input.wantResizeOrRebuild = true;
-                }
-                if (selected)
-                    Examples_PopColor(input);
+                ImGui::End();
+                return resetCamera;
             }
-            // Keep the center of the two-room scene clear of controls.
-            int rows = 4 + !field.transfer.empty() + !field.sun.empty();
-            input.uiY = std::max(input.uiY, height - 16 - rows * input.uiLineHeight);
+
+            ImGui::Text("%zu probes   %zu bricks   %.0f FPS", field.probes.size(), field.bricks.size(), io.Framerate);
+            ImGui::TextDisabled("%u x %u x %u base   %s   %.2f MiB", field.grid.counts.x, field.grid.counts.y,
+                                field.grid.counts.z, field.transfer.empty() ? "Static" : "PRT",
+                                double(field.StorageBytes()) / 1048576.);
+            ImGui::TextDisabled("%s", stats.c_str());
+
+            auto& rebuild = input.wantResizeOrRebuild;
+            ImGui::SeparatorText("Lighting");
+            ImGui::PushItemWidth(-5.f * em);
+            // Match the public --debug numbers, including the headless diagnostics.
+            constexpr const char* modes[] = {
+                "Lit", "Surface LOD", "Validity", "Weights", "Irradiance", "Bake Only", "Specular Sky Visibility"};
+            int view = int(cfg.probeDebug);
+            if (ImGui::Combo("View", &view, modes, IM_ARRAYSIZE(modes)))
+            {
+                cfg.probeDebug = uint32_t(view);
+                rebuild = true;
+            }
             if (rayQueries && !field.validity.empty())
             {
-                if (Examples_Button(input, cfg.probeExactVisibility ? "Visibility: Exact (RT)" : "Visibility: Baked"))
-                {
-                    cfg.probeExactVisibility = !cfg.probeExactVisibility;
-                    input.wantResizeOrRebuild = true;
-                }
-                Examples_SameLine(input);
+                rebuild |= ImGui::Checkbox("Exact visibility (RT)", &cfg.probeExactVisibility);
+                ImGui::SetItemTooltip("Trace to the final probe positions instead of using baked visibility masks.");
             }
-            if (Examples_Button(input, moving ? "Pause sphere" : "Play sphere"))
-                moving = !moving;
             if (!field.transfer.empty())
-            {
-                Examples_SameLine(input);
-                if (Examples_Button(input,
-                                    cfg.probeSpecularOcclusion ? "Specular sky occlusion: On"
-                                                               : "Specular sky occlusion: Off"))
-                {
-                    cfg.probeSpecularOcclusion = !cfg.probeSpecularOcclusion;
-                    input.wantResizeOrRebuild = true;
-                }
-            }
-            if (Examples_Slider(input, "Sphere X", receiver, -3.f, 3.f, .05f, " m"))
+                rebuild |= ImGui::Checkbox("Specular sky occlusion", &cfg.probeSpecularOcclusion);
+            ImGui::BeginDisabled(cfg.probeDebug != 0);
+            rebuild |= ImGui::Checkbox("TAA", &enableTAA);
+            ImGui::SetItemTooltip("Accumulate subpixel camera samples in the Lit view.");
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            rebuild |= ImGui::Checkbox("GTAO", &enableGTAO);
+
+            ImGui::SeparatorText("Placement");
+            wires.Controls(input);
+
+            ImGui::SeparatorText("Scene");
+            ImGui::Checkbox("Animate sphere  [Space]", &moving);
+            if (ImGui::SliderFloat("Sphere X", &demo.receiver, -3.f, 3.f, "%.2f m", ImGuiSliderFlags_AlwaysClamp))
             {
                 moving = false;
-                phase = std::asin(receiver / 3.f);
+                phase = std::asin(demo.receiver / 3.f);
             }
             if (!field.transfer.empty())
-                Examples_Slider(input, "Sky", rooms.sky, 0.f, skyMax, .05f);
+                ImGui::SliderFloat("Sky", &demo.sky, 0.f, skyMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
             if (!field.sun.empty())
             {
-                if (rooms.sun)
+                if (demo.sun)
                 {
-                    Examples_Slider(input, "Sun", rooms.angle, -sunMax, sunMax, .5f, " deg");
-                    if (std::abs(rooms.angle) > degrees(field.sunHalfArc) + .001f)
-                    {
-                        Examples_SameLine(input);
-                        Examples_Text(input, "Bounce projected to arc");
-                    }
+                    ImGui::SliderFloat("Sun", &demo.angle, -sunMax, sunMax, "%.1f deg", ImGuiSliderFlags_AlwaysClamp);
+                    if (std::abs(demo.angle) > degrees(field.sunHalfArc) + .001f)
+                        ImGui::TextDisabled("Bounce projected to baked arc");
                 }
                 else
-                    Examples_Text(input, "Use --sun=0 to enable sun relighting");
+                    ImGui::TextDisabled("Use --sun=0 to relight the sun");
             }
-            Examples_Text(input, "H: hide UI | Space: play/pause sphere");
-            Examples_Text(input, FExampleOrbitCamera::kControlsText);
-            Examples_PopScale(input);
+            ImGui::PopItemWidth();
+            ImGui::Separator();
+            resetCamera |= ImGui::Button("Reset camera  [R]");
+            ImGui::SetItemTooltip("%s", FExampleOrbitCamera::kControlsText);
+            ImGui::SameLine();
+            if (ImGui::Button("Hide  [H]"))
+                visible = false;
+            ImGui::End();
+            return resetCamera;
         }
     };
 
@@ -129,10 +133,10 @@ namespace ProbeExample
         return snapshot;
     }
 
-    static void Preview(ExampleVulkanContext& ctx, SDL_Window* window, Rooms& rooms, FProbeVolume const& volume,
-                        argh::parser const& args, double seconds)
+    static void Preview(ExampleVulkanContext& ctx, SDL_Window* window, DemoScene& demo, FProbeVolume const& volume,
+                        BrickOverlay& wires, argh::parser const& args, double seconds)
     {
-        auto& gpu = rooms.gpu;
+        auto& gpu = demo.gpu;
         bool headless = !window;
         bool reference = args["reference"];
         auto capture = args.params().find("capture");
@@ -153,32 +157,38 @@ namespace ProbeExample
         args("width", 800) >> width;
         args("frames", 1) >> frames;
         CHECK(width >= 16 && width <= 4096 && frames > 0);
-        ProbeHUD hud;
+        ProbePanel panel;
         if (!reference)
         {
             auto load = args.params().find("load");
             size_t invalid = 0;
             for (uint32_t i = 0; i < volume.probes.size(); ++i)
                 invalid += !volume.ProbeValid(i);
-            size_t moved = rooms.relocated;
-            hud.stats = Format("{} in {:.3f} s | {} x {} x {} base | {} invalid",
-                               load != args.params().end() ? "Loaded" : "Baked", seconds, volume.grid.counts.x,
-                               volume.grid.counts.y, volume.grid.counts.z, invalid);
-            if (load == args.params().end()) hud.stats += Format(" | {} relocated", moved);
+            size_t moved = demo.relocated;
+            panel.stats = Format("{} {:.2f}s   {} invalid", load != args.params().end() ? "Loaded" : "Baked",
+                                 seconds, invalid);
+            if (load == args.params().end())
+                panel.stats += Format("   {} moved", moved);
             std::fprintf(stderr, "Probe stats %zu probes, %zu bricks, %zu invalid, %zu moved, %zu bytes, %.3f s\n",
                          volume.probes.size(), volume.bricks.size(), invalid, moved, volume.StorageBytes(), seconds);
         }
-        auto& receiver = rooms.receiver;
-        hud.skyMax = std::max(8.f, rooms.sky);
-        hud.sunMax = std::max(degrees(volume.sunHalfArc), std::abs(rooms.angle));
-        hud.phase = std::asin(receiver / 3.f);
-        hud.moving = args.params().find("receiver") == args.params().end();
+        auto& receiver = demo.receiver;
+        panel.skyMax = std::max(8.f, demo.sky);
+        panel.sunMax = std::max(degrees(volume.sunHalfArc), std::abs(demo.angle));
+        panel.phase = std::asin(receiver / 3.f);
+        panel.moving = args.params().find("receiver") == args.params().end();
         if (args["profile"] && !volume.transfer.empty())
-            ProfileRelighting(rooms);
+            ProfileRelighting(demo);
 
         ExampleInputState input;
         FExampleOrbitCamera camera{.center = {0, 1.45f, 0}, .radius = 8, .rot = quat(0, 0, 0, 1)};
+        if (demo.rotunda)
+            camera = {.center = {0, 2.35f, 0}, .radius = 15.2f,
+                      .rot = angleAxis(radians(-40.f), float3(0, 1, 0)) * angleAxis(radians(-17.f), float3(1, 0, 0))};
+        const auto home = camera;
         RendererUBO ubo{};
+        if (demo.rotunda)
+            ubo.lodThreshold = 0; // Preserve the thin trim when backing out to inspect coarse tiles.
         ubo.ptMaxBounces = 4;
         if (gpu.ProbeSunUnavailable())
             std::fprintf(stderr, "Bounced sun requires one directional light.\n");
@@ -191,35 +201,39 @@ namespace ProbeExample
             cfg.viewFlags = ViewFlagsBits::EnableRasterRTShadows | ViewFlagsBits::EnableRasterRTScreenReflections;
         const GTAOConfig gtao{};
         const TAAConfig taa{};
-        RasterFeature features[2];
-        size_t featureCount = 0;
-        if (args["gtao"])
-            features[featureCount++] = GTAOFeature(&gtao);
-        if (args["taa"])
-            features[featureCount++] = TAAFeature(&taa);
+        panel.enableGTAO = args["gtao"];
+        panel.enableTAA = args["taa"];
         args("debug", 0) >> cfg.probeDebug;
         cfg.probeExactVisibility = args["exact"];
         cfg.probeSpecularOcclusion = !args["no-specular-occlusion"];
         ResourceHandle readback = kInvalidHandle;
+        if (window)
+            Examples_InitImGui(window, ctx);
         uint64_t previous = SDL_GetTicksNS();
         while (true)
         {
             if (window)
             {
-                Examples_BeginFrameInput(input);
-                if (Examples_PollEvents(window, ctx, input))
+                if (!Examples_BeginImGuiFrame(window, ctx, input))
                     break;
                 uint64_t now = SDL_GetTicksNS();
                 float dt = float(now - previous) * 1e-9f;
                 previous = now;
-                camera.Update(input, dt);
-                hud.Update(input, cfg, volume, ctx.device->GetCapabilities().raytracingInline, rooms, dt,
-                           int(ctx.renderer->GetSwapchainExtent().y));
+                const auto sky = demo.sky, angle = demo.angle;
+                const bool reset = panel.Update(input, cfg, volume, ctx.device->GetCapabilities().raytracingInline,
+                                                demo, wires, dt);
+                ImGui::EndFrame();
+                if (reset)
+                    camera = home;
+                // The TAA resolve uses same-pixel history. Discard it on camera and lighting edits.
+                if (camera.Update(input, dt) || reset || sky != demo.sky || angle != demo.angle || input.wantResizeOrRebuild)
+                    ubo.accumulatedFrames = 0;
                 if (input.wantResizeOrRebuild)
                     Examples_ResetRenderer(ctx, rendererDesc);
-                rooms.Commit();
+                demo.Commit();
             }
             auto* r = ctx.renderer.get();
+            const bool useTAA = panel.enableTAA && !reference && !cfg.probeDebug;
             if (input.wantResizeOrRebuild || headless)
             {
                 const auto before = headless ? MeasureMemory(ctx.device.Get()) : MemorySnapshot{};
@@ -231,12 +245,26 @@ namespace ProbeExample
                 if (reference)
                     Example_BuildExampleProgressivePathTracerRenderGraph(r, &ubo, resources, cfg, out);
                 else
-                    BuildRasterRenderGraph(r, &ubo, resources, cfg, out, {features, featureCount});
+                {
+                    RasterFeature features[2];
+                    size_t count = 0;
+                    if (panel.enableGTAO)
+                        features[count++] = GTAOFeature(&gtao);
+                    if (useTAA)
+                        features[count++] = TAAFeature(&taa);
+                    BuildRasterRenderGraph(r, &ubo, resources, cfg, out, {features, count});
+                }
                 auto image = Examples_BuildTonemappingPass(r, &ubo, out, !headless);
+                if (wires.visible)
+                {
+                    if (!wires.buffer)
+                        wires.Upload(ctx.device.Get(), volume);
+                    wires.AddPass(r, out, image);
+                }
                 if (headless)
                     readback = Examples_ReadbackRGBA8(r, image, cfg.renderExtent);
                 else
-                    RenderUtils::createCSDebugTextPassBackBuffer(r, "Probe controls", Examples_HudLines(input));
+                    ImGui_ImplFoundation_CreatePass(r, "ImGui", false, FSetupDefault{});
                 r->EndSetup();
                 if (headless)
                 {
@@ -256,19 +284,39 @@ namespace ProbeExample
                 input.wantResizeOrRebuild = false;
             }
             gpu.UpdateUBO(ubo);
-            Examples_UpdateCameraUBO(ubo, r, camera, cfg);
+            auto updateCamera = [&]
+            {
+                float2 jitter{};
+                if (useTAA)
+                    jitter = Editor::RasterJitter(ubo.accumulatedFrames, cfg.renderExtent, taa, cfg,
+                                                  gpu.GetTLAS() != nullptr);
+                Examples_UpdateCameraUBO(ubo, r, camera, cfg, jitter);
+            };
             if (window)
+            {
+                updateCamera();
+                auto frame = r->GetFrame();
                 Examples_NewFrame(window, ctx);
+                if (frame != r->GetFrame())
+                    ++ubo.accumulatedFrames;
+            }
             else
             {
                 if (args["profile"] && !reference)
-                    ProfileLookup(r);
+                    ProfileLookup(r,
+                                  [&](uint32_t frame)
+                                  {
+                                      ubo.accumulatedFrames = frame;
+                                      updateCamera();
+                                  });
                 uint32_t samples = frames;
                 if (reference)
                     args("samples", 512) >> samples;
                 samples = std::max(samples, 1u);
+                ubo.accumulatedFrames = 0;
                 while (ubo.accumulatedFrames < samples)
                 {
+                    updateCamera();
                     ubo.ptSamplesPerPixel = reference ? std::min(4u, samples - ubo.accumulatedFrames) : 1u;
                     Examples_NewFrame(r);
                     ubo.accumulatedFrames += ubo.ptSamplesPerPixel;
@@ -281,6 +329,8 @@ namespace ProbeExample
                 break;
             }
         }
+        if (window)
+            Examples_ShutdownImGui(ctx);
     }
 } // namespace ProbeExample
 
@@ -288,9 +338,41 @@ int main(int argc, char** argv)
 {
     using namespace ProbeExample;
     argh::parser args(argc, argv);
+    String scene;
+    args("scene", argc == 1 ? "rotunda" : "rooms") >> scene;
+    if (scene != "rotunda" && scene != "rooms")
+    {
+        std::fprintf(stderr, "Use --scene=rotunda or --scene=rooms.\n");
+        return 1;
+    }
     bool headless = args.params().count("capture") || args["test"] || args["test-direct"] || args["test-blas-lod"] || args["profile"];
+    bool showBricks = args["bricks"] || args.params().contains("brick-cut") || (!headless && scene == "rotunda");
+    uint32_t mask = 7;
+    float cut = 1.f;
+    if (auto it = args.params().find("bricks"); it != args.params().end())
+    {
+        showBricks = it->second != "off";
+        if (it->second == "base") mask = 1;
+        else if (it->second == "l1") mask = 2;
+        else if (it->second == "l2") mask = 4;
+        else if (it->second != "all" && it->second != "off")
+        {
+            std::fprintf(stderr, "Use --bricks=all, base, l1, l2 or off.\n");
+            return 1;
+        }
+    }
+    if (!(args("brick-cut", 1.f) >> cut) || !(cut >= 0 && cut <= 1))
+    {
+        std::fprintf(stderr, "--brick-cut must be between 0 and 1.\n");
+        return 1;
+    }
+    if (args["reference"] && showBricks)
+    {
+        std::fprintf(stderr, "The PT reference has no baked field. Use --bricks with the raster preview.\n");
+        return 1;
+    }
     SDL_Window* window = headless ? nullptr
-                                  : SDL_CreateWindow(FOUNDATION_APPLICATION_TITLE("Baked diffuse probes"), 1120, 640,
+                                  : SDL_CreateWindow(FOUNDATION_APPLICATION_TITLE("Baked diffuse probes"), 1280, 720,
                                                      Examples_SDLWindowFlagsVulkan);
     CHECK(headless || window);
     auto ctx = Examples_InitVulkan(window, argc, argv);
@@ -303,21 +385,25 @@ int main(int argc, char** argv)
         return 0;
     }
     if (args["test"])
+    {
+        CheckBrickLayout();
         CheckProbes(ctx);
+    }
     GPUScene gpu(ctx.device.Get(), ctx.jobs.get(), GLOBAL_ALLOC, {});
-    Rooms rooms(gpu, args);
+    BrickOverlay wires{.visible = showBricks, .mask = mask, .cut = cut};
+    DemoScene demo(gpu, args, scene == "rotunda");
     FProbeVolume volume;
     double seconds = 0;
     String error;
     if (!args["reference"])
-        error = rooms.PrepareProbes(ctx, args, volume, seconds);
+        error = demo.PrepareProbes(ctx, args, volume, seconds);
     else if (!headless || !ctx.device->GetCapabilities().raytracingInline)
         error = "The PT reference requires --capture and inline ray tracing.";
     else
-        rooms.Commit();
+        demo.Commit();
 
     if (error.empty())
-        Preview(ctx, window, rooms, volume, args, seconds);
+        Preview(ctx, window, demo, volume, wires, args, seconds);
     else
         std::fprintf(stderr, "%s\n", error.c_str());
     Examples_DestroyVulkan(window, ctx);

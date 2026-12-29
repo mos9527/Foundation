@@ -216,20 +216,38 @@ Run `ExampleRenderer_Probes --test-direct` for a headless Vulkan check on a GPU 
 
 ## Baked diffuse probes
 
-Start in [Probes.cpp](Renderer/Probes.cpp) for the bake or load decision, optional save, and GPUScene upload and publication. The [preview and HUD](Renderer/Probes/Preview.cpp), [room geometry](Renderer/Probes/Rooms.cpp) and [regression checks and profiling](Renderer/Probes/Checks.cpp) live separately.
+Build `ExampleRenderer_Probes` and launch it without arguments to explore the [rotunda](Renderer/Probes/Rotunda.cpp). Its stepped base, open colonnade and hollow roof surround a moving receiver. The default rotunda bake uses a 13 × 10 × 13 grid, two refinement levels, 512 gather paths per probe and a cap of 20,480 probes. The sun starts at −30°. For scripted runs, specify `--scene=rotunda` on both bake and load. Commands with arguments default to [the original rooms](Renderer/Probes/Rooms.cpp) for compatibility.
 
-Build the `ExampleRenderer_Probes` target. From the executable directory, run these commands to bake the two rooms and load the saved lighting in a separate process.
+### Inspecting brick placement
+
+Press **B** to toggle [brick outlines](Renderer/Probes/Bricks.cpp) over any raster view, even with the ImGui panel hidden. Under **Placement**, use the colored **Base**, **L1** and **L2** checkboxes to isolate levels. Here L1 and L2 indicate spatial refinement levels. Each full outline encloses 4 × 4 × 4 probes. The rotunda uses gold for the 3.6 m base tiles, blue for 1.2 m bricks and green for 0.4 m bricks. The wires follow the grid before probe relocation. They stop at solid surfaces. Drag **Z cut** toward zero to remove the front layers along the grid's positive Z axis without changing the bake.
+
+From the executable directory, capture the same field with different overlays. Headless captures omit the controls and default to a clean image. Use `--bricks` or `--bricks=all` for all levels, `--bricks=base|l1|l2` for one, or `--bricks=off` for none. A `--brick-cut` between 0 and 1 enables the overlay unless explicitly disabled.
+
+```powershell
+.\ExampleRenderer_Probes.exe --scene=rotunda --bricks --width=1600 --save=rotunda.fapv --capture=bricks.png
+.\ExampleRenderer_Probes.exe --scene=rotunda --load=rotunda.fapv --brick-cut=0.5 --width=1600 --capture=cut.png
+.\ExampleRenderer_Probes.exe --scene=rotunda --load=rotunda.fapv --bricks=l2 --width=1600 --capture=detail.png
+```
+
+The header counts only refined bricks. **Base** counts the coarse atlas tiles, including partial tiles clipped to the field. Use `--levels=1` or `--levels=2` and `--budget=N` when baking to compare placement. The **Surface LOD** view (`--debug=1`) still shows the surface lookup, even when the outlines are off. See [the placement notes](../Source/Renderer/Rasterizer/APV_PLAN.md#lessons-from-unitys-enemies) for the comparison with Unity.
+
+### Two-room comparison
+
+Start in [Probes.cpp](Renderer/Probes.cpp) for baking, loading and saving. The [preview and panel](Renderer/Probes/Preview.cpp) share [ImGui setup and input handling](Renderer/ExampleImGui.hpp) with the glTF viewer. The [regression checks and profiling](Renderer/Probes/Checks.cpp) live separately. Use `--scene=rooms` to open the two rooms interactively, or run these commands to compare a fresh bake with a separate load.
 
 ```powershell
 .\ExampleRenderer_Probes.exe --save=rooms.fapv --samples=4096 --capture=baked.png
 .\ExampleRenderer_Probes.exe --load=rooms.fapv --capture=loaded.png
 ```
 
-Omit `--capture` to open the interactive view. The moving sphere receives the baked lighting and is excluded from the bake. The default bake uses a 16 × 7 × 10 base grid, one adaptive level and 4,096 paths per probe. **Precompute Radiance Transfer (PRT)** is on by default. It stores sky visibility for specular occlusion and allows sky relighting. Use `--no-prt` for a smaller static diffuse bake. Baking requires inline ray queries.
+The moving sphere receives the baked lighting and is excluded from the bake. The rooms use a 16 × 7 × 10 base grid, one adaptive level and 4,096 paths per probe. **Precompute Radiance Transfer (PRT)** is on by default. It stores sky visibility for specular occlusion and allows sky relighting. Use `--no-prt` for a smaller static diffuse bake. Baking requires inline ray queries.
 
 The preview defaults to the Editor’s **Basic** lighting preset. **Lit** keeps unshadowed direct lights and environment reflections. **Bake Only** isolates the baked diffuse contribution with material color. Use `--rt` to enable ray-traced shadows, screen-space reflections and NRD RELAX where available. `--no-rt` takes precedence. Both modes use probes alone for indirect diffuse lighting, so SSGI stays off. The `--exact` visibility diagnostic works independently.
 
-The interactive HUD shows FPS, field size, bake or load time and placement statistics. Click a view name to change diagnostics or **Visibility** to compare baked visibility with live ray queries when available. Drag **Sphere X** to position and pause the receiver. Press **Space** to resume or pause motion and **H** to hide or restore the HUD. Relightable fields expose sky intensity and, with a baked arc and `--sun`, sun angle. Captures omit the HUD.
+The ImGui panel shows FPS, field size, bake or load time and placement statistics. Select a diagnostic in **View** or toggle **Exact visibility (RT)** to compare baked visibility with live ray queries when available. Drag **Sphere X** to position and pause the receiver. Press **Space** to resume or pause motion, **R** to reset the camera and **H** to hide or restore the panel. Relightable fields expose sky intensity and, with a baked arc and `--sun`, sun angle. Captures omit the panel.
+
+Enable **TAA** in **Lit** for the same subpixel camera jitter as the glTF viewer. For a static comparison, pause the sphere or capture with `--taa --frames=8`. Camera and lighting edits reset the history. The resolve uses same-pixel history and neighborhood clamping, so an animated sphere can still trail. Diagnostic views bypass TAA. **GTAO** (`--gtao`) is independent. Both features default to off.
 
 ### Comparing quality and cost
 
@@ -242,8 +260,8 @@ The interactive HUD shows FPS, field size, bake or load time and placement stati
 - To train until the mean reaches a target, select **Adaptive training → Convergence criterion → Mean cache RSE** or use `--stop-at-rse --target-cache-rse=0.1` for 10%. This ignores the training path budget. The cell limit still applies, so the bake can finish above target. Gathering keeps its own path count. The Editor shows the stop reason under **Current bake**.
 - **Per-probe RSE** uses a 64-ray pilot per valid probe to estimate the cache contribution to each probe's diffuse transfer. New volumes use this criterion with a 10% RSE target and an **Absolute training tolerance** of `5e-5` in diffuse transfer units. A probe can satisfy either target. Lower the absolute tolerance to refine dark probes more, or enter zero for relative-only stopping. Hover the bake progress bar to see converged, partially converged and unconverged groups of mapped probes. Set **Required convergence** to 99% to use the 99th percentile or 100% to require every mapped probe. For the example use `--per-probe-rse --required-convergence=99 --target-cache-rse=0.1 --absolute-training-tolerance=5e-5`. The live path count includes lighting pilots, refinement and gathering. Set **Cell sample limit** or `--max-cell-samples` to a positive count to cap refinement. Zero, the default, allows unlimited refinement per cell. Use `--fixed-training` for the fixed paths-per-probe baseline. Geometry and shadow rays are excluded.
 - Use `--seed=7` to repeat the bake with different samples. Use `--receiver=-2` or `--receiver=2` with `--capture` to compare the same sphere in each room.
-- Use `--debug=1` to see coarse cells in blue and refined cells in orange, `2` for validity, `3` for the weight sum, `4` for irradiance, `5` for **Bake Only** with diffuse material color and `6` for **Specular Sky Visibility**. Use `--no-specular-occlusion` to compare Lit captures of a relightable field. `--exact` traces from the biased receiver to final probe positions saved at bake time. All live mesh triangles in the current TLAS block these rays, including moving receivers.
-- Run `--profile` for GPU timings over 40 frames after eight warm-up frames. It reports median and p95 for the graph span and material resolve, plus the median for Lighting or the selected probe debug pass. A relightable field also reports CPU scene commit time with a changing sky. Run `--test` for offscreen codec, GPUScene, visibility, sky and sun checks. The visibility tests cover early and late winners, masked coverage, reactive bits, mip selection and lightmap UVs.
+- Use `--debug=1` for the **Surface LOD** view (blue for coarse cells, orange for L1 and green for L2), `2` for validity, `3` for the weight sum, `4` for irradiance, `5` for **Bake Only** with diffuse material color and `6` for **Specular Sky Visibility**. Use `--no-specular-occlusion` to compare Lit captures of a relightable field. `--exact` traces from the biased receiver to final probe positions saved at bake time. All live mesh triangles in the current TLAS block these rays, including moving receivers.
+- Run `--profile` for GPU timings over 40 frames after eight warm-up frames. It reports median and p95 for the graph span and material resolve, plus the median for Lighting or the selected probe debug pass. A relightable field also reports CPU scene commit time with a changing sky. Run `--test` for offscreen codec, GPUScene, brick layout, virtual offset, visibility, sky and sun checks. The visibility tests cover early and late winners, masked coverage, reactive bits, mip selection and lightmap UVs.
 - Run `--reference --capture=pt.png --samples=512` for a Progressive PT comparison. Here the sample count is per pixel.
 
 ### Changing the sky and sun

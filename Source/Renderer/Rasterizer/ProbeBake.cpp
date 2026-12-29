@@ -64,9 +64,12 @@ namespace
     uint3 Coord(uint32_t i, uint3 n) { return {i % n.x, i / n.x % n.y, i / (n.x * n.y)}; }
     uint32_t Index(uint3 p, uint3 n) { return p.x + n.x * (p.y + n.y * p.z); }
     float SignNZ(float v) { return v < 0 ? -1.f : 1.f; }
-    float3 Direction(uint32_t i)
+    float3 PlacementDirection(uint32_t index)
     {
-        float2 p = (float2(i % 8, i / 8) + .5f) * .25f - 1.f;
+        // Match ProbeGeometry's 2x2 rays within each of the 8x8 moment tiles.
+        uint32_t lane = index >> 2, ray = index & 3;
+        float2 tile(lane % 8, lane / 8);
+        float2 p = (tile + (float2(ray & 1, ray >> 1) + .5f) * .5f) * .25f - 1.f;
         float z = 1 - abs(p.x) - abs(p.y);
         if (z < 0)
             p = float2(1 - abs(p.y), 1 - abs(p.x)) * float2(SignNZ(p.x), SignNZ(p.y));
@@ -258,30 +261,33 @@ struct ProbeBake::State
     void Classify(uint32_t id, float4 const* texels, bool retry)
     {
         auto& v = visibility[id];
-        float back = 0, nearFront = range, nearBack = range;
-        uint32_t frontDir = 0, backDir = 0;
+        float nearFront = range, nearBack = range;
+        uint32_t halfVotes = 0, frontDir = 0, backDir = 0;
         for (uint32_t i = 0; i < 64; i++)
         {
             float4 x = texels[i];
             v.moments[i] = packUnorm2x16(float2(x));
-            back += x.w;
+            uint32_t packed = uint32_t(x.w);
+            halfVotes += packed >> 2;
+            uint32_t direction = (i << 2) | (packed & 3);
             if (x.z < 0 && -x.z < nearBack)
             {
                 nearBack = -x.z;
-                backDir = i;
+                backDir = direction;
             }
             if (x.z >= 0 && x.z < nearFront)
             {
                 nearFront = x.z;
-                frontDir = i;
+                frontDir = direction;
             }
         }
-        bool inside = back > 32;
+        bool inside = halfVotes > 64 * 4; // Strict majority. An open back contributes only one half-vote.
         v.range = inside ? 0.f : range;
         float radius = clearance / (id < asset.grid.Size() ? 1.f : id < secondStart ? 3.f : 9.f);
         if (!retry && (inside || nearFront < radius))
         {
-            float3 delta = inside ? Direction(backDir) * (nearBack + radius) : -Direction(frontDir) * (radius - nearFront);
+            float3 delta = inside ? PlacementDirection(backDir) * (nearBack + radius)
+                                  : -PlacementDirection(frontDir) * (radius - nearFront);
             if (length(delta) <= radius * 3.5f)
             {
                 v.offset = delta;

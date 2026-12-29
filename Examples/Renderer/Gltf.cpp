@@ -4,9 +4,8 @@
 #include <Asset/Importer/Curve.hpp>
 #include <Asset/Importer/Gltf.hpp>
 #include <Asset/Importer/Mesh.hpp>
-#include <Bindings/ImGui.hpp>
 #include <argh.h>
-#include <imgui_impl_sdl3.h>
+#include "ExampleImGui.hpp"
 #include "GltfViewer.hpp"
 #ifndef __ANDROID__
 #include <Renderer/Rasterizer/ProbeBake.hpp>
@@ -283,43 +282,16 @@ namespace
         panel.ubo.focalDistance = home.radius;
         const auto title = Format("{} - {}", FOUNDATION_APPLICATION_TITLE("glTF viewer"), scene.name);
         SDL_SetWindowTitle(window, title.c_str());
-        ImGui_ImplFoundation_SetupContextWithDefaultStyles();
-        auto& io = ImGui::GetIO();
-        io.IniFilename = nullptr;
-        io.ConfigDpiScaleFonts = false;
-        auto& style = ImGui::GetStyle();
-        style.FramePadding = {6, 4};
-        style.ItemSpacing = {6, 5};
-        style.Colors[ImGuiCol_TextDisabled] = {.65f, .68f, .72f, 1};
-        auto& colors = style.Colors;
-        colors[ImGuiCol_CheckMark] = colors[ImGuiCol_TabSelectedOverline] = {1, .7f, .38f, 1};
-        colors[ImGuiCol_TabSelected] = colors[ImGuiCol_TabDimmedSelected] = {.40f, .28f, .19f, 1};
-        colors[ImGuiCol_TabHovered] = colors[ImGuiCol_HeaderHovered] = {.50f, .33f, .20f, 1};
-        colors[ImGuiCol_SliderGrab] = {.60f, .40f, .23f, 1};
-        colors[ImGuiCol_SliderGrabActive] = {.80f, .51f, .25f, 1};
-        ImGui_ImplFoundation_Init(ctx.device.Get(), window);
+        Examples_InitImGui(window, ctx);
         uint64_t previous = SDL_GetTicksNS();
         while (frames != 0)
         {
-            Examples_BeginFrameInput(input);
-            if (Examples_PollEvents(window, ctx, input, nullptr, ImGui_ImplFoundation_ProcessEvent))
+            if (!Examples_BeginImGuiFrame(window, ctx, input))
                 break;
-            ImGui_ImplFoundation_NewFrame();
-            // Limit the panel to about a third of a small high-DPI viewport.
-            style.FontScaleDpi = std::clamp(SDL_GetDisplayContentScale(SDL_GetDisplayForWindow(window)),
-                                            1.f, std::max(1.f, io.DisplaySize.x / 1060.f));
-            ImGui::NewFrame();
-            if (io.WantCaptureMouse)
-            {
-                input.orbitDelta = input.panDelta = {};
-                input.zoomDelta = 0;
-            }
-            if (io.WantCaptureKeyboard)
-                input.move = {};
-            else if (input.KeyPressed(SDLK_H))
+            if (input.KeyPressed(SDLK_H))
                 panel.visible = !panel.visible;
             bool resetCamera = panel.Draw(camera, caps, gpu);
-            resetCamera |= !io.WantCaptureKeyboard && input.KeyPressed(SDLK_R);
+            resetCamera |= input.KeyPressed(SDLK_R);
             ImGui::EndFrame();
             if (resetCamera)
                 camera = home;
@@ -362,10 +334,7 @@ namespace
             if (frames > 0)
                 --frames;
         }
-        ctx.renderer.reset();
-        ImGui_ImplFoundation_Shutdown();
-        ImGui_ImplSDL3_Shutdown();
-        ImGui::DestroyContext();
+        Examples_ShutdownImGui(ctx);
         return true;
     }
 

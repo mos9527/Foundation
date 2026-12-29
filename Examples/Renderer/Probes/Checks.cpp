@@ -4415,6 +4415,26 @@ namespace ProbeExample
         b.cells[0] = 1;
         CHECK(!b.Valid());
 
+        // On either side of the +X face the nearest of the 256 rays has |x:y:z| = 15:1:0.
+        // The old 8x8 tile center (7:1:0) would apply the hit distance along a different ray.
+        for (float x : {.48f, .52f})
+        {
+            auto placement = shortBake;
+            placement.visibility = true;
+            placement.adaptive = false;
+            placement.grid = {{x, 0, 0}, {x + 1, 1, 1}, {2, 2, 2}};
+            CHECK(BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, placement, b, error, &debug));
+            const float3 ray = normalize(float3(15, 1, 0));
+            const float3 expected = ray * (.12f + (.5f - x) / ray.x);
+            CHECK(b.ProbeValid(0) && debug.relocations.size() == 8 && b.samplePositions.size() == 8);
+            const float3 offset = debug.relocations[0];
+            CHECK(offset.x > 0 && length(abs(offset) - expected) < 1e-5f);
+            CHECK(length(b.samplePositions[0] - placement.grid.lower - offset) < 1e-5f);
+            for (uint32_t i = 1; i < 8; ++i)
+                CHECK(b.ProbeValid(i) && debug.relocations[i] == float3(0));
+        }
+        std::fprintf(stderr, "Probe virtual offset checks passed\n");
+
         // All eight invalid corners force subdivision, even without a lighting pilot.
         // These grid coordinates lie outside the cube. Rotating them puts the entire field inside.
         settings.grid = {{.54f, -.025f, -.025f}, {.59f, .025f, .025f}, {2, 2, 2},
@@ -4444,22 +4464,22 @@ namespace ProbeExample
         std::fprintf(stderr, "Probe bake checks passed\n");
     }
 
-    void ProfileRelighting(Rooms& rooms)
+    void ProfileRelighting(DemoScene& demo)
     {
-        float original = rooms.sky;
+        float original = demo.sky;
         auto start = SDL_GetTicksNS();
         for (int i = 0; i < 10; i++)
         {
-            rooms.sky = original + .01f * (i + 1);
-            rooms.Commit();
+            demo.sky = original + .01f * (i + 1);
+            demo.Commit();
         }
         std::fprintf(stderr, "Probe profile changing sky CPU commit %.3f ms\n",
                      double(SDL_GetTicksNS() - start) * 1e-7);
-        rooms.sky = original;
-        rooms.Commit();
+        demo.sky = original;
+        demo.Commit();
     }
 
-    void ProfileLookup(Renderer* r)
+    void ProfileLookup(Renderer* r, std::function<void(uint32_t)> const& prepareFrame)
     {
         Vector<Renderer::DebugGraphNode> nodes(GLOBAL_ALLOC);
         Vector<Renderer::DebugGraphEdge> edges(GLOBAL_ALLOC);
@@ -4468,6 +4488,7 @@ namespace ProbeExample
         Vector<double> frames(GLOBAL_ALLOC), resolve(GLOBAL_ALLOC);
         for (int frame = 0; frame < 48; frame++)
         {
+            prepareFrame(frame);
             r->BeginExecute();
             float ns = 0;
             auto stamps = r->DbgProfilePassTiming(r->GetSync(), ns);

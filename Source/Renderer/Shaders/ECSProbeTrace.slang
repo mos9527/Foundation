@@ -183,7 +183,8 @@ float4 ProbeGeometry(float3 p, uint lane, inout PCG rng, float placementRange,
     nearLip = farLip = emissive = 0;
     float2 tile = float2(lane & 7, lane >> 3);
     float2 moments = 0;
-    float nearest = batch.halfArc, backfaces = 0;
+    float nearest = batch.halfArc;
+    uint halfVotes = 0, nearestRay = 0;
     for (uint i = 0; i < 4; ++i)
     {
         float2 uv = (tile + (float2(i & 1, i >> 1) + .5) * .5) * .25 - 1;
@@ -202,13 +203,19 @@ float4 ProbeGeometry(float3 p, uint lane, inout PCG rng, float placementRange,
                 if (batch.emissiveReceivers)
                     emissive = PlacementReceiver(LoadMaterial(inst.materialIndex), h, placementRange, rng);
             }
-            backfaces += .25 * vote;
-            if (hit.hitT < abs(nearest)) nearest = vote == 1 ? -hit.hitT : hit.hitT;
+            halfVotes += uint(2 * vote);
+            if (hit.hitT < abs(nearest))
+            {
+                nearest = vote == 1 ? -hit.hitT : hit.hitT;
+                nearestRay = i;
+            }
             dist = saturate(hit.hitT / batch.halfArc);
         }
         moments += float2(dist, dist*dist) * .25;
     }
-    return float4(moments, nearest, backfaces);
+    // Classify needs the actual ray for the signed distance. The vote count
+    // and its two-bit ray index fit exactly in the existing scratch float.
+    return float4(moments, nearest, float((halfVotes << 2) | nearestRay));
 }
 
 groupshared uint cellMasks[64];

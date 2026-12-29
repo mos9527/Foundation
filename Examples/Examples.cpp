@@ -540,11 +540,11 @@ void Examples_ReportFatalException()
 }
 
 void Examples_UpdateCameraUBO(RendererUBO& ubo, Renderer* renderer, FExampleOrbitCamera& camera,
-                              RendererConfig const& config)
+                              RendererConfig const& config, float2 jitterNDC)
 {
     camera.aspect = static_cast<float>(config.renderExtent.x) / static_cast<float>(config.renderExtent.y);
     camera.RefreshMatrices();
-    UpdateRendererCameraUBO(ubo, renderer->GetFrame(), camera.view, camera.proj);
+    UpdateRendererCameraUBO(ubo, renderer->GetFrame(), camera.view, camera.proj, jitterNDC);
     ubo.zNear = camera.zNear;
     ubo.projPlanes = planeSymmetric(camera.proj);
     ubo.camPosition = float4(camera.position, 0.0f);
