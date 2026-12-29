@@ -39,12 +39,14 @@ float3 ProbeSampleOffset(uint2 pixel, float3 normal)
 #ifndef PROBE_EXACT
     if (globalParams.probeNoiseRadius > 0)
     {
-        // Interleaved gradient noise on a tangent disk. Keep the pattern
-        // fixed without temporal reconstruction, cycle it with TAA / FSR.
-        float2 p = float2(pixel);
+        // Share a disk sample per 2x2 quad, projected onto each pixel's tangent plane.
+        // Keep per-pixel noise without TAA/FSR or on a history reset to avoid fixed blocks.
+        uint frame = globalParams.rasterCoverageFrame;
+        bool share = frame != 0 && globalParams.accumulatedFrames != 0;
+        float2 p = float2(share ? pixel >> 1u : pixel);
         float2 u = frac(52.9829189 * frac(float2(dot(p, float2(.06711056, .00583715)),
                                                   dot(p, float2(-.00583715, .06711056)))));
-        u = frac(u + (globalParams.rasterCoverageFrame & 255u) * float2(.754877666, .569840291));
+        u = frac(u + (frame & 255u) * float2(.754877666, .569840291));
         float2 disk = SampleUniformDiskPolar(u);
         float3 t, b;
         CoordinateSystem(normal, t, b);
