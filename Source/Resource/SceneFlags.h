@@ -70,7 +70,8 @@ SHARED_ENUM_BEGIN(CameraProjection, uint32_t)
     Panoramic = 1u,
     Panini = 2u,
     Fisheye = 3u,
-    Orthographic = 4u
+    Orthographic = 4u,
+    FisheyeEquisolid = 5u
 SHARED_ENUM_END()
 
 #ifdef __cplusplus

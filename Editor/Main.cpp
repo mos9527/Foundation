@@ -283,8 +283,7 @@ namespace Editor
         {
             CameraSettings defaults;
             defaults.pipeline = rayQueries ? Pipeline::Progressive : Pipeline::Raster;
-            if (unsigned(scene->sdrViewLUT) < kViewLUTSdrCount)
-                defaults.sdrViewLUT = scene->sdrViewLUT;
+            defaults.InheritSceneView(*scene);
             scene->renderSettings.Capture(defaults, {});
         }
         for (auto& [id, v] : views)

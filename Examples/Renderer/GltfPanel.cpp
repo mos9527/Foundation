@@ -575,7 +575,8 @@ void GltfViewer::Camera(FExampleOrbitCamera& camera)
 {
     if (Section("Orbit camera", true))
     {
-        const char* projections[] = {"Perspective", "Panoramic", "Panini", "Fisheye", "Orthographic"};
+        const char* projections[] = {"Perspective", "Panoramic", "Panini", "Fisheye", "Orthographic",
+                                     "Fisheye (Equisolid)"};
         {
             Property row("Projection");
             if (ImGui::BeginCombo("##projection", projections[projection]))

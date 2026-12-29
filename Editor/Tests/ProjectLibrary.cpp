@@ -1,5 +1,7 @@
 #include "../ProjectLibrary.hpp"
 #include <Asset/Importer/Texture.hpp>
+#include <Asset/Importer/Gltf.hpp>
+#include <Resource/SceneFlags.h>
 #include <SDL3/SDL_main.h>
 #include <SDL3/SDL_process.h>
 #include <bc7decomp.h>
@@ -445,6 +447,43 @@ static void CheckClipBindings(ProjectLibrary& library, fs::path const& root, cha
     fs::rename(root / "Animation products", root / "Library");
 }
 
+static void CheckCameraAndVolumeImport(fs::path const& root)
+{
+    auto path = root / "media.gltf";
+    auto write = [&](char const* resolution)
+    {
+        std::ofstream(path) << R"({"asset":{"version":"2.0"},"extensionsUsed":["EXT_foundation_volumes","EXT_camera_lens"],
+"buffers":[{"byteLength":4,"uri":"data:application/octet-stream;base64,ADwAQA=="}],
+"bufferViews":[{"buffer":0,"byteLength":4}],
+"cameras":[{"type":"perspective","perspective":{"znear":0.1,"zfar":9000,"yfov":0.9},
+"extensions":{"EXT_camera_lens":{"projection":"fisheyeEquisolid","fStop":0}}}],
+"nodes":[{"camera":0},{"extensions":{"EXT_foundation_volumes":{"bufferView":0,"resolution":)" << resolution <<
+R"(,"boundsMin":[-1,-2,-3],"boundsMax":[1,2,3],"densityScale":0.25,"albedo":[0.1,0.2,0.3]}}},
+{"extensions":{"EXT_foundation_volumes":{"bufferView":0,"resolution":[2,1,1],"boundsMin":[0,0,0],"boundsMax":[1,1,1]}}}],
+"scenes":[{"nodes":[0,1,2]}],"scene":0})";
+    };
+    String error;
+    Asset::FImportedScene imported;
+    write("[2,1,1]");
+    CHECK_MSG(Asset::ImportGltf(ProjectLibrary::Text(path).c_str(), imported, error), "{}", error);
+    CHECK(imported.cameras.size() == 1 && imported.cameras[0].farClip == 9000 &&
+          imported.cameras[0].projection == int(CameraProjection::FisheyeEquisolid) && !imported.cameras[0].lens.dof);
+    CHECK(imported.volumes.size() == 2 && imported.textures.size() == 1);
+    CHECK(imported.volumes[0].maxDensity == 2 && imported.volumes[0].densityScale == .25f &&
+          imported.volumes[1].maxDensity == 2 && imported.volumes[1].densityScale == 1);
+    SceneData scene;
+    scene.Adopt(std::move(imported));
+    CHECK(scene.textures.empty() && scene.volumes[0].density == scene.volumes[1].density);
+    CHECK(scene.volumes[0].density->GetDimension() == RHITextureDimension::E3D);
+    CHECK(scene.volumes[0].medium.selfShadowing && scene.volumes[1].medium.selfShadowing);
+    for (auto invalid : {"[1,2,1]", "[2,2,1]", "[0,1,1]", "[1.5,1,1]"})
+    {
+        write(invalid);
+        CHECK(!Asset::ImportGltf(ProjectLibrary::Text(path).c_str(), imported, error));
+    }
+    fs::remove(path);
+}
+
 int main(int argc, char** argv)
 {
     if (argc != 3)
@@ -452,6 +491,7 @@ int main(int argc, char** argv)
     char uuid[40];
     auto root = fs::absolute(argv[1]) / FUUID::Generate().Format(uuid, sizeof(uuid));
     CHECK(fs::create_directory(root));
+    CheckCameraAndVolumeImport(root);
     CheckProjectStartup(root);
     auto source = root / "original";
     fs::create_directory(source);

@@ -114,7 +114,7 @@ namespace Editor
                  s.environmentMap->GetDimension() != RHITextureDimension::E2D))
                 return false;
             for (auto const& c : s.cameras)
-                if (!active(c.node) || c.projection < 0 || c.projection > 4)
+                if (!active(c.node) || c.projection < 0 || c.projection > int(CameraProjection::FisheyeEquisolid))
                     return false;
             for (auto const& l : s.lights)
                 if (!active(l.node) || (l.light.flags & kGSLightTypeMask) > kGSLightTypeRect ||

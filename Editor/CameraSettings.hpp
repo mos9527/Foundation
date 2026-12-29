@@ -72,6 +72,11 @@ namespace Editor
         int matcapIndex{kDefaultMatcap};
         float matcapBrightness{1.f};
         int sdrViewLUT{kDefaultViewLUTSdr}, hdrViewLUT{kDefaultViewLUTHdr};
+        void InheritSceneView(SceneData const& scene)
+        {
+            if (unsigned(scene.sdrViewLUT) < kViewLUTSdrCount)
+                sdrViewLUT = scene.sdrViewLUT;
+        }
         int sampleLimit{}, renderSamples{64}, renderSeconds{};
         bool paused{};
         int resolutionPreset{}, resolutionPercent{100}, pendingScale{100};

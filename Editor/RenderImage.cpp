@@ -53,7 +53,9 @@ namespace Editor
                        JobSystem* jobs, SceneCapture const& capture, String& error)
     {
         CameraView view;
-        if (!scene.renderSettings.Empty())
+        if (scene.renderSettings.Empty())
+            view.InheritSceneView(scene);
+        else
             scene.renderSettings.Apply(view, scene.gpu->textureStreaming);
         view.BindCamera(capture.camera);
         view.SetPipeline(Pipeline::Progressive);

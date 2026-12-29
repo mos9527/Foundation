@@ -2,6 +2,7 @@
 #include "../Document.hpp"
 #include "../HierarchySelection.hpp"
 #include "../ProjectLibrary.hpp"
+#include "../Shaders/CameraProjection.h"
 #include <SDL3/SDL.h>
 #include <cstdio>
 
@@ -53,10 +54,27 @@ namespace
             CHECK(SDL_SaveFile(path.c_str(), json, std::strlen(json)));
             return LoadDocumentFile(path.c_str(), scene, error);
         };
-        CHECK(read(R"({"format":"Foundation Scene","version":1,"settings":{"sdrViewLUT":1}})"));
-        CHECK(scene.renderSettings.Empty() && scene.sdrViewLUT == 1);
+        CHECK(read(R"({"format":"Foundation Scene","version":1,"nodes":[{"id":1}],"cameras":[{"id":2,"node":0,"projection":5}]})"));
+        CHECK(scene.cameras.size() == 1 && scene.cameras[0].projection == int(CameraProjection::FisheyeEquisolid));
+        // With a 90 degree vertical FOV, a horizontal ray at 60 degrees has
+        // radius sin(30)/sin(22.5) in half-heights for the equisolid lens.
+        float3 ray = normalize(float3(std::sqrt(3.f), 0, -1));
+        auto project = [&](CameraProjection lens)
+        {
+            return ProjectLensDirection(ray, uint32_t(lens), float2(2, 1), 2.f);
+        };
+        CHECK(length(project(CameraProjection::FisheyeEquisolid) - float2(.65328148f, 0)) < 1e-5f);
+        CHECK(length(project(CameraProjection::Fisheye) - float2(2.f / 3.f, 0)) < 1e-5f);
+        CHECK(read(R"({"format":"Foundation Scene","version":1,"settings":{"sdrViewLUT":5}})"));
+        CHECK(scene.renderSettings.Empty() && scene.sdrViewLUT == 5);
         CameraSettings view;
         GPUScene::TextureStreamingSettings streaming;
+        view.InheritSceneView(scene);
+        CHECK(view.sdrViewLUT == 5);
+        CHECK(read(R"({"format":"Foundation Scene","version":1,"settings":{"sdrViewLUT":5},
+            "render":{"postprocess":{"sdrViewLUT":0}}})"));
+        scene.renderSettings.Apply(view, streaming);
+        CHECK(view.sdrViewLUT == 0);
         CHECK(view.config.rasterDenoiser == RasterDenoiser::Auto);
         CHECK(view.config.EffectiveRasterDenoiser(false, true) == RasterDenoiser::DIRECT);
         CHECK(view.config.EffectiveRasterDenoiser(true, true) == RasterDenoiser::RELAX);

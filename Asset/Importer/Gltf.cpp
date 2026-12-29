@@ -6,6 +6,8 @@
 #include <meshoptimizer.h>
 #include <stb_image.h>
 #include <glm/gtc/type_ptr.hpp>
+#include <glm/gtc/packing.hpp>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <climits>
@@ -17,6 +19,69 @@ namespace Asset
         String Label(const char* name, StringView prefix, size_t i)
         {
             return name && *name ? String(name) : Format("{} {}", prefix, i);
+        }
+
+        // Each view is one tightly packed, x-fastest R16F grid. Instances share
+        // the texture but keep their own local bounds and scattering parameters.
+        bool ReadVolume(cgltf_foundation_volume const& src, int node, FImportedScene& scene,
+                        Map<size_t, size_t>& grids, cgltf_data const& data)
+        {
+            auto view = src.buffer_view;
+            if (!view || view->stride || !std::isfinite(src.density_scale) || src.density_scale < 0 ||
+                !(std::abs(src.anisotropy) < 1))
+                return false;
+            size_t bytes = 2;
+            for (int k = 0; k < 3; ++k)
+            {
+                float n = src.resolution[k];
+                if (!(n >= 1 && n <= 2048 && n == std::floor(n)) ||
+                    !std::isfinite(src.bounds_min[k]) || !std::isfinite(src.bounds_max[k]) ||
+                    !(src.bounds_min[k] < src.bounds_max[k]) || !(src.albedo[k] >= 0 && src.albedo[k] <= 1) ||
+                    !std::isfinite(src.emission_color[k]) || src.emission_color[k] < 0)
+                    return false;
+                bytes *= size_t(n);
+            }
+            if (bytes != view->size || bytes > 512u * 1024 * 1024 ||
+                !view->buffer || view->offset > view->buffer->size || bytes > view->buffer->size - view->offset)
+                return false;
+            auto w = uint32_t(src.resolution[0]), h = uint32_t(src.resolution[1]), d = uint32_t(src.resolution[2]);
+            Volume v{.node = node, .boundsMin = glm::make_vec3(src.bounds_min), .boundsMax = glm::make_vec3(src.bounds_max),
+                     .densityScale = src.density_scale, .albedo = glm::make_vec3(src.albedo),
+                     .emissionColor = glm::make_vec3(src.emission_color), .anisotropy = src.anisotropy};
+            auto [it, fresh] = grids.try_emplace(size_t(view - data.buffer_views), scene.volumes.size());
+            if (fresh)
+            {
+                auto pixels = cgltf_buffer_view_data(view);
+                if (!pixels)
+                    return false;
+                // Nonnegative finite half values sort in the same order as their bit patterns.
+                uint16_t peak = 0;
+                for (size_t offset = 0; offset < bytes; offset += 2)
+                {
+                    uint16_t bits = uint16_t(pixels[offset] | (pixels[offset + 1] << 8));
+                    if (bits >= 0x7c00)
+                        return false;
+                    peak = std::max(peak, bits);
+                }
+                auto tex = ConstructShared<FTexture>(GLOBAL_ALLOC, GLOBAL_ALLOC);
+                tex->Initialize(RHIResourceFormat::R16SignedFloat, RHITextureDimension::E3D, w, h, d);
+                tex->bytes.resize(bytes);
+                std::memcpy(tex->bytes.data(), pixels, bytes);
+                v.densityTexture = uint32_t(scene.textures.size());
+                v.maxDensity = glm::unpackHalf1x16(peak);
+                scene.textures.push_back({std::move(tex)});
+            }
+            else
+            {
+                auto const& first = scene.volumes[it->second];
+                v.densityTexture = first.densityTexture;
+                v.maxDensity = first.maxDensity;
+                auto& tex = scene.textures[v.densityTexture].image;
+                if (tex->GetWidth() != w || tex->GetHeight() != h || tex->GetDepth() != d)
+                    return false;
+            }
+            scene.volumes.push_back(v);
+            return true;
         }
 
         bool DecodeMeshoptViews(cgltf_data& file)
@@ -719,6 +784,7 @@ namespace Asset
         }
         using PrimitiveKey = Tuple<size_t, size_t, size_t>;
         Map<PrimitiveKey, uint32_t> primitives(GLOBAL_ALLOC);
+        Map<size_t, size_t> grids(GLOBAL_ALLOC);
         for (int i : order)
         {
             if (cancel && cancel->load()) { error = "Import cancelled"; return false; }
@@ -728,6 +794,11 @@ namespace Asset
             if (size_t(i) >= d.nodes_count)
                 standalone.mesh = unplaced[size_t(i) - d.nodes_count];
             auto& src = standalone.mesh ? standalone : d.nodes[i];
+            if (src.has_foundation_volume && !ReadVolume(src.foundation_volume, i, *this, grids, d))
+            {
+                error = Format("Invalid EXT_foundation_volumes density or parameters on node {}.", i);
+                return false;
+            }
             if (src.camera && (src.camera->type == cgltf_camera_type_perspective ||
                                src.camera->type == cgltf_camera_type_orthographic))
             {
@@ -746,6 +817,18 @@ namespace Asset
                 {
                     camera.fov = c.data.perspective.yfov;
                     camera.nearClip = c.data.perspective.znear;
+                    camera.farClip = c.data.perspective.zfar;
+                    switch (c.lens.projection)
+                    {
+                    case cgltf_lens_perspective: break;
+                    case cgltf_lens_equirectangular: camera.projection = int(CameraProjection::Panoramic); break;
+                    case cgltf_lens_panini: camera.projection = int(CameraProjection::Panini); break;
+                    case cgltf_lens_equidistant: camera.projection = int(CameraProjection::Fisheye); break;
+                    case cgltf_lens_equisolid: camera.projection = int(CameraProjection::FisheyeEquisolid); break;
+                    default:
+                        error = Format("Unsupported EXT_camera_lens projection on node {}.", i);
+                        return false;
+                    }
                 }
                 if (c.has_lens)
                     camera.lens = {.dof = c.lens.fstop > 0, .sensor = c.lens.sensor_size,

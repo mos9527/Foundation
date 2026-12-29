@@ -101,7 +101,7 @@ namespace Editor
 
         void Place(SceneData& scene, ProjectLibrary& library, DocumentHistory& history, Json const& item)
         {
-            Keys(item, {"asset", "part", "at", "name", "contributeGI"});
+            Keys(item, {"asset", "part", "at", "name", "contributeGI", "useWorld"});
             auto model = AssetAt(library, item.at("asset"), AssetType::Model);
             String part = Text(item.value("part", ""));
             SceneData incoming;
@@ -130,6 +130,11 @@ namespace Editor
                     mesh.contributeGI = include;
                 for (auto& light : incoming.lights)
                     light.contributeGI = include;
+            }
+            if (item.value("useWorld", false))
+            {
+                Require(part.empty(), "useWorld requires the default model scene.");
+                scene.TakeWorld(incoming);
             }
             history.RemapForAppend(incoming);
             Require(scene.Append(std::move(incoming)), "Cannot append model.");

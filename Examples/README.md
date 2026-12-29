@@ -131,6 +131,8 @@ Use **M** for the legacy march (`--march`), **I** for indirect light at the sele
 .\ExampleRenderer_Volume.exe --test-froxel --slices=37 --tile=8 --fog-start=2.75
 .\ExampleRenderer_Volume.exe --test-froxel-history --mode=raster --no-ray-shadows
 .\ExampleRenderer_Volume.exe --test-froxel-history --mode=realtime --fog-lighting=1
+.\ExampleRenderer_Volume.exe --test-froxel-thin --mode=raster
+.\ExampleRenderer_Volume.exe --test-froxel-thin --mode=realtime --fog-lighting=1
 .\ExampleRenderer_Volume.exe --test-froxel-depth --mode=raster --no-ray-shadows
 .\ExampleRenderer_Volume.exe --test-froxel-depth --mode=realtime --fog-lighting=3
 .\ExampleRenderer_Volume.exe --scene=plumes --mode=realtime --froxel --profile --width=1920 --height=1080 --samples=64 --capture=timing.png

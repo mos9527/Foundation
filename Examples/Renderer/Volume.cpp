@@ -616,9 +616,10 @@ int main(int argc, char** argv)
     auto capture = args.params().find("capture");
     bool test = args["test-froxel"];
     const bool testHistory = args["test-froxel-history"];
+    const bool testThin = args["test-froxel-thin"];
     const bool testDepth = args["test-froxel-depth"];
     const bool testCornell = args["test-cornell"];
-    bool offscreen = test || testHistory || testDepth || testCornell || capture != args.params().end();
+    bool offscreen = test || testHistory || testThin || testDepth || testCornell || capture != args.params().end();
     BakedClip clip;
     std::filesystem::path ddsSource;
     if (auto file = args.params().find("density-dds"); file != args.params().end())
@@ -626,7 +627,7 @@ int main(int argc, char** argv)
     auto nvdb = args.params().find("nvdb");
     bool importedGrid = nvdb != args.params().end();
     float3 importedSize{1};
-    const bool uniform = args["uniform"] || testHistory || testDepth;
+    const bool uniform = args["uniform"] || testHistory || testThin || testDepth;
     String sceneName, preset, transparency;
     args("scene", (test || importedGrid || !ddsSource.empty() || uniform || args["slab"]) ? "plumes" : "cornell") >>
         sceneName;
@@ -808,7 +809,7 @@ int main(int argc, char** argv)
     grid.historyMissSamples = quality("fog-miss-samples", 4, 1, 4);
     CHECK(args("fog-history-weight", .9f) >> grid.historyWeight);
     CHECK(grid.historyWeight >= 0 && grid.historyWeight <= .98f);
-    bool metrics = test || testHistory || testDepth || testCornell || (offscreen && args["metrics"]);
+    bool metrics = test || testHistory || testThin || testDepth || testCornell || (offscreen && args["metrics"]);
     GridReadback fields;
     bool fusedFog = false;
     grid.enabled =
@@ -912,6 +913,18 @@ int main(int argc, char** argv)
     uint32_t captureSamples = 64;
     args("samples", 64u) >> captureSamples;
     captureSamples = std::max(1u, captureSamples);
+    if (testThin)
+    {
+        CHECK(!test && !testDepth && !testHistory && !testCornell && !cornell);
+        // A stationary, emissive medium. The first slice lies wholly inside the box.
+        // Rounding sigma to the first FP16 subnormal used to amplify history every frame.
+        grid = FroxelSettings{.slices = 16, .range = 800, .depthCull = false, .lighting = grid.lighting};
+        captureSize = {160, 96};
+        captureSamples = 160;
+        sceneLights = false;
+        volumes[0].densityScale = 7.7e-8f;
+        emission = 50.f;
+    }
     ResourceHandle readback = kInvalidHandle;
     // Keep SSR and SSGI out of the volume comparison. RT shadows are independent.
     cfg.viewFlags = hasRT && !test && !args["no-ray-shadows"] ? ViewFlagsBits::EnableRasterRTShadows : ViewFlagsBits{};
@@ -1153,7 +1166,7 @@ int main(int argc, char** argv)
                 CHECK(out.aovFormat == RHIResourceFormat::R16G16B16A16SignedFloat);
                 readback = Examples_ReadbackColor(r, out.diffuse, cfg.renderExtent, 8);
             }
-            else if (!testCornell && !testHistory && !testDepth)
+            else if (!testCornell && !testHistory && !testThin && !testDepth)
             {
                 auto image = Examples_BuildTonemappingPass(r, &ubo, out, !offscreen);
                 if (offscreen)
@@ -1245,6 +1258,22 @@ int main(int argc, char** argv)
                 break;
             ortho = true;
             ubo.accumulatedFrames = 0;
+        }
+        else if (testThin && frameSubmitted)
+        {
+            if (ubo.accumulatedFrames == 1 || ubo.accumulatedFrames == captureSamples)
+            {
+                ctx.renderer->WaitForFrame();
+                fields.Check(ctx.renderer.get(), grid.display);
+                auto* cells = ctx.renderer->DerefResource(fields.cells).Get<RHIBuffer*>()->Map<uint16_t>();
+                float expected = emission * volumes[0].densityScale;
+                for (uint32_t i = 0; i < fields.grid.width * fields.grid.height; ++i)
+                {
+                    float red = glm::unpackHalf1x16(cells[4 * i]);
+                    CHECK_MSG(std::abs(red - expected) <= 6e-8f, "Thin fog source {} expected {} at cell {}", red, expected, i);
+                }
+                if (ubo.accumulatedFrames == captureSamples) break;
+            }
         }
         else if (testDepth && frameSubmitted)
         {

@@ -739,7 +739,17 @@ typedef struct cgltf_camera_orthographic {
 	cgltf_extras extras;
 } cgltf_camera_orthographic;
 
+typedef enum cgltf_lens_projection {
+	cgltf_lens_perspective,
+	cgltf_lens_equirectangular,
+	cgltf_lens_panini,
+	cgltf_lens_equidistant,
+	cgltf_lens_equisolid,
+	cgltf_lens_invalid
+} cgltf_lens_projection;
+
 typedef struct cgltf_camera_lens {
+	cgltf_lens_projection projection;
 	cgltf_float sensor_size;
 	cgltf_float fstop;
 	cgltf_float focus_distance;
@@ -840,7 +850,17 @@ typedef struct cgltf_foundation_animation {
 	cgltf_size tracks_count;
 } cgltf_foundation_animation;
 
+typedef struct cgltf_foundation_volume {
+	cgltf_buffer_view* buffer_view;
+	cgltf_float resolution[3];
+	cgltf_float bounds_min[3], bounds_max[3];
+	cgltf_float albedo[3], emission_color[3];
+	cgltf_float density_scale, anisotropy;
+} cgltf_foundation_volume;
+
 struct cgltf_node {
+	cgltf_bool has_foundation_volume;
+	cgltf_foundation_volume foundation_volume;
 	char* name;
 	cgltf_node* parent;
 	cgltf_node** children;
@@ -5759,7 +5779,20 @@ static int cgltf_parse_json_camera_lens(cgltf_options* options, jsmntok_t const*
 	{
 		CGLTF_CHECK_KEY(tokens[i]);
 
-		if (cgltf_json_strcmp(tokens+i, json_chunk, "sensorSize") == 0)
+		if (cgltf_json_strcmp(tokens+i, json_chunk, "projection") == 0)
+		{
+			++i;
+			CGLTF_CHECK_TOKTYPE(tokens[i], JSMN_STRING);
+			out_lens->projection =
+				cgltf_json_strcmp(tokens+i, json_chunk, "perspective") == 0 ? cgltf_lens_perspective :
+				cgltf_json_strcmp(tokens+i, json_chunk, "equirectangular") == 0 ? cgltf_lens_equirectangular :
+				cgltf_json_strcmp(tokens+i, json_chunk, "panini") == 0 ? cgltf_lens_panini :
+				cgltf_json_strcmp(tokens+i, json_chunk, "fisheyeEquidistant") == 0 ? cgltf_lens_equidistant :
+				cgltf_json_strcmp(tokens+i, json_chunk, "fisheyeEquisolid") == 0 ? cgltf_lens_equisolid :
+				cgltf_lens_invalid;
+			++i;
+		}
+		else if (cgltf_json_strcmp(tokens+i, json_chunk, "sensorSize") == 0)
 		{
 			++i;
 			out_lens->sensor_size = cgltf_json_to_float(tokens + i, json_chunk);
@@ -6433,6 +6466,51 @@ static int cgltf_parse_json_curves(cgltf_options* options, jsmntok_t const* toke
 	return i;
 }
 
+static int cgltf_parse_json_foundation_volume(jsmntok_t const* tokens, int i, const uint8_t* json_chunk, cgltf_foundation_volume* v)
+{
+	CGLTF_CHECK_TOKTYPE(tokens[i], JSMN_OBJECT);
+	v->density_scale = 1;
+	v->albedo[0] = v->albedo[1] = v->albedo[2] = 1;
+	int size = tokens[i++].size;
+	for (int j = 0; j < size; ++j)
+	{
+		CGLTF_CHECK_KEY(tokens[i]);
+		const jsmntok_t* key = tokens + i++;
+		if (cgltf_json_strcmp(key, json_chunk, "bufferView") == 0)
+		{
+			CGLTF_CHECK_TOKTYPE(tokens[i], JSMN_PRIMITIVE);
+			v->buffer_view = CGLTF_PTRINDEX(cgltf_buffer_view, cgltf_json_to_int(tokens+i, json_chunk));
+			++i;
+		}
+		else if (cgltf_json_strcmp(key, json_chunk, "resolution") == 0)
+			i = cgltf_parse_json_float_array(tokens, i, json_chunk, v->resolution, 3);
+		else if (cgltf_json_strcmp(key, json_chunk, "boundsMin") == 0)
+			i = cgltf_parse_json_float_array(tokens, i, json_chunk, v->bounds_min, 3);
+		else if (cgltf_json_strcmp(key, json_chunk, "boundsMax") == 0)
+			i = cgltf_parse_json_float_array(tokens, i, json_chunk, v->bounds_max, 3);
+		else if (cgltf_json_strcmp(key, json_chunk, "albedo") == 0)
+			i = cgltf_parse_json_float_array(tokens, i, json_chunk, v->albedo, 3);
+		else if (cgltf_json_strcmp(key, json_chunk, "emissionColor") == 0)
+			i = cgltf_parse_json_float_array(tokens, i, json_chunk, v->emission_color, 3);
+		else if (cgltf_json_strcmp(key, json_chunk, "densityScale") == 0)
+		{
+			CGLTF_CHECK_TOKTYPE(tokens[i], JSMN_PRIMITIVE);
+			v->density_scale = cgltf_json_to_float(tokens+i, json_chunk);
+			++i;
+		}
+		else if (cgltf_json_strcmp(key, json_chunk, "anisotropy") == 0)
+		{
+			CGLTF_CHECK_TOKTYPE(tokens[i], JSMN_PRIMITIVE);
+			v->anisotropy = cgltf_json_to_float(tokens+i, json_chunk);
+			++i;
+		}
+		else
+			i = cgltf_skip_json(tokens, i);
+		if (i < 0) return i;
+	}
+	return i;
+}
+
 static int cgltf_parse_json_node(cgltf_options* options, jsmntok_t const* tokens, int i, const uint8_t* json_chunk, cgltf_node* out_node)
 {
 	CGLTF_CHECK_TOKTYPE(tokens[i], JSMN_OBJECT);
@@ -6612,6 +6690,11 @@ static int cgltf_parse_json_node(cgltf_options* options, jsmntok_t const* tokens
 							return i;
 						}
 					}
+				}
+				else if (cgltf_json_strcmp(tokens+i, json_chunk, "EXT_foundation_volumes") == 0)
+				{
+					out_node->has_foundation_volume = 1;
+					i = cgltf_parse_json_foundation_volume(tokens, i + 1, json_chunk, &out_node->foundation_volume);
 				}
 				else if (cgltf_json_strcmp(tokens+i, json_chunk, "EXT_foundation_curves") == 0)
 				{
@@ -7938,6 +8021,7 @@ static int cgltf_fixup_pointers(cgltf_data* data)
 
 		CGLTF_PTRFIXUP(data->nodes[i].mesh, data->meshes, data->meshes_count);
 		CGLTF_PTRFIXUP(data->nodes[i].skin, data->skins, data->skins_count);
+		CGLTF_PTRFIXUP(data->nodes[i].foundation_volume.buffer_view, data->buffer_views, data->buffer_views_count);
 		CGLTF_PTRFIXUP(data->nodes[i].camera, data->cameras, data->cameras_count);
 		CGLTF_PTRFIXUP(data->nodes[i].light, data->lights, data->lights_count);
 		CGLTF_PTRFIXUP(data->nodes[i].light_area, data->lights_area, data->lights_area_count);

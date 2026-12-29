@@ -355,6 +355,7 @@ namespace Editor
         void Adopt(Asset::FImportedScene&& imported);
         void ShareClipKeys();
         int PlaceAt(float3 point);
+        void TakeWorld(SceneData& source);
         bool Append(SceneData&& incoming, int parent = -1);
         const char* ReparentError(int node, int parent, Transform* basis = nullptr) const;
         bool Reparent(int node, int parent);

@@ -3,6 +3,21 @@
 
 namespace Editor
 {
+    void SceneData::TakeWorld(SceneData& source)
+    {
+        environment = source.environment;
+        environmentTint = source.environmentTint;
+        environmentPower = source.environmentPower;
+        environmentAzimuth = source.environmentAzimuth;
+        environmentMap = std::move(source.environmentMap);
+        environmentAsset = std::move(source.environmentAsset);
+        useEnvironmentMap = source.useEnvironmentMap;
+        environmentUseShadow = source.environmentUseShadow;
+        exposure = source.exposure;
+        sdrView = std::move(source.sdrView);
+        sdrViewLUT = source.sdrViewLUT;
+    }
+
     // The cache holds all scenes. Build an instance with only its reachable resources before GPU upload.
     bool ProjectLibrary::Instantiate(ModelCatalog const& catalog, String const& localID, SceneData& model,
                                      String& error)
@@ -17,6 +32,8 @@ namespace Editor
 
         SceneData out;
         out.name = part->name;
+        if (localID.empty())
+            out.TakeWorld(model);
         Vector<int> materials(model.materials.size(), -1, GLOBAL_ALLOC);
         Vector<uint32_t> textures(model.textures.size(), UINT32_MAX, GLOBAL_ALLOC);
         auto copyMaterial = [&](size_t index)
@@ -281,7 +298,13 @@ namespace Editor
             v.medium.albedo = src.albedo;
             v.medium.anisotropy = src.anisotropy;
             v.medium.emissionColor = src.emissionColor;
+            v.medium.selfShadowing = true; // New imports only. Documents and rebakes preserve the artist's choice.
             v.density = textures[src.densityTexture].image;
         }
+        // Importers append volume grids after material textures. Only the
+        // volume upload path owns 3D images once their references are resolved.
+        while (!textures.empty() && textures.back().image &&
+               textures.back().image->GetDimension() == RHITextureDimension::E3D)
+            textures.pop_back();
     }
 } // namespace Editor

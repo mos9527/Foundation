@@ -51,6 +51,7 @@ Use small exact integers for new documents. The reader stores IDs as unsigned 64
 - **Nodes** use local `position` and `scale` triples. `rotation` is a unit quaternion in `[x, y, z, w]` order. Identity is `[0, 0, 0, 1]`. A new node defaults to the origin, identity rotation, unit scale and visible. `tag` is an optional role string. `joint` marks a bone.
 - **Order** is the list of active node indices. Each live node appears once, after its parent. Omit `order` when all rows are active and already parent-first. An explicit empty array activates no nodes. When editing an existing file, preserve inactive rows and their frozen transforms. Append new nodes to both `nodes` and an existing `order`.
 - **Cameras and lights** attach through their own arrays. Set the node transform to position them. For perspective projection use `projection: 0` and a vertical `fov` in radians. The low byte of a light's `flags` selects directional (1), point (2), spot (3), disk (4) or rectangle (5). Preserve higher flag bits on existing lights.
+- **Fisheye cameras** use Progressive PT. Set `projection` to 3 for equidistant or 5 for equisolid. Both take the full vertical `fov` in radians. For an equisolid lens of focal length `f` with active sensor height `h` in the same units, use `4 * asin(h / (4 * f))`. For horizontal sensor fit, divide the sensor width by the output aspect ratio to obtain `h`.
 - **Materials** hold factors and texture indices. `baseColorFactor` is RGBA, `emissiveFactor` is RGB. Omit unused texture slots on new materials. Slot index zero points to the first texture.
 - **Material > Shader** offers Principled, Hair and Unlit. Choosing a shader preserves the material parameters, face culling and alpha mode. The menu and the **Alpha Mode** row below **Face culling** edit the same setting.
 - **Unlit** uses base color plus emission in Raster. Depth testing and fog still apply. Path tracing uses Principled. glTF `KHR_materials_unlit` selects Unlit. The stored pairs (`shaderBlockID`, `unlit`) are Principled (0, 0), Hair (1, 0) and Unlit (0, 1). Other combinations display as **Custom** until you select a shader.
@@ -68,7 +69,9 @@ A linked mesh resource has `asset` and `part` strings. Keep the same pair on the
 
 Save and Save As store one `render` object from the focused Edit viewport. Opening the document initializes all Edit viewports from that object. A split can still use a different renderer for comparison. Focus the view you want before saving. Play overrides, debug outputs, pause state, accumulated samples and live meter readings stay in the session.
 
-The object is optional in version 1. For example, this document starts in Realtime PT with bloom enabled and keeps an eight-sample batch ready for Progressive PT.
+The object is optional in version 1. When it is absent, both the editor and offline captures inherit the scene's `settings.sdrViewLUT`. Saved render settings take precedence.
+
+For example, this document starts in Realtime PT with bloom enabled and keeps an eight-sample batch ready for Progressive PT.
 
 ```json
 {

@@ -1336,7 +1336,8 @@ namespace Editor
             if (showProjection)
             {
                 UI::Property("Projection");
-                const char* projections[] = {"Perspective", "Panoramic", "Panini", "Fisheye", "Orthographic"};
+                const char* projections[] = {"Perspective", "Panoramic", "Panini", "Fisheye", "Orthographic",
+                                             "Fisheye (Equisolid)"};
                 if (bound)
                     ImGui::TextUnformatted(projections[projection]);
                 else if (ImGui::BeginCombo("##projection", projections[projection]))

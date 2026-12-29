@@ -53,7 +53,12 @@ public float3 PTPrimaryRayDirection(float2 pixelSample, float2 extent, float2 ta
     {
         float2 radial = ndc * float2(aspect, 1.0f);
         float radius = length(radial);
-        float theta = min(radius * atan(tanHalfFov.y), Pi - EPS);
+        // Radius is in half-frame heights. Both lenses use the vertical field of view.
+        float halfFov = atan(tanHalfFov.y);
+        float theta = projection == uint(CameraProjection::FisheyeEquisolid)
+            ? 2.0f * asin(saturate(radius * sin(halfFov * 0.5f)))
+            : radius * halfFov;
+        theta = min(theta, Pi - EPS);
         float2 axis = radius > EPS ? radial / radius : float2(0);
         direction = float3(axis * sin(theta), -cos(theta));
     }
