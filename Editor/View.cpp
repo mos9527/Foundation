@@ -686,7 +686,7 @@ namespace Editor
             (stillImage || LightmapView() || !config.probeDebug || !scene.probes.field))
         {
             jitter = RasterJitter(ubo.accumulatedFrames, extent, taa, config,
-                                  hasTLAS && graph->GetDevice()->GetCapabilities().raytracingInline);
+                                  hasTLAS && graph->GetDevice()->GetCapabilities().raytracingInline, LightmapView());
         }
         UpdateRendererCameraUBO(ubo, uint32_t(graph->GetFrame()), viewMatrixRHReverseZ(pos, rot), proj, jitter);
         ubo.camPosition = float4(pos, 0);

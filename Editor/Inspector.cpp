@@ -945,7 +945,7 @@ namespace Editor
                     if (!caps.raytracingInline)
                         ImGui::TextDisabled("Hardware ray queries unavailable");
                     else if (v.display == Display::DirectDenoiser)
-                        ImGui::TextDisabled("Native direct reconstruction preview");
+                        ImGui::TextDisabled("DIRECT reconstruction preview");
                     else if (rawShadows)
                         ImGui::TextDisabled("Raw trace before filtering and composition");
                     else if (v.display != Display::Rendered && !IsNEEATDisplay(v.display))
@@ -1008,10 +1008,8 @@ namespace Editor
                     RenderScale(v, "RTGI Resolution", v.pendingGIScale, cfg.rasterGIScalePercent);
                     ImGui::SetItemTooltip("Per-axis resolution of screen-space reflections and diffuse GI.");
                     ImGui::EndDisabled();
-                    const bool screenGI =
-                        ((cfg.viewFlags & ViewFlagsBits::EnableRasterRTScreenReflections) && cfg.rasterReflectionStrength > 0) ||
-                        (screenDiffuse && cfg.rasterIndirectStrength > 0);
-                    const bool separateDirect = cfg.rasterNativeDirect && cfg.rasterDenoise;
+                    const bool screenGI = cfg.UsesRasterReflections() || cfg.UsesRasterIndirect(lm);
+                    const bool separateDirect = cfg.EffectiveRasterDenoiser(screenGI, FOUNDATION_WITH_NRD) == RasterDenoiser::DIRECT;
                     const auto signalScale = std::max(!separateDirect && caps.raytracingInline && traceShadows ? cfg.rasterShadowScalePercent : 0u,
                                                       screenGI ? cfg.rasterGIScalePercent : 0u);
                     ImGui::BeginDisabled(rawShadows || v.display == Display::DirectDenoiser || signalScale == 0 || signalScale >= 100);
@@ -1067,7 +1065,7 @@ namespace Editor
                 {
                     v.rebuild |= ImGui::Checkbox("Enable GTAO", &v.enableGTAO);
                     ImGui::SetItemTooltip("For steadier ambient occlusion, enable Temporal accumulation under Denoising "
-                                          "with RELAX or Native direct.");
+                                          "with RELAX or DIRECT.");
                     ImGui::BeginDisabled(!v.enableGTAO);
                     v.reset |= FloatProperty("Radius (pixels)", v.gtao.radiusPixels, 4, 96);
                     v.reset |= FloatProperty("Radius (world)", v.gtao.radiusWorld, .1f, 8);
@@ -1173,38 +1171,24 @@ namespace Editor
             if (!progressive &&
                 sections.Show("Denoising",
                               "NVIDIA NRD RELAX denoiser temporal diffuse specular history checkerboard lighting "
-                              "sampling resolution native direct reconstruction confidence spatial"))
+                              "sampling resolution auto DIRECT reconstruction confidence spatial"))
             {
                 if (raster)
                 {
-                    bool preview = v.display == Display::DirectDenoiser;
-                    int mode = !cfg.rasterDenoise ? 0 : cfg.rasterNativeDirect ? 2 : FOUNDATION_WITH_NRD ? 1 : 0;
+                    const bool preview = v.display == Display::DirectDenoiser;
+                    const bool screenGI = cfg.UsesRasterReflections() || cfg.UsesRasterIndirect(v.LightmapView());
                     UI::Property("Rendered lighting");
-                    constexpr const char* modes[]{"Raw", "RELAX", "Native direct"};
-                    if (ImGui::BeginCombo("##rasterDenoiser", modes[mode]))
-                    {
-                        for (int i = 0; i < 3; ++i)
-                        {
-                            if (i == 1 && !FOUNDATION_WITH_NRD) continue;
-                            if (ImGui::Selectable(modes[i], mode == i))
-                            {
-                                cfg.rasterDenoise = i != 0;
-                                cfg.rasterNativeDirect = i == 2;
-                                mode = i;
-                                v.rebuild = true;
-                            }
-                        }
-                        ImGui::EndCombo();
-                    }
-                    if (preview) ImGui::TextDisabled("Preview always uses native direct.");
-                    if (mode == 2 && FOUNDATION_WITH_NRD)
+                    v.rebuild |= RasterDenoiserCombo(cfg, screenGI);
+                    const auto mode = cfg.EffectiveRasterDenoiser(screenGI, FOUNDATION_WITH_NRD);
+                    if (preview) ImGui::TextDisabled("Preview always uses DIRECT.");
+                    if (mode == RasterDenoiser::DIRECT && screenGI && FOUNDATION_WITH_NRD)
                         ImGui::TextDisabled("RELAX filters only active SSR and SSGI signals.");
-                    ImGui::BeginDisabled(!preview && !mode);
+                    ImGui::BeginDisabled(!preview && mode == RasterDenoiser::Raw);
                     v.rebuild |= ImGui::Checkbox("Temporal accumulation", &cfg.rasterDenoiseTemporal);
                     ImGui::SetItemTooltip("Accumulate lighting over time. Also stabilizes GTAO before lighting when enabled.");
-                    if (preview || mode == 2)
+                    if (preview || mode == RasterDenoiser::DIRECT)
                     {
-                        v.rebuild |= ImGui::Checkbox("Direct spatial filter", &cfg.rasterDirectSpatial);
+                        v.rebuild |= ImGui::Checkbox("DIRECT spatial filter", &cfg.rasterDirectSpatial);
                         UI::Property("Shading confidence");
                         int source = int(cfg.rasterDirectConfidence);
                         if (ImGui::Combo("##directConfidence", &source, "Hybrid\0Sampling prior\0Observed moments\0"))

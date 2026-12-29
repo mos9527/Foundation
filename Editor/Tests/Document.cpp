@@ -57,9 +57,28 @@ namespace
         CHECK(scene.renderSettings.Empty() && scene.sdrViewLUT == 1);
         CameraSettings view;
         GPUScene::TextureStreamingSettings streaming;
+        CHECK(view.config.rasterDenoiser == RasterDenoiser::Auto);
+        CHECK(view.config.EffectiveRasterDenoiser(false, true) == RasterDenoiser::DIRECT);
+        CHECK(view.config.EffectiveRasterDenoiser(true, true) == RasterDenoiser::RELAX);
+        CHECK(view.config.EffectiveRasterDenoiser(false, false) == RasterDenoiser::DIRECT);
+        CHECK(view.config.EffectiveRasterDenoiser(true, false) == RasterDenoiser::Raw);
+        RendererConfig lighting{.viewFlags = ViewFlagsBits::EnableRasterRTScreenIndirect};
+        CHECK(lighting.UsesRasterIndirect() && !lighting.UsesRasterIndirect(true));
+        lighting.viewFlags |= ViewFlagsBits::RasterLightmap;
+        CHECK(!lighting.UsesRasterIndirect());
+        CHECK(read(R"({"format":"Foundation Scene","version":1,"render":{"raster":{"rasterDenoise":true,"rasterNativeDirect":false}}})"));
+        scene.renderSettings.Apply(view, streaming);
+        CHECK(view.config.rasterDenoiser == RasterDenoiser::Auto);
+        CHECK(read(R"({"format":"Foundation Scene","version":1,"render":{"raster":{"rasterDenoise":false}}})"));
+        scene.renderSettings.Apply(view, streaming);
+        CHECK(view.config.rasterDenoiser == RasterDenoiser::Raw);
+        CHECK(read(R"({"format":"Foundation Scene","version":1,"render":{"raster":{"rasterNativeDirect":true}}})"));
+        scene.renderSettings.Apply(view, streaming);
+        CHECK(view.config.rasterDenoiser == RasterDenoiser::DIRECT);
+        CHECK(!read(R"({"format":"Foundation Scene","version":1,"render":{"raster":{"rasterDenoiser":42}}})"));
         CHECK(read(R"({"format":"Foundation Scene","version":1,"render":{"raster":{"rasterLocalLightPeriod":0}}})"));
         scene.renderSettings.Apply(view, streaming);
-        CHECK(view.config.rasterLocalLightSamples == 0);
+        CHECK(view.config.rasterLocalLightSamples == 0 && view.config.rasterDenoiser == RasterDenoiser::Auto);
         CHECK(read(R"({"format":"Foundation Scene","version":1,"render":{"raster":{"rasterLocalLightPeriod":4}}})"));
         scene.renderSettings.Apply(view, streaming);
         CHECK(view.config.rasterLocalLightSamples == 1);
@@ -152,7 +171,7 @@ namespace
         CHECK(!view.config.transmissionShadows);
         view.config.transmissionShadows = true;
         view.config.rasterShadowCasters = RasterShadowCasters::CutoutOnly;
-        view.config.rasterNativeDirect = true;
+        view.config.rasterDenoiser = RasterDenoiser::DIRECT;
         view.config.rasterDirectSpatial = false;
         view.config.rasterDirectConfidence = 2;
         view.config.cullFlags = CullFlagsBits::Backface;
@@ -217,7 +236,7 @@ namespace
             CHECK(restored.config.backLayer == RasterBackLayer::IndirectOnly);
             CHECK(restored.config.transmissionShadows);
             CHECK(restored.config.rasterShadowCasters == RasterShadowCasters::CutoutOnly);
-            CHECK(restored.config.rasterNativeDirect && !restored.config.rasterDirectSpatial &&
+            CHECK(restored.config.rasterDenoiser == RasterDenoiser::DIRECT && !restored.config.rasterDirectSpatial &&
                   restored.config.rasterDirectConfidence == 2 && !restored.config.rasterDirectDebug);
             CHECK(restored.config.rasterLightSampler == LightSampler::Uniform && !restored.config.rasterNEEAT && !restored.config.ptNEEAT);
             CHECK(restored.ubo.neeATHistoryShare == .75f && restored.ubo.neeATMinSamples == 3 &&

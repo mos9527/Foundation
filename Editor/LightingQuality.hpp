@@ -26,6 +26,33 @@ namespace Editor
         return changed;
     }
 
+    inline bool RasterDenoiserCombo(RendererConfig& cfg, bool screenGI)
+    {
+        using enum RasterDenoiser;
+        constexpr const char* modes[]{"Auto", "Raw", "RELAX", "DIRECT"};
+        const auto selected = cfg.rasterDenoiser;
+        const auto effective = cfg.EffectiveRasterDenoiser(screenGI, FOUNDATION_WITH_NRD);
+        const char* label = modes[uint32_t(selected)];
+        if (selected == Auto)
+            label = effective == DIRECT ? "Auto (DIRECT)" : effective == RELAX ? "Auto (RELAX)" : "Auto (Raw)";
+        else if (selected != effective)
+            label = "RELAX unavailable (Raw)";
+        if (ImGui::BeginCombo("##rasterDenoiser", label))
+        {
+            for (auto mode : {Auto, Raw, RELAX, DIRECT})
+            {
+                if (mode == RELAX && !FOUNDATION_WITH_NRD) continue;
+                if (ImGui::Selectable(modes[uint32_t(mode)], selected == mode))
+                    cfg.rasterDenoiser = mode;
+                if (mode == selected) ImGui::SetItemDefaultFocus();
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::SetItemTooltip("Auto uses DIRECT for RT shadows alone. Active screen-space reflections or GI "
+                              "select combined RELAX when available.");
+        return cfg.rasterDenoiser != selected;
+    }
+
     inline void RasterLightingQuality(auto& view)
     {
         using enum ViewFlagsBits;
@@ -35,7 +62,8 @@ namespace Editor
         {
             // A zero resolution disables that effect. SSR and SSGI share their trace grid.
             uint32_t shadows{}, ssr{}, ssgi{}, localLightSamples{}, diffuseSamples{};
-            bool gtao{true}, fsr{FOUNDATION_WITH_FSR != 0}, denoise{FOUNDATION_WITH_NRD != 0};
+            bool gtao{true}, fsr{FOUNDATION_WITH_FSR != 0};
+            RasterDenoiser denoiser{RasterDenoiser::Auto};
             bool hardShadows{}, sunOnly{};
             bool operator==(Quality const&) const = default;
         };
@@ -43,30 +71,30 @@ namespace Editor
         static constexpr Preset presets[] = {
             {.name = "Basic",
              .quality = {.shadows = 0, .ssr = 0, .ssgi = 0, .localLightSamples = 0, .diffuseSamples = 0,
-                         .gtao = false, .fsr = false, .denoise = false, .hardShadows = false},
+                         .gtao = false, .fsr = false, .denoiser = RasterDenoiser::Raw, .hardShadows = false},
              .bilinearUpsampling = true},
             {.name = "Low",
              .quality = {.shadows = 100, .ssr = 0, .ssgi = 0, .localLightSamples = 0, .diffuseSamples = 0,
-                         .gtao = true, .fsr = false, .denoise = false, .hardShadows = true, .sunOnly = true},
+                         .gtao = true, .fsr = false, .denoiser = RasterDenoiser::Raw, .hardShadows = true, .sunOnly = true},
              .bilinearUpsampling = true},
             {.name = "Balanced",
              .quality = {.shadows = 50, .ssr = 0, .ssgi = 0, .localLightSamples = 1, .diffuseSamples = 0,
-                         .gtao = true, .fsr = FOUNDATION_WITH_FSR != 0, .denoise = FOUNDATION_WITH_NRD != 0,
+                         .gtao = true, .fsr = FOUNDATION_WITH_FSR != 0,
                          .hardShadows = false},
              .bilinearUpsampling = false},
             {.name = "High",
              .quality = {.shadows = 50, .ssr = 50, .ssgi = 0, .localLightSamples = 1, .diffuseSamples = 0,
-                         .gtao = true, .fsr = FOUNDATION_WITH_FSR != 0, .denoise = FOUNDATION_WITH_NRD != 0,
+                         .gtao = true, .fsr = FOUNDATION_WITH_FSR != 0,
                          .hardShadows = false},
              .bilinearUpsampling = false},
             {.name = "Extreme",
              .quality = {.shadows = 50, .ssr = 50, .ssgi = 50, .localLightSamples = 1, .diffuseSamples = 2,
-                         .gtao = true, .fsr = FOUNDATION_WITH_FSR != 0, .denoise = FOUNDATION_WITH_NRD != 0,
+                         .gtao = true, .fsr = FOUNDATION_WITH_FSR != 0,
                          .hardShadows = false},
              .bilinearUpsampling = false},
             {.name = "Ultra",
              .quality = {.shadows = 100, .ssr = 100, .ssgi = 100, .localLightSamples = 0, .diffuseSamples = 8,
-                         .gtao = true, .fsr = FOUNDATION_WITH_FSR != 0, .denoise = FOUNDATION_WITH_NRD != 0,
+                         .gtao = true, .fsr = FOUNDATION_WITH_FSR != 0,
                          .hardShadows = false},
              .bilinearUpsampling = false},
         };
@@ -78,9 +106,10 @@ namespace Editor
                        ssgi ? cfg.rasterGIScalePercent : 0,
                        rt ? cfg.EffectiveRasterLocalLightSamples() : 0, ssgi ? cfg.rasterIndirectSamples : 0,
                        view.enableGTAO, view.enableFSR,
-                       ((FOUNDATION_WITH_NRD && (rt || ssr || ssgi)) || (rt && cfg.rasterNativeDirect)) && cfg.rasterDenoise,
+                       rt || ssr || ssgi ? cfg.rasterDenoiser : RasterDenoiser::Raw,
                        rt && (cfg.viewFlags & ForceRasterHardShadows), rt && (cfg.viewFlags & RasterSunOnlyShadows)};
-        const auto scale = std::max({active.shadows, active.ssr, active.ssgi});
+        const bool separateDirect = cfg.EffectiveRasterDenoiser(ssr || ssgi, FOUNDATION_WITH_NRD) == RasterDenoiser::DIRECT;
+        const auto scale = std::max({separateDirect ? 0u : active.shadows, active.ssr, active.ssgi});
         const bool upsampling = scale > 0 && scale < 100;
         const Preset* current = nullptr;
         if ((!active.localLightSamples || cfg.rasterLightSTBN) && !cfg.probeExactVisibility &&
@@ -106,7 +135,7 @@ namespace Editor
                     view.enableGTAO = q.gtao;
                     view.enableFSR = q.fsr;
                     if (q.shadows || q.ssr || q.ssgi)
-                        cfg.rasterDenoise = q.denoise;
+                        cfg.rasterDenoiser = q.denoiser;
                     if (q.shadows)
                     {
                         cfg.viewFlags |= shadows;

@@ -192,12 +192,9 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
         });
     bool const hasInlineRT = hasTLAS && renderer->GetDevice()->GetCapabilities().raytracingInline;
     bool useRTShadows = (cfg.viewFlags & ViewFlagsBits::EnableRasterRTShadows) && !disableRT && hasInlineRT;
-    bool useScreenReflections = (cfg.viewFlags & ViewFlagsBits::EnableRasterRTScreenReflections) && !disableRT &&
-        cfg.rasterReflectionStrength > 0.f;
-    // Screen hits replace a weighted share of local ambient. Misses retain the probe or sky fallback.
+    const bool useScreenReflections = !disableRT && cfg.UsesRasterReflections();
     const bool lightmapped = cfg.viewFlags & ViewFlagsBits::RasterLightmap;
-    bool useScreenIndirect = !lightmapped && (cfg.viewFlags & ViewFlagsBits::EnableRasterRTScreenIndirect) &&
-        cfg.rasterIndirectStrength > 0.f && !disableRT;
+    const bool useScreenIndirect = !disableRT && cfg.UsesRasterIndirect();
     uint32_t lightingViewFlags = cfg.viewFlags;
     if (!useRTShadows)
         lightingViewFlags &= ~to_integer(ViewFlagsBits::EnableRasterRTShadows);
@@ -477,10 +474,12 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                                    RHITextureUsageBits::TransferSource | RHITextureUsageBits::RenderTarget,
                                .extent = {w, h, 1},
                                .format = aovFormat});
-            const bool nativeDirect = useRTShadows && cfg.rasterDenoise && cfg.rasterNativeDirect;
-            const bool useRelax = FOUNDATION_WITH_NRD && cfg.rasterDenoise &&
-                ((useRTShadows && !nativeDirect) || useScreenIndirect || useScreenReflections);
-            const bool screenLighting = useScreenIndirect || useScreenReflections || useRTShadows;
+            const bool screenGI = useScreenIndirect || useScreenReflections;
+            const auto denoiser = cfg.EffectiveRasterDenoiser(screenGI, FOUNDATION_WITH_NRD);
+            const bool reconstructDirect = useRTShadows && denoiser == RasterDenoiser::DIRECT;
+            const bool useRelax = FOUNDATION_WITH_NRD && denoiser != RasterDenoiser::Raw &&
+                                  (screenGI || (useRTShadows && !reconstructDirect));
+            const bool screenLighting = screenGI || useRTShadows;
             // With RT direct lighting, base specular contains only the environment term.
             ResourceHandle environmentSpecular = SpecularBuffer;
             const bool separateEnvironment = useScreenReflections && !useRTShadows;
@@ -531,7 +530,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                 BuildGPUSceneLightBVHRefitPasses(renderer, gpu, GlobalUBO);
             if (useRTShadows)
             {
-                direct = BuildRasterDirect(effectCtx, gpu, LUTSampler);
+                direct = BuildRasterDirect(effectCtx, gpu, LUTSampler, reconstructDirect);
                 // Lighting needs AO before the hit resolve joins the two queues.
                 effectCtx.gtaoQueue = RHIDeviceQueueType::Graphics;
                 out.directDiffuse = direct.diffuse;
@@ -549,8 +548,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
             if (useGTAO || screenLighting)
                 effectCtx.screenHiZ = BuildScreenHiZ(renderer, {w, h}, Depth, GlobalUBO, screenLighting, direct.trace);
             // AO needs the same geometry motion as direct reconstruction and RELAX, before lighting.
-            const bool temporalAO = useGTAO && !disableRT && cfg.rasterDenoise && cfg.rasterDenoiseTemporal &&
-                                    (cfg.rasterNativeDirect || FOUNDATION_WITH_NRD);
+            const bool temporalAO = useGTAO && !disableRT && cfg.rasterDenoiseTemporal && denoiser != RasterDenoiser::Raw;
             if (temporalAO)
             {
                 out.motionVectors = BuildGeometryMotionVectors(renderer, gpu, out);
@@ -698,7 +696,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                         r->CmdSetPushConstant(self, cmd, RHIShaderStageBits::Compute, 0, field.params.grid);
                     r->CmdDispatch(self, cmd, {w, h, 1});
                 });
-            if ((useRelax || nativeDirect) && out.motionVectors == kInvalidHandle)
+            if ((useRelax || reconstructDirect) && out.motionVectors == kInvalidHandle)
                 out.motionVectors = BuildGeometryMotionVectors(renderer, gpu, out);
             if (screenLighting)
             {
@@ -710,13 +708,13 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                                              return f.injectionPoint == RasterInjectionPoint::AfterLighting &&
                                                  f.callback && f.SupportsRenderer(RendererKind::Raster);
                                          });
-                RasterDirectRadiance radiance;
-                if (nativeDirect)
+                RasterDirectOutput filtered;
+                if (reconstructDirect)
                 {
-                    radiance = ReconstructRasterDirect(effectCtx, gpu, direct, out.motionVectors, LUTSampler);
-                    out.directDebug = radiance.debug;
+                    filtered = ReconstructRasterDirect(effectCtx, gpu, direct, out.motionVectors, LUTSampler, screenGI);
+                    out.directDebug = filtered.debug;
                 }
-                BuildRasterScreenLighting(effectCtx, environmentSpecular, direct, radiance,
+                BuildRasterScreenLighting(effectCtx, environmentSpecular, direct, filtered,
                                           useScreenIndirect, useScreenReflections, useRelax, out.motionVectors, LUTSampler,
                                           combine ? sceneColor : nullptr);
             }

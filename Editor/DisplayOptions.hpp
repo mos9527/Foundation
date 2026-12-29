@@ -64,8 +64,8 @@ namespace Editor
                                          {"Motion vectors", ViewFlagsBits::BaseColor},
                                          {"Visibility Buffer", ViewFlagsBits::VisibilityBuffer,
                                           "Inspect the winning triangle after depth and coverage tests."},
-                                         {"Direct denoiser", ViewFlagsBits::EnableRasterRTShadows,
-                                          "Inspect native direct reconstruction without changing the Rendered output."}};
+                                         {"DIRECT denoiser", ViewFlagsBits::EnableRasterRTShadows,
+                                          "Inspect DIRECT reconstruction without changing the Rendered output."}};
     static_assert(std::size(outputs) == size_t(Display::Count));
     inline constexpr struct { const char* name; const char* hint; } visibilityViews[] = {
         {"Triangle ID", "One color per triangle and instance, independent of draw order."},
@@ -149,12 +149,9 @@ namespace Editor
             // The raw RT outputs should trace the same shadow rays as the rendered view.
             cfg.viewFlags &= directView || denoiserView ? to_integer(kRasterShadowModifiers) : 0u;
             cfg.ptDenoise = false;
-            cfg.rasterDenoise = denoiserView;
+            cfg.rasterDenoiser = denoiserView ? RasterDenoiser::DIRECT : RasterDenoiser::Raw;
             if (denoiserView)
-            {
-                cfg.rasterNativeDirect = true;
                 cfg.rasterDirectDebug = &directChannel;
-            }
         }
         cfg.ptRenderPaused = &tracePaused;
         cfg.viewFlags |= outputs[int(display)].flag;

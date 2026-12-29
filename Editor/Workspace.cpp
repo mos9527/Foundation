@@ -1822,7 +1822,7 @@ namespace Editor
         if (!compact && v.display == Display::TextureLOD && v.ubo.textureMipDebug < std::size(mipViews))
             ImGui::TextDisabled("  Texture LOD / %s     %u x %u", mipViews[v.ubo.textureMipDebug].name, size.x, size.y);
         else if (v.display == Display::DirectDenoiser)
-            ImGui::TextDisabled("  Direct denoiser / %s     %u x %u", directViews[v.directChannel].name, size.x, size.y);
+            ImGui::TextDisabled("  DIRECT denoiser / %s     %u x %u", directViews[v.directChannel].name, size.x, size.y);
         else if (v.display == Display::VisibilityBuffer)
             ImGui::TextDisabled("  VBuffer / %s     %u x %u", visibilityViews[v.ubo.visibilityDebug].name, size.x, size.y);
         else if (!compact)

@@ -1339,7 +1339,8 @@ namespace ProbeExample
                 probe.rgb[c] = packHalf1x16(1.f / (1 << c));
         ProbeVolumeHandle handle;
         CHECK(gpu.Upload(field, handle) == GPUScene::Result::Ready);
-        auto render = [&](uint32_t mask, uint32_t lights = 1u, bool bilinear = false)
+        auto render = [&](uint32_t mask, uint32_t lights = 1u, bool bilinear = false,
+                          RasterDenoiser mode = RasterDenoiser::Raw)
         {
             auto t = gpu.BeginScene(1, 1, lights);
             t.instances[0] = {.resourceIndex = box.index};
@@ -1357,7 +1358,7 @@ namespace ProbeExample
             if (indirect) cfg.viewFlags |= ViewFlagsBits::EnableRasterRTScreenIndirect;
             if (glossy) cfg.viewFlags |= ViewFlagsBits::EnableRasterRTScreenReflections;
             if (direct) cfg.viewFlags |= ViewFlagsBits::EnableRasterRTShadows;
-            cfg.rasterDenoise = false;
+            cfg.rasterDenoiser = mode;
             cfg.rasterBilinearUpsampling = bilinear;
             cfg.rasterGIScalePercent = direct ? 100 : 50;
             RendererUBO ubo{};
@@ -1371,6 +1372,8 @@ namespace ProbeExample
             Vector<Renderer::DebugGraphNode> nodes(GLOBAL_ALLOC);
             Vector<Renderer::DebugGraphEdge> edges(GLOBAL_ALLOC);
             r->DbgGetGraph(nodes, edges);
+            const bool directOnly = direct && !indirect && !glossy;
+            bool fused = false, relax = false;
             bool lit = false, traced = false, packed = false, composed = false;
             for (auto const& node : nodes)
             {
@@ -1380,10 +1383,14 @@ namespace ProbeExample
                 traced |= node.name == "Raster RT direct lighting";
                 packed |= node.name == "Pack raster direct lighting";
                 composed |= node.name == "Raster screen lighting compose";
+                fused |= node.name == "DIRECT upsample and compose";
+                relax |= node.name == "NRD RELAX";
             }
             CHECK(lit && traced == direct);
-            CHECK(packed == (direct && !indirect && !glossy));
-            CHECK(composed == (direct || indirect || glossy));
+            CHECK(fused == (directOnly && mode == RasterDenoiser::Auto));
+            CHECK(relax == (FOUNDATION_WITH_NRD && mode != RasterDenoiser::Raw && !fused));
+            CHECK(packed == (directOnly && !fused));
+            CHECK(composed == ((direct || indirect || glossy) && !fused));
             uint32_t count = 0;
             for (auto const& resource : r->GetTrackedResources())
                 if (resource.name == "Screen probe GI")
@@ -1416,6 +1423,12 @@ namespace ProbeExample
                 CHECK_MSG(reference[c] > 8 && std::abs(value[c] - reference[c]) <= 3,
                           "Probe lighting mask {} channel {}: {} vs {}", mask, c, value[c], reference[c]);
         }
+        // Auto uses DIRECT for the shadow-only pass, with the ambient term already in the APV base.
+        // Screen-space modes and an explicit RELAX override retain the combined path.
+        for (uint32_t mask : {4u, 5u, 6u, 7u})
+            CHECK(all(lessThanEqual(abs(render(mask, 1, false, RasterDenoiser::Auto) - reference), int3(3))));
+        if (FOUNDATION_WITH_NRD)
+            CHECK(all(lessThanEqual(abs(render(4, 1, false, RasterDenoiser::RELAX) - reference), int3(3))));
         // Zero-power lights switch the same lit receiver to tiled evaluation.
         int3 shortList = render(0, 2);
         CHECK(shortList.x > reference.x && shortList == render(0, 5));
@@ -1450,8 +1463,8 @@ namespace ProbeExample
             auto* r = ctx.renderer.get();
             RendererConfig cfg{.viewFlags = {}, .renderExtent = {w, h}};
             cfg.temporalReconstruction = true; // Read FP16 before TAA.
-            cfg.rasterNativeDirect = fused || !FOUNDATION_WITH_NRD;
-            cfg.rasterDenoise = denoise;
+            cfg.rasterDenoiser = !denoise ? RasterDenoiser::Raw :
+                                  fused || !FOUNDATION_WITH_NRD ? RasterDenoiser::DIRECT : RasterDenoiser::RELAX;
             cfg.rasterDenoiseTemporal = temporal;
             GTAOConfig ao{.radiusPixels = 18};
             RasterFeature features[] = {GTAOFeature(&ao), {.order = 1, .callback = [](RasterFeatureContext& c, void const*)
@@ -1536,7 +1549,6 @@ namespace ProbeExample
                                             ViewFlagsBits::EnableRasterRTScreenReflections,
                                .renderExtent = {w, h}};
             cfg.temporalReconstruction = true;
-            cfg.rasterNativeDirect = false;
             GTAOConfig ao{};
             RasterFeature features[] = {GTAOFeature(&ao)};
             RendererUBO ubo{};
@@ -1590,7 +1602,7 @@ namespace ProbeExample
             {
                 auto* r = ctx.renderer.get();
                 RendererConfig cfg{.viewFlags = ViewFlagsBits::EnableRasterRTShadows | ViewFlagsBits::ForceRasterHardShadows,
-                                   .renderExtent = {64, 64}, .rasterDenoise = false,
+                                   .renderExtent = {64, 64}, .rasterDenoiser = RasterDenoiser::Raw,
                                    .rasterBilinearUpsampling = bilinear,
                                    .rasterShadowScalePercent = 25, .rasterLocalLightSamples = spp};
                 RendererUBO ubo{};
@@ -1649,7 +1661,7 @@ namespace ProbeExample
             gpu.EndScene(t);
 
             RendererConfig cfg{.viewFlags = ViewFlagsBits::EnableRasterRTShadows | ViewFlagsBits::RasterSunOnlyShadows,
-                               .renderExtent = {65, 65}, .rasterDenoise = false, .rasterShadowScalePercent = 100};
+                               .renderExtent = {65, 65}, .rasterDenoiser = RasterDenoiser::Raw, .rasterShadowScalePercent = 100};
             if (hard) cfg.viewFlags |= ViewFlagsBits::ForceRasterHardShadows;
             RendererUBO ubo{};
             RendererOutputs out;
@@ -1749,6 +1761,88 @@ namespace ProbeExample
         }
     }
 
+    static void CheckDirectComposition(ExampleVulkanContext& ctx, GPUScene& gpu, FExampleOrbitCamera& camera)
+    {
+        constexpr uint32_t w = 65, h = 63;
+        // The diagnostic view materializes both full-resolution radiance textures. Use
+        // it as a pixel reference for the fused path, including the odd last row/column.
+        for (uint32_t scale : {25u, 50u, 100u})
+        {
+            Vector<float> expected(GLOBAL_ALLOC);
+            for (bool diagnostic : {true, false})
+            {
+                auto* r = ctx.renderer.get();
+                uint32_t channel = 0;
+                RendererConfig cfg{.viewFlags = ViewFlagsBits::EnableRasterRTShadows | ViewFlagsBits::ForceRasterHardShadows,
+                                   .temporalReconstruction = true, .renderExtent = {w, h},
+                                   .rasterDirectDebug = diagnostic ? &channel : nullptr,
+                                   .rasterShadowScalePercent = scale, .rasterLocalLightSamples = 0};
+                if (scale == 25)
+                {
+                    cfg.viewFlags |= ViewFlagsBits::EnableRasterRTScreenReflections | ViewFlagsBits::EnableRasterRTScreenIndirect;
+                    cfg.rasterReflectionStrength = cfg.rasterIndirectStrength = 0;
+                }
+                if (scale == 100) cfg.rasterDenoiser = RasterDenoiser::DIRECT;
+                RendererUBO ubo{};
+                RendererOutputs out;
+                ResourceHandle color = kInvalidHandle;
+                r->BeginSetup();
+                auto resources = CreateGPUSceneRendererResources(r, &gpu);
+                BuildRasterRenderGraph(r, &ubo, resources, cfg, out, {}, scale == 50 ? &color : nullptr);
+                CHECK((color != kInvalidHandle) == (scale == 50));
+                CHECK((out.directDebug != kInvalidHandle) == diagnostic);
+                auto d = Examples_ReadbackColor(r, out.diffuse, cfg.renderExtent, 8);
+                auto s = Examples_ReadbackColor(r, out.specular, cfg.renderExtent, 8);
+                auto combined = color == kInvalidHandle ? kInvalidHandle : Examples_ReadbackColor(r, color, cfg.renderExtent, 8);
+                r->EndSetup();
+                uint32_t published = 0;
+                for (auto const& resource : r->GetTrackedResources())
+                    if (resource.name == "Direct diffuse radiance" || resource.name == "Direct specular radiance")
+                        ++published;
+                CHECK(published == (diagnostic ? 2u : 0u));
+                Vector<Renderer::DebugGraphNode> nodes(GLOBAL_ALLOC);
+                Vector<Renderer::DebugGraphEdge> edges(GLOBAL_ALLOC);
+                r->DbgGetGraph(nodes, edges);
+                auto used = [&](StringView name)
+                {
+                    return std::ranges::any_of(nodes, [&](auto const& n) { return n.used && n.name == name; });
+                };
+                CHECK(used("DIRECT upsample and compose") == !diagnostic);
+                CHECK(used("DIRECT upsample") == diagnostic && used("Raster screen lighting compose") == diagnostic);
+                CHECK(!used("NRD RELAX") && !used("Pack raster direct lighting"));
+                for (int frame = 0; frame < 3; ++frame)
+                {
+                    gpu.UpdateUBO(ubo);
+                    Examples_UpdateCameraUBO(ubo, r, camera, cfg);
+                    Examples_NewFrame(r);
+                    r->WaitForFrame();
+                }
+                float peak = 0, error = 0;
+                size_t index = 0;
+                for (auto handle : {d, s, combined})
+                {
+                    if (handle == kInvalidHandle) continue;
+                    auto* values = r->DerefResource(handle).Get<RHIBuffer*>()->Map<uint16_t>();
+                    for (uint32_t i = 0; i < w * h * 4; ++i)
+                    {
+                        if (i % 4 == 3) continue;
+                        float value = unpackHalf1x16(values[i]);
+                        CHECK(std::isfinite(value));
+                        peak = std::max(peak, value);
+                        if (diagnostic) expected.push_back(value);
+                        else error = std::max(error, std::abs(value - expected[index++]));
+                    }
+                }
+                CHECK(peak > .05f && (diagnostic || index == expected.size()));
+                // The separate path rounds direct light to FP16 before adding it to the base.
+                CHECK_MSG(error < .002f, "DIRECT scale {} maximum error {}", scale, error);
+                if (!diagnostic)
+                    std::fprintf(stderr, "DIRECT fused scale %u maximum error %.7f\n", scale, error);
+                Examples_ResetRenderer(ctx);
+            }
+        }
+    }
+
     // A red sun and a blue point light must retain their energy at every sample count.
     static void CheckDirectReconstruction(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
     {
@@ -1764,6 +1858,7 @@ namespace ProbeExample
         scene.lights[2] = {.flags = kGSLightTypePoint | shadows, .color = {0, 0, 1}, .power = 1,
                            .position = {0, 0, 2}};
         gpu.EndScene(scene);
+        CheckDirectComposition(ctx, gpu, camera);
         float3 reference{};
         constexpr auto ssr = ViewFlagsBits::EnableRasterRTScreenReflections;
         constexpr auto ssgi = ViewFlagsBits::EnableRasterRTScreenIndirect;
@@ -1778,7 +1873,7 @@ namespace ProbeExample
             RendererConfig cfg{.viewFlags = ViewFlagsBits::EnableRasterRTShadows | ViewFlagsBits::ForceRasterHardShadows | screen,
                                .renderExtent = {w, h}};
             cfg.temporalReconstruction = true; // Read the composed HDR AOVs in FP16.
-            cfg.rasterNativeDirect = true;
+            cfg.rasterDenoiser = RasterDenoiser::DIRECT;
             cfg.rasterDenoiseTemporal = cfg.rasterDirectSpatial = !bypass;
             cfg.rasterShadowScalePercent = scale;
             cfg.rasterLocalLightSamples = spp;
@@ -1904,7 +1999,7 @@ namespace ProbeExample
         auto* r = ctx.renderer.get();
         uint32_t channel = 0;
         RendererConfig cfg{.viewFlags = ViewFlagsBits::EnableRasterRTShadows | ViewFlagsBits::ForceRasterHardShadows,
-                           .renderExtent = {65, 65}, .rasterNativeDirect = true, .rasterDirectDebug = &channel,
+                           .renderExtent = {65, 65}, .rasterDenoiser = RasterDenoiser::DIRECT, .rasterDirectDebug = &channel,
                            .rasterShadowScalePercent = 100, .rasterLocalLightSamples = 0};
         RendererUBO ubo{};
         RendererOutputs out;
@@ -1961,7 +2056,7 @@ namespace ProbeExample
             auto* r = ctx.renderer.get();
             RendererConfig cfg{.viewFlags = ViewFlagsBits::EnableRasterRTShadows, .renderExtent = {width, width}};
             cfg.temporalReconstruction = true;
-            cfg.rasterDenoise = false;
+            cfg.rasterDenoiser = RasterDenoiser::Raw;
             cfg.rasterShadowScalePercent = 100;
             cfg.rasterLightSampler = LightSampler::Uniform;
             cfg.rasterNEEAT = false;
@@ -2044,8 +2139,8 @@ namespace ProbeExample
             auto* r = ctx.renderer.get();
             RendererConfig cfg{.viewFlags = ViewFlagsBits::EnableRasterRTShadows, .renderExtent = {65, 65}};
             cfg.temporalReconstruction = true;
-            cfg.rasterDenoise = mode > 0;
-            cfg.rasterNativeDirect = mode >= 2;
+            cfg.rasterDenoiser = mode == 0 ? RasterDenoiser::Raw :
+                                  mode == 1 ? RasterDenoiser::RELAX : RasterDenoiser::DIRECT;
             cfg.rasterDirectSpatial = mode >= 3;
             cfg.rasterDirectConfidence = mode >= 3 ? mode - 3 : 0;
             cfg.rasterShadowScalePercent = 100;
@@ -2121,6 +2216,7 @@ namespace ProbeExample
         GPUScene gpu(ctx.device.Get(), ctx.jobs.get(), GLOBAL_ALLOC, {});
         auto box = Upload(gpu, Examples_MakeBoxMesh(1));
         gpu.Join();
+        CheckProbeLighting(ctx, gpu, box);
         CheckGTAO(ctx, gpu, box);
         CheckDirectReconstruction(ctx, gpu, box);
         CheckDirectOcclusion(ctx, gpu, box);
@@ -2155,7 +2251,8 @@ namespace ProbeExample
                 cfg.lightSamplerMode = cfg.rasterLightSampler = spatial;
                 if (!guided) cfg.ptNEEAT = cfg.rasterNEEAT = false;
                 cfg.ptShaderExecutionReordering = spatial == LightSampler::BVH;
-                cfg.ptSharc = cfg.ptDenoise = cfg.rasterDenoise = false;
+                cfg.ptSharc = cfg.ptDenoise = false;
+                cfg.rasterDenoiser = RasterDenoiser::Raw;
                 cfg.rasterShadowScalePercent = 100;
                 cfg.rasterLocalLightSamples = 1;
                 RendererUBO ubo{};

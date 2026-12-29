@@ -210,7 +210,7 @@ namespace ProbeExample
             std::fprintf(stderr, "Sun bounce projected onto the baked arc.\n");
         // Start with the Editor's Basic lighting. Even with --rt, diffuse GI comes only from probes.
         const bool rt = args["rt"] && !args["no-rt"];
-        RendererConfig cfg{.viewFlags = {}, .rasterDenoise = rt};
+        RendererConfig cfg{.viewFlags = {}, .rasterDenoiser = rt ? RasterDenoiser::Auto : RasterDenoiser::Raw};
         if (rt)
             cfg.viewFlags = ViewFlagsBits::EnableRasterRTShadows | ViewFlagsBits::EnableRasterRTScreenReflections;
         const GTAOConfig gtao{};

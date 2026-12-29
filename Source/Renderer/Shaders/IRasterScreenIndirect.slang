@@ -88,7 +88,7 @@ public float3 SurfaceDiffuse(int3 tap, Texture2D<float4> directDiffuse, uint sep
         if (!BaseIncludesAmbient())
             lighting = RasterDiffuseAmbient(tap.xy, unpackUnitOctahedralSnorm(packed.xy * 2 - 1));
         uint2 sample;
-        if (separateDirect == kRasterDirectNative)
+        if (separateDirect == kRasterDirectReconstructed)
             diffuse += directDiffuse[tap.xy].rgb;
         else if (DirectTap(tap.xy, directDiffuse, sample))
             lighting += directDiffuse[sample].rgb;

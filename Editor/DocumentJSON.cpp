@@ -260,9 +260,18 @@ namespace Editor
             });
             group("raster", [&]
             {
-                // Old files used a sampling period. Keep tiled (0) and upgrade all rotating schedules to full rate.
                 if constexpr (std::is_same_v<A, Archive<true>>)
                 {
+                    // A legacy disabled denoiser stays Raw. Let Auto replace the old
+                    // default, and retain an explicitly selected direct reconstruction.
+                    if (!a.current->contains("rasterDenoiser"))
+                    {
+                        const bool enabled = a.current->value("rasterDenoise", true);
+                        const bool direct = a.current->value("rasterNativeDirect", false);
+                        c.rasterDenoiser = !enabled ? RasterDenoiser::Raw :
+                                           direct ? RasterDenoiser::DIRECT : RasterDenoiser::Auto;
+                    }
+                    // Old files used a sampling period. Keep tiled (0) and upgrade all rotating schedules to full rate.
                     if (!a.current->contains("rasterLocalLightSamples") && a.current->contains("rasterLocalLightPeriod"))
                     {
                         uint32_t period{};
@@ -272,7 +281,7 @@ namespace Editor
                     }
                 }
                 VALUES(c.rasterLightSampler, c.rasterNEEAT, c.rasterLightSTBN);
-                VALUES(c.rasterNativeDirect, c.rasterDirectSpatial, c.rasterDirectConfidence);
+                VALUES(c.rasterDenoiser, c.rasterDirectSpatial, c.rasterDirectConfidence);
                 VALUES(c.transparency, c.oitTileSize, c.oitSlices, c.oitRange, c.oitAdaptive, c.oitGridShading);
                 // Capture and Replay match are transient diagnostics.
                 bool frontDirect = c.frontLayer == RasterFrontLayer::Full;
@@ -289,7 +298,7 @@ namespace Editor
                 VALUES(c.probeSpecularOcclusion, c.probeExactVisibility, c.probeSharedVisibility, u.probeNoiseRadius,
                        u.lodThreshold, u.rasterRTShadowBias,
                        c.rasterMinLightTileIncidentEnergy, c.rasterShadowScalePercent, c.rasterLocalLightSamples,
-                       c.rasterGIScalePercent, c.rasterBilinearUpsampling, c.rasterDenoise, c.rasterDenoiseTemporal,
+                       c.rasterGIScalePercent, c.rasterBilinearUpsampling, c.rasterDenoiseTemporal,
                        c.rasterReflectionStrength, c.rasterReflectionMaxRoughness, c.rasterReflectionMaxDistance,
                        c.rasterReflectionOriginBias, c.rasterReflectionDepthTolerance, c.rasterReflectionScreenFade,
                        c.rasterIndirectStrength, c.rasterIndirectSamples, c.rasterIndirectMaxDistance,
@@ -357,7 +366,8 @@ namespace Editor
             auto& u = v.ubo;
             if (c.ptSampler > PTSampler::Sobol || c.lightSamplerMode > LightSampler::Uniform ||
                 c.rasterLightSampler > LightSampler::Uniform || c.ptLightingSampling > PTLightingSampling::Quarter ||
-                c.rasterLocalLightSamples == 3 || c.rasterLocalLightSamples > 4 || c.rasterDirectConfidence > 2)
+                c.rasterLocalLightSamples == 3 || c.rasterLocalLightSamples > 4 || c.rasterDirectConfidence > 2 ||
+                c.rasterDenoiser > RasterDenoiser::DIRECT)
                 throw std::runtime_error("invalid render sampling mode");
             c.viewFlags &= kRasterRTFeatures | kRasterShadowModifiers;
             c.cullFlags &= CullFlagsBits::Frustum | CullFlagsBits::Occlusion | CullFlagsBits::Backface;

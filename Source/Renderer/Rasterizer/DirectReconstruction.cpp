@@ -32,8 +32,9 @@ namespace
     }
 } // namespace
 
-RasterDirectRadiance ReconstructRasterDirect(RasterFeatureContext const& ctx, RendererResources const& gpu,
-                                             RasterDirectSamples samples, ResourceHandle motion, ResourceHandle lutSampler)
+RasterDirectOutput ReconstructRasterDirect(RasterFeatureContext const& ctx, RendererResources const& gpu,
+                                           RasterDirectSamples samples, ResourceHandle motion,
+                                           ResourceHandle lutSampler, bool screenGI)
 {
     auto* r = ctx.renderer;
     auto* textures = ctx.gpu->GetTexture2DPool();
@@ -65,7 +66,7 @@ RasterDirectRadiance ReconstructRasterDirect(RasterFeatureContext const& ctx, Re
     auto confidence = r->CreateResource("Direct shading and history confidence", Texture(grid, kConfidence));
     auto signal = View();
     // Keep temporal on the RT direct queue to avoid competing with async Hi-Z and GTAO.
-    r->CreatePass("Direct temporal reconstruction", RHIDeviceQueueType::Compute, 0,
+    r->CreatePass("DIRECT temporal reconstruction", RHIDeviceQueueType::Compute, 0,
         [=](PassHandle p, Renderer* g)
         {
             bind(p, g, "Data/Shaders/ECSDirectTemporal.spv");
@@ -108,7 +109,7 @@ RasterDirectRadiance ReconstructRasterDirect(RasterFeatureContext const& ctx, Re
     };
     auto diff = r->CreateResource("Direct filtered diffuse", desc);
     auto spec = r->CreateResource("Direct filtered specular", desc);
-    r->CreatePass("Direct spatial reconstruction", kQueue, 0,
+    r->CreatePass("DIRECT spatial reconstruction", kQueue, 0,
         [=](PassHandle p, Renderer* g)
         {
             bind(p, g, "Data/Shaders/ECSDirectSpatial.spv");
@@ -118,8 +119,12 @@ RasterDirectRadiance ReconstructRasterDirect(RasterFeatureContext const& ctx, Re
         },
         [=](PassHandle p, Renderer* g, RHICommandList* cmd) { Dispatch(g, p, cmd, settings, grid); });
 
-    RasterDirectRadiance result{r->CreateResource("Direct diffuse radiance", Texture(size)),
-                                r->CreateResource("Direct specular radiance", Texture(size))};
+    // Screen-space hits and diagnostics sample the reconstructed pair independently.
+    if (!screenGI && !channel)
+        return {.diffuse = diff, .specular = spec, .needsUpsample = true};
+
+    RasterDirectOutput result{r->CreateResource("Direct diffuse radiance", Texture(size)),
+                              r->CreateResource("Direct specular radiance", Texture(size))};
     auto bindMaterial = [=](PassHandle p, Renderer* g)
     {
         g->BindTextureSampler(p, lutSampler, "gLutSampler");
@@ -134,7 +139,7 @@ RasterDirectRadiance ReconstructRasterDirect(RasterFeatureContext const& ctx, Re
         g->CmdSetPushConstant(p, cmd, kShader, 0, params);
         g->CmdDispatch(p, cmd, {size.x, size.y, 1});
     };
-    r->CreatePass("Direct Upsample", kQueue, 0,
+    r->CreatePass("DIRECT upsample", kQueue, 0,
         [=](PassHandle p, Renderer* g)
         {
             bind(p, g, "Data/Shaders/ECSDirectPublish.spv");
@@ -147,8 +152,8 @@ RasterDirectRadiance ReconstructRasterDirect(RasterFeatureContext const& ctx, Re
         }, [publish](PassHandle p, Renderer* g, RHICommandList* cmd) { publish(p, g, cmd); });
     if (channel)
     {
-        result.debug = r->CreateResource("Direct denoiser diagnostic", Texture(size));
-        r->CreatePass("Direct denoiser debug view", kQueue, 0,
+        result.debug = r->CreateResource("DIRECT diagnostic", Texture(size));
+        r->CreatePass("DIRECT debug view", kQueue, 0,
             [=](PassHandle p, Renderer* g)
             {
                 bind(p, g, "Data/Shaders/ECSDirectDebug.spv");

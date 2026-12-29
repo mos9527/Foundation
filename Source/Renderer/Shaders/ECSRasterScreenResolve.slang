@@ -96,7 +96,7 @@ float4 ResolveGlossy(uint2 tap, uint2 pixel, float3 p, float3 n, float3 v, float
         float3 diffuse = SurfaceDiffuse(int3(hit, 0), sampledDirectDiffuse, pc.directMode, includeBase);
         float3 specular = baseSpecular[hit].rgb;
         uint2 directTap;
-        if (pc.directMode == kRasterDirectNative)
+        if (pc.directMode == kRasterDirectReconstructed)
             specular += sampledDirectSpecular[hit].rgb;
         else if (pc.directMode != 0 && DirectTap(hit, sampledDirectSpecular, directTap))
             specular += sampledDirectSpecular[directTap].rgb;

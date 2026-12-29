@@ -62,7 +62,8 @@ namespace
     }
 } // namespace
 
-RasterDirectSamples BuildRasterDirect(RasterFeatureContext const& ctx, RendererResources const& gpu, ResourceHandle lutSampler)
+RasterDirectSamples BuildRasterDirect(RasterFeatureContext const& ctx, RendererResources const& gpu,
+                                      ResourceHandle lutSampler, bool reconstructDirect)
 {
     auto* r = ctx.renderer;
     auto* textures = ctx.gpu->GetTexture2DPool();
@@ -76,10 +77,9 @@ RasterDirectSamples BuildRasterDirect(RasterFeatureContext const& ctx, RendererR
                         .extent = {extent.x, extent.y, 1}, .format = kRasterSignalFormat};
     RasterDirectSamples direct{r->CreateResource("RT direct diffuse and distance", desc),
                                r->CreateResource("RT direct specular and visibility", desc), extent};
-    const bool native = ctx.cfg->rasterDenoise && ctx.cfg->rasterNativeDirect;
-    // STBN and native specular demodulation use the texture table independently of opacity.
-    const bool bindTextures = readOpacity || directSamples || native;
-    if (native)
+    // STBN and DIRECT specular demodulation use the texture table independently of opacity.
+    const bool bindTextures = readOpacity || directSamples || reconstructDirect;
+    if (reconstructDirect)
     {
         direct.observedDiffuse = r->CreateResource("Direct diffuse observations", desc);
         direct.observedSpecular = r->CreateResource("Direct specular observations", desc);
@@ -102,7 +102,7 @@ RasterDirectSamples BuildRasterDirect(RasterFeatureContext const& ctx, RendererR
             constexpr const char* suffix[]{"", "_Cutout", "_Opaque", "_Force", "_Skip"};
             auto shader = renderer->GetApplication()->ResolveRelativePathBase(
                 Format("Data/Shaders/ECSRasterDirect{}{}{}.spv", directSamples ? "_BVH" : "",
-                       native ? "_Native" : "", suffix[uint32_t(casters)]));
+                       reconstructDirect ? "_Observations" : "", suffix[uint32_t(casters)]));
             if (directSamples)
             {
                 renderer->BindShader(pass, RHIShaderStageBits::Compute, "main", shader, AsBytes(AsSpan(options)));
@@ -114,7 +114,7 @@ RasterDirectSamples BuildRasterDirect(RasterFeatureContext const& ctx, RendererR
             else
                 renderer->BindShader(pass, RHIShaderStageBits::Compute, "main", shader);
             RHITextureViewDesc color{.format = kRasterSignalFormat, .range = RHITextureSubresourceRange::Create()};
-            if (native)
+            if (reconstructDirect)
             {
                 renderer->BindTextureUAV(pass, direct.observedDiffuse, "observedDiffuse", kCompute, color);
                 renderer->BindTextureUAV(pass, direct.observedSpecular, "observedSpecular", kCompute, color);
@@ -123,7 +123,7 @@ RasterDirectSamples BuildRasterDirect(RasterFeatureContext const& ctx, RendererR
             renderer->BindTextureSRV(pass, ctx.instanceID, "instanceID", kCompute,
                                      {.format = RHIResourceFormat::R32Uint, .range = RHITextureSubresourceRange::Create()});
             BindDirectCasters(ctx, pass, renderer, materialSampler);
-            if (native) renderer->BindTextureSampler(pass, lutSampler, "gLutSampler");
+            if (reconstructDirect) renderer->BindTextureSampler(pass, lutSampler, "gLutSampler");
             if (bindTextures) renderer->BindDescriptorSetRead(pass, "gTextures2D", textures->GetDescriptorSetLayout());
             renderer->BindTextureUAV(pass, direct.diffuse, "diffuseOutput", kCompute, color);
             renderer->BindTextureUAV(pass, direct.specular, "specularOutput", kCompute, color);
@@ -140,19 +140,19 @@ RasterDirectSamples BuildRasterDirect(RasterFeatureContext const& ctx, RendererR
 }
 
 void BuildRasterScreenLighting(RasterFeatureContext& ctx, ResourceHandle environmentSpecular,
-                                 RasterDirectSamples direct, RasterDirectRadiance radiance,
-                                 bool diffuseEnabled, bool specularEnabled, bool denoise,
-                                 ResourceHandle motionVectors, ResourceHandle lutSampler, ResourceHandle* sceneColor)
+                               RasterDirectSamples direct, RasterDirectOutput filtered,
+                               bool diffuseEnabled, bool specularEnabled, bool denoise,
+                               ResourceHandle motionVectors, ResourceHandle lutSampler, ResourceHandle* sceneColor)
 {
     auto* r = ctx.renderer;
     auto* textures = ctx.gpu->GetTexture2DPool();
     const bool hasGI = diffuseEnabled || specularEnabled;
-    const bool native = radiance.diffuse != kInvalidHandle;
-    // Only native direct has already resolved both direct lobes outside RELAX.
-    const bool singleSignal = native && denoise && (diffuseEnabled != specularEnabled);
+    const bool reconstructed = filtered.diffuse != kInvalidHandle;
+    // DIRECT filters both direct lobes independently of any screen-space signals.
+    const bool singleSignal = reconstructed && denoise && (diffuseEnabled != specularEnabled);
     const auto giExtent = hasGI ? RasterLightingExtent(ctx.extent, ctx.cfg->rasterGIScalePercent) :
-                          native ? ctx.extent : direct.extent;
-    const RHIExtent2D signalExtent = native ? giExtent :
+                          reconstructed ? ctx.extent : direct.extent;
+    const RHIExtent2D signalExtent = reconstructed ? giExtent :
         RHIExtent2D{std::max(direct.extent.x, giExtent.x), std::max(direct.extent.y, giExtent.y)};
     const bool scaled = signalExtent != ctx.extent;
     auto create = [&](StringView name, RHIResourceFormat format, RHIExtent2D extent, RHITextureUsage extra = {})
@@ -176,11 +176,11 @@ void BuildRasterScreenLighting(RasterFeatureContext& ctx, ResourceHandle environ
         signals.motionVectors = scaled ? create("Raster RELAX motion", motionFormat, signalExtent) : motionVectors;
     }
     signals.aovFormat = kRasterSignalFormat;
-    if (native && !hasGI)
+    if (reconstructed && !hasGI)
     {
-        // No screen-space signals. Compose reads only the independently reconstructed direct pair.
-        signals.diffuse = radiance.diffuse;
-        signals.specular = radiance.specular;
+        // Only the unfused diagnostic path needs the generic compose descriptors.
+        signals.diffuse = filtered.diffuse;
+        signals.specular = filtered.specular;
     }
     else
     {
@@ -214,14 +214,14 @@ void BuildRasterScreenLighting(RasterFeatureContext& ctx, ResourceHandle environ
         renderer->BindDescriptorSetRead(pass, "gTextures2D", textures->GetDescriptorSetLayout());
         renderer->BindTextureSRV(pass, baseSpecular, "baseSpecular", kCompute, baseView);
         const bool traced = direct.diffuse != kInvalidHandle;
-        auto directD = native ? radiance.diffuse : direct.diffuse;
-        auto directS = native ? radiance.specular : direct.specular;
+        auto directD = reconstructed ? filtered.diffuse : direct.diffuse;
+        auto directS = reconstructed ? filtered.specular : direct.specular;
         renderer->BindTextureSRV(pass, traced ? directD : ctx.diffuse, "sampledDirectDiffuse", kCompute, traced ? signal : color);
         renderer->BindTextureSRV(pass, traced ? directS : ctx.specular, "sampledDirectSpecular", kCompute, traced ? signal : color);
         renderer->BindPushConstant(pass, RHIShaderStageBits::Compute, 0, sizeof(RasterScreenSettings));
     };
     auto const& cfg = *ctx.cfg;
-    const uint32_t directMode = native ? kRasterDirectNative : direct.diffuse != kInvalidHandle ? kRasterDirectRaw : 0;
+    const uint32_t directMode = reconstructed ? kRasterDirectReconstructed : direct.diffuse != kInvalidHandle ? kRasterDirectRaw : 0;
     RasterScreenSettings const settings{.diffuseEnabled = diffuseEnabled,
                                         .specularEnabled = specularEnabled,
                                         .directMode = directMode,
@@ -321,7 +321,7 @@ void BuildRasterScreenLighting(RasterFeatureContext& ctx, ResourceHandle environ
 
     if (giExtent != signalExtent)
     {
-        // Resolve stochastic hit records at their native receivers before interpolating radiance.
+        // Resolve stochastic hit records at their original receivers before interpolating radiance.
         RendererOutputs gi{};
         gi.extent = giExtent;
         gi.diffuse = create("Resolved screen diffuse", kRasterSignalFormat, giExtent);
@@ -329,9 +329,9 @@ void BuildRasterScreenLighting(RasterFeatureContext& ctx, ResourceHandle environ
         addResolve("Raster screen hit lighting resolve", kRasterResolveIndirect, gi, ctx.diffuse, ctx.specular, false);
         addResolve("Merge raster lighting grids", kRasterResolveMerge, signals, gi.diffuse, gi.specular, denoise);
     }
-    else if (!native || hasGI)
+    else if (!reconstructed || hasGI)
     {
-        const bool upsampleDirect = !native && direct.diffuse != kInvalidHandle && direct.extent != signalExtent;
+        const bool upsampleDirect = !reconstructed && direct.diffuse != kInvalidHandle && direct.extent != signalExtent;
         addResolve(hasGI ? "Raster screen hit lighting resolve" : "Pack raster direct lighting",
                    upsampleDirect ? kRasterResolveUpsampleDirect : kRasterResolveCombined,
                    signals, ctx.diffuse, ctx.specular, denoise);
@@ -353,32 +353,41 @@ void BuildRasterScreenLighting(RasterFeatureContext& ctx, ResourceHandle environ
     ResourceHandle combined = kInvalidHandle;
     if (sceneColor)
     {
-        combined = create("Raster scene color", ctx.aovFormat, ctx.extent);
+        combined = create("Raster scene color", ctx.aovFormat, ctx.extent, RHITextureUsageBits::TransferSource);
         *sceneColor = combined;
     }
     const uint32_t upsampling = cfg.rasterBilinearUpsampling ? kRasterUpsampleBilinear :
         !hasGI && !denoise ? kRasterUpsampleDirectBilateral : kRasterUpsampleBilateral;
     r->CreatePass(
-        "Raster screen lighting compose", RHIDeviceQueueType::Graphics, 0,
+        filtered.needsUpsample ? "DIRECT upsample and compose" : "Raster screen lighting compose",
+        RHIDeviceQueueType::Graphics, 0,
         [=](PassHandle pass, Renderer* renderer)
         {
-            auto shader = scaled ? "Data/Shaders/ECSRasterScreenCompose_Scaled.spv" :
-                                   "Data/Shaders/ECSRasterScreenCompose.spv";
-            if (combined != kInvalidHandle)
-            {
-                shader = scaled ? "Data/Shaders/ECSRasterScreenCompose_Color_Scaled.spv" :
-                                  "Data/Shaders/ECSRasterScreenCompose_Color.spv";
+            const bool writeColor = combined != kInvalidHandle;
+            const char* shader;
+            if (filtered.needsUpsample)
+                shader = writeColor ? "Data/Shaders/ECSRasterScreenCompose_DIRECT_Color.spv" :
+                                      "Data/Shaders/ECSRasterScreenCompose_DIRECT.spv";
+            else if (scaled)
+                shader = writeColor ? "Data/Shaders/ECSRasterScreenCompose_Color_Scaled.spv" :
+                                      "Data/Shaders/ECSRasterScreenCompose_Scaled.spv";
+            else
+                shader = writeColor ? "Data/Shaders/ECSRasterScreenCompose_Color.spv" :
+                                      "Data/Shaders/ECSRasterScreenCompose.spv";
+            if (writeColor)
                 renderer->BindTextureUAV(pass, combined, "sceneColor", kCompute, color);
-            }
             renderer->BindShader(pass, RHIShaderStageBits::Compute, "main",
                                  renderer->GetApplication()->ResolveRelativePathBase(shader),
                                  scaled ? AsBytes(AsSpan(upsampling)) : Span<const char>{});
             bindSurface(pass, renderer, ctx.diffuse, ctx.specular);
             BindScreenGeometry(ctx, pass, renderer);
-            renderer->BindTextureSRV(pass, signals.diffuse, "diffuseSignal", kCompute, signal);
-            renderer->BindTextureSRV(pass, signals.specular, "specularSignal", kCompute, signal);
-            renderer->BindTextureSRV(pass, specularEnabled ? environmentSpecular : ctx.specular, "environmentSpecular",
-                                     kCompute, color);
+            if (!filtered.needsUpsample)
+            {
+                renderer->BindTextureSRV(pass, signals.diffuse, "diffuseSignal", kCompute, signal);
+                renderer->BindTextureSRV(pass, signals.specular, "specularSignal", kCompute, signal);
+                renderer->BindTextureSRV(pass, specularEnabled ? environmentSpecular : ctx.specular, "environmentSpecular",
+                                         kCompute, color);
+            }
             renderer->BindTextureUAV(pass, diffuse, "outputDiffuse", kCompute, color);
             renderer->BindTextureUAV(pass, specular, "outputSpecular", kCompute, color);
         },

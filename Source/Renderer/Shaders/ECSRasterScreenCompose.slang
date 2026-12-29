@@ -16,9 +16,13 @@ float2 BilinearSignalUV(uint2 pixel, uint2 extent, uint2 size)
     return (float2(lo) + f + 0.5f) / float2(size);
 }
 #endif
+#ifdef RASTER_DIRECT_COMPOSE
+#include "IRasterDirectUpsample.slang"
+#else
 Texture2D<float4> diffuseSignal;
 Texture2D<float4> specularSignal;
 Texture2D<float4> environmentSpecular;
+#endif
 RWTexture2D<float4> outputDiffuse;
 RWTexture2D<float4> outputSpecular;
 #ifdef RASTER_SCENE_COLOR
@@ -52,13 +56,21 @@ void main(uint2 pixel : SV_DispatchThreadID)
         float3 n = unpackUnitOctahedralSnorm(packed.xy * 2 - 1);
         float3 p = ReconstructScreenPosition(pixel, z, float2(extent), globalParams.inverseViewProj);
         float3 v = SurfaceToCamera(globalParams, p);
-        float viewZ = -mul(globalParams.view, float4(p, 1)).z;
-        bool usable = viewZ > 0 && viewZ < kPTDenoisingRange && dot(n, v) > 0;
         float3 albedo = ScreenDiffuseAlbedo(material, packed);
         if (pc.directMode != 0 && !BaseIncludesAmbient())
             diffuse += albedo * RasterDiffuseAmbient(pixel, n);
-        // Native direct is already remodulated at this receiver. GI retains its own filtering grid.
-        if (pc.directMode == kRasterDirectNative)
+#ifdef RASTER_DIRECT_COMPOSE
+        uint2 grid;
+        sampledDirectDiffuse.GetDimensions(grid.x, grid.y);
+        float4 d, s;
+        UpsampleDirect(sampledDirectDiffuse, sampledDirectSpecular, pixel, extent, grid, material, packed, n, v, d, s);
+        diffuse += d.rgb;
+        specular += s.rgb;
+#else
+        float viewZ = -mul(globalParams.view, float4(p, 1)).z;
+        bool usable = viewZ > 0 && viewZ < kPTDenoisingRange && dot(n, v) > 0;
+        // DIRECT has already applied the material response when a screen hit or debug view reads it.
+        if (pc.directMode == kRasterDirectReconstructed)
         {
             diffuse += sampledDirectDiffuse[pixel].rgb;
             specular += sampledDirectSpecular[pixel].rgb;
@@ -107,6 +119,7 @@ void main(uint2 pixel : SV_DispatchThreadID)
                 specular += sampledDirectSpecular[directTap].rgb;
             }
         }
+#endif
     }
     float3 limit = globalParams.rasterPackedHDR ? kPackedHDRMax : float3(kScreenRadianceMax);
     diffuse = clamp(diffuse, 0, limit);

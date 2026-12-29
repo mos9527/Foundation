@@ -46,6 +46,7 @@ inline constexpr const char* kPTLightingSamplingNames[]{"Full resolution", "Chec
 
 // Caster policy for the G-buffer direct pass. ForceOpaque and SkipTraversal are diagnostics.
 enum class RasterShadowCasters : uint32_t { Full, CutoutOnly, OpaqueOnly, ForceOpaque, SkipTraversal };
+enum class RasterDenoiser : uint32_t { Auto, Raw, RELAX, DIRECT };
 enum class RasterBackLayer : uint32_t { FullForward, IndirectOnly, Unlit };
 enum class RasterFrontLayer : uint32_t { Off, Capture, Match, Full };
 enum class RasterTransparency : uint32_t { ForwardReference = 1, AVBOIT = 2 };
@@ -110,10 +111,9 @@ struct RendererConfig
     float rasterReflectionMaxRoughness{0.8f};
     float rasterReflectionScreenFade{0.05f}; // UV border confidence fade
     float rasterReflectionStrength{1.0f}; // Blend with existing environment specular
-    // RELAX filters the combined signals unless native direct reconstruction is selected.
-    bool rasterDenoise{true};
+    // Auto selects DIRECT for direct lighting alone and combined RELAX for screen-space lighting.
+    RasterDenoiser rasterDenoiser{RasterDenoiser::Auto};
     bool rasterDenoiseTemporal{true};
-    bool rasterNativeDirect{false};
     bool rasterDirectSpatial{true};
     uint32_t rasterDirectConfidence{0}; // 0 hybrid, 1 sampling prior, 2 observed moments.
     uint32_t const* rasterDirectDebug{}; // Optional live diagnostic channel. Lifetime matches the graph.
@@ -140,6 +140,25 @@ struct RendererConfig
     {
         return (frontLayer != RasterFrontLayer::Off || backLayer != RasterBackLayer::FullForward) &&
                !(transparency == RasterTransparency::AVBOIT && oitGridShading) && !oitCapture;
+    }
+
+    [[nodiscard]] bool UsesRasterReflections() const
+    {
+        return (viewFlags & ViewFlagsBits::EnableRasterRTScreenReflections) && rasterReflectionStrength > 0;
+    }
+
+    [[nodiscard]] bool UsesRasterIndirect(bool lightmapped = false) const
+    {
+        return !lightmapped && !(viewFlags & ViewFlagsBits::RasterLightmap) &&
+               (viewFlags & ViewFlagsBits::EnableRasterRTScreenIndirect) && rasterIndirectStrength > 0;
+    }
+
+    [[nodiscard]] RasterDenoiser EffectiveRasterDenoiser(bool screenGI, bool withNRD) const
+    {
+        auto mode = rasterDenoiser;
+        if (mode == RasterDenoiser::Auto)
+            mode = screenGI ? RasterDenoiser::RELAX : RasterDenoiser::DIRECT;
+        return mode == RasterDenoiser::RELAX && !withNRD ? RasterDenoiser::Raw : mode;
     }
 
     [[nodiscard]] uint32_t EffectiveRasterLocalLightSamples() const
@@ -423,7 +442,7 @@ struct RendererOutputs
     ResourceHandle normalMetallic{kInvalidHandle};
     // Raw raster trace grid. Diffuse alpha stores distance, specular alpha stores shadow visibility.
     ResourceHandle directDiffuse{kInvalidHandle}, directSpecular{kInvalidHandle};
-    ResourceHandle directDebug{kInvalidHandle}; // Full-resolution native direct diagnostic.
+    ResourceHandle directDebug{kInvalidHandle}; // Full-resolution DIRECT diagnostic.
     // Last two NEE-AT feedback grids. The raster grid follows the shadow resolution.
     TemporalResourceHandle neeATFeedback;
     RHIExtent2D neeATExtent{};

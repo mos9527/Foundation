@@ -144,7 +144,8 @@ namespace
             if (shadows) cfg.viewFlags |= ViewFlagsBits::EnableRasterRTShadows;
             cfg.rasterShadowScalePercent = 100;
             cfg.rasterLocalLightSamples = samples;
-            cfg.rasterDenoise = cfg.rasterNEEAT = false;
+            cfg.rasterDenoiser = RasterDenoiser::Raw;
+            cfg.rasterNEEAT = false;
             RendererUBO ubo{};
             RendererOutputs out;
             auto* r = ctx.renderer.get();
@@ -305,7 +306,8 @@ namespace
             if (shadows) cfg.viewFlags |= ViewFlagsBits::EnableRasterRTShadows;
             cfg.rasterShadowScalePercent = 100;
             cfg.rasterShadowCasters = policy;
-            cfg.rasterDenoise = cfg.rasterNEEAT = false;
+            cfg.rasterDenoiser = RasterDenoiser::Raw;
+            cfg.rasterNEEAT = false;
             RendererUBO ubo{};
             RendererOutputs out;
             r->BeginSetup();
@@ -584,7 +586,7 @@ namespace
                                .backLayer = back, .transmissionShadows = transmissionShadows,
                                .frontStatistics = true, .renderExtent = size};
             if (rt) cfg.viewFlags |= ViewFlagsBits::EnableRasterRTShadows;
-            cfg.rasterDenoise = false;
+            cfg.rasterDenoiser = RasterDenoiser::Raw;
             RendererUBO ubo{};
             RendererOutputs out;
             r->BeginSetup();

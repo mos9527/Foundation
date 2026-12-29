@@ -920,7 +920,7 @@ int main(int argc, char** argv)
         // Resolve the small room's punctual lights per pixel so direct lighting needs no RELAX.
         cfg.rasterLocalLightSamples = 0;
         cfg.rasterShadowScalePercent = 100;
-        cfg.rasterDenoise = false;
+        cfg.rasterDenoiser = RasterDenoiser::Raw;
     }
     FExampleOrbitCamera camera{.center = {0, 1.85f, 0},
                                .radius = 8.8f,

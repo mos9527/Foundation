@@ -11,18 +11,23 @@ struct RasterDirectSamples
     ResourceHandle observedDiffuse{kInvalidHandle}, observedSpecular{kInvalidHandle};
 };
 
-RasterDirectSamples BuildRasterDirect(RasterFeatureContext const& ctx, RendererResources const& gpu, ResourceHandle lutSampler);
+RasterDirectSamples BuildRasterDirect(RasterFeatureContext const& ctx, RendererResources const& gpu,
+                                      ResourceHandle lutSampler, bool reconstructDirect);
 
-struct RasterDirectRadiance
+struct RasterDirectOutput
 {
-    ResourceHandle diffuse{kInvalidHandle}, specular{kInvalidHandle}; // Full-resolution, remodulated RGB.
+    // Keep the filtered pair on the trace grid until composition unless another
+    // consumer needs full-resolution radiance with material response applied.
+    ResourceHandle diffuse{kInvalidHandle}, specular{kInvalidHandle};
     ResourceHandle debug{kInvalidHandle};
+    bool needsUpsample{};
 };
 
-RasterDirectRadiance ReconstructRasterDirect(RasterFeatureContext const& ctx, RendererResources const& gpu,
-                                             RasterDirectSamples samples, ResourceHandle motion, ResourceHandle lutSampler);
+RasterDirectOutput ReconstructRasterDirect(RasterFeatureContext const& ctx, RendererResources const& gpu,
+                                           RasterDirectSamples samples, ResourceHandle motion,
+                                           ResourceHandle lutSampler, bool screenGI);
 
 void BuildRasterScreenLighting(RasterFeatureContext& ctx, ResourceHandle environmentSpecular,
-                                 RasterDirectSamples direct, RasterDirectRadiance radiance,
-                                 bool diffuseEnabled, bool specularEnabled, bool denoise,
-                                 ResourceHandle motionVectors, ResourceHandle lutSampler, ResourceHandle* sceneColor);
+                               RasterDirectSamples direct, RasterDirectOutput filtered,
+                               bool diffuseEnabled, bool specularEnabled, bool denoise,
+                               ResourceHandle motionVectors, ResourceHandle lutSampler, ResourceHandle* sceneColor);

@@ -118,7 +118,7 @@ namespace Editor
     }
 
     inline float2 RasterJitter(uint32_t frame, RHIExtent2D extent, TAAConfig const& taa,
-                               RendererConfig const& config, bool rayQueries)
+                               RendererConfig const& config, bool rayQueries, bool lightmapped = false)
     {
         auto halton = [](uint32_t n, uint32_t base)
         {
@@ -133,10 +133,11 @@ namespace Editor
         uint32_t index = frame % taa.sampleCount + 1;
         float2 sampleOffset = (float2(halton(index, 2), halton(index, 3)) - .5f) * taa.jitterSpread;
         // RELAX accepts samples within half a pixel of the center on each axis.
-        bool screenTrace = (config.viewFlags & ViewFlagsBits::EnableRasterRTScreenReflections) ||
-                           (config.viewFlags & ViewFlagsBits::EnableRasterRTScreenIndirect);
-        bool rtShadows = (config.viewFlags & ViewFlagsBits::EnableRasterRTShadows) && rayQueries;
-        if (FOUNDATION_WITH_NRD && config.rasterDenoise && (screenTrace || rtShadows))
+        const bool screenTrace = config.UsesRasterReflections() || config.UsesRasterIndirect(lightmapped);
+        const bool rtShadows = (config.viewFlags & ViewFlagsBits::EnableRasterRTShadows) && rayQueries;
+        const auto mode = config.EffectiveRasterDenoiser(screenTrace, FOUNDATION_WITH_NRD);
+        if (FOUNDATION_WITH_NRD && mode != RasterDenoiser::Raw &&
+            (screenTrace || (rtShadows && mode == RasterDenoiser::RELAX)))
             sampleOffset = glm::clamp(sampleOffset, -.5f, .5f);
         return sampleOffset * 2.f / float2(extent.x, extent.y);
     }

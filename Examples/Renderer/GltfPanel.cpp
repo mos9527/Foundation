@@ -293,31 +293,28 @@ void GltfViewer::RasterSettings(bool rayQueries, bool probes)
         ImGui::EndDisabled();
         rebuild |= GraphSlider("Shadow scale", c.rasterShadowScalePercent, 1, 100, "%u%%");
         rebuild |= GraphSlider("SSR / GI scale", c.rasterGIScalePercent, 1, 100, "%u%%");
-        rebuild |= ImGui::Checkbox("Bilinear lighting upsampling", &c.rasterBilinearUpsampling);
+        const bool screenGI = c.UsesRasterReflections() || c.UsesRasterIndirect();
+        const bool separateDirect = c.EffectiveRasterDenoiser(screenGI, FOUNDATION_WITH_NRD) == RasterDenoiser::DIRECT;
+        ImGui::BeginDisabled(separateDirect && !screenGI);
+        rebuild |= ImGui::Checkbox(separateDirect ? "Bilinear GI upsampling" : "Bilinear lighting upsampling",
+                                  &c.rasterBilinearUpsampling);
+        ImGui::EndDisabled();
     }
     if (Section("Denoising", true))
     {
-        int mode = !c.rasterDenoise ? 0 : c.rasterNativeDirect ? 2 : FOUNDATION_WITH_NRD ? 1 : 0;
-#if FOUNDATION_WITH_NRD
-        const bool changed = Combo("Denoiser", mode, {"Raw", "RELAX", "Native direct"});
-#else
-        mode /= 2;
-        const bool changed = Combo("Denoiser", mode, {"Raw", "Native direct"});
-        mode *= 2;
-#endif
-        if (changed)
+        const bool screenGI = c.UsesRasterReflections() || c.UsesRasterIndirect();
         {
-            c.rasterDenoise = mode != 0;
-            c.rasterNativeDirect = mode == 2;
-            rebuild = true;
+            Property row("Denoiser");
+            rebuild |= Editor::RasterDenoiserCombo(c, screenGI);
         }
+        const auto mode = c.EffectiveRasterDenoiser(screenGI, FOUNDATION_WITH_NRD);
         const bool preview = display == Display::DirectDenoiser;
-        if (preview) Hint("Direct denoiser preview always uses native direct.");
-        if (preview || mode)
+        if (preview) Hint("The denoiser preview always uses DIRECT.");
+        if (preview || mode != RasterDenoiser::Raw)
             rebuild |= ImGui::Checkbox("Temporal accumulation", &c.rasterDenoiseTemporal);
-        if (preview || mode == 2)
+        if (preview || mode == RasterDenoiser::DIRECT)
         {
-            rebuild |= ImGui::Checkbox("Direct spatial filter", &c.rasterDirectSpatial);
+            rebuild |= ImGui::Checkbox("DIRECT spatial filter", &c.rasterDirectSpatial);
             rebuild |= Combo("Confidence", c.rasterDirectConfidence, {"Hybrid", "Sampling prior", "Observed moments"});
         }
     }
