@@ -214,7 +214,6 @@ struct GPUScene::Details
         FProbeVolume volume;
     };
     Vector<ProbeSlot> mProbeSlots{mAllocator};
-    Vector<ProbeVolumeHandle> mProbeHandles{mAllocator};
     uint32_t mProbeVersion{};
     UniquePtr<UploadGPUPagedBuffer<GSProbeVolume>> mProbeVolumes;
     // Relighting replaces only the staging pages for the seven lighting planes.
@@ -241,8 +240,8 @@ struct GPUScene::Details
         explicit ProbeAtlasPacking(Allocator* a) : l0(a), bands(a), sky(a) {}
     };
     UniquePtr<UploadGPUPagedBuffer<uint32_t>> mProbeSpatial;
-    uint64_t mProbeLayoutHash{};
-    Vector<GSProbeVolume> mProbeRows{mAllocator};
+    ProbeVolumeHandle mProbeLayout{};
+    GSProbeVolume mProbeRow{};
     bool PrepareProbes(GPUSceneTables const& tables, UpdateResult& res, ProbeAtlasPacking& atlas);
     void CommitProbes(GPUSceneTables const& tables, UpdateResult& res, ProbeAtlasPacking const& atlas);
     UploadGPUPagedBuffer<GSEmissiveCluster> mEmissiveClusterBuffer;
@@ -569,7 +568,7 @@ struct GPUScene::Details
     [[nodiscard]] Result Poll(size_t timeout);
 
     GPUSceneTables BeginScene(uint32_t instanceCount, uint32_t materialCount, uint32_t lightCount,
-                              bool trackInstanceMotion, uint32_t volumeCount, uint32_t probeCount);
+                              bool trackInstanceMotion, uint32_t volumeCount);
     UpdateResult EndScene(GPUSceneTables& tables, GPUSceneUpdateFlags flag);
 
     void DbgGetMemoryStatistics(Vector<MemoryStat>& outStats, Vector<PagePoolStat>* outPages = nullptr) const;

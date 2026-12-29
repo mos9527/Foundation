@@ -261,29 +261,36 @@ namespace Editor
 
         void Fit(SceneData& scene, Json const& options)
         {
-            Keys(options, {"node", "spacing", "levels", "samples", "lower", "upper"});
+            Keys(options, {"node", "spacing", "levels", "minLevel", "maxLevel", "maxProbes", "samples", "lower", "upper"});
             auto& regions = scene.probeRegions;
             int node = options.contains("node") ? FindNode(scene, options.at("node")) : -1;
             Require(node >= 0 || regions.size() <= 1, "Select a probe owner with 'node'.");
             int index = node >= 0 ? scene.ProbeIndex(node) : regions.empty() ? -1 : 0;
             if (index < 0)
             {
-                Require(regions.size() < 64, "Too many probe volumes.");
                 index = int(regions.size());
                 regions.emplace_back().node = node;
             }
             auto& region = regions[index];
+            auto& s = scene.probes;
             if (options.contains("spacing"))
             {
-                region.spacing = Number(options.at("spacing"));
-                Require(region.spacing > 0, "Probe spacing must be positive.");
+                s.spacing = Number(options.at("spacing"));
+                Require(s.spacing > 0, "Probe spacing must be positive.");
             }
             if (options.contains("levels"))
-                region.levels = Count(options.at("levels"), 0, 2);
+                region.maxLevel = Count(options.at("levels"), 0, 2);
+            if (options.contains("minLevel"))
+                region.minLevel = Count(options.at("minLevel"), 0, 2);
+            if (options.contains("maxLevel"))
+                region.maxLevel = Count(options.at("maxLevel"), 0, 2);
+            Require(region.minLevel <= region.maxLevel, "Minimum probe subdivision exceeds the maximum.");
+            if (options.contains("maxProbes"))
+                s.maxProbes = Count(options.at("maxProbes"), 0, 1u << 20);
             if (options.contains("samples"))
             {
-                region.samples = Count(options.at("samples"), 1, 1u << 20);
-                Require(!region.adaptiveGather || region.samples <= region.maxGatherSamples,
+                s.samples = Count(options.at("samples"), 1, 1u << 20);
+                Require(!s.adaptiveGather || s.samples <= s.maxGatherSamples,
                         "Probe samples exceed the adaptive gather limit.");
             }
             auto grid = scene.ProbeWorldGrid(region);
@@ -301,8 +308,8 @@ namespace Editor
             if (region.node < 0)
                 scene.CreateProbeOwner(region);
             Require(scene.ProbeWorldGrid(region).Size(), "Invalid or oversized probe bounds.");
-            if (!scene.ProbeGridMatches(region))
-                region.field.reset();
+            if (!scene.ProbeGridMatches())
+                s.field.reset();
         }
 
         void Report(SceneData const& scene, ProjectLibrary& library, Json& result)
@@ -335,11 +342,15 @@ namespace Editor
                 result["probes"].push_back({{"node", scene.nodes[region.node].documentID},
                                             {"lower", XYZ(g.lower)},
                                             {"upper", XYZ(g.upper)},
-                                            {"counts", XYZ(g.counts)},
                                             {"axes", {XYZ(g.axes[0]), XYZ(g.axes[1]), XYZ(g.axes[2])}},
-                                            {"base", g.Size()},
-                                            {"baked", region.field ? region.field->probes.size() : 0}});
+                                            {"minLevel", region.minLevel}, {"maxLevel", region.maxLevel},
+                                            {"visible", scene.ProbeVisible(region)}});
             }
+            auto layout = scene.ProbeLayout();
+            auto& field = scene.probes.field;
+            result["probeField"] = {{"base", layout.grid.Size()}, {"counts", XYZ(layout.grid.Size() ? layout.grid.counts : uint3(0))},
+                                    {"spacing", scene.probes.spacing}, {"baked", field ? field->probes.size() : 0},
+                                    {"bricks", field ? field->bricks.size() : 0}};
             result["lightmap"] = scene.lightmap.field ? scene.lightmap.field->size : 0;
         }
 
@@ -402,7 +413,14 @@ namespace Editor
             }
             PrepareBounds(scene);
             if (job.contains("fitProbes"))
-                Fit(scene, job.at("fitProbes"));
+            {
+                auto const& fit = job.at("fitProbes");
+                if (fit.is_array())
+                    for (auto const& box : fit) Fit(scene, box);
+                else
+                    Fit(scene, fit);
+                Require(scene.ProbeLayout().grid.Size(), "Invalid, hidden or oversized scene probe grid.");
+            }
             history.Reset(scene);
             SceneData world;
             if (job.contains("play"))
@@ -456,8 +474,8 @@ namespace Editor
             Report(scene, *library, result);
             if (save)
             {
-                for (auto const& region : scene.probeRegions)
-                    Require(!region.field || scene.MatchesProbeSource(*region.field),
+                if (auto& field = scene.probes.field)
+                    Require(scene.ProbeGridMatches() && scene.MatchesProbeSource(*field),
                             "Edits invalidate a probe field. Include 'probes' in the bake.");
                 auto const& lm = scene.lightmap;
                 Require(!lm.field || scene.MatchesLightmapSource(*lm.field, lm.sceneHash),

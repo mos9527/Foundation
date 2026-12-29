@@ -72,8 +72,8 @@ float4 fragMain(Vertex v) : SV_Target
         float3 n = v.uv.x * right + v.uv.y * cross(v.facing, right) + sqrt(1-r2) * v.facing;
         float basis[9];
         SHEvalBasis9(mul(globalParams.inverseView, float4(n, 0)).xyz, basis);
-        if (pc.row >= globalParams.probeVolumes.count) discard;
-        GSProbeVolume volume = GSLoad<GSProbeVolume>(volumes, globalParams.probeVolumes.offset + pc.row);
+        if (!globalParams.probeVolumes.count) discard;
+        GSProbeVolume volume = GSLoad<GSProbeVolume>(volumes, globalParams.probeVolumes.offset);
         uint index = v.index & 0x7fffffffu;
         if (index >= volume.probes.count) discard;
         uint address = GSLoad<uint>(spatial, volume.probes.offset + index);

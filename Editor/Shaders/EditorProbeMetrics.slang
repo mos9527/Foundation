@@ -52,11 +52,11 @@ void main(uint2 pixel : SV_DispatchThreadID)
     uint2 extent = uint2(globalParams.fbWidth, globalParams.fbHeight);
     if (any(pixel >= extent)) return;
     ambient[pixel] = float4(.045,.05,.06,1);
-    if (depth[pixel] <= EPS || display.row >= globalParams.probeVolumes.count) return;
-    GSProbeVolume v = GSLoad<GSProbeVolume>(volumes, globalParams.probeVolumes.offset + display.row);
+    if (depth[pixel] <= EPS || !globalParams.probeVolumes.count) return;
+    GSProbeVolume v = GSLoad<GSProbeVolume>(volumes, globalParams.probeVolumes.offset);
     float3 p = PositionAt(pixel, extent);
     float3 gridPosition = ProbeGridPosition(v,p);
-    if (any(gridPosition < 0) || any(gridPosition > v.extent)) return;
+    if (!ProbeCovered(v,gridPosition)) return;
     float metric;
     if (display.mode >= 11)
         metric = SurfaceMetric(pixel, extent, p);

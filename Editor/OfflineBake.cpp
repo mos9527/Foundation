@@ -103,17 +103,17 @@ namespace Editor
                 return false;
             }
             if (targets.probes)
-                for (auto& region : data.probeRegions)
-                {
-                    if (!data.ProbeVisible(region))
-                        continue;
-                    auto settings = ProbeSettings(region, data.ProbeWorldGrid(region));
-                    auto field = ConstructShared<FProbeVolume>(GLOBAL_ALLOC);
-                    if (!BakeProbeVolume(device, cache, &jobs, *contributors, settings, *field, error))
-                        return false;
-                    field->sourceHash = data.ProbeSourceHash(*field);
-                    region.field = std::move(field);
-                }
+            {
+                auto layout = data.ProbeLayout();
+                auto settings = ProbeSettings(data.probes, layout);
+                auto field = ConstructShared<FProbeVolume>(GLOBAL_ALLOC);
+                if (!BakeProbeVolume(device, cache, &jobs, *contributors, settings, *field, error))
+                    return false;
+                field->layoutHash = layout.hash;
+                field->sourceHash = data.ProbeSourceHash(*field);
+                data.probes.field = std::move(field);
+                data.probeIssue.clear();
+            }
             if (targets.reflections)
                 for (auto& component : data.components)
                 {

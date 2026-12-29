@@ -214,10 +214,10 @@ public:
     struct ProbeAtlasInfo
     {
         uint64_t hash;
-        uint32_t row, firstTile;
+        uint32_t row;
         uint3 extent;
     };
-    [[nodiscard]] ProbeAtlasInfo GetProbeAtlasInfo(uint32_t volume) const;
+    [[nodiscard]] ProbeAtlasInfo GetProbeAtlasInfo() const;
     [[nodiscard]] bool ProbeSunUnavailable() const { return mLastUpdateResult.probeSunUnavailable; }
     [[nodiscard]] bool ProbeSunOutOfRange() const { return mLastUpdateResult.probeSunOutOfRange; }
     [[nodiscard]] uint64_t GetBakeSourceKey() const;
@@ -298,9 +298,8 @@ public:
         Span<GSLight> lights;
         Span<GSVolume> volumes;
         Span<GSReflectionProbe> reflectionProbes{}; // Borrowed until EndScene, highest priority first.
-        Span<ProbeVolumeHandle> probeVolumes; // Highest priority first.
+        ProbeVolumeHandle probeField{}; // One committed diffuse field, independent of reflection captures.
         Span<const GSLight> probeLights{}; // Optional filtered PRT inputs, including the sky at index zero.
-        Span<const float> probeBlendDistances; // Optional inward feather distances in world units.
         // When requested, fill one unique, generation-aware ID per instance. UINT64_MAX
         // opts out. Change the ID on a teleport or another break in correspondence.
         Span<uint64_t> instanceMotionIDs;
@@ -311,7 +310,7 @@ public:
     // completion, not for a fixed number of frames. Previous UpdateResult ranges are
     // not valid for new recordings after a subsequent commit replaces them.
     GPUSceneTables BeginScene(uint32_t instanceCount, uint32_t materialCount, uint32_t lightCount,
-                              bool trackInstanceMotion = false, uint32_t volumeCount = 0, uint32_t probeCount = 0);
+                              bool trackInstanceMotion = false, uint32_t volumeCount = 0);
     void ResolveGeometry(GeometryHandle handle, uint32_t& outPrimitiveOffset, uint32_t& outPrimitiveType,
                          GSInstanceFlags& outPrimitiveFlags) const;
     UpdateResult EndScene(GPUSceneTables& tables, GPUSceneUpdateFlags flag = kDefaultGPUSceneUpdateFlags);

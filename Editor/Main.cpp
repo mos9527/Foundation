@@ -161,9 +161,9 @@ namespace Editor
         probePreview.Reset();
         completedTask = nullptr;
         pendingProbes.reset();
-        publishedProbes.clear();
+        publishedProbes.reset();
         probeDiagnostics.clear();
-        bakingRegion.reset();
+        bakingProbes.reset();
         importingProbe = false;
         selectedProbe = 0;
         probeDrag = {};
@@ -432,7 +432,7 @@ namespace Editor
                 requestProbeBake = false;
                 reflectionBakeTarget = 0;
                 CancelProbeBake();
-                bakingRegion.reset();
+                bakingProbes.reset();
                 jobTimer.Pause();
             }
             if (!fixedPreview && scene->gpu->textureStreaming.fixed)
@@ -483,7 +483,7 @@ namespace Editor
             {
                 CancelProbeBake();
                 reflectionBakeTarget = 0;
-                bakingRegion.reset();
+                bakingProbes.reset();
                 jobTimer.Pause();
                 error = "Probe bake cancelled because a lighting contributor changed.";
             }

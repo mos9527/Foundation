@@ -683,8 +683,7 @@ namespace Editor
 #endif
         // Probe diagnostics bypass the temporal resolve, so keep their G-buffer samples stationary.
         if (pipeline == Pipeline::Raster && enableTAA && display == Display::Rendered &&
-            (stillImage || LightmapView() || !config.probeDebug ||
-             std::ranges::none_of(scene.probeRegions, [](auto& region) { return bool(region.field); })))
+            (stillImage || LightmapView() || !config.probeDebug || !scene.probes.field))
         {
             jitter = RasterJitter(ubo.accumulatedFrames, extent, taa, config,
                                   hasTLAS && graph->GetDevice()->GetCapabilities().raytracingInline);

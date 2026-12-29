@@ -13,9 +13,9 @@ namespace VolumeExample
         const uint32_t count = 7u + uint32_t(blocker);
         const uint32_t analyticLights = mixed ? 1 + lamps : bounce ? 2 : 0;
         auto scene = gpu.BeginScene(count + (glass ? 2 : 0), glass ? 6 : 4, 1 + analyticLights, false,
-                                    uint32_t(fog.size()), probes.IsValid() ? 1 : 0);
+                                    uint32_t(fog.size()));
         if (probes.IsValid())
-            scene.probeVolumes[0] = probes;
+            scene.probeField = probes;
         std::copy(fog.begin(), fog.end(), scene.volumes.begin());
 
         auto block = [&](uint32_t id, float3 center, float3 size, uint32_t material = 0, float yaw = 0.f)

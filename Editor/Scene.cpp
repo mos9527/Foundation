@@ -41,10 +41,9 @@ namespace Editor
                 return false;
             ++insert;
         }
-        if (probeRegions.size() + other.probeRegions.size() > 64)
-            return false;
         if (nodes.empty() && parent < 0)
         {
+            probes = std::move(other.probes);
             probeIssue = std::move(other.probeIssue);
             lightmap = std::move(other.lightmap);
             lightmapIssue = std::move(other.lightmapIssue);
@@ -53,9 +52,6 @@ namespace Editor
         {
             if (region.node >= 0)
                 region.node += int(nodes.size());
-            // A merged scene has different contributors and needs its own bake.
-            if (!nodes.empty() || parent >= 0)
-                region.field.reset();
             probeRegions.push_back(std::move(region));
         }
         const int nodeBase = int(nodes.size()), skinBase = int(skins.size()), clipBase = int(clips.size());
@@ -220,7 +216,9 @@ namespace Editor
 
         // Keep node IDs stable. Surviving skins can still use a removed joint's last world transform.
         std::erase_if(order, [&](int i) { return removed[i]; });
-        std::erase_if(probeRegions, [&](auto& region) { return region.node >= 0 && removed[region.node]; });
+        if (std::erase_if(probeRegions, [&](auto& region) { return region.node >= 0 && removed[region.node]; }) &&
+            probeRegions.empty())
+            probes.field.reset();
         auto removedNode = [&](auto const& item) { return removed[item.node]; };
         if (!components.empty())
         {
@@ -969,8 +967,7 @@ namespace Editor
     FProbeGrid SceneData::ProbeWorldGrid(ProbeRegion const& region) const
     {
         auto grid = TransformGrid(region.grid, RestWorld(region.node));
-        if (region.spacing > 0)
-            grid.SetSpacing(region.spacing);
+        grid.SetSpacing(probes.spacing);
         return grid;
     }
 
@@ -995,23 +992,59 @@ namespace Editor
             if (!grid.ValidAxes())
                 return false;
         }
+        grid.counts = uint3(4); // Only the scene lattice owns a resolution.
         region.grid = grid;
-        region.UpdateGrid();
         return true;
     }
 
-    bool SceneData::ProbeGridMatches(ProbeRegion const& region) const
+    SceneProbeLayout SceneData::ProbeLayout(ProbeRegion const* draft) const
     {
-        if (!region.field)
-            return false;
-        auto grid = ProbeWorldGrid(region);
-        auto& baked = region.field->grid;
-        auto near = [](float3 a, float3 b) { return all(lessThanEqual(abs(a - b), float3(1e-5f))); };
-        return grid.counts == baked.counts && near(grid.lower, baked.lower) && near(grid.upper, baked.upper) &&
-            near(grid.axes[0], baked.axes[0]) && near(grid.axes[1], baked.axes[1]) && near(grid.axes[2], baked.axes[2]);
+        SceneProbeLayout layout;
+        if (!std::isfinite(probes.spacing) || probes.spacing <= 0) return {};
+        auto regions = Span<const ProbeRegion>(probeRegions);
+        if (regions.empty() && draft) regions = {draft, 1};
+        auto bounds = FSerializedBounds::Empty();
+        Vector<uint64_t> hashes(GLOBAL_ALLOC);
+        for (auto const& region : regions)
+        {
+            if (!ProbeVisible(region)) continue;
+            auto box = ProbeWorldGrid(region);
+            if (!box.ValidAxes() || !all(greaterThan(box.upper, box.lower)) ||
+                region.minLevel < 0 || region.maxLevel > 2 || region.minLevel > region.maxLevel)
+                return {};
+            for (auto p : box.Corners())
+            {
+                if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) return {};
+                bounds += p;
+            }
+            layout.regions.push_back({box, region.minLevel, region.maxLevel});
+            layout.levels = std::max(layout.levels, region.maxLevel);
+            hashes.push_back(FNV1a64CombineBytes(FNV1a64(region.minLevel, region.maxLevel), &box, sizeof(box)));
+        }
+        if (layout.regions.empty()) return {};
+        // Anchor every level at world zero. Extending the union by whole cells
+        // preserves the original probe locations, even for negative coordinates.
+        float3 first = floor(bounds.min / probes.spacing);
+        float3 end = ceil(bounds.max / probes.spacing);
+        layout.grid.lower = first * probes.spacing;
+        layout.grid.upper = end * probes.spacing;
+        const float3 dims = end - first;
+        if (!all(greaterThan(dims, float3(0))) || !all(lessThan(dims, float3(1 << 20)))) return {};
+        layout.grid.counts = uint3(dims) + 1u;
+        std::sort(hashes.begin(), hashes.end());
+        layout.hash = FNV1a64CombineBytes(FNV1a64(probes.spacing), hashes.data(), hashes.size() * sizeof(uint64_t));
+        return layout;
     }
 
-    bool ProbeBakePreset::Matches(ProbeRegion const& s) const
+    bool SceneData::ProbeGridMatches() const
+    {
+        if (!probes.field) return false;
+        auto layout = ProbeLayout();
+        auto& field = *probes.field;
+        return layout.grid == field.grid && (!field.layoutHash || layout.hash == field.layoutHash);
+    }
+
+    bool ProbeBakePreset::Matches(SceneProbes const& s) const
     {
         return s.samples == gather && s.initialTrainingSamples == initialTraining &&
             s.targetCacheRSE == targetRSE && s.absoluteTrainingTolerance == absoluteTolerance &&
@@ -1021,7 +1054,7 @@ namespace Editor
             s.surfaceCache && s.adaptiveTraining && s.stopAtCacheRSE && s.perProbeRSE && s.maxCellSamples == 0;
     }
 
-    void ProbeBakePreset::Apply(ProbeRegion& s) const
+    void ProbeBakePreset::Apply(SceneProbes& s) const
     {
         s.samples = gather;
         s.initialTrainingSamples = initialTraining;
@@ -1036,17 +1069,15 @@ namespace Editor
         s.maxCellSamples = 0;
     }
 
-    void ProbeRegion::Adopt(FProbeVolume const& v)
+    void SceneProbes::Adopt(FProbeVolume const& v)
     {
-        grid = v.grid;
-        spacing = 0;
+        spacing = v.grid.Step().x;
         samples = v.paths ? v.paths : 4096;
         adaptiveGather = false; // Standalone fields store only the gather ceiling.
         guide = ProbeBakeSettings::DefaultGuide;
         trainingSamples = 0; // Standalone probe assets omit the training budget.
         adaptiveTraining = stopAtCacheRSE = perProbeRSE = false;
         bounces = v.bounces;
-        levels = (v.bakeOptions & FProbeVolume::SecondLevel) ? 2 : (v.bakeOptions & FProbeVolume::AdaptiveLayout) ? 1 : 0;
         adaptiveSampling = (v.bakeOptions & FProbeVolume::AdaptiveSamples) != 0;
         surfaceCache = (v.bakeOptions & FProbeVolume::SurfaceCache) != 0;
         lightSamplerMode = (v.bakeOptions & FProbeVolume::LightBVH) ? LightSampler::BVH : LightSampler::Uniform;
@@ -1154,6 +1185,7 @@ namespace Editor
             }
         };
         add(volume.grid);
+        add(volume.layoutHash);
         add(volume.sunCenter);
         add(volume.sunTangent);
         add(volume.sunHalfArc);
@@ -1481,10 +1513,8 @@ namespace Editor
         };
         auto count = uint32_t(std::count_if(volumes.begin(), volumes.end(), visibleVolume));
         auto reflections = ReflectionRows();
-        auto t = gpu->BeginScene(uint32_t(instanceNodes.size()), uint32_t(materials.size()), lightCount, true, count,
-                                 uint32_t(probeHandles.size()));
-        std::copy(probeHandles.begin(), probeHandles.end(), t.probeVolumes.begin());
-        t.probeBlendDistances = probeBlends;
+        auto t = gpu->BeginScene(uint32_t(instanceNodes.size()), uint32_t(materials.size()), lightCount, true, count);
+        t.probeField = probeHandle;
         t.reflectionProbes = reflections;
         volumeNodes.clear();
         for (auto const& volume : volumes)

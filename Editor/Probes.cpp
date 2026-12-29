@@ -76,7 +76,22 @@ namespace Editor
                                 "Expose irradiance on probe spheres only. Diagnostics and rims keep their colors.");
         }
 
-        bool BakePresetButtons(ProbeRegion& region)
+        void DrawSubdivision(ProbeRegion& region, float spacing)
+        {
+            constexpr const char* levels = "Base\0" "3x\0" "9x\0";
+            UI::Property("Minimum detail");
+            if (ImGui::Combo("##minLevel", &region.minLevel, levels))
+                region.maxLevel = std::max(region.minLevel, region.maxLevel);
+            ImGui::SetItemTooltip("Reserve this subdivision for every intersecting cell before adaptive placement.");
+            UI::Property("Maximum detail");
+            if (ImGui::Combo("##maxLevel", &region.maxLevel, levels))
+                region.minLevel = std::min(region.minLevel, region.maxLevel);
+            ImGui::SetItemTooltip("Allow adaptive placement up to this level. The finer request wins in overlaps.");
+            auto step = [spacing](int level) { return spacing / (level == 2 ? 9 : level == 1 ? 3 : 1); };
+            ImGui::TextDisabled("Spacing    %.3f to %.3f m", step(region.minLevel), step(region.maxLevel));
+        }
+
+        bool BakePresetButtons(SceneProbes& region)
         {
             static constexpr ProbeBakePreset presets[] = {
                 ProbePresets::Open, ProbePresets::Balanced, ProbePresets::Exhaustive};
@@ -107,31 +122,32 @@ namespace Editor
         return {box.min - margin, box.max + margin, grid.counts, grid.axes};
     }
 
-    ProbeBakeSettings ProbeSettings(ProbeRegion const& region, FProbeGrid grid)
+    ProbeBakeSettings ProbeSettings(SceneProbes const& settings, SceneProbeLayout const& layout)
     {
-        return {.grid = grid,
-                .samples = region.samples,
-                .targetGatherRSE = region.adaptiveGather ? region.targetGatherRSE : 0.f,
-                .maxGatherSamples = region.maxGatherSamples,
-                .guide = region.guide,
-                .trainingSamples = region.trainingSamples,
-                .adaptiveTraining = region.adaptiveTraining,
-                .stopAtCacheRSE = region.stopAtCacheRSE,
-                .requiredConvergence = region.perProbeRSE ? region.requiredConvergence : 0u,
-                .initialTrainingSamples = region.initialTrainingSamples,
-                .maxCellSamples = region.maxCellSamples,
-                .targetCacheRSE = region.targetCacheRSE,
-                .absoluteTrainingTolerance = region.absoluteTrainingTolerance,
-                .bounces = region.bounces,
-                .visibility = region.visibility,
-                .adaptive = region.Depth() > 0,
-                .adaptiveSampling = region.adaptiveSampling,
-                .precomputeRadianceTransfer = region.precomputeRadianceTransfer,
-                .surfaceCache = region.surfaceCache,
-                .lightSamplerMode = region.lightSamplerMode,
-                .subdivisionLevels = uint32_t(region.Depth()),
-                .maxProbes = region.maxProbes,
-                .sunHalfArc = region.sunHalfArc};
+        return {.grid = layout.grid,
+                .regions = layout.regions,
+                .samples = settings.samples,
+                .targetGatherRSE = settings.adaptiveGather ? settings.targetGatherRSE : 0.f,
+                .maxGatherSamples = settings.maxGatherSamples,
+                .guide = settings.guide,
+                .trainingSamples = settings.trainingSamples,
+                .adaptiveTraining = settings.adaptiveTraining,
+                .stopAtCacheRSE = settings.stopAtCacheRSE,
+                .requiredConvergence = settings.perProbeRSE ? settings.requiredConvergence : 0u,
+                .initialTrainingSamples = settings.initialTrainingSamples,
+                .maxCellSamples = settings.maxCellSamples,
+                .targetCacheRSE = settings.targetCacheRSE,
+                .absoluteTrainingTolerance = settings.absoluteTrainingTolerance,
+                .bounces = settings.bounces,
+                .visibility = settings.visibility,
+                .adaptive = layout.levels > 0,
+                .adaptiveSampling = settings.adaptiveSampling,
+                .precomputeRadianceTransfer = settings.precomputeRadianceTransfer,
+                .surfaceCache = settings.surfaceCache,
+                .lightSamplerMode = settings.lightSamplerMode,
+                .subdivisionLevels = uint32_t(layout.levels),
+                .maxProbes = settings.maxProbes,
+                .sunHalfArc = settings.sunHalfArc};
     }
 
     ProbeRegion& Workspace::SelectedProbe()
@@ -370,7 +386,7 @@ namespace Editor
 
     void Workspace::AddProbeVolume(int owner)
     {
-        if (game || !scene || scene->probeRegions.size() >= 64 || probeBake.Active() || requestProbeBake)
+        if (game || !scene || probeBake.Active() || requestProbeBake)
             return;
         FinishEdit();
         auto& regions = scene->probeRegions;
@@ -393,11 +409,7 @@ namespace Editor
         local.name = node.name;
         local.grid.lower = node.origin - float3(2);
         local.grid.upper = node.origin + float3(2);
-        local.spacing = .5f;
-        local.minimumSpacing = local.spacing / 9;
-        if (!regions.empty())
-            local.priority = std::min(SelectedProbe().priority, 9999) + 1;
-        local.UpdateGrid();
+        if (!regions.empty()) local.minLevel = 1;
         selectedProbe = regions.size();
         regions.push_back(std::move(local));
         showProbeBounds = true;
@@ -412,7 +424,10 @@ namespace Editor
         auto& regions = scene->probeRegions;
         regions.erase(regions.begin() + index);
         if (regions.empty())
+        {
             draftProbe = {};
+            scene->probes.field.reset();
+        }
         selectedProbe = index ? index - 1 : 0;
         history.Commit(*scene, "Remove Probe Volume", Fields(Section::Settings));
     }
@@ -429,13 +444,13 @@ namespace Editor
                             grid.upper.y - grid.lower.y, grid.upper.z - grid.lower.z);
         if (!scene->ProbeVisible(region))
             ImGui::TextDisabled("Hidden");
-        else if (!region.field)
+        else if (!scene->probes.field)
             ImGui::TextDisabled("No bake");
-        else if (!scene->ProbeGridMatches(region))
+        else if (!scene->ProbeGridMatches())
             ImGui::TextWrapped("Placement changed. Rebake to update the lighting.");
         else
-            ImGui::Text("%s    %zu probes, %zu bricks", ProbeBakeMode(*region.field), region.field->probes.size(),
-                        region.field->bricks.size());
+            ImGui::Text("Scene bake    %zu probes, %zu bricks", scene->probes.field->probes.size(),
+                        scene->probes.field->bricks.size());
 
         auto locked = [&] { return game || still || probeBake.Active() || requestProbeBake || !loads.empty(); };
         ImGui::BeginDisabled(locked());
@@ -451,25 +466,14 @@ namespace Editor
             region.grid.lower = center - .5f * size;
             region.grid.upper = center + .5f * size;
         }
-        if (region.spacing > 0)
-        {
-            UI::Property("Spacing");
-            ImGui::DragFloat("##spacing", &region.spacing, .01f, .01f, 10000.f, "%.3f m", ImGuiSliderFlags_AlwaysClamp);
-        }
-        UI::Property("Priority");
-        ImGui::DragInt("##priority", &region.priority, 1, -10000, 10000, "%d", ImGuiSliderFlags_AlwaysClamp);
-        UI::Property("Edge blend");
-        ImGui::DragFloat("##blend", &region.blend, .02f, 0, 10000.f, "%.2f m", ImGuiSliderFlags_AlwaysClamp);
+        DrawSubdivision(region, scene->probes.spacing);
         if (region != before)
-        {
-            region.UpdateGrid();
             RecordProbeEdit("Edit Probe Volume");
-        }
         selectedProbe = size_t(index);
         constexpr const char* settings = "Bake settings";
         UI::ButtonRow actions(2, ImGui::CalcTextSize(settings).x);
         ImGui::BeginDisabled(!CanBakeProbes());
-        if (actions.Button("Bake"))
+        if (actions.Button("Bake scene"))
             RequestProbeBake();
         ImGui::EndDisabled();
         if (actions.Button(settings))
@@ -479,7 +483,7 @@ namespace Editor
             ImGui::SetWindowFocus("Diffuse probes");
         }
         ImGui::EndDisabled();
-        probePreview.DrawField(*this, size_t(index));
+        probePreview.DrawField(*this);
         ImGui::BeginDisabled(locked());
         if (ImGui::Button("Remove component"))
             RemoveProbeVolume(size_t(index));
@@ -493,7 +497,7 @@ namespace Editor
             return;
         if (save)
         {
-            auto& activeProbes = SelectedProbe().field;
+            auto& activeProbes = scene->probes.field;
             if (!activeProbes || !SaveProbeVolume(path, *activeProbes))
                 error = Format("Could not save probes to {}", path);
             return;
@@ -519,15 +523,13 @@ namespace Editor
     {
         if (!scene)
             return false;
-        auto& region = SelectedProbe();
-        auto grid = scene->ProbeWorldGrid(region);
-        const bool unset = region.grid.lower == float3(0) && region.grid.upper == float3(0);
-        const uint32_t base = grid.Size();
-        const bool canPlace =
-            unset ? grid.ValidAxes() : base && (!region.Depth() || !region.maxProbes || region.maxProbes >= base);
-        return scene->ProbeVisible(region) && !game && !still && !playing && loads.empty() && !lightmapJob && !probeBake.Active() &&
-            !requestProbeBake && !pendingProbes && !clearProbes && device->GetCapabilities().raytracingInline &&
-            !scene->instanceNodes.empty() && canPlace;
+        if (game || still || playing || !loads.empty() || lightmapJob || probeBake.Active() ||
+            requestProbeBake || pendingProbes || clearProbes || !device->GetCapabilities().raytracingInline ||
+            scene->instanceNodes.empty())
+            return false;
+        // The toolbar checks this each frame. Resolve placement only in the
+        // open settings panel and when a bake is actually requested.
+        return true;
     }
 
     void Workspace::RequestProbeBake()
@@ -536,13 +538,19 @@ namespace Editor
             return;
         if (SelectedProbe().grid.lower == float3(0) && SelectedProbe().grid.upper == float3(0))
             FitProbeGrid();
-        if (!CanBakeProbes())
+        bakingLayout = scene->ProbeLayout(&draftProbe);
+        if (!bakingLayout.grid.Size() || (scene->probes.maxProbes && scene->probes.maxProbes < bakingLayout.grid.Size()))
         {
+            error = "Check the visible probe volumes, scene spacing and probe cap before baking.";
             showProbes = true;
             return;
         }
-        bakingRegion = SelectedProbe();
-        bakingGrid = scene->ProbeWorldGrid(*bakingRegion);
+        if (scene->probeRegions.empty())
+        {
+            RecordProbeEdit("Add scene probe volume");
+            FinishEdit();
+        }
+        bakingProbes = scene->probes;
         requestProbeBake = true;
         completedTask = nullptr;
         jobTimer.Start();
@@ -586,7 +594,7 @@ namespace Editor
             }
             ImGui::PopID();
             ImGui::PopStyleColor();
-            ImGui::SetItemTooltip("APV  /  %s%s", labels[i], i && !SelectedProbe().field ? " (requires a bake)" : "");
+            ImGui::SetItemTooltip("APV  /  %s%s", labels[i], i && !scene->probes.field ? " (requires a bake)" : "");
             auto p = ImGui::GetItemRectMin();
             auto at = [&](float x, float y) { return ImVec2(p.x + side * x, p.y + side * y); };
             auto ink = ImGui::GetColorU32(enabled ? ImGuiCol_Text : ImGuiCol_TextDisabled);
@@ -637,15 +645,7 @@ namespace Editor
         bool unavailable = scene->gpu->ProbeSunUnavailable();
         bool projected = scene->gpu->ProbeSunOutOfRange();
         const char* note = unavailable ? "Sun bounce requires one directional light" : "Sun bounce projected onto baked arc";
-        size_t probes = 0, bricks = 0;
-        for (auto& p : publishedProbes)
-        {
-            probes += p.field->probes.size();
-            bricks += p.field->bricks.size();
-        }
-        auto status = publishedProbes.size() == 1
-            ? Format("{} probes    {} bricks", probes, bricks)
-            : Format("{} volumes    {} probes    {} bricks", publishedProbes.size(), probes, bricks);
+        auto status = Format("{} probes    {} bricks", publishedProbes->probes.size(), publishedProbes->bricks.size());
         auto* ev = ProbeViewExposure(view);
         auto label = Format("APV  {}{}  " PSI_CHEVRON_DOWN "###ProbeView",
                             view.display == Display::Rendered ? probeViewNames[mode] : "View",
@@ -688,7 +688,7 @@ namespace Editor
             if (unavailable || projected)
                 ImGui::TextUnformatted(note);
             ImGui::Separator();
-            bool hasSky = std::ranges::any_of(publishedProbes, [](auto& p) { return !p.field->transfer.empty(); });
+            bool hasSky = !publishedProbes->transfer.empty();
             ImGui::BeginDisabled(!hasSky);
             if (ImGui::MenuItem("Specular sky occlusion", nullptr, &view.config.probeSpecularOcclusion))
                 view.rebuild = true;
@@ -697,14 +697,13 @@ namespace Editor
                                   hasSky ? "Use baked sky visibility for environment reflections in Lit."
                                          : "Enable Precompute Radiance Transfer and rebake to store sky visibility.");
             ImGui::EndDisabled();
-            bool hasFaces = std::ranges::any_of(publishedProbes, [](auto& p) { return !p.field->sharedFaces.empty(); });
+            bool hasFaces = publishedProbes && !publishedProbes->sharedFaces.empty();
             ImGui::BeginDisabled(!hasFaces || (device->GetCapabilities().raytracingInline && view.config.probeExactVisibility));
             if (ImGui::MenuItem("Shared face visibility", nullptr, &view.config.probeSharedVisibility))
                 view.rebuild = true;
             ImGui::EndDisabled();
             ImGui::Separator();
-            auto& region = SelectedProbe();
-            auto debug = FindProbeDebug(region.field);
+            auto debug = FindProbeDebug(publishedProbes);
             bool spheres = showProbeSpheres && (!probeColor || ProbeMetricUnavailable(probeColor, debug.get()));
             if (ev || spheres)
             {
@@ -720,11 +719,11 @@ namespace Editor
             for (int k : order)
             {
                 if (k == 7)
-                    ImGui::SeparatorText("Selected volume");
+                    ImGui::SeparatorText("Scene bake");
                 const char* reason = nullptr;
                 if (k >= 7)
                 {
-                    reason = ProbeMetricUnavailable(k, scene->ProbeVisible(region) ? debug.get() : nullptr);
+                    reason = ProbeMetricUnavailable(k, debug.get());
                 }
                 ImGui::BeginDisabled(reason != nullptr);
                 if (ImGui::MenuItem(probeViewNames[k], nullptr, view.display == Display::Rendered && k == mode))
@@ -779,13 +778,14 @@ namespace Editor
         auto& regions = scene->probeRegions;
         bool busy = probeBake.Active() || requestProbeBake;
         ImGui::BeginDisabled(busy || still || !loads.empty() || pendingProbes || clearProbes);
+        ImGui::TextWrapped("All visible volumes share one scene grid. Overlaps use the finer subdivision at bake time.");
         if (ImGui::BeginCombo("Volume", scene->ProbeName(SelectedProbe()).c_str()))
         {
             for (size_t i = 0; i < regions.size(); ++i)
             {
                 ImGui::PushID(int(i));
                 auto& r = regions[i];
-                if (ImGui::Selectable(Format("{}   ({})", scene->ProbeName(r), r.field ? "baked" : "unbaked").c_str(),
+                if (ImGui::Selectable(Format("{}{}", scene->ProbeName(r), scene->ProbeVisible(r) ? "" : " (hidden)").c_str(),
                                       selectedProbe == i))
                 {
                     FinishEdit();
@@ -800,31 +800,24 @@ namespace Editor
         }
         if (regions.empty() && draftProbe.grid.upper == draftProbe.grid.lower)
             FitProbeGrid();
-        ImGui::BeginDisabled(regions.size() >= 64);
         if (ImGui::Button("Add volume"))
         {
             FinishEdit();
-            if (regions.empty())
-            {
-                scene->CreateProbeOwner(draftProbe);
-                regions.push_back(draftProbe);
-                draftProbe = {};
-            }
             auto& parent = SelectedProbe();
             ProbeRegion local = parent;
             local.grid = scene->ProbeWorldGrid(parent);
-            local.field.reset();
-            local.precomputeRadianceTransfer = true;
-            local.surfaceCache = true;
-            local.lightSamplerMode = LightSampler::BVH;
-            local.name = Format("Volume {}", regions.size() + 1);
-            local.priority = std::min(parent.priority, 9999) + 1;
-            auto extent = local.grid.upper - local.grid.lower;
-            local.grid.lower += extent * .25f;
-            local.grid.upper -= extent * .25f;
-            local.spacing = parent.spacing > 0 ? std::max(.01f, parent.spacing * .5f) : 1.f;
-            local.minimumSpacing = local.spacing / 9.f;
-            local.UpdateGrid();
+            if (!regions.empty())
+            {
+                local.name = Format("Volume {}", regions.size() + 1);
+                local.minLevel = 1;
+                local.maxLevel = 2;
+                auto extent = local.grid.upper - local.grid.lower;
+                local.grid.lower += extent * .25f;
+                local.grid.upper -= extent * .25f;
+            }
+            else
+                draftProbe = {};
+            local.grid.counts = uint3(4);
             selectedProbe = regions.size();
             scene->CreateProbeOwner(local);
             regions.push_back(std::move(local));
@@ -833,36 +826,32 @@ namespace Editor
             Edited("Add probe volume", allFields);
             FinishEdit();
         }
-        ImGui::EndDisabled();
         ImGui::SameLine();
         ImGui::BeginDisabled(regions.empty());
         if (ImGui::Button("Remove"))
             RemoveProbeVolume(selectedProbe);
         ImGui::SetItemTooltip("Detach the component and keep its owner node.");
         ImGui::EndDisabled();
-        auto& s = SelectedProbe();
+        auto& region = SelectedProbe();
+        auto& s = scene->probes;
         auto& activeProbes = s.field;
         const bool bakedPRT = activeProbes && !activeProbes->transfer.empty();
-        if (s.grid.upper == float3(0) && s.grid.lower == float3(0))
+        if (region.grid.upper == float3(0) && region.grid.lower == float3(0))
             FitProbeGrid();
-        auto grid = scene->ProbeWorldGrid(s);
+        auto grid = scene->ProbeWorldGrid(region);
         auto previousGrid = grid;
         auto before = s;
-        if (s.node >= 0)
+        auto previousRegion = region;
+        if (region.node >= 0)
         {
             if (ImGui::Button("Select owner"))
-                SelectNode(s.node);
+                SelectNode(region.node);
             ImGui::SameLine();
-            ImGui::TextDisabled("%s", scene->ProbeName(s).c_str());
+            ImGui::TextDisabled("%s", scene->ProbeName(region).c_str());
         }
         else
-        {
-            ImGui::InputText("Name", &s.name);
-        }
-        ImGui::DragInt("Priority", &s.priority, 1, -10000, 10000, "%d", ImGuiSliderFlags_AlwaysClamp);
-        ImGui::SetItemTooltip("Higher priority wins. At equal priority the later volume wins.");
-        ImGui::DragFloat("Edge blend", &s.blend, .02f, 0, 10000, "%.2f m", ImGuiSliderFlags_AlwaysClamp);
-        ImGui::SetItemTooltip("Fade inward from the boundary wherever another baked volume overlaps.");
+            ImGui::InputText("Name", &region.name);
+        DrawSubdivision(region, s.spacing);
         ImGui::EndDisabled();
         if (activeProbes)
         {
@@ -913,18 +902,18 @@ namespace Editor
             else if (scene->gpu->ProbeSunOutOfRange())
                 ImGui::TextWrapped("Sun bounce uses the nearest point on the baked arc. Drag the mint handle to align the light.");
             auto& view = views.at(focused);
-            if (!publishedProbes.empty())
+            if (publishedProbes)
                 DrawProbeExposure(view);
             if (bakedPRT)
             {
                 if (ImGui::Checkbox("Specular sky occlusion", &view.config.probeSpecularOcclusion))
                     view.rebuild = true;
-                ImGui::SetItemTooltip("Applies to all PRT volumes in this viewport.");
+                ImGui::SetItemTooltip("Applies the scene field to this viewport.");
             }
             else
                 ImGui::TextDisabled("Static probes have no specular sky occlusion.");
             const bool exact = device->GetCapabilities().raytracingInline && view.config.probeExactVisibility;
-            const bool hasFaces = std::ranges::any_of(publishedProbes, [](auto& p) { return !p.field->sharedFaces.empty(); });
+            const bool hasFaces = publishedProbes && !publishedProbes->sharedFaces.empty();
             ImGui::BeginDisabled(!hasFaces || exact);
             if (ImGui::Checkbox("Shared face visibility", &view.config.probeSharedVisibility))
                 view.rebuild = true;
@@ -953,8 +942,8 @@ namespace Editor
         ImGui::Checkbox("Probe spheres", &showProbeSpheres);
         ImGui::SameLine();
         ImGui::Checkbox("Brick grid", &showProbeBricks);
-        if (activeProbes && !scene->ProbeGridMatches(s))
-            ImGui::TextWrapped("Bounds or resolution changed. Lighting and gizmos still use the last bake.");
+        if (activeProbes && !scene->ProbeGridMatches())
+            ImGui::TextWrapped("Placement changed. Lighting and gizmos still use the last scene bake.");
         if (showProbeSpheres || showProbeBricks)
         {
             ImGui::DragFloat("Draw distance", &probeDistance, .25f, .1f, 10000.f, "%.1f m", ImGuiSliderFlags_AlwaysClamp);
@@ -989,7 +978,7 @@ namespace Editor
             if (showProbeBricks)
                 ImGui::TextWrapped("Blue shows the base grid, orange 3x and green 9x refinement.");
         }
-        ImGui::SeparatorText("Next bake");
+        ImGui::SeparatorText("Scene bake settings");
         ImGui::BeginDisabled(busy || still || !loads.empty());
         bool presetChanged = BakePresetButtons(s);
         ImGui::Checkbox("Precompute Radiance Transfer (PRT)", &s.precomputeRadianceTransfer);
@@ -1008,8 +997,8 @@ namespace Editor
             ImGui::TextWrapped("Static lighting uses the current sky and sun. No specular sky occlusion.");
         }
         if (activeProbes && s.precomputeRadianceTransfer != bakedPRT)
-            ImGui::TextWrapped("Bake selected to replace the current %s bake.", ProbeBakeMode(*activeProbes));
-        ImGui::SeparatorText("Placement and sampling");
+            ImGui::TextWrapped("Bake the scene to replace the current %s bake.", ProbeBakeMode(*activeProbes));
+        ImGui::SeparatorText("Volume bounds");
         ImGui::TextWrapped("Bakes visible rigid meshes, lights and sky. Glass uses approximate coverage. "
                            "Specular and volume bounces are omitted.");
         if (ImGui::Button("Fit scene"))
@@ -1021,8 +1010,7 @@ namespace Editor
             auto box = VisibleMeshBounds(*scene, mat4(inverse(grid.axes)), &selection);
             if (box.IsValid())
             {
-                // Keep receiving surfaces beyond the feathered band.
-                float3 margin = (s.blend + std::max(.25f, s.spacing)) / grid.FaceDistances();
+                float3 margin = std::max(.25f, s.spacing) / grid.FaceDistances();
                 grid.lower = box.min - margin;
                 grid.upper = box.max + margin;
                 showProbeBounds = true;
@@ -1031,34 +1019,20 @@ namespace Editor
                 error = "Select at least one visible mesh or its parent.";
         }
         ImGui::SetItemTooltip(
-            "Include selected meshes and descendants, plus space for the edge blend and a base cell.");
+            "Include selected meshes and descendants, plus one base cell.");
         ImGui::EndDisabled();
         ImGui::DragFloat3("Minimum", &grid.lower.x, .02f);
         ImGui::DragFloat3("Maximum", &grid.upper.x, .02f);
-        bool automatic = s.spacing > 0;
-        if (ImGui::Checkbox("World-space spacing", &automatic))
-            s.spacing = automatic ? 2.f : 0.f;
-        if (automatic)
-        {
-            ImGui::DragFloat("Base spacing", &s.spacing, .01f, .01f, 10000.f, "%.3f m", ImGuiSliderFlags_AlwaysClamp);
-            grid.SetSpacing(s.spacing);
-            ImGui::Text("Resolution    %u x %u x %u", grid.counts.x, grid.counts.y, grid.counts.z);
-        }
-        else
-        {
-            int3 counts(grid.counts);
-            if (ImGui::InputInt3("Resolution", &counts.x))
-                grid.counts = uint3(clamp(counts, int3(2), int3(1 << 20)));
-        }
-        ImGui::SliderInt("Subdivision levels", &s.levels, 0, 2);
-        if (s.levels && automatic)
-        {
-            ImGui::DragFloat("Minimum spacing", &s.minimumSpacing, .005f, .001f, 10000.f, "%.3f m",
-                             ImGuiSliderFlags_AlwaysClamp);
-            ImGui::SetItemTooltip(
-                "Limit 3x refinement steps using nominal spacing. Bounds round the base grid up to whole cells.");
-            ImGui::Text("Finest target    %.3f m", s.spacing / (s.Depth() == 2 ? 9 : s.Depth() == 1 ? 3 : 1));
-        }
+        if (grid != previousGrid && !scene->SetProbeWorldGrid(region, grid))
+            error = "Give the probe volume and its parents nonzero scale.";
+        ImGui::SeparatorText("Scene grid and sampling");
+        ImGui::DragFloat("Base spacing", &s.spacing, .01f, .01f, 10000.f, "%.3f m", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SetItemTooltip("Anchor the lattice at world zero and snap the union of visible boxes outward to whole cells.");
+        auto layout = scene->ProbeLayout(&draftProbe);
+        auto& lattice = layout.grid;
+        if (lattice.Size())
+            ImGui::Text("%zu visible volumes    %u x %u x %u", layout.regions.size(), lattice.counts.x,
+                        lattice.counts.y, lattice.counts.z);
         int samples = int(s.samples), bounces = int(s.bounces);
         if (s.precomputeRadianceTransfer)
         {
@@ -1101,22 +1075,20 @@ namespace Editor
         }
         if (ImGui::SliderInt("Bounces", &bounces, 1, 8))
             s.bounces = uint32_t(bounces);
-        if (s.Depth())
-        {
-            int budget = int(s.maxProbes);
-            if (ImGui::InputInt("Probe cap (0 = 4x)", &budget))
-                s.maxProbes = uint32_t(std::clamp(budget, 0, 1 << 20));
+        int budget = int(s.maxProbes);
+        if (ImGui::InputInt("Probe cap (0 = 4x)", &budget))
+            s.maxProbes = uint32_t(std::clamp(budget, 0, 1 << 20));
+        if (layout.levels)
             s.visibility = true;
-        }
         else
             ImGui::Checkbox("Classify and relocate probes", &s.visibility);
         int lightSampler = int(s.lightSamplerMode);
         if (UI::ModeButtons("Light sampler", lightSampler, {"Light BVH", "Uniform (reference)"}))
             s.lightSamplerMode = LightSampler(lightSampler);
-        ImGui::SetItemTooltip("Selects lights for this volume's bake, including surface cache training.\n"
+        ImGui::SetItemTooltip("Selects lights for the scene bake, including surface cache training.\n"
                               "Sky visibility and the relightable sun are sampled separately.");
         ImGui::Checkbox("Diffuse surface cache", &s.surfaceCache);
-        ImGui::SetItemTooltip("Shares indirect bounces across probes in this volume.\n"
+        ImGui::SetItemTooltip("Shares indirect bounces across the scene field.\n"
                               "Can soften lighting across nearby surfaces. The cache is discarded after baking.");
         ImGui::BeginDisabled(!s.surfaceCache || !s.bounces);
         ImGui::Checkbox("Adaptive training", &s.adaptiveTraining);
@@ -1188,29 +1160,28 @@ namespace Editor
         ImGui::EndDisabled();
         if (!s.precomputeRadianceTransfer && !s.adaptiveGather)
             ImGui::Checkbox("Adaptive sampling", &s.adaptiveSampling);
-        uint32_t cap = s.Depth() ? std::min(1u << 20, s.maxProbes ? s.maxProbes : grid.Size() * 4) : grid.Size();
+        uint32_t cap = std::min(1u << 20, s.maxProbes ? s.maxProbes : lattice.Size() * 4);
+        if (!layout.levels) cap = std::min(cap, lattice.Size());
         auto bytes = sizeof(FProbeSH) +
             (s.precomputeRadianceTransfer ? sizeof(FProbeTransfer) : 0) + (s.sunHalfArc ? sizeof(FProbeSun) : 0);
-        auto dims = grid.Size() ? grid.counts - 1u : uint3(0);
+        auto dims = lattice.Size() ? lattice.counts - 1u : uint3(0);
         uint32_t cells = dims.x * dims.y * dims.z;
         double payload = double(cap) * bytes;
-        if (s.visibility || s.Depth())
+        if (s.visibility || layout.levels)
             payload += (cells + (cap + 31) / 32) * sizeof(uint32_t);
-        if (s.Depth())
+        if (layout.levels)
         {
-            uint32_t bricks = std::min(cells * (s.Depth() == 2 ? 28u : 1u), cap / 8);
+            uint32_t bricks = std::min(cells * (layout.levels == 2 ? 28u : 1u), cap / 8);
             payload += bricks * sizeof(FProbeBrick) + (cells + 27 * bricks) * sizeof(FProbeCellVisibility);
-            if (s.Depth() == 2)
+            if (layout.levels == 2)
                 payload += std::min(cells, bricks) * 27 * sizeof(uint32_t);
         }
-        ImGui::Text("%u base probes, up to %.2f MiB", grid.Size(), payload / 1048576.);
-        if (grid != previousGrid && !scene->SetProbeWorldGrid(s, grid))
-            error = "Give the probe volume and its parents nonzero scale.";
-        if (before != s)
+        ImGui::Text("%u base probes, up to %.2f MiB", lattice.Size(), payload / 1048576.);
+        if (before != s || previousRegion != region)
             RecordProbeEdit(presetChanged ? "Apply probe bake preset" : "Edit probe volume");
         bool rt = device->GetCapabilities().raytracingInline;
-        ImGui::BeginDisabled(!CanBakeProbes());
-        if (ImGui::Button("Bake selected"))
+        ImGui::BeginDisabled(!CanBakeProbes() || !lattice.Size() || cap < lattice.Size());
+        if (ImGui::Button("Bake scene"))
             RequestProbeBake();
         ImGui::EndDisabled();
         ImGui::SameLine();
@@ -1254,78 +1225,33 @@ namespace Editor
             ImGui::TextWrapped("Baking requires ray queries. You can load a saved field here.");
         else if (playing)
             ImGui::TextUnformatted("Pause playback to bake.");
-        else if (cap < grid.Size())
+        else if (cap < lattice.Size())
             ImGui::TextWrapped("Increase the probe cap or base spacing to fit the base grid.");
-        else if (!grid.Size())
-            ImGui::TextWrapped("Use increasing bounds and at most 1,048,576 probes.");
+        else if (!lattice.Size())
+            ImGui::TextWrapped("Check visible bounds and spacing. The scene grid must fit 1,048,576 probes.");
         ImGui::End();
     }
 
     void Workspace::PublishProbes()
     {
-        auto& regions = scene->probeRegions;
-        std::erase_if(probeDiagnostics, [&](auto& pair)
-                      { return std::ranges::none_of(regions, [&](auto& r) { return r.field == pair.first; }); });
-        size_t count = 0;
-        for (auto& r : regions)
-            count += r.field && scene->ProbeVisible(r);
-        if (count == publishedProbes.size() &&
-            std::ranges::all_of(publishedProbes,
-                                [&](auto& p)
-                                {
-                                    if (p.index >= regions.size())
-                                        return false;
-                                    auto& r = regions[p.index];
-                                    return scene->ProbeVisible(r) && r.field == p.field && r.priority == p.priority &&
-                                        r.blend == p.blend;
-                                }))
-            return;
-
-        // Keep the committed table intact until every new field is resident.
+        auto& field = scene->probes.field;
+        if (publishedProbes == field) return;
         auto& gpu = *scene->gpu;
-        Vector<PublishedProbe> next(GLOBAL_ALLOC);
-        for (size_t i = 0; i < regions.size(); ++i)
-            if (auto& r = regions[i]; r.field && scene->ProbeVisible(r))
-                next.push_back({r.field, r.priority, r.blend, i});
-        std::sort(next.begin(), next.end(), [](auto& a, auto& b)
-                  { return a.priority == b.priority ? a.index > b.index : a.priority > b.priority; });
-        Vector<ProbeVolumeHandle> handles(GLOBAL_ALLOC), added(GLOBAL_ALLOC);
-        Vector<float> blends(GLOBAL_ALLOC);
-        auto old = scene->probeHandles;
-        for (auto& p : next)
+        ProbeVolumeHandle next;
+        if (field && gpu.Upload(*field, next) != GPUScene::Result::Ready)
         {
-            ProbeVolumeHandle handle;
-            for (size_t i = 0; i < publishedProbes.size(); ++i)
-                if (old[i].IsValid() && publishedProbes[i].field == p.field)
-                {
-                    handle = old[i];
-                    old[i] = {};
-                    break;
-                }
-            if (!handle.IsValid())
-            {
-                if (gpu.Upload(*p.field, handle) != GPUScene::Result::Ready)
-                {
-                    for (auto h : added)
-                        gpu.Retire(h);
-                    error = Format("Could not upload probe volume '{}'.", regions[p.index].name);
-                    return;
-                }
-                added.push_back(handle);
-            }
-            handles.push_back(handle);
-            blends.push_back(p.blend);
+            error = "Could not upload the scene probe field.";
+            return;
         }
-        bool changedCoverage = next.empty() != publishedProbes.empty();
-        scene->probeHandles = std::move(handles);
-        scene->probeBlends = std::move(blends);
-        publishedProbes = std::move(next);
+        auto old = scene->probeHandle;
+        scene->probeHandle = next;
+        publishedProbes = field;
+        std::erase_if(probeDiagnostics, [&](auto& pair) { return pair.first != field; });
         scene->Commit();
-        if (changedCoverage)
+        if (old.IsValid() != next.IsValid())
             ConfigureViews(true);
-        for (auto h : old)
-            if (h.IsValid())
-                gpu.Retire(h);
+        if (old.IsValid())
+            gpu.Retire(old);
     }
 
     UI::Progress Workspace::ProbeProgress() const
@@ -1370,28 +1296,20 @@ namespace Editor
             AdvanceReflectionBake();
             return;
         }
-        auto* target = &SelectedProbe();
-        if (bakingRegion && bakingRegion->node >= 0 && (requestProbeBake || probeBake.Active()))
-        {
-            auto i = scene->ProbeIndex(bakingRegion->node);
-            if (i >= 0)
-                target = &scene->probeRegions[i];
-        }
-        auto& region = *target;
+        auto& probes = scene->probes;
         if ((requestProbeBake || probeBake.Active()) &&
-            (!bakingRegion || *bakingRegion != region || bakingGrid != scene->ProbeWorldGrid(region) ||
-             !scene->ProbeVisible(region)))
+            (!bakingProbes || *bakingProbes != probes || bakingLayout.hash != scene->ProbeLayout().hash))
         {
             CancelProbeBake();
             requestProbeBake = false;
-            error = "Probe volume changed during baking. Restart the bake.";
+            error = "Probe placement or settings changed during baking. Restart the scene bake.";
         }
         if (requestProbeBake && !dirty)
         {
             requestProbeBake = false;
             if (!PrepareProbeScene())
                 return;
-            auto settings = ProbeSettings(region, bakingGrid);
+            auto settings = ProbeSettings(probes, bakingLayout);
             settings.collectDebug = true;
             settings.retainSurfaces = retainProbeSurfaces;
             if (!probeBake.Begin(device, *pipelineCache, jobs.get(), *probeBakeScene, settings, error))
@@ -1412,10 +1330,11 @@ namespace Editor
             probeBakeScene.reset();
             completedPaths = debug->tracedPaths;
             completedProbeDebug = debug;
+            result.layoutHash = bakingLayout.hash;
             pendingProbes.emplace(std::move(result));
         }
         if (!requestProbeBake)
-            bakingRegion.reset();
+            bakingProbes.reset();
         if (pendingProbes || clearProbes)
         {
             FinishEdit();
@@ -1432,30 +1351,34 @@ namespace Editor
                 pendingProbes->sourceHash = key;
                 if (imported)
                 {
-                    auto importedRegion = region;
-                    importedRegion.Adopt(*pendingProbes);
-                    if (!scene->SetProbeWorldGrid(importedRegion, pendingProbes->grid))
+                    if (scene->probeRegions.empty())
                     {
-                        pendingProbes.reset();
-                        error = "Give the probe volume and its parents nonzero scale.";
-                        return;
+                        draftProbe.grid = pendingProbes->grid;
+                        draftProbe.maxLevel = (pendingProbes->bakeOptions & FProbeVolume::SecondLevel) ? 2 :
+                            (pendingProbes->bakeOptions & FProbeVolume::AdaptiveLayout) ? 1 : 0;
+                        probes.Adopt(*pendingProbes);
                     }
-                    region = std::move(importedRegion);
+                    else
+                    {
+                        auto spacing = probes.spacing;
+                        probes.Adopt(*pendingProbes);
+                        probes.spacing = spacing;
+                    }
                 }
-                else if (region.field && !region.field->transfer.empty() && pendingProbes->transfer.empty())
+                else if (probes.field && !probes.field->transfer.empty() && pendingProbes->transfer.empty())
                 {
-                    region.precomputeRadianceTransfer = false;
-                    region.sunHalfArc = 0;
+                    probes.precomputeRadianceTransfer = false;
+                    probes.sunHalfArc = 0;
                 }
-                region.field = ConstructShared<FProbeVolume>(GLOBAL_ALLOC, std::move(*pendingProbes));
+                probes.field = ConstructShared<FProbeVolume>(GLOBAL_ALLOC, std::move(*pendingProbes));
                 if (debug)
-                    probeDiagnostics.emplace_back(region.field, std::move(debug));
+                    probeDiagnostics.emplace_back(probes.field, std::move(debug));
                 pendingProbes.reset();
             }
             else
-                region.field.reset();
+                probes.field.reset();
             scene->probeIssue.clear();
-            RecordProbeEdit(clearProbes ? "Clear probe volume" : "Set probe volume");
+            RecordProbeEdit(clearProbes ? "Clear scene probes" : "Set scene probes");
             clearProbes = false;
             FinishEdit();
         }

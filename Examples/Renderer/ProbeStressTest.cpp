@@ -150,7 +150,7 @@ namespace
 
         void Commit(GPUScene& gpu, ProbeVolumeHandle probes = {}) const
         {
-            auto scene = gpu.BeginScene(uint32_t(blocks.size()), Materials, 1, false, 0, probes.IsValid() ? 1 : 0);
+            auto scene = gpu.BeginScene(uint32_t(blocks.size()), Materials, 1);
             std::copy(blocks.begin(), blocks.end(), scene.instances.begin());
             constexpr float albedo[] = {.68f, .18f, .86f, .57f, 0, 0};
             for (uint32_t i = 0; i < Materials; ++i)
@@ -161,7 +161,7 @@ namespace
             scene.materials[Inside].emissiveFactor = {0, .72f, 1.2f};
             scene.lights[0] = {.flags = kGSLightTypeEnvironment, .power = 0};
             if (probes.IsValid())
-                scene.probeVolumes[0] = probes;
+                scene.probeField = probes;
             gpu.EndScene(scene);
         }
     };

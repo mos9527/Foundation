@@ -479,8 +479,8 @@ namespace ProbeExample
                 v.samplePositions.resize(v.probes.size(), float3(0, 0, 1));
             CHECK(v.FinalizeSampling());
             CHECK(gpu.Upload(v, h) == GPUScene::Result::Ready);
-            auto t = gpu.BeginScene(1, 1, 1, false, 0, 1);
-            t.probeVolumes[0] = h;
+            auto t = gpu.BeginScene(1, 1, 1);
+            t.probeField = h;
             t.instances[0] = {.resourceIndex = box.index};
             t.materials[0] = {.normalTexture = normalMap.index, .baseColorFactor = float4(1)};
             t.lights[0] = {.flags = kGSLightTypeEnvironment, .power = 0};
@@ -838,8 +838,8 @@ namespace ProbeExample
             ProbeVolumeHandle h;
             CHECK(v.FinalizeSampling());
             CHECK(gpu.Upload(v, h) == GPUScene::Result::Ready);
-            auto t = gpu.BeginScene(1, 1, 1, false, 0, 1);
-            t.probeVolumes[0] = h;
+            auto t = gpu.BeginScene(1, 1, 1);
+            t.probeField = h;
             t.instances[0] = {.resourceIndex = box.index};
             t.materials[0] = {.baseColorFactor = float4(1)};
             t.lights[0] = {.flags = kGSLightTypeEnvironment, .power = 0};
@@ -1248,14 +1248,14 @@ namespace ProbeExample
         bool viewBack = false;
         auto render = [&](bool local, bool apv, bool screen = false, bool exact = false)
         {
-            auto t = gpu.BeginScene(1, 1, 1, false, 0, apv ? 1 : 0);
+            auto t = gpu.BeginScene(1, 1, 1);
             t.instances[0] = {.transform = {receiverX, 0, 0}, .resourceIndex = box.index};
             t.materials[0] = {.baseColorFactor = float4(1), .metallicFactor = 1, .roughnessFactor = .03f};
             t.lights[0] = {.flags = kGSLightTypeEnvironment, .power = 0};
             if (local)
                 t.reflectionProbes = {&probe, 1};
             if (apv)
-                t.probeVolumes[0] = field;
+                t.probeField = field;
             gpu.EndScene(t);
             CHECK(gpu.HasNormalizedReflections() == (local && probe.maximumGain > 0));
             RendererConfig cfg{.viewFlags = {}, .renderExtent = {64, 64}};
@@ -1341,14 +1341,14 @@ namespace ProbeExample
         CHECK(gpu.Upload(field, handle) == GPUScene::Result::Ready);
         auto render = [&](uint32_t mask, uint32_t lights = 1u, bool bilinear = false)
         {
-            auto t = gpu.BeginScene(1, 1, lights, false, 0, 1);
+            auto t = gpu.BeginScene(1, 1, lights);
             t.instances[0] = {.resourceIndex = box.index};
             t.materials[0] = {.baseColorFactor = float4(1), .metallicFactor = 0, .roughnessFactor = .6f};
             t.lights[0] = {.flags = kGSLightTypeEnvironment, .power = 0};
             for (uint32_t i = 1; i < lights; ++i)
                 t.lights[i] = {.flags = kGSLightTypeDirectional, .color = float3(1),
                                .power = i == 1 ? 1.f : 0.f, .direction = {0, 0, -1}};
-            t.probeVolumes[0] = handle;
+            t.probeField = handle;
             gpu.EndScene(t);
 
             auto* r = ctx.renderer.get();
@@ -1433,14 +1433,14 @@ namespace ProbeExample
             probe.rgb[0] = packHalf1x16(1.f);
         ProbeVolumeHandle handle;
         CHECK(gpu.Upload(field, handle) == GPUScene::Result::Ready);
-        auto scene = gpu.BeginScene(3, 1, 1, false, 0, 1);
+        auto scene = gpu.BeginScene(3, 1, 1);
         scene.instances[0] = {.scale = {6, 5, .1f}, .resourceIndex = box.index};
         for (int i = 0; i < 2; ++i)
             scene.instances[1 + i] = {.transform = {i ? .24f : -.24f, 0, .4f},
                                       .scale = {.4f, 4, .1f}, .resourceIndex = box.index};
         scene.materials[0] = {.baseColorFactor = float4(1), .metallicFactor = 0, .roughnessFactor = 1};
         scene.lights[0] = {.flags = kGSLightTypeEnvironment, .power = 0};
-        scene.probeVolumes[0] = handle;
+        scene.probeField = handle;
         gpu.EndScene(scene);
 
         Array<float, w * h> rawCut{};
@@ -3827,21 +3827,12 @@ namespace ProbeExample
         CHECK(!DecodeProbeVolume({bytes.data(), 11}, b));
         ProbeVolumeHandle handle;
         CHECK(gpu.Upload(a, handle) == GPUScene::Result::Ready);
-        ProbeVolumeHandle detail;
-        float blends[] = {.25f, 0};
         auto commit = [&](bool active, float sky = 1.f, float sunAngle = 0.f, bool mapped = false, float azimuth = 0.f,
                           float tilt = 0.f, float albedo = 0.f)
         {
-            auto t = gpu.BeginScene(1, 1, 2, false, 0, active ? (detail.IsValid() ? 2 : 1) : 0);
+            auto t = gpu.BeginScene(1, 1, 2);
             if (active)
-            {
-                t.probeVolumes[0] = handle;
-                if (detail.IsValid())
-                {
-                    t.probeVolumes[1] = detail;
-                    t.probeBlendDistances = blends;
-                }
-            }
+                t.probeField = handle;
             t.instances[0] = {.resourceIndex = box.index};
             t.materials[0] = {.baseColorFactor = {albedo, albedo, albedo, 1}, .roughnessFactor = 1};
             t.lights[0] = {.flags =
@@ -3858,11 +3849,7 @@ namespace ProbeExample
         };
         auto first = commit(true);
         CHECK(commit(true).probeVolumes.offset == first.probeVolumes.offset);
-        CHECK(gpu.Upload(b, detail) == GPUScene::Result::Ready);
-        auto pair = commit(true);
-        CHECK(pair.probeVolumes.count == 2 && pair.probeHash != first.probeHash);
-        blends[0] = .5f;
-        CHECK(commit(true).probeHash != pair.probeHash);
+        CHECK(first.probeVolumes.count == 1);
         auto directional = a;
         directional.transfer.resize(8);
         for (auto& t : directional.transfer)
@@ -3872,10 +3859,9 @@ namespace ProbeExample
         }
         gpu.Retire(handle);
         CHECK(gpu.Upload(directional, handle) == GPUScene::Result::Ready);
-        blends[0] = 1;
         commit(true);
-        // V(w) = .5 + .3*w.z becomes .7 at roughness one, or .85 halfway to the open field.
-        CheckProbePixels(ctx, gpu, {{32, 32, 217}, {42, 32, 217}});
+        // V(w) = .5 + .3*w.z becomes .7 at roughness one.
+        CheckProbePixels(ctx, gpu, {{32, 32, 179}, {42, 32, 179}});
 #if FOUNDATION_WITH_FSR
         CheckFSRHistory(ctx, gpu);
 #endif
@@ -3888,11 +3874,8 @@ namespace ProbeExample
         CHECK(EncodeProbeVolume(directional, bytes) && DecodeProbeVolume(bytes, directional));
         gpu.Retire(handle);
         CHECK(gpu.Upload(directional, handle) == GPUScene::Result::Ready);
-        blends[0] = 0;
         commit(true);
         CheckProbePixels(ctx, gpu, {{32, 32, 134}, {42, 32, 255}});
-        gpu.Retire(detail);
-        detail = {};
         // Both layers are valid. Keep the biased position outside the transition
         // band when checking the open and closed sky samples independently.
         directional.grid.lower.x = .42f;
@@ -3954,18 +3937,29 @@ namespace ProbeExample
         CHECK(gpu.Upload(corner, handle) == GPUScene::Result::Ready);
         commit(true);
         CheckProbePixels(ctx, gpu, {{32, 32, 254}});
-        // Once the base is also blocked, a usable lower-priority volume supplies the remainder.
-        corner.validity[0] = 0;
-        CHECK(corner.FinalizeSampling());
-        auto closed = a;
-        closed.transfer.resize(closed.probes.size());
+        // Within a single grid, uncovered base cells use sky even when their
+        // corners have valid (occluded) transfer. Check both sides of the mask.
+        FProbeVolume partial;
+        partial.grid = {{-1.25f, -1, -1}, {.75f, 1, 1}, {3, 2, 2}};
+        partial.probes.resize(12);
+        partial.transfer.resize(12);
+        partial.coverage = {1};
         gpu.Retire(handle);
-        CHECK(gpu.Upload(corner, handle) == GPUScene::Result::Ready);
-        CHECK(gpu.Upload(closed, detail) == GPUScene::Result::Ready);
+        CHECK(gpu.Upload(partial, handle) == GPUScene::Result::Ready);
+        commit(true);
+        CheckProbePixels(ctx, gpu, {{32, 32, 255}});
+        partial.coverage = {2};
+        gpu.Retire(handle);
+        CHECK(gpu.Upload(partial, handle) == GPUScene::Result::Ready);
         commit(true);
         CheckProbePixels(ctx, gpu, {{32, 32, 0}});
-        gpu.Retire(detail);
-        detail = {};
+        // Unsupported cells fall back to the open sky.
+        corner.validity[0] = 0;
+        CHECK(corner.FinalizeSampling());
+        gpu.Retire(handle);
+        CHECK(gpu.Upload(corner, handle) == GPUScene::Result::Ready);
+        commit(true);
+        CheckProbePixels(ctx, gpu, {{32, 32, 255}});
         gpu.Retire(handle);
         CHECK(gpu.Query(handle) == GPUScene::Result::InvalidHandle);
         auto old = handle;
@@ -3988,6 +3982,64 @@ namespace ProbeExample
         settings.guide = ProbeGuide::Uniform; // Reference for the guided PRT comparisons below.
         settings.precomputeRadianceTransfer = false; // Compare fixed SH against an unoccluded white sky.
         String error;
+        {
+            // Two 3x bricks share one face, as do the 9x bricks on either side
+            // of their boundary. A disconnected box requests just base coverage.
+            ProbePlacement boxes[]{
+                {{{0, 0, 0}, {2, 1, 1}}, 1, 1},
+                {{{.75f, .05f, .05f}, {1.25f, .3f, .3f}}, 2, 2},
+                {{{4, 0, 0}, {5, 1, 1}}, 0, 0},
+                {{{0, 0, 0}, {1, 1, 1}}, 0, 0}};
+            auto cfg = settings;
+            cfg.grid = {{0, 0, 0}, {5, 1, 1}, {6, 2, 2}};
+            cfg.regions = boxes;
+            cfg.samples = 256;
+            cfg.surfaceCache = false;
+            cfg.adaptive = true;
+            cfg.subdivisionLevels = 2;
+            cfg.maxProbes = 24 + 100 + 100;
+            FProbeVolume merged, reordered;
+            CHECK_MSG(BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, cfg, merged, error), "{}", error);
+            CHECK(merged.Valid() && merged.probes.size() == cfg.maxProbes && merged.bricks.size() == 4);
+            CHECK(merged.coverage.size() == 1 && merged.coverage[0] == 0b10011);
+            CHECK(merged.cells[0] == 0 && merged.cells[1] == 1 && merged.cells[4] == ~0u);
+            CHECK(merged.children.size() == 54 && merged.children[2] == 2 && merged.children[27] == 3);
+            CHECK(merged.bricks[0].index[7] == merged.bricks[1].index[4]);
+            CHECK(merged.bricks[2].index[7] == merged.bricks[3].index[4]);
+            CHECK(!merged.ProbeValid(3) && merged.ProbeValid(4));
+            Vector<unsigned char> encoded(GLOBAL_ALLOC);
+            CHECK(EncodeProbeVolume(merged, bytes) && DecodeProbeVolume(bytes, reordered));
+            CHECK(reordered.coverage == merged.coverage);
+            std::ranges::reverse(boxes);
+            CHECK(BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, cfg, reordered, error));
+            CHECK(EncodeProbeVolume(reordered, encoded) && encoded == bytes);
+            --cfg.maxProbes;
+            ProbeBake overBudget;
+            CHECK(!overBudget.Begin(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, cfg, error));
+            CHECK(!overBudget.Active() && error.find("budget") != String::npos);
+
+            // Exact contact with a neighboring third must not force another brick.
+            boxes[0] = {{{0, 0, 0}, float3(1.f / 3.f)}, 2, 2};
+            cfg.regions = {boxes, 1};
+            cfg.grid = {{0, 0, 0}, {1, 1, 1}, {2, 2, 2}};
+            cfg.maxProbes = 8 + 56 + 56;
+            CHECK_MSG(BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, cfg, merged, error), "{}", error);
+            CHECK(merged.bricks.size() == 2 && merged.children.size() == 27 && merged.children[0] == 1);
+
+            // A narrow diagonal intersects seven cells, despite a 3x3 bounding box.
+            mat3 axes = mat3_cast(angleAxis(quarter_pi<float>(), float3(0, 1, 0)));
+            float3 center = transpose(axes) * float3(1.5f, .5f, 1.5f);
+            float3 halfSize(1.75f, .3f, .05f);
+            boxes[0] = {{center - halfSize, center + halfSize}, 0, 0};
+            boxes[0].box.axes = axes;
+            cfg.grid = {{0, 0, 0}, {3, 1, 3}, {4, 2, 4}};
+            cfg.adaptive = false;
+            CHECK_MSG(BakeProbeVolume(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, cfg, merged, error), "{}", error);
+            CHECK(merged.coverage.size() == 1 && merged.coverage[0] == 0b011111110);
+            cfg.maxProbes = cfg.grid.Size() - 1;
+            CHECK(!overBudget.Begin(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, cfg, error));
+            CHECK(!overBudget.Active() && error.find("base grid") != String::npos);
+        }
         ProbeBake job;
         CHECK(job.Begin(ctx.device, *ctx.pipelineCache, ctx.jobs.get(), gpu, settings, error));
         CHECK(job.Advance(gpu, error) && job.Progress() > 0);

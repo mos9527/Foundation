@@ -230,7 +230,7 @@ namespace Editor
         }
         void BindLightmap(RendererConfig& cfg);
         SharedPtr<const FProbeDebug> probeMetrics;
-        uint32_t metricRow{}, metricBudget{};
+        uint32_t metricBudget{};
         RHIDeviceScopedHandle<RHIBuffer> metricUpload;
         void AddProbeMetricPass(RendererOutputs& out, RendererResources const& resources);
         Vector<ProbeMarker> probeMarkers{GLOBAL_ALLOC};
@@ -238,7 +238,6 @@ namespace Editor
         // Per-view display adjustments stay out of camera settings, Play and still renders.
         float probeLitEV{}, probeIrradianceEV{}, probeBakeEV{};
         float probeRadius{}, probeSphereExposure{1.f};
-        uint32_t probeRow{};
         void AddProbeGizmoPass(ResourceHandle target, RendererOutputs const& out, RendererResources const& resources);
         using FocusGuide = FocusGuidePush;
         FocusGuide focusGuide{};

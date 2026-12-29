@@ -199,7 +199,7 @@ namespace Editor
         Span<const float> mask{}; // Compiled per clip channel. Empty means full coverage.
     };
 
-    struct ProbeRegion;
+    struct SceneProbes;
     struct ProbeBakePreset
     {
         const char* name;
@@ -208,8 +208,8 @@ namespace Editor
         uint32_t requiredPercent;
         bool adaptiveStaticSampling;
 
-        bool Matches(ProbeRegion const& region) const;
-        void Apply(ProbeRegion& region) const;
+        bool Matches(SceneProbes const& region) const;
+        void Apply(SceneProbes& region) const;
     };
 
     namespace ProbePresets
@@ -219,14 +219,27 @@ namespace Editor
         inline constexpr ProbeBakePreset Exhaustive{"Exhaustive", 16384, 16384, .05f, 2.5e-5f, 100, false};
     }
 
-    // Authored bounds can diverge from the resident field until the next bake.
+    // Nodes specify placement only. Every visible box contributes to one bake.
     struct ProbeRegion
     {
         String name{"Scene"};
         int node{-1};
         FProbeGrid grid{};
-        float spacing{2.f}, minimumSpacing{.22f}, blend{.5f};
-        int priority{}, levels{2};
+        int minLevel{}, maxLevel{2};
+        bool operator==(ProbeRegion const&) const = default;
+    };
+
+    struct SceneProbeLayout
+    {
+        Vector<ProbePlacement> regions{GLOBAL_ALLOC};
+        FProbeGrid grid{};
+        uint64_t hash{};
+        int levels{};
+    };
+
+    struct SceneProbes
+    {
+        float spacing{2.f};
         uint32_t samples{ProbePresets::Balanced.gather}, trainingSamples{}, bounces{4}, maxProbes{32768};
         bool adaptiveGather{};
         ProbeGuide guide{ProbeBakeSettings::DefaultGuide};
@@ -242,21 +255,7 @@ namespace Editor
         LightSampler lightSamplerMode{LightSampler::BVH};
         float sunHalfArc{};
         SharedPtr<const FProbeVolume> field;
-        bool operator==(ProbeRegion const&) const = default;
-        void UpdateGrid()
-        {
-            if (spacing > 0)
-                grid.SetSpacing(spacing);
-        }
-        int Depth() const
-        {
-            if (!spacing)
-                return levels;
-            int depth = 0;
-            for (float size = spacing / 3; depth < levels && size >= minimumSpacing; size /= 3)
-                ++depth;
-            return depth;
-        }
+        bool operator==(SceneProbes const&) const = default;
         void Adopt(FProbeVolume const& volume);
     };
 
@@ -295,6 +294,7 @@ namespace Editor
         Vector<ScriptModule> modules{GLOBAL_ALLOC}; // Embedded once per portable or cooked scene.
         RenderSettings renderSettings;
         Vector<ProbeRegion> probeRegions{GLOBAL_ALLOC};
+        SceneProbes probes;
         String probeIssue;
         SceneLightmap lightmap;
         String lightmapIssue;
@@ -303,7 +303,8 @@ namespace Editor
         mat4 RestWorld(int node) const;
         FProbeGrid ProbeWorldGrid(ProbeRegion const& region) const;
         bool SetProbeWorldGrid(ProbeRegion& region, FProbeGrid grid) const;
-        bool ProbeGridMatches(ProbeRegion const& region) const;
+        SceneProbeLayout ProbeLayout(ProbeRegion const* draft = nullptr) const;
+        bool ProbeGridMatches() const;
         bool ProbeVisible(ProbeRegion const& region) const;
         String const& ProbeName(ProbeRegion const& region) const;
         uint64_t ProbeSourceHash(FProbeVolume const& volume) const;
@@ -392,8 +393,7 @@ namespace Editor
             GeometryHandle geometry;
         };
         Map<WeakPtr<const Asset::Mesh>, LightmapMesh, std::owner_less<>> lightmapMeshes{GLOBAL_ALLOC};
-        Vector<ProbeVolumeHandle> probeHandles{GLOBAL_ALLOC};
-        Vector<float> probeBlends{GLOBAL_ALLOC};
+        ProbeVolumeHandle probeHandle{};
         Map<int, TextureHandle> matcaps{GLOBAL_ALLOC};
         Map<StringView, TextureHandle> viewLUTs{GLOBAL_ALLOC};
         Vector<TextureHandle> textureHandles{GLOBAL_ALLOC};

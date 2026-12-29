@@ -24,7 +24,7 @@
 #include "Details.hpp"
 #include "ProbeVisibility.hpp"
 
-static_assert(sizeof(GSProbeVolume) == 232 && sizeof(float3) == 12);
+static_assert(sizeof(GSProbeVolume) == 228 && sizeof(float3) == 12);
 
 GPUScene::Result GPUScene::Upload(FProbeVolume const& source, ProbeVolumeHandle& handle)
 {
@@ -404,46 +404,31 @@ bool GPUScene::Details::PrepareProbes(GPUSceneTables const& tables, UpdateResult
 {
     Span<const GSLight> lights = tables.probeLights.empty() ? Span<const GSLight>(tables.lights) : tables.probeLights;
     auto const& previous = owner.mLastUpdateResult;
-    uint64_t layout = tables.probeVolumes.empty() ? 0 : FNV1a64(tables.probeVolumes);
-    bool dynamic = false, sun = false;
-    for (auto h : tables.probeVolumes)
-    {
-        CHECK_MSG(owner.Query(h) == Result::Ready, "Invalid probe volume handle");
-        auto& v = mProbeSlots[h.index].volume;
-        dynamic |= !v.transfer.empty();
-        sun |= !v.sun.empty();
-    }
-    CHECK(tables.probeBlendDistances.empty() || tables.probeBlendDistances.size() == tables.probeVolumes.size());
-    res.probeHash = tables.probeBlendDistances.empty()
-        ? layout
-        : FNV1a64CombineBytes(layout, tables.probeBlendDistances.data(),
-                              tables.probeBlendDistances.size() * sizeof(float));
+    auto h = tables.probeField;
+    if (!h.IsValid())
+        return previous.probeVolumes.count != 0;
+    CHECK_MSG(owner.Query(h) == Result::Ready, "Invalid probe field handle");
+    auto const& v = mProbeSlots[h.index].volume;
+    bool dynamic = !v.transfer.empty();
+    res.probeHash = FNV1a64(h.index, h.version);
     if (dynamic)
     {
         res.probeHash = FNV1a64CombineBytes(res.probeHash, &lights[0], sizeof(GSLight));
         res.probeHash = FNV1a64CombineBytes(res.probeHash, owner.mEnvSHCoeffs.data(), sizeof(owner.mEnvSHCoeffs));
         res.probeHash = FNV1a64Combine(res.probeHash, owner.HasEnvironmentMap());
-        if (sun)
+        if (!v.sun.empty())
             for (auto& l : lights)
                 if (GSLightTypeCPU(l) == kGSLightTypeDirectional)
                     res.probeHash = FNV1a64CombineBytes(res.probeHash, &l, sizeof(l));
     }
-    if (res.probeHash == previous.probeHash && tables.probeVolumes.size() == previous.probeVolumes.count)
+    if (res.probeHash == previous.probeHash && previous.probeVolumes.count)
     {
         res.probeVolumes = previous.probeVolumes;
         res.probeSunOutOfRange = previous.probeSunOutOfRange;
         res.probeSunUnavailable = previous.probeSunUnavailable;
         return false;
     }
-    if (tables.probeVolumes.empty())
-        return true;
-
-    uint64_t tiles = 0;
-    for (auto h : tables.probeVolumes)
-    {
-        auto const& v = mProbeSlots[h.index].volume;
-        tiles += Product(CoarseTiles(v)) + v.bricks.size();
-    }
+    uint32_t tiles = Product(CoarseTiles(v)) + uint32_t(v.bricks.size());
     uint32_t side = 1;
     while (uint64_t(side) * side * side < tiles) ++side;
     atlas.extent = uint3(side, side, uint32_t((tiles + side * side - 1) / (side * side))) * 4u;
@@ -452,41 +437,32 @@ bool GPUScene::Details::PrepareProbes(GPUSceneTables const& tables, UpdateResult
     atlas.l0.resize(Product(atlas.extent));
     atlas.bands.resize(size_t(Product(atlas.extent)) * 24);
     atlas.hasSky = dynamic;
-    if (dynamic && (layout != mProbeLayoutHash || tables.probeVolumes.size() != mProbeRows.size()))
+    if (dynamic && h != mProbeLayout)
         atlas.sky.resize(size_t(Product(atlas.extent)) * 9, 0);
-    Lighting lighting{};
-    if (dynamic)
-        lighting = PrepareLighting(lights, owner.mEnvSHCoeffs, owner.HasEnvironmentMap());
-    uint32_t base = 0;
     Vector<FProbeSH> resolved(mAllocator);
-    for (auto h : tables.probeVolumes)
+    auto sh = v.probes.data();
+    if (dynamic)
     {
-        auto const& v = mProbeSlots[h.index].volume;
-        auto sh = v.probes.data();
-        if (!v.transfer.empty())
-        {
-            resolved.resize(v.probes.size());
-            res.probeSunUnavailable |= !Resolve(v, lighting, resolved.data(), mJobs, &res.probeSunOutOfRange);
-            sh = resolved.data();
-        }
-        uint32_t count = Product(CoarseTiles(v)) + uint32_t(v.bricks.size());
-        auto pack = [&](size_t begin, size_t end)
-        {
-            for (uint32_t i = uint32_t(begin); i < end; ++i)
-            {
-                auto indices = TileIndices(v, i);
-                PackTile(atlas.l0.data(), atlas.bands.data(), atlas.extent, base + i, indices, sh);
-                if (!atlas.sky.empty() && !v.transfer.empty())
-                    PackSkyTile(atlas.sky.data(), atlas.extent, base + i, v, indices);
-            }
-        };
-        if (mJobs && count >= 16)
-            mJobs->Wait(mJobs->ParallelFor("Pack probe atlas", count, 8,
-                                            [&](size_t begin, size_t end, JobContext&) { pack(begin, end); }));
-        else
-            pack(0, count);
-        base += count;
+        auto lighting = PrepareLighting(lights, owner.mEnvSHCoeffs, owner.HasEnvironmentMap());
+        resolved.resize(v.probes.size());
+        res.probeSunUnavailable = !Resolve(v, lighting, resolved.data(), mJobs, &res.probeSunOutOfRange);
+        sh = resolved.data();
     }
+    auto pack = [&](size_t begin, size_t end)
+    {
+        for (uint32_t i = uint32_t(begin); i < end; ++i)
+        {
+            auto indices = TileIndices(v, i);
+            PackTile(atlas.l0.data(), atlas.bands.data(), atlas.extent, i, indices, sh);
+            if (!atlas.sky.empty())
+                PackSkyTile(atlas.sky.data(), atlas.extent, i, v, indices);
+        }
+    };
+    if (mJobs && tiles >= 16)
+        mJobs->Wait(mJobs->ParallelFor("Pack probe atlas", tiles, 8,
+                                        [&](size_t begin, size_t end, JobContext&) { pack(begin, end); }));
+    else
+        pack(0, tiles);
     return true;
 }
 
@@ -539,7 +515,6 @@ void GPUScene::UploadProbeAtlas(RHICommandList* cmd)
 
 void GPUScene::Details::CommitProbes(GPUSceneTables const& tables, UpdateResult& res, ProbeAtlasPacking const& atlas)
 {
-    uint64_t layout = tables.probeVolumes.empty() ? 0 : FNV1a64(tables.probeVolumes);
     if (!mProbeAtlasStaging)
     {
         mProbeVolumes = ConstructUnique<UploadGPUPagedBuffer<GSProbeVolume>>(
@@ -549,14 +524,12 @@ void GPUScene::Details::CommitProbes(GPUSceneTables const& tables, UpdateResult&
         mProbeSpatial = ConstructUnique<UploadGPUPagedBuffer<uint32_t>>(mAllocator, mDevice, mAllocator,
                                                                         mUploadRetirement, 65536u, "Probe spatial data");
     }
-    uint32_t count = uint32_t(tables.probeVolumes.size());
-    bool rebuild = layout != mProbeLayoutHash || count != mProbeRows.size();
+    bool rebuild = tables.probeField != mProbeLayout;
     if (rebuild)
     {
         mProbeSpatial->BeginUpdate();
         mProbeStaticUploads.clear();
-        mProbeRows.resize(count);
-        mProbeLayoutHash = layout;
+        mProbeLayout = tables.probeField;
     }
     // Multiple edits may arrive before a draw. Only the latest atlas needs uploading.
     mProbeAtlasUploads.clear();
@@ -590,8 +563,10 @@ void GPUScene::Details::CommitProbes(GPUSceneTables const& tables, UpdateResult&
         stage(8, atlas.sky.data() + size_t(stride) * 4, size_t(stride) * 8);
         stage(9, atlas.sky.data() + size_t(stride) * 8, size_t(stride) * 2);
     }
+    if (!mProbeLayout.IsValid())
+        return;
     uint32_t partitionLUT = ~0u;
-    if (rebuild && count)
+    if (rebuild)
     {
         auto [data, first] = mProbeSpatial->AllocateMore(256 + std::size(kPartitions));
         partitionLUT = first;
@@ -599,73 +574,67 @@ void GPUScene::Details::CommitProbes(GPUSceneTables const& tables, UpdateResult&
             data[mask] = kPartitions[ProbePartition(mask)];
         std::copy_n(kPartitions, std::size(kPartitions), data + 256);
     }
-    uint32_t base = 0;
-    auto [rows, offset] = mProbeVolumes->Allocate(count);
-    res.probeVolumes = {offset, count};
-    for (uint32_t i = 0; i < count; i++)
+    auto const& v = mProbeSlots[mProbeLayout.index].volume;
+    auto& row = mProbeRow;
+    if (rebuild)
     {
-        auto const& v = mProbeSlots[tables.probeVolumes[i].index].volume;
-        auto& row = mProbeRows[i];
-        if (rebuild)
+        auto const& g = v.grid;
+        auto upload = [&](auto const& a)
         {
-            auto const& g = v.grid;
-            auto upload = [&](auto const& a)
+            if (a.empty())
+                return ~0u;
+            auto bytes = a.size() * sizeof(a[0]);
+            auto [data, first] = mProbeSpatial->AllocateMore(uint32_t(bytes / 4));
+            std::memcpy(data, a.data(), bytes);
+            return first;
+        };
+        row = {.origin = g.axes * g.lower, .extent = g.upper - g.lower,
+               .nx = g.counts.x, .ny = g.counts.y, .nz = g.counts.z,
+               .atlasWidth = atlas.extent.x / 4u,
+               .atlasInvExtent = 1.f / float3(atlas.extent), .children = upload(v.children),
+               .coverage = upload(v.coverage), .cells = upload(v.cells), .bricks = upload(v.bricks),
+               .brickNeighbors = upload(v.brickNeighbors), .visibility = upload(PackProbeVisibility(v)),
+               .validityBits = upload(v.cellVisibility.empty() ? v.cellValidity : v.validity),
+               .partitionLUT = partitionLUT, .cellPartitions = ~0u,
+               .skyTextures = {~0u, ~0u, ~0u},
+               .samplePositions = mDevice->GetCapabilities().raytracingInline ? upload(v.samplePositions) : ~0u,
+               .sharedFaces = upload(v.sharedFaces)};
+        if (!v.cellVisibility.empty())
+        {
+            uint32_t cells = uint32_t(v.cellVisibility.size());
+            auto [data, first] = mProbeSpatial->AllocateMore((cells + 7) / 8);
+            row.cellPartitions = first;
+            for (uint32_t j = 0; j < cells; j += 8)
             {
-                if (a.empty())
-                    return ~0u;
-                auto bytes = a.size() * sizeof(a[0]);
-                auto [data, first] = mProbeSpatial->AllocateMore(uint32_t(bytes / 4));
-                std::memcpy(data, a.data(), bytes);
-                return first;
-            };
-            row = {.origin = g.axes * g.lower, .extent = g.upper - g.lower,
-                   .nx = g.counts.x, .ny = g.counts.y, .nz = g.counts.z,
-                   .atlasBase = base, .atlasWidth = atlas.extent.x / 4u,
-                   .atlasInvExtent = 1.f / float3(atlas.extent), .children = upload(v.children),
-                   .cells = upload(v.cells), .bricks = upload(v.bricks),
-                   .brickNeighbors = upload(v.brickNeighbors), .visibility = upload(PackProbeVisibility(v)),
-                   .validityBits = upload(v.cellVisibility.empty() ? v.cellValidity : v.validity),
-                   .partitionLUT = partitionLUT, .cellPartitions = ~0u,
-                   .skyTextures = {~0u, ~0u, ~0u},
-                   .samplePositions = mDevice->GetCapabilities().raytracingInline ? upload(v.samplePositions) : ~0u,
-                   .sharedFaces = upload(v.sharedFaces)};
-            if (!v.cellVisibility.empty())
-            {
-                uint32_t cells = uint32_t(v.cellVisibility.size());
-                auto [data, first] = mProbeSpatial->AllocateMore((cells + 7) / 8);
-                row.cellPartitions = first;
-                for (uint32_t j = 0; j < cells; j += 8)
-                {
-                    uint32_t packed = 0;
-                    for (uint32_t k = 0; k < 8 && j + k < cells; ++k)
-                        packed |= ProbePartition(std::bit_cast<uint64_t>(v.cellVisibility[j + k])) << (4 * k);
-                    data[j / 8] = packed;
-                }
-            }
-            if (!v.transfer.empty())
-                std::copy_n(mProbeAtlasImages.slots + 7, 3, row.skyTextures);
-            std::copy_n(mProbeAtlasImages.slots, 7, row.atlasTextures);
-            // A shared probe may have several copies. Any copy represents the same sphere.
-            Vector<uint32_t> addresses(v.probes.size(), ~0u, mAllocator);
-            uint32_t tiles = Product(CoarseTiles(v)) + uint32_t(v.bricks.size());
-            for (uint32_t tile = 0; tile < tiles; ++tile)
-            {
-                auto indices = TileIndices(v, tile);
-                for (uint32_t k = 0; k < 64; ++k)
-                    addresses[indices.index[k]] = (base + tile) * 64 + k;
-            }
-            row.probes = {upload(addresses), uint32_t(addresses.size())};
-            base += tiles;
-            const mat3 dual = transpose(inverse(g.axes));
-            for (int a = 0; a < 3; ++a)
-            {
-                row.axes[a] = g.axes[a];
-                row.dual[a] = float4(dual[a], 1.f / length(dual[a]));
+                uint32_t packed = 0;
+                for (uint32_t k = 0; k < 8 && j + k < cells; ++k)
+                    packed |= ProbePartition(std::bit_cast<uint64_t>(v.cellVisibility[j + k])) << (4 * k);
+                data[j / 8] = packed;
             }
         }
-        row.blendDistance = tables.probeBlendDistances.empty() ? 0.f : tables.probeBlendDistances[i];
-        rows[i] = row;
+        if (!v.transfer.empty())
+            std::copy_n(mProbeAtlasImages.slots + 7, 3, row.skyTextures);
+        std::copy_n(mProbeAtlasImages.slots, 7, row.atlasTextures);
+        // A shared probe may have several copies. Any copy represents the same sphere.
+        Vector<uint32_t> addresses(v.probes.size(), ~0u, mAllocator);
+        uint32_t tiles = Product(CoarseTiles(v)) + uint32_t(v.bricks.size());
+        for (uint32_t tile = 0; tile < tiles; ++tile)
+        {
+            auto indices = TileIndices(v, tile);
+            for (uint32_t k = 0; k < 64; ++k)
+                addresses[indices.index[k]] = tile * 64 + k;
+        }
+        row.probes = {upload(addresses), uint32_t(addresses.size())};
+        const mat3 dual = transpose(inverse(g.axes));
+        for (int a = 0; a < 3; ++a)
+        {
+            row.axes[a] = g.axes[a];
+            row.dual[a] = float4(dual[a], 1.f / length(dual[a]));
+        }
     }
+    auto [rows, offset] = mProbeVolumes->Allocate(1);
+    res.probeVolumes = {offset, 1};
+    rows[0] = row;
 }
 
 RHIBuffer* GPUScene::GetProbeSpatialBuffer() const

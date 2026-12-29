@@ -629,59 +629,61 @@ namespace Editor
                 Archive<false> writer{&doc["render"]};
                 RenderFields(writer, view, streaming);
             }
-            for (auto const& region : scene.probeRegions)
+            if (!scene.probeRegions.empty() || scene.probes != SceneProbes{})
             {
-                auto& g = region.grid;
-                Json item = {{"nodeID", scene.nodes.at(region.node).documentID},
-                             {"priority", region.priority},
-                             {"blend", region.blend},
-                             {"lower", {g.lower.x, g.lower.y, g.lower.z}},
-                             {"upper", {g.upper.x, g.upper.y, g.upper.z}},
-                             {"counts", {g.counts.x, g.counts.y, g.counts.z}},
-                             {"spacing", region.spacing},
-                             {"minimumSpacing", region.minimumSpacing},
-                             {"levels", region.levels},
-                             {"samples", region.samples},
-                             {"adaptiveGather", region.adaptiveGather},
-                             {"gatherGuide", region.guide == ProbeGuide::Receiver ? "receiver" :
-                                             region.guide == ProbeGuide::Relit ? "relit" :
-                                             region.guide == ProbeGuide::Transport ? "transport" : "uniform"},
-                             {"targetGatherRSE", region.targetGatherRSE},
-                             {"maxGatherSamples", region.maxGatherSamples},
-                             {"trainingSamples", region.trainingSamples},
-                             {"adaptiveTraining", region.adaptiveTraining},
-                             {"stopAtCacheRSE", region.stopAtCacheRSE},
-                             {"perProbeRSE", region.perProbeRSE},
-                             {"requiredConvergence", region.requiredConvergence},
-                             {"initialTrainingSamples", region.initialTrainingSamples},
-                             {"maxCellSamples", region.maxCellSamples},
-                             {"targetCacheRSE", region.targetCacheRSE},
-                             {"absoluteTrainingTolerance", region.absoluteTrainingTolerance},
-                             {"bounces", region.bounces},
-                             {"maxProbes", region.maxProbes},
-                             {"visibility", region.visibility},
-                             {"adaptiveSampling", region.adaptiveSampling},
-                             {"precomputeRadianceTransfer", region.precomputeRadianceTransfer},
-                             {"surfaceCache", region.surfaceCache},
-                             {"lightSampler", region.lightSamplerMode == LightSampler::BVH ? "bvh" : "uniform"},
-                             {"sunHalfArc", region.sunHalfArc}};
-                if (g.axes != mat3(1))
-                    for (int i = 0; i < 3; ++i)
-                        item["axes"].push_back({g.axes[i].x, g.axes[i].y, g.axes[i].z});
-                if (region.field)
+                auto const& s = scene.probes;
+                Json item = {{"spacing", s.spacing},
+                             {"samples", s.samples},
+                             {"adaptiveGather", s.adaptiveGather},
+                             {"gatherGuide", s.guide == ProbeGuide::Receiver ? "receiver" :
+                                             s.guide == ProbeGuide::Relit ? "relit" :
+                                             s.guide == ProbeGuide::Transport ? "transport" : "uniform"},
+                             {"targetGatherRSE", s.targetGatherRSE},
+                             {"maxGatherSamples", s.maxGatherSamples},
+                             {"trainingSamples", s.trainingSamples},
+                             {"adaptiveTraining", s.adaptiveTraining},
+                             {"stopAtCacheRSE", s.stopAtCacheRSE},
+                             {"perProbeRSE", s.perProbeRSE},
+                             {"requiredConvergence", s.requiredConvergence},
+                             {"initialTrainingSamples", s.initialTrainingSamples},
+                             {"maxCellSamples", s.maxCellSamples},
+                             {"targetCacheRSE", s.targetCacheRSE},
+                             {"absoluteTrainingTolerance", s.absoluteTrainingTolerance},
+                             {"bounces", s.bounces},
+                             {"maxProbes", s.maxProbes},
+                             {"visibility", s.visibility},
+                             {"adaptiveSampling", s.adaptiveSampling},
+                             {"precomputeRadianceTransfer", s.precomputeRadianceTransfer},
+                             {"surfaceCache", s.surfaceCache},
+                             {"lightSampler", s.lightSamplerMode == LightSampler::BVH ? "bvh" : "uniform"},
+                             {"sunHalfArc", s.sunHalfArc}};
+                item["regions"] = Json::array();
+                for (auto const& r : scene.probeRegions)
+                {
+                    auto& g = r.grid;
+                    Json box = {{"nodeID", scene.nodes.at(r.node).documentID},
+                                {"lower", {g.lower.x, g.lower.y, g.lower.z}},
+                                {"upper", {g.upper.x, g.upper.y, g.upper.z}},
+                                {"minLevel", r.minLevel}, {"maxLevel", r.maxLevel}};
+                    if (g.axes != mat3(1))
+                        for (int i = 0; i < 3; ++i)
+                            box["axes"].push_back({g.axes[i].x, g.axes[i].y, g.axes[i].z});
+                    item["regions"].push_back(std::move(box));
+                }
+                if (s.field)
                 {
                     // Content-addressed siblings preserve the previous document on an interrupted save.
                     Vector<unsigned char> payload(GLOBAL_ALLOC);
-                    if (!EncodeProbeVolume(*region.field, payload))
+                    if (!EncodeProbeVolume(*s.field, payload))
                         throw std::runtime_error("invalid probe field");
                     auto hash = FNV1a64CombineBytes(kFNV1a64OffsetBasis, payload.data(), payload.size());
                     auto name = Format("probes-{:016x}.fapv", hash);
                     auto filename = ProjectLibrary::Text(std::filesystem::u8path(path).parent_path() / name.c_str());
-                    if (!SaveProbeVolume(filename.c_str(), *region.field))
+                    if (!SaveProbeVolume(filename.c_str(), *s.field))
                         throw std::runtime_error("could not save probe field");
                     item["file"] = name.c_str();
                 }
-                doc["diffuseProbes"].push_back(std::move(item));
+                doc["diffuseProbes"] = std::move(item);
             }
             if (scene.lightmap != SceneLightmap{})
             {
@@ -833,7 +835,7 @@ namespace Editor
     }
 
     bool DecodeJSONDocument(Span<const uint8_t> input, Vector<uint8_t>& bytes, String& error,
-                            Vector<ProbeReference>& probeFiles, LightmapReference& lightmapRef,
+                            ProbeDocument& probes, LightmapReference& lightmapRef,
                             RenderSettings& renderSettings)
     {
         try
@@ -864,34 +866,36 @@ namespace Editor
             }
             if (doc.contains("diffuseProbes"))
             {
-                auto const& items = doc.at("diffuseProbes");
-                if (!items.is_array() || items.size() > 64)
-                    throw std::runtime_error("invalid diffuse probe volumes");
-                for (auto const& item : items)
+                auto const& item = doc.at("diffuseProbes");
+                // Older documents can keep their box geometry. Independent
+                // field files and per-volume bake settings are obsolete.
+                auto const& boxes = item.is_array() ? item : item.at("regions");
+                if (!boxes.is_array())
+                    throw std::runtime_error("invalid diffuse probe regions");
+                for (auto const& box : boxes)
                 {
-                    if (!item.is_object())
-                        throw std::runtime_error("invalid diffuse probe volume");
-                    auto& ref = probeFiles.emplace_back();
-                    auto& a = ref.region;
-                    ref.owner = item.at("nodeID").get<uint64_t>();
+                    auto& ref = probes.regions.emplace_back();
+                    auto& r = ref.region;
+                    ref.owner = box.at("nodeID").get<uint64_t>();
                     if (!ref.owner)
                         throw std::runtime_error("missing probe volume owner");
                     for (int i = 0; i < 3; ++i)
                     {
-                        a.grid.lower[i] = item.at("lower").at(i);
-                        a.grid.upper[i] = item.at("upper").at(i);
-                        a.grid.counts[i] = item.at("counts").at(i);
-                        if (item.contains("axes"))
+                        r.grid.lower[i] = box.at("lower").at(i);
+                        r.grid.upper[i] = box.at("upper").at(i);
+                        if (box.contains("axes"))
                             for (int j = 0; j < 3; ++j)
-                                a.grid.axes[i][j] = item.at("axes").at(i).at(j);
+                                r.grid.axes[i][j] = box.at("axes").at(i).at(j);
                     }
-                    if (!a.grid.ValidAxes())
-                        throw std::runtime_error("invalid probe axes");
-                    a.priority = item.at("priority");
-                    a.blend = item.at("blend");
+                    r.minLevel = box.value("minLevel", 0);
+                    r.maxLevel = box.value("maxLevel", 2);
+                    if (!r.grid.Size() || r.minLevel < 0 || r.maxLevel > 2 || r.maxLevel < r.minLevel)
+                        throw std::runtime_error("invalid probe bounds or subdivision range");
+                }
+                if (item.is_object())
+                {
+                    auto& a = probes.settings;
                     a.spacing = item.at("spacing");
-                    a.minimumSpacing = item.at("minimumSpacing");
-                    a.levels = item.at("levels");
                     a.samples = item.at("samples");
                     a.adaptiveGather = item.value("adaptiveGather", false);
                     if (item.contains("gatherGuide"))
@@ -926,9 +930,7 @@ namespace Editor
                     a.precomputeRadianceTransfer =
                         item.value("precomputeRadianceTransfer", a.precomputeRadianceTransfer);
                     a.sunHalfArc = item.at("sunHalfArc");
-                    if (!(std::isfinite(a.blend) && a.blend >= 0 && std::isfinite(a.spacing) && a.spacing >= 0 &&
-                          std::isfinite(a.minimumSpacing) && a.minimumSpacing > 0 && a.levels >= 0 &&
-                          a.levels <= 2 && a.samples && a.samples <= (1u << 20) &&
+                    if (!(std::isfinite(a.spacing) && a.spacing > 0 && a.samples && a.samples <= (1u << 20) &&
                           a.targetGatherRSE > 0 && a.targetGatherRSE <= 1 &&
                           a.maxGatherSamples && a.maxGatherSamples <= (1u << 20) &&
                           (!a.adaptiveGather || a.maxGatherSamples >= a.samples) &&
@@ -940,15 +942,15 @@ namespace Editor
                           std::isfinite(a.absoluteTrainingTolerance) && a.absoluteTrainingTolerance >= 0 &&
                           a.maxProbes <= (1u << 20) && a.sunHalfArc >= 0 && a.sunHalfArc < 180))
                         throw std::runtime_error("invalid probe settings");
-                    a.UpdateGrid();
-                    if (!item.contains("file"))
-                        continue;
+                }
+                if (item.contains("file"))
+                {
                     auto const& rawName = item.at("file").get_ref<JsonString const&>();
                     StringView name(rawName.data(), rawName.size());
                     if (name.size() != 28 || !name.starts_with("probes-") || !name.ends_with(".fapv") ||
                         name.substr(7, 16).find_first_not_of("0123456789abcdef") != StringView::npos)
                         throw std::runtime_error("invalid diffuse probe reference");
-                    ref.file.assign(name.data(), name.size());
+                    probes.file.assign(name.data(), name.size());
                 }
             }
             if (doc.contains("lightmap"))

@@ -29,6 +29,11 @@ namespace Editor
     {
         ProbeRegion region;
         uint64_t owner{};
+    };
+    struct ProbeDocument
+    {
+        SceneProbes settings;
+        Vector<ProbeReference> regions{GLOBAL_ALLOC};
         String file;
     };
     struct LightmapReference
@@ -43,7 +48,8 @@ namespace Editor
         Vector<uint8_t> values{GLOBAL_ALLOC};
         SharedPtr<const Asset::Mesh> mesh;
         SharedPtr<const FTexture> image;
-        Vector<ProbeRegion> probes{GLOBAL_ALLOC};
+        Vector<ProbeRegion> probeRegions{GLOBAL_ALLOC};
+        SceneProbes probes;
         SceneLightmap lightmap;
         RenderSettings renderSettings;
         bool operator==(DocumentRow const&) const = default;

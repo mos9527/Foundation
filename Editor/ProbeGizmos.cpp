@@ -43,10 +43,10 @@ namespace Editor
         auto& data = *probeMetrics;
         struct Push
         {
-            uint32_t mode, row, count;
+            uint32_t mode, count;
             float scale;
         };
-        Push pc{config.probeDebug, metricRow, uint32_t(data.probes.size()), float(metricBudget)};
+        Push pc{config.probeDebug, uint32_t(data.probes.size()), float(metricBudget)};
         const void* records = data.probes.data();
         size_t stride = sizeof(FProbeDebug::Probe);
         if (surface)
@@ -148,7 +148,7 @@ namespace Editor
                 g->CmdSetPipeline(p, cmd);
                 g->CmdBindDescriptorSet(p, cmd, "gTextures3D", pool->GetDescriptorSet());
                 g->CmdSetPushConstant(p, cmd, RHIShaderStageBits::Vertex | RHIShaderStageBits::Fragment, 0,
-                                      ProbeGizmoPush{float2(displayExtent.x, displayExtent.y), probeRadius, probeRow,
+                                      ProbeGizmoPush{float2(displayExtent.x, displayExtent.y), probeRadius,
                                                      probeSphereExposure});
                 DrawGizmoQuads(p, g, cmd, probeMarkers, probeUploads);
             });
@@ -260,11 +260,29 @@ namespace Editor
             {
                 uint3 c{x, y, z};
                 float3 p = first + float3(c) * step;
+                // A vertex or edge can belong to any touching base cell.
+                // Omit the unused lattice between disjoint placements.
+                uint32_t edges = 7;
+                if (!field.coverage.empty())
+                {
+                    edges = 0;
+                    bool used = false;
+                    for (uint32_t k = 0; k < 8; ++k)
+                    {
+                        uint3 cell = c - uint3(k & 1, (k >> 1) & 1, k >> 2);
+                        if (any(greaterThanEqual(cell, cells))) continue;
+                        uint32_t id = cell.x + cells.x * (cell.y + cells.y * cell.z);
+                        if (!field.CellCovered(id)) continue;
+                        used = true;
+                        edges |= 7u ^ k;
+                    }
+                    if (!used) continue;
+                }
                 if (spheres)
                     marker(x + n.x * (y + n.y * z), p);
                 if (bricks)
                     for (int a = 0; a < 3; ++a)
-                        if (c[a] < cells[a])
+                        if (c[a] < cells[a] && (edges & (1u << a)))
                             line(p, a, IM_COL32(62, 159, 255, 180));
                 if (any(greaterThanEqual(c, cells)))
                     continue;
@@ -369,11 +387,9 @@ namespace Editor
             return false;
 
         auto& region = SelectedProbe();
-        auto& activeProbes = region.field;
-        auto row = std::ranges::find_if(publishedProbes, [&](auto& p) { return p.field == activeProbes; });
-        auto debug =
-            scene->ProbeVisible(region) && row != publishedProbes.end() ? FindProbeDebug(activeProbes) : nullptr;
-        auto mode = view.config.probeDebug;
+        auto& activeProbes = publishedProbes;
+        auto debug = FindProbeDebug(activeProbes);
+        int mode = view.config.probeDebug;
         int color = debug && showProbeSpheres ? probeColor : 0;
         if (color && ProbeMetricUnavailable(color, debug.get()))
             color = 0;
@@ -381,9 +397,8 @@ namespace Editor
             HeatLegend(origin, size, mode, activeProbes->paths, debug->targetCacheRSE);
         else if (color)
             HeatLegend(origin, size, color, activeProbes->paths, debug->targetCacheRSE);
-        if (scene->ProbeVisible(region) && row != publishedProbes.end() && (showProbeSpheres || showProbeBricks))
+        if (activeProbes && (showProbeSpheres || showProbeBricks))
         {
-            view.probeRow = uint32_t(row - publishedProbes.begin());
             view.probeSphereExposure = std::exp2(probeSphereEV);
             view.probeRadius = UI::Pixels(probeRadius) * view.displayExtent.y / size.y;
             DrawField(view, *activeProbes, debug.get(), showProbeSpheres, showProbeBricks, probeDistance);

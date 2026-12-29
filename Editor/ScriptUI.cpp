@@ -461,7 +461,7 @@ namespace Editor
             if (ImGui::MenuItem("Reflection Probe", nullptr, false, !reflection && node >= 0))
                 AddReflectionProbe(node);
             if (ImGui::MenuItem("Probe Volume", nullptr, false,
-                                node >= 0 && scene->ProbeIndex(node) < 0 && scene->probeRegions.size() < 64 &&
+                                node >= 0 && scene->ProbeIndex(node) < 0 &&
                                     !probeBake.Active() && !requestProbeBake))
                 AddProbeVolume(node);
             if (ImGui::MenuItem("Animator", nullptr, false, !animator))

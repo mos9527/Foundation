@@ -8,7 +8,7 @@ Dynamic triangle meshes always use a 20-byte `FDynamicVertex` with object-space 
 
 [Dynamic.cpp](Renderer/Dynamic.cpp) updates tree branches on the CPU and leaves in a compute shader. Run `ExampleRenderer_Dynamic --test` to check visibility and motion vectors for both streams offscreen.
 
-Rebuild shaders and recook older desktop scenes for FSCN v45. The editor regenerates rigid mesh products with APV topology data. Rebake older probe volumes to update placement.
+Rebuild shaders and recook older desktop scenes for FSCN v46. The editor regenerates rigid mesh products with APV topology data. Rebake diffuse probes into a single FAPV v13 field.
 
 ## Raster material gallery
 
@@ -299,23 +299,23 @@ Read the five columns from left to right as **octants**, **shared faces**, **poi
 
 Choose **Hierarchy → Add → Probe Volume** to place a box at the view pivot or under the selected parent. To attach one to an existing object, use **Object → Components → Add Component → Probe Volume**. Filter the hierarchy with `t:probe`, or click a box edge in the viewport. Press **F** to frame the selection.
 
-Use **Move (G)**, **Rotate (R)** and **Scale (Q)** to place the box. Its bounds and probe lattice follow the owner and its parents. The **Probe Volume** section also gives you a precise offset, size and spacing. Hiding the owner turns off its field. After changing the transform, rebake to update the lighting.
+Use **Move (G)**, **Rotate (R)** and **Scale (Q)** to place the box. Each box follows its owner and parents. The scene has one world-aligned grid. The Editor combines all visible boxes at bake time.
 
-The reader and writer support only FAPV v12. Rebake older fields and recook any scenes that embed them.
+The reader and writer support FAPV v13. Rebake older fields and recook scenes that embed them for FSCN v46.
 
 Adaptive bakes store eight visibility masks per cell. Each mask records which corner probes the center of that octant can see. If the octant center is behind the surface, the lookup steps toward the front using the surface normal. Within the selected cell, diffuse lighting and sky occlusion share smoothly blended corner weights from centers on the receiver side. **Validity** shows probe classification. **Weights** shows the surviving interpolation weight. **Exact visibility (RT)** bypasses baked occlusion and tests valid probes at their final gather positions against the live scene. Thin or moving blockers and transitions between cells can still give different results.
 
-Pause playback and open **Render → Diffuse probes…**. Fit or edit the bounds, choose a probe cap and select **Bake selected**. The current field remains active during a replacement bake. **Current bake** identifies the loaded field. Under **Next bake**, **Precompute Radiance Transfer (PRT)** defaults to on. Changing it takes effect when you bake again. For a moving sun, set a nonzero half arc and use one directional light. **Freeze** stores the currently resolved diffuse lighting and removes the transfer data, including specular sky visibility.
+Pause playback and open **Render → Diffuse probes…**. Fit or edit the bounds, choose a scene probe cap and select **Bake scene**. The current field remains active during a replacement bake. **Current bake** identifies the loaded field. Under **Next bake**, **Precompute Radiance Transfer (PRT)** defaults to on. Changing it takes effect when you bake again. For a moving sun, set a nonzero half arc and use one directional light. **Freeze** stores the currently resolved diffuse lighting and removes the transfer data, including specular sky visibility.
 
-New volumes use **World-space spacing**. A 2 m base target and 0.22 m minimum allow two 3× refinement steps within the 32,768 probe budget. The Editor rounds each axis up to a whole number of cells and places a probe at each vertex, including both ends. A 3.2 m span at 2 m spacing has two cells and three probes before subdivision. Explicit resolution counts probes per axis. Keep receiving surfaces inside the bounds. **Paths per probe** controls sampling noise.
+Set **Base spacing** for the scene. The grid snaps outward to multiples of this spacing along each world axis. Each cell intersecting a box participates in the bake. Gaps still cost base grid storage and count toward the cap. Surfaces in uncovered cells use environment lighting.
 
-For local detail, keep the broad scene bake and choose **Add volume**. Select the meshes you want to light and click **Fit selection**, then drag the bounds to include nearby receiving surfaces. Use a finer spacing and bake the selected volume. Higher **Priority** wins in overlaps. Later volumes win ties. **Edge blend** sets the inward transition distance in metres. Zero gives a hard switch. Priority and blending take effect without rebaking. **Clear** removes the selected bake and keeps its settings. **Remove** detaches the component and keeps the object. Delete a standalone volume in the hierarchy to remove its node too.
+For local detail, keep a broad scene box, choose **Add volume** and fit the new box around the surfaces of interest. Set **Minimum detail** to require subdivisions and **Maximum detail** to allow further adaptive placement. At the default 2 m base spacing, 3× gives about 67 cm and 9× about 22 cm. In overlaps the baker takes the finer of each limit. It shares probes between neighboring bricks and rejects a cap that cannot fit all required levels. See [the authoring example](../Editor/Manual/Nodes.md#inspect-baked-diffuse-lighting).
 
-The viewport toolbar's **Bake** button operates on the selected volume and fits the scene on first use. Click the progress button to cancel, or the gear to open the settings. The camera button renders a still.
+The viewport toolbar's **Bake** button updates the whole scene and fits the scene on first use. Click the progress button to cancel, or the gear to open the settings. The camera button renders a still.
 
 Use the three buttons beside the shading modes, **View → Diffuse probe gizmos**, or the **Viewport gizmos** section of the bake panel to toggle each overlay. Drag a mint face handle in perspective or orthographic view to resize the next bake. Press **Escape** to cancel a drag. The current field stays in place until you bake again.
 
-**Probe spheres** show the selected volume’s resolved diffuse SH, including runtime relighting. Red marks invalid probes, with dim red visible through geometry. Gold rims and lines mark relocated samples during the bake session. Reloaded fields show the original lattice positions and saved validity. **Brick grid** draws the base lattice in blue, 3× subdivisions in orange and 9× subdivisions in green. Adjust the draw distance and sphere radius in the bake panel to inspect dense areas.
+**Probe spheres** show the scene’s resolved diffuse SH, including runtime relighting. Red marks invalid probes, with dim red visible through geometry. Gold rims and lines mark relocated samples during the bake session. Reloaded fields show the original lattice positions and saved validity. **Brick grid** draws the base lattice in blue, 3× subdivisions in orange and 9× subdivisions in green. Adjust the draw distance and sphere radius in the bake panel to inspect dense areas.
 
 For a **PRT** bake, open **APV** at the bottom right and toggle **Specular sky occlusion** in **Lit**. It is on by default for each viewport. **Specular Sky Visibility** shows the mask independently of the toggle. Black blocks the environment reflection. White leaves it unchanged, including outside coverage and in static or frozen volumes. The mask follows the reflection direction and material roughness. It cannot supply a reflection of the surface blocking the sky.
 

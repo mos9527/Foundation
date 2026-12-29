@@ -28,19 +28,17 @@ GSOffsetCount GPUScene::Details::UploadTable(UploadGPUPagedBuffer<T>& pages, Spa
 
 GPUScene::GPUSceneTables GPUScene::Details::BeginScene(uint32_t instanceCount, uint32_t materialCount,
                                                        uint32_t lightCount, bool trackInstanceMotion,
-                                                       uint32_t volumeCount, uint32_t probeCount)
+                                                       uint32_t volumeCount)
 {
     mMotionIDs.assign(trackInstanceMotion ? instanceCount : 0u, UINT64_MAX);
     owner.mCommittedInstances.resize(instanceCount);
     owner.mCommittedMaterials.resize(materialCount);
     owner.mCommittedLights.resize(lightCount);
     owner.mCommittedVolumes.resize(volumeCount);
-    mProbeHandles.assign(probeCount, ProbeVolumeHandle{});
     return {.instances = owner.mCommittedInstances,
             .materials = owner.mCommittedMaterials,
             .lights = owner.mCommittedLights,
             .volumes = owner.mCommittedVolumes,
-            .probeVolumes = mProbeHandles,
             .instanceMotionIDs = mMotionIDs};
 }
 

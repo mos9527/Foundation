@@ -82,9 +82,20 @@ static_assert(sizeof(FProbeDebug::Probe) == 16 && sizeof(FProbeDebug::Surface) =
 // First-direction proposal for PRT gather. Standalone fields store only the result.
 enum class ProbeGuide { Uniform, Transport, Relit, Receiver };
 
+// Authoring boxes in world space. Counts are ignored. Levels 0, 1 and 2
+// request base, 3x and 9x spacing on the same scene lattice.
+struct ProbePlacement
+{
+    FProbeGrid box;
+    int minLevel{}, maxLevel{2};
+    bool operator==(ProbePlacement const&) const = default;
+};
+
 struct ProbeBakeSettings
 {
     FProbeGrid grid{};
+    // Read synchronously in Begin. Empty selects the entire supplied grid.
+    Span<const ProbePlacement> regions{};
     uint32_t samples{4096};
     float targetGatherRSE{}; // Positive enables per-probe stopping, with samples as the minimum.
     uint32_t maxGatherSamples{65536};

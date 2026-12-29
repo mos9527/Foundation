@@ -11,7 +11,7 @@ namespace Editor
     {
         using namespace DocumentIO;
         constexpr char magic[] = "Foundation document";
-        constexpr uint32_t sceneMagic = fourCC("FSCN"), desktopProfile = fourCC("PCVK"), sceneVersion = 45;
+        constexpr uint32_t sceneMagic = fourCC("FSCN"), desktopProfile = fourCC("PCVK"), sceneVersion = 46;
 
         template <class T>
         struct ResourceTable
@@ -120,12 +120,10 @@ namespace Editor
                 if (!active(l.node) || (l.light.flags & kGSLightTypeMask) > kGSLightTypeRect ||
                     !std::isfinite(l.intensityScale) || l.intensityScale < 0)
                     return false;
-            for (size_t i = 0; i < s.probeRegions.size(); ++i)
-            {
-                auto const& region = s.probeRegions[i];
-                if (!active(region.node) || s.ProbeIndex(region.node) != int(i))
+            HashSet<int> probeOwners(GLOBAL_ALLOC);
+            for (auto const& region : s.probeRegions)
+                if (!active(region.node) || !probeOwners.insert(region.node).second)
                     return false;
-            }
             for (auto const& v : s.volumes)
                 if (!active(v.node) || (!v.grids.empty() && !In(v.grid, v.grids)) ||
                     v.density->GetDimension() != RHITextureDimension::E3D)
@@ -237,7 +235,7 @@ namespace Editor
         HashMap<Asset::Mesh const*, MeshUsage> usage(GLOBAL_ALLOC);
         HashMap<FTexture const*, SharedPtr<const FTexture>> products(GLOBAL_ALLOC);
         DocumentImage runtime;
-        Vector<ProbeRegion> regions(GLOBAL_ALLOC);
+        SharedPtr<const FProbeVolume> cookedProbes;
         SharedPtr<const FLightmap> cookedLightmap;
         bool cookedLightmapEnabled{};
         if (cooked)
@@ -263,20 +261,14 @@ namespace Editor
                     return false;
                 }
             }
-            for (auto& region : scene.probeRegions)
+            if (auto& field = scene.probes.field)
             {
-                if (!region.field || !scene.ProbeVisible(region))
-                    continue;
-                region.name = scene.ProbeName(region);
-                auto& v = *region.field;
-                if (!scene.ProbeGridMatches(region) || !scene.MatchesProbeSource(v) ||
-                    !v.Valid())
+                if (!scene.ProbeGridMatches() || !scene.MatchesProbeSource(*field) || !field->Valid())
                 {
-                    error = Format("Probe volume '{}' is stale or invalid. Rebake or clear it before cooking.",
-                                   region.name);
+                    error = "The scene probe field is stale or invalid. Rebake or clear it before cooking.";
                     return false;
                 }
-                regions.push_back(region);
+                cookedProbes = field;
             }
             cookedLightmapEnabled = scene.lightmap.enabled;
             if (scene.lightmap.field)
@@ -499,21 +491,13 @@ namespace Editor
         }
         if (cooked)
         {
-            number(uint32_t(regions.size()));
             Vector<unsigned char> payload(GLOBAL_ALLOC);
-            for (auto& region : regions)
+            if (cookedProbes && !EncodeProbeVolume(*cookedProbes, payload))
             {
-                number(region.priority);
-                number(region.blend);
-                number(region.node);
-                if (!EncodeProbeVolume(*region.field, payload))
-                {
-                    ok = false;
-                    error = "Cannot encode cooked probe volume.";
-                    break;
-                }
-                bytes(payload);
+                ok = false;
+                error = "Cannot encode cooked probe field.";
             }
+            bytes(payload);
             number(uint8_t(cookedLightmapEnabled));
             payload.clear();
             if (ok && cookedLightmap && !EncodeLightmap(*cookedLightmap, payload))
@@ -549,7 +533,7 @@ namespace Editor
     }
 
     bool SaveJSONDocument(char const*, DocumentImage const&, String&, String const&);
-    bool DecodeJSONDocument(Span<const uint8_t>, Vector<uint8_t>&, String&, Vector<ProbeReference>&,
+    bool DecodeJSONDocument(Span<const uint8_t>, Vector<uint8_t>&, String&, ProbeDocument&,
                             LightmapReference&, RenderSettings&);
     bool SaveModelTemplate(char const* path, DocumentImage const& image, String& error, bool cacheProduct)
     {
@@ -583,7 +567,7 @@ namespace Editor
         Reader r{file.Bytes()};
         r.backing = file;
         Vector<uint8_t> decodedJSON(GLOBAL_ALLOC);
-        Vector<ProbeReference> probeFiles(GLOBAL_ALLOC);
+        ProbeDocument probeFiles;
         LightmapReference lightmapRef;
         RenderSettings renderSettings;
         auto first = std::ranges::find_if(r.bytes, [](uint8_t c) { return !std::isspace(c); });
@@ -796,19 +780,12 @@ namespace Editor
                });
         if (cooked)
         {
-            uint32_t count{};
-            r(count);
-            if (!r.ok || count > 64)
+            uint64_t size{};
+            r(size);
+            if (!r.ok || size > r.bytes.size())
                 return false;
-            for (uint32_t i = 0; i < count; ++i)
+            if (size)
             {
-                ProbeReference ref;
-                auto& a = ref.region;
-                r(a.priority, a.blend, a.node);
-                uint64_t size{};
-                r(size);
-                if (!r.ok || !size || size > r.bytes.size() || !std::isfinite(a.blend) || a.blend < 0)
-                    return false;
                 auto field = ConstructShared<FProbeVolume>(GLOBAL_ALLOC);
                 auto payload = r.take(size_t(size));
                 if (!DecodeProbeVolume(payload.Bytes(), *field, payload))
@@ -816,9 +793,8 @@ namespace Editor
                     error = "Invalid cooked diffuse probe field.";
                     return false;
                 }
-                a.Adopt(*field);
-                a.field = std::move(field);
-                probeFiles.push_back(std::move(ref));
+                probeFiles.settings.Adopt(*field);
+                probeFiles.settings.field = std::move(field);
             }
             uint8_t lmEnabled{};
             uint64_t lmSize{};
@@ -935,50 +911,46 @@ namespace Editor
             decoded.MigrateTimeline();
             decoded.MigrateArmatures();
         }
-        for (auto& ref : probeFiles)
+        decoded.probes = std::move(probeFiles.settings);
+        if (!probeFiles.regions.empty())
         {
-            auto& region = ref.region;
-            if (!cooked)
+            HashMap<uint64_t, int> owners(GLOBAL_ALLOC);
+            for (int node : decoded.order)
+                owners.emplace(decoded.nodes[node].documentID, node);
+            for (auto& ref : probeFiles.regions)
             {
-                auto it = std::ranges::find(decoded.nodes, ref.owner, &Node::documentID);
-                if (!ref.owner || it == decoded.nodes.end())
+                auto it = owners.find(ref.owner);
+                if (!ref.owner || it == owners.end())
                 {
-                    error = "Probe volume refers to a missing node.";
+                    error = "Missing or duplicate probe volume owner.";
                     return false;
                 }
-                region.node = int(it - decoded.nodes.begin());
+                auto& region = ref.region;
+                region.node = it->second;
+                region.name = decoded.nodes[region.node].name;
+                decoded.probeRegions.push_back(std::move(region));
+                owners.erase(it);
             }
-            if (region.node < 0 || std::ranges::find(decoded.order, region.node) == decoded.order.end() ||
-                decoded.ProbeIndex(region.node) >= 0)
+        }
+        if (!probeFiles.file.empty())
+        {
+            auto filename = ProjectLibrary::Text(std::filesystem::u8path(path).parent_path() / probeFiles.file.c_str());
+            auto field = ConstructShared<FProbeVolume>(GLOBAL_ALLOC);
+            if (!LoadProbeVolume(filename.c_str(), *field))
+                decoded.probeIssue = Format("Could not load probe field {}. Rebake to replace it.", probeFiles.file);
+            else if (!decoded.MatchesProbeSource(*field))
+                decoded.probeIssue = "Diffuse probe field is stale. Rebake after scene changes.";
+            else
             {
-                error = "Invalid or duplicate probe volume owner.";
+                decoded.probes.field = std::move(field);
+                if (!decoded.ProbeGridMatches())
+                    decoded.probeIssue = "Probe placement changed. Rebake the scene before cooking.";
+            }
+            if (!decoded.probeIssue.empty() && access != ProjectAccess::Editor && access != ProjectAccess::Rebake)
+            {
+                error = decoded.probeIssue;
                 return false;
             }
-            region.name = decoded.nodes[region.node].name;
-            if (cooked && !decoded.SetProbeWorldGrid(region, region.grid))
-                return false;
-            if (!ref.file.empty())
-            {
-                auto filename = ProjectLibrary::Text(std::filesystem::u8path(path).parent_path() / ref.file.c_str());
-                auto probes = ConstructShared<FProbeVolume>(GLOBAL_ALLOC);
-                String issue;
-                if (!LoadProbeVolume(filename.c_str(), *probes))
-                    issue = Format("Could not load probe field {}. Rebake to replace it.", ref.file);
-                else if (!decoded.MatchesProbeSource(*probes))
-                    issue = Format("Probe volume '{}' is stale. Rebake after scene changes.", region.name);
-                if (!issue.empty())
-                {
-                    if (access != ProjectAccess::Editor && access != ProjectAccess::Rebake)
-                    {
-                        error = issue;
-                        return false;
-                    }
-                    decoded.probeIssue = issue;
-                }
-                else
-                    region.field = std::move(probes);
-            }
-            decoded.probeRegions.push_back(std::move(region));
         }
         if (lightmapRef.present)
         {

@@ -56,8 +56,7 @@ namespace ProbeExample
 
     void DemoScene::Commit(float sunAngle) const
     {
-        auto t = gpu.BeginScene(uint32_t(instances.size()), uint32_t(materials.size()), sun ? 3 : 2, false, 0,
-                                probes.IsValid() ? 1 : 0);
+        auto t = gpu.BeginScene(uint32_t(instances.size()), uint32_t(materials.size()), sun ? 3 : 2);
         std::copy(instances.begin(), instances.end(), t.instances.begin());
         t.instances.back().transform.x = receiver;
         std::copy(materials.begin(), materials.end(), t.materials.begin());
@@ -75,7 +74,7 @@ namespace ProbeExample
                        .power = rotunda ? 4.5f : 3.f,
                        .position = rotunda ? float3(0, 2.85f, 0) : float3(-2, 2.4f, 0)};
         if (probes.IsValid())
-            t.probeVolumes[0] = probes;
+            t.probeField = probes;
         gpu.EndScene(t);
     }
 } // namespace ProbeExample

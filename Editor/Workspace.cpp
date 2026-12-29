@@ -157,7 +157,7 @@ namespace Editor
                 ImGui::EndDisabled();
                 if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                     ImGui::SetTooltip("%s", busy ? "Cancel bake" : !ready ? "Open settings to check bake requirements" :
-                        probes ? "Bake the selected probe volume" : "Bake the scene for Lightmap and Unlit modes");
+                        probes ? "Bake all visible probe volumes into one field" : "Bake the scene for Lightmap and Unlit modes");
                 if (ImGui::Button(PSI_COG "##BakeSettings", {side, side}))
                     workspace.OpenBakeSettings();
                 ImGui::SetItemTooltip("%s", probes ? "Diffuse probe settings" : "Lightmapper settings");
@@ -1453,14 +1453,11 @@ namespace Editor
         }
         v.lightmapEV = lightmapEV;
         v.lightingOnly = only;
-        // Resolve the selected bake before constructing any heatmap bindings.
+        // Resolve the scene bake before constructing any heatmap bindings.
         if (!gameViewport && mode == BakeMode::APV && (v.config.probeDebug >= 7 || v.probeMetrics))
         {
-            auto& region = SelectedProbe();
-            auto& activeProbes = region.field;
-            auto row = std::ranges::find_if(publishedProbes, [&](auto& p) { return p.field == activeProbes; });
-            auto debug =
-                scene->ProbeVisible(region) && row != publishedProbes.end() ? FindProbeDebug(activeProbes) : nullptr;
+            auto& activeProbes = publishedProbes;
+            auto debug = FindProbeDebug(activeProbes);
             uint32_t mode = v.config.probeDebug;
             if (mode >= ProbeSamples && ProbeMetricUnavailable(mode, debug.get()))
             {
@@ -1468,11 +1465,9 @@ namespace Editor
                 v.rebuild = true;
             }
             auto metrics = mode >= 7 ? debug : nullptr;
-            auto metricRow = metrics ? uint32_t(row - publishedProbes.begin()) : 0u;
-            if (metrics != v.probeMetrics || metricRow != v.metricRow)
+            if (metrics != v.probeMetrics)
             {
                 v.probeMetrics = metrics;
-                v.metricRow = metricRow;
                 v.metricBudget = metrics ? activeProbes->paths : 0;
                 v.rebuild = true;
             }
@@ -1862,7 +1857,7 @@ namespace Editor
             ImGui::TextDisabled("%s", lightmapJob ? LightmapProgress().stage :
                                 v.lightmap ? bakeModeNames[int(v.bakeMode)] : "No lightmap  /  Bake to preview");
         }
-        else if (!publishedProbes.empty() && v.pipeline == Pipeline::Raster && v.bakeMode == BakeMode::APV)
+        else if (publishedProbes && v.pipeline == Pipeline::Raster && v.bakeMode == BakeMode::APV)
             DrawProbeStatus(i);
     }
     void Workspace::Focus(int i)

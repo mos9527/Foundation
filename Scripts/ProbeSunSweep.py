@@ -1,4 +1,4 @@
-"""Compare Rooms sun reconstruction on held-out angles.""
+"""Compare Rooms sun reconstruction on held-out angles."""
 
 import argparse
 from itertools import combinations
@@ -45,7 +45,7 @@ def bake(exe, directory, budget_test):
 
 
 class Rooms:
-    """Read only the classified single-level Rooms layout in FAPV v10."""
+    """Read only the classified single-level Rooms layout in FAPV v13."""
 
     def __init__(self, directory):
         self.directory = directory
@@ -53,22 +53,22 @@ class Rooms:
 
     def read(self, name, prt=False):
         raw = (self.directory / f"{name}.fapv").read_bytes()
-        dims = struct.unpack_from("<3I", raw, 40)
-        n, bricks, children, flags = struct.unpack_from("<4I", raw, 88)
-        if (raw[:8] != b"FAPV\x0a\x00\x00\x00" or dims != (16, 7, 10)
+        dims = struct.unpack_from("<3I", raw, 48)
+        n, bricks, children, flags = struct.unpack_from("<4I", raw, 96)
+        if (raw[:8] != b"FAPV\x0d\x00\x00\x00" or dims != (16, 7, 10)
                 or (n, bricks, children, flags) != (1120, 0, 0, 7 if prt else 1)):
             raise ValueError(f"Unexpected Rooms layout in {name}")
-        # After RGB SH: base cells, probe validity bits, one validity byte per cell padded to words.
+        # After RGB SH: base cells, probe validity bits, padded cell masks, relocated positions.
         cells = 15 * 6 * 9
-        validity = 144 + 56 * n + 4 * cells
-        end = validity + n // 8 + 4 * ((cells + 3) // 4)
-        topology = raw[16:88] + raw[144 + 56 * n:end]
+        validity = 152 + 56 * n + 4 * cells
+        end = validity + n // 8 + 4 * ((cells + 3) // 4) + n * 12
+        topology = raw[24:96] + raw[152 + 56 * n:end]
         if len(raw) != end + (n * (234 + 270) if prt else 0):
             raise ValueError(f"Unexpected payload size in {name}")
         if self.topology is None:
             self.topology = topology
             self.valid = np.unpackbits(np.frombuffer(raw, "u1", n // 8, validity), bitorder="little").astype(bool)
-            self.lower, upper = np.frombuffer(raw, "<f4", 6, 16).astype(float).reshape(2, 3)
+            self.lower, upper = np.frombuffer(raw, "<f4", 6, 24).astype(float).reshape(2, 3)
             self.step = (upper - self.lower) / (np.array(dims) - 1)
         elif topology != self.topology:
             raise ValueError(f"Layout or validity changed in {name}")
@@ -76,7 +76,7 @@ class Rooms:
         def halves(offset, width):
             return np.frombuffer(raw, "<f2", n * width, offset).reshape(n, width)[self.valid].astype(float)
 
-        fixed = halves(144, 28)[:, :27].reshape(-1, 9, 3)
+        fixed = halves(152, 28)[:, :27].reshape(-1, 9, 3)
         if not prt:
             return fixed
         # GPUScene/Probes.cpp Resolve, specialized to Rooms.cpp's constant sky and unit sun responses.

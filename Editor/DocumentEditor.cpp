@@ -83,16 +83,11 @@ namespace Editor
                         }
                     }
                 }
-            if ((!scene->probeRegions.empty() || scene->lightmap.field) && edit.NeedsProbeSourceCheck(*scene))
+            if ((scene->probes.field || scene->lightmap.field) && edit.NeedsProbeSourceCheck(*scene))
             {
-                if (!scene->probeRegions.empty())
+                if (scene->probes.field)
                 {
-                    if (std::ranges::any_of(scene->probeRegions,
-                                            [&](auto const& region)
-                                            {
-                                                auto& field = region.field;
-                                                return field && !scene->MatchesProbeSource(*field);
-                                            }))
+                    if (!scene->MatchesProbeSource(*scene->probes.field))
                         scene->probeIssue = "Diffuse probe field is stale. Rebake after scene changes.";
                     else
                         scene->probeIssue.clear();

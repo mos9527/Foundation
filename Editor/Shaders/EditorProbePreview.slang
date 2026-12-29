@@ -65,7 +65,7 @@ float4 ProbeCross(GSProbeVolume v, uint2 pixel)
 float4 AtlasColor(GSProbeVolume v, uint3 p)
 {
     uint tile = Linear(p / 4, uint3(v.atlasWidth, v.atlasWidth, 1));
-    if (tile < v.atlasBase || tile - v.atlasBase >= pc.tileCount) return 0;
+    if (tile >= pc.tileCount) return 0;
     float3 value;
     if (pc.coefficient >= 9)
     {
@@ -93,6 +93,7 @@ float4 Slice(GSProbeVolume v, uint2 pixel)
     {
         q[pc.axis] = float(pc.slice) / (pc.shape[pc.axis] - 1);
         float3 g = v.extent * q;
+        if (!ProbeCovered(v, g)) return 0;
         float3 p = v.origin + g.x*v.axes[0] + g.y*v.axes[1] + g.z*v.axes[2];
         float3 n = 0;
         n[pc.normal / 2] = (pc.normal & 1) ? -1 : 1;
@@ -117,6 +118,7 @@ float4 Slice(GSProbeVolume v, uint2 pixel)
         return c;
     }
     uint cell = pc.cellBase + Linear(a / pc.octants, pc.shape / pc.octants);
+    if (pc.cellBase == 0 && v.coverage != ~0u && !(Word(v.coverage, cell >> 5) & (1u << (cell & 31)))) return 0;
     uint mask;
     if (pc.octants == 2)
     {

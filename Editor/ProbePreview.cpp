@@ -257,21 +257,19 @@ namespace Editor
         // Tiles are contiguous in X-major order. Their coordinates can wrap on X and Y.
         struct AtlasSlices
         {
-            uint32_t first, last, period;
+            uint32_t last, period;
 
             AtlasSlices(GPUScene::ProbeAtlasInfo const& info, uint32_t count, int axis)
             {
                 uint3 tiles = info.extent / 4u;
                 uint32_t stride = axis == 0 ? 1u : axis == 1 ? tiles.x : tiles.x * tiles.y;
-                first = info.firstTile / stride;
-                last = (info.firstTile + count - 1) / stride;
+                last = (count - 1) / stride;
                 period = tiles[axis];
             }
-            int Middle() const { return int(4 * ((first + (last - first) / 2) % period) + 1); }
+            int Middle() const { return int(4 * ((last / 2) % period) + 1); }
             bool Contains(uint32_t slice) const
             {
-                uint32_t distance = (slice / 4 + period - first % period) % period;
-                return distance <= last - first;
+                return slice / 4 <= last;
             }
         };
 
@@ -299,11 +297,11 @@ namespace Editor
             if (!ImGui::BeginTooltip())
                 return;
             ImGui::Text("Atlas (%u, %u, %u)   Tile %u", p.x, p.y, p.z, tile);
-            if (tile < info.firstTile || tile - info.firstTile >= count)
+            if (tile >= count)
                 ImGui::TextDisabled("Outside this volume");
             else
             {
-                uint32_t relative = tile - info.firstTile;
+                uint32_t relative = tile;
                 uint32_t coarse = count - uint32_t(field.bricks.size());
                 uint3 dims = (field.grid.counts + 1u) / 3u;
                 uint3 origin{relative % dims.x, relative / dims.x % dims.y, relative / (dims.x * dims.y)};
@@ -318,7 +316,7 @@ namespace Editor
         }
     } // namespace
 
-    void ProbePreview::DrawField(Workspace& w, size_t region)
+    void ProbePreview::DrawField(Workspace& w)
     {
         const char* title = "Baked irradiance preview";
         const bool compact =
@@ -326,30 +324,26 @@ namespace Editor
         if (!ImGui::TreeNode("Baked irradiance preview", "%s", compact ? "APV preview" : title))
             return;
         auto const& scene = *w.scene;
-        auto const& r = scene.probeRegions[region];
-        auto row = std::ranges::find(w.publishedProbes, region, &Workspace::PublishedProbe::index);
-        size_t i = size_t(row - w.publishedProbes.begin());
-        if (!scene.ProbeVisible(r))
-            ImGui::TextDisabled("Probe volume hidden.");
-        else if (w.bakingRegion && w.bakingRegion->node == r.node && (w.requestProbeBake || w.probeBake.Active()))
+        auto const& r = scene.probes;
+        if (w.bakingProbes && (w.requestProbeBake || w.probeBake.Active()))
             ImGui::TextDisabled("Baking irradiance...");
         else if (!r.field)
             ImGui::TextDisabled("No baked field.");
-        else if (!scene.ProbeGridMatches(r))
+        else if (!scene.ProbeGridMatches())
             ImGui::TextWrapped("Bake again to preview the new bounds.");
-        else if (row == w.publishedProbes.end() || row->field != r.field || i >= scene.gpu->GetProbeVolumeCount())
+        else if (w.publishedProbes != r.field || !scene.gpu->GetProbeVolumeCount())
             ImGui::TextDisabled("Waiting for the published field.");
         else
         {
-            if (selectedField != scene.probeHandles[i])
+            if (selectedField != scene.probeHandle)
             {
-                selectedField = scene.probeHandles[i];
+                selectedField = scene.probeHandle;
                 selected = r.field->grid.counts / 2u;
                 slices[kAtlasSlice] = slices[kVisibilitySlice] = brick = -1;
             }
             if (compact)
                 ImGui::Unindent();
-            DrawSlices(w, *r.field, scene.gpu->GetProbeAtlasInfo(uint32_t(i)));
+            DrawSlices(w, *r.field, scene.gpu->GetProbeAtlasInfo());
             if (compact)
                 ImGui::Indent();
         }
@@ -378,8 +372,7 @@ namespace Editor
             pc.shape = info.extent;
             auto dims = (grid.counts + 1u) / 3u;
             pc.tileCount = dims.x * dims.y * dims.z + uint32_t(field.bricks.size());
-            ImGui::TextWrapped("Atlas %u x %u x %u    Tiles %u to %u", pc.shape.x, pc.shape.y, pc.shape.z,
-                               info.firstTile, info.firstTile + pc.tileCount - 1);
+            ImGui::TextWrapped("Atlas %u x %u x %u    %u tiles", pc.shape.x, pc.shape.y, pc.shape.z, pc.tileCount);
             constexpr const char* names[] = {"L0",        "L1 Y",      "L1 Z",          "L1 X",       "L2 XY",
                                              "L2 YZ",     "L2 Z2",     "L2 XZ",         "L2 X2 - Y2", "Sky L0",
                                              "Sky L1 Y",  "Sky L1 Z",  "Sky L1 X",      "Sky L2 XY",  "Sky L2 YZ",
@@ -436,9 +429,8 @@ namespace Editor
             slice = int(selected[axis]);
         else if (atlas)
         {
-            if (slice < 0 || axisChanged || atlasBase != info.firstTile || atlasExtent != info.extent)
+            if (slice < 0 || axisChanged || atlasExtent != info.extent)
                 slice = AtlasSlices(info, pc.tileCount, axis).Middle();
-            atlasBase = info.firstTile;
             atlasExtent = info.extent;
         }
         else if (slice < 0 || axisChanged)

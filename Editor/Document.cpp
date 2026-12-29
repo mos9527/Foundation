@@ -63,7 +63,7 @@ namespace Editor
             }
             if (before.image != after.image)
                 result.push_back("image");
-            if (before.probes != after.probes) result.push_back("diffuse probes");
+            if (before.probes != after.probes || before.probeRegions != after.probeRegions) result.push_back("diffuse probes");
             if (before.lightmap != after.lightmap) result.push_back("lightmap");
             if (before.renderSettings != after.renderSettings) result.push_back("render settings");
             if (before.mesh != after.mesh)
@@ -453,7 +453,8 @@ namespace Editor
         {
         case Section::Settings:
             row.image = scene.environmentMap;
-            row.probes = scene.probeRegions;
+            row.probes = scene.probes;
+            row.probeRegions = scene.probeRegions;
             row.lightmap = scene.lightmap;
             row.renderSettings = scene.renderSettings;
             break;
@@ -536,7 +537,8 @@ namespace Editor
             {
             case Section::Settings:
                 scene.environmentMap = std::const_pointer_cast<FTexture>(row.image);
-                scene.probeRegions = row.probes;
+                scene.probes = row.probes;
+                scene.probeRegions = row.probeRegions;
                 scene.lightmap = row.lightmap;
                 valid &= scene.lightmap.Valid();
                 scene.renderSettings = row.renderSettings;
@@ -636,7 +638,8 @@ namespace Editor
             if (c.section == Section::Settings)
             {
                 auto& settings = forward ? c.after : c.before;
-                scene.probeRegions = settings->probes;
+                scene.probes = settings->probes;
+                scene.probeRegions = settings->probeRegions;
                 scene.lightmap = settings->lightmap;
                 scene.renderSettings = settings->renderSettings;
             }
@@ -656,12 +659,11 @@ namespace Editor
             {
             case Section::Settings:
                 // The settings row also holds the sky and baked fields. Editing a region's
-                // placement, bake parameters or blending leaves those inputs untouched.
+                // placement or sampling parameters leaves those inputs untouched.
                 if (!change.before || !change.after || change.before->values != change.after->values ||
                     change.before->image != change.after->image ||
                     change.before->lightmap.field != change.after->lightmap.field ||
-                    !std::ranges::equal(change.before->probes, change.after->probes, {},
-                                        &ProbeRegion::field, &ProbeRegion::field))
+                    change.before->probes.field != change.after->probes.field)
                     return true;
                 break;
             case Section::Nodes:

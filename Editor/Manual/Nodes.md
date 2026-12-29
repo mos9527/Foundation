@@ -60,7 +60,7 @@ Select a node and open **Properties → Object → Components → Add Component*
 | Lua Behaviour | The node that owns one script instance | Multiple attachments can use the same source and keep independent fields |
 | Timeline | A node that should own a sequence clock | Several players can share a sequence and use different bindings |
 | Reflection Probe | A room or another area with distinctive reflections | Fit the box to the walls and place the capture origin in free space. One probe can serve the room without an irradiance volume. |
-| Probe Volume | An area that needs baked diffuse lighting | Bake again after moving or resizing the volume. |
+| Probe Volume | An area that needs baked diffuse lighting or finer detail | Set the local detail range, then bake the scene. |
 | Animator | The root responsible for a character's motion | A rig can drive several skinned meshes |
 | Armature | A skinned mesh node | The selected root must provide a compatible joint hierarchy |
 
@@ -88,7 +88,11 @@ Boundary edges indicate openings. Inconsistent winding, edges shared by more tha
 
 Open **APV** at the bottom right of a raster viewport to adjust the current preview. **Lit**, **Irradiance** and **Bake Only** each keep their own exposure in that viewport. **Lit preview** adds an offset after camera metering. The other two views use their own exposure independently of the camera.
 
-The Editor requires FAPV v12. Rebake older fields before use.
+**Probe Volume** boxes set coverage and detail for one world-aligned grid. In **Render → Diffuse probes…**, set **Base spacing** and the probe cap for the whole scene. Fit a broad box around the receivers. Set its **Minimum detail** to **Base** and its **Maximum detail** to **3x**. Add a smaller box around a doorway or stairwell and set both limits to **9x** to force the finest cells there. At 2 m base spacing, the two finer spacings are about 67 cm and 22 cm.
+
+Each visible box follows its owner and parents. A box requests whole intersecting cells. In overlaps the finest minimum and finest maximum win independently. The baker places required bricks first and uses the remaining budget for adaptive placement. If the cap is too small, raise it or reduce the required area or minimum. The base grid spans all boxes, including gaps. Widely separated boxes can make it expensive.
+
+Choose **Bake scene** after editing boxes, changing visibility or adjusting spacing. The existing field stays in place until the replacement is ready. Keep the single `probes-*.fapv` beside the document. Rebake older fields for FAPV v13 and recook runtime scenes for FSCN v46.
 
 Adaptive bakes store extra visibility tests where neighboring cells disagree. **Shared face visibility** is on by default. Switch it off in the **APV** menu to compare the same field using its original octants. **Exact visibility (RT)** bypasses the baked masks.
 
@@ -98,8 +102,8 @@ Enable **Probe spheres** in **Diffuse probes** and choose **Irradiance** for **S
 
 Preview sliders range from -12 to +12 EV. Ctrl-click to enter a value or right-click to reset to 0 EV. These adjustments leave the bake, camera settings, Play and still renders unchanged.
 
-Select a baked **Probe Volume** in the hierarchy and expand **Baked irradiance preview** in the Object inspector. Choose a **View**, select **X**, **Y** or **Z** as the slice axis and drag **Slice** to move through the data. The inspector remembers separate exposure values for **Irradiance** and **SH atlas**.
+Select any **Probe Volume** after baking in the hierarchy and expand **Baked irradiance preview** in the Object inspector. Choose a **View**, select **X**, **Y** or **Z** as the slice axis and drag **Slice** to move through the data. The inspector remembers separate exposure values for **Irradiance** and **SH atlas**.
 
-- **Irradiance** shows this volume's diffuse lighting before material color. Use the six signed axis buttons to choose a world-space surface normal. Click a point to see the nearest base probe's world position and directional lighting. A red marker identifies an invalid probe.
-- **SH atlas** shows physical texture coordinates. Choose a spherical harmonic coefficient and color channel. Mid-gray represents zero for signed coefficients. Hover to identify a tile, brick and probe. Areas outside this volume's tiles are transparent.
+- **Irradiance** shows the scene field's diffuse lighting before material color. Use the six signed axis buttons to choose a world-space surface normal. Click a point to see the nearest base probe's world position and directional lighting. A red marker identifies an invalid probe.
+- **SH atlas** shows physical texture coordinates. Choose a spherical harmonic coefficient and color channel. Mid-gray represents zero for signed coefficients. Hover to identify a tile, brick and probe. Areas outside the field's tiles are transparent.
 - **Visibility** shows how many of the eight corners can contribute. Select the base grid or a brick and hover to read the mask. Bit 0 is the low X, Y, Z corner. Adding 1, 2 or 4 selects high X, Y or Z respectively.

@@ -37,7 +37,7 @@ uint Word(uint base, uint offset = 0)
 }
 #ifdef PROBE_METRICS
 ByteAddressBuffer measurements;
-struct ProbeDisplay { uint mode; uint row; uint count; float scale; };
+struct ProbeDisplay { uint mode; uint count; float scale; };
 [[vk::push_constant]] ProbeDisplay display;
 #elif defined(RASTER_PROBES)
 [[SpecializationConstant]] uint probeOptions;
@@ -83,6 +83,16 @@ float3 ProbeGridPosition(GSProbeVolume v, float3 world)
 {
     float3 d = world - v.origin;
     return float3(dot(v.dual[0].xyz,d),dot(v.dual[1].xyz,d),dot(v.dual[2].xyz,d));
+}
+
+// Coverage is fixed at bake time. Fully covered fields omit the bitset.
+bool ProbeCovered(GSProbeVolume v, float3 x)
+{
+    if (any(x < 0) || any(x > v.extent)) return false;
+    if (v.coverage == ~0u) return true;
+    uint3 dims = uint3(v.nx, v.ny, v.nz) - 1;
+    uint cell = Linear(min(uint3(x / v.extent * dims), dims - 1), dims);
+    return (Word(v.coverage, cell >> 5) & (1u << (cell & 31))) != 0;
 }
 
 #ifdef PROBE_EXACT
@@ -436,7 +446,7 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
     }
 #endif
     uint3 coarse = (size + 1) / 3;
-    uint tile = volume.atlasBase + (fine ? coarse.x * coarse.y * coarse.z + brick : Linear(cell / 3, coarse));
+    uint tile = fine ? coarse.x * coarse.y * coarse.z + brick : Linear(cell / 3, coarse);
     Field result = {};
 #ifdef PROBE_EXACT
     uint mask = ProbeValidityMask(volume, size, cell, brick, local);
@@ -597,8 +607,13 @@ Field SampleVolume(GSProbeVolume volume, float3 gridPosition, float3 p, float3 n
     {
         float3 spacing = step * float3(volume.dual[0].w,volume.dual[1].w,volume.dual[2].w);
         float divisor = volume.children != ~0u ? 9 : (volume.bricks != ~0u ? 3 : 1);
-        p += n * (.065 * min(spacing.x, min(spacing.y, spacing.z)) / divisor);
-        gridPosition = ProbeGridPosition(volume,p);
+        float3 biased = p + n * (.065 * min(spacing.x, min(spacing.y, spacing.z)) / divisor);
+        float3 lookup = ProbeGridPosition(volume,biased);
+        if (volume.coverage == ~0u || ProbeCovered(volume,lookup))
+        {
+            p = biased;
+            gridPosition = lookup;
+        }
     }
     // On the upper face select the last cell with fraction one.
     float3 x = clamp(gridPosition/step,0,float3(dims));
@@ -657,79 +672,49 @@ Field SampleVolume(GSProbeVolume volume, float3 gridPosition, float3 p, float3 n
 
 #if !defined(PROBE_METRICS) && !defined(PROBE_RECEIVER)
 
-// Restore the feathered light in proportion to the coverage still missing
-// from lower priorities. Local lighting already includes support.
-struct VolumeBlend { float4 lighting; float4 edgeRemainder; float remaining; };
-
-void BlendVolume(inout VolumeBlend blend, float4 local, float support, float weight)
-{
-    support = saturate(support);
-    blend.edgeRemainder = (1-support) * blend.edgeRemainder + blend.remaining * (1-weight) * local;
-    blend.lighting += blend.remaining * weight * local;
-    blend.remaining *= 1-weight*support;
-}
-
 // Positive alpha selects the uncovered sky, negative alpha attenuates sky reflections.
 float4 EvaluateProbeField(float3 p, float3 n, ProbeBasis basis, float4 material,
                           float metallic, float visibility, out float2 irradiance, float3 offset = float3(0))
 {
     irradiance = 0;
-    // Front-to-back priority. Feather only where a lower-priority field
-    // covers the same point. Outside overlaps preserve the full local signal.
-    VolumeBlend diffuse = {}, mirror = {};
-    diffuse.remaining = 1;
-    mirror.remaining = kNormalizeReflections ? 1 : 0;
-    bool covered = false;
+    float4 uncovered = ProbeMode() == 6 ? float4(1) : float4(0, 0, 0, visibility);
+    if (!globalParams.probeVolumes.count) return uncovered;
+    GSProbeVolume v = GSLoad<GSProbeVolume>(volumes, globalParams.probeVolumes.offset);
+    float3 position = ProbeGridPosition(v,p);
+    if (!ProbeCovered(v,position)) return uncovered;
+
+    // Test coverage at the true receiver. Do not jitter across a gap in the field.
+    float3 samplePosition = ProbeGridPosition(v,p + offset);
+    if (v.coverage != ~0u && !ProbeCovered(v,samplePosition))
+    {
+        samplePosition = position;
+        offset = 0;
+    }
+    float support;
+    Field local = SampleVolume(v,samplePosition,p + offset,n,basis,support);
     bool diagnostic = ProbeMode() >= 1 && ProbeMode() <= 3;
-    for (uint i = 0; i < globalParams.probeVolumes.count; ++i)
+    if (support <= 0 && !diagnostic) return uncovered;
+    if (kNormalizeReflections)
     {
-        GSProbeVolume v = GSLoad<GSProbeVolume>(volumes, globalParams.probeVolumes.offset + i);
-        float3 gridPosition = ProbeGridPosition(v,p);
-        float3 edge = min(gridPosition,v.extent-gridPosition);
-        if (any(edge < 0)) continue;
-        float support;
-        // Keep volume selection and feathering at the real receiver.
-        Field local = SampleVolume(v,ProbeGridPosition(v,p + offset),p + offset,n,basis,support);
-        if (support <= 0 && !diagnostic) continue;
-        covered = true;
-        float weight = 1;
-        if (!diagnostic && v.blendDistance > 0 && i+1 < globalParams.probeVolumes.count)
-        {
-            float3 distance = edge * float3(v.dual[0].w,v.dual[1].w,v.dual[2].w);
-            weight = smoothstep(0,v.blendDistance,min(distance.x,min(distance.y,distance.z)));
-        }
-        BlendVolume(diffuse, local.lighting, diagnostic ? 1 : support, weight);
-        if (kNormalizeReflections)
-        {
-            // Only the mirror ratio fades over the outer half cell. A lower
-            // priority field can still contribute after diffuse is fully covered.
-            float3 cellsToEdge = edge * (float3(v.nx, v.ny, v.nz) - 1) / v.extent;
-            float fade = saturate(2 * min(cellsToEdge.x, min(cellsToEdge.y, cellsToEdge.z)));
-            BlendVolume(mirror, float4(local.reflected, support) * fade, support * fade, weight);
-        }
-        if (diffuse.remaining <= 0 && mirror.remaining <= 0) break;
+        // Retain the outer half-cell fade for reflection normalization.
+        float3 edge = min(position,v.extent-position);
+        float3 cellsToEdge = edge * (float3(v.nx, v.ny, v.nz) - 1) / v.extent;
+        float fade = saturate(2 * min(cellsToEdge.x, min(cellsToEdge.y, cellsToEdge.z)));
+        float4 live = float4(local.reflected, support) * fade;
+        float luma = dot(live.rgb, float3(.2126, .7152, .0722));
+        irradiance = float2(min(65504.f, luma / max(live.a, 1e-6f)), saturate(live.a));
     }
-    if (covered)
+    float4 lighting = local.lighting;
+    if (ProbeMode() == 6)
+        return float4(float3(1 - lighting.a), 1);
+    float3 rgb = lighting.rgb;
+    if (ProbeMode() == 5) rgb *= material.rgb * (1 - metallic);
+    if (ProbeMode() == 4 || ProbeMode() == 5)
     {
-        if (kNormalizeReflections)
-        {
-            float4 live = mirror.lighting + mirror.edgeRemainder;
-            float luma = dot(live.rgb, float3(.2126, .7152, .0722));
-            irradiance = float2(min(65504.f, luma / max(live.a, 1e-6f)), saturate(live.a));
-        }
-        float4 lighting = diffuse.lighting + diffuse.edgeRemainder;
-        if (ProbeMode() == 6)
-            return float4(float3(1 - lighting.a), 1);
-        float3 rgb = lighting.rgb;
-        if (ProbeMode() == 5) rgb *= material.rgb * (1 - metallic);
-        if (ProbeMode() == 4 || ProbeMode() == 5)
-        {
-            rgb *= exp2(globalParams.dbgProbeEV);
-            rgb = pow(rgb / (1 + rgb), 1.0/2.2);
-        }
-        return float4(min(65504, visibility * rgb), -lighting.a);
+        rgb *= exp2(globalParams.dbgProbeEV);
+        rgb = pow(rgb / (1 + rgb), 1.0/2.2);
     }
-    return ProbeMode() == 6 ? float4(1) : float4(0, 0, 0, visibility);
+    return float4(min(65504, visibility * rgb), -lighting.a);
 }
 
 #ifdef FOG_PROBES

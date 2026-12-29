@@ -705,7 +705,6 @@ void GPUScene::Details::Reset()
     mVolumeBuffer.Reset();
     mReflectionProbeBuffer.Reset();
     mProbeSlots.clear();
-    mProbeHandles.clear();
     if (mProbeVolumes) mProbeVolumes->Reset();
     if (mProbeAtlasStaging) mProbeAtlasStaging->Reset();
     if (mProbeSpatial) mProbeSpatial->Reset();
@@ -721,8 +720,8 @@ void GPUScene::Details::Reset()
     mProbeAtlasImages = {};
     mProbeAtlasExtent = {};
     mProbeAtlasInitialized = false;
-    mProbeRows.clear();
-    mProbeLayoutHash = 0;
+    mProbeLayout = {};
+    mProbeRow = {};
     mEmissiveClusterBuffer.Reset();
     mLightBVHNodeBuffer.Reset();
     mLightBVHLightIndexBuffer.Reset();
@@ -801,9 +800,9 @@ GPUScene::Result GPUScene::Poll(size_t timeout) { return mImpl->Poll(timeout); }
 GPUScene::Result GPUScene::UploadEnvironmentMap(FTexture const& source) { return mImpl->UploadEnvironmentMap(source); }
 
 GPUScene::GPUSceneTables GPUScene::BeginScene(uint32_t instanceCount, uint32_t materialCount, uint32_t lightCount,
-                                              bool trackInstanceMotion, uint32_t volumeCount, uint32_t probeCount)
+                                              bool trackInstanceMotion, uint32_t volumeCount)
 {
-    return mImpl->BeginScene(instanceCount, materialCount, lightCount, trackInstanceMotion, volumeCount, probeCount);
+    return mImpl->BeginScene(instanceCount, materialCount, lightCount, trackInstanceMotion, volumeCount);
 }
 void GPUScene::ResolveGeometry(GeometryHandle handle, uint32_t& outPrimitiveOffset, uint32_t& outPrimitiveType,
                                GSInstanceFlags& outPrimitiveFlags) const
@@ -895,11 +894,10 @@ RHIBuffer* GPUScene::GetInstanceBuffer() const { return mImpl->mInstanceBuffer.G
 RHIBuffer* GPUScene::GetMaterialBuffer() const { return mImpl->mMaterialBuffer.GetPageTable(); }
 RHIBuffer* GPUScene::GetVolumeBuffer() const { return mImpl->mVolumeBuffer.GetPageTable(); }
 RHIBuffer* GPUScene::GetReflectionProbeBuffer() const { return mImpl->mReflectionProbeBuffer.GetPageTable(); }
-GPUScene::ProbeAtlasInfo GPUScene::GetProbeAtlasInfo(uint32_t volume) const
+GPUScene::ProbeAtlasInfo GPUScene::GetProbeAtlasInfo() const
 {
-    CHECK(volume < GetProbeVolumeCount());
-    return {mLastUpdateResult.probeHash, mLastUpdateResult.probeVolumes.offset + volume,
-            mImpl->mProbeRows[volume].atlasBase, mImpl->mProbeAtlasExtent};
+    CHECK(GetProbeVolumeCount());
+    return {mLastUpdateResult.probeHash, mLastUpdateResult.probeVolumes.offset, mImpl->mProbeAtlasExtent};
 }
 RHIBuffer* GPUScene::GetLightBuffer() const { return mImpl->mLightBuffer.GetPageTable(); }
 RHIBuffer* GPUScene::GetEmissiveClusterBuffer() const { return mImpl->mEmissiveClusterBuffer.GetPageTable(); }

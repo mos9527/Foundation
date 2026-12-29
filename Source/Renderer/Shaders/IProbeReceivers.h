@@ -38,7 +38,7 @@ float4 SurveyReceiver(ProbeTask task, uint lane)
     if (cosine <= 0 || !all(isfinite(h.normal))) return 0;
     GSProbeVolume volume = receiverVolume[0];
     float3 x = ProbeGridPosition(volume, h.position);
-    if (any(x < 0) || any(x > volume.extent)) return 0;
+    if (!ProbeCovered(volume,x)) return 0;
     ProbeBasis basis = {task.id};
     float support;
     float a = SampleVolume(volume, x, h.position, h.normal, basis, support).lighting.x;

@@ -62,7 +62,7 @@ job(0 [=[{
     "fitProbes":{"spacing":0.5},"play":[{"ticks":2,"input":{"go":1},"watch":["Marker"]}],"save":true
 }]=])
 string(JSON x GET "${report}" play 0 nodes 0 position 0)
-string(JSON probes GET "${report}" probes 0 base)
+string(JSON probes GET "${report}" probeField base)
 if(NOT x EQUAL 7 OR probes LESS 8)
     message(FATAL_ERROR "Unexpected Play or probe state: ${report}")
 endif()

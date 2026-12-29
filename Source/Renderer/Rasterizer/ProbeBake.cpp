@@ -1,6 +1,7 @@
 #include "BakeScene.hpp"
 #include "ProbeBake.hpp"
 #include "ProbeFaces.hpp"
+#include "ProbeSubdivision.hpp"
 #include <bit>
 #include <glm/gtc/packing.hpp>
 
@@ -128,6 +129,9 @@ struct ProbeBake::State
         Done
     } stage{Base};
     FProbeVolume asset;
+    ProbeSubdivision::Plan placement;
+    Vector<uint8_t> usedBase{GLOBAL_ALLOC};
+    bool Used(uint32_t i) const { return i >= usedBase.size() || usedBase[i]; }
     Vector<FProbeVisibility> visibility{GLOBAL_ALLOC}; // Bake scratch for classification and relocation.
     FTexture reflection{GLOBAL_ALLOC};
     Batch batch, beforePilot;
@@ -225,7 +229,8 @@ struct ProbeBake::State
         const auto& g = asset.grid;
         GSProbeVolume v{.origin = g.axes * g.lower, .extent = g.upper - g.lower,
                         .nx = g.counts.x, .ny = g.counts.y, .nz = g.counts.z,
-                        .children = upload(asset.children), .cells = upload(asset.cells),
+                        .children = upload(asset.children), .coverage = upload(asset.coverage),
+                        .cells = upload(asset.cells),
                         .bricks = upload(asset.bricks), .brickNeighbors = upload(asset.brickNeighbors),
                         .visibility = upload(PackProbeVisibility(asset)), .validityBits = upload(asset.cellValidity),
                         .sharedFaces = upload(asset.sharedFaces)};
@@ -334,6 +339,7 @@ struct ProbeBake::State
         for (uint32_t i = 0; i < count; ++i)
         {
             uint32_t cell = first + i;
+            bool covered = fine || asset.CellCovered(cell);
             uint32_t lower = CornerID(fine, cell, uint3(0));
             float3 origin = positions[lower] - visibility[lower].offset;
             for (uint32_t j = 0; j < 8; ++j)
@@ -343,7 +349,7 @@ struct ProbeBake::State
                 float3 f = float3(corner) * .5f + .25f;
                 uint3 center = floatBitsToUint(origin + asset.grid.axes * (f * step / scale));
                 // Each task supplies one relocated target and one subcell center.
-                list[i * 8 + j] = {positions[id], id, center.x, center.y, center.z, visibility[id].range > 0};
+                list[i * 8 + j] = {positions[id], id, center.x, center.y, center.z, covered && visibility[id].range > 0};
             }
         }
     }
@@ -397,6 +403,7 @@ struct ProbeBake::State
         const size_t levelStart = asset.cellVisibility.size() - cellScores.size();
         for (uint32_t i = 0; i < cellScores.size(); i++)
         {
+            if (!nested && !placement.cells.empty() && !placement.cells[i].allowed) continue;
             float lo = 1, hi = 0, score = 0;
             uint32_t seen = 0, junctions = 0;
             for (auto mask : asset.cellVisibility[levelStart + i])
@@ -492,7 +499,9 @@ struct ProbeBake::State
         // Leave room for local detail after the first visibility pass.
         uint32_t cap = budget;
         if (!nested && (asset.bakeOptions & FProbeVolume::SecondLevel) && budget >= asset.grid.Size() + 112)
-            cap -= (budget - asset.grid.Size()) / 2;
+            cap -= std::min((budget - asset.grid.Size()) / 2, placement.secondLimit);
+        if (!nested)
+            cap = std::clamp(cap, asset.grid.Size() + placement.firstCost, budget - placement.secondCost);
         auto addBrick = [&](uint32_t cell, uint3 p)
         {
             cells[cell] = uint32_t(asset.bricks.size());
@@ -511,6 +520,23 @@ struct ProbeBake::State
                 }
             }
         };
+        // Required bricks are emitted in lattice order, so authoring order
+        // cannot affect probe IDs, RNG streams or the remaining adaptive budget.
+        if (!placement.cells.empty())
+            for (uint32_t i = 0; i < placement.cells.size(); ++i)
+            {
+                uint32_t bits = placement.cells[i].required;
+                if (!bits) continue;
+                uint3 p = Coord(i, dims);
+                if (!nested)
+                    addBrick(i, p);
+                else
+                    for (bits &= ProbeSubdivision::parent - 1; bits; bits &= bits - 1)
+                    {
+                        uint32_t j = std::countr_zero(bits);
+                        addBrick(asset.cells[i] * 27 + j, p * 3u + Coord(j, uint3(3)));
+                    }
+            }
         auto refineBlock = [&](uint3 lower, uint3 extent)
         {
             Array<Pair<uint32_t, uint3>, 8> missing;
@@ -519,6 +545,11 @@ struct ProbeBake::State
             {
                 uint3 p = lower + Coord(j, extent);
                 uint32_t cell = Index(p / scale, dims);
+                if (!placement.cells.empty())
+                {
+                    uint32_t bit = nested ? 1u << Index(p % 3u, uint3(3)) : ProbeSubdivision::parent;
+                    if (!(placement.cells[cell].allowed & bit)) return;
+                }
                 if (nested)
                 {
                     uint32_t parent = asset.cells[cell];
@@ -686,7 +717,7 @@ struct ProbeBake::State
             uint32_t begin = end;
             end = std::min(begin + chunk, uint32_t(positions.size()));
             for (uint32_t i = begin; i < end; i++)
-                if (visibility.empty() || visibility[i].range > 0)
+                if (Used(i) && (visibility.empty() || visibility[i].range > 0))
                     work.push_back(i);
         }
         if (work.empty())
@@ -711,7 +742,7 @@ struct ProbeBake::State
             batch.firstSample = cursor = 0;
             work.clear();
             for (uint32_t i = 0; i < positions.size(); ++i)
-                if (visibility.empty() || visibility[i].range > 0)
+                if (Used(i) && (visibility.empty() || visibility[i].range > 0))
                     work.push_back(i);
             validProbes = uint32_t(work.size());
             if (!work.empty())
@@ -726,7 +757,7 @@ struct ProbeBake::State
         batch.mode = batch.cacheSlots ? Batch::Gather : Batch::Trace;
         batch.totalSamples = asset.paths;
         if (debug.targetGatherRSE > 0)
-            debug.gatherTotal = visibility.empty() ? uint32_t(positions.size()) :
+            debug.gatherTotal = visibility.empty() ? uint32_t(positions.size() - std::count(usedBase.begin(), usedBase.end(), 0)) :
                 uint32_t(std::count_if(visibility.begin(), visibility.end(), [](const auto& probe) { return probe.range > 0; }));
         batch.halfArc = asset.sunHalfArc;
         asset.probes.resize(positions.size());
@@ -996,9 +1027,11 @@ struct ProbeBake::State
                 auto dims = asset.grid.counts - 1u;
                 for (uint32_t i = 0; i < asset.cells.size(); i++)
                     positions.push_back(WorldPosition(float3(Coord(i, dims)) + .5f));
-                work.resize(positions.size());
-                for (uint32_t i = 0; i < work.size(); i++)
-                    work[i] = i;
+                work.clear();
+                for (uint32_t i = 0; i < positions.size(); i++)
+                    if (i < asset.grid.Size() ? Used(i) :
+                        (placement.cells.empty() || placement.cells[i - asset.grid.Size()].covered))
+                        work.push_back(i);
                 pilot.resize(positions.size());
                 pilotBlock.resize(positions.size(), float3(0));
                 return;
@@ -1037,6 +1070,7 @@ struct ProbeBake::State
         auto const& indices = fine ? asset.children : asset.cells;
         for (size_t i = 0; i < cellScores.size(); ++i)
         {
+            if (!fine && !asset.CellCovered(i)) continue;
             if (refine && indices[i] != ~0u) continue;
             ++debug.leafCells;
             if (cellScores[i] == 9) ++debug.uncoveredCells;
@@ -1157,6 +1191,7 @@ bool ProbeBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& cac
 
     settings = input;
     settings.contributors = {};
+    settings.regions = {};
     // The legacy static stop only examines fixed-light RGB. The gather RSE
     // controller observes every transfer column, including sky visibility.
     if (settings.precomputeRadianceTransfer || settings.targetGatherRSE > 0)
@@ -1196,12 +1231,36 @@ bool ProbeBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& cac
         (std::min(input.maxProbes, 1u << 20) << FProbeVolume::ProbeCapShift);
     uint32_t base = v.grid.Size();
     s.budget = input.adaptive ? std::min(1u << 20, input.maxProbes ? input.maxProbes : base * 4) : base;
-    if (s.budget < base || !(input.sunHalfArc >= 0 && input.sunHalfArc < 180) ||
-        (input.sunHalfArc && !input.precomputeRadianceTransfer))
+    if (s.budget < base || (!input.regions.empty() && input.maxProbes && input.maxProbes < base))
     {
-        error = "Invalid probe budget or sun trajectory.";
+        error = "The base grid exceeds the probe budget. Raise the cap or increase the spacing.";
         Cancel();
         return false;
+    }
+    if (!(input.sunHalfArc >= 0 && input.sunHalfArc < 180) ||
+        (input.sunHalfArc && !input.precomputeRadianceTransfer))
+    {
+        error = "Invalid sun trajectory.";
+        Cancel();
+        return false;
+    }
+    if (!s.placement.Build(input, s.budget, v, error))
+    {
+        Cancel();
+        return false;
+    }
+    // The dense base is directly addressable, but vertices exclusive to
+    // gaps need no visibility, cache training or gather rays.
+    if (!v.coverage.empty())
+    {
+        s.usedBase.resize(base, 0);
+        for (uint32_t i = 0; i < s.placement.cells.size(); ++i)
+            if (s.placement.cells[i].covered)
+            {
+                auto p = Coord(i, v.grid.counts - 1u);
+                for (uint32_t k = 0; k < 8; ++k)
+                    s.usedBase[Index(p + Coord(k, uint3(2)), v.grid.counts)] = 1;
+            }
     }
     s.batch = {0, 0, input.samples, input.bounces, input.seed, 0, 0, input.precomputeRadianceTransfer};
     s.batch.lightBVH = lightBVH;
@@ -1306,7 +1365,7 @@ bool ProbeBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& cac
         }
         s.visibility.resize(base);
         for (uint32_t i = 0; i < base; i++)
-            s.work.push_back(i);
+            if (s.Used(i)) s.work.push_back(i);
     }
     else
         s.StartLighting();
@@ -1448,7 +1507,8 @@ void ProbeBake::BuildGraph(RHIApplicationHandle<RHIDevice> device, PipelineCache
         uint32_t base = settings.grid.Size();
         uint32_t bricks = (s.budget - base) / 26;
         uint32_t wordsPerCell = kProbeVisibilityWords + (settings.adaptive ? FProbeVolume::MaxFaceWordsPerCell : 0u);
-        uint32_t words = base + (27 + 64 + 1) * bricks + wordsPerCell * (base + 27 * bricks);
+        uint32_t words = base + uint32_t(s.asset.coverage.size()) + (27 + 64 + 1) * bricks +
+            wordsPerCell * (base + 27 * bricks);
         RHIBufferDesc upload{.resource = {.heap = RHIDeviceHeapType::Upload,
                                           .hostAccess = RHIResourceHostAccess::WriteOnly, .coherent = true},
                              .usage = RHIBufferUsageBits::StorageBuffer, .size = words * sizeof(uint32_t)};
@@ -1918,7 +1978,7 @@ void ProbeBake::Consume(Submission const& slot)
         s.debug.tracedPaths += uint64_t(slot.groups) * b.batchSize;
         for (uint32_t i = 0; i < slot.groups; i++)
         {
-            uint32_t id = s.cursor + i;
+            uint32_t id = s.work[s.cursor + i];
             auto& block = s.pilotBlock[id];
             block += float3(data[i * b.stride]) * (4 * pi<float>() * .28209479f / 64.f);
             if ((b.firstSample + b.batchSize) % 64 == 0)

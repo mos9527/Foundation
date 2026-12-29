@@ -213,9 +213,9 @@ namespace
         auto publishScene = [&]
         {
             auto tables = gpu.BeginScene(uint32_t(scene.instances.size()), uint32_t(scene.materials.size()),
-                                         panel.sceneLights ? uint32_t(scene.lights.size() + 1) : 2, false, 0, field ? 1 : 0);
+                                         panel.sceneLights ? uint32_t(scene.lights.size() + 1) : 2);
             if (field)
-                tables.probeVolumes[0] = probes;
+                tables.probeField = probes;
             for (size_t i = 0; i < scene.materials.size(); ++i)
             {
                 tables.materials[i] = scene.materials[i];

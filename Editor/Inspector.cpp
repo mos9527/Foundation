@@ -2101,7 +2101,7 @@ namespace Editor
             }
             if (w.scene->ProbeIndex(selected) >= 0 &&
                 sections.Show("Probe Volume",
-                              "baked irradiance preview spacing bounds priority blend SH atlas visibility"))
+                              "baked irradiance preview spacing bounds minimum maximum detail subdivision SH atlas visibility"))
                 w.DrawProbeComponent(selected);
             if (sections.Show("Visibility", "visible frame selected align selected to view move to view keep rotation"))
             {

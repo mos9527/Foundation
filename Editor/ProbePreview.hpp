@@ -13,7 +13,7 @@ namespace Editor
     struct ProbePreview
     {
         void DrawCapture(Workspace& w, ScriptComponent const* reflection = nullptr);
-        void DrawField(Workspace& w, size_t region);
+        void DrawField(Workspace& w);
         void Reset();
 
     private:
@@ -35,7 +35,6 @@ namespace Editor
         float captureEV{}, fieldEV{}, atlasEV{};
         bool outlines{true};
         uint3 selected{};
-        uint32_t atlasBase{};
         uint3 atlasExtent{};
         ProbeVolumeHandle selectedField;
     };

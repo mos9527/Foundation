@@ -6,7 +6,7 @@ Run `Editor --job project.fndoc job.json` to work on a saved project without ope
 
 In Codex, invoke [`$foundation-scene`](../../.agents/skills/foundation-scene/SKILL.md) from this checkout to guide a scene edit or playtest. The skill includes a Python runner that accepts jobs on standard input and can filter large reports.
 
-Start with `{}` for an inventory. The JSON report on stdout lists indexed asset paths and UUIDs, live nodes and world positions, components, visible mesh bounds, probe grids and baked counts. Use a node's unique name or numeric document ID in a job. Ambiguous names fail. Asset paths are relative to the document's `assetFolder` and use forward slashes.
+Start with `{}` for an inventory. The JSON report on stdout lists indexed asset paths and UUIDs, live nodes and world positions, components, visible mesh bounds, probe boxes in `probes` and shared grid and bake counts in `probeField`. Use a node's unique name or numeric document ID in a job. Ambiguous names fail. Asset paths are relative to the document's `assetFolder` and use forward slashes.
 
 ## Play a Blender example
 
@@ -58,9 +58,9 @@ The job is a UTF-8 JSON object. All keys are optional. Processing follows the or
 | `place` | Array of model placements. `{"asset":"Sun.glb"}` keeps the default scene transforms. Optional `part` takes a model catalog ID. With `at:[x,y,z]` the visible bottom centre moves to that point and `name` can rename the placement root. `contributeGI:false` excludes the placement's meshes and lights from baking. |
 | `attach` | Array of Lua bindings. Each names a `node` and a `script` path. The editor discovers defaults and types from Lua. Optional `fields` maps names to values. Node references accept names or IDs, clip references take IDs, and zero clears either. Repeating a unique node/script pair refreshes its declarations and preserves compatible values. |
 | `excludeGI` | Array of nodes whose own mesh instances and lights should stop contributing to baked lighting. Include moving rigid bodies, Lua-driven props and handheld lights. |
-| `fitProbes` | An object. `{}` fits the visible meshes with the editor's margin. It creates a volume when none exists. Specify `node` to choose an owner when there are several or add a volume to an existing node. Optional `lower` and `upper` triples specify bounds in metres along the volume's world axes. Optional `spacing`, `levels` (0–2) and `samples` set the base spacing, subdivision limit and gather samples. A changed grid clears its old field. |
+| `fitProbes` | An object or array of objects. `{}` fits the visible meshes and creates a box if needed. Use `node` to choose an owner or add a box to another node. `lower` and `upper` specify bounds in metres along its world axes. `minLevel` and `maxLevel` set required and allowed detail from 0 (base) through 1 (3×) to 2 (9×). `levels` is an alias for `maxLevel`. `spacing`, `maxProbes` and `samples` are shared across the scene. |
 | `play` | Array of input steps. Each supplies `ticks` at 60 Hz. `input` maps registered action names to values from −1 to 1. Omitted actions return to zero. `pointer:[dx,dy,wheel]` applies once at the start of the step. `watch` lists nodes to sample at the end. The report includes action names, cumulative ticks, status and watched world positions. Watched nodes with morph targets include a `shapeKeys` object mapping names to evaluated weights. An empty array starts Play and lists the actions. |
-| `bake` | Array containing any of `"probes"`, `"reflections"` and `"lightmap"`. Uses the authored scene, all visible volumes or reflection components of the requested kind, and the saved sampling settings. Requires `save:true`. |
+| `bake` | Array containing any of `"probes"`, `"reflections"` and `"lightmap"`. The probes job merges all visible boxes into one bake. Reflection probes keep individual captures. Jobs use the authored pose and saved sampling settings. Requires `save:true`. |
 | `capture` | Object with a `path` ending in `.png` or `.hdr`, relative to the working directory or absolute. Optional `camera` names a camera node. Defaults to the first scene camera, `width:960`, `height:540`, `samples:16`. The progressive path tracer renders the final Play pose, or the authored scene if Play was omitted. Stills use scene exposure and omit the HUD. Use Raster in the Editor to inspect baked lighting. |
 | `save` | Defaults to false. True writes the edited source document after the requested steps succeed. Play runs on a separate snapshot. Its poses stay out of the save. |
 
@@ -82,6 +82,8 @@ For example, on a **fresh copy** of Lightwell with `Sun.glb` and `Collect.lua` i
 ```
 
 ## Bake and diagnose
+
+To add local detail, fit two different nodes in one job. For example, `{"fitProbes":[{"node":"Hall","spacing":2,"maxLevel":1},{"node":"Doorway","lower":[0,0,0],"upper":[1,2,1],"minLevel":2,"maxLevel":2}]}` requests fine bricks only around the doorway. Inspect `probeField.counts` and `probeField.base` before choosing a cap. Include the fit in the saved bake if you tried it without saving.
 
 Use `{"bake":["probes"],"save":true}` on the resulting scene to refresh the diffuse lighting. Keep the `probes-*.fapv` and `lightmap-*.flm` files beside the document. For a quick lightmap test, set the document's top-level `lightmap` to `{"size":256,"samples":64,"minSamples":16}` before running a lightmap job. Check the resulting coverage in the Editor before increasing quality.
 

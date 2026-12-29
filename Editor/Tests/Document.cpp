@@ -633,17 +633,20 @@ namespace
         auto& region = scene.probeRegions.emplace_back();
         region.node = 1;
         region.grid = {{-1, -2, -1}, {1, 2, 1}};
-        region.spacing = 1;
+        scene.probes.spacing = 1;
         auto grid = scene.ProbeWorldGrid(region);
         CHECK(grid.lower == float3(5, -2, 0) && grid.upper == float3(9, 6, 6) && grid.counts == uint3(5, 9, 7));
         CHECK(grid.Step() == float3(1));
         auto baked = ConstructShared<FProbeVolume>(GLOBAL_ALLOC);
         baked->grid = grid;
-        region.field = baked;
-        CHECK(scene.ProbeGridMatches(region));
+        baked->layoutHash = scene.ProbeLayout().hash;
+        scene.probes.field = baked;
+        CHECK(scene.ProbeGridMatches());
         scene.nodes[1].rest.rotation = angleAxis(.72f, float3(0, 1, 0));
         scene.nodes[0].rest.rotation = angleAxis(.38f, float3(0, 0, 1));
-        CHECK(!scene.ProbeGridMatches(region));
+        CHECK(!scene.ProbeGridMatches());
+        auto snapped = scene.ProbeLayout().grid;
+        CHECK(snapped.axes == mat3(1) && snapped.Step() == float3(1) && snapped.lower == floor(snapped.lower));
         auto rotated = scene.ProbeWorldGrid(region);
         const mat4 world = scene.nodes[0].rest.Matrix() * scene.nodes[1].rest.Matrix();
         auto expected = FSerializedBounds::Empty();
@@ -652,6 +655,7 @@ namespace
         {
             float3 p = world * float4(localCorners[corner], 1);
             CHECK(distance(worldCorners[corner], p) < 1e-5f);
+            CHECK(all(greaterThanEqual(p, snapped.lower)) && all(lessThanEqual(p, snapped.upper)));
             expected += p;
         }
         HierarchySelection selection;
@@ -674,12 +678,12 @@ namespace
         Vector<TextureHandle> density(GLOBAL_ALLOC);
         int root = 0;
         scene.DeleteSubtrees({&root, 1}, geometry, density);
-        CHECK(scene.probeRegions.empty());
+        CHECK(scene.probeRegions.empty() && !scene.probes.field);
 
         SceneData created;
         auto& field = created.probeRegions.emplace_back();
         field.grid = grid;
-        field.spacing = 0;
+        created.probes.spacing = 1;
         created.CreateProbeOwner(field);
         CHECK(created.ProbeWorldGrid(field) == grid);
         CHECK(created.nodes[field.node].RestAtOrigin(float3(0)).position == (grid.lower + grid.upper) * .5f);
@@ -744,7 +748,7 @@ namespace
         auto& baked = scene.probeRegions.back();
         baked.name = "Baked";
         scene.CreateProbeOwner(baked);
-        baked.field = ConstructShared<FProbeVolume>(GLOBAL_ALLOC);
+        scene.probes.field = ConstructShared<FProbeVolume>(GLOBAL_ALLOC);
         DocumentHistory history;
         history.Reset(scene);
         auto commit = [&](Section section, bool needsCheck)
@@ -755,11 +759,10 @@ namespace
 
         draft.grid.upper.x += 2;
         commit(Section::Settings, false);
-        baked.samples *= 2;
-        baked.spacing *= .5f;
+        scene.probes.samples *= 2;
+        scene.probes.spacing *= .5f;
         commit(Section::Settings, false);
-        baked.priority++;
-        baked.blend += .25f;
+        baked.minLevel++;
         commit(Section::Settings, false);
         scene.nodes[draft.node].rest.position.y += 1;
         commit(Section::Nodes, false);
@@ -773,17 +776,17 @@ namespace
         commit(Section::Nodes, true);
 
         // Sky and probe controls can change in the same settings transaction.
-        baked.surfaceCache = !baked.surfaceCache;
+        scene.probes.surfaceCache = !scene.probes.surfaceCache;
         scene.environmentPower += 1;
         commit(Section::Settings, true);
         scene.environmentMap = ConstructShared<FTexture>(GLOBAL_ALLOC, GLOBAL_ALLOC);
         commit(Section::Settings, true);
-        baked.field.reset();
+        scene.probes.field.reset();
         commit(Section::Settings, true);
         auto restore = history.Step(false);
         CHECK(ApplyPropertyEdit(scene, *restore, false));
         history.Accept(false);
-        CHECK(scene.probeRegions.back().field && history.Step(true)->NeedsProbeSourceCheck(scene));
+        CHECK(scene.probes.field && history.Step(true)->NeedsProbeSourceCheck(scene));
     }
 
     void CheckGIContributors()
@@ -1090,7 +1093,7 @@ namespace
         capture->bytes.resize(capture->GetSize(), 61);
         reflection.reflection.capture = capture;
         auto probes = ConstructShared<FProbeVolume>(GLOBAL_ALLOC);
-        probes->grid = {{-1, -1, -1}, {1, 1, 1}, {2, 2, 2}};
+        probes->grid = {{0, 0, 0}, {2, 2, 2}, {2, 2, 2}};
         probes->probes.resize(8);
         probes->probes[3].rgb[0] = 0x3800;
         probes->validity = {0xbfu};
@@ -1099,60 +1102,57 @@ namespace
         probes->samplePositions[3].x += .1f;
         probes->cells.push_back(~0u);
         probes->cellVisibility.push_back({0x15, 0xaa, 0x15, 0xaa, 0x15, 0xaa, 0x15, 0xaa});
-        probes->sourceHash = scene.ProbeSourceHash(*probes);
+        auto& settings = scene.probes;
+        CHECK(settings.precomputeRadianceTransfer && settings.surfaceCache &&
+              settings.lightSamplerMode == LightSampler::BVH);
+        CHECK(ProbePresets::Balanced.Matches(settings) && !settings.adaptiveSampling);
+        settings.Adopt(*probes);
+        CHECK(!settings.precomputeRadianceTransfer && !settings.surfaceCache &&
+              settings.lightSamplerMode == LightSampler::Uniform);
+        settings.field = probes;
+        settings.adaptiveGather = true;
+        settings.guide = ProbeGuide::Uniform;
+        settings.targetGatherRSE = .025f;
+        settings.maxGatherSamples = 12345;
+        settings.trainingSamples = 8191;
+        settings.adaptiveTraining = true;
+        settings.stopAtCacheRSE = settings.perProbeRSE = true;
+        settings.requiredConvergence = 97;
+        settings.initialTrainingSamples = 231;
+        settings.maxCellSamples = 7001;
+        settings.targetCacheRSE = .075f;
+        settings.absoluteTrainingTolerance = 2.5e-5f;
         scene.probeRegions.resize(3);
         auto& primary = scene.probeRegions[0];
-        CHECK(primary.precomputeRadianceTransfer && primary.surfaceCache &&
-              primary.lightSamplerMode == LightSampler::BVH);
-        CHECK(ProbePresets::Balanced.Matches(primary) && !primary.adaptiveSampling);
-        primary.Adopt(*probes);
-        CHECK(!primary.precomputeRadianceTransfer && !primary.surfaceCache &&
-              primary.lightSamplerMode == LightSampler::Uniform);
-        primary.field = probes;
+        primary.grid = {{0, 0, 0}, {2, 2, 2}};
+        primary.maxLevel = 0;
         scene.CreateProbeOwner(primary);
         auto& detail = scene.probeRegions[1];
         detail.name = "Detail";
-        detail.grid = probes->grid;
-        detail.spacing = 2;
-        detail.UpdateGrid();
-        detail.adaptiveGather = true;
-        detail.guide = ProbeGuide::Uniform;
-        detail.targetGatherRSE = .025f;
-        detail.maxGatherSamples = 12345;
-        detail.trainingSamples = 8191;
-        detail.adaptiveTraining = true;
-        detail.stopAtCacheRSE = detail.perProbeRSE = true;
-        detail.requiredConvergence = 97;
-        detail.initialTrainingSamples = 231;
-        detail.maxCellSamples = 7001;
-        detail.targetCacheRSE = .075f;
-        detail.absoluteTrainingTolerance = 2.5e-5f;
-        detail.priority = 7;
-        detail.blend = .25f;
-        detail.field = probes;
+        detail.grid = {{-.2f, -.2f, -.2f}, {.2f, .2f, .2f}};
+        detail.minLevel = 1;
         scene.CreateProbeOwner(detail);
-        scene.nodes[detail.node].rest.scale = {2, 1, 1};
-        CHECK(scene.SetProbeWorldGrid(detail, probes->grid) && scene.ProbeGridMatches(detail));
-        scene.nodes[detail.node].rest.rotation = angleAxis(.61f, float3(0, 1, 0));
-        scene.nodes[detail.node].rest.position = {130, 205, -75};
-        auto rotated = ConstructShared<FProbeVolume>(GLOBAL_ALLOC, *probes);
-        rotated->grid = scene.ProbeWorldGrid(detail);
-        rotated->sourceHash = scene.ProbeSourceHash(*rotated);
-        detail.field = rotated;
         const int probeNode = detail.node;
+        scene.nodes[probeNode].rest.scale = {2, 1, 1};
+        scene.nodes[probeNode].rest.rotation = angleAxis(.61f, float3(0, 1, 0));
+        scene.nodes[probeNode].rest.position = {1, 1, 1};
         auto& draft = scene.probeRegions[2];
-        draft.name = "Unbaked";
-        draft.surfaceCache = false;
-        draft.lightSamplerMode = LightSampler::Uniform;
+        draft.name = "Hidden";
         draft.grid = {{-14.4f, -.4f, -14.4f}, {14.4f, 4.9f, 12.4f}};
         draft.grid.axes = mat3_cast(angleAxis(.3f, float3(0, 1, 0)));
-        draft.UpdateGrid();
-        CHECK(draft.grid.counts == uint3(16, 4, 15) && draft.Depth() == 2);
-        draft.minimumSpacing = .5f;
-        CHECK(draft.Depth() == 1);
-        draft.minimumSpacing = 1.f;
-        CHECK(draft.Depth() == 0);
         scene.CreateProbeOwner(draft);
+        scene.nodes[draft.node].visible = false;
+        auto layout = scene.ProbeLayout();
+        CHECK(layout.grid == probes->grid && layout.levels == 2 && layout.regions.size() == 2);
+        probes->layoutHash = layout.hash;
+        probes->sourceHash = scene.ProbeSourceHash(*probes);
+        CHECK(scene.ProbeGridMatches());
+        std::swap(primary, detail);
+        CHECK(scene.ProbeGridMatches());
+        std::swap(primary, detail);
+        detail.minLevel = 2;
+        CHECK(!scene.ProbeGridMatches() && scene.ProbeLayout().grid == probes->grid);
+        detail.minLevel = 1;
         DocumentHistory history;
         history.Reset(scene);
         String path = Format("{}/cook-\u7eb9\u7406-{}.fscn", folder, SDL_GetTicksNS()), error;
@@ -1176,33 +1176,22 @@ namespace
             CHECK(c->reflection.capture->bytes == capture->bytes);
         };
         checkReflection(reopened);
-        CHECK(reopened.probeRegions.size() == 3 && reopened.probeRegions[0].field &&
-              !reopened.probeRegions[0].precomputeRadianceTransfer &&
-              reopened.probeRegions[1].precomputeRadianceTransfer && reopened.probeRegions[1].surfaceCache &&
-              reopened.probeRegions[1].perProbeRSE && reopened.probeRegions[1].requiredConvergence == 97 &&
-              reopened.probeRegions[1].stopAtCacheRSE && !reopened.probeRegions[0].stopAtCacheRSE &&
-              reopened.probeRegions[1].adaptiveTraining && reopened.probeRegions[1].initialTrainingSamples == 231 &&
-              reopened.probeRegions[1].maxCellSamples == 7001 && reopened.probeRegions[1].targetCacheRSE == .075f &&
-              reopened.probeRegions[1].absoluteTrainingTolerance == 2.5e-5f &&
-              reopened.probeRegions[1].adaptiveGather && reopened.probeRegions[1].targetGatherRSE == .025f &&
-              reopened.probeRegions[1].guide == ProbeGuide::Uniform && reopened.probeRegions[0].guide == ProbeGuide::Receiver &&
-              reopened.probeRegions[1].maxGatherSamples == 12345 && !reopened.probeRegions[0].adaptiveGather &&
-              reopened.probeRegions[1].trainingSamples == 8191 && !reopened.probeRegions[0].trainingSamples &&
-              reopened.probeRegions[1].lightSamplerMode == LightSampler::BVH &&
-              reopened.probeRegions[0].field->probes[3].rgb[0] == 0x3800 && reopened.probeRegions[1].field &&
-              reopened.probeRegions[1].node == probeNode && reopened.ProbeGridMatches(reopened.probeRegions[1]) &&
-              reopened.probeRegions[1].name == "Detail" && reopened.probeRegions[1].priority == 7 &&
-              reopened.probeRegions[1].blend == .25f && reopened.probeRegions[1].spacing == 2 &&
-              reopened.probeRegions[2] == draft);
+        CHECK(reopened.probeRegions == scene.probeRegions && reopened.ProbeGridMatches() && reopened.probes.field);
+        CHECK(reopened.probes.field->probes[3].rgb[0] == 0x3800);
+        auto savedSettings = reopened.probes;
+        savedSettings.field = probes;
+        CHECK(savedSettings == settings);
         scene.probeRegions.clear();
+        scene.probes.field.reset();
         CHECK(history.Commit(scene, "Clear probes", Fields(Section::Settings)));
         CHECK(ApplyPropertyEdit(scene, *history.Step(false), false) && scene.probeRegions.size() == 3 &&
-              scene.probeRegions[0].field == probes);
+              scene.probes.field == probes);
         history.Accept(false);
-        scene.nodes[probeNode].rest.position.x += 1;
+        scene.nodes[probeNode].rest.position.x += .25f;
+        CHECK(scene.ProbeLayout().grid == probes->grid);
         CHECK(history.Commit(scene, "Move volume", Fields(Section::Nodes)));
         CHECK(!CookDesktopScene(path.c_str(), history.Current(), error) && error.find("stale") != String::npos);
-        scene.nodes[probeNode].rest.position.x -= 1;
+        scene.nodes[probeNode].rest.position.x -= .25f;
         CHECK(history.Commit(scene, "Restore volume", Fields(Section::Nodes)));
         auto& localReflection =
             std::ranges::find(scene.components, "ReflectionProbe", &ScriptComponent::type)->reflection;
@@ -1231,13 +1220,11 @@ namespace
         CHECK(loaded.materials[0].baseColorFactor.w == .75f && loaded.materials[0].transmissionFactor == .4f &&
               loaded.materials[0].alphaMode == GSAlphaMode::Discard && loaded.textures[1].opaqueAlpha &&
               loaded.materials[0].alphaCutoff == .625f && loaded.materials[0].unlit == 1);
-        CHECK(loaded.probeRegions.size() == 2 && loaded.probeRegions[0].field &&
-              loaded.probeRegions[0].field->probes[3].rgb[0] == 0x3800 &&
-              loaded.probeRegions[0].field->validity[0] == 0xbfu && loaded.probeRegions[1].priority == 7 &&
-              loaded.probeRegions[0].field->cellVisibility == probes->cellVisibility &&
-              loaded.probeRegions[0].field->samplePositions == probes->samplePositions &&
-              loaded.probeRegions[1].blend == .25f && loaded.probeRegions[1].name == "Detail" &&
-              loaded.probeRegions[1].node == probeNode && loaded.ProbeGridMatches(loaded.probeRegions[1]));
+        CHECK(loaded.probeRegions.empty() && loaded.probes.field &&
+              loaded.probes.field->probes[3].rgb[0] == 0x3800 && loaded.probes.field->validity[0] == 0xbfu &&
+              loaded.probes.field->cellVisibility == probes->cellVisibility &&
+              loaded.probes.field->samplePositions == probes->samplePositions &&
+              loaded.probes.field->layoutHash == probes->layoutHash);
         CHECK(history.Modified() && history.Step(false) == checkpoint &&
               color->GetFormat() == RHIResourceFormat::R8G8B8A8Srgb);
         CHECK(loaded.nodes[1].documentID == scene.nodes[1].documentID && loaded.nodes[1].tag == "test.rig");

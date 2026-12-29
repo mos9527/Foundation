@@ -338,17 +338,10 @@ namespace Editor
         SharedPtr<const FProbeDebug> FindProbeDebug(const SharedPtr<const FProbeVolume>& field) const;
         ProbeRegion draftProbe;
         size_t selectedProbe{};
-        struct PublishedProbe
-        {
-            SharedPtr<const FProbeVolume> field;
-            int priority;
-            float blend;
-            size_t index;
-        };
-        Vector<PublishedProbe> publishedProbes{GLOBAL_ALLOC};
+        SharedPtr<const FProbeVolume> publishedProbes;
         Optional<FProbeVolume> pendingProbes;
-        Optional<ProbeRegion> bakingRegion;
-        FProbeGrid bakingGrid{};
+        Optional<SceneProbes> bakingProbes;
+        SceneProbeLayout bakingLayout;
         bool importingProbe{};
         ProbeRegion& SelectedProbe();
         void RecordProbeEdit(char const* label);

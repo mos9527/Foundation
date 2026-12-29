@@ -14,7 +14,7 @@ Use `Editor --job project.fndoc job.json` or the Python helper below. It waits f
 ```powershell
 $run = ".agents/skills/foundation-scene/scripts/scene_job.py"
 $doc = "build/SunRun/SunRun.fndoc"  # Replace with the target project
-python $run $doc --only assets bounds nodes components probes
+python $run $doc --only assets bounds nodes components probes probeField
 '{"play":[]}' | python $run $doc - --only actions
 ```
 
@@ -29,6 +29,6 @@ Use a trusted project for Lua evaluation. Jobs only write the document with `"sa
 ## Verify the result
 
 - For gameplay, use the reported action names and record a short route like [play.json](../../../Editor/Manual/Examples/SunRun/play.json) beside the project. Run `python $run $doc (Join-Path (Split-Path $doc) play.json) --only play`. Steps advance at 60 Hz and omitted inputs return to zero. Check watched world positions and status at meaningful points such as spawn, interaction, completion and reset. Top-level `nodes` describes the authored scene. The simulated pose is in `play`.
-- For lighting, exclude moving meshes and lights from GI. Try `{"fitProbes":{}}` without saving and inspect `probes[].counts` and `base` before baking. Include the fit again when saving. Request all stale targets together in `bake` with `"save":true`. Bakes use the authored pose. Verify the saved counts after reopening.
+- For lighting, exclude moving meshes and lights from GI. Try `{"fitProbes":{}}` without saving and inspect `probeField.counts` and `probeField.base`. Use `probes` for the placement boxes and their `minLevel` and `maxLevel` before baking. Include the fit again when saving. Request all stale targets together in `bake` with `"save":true`. Bakes use the authored pose. Verify the saved counts after reopening.
 - For visual changes, capture a low-sample PNG from the intended camera and inspect it before increasing samples. A capture uses the **last Play pose** when present. Its path is relative to the working directory. This is a path-traced still without HUD. Inspect baked lighting in Raster. Only baking and capture require Vulkan ray queries.
 - For delivery, rerun the relevant checks against the saved document. [BatchMode.md](../../../Editor/Manual/BatchMode.md) covers validation of unused sources and cooking to a fresh `.fscn`. Keep the editable document, source assets, sidecars and referenced `.fapv` or `.flm` files together. Include launch instructions and controls for playable projects.

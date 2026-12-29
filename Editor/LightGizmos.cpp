@@ -60,7 +60,7 @@ namespace Editor
     {
         auto* draw = ImGui::GetWindowDrawList();
         auto& node = scene->nodes[arc.node];
-        auto& field = *SelectedProbe().field;
+        auto& field = *scene->probes.field;
         auto center = arc.center;
         const float radius = UI::Pixels(94);
         const ImU32 shadow = IM_COL32(24, 19, 12, 200);
@@ -244,7 +244,7 @@ namespace Editor
             };
             float3 x = float3(n.world[0]), y = float3(n.world[1]), z = -normalize(float3(n.world[2]));
             if (view.bakeMode == BakeMode::APV && type == kGSLightTypeDirectional &&
-                SelectedProbe().field && !SelectedProbe().field->sun.empty() &&
+                scene->probes.field && !scene->probes.field->sun.empty() &&
                 !scene->gpu->ProbeSunUnavailable() && length(float3(n.world[2])) > 0 &&
                 (highlighted || showProbeBounds || showProbeSpheres || showProbeBricks))
                 sun = {entry.node, screen};

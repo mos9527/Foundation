@@ -25,5 +25,5 @@ namespace Editor
     bool BakeOfflineLightmap(Scene& scene, RHIApplicationHandle<RHIDevice> device, PipelineCache& cache,
                              JobSystem* jobs, String& error);
     FProbeGrid FitProbeBounds(SceneData const& scene, FProbeGrid grid);
-    ProbeBakeSettings ProbeSettings(ProbeRegion const& region, FProbeGrid grid);
+    ProbeBakeSettings ProbeSettings(SceneProbes const& settings, SceneProbeLayout const& layout);
 } // namespace Editor

@@ -15,6 +15,7 @@ namespace ProbeVisibility
         const uint3 dims = v.grid.counts - 1u;
         if (any(greaterThanEqual(p, dims * scale))) return ~0u;
         uint32_t cell = Linear(p / scale, dims);
+        if (!v.CellCovered(cell)) return ~0u;
         if (scale != 1)
         {
             if (v.cells.empty() || (scale == 9 && v.children.empty())) return ~0u;
@@ -33,6 +34,7 @@ namespace ProbeVisibility
         const uint32_t base = uint32_t(v.cells.size());
         for (uint32_t i = 0; i < base; ++i)
         {
+            if (!v.CellCovered(i)) continue;
             auto p = Unflatten(i, dims);
             visit(i, p, 1);
             uint32_t brick = v.cells[i];

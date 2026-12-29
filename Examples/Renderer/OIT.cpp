@@ -112,8 +112,8 @@ namespace
         for (auto& probe : field.probes) probe.rgb[0] = glm::packHalf1x16(1.f);
         ProbeVolumeHandle volume;
         CHECK(gpu.Upload(field, volume) == GPUScene::Result::Ready);
-        auto scene = gpu.BeginScene(3, 3, 5, false, 0, 1);
-        scene.probeVolumes[0] = volume;
+        auto scene = gpu.BeginScene(3, 3, 5);
+        scene.probeField = volume;
         // Red comes only from APV; green exercises unfiltered analytic lighting.
         scene.lights[0] = {.flags = kGSLightTypeEnvironment};
         scene.lights[1] = {.flags = kGSLightTypeDirectional | to_integer(GSLightFlagsBits::UseShadow),

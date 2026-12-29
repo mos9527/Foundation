@@ -70,7 +70,7 @@ struct FProbeSun
 };
 struct FProbeVolume
 {
-    static constexpr uint32_t FormatVersion = 12;
+    static constexpr uint32_t FormatVersion = 13;
     static constexpr uint32_t MaxFaceWordsPerCell = 1 + 2 * 6;
     enum BakeOption : uint32_t
     {
@@ -84,6 +84,8 @@ struct FProbeVolume
     };
     FProbeGrid grid{};
     AssetArray<FProbeSH> probes{GLOBAL_ALLOC};
+    // One bit per base cell touched by an authored box. Omitted for full coverage.
+    AssetArray<uint32_t> coverage{GLOBAL_ALLOC};
     AssetArray<uint32_t> cells{GLOBAL_ALLOC}; // X fastest, ~0u means coarse.
     AssetArray<uint32_t> children{GLOBAL_ALLOC}; // Optional, 27 child indices per first-level brick.
     AssetArray<FProbeBrick> bricks{GLOBAL_ALLOC};
@@ -101,6 +103,10 @@ struct FProbeVolume
     AssetArray<uint32_t> cellValidity{GLOBAL_ALLOC};
     // Call after baking the topology, raw octant visibility and final probe validity.
     [[nodiscard]] bool FinalizeSampling();
+    [[nodiscard]] bool CellCovered(uint32_t cell) const
+    {
+        return coverage.empty() || (coverage[cell / 32] & (1u << (cell % 32))) != 0;
+    }
     [[nodiscard]] bool ProbeValid(uint32_t id) const
     {
         return validity.empty() || (validity[id / 32] & (1u << (id % 32))) != 0;
@@ -112,6 +118,7 @@ struct FProbeVolume
     uint32_t paths{}, bounces{};
     uint32_t bakeOptions{}; // BakeOption flags in bits 0..4, probe cap in bits 8..28.
     uint64_t sourceHash{};
+    uint64_t layoutHash{}; // Visible placement boxes and scene spacing, zero for a standalone grid.
     // World-space light travel directions. Angles are radians from the middle response.
     [[nodiscard]] float ProjectSunAngle(float3 direction) const;
     [[nodiscard]] float3 SunDirection(float angle) const;
