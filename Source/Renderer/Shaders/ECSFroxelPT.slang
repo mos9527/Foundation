@@ -215,11 +215,13 @@ void main(uint3 id : SV_DispatchThreadID)
     float4 history = 0;
     if (valid) history = previousGather.SampleLevel(fogSampler, uvw, 0);
     float age = history.a;
-    float3 direct = valid ? last.rgb / last.a : float3(0);
-    float3 indirect = valid ? history.rgb / last.a : float3(0);
+    // Blend extinction-weighted sources, including on interleaved reuse frames.
+    float storedSigma = StoredFroxelExtinction(sigma);
+    float scale = valid ? storedSigma / last.a : 0;
+    float3 direct = last.rgb * scale;
+    float3 indirect = history.rgb * scale;
     if (!valid || pc.historyWeight < 1)
     {
-        factor /= sigma;
         float weight = min(pc.historyWeight, age / (age + 1));
         direct = lerp(factor * freshDirect, direct, weight);
         if (update)
@@ -230,14 +232,14 @@ void main(uint3 id : SV_DispatchThreadID)
     }
     if (pc.missSamples != 0)
     {
-        currentDirect[id] = min(float4(sigma * direct, sigma), 65504.f);
-        currentGather[id] = min(float4(sigma * indirect, age), 65504.f);
+        currentDirect[id] = min(float4(direct, storedSigma), 65504.f);
+        currentGather[id] = min(float4(indirect, age), 65504.f);
     }
-    float3 source = emission + sigma*(direct+indirect);
-    if (pc.field.display == 10) source = direct;
-    if (pc.field.display == 11) source = indirect;
+    float3 source = emission + direct + indirect;
+    if (pc.field.display == 10) source = direct / sigma;
+    if (pc.field.display == 11) source = indirect / sigma;
     if (pc.field.display == 12) source = diagnostic;
     if (pc.field.display == 13) source = valid ? float3(0, saturate(age / 16), 0) : float3(1, 0, 0);
-    fogCells[id] = min(float4(source,sigma), 65504.f);
+    fogCells[id] = min(float4(source,storedSigma), 65504.f);
 #endif
 }

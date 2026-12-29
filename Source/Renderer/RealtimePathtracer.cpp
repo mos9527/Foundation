@@ -405,6 +405,7 @@ void BuildRealtimePathTracerRenderGraph(Renderer* renderer, RendererUBO* globals
             Froxel::BindLighting(r, p, field);
             if (gather)
             {
+                r->BindBufferStorageRead(p, EmissiveClusterBuffer, stage, "gEmissiveClusters");
                 r->BindBufferStorageRead(p, SharcHashEntries, stage, "sharcHashEntries");
                 r->BindBufferStorageRead(p, SharcResolved, stage, "sharcResolved");
                 r->BindTextureSampler(p, EnvMapSampler, "gEnvMapSampler");

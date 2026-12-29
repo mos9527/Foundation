@@ -47,11 +47,20 @@ bool ReprojectFroxel(FroxelRay center, uint slice, float sigma, out float3 uvw, 
     return true;
 }
 
+// The history texture is RGBA16F. Use the same representable extinction for
+// rescaling and storing history. For thin media, FP32 sigma / FP16 sigma can
+// exceed 1 / historyWeight even at a stationary sample.
+float StoredFroxelExtinction(float sigma)
+{
+    return f16tof32(f32tof16(min(sigma, 65504.f)));
+}
+
 float4 ResolveFroxelSource(float4 cell, bool valid, float4 prior)
 {
     if (cell.a <= 0) return 0;
     bool diagnostic = pc.field.display == 10 || pc.field.display == 11;
     if (diagnostic) cell.rgb /= cell.a;
+    cell.a = StoredFroxelExtinction(cell.a);
     if (valid)
         cell.rgb = lerp(cell.rgb, prior.rgb * (diagnostic ? 1.f : cell.a / prior.a), pc.historyWeight);
     if (pc.field.display == 13)
