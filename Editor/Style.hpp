@@ -7,6 +7,8 @@ namespace Editor::UI
     inline float Pixels(float logicalPixels) { return logicalPixels * ImGui::GetFontSize() / 13.f; }
     bool BeginPanel(const char* title, ImGuiWindowFlags flags = 0);
     bool ToolbarTab(const char* label, bool active, ImVec2 size = {});
+    inline constexpr ImU32 OverBudgetColor = IM_COL32(255, 90, 80, 255);
+    inline constexpr ImU32 EnabledColor = IM_COL32(102, 230, 140, 255);
     inline constexpr ImU32 AxisColors[] = {IM_COL32(239, 86, 110, 255), IM_COL32(156, 203, 84, 255),
                                           IM_COL32(88, 161, 245, 255)};
 

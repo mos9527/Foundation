@@ -8,6 +8,7 @@
 using namespace Foundation::Core;
 using namespace Foundation::RHI;
 const char* kVulkanDesiredDeviceExtensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME,
+                                                VK_EXT_MEMORY_BUDGET_EXTENSION_NAME,
                                                 VK_EXT_MESH_SHADER_EXTENSION_NAME,
                                                 VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME,
                                                 VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME,
@@ -305,8 +306,12 @@ VulkanDevice::VulkanDevice(VulkanApplication const& app, vk::raii::PhysicalDevic
     mQueues->transfer = transfer == graphics ? mQueues->graphics
         : mQueues->storage.CreateObject<VulkanDeviceQueue>(*this, transfer.first, transfer.second);
     // Initialize VMA
+    const bool memoryBudget = isExtensionEnabled(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+    VmaAllocatorCreateFlags flags = VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
+    if (memoryBudget)
+        flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT;
     const VmaAllocatorCreateInfo allocator_info{
-        .flags = VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT,
+        .flags = flags,
         .physicalDevice = *mPhysicalDevice,
         .device = *mDevice,
         .pAllocationCallbacks = GetVkAllocationCallbacksNative(),
@@ -358,6 +363,7 @@ VulkanDevice::VulkanDevice(VulkanApplication const& app, vk::raii::PhysicalDevic
         .packedHDRStorage = (packed.get<vk::FormatProperties3>().optimalTilingFeatures & required) == required,
         .integratedGPU =
             rhiDeviceTypeFromVkPhysicalDeviceType(properties.deviceType) == RHIDeviceType::Integrated,
+        .memoryBudget = memoryBudget,
         // Hint for ReBAR or UMA architectures
         .deviceLocalHostVisibleBuffers = deviceLocalHostVisibleBuffers,
         .deviceLocalHostVisibleHeapSize = deviceLocalHostVisibleHeapSize,

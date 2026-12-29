@@ -7,37 +7,101 @@ namespace Editor
 {
     namespace
     {
-        enum class Glyph
+        enum class Glyph { Gloss, Stripes, Grid, Half, Facets, Sun, Dots, Cells, Triangle, Rings, Layers };
+        struct DebugGroup
         {
-            Gloss,
-            Stripes,
-            Grid,
-            Solid,
-            Half,
-            Target,
-            Rings,
-            Diffuse,
-            Specular,
-            Dots,
-            Facets,
-            Layers,
-            Tiles,
-            Cap,
-            Cells,
-            Occupancy,
-            Energy,
-            Sun,
-            Shadow,
-            Vector,
-            Triangle
+            const char* name;
+            Glyph glyph;
+            Display entries[5]{};
+            size_t count;
+
+            constexpr DebugGroup(const char* label, Glyph icon, std::initializer_list<Display> modes)
+                : name(label), glyph(icon), count(modes.size())
+            {
+                std::copy(modes.begin(), modes.end(), entries);
+            }
+            constexpr Span<const Display> Modes() const { return {entries, count}; }
+
+            bool Available(const CameraView& view) const
+            {
+                return std::ranges::any_of(Modes(), [&](Display mode) { return view.Supports(mode); });
+            }
+            bool Active(const CameraView& view) const
+            {
+                return std::ranges::find(Modes(), view.display) != Modes().end();
+            }
         };
-        constexpr Glyph outputGlyphs[] = {Glyph::Gloss,  Glyph::Half,      Glyph::Solid,    Glyph::Target,
-                                          Glyph::Rings,  Glyph::Diffuse,   Glyph::Specular, Glyph::Dots,
-                                          Glyph::Sun,    Glyph::Target,
-                                          Glyph::Facets, Glyph::Layers,    Glyph::Tiles,    Glyph::Cap,
-                                          Glyph::Cells,  Glyph::Occupancy, Glyph::Energy,
-                                          Glyph::Sun,    Glyph::Shadow,    Glyph::Vector, Glyph::Triangle, Glyph::Rings};
-        static_assert(std::size(outputGlyphs) == std::size(outputs));
+
+        constexpr DebugGroup groups[] = {
+            {"Rendered", Glyph::Gloss, {Display::Rendered}},
+            {"Surface", Glyph::Half, {Display::Normals, Display::BaseColor, Display::Position, Display::Matcap}},
+            {"Geometry", Glyph::Facets, {Display::Meshlet, Display::Overdraw, Display::MotionVectors}},
+            {"Lighting", Glyph::Sun, {Display::Diffuse, Display::Specular, Display::LightTiles,
+                                      Display::RTDirect, Display::RTVisibility}},
+            {"NEE-AT", Glyph::Dots, {Display::NEEATCoverage, Display::NEEATLight, Display::NEEATShare}},
+            {"SHARC", Glyph::Cells, {Display::SHARCGrid, Display::SHARCOccupancy, Display::SHARCRadiance}},
+            {"Visibility Buffer", Glyph::Triangle, {Display::VisibilityBuffer}},
+            {"DIRECT denoiser", Glyph::Rings, {Display::DirectDenoiser}},
+            {"Texture LOD", Glyph::Layers, {Display::TextureLOD}},
+        };
+        static_assert([] {
+            int counts[int(Display::Count)]{};
+            for (const auto& group : groups)
+                for (Display mode : group.Modes())
+                    ++counts[int(mode)];
+            for (int count : counts)
+                if (count != 1) return false;
+            return true;
+        }());
+
+        bool GroupMenu(CameraView& view, const DebugGroup& group)
+        {
+            switch (group.entries[0])
+            {
+            case Display::VisibilityBuffer: return VisibilityMenu(view);
+            case Display::DirectDenoiser: return DirectMenu(view);
+            case Display::TextureLOD:
+                for (uint32_t i = 0; i < std::size(mipViews); ++i)
+                {
+                    bool active = view.display == Display::TextureLOD && view.ubo.textureMipDebug == i;
+                    if (ImGui::MenuItem(mipViews[i], nullptr, active) && !active)
+                    {
+                        view.SetDisplay(Display::TextureLOD);
+                        view.ubo.textureMipDebug = i;
+                        view.reset = true;
+                        return true;
+                    }
+                }
+                return false;
+            default:
+                for (auto mode : group.Modes())
+                {
+                    if (!view.Supports(mode))
+                        continue;
+                    const auto& output = outputs[int(mode)];
+                    if (ImGui::MenuItem(output.name, nullptr, view.display == mode) && view.display != mode)
+                    {
+                        view.SetDisplay(mode);
+                        return true;
+                    }
+                    if (output.hint)
+                        ImGui::SetItemTooltip("%s", output.hint);
+                }
+                return false;
+            }
+        }
+
+        bool GroupItem(CameraView& view, const DebugGroup& group)
+        {
+            if (group.entries[0] == Display::Rendered)
+                return GroupMenu(view, group);
+            if (!ImGui::BeginMenu(group.name))
+                return false;
+            bool changed = GroupMenu(view, group);
+            ImGui::EndMenu();
+            return changed;
+        }
+
         void Sphere(ImDrawList* dl, ImVec2 c, float r, Glyph glyph)
         {
             ImU32 ink = ImGui::GetColorU32(ImGuiCol_Text);
@@ -48,11 +112,6 @@ namespace Editor
             dl->AddCircleFilled(c, r, shade, 24);
             switch (glyph)
             {
-            case Glyph::Vector:
-                line(-.62f, .62f, .54f, -.54f);
-                line(.54f, -.54f, -.16f, -.54f);
-                line(.54f, -.54f, .54f, .16f);
-                break;
             case Glyph::Sun:
                 dl->AddCircleFilled(c, r * .36f, ink, 12);
                 for (int i = 0; i < 8; ++i)
@@ -61,51 +120,28 @@ namespace Editor
                     line(x * .53f, y * .53f, x * .86f, y * .86f);
                 }
                 break;
-            case Glyph::Shadow:
-                dl->AddCircleFilled(point(-.23f, -.27f), r * .36f, ink, 12);
-                dl->AddEllipseFilled(point(.18f, .47f), {r * .55f, r * .16f}, ink);
-                break;
-            case Glyph::Solid:
-                dl->AddCircleFilled(c, r, ink, 24);
-                break;
             case Glyph::Half:
-            case Glyph::Diffuse:
-                dl->PathArcTo(c, r, glyph == Glyph::Half ? .78f : 2.35f, glyph == Glyph::Half ? 3.92f : 5.49f, 16);
+                dl->PathArcTo(c, r, .78f, 3.92f, 16);
                 dl->PathFillConvex(ink);
                 break;
             case Glyph::Gloss:
-            case Glyph::Specular:
-            case Glyph::Cap:
                 dl->AddEllipseFilled(point(-.25f, -.38f), {r * .44f, r * .22f}, ink, -.56f, 12);
-                if (glyph == Glyph::Gloss)
-                    dl->AddCircleFilled(point(.48f, .48f), r * .14f, ink);
-                if (glyph == Glyph::Cap)
-                    line(-.76f, .46f, .76f, .46f);
+                dl->AddCircleFilled(point(.48f, .48f), r * .14f, ink);
                 break;
             case Glyph::Grid:
             case Glyph::Cells:
-            case Glyph::Tiles:
                 dl->AddEllipse(c, {r * .45f, r}, ink, 0, 20, r * .14f);
                 line(-.94f, 0, .94f, 0);
-                if (glyph != Glyph::Grid)
+                if (glyph == Glyph::Cells)
                     line(-.75f, -.53f, .75f, -.53f);
-                if (glyph == Glyph::Tiles)
-                    line(-.75f, .53f, .75f, .53f);
                 break;
             case Glyph::Rings:
-            case Glyph::Target:
                 dl->AddCircle(c, r * .5f, ink, 18, r * .14f);
-                if (glyph == Glyph::Target)
-                {
-                    line(-.9f, 0, .9f, 0);
-                    line(0, -.9f, 0, .9f);
-                }
                 break;
             case Glyph::Dots:
-            case Glyph::Occupancy:
                 for (int i = -1; i <= 1; ++i)
                     for (int j = -1; j <= 1; ++j)
-                        dl->AddCircleFilled(point(.51f * i, .51f * j), r * (glyph == Glyph::Dots ? .1f : .19f), ink, 8);
+                        dl->AddCircleFilled(point(.51f * i, .51f * j), r * .12f, ink, 8);
                 break;
             case Glyph::Triangle:
                 dl->AddTriangleFilled(point(0, -.82f), point(.74f, .45f), point(-.74f, .45f), ink);
@@ -118,7 +154,6 @@ namespace Editor
                 break;
             case Glyph::Stripes:
             case Glyph::Layers:
-            case Glyph::Energy:
                 for (int i = -1; i <= 1; ++i)
                 {
                     float a = .38f * i, b = std::sqrt(.83f - a * a);
@@ -127,8 +162,6 @@ namespace Editor
                     else
                         line((a - b) * .707f, (a + b) * .707f, (a + b) * .707f, (a - b) * .707f);
                 }
-                if (glyph == Glyph::Energy)
-                    dl->AddCircleFilled(c, r * .34f, ink);
                 break;
             }
             dl->AddCircle(c, r, ink, 24, r * .13f);
@@ -214,6 +247,14 @@ namespace Editor
         return true;
     }
 
+    bool DisplayChoices(CameraView& view)
+    {
+        for (const auto& group : groups)
+            if (group.Available(view) && GroupItem(view, group))
+                return true;
+        return false;
+    }
+
     bool ShadingRow(CameraView& v, bool engines, RHIDeviceCapabilities const& caps, float reserveWidth)
     {
         constexpr Pipeline engineOrder[] = {Pipeline::Progressive, Pipeline::Realtime, Pipeline::Raster};
@@ -224,22 +265,19 @@ namespace Editor
         int visible = 0;
         bool changed = false;
         ImGui::PushID(engines ? "Engines" : "Debug views");
-        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {UI::Pixels(1), ImGui::GetStyle().ItemSpacing.y});
-        int total = engines ? 3 : 0;
-        auto showOutput = [&](Display output) { return output != Display::TextureLOD && v.Supports(output); };
-        if (!engines)
-            for (int i = 0; i < int(Display::Count); ++i)
-                total += showOutput(Display(i));
+        int total = engines ? int(std::size(engineOrder)) : int(std::ranges::count_if(groups,
+            [&](const DebugGroup& group) { return group.Available(v); }));
         bool overflow = total > slots;
         bool menu = false;
-        for (int i = 0; i < (engines ? 3 : int(Display::Count)); ++i)
+        for (int i = 0; i < (engines ? int(std::size(engineOrder)) : int(std::size(groups))); ++i)
         {
-            if (!engines && !showOutput(Display(i)))
+            const auto* group = engines ? nullptr : &groups[i];
+            if (group && !group->Available(v))
                 continue;
-            if (overflow && visible == slots - 1)
+            if (overflow && !menu && visible == slots - 1)
             {
                 if (visible)
-                    ImGui::SameLine();
+                    ImGui::SameLine(0, UI::Pixels(1));
                 if (ImGui::ArrowButton("More", ImGuiDir_Down))
                     ImGui::OpenPopup("Choices");
                 ImGui::SetItemTooltip("%s", engines ? "More renderers" : "More debug views");
@@ -248,18 +286,12 @@ namespace Editor
                     break;
             }
             Pipeline engine = engines ? engineOrder[i] : v.pipeline;
-            const char* label = engines ? pipelineNames[int(engine)] : outputs[i].name;
-            bool active = engines ? v.pipeline == engine : v.display == Display(i);
-            const bool visibility = !engines && Display(i) == Display::VisibilityBuffer;
-            const bool denoiser = !engines && Display(i) == Display::DirectDenoiser;
-            if (menu && (visibility || denoiser))
+            const char* label = engines ? pipelineNames[int(engine)] : group->name;
+            bool active = engines ? v.pipeline == engine : group->Active(v);
+            bool submenu = group && group->entries[0] != Display::Rendered;
+            if (menu && group)
             {
-                if (ImGui::BeginMenu(label))
-                {
-                    changed |= visibility ? VisibilityMenu(v) : DirectMenu(v);
-                    ImGui::EndMenu();
-                }
-                ++visible;
+                changed |= GroupItem(v, *group);
                 continue;
             }
             bool enabled = !engines || (engine == Pipeline::Raster ? caps.meshShaders : caps.raytracingInline);
@@ -270,7 +302,7 @@ namespace Editor
             else
             {
                 if (visible)
-                    ImGui::SameLine();
+                    ImGui::SameLine(0, UI::Pixels(1));
                 ImGui::PushStyleColor(ImGuiCol_Button,
                                       ImGui::GetStyleColorVec4(active ? ImGuiCol_HeaderActive : ImGuiCol_FrameBg));
                 ImGui::PushID(label);
@@ -280,26 +312,35 @@ namespace Editor
                 ImVec2 min = ImGui::GetItemRectMin();
                 auto* draw = ImGui::GetWindowDrawList();
                 Sphere(draw, {min.x + side * .5f, min.y + side * .48f}, side * .30f,
-                       engines ? engineGlyphs[i] : outputGlyphs[i]);
+                       engines ? engineGlyphs[i] : group->glyph);
+                if (submenu)
+                {
+                    auto corner = min + ImVec2(side * .92f, side * .90f);
+                    float d = side * .18f;
+                    draw->AddTriangleFilled(corner, {corner.x - d, corner.y}, {corner.x, corner.y - d},
+                                            ImGui::GetColorU32(ImGuiCol_Text));
+                }
                 if (active)
                     draw->AddLine({min.x + 1, min.y + side - 1}, {min.x + side - 1, min.y + side - 1},
                                   ImGui::GetColorU32(ImGuiCol_TabSelectedOverline), UI::Pixels(2));
                 if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                 {
                     const char* requirement = engine == Pipeline::Raster ? " (requires mesh shaders)" : " (requires ray queries)";
-                    if (!engines && outputs[i].hint)
-                        ImGui::SetTooltip("%s\n%s", label, outputs[i].hint);
+                    if (submenu && active && group->count > 1)
+                        ImGui::SetTooltip("%s / %s", label, outputs[int(v.display)].name);
                     else
                         ImGui::SetTooltip("%s%s", label, enabled ? "" : requirement);
                 }
             }
             ImGui::EndDisabled();
-            if (visibility || denoiser)
+            if (submenu)
             {
                 if (clicked) ImGui::OpenPopup(label);
+                if (ImGui::IsPopupOpen(label))
+                    ImGui::SetNextWindowPos({ImGui::GetItemRectMin().x, ImGui::GetItemRectMax().y}, ImGuiCond_Appearing);
                 if (ImGui::BeginPopup(label))
                 {
-                    changed |= visibility ? VisibilityMenu(v) : DirectMenu(v);
+                    changed |= GroupMenu(v, *group);
                     ImGui::EndPopup();
                 }
             }
@@ -308,14 +349,13 @@ namespace Editor
                 if (engines)
                     v.SetPipeline(engine);
                 else
-                    v.SetDisplay(Display(i));
+                    v.SetDisplay(Display::Rendered);
                 changed = true;
             }
             ++visible;
         }
         if (menu)
             ImGui::EndPopup();
-        ImGui::PopStyleVar();
         ImGui::PopID();
         return changed;
     }

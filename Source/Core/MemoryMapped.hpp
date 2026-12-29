@@ -31,6 +31,10 @@ public:
     MemoryMappedFile& operator=(MemoryMappedFile&& other) noexcept;
 
     bool TryOpen(StringView path, MemoryMappedAccess access);
+#ifdef _WIN32
+    // Open an existing named section. Size() is the readable, page-rounded view, not a payload length.
+    bool TryOpenSharedReadOnly(const wchar_t* name) { return Platform::MmapOpenSharedReadOnly(mState, name); }
+#endif
     void Open(StringView path, MemoryMappedAccess access);
     void Create(StringView path, uint64_t size);
     void OpenOrCreate(StringView path, uint64_t size);

@@ -23,6 +23,9 @@ enum class MmapAccess
 // Atomically publish a new asset generation while readers retain the old mapping.
 std::error_code ReplaceFileGeneration(Core::StringView source, Core::StringView destination);
 bool MmapOpen(MmapState& state, Core::StringView path, MmapAccess access);
+#ifdef _WIN32
+bool MmapOpenSharedReadOnly(MmapState& state, const wchar_t* name);
+#endif
 void MmapCreate(MmapState& state, Core::StringView path, uint64_t size);
 void MmapOpenOrCreate(MmapState& state, Core::StringView path, uint64_t size);
 void MmapResize(MmapState& state, uint64_t size);

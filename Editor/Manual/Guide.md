@@ -70,11 +70,29 @@ A project behaviour and an Editor package can both call `require("foundation")`.
 
 ## Check scene statistics
 
-Turn on **View → Scene statistics** in Edit. Select one or more objects to compare the selection with the submitted scene. Narrow views show totals only. Hidden objects are excluded. Moving the camera does not change the totals.
+In Edit, click the gauge beside the eye in the Viewports bar or choose **View → Scene statistics**. The eye menu also groups **Gizmos**, **Bounds** and **Probe gizmos**. Select one or more objects to compare the selection with the submitted scene. Narrow views show totals only. Hidden objects are excluded. Moving the camera does not change the totals.
 
 **Instances** counts placements of mesh parts and curve sets. **Meshes**, **Curve sets** and **Materials** each count shared resources once. **Vertices** and **Triangles** include every placement at the original mesh detail level. Curve segments have two stored endpoints each, so adjacent segments can count the same position twice. Their proxy triangles are excluded.
 
 **Hair** counts materials using the hair shader. **Subsurface** counts materials that can request subsurface scattering. These rows appear when the scene uses them. The overlay stays out of Game and saved renders.
+
+Each camera shows its renderer, lighting or path preset, render resolution and FSR output size when upscaling. **Custom** means the settings no longer match a named preset. **Frame** uses the same rolling average as the status bar. The graph beside the FPS counter plots individual frame times over the last 60 frames. Hover for the average, peak and scale. Amber dots mark spikes beyond the scale.
+
+**Graph GPU** measures the camera from its first GPU timestamp to its last. **Graph memory** counts transient allocations after aliasing. The graphics and compute rows show command time as a percentage of that camera GPU span. They can overlap and add up to more than 100%. These figures describe the camera graph only. A missing timing reads **--**. **Async compute** shows a green **On** when the graph enables asynchronous compute.
+
+## Check GPU memory pressure
+
+Open **Window → Memory → Hardware and process memory** or enable **View → Scene statistics**. The Editor samples hardware every half second while these readings are visible. Split cameras share one sample.
+
+On Windows, **DXGI local** and **DXGI non-local** show the Editor process's usage and budget on the Vulkan adapter. The Memory panel also shows remaining headroom. A red **over budget** row appears when usage exceeds the budget. This measures the excess only. Non-local usage includes ordinary host allocations such as staging buffers. Neither figure tells you how many bytes Windows moved out of VRAM.
+
+The **Device** section uses Vulkan driver budgets when available and labels the allocator estimate otherwise. Without a DXGI local reading, the viewport uses the Vulkan local reading when available.
+
+On Windows, running MSI Afterburner can add GPU load, clock, power, total GPU memory usage and system CPU load and clock. The Editor reads the local monitoring data without changing settings. Missing or stale sensors disappear. When multiple GPUs share the same vendor and device IDs, the Editor omits ambiguous GPU sensors.
+
+## Choose a debug view
+
+Click a sphere with a corner marker to choose a channel. **Surface**, **Geometry**, **Lighting**, **NEE-AT** and **SHARC** show the modes supported by the current renderer and settings. **Visibility Buffer**, **DIRECT denoiser** and **Texture LOD** open their channel lists directly. Click the first sphere after the renderer divider to return to **Rendered**. Narrow panes move extra groups into the arrow menu or the camera dropdown.
 
 ## Inspect the render graph
 

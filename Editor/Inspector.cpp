@@ -143,17 +143,21 @@ namespace Editor
         bool changed = false;
         if (ImGui::BeginCombo("##output", outputs[int(v.display)].name))
         {
-            for (int i = 0; i < int(Display::Count); ++i)
-                if (v.Supports(Display(i)) && ImGui::Selectable(outputs[i].name, int(v.display) == i) &&
-                    int(v.display) != i)
-                {
-                    v.SetDisplay(Display(i));
-                    changed = true;
-                }
+            changed = DisplayChoices(v);
             ImGui::EndCombo();
         }
         if (auto hint = outputs[int(v.display)].hint)
             ImGui::SetItemTooltip("%s", hint);
+        if (v.display == Display::TextureLOD)
+        {
+            UI::Property("Mip visualization");
+            int channel = int(v.ubo.textureMipDebug);
+            if (ImGui::Combo("##mipChannel", &channel, mipViews, IM_ARRAYSIZE(mipViews)))
+            {
+                v.ubo.textureMipDebug = channel;
+                changed = v.reset = true;
+            }
+        }
         if (v.display == Display::DirectDenoiser)
         {
             UI::Property("Direct channel");
@@ -868,7 +872,7 @@ namespace Editor
                     ImGui::SetItemTooltip("Density samples per volume along each light ray. One is enough for uniform density.");
                 }
             }
-            if (sections.Show("Viewport", "debug views queues opaque transparency transmission display output sRGB "
+            if (sections.Show("Viewport", "debug views queues opaque transparency transmission display output sRGB texture LOD mip "
                                           "visibility buffer vbuffer triangle instance id barycentrics facing reactive mask "
                                           "gamma encoding resolution render scale extent matcap brightness reconstruction upscaling FSR"))
             {
@@ -1130,17 +1134,12 @@ namespace Editor
                 }
                 if (sections.Show("Light paths", "maximum bounces firefly clamp primary lights visible"))
                 {
-                    static constexpr struct { uint32_t bounces; float fireflyClamp; } presets[] = {
-                        {0, 1.f}, {8, 1.f}, {32, 1.f}, {100, 100.f}
-                    };
-                    int preset = -1;
-                    for (int i = 0; i < IM_ARRAYSIZE(presets); ++i)
-                        if (ubo.ptMaxBounces == presets[i].bounces && ubo.ptFireflyClamp == presets[i].fireflyClamp)
-                            preset = i;
-                    if (UI::ModeButtons("Path preset", preset, {"Direct", "Fast", "Full", "Uber"}))
+                    int preset = CurrentPathPreset(ubo);
+                    if (UI::ModeButtons("Path preset", preset, {pathPresets[0].name, pathPresets[1].name,
+                                                                pathPresets[2].name, pathPresets[3].name}))
                     {
-                        ubo.ptMaxBounces = presets[preset].bounces;
-                        ubo.ptFireflyClamp = presets[preset].fireflyClamp;
+                        ubo.ptMaxBounces = pathPresets[preset].bounces;
+                        ubo.ptFireflyClamp = pathPresets[preset].fireflyClamp;
                         v.reset = true;
                     }
                     UI::Property("Max. bounces");
@@ -1388,7 +1387,7 @@ namespace Editor
                                    "Middle-drag to pan. Scroll to zoom.");
             }
             if (sections.Show("Workspace overlays", "floor grid transform gizmos skeleton light camera volume BVH bounds "
-                                                     "scene statistics meshes vertices triangles curves materials"))
+                                                     "scene statistics meshes vertices triangles curves materials Lua frametime FPS async compute"))
             {
                 ImGui::Checkbox("Transform gizmos", &w.gizmos);
                 ImGui::Checkbox("Floor grid", &w.showGrid);
@@ -1398,6 +1397,7 @@ namespace Editor
                 ImGui::Checkbox("Volume bounds", &w.showVolumes);
                 ImGui::Checkbox("Light BVH bounds", &w.showLightBVH);
                 ImGui::Checkbox("Skeleton overlay", &w.bones);
+                ImGui::Checkbox("Lua gizmos", &w.showScriptGizmos);
             }
         }
 

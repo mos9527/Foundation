@@ -110,6 +110,9 @@ RHISwapchainResult VulkanSwapchain::GetNextImage(uint64_t timeout_ns,
         fence ? fence.Get<VulkanDeviceFence>()->GetVkFence() : vk::Fence()
     );
     vk::Result result = rv.result;
+    // Refresh VMA's cached driver budget once per acquired frame, independent of camera count.
+    if (result == vk::Result::eSuccess || result == vk::Result::eSuboptimalKHR)
+        vmaSetCurrentFrameIndex(mDevice.GetVkAllocator(), mFrameIndex++);
     imageIndex = rv.value;
     switch (result)
     {

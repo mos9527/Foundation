@@ -204,6 +204,7 @@ namespace Foundation::RHI
         bool timestampQueries;
         bool packedHDRStorage; // B10G11R11 sampled, renderable and writable by unformatted storage shaders.
         bool integratedGPU;
+        bool memoryBudget{}; // Driver-reported heap budgets available.
         bool deviceLocalHostVisibleBuffers;
         // Direct GPU memory access thanks to either UMA or ReBAR
         // https://asawicki.info/news_1740_vulkan_memory_types_on_pc_and_how_to_use_them

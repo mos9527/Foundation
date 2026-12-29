@@ -67,6 +67,7 @@ namespace Editor
                                          {"DIRECT denoiser", ViewFlagsBits::EnableRasterRTShadows,
                                           "Inspect DIRECT reconstruction without changing the Rendered output."}};
     static_assert(std::size(outputs) == size_t(Display::Count));
+    inline constexpr const char* mipViews[] = {"Requested mip", "Finest resident mip", "Missing detail"};
     inline constexpr struct { const char* name; const char* hint; } visibilityViews[] = {
         {"Triangle ID", "One color per triangle and instance, independent of draw order."},
         {"Instance ID", "One color per pickable instance. Black is background."},

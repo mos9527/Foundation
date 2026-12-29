@@ -160,6 +160,24 @@ bool MmapOpen(MmapState& state, Core::StringView path, MmapAccess access)
     return false;
 }
 
+bool MmapOpenSharedReadOnly(MmapState& state, const wchar_t* name)
+{
+    MmapClose(state);
+    state.mapping = OpenFileMappingW(FILE_MAP_READ, FALSE, name);
+    if (!state.mapping)
+        return false;
+    state.data = MapViewOfFile(state.mapping, FILE_MAP_READ, 0, 0, 0);
+    MEMORY_BASIC_INFORMATION region{};
+    if (!state.data || !VirtualQuery(state.data, &region, sizeof(region)) || region.State != MEM_COMMIT ||
+        (region.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
+    {
+        MmapClose(state);
+        return false;
+    }
+    state.size = region.RegionSize;
+    return true;
+}
+
 void MmapCreate(MmapState& state, Core::StringView path, uint64_t size)
 {
     MmapClose(state);

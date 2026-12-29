@@ -21,6 +21,7 @@ namespace Foundation::RHI {
         Array<uint32_t, 2> mQueueFamilyIndices{};
         UniquePtr<RHIObjectPool<VulkanTexture>> mImages;
         Vector<RHITexture*> mImagesPtrs;
+        uint32_t mFrameIndex{};
 
         void Instantiate();
         vk::SwapchainCreateInfoKHR vkSwapchainCreateInfoFromSwapchainDesc(SwapchainDesc desc);

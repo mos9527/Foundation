@@ -367,7 +367,7 @@ namespace Editor
         ImGui::TableSetupColumn("Heap");
         ImGui::TableSetupColumn("Flags");
         ImGui::TableSetupColumn("Size");
-        ImGui::TableSetupColumn("Used/Avail");
+        ImGui::TableSetupColumn("Used / Budget");
         ImGui::TableSetupColumn("VAlloc");
         ImGui::TableSetupColumn("VBlocks");
         ImGui::TableSetupColumn("Slack");
@@ -452,6 +452,42 @@ namespace Editor
     void Workspace::DrawMemory(CameraView& v)
     {
         DrawMemoryDistribution(*device.Get());
+        auto& hardware = statistics.hardware;
+        hardware.Update(*device.Get<VulkanDevice>(), ImGui::GetTime());
+        if (ImGui::TreeNodeEx(PSI_DASHBOARD " Hardware and process memory", ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            if (ImGui::BeginTable("##hardware", 2, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_RowBg))
+            {
+                for (const auto& row : hardware.rows)
+                {
+                    const bool over = row.highlight == HardwareStats::Highlight::OverBudget;
+                    if (over) ImGui::PushStyleColor(ImGuiCol_Text, UI::OverBudgetColor);
+                    ImGui::TableNextColumn();
+                    ImGui::TextUnformatted(row.label);
+                    ImGui::TableNextColumn();
+                    ImGui::TextUnformatted(row.value.c_str());
+                    if (over) ImGui::PopStyleColor();
+                }
+                ImGui::EndTable();
+            }
+            ImGui::TextWrapped("GPU and CPU sensors show system readings when available. Memory pairs show "
+                               "this process's usage / budget. Non-local usage includes ordinary host allocations.");
+            auto headroom = [](const char* label, VideoMemory segment)
+            {
+                constexpr double mib = 1024. * 1024.;
+                ImGui::Text("%s   %.1f MiB available", label, segment.Available() / mib);
+                ImGui::SameLine();
+                const auto excess = segment.OverBudget();
+                if (excess) ImGui::PushStyleColor(ImGuiCol_Text, UI::OverBudgetColor);
+                ImGui::Text("%.1f MiB over budget", excess / mib);
+                if (excess) ImGui::PopStyleColor();
+            };
+            if (hardware.local) headroom("Local", *hardware.local);
+            if (hardware.nonLocal) headroom("Non-local", *hardware.nonLocal);
+            if (hardware.local || hardware.nonLocal)
+                ImGui::TextDisabled("Budget excess does not measure bytes evicted from VRAM.");
+            ImGui::TreePop();
+        }
         if (ImGui::TreeNodeEx(PSI_SIGNAL " Device", ImGuiTreeNodeFlags_DefaultOpen))
         {
             {
@@ -463,7 +499,9 @@ namespace Editor
                 if (name.empty())
                     name = device->QueryDeviceString();
                 ImGui::Text("%s", name.c_str());
-                ImGui::Text("GPU Memory Usage: %.1f MiB / %.1f MiB", BytesToMiB(used), BytesToMiB(budget));
+                ImGui::Text("%s: %.1f MiB / %.1f MiB",
+                            device->GetCapabilities().memoryBudget ? "Vulkan local usage / budget" : "VMA blocks / estimated budget",
+                            BytesToMiB(used), BytesToMiB(budget));
                 ImGui::Text("GPU Heap: %.1f MiB, Blocks: %.1f MiB, Slack: %.1f MiB", BytesToMiB(allocationBytes),
                             BytesToMiB(blockBytes),
                             BytesToMiB(blockBytes >= allocationBytes ? blockBytes - allocationBytes : 0));

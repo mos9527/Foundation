@@ -270,6 +270,7 @@ namespace Editor
     bool ShadingRow(CameraView& view, bool engines, RHIDeviceCapabilities const& caps, float reserveWidth = 0);
     bool DebugQueueFilter(CameraView& view, bool toolbar);
     bool PipelineCombo(CameraView& view, RHIDeviceCapabilities const& caps);
+    bool DisplayChoices(CameraView& view);
     bool DisplayCombo(CameraView& view);
     void ResolutionCombo(CameraView& view);
     bool SceneCameraCombo(CameraView& view, SceneData const& scene);

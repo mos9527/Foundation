@@ -53,11 +53,26 @@ namespace Editor
         return cfg.rasterDenoiser != selected;
     }
 
-    inline void RasterLightingQuality(auto& view)
+    struct PathPreset
     {
-        using enum ViewFlagsBits;
-        constexpr auto shadows = EnableRasterRTShadows;
-        constexpr auto reflections = EnableRasterRTScreenReflections;
+        const char* name;
+        uint32_t bounces;
+        float fireflyClamp;
+    };
+    inline constexpr PathPreset pathPresets[] = {
+        {"Direct", 0, 1.f}, {"Fast", 8, 1.f}, {"Full", 32, 1.f}, {"Uber", 100, 100.f}
+    };
+
+    inline int CurrentPathPreset(const RendererUBO& ubo)
+    {
+        for (int i = 0; i < IM_ARRAYSIZE(pathPresets); ++i)
+            if (ubo.ptMaxBounces == pathPresets[i].bounces && ubo.ptFireflyClamp == pathPresets[i].fireflyClamp)
+                return i;
+        return -1;
+    }
+
+    namespace RasterLighting
+    {
         struct Quality
         {
             // A zero resolution disables that effect. SSR and SSGI share their trace grid.
@@ -68,7 +83,7 @@ namespace Editor
             bool operator==(Quality const&) const = default;
         };
         struct Preset { const char* name; Quality quality; bool bilinearUpsampling{}; };
-        static constexpr Preset presets[] = {
+        inline constexpr Preset presets[] = {
             {.name = "Basic",
              .quality = {.shadows = 0, .ssr = 0, .ssgi = 0, .localLightSamples = 0, .diffuseSamples = 0,
                          .gtao = false, .fsr = false, .denoiser = RasterDenoiser::Raw, .hardShadows = false},
@@ -98,7 +113,15 @@ namespace Editor
                          .hardShadows = false},
              .bilinearUpsampling = false},
         };
-        auto& cfg = view.config;
+    }
+
+    inline const RasterLighting::Preset* CurrentRasterPreset(const auto& view)
+    {
+        using namespace RasterLighting;
+        using enum ViewFlagsBits;
+        constexpr auto shadows = EnableRasterRTShadows;
+        constexpr auto reflections = EnableRasterRTScreenReflections;
+        const auto& cfg = view.config;
         const bool rt = cfg.viewFlags & shadows;
         const bool ssr = cfg.viewFlags & reflections;
         const bool ssgi = cfg.viewFlags & EnableRasterRTScreenIndirect;
@@ -111,19 +134,36 @@ namespace Editor
         const bool separateDirect = cfg.EffectiveRasterDenoiser(ssr || ssgi, FOUNDATION_WITH_NRD) == RasterDenoiser::DIRECT;
         const auto scale = std::max({separateDirect ? 0u : active.shadows, active.ssr, active.ssgi});
         const bool upsampling = scale > 0 && scale < 100;
-        const Preset* current = nullptr;
         if ((!active.localLightSamples || cfg.rasterLightSTBN) && !cfg.probeExactVisibility &&
             (!ssr || cfg.rasterReflectionStrength > 0) &&
             (!ssgi || cfg.rasterIndirectStrength > 0))
             for (auto const& preset : presets)
                 if (active == preset.quality && (!upsampling || cfg.rasterBilinearUpsampling == preset.bilinearUpsampling))
-                {
-                    current = &preset;
-                    break;
-                }
+                    return &preset;
+        return nullptr;
+    }
+
+    inline const char* RenderPresetName(const auto& view)
+    {
+        if (view.pipeline == RendererKind::Raster)
+        {
+            auto* preset = CurrentRasterPreset(view);
+            return preset ? preset->name : "Custom";
+        }
+        int preset = CurrentPathPreset(view.ubo);
+        return preset < 0 ? "Custom" : pathPresets[preset].name;
+    }
+
+    inline void RasterLightingQuality(auto& view)
+    {
+        using enum ViewFlagsBits;
+        constexpr auto shadows = EnableRasterRTShadows;
+        constexpr auto reflections = EnableRasterRTScreenReflections;
+        auto& cfg = view.config;
+        const auto* current = CurrentRasterPreset(view);
         if (ImGui::BeginCombo("##lightingQuality", current ? current->name : "Custom"))
         {
-            for (auto const& preset : presets)
+            for (auto const& preset : RasterLighting::presets)
             {
                 bool selected = current == &preset;
                 if (ImGui::Selectable(preset.name, selected) && !selected)

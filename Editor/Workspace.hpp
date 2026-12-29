@@ -6,6 +6,7 @@
 #include "Console.hpp"
 #include "Document.hpp"
 #include "HierarchySelection.hpp"
+#include "HardwareStats.hpp"
 #include "PlayInput.hpp"
 #include "ProbePreview.hpp"
 #include "SceneIcons.hpp"
@@ -266,12 +267,13 @@ namespace Editor
         Vector<uint32_t> selectionMask{GLOBAL_ALLOC};
         struct ViewportStatistics
         {
+            HardwareStats hardware;
             GSGeometryStats geometry, selected;
             GSMaterialStats materials;
             uint32_t selectedMaterials{}, selectedHair{}, selectedSubsurface{};
             Vector<uint8_t> materialSeen{GLOBAL_ALLOC}, geometrySeen{GLOBAL_ALLOC};
             void Update(GPUScene const& scene, Span<const uint32_t> mask);
-            void Draw(ImDrawList* dl, ImVec2 origin, ImVec2 size) const;
+            void Draw(ImDrawList* dl, ImVec2 origin, ImVec2 size, const CameraView& view) const;
         } statistics;
         int focused{1}, track{-1}, strip{-1}, clip{};
         float playhead{}, clipTime{};

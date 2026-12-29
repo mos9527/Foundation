@@ -5,62 +5,33 @@
 #include <cmath>
 #include <imgui_internal.h>
 #include "Style.hpp"
+#include "LightingQuality.hpp"
 
 namespace Editor
 {
     namespace
     {
-        struct OverlayToggle
-        {
-            const char* label;
-            const char* icon;
-            bool Workspace::*enabled;
-        };
-        constexpr OverlayToggle overlays[] = {
-            {"Transform gizmos", PSI_MOVE, &Workspace::gizmos},       {"Skeleton overlay", PSI_LINK, &Workspace::bones},
-            {"Light gizmos", PSI_SUN, &Workspace::showLights},        {"Camera gizmos", PSI_CAMERA, &Workspace::showCameras},
-            {"Volume bounds", PSI_CLOUD, &Workspace::showVolumes},    {"Light BVH bounds", PSI_SITEMAP, &Workspace::showLightBVH},
-            {"Lua gizmos", PSI_MOVE, &Workspace::showScriptGizmos},   {"Floor grid", PSI_617, &Workspace::showGrid},
-            {"Scene statistics", PSI_LIST_ALT, &Workspace::showSceneStatistics}};
-
-        constexpr struct { const char* name; const char* button; } mipViews[] = {
-            {"Requested mip", PSI_DOWNLOAD_ALT "##requestedMip"},
-            {"Finest resident mip", PSI_SIGNAL "##residentMip"},
-            {"Missing detail", PSI_WARNING_SIGN "##missingDetail"},
-        };
-
-        bool MipViewButtons(CameraView& view)
-        {
-            const float side = ImGui::GetFrameHeight();
-            bool changed = false;
-            for (uint32_t i = 0; i < std::size(mipViews); ++i)
-            {
-                if (i)
-                    ImGui::SameLine(0, UI::Pixels(1));
-                const bool selected = view.display == Display::TextureLOD && view.ubo.textureMipDebug == i;
-                if (UI::ToolbarTab(mipViews[i].button, selected, {side, side}) && !selected)
-                {
-                    view.SetDisplay(Display::TextureLOD);
-                    view.ubo.textureMipDebug = i;
-                    view.reset = true;
-                    changed = true;
-                }
-                ImGui::SetItemTooltip("Texture LOD / %s", mipViews[i].name);
-            }
-            return changed;
-        }
-
         void OverlayMenu(Workspace& workspace)
         {
-            for (auto const& overlay : overlays)
+            if (ImGui::BeginMenu(PSI_MOVE "  Gizmos"))
             {
-                ImGui::MenuItem(overlay.label, nullptr, &(workspace.*overlay.enabled));
-                if (overlay.enabled == &Workspace::showVolumes)
-                    ImGui::SetItemTooltip("Draw volume bounds and select volumes by clicking inside them");
+                ImGui::MenuItem("Transform gizmos", nullptr, &workspace.gizmos);
+                ImGui::MenuItem("Skeleton overlay", nullptr, &workspace.bones);
+                ImGui::MenuItem("Light gizmos", nullptr, &workspace.showLights);
+                ImGui::MenuItem("Camera gizmos", nullptr, &workspace.showCameras);
+                ImGui::MenuItem("Lua gizmos", nullptr, &workspace.showScriptGizmos);
+                ImGui::EndMenu();
             }
-            if (workspace.bakeMode == BakeMode::Lightmap)
-                ImGui::MenuItem("Reflection probe bounds", nullptr, &workspace.showProbeBounds);
-            else if (workspace.bakeMode == BakeMode::APV && ImGui::BeginMenu("Probe gizmos"))
+            if (ImGui::BeginMenu(PSI_RESIZE_FULL "  Bounds"))
+            {
+                ImGui::MenuItem("Volume bounds", nullptr, &workspace.showVolumes);
+                ImGui::SetItemTooltip("Draw volume bounds and select volumes by clicking inside them");
+                ImGui::MenuItem("Light BVH bounds", nullptr, &workspace.showLightBVH);
+                if (workspace.bakeMode == BakeMode::Lightmap)
+                    ImGui::MenuItem("Reflection probe bounds", nullptr, &workspace.showProbeBounds);
+                ImGui::EndMenu();
+            }
+            if (workspace.bakeMode == BakeMode::APV && ImGui::BeginMenu(PSI_BOLT "  Probe gizmos"))
             {
                 ImGui::MenuItem("Bake bounds", nullptr, &workspace.showProbeBounds);
                 ImGui::SetItemTooltip("Show diffuse probe volumes and reflection probe boxes.");
@@ -68,6 +39,8 @@ namespace Editor
                 ImGui::MenuItem("Brick grid", nullptr, &workspace.showProbeBricks);
                 ImGui::EndMenu();
             }
+            ImGui::MenuItem("Floor grid", nullptr, &workspace.showGrid);
+            ImGui::MenuItem("Scene statistics", nullptr, &workspace.showSceneStatistics);
         }
 
         void ViewPlacementMenu(Workspace& workspace)
@@ -113,18 +86,22 @@ namespace Editor
             const float bakeWidth = ImGui::CalcTextSize(PSI_BOLT "  Bake").x + 2 * ImGui::GetStyle().FramePadding.x;
             const float modeWidth = ImGui::CalcTextSize("Lightmap").x + side + 2 * ImGui::GetStyle().FramePadding.x;
             const float bakeTools = workspace.game ? 0.f : modeWidth + bakeWidth + side + 3 * gap;
-            const float toggleWidth = side + UI::Pixels(4);
-            const float buttonsWidth = std::size(overlays) * (toggleWidth + gap) - gap;
-            const bool showRender = available >= renderWidth + gap + side;
-            const bool showBake = !workspace.game && available >= bakeTools + renderWidth + side + gap;
-            const bool showPicker = available >= bakeTools + renderWidth + pickerWidth + side + 2 * gap;
-            const bool showButtons = available >= bakeTools + renderWidth + pickerWidth + buttonsWidth + 2 * gap;
             if (available < side)
                 return;
-
-            const float width = (showBake ? bakeTools : 0.f) + (showRender ? renderWidth + gap : 0.f) +
-                                (showPicker ? pickerWidth + gap : 0.f) +
-                                (showButtons ? buttonsWidth : side);
+            // Keep the stats shortcut alongside the overflow menu even in a narrow dock.
+            float width = side;
+            auto reserve = [&](float extra)
+            {
+                if (available < width + extra)
+                    return false;
+                width += extra;
+                return true;
+            };
+            const bool showStats = reserve(side + gap);
+            const bool showRender = reserve(renderWidth + gap);
+            const bool showBake = !workspace.game && reserve(bakeTools);
+            const bool showPicker = reserve(pickerWidth + gap);
+            const bool showTools = reserve(2 * (side + gap));
             ImGui::SetCursorPosX(right - width);
             ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {gap, ImGui::GetStyle().ItemSpacing.y});
             if (showBake)
@@ -169,64 +146,59 @@ namespace Editor
                 ImGui::SetNextItemWidth(pickerWidth);
                 ResolutionCombo(view);
             }
-            if (showButtons)
+            auto toggle = [&](const char* icon, const char* label, bool& enabled)
             {
-                ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 1.15f);
-                for (auto const& overlay : overlays)
-                {
-                    bool& enabled = workspace.*overlay.enabled;
-                    ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(enabled ? ImGuiCol_HeaderActive : ImGuiCol_FrameBg));
-                    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(enabled ? ImGuiCol_Text : ImGuiCol_TextDisabled));
-                    if (ImGui::Button(overlay.icon, {toggleWidth, side}))
-                        enabled = !enabled;
-                    ImGui::PopStyleColor(2);
-                    ImGui::SetItemTooltip("%s (%s)", overlay.label, enabled ? "on" : "off");
-                }
-                ImGui::PopFont();
-            }
-            else
+                if (UI::ToolbarTab(icon, enabled, {side, side}))
+                    enabled = !enabled;
+                ImGui::SetItemTooltip("%s (%s)", label, enabled ? "on" : "off");
+            };
+            if (showTools)
             {
-                if (ImGui::Button(PSI_EYE_OPEN, {side, side}))
-                    ImGui::OpenPopup("Viewport controls");
-                ImGui::SetItemTooltip("Viewport controls");
-                if (ImGui::BeginPopup("Viewport controls"))
-                {
-                    if (!showBake && !workspace.game)
-                    {
-                        ImGui::SetNextItemWidth(UI::Pixels(160));
-                        workspace.DrawBakeMode();
-                        const bool probes = workspace.bakeMode == BakeMode::APV;
-                        if (workspace.probeBake.Active() || workspace.requestProbeBake || workspace.lightmapJob)
-                        {
-                            if (ImGui::MenuItem("Cancel bake"))
-                            {
-                                workspace.CancelLightmap();
-                                workspace.requestProbeBake = false;
-                                workspace.CancelProbeBake();
-                            }
-                        }
-                        else if (ImGui::MenuItem(probes ? "Bake diffuse probes" : "Bake lightmap", nullptr, false,
-                                                 probes ? workspace.CanBakeProbes() : workspace.CanBakeLightmap()))
-                        {
-                            if (probes) workspace.RequestProbeBake();
-                            else workspace.RequestLightmap();
-                        }
-                        if (ImGui::MenuItem(probes ? "Diffuse probes..." : "Lightmapper..."))
-                            workspace.OpenBakeSettings();
-                    }
-                    if (!showRender && ImGui::MenuItem("Render", nullptr, false, workspace.CanRenderImage(workspace.focused)))
-                        workspace.StartImageRender(workspace.focused);
-                    if (!showPicker)
-                    {
-                        ImGui::SetNextItemWidth(pickerWidth);
-                        ResolutionCombo(view);
-                        ImGui::Separator();
-                    }
-                    OverlayMenu(workspace);
-                    ImGui::EndPopup();
-                }
+                toggle(PSI_MOVE, "Transform gizmos", workspace.gizmos);
+                toggle(PSI_617, "Floor grid", workspace.showGrid);
             }
+            if (showStats)
+                toggle(PSI_DASHBOARD, "Scene statistics", workspace.showSceneStatistics);
+            if (ImGui::Button(PSI_EYE_OPEN, {side, side}))
+                ImGui::OpenPopup("Viewport controls");
+            ImGui::SetItemTooltip("Viewport controls and gizmos");
             ImGui::PopStyleVar();
+            if (ImGui::BeginPopup("Viewport controls"))
+            {
+                if (!showBake && !workspace.game)
+                {
+                    ImGui::SetNextItemWidth(UI::Pixels(160));
+                    workspace.DrawBakeMode();
+                    const bool probes = workspace.bakeMode == BakeMode::APV;
+                    if (workspace.probeBake.Active() || workspace.requestProbeBake || workspace.lightmapJob)
+                    {
+                        if (ImGui::MenuItem("Cancel bake"))
+                        {
+                            workspace.CancelLightmap();
+                            workspace.requestProbeBake = false;
+                            workspace.CancelProbeBake();
+                        }
+                    }
+                    else if (ImGui::MenuItem(probes ? "Bake diffuse probes" : "Bake lightmap", nullptr, false,
+                                             probes ? workspace.CanBakeProbes() : workspace.CanBakeLightmap()))
+                    {
+                        if (probes) workspace.RequestProbeBake();
+                        else workspace.RequestLightmap();
+                    }
+                    if (ImGui::MenuItem(probes ? "Diffuse probes..." : "Lightmapper..."))
+                        workspace.OpenBakeSettings();
+                }
+                if (!showRender && ImGui::MenuItem("Render", nullptr, false, workspace.CanRenderImage(workspace.focused)))
+                    workspace.StartImageRender(workspace.focused);
+                if (!showPicker)
+                {
+                    ImGui::SetNextItemWidth(pickerWidth);
+                    ResolutionCombo(view);
+                    ImGui::Separator();
+                }
+                OverlayMenu(workspace);
+                ImGui::EndPopup();
+            }
         }
     } // namespace
 
@@ -774,7 +746,9 @@ namespace Editor
                     SplitView();
                 if (ImGui::MenuItem("Close camera view", nullptr, false, panes.children[0] != nullptr))
                     CloseView();
+                ImGui::Separator();
                 OverlayMenu(*this);
+                ImGui::Separator();
                 if (ImGui::MenuItem("Frame selected", "F"))
                     FrameSelected();
                 ViewPlacementMenu(*this);
@@ -900,6 +874,7 @@ namespace Editor
         if (game && std::exchange(game->focusOnOpen, false))
             ImGui::SetNextWindowFocus();
         bool visible = UI::BeginPanel("Viewports", ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+        ImGui::PopStyleVar(); // Keep standard padding inside camera and overlay menus.
         bool drawGameTab = GameTab();
         if (game)
             DrawGame(elapsed, visible && drawGameTab);
@@ -945,7 +920,6 @@ namespace Editor
             }
         }
         ImGui::End();
-        ImGui::PopStyleVar();
         SyncSplitCameras();
         if (inspectAfterTick)
             drawProperties();
@@ -1133,7 +1107,13 @@ namespace Editor
         }
     }
 
-    void Workspace::ViewportStatistics::Draw(ImDrawList* dl, ImVec2 origin, ImVec2 size) const
+    static float FrameTimeMS()
+    {
+        float fps = ImGui::GetIO().Framerate;
+        return fps > 0 ? 1000.f / fps : 0.f;
+    }
+
+    void Workspace::ViewportStatistics::Draw(ImDrawList* dl, ImVec2 origin, ImVec2 size, const CameraView& view) const
     {
         struct Row
         {
@@ -1158,7 +1138,7 @@ namespace Editor
         const float gap = UI::Pixels(9);
         const float x = origin.x + UI::Pixels(46);
         float y = origin.y + UI::Pixels(11);
-        const float right = origin.x + size.x - gap;
+        const float right = origin.x + size.x - gap - UI::Pixels(85);
         const float bottom = origin.y + size.y - gap;
         auto width = [](const char* text) { return ImGui::CalcTextSize(text).x; };
         float labels = 0, leftWidth = width("Selected"), rightWidth = width("Total");
@@ -1176,15 +1156,23 @@ namespace Editor
         const float left = x + labels + gap + leftWidth;
         const float slash = left + gap;
         const float end = slash + width("/") + gap + rightWidth;
-        bool const both = end + UI::Pixels(85) <= right;
-        const float last = both ? end : x + labels + gap + rightWidth;
-        if (last + UI::Pixels(85) > right || y + line * 2 > bottom)
+        bool const both = end <= right;
+        auto rowWidth = [&](const HardwareStats::Row& item)
+        {
+            return width(item.label) + gap + width(item.value.c_str());
+        };
+        float preferred = UI::Pixels(180);
+        for (const auto& item : hardware.rows)
+            preferred = std::max(preferred, rowWidth(item));
+        const float last = both ? std::max(end, std::min(right, x + preferred)) : x + labels + gap + rightWidth;
+        if (last > right || y + line * 2 > bottom)
             return;
-        auto text = [&](float at, const char* value)
+        const float top = y;
+        auto text = [&](float at, const char* value, ImU32 ink = IM_COL32_WHITE)
         {
             const float shadow = UI::Pixels(1);
             dl->AddText({at + shadow, y + shadow}, IM_COL32(0, 0, 0, 240), value);
-            dl->AddText({at, y}, IM_COL32(255, 255, 255, 255), value);
+            dl->AddText({at, y}, ink, value);
         };
         auto values = [&](const char* a, const char* b)
         {
@@ -1206,6 +1194,79 @@ namespace Editor
             text(x, row.label);
             values(row.selectionText.c_str(), row.totalText.c_str());
         }
+
+        // Each queue gets its own share of the camera GPU span. Their command intervals can overlap.
+        auto commands = [&](RHIDeviceQueueType queue) -> String
+        {
+            float duration = 0, tail = 0;
+            if (view.frameGPU <= 0 || view.profilePaused)
+                return "--";
+            for (auto h : view.profileLayout.order)
+            {
+                if (view.passes[h].queue != queue)
+                    continue;
+                const auto& pass = view.profile[h];
+                if (!pass.Split())
+                    return "--";
+                duration += std::max(0.f, pass.end - std::max(tail, pass.commandStart));
+                tail = std::max(tail, pass.end);
+            }
+            return Format("{:.1f} ms  {:.0f}%", duration, duration * 100 / view.frameGPU);
+        };
+        auto resolution = [](RHIExtent2D extent) { return Format("{} x {}", extent.x, extent.y); };
+        const auto& memory = view.graph->GetTransientMemoryStats();
+        const bool upscale = view.extent != view.displayExtent;
+        const bool compute = view.profileLayout.hasCompute;
+        const bool asyncCompute = view.graph->IsAsyncComputeEnabled();
+        using Highlight = HardwareStats::Highlight;
+        const HardwareStats::Row info[] = {
+            {"Renderer", pipelineNames[int(view.pipeline)]},
+            {"Preset", RenderPresetName(view)},
+            {"Resolution", resolution(view.extent)},
+            {"FSR output", upscale ? resolution(view.displayExtent) : String{}},
+            {"Frame", Format("{:.0f} FPS  {:.1f} ms", ImGui::GetIO().Framerate, FrameTimeMS())},
+            {"Graph GPU", view.profilePaused ? String("Paused") :
+                          view.frameGPU > 0 ? Format("{:.2f} ms", view.frameGPU) : String("--")},
+            {"Graph memory", Format("{:.1f} MiB", memory.allocatedBytes / (1024. * 1024.))},
+            {"Async compute", asyncCompute ? "On" : "Off", asyncCompute ? Highlight::Enabled : Highlight::Normal},
+            {"Graphics cmds", commands(RHIDeviceQueueType::Graphics)},
+            {"Compute cmds", compute ? commands(RHIDeviceQueueType::Compute) : String{}},
+        };
+        float start = x, finish = last;
+        auto block = [&](Span<const HardwareStats::Row> items)
+        {
+            float blockWidth = UI::Pixels(180);
+            int count = 0;
+            for (const auto& item : items)
+                if (!item.value.empty())
+                {
+                    ++count;
+                    blockWidth = std::max(blockWidth, rowWidth(item));
+                }
+            y += gap;
+            if (y + count * line > bottom && finish + 3 * gap + blockWidth <= right)
+            {
+                start = finish + 3 * gap;
+                y = top;
+            }
+            finish = std::min(right, std::max(finish, start + blockWidth));
+            for (const auto& item : items)
+            {
+                if (y + line > bottom)
+                    break;
+                if (item.value.empty())
+                    continue;
+                const float at = finish - width(item.value.c_str());
+                if (at < start + width(item.label) + gap)
+                    continue;
+                const auto ink = item.highlight == Highlight::OverBudget ? UI::OverBudgetColor : IM_COL32_WHITE;
+                text(start, item.label, ink);
+                text(at, item.value.c_str(), item.highlight == Highlight::Enabled ? UI::EnabledColor : ink);
+                y += line;
+            }
+        };
+        block(info);
+        block(hardware.rows);
     }
 
     static void DrawLuminanceHistogram(ImDrawList* dl, ImVec2 origin, ImVec2 size,
@@ -1290,12 +1351,11 @@ namespace Editor
         const float minWidth = ImGui::CalcTextSize(title.c_str()).x + 3 * (side + gap) +
                                2 * ImGui::GetStyle().FramePadding.x;
         const float probeWidth = 3 * side + 2 * UI::Pixels(1);
-        const float mipWidth = std::size(mipViews) * side + (std::size(mipViews) - 1) * UI::Pixels(1);
-        const bool compactProbes = width < minWidth + mipWidth + probeWidth + 2 * gap;
+        const float queueWidth = v.pipeline == Pipeline::Raster ? side + gap : 0.f;
+        const bool compactProbes = width < minWidth + probeWidth + gap + queueWidth;
         const float renderTools = gameViewport ? pickerWidth + renderWidth + 2 * gap
                                                : (compactProbes ? side : probeWidth) + gap;
-        const float queueWidth = v.pipeline == Pipeline::Raster ? side + gap : 0.f;
-        const float toolbarTail = mipWidth + gap + renderTools + queueWidth;
+        const float toolbarTail = renderTools + queueWidth;
         const float compactWidth = minWidth + toolbarTail;
         const auto caps = device->GetCapabilities();
         const bool renderPreview = still && renderCamera == i;
@@ -1318,9 +1378,6 @@ namespace Editor
                     selectedPass = -1;
                 UI::Property("Debug view");
                 if (DisplayCombo(v))
-                    selectedPass = -1;
-                UI::Property("Mip visualization");
-                if (MipViewButtons(v))
                     selectedPass = -1;
                 if (!gameViewport)
                     OverlayMenu(*this);
@@ -1359,8 +1416,6 @@ namespace Editor
                 ImGui::SameLine();
                 changed |= DebugQueueFilter(v, true);
             }
-            ImGui::SameLine();
-            changed |= MipViewButtons(v);
             if (changed)
             {
                 // The engine buttons also work on an unfocused split.
@@ -1700,7 +1755,10 @@ namespace Editor
         }
         layers.Merge(dl);
         if (showSceneStatistics)
-            statistics.Draw(dl, p, avail);
+        {
+            statistics.hardware.Update(*device.Get<VulkanDevice>(), ImGui::GetTime());
+            statistics.Draw(dl, p, avail, v);
+        }
         if (autoFocus)
         {
             dl->AddCircle(focusPoint, UI::Pixels(5), IM_COL32(0, 0, 0, 200), 16, UI::Pixels(3));
@@ -1820,7 +1878,7 @@ namespace Editor
         const bool tracing = v.pipeline == Pipeline::Progressive;
         const bool compact = tracing && samples && width < UI::Pixels(265);
         if (!compact && v.display == Display::TextureLOD && v.ubo.textureMipDebug < std::size(mipViews))
-            ImGui::TextDisabled("  Texture LOD / %s     %u x %u", mipViews[v.ubo.textureMipDebug].name, size.x, size.y);
+            ImGui::TextDisabled("  Texture LOD / %s     %u x %u", mipViews[v.ubo.textureMipDebug], size.x, size.y);
         else if (v.display == Display::DirectDenoiser)
             ImGui::TextDisabled("  DIRECT denoiser / %s     %u x %u", directViews[v.directChannel].name, size.x, size.y);
         else if (v.display == Display::VisibilityBuffer)
@@ -1874,6 +1932,40 @@ namespace Editor
             selectedPass = -1;
         }
     }
+
+    static void FrameTimeGraph(float width)
+    {
+        // Reuse the FPS counter's rolling window. Keep individual frames visible even when the average is stable.
+        const auto& ctx = *ImGui::GetCurrentContext();
+        const auto& samples = ctx.FramerateSecPerFrame;
+        constexpr int capacity = IM_ARRAYSIZE(samples);
+        const int count = ctx.FramerateSecPerFrameCount;
+        ImGui::Dummy({width, ImGui::GetFrameHeight()});
+        if (!count)
+            return;
+        const auto pad = ImVec2(UI::Pixels(2), UI::Pixels(3));
+        const auto a = ImGui::GetItemRectMin() + pad;
+        const auto b = ImGui::GetItemRectMax() - pad;
+        const float step = (b.x - a.x) / (capacity - 1);
+        const float limit = std::max(1.f, 2 * FrameTimeMS());
+        auto* dl = ImGui::GetWindowDrawList();
+        dl->AddRectFilled(a, b, ImGui::GetColorU32(ImGuiCol_FrameBg), UI::Pixels(2));
+        ImVec2 points[capacity];
+        float peak = 0;
+        for (int i = 0; i < count; ++i)
+        {
+            const int index = (ctx.FramerateSecPerFrameIdx + capacity - count + i) % capacity;
+            const float ms = 1000.f * samples[index];
+            peak = std::max(peak, ms);
+            points[i] = {b.x - step * (count - 1 - i), b.y - (b.y - a.y) * std::min(ms / limit, 1.f)};
+            if (ms > limit)
+                dl->AddCircleFilled(points[i], UI::Pixels(1.6f), ImGui::GetColorU32(ImGuiCol_PlotHistogram));
+        }
+        dl->AddPolyline(points, count, ImGui::GetColorU32(ImGuiCol_PlotLines), 0, UI::Pixels(1.25f));
+        ImGui::SetItemTooltip("Last %d frames   /   %.1f ms average   /   %.1f ms peak\nScale 0 - %.1f ms",
+                              count, FrameTimeMS(), peak, limit);
+    }
+
     void Workspace::DrawStatus()
     {
         const int selected = selection.PrimaryNode();
@@ -1890,7 +1982,17 @@ namespace Editor
                                                          : (loads.empty() ? "Scene ready" : "Loading asset"));
                 ImGui::Separator();
                 const bool baking = !still && (lightmapJob || requestProbeBake || probeBake.Active());
-                const float right = vp->Size.x - UI::Pixels(vp->Size.x > UI::Pixels(650) ? 244 : 10);
+                const float gap = ImGui::GetStyle().ItemSpacing.x;
+                const float graphWidth = UI::Pixels(vp->Size.x > UI::Pixels(650) ? 120 : 72);
+                const auto counter = Format("{:.0f} FPS   {:.1f} ms", ImGui::GetIO().Framerate, FrameTimeMS());
+                const float counterX = vp->Size.x - graphWidth - ImGui::CalcTextSize(counter.c_str()).x - 3 * gap;
+                const bool showCounter = counterX >= ImGui::GetCursorPosX() + gap;
+                const auto position = game ? Format("Tick {}", game->session.ticks) :
+                    Format("Frame {}", std::lround((solo ? clipTime : playhead) * 24));
+                const float frameX = counterX - ImGui::CalcTextSize(position.c_str()).x -
+                                     ImGui::CalcTextSize("Vulkan").x - 5 * gap;
+                const bool showFrame = frameX > ImGui::GetCursorPosX() + 2 * gap;
+                const float right = (showFrame ? frameX : showCounter ? counterX : vp->Size.x) - 2 * gap;
                 if (baking || completedTask)
                 {
                     ImGui::TextUnformatted(baking ? "Bake" : completedTask);
@@ -1911,17 +2013,19 @@ namespace Editor
                                              : Format("{}  /  {}", view.name, pipelineNames[int(view.pipeline)]);
                 if (ImGui::GetCursorPosX() + ImGui::CalcTextSize(context.c_str()).x <= right)
                     ImGui::TextDisabled("%s", context.c_str());
-                if (vp->Size.x > UI::Pixels(650))
+                if (showFrame && ImGui::GetCursorPosX() <= frameX)
                 {
-                    ImGui::SameLine(vp->Size.x - UI::Pixels(234));
-                    if (game)
-                        ImGui::TextDisabled("Tick %llu", static_cast<unsigned long long>(game->session.ticks));
-                    else
-                        ImGui::TextDisabled("Frame %d", int(std::lround((solo ? clipTime : playhead) * 24)));
+                    ImGui::SetCursorPosX(frameX);
+                    ImGui::TextDisabled("%s", position.c_str());
                     ImGui::Separator();
                     ImGui::TextDisabled("Vulkan");
                     ImGui::Separator();
-                    ImGui::TextDisabled("%.0f FPS", ImGui::GetIO().Framerate);
+                }
+                if (showCounter && ImGui::GetCursorPosX() <= counterX)
+                {
+                    ImGui::SetCursorPosX(counterX);
+                    ImGui::TextUnformatted(counter.c_str());
+                    FrameTimeGraph(graphWidth);
                 }
                 ImGui::EndMenuBar();
             }

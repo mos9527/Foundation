@@ -20,7 +20,7 @@ target_link_libraries(SceneCooker PRIVATE Foundation_SceneDocument)
 add_executable(Editor WIN32
     SceneJob.cpp OfflineBake.cpp
     Main.cpp Animator.cpp Behaviour.cpp Gameplay.cpp PlayAudio.cpp DocumentEditor.cpp PlaySession.cpp EditorPlay.cpp ScriptPackage.cpp ImmediateUI.cpp TimelineView.cpp TimelineEvaluator.cpp ScriptScene.cpp ScriptUI.cpp AssetLoad.cpp AssetsPanel.cpp View.cpp Workspace.cpp Hierarchy.cpp Timeline.cpp Inspector.cpp Analysis.cpp
-    Style.cpp Fonts/SystemFonts.cpp Shading.cpp Console.cpp Diagnostics.cpp Profiler.cpp SceneIcons.cpp LightGizmos.cpp ProbeGizmos.cpp Navigation.cpp RenderImage.cpp Probes.cpp
+    Style.cpp Fonts/SystemFonts.cpp Shading.cpp Console.cpp Diagnostics.cpp HardwareStats.cpp Profiler.cpp SceneIcons.cpp LightGizmos.cpp ProbeGizmos.cpp Navigation.cpp RenderImage.cpp Probes.cpp
     MaterialPresets.cpp Primitives.cpp Progress.cpp ProbePreview.cpp Lightmapper.cpp LightmapInspector.cpp
     "${imguizmo_SOURCE_DIR}/ImGuizmo.cpp"
 )
@@ -28,7 +28,7 @@ FetchContent_GetProperties(bc7enc SOURCE_DIR bc7enc_dir)
 target_sources(Editor PRIVATE "${bc7enc_dir}/bc7decomp.cpp")
 if(WIN32)
     target_sources(Editor PRIVATE Fonts/Windows.cpp)
-    target_link_libraries(Editor PRIVATE dwrite)
+    target_link_libraries(Editor PRIVATE dwrite dxgi)
 elseif(APPLE)
     target_sources(Editor PRIVATE Fonts/MacOS.cpp)
     target_link_libraries(Editor PRIVATE "-framework CoreFoundation" "-framework CoreText")
@@ -72,6 +72,9 @@ include(Display.cmake)
 add_dependencies(Editor Shader_EditorDisplay Shader_EditorMatcap Foundation_Shaders)
 
 if(FOUNDATION_WITH_TESTS)
+    add_executable(EditorHardwareStatsTests Tests/HardwareStats.cpp)
+    target_link_libraries(EditorHardwareStatsTests PRIVATE Foundation_Core)
+    add_test(NAME EditorHardwareStats COMMAND EditorHardwareStatsTests)
     add_executable(EditorLightmapTests Tests/Lightmap.cpp)
     target_link_libraries(EditorLightmapTests PRIVATE Foundation_LightmapExport ThirdParty_STB)
     add_test(NAME EditorLightmapExport COMMAND EditorLightmapTests "${CMAKE_CURRENT_BINARY_DIR}")
