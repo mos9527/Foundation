@@ -270,7 +270,7 @@ Unfortunately not the favourite child. Maybe one day.
 - [x] IBL
 - [x] Screen Space Ambient Occlusion
   - [x] [GTAO](https://www.activision.com/cdn/research/PracticalRealtimeStrategiesTRfinal.pdf)
-    - GTAO uses current-frame normals and linear Hi-Z. The depth-aware upsample reads the same frame's depth. The occlusion culler retains its separate history.
+    - GTAO uses current-frame normals and linear Hi-Z. Temporal accumulation checks depth and normals on the half-resolution grid. Lighting upsamples visibility with a bilinear filter, which can soften occlusion at silhouettes. The occlusion culler retains its separate history.
 - [x] Screen reflections and screen diffuse GI default on. RT shadows also default on when inline ray queries are available. Each effect has its own toggle.
   - **RT Shadow Resolution** sets the per-axis scale of ray-traced direct lighting. **RTGI Resolution** controls screen reflections and screen diffuse GI. Both range from 1% to 100%.
   - In **Raster lighting → Lighting Quality**, **Basic** uses bilinear reconstruction and disables GTAO, RT shadows, SSR and SSGI. **Low** adds hard **Sun Only** shadows at 100% of render resolution. GTAO, RELAX, FSR, SSR and SSGI stay off.

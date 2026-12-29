@@ -113,15 +113,15 @@ void GTAOFeatureCallback(RasterFeatureContext& ctx, void const* configPtr)
 
     // Both the standalone upsample and the fused APV lookup consume the same filtered grid.
     auto halfAO = ctx.motionVectors != kInvalidHandle ? AccumulateGTAO(ctx, config, raw, halfDesc) : raw;
+    using Address = RHIDeviceSampler::SamplerDesc::AddressMode;
+    auto linearClamp = renderer->CreateSampler({.addressMode = {Address::ClampToEdge, Address::ClampToEdge}});
     ctx.gtaoUpsample = renderer->CreatePass(
         "GTAO Upsample", ctx.gtaoQueue, 0u,
         [=](PassHandle self, Renderer* r)
         {
             r->BindShader(self, RHIShaderStageBits::Compute, "main",
                           r->GetApplication()->ResolveRelativePathBase("Data/Shaders/ECSGTAOUpsample.spv"));
-            r->BindBufferUniform(self, ctx.globalUBO, RHIPipelineStageBits::ComputeShader, "globalParams");
-            r->BindTextureSRV(self, ctx.gbuffer1, "RT1", RHIPipelineStageBits::ComputeShader,
-                              {.format = kGBufferNormalFormat, .range = RHITextureSubresourceRange::Create()});
+            r->BindTextureSampler(self, linearClamp, "linearClamp");
             r->BindTextureSRV(self, halfAO, "halfAO", RHIPipelineStageBits::ComputeShader,
                               RHITextureViewDesc{.format = kAOFormat, .range = RHITextureSubresourceRange::Create()});
             r->BindTextureSRV(

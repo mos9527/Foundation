@@ -1502,6 +1502,17 @@ namespace ProbeExample
                     }
                     previous[i] = value;
                 }
+                // Constant irradiance isolates AO. The odd pixels straddling the slit
+                // interpolate adjacent even samples, also on this odd-sized target.
+                if (frame == pan + 1)
+                {
+                    constexpr uint32_t center = (h / 2) * w + w / 2;
+                    for (uint32_t i : {center - 1, center + 1})
+                    {
+                        float midpoint = .5f * (previous[i - 1] + previous[i + 1]);
+                        CHECK(std::abs(previous[i] - midpoint) < .001f);
+                    }
+                }
             }
             double noise = std::sqrt(diff / ((pan - 8) * w * h));
             contact /= (pan - 8) * h;
@@ -1758,7 +1769,7 @@ namespace ProbeExample
         constexpr auto ssgi = ViewFlagsBits::EnableRasterRTScreenIndirect;
         struct Case { uint32_t spp, scale; ViewFlags screen{}; uint32_t giScale{75}; bool bypass{}; };
         const Case cases[] = {
-            {1, 100, {}, 75, true}, {1, 100}, {2, 50}, {4, 25}, {0, 100},
+            {0, 100, {}, 75, true}, {1, 100, {}, 75, true}, {1, 100}, {2, 50}, {4, 25}, {0, 100},
             {2, 50, ssr | ssgi}, {2, 50, ssr}, {2, 50, ssgi}, {2, 50, ssr, 100}, {2, 50, ssgi, 100}};
         for (auto [spp, scale, screen, giScale, bypass] : cases)
         {
@@ -1798,11 +1809,21 @@ namespace ProbeExample
             CHECK(filteredS == (FOUNDATION_WITH_NRD && reflections));
             CHECK(rawD == (indirect || (!FOUNDATION_WITH_NRD && reflections)));
             CHECK(rawS == (reflections || (!FOUNDATION_WITH_NRD && indirect)));
-            auto read = [&](ResourceHandle buffer)
+            // Directional and local lights share the same budget. At 1 spp a raw
+            // pixel sees one color, so compare mean energy against tiled lighting.
+            constexpr uint32_t patchRadius = 16, warmup = 16, frames = 8;
+            auto read = [&](ResourceHandle buffer, uint32_t radius = 0)
             {
-                constexpr uint32_t pixel = (h / 2) * w + w / 2;
-                auto* p = r->DerefResource(buffer).Get<RHIBuffer*>()->Map<uint16_t>() + 4 * pixel;
-                return float3(unpackHalf1x16(p[0]), unpackHalf1x16(p[1]), unpackHalf1x16(p[2]));
+                auto* data = r->DerefResource(buffer).Get<RHIBuffer*>()->Map<uint16_t>();
+                float3 sum{};
+                for (uint32_t y = h / 2 - radius; y <= h / 2 + radius; ++y)
+                    for (uint32_t x = w / 2 - radius; x <= w / 2 + radius; ++x)
+                    {
+                        auto* p = data + 4 * (y * w + x);
+                        sum += float3(unpackHalf1x16(p[0]), unpackHalf1x16(p[1]), unpackHalf1x16(p[2]));
+                    }
+                uint32_t side = 2 * radius + 1;
+                return sum / float(side * side);
             };
             auto render = [&](uint32_t mode)
             {
@@ -1815,27 +1836,35 @@ namespace ProbeExample
                 CHECK(std::isfinite(value.x + value.y + value.z));
                 return value;
             };
-            if (bypass)
+            if (bypass && !spp)
             {
-                reference = render(3);
+                render(3);
+                reference = read(debug, patchRadius);
                 CHECK(reference.x > .1f && reference.z > .02f);
             }
-            for (uint32_t frame = 0; frame < 8; ++frame)
+            if (bypass && spp == 1)
+            {
+                float3 raw = render(3);
+                CHECK((raw.x > 0) != (raw.z > 0));
+            }
+            float3 energy{};
+            for (uint32_t frame = 0; frame < warmup + frames; ++frame)
             {
                 float3 value = render(0);
                 float3 composed = read(diffuse) + read(specular);
+                if (frame >= warmup) energy += read(debug, patchRadius) / float(frames);
                 if (frame >= 4)
                 {
-                    CHECK_MSG(length(value - reference) < .012f, "Direct spp {} scale {} frame {} expected {} {} got {} {}",
-                              spp, scale, frame, reference.x, reference.z, value.x, value.z);
                     CHECK_MSG(length(composed - value) < .005f, "Direct compose spp {} SSR {} SSGI {} got {} {} expected {} {}",
                               spp, reflections, indirect, composed.x, composed.z, value.x, value.z);
                 }
             }
+            CHECK_MSG(length(energy - reference) < .012f, "Direct spp {} scale {} expected {} {} got {} {}",
+                      spp, scale, reference.x, reference.z, energy.x, energy.z);
             if (!bypass)
             {
                 auto age = render(11);
-                CHECK_MSG(std::abs(age.x * 32 - 9.f) < .1f, "History age {} at {} spp", age.x * 32, spp);
+                CHECK_MSG(std::abs(age.x * 32 - (warmup + frames + 1)) < .1f, "History age {} at {} spp", age.x * 32, spp);
                 for (uint32_t mode = 1; mode <= 14; ++mode)
                 {
                     float3 value = render(mode);

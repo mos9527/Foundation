@@ -3,7 +3,7 @@
  * @brief Screen-space ambient occlusion parameters and pass setup.
  * ECSGTAO weights individual depth samples by distance and surface orientation.
  * Raster denoising can accumulate the half-resolution visibility before the
- * depth- and normal-aware upsample in lighting or the standalone pass.
+ * bilinear upsample in lighting or the standalone pass.
  *
  * @note References:
  *  - Jimenez et al., Practical Real-Time Strategies for Accurate Indirect Occlusion, for the full horizon integral

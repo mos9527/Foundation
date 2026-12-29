@@ -3,7 +3,6 @@ import IMath;
 import IFlags;
 import IGPUScene;
 import IScreenSpace;
-import IGTAOUpsample;
 
 uniform UBO globalParams;
 [[vk::push_constant]] uint historyValid;
@@ -15,6 +14,11 @@ RWTexture2D<float> nextAO;
 RWTexture2DArray<uint> nextSurface;
 
 #include "IRasterReprojection.slang"
+
+float GTAOViewDepth(float z, float4x4 proj)
+{
+    return (proj[2][3] - z * proj[3][3]) / (proj[2][2] - z * proj[3][2]);
+}
 
 // Keep the full instance ID. The second word stores positive view Z (FP16),
 // a 6+6 bit octahedral normal and four bits of history length.

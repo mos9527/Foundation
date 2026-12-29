@@ -8,24 +8,31 @@ bool FilterSharedFaces(uint table, uint cell, uint2 masks, uint3 octant, float3 
 #if !defined(PROBE_RECEIVER) && !defined(PROBE_PREVIEW)
     if (!globalParams.probeSharedVisibility) return false;
 #endif
-    uint header = Word(table + cell);
+    uint header = Word(table, cell);
     if (!header) return false;
+    // Keep only nearby faces tangent to the receiver. Most cells can skip
+    // the front mask and the sparse face records altogether.
+    float3 distance = min(f, 1 - f);
+    uint3 bits = uint3(1, 4, 16) << uint3(f > .5);
+    uint3 active = select((distance < .25) & (abs(halfStep) <= .05 * stepSize), bits, uint3(0));
+    uint faces = header & (active.x | active.y | active.z);
+    if (!faces) return false;
 
     // A clear segment from a quadrant center doesn't guarantee that the
     // corner is on the receiver side of a beam or a wall. Repeat its eight
     // front-facing bits in each octant byte.
     uint front = FrontProbeMask(halfStep, cutoff) * 0x01010101u;
-    // Only approach faces along the receiver plane. Evaluate every axis
-    // against the original mask so edges do not depend on traversal order.
+    // Evaluate each surviving face against the original mask in X, Y, Z order.
     CornerVisibility sum = {};
     float total = 0;
-    [loop] for (uint a = 0; a < 3; ++a)
+    [loop] for (; faces; faces &= faces - 1)
     {
-        float d = min(f[a], 1 - f[a]);
-        uint bit = 1u << (2 * a + uint(f[a] > .5));
-        if (!(header & bit) || d >= .25 || abs(halfStep[a]) > .05 * stepSize[a]) continue;
-        uint address = table + (header >> 6) + 2 * countbits(header & (bit - 1));
-        uint2 flips = uint2(Word(address), Word(address + 1)) & front;
+        uint faceIndex = firstbitlow(faces);
+        uint a = faceIndex >> 1;
+        uint bit = 1u << faceIndex;
+        float d = distance[a];
+        uint address = (header >> 6) + 2 * countbits(header & (bit - 1));
+        uint2 flips = uint2(Word(table, address), Word(table, address + 1)) & front;
         if (!any(flips != 0)) continue;
         uint unused;
         CornerVisibility corrected = FilterProbeMasks(masks ^ flips, octant, f, halfStep, cutoff, unused);
@@ -35,7 +42,7 @@ bool FilterSharedFaces(uint table, uint cell, uint2 masks, uint3 octant, float3 
         // the far side of the cell. Ease out removals as support on the
         // shared face falls below the weight of one of four equal corners.
         float3 face = f;
-        face[a] = float(f[a] > .5);
+        face[a] = float(faceIndex & 1u);
         float support = dot(lerp(corrected.lowX, corrected.highX, face.x), ProbeYZWeights(face));
         float remove = smoothstep(0.f, .25f, support);
         float4 lo = corrected.lowX - visibility.lowX;

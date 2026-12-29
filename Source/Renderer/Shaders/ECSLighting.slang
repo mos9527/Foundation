@@ -54,7 +54,7 @@ float3 ProbeSampleOffset(uint2 pixel, float3 normal)
     return 0;
 }
 
-float ProbeAmbientVisibility(uint2 pixel, uint2 extent, float z, float3 normal)
+float ProbeAmbientVisibility(uint2 pixel, uint2 extent)
 {
     uint aoMode = probeOptions & kProbeAOMask;
     if (aoMode == kProbeAOFull)
@@ -62,7 +62,7 @@ float ProbeAmbientVisibility(uint2 pixel, uint2 extent, float z, float3 normal)
     if (aoMode == kProbeAOHalf)
     {
         // Match the R16_UNORM rounding of the standalone upsample.
-        float visibility = UpsampleGTAO(ao, depth, RT1, pixel, extent, z, normal, globalParams.proj);
+        float visibility = UpsampleGTAO(ao, probeSampler, pixel, extent);
         return round(visibility * 65535.0f) / 65535.0f;
     }
     return 1;
@@ -251,7 +251,7 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
         float skyVisibility = 1;
         bool diffuseOnly = (globalParams.dbgMaterialFlags & uint32_t(MaterialFlagsBits.DbgDiffuseOnly)) != 0u;
 #ifdef RASTER_PROBES
-        float aoValue = ProbeAmbientVisibility(tid, uint2(globalParams.fbWidth, globalParams.fbHeight), ndcDepth, normalWS);
+        float aoValue = ProbeAmbientVisibility(tid, uint2(globalParams.fbWidth, globalParams.fbHeight));
         float4 local = EvaluateProbeSurface(p, normalWS, R, color0, metallic, aoValue, live,
                                            ProbeSampleOffset(tid, normalWS));
         skyVisibility = 1 + min(local.a, 0);

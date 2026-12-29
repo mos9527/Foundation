@@ -22,13 +22,19 @@ ByteAddressBuffer spatial;
 uint ProbeMode() { return 0; }
 // The bake owns one contiguous upload buffer. Only committed GPUScene
 // volumes use paged address tables.
-uint Word(uint i) { return spatial.Load(4 * i); }
+uint Word(uint base, uint offset = 0) { return spatial.Load(4 * (base + offset)); }
 #else
 #include "ProbeSH.h"
 
 ByteAddressBuffer volumes;
 ByteAddressBuffer spatial;
-uint Word(uint i) { return GSLoad<uint>(spatial, i); }
+// Each spatial array is a single contiguous GPUScene allocation, even
+// across logical pages. Resolve its common base before applying lane offsets.
+uint Word(uint base, uint offset = 0)
+{
+    uint64_t address = GSResolveElementAddress<uint>(spatial, base);
+    return Ptr<uint, Access.Read, AddressSpace.Device>(address)[offset];
+}
 #ifdef PROBE_METRICS
 ByteAddressBuffer measurements;
 struct ProbeDisplay { uint mode; uint row; uint count; float scale; };
@@ -140,7 +146,7 @@ uint ProbeCellIndex(uint3 dims, uint3 cell, uint brick, uint3 local)
 uint ProbeCornerID(GSProbeVolume volume, uint3 size, uint3 cell, uint brick, uint3 local, uint3 corner)
 {
     return brick == ~0u ? Linear(cell + corner, size) :
-        Word(volume.bricks + brick * 64 + Linear(local + corner, uint3(4)));
+        Word(volume.bricks, brick * 64 + Linear(local + corner, uint3(4)));
 }
 
 uint ProbeValidityMask(GSProbeVolume volume, uint3 size, uint3 cell, uint brick, uint3 local)
@@ -155,13 +161,13 @@ uint ProbeValidityMask(GSProbeVolume volume, uint3 size, uint3 cell, uint brick,
         {
             uint3 corner = uint3(i, i >> 1, i >> 2) & 1;
             uint id = ProbeCornerID(volume, size, cell, brick, local, corner);
-            mask |= ((Word(volume.validityBits + id / 32) >> (id & 31)) & 1u) << i;
+            mask |= ((Word(volume.validityBits, id / 32) >> (id & 31)) & 1u) << i;
         }
         return mask;
     }
 #endif
     uint index = ProbeCellIndex(size - 1, cell, brick, local);
-    return (Word(volume.validityBits + index / 4) >> (8 * (index & 3))) & 255u;
+    return (Word(volume.validityBits, index / 4) >> (8 * (index & 3))) & 255u;
 }
 
 #ifndef PROBE_EXACT
@@ -252,19 +258,19 @@ uint ProbeGroups(GSProbeVolume volume, uint index, uint mask, float3 f)
     if (mask == 255u) return 255u;
     if (mask == ~0u)
     {
-        uint packed = Word(volume.cellPartitions + index / 8);
+        uint packed = Word(volume.cellPartitions, index / 8);
         uint id = (packed >> (4 * (index & 7))) & 15u;
-        return Word(volume.partitionLUT + 256 + id);
+        return Word(volume.partitionLUT, 256 + id);
     }
-    return Word(volume.partitionLUT + ContributingProbeMask(mask, f));
+    return Word(volume.partitionLUT, ContributingProbeMask(mask, f));
 }
 #endif
 
 uint BrickAt(GSProbeVolume v, uint3 dims, uint3 p, bool nested)
 {
-    uint brick = Word(v.cells + Linear(nested ? p / 3 : p, dims));
+    uint brick = Word(v.cells, Linear(nested ? p / 3 : p, dims));
     if (nested && brick != ~0u)
-        brick = Word(v.children + brick * 27 + Linear(p % 3, uint3(3)));
+        brick = Word(v.children, brick * 27 + Linear(p % 3, uint3(3)));
     return brick;
 }
 
@@ -309,15 +315,15 @@ uint SharedFaceMask(uint faces, uint3 octant, float3 distance, float3 side, bool
 }
 
 // All octant centers can miss an open strip along a wall and see only the opposite face.
-uint RecoverProbeMask(uint index, uint mask, uint3 octant, float3 f, float3 halfStep,
+uint RecoverProbeMask(uint table, uint index, uint mask, uint3 octant, float3 f, float3 halfStep,
                       float cutoff, float3 step, uint crossed)
 {
     float3 distance = select(octant != 0, 1-f, f);
     float3 advance = select(octant != 0, halfStep, -halfStep);
     float3 side = dot(float3(octant), halfStep) + advance - cutoff;
     uint o = octant.x + 2 * octant.y + 4 * octant.z;
-    uint shared = (Word(index + 2 + octant.z) >> (8 * (o & 3))) & 255u;
-    uint edges = (Word(index + 4) >> (4 * o)) & 15u;
+    uint shared = (Word(table, index + 2 + octant.z) >> (8 * (o & 3))) & 255u;
+    uint edges = (Word(table, index + 4) >> (4 * o)) & 15u;
     if (!(shared | edges)) return 0;
     if (!mask) return SharedFaceMask(shared | (edges << 8), octant, distance, side);
 
@@ -443,12 +449,12 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
         // Forward correction may have crossed into a different cell or brick.
         cellIndex = ProbeCellIndex(size - 1, cell, brick, local);
         cutoff -= 1e-5 * scale;
-        uint index = volume.visibility + kProbeVisibilityWords * cellIndex;
-        uint2 masks = uint2(Word(index), Word(index + 1));
+        uint index = kProbeVisibilityWords * cellIndex;
+        uint2 masks = uint2(Word(volume.visibility, index), Word(volume.visibility, index + 1));
         visibility = FilterProbeMasks(masks, octant, f, halfStep, cutoff, mask);
         uint shared = 0;
         if (!mask || (mask < 255u && mask == MaskByte(masks, octant) && !HasEmptyOctant(masks)))
-            shared = RecoverProbeMask(index, mask, octant, f, halfStep, cutoff, step, crossed);
+            shared = RecoverProbeMask(volume.visibility, index, mask, octant, f, halfStep, cutoff, step, crossed);
         if (shared)
         {
             mask = shared;
@@ -526,8 +532,8 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
         if (volume.samplePositions != ~0u)
         {
             uint id = ProbeCornerID(volume, size, cell, brick, local, corner);
-            uint address = volume.samplePositions + 3 * id;
-            target = asfloat(uint3(Word(address), Word(address + 1), Word(address + 2)));
+            uint base = volume.samplePositions;
+            target = asfloat(uint3(Word(base, 3 * id), Word(base, 3 * id + 1), Word(base, 3 * id + 2)));
         }
         else
         {
@@ -554,7 +560,7 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
 // touching an edge or corner so both sides of a shared face get the same fade.
 float BrickBlend(GSProbeVolume v, uint brick, float3 f)
 {
-    uint mask = Word(v.brickNeighbors + brick);
+    uint mask = Word(v.brickNeighbors, brick);
     if (!mask) return 1;
     float3 faceDistance = 3 * min(f, 1 - f);
     // Only the nearest face on each axis can be within one fine interval.
@@ -609,7 +615,7 @@ Field SampleVolume(GSProbeVolume volume, float3 gridPosition, float3 p, float3 n
     uint3 cell = min(uint3(x),dims-1);
     float3 f = x-float3(cell);
     uint brick = ~0u;
-    if (volume.cells != ~0u) brick = Word(volume.cells+Linear(cell,dims));
+    if (volume.cells != ~0u) brick = Word(volume.cells, Linear(cell,dims));
     Field s = {};
     uint child = ~0u;
     support = 0;
@@ -619,7 +625,7 @@ Field SampleVolume(GSProbeVolume volume, float3 gridPosition, float3 p, float3 n
         if (volume.children != ~0u)
         {
             uint3 sub = min(uint3(3*f),uint3(2));
-            child = Word(volume.children + brick*27 + Linear(sub,uint3(3)));
+            child = Word(volume.children, brick*27 + Linear(sub,uint3(3)));
             if (child != ~0u && fineWeight > 0)
             {
                 float3 local = 3*f-float3(sub);
