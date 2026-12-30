@@ -540,7 +540,7 @@ namespace Editor
 
     bool SaveJSONDocument(char const*, DocumentImage const&, String&, String const&);
     bool DecodeJSONDocument(Span<const uint8_t>, Vector<uint8_t>&, String&, ProbeDocument&,
-                            LightmapReference&, RenderSettings&);
+                            SceneLightmap&, RenderSettings&);
     bool SaveModelTemplate(char const* path, DocumentImage const& image, String& error, bool cacheProduct)
     {
         return WriteSceneFile(path, image, false, error, nullptr, cacheProduct);
@@ -556,7 +556,7 @@ namespace Editor
         return WriteSceneFile(path, image, true, error, library);
     }
 
-    enum class ProjectAccess { None, Existing, Editor, Rebake };
+    enum class ProjectAccess { None, Existing, Editor };
 
     static bool ReadSceneFile(char const* path, SceneData& scene, bool cooked, String& error,
                               SharedPtr<ProjectLibrary>& library, JobSystem* workers, std::atomic_bool const& cancel,
@@ -573,8 +573,8 @@ namespace Editor
         Reader r{file.Bytes()};
         r.backing = file;
         Vector<uint8_t> decodedJSON(GLOBAL_ALLOC);
-        ProbeDocument probeFiles;
-        LightmapReference lightmapRef;
+        ProbeDocument probeDocument;
+        SceneLightmap lightmap;
         RenderSettings renderSettings;
         auto first = std::ranges::find_if(r.bytes, [](uint8_t c) { return !std::isspace(c); });
         bool bom = size >= 3 && r.bytes[0] == 0xef && r.bytes[1] == 0xbb && r.bytes[2] == 0xbf;
@@ -582,7 +582,7 @@ namespace Editor
         {
             if (!(bom || (first != r.bytes.end() && *first == '{')))
                 return false;
-            if (!DecodeJSONDocument(r.bytes, decodedJSON, error, probeFiles, lightmapRef, renderSettings))
+            if (!DecodeJSONDocument(r.bytes, decodedJSON, error, probeDocument, lightmap, renderSettings))
                 return false;
             r.backing = AssetBytes::FromOwned(std::move(decodedJSON));
             r.bytes = r.backing.Bytes();
@@ -799,16 +799,15 @@ namespace Editor
                     error = "Invalid cooked diffuse probe field.";
                     return false;
                 }
-                probeFiles.settings.Adopt(*field);
-                probeFiles.settings.field = std::move(field);
+                probeDocument.settings.Adopt(*field);
+                probeDocument.settings.field = std::move(field);
             }
             uint8_t lmEnabled{};
             uint64_t lmSize{};
             r(lmEnabled, lmSize);
             if (!r.ok || lmEnabled > 1 || lmSize > r.bytes.size())
                 return false;
-            lightmapRef.present = lmEnabled || lmSize > 0;
-            lightmapRef.lightmap.enabled = lmEnabled != 0;
+            lightmap.enabled = lmEnabled != 0;
             if (lmSize)
             {
                 auto field = ConstructShared<FLightmap>(GLOBAL_ALLOC);
@@ -818,8 +817,8 @@ namespace Editor
                     error = "Invalid cooked lightmap.";
                     return false;
                 }
-                lightmapRef.lightmap.Adopt(*field);
-                lightmapRef.lightmap.field = std::move(field);
+                lightmap.Adopt(*field);
+                lightmap.field = std::move(field);
             }
         }
         if (!r.Done())
@@ -917,13 +916,13 @@ namespace Editor
             decoded.MigrateTimeline();
             decoded.MigrateArmatures();
         }
-        decoded.probes = std::move(probeFiles.settings);
-        if (!probeFiles.regions.empty())
+        decoded.probes = std::move(probeDocument.settings);
+        if (!probeDocument.regions.empty())
         {
             HashMap<uint64_t, int> owners(GLOBAL_ALLOC);
             for (int node : decoded.order)
                 owners.emplace(decoded.nodes[node].documentID, node);
-            for (auto& ref : probeFiles.regions)
+            for (auto& ref : probeDocument.regions)
             {
                 auto it = owners.find(ref.owner);
                 if (!ref.owner || it == owners.end())
@@ -938,76 +937,27 @@ namespace Editor
                 owners.erase(it);
             }
         }
-        if (!probeFiles.file.empty())
+        decoded.lightmap = std::move(lightmap);
+        if (cooked && decoded.lightmap.field)
         {
-            auto filename = ProjectLibrary::Text(std::filesystem::u8path(path).parent_path() / probeFiles.file.c_str());
-            auto field = ConstructShared<FProbeVolume>(GLOBAL_ALLOC);
-            if (!LoadProbeVolume(filename.c_str(), *field))
-                decoded.probeIssue = Format("Could not load probe field {}. Rebake to replace it.", probeFiles.file);
-            else if (!decoded.MatchesProbeSource(*field))
-                decoded.probeIssue = "Diffuse probe field is stale. Rebake after scene changes.";
-            else
+            if (!decoded.MatchesLightmapSource(*decoded.lightmap.field))
             {
-                decoded.probes.field = std::move(field);
-                if (!decoded.ProbeGridMatches())
-                    decoded.probeIssue = "Probe placement changed. Rebake the scene before cooking.";
-            }
-            if (!decoded.probeIssue.empty() && access != ProjectAccess::Editor && access != ProjectAccess::Rebake)
-            {
-                error = decoded.probeIssue;
+                error = "Invalid cooked lightmap bindings.";
                 return false;
             }
-        }
-        if (lightmapRef.present)
-        {
-            decoded.lightmap = std::move(lightmapRef.lightmap);
-            if (cooked)
-            {
-                if (decoded.lightmap.field)
+            for (auto const& inst : decoded.instances)
+                if (inst.contributeGI && decoded.nodes[inst.node].visible)
                 {
-                    if (!decoded.MatchesLightmapSource(*decoded.lightmap.field))
+                    auto const& m = decoded.meshes[inst.mesh];
+                    if (!m.cooked || m.cooked->mesh.uv1.count != m.cooked->mesh.vertexCount)
                     {
-                        error = "Invalid cooked lightmap bindings.";
+                        error = "Cooked lightmap receiver is missing UV1.";
                         return false;
                     }
-                    for (auto const& inst : decoded.instances)
-                        if (inst.contributeGI && decoded.nodes[inst.node].visible)
-                        {
-                            auto const& m = decoded.meshes[inst.mesh];
-                            if (!m.cooked || m.cooked->mesh.uv1.count != m.cooked->mesh.vertexCount)
-                            {
-                                error = "Cooked lightmap receiver is missing UV1.";
-                                return false;
-                            }
-                        }
                 }
-            }
-            else if (!lightmapRef.file.empty())
-            {
-                auto filename = ProjectLibrary::Text(std::filesystem::u8path(path).parent_path() / lightmapRef.file.c_str());
-                auto map = ConstructShared<FLightmap>(GLOBAL_ALLOC);
-                String issue;
-                if (!LoadLightmap(filename.c_str(), *map))
-                    issue = Format("Could not load lightmap {}. Rebake to replace it.", lightmapRef.file);
-                else if (!decoded.MatchesLightmapSource(*map, decoded.lightmap.sceneHash))
-                    issue = "Lightmap is stale. Rebake after scene changes.";
-                if (!issue.empty())
-                {
-                    if (access != ProjectAccess::Editor && access != ProjectAccess::Rebake)
-                    {
-                        error = issue;
-                        return false;
-                    }
-                    decoded.lightmapIssue = issue;
-                    decoded.lightmap.sceneHash = 0;
-                }
-                else
-                {
-                    decoded.lightmap.Adopt(*map);
-                    decoded.lightmap.field = std::move(map);
-                }
-            }
         }
+        if (!cooked && access != ProjectAccess::None)
+            ProjectLibrary::LoadBakedLighting(path, decoded);
         decoded.assetFolder = std::move(assetFolder);
         decoded.renderSettings = std::move(renderSettings);
         scene = std::move(decoded);
@@ -1049,10 +999,9 @@ namespace Editor
     }
 
     bool LoadProjectDocument(char const* path, SceneData& scene, String& error, SharedPtr<ProjectLibrary>& library,
-                             JobSystem* workers, std::atomic_bool const& cancel, bool allowStaleLighting)
+                             JobSystem* workers, std::atomic_bool const& cancel)
     {
-        bool ok = ReadSceneFile(path, scene, false, error, library, workers, cancel,
-                                allowStaleLighting ? ProjectAccess::Rebake : ProjectAccess::Existing);
+        bool ok = ReadSceneFile(path, scene, false, error, library, workers, cancel);
         if (!ok && error.empty()) error = "Invalid or truncated Foundation document.";
         return ok;
     }

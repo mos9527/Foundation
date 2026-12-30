@@ -85,8 +85,10 @@ For example, on a **fresh copy** of Lightwell with `Sun.glb` and `Collect.lua` i
 
 To add local detail, fit two different nodes in one job. For example, `{"fitProbes":[{"node":"Hall","spacing":2,"maxLevel":1},{"node":"Doorway","lower":[0,0,0],"upper":[1,2,1],"minLevel":2,"maxLevel":2}]}` requests fine bricks only around the doorway. Inspect `probeField.counts` and `probeField.base` before choosing a cap. Include the fit in the saved bake if you tried it without saving.
 
-Use `{"bake":["probes"],"save":true}` on the resulting scene to refresh the diffuse lighting. Keep the `probes-*.fapv` and `lightmap-*.flm` files beside the document. For a quick lightmap test, set the document's top-level `lightmap` to `{"size":256,"samples":64,"minSamples":16}` before running a lightmap job. Check the resulting coverage in the Editor before increasing quality.
+Use `{"bake":["probes"],"save":true}` on the resulting scene to refresh the diffuse lighting. The job saves APV and lightmap results in `Library/Baked/`. After a fresh checkout, rerun the desired bake targets before cooking. Reopen with `{}` and check `probeField.baked` and `lightmap` for the restored probe count and atlas size. Zero means that no usable local result was loaded.
+
+For a quick lightmap test, set the document's top-level `lightmap` to `{"size":256,"samples":64,"minSamples":16}` before running a lightmap job. Check the resulting coverage in the Editor before increasing quality.
 
 Only baking and camera capture require Vulkan ray queries. Play uses dummy audio, runs gameplay and physics, and skips interactive UI callbacks. Jobs can update the asset index, sidecars and Library even with saving disabled. Captures are separate outputs. Use trusted projects since attaching scripts evaluates Lua declarations and Play executes their callbacks.
 
-Check exit status before using any files. Exit 0 indicates success, 1 indicates a failed job with an `error` in its JSON report, and 2 indicates a command-line usage error. Diagnostics go to stderr and `Editor.log`. A stale lighting reference can be replaced by including the affected bake target. For example, after changing geometry used by both diffuse probes and a lightmap, request both in one job.
+Check exit status before using any files. Exit 0 indicates success, 1 indicates a failed job with an `error` in its JSON report, and 2 indicates a command-line usage error. Diagnostics go to stderr and `Editor.log`. After changing geometry used by both diffuse probes and a lightmap, request both in one job.

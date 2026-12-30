@@ -143,6 +143,51 @@ namespace Editor
             return Publish(path, bytes, false, useExisting, error);
         }
 
+        // A document selects one pair of immutable lighting products. The selection lives
+        // entirely in Library, including the editor's source hash (distinct from FLM's).
+        constexpr uint32_t bakeIndexVersion = 1;
+        fs::path BakeIndex(fs::path const& document)
+        {
+            std::error_code ec;
+            auto root = fs::absolute(document, ec).parent_path();
+            auto library = root / "Library";
+            auto baked = library / "Baked";
+            auto index = baked / document.filename();
+            index += ".bakes";
+            if (ec || !Inside(root, library) || !Inside(library, baked) || !Inside(baked, index))
+                return {};
+            return index;
+        }
+
+        bool StoreChanged(fs::path const& path, Span<const uint8_t> bytes, String& error)
+        {
+            auto previous = Read(path);
+            if (previous && std::ranges::equal(previous.Bytes(), bytes))
+                return true;
+            return Store(path, bytes, {}, &error);
+        }
+
+        bool StoreBake(fs::path const& directory, char const* extension, Span<const uint8_t> bytes,
+                       FUUID& id, String& error)
+        {
+            id = FUUID::FromBytes(bytes.data(), bytes.size());
+            auto path = directory / (ID(id) + extension).c_str();
+            if (!Inside(directory, path))
+                return Fail(error, "Invalid lighting cache path.");
+            return StoreChanged(path, bytes, error);
+        }
+
+        AssetBytes ReadBake(fs::path const& directory, FUUID id, char const* extension)
+        {
+            auto path = directory / (ID(id) + extension).c_str();
+            if (!Inside(directory, path))
+                return {};
+            auto bytes = Read(path);
+            if (!bytes || FUUID::FromBytes(bytes.data(), bytes.size()) != id)
+                return {};
+            return bytes;
+        }
+
         template <class T>
         struct BakeResult
         {
@@ -283,6 +328,100 @@ namespace Editor
     {
         auto s = path.generic_u8string();
         return {reinterpret_cast<char const*>(s.data()), s.size()};
+    }
+
+    bool ProjectLibrary::SaveSceneSource(char const* document, StringView json, SceneData const& scene, String& error)
+    {
+        error.clear();
+        auto source = fs::u8path(document);
+        auto index = BakeIndex(source);
+        auto directory = index.parent_path();
+        auto& probes = scene.probes.field;
+        auto& map = scene.lightmap.field;
+        FUUID probeID, mapID;
+        std::error_code ec;
+        if (probes || map)
+        {
+            if (index.empty())
+                return Fail(error, "Invalid lighting cache directory.");
+            fs::create_directories(directory, ec);
+            if (ec)
+                return Fail(error, Format("Cannot create {}: {}", Text(directory), ec.message()));
+            if (probes)
+            {
+                Vector<uint8_t> bytes(GLOBAL_ALLOC);
+                if (!EncodeProbeVolume(*probes, bytes))
+                    return Fail(error, "Invalid probe field.");
+                if (!StoreBake(directory, ".fapv", bytes, probeID, error))
+                    return false;
+            }
+            if (map)
+            {
+                Vector<uint8_t> bytes(GLOBAL_ALLOC);
+                if (!EncodeLightmap(*map, bytes))
+                    return Fail(error, "Invalid lightmap.");
+                if (!StoreBake(directory, ".flm", bytes, mapID, error))
+                    return false;
+            }
+        }
+
+        // Do not touch the source on a bake-only save. A failed source write must not
+        // switch the previous document's cache selection.
+        if (!StoreChanged(source, {reinterpret_cast<uint8_t const*>(json.data()), json.size()}, error))
+            return false;
+        if (!probes && !map && (index.empty() || !fs::exists(index, ec)))
+        {
+            if (ec)
+                return Fail(error, Format("Cannot check {}: {}", Text(index), ec.message()));
+            return true;
+        }
+        Vector<uint8_t> selection(GLOBAL_ALLOC);
+        Writer{selection}(bakeIndexVersion, probeID, mapID, map ? scene.lightmap.sceneHash : uint64_t{});
+        return StoreChanged(index, selection, error);
+    }
+
+    void ProjectLibrary::LoadBakedLighting(char const* document, SceneData& scene)
+    {
+        auto index = BakeIndex(fs::u8path(document));
+        if (index.empty())
+            return;
+        auto selection = Read(index);
+        Reader reader{selection.Bytes()};
+        uint32_t version{};
+        FUUID probeID, mapID;
+        uint64_t sceneHash{};
+        reader(version, probeID, mapID, sceneHash);
+        if (!reader.Done() || version != bakeIndexVersion)
+            return;
+
+        // Cache misses are independent. Never change authored settings to fit a cached field.
+        auto directory = index.parent_path();
+        if (!probeID.IsNil())
+        {
+            auto bytes = ReadBake(directory, probeID, ".fapv");
+            auto field = ConstructShared<FProbeVolume>(GLOBAL_ALLOC);
+            if (!bytes || !DecodeProbeVolume(bytes.Bytes(), *field, bytes))
+                scene.probeIssue = "Cached probe field unavailable. Rebake to restore it.";
+            else
+                scene.probes.field = std::move(field);
+        }
+        if (!mapID.IsNil())
+        {
+            auto bytes = ReadBake(directory, mapID, ".flm");
+            auto map = ConstructShared<FLightmap>(GLOBAL_ALLOC);
+            if (!bytes || !DecodeLightmap(bytes.Bytes(), *map))
+                scene.lightmapIssue = "Cached lightmap unavailable. Rebake to restore it.";
+            else
+            {
+                scene.lightmap.sceneHash = sceneHash;
+                scene.lightmap.field = std::move(map);
+            }
+        }
+        scene.DiscardStaleBakes();
+        if (!scene.probeIssue.empty())
+            LOG(Editor, LogWarn, "{}: {}", document, scene.probeIssue);
+        if (!scene.lightmapIssue.empty())
+            LOG(Editor, LogWarn, "{}: {}", document, scene.lightmapIssue);
     }
 
     ProjectChoice ResolveProject(char const* input, String& document, String& error)

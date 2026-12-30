@@ -43,7 +43,8 @@ For a glTF with external buffers or images, keep the referenced files in their r
 | --- | --- | --- |
 | `Playground.fndoc` | Editable scene, transforms, components, track data and bindings | Save and version it |
 | `Assets/` | Imported sources, scripts and their `.meta` identities | Keep source files and matching metadata together |
-| `Library/` | Derived products for the current target | Treat as a local cache |
+| `Library/PCVK-v4/` | Imported products for the current target | Rebuilt on demand |
+| `Library/Baked/` | Local APV and lightmap results, indexed per scene | Rebake after clearing the cache or checking out a fresh copy |
 
 These are the default folder names. An existing document can name a different source folder. For a portable runtime scene, use **File → Cook Desktop Scene**. The cook includes the current edits and attached behaviour sources. The command-line equivalent `SceneCooker Playground.fndoc Playground.fscn` reads the saved document. Keep the editable project for future authoring.
 
@@ -104,7 +105,7 @@ Open **APV** at the bottom right of a raster viewport to adjust the current prev
 
 Each visible box follows its owner and parents. A box requests whole intersecting cells. In overlaps the finest minimum and finest maximum win independently. The baker places required bricks first and uses the remaining budget for adaptive placement. If the cap is too small, raise it or reduce the required area or minimum. The base grid spans all boxes, including gaps. Widely separated boxes can make it expensive.
 
-Choose **Bake scene** after editing boxes, changing visibility or adjusting spacing. The existing field stays in place until the replacement is ready. Keep the single `probes-*.fapv` beside the document. Rebake older fields for FAPV v13 and recook runtime scenes for FSCN v46.
+Choose **Bake scene** after editing boxes, changing visibility or adjusting spacing. The existing field stays in place until the replacement is ready. Save the scene to cache the result under `Library/Baked/`. Clearing the result and saving removes that scene's selection. Explicit **Save…** and **Load…** still work with standalone probe files.
 
 Adaptive bakes store extra visibility tests where neighboring cells disagree. **Shared face visibility** is on by default. Switch it off in the **APV** menu to compare the same field using its original octants. **Exact visibility (RT)** bypasses the baked masks.
 

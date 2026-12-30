@@ -75,6 +75,8 @@ A sidecar is line-oriented text. In `Diamond.gltf.meta` the `id` line identifies
 
 Preserve sidecars when moving or versioning a project. Deleting one can replace live asset identities. The Library contains disposable products. Do not derive IDs from product filenames.
 
+SceneCooker embeds valid APV and lightmap results from `Library/Baked/`. Batch import alone does not bake lighting. A clean checkout can cook without either result. If the runtime needs baked lighting, run the [bake job](SceneJobs.md#bake-and-diagnose) on the build machine before cooking.
+
 ## A small authoring script
 
 Run this Python 3 example from the repository root with `Editor` and `SceneCooker` on `PATH`. It creates a fresh project in a new temporary directory. It copies only the two sources, lets the importer assign new IDs, and uses Beacon as a scene template. It changes the sweep from horizontal to vertical and updates the material. The original project stays untouched.

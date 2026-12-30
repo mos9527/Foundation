@@ -1092,6 +1092,20 @@ namespace
         CHECK(!h.Step(false) && DecodeDocument(h.Destination(true), restored) && restored.order.size() == 1);
     }
 
+    String CachedBake(char const* root, Span<const uint8_t> payload, char const* extension)
+    {
+        char name[40];
+        auto id = FUUID::FromBytes(payload.data(), payload.size());
+        return Format("{}/Library/Baked/{}{}", root, id.Format(name, sizeof(name)), extension);
+    }
+
+    String ReadSceneSource(String const& path)
+    {
+        auto file = AssetBytes::Open(path);
+        CHECK(file);
+        return {reinterpret_cast<char const*>(file.data()), file.size()};
+    }
+
     void CheckDesktopCook(char const* folder)
     {
         auto scene = Fixture();
@@ -1215,6 +1229,12 @@ namespace
         String path = Format("{}/cook-\u7eb9\u7406-{}.fscn", folder, SDL_GetTicksNS()), error;
         auto authored = Format("{}.fndoc", path);
         CHECK_MSG(SaveDocumentFile(authored.c_str(), history.Current(), error), "{}", error);
+        Vector<uint8_t> encoded(GLOBAL_ALLOC);
+        CHECK(EncodeProbeVolume(*probes, encoded));
+        auto cached = CachedBake(folder, encoded, ".fapv");
+        CHECK(AssetBytes::Open(cached));
+        auto source = ReadSceneSource(authored);
+        CHECK(source.find(".fapv") == String::npos && source.find("Library/") == String::npos);
         SceneData reopened;
         CHECK_MSG(LoadDocumentFile(authored.c_str(), reopened, error), "{}", error);
         CHECK(reopened.materials[0].baseColorFactor.w == .75f && reopened.materials[0].transmissionFactor == .4f &&
@@ -1238,6 +1258,27 @@ namespace
         auto savedSettings = reopened.probes;
         savedSettings.field = probes;
         CHECK(savedSettings == settings);
+        // A copy of the source has no local bake. Save As explicitly carries the current field.
+        auto secondDoc = authored + ".copy.fndoc";
+        CHECK(SDL_SaveFile(secondDoc.c_str(), source.data(), source.size()));
+        SceneData copy;
+        CHECK_MSG(LoadDocumentFile(secondDoc.c_str(), copy, error), "{}", error);
+        CHECK(!copy.probes.field && copy.probeRegions == scene.probeRegions);
+        CHECK_MSG(SaveDocumentFile(secondDoc.c_str(), history.Current(), error), "{}", error);
+        CHECK_MSG(LoadDocumentFile(secondDoc.c_str(), copy, error), "{}", error);
+        CHECK(copy.ProbeGridMatches());
+        SceneData unbaked;
+        CHECK(DecodeDocument(history.Current(), unbaked));
+        unbaked.probes.field.reset();
+        DocumentHistory cleared;
+        cleared.Reset(unbaked);
+        CHECK_MSG(SaveDocumentFile(secondDoc.c_str(), cleared.Current(), error), "{}", error);
+        CHECK(ReadSceneSource(secondDoc) == source);
+        CHECK_MSG(LoadDocumentFile(secondDoc.c_str(), copy, error), "{}", error);
+        CHECK(!copy.probes.field && copy.probeIssue.empty());
+        CHECK_MSG(LoadDocumentFile(authored.c_str(), copy, error), "{}", error);
+        CHECK(copy.ProbeGridMatches());
+        CHECK(SDL_RemovePath(secondDoc.c_str()));
         scene.probeRegions.clear();
         scene.probes.field.reset();
         CHECK(history.Commit(scene, "Clear probes", Fields(Section::Settings)));
@@ -1248,6 +1289,9 @@ namespace
         CHECK(scene.ProbeLayout().grid == probes->grid);
         CHECK(history.Commit(scene, "Move volume", Fields(Section::Nodes)));
         CHECK(!CookDesktopScene(path.c_str(), history.Current(), error) && error.find("stale") != String::npos);
+        CHECK_MSG(SaveDocumentFile(authored.c_str(), history.Current(), error), "{}", error);
+        CHECK_MSG(LoadDocumentFile(authored.c_str(), copy, error), "{}", error);
+        CHECK(!copy.probes.field && !copy.probeIssue.empty());
         scene.nodes[probeNode].rest.position.x -= .25f;
         CHECK(history.Commit(scene, "Restore volume", Fields(Section::Nodes)));
         auto& localReflection =
@@ -1340,6 +1384,12 @@ namespace
         CHECK(SDL_RemovePath(path.c_str()));
         Vector<uint8_t> delayed(expected.size(), GLOBAL_ALLOC);
         CHECK(deferred.ReadBytes(mipRef, delayed.data(), delayed.size(), GLOBAL_ALLOC) && delayed == expected);
+        CHECK_MSG(SaveDocumentFile(authored.c_str(), history.Current(), error), "{}", error);
+        reopened.probes.field.reset();
+        CHECK(SDL_RemovePath(cached.c_str()));
+        CHECK_MSG(LoadDocumentFile(authored.c_str(), copy, error), "{}", error);
+        CHECK(!copy.probes.field && !copy.probeIssue.empty() && copy.probeRegions.size() == 3);
+        CHECK(SDL_RemovePath(authored.c_str()));
     }
 
     void CheckLightmapPersistence(char const* dir)
@@ -1401,16 +1451,17 @@ namespace
         history.Accept(true);
         CHECK(scene.lightmap.enabled && scene.lightmap.field == field);
 
-        // Save .fndoc + content-addressed .flm sidecar and reopen.
+        // The cache retains the lightmap's source hash and its texels.
         Vector<uint8_t> encoded(GLOBAL_ALLOC);
         CHECK(EncodeLightmap(*field, encoded));
-        auto sidecarHash = FNV1a64CombineBytes(kFNV1a64OffsetBasis, encoded.data(), encoded.size());
         String docPath = Format("{}/lm-{}.fndoc", dir, SDL_GetTicksNS());
-        String sidecarPath = Format("{}/lightmap-{:016x}.flm", dir, sidecarHash);
+        auto cachePath = CachedBake(dir, encoded, ".flm");
         String cookedPath = Format("{}/lm-{}.fscn", dir, SDL_GetTicksNS());
         String error;
         CHECK_MSG(SaveDocumentFile(docPath.c_str(), history.Current(), error), "{}", error);
-        CHECK(AssetBytes::Open(sidecarPath.c_str()));
+        CHECK(AssetBytes::Open(cachePath));
+        auto source = ReadSceneSource(docPath);
+        CHECK(source.find(".flm") == String::npos && source.find("sceneHash") == String::npos);
 
         SceneData reopened;
         CHECK_MSG(LoadDocumentFile(docPath.c_str(), reopened, error), "{}", error);
@@ -1436,8 +1487,13 @@ namespace
         scene.lights[0].intensityScale = 2.f;
         CHECK(history.Commit(scene, "Brighten Light", Fields(Section::Lights)));
         CHECK(!CookDesktopScene(cookedPath.c_str(), history.Current(), error) && error.find("stale") != String::npos);
+        CHECK_MSG(SaveDocumentFile(docPath.c_str(), history.Current(), error), "{}", error);
+        CHECK_MSG(LoadDocumentFile(docPath.c_str(), reopened, error), "{}", error);
+        CHECK(!reopened.lightmap.field && !reopened.lightmapIssue.empty());
         CHECK(ApplyPropertyEdit(scene, *history.Step(false), false));
         history.Accept(false);
+        CHECK_MSG(SaveDocumentFile(docPath.c_str(), history.Current(), error), "{}", error);
+        CHECK(ReadSceneSource(docPath) == source);
 
         // Cook .fscn and verify unwrapped UV1 receiver geometry + embedded lightmap round-trip.
         CHECK_MSG(CookDesktopScene(cookedPath.c_str(), history.Current(), error), "{}", error);
@@ -1451,18 +1507,43 @@ namespace
               runtime.meshes[0].cooked->mesh.uv1.count == runtime.meshes[0].cooked->mesh.vertexCount &&
               runtime.meshes[0].source->lightmapUV.size() == runtime.meshes[0].source->vertices.size());
 
-        // Missing sidecar fails strict batch load, while Editor project open reports lightmapIssue cleanly.
-        CHECK(SDL_RemovePath(sidecarPath.c_str()));
+        // Losing a lightmap must not discard the same document's independent probe field.
+        auto& box = scene.probeRegions.emplace_back();
+        box.grid = {{0, 0, 0}, {2, 2, 2}};
+        scene.CreateProbeOwner(box);
+        auto layout = scene.ProbeLayout();
+        auto probes = ConstructShared<FProbeVolume>(GLOBAL_ALLOC);
+        probes->grid = layout.grid;
+        probes->layoutHash = layout.hash;
+        probes->probes.resize(layout.grid.Size());
+        probes->sourceHash = scene.ProbeSourceHash(*probes);
+        scene.probes.field = probes;
+        history.Reset(scene);
+        CHECK_MSG(SaveDocumentFile(docPath.c_str(), history.Current(), error), "{}", error);
+        CHECK(SDL_SaveFile(cachePath.c_str(), "bad", 3));
         SceneData broken;
-        CHECK(!LoadDocumentFile(docPath.c_str(), broken, error));
+        CHECK_MSG(LoadDocumentFile(docPath.c_str(), broken, error), "{}", error);
+        CHECK(!broken.lightmap.field && broken.lightmap.enabled && !broken.lightmapIssue.empty() &&
+              broken.ProbeGridMatches());
+        CHECK_MSG(SaveDocumentFile(docPath.c_str(), history.Current(), error), "{}", error);
+        CHECK_MSG(LoadDocumentFile(docPath.c_str(), broken, error), "{}", error);
+        CHECK(broken.lightmap.field && broken.lightmapIssue.empty() && broken.ProbeGridMatches());
+        CHECK(SDL_RemovePath(cachePath.c_str()));
         SceneData editable;
         SharedPtr<ProjectLibrary> openedLib;
         CHECK_MSG(LoadEditorProject(docPath.c_str(), editable, error, openedLib, nullptr, std::atomic_bool{}), "{}", error);
-        CHECK(editable.lightmap.enabled && !editable.lightmap.field && !editable.lightmapIssue.empty());
+        CHECK(editable.lightmap.enabled && !editable.lightmap.field && !editable.lightmapIssue.empty() &&
+              editable.ProbeGridMatches());
         openedLib.reset();
+        editable = {};
+        broken = {};
         std::error_code ec;
-        std::filesystem::remove_all(std::filesystem::u8path(dir) / "Assets", ec);
         std::filesystem::remove_all(std::filesystem::u8path(dir) / "Library", ec);
+        CHECK(!ec);
+        CHECK_MSG(LoadDocumentFile(docPath.c_str(), broken, error), "{}", error);
+        CHECK(!broken.lightmap.field && broken.lightmapIssue.empty() && broken.lightmap.enabled &&
+              broken.lightmap.settings == scene.lightmap.settings);
+        CHECK(!broken.probes.field && broken.probeIssue.empty() && broken.probeRegions == scene.probeRegions);
         CHECK(SDL_RemovePath(docPath.c_str()));
         CHECK(SDL_RemovePath(cookedPath.c_str()));
     }
@@ -1484,8 +1565,17 @@ int main(int argc, char** argv)
     CheckBatchActions();
     CheckInstanceTransforms();
     CheckViewportPlacement();
-    CheckDesktopCook(argv[1]);
-    CheckLightmapPersistence(argv[1]);
+    // Cache eviction must only touch the private project created by this run.
+    {
+        auto folder = Format("{}/baked-{}", argv[1], SDL_GetTicksNS());
+        auto root = std::filesystem::u8path(folder.c_str());
+        std::error_code ec;
+        CHECK(std::filesystem::create_directory(root, ec));
+        CheckDesktopCook(folder.c_str());
+        CheckLightmapPersistence(folder.c_str());
+        std::filesystem::remove_all(root, ec);
+        CHECK(!ec);
+    }
     CheckRenderSettings(argv[1]);
     CheckArmatures(argv[1]);
     CheckShapeKeys(argv[1]);

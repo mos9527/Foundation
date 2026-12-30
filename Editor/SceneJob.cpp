@@ -380,11 +380,9 @@ namespace Editor
             SceneData scene;
             SharedPtr<ProjectLibrary> library;
             String error;
-            if (!LoadProjectDocument(document, scene, error, library, nullptr, std::atomic_bool{}, baking))
+            if (!LoadProjectDocument(document, scene, error, library, nullptr, std::atomic_bool{}))
                 throw std::runtime_error(error.c_str());
             Require(bool(library), "Scene jobs require a project with an assetFolder.");
-            Require(scene.probeIssue.empty() || targets.probes, scene.probeIssue.c_str());
-            Require(scene.lightmapIssue.empty() || targets.lightmap, scene.lightmapIssue.c_str());
             DocumentHistory history;
             if (job.contains("place"))
             {
@@ -426,6 +424,9 @@ namespace Editor
                     Fit(scene, fit);
                 Require(scene.ProbeLayout().grid.Size(), "Invalid, hidden or oversized scene probe grid.");
             }
+            // Edits must also work on machines with an earlier local bake.
+            if (job.contains("place") || job.contains("excludeGI") || job.contains("fitProbes"))
+                scene.DiscardStaleBakes();
             history.Reset(scene);
             SceneData world;
             if (job.contains("play"))
@@ -479,12 +480,13 @@ namespace Editor
             Report(scene, *library, result);
             if (save)
             {
-                if (auto& field = scene.probes.field)
-                    Require(scene.ProbeGridMatches() && scene.MatchesProbeSource(*field),
-                            "Edits invalidate a probe field. Include 'probes' in the bake.");
+                if (targets.probes)
+                    Require(scene.ProbeGridMatches() && scene.MatchesProbeSource(*scene.probes.field),
+                            "Baked probe field does not match the scene.");
                 auto const& lm = scene.lightmap;
-                Require(!lm.field || scene.MatchesLightmapSource(*lm.field, lm.sceneHash),
-                        "Edits invalidate the lightmap. Include 'lightmap' in the bake.");
+                if (targets.lightmap)
+                    Require(lm.field && scene.MatchesLightmapSource(*lm.field, lm.sceneHash),
+                            "Baked lightmap does not match the scene.");
                 if (!SaveDocumentFile(document, history.Current(), error, scene.assetFolder))
                     throw std::runtime_error(error.c_str());
             }

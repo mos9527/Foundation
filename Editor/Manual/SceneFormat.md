@@ -67,6 +67,10 @@ A linked mesh resource has `asset` and `part` strings. Keep the same pair on the
 
 ## Environment and APV sun
 
+The document stores probe boxes and bake settings in `diffuseProbes` and lightmap settings in `lightmap`. The Editor saves the results under `Library/Baked/`. Each document has a local index there, such as `Tower.fndoc.bakes`, which selects the cached `.fapv` and `.flm` by content ID. Save As carries the active results to the new document. Copying or renaming only the JSON leaves the cache behind.
+
+The Editor ignores old `file` and `sceneHash` entries in the JSON. Save once to drop them and rebake to populate the cache. Missing, invalid or stale results leave the affected lighting unbaked. The project can still open and cook. Cook a desktop scene after baking to distribute the lighting with the runtime scene.
+
 The `settings` object stores `environmentSunMode` (0 Off, 1 Auto, 2 Manual). New scenes start in Auto. Documents without the field load with extraction off. Manual mode uses `environmentSunThreshold` in source RGB units and `environmentSunAngle` in degrees. An angle of zero fits the disk.
 
 For APV, `probeSunSource` is 0 for Auto, 1 for a scene node or 2 for HDRI Sun. With a scene node, `probeSunNodeID` is its persistent node ID. With HDRI Sun, enable extraction and use `environmentAzimuth` to rotate the environment and sun together. Set `sunHalfArc` in the probe settings to a positive angle to bake relightable sunlight.

@@ -1441,6 +1441,26 @@ namespace Editor
         return !sceneHash || sceneHash == LightmapSourceHash(map);
     }
 
+    void SceneData::DiscardStaleBakes()
+    {
+        if (probes.field && !ProbeGridMatches())
+        {
+            probes.field.reset();
+            probeIssue = "Probe placement changed. Rebake to update lighting.";
+        }
+        else if (probes.field && !MatchesProbeSource(*probes.field))
+        {
+            probes.field.reset();
+            probeIssue = "Cached probe field is stale. Rebake after scene changes.";
+        }
+        if (lightmap.field && !MatchesLightmapSource(*lightmap.field, lightmap.sceneHash))
+        {
+            lightmap.field.reset();
+            lightmap.sceneHash = 0;
+            lightmapIssue = "Cached lightmap is stale. Rebake after scene changes.";
+        }
+    }
+
     bool ReflectionProbeSettings::Valid() const
     {
         if (!std::isfinite(length(halfSize)) || any(lessThanEqual(halfSize, float3(0))) ||

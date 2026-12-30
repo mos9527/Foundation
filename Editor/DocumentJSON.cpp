@@ -1,6 +1,3 @@
-#include <SDL3/SDL.h>
-#include <fstream>
-#include <Core/Hash.hpp>
 #include <nlohmann/json.hpp>
 #include <utility>
 #include "CameraSettings.hpp"
@@ -639,9 +636,12 @@ namespace Editor
                 Archive<false> writer{&doc["render"]};
                 RenderFields(writer, view, streaming);
             }
-            if (!scene.probeRegions.empty() || scene.probes != SceneProbes{})
+            // A bake or clear with unchanged authoring settings must leave the JSON identical.
+            auto probes = scene.probes;
+            probes.field.reset();
+            if (!scene.probeRegions.empty() || probes != SceneProbes{})
             {
-                auto const& s = scene.probes;
+                auto const& s = probes;
                 Json item = {{"spacing", s.spacing},
                              {"samples", s.samples},
                              {"adaptiveGather", s.adaptiveGather},
@@ -680,24 +680,13 @@ namespace Editor
                             box["axes"].push_back({g.axes[i].x, g.axes[i].y, g.axes[i].z});
                     item["regions"].push_back(std::move(box));
                 }
-                if (s.field)
-                {
-                    // Content-addressed siblings preserve the previous document on an interrupted save.
-                    Vector<unsigned char> payload(GLOBAL_ALLOC);
-                    if (!EncodeProbeVolume(*s.field, payload))
-                        throw std::runtime_error("invalid probe field");
-                    auto hash = FNV1a64CombineBytes(kFNV1a64OffsetBasis, payload.data(), payload.size());
-                    auto name = Format("probes-{:016x}.fapv", hash);
-                    auto filename = ProjectLibrary::Text(std::filesystem::u8path(path).parent_path() / name.c_str());
-                    if (!SaveProbeVolume(filename.c_str(), *s.field))
-                        throw std::runtime_error("could not save probe field");
-                    item["file"] = name.c_str();
-                }
                 doc["diffuseProbes"] = std::move(item);
             }
-            if (scene.lightmap != SceneLightmap{})
+            auto lm = scene.lightmap;
+            lm.field.reset();
+            lm.sceneHash = 0;
+            if (lm != SceneLightmap{})
             {
-                auto const& lm = scene.lightmap;
                 auto const& s = lm.settings;
                 Json item = {{"enabled", lm.enabled},
                              {"size", lm.size},
@@ -714,20 +703,6 @@ namespace Editor
                              {"minSamples", s.minSamples},
                              {"targetGatherRSE", s.targetGatherRSE},
                              {"absoluteError", s.absoluteError}};
-                if (lm.field)
-                {
-                    Vector<uint8_t> payload(GLOBAL_ALLOC);
-                    if (!EncodeLightmap(*lm.field, payload))
-                        throw std::runtime_error("invalid lightmap");
-                    auto hash = FNV1a64CombineBytes(kFNV1a64OffsetBasis, payload.data(), payload.size());
-                    auto name = Format("lightmap-{:016x}.flm", hash);
-                    auto filename = ProjectLibrary::Text(std::filesystem::u8path(path).parent_path() / name.c_str());
-                    if (!SaveLightmap(filename.c_str(), *lm.field))
-                        throw std::runtime_error("could not save lightmap");
-                    item["file"] = name.c_str();
-                    if (lm.sceneHash)
-                        item["sceneHash"] = lm.sceneHash;
-                }
                 doc["lightmap"] = std::move(item);
             }
             if (!folder.empty())
@@ -820,22 +795,8 @@ namespace Editor
                     doc[sections[k]] = std::move(single);
                 }
             }
-            auto temp = Format("{}.{}-{}.tmp", path, SDL_GetTicksNS(), SDL_rand_bits());
             auto contents = doc.dump(2) + "\n";
-            if (!SDL_SaveFile(temp.c_str(), contents.data(), contents.size()))
-            {
-                error = SDL_GetError();
-                SDL_RemovePath(temp.c_str());
-                return false;
-            }
-            if (auto ec = Platform::ReplaceFileGeneration(temp, path))
-            {
-                error = Format("Cannot replace {}: {}", path, ec.message());
-                SDL_RemovePath(temp.c_str());
-                return false;
-            }
-            error.clear();
-            return true;
+            return ProjectLibrary::SaveSceneSource(path, contents, scene, error);
         }
         catch (std::exception const& e)
         {
@@ -845,7 +806,7 @@ namespace Editor
     }
 
     bool DecodeJSONDocument(Span<const uint8_t> input, Vector<uint8_t>& bytes, String& error,
-                            ProbeDocument& probes, LightmapReference& lightmapRef,
+                            ProbeDocument& probes, SceneLightmap& lm,
                             RenderSettings& renderSettings)
     {
         try
@@ -877,9 +838,7 @@ namespace Editor
             if (doc.contains("diffuseProbes"))
             {
                 auto const& item = doc.at("diffuseProbes");
-                // Older documents can keep their box geometry. Independent
-                // field files and per-volume bake settings are obsolete.
-                auto const& boxes = item.is_array() ? item : item.at("regions");
+                auto const& boxes = item.at("regions");
                 if (!boxes.is_array())
                     throw std::runtime_error("invalid diffuse probe regions");
                 for (auto const& box : boxes)
@@ -902,74 +861,60 @@ namespace Editor
                     if (!r.grid.Size() || r.minLevel < 0 || r.maxLevel > 2 || r.maxLevel < r.minLevel)
                         throw std::runtime_error("invalid probe bounds or subdivision range");
                 }
-                if (item.is_object())
+                auto& a = probes.settings;
+                a.spacing = item.at("spacing");
+                a.samples = item.at("samples");
+                a.adaptiveGather = item.value("adaptiveGather", false);
+                if (item.contains("gatherGuide"))
                 {
-                    auto& a = probes.settings;
-                    a.spacing = item.at("spacing");
-                    a.samples = item.at("samples");
-                    a.adaptiveGather = item.value("adaptiveGather", false);
-                    if (item.contains("gatherGuide"))
-                    {
-                        auto const& guide = item.at("gatherGuide");
-                        if (guide == "uniform") a.guide = ProbeGuide::Uniform;
-                        else if (guide == "transport") a.guide = ProbeGuide::Transport;
-                        else if (guide == "relit") a.guide = ProbeGuide::Relit;
-                        else if (guide == "receiver") a.guide = ProbeGuide::Receiver;
-                        else throw std::runtime_error("invalid PRT gather guide");
-                    }
-                    a.targetGatherRSE = item.value("targetGatherRSE", a.targetGatherRSE);
-                    a.maxGatherSamples = item.value("maxGatherSamples", a.maxGatherSamples);
-                    a.trainingSamples = item.value("trainingSamples", 0u);
-                    a.adaptiveTraining = item.value("adaptiveTraining", false);
-                    a.stopAtCacheRSE = item.value("stopAtCacheRSE", false);
-                    a.perProbeRSE = item.value("perProbeRSE", false);
-                    a.requiredConvergence = item.value("requiredConvergence", a.requiredConvergence);
-                    a.initialTrainingSamples = item.value("initialTrainingSamples", ProbePresets::Open.initialTraining);
-                    a.maxCellSamples = item.value("maxCellSamples", 16384u);
-                    a.targetCacheRSE = item.value("targetCacheRSE", ProbePresets::Open.targetRSE);
-                    a.absoluteTrainingTolerance = item.value("absoluteTrainingTolerance", ProbePresets::Open.absoluteTolerance);
-                    a.bounces = item.at("bounces");
-                    a.maxProbes = item.at("maxProbes");
-                    a.visibility = item.at("visibility");
-                    a.adaptiveSampling = item.at("adaptiveSampling");
-                    a.surfaceCache = item.value("surfaceCache", a.surfaceCache);
-                    auto sampler = item.value("lightSampler", "bvh");
-                    if (sampler != "bvh" && sampler != "uniform")
-                        throw std::runtime_error("invalid probe light sampler");
-                    a.lightSamplerMode = sampler == "bvh" ? LightSampler::BVH : LightSampler::Uniform;
-                    a.precomputeRadianceTransfer =
-                        item.value("precomputeRadianceTransfer", a.precomputeRadianceTransfer);
-                    a.sunHalfArc = item.at("sunHalfArc");
-                    if (!(std::isfinite(a.spacing) && a.spacing > 0 && a.samples && a.samples <= (1u << 20) &&
-                          a.targetGatherRSE > 0 && a.targetGatherRSE <= 1 &&
-                          a.maxGatherSamples && a.maxGatherSamples <= (1u << 20) &&
-                          (!a.adaptiveGather || a.maxGatherSamples >= a.samples) &&
-                          a.trainingSamples <= (1u << 20) && a.bounces <= 16 &&
-                          a.initialTrainingSamples && a.initialTrainingSamples <= (1u << 20) &&
-                          a.maxCellSamples <= (1u << 20) &&
-                          a.requiredConvergence && a.requiredConvergence <= 100 &&
-                          a.targetCacheRSE > 0 && a.targetCacheRSE <= 1 &&
-                          std::isfinite(a.absoluteTrainingTolerance) && a.absoluteTrainingTolerance >= 0 &&
-                          a.maxProbes <= (1u << 20) && a.sunHalfArc >= 0 && a.sunHalfArc < 180))
-                        throw std::runtime_error("invalid probe settings");
+                    auto const& guide = item.at("gatherGuide");
+                    if (guide == "uniform") a.guide = ProbeGuide::Uniform;
+                    else if (guide == "transport") a.guide = ProbeGuide::Transport;
+                    else if (guide == "relit") a.guide = ProbeGuide::Relit;
+                    else if (guide == "receiver") a.guide = ProbeGuide::Receiver;
+                    else throw std::runtime_error("invalid PRT gather guide");
                 }
-                if (item.contains("file"))
-                {
-                    auto const& rawName = item.at("file").get_ref<JsonString const&>();
-                    StringView name(rawName.data(), rawName.size());
-                    if (name.size() != 28 || !name.starts_with("probes-") || !name.ends_with(".fapv") ||
-                        name.substr(7, 16).find_first_not_of("0123456789abcdef") != StringView::npos)
-                        throw std::runtime_error("invalid diffuse probe reference");
-                    probes.file.assign(name.data(), name.size());
-                }
+                a.targetGatherRSE = item.value("targetGatherRSE", a.targetGatherRSE);
+                a.maxGatherSamples = item.value("maxGatherSamples", a.maxGatherSamples);
+                a.trainingSamples = item.value("trainingSamples", 0u);
+                a.adaptiveTraining = item.value("adaptiveTraining", false);
+                a.stopAtCacheRSE = item.value("stopAtCacheRSE", false);
+                a.perProbeRSE = item.value("perProbeRSE", false);
+                a.requiredConvergence = item.value("requiredConvergence", a.requiredConvergence);
+                a.initialTrainingSamples = item.value("initialTrainingSamples", ProbePresets::Open.initialTraining);
+                a.maxCellSamples = item.value("maxCellSamples", 16384u);
+                a.targetCacheRSE = item.value("targetCacheRSE", ProbePresets::Open.targetRSE);
+                a.absoluteTrainingTolerance = item.value("absoluteTrainingTolerance", ProbePresets::Open.absoluteTolerance);
+                a.bounces = item.at("bounces");
+                a.maxProbes = item.at("maxProbes");
+                a.visibility = item.at("visibility");
+                a.adaptiveSampling = item.at("adaptiveSampling");
+                a.surfaceCache = item.value("surfaceCache", a.surfaceCache);
+                auto sampler = item.value("lightSampler", "bvh");
+                if (sampler != "bvh" && sampler != "uniform")
+                    throw std::runtime_error("invalid probe light sampler");
+                a.lightSamplerMode = sampler == "bvh" ? LightSampler::BVH : LightSampler::Uniform;
+                a.precomputeRadianceTransfer =
+                    item.value("precomputeRadianceTransfer", a.precomputeRadianceTransfer);
+                a.sunHalfArc = item.at("sunHalfArc");
+                if (!(std::isfinite(a.spacing) && a.spacing > 0 && a.samples && a.samples <= (1u << 20) &&
+                      a.targetGatherRSE > 0 && a.targetGatherRSE <= 1 &&
+                      a.maxGatherSamples && a.maxGatherSamples <= (1u << 20) &&
+                      (!a.adaptiveGather || a.maxGatherSamples >= a.samples) &&
+                      a.trainingSamples <= (1u << 20) && a.bounces <= 16 &&
+                      a.initialTrainingSamples && a.initialTrainingSamples <= (1u << 20) &&
+                      a.maxCellSamples <= (1u << 20) &&
+                      a.requiredConvergence && a.requiredConvergence <= 100 &&
+                      a.targetCacheRSE > 0 && a.targetCacheRSE <= 1 &&
+                      std::isfinite(a.absoluteTrainingTolerance) && a.absoluteTrainingTolerance >= 0 &&
+                      a.maxProbes <= (1u << 20) && a.sunHalfArc >= 0 && a.sunHalfArc < 180))
+                    throw std::runtime_error("invalid probe settings");
             }
             if (doc.contains("lightmap"))
             {
                 auto const& item = doc.at("lightmap");
                 if (!item.is_object())
                     throw std::runtime_error("invalid lightmap");
-                lightmapRef.present = true;
-                auto& lm = lightmapRef.lightmap;
                 auto& s = lm.settings;
                 lm.enabled = item.value("enabled", false);
                 lm.size = item.value("size", lm.size);
@@ -986,18 +931,8 @@ namespace Editor
                 s.minSamples = item.value("minSamples", s.minSamples);
                 s.targetGatherRSE = item.value("targetGatherRSE", s.targetGatherRSE);
                 s.absoluteError = item.value("absoluteError", s.absoluteError);
-                lm.sceneHash = item.value("sceneHash", uint64_t(0));
                 if (!lm.Valid() || (lm.adaptiveGather && s.minSamples > lm.samples))
                     throw std::runtime_error("invalid lightmap settings");
-                if (item.contains("file"))
-                {
-                    auto const& rawName = item.at("file").get_ref<JsonString const&>();
-                    StringView name(rawName.data(), rawName.size());
-                    if (name.size() != 29 || !name.starts_with("lightmap-") || !name.ends_with(".flm") ||
-                        name.substr(9, 16).find_first_not_of("0123456789abcdef") != StringView::npos)
-                        throw std::runtime_error("invalid lightmap reference");
-                    lightmapRef.file.assign(name.data(), name.size());
-                }
             }
             Writer w{bytes};
             constexpr char magic[] = "Foundation document";

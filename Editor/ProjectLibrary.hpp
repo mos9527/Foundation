@@ -43,6 +43,9 @@ namespace Editor
     public:
         static SharedPtr<ProjectLibrary> Open(char const* document, String const& folder, bool create,
                                               String& error);
+        // Loose documents and projects share the same local bake store. No asset scan is required.
+        static bool SaveSceneSource(char const* document, StringView json, SceneData const& scene, String& error);
+        static void LoadBakedLighting(char const* document, SceneData& scene);
         bool InstallScript(String const& name, String const& source, ProjectAsset& asset, String& error,
                            bool preserveSource = false);
         bool ImportEmbeddedAssets(SceneData& scene, String& error);

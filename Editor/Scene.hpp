@@ -313,6 +313,7 @@ namespace Editor
         bool MatchesProbeSource(FProbeVolume const& volume) const;
         uint64_t LightmapSourceHash(FLightmap const& map) const;
         bool MatchesLightmapSource(FLightmap const& map, uint64_t sceneHash = 0) const;
+        void DiscardStaleBakes();
         Vector<uint32_t> ProbeContributors() const;
         uint64_t BakeStamp(bool probes) const;
         void Schedule(float seconds, int soloClip, Vector<ClipSample>& samples) const;

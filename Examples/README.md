@@ -327,6 +327,6 @@ In a raster viewport with a loaded field, use **APV** at the bottom right to sel
 
 For a field with a baked sun arc, enable light gizmos and select the directional light or turn on an APV overlay. Gold marks the five baked directions. The mint ring shows the direction used for bounced sunlight. An amber pointer shows the actual light direction when the two differ. Drag the ring along the arc to aim the light and its bounce together. Escape cancels the drag and Undo restores the previous direction.
 
-Saving a document records all authored volumes, including unbaked ones. Each distinct bake creates a content-addressed `probes-*.fapv` file beside the `.fndoc`. Copy them together. **Save…** and **Load…** also work with standalone fields. Cooking embeds visible baked volumes in the `.fscn`. Rebake or clear stale fields before cooking.
+Saving a document records all authored volumes, including unbaked ones. The Editor caches each scene's APV and lightmap results under `Library/Baked/`. After a fresh checkout, rebake the lighting before cooking if the runtime needs it. **Save…** and **Load…** also work with standalone fields. Cooking embeds the available lighting in the `.fscn`.
 
 See the [implementation notes and APV plan](../Source/Renderer/Rasterizer/APV_PLAN.md) for the API and limitations.
