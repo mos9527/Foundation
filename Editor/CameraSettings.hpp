@@ -41,6 +41,28 @@ namespace Editor
             return float(speed * ((end - start) * (doublingTime / std::numbers::ln2) + end * (dt - ramp)));
         }
     };
+    inline bool SetSceneCameraProjection(SceneCamera& camera, int projection)
+    {
+        if (camera.projection == projection)
+            return false;
+        camera.projection = projection;
+        if (camera.fov <= 0.f)
+            camera.fov = radians(60.f);
+        if (projection == int(CameraProjection::Perspective) && camera.fov >= pi<float>())
+            camera.fov = radians(179.f);
+        if (projection == int(CameraProjection::Orthographic))
+        {
+            // Perspective imports can omit both orthographic extents and the far plane.
+            // Match the framing at the focus distance on first use, then keep the edited size.
+            const float focus = camera.lens.focus > 0.f ? camera.lens.focus : PhysicalLens{}.focus;
+            if (camera.orthoHalfSize.y <= 0.f)
+                camera.orthoHalfSize.y = focus * std::tan(.5f * std::min(camera.fov, radians(179.f)));
+            if (camera.farClip <= camera.nearClip)
+                camera.farClip = std::max(1000.f, 64.f * std::max(camera.nearClip, focus));
+        }
+        return true;
+    }
+
     struct CameraFraming
     {
         float3 target{0, 1.35f, 0};

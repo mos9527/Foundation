@@ -96,6 +96,43 @@ namespace
               native.displayProjection == native.cameraProjection && native.displayTanHalfFov == native.cameraTanHalfFov);
     }
 
+    void CheckSceneCameraProjection(const char* folder)
+    {
+        SceneData scene;
+        scene.nodes.push_back({.name = "Camera"});
+        scene.order.push_back(0);
+        const float fov = radians(41.5f);
+        scene.cameras.push_back({.node = 0, .fov = fov, .nearClip = .1f, .lens = {.focus = 4.f}});
+        DocumentHistory history;
+        history.Reset(scene);
+        const int fish = int(CameraProjection::FisheyeEquisolid);
+        CHECK(SetSceneCameraProjection(scene.cameras[0], fish));
+        CHECK(!SetSceneCameraProjection(scene.cameras[0], fish));
+        CHECK(history.Commit(scene, "Edit Camera", Fields(Section::Cameras)));
+        CHECK(ApplyPropertyEdit(scene, *history.Step(false), false));
+        history.Accept(false);
+        CHECK(scene.cameras[0].projection == int(CameraProjection::Perspective));
+        CHECK(ApplyPropertyEdit(scene, *history.Step(true), true));
+        history.Accept(true);
+        CHECK(scene.cameras[0].projection == fish && scene.cameras[0].fov == fov);
+
+        auto path = Format("{}/projection-{}.fndoc", folder, SDL_GetTicksNS());
+        String error;
+        CHECK_MSG(SaveDocumentFile(path.c_str(), history.Current(), error), "{}", error);
+        SceneData reopened;
+        CHECK_MSG(LoadDocumentFile(path.c_str(), reopened, error), "{}", error);
+        CHECK(SDL_RemovePath(path.c_str()));
+        auto& camera = reopened.cameras.at(0);
+        CHECK(camera.projection == fish && camera.fov == fov && camera.lens.focus == 4.f);
+        CHECK(SetSceneCameraProjection(camera, int(CameraProjection::Orthographic)));
+        CHECK(std::abs(camera.orthoHalfSize.y - 4.f * std::tan(.5f * fov)) < 1e-5f && camera.farClip > camera.nearClip);
+        camera.orthoHalfSize = {3, 2};
+        camera.farClip = 500;
+        CHECK(SetSceneCameraProjection(camera, int(CameraProjection::Panini)));
+        CHECK(SetSceneCameraProjection(camera, int(CameraProjection::Orthographic)));
+        CHECK(camera.orthoHalfSize == float2(3, 2) && camera.farClip == 500 && camera.fov == fov);
+    }
+
     void CheckRenderSettings(const char* folder)
     {
         auto path = Format("{}/render-{}.fndoc", folder, SDL_GetTicksNS());
@@ -1629,6 +1666,7 @@ int main(int argc, char** argv)
         CHECK(!ec);
     }
     CheckCameraProjections();
+    CheckSceneCameraProjection(argv[1]);
     CheckRenderSettings(argv[1]);
     CheckArmatures(argv[1]);
     CheckShapeKeys(argv[1]);

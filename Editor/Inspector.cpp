@@ -1298,9 +1298,39 @@ namespace Editor
             PostprocessProperties(w, v, sections);
         }
 
-        bool SceneProjectionProperties(SceneCamera& camera, bool ortho, float aspect = 0.f)
+        constexpr const char* projectionSearch =
+            "projection view lens near clip orbit camera perspective orthographic height panini fisheye equisolid "
+            "panoramic vertical field of view FOV";
+
+        int ProjectionCombo(int current, CameraView const* orbit = nullptr)
         {
-            bool changed = false;
+            constexpr const char* names[] = {"Perspective", "Panoramic", "Panini", "Fisheye", "Orthographic",
+                                             "Fisheye (Equisolid)"};
+            UI::Property("Projection");
+            int next = current;
+            if (ImGui::BeginCombo("##projection", names[current]))
+            {
+                for (int i = 0; i < IM_ARRAYSIZE(names); ++i)
+                {
+                    // Scene cameras are shared by views that may use different renderers.
+                    if (orbit && orbit->EffectiveProjection(i) != i)
+                        continue;
+                    if (ImGui::Selectable(names[i], current == i))
+                        next = i;
+                    if (current == i)
+                        ImGui::SetItemDefaultFocus();
+                    if (!orbit && i == int(CameraProjection::Panoramic))
+                        ImGui::SetItemTooltip("Panoramic requires Progressive PT. Other renderers preview it in perspective.");
+                }
+                ImGui::EndCombo();
+            }
+            return next;
+        }
+
+        bool SceneProjectionProperties(SceneCamera& camera, float aspect = 0.f)
+        {
+            bool changed = SetSceneCameraProjection(camera, ProjectionCombo(camera.projection));
+            const bool ortho = camera.projection == int(CameraProjection::Orthographic);
             UI::Property(ortho ? "View height" : "Vertical FOV");
             if (ortho)
             {
@@ -1315,7 +1345,7 @@ namespace Editor
             else
                 changed |= ImGui::SliderAngle("##fov", &camera.fov, 1.f, 179.f, "%.1f deg", ImGuiSliderFlags_AlwaysClamp);
             UI::Property("Near clip");
-            float maxNear = camera.projection == int(CameraProjection::Orthographic) ? camera.farClip * .999f : FLT_MAX;
+            float maxNear = ortho ? camera.farClip * .999f : FLT_MAX;
             changed |= ImGui::DragFloat("##near", &camera.nearClip, .001f, .001f, maxNear, "%.3f m",
                                         ImGuiSliderFlags_AlwaysClamp);
             return changed;
@@ -1324,42 +1354,31 @@ namespace Editor
         void CameraProperties(Workspace& w, CameraView& v, Sections& sections)
         {
             auto& scene = *w.scene;
-            bool showProjection = sections.Show(
-                "Projection", "view lens near clip orbit camera perspective orthographic panini fisheye equisolid panoramic field of view FOV");
+            bool showProjection = sections.Show("Projection", projectionSearch);
             if (showProjection)
             {
                 UI::Property("View");
                 SceneCameraCombo(v, scene);
             }
             auto* bound = v.sceneCamera < 0 ? nullptr : &scene.cameras[v.sceneCamera];
-            int projection = v.EffectiveProjection(bound ? bound->projection : v.projection);
-            bool ortho = projection == int(CameraProjection::Orthographic);
             if (showProjection)
             {
-                UI::Property("Projection");
-                const char* projections[] = {"Perspective", "Panoramic", "Panini", "Fisheye", "Orthographic",
-                                             "Fisheye (Equisolid)"};
-                if (bound)
-                    ImGui::TextUnformatted(projections[projection]);
-                else if (ImGui::BeginCombo("##projection", projections[projection]))
-                {
-                    for (int i = 0; i < IM_ARRAYSIZE(projections); ++i)
-                        if (v.EffectiveProjection(i) == i &&
-                            ImGui::Selectable(projections[i], projection == i))
-                        {
-                            v.SetProjection(i);
-                            ortho = i == int(CameraProjection::Orthographic);
-                        }
-                    ImGui::EndCombo();
-                }
                 if (bound)
                 {
                     float aspect = v.extent.y ? float(v.extent.x) / v.extent.y : 1.f;
-                    if (SceneProjectionProperties(*bound, ortho, aspect))
+                    if (SceneProjectionProperties(*bound, aspect))
                         w.CameraEdited(v.sceneCamera, nullptr, false);
+                    if (v.EffectiveProjection(bound->projection) != bound->projection)
+                        ImGui::TextWrapped("This view previews the panoramic camera in perspective. "
+                                           "Switch to Progressive PT for the panorama.");
                 }
                 else
                 {
+                    const int current = v.EffectiveProjection(v.projection);
+                    const int next = ProjectionCombo(current, &v);
+                    if (next != current)
+                        v.SetProjection(next);
+                    const bool ortho = next == int(CameraProjection::Orthographic);
                     UI::Property(ortho ? "View height" : "Vertical FOV");
                     if (ortho)
                     {
@@ -2061,9 +2080,7 @@ namespace Editor
                 auto& camera = w.scene->cameras[index];
                 if (camera.node != selected)
                     continue;
-                bool ortho = camera.projection == int(CameraProjection::Orthographic);
-                if (sections.Show("Camera", "lens vertical FOV orthographic height near clip") &&
-                    SceneProjectionProperties(camera, ortho))
+                if (sections.Show("Camera", projectionSearch) && SceneProjectionProperties(camera))
                     w.CameraEdited(index, nullptr, false);
                 if (sections.Show("Physical lens", lensSearch) && PhysicalLensProperties(w, camera.lens, w.View(w.ActiveView()), index))
                     w.CameraEdited(index, nullptr, true);
