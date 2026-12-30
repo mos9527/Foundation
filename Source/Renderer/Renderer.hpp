@@ -1,9 +1,10 @@
 #pragma once
-#include <Math/Math.hpp>
+#include <Math/ModelViewProjection.hpp>
 #include <RenderCore/Renderer.hpp>
 #include "GPUScene.hpp"
 #include "RenderFeature.hpp"
 #include "Shaders/Flags.h"
+#include "Shaders/CameraLens.h"
 #include "Shaders/Froxel.h"
 using namespace Foundation;
 using namespace Foundation::Math;
@@ -34,8 +35,48 @@ inline void UpdateRendererCameraUBO(RendererUBO& ubo, uint32_t frameNumber, floa
     ubo.inverseView = inverse(view);
     ubo.inverseViewProj = inverse(jitteredProj * view);
     ubo.cameraTanHalfFov = float2{1.0f / proj[0][0], 1.0f / proj[1][1]};
+    ubo.displayProjection = ubo.cameraProjection;
+    ubo.displayTanHalfFov = ubo.cameraTanHalfFov;
 }
 
+inline constexpr uint32_t SupportedCameraProjection(RendererKind kind, uint32_t projection)
+{
+    return kind == RendererKind::Progressive || IsMatrixProjection(projection) ||
+           projection == to_integer(CameraProjection::Panini) || projection == to_integer(CameraProjection::Fisheye) ||
+           projection == to_integer(CameraProjection::FisheyeEquisolid)
+        ? projection : to_integer(CameraProjection::Perspective);
+}
+
+// Keep a finite source frustum as corner rays approach the horizon. Uncovered directions
+// are masked in the display pass, preserving the requested lens scale everywhere else.
+inline constexpr float kMaxFisheyeSourceAngle = radians(85.f);
+
+// Pass the original unjittered camera matrix by value. All rendering (including culling,
+// ray generation and reconstruction) uses the fitted projection. Only presentation uses the lens.
+inline void UpdateRendererCameraUBO(RendererUBO& ubo, uint32_t frameNumber, float4x4 const& view,
+                                    float4x4 proj, float2 jitterNDC, RendererKind kind, uint32_t projection)
+{
+    projection = SupportedCameraProjection(kind, projection);
+    const float2 lens{1.f / proj[0][0], 1.f / proj[1][1]};
+    ubo.cameraProjection = projection;
+    if (kind != RendererKind::Progressive && !IsMatrixProjection(projection))
+    {
+        ubo.cameraProjection = to_integer(CameraProjection::Perspective);
+        // Panini d=1 already fits. For a fisheye, the corners maximize tan(theta) / radius.
+        if (projection != to_integer(CameraProjection::Panini))
+        {
+            const float aspect = lens.x / lens.y;
+            const float radius = length(float2(aspect, 1.f));
+            const float angle = FisheyeAngle(radius, std::atan(lens.y), projection);
+            proj[1][1] = radius / std::tan(std::min(angle, kMaxFisheyeSourceAngle));
+            proj[0][0] = proj[1][1] / aspect;
+        }
+    }
+    UpdateRendererCameraUBO(ubo, frameNumber, view, proj, jitterNDC);
+    ubo.projPlanes = planeSymmetric(proj);
+    ubo.displayProjection = projection;
+    ubo.displayTanHalfFov = lens;
+}
 
 inline constexpr auto kRasterRTFeatures = ViewFlagsBits::EnableRasterRTShadows |
     ViewFlagsBits::EnableRasterRTScreenReflections | ViewFlagsBits::EnableRasterRTScreenIndirect;

@@ -416,7 +416,7 @@ namespace Editor
                     uint32_t id = marker.index & 0x7fffffffu;
                     if (color)
                         marker.metric = ProbeHeatValue(color, *debug, id, activeProbes->paths);
-                    if (!hovered || !IsMatrixProjection(view.ubo.cameraProjection))
+                    if (!hovered || !IsMatrixProjection(view.ubo.displayProjection))
                         continue;
                     auto q = vp * float4(marker.position, 1);
                     auto delta = (float2(q) / q.w - view.ubo.rasterJitterNDC) * half - cursor;
@@ -455,7 +455,7 @@ namespace Editor
         auto& drag = probeDrag;
         auto& io = ImGui::GetIO();
         const auto id = ImGui::GetID("##probeFace");
-        const bool editable = bounds && scene->ProbeVisible(region) && IsMatrixProjection(view.ubo.cameraProjection) &&
+        const bool editable = bounds && scene->ProbeVisible(region) && IsMatrixProjection(view.ubo.displayProjection) &&
             !game && !still && !probeBake.Active() && !requestProbeBake && loads.empty() && !objectPicker.Active() &&
             view.drag == ViewportDrag::None;
         bool captured = drag.view == index;

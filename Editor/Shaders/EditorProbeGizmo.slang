@@ -35,18 +35,7 @@ Vertex vertMain(uint id : SV_VertexID, float3 center : POSITION, uint index : TE
     v.metric = metric;
     v.facing = globalParams.cameraProjection == uint(CameraProjection::Orthographic)
         ? float3(0,0,1) : normalize(-p);
-    if (IsMatrixProjection(globalParams.cameraProjection))
-    {
-        v.position = mul(globalParams.proj, float4(p, 1));
-        v.position.xy -= globalParams.rasterJitterNDC * v.position.w;
-    }
-    else
-    {
-        float d = max(length(p), 1e-6);
-        float2 ndc = ProjectLensDirection(p/d, globalParams.cameraProjection,
-                                          globalParams.cameraTanHalfFov, pc.extent.x / pc.extent.y);
-        v.position = float4(ndc * d, globalParams.zNear, d);
-    }
+    v.position = ProjectOverlayPosition(globalParams, p);
     v.position.xy += v.uv * (2 * pc.radius / pc.extent) * v.position.w;
     return v;
 }
@@ -56,8 +45,7 @@ float4 fragMain(Vertex v) : SV_Target
 {
     float r2 = dot(v.uv, v.uv);
     if (r2 > 1) discard;
-    float2 pixel = v.position.xy + globalParams.rasterJitterNDC * float2(.5,-.5) * pc.extent;
-    float depth = sceneDepth.Load(int3(clamp(pixel, 0, pc.extent-1), 0));
+    float depth = sceneDepth[OverlayDepthPixel(globalParams, v.position.xy, pc.extent)];
     bool invalid = v.index == ~0u;
     bool moved = !invalid && (v.index & 0x80000000u) != 0;
     // Keep invalid probes visible inside geometry, where they are most useful.

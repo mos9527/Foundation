@@ -21,20 +21,6 @@ struct Vertex
     noperspective float edge : TEXCOORD3;
 };
 
-float4 Project(float3 view, float2 extent)
-{
-    if (IsMatrixProjection(globalParams.cameraProjection))
-    {
-        float4 clip = mul(globalParams.proj, float4(view, 1));
-        clip.xy -= globalParams.rasterJitterNDC * clip.w;
-        return clip;
-    }
-    float distance = max(length(view), 1e-6);
-    float2 ndc = ProjectLensDirection(view / distance, globalParams.cameraProjection,
-                                      globalParams.cameraTanHalfFov, extent.x / extent.y);
-    return float4(ndc * distance, globalParams.zNear, distance);
-}
-
 [shader("vertex")]
 Vertex vertMain(uint id : SV_VertexID, float3 start : POSITION0, float3 end : POSITION1,
                 float4 color : COLOR, float4 atlasUV : TEXCOORD0)
@@ -57,7 +43,7 @@ Vertex vertMain(uint id : SV_VertexID, float3 start : POSITION0, float3 end : PO
     else if (length(a) <= globalParams.zNear || length(b) <= globalParams.zNear)
         return v;
 
-    float4 p = Project(a, extent), q = Project(b, extent);
+    float4 p = ProjectOverlayPosition(globalParams, a), q = ProjectOverlayPosition(globalParams, b);
     float2 ndc = p.xy / p.w;
     float2 delta = q.xy / q.w - ndc;
     if (globalParams.cameraProjection == uint(CameraProjection::Panoramic) && abs(delta.x) > 1) return v;
@@ -103,10 +89,9 @@ float4 fragMain(Vertex v) : SV_Target
     // The whole sprite uses its anchor. Wires use their interpolated depth at each fragment.
     float2 pixel = v.icon ? v.iconPixel : v.position.xy;
     int2 extent = int2(pc.targetExtent);
-    pixel += globalParams.rasterJitterNDC * float2(0.5, -0.5) * extent;
     if (all(pixel >= 0) && all(pixel < extent))
     {
-        float depth = sceneDepth.Load(int3(int2(pixel), 0));
+        float depth = sceneDepth[OverlayDepthPixel(globalParams, pixel, extent)];
         if (depth > 0 && v.position.z > 0)
         {
             float behind = ViewDepth(v.position.z) - ViewDepth(depth);

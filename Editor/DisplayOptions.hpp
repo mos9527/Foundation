@@ -4,6 +4,18 @@
 namespace Editor
 {
     using Pipeline = RendererKind;
+    inline bool FisheyeCropped(RendererUBO const& camera)
+    {
+        if (camera.cameraProjection == camera.displayProjection ||
+            camera.displayProjection == to_integer(CameraProjection::Panini))
+            return false;
+        const float2 lens = camera.displayTanHalfFov;
+        return FisheyeAngle(length(float2(lens.x / lens.y, 1.f)), std::atan(lens.y), camera.displayProjection) >
+               kMaxFisheyeSourceAngle;
+    }
+    inline constexpr const char* fisheyeCropHint =
+        "Some rays fall outside the perspective view. Reduce the vertical FOV or use Progressive PT for full coverage.";
+
     enum class Display
     {
         Rendered,

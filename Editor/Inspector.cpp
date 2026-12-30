@@ -905,7 +905,8 @@ namespace Editor
                         v.enableFSR = mode == 1;
                         v.rebuild = true;
                     }
-                    ImGui::SetItemTooltip("FSR uses temporal upscaling below 100%% and native AA at 100%% in perspective views.");
+                    ImGui::SetItemTooltip("FSR runs before lens projection. It uses temporal upscaling below 100%% "
+                                          "and native AA at 100%%. Orthographic views use bilinear scaling.");
                 }
 #endif
                 UI::Property("Base resolution");
@@ -1324,7 +1325,7 @@ namespace Editor
         {
             auto& scene = *w.scene;
             bool showProjection = sections.Show(
-                "Projection", "view lens near clip orbit camera perspective orthographic field of view FOV");
+                "Projection", "view lens near clip orbit camera perspective orthographic panini fisheye equisolid panoramic field of view FOV");
             if (showProjection)
             {
                 UI::Property("View");
@@ -1375,15 +1376,17 @@ namespace Editor
                     v.reset |= ImGui::DragFloat("##near", &v.nearClip, .001f, .001f, 10, "%.3f m",
                                                 ImGuiSliderFlags_AlwaysClamp);
                 }
+                if (FisheyeCropped(v.ubo))
+                    ImGui::TextWrapped("%s", fisheyeCropHint);
             }
             if (sections.Show("Physical lens", lensSearch) &&
                 PhysicalLensProperties(w, bound ? bound->lens : v.lens, v, v.sceneCamera))
                 w.CameraEdited(v.sceneCamera, &v, true);
-            if (v.sceneCamera < 0 && sections.Show("Navigation", "orbit fly WASD move speed controls", false))
+            if (v.sceneCamera < 0 && sections.Show("Navigation", "orbit fly WASD move speed shift accelerate controls", false))
             {
                 FloatProperty("Move speed", v.moveSpeed, .1f, 50, "%.1f", ImGuiSliderFlags_Logarithmic);
                 ImGui::TextWrapped("Hold the right mouse button to fly. Move the mouse to look around and use WASD "
-                                   "to move. Hold Shift for 4x speed.");
+                                   "to move. Hold Shift while moving to accelerate. Release Shift to return to Move speed.");
                 ImGui::TextWrapped("Left-drag to orbit the selection. Hold Alt to orbit over a transform handle. "
                                    "Middle-drag to pan. Scroll to zoom.");
             }

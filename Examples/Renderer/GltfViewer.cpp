@@ -34,7 +34,7 @@ void GltfViewer::Build(Renderer* r, GPUScene& gpu)
         cfg.rasterDebugQueues = display == Display::VisibilityBuffer ? visibilityQueues : debugQueues;
     const bool rendered = display == Display::Rendered && !cfg.probeDebug;
     builtFSR = FOUNDATION_WITH_FSR && enableFSR && pipeline != Progressive && rendered && !bypassPost &&
-               projection == uint32_t(CameraProjection::Perspective);
+               projection != uint32_t(CameraProjection::Orthographic);
     cfg.temporalReconstruction = builtFSR;
     Editor::ConfigureDisplay(cfg, ubo, pipeline, display, directChannel, tracePaused);
 
@@ -147,11 +147,9 @@ void GltfViewer::Update(Renderer* r, GPUScene& gpu, FExampleOrbitCamera const& c
         const float w = h * camera.aspect;
         proj = glm::orthoRH_ZO(-w, w, -h, h, std::max(1000.f, camera.radius * 64), camera.zNear);
     }
-    UpdateRendererCameraUBO(ubo, r->GetFrame(), camera.view, proj, jitter);
-    ubo.cameraProjection = projection;
+    UpdateRendererCameraUBO(ubo, r->GetFrame(), camera.view, proj, jitter, pipeline, projection);
     ubo.camPosition = float4(camera.position, 0);
     ubo.camDirection = float4(camera.rot * float3(0, 0, -1), 0);
-    ubo.projPlanes = planeSymmetric(proj);
     ubo.zNear = camera.zNear;
     if (pipeline != Raster)
         ubo.dbgViewFlags = Editor::outputs[int(display)].flag;

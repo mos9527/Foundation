@@ -140,21 +140,13 @@ VertexOutput vertMain(uint vertexID : SV_VertexID)
         color.a = 0.0f;
 
     VertexOutput output;
-    output.svPosition = mul(globalParams.proj, viewPos);
-    if (!IsMatrixProjection(globalParams.cameraProjection))
+    output.svPosition = ProjectOverlayPosition(globalParams, viewPos.xyz);
+    if (globalParams.displayProjection == uint32_t(CameraProjection::Panoramic))
     {
-        float aspect = globalParams.fbWidth / globalParams.fbHeight;
-        float dist = length(viewPos.xyz);
-        float2 ndc = ProjectLensDirection(viewPos.xyz / max(dist, 1e-6f), globalParams.cameraProjection,
-                                          globalParams.cameraTanHalfFov, aspect);
-        output.svPosition = float4(ndc * dist, globalParams.zNear, dist);
-        if (globalParams.cameraProjection == uint32_t(CameraProjection::Panoramic))
-        {
-            float3 other = distant ? DistantVertex(node, lane ^ 1u) : BoxVertex(node, lane ^ 1u);
-            float3 otherDir = mul(globalParams.view, float4(other, 1)).xyz;
-            if (abs(ndc.x - atan2(otherDir.x, -otherDir.z) / kPi) > 1.f)
-                color.a = 0;
-        }
+        float3 other = distant ? DistantVertex(node, lane ^ 1u) : BoxVertex(node, lane ^ 1u);
+        float3 otherDir = mul(globalParams.view, float4(other, 1)).xyz;
+        if (abs(output.svPosition.x / output.svPosition.w - atan2(otherDir.x, -otherDir.z) / kPi) > 1.f)
+            color.a = 0;
     }
     output.color = color;
     output.viewDepth = -viewPos.z;
@@ -165,7 +157,9 @@ VertexOutput vertMain(uint vertexID : SV_VertexID)
 float4 fragMain(VertexOutput input) : SV_TARGET
 {
     float visibility = 1.0f;
-    float sceneNdc = sceneDepth.Load(int3(input.svPosition.xy, 0));
+    uint2 size;
+    sceneDepth.GetDimensions(size.x, size.y);
+    float sceneNdc = sceneDepth[OverlayDepthPixel(globalParams, input.svPosition.xy, size)];
     if (IsMatrixProjection(globalParams.cameraProjection) && sceneNdc > 1e-6f)
     {
         float sceneViewDepth = globalParams.cameraProjection == uint32_t(CameraProjection::Orthographic)

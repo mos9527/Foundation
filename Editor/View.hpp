@@ -51,6 +51,7 @@ namespace Editor
             return resolutionPreset == 0 ? viewportExtent : viewportResolutions[resolutionPreset].extent;
         }
         ViewportDrag drag{ViewportDrag::None};
+        CameraFlight flight;
         bool tracePaused{};
         uint64_t lastTraceFrame{};
         UI::ProgressTimer traceTimer;

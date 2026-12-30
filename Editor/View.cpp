@@ -87,7 +87,7 @@ namespace Editor
             (pipeline == Pipeline::Raster && !LightmapView() && config.probeDebug && scene.gpu->GetProbeVolumeCount()))
             return false;
         Transform pose;
-        return ResolveCamera(scene, pose).projection == int(CameraProjection::Perspective);
+        return ResolveCamera(scene, pose).projection != int(CameraProjection::Orthographic);
     }
     void CameraView::BindOverlay(PassHandle pass, Renderer* renderer, ResourceHandle target, const char* shaderPath) const
     {
@@ -309,6 +309,8 @@ namespace Editor
                     RHITextureViewDesc aov{.format = out.aovFormat, .range = range};
                     g->BindTextureSRV(p, out.diffuse, "diffuse", stage, aov);
                     g->BindTextureSRV(p, out.specular, "specular", stage, aov);
+                    g->BindBufferUniform(p, out.globalUBO, stage, "globalParams");
+                    g->BindTextureSampler(p, sampler, "displaySampler");
                     g->BindBufferUnordered(p, png, stage, "png");
                     g->BindBufferUnordered(p, hdr, stage, "hdr");
                 },
@@ -466,9 +468,7 @@ namespace Editor
 
     int CameraSettings::EffectiveProjection(int requested) const
     {
-        if (pipeline != Pipeline::Progressive && !IsMatrixProjection(requested))
-            return int(CameraProjection::Perspective);
-        return requested;
+        return int(SupportedCameraProjection(pipeline, uint32_t(requested)));
     }
     bool CameraView::UsesPostDepthOfField(SceneData const& scene) const
     {
@@ -633,6 +633,14 @@ namespace Editor
         distance = std::max(1.5f, nearClip * 2.f);
         reset = true;
     }
+    static float ProjectionFov(SceneCamera const& camera)
+    {
+        // A 180-degree lens rounds past the pole of tan(fov / 2) in float.
+        // Keep the encoded half-angle positive without changing the authored lens.
+        return IsMatrixProjection(uint32_t(camera.projection)) ? camera.fov :
+            std::clamp(camera.fov, 1e-5f, std::nextafter(pi<float>(), 0.f));
+    }
+
     mat4 CameraView::ProjectionMatrix(SceneCamera const& camera) const
     {
         float aspect = float(extent.x) / extent.y;
@@ -641,7 +649,7 @@ namespace Editor
             float h = std::max(.00001f, camera.OrthoHalfHeight(aspect));
             return glm::orthoRH_ZO(-h * aspect, h * aspect, -h, h, camera.farClip, camera.nearClip);
         }
-        return infinitePerspectiveRHReverseZ(camera.fov, aspect, std::max(.0001f, camera.nearClip));
+        return infinitePerspectiveRHReverseZ(ProjectionFov(camera), aspect, std::max(.0001f, camera.nearClip));
     }
 
     void CameraView::Matrices(SceneData const& scene, bool hasTLAS)
@@ -652,11 +660,10 @@ namespace Editor
             pose = stillImage->pose;
         auto const& rot = pose.rotation;
         auto const& pos = pose.position;
-        float nearPlane = camera.nearClip, vfov = camera.fov;
+        float nearPlane = camera.nearClip, vfov = ProjectionFov(camera);
         const float baseEV = AutoExposureActive() ? metered.exposure.value_or(scene.exposure) : scene.exposure;
         ubo.camEV = baseEV + exposureOffset;
         ubo.dbgProbeEV = config.probeDebug == 4 ? probeIrradianceEV : config.probeDebug == 5 ? probeBakeEV : 0.f;
-        ubo.cameraProjection = uint32_t(camera.projection);
         auto const& optics = camera.lens;
         const bool autoFocus = AutoFocusActive(scene);
         const float focus = autoFocus ? AutofocusDistance().value_or(optics.focus) : optics.focus;
@@ -688,10 +695,10 @@ namespace Editor
             jitter = RasterJitter(ubo.accumulatedFrames, extent, taa, config,
                                   hasTLAS && graph->GetDevice()->GetCapabilities().raytracingInline, LightmapView());
         }
-        UpdateRendererCameraUBO(ubo, uint32_t(graph->GetFrame()), viewMatrixRHReverseZ(pos, rot), proj, jitter);
+        UpdateRendererCameraUBO(ubo, uint32_t(graph->GetFrame()), viewMatrixRHReverseZ(pos, rot), proj, jitter,
+                                pipeline, uint32_t(camera.projection));
         ubo.camPosition = float4(pos, 0);
         ubo.camDirection = float4(rot * float3(0, 0, -1), 0);
-        ubo.projPlanes = planeSymmetric(proj);
         ubo.zNear = nearPlane;
     }
     Optional<int> CameraView::FocusGuideCamera(SceneData const& scene, int selectedNode,

@@ -1,6 +1,7 @@
 import ICommon;
 import IFlags;
 import IPostprocess;
+import IPTCamera;
 
 uniform UBO globalParams;
 Texture2D<float4> diffuse, specular;
@@ -17,7 +18,9 @@ float MeterFocus(int2 extent)
     for (int y = -1; y <= 1; ++y)
     for (int x = -1; x <= 1; ++x)
     {
-        int2 p = clamp(int2((pc.point + float2(x, y) * 0.005) * extent), 0, extent - 1);
+        float2 uv;
+        if (!DisplayToRenderUV(globalParams, saturate(pc.point + float2(x, y) * .005f), uv)) continue;
+        int2 p = min(int2(uv * extent), extent - 1);
         float depth = sceneDepth[p];
         if (depth <= 0) continue;
         int i = count;
@@ -55,7 +58,9 @@ void main(uint2 xy : SV_GroupThreadID, uint lane : SV_GroupIndex)
         for (int y = 0; y < 8; ++y)
         for (int x = 0; x < 8; ++x)
         {
-            int2 p = min(int2((xy + float2(x, y) * 8 + 0.5) / 64.0 * extent), extent - 1);
+            float2 uv;
+            if (!DisplayToRenderUV(globalParams, (xy + float2(x, y) * 8 + .5f) / 64.f, uv)) continue;
+            int2 p = min(int2(uv * extent), extent - 1);
             float value = dot(diffuse[p].rgb + specular[p].rgb, BT709_S);
             if (!isfinite(value)) continue;
             float logY = log2(max(value, 1e-6));

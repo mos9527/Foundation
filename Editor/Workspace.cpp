@@ -1568,7 +1568,7 @@ namespace Editor
         auto col = ImGui::GetStyleColorVec4(ImGuiCol_CheckMark);
         v.outlineColor = {col.x, col.y, col.z, col.w};
         auto grid = ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
-        bool matrixProjection = IsMatrixProjection(v.ubo.cameraProjection);
+        bool matrixProjection = IsMatrixProjection(v.ubo.displayProjection);
         v.gridColor = {grid.x, grid.y, grid.z, showGrid ? grid.w * .4f : 0.f};
         bool hovered = ImGui::IsItemHovered();
         bool hoverForGuides = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
@@ -1775,7 +1775,10 @@ namespace Editor
                 v.drag = io.KeyCtrl ? ViewportDrag::PendingTogglePick : ViewportDrag::PendingPick;
             else if (objectPicker.cancelFrame != ImGui::GetFrameCount() && !overControls && !leftDown && !middleDown &&
                      ImGui::IsMouseClicked(ImGuiMouseButton_Right))
+            {
+                v.flight = {};
                 v.drag = ViewportDrag::PendingMenu;
+            }
             else if (!overControls && !leftDown && !rightDown && ImGui::IsMouseClicked(ImGuiMouseButton_Middle))
                 v.drag = ViewportDrag::Pan;
         }
@@ -1812,7 +1815,8 @@ namespace Editor
                 SDL_SetWindowRelativeMouseMode(window, true);
             }
         }
-        if (look.x || look.y || pan || wheel || walk || strafe)
+        const float travel = v.flight.Distance(walk || strafe ? v.moveSpeed : 0.f, io.KeyShift, io.DeltaTime);
+        if (look.x || look.y || pan || wheel || travel)
         {
             v.BeginNavigation(*scene);
             if (look.x || look.y)
@@ -1821,9 +1825,8 @@ namespace Editor
                 v.Pan(io.MouseDelta, avail.y);
             if (wheel)
                 v.Zoom(io.MouseWheel);
-            if (walk || strafe)
-                v.target += v.rotation * normalize(float3(strafe, 0, -walk)) *
-                    (v.moveSpeed * (io.KeyShift ? 4.f : 1.f) * std::min(io.DeltaTime, .1f));
+            if (travel)
+                v.target += v.rotation * normalize(float3(strafe, 0, -walk)) * travel;
             // Progressive samples belong to one camera pose. RELAX reprojects moving views.
             v.ubo.accumulatedFrames = 0;
         }

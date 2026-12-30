@@ -44,6 +44,58 @@ namespace
         return s;
     }
 
+    void CheckCameraProjections()
+    {
+        constexpr float aspect = 16.f / 9.f;
+        const auto camera = infinitePerspectiveRHReverseZ(radians(60.f), aspect, .1f);
+        const float2 jitter{.001f, -.002f};
+        for (auto kind : {RendererKind::Raster, RendererKind::Realtime})
+        {
+            RendererUBO ubo{};
+            for (auto lens : {CameraProjection::Panini, CameraProjection::Fisheye, CameraProjection::FisheyeEquisolid})
+            {
+                const uint32_t id = to_integer(lens);
+                UpdateRendererCameraUBO(ubo, ubo.frameNumber + 1, mat4(1.f), camera, jitter, kind, id);
+                CHECK(ubo.cameraProjection == to_integer(CameraProjection::Perspective) && ubo.displayProjection == id);
+                CHECK(std::abs(ubo.displayTanHalfFov.y - std::tan(radians(30.f))) < 1e-6f);
+                const float expected = lens == CameraProjection::Panini ? 60.f :
+                                       lens == CameraProjection::Fisheye ? 83.433f : 89.614f;
+                CHECK(std::abs(degrees(2.f * std::atan(ubo.cameraTanHalfFov.y)) - expected) < .002f);
+                auto source = infinitePerspectiveRHReverseZ(2.f * std::atan(ubo.cameraTanHalfFov.y), aspect, .1f);
+                CHECK(length(ubo.projPlanes - planeSymmetric(source)) < 1e-5f);
+                // Trace through the authored lens, then project into the fitted, jittered render target.
+                for (float2 ndc : {float2(0), float2(.45f, -.8f), float2(-1, 1), float2(1, -1)})
+                {
+                    float3 ray = LensViewDirection(ndc, aspect, ubo.displayTanHalfFov, id);
+                    CHECK(length(ProjectLensDirection(ray, id, ubo.displayTanHalfFov, aspect) - ndc) < 1e-5f);
+                    float4 q = ubo.proj * float4(ray, 1);
+                    float2 uv = float2(q) / q.w - jitter;
+                    CHECK(q.w > 0 && std::max(std::abs(uv.x), std::abs(uv.y)) <= 1.00001f);
+                    CHECK(length(uv - float2(ray) / (-ray.z * ubo.cameraTanHalfFov)) < 1e-5f);
+                    if (std::abs(ndc.x) == 1.f)
+                        CHECK(length(uv - ndc) < 1e-5f);
+                }
+            }
+            const auto previous = ubo.proj;
+            auto wide = infinitePerspectiveRHReverseZ(radians(100.f), aspect, .1f);
+            UpdateRendererCameraUBO(ubo, 4, mat4(1.f), wide, {}, kind, to_integer(CameraProjection::Fisheye));
+            CHECK(ubo.previousViewProj == previous && ubo.previousRasterJitterNDC == jitter);
+            CHECK(ubo.cameraTanHalfFov.y > 0 && std::isfinite(ubo.cameraTanHalfFov.y));
+            CHECK(LensViewDirection(float2(1, 1), aspect, ubo.displayTanHalfFov, ubo.displayProjection).z > 0);
+            UpdateRendererCameraUBO(ubo, 5, mat4(1.f), camera, {}, kind, to_integer(CameraProjection::Panoramic));
+            CHECK(ubo.displayProjection == to_integer(CameraProjection::Perspective) && ubo.proj == camera);
+            auto ortho = glm::orthoRH_ZO(-2.f, 2.f, -1.f, 1.f, 100.f, .1f);
+            UpdateRendererCameraUBO(ubo, 6, mat4(1.f), ortho, {}, kind, to_integer(CameraProjection::Orthographic));
+            CHECK(ubo.proj == ortho && ubo.displayProjection == ubo.cameraProjection &&
+                  ubo.cameraTanHalfFov == float2(2, 1));
+        }
+        RendererUBO native{};
+        UpdateRendererCameraUBO(native, 1, mat4(1.f), camera, {}, RendererKind::Progressive,
+                                to_integer(CameraProjection::Fisheye));
+        CHECK(native.proj == camera && native.cameraProjection == to_integer(CameraProjection::Fisheye) &&
+              native.displayProjection == native.cameraProjection && native.displayTanHalfFov == native.cameraTanHalfFov);
+    }
+
     void CheckRenderSettings(const char* folder)
     {
         auto path = Format("{}/render-{}.fndoc", folder, SDL_GetTicksNS());
@@ -1576,6 +1628,7 @@ int main(int argc, char** argv)
         std::filesystem::remove_all(root, ec);
         CHECK(!ec);
     }
+    CheckCameraProjections();
     CheckRenderSettings(argv[1]);
     CheckArmatures(argv[1]);
     CheckShapeKeys(argv[1]);

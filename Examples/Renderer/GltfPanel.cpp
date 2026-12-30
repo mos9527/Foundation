@@ -142,8 +142,7 @@ bool GltfViewer::Draw(FExampleOrbitCamera& camera, RHIDeviceCapabilities const& 
                 {
                     engineOutputs[int(pipeline)] = display;
                     pipeline = RendererKind(i);
-                    if (pipeline != Progressive && !IsMatrixProjection(projection))
-                        projection = uint32_t(CameraProjection::Perspective);
+                    projection = SupportedCameraProjection(pipeline, projection);
                     display = supported(engineOutputs[i]) ? engineOutputs[i] : Display::Rendered;
                     rebuild = true;
                 }
@@ -213,7 +212,7 @@ bool GltfViewer::Draw(FExampleOrbitCamera& camera, RHIDeviceCapabilities const& 
 #if FOUNDATION_WITH_FSR
             if (pipeline != Progressive)
             {
-                ImGui::BeginDisabled(projection != uint32_t(CameraProjection::Perspective) || bypassPost);
+                ImGui::BeginDisabled(projection == uint32_t(CameraProjection::Orthographic) || bypassPost);
                 rebuild |= ImGui::Checkbox("FSR upscaling", &enableFSR);
                 ImGui::EndDisabled();
             }
@@ -582,12 +581,13 @@ void GltfViewer::Camera(FExampleOrbitCamera& camera)
             if (ImGui::BeginCombo("##projection", projections[projection]))
             {
                 for (uint32_t i = 0; i < std::size(projections); ++i)
-                    if ((pipeline == Progressive || IsMatrixProjection(i)) &&
+                    if (SupportedCameraProjection(pipeline, i) == i &&
                         ImGui::Selectable(projections[i], projection == i) && projection != i)
                     {
+                        const auto ortho = to_integer(CameraProjection::Orthographic);
+                        rebuild |= enableFSR && pipeline != Progressive && (projection == ortho || i == ortho);
                         projection = i;
                         reset = true;
-                        rebuild |= enableFSR && pipeline != Progressive;
                     }
                 ImGui::EndCombo();
             }
@@ -599,6 +599,8 @@ void GltfViewer::Camera(FExampleOrbitCamera& camera)
             reset = true;
         }
         reset |= Slider("Near clip", camera.zNear, .0001f, 10.f, "%.4f", true);
+        if (Editor::FisheyeCropped(ubo))
+            Hint(Editor::fisheyeCropHint);
         Slider("Move speed", camera.moveSpeed, .01f, 1000.f, "%.2f", true);
         Slider("Exposure", ubo.camEV, -16, 16, "%.2f EV");
         Hint(FExampleOrbitCamera::kControlsText);

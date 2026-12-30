@@ -2,6 +2,8 @@
 #include <Renderer/Postprocess.hpp>
 #include <Renderer/Rasterizer/GTAO.hpp>
 #include <Renderer/Rasterizer/TAA.hpp>
+#include <cmath>
+#include <numbers>
 #include "DisplayOptions.hpp"
 #include "Tables/Matcaps.hpp"
 #include "ViewLUTs.hpp"
@@ -17,6 +19,28 @@ namespace Editor
     inline constexpr ViewportResolution viewportResolutions[] = {
         {"Preview", {}}, {"HD (1280 x 720)", {1280, 720}}, {"FHD (1920 x 1080)", {1920, 1080}},
         {"QHD (2560 x 1440)", {2560, 1440}}, {"UHD (3840 x 2160)", {3840, 2160}}};
+    struct CameraFlight
+    {
+        double boostSeconds{};
+
+        float Distance(float speed, bool shift, float deltaTime)
+        {
+            const float dt = std::min(deltaTime, .1f);
+            if (!shift || speed == 0.f)
+            {
+                boostSeconds = 0;
+                return speed * dt;
+            }
+
+            // Integrate the speed curve over the frame, including any time spent at the cap.
+            constexpr double doublingTime = .5, maxTime = 4.;
+            const double ramp = std::min<double>(dt, maxTime - boostSeconds);
+            const double start = std::exp2(boostSeconds / doublingTime);
+            boostSeconds += ramp;
+            const double end = std::exp2(boostSeconds / doublingTime);
+            return float(speed * ((end - start) * (doublingTime / std::numbers::ln2) + end * (dt - ramp)));
+        }
+    };
     struct CameraFraming
     {
         float3 target{0, 1.35f, 0};

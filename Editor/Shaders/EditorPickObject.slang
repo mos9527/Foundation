@@ -18,26 +18,35 @@ RWStructuredBuffer<uint> result;
 [numthreads(1,1,1)]
 void main()
 {
-    float depth = sceneDepth[pc.pixel];
-    uint surface = ids[pc.pixel];
+    float2 extent = float2(globalParams.fbWidth, globalParams.fbHeight);
+    float2 uv;
+    if (!DisplayToRenderUV(globalParams, (float2(pc.pixel) + .5f) / extent, uv))
+    {
+        result[0] = ~0u;
+        // The placement reader rejects non-finite points outside the source frustum.
+        result[1] = result[2] = result[3] = 0x7fc00000u;
+        return;
+    }
+    uint2 pixel = min(uint2(uv * extent), uint2(extent) - 1u);
+    float depth = sceneDepth[pixel];
+    uint surface = ids[pixel];
     result[0] = depth > 0 && surface < globalParams.instances.count ? surface : ~0u;
     if (pc.placementDistance <= 0 && (pc.volumeBounds == 0 || globalParams.volumes.count == 0)) return;
 
-    float2 extent = float2(globalParams.fbWidth, globalParams.fbHeight);
     uint projection = globalParams.cameraProjection;
     float3 origin, dir;
     float closest = INF;
     if (IsMatrixProjection(projection))
     {
-        origin = ReconstructScreenPosition(pc.pixel, 1, extent, globalParams.inverseViewProj);
+        origin = ReconstructScreenPosition(pixel, 1, extent, globalParams.inverseViewProj);
         bool ortho = projection == uint(CameraProjection::Orthographic);
         dir = ortho ? globalParams.camDirection.xyz : normalize(origin - globalParams.camPosition.xyz);
         if (depth > 0 || ortho)
-            closest = dot(ReconstructScreenPosition(pc.pixel, depth, extent, globalParams.inverseViewProj) - origin, dir);
+            closest = dot(ReconstructScreenPosition(pixel, depth, extent, globalParams.inverseViewProj) - origin, dir);
     }
     else
     {
-        dir = PTPrimaryRayDirection(float2(pc.pixel) + 0.5f, extent, globalParams.cameraTanHalfFov,
+        dir = PTPrimaryRayDirection(float2(pixel) + 0.5f, extent, globalParams.cameraTanHalfFov,
                                     globalParams.inverseView, projection);
         origin = globalParams.camPosition.xyz + globalParams.zNear * dir;
         if (depth > 0) closest = globalParams.zNear / depth - globalParams.zNear;

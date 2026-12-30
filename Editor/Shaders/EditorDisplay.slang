@@ -1,5 +1,6 @@
 import ICommon;
 import IFlags;
+import IPTCamera;
 #include "ViewParams.h"
 #include "DisplayColor.h"
 import IMath;
@@ -133,8 +134,13 @@ float3 ShowFeedback(float2 uv)
 #endif
 
 [shader("fragment")]
-float4 fragMain(float2 uv : TEXCOORD0) : SV_Target
+float4 fragMain(float2 displayUV : TEXCOORD0) : SV_Target
 {
+    // Resample scene-linear color and bloom together, before the display transform.
+    // Keep screen effects such as vignette in the final lens frame.
+    float2 uv;
+    if (!DisplayToRenderUV(globalParams, displayUV, uv))
+        return float4(0, 0, 0, 1);
     uint w, h;
     ids.GetDimensions(w, h);
     int2 hi = int2(w, h) - 1;
@@ -183,6 +189,10 @@ float4 fragMain(float2 uv : TEXCOORD0) : SV_Target
     else if (mode == 0)
     {
         if (pc.colorSource == 2) rgb = processedColor.SampleLevel(displaySampler, uv, 0).rgb;
+        else if (globalParams.displayProjection != globalParams.cameraProjection)
+            rgb = pc.colorSource == 1
+                ? processedColor.SampleLevel(displaySampler, uv, 0).rgb + processedSpecular.SampleLevel(displaySampler, uv, 0).rgb
+                : diffuse.SampleLevel(displaySampler, uv, 0).rgb + specular.SampleLevel(displaySampler, uv, 0).rgb;
         else if (pc.colorSource == 1) rgb = processedColor[p].rgb + processedSpecular[p].rgb;
         else rgb = diffuse[p].rgb + specular[p].rgb;
         if (pc.bloomIntensity > 0)
@@ -193,7 +203,7 @@ float4 fragMain(float2 uv : TEXCOORD0) : SV_Target
     if ((denoiser && diffuse[p].a == 0) || guideView || pc.colorSource == EDITOR_MOTION || pc.colorSource == EDITOR_VISIBILITY || pc.colorSource == EDITOR_PROBES)
         rgb = DisplaySRGB(saturate(rgb));
     else if (mode == 0)
-        rgb = UberPostprocess(rgb, uv, pc.settings, gTextures3D[NonUniformResourceIndex(pc.displayTexture)], displaySampler);
+        rgb = UberPostprocess(rgb, displayUV, pc.settings, gTextures3D[NonUniformResourceIndex(pc.displayTexture)], displaySampler);
     else if (denoiser || pc.colorSource == EDITOR_DIRECT || mode == uint(ViewFlagsBits.AOVDiffuse) || mode == uint(ViewFlagsBits.AOVSpecular) || mode == uint(ViewFlagsBits.SHARCRadiance))
     {
         PostprocessInfo pp; pp.Exposure = globalParams.camEV;

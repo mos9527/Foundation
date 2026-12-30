@@ -1,5 +1,7 @@
 import IMath;
 import IFlags;
+import ICommon;
+#include "CameraLens.h"
 
 public float2 PTSampleCameraPixel<S : ISampler>(uint2 pixel, inout S rng, bool debugView = false)
 {
@@ -31,36 +33,22 @@ public float3 PTPrimaryRayDirection(float2 pixelSample, float2 extent, float2 ta
     if (IsMatrixProjection(projection))
         return PTPinholeRayDirection(pixelSample, extent, tanHalfFov, inverseView);
 
-    float2 ndc = PTCameraNDC(pixelSample, extent);
-    float aspect = extent.x / extent.y;
-    float3 direction;
-    if (projection == uint(CameraProjection::Panoramic))
-    {
-        float phi = ndc.x * Pi;
-        float theta = saturate(pixelSample.y / extent.y) * Pi;
-        direction = float3(sin(theta) * sin(phi), cos(theta), -sin(theta) * cos(phi));
-    }
-    else if (projection == uint(CameraProjection::Panini))
-    {
-        // Panini projection with d = 1.
-        float x = ndc.x * tan(0.5f * atan(tanHalfFov.x));
-        float cosPhi = (1.0f - x*x) / (1.0f + x*x);
-        float sinPhi = x * (1.0f + cosPhi);
-        float tanTheta = ndc.y * tan(0.5f * atan(tanHalfFov.x)) * (1.0f + cosPhi) / aspect;
-        direction = normalize(float3(sinPhi, tanTheta, -cosPhi));
-    }
-    else
-    {
-        float2 radial = ndc * float2(aspect, 1.0f);
-        float radius = length(radial);
-        // Radius is in half-frame heights. Both lenses use the vertical field of view.
-        float halfFov = atan(tanHalfFov.y);
-        float theta = projection == uint(CameraProjection::FisheyeEquisolid)
-            ? 2.0f * asin(saturate(radius * sin(halfFov * 0.5f)))
-            : radius * halfFov;
-        theta = min(theta, Pi - EPS);
-        float2 axis = radius > EPS ? radial / radius : float2(0);
-        direction = float3(axis * sin(theta), -cos(theta));
-    }
+    float3 direction = LensViewDirection(PTCameraNDC(pixelSample, extent), extent.x / extent.y, tanHalfFov, projection);
     return normalize(mul(inverseView, float4(direction, 0)).xyz);
+}
+
+// Unjittered UVs, origin at top left. The progressive renderer already traced the display lens.
+public bool DisplayToRenderUV(UBO camera, float2 uv, out float2 source)
+{
+    source = uv;
+    if (camera.displayProjection == camera.cameraProjection)
+        return true;
+
+    float2 ndc = (uv - .5f) * float2(2, -2);
+    float3 ray = LensViewDirection(ndc, camera.fbWidth / camera.fbHeight,
+                                   camera.displayTanHalfFov, camera.displayProjection);
+    if (ray.z >= 0.f)
+        return false;
+    source = ray.xy / (-ray.z * camera.cameraTanHalfFov) * float2(.5f, -.5f) + .5f;
+    return all(source >= 0.f) && all(source <= 1.f);
 }

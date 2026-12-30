@@ -212,34 +212,35 @@ namespace Editor
         if (!showLights && !showCameras && !showVolumes && !showProbeBounds && !objectPicker.Active())
             return -1;
         auto* draw = ImGui::GetWindowDrawList();
-        const auto projection = view.ubo.cameraProjection;
+        const auto projection = view.ubo.displayProjection;
         auto projectView = [&](float3 p, ImVec2& point)
         {
             float2 ndc;
             if (!IsMatrixProjection(projection))
             {
-                if (length(float3(p)) <= view.ubo.zNear)
+                if ((IsMatrixProjection(view.ubo.cameraProjection) ? -p.z : length(p)) < view.ubo.zNear)
                     return false;
-                ndc =
-                    ProjectLensDirection(normalize(float3(p)), projection, view.ubo.cameraTanHalfFov, size.x / size.y);
+                ndc = ProjectLensDirection(normalize(p), projection, view.ubo.displayTanHalfFov,
+                                           float(view.extent.x) / view.extent.y);
             }
             else
             {
                 auto q = view.ubo.proj * float4(p, 1);
                 if (-p.z < view.ubo.zNear || q.z < 0)
                     return false;
-                ndc = float2(q) / q.w;
+                ndc = float2(q) / q.w - view.ubo.rasterJitterNDC;
             }
             point = {origin.x + (.5f + .5f * ndc.x) * size.x, origin.y + (.5f - .5f * ndc.y) * size.y};
             return true;
         };
         auto projectLight = [&](float3 world, ImVec2& point)
         {
-            if (!projectView(float3(view.ubo.view * float4(world, 1)), point))
+            auto p = float3(view.ubo.view * float4(world, 1));
+            if (projection != view.ubo.cameraProjection &&
+                (std::abs(p.x) > -p.z * view.ubo.cameraTanHalfFov.x ||
+                 std::abs(p.y) > -p.z * view.ubo.cameraTanHalfFov.y))
                 return false;
-            point.x -= .5f * size.x * view.ubo.rasterJitterNDC.x;
-            point.y += .5f * size.y * view.ubo.rasterJitterNDC.y;
-            return true;
+            return projectView(p, point);
         };
 
         const float r = UI::Pixels(18);
@@ -328,7 +329,7 @@ namespace Editor
         }
         auto drawEdge = [&](float3 a, float3 b, float depth, int node, bool highlight, bool drawLine = true)
         {
-            if (IsMatrixProjection(projection))
+            if (IsMatrixProjection(view.ubo.cameraProjection))
             {
                 float z = -view.ubo.zNear;
                 if (a.z > z && b.z > z)

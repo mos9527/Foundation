@@ -31,6 +31,9 @@ public struct UBO
     RENDERER_UBO_MEMBER float4 projPlanes; // ij:left, kl:top
     RENDERER_UBO_MEMBER uint32_t cameraProjection RENDERER_UBO_DEFAULT(0u);
     RENDERER_UBO_MEMBER float2 cameraTanHalfFov RENDERER_UBO_DEFAULT(1.0f); // Half view width and height for orthographic cameras.
+    // The requested lens can differ from the perspective view used for shading and temporal history.
+    RENDERER_UBO_MEMBER uint32_t displayProjection RENDERER_UBO_DEFAULT(0u);
+    RENDERER_UBO_MEMBER float2 displayTanHalfFov RENDERER_UBO_DEFAULT(1.0f);
     RENDERER_UBO_MEMBER float aperture RENDERER_UBO_DEFAULT(0.0f); // Aperture radius in world units.
     RENDERER_UBO_MEMBER float focalDistance RENDERER_UBO_DEFAULT(1e1);
     RENDERER_UBO_MEMBER uint32_t apertureBlades RENDERER_UBO_DEFAULT(0u);

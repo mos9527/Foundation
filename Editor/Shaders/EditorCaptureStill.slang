@@ -1,3 +1,8 @@
+import ICommon;
+import IPTCamera;
+
+uniform UBO globalParams;
+SamplerState displaySampler;
 Texture2D<float4> preview, diffuse, specular;
 RWStructuredBuffer<uint> png;
 RWStructuredBuffer<float4> hdr;
@@ -10,9 +15,18 @@ void main(uint2 pixel : SV_DispatchThreadID)
     preview.GetDimensions(size.x, size.y);
     if (any(pixel >= size)) return;
     diffuse.GetDimensions(sourceSize.x, sourceSize.y);
-    uint2 source = uint2((float2(pixel) + 0.5) * float2(sourceSize) / float2(size));
     uint index = pixel.y * size.x + pixel.x;
     uint4 rgba = uint4(round(saturate(preview[pixel]) * 255.0));
     png[index] = rgba.r | (rgba.g << 8) | (rgba.b << 16) | (rgba.a << 24);
-    hdr[index] = float4(diffuse[source].rgb + specular[source].rgb, 1);
+    // HDR exports retain the raw linear AOV sum, with the same framing as the preview.
+    float2 uv;
+    float3 color = 0;
+    if (DisplayToRenderUV(globalParams, (float2(pixel) + .5f) / size, uv))
+    {
+        uint2 source = min(uint2(uv * sourceSize), sourceSize - 1u);
+        color = globalParams.displayProjection == globalParams.cameraProjection
+            ? diffuse[source].rgb + specular[source].rgb
+            : diffuse.SampleLevel(displaySampler, uv, 0).rgb + specular.SampleLevel(displaySampler, uv, 0).rgb;
+    }
+    hdr[index] = float4(color, 1);
 }
