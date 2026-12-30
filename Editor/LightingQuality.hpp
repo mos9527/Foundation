@@ -166,11 +166,13 @@ namespace Editor
             for (auto const& preset : RasterLighting::presets)
             {
                 bool selected = current == &preset;
-                if (ImGui::Selectable(preset.name, selected) && !selected)
+                if (ImGui::Selectable(preset.name, selected))
                 {
                     auto const& q = preset.quality;
                     cfg.viewFlags &= ~(kRasterRTFeatures | kRasterShadowModifiers);
                     cfg.probeExactVisibility = false;
+                    cfg.rasterRelaxIterations = RendererConfig{}.rasterRelaxIterations;
+                    cfg.froxel.historyMissSamples = FroxelSettings{}.historyMissSamples;
                     cfg.rasterBilinearUpsampling = preset.bilinearUpsampling;
                     view.enableGTAO = q.gtao;
                     view.enableFSR = q.fsr;

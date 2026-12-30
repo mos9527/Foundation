@@ -10,7 +10,8 @@
 // --samples is the capture target. Preview: --fog-scale=25 (1-100 percent), --view-steps, --shadow-steps.
 // --self-shadowing attenuates direct light inside each volume in all three modes.
 // --froxel [--tile=16 --slices=64 --range=48 --grid-view=0 --slice=0 --slab], --test-froxel, --test-cornell.
-// --fog-start=0 --no-fog-temporal --fog-miss-samples=4 --linear-fog --test-froxel-history.
+// --fog-start=0 --no-fog-temporal --fog-miss-samples=2 --linear-fog --test-froxel-history.
+// --raster-fog-lights=0 (all), 1 (light sampler, default), 2 (sun only). --uniform-lights bypasses Light BVH.
 // --fog-budget=384 (MiB) --depth-scale=32 --no-fog-cull --no-occlusion --test-froxel-depth.
 // Raster supports --no-ray-shadows and --oit-grid-shading with AVBOIT.
 // Progressive: --spp (per frame), --bounces, --fog-shadow-samples.
@@ -800,20 +801,24 @@ int main(int argc, char** argv)
     auto& grid = cfg.froxel;
     grid.probeLighting = !args["no-fog-apv"];
     grid.lighting = quality("fog-lighting", 0, 0, 3);
+    const bool rasterFogLights = args.params().contains("raster-fog-lights");
+    grid.rasterLights = RasterFogLights(quality("raster-fog-lights", uint32_t(grid.rasterLights), 0,
+                                               uint32_t(RasterFogLights::SunOnly)));
     grid.depthCull = !args["no-fog-cull"] && !testHistory;
     grid.budgetMiB = quality("fog-budget", grid.budgetMiB, 16, 2048);
     CHECK(args("depth-scale", 32.f) >> grid.depthDistributionScale);
     CHECK(grid.depthDistributionScale >= 1 && grid.depthDistributionScale <= 1024);
     grid.cubic = !args["linear-fog"];
     grid.temporal = !args["no-fog-temporal"];
-    grid.historyMissSamples = quality("fog-miss-samples", 4, 1, 4);
+    grid.historyMissSamples = quality("fog-miss-samples", grid.historyMissSamples, 1, 4);
     CHECK(args("fog-history-weight", .9f) >> grid.historyWeight);
     CHECK(grid.historyWeight >= 0 && grid.historyWeight <= .98f);
     bool metrics = test || testHistory || testThin || testDepth || testCornell || (offscreen && args["metrics"]);
     GridReadback fields;
     bool fusedFog = false;
     grid.enabled =
-        args["froxel"] || args["slab"] || grid.lighting != 0 || metrics || args.params().contains("grid-view");
+        args["froxel"] || args["slab"] || grid.lighting != 0 || rasterFogLights ||
+        metrics || args.params().contains("grid-view");
     cfg.ptSharc = !args["no-sharc"];
     cfg.ptDenoise = !args["no-denoise"];
     grid.tileSize = quality("tile", cornell ? 6 : testDepth ? 8 : 16, 4, 128);
@@ -864,9 +869,11 @@ int main(int argc, char** argv)
         grid.display = 13;
     }
     cfg.fogRenderScalePercent = quality("fog-scale", cfg.fogRenderScalePercent, 1, 100);
+    if (args["uniform-lights"])
+        cfg.rasterLightSampler = cfg.lightSamplerMode = LightSampler::Uniform;
     cfg.ptShaderExecutionReordering = !args["no-ser"];
     bool const hasRT = ctx.device->GetCapabilities().raytracingInline;
-    const bool rasterOptions = room.panes || !room.load.empty() || !room.save.empty() || !room.bake ||
+    const bool rasterOptions = rasterFogLights || room.panes || !room.load.empty() || !room.save.empty() || !room.bake ||
         !grid.probeLighting || bakeQuality != args.params().end() || args.params().contains("apv-samples") ||
         testCornell;
     ExampleRenderer mode = !hasRT || rasterOptions ? ExampleRenderer::Raster
@@ -892,6 +899,7 @@ int main(int argc, char** argv)
           (room.bake && IsRaster(mode) && sceneLights && room.preset != Preset::Glow));
     CHECK(!grid.enabled || !IsProgressivePT(mode));
     CHECK(!grid.lighting || IsRealtimePT(mode));
+    CHECK(!rasterFogLights || IsRaster(mode));
     CHECK(hasRT || IsRaster(mode));
     if (testCornell)
     {

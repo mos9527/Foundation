@@ -201,6 +201,7 @@ namespace Editor
     };
 
     enum class ProbeSunSource : uint32_t { Auto, SceneNode, HDRI };
+    enum class MainLightSource : uint32_t { Auto, SceneLight, HDRI };
     struct SceneProbes;
     struct ProbeBakePreset
     {
@@ -382,7 +383,11 @@ namespace Editor
         float environmentSunThreshold{10.f}, environmentSunAngle{}; // Degrees, zero fits the source.
         ProbeSunSource probeSunSource{ProbeSunSource::Auto};
         uint64_t probeSunNodeID{};
+        MainLightSource mainLightSource{MainLightSource::Auto};
+        uint64_t mainLightID{}; // SceneLight document ID, independent of the APV sun node.
+        uint32_t MainDirectional(bool hdriSun) const;
         bool IsProbeSun(SceneLight const& light) const;
+        bool ProbeUsesHDRISun() const;
         FEnvironmentSunSettings SunSettings() const;
     };
     class Scene : public SceneData

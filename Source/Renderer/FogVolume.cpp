@@ -54,6 +54,7 @@ void BuildFogVolumePass(Renderer* renderer, RendererUBO const* globals, Renderer
     const auto scaledSize = [scale](uint32_t size) { return (size * scale + 99u) / 100u; };
     const RHIExtent2D traceExtent{scaledSize(input.extent.x), scaledSize(input.extent.y)};
     const bool grid = config.froxel.enabled || surfaceFog;
+    const bool lightBVH = grid && input.kind == RendererKind::Raster && RasterFogUsesLightBVH(config);
     const bool probes = grid && config.froxel.probeLighting && !config.froxel.slab &&
         input.kind == RendererKind::Raster && scene.probeVolumeBuffer != kInvalidHandle;
     const auto field = grid ? Froxel::Allocate(renderer, input, config.froxel, hiz) : Froxel::Field{};
@@ -97,14 +98,19 @@ void BuildFogVolumePass(Renderer* renderer, RendererUBO const* globals, Renderer
         RHIDeviceQueueType::Graphics, 0,
         [=](PassHandle p, Renderer* r)
         {
-            auto shader = traceShadows ? "Data/Shaders/ECSFogVolume.spv" : "Data/Shaders/ECSFogVolume_NoRT.spv";
-            if (probes)
-                shader = traceShadows ? "Data/Shaders/ECSFroxelLight_APV.spv" : "Data/Shaders/ECSFroxelLight_APV_NoRT.spv";
-            else if (grid)
-                shader = traceShadows ? "Data/Shaders/ECSFroxelLight.spv" : "Data/Shaders/ECSFroxelLight_NoRT.spv";
-            else if (scaled)
-                shader = traceShadows ? "Data/Shaders/ECSFogVolume_Scaled.spv" : "Data/Shaders/ECSFogVolume_NoRT_Scaled.spv";
-            r->BindShader(p, RHIShaderStageBits::Compute, "main", r->GetApplication()->ResolveRelativePathBase(shader));
+            auto shader = grid ? Format("Data/Shaders/ECSFroxelLight{}{}{}.spv", lightBVH ? "_BVH" : "",
+                                        probes ? "_APV" : "", traceShadows ? "" : "_NoRT")
+                               : Format("Data/Shaders/ECSFogVolume{}{}.spv", traceShadows ? "" : "_NoRT",
+                                        scaled ? "_Scaled" : "");
+            // Specialize the light loop so All lights pays no sampling overhead
+            // and Sun Only can discard finite emitter code entirely.
+            r->BindShader(p, RHIShaderStageBits::Compute, "main", r->GetApplication()->ResolveRelativePathBase(shader),
+                          grid ? AsBytes(AsSpan(field.params.lighting)) : Span<const char>{});
+            if (lightBVH)
+            {
+                r->BindBufferStorageRead(p, scene.lightBVHNodeBuffer, stage, "lightBVHNodes");
+                r->BindBufferStorageRead(p, scene.lightBVHLightIndexBuffer, stage, "lightBVHLightIndices");
+            }
             if (probes)
             {
                 // The surface pass publishes the same probe atlas. Its bindless

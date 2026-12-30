@@ -242,13 +242,24 @@ foreach(SlangFile IN LISTS SLANG_FILES)
         add_dependencies(Foundation_Shaders Shader_ECSFroxelPT_Ambient)
     endif()
     if (ShaderName STREQUAL "ECSFroxelLight")
-        slangc_compile("Shader_ECSFroxelLight_APV"
-            SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "ECSFroxelLight_APV"
-            CAPABILITIES ${ShaderCapabilities} DEFINES FOG_RT_SHADOWS=1 FOG_PROBES=1)
-        slangc_compile("Shader_ECSFroxelLight_APV_NoRT"
-            SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "ECSFroxelLight_APV_NoRT"
-            DEFINES FOG_RT_SHADOWS=0 FOG_PROBES=1)
-        add_dependencies(Foundation_Shaders Shader_ECSFroxelLight_APV Shader_ECSFroxelLight_APV_NoRT)
+        # Only the sampled BVH variants need the tree and light index bindings.
+        foreach(variant APV BVH BVH_APV)
+            set(name "ECSFroxelLight_${variant}")
+            set(defines)
+            if (variant MATCHES "APV")
+                list(APPEND defines FOG_PROBES=1)
+            endif()
+            if (variant MATCHES "BVH")
+                list(APPEND defines FOG_LIGHT_BVH=1)
+            endif()
+            slangc_compile("Shader_${name}"
+                SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${name}"
+                CAPABILITIES ${ShaderCapabilities} DEFINES FOG_RT_SHADOWS=1 ${defines})
+            slangc_compile("Shader_${name}_NoRT"
+                SOURCE "${SlangFile}" OUTPUT_DIR "${SHADER_BUILD_DIR}" OUTPUT_NAME "${name}_NoRT"
+                DEFINES FOG_RT_SHADOWS=0 ${defines})
+            add_dependencies(Foundation_Shaders "Shader_${name}" "Shader_${name}_NoRT")
+        endforeach()
     endif()
     if (ShaderName STREQUAL "ECSFogVolume" OR ShaderName STREQUAL "ECSFroxelLight")
         list(APPEND ShaderDefines FOG_RT_SHADOWS=1)

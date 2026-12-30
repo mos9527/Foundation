@@ -285,7 +285,7 @@ namespace Editor
             return changed;
         }
 
-        static void LightProposals(CameraView& view, LightSampler& spatial, bool& temporal)
+        static void SpatialProposal(CameraView& view, LightSampler& spatial)
         {
             UI::Property("Spatial proposal");
             int sampler = int(spatial);
@@ -294,6 +294,13 @@ namespace Editor
                 spatial = LightSampler(sampler);
                 view.rebuild = true;
             }
+        }
+
+        static void LightProposals(CameraView& view, LightSampler& spatial, bool& temporal)
+        {
+            SpatialProposal(view, spatial);
+            if (view.pipeline == Pipeline::Raster)
+                ImGui::SetItemTooltip("Also selects the local light proposal for the fog Light sampler.");
             UI::Property("Temporal proposal");
             int mode = int(temporal);
             if (ImGui::Combo("##temporalProposal", &mode, "Uniform\0NEE-AT\0"))
@@ -718,6 +725,74 @@ namespace Editor
             ImGui::EndDisabled();
         }
 
+        void MainLightControl(Workspace& w)
+        {
+            auto& scene = *w.scene;
+            auto source = scene.mainLightSource;
+            bool mapped = scene.useEnvironmentMap && scene.environmentMap;
+            bool split = mapped && scene.gpu->HasEnvironmentMap() && scene.environmentSun.diameter > 0;
+            bool hdri = source == MainLightSource::HDRI || (source == MainLightSource::Auto && split);
+            auto selected = std::ranges::find_if(scene.lights, [&](auto const& light)
+            {
+                if ((light.light.flags & kGSLightTypeMask) != kGSLightTypeDirectional) return false;
+                return source == MainLightSource::Auto ? scene.nodes[light.node].visible : light.documentID == scene.mainLightID;
+            });
+            String label = hdri ? "HDRI Sun" : selected != scene.lights.end() ? scene.nodes[selected->node].name :
+                           source == MainLightSource::Auto ? "None" : "Missing light";
+            if (source == MainLightSource::Auto)
+                label = Format("Auto / {}", label);
+            ImGui::BeginDisabled(bool(w.game) || w.BakeModeLocked());
+            UI::Property("Main Light");
+            if (ImGui::BeginCombo("##mainLight", label.c_str(), ImGuiComboFlags_HeightLarge))
+            {
+                auto choose = [&](MainLightSource choice, uint64_t id = 0)
+                {
+                    scene.mainLightSource = choice;
+                    scene.mainLightID = id;
+                    if (choice == MainLightSource::HDRI && scene.environmentSunMode == EnvironmentSunMode::Off)
+                        scene.environmentSunMode = EnvironmentSunMode::Auto;
+                    w.environmentFailed = false;
+                    w.Edited("Choose Main Light", Fields(Section::Settings));
+                };
+                if (ImGui::Selectable("Auto", source == MainLightSource::Auto))
+                    choose(MainLightSource::Auto);
+                ImGui::SetItemTooltip("Use the extracted HDRI sun if present, otherwise the first visible directional light.");
+                ImGui::BeginDisabled(!mapped);
+                if (ImGui::Selectable("HDRI Sun", source == MainLightSource::HDRI))
+                    choose(MainLightSource::HDRI);
+                ImGui::EndDisabled();
+                ImGui::SetItemTooltip("Requires an HDRI in Environment. Enables sun extraction if off.");
+                ImGui::SeparatorText("Scene directionals");
+                for (auto const& light : scene.lights)
+                {
+                    if ((light.light.flags & kGSLightTypeMask) != kGSLightTypeDirectional) continue;
+                    auto const& node = scene.nodes[light.node];
+                    ImGui::PushID(&light);
+                    ImGui::BeginDisabled(!node.visible || !light.documentID);
+                    if (ImGui::Selectable(Format("{}  (#{})", node.name, light.documentID).c_str(),
+                                          source == MainLightSource::SceneLight && scene.mainLightID == light.documentID))
+                        choose(MainLightSource::SceneLight, light.documentID);
+                    ImGui::EndDisabled();
+                    ImGui::PopID();
+                }
+                ImGui::EndCombo();
+            }
+            ImGui::EndDisabled();
+            ImGui::SetItemTooltip("Shared by Sun Only shadows and fog in all raster views. APV uses its own Sun source.");
+            if (source == MainLightSource::SceneLight && (selected == scene.lights.end() || !scene.nodes[selected->node].visible))
+                ImGui::TextWrapped("Main light hidden or missing. Sun Only has no light.");
+            if (source == MainLightSource::HDRI)
+            {
+                w.environmentPreview = true;
+                if (!mapped || scene.environmentSunMode == EnvironmentSunMode::Off)
+                    ImGui::TextWrapped("Enable an HDRI and Sun extraction in Environment.");
+                else if (!w.environmentHandles.specular.IsValid() || scene.SunSettings() != scene.publishedSunSettings)
+                    ImGui::TextDisabled("Preparing the HDRI sun...");
+                else if (!split)
+                    ImGui::TextWrapped("No compact sun detected. Check Sun extraction in Environment.");
+            }
+        }
+
         void RenderProperties(Workspace& w, int view, Sections& sections)
         {
             auto& v = w.View(view);
@@ -770,7 +845,8 @@ namespace Editor
                               progressive
                                   ? "fog shadow samples"
                                   : "froxel grid fog start range depth distribution budget culling Hi-Z temporal "
-                                    "reprojection history cubic resolve marching quality view steps shadow steps render scale resolution"))
+                                    "reprojection history cubic resolve marching quality view steps shadow steps render scale resolution "
+                                    "fog lights light sampler local spatial proposal light BVH uniform sun only APV"))
             {
                 if (progressive)
                     v.reset |= UIntProperty("Shadow samples", ubo.ptFogShadowSamples, 1, 16);
@@ -843,7 +919,33 @@ namespace Editor
                             ImGui::EndCombo();
                         }
                         if (raster)
+                        {
+                            if (!grid.slab)
+                            {
+                                UI::Property("Fog lights");
+                                int mode = int(grid.rasterLights);
+                                if (ImGui::Combo("##rasterFogLights", &mode, kRasterFogLights, int(std::size(kRasterFogLights))))
+                                {
+                                    grid.rasterLights = RasterFogLights(mode);
+                                    v.rebuild = true;
+                                }
+                                ImGui::SetItemTooltip("Light sampler keeps all directional lights and samples one local light "
+                                                      "per fog sample. Sun Only keeps the Main Light "
+                                                      "from Raster lighting. Ambient, APV and emission are unchanged.");
+                                if (grid.EffectiveRasterLights() != grid.rasterLights)
+                                    ImGui::TextDisabled("Using all lights without fog history");
+                                else if (grid.rasterLights == RasterFogLights::SampleOneLocal)
+                                {
+                                    ImGui::PushID("fog");
+                                    SpatialProposal(v, cfg.rasterLightSampler);
+                                    ImGui::SetItemTooltip("Shared with Raster lighting. Light BVH favors strong nearby lights "
+                                                          "at the fog sample. Uniform gives each local light equal probability. "
+                                                          "Fog uses its own history without surface NEE-AT feedback.");
+                                    ImGui::PopID();
+                                }
+                            }
                             v.rebuild |= ImGui::Checkbox("APV fog lighting", &grid.probeLighting);
+                        }
                         else
                         {
                             UI::Property("Fog lighting");
@@ -935,7 +1037,7 @@ namespace Editor
                     ImGui::SetItemTooltip("Use each material's Face culling mode for rasterized meshes. "
                                           "Turn off to show both sides of all triangles.");
                 }
-                if (sections.Show("Raster lighting", "force hard shadows shadow preset sun only first directional local direct light sampling "
+                if (sections.Show("Raster lighting", "force hard shadows shadow preset sun only main light HDRI directional local direct light sampling "
                                                      "reflections indirect lighting quality presets proposal light BVH NEE-AT "
                                                      "probes render scale resolution GI screen traces upsampling bilateral bilinear"))
                 {
@@ -946,6 +1048,7 @@ namespace Editor
                     ImGui::BeginDisabled(bakedOnly);
                     UI::Property("Lighting Quality");
                     RasterLightingQuality(v);
+                    MainLightControl(w);
                     const bool rawShadows = v.display == Display::RTDirect || v.display == Display::RTVisibility;
                     if (!caps.raytracingInline)
                         ImGui::TextDisabled("Hardware ray queries unavailable");
@@ -961,13 +1064,13 @@ namespace Editor
                     ImGui::BeginDisabled(!traceShadows);
                     UI::Property("Shadow preset");
                     int shadowPreset = (cfg.viewFlags & ViewFlagsBits::RasterSunOnlyShadows) ? 1 : 0;
-                    if (ImGui::Combo("##shadowPreset", &shadowPreset, "All lights\0Sun Only (first directional)\0"))
+                    if (ImGui::Combo("##shadowPreset", &shadowPreset, "All lights\0Sun Only\0"))
                     {
                         if (shadowPreset) cfg.viewFlags |= ViewFlagsBits::RasterSunOnlyShadows;
                         else cfg.viewFlags &= ~ViewFlagsBits::RasterSunOnlyShadows;
                         v.rebuild = true;
                     }
-                    ImGui::SetItemTooltip("Sun Only uses the first visible directional light's Cast shadows setting. "
+                    ImGui::SetItemTooltip("Sun Only uses the Main Light's Cast shadows setting. "
                                           "Other lights use unshadowed center samples. Skips Light BVH and NEE-AT.");
                     UI::Property("Direct shadow casters");
                     int casters = int(cfg.rasterShadowCasters);
@@ -1171,7 +1274,7 @@ namespace Editor
             if (!progressive &&
                 sections.Show("Denoising",
                               "NVIDIA NRD RELAX denoiser temporal diffuse specular history checkerboard lighting "
-                              "sampling resolution auto DIRECT reconstruction confidence spatial"))
+                              "sampling resolution auto DIRECT reconstruction confidence spatial atrous iterations"))
             {
                 if (raster)
                 {
@@ -1186,6 +1289,12 @@ namespace Editor
                     ImGui::BeginDisabled(!preview && mode == RasterDenoiser::Raw);
                     v.rebuild |= ImGui::Checkbox("Temporal accumulation", &cfg.rasterDenoiseTemporal);
                     ImGui::SetItemTooltip("Accumulate lighting over time. Also stabilizes GTAO before lighting when enabled.");
+                    if (FOUNDATION_WITH_NRD && !preview && mode != RasterDenoiser::Raw &&
+                        (screenGI || (mode == RasterDenoiser::RELAX && (cfg.viewFlags & ViewFlagsBits::EnableRasterRTShadows))))
+                    {
+                        v.rebuild |= UIntProperty("RELAX iterations", cfg.rasterRelaxIterations, 2, 8);
+                        ImGui::SetItemTooltip("Number of A-trous spatial filtering passes. Fewer passes save GPU time but can leave more noise.");
+                    }
                     if (preview || mode == RasterDenoiser::DIRECT)
                     {
                         v.rebuild |= ImGui::Checkbox("DIRECT spatial filter", &cfg.rasterDirectSpatial);
@@ -1506,7 +1615,7 @@ namespace Editor
         void EnvironmentProperties(Workspace& w, Sections& sections)
         {
             if (!sections.Show("Environment light",
-                               "source solid color tint strength power HDRI map azimuth rotation cast shadows sun extraction threshold angle prefiltered sky preview mip"))
+                               "source solid color tint strength power HDRI map azimuth rotation cast shadows main light directional sun extraction threshold angle prefiltered sky preview mip"))
                 return;
             auto& scene = *w.scene;
             bool mapped = scene.environmentMap && scene.useEnvironmentMap;
@@ -1542,6 +1651,7 @@ namespace Editor
             w.EditValue(ImGui::Checkbox("Cast shadows", &scene.environmentUseShadow), "Edit Environment",
                         Section::Settings);
             ImGui::SetItemTooltip("Cast shadows for the extracted sun and for direct environment samples in path tracing.");
+            MainLightControl(w);
             if (mapped)
             {
                 w.EditValue(FloatProperty("Azimuth", scene.environmentAzimuth, -360.f, 360.f, "%.1f deg"),

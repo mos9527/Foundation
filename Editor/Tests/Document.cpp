@@ -165,6 +165,8 @@ namespace
         scene.renderSettings.Apply(view, streaming);
         CHECK(view.sdrViewLUT == 0);
         CHECK(view.config.rasterDenoiser == RasterDenoiser::Auto);
+        CHECK(view.config.rasterRelaxIterations == 2 && view.config.froxel.historyMissSamples == 2);
+        CHECK(view.config.froxel.rasterLights == RasterFogLights::SampleOneLocal);
         CHECK(view.config.EffectiveRasterDenoiser(false, true) == RasterDenoiser::DIRECT);
         CHECK(view.config.EffectiveRasterDenoiser(true, true) == RasterDenoiser::RELAX);
         CHECK(view.config.EffectiveRasterDenoiser(false, false) == RasterDenoiser::DIRECT);
@@ -183,6 +185,9 @@ namespace
         scene.renderSettings.Apply(view, streaming);
         CHECK(view.config.rasterDenoiser == RasterDenoiser::DIRECT);
         CHECK(!read(R"({"format":"Foundation Scene","version":1,"render":{"raster":{"rasterDenoiser":42}}})"));
+        CHECK(read(R"({"format":"Foundation Scene","version":1,"render":{"raster":{"rasterRelaxIterations":99}}})"));
+        scene.renderSettings.Apply(view, streaming);
+        CHECK(view.config.rasterRelaxIterations == 8);
         CHECK(read(R"({"format":"Foundation Scene","version":1,"render":{"raster":{"rasterLocalLightPeriod":0}}})"));
         scene.renderSettings.Apply(view, streaming);
         CHECK(view.config.rasterLocalLightSamples == 0 && view.config.rasterDenoiser == RasterDenoiser::Auto);
@@ -191,13 +196,26 @@ namespace
         CHECK(view.config.rasterLocalLightSamples == 1);
         CHECK(!read(R"({"format":"Foundation Scene","version":1,"render":{"raster":{"rasterLocalLightSamples":3}}})"));
         CHECK(read(R"({"format":"Foundation Scene","version":1,"render":{"froxel":{
-            "range":12,"startDistance":42,"historyWeight":1.5,"historyMissSamples":0,
+            "range":12,"startDistance":42,"historyWeight":1.5,"historyMissSamples":0,"rasterLights":99,
             "depthDistributionScale":0,"budgetMiB":1,"slices":0}}})"));
         scene.renderSettings.Apply(view, streaming);
         CHECK(view.config.froxel.startDistance == FroxelSettings::MaxStart(12) &&
               view.config.froxel.historyWeight == .98f && view.config.froxel.historyMissSamples == 1);
         CHECK(view.config.froxel.depthDistributionScale == 1 && view.config.froxel.budgetMiB == 16 &&
               view.config.froxel.slices == 1);
+        CHECK(view.config.froxel.rasterLights == RasterFogLights::SampleOneLocal);
+        CHECK(read(R"({"format":"Foundation Scene","version":1,"render":{"froxel":{"rasterLights":0}}})"));
+        scene.renderSettings.Apply(view, streaming);
+        CHECK(view.config.froxel.rasterLights == RasterFogLights::All);
+        FroxelSettings fog;
+        CHECK(fog.EffectiveRasterLights() == RasterFogLights::SampleOneLocal);
+        fog.temporal = false;
+        CHECK(fog.EffectiveRasterLights() == RasterFogLights::All);
+        fog.temporal = true;
+        fog.historyWeight = 0;
+        CHECK(fog.EffectiveRasterLights() == RasterFogLights::All);
+        fog.rasterLights = RasterFogLights::SunOnly;
+        CHECK(fog.EffectiveRasterLights() == RasterFogLights::SunOnly);
         CHECK(read(R"({"format":"Foundation Scene","version":1,"settings":{"sdrViewLUT":1},
             "render":{"renderer":"rtpt","resolutionPreset":99,"raster":{"taa":{"sampleCount":0}},
                       "postprocess":{"hdrViewLUT":-1,"bloom":{"enableBloom":true}}}})"));
@@ -205,7 +223,7 @@ namespace
         CHECK(view.pipeline == Pipeline::Realtime && view.resolutionPreset == 0 && view.taa.sampleCount == 2);
         CHECK(view.config.froxel.enabled && view.config.transparency == RasterTransparency::ForwardReference);
         CHECK(view.config.froxel.temporal && view.config.froxel.cubic && view.config.froxel.startDistance == 0 &&
-              view.config.froxel.historyWeight == .9f && view.config.froxel.historyMissSamples == 4);
+              view.config.froxel.historyWeight == .9f && view.config.froxel.historyMissSamples == 2);
         CHECK(view.config.froxel.depthCull && view.config.froxel.depthDistributionScale == 32 &&
               view.config.froxel.budgetMiB == 384);
         CHECK(view.enableBloom && view.sdrViewLUT == 1 && view.hdrViewLUT == kDefaultViewLUTHdr);
@@ -255,6 +273,7 @@ namespace
         view.config.fogRenderScalePercent = 33;
         view.config.froxel.enabled = false;
         view.config.froxel.probeLighting = false;
+        view.config.froxel.rasterLights = RasterFogLights::SunOnly;
         view.config.froxel.lighting = 2;
         view.config.froxel.slices = 320;
         view.config.froxel.budgetMiB = 160;
@@ -263,7 +282,7 @@ namespace
         view.config.froxel.startDistance = 7.5f;
         view.config.froxel.temporal = view.config.froxel.cubic = false;
         view.config.froxel.historyWeight = .82f;
-        view.config.froxel.historyMissSamples = 2;
+        view.config.froxel.historyMissSamples = 4;
         view.config.transparency = RasterTransparency::AVBOIT;
         view.config.oitAdaptive = false;
         view.config.oitGridShading = true;
@@ -281,6 +300,7 @@ namespace
         view.config.rasterDenoiser = RasterDenoiser::DIRECT;
         view.config.rasterDirectSpatial = false;
         view.config.rasterDirectConfidence = 2;
+        view.config.rasterRelaxIterations = 3;
         view.config.cullFlags = CullFlagsBits::Backface;
         view.gtao.radiusWorld = 3.5f;
         view.taa.sampleCount = 16;
@@ -345,6 +365,7 @@ namespace
             CHECK(restored.config.rasterShadowCasters == RasterShadowCasters::CutoutOnly);
             CHECK(restored.config.rasterDenoiser == RasterDenoiser::DIRECT && !restored.config.rasterDirectSpatial &&
                   restored.config.rasterDirectConfidence == 2 && !restored.config.rasterDirectDebug);
+            CHECK(restored.config.rasterRelaxIterations == 3);
             CHECK(restored.config.rasterLightSampler == LightSampler::Uniform && !restored.config.rasterNEEAT && !restored.config.ptNEEAT);
             CHECK(restored.ubo.neeATHistoryShare == .75f && restored.ubo.neeATMinSamples == 3 &&
                   restored.ubo.neeATWeightExponent == 1.f);
@@ -353,10 +374,10 @@ namespace
                   restored.ubo.neeATCandidates == 4);
             CHECK(restored.ubo.ptSamplesPerPixel == 7 && !restored.config.ptSharc && restored.taa.sampleCount == 16);
             CHECK(!restored.config.froxel.enabled && restored.config.froxel.lighting == 2 &&
-                  !restored.config.froxel.probeLighting &&
+                  !restored.config.froxel.probeLighting && restored.config.froxel.rasterLights == RasterFogLights::SunOnly &&
                   !restored.config.froxel.temporal && !restored.config.froxel.cubic &&
                   restored.config.froxel.startDistance == 7.5f && restored.config.froxel.historyWeight == .82f &&
-                  restored.config.froxel.historyMissSamples == 2 &&
+                  restored.config.froxel.historyMissSamples == 4 &&
                   restored.config.froxel.slices == 320 && !restored.config.froxel.depthCull &&
                   restored.config.froxel.budgetMiB == 160 && restored.config.froxel.depthDistributionScale == 43.5f &&
                   restored.config.transparency == RasterTransparency::AVBOIT &&

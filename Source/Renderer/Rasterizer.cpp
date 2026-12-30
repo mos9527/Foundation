@@ -526,7 +526,10 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
             if (useRTShadows || exactProbes)
                 BuildGPUSceneAccelerationStructureUpdatePass(renderer, gpu);
             RasterDirectSamples direct;
-            if (layered || (useRTShadows && cfg.EffectiveRasterLocalLightSamples()))
+            const bool fog = !disableRT && gpu.volumeBuffer != kInvalidHandle;
+            const bool fogGrid = fog && (cfg.froxel.enabled || layered);
+            if (layered || (useRTShadows && cfg.EffectiveRasterLocalLightSamples()) ||
+                (fogGrid && RasterFogUsesLightBVH(cfg)))
                 BuildGPUSceneLightBVHRefitPasses(renderer, gpu, GlobalUBO);
             if (useRTShadows)
             {
@@ -595,9 +598,8 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                 effectCtx.probeGI = renderer->CreateResource("Screen probe GI",
                     RHITextureDesc{.usage = RHITextureUsageBits::StorageImage | RHITextureUsageBits::SampledImage,
                                    .extent = {w, h, 1}, .format = RHIResourceFormat::R32Uint, .arrayLayers = giLayers});
-            const bool fog = !disableRT && gpu.volumeBuffer != kInvalidHandle;
             // Only the final lighting writer can apply extinction and in-scattering.
-            const bool fuseFog = fog && !cfg.froxel.display && (cfg.froxel.enabled || layered);
+            const bool fuseFog = fogGrid && !cfg.froxel.display;
             const bool fogInLighting = fuseFog && !screenLighting;
             Froxel::Field field{};
             auto fogDepth = cullOcclusion ? Froxel::DepthPyramid{HIZ.Current(), HIZSampler, HIZMips} : Froxel::DepthPyramid{};

@@ -432,8 +432,7 @@ bool GPUScene::Details::PrepareProbes(GPUSceneTables const& tables, UpdateResult
                     // denoiser key, since the filtered probe light list can omit the primary sun.
                     res.probeHash = FNV1a64CombineBytes(res.probeHash, &l, sizeof(l));
                     auto light = l;
-                    if (tables.lights.size() > 1 && GSLightTypeCPU(tables.lights[1]) == kGSLightTypeDirectional &&
-                        light.direction == tables.lights[1].direction)
+                    if (res.rasterMainLight && light.direction == tables.lights[res.rasterMainLight].direction)
                         light.position = light.direction = float3(0);
                     mSunMotionProbeHash = FNV1a64CombineBytes(mSunMotionProbeHash, &light, sizeof(light));
                 }

@@ -12,6 +12,13 @@
 void CullFogVolumes(RendererUBO& view, GPUScene const& scene, float range, float startDistance = 0.f);
 void AllocateFogOutputs(Renderer* renderer, RendererOutputs& outputs);
 
+// A raster grid can use the local-light tree even with Sun Only surface shadows or no RT.
+inline bool RasterFogUsesLightBVH(RendererConfig const& config)
+{
+    return config.froxel.EffectiveRasterLights() == RasterFogLights::SampleOneLocal &&
+           config.rasterLightSampler == LightSampler::BVH;
+}
+
 // Composite single scattering over linear surface AOVs. The original inputs may be retained
 // by the surface denoiser or reused while tracing is paused, so publish new output handles.
 enum class FogComposite { Standalone, Lighting };

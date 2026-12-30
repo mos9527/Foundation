@@ -1108,6 +1108,24 @@ namespace Editor
         return mask;
     }
 
+    uint32_t SceneData::MainDirectional(bool hdriSun) const
+    {
+        if (mainLightSource == MainLightSource::HDRI)
+            return hdriSun ? 1u : 0u;
+        if (mainLightSource == MainLightSource::Auto && hdriSun)
+            return 1;
+        uint32_t ordinal = uint32_t(hdriSun);
+        for (auto const& light : lights)
+        {
+            if ((light.light.flags & kGSLightTypeMask) != kGSLightTypeDirectional || !nodes[light.node].visible)
+                continue;
+            ++ordinal;
+            if (mainLightSource == MainLightSource::Auto || (mainLightID && light.documentID == mainLightID))
+                return ordinal;
+        }
+        return 0;
+    }
+
     bool SceneData::IsProbeSun(SceneLight const& light) const
     {
         if (!light.contributeGI || (light.light.flags & kGSLightTypeMask) != kGSLightTypeDirectional)
@@ -1116,14 +1134,18 @@ namespace Editor
                (probeSunSource == ProbeSunSource::SceneNode && nodes[light.node].documentID == probeSunNodeID);
     }
 
+    bool SceneData::ProbeUsesHDRISun() const
+    {
+        // APV Auto defers to authored directionals, including animated or hidden ones.
+        return probeSunSource == ProbeSunSource::HDRI ||
+               (probeSunSource == ProbeSunSource::Auto && std::ranges::none_of(lights, [](auto const& l)
+                { return (l.light.flags & kGSLightTypeMask) == kGSLightTypeDirectional; }));
+    }
+
     FEnvironmentSunSettings SceneData::SunSettings() const
     {
-        // Auto defers to authored directionals, including animated or hidden ones. An explicit
-        // HDRI choice keeps those lights as fixed contributors to the probe bake.
-        if (environmentSunMode == EnvironmentSunMode::Off || probeSunSource == ProbeSunSource::SceneNode)
-            return {};
-        if (probeSunSource == ProbeSunSource::Auto && std::ranges::any_of(lights, [](auto const& l)
-            { return (l.light.flags & kGSLightTypeMask) == kGSLightTypeDirectional; }))
+        if (environmentSunMode == EnvironmentSunMode::Off ||
+            (mainLightSource != MainLightSource::HDRI && !ProbeUsesHDRISun()))
             return {};
         return {environmentSunMode, environmentSunMode == EnvironmentSunMode::Manual ? environmentSunThreshold : 10.f};
     }
@@ -1237,14 +1259,14 @@ namespace Editor
         add(volume.sunCenter);
         add(volume.sunTangent);
         add(volume.sunHalfArc);
-        // With sky-only PRT the sun bounce is still baked into the fixed term.
+        // A split disk outside the APV sun arc still contributes to the fixed term.
         bool split = useEnvironmentMap && environmentMap && SunSettings().mode != EnvironmentSunMode::Off;
         if (!volume.sun.empty() && (split || volume.AzimuthSun()))
         {
             add(split);
             add(environmentUseShadow);
         }
-        if (volume.transfer.empty() || (split && volume.sun.empty()))
+        if (volume.transfer.empty() || (split && (volume.sun.empty() || !ProbeUsesHDRISun())))
         {
             add(environmentPower);
             add(useEnvironmentMap);
@@ -1593,6 +1615,7 @@ namespace Editor
         auto count = uint32_t(std::count_if(volumes.begin(), volumes.end(), visibleVolume));
         auto reflections = ReflectionRows();
         auto t = gpu->BeginScene(uint32_t(instanceNodes.size()), uint32_t(materials.size()), lightCount, true, count);
+        t.mainDirectional = MainDirectional(split);
         t.probeField = probeHandle;
         t.reflectionProbes = reflections;
         volumeNodes.clear();
@@ -1652,6 +1675,8 @@ namespace Editor
                         .params = {diameter, 0, 0, 0}};
             bakeLights.push_back(sun);
             bakeLights.back().flags |= to_integer(GSLightFlagsBits::EnvironmentSun);
+            if (!ProbeUsesHDRISun())
+                bakeLights.back().flags |= to_integer(GSLightFlagsBits::FixedProbeLight);
             sun.flags |= to_integer(GSLightFlagsBits::BakedDiffuse);
             t.lights[lightIndex++] = sun;
         }

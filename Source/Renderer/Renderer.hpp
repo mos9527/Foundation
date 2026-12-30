@@ -157,6 +157,7 @@ struct RendererConfig
     bool rasterDenoiseTemporal{true};
     bool rasterDirectSpatial{true};
     uint32_t rasterDirectConfidence{0}; // 0 hybrid, 1 sampling prior, 2 observed moments.
+    uint32_t rasterRelaxIterations{2}; // RELAX A-trous passes (2-8), independent of path tracing.
     uint32_t const* rasterDirectDebug{}; // Optional live diagnostic channel. Lifetime matches the graph.
     bool rasterBilinearUpsampling{false}; // Final lighting composition only. Default to edge-aware bilateral filtering.
     RasterShadowCasters rasterShadowCasters{};

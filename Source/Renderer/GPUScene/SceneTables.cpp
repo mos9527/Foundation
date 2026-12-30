@@ -132,12 +132,16 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
 {
     UpdateResult res{};
     CHECK_MSG(!tables.lights.empty(), "Scene must contain an environment light");
-    // Sun Only uses the first submitted directional, immediately after the environment.
+    // Keep the derived HDRI sun in slot 1 for PT. Stable order gives each directional
+    // a table index equal to its one-based ordinal, independent of local lights.
     std::stable_sort(tables.lights.begin(), tables.lights.end(), [](GSLight const& a, GSLight const& b)
                      { return GSLightTypeCPU(a) < GSLightTypeCPU(b); });
     GSLight& environment = tables.lights.front();
     CHECK_MSG(GSLightTypeCPU(environment) == kGSLightTypeEnvironment,
               "First light must be an environment light, got {}", GSLightTypeCPU(environment));
+    if (tables.mainDirectional < tables.lights.size() &&
+        GSLightTypeCPU(tables.lights[tables.mainDirectional]) == kGSLightTypeDirectional)
+        res.rasterMainLight = tables.mainDirectional;
     // When not using a HDRI, we set env's radiance to 0...so it in effect never particpates in NEE evaluation
     // and improves NEE for the rest of the lights.
     environment.params.y =
@@ -308,7 +312,7 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
     res.lightsHash = FNV1a64(tables.lights);
     // Moving local lights should not restart temporal reconstruction across the entire image.
     // Keep the full lightsHash for uploads, TLAS and light BVH updates.
-    mSunMotionLightHash = kFNV1a64OffsetBasis;
+    mSunMotionLightHash = FNV1a64Combine(kFNV1a64OffsetBasis, res.rasterMainLight);
     size_t areaIndex = 0;
     for (size_t i = 0; i < tables.lights.size(); ++i)
     {
@@ -333,15 +337,15 @@ GPUScene::UpdateResult GPUScene::Details::EndScene(GPUSceneTables& tables, GPUSc
             light.params.y = reference.y;
             light.power = reference.z;
         }
-        if (i == 1 && type == kGSLightTypeDirectional)
+        if (res.rasterMainLight && i == res.rasterMainLight)
             light.position = light.direction = float3(0);
         mSunMotionLightHash = FNV1a64CombineBytes(mSunMotionLightHash, &light, sizeof(light));
     }
     mAreaLightHistory.resize(areaIndex);
     // Strict consumers still invalidate on any sun transform change.
     mLightHistoryHash = mSunMotionLightHash;
-    if (tables.lights.size() > 1 && GSLightTypeCPU(tables.lights[1]) == kGSLightTypeDirectional)
-        mLightHistoryHash = FNV1a64CombineBytes(mLightHistoryHash, &tables.lights[1], sizeof(GSLight));
+    if (res.rasterMainLight)
+        mLightHistoryHash = FNV1a64CombineBytes(mLightHistoryHash, &tables.lights[res.rasterMainLight], sizeof(GSLight));
     res.materials = UploadTable(mMaterialBuffer, tables.materials, res.materialsHash,
                                 owner.mLastUpdateResult.materials, owner.mLastUpdateResult.materialsHash);
     // The binding table is one contiguous snapshot. Pass its device address at recording time so
@@ -491,6 +495,7 @@ uint64_t GPUScene::UpdateUBO(RendererUBO& globals) const
     globals.motionHistoryHeld = mImpl->mHoldMotionHistory;
     globals.materials = mLastUpdateResult.materials;
     globals.lights = mLastUpdateResult.lights;
+    globals.rasterMainLight = mLastUpdateResult.rasterMainLight;
     globals.emissiveClusters = mLastUpdateResult.emissiveClusters;
     globals.lightBVHNodes = mLastUpdateResult.lightBVH.nodes;
     globals.lightBVHLightIndices = mLastUpdateResult.lightBVH.lightIndices;
@@ -572,8 +577,8 @@ uint64_t GPUScene::GetReprojectionHistoryKey(HistoryDomain domain) const
 float GPUScene::UpdateSunConfidence(float3& previousSun) const
 {
     float3 sun(0);
-    if (GetLightCount() > 1 && GSLightTypeCPU(mCommittedLights[1]) == kGSLightTypeDirectional)
-        sun = mCommittedLights[1].direction;
+    if (mLastUpdateResult.rasterMainLight)
+        sun = mCommittedLights[mLastUpdateResult.rasterMainLight].direction;
     // For small rotations the chord between unit directions approximates radians.
     float confidence = std::max(0.f, 1 - 100 * length(sun - previousSun));
     previousSun = sun;

@@ -346,6 +346,7 @@ namespace
             else
             {
                 settings.enableAntiFirefly = true;
+                settings.atrousIterationNum = std::clamp(config.rasterRelaxIterations, 2u, 8u);
                 settings.diffuseMaxAccumulatedFrameNum = std::min(settings.diffuseMaxAccumulatedFrameNum, limit);
                 settings.specularMaxAccumulatedFrameNum = std::min(settings.specularMaxAccumulatedFrameNum, limit);
                 settings.historyFixFrameNum = std::min(settings.historyFixFrameNum, limit - 1);

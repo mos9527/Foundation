@@ -101,7 +101,7 @@ namespace Editor
                 ImGui::EndCombo();
             }
             bool hdri = source == ProbeSunSource::HDRI ||
-                        (source == ProbeSunSource::Auto && map && scene.SunSettings().mode != EnvironmentSunMode::Off);
+                        (map && scene.ProbeUsesHDRISun() && scene.SunSettings().mode != EnvironmentSunMode::Off);
             if (hdri)
             {
                 w.environmentPreview = true;

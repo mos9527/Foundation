@@ -389,6 +389,7 @@ namespace Editor
                             remap(Identity(item));
                     });
         remap(scene.probeSunNodeID);
+        remap(scene.mainLightID);
         for (auto& node : scene.nodes)
             remap(node.instanceRoot);
         for (auto& clip : scene.clips)

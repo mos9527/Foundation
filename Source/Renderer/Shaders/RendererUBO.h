@@ -58,6 +58,7 @@ public struct UBO
 
     // Scene lights and light BVH
     RENDERER_UBO_MEMBER GSOffsetCount lights RENDERER_UBO_DEFAULT();
+    RENDERER_UBO_MEMBER uint32_t rasterMainLight RENDERER_UBO_DEFAULT(0u); // Relative directional light index, zero if absent.
     RENDERER_UBO_MEMBER GSOffsetCount emissiveClusters RENDERER_UBO_DEFAULT();
     RENDERER_UBO_MEMBER GSOffsetCount lightBVHNodes RENDERER_UBO_DEFAULT();
     RENDERER_UBO_MEMBER GSOffsetCount lightBVHLightIndices RENDERER_UBO_DEFAULT();

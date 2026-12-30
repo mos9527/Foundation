@@ -1637,10 +1637,12 @@ namespace ProbeExample
 
     static void CheckRasterSunOnlyShadows(ExampleVulkanContext& ctx, GPUScene& gpu, GeometryHandle box)
     {
-        // All lights sit behind the blocker. Only the first (red) directional should go dark.
-        struct Case { uint32_t points{1}; bool suns{true}, cast{true}, hard{true}; };
-        constexpr Case cases[] = {{}, {.points = 40, .hard = false}, {.cast = false}, {.suns = false}};
-        for (auto [points, suns, cast, hard] : cases)
+        // All lights sit behind the blocker. Only the chosen directional should go dark.
+        struct Case { uint32_t points{1}; bool suns{true}, cast{true}, hard{true}; uint32_t main{1}; };
+        constexpr Case cases[] = {{}, {.main = 2}, {.main = 0}, {.main = 3}, {.points = 40, .hard = false},
+                                  {.cast = false}, {.suns = false}};
+        uint64_t lightsHash{}, rasterKey{}, fogKey{};
+        for (auto [points, suns, cast, hard, main] : cases)
         {
             constexpr uint32_t shadow = to_integer(GSLightFlagsBits::UseShadow);
             auto t = gpu.BeginScene(2, 1, 1 + points + (suns ? 2 : 0));
@@ -1661,7 +1663,18 @@ namespace ProbeExample
                 fill.flags |= shadow;
                 fill.color = {0, 1, 0};
             }
-            gpu.EndScene(t);
+            t.mainDirectional = main;
+            auto result = gpu.EndScene(t);
+            auto raster = gpu.GetReprojectionHistoryKey(GPUScene::HistoryDomain::RasterLighting);
+            auto fog = gpu.GetReprojectionHistoryKey(GPUScene::HistoryDomain::Froxel);
+            if (main == 2)
+            {
+                CHECK(result.lightsHash == lightsHash);
+                CHECK(raster != rasterKey && fog != fogKey);
+            }
+            lightsHash = result.lightsHash;
+            rasterKey = raster;
+            fogKey = fog;
 
             RendererConfig cfg{.viewFlags = ViewFlagsBits::EnableRasterRTShadows | ViewFlagsBits::RasterSunOnlyShadows,
                                .renderExtent = {65, 65}, .rasterDenoiser = RasterDenoiser::Raw, .rasterShadowScalePercent = 100};
@@ -1684,15 +1697,17 @@ namespace ProbeExample
             }
             FExampleOrbitCamera camera{.radius = 2, .rot = quat(0, 0, 0, 1)};
             gpu.UpdateUBO(ubo);
+            CHECK(ubo.rasterMainLight == (suns && main <= 2 ? main : 0u));
             Examples_UpdateCameraUBO(ubo, r, camera, cfg);
             Examples_NewFrame(r);
             r->WaitForFrame();
             constexpr int center = 4 * (32 * 65 + 32);
             auto* rgb = r->DerefResource(diffuse).Get<RHIBuffer*>()->Map<uint16_t>() + center;
             auto* spec = r->DerefResource(specular).Get<RHIBuffer*>()->Map<uint16_t>() + center;
-            CHECK(unpackHalf1x16(spec[3]) == (suns && cast ? 0.f : 1.f));
-            CHECK((unpackHalf1x16(rgb[0]) > .1f) == (suns && !cast));
-            CHECK((unpackHalf1x16(rgb[1]) > .1f) == suns && unpackHalf1x16(rgb[2]) > .1f);
+            bool shadowRed = suns && cast && main == 1, shadowGreen = suns && main == 2;
+            CHECK(unpackHalf1x16(spec[3]) == (shadowRed || shadowGreen ? 0.f : 1.f));
+            CHECK((unpackHalf1x16(rgb[0]) > .1f) == (suns && !shadowRed));
+            CHECK((unpackHalf1x16(rgb[1]) > .1f) == (suns && !shadowGreen) && unpackHalf1x16(rgb[2]) > .1f);
             if (suns) CHECK(unpackHalf1x16(rgb[4 * 16]) > .1f && unpackHalf1x16(spec[4 * 16 + 3]) == 1);
             Examples_ResetRenderer(ctx);
         }

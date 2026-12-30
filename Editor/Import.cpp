@@ -18,6 +18,8 @@ namespace Editor
         environmentSunAngle = source.environmentSunAngle;
         probeSunSource = source.probeSunSource;
         probeSunNodeID = source.probeSunNodeID;
+        mainLightSource = source.mainLightSource;
+        mainLightID = source.mainLightID;
         exposure = source.exposure;
         sdrView = std::move(source.sdrView);
         sdrViewLUT = source.sdrViewLUT;

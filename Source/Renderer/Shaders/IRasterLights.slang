@@ -210,7 +210,7 @@ DirectLighting EvaluateDirect(uint2 tid, float3 p, float3 normalWS, float3 v,
             continue;
 #if RASTER_RT_SHADOWS
         // Keep the original type for the point/spot energy cutoff below.
-        gl = RasterLightForView(gl, lightIndex, p, globalParams.dbgViewFlags);
+        gl = RasterLightForView(gl, lightIndex == globalParams.rasterMainLight, p, globalParams.dbgViewFlags);
 #endif
         float3 lightColor = gl.color * gl.power;
         if (!any(lightColor > 0.0f)) continue;

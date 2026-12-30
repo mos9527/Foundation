@@ -268,6 +268,7 @@ public:
         GSOffsetCount materials;
         uint64_t rasterMaterialAddress{}; // GSRasterMaterial[materials.count] in the same snapshot.
         GSOffsetCount lights;
+        uint32_t rasterMainLight{}; // Validated index in the sorted light table, or zero.
         GSOffsetCount emissiveClusters;
         struct LightBVH
         {
@@ -303,6 +304,8 @@ public:
         // When requested, fill one unique, generation-aware ID per instance. UINT64_MAX
         // opts out. Change the ID on a teleport or another break in correspondence.
         Span<uint64_t> instanceMotionIDs;
+        // One-based ordinal among submitted directionals. Zero disables Sun Only lighting.
+        uint32_t mainDirectional{1};
     };
 
     // Commit scene/dynamic edits outside render-graph recording. Before replacing a

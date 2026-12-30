@@ -111,6 +111,8 @@ namespace Editor
                     return false;
             if (s.probeSunSource > ProbeSunSource::HDRI ||
                 (s.probeSunSource == ProbeSunSource::SceneNode && !s.probeSunNodeID) ||
+                s.mainLightSource > MainLightSource::HDRI ||
+                (s.mainLightSource == MainLightSource::SceneLight && !s.mainLightID) ||
                 s.environmentSunMode > EnvironmentSunMode::Manual ||
                 !std::isfinite(s.environmentSunThreshold) || s.environmentSunThreshold <= 0 ||
                 !std::isfinite(s.environmentSunAngle) || s.environmentSunAngle < 0 || s.environmentSunAngle > 180)

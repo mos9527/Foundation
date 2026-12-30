@@ -25,11 +25,10 @@ public GSLight PunctualLight(GSLight light, float3 p)
     return light;
 }
 
-public GSLight RasterLightForView(GSLight light, uint index, float3 p, uint viewFlags)
+public GSLight RasterLightForView(GSLight light, bool mainLight, float3 p, uint viewFlags)
 {
-    // Reserve the finite-emitter sample for the sun; other lights contribute at their centers.
-    bool unshadowed = (viewFlags & uint(ViewFlagsBits.RasterSunOnlyShadows)) != 0 &&
-                      (index != 1u || GSLightType(light) != kGSLightTypeDirectional);
+    // Reserve the finite-emitter sample for the main directional light.
+    bool unshadowed = (viewFlags & uint(ViewFlagsBits.RasterSunOnlyShadows)) != 0 && !mainLight;
     if (unshadowed)
         light.flags &= ~uint(GSLightFlagsBits.UseShadow);
     if (unshadowed || (viewFlags & uint(ViewFlagsBits.ForceRasterHardShadows)) != 0)

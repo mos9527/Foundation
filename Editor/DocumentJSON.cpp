@@ -253,7 +253,7 @@ namespace Editor
                 VALUES(c.froxel.enabled, c.froxel.tileSize, c.froxel.slices, c.froxel.range, c.froxel.startDistance,
                        c.froxel.budgetMiB, c.froxel.depthDistributionScale, c.froxel.depthCull,
                        c.froxel.temporal, c.froxel.historyWeight, c.froxel.historyMissSamples, c.froxel.cubic,
-                       c.froxel.lighting, c.froxel.probeLighting);
+                       c.froxel.lighting, c.froxel.rasterLights, c.froxel.probeLighting);
             });
             group("raster", [&]
             {
@@ -278,7 +278,7 @@ namespace Editor
                     }
                 }
                 VALUES(c.rasterLightSampler, c.rasterNEEAT, c.rasterLightSTBN);
-                VALUES(c.rasterDenoiser, c.rasterDirectSpatial, c.rasterDirectConfidence);
+                VALUES(c.rasterDenoiser, c.rasterRelaxIterations, c.rasterDirectSpatial, c.rasterDirectConfidence);
                 VALUES(c.transparency, c.oitTileSize, c.oitSlices, c.oitRange, c.oitAdaptive, c.oitGridShading);
                 // Capture and Replay match are transient diagnostics.
                 bool frontDirect = c.frontLayer == RasterFrontLayer::Full;
@@ -382,6 +382,7 @@ namespace Editor
             limit(c.froxel.budgetMiB, 16u, 2048u);
             limit(c.froxel.depthDistributionScale, 1.f, 1024.f);
             limit(c.froxel.lighting, 0u, 3u);
+            if (c.froxel.rasterLights > RasterFogLights::SunOnly) c.froxel.rasterLights = FroxelSettings{}.rasterLights;
             limit(c.froxel.range, .01f, 1e5f);
             limit(c.froxel.startDistance, 0.f, FroxelSettings::MaxStart(c.froxel.range));
             limit(c.froxel.historyWeight, 0.f, .98f);
@@ -400,6 +401,7 @@ namespace Editor
             limit(u.rasterRTShadowBias, 0.f, .1f);
             limit(c.rasterMinLightTileIncidentEnergy, 0.f, 10.f);
             limit(c.rasterShadowScalePercent, 1u, 100u);
+            limit(c.rasterRelaxIterations, 2u, 8u);
             limit(c.rasterGIScalePercent, 1u, 100u);
             limit(c.rasterReflectionStrength, 0.f, 1.f);
             limit(c.rasterReflectionMaxRoughness, .01f, 1.f);

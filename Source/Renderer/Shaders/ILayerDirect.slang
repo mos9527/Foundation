@@ -7,7 +7,7 @@
 void LayerLight(uint id, float weight, float2 u, uint2 pixel, LightSampleContext ctx, BasicPBRBSDF bsdf,
                 quat toLocal, float3 wo, inout float3 d, inout float3 s, inout uint queries, bool receiveShadows)
 {
-    GSLight light = RasterLightForView(GetLight(id), id, ctx.p(), globalParams.dbgViewFlags);
+    GSLight light = RasterLightForView(GetLight(id), id == globalParams.rasterMainLight, ctx.p(), globalParams.dbgViewFlags);
     uint type = GSLightType(light);
     if ((type == kGSLightTypePoint || type == kGSLightTypeSpot) &&
         MaxComponent(light.color * light.power) < globalParams.rasterMinLightTileIncidentEnergy *

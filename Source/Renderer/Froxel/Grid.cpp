@@ -132,7 +132,8 @@ namespace Froxel
                         cmd->Dispatch(grid.width, grid.height, 1);
                 });
         }
-        return {{grid, cfg.display, std::min(grid.slices - 1, cfg.slice), cfg.slab, cfg.lighting, cfg.UseDepthCull()},
+        const uint32_t method = realtime ? cfg.lighting : uint32_t(cfg.EffectiveRasterLights());
+        return {{grid, cfg.display, std::min(grid.slices - 1, cfg.slice), cfg.slab, method, cfg.UseDepthCull()},
                 shared ? lighting.Current() : cells, integral, sampler, lighting, gather, visible};
     }
 
@@ -176,7 +177,7 @@ namespace Froxel
 
         auto const sceneKey = scene.GetReprojectionHistoryKey(GPUScene::HistoryDomain::Froxel);
         auto const nextKey = Core::FNV1a64(sceneKey, view.ptDenoiseHistoryEpoch, view.cameraProjection, view.zNear,
-                                           view.proj[2][2], view.proj[3][2], view.fogShadowSteps);
+                                           view.proj[2][2], view.proj[3][2], view.fogShadowSteps, field.params.lighting);
         float3 direction = -float3(view.inverseView[2]);
         bool valid = renderer.IsPreviousValid(field.lighting) &&
             (!field.gather.IsValid() || renderer.IsPreviousValid(field.gather)) &&

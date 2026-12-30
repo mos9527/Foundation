@@ -74,6 +74,8 @@ The Editor ignores old `file` and `sceneHash` entries in the JSON. Save once to 
 
 The `settings` object stores `environmentSunMode` (0 Off, 1 Auto, 2 Manual). New scenes start in Auto. Documents without the field load with extraction off. Manual mode uses `environmentSunThreshold` in source RGB units and `environmentSunAngle` in degrees. An angle of zero fits the disk.
 
+For Raster, `settings.mainLightSource` selects the **Main Light** for **Sun Only** shadows and fog in every view. Auto (0, default) takes the extracted HDRI sun if present, then the first visible directional in scene light order. Scene light (1) uses the persistent **light** ID in `settings.mainLightID`. HDRI Sun (2) requires sun extraction. An unavailable explicit selection leaves Sun Only without a direct fog light or a shadow caster until that light returns.
+
 For APV, `probeSunSource` is 0 for Auto, 1 for a scene node or 2 for HDRI Sun. With a scene node, `probeSunNodeID` is its persistent node ID. With HDRI Sun, enable extraction and use `environmentAzimuth` to rotate the environment and sun together. Set `sunHalfArc` in the probe settings to a positive angle to bake relightable sunlight.
 
 ## Editor render settings
@@ -100,11 +102,21 @@ Choose `ppt`, `rtpt` or `raster` for `renderer`. The path tracers share `pathTra
 
 In `render.raster`, `rasterLocalLightSamples` keeps its original field name. Under **All lights**, directional and local lights now share the selected 1 (default), 2 or 4 visibility samples per opaque shadow texel. A value of 0 selects tiled lighting. **Sun Only** bypasses this setting. `rasterLightSTBN` selects STBN (true by default) or PCG. Older `rasterLocalLightPeriod` values 1, 2 and 4 load as 1 spp. A period of 0 retains tiled lighting. If both fields are present, the sample count takes precedence.
 
+`render.raster.rasterRelaxIterations` sets the number of spatial À-trous passes for Raster RELAX (2–8, default 2). Selecting any Raster lighting preset resets this value and the froxel history miss sample count to 2. Presets that use Raw or DIRECT alone skip RELAX. Path tracing keeps its own denoiser settings.
+
 In **Render → Volumes**, `froxel.startDistance` (default `0`) and `range` are the near and far distances in metres along the view axis. Raising the start clips near fog and redistributes slices without moving the far boundary. Smaller `depthDistributionScale` values (default `32`) concentrate perspective slices near the start; orthographic views stay linear.
 
 `budgetMiB` (default `384`) limits each view's fog textures, including both history slots. Hover **Effective grid** to see the actual tile width, Z scale, number of 3D fields and memory before aliasing. `depthCull` skips lighting hidden behind opaque geometry without reducing the allocation.
 
-`depthCull`, `temporal` and `cubic` default to true. `historyWeight` caps the previous frame's contribution (default `0.9`). `historyMissSamples` sets lighting samples per cell on a miss (1–4, default 4); lower it to limit the cost of camera cuts.
+`depthCull`, `temporal` and `cubic` default to true. `historyWeight` caps the previous frame's contribution (default `0.9`). `historyMissSamples` sets the total lighting samples per occupied cell on a miss (1–4, default 2). A hit uses one sample.
+
+**Fog lights** (`render.froxel.rasterLights`) controls direct lighting in the Raster fog grid independently of surface shadow settings. Ambient light, APV and volume emission are preserved.
+
+- **All lights** (0) evaluates every analytic light.
+- **Light sampler** (1, default) keeps every directional light and samples one local light per fog sample. It weights the result by the inverse selection probability. Disabling fog history or setting its weight to zero restores full sampling.
+- **Sun Only** (2) keeps only the scene's **Main Light** for direct fog lighting.
+
+**Spatial proposal** (`render.raster.rasterLightSampler`) is shared by the fog Light sampler and surface direct lighting. **Light BVH** (default) uses the fog sample position, light power, bounds and emission cones. **Uniform** gives each local light equal probability and also serves as the fallback when the tree is unavailable. The fog grid uses its own history. Surface NEE-AT feedback does not enter fog light selection.
 
 ## Components and Lua
 

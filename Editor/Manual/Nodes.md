@@ -79,6 +79,12 @@ Expand **Capture preview** to see all six directions before box projection, blen
 
 **APV normalization** defaults to **Attenuate only**, which can darken the capture where an irradiance volume finds less light. **Time of day** also permits brightening up to 4×. Select **Off** for a fixed emissive or when you want the original brightness. The position of captured sun patches stays fixed as lighting changes.
 
+## Choose the main light for Raster
+
+Choose **Main Light** in **Raster lighting** or **Environment light**. Both controls edit the same scene setting. **Auto** uses an extracted HDRI sun when available, then the first visible directional light in scene light order. You can select a specific directional light or choose **HDRI Sun** to enable extraction. If the chosen light is hidden, missing or undetected, the editor keeps your choice and shows a warning.
+
+With **Shadow preset → Sun Only** (including Low), the main light can cast shadows when **Cast shadows** is enabled. Other lights still illuminate surfaces. **Fog lights → Sun Only** limits direct fog lighting to the main light and retains ambient, APV and emission. APV has a separate **Sun source** for baked lighting.
+
 ## Relight a sun with APV
 
 In **APV → Scene bake settings**, enable **Precompute Radiance Transfer (PRT)**. Choose **Sun source** and set **Sun half arc** above zero before baking. The five samples span the chosen angle on either side of the current direction. A zero half arc keeps bounced sunlight fixed.
