@@ -12,6 +12,12 @@
 
 namespace Editor
 {
+    inline constexpr int kMinRenderScale = 25, kMaxRenderScale = 200;
+    struct ViewExtents
+    {
+        RHIExtent2D render, display;
+    };
+
     struct ViewportResolution
     {
         const char* label;
@@ -137,6 +143,18 @@ namespace Editor
         int sampleLimit{}, renderSamples{64}, renderSeconds{};
         bool paused{};
         int resolutionPreset{}, resolutionPercent{100}, pendingScale{100};
+        ViewExtents Resolution(RHIExtent2D base, bool fsr, bool still) const
+        {
+            // Still images ignore preview reductions but keep supersampling.
+            const int percent = still ? std::max(100, resolutionPercent) : resolutionPercent;
+            auto render = glm::max(base * uint32_t(percent) / 100u, RHIExtent2D(1));
+            if (fsr)
+                render = glm::max(render, RHIExtent2D(16)); // Match the rasterizer on narrow docks.
+            if (percent > 100)
+                return {render, base};
+            // Below 100% the UI stretches non-FSR previews.
+            return {render, fsr ? glm::max(render, base) : render};
+        }
         int pendingShadowScale = int(config.rasterShadowScalePercent);
         int pendingGIScale = int(config.rasterGIScalePercent);
         int pendingFogScale = int(config.fogRenderScalePercent);

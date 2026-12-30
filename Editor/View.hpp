@@ -259,9 +259,11 @@ namespace Editor
         uint32_t& DebugQueues() { return display == Display::VisibilityBuffer ? visibilityQueues : debugQueues; }
         bool builtFSR{}, hdrOutput{}; // Still renders use the SDR transform for PNG readback.
         bool UsesFSR(Scene const& scene) const;
+        // FSR stays at native AA when the display pass will downsample.
+        RHIExtent2D FSRTarget() const { return glm::max(extent, displayExtent); }
         void Destroy();
         void Build(RHIApplicationScopedHandle<RHIDevice> const& device, PipelineCache& cache, JobSystem* jobs,
-                   Scene& scene, RHIExtent2D size, bool asyncCompute, RHIExtent2D presentation = {});
+                   Scene& scene, RHIExtent2D base, bool asyncCompute);
         mat4 ProjectionMatrix(SceneCamera const& camera) const;
         void Matrices(SceneData const& scene, bool hasTLAS);
         int Render(Scene& scene, PhysicalLens const* editingLens = nullptr,

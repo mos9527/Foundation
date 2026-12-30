@@ -1241,7 +1241,6 @@ namespace Editor
         };
         auto resolution = [](RHIExtent2D extent) { return Format("{} x {}", extent.x, extent.y); };
         const auto& memory = view.graph->GetTransientMemoryStats();
-        const bool upscale = view.extent != view.displayExtent;
         const bool compute = view.profileLayout.hasCompute;
         const bool asyncCompute = view.graph->IsAsyncComputeEnabled();
         using Highlight = HardwareStats::Highlight;
@@ -1249,7 +1248,7 @@ namespace Editor
             {"Renderer", pipelineNames[int(view.pipeline)]},
             {"Preset", RenderPresetName(view)},
             {"Resolution", resolution(view.extent)},
-            {"FSR output", upscale ? resolution(view.displayExtent) : String{}},
+            {"Output", view.extent != view.displayExtent ? resolution(view.displayExtent) : String{}},
             {"Frame", Format("{:.0f} FPS  {:.1f} ms", ImGui::GetIO().Framerate, FrameTimeMS())},
             {"Graph GPU", view.profilePaused ? String("Paused") :
                           view.frameGPU > 0 ? Format("{:.2f} ms", view.frameGPU) : String("--")},
@@ -1478,7 +1477,7 @@ namespace Editor
         const ImVec2 footer{p.x, p.y + avail.y + ImGui::GetStyle().ItemSpacing.y};
         const auto scale = ImGui::GetIO().DisplayFramebufferScale;
         v.viewportExtent = {uint32_t(std::max(1.f, avail.x * scale.x)), uint32_t(std::max(1.f, avail.y * scale.y))};
-        const auto base = renderPreview ? still->extent : v.BaseExtent();
+        const auto base = renderPreview ? still->displayExtent : v.BaseExtent();
         if (renderPreview || v.resolutionPreset != 0)
         {
             const float fit = std::min(avail.x * scale.x / base.x, avail.y * scale.y / base.y);
@@ -1518,7 +1517,6 @@ namespace Editor
                 return;
             }
         }
-        RHIExtent2D size = glm::max(base * uint32_t(v.resolutionPercent) / 100u, RHIExtent2D(1));
         const auto mode = gameViewport || game
             ? (scene->lightmap.enabled && lightmap ? BakeMode::Lightmap : BakeMode::APV)
             : bakeMode;
@@ -1554,14 +1552,8 @@ namespace Editor
             }
         }
         bool const useFSR = v.UsesFSR(*scene);
-        RHIExtent2D presentation = size;
-        if (useFSR)
-        {
-            // Raster allocates at least 16x16. Use its true input extent even for a narrow dock.
-            size = {std::max(size.x, 16u), std::max(size.y, 16u)};
-            presentation = glm::max(size, base);
-        }
-        v.rebuild |= presentation.x != v.displayExtent.x || presentation.y != v.displayExtent.y ||
+        const auto [size, presentation] = v.Resolution(base, useFSR, false);
+        v.rebuild |= presentation != v.displayExtent ||
                      v.builtPTScene.RequiresRebuild(*scene->gpu, v.pipeline) ||
                      (v.pipeline == Pipeline::Raster && (v.builtRasterQueues != scene->gpu->GetRasterQueueMask() ||
                          v.builtRasterAdditive != scene->gpu->HasRasterAdditive() ||
@@ -1577,7 +1569,7 @@ namespace Editor
         {
             if (v.graph)
                 device->WaitIdle();
-            v.Build(device, *pipelineCache, jobs.get(), *scene, size, asyncCompute, presentation);
+            v.Build(device, *pipelineCache, jobs.get(), *scene, base, asyncCompute);
             if (ActiveView() == i)
                 selectedPass = -1;
         }

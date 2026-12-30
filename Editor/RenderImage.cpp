@@ -226,7 +226,7 @@ namespace Editor
         if (still->builtPTScene.RequiresRebuild(*scene->gpu, still->pipeline))
         {
             device->WaitIdle();
-            still->Build(device, *pipelineCache, jobs.get(), *scene, still->extent, asyncCompute);
+            still->Build(device, *pipelineCache, jobs.get(), *scene, still->displayExtent, asyncCompute);
         }
         const bool progressive = still->pipeline == Pipeline::Progressive;
         const uint32_t previous = still->reset || still->lastRevision != scene->revision ? 0 : still->ubo.accumulatedFrames;

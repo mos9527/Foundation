@@ -84,6 +84,8 @@ Save and Save As store one `render` object from the focused Edit viewport. Openi
 
 The object is optional in version 1. When it is absent, both the editor and offline captures inherit the scene's `settings.sdrViewLUT`. Saved render settings take precedence.
 
+`render.resolutionPercent` scales each axis from 25% to 200% and defaults to 100%. Values below 100% reduce preview resolution only. Above 100%, the rendered viewport, Render Image and offline captures supersample and filter linear color back to the requested output size. At 200%, the renderer processes four times the pixels. When FSR is enabled for the viewport, it runs at native resolution before downsampling.
+
 For example, this document starts in Realtime PT with bloom enabled and keeps an eight-sample batch ready for Progressive PT.
 
 ```json

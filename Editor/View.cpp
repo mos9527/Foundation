@@ -102,7 +102,7 @@ namespace Editor
     }
 
     void CameraView::Build(RHIApplicationScopedHandle<RHIDevice> const& device, PipelineCache& cache, JobSystem* jobs,
-                           Scene& scene, RHIExtent2D size, bool asyncCompute, RHIExtent2D presentation)
+                           Scene& scene, RHIExtent2D base, bool asyncCompute)
     {
         Destroy();
         // A saved scene or a bake preview can request raster even when the device only supports PT.
@@ -117,10 +117,11 @@ namespace Editor
         builtRasterAdditive = scene.gpu->HasRasterAdditive();
         builtRasterFrontQueues = scene.gpu->GetRasterFrontQueues();
         builtFSR = UsesFSR(scene);
-        displayExtent = builtFSR && presentation.x ? presentation : size;
+        const auto resolution = Resolution(base, builtFSR, bool(stillImage));
+        extent = resolution.render;
+        displayExtent = resolution.display;
         if (metered.camera != sceneCamera)
             metered = {.camera = sceneCamera};
-        extent = size;
         reset = true;
         rebuild = false;
         RendererDesc desc{.asyncCompute = asyncCompute, .threadCount = 0,
@@ -237,7 +238,7 @@ namespace Editor
             if (enableBloom)
                 features[count++] = Postprocess::BloomFeature(&bloom);
 #if FOUNDATION_WITH_FSR
-            Postprocess::FSRConfig fsr{&ubo, displayExtent, &motionBlur.frameSeconds};
+            Postprocess::FSRConfig fsr{&ubo, FSRTarget(), &motionBlur.frameSeconds};
             if (builtFSR)
                 features[count++] = Postprocess::FSRFeature(&fsr);
 #endif
@@ -248,7 +249,7 @@ namespace Editor
         const bool probeLitPreview = pipeline == Pipeline::Raster && display == Display::Rendered && !stillImage &&
                                      !LightmapView() && !cfg.probeDebug && res.probeVolumeBuffer != kInvalidHandle;
         const auto format = Postprocess::GetPostprocessOutputFormat(hdrOutput);
-        size = displayExtent;
+        const auto size = displayExtent;
         auto final = r->CreatePersistentResource("Viewport color",
                                        RHITextureDesc{.usage = RHITextureUsageBits::RenderTarget |
                                                           RHITextureUsageBits::SampledImage |
@@ -683,7 +684,7 @@ namespace Editor
 #if FOUNDATION_WITH_FSR
         if (builtFSR)
         {
-            auto sample = Postprocess::FSRJitter(graph->GetFrame(), extent.x, displayExtent.x);
+            auto sample = Postprocess::FSRJitter(graph->GetFrame(), extent.x, FSRTarget().x);
             jitter = sample * float2(2.f / extent.x, -2.f / extent.y);
         }
         else

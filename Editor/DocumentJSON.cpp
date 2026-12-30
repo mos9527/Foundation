@@ -375,7 +375,7 @@ namespace Editor
 
             // Hand-edited files bypass the inspector's limits, including the TAA sample divisor.
             auto limit = []<class T>(T& value, T low, T high) { value = std::clamp(value, low, high); };
-            limit(v.resolutionPercent, 25, 100);
+            limit(v.resolutionPercent, kMinRenderScale, kMaxRenderScale);
             limit(c.fogRenderScalePercent, 1u, 100u);
             limit(c.froxel.tileSize, 4u, 128u);
             c.froxel.slices = std::max(c.froxel.slices, 1u);

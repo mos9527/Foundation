@@ -160,6 +160,31 @@ namespace
         GPUScene::TextureStreamingSettings streaming;
         view.InheritSceneView(scene);
         CHECK(view.sdrViewLUT == 5);
+        const RHIExtent2D base{1281, 721};
+        const auto native = view.Resolution(base, true, false);
+        CHECK(native.render == base && native.display == base);
+        const auto narrow = view.Resolution({8, 720}, true, false);
+        CHECK(narrow.render == RHIExtent2D(16, 720) && narrow.display == narrow.render);
+        CHECK(read(R"({"format":"Foundation Scene","version":1,"render":{"resolutionPercent":250}})"));
+        scene.renderSettings.Apply(view, streaming);
+        CHECK(view.resolutionPercent == 200 && view.pendingScale == 200);
+        for (bool fsr : {false, true})
+        {
+            const auto full = view.Resolution(base, fsr, false);
+            CHECK(full.render == base * 2u && full.display == base);
+        }
+        view.resolutionPercent = 150;
+        const auto still = view.Resolution(base, false, true);
+        CHECK(still.render == RHIExtent2D(1921, 1081) && still.display == base);
+        CHECK(read(R"({"format":"Foundation Scene","version":1,"render":{"resolutionPercent":10}})"));
+        scene.renderSettings.Apply(view, streaming);
+        CHECK(view.resolutionPercent == 25 && view.pendingScale == 25);
+        view.resolutionPercent = 50;
+        const auto preview = view.Resolution(base, false, false);
+        const auto upscale = view.Resolution(base, true, false);
+        CHECK(preview.render == RHIExtent2D(640, 360) && preview.display == preview.render);
+        CHECK(upscale.render == preview.render && upscale.display == base);
+        CHECK(view.Resolution(base, false, true).render == base);
         CHECK(read(R"({"format":"Foundation Scene","version":1,"settings":{"sdrViewLUT":5},
             "render":{"postprocess":{"sdrViewLUT":0}}})"));
         scene.renderSettings.Apply(view, streaming);
@@ -344,6 +369,7 @@ namespace
         for (auto pipeline : {Pipeline::Realtime, Pipeline::Progressive, Pipeline::Raster})
         {
             view.pipeline = pipeline;
+            view.resolutionPercent = pipeline == Pipeline::Realtime ? 73 : pipeline == Pipeline::Progressive ? 150 : 200;
             scene.renderSettings.Capture(view, streaming);
             history.Commit(scene, "Renderer", Fields(Section::Settings));
             CHECK_MSG(SaveDocumentFile(path.c_str(), history.Current(), error), "{}", error);
@@ -354,7 +380,8 @@ namespace
             GPUScene::TextureStreamingSettings textures;
             reopened.renderSettings.Apply(restored, textures);
             CHECK(restored.blasLODError == view.blasLODError);
-            CHECK(restored.pipeline == pipeline && restored.pendingScale == 73 && restored.pendingGIScale == 71 &&
+            CHECK(restored.pipeline == pipeline && restored.resolutionPercent == view.resolutionPercent &&
+                  restored.pendingScale == view.resolutionPercent && restored.pendingGIScale == 71 &&
                   restored.pendingShadowScale == 25 && restored.pendingFogScale == 33);
             CHECK(restored.config.viewFlags == view.config.viewFlags && !restored.config.EffectiveRasterLocalLightSamples());
             restored.config.viewFlags &= ~ViewFlagsBits::RasterSunOnlyShadows;

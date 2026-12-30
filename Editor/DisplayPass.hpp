@@ -93,8 +93,11 @@ namespace Editor
             g->BindDescriptorSetRead(p, displaySet, displayPool->GetDescriptorSetLayout());
             g->BindPushConstant(p, RHIShaderStageBits::Fragment, 0, sizeof(DisplayPush));
         };
+        const auto target = final == kInvalidHandle ? r->GetSwapchainExtent() : size;
+        const uint32_t resolveExtent = out.extent.x > target.x || out.extent.y > target.y
+            ? target.x | (target.y << 16) : 0;
         auto record = [parameters, displayPool, displaySet, colorSource, glow, &display, &lastTraceFrame,
-                       gridSize = out.neeATExtent, hasGrid = out.neeATFeedback.IsValid()]
+                       resolveExtent, gridSize = out.neeATExtent, hasGrid = out.neeATFeedback.IsValid()]
                       (PassHandle p, Renderer* g, RHICommandList* cmd)
         {
             g->CmdBindDescriptorSet(p, cmd, displaySet, displayPool->GetDescriptorSet());
@@ -106,8 +109,10 @@ namespace Editor
                     display == Display::NEEATLight ? EDITOR_NEE_LIGHT : EDITOR_NEE_SHARE;
                 // The history buffers keep rotating while progressive tracing is paused.
                 pc.diagnostic = uint32_t((g->GetFrame() - lastTraceFrame) & 1u);
-                pc.neeATExtent = gridSize.x | (gridSize.y << 16);
+                pc.packedExtent = gridSize.x | (gridSize.y << 16);
             }
+            else
+                pc.packedExtent = resolveExtent;
             g->CmdSetPushConstant(p, cmd, RHIShaderStageBits::Fragment, 0, pc);
         };
         if (final == kInvalidHandle)

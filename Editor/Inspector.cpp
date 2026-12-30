@@ -1008,19 +1008,22 @@ namespace Editor
                         v.rebuild = true;
                     }
                     ImGui::SetItemTooltip("FSR runs before lens projection. It uses temporal upscaling below 100%% "
-                                          "and native AA at 100%%. Orthographic views use bilinear scaling.");
+                                          "and native AA at 100%% and above. Orthographic views skip FSR.");
                 }
 #endif
                 UI::Property("Base resolution");
                 ResolutionCombo(v);
                 UI::Property("Render scale");
-                ImGui::SliderInt("##scale", &v.pendingScale, 25, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp);
+                ImGui::SliderInt("##scale", &v.pendingScale, kMinRenderScale, kMaxRenderScale, "%d%%",
+                                 ImGuiSliderFlags_AlwaysClamp);
+                ImGui::SetItemTooltip("Above 100%%, the viewport and Render Image supersample at the selected scale "
+                                      "and resolve to the base resolution. 200%% renders four times as many pixels.");
                 if (ImGui::IsItemDeactivatedAfterEdit())
                     v.resolutionPercent = v.pendingScale;
                 if (!ImGui::IsItemActive())
                     v.pendingScale = v.resolutionPercent;
                 UI::Property("Extent");
-                if (v.builtFSR && (v.extent.x != v.displayExtent.x || v.extent.y != v.displayExtent.y))
+                if (v.extent != v.displayExtent)
                     ImGui::Text("%u x %u to %u x %u", v.extent.x, v.extent.y, v.displayExtent.x, v.displayExtent.y);
                 else
                     ImGui::Text("%u x %u", v.extent.x, v.extent.y);

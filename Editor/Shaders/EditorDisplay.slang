@@ -78,6 +78,25 @@ bool IsSelected(uint instance)
 }
 
 #ifndef EDITOR_MATCAP
+uint2 UnpackExtent()
+{
+    return uint2(pc.packedExtent & 0xffffu, pc.packedExtent >> 16);
+}
+
+float3 SampleSceneColor(float2 uv)
+{
+    float3 rgb;
+    if (pc.colorSource == 2) rgb = processedColor.SampleLevel(displaySampler, uv, 0).rgb;
+    else if (pc.colorSource == 1)
+        rgb = processedColor.SampleLevel(displaySampler, uv, 0).rgb + processedSpecular.SampleLevel(displaySampler, uv, 0).rgb;
+    else
+        rgb = diffuse.SampleLevel(displaySampler, uv, 0).rgb + specular.SampleLevel(displaySampler, uv, 0).rgb;
+    if (pc.bloomIntensity > 0)
+        rgb += pc.bloomIntensity * bloom.SampleLevel(displaySampler, uv, 0).rgb;
+    return rgb;
+}
+#include "DisplayResolve.h"
+
 float3 GuideRamp(float t)
 {
     float3 blue = float3(.025, .095, .66), cyan = float3(0, .63, .55), yellow = float3(1, .86, .06);
@@ -88,7 +107,7 @@ float3 GuideRamp(float t)
 // Read the actual feedback records, including on a paused progressive frame.
 float3 ShowFeedback(float2 uv)
 {
-    uint2 extent = uint2(pc.neeATExtent & 0xffffu, pc.neeATExtent >> 16);
+    uint2 extent = UnpackExtent();
     uint2 pixel = uint2(uv * extent);
     if (any(pixel >= extent)) return 0;
     uint2 shift = pc.diagnostic != 0 ? neePrevious[0] : neeCurrent[0];
@@ -138,6 +157,7 @@ float4 fragMain(float2 displayUV : TEXCOORD0) : SV_Target
 {
     // Resample scene-linear color and bloom together, before the display transform.
     // Keep screen effects such as vignette in the final lens frame.
+    float2 displayPixel = fwidth(displayUV);
     float2 uv;
     if (!DisplayToRenderUV(globalParams, displayUV, uv))
         return float4(0, 0, 0, 1);
@@ -188,15 +208,16 @@ float4 fragMain(float2 displayUV : TEXCOORD0) : SV_Target
     }
     else if (mode == 0)
     {
-        if (pc.colorSource == 2) rgb = processedColor.SampleLevel(displaySampler, uv, 0).rgb;
-        else if (globalParams.displayProjection != globalParams.cameraProjection)
-            rgb = pc.colorSource == 1
-                ? processedColor.SampleLevel(displaySampler, uv, 0).rgb + processedSpecular.SampleLevel(displaySampler, uv, 0).rgb
-                : diffuse.SampleLevel(displaySampler, uv, 0).rgb + specular.SampleLevel(displaySampler, uv, 0).rgb;
-        else if (pc.colorSource == 1) rgb = processedColor[p].rgb + processedSpecular[p].rgb;
-        else rgb = diffuse[p].rgb + specular[p].rgb;
-        if (pc.bloomIntensity > 0)
-            rgb += pc.bloomIntensity * bloom.SampleLevel(displaySampler, uv, 0).rgb;
+        if (pc.packedExtent != 0)
+            rgb = ResolveSceneColor(displayUV, uint2(w, h), UnpackExtent());
+        else if (pc.colorSource == 2 || globalParams.displayProjection != globalParams.cameraProjection)
+            rgb = SampleSceneColor(uv);
+        else
+        {
+            rgb = pc.colorSource == 1 ? processedColor[p].rgb + processedSpecular[p].rgb : diffuse[p].rgb + specular[p].rgb;
+            if (pc.bloomIntensity > 0)
+                rgb += pc.bloomIntensity * bloom.SampleLevel(displaySampler, uv, 0).rgb;
+        }
     }
     else if (mode == uint(ViewFlagsBits.AOVSpecular)) rgb = specular[p].rgb;
     else rgb = diffuse[p].rgb;
@@ -213,9 +234,15 @@ float4 fragMain(float2 displayUV : TEXCOORD0) : SV_Target
 #endif
     if (pc.grid.a > 0.0 && IsMatrixProjection(globalParams.cameraProjection))
         rgb = lerp(rgb, DisplaySRGB(pc.grid.rgb), GridCoverage(uv, p, hi) * pc.grid.a);
-    if (pc.selectionWordCount != 0 && !IsSelected(ids[p]) &&
-        (IsSelected(ids[max(p - int2(1,0), 0)]) || IsSelected(ids[min(p + int2(1,0), hi)]) ||
-         IsSelected(ids[max(p - int2(0,1), 0)]) || IsSelected(ids[min(p + int2(0,1), hi)])))
-        rgb = lerp(rgb, DisplaySRGB(pc.outline.rgb), pc.outline.a);
+    if (pc.selectionWordCount != 0 && !IsSelected(ids[p]))
+    {
+        // Keep a one-pixel outline even when adjacent display pixels skip over source IDs.
+        float2 stride = max(1.f, displayPixel * float2(w, h));
+        int2 prev = max(int2(uv * float2(w, h) - stride), 0);
+        int2 next = min(int2(uv * float2(w, h) + stride), hi);
+        if (IsSelected(ids[int2(prev.x, p.y)]) || IsSelected(ids[int2(next.x, p.y)]) ||
+            IsSelected(ids[int2(p.x, prev.y)]) || IsSelected(ids[int2(p.x, next.y)]))
+            rgb = lerp(rgb, DisplaySRGB(pc.outline.rgb), pc.outline.a);
+    }
     return float4(rgb, 1);
 }

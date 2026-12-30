@@ -31,7 +31,7 @@ struct DisplayPush
     float bloomIntensity;
     UberSettings settings;
     float matcapBrightness;
-    uint32_t neeATExtent; // Packed 16-bit width and height of the feedback grid.
+    uint32_t packedExtent; // 16-bit width and height of the SSAA target or the NEE-AT diagnostic grid.
     uint64_t selectionAddress;
 };
 
