@@ -1775,10 +1775,7 @@ namespace Editor
                 v.drag = io.KeyCtrl ? ViewportDrag::PendingTogglePick : ViewportDrag::PendingPick;
             else if (objectPicker.cancelFrame != ImGui::GetFrameCount() && !overControls && !leftDown && !middleDown &&
                      ImGui::IsMouseClicked(ImGuiMouseButton_Right))
-            {
-                v.flight = {};
                 v.drag = ViewportDrag::PendingMenu;
-            }
             else if (!overControls && !leftDown && !rightDown && ImGui::IsMouseClicked(ImGuiMouseButton_Middle))
                 v.drag = ViewportDrag::Pan;
         }
@@ -1799,6 +1796,8 @@ namespace Editor
             v.drag = ViewportDrag::Orbit;
             v.SetOrbitSelection(*scene, selected);
         }
+        if (!canFly || v.drag != ViewportDrag::Fly)
+            v.flight = {};
         if (canFly && (rightDragging || walk || strafe))
             v.drag = ViewportDrag::Fly;
         ImVec2 look{};
@@ -1815,8 +1814,8 @@ namespace Editor
                 SDL_SetWindowRelativeMouseMode(window, true);
             }
         }
-        const float travel = v.flight.Distance(walk || strafe ? v.moveSpeed : 0.f, io.KeyShift, io.DeltaTime);
-        if (look.x || look.y || pan || wheel || travel)
+        const bool flying = walk || strafe || v.flight.boostSeconds > 0;
+        if (look.x || look.y || pan || wheel || flying)
         {
             v.BeginNavigation(*scene);
             if (look.x || look.y)
@@ -1825,8 +1824,9 @@ namespace Editor
                 v.Pan(io.MouseDelta, avail.y);
             if (wheel)
                 v.Zoom(io.MouseWheel);
-            if (travel)
-                v.target += v.rotation * normalize(float3(strafe, 0, -walk)) * travel;
+            if (flying)
+                v.target += v.flight.Displacement(v.rotation * float3(strafe, 0, -walk), v.moveSpeed, io.KeyShift,
+                                                  io.DeltaTime);
             // Progressive samples belong to one camera pose. RELAX reprojects moving views.
             v.ubo.accumulatedFrames = 0;
         }

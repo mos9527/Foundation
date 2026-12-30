@@ -2,6 +2,7 @@
 #include <Renderer/Postprocess.hpp>
 #include <Renderer/Rasterizer/GTAO.hpp>
 #include <Renderer/Rasterizer/TAA.hpp>
+#include <algorithm>
 #include <cmath>
 #include <numbers>
 #include "DisplayOptions.hpp"
@@ -22,23 +23,33 @@ namespace Editor
     struct CameraFlight
     {
         double boostSeconds{};
+        float3 direction{0};
 
-        float Distance(float speed, bool shift, float deltaTime)
+        float3 Displacement(float3 input, float speed, bool shift, float deltaTime)
         {
-            const float dt = std::min(deltaTime, .1f);
-            if (!shift || speed == 0.f)
+            const bool moving = input != float3(0);
+            if (moving)
             {
-                boostSeconds = 0;
-                return speed * dt;
+                // Keep the last world direction while coasting. Reverse input starts at base speed.
+                const float3 heading = normalize(input);
+                if (dot(heading, direction) < -.5f)
+                    boostSeconds = 0;
+                direction = heading;
             }
 
-            // Integrate the speed curve over the frame, including any time spent at the cap.
-            constexpr double doublingTime = .5, maxTime = 4.;
-            const double ramp = std::min<double>(dt, maxTime - boostSeconds);
+            // Run the boost curve backwards on release, halving speed every 40 ms.
+            constexpr double doublingTime = .5, maxTime = 4., brakeTime = .32;
+            const double dt = std::min(deltaTime, .1f);
+            const double rate = moving && shift ? 1. : -maxTime / brakeTime;
+            const double next = std::clamp(boostSeconds + rate * dt, 0., maxTime);
+            const double ramp = (next - boostSeconds) / rate;
             const double start = std::exp2(boostSeconds / doublingTime);
-            boostSeconds += ramp;
+            boostSeconds = next;
             const double end = std::exp2(boostSeconds / doublingTime);
-            return float(speed * ((end - start) * (doublingTime / std::numbers::ln2) + end * (dt - ramp)));
+
+            // Integrate through either speed limit. Only the excess over base speed carries past key-up.
+            const double travel = (end - start) * doublingTime / (rate * std::numbers::ln2) + end * (dt - ramp);
+            return direction * float(speed * (moving ? travel : travel - dt));
         }
     };
     inline bool SetSceneCameraProjection(SceneCamera& camera, int projection)

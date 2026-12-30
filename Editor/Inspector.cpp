@@ -1401,11 +1401,13 @@ namespace Editor
             if (sections.Show("Physical lens", lensSearch) &&
                 PhysicalLensProperties(w, bound ? bound->lens : v.lens, v, v.sceneCamera))
                 w.CameraEdited(v.sceneCamera, &v, true);
-            if (v.sceneCamera < 0 && sections.Show("Navigation", "orbit fly WASD move speed shift accelerate controls", false))
+            if (v.sceneCamera < 0 &&
+                sections.Show("Navigation", "orbit fly WASD move speed shift accelerate brake controls", false))
             {
                 FloatProperty("Move speed", v.moveSpeed, .1f, 50, "%.1f", ImGuiSliderFlags_Logarithmic);
-                ImGui::TextWrapped("Hold the right mouse button to fly. Move the mouse to look around and use WASD "
-                                   "to move. Hold Shift while moving to accelerate. Release Shift to return to Move speed.");
+                ImGui::TextWrapped("Hold the right mouse button to look around and use WASD to fly. Hold Shift to "
+                                   "accelerate. Release Shift to slow down or release WASD to coast to a stop. "
+                                   "Release the right mouse button to stop immediately.");
                 ImGui::TextWrapped("Left-drag to orbit the selection. Hold Alt to orbit over a transform handle. "
                                    "Middle-drag to pan. Scroll to zoom.");
             }
