@@ -3,10 +3,11 @@
 #include <SDL3/SDL.h>
 #include <filesystem>
 #ifdef _WIN32
-#include <fcntl.h>
-#include <io.h>
+#include <share.h>
 #include <windows.h>
 #else
+#include <fcntl.h>
+#include <sys/file.h>
 #include <unistd.h>
 #endif
 
@@ -14,22 +15,20 @@ namespace Editor
 {
     static std::FILE* OpenEditorLog(const std::filesystem::path& path)
     {
+        // Only truncate once we own the log. A concurrent batch cook still logs to stderr.
 #ifdef _WIN32
-        // Append at the OS level so a batch cook can write alongside a live Editor.
-        auto handle = CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                  nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (handle == INVALID_HANDLE_VALUE) return nullptr;
-        int fd = _open_osfhandle(reinterpret_cast<intptr_t>(handle), _O_WRONLY | _O_BINARY);
-        if (fd < 0)
+        return _wfsopen(path.c_str(), L"wb", _SH_DENYWR);
+#else
+        int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC, 0666);
+        if (fd < 0) return nullptr;
+        if (flock(fd, LOCK_EX | LOCK_NB) != 0 || ftruncate(fd, 0) != 0)
         {
-            CloseHandle(handle);
+            close(fd);
             return nullptr;
         }
-        auto* file = _fdopen(fd, "wb");
-        if (!file) _close(fd);
+        auto* file = fdopen(fd, "wb");
+        if (!file) close(fd);
         return file;
-#else
-        return std::fopen(path.c_str(), "ab");
 #endif
     }
 
