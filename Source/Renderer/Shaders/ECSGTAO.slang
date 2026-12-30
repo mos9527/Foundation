@@ -17,7 +17,7 @@ float3 ViewPosition(uint2 pixel, float viewDepth, float2 extent)
 }
 
 [shader("compute")]
-[numthreads(8, 8, 1)]
+[numthreads(16, 16, 1)]
 void main(uint2 tid : SV_DispatchThreadID)
 {
     uint width, height;

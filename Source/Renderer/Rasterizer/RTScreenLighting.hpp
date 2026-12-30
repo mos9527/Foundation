@@ -1,4 +1,5 @@
 #pragma once
+#include "../Froxel/Grid.hpp"
 #include "../Rasterizer.hpp"
 
 struct RasterDirectSamples
@@ -30,4 +31,5 @@ RasterDirectOutput ReconstructRasterDirect(RasterFeatureContext const& ctx, Rend
 void BuildRasterScreenLighting(RasterFeatureContext& ctx, ResourceHandle environmentSpecular,
                                RasterDirectSamples direct, RasterDirectOutput filtered,
                                bool diffuseEnabled, bool specularEnabled, bool denoise,
-                               ResourceHandle motionVectors, ResourceHandle lutSampler, ResourceHandle* sceneColor);
+                               ResourceHandle motionVectors, ResourceHandle lutSampler, ResourceHandle* sceneColor,
+                               Froxel::Field fog);

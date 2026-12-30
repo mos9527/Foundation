@@ -32,12 +32,6 @@ Texture2D<float2> fullMotion;
 #endif
 #endif
 
-float4 PackSignal(float4 signal)
-{
-    float3 rgb = all(isfinite(signal.rgb)) ? signal.rgb : float3(0);
-    return clamp(float4(rgb, isfinite(signal.a) ? signal.a : 0), 0, kScreenRadianceMax);
-}
-
 Texture2DArray<uint> hitPixels;
 
 bool ReadHit(uint2 tap, uint layer, float3 origin, float screenFade,

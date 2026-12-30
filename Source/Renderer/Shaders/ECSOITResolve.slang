@@ -1,8 +1,21 @@
 import ICommon;
 [[SpecializationConstant]] uint grid;
 uniform UBO globalParams;
-#include "IFogComposite.slang"
+#include "RasterColor.h"
+Texture2D<float4> inputDiffuse, inputSpecular;
 Texture2D<float4> layerDiffuse, layerSpecular;
+#if defined(OIT_TRANSMISSION) && defined(RASTER_SCENE_COLOR)
+// Full-resolution transmission attachments become the output AOVs after this pixel's read.
+[[vk::image_format("rgba16f")]] RWTexture2D<float4> diffuse, specular;
+#else
+RWTexture2D<float4> diffuse, specular;
+#ifdef OIT_TRANSMISSION
+Texture2D<float4> transmissionDiffuse, transmissionSpecular;
+#endif
+#endif
+#ifdef RASTER_SCENE_COLOR
+RWTexture2D<float4> sceneColor;
+#endif
 #ifdef OIT_ADDITIVE
 Texture2D<float4> layerAdditive;
 #endif
@@ -24,6 +37,17 @@ void main(uint2 pixel : SV_DispatchThreadID)
     float4 ld = layerDiffuse[pixel], ls = layerSpecular[pixel];
 #endif
     float4 d = inputDiffuse[pixel], s = inputSpecular[pixel];
+#ifdef OIT_TRANSMISSION
+    // Transmission shades against the opaque scene, then blends before the transparent layer.
+#ifdef RASTER_SCENE_COLOR
+    float4 td = diffuse[pixel], ts = specular[pixel];
+#else
+    float4 td = transmissionDiffuse[pixel], ts = transmissionSpecular[pixel];
+#endif
+    float through = saturate(1 - td.a);
+    d.rgb = StoredRadiance(td.rgb + through * d.rgb, globalParams.rasterPackedHDR);
+    s.rgb = StoredRadiance(ts.rgb + through * s.rgb, globalParams.rasterPackedHDR);
+#endif
     float tr = saturate(1-ld.a);
     float scale = 1;
     if (grid)
@@ -43,4 +67,9 @@ void main(uint2 pixel : SV_DispatchThreadID)
     s.rgb = LimitRasterColor(ls.rgb * scale + tr*s.rgb,globalParams.rasterPackedHDR);
     diffuse[pixel] = d;
     specular[pixel] = s;
+#ifdef RASTER_SCENE_COLOR
+    float3 sum = StoredRadiance(d.rgb, globalParams.rasterPackedHDR) +
+                 StoredRadiance(s.rgb, globalParams.rasterPackedHDR);
+    sceneColor[pixel] = float4(LimitRasterColor(sum, globalParams.rasterPackedHDR), 1);
+#endif
 }

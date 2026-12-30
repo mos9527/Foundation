@@ -15,4 +15,4 @@ struct RasterTransparencyCapture
 void BuildRasterLayers(Renderer* renderer, RendererUBO* globals, RendererResources const& gpu,
                        RendererConfig const& cfg, uint32_t queues, bool shadows, Froxel::Field fog,
                        ResourceHandle lutSampler, ResourceHandle reflectionSampler, Froxel::DepthPyramid hiz,
-                       RendererOutputs& out);
+                       RendererOutputs& out, ResourceHandle* sceneColor);

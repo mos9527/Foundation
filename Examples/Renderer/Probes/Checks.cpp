@@ -1340,7 +1340,7 @@ namespace ProbeExample
         ProbeVolumeHandle handle;
         CHECK(gpu.Upload(field, handle) == GPUScene::Result::Ready);
         auto render = [&](uint32_t mask, uint32_t lights = 1u, bool bilinear = false,
-                          RasterDenoiser mode = RasterDenoiser::Raw)
+                          RasterDenoiser mode = RasterDenoiser::Raw, uint32_t shadowScale = 50)
         {
             auto t = gpu.BeginScene(1, 1, lights);
             t.instances[0] = {.resourceIndex = box.index};
@@ -1360,6 +1360,7 @@ namespace ProbeExample
             if (direct) cfg.viewFlags |= ViewFlagsBits::EnableRasterRTShadows;
             cfg.rasterDenoiser = mode;
             cfg.rasterBilinearUpsampling = bilinear;
+            cfg.rasterShadowScalePercent = shadowScale;
             cfg.rasterGIScalePercent = direct ? 100 : 50;
             RendererUBO ubo{};
             RendererOutputs out;
@@ -1389,7 +1390,7 @@ namespace ProbeExample
             CHECK(lit && traced == direct);
             CHECK(fused == (directOnly && mode == RasterDenoiser::Auto));
             CHECK(relax == (FOUNDATION_WITH_NRD && mode != RasterDenoiser::Raw && !fused));
-            CHECK(packed == (directOnly && !fused));
+            CHECK(packed == (directOnly && !fused && (shadowScale != 100 || relax)));
             CHECK(composed == ((direct || indirect || glossy) && !fused));
             uint32_t count = 0;
             for (auto const& resource : r->GetTrackedResources())
@@ -1423,6 +1424,8 @@ namespace ProbeExample
                 CHECK_MSG(reference[c] > 8 && std::abs(value[c] - reference[c]) <= 3,
                           "Probe lighting mask {} channel {}: {} vs {}", mask, c, value[c], reference[c]);
         }
+        // A raw native-resolution pair can pack during compose. Keep the lit receiver unchanged.
+        CHECK(render(4, 2, false, RasterDenoiser::Raw, 100) == render(4, 2));
         // Auto uses DIRECT for the shadow-only pass, with the ambient term already in the APV base.
         // Screen-space modes and an explicit RELAX override retain the combined path.
         for (uint32_t mask : {4u, 5u, 6u, 7u})

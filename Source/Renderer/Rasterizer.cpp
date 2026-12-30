@@ -597,11 +597,12 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                                    .extent = {w, h, 1}, .format = RHIResourceFormat::R32Uint, .arrayLayers = giLayers});
             const bool fog = !disableRT && gpu.volumeBuffer != kInvalidHandle;
             // Only the final lighting writer can apply extinction and in-scattering.
-            const bool fuseFog = fog && !screenLighting && !cfg.froxel.display && (cfg.froxel.enabled || layered);
+            const bool fuseFog = fog && !cfg.froxel.display && (cfg.froxel.enabled || layered);
+            const bool fogInLighting = fuseFog && !screenLighting;
             Froxel::Field field{};
             auto fogDepth = cullOcclusion ? Froxel::DepthPyramid{HIZ.Current(), HIZSampler, HIZMips} : Froxel::DepthPyramid{};
             if (fuseFog)
-                BuildFogVolumePass(renderer, globals, gpu, cfg, false, out, fogDepth, &field, FogComposite::Lighting);
+                BuildFogVolumePass(renderer, globals, gpu, cfg, useRTShadows, out, fogDepth, &field, FogComposite::Lighting);
             renderer->CreatePass(
                 "Lighting", RHIDeviceQueueType::Graphics, 0u,
                 [=](PassHandle self, Renderer* r)
@@ -613,7 +614,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                     {
                         shader = Format("Data/Shaders/ECSLighting_Probes{}{}{}{}.spv", giLayers ? "GI" : "",
                                         separateEnvironment ? "Reflections" : "", exactProbes ? "Exact" : "",
-                                        fuseFog ? "Fog" : "");
+                                        fogInLighting ? "Fog" : "");
                         lightingFlags = BindProbeAO(effectCtx, self, r) |
                             (normalizeReflections ? kProbeNormalize : 0u) |
                             (cfg.probeSpecularOcclusion ? kProbeSkyOcclusion : 0u) |
@@ -630,7 +631,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                                                "Data/Shaders/ECSLighting_Base.spv";
                     else
                     {
-                        shader = fuseFog ? "Data/Shaders/ECSLighting_Fog.spv" :
+                        shader = fogInLighting ? "Data/Shaders/ECSLighting_Fog.spv" :
                                  separateEnvironment ? "Data/Shaders/ECSLighting_Reflections.spv" :
                                                         "Data/Shaders/ECSLighting.spv";
                         r->BindBufferStorageRead(self, InstanceBuffer, RHIPipelineStageBits::ComputeShader, "instances");
@@ -644,7 +645,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                     }
                     r->BindShader(self, RHIShaderStageBits::Compute, "main",
                                   r->GetApplication()->ResolveRelativePathBase(shader), AsBytes(AsSpan(lightingFlags)));
-                    if (fuseFog)
+                    if (fogInLighting)
                     {
                         Froxel::BindField(r, self, field, RHIPipelineStageBits::ComputeShader);
                         r->BindPushConstant(self, RHIShaderStageBits::Compute, 0, sizeof(FroxelGrid));
@@ -692,22 +693,20 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                         r->CmdSetPipeline(self, cmd);
                     r->CmdBindDescriptorSet(self, cmd, "gTextures2D", gpu.textures2D->GetDescriptorSet());
                     r->CmdBindDescriptorSet(self, cmd, "gTexturesCube", gpu.texturesCube->GetDescriptorSet());
-                    if (fuseFog)
+                    if (fogInLighting)
                         r->CmdSetPushConstant(self, cmd, RHIShaderStageBits::Compute, 0, field.params.grid);
                     r->CmdDispatch(self, cmd, {w, h, 1});
                 });
             if ((useRelax || reconstructDirect) && out.motionVectors == kInvalidHandle)
                 out.motionVectors = BuildGeometryMotionVectors(renderer, gpu, out);
+            // Only publish a combined color from the last writer. AfterLighting can edit AOVs in place.
+            const bool combine = sceneColor && std::ranges::none_of(features, [](RasterFeature const& f)
+            {
+                return f.injectionPoint == RasterInjectionPoint::AfterLighting && f.callback &&
+                    f.SupportsRenderer(RendererKind::Raster);
+            });
             if (screenLighting)
             {
-                // Fog and AfterLighting extensions may modify the AOVs, including in place.
-                const bool combine = sceneColor && !fog && !layered &&
-                    std::ranges::none_of(features,
-                                         [](RasterFeature const& f)
-                                         {
-                                             return f.injectionPoint == RasterInjectionPoint::AfterLighting &&
-                                                 f.callback && f.SupportsRenderer(RendererKind::Raster);
-                                         });
                 RasterDirectOutput filtered;
                 if (reconstructDirect)
                 {
@@ -716,7 +715,7 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                 }
                 BuildRasterScreenLighting(effectCtx, environmentSpecular, direct, filtered,
                                           useScreenIndirect, useScreenReflections, useRelax, out.motionVectors, LUTSampler,
-                                          combine ? sceneColor : nullptr);
+                                          combine && !layered && (!fog || fuseFog) ? sceneColor : nullptr, field);
             }
             if (fog || layered)
             {
@@ -726,7 +725,8 @@ void BuildRasterRenderGraph(Renderer* renderer, RendererUBO* globals, RendererRe
                     BuildFogVolumePass(renderer, globals, gpu, cfg, useRTShadows, out, fogDepth, layered ? &field : nullptr);
                 if (layered)
                     BuildRasterLayers(renderer, globals, gpu, cfg, queues, useRTShadows, field, LUTSampler,
-                                      reflectionSampler, cullOcclusion ? currentHiZ : previousHiZ, out);
+                                      reflectionSampler, cullOcclusion ? currentHiZ : previousHiZ, out,
+                                      combine ? sceneColor : nullptr);
                 effectCtx.diffuse = out.diffuse;
                 effectCtx.specular = out.specular;
             }

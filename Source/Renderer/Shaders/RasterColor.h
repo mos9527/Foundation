@@ -19,3 +19,15 @@ float3 QuantizePackedHDR(float3 value, uint offset)
     uint3 bits = asuint(value + bias) + uint3(offset >> 1, offset >> 1, offset);
     return asfloat(bits & uint3(0xfffe0000u, 0xfffe0000u, 0xfffc0000u)) - bias;
 }
+
+// Match a nonnegative FP16 image store followed by a load in a fused pass.
+float3 TruncateFP16(float3 value)
+{
+    uint3 packed = f32tof16(value);
+    return f16tof32(packed - uint3(f16tof32(packed) > value));
+}
+
+float3 StoredRadiance(float3 value, uint packedHDR)
+{
+    return packedHDR ? QuantizePackedHDR(value, 0) : TruncateFP16(value);
+}

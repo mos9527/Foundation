@@ -142,7 +142,8 @@ RasterDirectSamples BuildRasterDirect(RasterFeatureContext const& ctx, RendererR
 void BuildRasterScreenLighting(RasterFeatureContext& ctx, ResourceHandle environmentSpecular,
                                RasterDirectSamples direct, RasterDirectOutput filtered,
                                bool diffuseEnabled, bool specularEnabled, bool denoise,
-                               ResourceHandle motionVectors, ResourceHandle lutSampler, ResourceHandle* sceneColor)
+                               ResourceHandle motionVectors, ResourceHandle lutSampler, ResourceHandle* sceneColor,
+                               Froxel::Field fog)
 {
     auto* r = ctx.renderer;
     auto* textures = ctx.gpu->GetTexture2DPool();
@@ -155,6 +156,9 @@ void BuildRasterScreenLighting(RasterFeatureContext& ctx, ResourceHandle environ
     const RHIExtent2D signalExtent = reconstructed ? giExtent :
         RHIExtent2D{std::max(direct.extent.x, giExtent.x), std::max(direct.extent.y, giExtent.y)};
     const bool scaled = signalExtent != ctx.extent;
+    // A full-resolution raw pair has no consumer between packing and composition.
+    const bool packDirect = !hasGI && !denoise && !reconstructed && !scaled && direct.diffuse != kInvalidHandle;
+    const bool withFog = fog.params.grid.width != 0;
     auto create = [&](StringView name, RHIResourceFormat format, RHIExtent2D extent, RHITextureUsage extra = {})
     {
         return r->CreateResource(
@@ -176,7 +180,12 @@ void BuildRasterScreenLighting(RasterFeatureContext& ctx, ResourceHandle environ
         signals.motionVectors = scaled ? create("Raster RELAX motion", motionFormat, signalExtent) : motionVectors;
     }
     signals.aovFormat = kRasterSignalFormat;
-    if (reconstructed && !hasGI)
+    if (packDirect)
+    {
+        signals.diffuse = direct.diffuse;
+        signals.specular = direct.specular;
+    }
+    else if (reconstructed && !hasGI)
     {
         // Only the unfused diagnostic path needs the generic compose descriptors.
         signals.diffuse = filtered.diffuse;
@@ -218,7 +227,6 @@ void BuildRasterScreenLighting(RasterFeatureContext& ctx, ResourceHandle environ
         auto directS = reconstructed ? filtered.specular : direct.specular;
         renderer->BindTextureSRV(pass, traced ? directD : ctx.diffuse, "sampledDirectDiffuse", kCompute, traced ? signal : color);
         renderer->BindTextureSRV(pass, traced ? directS : ctx.specular, "sampledDirectSpecular", kCompute, traced ? signal : color);
-        renderer->BindPushConstant(pass, RHIShaderStageBits::Compute, 0, sizeof(RasterScreenSettings));
     };
     auto const& cfg = *ctx.cfg;
     const uint32_t directMode = reconstructed ? kRasterDirectReconstructed : direct.diffuse != kInvalidHandle ? kRasterDirectRaw : 0;
@@ -286,6 +294,7 @@ void BuildRasterScreenLighting(RasterFeatureContext& ctx, ResourceHandle environ
                 renderer->BindShader(pass, RHIShaderStageBits::Compute, "main",
                                      renderer->GetApplication()->ResolveRelativePathBase(shader), AsBytes(AsSpan(mode)));
                 bindSurface(pass, renderer, inputDiffuse, inputSpecular);
+                renderer->BindPushConstant(pass, RHIShaderStageBits::Compute, 0, sizeof(RasterScreenSettings));
                 renderer->BindDescriptorSetRead(pass, "gTexturesCube", cubeTextures->GetDescriptorSetLayout());
                 renderer->BindBufferStorageRead(pass, ctx.reflectionProbeBuffer, kCompute, "reflectionProbes");
                 renderer->BindTextureSRV(pass, hits, "hitPixels", kCompute, hitView);
@@ -329,7 +338,7 @@ void BuildRasterScreenLighting(RasterFeatureContext& ctx, ResourceHandle environ
         addResolve("Raster screen hit lighting resolve", kRasterResolveIndirect, gi, ctx.diffuse, ctx.specular, false);
         addResolve("Merge raster lighting grids", kRasterResolveMerge, signals, gi.diffuse, gi.specular, denoise);
     }
-    else if (!reconstructed || hasGI)
+    else if (!packDirect && (!reconstructed || hasGI))
     {
         const bool upsampleDirect = !reconstructed && direct.diffuse != kInvalidHandle && direct.extent != signalExtent;
         addResolve(hasGI ? "Raster screen hit lighting resolve" : "Pack raster direct lighting",
@@ -364,22 +373,20 @@ void BuildRasterScreenLighting(RasterFeatureContext& ctx, ResourceHandle environ
         [=](PassHandle pass, Renderer* renderer)
         {
             const bool writeColor = combined != kInvalidHandle;
-            const char* shader;
-            if (filtered.needsUpsample)
-                shader = writeColor ? "Data/Shaders/ECSRasterScreenCompose_DIRECT_Color.spv" :
-                                      "Data/Shaders/ECSRasterScreenCompose_DIRECT.spv";
-            else if (scaled)
-                shader = writeColor ? "Data/Shaders/ECSRasterScreenCompose_Color_Scaled.spv" :
-                                      "Data/Shaders/ECSRasterScreenCompose_Scaled.spv";
-            else
-                shader = writeColor ? "Data/Shaders/ECSRasterScreenCompose_Color.spv" :
-                                      "Data/Shaders/ECSRasterScreenCompose.spv";
+            auto shader = Format("Data/Shaders/ECSRasterScreenCompose{}{}{}{}.spv",
+                                 filtered.needsUpsample ? "_DIRECT" : "", writeColor ? "_Color" : "",
+                                 withFog ? "_Fog" : "", scaled ? "_Scaled" : "");
             if (writeColor)
                 renderer->BindTextureUAV(pass, combined, "sceneColor", kCompute, color);
+            const uint32_t option = scaled ? upsampling : uint32_t(packDirect);
             renderer->BindShader(pass, RHIShaderStageBits::Compute, "main",
                                  renderer->GetApplication()->ResolveRelativePathBase(shader),
-                                 scaled ? AsBytes(AsSpan(upsampling)) : Span<const char>{});
+                                 filtered.needsUpsample ? Span<const char>{} : AsBytes(AsSpan(option)));
             bindSurface(pass, renderer, ctx.diffuse, ctx.specular);
+            if (withFog)
+                Froxel::BindField(renderer, pass, fog, kCompute);
+            renderer->BindPushConstant(pass, RHIShaderStageBits::Compute, 0,
+                                       sizeof(RasterScreenSettings) + (withFog ? sizeof(FroxelGrid) : 0));
             BindScreenGeometry(ctx, pass, renderer);
             if (!filtered.needsUpsample)
             {
@@ -394,6 +401,9 @@ void BuildRasterScreenLighting(RasterFeatureContext& ctx, ResourceHandle environ
         [=](PassHandle pass, Renderer* renderer, RHICommandList* cmd)
         {
             setConstants(pass, renderer, cmd);
+            if (withFog)
+                renderer->CmdSetPushConstant(pass, cmd, RHIShaderStageBits::Compute, sizeof(RasterScreenSettings),
+                                             fog.params.grid);
             renderer->CmdBindDescriptorSet(pass, cmd, "gTextures2D", textures->GetDescriptorSet());
             renderer->CmdDispatch(pass, cmd, {ctx.extent.x, ctx.extent.y, 1});
         });

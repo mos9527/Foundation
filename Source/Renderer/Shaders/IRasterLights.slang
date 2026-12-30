@@ -1,20 +1,24 @@
-#ifdef RASTER_PROBES
-// Smaller workgroups reduce register pressure in the combined APV shader.
-// Skip reduction for up to three analytic lights plus the environment.
-// The full-list loop applies the same per-pixel energy cutoff as the tiled path.
+#if defined(RASTER_PROBES) || RASTER_RT_SHADOWS
+// Keep the register-heavy APV and ray query workgroups small.
 static const uint kTileWidth = 8;
-bool UseLightTiles() { return globalParams.lights.count > 4; }
 #else
 static const uint kTileWidth = 16;
+#endif
+
+// Short lists can skip the tile reduction. Both loops use the same per-pixel energy cutoff.
+#ifdef RASTER_PROBES
+bool UseLightTiles() { return globalParams.lights.count > 4; }
+#else
 bool UseLightTiles()
 {
 #if RASTER_RT_SHADOWS
     if (globalParams.dbgViewFlags & uint(ViewFlagsBits.RasterSunOnlyShadows))
-        return globalParams.lights.count > 4;
+        return globalParams.lights.count > 8;
 #endif
     return true;
 }
 #endif
+
 static const uint kTileThreadCount = kTileWidth * kTileWidth;
 static const uint kTileLightCapacity = 256;
 static const float kMinLightDistanceSquared = 1e-8f;

@@ -7,13 +7,30 @@ import IRasterMaterial;
 import IScreenSpace;
 import ITables;
 
-
+#ifdef RASTER_FOG
+#include "IFroxelGrid.slang"
+#include "IFroxelFog.slang"
+struct ScreenFogPush
+{
+    RasterScreenSettings settings;
+    FroxelGrid grid;
+};
+[[vk::push_constant]] ScreenFogPush compose;
+static const RasterScreenSettings pc = compose.settings;
+#else
 [[vk::push_constant]] RasterScreenSettings pc;
+#endif
 Texture2D<float4> baseSpecular;
 Texture2D<float4> sampledDirectDiffuse;
 Texture2D<float4> sampledDirectSpecular;
 
 #include "IRasterDirectFactor.slang"
+
+float4 PackSignal(float4 signal)
+{
+    float3 rgb = all(isfinite(signal.rgb)) ? signal.rgb : float3(0);
+    return clamp(float4(rgb, isfinite(signal.a) ? signal.a : 0), 0, kScreenRadianceMax);
+}
 
 float ReflectionBlend(float roughness)
 {

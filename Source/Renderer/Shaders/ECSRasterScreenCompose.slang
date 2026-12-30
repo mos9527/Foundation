@@ -3,6 +3,7 @@
 
 #ifdef RASTER_SCALED
 [[SpecializationConstant]] uint upsampling;
+static const uint packDirect = 0;
 
 // Use the same sample centers as the bilateral gather, including the lower-pixel
 // tie break at exact half and quarter resolution.
@@ -15,6 +16,8 @@ float2 BilinearSignalUV(uint2 pixel, uint2 extent, uint2 size)
     RasterFilterFootprint(pixel, extent, size, lo, hi, p0, p1, f);
     return (float2(lo) + f + 0.5f) / float2(size);
 }
+#elif !defined(RASTER_DIRECT_COMPOSE)
+[[SpecializationConstant]] uint packDirect = 0;
 #endif
 #ifdef RASTER_DIRECT_COMPOSE
 #include "IRasterDirectUpsample.slang"
@@ -27,19 +30,14 @@ RWTexture2D<float4> outputDiffuse;
 RWTexture2D<float4> outputSpecular;
 #ifdef RASTER_SCENE_COLOR
 RWTexture2D<float4> sceneColor;
-
-// Use the stored AOV values when producing the combined color in this pass.
-float3 TruncateRadiance(float3 value)
-{
-    if (globalParams.rasterPackedHDR)
-        return QuantizePackedHDR(value, 0);
-    uint3 packed = f32tof16(value);
-    return f16tof32(packed - uint3(f16tof32(packed) > value));
-}
 #endif
 
 [shader("compute")]
+#if defined(RASTER_SCALED) || defined(RASTER_DIRECT_COMPOSE)
+[numthreads(16, 8, 1)]
+#else
 [numthreads(8, 8, 1)]
+#endif
 void main(uint2 pixel : SV_DispatchThreadID)
 {
     uint2 extent = uint2(globalParams.fbWidth, globalParams.fbHeight);
@@ -93,6 +91,15 @@ void main(uint2 pixel : SV_DispatchThreadID)
 #else
         diff = diffuseSignal.Load(tap);
         spec = specularSignal.Load(tap);
+        if (packDirect)
+        {
+            // The standalone resolve tests Hi-Z, independently of compose's view-space fallback.
+            float traceZ = screenHiZ[pixel];
+            if (traceZ > 0 && traceZ < kPTDenoisingRange)
+                diff = PackSignal(diff);
+            else
+                diff = spec = 0;
+        }
 #endif
         if (usable)
         {
@@ -105,7 +112,13 @@ void main(uint2 pixel : SV_DispatchThreadID)
             if ((globalParams.dbgMaterialFlags & uint(MaterialFlagsBits.DbgDiffuseOnly)) == 0)
             {
                 if (pc.directMode == kRasterDirectRaw || glossy)
-                    specular += spec.rgb * SpecularMaterialFactor(n, v, F0, material.a);
+                {
+                    float3 factor = SpecularMaterialFactor(n, v, F0, material.a);
+                    // Keep the demodulated signal's finite check, range and FP16 quantization.
+                    if (packDirect)
+                        spec.rgb = TruncateFP16(PackSignal(float4(spec.rgb / factor, 0)).rgb);
+                    specular += spec.rgb * factor;
+                }
                 if (glossy)
                     specular -= ReflectionBlend(material.a) * environmentSpecular.Load(tap).rgb;
             }
@@ -124,9 +137,15 @@ void main(uint2 pixel : SV_DispatchThreadID)
     float3 limit = globalParams.rasterPackedHDR ? kPackedHDRMax : float3(kScreenRadianceMax);
     diffuse = clamp(diffuse, 0, limit);
     specular = clamp(specular, 0, limit);
+#ifdef RASTER_FOG
+    float4 fog = FogAtDepth(compose.grid, FroxelUV(pixel + .5f), FroxelViewDepth(z));
+    diffuse = LimitRasterColor(fog.rgb + fog.a * StoredRadiance(diffuse, globalParams.rasterPackedHDR),
+                               globalParams.rasterPackedHDR);
+    specular = fog.a * StoredRadiance(specular, globalParams.rasterPackedHDR);
+#endif
 #ifdef RASTER_SCENE_COLOR
-    diffuse = TruncateRadiance(diffuse);
-    specular = TruncateRadiance(specular);
+    diffuse = StoredRadiance(diffuse, globalParams.rasterPackedHDR);
+    specular = StoredRadiance(specular, globalParams.rasterPackedHDR);
     sceneColor[pixel] = float4(min(diffuse + specular, limit), 1);
 #endif
     outputDiffuse[pixel] = float4(diffuse, 1);

@@ -89,6 +89,11 @@ namespace
         ResourceHandle events;
     };
 
+    struct TransmissionLayer
+    {
+        ResourceHandle diffuse{kInvalidHandle}, specular{kInvalidHandle};
+    };
+
     PreparedLayer PrepareLayer(Renderer* renderer, RendererUBO* globals, RendererResources const& gpu,
                                RendererConfig const& cfg, RasterQueue id, Froxel::DepthPyramid hiz,
                                RendererOutputs const& input)
@@ -110,7 +115,8 @@ namespace
 static void BuildLayer(Renderer* renderer, RendererResources const& gpu, RendererConfig const& cfg,
                        PreparedLayer prepared, PassHandle frontReady, bool shadows, Froxel::Field fog, ResourceHandle sampler,
                        ResourceHandle lutSampler, ResourceHandle reflectionSampler,
-                       RasterTransparencyCapture* capture, RendererOutputs& out)
+                       RasterTransparencyCapture* capture, RendererOutputs& out, TransmissionLayer* pending,
+                       ResourceHandle* sceneColor)
 {
     auto const input = out;
     auto const [queue, grid, events] = prepared;
@@ -137,6 +143,11 @@ static void BuildLayer(Renderer* renderer, RendererResources const& gpu, Rendere
     RHITextureDesc target{.usage = RHITextureUsageBits::RenderTarget | RHITextureUsageBits::SampledImage,
                           .extent = {shadingExtent.x, shadingExtent.y, 1},
                           .format = kLayerFormat};
+    // When writing a third (scene color) target, reuse the full-size FP16 transmission
+    // attachments as the two AOVs. Both reads are local to the current pixel.
+    const bool reuse = pending && sceneColor;
+    if (reuse && transmission)
+        target.usage |= RHITextureUsageBits::StorageImage | RHITextureUsageBits::TransferSource;
     auto d = renderer->CreateResource(Format("{} diffuse and weight", label), target);
     auto add = additive ? renderer->CreateResource("AVBOIT additive", target) : kInvalidHandle;
     if (capture)
@@ -341,19 +352,31 @@ static void BuildLayer(Renderer* renderer, RendererResources const& gpu, Rendere
     if (cfg.rasterPickActive)
         PickLayer(renderer, gpu, out, queue, sampler, cfg.rasterPickActive);
 
+    // Only transmission samples the opaque background. The next layer can blend both pairs in order.
+    if (transmission && pending)
+    {
+        *pending = {d, s};
+        return;
+    }
+    const auto previous = pending ? *pending : TransmissionLayer{};
     constexpr auto clamp = RHIDeviceSampler::SamplerDesc::AddressMode::ClampToEdge;
     auto upsample = reduced ? renderer->CreateSampler({.addressMode = {.u = clamp, .v = clamp}}) : kInvalidHandle;
     target.extent = {input.extent.x, input.extent.y, 1};
     target.format = out.aovFormat;
     target.usage |= RHITextureUsageBits::StorageImage | RHITextureUsageBits::TransferSource;
-    out.diffuse = renderer->CreateResource(Format("{} composite diffuse", label), target);
-    out.specular = renderer->CreateResource(Format("{} composite specular", label), target);
+    out.diffuse = reuse ? previous.diffuse : renderer->CreateResource(Format("{} composite diffuse", label), target);
+    out.specular = reuse ? previous.specular : renderer->CreateResource(Format("{} composite specular", label), target);
+    const auto combined = sceneColor ? renderer->CreateResource("Raster scene color", target) : kInvalidHandle;
+    if (sceneColor)
+        *sceneColor = combined;
     renderer->CreatePass(
         Format("{} resolve", label), RHIDeviceQueueType::Graphics, 0u,
         [=](PassHandle p, Renderer* r)
         {
-            auto path = additive ? (reduced ? "Data/Shaders/ECSOITResolve_AddReduced.spv" : "Data/Shaders/ECSOITResolve_Add.spv")
-                                 : (reduced ? "Data/Shaders/ECSOITResolve_Reduced.spv" : "Data/Shaders/ECSOITResolve.spv");
+            auto path = Format("Data/Shaders/ECSOITResolve{}{}{}.spv",
+                               additive ? (reduced ? "_AddReduced" : "_Add") : (reduced ? "_Reduced" : ""),
+                               previous.diffuse != kInvalidHandle ? "_Transmission" : "",
+                               combined != kInvalidHandle ? "_Color" : "");
             uint32_t gridResolve = av;
             r->BindShader(p, kCS, "main", r->GetApplication()->ResolveRelativePathBase(path), AsBytes(AsSpan(gridResolve)));
             if (reduced)
@@ -364,10 +387,17 @@ static void BuildLayer(Renderer* renderer, RendererResources const& gpu, Rendere
             r->BindTextureSRV(p, input.specular, "inputSpecular", kCompute, hdr);
             r->BindTextureSRV(p, d, "layerDiffuse", kCompute, layer);
             r->BindTextureSRV(p, s, "layerSpecular", kCompute, layer);
+            if (previous.diffuse != kInvalidHandle && !reuse)
+            {
+                r->BindTextureSRV(p, previous.diffuse, "transmissionDiffuse", kCompute, layer);
+                r->BindTextureSRV(p, previous.specular, "transmissionSpecular", kCompute, layer);
+            }
             if (additive)
                 r->BindTextureSRV(p, add, "layerAdditive", kCompute, layer);
             r->BindTextureUAV(p, out.diffuse, "diffuse", kCompute, hdr);
             r->BindTextureUAV(p, out.specular, "specular", kCompute, hdr);
+            if (combined != kInvalidHandle)
+                r->BindTextureUAV(p, combined, "sceneColor", kCompute, hdr);
         },
         [=](PassHandle p, Renderer* r, RHICommandList* cmd)
         {
@@ -379,7 +409,7 @@ static void BuildLayer(Renderer* renderer, RendererResources const& gpu, Rendere
 void BuildRasterLayers(Renderer* renderer, RendererUBO* globals, RendererResources const& gpu,
                        RendererConfig const& cfg, uint32_t queues, bool shadows, Froxel::Field fog,
                        ResourceHandle lutSampler, ResourceHandle reflectionSampler, Froxel::DepthPyramid hiz,
-                       RendererOutputs& out)
+                       RendererOutputs& out, ResourceHandle* sceneColor)
 {
     if (cfg.rasterPickActive)
         SeedPicking(renderer, cfg.rasterPickActive, out);
@@ -401,9 +431,17 @@ void BuildRasterLayers(Renderer* renderer, RendererUBO* globals, RendererResourc
     PassHandle frontReady = kInvalidHandle;
     if (eligible && cfg.UsesFrontLayer())
         frontReady = CaptureFrontLayer(renderer, globals, gpu, cfg, out, sampler, {front, eligible}, shadows);
+    // Reference capture exposes the intermediate background to the caller.
+    TransmissionLayer transmission;
+    const bool merge = count == 2 && !cfg.oitCapture;
+    // The paired color variant reads and overwrites FP16 attachments. For packed
+    // AOVs, leave any requested scene color to the regular postprocess pass.
+    if (merge && out.aovFormat != kLayerFormat)
+        sceneColor = nullptr;
     for (uint32_t i = 0; i < count; ++i)
         BuildLayer(renderer, gpu, cfg, layers[i], frontReady, shadows, fog, sampler, lutSampler, reflectionSampler,
-                   i + 1 == count ? cfg.oitCapture : nullptr, out);
+                   i + 1 == count ? cfg.oitCapture : nullptr, out, merge ? &transmission : nullptr,
+                   merge || i + 1 == count ? sceneColor : nullptr);
     if (out.front.matches != kInvalidHandle)
         VisualizeFrontMatches(renderer, out);
 }

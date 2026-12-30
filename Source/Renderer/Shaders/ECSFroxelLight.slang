@@ -44,8 +44,9 @@ float4 LightCell(uint3 id, FroxelRay center, float a, float b, uint index)
     return cell;
 }
 
+// Keep neighboring lanes on one depth slice so fog and history branches stay coherent.
 [shader("compute")]
-[numthreads(4,4,4)]
+[numthreads(8,4,1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
     FroxelGrid grid = pc.field.grid;

@@ -847,8 +847,14 @@ namespace
             r->BeginSetup();
             auto resources = CreateGPUSceneRendererResources(r, &gpu);
             BuildGPUSceneUpdatePass(r, resources);
-            BuildRasterRenderGraph(r, &ubo, resources, cfg, out, {});
+            // Exercise both the separate AOVs and the in-place FP16 resolve used by FSR.
+            const bool combine = !filter && mode == RasterTransparency::AVBOIT;
+            ResourceHandle sceneColor = kInvalidHandle;
+            BuildRasterRenderGraph(r, &ubo, resources, cfg, out, {}, combine ? &sceneColor : nullptr);
+            CHECK((sceneColor != kInvalidHandle) == combine);
             auto result = Examples_ReadbackColor(r, out.diffuse, cfg.renderExtent, 8);
+            auto spec = combine ? Examples_ReadbackColor(r, out.specular, cfg.renderExtent, 8) : kInvalidHandle;
+            auto color = combine ? Examples_ReadbackColor(r, sceneColor, cfg.renderExtent, 8) : kInvalidHandle;
             CHECK((out.front.depth == kInvalidHandle) == bool(reduced || filter));
             CHECK(out.front.matches == kInvalidHandle);
             auto original = Examples_ReadbackRGBA8(r, out.instanceID, cfg.renderExtent);
@@ -882,6 +888,16 @@ namespace
             }
             CHECK(picked[center(6)] == 6);
             auto* pixels = r->DerefResource(result).Get<RHIBuffer*>()->Map<uint16_t>();
+            if (combine)
+            {
+                auto* glossy = r->DerefResource(spec).Get<RHIBuffer*>()->Map<uint16_t>();
+                auto* combined = r->DerefResource(color).Get<RHIBuffer*>()->Map<uint16_t>();
+                for (uint32_t i = 0; i < cfg.renderExtent.x * cfg.renderExtent.y * 4; ++i)
+                {
+                    float expected = i % 4 == 3 ? 1.f : glm::unpackHalf1x16(pixels[i]) + glm::unpackHalf1x16(glossy[i]);
+                    CHECK(std::abs(glm::unpackHalf1x16(combined[i]) - expected) <= std::max(expected / 1024, 6e-8f));
+                }
+            }
             constexpr float expected[]{1, .4375f, .55f, .125f, .03f, .15f, 1};
             for (uint32_t i = 0; i < std::size(expected); ++i)
             {
