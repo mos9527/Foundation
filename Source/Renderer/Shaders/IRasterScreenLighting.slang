@@ -16,7 +16,7 @@ struct ScreenFogPush
     FroxelGrid grid;
 };
 [[vk::push_constant]] ScreenFogPush compose;
-static const RasterScreenSettings pc = compose.settings;
+property pc: RasterScreenSettings { get { return compose.settings; } }
 #else
 [[vk::push_constant]] RasterScreenSettings pc;
 #endif
