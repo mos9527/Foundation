@@ -173,6 +173,13 @@ by [now](https://github.com/KhronosGroup/Vulkan-ValidationLayers/pull/10316). Al
   - [NSight™ Graphics](https://developer.nvidia.com/nsight-graphics) for NVIDIA GPUs
   - [Radeon™ Developer Tool Suite](https://gpuopen.com/news/introducing-radeon-developer-tool-suite/)
 
+### GPU crash dumps
+The Editor saves the SPIR-V it submits to Vulkan in `Cache/ShaderBinaries` beside the executable.
+In Nsight Graphics, add that directory under **Tools → Options → Search Paths → Shader Binaries** and reload symbols.
+Binding relocation can give one shader several binaries. Each filename includes a content ID so older versions
+remain available across runs. Keep the directory with any dumps you need to investigate before deleting a build.
+Other applications can call `PipelineCache::EnableShaderBinaryDump(directory)` before their first shader lookup.
+
 
 TODOs
 ===

@@ -65,6 +65,7 @@ namespace Editor
             return false;
         }
         PipelineCache cache(*device.Get(), GLOBAL_ALLOC);
+        EnableEditorShaderDumps(cache);
         JobSystem jobs({.workerCount = std::clamp(std::thread::hardware_concurrency(), 1u, 8u),
                         .maxJobs = 4096,
                         .maxBarriers = 64,

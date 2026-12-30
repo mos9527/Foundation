@@ -275,6 +275,7 @@ namespace Editor
     void ResolutionCombo(CameraView& view);
     bool SceneCameraCombo(CameraView& view, SceneData const& scene);
 
+    void EnableEditorShaderDumps(PipelineCache& cache);
     UniquePtr<Renderer> BuildScenePreparation(RHIApplicationScopedHandle<RHIDevice> const& device, PipelineCache& cache,
                                              JobSystem* jobs, GPUScene& gpu);
     void SubmitEditorGraph(Renderer& graph);

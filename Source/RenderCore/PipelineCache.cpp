@@ -1,6 +1,10 @@
 #include "PipelineCache.hpp"
+#include <Core/MemoryMapped.hpp>
+#include <Core/UUID.hpp>
 #include <chrono>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <mutex>
 #include "Shader.hpp"
 
@@ -144,6 +148,41 @@ namespace
         explicit ShaderSource(Vector<uint32_t>&& code) : words(std::move(code)) {}
         Span<const char> Bytes() const { return AsBytes(Span<const uint32_t>(words)); }
     };
+
+    void DumpShaderBinary(StringView directory, const char* name, Span<const char> code)
+    {
+        // A single source path can have several pass-specific binding layouts.
+        StringView label = name ? name : "";
+        if (auto separator = label.find_last_of("/\\"); separator != StringView::npos)
+            label.remove_prefix(separator + 1);
+        if (label.ends_with(".spv"))
+            label.remove_suffix(4);
+        // Keep long permutation names and arbitrary debug labels safe as a single filename.
+        String stem(label.empty() ? "shader" : label.substr(0, 112));
+        for (char& c : stem)
+            if (!(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') && !(c >= '0' && c <= '9') &&
+                c != '-' && c != '_' && c != '.' && c != '=')
+                c = '_';
+
+        char id[40];
+        auto hash = FUUID::FromBytes(code.data(), code.size());
+        auto path = Format("{}/{}.{}.spv", directory, stem, hash.Format(id, sizeof(id)));
+        if (auto existing = AssetBytes::Open(path);
+            existing.size() == code.size() && std::memcmp(existing.data(), code.data(), code.size()) == 0)
+            return;
+
+        // Publish only closed, complete modules. Other processes may be reading or writing the same file.
+        auto temp = Format("{}/{}.tmp", directory, FUUID::Generate().Format(id, sizeof(id)));
+        auto file = std::filesystem::u8path(temp);
+        std::ofstream output(file, std::ios::binary);
+        output.write(code.data(), static_cast<std::streamsize>(code.size()));
+        output.close();
+        if (output && !Foundation::Platform::ReplaceFileGeneration(temp, path))
+            return;
+        std::error_code ignored;
+        std::filesystem::remove(file, ignored);
+        LOG(Renderer, LogWarn, "Failed to save shader binary {}", path);
+    }
 } // namespace
 
 struct PipelineCache::Storage
@@ -152,6 +191,7 @@ struct PipelineCache::Storage
     RHIDeviceScopedHandle<RHIPipelineStateCache> ownedBacking;
     RHIPipelineStateCache* backing{};
     std::mutex mutex;
+    String shaderDumpDirectory;
     Map<StringView, ShaderSource> sources;
     Entries<RHIDeviceScopedHandle<RHIDeviceDescriptorSetLayout>> layouts;
     Entries<UniquePtr<CachedPipeline>> pipelines;
@@ -199,6 +239,33 @@ PipelineCache::PipelineCache(RHIDevice& device, Allocator* allocator, RHIPipelin
 PipelineCache::~PipelineCache() = default;
 RHIPipelineStateCache& PipelineCache::GetBackingCache() const { return *mStorage->backing; }
 
+bool PipelineCache::EnableShaderBinaryDump(StringView directory)
+{
+    if (directory.empty())
+        return false;
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    auto path = fs::absolute(fs::u8path(directory), ec);
+    if (ec)
+        return false;
+    fs::create_directories(path, ec);
+    if (ec)
+        return false;
+    auto text = path.generic_u8string();
+    std::lock_guard lock(mStorage->mutex);
+    // GetSource takes the same lock. Once it inserts a shader the directory is immutable.
+    if (!mStorage->sources.empty() || !mStorage->shaderDumpDirectory.empty())
+        return false;
+    mStorage->shaderDumpDirectory.assign(reinterpret_cast<const char*>(text.data()), text.size());
+    return true;
+}
+
+StringView PipelineCache::GetShaderBinaryDumpDirectory() const
+{
+    std::lock_guard lock(mStorage->mutex);
+    return mStorage->shaderDumpDirectory;
+}
+
 Shader const& PipelineCache::GetShaderReflection(Span<const char> bytecode)
 {
     auto& source = mStorage->GetSource(bytecode);
@@ -211,6 +278,8 @@ RHIShaderModule* PipelineCache::GetShaderModule(Span<const char> bytecode, const
     auto& source = mStorage->GetSource(bytecode);
     auto const& module = source.module.GetOrCreate([&]
     {
+        if (!mStorage->shaderDumpDirectory.empty())
+            DumpShaderBinary(mStorage->shaderDumpDirectory, name, source.Bytes());
         auto shader = mDevice.CreateShaderModule({.source = source.Bytes()});
         shader->DebugSetObjectName(name);
         return shader;

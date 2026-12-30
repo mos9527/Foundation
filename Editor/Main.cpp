@@ -9,6 +9,17 @@
 
 namespace Editor
 {
+    void EnableEditorShaderDumps(PipelineCache& cache)
+    {
+        auto directory = cache.GetDevice().mApp.ResolveRelativePathBase("Cache/ShaderBinaries");
+        if (!cache.EnableShaderBinaryDump(directory))
+        {
+            LOG(Editor, LogWarn, "Cannot enable shader binary dumps in {}", directory);
+            return;
+        }
+        LOG(Editor, LogInfo, "Shader binaries: {}", cache.GetShaderBinaryDumpDirectory());
+    }
+
     void Workspace::Swapchain()
     {
         int w, h;
@@ -108,6 +119,7 @@ namespace Editor
             return false;
         }
         pipelineCache = ConstructUnique<PipelineCache>(GLOBAL_ALLOC, *device.Get(), GLOBAL_ALLOC);
+        EnableEditorShaderDumps(*pipelineCache);
         jobs = ConstructUnique<JobSystem>(
             GLOBAL_ALLOC,
             JobSystemDesc{.workerCount = std::clamp(std::thread::hardware_concurrency(), 1u, 8u),

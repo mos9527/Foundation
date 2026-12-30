@@ -21,6 +21,10 @@ namespace Foundation::RenderCore
 
         [[nodiscard]] RHI::RHIDevice& GetDevice() const { return mDevice; }
         [[nodiscard]] RHI::RHIPipelineStateCache& GetBackingCache() const;
+        /// Save the exact SPIR-V passed to the device for offline debugging. Disabled by default.
+        /// Configure once before the first shader lookup. Existing files survive cache destruction.
+        [[nodiscard]] bool EnableShaderBinaryDump(Core::StringView directory);
+        [[nodiscard]] Core::StringView GetShaderBinaryDumpDirectory() const;
         [[nodiscard]] Shader const& GetShaderReflection(Core::Span<const char> bytecode);
         [[nodiscard]] RHI::RHIShaderModule* GetShaderModule(Core::Span<const char> bytecode, const char* name);
         [[nodiscard]] RHI::RHIDeviceHandle<RHI::RHIDeviceDescriptorSetLayout>
