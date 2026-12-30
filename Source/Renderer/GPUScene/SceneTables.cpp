@@ -528,6 +528,11 @@ uint64_t GPUScene::UpdateAssetGlobals(RendererUBO& globals) const
     globals.sheenLtcIndex = mLUTSheenLTCIndex.index;
     globals.blueNoiseIndex = mBlueNoiseIndex.index;
     globals.envMapTextureIndex = HasEnvironmentMap() ? mEnvMapIndex.index : mFoundationDefaultTexture2DIndex.index;
+    globals.envMapSkyIndex = mEnvMapSkyIndex.IsValid() && !mCommittedLights.empty() &&
+                             (mCommittedLights[0].flags & to_integer(GSLightFlagsBits::EnvironmentMap))
+        ? mEnvMapSkyIndex.index : globals.envMapTextureIndex;
+    globals.envRadianceScale = mEnvRadianceScale;
+    globals.envAverageColor = mEnvAverageColor;
     globals.envMapSpecularIndex =
         mEnvMapSpecularIndex.IsValid() ? mEnvMapSpecularIndex.index : mFoundationDefaultTextureCubeIndex.index;
     globals.envMapMarginalCDFIndex =

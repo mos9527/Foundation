@@ -73,7 +73,8 @@ namespace Editor
                                           String const& id = {}, String* cacheError = nullptr, StringView revision = {});
         AssetBytes Geometry(Asset::Mesh const& mesh, MeshUsage usage, String* cacheError = nullptr,
                                       StringView name = {});
-        bool Environment(FTexture const& image, FEnvironmentLighting& out, JobSystem* workers, String* cacheError = nullptr);
+        bool Environment(FTexture const& image, FEnvironmentLighting& out, JobSystem* workers, String* cacheError = nullptr,
+                         FEnvironmentSunSettings sun = {}, FEnvironmentProducts requested = {});
         SharedPtr<FTexture> EnvironmentSource(ProjectAsset const& asset, bool force, String* cacheError = nullptr);
         // No selection loads the complete template. An empty local ID places the default scene.
         bool Model(ProjectAsset const& asset, SceneData& data, JobSystem* workers, std::atomic_bool const& cancel,

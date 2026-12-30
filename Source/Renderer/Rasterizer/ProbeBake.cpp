@@ -35,7 +35,7 @@ namespace
             Faces
         };
         uint32_t firstSample{}, batchSize{}, totalSamples{}, bounces{};
-        uint32_t seed{}, mode{}, stride{}, prt{};
+        uint32_t seed{}, mode{}, stride{}, prt{}; // 0 fixed, 1 PRT, 2 PRT with an HDRI azimuth arc.
         float3 center{};
         float halfArc{};
         float3 tangent{};
@@ -1271,25 +1271,42 @@ bool ProbeBake::Begin(RHIApplicationHandle<RHIDevice> device, PipelineCache& cac
         for (uint32_t i = 1; i < scene.GetLightCount(); i++)
         {
             auto light = scene.GetLight(i);
-            if ((light.flags & kGSLightTypeMask) != kGSLightTypeDirectional)
+            if ((light.flags & kGSLightTypeMask) != kGSLightTypeDirectional ||
+                (light.flags & to_integer(GSLightFlagsBits::FixedProbeLight)))
                 continue;
             if (s.batch.sun || !(length(light.direction) > 0))
             {
-                error = "Sun transfer requires exactly one directional light.";
+                error = "Choose one visible directional light or HDRI Sun for sun transfer.";
                 Cancel();
                 return false;
             }
             s.batch.sun = i;
             v.sunCenter = normalize(light.direction);
-            float3 axis = abs(v.sunCenter.x) < .9f ? float3(1, 0, 0) : float3(0, 0, 1);
-            v.sunTangent = normalize(axis - v.sunCenter * dot(axis, v.sunCenter));
+            if (light.flags & to_integer(GSLightFlagsBits::EnvironmentSun))
+            {
+                float3 tangent{-v.sunCenter.z, 0, v.sunCenter.x};
+                if (length(tangent) < .001f)
+                {
+                    error = "An overhead HDRI sun has no azimuth arc. Set Sun half arc to zero.";
+                    Cancel();
+                    return false;
+                }
+                v.bakeOptions |= FProbeVolume::SunAzimuth;
+                s.batch.prt = 2;
+                v.sunTangent = normalize(tangent);
+            }
+            else
+            {
+                float3 axis = abs(v.sunCenter.x) < .9f ? float3(1, 0, 0) : float3(0, 0, 1);
+                v.sunTangent = normalize(axis - v.sunCenter * dot(axis, v.sunCenter));
+            }
             v.sunHalfArc = radians(input.sunHalfArc);
             s.batch.center = v.sunCenter;
             s.batch.tangent = v.sunTangent;
         }
         if (!s.batch.sun)
         {
-            error = "Sun transfer requires a directional light.";
+            error = "Sun transfer needs a visible GI directional light or an extracted HDRI Sun.";
             Cancel();
             return false;
         }
@@ -1446,8 +1463,10 @@ void ProbeBake::BuildGraph(RHIApplicationHandle<RHIDevice> device, PipelineCache
                       .size = sizeof(RendererUBO)});
     // GPUScene sorts directionals immediately after the sky. Only fixed directionals
     // need the distant tree. The placement pilot temporarily treats the sun as fixed.
-    bool hasDirectional =
-        scene.GetLightCount() > 1 && (scene.GetLight(1).flags & kGSLightTypeMask) == kGSLightTypeDirectional;
+    uint32_t directionalCount = 0;
+    while (directionalCount + 1 < scene.GetLightCount() &&
+           (scene.GetLight(directionalCount + 1).flags & kGSLightTypeMask) == kGSLightTypeDirectional)
+        ++directionalCount;
     r->CreatePass(
         "Probe scene update", RHIDeviceQueueType::Graphics, 0,
         [=](PassHandle pass, Renderer* r) { r->BindBufferCopyDst(pass, ubo); },
@@ -1455,7 +1474,7 @@ void ProbeBake::BuildGraph(RHIApplicationHandle<RHIDevice> device, PipelineCache
         {
             RendererUBO globals{};
             gpu.scene->UpdateUBO(globals);
-            if (!hasDirectional || state->batch.sun)
+            if (directionalCount <= uint32_t(state->batch.sun != 0))
                 globals.lightBVHDistantNodes = {};
             cmd->UpdateBuffer(r->DerefResource(ubo).Get<RHIBuffer*>(), 0, AsBytes(AsSpan(globals)));
         });

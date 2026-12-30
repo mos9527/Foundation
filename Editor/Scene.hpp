@@ -1,5 +1,6 @@
 #pragma once
 #include <Asset/Scene.hpp>
+#include <Resource/Precompute.hpp>
 #include <Renderer/Rasterizer/LightmapBake.hpp>
 #include <Renderer/Rasterizer/ProbeBake.hpp>
 
@@ -199,6 +200,7 @@ namespace Editor
         Span<const float> mask{}; // Compiled per clip channel. Empty means full coverage.
     };
 
+    enum class ProbeSunSource : uint32_t { Auto, SceneNode, HDRI };
     struct SceneProbes;
     struct ProbeBakePreset
     {
@@ -375,11 +377,22 @@ namespace Editor
         Vector<ScriptComponent> components{GLOBAL_ALLOC};
         int sdrViewLUT{-1};
         bool useEnvironmentMap{true}, environmentUseShadow{true}, emissiveNEE{true};
+        EnvironmentSunMode environmentSunMode{EnvironmentSunMode::Auto};
+        float environmentSunThreshold{10.f}, environmentSunAngle{}; // Degrees, zero fits the source.
+        ProbeSunSource probeSunSource{ProbeSunSource::Auto};
+        uint64_t probeSunNodeID{};
+        bool IsProbeSun(SceneLight const& light) const;
+        FEnvironmentSunSettings SunSettings() const;
     };
     class Scene : public SceneData
     {
     public:
         Scene(RHIDevice* device, JobSystem* jobs);
+        // Derived from the published environment products. Never serialized as an authored light.
+        FEnvironmentSunSettings publishedSunSettings{};
+        FEnvironmentSun environmentSun{};
+        float environmentRadianceScale{1};
+        float3 EnvironmentSunDirection() const;
         void Commit();
         UniquePtr<GPUScene> CreateBakeScene(bool probes) const;
         bool FreezeProbes(FProbeVolume& volume) const { return gpu->FreezeProbes(volume, bakeLights); }

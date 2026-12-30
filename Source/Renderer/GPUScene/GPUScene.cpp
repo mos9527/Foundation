@@ -41,7 +41,7 @@ GPUScene::GPUScene(GPUScene& source, Span<const uint32_t> contributors, Span<con
     desc.tlasBudget = uint32_t(assets.mTLASBuffer->mDesc.size);
     desc.tlasScratchBudget = uint32_t(assets.mScratchBufferTLAS->mDesc.size);
     mImpl = ConstructUnique<Details>(allocator, *this, assets.mDevice, assets.mJobs, allocator, desc, nullptr);
-    mEnvMapAverageRadiance = source.mEnvMapAverageRadiance;
+    mEnvMapAverageRadiance = source.mEnvSkyAverageRadiance;
     mEnvMapIndex = source.mEnvMapIndex;
     mEnvMapSpecularIndex = source.mEnvMapSpecularIndex;
 
@@ -582,6 +582,7 @@ void GPUScene::Details::Collect()
                 referencedTex[index] = 1u;
         };
         MarkTexture(owner.mEnvMapIndex.index);
+        MarkTexture(owner.mEnvMapSkyIndex.index);
         MarkTexture(owner.mEnvMapMarginalCDFIndex.index);
         MarkTexture(owner.mEnvMapConditionalCDFIndex.index);
         for (GSMaterial const& m : owner.mCommittedMaterials)
@@ -739,7 +740,7 @@ void GPUScene::Details::Reset()
         mDynamicPrimitive->Clear();
     mDynamicGeometries.clear();
     mHistoryDraws.clear();
-    owner.mEnvMapPrefilteredMips = 0u;
+    owner.SetEnvironmentLighting({}, {}, {}, {}, FEnvironmentLighting{});
     for (auto& c : owner.mEnvSHCoeffs)
         c = float3(0.0f);
 }

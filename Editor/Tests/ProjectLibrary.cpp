@@ -2,6 +2,7 @@
 #include <Asset/Importer/Texture.hpp>
 #include <Asset/Importer/Gltf.hpp>
 #include <Resource/SceneFlags.h>
+#include <Math/Quantize.hpp>
 #include <SDL3/SDL_main.h>
 #include <SDL3/SDL_process.h>
 #include <bc7decomp.h>
@@ -15,7 +16,7 @@ static void CheckEnvironmentFormat(ProjectLibrary& library, JobSystem& jobs)
     FTexture image(GLOBAL_ALLOC);
     image.Initialize(RHIResourceFormat::R32G32B32A32SignedFloat, RHITextureDimension::E2D, 8, 4);
     image.bytes.resize(image.GetSize());
-    std::fill_n(reinterpret_cast<float4*>(image.bytes.data()), 32, float4(115200.f, 32768.f, 128.f, 1.f));
+    std::fill_n(reinterpret_cast<float4*>(image.bytes.data()), 32, float4(115200.f, 32768.f, 256.f, 1.f));
     for (int pass = 0; pass < 2; ++pass)
     {
         String error;
@@ -31,8 +32,9 @@ static void CheckEnvironmentFormat(ProjectLibrary& library, JobSystem& jobs)
               map.GetViewDimension() == RHITextureDimension::ECube && map.GetNumLayers() == 6 &&
               map.GetWidth() == 4 && map.GetHeight() == 4 && map.GetNumMips() == 3);
         CHECK(map.GetSize() == 6 * (16 + 4 + 1) * sizeof(uint32_t));
-        // At shared exponent 31 the step is 128. Only the red channel saturates.
-        constexpr uint32_t expectedWord = (31u << 27) | (1u << 18) | (256u << 9) | 511u;
+        // The scaled texel fits at exponent 31 without clipping the brightest channel.
+        CHECK(lighting.radianceScale == 2.f);
+        constexpr uint32_t expectedWord = (31u << 27) | (1u << 18) | (128u << 9) | 450u;
         uint32_t panoPixel;
         std::memcpy(&panoPixel, pano.GetSubresource(0, 0).data(), sizeof(panoPixel));
         CHECK(panoPixel == expectedWord);
@@ -44,6 +46,53 @@ static void CheckEnvironmentFormat(ProjectLibrary& library, JobSystem& jobs)
                 CHECK(pixel == expectedWord);
             }
     }
+}
+
+static void CheckEnvironmentSplit(ProjectLibrary& library, JobSystem& jobs)
+{
+    // A small disk straddling the longitude seam. The CDF must always describe the full source.
+    constexpr uint32_t w = 128, h = 64, row = 21;
+    FTexture image(GLOBAL_ALLOC);
+    image.Initialize(RHIResourceFormat::R32G32B32A32SignedFloat, RHITextureDimension::E2D, w, h);
+    image.bytes.resize(image.GetSize());
+    auto* pixels = reinterpret_cast<float4*>(image.bytes.data());
+    std::fill_n(pixels, w * h, float4(1));
+    pixels[row * w] = pixels[row * w + w - 1] = float4(102400.f, 51200.f, 25600.f, 1);
+    auto original = image.bytes.ContentID();
+    String error;
+    FEnvironmentLighting pt;
+    FEnvironmentSunSettings automatic{EnvironmentSunMode::Auto};
+    CHECK_MSG(library.Environment(image, pt, &jobs, &error, automatic, {true, false}), "{}", error);
+    CHECK(pt.marginal.IsValid() && pt.conditional.IsValid() && !pt.specular.IsValid() && !pt.sky.IsValid());
+    auto pixel = [](FTexture const& tex, uint32_t i)
+    {
+        uint32_t word;
+        std::memcpy(&word, tex.GetSubresource(0, 0).data() + i * sizeof(word), sizeof(word));
+        return dequantizeRGB9E5(word);
+    };
+    CHECK(pixel(pt.panorama, row * w) * pt.radianceScale == float3(pixels[row * w]));
+    FEnvironmentLighting raster;
+    CHECK_MSG(library.Environment(image, raster, &jobs, &error, automatic, {false, true}), "{}", error);
+    CHECK(!raster.marginal.IsValid() && !raster.conditional.IsValid() && raster.specular.IsValid());
+    CHECK(raster.sky.IsValid() && raster.sun.diameter > 0 && raster.sun.fraction > .9f);
+    CHECK(raster.sun.direction.x > .8f && raster.sun.direction.y < 0 && std::abs(raster.sun.direction.z) < 1e-4f);
+    CHECK(raster.averageRadiance == pt.averageRadiance && raster.skyAverageRadiance < 2.f);
+    FEnvironmentLighting manual;
+    CHECK_MSG(library.Environment(image, manual, &jobs, &error, {EnvironmentSunMode::Manual, 8.f}), "{}", error);
+    CHECK(pixel(manual.sky, row * w) * manual.radianceScale == float3(8, 4, 2));
+    CHECK(manual.panorama.bytes == pt.panorama.bytes && manual.marginal.bytes == pt.marginal.bytes &&
+          manual.conditional.bytes == pt.conditional.bytes);
+    float area = (4.f * pi<float>() / w) * (std::cos(pi<float>() * row / h) - std::cos(pi<float>() * (row + 1) / h));
+    CHECK(std::abs(manual.sun.irradiance.x / ((102400.f - 8.f) * area) - 1.f) < 1e-4f);
+    CHECK(image.bytes.ContentID() == original);
+    FEnvironmentLighting off;
+    CHECK_MSG(library.Environment(image, off, &jobs, &error), "{}", error);
+    CHECK(!off.sky.IsValid() && off.sun.diameter == 0 && off.sh[0].x > raster.sh[0].x);
+    // A second, separate peak must not be merged into a fictitious directional light.
+    reinterpret_cast<float4*>(image.bytes.data())[row * w + w / 2] = pixels[row * w];
+    FEnvironmentLighting multiple;
+    PrepareEnvironmentMap(image, multiple, &jobs, GLOBAL_ALLOC, automatic, {false, true});
+    CHECK(!multiple.sky.IsValid() && multiple.sun.diameter == 0);
 }
 
 static void CheckProjectStartup(fs::path const& root)
@@ -712,6 +761,7 @@ int main(int argc, char** argv)
         CHECK(std::ranges::any_of(fs::directory_iterator(output / "PCVK-v4"),
                                   [&](auto& file) { return file.path().extension() == extension; }));
     CheckEnvironmentFormat(*library, textureJobs);
+    CheckEnvironmentSplit(*library, textureJobs);
     fs::rename(root / "Art", root / "Hidden sources");
     SceneData player;
     CHECK(LoadCookedScene(cooked.c_str(), player, error) && player.meshes[0].assetID.empty() &&

@@ -35,10 +35,7 @@ namespace Editor
             for (size_t i = 0; i < load.data.volumes.size(); ++i)
                 load.data.volumes[i].texture = load.textures[load.data.textures.size() + i].handle;
             if (load.environmentStart < load.textures.size())
-            {
-                auto* env = &load.textures[load.environmentStart];
-                gpu.SetEnvironmentLighting(env[0].handle, env[1].handle, env[2].handle, env[3].handle, load.lighting);
-            }
+                load.PublishEnvironment(scene);
             static_cast<SceneData&>(scene) = std::move(load.data);
             CameraSettings camera;
             if (!scene.renderSettings.Empty())

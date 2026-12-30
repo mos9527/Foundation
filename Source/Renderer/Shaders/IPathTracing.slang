@@ -799,9 +799,10 @@ bool TraceShadowRay<S : ISampler>(float3 origin, float3 direction, float tMax, i
 
 InfiniteLight MakeEnvironmentLight(GSLight gl)
 {
+    bool mapped = GSLightHasFlag(gl, uint32_t(GSLightFlagsBits.EnvironmentMap));
     return InfiniteLight(
-        SampledSpectrum(gl.color * gl.power),
-        GSLightHasFlag(gl, uint32_t(GSLightFlagsBits.EnvironmentMap)),
+        SampledSpectrum(gl.color * gl.power * (mapped ? globalParams.envRadianceScale : 1.f)),
+        mapped,
         gl.params.x,
         globalParams.envMapTextureIndex,
         globalParams.envMapMarginalCDFIndex,
@@ -913,6 +914,9 @@ LightLiSample SampleSceneLight(LightSampleContext ctx, float uc, float aliasU, f
 #endif
         return LightLiSample();
 
+    // Feedback can still contain a light from the previous scene revision.
+    if (lightIndex == 1u && ExcludedSunCount() != 0u)
+        return LightLiSample();
     bool isCluster = IsClusterSelection(lightIndex);
     LightLiSample Li;
     bool useShadow;
@@ -1316,7 +1320,7 @@ bool AddAnalyticLightHitEmission(
 float3 EvaluateInfiniteMissRadiance(float3 wi, InfiniteLight env)
 {
     float3 Le = env.Le(wi);
-    for (uint lightIndex = 1u; lightIndex < globalParams.lights.count; ++lightIndex)
+    for (uint lightIndex = 1u + ExcludedSunCount(); lightIndex < globalParams.lights.count; ++lightIndex)
     {
         GSLight gl = LoadSceneLight(lightIndex);
         if (GSLightType(gl) != kGSLightTypeDirectional)
@@ -1340,7 +1344,8 @@ void AddInfiniteMiss(
     float3 wi = -view;
     InfiniteLight env = MakeEnvironmentLight(LoadSceneLight(0u));
     float3 Le = env.Le(wi);
-    bool needsMIS = bounce > 0u && lastSamplePDF > EPS;
+    bool primary = bounce == 0u;
+    bool needsMIS = !primary && lastSamplePDF > EPS;
 
     if (any(Le > 0.0f))
     {
@@ -1353,13 +1358,13 @@ void AddInfiniteMiss(
                 env.PDF_Li(lastLightCtx, wi, true);
             mis = PowerHeuristic(1, lastSamplePDF, 1, pdf);
         }
-        AddRadianceByCategory(radiance, beta * Le * mis, bounce, firstBounceCategory, AOVCategory::Specular, false);
+        AddRadianceByCategory(radiance, beta * Le * mis, bounce, firstBounceCategory, AOVCategory::Specular, primary);
     }
 
-    if (bounce == 0u && globalParams.ptPrimaryLightVisibility == 0u)
+    if (primary && globalParams.ptPrimaryLightVisibility == 0u)
         return;
 
-    for (uint lightIndex = 1u; lightIndex < globalParams.lights.count; ++lightIndex)
+    for (uint lightIndex = 1u + ExcludedSunCount(); lightIndex < globalParams.lights.count; ++lightIndex)
     {
         GSLight gl = LoadSceneLight(lightIndex);
         if (GSLightType(gl) != kGSLightTypeDirectional)
@@ -1379,7 +1384,7 @@ void AddInfiniteMiss(
                 light.PDF_Li(lastLightCtx, wi, true);
             mis = PowerHeuristic(1, lastSamplePDF, 1, pdf);
         }
-        AddRadianceByCategory(radiance, beta * Le * mis, bounce, firstBounceCategory, AOVCategory::Specular, false);
+        AddRadianceByCategory(radiance, beta * Le * mis, bounce, firstBounceCategory, AOVCategory::Specular, primary);
     }
 }
 

@@ -870,6 +870,7 @@ namespace
         scene.textures[1].image = image;
         scene.materials[0].normalTexture = 0;
         scene.environmentMap = ConstructShared<FTexture>(GLOBAL_ALLOC, *image);
+        scene.environmentSunMode = EnvironmentSunMode::Off; // Test sky-only transfer with no fixed sun bounce.
 
         FLightmap authored, unwrapped{.meshLocal = true};
         FProbeVolume probes, prt;
@@ -915,6 +916,25 @@ namespace
         scene.environmentMap->bytes[0] ^= 1;
         check(false, false);
         CHECK(scene.MatchesProbeSource(prt));
+
+        scene.environmentSunMode = EnvironmentSunMode::Auto;
+        scene.probeSunSource = ProbeSunSource::HDRI;
+        prt.bakeOptions |= FProbeVolume::SunAzimuth;
+        prt.sun.resize(1);
+        prt.sunHalfArc = radians(30.f);
+        prt.sunCenter = normalize(float3(-.7f, -.4f, .01f));
+        prt.sunTangent = normalize(float3(-prt.sunCenter.z, 0, prt.sunCenter.x));
+        prt.sourceHash = scene.ProbeSourceHash(prt);
+        for (float angle : {-30.f, -15.f, 0.f, 15.f, 30.f, 55.f})
+        {
+            auto d = prt.SunDirection(radians(angle));
+            CHECK(d.y == prt.sunCenter.y && std::abs(length(d) - 1) < 1e-5f);
+            CHECK(std::abs(prt.ProjectSunAngle(d) - radians(std::min(angle, 30.f))) < 1e-5f);
+            scene.environmentAzimuth = angle;
+            CHECK(scene.MatchesProbeSource(prt));
+        }
+        scene.environmentUseShadow = !scene.environmentUseShadow;
+        CHECK(!scene.MatchesProbeSource(prt));
     }
 
     void CheckTransformHistory()
@@ -1565,6 +1585,10 @@ int main(int argc, char** argv)
         CHECK(newLight.light.flags & to_integer(GSLightFlagsBits::UseShadow));
     }
     s.environmentUseShadow = false;
+    s.environmentSunMode = EnvironmentSunMode::Manual;
+    s.environmentSunThreshold = 37;
+    s.environmentSunAngle = 2.5f;
+    s.probeSunSource = ProbeSunSource::HDRI;
     CHECK(h.Commit(s, "Disable sky shadows", Fields(Section::Settings)));
     move(false);
     CHECK(s.environmentUseShadow);
@@ -1587,6 +1611,9 @@ int main(int argc, char** argv)
     SceneData disk;
     CHECK_MSG(LoadDocumentFile(path.c_str(), disk, error), "{}", error);
     CHECK(disk.nodes[1].documentID == id && disk.lights[0].light.power == 20);
+    CHECK(disk.probeSunSource == ProbeSunSource::HDRI);
+    CHECK(disk.environmentSunMode == EnvironmentSunMode::Manual && disk.environmentSunThreshold == 37 &&
+          disk.environmentSunAngle == 2.5f);
     CHECK(!disk.environmentUseShadow && !(disk.lights[0].light.flags & to_integer(GSLightFlagsBits::UseShadow)));
     CHECK(disk.meshes[0].source->indices == s.meshes[0].source->indices && disk.cameras[0].projection == 4);
     CHECK(disk.textures[0].documentID != disk.textures[1].documentID);
@@ -1607,7 +1634,7 @@ int main(int argc, char** argv)
     CHECK(SDL_SaveFile(path.c_str(), handAuthored, sizeof(handAuthored) - 1));
     CHECK_MSG(LoadDocumentFile(path.c_str(), disk, error), "{}", error);
     CHECK(disk.nodes.size() == 1 && disk.nodes[0].documentID == 7 && disk.nodes[0].rest.position == float3(1, 2, 3));
-    CHECK(disk.environmentUseShadow);
+    CHECK(disk.environmentUseShadow && disk.environmentSunMode == EnvironmentSunMode::Off);
     for (const char* malformed :
          {"{", "{}", R"({"format":"Foundation Scene","version":1,"nodes":[{"id":7,"scale":[1]}]})",
           R"({"format":"Foundation Scene","version":1,"materials":[{"id":8,"normalUV":[1,2]}]})",

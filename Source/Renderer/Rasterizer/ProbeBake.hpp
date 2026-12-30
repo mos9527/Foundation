@@ -123,7 +123,7 @@ struct ProbeBakeSettings
     uint32_t subdivisionLevels{1}; // Adaptive layouts support one or two 3x steps.
     uint32_t maxProbes{}; // Zero allows up to four times the base count.
     bool collectDebug{}, retainSurfaces{};
-    float sunHalfArc{}; // Degrees either side of the single directional light, zero keeps it fixed.
+    float sunHalfArc{}; // Degrees either side of the selected sun. Zero keeps the bounce fixed.
 };
 
 // Advance on the render thread between scene commits. Keep the scene, pipeline cache

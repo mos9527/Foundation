@@ -21,6 +21,11 @@ namespace Editor
         bool smoothNormals{true};
     };
 
+    struct EnvironmentHandles
+    {
+        TextureHandle marginal, conditional, panorama, specular, sky;
+    };
+
     struct AssetLoad
     {
         enum class Kind
@@ -30,6 +35,7 @@ namespace Editor
             Volume,
             Rebake,
             Environment,
+            Lighting,
             Primitive,
             Restore,
             ProjectImport
@@ -93,7 +99,13 @@ namespace Editor
         Vector<LightmapMeshUpload> lightmapGeometry{GLOBAL_ALLOC};
         SharedPtr<const struct LightmapResult> lightmapData;
         FEnvironmentLighting lighting;
+        FEnvironmentSunSettings sunSettings{};
+        FEnvironmentProducts environmentProducts{};
+        EnvironmentHandles reuseEnvironment{};
+        Optional<RendererKind> initialPipeline;
+        bool interactive{}, rayQueries{};
         size_t environmentStart{}, submitted{}, ready{};
+        EnvironmentHandles PublishEnvironment(Scene& scene) const;
         bool reserved{};
         explicit AssetLoad(Kind kind, char const* path) : kind(kind), path(path) {}
         size_t Total() const { return textures.size() + geometry.size() + lightmapGeometry.size(); }

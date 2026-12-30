@@ -120,6 +120,7 @@ namespace
         float3 product[9][9]{};
         float3 sun{}, direction{};
         uint32_t suns{};
+        bool azimuthSun{};
     };
 
     void Basis(float3 d, float* y)
@@ -171,9 +172,11 @@ namespace
                         l.product[k][m] += sky * (a[k] * a[m] * Cosine(k));
             }
         for (auto& light : lights)
-            if (GSLightTypeCPU(light) == kGSLightTypeDirectional)
+            if (GSLightTypeCPU(light) == kGSLightTypeDirectional &&
+                !(light.flags & to_integer(GSLightFlagsBits::FixedProbeLight)))
             {
                 l.suns++;
+                l.azimuthSun = (light.flags & to_integer(GSLightFlagsBits::EnvironmentSun)) != 0;
                 l.sun = light.color * light.power;
                 if (length(light.direction) > 0)
                     l.direction = normalize(light.direction);
@@ -187,7 +190,8 @@ namespace
     // https://jankautz.com/publications/prtSIG02.pdf
     bool Resolve(FProbeVolume const& v, Lighting const& l, FProbeSH* dst, JobSystem* jobs, bool* projected = nullptr)
     {
-        const bool hasSun = !v.sun.empty() && l.suns == 1 && length(l.direction) > .99f;
+        const bool hasSun = !v.sun.empty() && l.suns == 1 && v.AzimuthSun() == l.azimuthSun &&
+                            length(l.direction) > .99f;
         int index = 0;
         float f = 0;
         if (hasSun)
@@ -256,6 +260,7 @@ bool GPUScene::FreezeProbes(FProbeVolume& volume, Span<const GSLight> probeLight
     volume.probes = std::move(frozen);
     volume.transfer.clear();
     volume.sun.clear();
+    volume.bakeOptions &= ~FProbeVolume::SunAzimuth;
     volume.sunHalfArc = 0;
     volume.sunCenter = volume.sunTangent = float3(0);
     volume.sourceHash = 0;
@@ -420,7 +425,8 @@ bool GPUScene::Details::PrepareProbes(GPUSceneTables const& tables, UpdateResult
         mSunMotionProbeHash = res.probeHash;
         if (!v.sun.empty())
             for (auto& l : lights)
-                if (GSLightTypeCPU(l) == kGSLightTypeDirectional)
+                if (GSLightTypeCPU(l) == kGSLightTypeDirectional &&
+                    !(l.flags & to_integer(GSLightFlagsBits::FixedProbeLight)))
                 {
                     // Always relight the atlas. Only suppress the tracked sun's transform in the
                     // denoiser key, since the filtered probe light list can omit the primary sun.

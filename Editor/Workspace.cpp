@@ -1694,7 +1694,7 @@ namespace Editor
             tool(2, PSI_RESIZE_FULL, "Scale (Q) - hold Ctrl for 0.1 steps");
             ImGui::SetCursorScreenPos(resume);
         }
-        bool overSun = sun.node >= 0 && DrawSunArc(v, sun, hovered && !overGizmo);
+        bool overSun = (sun.hdri || sun.node >= 0) && DrawSunArc(v, sun, hovered && !overGizmo);
         bool overProbe = DrawProbeGizmos(i, p, avail, hovered && !overGizmo && !overSun) || overSun;
         overGizmo |= overProbe;
         if (ImGui::IsMouseClicked(0))

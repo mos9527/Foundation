@@ -193,7 +193,7 @@ void main(uint2 tid: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
             float azimuth = EnvLightAzimuth();
             float3 Le = gTextures2D[NonUniformResourceIndex(globalParams.envMapTextureIndex)]
                            .SampleLevel(gLutSampler, EnvMapDirToUV(dir, azimuth), 0).xyz;
-            envLight = Le * EnvLightTint();
+            envLight = Le * globalParams.envRadianceScale * EnvLightTint();
         }
         StoreLighting(tid, ndcDepth, 0, envLight);
         return;

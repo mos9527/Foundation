@@ -156,7 +156,7 @@ float3 TraceDiffusePath(float3 origin, float3 d, inout PCG rng, float3 sunDir, f
         {
             HitPayload blocker;
             float cosine = saturate(dot(n, sunDir));
-            if (cosine > 0 && !ProbeTraceRay(origin, sunDir, INF, rng, blocker))
+            if (cosine > 0 && (!BakeCastsShadow(batch.sun) || !ProbeTraceRay(origin, sunDir, INF, rng, blocker)))
                 solar += beta * (cosine / Pi);
         }
         // Apers et al. (Ray Tracing Gems, ch. 23, sec. 3.3.3) propose ending a path at a cached

@@ -79,8 +79,9 @@ struct FProbeVolume
         SecondLevel = 1u << 2,
         SurfaceCache = 1u << 3,
         LightBVH = 1u << 4,
+        SunAzimuth = 1u << 5,
         ProbeCapShift = 8,
-        OptionFlagsMask = AdaptiveLayout | AdaptiveSamples | SecondLevel | SurfaceCache | LightBVH
+        OptionFlagsMask = AdaptiveLayout | AdaptiveSamples | SecondLevel | SurfaceCache | LightBVH | SunAzimuth
     };
     FProbeGrid grid{};
     AssetArray<FProbeSH> probes{GLOBAL_ALLOC};
@@ -114,9 +115,10 @@ struct FProbeVolume
     AssetArray<FProbeTransfer> transfer{GLOBAL_ALLOC};
     AssetArray<FProbeSun> sun{GLOBAL_ALLOC};
     float3 sunCenter{}, sunTangent{};
-    float sunHalfArc{}; // Radians. Five equally spaced samples along this great circle.
+    float sunHalfArc{}; // Radians. Five samples along a great circle or the HDRI's azimuth.
+    [[nodiscard]] bool AzimuthSun() const { return (bakeOptions & SunAzimuth) != 0; }
     uint32_t paths{}, bounces{};
-    uint32_t bakeOptions{}; // BakeOption flags in bits 0..4, probe cap in bits 8..28.
+    uint32_t bakeOptions{}; // BakeOption flags in bits 0..5, probe cap in bits 8..28.
     uint64_t sourceHash{};
     uint64_t layoutHash{}; // Visible placement boxes and scene spacing, zero for a standalone grid.
     // World-space light travel directions. Angles are radians from the middle response.

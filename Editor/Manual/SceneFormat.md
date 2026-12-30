@@ -65,6 +65,12 @@ Use small exact integers for new documents. The reader stores IDs as unsigned 64
 
 A linked mesh resource has `asset` and `part` strings. Keep the same pair on the mesh row. For a rigid glTF primitive the part is `mesh-UUID/primitive-UUID/0`. The last number is the skin's joint count for a skinned primitive. The [batch guide](BatchMode.md) shows how to derive the key. Texture rows use `imageResources` instead. Preserve the color-space choice and any embedded-image part key. Portable resources may contain a hexadecimal `data` payload. Let the Editor produce those payloads.
 
+## Environment and APV sun
+
+The `settings` object stores `environmentSunMode` (0 Off, 1 Auto, 2 Manual). New scenes start in Auto. Documents without the field load with extraction off. Manual mode uses `environmentSunThreshold` in source RGB units and `environmentSunAngle` in degrees. An angle of zero fits the disk.
+
+For APV, `probeSunSource` is 0 for Auto, 1 for a scene node or 2 for HDRI Sun. With a scene node, `probeSunNodeID` is its persistent node ID. With HDRI Sun, enable extraction and use `environmentAzimuth` to rotate the environment and sun together. Set `sunHalfArc` in the probe settings to a positive angle to bake relightable sunlight.
+
 ## Editor render settings
 
 Save and Save As store one `render` object from the focused Edit viewport. Opening the document initializes all Edit viewports from that object. A split can still use a different renderer for comparison. Focus the view you want before saving. Play overrides, debug outputs, pause state, accumulated samples and live meter readings stay in the session.

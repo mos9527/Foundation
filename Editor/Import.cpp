@@ -13,6 +13,11 @@ namespace Editor
         environmentAsset = std::move(source.environmentAsset);
         useEnvironmentMap = source.useEnvironmentMap;
         environmentUseShadow = source.environmentUseShadow;
+        environmentSunMode = source.environmentSunMode;
+        environmentSunThreshold = source.environmentSunThreshold;
+        environmentSunAngle = source.environmentSunAngle;
+        probeSunSource = source.probeSunSource;
+        probeSunNodeID = source.probeSunNodeID;
         exposure = source.exposure;
         sdrView = std::move(source.sdrView);
         sdrViewLUT = source.sdrViewLUT;

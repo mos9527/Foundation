@@ -61,6 +61,13 @@ namespace Editor::DocumentIO
             OptionalGroup(
                 a, "modules", !s.modules.empty(),
                 [&] { a.list(s.modules, [&](ScriptModule& module) { DOC_VALUES(module.path, module.source); }); });
+            // Existing documents keep their authored illumination until extraction is enabled.
+            if constexpr (A::loading)
+            {
+                s.environmentSunMode = EnvironmentSunMode::Off;
+                s.probeSunSource = ProbeSunSource::Auto;
+                s.probeSunNodeID = 0;
+            }
             // Older binary settings rows ended after modules.
             if constexpr (std::is_same_v<A, Reader>)
                 if (a.Done())
@@ -69,6 +76,11 @@ namespace Editor::DocumentIO
                     break;
                 }
             DOC_VALUES(s.environmentUseShadow);
+            if constexpr (std::is_same_v<A, Reader>)
+                if (a.Done())
+                    break;
+            DOC_VALUES(s.environmentSunMode, s.environmentSunThreshold, s.environmentSunAngle);
+            DOC_VALUES(s.probeSunSource, s.probeSunNodeID);
             break;
         case Section::Order:
             a.group("order", [&] { a.array(s.order); });

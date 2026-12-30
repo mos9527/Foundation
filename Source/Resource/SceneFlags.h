@@ -183,7 +183,10 @@ SHARED_BITMASK_ENUM_BEGIN(GSLightFlags, uint32_t)
     TwoSided = 0x100u,
     UseShadow = 0x200u,
     EnvironmentMap = 0x400u,
-    BakedDiffuse = 0x800u
+    BakedDiffuse = 0x800u,
+    // Transient metadata in the filtered GI light table only.
+    FixedProbeLight = 0x1000u,
+    EnvironmentSun = 0x2000u
 SHARED_BITMASK_ENUM_END()
 
 #undef SHARED_BITMASK_ENUM_BEGIN

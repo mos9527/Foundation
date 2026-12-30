@@ -363,7 +363,7 @@ FTexture SamplePanoramaToCubemap(const FTexture& panorama, uint32_t faceSize, Jo
     return cube;
 }
 
-FTexture PrefilterEnvmapSpecular(const FTexture& source, JobSystem* jobs, Allocator* alloc)
+FTexture PrefilterEnvmapSpecular(const FTexture& source, JobSystem* jobs, Allocator* alloc, float radianceScale)
 {
     CHECK_MSG(source.GetFormat() == RHIResourceFormat::R32G32B32A32SignedFloat,
               "Envmap prefilter expects RGBA32F. Got {}", source.GetFormat());
@@ -415,7 +415,7 @@ FTexture PrefilterEnvmapSpecular(const FTexture& source, JobSystem* jobs, Alloca
                 const float4* src = mipFaces[face] + y * faceSize;
                 uint32_t* dst = sharpFaces[face] + y * faceSize;
                 for (uint32_t x = 0; x < faceSize; ++x)
-                    dst[x] = quantizeRGB9E5(float3(src[x]));
+                    dst[x] = quantizeRGB9E5(float3(src[x]) / radianceScale);
             }
         });
 
@@ -486,7 +486,7 @@ FTexture PrefilterEnvmapSpecular(const FTexture& source, JobSystem* jobs, Alloca
                                             AccumulateSample(l, pdf);
                                         }
                                     }
-                                    dst[x] = weight > 0.f ? quantizeRGB9E5(float3(filtered) / weight) : 0u;
+                                    dst[x] = weight > 0.f ? quantizeRGB9E5(float3(filtered) / weight / radianceScale) : 0u;
                                 }
                             }
                         });
@@ -544,17 +544,74 @@ FTexture ReprojectCubemapToPanorama(const FTexture& cube, uint32_t width, JobSys
     return out;
 }
 
-void PrepareEnvironmentMap(FTexture const& source, FEnvironmentLighting& out, JobSystem* jobs, Allocator* alloc)
+namespace
 {
-    uint32_t width = source.GetWidth();
-    uint32_t height = source.GetHeight();
-    Span<const unsigned char> data = source.GetSubresource(0, 0);
+    float PeakRGB(float3 c) { return max(c.x, max(c.y, c.z)); }
 
-    out.panorama.Initialize(RHIResourceFormat::E5B9G9R9Ufloat, RHITextureDimension::E2D, width, height, 1, 1, 1);
-    out.panorama.bytes.resize(out.panorama.GetSize());
-    auto* panoDst = reinterpret_cast<uint32_t*>(out.panorama.bytes.data());
-    auto const* panoSrc = reinterpret_cast<const float4*>(data.data());
+    void PackPanorama(FTexture const& source, FTexture& dst, float scale, JobSystem* jobs)
+    {
+        uint32_t w = source.GetWidth(), h = source.GetHeight();
+        dst.Initialize(RHIResourceFormat::E5B9G9R9Ufloat, RHITextureDimension::E2D, w, h);
+        dst.bytes.resize(dst.GetSize());
+        auto* packed = reinterpret_cast<uint32_t*>(dst.bytes.data());
+        auto const* pixels = reinterpret_cast<float4 const*>(source.GetSubresource(0, 0).data());
+        EnvironmentRows(jobs, "PackPanorama", h, [&](size_t begin, size_t end)
+        {
+            for (size_t i = begin * w; i < end * w; ++i)
+                packed[i] = quantizeRGB9E5(float3(pixels[i]) / scale);
+        });
+    }
+}
 
+void PrepareEnvironmentPanorama(FTexture const& source, FEnvironmentLighting& out, JobSystem* jobs, Allocator* alloc)
+{
+    uint32_t w = source.GetWidth(), h = source.GetHeight();
+    auto const* pixels = reinterpret_cast<float4 const*>(source.GetSubresource(0, 0).data());
+    struct Row { double r{}, g{}, b{}, weight{}; float peak{}; };
+    Vector<Row> rows(h, alloc);
+    EnvironmentRows(jobs, "EnvironmentRange", h, [&](size_t begin, size_t end)
+    {
+        for (size_t y = begin; y < end; ++y)
+        {
+            auto& row = rows[y];
+            for (uint32_t x = 0; x < w; ++x)
+            {
+                auto c = pixels[y * w + x];
+                float v = PeakRGB(c);
+                row.peak = max(row.peak, v);
+                row.weight += v;
+                row.r += c.x;
+                row.g += c.y;
+                row.b += c.z;
+            }
+        }
+    });
+    Row total;
+    for (size_t y = 0; y < h; ++y)
+    {
+        double weight = std::sin(pi<double>() * (y + .5) / h);
+        total.peak = max(total.peak, rows[y].peak);
+        total.weight += rows[y].weight * weight;
+        total.r += rows[y].r * weight;
+        total.g += rows[y].g * weight;
+        total.b += rows[y].b * weight;
+    }
+    // Use the same midpoint measure as the importance distribution, even when the CDF is deferred.
+    double norm = pi<double>() / (2. * w * h);
+    out.averageRadiance = float(total.weight * norm);
+    double solidAngleNorm = std::sin(pi<double>() / (2. * h)) / w;
+    out.averageColor = {float(total.r * solidAngleNorm), float(total.g * solidAngleNorm), float(total.b * solidAngleNorm)};
+    out.radianceScale = 1.f;
+    if (std::isfinite(total.peak))
+        while (total.peak / out.radianceScale > 65408.f)
+            out.radianceScale *= 2.f;
+    PackPanorama(source, out.panorama, out.radianceScale, jobs);
+}
+
+void PrepareEnvironmentSampling(FTexture const& source, FEnvironmentLighting& out, JobSystem* jobs, Allocator* alloc)
+{
+    uint32_t width = source.GetWidth(), height = source.GetHeight();
+    auto const* panoSrc = reinterpret_cast<float4 const*>(source.GetSubresource(0, 0).data());
     Vector<float> f(width * height, alloc);
     EnvironmentRows(jobs, "EnvLuminance", height,
                     [&](size_t begin, size_t end)
@@ -567,7 +624,6 @@ void PrepareEnvironmentMap(FTexture const& source, FEnvironmentLighting& out, Jo
                             {
                                 size_t idx = y * width + x;
                                 float4 pixel = panoSrc[idx];
-                                panoDst[idx] = quantizeRGB9E5(float3(pixel));
                                 float luminance = max(pixel.x, max(pixel.y, pixel.z));
                                 f[idx] = luminance * sinTheta;
                             }
@@ -575,7 +631,6 @@ void PrepareEnvironmentMap(FTexture const& source, FEnvironmentLighting& out, Jo
                     });
 
     PiecewiseConstant2D cdf(f, width, height, alloc);
-    out.averageRadiance = cdf.Int() * pi<float>() / 2.0f;
 
     auto store = [](FTexture& image, Span<const float> values, uint32_t w, uint32_t h)
     {
@@ -594,8 +649,131 @@ void PrepareEnvironmentMap(FTexture const& source, FEnvironmentLighting& out, Jo
     }
 
     store(out.conditional, conditionalCDF, conditionalWidth, height);
+}
+
+namespace
+{
+    // Integrate only the excess over the sky. Directions and areas are spherical, including across the seam.
+    FEnvironmentSun FitSun(FTexture const& source, FEnvironmentSunSettings settings, float3 averageColor)
+    {
+        if (settings.mode == EnvironmentSunMode::Off)
+            return {};
+        uint32_t w = source.GetWidth(), h = source.GetHeight();
+        auto const* pixels = reinterpret_cast<float4 const*>(source.GetSubresource(0, 0).data());
+        bool automatic = settings.mode == EnvironmentSunMode::Auto;
+        float peak = 0;
+        for (size_t i = 0; i < size_t(w) * h; ++i)
+            peak = max(peak, PeakRGB(pixels[i]));
+        // Auto accepts only a single compact, high-contrast source above the horizon.
+        float threshold = automatic ? max(peak * 0.001f, PeakRGB(averageColor) * 2.f) : settings.threshold;
+        if (!(peak > threshold && threshold > 0.f && std::isfinite(peak)))
+            return {};
+        if (automatic)
+        {
+            // The contrast cut identifies candidate pixels. Keep only the surrounding sky's
+            // brightness under them, so a very bright disk leaves no sharp peak in the SH input.
+            float skyPeak = 0;
+            for (size_t i = 0; i < size_t(w) * h; ++i)
+            {
+                float v = PeakRGB(pixels[i]);
+                if (v <= threshold)
+                    skyPeak = max(skyPeak, v);
+            }
+            threshold = skyPeak;
+        }
+        double area = 0, r = 0, g = 0, b = 0, squaredDistance = 0;
+        float3 moment(0), first(0), offset(0);
+        constexpr float3 luma(.2126f, .7152f, .0722f);
+        double rowArea = 4. * pi<double>() / w * std::sin(pi<double>() / (2. * h));
+        for (uint32_t y = 0; y < h; ++y)
+        {
+            double omega = rowArea * std::sin(pi<double>() * (y + .5) / h);
+            for (uint32_t x = 0; x < w; ++x)
+            {
+                float3 c(pixels[size_t(y) * w + x]);
+                float v = PeakRGB(c);
+                if (v <= threshold)
+                    continue;
+                float3 dir = EquirectUVToDirection({(x + .5f) / w, (y + .5f) / h});
+                if (area == 0)
+                    first = dir;
+                if (dir.y <= 0 || dot(first, dir) < std::cos(radians(6.f)))
+                    return {};
+                float3 delta = dir - first;
+                offset += delta * float(omega);
+                squaredDistance += dot(delta, delta) * omega;
+                float3 excess = c * (1.f - threshold / v);
+                area += omega;
+                r += omega * excess.x;
+                g += omega * excess.y;
+                b += omega * excess.z;
+                moment += dir * (dot(excess, luma) * float(omega));
+            }
+        }
+        if (!(area > 0 && dot(moment, moment) > 0))
+            return {};
+        // Separated peaks can still fit inside the search cone. Compare angular variance
+        // with the variance of a filled disk of equal area, allowing for coarse texels.
+        double variance = squaredDistance / area - dot(offset, offset) / (area * area);
+        if (variance > 4. * area / (2. * pi<double>()))
+            return {};
+        float diameter = float(4. * std::asin(std::sqrt(area / (4. * pi<double>()))));
+        float3 energy{float(r), float(g), float(b)};
+        float fraction = dot(energy, luma) / (4.f * pi<float>() * dot(averageColor, luma));
+        if (!std::isfinite(fraction) || diameter > radians(6.f) || (automatic && fraction < .1f))
+            return {};
+        return {-normalize(moment), energy, diameter, threshold, fraction};
+    }
+}
+
+void PrepareEnvironmentRaster(FTexture const& source, FEnvironmentLighting& out, JobSystem* jobs, Allocator* alloc,
+                              FEnvironmentSunSettings settings)
+{
+    uint32_t width = source.GetWidth(), height = source.GetHeight();
+    out.sun = FitSun(source, settings, out.averageColor);
+    out.skyAverageRadiance = out.averageRadiance;
+    FTexture residual(alloc);
+    if (out.sun.diameter > 0)
+    {
+        residual.Initialize(source.GetFormat(), RHITextureDimension::E2D, width, height);
+        residual.bytes.resize(residual.GetSize());
+        auto* dst = reinterpret_cast<float4*>(residual.bytes.data());
+        auto const* src = reinterpret_cast<float4 const*>(source.GetSubresource(0, 0).data());
+        Vector<double> rows(height, alloc);
+        float threshold = out.sun.threshold;
+        EnvironmentRows(jobs, "EnvironmentSky", height, [&](size_t begin, size_t end)
+        {
+            for (size_t y = begin; y < end; ++y)
+            {
+                double sum = 0;
+                for (size_t i = y * width; i < (y + 1) * width; ++i)
+                {
+                    float v = PeakRGB(src[i]);
+                    dst[i] = v > threshold ? float4(float3(src[i]) * (threshold / v), 1.f) : src[i];
+                    sum += min(v, threshold);
+                }
+                rows[y] = sum * std::sin(pi<double>() * (y + .5) / height);
+            }
+        });
+        double sum = 0;
+        for (double row : rows)
+            sum += row;
+        out.skyAverageRadiance = float(sum * pi<double>() / (2. * width * height));
+        PackPanorama(residual, out.sky, out.radianceScale, jobs);
+    }
     uint32_t faceSize = std::clamp(std::bit_ceil(std::max(width / 4u, height / 2u)), 4u, 1024u);
-    FTexture sharpCube = SamplePanoramaToCubemap(source, faceSize, jobs, alloc);
+    FTexture sharpCube = SamplePanoramaToCubemap(out.sun.diameter > 0 ? residual : source, faceSize, jobs, alloc);
     PrefilterEnvmapSH9(sharpCube, out.sh, jobs, alloc);
-    out.specular = PrefilterEnvmapSpecular(sharpCube, jobs, alloc);
+    out.specular = PrefilterEnvmapSpecular(sharpCube, jobs, alloc, out.radianceScale);
+}
+
+void PrepareEnvironmentMap(FTexture const& source, FEnvironmentLighting& out, JobSystem* jobs, Allocator* alloc,
+                           FEnvironmentSunSettings settings, FEnvironmentProducts products)
+{
+    out = FEnvironmentLighting(alloc);
+    PrepareEnvironmentPanorama(source, out, jobs, alloc);
+    if (products.sampling)
+        PrepareEnvironmentSampling(source, out, jobs, alloc);
+    if (products.raster)
+        PrepareEnvironmentRaster(source, out, jobs, alloc, settings);
 }

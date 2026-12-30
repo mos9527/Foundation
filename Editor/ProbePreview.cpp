@@ -163,7 +163,8 @@ namespace Editor
             return;
         auto& scene = *w.scene;
         const char* status = nullptr;
-        TextureHandle texture = w.environmentHandles[3];
+        TextureHandle texture = w.environmentHandles.specular;
+        float exposure = reflection ? 1.f : scene.environmentRadianceScale;
         if (reflection)
         {
             auto const& probe = reflection->reflection;
@@ -178,7 +179,9 @@ namespace Editor
                 status = "Capture out of date.";
             texture = scene.ReflectionTexture(probe);
         }
-        if (!status && scene.gpu->Query(texture) != GPUScene::Result::Ready)
+        if (!reflection)
+            w.environmentPreview = true;
+        if (!status && (!texture.IsValid() || scene.gpu->Query(texture) != GPUScene::Result::Ready))
             status = "Waiting for the published texture.";
         if (status)
             ImGui::TextDisabled("%s", status);
@@ -198,7 +201,7 @@ namespace Editor
             if (ImGui::IsRectVisible({width, width * .75f}))
             {
                 capture.Render(w, false,
-                               {.source = texture.index, .index = uint32_t(mip), .exposure = std::exp2(captureEV)},
+                               {.source = texture.index, .index = uint32_t(mip), .exposure = exposure * std::exp2(captureEV)},
                                texture.version);
                 Cross(capture.image, width, false);
                 ImGui::SetItemTooltip("Stored radiance before lighting adjustments and box projection.");

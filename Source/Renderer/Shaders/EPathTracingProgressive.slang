@@ -9,6 +9,7 @@
 // Progressive Path Tracer
 // Reference tracer implementing all material models.
 #define PT_LIGHT_FEEDBACK 1
+#define PT_FULL_ENVIRONMENT 1
 #include "IPathTracing.slang"
 // Sobol sampler
 StructuredBuffer<uint> gSobolMatrices;

@@ -196,6 +196,7 @@ namespace Editor
         prepare->ReleaseAfterGPUCompletion();
         prepare.reset();
         environmentHandles = {};
+        environmentFailed = false;
         editingLens = nullptr;
         history = {};
         editFields = 0;
@@ -335,6 +336,7 @@ namespace Editor
             resize = true;
             return;
         }
+        bool preparingLighting = !loads.empty() && loads.front()->kind == AssetLoad::Kind::Lighting;
         bool loadingOnly = viewCheckpoint || !scene || !library ||
             std::any_of(loads.begin(), loads.end(), [](auto const& load)
                         { return load->kind == AssetLoad::Kind::Open || load->kind == AssetLoad::Kind::Restore; });
@@ -377,6 +379,7 @@ namespace Editor
         }
         ImGui::NewFrame();
         tracePreviewRequested = false;
+        environmentPreview = false;
         for (auto& [id, v] : views)
         {
             // Freeze the first displayed total before drawing the completed batch.
@@ -392,6 +395,8 @@ namespace Editor
                 SyncRenderSettings();
                 FinishGesture();
             }
+            if (!preparingLighting)
+                preparingLighting = PrepareViewLighting();
         }
         if (!library && loads.empty())
             DrawProjectChooser();
@@ -452,9 +457,9 @@ namespace Editor
                 if (!fixedJob) error = Format("Fixed residency disabled. {}", textureError);
             }
         }
-        if (lightmapJob && (loadingOnly || game || still || playing || !loads.empty() || viewCheckpoint))
+        if (lightmapJob && !preparingLighting && (loadingOnly || game || still || playing || !loads.empty() || viewCheckpoint))
             CancelLightmap();
-        if (texturesReady && (!baking || geometryReady))
+        if (!preparingLighting && texturesReady && (!baking || geometryReady))
         {
             AdvanceProbes();
             if (!dirty)
@@ -528,8 +533,15 @@ namespace Editor
         // A paused session or a tick without a scene update can converge normally.
         bool const repeatPlayPose = game && !game->session.paused && !changedPose &&
             game->publishedTick == game->session.ticks;
+        // A bake may pin the current descriptors while another view changes pipeline.
+        auto lightingReady = [&](CameraView const& v)
+        {
+            return !scene->environmentMap || !scene->useEnvironmentMap ||
+                   (v.pipeline == Pipeline::Raster ? environmentHandles.specular.IsValid()
+                                                   : environmentHandles.conditional.IsValid());
+        };
         // The live inspector can request a different graph after the viewport has drawn its UI.
-        if (!loadingOnly && game && game->view.visible && !game->view.rebuild &&
+        if (!loadingOnly && game && game->view.visible && !game->view.rebuild && lightingReady(game->view) &&
             (texturesReady || !fixedPT || !game->view.TracesPaths()))
             game->view.Render(*scene, nullptr, {}, repeatPlayPose);
         if (!GameTab() && !loadingOnly)
@@ -540,7 +552,8 @@ namespace Editor
         }
         for (auto& [id, v] : views)
         {
-            if (!v.visible || v.rebuild || (!texturesReady && fixedPT && v.TracesPaths()))
+            if (loadingOnly || !v.visible || v.rebuild || !lightingReady(v) ||
+                (!texturesReady && fixedPT && v.TracesPaths()))
             {
                 v.traceTimer.Pause();
                 continue;
@@ -564,7 +577,7 @@ namespace Editor
         // The pane presents the last completed sample batch and its matching count before advancing.
         if (fixedStill && !textureError.empty())
             EndImageRender(); // The submitted UI can still reference the last rendered image.
-        else if (!loadingOnly && (texturesReady || !fixedStill))
+        else if (!loadingOnly && (!still || lightingReady(*still)) && (texturesReady || !fixedStill))
             AdvanceImageRender();
     }
     void Workspace::Shutdown()

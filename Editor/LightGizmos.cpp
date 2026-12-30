@@ -59,18 +59,34 @@ namespace Editor
     bool Workspace::DrawSunArc(CameraView& view, SunArc arc, bool hovered)
     {
         auto* draw = ImGui::GetWindowDrawList();
-        auto& node = scene->nodes[arc.node];
+        auto* node = arc.hdri ? nullptr : &scene->nodes[arc.node];
         auto& field = *scene->probes.field;
         auto center = arc.center;
-        const float radius = UI::Pixels(94);
+        const float radius = UI::Pixels(arc.hdri ? 78 : 94);
         const ImU32 shadow = IM_COL32(24, 19, 12, 200);
         const ImU32 gold = IM_COL32(255, 198, 68, 255);
         auto project = [&](float3 d)
         {
+            // The HDRI has no world-space anchor. Show longitude relative to the baked
+            // midpoint in a top-down dial so the arc stays editable from any camera.
+            if (arc.hdri)
+            {
+                auto c = field.sunCenter;
+                float a = std::atan2(c.x * d.z - c.z * d.x, c.x * d.x + c.z * d.z);
+                return ImVec2(center.x + radius * std::sin(a), center.y - radius * std::cos(a));
+            }
             float3 v = mat3(view.ubo.view) * d;
             return ImVec2(center.x + radius * v.x, center.y - radius * v.y);
         };
         auto sample = [&](float t) { return project(field.SunDirection(field.sunHalfArc * t)); };
+        if (arc.hdri)
+        {
+            draw->AddCircleFilled(center, radius + UI::Pixels(10), IM_COL32(18, 22, 26, 145));
+            draw->AddCircle(center, radius, IM_COL32(216, 226, 234, 72));
+            auto label = Format("HDRI Sun  {:.1f} deg", scene->environmentAzimuth);
+            auto extent = ImGui::CalcTextSize(label.c_str());
+            draw->AddText({center.x - extent.x * .5f, center.y + UI::Pixels(14)}, IM_COL32_WHITE, label.c_str());
+        }
         // The five marked directions correspond to the response slots in ECSProbeTrace.
         constexpr int segments = 64;
         ImVec2 points[segments + 1];
@@ -85,17 +101,17 @@ namespace Editor
             draw->AddCircleFilled(points[i], r, gold);
         }
 
-        const auto direction = -normalize(float3(node.world[2]));
+        const auto direction = arc.hdri ? scene->EnvironmentSunDirection() : -normalize(float3(node->world[2]));
         float angle = field.ProjectSunAngle(direction);
         auto handle = project(field.SunDirection(angle));
         auto actual = project(direction);
         bool projected = distance(field.SunDirection(angle), direction) > .0001f;
         auto& io = ImGui::GetIO();
         const float hit = UI::Pixels(10);
-        mat3 parent = node.parent < 0 ? mat3(1) : mat3(scene->nodes[node.parent].world);
-        const bool editable = !game && !still && !playing && !probeBake.Active() && !requestProbeBake &&
-            loads.empty() && !objectPicker.Active() && view.drag == ViewportDrag::None && !suppressDrag &&
-            determinant(parent) != 0.f && node.pose.scale.z != 0.f;
+        mat3 parent = !node || node->parent < 0 ? mat3(1) : mat3(scene->nodes[node->parent].world);
+        const bool editable = !game && !still && !playing && !BakeModeLocked() && loads.empty() &&
+            !objectPicker.Active() && view.drag == ViewportDrag::None && !suppressDrag &&
+            (!node || (determinant(parent) != 0.f && node->pose.scale.z != 0.f));
         ImGui::PushID(arc.node);
         ImGuiID id = ImGui::GetID("##sunArc");
         ImGui::PopID();
@@ -106,7 +122,7 @@ namespace Editor
         if (hot && ImGui::IsMouseClicked(0))
         {
             ImGui::SetActiveID(id, ImGui::GetCurrentWindow());
-            sunDrag = {node.pose.rotation, angle, io.MousePos - handle};
+            sunDrag = {node ? node->pose.rotation : quat{}, angle, io.MousePos - handle};
             active = true;
         }
         if (active)
@@ -135,13 +151,25 @@ namespace Editor
                 sunDrag.angle = angle;
                 handle = project(field.SunDirection(angle));
                 projected = false;
-                // Solve in parent space so a scaled parent or mirrored local Z doesn't skew the aim.
-                auto axis = float3(0, 0, node.pose.scale.z < 0 ? 1.f : -1.f);
-                auto target = normalize(inverse(parent) * field.SunDirection(angle));
-                auto pose = node.pose;
-                pose.rotation = normalize(quat(sunDrag.rotation * axis, target) * sunDrag.rotation);
-                BeginTransform(arc.node, "Aim Sun Along Baked Arc", true);
-                node.AlignPose(pose);
+                if (arc.hdri)
+                {
+                    auto target = field.SunDirection(angle);
+                    // Stay on the nearest equivalent turn when crossing the longitude seam.
+                    float delta = std::atan2(direction.x * target.z - direction.z * target.x,
+                                             direction.x * target.x + direction.z * target.z);
+                    scene->environmentAzimuth = std::fmod(scene->environmentAzimuth + degrees(delta), 360.f);
+                    Edited("Rotate HDRI Along Baked Arc", Fields(Section::Settings));
+                }
+                else
+                {
+                    // Solve in parent space so a scaled parent or mirrored local Z doesn't skew the aim.
+                    auto axis = float3(0, 0, node->pose.scale.z < 0 ? 1.f : -1.f);
+                    auto target = normalize(inverse(parent) * field.SunDirection(angle));
+                    auto pose = node->pose;
+                    pose.rotation = normalize(quat(sunDrag.rotation * axis, target) * sunDrag.rotation);
+                    BeginTransform(arc.node, "Aim Sun Along Baked Arc", true);
+                    node->AlignPose(pose);
+                }
             }
             if (cancel || !ImGui::IsMouseDown(0))
                 ImGui::ClearActiveID();
@@ -163,8 +191,8 @@ namespace Editor
         if (hot || active)
         {
             ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
-            ImGui::SetTooltip("Sun bounce  %+.1f deg%s\nDrag to aim the sun along the baked arc.", degrees(angle),
-                              projected ? " (projected)" : "");
+            ImGui::SetTooltip("Sun bounce  %+.1f deg%s\n%s", degrees(angle), projected ? " (projected)" : "",
+                              arc.hdri ? "Drag to rotate the HDRI and its sun." : "Drag to aim the sun along the baked arc.");
         }
         return hot || active;
     }
@@ -175,6 +203,12 @@ namespace Editor
         view.lightGizmos.clear();
         const float2 renderScale{float(view.displayExtent.x) / size.x, float(view.displayExtent.y) / size.y};
         view.gizmoLineWidth = renderScale.y;
+        auto const& field = scene->probes.field;
+        bool sunArc = view.bakeMode == BakeMode::APV && field && !field->sun.empty() && !scene->gpu->ProbeSunUnavailable();
+        if (sunArc && field->AzimuthSun() && scene->environmentMap && scene->useEnvironmentMap &&
+            scene->environmentSun.diameter > 0 && size.x > UI::Pixels(215) && size.y > UI::Pixels(260) &&
+            (showProbes || propertiesTab == PropertiesTab::Environment || showProbeBounds || showProbeSpheres || showProbeBricks))
+            sun = {-1, {origin.x + size.x - UI::Pixels(106), origin.y + size.y - UI::Pixels(117)}, true};
         if (!showLights && !showCameras && !showVolumes && !showProbeBounds && !objectPicker.Active())
             return -1;
         auto* draw = ImGui::GetWindowDrawList();
@@ -243,10 +277,8 @@ namespace Editor
                 }
             };
             float3 x = float3(n.world[0]), y = float3(n.world[1]), z = -normalize(float3(n.world[2]));
-            if (view.bakeMode == BakeMode::APV && type == kGSLightTypeDirectional &&
-                scene->probes.field && !scene->probes.field->sun.empty() &&
-                !scene->gpu->ProbeSunUnavailable() && length(float3(n.world[2])) > 0 &&
-                (highlighted || showProbeBounds || showProbeSpheres || showProbeBricks))
+            if (sunArc && !field->AzimuthSun() && scene->IsProbeSun(entry) && length(float3(n.world[2])) > 0 &&
+                (highlighted || showProbes || showProbeBounds || showProbeSpheres || showProbeBricks))
                 sun = {entry.node, screen};
             if (type == kGSLightTypePoint)
                 ring(center, float3(view.ubo.inverseView[0]) * light.params.x,

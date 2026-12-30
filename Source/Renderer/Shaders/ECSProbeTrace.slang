@@ -46,6 +46,17 @@ uint StatsCount() { return max(batch.debug, uint(batch.origins != 0)) + 2 * batc
 
 bool BakePRT() { return batch.prt != 0; }
 
+// Keep the five response directions in sync with FProbeVolume::SunDirection.
+float3 ProbeSunDirection(uint slot)
+{
+    float theta = (float(slot) * .5f - 1.f) * batch.halfArc;
+    float c = cos(theta), s = sin(theta);
+    float3 d = batch.center;
+    if (batch.prt == 2u)
+        return -float3(c * d.x - s * d.z, d.y, s * d.x + c * d.z);
+    return -(c * d + s * batch.tangent);
+}
+
 #if defined(PROBE_STAGE_SETUP) || defined(PROBE_STAGE_RECEIVER)
 #include "../../Resource/MeshTopology.h"
 
@@ -450,8 +461,7 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         float3 axis = float3(sqrt(saturate(1-axisZ*axisZ))*float2(cos(axisPhi),sin(axisPhi)), axisZ);
         float3 d = quatRotateToZ(axis).conjugate().rotate(float3(sqrt(saturate(1-z*z))*float2(cos(phi),sin(phi)),z));
         uint slot = min(4u, uint(5 * rotation.sample() + (index-start)) % 5u);
-        float theta = (float(slot)*.5 - 1) * batch.halfArc;
-        float3 sunDir = -(cos(theta)*batch.center + sin(theta)*batch.tangent);
+        float3 sunDir = ProbeSunDirection(slot);
         float4 escape;
         float3 throughput, solar;
         uint entry;
@@ -648,8 +658,7 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         [unroll] for (uint k = 0; k < 9; ++k) projection[k][lane] = basis[k];
 
         uint slot = min(4u, uint(5 * rotation.sample() + (index-start)) % 5u);
-        float theta = (float(slot)*.5 - 1) * batch.halfArc;
-        float3 sunDir = -(cos(theta)*batch.center + sin(theta)*batch.tangent);
+        float3 sunDir = ProbeSunDirection(slot);
         float4 escape;
         float3 throughput, solar;
         uint entry;

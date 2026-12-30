@@ -234,11 +234,15 @@ GPUScene::Result GPUScene::Details::UploadEnvironmentMap(FTexture const& source)
 }
 
 void GPUScene::SetEnvironmentLighting(TextureHandle marginal, TextureHandle conditional, TextureHandle panorama,
-                                      TextureHandle specular, FEnvironmentLighting const& lighting)
+                                      TextureHandle specular, FEnvironmentLighting const& lighting, TextureHandle sky)
 {
     mEnvMapMarginalCDFIndex = marginal;
     mEnvMapConditionalCDFIndex = conditional;
     mEnvMapIndex = panorama;
+    mEnvMapSkyIndex = sky;
+    mEnvRadianceScale = lighting.radianceScale;
+    mEnvSkyAverageRadiance = sky.IsValid() ? lighting.skyAverageRadiance : lighting.averageRadiance;
+    mEnvAverageColor = lighting.averageColor;
     mEnvMapSpecularIndex = specular;
     mEnvMapPrefilteredMips = specular.IsValid() ? lighting.specular.GetNumMips() : 0u;
     mEnvMapAverageRadiance = lighting.averageRadiance;

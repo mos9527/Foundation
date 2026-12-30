@@ -844,7 +844,7 @@ namespace Editor
                 if (model.environmentMap)
                 {
                     FEnvironmentLighting lighting;
-                    ok = Environment(*model.environmentMap, lighting, nullptr, &error);
+                    ok = Environment(*model.environmentMap, lighting, nullptr, &error, model.SunSettings());
                 }
             }
             else if (asset.type == AssetType::Texture)
@@ -861,7 +861,7 @@ namespace Editor
                 if (ok)
                 {
                     FEnvironmentLighting lighting;
-                    ok = Environment(*image, lighting, nullptr, &error);
+                    ok = Environment(*image, lighting, nullptr, &error, {EnvironmentSunMode::Auto});
                 }
             }
             else if (asset.type == AssetType::Audio)
@@ -1410,40 +1410,93 @@ namespace Editor
     }
 
     bool ProjectLibrary::Environment(FTexture const& image, FEnvironmentLighting& out, JobSystem* workers,
-                                     String* cacheError)
+                                     String* cacheError, FEnvironmentSunSettings sun, FEnvironmentProducts requested)
     {
-        auto path = products / (ImageKey(image) + ".rgb9e5-cube.lighting").c_str();
-        auto transfer = [](auto& codec, FEnvironmentLighting& lighting)
+        // The panorama and distribution never depend on the split, azimuth, tint or exposure.
+        auto key = ImageKey(image);
+        String diagnostic;
+        auto product = [&](String suffix, auto transfer, auto valid, auto prepare)
         {
-            codec(lighting.sh, lighting.averageRadiance);
-            Image(codec, lighting.marginal);
-            Image(codec, lighting.conditional);
-            Image(codec, lighting.panorama);
-            Image(codec, lighting.specular);
-        };
-        auto result = GetProduct<Optional<FEnvironmentLighting>>(path, [&](Reader& reader)
-            -> Optional<FEnvironmentLighting>
-        {
-            FEnvironmentLighting lighting;
-            transfer(reader, lighting);
-            if (reader.Done() && lighting.marginal.IsValid() && lighting.conditional.IsValid() &&
-                lighting.panorama.IsValid() && lighting.panorama.GetFormat() == RHIResourceFormat::E5B9G9R9Ufloat &&
-                lighting.panorama.GetViewDimension() == RHITextureDimension::E2D &&
-                lighting.specular.IsValid() && lighting.specular.GetFormat() == RHIResourceFormat::E5B9G9R9Ufloat &&
-                lighting.specular.GetViewDimension() == RHITextureDimension::ECube)
+            auto path = products / (key + suffix + ".lighting").c_str();
+            auto result = GetProduct<Optional<FEnvironmentLighting>>(path, [&](Reader& reader)
+                -> Optional<FEnvironmentLighting>
+            {
+                FEnvironmentLighting lighting;
+                transfer(reader, lighting);
+                if (reader.Done() && valid(lighting))
+                    return lighting;
+                return {};
+            }, [&](Writer& writer, String&)
+            {
+                FEnvironmentLighting lighting;
+                prepare(lighting);
+                transfer(writer, lighting);
                 return lighting;
-            return {};
-        }, [&](Writer& writer, String&)
+            });
+            if (!result.error.empty())
+                diagnostic = result.error;
+            if (cacheError)
+                *cacheError = diagnostic;
+            return std::move(result.value);
+        };
+        auto packed = [](FTexture const& t, RHITextureDimension dim)
         {
-            FEnvironmentLighting lighting;
-            PrepareEnvironmentMap(image, lighting, workers, GLOBAL_ALLOC);
-            transfer(writer, lighting);
-            return lighting;
-        });
-        if (result.value)
-            out = std::move(*result.value);
-        if (cacheError)
-            *cacheError = result.error;
-        return result.value.has_value() && result.error.empty();
+            return t.IsValid() && t.GetFormat() == RHIResourceFormat::E5B9G9R9Ufloat && t.GetViewDimension() == dim;
+        };
+        auto base = product(".panorama-v2", [](auto& a, auto& l)
+        {
+            a(l.radianceScale, l.averageRadiance, l.averageColor);
+            Image(a, l.panorama);
+        }, [&](auto const& l)
+        {
+            return packed(l.panorama, RHITextureDimension::E2D) && l.radianceScale >= 1 &&
+                   std::isfinite(l.radianceScale);
+        }, [&](auto& l) { PrepareEnvironmentPanorama(image, l, workers, GLOBAL_ALLOC); });
+        if (!base)
+            return false;
+        if (requested.sampling)
+        {
+            auto pt = product(".cdf-v1", [](auto& a, auto& l)
+            {
+                Image(a, l.marginal);
+                Image(a, l.conditional);
+            }, [](auto const& l) { return l.marginal.IsValid() && l.conditional.IsValid(); },
+                [&](auto& l) { PrepareEnvironmentSampling(image, l, workers, GLOBAL_ALLOC); });
+            if (!pt)
+                return false;
+            base->marginal = std::move(pt->marginal);
+            base->conditional = std::move(pt->conditional);
+        }
+        if (requested.raster)
+        {
+            auto suffix = Format(".ibl-v2-{}-{}", uint32_t(sun.mode),
+                                 sun.mode == EnvironmentSunMode::Manual ? std::bit_cast<uint32_t>(sun.threshold) : 0u);
+            auto ibl = product(suffix, [](auto& a, auto& l)
+            {
+                a(l.sun, l.sh, l.skyAverageRadiance);
+                Image(a, l.specular);
+                if (l.sun.diameter > 0)
+                    Image(a, l.sky);
+            }, [&](auto const& l)
+            {
+                return packed(l.specular, RHITextureDimension::ECube) &&
+                       (l.sun.diameter == 0 || packed(l.sky, RHITextureDimension::E2D));
+            }, [&](auto& l)
+            {
+                l.radianceScale = base->radianceScale;
+                l.averageRadiance = base->averageRadiance;
+                l.averageColor = base->averageColor;
+                PrepareEnvironmentRaster(image, l, workers, GLOBAL_ALLOC, sun);
+            });
+            if (!ibl)
+                return false;
+            base->sky = std::move(ibl->sky);
+            base->sun = ibl->sun;
+            base->sh = ibl->sh;
+            base->skyAverageRadiance = ibl->skyAverageRadiance;
+            base->specular = std::move(ibl->specular);
+        }
+        out = std::move(*base);
+        return diagnostic.empty();
     }
 } // namespace Editor

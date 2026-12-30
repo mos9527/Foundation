@@ -15,6 +15,7 @@
 //  [] ReSTIR DI
 //  [] Object motion vectors for animated scenes
 #define PT_LIGHT_FEEDBACK (!SHARC_UPDATE)
+#define PT_FULL_ENVIRONMENT 1
 #include "IPathTracing.slang"
 #ifndef PT_WITH_NRD
 #define PT_WITH_NRD 0

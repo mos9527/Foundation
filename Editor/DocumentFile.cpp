@@ -109,6 +109,12 @@ namespace Editor
             for (auto const& t : s.textures)
                 if (t.image->GetDimension() != RHITextureDimension::E2D)
                     return false;
+            if (s.probeSunSource > ProbeSunSource::HDRI ||
+                (s.probeSunSource == ProbeSunSource::SceneNode && !s.probeSunNodeID) ||
+                s.environmentSunMode > EnvironmentSunMode::Manual ||
+                !std::isfinite(s.environmentSunThreshold) || s.environmentSunThreshold <= 0 ||
+                !std::isfinite(s.environmentSunAngle) || s.environmentSunAngle < 0 || s.environmentSunAngle > 180)
+                return false;
             if (s.environmentMap &&
                 (s.environmentMap->GetFormat() != RHIResourceFormat::R32G32B32A32SignedFloat ||
                  s.environmentMap->GetDimension() != RHITextureDimension::E2D))

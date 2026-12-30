@@ -1108,12 +1108,59 @@ namespace Editor
         return mask;
     }
 
+    bool SceneData::IsProbeSun(SceneLight const& light) const
+    {
+        if (!light.contributeGI || (light.light.flags & kGSLightTypeMask) != kGSLightTypeDirectional)
+            return false;
+        return probeSunSource == ProbeSunSource::Auto ||
+               (probeSunSource == ProbeSunSource::SceneNode && nodes[light.node].documentID == probeSunNodeID);
+    }
+
+    FEnvironmentSunSettings SceneData::SunSettings() const
+    {
+        // Auto defers to authored directionals, including animated or hidden ones. An explicit
+        // HDRI choice keeps those lights as fixed contributors to the probe bake.
+        if (environmentSunMode == EnvironmentSunMode::Off || probeSunSource == ProbeSunSource::SceneNode)
+            return {};
+        if (probeSunSource == ProbeSunSource::Auto && std::ranges::any_of(lights, [](auto const& l)
+            { return (l.light.flags & kGSLightTypeMask) == kGSLightTypeDirectional; }))
+            return {};
+        return {environmentSunMode, environmentSunMode == EnvironmentSunMode::Manual ? environmentSunThreshold : 10.f};
+    }
+
+    float3 Scene::EnvironmentSunDirection() const
+    {
+        auto d = environmentSun.direction;
+        float a = radians(environmentAzimuth), c = std::cos(a), s = std::sin(a);
+        return {c * d.x - s * d.z, d.y, s * d.x + c * d.z};
+    }
+
+    static void HashSun(SceneData const& scene, auto add)
+    {
+        auto sun = scene.SunSettings();
+        if (sun.mode == EnvironmentSunMode::Off)
+            return;
+        add(1u); // Sun fit revision.
+        add(sun.mode);
+        if (sun.mode == EnvironmentSunMode::Manual)
+        {
+            add(sun.threshold);
+            add(scene.environmentSunAngle);
+        }
+        add(scene.environmentUseShadow);
+    }
+
     // Session-local key for in-flight jobs and LM previews. GPU table indices and
     // unused assets can change when a realtime-only object is inserted or deleted.
     uint64_t SceneData::BakeStamp(bool probes) const
     {
         auto h = kFNV1a64OffsetBasis;
         auto add = [&](auto const& v) { h = FNV1a64CombineBytes(h, &v, sizeof(v)); };
+        if (probes)
+        {
+            add(probeSunSource);
+            add(probeSunNodeID);
+        }
         auto mask = probes ? ProbeContributors() : Vector<uint32_t>(GLOBAL_ALLOC);
         size_t cursor = 0;
         for (auto& instance : instances)
@@ -1137,6 +1184,7 @@ namespace Editor
         add(useEnvironmentMap);
         if (useEnvironmentMap && environmentMap)
         {
+            HashSun(*this, add);
             add(environmentMap.get());
             add(environmentTint);
             add(environmentAzimuth);
@@ -1189,12 +1237,20 @@ namespace Editor
         add(volume.sunCenter);
         add(volume.sunTangent);
         add(volume.sunHalfArc);
-        if (volume.transfer.empty())
+        // With sky-only PRT the sun bounce is still baked into the fixed term.
+        bool split = useEnvironmentMap && environmentMap && SunSettings().mode != EnvironmentSunMode::Off;
+        if (!volume.sun.empty() && (split || volume.AzimuthSun()))
+        {
+            add(split);
+            add(environmentUseShadow);
+        }
+        if (volume.transfer.empty() || (split && volume.sun.empty()))
         {
             add(environmentPower);
             add(useEnvironmentMap);
             if (useEnvironmentMap && environmentMap)
             {
+                HashSun(*this, add);
                 add(environmentTint);
                 add(environmentAzimuth);
                 texture(*environmentMap);
@@ -1242,7 +1298,7 @@ namespace Editor
         {
             if (!l.contributeGI || !nodes[l.node].visible)
                 continue;
-            if (!volume.sun.empty() && (l.light.flags & kGSLightTypeMask) == kGSLightTypeDirectional)
+            if (!volume.sun.empty() && IsProbeSun(l))
             {
                 add(kGSLightTypeDirectional);
                 continue;
@@ -1303,6 +1359,7 @@ namespace Editor
         {
             add(environmentTint);
             add(environmentAzimuth);
+            HashSun(*this, add);
             texture(*environmentMap);
         }
         else
@@ -1503,7 +1560,9 @@ namespace Editor
         for (auto const& instance : instances)
             if (nodes[instance.node].visible)
                 instanceNodes.push_back(instance.node);
-        uint32_t lightCount = 1;
+        bool mapped = useEnvironmentMap && gpu->HasEnvironmentMap();
+        bool split = mapped && environmentSun.diameter > 0;
+        uint32_t lightCount = split ? 2 : 1;
         for (auto const& l : lights)
             lightCount += nodes[l.node].visible;
         auto visibleVolume = [&](SceneVolume const& v)
@@ -1546,7 +1605,6 @@ namespace Editor
                 t.instances[idx].type |= to_integer(GSInstanceFlagsBits::LightmapReceiver);
             t.instanceMotionIDs[idx++] = instance.motionID;
         }
-        bool mapped = useEnvironmentMap && gpu->HasEnvironmentMap();
         t.lights[0] =
             GSLight{.flags = kGSLightTypeEnvironment | (mapped ? to_integer(GSLightFlagsBits::EnvironmentMap) : 0u) |
                              (environmentUseShadow ? to_integer(GSLightFlagsBits::UseShadow) : 0u),
@@ -1557,6 +1615,26 @@ namespace Editor
         bakeLights.clear();
         bakeLights.push_back(t.lights[0]);
         size_t lightIndex = 1;
+        if (split)
+        {
+            auto energy = environmentSun.irradiance * environmentTint;
+            float power = max(energy.x, max(energy.y, energy.z));
+            float diameter = publishedSunSettings.mode == EnvironmentSunMode::Manual && environmentSunAngle > 0
+                ? radians(environmentSunAngle) : environmentSun.diameter;
+            // Very narrow cones round to cos(theta) == 1 in the directional sampler.
+            if (diameter < .001f)
+                diameter = 0;
+            GSLight sun{.flags = kGSLightTypeDirectional |
+                                  (environmentUseShadow ? to_integer(GSLightFlagsBits::UseShadow) : 0u),
+                        .color = power > 0 ? energy / power : float3(0),
+                        .power = power * environmentPower,
+                        .direction = EnvironmentSunDirection(),
+                        .params = {diameter, 0, 0, 0}};
+            bakeLights.push_back(sun);
+            bakeLights.back().flags |= to_integer(GSLightFlagsBits::EnvironmentSun);
+            sun.flags |= to_integer(GSLightFlagsBits::BakedDiffuse);
+            t.lights[lightIndex++] = sun;
+        }
         for (size_t i = 0; i < lights.size(); i++)
         {
             if (!nodes[lights[i].node].visible)
@@ -1581,6 +1659,8 @@ namespace Editor
             if (lights[i].contributeGI)
             {
                 bakeLights.push_back(l);
+                if (type == kGSLightTypeDirectional && !IsProbeSun(lights[i]))
+                    bakeLights.back().flags |= to_integer(GSLightFlagsBits::FixedProbeLight);
                 l.flags |= to_integer(GSLightFlagsBits::BakedDiffuse);
             }
             t.lights[lightIndex++] = l;

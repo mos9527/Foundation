@@ -166,7 +166,7 @@ namespace Editor
                         t.assetID.clear();
             }
         }
-        else if (kind != Kind::Restore)
+        else if (kind != Kind::Restore && kind != Kind::Lighting)
         {
             error = "Choose a project document or import this file through Assets.";
             return;
@@ -175,8 +175,8 @@ namespace Editor
             return;
         if (kind == Kind::Append && library && !library->ImportEmbeddedAssets(data, error))
             return;
-        if (!catalog && kind != Kind::Environment && kind != Kind::Restore && !foundationScene && data.meshes.empty() &&
-            data.volumes.empty())
+        if (!catalog && kind != Kind::Environment && kind != Kind::Restore && kind != Kind::Lighting &&
+            !foundationScene && data.meshes.empty() && data.volumes.empty())
         {
             error = "The scene contains no supported geometry or volumes.";
             return;
@@ -216,20 +216,50 @@ namespace Editor
         for (auto const& volume : data.volumes)
             texture(Format("{} / {}", data.nodes[volume.node].name, volume.bakedGrid), *volume.density);
         environmentStart = textures.size();
-        if (data.environmentMap && kind != Kind::Append && !keepEnvironment)
+        if (!catalog && data.environmentMap && kind != Kind::Append && !keepEnvironment)
         {
             stage = "Filtering environment";
             LOG(Editor, LogInfo, "Filtering environment map ({} x {})", data.environmentMap->GetWidth(),
                 data.environmentMap->GetHeight());
+            if (kind != Kind::Lighting && kind != Kind::Environment)
+                sunSettings = data.SunSettings();
+            if (interactive && kind == Kind::Open)
+            {
+                CameraSettings camera;
+                GPUScene::TextureStreamingSettings streaming;
+                camera.pipeline = rayQueries ? Pipeline::Progressive : Pipeline::Raster;
+                if (!data.renderSettings.Empty())
+                    data.renderSettings.Apply(camera, streaming, rayQueries, initialPipeline);
+                else if (initialPipeline && rayQueries)
+                    camera.pipeline = *initialPipeline;
+                environmentProducts = {camera.pipeline != Pipeline::Raster, camera.pipeline == Pipeline::Raster};
+            }
             if (library)
-                library->Environment(*data.environmentMap, lighting, workers);
+            {
+                String diagnostic;
+                if (!library->Environment(*data.environmentMap, lighting, workers, &diagnostic, sunSettings,
+                                          environmentProducts) && !lighting.panorama.IsValid())
+                {
+                    error = diagnostic.empty() ? String("Cannot prepare environment lighting.") : diagnostic;
+                    return;
+                }
+            }
             else
-                PrepareEnvironmentMap(*data.environmentMap, lighting, workers, GLOBAL_ALLOC);
-            texture("Environment marginal CDF", lighting.marginal);
-            texture("Environment conditional CDF", lighting.conditional);
-            texture("Environment panorama", lighting.panorama);
-            texture("Environment specular", lighting.specular);
+                PrepareEnvironmentMap(*data.environmentMap, lighting, workers, GLOBAL_ALLOC, sunSettings,
+                                      environmentProducts);
+            auto upload = [&](char const* name, FTexture const& image, TextureHandle previous)
+            {
+                if (image.IsValid() && !previous.IsValid())
+                    texture(name, image);
+            };
+            upload("Environment marginal CDF", lighting.marginal, reuseEnvironment.marginal);
+            upload("Environment conditional CDF", lighting.conditional, reuseEnvironment.conditional);
+            upload("Environment panorama", lighting.panorama, reuseEnvironment.panorama);
+            upload("Environment specular", lighting.specular, reuseEnvironment.specular);
+            upload("Environment sky", lighting.sky, reuseEnvironment.sky);
         }
+        if (kind == Kind::Lighting)
+            return;
         stage = "Preparing geometry";
         if (!data.meshes.empty())
             LOG(Editor, LogInfo, "Preparing {} geometry resources for {} mesh instances", data.meshes.size(),
@@ -493,9 +523,84 @@ namespace Editor
         gpu.Retire(std::move(geometryHandles), std::move(textureHandles));
     }
 
+    EnvironmentHandles AssetLoad::PublishEnvironment(Scene& scene) const
+    {
+        EnvironmentHandles h = reuseEnvironment;
+        for (size_t i = environmentStart; i < textures.size(); ++i)
+        {
+            auto const& t = textures[i];
+            if (t.image == &lighting.marginal) h.marginal = t.handle;
+            if (t.image == &lighting.conditional) h.conditional = t.handle;
+            if (t.image == &lighting.panorama) h.panorama = t.handle;
+            if (t.image == &lighting.specular) h.specular = t.handle;
+            if (t.image == &lighting.sky) h.sky = t.handle;
+        }
+        scene.gpu->SetEnvironmentLighting(h.marginal, h.conditional, h.panorama, h.specular, lighting, h.sky);
+        scene.environmentSun = lighting.sun;
+        scene.environmentRadianceScale = lighting.radianceScale;
+        scene.publishedSunSettings = sunSettings;
+        return h;
+    }
+
+    // Called after drawing the views. A split layout may need both products at the same time.
+    bool Workspace::PrepareViewLighting()
+    {
+        if (!scene->environmentMap || !scene->useEnvironmentMap)
+            return false;
+        bool arc = scene->probes.field && scene->probes.field->AzimuthSun() &&
+                   (showProbeBounds || showProbeSpheres || showProbeBricks);
+        bool sampling = false, raster = environmentPreview || arc || BakeModeLocked();
+        auto require = [&](CameraView const& v)
+        {
+            sampling |= v.pipeline != Pipeline::Raster;
+            raster |= v.pipeline == Pipeline::Raster;
+        };
+        for (auto const& [id, v] : views)
+            if (v.visible) require(v);
+        if (game && game->view.visible) require(game->view);
+        if (still) require(*still);
+
+        auto sun = scene->SunSettings();
+        bool changed = environmentHandles.specular.IsValid() && sun != scene->publishedSunSettings;
+        bool missing = (sampling && !environmentHandles.marginal.IsValid()) ||
+                       (raster && !environmentHandles.specular.IsValid());
+        if (!changed && !missing)
+        {
+            environmentFailed = false;
+            return false;
+        }
+        // Keep the previous sky during a slider gesture. A bake owns its tables until it completes.
+        if (editFields || !loads.empty() || probeBake.Active() || environmentFailed ||
+            (lightmapJob && environmentHandles.specular.IsValid() && !changed))
+            return false;
+        auto load = ConstructUnique<AssetLoad>(GLOBAL_ALLOC, Kind::Lighting, "Environment lighting");
+        load->data.environmentMap = scene->environmentMap;
+        load->sunSettings = sun;
+        load->environmentProducts = {sampling || environmentHandles.marginal.IsValid(),
+                                     raster || environmentHandles.specular.IsValid()};
+        load->reuseEnvironment = environmentHandles;
+        if (changed)
+        {
+            load->reuseEnvironment.specular = {};
+            load->reuseEnvironment.sky = {};
+        }
+        StartLoad(std::move(load));
+        return true;
+    }
+
     void Workspace::StartLoad(UniquePtr<AssetLoad> load)
     {
         load->libraryJobs = libraryJobs.get();
+        load->interactive = true;
+        load->rayQueries = device->GetCapabilities().raytracingInline;
+        load->initialPipeline = launchPipeline;
+        if (scene && (load->kind == Kind::Environment || load->kind == Kind::Restore))
+        {
+            if (load->kind == Kind::Environment)
+                load->sunSettings = scene->SunSettings();
+            auto pipeline = views.at(focused).pipeline;
+            load->environmentProducts = {pipeline != Pipeline::Raster, pipeline == Pipeline::Raster};
+        }
         if (load->kind != Kind::Open)
             load->library = library;
         if (load->kind == Kind::Open && scene)
@@ -695,8 +800,29 @@ namespace Editor
         load.CheckUploads(gpu);
         if (load.document != documentGeneration && load.kind != Kind::Open)
             load.cancelled = true;
+        // A newer gesture or a history restore can supersede a filter job while the
+        // previous sky is still displayed. Never republish retired handles.
+        if (load.kind == Kind::Lighting && !load.cancelled &&
+            (load.data.environmentMap != scene->environmentMap || load.sunSettings != scene->SunSettings() ||
+             load.reuseEnvironment.panorama.index != environmentHandles.panorama.index ||
+             load.reuseEnvironment.panorama.version != environmentHandles.panorama.version))
+        {
+            load.Discard(gpu);
+            viewCheckpoint = 0;
+            loads.pop_front();
+            return;
+        }
         if (load.cancelled || !load.error.empty())
         {
+            if (load.kind == Kind::Lighting)
+            {
+                environmentFailed = true;
+                requestProbeBake = false;
+                reflectionBakeTarget = 0;
+                bakingProbes.reset();
+                CancelLightmap();
+                jobTimer.Pause();
+            }
             if (load.projectAsset && load.library)
                 load.library->SetStatus(load.projectAsset->id, load.cancelled ? "Cancelled" : "Import failed");
             if (!load.cancelled)
@@ -903,15 +1029,31 @@ namespace Editor
         {
             if ((load.kind == Kind::Restore && !load.keepEnvironment) || load.environmentStart < load.textures.size())
             {
-                for (auto h : environmentHandles)
-                    if (h.IsValid())
-                        oldTextures.push_back(h);
-                environmentHandles = {};
-                if (load.environmentStart < load.textures.size())
-                    for (size_t i = 0; i < environmentHandles.size(); ++i)
-                        environmentHandles[i] = load.textures[load.environmentStart + i].handle;
-                gpu.SetEnvironmentLighting(environmentHandles[0], environmentHandles[1], environmentHandles[2],
-                                           environmentHandles[3], load.lighting);
+                auto old = environmentHandles;
+                environmentHandles = load.PublishEnvironment(*scene);
+                environmentFailed = false;
+                auto retire = [&](TextureHandle h, TextureHandle kept)
+                {
+                    if (h.IsValid() && !kept.IsValid()) oldTextures.push_back(h);
+                };
+                retire(old.marginal, load.reuseEnvironment.marginal);
+                retire(old.conditional, load.reuseEnvironment.conditional);
+                retire(old.panorama, load.reuseEnvironment.panorama);
+                retire(old.specular, load.reuseEnvironment.specular);
+                retire(old.sky, load.reuseEnvironment.sky);
+            }
+            if (load.kind == Kind::Lighting)
+            {
+                if (!oldTextures.empty()) gpu.Retire(std::move(oldGeometry), std::move(oldTextures));
+                dirty = true;
+                for (auto& [id, v] : views) v.reset = true;
+                if (game)
+                {
+                    game->session.needsPublish = true;
+                    game->view.reset = true;
+                }
+                if (still) still->reset = true;
+                return;
             }
             if (load.kind == Kind::Environment)
             {
@@ -970,7 +1112,7 @@ namespace Editor
                     scene->lightmapMeshes[lg.original] = {lg.cooked, lg.handle};
                 if (load.lightmapData && scene->lightmap.field)
                     stagedLightmapData = {scene->lightmap.field, std::move(load.lightmapData)};
-                if (!restore && !load.foundationScene && !primitive && scene->lights.empty())
+                if (!restore && !load.foundationScene && !primitive && scene->lights.empty() && !scene->environmentMap)
                 {
                     int node = int(scene->nodes.size());
                     scene->nodes.push_back(

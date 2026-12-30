@@ -44,6 +44,85 @@ namespace Editor
             return field.sun.empty() ? "PRT sky" : "PRT sky and sun";
         }
 
+        void ProbeSunControl(Workspace& w)
+        {
+            auto& scene = *w.scene;
+            auto source = scene.probeSunSource;
+            auto nodeID = scene.probeSunNodeID;
+            bool map = scene.useEnvironmentMap && scene.environmentMap;
+            String label = source == ProbeSunSource::Auto ? "Auto" :
+                           source == ProbeSunSource::HDRI ? "HDRI Sun" : "Missing scene node";
+            int candidates = 0;
+            for (auto const& light : scene.lights)
+            {
+                if (!scene.IsProbeSun(light)) continue;
+                auto const& node = scene.nodes[light.node];
+                if (source == ProbeSunSource::SceneNode)
+                    label = Format("Scene node / {}", node.name);
+                candidates += node.visible;
+            }
+            if (ImGui::BeginCombo("Sun source", label.c_str()))
+            {
+                auto choose = [&](ProbeSunSource choice, uint64_t id = 0)
+                {
+                    scene.probeSunSource = choice;
+                    scene.probeSunNodeID = id;
+                    if (choice == ProbeSunSource::HDRI && scene.environmentSunMode == EnvironmentSunMode::Off)
+                        scene.environmentSunMode = EnvironmentSunMode::Auto;
+                    w.environmentFailed = false;
+                    w.Edited("Choose APV Sun", Fields(Section::Settings));
+                };
+                if (ImGui::Selectable("Auto", source == ProbeSunSource::Auto))
+                    choose(ProbeSunSource::Auto);
+                ImGui::SetItemTooltip("Use a single contributing directional light, or the extracted sun if there are no directionals.");
+                ImGui::BeginDisabled(!map);
+                if (ImGui::Selectable("HDRI Sun", source == ProbeSunSource::HDRI))
+                    choose(ProbeSunSource::HDRI);
+                ImGui::EndDisabled();
+                ImGui::SetItemTooltip("Use the HDRI azimuth for sun bounce. Enables extraction if off. "
+                                      "Authored directionals still light the scene.");
+                ImGui::SeparatorText("Scene nodes");
+                bool any = false;
+                for (auto const& light : scene.lights)
+                {
+                    if ((light.light.flags & kGSLightTypeMask) != kGSLightTypeDirectional) continue;
+                    any = true;
+                    auto const& node = scene.nodes[light.node];
+                    ImGui::PushID(light.node);
+                    ImGui::BeginDisabled(!light.contributeGI || !node.visible || !node.documentID);
+                    if (ImGui::Selectable(node.name.c_str(), source == ProbeSunSource::SceneNode && nodeID == node.documentID))
+                        choose(ProbeSunSource::SceneNode, node.documentID);
+                    ImGui::EndDisabled();
+                    if (!light.contributeGI || !node.visible)
+                        ImGui::SetItemTooltip("Make this light visible and enable Contribute to baked GI.");
+                    ImGui::PopID();
+                }
+                if (!any) ImGui::TextDisabled("No directional lights");
+                ImGui::EndCombo();
+            }
+            bool hdri = source == ProbeSunSource::HDRI ||
+                        (source == ProbeSunSource::Auto && map && scene.SunSettings().mode != EnvironmentSunMode::Off);
+            if (hdri)
+            {
+                w.environmentPreview = true;
+                if (!map || scene.environmentSunMode == EnvironmentSunMode::Off)
+                    ImGui::TextWrapped("Enable an HDRI and Sun extraction in Environment.");
+                else if (!w.environmentHandles.specular.IsValid() || scene.SunSettings() != scene.publishedSunSettings)
+                    ImGui::TextDisabled("Preparing the HDRI sun...");
+                else if (scene.environmentSun.diameter <= 0)
+                    ImGui::TextWrapped("No compact sun detected. Check Sun extraction in Environment.");
+                else
+                {
+                    w.EditValue(ImGui::SliderFloat("HDRI azimuth", &scene.environmentAzimuth, -360, 360, "%.1f deg",
+                                                   ImGuiSliderFlags_AlwaysClamp),
+                                "Rotate HDRI", Section::Settings);
+                    ImGui::SetItemTooltip("Rotates the sky and its sun together at constant elevation.");
+                }
+            }
+            else if (scene.probes.sunHalfArc > 0 && candidates != 1)
+                ImGui::TextWrapped("Select one visible directional node that contributes to baked GI, or HDRI Sun.");
+        }
+
         float* ProbeViewExposure(CameraView& view)
         {
             if (view.pipeline != Pipeline::Raster || view.display != Display::Rendered)
@@ -524,6 +603,7 @@ namespace Editor
         if (!scene)
             return false;
         if (game || still || playing || !loads.empty() || lightmapJob || probeBake.Active() ||
+            (environmentFailed && scene->environmentMap && scene->useEnvironmentMap) ||
             requestProbeBake || pendingProbes || clearProbes || !device->GetCapabilities().raytracingInline ||
             scene->instanceNodes.empty())
             return false;
@@ -644,7 +724,7 @@ namespace Editor
         int mode = view.display == Display::Rendered ? int(view.config.probeDebug) : 0;
         bool unavailable = scene->gpu->ProbeSunUnavailable();
         bool projected = scene->gpu->ProbeSunOutOfRange();
-        const char* note = unavailable ? "Sun bounce requires one directional light" : "Sun bounce projected onto baked arc";
+        const char* note = unavailable ? "Check Sun source and rebake the sun arc" : "Sun bounce projected onto baked arc";
         auto status = Format("{} probes    {} bricks", publishedProbes->probes.size(), publishedProbes->bricks.size());
         auto* ev = ProbeViewExposure(view);
         auto label = Format("APV  {}{}  " PSI_CHEVRON_DOWN "###ProbeView",
@@ -898,7 +978,7 @@ namespace Editor
                 }
             }
             if (scene->gpu->ProbeSunUnavailable())
-                ImGui::TextWrapped("Sun bounce requires one directional light.");
+                ImGui::TextWrapped("Check Sun source and rebake the sun arc.");
             else if (scene->gpu->ProbeSunOutOfRange())
                 ImGui::TextWrapped("Sun bounce uses the nearest point on the baked arc. Drag the mint handle to align the light.");
             auto& view = views.at(focused);
@@ -987,9 +1067,13 @@ namespace Editor
         if (s.precomputeRadianceTransfer)
         {
             ImGui::TextWrapped("Enables sky relighting and specular sky occlusion.");
+            ProbeSunControl(*this);
             ImGui::SliderFloat("Sun half arc", &s.sunHalfArc, 0, 90, "%.1f degrees");
-            ImGui::SetItemTooltip("Zero keeps bounced sunlight fixed. For a moving sun, use one directional light. "
-                                  "Its current direction is the midpoint of the arc.");
+            ImGui::SetItemTooltip("Zero keeps bounced sunlight fixed. A positive half arc bakes five directions "
+                                  "centered on the current sun. Other lights stay fixed.");
+            if (s.sunHalfArc > 0 && (!activeProbes || activeProbes->sun.empty() ||
+                std::abs(degrees(activeProbes->sunHalfArc) - s.sunHalfArc) > .001f))
+                ImGui::TextDisabled("Bake the scene to update the sun arc.");
         }
         else
         {
@@ -1196,14 +1280,19 @@ namespace Editor
         ImGui::SameLine();
         if (bakedPRT)
         {
+            environmentPreview = true;
+            ImGui::BeginDisabled(scene->useEnvironmentMap && scene->environmentMap &&
+                                 (!environmentHandles.specular.IsValid() ||
+                                  scene->publishedSunSettings != scene->SunSettings()));
             if (ImGui::Button("Freeze"))
             {
                 FProbeVolume frozen = *activeProbes;
                 if (scene->FreezeProbes(frozen))
                     pendingProbes.emplace(std::move(frozen));
                 else
-                    error = "Freezing sun transfer requires one directional light.";
+                    error = "Select a compatible sun source before freezing the sun transfer.";
             }
+            ImGui::EndDisabled();
             ImGui::SetItemTooltip("Store the current diffuse lighting as a static bake. "
                                   "Removes PRT, including specular sky occlusion.");
             ImGui::SameLine();

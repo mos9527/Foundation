@@ -1482,7 +1482,7 @@ namespace Editor
         void EnvironmentProperties(Workspace& w, Sections& sections)
         {
             if (!sections.Show("Environment light",
-                               "source solid color tint strength power HDRI map azimuth rotation cast shadows prefiltered sky preview mip"))
+                               "source solid color tint strength power HDRI map azimuth rotation cast shadows sun extraction threshold angle prefiltered sky preview mip"))
                 return;
             auto& scene = *w.scene;
             bool mapped = scene.environmentMap && scene.useEnvironmentMap;
@@ -1517,11 +1517,56 @@ namespace Editor
                         "Edit Environment", Section::Settings);
             w.EditValue(ImGui::Checkbox("Cast shadows", &scene.environmentUseShadow), "Edit Environment",
                         Section::Settings);
-            ImGui::SetItemTooltip("Test visibility when the path tracer samples the environment directly.");
+            ImGui::SetItemTooltip("Cast shadows for the extracted sun and for direct environment samples in path tracing.");
             if (mapped)
             {
                 w.EditValue(FloatProperty("Azimuth", scene.environmentAzimuth, -360.f, 360.f, "%.1f deg"),
                             "Edit Environment", Section::Settings);
+                ImGui::BeginDisabled(bool(w.game) || w.BakeModeLocked());
+                UI::Property("Sun extraction");
+                int mode = int(scene.environmentSunMode);
+                if (ImGui::Combo("##sunExtraction", &mode, "Off\0Auto\0Manual\0"))
+                {
+                    scene.environmentSunMode = EnvironmentSunMode(mode);
+                    w.environmentFailed = false;
+                    w.Edited("Edit Sun Extraction", Fields(Section::Settings));
+                }
+                ImGui::SetItemTooltip("Split one bright disk into a directional light for raster lighting and baking. "
+                                      "Path tracing and the visible background keep the full HDRI.");
+                if (scene.environmentSunMode == EnvironmentSunMode::Manual)
+                {
+                    UI::Property("Sun threshold");
+                    w.EditValue(ImGui::DragFloat("##sunThreshold", &scene.environmentSunThreshold, .1f, .0001f,
+                                                 FLT_MAX, "%.4g", ImGuiSliderFlags_AlwaysClamp),
+                                "Edit Sun Threshold", Section::Settings);
+                    ImGui::SetItemTooltip("Peak RGB in the source HDRI. Only excess energy goes to the sun.");
+                    w.EditValue(FloatProperty("Sun angle", scene.environmentSunAngle, 0.f, 180.f, "%.2f deg"),
+                                "Edit Sun Angle", Section::Settings);
+                    ImGui::SetItemTooltip("Angular diameter in degrees. Zero uses the measured solid angle.");
+                }
+                ImGui::EndDisabled();
+                if (scene.environmentSunMode != EnvironmentSunMode::Off)
+                {
+                    auto settings = scene.SunSettings();
+                    auto const& sun = scene.environmentSun;
+                    if (settings.mode == EnvironmentSunMode::Off)
+                        ImGui::TextDisabled("Using the authored directional light.");
+                    else
+                    {
+                        w.environmentPreview = true;
+                        if (!w.environmentHandles.specular.IsValid() || settings != scene.publishedSunSettings)
+                            ImGui::TextDisabled("Waiting for sky lighting.");
+                        else if (sun.diameter > 0)
+                            ImGui::TextDisabled("Detected %.2f deg   %.1f%% of sky energy",
+                                                degrees(sun.diameter), 100.f * sun.fraction);
+                        else
+                            ImGui::TextDisabled("No single bright disk above the horizon.");
+                    }
+                }
+                if (w.environmentFailed && ImGui::Button("Retry environment lighting"))
+                    w.environmentFailed = false;
+                if (scene.environmentRadianceScale > 1)
+                    ImGui::TextDisabled("RGB9E5 scale  x%.0f", scene.environmentRadianceScale);
                 UI::Property("Map");
                 ImGui::BeginDisabled(bool(w.game));
                 if (ImGui::Button("Replace HDRI..."))

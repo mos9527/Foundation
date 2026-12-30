@@ -45,9 +45,17 @@ float3 ProbeSky(float3 d)
     GSLight env = LoadSceneLight(0);
     float3 sky = env.color * env.power;
     if (globalParams.hasEnvMap && GSLightHasFlag(env, uint(GSLightFlagsBits.EnvironmentMap)))
-        sky *= gTextures2D[NonUniformResourceIndex(globalParams.envMapTextureIndex)]
+        sky *= globalParams.envRadianceScale * gTextures2D[NonUniformResourceIndex(globalParams.envMapSkyIndex)]
             .SampleLevel(gTexSampler, EnvMapDirToUV(d, radians(env.params.x)), 0).rgb;
     return sky;
+}
+
+bool BakeCastsShadow(uint selection)
+{
+    // Authored sources retain the baker's existing visibility policy.
+    if (selection == 1u && globalParams.envMapSkyIndex != globalParams.envMapTextureIndex)
+        return GSLightHasFlag(LoadSceneLight(selection), uint(GSLightFlagsBits.UseShadow));
+    return true;
 }
 
 // Keep the original uniform reference over non-sky lights and emissive clusters.
@@ -93,7 +101,7 @@ float3 SampleBakeLight(float3 origin, float3 normal, inout PCG rng, float emissi
     if (s.pdf <= 0 || cosinePDF <= 0 || s.dist <= EPS_TMin * 2) return 0;
     if (emissiveRange > 0 && s.dist >= emissiveRange) return 0;
     HitPayload blocker;
-    if (ProbeTraceRay(origin, s.wi, s.dist * 0.9999f, rng, blocker)) return 0;
+    if (BakeCastsShadow(selection) && ProbeTraceRay(origin, s.wi, s.dist * 0.9999f, rng, blocker)) return 0;
     wi = s.wi;
     float pdf = s.pdf * selectionPMF;
     float otherPDF = receiver ? .5f / Pi : cosinePDF;

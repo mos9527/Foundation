@@ -107,6 +107,12 @@ uint32_t FProbeGrid::Size() const
 float FProbeVolume::ProjectSunAngle(float3 direction) const
 {
     float x = dot(direction, sunCenter), y = dot(direction, sunTangent);
+    if (AzimuthSun())
+    {
+        // Signed longitude difference, including a crossing of the panorama seam.
+        x = sunCenter.x * direction.x + sunCenter.z * direction.z;
+        y = sunCenter.x * direction.z - sunCenter.z * direction.x;
+    }
     // Every point is equally close at the pole. Choose the middle instead of amplifying roundoff.
     if (x * x + y * y < 1e-12f)
         return 0.f;
@@ -115,7 +121,10 @@ float FProbeVolume::ProjectSunAngle(float3 direction) const
 
 float3 FProbeVolume::SunDirection(float angle) const
 {
-    return std::cos(angle) * sunCenter + std::sin(angle) * sunTangent;
+    float c = std::cos(angle), s = std::sin(angle);
+    if (AzimuthSun())
+        return {c * sunCenter.x - s * sunCenter.z, sunCenter.y, s * sunCenter.x + c * sunCenter.z};
+    return c * sunCenter + s * sunTangent;
 }
 
 size_t FProbeVolume::StorageBytes() const
@@ -295,6 +304,8 @@ bool FProbeVolume::Valid() const
             if (!ValidHalves(col))
                 return false;
     }
+    if (AzimuthSun() && (sun.empty() || length(float2(sunCenter.x, sunCenter.z)) < .001f))
+        return false;
     if (!sun.empty())
     {
         if (transfer.empty() || sun.size() != n || !(sunHalfArc > 0 && sunHalfArc < pi<float>()) ||

@@ -224,7 +224,7 @@ public:
 
     Result UploadEnvironmentMap(FTexture const& source);
     void SetEnvironmentLighting(TextureHandle marginal, TextureHandle conditional, TextureHandle panorama,
-                                TextureHandle specular, FEnvironmentLighting const& lighting);
+                                TextureHandle specular, FEnvironmentLighting const& lighting, TextureHandle sky = {});
     // Call between frames after submitting the last references and completing uploads for these handles.
     void Retire(Vector<GeometryHandle> geometry, Vector<TextureHandle> textures);
     [[nodiscard]] bool HasEnvironmentMap() const { return mEnvMapIndex.IsValid(); }
@@ -571,7 +571,10 @@ public:
     TextureHandle mLUTSheenLTCIndex;
     // Environment map (panorama/CDFs in texture2D pool, specular in textureCube pool)
     TextureHandle mEnvMapIndex;
+    TextureHandle mEnvMapSkyIndex;
     TextureHandle mEnvMapSpecularIndex;
+    float mEnvRadianceScale{1.f}, mEnvSkyAverageRadiance{1.f};
+    float3 mEnvAverageColor{1.f};
     TextureHandle mEnvMapMarginalCDFIndex;
     TextureHandle mEnvMapConditionalCDFIndex;
     uint32_t mEnvMapPrefilteredMips{0u};

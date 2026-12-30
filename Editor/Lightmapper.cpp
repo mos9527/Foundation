@@ -141,7 +141,7 @@ namespace Editor
     bool Workspace::CanBakeLightmap() const
     {
         return scene && !game && !still && !playing && loads.empty() && !BakeModeLocked() && !viewCheckpoint &&
-            !scene->instanceNodes.empty() && device->GetCapabilities().raytracingInline;
+            !(environmentFailed && scene->environmentMap && scene->useEnvironmentMap) && !scene->instanceNodes.empty() && device->GetCapabilities().raytracingInline;
     }
 
     static LightmapBakeSettings ConfigureBake(SceneLightmap const& authored, FLightmap& map)

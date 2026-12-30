@@ -24,7 +24,7 @@ float3 RasterReflection(GSLight env, float3 p, float3 mirror, float roughness, f
     {
         float mip = ReflectionMipFromRoughness(roughness, globalParams.envMapPrefilteredMips);
         float3 dir = EnvRotateDirection(mirror, radians(env.params.x));
-        sky *= gTexturesCube[NonUniformResourceIndex(globalParams.envMapSpecularIndex)]
+        sky *= globalParams.envRadianceScale * gTexturesCube[NonUniformResourceIndex(globalParams.envMapSpecularIndex)]
                    .SampleLevel(reflectionSampler, dir, mip).rgb;
     }
     return LocalReflection(live, p, mirror, mirror, roughness, false, reflectionSampler, sky * skyVisibility);

@@ -234,7 +234,9 @@ namespace Editor
         Optional<Pipeline> launchPipeline;
         RenderSettings observedRenderSettings, renderScratch;
         size_t viewCheckpoint{};
-        Array<TextureHandle, 4> environmentHandles{};
+        EnvironmentHandles environmentHandles{};
+        bool environmentPreview{}, environmentFailed{};
+        bool PrepareViewLighting();
         void AdvanceLoads();
         void DrawLoading();
         void PublishLoad(AssetLoad& load);
@@ -420,6 +422,7 @@ namespace Editor
         {
             int node{-1};
             ImVec2 center{};
+            bool hdri{};
         };
         struct SunDrag
         {

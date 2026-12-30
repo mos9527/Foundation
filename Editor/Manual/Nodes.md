@@ -78,6 +78,18 @@ Expand **Capture preview** to see all six directions before box projection, blen
 
 **APV normalization** defaults to **Attenuate only**, which can darken the capture where an irradiance volume finds less light. **Time of day** also permits brightening up to 4×. Select **Off** for a fixed emissive or when you want the original brightness. The position of captured sun patches stays fixed as lighting changes.
 
+## Relight a sun with APV
+
+In **APV → Scene bake settings**, enable **Precompute Radiance Transfer (PRT)**. Choose **Sun source** and set **Sun half arc** above zero before baking. The five samples span the chosen angle on either side of the current direction. A zero half arc keeps bounced sunlight fixed.
+
+- **Auto** uses a single directional light that contributes to baked GI. In a scene without directional nodes it can use the extracted HDRI sun.
+- Pick a **Scene node** to track one visible directional light. Other contributing lights stay fixed. Select the node and drag its mint handle along the baked arc.
+- **HDRI Sun** uses the bright disk in the environment and enables **Sun extraction** if needed. The derived light lives outside the hierarchy. Any authored directional lights still illuminate the scene. To avoid counting the same sun twice, disable an authored copy before baking.
+
+For an HDRI, set **Environment → Sun extraction** to **Auto** for a single bright disk above the horizon. **Manual** exposes a threshold in source RGB units and an angular diameter override in degrees. Zero degrees uses the measured diameter. If the source lacks a compact disk, the editor keeps the full sky. Path tracing and the visible background always use the full panorama.
+
+After baking an HDRI arc, open the APV settings or Environment inspector to show a dial in the lower right of the APV viewport. Drag the mint handle or change **HDRI azimuth** to turn the sky and sun at constant elevation. Outside the baked range, direct lighting follows the HDRI while bounced sunlight uses the nearest endpoint. Bake again after changing the tracked source or to recenter the arc.
+
 ## Inspect baked diffuse lighting
 
 Select a mesh object and expand **Baked lighting → APV mesh topology**. The inspector shows component counts per mesh and material slot, even after reopening the project. These are the current LOD 0 mesh properties. Rebake after changing geometry or face culling to update probe placement.

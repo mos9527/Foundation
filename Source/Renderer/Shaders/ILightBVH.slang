@@ -131,9 +131,30 @@ float ComputeFiniteRootImportance(float3 posW, float3 normalW, bool upperHemisph
     return ComputeNodeImportance(posW, normalW, upperHemisphere, root);
 }
 
+// A split sky puts the derived sun in slot 1 before any authored directionals.
+// PT keeps the original panorama and skips that slot for both selection and MIS.
+uint ExcludedSunCount()
+{
+#ifdef PT_FULL_ENVIRONMENT
+    return GetUBO().envMapSkyIndex != GetUBO().envMapTextureIndex ? 1u : 0u;
+#else
+    return 0u;
+#endif
+}
+
 float ComputeDistantNodeImportance(uint nodeIndex, float3 normalW, bool upperHemisphere)
 {
-    LightBVHNodeAttributes node = UnpackLightBVHNode(GSLoad<GSLightBVHNode>(lightBVHNodes, nodeIndex));
+    GSLightBVHNode packed = GSLoad<GSLightBVHNode>(lightBVHNodes, nodeIndex);
+#ifdef PT_FULL_ENVIRONMENT
+    // Only mask the derived leaf. Other directional lights remain in the same tree
+    // for sampling and PDF evaluation when the APV sun is chosen explicitly.
+    if (ExcludedSunCount() != 0u && LightBVHNodeIsLeaf(packed))
+    {
+        uint offset = GetUBO().lightBVHLightIndices.offset + LightBVHNodeLightOffset(packed);
+        if (GSLoad<uint>(lightBVHLightIndices, offset) == 1u) return 0.f;
+    }
+#endif
+    LightBVHNodeAttributes node = UnpackLightBVHNode(packed);
     float flux = node.flux;
     float NdotL = 1.0f;
     float cosThetaCone = node.cosConeAngle;
@@ -358,12 +379,13 @@ uint UniformLightCount(uint localCount)
 #ifdef LIGHT_BVH_ANALYTIC_ONLY
     return localCount + GetUBO().lightBVHDistantIndices.count;
 #else
-    return GetUBO().lights.count + GetUBO().emissiveClusters.count;
+    return GetUBO().lights.count - ExcludedSunCount() + GetUBO().emissiveClusters.count;
 #endif
 }
 
 public float EvalLightSelectionPMF(LightSampleContext ctx, uint lightIndex, bool useUniform, uint localCount = 0u)
 {
+    if (lightIndex == 1u && ExcludedSunCount() != 0u) return 0.f;
     uint index = SelectionIndex(lightIndex);
     bool isCluster = IsClusterSelection(lightIndex);
     if ((!isCluster && index >= GetUBO().lights.count) ||
@@ -438,6 +460,7 @@ public bool SampleLightSelection(LightSampleContext ctx, float u, out uint light
                                                GetUBO().lightBVHDistantIndices.offset + (entitySlot - localCount);
         lightIndex = GSLoad<uint>(lightBVHLightIndices, offset);
 #else
+        if (entitySlot > 0u) entitySlot += ExcludedSunCount();
         uint analyticCount = GetUBO().lights.count;
         lightIndex = entitySlot < analyticCount ? entitySlot : kLightSelectionClusterBit | (entitySlot - analyticCount);
 #endif

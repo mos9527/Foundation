@@ -1,6 +1,7 @@
 // RealtimePT single scattering. Surface lighting, the main path and NRD
 // never consume this view-dependent history.
 #define SHARC_QUERY 1
+#define PT_FULL_ENVIRONMENT 1
 #include "IPathTracing.slang"
 #include "ISharcIntegration.slang"
 #define FOG_USE_TLAS 1
@@ -30,7 +31,8 @@ float3 FogLight(uint index, float pmf, float3 p, float3 dir, float g, uint skip,
 float3 Direct(float3 p, float3 dir, float g, uint skip, inout PCG rng)
 {
     // Lights are sorted by type. Find the finite range without scanning it.
-    uint lo = 1, hi = globalParams.lights.count;
+    uint first = 1u + ExcludedSunCount();
+    uint lo = first, hi = globalParams.lights.count;
     while (lo < hi)
     {
         uint mid = (lo + hi) >> 1;
@@ -38,10 +40,10 @@ float3 Direct(float3 p, float3 dir, float g, uint skip, inout PCG rng)
         else hi = mid;
     }
     float3 L = 0;
-    if (lo > 1)
+    if (lo > first)
     {
-        uint n = lo-1;
-        L += FogLight(1 + min(uint(rng.sample()*n), n-1), 1.f/n, p, dir, g, skip, rng);
+        uint n = lo-first;
+        L += FogLight(first + min(uint(rng.sample()*n), n-1), 1.f/n, p, dir, g, skip, rng);
     }
     if (lo < globalParams.lights.count)
     {
@@ -205,7 +207,7 @@ void main(uint3 id : SV_DispatchThreadID)
     GSLight env = LoadSceneLight(0);
     float3 sky = env.color * env.power;
     if (globalParams.hasEnvMap && GSLightHasFlag(env,uint(GSLightFlagsBits.EnvironmentMap)))
-        sky *= max(0, globalParams.envSHCoeffs[0] * .28209479f);
+        sky *= max(0, globalParams.envAverageColor);
     float3 direct = factor * freshDirect, indirect = scattering * sky;
     float3 source = emission + direct + indirect;
     if (pc.field.display == 10) source = direct;

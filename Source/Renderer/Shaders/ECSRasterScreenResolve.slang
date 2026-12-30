@@ -15,7 +15,7 @@ float3 ScreenEnvironmentRadiance(float3 direction)
         return tint;
     float azimuth = env.params.x * (Pi / 180.0f);
     return gTexturesCube[NonUniformResourceIndex(globalParams.envMapSpecularIndex)]
-        .SampleLevel(environmentSampler, EnvRotateDirection(direction, azimuth), 0.0f).rgb * tint;
+        .SampleLevel(environmentSampler, EnvRotateDirection(direction, azimuth), 0.0f).rgb * globalParams.envRadianceScale * tint;
 }
 // The first output carries diffuse for a pair, or the sole active indirect signal.
 RWTexture2D<float4> rawSignal;
