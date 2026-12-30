@@ -111,7 +111,8 @@ Renderer::Renderer(RendererDesc const& desc, RHIApplicationHandle<RHIDevice> dev
         mDesc.profilePasses = false;
     }
     LOG(Renderer, LogDebug, "** Renderer Init **");
-    LOG(Renderer, LogDebug, "Async Compute:\t{}", mDesc.asyncCompute ? "Supported" : "No Support");
+    LOG(Renderer, LogDebug, "Async Compute:\t{}",
+        mGraphicsQueue == mComputeQueue ? "No Support" : mDesc.asyncCompute ? "Enabled" : "Disabled");
     LOG(Renderer, LogDebug, "Presentation:\t{}", mSwapchain.IsValid() ? "Swapchain" : "Headless");
     const char* kRaytracingSupportLevels[] = {"No Support", "Inline RT", "RT Pipeline",
                                               "RT Pipeline w/ Shader Execution Reordering"};

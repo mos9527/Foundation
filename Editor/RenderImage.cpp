@@ -65,7 +65,7 @@ namespace Editor
         auto& still = view.stillImage.emplace();
         still.offline = true;
         still.camera = view.ResolveCamera(scene, still.pose);
-        view.Build(device, cache, jobs, scene, capture.size);
+        view.Build(device, cache, jobs, scene, capture.size, false);
         for (auto remaining = capture.samples; remaining;)
         {
             view.ubo.ptSamplesPerPixel = std::min(remaining, std::max(1u, view.ubo.ptSamplesPerPixel));
@@ -114,7 +114,7 @@ namespace Editor
             still->renderSeconds = 0;
         }
         CancelPicks();
-        still->Build(device, *pipelineCache, jobs.get(), *scene, source.BaseExtent());
+        still->Build(device, *pipelineCache, jobs.get(), *scene, source.BaseExtent(), asyncCompute);
         completedTask = nullptr;
         jobTimer.Start();
     }
@@ -226,7 +226,7 @@ namespace Editor
         if (still->builtPTScene.RequiresRebuild(*scene->gpu, still->pipeline))
         {
             device->WaitIdle();
-            still->Build(device, *pipelineCache, jobs.get(), *scene, still->extent);
+            still->Build(device, *pipelineCache, jobs.get(), *scene, still->extent, asyncCompute);
         }
         const bool progressive = still->pipeline == Pipeline::Progressive;
         const uint32_t previous = still->reset || still->lastRevision != scene->revision ? 0 : still->ubo.accumulatedFrames;

@@ -102,7 +102,7 @@ namespace Editor
     }
 
     void CameraView::Build(RHIApplicationScopedHandle<RHIDevice> const& device, PipelineCache& cache, JobSystem* jobs,
-                           Scene& scene, RHIExtent2D size, RHIExtent2D presentation)
+                           Scene& scene, RHIExtent2D size, bool asyncCompute, RHIExtent2D presentation)
     {
         Destroy();
         // A saved scene or a bake preview can request raster even when the device only supports PT.
@@ -123,7 +123,7 @@ namespace Editor
         extent = size;
         reset = true;
         rebuild = false;
-        RendererDesc desc{.asyncCompute = !profileSingleQueue, .threadCount = 0,
+        RendererDesc desc{.asyncCompute = asyncCompute, .threadCount = 0,
                           .profilePassSetup = !stillImage, .sharedPipelineCache = &cache};
         graph = ConstructUnique<Renderer>(GLOBAL_ALLOC, desc, device, RHIDeviceHandle<RHISwapchain>{}, jobs,
                                           GLOBAL_ALLOC);

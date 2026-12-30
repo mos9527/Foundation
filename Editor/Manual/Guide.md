@@ -78,7 +78,7 @@ In Edit, click the gauge beside the eye in the Viewports bar or choose **View �
 
 Each camera shows its renderer, lighting or path preset, render resolution and FSR output size when upscaling. **Custom** means the settings no longer match a named preset. **Frame** uses the same rolling average as the status bar. The graph beside the FPS counter plots individual frame times over the last 60 frames. Hover for the average, peak and scale. Amber dots mark spikes beyond the scale.
 
-**Graph GPU** measures the camera from its first GPU timestamp to its last. **Graph memory** counts transient allocations after aliasing. The graphics and compute rows show command time as a percentage of that camera GPU span. They can overlap and add up to more than 100%. These figures describe the camera graph only. A missing timing reads **--**. **Async compute** shows a green **On** when the graph enables asynchronous compute.
+**Graph GPU** measures the camera from its first GPU timestamp to its last. **Graph memory** counts transient allocations after aliasing. The graphics and compute rows show command time as a percentage of that camera GPU span. They can overlap and add up to more than 100%. These figures describe the camera graph only. A missing timing reads **--**. **Async Compute** shows a green **On** when the graph enables asynchronous compute.
 
 ## Check GPU memory pressure
 
@@ -100,11 +100,13 @@ Focus a camera view and open **Window → Profiler**.
 
 To measure frame rates above the display refresh rate, uncheck **Render → VSync**. This affects both Edit and Game until you restart the Editor. Disabling VSync can cause tearing. The option is disabled on displays that only support FIFO presentation.
 
+**Render → Async Compute** and the checkbox in **Profiler → GPU time** control the same setting. It defaults to off each time you start the Editor and applies to all Edit views, Game and new image renders. It requires a separate compute queue. Switching rebuilds the viewport graphs, resumes sampling and clears their timing histories.
+
 1. In **Lifetimes**, each column represents one pass in compiled order. Hover a pass for its name, GPU time and queue waits. Click it to list the resources it accesses. Teal marks reads, amber marks writes and split marks show both. Darker extensions show where history is held across a frame boundary.
 2. **Aliasing** shows all resources used by active passes. Shared allocations appear first, followed by individual rows for unshared allocations and external resources. Enable **Shared only** to hide those rows. Each shared allocation has a map with pass order across and byte offsets increasing downward. Click a resource to highlight its passes and the other resources that use overlapping bytes. Hover for the exact offset and size. Filtering keeps the whole matching allocation visible. History and its borrowers are grouped by logical slot as the physical backing rotates.
 3. In **GPU time**, expand **Queue lanes** to see Graphics and Compute on the same time axis. Gray shows **Setup**, from pass entry to the timestamp after the graph's alias and resource transitions. **Commands** runs from that marker to pass exit. **Total** covers both intervals. Setup can include earlier work and waits. Commands can still include stalls, internal barriers and contention with other work.
 4. For a slow pass, check **Largest overlap**. Hover the number to identify the pass on the other queue with the longest overlapping command interval. Hover the pass name for the gap since the last timed work on this queue, the group's wait dependency and the distribution of command times. A gap can include work outside the measured passes. Overlap alone cannot tell you how long the GPU waited.
-5. Toggle **Single queue** to repeat the measurement without async compute in this view. Switching rebuilds its graph, resumes sampling and clears history. Compare the same camera after warm-up and check **Camera GPU** for the overall change. Concurrent pass times can add up to more than a frame.
+5. Compare **Async Compute** off and on with the same camera after warm-up. Check **Camera GPU** for the overall change. Concurrent pass times can add up to more than a frame.
 
 **Pause** freezes the displayed samples. **Copy Timing** copies that frame as CSV. The original GPU time and frame share columns use **Total**. Additional columns report the split, command share, overlap, queue gap and synchronization group. The first two views work even before timestamps arrive.
 

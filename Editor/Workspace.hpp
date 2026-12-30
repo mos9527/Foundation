@@ -90,7 +90,7 @@ namespace Editor
         RHIDeviceScopedHandle<RHISwapchain> swapchain;
         Optional<bool> hdrPreference; // Follow the window until the user chooses an output.
         bool hdrAvailable{}, refreshDisplay{};
-        bool vsync{false};
+        bool vsync{false}, asyncCompute{false};
         RHISwapchainPresentMode vsyncOffMode{RHISwapchainPresentMode::Fifo};
         bool HDROutput() const { return swapchain->mDesc.colorSpace == RHIColorSpace::Hdr10St2084; }
         UniquePtr<Presenter> presenter;
@@ -406,6 +406,7 @@ namespace Editor
         void DrawMaterialPresets();
         void Inspect(PropertiesTab tab);
         void DrawGraph();
+        void DrawAsyncComputeToggle(bool menu);
         void DrawTimeline();
         void DrawAnimationMount(PanelMount mount);
         PanelMount animationEdit{};

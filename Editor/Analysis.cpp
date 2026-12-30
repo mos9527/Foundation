@@ -364,7 +364,7 @@ namespace Editor
             ImGui::EndChild();
         }
         if (graphTab == 1)
-            v.DrawProfiler();
+            v.DrawProfiler(*this);
         if (graphTab == 2)
             DrawMemory(v);
         if (graphTab == 3)

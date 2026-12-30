@@ -10,6 +10,7 @@ struct FProbeDebug;
 
 namespace Editor
 {
+    struct Workspace;
     enum class BakeMode { APV, Lightmap, Unlit };
     inline constexpr const char* bakeModeNames[] = {"APV", "Lightmap", "Unlit"};
     struct LightmapPreview;
@@ -117,7 +118,7 @@ namespace Editor
         };
         Vector<PassTiming> profile{GLOBAL_ALLOC};
         int historyCount{}, historyIndex{};
-        bool profilePaused{}, profileSingleQueue{}, drawLightBVH{};
+        bool profilePaused{}, drawLightBVH{};
         void UpdateProfile();
         float frameGPU{}, frameCPU{};
         struct StillImage
@@ -137,7 +138,7 @@ namespace Editor
         void UpdateCameraMeter(SceneData const& scene);
         void SetPipeline(Pipeline next);
         void SetDisplay(Display next);
-        void DrawProfiler();
+        void DrawProfiler(Workspace& workspace);
         UniquePtr<Renderer> graph;
         RHITextureScopedHandle<RHITextureView> imageView;
         ImTextureID image{};
@@ -260,7 +261,7 @@ namespace Editor
         bool UsesFSR(Scene const& scene) const;
         void Destroy();
         void Build(RHIApplicationScopedHandle<RHIDevice> const& device, PipelineCache& cache, JobSystem* jobs,
-                   Scene& scene, RHIExtent2D size, RHIExtent2D presentation = {});
+                   Scene& scene, RHIExtent2D size, bool asyncCompute, RHIExtent2D presentation = {});
         mat4 ProjectionMatrix(SceneCamera const& camera) const;
         void Matrices(SceneData const& scene, bool hasTLAS);
         int Render(Scene& scene, PhysicalLens const* editingLens = nullptr,

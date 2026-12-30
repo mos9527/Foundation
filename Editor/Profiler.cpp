@@ -1,5 +1,5 @@
 #include "Style.hpp"
-#include "View.hpp"
+#include "Workspace.hpp"
 
 namespace Editor
 {
@@ -821,7 +821,7 @@ namespace Editor
         };
     } // namespace
 
-    void CameraView::DrawProfiler()
+    void CameraView::DrawProfiler(Workspace& workspace)
     {
         using enum ProfileMode;
         const float width = ImGui::GetContentRegionAvail().x;
@@ -851,14 +851,7 @@ namespace Editor
             ImGui::EndDisabled();
             if (width > UI::Pixels(425))
                 ImGui::SameLine();
-            ImGui::BeginDisabled(!profileSingleQueue && (!graph || !graph->IsAsyncComputeEnabled()));
-            if (ImGui::Checkbox("Single queue", &profileSingleQueue))
-            {
-                profilePaused = false;
-                rebuild = true;
-            }
-            ImGui::SetItemTooltip("Disable async compute for this view only. Switching rebuilds the graph and resets history.");
-            ImGui::EndDisabled();
+            workspace.DrawAsyncComputeToggle(false);
         }
         if (width > UI::Pixels(profileMode == Timing ? 645 : 420))
             ImGui::SameLine();

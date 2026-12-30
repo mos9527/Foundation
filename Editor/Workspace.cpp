@@ -600,6 +600,31 @@ namespace Editor
                 v.reset = true;
             }
     }
+    void Workspace::DrawAsyncComputeToggle(bool menu)
+    {
+        constexpr const char* label = "Async Compute";
+        const bool supported = device->GetCapabilities().dedicatedCompute;
+        ImGui::BeginDisabled(!supported);
+        const bool changed = menu ? ImGui::MenuItem(label, nullptr, &asyncCompute)
+                                  : ImGui::Checkbox(label, &asyncCompute);
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s", supported
+                ? "Use a separate compute queue for all views. Switching rebuilds their graphs and resets profiling history."
+                : "This device has no separate compute queue.");
+        if (!changed)
+            return;
+        auto invalidate = [](CameraView& view)
+        {
+            view.profilePaused = false;
+            view.rebuild = true;
+        };
+        for (auto& [id, view] : views)
+            invalidate(view);
+        if (game)
+            invalidate(game->view);
+    }
+
     void Workspace::Draw(double elapsed)
     {
         editingLens = nullptr;
@@ -724,6 +749,7 @@ namespace Editor
                     else
                         ImGui::SetTooltip("Sync Edit and Game to the display refresh rate. Disabling may cause tearing.");
                 }
+                DrawAsyncComputeToggle(true);
                 ImGui::EndMenu();
             }
             if (ImGui::BeginMenu("Edit", !game))
@@ -1228,7 +1254,7 @@ namespace Editor
             {"Graph GPU", view.profilePaused ? String("Paused") :
                           view.frameGPU > 0 ? Format("{:.2f} ms", view.frameGPU) : String("--")},
             {"Graph memory", Format("{:.1f} MiB", memory.allocatedBytes / (1024. * 1024.))},
-            {"Async compute", asyncCompute ? "On" : "Off", asyncCompute ? Highlight::Enabled : Highlight::Normal},
+            {"Async Compute", asyncCompute ? "On" : "Off", asyncCompute ? Highlight::Enabled : Highlight::Normal},
             {"Graphics cmds", commands(RHIDeviceQueueType::Graphics)},
             {"Compute cmds", compute ? commands(RHIDeviceQueueType::Compute) : String{}},
         };
@@ -1551,7 +1577,7 @@ namespace Editor
         {
             if (v.graph)
                 device->WaitIdle();
-            v.Build(device, *pipelineCache, jobs.get(), *scene, size, presentation);
+            v.Build(device, *pipelineCache, jobs.get(), *scene, size, asyncCompute, presentation);
             if (ActiveView() == i)
                 selectedPass = -1;
         }
