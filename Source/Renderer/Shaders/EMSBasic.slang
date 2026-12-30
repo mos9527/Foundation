@@ -42,7 +42,18 @@ void main(
     OutputIndices<uint3, kMeshletMaxTriangles> triangles)
 {
     uint drawID = dot(gid, uint2(1, kMeshIndirectPerDrawMeshlets));
-    if (drawID >= min(inMeshletCounter[bucket], kMaxMeshletCount)) return;
+    // RTX 5060 (621.14) workaround. A bare return for padded groups in the last draw
+    // row produced stray triangles and invalid visibility IDs. Explicitly emit zero.
+    // Vulkan permits a uniform return without setting counts when no outputs are written.
+    // https://docs.vulkan.org/spec/latest/appendices/spirvenv.html#VUID-RuntimeSpirv-MeshEXT-07118
+    // https://docs.vulkan.org/spec/latest/appendices/spirvenv.html#VUID-StandaloneSpirv-MeshEXT-07106
+    // The D3D example also permits early return, but DXIL requires a single call site.
+    // https://microsoft.github.io/DirectX-Specs/d3d/MeshShader.html#setmeshoutputcounts
+    if (drawID >= min(inMeshletCounter[bucket], kMaxMeshletCount))
+    {
+        SetMeshOutputCounts(0, 0);
+        return;
+    }
     if (tid == 0)
     {
 #ifdef RASTER_QUEUE
