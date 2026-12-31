@@ -29,6 +29,7 @@ namespace Editor
         }
         Vector<int> Nodes() const;
         FSerializedBounds FrameBounds(SceneData const& scene) const;
+        void SetNodeVisibility(SceneData& scene, int node, bool shown, bool recursive) const;
         bool SetOrigins(SceneData& scene, bool geometry) const;
         static mat4 Alignment(SceneData const& scene, int primary, Transform view, bool keepRotation = false);
         static Transform TransformRoot(SceneData const& scene, int i, mat4 const& delta, bool scale, bool body);

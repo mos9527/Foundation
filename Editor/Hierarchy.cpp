@@ -267,13 +267,14 @@ namespace Editor
             ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(shown ? ImGuiCol_Text : ImGuiCol_TextDisabled));
             ImGui::BeginDisabled(game && still && row.kind == HierarchyRow::Node);
             if (ImGui::SmallButton(shown ? PSI_EYE_OPEN "###visibility" : PSI_EYE_CLOSE "###visibility"))
-                SetRowVisibility(row, !shown);
+                SetRowVisibility(row, !shown, ImGui::GetIO().KeyAlt);
             ImGui::EndDisabled();
             ImGui::PopStyleColor(2);
             bool group = selection.rows.size() > 1 && selection.rows.contains(row);
             auto target = row.kind == HierarchyRow::Node ? (group ? "selected scene objects" : "scene object")
                                                          : (group ? "selected viewports" : "viewport");
-            ImGui::SetItemTooltip("%s %s", shown ? "Hide" : "Show", target);
+            ImGui::SetItemTooltip("%s %s%s", shown ? "Hide" : "Show", target,
+                                  row.kind == HierarchyRow::Node ? "\nAlt-click to include all descendants." : "");
             ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
         };
         int hoveredNode = -1;

@@ -385,11 +385,11 @@ namespace Editor
         }
     }
 
-    void Workspace::SetRowVisibility(HierarchyRow row, bool shown)
+    void Workspace::SetRowVisibility(HierarchyRow row, bool shown, bool recursive)
     {
         if (row.kind == HierarchyRow::Node)
         {
-            selection.ForVisibilityTargets(row, [&](int node) { scene->nodes[node].visible = shown; });
+            selection.SetNodeVisibility(*scene, row.index, shown, recursive);
             Edited("Set Visibility", Fields(Section::Nodes));
         }
         else

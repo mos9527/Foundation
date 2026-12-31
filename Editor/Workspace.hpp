@@ -420,7 +420,7 @@ namespace Editor
         void SelectNode(int node);
         void ApplyViewportPick(int node, PickMode mode);
         void InspectSelection(bool frame = false);
-        void SetRowVisibility(HierarchyRow row, bool shown);
+        void SetRowVisibility(HierarchyRow row, bool shown, bool recursive = false);
         void DrawSceneContextMenu(bool picking = false);
         void DeleteSelected();
         struct SunArc

@@ -11,6 +11,28 @@ namespace Editor
         return result;
     }
 
+    void HierarchySelection::SetNodeVisibility(SceneData& scene, int node, bool shown, bool recursive) const
+    {
+        HierarchyRow row{HierarchyRow::Node, node};
+        if (!recursive)
+        {
+            ForVisibilityTargets(row, [&](int i) { scene.nodes[i].visible = shown; });
+            return;
+        }
+
+        // Scene order visits parents first, including branches hidden by folding or filtering.
+        Vector<uint8_t> targets(scene.nodes.size(), 0, GLOBAL_ALLOC);
+        ForVisibilityTargets(row, [&](int i) { targets[i] = 1; });
+        for (int i : scene.order)
+        {
+            auto& n = scene.nodes[i];
+            if (n.parent >= 0)
+                targets[i] |= targets[n.parent];
+            if (targets[i])
+                n.visible = shown;
+        }
+    }
+
     mat4 HierarchySelection::Alignment(SceneData const& scene, int primary, Transform view, bool keepRotation)
     {
         auto const& node = scene.nodes[primary];
