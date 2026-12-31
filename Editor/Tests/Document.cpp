@@ -315,7 +315,7 @@ namespace
         view.config.oitSlices = 91;
         view.config.viewFlags = ViewFlagsBits::EnableRasterRTShadows | ViewFlagsBits::ForceRasterHardShadows |
                                 ViewFlagsBits::RasterSunOnlyShadows;
-        CHECK(view.config.rasterLocalLightSamples == 1 && view.config.rasterLightSTBN);
+        CHECK(view.config.rasterLocalLightSamples == 2 && view.config.rasterLightSTBN);
         view.config.rasterLocalLightSamples = 4;
         view.config.rasterLightSTBN = false;
         view.config.frontLayer = RasterFrontLayer::Full;

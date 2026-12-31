@@ -162,7 +162,7 @@ struct RendererConfig
     bool rasterBilinearUpsampling{false}; // Final lighting composition only. Default to edge-aware bilateral filtering.
     RasterShadowCasters rasterShadowCasters{};
     uint32_t rasterShadowScalePercent{50}; // Per-axis resolution of RT direct lighting.
-    uint32_t rasterLocalLightSamples{1}; // Shared directional and local shadow budget (1, 2, 4). Zero selects tiled lighting.
+    uint32_t rasterLocalLightSamples{2}; // Shared directional and local shadow budget (1, 2, 4). Zero selects tiled lighting.
     bool rasterLightSTBN{true};
     LightSampler rasterLightSampler{LightSampler::BVH};
     bool rasterNEEAT{false};
