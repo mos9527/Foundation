@@ -1,5 +1,12 @@
 #pragma once
 #ifdef __cplusplus
+inline constexpr
+#else
+static const
+#endif
+float kProbeNormalBias = .065f; // Fraction of the finest perpendicular spacing.
+
+#ifdef __cplusplus
 #include <cstdint>
 inline constexpr
 #endif

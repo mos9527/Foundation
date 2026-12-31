@@ -115,7 +115,7 @@ struct FProbeStorage
 struct FProbeVolume
 {
     static constexpr uint32_t FormatVersion = 15;
-    static constexpr uint32_t MaxFaceWordsPerCell = 1 + 2 * 6;
+    static constexpr uint32_t MaxFaceWordsPerCell = 1 + 3 + 2 * 6;
     enum BakeOption : uint32_t
     {
         AdaptiveLayout = 1u << 0,
@@ -137,6 +137,15 @@ struct FProbeVolume
     [[nodiscard]] uint3 BaseCellPosition(uint32_t cell) const { return sparse->origins[cell]; }
     [[nodiscard]] uint32_t BaseCellAt(uint3 p) const { return sparse ? sparse->Find(p) : ~0u; } // ~0u in a hole
     [[nodiscard]] uint32_t BaseCorner(uint32_t cell, uint3 corner) const { return sparse->Corner(cell, corner); }
+    // Cell and corner numbers follow cellVisibility, including the 27 cells per brick.
+    [[nodiscard]] uint32_t CellCorner(uint32_t cell, uint32_t corner) const
+    {
+        uint3 p(corner & 1u, (corner >> 1) & 1u, corner >> 2);
+        if (cell < BaseCellCount()) return BaseCorner(cell, p);
+        uint32_t i = cell - BaseCellCount(), j = i % 27;
+        p += uint3(j % 3, j / 3 % 3, j / 9);
+        return bricks[i / 27].index[p.x + 4 * p.y + 16 * p.z];
+    }
     AssetArray<FProbeSH> probes{GLOBAL_ALLOC};
     AssetArray<uint32_t> cells{GLOBAL_ALLOC}; // In sparse->origins order, ~0u means coarse.
     AssetArray<uint32_t> children{GLOBAL_ALLOC}; // Optional, 27 child indices per first-level brick.
@@ -148,8 +157,10 @@ struct FProbeVolume
     AssetArray<float3> samplePositions{GLOBAL_ALLOC};
     // Two little-endian words per cell, with invalid corners removed. Base cells then 27 per brick.
     AssetArray<FProbeCellVisibility> cellVisibility{GLOBAL_ALLOC};
-    // One header per cell (relative word offset << 6 | side bits), then
-    // two XOR words per changed side in -X,+X,-Y,+Y,-Z,+Z order.
+    // Header per cell (relative word offset << 6 | side bits), then two XOR words
+    // per changed side in -X,+X,-Y,+Y,-Z,+Z order. Nonzero offset with no side
+    // bits escapes to a descriptor (six XOR flags, eight visible corner bits,
+    // three side bits), then two receiver planes followed by the XOR words.
     AssetArray<uint32_t> sharedFaces{GLOBAL_ALLOC};
     // Classified fields without octant tests use just one corner mask per cell, four per word.
     AssetArray<uint32_t> cellValidity{GLOBAL_ALLOC};

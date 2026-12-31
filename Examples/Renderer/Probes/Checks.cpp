@@ -919,6 +919,22 @@ namespace ProbeExample
         const FProbeCellVisibility blind{0,0,0,0,0x50,0x50,0xd0,0xd0};
         filtered({.5f,.5f,.8f}, blind, .5f + 3.f * float3(.2f,.6f,1));
 
+        // Only corner 4 is in the octants. Restore 5 and 7 on a +Z receiver
+        // near the +X face. A parallel surface at a different height must
+        // still see 4, as must a point too far from the shared face.
+        const float4 hit(0, 0, .115f, float(0x4000 | (2 << 8) | 0xa0));
+        const float4 wall(1, 0, .4f, hit.w);
+        const float4 hits[]{wall, wall, hit, hit};
+        Vector<ProbeVisibility::SurfaceMasks> surfaces(v.cells.size(), ProbeVisibility::ResolveSurfaces(hits), GLOBAL_ALLOC);
+        Vector<ProbeVisibility::FaceMasks> flips(v.cells.size(), ProbeVisibility::FaceMasks{}, GLOBAL_ALLOC);
+        CHECK(ProbeVisibility::PackFaces(v, flips, surfaces));
+        const FProbeCellVisibility missed{0,0,0,0,0x10,0x10,0x10,0x10};
+        filtered({.91f,.5f,.68f}, missed, .5f + 3.f * float3(1,.5f,1));
+        filtered({.91f,.5f,.64f}, missed, .5f + 3.f * float3(0,0,1));
+        filtered({.85f,.5f,.68f}, missed, .5f + 3.f * float3(0,0,1));
+        filtered({.60f,.5f,.68f}, missed, .5f + 3.f * float3(0,0,1));
+        v.sharedFaces.clear();
+
         // Each octant sees only its corresponding corner. All eight centers
         // are in front of the surface at Z=.2475, just inside the lower center.
         const float3 p(.375f,.625f,.3125f);
@@ -1011,8 +1027,39 @@ namespace ProbeExample
             decoded.sharedFaces[2] |= 1;
             CHECK(!decoded.Valid());
             CHECK(!DecodeProbeVolume({bytes.data(), bytes.size() - 4}, decoded));
+
+            // Both sides miss valid corners even with no XOR disagreement.
+            auto queries = ProbeVisibility::FindSurfaces(v);
+            CHECK(queries.size() == 2 && queries[0].sides == (2u << (2 * axis)) &&
+                  queries[1].sides == (1u << (2 * axis)) && queries[0].missed == 0x7f);
+            auto side = 2 * axis + 1;
+            uint32_t corner = 1u << (1u << axis);
+            float3 normal(0);
+            normal[axis] = 1;
+            float4 first(PackUnitOctahedralSnorm(normal), .4f, float(0x4000u | (256u << side) | corner));
+            float4 second(PackUnitOctahedralSnorm(normalize(normal - 1.f)), .1f, first.w);
+            float4 samples[]{first, first, second, second};
+            ProbeVisibility::SurfaceMasks surfaces[2]{ProbeVisibility::ResolveSurfaces(samples), {}};
+            CHECK(surfaces[0].entry == ((side << 8) | corner));
+            CHECK(ProbeVisibility::PackFaces(v, masks, surfaces));
+            CHECK(EncodeProbeVolume(v, bytes) && DecodeProbeVolume(bytes, decoded));
+            CHECK(decoded.sharedFaces == v.sharedFaces && decoded.sharedFaces.size() == 9);
+            decoded.sharedFaces[2] |= 1u << 6; // corner 0 is outside the positive face
+            CHECK(!decoded.Valid());
+            decoded.sharedFaces = v.sharedFaces;
+            decoded.sharedFaces[2] |= 7u << 14; // invalid side
+            CHECK(!decoded.Valid());
+            decoded.sharedFaces = v.sharedFaces;
+            decoded.sharedFaces[2] &= 63u; // no plane follows this escape
+            CHECK(!decoded.Valid());
+            samples[1].w += 1; // conflicting first plane vetoes a partial face
+            CHECK(!ProbeVisibility::ResolveSurfaces(samples).entry);
+            samples[1] = first;
+            samples[3] = {}; // no confirmation for the second plane
+            CHECK(!ProbeVisibility::ResolveSurfaces(samples).entry);
             v.validity[0] = 0;
             CHECK(ProbeVisibility::FindDisputes(v).empty());
+            CHECK(ProbeVisibility::FindSurfaces(v).empty());
             v.validity[0] = 0xfffu;
             v.cellVisibility[1][tap] = uint8_t(1u << tap);
             CHECK(ProbeVisibility::FindDisputes(v).empty());
@@ -1085,6 +1132,7 @@ namespace ProbeExample
         CHECK(v.cellVisibility.size() == 28 && v.cellVisibility[0] == split);
         for (uint32_t i = 0; i < 27; ++i)
             CHECK((v.cellVisibility[i + 1] == split) == (i % 3 == 1));
+
         Vector<unsigned char> bytes(GLOBAL_ALLOC);
         FProbeVolume decoded;
         CHECK(EncodeProbeVolume(v, bytes) && DecodeProbeVolume(bytes, decoded));
@@ -1105,6 +1153,28 @@ namespace ProbeExample
         decoded.brickNeighbors[0] = 0;
         decoded.cellVisibility.resize(27);
         CHECK(!decoded.Valid());
+
+        // At x=0 the thin wall is beyond both octant centers in cell 0.
+        // The front surface can still see all four corners on the shared face.
+        settings.grid = {{-.82f,-.5f,-.5f},{1.18f,.5f,.5f},{3,2,2}};
+        baseOnly.box = settings.grid;
+        settings.regions = {&baseOnly, 1};
+        bake();
+        CHECK(std::ranges::all_of(v.cellVisibility[0], [](uint8_t mask) { return mask == 0x55; }));
+        CHECK(debug.surfaceCells == 1 && !debug.surfacePlanes);
+
+        // Terminate the wall at a perpendicular cap. Both surfaces see just
+        // the two low-Y, high-X probes, despite neither being in the octants.
+        auto corner = gpu.BeginScene(2, 1, 1, false);
+        corner.instances[0] = {.transform = {0,-.7f,0}, .scale = {.0002f,2,4}, .resourceIndex = box.index};
+        corner.instances[1] = {.transform = {0,.3f,0}, .scale = {4,.0002f,4}, .resourceIndex = box.index};
+        corner.materials[0] = {.baseColorFactor = float4(1)};
+        corner.lights[0] = {.flags = kGSLightTypeEnvironment, .power = 0};
+        gpu.EndScene(corner);
+        settings.contributors = {};
+        bake();
+        CHECK(debug.surfacePlanes >= 2 && !v.sharedFaces.empty());
+        CHECK(v.sharedFaces[0] == (2u << 6) && ((v.sharedFaces[2] >> 6) & 0x7ff) == 0x122);
 
         // Two children touch across a parent boundary. Other neighbors along
         // the shared face are coarse. Test the two opposite stencil bits.

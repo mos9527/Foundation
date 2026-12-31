@@ -962,6 +962,9 @@ namespace Editor
                 if (debug->disputedQuadrants)
                     ImGui::TextDisabled("Shared faces    %u disputed quadrants, %u blocked, %u corner rays",
                                         debug->disputedQuadrants, debug->blockedQuadrants, debug->faceCornerRays);
+                if (debug->surfaceCells)
+                    ImGui::TextDisabled("Surface visibility    %u planes retained in %u cells tested",
+                                        debug->surfacePlanes, debug->surfaceCells);
             }
             if (auto debug = FindProbeDebug(activeProbes); debug && (debug->trainingPaths || debug->targetCacheRSE > 0 || debug->targetGatherRSE > 0))
             {
@@ -1008,7 +1011,8 @@ namespace Editor
             if (ImGui::Checkbox("Shared face visibility", &view.config.probeSharedVisibility))
                 view.rebuild = true;
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                ImGui::SetTooltip("Blend visibility near cell faces for adaptive bakes in this viewport. Exact RT bypasses it.");
+                ImGui::SetTooltip("Blend disputed corners and recover missed probes on matching surfaces.\n"
+                                  "Rebake adaptive probes to add surface masks. Exact RT bypasses both corrections.");
             ImGui::EndDisabled();
             ImGui::BeginDisabled(exact || view.config.probeDebug != 0);
             if (ImGui::SliderFloat("APV noise radius", &view.ubo.probeNoiseRadius, 0.f, .05f, "%.3f m", ImGuiSliderFlags_AlwaysClamp))

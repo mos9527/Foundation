@@ -113,7 +113,7 @@ Each visible box follows its owner and parents. A box requests whole intersectin
 
 Choose **Bake scene** after editing boxes, changing visibility or adjusting spacing. The editor reads FAPV v15 only. Rebake older fields and recook any scenes that embed them. The existing field stays in place until the replacement is ready. Save the scene to cache the result under `Library/Baked/`. Clearing the result and saving removes that scene's selection. Explicit **Save…** and **Load…** still work with standalone probe files.
 
-Adaptive bakes store extra visibility tests where neighboring cells disagree. **Shared face visibility** is on by default. Switch it off in the **APV** menu to compare the same field using its original octants. **Exact visibility (RT)** bypasses the baked masks.
+Adaptive bakes test disputed corners along shared faces. They also store visibility from nearby surfaces when all eight octant centers miss a valid shared probe. **Shared face visibility** applies both corrections by default. Rebake older fields to add the surface tests. Switch it off in the **APV** menu to compare the same field using its original octants. **Exact visibility (RT)** bypasses the baked masks.
 
 In **Diffuse probes**, **APV noise radius** controls how far opaque **Lit** samples may move along the surface. The default is 0.04 m. Set it to zero to disable noise. TAA or FSR averages samples over time. Without temporal reconstruction the pattern stays fixed. Reduce the radius if occlusion edges look too soft. Exact RT and diagnostic views keep their original sample positions.
 

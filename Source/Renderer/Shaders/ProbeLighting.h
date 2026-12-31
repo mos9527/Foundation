@@ -456,7 +456,7 @@ int3 ForwardOctant(uint3 cell, uint3 bounds, uint3 octant, float3 projection, fl
 #include "ProbeFaceFilter.h"
 #endif
 
-Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, float4 plane,
+Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, float4 plane, float3 bias,
                     uint3 cell, uint2 baseCell, float3 f, uint brick, uint3 subCell, uint scale, ProbeBasis basis)
 {
     bool fine = brick != ~0u;
@@ -480,7 +480,12 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
     float behind = cutoff - dot(float3(octant), halfStep);
     uint3 current = fine ? cell * scale + 3 * subCell + local : cell;
     uint crossed = 0;
-    if (behind > 1e-5 * scale)
+    uint2 changes = 0;
+    uint surfaceMask = 0;
+    if (volume.visibility != ~0u && ProbeMode() != 2)
+        surfaceMask = SurfaceProbeMask(volume.sharedFaces, ProbeCellIndex(volume, baseCell.x, brick, local),
+                                       f, f - bias * scale, plane.xyz, changes);
+    if (!surfaceMask && behind > 1e-5 * scale)
     {
         int3 o = ForwardOctant(current, (size-1) * scale, octant, plane.xyz, behind);
         int3 shift = select(o < 0, int3(-1), select(o > 1, int3(1), int3(0)));
@@ -517,7 +522,13 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
     CornerVisibility visibility;
     uint mask, cellIndex = 0;
     bool faceAdjusted = false;
-    if (volume.visibility != ~0u && ProbeMode() != 2)
+    if (surfaceMask)
+    {
+        // The mask uses the original cell's corner numbering and weights.
+        mask = surfaceMask;
+        visibility = UnpackProbeMask(mask);
+    }
+    else if (volume.visibility != ~0u && ProbeMode() != 2)
     {
         // Forward correction may have crossed into a different cell or brick.
         cellIndex = ProbeCellIndex(volume, baseCell.x, brick, local);
@@ -534,7 +545,7 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
             visibility = UnpackProbeMask(mask);
         }
         else if (!crossed && mask)
-            faceAdjusted = FilterSharedFaces(volume.sharedFaces, cellIndex, masks, octant, f, halfStep,
+            faceAdjusted = FilterSharedFaces(volume.sharedFaces, changes, masks, octant, f, halfStep,
                                              cutoff, step, visibility);
     }
     else
@@ -672,7 +683,7 @@ Field SampleVolume(GSProbeVolume volume, ProbeLookup lookup, float3 gridPosition
     {
         float3 spacing = step * float3(volume.dual[0].w,volume.dual[1].w,volume.dual[2].w);
         float divisor = volume.children != ~0u ? 9 : (volume.bricks != ~0u ? 3 : 1);
-        float3 biased = p + n * (.065 * min(spacing.x, min(spacing.y, spacing.z)) / divisor);
+        float3 biased = p + n * (kProbeNormalBias * min(spacing.x, min(spacing.y, spacing.z)) / divisor);
         float3 biasedGrid = clamp(ProbeGridPosition(volume,biased), 0, volume.extent);
         if (MoveProbeLookup(volume,biasedGrid,lookup))
         {
@@ -682,6 +693,7 @@ Field SampleVolume(GSProbeVolume volume, ProbeLookup lookup, float3 gridPosition
     }
     // On the upper face select the last cell with fraction one.
     float3 x = clamp(gridPosition/step,0,float3(dims));
+    float3 bias = x - surface / step;
     float4 plane = 0;
 #ifndef PROBE_EXACT
     if (volume.visibility != ~0u && ProbeMode() != 2)
@@ -711,21 +723,21 @@ Field SampleVolume(GSProbeVolume volume, ProbeLookup lookup, float3 gridPosition
             {
                 float3 local = 3*f-float3(sub);
                 float weight = fineWeight * BrickBlend(volume,child,local);
-                Field detail = SampleLevelSH(volume,size,step,p,plane,cell,baseCell,local,child,sub,9,basis);
+                Field detail = SampleLevelSH(volume,size,step,p,plane,bias,cell,baseCell,local,child,sub,9,basis);
                 support = AddLevel(s,detail,weight);
                 fineWeight -= support;
             }
         }
         if (fineWeight > 0)
         {
-            Field fine = SampleLevelSH(volume,size,step,p,plane,cell,baseCell,f,brick,0,3,basis);
+            Field fine = SampleLevelSH(volume,size,step,p,plane,bias,cell,baseCell,f,brick,0,3,basis);
             support += AddLevel(s,fine,fineWeight);
         }
     }
     float remaining = 1 - support;
     if (remaining > 0)
     {
-        Field coarse = SampleLevelSH(volume,size,step,p,plane,cell,baseCell,f,~0u,0,1,basis);
+        Field coarse = SampleLevelSH(volume,size,step,p,plane,bias,cell,baseCell,f,~0u,0,1,basis);
         support += AddLevel(s,coarse,remaining);
     }
     // Normalize once, including when a missing parent leaves support below one.

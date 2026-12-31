@@ -45,6 +45,7 @@ struct FProbeDebug
     Vector<uint32_t> convergedPerTile{GLOBAL_ALLOC}; // Last complete per-probe checkpoint, for the progress grid.
     uint32_t leafCells{}, disagreeingCells{}, uncoveredCells{};
     uint32_t disputedQuadrants{}, blockedQuadrants{}, faceCornerRays{};
+    uint32_t surfaceCells{}, surfacePlanes{}; // Cells surveyed and oriented receiver masks retained.
     uint32_t receiverProbes{}, receiverHits{}; // Supported probes and surface samples in the receiver guide.
     float targetGatherRSE{};
     uint32_t gatherTotal{}, gatherConverged{}, gatherLimited{};

@@ -12,6 +12,7 @@ static const uint ProbeReflectionMode = 9;
 static const uint ProbeCellsMode = 10;
 static const uint ProbePilotMode = 11;
 static const uint ProbeFacesMode = 12;
+static const uint ProbeSurfacesMode = 13;
 
 struct ProbeBatch
 {
@@ -241,6 +242,69 @@ bool ProbeSegmentClear(float3 from, float3 to, inout PCG rng)
     return !ProbeTraceRay(ray.Origin, ray.Direction, ray.TMax, rng, hit, true, ray.TMin);
 }
 
+float3 CellVector(uint slot)
+{
+    ProbeTask t = tasks[slot];
+    return asfloat(uint3(t.first, t.count, t.origins));
+}
+
+// From each missed corner, trace along each edge at two insets and once
+// along the body diagonal. The paired rays can both hit a sliver of wall
+// between a sloped roof and the face. Only this search uses lattice sites.
+float4 TraceProbeSurface(uint base, uint lane)
+{
+    uint start = lane >> 3, ray = lane & 7;
+    uint missed = tasks[base + 1].placementScale;
+    if (ray == 7 || !(missed & (1u << start))) return 0;
+    float3 dx = CellVector(base + 1), dy = CellVector(base + 2), dz = CellVector(base + 3);
+    float3 corner = float3(uint3(start, start >> 1, start >> 2) & 1);
+    float inset = (ray & 1) ? .03 : .01;
+    float3 a = lerp(inset, 1-inset, corner);
+    float3 b = 1-a;
+    if (ray < 6) b = select(uint3(0,1,2) == (ray >> 1), b, a);
+    float3 from = CellVector(base) + a.x * dx + a.y * dy + a.z * dz;
+    float3 delta = (b.x-a.x) * dx + (b.y-a.y) * dy + (b.z-a.z) * dz;
+    float len = length(delta);
+    float3 dir = delta / len;
+    PCG rng = PCG(uint2(tasks[base + start].id, batch.seed), lane);
+    HitPayload hit;
+    if (!ProbeTraceRay(from, dir, len, rng, hit)) return 0;
+    GSInstance inst = LoadSceneInstance(hit.instance);
+    HitState h = GetHitState(inst.resourceOffset, hit.primitive, hit.bary, inst, from, dir, hit.hitT);
+    if (ProbeReceiverSide(hit, inst, dir, h) != 0 || !all(isfinite(h.geometryNormal)) ||
+        !any(h.geometryNormal != 0)) return 0;
+
+    float3 n = h.geometryNormal;
+    float3 offset = n * asfloat(tasks[base + 2].placementScale);
+    float3 site = lerp(a, b, hit.hitT / len);
+    float3 f = site + float3(dot(offset, CellVector(base + 4)),
+        dot(offset, CellVector(base + 5)), dot(offset, CellVector(base + 6)));
+    if (any(f < 0) || any(f > 1)) return 0;
+    uint3 near = select(min(f, 1-f) < .25, uint3(1,4,16) << uint3(f > .5), uint3(0));
+    uint sides = (near.x | near.y | near.z) & tasks[base + 3].placementScale;
+    if (!sides) return 0;
+
+    // Check the opposite corners too. A receiver with support away from
+    // this face should keep the normal eight-corner reconstruction.
+    uint mask = 0;
+    for (uint bits = tasks[base].placementScale; bits; bits &= bits - 1)
+    {
+        uint c = firstbitlow(bits);
+        if (ProbeSegmentClear(h.position + offset, tasks[base + c].position, rng))
+            mask |= 1u << c;
+    }
+    static const uint faceMasks[6] = {0x55, 0xaa, 0x33, 0xcc, 0x0f, 0xf0};
+    for (uint bits = sides; bits; bits &= bits - 1)
+    {
+        uint side = firstbitlow(bits);
+        if (mask & ~faceMasks[side]) sides &= ~(1u << side);
+    }
+    // Retain negative evidence so a conflicting sample vetoes the plane.
+    if (mask & ~missed) sides = 0;
+    float3 normal = normalize(float3(dot(n, dx), dot(n, dy), dot(n, dz)));
+    return float4(packUnitOctahedralSnorm(normal), dot(normal, site - .5), float(0x4000u | (sides << 8) | mask));
+}
+
 // Six tasks per disputed quadrant: face center, half-span and four shared
 // corners. Use the same contributors and alpha handling as the octant bake.
 void TraceFace(uint index)
@@ -268,6 +332,11 @@ void TraceFace(uint index)
 [numthreads(64, 1, 1)]
 void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 {
+    if (batch.mode == ProbeSurfacesMode)
+    {
+        probeSums[batch.resultBase + group.x * 64 + lane] = TraceProbeSurface(batch.taskBase + group.x * 8, lane);
+        return;
+    }
     if (batch.mode == ProbeFacesMode)
     {
         TraceFace(group.x * 64 + lane);

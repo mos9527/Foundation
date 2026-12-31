@@ -414,12 +414,22 @@ bool FProbeVolume::Valid() const
         {
             uint32_t header = sharedFaces[i];
             if (!header) continue;
-            if ((header >> 6) != next || !(header & 63u)) return false;
+            if ((header >> 6) != next) return false;
+            constexpr uint8_t faces[] = {0x55, 0xaa, 0x33, 0xcc, 0x0f, 0xf0};
+            if (!(header & 63u))
+            {
+                if (next + 3 > sharedFaces.size()) return false;
+                header = sharedFaces[next++];
+                uint32_t mask = (header >> 6) & 255u, side = header >> 14;
+                if (!mask || side >= 6 || (mask & ~faces[side])) return false;
+                for (uint32_t bits = mask; bits; bits &= bits - 1)
+                    if (!ProbeValid(CellCorner(uint32_t(i), std::countr_zero(bits)))) return false;
+                next += 2; // All oct10:10 / UNORM12 plane encodings are finite.
+            }
             for (uint32_t sides = header & 63u; sides; sides &= sides - 1)
             {
                 if (next + 2 > sharedFaces.size()) return false;
                 uint32_t side = std::countr_zero(sides);
-                constexpr uint8_t faces[] = {0x55, 0xaa, 0x33, 0xcc, 0x0f, 0xf0};
                 uint64_t mask = sharedFaces[next] | (uint64_t(sharedFaces[next + 1]) << 32);
                 if (!mask) return false;
                 for (uint32_t tap = 0; tap < 8; ++tap)

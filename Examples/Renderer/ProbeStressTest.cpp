@@ -190,7 +190,7 @@ namespace
         if (args["test"] && args["shared-faces"])
         {
             CHECK(debug.blockedQuadrants <= debug.disputedQuadrants);
-            CHECK(field.sharedFaces.empty() == (debug.faceCornerRays == 0));
+            CHECK(field.sharedFaces.empty() == (debug.faceCornerRays == 0 && debug.surfacePlanes == 0));
             Vector<unsigned char> bytes(GLOBAL_ALLOC);
             FProbeVolume decoded;
             CHECK(EncodeProbeVolume(field, bytes) && DecodeProbeVolume(bytes, decoded));

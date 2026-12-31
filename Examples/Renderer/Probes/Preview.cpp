@@ -76,7 +76,7 @@ namespace ProbeExample
                 rebuild |= ImGui::Checkbox("Shared face visibility", &cfg.probeSharedVisibility);
                 if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                     ImGui::SetTooltip("%s", field.sharedFaces.empty() ? "No shared face corrections in this bake." :
-                                      "Blend disputed corners near cell faces. Exact RT bypasses this.");
+                                      "Blend disputed corners and recover missed probes on matching surfaces. Exact RT bypasses both.");
                 ImGui::EndDisabled();
             }
             if (!field.transfer.empty())
