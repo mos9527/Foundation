@@ -302,11 +302,13 @@ Moving receivers sample the same field at their current positions. Exclude movin
 
 ### Full-resolution lookup
 
-Apply a bounded normal bias relative to probe spacing. Resolve the volume, brick and local cell. Start with the octant containing the biased position. Compare its center against the plane through the **unbiased** surface point with the G-buffer normal. Project the normal onto the three world-space cell edges so the test also works on oriented and skewed grids. If the center is behind that plane, advance half a cell along the axis with the largest available gain in signed distance. A diagonal can require a second axis. Stay inside the volume.
+Apply a bounded normal bias relative to probe spacing. Resolve the volume, brick and local cell. Start with the octant containing the biased position. Project the G-buffer normal onto the three world-space cell edges so the test also works on oriented and skewed grids.
+
+An octant center almost coplanar with the surface can have baked visibility from inside the solid. Test the center against a plane a small distance in front of the **unbiased** receiver. Use the length of the three normal projections divided by 1023 at the current level, retaining the existing 1e-5 world-unit tolerance. For cubic cells the margin is one cell width divided by 1023. This is a heuristic for 10-bit normal quantization and position reconstruction. It shifts only the plane test. If the center falls behind it, advance half a cell along the axis with the largest available gain in signed distance. A diagonal can require a second axis. Stay inside the volume.
 
 Keep the interpolation position when changing octants within a cell. When crossing a cell boundary, resolve the destination brick and project the position onto the shared face or edge. A missing destination brick hands that level’s contribution to its parent. Fields without baked octants, the Validity view and exact ray queries keep their original selection.
 
-For each axis, use `smoothstep(0.25, 0.75, f)` to blend the two octant centers. Outside that interval the axis contributes only one tap. Read two words from the destination cell and extract the bytes for the 1–8 taps. Reject centers behind the original receiver plane. If the filter footprint has no front center, retain the forward selection above. Keep the filter within one cell because the same bit addresses different probes in adjacent cells.
+For each axis, use `smoothstep(0.25, 0.75, f)` to blend the two octant centers. Outside that interval the axis contributes only one tap. Read two words from the destination cell and extract the bytes for the 1–8 taps. Apply the same receiver plane margin when filtering taps and testing shared faces. If the filter footprint has no front center, retain the forward selection above. Keep the filter within one cell because the same bit addresses different probes in adjacent cells.
 
 Average each corner bit independently using the product of the three axis weights. Normalize over the accepted centers, including empty masks.
 

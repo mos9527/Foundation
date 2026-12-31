@@ -471,7 +471,12 @@ Field SampleLevelSH(GSProbeVolume volume, uint3 size, float3 step, float3 p, flo
     // The low octant center is at (.25,.25,.25). Express the receiver plane
     // relative to it so the same half-space test applies to every filter tap.
     float3 halfStep = .5 * plane.xyz;
-    float cutoff = dot(f - .25, plane.xyz) - plane.w * scale;
+    // A center on the receiver may have baked visibility from inside the surface.
+    // Allow for G-buffer normal quantization and depth reconstruction when choosing
+    // the forward tap and filtering. In these units one cell projects to plane.xyz.
+    // Zero for fog and lookups without a receiver plane.
+    float margin = (1.f / 1023.f) * length(plane.xyz);
+    float cutoff = dot(f - .25, plane.xyz) - plane.w * scale + margin;
     float behind = cutoff - dot(float3(octant), halfStep);
     uint3 current = fine ? cell * scale + 3 * subCell + local : cell;
     uint crossed = 0;
