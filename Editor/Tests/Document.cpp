@@ -275,13 +275,14 @@ namespace
         view.ubo.ptMaxBounces = 24;
         view.ubo.ptFireflyClamp = 3.25f;
         view.config.ptSampler = PTSampler::PCG;
-        view.config.rasterLightSampler = LightSampler::Uniform;
-        CHECK(view.config.rasterNEEAT && view.config.ptNEEAT);
+        CHECK(view.config.rasterLightSampler == LightSampler::BVH && !view.config.rasterNEEAT && view.config.ptNEEAT);
         CHECK(view.ubo.neeATHistoryShare == .5f && view.ubo.neeATMinSamples == 2 &&
               view.ubo.neeATWeightExponent == .5f && view.ubo.neeATJitter == 1 &&
               view.ubo.neeATTopUp == 1 && view.ubo.neeATDenseFeedback == 1 &&
               view.ubo.neeATIndependentRNG == 0 && view.ubo.neeATCandidates == 1);
-        view.config.rasterNEEAT = view.config.ptNEEAT = false;
+        view.config.rasterLightSampler = LightSampler::Uniform;
+        view.config.rasterNEEAT = true;
+        view.config.ptNEEAT = false;
         view.ubo.neeATHistoryShare = .75f;
         view.ubo.neeATMinSamples = 3;
         view.ubo.neeATWeightExponent = 1.f;
@@ -393,7 +394,7 @@ namespace
             CHECK(restored.config.rasterDenoiser == RasterDenoiser::DIRECT && !restored.config.rasterDirectSpatial &&
                   restored.config.rasterDirectConfidence == 2 && !restored.config.rasterDirectDebug);
             CHECK(restored.config.rasterRelaxIterations == 3);
-            CHECK(restored.config.rasterLightSampler == LightSampler::Uniform && !restored.config.rasterNEEAT && !restored.config.ptNEEAT);
+            CHECK(restored.config.rasterLightSampler == LightSampler::Uniform && restored.config.rasterNEEAT && !restored.config.ptNEEAT);
             CHECK(restored.ubo.neeATHistoryShare == .75f && restored.ubo.neeATMinSamples == 3 &&
                   restored.ubo.neeATWeightExponent == 1.f);
             CHECK(restored.ubo.neeATJitter == 0 && restored.ubo.neeATTopUp == 0 &&

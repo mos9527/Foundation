@@ -165,7 +165,7 @@ struct RendererConfig
     uint32_t rasterLocalLightSamples{1}; // Shared directional and local shadow budget (1, 2, 4). Zero selects tiled lighting.
     bool rasterLightSTBN{true};
     LightSampler rasterLightSampler{LightSampler::BVH};
-    bool rasterNEEAT{true};
+    bool rasterNEEAT{false};
     uint32_t rasterGIScalePercent{50}; // Shared by screen-space reflections and diffuse GI.
     uint32_t rasterIndirectSamples{2u}; // Independent single-bounce samples per traced pixel
     float rasterIndirectStrength{1.0f};

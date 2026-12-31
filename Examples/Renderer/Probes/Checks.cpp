@@ -1804,6 +1804,7 @@ namespace ProbeExample
 
             RendererConfig cfg{.viewFlags = ViewFlagsBits::EnableRasterRTShadows | ViewFlagsBits::RasterSunOnlyShadows,
                                .renderExtent = {65, 65}, .rasterDenoiser = RasterDenoiser::Raw, .rasterShadowScalePercent = 100};
+            cfg.rasterNEEAT = true;
             if (hard) cfg.viewFlags |= ViewFlagsBits::ForceRasterHardShadows;
             RendererUBO ubo{};
             RendererOutputs out;
@@ -2026,6 +2027,7 @@ namespace ProbeExample
             cfg.rasterDenoiseTemporal = cfg.rasterDirectSpatial = !bypass;
             cfg.rasterShadowScalePercent = scale;
             cfg.rasterLocalLightSamples = spp;
+            cfg.rasterNEEAT = true;
             cfg.rasterDirectDebug = &channel;
             cfg.rasterGIScalePercent = giScale;
             RendererUBO ubo{};
@@ -2367,6 +2369,7 @@ namespace ProbeExample
             cfg.rasterShadowScalePercent = 100;
             cfg.rasterLocalLightSamples = spp;
             cfg.rasterLightSTBN = stbn;
+            cfg.rasterNEEAT = true;
             RendererUBO ubo{};
             ubo.neeATCandidates = candidates;
             RendererOutputs out;
@@ -2471,7 +2474,7 @@ namespace ProbeExample
                 RendererConfig cfg{.viewFlags = ViewFlagsBits::EnableRasterRTShadows, .renderExtent = {65, 65}};
                 if (kind == ExampleRenderer::RealtimePT) cfg.ptSampler = PTSampler::PCG;
                 cfg.lightSamplerMode = cfg.rasterLightSampler = spatial;
-                if (!guided) cfg.ptNEEAT = cfg.rasterNEEAT = false;
+                cfg.ptNEEAT = cfg.rasterNEEAT = guided != 0;
                 cfg.ptShaderExecutionReordering = spatial == LightSampler::BVH;
                 cfg.ptSharc = cfg.ptDenoise = false;
                 cfg.rasterDenoiser = RasterDenoiser::Raw;
